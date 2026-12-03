@@ -591,43 +591,258 @@ test.describe("an incident's Postmortem page", () => {
     await expect(page.getByTestId("postmortem-summary")).toBeVisible();
   }
 
-  test("a written postmortem: where it stands and who owns it on top, Edit Postmortem Note, and the template and AI draft folded into the ⋯", async ({
+  // The live postmortem, loaded into the editor.
+  function editor(page: Page): Locator {
+    return page.getByTestId("collaborative-editor-content");
+  }
+
+  async function openWritten(page: Page, query: string = ""): Promise<void> {
+    await openTab(page, `&incident=1${query}`);
+    await expect(editor(page)).toContainText("ran out of disk space");
+    await expect(page.getByTestId("document-save-status")).toHaveText(/Saved/);
+  }
+
+  async function serverMarkdown(page: Page): Promise<string> {
+    return await page.evaluate((): string => {
+      return (
+        window as unknown as { __fixture: { markdown: () => string } }
+      ).__fixture.markdown();
+    });
+  }
+
+  test("a written postmortem, written together: where it stands, the facts, the document and its discussion", async ({
     page,
   }: {
     page: Page;
   }) => {
-    await openTab(page, "&incident=1");
+    await openWritten(page);
 
     const summary: Locator = page.getByTestId("postmortem-summary");
-
     await expect(summary.getByTestId("postmortem-status-pill")).toHaveText(
       /Draft/,
     );
     await expect(summary).toContainText("Alice Smith");
     await expect(summary).toContainText("Database Team");
-    // Owners are added right here: no link away to the incident's Owners page.
-    await expect(
-      summary.getByRole("button", { name: "Add owners" }),
-    ).toHaveAttribute("data-testid", "postmortem-add-more-owners");
-    await expect(summary.getByRole("link")).toHaveCount(0);
 
+    // The facts, read off the incident: acknowledged 4 minutes in, resolved 23.
+    const facts: Locator = page.getByTestId("postmortem-key-facts");
+    await expect(facts.getByTestId("postmortem-fact-severity")).toContainText(
+      "Critical",
+    );
     await expect(
-      page.getByRole("button", { name: "Edit Postmortem Note" }),
-    ).toBeVisible();
+      facts.getByTestId("postmortem-fact-time-to-acknowledge"),
+    ).toContainText("4 minutes");
     await expect(
-      page.getByRole("button", { name: "Write Postmortem" }),
-    ).toHaveCount(0);
+      facts.getByTestId("postmortem-fact-time-to-resolve"),
+    ).toContainText("23 minutes");
 
-    await page.getByRole("button", { name: "More postmortem options" }).click();
-    await expect(page.getByRole("menuitem")).toHaveText([
-      "Apply Template",
-      "Generate with AI",
-    ]);
+    // Ready to write, and nothing over it: no toolbar until words are selected.
+    await expect(editor(page)).toHaveAttribute("contenteditable", "true");
+    await expect(page.getByTestId("collaborative-editor-toolbar")).toHaveCount(
+      0,
+    );
 
+    // The discussion beside it: the thread on words quotes them.
+    const comments: Locator = page.getByTestId("postmortem-comments");
+    await expect(comments).toContainText("2 open threads");
+    await expect(
+      comments.getByTestId("postmortem-comment-quote").first(),
+    ).toHaveText("ran out of disk space");
+    await expect(comments).toContainText(
+      "Do we know why the 95% disk alert did not page anyone?",
+    );
+
+    // Its words are highlighted in the postmortem.
+    await expect(
+      editor(page).locator(
+        '[data-comment-thread="e0000000-0000-4000-8000-000000000001"]',
+      ),
+    ).toHaveText("ran out of disk space");
+
+    await expectNoSidewaysScroll(page);
     await screenshot(page, "tab-written");
   });
 
-  test("nothing written yet: Write Postmortem, with Start from Template and Generate with AI beside it", async ({
+  test("someone else writing it shows as they type: their cursor in their colour, with their name", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openWritten(page, "&collaborator=bob");
+
+    // Bob is on the page.
+    await expect(page.getByTestId("document-people")).toBeVisible();
+    await expect(page.getByTestId("document-person")).toHaveCount(1);
+
+    // What he types arrives as he types it, his cursor with it.
+    await expect(editor(page)).toContainText(
+      "The 95% disk alert went to a channel nobody watches any more.",
+      { timeout: 20000 },
+    );
+    await expect(
+      page
+        .locator(".collaboration-carets__label, .collaboration-cursor__label")
+        .first(),
+    ).toHaveText("Bob Jones");
+
+    // Kept by the server as he wrote it; nothing of it was the page's to send.
+    expect(await serverMarkdown(page)).toContain(
+      "The 95% disk alert went to a channel nobody watches any more.",
+    );
+
+    await screenshot(page, "tab-live-collaboration");
+  });
+
+  test("words selected and Comment pressed open a thread on them, beside the postmortem", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openWritten(page);
+
+    // Select "Writes failed", as a person drags over it.
+    await editor(page)
+      .getByText(/Writes failed for 23 minutes/)
+      .click();
+    await page.evaluate((words: string): void => {
+      const root: Element = document.querySelector(
+        '[data-testid="collaborative-editor-content"]',
+      )!;
+      const walker: TreeWalker = document.createTreeWalker(
+        root,
+        NodeFilter.SHOW_TEXT,
+      );
+
+      for (
+        let node: Node | null = walker.nextNode();
+        node;
+        node = walker.nextNode()
+      ) {
+        const at: number = (node.textContent || "").indexOf(words);
+
+        if (at >= 0) {
+          const range: Range = document.createRange();
+          range.setStart(node, at);
+          range.setEnd(node, at + words.length);
+          window.getSelection()!.removeAllRanges();
+          window.getSelection()!.addRange(range);
+          return;
+        }
+      }
+    }, "Writes failed");
+
+    // Selected words bring the menu over them: their marks, a link, and Comment.
+    const menu: Locator = page.getByTestId("collaborative-editor-toolbar");
+    await expect(menu).toBeVisible();
+    await expect(menu.getByRole("button", { name: "Bold" })).toBeVisible();
+    await expect(menu.getByRole("button", { name: "Link" })).toBeVisible();
+    await screenshot(page, "tab-selection-menu", false);
+
+    await page.getByTestId("collaborative-editor-comment").click();
+
+    const box: Locator = page.getByTestId("postmortem-comment-new-thread");
+    await expect(box).toContainText("Writes failed");
+    await box
+      .getByTestId("postmortem-comment-new-text")
+      .fill("How many writes? @Bob Jones can you pull the number?");
+    await box.getByTestId("postmortem-comment-new-submit").click();
+
+    const comments: Locator = page.getByTestId("postmortem-comments");
+    await expect(comments).toContainText("3 open threads");
+    await expect(comments).toContainText("How many writes?");
+
+    // The words are marked with the new thread, for everyone.
+    await expect
+      .poll(async (): Promise<number> => {
+        return await editor(page).locator("[data-comment-thread]").count();
+      })
+      .toBeGreaterThan(1);
+
+    await screenshot(page, "tab-comment");
+  });
+
+  test("@ in the postmortem lists the project's people; / lists the blocks, the incident's timeline first", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openWritten(page);
+
+    await editor(page)
+      .getByText(/Automate WAL archiving/)
+      .click();
+    await page.keyboard.press("End");
+    await page.keyboard.type(" Owner: @Bo");
+
+    const people: Locator = page.getByRole("listbox", {
+      name: "People to mention",
+    });
+    await expect(people).toBeVisible();
+    await expect(
+      people.getByRole("option", { name: /Bob Jones/ }),
+    ).toBeVisible();
+    await screenshot(page, "tab-mention", false);
+
+    await people.getByRole("option", { name: /Bob Jones/ }).click();
+    await expect(
+      editor(page).locator(".collaborative-editor-mention").first(),
+    ).toContainText("Bob Jones");
+
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("/");
+
+    const blocks: Locator = page.getByRole("listbox", { name: "Blocks" });
+    await expect(blocks).toBeVisible();
+    await expect(blocks.getByRole("option").first()).toContainText(
+      "Incident Timeline",
+    );
+    await screenshot(page, "tab-slash-menu", false);
+
+    // The incident's timeline, as a table: its state changes and notes, oldest first.
+    await page.keyboard.press("Enter");
+    await expect(editor(page).locator("table")).toContainText(
+      "Moved to Acknowledged",
+    );
+    await expect
+      .poll(async (): Promise<string> => {
+        return await serverMarkdown(page);
+      })
+      .toContain("Private note: Paged the database on-call");
+  });
+
+  test("Version History: every version, what changed since, and Restore", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openWritten(page);
+
+    await page.getByRole("button", { name: "More postmortem options" }).click();
+    await page.getByRole("menuitem", { name: "Version History" }).click();
+
+    const history: Locator = page.getByTestId("postmortem-history");
+    await expect(history.getByTestId("postmortem-version")).toHaveCount(3);
+    await expect(
+      history.getByTestId("postmortem-version").first(),
+    ).toContainText("Shared with the customer");
+    await expect(history.getByTestId("postmortem-version-counts")).toHaveText(
+      "1 line added1 line removed",
+    );
+    await screenshot(page, "tab-history", false);
+
+    await history.getByTestId("postmortem-version").nth(2).click();
+    await history.getByRole("button", { name: "Restore This Version" }).click();
+
+    await expect(history).toHaveCount(0);
+    await expect
+      .poll(async (): Promise<string> => {
+        return await serverMarkdown(page);
+      })
+      .toBe("## Summary\n\nThe primary Postgres node ran out of disk space.");
+    await expect(editor(page)).not.toContainText("Action items");
+  });
+
+  test("nothing written yet: the sections, a template, an AI draft or the timeline to start from", async ({
     page,
   }: {
     page: Page;
@@ -639,35 +854,19 @@ test.describe("an incident's Postmortem page", () => {
         .getByTestId("postmortem-summary")
         .getByTestId("postmortem-status-pill"),
     ).toHaveText(/Not Started/);
-    await expect(page.getByText("No postmortem yet")).toBeVisible();
-    await expect(page.getByTestId("postmortem-write-button")).toBeVisible();
-    await expect(
-      page.getByTestId("postmortem-start-from-template-button"),
-    ).toBeVisible();
-    await expect(
-      page.getByTestId("postmortem-generate-with-ai-button"),
-    ).toBeVisible();
-    // Nothing to edit yet, and nothing folded away.
-    await expect(
-      page.getByRole("button", { name: "Edit Postmortem Note" }),
-    ).toHaveCount(0);
-    await expect(
-      page.getByRole("button", { name: "More postmortem options" }),
-    ).toHaveCount(0);
 
-    /*
-     * Start from Template and Generate with AI are white, bordered buttons
-     * beside the primary one, on its line - not bare words with an icon.
-     */
-    const write: { y: number; height: number } | null = await page
-      .getByTestId("postmortem-write-button")
-      .boundingBox();
+    const start: Locator = page.getByTestId("postmortem-quick-start");
+    await expect(start).toBeVisible();
 
-    for (const testId of [
-      "postmortem-start-from-template-button",
-      "postmortem-generate-with-ai-button",
+    // No discussion yet: none beside the postmortem until Comments asks for it.
+    await expect(page.getByTestId("postmortem-comments")).toHaveCount(0);
+
+    for (const name of [
+      "Postmortem Sections",
+      "Apply Template",
+      "Generate with AI",
     ]) {
-      const button: Locator = page.getByTestId(testId);
+      const button: Locator = start.getByRole("button", { name: name });
       const look: { border: string; background: string } =
         await button.evaluate(
           (element: Element): { border: string; background: string } => {
@@ -682,47 +881,43 @@ test.describe("an incident's Postmortem page", () => {
 
       expect(look.border).toBe("1px");
       expect(look.background).toBe("rgb(255, 255, 255)");
-
-      const box: { y: number; height: number } | null =
-        await button.boundingBox();
-
-      expect(Math.abs((box?.y || 0) - (write?.y || 0))).toBeLessThan(2);
-      expect(Math.abs((box?.height || 0) - (write?.height || 0))).toBeLessThan(
-        2,
-      );
     }
 
     await screenshot(page, "tab-empty");
 
-    await page.getByTestId("postmortem-write-button").click();
+    await page.getByTestId("postmortem-comments-toggle").click();
+    await expect(page.getByTestId("postmortem-comments")).toBeVisible();
     await expect(
-      dialog(page).getByRole("heading", { name: "Write Postmortem" }),
+      page.getByTestId("postmortem-comment-page-text"),
     ).toBeVisible();
-    await expect(dialog(page)).toContainText("Postmortem Note");
+    await page.getByTestId("postmortem-comments-close").click();
+    await expect(page.getByTestId("postmortem-comments")).toHaveCount(0);
 
-    await screenshot(page, "tab-write-dialog", false);
+    await start.getByRole("button", { name: "Postmortem Sections" }).click();
+    await expect(editor(page).locator("h2").first()).toHaveText("Summary");
+    await expect(start).toHaveCount(0);
+    await expect
+      .poll(async (): Promise<string> => {
+        return await serverMarkdown(page);
+      })
+      .toContain("## Root Cause");
   });
 
-  test("a viewer finds Write Postmortem alone, locked, with why under it, and no Add owners", async ({
+  test("a viewer reads the postmortem and its discussion, with no toolbar and nothing to start from", async ({
     page,
   }: {
     page: Page;
   }) => {
-    await openTab(page, "&incident=2&role=viewer");
+    await openTab(page, "&incident=1&role=viewer");
 
-    await expect(page.getByTestId("postmortem-write-button")).toBeDisabled();
-    await expect(
-      page.getByTestId("postmortem-start-from-template-button"),
-    ).toHaveCount(0);
-    await expect(
-      page.getByTestId("postmortem-generate-with-ai-button"),
-    ).toHaveCount(0);
-    await expect(page.getByTestId("postmortem-empty-state-note")).toContainText(
-      "You do not have permission",
+    await expect(editor(page)).toContainText("ran out of disk space");
+    await expect(page.getByTestId("document-save-status")).toHaveText(
+      /View only/,
     );
-    await expect(
-      page.getByTestId("postmortem-summary").getByRole("link"),
-    ).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Heading 2" })).toHaveCount(
+      0,
+    );
+    await expect(editor(page)).toHaveAttribute("contenteditable", "false");
     await expect(
       page
         .getByTestId("postmortem-summary")
@@ -875,50 +1070,6 @@ test.describe("an incident's Postmortem page", () => {
     await screenshot(page, "tab-owners-add-list-phone", false);
   });
 
-  test("on a phone the three buttons stack, each the card's width", async ({
-    page,
-  }: {
-    page: Page;
-  }) => {
-    await page.setViewportSize({ width: 390, height: 844 });
-    await openTab(page, "&incident=2");
-
-    const boxes: Array<{ x: number; y: number; width: number } | null> = [];
-
-    for (const testId of [
-      "postmortem-write-button",
-      "postmortem-start-from-template-button",
-      "postmortem-generate-with-ai-button",
-    ]) {
-      boxes.push(await page.getByTestId(testId).boundingBox());
-    }
-
-    for (let index: number = 1; index < boxes.length; index++) {
-      expect(boxes[index]!.y).toBeGreaterThan(boxes[index - 1]!.y + 20);
-      expect(Math.abs(boxes[index]!.x - boxes[0]!.x)).toBeLessThan(2);
-      expect(Math.abs(boxes[index]!.width - boxes[0]!.width)).toBeLessThan(2);
-    }
-
-    await expectNoSidewaysScroll(page);
-    await screenshot(page, "tab-empty-phone");
-  });
-
-  test("with no template and AI off, Write Postmortem is the one button", async ({
-    page,
-  }: {
-    page: Page;
-  }) => {
-    await openTab(page, "&incident=2&templates=0&ai=off");
-
-    await expect(page.getByTestId("postmortem-write-button")).toBeVisible();
-    await expect(
-      page.getByTestId("postmortem-start-from-template-button"),
-    ).toHaveCount(0);
-    await expect(
-      page.getByTestId("postmortem-generate-with-ai-button"),
-    ).toHaveCount(0);
-  });
-
   test("its status moves from the pill at the top of the card", async ({
     page,
   }: {
@@ -953,8 +1104,39 @@ test.describe("an incident's Postmortem page", () => {
     await page.setViewportSize({ width: 390, height: 844 });
     await openTab(page, "&incident=1");
 
+    await expect(
+      page.getByTestId("collaborative-editor-content"),
+    ).toContainText("ran out of disk space");
     await expectNoSidewaysScroll(page);
     await screenshot(page, "tab-phone");
+  });
+
+  test("in dark mode", async ({ page }: { page: Page }) => {
+    await page.goto(
+      `${PROJECT}/incidents/postmortems?page=tab&incident=1&theme=dark`,
+    );
+    await expect(
+      page.getByTestId("collaborative-editor-content"),
+    ).toContainText("ran out of disk space");
+    await screenshot(page, "tab-dark");
+  });
+
+  test("in German, the postmortem's own words are German", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await page.goto(
+      `${PROJECT}/incidents/postmortems?page=tab&incident=1&lang=de`,
+    );
+    await expect(
+      page.getByTestId("collaborative-editor-content"),
+    ).toContainText("ran out of disk space");
+    // The card's title and the comment rail's, in German.
+    await expect(page.getByTestId("postmortem-comments")).not.toContainText(
+      "open threads",
+    );
+    await screenshot(page, "tab-german");
   });
 });
 

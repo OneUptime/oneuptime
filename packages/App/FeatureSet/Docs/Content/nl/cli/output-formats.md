@@ -24,11 +24,12 @@ flowchart TB
 | `table` | Een tabel van hoogstens zes kolommen; één record als een rij per veld | Lezen in een terminal |
 | `json` | Het antwoord zoals OneUptime het stuurde, ingesprongen met twee spaties | Scripts, `jq` en bestanden |
 | `wide` | Een tabel met een kolom voor elk veld | Veel velden in één oogopslag vergelijken |
+| `yaml` | Het antwoord als YAML | Configuratiebestanden en leesbare automatisering |
 
 `-o` en `--json` werken bij elke opdracht, overal op de opdrachtregel. Een opdracht die records afdrukt, kiest zijn formaat zoals het diagram laat zien. Een opdracht waarvan het antwoord een zin is, zoals `delete` of `acknowledge`, drukt de zin af, in een terminal en in een pipe, tenzij `-o json` of `--json` om JSON vraagt. Elke andere waarde van `-o` wordt geweigerd voordat er een verzoek wordt verstuurd:
 
 ```text
-error: option '-o, --output <format>' argument 'yaml' is invalid. Allowed choices are json, table, wide.
+error: option '-o, --output <format>' argument 'xml' is invalid. Allowed choices are json, table, wide, yaml.
 ```
 
 ## Tabel

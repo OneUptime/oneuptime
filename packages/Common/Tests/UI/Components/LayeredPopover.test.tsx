@@ -112,6 +112,7 @@ interface MenuProps {
   boxStyle?: React.CSSProperties | undefined;
   align?: LayeredPopoverAlignment | undefined;
   side?: LayeredPopoverSide | undefined;
+  windowPaddingPx?: number | undefined;
   // What the menu holds.
   content?: ReactElement | undefined;
   onClose?: (() => void) | undefined;
@@ -149,6 +150,7 @@ function MenuControl(props: MenuProps): ReactElement {
           anchorRef={triggerRef}
           align={props.align}
           side={props.side}
+          windowPaddingPx={props.windowPaddingPx}
           dataTestId="menu-layer"
           onClose={() => {
             props.onClose?.();
@@ -485,11 +487,11 @@ describe("LayeredPopover - placed against the window", () => {
   }
 
   async function openAt(
-    control: { left: number; top: number },
+    control: { left: number; top: number; width?: number; height?: number },
     props: MenuProps = {},
   ): Promise<Placed> {
     render(<MenuControl {...props} />);
-    placeAt(trigger(), { ...control, width: 120, height: 30 });
+    placeAt(trigger(), { width: 120, height: 30, ...control });
     fireEvent.click(trigger());
     await placed();
 
@@ -551,6 +553,16 @@ describe("LayeredPopover - placed against the window", () => {
     expect(shown.left + MENU_WIDTH).toBeLessThanOrEqual(
       WINDOW_WIDTH - LAYERED_POPOVER_WINDOW_PADDING_PX,
     );
+  });
+
+  test("honors a custom windowPaddingPx when keeping the popover inside the window's edge", async () => {
+    const shown: Placed = await openAt(
+      { left: WINDOW_WIDTH - 130, top: 100 },
+      { windowPaddingPx: 16 },
+    );
+
+    expect(shown.placement).toBe("bottom-start");
+    expect(shown.left + MENU_WIDTH).toBeLessThanOrEqual(WINDOW_WIDTH - 16);
   });
 
   test("on a page read right to left, its start is on its control's right edge", async () => {
@@ -705,6 +717,38 @@ describe("LayeredPopover - placed against the window", () => {
     await placed();
 
     expect(layerOf(shown.menu)).toHaveAttribute("data-popper-reference-hidden");
+  });
+
+  test("stays visible when page scroll moves the trigger slightly above the viewport while the menu itself is still in view, and hides once the menu is also off-screen", async () => {
+    menuHeight = 240;
+    const shown: Placed = await openAt({
+      left: 100,
+      top: 80,
+      width: 40,
+      height: 32,
+    });
+
+    const layer: HTMLElement = layerOf(shown.menu);
+
+    /*
+     * Scroll the page down so the trigger is above the viewport top (-120..-88),
+     * while the 240px menu below it still extends to +160px inside the viewport.
+     */
+    placeAt(trigger(), { left: 100, top: -120, width: 40, height: 32 });
+    fireEvent.scroll(window);
+    await placed();
+
+    expect(layer).not.toHaveAttribute("data-popper-reference-hidden");
+
+    /*
+     * Scroll far enough that the entire menu is also above the viewport top:
+     * now it is marked hidden.
+     */
+    placeAt(trigger(), { left: 100, top: -400, width: 40, height: 32 });
+    fireEvent.scroll(window);
+    await placed();
+
+    expect(layer).toHaveAttribute("data-popper-reference-hidden");
   });
 });
 

@@ -342,12 +342,12 @@ describe("BulkAddStatusPageMonitorsModal", () => {
     ]) {
       // Named on the folded header; the field itself is hidden.
       expect(
-        getByTextOutsideFoldedHeaders(view.container, title),
+        getByTextOutsideFoldedHeaders(view.baseElement, title),
       ).not.toBeVisible();
     }
     expect(listedNames(header)).toContain("Tooltip");
     // Nothing in it is set: its header says nothing.
-    expect(setChips(view.container)).toEqual([]);
+    expect(setChips(view.baseElement)).toEqual([]);
   });
 
   test("has one button, Add Monitors, and no Next", async () => {
@@ -410,7 +410,7 @@ describe("BulkAddStatusPageMonitorsModal", () => {
 
     // Folded again, the header says something in it is set.
     fireEvent.click(header);
-    expect(hasSetChip(view.container)).toBe(true);
+    expect(hasSetChip(view.baseElement)).toBe(true);
 
     await submit(view);
 

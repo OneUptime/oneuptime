@@ -2453,10 +2453,12 @@ describe("MCP Server", () => {
      * Budget is; and Cloud's scheduled cost reports (Cloud Cost Report,
      * #11229), so an agent sets up who gets what the clouds cost, weekly or
      * monthly, as the Cost Reports page does; and the six missing core SRE
-     * models (Service Level Objective, On-Call Schedule, Workflow, Runbook,
-     * Service, Host, #11689).
+     * the six missing core SRE models (Service Level Objective, On-Call
+     * Schedule, Workflow, Runbook, Service, Host, #11689); and postmortem
+     * collaboration comments and version history (Postmortem Comment,
+     * Postmortem Version, #12110).
      */
-    expect(records()).toHaveLength(66);
+    expect(records()).toHaveLength(68);
     expect(namesIn(0)).toEqual(records());
     /*
      * Every database model with MCP on gets these tools, the update tool
@@ -2592,6 +2594,33 @@ describe("MCP Server", () => {
     );
   });
 
+  it("names the read-only cross-domain tool by the server's own name, with the arguments it takes", () => {
+    const callRead: string = readRepoFile(
+      "App/FeatureSet/MCP/Tools/CallReadTool.ts",
+    );
+    const paragraph: string =
+      englishSection(MCP_SERVER, "## Tools for incident response")
+        .split("\n")
+        .find((line: string): boolean => {
+          return line.includes("**`oneuptime_call_read_tool`**");
+        }) || "";
+
+    expect(callRead).toContain(
+      'CALL_READ_TOOL_NAME: string = "oneuptime_call_read_tool"',
+    );
+    expect(callRead).toContain('required: ["tool"]');
+    expect(callRead).toContain("readOnly: true");
+
+    for (const argument of ["`tool`", "`arguments`"]) {
+      expect({ argument, named: paragraph.includes(argument) }).toEqual({
+        argument,
+        named: true,
+      });
+    }
+
+    expect(paragraph).toContain("refuses write tools");
+  });
+
   it("pages lists with the server's default and largest limit", () => {
     const config: string = readRepoFile(
       "App/FeatureSet/MCP/Config/ServerConfig.ts",
@@ -2656,8 +2685,8 @@ describe("MCP Server", () => {
       }
     }
 
-    // Every client but Claude Desktop's sign-in (a menu, not a file) has one.
-    expect(snippets).toHaveLength(MCP_CLIENTS.length * 2 - 1);
+    // Every client except Claude Desktop's and ChatGPT's sign-in (menus, not files) has one.
+    expect(snippets).toHaveLength(MCP_CLIENTS.length * 2 - 2);
     expect(page).toContain(
       "claude mcp add --transport http oneuptime https://oneuptime.com/mcp\n",
     );
@@ -2694,6 +2723,9 @@ describe("MCP Server", () => {
       "Claude",
       MCP_CLIENT_NAMES[McpClient.VsCode],
       MCP_CLIENT_NAMES[McpClient.Cursor],
+      MCP_CLIENT_NAMES[McpClient.ChatGpt],
+      MCP_CLIENT_NAMES[McpClient.CodexCli],
+      MCP_CLIENT_NAMES[McpClient.Windsurf],
     ]);
     expect(tabsOf("## Connecting with an API key")).toEqual(
       MCP_CLIENTS.map((client: McpClient): string => {

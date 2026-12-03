@@ -455,7 +455,7 @@ It is off until you turn it on. Add to `.env` and run `docker compose up -d`:
 ONEUPTIME_DATA_OBSERVABILITY=true
 ```
 
-Then, in OneUptime, open **Data Observability → Databases → Connect a Database**, choose **My Database Agent connects**, pick this database server and name the database on it to read (on MySQL and MariaDB, the database is the schema). A database you connected another way switches over in its **Settings → Change Connection**.
+Then, in OneUptime, open **Data Observability → Databases → Connect a Database**, choose **My Database Agent connects**, pick this database server and name the database on it to read. On MySQL and MariaDB, leave **Database Name** empty to watch every accessible non-system database on the server (including databases created later), or name one database to watch only it; PostgreSQL connections are per database, so name each database you want to watch (you can connect multiple PostgreSQL databases through the same Database Agent). A database you connected another way switches over in its **Settings → Change Connection**.
 
 **What it runs.** OneUptime tells the agent which database to read and which checks are due - each check as its type and the table and columns it reads - never a statement and never a login. The agent builds every statement itself, from the same fixed shapes OneUptime's own collectors use, copied into the agent:
 
@@ -487,11 +487,13 @@ GRANT USAGE ON SCHEMA public TO oneuptime_checks;
 GRANT SELECT ON orders, customers TO oneuptime_checks;
 ```
 
-MySQL and MariaDB - the catalog lists the tables a login has some privilege on, so give it `SHOW VIEW` and `REFERENCES`, which read no row, and `SELECT` on `performance_schema.table_io_waits_summary_by_table` for the write counters. MySQL shows which tables a view reads only to a login that may `SELECT` the view; MariaDB keeps no such record. Checks need `SELECT` on the tables they read:
+MySQL and MariaDB - the catalog lists the tables a login has some privilege on, so give it `SHOW VIEW` and `REFERENCES`, which read no row, and `SELECT` on `performance_schema.table_io_waits_summary_by_table` for the write counters. Grant on `orders.*` to limit it to one database, or on `*.*` to watch every accessible non-system database on the server when **Database Name** is left empty (`mysql`, `information_schema`, `performance_schema` and `sys` are always excluded). MySQL shows which tables a view reads only to a login that may `SELECT` the view; MariaDB keeps no such record. Checks need `SELECT` on the tables they read:
 
 ```sql
 CREATE USER 'oneuptime_catalog'@'%' IDENTIFIED BY 'a-strong-password';
-GRANT SHOW VIEW, REFERENCES ON orders.* TO 'oneuptime_catalog'@'%';
+-- One database: GRANT SHOW VIEW, REFERENCES ON orders.* TO 'oneuptime_catalog'@'%';
+-- Every accessible database on the server (leave Database Name empty):
+GRANT SHOW VIEW, REFERENCES ON *.* TO 'oneuptime_catalog'@'%';
 GRANT SELECT ON performance_schema.table_io_waits_summary_by_table TO 'oneuptime_catalog'@'%';
 
 CREATE USER 'oneuptime_checks'@'%' IDENTIFIED BY 'another-strong-password';

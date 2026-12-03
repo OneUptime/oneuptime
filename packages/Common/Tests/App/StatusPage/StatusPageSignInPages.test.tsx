@@ -236,11 +236,16 @@ describe("the sign-in frame", () => {
     expect(page).not.toHaveClass("py-12");
 
     // 20px on a phone, 24px from 640px up; a long name wraps.
-    expect(title).toHaveClass("text-xl", "sm:text-2xl", "break-words");
+    expect(title).toHaveClass(
+      "text-xl",
+      "sm:text-2xl",
+      "font-semibold",
+      "break-words",
+    );
     expect(title).not.toHaveClass("text-2xl");
     expect(title).toHaveTextContent("Welcome back!");
 
-    expect(card).toHaveClass("rounded-lg", "bg-white");
+    expect(card).toHaveClass("rounded-xl", "border", "bg-white");
     expect(card).not.toHaveClass("sm:rounded-lg");
     expect(card.parentElement).toHaveClass("w-full", "max-w-md", "mx-auto");
 

@@ -70,7 +70,7 @@ Eine Änderung dieser Einstellungen gilt innerhalb einer Minute.
 | **Akteur** | Wer die Änderung vorgenommen hat: eine Person, ein API-Schlüssel, ein Workflow oder `System` für eine Änderung, die OneUptime selbst vorgenommen hat. Kam die Änderung einer Person über einen MCP-Client, nennt der Eintrag ihn. Die Änderung eines Workflows sagt, womit er lief und mit wessen Berechtigungen. |
 | **Änderungen** | Wie viele Felder sich geändert haben, oder bei einem Anlegen oder Löschen erfasst wurden. Bei einer Anmeldung oder einer Sitzung, wie die Anmeldung erfolgte, warum sie fehlschlug oder warum die Sitzung endete. Klicken Sie darauf, um jedes Feld zu sehen. |
 
-Filtern Sie nach **Ressourcentyp**, **Ressourcenname**, **Aktion**, **Benutzer-E-Mail**, **Arbeitsablauf ausgeführt als**, **Berechtigungen des Arbeitsablaufs gegeben von** oder **Zeit**. Eine Änderung listet nur die geänderten Felder, vorher und nachher, und ein Speichern, das nichts ändert, erzeugt keinen Eintrag.
+Filtern Sie nach **Ressourcentyp**, **Ressourcenname**, **Aktion**, **Benutzer-E-Mail**, **Benutzertyp**, **Arbeitsablauf ausgeführt als**, **Berechtigungen des Arbeitsablaufs gegeben von** oder **Zeit**. Eine Änderung listet nur die geänderten Felder, vorher und nachher, und ein Speichern, das nichts ändert, erzeugt keinen Eintrag.
 
 Ein Feld, das auf eine andere Ressource verweist, etwa der Status eines Monitors, zeigt den heutigen Namen dieser Ressource mit ihrer ID darunter. Eine Ressource, die Sie nicht lesen dürfen, zeigt **Name ausgeblendet**, und eine inzwischen gelöschte zeigt **Gelöscht**.
 

@@ -3,6 +3,8 @@
 {{- $ingestEffResources := include "oneuptime.effectiveResources" (dict "Values" $.Values "Service" "ingest" "Configured" $.Values.ingest.resources) | fromYaml }}
 {{- $ingestExtraVolumes := include "oneuptime.mergeExtraVolumes" (dict "Global" $.Values.extraVolumes "Service" $.Values.ingest.extraVolumes) }}
 {{- $ingestExtraVolumeMounts := include "oneuptime.mergeExtraVolumeMounts" (dict "Global" $.Values.extraVolumeMounts "Service" $.Values.ingest.extraVolumeMounts) }}
+{{- $postgresPasswordVolume := include "oneuptime.postgres.passwordFile.volume" $ }}
+{{- $postgresPasswordVolumeMount := include "oneuptime.postgres.passwordFile.volumeMount" $ }}
 {{- $ingestExtraEnv := include "oneuptime.mergeExtraEnv" (dict "Global" $.Values.extraEnv "Service" $.Values.ingest.extraEnv) }}
 {{- $ingestHpaActive := and (not $.Values.ingest.disableAutoscaler) (eq (include "oneuptime.autoscalingEnabled" (dict "Values" $.Values "Override" $.Values.ingest.autoscaling)) "true") }}
 {{- $ingestKedaActive := and (not $.Values.ingest.disableAutoscaler) $.Values.keda.enabled (($.Values.ingest.keda).enabled) }}
@@ -34,6 +36,10 @@ spec:
   strategy: {{- toYaml $.Values.deployment.updateStrategy | nindent 4 }}
   template:
     metadata:
+      {{- with (include "oneuptime.selfTelemetryPodAnnotations" (dict "Values" $.Values "DisableTelemetry" $.Values.ingest.disableTelemetryCollection "ExtraEnv" $ingestExtraEnv)) }}
+      annotations:
+        {{- . | nindent 8 }}
+      {{- end }}
       labels:
         app: {{ printf "%s-%s" $.Release.Name "ingest" }}
         {{- if $.Values.deployment.includeTimestampLabel }}
@@ -72,9 +78,14 @@ spec:
       {{- end }}
       nodeSelector:
         {{- include "oneuptime.nodeSelector" ($.Values.ingest.nodeSelector | default $.Values.nodeSelector) | nindent 8 }}
-      {{- if $ingestExtraVolumes }}
+      {{- if or $postgresPasswordVolume $ingestExtraVolumes }}
       volumes:
-        {{- $ingestExtraVolumes | nindent 8 }}
+        {{- with $postgresPasswordVolume }}
+        {{- . | nindent 8 }}
+        {{- end }}
+        {{- with $ingestExtraVolumes }}
+        {{- . | nindent 8 }}
+        {{- end }}
       {{- end }}
       initContainers:
         {{- include "oneuptime.postgres.runtimeWaitInitContainer" (dict "Values" $.Values "Release" $.Release "ServiceName" "ingest" "ImageName" "app" "SecurityContext" ($.Values.ingest.containerSecurityContext | default $.Values.containerSecurityContext)) | nindent 8 }}
@@ -122,7 +133,7 @@ spec:
           env:
             {{- include "oneuptime.env.common" . | nindent 12 }}
             {{- include "oneuptime.env.telemetryIdentity" (dict "Values" $.Values "DeploymentName" (printf "%s-%s" $.Release.Name "ingest")) | nindent 12 }}
-            {{- include "oneuptime.env.runtime" (dict "Values" $.Values "Release" $.Release "DatabaseMaxOpenConnections" (include "oneuptime.deployment.databaseMaxOpenConnections" (dict "Values" $.Values "ServiceOverride" $.Values.ingest.databaseMaxOpenConnections))) | nindent 12 }}
+            {{- include "oneuptime.env.runtime" (dict "Values" $.Values "Release" $.Release "PostgresPasswordFile" true "DatabaseMaxOpenConnections" (include "oneuptime.deployment.databaseMaxOpenConnections" (dict "Values" $.Values "ServiceOverride" $.Values.ingest.databaseMaxOpenConnections))) | nindent 12 }}
             {{- if (($.Values.enterpriseMarketplace).provider) }}
             {{- include "oneuptime.env.enterpriseMarketplace" (dict "Values" $.Values "Reporter" false) | nindent 12 }}
             {{- end }}
@@ -150,9 +161,14 @@ spec:
             {{- if $ingestExtraEnv }}
             {{- $ingestExtraEnv | nindent 12 }}
             {{- end }}
-          {{- if $ingestExtraVolumeMounts }}
+          {{- if or $postgresPasswordVolumeMount $ingestExtraVolumeMounts }}
           volumeMounts:
-            {{- $ingestExtraVolumeMounts | nindent 12 }}
+            {{- with $postgresPasswordVolumeMount }}
+            {{- . | nindent 12 }}
+            {{- end }}
+            {{- with $ingestExtraVolumeMounts }}
+            {{- . | nindent 12 }}
+            {{- end }}
           {{- end }}
           ports:
             - containerPort: {{ $.Values.ingest.ports.http }}

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, jest } from "@jest/globals";
+import type { Mock } from "jest-mock";
 import { RedisOptions } from "ioredis";
 
 interface RedisModuleShape {
@@ -9,6 +10,12 @@ interface RedisModuleShape {
     }) => RedisOptions;
     getBullMQOptions: () => RedisOptions;
     getBullMQConnection: () => RedisOptions;
+    getClient: () => unknown;
+    getBullMqClient: () => unknown;
+    isQueueValkeySeparate: () => boolean;
+    checkQueueConnectionStatus: () => Promise<boolean>;
+    checkConnnectionStatus: () => Promise<boolean>;
+    disconnect: () => Promise<void>;
     computeRetryDelay: (times: number) => number;
   };
 }
@@ -192,5 +199,102 @@ describe("Redis Sentinel, timeout hardening, and optional queue separation", () 
     expect(queueOpts.db).toBe(2);
     expect(queueOpts.password).toBe("queue-password");
     expect(queueOpts.commandTimeout).toBeUndefined();
+    expect(Redis.isQueueValkeySeparate()).toBe(true);
+  });
+
+  it("reports isQueueValkeySeparate accurately for unsplit, standalone override, DB override, and Sentinel override", async () => {
+    const unsplit: RedisModuleShape["default"] = await loadRedis({
+      VALKEY_HOST: "cache-valkey",
+      VALKEY_PORT: "6379",
+      VALKEY_DB: "0",
+    });
+    expect(unsplit.isQueueValkeySeparate()).toBe(false);
+
+    const sameExplicit: RedisModuleShape["default"] = await loadRedis({
+      VALKEY_HOST: "cache-valkey",
+      VALKEY_PORT: "6379",
+      VALKEY_DB: "0",
+      VALKEY_QUEUE_HOST: "cache-valkey",
+      VALKEY_QUEUE_PORT: "6379",
+      VALKEY_QUEUE_DB: "0",
+    });
+    expect(sameExplicit.isQueueValkeySeparate()).toBe(false);
+
+    const diffDb: RedisModuleShape["default"] = await loadRedis({
+      VALKEY_HOST: "cache-valkey",
+      VALKEY_DB: "0",
+      VALKEY_QUEUE_DB: "1",
+    });
+    expect(diffDb.isQueueValkeySeparate()).toBe(true);
+
+    const diffSentinel: RedisModuleShape["default"] = await loadRedis({
+      VALKEY_HOST: "cache-valkey",
+      VALKEY_QUEUE_SENTINELS: "q-s1:26379,q-s2:26379",
+      VALKEY_QUEUE_SENTINEL_NAME: "queue-master",
+    });
+    expect(diffSentinel.isQueueValkeySeparate()).toBe(true);
+  });
+
+  it("checks both primary and separate queue Valkey in checkConnnectionStatus and checkQueueConnectionStatus", async () => {
+    const Redis: RedisModuleShape["default"] = await loadRedis({
+      VALKEY_HOST: "cache-valkey",
+      VALKEY_QUEUE_HOST: "queue-valkey",
+    });
+
+    const primaryClient: { status: string; ping: Mock<() => Promise<string>> } =
+      {
+        status: "ready",
+        ping: jest.fn<() => Promise<string>>().mockResolvedValue("PONG"),
+      };
+    const queueClient: { status: string; ping: Mock<() => Promise<string>> } = {
+      status: "ready",
+      ping: jest.fn<() => Promise<string>>().mockResolvedValue("PONG"),
+    };
+
+    const internals: { client: unknown; bullMqClient: unknown } =
+      Redis as unknown as { client: unknown; bullMqClient: unknown };
+    internals.client = primaryClient;
+    internals.bullMqClient = queueClient;
+
+    expect(Redis.getBullMqClient()).toBe(queueClient);
+    await expect(Redis.checkQueueConnectionStatus()).resolves.toBe(true);
+    await expect(Redis.checkConnnectionStatus()).resolves.toBe(true);
+
+    // Queue Valkey reconnecting fails both checks without hanging on offline queue.
+    queueClient.status = "reconnecting";
+    queueClient.ping.mockClear();
+    await expect(Redis.checkQueueConnectionStatus()).resolves.toBe(false);
+    await expect(Redis.checkConnnectionStatus()).resolves.toBe(false);
+    expect(queueClient.ping).not.toHaveBeenCalled();
+
+    // Queue Valkey ping error fails both checks.
+    queueClient.status = "ready";
+    queueClient.ping.mockRejectedValueOnce(new Error("ECONNRESET"));
+    await expect(Redis.checkConnnectionStatus()).resolves.toBe(false);
+  });
+
+  it("disconnects primary and BullMQ clients even while status is reconnecting", async () => {
+    const Redis: RedisModuleShape["default"] = await loadRedis({});
+
+    const primaryClient: { status: string; disconnect: Mock } = {
+      status: "reconnecting",
+      disconnect: jest.fn(),
+    };
+    const queueClient: { status: string; disconnect: Mock } = {
+      status: "reconnecting",
+      disconnect: jest.fn(),
+    };
+
+    const internals: { client: unknown; bullMqClient: unknown } =
+      Redis as unknown as { client: unknown; bullMqClient: unknown };
+    internals.client = primaryClient;
+    internals.bullMqClient = queueClient;
+
+    await Redis.disconnect();
+
+    expect(primaryClient.disconnect).toHaveBeenCalledTimes(1);
+    expect(queueClient.disconnect).toHaveBeenCalledTimes(1);
+    expect(Redis.getClient()).toBeNull();
+    expect(Redis.getBullMqClient()).toBeNull();
   });
 });

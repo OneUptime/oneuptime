@@ -86,16 +86,23 @@ tests:
   # stale probe command would keep passing here and silently rot the day that
   # symlink goes away. Pin the readiness probe to the real binary name. (The
   # liveness probe is a TCP connect and runs no binary: valkey-memory_test.)
-  - it: probes with valkey-cli
+  - it: probes with valkey-cli authenticated via REDISCLI_AUTH without CLI password exposure
     templates:
       - templates/valkey-statefulset.yaml
     asserts:
       - equal:
-          path: spec.template.spec.containers[0].readinessProbe.exec.command[0]
-          value: valkey-cli
-      - equal:
-          path: spec.template.spec.containers[0].readinessProbe.exec.command[2]
-          value: $(VALKEY_PASSWORD)
+          path: spec.template.spec.containers[0].readinessProbe.exec.command
+          value:
+            - valkey-cli
+            - ping
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: REDISCLI_AUTH
+            valueFrom:
+              secretKeyRef:
+                name: ou-valkey
+                key: valkey-password
 
   # Both Services resolve targetPort by NAME against the container port. A
   # half-rename here is not an error -- Kubernetes accepts it and the Services

@@ -9,6 +9,7 @@ import { getServerUrl, setServerUrl } from "../../storage/serverUrl";
 import { validateServerUrl } from "../../api/auth";
 import { parseServerPairingUrl } from "../../auth/serverPairing";
 import AuthLayout, {
+  AuthLink,
   AuthTextField,
   authPrimaryButtonStyle,
 } from "../../components/AuthLayout";
@@ -19,6 +20,8 @@ type ServerUrlNavigationProp = NativeStackNavigationProp<
   AuthStackParamList,
   "ServerUrl"
 >;
+
+const URL_SCHEME_PATTERN: RegExp = /^[a-z][a-z0-9+.-]*:\/\//i;
 
 interface ServerUrlScreenProps {
   route?: {
@@ -78,10 +81,14 @@ export default function ServerUrlScreen(
 
     try {
       const pairing: { serverUrl: string } | null = parseServerPairingUrl(url);
+      const trimmed: string = url.trim().replace(/\/+$/, "");
+      const hasScheme: boolean = URL_SCHEME_PATTERN.test(trimmed);
       const normalizedUrl: string = pairing
         ? pairing.serverUrl
-        : url.trim().replace(/\/+$/, "");
-      if (pairing) {
+        : hasScheme
+          ? trimmed
+          : `https://${trimmed}`;
+      if (pairing || !hasScheme) {
         setUrl(normalizedUrl);
       }
       const isValid: boolean = await validateServerUrl(normalizedUrl);
@@ -113,6 +120,17 @@ export default function ServerUrlScreen(
     } finally {
       setIsLoading(false);
     }
+  };
+
+  const canReturnToSignIn: boolean =
+    typeof navigation.canGoBack === "function" && navigation.canGoBack();
+
+  const handleBackToSignIn: () => void = (): void => {
+    if (isLoading) {
+      return;
+    }
+    setNeedsServerUrl(false);
+    navigation.goBack();
   };
 
   return (
@@ -155,6 +173,16 @@ export default function ServerUrlScreen(
           disabled={isLoading}
           style={authPrimaryButtonStyle}
         />
+
+        {canReturnToSignIn ? (
+          <AuthLink
+            testID="server-url-back"
+            label="Back to sign in"
+            icon="arrow-back"
+            disabled={isLoading}
+            onPress={handleBackToSignIn}
+          />
+        ) : null}
       </View>
 
       <Banner

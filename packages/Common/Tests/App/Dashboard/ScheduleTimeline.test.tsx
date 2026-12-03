@@ -114,6 +114,50 @@ jest.mock(
   },
 );
 
+let lastOverrideModalProps: Record<string, any> | null = null;
+
+jest.mock(
+  "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/UserOverrides/UserOverrideFormModal",
+  () => {
+    return {
+      __esModule: true,
+      default: (props: Record<string, any>) => {
+        lastOverrideModalProps = props;
+        return (
+          <div
+            data-testid="mock-user-override-modal"
+            data-away-user-id={props["initialAwayUserId"] || ""}
+            data-starts-at={
+              props["initialTimes"]?.startsAt?.toISOString() || ""
+            }
+            data-ends-at={props["initialTimes"]?.endsAt?.toISOString() || ""}
+          >
+            {props["beforeFormElement"]}
+            <button
+              type="button"
+              data-testid="mock-override-save"
+              onClick={() => {
+                props["onSaved"]?.();
+              }}
+            >
+              Save
+            </button>
+            <button
+              type="button"
+              data-testid="mock-override-close"
+              onClick={() => {
+                props["onClose"]?.();
+              }}
+            >
+              Close
+            </button>
+          </div>
+        );
+      },
+    };
+  },
+);
+
 import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
 import HTTPResponse from "../../../Types/API/HTTPResponse";
 import URL from "../../../Types/API/URL";
@@ -137,6 +181,8 @@ import ScheduleTimelineLayout, {
   TimelineRange,
   TimelineViewMode,
 } from "../../../Types/OnCallDutyPolicy/ScheduleTimelineLayout";
+import Permission from "../../../Types/Permission";
+import PermissionUtil from "../../../UI/Utils/Permission";
 
 // Thursday. The week on screen is Mon 14 - Sun 20 September 2026 (UTC).
 const NOW: Date = new Date("2026-09-17T12:00:00.000Z");
@@ -951,6 +997,13 @@ describe("highlighting a person", () => {
 
     fireEvent.click(bar);
 
+    const popover: HTMLElement = await screen.findByTestId(
+      "timeline-shift-popover",
+    );
+    fireEvent.click(
+      within(popover).getByTestId("timeline-shift-highlight-button"),
+    );
+
     expect(bar).toHaveAttribute("aria-pressed", "true");
     expect(
       screen.getAllByTestId("timeline-person").find((element: HTMLElement) => {
@@ -959,8 +1012,164 @@ describe("highlighting a person", () => {
     ).toHaveAttribute("aria-pressed", "true");
 
     fireEvent.click(bar);
+    const secondPopover: HTMLElement = await screen.findByTestId(
+      "timeline-shift-popover",
+    );
+    fireEvent.click(
+      within(secondPopover).getByTestId("timeline-shift-highlight-button"),
+    );
 
     expect(bar).toHaveAttribute("aria-pressed", "false");
+  });
+});
+
+describe("actionable shift bars and coverage gap blocks (issue #11994)", () => {
+  test("clicking a shift bar opens a LayeredPopover and pre-fills UserOverrideFormModal on Override this shift, then refreshes on save", async () => {
+    lastOverrideModalProps = null;
+    jest
+      .spyOn(PermissionUtil, "getAllPermissions")
+      .mockReturnValue([Permission.ProjectOwner]);
+    jest.spyOn(PermissionUtil, "getGlobalPermissions").mockReturnValue({
+      globalPermissions: [Permission.ProjectOwner],
+    } as any);
+
+    renderTimeline();
+    await loaded();
+
+    const bobBar: HTMLElement = within(row("s-pay"))
+      .getAllByTestId("timeline-shift-bar")
+      .find((element: HTMLElement) => {
+        return element.getAttribute("data-user-id") === "u-bob";
+      }) as HTMLElement;
+
+    fireEvent.click(bobBar);
+
+    const popover: HTMLElement = await screen.findByTestId(
+      "timeline-shift-popover",
+    );
+    expect(popover).toHaveTextContent("Bob");
+
+    const overrideBtn: HTMLElement = within(popover).getByTestId(
+      "timeline-shift-override-button",
+    );
+    expect(overrideBtn).toHaveTextContent("Override this shift");
+    fireEvent.click(overrideBtn);
+
+    const modal: HTMLElement = await screen.findByTestId(
+      "mock-user-override-modal",
+    );
+    expect(modal).toHaveAttribute("data-away-user-id", "u-bob");
+    expect(modal).toHaveAttribute("data-starts-at", "2026-09-17T09:00:00.000Z");
+    expect(modal).toHaveAttribute("data-ends-at", "2026-09-24T09:00:00.000Z");
+    expect(
+      within(modal).getByTestId("timeline-override-modal-context"),
+    ).toHaveTextContent("Overriding shift on Payments");
+    expect(lastOverrideModalProps?.["initialAwayUserId"]).toBe("u-bob");
+
+    const callsBeforeSave: number = getMock.mock.calls.length;
+    fireEvent.click(within(modal).getByTestId("mock-override-save"));
+
+    await waitFor(() => {
+      expect(getMock.mock.calls.length).toBeGreaterThan(callsBeforeSave);
+    });
+    expect(
+      screen.queryByTestId("mock-user-override-modal"),
+    ).not.toBeInTheDocument();
+  });
+
+  test("clicking an amber coverage gap opens a LayeredPopover and pre-fills UserOverrideFormModal on Fill this coverage gap", async () => {
+    lastOverrideModalProps = null;
+    jest
+      .spyOn(PermissionUtil, "getAllPermissions")
+      .mockReturnValue([Permission.ProjectOwner]);
+    jest.spyOn(PermissionUtil, "getGlobalPermissions").mockReturnValue({
+      globalPermissions: [Permission.ProjectOwner],
+    } as any);
+
+    renderTimeline();
+    await loaded();
+
+    const gapButton: HTMLElement = within(row("s-legacy")).getAllByTestId(
+      "timeline-gap",
+    )[0]!;
+    expect(gapButton.tagName).toBe("BUTTON");
+    expect(gapButton).toHaveAttribute("type", "button");
+
+    fireEvent.click(gapButton);
+
+    const popover: HTMLElement = await screen.findByTestId(
+      "timeline-gap-popover",
+    );
+    expect(popover).toHaveTextContent("No one on call");
+    expect(
+      within(popover).getByTestId("timeline-gap-open-layers"),
+    ).toHaveTextContent("Edit schedule layers");
+
+    const fillBtn: HTMLElement = within(popover).getByTestId(
+      "timeline-gap-fill-button",
+    );
+    expect(fillBtn).toHaveTextContent("Fill this coverage gap");
+    fireEvent.click(fillBtn);
+
+    const modal: HTMLElement = await screen.findByTestId(
+      "mock-user-override-modal",
+    );
+    expect(modal).toHaveAttribute("data-away-user-id", "");
+    expect(modal).toHaveAttribute("data-starts-at", "2026-09-14T00:00:00.000Z");
+    expect(modal).toHaveAttribute("data-ends-at", "2026-09-21T00:00:00.000Z");
+    expect(
+      within(modal).getByTestId("timeline-override-modal-context"),
+    ).toHaveTextContent("Filling coverage gap on Legacy");
+
+    const callsBeforeSave: number = getMock.mock.calls.length;
+    fireEvent.click(within(modal).getByTestId("mock-override-save"));
+
+    await waitFor(() => {
+      expect(getMock.mock.calls.length).toBeGreaterThan(callsBeforeSave);
+    });
+  });
+
+  test("hides override actions in shift and gap popovers when user lacks create override permission", async () => {
+    jest.spyOn(PermissionUtil, "getAllPermissions").mockReturnValue([]);
+    jest.spyOn(PermissionUtil, "getGlobalPermissions").mockReturnValue({
+      globalPermissions: [],
+    } as any);
+
+    renderTimeline();
+    await loaded();
+
+    const bobBar: HTMLElement = within(row("s-pay"))
+      .getAllByTestId("timeline-shift-bar")
+      .find((element: HTMLElement) => {
+        return element.getAttribute("data-user-id") === "u-bob";
+      }) as HTMLElement;
+
+    fireEvent.click(bobBar);
+
+    const shiftPopover: HTMLElement = await screen.findByTestId(
+      "timeline-shift-popover",
+    );
+    expect(
+      within(shiftPopover).queryByTestId("timeline-shift-override-button"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(shiftPopover).getByTestId("timeline-shift-highlight-button"),
+    ).toBeInTheDocument();
+
+    const gapButton: HTMLElement = within(row("s-legacy")).getAllByTestId(
+      "timeline-gap",
+    )[0]!;
+    fireEvent.click(gapButton);
+
+    const gapPopover: HTMLElement = await screen.findByTestId(
+      "timeline-gap-popover",
+    );
+    expect(
+      within(gapPopover).queryByTestId("timeline-gap-fill-button"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(gapPopover).getByTestId("timeline-gap-open-layers"),
+    ).toBeInTheDocument();
   });
 });
 

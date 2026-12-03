@@ -8,6 +8,7 @@ import Protocol from "../../../../../../Types/API/Protocol";
 import BadDataException from "../../../../../../Types/Exception/BadDataException";
 import ObjectID from "../../../../../../Types/ObjectID";
 import {
+  SLACK_OVERFLOW_MENU_MAX_ITEMS,
   WorkspaceMessageBlock,
   WorkspaceMessagePayloadButton,
   WorkspacePayloadButtons,
@@ -19,6 +20,14 @@ const getButtons: (
   blocks: Array<WorkspaceMessageBlock>,
 ): Array<WorkspaceMessagePayloadButton> => {
   return (blocks[1] as WorkspacePayloadButtons).buttons;
+};
+
+const getMenu: (
+  blocks: Array<WorkspaceMessageBlock>,
+) => Array<WorkspaceMessagePayloadButton> = (
+  blocks: Array<WorkspaceMessageBlock>,
+): Array<WorkspaceMessagePayloadButton> => {
+  return (blocks[1] as WorkspacePayloadButtons).menuButtons || [];
 };
 
 describe("SlackAlertEpisodeMessages.getAlertEpisodeCreateMessageBlocks", () => {
@@ -50,52 +59,93 @@ describe("SlackAlertEpisodeMessages.getAlertEpisodeCreateMessageBlocks", () => {
     expect(blocks[1]!._type).toBe("WorkspacePayloadButtons");
   });
 
-  test("emits the 6 buttons in order with the expected action ids and titles", async () => {
-    const buttons: Array<WorkspaceMessagePayloadButton> = getButtons(
+  test("puts top responder actions first with Acknowledge primary and secondary actions in overflow menu", async () => {
+    const blocks: Array<WorkspaceMessageBlock> =
       await SlackAlertEpisodeMessages.getAlertEpisodeCreateMessageBlocks({
         alertEpisodeId,
         projectId,
-      }),
-    );
+      });
+    const buttons: Array<WorkspaceMessagePayloadButton> = getButtons(blocks);
+    const menu: Array<WorkspaceMessagePayloadButton> = getMenu(blocks);
 
     expect(
       buttons.map((button: WorkspaceMessagePayloadButton) => {
-        return button.actionId;
+        return [button.actionId, button.title, Boolean(button.isPrimary)];
       }),
     ).toEqual([
-      SlackActionType.ViewAlertEpisode,
-      SlackActionType.ViewExecuteAlertEpisodeOnCallPolicy,
-      SlackActionType.AcknowledgeAlertEpisode,
-      SlackActionType.ResolveAlertEpisode,
-      SlackActionType.ViewChangeAlertEpisodeState,
-      SlackActionType.ViewAddAlertEpisodeNote,
+      [SlackActionType.AcknowledgeAlertEpisode, "👀 Acknowledge Episode", true],
+      [SlackActionType.ResolveAlertEpisode, "✅ Resolve Episode", false],
+      [SlackActionType.ViewAddAlertEpisodeNote, "📄 Add Note", false],
+      [SlackActionType.ViewAlertEpisode, "🔗 View Episode", false],
     ]);
 
     expect(
-      buttons.map((button: WorkspaceMessagePayloadButton) => {
-        return button.title;
+      menu.map((item: WorkspaceMessagePayloadButton) => {
+        return [item.actionId, item.title];
       }),
     ).toEqual([
-      "🔗 View Episode",
-      "📞 Execute On-Call Policy",
-      "👀 Acknowledge Episode",
-      "✅ Resolve Episode",
-      "➡️ Change Episode State",
-      "📄 Add Note",
+      [
+        SlackActionType.ViewExecuteAlertEpisodeOnCallPolicy,
+        "📞 Execute On-Call Policy",
+      ],
+      [SlackActionType.ViewChangeAlertEpisodeState, "➡️ Change Episode State"],
+    ]);
+
+    expect(menu.length).toBeGreaterThanOrEqual(2);
+    expect(menu.length).toBeLessThanOrEqual(SLACK_OVERFLOW_MENU_MAX_ITEMS);
+  });
+
+  test("promotes Resolve to primary when acknowledged and hides Acknowledge/Resolve when resolved", async () => {
+    const ackBlocks: Array<WorkspaceMessageBlock> =
+      await SlackAlertEpisodeMessages.getAlertEpisodeCreateMessageBlocks({
+        alertEpisodeId,
+        projectId,
+        state: { isAcknowledged: true, isResolved: false },
+      });
+
+    expect(
+      getButtons(ackBlocks).map((button: WorkspaceMessagePayloadButton) => {
+        return [button.actionId, Boolean(button.isPrimary)];
+      }),
+    ).toEqual([
+      [SlackActionType.ResolveAlertEpisode, true],
+      [SlackActionType.ViewAddAlertEpisodeNote, false],
+      [SlackActionType.ViewAlertEpisode, false],
+    ]);
+
+    const resolvedBlocks: Array<WorkspaceMessageBlock> =
+      await SlackAlertEpisodeMessages.getAlertEpisodeCreateMessageBlocks({
+        alertEpisodeId,
+        projectId,
+        state: { isAcknowledged: true, isResolved: true },
+      });
+
+    expect(
+      getButtons(resolvedBlocks).map(
+        (button: WorkspaceMessagePayloadButton) => {
+          return [button.actionId, Boolean(button.isPrimary)];
+        },
+      ),
+    ).toEqual([
+      [SlackActionType.ViewAddAlertEpisodeNote, false],
+      [SlackActionType.ViewAlertEpisode, false],
     ]);
   });
 
-  test("every button carries the alert episode id as its value", async () => {
-    const buttons: Array<WorkspaceMessagePayloadButton> = getButtons(
+  test("every button and menu item carries the alert episode id as its value", async () => {
+    const blocks: Array<WorkspaceMessageBlock> =
       await SlackAlertEpisodeMessages.getAlertEpisodeCreateMessageBlocks({
         alertEpisodeId,
         projectId,
-      }),
-    );
+      });
+    const allButtons: Array<WorkspaceMessagePayloadButton> = [
+      ...getButtons(blocks),
+      ...getMenu(blocks),
+    ];
 
-    expect(buttons).toHaveLength(6);
+    expect(allButtons).toHaveLength(6);
 
-    for (const button of buttons) {
+    for (const button of allButtons) {
       expect(button._type).toBe("WorkspaceMessagePayloadButton");
       expect(button.value).toBe(alertEpisodeId.toString());
       expect(button.value).not.toBe(projectId.toString());
@@ -103,19 +153,29 @@ describe("SlackAlertEpisodeMessages.getAlertEpisodeCreateMessageBlocks", () => {
   });
 
   test("only the view button links to the alert episode page in the dashboard", async () => {
-    const buttons: Array<WorkspaceMessagePayloadButton> = getButtons(
+    const blocks: Array<WorkspaceMessageBlock> =
       await SlackAlertEpisodeMessages.getAlertEpisodeCreateMessageBlocks({
         alertEpisodeId,
         projectId,
-      }),
+      });
+    const allButtons: Array<WorkspaceMessagePayloadButton> = [
+      ...getButtons(blocks),
+      ...getMenu(blocks),
+    ];
+    const view: WorkspaceMessagePayloadButton | undefined = allButtons.find(
+      (button: WorkspaceMessagePayloadButton) => {
+        return button.actionId === SlackActionType.ViewAlertEpisode;
+      },
     );
 
-    expect(buttons[0]!.url?.toString()).toBe(
+    expect(view?.url?.toString()).toBe(
       `https://oneuptime.test/dashboard/${projectId.toString()}/alerts/episodes/${alertEpisodeId.toString()}`,
     );
 
-    for (const button of buttons.slice(1)) {
-      expect(button.url).toBeUndefined();
+    for (const button of allButtons) {
+      if (button.actionId !== SlackActionType.ViewAlertEpisode) {
+        expect(button.url).toBeUndefined();
+      }
     }
   });
 
@@ -187,7 +247,7 @@ describe("SlackAlertEpisodeMessages.getAlertEpisodeCreateMessageBlocks", () => {
     expect(first).not.toBe(second);
     expect(getButtons(first)[0]!.value).toBe(alertEpisodeId.toString());
     expect(getButtons(second)[0]!.value).toBe(otherId.toString());
-    expect(getButtons(second)[0]!.url?.toString()).toContain(
+    expect(getButtons(second)[3]!.url?.toString()).toContain(
       `/alerts/episodes/${otherId.toString()}`,
     );
   });

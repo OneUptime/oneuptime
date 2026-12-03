@@ -82,6 +82,8 @@ export interface PaletteCommand {
   /** Optional shortcut hint rendered as keycaps on the row. */
   shortcut?: Array<KeyboardShortcutKey> | undefined;
   onSelect: () => void;
+  /** Optional handler invoked on Cmd/Ctrl+Enter to open the item in a new tab. */
+  onOpenInNewTab?: (() => void) | undefined;
 }
 
 /** One row returned by an async search provider. */
@@ -99,7 +101,11 @@ export interface PaletteSearchResult {
   icon?: IconProp | undefined;
   /** Tailwind color name like "blue" | "purple" — same convention as NavBar items. */
   iconColor?: string | undefined;
+  /** Optional stable command id persisted into recents when selected. */
+  recentCommandId?: string | undefined;
   onSelect: () => void;
+  /** Optional handler invoked on Cmd/Ctrl+Enter to open the result in a new tab. */
+  onOpenInNewTab?: (() => void) | undefined;
 }
 
 /**

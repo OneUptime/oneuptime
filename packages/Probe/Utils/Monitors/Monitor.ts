@@ -1,6 +1,11 @@
-import { PROBE_INGEST_URL, PROBE_MONITOR_RETRY_LIMIT } from "../../Config";
+import {
+  PROBE_INGEST_URL,
+  PROBE_MAX_CONCURRENT_TRACEROUTES,
+  PROBE_MONITOR_RETRY_LIMIT,
+} from "../../Config";
 import ProbeUtil from "../Probe";
 import ProbeAPIRequest from "../ProbeAPIRequest";
+import ProbeCapabilityCheck from "../ProbeCapabilityCheck";
 import ProbeResponseBatcher from "./ProbeResponseBatcher";
 import ApiMonitor, { APIResponse } from "./MonitorTypes/ApiMonitor";
 import CustomCodeMonitor from "./MonitorTypes/CustomCodeMonitor";
@@ -39,7 +44,9 @@ import MonitorStepDatabaseMonitor from "Common/Types/Monitor/MonitorStepDatabase
 import ExternalStatusPageMonitorUtil from "./MonitorTypes/ExternalStatusPageMonitor";
 import ExternalStatusPageMonitorResponse from "Common/Types/Monitor/ExternalStatusPageMonitor/ExternalStatusPageMonitorResponse";
 import MonitorStepExternalStatusPageMonitor from "Common/Types/Monitor/MonitorStepExternalStatusPageMonitor";
+import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPMethod from "Common/Types/API/HTTPMethod";
+import HTTPResponse from "Common/Types/API/HTTPResponse";
 import URL from "Common/Types/API/URL";
 import OneUptimeDate from "Common/Types/Date";
 import { JSONObject } from "Common/Types/JSON";
@@ -59,7 +66,6 @@ import ProbeMonitorResponse from "Common/Types/Probe/ProbeMonitorResponse";
 import ScreenSizeType from "Common/Types/ScreenSizeType";
 import API from "Common/Utils/API";
 import MonitorRequestBody from "Common/Utils/Monitor/MonitorRequestBody";
-import LocalCache from "Common/Server/Infrastructure/LocalCache";
 import ConfigLogLevel from "Common/Server/Types/ConfigLogLevel";
 import logger from "Common/Server/Utils/Logger";
 import LogSecretValues from "Common/Server/Utils/LogSecretValues";
@@ -81,7 +87,59 @@ import PositiveNumber from "Common/Types/PositiveNumber";
 import ObjectID from "Common/Types/ObjectID";
 import MonitorTest from "Common/Models/DatabaseModels/MonitorTest";
 
+export const TRACEROUTE_SATURATED_WARNING_EVERY_MS: number = 60 * 1000;
+
+/*
+ * How a step's result is sent again when the post fails: a 503 from
+ * OneUptime (it could not queue the result; the retry waits out its
+ * Retry-After), or a connection refused while OneUptime restarts. Up to
+ * four more tries, and none is started once a minute has gone by since the
+ * first, waits included. A result recorded twice changes nothing - the
+ * second is the same check, for the same step - so a post that timed out,
+ * which OneUptime may have recorded all the same, may be sent again too.
+ */
+export const REPORT_RESULT_RETRY_OPTIONS: {
+  retries: number;
+  exponentialBackoff: boolean;
+  retryOnlyOnRetryableErrors: boolean;
+  totalTimeoutInMs: number;
+} = {
+  retries: 4,
+  exponentialBackoff: true,
+  retryOnlyOnRetryableErrors: true,
+  totalTimeoutInMs: 60 * 1000,
+};
+
 export default class MonitorUtil {
+  private static maxConcurrentTraceroutes: number =
+    PROBE_MAX_CONCURRENT_TRACEROUTES;
+  private static activeTraceroutes: number = 0;
+  private static skippedTraceroutes: number = 0;
+  private static lastTracerouteSaturatedWarnAt: number | null = null;
+
+  public static getMaxConcurrentTraceroutes(): number {
+    return MonitorUtil.maxConcurrentTraceroutes;
+  }
+
+  public static getActiveTracerouteCount(): number {
+    return MonitorUtil.activeTraceroutes;
+  }
+
+  public static getSkippedTracerouteCount(): number {
+    return MonitorUtil.skippedTraceroutes;
+  }
+
+  public static setMaxConcurrentTraceroutesForTesting(max: number): void {
+    MonitorUtil.maxConcurrentTraceroutes = Math.max(1, Math.floor(max) || 1);
+  }
+
+  public static resetTracerouteConcurrencyForTesting(): void {
+    MonitorUtil.maxConcurrentTraceroutes = PROBE_MAX_CONCURRENT_TRACEROUTES;
+    MonitorUtil.activeTraceroutes = 0;
+    MonitorUtil.skippedTraceroutes = 0;
+    MonitorUtil.lastTracerouteSaturatedWarnAt = null;
+  }
+
   // Replace dynamic URL placeholders like {{timestamp}} and {{random}} with actual values.
   public static resolveUrlPlaceholders(url: URL): URL {
     let urlString: string = url.toString();
@@ -296,6 +354,12 @@ export default class MonitorUtil {
    * the request it sent, the result itself, which can say a secret's value
    * back, and the probe's key, and the line that logs it would write them
    * all (#10875).
+   *
+   * A post that fails fast is sent again (REPORT_RESULT_RETRY_OPTIONS), and
+   * an error answer counts as a failure: OneUptime answers 503 when it
+   * could not queue the result, and API.fetch returns that answer instead of
+   * throwing it - so it used to pass for a result OneUptime had recorded,
+   * and the result was lost without a word.
    */
   private static async reportResult(data: {
     url: URL;
@@ -303,8 +367,10 @@ export default class MonitorUtil {
     // Whose result: "monitor <id>" or "monitor test <id>".
     what: string;
   }): Promise<void> {
+    let response: HTTPResponse<JSONObject> | HTTPErrorResponse;
+
     try {
-      await API.fetch<JSONObject>({
+      response = await API.fetch<JSONObject>({
         method: HTTPMethod.POST,
         url: data.url,
         data: {
@@ -312,11 +378,21 @@ export default class MonitorUtil {
           probeMonitorResponse: data.result as any,
         },
         headers: {},
-        options: ProbeAPIRequest.getDefaultRequestOptions(data.url),
+        options: {
+          // Default options last so sameServerRedirectsOnly: true always wins.
+          ...REPORT_RESULT_RETRY_OPTIONS,
+          ...ProbeAPIRequest.getDefaultRequestOptions(data.url),
+        },
       });
     } catch (err) {
       throw new Error(
         `Reporting the check of ${data.what} step ${data.result.monitorStepId?.toString()} to OneUptime failed: ${API.getFriendlyErrorMessage(err as Error)}`,
+      );
+    }
+
+    if (response instanceof HTTPErrorResponse) {
+      throw new Error(
+        `Reporting the check of ${data.what} step ${data.result.monitorStepId?.toString()} to OneUptime failed: OneUptime answered HTTP ${response.statusCode}${response.message ? ` (${response.message})` : ""}, so it did not record the result.`,
       );
     }
   }
@@ -788,8 +864,8 @@ export default class MonitorUtil {
 
       result.monitorDestination = monitorStep.data.monitorDestination;
 
-      if (LocalCache.getString("PROBE", "PING_MONITORING") === "PORT") {
-        // probe is online but ping monitoring is blocked by the cloud provider. Fallback to port monitoring.
+      if (ProbeCapabilityCheck.isIcmpFallbackActive()) {
+        // ICMP is currently degraded or blocked; temporarily fall back to TCP port 80 monitoring until ProbeCapabilityCheck recovers.
 
         const response: PortMonitorResponse | null = await PortMonitor.ping(
           monitorStep.data?.monitorDestination,
@@ -952,19 +1028,78 @@ export default class MonitorUtil {
       result.isOnline === false &&
       monitorStep.data?.monitorDestination
     ) {
-      try {
-        result.networkPathTrace = await NetworkPathMonitor.trace(
-          monitorStep.data.monitorDestination,
-          {
-            timeout: 20000,
-            maxHops: 20,
+      /*
+       * Bound concurrent traceroute child processes (#12027): during an
+       * egress outage hundreds of checks fail simultaneously, and forking a
+       * 20-second traceroute for each would exhaust PIDs/FDs/CPU. When the
+       * semaphore is saturated, skip traceroute immediately with a clear note.
+       */
+      if (
+        MonitorUtil.activeTraceroutes >= MonitorUtil.maxConcurrentTraceroutes
+      ) {
+        MonitorUtil.skippedTraceroutes++;
+
+        if (
+          typeof Telemetry.isMetricsEnabled === "function" &&
+          Telemetry.isMetricsEnabled() &&
+          typeof AppMetrics.getProbeTracerouteSkippedCounter === "function"
+        ) {
+          try {
+            AppMetrics.getProbeTracerouteSkippedCounter().add(1);
+          } catch {
+            // Ignore metrics errors.
+          }
+        }
+
+        const nowMs: number = Date.now();
+        if (
+          MonitorUtil.lastTracerouteSaturatedWarnAt === null ||
+          nowMs - MonitorUtil.lastTracerouteSaturatedWarnAt >=
+            TRACEROUTE_SATURATED_WARNING_EVERY_MS
+        ) {
+          MonitorUtil.lastTracerouteSaturatedWarnAt = nowMs;
+          logger.warn(
+            `Skipping network path traceroute: probe already has ${MonitorUtil.activeTraceroutes}/${MonitorUtil.maxConcurrentTraceroutes} concurrent traceroutes in flight (${MonitorUtil.skippedTraceroutes} skipped). Raise PROBE_MAX_CONCURRENT_TRACEROUTES if needed.`,
+          );
+        } else {
+          logger.debug(
+            `Skipped network path traceroute for monitor ${monitorId.toString()}: concurrency limit (${MonitorUtil.maxConcurrentTraceroutes}) reached.`,
+          );
+        }
+
+        result.networkPathTrace = {
+          timestamp: new Date(),
+          traceRoute: {
+            hops: [],
+            destinationAddress: monitorStep.data.monitorDestination.toString(),
+            destinationHostName: undefined,
+            isComplete: false,
+            totalHops: 0,
+            failedHop: undefined,
+            failureMessage: `Network path trace skipped: probe reached its limit of ${MonitorUtil.maxConcurrentTraceroutes} concurrent traceroutes.`,
           },
-        );
-      } catch (err) {
-        // Diagnostics must never turn a completed check into a failed one.
-        logger.error(
-          `Failed to capture network path for monitor ${monitorId.toString()}: ${err}`,
-        );
+        };
+      } else {
+        MonitorUtil.activeTraceroutes++;
+        try {
+          result.networkPathTrace = await NetworkPathMonitor.trace(
+            monitorStep.data.monitorDestination,
+            {
+              timeout: 20000,
+              maxHops: 20,
+            },
+          );
+        } catch (err) {
+          // Diagnostics must never turn a completed check into a failed one.
+          logger.error(
+            `Failed to capture network path for monitor ${monitorId.toString()}: ${err}`,
+          );
+        } finally {
+          MonitorUtil.activeTraceroutes = Math.max(
+            0,
+            MonitorUtil.activeTraceroutes - 1,
+          );
+        }
       }
     }
 

@@ -604,6 +604,21 @@ describe("the rows", () => {
     ).getByTestId("home-attention-row-time");
     expect(time.getAttribute("title")).toMatch(/2026/);
   });
+
+  test("keeps the compact status pill visible on mobile viewports instead of hiding it under sm (#11991)", () => {
+    renderCard(busy());
+
+    const firstRow: HTMLElement = rowsOf(AttentionGroupKey.Incidents)[0]!;
+    const pillWrapper: HTMLElement = within(firstRow).getByTestId(
+      "home-attention-row-pill",
+    );
+
+    expect(pillWrapper.className).not.toContain("max-sm:hidden");
+    expect(pillWrapper.className).toContain("inline-flex");
+    expect(within(pillWrapper).getByTestId("pill")).toHaveTextContent(
+      "Investigating",
+    );
+  });
 });
 
 describe("nothing open", () => {

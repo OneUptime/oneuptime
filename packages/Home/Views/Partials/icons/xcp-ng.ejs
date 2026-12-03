@@ -1,0 +1,13 @@
+<%# XCP-ng Icon - neutral pool mark (a pool frame holding four hosts). Drawn in-house; it is not the XCP-ng or Xen Orchestra logo. XCP-ng and Xen Orchestra are trademarks of their respective owners. %>
+<% const iconSpriteHref = typeof useIconSprite !== 'undefined' && useIconSprite && typeof productIconSpriteHref !== 'undefined' && productIconSpriteHref ? productIconSpriteHref : null; -%>
+<svg class="<%= typeof iconClass !== 'undefined' ? iconClass : 'h-5 w-5' %> text-green-600" fill="none" stroke="currentColor" stroke-width="1.5" viewBox="0 0 24 24">
+<% if (iconSpriteHref) { -%>
+  <use href="<%= iconSpriteHref %>#xcp-ng"></use>
+<% } else { -%>
+  <rect x="3" y="3" width="18" height="18" rx="3" stroke-linecap="round" stroke-linejoin="round"></rect>
+  <rect x="6.5" y="6.5" width="4.5" height="4.5" rx="1" stroke-linecap="round" stroke-linejoin="round"></rect>
+  <rect x="13" y="6.5" width="4.5" height="4.5" rx="1" stroke-linecap="round" stroke-linejoin="round"></rect>
+  <rect x="6.5" y="13" width="4.5" height="4.5" rx="1" stroke-linecap="round" stroke-linejoin="round"></rect>
+  <rect x="13" y="13" width="4.5" height="4.5" rx="1" stroke-linecap="round" stroke-linejoin="round"></rect>
+<% } -%>
+</svg>

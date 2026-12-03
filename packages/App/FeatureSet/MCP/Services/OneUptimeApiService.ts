@@ -7,7 +7,10 @@ import OneUptimeOperation from "../Types/OneUptimeOperation";
 import ModelType from "../Types/ModelType";
 import { OneUptimeToolCallArgs } from "../Types/McpTypes";
 import McpCredentialUtil, { McpCredentialInput } from "../Types/McpCredential";
-import { generateAllFieldsSelect } from "./SelectFieldGenerator";
+import {
+  generateAllFieldsSelect,
+  withRelatedRecordNames,
+} from "./SelectFieldGenerator";
 import {
   normalizeQueryValues,
   normalizeRecordWriteData,
@@ -605,7 +608,9 @@ export default class OneUptimeApiService {
   /**
    * Normalize a caller-provided select (array of field names or select
    * object) into the API's { field: true } shape, falling back to the
-   * generated default select.
+   * generated default select. Either way, a state, a status or a severity it
+   * asks for comes back with what it is called
+   * (SelectFieldGenerator.withRelatedRecordNames).
    */
   private static resolveSelect(
     select: JSONObject | string[] | undefined,
@@ -620,14 +625,14 @@ export default class OneUptimeApiService {
         }
       }
       if (Object.keys(selectObject).length > 0) {
-        return selectObject;
+        return withRelatedRecordNames(tableName, modelType, selectObject);
       }
     } else if (
       select &&
       typeof select === "object" &&
       Object.keys(select).length > 0
     ) {
-      return select;
+      return withRelatedRecordNames(tableName, modelType, select);
     }
 
     return generateAllFieldsSelect(tableName, modelType);

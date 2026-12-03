@@ -34,7 +34,13 @@
   "footer": {
     "copyright": "OneUptime",
     "contact": "Kontakt",
-    "privacyAndTerms": "Personvern og vilkår"
+    "privacyAndTerms": "Personvern og vilkår",
+    "theme": {
+      "label": "Tema",
+      "light": "Lyst",
+      "dark": "Mørkt",
+      "system": "System"
+    }
   },
   "captcha": {
     "title": "Menneskelig verifisering",
@@ -128,7 +134,10 @@
       "none": "Hvis du mister autentiseringsappen eller sikkerhetsnøkkelen din, må en administrator tilbakestille tofaktorautentisering før du kan logge inn igjen.",
       "generate": "Generer reservekoder",
       "skip": "Hopp over for nå",
-      "generateFailed": "Ingen reservekoder ble returnert. Prøv igjen fra Brukerprofil > Tofaktorautentisering."
+      "generateFailed": "Ingen reservekoder ble returnert. Prøv igjen fra Brukerprofil > Tofaktorautentisering.",
+      "copy": "Kopier koder",
+      "copied": "Kopiert",
+      "copyFailed": "Nettleseren din lot ikke denne siden kopiere kodene. De er markert ovenfor, så du kan kopiere dem selv."
     },
     "magicLink": {
       "title": "Fullfør innloggingen",
@@ -187,7 +196,9 @@
     "submitButton": "Send lenke til tilbakestilling",
     "rememberPasswordPrompt": "Husker du passordet ditt?",
     "loginLink": "Logg inn.",
-    "cannotEmail": "Denne serveren kan ikke sende e-post ennå, så den kan ikke sende deg en lenke for å tilbakestille passordet ditt. Be serveradministratoren om å tilbakestille passordet ditt."
+    "cannotEmail": "Denne serveren kan ikke sende e-post ennå, så den kan ikke sende deg en lenke for å tilbakestille passordet ditt. Be serveradministratoren om å tilbakestille passordet ditt.",
+    "sentTitle": "Sjekk e-posten din",
+    "tryAnotherEmail": "Prøv en annen e-postadresse"
   },
   "magicLink": {
     "title": "Logg inn med en lenke",
@@ -324,6 +335,7 @@
     "closed": "Lukket",
     "conversation": "Samtale",
     "noMessages": "Ingen meldinger ennå. Når du eller teamet skriver, vises meldingene her.",
+    "stateChanged": "Status endret til {{state}}",
     "you": "Deg",
     "theTeam": "Teamet",
     "messageLabel": "Melding",
@@ -331,7 +343,7 @@
     "send": "Send",
     "replyFailed": "Meldingen din kunne ikke sendes. Prøv igjen om noen minutter.",
     "people": "Personer som følger",
-    "peopleDescription": "Alle her kan åpne denne forespørselen og får en e-post når noen skriver.",
+    "peopleDescription": "Alle her kan åpne denne forespørselen og får en e-post når noen skriver eller statusen endres.",
     "submitter": "Sendte skjemaet",
     "addPerson": "Legg til en person",
     "personEmail": "E-post",
@@ -707,6 +719,11 @@
   "Dismiss": "Skjul",
   "Show password": "Vis passord",
   "Hide password": "Skjul passord",
+  "Video": "Video",
+  "Unable to play video.": "Kan ikke spille av videoen.",
+  "Open video": "Åpne video",
+  "[video: {{alt}}]": "[video: {{alt}}]",
+  "[video]": "[video]",
   "This form is not available. It may have been turned off, or the link may be out of date.": "Dette skjemaet er ikke tilgjengelig. Det kan være slått av, eller lenken kan være utdatert.",
   "This form can only be opened from an allowed network.": "Dette skjemaet kan bare åpnes fra et tillatt nettverk.",
   "Too many submissions from your network. Please wait a few minutes and try again.": "For mange innsendinger fra nettverket ditt. Vent noen minutter, og prøv igjen.",

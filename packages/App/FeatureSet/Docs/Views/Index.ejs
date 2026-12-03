@@ -13,7 +13,7 @@
     }) %>
 </head>
 
-<body class="docs-body min-h-full">
+<body id="top" class="docs-body min-h-full">
     <a class="docs-skip-link" href="#docs-content"><%- t('ui.skipToContent') %></a>
     <div id="scroll-progress" class="docs-progress" role="presentation"></div>
 
@@ -55,12 +55,13 @@
             </div>
 
             <!-- Article content (center) -->
-            <div class="min-w-0 flex-auto px-5 py-8 sm:px-6 lg:py-12 lg:ps-10 lg:pe-0 xl:ps-14 xl:pe-8">
-                <div class="mx-auto w-full max-w-[46rem] xl:mx-0">
+            <main id="docs-main" class="min-w-0 flex-auto px-5 py-8 sm:px-6 lg:py-10 lg:px-8 xl:px-10">
+                <div class="mx-auto w-full max-w-[52rem]">
                     <%- include('./Partials/Content.ejs', {
                         category: category,
                         link: link,
                         content: content,
+                        githubPath: typeof githubPath !== 'undefined' ? githubPath : null,
                         t: t,
                         lang: lang,
                         contentLang: typeof contentLang !== 'undefined' ? contentLang : null,
@@ -75,6 +76,7 @@
                     <%- include('./Partials/Pagination.ejs', {
                         prevLink: typeof prevLink !== 'undefined' ? prevLink : null,
                         nextLink: typeof nextLink !== 'undefined' ? nextLink : null,
+                        currentCategory: category,
                         t: t
                     }) %>
 
@@ -83,14 +85,14 @@
                     <%- include('./Partials/OpenSourceCommitment.ejs', { githubPath: githubPath, t: t, lang: lang }) %>
                     <% } %>
                 </div>
-            </div>
+            </main>
 
             <!-- TOC sidebar (at the end) - visible on xl only -->
             <div id="toc-panel" class="max-xl:hidden xl:block xl:w-56 xl:flex-none 2xl:w-64">
                 <nav class="docs-toc docs-scroll py-12 pe-4" aria-labelledby="toc-heading">
                     <h2 id="toc-heading" class="docs-toc__title mb-3"><%- t('ui.onThisPage') %></h2>
                     <ul id="toc-list" role="list"></ul>
-                    <a class="docs-toc__top" href="#docs-header">
+                    <a class="docs-toc__top" href="#top" data-back-to-top>
                         <svg class="h-3.5 w-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
                             <path stroke-linecap="round" stroke-linejoin="round" d="M5 15l7-7 7 7"/>
                         </svg>
@@ -99,6 +101,8 @@
                 </nav>
             </div>
         </div>
+
+        <%- include('./Partials/Footer.ejs', { t: t, lang: lang, helpLinks: typeof helpLinks !== 'undefined' ? helpLinks : null }) %>
     </div>
 
     <%- include('./Partials/SearchModal.ejs', { t: t, searchReport: typeof searchReport !== 'undefined' && searchReport }) %>

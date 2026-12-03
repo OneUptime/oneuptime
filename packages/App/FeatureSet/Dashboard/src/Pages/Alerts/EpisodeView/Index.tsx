@@ -81,13 +81,17 @@ import PageMap from "../../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { getUnsetText } from "../../../Components/Dashboard/Components/DashboardWidgetFallbackWords";
-import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
 import useRecordChannelLinks, {
   getOpenInChatActions,
 } from "../../../Components/Workspace/useRecordChannelLinks";
 import usePassOnPage, {
   PassOnPageControls,
 } from "../../../Components/OnCallPolicy/PassOn/usePassOnPage";
+import useHeroPostUpdate, {
+  HeroPostUpdateControls,
+} from "../../../Components/EventNotes/useHeroPostUpdate";
+import { getAlertEpisodePrivateNoteKind } from "../../../Components/EventNotes/NoteKinds/AlertEpisodeNoteKinds";
 import { OnCallPageRecordType } from "Common/Types/OnCallDutyPolicy/OnCallPagePassOn";
 import RecordChannelMembersCard from "../../../Components/Workspace/RecordChannelMembersCard";
 import {
@@ -361,6 +365,20 @@ const AlertEpisodeView: FunctionComponent<
     },
   });
 
+  // Hero "Add Note" action: parity with single Alert overview header.
+  const heroPostUpdate: HeroPostUpdateControls = useHeroPostUpdate({
+    actionId: "episode-post-update-btn",
+    actionLabel: translationKey("Add Note"),
+    privateNoteKind: getAlertEpisodePrivateNoteKind({
+      alertEpisodeId: modelId,
+    }),
+    onPosted: () => {
+      setContentRefreshToken((token: number): number => {
+        return token + 1;
+      });
+    },
+  });
+
   if (loadedModelId !== modelIdString) {
     return (
       <EventOverviewSkeleton statCount={4} loadingText="Loading episode" />
@@ -454,9 +472,13 @@ const AlertEpisodeView: FunctionComponent<
         peopleFacts={peopleFacts}
         secondaryActions={[
           ...passOn.actions,
+          ...heroPostUpdate.actions,
           ...getOpenInChatActions(channelLinks),
         ]}
         refreshToken={headerRefreshToken}
+        onPostUpdate={
+          heroPostUpdate.canPostUpdate ? heroPostUpdate.openComposer : undefined
+        }
         onActionComplete={async () => {
           // The change also moved the member alerts; reload what shows them.
           setContentRefreshToken((token: number): number => {
@@ -471,6 +493,7 @@ const AlertEpisodeView: FunctionComponent<
         }}
       />
       {passOn.dialog}
+      {heroPostUpdate.dialog}
 
       {refreshError && (
         <div

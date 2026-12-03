@@ -86,6 +86,12 @@ const DASHBOARD: string = "packages/App/FeatureSet/Dashboard/src";
  */
 export const LONG_FORMS_WITHOUT_STEPS: Array<ListedForm> = [
   {
+    file: `${DASHBOARD}/Pages/Incidents/View/Postmortem.tsx`,
+    form: "CardModelDetail: Postmortem Publishing",
+    reason:
+      "The postmortem itself is written on its page, together (#12070); its publishing asks two things, its files and whether the status page shows it. Notify Subscribers and Published At follow the switch only while it is on, so most saves are two fields. The scan reads the postmortem form it is made from, note included.",
+  },
+  {
     file: `${DASHBOARD}/Pages/ScheduledMaintenanceEvents/View/Index.tsx`,
     form: "CardModelDetail: Affected Resources",
     reason:

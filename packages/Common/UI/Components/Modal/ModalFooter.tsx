@@ -14,6 +14,8 @@ import React, {
 export interface ComponentProps {
   onClose?: undefined | (() => void) | undefined;
   submitButtonText?: undefined | string;
+  submitShortcutHint?: string | undefined;
+  submitAriaKeyShortcuts?: string | undefined;
   onSubmit?: (() => void) | undefined;
   submitButtonStyleType?: undefined | ButtonStyleType;
   closeButtonStyleType?: undefined | ButtonStyleType;
@@ -209,6 +211,9 @@ const ModalFooter: FunctionComponent<ComponentProps> = (
             }
             dataTestId="modal-footer-submit-button"
             className={MODAL_FOOTER_BUTTON_CLASS_NAME}
+            shortcutHint={props.submitShortcutHint}
+            isShortcutHintVisualOnly={Boolean(props.submitShortcutHint)}
+            ariaKeyShortcuts={props.submitAriaKeyShortcuts}
           />
         ) : (
           <></>

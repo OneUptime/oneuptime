@@ -5813,7 +5813,7 @@ async function chooseRange(page: Page, label: string): Promise<void> {
   await page.getByTestId("log-time-range-picker-button").click();
   await page
     .getByTestId("log-time-range-picker-dropdown")
-    .getByRole("button", { name: label, exact: true })
+    .getByRole("radio", { name: label, exact: true })
     .click();
 }
 

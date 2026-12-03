@@ -1,9 +1,11 @@
 # Efteranalyser
 
-En efteranalys är genomgången efter en incident: vad som hände, varför, vad det kostade dina användare och vad som ändras nu. I OneUptime skriver du den på själva incidenten. Den kan börja från din egen mall eller från ett utkast av OneUptime AI, och den kan publiceras på din statussida som incidentens avslutande uppdatering. Varje efteranalys har också en status, och **Incidenter → Efteranalyser** visar efteranalysen för varje incident, så att du ser vilka som fortfarande saknas.
+En efteranalys är genomgången efter en incident: vad som hände, varför, vad det kostade dina användare och vad som ändras nu. I OneUptime skriver du den på själva incidenten. Ditt team skriver den tillsammans: alla som har den öppen ser varje ändring medan den skrivs, och kan kommentera dess ord och nämna de personer den behöver. Den kan börja från din egen mall eller från ett utkast av OneUptime AI, och den kan publiceras på din statussida som incidentens avslutande uppdatering. Varje efteranalys har också en status, och **Incidenter → Efteranalyser** visar efteranalysen för varje incident, så att du ser vilka som fortfarande saknas.
 
 :::cards
-- [Skriv en efteranalys](#skriv-en-efteranalys): På incidentens sida Efteranalys, i fem steg.
+- [Skriv en efteranalys](#skriv-en-efteranalys): På incidentens sida Efteranalys, tillsammans och i realtid.
+- [Kommentera och nämn personer](#kommentera-och-nämn-personer): Diskutera dess ord och ta in de personer den behöver.
+- [Versionshistorik](#versionshistorik): Varje tidigare version, att jämföra och återställa.
 - [Börja från en mall eller ett AI-utkast](#börja-från-en-mall-eller-ett-ai-utkast): Din disposition, eller en som OneUptime AI fyller i.
 - [Publicera den på din statussida](#publicera-den-på-din-statussida): Visa den för kunderna och meddela prenumeranter en gång.
 - [Följ hur långt varje efteranalys har kommit](#följ-hur-långt-varje-efteranalys-har-kommit): Inte påbörjad, Utkast, Slutförd eller en egen status.
@@ -14,13 +16,13 @@ En efteranalys är genomgången efter en incident: vad som hände, varför, vad 
 
 ## Hur en efteranalys kommer till
 
-En efteranalys har tre delar, alla på incidenten: anteckningen, skriven i Markdown; dess bilagor, som skärmbilder och rapporter; och om den visas på din statussida. De finns på incidentens sida **Efteranalys**, under **Utredning** i dess sidomeny. En efteranalys har också en status, som säger hur långt den har kommit, och ägare: incidentens ägare.
+En efteranalys har tre delar, alla på incidenten: det den säger, som ditt team skriver tillsammans och som OneUptime sparar som incidentens anteckning för efteranalys, i Markdown; dess bilagor, som skärmbilder och rapporter; och om den visas på din statussida. De finns på incidentens sida **Efteranalys**, under **Utredning** i dess sidomeny. Det den säger finns på kortet **Efteranalys**, med dess kommentarer och dess tidigare versioner; dess bilagor och statussidan finns på kortet **Publicering** under det. En efteranalys har också en status, som säger hur långt den har kommit, och ägare: incidentens ägare.
 
 ```mermaid title="Från en löst incident till en publicerad efteranalys"
 flowchart TB
     R["Incidenten är löst"] --> A["OneUptime AI skriver ett<br/>utkast, när utkast<br/>är påslagna"]
     R --> W["Eller så börjar du: tom,<br/>mall eller AI"]
-    A --> E["Ditt team redigerar den"]
+    A --> E["Ditt team skriver den<br/>tillsammans"]
     W --> E
     E --> P{"Publicera på<br/>statussidan?"}
     P -->|"Ja"| S["Statussidan visar den"]
@@ -33,44 +35,73 @@ flowchart TB
 :::steps
 ### Öppna efteranalysen
 
-Öppna incidenten och klicka på **Efteranalys** under **Utredning** i dess sidomeny. Kortet **Efteranalys** visar efteranalysens **Status** och **Ägare**, anteckningen, bilagorna och om efteranalysen visas på statussidan. **Lägg till ägare** bredvid ägarna gör en person eller ett team i projektet till ägare av incidenten direkt där.
+Öppna incidenten och klicka på **Efteranalys** under **Utredning** i dess sidomeny. Kortet **Efteranalys** visar efteranalysens **Status** och **Ägare**, och sedan, under dem, de fakta från incidenten som den skrivs utifrån: **Allvarlighetsgrad**, **Startade** (när incidenten startade), **Tid till bekräftelse** och **Tid till lösning**. Medan incidenten fortfarande är öppen visas också **Varade** (hur länge den har pågått hittills). När den är löst visas **Varade** bara om den öppnades igen och löstes på nytt, eftersom värdet annars är detsamma som tiden till lösning. **Lägg till ägare** bredvid ägarna gör en person eller ett team i projektet till ägare av incidenten direkt där.
 
-### Klicka på Skriv efteranalys
+### Börja skriva
 
-Dialogen **Skriv efteranalys** öppnas på sitt första steg, **Efteranalys**. När efteranalysen är skriven heter kortets knapp **Redigera obduktionsanteckning**, och den öppnar samma steg.
+Klicka i efteranalysen, under fakta, och skriv. Markera ord för att formatera dem: en meny ovanför dem, eller under dem på en pekskärm, erbjuder **Fet**, **Kursiv**, **Genomstruken**, **Kod** och **Länk**. Rubriker, listor, uppgiftslistor, tabeller och citat är block. Skriv `/` för att lägga till ett block: **Incidentens tidslinje** infogar incidentens tillståndsändringar och anteckningar som en tabell, den äldsta först, och **Avsnitt för efteranalys** de avsnitt som en efteranalys besvarar, från sammanfattningen till lärdomarna, vart och ett med en rad som säger vad som hör hemma där. Så länge efteranalysen är tom erbjuder **Börja med**, under den, samma sak, och dessutom en mall eller ett utkast av OneUptime AI: se [Börja från en mall eller ett AI-utkast](#börja-från-en-mall-eller-ett-ai-utkast).
 
-### Skriv anteckningen och bifoga filer
+### Skriv den tillsammans
 
-Skriv **Anteckning för efteranalys** i Markdown: vad som hände, konsekvenserna, hur det löstes och uppföljningen. Lägg till skärmbilder, rapporter eller tidslinjer under **Bilagor för efteranalys**.
+Alla som har efteranalysen öppen kan skriva i den samtidigt: varje ändring syns för de andra medan den skrivs, med skribentens markör och namn. Kortets rubrikrad visar vilka fler som har den öppen, och om dina ändringar sparas: **Sparar…** och sedan **Sparad**.
 
-### Välj om den ska publiceras
+### Bifoga filer
 
-Klicka på **Nästa**. På steget **Statussida** är **Publicera på statussidan** avstängt, så efteranalysen stannar i ditt team. För att visa den för kunderna, se [Publicera den på din statussida](#publicera-den-på-din-statussida).
-
-### Spara efteranalysen
-
-Klicka på **Spara ändringar**. Kortet visar anteckningen och bilagorna. Efteranalysens status flyttas från **Inte påbörjad** till **Utkast**: se [Så flyttas en efteranalys](#så-flyttas-en-efteranalys).
+Skärmbilder, rapporter och tidslinjer läggs på kortet **Publicering**, under efteranalysen: klicka på **Redigera publicering**, lägg till dem under **Bilagor för efteranalys** och klicka på **Spara ändringar**.
 :::
 
-Varje ändring av anteckningen registreras i incidentens flöde och postas i incidentens Slack- eller Microsoft Teams-kanal om den har en. Så länge efteranalysen inte är publicerad får ingen prenumerant på statussidan höra om den.
+Det finns ingen Spara-knapp: varje ändring sparas medan den skrivs. Incidentens anteckning för efteranalys följer med tre sekunder efter att skrivandet gör en paus, och minst var 20:e sekund medan det pågår, så att statussidan, OneUptime AI och API:et läser det som ditt team har skrivit. De första orden flyttar efteranalysens status från **Inte påbörjad** till **Utkast**: se [Så flyttas en efteranalys](#så-flyttas-en-efteranalys).
 
-Att skriva en efteranalys kräver rollen Projektägare, Projektadministratör, Projektmedlem, Incidentadministratör eller Incidentmedlem, eller en anpassad roll med behörigheten Edit Incident. Alla som kan läsa incidenten kan läsa dess efteranalys.
+En redigeringssession slutar när ingen har redigerat efteranalysen på två minuter. En session som ändrade den registreras en gång i incidentens flöde, med efteranalysen som den lyder då, och postas i incidentens Slack- eller Microsoft Teams-kanal om den har en. Den sparas också som en version: se [Versionshistorik](#versionshistorik). Så länge efteranalysen inte är publicerad får ingen prenumerant på statussidan höra om den.
+
+Att skriva en efteranalys kräver rollen Projektägare, Projektadministratör, Projektmedlem, Incidentadministratör eller Incidentmedlem, eller en anpassad roll med behörigheten Edit Incident. Alla som kan läsa incidenten kan läsa dess efteranalys. Den som inte kan skriva i den ser **Endast visning** i kortets rubrikrad, och efteranalysen som den är skriven.
+
+## Kommentera och nämn personer
+
+Diskutera efteranalysen där den skrivs. **Kommentarer**, bredvid efteranalysen på en bred skärm och annars under den, visar de öppna trådarna: först de som gäller efteranalysens ord, i den ordning orden kommer, och sedan de som gäller hela efteranalysen. Panelen visas så länge det finns öppna trådar, och knappen i kortets rubrikrad som räknar dem, **Visa kommentarer** eller **Dölj kommentarer**, visar och döljer den.
+
+- För att kommentera några ord markerar du dem och klickar på **Kommentar** i menyn ovanför dem. Orden förblir markerade så länge tråden är öppen: klicka på dem för att öppna tråden, eller klicka på trådens citat av dem för att hitta dem.
+- För att kommentera hela efteranalysen klickar du på **Kommentera efteranalysen**, plusknappen högst upp i **Kommentarer**. På en efteranalys som ingen har kommenterat ännu öppnar **Visa kommentarer** panelen **Kommentarer** med rutan för den första kommentaren.
+- **Svar**, under en tråd, besvarar den, och **Lös**, bocken på dess första kommentar, stänger den. **Visa lösta trådar** visar de stängda, var och en med vem som löste den, och **Öppna igen**, där **Lös** fanns, öppnar en av dem på nytt.
+- I en kommentars meny **⋯** kan dess skribent välja **Redigera**, och dess skribent, en Projektägare eller en Projektadministratör kan välja **Ta bort**. Att ta bort kommentaren som inleder en tråd tar också bort dess svar.
+
+För att nämna någon skriver du `@` och en del av namnet, i efteranalysen eller i en kommentar, och väljer personen bland projektets personer. De som nämns får besked via e-post och push, med orden runt omnämnandet och en länk till efteranalysen, om de inte ändrar sin inställning **Nämnd i en efteranalys** under **Användarinställningar → Aviseringsinställningar**, på fliken **Incidenter**.
+
+- En kommentar meddelar de personer den nämner inom en minut, var och en en gång, även om den redigeras senare.
+- Efteranalysen meddelar dem när dess redigeringssession slutar, så ett namn som skrivs och tas bort igen meddelar ingen, och den som den redan har nämnt får inte besked igen.
+- Bara medlemmar i projektet som kan läsa incidenten får besked, aldrig den som nämnde dem.
+
+Att kommentera kräver rollen Projektägare, Projektadministratör, Projektmedlem, Incidentadministratör eller Incidentmedlem, eller en anpassad roll med motsvarande behörighet för efteranalyskommentarer: Create Postmortem Comment för att kommentera och svara, Edit Postmortem Comment för att redigera dina egna kommentarer och för att lösa trådar eller öppna dem igen, och Delete Postmortem Comment för att ta bort dina egna. Att läsa kommentarer kräver samma sak som att läsa incidenten. En privat incidents kommentarer är, precis som incidenten, bara synliga för användarna som äger den, medlemmarna i teamen som äger den, Projektadministratörer och Projektägare.
+
+## Versionshistorik
+
+**Versionshistorik**, i menyn **⋯** på kortet **Efteranalys**, visar efteranalysens tidigare versioner, den nyaste först:
+
+- en varje gång en redigeringssession som ändrade den slutar, med när den slutade och vem som redigerade sist;
+- en märkt **Innan den ersattes** varje gång en mall, ett AI-utkast eller en återställning ersatte det den sa;
+- de som ditt team har sparat. För att spara en skriver du ett namn ovanför **Spara version**, till exempel **Skickad till kunden**, och klickar på knappen: versionen behåller efteranalysen som den lyder nu.
+
+Klicka på en version för att läsa den: **Ändringar sedan dess** visar de rader som har lagts till och tagits bort sedan dess, och **Som den löd** visar versionen som den var. **Återställ den här versionen** får efteranalysen att lyda som den gjorde då, för alla som skriver i den. Det den sa precis innan sparas först som en version, så att även en återställning kan ångras.
+
+För att ta med efteranalysen någon annanstans öppnar du samma meny **⋯**: **Kopiera som Markdown** kopierar den som den lyder nu, och **Ladda ner Markdown** sparar den som en fil som är uppkallad efter incidenten, till exempel `incident-42-postmortem.md`. Alla som kan läsa efteranalysen kan göra båda.
+
+Att spara en version kräver rollen Projektägare, Projektadministratör, Projektmedlem, Incidentadministratör eller Incidentmedlem, eller en anpassad roll med behörigheten Create Postmortem Version, och att återställa en kräver dessutom att man kan skriva efteranalysen. Att läsa versioner kräver samma sak som att läsa incidenten. En version ändras aldrig, och bara Projektägare och Projektadministratörer kan ta bort en, via API:et.
 
 ## Börja från en mall eller ett AI-utkast
 
-Två knappar fyller i anteckningen åt dig. Så länge inget är skrivet står de bredvid **Skriv efteranalys**: **Börja från mall**, så snart projektet har en mall för efteranalys, och **Generate with AI**. När efteranalysen är skriven finns de i menyn **⋯** bredvid **Redigera obduktionsanteckning**, som **Tillämpa mall** och **Generate with AI**. Båda öppnar samma redigerare, med anteckningen ifylld och resten av efteranalysen oförändrad. Ingenting sparas förrän du klickar på **Spara ändringar**, så läs anteckningen och rätta den först.
+**Tillämpa mall** och **Generate with AI** fyller i efteranalysen åt dig. De finns i menyn **⋯** på kortet **Efteranalys**, och i **Börja med**, under efteranalysen, så länge den är tom: **Tillämpa mall** så snart projektet har en mall för efteranalys, och **Generate with AI** så länge AI är påslaget för projektet. En tom efteranalys tar emot mallen eller utkastet direkt, för alla som skriver i den: läs den och ändra den som du skulle ändra dina egna ord. En skriven efteranalys frågar först, med **Ersätta efteranalysen?**: **Ersätt** ersätter det den säger för alla som skriver i den, och behåller det den sa i dess versionshistorik, märkt **Innan den ersattes**, så att du kan återställa det. Se [Versionshistorik](#versionshistorik).
 
 ### Tillämpa en mall
 
 **Tillämpa mall** visas så snart projektet har en mall för efteranalys. Du skapar dem under **Incidenter → Inställningar → Postmortem-mallar**: se [Postmortem-mallar](/docs/incidents/settings#mallar-för-efteranalys). På OneUptime Cloud kräver mallar Growth-planen.
 
-Klicka på **Börja från mall**, eller på **Tillämpa mall** i menyn **⋯**, välj en under **Välj mall** i dialogen **Tillämpa mall för efteranalys** och klicka på **Tillämpa mall**. Har projektet bara en mall är den redan vald.
+Klicka på **Tillämpa mall**, välj en under **Välj mall** i dialogen **Tillämpa mall för efteranalys** och klicka på **Tillämpa mall**. Har projektet bara en mall är den redan vald.
 
 ### Generera den med AI
 
 Klicka på **Generate with AI**. Dialogen **Skapa efteranalys med AI** erbjuder en disposition under **Välj mall**: **Standard Postmortem**, **Detailed Technical Postmortem** eller **Brief Postmortem**, och sedan dina egna mallar för efteranalys. **Template Preview** visar dispositionen, och du kan ändra den innan du genererar.
 
-Klicka på **Generate with AI** längst ned i dialogen. OneUptime AI läser incidenten (dess beskrivning, grundorsak och åtgärd, dess statustidslinje, dess offentliga och privata anteckningar, meddelandena i dess Slack- eller Microsoft Teams-kanal och vad som sades i [dess samtal](/docs/workspace-connections/video-calls#transkriptioner-av-samtal)) och skriver efteranalysen enligt din disposition. Sedan öppnas redigeraren med resultatet.
+Klicka på **Generate with AI** längst ned i dialogen. OneUptime AI läser incidenten (dess beskrivning, grundorsak och åtgärd, dess statustidslinje, dess offentliga och privata anteckningar, meddelandena i dess Slack- eller Microsoft Teams-kanal och vad som sades i [dess samtal](/docs/workspace-connections/video-calls#transkriptioner-av-samtal)) och skriver efteranalysen enligt din disposition. Den läggs in precis som en mall.
 
 Att generera kräver att AI är påslaget för projektet, under **Projektinställningar → AI → AI-funktioner**, och en LLM-leverantör: se [LLM-leverantörer](/docs/ai/llm-provider). Det kräver också rollen Projektägare eller Projektadministratör, eller en anpassad roll med behörigheten Edit Incident: andra roller kan skriva efteranalysen men inte generera den.
 
@@ -96,12 +127,12 @@ Utan regler får varje löst incident ett utkast i OneUptime AI:s standardupplä
 
 ## Publicera den på din statussida
 
-En publicerad efteranalys är incidentens avslutande uppdatering för dina kunder: statussidan visar anteckningen, framhävd i incidentens tidslinje, med dess bilagor att ladda ned.
+En publicerad efteranalys är incidentens avslutande uppdatering för dina kunder: statussidan visar anteckningen, framhävd i incidentens tidslinje, med dess bilagor att ladda ned. Medan den är publicerad når det som ditt team skriver även statussidan, några sekunder efter att skrivandet gör en paus.
 
 :::steps
-### Öppna steget Statussida
+### Klicka på Redigera publicering
 
-Klicka på **Redigera obduktionsanteckning** och sedan på **Nästa** för att komma till steget **Statussida**.
+Klicka på **Redigera publicering** på kortet **Publicering**, under efteranalysen. Dialogen frågar efter allt på en sida: **Bilagor för efteranalys**, och sedan **Publicera på statussidan**, som är avstängt från början, så att efteranalysen stannar i ditt team.
 
 ### Slå på Publicera på statussidan
 
@@ -215,7 +246,7 @@ Att läsa åtgärdspunkter kräver samma sak som att läsa incidenten. Att lägg
 
 ## Efteranalyser för episoder
 
-En incidentepisod har också en sida **Efteranalys**, under **Utredning**: en genomgång för varje incident i episoden. Klicka på **Redigera obduktion** för att skriva den. **Tillämpa mall** och **Generate with AI** fungerar som på en incident, och AI läser episoden och dess medlemsincidenter.
+En incidentepisod har också en sida **Efteranalys**, under **Utredning**: en genomgång för varje incident i episoden. Klicka på **Redigera obduktion** för att skriva den och på **Spara ändringar** för att spara den: en episods efteranalys skrivs i en dialog, inte tillsammans, och har varken kommentarer eller versionshistorik. **Tillämpa mall** och **Generate with AI**, på dess kort, öppnar den dialogen med efteranalysen ifylld, så att du kan läsa och ändra den innan du sparar, och AI läser episoden och dess medlemsincidenter.
 
 En episods efteranalys är bara anteckningen: den har inga bilagor, och ingen statussida visar den. OneUptime AI skriver inget utkast av sig själv när en episod löses. Att generera en kräver rollen Projektägare eller Projektadministratör, eller en anpassad roll med behörigheten Edit Incident Episode. Den har inte heller någon status, och listan över efteranalyser utelämnar den.
 
@@ -227,17 +258,25 @@ En efteranalys är en uppsättning fält på incidenten, som läses och skrivs v
 
 | Fält | Vad det är |
 | --- | --- |
-| `postmortemNote` | Anteckningen, i Markdown. |
+| `postmortemNote` | Det som efteranalysen säger, i Markdown, så som ditt team senast skrev den. |
 | `showPostmortemOnStatusPage` | Om efteranalysen är publicerad på dina statussidor. Börjar som `false`. |
 | `notifySubscribersOnPostmortemPublished` | Om prenumeranter får besked när den publiceras. Börjar som `true`. |
 | `postmortemPostedAt` | Tiden som statussidan visar bredvid den. |
 | `postmortemStatusId` | Efteranalysens status: en av projektets statusar, under `/api/incident-postmortem-status`. |
 
-Att skriva `showPostmortemOnStatusPage` som `true` över en skriven `postmortemNote` publicerar efteranalysen, precis som dialogen gör. Det flyttar också efteranalysen till **Slutförd**, om inte samma skrivning sätter `postmortemStatusId`.
+En `postmortemNote` som skrivs via API:et slås samman med efteranalysen som ditt team skriver: varje öppen redigerare visar den direkt, och ändringar som ännu inte finns i anteckningen behålls. Incidentens flöde registrerar den direkt.
+
+Att skriva `showPostmortemOnStatusPage` som `true` över en skriven `postmortemNote` publicerar efteranalysen, precis som **Redigera publicering** gör. Det flyttar också efteranalysen till **Slutförd**, om inte samma skrivning sätter `postmortemStatusId`.
+
+Kommentarerna till en efteranalys är egna poster, under `/api/incident-postmortem-comment`: var och en med sitt `incidentId`, sin `note`, `threadId` för kommentaren som den svarar på, `quotedText` som den lämnades på, `mentionedUserIds` som den meddelar och, på kommentaren som inleder en tråd, `isResolved`. Dess versioner finns under `/api/incident-postmortem-version`: var och en med `incidentId`, `markdown`, `name` och `kind` (`Saved`, `EditingSession` eller `BeforeReplace`). En version som du skapar behåller efteranalysen som den lyder i det ögonblicket, oavsett vilken `markdown` du skickar.
 
 Åtgärdspunkterna i en efteranalys är egna poster, under `/api/incident-postmortem-action-item`: var och en med `incidentId`, `title`, `description`, `ownerUserId`, `dueDate` och `status` (`Open`, `Done` eller `WontDo`). Arbetsflöden kan starta när en åtgärdspunkt skapas, ändras eller tas bort.
 
 ## Felsökning
+
+:::details Efteranalysen säger Offline eller Inte sparat
+**Offline** betyder att sidan har tappat anslutningen till OneUptime. Fortsätt skriva: dina ändringar stannar på sidan och skickas när anslutningen är tillbaka, då den säger **Sparad** igen. **Inte sparat** betyder att OneUptime inte sparade dina senaste ändringar: du kan inte längre ändra efteranalysen, eller så är den för stor för att sparas, och dess verktygstips säger vilket. Innan du lämnar sidan kopierar du det du har skrivit med **Kopiera som Markdown**. En efteranalys som är för stor för att sparas sparas igen när du tar bort en del av den.
+:::
 
 :::details Tillämpa mall finns inte på kortet
 Projektet har ännu ingen mall för efteranalys, eller så kan din roll inte läsa dem. Skapa en under **Incidenter → Inställningar → Postmortem-mallar**. På OneUptime Cloud kräver mallar Growth-planen.

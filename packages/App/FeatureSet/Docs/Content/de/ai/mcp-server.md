@@ -41,7 +41,7 @@ Der Server ist zustandslos: Er vergibt keine Sitzungs-IDs, und jede Anfrage steh
 - **Geplante Wartung**: Wartungsereignisse anlegen und verwalten.
 - **Telemetrie**: Logs, Metriken, Traces, Ausnahmen, Monitor-Logs, Sicherheitsereignisse und mehr abfragen, nur lesend.
 
-Es gibt Tools zum Anlegen, Abrufen, Auflisten, Aktualisieren, Löschen und Zählen für 66 Arten von Datensätzen, Tools zum Auflisten und Zählen für 9 Arten von Telemetrie und Tools speziell für die Vorfallreaktion. Eine Art von Datensatz ohne ein Feld, das Sie nach dem Anlegen ändern können, etwa die Verknüpfung eines Vorfalls mit einer Warnung, hat kein Tool zum Aktualisieren. Nur lesende Tools tragen `readOnlyHint` und jedes Tool, das etwas ändert, trägt `destructiveHint`, sodass ein Client nur lesende Aufrufe selbstständig ausführen und Sie vor jeder Änderung fragen kann. `openWorldHint` kennzeichnet die Tools, die über Ihr Projekt hinausreichen: die Tools für öffentliche Statusseiten; die Änderungen, die auf einer Statusseite angezeigt und an ihre Abonnenten gesendet werden, etwa ein neuer Vorfall, eine Änderung seines Zustands oder eine öffentliche Notiz; Einladungen, die per E-Mail an Personen gehen, die noch nicht zu Ihrem Projekt gehören müssen; und die Tools, die einen Monitor, einen Datenspeicher oder ein BI-Tool anlegen oder ändern, da OneUptime danach die Adresse erreicht, die Sie angeben. Ein fehlgeschlagener Tool-Aufruf kommt als Tool-Ergebnis zurück (`isError: true`) mit einem `statusCode`, den Details und einem Vorschlag, nicht als MCP-Protokollfehler, sodass der Agent den Fehler lesen und sich selbst korrigieren kann. Standardmäßig gibt `tools/list` das kuratierte `core`-Toolset (unter 60 Tools) zurück, damit IDE-Clients innerhalb ihrer Tool-Limits bleiben; hängen Sie `?toolsets=core,incidents,monitors,telemetry` oder `?toolsets=all` an, um die angezeigten Tool-Gruppen auszuwählen. Datums- und Farbfelder akzeptieren einfache ISO-8601-Zeichenketten (`"2026-07-04T00:00:00Z"`) und Hex-Farben (`"#ff0000"`) ebenso wie typisierte Objekte.
+Es gibt Tools zum Anlegen, Abrufen, Auflisten, Aktualisieren, Löschen und Zählen für 68 Arten von Datensätzen, Tools zum Auflisten und Zählen für 9 Arten von Telemetrie und Tools speziell für die Vorfallreaktion. Eine Art von Datensatz ohne ein Feld, das Sie nach dem Anlegen ändern können, etwa die Verknüpfung eines Vorfalls mit einer Warnung, hat kein Tool zum Aktualisieren. Nur lesende Tools tragen `readOnlyHint` und jedes Tool, das etwas ändert, trägt `destructiveHint`, sodass ein Client nur lesende Aufrufe selbstständig ausführen und Sie vor jeder Änderung fragen kann. `openWorldHint` kennzeichnet die Tools, die über Ihr Projekt hinausreichen: die Tools für öffentliche Statusseiten; die Änderungen, die auf einer Statusseite angezeigt und an ihre Abonnenten gesendet werden, etwa ein neuer Vorfall, eine Änderung seines Zustands oder eine öffentliche Notiz; Einladungen, die per E-Mail an Personen gehen, die noch nicht zu Ihrem Projekt gehören müssen; und die Tools, die einen Monitor, einen Datenspeicher oder ein BI-Tool anlegen oder ändern, da OneUptime danach die Adresse erreicht, die Sie angeben. Ein fehlgeschlagener Tool-Aufruf kommt als Tool-Ergebnis zurück (`isError: true`) mit einem `statusCode`, den Details und einem Vorschlag, nicht als MCP-Protokollfehler, sodass der Agent den Fehler lesen und sich selbst korrigieren kann. Standardmäßig gibt `tools/list` das kuratierte `core`-Toolset (bis zu 60 Tools) zurück, damit IDE-Clients innerhalb ihrer Tool-Limits bleiben; hängen Sie `?toolsets=core,incidents,monitors,telemetry` oder `?toolsets=all` an, um die angezeigten Tool-Gruppen auszuwählen. Datums- und Farbfelder akzeptieren einfache ISO-8601-Zeichenketten (`"2026-07-04T00:00:00Z"`) und Hex-Farben (`"#ff0000"`) ebenso wie typisierte Objekte.
 
 ## Bevor Sie beginnen
 
@@ -80,6 +80,23 @@ Fügen Sie dies Ihrer MCP-Konfiguration hinzu (wo sie liegt, steht unter [VS Cod
   "mcpServers": {
     "oneuptime": {
       "url": "https://oneuptime.com/mcp"
+    }
+  }
+}
+```
+@tab ChatGPT
+Öffnen Sie in ChatGPT Einstellungen > Apps & Konnektoren, wählen Sie Erstellen und geben Sie `https://oneuptime.com/mcp` ein. ChatGPT bittet Sie, sich bei OneUptime anzumelden, sobald es Ihre Daten zum ersten Mal braucht.
+@tab Codex CLI
+```bash
+codex mcp add oneuptime --url https://oneuptime.com/mcp
+```
+Führen Sie dann `codex mcp login oneuptime` aus, um sich anzumelden.
+@tab Windsurf
+```json
+{
+  "mcpServers": {
+    "oneuptime": {
+      "serverUrl": "https://oneuptime.com/mcp"
     }
   }
 }
@@ -205,6 +222,32 @@ Die Eingabevariable mit `"password": true` fragt beim Start des Servers nach dem
   "mcpServers": {
     "oneuptime": {
       "url": "https://oneuptime.com/mcp",
+      "headers": {
+        "x-api-key": "your-api-key-here"
+      }
+    }
+  }
+}
+```
+@tab ChatGPT
+```json
+{
+  "url": "https://oneuptime.com/mcp",
+  "headers": {
+    "x-api-key": "your-api-key-here"
+  }
+}
+```
+@tab Codex CLI
+```bash
+codex mcp add oneuptime --url https://oneuptime.com/mcp --header "x-api-key: your-api-key-here"
+```
+@tab Windsurf
+```json
+{
+  "mcpServers": {
+    "oneuptime": {
+      "serverUrl": "https://oneuptime.com/mcp",
       "headers": {
         "x-api-key": "your-api-key-here"
       }
@@ -341,6 +384,8 @@ Das Tool **`oneuptime_whoami`** gibt das Projekt zurück, zu dem Ihre Zugangsdat
 
 Das Tool **`get_setup_health`** prüft, was im Projekt falsch konfiguriert ist oder fehlt (Monitore ohne Bereitschaftsrichtlinie, unbestätigte Benachrichtigungsmethoden, getrennte Sonden, Statusseiten ohne Monitore) und gibt die empfohlene Lösung für jeden Befund zurück. Es ändert nichts.
 
+Das Tool **`oneuptime_call_read_tool`** führt jedes schreibgeschützte Projekt-Tool aus, das über `oneuptime_list_resources` gefunden wird — etwa `list_security_events`, `get_runbook` oder `get_data_table_lineage` — auch wenn es nicht direkt im Standard-Toolset `core` aufgeführt ist. Übergeben Sie `tool` und ein optionales Objekt `arguments`. Es ändert nichts und lehnt Schreib-Tools ab; verbinden Sie sich mit `?toolsets=all` oder einem Bereichs-Toolset, um Schreib-Tools außerhalb von `core` aufzurufen.
+
 Das Tool **`get_data_table_freshness`** sagt einem Agenten, ob eine Tabelle, die Data Observability überwacht, aktuell ist, bevor er ihre Daten verwendet: aktuell oder verspätet gemessen am eigenen Rhythmus der Tabelle, wann sie sich zuletzt geändert hat, ihre offenen Alerts und wie der letzte Lauf jeder Pipeline verlief, die sie schreibt. Übergeben Sie `table` als `schema.table`, nur den Namen der Tabelle oder ihre ID. Es ändert nichts.
 
 Das Tool **`get_data_table_lineage`** sagt einem Agenten, woraus eine überwachte Tabelle erstellt wird und was aus ihr erstellt wird, bevor er die Tabelle ändert oder ihren Daten vertraut: die vor- und nachgelagerten Tabellen, die verspätet oder gelöscht sind, offene Alerts haben oder deren Pipeline beim letzten Lauf fehlgeschlagen ist, die nächsten zuerst, jede mit der Zahl der Schritte bis zu ihr, dann die übrigen, die Pipelines, die ihre Quellen von außerhalb laden, und die BI-Dashboards, die auf ihr aufbauen. Es geht drei Schritte in jede Richtung, mit `depth` bis zu fünf. Übergeben Sie `table` wie für `get_data_table_freshness`. Es ändert nichts.
@@ -410,7 +455,7 @@ Die anderen `list_`-Tools, für Vorfälle, Monitore und jede andere Art von Date
 
 ## Feldauswahl und Paginierung
 
-Die Tools `get_` und `list_` nehmen ein optionales Array `select` mit Feldnamen entgegen. Standardmäßig kommt jedes lesbare Feld zurück, außer den schweren (JSON, sehr langer Text und HTML-Spalten), die in `select` angefordert werden müssen.
+Die Tools `get_` und `list_` nehmen ein optionales Array `select` mit Feldnamen entgegen. Standardmäßig kommt jedes lesbare Feld zurück, außer den schweren (JSON, sehr langer Text und HTML-Spalten), die in `select` angefordert werden müssen. Ein Zustand, ein Status oder ein Schweregrad kommt mit seinem Namen neben seiner ID zurück: `currentIncidentState` eines Vorfalls als `{"_id": ..., "name": "Resolved", "isResolvedState": true}`, sein `incidentSeverity` mit seinem `name`, Zustand und Schweregrad einer Warnung ebenso, und `currentMonitorStatus` eines Monitors mit der Angabe, ob er betriebsbereit oder offline ist. So kann ein Agent allein mit `list_incidents` sagen, welche Vorfälle noch offen sind und wie schwer jeder ist.
 
 Listen-Tools blättern mit `limit` (standardmäßig 10, höchstens 100) und `skip`, und jede Listenantwort sagt genau, was sie zurückgegeben hat:
 
@@ -527,7 +572,7 @@ Der MCP-Server ist zustandslos: Er vergibt und verfolgt keine Sitzungs-IDs, soda
 | Bereich | Datensätze mit Tools zum Anlegen, Abrufen, Auflisten, Aktualisieren, Löschen und Zählen |
 | --- | --- |
 | Überwachung | Monitor, Monitor Status, Monitor Status Event |
-| Vorfälle | Incident, Incident State, Incident Severity, Incident State Timeline, Incident Public Note, Incident Internal Note, Incident Alert, Postmortem Action Item, Postmortem Status |
+| Vorfälle | Incident, Incident State, Incident Severity, Incident State Timeline, Incident Public Note, Incident Internal Note, Incident Alert, Postmortem Action Item, Postmortem Comment, Postmortem Status, Postmortem Version |
 | Warnungen | Alert, Alert State, Alert Severity, Alert State Timeline, Alert Internal Note |
 | Statusseiten | Status Page, Status Page Announcement |
 | Geplante Wartung | Maintenance Event, Scheduled Maintenance State, Scheduled Maintenance State Timeline |

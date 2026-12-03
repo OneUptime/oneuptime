@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="en" id="home">
+
+<meta http-equiv="content-type" content="text/html;charset=utf-8" />
+
+<head>
+  <title><%= seo.title %></title>
+  <meta name="description" content="<%= seo.description %>">
+  <%- include('head', {
+    enableGoogleTagManager: typeof enableGoogleTagManager !== 'undefined' ? enableGoogleTagManager : false
+}) -%>
+  <%- include('./Partials/tailwind-stylesheet') -%>
+</head>
+
+<body>
+  <%- include('nav') -%>
+
+  <main id="main-content">
+    <!-- Hero Section -->
+    <div class="relative isolate overflow-hidden bg-white" id="xcp-ng-hero-section">
+      <div class="absolute inset-x-0 top-0 -z-10 h-[40rem] bg-[radial-gradient(55%_60%_at_50%_0%,rgba(34,197,94,0.09),transparent_70%)]" aria-hidden="true"></div>
+
+      <div class="pb-8 pt-20 sm:pt-28 lg:pt-32">
+        <div class="mx-auto max-w-7xl px-6 lg:px-8">
+          <div class="mx-auto max-w-3xl text-center">
+            <p class="text-sm font-medium text-green-700 mb-4">OpenTelemetry-native monitoring for XCP-ng</p>
+
+            <h1 class="text-4xl font-semibold tracking-tight text-gray-900 sm:text-5xl lg:text-6xl">
+              Every XCP-ng pool, and what needs you first
+            </h1>
+            <p class="mt-6 text-lg leading-8 text-gray-600 max-w-2xl mx-auto">
+              Each pool your Xen Orchestra manages appears with its hosts, VMs, storage repositories and virtual disks. The Overview starts with what needs attention: a host that halted, a storage repository filling up, a VM that stopped after it ran. The incident, on-call and status page are in the same product.
+            </p>
+
+            <div class="mt-10 flex items-center justify-center gap-x-6">
+              <a href="/accounts/register"
+                class="rounded-lg bg-gray-900 px-5 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-gray-800 transition-colors">
+                Get started
+              </a>
+              <a href="/enterprise/demo" class="text-sm font-semibold text-gray-900 hover:text-gray-600 transition-colors">
+                Request demo <span aria-hidden="true">&rarr;</span>
+              </a>
+            </div>
+
+            <div class="mt-12 flex flex-wrap items-center justify-center gap-x-8 gap-y-3 text-sm text-gray-500">
+              <span>Every pool, one agent</span>
+              <span class="max-sm:hidden sm:inline text-gray-300">|</span>
+              <span>Agent or no agent</span>
+              <span class="max-sm:hidden sm:inline text-gray-300">|</span>
+              <span>No pool password</span>
+              <span class="max-sm:hidden sm:inline text-gray-300">|</span>
+              <span>Self-hosted or cloud</span>
+            </div>
+          </div>
+
+          <!-- The product, on a stage -->
+          <div class="mt-16 sm:mt-20">
+            <div class="relative mx-auto max-w-5xl rounded-[1.75rem] bg-gradient-to-b from-slate-100 via-slate-50 to-emerald-50/70 p-2 ring-1 ring-inset ring-gray-200/70 sm:p-6 lg:p-10">
+              <%# Drawn at its desktop width, and scaled down on smaller screens the way a screenshot would be. -%>
+              <div class="mx-auto w-[45rem] [zoom:0.4] sm:[zoom:0.75] md:[zoom:0.9] lg:w-auto lg:[zoom:1]">
+                <%- include('./Partials/home-mocks/mock-xcp-ng') -%>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Triage first -->
+    <div class="relative bg-white py-24 sm:py-32">
+      <div class="mx-auto max-w-7xl px-6 lg:px-8">
+        <div class="mx-auto max-w-2xl text-center mb-16">
+          <p class="text-sm font-medium text-green-700 uppercase tracking-wide mb-3">Triage first</p>
+          <h2 class="text-3xl font-semibold tracking-tight text-gray-900 sm:text-4xl">Healthy, Degraded or Unhealthy, and why</h2>
+          <p class="mt-4 text-lg text-gray-600">Each pool's Overview says its health and lists what made it so, the most urgent first. Planned work does not read as an outage.</p>
+        </div>
+        <ul class="mx-auto max-w-2xl space-y-3 text-gray-600">
+          <li class="flex gap-3"><svg class="h-4 w-4 text-green-600 flex-shrink-0 mt-1" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" /></svg><span>Critical: a host that is Halted or in a state Xen Orchestra cannot tell, and a storage repository more than 95% full, where VMs stop writing.</span></li>
+          <li class="flex gap-3"><svg class="h-4 w-4 text-green-600 flex-shrink-0 mt-1" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" /></svg><span>Needs a look: a host disabled, in maintenance mode or being evacuated, a VM that ran in the last 24 hours and is now Halted or Paused, and a storage repository past 90% or thin-provisioned past its size.</span></li>
+          <li class="flex gap-3"><svg class="h-4 w-4 text-green-600 flex-shrink-0 mt-1" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" /></svg><span>A suspended VM was suspended on purpose and never counts. Neither does a control domain, or ISO libraries in the pool's storage figures.</span></li>
+          <li class="flex gap-3"><svg class="h-4 w-4 text-green-600 flex-shrink-0 mt-1" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" /></svg><span>When Xen Orchestra stops reporting a pool for 15 minutes, the pool turns Disconnected and its pages keep what it last reported.</span></li>
+        </ul>
+      </div>
+    </div>
+
+    <!-- What you see -->
+    <div class="relative bg-gray-50 py-24 sm:py-32">
+      <div class="mx-auto max-w-7xl px-6 lg:px-8">
+        <div class="mx-auto max-w-2xl text-center mb-16">
+          <p class="text-sm font-medium text-green-700 uppercase tracking-wide mb-3">The whole pool</p>
+          <h2 class="text-3xl font-semibold tracking-tight text-gray-900 sm:text-4xl">From the pool down to the virtual disk</h2>
+          <p class="mt-4 text-lg text-gray-600">Each pool is matched by its XAPI UUID, so two pools behind one Xen Orchestra stay two pools, and renaming one in OneUptime is safe.</p>
+        </div>
+        <div class="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">
+          <div class="rounded-2xl border border-gray-200 bg-white p-6 transition-all duration-300 hover:border-green-200 hover:shadow-lg">
+            <h3 class="text-lg font-semibold text-gray-900">Hosts</h3>
+            <p class="mt-2 text-sm text-gray-600 leading-relaxed">Power state and whether each host is enabled, uptime, CPU per core, load, memory, running vCPUs, network per physical interface, disk per storage repository and power draw.</p>
+          </div>
+          <div class="rounded-2xl border border-gray-200 bg-white p-6 transition-all duration-300 hover:border-green-200 hover:shadow-lg">
+            <h3 class="text-lg font-semibold text-gray-900">VMs</h3>
+            <p class="mt-2 text-sm text-gray-600 leading-relaxed">State, uptime, CPU and CPU contention, memory, network per interface and disk per virtual disk. Control domains are hidden unless you ask for them.</p>
+          </div>
+          <div class="rounded-2xl border border-gray-200 bg-white p-6 transition-all duration-300 hover:border-green-200 hover:shadow-lg">
+            <h3 class="text-lg font-semibold text-gray-900">Storage</h3>
+            <p class="mt-2 text-sm text-gray-600 leading-relaxed">Every storage repository's size, use and thin-provisioned allocation, with its virtual disks on its own page, and XOSTOR on pools that run it.</p>
+          </div>
+          <div class="rounded-2xl border border-gray-200 bg-white p-6 transition-all duration-300 hover:border-green-200 hover:shadow-lg">
+            <h3 class="text-lg font-semibold text-gray-900">Topology</h3>
+            <p class="mt-2 text-sm text-gray-600 leading-relaxed">The pool, its hosts, the VMs on each and the storage repositories they use, drawn as one map.</p>
+          </div>
+          <div class="rounded-2xl border border-gray-200 bg-white p-6 transition-all duration-300 hover:border-green-200 hover:shadow-lg">
+            <h3 class="text-lg font-semibold text-gray-900">Resource usage</h3>
+            <p class="mt-2 text-sm text-gray-600 leading-relaxed">Charts of hosts, VMs, storage, disks and network over time, one line per object, and the busiest VMs and hosts on the Overview.</p>
+          </div>
+          <div class="rounded-2xl border border-gray-200 bg-white p-6 transition-all duration-300 hover:border-green-200 hover:shadow-lg">
+            <h3 class="text-lg font-semibold text-gray-900">Rates read as rates</h3>
+            <p class="mt-2 text-sm text-gray-600 leading-relaxed">Xen Orchestra labels eight throughput series as counters, though each holds a per-second rate. OneUptime stores them as the rates they are, so network and disk charts are right.</p>
+          </div>
+          <div class="rounded-2xl border border-gray-200 bg-white p-6 transition-all duration-300 hover:border-green-200 hover:shadow-lg">
+            <h3 class="text-lg font-semibold text-gray-900">HA, alarms and backups</h3>
+            <p class="mt-2 text-sm text-gray-600 leading-relaxed">Connected from a probe, a pool also shows whether HA can survive a host failure, XAPI alarms such as a VM that crashed, each backup job's last runs, and the patches a host is missing.</p>
+          </div>
+          <div class="rounded-2xl border border-gray-200 bg-white p-6 transition-all duration-300 hover:border-green-200 hover:shadow-lg">
+            <h3 class="text-lg font-semibold text-gray-900">Owners and labels</h3>
+            <p class="mt-2 text-sm text-gray-600 leading-relaxed">Give each pool owners by hand or by rule, and tag pools with project labels from the agent's config, so a pool's alerts reach its team.</p>
+          </div>
+          <div class="rounded-2xl border border-gray-200 bg-white p-6 transition-all duration-300 hover:border-green-200 hover:shadow-lg">
+            <h3 class="text-lg font-semibold text-gray-900">An AI agent that reads first</h3>
+            <p class="mt-2 text-sm text-gray-600 leading-relaxed">With a read-only Xen Orchestra token, OneUptime AI investigates incidents on a pool with read-only commands. Fixes need a second token and your approval by default.</p>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Alerts -->
+    <div class="relative bg-white py-24 sm:py-32" id="xcp-ng-alerts">
+      <div class="mx-auto max-w-7xl px-6 lg:px-8">
+        <div class="mx-auto max-w-2xl text-center mb-16">
+          <p class="text-sm font-medium text-green-700 uppercase tracking-wide mb-3">Ready-made alerts</p>
+          <h2 class="text-3xl font-semibold tracking-tight text-gray-900 sm:text-4xl">21 alert templates, one incident per host, VM or storage repository</h2>
+          <p class="mt-4 text-lg text-gray-600">A pool's Recommendations page offers them. Pick the ones you want, choose who is paged, and OneUptime creates one monitor each. Each one recovers on its own when the cause goes away.</p>
+        </div>
+        <div class="grid grid-cols-1 gap-8 lg:grid-cols-2">
+          <div class="rounded-2xl border border-gray-200 p-8">
+            <h3 class="text-base font-semibold text-gray-900">12 from metrics</h3>
+            <p class="mt-3 text-sm text-gray-600 leading-relaxed">Pool Disconnected, Host Offline, Host Disabled, Host Restarted, High Host CPU Usage, High Host Memory Usage, VM Stopped, VM Starved of CPU, Storage Repository Near Full, Storage Repository Slow, HA Cannot Tolerate a Host Failure and VM Not Backed Up.</p>
+          </div>
+          <div class="rounded-2xl border border-gray-200 p-8">
+            <h3 class="text-base font-semibold text-gray-900">9 from XAPI alarms and backups</h3>
+            <p class="mt-3 text-sm text-gray-600 leading-relaxed">VM Crashed, HA Host Failed, HA State File Lost, HA Protected VM Restart Failed, Storage Failed to Plug, Storage GC Out of Space, XAPI Alarm, Pool Master Changed and Backup Job Failed.</p>
+          </div>
+        </div>
+        <p class="mx-auto mt-8 max-w-2xl text-center text-sm text-gray-500">HA, alarm and backup alerts read what a probe reads, so they need the pool connected from a probe.</p>
+      </div>
+    </div>
+
+    <!-- Incident flow -->
+    <div class="relative bg-gray-50 py-24 sm:py-32">
+      <div class="mx-auto max-w-7xl px-6 lg:px-8">
+        <div class="mx-auto max-w-2xl text-center mb-16">
+          <p class="text-sm font-medium text-green-700 uppercase tracking-wide mb-3">From alert to resolution</p>
+          <h2 class="text-3xl font-semibold tracking-tight text-gray-900 sm:text-4xl">The incident, the on-call page and the status page are the same product</h2>
+          <p class="mt-4 text-lg text-gray-600">An alert on a pool opens an incident that names the pool. On-call policies page the right person and the status page tells your users. No exporter, Alertmanager and pager to wire together.</p>
+        </div>
+        <div class="mx-auto grid max-w-4xl grid-cols-1 gap-4 sm:grid-cols-4 text-center">
+          <a href="/product/monitoring" class="rounded-xl border border-gray-200 bg-white p-5 hover:border-green-200 hover:shadow-md"><p class="text-sm font-semibold text-gray-900">Monitor</p><p class="mt-1 text-xs text-gray-500">Alert templates on your pool</p></a>
+          <a href="/product/incident-management" class="rounded-xl border border-gray-200 bg-white p-5 hover:border-green-200 hover:shadow-md"><p class="text-sm font-semibold text-gray-900">Incident</p><p class="mt-1 text-xs text-gray-500">Opened on the right pool</p></a>
+          <a href="/product/on-call" class="rounded-xl border border-gray-200 bg-white p-5 hover:border-green-200 hover:shadow-md"><p class="text-sm font-semibold text-gray-900">On-call</p><p class="mt-1 text-xs text-gray-500">Page the right person</p></a>
+          <a href="/product/status-page" class="rounded-xl border border-gray-200 bg-white p-5 hover:border-green-200 hover:shadow-md"><p class="text-sm font-semibold text-gray-900">Status page</p><p class="mt-1 text-xs text-gray-500">Tell your users</p></a>
+        </div>
+      </div>
+    </div>
+
+    <!-- How it works -->
+    <div class="relative bg-white py-24 sm:py-32" id="xcp-ng-connect">
+      <div class="mx-auto max-w-7xl px-6 lg:px-8">
+        <div class="mx-auto max-w-2xl text-center mb-16">
+          <p class="text-sm font-medium text-green-700 uppercase tracking-wide mb-3">How it works</p>
+          <h2 class="text-3xl font-semibold tracking-tight text-gray-900 sm:text-4xl">Three ways to connect, the same pages</h2>
+          <p class="mt-4 text-lg text-gray-600">All three send the same series, so a pool's history stays one line whichever reads it.</p>
+        </div>
+        <div class="grid grid-cols-1 gap-6 lg:grid-cols-3">
+          <div class="rounded-2xl border border-gray-200 bg-white p-6">
+            <h3 class="text-base font-semibold text-gray-900">The XCP-ng Agent</h3>
+            <p class="mt-2 text-sm text-gray-600 leading-relaxed">One container, a stock OpenTelemetry Collector, reads Xen Orchestra's OpenMetrics plugin every 60 seconds with the plugin's secret. One agent reads every pool its Xen Orchestra manages, and a pool connected later appears with the next read.</p>
+          </div>
+          <div class="rounded-2xl border border-gray-200 bg-white p-6">
+            <h3 class="text-base font-semibold text-gray-900">Xen Orchestra, from a probe</h3>
+            <p class="mt-2 text-sm text-gray-600 leading-relaxed">Nothing to install. A probe on your network reads the same plugin, and with an optional read-only API token it also reads alarms, HA, backups and missing patches.</p>
+          </div>
+          <div class="rounded-2xl border border-gray-200 bg-white p-6">
+            <h3 class="text-base font-semibold text-gray-900">A pool's XAPI, from a probe</h3>
+            <p class="mt-2 text-sm text-gray-600 leading-relaxed">For a pool with no Xen Orchestra, a probe reads XAPI on the pool master and turns it into the same series, with alarms and HA's own plan.</p>
+          </div>
+        </div>
+        <ul class="mx-auto mt-12 max-w-2xl space-y-3 text-gray-600">
+          <li class="flex gap-3"><svg class="h-4 w-4 text-green-600 flex-shrink-0 mt-1" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" /></svg><span>No password of a pool or of Xen Orchestra ever reaches the agent. It holds the plugin's secret and nothing else.</span></li>
+          <li class="flex gap-3"><svg class="h-4 w-4 text-green-600 flex-shrink-0 mt-1" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" /></svg><span>The agent checks Xen Orchestra's certificate on every read and never skips the check. The install script shows a certificate's fingerprint for you to compare before it trusts it.</span></li>
+          <li class="flex gap-3"><svg class="h-4 w-4 text-green-600 flex-shrink-0 mt-1" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" /></svg><span>A probe's secrets are kept encrypted in OneUptime and sent only to that probe. On OneUptime Cloud the shared probes never receive XCP-ng secrets, so you add a probe of your own.</span></li>
+        </ul>
+        <p class="mt-10 text-center text-sm text-gray-600">Setup guides: <a href="/docs/telemetry/xcp-ng" class="font-medium text-green-700 hover:text-green-800">agent</a>, <a href="/docs/telemetry/xcp-ng-agentless" class="font-medium text-green-700 hover:text-green-800">no agent</a> and <a href="/docs/monitor/xcp-ng-monitor" class="font-medium text-green-700 hover:text-green-800">monitors and alerts</a>.</p>
+      </div>
+    </div>
+
+    <!-- Open source, self-hosted -->
+    <div class="relative bg-gray-50 py-24 sm:py-32">
+      <div class="mx-auto max-w-7xl px-6 lg:px-8">
+        <div class="mx-auto max-w-2xl text-center mb-16">
+          <p class="text-sm font-medium text-green-700 uppercase tracking-wide mb-3">Open source, on your terms</p>
+          <h2 class="text-3xl font-semibold tracking-tight text-gray-900 sm:text-4xl">Run it next to your pools, or let us run it</h2>
+        </div>
+        <div class="grid grid-cols-1 gap-8 lg:grid-cols-2">
+          <div class="rounded-2xl border border-gray-200 bg-white p-8">
+            <h3 class="text-xl font-semibold text-gray-900">OneUptime Cloud</h3>
+            <p class="mt-3 text-gray-600 leading-relaxed">Usage-based: you pay for the telemetry you send, not per host, per VM or per socket.</p>
+            <a href="/pricing" class="mt-6 inline-flex items-center gap-1 text-sm font-medium text-green-700 hover:text-green-800">See pricing <span aria-hidden="true">&rarr;</span></a>
+          </div>
+          <div class="rounded-2xl border border-gray-200 bg-white p-8">
+            <h3 class="text-xl font-semibold text-gray-900">Self-hosted</h3>
+            <p class="mt-3 text-gray-600 leading-relaxed">OneUptime is open source. Run all of it, XCP-ng included, on your own Kubernetes cluster or Docker host and keep every metric inside your network. Every OneUptime serves the agent's install script and files for its own release.</p>
+            <a href="/enterprise/self-hosted" class="mt-6 inline-flex items-center gap-1 text-sm font-medium text-green-700 hover:text-green-800">Self-hosting guide <span aria-hidden="true">&rarr;</span></a>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- FAQ -->
+    <div class="relative bg-white py-24 sm:py-32" id="xcp-ng-faq">
+      <div class="mx-auto max-w-4xl px-6 lg:px-8">
+        <div class="mx-auto max-w-2xl text-center mb-16">
+          <p class="text-sm font-medium text-green-700 uppercase tracking-wide mb-3">FAQ</p>
+          <h2 class="text-3xl font-semibold tracking-tight text-gray-900 sm:text-4xl">Questions XCP-ng admins ask</h2>
+        </div>
+        <dl class="divide-y divide-gray-200">
+          <div class="py-8">
+            <dt class="text-lg font-semibold text-gray-900">Which versions does it support?</dt>
+            <dd class="mt-3 text-gray-600 leading-relaxed">The agent supports XCP-ng 8.3 LTS through Xen Orchestra 6.9 or later with its OpenMetrics plugin. A probe that reads a pool's XAPI directly needs XCP-ng 8.2 or later. XenServer pools that Xen Orchestra manages report the same series, so they should work, but nobody has tried one with OneUptime yet.</dd>
+          </div>
+          <div class="py-8">
+            <dt class="text-lg font-semibold text-gray-900">Do I need Xen Orchestra?</dt>
+            <dd class="mt-3 text-gray-600 leading-relaxed">For the agent, yes: it reads Xen Orchestra's OpenMetrics plugin. On a Xen Orchestra Appliance the plugin needs a Premium licence, and Xen Orchestra built from sources includes it. A pool with no Xen Orchestra can still be read by a probe, straight from XAPI on its master.</dd>
+          </div>
+          <div class="py-8">
+            <dt class="text-lg font-semibold text-gray-900">Do I install anything on my hosts?</dt>
+            <dd class="mt-3 text-gray-600 leading-relaxed">No. The agent runs on any machine with Docker that can reach Xen Orchestra over HTTPS, preferably one that does not run on the pools it watches. A probe needs nothing installed at all.</dd>
+          </div>
+          <div class="py-8">
+            <dt class="text-lg font-semibold text-gray-900">What access does it need?</dt>
+            <dd class="mt-3 text-gray-600 leading-relaxed">The agent needs only the OpenMetrics plugin's secret. A probe through Xen Orchestra takes the same secret, plus an optional API token of a user with the built-in Read only role. A probe on a pool's XAPI takes a pool account: for read-only access, a user from Active Directory with the read-only role.</dd>
+          </div>
+          <div class="py-8">
+            <dt class="text-lg font-semibold text-gray-900">Can the AI change my pools?</dt>
+            <dd class="mt-3 text-gray-600 leading-relaxed">Not unless you let it. The AI agent reads with a read-only token and never edits, deletes, reverts or clones anything. Fixes need a second token, can be limited to the VMs, hosts and storage you list, and wait for approval by default.</dd>
+          </div>
+          <div class="py-8">
+            <dt class="text-lg font-semibold text-gray-900">Is OneUptime part of XCP-ng?</dt>
+            <dd class="mt-3 text-gray-600 leading-relaxed">No. OneUptime is not part of the XCP-ng project or Xen Orchestra, and is not endorsed by or affiliated with Vates. This page uses the names only to say which software OneUptime monitors.</dd>
+          </div>
+          <div class="py-8">
+            <dt class="text-lg font-semibold text-gray-900">Where do I start?</dt>
+            <dd class="mt-3 text-gray-600 leading-relaxed">Create a project and open <strong class="font-medium text-gray-800">XCP-ng</strong> under Infrastructure. Install the agent with the <a href="/docs/telemetry/xcp-ng" class="text-green-700 hover:text-green-800 font-medium">agent guide</a>, or click <strong class="font-medium text-gray-800">Connect XCP-ng</strong> under Connections and follow the <a href="/docs/telemetry/xcp-ng-agentless" class="text-green-700 hover:text-green-800 font-medium">guide for the probe</a>.</dd>
+          </div>
+        </dl>
+        <p class="mt-12 text-xs text-gray-400">XCP-ng and Xen Orchestra are trademarks of their respective owners. OneUptime is not affiliated with or endorsed by Vates or the XCP-ng project.</p>
+      </div>
+    </div>
+
+    <%- include('./Partials/enterprise-ready') -%>
+    <%- include('features-table') -%>
+    <%- include('cta') -%>
+  </main>
+
+  <%- include('footer') -%>
+  <%- include('./Partials/video-script') -%>
+</body>
+
+</html>

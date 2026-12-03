@@ -1,10 +1,24 @@
 import React from "react";
-import { Pressable, View, type StyleProp, type ViewStyle } from "react-native";
+import {
+  Pressable,
+  StyleSheet,
+  View,
+  type StyleProp,
+  type ViewStyle,
+} from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { useTheme } from "../theme";
 import { elevation, radius, spacing, touchTarget } from "../theme/tokens";
 import AppText from "./AppText";
-import IconBadge from "./IconBadge";
+
+/*
+ * Where a row's text starts inside the group: the row's own padding, plus
+ * the icon column and its gap when the row has an icon. Separators start
+ * here, so a hairline runs under the words it divides rather than under the
+ * icons, as the system's grouped lists draw it.
+ */
+export const LIST_ROW_ICON_SIZE: number = 20;
+const LIST_ROW_ICON_COLUMN: number = 24;
 
 interface ListGroupProps {
   title?: string;
@@ -12,18 +26,42 @@ interface ListGroupProps {
   footer?: string;
   children: React.ReactNode;
   style?: StyleProp<ViewStyle>;
+  /**
+   * How far in from the group's edge each separator starts. By default a
+   * separator lines up with the text of the row below it: under the title of
+   * a ListItem with an icon, at the rows' padding otherwise.
+   */
+  separatorInset?: number;
   testID?: string;
+}
+
+export const LIST_SEPARATOR_INSET: number = spacing.lg;
+export const LIST_SEPARATOR_INSET_WITH_ICON: number =
+  spacing.lg + LIST_ROW_ICON_COLUMN + spacing.md;
+
+function defaultSeparatorInset(row: React.ReactNode): number {
+  if (
+    React.isValidElement<{ icon?: unknown }>(row) &&
+    row.type === ListItem &&
+    row.props.icon
+  ) {
+    return LIST_SEPARATOR_INSET_WITH_ICON;
+  }
+  return LIST_SEPARATOR_INSET;
 }
 
 /**
  * An inset, rounded group of rows with hairline separators - the settings-list
- * pattern people know from both iOS and Android.
+ * pattern people know from both iOS and Android. A separator is inset to the
+ * rows' text (`insetSeparators`, on by default) so the group reads as one
+ * surface rather than a stack of boxes.
  */
 export function ListGroup({
   title,
   footer,
   children,
   style,
+  separatorInset,
   testID,
 }: ListGroupProps): React.JSX.Element {
   const { theme } = useTheme();
@@ -37,7 +75,7 @@ export function ListGroup({
           variant="overline"
           tone="secondary"
           accessibilityRole="header"
-          style={{ marginLeft: spacing.xs }}
+          style={{ marginLeft: spacing.lg, marginBottom: -spacing.xxs }}
         >
           {title}
         </AppText>
@@ -62,18 +100,22 @@ export function ListGroup({
           const rowKey: React.Key =
             React.isValidElement(row) && row.key !== null ? row.key : index;
           return (
-            <View
-              key={rowKey}
-              style={
-                index > 0
-                  ? {
-                      borderTopWidth: 1,
-                      borderTopColor: theme.colors.borderSubtle,
-                    }
-                  : undefined
-              }
-            >
+            <View key={rowKey}>
               {row}
+              {index > 0 ? (
+                <View
+                  testID="list-group-separator"
+                  pointerEvents="none"
+                  style={{
+                    position: "absolute",
+                    top: 0,
+                    left: separatorInset ?? defaultSeparatorInset(row),
+                    right: 0,
+                    height: StyleSheet.hairlineWidth,
+                    backgroundColor: theme.colors.borderSubtle,
+                  }}
+                />
+              ) : null}
             </View>
           );
         })}
@@ -82,7 +124,7 @@ export function ListGroup({
         <AppText
           variant="footnote"
           tone="secondary"
-          style={{ marginHorizontal: spacing.xs }}
+          style={{ marginHorizontal: spacing.lg }}
         >
           {footer}
         </AppText>
@@ -98,6 +140,7 @@ export interface ListItemProps {
   value?: string;
   icon?: keyof typeof Ionicons.glyphMap;
   iconColor?: string;
+  leading?: React.ReactNode;
   trailing?: React.ReactNode;
   destructive?: boolean;
   onPress?: () => void;
@@ -110,6 +153,13 @@ export interface ListItemProps {
   accessibilityLabel?: string;
   accessibilityHint?: string;
   selectableValue?: boolean;
+  /**
+   * When false, the outer Pressable stays tappable for sighted users while
+   * letting an interactive trailing child (such as a Switch) remain the sole
+   * screen-reader control without duplicate labels.
+   */
+  accessibleContainer?: boolean;
+  disabled?: boolean;
   testID?: string;
 }
 
@@ -120,6 +170,7 @@ export function ListItem({
   value,
   icon,
   iconColor,
+  leading,
   trailing,
   destructive = false,
   onPress,
@@ -128,29 +179,49 @@ export function ListItem({
   accessibilityLabel,
   accessibilityHint,
   selectableValue,
+  accessibleContainer = true,
+  disabled = false,
   testID,
 }: ListItemProps): React.JSX.Element {
   const { theme } = useTheme();
+  /*
+   * A row's icon is a quiet marker of what the row is, drawn bare in the
+   * secondary ink. Colour is kept for what it means: a destructive row, or a
+   * caller's status colour.
+   */
   const tint: string = destructive
     ? theme.colors.actionDestructive
-    : iconColor ?? theme.colors.actionPrimary;
+    : iconColor ?? theme.colors.textSecondary;
   const chevron: boolean = showChevron ?? Boolean(onPress && !trailing);
 
   const content: React.JSX.Element = (
     <View
       style={{
-        minHeight: touchTarget + 12,
+        minHeight: touchTarget + 4,
         paddingHorizontal: spacing.lg,
-        paddingVertical: spacing.md,
+        paddingVertical: spacing.md - 1,
         flexDirection: "row",
         alignItems: "center",
         gap: spacing.md,
       }}
     >
-      {icon ? <IconBadge name={icon} color={tint} size="sm" /> : null}
-      <View style={{ flex: 1, gap: 2 }}>
+      {leading ??
+        (icon ? (
+          <View
+            testID={testID ? `${testID}-icon` : undefined}
+            style={{
+              width: LIST_ROW_ICON_COLUMN,
+              alignItems: "center",
+              justifyContent: "center",
+            }}
+          >
+            <Ionicons name={icon} size={LIST_ROW_ICON_SIZE} color={tint} />
+          </View>
+        ) : null)}
+      <View style={{ flex: 1, gap: 1 }}>
         <AppText
-          variant="headline"
+          variant="body"
+          weight="500"
           color={destructive ? theme.colors.actionDestructive : undefined}
         >
           {title}
@@ -174,8 +245,9 @@ export function ListItem({
       {chevron ? (
         <Ionicons
           name="chevron-forward"
-          size={18}
+          size={17}
           color={theme.colors.textTertiary}
+          style={{ marginRight: -spacing.xs }}
         />
       ) : null}
     </View>
@@ -192,16 +264,26 @@ export function ListItem({
   return (
     <Pressable
       testID={testID}
-      accessibilityRole="button"
-      accessibilityLabel={accessibilityLabel ?? title}
-      accessibilityHint={accessibilityHint ?? subtitle}
+      accessible={accessibleContainer}
+      accessibilityRole={accessibleContainer ? "button" : undefined}
+      accessibilityLabel={
+        accessibleContainer ? accessibilityLabel ?? title : undefined
+      }
+      accessibilityHint={
+        accessibleContainer ? accessibilityHint ?? subtitle : undefined
+      }
       /*
        * The label replaces the row's text for screen readers, so without this
        * the current setting ("System", a server address) is never read out.
        */
-      accessibilityValue={value ? { text: value } : undefined}
-      accessibilityState={{ selected }}
-      aria-selected={selected}
+      accessibilityValue={
+        accessibleContainer && value ? { text: value } : undefined
+      }
+      accessibilityState={
+        accessibleContainer ? { selected, disabled } : undefined
+      }
+      aria-selected={accessibleContainer ? selected : undefined}
+      disabled={disabled}
       onPress={onPress}
       style={({ pressed }: { pressed: boolean }): ViewStyle => {
         return {
@@ -210,6 +292,7 @@ export function ListItem({
             : pressed
               ? theme.colors.backgroundTertiary
               : "transparent",
+          opacity: disabled ? 0.6 : 1,
         };
       }}
     >

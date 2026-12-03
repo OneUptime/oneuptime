@@ -586,5 +586,12 @@
   "The {{itemName}} was not created.": "{{itemName}}未创建。",
   "The {{itemName}} was not saved.": "{{itemName}}未保存。",
   "The {{itemName}} could not be loaded.": "无法加载{{itemName}}。",
-  "Page Did Not Load": "页面未能加载"
+  "Page Did Not Load": "页面未能加载",
+  "Show password": "显示密码",
+  "Hide password": "隐藏密码",
+  "Video": "视频",
+  "Unable to play video.": "无法播放视频。",
+  "Open video": "打开视频",
+  "[video: {{alt}}]": "[视频：{{alt}}]",
+  "[video]": "[视频]"
 }

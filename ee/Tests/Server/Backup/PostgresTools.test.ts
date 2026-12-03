@@ -17,6 +17,7 @@ import {
   ToolRun,
 } from "../../../Server/Backup/Postgres/PostgresTools";
 import { getSuffixedDatabaseName } from "../../../Server/Backup/Postgres/PostgresBackupEngine";
+import { PostgresConnectionTarget } from "Common/Server/Infrastructure/Postgres/PostgresAdminConnection";
 
 /*
  * PostgreSQL's own tools, found and run the way the backups run them: the
@@ -212,6 +213,36 @@ describe("PostgresTools", () => {
         delete process.env["ONEUPTIME_SECRET_FOR_THE_TEST"];
         environment.cleanUp();
       }
+    });
+
+    test("hands each run the password the target gives now, so a password rotated since the target was made is used", () => {
+      /*
+       * The app's own target reads DATABASE_PASSWORD_FILE when it is set
+       * (PostgresPassword), and the backup engine keeps one target for as
+       * long as the process runs.
+       */
+      let current: string = "before-rotation";
+      const target: PostgresConnectionTarget = {
+        host: "postgres",
+        port: 5432,
+        user: "oneuptime",
+        password: (): string => {
+          return current;
+        },
+        database: "oneuptimedb",
+      };
+
+      const before: PostgresToolEnvironment =
+        buildPostgresToolEnvironment(target);
+      current = "after-rotation";
+      const after: PostgresToolEnvironment =
+        buildPostgresToolEnvironment(target);
+
+      expect(before.env["PGPASSWORD"]).toBe("before-rotation");
+      expect(after.env["PGPASSWORD"]).toBe("after-rotation");
+
+      before.cleanUp();
+      after.cleanUp();
     });
 
     test("speaks TLS as the app does, its certificates in files only this process reads, removed afterwards", () => {

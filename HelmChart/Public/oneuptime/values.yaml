@@ -19,6 +19,9 @@ global:
   imageRegistry: ""
 
 # Please change this to the domain name / IP where OneUptime server is hosted on.
+# Add the port when people open OneUptime on one other than 80 (or 443 over
+# https), as in oneuptime.example.com:8080: OneUptime builds the links it sends
+# from host. See "Serve OneUptime on another port" in docs/installation.md.
 # An IPv6 address goes in brackets, and in quotes so YAML reads it as text,
 # with any port after the brackets: host: "[2001:db8::1]" or
 # host: "[2001:db8::1]:8080". The chart refuses a host OneUptime cannot be
@@ -276,6 +279,10 @@ nginx:
   serverNamesHash:
     bucketSize: ""
     maxSize: ""
+  # The ports the gateway's Service listens on; the gateway itself listens on
+  # 7849 (http) and 7850 (https) in its pod. On a port other than 80, put it
+  # in host as well (host: oneuptime.example.com:8080). See "Serve OneUptime
+  # on another port" in docs/installation.md.
   ports:
     http: 80
     https: 443
@@ -1274,6 +1281,13 @@ migrate:
   # those are applied: size --timeout for them. It does not wait for the Job
   # itself (data migrations included) unless you add --wait-for-jobs.
   hook: false
+  # GitOps-safe Job naming (for Argo CD / Flux, where `.Release.Revision` is
+  # always 1 under `helm template`). When false (default), the Job is named
+  # `<release>-migrate-<revision>`. When true, the Job is named from a short
+  # deterministic hash of the app image + chart version so each release gets a
+  # fresh Job name without immutable-field sync conflicts while identical
+  # re-syncs stay idempotent.
+  gitopsSafeNaming: false
   # How long each new runtime pod (app, worker, telemetry-writer, nginx) waits at
   # boot for the schema migrations its code needs, in seconds (rendered as
   # DATABASE_MIGRATION_WAIT_TIMEOUT_MS). Meanwhile it has not started: its
@@ -1319,6 +1333,11 @@ migrate:
       limits:
         cpu: 200m
         memory: 128Mi
+  # Resources for the wait-for-clickhouse initContainer (runs when bundled or
+  # Altinity ClickHouse is enabled). Falls back to waitForPostgres.resources
+  # when empty.
+  waitForClickhouse:
+    resources: {}
   # Placement for the one-shot migration Job. It talks to Postgres over the
   # network, so it should NOT co-locate with the database tier — keep it on the
   # app pool, off any over-packed/tainted DB nodes (these fall back to the
@@ -1658,8 +1677,31 @@ autoscaling:
   enabled: false
   minReplicas: 1
   maxReplicas: 100
+  # Keep this at or under 100 / requests.cpu (in cores): one Node.js process uses at most one CPU, so a higher target is never reached. NOTES.txt warns.
   targetCPUUtilizationPercentage: 80
   targetMemoryUtilizationPercentage: 80
+  # Scaling velocity and stabilization behavior for Kubernetes HPAs.
+  # Dampens scale-down flapping during traffic bursts (5m stabilization window,
+  # max 25% scale-down per minute) while still scaling up quickly on surges.
+  # Any tier can override scaleUp or scaleDown under <service>.autoscaling.behavior.
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 30
+      selectPolicy: Max
+      policies:
+        - type: Percent
+          value: 100
+          periodSeconds: 60
+        - type: Pods
+          value: 4
+          periodSeconds: 60
+    scaleDown:
+      stabilizationWindowSeconds: 300
+      selectPolicy: Max
+      policies:
+        - type: Percent
+          value: 25
+          periodSeconds: 60
 
 # Pod Disruption Budgets for the stateless OneUptime deployments (app, worker,
 # nginx, home, probes, pgbouncer). A PDB caps how many pods the
@@ -3117,6 +3159,7 @@ app:
     queueSizeThreshold: 10
     # Scale up when average CPU utilization exceeds this percentage (0 to disable).
     # If enabled, app.resources.requests.cpu must also be set.
+    # Keep this at or under 100 / requests.cpu (in cores): one Node.js process uses at most one CPU, so a higher target is never reached. NOTES.txt warns.
     targetCPUUtilizationPercentage: 0
     # Scale up when average memory utilization exceeds this percentage (0 to disable).
     # If enabled, app.resources.requests.memory must also be set.
@@ -3260,6 +3303,7 @@ worker:
     queueSizeThreshold: 25
     # Scale up when average CPU utilization exceeds this percentage (0 to disable).
     # If enabled, worker.resources.requests.cpu must also be set.
+    # Keep this at or under 100 / requests.cpu (in cores): one Node.js process uses at most one CPU, so a higher target is never reached. NOTES.txt warns.
     targetCPUUtilizationPercentage: 0
     # Scale up when average memory utilization exceeds this percentage (0 to disable).
     # If enabled, worker.resources.requests.memory must also be set.
@@ -3341,6 +3385,7 @@ telemetryWriter:
     enabled: false
     minReplicas: 2
     maxReplicas: 10
+    # Keep this at or under 100 / requests.cpu (in cores): one Node.js process uses at most one CPU, so a higher target is never reached. NOTES.txt warns.
     targetCPUUtilizationPercentage: 70
     targetMemoryUtilizationPercentage: 0
   # OPT-IN KEDA scaling on the fleet-wide shed rate — 429s rejected across
@@ -3358,6 +3403,7 @@ telemetryWriter:
     # value per replica (KEDA targets shedCount / replicas <= threshold).
     shedCountThreshold: 100
     # Scale on CPU/memory utilization too (0 to disable either).
+    # Keep this at or under 100 / requests.cpu (in cores): one Node.js process uses at most one CPU, so a higher target is never reached. NOTES.txt warns.
     targetCPUUtilizationPercentage: 0
     targetMemoryUtilizationPercentage: 0
     # No effect: KEDA reads these only to scale a tier to and from zero, and
@@ -3456,6 +3502,7 @@ ingest:
     enabled: false
     minReplicas: 2
     maxReplicas: 50
+    # Keep this at or under 100 / requests.cpu (in cores): one Node.js process uses at most one CPU, so a higher target is never reached. NOTES.txt warns.
     targetCPUUtilizationPercentage: 70
     targetMemoryUtilizationPercentage: 0
     # No effect: KEDA reads these only to scale a tier to and from zero, and

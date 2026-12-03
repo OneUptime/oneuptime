@@ -586,5 +586,12 @@
   "The {{itemName}} was not created.": "{{itemName}} ble ikke opprettet.",
   "The {{itemName}} was not saved.": "{{itemName}} ble ikke lagret.",
   "The {{itemName}} could not be loaded.": "{{itemName}} kunne ikke lastes inn.",
-  "Page Did Not Load": "Siden ble ikke lastet inn"
+  "Page Did Not Load": "Siden ble ikke lastet inn",
+  "Show password": "Vis passord",
+  "Hide password": "Skjul passord",
+  "Video": "Video",
+  "Unable to play video.": "Kan ikke spille av videoen.",
+  "Open video": "Åpne video",
+  "[video: {{alt}}]": "[video: {{alt}}]",
+  "[video]": "[video]"
 }

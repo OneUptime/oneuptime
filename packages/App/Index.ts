@@ -68,7 +68,6 @@ import {
   InboundEmailWebhookSecretWarning,
   ReceivesIngressTraffic,
   RegisterProbeKeyWarning,
-  RunDatabaseMigrationsOnBoot,
 } from "Common/Server/EnvironmentConfig";
 import "ejs";
 import OpenAPIUtil from "Common/Server/Utils/OpenAPI";
@@ -368,19 +367,20 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
         ClickhouseIngestInstance.getDatasourceOptions(),
       );
       /*
-       * Migration pool (higher socket-idle timeout) — only connect it where it
-       * is actually used: the boot schema sync + data migrations run here only
-       * when RunDatabaseMigrationsOnBoot is set (same gate as Workers/Index.ts).
-       * When migrations are handled by the dedicated migrate Job
-       * (RUN_DATABASE_MIGRATIONS_ON_BOOT=false), runtime pods never touch this
-       * pool, so connecting it would just waste an HTTP socket pool + a
-       * CREATE DATABASE/ping on every boot.
+       * Migration / maintenance pool (higher socket-idle timeout, bounded
+       * max_open_connections: 2, lazy HTTP client with zero background load
+       * until a query runs). Always connect alongside ClickhouseAppInstance
+       * and ClickhouseIngestInstance — even when
+       * RUN_DATABASE_MIGRATIONS_ON_BOOT=false (default Helm deployments with a
+       * dedicated migrate Job) — because runtime compliance erasure,
+       * retention, session pinning, and emergency disk pruning jobs execute
+       * through ClickhouseMigrationInstance / MigrationExecuteOptions.
+       * ClickhouseDatabase.connect() registers its own GracefulShutdown
+       * handler so this pool is cleanly closed on shutdown.
        */
-      if (RunDatabaseMigrationsOnBoot) {
-        await ClickhouseMigrationInstance.connect(
-          ClickhouseMigrationInstance.getDatasourceOptions(),
-        );
-      }
+      await ClickhouseMigrationInstance.connect(
+        ClickhouseMigrationInstance.getDatasourceOptions(),
+      );
     } catch (clickhouseErr) {
       if (isClickhouseConnectNonFatal) {
         logger.warn(

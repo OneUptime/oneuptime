@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { View } from "react-native";
 import { useTheme } from "../theme";
-import { rgbToHex } from "../utils/color";
+import { getReadableIndicatorColor, rgbToHex } from "../utils/color";
 import { isResolvedStateId } from "../utils/resolvedState";
 import CaseSheet, {
   CaseSheetOption,
@@ -22,7 +22,7 @@ export interface StatePickerItem {
 
 interface StatePickerSheetProps {
   visible: boolean;
-  recordLabel: "incident" | "alert";
+  recordLabel: string;
   states: StatePickerItem[];
   currentStateId?: string;
   isSubmitting: boolean;
@@ -124,9 +124,11 @@ export default function StatePickerSheet({
               key={state._id}
               testID={`state-option-${state._id}`}
               label={state.name}
-              dotColor={
-                state.color ? rgbToHex(state.color) : theme.colors.textTertiary
-              }
+              dotColor={getReadableIndicatorColor(
+                state.color ? rgbToHex(state.color) : theme.colors.textTertiary,
+                theme.colors.backgroundElevated,
+                theme.dark,
+              )}
               tags={tags}
               selected={selectedId === state._id}
               disabled={isSubmitting}

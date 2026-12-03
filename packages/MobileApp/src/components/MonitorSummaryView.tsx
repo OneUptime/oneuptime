@@ -48,8 +48,14 @@ interface InfoRowProps {
   iconName: keyof typeof Ionicons.glyphMap;
   /** A failure reason reads in the error colour. */
   tone?: "default" | "danger";
-  /** Allows expanding a long failure cause and copying it. */
+  /** Allows expanding a long failure cause or URL and copying it. */
   expandable?: boolean;
+  /** Allows selecting text directly to copy (e.g. URLs, hosts). */
+  selectable?: boolean;
+  /** Optional custom testIDs for expandable text and toggle. */
+  textTestID?: string;
+  toggleTestID?: string;
+  expandThreshold?: number;
 }
 
 const LONG_ERROR_THRESHOLD: number = 120;
@@ -65,22 +71,27 @@ function InfoRow({
   iconName,
   tone = "default",
   expandable = false,
+  selectable = false,
+  textTestID,
+  toggleTestID,
+  expandThreshold = LONG_ERROR_THRESHOLD,
 }: InfoRowProps): React.JSX.Element {
   const { theme } = useTheme();
   const displayValue: string = toDisplayString(value);
   const danger: boolean = tone === "danger";
   const [expanded, setExpanded] = useState<boolean>(false);
   const [measuredOverflow, setMeasuredOverflow] = useState<boolean>(false);
+  const collapsedLines: number = danger ? 4 : 2;
   const canExpand: boolean =
     expandable &&
     (measuredOverflow ||
-      displayValue.length > LONG_ERROR_THRESHOLD ||
+      displayValue.length > expandThreshold ||
       displayValue.includes("\n"));
 
   return (
     <View
       testID="monitor-summary-info-row"
-      accessible={!expandable}
+      accessible={!canExpand && !danger}
       accessibilityLabel={`${label}: ${displayValue}`}
       style={{
         flexDirection: "row",
@@ -107,16 +118,19 @@ function InfoRow({
       </AppText>
       <View style={{ flex: 1, gap: spacing.xs }}>
         <AppText
-          testID={expandable ? "monitor-failure-cause-text" : undefined}
+          testID={
+            textTestID ??
+            (danger && expandable ? "monitor-failure-cause-text" : undefined)
+          }
           variant="subhead"
           weight={danger ? "600" : "500"}
           color={danger ? theme.colors.statusError : theme.colors.textPrimary}
-          selectable={expandable || danger}
-          numberOfLines={expandable && expanded ? undefined : danger ? 4 : 2}
+          selectable={selectable || expandable || danger}
+          numberOfLines={expandable && expanded ? undefined : collapsedLines}
           onTextLayout={
             expandable
               ? (event: { nativeEvent: { lines: Array<unknown> } }): void => {
-                  if (event.nativeEvent.lines.length > 4) {
+                  if (event.nativeEvent.lines.length > collapsedLines) {
                     setMeasuredOverflow(true);
                   }
                 }
@@ -127,11 +141,16 @@ function InfoRow({
         </AppText>
         {canExpand ? (
           <Pressable
-            testID="monitor-failure-cause-toggle"
+            testID={
+              toggleTestID ??
+              (danger ? "monitor-failure-cause-toggle" : undefined)
+            }
             accessibilityRole="button"
             accessibilityState={{ expanded }}
             accessibilityLabel={
-              expanded ? "Show less error details" : "Show more error details"
+              expanded
+                ? `Show less ${label.toLowerCase()} details`
+                : `Show more ${label.toLowerCase()} details`
             }
             onPress={() => {
               setExpanded((prev: boolean): boolean => {
@@ -159,6 +178,8 @@ interface MetricTileProps {
   label: string;
   value: string;
   unit?: string;
+  /** Optional compact capacity caption (e.g. "8 cores", "16 GB"). */
+  subtitle?: string;
   iconName: keyof typeof Ionicons.glyphMap;
   accentColor: string;
   /** Colour for the figure itself; the icon always takes the accent. */
@@ -182,6 +203,7 @@ function MetricTile({
   label,
   value,
   unit,
+  subtitle,
   iconName,
   accentColor,
   valueColor,
@@ -234,6 +256,11 @@ function MetricTile({
       <AppText variant="caption" tone="secondary" numberOfLines={2}>
         {label}
       </AppText>
+      {subtitle ? (
+        <AppText variant="caption" tone="tertiary" numberOfLines={1}>
+          {subtitle}
+        </AppText>
+      ) : null}
       {barPercent !== undefined ? (
         <View
           testID="monitor-metric-bar"
@@ -294,7 +321,11 @@ function MetricGrid({
           <View
             key={key}
             testID="monitor-metric-cell"
-            style={{ flexGrow: 1, flexBasis: basis, minWidth: 96 }}
+            style={{
+              flexGrow: 1,
+              flexBasis: basis,
+              minWidth: columns === 3 ? 84 : 96,
+            }}
           >
             {item}
           </View>
@@ -314,13 +345,19 @@ function getStatusCodeColor(code: number, theme: Theme): string {
   return theme.colors.statusError;
 }
 
-/** High usage is the reading a responder is looking for, so it turns red. */
+/** Elevated usage turns amber at 70% and critical red above 80%. */
 function getUsageColor(
   used: number | undefined,
   theme: Theme,
   normal: string,
 ): string {
-  return used !== undefined && used > 80 ? theme.colors.statusError : normal;
+  if (used !== undefined && used > 80) {
+    return theme.colors.statusError;
+  }
+  if (used !== undefined && used >= 70) {
+    return theme.colors.statusWarning;
+  }
+  return normal;
 }
 
 function formatMs(ms: number): string {
@@ -459,6 +496,11 @@ function WebsiteApiSummary({
           label="URL"
           value={response.monitorDestination}
           iconName="globe-outline"
+          selectable
+          expandable
+          expandThreshold={72}
+          textTestID="monitor-url-text"
+          toggleTestID="monitor-url-toggle"
         />
       ) : null}
       <MonitoredAtRow response={response} />
@@ -494,6 +536,9 @@ function PingSummary({
               : "")
           }
           iconName="server-outline"
+          selectable
+          expandable
+          expandThreshold={72}
         />
       ) : null}
       <MonitoredAtRow response={response} />
@@ -536,8 +581,12 @@ function ServerSummary({
   const { theme } = useTheme();
   const cpu: number | undefined =
     response.basicInfrastructureMetrics?.cpuMetrics?.percentUsed;
+  const cores: number | undefined =
+    response.basicInfrastructureMetrics?.cpuMetrics?.cores;
   const mem: number | undefined =
     response.basicInfrastructureMetrics?.memoryMetrics?.percentUsed;
+  const memTotalInGB: number | undefined =
+    response.basicInfrastructureMetrics?.memoryMetrics?.totalInGB;
   /*
    * A server agent reports one entry per mounted volume, and this used to read
    * `diskMetrics[0]` and nothing else. A box whose root volume is quiet and
@@ -564,9 +613,14 @@ function ServerSummary({
           label="CPU"
           value={cpu !== undefined ? Math.round(cpu).toString() : "--"}
           unit="%"
+          subtitle={
+            cores !== undefined && cores > 0
+              ? `${cores} ${cores === 1 ? "core" : "cores"}`
+              : undefined
+          }
           iconName="hardware-chip-outline"
           accentColor={cpuColor}
-          valueColor={cpu !== undefined && cpu > 80 ? cpuColor : undefined}
+          valueColor={cpu !== undefined && cpu >= 70 ? cpuColor : undefined}
           percent={cpu}
         />
         <MetricTile
@@ -574,9 +628,14 @@ function ServerSummary({
           label="Memory"
           value={mem !== undefined ? Math.round(mem).toString() : "--"}
           unit="%"
+          subtitle={
+            memTotalInGB !== undefined && memTotalInGB > 0
+              ? `${Math.round(memTotalInGB)} GB`
+              : undefined
+          }
           iconName="bar-chart-outline"
           accentColor={memColor}
-          valueColor={mem !== undefined && mem > 80 ? memColor : undefined}
+          valueColor={mem !== undefined && mem >= 70 ? memColor : undefined}
           percent={mem}
         />
         {disks.length === 0 ? (
@@ -602,10 +661,15 @@ function ServerSummary({
                 label={getDiskLabel(diskMetric, index, disks.length)}
                 value={used !== undefined ? Math.round(used).toString() : "--"}
                 unit="%"
+                subtitle={
+                  diskMetric.totalInGB !== undefined && diskMetric.totalInGB > 0
+                    ? `${Math.round(diskMetric.totalInGB)} GB`
+                    : undefined
+                }
                 iconName="disc-outline"
                 accentColor={diskColor}
                 valueColor={
-                  used !== undefined && used > 80 ? diskColor : undefined
+                  used !== undefined && used >= 70 ? diskColor : undefined
                 }
                 percent={used}
               />
@@ -619,6 +683,7 @@ function ServerSummary({
           label="Hostname"
           value={response.hostname}
           iconName="server-outline"
+          selectable
         />
       ) : null}
       <MonitoredAtRow response={response} label="Last Ping" />
@@ -712,6 +777,18 @@ function ProbePicker({
         {probeItems.map((probe: MonitorProbeItem, index: number) => {
           const isSelected: boolean = index === selectedIndex;
           const name: string = getProbeName(probe, index);
+          const probeResponse: ProbeMonitorResponse | null =
+            getProbeResponse(probe);
+          const probeDotColor: string = !probeResponse
+            ? theme.colors.textTertiary
+            : probeResponse.isOnline
+              ? theme.colors.statusSuccess
+              : theme.colors.statusError;
+          const latencyText: string | null =
+            probeResponse?.responseTimeInMs !== undefined
+              ? `${formatMs(probeResponse.responseTimeInMs)}${formatMsUnit(probeResponse.responseTimeInMs)}`
+              : null;
+
           return (
             <Pressable
               key={probe._id}
@@ -744,14 +821,14 @@ function ProbePicker({
                 };
               }}
             >
-              <Ionicons
-                name={isSelected ? "radio-button-on" : "radio-button-off"}
-                size={14}
-                color={
-                  isSelected
-                    ? theme.colors.actionPrimary
-                    : theme.colors.textTertiary
-                }
+              <View
+                testID={`monitor-probe-dot-${index}`}
+                style={{
+                  width: 8,
+                  height: 8,
+                  borderRadius: 4,
+                  backgroundColor: probeDotColor,
+                }}
               />
               <AppText
                 variant="subhead"
@@ -764,12 +841,46 @@ function ProbePicker({
               >
                 {name}
               </AppText>
+              {latencyText ? (
+                <AppText
+                  testID={`monitor-probe-latency-${index}`}
+                  variant="caption"
+                  tone="secondary"
+                  style={{ fontVariant: ["tabular-nums"] }}
+                >
+                  {latencyText}
+                </AppText>
+              ) : null}
             </Pressable>
           );
         })}
       </ScrollView>
     </View>
   );
+}
+
+function getEmptySummarySubtitle(monitorType?: string): string {
+  switch (monitorType) {
+    case "Manual":
+      return "Manual monitors do not run automated checks. Update status manually or from an incident.";
+    case "Incoming Request":
+    case "IncomingRequest":
+      return "Measurements appear here after this monitor receives its first heartbeat request.";
+    case "Incoming Email":
+    case "IncomingEmail":
+      return "Measurements appear here after this monitor receives its first email.";
+    case "Server":
+      return "Measurements appear here after the infrastructure agent sends its first report.";
+    case "Logs":
+    case "Metrics":
+    case "Traces":
+    case "Exceptions":
+    case "Kubernetes":
+    case "Docker":
+      return "Measurements appear here after the first telemetry evaluation runs.";
+    default:
+      return "Measurements appear here after a probe checks this monitor.";
+  }
 }
 
 interface MonitorSummaryViewProps {
@@ -785,18 +896,20 @@ export default function MonitorSummaryView({
   const [selectedProbeIndex, setSelectedProbeIndex] = useState(0);
 
   const hasMultipleProbes: boolean = probeItems.length > 1;
+  const safeIndex: number = Math.min(
+    selectedProbeIndex,
+    Math.max(0, probeItems.length - 1),
+  );
+  const selectedProbeKey: string =
+    probeItems[safeIndex]?._id ?? `probe-${safeIndex}`;
 
   const latestResponse: ProbeMonitorResponse | null = useMemo(() => {
-    const safeIndex: number = Math.min(
-      selectedProbeIndex,
-      probeItems.length - 1,
-    );
     const probe: MonitorProbeItem | undefined = probeItems[safeIndex];
     if (!probe) {
       return null;
     }
     return getProbeResponse(probe);
-  }, [probeItems, selectedProbeIndex]);
+  }, [probeItems, safeIndex]);
 
   const renderContent: () => React.JSX.Element = (): React.JSX.Element => {
     if (!latestResponse) {
@@ -805,7 +918,7 @@ export default function MonitorSummaryView({
           compact
           icon="monitors"
           title="No monitoring data available yet."
-          subtitle="Measurements appear here after a probe checks this monitor."
+          subtitle={getEmptySummarySubtitle(monitorType)}
         />
       );
     }
@@ -813,18 +926,25 @@ export default function MonitorSummaryView({
     switch (monitorType) {
       case "Website":
       case "API":
+      case "SSL Certificate":
       case "SSLCertificate":
-        return <WebsiteApiSummary response={latestResponse} />;
+        return (
+          <WebsiteApiSummary key={selectedProbeKey} response={latestResponse} />
+        );
       case "Ping":
       case "IP":
       case "Port":
       case "DNS":
       case "Domain":
-        return <PingSummary response={latestResponse} />;
+        return <PingSummary key={selectedProbeKey} response={latestResponse} />;
       case "Server":
-        return <ServerSummary response={latestResponse} />;
+        return (
+          <ServerSummary key={selectedProbeKey} response={latestResponse} />
+        );
       default:
-        return <GenericSummary response={latestResponse} />;
+        return (
+          <GenericSummary key={selectedProbeKey} response={latestResponse} />
+        );
     }
   };
 

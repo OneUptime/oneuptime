@@ -652,12 +652,17 @@ describe("Monitor overview data flow", () => {
       "PermissionGate.check( statusEvent, ModelAction.Create, )",
     );
 
-    // Refresh runs no check: the hero's actions call nothing but onRefresh.
+    // Automated monitors surface Test Monitor in the hero (with the monitor's own probes) and quick actions in the ⋯ menu.
+    expect(hero).toContain("monitorSteps={props.monitorSteps}");
+    expect(hero).toContain("probes={props.probes}");
+    expect(actions).toContain("<MonitorTestForm");
+    expect(actions).toContain("<MonitorQuickActionsMenu");
+
+    // Refresh itself runs no check or direct fetch: the hero's actions call nothing but onRefresh.
     for (const forbidden of [
       "/monitor/refresh-status/",
       "ModelAPI.getItem",
       "setInterval(",
-      "test-monitor",
     ]) {
       expect({ forbidden, present: actions.includes(forbidden) }).toEqual({
         forbidden,

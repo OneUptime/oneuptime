@@ -98,10 +98,10 @@ flowchart TB
 När iOS frågar om OneUptime On-Call får skicka kritiska larm trycker du på **Tillåt**. iOS lägger då till ett reglage **Kritiska larm** för appen under **Inställningar → Notiser → OneUptime On-Call**, där du kan ändra dig senare. Raden under appens reglage säger om larm kommer att ringa igenom.
 
 ### Välj ett larmljud och dess volym
-Tryck på **Alarm sound** under reglaget. Förutom enhetens eget ljud för kritiska larm erbjuder appen Klaxon, Siren, Digital alarm, Smoke alarm och Rising alarm, som börjar mjukt och blir starkare. Tryck på spela upp bredvid ett ljud för att höra det. Välj sedan volymen ett larm spelas med: 25 %, 50 %, 75 % eller 100 %, standardvärdet.
+Tryck på **Alarm Sound** under reglaget. Förutom enhetens eget ljud för kritiska larm erbjuder appen Klaxon, Siren, Digital alarm, Smoke alarm och Rising alarm, som börjar mjukt och blir starkare. Tryck på spela upp bredvid ett ljud för att höra det. Välj sedan volymen ett larm spelas med: 25 %, 50 %, 75 % eller 100 %, standardvärdet.
 :::
 
-Bara jourlarm ringer igenom, och bara från jourregler satta till **Kritiskt larm**, standardvärdet. En regel satt till **Normal** följer enhetens inställningar oavsett vad reglaget säger, så att du kan väckas av en kritisk incident och larmas tyst för en mindre. Skicka en **Testavisering** med enheten i tyst läge för att höra vad ett larm kommer att göra. Förhandslyssningen på skärmen **Alarm sound** spelas med ringvolymen och inte alls i tyst läge; ett riktigt larm ringer igenom tyst läge med den volym du valde.
+Bara jourlarm ringer igenom, och bara från jourregler satta till **Kritiskt larm**, standardvärdet. En regel satt till **Normal** följer enhetens inställningar oavsett vad reglaget säger, så att du kan väckas av en kritisk incident och larmas tyst för en mindre. Skicka en **Testavisering** med enheten i tyst läge för att höra vad ett larm kommer att göra. Förhandslyssningen på skärmen **Alarm Sound** spelas med ringvolymen och inte alls i tyst läge; ett riktigt larm ringer igenom tyst läge med den volym du valde.
 
 > [!NOTE]
 > Kritiska larm kräver OneUptime On-Call 1.5.0 eller senare från App Store. Tidigare versioner byggdes utan Apples tillstånd för kritiska larm, så iOS erbjöd dem aldrig reglaget.
@@ -143,7 +143,7 @@ Slå först på **Critical On-Call Alerts** i appen: iOS lägger till sitt regla
 :::
 
 :::details Kritiska larm är tysta
-Öppna **Settings** i appen: raden under **Critical On-Call Alerts** säger vad som saknas. Kontrollera att **Kritiska larm** är på under **Inställningar → Notiser → OneUptime On-Call**, och att volymen på appens skärm **Alarm sound** inte står lågt.
+Öppna **Settings** i appen: raden under **Critical On-Call Alerts** säger vad som saknas. Kontrollera att **Kritiska larm** är på under **Inställningar → Notiser → OneUptime On-Call**, och att volymen på appens skärm **Alarm Sound** inte står lågt.
 :::
 
 :::details Inget reglage för Biometric Unlock

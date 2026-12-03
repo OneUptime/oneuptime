@@ -79,6 +79,9 @@ describe("the app's products", () => {
 
     expect(AppProduct.OnCall).toBe(ProductKey.OnCall);
     expect(AppProduct.SecurityEvents).toBe(ProductKey.SecurityEvents);
+    expect(AppProduct.ScheduledMaintenance).toBe(
+      ProductKey.ScheduledMaintenance,
+    );
   });
 
   test("are read from the route the web reads", () => {

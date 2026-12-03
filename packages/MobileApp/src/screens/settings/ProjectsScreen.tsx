@@ -1,4 +1,10 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, {
+  useState,
+  useEffect,
+  useCallback,
+  useContext,
+  useRef,
+} from "react";
 import {
   View,
   ScrollView,
@@ -8,6 +14,7 @@ import {
   type StyleProp,
   type ViewStyle,
 } from "react-native";
+import { QueryClientContext, type QueryClient } from "@tanstack/react-query";
 import { Ionicons } from "@expo/vector-icons";
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import { useTheme } from "../../theme";
@@ -15,6 +22,7 @@ import { radius, spacing, touchTarget } from "../../theme/tokens";
 import { useScreenPadding } from "../../hooks/useScreenPadding";
 import { useContentGutters } from "../../layout/WindowLayoutProvider";
 import type { ContentGutters } from "../../layout/windowLayout";
+import { useOptionalProject } from "../../hooks/useProject";
 import AppText from "../../components/AppText";
 import Banner from "../../components/Banner";
 import Card from "../../components/Card";
@@ -22,11 +30,13 @@ import IconBadge from "../../components/IconBadge";
 import { ListGroup } from "../../components/ListGroup";
 import ScreenIntro from "../../components/ScreenIntro";
 import SearchField from "../../components/SearchField";
+import SkeletonCard from "../../components/SkeletonCard";
 import StatusPill from "../../components/StatusPill";
 import GradientButton from "../../components/GradientButton";
 import { fetchProjects } from "../../api/projects";
 import {
   fetchAllGlobalProviders,
+  fetchProjectOIDCProvidersForProject,
   fetchSSOProvidersForProject,
   GlobalSSOProvider,
   SSOProvider,
@@ -132,10 +142,15 @@ export default function ProjectsScreen({
   const { theme } = useTheme();
   const paddingBottom: number = useScreenPadding();
   const gutters: ContentGutters = useContentGutters();
+  const queryClient: QueryClient | undefined = useContext(QueryClientContext);
+  const projectContext: ReturnType<typeof useOptionalProject> =
+    useOptionalProject();
   const [search, setSearch] = useState("");
   const [projects, setProjects] = useState<ProjectItem[]>([]);
   const [ssoTokens, setSsoTokens] = useState<Record<string, string>>({});
   const [globalSsoToken, setGlobalSsoToken] = useState<string | null>(null);
+  const ssoTokenSignatureRef: React.MutableRefObject<string> =
+    useRef<string>("");
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [authenticatingProjectId, setAuthenticatingProjectId] = useState<
@@ -145,6 +160,15 @@ export default function ProjectsScreen({
   const [deniedProjectIds, setDeniedProjectIds] = useState<Array<string>>(
     getSsoDeniedProjectIds(),
   );
+
+  const syncProjectCaches: () => void = useCallback((): void => {
+    if (projectContext) {
+      void projectContext.refreshProjects();
+    }
+    if (queryClient) {
+      void queryClient.invalidateQueries();
+    }
+  }, [projectContext, queryClient]);
 
   // The API client records denials as requests fail; mirror them into state.
   useEffect(() => {
@@ -170,6 +194,7 @@ export default function ProjectsScreen({
       setProjects(projectsResponse.data);
       setSsoTokens(tokens);
       setGlobalSsoToken(globalToken);
+      ssoTokenSignatureRef.current = JSON.stringify({ tokens, globalToken });
     } catch {
       setError("Failed to load projects.");
     } finally {
@@ -190,7 +215,15 @@ export default function ProjectsScreen({
         await Promise.all([getSsoTokens(), getGlobalSsoToken()]);
       setSsoTokens(tokens);
       setGlobalSsoToken(globalToken);
-    }, []);
+      const nextSignature: string = JSON.stringify({ tokens, globalToken });
+      if (
+        ssoTokenSignatureRef.current &&
+        ssoTokenSignatureRef.current !== nextSignature
+      ) {
+        syncProjectCaches();
+      }
+      ssoTokenSignatureRef.current = nextSignature;
+    }, [syncProjectCaches]);
 
   useEffect(() => {
     loadData();
@@ -206,7 +239,9 @@ export default function ProjectsScreen({
 
   const handleRefresh: () => void = (): void => {
     setIsRefreshing(true);
-    loadData();
+    void loadData().then((): void => {
+      syncProjectCaches();
+    });
   };
 
   const openSsoAuth: (
@@ -245,6 +280,7 @@ export default function ProjectsScreen({
     }
 
     await refreshSsoState();
+    syncProjectCaches();
   };
 
   /*
@@ -264,11 +300,12 @@ export default function ProjectsScreen({
     setError(null);
 
     try {
-      const [projectResult, globalResult]: [
-        SsoDiscoveryResult<SSOProvider>,
-        SsoDiscoveryResult<GlobalSSOProvider>,
-      ] = await Promise.all([
-        fetchSSOProvidersForProject(projectId)
+      const settleProjectProviders: (
+        load: () => Promise<Array<SSOProvider>>,
+      ) => Promise<SsoDiscoveryResult<SSOProvider>> = (
+        load: () => Promise<Array<SSOProvider>>,
+      ): Promise<SsoDiscoveryResult<SSOProvider>> => {
+        return load()
           .then(
             (
               providers: Array<SSOProvider>,
@@ -276,17 +313,39 @@ export default function ProjectsScreen({
               return { providers, failed: false };
             },
           )
-          .catch((error: unknown): SsoDiscoveryResult<SSOProvider> => {
+          .catch((err: unknown): SsoDiscoveryResult<SSOProvider> => {
             const status: number | undefined = (
-              error as { response?: { status?: number } } | undefined
+              err as { response?: { status?: number } } | undefined
             )?.response?.status;
             return {
               providers: [],
               failed: typeof status !== "number" || status >= 500,
             };
-          }),
+          });
+      };
+
+      const [projectSamlResult, projectOidcResult, globalResult]: [
+        SsoDiscoveryResult<SSOProvider>,
+        SsoDiscoveryResult<SSOProvider>,
+        SsoDiscoveryResult<GlobalSSOProvider>,
+      ] = await Promise.all([
+        settleProjectProviders(() => {
+          return fetchSSOProvidersForProject(projectId);
+        }),
+        typeof fetchProjectOIDCProvidersForProject === "function"
+          ? settleProjectProviders(() => {
+              return fetchProjectOIDCProvidersForProject(projectId);
+            })
+          : Promise.resolve({ providers: [], failed: false }),
         fetchAllGlobalProviders(),
       ]);
+
+      const projectProviders: Array<SSOProvider> = [
+        ...projectSamlResult.providers,
+        ...projectOidcResult.providers,
+      ];
+      const projectFailed: boolean =
+        projectSamlResult.failed && projectOidcResult.failed;
 
       const selectable: Array<SelectableSsoProvider> = [
         ...globalResult.providers.map((provider: GlobalSSOProvider) => {
@@ -297,7 +356,7 @@ export default function ProjectsScreen({
             kind: provider.type,
           };
         }),
-        ...projectResult.providers.map((provider: SSOProvider) => {
+        ...projectProviders.map((provider: SSOProvider) => {
           return {
             _id: provider._id,
             name: provider.name,
@@ -310,7 +369,10 @@ export default function ProjectsScreen({
 
       if (selectable.length === 0) {
         setError(
-          projectResult.failed || globalResult.failed
+          projectFailed ||
+            projectSamlResult.failed ||
+            projectOidcResult.failed ||
+            globalResult.failed
             ? "Could not load SSO providers. Check your connection and try again."
             : "No SSO providers are configured or enabled for this project. Please contact your admin.",
         );
@@ -354,23 +416,24 @@ export default function ProjectsScreen({
 
   if (isLoading) {
     return (
-      <View
+      <ScrollView
         testID="projects-loading"
         accessibilityLiveRegion="polite"
-        style={{
-          flex: 1,
-          justifyContent: "center",
-          alignItems: "center",
-          gap: spacing.lg,
+        style={{ flex: 1, backgroundColor: theme.colors.backgroundPrimary }}
+        contentContainerStyle={{
           padding: spacing.xl,
-          backgroundColor: theme.colors.backgroundPrimary,
+          ...gutters,
+          paddingBottom,
+          gap: spacing.md,
         }}
       >
-        <ActivityIndicator size="large" color={theme.colors.actionPrimary} />
-        <AppText variant="callout" tone="secondary" align="center">
+        <AppText variant="callout" tone="secondary">
           Loading your projects…
         </AppText>
-      </View>
+        <SkeletonCard lines={2} />
+        <SkeletonCard lines={2} />
+        <SkeletonCard lines={2} />
+      </ScrollView>
     );
   }
 

@@ -34,9 +34,14 @@ import { ProjectNotificationChannel } from "../../Components/NotificationMethods
 import { FormType } from "Common/UI/Components/Forms/ModelForm";
 import {
   drawInviteeEmailField,
-  getInviteeEmailError,
+  getBatchInviteeEmailError,
   readFormTeamId,
 } from "Common/UI/Components/InviteeEmailField/InviteeEmailFormField";
+import {
+  extractInviteTeamIds,
+  parseInviteEmails,
+} from "Common/Utils/BatchInviteEmails";
+import Toast from "Common/UI/Utils/Toast";
 import {
   INVITEE_NAME_DESCRIPTION,
   shouldAskForInviteeName,
@@ -206,6 +211,18 @@ const Users: FunctionComponent<PageComponentProps> = (
    */
   const [pickedInviteeEmail, setPickedInviteeEmail] =
     React.useState<string>("");
+  const [tableRefreshToggle, setTableRefreshToggle] =
+    React.useState<string>("");
+
+  interface PendingBatchInvite {
+    emails: Array<string>;
+    teamIds: Array<string>;
+    name?: string | undefined;
+    phone?: unknown;
+  }
+
+  const pendingBatchInviteRef: React.MutableRefObject<PendingBatchInvite | null> =
+    React.useRef<PendingBatchInvite | null>(null);
 
   const openInviteUserModal: () => Promise<void> = async (): Promise<void> => {
     setIsPreparingInvite(true);
@@ -258,8 +275,8 @@ const Users: FunctionComponent<PageComponentProps> = (
       }
 
       return {
-        team: defaultInviteTeam.id,
-      } as FormValues<TeamMember>;
+        team: [defaultInviteTeam.id],
+      } as unknown as FormValues<TeamMember>;
     }, [defaultInviteTeam]);
 
   const userExtraFacets: Array<ResourceFacet> = [
@@ -437,6 +454,7 @@ const Users: FunctionComponent<PageComponentProps> = (
 
       <ModelTable<TeamMember>
         modelType={TeamMember}
+        refreshToggle={tableRefreshToggle}
         /*
          * One row per user, not per team membership. TeamMember is a
          * (user, team) pair, so the default API would list someone who belongs
@@ -752,47 +770,213 @@ const Users: FunctionComponent<PageComponentProps> = (
           }}
           submitButtonText="Invite"
           initialValues={inviteInitialValues}
+          onBeforeCreate={async (
+            item: TeamMember,
+            miscDataProps: JSONObject,
+            formValues: JSONObject,
+          ): Promise<TeamMember> => {
+            const rawEmail: string =
+              typeof formValues["email"] === "string"
+                ? formValues["email"]
+                : typeof miscDataProps["email"] === "string"
+                  ? (miscDataProps["email"] as string)
+                  : "";
+            const parsed: ReturnType<typeof parseInviteEmails> =
+              parseInviteEmails(rawEmail);
+            const emails: Array<string> =
+              parsed.emails.length > 0 ? parsed.emails : [rawEmail.trim()];
+
+            const teamIds: Array<string> = extractInviteTeamIds(
+              formValues["team"] ?? item.team ?? item.teamId,
+            );
+
+            miscDataProps["email"] = emails[0]!;
+
+            if (emails.length > 1) {
+              delete miscDataProps["name"];
+              delete miscDataProps["phone"];
+            }
+
+            if (teamIds[0]) {
+              const firstTeam: Team = new Team();
+              firstTeam._id = teamIds[0];
+              item.team = firstTeam;
+              item.teamId = new ObjectID(teamIds[0]);
+            }
+
+            pendingBatchInviteRef.current = {
+              emails: emails,
+              teamIds: teamIds,
+              name:
+                emails.length === 1 && typeof formValues["name"] === "string"
+                  ? formValues["name"]
+                  : undefined,
+              phone: emails.length === 1 ? formValues["phone"] : undefined,
+            };
+
+            return item;
+          }}
           onSuccess={(teamMember: TeamMember | null) => {
-            // Before the person's page opens: Back comes to the list.
+            // Take ?create=1 off the address while staying on the Users list.
             CreateFormAddress.clear();
 
-            if (teamMember) {
-              UiAnalytics.captureRevenueEvent(
-                RevenueEventName.TeammateInvited,
-                {
-                  funnel_stage: RevenueFunnelStage.Collaboration,
-                  project_id:
-                    ProjectUtil.getCurrentProjectId()?.toString() || "",
-                },
-              );
-              const userId: string =
-                teamMember.user?.id?.toString() ||
-                teamMember.userId?.toString() ||
-                "";
-              const viewPageRoute: string =
-                RouteUtil.populateRouteParams(props.pageRoute).toString() +
-                "/" +
-                userId;
+            const batch: PendingBatchInvite | null =
+              pendingBatchInviteRef.current;
+            pendingBatchInviteRef.current = null;
 
-              /*
-               * No email went out: a master admin is handed the link to
-               * send, and goes on to the person's page once done with it.
-               */
-              if (
-                cannotSendEmail(serverEmail) &&
-                serverEmail.isMasterAdmin &&
-                teamMember.id
-              ) {
-                setInvitationLinkFor({
-                  teamMemberId: teamMember.id,
-                  viewPageRoute: new Route(viewPageRoute),
-                  isEmailNotSent: false,
-                });
-              } else {
-                Navigation.navigate(new Route(viewPageRoute));
-              }
-            }
-            setShowInviteUserModal(false);
+            const finalizeInvite: () => Promise<void> =
+              async (): Promise<void> => {
+                const projectId: ObjectID | null =
+                  ProjectUtil.getCurrentProjectId();
+                const emails: Array<string> = batch?.emails || [];
+                const teamIds: Array<string> = batch?.teamIds || [];
+                const succeededEmails: Set<string> = new Set<string>();
+
+                if (emails[0]) {
+                  succeededEmails.add(emails[0]);
+                }
+
+                let failedCount: number = 0;
+
+                if (projectId && emails.length > 0 && teamIds.length > 0) {
+                  for (
+                    let emailIndex: number = 0;
+                    emailIndex < emails.length;
+                    emailIndex++
+                  ) {
+                    const emailAddress: string = emails[emailIndex]!;
+
+                    for (
+                      let teamIndex: number = 0;
+                      teamIndex < teamIds.length;
+                      teamIndex++
+                    ) {
+                      // First (email, team) pair was already created by ModelFormModal.
+                      if (emailIndex === 0 && teamIndex === 0) {
+                        continue;
+                      }
+
+                      const targetTeamId: string = teamIds[teamIndex]!;
+
+                      try {
+                        const member: TeamMember = new TeamMember();
+                        member.projectId = projectId;
+                        const targetTeam: Team = new Team();
+                        targetTeam._id = targetTeamId;
+                        member.team = targetTeam;
+                        member.teamId = new ObjectID(targetTeamId);
+
+                        const extraProps: JSONObject = {
+                          email: emailAddress,
+                        };
+
+                        if (emails.length === 1 && batch?.name) {
+                          extraProps["name"] = batch.name;
+                        }
+
+                        if (emails.length === 1 && batch?.phone) {
+                          extraProps["phone"] = batch.phone as JSONObject;
+                        }
+
+                        await ModelAPI.createOrUpdate<TeamMember>({
+                          model: member,
+                          modelType: TeamMember,
+                          formType: FormType.Create,
+                          miscDataProps: extraProps,
+                        });
+                        succeededEmails.add(emailAddress);
+                      } catch {
+                        failedCount += 1;
+                      }
+                    }
+                  }
+                }
+
+                setTableRefreshToggle(String(Date.now()));
+                setShowInviteUserModal(false);
+
+                if (!teamMember) {
+                  return;
+                }
+
+                UiAnalytics.captureRevenueEvent(
+                  RevenueEventName.TeammateInvited,
+                  {
+                    funnel_stage: RevenueFunnelStage.Collaboration,
+                    project_id: projectId?.toString() || "",
+                  },
+                );
+
+                const userId: string =
+                  teamMember.user?.id?.toString() ||
+                  teamMember.userId?.toString() ||
+                  "";
+                const viewPageRoute: string =
+                  RouteUtil.populateRouteParams(props.pageRoute).toString() +
+                  "/" +
+                  userId;
+
+                /*
+                 * No email went out for a single invite: hand a master admin
+                 * the link to share, staying on the Users list once closed.
+                 */
+                if (
+                  cannotSendEmail(serverEmail) &&
+                  serverEmail.isMasterAdmin &&
+                  teamMember.id &&
+                  emails.length <= 1
+                ) {
+                  setInvitationLinkFor({
+                    teamMemberId: teamMember.id,
+                    viewPageRoute: null,
+                    isEmailNotSent: false,
+                  });
+                } else if (emails.length > 1) {
+                  Toast.success(
+                    translator.translatePlural(
+                      {
+                        one: "Invited {{count}} user.",
+                        other: "Invited {{count}} users.",
+                      },
+                      succeededEmails.size || 1,
+                    ),
+                  );
+                } else {
+                  const invitedEmail: string = emails[0] || "";
+                  Toast.success(
+                    invitedEmail
+                      ? translator.translateTemplate("Invited {{email}}", {
+                          email: invitedEmail,
+                        })
+                      : translator.translateText("Invitation sent") ||
+                          "Invitation sent",
+                    userId
+                      ? {
+                          action: {
+                            title: translator.translateText("View") || "View",
+                            onClick: () => {
+                              Navigation.navigate(new Route(viewPageRoute));
+                            },
+                          },
+                        }
+                      : undefined,
+                  );
+                }
+
+                if (failedCount > 0) {
+                  Toast.error(
+                    translator.translatePlural(
+                      {
+                        one: "{{count}} invitation could not be sent.",
+                        other: "{{count}} invitations could not be sent.",
+                      },
+                      failedCount,
+                    ),
+                  );
+                }
+              };
+
+            void finalizeInvite();
           }}
           formProps={{
             name: "Invite New User",
@@ -808,7 +992,7 @@ const Users: FunctionComponent<PageComponentProps> = (
                   ? serverEmail.isMasterAdmin
                     ? SERVER_EMAIL_COPY.inviteEmailDescriptionForAdmin
                     : SERVER_EMAIL_COPY.inviteEmailDescription
-                  : "We email them an invitation to the team you pick.",
+                  : "Enter one or more email addresses separated by commas or newlines. We email them an invitation to the selected team.",
                 /*
                  * The form's text box, which suggests people as it is typed
                  * in, each with where they stand for the team picked below
@@ -818,7 +1002,7 @@ const Users: FunctionComponent<PageComponentProps> = (
                 required: true,
                 placeholder: "member@company.com",
                 overrideFieldKey: "email",
-                customValidation: getInviteeEmailError,
+                customValidation: getBatchInviteeEmailError,
                 getCustomElement: (
                   values: FormValues<TeamMember>,
                   customProps: CustomElementProps,
@@ -826,6 +1010,7 @@ const Users: FunctionComponent<PageComponentProps> = (
                   return drawInviteeEmailField({
                     customProps: customProps,
                     teamId: readFormTeamId((values as JSONObject)["team"]),
+                    allowMultiple: true,
                     onPick: (suggestion: InviteSuggestion) => {
                       setPickedInviteeEmail(suggestion.email);
                     },
@@ -866,7 +1051,7 @@ const Users: FunctionComponent<PageComponentProps> = (
                       { teamName: defaultInviteTeam.name },
                     )
                   : "Their team decides what they can do in this project.",
-                fieldType: FormFieldSchemaType.Dropdown,
+                fieldType: FormFieldSchemaType.MultiSelectDropdown,
                 required: true,
                 dropdownModal: {
                   type: Team,

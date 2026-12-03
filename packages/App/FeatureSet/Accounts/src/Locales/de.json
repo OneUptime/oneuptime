@@ -34,7 +34,13 @@
   "footer": {
     "copyright": "OneUptime",
     "contact": "Kontakt",
-    "privacyAndTerms": "Datenschutz & AGB"
+    "privacyAndTerms": "Datenschutz & AGB",
+    "theme": {
+      "label": "Design",
+      "light": "Hell",
+      "dark": "Dunkel",
+      "system": "System"
+    }
   },
   "captcha": {
     "title": "Menschliche Überprüfung",
@@ -128,7 +134,10 @@
       "none": "Wenn Sie Ihre Authenticator-App oder Ihren Sicherheitsschlüssel verlieren, muss ein Administrator die Zwei-Faktor-Authentifizierung zurücksetzen, bevor Sie sich wieder anmelden können.",
       "generate": "Backup-Codes generieren",
       "skip": "Vorerst überspringen",
-      "generateFailed": "Es wurden keine Backup-Codes zurückgegeben. Bitte versuchen Sie es erneut unter Benutzerprofil > Zwei-Faktor-Authentifizierung."
+      "generateFailed": "Es wurden keine Backup-Codes zurückgegeben. Bitte versuchen Sie es erneut unter Benutzerprofil > Zwei-Faktor-Authentifizierung.",
+      "copy": "Codes kopieren",
+      "copied": "Kopiert",
+      "copyFailed": "Ihr Browser hat das Kopieren der Codes nicht zugelassen. Sie sind oben markiert, sodass Sie sie selbst kopieren können."
     },
     "magicLink": {
       "title": "Anmeldung abschließen",
@@ -187,7 +196,9 @@
     "submitButton": "Link zum Zurücksetzen senden",
     "rememberPasswordPrompt": "Erinnern Sie sich an Ihr Passwort?",
     "loginLink": "Anmelden.",
-    "cannotEmail": "Dieser Server kann noch keine E-Mails senden und Ihnen deshalb keinen Link zum Zurücksetzen Ihres Passworts schicken. Bitten Sie Ihren Server-Administrator, Ihr Passwort zurückzusetzen."
+    "cannotEmail": "Dieser Server kann noch keine E-Mails senden und Ihnen deshalb keinen Link zum Zurücksetzen Ihres Passworts schicken. Bitten Sie Ihren Server-Administrator, Ihr Passwort zurückzusetzen.",
+    "sentTitle": "Prüfen Sie Ihre E-Mails",
+    "tryAnotherEmail": "Andere E-Mail-Adresse versuchen"
   },
   "magicLink": {
     "title": "Mit einem Link anmelden",
@@ -324,6 +335,7 @@
     "closed": "Geschlossen",
     "conversation": "Unterhaltung",
     "noMessages": "Noch keine Nachrichten. Wenn Sie oder das Team schreiben, erscheinen die Nachrichten hier.",
+    "stateChanged": "Status auf {{state}} geändert",
     "you": "Sie",
     "theTeam": "Das Team",
     "messageLabel": "Nachricht",
@@ -331,7 +343,7 @@
     "send": "Senden",
     "replyFailed": "Ihre Nachricht konnte nicht gesendet werden. Bitte versuchen Sie es in ein paar Minuten erneut.",
     "people": "Personen, die folgen",
-    "peopleDescription": "Alle hier können diese Anfrage öffnen und erhalten eine E-Mail, sobald jemand schreibt.",
+    "peopleDescription": "Alle hier können diese Anfrage öffnen und erhalten eine E-Mail, sobald jemand schreibt oder sich ihr Status ändert.",
     "submitter": "Hat das Formular gesendet",
     "addPerson": "Person hinzufügen",
     "personEmail": "E-Mail",
@@ -707,6 +719,11 @@
   "Dismiss": "Ausblenden",
   "Show password": "Passwort anzeigen",
   "Hide password": "Passwort ausblenden",
+  "Video": "Video",
+  "Unable to play video.": "Video kann nicht abgespielt werden.",
+  "Open video": "Video öffnen",
+  "[video: {{alt}}]": "[Video: {{alt}}]",
+  "[video]": "[Video]",
   "This form is not available. It may have been turned off, or the link may be out of date.": "Dieses Formular ist nicht verfügbar. Möglicherweise wurde es deaktiviert, oder der Link ist nicht mehr aktuell.",
   "This form can only be opened from an allowed network.": "Dieses Formular kann nur aus einem zugelassenen Netzwerk geöffnet werden.",
   "Too many submissions from your network. Please wait a few minutes and try again.": "Zu viele Meldungen aus Ihrem Netzwerk. Bitte warten Sie einige Minuten und versuchen Sie es dann erneut.",

@@ -174,6 +174,153 @@ export const getFrontendEnvVars: () => JSONObject = (): JSONObject => {
   return frontendEnv;
 };
 
+export interface EnvironmentConfigWarning {
+  envVar: string;
+  rawValue: string;
+  fallbackValue: number | null;
+  reason: string;
+  message: string;
+}
+
+const STRICT_INTEGER_ENV_PATTERN: RegExp = /^-?\d+$/;
+
+const environmentConfigWarnings: Array<EnvironmentConfigWarning> = [];
+
+export function getEnvironmentConfigWarnings(): ReadonlyArray<EnvironmentConfigWarning> {
+  return environmentConfigWarnings.map(
+    (warning: EnvironmentConfigWarning): EnvironmentConfigWarning => {
+      return { ...warning };
+    },
+  );
+}
+
+export function clearEnvironmentConfigWarnings(): void {
+  environmentConfigWarnings.length = 0;
+}
+
+export interface ParseIntEnvVarOptions {
+  min?: number | undefined;
+  max?: number | undefined;
+  env?: NodeJS.ProcessEnv | undefined;
+  recordWarning?: boolean | undefined;
+  logWarning?: boolean | undefined;
+}
+
+function recordEnvironmentConfigWarning(
+  warning: EnvironmentConfigWarning,
+  options?: {
+    recordWarning?: boolean | undefined;
+    logWarning?: boolean | undefined;
+  },
+): void {
+  if (options?.recordWarning !== false) {
+    environmentConfigWarnings.push(warning);
+  }
+
+  if (options?.logWarning !== false) {
+    /*
+     * EnvironmentConfig cannot import Logger (Logger reads LogLevel from this
+     * module), so immediate validation warnings go to stderr via console.warn;
+     * StartServer also replays getEnvironmentConfigWarnings() through Logger
+     * at boot.
+     */
+    // eslint-disable-next-line no-console
+    console.warn(warning.message);
+  }
+}
+
+/*
+ * Strictly parses an integer environment variable. Unlike parseInt(), which
+ * silently turns "30s" into 30 and "abc" into NaN, this rejects any string
+ * that is not a plain integer within [min, max], falls back to `defaultValue`,
+ * logs an actionable warning, and records a structured warning entry returned
+ * by getEnvironmentConfigWarnings() for Health Doctor diagnostics.
+ */
+export function parseIntEnvVar(
+  envKey: string,
+  defaultValue: number,
+  options?: ParseIntEnvVarOptions,
+): number {
+  const envSource: NodeJS.ProcessEnv = options?.env || process.env;
+  const rawValue: string | undefined = envSource[envKey];
+
+  if (rawValue === undefined || rawValue.trim() === "") {
+    return defaultValue;
+  }
+
+  const trimmed: string = rawValue.trim();
+  const min: number = options?.min !== undefined ? options.min : 1;
+  const max: number | undefined = options?.max;
+
+  if (!STRICT_INTEGER_ENV_PATTERN.test(trimmed)) {
+    const reason: string = `expected an integer${min === 0 ? " >= 0" : min === 1 ? " >= 1" : ` >= ${min}`}`;
+    const message: string = `Invalid environment variable ${envKey}="${rawValue}" (${reason}). Falling back to default ${defaultValue}.`;
+    recordEnvironmentConfigWarning(
+      {
+        envVar: envKey,
+        rawValue,
+        fallbackValue: defaultValue,
+        reason,
+        message,
+      },
+      options,
+    );
+    return defaultValue;
+  }
+
+  const parsedValue: number = Number(trimmed);
+
+  if (!Number.isSafeInteger(parsedValue)) {
+    const reason: string = "integer is out of safe range";
+    const message: string = `Invalid environment variable ${envKey}="${rawValue}" (${reason}). Falling back to default ${defaultValue}.`;
+    recordEnvironmentConfigWarning(
+      {
+        envVar: envKey,
+        rawValue,
+        fallbackValue: defaultValue,
+        reason,
+        message,
+      },
+      options,
+    );
+    return defaultValue;
+  }
+
+  if (parsedValue < min) {
+    const reason: string = `must be at least ${min}`;
+    const message: string = `Invalid environment variable ${envKey}="${rawValue}" (${reason}). Falling back to default ${defaultValue}.`;
+    recordEnvironmentConfigWarning(
+      {
+        envVar: envKey,
+        rawValue,
+        fallbackValue: defaultValue,
+        reason,
+        message,
+      },
+      options,
+    );
+    return defaultValue;
+  }
+
+  if (max !== undefined && parsedValue > max) {
+    const reason: string = `must be at most ${max}`;
+    const message: string = `Invalid environment variable ${envKey}="${rawValue}" (${reason}). Falling back to default ${defaultValue}.`;
+    recordEnvironmentConfigWarning(
+      {
+        envVar: envKey,
+        rawValue,
+        fallbackValue: defaultValue,
+        reason,
+        message,
+      },
+      options,
+    );
+    return defaultValue;
+  }
+
+  return parsedValue;
+}
+
 const parsePositiveNumberFromEnv: (
   envKey: string,
   fallback: number,
@@ -292,6 +439,15 @@ export const DatabaseUsername: string =
 export const DatabasePassword: string =
   process.env["DATABASE_PASSWORD"] || "password";
 
+/*
+ * A file that holds the Postgres password, read again for every new
+ * connection (PostgresPassword), so a password rotated in it is used without
+ * restarting the process. The Helm chart mounts the password's Secret at
+ * one. DATABASE_PASSWORD stands in until the file has been read.
+ */
+export const DatabasePasswordFile: string =
+  process.env["DATABASE_PASSWORD_FILE"]?.trim() || "";
+
 export const DatabaseName: string =
   process.env["DATABASE_NAME"] || "oneuptimedb";
 
@@ -316,8 +472,13 @@ export const DatabaseReadReplicaPort: Port = new Port(
 export const DatabaseReadReplicaUsername: string =
   process.env["DATABASE_READ_REPLICA_USERNAME"]?.trim() || DatabaseUsername;
 
-export const DatabaseReadReplicaPassword: string =
-  process.env["DATABASE_READ_REPLICA_PASSWORD"] || DatabasePassword;
+/*
+ * The replica's own password, when it has one. Without it the replica is
+ * reached with the primary's, read from DATABASE_PASSWORD_FILE like the
+ * primary's when that is set.
+ */
+export const DatabaseReadReplicaPassword: string | undefined =
+  process.env["DATABASE_READ_REPLICA_PASSWORD"] || undefined;
 
 export const DatabaseSslCa: string | undefined =
   process.env["DATABASE_SSL_CA"] || undefined;
@@ -344,9 +505,10 @@ export const ShouldDatabaseSslEnable: boolean = Boolean(
  * Queue jobs and probe scheduling get bounded shares of it, so requests
  * always have the rest (DatabaseConnectionShares below).
  */
-export const MaxPostgresConnections: number = parseInt(
-  process.env["DATABASE_MAX_OPEN_CONNECTIONS"] || "50",
-  10,
+export const MaxPostgresConnections: number = parseIntEnvVar(
+  "DATABASE_MAX_OPEN_CONNECTIONS",
+  50,
+  { min: 1 },
 );
 
 /*
@@ -354,9 +516,10 @@ export const MaxPostgresConnections: number = parseInt(
  * single SQL statement. Without this, a single runaway query can pin a
  * connection forever and starve the pool.
  */
-export const PostgresStatementTimeoutMs: number = parseInt(
-  process.env["DATABASE_STATEMENT_TIMEOUT_MS"] || "30000",
-  10,
+export const PostgresStatementTimeoutMs: number = parseIntEnvVar(
+  "DATABASE_STATEMENT_TIMEOUT_MS",
+  30000,
+  { min: 0 },
 );
 
 /*
@@ -375,9 +538,10 @@ export const PostgresStatementTimeoutMs: number = parseInt(
  * `lock_not_available` (55P03) rather than a generic statement timeout — the
  * two want very different handling.
  */
-export const PostgresLockTimeoutMs: number = parseInt(
-  process.env["DATABASE_LOCK_TIMEOUT_MS"] || "3000",
-  10,
+export const PostgresLockTimeoutMs: number = parseIntEnvVar(
+  "DATABASE_LOCK_TIMEOUT_MS",
+  3000,
+  { min: 0 },
 );
 
 /*
@@ -400,9 +564,10 @@ export const PostgresLockTimeoutMs: number = parseInt(
  * Only the schema-migration connection gets this. 0 lets migration statements
  * wait as long as it takes, as they did before.
  */
-export const PostgresMigrationLockTimeoutMs: number = parseInt(
-  process.env["DATABASE_MIGRATION_LOCK_TIMEOUT_MS"] || "2000",
-  10,
+export const PostgresMigrationLockTimeoutMs: number = parseIntEnvVar(
+  "DATABASE_MIGRATION_LOCK_TIMEOUT_MS",
+  2000,
+  { min: 0 },
 );
 
 /*
@@ -411,10 +576,10 @@ export const PostgresMigrationLockTimeoutMs: number = parseInt(
  * run, with the lock error. Counted per migration: a run that applies several
  * migrations gives each its own window. 0 never retries.
  */
-export const PostgresMigrationLockRetryTimeoutMs: number = parseInt(
-  process.env["DATABASE_MIGRATION_LOCK_RETRY_TIMEOUT_MS"] ||
-    String(10 * 60 * 1000),
-  10,
+export const PostgresMigrationLockRetryTimeoutMs: number = parseIntEnvVar(
+  "DATABASE_MIGRATION_LOCK_RETRY_TIMEOUT_MS",
+  10 * 60 * 1000,
+  { min: 0 },
 );
 
 /*
@@ -466,19 +631,20 @@ export const PostgresMigrationWaitTimeoutMs: number =
  * PgBouncer's query_wait_timeout below it (HelmChart/Docs/Postgres.md): a
  * statement still queued in the pooler cannot be cancelled.
  */
-export const PostgresQueryTimeoutMs: number = parseInt(
-  process.env["DATABASE_QUERY_TIMEOUT_MS"] ||
-    String(PostgresStatementTimeoutMs + 5000),
-  10,
+export const PostgresQueryTimeoutMs: number = parseIntEnvVar(
+  "DATABASE_QUERY_TIMEOUT_MS",
+  PostgresStatementTimeoutMs + 5000,
+  { min: 0 },
 );
 
 /*
  * Postgres-side idle-in-transaction timeout (ms). Kills connections that
  * are stuck holding row locks inside a BEGIN without committing.
  */
-export const PostgresIdleInTransactionTimeoutMs: number = parseInt(
-  process.env["DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS"] || "60000",
-  10,
+export const PostgresIdleInTransactionTimeoutMs: number = parseIntEnvVar(
+  "DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS",
+  60000,
+  { min: 0 },
 );
 
 /*
@@ -486,18 +652,20 @@ export const PostgresIdleInTransactionTimeoutMs: number = parseInt(
  * connection before failing. Without this, requests pile up invisibly
  * when the pool is exhausted.
  */
-export const PostgresConnectionAcquireTimeoutMs: number = parseInt(
-  process.env["DATABASE_CONNECTION_TIMEOUT_MS"] || "5000",
-  10,
+export const PostgresConnectionAcquireTimeoutMs: number = parseIntEnvVar(
+  "DATABASE_CONNECTION_TIMEOUT_MS",
+  5000,
+  { min: 1 },
 );
 
 /*
  * pg-pool idle connection timeout (ms). Closes connections that have
  * been sitting unused for this long, freeing server-side slots.
  */
-export const PostgresIdleTimeoutMs: number = parseInt(
-  process.env["DATABASE_IDLE_TIMEOUT_MS"] || "30000",
-  10,
+export const PostgresIdleTimeoutMs: number = parseIntEnvVar(
+  "DATABASE_IDLE_TIMEOUT_MS",
+  30000,
+  { min: 0 },
 );
 
 /*
@@ -523,9 +691,10 @@ export const PostgresIdleTimeoutMs: number = parseInt(
  * once per connection per lifetime. Set to 0 to keep connections for as long
  * as they stay healthy.
  */
-export const PostgresConnectionMaxLifetimeMs: number = parseInt(
-  process.env["DATABASE_CONNECTION_MAX_LIFETIME_MS"] || "600000",
-  10,
+export const PostgresConnectionMaxLifetimeMs: number = parseIntEnvVar(
+  "DATABASE_CONNECTION_MAX_LIFETIME_MS",
+  600000,
+  { min: 0 },
 );
 
 /*
@@ -537,10 +706,21 @@ export const PostgresConnectionMaxLifetimeMs: number = parseInt(
  * node-postgres probe the peer so dead connections are detected and torn down
  * promptly.
  */
-export const PostgresKeepAliveInitialDelayMs: number = parseInt(
-  process.env["DATABASE_KEEPALIVE_INITIAL_DELAY_MS"] || "10000",
-  10,
+export const PostgresKeepAliveInitialDelayMs: number = parseIntEnvVar(
+  "DATABASE_KEEPALIVE_INITIAL_DELAY_MS",
+  10000,
+  { min: 0 },
 );
+
+/*
+ * Whether to disable Postgres JIT compilation on client connections via
+ * `-c jit=off` in libpq startup options. Defaults to true: Postgres compiles
+ * queries above jit_above_cost and spends 170-270ms compiling short OLTP
+ * queries that run in 4ms. Set DATABASE_DISABLE_JIT=false to leave Postgres's
+ * server default intact.
+ */
+export const PostgresDisableJit: boolean =
+  process.env["DATABASE_DISABLE_JIT"] !== "false";
 
 /*
  * Postgres-side idle-session timeout (ms). Server-side backstop for orphaned
@@ -550,9 +730,10 @@ export const PostgresKeepAliveInitialDelayMs: number = parseInt(
  * idle connections first and only truly-orphaned sessions (client gone) ever
  * hit this. Set to 0 to disable. Requires Postgres 14+.
  */
-export const PostgresIdleSessionTimeoutMs: number = parseInt(
-  process.env["DATABASE_IDLE_SESSION_TIMEOUT_MS"] || "300000",
-  10,
+export const PostgresIdleSessionTimeoutMs: number = parseIntEnvVar(
+  "DATABASE_IDLE_SESSION_TIMEOUT_MS",
+  300000,
+  { min: 0 },
 );
 
 /*
@@ -560,9 +741,10 @@ export const PostgresIdleSessionTimeoutMs: number = parseInt(
  * logged so we can find offenders in production without per-query
  * tracing. Set to 0 to disable.
  */
-export const PostgresSlowQueryLogThresholdMs: number = parseInt(
-  process.env["DATABASE_SLOW_QUERY_LOG_THRESHOLD_MS"] || "1000",
-  10,
+export const PostgresSlowQueryLogThresholdMs: number = parseIntEnvVar(
+  "DATABASE_SLOW_QUERY_LOG_THRESHOLD_MS",
+  1000,
+  { min: 0 },
 );
 
 export const EncryptionSecret: ObjectID = new ObjectID(
@@ -1290,12 +1472,42 @@ export const ClickhouseReadPassword: string =
 const parseOptionalPositiveIntEnv: (envKey: string) => number | undefined = (
   envKey: string,
 ): number | undefined => {
-  const raw: string = (process.env[envKey] || "").trim();
-  if (!raw) {
+  const rawValue: string | undefined = process.env[envKey];
+  if (rawValue === undefined || rawValue.trim() === "") {
     return undefined;
   }
-  const parsed: number = parseInt(raw, 10);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+
+  const trimmed: string = rawValue.trim();
+
+  if (!STRICT_INTEGER_ENV_PATTERN.test(trimmed)) {
+    const reason: string = "expected an integer >= 1";
+    const message: string = `Invalid environment variable ${envKey}="${rawValue}" (${reason}). Ignoring invalid override.`;
+    recordEnvironmentConfigWarning({
+      envVar: envKey,
+      rawValue,
+      fallbackValue: null,
+      reason,
+      message,
+    });
+    return undefined;
+  }
+
+  const parsed: number = Number(trimmed);
+
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+    const reason: string = "must be at least 1";
+    const message: string = `Invalid environment variable ${envKey}="${rawValue}" (${reason}). Ignoring invalid override.`;
+    recordEnvironmentConfigWarning({
+      envVar: envKey,
+      rawValue,
+      fallbackValue: null,
+      reason,
+      message,
+    });
+    return undefined;
+  }
+
+  return parsed;
 };
 
 /*
@@ -1387,9 +1599,10 @@ export const ShouldClickhouseSslEnable: boolean = Boolean(
   ClickhouseTlsCa || (ClickhouseTlsCert && ClickhouseTlsKey),
 );
 
-export const MaxClickhouseConnections: number = parseInt(
-  process.env["CLICKHOUSE_MAX_OPEN_CONNECTIONS"] || "100",
-  10,
+export const MaxClickhouseConnections: number = parseIntEnvVar(
+  "CLICKHOUSE_MAX_OPEN_CONNECTIONS",
+  100,
+  { min: 1 },
 );
 
 /*
@@ -1397,10 +1610,10 @@ export const MaxClickhouseConnections: number = parseInt(
  * setups still work; override only when the ingest pool needs to be sized
  * independently from the query pool.
  */
-export const MaxClickhouseIngestConnections: number = parseInt(
-  process.env["CLICKHOUSE_INGEST_MAX_OPEN_CONNECTIONS"] ||
-    String(MaxClickhouseConnections),
-  10,
+export const MaxClickhouseIngestConnections: number = parseIntEnvVar(
+  "CLICKHOUSE_INGEST_MAX_OPEN_CONNECTIONS",
+  MaxClickhouseConnections,
+  { min: 1 },
 );
 
 /*
@@ -1620,23 +1833,23 @@ export const CaptchaSecretKey: string = process.env["CAPTCHA_SECRET_KEY"] || "";
 
 export const CaptchaSiteKey: string = process.env["CAPTCHA_SITE_KEY"] || "";
 
-export const WorkflowScriptTimeoutInMS: number = process.env[
-  "WORKFLOW_SCRIPT_TIMEOUT_IN_MS"
-]
-  ? parseInt(process.env["WORKFLOW_SCRIPT_TIMEOUT_IN_MS"].toString())
-  : 5000;
+export const WorkflowScriptTimeoutInMS: number = parseIntEnvVar(
+  "WORKFLOW_SCRIPT_TIMEOUT_IN_MS",
+  5000,
+  { min: 1 },
+);
 
-export const WorkflowTimeoutInMs: number = process.env["WORKFLOW_TIMEOUT_IN_MS"]
-  ? parseInt(process.env["WORKFLOW_TIMEOUT_IN_MS"].toString())
-  : 120000;
+export const WorkflowTimeoutInMs: number = parseIntEnvVar(
+  "WORKFLOW_TIMEOUT_IN_MS",
+  120000,
+  { min: 1 },
+);
 
-export const AllowedActiveMonitorCountInFreePlan: number = process.env[
-  "ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN"
-]
-  ? parseInt(
-      process.env["ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN"].toString(),
-    )
-  : 10;
+export const AllowedActiveMonitorCountInFreePlan: number = parseIntEnvVar(
+  "ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN",
+  10,
+  { min: 0 },
+);
 
 function readAmount(variableName: string, fallback: number): number {
   const amount: number = parseFloat(process.env[variableName] || "");
@@ -1672,17 +1885,17 @@ export const WatchedTableStripePriceId: string = (
   process.env["WATCHED_TABLE_STRIPE_PRICE_ID"] || ""
 ).trim();
 
-export const AllowedStatusPageCountInFreePlan: number = process.env[
-  "ALLOWED_STATUS_PAGE_COUNT_IN_FREE_PLAN"
-]
-  ? parseInt(process.env["ALLOWED_STATUS_PAGE_COUNT_IN_FREE_PLAN"].toString())
-  : 1;
+export const AllowedStatusPageCountInFreePlan: number = parseIntEnvVar(
+  "ALLOWED_STATUS_PAGE_COUNT_IN_FREE_PLAN",
+  1,
+  { min: 0 },
+);
 
-export const AllowedSubscribersCountInFreePlan: number = process.env[
-  "ALLOWED_SUBSCRIBERS_COUNT_IN_FREE_PLAN"
-]
-  ? parseInt(process.env["ALLOWED_SUBSCRIBERS_COUNT_IN_FREE_PLAN"].toString())
-  : 100;
+export const AllowedSubscribersCountInFreePlan: number = parseIntEnvVar(
+  "ALLOWED_SUBSCRIBERS_COUNT_IN_FREE_PLAN",
+  100,
+  { min: 0 },
+);
 
 export const NotificationSlackWebhookOnCreateUser: string =
   process.env["NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_USER"] || "";

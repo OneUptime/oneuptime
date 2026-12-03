@@ -1,7 +1,10 @@
 import { ClickhouseAppInstance } from "Common/Server/Infrastructure/ClickhouseDatabase";
 import PostgresAppInstance from "Common/Server/Infrastructure/PostgresDatabase";
 import Redis from "Common/Server/Infrastructure/Redis";
-import Queue, { QueueName } from "Common/Server/Infrastructure/Queue";
+import Queue, {
+  QueueName,
+  QueueStats,
+} from "Common/Server/Infrastructure/Queue";
 import { ClickhouseDatabase as ClickhouseDatabaseName } from "Common/Server/EnvironmentConfig";
 import logger from "Common/Server/Utils/Logger";
 import { JSONArray, JSONObject, JSONValue } from "Common/Types/JSON";
@@ -12,6 +15,7 @@ import {
   ClickhouseLocalTableSize,
 } from "Common/Server/Utils/AnalyticsDatabase/ClickhouseCapacity";
 import {
+  getQueueRedisInfoSnapshot,
   getRedisInfoSnapshot,
   RedisInfoSnapshot,
 } from "Common/Server/Utils/InstanceHealth/RedisHealth";
@@ -304,49 +308,81 @@ export async function getClickhouseStats(): Promise<JSONObject> {
  * from a page refresh would consume the very eviction delta the notification
  * needs.
  */
-export async function getRedisStats(): Promise<JSONObject> {
-  const result: JSONObject = {
-    connected: false,
-    usedMemoryInBytes: null,
-    maxMemoryInBytes: null,
-    maxMemoryPolicy: null,
-    connectedClients: null,
-    maxClients: null,
-    blockedClients: null,
-    evictedKeys: null,
-    rejectedConnections: null,
-    rdbLastBgsaveStatus: null,
-    aofEnabled: null,
-    aofLastWriteStatus: null,
-    aofLastBgrewriteStatus: null,
-  };
+function buildRedisStatsPayload(
+  snapshot: RedisInfoSnapshot | null,
+): JSONObject {
+  if (!snapshot) {
+    return {
+      connected: false,
+      usedMemoryInBytes: null,
+      maxMemoryInBytes: null,
+      maxMemoryPolicy: null,
+      connectedClients: null,
+      maxClients: null,
+      blockedClients: null,
+      evictedKeys: null,
+      rejectedConnections: null,
+      rdbLastBgsaveStatus: null,
+      aofEnabled: null,
+      aofLastWriteStatus: null,
+      aofLastBgrewriteStatus: null,
+    };
+  }
 
+  return {
+    connected: true,
+    usedMemoryInBytes: snapshot.usedMemoryInBytes,
+    maxMemoryInBytes: snapshot.maxMemoryInBytes,
+    maxMemoryPolicy: snapshot.maxMemoryPolicy,
+    connectedClients: snapshot.connectedClients,
+    maxClients: snapshot.maxClients,
+    blockedClients: snapshot.blockedClients,
+    evictedKeys: snapshot.evictedKeys,
+    rejectedConnections: snapshot.rejectedConnections,
+    rdbLastBgsaveStatus: snapshot.rdbLastBgsaveStatus,
+    aofEnabled: snapshot.isAofEnabled,
+    aofLastWriteStatus: snapshot.aofLastWriteStatus,
+    aofLastBgrewriteStatus: snapshot.aofLastBgrewriteStatus,
+  };
+}
+
+export async function getRedisStats(): Promise<JSONObject> {
   try {
     const snapshot: RedisInfoSnapshot | null = await getRedisInfoSnapshot();
-
-    if (!snapshot) {
-      return result;
-    }
-
-    result["connected"] = true;
-    result["usedMemoryInBytes"] = snapshot.usedMemoryInBytes;
-    result["maxMemoryInBytes"] = snapshot.maxMemoryInBytes;
-    result["maxMemoryPolicy"] = snapshot.maxMemoryPolicy;
-    result["connectedClients"] = snapshot.connectedClients;
-    result["maxClients"] = snapshot.maxClients;
-    result["blockedClients"] = snapshot.blockedClients;
-    result["evictedKeys"] = snapshot.evictedKeys;
-    result["rejectedConnections"] = snapshot.rejectedConnections;
-    result["rdbLastBgsaveStatus"] = snapshot.rdbLastBgsaveStatus;
-    result["aofEnabled"] = snapshot.isAofEnabled;
-    result["aofLastWriteStatus"] = snapshot.aofLastWriteStatus;
-    result["aofLastBgrewriteStatus"] = snapshot.aofLastBgrewriteStatus;
+    return buildRedisStatsPayload(snapshot);
   } catch (err) {
     logger.error("AdminHealth: failed to read Redis stats");
     logger.error(err);
+    return buildRedisStatsPayload(null);
+  }
+}
+
+/*
+ * Dedicated Queue Valkey INFO stats when VALKEY_QUEUE_HOST /
+ * VALKEY_QUEUE_SENTINELS (or another queue override) separates BullMQ from the
+ * primary Valkey. Returns null when queues share the primary Valkey.
+ */
+export async function getQueueRedisStats(): Promise<JSONObject | null> {
+  if (!Redis.isQueueValkeySeparate()) {
+    return null;
   }
 
-  return result;
+  try {
+    const snapshot: RedisInfoSnapshot | null =
+      await getQueueRedisInfoSnapshot();
+
+    return {
+      separate: true,
+      ...buildRedisStatsPayload(snapshot),
+    };
+  } catch (err) {
+    logger.error("AdminHealth: failed to read Queue Valkey stats");
+    logger.error(err);
+    return {
+      separate: true,
+      ...buildRedisStatsPayload(null),
+    };
+  }
 }
 
 export async function getQueueStats(): Promise<JSONArray> {
@@ -354,14 +390,7 @@ export async function getQueueStats(): Promise<JSONArray> {
 
   for (const queueName of SUPPORT_QUEUE_NAMES) {
     try {
-      const queueStats: {
-        waiting: number;
-        active: number;
-        completed: number;
-        failed: number;
-        delayed: number;
-        total: number;
-      } = await Queue.getQueueStats(queueName);
+      const queueStats: QueueStats = await Queue.getQueueStats(queueName);
 
       stats.push({
         name: queueName,
@@ -370,6 +399,7 @@ export async function getQueueStats(): Promise<JSONArray> {
         completed: queueStats.completed,
         failed: queueStats.failed,
         delayed: queueStats.delayed,
+        repeatable: queueStats.repeatable,
         total: queueStats.total,
         error: false,
       });
@@ -384,14 +414,21 @@ export async function getQueueStats(): Promise<JSONArray> {
 }
 
 /*
- * The four BullMQ work queues this instance runs. Kept in one place so the
- * stats, diagnostics and failed-job endpoints all report on the same set.
+ * All 11 BullMQ work queues this instance runs. Kept in one place so the
+ * stats, diagnostics, doctor and failed-job endpoints all report on the same set.
  */
 export const SUPPORT_QUEUE_NAMES: Array<QueueName> = [
   QueueName.Workflow,
   QueueName.Worker,
+  QueueName.WorkerCritical,
+  QueueName.WorkerNotifications,
   QueueName.Telemetry,
+  QueueName.MonitorIngest,
+  QueueName.TelemetryMonitorEvaluation,
+  QueueName.SessionReplay,
   QueueName.Runbook,
+  QueueName.MarketingEvent,
+  QueueName.AIInvestigation,
 ];
 
 /*
@@ -712,6 +749,7 @@ export async function getQueueDiagnostics(): Promise<JSONArray> {
         completed: queueStats.completed,
         failed: queueStats.failed,
         delayed: queueStats.delayed,
+        repeatable: queueStats.repeatable,
         total: queueStats.total,
         recentFailedJobsReturned: recentFailedJobs.length,
         recentFailedJobs,
@@ -1761,6 +1799,168 @@ export async function getClickhouseDiagnostics(): Promise<JSONObject> {
   }
 
   return result;
+}
+
+export interface PostgresDoctorHealthSnapshot {
+  totalConnections: number | null;
+  activeConnections: number | null;
+  maxConnections: number | null;
+  blockedQueries: number | null;
+  waitingOnLock: number | null;
+  maxXidAge: number | null;
+}
+
+/*
+ * Lightweight, bounded PostgreSQL health snapshot for /api/admin/health/doctor:
+ * connection saturation, blocked lock waits, and transaction-ID wraparound age
+ * in two fast aggregate queries (no query text or table-size scans).
+ */
+export async function getPostgresDoctorHealth(): Promise<PostgresDoctorHealthSnapshot | null> {
+  const dataSource: ReturnType<typeof PostgresAppInstance.getDataSource> =
+    PostgresAppInstance.getDataSource();
+
+  if (!dataSource) {
+    return null;
+  }
+
+  const snapshot: PostgresDoctorHealthSnapshot = {
+    totalConnections: null,
+    activeConnections: null,
+    maxConnections: null,
+    blockedQueries: null,
+    waitingOnLock: null,
+    maxXidAge: null,
+  };
+
+  try {
+    const connectionRows: Array<{
+      max_connections: string;
+      total: string;
+      active: string;
+      waiting_on_lock: string;
+      blocked: string;
+    }> = await dataSource.query(
+      `SELECT
+         (SELECT setting::int FROM pg_settings WHERE name = 'max_connections') AS max_connections,
+         count(*) FILTER (WHERE backend_type = 'client backend') AS total,
+         count(*) FILTER (WHERE backend_type = 'client backend' AND state = 'active') AS active,
+         count(*) FILTER (WHERE wait_event_type = 'Lock') AS waiting_on_lock,
+         count(*) FILTER (WHERE cardinality(pg_blocking_pids(pid)) > 0) AS blocked
+       FROM pg_stat_activity`,
+    );
+
+    const conn: (typeof connectionRows)[number] | undefined =
+      connectionRows?.[0];
+
+    if (conn) {
+      snapshot.maxConnections = toNumberOrNull(conn.max_connections);
+      snapshot.totalConnections = toNumberOrNull(conn.total);
+      snapshot.activeConnections = toNumberOrNull(conn.active);
+      snapshot.waitingOnLock = toNumberOrNull(conn.waiting_on_lock);
+      snapshot.blockedQueries = toNumberOrNull(conn.blocked);
+    }
+  } catch (err) {
+    logger.debug("AdminHealth: postgres doctor connection probe failed");
+    logger.debug(err);
+  }
+
+  try {
+    const wraparoundRows: Array<{ max_xid_age: string | null }> =
+      await dataSource.query(
+        "SELECT max(age(datfrozenxid)) AS max_xid_age FROM pg_database",
+      );
+
+    const wrap: (typeof wraparoundRows)[number] | undefined =
+      wraparoundRows?.[0];
+
+    if (wrap) {
+      snapshot.maxXidAge = toNumberOrNull(wrap.max_xid_age);
+    }
+  } catch (err) {
+    logger.debug("AdminHealth: postgres doctor wraparound probe failed");
+    logger.debug(err);
+  }
+
+  return snapshot;
+}
+
+export interface ClickhouseDoctorHealthSnapshot {
+  failedMutations: number | null;
+  maxPartsPerPartition: {
+    table: string;
+    partition: string;
+    parts: number;
+  } | null;
+}
+
+/*
+ * Lightweight, bounded ClickHouse health snapshot for /api/admin/health/doctor:
+ * failed mutations and the highest active part count in any single partition.
+ */
+export async function getClickhouseDoctorHealth(): Promise<ClickhouseDoctorHealthSnapshot | null> {
+  const client: ReturnType<typeof ClickhouseAppInstance.getDataSource> =
+    ClickhouseAppInstance.getDataSource();
+
+  if (!client) {
+    return null;
+  }
+
+  const snapshot: ClickhouseDoctorHealthSnapshot = {
+    failedMutations: null,
+    maxPartsPerPartition: null,
+  };
+
+  try {
+    const mutationResult: ClickhouseJsonResult = (await (
+      await client.query({
+        query:
+          "SELECT countIf(latest_fail_reason != '') AS failed FROM system.mutations" +
+          CH_DIAG_QUERY_SETTINGS,
+        format: "JSON",
+      })
+    ).json()) as ClickhouseJsonResult;
+
+    snapshot.failedMutations = toNumberOrNull(
+      mutationResult.data?.[0]?.["failed"],
+    );
+  } catch (err) {
+    logger.debug("AdminHealth: clickhouse doctor mutations probe failed");
+    logger.debug(err);
+  }
+
+  try {
+    const databaseNameLiteral: string = ClickhouseDatabaseName.replace(
+      /'/g,
+      "''",
+    );
+    const partsResult: ClickhouseJsonResult = (await (
+      await client.query({
+        query:
+          `SELECT table, partition, count() AS parts FROM system.parts WHERE active AND database = '${databaseNameLiteral}' GROUP BY table, partition ORDER BY parts DESC LIMIT 1` +
+          CH_DIAG_QUERY_SETTINGS,
+        format: "JSON",
+      })
+    ).json()) as ClickhouseJsonResult;
+
+    const topPartition: JSONObject | undefined = partsResult.data?.[0];
+
+    if (topPartition) {
+      const parts: number | null = toNumberOrNull(topPartition["parts"]);
+
+      if (parts !== null) {
+        snapshot.maxPartsPerPartition = {
+          table: String(topPartition["table"] || ""),
+          partition: String(topPartition["partition"] || ""),
+          parts: parts,
+        };
+      }
+    }
+  } catch (err) {
+    logger.debug("AdminHealth: clickhouse doctor partition parts probe failed");
+    logger.debug(err);
+  }
+
+  return snapshot;
 }
 
 /*

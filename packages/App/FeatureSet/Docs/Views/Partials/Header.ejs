@@ -1,5 +1,5 @@
-<header id="docs-header" class="docs-header sticky top-0 z-50 flex flex-none items-center justify-between gap-3 px-4 py-2.5 sm:px-6 lg:px-8">
-    <!-- Logo and brand -->
+<header id="docs-header" class="docs-header sticky top-0 z-50 flex h-14 flex-none items-center justify-between gap-3 px-4 sm:px-6 lg:px-8">
+    <!-- Logo and segmented Docs / API Reference switcher -->
     <div class="flex items-center gap-3 min-w-0">
         <a aria-label="<%= t('ui.homePage') %>" href="/" class="flex flex-none items-center">
             <%
@@ -9,71 +9,85 @@
              * filter that lightens the first also ruins the second.
              */
             %>
-            <img class="docs-logo docs-logo--light h-7 w-auto" src="/docs/static/images/logo-light.svg" alt="OneUptime">
-            <img class="docs-logo docs-logo--dark h-7 w-auto" src="/docs/static/images/logo-dark.svg" alt="OneUptime">
+            <img class="docs-logo docs-logo--light h-6 w-auto" src="/docs/static/images/logo-light.svg" alt="OneUptime">
+            <img class="docs-logo docs-logo--dark h-6 w-auto" src="/docs/static/images/logo-dark.svg" alt="OneUptime">
         </a>
-        <span aria-hidden="true" class="docs-header__divider max-sm:hidden sm:block h-5 w-px"></span>
-        <a href="/docs/<%= lang %>/introduction/getting-started" class="docs-brand max-sm:hidden sm:flex items-center gap-1.5 text-sm font-semibold transition-colors">
+        <span aria-hidden="true" class="docs-header__divider max-sm:hidden sm:block h-4 w-px"></span>
+        <div class="docs-switcher max-md:hidden md:inline-flex items-center gap-0.5 rounded-lg p-0.5">
+            <a href="/docs/<%= lang %>/introduction/getting-started" aria-current="page"
+               class="docs-switcher__item docs-switcher__item--active inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-semibold transition-colors">
+                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"></path>
+                </svg>
+                <%- t('ui.docs') %>
+            </a>
+            <a href="/reference/<%= lang %>/introduction"
+               class="docs-switcher__item inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors">
+                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 20l4-16m4 4l4 4-4 4M6 16l-4-4 4-4"></path>
+                </svg>
+                <%- t('ui.apiReference') %>
+            </a>
+        </div>
+        <a href="/docs/<%= lang %>/introduction/getting-started" class="docs-brand max-sm:hidden sm:flex md:hidden items-center gap-1.5 text-sm font-semibold transition-colors">
             <svg class="docs-brand__icon w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"></path>
             </svg>
             <%- t('ui.docs') %>
         </a>
-        <a href="/reference/<%= lang %>/introduction" class="docs-pill max-md:hidden md:inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium transition-colors">
-            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 20l4-16m4 4l4 4-4 4M6 16l-4-4 4-4"></path>
-            </svg>
-            <%- t('ui.apiReference') %>
-        </a>
     </div>
 
     <!-- Center: search trigger -->
     <button type="button" data-search-open
-            class="docs-pill max-sm:hidden sm:flex items-center gap-2 rounded-lg px-3 py-1.5 text-sm min-w-[220px] lg:min-w-[300px]">
-        <svg class="h-4 w-4 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+            class="docs-pill docs-search-trigger max-sm:hidden sm:flex h-8 items-center gap-2 rounded-lg px-3 text-[13px] min-w-[200px] lg:min-w-[300px] xl:min-w-[340px]">
+        <svg class="h-3.5 w-3.5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"></path>
         </svg>
         <span class="flex-1 text-start"><%- t('ui.searchDocs') %></span>
-        <kbd class="docs-kbd max-lg:hidden lg:inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[10px] font-medium">
-            <span class="text-xs">&#8984;</span>K
+        <kbd data-shortcut-kbd class="docs-kbd max-lg:hidden lg:inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[11px] font-medium">
+            &#8984;K
         </kbd>
     </button>
 
     <!-- Right side actions -->
-    <div class="flex flex-none items-center gap-2">
+    <div class="flex flex-none items-center gap-1.5">
         <!-- Mobile search button -->
-        <button type="button" data-search-open class="docs-pill sm:hidden inline-flex items-center rounded-lg p-2" aria-label="<%= t('ui.searchAriaLabel') %>">
-            <svg class="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+        <button type="button" data-search-open class="docs-pill sm:hidden inline-flex h-8 w-8 items-center justify-center rounded-lg" aria-label="<%= t('ui.searchAriaLabel') %>">
+            <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"></path>
             </svg>
         </button>
 
-        <!-- Theme toggle -->
+        <!-- 3-state Theme toggle: Light / Dark / System -->
         <button id="docs-theme-toggle" type="button"
-                class="docs-pill docs-theme-toggle inline-flex items-center rounded-full p-2"
+                class="docs-pill docs-theme-toggle inline-flex h-8 w-8 items-center justify-center rounded-lg"
                 aria-label="<%= t('ui.toggleTheme') %>"
                 title="<%= t('ui.toggleTheme') %>">
-            <svg class="docs-icon-light h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
-                <path stroke-linecap="round" stroke-linejoin="round" d="M20.354 15.354A9 9 0 018.646 3.646 9.003 9.003 0 0012 21a9.003 9.003 0 008.354-5.646z"></path>
+            <svg class="docs-theme-icon-light h-4 w-4" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                <path d="M12.5 10a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0Z"></path>
+                <path stroke-linecap="round" d="M10 5.5v-1M13.182 6.818l.707-.707M14.5 10h1M13.182 13.182l.707.707M10 15.5v-1M6.11 13.889l.708-.707M4.5 10h1M6.11 6.111l.708.707"></path>
             </svg>
-            <svg class="docs-icon-dark h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
-                <circle cx="12" cy="12" r="4"></circle>
-                <path stroke-linecap="round" d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"></path>
+            <svg class="docs-theme-icon-dark h-4 w-4" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                <path d="M15.224 11.724a5.5 5.5 0 0 1-6.949-6.949 5.5 5.5 0 1 0 6.949 6.949Z"></path>
             </svg>
+            <svg class="docs-theme-icon-system h-4 w-4" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M3.5 5.5h13v8h-13v-8ZM7.5 16.5h5M10 13.5v3"></path>
+            </svg>
+            <span class="sr-only" data-theme-state></span>
         </button>
 
         <!-- Language switcher -->
         <% if (typeof supportedLanguages !== 'undefined' && supportedLanguages && supportedLanguages.length > 1) { %>
         <label for="docs-language-switcher-header" class="sr-only"><%- t('ui.switchLanguage') %></label>
-        <div class="docs-pill max-sm:hidden sm:flex items-center gap-1.5 rounded-full px-3 py-1.5 text-sm">
-            <svg class="h-4 w-4 flex-none" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+        <div class="docs-pill max-sm:hidden sm:flex h-8 items-center gap-1.5 rounded-lg px-2 text-[13px]">
+            <svg class="h-3.5 w-3.5 flex-none" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 5h12M9 3v2m1.048 9.5A18.022 18.022 0 016.412 9m6.088 9h7M11 21l5-10 5 10M12.751 5C11.783 10.77 8.07 15.61 3 18.129"></path>
             </svg>
             <select id="docs-language-switcher-header"
                     data-language-switcher
                     data-current-path="<%= typeof currentPath !== 'undefined' ? currentPath : '' %>"
                     aria-label="<%= t('ui.switchLanguage') %>"
-                    class="docs-select cursor-pointer border-0 p-0 pe-1 text-sm font-medium focus:outline-none focus:ring-0">
+                    class="docs-select cursor-pointer border-0 p-0 pe-1 text-[13px] font-medium focus:outline-none focus:ring-0">
                 <% supportedLanguages.forEach(function(language){ %>
                     <option value="<%= language.code %>" <%= language.code === lang ? 'selected' : '' %>><%= language.nativeName %></option>
                 <% }); %>
@@ -92,7 +106,7 @@
         %>
         <% if (isGitHubShown) { %>
         <!-- GitHub link -->
-        <a class="docs-pill flex items-center gap-2 rounded-full px-3 py-1.5 text-sm font-medium"
+        <a class="docs-pill flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[13px] font-medium"
            aria-label="GitHub"
            target="_blank"
            rel="noopener noreferrer"
@@ -100,8 +114,14 @@
             <svg aria-hidden="true" viewBox="0 0 16 16" class="h-4 w-4 fill-current">
                 <path d="M8 0C3.58 0 0 3.58 0 8C0 11.54 2.29 14.53 5.47 15.59C5.87 15.66 6.02 15.42 6.02 15.21C6.02 15.02 6.01 14.39 6.01 13.72C4 14.09 3.48 13.23 3.32 12.78C3.23 12.55 2.84 11.84 2.5 11.65C2.22 11.5 1.82 11.13 2.49 11.12C3.12 11.11 3.57 11.7 3.72 11.94C4.44 13.15 5.59 12.81 6.05 12.6C6.12 12.08 6.33 11.73 6.56 11.53C4.78 11.33 2.92 10.64 2.92 7.58C2.92 6.71 3.23 5.99 3.74 5.43C3.66 5.23 3.38 4.41 3.82 3.31C3.82 3.31 4.49 3.1 6.02 4.13C6.66 3.95 7.34 3.86 8.02 3.86C8.7 3.86 9.38 3.95 10.02 4.13C11.55 3.09 12.22 3.31 12.22 3.31C12.66 4.41 12.38 5.23 12.3 5.43C12.81 5.99 13.12 6.7 13.12 7.58C13.12 10.65 11.25 11.33 9.47 11.53C9.76 11.78 10.01 12.26 10.01 13.01C10.01 14.08 10 14.94 10 15.21C10 15.42 10.15 15.67 10.55 15.59C13.71 14.53 16 11.53 16 8C16 3.58 12.42 0 8 0Z"></path>
             </svg>
-            <span class="max-sm:hidden sm:inline">GitHub</span>
+            <span class="max-xl:hidden xl:inline">GitHub</span>
         </a>
         <% } %>
+
+        <!-- Sign in CTA (matches API Reference) -->
+        <a href="/dashboard"
+           class="docs-cta max-sm:hidden sm:inline-flex h-8 items-center rounded-lg px-3 text-[13px] font-semibold whitespace-nowrap transition-colors">
+            <%- t('ui.signIn') %>
+        </a>
     </div>
 </header>

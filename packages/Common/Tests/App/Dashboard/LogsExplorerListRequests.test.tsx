@@ -925,7 +925,7 @@ describe("an embedded viewer reads once, and only on a real change of its scope"
 
 describe("live mode", () => {
   function liveButton(): HTMLElement {
-    return screen.getByRole("button", { name: "Live" });
+    return screen.getByRole("button", { name: /^Live/ });
   }
 
   test("turning live on reads up to now once; turning it off reads nothing", async () => {
@@ -1457,5 +1457,70 @@ describe("saved views belong to the page they were saved on", () => {
     expect(lastListCall().query["severityText"]).toBeUndefined();
     expect(within(toolbar()).queryByText("Saved Views")).toBeNull();
     expect(within(toolbar()).queryByText("Team default")).toBeNull();
+  });
+});
+
+describe("shareable URL state and smart live tailing in Logs explorer", () => {
+  test("hydrates search and view=analytics from URL without deleting them on render", async () => {
+    await openAt("?search=timeout&view=analytics&range=Past%201%20Hour");
+
+    const params: URLSearchParams = new URLSearchParams(window.location.search);
+    expect(params.get("search")).toBe("timeout");
+    expect(params.get("view")).toBe("analytics");
+
+    // Search input shows the hydrated search query
+    const searchInput: HTMLInputElement = screen.getByRole(
+      "textbox",
+    ) as HTMLInputElement;
+    expect(searchInput.value).toBe("timeout");
+
+    // Initial list query applied the hydrated search text
+    expect(listCalls().length).toBeGreaterThanOrEqual(1);
+    expect(String(listCalls()[0]!.query["body"])).toContain("timeout");
+  });
+
+  test("auto-pauses live polling while inspecting a log row and keeps the details panel pinned", async () => {
+    await openAt("");
+    const liveBtn: HTMLElement = screen.getByRole("button", { name: "Live" });
+    expect(liveBtn).toHaveAttribute("data-live-state", "idle");
+
+    // Turn live mode on -> "Live · 10s"
+    fireEvent.click(liveBtn);
+    await settle();
+    expect(screen.getByRole("button", { name: /^Live · / })).toHaveAttribute(
+      "data-live-state",
+      "live",
+    );
+    const callsAfterLiveStart: number = listCalls().length;
+
+    // Click the first log row to inspect its details
+    fireEvent.click(screen.getByText("request 0 served"));
+
+    // Live auto-pauses and shows the inline banner + Resume button
+    await waitFor(() => {
+      expect(screen.getByTestId("live-paused-banner")).toBeInTheDocument();
+    });
+    expect(
+      screen.getByText("Live paused while inspecting"),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Paused" })).toHaveAttribute(
+      "data-live-state",
+      "paused",
+    );
+
+    // While inspecting, live poll beats do NOT fire
+    await act(async () => {
+      jest.advanceTimersByTime(30000);
+    });
+    await settle();
+    expect(listCalls()).toHaveLength(callsAfterLiveStart);
+
+    // Clicking Resume resumes live polling
+    fireEvent.click(screen.getByTestId("live-resume-button"));
+    await act(async () => {
+      jest.advanceTimersByTime(10000);
+    });
+    await settle();
+    expect(listCalls().length).toBeGreaterThan(callsAfterLiveStart);
   });
 });

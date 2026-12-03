@@ -498,16 +498,27 @@ test.describe("Exceptions → AI → Insights", () => {
         ).toBeVisible();
 
         // Three kinds: each row says its own, and the type filter offers them.
-        const kinds: Array<{ title: string; kind: string }> = [
-          { title: NEW_TITLE, kind: "New Exception" },
-          { title: SPIKE_TITLE, kind: "Exception Spike" },
-          { title: STACK_TRACE_TITLE, kind: "Missing Stack Trace" },
+        const kinds: Array<{ id: string; title: string; kind: string }> = [
+          { id: NEW_INSIGHT, title: NEW_TITLE, kind: "New Exception" },
+          { id: SPIKE_INSIGHT, title: SPIKE_TITLE, kind: "Exception Spike" },
+          {
+            id: STACK_TRACE_INSIGHT,
+            title: STACK_TRACE_TITLE,
+            kind: "Missing Stack Trace",
+          },
         ];
 
         for (const row of kinds) {
+          const item: Locator = page
+            .getByTestId("ai-insight-row")
+            .filter({ hasText: row.title });
+          await expect(item).toContainText(row.kind);
           await expect(
-            page.getByRole("link").filter({ hasText: row.title }),
-          ).toContainText(row.kind);
+            item.getByRole("link", { name: row.title }),
+          ).toHaveAttribute(
+            "href",
+            new RegExp(`/exceptions/ai/insights/${row.id}$`),
+          );
         }
 
         // "All types" is the picker's placeholder; the kinds are its choices.

@@ -135,27 +135,16 @@ export default function AuthLayout({
               testID="auth-icon"
               style={{
                 alignSelf: "center",
-                width: 112,
-                height: 112,
+                width: 80,
+                height: 80,
                 borderRadius: radius.pill,
                 alignItems: "center",
                 justifyContent: "center",
                 marginBottom: spacing.xxl,
-                backgroundColor: withAlpha(tone.text, theme.dark ? 0.12 : 0.08),
+                backgroundColor: tone.background,
               }}
             >
-              <View
-                style={{
-                  width: 80,
-                  height: 80,
-                  borderRadius: radius.pill,
-                  alignItems: "center",
-                  justifyContent: "center",
-                  backgroundColor: tone.background,
-                }}
-              >
-                <Ionicons name={icon} size={36} color={tone.text} />
-              </View>
+              <Ionicons name={icon} size={34} color={tone.text} />
             </View>
           ) : null}
 
@@ -164,16 +153,16 @@ export default function AuthLayout({
               testID="auth-icon"
               style={{
                 alignSelf: "flex-start",
-                width: 52,
-                height: 52,
-                borderRadius: radius.lg,
+                width: 48,
+                height: 48,
+                borderRadius: radius.md + 2,
                 alignItems: "center",
                 justifyContent: "center",
                 marginBottom: spacing.lg,
                 backgroundColor: tone.background,
               }}
             >
-              <Ionicons name={icon} size={26} color={tone.text} />
+              <Ionicons name={icon} size={24} color={tone.text} />
             </View>
           ) : null}
 
@@ -186,7 +175,12 @@ export default function AuthLayout({
               }}
             >
               {eyebrow ? (
-                <AppText variant="overline" tone="accent" align="center">
+                <AppText
+                  variant="subhead"
+                  weight="500"
+                  tone="secondary"
+                  align="center"
+                >
                   {eyebrow}
                 </AppText>
               ) : null}

@@ -6,6 +6,7 @@ import ProbeCronJitter, {
 } from "../Utils/ProbeCronJitter";
 import ProbePendingWorkGate from "../Utils/ProbePendingWorkGate";
 import ProbeReadiness from "../Utils/ProbeReadiness";
+import { collectProbeReplicaDiagnostics } from "../Utils/ProbeReplicaDiagnosticsCollector";
 import { listInterfaceAddresses } from "../Utils/PacketCapture/NetworkInterfaces";
 import URL from "Common/Types/API/URL";
 import API from "Common/Utils/API";
@@ -18,6 +19,7 @@ import { JSONObject } from "Common/Types/JSON";
 import ProbeInterfaceAddressesUtil, {
   PROBE_INTERFACE_ADDRESSES_FIELD,
 } from "Common/Types/Probe/ProbeInterfaceAddresses";
+import { PROBE_REPLICA_DIAGNOSTICS_FIELD } from "Common/Types/Probe/ProbeReplicaDiagnostics";
 
 /*
  * node-cron fires every tick regardless of whether the previous run
@@ -63,6 +65,25 @@ export function readInterfaceAddressesForCheckIn(
   }
 }
 
+/*
+ * Compact per-replica self-diagnostics sent with every heartbeat (#12026):
+ * config batching, slot utilization, batcher drops, event-loop drift, memory,
+ * and ICMP/Playwright capability checks. Best-effort: never blocks or breaks
+ * the heartbeat.
+ */
+export function readDiagnosticsForCheckIn(): JSONObject {
+  try {
+    return {
+      [PROBE_REPLICA_DIAGNOSTICS_FIELD]:
+        collectProbeReplicaDiagnostics() as unknown as JSONObject,
+    };
+  } catch (err) {
+    logger.debug("Could not collect probe replica diagnostics for check-in.");
+    logger.debug(err);
+    return {};
+  }
+}
+
 // Exported for tests: one heartbeat tick, exactly as the cron runs it.
 export async function checkAliveAndReport(): Promise<void> {
   if (isAliveCheckInProgress) {
@@ -101,6 +122,7 @@ export async function checkAliveAndReport(): Promise<void> {
       data: {
         ...ProbeAPIRequest.getDefaultRequestBody(),
         ...readInterfaceAddressesForCheckIn(),
+        ...readDiagnosticsForCheckIn(),
       },
       options: ProbeAPIRequest.getDefaultRequestOptions(aliveUrl),
     });

@@ -207,6 +207,7 @@ Appuyez sur `g`, puis sur une lettre, pour aller directement à un produit. Appu
 | `g` puis `d` | Tableaux de bord |
 | `g` puis `l` | Journaux |
 | `g` puis `t` | Traces |
+| `g` puis `p` | Paramètres du projet |
 
 Les raccourcis ne vous gênent pas. `?`, `/` et `g` ne font rien pendant que vous tapez dans un champ, et rien ne vous fait quitter la page tant qu'une boîte de dialogue est ouverte : une touche accidentelle ne peut pas vous faire perdre un formulaire à moitié rempli. Tout autre produit est à une recherche de vous avec `Mod` + `K`.
 

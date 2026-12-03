@@ -34,7 +34,13 @@
   "footer": {
     "copyright": "OneUptime",
     "contact": "Contact",
-    "privacyAndTerms": "Confidentialité et conditions"
+    "privacyAndTerms": "Confidentialité et conditions",
+    "theme": {
+      "label": "Thème",
+      "light": "Clair",
+      "dark": "Sombre",
+      "system": "Système"
+    }
   },
   "captcha": {
     "title": "Vérification humaine",
@@ -128,7 +134,10 @@
       "none": "Si vous perdez votre application d'authentification ou votre clé de sécurité, un administrateur devra réinitialiser l'authentification à deux facteurs avant que vous puissiez vous reconnecter.",
       "generate": "Générer des codes de secours",
       "skip": "Ignorer pour le moment",
-      "generateFailed": "Aucun code de secours n'a été renvoyé. Veuillez réessayer depuis Profil utilisateur > Authentification à deux facteurs."
+      "generateFailed": "Aucun code de secours n'a été renvoyé. Veuillez réessayer depuis Profil utilisateur > Authentification à deux facteurs.",
+      "copy": "Copier les codes",
+      "copied": "Copié",
+      "copyFailed": "Votre navigateur n'a pas autorisé cette page à copier les codes. Ils sont sélectionnés ci-dessus pour que vous puissiez les copier vous-même."
     },
     "magicLink": {
       "title": "Terminer la connexion",
@@ -187,7 +196,9 @@
     "submitButton": "Envoyer le lien de réinitialisation",
     "rememberPasswordPrompt": "Vous vous souvenez de votre mot de passe ?",
     "loginLink": "Connexion.",
-    "cannotEmail": "Ce serveur ne peut pas encore envoyer d’e-mails : il ne peut donc pas vous envoyer de lien pour réinitialiser votre mot de passe. Demandez à l’administrateur de votre serveur de réinitialiser votre mot de passe."
+    "cannotEmail": "Ce serveur ne peut pas encore envoyer d’e-mails : il ne peut donc pas vous envoyer de lien pour réinitialiser votre mot de passe. Demandez à l’administrateur de votre serveur de réinitialiser votre mot de passe.",
+    "sentTitle": "Consultez vos e-mails",
+    "tryAnotherEmail": "Essayer une autre adresse e-mail"
   },
   "magicLink": {
     "title": "Se connecter avec un lien",
@@ -324,6 +335,7 @@
     "closed": "Fermée",
     "conversation": "Échanges",
     "noMessages": "Aucun message pour l'instant. Quand vous ou l'équipe écrivez, les messages s'affichent ici.",
+    "stateChanged": "Statut passé à {{state}}",
     "you": "Vous",
     "theTeam": "L'équipe",
     "messageLabel": "Votre message",
@@ -331,7 +343,7 @@
     "send": "Envoyer",
     "replyFailed": "Votre message n'a pas pu être envoyé. Veuillez réessayer dans quelques minutes.",
     "people": "Personnes qui suivent",
-    "peopleDescription": "Toutes ces personnes peuvent ouvrir cette demande et reçoivent un e-mail dès que quelqu'un écrit.",
+    "peopleDescription": "Toutes ces personnes peuvent ouvrir cette demande et reçoivent un e-mail dès que quelqu'un écrit ou que son statut change.",
     "submitter": "A envoyé le formulaire",
     "addPerson": "Ajouter une personne",
     "personEmail": "E-mail",
@@ -707,6 +719,11 @@
   "Dismiss": "Masquer",
   "Show password": "Afficher le mot de passe",
   "Hide password": "Masquer le mot de passe",
+  "Video": "Vidéo",
+  "Unable to play video.": "Impossible de lire la vidéo.",
+  "Open video": "Ouvrir la vidéo",
+  "[video: {{alt}}]": "[vidéo : {{alt}}]",
+  "[video]": "[vidéo]",
   "This form is not available. It may have been turned off, or the link may be out of date.": "Ce formulaire n'est pas disponible. Il a peut-être été désactivé, ou le lien n'est plus à jour.",
   "This form can only be opened from an allowed network.": "Ce formulaire ne peut être ouvert que depuis un réseau autorisé.",
   "Too many submissions from your network. Please wait a few minutes and try again.": "Trop de signalements envoyés depuis votre réseau. Veuillez patienter quelques minutes, puis réessayer.",

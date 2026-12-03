@@ -1,9 +1,11 @@
 # Postmortems
 
-A postmortem is the write-up after an incident: what happened, why, what it cost your users and what changes now. In OneUptime you write it on the incident itself. It can start from your own template or from a draft by OneUptime AI, and it can be published on your status page as the incident's closing update. Every postmortem has a status too, and **Incidents → Postmortems** lists every incident's postmortem, so you can see which are still owed.
+A postmortem is the write-up after an incident: what happened, why, what it cost your users and what changes now. In OneUptime you write it on the incident itself. Your team writes it together: everyone who has it open sees each edit as it is typed, and can comment on its words and mention the people it needs. It can start from your own template or from a draft by OneUptime AI, and it can be published on your status page as the incident's closing update. Every postmortem has a status too, and **Incidents → Postmortems** lists every incident's postmortem, so you can see which are still owed.
 
 :::cards
-- [Write a postmortem](#write-a-postmortem): On the incident's Postmortem page, in five steps.
+- [Write a postmortem](#write-a-postmortem): On the incident's Postmortem page, together and live.
+- [Comment and mention people](#comment-and-mention-people): Discuss its words, and bring in the people it needs.
+- [Version history](#version-history): Every earlier version, to compare and restore.
 - [Start from a template or an AI draft](#start-from-a-template-or-an-ai-draft): Your outline, or one OneUptime AI fills in.
 - [Publish it on your status page](#publish-it-on-your-status-page): Show it to customers, and tell subscribers once.
 - [Track where each postmortem stands](#track-where-each-postmortem-stands): Not Started, Draft, Completed, or a status of your own.
@@ -14,13 +16,13 @@ A postmortem is the write-up after an incident: what happened, why, what it cost
 
 ## How a postmortem comes together
 
-A postmortem has three parts, all on the incident: the note, written in Markdown; its attachments, such as screenshots and reports; and whether it is on your status page. They are on the incident's **Postmortem** page, under **Investigation** in its side menu. A postmortem also has a status, which says how far it has come, and owners: the incident's owners.
+A postmortem has three parts, all on the incident: what it says, which your team writes together and OneUptime keeps as the incident's postmortem note, in Markdown; its attachments, such as screenshots and reports; and whether it is on your status page. They are on the incident's **Postmortem** page, under **Investigation** in its side menu. What it says is on the **Postmortem** card, with its comments and its earlier versions; its attachments and the status page are on the **Publishing** card under it. A postmortem also has a status, which says how far it has come, and owners: the incident's owners.
 
 ```mermaid title="From a resolved incident to a published postmortem"
 flowchart TB
     R["The incident is resolved"] --> A["OneUptime AI drafts it,<br/>when drafts are on"]
     R --> W["Or you start it: blank,<br/>a template or AI"]
-    A --> E["Your team edits it"]
+    A --> E["Your team writes it<br/>together"]
     W --> E
     E --> P{"Publish on<br/>the status page?"}
     P -->|"Yes"| S["The status page shows it"]
@@ -33,44 +35,73 @@ flowchart TB
 :::steps
 ### Open the postmortem
 
-Open the incident, then click **Postmortem** under **Investigation** in its side menu. The **Postmortem** card shows the postmortem's **Status** and **Owners**, the note, the attachments and whether the postmortem is on the status page. **Add owners**, beside the owners, makes one of your project's people or teams an owner of the incident right there.
+Open the incident, then click **Postmortem** under **Investigation** in its side menu. The **Postmortem** card shows the postmortem's **Status** and **Owners**, then, under them, the facts it is written from, read off the incident: its **Severity**, when it **Started**, and its **Time to acknowledge** and **Time to resolve**. While the incident is still open, they also show how long it has **Lasted** so far. Once it is resolved, they show **Lasted** only if it was reopened and resolved again, because otherwise it equals the time to resolve. **Add owners**, beside the owners, makes one of your project's people or teams an owner of the incident right there.
 
-### Click Write Postmortem
+### Start writing
 
-The **Write Postmortem** dialog opens on its first step, **Postmortem**. Once the postmortem is written, the card's button is **Edit Postmortem Note**, which opens the same steps.
+Click into the postmortem, under the facts, and type. Select words to format them: a menu over them, or under them on a touch screen, offers **Bold**, **Italic**, **Strikethrough**, **Code** and **Link**. Headings, lists, task lists, tables and quotes are blocks. Type `/` to add a block: **Incident Timeline** puts in the incident's state changes and notes as a table, oldest first, and **Postmortem Sections** the sections a postmortem answers, from the summary to the lessons learned, each with a line that says what goes there. While the postmortem is empty, **Start with**, under it, offers the same, and a template or a draft by OneUptime AI: see [Start from a template or an AI draft](#start-from-a-template-or-an-ai-draft).
 
-### Write the note and attach files
+### Write it together
 
-Write the **Postmortem Note** in Markdown: what happened, the impact, how it was resolved and the follow-ups. Add screenshots, reports or timelines under **Postmortem Attachments**.
+Everyone who has the postmortem open can write it at the same time: each edit shows for the others as it is typed, with the writer's cursor and name. The card's header shows who else has it open, and whether your edits are kept: **Saving…**, then **Saved**.
 
-### Choose whether to publish
+### Attach files
 
-Click **Next**. On the **Status Page** step, **Publish on Status Page** starts off, so the postmortem stays with your team. To show it to customers, see [Publish it on your status page](#publish-it-on-your-status-page).
-
-### Save the postmortem
-
-Click **Save Changes**. The card shows the note and the attachments. The postmortem's status moves from **Not Started** to **Draft**: see [How a postmortem moves](#how-a-postmortem-moves).
+Screenshots, reports and timelines go on the **Publishing** card, under the postmortem: click **Edit Publishing**, add them under **Postmortem Attachments**, and click **Save Changes**.
 :::
 
-Every change to the note is recorded in the incident's feed, and posted to the incident's Slack or Microsoft Teams channel when it has one. While the postmortem is not published, no status page subscriber hears about it.
+There is no Save button: each edit is kept as it is typed. The incident's postmortem note follows three seconds after the typing pauses, and at least every 20 seconds while it goes on, so the status page, OneUptime AI and the API read what your team wrote. The first words move the postmortem's status from **Not Started** to **Draft**: see [How a postmortem moves](#how-a-postmortem-moves).
 
-Writing a postmortem takes the Project Owner, Project Admin, Project Member, Incident Admin or Incident Member role, or a custom role with the Edit Incident permission. Anyone who can read the incident can read its postmortem.
+An editing session ends once nobody has edited the postmortem for two minutes. A session that changed it is recorded once in the incident's feed, with the postmortem as it reads then, and posted to the incident's Slack or Microsoft Teams channel when it has one. It is kept as a version too: see [Version history](#version-history). While the postmortem is not published, no status page subscriber hears about it.
+
+Writing a postmortem takes the Project Owner, Project Admin, Project Member, Incident Admin or Incident Member role, or a custom role with the Edit Incident permission. Anyone who can read the incident can read its postmortem. Someone who cannot write it sees **View only** in the card's header, and the postmortem as it is written.
+
+## Comment and mention people
+
+Discuss the postmortem where it is written. **Comments**, beside the postmortem on a wide screen and under it otherwise, lists the open threads: those on the postmortem's words in the order the words come, then those on the whole postmortem. It is shown while threads are open, and the button in the card's header that counts them, **Show comments** or **Hide comments**, shows and hides it.
+
+- To comment on some words, select them and click **Comment** in the menu over them. The words stay highlighted while the thread is open: click them to open the thread, or click the thread's quote of them to find them.
+- To comment on the whole postmortem, click **Comment on the Postmortem**, the + at the top of **Comments**. On a postmortem nobody has commented on yet, **Show comments** opens **Comments** with the box for the first comment.
+- **Reply**, under a thread, answers it, and **Resolve**, the check on its first comment, closes it. **Show resolved threads** lists the closed ones, each with who resolved it, and **Reopen**, where **Resolve** was, opens one again.
+- In a comment's **⋯** menu, its writer can **Edit** it, and its writer, a Project Owner or a Project Admin can **Delete** it. Deleting the comment that starts a thread deletes its replies too.
+
+To mention someone, type `@` and part of their name, in the postmortem or in a comment, and pick them from the project's people. They are told by email and push, with the words around the mention and a link to the postmortem, unless they change their **Mentioned in a postmortem** setting under **User Settings → Notification Settings**, on the **Incidents** tab.
+
+- A comment tells the people it mentions within a minute, each of them once, even when it is edited later.
+- The postmortem tells them once its editing session ends, so a name typed and deleted again tells nobody, and someone it mentioned before is not told again.
+- Only members of the project who can read the incident are told, never the person who mentioned them.
+
+Commenting takes the Project Owner, Project Admin, Project Member, Incident Admin or Incident Member role, or a custom role with the matching Postmortem Comment permission: Create Postmortem Comment to comment and reply, Edit Postmortem Comment to edit your own comments and to resolve or reopen threads, and Delete Postmortem Comment to delete your own. Reading comments takes what reading the incident takes. A private incident's comments, like the incident, are visible only to its owner users, the members of its owner teams, Project Admins and Project Owners.
+
+## Version history
+
+**Version History**, in the **Postmortem** card's **⋯** menu, lists the postmortem's earlier versions, newest first:
+
+- one each time an editing session that changed it ends, by when it ended and who edited it last;
+- one marked **Before it was replaced** each time a template, an AI draft or a restore replaced what it said;
+- the ones your team saved. To save one, type a name above **Save Version**, such as **Sent to the customer**, and click it: the version keeps the postmortem as it reads now.
+
+Click a version to read it: **Changes since then** shows the lines added and removed since, and **As it read** shows the version as it was. **Restore This Version** makes the postmortem read as it did, for everyone writing it. What it said just before is kept as a version first, so a restore can be undone too.
+
+To take the postmortem elsewhere, open the same **⋯** menu: **Copy as Markdown** copies it as it reads now, and **Download Markdown** saves it as a file named after the incident, such as `incident-42-postmortem.md`. Anyone who can read the postmortem can do both.
+
+Saving a version takes the Project Owner, Project Admin, Project Member, Incident Admin or Incident Member role, or a custom role with the Create Postmortem Version permission, and restoring one takes writing the postmortem too. Reading versions takes what reading the incident takes. A version never changes, and only Project Owners and Project Admins can delete one, through the API.
 
 ## Start from a template or an AI draft
 
-Two buttons fill the note in for you. While nothing is written, they are beside **Write Postmortem**: **Start from Template**, once the project has a postmortem template, and **Generate with AI**. Once the postmortem is written, they are in the **⋯** menu beside **Edit Postmortem Note**, as **Apply Template** and **Generate with AI**. Both open the same editor, with the note filled in and the rest of the postmortem as it was. Nothing is saved until you click **Save Changes**, so read the note and change it first.
+**Apply Template** and **Generate with AI** fill the postmortem in for you. They are in the **Postmortem** card's **⋯** menu, and in **Start with**, under the postmortem, while it is empty: **Apply Template** once the project has a postmortem template, and **Generate with AI** while AI is on for the project. An empty postmortem takes the template or the draft at once, for everyone writing it: read it and change it as you would your own words. A written one asks first, with **Replace the Postmortem?**: **Replace** replaces what it says for everyone writing it, and keeps what it said in its version history, marked **Before it was replaced**, so you can restore it. See [Version history](#version-history).
 
 ### Apply a template
 
 **Apply Template** appears once the project has a postmortem template. You make them under **Incidents → Settings → Postmortem Templates**: see [Postmortem templates](/docs/incidents/settings#postmortem-templates). On OneUptime Cloud, templates need the Growth plan.
 
-Click **Start from Template**, or **Apply Template** in the **⋯** menu, pick one under **Select Template** in the **Apply Postmortem Template** dialog, and click **Apply Template**. A project with one template has it picked already.
+Click **Apply Template**, pick one under **Select Template** in the **Apply Postmortem Template** dialog, and click **Apply Template**. A project with one template has it picked already.
 
 ### Generate it with AI
 
 Click **Generate with AI**. The **Generate Postmortem with AI** dialog offers an outline under **Select Template**: **Standard Postmortem**, **Detailed Technical Postmortem** or **Brief Postmortem**, then your own postmortem templates. **Template Preview** shows the outline, and you can change it before you generate.
 
-Click **Generate with AI** at the bottom of the dialog. OneUptime AI reads the incident (its description, root cause and remediation, its state timeline, its public and private notes, the messages in its Slack or Microsoft Teams channel, and what was said on [its calls](/docs/workspace-connections/video-calls#call-transcripts)) and writes the postmortem in your outline. The editor then opens on it.
+Click **Generate with AI** at the bottom of the dialog. OneUptime AI reads the incident (its description, root cause and remediation, its state timeline, its public and private notes, the messages in its Slack or Microsoft Teams channel, and what was said on [its calls](/docs/workspace-connections/video-calls#call-transcripts)) and writes the postmortem in your outline. It goes in as a template does.
 
 Generating needs AI turned on for the project, under **Project Settings → AI → AI Features**, and an LLM provider: see [LLM Providers](/docs/ai/llm-provider). It also takes the Project Owner or Project Admin role, or a custom role with the Edit Incident permission: other roles can write the postmortem, but not generate it.
 
@@ -96,12 +127,12 @@ With no rule, every resolved incident gets a draft, in OneUptime AI's standard o
 
 ## Publish it on your status page
 
-A published postmortem is the incident's closing update for your customers: the status page shows the note, highlighted in the incident's timeline, with its attachments to download.
+A published postmortem is the incident's closing update for your customers: the status page shows the note, highlighted in the incident's timeline, with its attachments to download. While it is published, what your team writes reaches the status page too, a few seconds after the typing pauses.
 
 :::steps
-### Open the Status Page step
+### Click Edit Publishing
 
-Click **Edit Postmortem Note**, then **Next** to reach the **Status Page** step.
+On the **Publishing** card, under the postmortem, click **Edit Publishing**. The dialog asks everything on one page: **Postmortem Attachments**, then **Publish on Status Page**, which starts off, so the postmortem stays with your team.
 
 ### Turn on Publish on Status Page
 
@@ -215,7 +246,7 @@ Reading action items takes what reading the incident takes. Adding, changing and
 
 ## Postmortems of episodes
 
-An incident episode has a **Postmortem** page too, under **Investigation**: one write-up for every incident in the episode. Click **Edit Postmortem** to write it. **Apply Template** and **Generate with AI** work as on an incident, and the AI reads the episode and its member incidents.
+An incident episode has a **Postmortem** page too, under **Investigation**: one write-up for every incident in the episode. Click **Edit Postmortem** to write it, and **Save Changes** to save it: an episode's postmortem is written in a dialog, not together, and has no comments or version history. **Apply Template** and **Generate with AI**, on its card, open that dialog with the postmortem filled in, to read and change before you save it, and the AI reads the episode and its member incidents.
 
 An episode's postmortem is the note alone: it has no attachments, and no status page shows it. OneUptime AI does not draft one on its own when an episode resolves. Generating one takes the Project Owner or Project Admin role, or a custom role with the Edit Incident Episode permission. It has no status either, and the postmortems list leaves it out.
 
@@ -227,17 +258,25 @@ A postmortem is a set of fields on the incident, read and written through `/api/
 
 | Field | What it is |
 | --- | --- |
-| `postmortemNote` | The note, in Markdown. |
+| `postmortemNote` | What the postmortem says, in Markdown, as your team last wrote it. |
 | `showPostmortemOnStatusPage` | Whether the postmortem is published on your status pages. Starts `false`. |
 | `notifySubscribersOnPostmortemPublished` | Whether subscribers are told when it is published. Starts `true`. |
 | `postmortemPostedAt` | The time the status page shows beside it. |
 | `postmortemStatusId` | The postmortem's status: one of the project's statuses, at `/api/incident-postmortem-status`. |
 
-Writing `showPostmortemOnStatusPage` as `true` over a written `postmortemNote` publishes the postmortem, as the dialog does. It moves the postmortem to **Completed** as well, unless the same write sets `postmortemStatusId`.
+A `postmortemNote` written through the API is merged into the postmortem your team is writing: every open editor shows it at once, and edits not yet in the note are kept. The incident's feed records it at once.
+
+Writing `showPostmortemOnStatusPage` as `true` over a written `postmortemNote` publishes the postmortem, as **Edit Publishing** does. It moves the postmortem to **Completed** as well, unless the same write sets `postmortemStatusId`.
+
+A postmortem's comments are records of their own, at `/api/incident-postmortem-comment`: each with its `incidentId`, its `note`, the `threadId` of the comment it replies to, the `quotedText` it was left on, the `mentionedUserIds` it tells and, on the comment that starts a thread, `isResolved`. Its versions are at `/api/incident-postmortem-version`: each with its `incidentId`, `markdown`, `name` and `kind` (`Saved`, `EditingSession` or `BeforeReplace`). A version you create keeps the postmortem as it reads at that moment, whatever `markdown` you send.
 
 A postmortem's action items are records of their own, at `/api/incident-postmortem-action-item`: each with its `incidentId`, `title`, `description`, `ownerUserId`, `dueDate` and `status` (`Open`, `Done` or `WontDo`). Workflows can start when one is created, changed or deleted.
 
 ## Troubleshooting
+
+:::details The postmortem says Offline or Not saved
+**Offline** means the page lost its connection to OneUptime. Keep writing: your edits stay on the page and are sent once it is back, when it says **Saved** again. **Not saved** means OneUptime did not keep your latest edits: you can no longer change the postmortem, or it is too large to keep, and its tooltip says which. Before you leave the page, copy what you wrote with **Copy as Markdown**. A postmortem too large to keep saves again once you remove some of it.
+:::
 
 :::details Apply Template is not on the card
 The project has no postmortem template yet, or your role cannot read them. Create one under **Incidents → Settings → Postmortem Templates**. On OneUptime Cloud, templates need the Growth plan.

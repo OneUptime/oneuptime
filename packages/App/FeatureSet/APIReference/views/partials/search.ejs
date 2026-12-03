@@ -8,9 +8,9 @@
 -%>
 <div id="reference-search" class="fixed inset-0 z-50 hidden no-print" role="dialog" aria-modal="true"
    aria-labelledby="reference-search-label">
-   <div class="absolute inset-0 bg-ink/40 backdrop-blur-sm" data-search-close></div>
+   <div class="absolute inset-0 bg-ink/50 backdrop-blur-md" data-search-close></div>
 
-   <div class="relative mx-auto mt-[12vh] w-[calc(100%-2rem)] max-w-xl">
+   <div class="relative mx-auto mt-[10vh] w-[calc(100%-2rem)] max-w-2xl">
       <div class="overflow-hidden rounded-2xl border border-line bg-surface shadow-2xl">
          <h2 id="reference-search-label" class="sr-only"><%= t('ui.searchAria') %></h2>
 
@@ -22,17 +22,39 @@
             </svg>
             <input id="reference-search-input" type="text" autocomplete="off" spellcheck="false"
                role="combobox" aria-expanded="true" aria-controls="reference-search-results"
-               aria-autocomplete="list"
+               aria-autocomplete="list" aria-label="<%= t('ui.searchPlaceholder') %>"
                placeholder="<%= t('ui.searchPlaceholder') %>"
                class="h-12 w-full border-0 bg-transparent p-0 text-sm text-ink placeholder:text-ink-faint focus:outline-none focus:ring-0">
+            <button id="reference-search-clear" type="button" data-search-clear hidden
+               aria-label="<%= t('ui.searchClear') %>"
+               class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-ink-faint transition-colors hover:bg-surface-soft hover:text-ink">
+               <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M6 18 18 6M6 6l12 12"></path>
+               </svg>
+            </button>
             <button type="button" data-search-close
                class="shrink-0 rounded border border-line px-1.5 py-0.5 font-sans text-[0.6875rem] font-medium text-ink-faint transition-colors hover:text-ink-subtle">
                <%= t('ui.escape') %>
             </button>
          </div>
 
+         <!-- Category scope filter pills -->
+         <div id="reference-search-filters" role="group" aria-label="<%= t('ui.searchFilterLabel') %>"
+            class="flex flex-wrap items-center gap-1.5 border-b border-line bg-surface-soft/60 px-4 py-2">
+            <button type="button" data-search-scope="all" aria-pressed="true"
+               class="ref-search-pill is-active"><%= t('ui.searchFilterAll') %></button>
+            <button type="button" data-search-scope="guides" aria-pressed="false"
+               class="ref-search-pill"><%= t('ui.guides') %></button>
+            <button type="button" data-search-scope="resources" aria-pressed="false"
+               class="ref-search-pill"><%= t('ui.resources') %></button>
+            <button type="button" data-search-scope="data-types" aria-pressed="false"
+               class="ref-search-pill"><%= t('ui.dataTypes') %></button>
+            <button type="button" data-search-scope="docs" aria-pressed="false"
+               class="ref-search-pill"><%= t('ui.docs') %></button>
+         </div>
+
          <ul id="reference-search-results" role="listbox" aria-label="<%= t('ui.searchResultsAria') %>"
-            class="max-h-[min(24rem,50vh)] overflow-y-auto p-2"></ul>
+            class="max-h-[min(26rem,54vh)] overflow-y-auto p-2"></ul>
 
          <p id="reference-search-empty" class="hidden px-4 py-8 text-center text-sm text-ink-subtle">
             <%= t('ui.searchNoResults') %>

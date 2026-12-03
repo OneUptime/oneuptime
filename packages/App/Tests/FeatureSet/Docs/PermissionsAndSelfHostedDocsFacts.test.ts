@@ -1654,11 +1654,17 @@ describe("Push Notifications: critical on-call alerts, against the server and th
       '<ListGroup title="Notifications">',
     );
 
+    const notificationsEnd: number = screen.indexOf(
+      "</ListGroup>",
+      notifications,
+    );
+
     expect(screen).toContain('title="Settings"');
     expect(notifications).toBeGreaterThan(-1);
+    expect(notificationsEnd).toBeGreaterThan(notifications);
     expect(
       screen
-        .slice(notifications, notifications + 400)
+        .slice(notifications, notificationsEnd)
         .includes('title="Critical On-Call Alerts"'),
     ).toBe(true);
     expect(page).toContain(
@@ -1819,17 +1825,19 @@ describe("Push Notifications: the alarm sound and repeating a page, against the 
       screen.indexOf("</ListGroup>", start),
     );
     const toggle: number = group.indexOf('title="Critical On-Call Alerts"');
-    const row: number = group.indexOf('title="Alarm sound"');
+    const row: number = group.indexOf('title="Alarm Sound"');
 
     expect(toggle).toBeGreaterThan(-1);
     expect(row).toBeGreaterThan(toggle);
 
     // The row is drawn only while the switch above it is on.
-    expect(group.slice(toggle, row)).toContain("{criticalAlerts.isEnabled ? (");
+    expect(group.slice(toggle, row)).toContain(
+      "{criticalAlerts.isSupported && criticalAlerts.isEnabled ? (",
+    );
 
     const soundScreen: string = codeOf(readSource("mobileAlarmSoundScreen"));
 
-    expect(soundScreen).toContain('title="Alarm sound"');
+    expect(soundScreen).toContain('title="Alarm Sound"');
     // Every sound has a button beside it that plays it.
     expect(soundScreen).toContain("void alarm.preview(option.id);");
     // And the screen says when a sound's channel cannot ring through Do Not Disturb.
@@ -1838,11 +1846,11 @@ describe("Push Notifications: the alarm sound and repeating a page, against the 
     );
 
     expect(page).toContain(
-      "In the app, **Settings > Notifications > Alarm sound**, shown once Critical On-Call Alerts is on, offers",
+      "In the app, **Settings > Notifications > Alarm Sound**, shown once Critical On-Call Alerts is on, offers",
     );
     expect(page).toContain("Each one can be played before it is chosen.");
     expect(page).toContain(
-      "- **Android**: if you chose an alarm sound, its own notification channel must be allowed to override Do Not Disturb too; the app's Alarm sound screen says when it is not",
+      "- **Android**: if you chose an alarm sound, its own notification channel must be allowed to override Do Not Disturb too; the app's Alarm Sound screen says when it is not",
     );
   });
 

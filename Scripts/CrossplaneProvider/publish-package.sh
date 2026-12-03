@@ -20,6 +20,28 @@
 # A --from registry is only read: nothing is pushed or signed there. When no
 # --from registry has the version, nothing is pushed anywhere.
 #
+# With --extensions, each copy also gets the package extensions in a folder:
+# the files the Upbound Marketplace shows on a version's listing, such as its
+# icon, which it reads from nowhere else (not from the package's
+# meta.crossplane.io/iconURI). The Upbound job gives it
+# Scripts/CrossplaneProvider/extensions:
+#
+#   bash Scripts/CrossplaneProvider/publish-package.sh --version 14.0.105 \
+#     --from ghcr.io/oneuptime/provider-oneuptime \
+#     --repository xpkg.upbound.io/oneuptime/provider-oneuptime \
+#     --extensions Scripts/CrossplaneProvider/extensions [--sign]
+#
+# Upbound's up CLI appends them (`up xpkg append`, on PATH): it writes a new
+# index under the tag, the copied index with one more manifest, annotated
+# io.crossplane.xpkg: xpkg-extensions, that holds a layer per folder (icons/).
+# Every per-platform manifest stays the one the --from registry has, and that
+# is checked once the index is written, so the copy runs the same bytes; only
+# its index digest is new, and that digest is the one signed. A copy that has
+# them keeps them: they are never appended again, and a copy that has them is
+# the --from registry's package, not another package of the version.
+# --extensions needs --from, so the registries a release publishes to first
+# keep the package as it was built.
+#
 # The tag is v<version>: Crossplane resolves a package's versions, and the
 # dependencies of a Configuration on it, as semantic versions with a v. The
 # registries must be logged in to already (docker login); the crossplane CLI
@@ -63,6 +85,8 @@ REPOSITORIES=()
 # The registries given with --from: read for the package to copy, never written.
 SOURCES=()
 SIGN=false
+# The folder of package extensions each copy gets (--extensions).
+EXTENSIONS=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -70,6 +94,7 @@ while [[ $# -gt 0 ]]; do
     --repository) REPOSITORIES+=("$2"); shift 2 ;;
     --from) SOURCES+=("$2"); shift 2 ;;
     --input) INPUT="$2"; shift 2 ;;
+    --extensions) EXTENSIONS="$2"; shift 2 ;;
     --sign) SIGN=true; shift ;;
     *) echo "Unknown option: $1" >&2; exit 2 ;;
   esac
@@ -92,11 +117,25 @@ for source in "${SOURCES[@]}"; do
     fi
   done
 done
+if [[ -n "$EXTENSIONS" ]]; then
+  if [[ ${#SOURCES[@]} -eq 0 ]]; then
+    echo "--extensions needs --from: only a copy gets package extensions, and the registries the package was published to first keep it as it was built." >&2
+    exit 2
+  fi
+  if [[ ! -d "$EXTENSIONS" ]]; then
+    echo "--extensions ${EXTENSIONS} is not a folder." >&2
+    exit 2
+  fi
+  EXTENSIONS="$(cd "$EXTENSIONS" && pwd)"
+fi
 # With --from, only a published package is copied: nothing is pushed with
 # the crossplane CLI, and this run's packages are not read.
 tools=(docker python3)
 if [[ ${#SOURCES[@]} -eq 0 ]]; then
   tools+=(crossplane)
+fi
+if [[ -n "$EXTENSIONS" ]]; then
+  tools+=(up)
 fi
 if [[ "$SIGN" == true ]]; then
   tools+=(cosign)
@@ -120,7 +159,8 @@ WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "$WORK_DIR"' EXIT
 
 # The digest a tag names, written to <file>: a tag can move, a digest cannot,
-# so the signature is made for the digest.
+# so the signature is made for the digest. <file>.json keeps the index the
+# digest is of, with the manifest of each platform.
 resolve_digest() {
   local ref="$1" file="$2"
   rm -f "$file"
@@ -148,6 +188,47 @@ lookup() {
   exit 1
 }
 
+# How the index resolve_digest left in <file>.json stands to the package
+# copied, whose index is in ${WORK_DIR}/source.json:
+#   same      it is that index;
+#   extended  it is that index with the package extensions `up xpkg append`
+#             adds: each of its manifests, as it is, and one more, annotated
+#             io.crossplane.xpkg: xpkg-extensions, of no platform;
+#   other     it is another package of the version.
+index_against_source() {
+  python3 - "${1}.json" "${WORK_DIR}/source.json" <<'PY'
+import json
+import sys
+
+index, source = (json.load(open(path)) for path in sys.argv[1:3])
+
+
+def is_extensions(manifest):
+    annotations = manifest.get("annotations") or {}
+    return annotations.get("io.crossplane.xpkg") == "xpkg-extensions"
+
+
+def described(manifests):
+    return sorted(json.dumps(manifest, sort_keys=True) for manifest in manifests)
+
+
+manifests = index.get("manifests") or []
+extensions = [manifest for manifest in manifests if is_extensions(manifest)]
+platforms = [manifest for manifest in manifests if not is_extensions(manifest)]
+if index["digest"] == source["digest"]:
+    print("same")
+elif (
+    len(extensions) == 1
+    and "platform" not in extensions[0]
+    and platforms
+    and described(platforms) == described(source.get("manifests") or [])
+):
+    print("extended")
+else:
+    print("other")
+PY
+}
+
 # What each registry has of the version, before anything is pushed. A --from
 # registry is asked first, and the first that has the version holds the
 # package copied: the registries given with --repository are held to it.
@@ -157,6 +238,7 @@ for source in "${SOURCES[@]}"; do
   ref="${source}:v${VERSION}"
   if lookup "$ref" "${WORK_DIR}/published"; then
     source_ref="${source}@$(cat "${WORK_DIR}/published")"
+    cp "${WORK_DIR}/published.json" "${WORK_DIR}/source.json"
     echo "${ref} is ${source_ref##*@}: that package is copied to each registry that lacks it."
     break
   fi
@@ -173,13 +255,48 @@ for repository in "${REPOSITORIES[@]}"; do
     echo "${ref} is published already (${published[$repository]}): it is not pushed again."
     if [[ -z "$source_ref" ]]; then
       source_ref="${repository}@${published[$repository]}"
+      cp "${WORK_DIR}/published.json" "${WORK_DIR}/source.json"
     elif [[ "${published[$repository]}" != "${source_ref##*@}" ]]; then
-      echo "::warning title=Crossplane package::${ref} is ${published[$repository]}, and ${source_ref} is another package of the same version. Both stay as they are: a published package is never changed."
+      # A copy with package extensions has an index of its own, around the
+      # same per-platform manifests: the same package.
+      if [[ "$(index_against_source "${WORK_DIR}/published")" == extended ]]; then
+        echo "${ref} is ${source_ref}'s package with package extensions: the same manifest for each platform."
+      else
+        echo "::warning title=Crossplane package::${ref} is ${published[$repository]}, and ${source_ref} is another package of the same version. Both stay as they are: a published package is never changed."
+      fi
     fi
   else
     echo "${ref} is not published yet."
   fi
 done
+
+# Gives the copy at <ref> the package extensions in $EXTENSIONS, once: a copy
+# that has them keeps them, and another package of the version gets none.
+append_extensions() {
+  local repository="$1" ref="$2" state
+  retry_with_backoff "digest of ${ref}" resolve_digest "$ref" "${WORK_DIR}/index"
+  state="$(index_against_source "${WORK_DIR}/index")"
+  if [[ "$state" == extended ]]; then
+    echo "${ref} has its package extensions already ($(cat "${WORK_DIR}/index")): they are not appended again."
+    return 0
+  fi
+  if [[ "$state" == other ]]; then
+    echo "${ref} is another package than ${source_ref}, so no package extensions are appended to it."
+    return 0
+  fi
+  echo "Appending the package extensions in ${EXTENSIONS} to ${ref}."
+  # Onto the copied index, by its digest, so a retry appends them to that
+  # package, never to what an earlier try left under the tag.
+  retry_with_backoff "append of the package extensions to ${ref}" \
+    env DO_NOT_TRACK=true up xpkg append --extensions-root="$EXTENSIONS" \
+      --destination="$ref" "${repository}@${source_ref##*@}"
+  retry_with_backoff "digest of ${ref}" resolve_digest "$ref" "${WORK_DIR}/index"
+  if [[ "$(index_against_source "${WORK_DIR}/index")" != extended ]]; then
+    echo "${ref} is $(cat "${WORK_DIR}/index") after the append, which is not ${source_ref}'s manifest for each platform and the package extensions, so it is not signed." >&2
+    exit 1
+  fi
+  echo "${ref} is $(cat "${WORK_DIR}/index"): ${source_ref}'s manifest for each platform, and the package extensions."
+}
 
 for repository in "${REPOSITORIES[@]}"; do
   ref="${repository}:v${VERSION}"
@@ -200,6 +317,9 @@ for repository in "${REPOSITORIES[@]}"; do
   else
     retry_with_backoff "push of ${ref}" \
       crossplane xpkg push --package-files="$package_files" "$ref"
+  fi
+  if [[ -n "$EXTENSIONS" ]]; then
+    append_extensions "$repository" "$ref"
   fi
   if [[ "$SIGN" == true ]]; then
     retry_with_backoff "digest of ${ref}" resolve_digest "$ref" "${WORK_DIR}/digest"

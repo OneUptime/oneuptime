@@ -1,5 +1,6 @@
 import MoreMenu from "../../../UI/Components/MoreMenu/MoreMenu";
 import MoreMenuItem from "../../../UI/Components/MoreMenu/MoreMenuItem";
+import { LAYERED_POPOVER_CLASS_NAME } from "../../../UI/Components/Tooltip/LayeredPopover";
 import "@testing-library/jest-dom";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import {
@@ -265,15 +266,19 @@ describe("MoreMenu, left-aligned and portalled", () => {
   });
 });
 
-describe("MoreMenu, left-aligned in place", () => {
-  test("sits under the trigger's left edge instead of its right", () => {
+describe("MoreMenu, left-aligned on the tooltip layer", () => {
+  test("sits under the trigger's start edge instead of its end", () => {
     renderMenu({ isMenuLeftAligned: true, isMenuPortaled: false });
 
     const menu: HTMLElement = openMenu();
+    const layer: HTMLElement | null = menu.closest<HTMLElement>(
+      `.${LAYERED_POPOVER_CLASS_NAME}`,
+    );
 
-    expect(menu).toHaveClass("absolute", "left-0", "origin-top-left");
-    expect(menu).not.toHaveClass("right-0");
-    expect(menu.style.position).toBe("");
+    expect(layer).not.toBeNull();
+    expect(layer).toHaveAttribute("data-popper-placement", "bottom-start");
+    expect(menu).toHaveClass("origin-top-left");
+    expect(menu).not.toHaveClass("absolute", "right-0");
   });
 });
 
@@ -302,13 +307,18 @@ describe("every menu that does not ask is placed as before", () => {
     expect(menu).toHaveClass("origin-top-right");
   });
 
-  test("in place: right-0", () => {
+  test("default tooltip layer: end-aligned under its trigger", () => {
     renderMenu({ isMenuPortaled: false });
 
     const menu: HTMLElement = openMenu();
+    const layer: HTMLElement | null = menu.closest<HTMLElement>(
+      `.${LAYERED_POPOVER_CLASS_NAME}`,
+    );
 
-    expect(menu).toHaveClass("absolute", "right-0", "origin-top-right");
-    expect(menu).not.toHaveClass("left-0");
+    expect(layer).not.toBeNull();
+    expect(layer).toHaveAttribute("data-popper-placement", "bottom-end");
+    expect(menu).toHaveClass("origin-top-right");
+    expect(menu).not.toHaveClass("absolute", "left-0");
   });
 
   test("an explicit false is the same as leaving it out", () => {

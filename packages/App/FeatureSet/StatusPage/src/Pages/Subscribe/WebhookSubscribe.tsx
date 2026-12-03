@@ -9,6 +9,10 @@ import StatusPageModelAPI from "../../Utils/ModelAPI";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import StatusPageUtil from "../../Utils/StatusPage";
+import {
+  getCachedSubscribeResources,
+  getOrFetchSubscribeResources,
+} from "../../Utils/SubscribeResourceCache";
 import SubscribeSideMenu from "./SideMenu";
 import {
   SubscribePageProps,
@@ -56,46 +60,58 @@ const SubscribePage: FunctionComponent<ComponentProps> = (
   const [isManageLinkRequested, setIsManageLinkRequested] =
     useState<boolean>(false);
   /*
-   * Start in the loading state when the effect below is actually going to
-   * fetch. Starting at false rendered the whole form, then swapped it for a
-   * loader, then rendered it again — a visible flash on a page the reader is
-   * already looking at. It must stay false when the fetch is skipped, or the
-   * loader would never clear.
-   */
-  const [isLaoding, setIsLoading] = useState<boolean>(
-    Boolean(props.allowSubscribersToChooseResources),
-  );
-
-  /*
    * The status page this tab shows: the page this form subscribes to, in
    * the address it posts to and in what it sends - never a page another tab
    * opened since (#5277). Checked below, before anything is drawn.
    */
   const id: ObjectID = StatusPageUtil.getStatusPageId() as ObjectID;
+  const cachedResources: CategoryCheckboxOptionsAndCategories | null =
+    getCachedSubscribeResources(id);
+
+  /*
+   * Start in the loading state only when the effect below actually needs to
+   * fetch. When this status page's resources are already cached from another
+   * subscribe channel, render the form immediately with zero skeleton flicker.
+   */
+  const [isLaoding, setIsLoading] = useState<boolean>(
+    Boolean(props.allowSubscribersToChooseResources) && !cachedResources,
+  );
 
   const [
     categoryCheckboxOptionsAndCategories,
     setCategoryCheckboxOptionsAndCategories,
-  ] = useState<CategoryCheckboxOptionsAndCategories>({
-    categories: [],
-    options: [],
-  });
+  ] = useState<CategoryCheckboxOptionsAndCategories>(
+    cachedResources || {
+      categories: [],
+      options: [],
+    },
+  );
 
   const [error, setError] = useState<string | undefined>(undefined);
 
   const fetchCheckboxOptionsAndCategories: PromiseVoidFunction =
     async (): Promise<void> => {
       try {
+        const cached: CategoryCheckboxOptionsAndCategories | null =
+          getCachedSubscribeResources(id);
+        if (cached) {
+          setCategoryCheckboxOptionsAndCategories(cached);
+          setIsLoading(false);
+          return;
+        }
+
         setIsLoading(true);
 
         const result: CategoryCheckboxOptionsAndCategories =
-          await SubscriberUtil.getCategoryCheckboxPropsBasedOnResources(
-            id,
-            URL.fromString(STATUS_PAGE_API_URL.toString()).addRoute(
-              `/resources/${id.toString()}`,
-            ),
-            StatusPageModelAPI,
-          );
+          await getOrFetchSubscribeResources(id, () => {
+            return SubscriberUtil.getCategoryCheckboxPropsBasedOnResources(
+              id,
+              URL.fromString(STATUS_PAGE_API_URL.toString()).addRoute(
+                `/resources/${id.toString()}`,
+              ),
+              StatusPageModelAPI,
+            );
+          });
 
         setCategoryCheckboxOptionsAndCategories(result);
       } catch (err) {

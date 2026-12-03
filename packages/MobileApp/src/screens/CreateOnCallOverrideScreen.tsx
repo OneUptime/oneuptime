@@ -47,7 +47,7 @@ import {
   getOverrideTeamPersonRefusal,
   type OverrideTeamLimit,
 } from "../oncall/overrideTeamAccess";
-import type { CoverPolicy } from "../api/onCallOverrides";
+import { fetchCoverPolicies, type CoverPolicy } from "../api/onCallOverrides";
 import GradientButton from "../components/GradientButton";
 import SegmentedControl from "../components/SegmentedControl";
 import SectionHeader from "../components/SectionHeader";
@@ -66,9 +66,11 @@ import {
   describeOverride,
   describePolicyScope,
   DURATION_PRESETS,
+  getScheduledWindowPresets,
   type BuildOverrideResult,
   type OverrideDirection,
   type OverrideWindow,
+  type ScheduledWindowPreset,
 } from "../oncall/overrideDraft";
 import type {
   CreateOnCallOverrideParams,
@@ -96,12 +98,15 @@ type CreateOverrideRouteProp = RouteProp<
 export function readPrefilledWindow(
   params: CreateOnCallOverrideParams | undefined,
 ): OverrideWindow | null {
-  if (!params) {
+  if (
+    !params ||
+    (params.startsAt === undefined && params.endsAt === undefined)
+  ) {
     return null;
   }
 
-  const startsAt: Date = new Date(params.startsAt);
-  const endsAt: Date = new Date(params.endsAt);
+  const startsAt: Date = new Date(params.startsAt ?? "");
+  const endsAt: Date = new Date(params.endsAt ?? "");
 
   if (
     !Number.isFinite(startsAt.getTime()) ||
@@ -149,6 +154,9 @@ export default function CreateOnCallOverrideScreen(): React.JSX.Element {
     useNavigation<CreateOverrideNavProp>();
   const route: CreateOverrideRouteProp = useRoute<CreateOverrideRouteProp>();
   const prefill: CreateOnCallOverrideParams | undefined = route.params;
+  const hasPrefilledShiftTimes: boolean = Boolean(
+    prefill && (prefill.startsAt !== undefined || prefill.endsAt !== undefined),
+  );
   const prefilledWindow: OverrideWindow | null =
     useMemo((): OverrideWindow | null => {
       return readPrefilledWindow(prefill);
@@ -163,14 +171,40 @@ export default function CreateOnCallOverrideScreen(): React.JSX.Element {
    * user's shifts), so the only direction that makes sense is handing it to
    * somebody else; the segmented control is not offered in that case.
    */
-  const [direction, setDirection] = useState<OverrideDirection>("cover-me");
+  const [direction, setDirection] = useState<OverrideDirection>(
+    prefill?.initialDirection ?? "cover-me",
+  );
+  const [coverChoice, setCoverChoice] = useState<"person" | "rotation">(
+    "person",
+  );
   const projectId: string | null = projectList[0]?._id ?? null;
-  const [counterpart, setCounterpart] = useState<ProjectUserItem | null>(null);
+  const [counterpart, setCounterpart] = useState<ProjectUserItem | null>(() => {
+    if (prefill?.initialCounterpart?.userId) {
+      return {
+        userId: prefill.initialCounterpart.userId,
+        name: prefill.initialCounterpart.name ?? "",
+        email: prefill.initialCounterpart.email ?? "",
+      };
+    }
+    return null;
+  });
   const [durationHours, setDurationHours] = useState<number>(4);
   const [scheduleMode, setScheduleMode] = useState<"now" | "later">("now");
   const [scheduledWindow, setScheduledWindow] = useState<OverrideWindow>(() => {
     return createDefaultScheduledWindow(Date.now());
   });
+  const [policyScopeMode, setPolicyScopeMode] = useState<"all" | "specific">(
+    "all",
+  );
+  const [selectedPolicyId, setSelectedPolicyId] = useState<string | null>(null);
+  const [selectablePolicies, setSelectablePolicies] = useState<CoverPolicy[]>(
+    [],
+  );
+  const [isLoadingSelectablePolicies, setIsLoadingSelectablePolicies] =
+    useState<boolean>(false);
+  const [selectablePoliciesError, setSelectablePoliciesError] =
+    useState<boolean>(false);
+  const [policyFetchNonce, setPolicyFetchNonce] = useState<number>(0);
   const [isPickerOpen, setIsPickerOpen] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -245,7 +279,7 @@ export default function CreateOnCallOverrideScreen(): React.JSX.Element {
    */
   const teamLimit: OverrideTeamLimit | null = useOverrideTeamLimits(projectId)(
     "create",
-    !prefill?.policyId && !isOnSomePolicies,
+    !prefill?.policyId && !isOnSomePolicies && policyScopeMode !== "specific",
   );
   const teamPeople: OverrideTeamPeopleState = useOverrideTeamPeople({
     projectId,
@@ -266,22 +300,117 @@ export default function CreateOnCallOverrideScreen(): React.JSX.Element {
     people.refetch,
   );
 
+  const prevProjectIdRef: React.MutableRefObject<string | null> = useRef<
+    string | null
+  >(projectId);
+
   /*
    * Changing project invalidates the person: the picker lists that project's
    * members, and an override naming somebody who is not in the project would
    * be rejected server-side after the user had already stopped reading.
    */
   useEffect((): void => {
-    setCounterpart(null);
-    setIsPickerOpen(false);
-    setError(null);
-    setUntickedPolicyIds([]);
+    if (prevProjectIdRef.current !== projectId) {
+      prevProjectIdRef.current = projectId;
+      setCounterpart(null);
+      setIsPickerOpen(false);
+      setError(null);
+      setUntickedPolicyIds([]);
+      setPolicyScopeMode("all");
+      setSelectedPolicyId(null);
+      setSelectablePolicies([]);
+    }
     savedPolicyIds.current = new Set<string>();
   }, [projectId]);
+
+  /*
+   * Any change to the override inputs invalidates partial multi-policy save
+   * progress so a retry after editing never skips a policy under old inputs.
+   */
+  const scheduledStartMs: number = scheduledWindow.startsAt.getTime();
+  const scheduledEndMs: number = scheduledWindow.endsAt.getTime();
+  useEffect((): void => {
+    savedPolicyIds.current = new Set<string>();
+  }, [
+    direction,
+    coverChoice,
+    counterpart?.userId,
+    durationHours,
+    scheduleMode,
+    scheduledStartMs,
+    scheduledEndMs,
+    policyScopeMode,
+    selectedPolicyId,
+    prefill,
+  ]);
+
+  /*
+   * Optional policy targeting for responders with global override access:
+   * policies are loaded lazily only if they switch from "All policies" to
+   * "Specific policy".
+   */
+  const canSelectOptionalPolicy: boolean =
+    !prefill?.policyId && !isOnSomePolicies && !lockReason;
+  useEffect((): (() => void) | void => {
+    if (
+      !canSelectOptionalPolicy ||
+      policyScopeMode !== "specific" ||
+      !projectId
+    ) {
+      return;
+    }
+
+    let cancelled: boolean = false;
+    setIsLoadingSelectablePolicies(true);
+    setSelectablePoliciesError(false);
+
+    fetchCoverPolicies(projectId)
+      .then((policies: CoverPolicy[]) => {
+        if (cancelled) {
+          return;
+        }
+        setSelectablePolicies(policies);
+        setSelectedPolicyId((current: string | null) => {
+          if (
+            current &&
+            policies.some((p: CoverPolicy) => {
+              return p.policyId === current;
+            })
+          ) {
+            return current;
+          }
+          return policies[0]?.policyId ?? null;
+        });
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setSelectablePoliciesError(true);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setIsLoadingSelectablePolicies(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [canSelectOptionalPolicy, policyScopeMode, projectId, policyFetchNonce]);
+
+  const useRotation: boolean =
+    direction === "cover-me" && coverChoice === "rotation";
 
   const counterpartName: string = counterpart
     ? counterpart.name || counterpart.email
     : "a teammate";
+
+  const selectedOptionalPolicy: CoverPolicy | undefined =
+    policyScopeMode === "specific" && selectedPolicyId
+      ? selectablePolicies.find((policy: CoverPolicy) => {
+          return policy.policyId === selectedPolicyId;
+        })
+      : undefined;
 
   const activeWindow: OverrideWindow | null =
     prefilledWindow ?? (scheduleMode === "later" ? scheduledWindow : null);
@@ -318,7 +447,13 @@ export default function CreateOnCallOverrideScreen(): React.JSX.Element {
     counterpartName,
     durationHours,
     windowLabel,
+    useRotation,
   );
+
+  const scheduledPresets: ScheduledWindowPreset[] =
+    useMemo((): ScheduledWindowPreset[] => {
+      return getScheduledWindowPresets(now);
+    }, [now]);
 
   const endsAtLabel: string | null = useMemo(() => {
     if (activeWindow) {
@@ -377,7 +512,7 @@ export default function CreateOnCallOverrideScreen(): React.JSX.Element {
       return;
     }
 
-    if (prefill && !prefilledWindow) {
+    if (hasPrefilledShiftTimes && !prefilledWindow) {
       setError(
         "This shift's times could not be read. Return to On call and choose the shift again.",
       );
@@ -393,14 +528,31 @@ export default function CreateOnCallOverrideScreen(): React.JSX.Element {
       return;
     }
 
+    if (
+      canSelectOptionalPolicy &&
+      policyScopeMode === "specific" &&
+      !selectedPolicyId
+    ) {
+      setError("Choose an on-call policy, or switch back to All policies.");
+      errorFeedback();
+      return;
+    }
+
+    const effectivePolicyId: string | null =
+      prefill?.policyId ??
+      (canSelectOptionalPolicy && policyScopeMode === "specific"
+        ? selectedPolicyId
+        : null);
+
     const result: BuildOverrideResult = buildOverrideRequest(
       {
         direction,
         projectId,
         counterpartUserId: counterpart?.userId ?? null,
+        useRotation,
         durationHours,
         window: activeWindow,
-        onCallDutyPolicyId: prefill?.policyId ?? null,
+        onCallDutyPolicyId: effectivePolicyId,
       },
       currentUserId,
       Date.now(),
@@ -417,14 +569,16 @@ export default function CreateOnCallOverrideScreen(): React.JSX.Element {
      * whom the person may name: the server's own refusal, before anything
      * is sent.
      */
-    const teamRefusal: string | null = getOverrideTeamPersonRefusal({
-      role: direction === "cover-me" ? "cover" : "away",
-      limit: teamLimit,
-      memberIds: teamLimit
-        ? getMemberIdsOfTeams(teamPeople.membersByTeam, teamLimit.teamIds)
-        : null,
-      userId: counterpart?.userId,
-    });
+    const teamRefusal: string | null = useRotation
+      ? null
+      : getOverrideTeamPersonRefusal({
+          role: direction === "cover-me" ? "cover" : "away",
+          limit: teamLimit,
+          memberIds: teamLimit
+            ? getMemberIdsOfTeams(teamPeople.membersByTeam, teamLimit.teamIds)
+            : null,
+          userId: counterpart?.userId,
+        });
 
     if (teamRefusal) {
       setError(teamRefusal);
@@ -632,6 +786,9 @@ export default function CreateOnCallOverrideScreen(): React.JSX.Element {
               onSelect={(key: OverrideDirection) => {
                 selectionFeedback();
                 setDirection(key);
+                if (key === "take-over") {
+                  setCoverChoice("person");
+                }
                 setError(null);
               }}
             />
@@ -648,99 +805,27 @@ export default function CreateOnCallOverrideScreen(): React.JSX.Element {
                   : "Who are you covering for?"
             }
           />
-          <Card
-            testID="open-user-picker"
-            accessibilityLabel={
-              counterpart
-                ? `Selected ${counterpartName}. Tap to change.`
-                : "Choose a teammate"
-            }
-            onPress={() => {
-              if (!people.isError) {
-                setIsPickerOpen(true);
-              }
-            }}
-            padding={spacing.md + 2}
-          >
-            <View
+          {direction === "cover-me" ? (
+            <SegmentedControl<"person" | "rotation">
               style={{
-                flexDirection: "row",
-                alignItems: "center",
-                gap: spacing.md,
-                minHeight: 44,
+                marginHorizontal: 0,
+                marginTop: 0,
+                marginBottom: spacing.md,
               }}
-            >
-              <View
-                style={{
-                  width: 40,
-                  height: 40,
-                  borderRadius: 20,
-                  alignItems: "center",
-                  justifyContent: "center",
-                  backgroundColor: counterpart
-                    ? theme.colors.actionPrimary
-                    : theme.colors.cardAccent,
-                }}
-              >
-                {counterpart ? (
-                  <AppText
-                    variant="subhead"
-                    weight="700"
-                    color={theme.colors.textInverse}
-                  >
-                    {getInitials(counterpartName)}
-                  </AppText>
-                ) : (
-                  <Ionicons
-                    name="person-add-outline"
-                    size={19}
-                    color={theme.colors.actionPrimary}
-                  />
-                )}
-              </View>
-              <View style={{ flex: 1, gap: spacing.xxs }}>
-                <AppText
-                  variant="headline"
-                  color={
-                    counterpart
-                      ? theme.colors.textPrimary
-                      : theme.colors.actionPrimary
-                  }
-                >
-                  {counterpart ? counterpartName : "Choose a teammate"}
-                </AppText>
-                <AppText
-                  testID="coverage-project-name"
-                  variant="footnote"
-                  tone="secondary"
-                >
-                  {projectList[0]?.name ?? "No project available"}
-                </AppText>
-              </View>
-              {counterpart ? (
-                <AppText variant="subhead" weight="600" tone="accent">
-                  Change
-                </AppText>
-              ) : null}
-              <Ionicons
-                name="chevron-forward"
-                size={18}
-                color={theme.colors.textTertiary}
-              />
-            </View>
-          </Card>
-          {people.isError ? (
-            <View
-              testID="coverage-teammates-error"
-              accessibilityRole="alert"
-              style={{
-                marginTop: spacing.md,
-                padding: spacing.lg,
-                borderRadius: radius.lg,
-                backgroundColor: theme.colors.statusErrorBg,
-                gap: spacing.md,
+              segments={[
+                { key: "person", label: "A teammate" },
+                { key: "rotation", label: "The rotation" },
+              ]}
+              selected={coverChoice}
+              onSelect={(key: "person" | "rotation") => {
+                selectionFeedback();
+                setCoverChoice(key);
+                setError(null);
               }}
-            >
+            />
+          ) : null}
+          {useRotation ? (
+            <Card testID="create-override-rotation-covers" variant="outlined">
               <View
                 style={{
                   flexDirection: "row",
@@ -748,33 +833,261 @@ export default function CreateOnCallOverrideScreen(): React.JSX.Element {
                   gap: spacing.md,
                 }}
               >
-                <Ionicons
-                  name="cloud-offline-outline"
-                  size={20}
-                  color={theme.colors.statusError}
-                  style={{ marginTop: 1 }}
+                <IconBadge
+                  name="repeat-outline"
+                  color={theme.colors.actionPrimary}
                 />
-                <AppText
-                  variant="subhead"
-                  color={theme.colors.statusError}
-                  style={{ flex: 1 }}
-                >
-                  Could not load your teammates. Try again to choose who will
-                  handle this coverage.
-                </AppText>
+                <View style={{ flex: 1, gap: spacing.xxs }}>
+                  <AppText variant="headline">
+                    Next person in the rotation
+                  </AppText>
+                  <AppText variant="footnote" tone="secondary">
+                    Skip your turns during this window: each turn goes to the
+                    next person in the rotation who is not away.
+                  </AppText>
+                </View>
               </View>
-              <GradientButton
-                testID="retry-coverage-teammates"
-                label="Retry loading teammates"
-                icon="refresh-outline"
-                variant="secondary"
-                size="sm"
-                loading={isRetryingUsers}
-                onPress={retryUsers}
-              />
-            </View>
-          ) : null}
+            </Card>
+          ) : (
+            <>
+              <Card
+                testID="open-user-picker"
+                accessibilityLabel={
+                  counterpart
+                    ? `Selected ${counterpartName}. Tap to change.`
+                    : "Choose a teammate"
+                }
+                onPress={() => {
+                  if (!people.isError) {
+                    setIsPickerOpen(true);
+                  }
+                }}
+                padding={spacing.md + 2}
+              >
+                <View
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: spacing.md,
+                    minHeight: 44,
+                  }}
+                >
+                  <View
+                    style={{
+                      width: 40,
+                      height: 40,
+                      borderRadius: 20,
+                      alignItems: "center",
+                      justifyContent: "center",
+                      backgroundColor: counterpart
+                        ? theme.colors.actionPrimary
+                        : theme.colors.cardAccent,
+                    }}
+                  >
+                    {counterpart ? (
+                      <AppText
+                        variant="subhead"
+                        weight="700"
+                        color={theme.colors.textInverse}
+                      >
+                        {getInitials(counterpartName)}
+                      </AppText>
+                    ) : (
+                      <Ionicons
+                        name="person-add-outline"
+                        size={19}
+                        color={theme.colors.actionPrimary}
+                      />
+                    )}
+                  </View>
+                  <View style={{ flex: 1, gap: spacing.xxs }}>
+                    <AppText
+                      variant="headline"
+                      color={
+                        counterpart
+                          ? theme.colors.textPrimary
+                          : theme.colors.actionPrimary
+                      }
+                    >
+                      {counterpart ? counterpartName : "Choose a teammate"}
+                    </AppText>
+                    <AppText
+                      testID="coverage-project-name"
+                      variant="footnote"
+                      tone="secondary"
+                    >
+                      {projectList[0]?.name ?? "No project available"}
+                    </AppText>
+                  </View>
+                  {counterpart ? (
+                    <AppText variant="subhead" weight="600" tone="accent">
+                      Change
+                    </AppText>
+                  ) : null}
+                  <Ionicons
+                    name="chevron-forward"
+                    size={18}
+                    color={theme.colors.textTertiary}
+                  />
+                </View>
+              </Card>
+              {people.isError ? (
+                <View
+                  testID="coverage-teammates-error"
+                  accessibilityRole="alert"
+                  style={{
+                    marginTop: spacing.md,
+                    padding: spacing.lg,
+                    borderRadius: radius.lg,
+                    backgroundColor: theme.colors.statusErrorBg,
+                    gap: spacing.md,
+                  }}
+                >
+                  <View
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "flex-start",
+                      gap: spacing.md,
+                    }}
+                  >
+                    <Ionicons
+                      name="cloud-offline-outline"
+                      size={20}
+                      color={theme.colors.statusError}
+                      style={{ marginTop: 1 }}
+                    />
+                    <AppText
+                      variant="subhead"
+                      color={theme.colors.statusError}
+                      style={{ flex: 1 }}
+                    >
+                      Could not load your teammates. Try again to choose who
+                      will handle this coverage.
+                    </AppText>
+                  </View>
+                  <GradientButton
+                    testID="retry-coverage-teammates"
+                    label="Retry loading teammates"
+                    icon="refresh-outline"
+                    variant="secondary"
+                    size="sm"
+                    loading={isRetryingUsers}
+                    onPress={retryUsers}
+                  />
+                </View>
+              ) : null}
+            </>
+          )}
         </View>
+
+        {canSelectOptionalPolicy ? (
+          <View
+            testID="optional-policy-scope"
+            style={{ marginTop: spacing.xxl }}
+          >
+            <SectionHeader title="Applies to" />
+            <SegmentedControl<"all" | "specific">
+              style={{ marginHorizontal: 0, marginTop: 0, marginBottom: 0 }}
+              segments={[
+                { key: "all", label: "All policies" },
+                { key: "specific", label: "Specific policy" },
+              ]}
+              selected={policyScopeMode}
+              onSelect={(mode: "all" | "specific") => {
+                selectionFeedback();
+                setPolicyScopeMode(mode);
+                setError(null);
+              }}
+            />
+            {policyScopeMode === "specific" ? (
+              <View style={{ marginTop: spacing.md, gap: spacing.sm }}>
+                {isLoadingSelectablePolicies ? (
+                  <AppText variant="footnote" tone="secondary">
+                    Loading on-call policies…
+                  </AppText>
+                ) : selectablePoliciesError ? (
+                  <Banner
+                    testID="optional-policies-error"
+                    tone="danger"
+                    message="Could not load on-call policies."
+                    actionLabel="Retry"
+                    onAction={() => {
+                      setPolicyFetchNonce((n: number) => {
+                        return n + 1;
+                      });
+                    }}
+                  />
+                ) : selectablePolicies.length === 0 ? (
+                  <AppText variant="footnote" tone="secondary">
+                    No on-call policies found in this project.
+                  </AppText>
+                ) : (
+                  selectablePolicies.map((policy: CoverPolicy) => {
+                    const isSelected: boolean =
+                      selectedPolicyId === policy.policyId;
+                    return (
+                      <Pressable
+                        key={policy.policyId}
+                        testID={`optional-policy-${policy.policyId}`}
+                        accessibilityRole="radio"
+                        accessibilityLabel={policy.policyName}
+                        accessibilityState={{ selected: isSelected }}
+                        onPress={() => {
+                          selectionFeedback();
+                          setSelectedPolicyId(policy.policyId);
+                          setError(null);
+                        }}
+                        style={({
+                          pressed,
+                        }: {
+                          pressed: boolean;
+                        }): ViewStyle => {
+                          return {
+                            flexDirection: "row",
+                            alignItems: "center",
+                            gap: spacing.md,
+                            minHeight: touchTarget,
+                            paddingHorizontal: spacing.lg,
+                            paddingVertical: spacing.sm,
+                            borderRadius: radius.md,
+                            borderWidth: 1,
+                            borderColor: isSelected
+                              ? theme.colors.actionPrimary
+                              : theme.colors.borderSubtle,
+                            backgroundColor: isSelected
+                              ? theme.colors.cardAccent
+                              : pressed
+                                ? theme.colors.backgroundTertiary
+                                : theme.colors.backgroundElevated,
+                          };
+                        }}
+                      >
+                        <Ionicons
+                          name={
+                            isSelected ? "radio-button-on" : "radio-button-off"
+                          }
+                          size={20}
+                          color={
+                            isSelected
+                              ? theme.colors.actionPrimary
+                              : theme.colors.textTertiary
+                          }
+                        />
+                        <AppText
+                          variant="subhead"
+                          weight="600"
+                          style={{ flex: 1 }}
+                        >
+                          {policy.policyName}
+                        </AppText>
+                      </Pressable>
+                    );
+                  })
+                )}
+              </View>
+            ) : null}
+          </View>
+        ) : null}
 
         {isOnSomePolicies && offeredPolicies.length > 0 ? (
           <View testID="cover-policies" style={{ marginTop: spacing.xxl }}>
@@ -926,20 +1239,20 @@ export default function CreateOnCallOverrideScreen(): React.JSX.Element {
                               borderColor: isSelected
                                 ? theme.colors.actionPrimary
                                 : theme.colors.borderDefault,
-                              backgroundColor: isSelected
-                                ? theme.colors.actionPrimary
-                                : pressed
-                                  ? theme.colors.backgroundTertiary
+                              backgroundColor: pressed
+                                ? theme.colors.backgroundTertiary
+                                : isSelected
+                                  ? theme.colors.cardAccent
                                   : theme.colors.backgroundElevated,
                             };
                           }}
                         >
                           <AppText
                             variant="subhead"
-                            weight="600"
+                            weight={isSelected ? "600" : "500"}
                             color={
                               isSelected
-                                ? theme.colors.textInverse
+                                ? theme.colors.actionPrimary
                                 : theme.colors.textPrimary
                             }
                           >
@@ -980,6 +1293,54 @@ export default function CreateOnCallOverrideScreen(): React.JSX.Element {
                 testID="future-override-schedule"
                 style={{ marginTop: spacing.xl, gap: spacing.md }}
               >
+                <View
+                  testID="future-override-presets"
+                  style={{
+                    flexDirection: "row",
+                    flexWrap: "wrap",
+                    gap: spacing.sm,
+                  }}
+                >
+                  {scheduledPresets.map((preset: ScheduledWindowPreset) => {
+                    return (
+                      <Pressable
+                        key={preset.key}
+                        testID={`override-preset-${preset.key}`}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Schedule ${preset.label}`}
+                        onPress={() => {
+                          selectionFeedback();
+                          setError(null);
+                          setScheduledWindow(preset.window);
+                        }}
+                        style={({
+                          pressed,
+                        }: {
+                          pressed: boolean;
+                        }): ViewStyle => {
+                          return {
+                            flexGrow: 1,
+                            minHeight: 48,
+                            paddingHorizontal: spacing.md,
+                            paddingVertical: spacing.sm,
+                            borderRadius: radius.md,
+                            borderWidth: 1,
+                            borderColor: theme.colors.borderDefault,
+                            alignItems: "center",
+                            justifyContent: "center",
+                            backgroundColor: pressed
+                              ? theme.colors.backgroundTertiary
+                              : theme.colors.backgroundElevated,
+                          };
+                        }}
+                      >
+                        <AppText variant="footnote" weight="600" tone="accent">
+                          {preset.label}
+                        </AppText>
+                      </Pressable>
+                    );
+                  })}
+                </View>
                 {(
                   [
                     {
@@ -1060,8 +1421,8 @@ export default function CreateOnCallOverrideScreen(): React.JSX.Element {
                                 }): ViewStyle => {
                                   return {
                                     flexGrow: 1,
-                                    minWidth: 68,
-                                    minHeight: 40,
+                                    minWidth: 72,
+                                    minHeight: 48,
                                     paddingHorizontal: spacing.sm,
                                     paddingVertical: spacing.xs,
                                     borderRadius: radius.sm,
@@ -1127,6 +1488,15 @@ export default function CreateOnCallOverrideScreen(): React.JSX.Element {
                   return policy.policyName;
                 }),
               )}
+            </AppText>
+          ) : selectedOptionalPolicy ? (
+            <AppText
+              testID="override-preview-policies"
+              variant="subhead"
+              tone="secondary"
+              style={{ marginTop: spacing.xs }}
+            >
+              {describePolicyScope([selectedOptionalPolicy.policyName])}
             </AppText>
           ) : null}
           {endsAtLabel ? (

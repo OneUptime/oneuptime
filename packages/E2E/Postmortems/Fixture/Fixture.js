@@ -28,6 +28,15 @@
  *                      owner
  *   - lang=de          the Dashboard's German words
  *   - theme=dark       dark mode (set before the bundle by server.js)
+ *   - collaborator=bob Bob Jones writes the postmortem too: his cursor
+ *                      shows, and he types a sentence into it (#12070)
+ *   - live=readonly    the live postmortem lets the page read it, not
+ *                      change it; live=refused refuses the page outright
+ *
+ * The postmortem is the live document a page edits together with everyone
+ * else on it (LiveDocument.js, in place of Realtime.openPostmortemDocument):
+ * every edit the page sends is counted on window.__fixture.documentUpdates,
+ * and window.__fixture.markdown() reads it as Markdown.
  *
  * What the pages send is recorded on window.__fixture: `updates` (each
  * updateById: model, id, data as JSON) and `saves` (each createOrUpdate), so
@@ -79,7 +88,16 @@ import Color from "Common/Types/Color";
 import ObjectID from "Common/Types/ObjectID";
 import Permission from "Common/Types/Permission";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
+import Realtime from "Common/UI/Utils/Realtime";
 import API from "Common/UI/Utils/API/API";
+import Name from "Common/Types/Name";
+import IncidentPostmortemComment from "Common/Models/DatabaseModels/IncidentPostmortemComment";
+import IncidentPostmortemVersion from "Common/Models/DatabaseModels/IncidentPostmortemVersion";
+import IncidentStateTimeline from "Common/Models/DatabaseModels/IncidentStateTimeline";
+import IncidentInternalNote from "Common/Models/DatabaseModels/IncidentInternalNote";
+import IncidentPublicNote from "Common/Models/DatabaseModels/IncidentPublicNote";
+import PostmortemVersionKind from "Common/Types/Incident/PostmortemVersionKind";
+import { createLiveDocument } from "./LiveDocument";
 import Navigation from "Common/UI/Utils/Navigation";
 import ProjectUtil from "Common/UI/Utils/Project";
 import UserUtil from "Common/UI/Utils/User";
@@ -106,7 +124,12 @@ let failNextMove = params.get("fail") === "move";
 const failOwnerAdds = params.get("fail") === "owner-add";
 const isOwnedByNobody = params.get("owners") === "none";
 
-window.__fixture = { updates: [], saves: [] };
+window.__fixture = {
+  updates: [],
+  saves: [],
+  documentUpdates: 0,
+  collaboratorDone: false,
+};
 
 // ---- who is signed in -------------------------------------------------------
 
@@ -117,6 +140,8 @@ const HELD = {
 
 UserUtil.isMasterAdmin = () => false;
 UserUtil.getUserId = () => new ObjectID(USER_ID);
+UserUtil.getName = () => new Name("Alice Smith");
+UserUtil.getEmail = () => null;
 PermissionUtil.getAllPermissions = () => HELD;
 PermissionUtil.getProjectPermissions = () => ({
   _type: "UserTenantAccessPermission",
@@ -485,6 +510,139 @@ const OWNER_TEAMS =
         }),
       ];
 
+// ---- the first incident's postmortem, written together --------------------
+
+const at = (minutes) => {
+  return new Date(Date.UTC(2026, 9, 20, 9, 12 + minutes));
+};
+
+// Identified 09:12, acknowledged 09:16, resolved 09:35.
+const STATE_TIMELINES = INCIDENTS.length
+  ? [
+      [STATES[0], 0],
+      [STATES[1], 4],
+      [STATES[2], 23],
+    ].map(([state, minutes], index) => {
+      return record(IncidentStateTimeline, {
+        _id: `d0000000-0000-4000-8000-00000000000${index + 1}`,
+        incidentId: new ObjectID(INCIDENTS[0]._id),
+        incidentStateId: new ObjectID(state._id),
+        incidentState: state,
+        startsAt: at(minutes),
+      });
+    })
+  : [];
+
+const INTERNAL_NOTES = INCIDENTS.length
+  ? [
+      record(IncidentInternalNote, {
+        _id: "d1000000-0000-4000-8000-000000000001",
+        incidentId: new ObjectID(INCIDENTS[0]._id),
+        note: "Paged the database on-call; disk at 100% on pg-primary-1.",
+        createdAt: at(2),
+      }),
+    ]
+  : [];
+
+const PUBLIC_NOTES = INCIDENTS.length
+  ? [
+      record(IncidentPublicNote, {
+        _id: "d2000000-0000-4000-8000-000000000001",
+        incidentId: new ObjectID(INCIDENTS[0]._id),
+        note: "Some customers cannot check out. We are on it.",
+        createdAt: at(6),
+        postedAt: at(6),
+      }),
+    ]
+  : [];
+
+const THREAD_ON_WORDS = "e0000000-0000-4000-8000-000000000001";
+const THREAD_ON_ALL = "e0000000-0000-4000-8000-000000000002";
+const THREAD_RESOLVED = "e0000000-0000-4000-8000-000000000003";
+
+function comment(fields) {
+  const by = fields.by;
+  delete fields.by;
+  return record(IncidentPostmortemComment, {
+    incidentId: INCIDENTS.length ? new ObjectID(INCIDENTS[0]._id) : undefined,
+    projectId: new ObjectID(PROJECT_ID),
+    createdByUserId: new ObjectID(by._id),
+    createdByUser: by,
+    isResolved: false,
+    mentionedUserIds: [],
+    ...fields,
+  });
+}
+
+const COMMENTS = INCIDENTS.length
+  ? [
+      comment({
+        _id: THREAD_ON_WORDS,
+        by: USERS[1],
+        note: "Do we know why the 95% disk alert did not page anyone?",
+        quotedText: "ran out of disk space",
+        createdAt: new Date("2026-10-21T10:02:00Z"),
+      }),
+      comment({
+        _id: "e0000000-0000-4000-8000-000000000011",
+        by: USERS[0],
+        threadId: new ObjectID(THREAD_ON_WORDS),
+        note: "@Bob Jones it went to the old #db-alerts channel. I added an action item to move it.",
+        mentionedUserIds: [USERS[1]._id],
+        createdAt: new Date("2026-10-21T10:09:00Z"),
+      }),
+      comment({
+        _id: THREAD_ON_ALL,
+        by: USERS[1],
+        note: "Can we add the disk usage graph from the hour before?",
+        createdAt: new Date("2026-10-21T10:15:00Z"),
+      }),
+      comment({
+        _id: THREAD_RESOLVED,
+        by: USERS[1],
+        note: "Typo in the summary: Postgres, not Postgress.",
+        isResolved: true,
+        resolvedAt: new Date("2026-10-21T09:40:00Z"),
+        resolvedByUser: USERS[0],
+        createdAt: new Date("2026-10-21T09:30:00Z"),
+      }),
+    ]
+  : [];
+
+function version(number, fields) {
+  return record(IncidentPostmortemVersion, {
+    _id: `f0000000-0000-4000-8000-00000000000${number}`,
+    incidentId: INCIDENTS.length ? new ObjectID(INCIDENTS[0]._id) : undefined,
+    projectId: new ObjectID(PROJECT_ID),
+    ...fields,
+  });
+}
+
+const VERSIONS = INCIDENTS.length
+  ? [
+      version(3, {
+        name: "Shared with the customer",
+        kind: PostmortemVersionKind.Saved,
+        markdown: NOTE.replace("23 minutes", "about 25 minutes"),
+        createdAt: new Date("2026-10-21T08:30:00Z"),
+        createdByUser: USERS[0],
+      }),
+      version(2, {
+        kind: PostmortemVersionKind.EditingSession,
+        markdown: NOTE.split("\n\n## Action items")[0],
+        createdAt: new Date("2026-10-20T16:05:00Z"),
+        createdByUser: USERS[1],
+      }),
+      version(1, {
+        kind: PostmortemVersionKind.EditingSession,
+        markdown:
+          "## Summary\n\nThe primary Postgres node ran out of disk space.",
+        createdAt: new Date("2026-10-20T11:40:00Z"),
+        createdByUser: USERS[0],
+      }),
+    ]
+  : [];
+
 const TEMPLATES = [
   record(IncidentPostmortemTemplate, {
     _id: "80000000-0000-4000-8000-000000000b01",
@@ -524,6 +682,11 @@ const TABLES = {
   IncidentOwnerUser: OWNER_USERS,
   IncidentOwnerTeam: OWNER_TEAMS,
   IncidentPostmortemTemplate: TEMPLATES,
+  IncidentStateTimeline: STATE_TIMELINES,
+  IncidentInternalNote: INTERNAL_NOTES,
+  IncidentPublicNote: PUBLIC_NOTES,
+  IncidentPostmortemComment: COMMENTS,
+  IncidentPostmortemVersion: VERSIONS,
   User: USERS,
   Team: TEAMS,
 };
@@ -685,6 +848,20 @@ ModelAPI.updateById = async (options) => {
     (candidate) => idOf(candidate._id) === idOf(options.id),
   );
 
+  // A comment resolved, reopened or changed: kept, as the server keeps it.
+  if (item && name === "IncidentPostmortemComment") {
+    if (options.data.isResolved !== undefined) {
+      item.isResolved = Boolean(options.data.isResolved);
+      item.resolvedAt = item.isResolved ? new Date() : undefined;
+      item.resolvedByUser = item.isResolved ? USERS[0] : undefined;
+    }
+
+    if (options.data.note !== undefined) {
+      item.note = options.data.note;
+      item.editedAt = new Date();
+    }
+  }
+
   if (item && options.data && options.data.postmortemStatusId) {
     const target = STATUSES.find(
       (candidate) =>
@@ -740,12 +917,94 @@ ModelAPI.createOrUpdate = async (options) => {
     (isUser ? OWNER_USERS : OWNER_TEAMS).push(row);
   }
 
+  // A comment, or a version kept: a row the page reads again, as the server writes it.
+  if (name === "IncidentPostmortemComment") {
+    const id = `e1000000-0000-4000-8000-${String(COMMENTS.length + 1).padStart(12, "0")}`;
+    COMMENTS.push(
+      comment({
+        _id: id,
+        by: USERS[0],
+        note: options.model.note,
+        quotedText: options.model.quotedText,
+        threadId: options.model.threadId
+          ? new ObjectID(idOf(options.model.threadId))
+          : undefined,
+        mentionedUserIds: options.model.mentionedUserIds || [],
+        createdAt: new Date(),
+      }),
+    );
+    return new HTTPResponse(200, { ...json, _id: id }, {});
+  }
+
+  if (name === "IncidentPostmortemVersion") {
+    VERSIONS.unshift(
+      version(VERSIONS.length + 1, {
+        name: options.model.name,
+        kind: options.model.kind,
+        markdown: live ? live.getMarkdown() : "",
+        createdAt: new Date(),
+        createdByUser: USERS[0],
+      }),
+    );
+  }
+
   return new HTTPResponse(200, json, {});
 };
 ModelAPI.create = ModelAPI.createOrUpdate;
-ModelAPI.deleteItem = async () => {
+ModelAPI.deleteItem = async (options) => {
+  const name = tableName(options.modelType);
+  const table = TABLES[name] || [];
+  const index = table.findIndex((item) => idOf(item._id) === idOf(options.id));
+
+  if (index >= 0) {
+    table.splice(index, 1);
+  }
+
   return undefined;
 };
+
+// ---- the live postmortem -----------------------------------------------------
+
+const liveMode = params.get("live");
+const live = INCIDENTS.length
+  ? createLiveDocument({
+      markdown:
+        Math.max(1, Number(params.get("incident") || 1)) === 1
+          ? NOTE
+          : Number(params.get("incident")) === 3
+            ? NOTE
+            : "",
+      threads:
+        Math.max(1, Number(params.get("incident") || 1)) === 1
+          ? [{ words: "ran out of disk space", threadId: THREAD_ON_WORDS }]
+          : [],
+      canEdit: liveMode !== "readonly" && role !== "viewer",
+      refusal: liveMode === "refused" ? "NotAuthorized" : null,
+    })
+  : null;
+
+Realtime.isStarted = () => {
+  return false;
+};
+Realtime.listenToModelEvent = () => {
+  return () => {};
+};
+Realtime.openPostmortemDocument = (options) => {
+  return live.open(options.handlers);
+};
+window.__fixture.markdown = () => {
+  return live ? live.getMarkdown() : "";
+};
+
+if (live && params.get("collaborator") === "bob") {
+  live.startCollaborator({
+    id: USERS[1]._id,
+    name: "Bob Jones",
+    color: "#0d9488",
+    typesAfter: "returned errors to about 4% of customers.",
+    types: " The 95% disk alert went to a channel nobody watches any more.",
+  });
+}
 
 // Generate with AI's draft, and anything else the pages read beside ModelAPI.
 API.post = async () => {

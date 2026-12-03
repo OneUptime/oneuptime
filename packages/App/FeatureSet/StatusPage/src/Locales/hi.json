@@ -586,5 +586,12 @@
   "The {{itemName}} was not created.": "{{itemName}} नहीं बना।",
   "The {{itemName}} was not saved.": "{{itemName}} सहेजा नहीं गया।",
   "The {{itemName}} could not be loaded.": "{{itemName}} लोड नहीं हो सके।",
-  "Page Did Not Load": "पेज लोड नहीं हुआ"
+  "Page Did Not Load": "पेज लोड नहीं हुआ",
+  "Show password": "पासवर्ड दिखाएं",
+  "Hide password": "पासवर्ड छिपाएं",
+  "Video": "वीडियो",
+  "Unable to play video.": "वीडियो चलाया नहीं जा सका।",
+  "Open video": "वीडियो खोलें",
+  "[video: {{alt}}]": "[वीडियो: {{alt}}]",
+  "[video]": "[वीडियो]"
 }

@@ -108,7 +108,7 @@ Dans l'application, ouvrez **Settings** et activez **Critical On-Call Alerts** s
 Android ouvre sa liste **Accès à « Ne pas déranger »**. Activez l'accès pour OneUptime On-Call, puis revenez à l'application : elle vérifie l'accès et indique sous l'interrupteur si les alertes sonneront.
 
 ### Choisir un son d'alarme
-Appuyez sur **Alarm sound** sous l'interrupteur. En plus du son du téléphone, elle propose Klaxon, Siren, Digital alarm, Smoke alarm et Rising alarm, qui commence doucement et monte. Appuyez sur lecture à côté d'un son pour l'écouter. Une alerte critique joue au volume d'alarme du téléphone : gardez-le donc élevé.
+Appuyez sur **Alarm Sound** sous l'interrupteur. En plus du son du téléphone, elle propose Klaxon, Siren, Digital alarm, Smoke alarm et Rising alarm, qui commence doucement et monte. Appuyez sur lecture à côté d'un son pour l'écouter. Une alerte critique joue au volume d'alarme du téléphone : gardez-le donc élevé.
 :::
 
 Seules les alertes d'astreinte sonnent malgré tout, et seulement celles des règles d'astreinte réglées sur **Alerte critique**, la valeur par défaut. Une règle sur **Standard** suit les réglages du téléphone quoi qu'indique l'interrupteur : vous pouvez ainsi être réveillé pour un incident critique et alerté discrètement pour un incident mineur. Envoyez une **Notification de test** téléphone en sourdine pour entendre ce que fera une alerte.

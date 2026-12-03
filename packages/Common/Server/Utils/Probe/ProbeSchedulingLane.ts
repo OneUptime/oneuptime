@@ -5,10 +5,10 @@
  */
 enum ProbeSchedulingLane {
   /*
-   * Auxiliary work the probes ask for on their own timers - network devices,
-   * discovery scans, diagnostics, captures, VMware/XCP-ng/Storage/OpenStack
-   * collections, Data Security and Data Observability - and the pending
-   * counts their autoscalers read.
+   * Auxiliary work the probes ask for on their own timers - discovery scans,
+   * diagnostics, captures, VMware/XCP-ng/Storage/OpenStack collections, Data
+   * Security and Data Observability - and the pending counts their
+   * autoscalers read.
    */
   Work = "work",
   /*
@@ -16,6 +16,12 @@ enum ProbeSchedulingLane {
    * auxiliary feature polls can never starve monitor checks (#11745).
    */
   MonitorList = "monitor-list",
+  /*
+   * Network device polling dispatch (/probe/network-device/list): isolated in
+   * its own lane so auxiliary feature polls can never starve network device
+   * polling (#12027).
+   */
+  NetworkDevices = "network-devices",
   /*
    * "Test monitor" runs (/monitor-test/list): someone is waiting for the
    * answer on the Dashboard, and a probe asks for them every ten seconds.
@@ -26,6 +32,7 @@ enum ProbeSchedulingLane {
 export const PROBE_SCHEDULING_LANES: ReadonlyArray<ProbeSchedulingLane> = [
   ProbeSchedulingLane.Work,
   ProbeSchedulingLane.MonitorList,
+  ProbeSchedulingLane.NetworkDevices,
   ProbeSchedulingLane.MonitorTests,
 ];
 

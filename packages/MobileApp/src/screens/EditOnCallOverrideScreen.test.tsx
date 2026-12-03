@@ -81,6 +81,10 @@ const mockFindConflict: jest.Mock = jestGlobal.fn(async (): Promise<null> => {
 }) as unknown as jest.Mock;
 const mockOverride: { current: OnCallOverrideItem | null } = { current: null };
 const mockUsers: { current: ProjectUserItem[] } = { current: [] };
+const mockUsersError: { current: boolean } = { current: false };
+const mockRefetchUsers: jest.Mock = jestGlobal.fn(async (): Promise<void> => {
+  return undefined;
+}) as unknown as jest.Mock;
 
 jest.mock("@react-navigation/native", () => {
   return {
@@ -134,8 +138,8 @@ jest.mock("../hooks/useProjectUsers", () => {
       return {
         users: mockUsers.current,
         isLoading: false,
-        isError: false,
-        refetch: jest.fn(),
+        isError: mockUsersError.current,
+        refetch: mockRefetchUsers,
       };
     },
   };
@@ -891,5 +895,39 @@ describe("for someone who manages their own team's overrides", () => {
 
     expect(screen.getByTestId(`user-option-${OUTSIDER}`)).toBeTruthy();
     expect(screen.queryByTestId("user-picker-hint")).toBeNull();
+  });
+
+  test("shows a retryable error banner when teammates fail to load and allows 48pt start/end time adjustments", async () => {
+    mockUsersError.current = true;
+    mockRefetchUsers.mockClear();
+    mockUpdate.mockClear();
+    mockOverride.current = override({
+      startsAt: new Date(NOW + 2 * HOUR).toISOString(),
+      endsAt: new Date(NOW + 6 * HOUR).toISOString(),
+    });
+
+    try {
+      await render(<EditOnCallOverrideScreen />);
+      expect(screen.getByTestId("edit-teammates-error")).toBeTruthy();
+      await fireEvent.press(screen.getByTestId("retry-edit-teammates"));
+      expect(mockRefetchUsers).toHaveBeenCalledTimes(1);
+
+      // Adjust start +1 hr and end +30m using the fine-grained steppers
+      await fireEvent.press(screen.getByTestId("edit-start-adjust-60"));
+      await fireEvent.press(screen.getByTestId("edit-end-adjust-30"));
+      await fireEvent.press(screen.getByTestId("save-override"));
+
+      expect(mockUpdate).toHaveBeenCalledTimes(1);
+      const sentChange: OnCallOverrideChange = mockUpdate.mock
+        .calls[0]?.[1] as OnCallOverrideChange;
+      expect(sentChange.startsAt?.getTime()).toBe(
+        new Date("2026-11-13T15:00:00.000Z").getTime(),
+      );
+      expect(sentChange.endsAt?.getTime()).toBe(
+        new Date("2026-11-13T18:30:00.000Z").getTime(),
+      );
+    } finally {
+      mockUsersError.current = false;
+    }
   });
 });

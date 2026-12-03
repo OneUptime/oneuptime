@@ -328,7 +328,7 @@ describe("PingMonitor.ping — a probe that cannot send IPv6 at all", () => {
     expect(response?.failureCause).not.toContain("Unable to reach host");
   });
 
-  test("every retry attempt carries the same probe-side cause, and the retries are unchanged", async () => {
+  test("a permanent probe-side IPv6 failure fails fast on the first attempt without burning retries (#12027)", async () => {
     probeSpy.mockResolvedValue(makeDeadResult(CUSTOMER_PING6_OUTPUT));
 
     const response: PingResponse | null = await PingMonitor.ping(
@@ -336,19 +336,21 @@ describe("PingMonitor.ping — a probe that cannot send IPv6 at all", () => {
       { retry: 3, timeout: new PositiveNumber(5000) },
     );
 
-    // Attempt 1/4 .. 4/4, as in the customer's Retry Attempts card.
-    expect(probeSpy).toHaveBeenCalledTimes(4);
+    // Permanent probe-side IPv6 error short-circuits retries immediately.
+    expect(probeSpy).toHaveBeenCalledTimes(1);
     expect(response?.isOnline).toBe(false);
-    expect(response?.totalAttempts).toBe(4);
-
-    for (const attempt of response?.probeAttempts || []) {
-      expect(attempt.isOnline).toBe(false);
-      expect(attempt.failureCause).toContain(
-        "This probe cannot send IPv6 traffic",
-      );
-      expect(attempt.failureCause).not.toContain("Unable to reach host");
-      expect(attempt.failureCause).not.toContain("No ICMP echo reply");
-    }
+    expect(response?.totalAttempts).toBe(1);
+    expect(response?.probeAttempts).toHaveLength(1);
+    expect(response?.probeAttempts?.[0]?.isOnline).toBe(false);
+    expect(response?.probeAttempts?.[0]?.failureCause).toContain(
+      "This probe cannot send IPv6 traffic",
+    );
+    expect(response?.probeAttempts?.[0]?.failureCause).not.toContain(
+      "Unable to reach host",
+    );
+    expect(response?.probeAttempts?.[0]?.failureCause).not.toContain(
+      "No ICMP echo reply",
+    );
   });
 
   test.each([

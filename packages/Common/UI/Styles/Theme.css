@@ -57,6 +57,11 @@
    */
   --ou-modal-scroll-shadow: rgb(15 23 42 / 35%);
   /*
+   * Neutral placeholder shimmer surface and highlight for Skeleton blocks.
+   */
+  --ou-skeleton-base: #e5e7eb;
+  --ou-skeleton-highlight: #f3f4f6;
+  /*
    * Shared motion tokens: fast initial response with a quiet exponential
    * deceleration and zero overshoot.
    */
@@ -115,6 +120,8 @@ html.dark {
    * scroll shadow is the only thing that says a modal body has more content.
    */
   --ou-modal-scroll-shadow: rgb(0 0 0 / 85%);
+  --ou-skeleton-base: #273449;
+  --ou-skeleton-highlight: #334155;
 }
 
 html.dark,
@@ -249,6 +256,24 @@ html.dark :is([class~="focus:bg-gray-50"], [class~="focus:bg-white"]):focus,
 /* A row a keyboard reaches takes its hover's ground (Code's task and repository rows). */
 html.dark [class~="focus-visible:bg-gray-50"]:focus-visible {
   background-color: var(--ou-surface-secondary) !important;
+}
+
+/*
+ * Controls resting on bg-gray-50 (mapped to --ou-surface-secondary) with
+ * hover:bg-white would otherwise produce no visible hover shift in dark mode;
+ * step them up to --ou-surface-tertiary on hover instead. Pressed indigo
+ * controls keep their indigo wash on hover.
+ */
+html.dark .bg-gray-50[class~="hover:bg-white"]:hover {
+  background-color: var(--ou-surface-tertiary) !important;
+}
+
+html.dark .bg-indigo-50[class~="hover:bg-white"]:hover {
+  background-color: rgb(49 46 129 / 48%) !important;
+}
+
+html.dark [class~="active:bg-gray-200/70"]:active {
+  background-color: var(--ou-surface-quaternary) !important;
 }
 
 html.dark :is(
@@ -506,7 +531,10 @@ html.dark :is(
  * exception and not a different token on the component.
  * Must stay after the scale: equal specificity, so source order decides.
  */
-html.dark [class~="lg:divide-gray-200"] > :not([hidden]) ~ :not([hidden]) {
+html.dark :is(
+    [class~="md:divide-gray-200"],
+    [class~="lg:divide-gray-200"]
+  ) > :not([hidden]) ~ :not([hidden]) {
   border-color: var(--ou-border-subtle);
 }
 
@@ -2086,6 +2114,63 @@ html.dark .ou-google-sign-in:hover {
   }
 }
 
+@keyframes ou-toast-out {
+  from {
+    opacity: 1;
+    transform: none;
+  }
+
+  to {
+    opacity: 0;
+    transform: translateY(6px) scale(0.985);
+  }
+}
+
+@keyframes ou-toast-progress {
+  from {
+    transform: scaleX(1);
+  }
+
+  to {
+    transform: scaleX(0);
+  }
+}
+
+@keyframes ou-skeleton-shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+/*
+ * Visual-only shortcut keycap chip on primary submit buttons (Button's
+ * isShortcutHintVisualOnly): painted via ::after so the keycap does not alter
+ * the button's accessible name or textContent while remaining visible on
+ * desktop keyboards and hidden on phones via max-sm:hidden.
+ */
+.ou-shortcut-hint::after {
+  content: attr(data-shortcut-hint);
+}
+
+/*
+ * Skeleton placeholder surface: static neutral surface by default and under
+ * prefers-reduced-motion; glides with a subtle directional shimmer when motion
+ * is allowed.
+ */
+.ou-skeleton-shimmer {
+  background-color: var(--ou-skeleton-base);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ou-toast-progress {
+    display: none;
+  }
+}
+
 @keyframes ou-status-ring {
   0% {
     opacity: 0.38;
@@ -2122,6 +2207,34 @@ html.dark .ou-google-sign-in:hover {
 
   .ou-animate-toast-in {
     animation: ou-toast-in var(--ou-duration-slow) var(--ou-ease-out);
+  }
+
+  .ou-animate-toast-out {
+    animation: ou-toast-out var(--ou-duration-fast) var(--ou-ease-out) forwards;
+  }
+
+  .ou-toast-progress {
+    transform-origin: left;
+    animation-name: ou-toast-progress;
+    animation-timing-function: linear;
+    animation-fill-mode: forwards;
+  }
+
+  .ou-toast-progress:dir(rtl) {
+    transform-origin: right;
+  }
+
+  .ou-skeleton-shimmer {
+    background-image: linear-gradient(
+      90deg,
+      var(--ou-skeleton-base) 0%,
+      var(--ou-skeleton-base) 35%,
+      var(--ou-skeleton-highlight) 50%,
+      var(--ou-skeleton-base) 65%,
+      var(--ou-skeleton-base) 100%
+    );
+    background-size: 200% 100%;
+    animation: ou-skeleton-shimmer 1.8s ease-in-out infinite;
   }
 
   .ou-status-ring {
@@ -2515,6 +2628,19 @@ html.dark .border-t-gray-400,
 html.dark .border-t-gray-500,
 html.dark .border-t-gray-600 {
   border-top-color: var(--ou-text-muted) !important;
+}
+
+/*
+ * Keyboard shortcut hint chips drawn on filled buttons (PRIMARY / DANGER):
+ * translucent white pill with pale indigo ink reads cleanly on filled
+ * buttons in both light and dark themes.
+ */
+html.dark .bg-white\/15 {
+  background-color: rgba(255, 255, 255, 0.16) !important;
+}
+
+html.dark .text-indigo-50 {
+  color: #eef2ff !important;
 }
 
 /*

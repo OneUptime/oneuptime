@@ -7,6 +7,7 @@ import {
   ProbeSchedulingFleetView,
   STALE_AFTER_MS,
   aggregateProbeScheduling,
+  getWorkRefusal,
 } from "../../../../Server/Utils/Probe/ProbeSchedulingFleetMetrics";
 import ProbeSchedulingLane from "../../../../Server/Utils/Probe/ProbeSchedulingLane";
 import {
@@ -676,5 +677,66 @@ describe("ProbeSchedulingFleetMetrics", () => {
     fleet.stopPublishing();
     jest.advanceTimersByTime(PUBLISH_EVERY_MS * 3);
     expect(writes).toHaveBeenCalledTimes(4);
+  });
+
+  test("aggregates isolated NetworkDevices lane metrics and surfaces its refusal episodes (#12027)", () => {
+    const metrics: ProbeSchedulingMetrics = new ProbeSchedulingMetrics({
+      replica: "app-nd-1",
+      now: clockAt(1_000_000).now,
+    });
+    metrics.observe((lane: ProbeSchedulingLane) => {
+      if (lane === ProbeSchedulingLane.NetworkDevices) {
+        return { running: 3, waiting: 7, maxConcurrentRequests: 10 };
+      }
+      if (lane === ProbeSchedulingLane.Work) {
+        return { running: 1, waiting: 2, maxConcurrentRequests: 10 };
+      }
+      return { running: 0, waiting: 0, maxConcurrentRequests: 2 };
+    });
+    metrics.recordSlotWait(ProbeSchedulingLane.NetworkDevices, 420);
+    metrics.recordRefusal(
+      ProbeSchedulingLane.NetworkDevices,
+      KeyedConcurrencyRefusal.QueueFull,
+    );
+    metrics.recordReconnectAsked(ProbeSchedulingLane.NetworkDevices);
+    metrics.observeRefusals(() => {
+      return [
+        {
+          lane: ProbeSchedulingLane.NetworkDevices,
+          since: 900_000,
+          lastRefusingAt: 960_000,
+          isRefusingNow: true,
+          asked: 20,
+          refused: 18,
+          probes: 4,
+        },
+      ];
+    });
+
+    const snapshot: ProbeSchedulingMetricsSnapshot = metrics.snapshot();
+    const view: ProbeSchedulingFleetView = aggregateProbeScheduling(
+      [snapshot],
+      true,
+    );
+
+    expect(view).toMatchObject({
+      queueDepth: 9,
+      running: 4,
+      slots: 10,
+      refusalsPerMinute: 1,
+      reconnectsAskedPerMinute: 1,
+      networkDevicesQueueDepth: 7,
+      networkDevicesSlots: 10,
+      networkDevicesRefusalsPerMinute: 1,
+      networkDevicesReconnectsAskedPerMinute: 1,
+    });
+    expect(view.slotWaitMaxMs).toBeGreaterThanOrEqual(420);
+    expect(getWorkRefusal(snapshot)).toMatchObject({
+      replica: "app-nd-1",
+      isRefusingNow: true,
+      asked: 20,
+      refused: 18,
+      probes: 4,
+    });
   });
 });

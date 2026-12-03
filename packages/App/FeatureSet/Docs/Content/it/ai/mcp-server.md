@@ -41,7 +41,7 @@ Il server è senza stato: non emette id di sessione e ogni richiesta è indipend
 - **Manutenzione programmata**: creare e gestire eventi di manutenzione.
 - **Telemetria**: interrogare log, metriche, tracce, eccezioni, log dei monitor, eventi di sicurezza e altro, in sola lettura.
 
-Ci sono strumenti per creare, leggere, elencare, aggiornare, eliminare e contare per 66 tipi di record, strumenti per elencare e contare per 9 tipi di telemetria, e strumenti pensati per la risposta agli incidenti. Un tipo di record senza campi modificabili una volta creato, come il collegamento di un incidente a un avviso, non ha lo strumento di aggiornamento. Gli strumenti in sola lettura hanno `readOnlyHint` e ogni strumento che modifica qualcosa ha `destructiveHint`, così un client può eseguire da solo le chiamate in sola lettura e chiederti conferma prima di qualsiasi modifica. `openWorldHint` contrassegna gli strumenti che vanno oltre il tuo progetto: gli strumenti delle pagine di stato pubbliche; le modifiche mostrate su una pagina di stato e inviate ai suoi iscritti, come un nuovo incidente, un cambio del suo stato o una nota pubblica; gli inviti, inviati per email a persone che non fanno necessariamente già parte del tuo progetto; e gli strumenti che creano o modificano un monitor, un archivio dati o uno strumento di BI, perché poi OneUptime raggiunge l'indirizzo che gli dai. Una chiamata a uno strumento fallita torna come risultato dello strumento (`isError: true`) con uno `statusCode`, i dettagli e un suggerimento, non come errore del protocollo MCP, così l'agente può leggere l'errore e correggersi. Per impostazione predefinita, `tools/list` restituisce il profilo selezionato `core` (meno di 60 strumenti) così che i client IDE restino nei propri limiti; aggiungi `?toolsets=core,incidents,monitors,telemetry` o `?toolsets=all` per scegliere quali gruppi elencare. I campi data e colore accettano stringhe ISO-8601 semplici (`"2026-07-04T00:00:00Z"`) e colori esadecimali (`"#ff0000"`) oltre agli oggetti tipizzati.
+Ci sono strumenti per creare, leggere, elencare, aggiornare, eliminare e contare per 68 tipi di record, strumenti per elencare e contare per 9 tipi di telemetria, e strumenti pensati per la risposta agli incidenti. Un tipo di record senza campi modificabili una volta creato, come il collegamento di un incidente a un avviso, non ha lo strumento di aggiornamento. Gli strumenti in sola lettura hanno `readOnlyHint` e ogni strumento che modifica qualcosa ha `destructiveHint`, così un client può eseguire da solo le chiamate in sola lettura e chiederti conferma prima di qualsiasi modifica. `openWorldHint` contrassegna gli strumenti che vanno oltre il tuo progetto: gli strumenti delle pagine di stato pubbliche; le modifiche mostrate su una pagina di stato e inviate ai suoi iscritti, come un nuovo incidente, un cambio del suo stato o una nota pubblica; gli inviti, inviati per email a persone che non fanno necessariamente già parte del tuo progetto; e gli strumenti che creano o modificano un monitor, un archivio dati o uno strumento di BI, perché poi OneUptime raggiunge l'indirizzo che gli dai. Una chiamata a uno strumento fallita torna come risultato dello strumento (`isError: true`) con uno `statusCode`, i dettagli e un suggerimento, non come errore del protocollo MCP, così l'agente può leggere l'errore e correggersi. Per impostazione predefinita, `tools/list` restituisce il profilo selezionato `core` (fino a 60 strumenti) così che i client IDE restino nei propri limiti; aggiungi `?toolsets=core,incidents,monitors,telemetry` o `?toolsets=all` per scegliere quali gruppi elencare. I campi data e colore accettano stringhe ISO-8601 semplici (`"2026-07-04T00:00:00Z"`) e colori esadecimali (`"#ff0000"`) oltre agli oggetti tipizzati.
 
 ## Prima di iniziare
 
@@ -80,6 +80,23 @@ Aggiungi questo alla tua configurazione MCP (vedi [VS Code con GitHub Copilot](#
   "mcpServers": {
     "oneuptime": {
       "url": "https://oneuptime.com/mcp"
+    }
+  }
+}
+```
+@tab ChatGPT
+In ChatGPT, apri Impostazioni > App e connettori, scegli Crea e inserisci `https://oneuptime.com/mcp`. ChatGPT ti chiede di accedere a OneUptime la prima volta che gli servono i tuoi dati.
+@tab Codex CLI
+```bash
+codex mcp add oneuptime --url https://oneuptime.com/mcp
+```
+Quindi esegui `codex mcp login oneuptime` per accedere.
+@tab Windsurf
+```json
+{
+  "mcpServers": {
+    "oneuptime": {
+      "serverUrl": "https://oneuptime.com/mcp"
     }
   }
 }
@@ -205,6 +222,32 @@ La variabile di input con `"password": true` chiede la chiave all'avvio del serv
   "mcpServers": {
     "oneuptime": {
       "url": "https://oneuptime.com/mcp",
+      "headers": {
+        "x-api-key": "your-api-key-here"
+      }
+    }
+  }
+}
+```
+@tab ChatGPT
+```json
+{
+  "url": "https://oneuptime.com/mcp",
+  "headers": {
+    "x-api-key": "your-api-key-here"
+  }
+}
+```
+@tab Codex CLI
+```bash
+codex mcp add oneuptime --url https://oneuptime.com/mcp --header "x-api-key: your-api-key-here"
+```
+@tab Windsurf
+```json
+{
+  "mcpServers": {
+    "oneuptime": {
+      "serverUrl": "https://oneuptime.com/mcp",
       "headers": {
         "x-api-key": "your-api-key-here"
       }
@@ -341,6 +384,8 @@ Lo strumento **`oneuptime_whoami`** restituisce il progetto a cui appartengono l
 
 Lo strumento **`get_setup_health`** verifica cosa è configurato male o manca nel progetto (monitor senza policy di reperibilità, metodi di notifica non verificati, sonde disconnesse, pagine di stato senza monitor) e restituisce la correzione consigliata per ogni riscontro. Non modifica nulla.
 
+Lo strumento **`oneuptime_call_read_tool`** esegue qualsiasi strumento di progetto in sola lettura scoperto tramite `oneuptime_list_resources` — come `list_security_events`, `get_runbook` o `get_data_table_lineage` — anche quando non è elencato direttamente nel profilo predefinito `core`. Passa `tool` e un oggetto opzionale `arguments`. Non modifica nulla e rifiuta gli strumenti di scrittura; connettiti con `?toolsets=all` o con un profilo di dominio per chiamare strumenti di scrittura fuori da `core`.
+
 Lo strumento **`get_data_table_freshness`** dice a un agente se una tabella che Data Observability sorveglia è aggiornata prima che ne usi i dati: aggiornata o in ritardo rispetto al ritmo della tabella stessa, quando è cambiata l'ultima volta, i suoi alert aperti e com'è andata l'ultima esecuzione di ogni pipeline che la scrive. Passa `table` come `schema.table`, solo il nome della tabella o il suo ID. Non modifica nulla.
 
 Lo strumento **`get_data_table_lineage`** dice a un agente da cosa è costruita una tabella sorvegliata e cosa viene costruito a partire da essa, prima che modifichi la tabella o si fidi dei suoi dati: le tabelle a monte e a valle in ritardo, eliminate, con alert aperti o la cui pipeline ha fallito l'ultima esecuzione, prima le più vicine, ognuna con quanti passi la separano, poi le altre, le pipeline che caricano le sue sorgenti dall'esterno e le dashboard BI costruite su di essa. Arriva a tre passi in ogni direzione, o fino a cinque con `depth`. Passa `table` come per `get_data_table_freshness`. Non modifica nulla.
@@ -410,7 +455,7 @@ Gli altri strumenti `list_`, di incidenti, monitor e ogni altro tipo di record, 
 
 ## Selezione dei campi e paginazione
 
-Gli strumenti `get_` e `list_` accettano un array `select` facoltativo di nomi di campo. Per impostazione predefinita tornano tutti i campi leggibili tranne quelli pesanti (colonne JSON, testo molto lungo e HTML), che vanno richiesti in `select`.
+Gli strumenti `get_` e `list_` accettano un array `select` facoltativo di nomi di campo. Per impostazione predefinita tornano tutti i campi leggibili tranne quelli pesanti (colonne JSON, testo molto lungo e HTML), che vanno richiesti in `select`. Uno stato o una gravità torna con il suo nome accanto al suo ID: il `currentIncidentState` di un incidente come `{"_id": ..., "name": "Resolved", "isResolvedState": true}`, il suo `incidentSeverity` con il suo `name`, lo stato e la gravità di un avviso allo stesso modo, e il `currentMonitorStatus` di un monitor indicando se è operativo o offline. Così un agente può dire, con il solo `list_incidents`, quali incidenti sono ancora aperti e quanto è grave ciascuno.
 
 Gli strumenti di elenco paginano con `limit` (10 per impostazione predefinita, 100 al massimo) e `skip`, e ogni risposta di elenco dice esattamente cosa ha restituito:
 
@@ -527,7 +572,7 @@ Il server MCP è senza stato: non emette né traccia id di sessione, quindi ogni
 | Area | Record con strumenti per creare, leggere, elencare, aggiornare, eliminare e contare |
 | --- | --- |
 | Monitoraggio | Monitor, Monitor Status, Monitor Status Event |
-| Incidenti | Incident, Incident State, Incident Severity, Incident State Timeline, Incident Public Note, Incident Internal Note, Incident Alert, Postmortem Action Item, Postmortem Status |
+| Incidenti | Incident, Incident State, Incident Severity, Incident State Timeline, Incident Public Note, Incident Internal Note, Incident Alert, Postmortem Action Item, Postmortem Comment, Postmortem Status, Postmortem Version |
 | Avvisi | Alert, Alert State, Alert Severity, Alert State Timeline, Alert Internal Note |
 | Pagine di stato | Status Page, Status Page Announcement |
 | Manutenzione programmata | Maintenance Event, Scheduled Maintenance State, Scheduled Maintenance State Timeline |

@@ -220,6 +220,20 @@ tests:
           content:
             name: APP_ROLE
             value: ingest
+      - template: templates/ingest.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.spec.containers[0].resources.requests.memory
+          value: 3Gi
+      - template: templates/ingest.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.spec.containers[0].resources.limits.memory
+          value: 4Gi
       - template: templates/pgbouncer.yaml
         documentSelector:
           path: kind
@@ -314,6 +328,135 @@ tests:
           path: data["config.xml"]
           pattern: '<mark_cache_size>10737418240</mark_cache_size>'
 
+  - it: sizes Probe memory to fit syntheticMonitorMaxConcurrency and aligns Node.js requests with V8 heap on scale=large and petabyte
+    templates:
+      - templates/probe.yaml
+      - templates/app.yaml
+      - templates/worker.yaml
+      - templates/telemetry-writer.yaml
+      - templates/valkey-statefulset.yaml
+    set:
+      scale: large
+    asserts:
+      - template: templates/valkey-statefulset.yaml
+        equal:
+          path: spec.template.spec.containers[0].resources.requests.memory
+          value: 16Gi
+      - template: templates/valkey-statefulset.yaml
+        equal:
+          path: spec.template.spec.containers[0].resources.limits.memory
+          value: 16Gi
+      - template: templates/valkey-statefulset.yaml
+        notExists:
+          path: spec.template.spec.containers[0].resources.limits.cpu
+      - template: templates/probe.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.spec.containers[0].resources.requests.memory
+          value: 4Gi
+      - template: templates/probe.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.spec.containers[0].resources.limits.memory
+          value: 8Gi
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.spec.containers[0].resources.requests.memory
+          value: 6Gi
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.spec.containers[0].resources.limits.memory
+          value: 8Gi
+      - template: templates/worker.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.spec.containers[0].resources.requests.memory
+          value: 6Gi
+      - template: templates/telemetry-writer.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.spec.containers[0].resources.requests.memory
+          value: 6Gi
+
+  - it: sizes Probe and Node.js memory budgets under scale=petabyte
+    templates:
+      - templates/probe.yaml
+      - templates/app.yaml
+      - templates/worker.yaml
+      - templates/telemetry-writer.yaml
+      - templates/ingest.yaml
+      - templates/valkey-statefulset.yaml
+    set:
+      scale: petabyte
+    asserts:
+      - template: templates/valkey-statefulset.yaml
+        equal:
+          path: spec.template.spec.containers[0].resources.requests.memory
+          value: 32Gi
+      - template: templates/valkey-statefulset.yaml
+        equal:
+          path: spec.template.spec.containers[0].resources.limits.memory
+          value: 32Gi
+      - template: templates/valkey-statefulset.yaml
+        notExists:
+          path: spec.template.spec.containers[0].resources.limits.cpu
+      - template: templates/probe.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.spec.containers[0].resources.requests.memory
+          value: 6Gi
+      - template: templates/probe.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.spec.containers[0].resources.limits.memory
+          value: 10Gi
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.spec.containers[0].resources.requests.memory
+          value: 12Gi
+      - template: templates/worker.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.spec.containers[0].resources.requests.memory
+          value: 12Gi
+      - template: templates/telemetry-writer.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.spec.containers[0].resources.requests.memory
+          value: 12Gi
+      - template: templates/ingest.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.spec.containers[0].resources.requests.memory
+          value: 6Gi
+
   # ---------------------------------------------------------------------------
   # 4. Explicit user overrides ALWAYS beat scale:
   # ---------------------------------------------------------------------------
@@ -355,7 +498,7 @@ tests:
           value: Deployment
         equal:
           path: spec.template.spec.containers[0].resources.requests.memory
-          value: 4Gi
+          value: 6Gi
       - template: templates/app.yaml
         documentSelector:
           path: kind

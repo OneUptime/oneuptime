@@ -214,19 +214,9 @@ export function getCounterDelta(data: {
   return data.current - data.previous;
 }
 
-/*
- * The evaluating worker's view: the same INFO read, plus the counter deltas
- * that turn cumulative totals into "did this happen in roughly the last
- * COUNTER_WINDOW_IN_SECONDS". Returns null when Redis is unreachable, which the
- * caller treats as "cannot evaluate" rather than "healthy".
- */
-export async function getRedisHealthSnapshot(): Promise<RedisHealthSnapshot | null> {
-  const client: ClientType | null = Redis.getClient();
-
-  if (!client || !Redis.isConnected()) {
-    return null;
-  }
-
+async function readRedisHealthSnapshot(
+  client: ClientType,
+): Promise<RedisHealthSnapshot> {
   const snapshot: RedisInfoSnapshot = await readInfoSnapshot(client);
 
   const previousSamples: RedisCounterSamples | null =
@@ -290,4 +280,44 @@ export async function getRedisHealthSnapshot(): Promise<RedisHealthSnapshot | nu
         })
       : null,
   };
+}
+
+/*
+ * The evaluating worker's view: the same INFO read, plus the counter deltas
+ * that turn cumulative totals into "did this happen in roughly the last
+ * COUNTER_WINDOW_IN_SECONDS". Returns null when Redis is unreachable, which the
+ * caller treats as "cannot evaluate" rather than "healthy".
+ */
+export async function getRedisHealthSnapshot(): Promise<RedisHealthSnapshot | null> {
+  const client: ClientType | null = Redis.getClient();
+
+  if (!client || !Redis.isConnected()) {
+    return null;
+  }
+
+  return await readRedisHealthSnapshot(client);
+}
+
+/*
+ * Counter-delta health snapshot for the dedicated BullMQ Queue Valkey when
+ * separated via VALKEY_QUEUE_HOST / VALKEY_QUEUE_SENTINELS / etc. Stores its
+ * own baseline on the queue Valkey client so restarts and evictions track
+ * independently from the primary cache Valkey.
+ */
+export async function getQueueRedisHealthSnapshot(): Promise<RedisHealthSnapshot | null> {
+  if (!Redis.isQueueValkeySeparate()) {
+    return null;
+  }
+
+  const client: ClientType | null = Redis.getBullMqClient();
+
+  if (!client) {
+    return null;
+  }
+
+  if (typeof client.status === "string" && client.status !== "ready") {
+    return null;
+  }
+
+  return await readRedisHealthSnapshot(client);
 }

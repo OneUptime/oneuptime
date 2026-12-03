@@ -9,7 +9,12 @@ export interface LogsFilterCardProps {
   onSearchQueryChange: (query: string) => void;
   onSearchSubmit: () => void;
   valueSuggestions?: Record<string, Array<string>> | undefined;
-  onFieldValueSelect?: ((fieldKey: string, value: string) => void) | undefined;
+  onFieldValueSelect?:
+    | ((fieldKey: string, value: string) => boolean | void)
+    | undefined;
+  onFieldValueExclude?:
+    | ((fieldKey: string, value: string) => boolean | void)
+    | undefined;
   isAttributesLoading?: boolean | undefined;
   isValuesLoading?: boolean | undefined;
   valuesError?: TelemetryLoadError | undefined;
@@ -43,6 +48,7 @@ const LogsFilterCard: React.ForwardRefExoticComponent<
             attributeSuggestions={props.logAttributes}
             valueSuggestions={props.valueSuggestions}
             onFieldValueSelect={props.onFieldValueSelect}
+            onFieldValueExclude={props.onFieldValueExclude}
             isAttributesLoading={props.isAttributesLoading}
             isValuesLoading={props.isValuesLoading}
             valuesError={props.valuesError}

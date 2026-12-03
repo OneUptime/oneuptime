@@ -188,6 +188,7 @@ function baseEnvironment(overrides = {}) {
 
   Object.assign(environment, {
     APP_PORT: "3002",
+    INGEST_PORT: "3002",
     HOME_PORT: "1444",
     HOST: "oneuptime.example.com",
     BILLING_ENABLED: "false",
@@ -195,11 +196,14 @@ function baseEnvironment(overrides = {}) {
     NGINX_LISTEN_OPTIONS: "",
     BACKEND_APP_TARGET: "$backend_app",
     BACKEND_APP_GRPC_TARGET: "$backend_app_grpc",
+    BACKEND_INGEST_TARGET: "$backend_ingest",
+    BACKEND_INGEST_GRPC_TARGET: "$backend_ingest_grpc",
     NGINX_UPSTREAM_SERVER_PARAMS: "",
     NGINX_RESOLVER: "127.0.0.11",
     PROVISION_SSL_CERTIFICATE_DIRECTIVE: "",
     PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE: "",
     SERVER_APP_HOSTNAME: "app",
+    SERVER_INGEST_HOSTNAME: "app",
     SERVER_HOME_HOSTNAME: "home",
   });
 
@@ -364,16 +368,17 @@ test(
 
     // One per operator-controllable ingest location: /telemetry, /otlp,
     // /opamp/, /kubernetes-cost, /security-events, /session-replay,
-    // /pyroscope, /source-maps, /dsyms and /services/collector (Splunk HEC's root
+    // /pyroscope, /source-maps, /dsyms, ^~ /opentelemetry.proto.collector.,
+    // /fluentd/logs, /syslog/v1/logs and /services/collector (Splunk HEC's root
     // paths) in the primary ingress, plus /otlp and /telemetry in each of the
-    // two status-page servers (GH#3978).
+    // two status-page servers (GH#3978, #12032).
     assert.equal(
       (
         rendered.match(
           /access_log \/var\/log\/nginx\/access\.log main buffer=64k flush=10s if=\$ingest_access_log;/g,
         ) || []
       ).length,
-      14,
+      17,
     );
 
     // The {8,} repetition quantifier in the immutable location's regex must not
@@ -546,14 +551,15 @@ test(
   () => {
     const rendered = render(baseEnvironment());
 
-    // AI /api regex (300s), custom-domain /api regex (300s), /mqtt (300s), and /mcp (120s).
+    // AI /api regex (300s), custom-domain /api regex (300s), /realtime (300s),
+    // /mqtt (300s), and /mcp (120s).
     assert.equal(
       (rendered.match(/proxy_read_timeout\s+\S+;/g) || []).length,
-      4,
+      5,
     );
     assert.equal(
       (rendered.match(/proxy_send_timeout\s+\S+;/g) || []).length,
-      4,
+      5,
     );
 
     const aiMarker =
@@ -960,6 +966,8 @@ async function withRunningIngress(billingEnabled, callback) {
         NGINX_RESOLVER: "127.0.0.1",
         SERVER_APP_HOSTNAME: "127.0.0.1",
         APP_PORT: String(app.port),
+        SERVER_INGEST_HOSTNAME: "127.0.0.1",
+        INGEST_PORT: String(app.port),
         SERVER_HOME_HOSTNAME: "127.0.0.1",
         HOME_PORT: String(home.port),
       }),
@@ -1569,7 +1577,6 @@ test(
 
     assert.ok(forwardedProtoLines.length > 60);
     assert.deepEqual([...new Set(forwardedProtoLines)].sort(), [
-      "proxy_set_header X-Forwarded-Proto $forwarded_proto;",
       "proxy_set_header X-Forwarded-Proto $visitor_scheme;",
     ]);
   },

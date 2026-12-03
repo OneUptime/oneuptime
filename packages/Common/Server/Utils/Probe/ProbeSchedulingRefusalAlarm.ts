@@ -262,7 +262,10 @@ export class ProbeSchedulingRefusalAlarm {
       if (lane === ProbeSchedulingLane.MonitorList) {
         return 1;
       }
-      return 2;
+      if (lane === ProbeSchedulingLane.NetworkDevices) {
+        return 2;
+      }
+      return 3;
     };
 
     return episodes.sort(
@@ -411,6 +414,8 @@ const WHAT_WAITS: Record<ProbeSchedulingLane, string> = {
     "so the probes that ask it are refused most of the monitors and other work they ask for, and their checks wait past their time",
   [ProbeSchedulingLane.MonitorList]:
     "so the probes that ask it are refused most of the monitors they ask for, and their checks wait past their time",
+  [ProbeSchedulingLane.NetworkDevices]:
+    "so the probes that ask it are refused most of the network devices they ask for, and their device polls wait past their time",
   [ProbeSchedulingLane.MonitorTests]:
     "so the Test Monitor runs people asked for wait for a probe",
 };

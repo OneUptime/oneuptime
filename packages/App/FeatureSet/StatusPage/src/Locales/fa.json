@@ -586,5 +586,12 @@
   "The {{itemName}} was not created.": "{{itemName}} ساخته نشد.",
   "The {{itemName}} was not saved.": "{{itemName}} ذخیره نشد.",
   "The {{itemName}} could not be loaded.": "{{itemName}} بارگیری نشد.",
-  "Page Did Not Load": "صفحه بارگیری نشد"
+  "Page Did Not Load": "صفحه بارگیری نشد",
+  "Show password": "نمایش گذرواژه",
+  "Hide password": "پنهان کردن گذرواژه",
+  "Video": "ویدیو",
+  "Unable to play video.": "پخش ویدیو امکان‌پذیر نیست.",
+  "Open video": "باز کردن ویدیو",
+  "[video: {{alt}}]": "[ویدیو: {{alt}}]",
+  "[video]": "[ویدیو]"
 }

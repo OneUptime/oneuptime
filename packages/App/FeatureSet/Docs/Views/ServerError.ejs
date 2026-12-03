@@ -55,7 +55,7 @@
             <% } %>
 
             <!-- Error content -->
-            <div id="docs-content" class="min-w-0 flex-auto px-5 py-16 sm:px-6 lg:ps-10 lg:pe-0 xl:ps-14 xl:pe-8">
+            <main id="docs-content" class="min-w-0 flex-auto px-5 py-16 sm:px-6 lg:ps-10 lg:pe-0 xl:ps-14 xl:pe-8">
                 <div class="mx-auto flex max-w-md flex-col items-center py-12 text-center">
                     <div class="docs-state__icon docs-state__icon--danger mb-6">
                         <svg class="h-8 w-8" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
@@ -86,8 +86,10 @@
                         </a>
                     </div>
                 </div>
-            </div>
+            </main>
         </div>
+
+        <%- include('./Partials/Footer.ejs', { t: t, lang: lang, helpLinks: typeof helpLinks !== 'undefined' ? helpLinks : null }) %>
     </div>
 
     <% if (hasNav) { %>

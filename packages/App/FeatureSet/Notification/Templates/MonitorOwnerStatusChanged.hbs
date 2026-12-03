@@ -2,6 +2,9 @@
 
 
 {{> Logo this}}
+{{#if currentStatus}}{{#if currentStatusColor}}
+{{> SeverityBadge badgeText=currentStatus badgeColor=currentStatusColor badgeTextColor=currentStatusTextColor }}
+{{/if}}{{/if}}
 {{> EmailTitle title=(concat "Monitor: " monitorName) }}
 
 {{> InfoBlock info="Monitor status has changed"}}
@@ -27,9 +30,6 @@
 {{> DetailBoxField title="Status changed at:" text=statusChangedAt }}
 {{> DetailBoxField title="Description:" text=monitorDescription }}
 {{> DetailBoxEnd this }}
-
-
-{{> InfoBlock info="You can view this monitor by clicking on the button below - "}}
 
 {{> ButtonBlock buttonUrl=monitorViewLink buttonText="View on Dashboard"}}
 

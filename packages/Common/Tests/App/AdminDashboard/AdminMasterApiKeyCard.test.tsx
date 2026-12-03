@@ -474,6 +474,16 @@ describe("Settings > API Key", () => {
 
       await press(within(dialog()).getByRole("button", { name: "Done" }));
 
+      // Without copying first, the dialog asks once more before discarding the key (#12003).
+      expect(shownKey()).toBe(NEW_KEY);
+      expect(
+        within(dialog()).getByTestId("shown-once-uncopied-warning"),
+      ).toBeVisible();
+
+      await press(
+        within(dialog()).getByRole("button", { name: "Done anyway" }),
+      );
+
       expect(shownKey()).toBeNull();
       expect(screen.queryByRole("dialog")).toBeNull();
       expect(document.body.textContent).not.toContain(NEW_KEY);
@@ -485,6 +495,9 @@ describe("Settings > API Key", () => {
     test("the new key is on: the switch shows it on", async () => {
       await makeKey();
       await press(within(dialog()).getByRole("button", { name: "Done" }));
+      await press(
+        within(dialog()).getByRole("button", { name: "Done anyway" }),
+      );
 
       expect(screen.getByTestId(MASTER_API_KEY_SWITCH_TEST_ID)).toHaveAttribute(
         "aria-checked",
@@ -589,6 +602,9 @@ describe("Settings > API Key", () => {
       await press(button("Reset Key"));
       await press(within(dialog()).getByRole("button", { name: "Reset Key" }));
       await press(within(dialog()).getByRole("button", { name: "Done" }));
+      await press(
+        within(dialog()).getByRole("button", { name: "Done anyway" }),
+      );
 
       await press(button("Reset Key"));
       await press(within(dialog()).getByRole("button", { name: "Reset Key" }));
@@ -746,6 +762,9 @@ describe("Settings > API Key", () => {
 
       await press(button("Create Key"));
       await press(within(dialog()).getByRole("button", { name: "Done" }));
+      await press(
+        within(dialog()).getByRole("button", { name: "Done anyway" }),
+      );
 
       expect(factsLine()).toHaveTextContent(
         `Made by Ada Lovelace on ${madeOn(MADE_AT)} · Ends in ${NEW_KEY.slice(-4)}`,

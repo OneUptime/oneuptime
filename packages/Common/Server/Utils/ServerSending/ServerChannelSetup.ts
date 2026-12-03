@@ -27,7 +27,10 @@ import AmazonSesAuthenticationType, {
 import { isMailgunDomain } from "../../../Types/Email/MailgunDomain";
 import MailTransportType from "../../../Types/Email/MailTransportType";
 import SMTPAuthenticationType from "../../../Types/Email/SMTPAuthenticationType";
-import { ServerSendingChannel } from "../../../Types/ServerSending/ServerSendingStatus";
+import {
+  ServerExtendedSendingChannel,
+  ServerSendingChannel,
+} from "../../../Types/ServerSending/ServerSendingStatus";
 import ServerSetUpProblem, {
   SERVER_EMAIL_SETTING_NAMES,
   SERVER_SET_UP_PROBLEMS,
@@ -168,6 +171,29 @@ export const SERVER_CHANNEL_SETTING_COLUMNS: Readonly<
     "callAndSmsGatewaySecret",
   ],
   [ServerSendingChannel.Push]: ["disablePushNotifications"],
+};
+
+export const SERVER_EXTENDED_CHANNEL_SETTING_COLUMNS: Readonly<
+  Record<ServerExtendedSendingChannel, ReadonlyArray<keyof GlobalConfig>>
+> = {
+  [ServerExtendedSendingChannel.WhatsApp]: [
+    "metaWhatsAppAccessToken",
+    "metaWhatsAppPhoneNumberId",
+    "metaWhatsAppBusinessAccountId",
+    "metaWhatsAppAppId",
+    "metaWhatsAppAppSecret",
+  ],
+  /*
+   * Outbound Telegram sending uses the bot credentials, not the inbound
+   * webhook secret (`telegramWebhookSecretToken`), so rotating the webhook
+   * secret keeps Telegram's remembered outbound sending health intact while
+   * still invalidating Notification/Config's cache via
+   * NotificationGlobalConfigCacheGeneration.
+   */
+  [ServerExtendedSendingChannel.Telegram]: [
+    "telegramBotToken",
+    "telegramBotUsername",
+  ],
 };
 
 /*
@@ -721,5 +747,64 @@ export default class ServerChannelSetup {
         },
       );
     });
+  }
+
+  public static getExtendedChannelsWrittenBy(
+    data: unknown,
+  ): Array<ServerExtendedSendingChannel> {
+    if (!data || typeof data !== "object") {
+      return [];
+    }
+
+    const written: Record<string, unknown> = data as Record<string, unknown>;
+
+    return (
+      Object.keys(
+        SERVER_EXTENDED_CHANNEL_SETTING_COLUMNS,
+      ) as Array<ServerExtendedSendingChannel>
+    ).filter((channel: ServerExtendedSendingChannel): boolean => {
+      return SERVER_EXTENDED_CHANNEL_SETTING_COLUMNS[channel].some(
+        (column: keyof GlobalConfig): boolean => {
+          return written[column as string] !== undefined;
+        },
+      );
+    });
+  }
+
+  public static getExtendedSetUpProblem(
+    channel: ServerExtendedSendingChannel,
+    config:
+      | Partial<
+          Pick<
+            GlobalConfig,
+            | "metaWhatsAppAccessToken"
+            | "metaWhatsAppPhoneNumberId"
+            | "telegramBotToken"
+          >
+        >
+      | null
+      | undefined,
+  ): string | null {
+    if (channel === ServerExtendedSendingChannel.WhatsApp) {
+      if (!text(config?.metaWhatsAppAccessToken)) {
+        return "Meta WhatsApp access token is not configured.";
+      }
+
+      if (!text(config?.metaWhatsAppPhoneNumberId)) {
+        return "Meta WhatsApp phone number ID is not configured.";
+      }
+
+      return null;
+    }
+
+    if (channel === ServerExtendedSendingChannel.Telegram) {
+      if (!text(config?.telegramBotToken)) {
+        return "Telegram bot token is not configured.";
+      }
+
+      return null;
+    }
+
+    return null;
   }
 }

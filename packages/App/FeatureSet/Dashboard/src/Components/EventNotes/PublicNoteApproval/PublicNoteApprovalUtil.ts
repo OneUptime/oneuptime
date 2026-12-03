@@ -30,6 +30,7 @@ export interface PublicNoteApprovalPolicySummary {
     name?: string | undefined;
     people: Array<string>;
     teams: Array<string>;
+    activeApproverCount?: number | undefined;
   }>;
 }
 
@@ -41,6 +42,8 @@ export interface PublicNoteApprovalStepSummary {
   isAskedAgain: boolean;
   people: Array<string>;
   teams: Array<string>;
+  activeApproverCount?: number | undefined;
+  eligibleApproverCount?: number | undefined;
 }
 
 // Where one note stands, for the person reading it.
@@ -83,6 +86,8 @@ export const PublicNoteApprovalCopy: {
   stepOfNamed: string;
   waitingFor: string;
   nobodyToApprove: string;
+  stepNoActiveApprovers: string;
+  stepNoEligibleApprovers: string;
   approve: string;
   approveAndPublish: string;
   reject: string;
@@ -106,6 +111,7 @@ export const PublicNoteApprovalCopy: {
   withdrawDescription: string;
   composerNotice: string;
   composerNoticeApprovers: string;
+  composerNoActiveApprovers: string;
   composerSubmit: string;
   editNotice: string;
   editSubmit: string;
@@ -133,6 +139,12 @@ export const PublicNoteApprovalCopy: {
   waitingFor: translationKey("Waiting for {{approvers}}"),
   nobodyToApprove: translationKey(
     "Nobody can approve this step yet. A Project Admin can add approvers in Settings > Public Note Approval.",
+  ),
+  stepNoActiveApprovers: translationKey(
+    "Nobody in this step is an active project member yet, so nobody was notified. Notes wait until someone joins its teams, accepts their invitation, or is added in Settings > Public Note Approval.",
+  ),
+  stepNoEligibleApprovers: translationKey(
+    "Nobody else on this step can approve this note, because everyone on it sent or already approved it. A Project Admin can add another approver in Settings > Public Note Approval.",
   ),
   approve: translationKey("Approve"),
   approveAndPublish: translationKey("Approve and publish"),
@@ -171,6 +183,9 @@ export const PublicNoteApprovalCopy: {
     "Public notes need approval in this project: this note is published once it is approved.",
   ),
   composerNoticeApprovers: translationKey("Approvers: {{approvers}}"),
+  composerNoActiveApprovers: translationKey(
+    "No active approvers are on the first step yet: this note will wait until someone joins its teams, accepts their invitation, or is added.",
+  ),
   composerSubmit: translationKey("Send for approval"),
   editNotice: translationKey(
     "Edits of published notes need approval: status pages keep showing the note as it was approved until your edit is approved.",
@@ -267,6 +282,51 @@ export function getApproverNames(
   }
 
   return [...step.people, ...step.teams].filter(Boolean);
+}
+
+/*
+ * Whether the server confirmed a step has no active (accepted) project
+ * members right now. Undefined counts return false so we never warn on a guess.
+ */
+export function hasNoActiveApprovers(
+  step: { activeApproverCount?: number | undefined } | null | undefined,
+): boolean {
+  return step?.activeApproverCount === 0;
+}
+
+/*
+ * Whether a waiting note's step has active approvers, yet none of them may
+ * approve this note (everyone on the step sent or already approved it).
+ */
+export function hasNoEligibleApprovers(
+  step:
+    | {
+        activeApproverCount?: number | undefined;
+        eligibleApproverCount?: number | undefined;
+      }
+    | null
+    | undefined,
+): boolean {
+  return (
+    typeof step?.activeApproverCount === "number" &&
+    step.activeApproverCount > 0 &&
+    step.eligibleApproverCount === 0
+  );
+}
+
+// Steps in a policy whose active approver count is confirmed to be 0.
+export function getStepsWithoutActiveApprovers(
+  policy: PublicNoteApprovalPolicySummary | null | undefined,
+): Array<PublicNoteApprovalPolicySummary["steps"][number]> {
+  if (!policy || !Array.isArray(policy.steps)) {
+    return [];
+  }
+
+  return policy.steps.filter(
+    (step: PublicNoteApprovalPolicySummary["steps"][number]): boolean => {
+      return hasNoActiveApprovers(step);
+    },
+  );
 }
 
 /*

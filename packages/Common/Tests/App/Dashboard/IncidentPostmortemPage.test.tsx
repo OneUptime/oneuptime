@@ -1,6 +1,7 @@
 import "@testing-library/jest-dom";
 import {
   afterEach,
+  beforeAll,
   beforeEach,
   describe,
   expect,
@@ -17,39 +18,51 @@ import {
   within,
 } from "@testing-library/react";
 import React, { ReactElement } from "react";
+import type { SpyInstance } from "jest-mock";
 import getJestMockFunction, { MockFunction } from "../../MockType";
+import FakePostmortemDocumentServer from "../../Helpers/FakePostmortemDocumentServer";
 
 /*
- * An incident's Postmortem page, rendered for real: the card, its Edit
- * dialog, Apply Template's picker and the editor a template or an AI draft
- * opens in. Only the network is stubbed (and the AI dialog, which has its
- * own tests: here it hands the page a draft).
+ * An incident's Postmortem page, rendered for real: the postmortem written
+ * together - its live document in the real editor, its comments, versions,
+ * facts and ⋯ - its Publishing card and that card's Edit dialog, Apply
+ * Template's picker. The network is stubbed: the API, and the postmortem's
+ * live document, which an in-memory server keeps as the real one does
+ * (FakePostmortemDocumentServer). The AI dialog has its own tests: here it
+ * hands the page a draft.
  *
- * What the maintainer asked for, and what each test pins:
+ * What each part pins:
  *
- *   - Apply Template is offered only when the project has a postmortem
- *     template. With none it opened a dialog that said so and sent people to
- *     "Project Settings > Incident > Postmortem Templates", a page that does
- *     not exist.
- *   - The Status Page step asks Publish on Status Page first; Notify
- *     Subscribers and Published At follow, and only while it is on.
- *     Published At starts at now once it is switched on.
- *   - A template or an AI draft changes the note and nothing else: the
- *     editor it opens in starts from the incident's stored postmortem.
- *   - The card says where the postmortem stands - its status, which moves
- *     from a pill - and who owns it (the incident's owners).
- *   - Nothing written yet, Write Postmortem is the one obvious next step,
- *     with a template and an AI draft beside it; written, Edit Postmortem
- *     Note is the card's button and the two fold into its ⋯.
+ *   - The postmortem is written on the page, together (#12070): the live
+ *     document shows what it says and what anyone else writes, as they
+ *     write it; someone who may only read it reads it; a page the server
+ *     refuses shows it as last saved.
+ *   - An empty postmortem offers its standard sections, a template, an AI
+ *     draft and the incident's timeline to start from; a written one asks
+ *     before a template, a draft or a restored version replaces it, and
+ *     keeps what it said as a version first.
+ *   - The incident's timeline goes in as a table; the postmortem comes out
+ *     as Markdown, to copy or download; its versions are listed, compared,
+ *     restored and saved by name.
+ *   - Apply Template is offered only when the project has a template.
+ *   - The Publishing card: the Status Page asks Publish on Status Page
+ *     first; Notify Subscribers and Published At follow, only while it is
+ *     on, Published At starting at now.
+ *   - Where the postmortem stands - its status, which moves from a pill -
+ *     and who owns it (the incident's owners).
  */
 
 const INCIDENT_ID: string = "22222222-2222-4222-8222-222222222222";
 const PROJECT_ID: string = "11111111-1111-4111-8111-111111111111";
+const ME_ID: string = "12121212-1212-4212-8212-121212121212";
 
 const getListMock: MockFunction = getJestMockFunction();
 const getItemMock: MockFunction = getJestMockFunction();
 const createOrUpdateMock: MockFunction = getJestMockFunction();
 const updateByIdMock: MockFunction = getJestMockFunction();
+const deleteItemMock: MockFunction = getJestMockFunction();
+const openDocumentMock: MockFunction = getJestMockFunction();
+const downloadFileMock: MockFunction = getJestMockFunction();
 
 jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
   return {
@@ -64,16 +77,49 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
       createOrUpdate: (...args: Array<unknown>): unknown => {
         return createOrUpdateMock(...args);
       },
-      // An owner added from the Add owners list (AddOwners.addOwner).
+      // An owner, a comment or a version, as the page creates them.
       create: (...args: Array<unknown>): unknown => {
         return createOrUpdateMock(...args);
       },
       updateById: (...args: Array<unknown>): unknown => {
         return updateByIdMock(...args);
       },
+      deleteItem: (...args: Array<unknown>): unknown => {
+        return deleteItemMock(...args);
+      },
       getCommonHeaders: (): Record<string, string> => {
         return {};
       },
+    },
+  };
+});
+
+// The live document, through the in-memory server; no other realtime events.
+jest.mock("../../../UI/Utils/Realtime", () => {
+  return {
+    __esModule: true,
+    default: {
+      isStarted: (): boolean => {
+        return false;
+      },
+      listenToModelEvent: (): (() => void) => {
+        return (): void => {};
+      },
+      openPostmortemDocument: (...args: Array<unknown>): unknown => {
+        return openDocumentMock(...args);
+      },
+    },
+  };
+});
+
+jest.mock("../../../UI/Utils/DownloadFile", () => {
+  return {
+    __esModule: true,
+    default: (...args: Array<unknown>): unknown => {
+      return downloadFileMock(...args);
+    },
+    getExportFilename: (): string => {
+      return "export";
     },
   };
 });
@@ -116,7 +162,21 @@ jest.mock("../../../UI/Utils/User", () => {
       isMasterAdmin: (): boolean => {
         return false;
       },
-      getUserId: (): null => {
+      getUserId: (): { toString: () => string } => {
+        return {
+          toString: (): string => {
+            return "12121212-1212-4212-8212-121212121212";
+          },
+        };
+      },
+      getName: (): { toString: () => string } => {
+        return {
+          toString: (): string => {
+            return "Morgan Lee";
+          },
+        };
+      },
+      getEmail: (): null => {
         return null;
       },
     },
@@ -124,9 +184,9 @@ jest.mock("../../../UI/Utils/User", () => {
 });
 
 /*
- * The action items under the card have their own suite
- * (PostmortemActionItems.test): here, that the page draws them under the
- * card with the incident and the note it shows.
+ * The action items under the postmortem have their own suite
+ * (PostmortemActionItems.test): here, that the page draws them with the
+ * incident and the postmortem as it is written.
  */
 jest.mock(
   "../../../../App/FeatureSet/Dashboard/src/Components/Postmortem/ActionItems/PostmortemActionItems",
@@ -186,8 +246,15 @@ jest.mock("../../../UI/Components/AI/GenerateFromAIModal", () => {
 import IncidentPostmortem from "../../../../App/FeatureSet/Dashboard/src/Pages/Incidents/View/Postmortem";
 import PageComponentProps from "../../../../App/FeatureSet/Dashboard/src/Pages/PageComponentProps";
 import Incident from "../../../Models/DatabaseModels/Incident";
+import IncidentInternalNote from "../../../Models/DatabaseModels/IncidentInternalNote";
+import IncidentPostmortemComment from "../../../Models/DatabaseModels/IncidentPostmortemComment";
 import IncidentPostmortemTemplate from "../../../Models/DatabaseModels/IncidentPostmortemTemplate";
 import IncidentPostmortemStatus from "../../../Models/DatabaseModels/IncidentPostmortemStatus";
+import IncidentPostmortemVersion from "../../../Models/DatabaseModels/IncidentPostmortemVersion";
+import IncidentPublicNote from "../../../Models/DatabaseModels/IncidentPublicNote";
+import IncidentSeverity from "../../../Models/DatabaseModels/IncidentSeverity";
+import IncidentState from "../../../Models/DatabaseModels/IncidentState";
+import IncidentStateTimeline from "../../../Models/DatabaseModels/IncidentStateTimeline";
 import IncidentOwnerTeam from "../../../Models/DatabaseModels/IncidentOwnerTeam";
 import IncidentOwnerUser from "../../../Models/DatabaseModels/IncidentOwnerUser";
 import Team from "../../../Models/DatabaseModels/Team";
@@ -197,13 +264,18 @@ import Color from "../../../Types/Color";
 import File from "../../../Models/DatabaseModels/File";
 import Route from "../../../Types/API/Route";
 import SortOrder from "../../../Types/BaseDatabase/SortOrder";
+import PostmortemVersionKind from "../../../Types/Incident/PostmortemVersionKind";
 import ObjectID from "../../../Types/ObjectID";
 import Permission from "../../../Types/Permission";
+import { PostmortemDocumentRefusal } from "../../../Types/Realtime/PostmortemDocumentMessages";
 import StatusPageSubscriberNotificationStatus from "../../../Types/StatusPage/StatusPageSubscriberNotificationStatus";
 import IncidentPostmortemPublication from "../../../Types/StatusPage/IncidentPostmortemPublication";
+import ToastRegion from "../../../UI/Components/Toast/ToastRegion";
+import Clipboard from "../../../UI/Utils/Clipboard";
 import Navigation from "../../../UI/Utils/Navigation";
 import PermissionGate from "../../../UI/Utils/PermissionGate";
 import ProjectUtil from "../../../UI/Utils/Project";
+import Toast from "../../../UI/Utils/Toast";
 
 const WAIT: { timeout: number } = { timeout: 20000 };
 
@@ -271,6 +343,71 @@ const STATUSES: Array<IncidentPostmortemStatus> = [
   postmortemStatus(ARCHIVED_ID, "Old Process", 5, { isArchived: true }),
 ];
 
+// The project's incident states: declared, acknowledged, resolved.
+const IDENTIFIED_STATE_ID: string = "45454545-4545-4545-8545-454545454541";
+const ACKNOWLEDGED_STATE_ID: string = "45454545-4545-4545-8545-454545454542";
+const RESOLVED_STATE_ID: string = "45454545-4545-4545-8545-454545454543";
+
+function incidentState(
+  id: string,
+  name: string,
+  order: number,
+  flags: Record<string, boolean> = {},
+): IncidentState {
+  const state: IncidentState = new IncidentState();
+  state._id = id;
+  state.name = name;
+  state.order = order;
+  state.color = new Color("#6b7280");
+  state.isCreatedState = Boolean(flags["isCreatedState"]);
+  state.isAcknowledgedState = Boolean(flags["isAcknowledgedState"]);
+  state.isResolvedState = Boolean(flags["isResolvedState"]);
+  return state;
+}
+
+const INCIDENT_STATES: Array<IncidentState> = [
+  incidentState(IDENTIFIED_STATE_ID, "Identified", 1, {
+    isCreatedState: true,
+  }),
+  incidentState(ACKNOWLEDGED_STATE_ID, "Acknowledged", 2, {
+    isAcknowledgedState: true,
+  }),
+  incidentState(RESOLVED_STATE_ID, "Resolved", 3, { isResolvedState: true }),
+];
+
+const DECLARED_AT: Date = new Date("2026-11-30T09:00:00.000Z");
+
+function stateTimeline(
+  stateId: string,
+  name: string,
+  startsAt: Date,
+): IncidentStateTimeline {
+  const timeline: IncidentStateTimeline = new IncidentStateTimeline();
+  timeline._id = `46464646-4646-4646-8646-${stateId.slice(-12)}`;
+  timeline.incidentStateId = new ObjectID(stateId);
+  const state: IncidentState = new IncidentState();
+  state._id = stateId;
+  state.name = name;
+  timeline.incidentState = state;
+  timeline.startsAt = startsAt;
+  return timeline;
+}
+
+// Declared at 09:00, acknowledged at 09:05, resolved at 10:30.
+const RESOLVED_TIMELINE: Array<IncidentStateTimeline> = [
+  stateTimeline(IDENTIFIED_STATE_ID, "Identified", DECLARED_AT),
+  stateTimeline(
+    ACKNOWLEDGED_STATE_ID,
+    "Acknowledged",
+    new Date("2026-11-30T09:05:00.000Z"),
+  ),
+  stateTimeline(
+    RESOLVED_STATE_ID,
+    "Resolved",
+    new Date("2026-11-30T10:30:00.000Z"),
+  ),
+];
+
 interface StoredOwners {
   users: Array<string>;
   teams: Array<string>;
@@ -313,14 +450,61 @@ const PUBLISHED: StoredPostmortem = {
   ],
 };
 
+const EMPTY: StoredPostmortem = {
+  ...UNPUBLISHED,
+  note: "",
+  statusId: NOT_STARTED_ID,
+};
+
+interface StoredVersion {
+  id: string;
+  name?: string;
+  kind: PostmortemVersionKind;
+  markdown: string;
+  createdAt: Date;
+  by: string;
+}
+
+interface StoredComment {
+  id: string;
+  note: string;
+  threadId?: string;
+  quotedText?: string;
+  isResolved?: boolean;
+  byUserId: string;
+  byName: string;
+  createdAt: Date;
+}
+
+interface StoredNote {
+  note: string;
+  at: Date;
+}
+
 let stored: StoredPostmortem = UNPUBLISHED;
 let templates: Array<{ id: string; name: string; note: string }> = [];
 let templatesFail: boolean = false;
+let versions: Array<StoredVersion> = [];
+let comments: Array<StoredComment> = [];
+let timelines: Array<IncidentStateTimeline> = [];
+let privateNotes: Array<StoredNote> = [];
+let publicNotes: Array<StoredNote> = [];
+let documentServer: FakePostmortemDocumentServer =
+  new FakePostmortemDocumentServer("");
 
 function storedIncident(): Incident {
   const incident: Incident = new Incident();
   incident._id = INCIDENT_ID;
+  incident.incidentNumber = 42;
   incident.postmortemNote = stored.note;
+  incident.declaredAt = DECLARED_AT;
+  incident.createdAt = DECLARED_AT;
+
+  const severity: IncidentSeverity = new IncidentSeverity();
+  severity._id = "47474747-4747-4747-8747-474747474747";
+  severity.name = "SEV-1";
+  severity.color = new Color("#dc2626");
+  incident.incidentSeverity = severity;
 
   const statusId: string | null =
     stored.statusId === undefined ? DRAFT_ID : stored.statusId;
@@ -353,11 +537,69 @@ function storedIncident(): Incident {
   return incident;
 }
 
+function listOf<T>(rows: Array<T>): {
+  data: Array<T>;
+  count: number;
+  skip: number;
+  limit: number;
+} {
+  return { data: rows, count: rows.length, skip: 0, limit: 100 };
+}
+
+function userNamed(id: string, name: string): User {
+  const user: User = new User();
+  user._id = id;
+  user.name = name as never;
+  return user;
+}
+
+beforeAll(() => {
+  /*
+   * What ProseMirror measures, which jsdom does not draw: an empty box. A
+   * focused editor scrolls its caret into view with these.
+   */
+  const emptyRects: () => DOMRectList = (): DOMRectList => {
+    return {
+      length: 0,
+      item: (): null => {
+        return null;
+      },
+      [Symbol.iterator]: function* (): Generator<DOMRect> {},
+    } as unknown as DOMRectList;
+  };
+  const emptyRect: () => DOMRect = (): DOMRect => {
+    return {
+      x: 0,
+      y: 0,
+      width: 0,
+      height: 0,
+      top: 0,
+      left: 0,
+      right: 0,
+      bottom: 0,
+      toJSON: (): Record<string, never> => {
+        return {};
+      },
+    } as DOMRect;
+  };
+
+  Range.prototype.getClientRects = emptyRects;
+  Range.prototype.getBoundingClientRect = emptyRect;
+  document.elementFromPoint = (): null => {
+    return null;
+  };
+});
+
 beforeEach(() => {
   permissionsForTest = OWNER;
   stored = UNPUBLISHED;
   templates = [];
   templatesFail = false;
+  versions = [];
+  comments = [];
+  timelines = RESOLVED_TIMELINE;
+  privateNotes = [];
+  publicNotes = [];
   owners = { users: [], teams: [] };
   PermissionGate.clearPermissionPropsCache();
 
@@ -368,7 +610,83 @@ beforeEach(() => {
 
       // The project's postmortem statuses, archived ones too.
       if (modelType === IncidentPostmortemStatus) {
-        return { data: STATUSES, count: STATUSES.length, skip: 0, limit: 100 };
+        return listOf(STATUSES);
+      }
+
+      if (modelType === IncidentState) {
+        return listOf(INCIDENT_STATES);
+      }
+
+      if (modelType === IncidentStateTimeline) {
+        return listOf(timelines);
+      }
+
+      if (modelType === IncidentInternalNote) {
+        return listOf(
+          privateNotes.map((stored: StoredNote): IncidentInternalNote => {
+            const note: IncidentInternalNote = new IncidentInternalNote();
+            note.note = stored.note;
+            note.createdAt = stored.at;
+            return note;
+          }),
+        );
+      }
+
+      if (modelType === IncidentPublicNote) {
+        return listOf(
+          publicNotes.map((stored: StoredNote): IncidentPublicNote => {
+            const note: IncidentPublicNote = new IncidentPublicNote();
+            note.note = stored.note;
+            note.createdAt = stored.at;
+            note.postedAt = stored.at;
+            return note;
+          }),
+        );
+      }
+
+      if (modelType === IncidentPostmortemVersion) {
+        return listOf(
+          versions.map((stored: StoredVersion): IncidentPostmortemVersion => {
+            const version: IncidentPostmortemVersion =
+              new IncidentPostmortemVersion();
+            version._id = stored.id;
+            version.kind = stored.kind;
+            version.markdown = stored.markdown;
+            version.createdAt = stored.createdAt;
+            version.createdByUser = userNamed(ALICE_USER_ID, stored.by);
+
+            if (stored.name) {
+              version.name = stored.name;
+            }
+
+            return version;
+          }),
+        );
+      }
+
+      if (modelType === IncidentPostmortemComment) {
+        return listOf(
+          comments.map((stored: StoredComment): IncidentPostmortemComment => {
+            const comment: IncidentPostmortemComment =
+              new IncidentPostmortemComment();
+            comment._id = stored.id;
+            comment.note = stored.note;
+            comment.createdAt = stored.createdAt;
+            comment.createdByUserId = new ObjectID(stored.byUserId);
+            comment.createdByUser = userNamed(stored.byUserId, stored.byName);
+            comment.isResolved = Boolean(stored.isResolved);
+
+            if (stored.threadId) {
+              comment.threadId = new ObjectID(stored.threadId);
+            }
+
+            if (stored.quotedText) {
+              comment.quotedText = stored.quotedText;
+            }
+
+            return comment;
+          }),
+        );
       }
 
       // The incident's owners: people, then teams.
@@ -377,14 +695,14 @@ beforeEach(() => {
           (name: string, index: number): IncidentOwnerUser => {
             const row: IncidentOwnerUser = new IncidentOwnerUser();
             row._id = `55555555-5555-4555-8555-55555555555${index}`;
-            const user: User = new User();
-            user._id = `66666666-6666-4666-8666-66666666666${index}`;
-            user.name = name as never;
-            row.user = user;
+            row.user = userNamed(
+              `66666666-6666-4666-8666-66666666666${index}`,
+              name,
+            );
             return row;
           },
         );
-        return { data: rows, count: rows.length, skip: 0, limit: 100 };
+        return listOf(rows);
       }
 
       if (modelType === IncidentOwnerTeam) {
@@ -399,7 +717,7 @@ beforeEach(() => {
             return row;
           },
         );
-        return { data: rows, count: rows.length, skip: 0, limit: 100 };
+        return listOf(rows);
       }
 
       /*
@@ -412,11 +730,8 @@ beforeEach(() => {
           { id: ALICE_USER_ID, name: "Alice Smith" },
           { id: BOB_USER_ID, name: "Bob Jones" },
         ].map((person: { id: string; name: string }): TeamMember => {
-          const user: User = new User();
-          user._id = person.id;
-          user.name = person.name as never;
           const member: TeamMember = new TeamMember();
-          member.user = user;
+          member.user = userNamed(person.id, person.name);
           return member;
         });
         return { data: members, count: members.length, skip: 0, limit: 25 };
@@ -435,29 +750,30 @@ beforeEach(() => {
         return { data: teams, count: teams.length, skip: 0, limit: 25 };
       }
 
-      if (templatesFail) {
-        throw new Error("You do not have permission to read templates.");
+      if (modelType === IncidentPostmortemTemplate) {
+        if (templatesFail) {
+          throw new Error("You do not have permission to read templates.");
+        }
+
+        return listOf(
+          templates.map(
+            (template: {
+              id: string;
+              name: string;
+              note: string;
+            }): IncidentPostmortemTemplate => {
+              const model: IncidentPostmortemTemplate =
+                new IncidentPostmortemTemplate();
+              model._id = template.id;
+              model.templateName = template.name;
+              model.postmortemNote = template.note;
+              return model;
+            },
+          ),
+        );
       }
 
-      return {
-        data: templates.map(
-          (template: {
-            id: string;
-            name: string;
-            note: string;
-          }): IncidentPostmortemTemplate => {
-            const model: IncidentPostmortemTemplate =
-              new IncidentPostmortemTemplate();
-            model._id = template.id;
-            model.templateName = template.name;
-            model.postmortemNote = template.note;
-            return model;
-          },
-        ),
-        count: templates.length,
-        skip: 0,
-        limit: 100,
-      };
+      return listOf([]);
     },
   );
 
@@ -470,6 +786,20 @@ beforeEach(() => {
   createOrUpdateMock.mockResolvedValue({ data: {} });
   updateByIdMock.mockReset();
   updateByIdMock.mockResolvedValue({});
+  deleteItemMock.mockReset();
+  deleteItemMock.mockResolvedValue({});
+  downloadFileMock.mockReset();
+
+  openDocumentMock.mockReset();
+  openDocumentMock.mockImplementation((...args: Array<unknown>): unknown => {
+    return documentServer.open(
+      (
+        args[0] as {
+          handlers: Parameters<FakePostmortemDocumentServer["open"]>[0];
+        }
+      ).handlers,
+    );
+  });
 
   jest
     .spyOn(Navigation, "getLastParamAsObjectID")
@@ -481,23 +811,35 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  Toast.dismissAll();
   jest.restoreAllMocks();
 });
 
-async function renderPage(): Promise<void> {
+interface DocumentOptions {
+  // What the live document says: what the incident stores, unless said.
+  markdown?: string | undefined;
+  canEdit?: boolean | undefined;
+  refusal?: PostmortemDocumentRefusal | undefined;
+}
+
+async function renderPage(options: DocumentOptions = {}): Promise<void> {
+  documentServer = new FakePostmortemDocumentServer(
+    options.markdown ?? stored.note,
+  );
+  documentServer.canEdit = options.canEdit ?? true;
+  documentServer.joinRefusal = options.refusal || null;
+
   await act(async () => {
-    render(<IncidentPostmortem {...PAGE_PROPS} />);
+    render(
+      <>
+        <IncidentPostmortem {...PAGE_PROPS} />
+        <ToastRegion />
+      </>,
+    );
   });
 
-  /*
-   * The card has loaded the incident - its note, or the empty state while
-   * nothing is written - and the templates have answered.
-   */
-  if (stored.note.trim()) {
-    await screen.findByText("Postmortem visible on Status Page?", {}, WAIT);
-  } else {
-    await screen.findByText("No postmortem yet", {}, WAIT);
-  }
+  // The Publishing card has read the incident, and the templates have answered.
+  await screen.findByText("Postmortem visible on Status Page?", {}, WAIT);
 
   await waitFor(() => {
     expect(
@@ -509,19 +851,32 @@ async function renderPage(): Promise<void> {
       }),
     ).toBe(true);
   }, WAIT);
+
+  // The live postmortem has loaded into the editor - unless it is refused.
+  if (!options.refusal) {
+    await screen.findByTestId("collaborative-editor-content", {}, WAIT);
+  }
+
   await act(async () => {
     await Promise.resolve();
   });
+}
+
+// The postmortem's ⋯, then Version History in it.
+async function openVersionHistory(): Promise<void> {
+  await openMoreMenu();
+  fireEvent.click(menuItem("Version History")!);
+}
+
+function editorContent(): HTMLElement {
+  return screen.getByTestId("collaborative-editor-content");
 }
 
 function cardButton(name: string): HTMLElement | null {
   return screen.queryByRole("button", { name: name });
 }
 
-/*
- * The ⋯ beside Edit Postmortem Note on a written postmortem, opened: the
- * items it holds, by name.
- */
+// The postmortem's ⋯, opened: the items it holds, by name.
 async function openMoreMenu(): Promise<void> {
   fireEvent.click(
     await screen.findByRole(
@@ -542,30 +897,24 @@ function dialog(): HTMLElement {
   return screen.getByTestId("modal");
 }
 
-// The request the editor saved: the incident as it was sent.
-async function savedIncident(): Promise<Record<string, unknown>> {
-  await waitFor(() => {
-    expect(createOrUpdateMock).toHaveBeenCalled();
-  }, WAIT);
-
-  return (createOrUpdateMock.mock.calls[0]![0] as { model: Incident })
-    .model as unknown as Record<string, unknown>;
+// The creates of a kind the page sent, each as the model it sent.
+function createdOf<T>(modelType: { new (): T }): Array<T> {
+  return createOrUpdateMock.mock.calls
+    .filter((call: Array<unknown>): boolean => {
+      return (call[0] as { modelType: unknown }).modelType === modelType;
+    })
+    .map((call: Array<unknown>): T => {
+      return (call[0] as { model: T }).model;
+    });
 }
 
-// The editor opens on the write-up; Next goes on to the Status Page step.
-async function goToStatusPageStep(): Promise<void> {
-  // The editor has read the incident and drawn its first step.
-  await within(dialog()).findByText("Postmortem Attachments", {}, WAIT);
+// The request the Publishing dialog saved: the incident as it was sent.
+async function savedIncident(): Promise<Record<string, unknown>> {
+  await waitFor(() => {
+    expect(createdOf(Incident).length).toBeGreaterThan(0);
+  }, WAIT);
 
-  fireEvent.click(
-    await within(dialog()).findByTestId("modal-footer-next-button", {}, WAIT),
-  );
-
-  await within(dialog()).findByRole(
-    "switch",
-    { name: "Publish on Status Page" },
-    WAIT,
-  );
+  return createdOf(Incident)[0] as unknown as Record<string, unknown>;
 }
 
 function publishSwitch(): HTMLElement {
@@ -580,26 +929,406 @@ function publishedAtInput(): HTMLInputElement | null {
   );
 }
 
-describe("the action items", () => {
-  test("are drawn under the card, for the incident, with the note the card shows", async () => {
-    stored = {
-      ...UNPUBLISHED,
-      note: "## Action Items\n- [ ] Alert on pool usage",
-    };
+// Waits until the live postmortem, as the server keeps it, reads as wanted.
+async function serverMarkdownIs(
+  check: (markdown: string) => boolean,
+): Promise<void> {
+  await waitFor(() => {
+    expect(check(documentServer.getMarkdown())).toBe(true);
+  }, WAIT);
+}
 
+describe("the postmortem, written together", () => {
+  test("opens the incident's live postmortem in the editor, saved, as the person signed in", async () => {
     await renderPage();
 
-    const stub: HTMLElement = await screen.findByTestId(
+    await within(editorContent()).findByText("Stored note", {}, WAIT);
+    await waitFor(() => {
+      expect(screen.getByTestId("document-save-status")).toHaveTextContent(
+        "Saved",
+      );
+    }, WAIT);
+
+    const opened: {
+      tenantId: ObjectID;
+      incidentId: ObjectID;
+    } = openDocumentMock.mock.calls[0]![0] as {
+      tenantId: ObjectID;
+      incidentId: ObjectID;
+    };
+
+    expect(opened.tenantId.toString()).toBe(PROJECT_ID);
+    expect(opened.incidentId.toString()).toBe(INCIDENT_ID);
+    expect(documentServer.getOpenChannelCount()).toBe(1);
+    // Ready to write, with no toolbar over it: the formatting comes with selected words.
+    expect(editorContent()).toHaveAttribute("contenteditable", "true");
+    expect(screen.queryByTestId("collaborative-editor-toolbar")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Heading 2" })).toBeNull();
+  });
+
+  test("what someone else writes shows as they write it", async () => {
+    await renderPage();
+
+    await act(async () => {
+      documentServer.writeAsSomeoneElse(
+        "## Stored note\n\nThe disk filled up at 09:12.",
+      );
+    });
+
+    expect(
+      await within(editorContent()).findByText(
+        "The disk filled up at 09:12.",
+        {},
+        WAIT,
+      ),
+    ).toBeInTheDocument();
+  });
+
+  test("leaving the page leaves the postmortem: its channel is closed", async () => {
+    await renderPage();
+
+    expect(documentServer.getOpenChannelCount()).toBe(1);
+
+    cleanup();
+
+    expect(documentServer.getOpenChannelCount()).toBe(0);
+  });
+
+  test("the action items read the postmortem as it is written", async () => {
+    await renderPage();
+
+    const stub: HTMLElement = screen.getByTestId(
       "postmortem-action-items-stub",
     );
 
     expect(stub).toHaveAttribute("data-incident", INCIDENT_ID);
+
+    await act(async () => {
+      documentServer.writeAsSomeoneElse(
+        "## Action Items\n\n- [ ] Alert on pool usage",
+      );
+    });
+
     await waitFor(() => {
       expect(stub).toHaveAttribute(
         "data-note",
-        "## Action Items\n- [ ] Alert on pool usage",
+        "## Action Items\n\n- [ ] Alert on pool usage",
+      );
+    }, WAIT);
+  });
+
+  test("the facts it is written from are above it, read off the incident", async () => {
+    await renderPage();
+
+    const facts: HTMLElement = await screen.findByTestId(
+      "postmortem-key-facts",
+      {},
+      WAIT,
+    );
+
+    await waitFor(() => {
+      expect(
+        within(facts).getByTestId("postmortem-fact-severity"),
+      ).toHaveTextContent("SEV-1");
+    }, WAIT);
+    // Acknowledged five minutes in, resolved an hour and a half in.
+    expect(
+      within(facts).getByTestId("postmortem-fact-time-to-acknowledge"),
+    ).toHaveTextContent("5 minutes");
+    expect(
+      within(facts).getByTestId("postmortem-fact-time-to-resolve"),
+    ).toHaveTextContent("1 hour, 30 minutes");
+    // Resolved once, it lasted its time to resolve: said once, not twice.
+    expect(within(facts).queryByTestId("postmortem-fact-duration")).toBeNull();
+  });
+
+  test("an incident still open says how long it has lasted so far", async () => {
+    timelines = RESOLVED_TIMELINE.slice(0, 2);
+
+    await renderPage();
+
+    const facts: HTMLElement = await screen.findByTestId(
+      "postmortem-key-facts",
+      {},
+      WAIT,
+    );
+
+    await waitFor(() => {
+      expect(
+        within(facts).getByTestId("postmortem-fact-duration"),
+      ).toHaveTextContent("so far");
+    }, WAIT);
+    expect(
+      within(facts).getByTestId("postmortem-fact-time-to-resolve"),
+    ).toHaveTextContent("Not yet");
+  });
+
+  test("the card says nothing over the postmortem but its name: no instructions to read first", async () => {
+    await renderPage();
+
+    const card: HTMLElement = screen
+      .getByTestId("postmortem-workspace")
+      .closest("[id='incident-postmortem']") as HTMLElement;
+
+    expect(card).not.toHaveTextContent("Write it together");
+  });
+
+  test("someone who may only read it reads it: View only, no toolbar, nothing to start from", async () => {
+    await renderPage({ markdown: "", canEdit: false });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("document-save-status")).toHaveTextContent(
+        "View only",
+      );
+    }, WAIT);
+    expect(screen.queryByRole("button", { name: "Heading 2" })).toBeNull();
+    expect(screen.queryByTestId("postmortem-quick-start")).toBeNull();
+    expect(editorContent()).toHaveAttribute("contenteditable", "false");
+  });
+
+  test("refused, it shows the postmortem as it was last saved, and why", async () => {
+    await renderPage({ refusal: PostmortemDocumentRefusal.NotAuthorized });
+
+    const lastSaved: HTMLElement = await screen.findByTestId(
+      "postmortem-last-saved",
+      {},
+      WAIT,
+    );
+
+    expect(
+      within(lastSaved).getByText(
+        "You no longer have access to this postmortem.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      await within(lastSaved).findByText(/Stored note/, {}, WAIT),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId("collaborative-editor-content")).toBeNull();
+  });
+});
+
+describe("an empty postmortem", () => {
+  test("offers its sections, a template, an AI draft and the incident's timeline to start from", async () => {
+    stored = EMPTY;
+    templates = [{ id: "t-1", name: "Standard review", note: "## Impact" }];
+
+    await renderPage();
+
+    const start: HTMLElement = await screen.findByTestId(
+      "postmortem-quick-start",
+      {},
+      WAIT,
+    );
+
+    for (const name of [
+      "Postmortem Sections",
+      "Apply Template",
+      "Generate with AI",
+      "Insert Incident Timeline",
+    ]) {
+      const button: HTMLElement = within(start).getByRole("button", {
+        name: name,
+      });
+
+      expect(button).toBeEnabled();
+      // A bordered white button, never bare words beside the editor.
+      expect(button.className).toContain("border-gray-300");
+    }
+  });
+
+  test("with no template, Apply Template is left out", async () => {
+    stored = EMPTY;
+
+    await renderPage();
+
+    const start: HTMLElement = await screen.findByTestId(
+      "postmortem-quick-start",
+      {},
+      WAIT,
+    );
+
+    expect(
+      within(start).queryByRole("button", { name: "Apply Template" }),
+    ).toBeNull();
+  });
+
+  test("Postmortem Sections fills in the sections to write, for everyone", async () => {
+    stored = EMPTY;
+
+    await renderPage();
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Postmortem Sections" }, WAIT),
+    );
+
+    await serverMarkdownIs((markdown: string): boolean => {
+      return (
+        markdown.includes("## Summary") &&
+        markdown.includes("## Root Cause") &&
+        markdown.includes("## Action Items")
       );
     });
+
+    // Written now: nothing left to start from.
+    await waitFor(() => {
+      expect(screen.queryByTestId("postmortem-quick-start")).toBeNull();
+    }, WAIT);
+  });
+
+  test("a template goes in at once, with no version kept of nothing", async () => {
+    stored = EMPTY;
+    templates = [
+      { id: "t-1", name: "Standard review", note: "## From the template" },
+    ];
+
+    await renderPage();
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Apply Template" }, WAIT),
+    );
+
+    const picker: HTMLElement = await screen.findByTestId("modal", {}, WAIT);
+
+    expect(within(picker).getByText("Standard review")).toBeInTheDocument();
+
+    fireEvent.click(within(picker).getByTestId("modal-footer-submit-button"));
+
+    await serverMarkdownIs((markdown: string): boolean => {
+      return markdown === "## From the template";
+    });
+    expect(screen.queryByText("Replace the Postmortem?")).toBeNull();
+    expect(createdOf(IncidentPostmortemVersion)).toHaveLength(0);
+  });
+
+  test("an AI draft goes in at once", async () => {
+    stored = EMPTY;
+
+    await renderPage();
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Generate with AI" }, WAIT),
+    );
+    fireEvent.click(await screen.findByText("Use the AI draft", {}, WAIT));
+
+    await serverMarkdownIs((markdown: string): boolean => {
+      return markdown === "## What AI wrote";
+    });
+  });
+});
+
+describe("replacing a written postmortem", () => {
+  test("a template asks first, keeps what it said as a version, then replaces it for everyone", async () => {
+    templates = [
+      { id: "t-1", name: "Standard review", note: "## From the template" },
+    ];
+
+    await renderPage();
+    await openMoreMenu();
+
+    fireEvent.click(menuItem("Apply Template")!);
+    fireEvent.click(
+      within(await screen.findByTestId("modal", {}, WAIT)).getByTestId(
+        "modal-footer-submit-button",
+      ),
+    );
+
+    const confirm: HTMLElement = (
+      await screen.findByText("Replace the Postmortem?", {}, WAIT)
+    ).closest("[data-testid='modal']") as HTMLElement;
+
+    expect(
+      within(confirm).getByText(
+        "Everyone writing it sees the postmortem replaced at once. What it says now is kept in its version history, so it can be restored.",
+      ),
+    ).toBeInTheDocument();
+    // Nothing is replaced until they say so.
+    expect(documentServer.getMarkdown()).toBe("## Stored note");
+
+    fireEvent.click(within(confirm).getByRole("button", { name: "Replace" }));
+
+    await serverMarkdownIs((markdown: string): boolean => {
+      return markdown === "## From the template";
+    });
+
+    const kept: Array<IncidentPostmortemVersion> = createdOf(
+      IncidentPostmortemVersion,
+    );
+
+    expect(kept).toHaveLength(1);
+    expect(kept[0]!.kind).toBe(PostmortemVersionKind.BeforeReplace);
+    expect(kept[0]!.incidentId?.toString()).toBe(INCIDENT_ID);
+    expect(kept[0]!.projectId?.toString()).toBe(PROJECT_ID);
+  });
+
+  test("kept as it is: closing the question replaces nothing and keeps no version", async () => {
+    templates = [
+      { id: "t-1", name: "Standard review", note: "## From the template" },
+    ];
+
+    await renderPage();
+    await openMoreMenu();
+
+    fireEvent.click(menuItem("Apply Template")!);
+    fireEvent.click(
+      within(await screen.findByTestId("modal", {}, WAIT)).getByTestId(
+        "modal-footer-submit-button",
+      ),
+    );
+
+    const confirm: HTMLElement = (
+      await screen.findByText("Replace the Postmortem?", {}, WAIT)
+    ).closest("[data-testid='modal']") as HTMLElement;
+
+    fireEvent.click(within(confirm).getByTestId("modal-footer-close-button"));
+
+    await waitFor(() => {
+      expect(screen.queryByText("Replace the Postmortem?")).toBeNull();
+    }, WAIT);
+    expect(documentServer.getMarkdown()).toBe("## Stored note");
+    expect(createdOf(IncidentPostmortemVersion)).toHaveLength(0);
+  });
+
+  test("a version the server refuses to keep replaces nothing, and says why", async () => {
+    templates = [
+      { id: "t-1", name: "Standard review", note: "## From the template" },
+    ];
+    createOrUpdateMock.mockRejectedValue(new Error("The disk is full."));
+
+    await renderPage();
+    await openMoreMenu();
+
+    fireEvent.click(menuItem("Apply Template")!);
+    fireEvent.click(
+      within(await screen.findByTestId("modal", {}, WAIT)).getByTestId(
+        "modal-footer-submit-button",
+      ),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Replace" }, WAIT),
+    );
+
+    expect(
+      await screen.findByText("The disk is full.", {}, WAIT),
+    ).toBeVisible();
+    expect(documentServer.getMarkdown()).toBe("## Stored note");
+  });
+
+  test("an AI draft asks first, too", async () => {
+    await renderPage();
+    await openMoreMenu();
+
+    fireEvent.click(menuItem("Generate with AI")!);
+    fireEvent.click(await screen.findByText("Use the AI draft", {}, WAIT));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Replace" }, WAIT),
+    );
+
+    await serverMarkdownIs((markdown: string): boolean => {
+      return markdown === "## What AI wrote";
+    });
+    expect(createdOf(IncidentPostmortemVersion)[0]!.kind).toBe(
+      PostmortemVersionKind.BeforeReplace,
+    );
   });
 });
 
@@ -608,9 +1337,6 @@ describe("Apply Template", () => {
     templates = [];
 
     await renderPage();
-
-    expect(cardButton("Edit Postmortem Note")).toBeInTheDocument();
-
     await openMoreMenu();
 
     expect(menuItem("Generate with AI")).toBeInTheDocument();
@@ -628,11 +1354,11 @@ describe("Apply Template", () => {
     await openMoreMenu();
 
     expect(menuItem("Apply Template")).toBeInTheDocument();
-    // Folded away: no button of its own beside Edit.
+    // Folded away: no button of its own in the header.
     expect(cardButton("Apply Template")).toBeNull();
   });
 
-  test("templates that cannot be read leave the button out, with no error over the page", async () => {
+  test("templates that cannot be read leave the item out, with no error over the page", async () => {
     templatesFail = true;
 
     await renderPage();
@@ -664,35 +1390,6 @@ describe("Apply Template", () => {
     ).toEqual({ templateName: SortOrder.Ascending });
   });
 
-  test("with one template it is picked already, and applying it opens the editor on it", async () => {
-    templates = [
-      { id: "t-1", name: "Standard review", note: "## From the template" },
-    ];
-
-    await renderPage();
-    await openMoreMenu();
-
-    fireEvent.click(menuItem("Apply Template")!);
-
-    const picker: HTMLElement = await screen.findByTestId("modal", {}, WAIT);
-
-    expect(
-      within(picker).getByText("Apply Postmortem Template"),
-    ).toBeInTheDocument();
-    expect(within(picker).getByText("Standard review")).toBeInTheDocument();
-
-    fireEvent.click(within(picker).getByTestId("modal-footer-submit-button"));
-
-    await screen.findByText("Edit Postmortem Note", { selector: "h3" }, WAIT);
-    await goToStatusPageStep();
-
-    fireEvent.click(within(dialog()).getByTestId("modal-footer-submit-button"));
-
-    const saved: Record<string, unknown> = await savedIncident();
-
-    expect(saved["postmortemNote"]).toBe("## From the template");
-  });
-
   test("with several templates the reader picks one", async () => {
     templates = [
       { id: "t-1", name: "Customer-facing", note: "## For customers" },
@@ -715,54 +1412,10 @@ describe("Apply Template", () => {
       ).toBeInTheDocument();
     }, WAIT);
 
-    expect(createOrUpdateMock).not.toHaveBeenCalled();
+    expect(documentServer.getMarkdown()).toBe("## Stored note");
   });
 
-  test("a template applied to a published postmortem keeps it published, with its time and attachments", async () => {
-    stored = PUBLISHED;
-    templates = [
-      { id: "t-1", name: "Standard review", note: "## From the template" },
-    ];
-
-    await renderPage();
-    await openMoreMenu();
-
-    fireEvent.click(menuItem("Apply Template")!);
-    fireEvent.click(
-      within(await screen.findByTestId("modal", {}, WAIT)).getByTestId(
-        "modal-footer-submit-button",
-      ),
-    );
-
-    await screen.findByText("Edit Postmortem Note", { selector: "h3" }, WAIT);
-    await goToStatusPageStep();
-
-    // The stored postmortem, not a blank one.
-    expect(publishSwitch()).toHaveAttribute("aria-checked", "true");
-
-    fireEvent.click(within(dialog()).getByTestId("modal-footer-submit-button"));
-
-    const saved: Record<string, unknown> = await savedIncident();
-
-    expect(saved["postmortemNote"]).toBe("## From the template");
-    // It used to be saved as false: applying a template unpublished it.
-    expect(saved["showPostmortemOnStatusPage"]).toBe(true);
-    expect(saved["notifySubscribersOnPostmortemPublished"]).toBe(true);
-    expect(new Date(saved["postmortemPostedAt"] as Date).toISOString()).toBe(
-      POSTED_AT.toISOString(),
-    );
-    expect(
-      (saved["postmortemAttachments"] as Array<File>).map(
-        (file: File): string => {
-          return file._id!.toString();
-        },
-      ),
-    ).toEqual([PUBLISHED.attachments[0]!.id]);
-  });
-});
-
-describe("Generate with AI", () => {
-  test("offers the project's templates after the built-in outlines", async () => {
+  test("Generate with AI offers the project's templates after the built-in outlines", async () => {
     templates = [{ id: "t-1", name: "Standard review", note: "## Impact" }];
 
     await renderPage();
@@ -779,43 +1432,391 @@ describe("Generate with AI", () => {
     expect(names[names.length - 1]).toBe("Standard review");
     expect(names.length).toBeGreaterThan(1);
   });
+});
 
-  test("what AI wrote opens in the editor, and the rest of the postmortem stays as stored", async () => {
-    stored = PUBLISHED;
+describe("the incident's timeline", () => {
+  test("goes in as a table: the state changes and the notes, oldest first", async () => {
+    privateNotes = [
+      {
+        note: "Paged the database on-call.",
+        at: new Date("2026-11-30T09:02:00.000Z"),
+      },
+    ];
+    publicNotes = [
+      {
+        note: "We are looking into slow checkouts.",
+        at: new Date("2026-11-30T09:10:00.000Z"),
+      },
+    ];
 
     await renderPage();
     await openMoreMenu();
 
-    fireEvent.click(menuItem("Generate with AI")!);
-    fireEvent.click(await screen.findByText("Use the AI draft", {}, WAIT));
+    fireEvent.click(menuItem("Insert Incident Timeline")!);
 
-    await screen.findByText("Edit Postmortem Note", { selector: "h3" }, WAIT);
-    await goToStatusPageStep();
+    await serverMarkdownIs((markdown: string): boolean => {
+      return markdown.includes("| Time | Event |");
+    });
 
-    expect(publishSwitch()).toHaveAttribute("aria-checked", "true");
+    const markdown: string = documentServer.getMarkdown();
+    const order: Array<number> = [
+      "Moved to Identified",
+      "Private note: Paged the database on-call.",
+      "Moved to Acknowledged",
+      "Public note: We are looking into slow checkouts.",
+      "Moved to Resolved",
+    ].map((event: string): number => {
+      return markdown.indexOf(event);
+    });
 
-    fireEvent.click(within(dialog()).getByTestId("modal-footer-submit-button"));
+    expect(
+      order.every((at: number): boolean => {
+        return at >= 0;
+      }),
+    ).toBe(true);
+    expect(
+      [...order].sort((a: number, b: number): number => {
+        return a - b;
+      }),
+    ).toEqual(order);
+    // What was there stays.
+    expect(markdown).toContain("## Stored note");
+  });
 
-    const saved: Record<string, unknown> = await savedIncident();
+  test("is not offered while the incident has no timeline", async () => {
+    timelines = [];
 
-    expect(saved["postmortemNote"]).toBe("## What AI wrote");
-    expect(saved["showPostmortemOnStatusPage"]).toBe(true);
-    expect(new Date(saved["postmortemPostedAt"] as Date).toISOString()).toBe(
-      POSTED_AT.toISOString(),
+    await renderPage();
+    await openMoreMenu();
+
+    expect(menuItem("Insert Incident Timeline")).toBeNull();
+  });
+});
+
+describe("its versions", () => {
+  const VERSIONS: Array<StoredVersion> = [
+    {
+      id: "48484848-4848-4848-8848-484848484842",
+      name: "Sent to the customer",
+      kind: PostmortemVersionKind.Saved,
+      markdown: "## Stored note\n\nWhat we told the customer.",
+      createdAt: new Date("2026-12-01T10:00:00.000Z"),
+      by: "Alice Smith",
+    },
+    {
+      id: "48484848-4848-4848-8848-484848484841",
+      kind: PostmortemVersionKind.EditingSession,
+      markdown: "## First draft",
+      createdAt: new Date("2026-11-30T12:00:00.000Z"),
+      by: "Alice Smith",
+    },
+  ];
+
+  test("Version History lists them, newest first, and shows what changed since the one picked", async () => {
+    versions = VERSIONS;
+
+    await renderPage();
+
+    await openVersionHistory();
+
+    const history: HTMLElement = await screen.findByTestId(
+      "postmortem-history",
+      {},
+      WAIT,
     );
+    const listed: Array<HTMLElement> = await within(history).findAllByTestId(
+      "postmortem-version",
+      {},
+      WAIT,
+    );
+
+    expect(listed).toHaveLength(2);
+    expect(listed[0]).toHaveTextContent("Sent to the customer");
+    expect(listed[1]).toHaveTextContent("Edited by Alice Smith");
+    // Read newest first.
+    const request: { sort: Record<string, unknown> } =
+      getListMock.mock.calls.find((call: Array<unknown>): boolean => {
+        return (
+          (call[0] as { modelType: unknown }).modelType ===
+          IncidentPostmortemVersion
+        );
+      })![0] as { sort: Record<string, unknown> };
+
+    expect(request.sort).toEqual({ createdAt: SortOrder.Descending });
+
+    // The newest is picked: one line removed since then - blank lines aside.
+    const changes: HTMLElement = await within(history).findByTestId(
+      "postmortem-version-changes",
+      {},
+      WAIT,
+    );
+
+    const removed: Array<HTMLElement> = within(changes)
+      .getAllByTestId("postmortem-version-line")
+      .filter((line: HTMLElement): boolean => {
+        return line.getAttribute("data-kind") === "Removed";
+      });
+
+    expect(
+      removed.map((line: HTMLElement): string => {
+        return line.textContent || "";
+      }),
+    ).toContain("RemovedWhat we told the customer.");
+    expect(
+      within(changes).getByTestId("postmortem-version-counts"),
+    ).toHaveTextContent("0 lines added1 line removed");
+
+    fireEvent.click(within(history).getByText("As it read"));
+
+    expect(
+      await within(history).findByText(/What we told the customer\./, {}, WAIT),
+    ).toBeInTheDocument();
+  });
+
+  test("Restore keeps the postmortem as a version first, then makes it read as the version did", async () => {
+    versions = VERSIONS;
+
+    await renderPage();
+
+    await openVersionHistory();
+
+    const listed: Array<HTMLElement> = await screen.findAllByTestId(
+      "postmortem-version",
+      {},
+      WAIT,
+    );
+
+    fireEvent.click(listed[1]!);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Restore This Version" }, WAIT),
+    );
+
+    await serverMarkdownIs((markdown: string): boolean => {
+      return markdown === "## First draft";
+    });
+    expect(createdOf(IncidentPostmortemVersion)[0]!.kind).toBe(
+      PostmortemVersionKind.BeforeReplace,
+    );
+    await waitFor(() => {
+      expect(screen.queryByTestId("postmortem-history")).toBeNull();
+    }, WAIT);
+  });
+
+  test("Save Version keeps the postmortem by a name", async () => {
+    await renderPage();
+
+    await openVersionHistory();
+
+    expect(await screen.findByText("No versions yet", {}, WAIT)).toBeVisible();
+
+    fireEvent.change(
+      await screen.findByTestId("postmortem-version-name", {}, WAIT),
+      { target: { value: "Reviewed by the team" } },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Save Version" }));
+
+    await waitFor(() => {
+      expect(createdOf(IncidentPostmortemVersion)).toHaveLength(1);
+    }, WAIT);
+
+    const saved: IncidentPostmortemVersion = createdOf(
+      IncidentPostmortemVersion,
+    )[0]!;
+
+    expect(saved.name).toBe("Reviewed by the team");
+    expect(saved.kind).toBe(PostmortemVersionKind.Saved);
+    expect(saved.incidentId?.toString()).toBe(INCIDENT_ID);
+    // What it says is read by the server, never sent by the page.
+    expect(saved.markdown).toBeUndefined();
+  });
+
+  test("someone who may only read the postmortem reads its versions, and restores none", async () => {
+    versions = VERSIONS;
+
+    await renderPage({ canEdit: false });
+
+    await openVersionHistory();
+
+    await screen.findAllByTestId("postmortem-version", {}, WAIT);
+
+    expect(
+      screen.queryByRole("button", { name: "Restore This Version" }),
+    ).toBeNull();
+  });
+});
+
+describe("the postmortem as Markdown", () => {
+  test("Copy as Markdown copies what it says now", async () => {
+    const copy: SpyInstance<typeof Clipboard.copyToClipboard> = jest
+      .spyOn(Clipboard, "copyToClipboard")
+      .mockResolvedValue(true);
+
+    await renderPage();
+
+    await act(async () => {
+      documentServer.writeAsSomeoneElse("## Stored note\n\nOne more line.");
+    });
+    await within(editorContent()).findByText("One more line.", {}, WAIT);
+
+    await openMoreMenu();
+    fireEvent.click(menuItem("Copy as Markdown")!);
+
+    await waitFor(() => {
+      expect(copy).toHaveBeenCalledWith("## Stored note\n\nOne more line.");
+    }, WAIT);
+  });
+
+  test("Download Markdown names the file after the incident", async () => {
+    await renderPage();
+    await openMoreMenu();
+
+    fireEvent.click(menuItem("Download Markdown")!);
+
+    expect(downloadFileMock).toHaveBeenCalledWith({
+      content: "## Stored note",
+      filename: "incident-42-postmortem.md",
+      mimeType: "text/markdown;charset=utf-8;",
+    });
+  });
+
+  test("someone who may only read it can still copy and download it", async () => {
+    await renderPage({ canEdit: false });
+    await openMoreMenu();
+
+    expect(menuItem("Copy as Markdown")).toBeInTheDocument();
+    expect(menuItem("Download Markdown")).toBeInTheDocument();
+  });
+});
+
+describe("its comments", () => {
+  test("are read for the incident, open threads beside the postmortem", async () => {
+    comments = [
+      {
+        id: "49494949-4949-4949-8949-494949494941",
+        note: "Was this the only node affected?",
+        quotedText: "Stored note",
+        byUserId: ALICE_USER_ID,
+        byName: "Alice Smith",
+        createdAt: new Date("2026-12-01T10:00:00.000Z"),
+      },
+      {
+        id: "49494949-4949-4949-8949-494949494942",
+        note: "Yes, only the primary.",
+        threadId: "49494949-4949-4949-8949-494949494941",
+        byUserId: ME_ID,
+        byName: "Morgan Lee",
+        createdAt: new Date("2026-12-01T10:05:00.000Z"),
+      },
+    ];
+
+    await renderPage();
+
+    const panel: HTMLElement = await screen.findByTestId(
+      "postmortem-comments",
+      {},
+      WAIT,
+    );
+
+    expect(
+      await within(panel).findByText(
+        "Was this the only node affected?",
+        {},
+        WAIT,
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(panel).getByText("Yes, only the primary."),
+    ).toBeInTheDocument();
+    expect(within(panel).getByText("1 open thread")).toBeInTheDocument();
+
+    const request: { query: Record<string, unknown> } =
+      getListMock.mock.calls.find((call: Array<unknown>): boolean => {
+        return (
+          (call[0] as { modelType: unknown }).modelType ===
+          IncidentPostmortemComment
+        );
+      })![0] as { query: Record<string, unknown> };
+
+    expect((request.query["incidentId"] as ObjectID).toString()).toBe(
+      INCIDENT_ID,
+    );
+  });
+
+  test("with no discussion yet it stays out of the way: Comments shows it, with the box for the first comment, and hides it again", async () => {
+    await renderPage();
+
+    const toggle: HTMLElement = screen.getByTestId(
+      "postmortem-comments-toggle",
+    );
+
+    expect(screen.queryByTestId("postmortem-comments")).toBeNull();
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+
+    fireEvent.click(toggle);
+
+    expect(
+      await screen.findByTestId("postmortem-comments", {}, WAIT),
+    ).toBeVisible();
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(
+      screen.getByPlaceholderText(
+        "Write a comment. Type @ to mention someone.",
+      ),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("postmortem-comments-close"));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("postmortem-comments")).toBeNull();
+    }, WAIT);
+  });
+
+  test("a comment on the whole postmortem is saved with the incident and the project", async () => {
+    await renderPage();
+
+    fireEvent.click(screen.getByTestId("postmortem-comments-toggle"));
+
+    fireEvent.change(
+      await screen.findByPlaceholderText(
+        "Write a comment. Type @ to mention someone.",
+        {},
+        WAIT,
+      ),
+      { target: { value: "Can we add the graph?" } },
+    );
+    fireEvent.click(screen.getByTestId("postmortem-comment-page-submit"));
+
+    await waitFor(() => {
+      expect(createdOf(IncidentPostmortemComment)).toHaveLength(1);
+    }, WAIT);
+
+    const saved: IncidentPostmortemComment = createdOf(
+      IncidentPostmortemComment,
+    )[0]!;
+
+    expect(saved.note).toBe("Can we add the graph?");
+    expect(saved.incidentId?.toString()).toBe(INCIDENT_ID);
+    expect(saved.projectId?.toString()).toBe(PROJECT_ID);
+    expect(saved.threadId).toBeUndefined();
+    expect(saved.mentionedUserIds).toEqual([]);
   });
 });
 
 describe("for someone who may not edit the incident", () => {
-  test("Generate with AI and Apply Template are locked, like Edit", async () => {
+  test("Generate with AI, Apply Template and the timeline are locked, like Edit Publishing", async () => {
     permissionsForTest = VIEWER;
     templates = [{ id: "t-1", name: "Standard review", note: "## Impact" }];
 
-    await renderPage();
+    await renderPage({ canEdit: false });
 
-    expect(cardButton("Edit Postmortem Note")).toBeDisabled();
+    expect(cardButton("Edit Publishing")).toBeDisabled();
 
     await openMoreMenu();
+
+    expect(menuItem("Insert Incident Timeline")).toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
 
     const applyTemplate: HTMLElement = menuItem("Apply Template")!;
     const generate: HTMLElement = menuItem("Generate with AI")!;
@@ -833,7 +1834,7 @@ describe("for someone who may not edit the incident", () => {
   test("the status is drawn without its menu: they can read where it stands", async () => {
     permissionsForTest = VIEWER;
 
-    await renderPage();
+    await renderPage({ canEdit: false });
 
     const pill: HTMLElement = await screen.findByTestId(
       "postmortem-status-pill",
@@ -850,17 +1851,34 @@ describe("for someone who may not edit the incident", () => {
   });
 });
 
-describe("the Status Page step of Edit Postmortem Note", () => {
+describe("Edit Publishing", () => {
   async function openEditor(): Promise<void> {
     await renderPage();
 
     fireEvent.click(
-      await screen.findByRole("button", { name: "Edit Postmortem Note" }, WAIT),
+      await screen.findByRole("button", { name: "Edit Publishing" }, WAIT),
     );
 
-    await screen.findByText("Edit Postmortem Note", { selector: "h3" }, WAIT);
-    await goToStatusPageStep();
+    await screen.findByText("Edit Publishing", { selector: "h3" }, WAIT);
+    await within(dialog()).findByRole(
+      "switch",
+      { name: "Publish on Status Page" },
+      WAIT,
+    );
   }
+
+  test("asks for the attachments and the status page, on one page: never for what the postmortem says", async () => {
+    await openEditor();
+
+    expect(
+      within(dialog()).getByText("Postmortem Attachments"),
+    ).toBeInTheDocument();
+    expect(within(dialog()).queryByText("Postmortem Note")).toBeNull();
+    // One page: nothing to go Next to.
+    expect(
+      within(dialog()).queryByTestId("modal-footer-next-button"),
+    ).toBeNull();
+  });
 
   test("asks Publish on Status Page first, and nothing else while it is off", async () => {
     await openEditor();
@@ -968,7 +1986,7 @@ describe("the Status Page step of Edit Postmortem Note", () => {
   });
 });
 
-describe("the Postmortem card", () => {
+describe("the Publishing card", () => {
   test("an unpublished postmortem shows no publishing details", async () => {
     stored = UNPUBLISHED;
 
@@ -1149,7 +2167,13 @@ describe("the Postmortem card", () => {
       await renderPage();
 
       const select: Record<string, unknown> = (
-        getItemMock.mock.calls[0]![0] as { select: Record<string, unknown> }
+        getItemMock.mock.calls.find((call: Array<unknown>): boolean => {
+          return Boolean(
+            (call[0] as { select: Record<string, unknown> }).select[
+              "isVisibleOnStatusPage"
+            ],
+          );
+        })![0] as { select: Record<string, unknown> }
       ).select;
 
       expect(select["isVisibleOnStatusPage"]).toBe(true);
@@ -1160,7 +2184,7 @@ describe("the Postmortem card", () => {
     });
   });
 
-  test("the attachments come right after the write-up", async () => {
+  test("the attachments come first, then the status page", async () => {
     stored = UNPUBLISHED;
 
     await renderPage();
@@ -1180,7 +2204,7 @@ describe("the Postmortem card", () => {
 });
 
 describe("where the postmortem stands, and who owns it", () => {
-  test("its status is a pill in the card, read from the incident", async () => {
+  test("its status is a pill above the postmortem, read from the incident", async () => {
     stored = { ...UNPUBLISHED, statusId: DRAFT_ID };
 
     await renderPage();
@@ -1199,11 +2223,15 @@ describe("where the postmortem stands, and who owns it", () => {
     }, WAIT);
 
     // The incident is read with its status.
-    const select: Record<string, unknown> = (
-      getItemMock.mock.calls[0]![0] as { select: Record<string, unknown> }
-    ).select;
-
-    expect(select["postmortemStatusId"]).toBe(true);
+    expect(
+      getItemMock.mock.calls.some((call: Array<unknown>): boolean => {
+        return Boolean(
+          (call[0] as { select: Record<string, unknown> }).select[
+            "postmortemStatusId"
+          ],
+        );
+      }),
+    ).toBe(true);
   });
 
   test("an incident with no status yet reads as not started", async () => {
@@ -1466,202 +2494,5 @@ describe("where the postmortem stands, and who owns it", () => {
         "Alice Smith, Bob Jones, Carol White and 2 more owners",
       );
     }, WAIT);
-  });
-});
-
-describe("nothing written yet", () => {
-  const EMPTY: StoredPostmortem = {
-    ...UNPUBLISHED,
-    note: "",
-    statusId: NOT_STARTED_ID,
-  };
-
-  test("Write Postmortem is the one obvious next step, with a template and AI beside it", async () => {
-    stored = EMPTY;
-    templates = [{ id: "t-1", name: "Standard review", note: "## Impact" }];
-
-    await renderPage();
-
-    const empty: HTMLElement = screen.getByTestId("postmortem-empty-state");
-
-    expect(
-      within(empty).getByText(
-        "Write down what happened, its impact on your users, and what changes now.",
-      ),
-    ).toBeInTheDocument();
-    expect(
-      within(empty).getByRole("button", { name: "Write Postmortem" }),
-    ).toBeEnabled();
-    expect(
-      within(empty).getByRole("button", { name: "Start from Template" }),
-    ).toBeEnabled();
-    expect(
-      within(empty).getByRole("button", { name: "Generate with AI" }),
-    ).toBeEnabled();
-
-    // Not a second Edit in the header, nor a ⋯ holding the same two.
-    expect(cardButton("Edit Postmortem Note")).toBeNull();
-    expect(
-      screen.queryByRole("button", { name: "More postmortem options" }),
-    ).toBeNull();
-  });
-
-  test("with no template, only Write Postmortem and Generate with AI", async () => {
-    stored = EMPTY;
-    templates = [];
-
-    await renderPage();
-
-    const empty: HTMLElement = screen.getByTestId("postmortem-empty-state");
-
-    expect(
-      within(empty).queryByRole("button", { name: "Start from Template" }),
-    ).toBeNull();
-    expect(
-      within(empty).getByRole("button", { name: "Write Postmortem" }),
-    ).toBeInTheDocument();
-  });
-
-  test("nothing about the status page is shown while there is nothing to publish", async () => {
-    stored = EMPTY;
-
-    await renderPage();
-
-    expect(screen.queryByText("Postmortem visible on Status Page?")).toBeNull();
-    expect(screen.queryByText("Postmortem Attachments")).toBeNull();
-  });
-
-  test("Write Postmortem opens the editor on the postmortem, publishing nothing by itself", async () => {
-    stored = EMPTY;
-
-    await renderPage();
-
-    fireEvent.click(screen.getByRole("button", { name: "Write Postmortem" }));
-
-    await screen.findByText("Write Postmortem", { selector: "h3" }, WAIT);
-
-    /*
-     * What to write, said once, ending in one full stop: the Markdown
-     * helper it came through added a second ("follow-up actions..") and
-     * left it untranslated.
-     */
-    const hint: HTMLElement = await within(dialog()).findByText(
-      "Capture what happened, impact, resolution, and follow-up actions.",
-      {},
-      WAIT,
-    );
-
-    expect(hint.textContent).not.toContain("..");
-    await goToStatusPageStep();
-
-    // Nothing published by writing it.
-    expect(publishSwitch()).toHaveAttribute("aria-checked", "false");
-  });
-
-  test("Start from Template opens the picker, and the editor on what it picked", async () => {
-    stored = EMPTY;
-    templates = [
-      { id: "t-1", name: "Standard review", note: "## From the template" },
-    ];
-
-    await renderPage();
-
-    fireEvent.click(
-      screen.getByRole("button", { name: "Start from Template" }),
-    );
-
-    const picker: HTMLElement = await screen.findByTestId("modal", {}, WAIT);
-
-    fireEvent.click(within(picker).getByTestId("modal-footer-submit-button"));
-
-    await screen.findByText("Edit Postmortem Note", { selector: "h3" }, WAIT);
-    await goToStatusPageStep();
-
-    fireEvent.click(within(dialog()).getByTestId("modal-footer-submit-button"));
-
-    const saved: Record<string, unknown> = await savedIncident();
-
-    expect(saved["postmortemNote"]).toBe("## From the template");
-  });
-
-  test("for a viewer, Write Postmortem alone, locked, with why under it - not three locked buttons", async () => {
-    stored = EMPTY;
-    permissionsForTest = VIEWER;
-    templates = [{ id: "t-1", name: "Standard review", note: "## Impact" }];
-
-    await renderPage();
-
-    const empty: HTMLElement = screen.getByTestId("postmortem-empty-state");
-
-    expect(
-      within(empty).getByRole("button", { name: "Write Postmortem" }),
-    ).toBeDisabled();
-
-    // The other two are only other ways to do what they cannot.
-    expect(
-      within(empty).queryByRole("button", { name: "Start from Template" }),
-    ).toBeNull();
-    expect(
-      within(empty).queryByRole("button", { name: "Generate with AI" }),
-    ).toBeNull();
-
-    // Why, in words under the button, as a list's locked Create says it.
-    expect(
-      within(empty).getByTestId("postmortem-empty-state-note"),
-    ).toHaveTextContent("permission");
-  });
-
-  test("the ways to start from something are buttons beside Write Postmortem, never bare words", async () => {
-    stored = EMPTY;
-    templates = [{ id: "t-1", name: "Standard review", note: "## Impact" }];
-
-    await renderPage();
-
-    const empty: HTMLElement = screen.getByTestId("postmortem-empty-state");
-    const write: HTMLElement = within(empty).getByRole("button", {
-      name: "Write Postmortem",
-    });
-
-    // The one obvious next step is the primary button.
-    expect(write.className).toContain("bg-indigo-600");
-
-    for (const name of ["Start from Template", "Generate with AI"]) {
-      const button: HTMLElement = within(empty).getByRole("button", {
-        name: name,
-      });
-
-      /*
-       * A white, bordered button: the outline style drew them as plain
-       * words with an icon, which read as text beside the primary button.
-       */
-      expect(button.className).toContain("border-gray-300");
-      expect(button.className).toContain("bg-white");
-      expect(button.className).not.toContain("btn-outline-secondary");
-    }
-
-    // Nothing locked, so nothing to explain.
-    expect(
-      within(empty).queryByTestId("postmortem-empty-state-note"),
-    ).toBeNull();
-
-    /*
-     * A column of full-width buttons on a phone, a row from sm up: the gap
-     * alone spaces them, and each action's box stretches its button on a
-     * phone (a Button has no width of its own, #9128).
-     */
-    const actions: HTMLElement = within(empty).getByTestId(
-      "postmortem-empty-state-actions",
-    );
-
-    expect(actions.className).toContain("flex-col");
-    expect(actions.className).toContain("sm:flex-row");
-    expect(actions.className).toContain("gap-3");
-    for (const box of Array.from(actions.children)) {
-      expect(box).toHaveClass(
-        "w-full",
-        "sm:w-auto",
-        "max-sm:[&_button]:w-full",
-      );
-    }
   });
 });

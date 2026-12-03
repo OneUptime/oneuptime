@@ -34,7 +34,13 @@
   "footer": {
     "copyright": "OneUptime",
     "contact": "Contact",
-    "privacyAndTerms": "Privacy & voorwaarden"
+    "privacyAndTerms": "Privacy & voorwaarden",
+    "theme": {
+      "label": "Thema",
+      "light": "Licht",
+      "dark": "Donker",
+      "system": "Systeem"
+    }
   },
   "captcha": {
     "title": "Menselijke verificatie",
@@ -128,7 +134,10 @@
       "none": "Als u uw authenticator-app of beveiligingssleutel verliest, moet een beheerder tweefactorauthenticatie resetten voordat u zich weer kunt aanmelden.",
       "generate": "Back-upcodes genereren",
       "skip": "Voorlopig overslaan",
-      "generateFailed": "Er zijn geen back-upcodes ontvangen. Probeer het opnieuw via Gebruikersprofiel > Tweefactorauthenticatie."
+      "generateFailed": "Er zijn geen back-upcodes ontvangen. Probeer het opnieuw via Gebruikersprofiel > Tweefactorauthenticatie.",
+      "copy": "Codes kopiëren",
+      "copied": "Gekopieerd",
+      "copyFailed": "Je browser liet deze pagina de codes niet kopiëren. Ze zijn hierboven geselecteerd, zodat je ze zelf kunt kopiëren."
     },
     "magicLink": {
       "title": "Inloggen voltooien",
@@ -187,7 +196,9 @@
     "submitButton": "Wachtwoordresetlink verzenden",
     "rememberPasswordPrompt": "Herinnert u uw wachtwoord?",
     "loginLink": "Inloggen.",
-    "cannotEmail": "Deze server kan nog geen e-mail versturen en kan u dus geen link sturen om uw wachtwoord opnieuw in te stellen. Vraag uw serverbeheerder om uw wachtwoord opnieuw in te stellen."
+    "cannotEmail": "Deze server kan nog geen e-mail versturen en kan u dus geen link sturen om uw wachtwoord opnieuw in te stellen. Vraag uw serverbeheerder om uw wachtwoord opnieuw in te stellen.",
+    "sentTitle": "Controleer uw e-mail",
+    "tryAnotherEmail": "Probeer een ander e-mailadres"
   },
   "magicLink": {
     "title": "Inloggen met een link",
@@ -324,6 +335,7 @@
     "closed": "Gesloten",
     "conversation": "Gesprek",
     "noMessages": "Nog geen berichten. Als u of het team schrijft, verschijnen de berichten hier.",
+    "stateChanged": "Status gewijzigd in {{state}}",
     "you": "U",
     "theTeam": "Het team",
     "messageLabel": "Bericht",
@@ -331,7 +343,7 @@
     "send": "Versturen",
     "replyFailed": "Uw bericht kon niet worden verstuurd. Probeer het over een paar minuten opnieuw.",
     "people": "Mensen die volgen",
-    "peopleDescription": "Iedereen hier kan deze aanvraag openen en krijgt een e-mail zodra iemand schrijft.",
+    "peopleDescription": "Iedereen hier kan deze aanvraag openen en krijgt een e-mail zodra iemand schrijft of de status verandert.",
     "submitter": "Heeft het formulier verstuurd",
     "addPerson": "Iemand toevoegen",
     "personEmail": "E-mail",
@@ -707,6 +719,11 @@
   "Dismiss": "Verbergen",
   "Show password": "Wachtwoord tonen",
   "Hide password": "Wachtwoord verbergen",
+  "Video": "Video",
+  "Unable to play video.": "Kan video niet afspelen.",
+  "Open video": "Video openen",
+  "[video: {{alt}}]": "[video: {{alt}}]",
+  "[video]": "[video]",
   "This form is not available. It may have been turned off, or the link may be out of date.": "Dit formulier is niet beschikbaar. Het is mogelijk uitgeschakeld, of de link is verouderd.",
   "This form can only be opened from an allowed network.": "Dit formulier kan alleen worden geopend vanaf een toegestaan netwerk.",
   "Too many submissions from your network. Please wait a few minutes and try again.": "Te veel meldingen vanaf je netwerk. Wacht een paar minuten en probeer het opnieuw.",

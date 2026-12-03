@@ -33,6 +33,8 @@ import { getTrustedLicenseKeys } from "./TrustedLicenseKeys";
 
 export type LicenseValidationMode = "activate" | "refresh";
 
+export const LICENSE_SERVER_REQUEST_TIMEOUT_MS: number = 15_000;
+
 // Whitespace a copy-paste can put inside a token (line wrapping, a trailing newline).
 const WHITESPACE: RegExp = /\s+/g;
 
@@ -186,6 +188,7 @@ export default class LicenseClient {
           version: AppVersion,
         },
         options: {
+          timeout: LICENSE_SERVER_REQUEST_TIMEOUT_MS,
           /*
            * The key goes to the licence server it is checked with and
            * nowhere else: a redirect is followed only on that server, so

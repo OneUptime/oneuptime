@@ -83,6 +83,13 @@ const mockVerifyBackupCode: MockedFunction<VerifyBackupCode> =
 const mockCancelTwoFactor: MockedFunction<() => void> = jest.fn<() => void>();
 const mockCompletePendingLogin: MockedFunction<() => void> =
   jest.fn<() => void>();
+const mockLoginWithPasskey: MockedFunction<
+  (opts: {
+    signal: AbortSignal;
+    keepsPendingSignIn?: boolean;
+    onProgress: (p: "preparing" | "browser" | "verifying") => void;
+  }) => Promise<LoginResponse | null>
+> = jest.fn();
 const mockNavigate: MockedFunction<Navigate> = jest.fn<Navigate>();
 const mockWasBackupCodeOfferSkippedRecently: MockedFunction<WasOfferSkipped> =
   jest.fn<WasOfferSkipped>();
@@ -119,6 +126,7 @@ jest.mock("../../hooks/useAuth", () => {
         verifyBackupCode: mockVerifyBackupCode,
         cancelTwoFactor: mockCancelTwoFactor,
         completePendingLogin: mockCompletePendingLogin,
+        loginWithPasskey: mockLoginWithPasskey,
       };
     },
   };
@@ -1085,5 +1093,47 @@ describe("Two factor in dark mode", () => {
     expect(
       screen.getByText("Enter the code from your authenticator app."),
     ).toHaveStyle({ color: darkColors.statusError });
+  });
+
+  test("shows only the browser notice during passkey browser stage and clears state when challenge expires", async () => {
+    let pushProgress:
+      | ((p: "preparing" | "browser" | "verifying") => void)
+      | null = null;
+    mockLoginWithPasskey.mockImplementation(
+      ({
+        onProgress,
+      }: {
+        onProgress: (p: "preparing" | "browser" | "verifying") => void;
+      }) => {
+        pushProgress = onProgress;
+        return new Promise<LoginResponse | null>(() => {
+          // pending
+        });
+      },
+    );
+    mockPendingTwoFactor = challenge({
+      webAuthnList: [
+        { _id: "passkey-1", name: "iPhone Passkey", isPasskey: true },
+      ],
+    });
+
+    const rendered: Awaited<ReturnType<typeof render>> = await render(
+      <TwoFactorScreen />,
+    );
+    await fireEvent.press(screen.getByTestId("passkey-method-passkey-1"));
+    expect(screen.getByTestId("passkey-sign-in-progress")).toBeTruthy();
+    expect(screen.queryByTestId("passkey-sign-in-in-browser")).toBeNull();
+
+    await act(async () => {
+      pushProgress?.("browser");
+    });
+    expect(screen.getByTestId("passkey-sign-in-in-browser")).toBeTruthy();
+    expect(screen.queryByTestId("passkey-sign-in-progress")).toBeNull();
+
+    // Expiring the challenge clears lost-access link and renders expired notice.
+    mockPendingTwoFactor = null;
+    await rendered.rerender(<TwoFactorScreen />);
+    expect(screen.getByTestId("no-pending-challenge")).toBeTruthy();
+    expect(screen.queryByTestId("lost-access-link")).toBeNull();
   });
 });

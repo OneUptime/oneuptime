@@ -7,6 +7,7 @@ import React, {
   FunctionComponent,
   KeyboardEvent,
   ReactElement,
+  useCallback,
   useEffect,
   useRef,
   useState,
@@ -22,47 +23,70 @@ import React, {
  *   assertive one (role="alert") for an error, read at once.
  * - Each toast has its close button, and Escape closes the toast the focus
  *   is in. A success goes by itself; the pointer or the focus on it holds
- *   it there until they leave. An error stays until it is closed.
- * - It comes in with the product's pop-in, which a reader who asks for less
- *   motion does not get (ou-animate-pop-in in Theme.css).
+ *   it there until they leave, pausing the bottom countdown progress bar.
+ *   An error stays until it is closed and carries a subtle red border.
+ * - It rises in from the bottom corner (ou-animate-toast-in) and fades/slides
+ *   out smoothly when dismissed (ou-animate-toast-out), both gated strictly on
+ *   prefers-reduced-motion: no-preference in Theme.css.
  * - The bottom corner at the end of the reading direction (the right, or
  *   the left in Arabic and Persian), away from NewVersionNotice at the
  *   start; the width of a phone's screen less its margins on a phone.
- *   Over dialogs (z-50): a dialog that saved and closed, or one still open
+ *   Over dialogs (z-[60]): a dialog that saved and closed, or one still open
  *   when something failed, does not hide what is said about it.
  * - Drawn with colour classes Theme.css re-colours under html.dark
  *   (ToastDarkMode guards them), so it reads the same in the dark theme.
  */
 
+export const TOAST_EXIT_DURATION_IN_MS: number = 160;
+
+const shouldAnimateToastExit: () => boolean = (): boolean => {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: no-preference)").matches
+  );
+};
+
 interface ToastLook {
   icon: IconProp;
   iconClassName: string;
+  borderClassName: string;
+  progressClassName: string;
 }
 
 const LOOK_BY_TYPE: Record<ToastType, ToastLook> = {
   [ToastType.Success]: {
     icon: IconProp.CheckCircle,
     iconClassName: "h-5 w-5 text-green-600",
+    borderClassName: "border-gray-200",
+    progressClassName: "bg-green-500",
   },
   [ToastType.Error]: {
     icon: IconProp.ExclaimationCircle,
     iconClassName: "h-5 w-5 text-red-600",
+    borderClassName: "border-red-200",
+    progressClassName: "bg-red-500",
   },
   [ToastType.Info]: {
     icon: IconProp.InformationCircle,
     iconClassName: "h-5 w-5 text-indigo-600",
+    borderClassName: "border-gray-200",
+    progressClassName: "bg-indigo-500",
   },
 };
 
 interface ToastCardProps {
   toast: ToastItem;
   translator: Translator;
+  isExiting?: boolean | undefined;
+  onExitComplete?: ((id: string) => void) | undefined;
 }
 
 const ToastCard: FunctionComponent<ToastCardProps> = (
   props: ToastCardProps,
 ): ReactElement => {
   const { toast } = props;
+  const isExiting: boolean = Boolean(props.isExiting);
   const [isHeld, setIsHeld] = useState<boolean>(false);
   const remainingInMsRef: React.MutableRefObject<number | null> = useRef<
     number | null
@@ -79,7 +103,7 @@ const ToastCard: FunctionComponent<ToastCardProps> = (
   useEffect(() => {
     const remainingInMs: number | null = remainingInMsRef.current;
 
-    if (remainingInMs === null || isHeld) {
+    if (remainingInMs === null || isHeld || isExiting) {
       return;
     }
 
@@ -102,7 +126,7 @@ const ToastCard: FunctionComponent<ToastCardProps> = (
         );
       }
     };
-  }, [isHeld, toast.id, toast.revision, toast.durationInMs]);
+  }, [isHeld, isExiting, toast.id, toast.revision, toast.durationInMs]);
 
   const look: ToastLook = LOOK_BY_TYPE[toast.type];
 
@@ -116,11 +140,29 @@ const ToastCard: FunctionComponent<ToastCardProps> = (
     }
   };
 
+  const hasProgressBar: boolean =
+    toast.durationInMs !== null && toast.durationInMs > 0 && !isExiting;
+
   return (
     <div
-      className="ou-animate-pop-in pointer-events-auto flex w-full items-start gap-3 rounded-xl border border-gray-200 bg-white p-4 text-start shadow-lg"
+      className={`${
+        isExiting
+          ? "ou-animate-toast-out pointer-events-none"
+          : "ou-animate-toast-in pointer-events-auto"
+      } relative flex w-full items-start gap-3 overflow-hidden rounded-xl border ${
+        look.borderClassName
+      } bg-white p-4 text-start shadow-lg`}
       data-testid={toast.dataTestId || "toast"}
       data-toast-type={toast.type}
+      data-toast-exiting={isExiting ? "true" : undefined}
+      aria-hidden={isExiting ? true : undefined}
+      onAnimationEnd={
+        isExiting
+          ? () => {
+              props.onExitComplete?.(toast.id);
+            }
+          : undefined
+      }
       onMouseEnter={() => {
         setIsHeld(true);
       }}
@@ -181,50 +223,194 @@ const ToastCard: FunctionComponent<ToastCardProps> = (
       </div>
       <button
         type="button"
-        className="-m-1 flex-none rounded-md p-1 text-gray-400 transition-colors duration-150 ease-out hover:text-gray-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+        className="-m-1.5 inline-flex h-7 w-7 flex-none items-center justify-center rounded-md text-gray-400 transition-colors duration-150 ease-out hover:bg-gray-100 hover:text-gray-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 [@media(pointer:coarse)]:-m-2 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11"
         aria-label={props.translator.translateText("Dismiss")}
         data-testid="toast-dismiss"
         onClick={() => {
           Toast.dismiss(toast.id);
         }}
       >
-        <Icon icon={IconProp.Close} className="h-5 w-5" />
+        <Icon icon={IconProp.Close} className="h-4 w-4" />
       </button>
+      {hasProgressBar ? (
+        <div
+          key={`progress-${toast.revision}`}
+          aria-hidden="true"
+          data-testid="toast-progress"
+          className={`ou-toast-progress pointer-events-none absolute inset-x-0 bottom-0 h-0.5 ${look.progressClassName}`}
+          style={{
+            animationDuration: `${toast.durationInMs}ms`,
+            animationPlayState: isHeld ? "paused" : "running",
+          }}
+        />
+      ) : (
+        <></>
+      )}
     </div>
   );
 };
+
+interface RenderedToast {
+  toast: ToastItem;
+  isExiting: boolean;
+}
 
 const ToastRegion: FunctionComponent = (): ReactElement => {
   const translator: Translator = useTranslator();
   const [toasts, setToasts] = useState<ReadonlyArray<ToastItem>>(
     Toast.getToasts(),
   );
+  const [exitingToasts, setExitingToasts] = useState<Array<ToastItem>>([]);
+  const activeToastsRef: React.MutableRefObject<ReadonlyArray<ToastItem>> =
+    useRef<ReadonlyArray<ToastItem>>(toasts);
+  activeToastsRef.current = toasts;
+  const exitTimersRef: React.MutableRefObject<
+    Map<string, ReturnType<typeof setTimeout>>
+  > = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+
+  const finishExitingToast: (id: string) => void = useCallback(
+    (id: string): void => {
+      const existingTimer: ReturnType<typeof setTimeout> | undefined =
+        exitTimersRef.current.get(id);
+
+      if (existingTimer) {
+        clearTimeout(existingTimer);
+        exitTimersRef.current.delete(id);
+      }
+
+      setExitingToasts((previous: Array<ToastItem>): Array<ToastItem> => {
+        if (
+          !previous.some((item: ToastItem): boolean => {
+            return item.id === id;
+          })
+        ) {
+          return previous;
+        }
+
+        return previous.filter((item: ToastItem): boolean => {
+          return item.id !== id;
+        });
+      });
+    },
+    [],
+  );
 
   useEffect(() => {
     // Whatever was shown before this subscribed.
-    setToasts(Toast.getToasts());
+    const initial: ReadonlyArray<ToastItem> = Toast.getToasts();
+    activeToastsRef.current = initial;
+    setToasts(initial);
 
-    return Toast.subscribe((next: ReadonlyArray<ToastItem>): void => {
-      setToasts(next);
-    });
-  }, []);
+    const unsubscribe: () => void = Toast.subscribe(
+      (next: ReadonlyArray<ToastItem>): void => {
+        const previous: ReadonlyArray<ToastItem> = activeToastsRef.current;
+        const nextIds: Set<string> = new Set(
+          next.map((item: ToastItem): string => {
+            return item.id;
+          }),
+        );
 
-  const errors: Array<ToastItem> = toasts.filter(
-    (toast: ToastItem): boolean => {
-      return toast.type === ToastType.Error;
+        // Cancel exiting if a toast with the same id re-enters.
+        for (const id of nextIds) {
+          if (exitTimersRef.current.has(id)) {
+            finishExitingToast(id);
+          }
+        }
+
+        const removed: Array<ToastItem> = previous.filter(
+          (item: ToastItem): boolean => {
+            return !nextIds.has(item.id);
+          },
+        );
+
+        if (removed.length > 0 && shouldAnimateToastExit()) {
+          setExitingToasts(
+            (currentExiting: Array<ToastItem>): Array<ToastItem> => {
+              const existingIds: Set<string> = new Set(
+                currentExiting.map((item: ToastItem): string => {
+                  return item.id;
+                }),
+              );
+              const additions: Array<ToastItem> = removed.filter(
+                (item: ToastItem): boolean => {
+                  return !existingIds.has(item.id);
+                },
+              );
+
+              if (additions.length === 0) {
+                return currentExiting;
+              }
+
+              return [...currentExiting, ...additions];
+            },
+          );
+
+          for (const item of removed) {
+            if (!exitTimersRef.current.has(item.id)) {
+              const timer: ReturnType<typeof setTimeout> = setTimeout(() => {
+                finishExitingToast(item.id);
+              }, TOAST_EXIT_DURATION_IN_MS);
+
+              exitTimersRef.current.set(item.id, timer);
+            }
+          }
+        }
+
+        activeToastsRef.current = next;
+        setToasts(next);
+      },
+    );
+
+    return () => {
+      unsubscribe();
+
+      for (const timer of exitTimersRef.current.values()) {
+        clearTimeout(timer);
+      }
+
+      exitTimersRef.current.clear();
+    };
+  }, [finishExitingToast]);
+
+  const renderedToasts: Array<RenderedToast> = [
+    ...toasts.map((toast: ToastItem): RenderedToast => {
+      return { toast, isExiting: false };
+    }),
+    ...exitingToasts
+      .filter((exiting: ToastItem): boolean => {
+        return !toasts.some((active: ToastItem): boolean => {
+          return active.id === exiting.id;
+        });
+      })
+      .map((toast: ToastItem): RenderedToast => {
+        return { toast, isExiting: true };
+      }),
+  ];
+
+  const errors: Array<RenderedToast> = renderedToasts.filter(
+    (entry: RenderedToast): boolean => {
+      return entry.toast.type === ToastType.Error;
     },
   );
 
-  const others: Array<ToastItem> = toasts.filter(
-    (toast: ToastItem): boolean => {
-      return toast.type !== ToastType.Error;
+  const others: Array<RenderedToast> = renderedToasts.filter(
+    (entry: RenderedToast): boolean => {
+      return entry.toast.type !== ToastType.Error;
     },
   );
 
-  const drawToast: (toast: ToastItem) => ReactElement = (
-    toast: ToastItem,
+  const drawToast: (entry: RenderedToast) => ReactElement = (
+    entry: RenderedToast,
   ): ReactElement => {
-    return <ToastCard key={toast.id} toast={toast} translator={translator} />;
+    return (
+      <ToastCard
+        key={entry.toast.id}
+        toast={entry.toast}
+        translator={translator}
+        isExiting={entry.isExiting}
+        onExitComplete={finishExitingToast}
+      />
+    );
   };
 
   return (

@@ -112,7 +112,7 @@ const SEARCH_PILL: ReferenceTarget = {
 
 const SITE_LINKS: ReferenceTarget = {
   name: "the site links",
-  breakpoint: "xl",
+  breakpoint: "lg",
   find: (page: RenderedPage): RenderedElement => {
     return only(page, (element: RenderedElement): boolean => {
       return (

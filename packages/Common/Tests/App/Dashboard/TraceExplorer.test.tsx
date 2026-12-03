@@ -455,6 +455,7 @@ function postsTo(path: string): Array<PostArgs> {
 }
 
 beforeEach(() => {
+  window.history.replaceState({}, "", "/");
   getListMock.mockReset();
   countMock.mockReset();
   serviceListMock.mockReset();
@@ -625,6 +626,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  window.history.replaceState({}, "", "/");
 });
 
 async function renderTrace(highlightSpanIds?: Array<string>): Promise<void> {
@@ -683,6 +685,7 @@ describe("loading the trace", () => {
         "durationUnixNano",
         "endTime",
         "endTimeUnixNano",
+        "hasException",
         "k8sPodEntityKey",
         "kind",
         "name",
@@ -4356,5 +4359,172 @@ describe("logs from the pods a trace ran in", () => {
         new Date(Math.ceil((EPOCH_MS + 451) / 1000) * 1000),
       ),
     );
+  });
+});
+
+describe("shareable URL state in TraceExplorer", () => {
+  test("hydrates spanId, view, errors, and criticalPath from the URL and reflects changes back", async () => {
+    window.history.replaceState(
+      {},
+      "",
+      `/dashboard/project/telemetry/traces/view/${TRACE_ID}?spanId=auth&view=flamegraph&errors=true&criticalPath=true`,
+    );
+
+    const copySpy: SpyInstance<typeof Clipboard.copyToClipboard> = jest
+      .spyOn(Clipboard, "copyToClipboard")
+      .mockResolvedValue(true);
+
+    await renderTrace();
+
+    // Hydrated flamegraph view and selected span from URL
+    expect(await screen.findByTestId("flame-graph")).toBeInTheDocument();
+    expect(
+      await screen.findByTestId("span-panel-tab-logs"),
+    ).toBeInTheDocument();
+
+    // Copy link includes active spanId, view, errors, and criticalPath
+    fireEvent.click(screen.getByTitle("Copy a link to this trace"));
+    await waitFor(() => {
+      expect(copySpy).toHaveBeenCalledTimes(1);
+    });
+    const sharedUrl: string = String(copySpy.mock.calls[0]![0]);
+    const sharedParams: URLSearchParams = new URLSearchParams(
+      sharedUrl.split("?")[1] || "",
+    );
+    expect(sharedParams.get("spanId")).toBe("auth");
+    expect(sharedParams.get("view")).toBe("flamegraph");
+    expect(sharedParams.get("errors")).toBe("true");
+    expect(sharedParams.get("criticalPath")).toBe("true");
+
+    // Switching back to Waterfall updates URL cleanly (removes default view)
+    fireEvent.click(screen.getByTestId("trace-view-waterfall"));
+    await waitFor(() => {
+      const params: URLSearchParams = new URLSearchParams(
+        window.location.search,
+      );
+      expect(params.get("view")).toBeNull();
+      expect(params.get("spanId")).toBe("auth");
+      expect(params.get("errors")).toBe("true");
+      expect(params.get("criticalPath")).toBe("true");
+    });
+
+    copySpy.mockRestore();
+  });
+});
+
+describe("error stepper and e / Shift+e shortcuts", () => {
+  test("hides the error stepper when the trace has no error spans", async () => {
+    setBackend({
+      traceSpans: [
+        makeSpan({
+          spanId: "root",
+          parentSpanId: "",
+          name: "GET /health",
+          serviceId: GATEWAY,
+          startMs: 0,
+          durationMs: 25,
+        }),
+      ],
+    });
+    await renderTrace();
+
+    expect(screen.queryByTestId("trace-error-stepper")).not.toBeInTheDocument();
+  });
+
+  test("steps forward and backward through error spans via buttons and e / Shift+e without hiding context", async () => {
+    setBackend({
+      traceSpans: [
+        makeSpan({
+          spanId: "root",
+          parentSpanId: "",
+          name: "POST /checkout",
+          serviceId: GATEWAY,
+          startMs: 0,
+          durationMs: 500,
+        }),
+        makeSpan({
+          spanId: "ok-span",
+          parentSpanId: "root",
+          name: "auth.verify",
+          serviceId: GATEWAY,
+          startMs: 10,
+          durationMs: 40,
+        }),
+        makeSpan({
+          spanId: "err-1",
+          parentSpanId: "root",
+          name: "POST /reserve",
+          serviceId: INVENTORY,
+          startMs: 60,
+          durationMs: 150,
+          isError: true,
+        }),
+        makeSpan({
+          spanId: "err-2",
+          parentSpanId: "root",
+          name: "POST /charge",
+          serviceId: CHECKOUT,
+          startMs: 220,
+          durationMs: 180,
+          isError: true,
+        }),
+      ],
+    });
+    await renderTrace();
+
+    expect(screen.getByTestId("trace-error-stepper")).toBeInTheDocument();
+    expect(screen.getByTestId("trace-error-stepper-count")).toHaveTextContent(
+      "0/2",
+    );
+
+    // Click Next error -> selects first error while keeping surrounding spans visible
+    fireEvent.click(screen.getByTestId("trace-next-error"));
+    expect(row("err-1")).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByTestId("trace-error-stepper-count")).toHaveTextContent(
+      "1/2",
+    );
+    expect(row("ok-span")).toBeInTheDocument();
+    expect(screen.getByTestId("trace-errors-only")).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+
+    // Press "e" -> advances to second error span
+    fireEvent.keyDown(window, { key: "e" });
+    expect(row("err-2")).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByTestId("trace-error-stepper-count")).toHaveTextContent(
+      "2/2",
+    );
+
+    // Press "Shift+E" -> steps back to first error span
+    fireEvent.keyDown(window, { key: "E", shiftKey: true });
+    expect(row("err-1")).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByTestId("trace-error-stepper-count")).toHaveTextContent(
+      "1/2",
+    );
+
+    // Click Prev error -> wraps around to last error span
+    fireEvent.click(screen.getByTestId("trace-prev-error"));
+    expect(row("err-2")).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByTestId("trace-error-stepper-count")).toHaveTextContent(
+      "2/2",
+    );
+
+    // Typing "e" in the search input does NOT hijack selection
+    const searchInput: HTMLElement = screen.getByTestId("trace-search");
+    fireEvent.keyDown(searchInput, { key: "e" });
+    expect(row("err-2")).toHaveAttribute("aria-selected", "true");
+
+    // Pressing "e" while a modal dialog is open is ignored
+    const modal: HTMLDivElement = document.createElement("div");
+    modal.setAttribute("role", "dialog");
+    modal.setAttribute("aria-modal", "true");
+    document.body.appendChild(modal);
+    try {
+      fireEvent.keyDown(window, { key: "e" });
+      expect(row("err-2")).toHaveAttribute("aria-selected", "true");
+    } finally {
+      modal.remove();
+    }
   });
 });

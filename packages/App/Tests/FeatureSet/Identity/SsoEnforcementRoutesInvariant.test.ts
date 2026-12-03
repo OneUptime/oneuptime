@@ -87,6 +87,9 @@ jest.mock("../../../FeatureSet/Identity/API/SsoSignInLinks", () => {
 jest.mock("../../../FeatureSet/Identity/API/MobileSsoExchange", () => {
   return { __esModule: true, default: { coreRouter: "mobile-sso-exchange" } };
 });
+jest.mock("../../../FeatureSet/Identity/API/UserSessions", () => {
+  return { __esModule: true, default: { coreRouter: "user-sessions" } };
+});
 jest.mock("../../../FeatureSet/Identity/API/StatusPageAuthentication", () => {
   return { __esModule: true, default: { coreRouter: "status-page" } };
 });
@@ -404,6 +407,7 @@ describe("SSO enforcement and the SSO login routes: on together, in every state"
       { coreRouter: "sign-in-methods" },
       { coreRouter: "sso-sign-in-links" },
       { coreRouter: "mobile-sso-exchange" },
+      { coreRouter: "user-sessions" },
       ...SSO_ROUTERS.map((entry: SsoRouterEntry): ExpressRouter => {
         return entry.router;
       }),
@@ -437,6 +441,7 @@ describe("SSO enforcement and the SSO login routes: on together, in every state"
       { coreRouter: "sign-in-methods" },
       { coreRouter: "sso-sign-in-links" },
       { coreRouter: "mobile-sso-exchange" },
+      { coreRouter: "user-sessions" },
       ...SSO_ROUTERS.map((entry: SsoRouterEntry): ExpressRouter => {
         return entry.router;
       }),

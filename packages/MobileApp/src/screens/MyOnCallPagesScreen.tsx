@@ -1,5 +1,6 @@
-import React, { useMemo, useState } from "react";
+import React, { useContext, useMemo, useState } from "react";
 import { View, ScrollView, RefreshControl } from "react-native";
+import { QueryClientContext, type QueryClient } from "@tanstack/react-query";
 import { useNavigation } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import type { BottomTabNavigationProp } from "@react-navigation/bottom-tabs";
@@ -21,6 +22,30 @@ import SkeletonCard from "../components/SkeletonCard";
 import EmptyState from "../components/EmptyState";
 import Banner from "../components/Banner";
 import Card from "../components/Card";
+import GradientButton from "../components/GradientButton";
+import { useToast } from "../components/Toast";
+import { changeIncidentState, fetchIncidentStates } from "../api/incidents";
+import { changeAlertState, fetchAlertStates } from "../api/alerts";
+import {
+  changeIncidentEpisodeState,
+  fetchIncidentEpisodeStates,
+} from "../api/incidentEpisodes";
+import {
+  changeAlertEpisodeState,
+  fetchAlertEpisodeStates,
+} from "../api/alertEpisodes";
+import {
+  acknowledgeOnCallPagesAgain,
+  type OnCallPageRecordType,
+} from "../api/onCallPassOn";
+import { markOnCallObserverPagesSeen } from "../api/onCallObserverPages";
+import { PASS_ON_TEXT } from "../oncall/passOn";
+import { OBSERVER_PAGE_TEXT } from "../oncall/observerPage";
+import {
+  getAcknowledgedState,
+  type AcknowledgedRuleState,
+} from "../utils/acknowledgedState";
+import { getFriendlyErrorMessage } from "../utils/error";
 import type { OnCallPageItem } from "../api/types";
 import type {
   MainTabParamList,
@@ -38,17 +63,82 @@ type TabNavProp = BottomTabNavigationProp<MainTabParamList>;
 
 type PageFilter = "all" | "unacknowledged";
 
+const PAGE_BATCH_SIZE: number = 25;
+
 /*
  * A page that waits on the reader: a responder's they have not acknowledged.
  * An observer's page (oncall/observerPage.ts) only keeps them informed -
  * nothing is required of them - so it is in the full list, saying whether
  * they have seen it, and never among the pages that need a response. Nor is
  * a page merged into another of theirs about the same record
- * (oncall/mergedPage.ts): the page it stands on is the one that waits, and
- * answering it answers both - counted twice, one page read as two (#8858).
+ * (oncall/mergedPage.ts), a page already escalated ("Passed On"), or a
+ * delivery failure ("Error") that cannot be acknowledged.
  */
 function needsResponse(page: OnCallPageItem): boolean {
-  return !page.acknowledgedAt && !page.isObserverPage && !isMergedPage(page);
+  return (
+    !page.acknowledgedAt &&
+    !page.isObserverPage &&
+    !isMergedPage(page) &&
+    page.status !== PASS_ON_TEXT.passedOnStatus &&
+    page.status !== "Error"
+  );
+}
+
+async function acknowledgeResponderPage(
+  projectId: string,
+  recordType: OnCallPageRecordType,
+  recordId: string,
+): Promise<void> {
+  let stateTransitionError: unknown = null;
+
+  try {
+    let states: Array<AcknowledgedRuleState> = [];
+
+    if (recordType === "incident") {
+      states = await fetchIncidentStates(projectId);
+    } else if (recordType === "alert") {
+      states = await fetchAlertStates(projectId);
+    } else if (recordType === "incident-episode") {
+      states = await fetchIncidentEpisodeStates(projectId);
+    } else {
+      states = await fetchAlertEpisodeStates(projectId);
+    }
+
+    const ackState: AcknowledgedRuleState | undefined =
+      getAcknowledgedState(states);
+
+    if (!ackState) {
+      throw new Error("No Acknowledged state is configured for this project.");
+    }
+
+    if (recordType === "incident") {
+      await changeIncidentState(projectId, recordId, ackState._id);
+    } else if (recordType === "alert") {
+      await changeAlertState(projectId, recordId, ackState._id);
+    } else if (recordType === "incident-episode") {
+      await changeIncidentEpisodeState(projectId, recordId, ackState._id);
+    } else {
+      await changeAlertEpisodeState(projectId, recordId, ackState._id);
+    }
+  } catch (err: unknown) {
+    stateTransitionError = err;
+  }
+
+  try {
+    const ackAgainCount: number = await acknowledgeOnCallPagesAgain(
+      projectId,
+      recordType,
+      recordId,
+    );
+
+    if (stateTransitionError && ackAgainCount === 0) {
+      throw stateTransitionError;
+    }
+  } catch {
+    if (stateTransitionError) {
+      throw stateTransitionError;
+    }
+  }
 }
 
 /*
@@ -63,11 +153,20 @@ export default function MyOnCallPagesScreen(): React.JSX.Element {
   const { theme } = useTheme();
   const bottomPadding: number = useScreenPadding();
   const gutters: ContentGutters = useContentGutters();
-  const { lightImpact, selectionFeedback } = useHaptics();
+  const { lightImpact, selectionFeedback, successFeedback, errorFeedback } =
+    useHaptics();
+  const { showToast } = useToast();
+  const queryClient: QueryClient | undefined = useContext(QueryClientContext);
   const navigation: MyPagesNavProp = useNavigation<MyPagesNavProp>();
 
-  const { pages, isLoading, isError, refetch } = useMyOnCallPages();
+  const [limit, setLimit] = useState<number>(PAGE_BATCH_SIZE);
+  const { pages, isLoading, isFetching, isError, refetch } = useMyOnCallPages({
+    limit,
+  });
   const [filter, setFilter] = useState<PageFilter>("unacknowledged");
+  const [busyPageIds, setBusyPageIds] = useState<Set<string>>(() => {
+    return new Set<string>();
+  });
 
   const visiblePages: OnCallPageItem[] = useMemo(() => {
     if (filter === "all") {
@@ -82,15 +181,78 @@ export default function MyOnCallPagesScreen(): React.JSX.Element {
   }, [pages]);
 
   /*
-   * An observer's page is never "acknowledged", and a merged page waits on
-   * another: the summary says nothing needs a response, not that all is
-   * acknowledged.
+   * An observer's page is never "acknowledged", a merged page waits on
+   * another, and an escalated or failed page cannot be acknowledged: the
+   * summary says nothing needs a response, not that all is acknowledged.
    */
   const hasPagesAskingNoAnswer: boolean = useMemo(() => {
     return pages.some((page: OnCallPageItem) => {
-      return Boolean(page.isObserverPage) || isMergedPage(page);
+      return (
+        Boolean(page.isObserverPage) ||
+        isMergedPage(page) ||
+        page.status === PASS_ON_TEXT.passedOnStatus ||
+        page.status === "Error"
+      );
     });
   }, [pages]);
+
+  const handleQuickAction: (page: OnCallPageItem) => Promise<void> = async (
+    page: OnCallPageItem,
+  ): Promise<void> => {
+    const subject: PageSubject = getPageSubject(page);
+
+    if (!subject.id || subject.kind === "unknown") {
+      return;
+    }
+
+    const recordType: OnCallPageRecordType = subject.kind;
+    const isObserver: boolean = Boolean(page.isObserverPage);
+
+    setBusyPageIds((prev: Set<string>): Set<string> => {
+      const next: Set<string> = new Set<string>(prev);
+      next.add(page._id);
+      return next;
+    });
+
+    try {
+      if (isObserver) {
+        await markOnCallObserverPagesSeen(
+          page.projectId,
+          recordType,
+          subject.id,
+        );
+        successFeedback?.();
+        showToast({ message: "Marked as seen.", tone: "success" });
+      } else {
+        await acknowledgeResponderPage(page.projectId, recordType, subject.id);
+        successFeedback?.();
+        showToast({ message: "Page acknowledged.", tone: "success" });
+      }
+
+      await refetch();
+      if (queryClient) {
+        void queryClient.invalidateQueries({ queryKey: ["oncall"] });
+        void queryClient.invalidateQueries({ queryKey: ["incidents"] });
+        void queryClient.invalidateQueries({ queryKey: ["alerts"] });
+      }
+    } catch (err: unknown) {
+      errorFeedback?.();
+      showToast({
+        message:
+          getFriendlyErrorMessage(err) ||
+          (isObserver
+            ? "Could not mark this page as seen."
+            : "Could not acknowledge this page."),
+        tone: "error",
+      });
+    } finally {
+      setBusyPageIds((prev: Set<string>): Set<string> => {
+        const next: Set<string> = new Set<string>(prev);
+        next.delete(page._id);
+        return next;
+      });
+    }
+  };
 
   const { refreshing, onRefresh } = useRefresh(async (): Promise<void> => {
     lightImpact();
@@ -261,7 +423,9 @@ export default function MyOnCallPagesScreen(): React.JSX.Element {
         }
         message={
           unacknowledgedCount === 0
-            ? "Switch to All to review your notification history."
+            ? filter === "unacknowledged"
+              ? undefined
+              : "Showing your full notification history."
             : "Showing pages that still need a response. Switch to All for full history."
         }
         style={{ marginBottom: spacing.lg }}
@@ -271,9 +435,10 @@ export default function MyOnCallPagesScreen(): React.JSX.Element {
         segments={[
           {
             key: "unacknowledged",
-            label: `Unacknowledged (${unacknowledgedCount})`,
+            label: "Unacknowledged",
+            count: unacknowledgedCount,
           },
-          { key: "all", label: `All (${pages.length})` },
+          { key: "all", label: "All", count: pages.length },
         ]}
         selected={filter}
         onSelect={(key: PageFilter) => {
@@ -292,7 +457,11 @@ export default function MyOnCallPagesScreen(): React.JSX.Element {
               compact
               icon="success"
               title="All caught up"
-              subtitle="Every page in this list has been acknowledged."
+              subtitle={
+                hasPagesAskingNoAnswer
+                  ? "No pages are waiting on your response. Switch to All for your notification history."
+                  : "Every page in this list has been acknowledged."
+              }
               actionLabel="Show All Pages"
               onAction={() => {
                 selectionFeedback();
@@ -302,11 +471,59 @@ export default function MyOnCallPagesScreen(): React.JSX.Element {
           </Card>
         ) : (
           visiblePages.map((page: OnCallPageItem) => {
+            const subject: PageSubject = getPageSubject(page);
+            const canQuickAcknowledge: boolean =
+              Boolean(subject.id && subject.kind !== "unknown") &&
+              needsResponse(page);
+            const canQuickSeen: boolean =
+              Boolean(subject.id && subject.kind !== "unknown") &&
+              Boolean(page.isObserverPage) &&
+              !page.acknowledgedAt;
+
             return (
-              <OnCallPageCard key={page._id} page={page} onPress={openPage} />
+              <OnCallPageCard
+                key={page._id}
+                page={page}
+                onPress={openPage}
+                onQuickAction={
+                  canQuickAcknowledge || canQuickSeen
+                    ? (target: OnCallPageItem): void => {
+                        void handleQuickAction(target);
+                      }
+                    : undefined
+                }
+                quickActionLabel={
+                  canQuickSeen
+                    ? OBSERVER_PAGE_TEXT.seenButton
+                    : canQuickAcknowledge
+                      ? "Acknowledge"
+                      : undefined
+                }
+                quickActionIcon={
+                  canQuickSeen ? "eye-outline" : "checkmark-circle-outline"
+                }
+                isQuickActionBusy={busyPageIds.has(page._id)}
+              />
             );
           })
         )}
+
+        {pages.length >= limit ? (
+          <GradientButton
+            testID="load-more-pages"
+            label="Load more pages"
+            icon="chevron-down-outline"
+            variant="secondary"
+            loading={Boolean(isFetching)}
+            onPress={() => {
+              lightImpact();
+              setLimit((current: number) => {
+                return current + PAGE_BATCH_SIZE;
+              });
+            }}
+            style={{ marginTop: spacing.sm }}
+          />
+        ) : null}
       </View>
     </ScrollView>
   );

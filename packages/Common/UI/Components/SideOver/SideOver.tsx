@@ -2,20 +2,32 @@ import readAsWritten from "../IsolatedText/ReadAsWritten";
 import useTranslator from "../../Utils/UseTranslator";
 import { Translator } from "../../Utils/TranslateTemplate";
 import Button, { ButtonStyleType } from "../Button/Button";
+import { isEscapePassedOn } from "../Dropdown/DropdownEscape";
 import Icon from "../Icon/Icon";
+import { isDialogAside } from "../Modal/DialogAside";
+import { isLinkThatLeaves, isReadOnlyField } from "../Modal/Modal";
+import { LAYERED_POPOVER_CLASS_NAME } from "../Tooltip/LayeredPopover";
 import { CardSurface, CardSurfaceContext } from "../Card/CardSurface";
 import { CardMenuExtrasContext } from "../Card/CardMenuExtras";
 import { DetailValueContext } from "../Detail/DetailValueContext";
 import { TableCellContext } from "../Table/TableCellContext";
 import { GlossaryMarksPage } from "../Glossary/GlossaryMarks";
 import IconProp from "../../../Types/Icon/IconProp";
+import { hasOpenModalDialog } from "../../Utils/GlobalKeyboardShortcut";
 import { PAGE_DOCK_END_CLASS_NAME } from "../../Utils/PageDock";
 import { usePageScrollLock } from "../../Utils/PageScrollLock";
+import {
+  getSubmitShortcutAriaKeyShortcuts,
+  getSubmitShortcutHint,
+  isSubmitShortcutEvent,
+} from "../../Utils/SubmitShortcut";
 import React, {
   FunctionComponent,
   ReactElement,
+  useCallback,
   useEffect,
   useId,
+  useRef,
   useState,
 } from "react";
 import { createPortal } from "react-dom";
@@ -73,6 +85,22 @@ export interface ComponentProps {
    * transient drawer — every current caller wants the lock.
    */
   disablePageScrollLock?: boolean | undefined;
+  /*
+   * Opt out of moving focus into the panel when it first opens. Used by
+   * non-modal inspector drawers beside an interactive canvas or map
+   * (e.g. EntityDetailPanel) where keyboard focus should stay on the node
+   * the user selected until they move into the drawer.
+   */
+  disableInitialFocus?: boolean | undefined;
+  /*
+   * Called on unmount to decide whether focus should return to the element
+   * that opened the panel. Defaults to true. Return false when the drawer
+   * closed because the user picked an item whose action intentionally moves
+   * focus to a newly created or selected target (e.g. ComponentsModal adding
+   * a workflow step that the canvas focuses next) so restoring focus to the
+   * opener does not steal or cancel that hand-off.
+   */
+  shouldRestoreFocusOnClose?: (() => boolean) | undefined;
 }
 
 // The footer's Close button below md: as wide as its word, never squeezed.
@@ -124,6 +152,44 @@ const SideOver: FunctionComponent<ComponentProps> = (
 
   const titleId: string = useId();
   const descriptionId: string = useId();
+  const sideOverRef: React.RefObject<HTMLDivElement> =
+    useRef<HTMLDivElement>(null);
+  const panelRef: React.RefObject<HTMLDivElement> =
+    useRef<HTMLDivElement>(null);
+  const contentRef: React.RefObject<HTMLDivElement> =
+    useRef<HTMLDivElement>(null);
+  const contentInnerRef: React.RefObject<HTMLDivElement> =
+    useRef<HTMLDivElement>(null);
+  const previouslyFocusedElementRef: React.MutableRefObject<HTMLElement | null> =
+    useRef<HTMLElement | null>(
+      typeof document !== "undefined" &&
+        document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null,
+    );
+  const onCloseRef: React.MutableRefObject<() => void> = useRef<() => void>(
+    props.onClose,
+  );
+  onCloseRef.current = props.onClose;
+  const onSubmitRef: React.MutableRefObject<(() => void) | undefined> = useRef<
+    (() => void) | undefined
+  >(props.onSubmit);
+  onSubmitRef.current = props.onSubmit;
+  const submitButtonDisabledRef: React.MutableRefObject<boolean> =
+    useRef<boolean>(Boolean(props.submitButtonDisabled));
+  submitButtonDisabledRef.current = Boolean(props.submitButtonDisabled);
+  const submitButtonIsLoadingRef: React.MutableRefObject<boolean> =
+    useRef<boolean>(Boolean(props.submitButtonIsLoading));
+  submitButtonIsLoadingRef.current = Boolean(props.submitButtonIsLoading);
+  const disableInitialFocusRef: React.MutableRefObject<boolean> =
+    useRef<boolean>(Boolean(props.disableInitialFocus));
+  disableInitialFocusRef.current = Boolean(props.disableInitialFocus);
+  const shouldRestoreFocusOnCloseRef: React.MutableRefObject<
+    (() => boolean) | undefined
+  > = useRef<(() => boolean) | undefined>(props.shouldRestoreFocusOnClose);
+  shouldRestoreFocusOnCloseRef.current = props.shouldRestoreFocusOnClose;
+  const didFocusEnterPanelRef: React.MutableRefObject<boolean> =
+    useRef<boolean>(false);
 
   /*
    * The panel is mounted parked off the right edge and flipped into place one
@@ -131,6 +197,15 @@ const SideOver: FunctionComponent<ComponentProps> = (
    * pattern Modal uses for its entrance.
    */
   const [hasEntered, setHasEntered] = useState<boolean>(false);
+
+  /*
+   * Scroll shadows on the sticky header and footer when body content overflows
+   * above or below — the same scroll cues Modal uses.
+   */
+  const [isContentHiddenAbove, setIsContentHiddenAbove] =
+    useState<boolean>(false);
+  const [isContentHiddenBelow, setIsContentHiddenBelow] =
+    useState<boolean>(false);
 
   useEffect(() => {
     const open: () => void = (): void => {
@@ -174,6 +249,201 @@ const SideOver: FunctionComponent<ComponentProps> = (
 
   usePageScrollLock(!props.disablePageScrollLock);
 
+  const isTopmostSideOver: () => boolean = useCallback((): boolean => {
+    const root: HTMLDivElement | null = sideOverRef.current;
+
+    if (!root) {
+      return false;
+    }
+
+    const openPanels: Array<Element> = Array.from(
+      document.querySelectorAll('[data-testid="side-over"]'),
+    );
+
+    return openPanels[openPanels.length - 1] === root;
+  }, []);
+
+  useEffect(() => {
+    const content: HTMLDivElement | null = contentRef.current;
+
+    if (!content) {
+      return undefined;
+    }
+
+    const measure: () => void = (): void => {
+      setIsContentHiddenAbove(content.scrollTop > 1);
+      setIsContentHiddenBelow(
+        content.scrollHeight - content.scrollTop - content.clientHeight > 1,
+      );
+    };
+
+    measure();
+    content.addEventListener("scroll", measure, { passive: true });
+
+    if (typeof ResizeObserver === "undefined") {
+      window.addEventListener("resize", measure);
+
+      return () => {
+        content.removeEventListener("scroll", measure);
+        window.removeEventListener("resize", measure);
+      };
+    }
+
+    const observer: ResizeObserver = new ResizeObserver(measure);
+    observer.observe(content);
+
+    if (contentInnerRef.current) {
+      observer.observe(contentInnerRef.current);
+    }
+
+    return () => {
+      content.removeEventListener("scroll", measure);
+      observer.disconnect();
+    };
+  }, []);
+
+  /*
+   * Focus management & keyboard shortcuts (Escape to close, Cmd/Ctrl+Enter to
+   * submit). SideOver is non-modal (no aria-modal="true"), so every handler
+   * stands down whenever an open modal dialog or a layered popover is in front.
+   */
+  useEffect(() => {
+    const root: HTMLDivElement | null = sideOverRef.current;
+    const panel: HTMLDivElement | null = panelRef.current;
+    const content: HTMLDivElement | null = contentRef.current;
+
+    if (!root || !panel) {
+      return undefined;
+    }
+
+    if (
+      !disableInitialFocusRef.current &&
+      !hasOpenModalDialog(document) &&
+      isTopmostSideOver() &&
+      !(document.activeElement && root.contains(document.activeElement))
+    ) {
+      const bodyControls: Array<HTMLElement> = content
+        ? Array.from(
+            content.querySelectorAll<HTMLElement>(
+              'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])',
+            ),
+          ).filter((element: HTMLElement): boolean => {
+            const isRendered: boolean =
+              typeof element.checkVisibility !== "function" ||
+              element.checkVisibility();
+
+            return (
+              !element.hasAttribute("disabled") &&
+              !element.matches(":disabled") &&
+              element.getAttribute("aria-hidden") !== "true" &&
+              isRendered &&
+              !isLinkThatLeaves(element) &&
+              !isDialogAside(element)
+            );
+          })
+        : [];
+
+      const firstBodyControl: HTMLElement | undefined =
+        bodyControls.find((element: HTMLElement): boolean => {
+          return !isReadOnlyField(element);
+        }) || bodyControls[0];
+
+      (firstBodyControl || panel).focus({ preventScroll: true });
+      didFocusEnterPanelRef.current = true;
+    }
+
+    const handleFocusIn: () => void = (): void => {
+      didFocusEnterPanelRef.current = true;
+    };
+
+    root.addEventListener("focusin", handleFocusIn);
+
+    const handleKeyDown: (event: KeyboardEvent) => void = (
+      event: KeyboardEvent,
+    ): void => {
+      if (
+        !isTopmostSideOver() ||
+        hasOpenModalDialog(document) ||
+        event.isComposing
+      ) {
+        return;
+      }
+
+      if (event.key === "Escape") {
+        if (event.defaultPrevented && !isEscapePassedOn(event)) {
+          return;
+        }
+
+        if (
+          document.querySelector(`.${LAYERED_POPOVER_CLASS_NAME}`) !== null ||
+          document.querySelector('[role="menu"]') !== null
+        ) {
+          return;
+        }
+
+        event.preventDefault();
+        onCloseRef.current();
+        return;
+      }
+
+      if (isSubmitShortcutEvent(event)) {
+        if (
+          !onSubmitRef.current ||
+          submitButtonDisabledRef.current ||
+          submitButtonIsLoadingRef.current
+        ) {
+          return;
+        }
+
+        const target: EventTarget | null = event.target;
+        const isTargetedAtPanelOrDocument: boolean =
+          target === null ||
+          target === document ||
+          target === window ||
+          target === document.body ||
+          target === document.documentElement ||
+          Boolean(target instanceof Node && root.contains(target));
+
+        if (!isTargetedAtPanelOrDocument) {
+          return;
+        }
+
+        event.preventDefault();
+        onSubmitRef.current();
+      }
+    };
+
+    document.addEventListener("keydown", handleKeyDown);
+
+    return () => {
+      root.removeEventListener("focusin", handleFocusIn);
+      document.removeEventListener("keydown", handleKeyDown);
+
+      const previous: HTMLElement | null = previouslyFocusedElementRef.current;
+      const active: Element | null = document.activeElement;
+      const allowRestoreFocus: boolean =
+        shouldRestoreFocusOnCloseRef.current === undefined
+          ? true
+          : shouldRestoreFocusOnCloseRef.current();
+      const shouldRestoreFocus: boolean =
+        allowRestoreFocus &&
+        Boolean(previous?.isConnected) &&
+        !hasOpenModalDialog(document) &&
+        (!disableInitialFocusRef.current || didFocusEnterPanelRef.current) &&
+        (!active || active === document.body || root.contains(active));
+
+      if (shouldRestoreFocus && previous) {
+        previous.focus({ preventScroll: true });
+      }
+    };
+  }, [isTopmostSideOver]);
+
+  const showSubmitShortcutHint: boolean = Boolean(
+    props.onSubmit &&
+      !props.submitButtonDisabled &&
+      !props.submitButtonIsLoading,
+  );
+
   const sideOver: ReactElement = (
     /*
      * z-30 clears every tier of page chrome (sticky headers and table headers
@@ -193,6 +463,7 @@ const SideOver: FunctionComponent<ComponentProps> = (
      * any Modal that was already open.
      */
     <div
+      ref={sideOverRef}
       className="relative z-30"
       aria-labelledby={titleId}
       aria-describedby={props.description ? descriptionId : undefined}
@@ -217,8 +488,19 @@ const SideOver: FunctionComponent<ComponentProps> = (
             hasEntered ? "" : "translate-x-full [&:dir(rtl)]:-translate-x-full"
           }`}
         >
-          <div className="flex h-full flex-col bg-white shadow-xl">
-            <div className="flex-shrink-0 flex flex-col bg-gray-50 px-4 py-6 sm:px-6">
+          <div
+            ref={panelRef}
+            tabIndex={-1}
+            className="flex h-full flex-col border-s border-gray-200 bg-white shadow-xl focus:outline-none"
+          >
+            <div
+              data-testid="side-over-header"
+              className={`relative z-10 flex flex-shrink-0 flex-col border-b border-gray-200 bg-gray-50 px-4 py-6 transition-shadow duration-200 sm:px-6 ${
+                isContentHiddenAbove
+                  ? "shadow-[0_6px_10px_-10px_var(--ou-modal-scroll-shadow,rgb(15_23_42_/_0.35))]"
+                  : ""
+              }`}
+            >
               <div className="flex items-start justify-between space-x-3">
                 <div className="space-y-1">
                   <h2
@@ -257,13 +539,13 @@ const SideOver: FunctionComponent<ComponentProps> = (
                     type="button"
                     title={translateString("Close panel")}
                     data-testid="close-button"
-                    className="rounded-md text-gray-400 transition-colors duration-150 ease-out hover:text-gray-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2"
+                    className="-me-1.5 -mt-0.5 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-gray-400 transition-colors duration-150 ease-out hover:bg-gray-100 hover:text-gray-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11"
                   >
                     <span className="sr-only">
                       {translateString("Close panel")}
                     </span>
 
-                    <Icon className="h-6 w-6" icon={IconProp.Close} />
+                    <Icon className="h-5 w-5" icon={IconProp.Close} />
                   </button>
                 </div>
               </div>
@@ -282,6 +564,7 @@ const SideOver: FunctionComponent<ComponentProps> = (
              * rather than leaving the item on its divider.
              */}
             <div
+              ref={contentRef}
               className="min-h-0 flex-1 overflow-y-auto overscroll-contain scroll-pb-6"
               data-testid="side-over-content"
               // Popups that stay inside their surroundings stay in this body.
@@ -296,7 +579,10 @@ const SideOver: FunctionComponent<ComponentProps> = (
                * such as the workflow picker, whose sticky search box sits at
                * the very top and brings its own spacing.
                */}
-              <div className="space-y-6 px-5 py-6 sm:space-y-0 sm:divide-y sm:divide-gray-200 sm:pt-0">
+              <div
+                ref={contentInnerRef}
+                className="space-y-6 px-5 py-6 sm:space-y-0 sm:divide-y sm:divide-gray-200 sm:pt-0"
+              >
                 {/*
                  * A panel is a surface of its own: a card drawn in it is
                  * never a section of the card it was opened from, nor is
@@ -319,7 +605,11 @@ const SideOver: FunctionComponent<ComponentProps> = (
               </div>
             </div>
             <div
-              className="flex-shrink-0 border-t border-gray-200 px-4 py-5 sm:px-6 flex justify-between"
+              className={`relative z-10 flex flex-shrink-0 justify-between border-t border-gray-200 px-4 py-5 transition-shadow duration-200 sm:px-6 ${
+                isContentHiddenBelow
+                  ? "shadow-[0_-6px_10px_-10px_var(--ou-modal-scroll-shadow,rgb(15_23_42_/_0.35))]"
+                  : ""
+              }`}
               data-testid="side-over-footer"
             >
               <div className="flex justify-start space-x-3">
@@ -357,6 +647,17 @@ const SideOver: FunctionComponent<ComponentProps> = (
                       props.onSubmit!();
                     }}
                     buttonStyle={ButtonStyleType.PRIMARY}
+                    shortcutHint={
+                      showSubmitShortcutHint
+                        ? getSubmitShortcutHint()
+                        : undefined
+                    }
+                    isShortcutHintVisualOnly={showSubmitShortcutHint}
+                    ariaKeyShortcuts={
+                      showSubmitShortcutHint
+                        ? getSubmitShortcutAriaKeyShortcuts()
+                        : undefined
+                    }
                   />
                 )}
               </div>

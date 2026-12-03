@@ -46,6 +46,7 @@ import Card from "../../components/Card";
 import GradientButton from "../../components/GradientButton";
 import IconBadge from "../../components/IconBadge";
 import { ListGroup } from "../../components/ListGroup";
+import { getFriendlyErrorMessage } from "../../utils/error";
 
 type SSOLoginNavigationProp = NativeStackNavigationProp<
   AuthStackParamList,
@@ -117,6 +118,7 @@ export default function SSOLoginScreen(): React.JSX.Element {
     Array<GlobalSSOProvider>
   >([]);
   const [isLoadingGlobal, setIsLoadingGlobal] = useState(true);
+  const [globalProvidersFailed, setGlobalProvidersFailed] = useState(false);
   /*
    * A project's SSO sign-in link (#9989): the step that takes one, and the
    * providers it lists - asked by the project's id alone, no address.
@@ -149,12 +151,22 @@ export default function SSOLoginScreen(): React.JSX.Element {
   const loadGlobalProviders: () => Promise<void> =
     useCallback(async (): Promise<void> => {
       setIsLoadingGlobal(true);
+      setGlobalProvidersFailed(false);
 
-      const result: SsoDiscoveryResult<GlobalSSOProvider> =
-        await fetchAllGlobalProviders();
+      try {
+        const result: SsoDiscoveryResult<GlobalSSOProvider> =
+          await fetchAllGlobalProviders();
 
-      setGlobalProviders(result.providers);
-      setIsLoadingGlobal(false);
+        setGlobalProviders(result.providers);
+        setGlobalProvidersFailed(
+          result.failed && result.providers.length === 0,
+        );
+      } catch {
+        setGlobalProviders([]);
+        setGlobalProvidersFailed(true);
+      } finally {
+        setIsLoadingGlobal(false);
+      }
     }, []);
 
   useEffect((): void => {
@@ -203,6 +215,11 @@ export default function SSOLoginScreen(): React.JSX.Element {
       }
 
       setProviders(result.providers);
+    } catch (err: unknown) {
+      setError(
+        getFriendlyErrorMessage(err) ||
+          "Could not reach the server to look up SSO providers. Check your connection and try again.",
+      );
     } finally {
       setIsLoadingProviders(false);
     }
@@ -240,6 +257,11 @@ export default function SSOLoginScreen(): React.JSX.Element {
       }
 
       setIsAuthenticated(true);
+    } catch (err: unknown) {
+      setError(
+        getFriendlyErrorMessage(err) ||
+          "Single sign-on could not be completed. Please try again.",
+      );
     } finally {
       setIsSSOLoading(false);
     }
@@ -347,6 +369,8 @@ export default function SSOLoginScreen(): React.JSX.Element {
           return { ...provider, projectId: parsed.projectId };
         }),
       );
+    } catch (err: unknown) {
+      setError(getFriendlyErrorMessage(err) || LINK_UNREACHABLE_MESSAGE);
     } finally {
       setIsLoadingLink(false);
     }
@@ -383,6 +407,8 @@ export default function SSOLoginScreen(): React.JSX.Element {
     } else if (isLinkStep) {
       setIsLinkStep(false);
       setError(null);
+    } else if (typeof navigation.popTo === "function") {
+      navigation.popTo("Login");
     } else {
       navigation.navigate("Login");
     }
@@ -492,6 +518,21 @@ export default function SSOLoginScreen(): React.JSX.Element {
       }
 
       if (globalProviders.length === 0) {
+        if (globalProvidersFailed) {
+          return (
+            <Banner
+              testID="sso-global-discovery-error"
+              tone="neutral"
+              icon="cloud-offline-outline"
+              message="Organization SSO options are temporarily unavailable. Enter your email below, or retry."
+              actionLabel="Retry"
+              onAction={() => {
+                void loadGlobalProviders();
+              }}
+              style={{ marginBottom: spacing.lg }}
+            />
+          );
+        }
         return null;
       }
 
@@ -544,6 +585,7 @@ export default function SSOLoginScreen(): React.JSX.Element {
             placeholder="you@example.com"
             autoCapitalize="none"
             autoCorrect={false}
+            autoComplete="email"
             keyboardType="email-address"
             textContentType="emailAddress"
             returnKeyType="go"
@@ -734,7 +776,7 @@ export default function SSOLoginScreen(): React.JSX.Element {
     <AuthLayout
       title="Sign in with your team"
       compact
-      eyebrow="SINGLE SIGN-ON"
+      eyebrow="Single sign-on"
       icon="business-outline"
       description={description}
     >

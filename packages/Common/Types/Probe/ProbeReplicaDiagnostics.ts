@@ -1,0 +1,474 @@
+/*
+ * Compact per-replica self-diagnostics reported by each Probe process on
+ * POST /alive (#12026). Stored ephemerally in Valkey (zero Postgres schema
+ * changes) so Admin Health Doctor (#12025) and Support Bundle can surface
+ * per-replica misconfiguration, missing CAP_NET_RAW / ICMP fallback,
+ * Playwright / /dev/shm issues, slot saturation, batcher drops, and
+ * event-loop stalls.
+ */
+
+export const PROBE_REPLICA_DIAGNOSTICS_FIELD: string = "diagnostics";
+
+export const PROBE_REPLICA_DIAGNOSTICS_TTL_SECONDS: number = 5 * 60;
+export const PROBE_REPLICA_DIAGNOSTICS_MAX_REPLICAS_PER_PROBE: number = 200;
+
+export const PROBE_REPLICA_DIAGNOSTICS_HIGH_EVENT_LOOP_DRIFT_MS: number = 2000;
+export const PROBE_REPLICA_DIAGNOSTICS_MIN_DEV_SHM_FREE_BYTES: number =
+  128 * 1024 * 1024;
+
+export const MAX_REPLICA_DIAGNOSTICS_ID_LENGTH: number = 128;
+export const MAX_REPLICA_DIAGNOSTICS_HOSTNAME_LENGTH: number = 255;
+export const MAX_REPLICA_DIAGNOSTICS_VERSION_LENGTH: number = 100;
+export const MAX_REPLICA_DIAGNOSTICS_ERROR_LENGTH: number = 500;
+
+/*
+ * Classic monitor batching is inverted when a probe spawns many concurrent
+ * fetch workers that each claim tiny batches (#11924): for the same total
+ * concurrency (workers * fetchLimit), it multiplies HTTP /monitor/list
+ * requests and Postgres claim queries/lock contention.
+ */
+export const INVERTED_BATCHING_MIN_WORKERS: number = 10;
+export const INVERTED_BATCHING_MAX_FETCH_LIMIT: number = 10;
+
+export function isInvertedMonitorBatching(data: {
+  monitoringWorkers: number;
+  monitorFetchLimit: number;
+}): boolean {
+  if (
+    !Number.isFinite(data.monitoringWorkers) ||
+    !Number.isFinite(data.monitorFetchLimit)
+  ) {
+    return false;
+  }
+
+  return (
+    data.monitoringWorkers > INVERTED_BATCHING_MIN_WORKERS &&
+    data.monitorFetchLimit < INVERTED_BATCHING_MAX_FETCH_LIMIT
+  );
+}
+
+export interface ProbeReplicaDiagnostics {
+  instanceId: string;
+  hostname: string;
+  reportedVersion: string | null;
+  reportedAt: string;
+  uptimeSeconds: number;
+  monitoringWorkers: number;
+  monitorFetchLimit: number;
+  invertedBatching: boolean;
+  monitorSlotsUsed: number;
+  monitorSlotsTotal: number;
+  syntheticSlotsUsed: number;
+  syntheticSlotsTotal: number;
+  syntheticWaiterCount: number;
+  syntheticRejectedCount: number;
+  devicePollSlotsUsed: number;
+  devicePollSlotsTotal: number;
+  devicePollSaturated: boolean;
+  monitorBatcherQueueSize: number;
+  monitorBatcherDroppedCount: number;
+  deviceBatcherQueueSize: number;
+  deviceBatcherDroppedCount: number;
+  eventLoopMaxDriftMs: number;
+  rssBytes: number;
+  heapUsedBytes: number;
+  icmpCapable: boolean;
+  icmpError: string | null;
+  icmpFallbackActive: boolean;
+  playwrightReady: boolean;
+  playwrightError: string | null;
+  devShmFreeBytes: number | null;
+}
+
+export enum ProbeReplicaIssueKind {
+  InvertedBatching = "inverted_batching",
+  IcmpUnavailable = "icmp_unavailable",
+  PlaywrightNotReady = "playwright_not_ready",
+  LowDevShm = "low_dev_shm",
+  SyntheticSaturated = "synthetic_saturated",
+  DevicePollSaturated = "device_poll_saturated",
+  BatcherDrops = "batcher_drops",
+  HighEventLoopDrift = "high_event_loop_drift",
+}
+
+export type ProbeReplicaIssueSeverity = "warning" | "critical";
+
+export interface ProbeReplicaIssue {
+  kind: ProbeReplicaIssueKind;
+  severity: ProbeReplicaIssueSeverity;
+  instanceId: string;
+  hostname: string;
+  summary: string;
+  recommendation: string;
+}
+
+export interface ProbeReplicaEvaluation {
+  replicaCount: number;
+  healthyReplicaCount: number;
+  unhealthyReplicaCount: number;
+  issues: Array<ProbeReplicaIssue>;
+  issueCountsByKind: Partial<Record<ProbeReplicaIssueKind, number>>;
+}
+
+export interface ProbeFleetProbeDiagnostics {
+  probeId: string;
+  probeName: string;
+  replicas: Array<ProbeReplicaDiagnostics>;
+  evaluation: ProbeReplicaEvaluation;
+}
+
+export interface ProbeFleetDiagnosticsSummary {
+  probes: Array<ProbeFleetProbeDiagnostics>;
+  totalReplicaCount: number;
+  unhealthyReplicaCount: number;
+  issueCountsByKind: Partial<Record<ProbeReplicaIssueKind, number>>;
+}
+
+function readBoundedString(value: unknown, maxLength: number): string | null {
+  if (typeof value !== "string") {
+    return null;
+  }
+
+  const trimmed: string = value.trim();
+
+  if (!trimmed) {
+    return null;
+  }
+
+  return trimmed.length > maxLength ? trimmed.slice(0, maxLength) : trimmed;
+}
+
+function readNonNegativeInteger(value: unknown, fallback: number = 0): number {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+    return fallback;
+  }
+
+  return Math.floor(value);
+}
+
+function readNullableNonNegativeInteger(value: unknown): number | null {
+  if (value === null || value === undefined) {
+    return null;
+  }
+
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+    return null;
+  }
+
+  return Math.floor(value);
+}
+
+function readIsoTimestamp(value: unknown, fallback: Date): string {
+  if (typeof value === "string" && value.trim()) {
+    const parsed: Date = new Date(value);
+
+    if (!Number.isNaN(parsed.getTime())) {
+      return parsed.toISOString();
+    }
+  }
+
+  return fallback.toISOString();
+}
+
+/*
+ * Validates and bounds a replica diagnostics snapshot sent on POST /alive or
+ * read back from Valkey. Returns null when the input is not an object or lacks
+ * a usable instanceId.
+ */
+export function parseProbeReplicaDiagnostics(
+  raw: unknown,
+  now: Date = new Date(),
+): ProbeReplicaDiagnostics | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return null;
+  }
+
+  const record: Record<string, unknown> = raw as Record<string, unknown>;
+  const instanceId: string | null = readBoundedString(
+    record["instanceId"],
+    MAX_REPLICA_DIAGNOSTICS_ID_LENGTH,
+  );
+
+  if (!instanceId) {
+    return null;
+  }
+
+  const hostname: string =
+    readBoundedString(
+      record["hostname"],
+      MAX_REPLICA_DIAGNOSTICS_HOSTNAME_LENGTH,
+    ) || "unknown";
+
+  const monitoringWorkers: number = readNonNegativeInteger(
+    record["monitoringWorkers"],
+    0,
+  );
+  const monitorFetchLimit: number = readNonNegativeInteger(
+    record["monitorFetchLimit"],
+    0,
+  );
+  const computedInverted: boolean = isInvertedMonitorBatching({
+    monitoringWorkers,
+    monitorFetchLimit,
+  });
+
+  const icmpError: string | null = readBoundedString(
+    record["icmpError"],
+    MAX_REPLICA_DIAGNOSTICS_ERROR_LENGTH,
+  );
+  const icmpCapable: boolean =
+    typeof record["icmpCapable"] === "boolean"
+      ? record["icmpCapable"]
+      : !icmpError;
+  const icmpFallbackActive: boolean =
+    typeof record["icmpFallbackActive"] === "boolean"
+      ? record["icmpFallbackActive"]
+      : false;
+
+  const playwrightError: string | null = readBoundedString(
+    record["playwrightError"],
+    MAX_REPLICA_DIAGNOSTICS_ERROR_LENGTH,
+  );
+  const playwrightReady: boolean =
+    typeof record["playwrightReady"] === "boolean"
+      ? record["playwrightReady"]
+      : !playwrightError;
+
+  return {
+    instanceId,
+    hostname,
+    reportedVersion: readBoundedString(
+      record["reportedVersion"],
+      MAX_REPLICA_DIAGNOSTICS_VERSION_LENGTH,
+    ),
+    reportedAt: readIsoTimestamp(record["reportedAt"], now),
+    uptimeSeconds: readNonNegativeInteger(record["uptimeSeconds"], 0),
+    monitoringWorkers,
+    monitorFetchLimit,
+    invertedBatching:
+      typeof record["invertedBatching"] === "boolean"
+        ? record["invertedBatching"] || computedInverted
+        : computedInverted,
+    monitorSlotsUsed: readNonNegativeInteger(record["monitorSlotsUsed"], 0),
+    monitorSlotsTotal: readNonNegativeInteger(record["monitorSlotsTotal"], 0),
+    syntheticSlotsUsed: readNonNegativeInteger(record["syntheticSlotsUsed"], 0),
+    syntheticSlotsTotal: readNonNegativeInteger(
+      record["syntheticSlotsTotal"],
+      0,
+    ),
+    syntheticWaiterCount: readNonNegativeInteger(
+      record["syntheticWaiterCount"],
+      0,
+    ),
+    syntheticRejectedCount: readNonNegativeInteger(
+      record["syntheticRejectedCount"],
+      0,
+    ),
+    devicePollSlotsUsed: readNonNegativeInteger(
+      record["devicePollSlotsUsed"],
+      0,
+    ),
+    devicePollSlotsTotal: readNonNegativeInteger(
+      record["devicePollSlotsTotal"],
+      0,
+    ),
+    devicePollSaturated: Boolean(record["devicePollSaturated"]),
+    monitorBatcherQueueSize: readNonNegativeInteger(
+      record["monitorBatcherQueueSize"],
+      0,
+    ),
+    monitorBatcherDroppedCount: readNonNegativeInteger(
+      record["monitorBatcherDroppedCount"],
+      0,
+    ),
+    deviceBatcherQueueSize: readNonNegativeInteger(
+      record["deviceBatcherQueueSize"],
+      0,
+    ),
+    deviceBatcherDroppedCount: readNonNegativeInteger(
+      record["deviceBatcherDroppedCount"],
+      0,
+    ),
+    eventLoopMaxDriftMs: readNonNegativeInteger(
+      record["eventLoopMaxDriftMs"],
+      0,
+    ),
+    rssBytes: readNonNegativeInteger(record["rssBytes"], 0),
+    heapUsedBytes: readNonNegativeInteger(record["heapUsedBytes"], 0),
+    icmpCapable,
+    icmpError,
+    icmpFallbackActive,
+    playwrightReady,
+    playwrightError,
+    devShmFreeBytes: readNullableNonNegativeInteger(record["devShmFreeBytes"]),
+  };
+}
+
+function formatMiB(bytes: number): string {
+  return `${Math.round(bytes / (1024 * 1024))}\u00A0MiB`;
+}
+
+/*
+ * Evaluates a set of probe replica diagnostics snapshots and summarizes every
+ * unhealthy replica by issue kind so Admin Health Doctor (#12025) and Support
+ * Bundle can consume probe self-diagnostics in a single call.
+ */
+export function evaluateProbeReplicaDiagnostics(
+  replicas: ReadonlyArray<ProbeReplicaDiagnostics>,
+): ProbeReplicaEvaluation {
+  const issues: Array<ProbeReplicaIssue> = [];
+  const issueCountsByKind: Partial<Record<ProbeReplicaIssueKind, number>> = {};
+  const unhealthyInstanceIds: Set<string> = new Set<string>();
+
+  const recordIssue: (issue: ProbeReplicaIssue) => void = (
+    issue: ProbeReplicaIssue,
+  ): void => {
+    issues.push(issue);
+    unhealthyInstanceIds.add(issue.instanceId);
+    issueCountsByKind[issue.kind] = (issueCountsByKind[issue.kind] || 0) + 1;
+  };
+
+  for (const replica of replicas) {
+    const inverted: boolean =
+      replica.invertedBatching ||
+      isInvertedMonitorBatching({
+        monitoringWorkers: replica.monitoringWorkers,
+        monitorFetchLimit: replica.monitorFetchLimit,
+      });
+
+    if (inverted) {
+      recordIssue({
+        kind: ProbeReplicaIssueKind.InvertedBatching,
+        severity: "warning",
+        instanceId: replica.instanceId,
+        hostname: replica.hostname,
+        summary: `Replica ${replica.hostname} uses inverted monitor batching (PROBE_MONITORING_WORKERS=${replica.monitoringWorkers}, PROBE_MONITOR_FETCH_LIMIT=${replica.monitorFetchLimit}), amplifying HTTP and Postgres claim queries.`,
+        recommendation:
+          "Raise PROBE_MONITOR_FETCH_LIMIT (for example 50) and lower PROBE_MONITORING_WORKERS (for example 5-10) to keep the same throughput with far fewer claim queries.",
+      });
+    }
+
+    if (
+      !replica.icmpCapable ||
+      replica.icmpFallbackActive ||
+      Boolean(replica.icmpError)
+    ) {
+      const detail: string = replica.icmpError ? `: ${replica.icmpError}` : ".";
+      const fallbackNote: string = replica.icmpFallbackActive
+        ? " Ping monitors are currently downgraded to TCP port 80 checks."
+        : "";
+
+      recordIssue({
+        kind: ProbeReplicaIssueKind.IcmpUnavailable,
+        severity: "warning",
+        instanceId: replica.instanceId,
+        hostname: replica.hostname,
+        summary: `Replica ${replica.hostname} cannot run native ICMP ping checks${detail}${fallbackNote}`,
+        recommendation:
+          "Grant CAP_NET_RAW (or configure net.ipv4.ping_group_range) and verify iputils-ping and outbound ICMP are allowed on the probe host.",
+      });
+    }
+
+    if (!replica.playwrightReady || Boolean(replica.playwrightError)) {
+      const detail: string = replica.playwrightError
+        ? `: ${replica.playwrightError}`
+        : ".";
+
+      recordIssue({
+        kind: ProbeReplicaIssueKind.PlaywrightNotReady,
+        severity: "warning",
+        instanceId: replica.instanceId,
+        hostname: replica.hostname,
+        summary: `Replica ${replica.hostname} Playwright browser runtime is not ready${detail}`,
+        recommendation:
+          "Verify Playwright Chromium is installed under PLAYWRIGHT_BROWSERS_PATH or run the official OneUptime Probe image.",
+      });
+    }
+
+    if (
+      replica.devShmFreeBytes !== null &&
+      replica.devShmFreeBytes < PROBE_REPLICA_DIAGNOSTICS_MIN_DEV_SHM_FREE_BYTES
+    ) {
+      recordIssue({
+        kind: ProbeReplicaIssueKind.LowDevShm,
+        severity: "warning",
+        instanceId: replica.instanceId,
+        hostname: replica.hostname,
+        summary: `Replica ${replica.hostname} has only ${formatMiB(replica.devShmFreeBytes)} free in /dev/shm (minimum recommended: ${formatMiB(PROBE_REPLICA_DIAGNOSTICS_MIN_DEV_SHM_FREE_BYTES)}), which can crash Chromium synthetic monitors.`,
+        recommendation:
+          "Increase /dev/shm to at least 256 MiB (Docker shm_size: 256m or a Kubernetes Memory-backed emptyDir volume on /dev/shm).",
+      });
+    }
+
+    const syntheticSaturated: boolean =
+      replica.syntheticRejectedCount > 0 ||
+      (replica.syntheticSlotsTotal > 0 &&
+        replica.syntheticSlotsUsed >= replica.syntheticSlotsTotal &&
+        replica.syntheticWaiterCount > 0);
+
+    if (syntheticSaturated) {
+      recordIssue({
+        kind: ProbeReplicaIssueKind.SyntheticSaturated,
+        severity: replica.syntheticRejectedCount > 0 ? "critical" : "warning",
+        instanceId: replica.instanceId,
+        hostname: replica.hostname,
+        summary: `Replica ${replica.hostname} synthetic lane is saturated (${replica.syntheticSlotsUsed}/${replica.syntheticSlotsTotal} running, ${replica.syntheticWaiterCount} waiting, ${replica.syntheticRejectedCount} rejected).`,
+        recommendation:
+          "Scale probe replicas or raise PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY and PROBE_SYNTHETIC_MONITOR_MAX_QUEUE_SIZE.",
+      });
+    }
+
+    if (replica.devicePollSaturated) {
+      recordIssue({
+        kind: ProbeReplicaIssueKind.DevicePollSaturated,
+        severity: "warning",
+        instanceId: replica.instanceId,
+        hostname: replica.hostname,
+        summary: `Replica ${replica.hostname} network-device poll slots are saturated (${replica.devicePollSlotsUsed}/${replica.devicePollSlotsTotal} in use).`,
+        recommendation:
+          "Raise PROBE_NETWORK_DEVICE_POLL_CONCURRENCY or add probe replicas to keep network-device polls on schedule.",
+      });
+    }
+
+    if (
+      replica.monitorBatcherDroppedCount > 0 ||
+      replica.deviceBatcherDroppedCount > 0
+    ) {
+      recordIssue({
+        kind: ProbeReplicaIssueKind.BatcherDrops,
+        severity: "critical",
+        instanceId: replica.instanceId,
+        hostname: replica.hostname,
+        summary: `Replica ${replica.hostname} dropped ingest reports (monitor drops: ${replica.monitorBatcherDroppedCount}, queue: ${replica.monitorBatcherQueueSize}; device drops: ${replica.deviceBatcherDroppedCount}, queue: ${replica.deviceBatcherQueueSize}).`,
+        recommendation:
+          "Check Probe-to-App connectivity, App ingest capacity, and Valkey/BullMQ queue backpressure.",
+      });
+    }
+
+    if (
+      replica.eventLoopMaxDriftMs >=
+      PROBE_REPLICA_DIAGNOSTICS_HIGH_EVENT_LOOP_DRIFT_MS
+    ) {
+      recordIssue({
+        kind: ProbeReplicaIssueKind.HighEventLoopDrift,
+        severity: "warning",
+        instanceId: replica.instanceId,
+        hostname: replica.hostname,
+        summary: `Replica ${replica.hostname} experienced ${replica.eventLoopMaxDriftMs}ms max event-loop drift, risking heartbeat and monitor timeouts.`,
+        recommendation:
+          "Give the probe more CPU headroom or reduce concurrent heavy checks per replica.",
+      });
+    }
+  }
+
+  const replicaCount: number = replicas.length;
+  const unhealthyReplicaCount: number = unhealthyInstanceIds.size;
+
+  return {
+    replicaCount,
+    healthyReplicaCount: Math.max(0, replicaCount - unhealthyReplicaCount),
+    unhealthyReplicaCount,
+    issues,
+    issueCountsByKind,
+  };
+}

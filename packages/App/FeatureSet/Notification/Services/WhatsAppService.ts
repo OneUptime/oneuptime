@@ -48,9 +48,13 @@ import NotificationDeliveryMetrics, {
   NotificationDeliveryProvider,
   NotificationDispatch,
 } from "Common/Server/Utils/Telemetry/NotificationDeliveryMetrics";
+import ServerSendingOutcomes from "Common/Server/Utils/ServerSending/ServerSendingOutcomes";
+import { ServerExtendedSendingChannel } from "Common/Types/ServerSending/ServerSendingStatus";
 
 const SENSITIVE_MESSAGE_PLACEHOLDER: string =
   "This message is sensitive and is not logged";
+
+export const WHATSAPP_API_TIMEOUT_MS: number = 30_000;
 
 export interface WhatsAppSendOptions {
   projectId?: ObjectID | undefined;
@@ -95,6 +99,7 @@ export default class WhatsAppService {
     dispatch: NotificationDispatch,
   ): Promise<void> {
     let sendError: Error | null = null;
+    let hasReachedProvider: boolean = false;
     const whatsAppLog: WhatsAppLog = new WhatsAppLog();
     /*
      * Set once the log is written, just before the message is handed to
@@ -462,6 +467,8 @@ export default class WhatsAppService {
         whatsAppLogId = createdWhatsAppLog.id || null;
       }
 
+      hasReachedProvider = true;
+
       const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
         await API.post<JSONObject>({
           url,
@@ -469,6 +476,9 @@ export default class WhatsAppService {
           headers: {
             Authorization: `Bearer ${config.accessToken}`,
             "Content-Type": "application/json",
+          },
+          options: {
+            timeout: WHATSAPP_API_TIMEOUT_MS,
           },
         });
 
@@ -520,6 +530,9 @@ export default class WhatsAppService {
       }
 
       dispatch.markSucceeded();
+      await ServerSendingOutcomes.recordSucceeded(
+        ServerExtendedSendingChannel.WhatsApp,
+      );
 
       whatsAppLog.status = WhatsAppStatus.Sent;
       whatsAppLog.statusMessage = messageId
@@ -544,6 +557,13 @@ export default class WhatsAppService {
       const errorMessage: string =
         error && error.message ? error.message.toString() : `${error}`;
       whatsAppLog.statusMessage = errorMessage;
+
+      if (hasReachedProvider) {
+        await ServerSendingOutcomes.recordFailed(
+          ServerExtendedSendingChannel.WhatsApp,
+          errorMessage,
+        );
+      }
 
       sendError = error;
     }

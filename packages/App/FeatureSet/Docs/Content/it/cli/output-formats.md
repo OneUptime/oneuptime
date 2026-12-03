@@ -24,11 +24,12 @@ flowchart TB
 | `table` | Una tabella di al massimo sei colonne; un singolo record come una riga per campo | Leggere in un terminale |
 | `json` | La risposta così come OneUptime l'ha inviata, rientrata di due spazi | Script, `jq` e file |
 | `wide` | Una tabella con una colonna per ogni campo | Confrontare molti campi a colpo d'occhio |
+| `yaml` | La risposta in formato YAML | File di configurazione e automazione leggibile |
 
 `-o` e `--json` funzionano su ogni comando, in qualsiasi punto della riga di comando. Un comando che stampa record sceglie il suo formato come mostra il diagramma. Un comando la cui risposta è una frase, come `delete` o `acknowledge`, stampa la frase, sia in un terminale sia in una pipe, a meno che `-o json` o `--json` non chieda JSON. Qualsiasi altro valore di `-o` viene rifiutato prima che una richiesta parta:
 
 ```text
-error: option '-o, --output <format>' argument 'yaml' is invalid. Allowed choices are json, table, wide.
+error: option '-o, --output <format>' argument 'xml' is invalid. Allowed choices are json, table, wide, yaml.
 ```
 
 ## Tabella

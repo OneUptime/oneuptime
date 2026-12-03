@@ -19,10 +19,11 @@ import {
 import { ProjectProvider, useActiveProject } from "../hooks/useProject";
 import { fetchProjects } from "../api/projects";
 import { makeListResponse, makeProject } from "../__tests__/testSupport";
+import { Ionicons } from "@expo/vector-icons";
 import ProjectSwitcher, { ProjectSwitcherHost } from "./ProjectSwitcher";
 import { ThemeProvider } from "../theme";
 import { darkColors, lightColors, type ColorTokens } from "../theme/colors";
-import { radius } from "../theme/tokens";
+import { radius, typography } from "../theme/tokens";
 import type { ProjectItem } from "../api/types";
 
 let mockSystemScheme: "light" | "dark" | null = "light";
@@ -268,6 +269,12 @@ function flatStyle(element: Element): ViewStyle {
   return StyleSheet.flatten(element.props.style) as ViewStyle;
 }
 
+/** The character the icon font draws for an icon name. */
+function glyphFor(name: keyof typeof Ionicons.glyphMap): string {
+  const glyph: string | number = Ionicons.glyphMap[name];
+  return typeof glyph === "string" ? glyph : String.fromCodePoint(glyph);
+}
+
 async function showInTheme(): Promise<void> {
   jest.spyOn(Appearance, "setColorScheme").mockImplementation(() => {
     return undefined;
@@ -289,7 +296,7 @@ async function showInTheme(): Promise<void> {
   await screen.findByLabelText(`Switch project, current project ${first.name}`);
 }
 
-describe("The header pill", () => {
+describe("The header title", () => {
   test("shows the active project's two-letter initials beside its name", async () => {
     await show();
     const pill: ReturnType<typeof within> = within(
@@ -299,8 +306,20 @@ describe("The header pill", () => {
     expect(
       within(screen.getByTestId("project-switcher-avatar")).getByText("AP"),
     ).toBeTruthy();
-    expect(pill.getByText("Project")).toBeTruthy();
     expect(pill.getByText(first.name).props.numberOfLines).toBe(1);
+  });
+
+  test("carries no caption: the chevron and its spoken name say what it does", async () => {
+    await show();
+
+    expect(
+      within(screen.getByTestId("project-switcher")).queryByText("Project"),
+    ).toBeNull();
+    expect(
+      screen.getByRole("button", {
+        name: `Switch project, current project ${first.name}`,
+      }),
+    ).toBeTruthy();
   });
 
   test("uses a single initial for a one-word project and skips punctuation", async () => {
@@ -342,17 +361,26 @@ describe("The header pill", () => {
     ).toBeNull();
   });
 
-  test("is drawn from light tokens by default", async () => {
+  test("is drawn from light tokens by default, as a frameless title", async () => {
     await show();
 
-    expect(screen.getByTestId("project-switcher")).toHaveStyle({
-      backgroundColor: lightColors.backgroundElevated,
-      borderColor: lightColors.borderSubtle,
-      borderRadius: radius.pill,
+    const style: ViewStyle = flatStyle(screen.getByTestId("project-switcher"));
+    expect(style).toMatchObject({
+      backgroundColor: "transparent",
+      borderRadius: radius.md,
       minHeight: 44,
     });
+    expect(style.borderWidth).toBeUndefined();
+    expect(style.boxShadow).toBeUndefined();
     expect(screen.getByTestId("project-switcher-avatar")).toHaveStyle({
       backgroundColor: lightColors.actionPrimary,
+      borderRadius: 8,
+    });
+    expect(
+      within(screen.getByTestId("project-switcher")).getByText(first.name),
+    ).toHaveStyle({
+      fontSize: typography.headline.fontSize,
+      color: lightColors.textPrimary,
     });
     expect(screen.getByText("AP")).toHaveStyle({
       color: lightColors.textInverse,
@@ -381,11 +409,10 @@ describe("The header pill", () => {
       expect(screen.getByTestId("project-switcher-avatar")).toHaveStyle({
         width: 24,
         height: 24,
-        borderRadius: 12,
+        borderRadius: 7,
       });
-      // The name stays, on one line; the "Project" caption above it goes.
+      // The name stays, on one line.
       expect(within(pill).getByText(first.name).props.numberOfLines).toBe(1);
-      expect(within(pill).queryByText("Project")).toBeNull();
       expect(
         screen.getByRole("button", {
           name: `Switch project, current project ${first.name}`,
@@ -394,7 +421,7 @@ describe("The header pill", () => {
     },
   );
 
-  test("a window of ordinary height keeps the full pill with its caption", async () => {
+  test("a window of ordinary height keeps the full-size title", async () => {
     jest
       .spyOn(Dimensions, "get")
       .mockReturnValue({ width: 951, height: 669, scale: 3, fontScale: 1 });
@@ -403,10 +430,9 @@ describe("The header pill", () => {
     const pill: ReturnType<typeof screen.getByTestId> =
       screen.getByTestId("project-switcher");
     expect(flatStyle(pill).minHeight).toBe(44);
-    expect(within(pill).getByText("Project")).toBeTruthy();
     expect(screen.getByTestId("project-switcher-avatar")).toHaveStyle({
-      width: 32,
-      height: 32,
+      width: 28,
+      height: 28,
     });
   });
 
@@ -437,7 +463,7 @@ describe("The header pill", () => {
 });
 
 describe("The project sheet", () => {
-  test("marks the current project with an accent row and filled avatar", async () => {
+  test("marks the current project with a tinted row, a filled mark and a tick", async () => {
     await show();
     await fireEvent.press(screen.getByTestId("project-switcher"));
 
@@ -449,23 +475,23 @@ describe("The project sheet", () => {
     );
     expect(selected).toHaveStyle({
       backgroundColor: lightColors.cardAccent,
-      borderColor: lightColors.actionPrimary,
-      borderWidth: 2,
     });
     expect(other).toHaveStyle({
-      backgroundColor: lightColors.backgroundElevated,
-      borderColor: lightColors.borderSubtle,
-      borderWidth: 1,
+      backgroundColor: "transparent",
     });
     expect(within(selected).getByText("Current project")).toHaveStyle({
-      color: lightColors.actionPrimary,
+      color: lightColors.textSecondary,
     });
     expect(within(other).queryByText("Current project")).toBeNull();
     expect(within(selected).getByText("AP")).toBeTruthy();
     expect(within(other).getByText("BS")).toBeTruthy();
+    expect(within(selected).getByText(glyphFor("checkmark"))).toHaveStyle({
+      color: lightColors.actionPrimary,
+    });
+    expect(within(other).queryByText(glyphFor("checkmark"))).toBeNull();
   });
 
-  test("the thicker selected border does not shift the row's content", async () => {
+  test("the current row and the others keep the same padding, so nothing shifts when the choice moves", async () => {
     await show();
     await fireEvent.press(screen.getByTestId("project-switcher"));
 
@@ -475,12 +501,10 @@ describe("The project sheet", () => {
     const other: ViewStyle = flatStyle(
       screen.getByTestId(`project-switcher-option-${second._id}`),
     );
-    expect(
-      Number(selected.paddingHorizontal) + Number(selected.borderWidth),
-    ).toBe(Number(other.paddingHorizontal) + Number(other.borderWidth));
-    expect(
-      Number(selected.paddingVertical) + Number(selected.borderWidth),
-    ).toBe(Number(other.paddingVertical) + Number(other.borderWidth));
+    expect(selected.paddingHorizontal).toBe(other.paddingHorizontal);
+    expect(selected.paddingVertical).toBe(other.paddingVertical);
+    expect(selected.borderWidth).toBeUndefined();
+    expect(other.borderWidth).toBeUndefined();
   });
 
   test("an account with no projects is told how to get one", async () => {
@@ -551,11 +575,9 @@ describe("In dark mode", () => {
     );
     expect(selected).toHaveStyle({
       backgroundColor: colors.cardAccent,
-      borderColor: colors.actionPrimary,
     });
     expect(other).toHaveStyle({
-      backgroundColor: colors.backgroundElevated,
-      borderColor: colors.borderSubtle,
+      backgroundColor: "transparent",
     });
     expect(
       screen.getByTestId(`project-switcher-option-avatar-${first._id}`),
@@ -565,9 +587,9 @@ describe("In dark mode", () => {
     });
     expect(
       screen.getByTestId(`project-switcher-option-avatar-${second._id}`),
-    ).toHaveStyle({ backgroundColor: colors.cardAccent });
+    ).toHaveStyle({ backgroundColor: colors.backgroundTertiary });
     expect(within(other).getByText("BS")).toHaveStyle({
-      color: colors.actionPrimary,
+      color: colors.textSecondary,
     });
     expect(within(other).getByText(second.name)).toHaveStyle({
       color: colors.textPrimary,
@@ -577,14 +599,10 @@ describe("In dark mode", () => {
     });
   }
 
-  test("the header pill follows a dark device", async () => {
+  test("the header title follows a dark device", async () => {
     mockSystemScheme = "dark";
     await showInTheme();
 
-    expect(screen.getByTestId("project-switcher")).toHaveStyle({
-      backgroundColor: darkColors.backgroundElevated,
-      borderColor: darkColors.borderSubtle,
-    });
     expect(screen.getByTestId("project-switcher-avatar")).toHaveStyle({
       backgroundColor: darkColors.actionPrimary,
     });
@@ -594,9 +612,6 @@ describe("In dark mode", () => {
     expect(
       within(screen.getByTestId("project-switcher")).getByText(first.name),
     ).toHaveStyle({ color: darkColors.textPrimary });
-    expect(
-      within(screen.getByTestId("project-switcher")).getByText("Project"),
-    ).toHaveStyle({ color: darkColors.textSecondary });
   });
 
   test("the sheet, rows and avatars use dark tokens", async () => {
@@ -616,9 +631,9 @@ describe("In dark mode", () => {
     await showInTheme();
 
     await waitFor(() => {
-      expect(screen.getByTestId("project-switcher")).toHaveStyle({
-        backgroundColor: darkColors.backgroundElevated,
-      });
+      expect(
+        within(screen.getByTestId("project-switcher")).getByText(first.name),
+      ).toHaveStyle({ color: darkColors.textPrimary });
     });
     await fireEvent.press(screen.getByTestId("project-switcher"));
     expectSheetColors(darkColors);

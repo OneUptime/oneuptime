@@ -368,10 +368,11 @@ test.describe("Project Settings > AI > External MCP Servers", () => {
      * cards: the same left edge and width, each under the one before, and
      * each card's description on one line.
      */
-    const boxes: Array<{ x: number; y: number; width: number }> = [];
-    for (const [value] of AUTH_CARDS_IN_ORDER) {
-      boxes.push((await card(page, value).boundingBox())!);
-    }
+    const boxes: Array<FrameBox> = await boxesInOneFrame(
+      AUTH_CARDS_IN_ORDER.map(([value]: [string, string]): Locator => {
+        return card(page, value);
+      }),
+    );
     for (const box of boxes.slice(1)) {
       expect(Math.abs(box.x - boxes[0]!.x)).toBeLessThanOrEqual(1);
       expect(Math.abs(box.width - boxes[0]!.width)).toBeLessThanOrEqual(1);

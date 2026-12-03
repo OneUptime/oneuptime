@@ -194,6 +194,16 @@ export const CREATE_BUTTONS: Readonly<Record<string, ReadonlyArray<string>>> = {
 };
 
 /*
+ * The Session Replay other-sessions step buttons are icon-only chevron buttons
+ * (ReplayHeader.tsx uses "Older session" / "Newer session" aria-labels, not the
+ * "Older" date-bucket key added to Dashboard locales for Ask AI history).
+ */
+export const SESSION_REPLAY_ICON_STEP_NAMES: ReadonlyArray<string> = [
+  "Older",
+  "Newer",
+];
+
+/*
  * The Session Replay storage budget alerts, as a recommendation card names
  * them (RumAlertTemplates.ts): drawn as the template writes them.
  */
@@ -277,8 +287,7 @@ export const KEPT_AS_WRITTEN: Readonly<Record<string, ReadonlyArray<string>>> =
     [SESSION_REPLAY]: [
       "⋯",
       "View session replay",
-      "Older",
-      "Newer",
+      ...SESSION_REPLAY_ICON_STEP_NAMES,
       "1:1",
       "?",
       ...SESSION_REPLAY_BUDGET_RECOMMENDATION_NAMES,

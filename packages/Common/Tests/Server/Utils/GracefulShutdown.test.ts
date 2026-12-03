@@ -63,8 +63,8 @@ interface MutableGracefulShutdown {
   started: Promise<void> | null;
   resolveStarted: (() => void) | null;
   signalListenersInstalled: boolean;
-  perHandlerTimeoutMs: number;
-  overallTimeoutMs: number;
+  perHandlerTimeoutMs: number | null;
+  overallTimeoutMs: number | null;
 }
 
 type ExitSpy = SpyInstance<(code?: number) => never>;
@@ -615,6 +615,89 @@ describe("GracefulShutdown", () => {
       expect(ShutdownPriority.DataStores).toBeLessThan(
         ShutdownPriority.Telemetry,
       );
+    });
+  });
+
+  describe("configurable timeouts", () => {
+    test("defaults align with Kubernetes 60s terminationGracePeriodSeconds (15s handler, 45s overall)", () => {
+      expect(GracefulShutdown.resolveTimeoutsFromEnv({})).toEqual({
+        perHandlerTimeoutMs: 15_000,
+        overallTimeoutMs: 45_000,
+      });
+    });
+
+    test("respects valid env overrides and clamps extreme values", () => {
+      expect(
+        GracefulShutdown.resolveTimeoutsFromEnv({
+          GRACEFUL_SHUTDOWN_HANDLER_TIMEOUT_MS: "20000",
+          GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS: "55000",
+        }),
+      ).toEqual({
+        perHandlerTimeoutMs: 20_000,
+        overallTimeoutMs: 55_000,
+      });
+
+      // Lower clamps
+      expect(
+        GracefulShutdown.resolveTimeoutsFromEnv({
+          GRACEFUL_SHUTDOWN_HANDLER_TIMEOUT_MS: "100",
+          GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS: "1000",
+        }),
+      ).toEqual({
+        perHandlerTimeoutMs: 1_000,
+        overallTimeoutMs: 5_000,
+      });
+
+      // Upper clamps
+      expect(
+        GracefulShutdown.resolveTimeoutsFromEnv({
+          GRACEFUL_SHUTDOWN_HANDLER_TIMEOUT_MS: "9999999",
+          GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS: "9999999",
+        }),
+      ).toEqual({
+        perHandlerTimeoutMs: 120_000,
+        overallTimeoutMs: 300_000,
+      });
+    });
+
+    test("caps perHandlerTimeoutMs at overallTimeoutMs and falls back on malformed values", () => {
+      expect(
+        GracefulShutdown.resolveTimeoutsFromEnv({
+          GRACEFUL_SHUTDOWN_HANDLER_TIMEOUT_MS: "40000",
+          GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS: "10000",
+        }),
+      ).toEqual({
+        perHandlerTimeoutMs: 10_000,
+        overallTimeoutMs: 10_000,
+      });
+
+      expect(
+        GracefulShutdown.resolveTimeoutsFromEnv({
+          GRACEFUL_SHUTDOWN_HANDLER_TIMEOUT_MS: "30s",
+          GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS: "abc",
+        }),
+      ).toEqual({
+        perHandlerTimeoutMs: 15_000,
+        overallTimeoutMs: 45_000,
+      });
+    });
+
+    test("reloadTimeoutsFromEnv updates active static timeouts", () => {
+      GracefulShutdown.reloadTimeoutsFromEnv({
+        GRACEFUL_SHUTDOWN_HANDLER_TIMEOUT_MS: "12000",
+        GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS: "40000",
+      });
+
+      expect(GracefulShutdown.getPerHandlerTimeoutMs()).toBe(12_000);
+      expect(GracefulShutdown.getOverallTimeoutMs()).toBe(40_000);
+    });
+
+    test("resolves timeouts lazily on first read when uninitialized", () => {
+      internals.perHandlerTimeoutMs = null;
+      internals.overallTimeoutMs = null;
+
+      expect(GracefulShutdown.getPerHandlerTimeoutMs()).toBe(15_000);
+      expect(GracefulShutdown.getOverallTimeoutMs()).toBe(45_000);
     });
   });
 });

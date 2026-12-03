@@ -1,4 +1,5 @@
 import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
+import Route from "Common/Types/API/Route";
 import BadDataException from "Common/Types/Exception/BadDataException";
 import { ErrorFunction, VoidFunction } from "Common/Types/FunctionTypes";
 import IconProp from "Common/Types/Icon/IconProp";
@@ -25,17 +26,20 @@ import {
 import { VALUE_CHANGE_RESULT_LABELS } from "Common/UI/Components/BulkUpdate/ValueChangeActions";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import { joinSentences } from "Common/UI/Components/DeleteConfirmation/DeleteConsequences";
+import ErrorLine from "Common/UI/Components/ErrorMessage/ErrorLine";
 import { REFRESH_SIDEBAR_COUNT_EVENT } from "Common/UI/Components/SideMenu/CountModelSideMenuItem";
 import API from "Common/UI/Utils/API/API";
 import DropdownUtil from "Common/UI/Utils/Dropdown";
 import GlobalEvents from "Common/UI/Utils/GlobalEvents";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
 import { getRecordDisplayName } from "Common/UI/Utils/ModelDisplayName";
+import Navigation from "Common/UI/Utils/Navigation";
 import PermissionGate, {
   ModelAction,
   PermissionGateResult,
 } from "Common/UI/Utils/PermissionGate";
 import ProjectUtil from "Common/UI/Utils/Project";
+import Toast from "Common/UI/Utils/Toast";
 import {
   TemplateValue,
   translatableTerm,
@@ -118,6 +122,17 @@ export interface EventStateActionsConfig<T extends BaseModel> {
   getItemName?: ((item: T) => string) | undefined;
   // Told once records moved (after the list is read again).
   onChanged?: (() => void) | undefined;
+  /*
+   * Active triage queues ("Active Incidents", "Active Alerts"): promote
+   * Acknowledge to a direct 1-click primary row action with instant state
+   * transition and a confirmation toast offering an "Add note" CTA.
+   */
+  isInstantRowAcknowledge?: boolean | undefined;
+  /*
+   * Optional route opened when the responder clicks "Add note" in the
+   * 1-click Acknowledge confirmation toast.
+   */
+  getAddNoteRoute?: ((item: T) => Route | null) | undefined;
 }
 
 export interface EventStateActionsResult<T extends BaseModel> {
@@ -188,6 +203,10 @@ function useEventStateActions<T extends BaseModel>(
   // A row's move in flight: a second press of the dialog's button waits.
   const isRowMoveRunning: React.MutableRefObject<boolean> =
     useRef<boolean>(false);
+  // Per-row in-flight guard for 1-click instant Acknowledge on active queues.
+  const rowAckInFlightRef: React.MutableRefObject<Set<string>> = useRef<
+    Set<string>
+  >(new Set());
   // The same, drawn: the dialog's button is busy while the move is written.
   const [isRowMoving, setIsRowMoving] = useState<boolean>(false);
 
@@ -575,6 +594,102 @@ function useEventStateActions<T extends BaseModel>(
     afterMoves({ scope: "bulk" });
   };
 
+  const getInstantAcknowledgeCopy: () => {
+    success: string;
+    error: string;
+  } = (): { success: string; error: string } => {
+    if (config.kind === EventStateKind.Incident) {
+      return {
+        success: "Incident acknowledged",
+        error: "Could not acknowledge incident",
+      };
+    }
+
+    if (config.kind === EventStateKind.Alert) {
+      return {
+        success: "Alert acknowledged",
+        error: "Could not acknowledge alert",
+      };
+    }
+
+    return {
+      success: "Episode acknowledged",
+      error: "Could not acknowledge episode",
+    };
+  };
+
+  /*
+   * Direct 1-click Acknowledge from an active queue row: transitions state
+   * immediately without a confirmation dialog and offers an "Add note" CTA in
+   * the toast, matching single Incident/Alert instant Acknowledge.
+   */
+  const acknowledgeRowImmediately: (data: {
+    item: T;
+    target: EventStateLike;
+    context?: RowActionContext | undefined;
+  }) => Promise<void> = async (data: {
+    item: T;
+    target: EventStateLike;
+    context?: RowActionContext | undefined;
+  }): Promise<void> => {
+    const rowId: string = data.item.id?.toString() || "";
+    const targetStateId: string = getStateId(data.target);
+
+    if (!rowId || !targetStateId || rowAckInFlightRef.current.has(rowId)) {
+      return;
+    }
+
+    rowAckInFlightRef.current.add(rowId);
+    const copy: { success: string; error: string } =
+      getInstantAcknowledgeCopy();
+
+    try {
+      const outcome: BulkItemOutcome = await moveOne({
+        item: data.item,
+        targetStateId: targetStateId,
+        targetStateName: data.target.name || "",
+        move: EventStateQuickMove.Acknowledge,
+        submitted: {
+          stateId: new ObjectID(targetStateId),
+          shouldStatusPageSubscribersBeNotified: true,
+        },
+        readCurrent: readOne,
+      });
+
+      if ("reason" in outcome) {
+        afterMoves({ scope: "row", context: data.context });
+        Toast.info(outcome.reason);
+        return;
+      }
+
+      afterMoves({ scope: "row", context: data.context });
+
+      const addNoteRoute: Route | null = config.getAddNoteRoute
+        ? config.getAddNoteRoute(data.item)
+        : null;
+
+      Toast.success(
+        tx(copy.success),
+        addNoteRoute
+          ? {
+              action: {
+                title: tx("Add note"),
+                onClick: () => {
+                  Navigation.navigate(addNoteRoute);
+                },
+              },
+            }
+          : undefined,
+      );
+    } catch (err: unknown) {
+      Toast.error(tx(copy.error), {
+        description: <ErrorLine message={API.getFriendlyMessage(err)} />,
+      });
+    } finally {
+      rowAckInFlightRef.current.delete(rowId);
+    }
+  };
+
   const rowActions: Array<ActionButtonSchema<T>> = [];
   const bulkActions: Array<BulkActionButtonSchema<T>> = [];
 
@@ -591,14 +706,24 @@ function useEventStateActions<T extends BaseModel>(
     }
 
     const title: string = getQuickMoveTitle(move, target);
+    const isInstantAckAction: boolean = Boolean(
+      config.isInstantRowAcknowledge &&
+        move === EventStateQuickMove.Acknowledge,
+    );
 
     rowActions.push({
       title: title,
       icon: QUICK_MOVE_ICONS[move],
       buttonStyleType: ButtonStyleType.OUTLINE,
       menuGroup: ActionMenuGroup.Change,
-      // In the ⋯ menu: the row's one button stays View.
-      placement: ActionButtonPlacement.MoreMenu,
+      /*
+       * On active triage queues, promote Acknowledge to a direct 1-click row
+       * button when allowed; keep it in ⋯ everywhere else (or when locked).
+       */
+      placement:
+        isInstantAckAction && !rowLock.disabled
+          ? ActionButtonPlacement.Primary
+          : ActionButtonPlacement.MoreMenu,
       isVisible: (item: T): boolean => {
         return isQuickMoveOffered({
           definition: definition,
@@ -614,6 +739,17 @@ function useEventStateActions<T extends BaseModel>(
         _onError: ErrorFunction,
         context?: RowActionContext | undefined,
       ): void => {
+        if (isInstantAckAction) {
+          void acknowledgeRowImmediately({
+            item: item,
+            target: target,
+            context: context,
+          }).finally(() => {
+            onCompleteAction();
+          });
+          return;
+        }
+
         setDialogError("");
         setDialog({
           scope: "row",

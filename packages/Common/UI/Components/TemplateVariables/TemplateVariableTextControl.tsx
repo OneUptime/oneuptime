@@ -27,8 +27,26 @@ import React, {
   FunctionComponent,
   ReactElement,
   ReactNode,
+  useEffect,
   useRef,
 } from "react";
+
+export interface TemplateVariableTextControlHandlers {
+  onInput: (event: React.FormEvent<HTMLDivElement>) => void;
+  onKeyDownCapture: (event: React.KeyboardEvent<HTMLDivElement>) => void;
+  onKeyUp: (event: React.KeyboardEvent<HTMLDivElement>) => void;
+  onMouseUp: (event: React.MouseEvent<HTMLDivElement>) => void;
+  onFocus: (event: React.FocusEvent<HTMLDivElement>) => void;
+  onBlur: (event: React.FocusEvent<HTMLDivElement>) => void;
+}
+
+export interface TemplateVariableTextControlAttachmentProps {
+  groups: TemplateVariableGroups;
+  description?: string | ReactElement | undefined;
+  listChildren?: ReactNode | undefined;
+  wrapperRef: React.RefObject<HTMLDivElement | null>;
+  handlersRef: React.MutableRefObject<TemplateVariableTextControlHandlers | null>;
+}
 
 export interface TemplateVariableTextControlProps {
   groups: TemplateVariableGroups;
@@ -51,16 +69,13 @@ const CARET_KEYS: Array<string> = [
   "PageDown",
 ];
 
-const TemplateVariableTextControl: FunctionComponent<
-  TemplateVariableTextControlProps
-> = (props: TemplateVariableTextControlProps): ReactElement => {
-  const wrapperRef: React.MutableRefObject<HTMLDivElement | null> =
-    useRef<HTMLDivElement | null>(null);
-
+export const TemplateVariableTextControlAttachment: FunctionComponent<
+  TemplateVariableTextControlAttachmentProps
+> = (props: TemplateVariableTextControlAttachmentProps): ReactElement => {
   const typing: TemplateVariableTyping = useTemplateVariableTyping({
     groups: props.groups,
     getControl: (): TextControl | null => {
-      return findTextControl(wrapperRef.current);
+      return findTextControl(props.wrapperRef.current);
     },
     isEnabled: countTemplateVariables(props.groups) > 0,
   });
@@ -69,48 +84,66 @@ const TemplateVariableTextControl: FunctionComponent<
   const isFromControl: (target: EventTarget | null) => boolean = (
     target: EventTarget | null,
   ): boolean => {
-    return Boolean(target) && target === findTextControl(wrapperRef.current);
+    return (
+      Boolean(target) && target === findTextControl(props.wrapperRef.current)
+    );
   };
+
+  /*
+   * Keep the wrapper's delegated handlers fresh on every render so the
+   * wrapper <div> around the field's control never remounts when this lazy
+   * chunk arrives.
+   */
+  props.handlersRef.current = {
+    onInput: (event: React.FormEvent<HTMLDivElement>): void => {
+      if (isFromControl(event.target)) {
+        typing.handleInput();
+      }
+    },
+    onKeyDownCapture: (event: React.KeyboardEvent<HTMLDivElement>): void => {
+      if (isFromControl(event.target) && typing.handleKeyDown(event)) {
+        event.stopPropagation();
+      }
+    },
+    onKeyUp: (event: React.KeyboardEvent<HTMLDivElement>): void => {
+      if (isFromControl(event.target) && CARET_KEYS.includes(event.key)) {
+        typing.handleCaretMove();
+      }
+    },
+    onMouseUp: (event: React.MouseEvent<HTMLDivElement>): void => {
+      if (isFromControl(event.target)) {
+        typing.handleCaretMove();
+      }
+    },
+    onFocus: (event: React.FocusEvent<HTMLDivElement>): void => {
+      if (isFromControl(event.target)) {
+        typing.handleFocus();
+      }
+    },
+    onBlur: (event: React.FocusEvent<HTMLDivElement>): void => {
+      if (isFromControl(event.target)) {
+        typing.handleBlur();
+      }
+    },
+  };
+
+  useEffect(() => {
+    // If the user already focused the field before this chunk arrived, track its cursor.
+    const control: TextControl | null = findTextControl(
+      props.wrapperRef.current,
+    );
+
+    if (control && document.activeElement === control) {
+      typing.handleFocus();
+    }
+
+    return () => {
+      props.handlersRef.current = null;
+    };
+  }, [props.handlersRef, props.wrapperRef]);
 
   return (
     <>
-      <div
-        ref={wrapperRef}
-        data-testid={props.dataTestId}
-        onInput={(event: React.FormEvent<HTMLDivElement>) => {
-          if (isFromControl(event.target)) {
-            typing.handleInput();
-          }
-        }}
-        onKeyDownCapture={(event: React.KeyboardEvent<HTMLDivElement>) => {
-          if (isFromControl(event.target) && typing.handleKeyDown(event)) {
-            event.stopPropagation();
-          }
-        }}
-        onKeyUp={(event: React.KeyboardEvent<HTMLDivElement>) => {
-          if (isFromControl(event.target) && CARET_KEYS.includes(event.key)) {
-            typing.handleCaretMove();
-          }
-        }}
-        onMouseUp={(event: React.MouseEvent<HTMLDivElement>) => {
-          if (isFromControl(event.target)) {
-            typing.handleCaretMove();
-          }
-        }}
-        onFocus={(event: React.FocusEvent<HTMLDivElement>) => {
-          if (isFromControl(event.target)) {
-            typing.handleFocus();
-          }
-        }}
-        onBlur={(event: React.FocusEvent<HTMLDivElement>) => {
-          if (isFromControl(event.target)) {
-            typing.handleBlur();
-          }
-        }}
-      >
-        {props.children}
-      </div>
-
       {typing.popup}
 
       <TemplateVariablesList
@@ -121,6 +154,52 @@ const TemplateVariableTextControl: FunctionComponent<
       >
         {props.listChildren}
       </TemplateVariablesList>
+    </>
+  );
+};
+
+const TemplateVariableTextControl: FunctionComponent<
+  TemplateVariableTextControlProps
+> = (props: TemplateVariableTextControlProps): ReactElement => {
+  const wrapperRef: React.MutableRefObject<HTMLDivElement | null> =
+    useRef<HTMLDivElement | null>(null);
+  const handlersRef: React.MutableRefObject<TemplateVariableTextControlHandlers | null> =
+    useRef<TemplateVariableTextControlHandlers | null>(null);
+
+  return (
+    <>
+      <div
+        ref={wrapperRef}
+        data-testid={props.dataTestId}
+        onInput={(event: React.FormEvent<HTMLDivElement>) => {
+          handlersRef.current?.onInput(event);
+        }}
+        onKeyDownCapture={(event: React.KeyboardEvent<HTMLDivElement>) => {
+          handlersRef.current?.onKeyDownCapture(event);
+        }}
+        onKeyUp={(event: React.KeyboardEvent<HTMLDivElement>) => {
+          handlersRef.current?.onKeyUp(event);
+        }}
+        onMouseUp={(event: React.MouseEvent<HTMLDivElement>) => {
+          handlersRef.current?.onMouseUp(event);
+        }}
+        onFocus={(event: React.FocusEvent<HTMLDivElement>) => {
+          handlersRef.current?.onFocus(event);
+        }}
+        onBlur={(event: React.FocusEvent<HTMLDivElement>) => {
+          handlersRef.current?.onBlur(event);
+        }}
+      >
+        {props.children}
+      </div>
+
+      <TemplateVariableTextControlAttachment
+        groups={props.groups}
+        description={props.description}
+        listChildren={props.listChildren}
+        wrapperRef={wrapperRef}
+        handlersRef={handlersRef}
+      />
     </>
   );
 };

@@ -12,6 +12,7 @@ import {
   test,
 } from "@jest/globals";
 import IPv4 from "Common/Types/IP/IPv4";
+import IPv6 from "Common/Types/IP/IPv6";
 import ProbeAttempt from "Common/Types/Probe/ProbeAttempt";
 import Sleep from "Common/Types/Sleep";
 import ping from "ping";
@@ -199,4 +200,149 @@ test("recovers after a timed-out ping and keeps the failed attempt", async () =>
   expect(response?.probeAttempts?.[1]?.isOnline).toBe(true);
   expect(probeSpy).toHaveBeenCalledTimes(2);
   expect(sleepSpy).toHaveBeenCalledTimes(1);
+});
+
+describe("PingMonitor.ping fast-fail on permanent probe infra errors (#12027)", () => {
+  test.each([
+    ["Operation not permitted", "ping: socket: Operation not permitted\n"],
+    ["missing CAP_NET_RAW", "ping: missing CAP_NET_RAW capability\n"],
+    ["missing ping binary", "ping: not found\n"],
+    ["spawn ENOENT in output", "spawn /bin/ping ENOENT\n"],
+    ["permission denied", "ping: permission denied\n"],
+  ])(
+    "fails fast in 1 attempt with 0 sleeps on %s even when retry=4",
+    async (_label: string, output: string) => {
+      probeSpy.mockResolvedValue(
+        makePingResult({
+          alive: false,
+          output,
+          time: "unknown",
+          times: [],
+          min: "unknown",
+          max: "unknown",
+          avg: "unknown",
+          stddev: "unknown",
+          packetLoss: "unknown",
+        }),
+      );
+
+      const response: PingResponse | null = await PingMonitor.ping(
+        new IPv4("10.0.0.5"),
+        { retry: 4, isOnlineCheckRequest: true },
+      );
+
+      expect(response?.isOnline).toBe(false);
+      expect(probeSpy).toHaveBeenCalledTimes(1);
+      expect(response?.totalAttempts).toBe(1);
+      expect(sleepSpy).not.toHaveBeenCalled();
+      expect(response?.failureCause).toContain("ICMP ping is not usable");
+    },
+  );
+
+  test.each([
+    [
+      "IPv6 Cannot assign requested address",
+      "ping6: connect: Cannot assign requested address\n",
+    ],
+    [
+      "IPv6 disabled in kernel",
+      "ping6: socket: Address family not supported by protocol\n",
+    ],
+    ["IPv6 Network is unreachable", "ping6: connect: Network is unreachable\n"],
+  ])(
+    "fails fast in 1 attempt with 0 sleeps on missing IPv6 (%s) even when retry=4",
+    async (_label: string, output: string) => {
+      probeSpy.mockResolvedValue(
+        makePingResult({
+          inputHost: "2001:db8::1",
+          host: "2001:db8::1",
+          numeric_host: "2001:db8::1",
+          alive: false,
+          output,
+          time: "unknown",
+          times: [],
+          min: "unknown",
+          max: "unknown",
+          avg: "unknown",
+          stddev: "unknown",
+          packetLoss: "unknown",
+        }),
+      );
+
+      const response: PingResponse | null = await PingMonitor.ping(
+        new IPv6("2001:db8::1"),
+        { retry: 4, isOnlineCheckRequest: true },
+      );
+
+      expect(response?.isOnline).toBe(false);
+      expect(probeSpy).toHaveBeenCalledTimes(1);
+      expect(response?.totalAttempts).toBe(1);
+      expect(sleepSpy).not.toHaveBeenCalled();
+      expect(response?.failureCause).toContain(
+        "This probe cannot send IPv6 traffic",
+      );
+    },
+  );
+
+  test.each([
+    [
+      "ENOENT error code",
+      Object.assign(new Error("spawn ping ENOENT"), { code: "ENOENT" }),
+    ],
+    [
+      "EPERM error code",
+      Object.assign(new Error("socket failed"), { code: "EPERM" }),
+    ],
+    [
+      "EACCES error code",
+      Object.assign(new Error("permission denied"), { code: "EACCES" }),
+    ],
+    [
+      "EAFNOSUPPORT error code",
+      Object.assign(new Error("address family unsupported"), {
+        code: "EAFNOSUPPORT",
+      }),
+    ],
+    ["CAP_NET_RAW message", new Error("Missing CAP_NET_RAW capability")],
+  ])(
+    "fails fast when ping.promise.probe rejects with %s even when retry=4",
+    async (_label: string, err: Error) => {
+      probeSpy.mockRejectedValue(err);
+
+      const response: PingResponse | null = await PingMonitor.ping(
+        new IPv4("10.0.0.5"),
+        { retry: 4, isOnlineCheckRequest: true },
+      );
+
+      expect(response?.isOnline).toBe(false);
+      expect(probeSpy).toHaveBeenCalledTimes(1);
+      expect(response?.totalAttempts).toBe(1);
+      expect(sleepSpy).not.toHaveBeenCalled();
+    },
+  );
+
+  test("still retries transient failures like uncertain IPv4 No route to host and DNS failures", async () => {
+    probeSpy.mockResolvedValue(
+      makePingResult({
+        alive: false,
+        output: "ping: sendto: No route to host\n",
+        time: "unknown",
+        times: [],
+        min: "unknown",
+        max: "unknown",
+        avg: "unknown",
+        stddev: "unknown",
+        packetLoss: "unknown",
+      }),
+    );
+
+    const response: PingResponse | null = await PingMonitor.ping(
+      new IPv4("10.0.0.5"),
+      { retry: 2, isOnlineCheckRequest: true },
+    );
+
+    expect(response?.isOnline).toBe(false);
+    expect(probeSpy).toHaveBeenCalledTimes(3);
+    expect(sleepSpy).toHaveBeenCalledTimes(2);
+  });
 });

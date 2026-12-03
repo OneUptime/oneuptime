@@ -22,6 +22,7 @@ import HealthLicenseRequired, {
   HealthRequestError,
   toHealthRequestError,
 } from "./HealthLicenseRequired";
+import { MetricInfo, MetricInfoTip } from "./HealthMetricTooltip";
 import useResizableColumns, {
   ResizableColumns,
 } from "Common/UI/Components/Table/ColumnResize/useResizableColumns";
@@ -505,6 +506,13 @@ export interface ComponentProps {
   onRefresh: () => void;
 }
 
+const DELAYED_METRIC_INFO: MetricInfo = {
+  title: translationKey("Delayed"),
+  body: translationKey(
+    "Jobs waiting for a future run time, including scheduled repeatable cron jobs and delayed retries. A count matching your scheduled repeatable jobs is normal.",
+  ),
+};
+
 const BackgroundQueues: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
@@ -538,6 +546,7 @@ const BackgroundQueues: FunctionComponent<ComponentProps> = (
     active: number;
     failed: number;
     delayed: number;
+    repeatable: number;
   } = queues.reduce(
     (
       acc: {
@@ -545,6 +554,7 @@ const BackgroundQueues: FunctionComponent<ComponentProps> = (
         active: number;
         failed: number;
         delayed: number;
+        repeatable: number;
       },
       queue: unknown,
     ): {
@@ -552,6 +562,7 @@ const BackgroundQueues: FunctionComponent<ComponentProps> = (
       active: number;
       failed: number;
       delayed: number;
+      repeatable: number;
     } => {
       const queueObject: JSONObject = queue as JSONObject;
 
@@ -564,19 +575,28 @@ const BackgroundQueues: FunctionComponent<ComponentProps> = (
         active: acc.active + toCount(queueObject["active"]),
         failed: acc.failed + toCount(queueObject["failed"]),
         delayed: acc.delayed + toCount(queueObject["delayed"]),
+        repeatable: acc.repeatable + toCount(queueObject["repeatable"]),
       };
     },
-    { waiting: 0, active: 0, failed: 0, delayed: 0 },
+    { waiting: 0, active: 0, failed: 0, delayed: 0, repeatable: 0 },
   );
 
   const renderSummaryTile: (
     label: string,
     value: number,
     isAlert: boolean,
+    options?: {
+      info?: MetricInfo | undefined;
+      subtitle?: string | undefined;
+    },
   ) => ReactElement = (
     label: string,
     value: number,
     isAlert: boolean,
+    options?: {
+      info?: MetricInfo | undefined;
+      subtitle?: string | undefined;
+    },
   ): ReactElement => {
     return (
       <div
@@ -586,16 +606,22 @@ const BackgroundQueues: FunctionComponent<ComponentProps> = (
             : "border-gray-200 bg-white"
         }`}
       >
-        <div className="text-xs font-medium uppercase tracking-wide text-gray-500">
-          {label}
+        <div className="flex items-center text-xs font-medium uppercase tracking-wide text-gray-500">
+          <span>{translator.translateText(label)}</span>
+          {options?.info ? <MetricInfoTip info={options.info} /> : <></>}
         </div>
         <div
           className={`mt-1 text-2xl font-semibold tabular-nums ${
             isAlert && value > 0 ? "text-red-600" : "text-gray-900"
           }`}
         >
-          {value.toLocaleString()}
+          {translator.formatNumber(value)}
         </div>
+        {options?.subtitle ? (
+          <div className="mt-1 text-xs text-gray-500">{options.subtitle}</div>
+        ) : (
+          <></>
+        )}
       </div>
     );
   };
@@ -648,10 +674,22 @@ const BackgroundQueues: FunctionComponent<ComponentProps> = (
       <div>
         {/* Cross-queue summary */}
         <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-          {renderSummaryTile("Waiting", totals.waiting, false)}
-          {renderSummaryTile("Active", totals.active, false)}
-          {renderSummaryTile("Delayed", totals.delayed, false)}
-          {renderSummaryTile("Failed", totals.failed, true)}
+          {renderSummaryTile(translationKey("Waiting"), totals.waiting, false)}
+          {renderSummaryTile(translationKey("Active"), totals.active, false)}
+          {renderSummaryTile(translationKey("Delayed"), totals.delayed, false, {
+            info: DELAYED_METRIC_INFO,
+            subtitle:
+              totals.repeatable > 0
+                ? translator.translatePlural(
+                    {
+                      one: "{{count}} scheduled repeatable job",
+                      other: "{{count}} scheduled repeatable jobs",
+                    },
+                    totals.repeatable,
+                  )
+                : undefined,
+          })}
+          {renderSummaryTile(translationKey("Failed"), totals.failed, true)}
         </div>
 
         {/* Per-queue breakdown */}
@@ -731,7 +769,10 @@ const BackgroundQueues: FunctionComponent<ComponentProps> = (
                     ColumnWidthKind.Whole,
                   )}
                 >
-                  <span>{translator.translateText("Delayed")}</span>
+                  <span className="inline-flex items-center">
+                    {translator.translateText("Delayed")}
+                    <MetricInfoTip info={DELAYED_METRIC_INFO} />
+                  </span>
                 </ResizableHeaderCell>
                 <ResizableHeaderCell
                   className="py-2 px-4 font-medium tabular-nums"
@@ -773,6 +814,9 @@ const BackgroundQueues: FunctionComponent<ComponentProps> = (
                 }
 
                 const failed: number = toCount(queueObject["failed"]);
+                const repeatable: number | null = toNumberOrNull(
+                  queueObject["repeatable"],
+                );
 
                 return (
                   <tr key={index} className="hover:bg-gray-50">
@@ -803,7 +847,24 @@ const BackgroundQueues: FunctionComponent<ComponentProps> = (
                       {getValueOrQuietDash(countLabel(queueObject["failed"]))}
                     </td>
                     <td className="py-3 px-4 tabular-nums text-gray-700">
-                      {getValueOrQuietDash(countLabel(queueObject["delayed"]))}
+                      <div>
+                        {getValueOrQuietDash(
+                          countLabel(queueObject["delayed"]),
+                        )}
+                      </div>
+                      {repeatable !== null && repeatable > 0 ? (
+                        <div className="text-xs text-gray-500">
+                          {translator.translatePlural(
+                            {
+                              one: "{{count}} scheduled repeatable job",
+                              other: "{{count}} scheduled repeatable jobs",
+                            },
+                            repeatable,
+                          )}
+                        </div>
+                      ) : (
+                        <></>
+                      )}
                     </td>
                     <td className="py-3 px-4 tabular-nums font-medium text-gray-900">
                       {getValueOrQuietDash(countLabel(queueObject["total"]))}

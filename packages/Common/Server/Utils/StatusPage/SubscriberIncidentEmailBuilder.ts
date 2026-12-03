@@ -14,6 +14,7 @@ import { removeOpenStackReachFromDescription } from "../../../Types/OpenStack/Op
 import StatusPageSubscriberNotificationEventType from "../../../Types/StatusPage/StatusPageSubscriberNotificationEventType";
 import StatusPageSubscriberNotificationMethod from "../../../Types/StatusPage/StatusPageSubscriberNotificationMethod";
 import EmailColorUtil from "../../../Utils/Email/EmailColorUtil";
+import EmailPreheaderUtil from "../../../Utils/Email/EmailPreheaderUtil";
 import Color from "../../../Types/Color";
 import StateChangeNoteMessage from "../../../Types/StatusPage/StateChangeNoteMessage";
 import { StateListType } from "../../../Utils/StateOrder";
@@ -563,6 +564,19 @@ export default class SubscriberIncidentEmailBuilder {
                 );
             }
 
+            const preheader: string = EmailPreheaderUtil.build([
+              namesInLanguage["incidentState"] as string | undefined,
+              namesInLanguage["incidentSeverity"] as string | undefined,
+              pageTemplateVariables.plainText["resourcesAffected"],
+              data.event === SubscriberIncidentEmailEvent.IncidentCreated
+                ? incidentTemplateVariables.getMarkdownVariable(
+                    "incidentDescription",
+                  ).plainText
+                : incidentTemplateVariables.getMarkdownVariable("note")
+                    .plainText,
+              pageVars["statusPageName"] as string | undefined,
+            ]);
+
             return {
               subject: subject,
               envelope: {
@@ -570,6 +584,7 @@ export default class SubscriberIncidentEmailBuilder {
                 vars: {
                   ...pageVars,
                   ...namesInLanguage,
+                  preheader: preheader,
                   unsubscribeUrl: subscriber.unsubscribeUrl,
                 } as EmailEnvelope["vars"],
                 subject: subject,

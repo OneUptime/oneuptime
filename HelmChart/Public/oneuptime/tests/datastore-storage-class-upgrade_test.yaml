@@ -1,0 +1,160 @@
+# A StatefulSet's volumeClaimTemplates cannot change once it exists. Pin that
+# existing PostgreSQL and ClickHouse StatefulSets preserve the storageClassName
+# their data volume was created with on upgrade (including none at all), while
+# fresh installs still pick up persistence.storageClass or global.storageClass.
+suite: postgres and clickhouse storage class preservation on upgrade
+release:
+  namespace: oneuptime
+  upgrade: true
+kubernetesProvider:
+  scheme:
+    "apps/v1/StatefulSet":
+      gvr:
+        group: "apps"
+        version: "v1"
+        resource: "statefulsets"
+      namespaced: true
+  objects:
+    - kind: StatefulSet
+      apiVersion: apps/v1
+      metadata:
+        name: unset-postgresql
+        namespace: oneuptime
+      spec:
+        volumeClaimTemplates:
+          - metadata:
+              name: data
+            spec:
+              accessModes: ["ReadWriteOnce"]
+              resources:
+                requests:
+                  storage: 25Gi
+    - kind: StatefulSet
+      apiVersion: apps/v1
+      metadata:
+        name: standard-postgresql
+        namespace: oneuptime
+      spec:
+        volumeClaimTemplates:
+          - metadata:
+              name: data
+            spec:
+              accessModes: ["ReadWriteOnce"]
+              storageClassName: standard
+              resources:
+                requests:
+                  storage: 25Gi
+    - kind: StatefulSet
+      apiVersion: apps/v1
+      metadata:
+        name: unset-clickhouse-shard0
+        namespace: oneuptime
+      spec:
+        volumeClaimTemplates:
+          - metadata:
+              name: data
+            spec:
+              accessModes: ["ReadWriteOnce"]
+              resources:
+                requests:
+                  storage: 25Gi
+    - kind: StatefulSet
+      apiVersion: apps/v1
+      metadata:
+        name: standard-clickhouse-shard0
+        namespace: oneuptime
+      spec:
+        volumeClaimTemplates:
+          - metadata:
+              name: data
+            spec:
+              accessModes: ["ReadWriteOnce"]
+              storageClassName: gp2
+              resources:
+                requests:
+                  storage: 25Gi
+set:
+  global:
+    storageClass: premium-rwo
+tests:
+  - it: leaves postgresql storageClassName off when existing StatefulSet had none
+    templates:
+      - templates/postgresql-statefulset.yaml
+    release:
+      name: unset
+    asserts:
+      - notExists:
+          path: spec.volumeClaimTemplates[0].spec.storageClassName
+
+  - it: keeps postgresql storageClassName from existing StatefulSet on upgrade
+    templates:
+      - templates/postgresql-statefulset.yaml
+    release:
+      name: standard
+    asserts:
+      - equal:
+          path: spec.volumeClaimTemplates[0].spec.storageClassName
+          value: standard
+
+  - it: uses global.storageClass on fresh postgresql install
+    templates:
+      - templates/postgresql-statefulset.yaml
+    release:
+      name: fresh
+    asserts:
+      - equal:
+          path: spec.volumeClaimTemplates[0].spec.storageClassName
+          value: premium-rwo
+
+  - it: lets postgresql-specific storageClass win on fresh install
+    templates:
+      - templates/postgresql-statefulset.yaml
+    release:
+      name: fresh
+    set:
+      postgresql.primary.persistence.storageClass: fast-ssd
+    asserts:
+      - equal:
+          path: spec.volumeClaimTemplates[0].spec.storageClassName
+          value: fast-ssd
+
+  - it: leaves clickhouse storageClassName off when existing StatefulSet had none
+    templates:
+      - templates/clickhouse-statefulset.yaml
+    release:
+      name: unset
+    asserts:
+      - notExists:
+          path: spec.volumeClaimTemplates[0].spec.storageClassName
+
+  - it: keeps clickhouse storageClassName from existing StatefulSet on upgrade
+    templates:
+      - templates/clickhouse-statefulset.yaml
+    release:
+      name: standard
+    asserts:
+      - equal:
+          path: spec.volumeClaimTemplates[0].spec.storageClassName
+          value: gp2
+
+  - it: uses global.storageClass on fresh clickhouse install
+    templates:
+      - templates/clickhouse-statefulset.yaml
+    release:
+      name: fresh
+    asserts:
+      - equal:
+          path: spec.volumeClaimTemplates[0].spec.storageClassName
+          value: premium-rwo
+
+  - it: lets clickhouse-specific storageClass win on fresh install
+    templates:
+      - templates/clickhouse-statefulset.yaml
+    release:
+      name: fresh
+    set:
+      clickhouse.persistence.storageClass: io2
+    asserts:
+      - equal:
+          path: spec.volumeClaimTemplates[0].spec.storageClassName
+          value: io2

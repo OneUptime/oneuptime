@@ -1,12 +1,22 @@
 import os from "os";
 import { ClickhouseAppInstance } from "Common/Server/Infrastructure/ClickhouseDatabase";
-import PostgresAppInstance from "Common/Server/Infrastructure/PostgresDatabase";
+import PostgresAppInstance, {
+  PostgresReadReplicaFallbackStats,
+  PostgresReadReplicaStatus,
+  PostgresSessionDiagnostics,
+} from "Common/Server/Infrastructure/PostgresDatabase";
 import {
   AppVersion,
   ClickhouseDatabase as ClickhouseDatabaseName,
   DisableUpdateCheck,
+  EnvironmentConfigWarning,
+  getEnvironmentConfigWarnings,
   GitSha,
   Host,
+  IsBillingEnabled,
+  IsDevelopment,
+  IsEncryptionSecretInsecure,
+  IsTest,
 } from "Common/Server/EnvironmentConfig";
 import EnterpriseEdition from "Common/Server/Enterprise/EnterpriseEdition";
 import EnterpriseFeature from "Common/Server/Enterprise/EnterpriseFeature";
@@ -17,6 +27,24 @@ import {
   SharedVisitorAddress,
   SharedVisitorAddressesReport,
 } from "Common/Server/Utils/InstanceHealth/SharedVisitorAddresses";
+import {
+  getQueueRedisInfoSnapshot,
+  getRedisInfoSnapshot,
+  RedisInfoSnapshot,
+} from "Common/Server/Utils/InstanceHealth/RedisHealth";
+import TelemetryInsertBackpressure from "Common/Server/Utils/Telemetry/TelemetryInsertBackpressure";
+import ProbeReplicaDiagnosticsStore from "Common/Server/Utils/Probe/ProbeReplicaDiagnosticsStore";
+import GreenlockUtil, {
+  TlsCertificateDiagnosticItem,
+  TlsCertificateExpirySummary,
+} from "Common/Server/Utils/Greenlock/Greenlock";
+import ServerSendingStatus, {
+  ServerExtendedChannelHealthStatus,
+} from "Common/Server/Utils/ServerSending/ServerSendingStatus";
+import ProbeService from "Common/Server/Services/ProbeService";
+import Probe, {
+  ProbeConnectionStatus,
+} from "Common/Models/DatabaseModels/Probe";
 import DataMigrationsList from "../FeatureSet/Workers/DataMigrations/Index";
 import MasterAdminAuthorization from "Common/Server/Middleware/MasterAdminAuthorization";
 import Express, {
@@ -53,25 +81,39 @@ import ObjectID from "Common/Types/ObjectID";
 import VersionUtil from "Common/Utils/VersionUtil";
 import InstallationHealthUtil, {
   InstallationHealthAnswer,
+  InstallationHealthClickhouseSnapshot,
+  InstallationHealthEnterpriseLicense,
+  InstallationHealthExtendedSendingChannel,
   InstallationHealthFacts,
+  InstallationHealthPostgresSnapshot,
   InstallationHealthProbeBehind,
+  InstallationHealthRuntimeConfig,
+  InstallationHealthSharedVisitorAddress,
+  InstallationHealthTlsCertificateIssue,
+  InstallationHealthValkeySnapshot,
 } from "Common/Types/InstallationHealth/InstallationHealth";
 import GlobalProbesBehind from "Common/Server/Utils/Probe/GlobalProbesBehind";
 import ProbeSchedulingFleetMetrics from "Common/Server/Utils/Probe/ProbeSchedulingFleetMetrics";
+import { ProbeFleetDiagnosticsSummary } from "Common/Types/Probe/ProbeReplicaDiagnostics";
 import { ProbeWorkRefusals } from "Common/Types/Probe/ProbeWorkRefusals";
 import { ServerSetupChecklistAnswer } from "Common/Types/ServerSetup/ServerSetupChecklist";
 import {
+  ClickhouseDoctorHealthSnapshot,
   ClickhouseJsonResult,
   getClickhouseDiagnostics,
+  getClickhouseDoctorHealth,
   getClickhouseStats,
   getClickhouseTelemetryIngestion,
   getDiagnosticLogs,
   getPostgresClusterHealth,
   getPostgresDiagnostics,
+  getPostgresDoctorHealth,
   getPostgresStats,
   getQueueDiagnostics,
+  getQueueRedisStats,
   getQueueStats,
   getRedisStats,
+  PostgresDoctorHealthSnapshot,
   redactDdlSecrets,
   scrubSecretsFromText,
   toIsoOrNull,
@@ -678,6 +720,11 @@ export const SUPPORT_CONFIG_ALLOW_LIST: Array<string> = [
   "VALKEY_PORT",
   "VALKEY_DB",
   "VALKEY_IP_FAMILY",
+  "VALKEY_QUEUE_HOST",
+  "VALKEY_QUEUE_PORT",
+  "VALKEY_QUEUE_DB",
+  "VALKEY_QUEUE_SENTINELS",
+  "VALKEY_QUEUE_SENTINEL_NAME",
   /*
    * The names these carried until 13.0.0. getRedactedConfig() reports only keys
    * actually present in process.env, so dropping them would leave an instance
@@ -1025,6 +1072,12 @@ export interface InstallationHealthReaders {
   isPostgresConnected: () => Promise<boolean>;
   isClickhouseConnected: () => Promise<boolean>;
   isValkeyConnected: () => Promise<boolean>;
+  isQueueValkeySeparate?: () => boolean;
+  isQueueValkeyConnected?: () => Promise<boolean>;
+  valkeyHealth?: () => Promise<InstallationHealthValkeySnapshot | null>;
+  queueValkeyHealth?: () => Promise<InstallationHealthValkeySnapshot | null>;
+  postgresHealth?: () => Promise<InstallationHealthPostgresSnapshot | null>;
+  clickhouseHealth?: () => Promise<InstallationHealthClickhouseSnapshot | null>;
   migrations: () => Promise<JSONObject>;
   clickhouseDisks: () => Promise<InstallationHealthFacts["clickhouseDisks"]>;
   queues: () => Promise<JSONArray>;
@@ -1043,6 +1096,213 @@ export interface InstallationHealthReaders {
    * could not be read.
    */
   probeWorkRefusals: () => Promise<ProbeWorkRefusals | null>;
+  probeFleetDiagnostics?: () => Promise<ProbeFleetDiagnosticsSummary | null>;
+  sharedVisitorAddresses?: () => Promise<Array<InstallationHealthSharedVisitorAddress> | null>;
+  runtimeConfig?: () => Promise<InstallationHealthRuntimeConfig | null>;
+  tlsCertificateIssues?: () => Promise<Array<InstallationHealthTlsCertificateIssue> | null>;
+  enterpriseLicense?: () => Promise<InstallationHealthEnterpriseLicense | null>;
+  extendedSendingChannels?: () => Promise<Array<InstallationHealthExtendedSendingChannel> | null>;
+}
+
+const MAX_FLEET_PROBES_FOR_DIAGNOSTICS: number = 200;
+const MS_PER_DAY: number = 24 * 60 * 60 * 1000;
+
+function toValkeyDoctorSnapshot(
+  snapshot: RedisInfoSnapshot | null,
+): InstallationHealthValkeySnapshot | null {
+  if (!snapshot) {
+    return null;
+  }
+
+  return {
+    usedMemoryInBytes: snapshot.usedMemoryInBytes,
+    maxMemoryInBytes: snapshot.maxMemoryInBytes,
+    maxMemoryPolicy: snapshot.maxMemoryPolicy,
+    evictedKeys: snapshot.evictedKeys,
+    rejectedConnections: snapshot.rejectedConnections,
+    rdbLastBgsaveStatus: snapshot.rdbLastBgsaveStatus,
+    isAofEnabled: snapshot.isAofEnabled,
+    aofLastWriteStatus: snapshot.aofLastWriteStatus,
+    aofLastBgrewriteStatus: snapshot.aofLastBgrewriteStatus,
+  };
+}
+
+async function readProbeFleetDiagnostics(): Promise<ProbeFleetDiagnosticsSummary | null> {
+  if (!PostgresAppInstance.getDataSource() || !Redis.isConnected()) {
+    return null;
+  }
+
+  const probes: Array<Probe> = await ProbeService.findBy({
+    query: {
+      connectionStatus: ProbeConnectionStatus.Connected,
+    },
+    select: {
+      _id: true,
+      name: true,
+    },
+    limit: MAX_FLEET_PROBES_FOR_DIAGNOSTICS,
+    skip: 0,
+    props: {
+      isRoot: true,
+    },
+  });
+
+  if (probes.length === 0) {
+    return {
+      probes: [],
+      totalReplicaCount: 0,
+      unhealthyReplicaCount: 0,
+      issueCountsByKind: {},
+    };
+  }
+
+  return await ProbeReplicaDiagnosticsStore.getFleetReplicaDiagnostics(
+    probes
+      .filter((probe: Probe): boolean => {
+        return Boolean(probe.id);
+      })
+      .map((probe: Probe): { id: ObjectID; name?: string | undefined } => {
+        return {
+          id: probe.id!,
+          name: probe.name,
+        };
+      }),
+  );
+}
+
+async function readTlsCertificateExpirySummary(): Promise<TlsCertificateExpirySummary | null> {
+  if (!PostgresAppInstance.getDataSource()) {
+    return null;
+  }
+
+  return await GreenlockUtil.getTlsCertificateExpirySummary();
+}
+
+function serializeTlsDiagnosticItem(
+  item: TlsCertificateDiagnosticItem,
+): JSONObject {
+  return {
+    domain: item.domain,
+    isPrimaryHost: item.isPrimaryHost,
+    expiresAt: toIsoOrNull(item.expiresAt),
+    daysUntilExpiry: item.daysUntilExpiry,
+    status: item.status,
+    recentOrderFailures: item.recentOrderFailures,
+    lastOrderError: item.lastOrderError
+      ? scrubSecretsFromText(item.lastOrderError)
+      : null,
+    lastOrderFailedAt: toIsoOrNull(item.lastOrderFailedAt || null),
+  };
+}
+
+function serializeTlsCertificateSummary(
+  summary: TlsCertificateExpirySummary | null,
+): JSONObject | null {
+  if (!summary) {
+    return null;
+  }
+
+  return {
+    checkedAt: toIsoOrNull(summary.checkedAt),
+    warningThresholdDays: summary.warningThresholdDays,
+    repeatedFailureThreshold: summary.repeatedFailureThreshold,
+    totalCertificates: summary.totalCertificates,
+    healthyCount: summary.healthyCount,
+    expiringSoonCount: summary.expiringSoonCount,
+    expiredCount: summary.expiredCount,
+    repeatedFailureCount: summary.repeatedFailureCount,
+    primaryHostDomain: summary.primaryHostDomain,
+    primaryHostCertificate: summary.primaryHostCertificate
+      ? serializeTlsDiagnosticItem(summary.primaryHostCertificate)
+      : null,
+    expired: summary.expired.map(serializeTlsDiagnosticItem),
+    expiringSoon: summary.expiringSoon.map(serializeTlsDiagnosticItem),
+    repeatedFailures: summary.repeatedFailures.map(serializeTlsDiagnosticItem),
+  };
+}
+
+export function getRedactedConfigWarnings(
+  warnings: ReadonlyArray<EnvironmentConfigWarning> = getEnvironmentConfigWarnings(),
+): JSONArray {
+  return warnings.map((warning: EnvironmentConfigWarning): JSONObject => {
+    const isSecretVar: boolean =
+      !SECRET_KEY_PATTERN_EXCEPTIONS.has(warning.envVar) &&
+      SECRET_KEY_PATTERN.test(warning.envVar);
+
+    return {
+      envVar: warning.envVar,
+      rawValue: isSecretVar
+        ? "***REDACTED***"
+        : scrubSecretsFromText(warning.rawValue),
+      fallbackValue: warning.fallbackValue,
+      reason: warning.reason,
+      message: isSecretVar
+        ? `${warning.envVar} has an invalid value; using default.`
+        : scrubSecretsFromText(warning.message),
+    };
+  });
+}
+
+function getRedactedPostgresSessionDiagnostics(): JSONObject | null {
+  const diagnostics: PostgresSessionDiagnostics | null =
+    PostgresAppInstance.getSessionDiagnostics();
+
+  if (!diagnostics) {
+    return null;
+  }
+
+  return {
+    checkedAt: diagnostics.checkedAt,
+    lockTimeout: diagnostics.lockTimeout,
+    lockTimeoutMs: diagnostics.lockTimeoutMs,
+    expectedLockTimeoutMs: diagnostics.expectedLockTimeoutMs,
+    lockTimeoutStripped: diagnostics.lockTimeoutStripped,
+    jit: diagnostics.jit,
+    expectedJitOff: diagnostics.expectedJitOff,
+    jitStripped: diagnostics.jitStripped,
+    statementTimeout: diagnostics.statementTimeout,
+    statementTimeoutMs: diagnostics.statementTimeoutMs,
+    expectedStatementTimeoutMs: diagnostics.expectedStatementTimeoutMs,
+    statementTimeoutStripped: diagnostics.statementTimeoutStripped,
+    startupParametersStripped: diagnostics.startupParametersStripped,
+    warnings: diagnostics.warnings.map((warning: string): string => {
+      return scrubSecretsFromText(warning);
+    }),
+    error: diagnostics.error ? scrubSecretsFromText(diagnostics.error) : null,
+  };
+}
+
+async function getRedactedPostgresReadReplicaDiagnostics(): Promise<JSONObject> {
+  const fallbacks: PostgresReadReplicaFallbackStats =
+    PostgresAppInstance.getReadReplicaFallbackStats();
+  let status: PostgresReadReplicaStatus;
+
+  try {
+    status = await PostgresAppInstance.checkReadReplicaStatus();
+  } catch (err) {
+    logger.error("AdminHealth: failed to check Postgres read replica status");
+    logger.error(err);
+    status = {
+      configured: PostgresAppInstance.hasReadReplica(),
+      connected: false,
+      error: err instanceof Error ? err.message : String(err),
+      checkedAt: OneUptimeDate.getCurrentDate().toISOString(),
+    };
+  }
+
+  return {
+    configured: status.configured,
+    connected: status.connected,
+    checkedAt: status.checkedAt || null,
+    error: status.error ? scrubSecretsFromText(status.error) : null,
+    fallbacks: {
+      fallbackCount: fallbacks.fallbackCount,
+      lastError: fallbacks.lastError
+        ? scrubSecretsFromText(fallbacks.lastError)
+        : null,
+      lastFallbackAt: fallbacks.lastFallbackAt,
+    },
+  };
 }
 
 /*
@@ -1061,7 +1321,7 @@ export async function readGlobalProbesBehind(): Promise<
  * Each datastore is asked through the connection this process already holds
  * (no connection: it does not answer), as the support bundle's probes do.
  */
-const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
+export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
   isPostgresConnected: async (): Promise<boolean> => {
     const dataSource: ReturnType<typeof PostgresAppInstance.getDataSource> =
       PostgresAppInstance.getDataSource();
@@ -1092,6 +1352,79 @@ const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
 
     return (await client.ping()) === "PONG";
   },
+  isQueueValkeySeparate: (): boolean => {
+    return Redis.isQueueValkeySeparate();
+  },
+  isQueueValkeyConnected: async (): Promise<boolean> => {
+    return await Redis.checkQueueConnectionStatus();
+  },
+  valkeyHealth: async (): Promise<InstallationHealthValkeySnapshot | null> => {
+    return toValkeyDoctorSnapshot(await getRedisInfoSnapshot());
+  },
+  queueValkeyHealth:
+    async (): Promise<InstallationHealthValkeySnapshot | null> => {
+      return toValkeyDoctorSnapshot(await getQueueRedisInfoSnapshot());
+    },
+  postgresHealth:
+    async (): Promise<InstallationHealthPostgresSnapshot | null> => {
+      const doctorStats: PostgresDoctorHealthSnapshot | null =
+        await getPostgresDoctorHealth();
+      const sessionDiagnostics: PostgresSessionDiagnostics | null =
+        PostgresAppInstance.getSessionDiagnostics();
+      const fallbackStats: PostgresReadReplicaFallbackStats =
+        PostgresAppInstance.getReadReplicaFallbackStats();
+      const replicaStatus: PostgresReadReplicaStatus =
+        await PostgresAppInstance.checkReadReplicaStatus();
+
+      return {
+        totalConnections: doctorStats?.totalConnections ?? null,
+        activeConnections: doctorStats?.activeConnections ?? null,
+        maxConnections: doctorStats?.maxConnections ?? null,
+        blockedQueries: doctorStats?.blockedQueries ?? null,
+        waitingOnLock: doctorStats?.waitingOnLock ?? null,
+        maxXidAge: doctorStats?.maxXidAge ?? null,
+        readReplica: replicaStatus.configured
+          ? {
+              configured: true,
+              connected: replicaStatus.connected,
+              fallbackCount: fallbackStats.fallbackCount,
+              error: replicaStatus.error
+                ? scrubSecretsFromText(replicaStatus.error)
+                : null,
+            }
+          : null,
+        sessionDiagnostics: sessionDiagnostics
+          ? {
+              startupParametersStripped:
+                sessionDiagnostics.startupParametersStripped,
+              lockTimeoutStripped: sessionDiagnostics.lockTimeoutStripped,
+              jitStripped: sessionDiagnostics.jitStripped,
+              statementTimeoutStripped:
+                sessionDiagnostics.statementTimeoutStripped,
+            }
+          : null,
+      };
+    },
+  clickhouseHealth:
+    async (): Promise<InstallationHealthClickhouseSnapshot | null> => {
+      const [doctorStats, isBackpressureActive]: [
+        ClickhouseDoctorHealthSnapshot | null,
+        boolean,
+      ] = await Promise.all([
+        ClickhouseAppInstance.getDataSource()
+          ? getClickhouseDoctorHealth()
+          : Promise.resolve(null),
+        Redis.isConnected()
+          ? TelemetryInsertBackpressure.isActive()
+          : Promise.resolve(false),
+      ]);
+
+      return {
+        isInsertBackpressureActive: isBackpressureActive,
+        failedMutations: doctorStats?.failedMutations ?? null,
+        maxPartsPerPartition: doctorStats?.maxPartsPerPartition ?? null,
+      };
+    },
   migrations: (): Promise<JSONObject> => {
     return getMigrationStatus();
   },
@@ -1137,6 +1470,133 @@ const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
   probeWorkRefusals: (): Promise<ProbeWorkRefusals | null> => {
     return ProbeSchedulingFleetMetrics.readWorkRefusals();
   },
+  probeFleetDiagnostics:
+    async (): Promise<ProbeFleetDiagnosticsSummary | null> => {
+      return await readProbeFleetDiagnostics();
+    },
+  sharedVisitorAddresses:
+    async (): Promise<Array<InstallationHealthSharedVisitorAddress> | null> => {
+      const report: SharedVisitorAddressesReport =
+        await getSharedVisitorAddresses();
+
+      if (!report.checked) {
+        return null;
+      }
+
+      return report.addresses.map(
+        (
+          entry: SharedVisitorAddress,
+        ): InstallationHealthSharedVisitorAddress => {
+          return {
+            address: entry.address,
+            people: entry.people,
+          };
+        },
+      );
+    },
+  runtimeConfig: async (): Promise<InstallationHealthRuntimeConfig | null> => {
+    const nodeEnv: string = (process.env["NODE_ENV"] || "")
+      .trim()
+      .toLowerCase();
+
+    return {
+      isTlsVerifyDisabled: process.env["NODE_TLS_REJECT_UNAUTHORIZED"] === "0",
+      isEncryptionSecretShipped: IsEncryptionSecretInsecure,
+      isDevelopment:
+        IsDevelopment ||
+        IsTest ||
+        nodeEnv === "development" ||
+        nodeEnv === "test",
+      invalidEnvVars: getEnvironmentConfigWarnings().map(
+        (warning: EnvironmentConfigWarning): string => {
+          return warning.envVar;
+        },
+      ),
+    };
+  },
+  tlsCertificateIssues:
+    async (): Promise<Array<InstallationHealthTlsCertificateIssue> | null> => {
+      const summary: TlsCertificateExpirySummary | null =
+        await readTlsCertificateExpirySummary();
+
+      if (!summary) {
+        return null;
+      }
+
+      const byDomain: Map<string, InstallationHealthTlsCertificateIssue> =
+        new Map<string, InstallationHealthTlsCertificateIssue>();
+
+      for (const item of [
+        ...summary.expired,
+        ...summary.repeatedFailures,
+        ...summary.expiringSoon,
+      ]) {
+        if (byDomain.has(item.domain)) {
+          continue;
+        }
+
+        byDomain.set(item.domain, {
+          domain: item.domain,
+          status: item.status,
+          daysUntilExpiry: item.daysUntilExpiry,
+          recentOrderFailures: item.recentOrderFailures,
+          lastOrderError: item.lastOrderError
+            ? scrubSecretsFromText(item.lastOrderError)
+            : null,
+        });
+      }
+
+      return Array.from(byDomain.values());
+    },
+  enterpriseLicense:
+    async (): Promise<InstallationHealthEnterpriseLicense | null> => {
+      if (!EnterpriseEdition.isLoaded()) {
+        return null;
+      }
+
+      const snapshot: EnterpriseLicenseSnapshot | null =
+        await EnterpriseEdition.getLicenseSnapshot();
+
+      if (!snapshot) {
+        return null;
+      }
+
+      const nowMs: number = OneUptimeDate.getCurrentDate().getTime();
+      const targetDate: Date | undefined =
+        snapshot.status === "grace" ? snapshot.graceEndsAt : snapshot.expiresAt;
+      const daysUntilExpiry: number | null = targetDate
+        ? Math.floor((targetDate.getTime() - nowMs) / MS_PER_DAY)
+        : null;
+
+      return {
+        isEnterpriseLoaded: true,
+        isBillingEnabled: IsBillingEnabled,
+        status: snapshot.status,
+        graceReason: snapshot.graceReason || null,
+        expiresAt: toIsoOrNull(snapshot.expiresAt || null),
+        graceEndsAt: toIsoOrNull(snapshot.graceEndsAt || null),
+        daysUntilExpiry: daysUntilExpiry,
+      };
+    },
+  extendedSendingChannels:
+    async (): Promise<Array<InstallationHealthExtendedSendingChannel> | null> => {
+      const statuses: Array<ServerExtendedChannelHealthStatus> =
+        await ServerSendingStatus.getExtendedChannelStatuses();
+
+      return statuses.map(
+        (
+          entry: ServerExtendedChannelHealthStatus,
+        ): InstallationHealthExtendedSendingChannel => {
+          return {
+            channel: entry.channel,
+            state: entry.state,
+            lastFailure: entry.lastFailure
+              ? scrubSecretsFromText(entry.lastFailure)
+              : null,
+          };
+        },
+      );
+    },
 };
 
 // A reader that fails answers its fallback: one datastore down must not hide the rest.
@@ -1197,12 +1657,40 @@ export function getPendingMigrationFailure(
 export async function getInstallationHealthFacts(
   readers: InstallationHealthReaders = DEFAULT_INSTALLATION_HEALTH_READERS,
 ): Promise<InstallationHealthFacts> {
-  const [isPostgresConnected, isClickhouseConnected, isValkeyConnected] =
-    await Promise.all([
-      readOr(readers.isPostgresConnected, false, "PostgreSQL"),
-      readOr(readers.isClickhouseConnected, false, "ClickHouse"),
-      readOr(readers.isValkeyConnected, false, "Valkey"),
-    ]);
+  let isQueueValkeySeparate: boolean = false;
+
+  if (readers.isQueueValkeySeparate) {
+    try {
+      isQueueValkeySeparate = readers.isQueueValkeySeparate();
+    } catch (err) {
+      logger.error(
+        "AdminHealth: could not check whether Queue Valkey is separate for the doctor",
+      );
+      logger.error(err);
+    }
+  }
+
+  const [
+    isPostgresConnected,
+    isClickhouseConnected,
+    isValkeyConnected,
+    isQueueValkeyConnected,
+  ] = await Promise.all([
+    readOr(readers.isPostgresConnected, false, "PostgreSQL"),
+    readOr(readers.isClickhouseConnected, false, "ClickHouse"),
+    readOr(readers.isValkeyConnected, false, "Valkey"),
+    isQueueValkeySeparate && readers.isQueueValkeyConnected
+      ? readOr<boolean | null>(
+          readers.isQueueValkeyConnected,
+          false,
+          "Queue Valkey",
+        )
+      : Promise.resolve(null),
+  ]);
+
+  const canReadQueues: boolean = isQueueValkeySeparate
+    ? isQueueValkeyConnected === true
+    : isValkeyConnected;
 
   const [
     migrations,
@@ -1213,6 +1701,16 @@ export async function getInstallationHealthFacts(
     serverProducts,
     globalProbesBehind,
     probeWorkRefusals,
+    valkeyHealth,
+    queueValkeyHealth,
+    postgresHealth,
+    clickhouseHealth,
+    probeFleetDiagnostics,
+    sharedVisitorAddresses,
+    runtimeConfig,
+    tlsCertificateIssues,
+    enterpriseLicense,
+    extendedSendingChannels,
   ] = await Promise.all([
     isPostgresConnected
       ? readOr<JSONObject | null>(readers.migrations, null, "migrations")
@@ -1220,7 +1718,7 @@ export async function getInstallationHealthFacts(
     isClickhouseConnected
       ? readOr(readers.clickhouseDisks, [], "ClickHouse's disks")
       : Promise.resolve([]),
-    isValkeyConnected
+    canReadQueues
       ? readOr<JSONArray>(readers.queues, [], "the queues")
       : Promise.resolve([] as JSONArray),
     isPostgresConnected
@@ -1256,6 +1754,78 @@ export async function getInstallationHealthFacts(
           "whether the App replicas hand the probes their work",
         )
       : Promise.resolve(null),
+    isValkeyConnected && readers.valkeyHealth
+      ? readOr<InstallationHealthValkeySnapshot | null>(
+          readers.valkeyHealth,
+          null,
+          "Valkey health",
+        )
+      : Promise.resolve(null),
+    isQueueValkeySeparate &&
+    isQueueValkeyConnected === true &&
+    readers.queueValkeyHealth
+      ? readOr<InstallationHealthValkeySnapshot | null>(
+          readers.queueValkeyHealth,
+          null,
+          "Queue Valkey health",
+        )
+      : Promise.resolve(null),
+    isPostgresConnected && readers.postgresHealth
+      ? readOr<InstallationHealthPostgresSnapshot | null>(
+          readers.postgresHealth,
+          null,
+          "PostgreSQL health",
+        )
+      : Promise.resolve(null),
+    (isClickhouseConnected || isValkeyConnected) && readers.clickhouseHealth
+      ? readOr<InstallationHealthClickhouseSnapshot | null>(
+          readers.clickhouseHealth,
+          null,
+          "ClickHouse health",
+        )
+      : Promise.resolve(null),
+    isPostgresConnected && isValkeyConnected && readers.probeFleetDiagnostics
+      ? readOr<ProbeFleetDiagnosticsSummary | null>(
+          readers.probeFleetDiagnostics,
+          null,
+          "probe fleet diagnostics",
+        )
+      : Promise.resolve(null),
+    isPostgresConnected && readers.sharedVisitorAddresses
+      ? readOr<Array<InstallationHealthSharedVisitorAddress> | null>(
+          readers.sharedVisitorAddresses,
+          null,
+          "shared visitor addresses",
+        )
+      : Promise.resolve(null),
+    readers.runtimeConfig
+      ? readOr<InstallationHealthRuntimeConfig | null>(
+          readers.runtimeConfig,
+          null,
+          "runtime configuration",
+        )
+      : Promise.resolve(null),
+    isPostgresConnected && readers.tlsCertificateIssues
+      ? readOr<Array<InstallationHealthTlsCertificateIssue> | null>(
+          readers.tlsCertificateIssues,
+          null,
+          "TLS certificates",
+        )
+      : Promise.resolve(null),
+    isPostgresConnected && readers.enterpriseLicense
+      ? readOr<InstallationHealthEnterpriseLicense | null>(
+          readers.enterpriseLicense,
+          null,
+          "the enterprise license",
+        )
+      : Promise.resolve(null),
+    isPostgresConnected && readers.extendedSendingChannels
+      ? readOr<Array<InstallationHealthExtendedSendingChannel> | null>(
+          readers.extendedSendingChannels,
+          null,
+          "extended sending channels",
+        )
+      : Promise.resolve(null),
   ]);
 
   const postgresMigrations: JSONObject | undefined = migrations?.[
@@ -1276,6 +1846,12 @@ export async function getInstallationHealthFacts(
     isPostgresConnected: isPostgresConnected,
     isClickhouseConnected: isClickhouseConnected,
     isValkeyConnected: isValkeyConnected,
+    isQueueValkeySeparate: isQueueValkeySeparate,
+    isQueueValkeyConnected: isQueueValkeyConnected,
+    valkeyHealth: valkeyHealth,
+    queueValkeyHealth: queueValkeyHealth,
+    postgresHealth: postgresHealth,
+    clickhouseHealth: clickhouseHealth,
     migrations: migrations
       ? {
           pending: pendingOf(postgresMigrations) + pendingOf(dataMigrations),
@@ -1299,6 +1875,12 @@ export async function getInstallationHealthFacts(
       }),
     globalProbesBehind: globalProbesBehind,
     probeWorkRefusals: probeWorkRefusals,
+    probeFleetDiagnostics: probeFleetDiagnostics,
+    sharedVisitorAddresses: sharedVisitorAddresses,
+    runtimeConfig: runtimeConfig,
+    tlsCertificateIssues: tlsCertificateIssues,
+    enterpriseLicense: enterpriseLicense,
+    extendedSendingChannels: extendedSendingChannels,
     version: {
       current: AppVersion,
       latest: latestVersion,
@@ -1447,6 +2029,7 @@ router.get(
     next: NextFunction,
   ): Promise<void> => {
     try {
+      const generatedAt: string = OneUptimeDate.getCurrentDate().toISOString();
       const [
         migrations,
         postgresSchema,
@@ -1454,6 +2037,7 @@ router.get(
         postgresStats,
         clickhouseStats,
         redisStats,
+        queueRedisStats,
         queueStats,
         queueDiagnostics,
         postgresDiagnostics,
@@ -1462,6 +2046,13 @@ router.get(
         clickhouseTelemetryIngestion,
         logs,
         supportBundleLicense,
+        doctorAnswer,
+        visitorAddresses,
+        globalProbesBehind,
+        probeWorkRefusals,
+        probeFleetDiagnostics,
+        postgresReadReplica,
+        tlsCertificates,
       ] = await Promise.all([
         getMigrationStatus(),
         getPostgresSchema(),
@@ -1469,6 +2060,7 @@ router.get(
         getPostgresStats(),
         getClickhouseStats(),
         getRedisStats(),
+        getQueueRedisStats(),
         getQueueStats(),
         getQueueDiagnostics(),
         getPostgresDiagnostics(),
@@ -1477,10 +2069,81 @@ router.get(
         getClickhouseTelemetryIngestion(),
         getDiagnosticLogs(),
         getSupportBundleLicense(),
+        readOr<InstallationHealthAnswer | null>(
+          async (): Promise<InstallationHealthAnswer> => {
+            return InstallationHealthUtil.getAnswer({
+              facts: await getInstallationHealthFacts(),
+              addressProof: null,
+              checkedAt: generatedAt,
+            });
+          },
+          null,
+          "doctor diagnostics for support bundle",
+        ),
+        readOr<JSONObject | null>(
+          async (): Promise<JSONObject> => {
+            const report: SharedVisitorAddressesReport =
+              await getSharedVisitorAddresses();
+
+            return {
+              checked: report.checked,
+              windowDays: report.windowDays,
+              minimumPeople: report.minimumPeople,
+              trustedProxyHops: report.trustedProxyHops,
+              addressCount: report.addressCount,
+              addresses: report.addresses.map(
+                (shared: SharedVisitorAddress): JSONObject => {
+                  return {
+                    address: shared.address,
+                    people: shared.people,
+                    lastSeenAt: shared.lastSeenAt,
+                  };
+                },
+              ),
+            };
+          },
+          null,
+          "visitor addresses for support bundle",
+        ),
+        PostgresAppInstance.getDataSource()
+          ? readOr<Array<InstallationHealthProbeBehind>>(
+              readGlobalProbesBehind,
+              [],
+              "global probes behind for support bundle",
+            )
+          : Promise.resolve([]),
+        Redis.isConnected()
+          ? readOr<ProbeWorkRefusals | null>(
+              (): Promise<ProbeWorkRefusals | null> => {
+                return ProbeSchedulingFleetMetrics.readWorkRefusals();
+              },
+              null,
+              "probe work refusals for support bundle",
+            )
+          : Promise.resolve(null),
+        readOr<ProbeFleetDiagnosticsSummary | null>(
+          readProbeFleetDiagnostics,
+          null,
+          "probe fleet diagnostics for support bundle",
+        ),
+        readOr<JSONObject | null>(
+          getRedactedPostgresReadReplicaDiagnostics,
+          null,
+          "Postgres read replica diagnostics for support bundle",
+        ),
+        readOr<JSONObject | null>(
+          async (): Promise<JSONObject | null> => {
+            return serializeTlsCertificateSummary(
+              await readTlsCertificateExpirySummary(),
+            );
+          },
+          null,
+          "TLS certificate summary for support bundle",
+        ),
       ]);
 
       const bundle: JSONObject = {
-        generatedAt: OneUptimeDate.getCurrentDate().toISOString(),
+        generatedAt: generatedAt,
         instance: {
           appVersion: AppVersion,
           gitSha: GitSha,
@@ -1492,6 +2155,23 @@ router.get(
         },
         runtime: getRuntimeInfo(),
         config: getRedactedConfig(),
+        configWarnings: getRedactedConfigWarnings(),
+        doctor: doctorAnswer
+          ? (JSON.parse(JSON.stringify(doctorAnswer)) as JSONObject)
+          : null,
+        visitorAddresses,
+        globalProbesBehind: JSON.parse(
+          JSON.stringify(globalProbesBehind),
+        ) as JSONArray,
+        probeWorkRefusals: probeWorkRefusals
+          ? (JSON.parse(JSON.stringify(probeWorkRefusals)) as JSONObject)
+          : null,
+        probeFleetDiagnostics: probeFleetDiagnostics
+          ? (JSON.parse(JSON.stringify(probeFleetDiagnostics)) as JSONObject)
+          : null,
+        postgresSessionDiagnostics: getRedactedPostgresSessionDiagnostics(),
+        postgresReadReplica,
+        tlsCertificates,
         components: {
           postgres: postgresStats,
           clickhouse: clickhouseStats,
@@ -1502,6 +2182,7 @@ router.get(
            * Valkey.
            */
           redis: redisStats,
+          ...(queueRedisStats ? { queueRedis: queueRedisStats } : {}),
           queues: queueStats,
         },
         migrations,

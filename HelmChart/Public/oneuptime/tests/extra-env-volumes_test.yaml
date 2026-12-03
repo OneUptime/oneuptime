@@ -17,6 +17,11 @@
 #   - Services that already mount something of their own — probe, nginx,
 #     pgbouncer, vllm — must APPEND. Clobbering probe's synthetic-runtime-tmp
 #     or nginx's conf volume would break the pod outright.
+#
+# The app, worker, telemetry-writer and nginx pods also mount their PostgreSQL
+# password as a file of their own (oneuptime-postgres-password,
+# tests/postgres-password-file_test.yaml), so with nothing set they render that
+# one volume and mount, and every count below includes it.
 suite: extra env, volumes and volume mounts
 release:
   name: oneuptime
@@ -25,19 +30,30 @@ tests:
   # ---------------------------------------------------------------------------
   # Unset is a no-op: no key, not an empty one.
   # ---------------------------------------------------------------------------
-  - it: leaves app untouched when nothing is set
+  - it: leaves app with only its PostgreSQL password file when nothing is set
     templates:
       - templates/app.yaml
     documentSelector:
       path: kind
       value: Deployment
     asserts:
-      - notExists:
+      - lengthEqual:
           path: spec.template.spec.volumes
-      - notExists:
+          count: 1
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: oneuptime-postgres-password
+            secret:
+              secretName: oneuptime-postgresql
+              items:
+                - key: postgres-password
+                  path: password
+      - lengthEqual:
           path: spec.template.spec.containers[0].volumeMounts
+          count: 1
 
-  - it: leaves worker untouched when nothing is set
+  - it: leaves worker with only its PostgreSQL password file when nothing is set
     templates:
       - templates/worker.yaml
     documentSelector:
@@ -47,10 +63,21 @@ tests:
       worker:
         enabled: true
     asserts:
-      - notExists:
+      - lengthEqual:
           path: spec.template.spec.volumes
-      - notExists:
+          count: 1
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: oneuptime-postgres-password
+            secret:
+              secretName: oneuptime-postgresql
+              items:
+                - key: postgres-password
+                  path: password
+      - lengthEqual:
           path: spec.template.spec.containers[0].volumeMounts
+          count: 1
 
   - it: leaves global-runner untouched when nothing is set
     templates:
@@ -79,7 +106,7 @@ tests:
       - notExists:
           path: spec.template.spec.containers[0].volumeMounts
 
-  - it: leaves telemetry-writer untouched when nothing is set
+  - it: leaves telemetry-writer with only its PostgreSQL password file when nothing is set
     templates:
       - templates/telemetry-writer.yaml
     documentSelector:
@@ -89,10 +116,21 @@ tests:
       telemetryWriter:
         enabled: true
     asserts:
-      - notExists:
+      - lengthEqual:
           path: spec.template.spec.volumes
-      - notExists:
+          count: 1
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: oneuptime-postgres-password
+            secret:
+              secretName: oneuptime-postgresql
+              items:
+                - key: postgres-password
+                  path: password
+      - lengthEqual:
           path: spec.template.spec.containers[0].volumeMounts
+          count: 1
 
   - it: leaves test-server untouched when nothing is set
     templates:
@@ -175,10 +213,10 @@ tests:
     asserts:
       - lengthEqual:
           path: spec.template.spec.volumes
-          count: 5
+          count: 6
       - lengthEqual:
           path: spec.template.spec.containers[0].volumeMounts
-          count: 5
+          count: 6
 
   - it: leaves pgbouncer's own volumes alone when nothing is set
     templates:
@@ -419,7 +457,7 @@ tests:
             name: synthetic-runtime-tmp
             mountPath: /tmp
 
-  - it: keeps all five of nginx's own volumes alongside the extra
+  - it: keeps all six of nginx's own volumes alongside the extra
     templates:
       - templates/nginx.yaml
     documentSelector:
@@ -429,10 +467,10 @@ tests:
     asserts:
       - lengthEqual:
           path: spec.template.spec.volumes
-          count: 6
+          count: 7
       - lengthEqual:
           path: spec.template.spec.containers[0].volumeMounts
-          count: 6
+          count: 7
       - contains:
           path: spec.template.spec.containers[0].volumeMounts
           content:

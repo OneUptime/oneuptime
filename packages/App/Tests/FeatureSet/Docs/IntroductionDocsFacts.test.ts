@@ -4034,13 +4034,20 @@ describe("Home Page & Shortcuts", () => {
         COMMON_DIR,
         "UI/Components/Table/TableHeaderControls.tsx",
       );
+      const shortcut: string = readSource(
+        COMMON_DIR,
+        "UI/Utils/GlobalKeyboardShortcut.ts",
+      );
 
       expect(table).toContain("useTableHeaderSearchShortcut(");
-      expect(header).toContain(
-        'if (event.key !== "/" || event.metaKey || event.ctrlKey || event.altKey) {',
-      );
-      expect(header).toContain('target.tagName === "INPUT"');
-      expect(header).toContain('target.tagName === "TEXTAREA"');
+      expect(header).toContain('event.key !== "/"');
+      expect(header).toContain("shouldIgnoreGlobalKeyPress(event)");
+      expect(header).toContain("hasOpenModalDialog(document)");
+      expect(shortcut).toContain("event.metaKey === true");
+      expect(shortcut).toContain("event.ctrlKey === true");
+      expect(shortcut).toContain("event.altKey === true");
+      expect(shortcut).toContain('tagName === "INPUT"');
+      expect(shortcut).toContain('tagName === "TEXTAREA"');
     });
   });
 });
@@ -4119,8 +4126,9 @@ describe("Your Account", () => {
       english.userProfile["signOut"] as string,
     ]);
 
+    expect(menu).toContain("isMasterAdmin = Boolean(User.isMasterAdmin());");
     expect(menu).toContain(
-      'User.isMasterAdmin() ? ( <IconDropdownItem title={t("userProfile.adminDashboard")}',
+      'isMasterAdmin ? ( <IconDropdownItem title={t("userProfile.adminDashboard")}',
     );
     expect((rows[2] as Array<string>)[1]).toContain(
       "Only master admins of a self-hosted installation see it.",
@@ -4148,7 +4156,12 @@ describe("Your Account", () => {
       { title: "Basic", items: ["Overview", "Profile Picture"] },
       {
         title: "Security",
-        items: ["Password Management", "Passkeys", "Two-factor authentication"],
+        items: [
+          "Password Management",
+          "Passkeys",
+          "Two-factor authentication",
+          "Active Sessions",
+        ],
       },
       { title: "Danger Zone", items: ["Delete Account"] },
     ]);

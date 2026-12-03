@@ -7,6 +7,7 @@ import URL from "Common/Types/API/URL";
 import LIMIT_MAX from "Common/Types/Database/LimitMax";
 import Dictionary from "Common/Types/Dictionary";
 import EmailColorUtil from "Common/Utils/Email/EmailColorUtil";
+import EmailPreheaderUtil from "Common/Utils/Email/EmailPreheaderUtil";
 import EmailTemplateType from "Common/Types/Email/EmailTemplateType";
 import ObjectID from "Common/Types/ObjectID";
 import SMS from "Common/Types/SMS/SMS";
@@ -885,6 +886,12 @@ RunCron(
                                 EmailTemplateType.SubscriberIncidentStateChanged,
                               vars: {
                                 emailTitle: emailTitle,
+                                preheader: EmailPreheaderUtil.build([
+                                  namesInLanguage.incidentState,
+                                  namesInLanguage.incidentSeverity,
+                                  incident.title,
+                                  statusPageName,
+                                ]),
                                 statusPageName: statusPageName,
                                 statusPageUrl: statusPageURL,
                                 detailsUrl: incidentDetailsUrl,

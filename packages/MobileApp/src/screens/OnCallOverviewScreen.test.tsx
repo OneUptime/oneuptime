@@ -1,6 +1,12 @@
 import React from "react";
 import { StyleSheet, type StyleProp, type ViewStyle } from "react-native";
-import { act, render, screen, fireEvent } from "@testing-library/react-native";
+import {
+  act,
+  render,
+  screen,
+  fireEvent,
+  within,
+} from "@testing-library/react-native";
 import { describe, expect, test, beforeEach } from "@jest/globals";
 import OnCallOverviewScreen from "./OnCallOverviewScreen";
 import { ListPaneProvider } from "../navigation/paneState";
@@ -69,6 +75,7 @@ const mockNavigate: { calls: Array<[string, unknown]> } = { calls: [] };
 const mockMyShifts: { current: UseMyShiftsResult } = {
   current: emptyMyShifts(),
 };
+const mockMyShiftsDaysAhead: number[] = [];
 
 const mockCalendarFeed: {
   current: { isAvailable: boolean; isChecking: boolean };
@@ -183,7 +190,8 @@ jest.mock("../hooks/useOnCallOverrides", () => {
 
 jest.mock("../hooks/useMyShifts", () => {
   return {
-    useMyShifts: () => {
+    useMyShifts: (options?: { daysAhead?: number }) => {
+      mockMyShiftsDaysAhead.push(options?.daysAhead ?? 14);
       return mockMyShifts.current;
     },
   };
@@ -368,12 +376,14 @@ describe("OnCallOverviewScreen", () => {
      * jump - but it must not say anything about duty yet.
      */
     expect(screen.queryByText("You're not on call")).toBeNull();
-    expect(screen.queryByText("OFF CALL")).toBeNull();
-    expect(screen.queryByText("ON CALL")).toBeNull();
+    const card: ReturnType<typeof screen.getByTestId> =
+      screen.getByTestId("oncall-status-card");
+    expect(within(card).queryByText("Off call")).toBeNull();
+    expect(within(card).queryByText("On call")).toBeNull();
     expect(screen.getByTestId("oncall-status-card")).toHaveTextContent(
       /Checking your duty status/,
     );
-    expect(screen.getByText("CHECKING")).toBeTruthy();
+    expect(screen.getByText("Checking")).toBeTruthy();
     expect(screen.queryByTestId("row-pages")).toBeNull();
   });
 
@@ -396,10 +406,10 @@ describe("OnCallOverviewScreen", () => {
     await render(<OnCallOverviewScreen />);
 
     expect(screen.getByTestId("oncall-status-card")).toHaveTextContent(
-      /STATUS UNKNOWN/,
+      /Status unknown/,
     );
     expect(screen.queryByText("You're not on call")).toBeNull();
-    expect(screen.queryByText("OFF CALL")).toBeNull();
+    expect(screen.queryByText("Off call")).toBeNull();
     expect(
       screen.queryByText(/No current or upcoming roster shifts/),
     ).toBeNull();
@@ -1024,7 +1034,7 @@ describe("OnCallOverviewScreen surfaces", () => {
         darkColors.backgroundPrimary,
       );
       expect(flatStyle("oncall-status-card").backgroundColor).toBe(
-        darkColors.actionPrimary,
+        darkColors.backgroundElevated,
       );
       expect(flatStyle("quick-action-cover").backgroundColor).toBe(
         darkColors.backgroundElevated,
@@ -1047,6 +1057,32 @@ describe("OnCallOverviewScreen surfaces", () => {
     } finally {
       mockColorScheme = "light";
     }
+  });
+
+  test("switches shift window between 14d, 30d and 60d and opens policies from Standing assignments", async (): Promise<void> => {
+    mockMyShiftsDaysAhead.length = 0;
+    mockNavigate.calls = [];
+    mockDuty.current = {
+      ...mockDuty.current,
+      summary: {
+        ...emptySummary(),
+        standingAssignmentCount: 2,
+      },
+    };
+
+    await render(<OnCallOverviewScreen />);
+
+    expect(screen.getByTestId("shift-window-selector")).toBeTruthy();
+    expect(mockMyShiftsDaysAhead[mockMyShiftsDaysAhead.length - 1]).toBe(14);
+
+    await fireEvent.press(screen.getByText("Next 30d"));
+    expect(mockMyShiftsDaysAhead[mockMyShiftsDaysAhead.length - 1]).toBe(30);
+
+    await fireEvent.press(screen.getByText("Next 60d"));
+    expect(mockMyShiftsDaysAhead[mockMyShiftsDaysAhead.length - 1]).toBe(60);
+
+    await fireEvent.press(screen.getByTestId("standing-assignments-card"));
+    expect(mockNavigate.calls).toContainEqual(["OnCallList", undefined]);
   });
 });
 

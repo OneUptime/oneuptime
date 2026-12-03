@@ -130,7 +130,7 @@ describe("a public dashboard's page on a phone", () => {
     );
     expect(source).not.toContain("basis-40");
     expect(source).toContain(
-      'className="ml-auto flex items-center gap-2 flex-shrink-0"',
+      'className="ml-auto flex flex-wrap items-center justify-end gap-2"',
     );
   });
 
@@ -148,6 +148,15 @@ describe("a public dashboard's page on a phone", () => {
       '<div className="w-px h-5 bg-gray-200 max-sm:hidden"></div>',
     );
   });
+
+  test("the header spans the full width of the canvas and distinguishes Auto-refresh from manual Refresh", () => {
+    expect(source).toContain('"w-full px-4 py-2.5 sm:px-6"');
+    expect(source).toContain('"w-full px-4 py-4 sm:px-6"');
+    expect(source).not.toContain("max-w-7xl mx-auto");
+    expect(source).toContain("icon={IconProp.Refresh}");
+    expect(source).toContain("menuIcon={IconProp.Clock}");
+    expect(source).toContain("showChevron={true}");
+  });
 });
 
 describe("a public dashboard's password prompt", () => {
@@ -155,11 +164,11 @@ describe("a public dashboard's password prompt", () => {
 
   test("names the dashboard once, and says what to do once", () => {
     expect(source).toContain(
-      "{props.dashboardName || MASTER_PASSWORD_COPY.fallbackTitle}",
+      "props.dashboardName || translate(MASTER_PASSWORD_COPY.fallbackTitle)",
     );
-    expect(source).toContain("{MASTER_PASSWORD_COPY.prompt}");
-    expect(source).toContain(`data-testid={MASTER_PASSWORD_TITLE_TEST_ID}`);
-    expect(source).toContain(`data-testid={MASTER_PASSWORD_PROMPT_TEST_ID}`);
+    expect(source).toContain("translate(MASTER_PASSWORD_COPY.prompt)");
+    expect(source).toContain(`titleTestId={MASTER_PASSWORD_TITLE_TEST_ID}`);
+    expect(source).toContain(`subtitleTestId={MASTER_PASSWORD_PROMPT_TEST_ID}`);
     expect(MASTER_PASSWORD_TITLE_TEST_ID).not.toBe(
       MASTER_PASSWORD_PROMPT_TEST_ID,
     );

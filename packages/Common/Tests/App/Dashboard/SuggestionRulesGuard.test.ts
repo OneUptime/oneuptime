@@ -273,8 +273,8 @@ describe("every Dashboard AI action asks the AI rule", () => {
     expect(renderers.sort()).toEqual(
       [
         "App/FeatureSet/Dashboard/src/Components/EventNotes/EventNoteComposer.tsx",
+        "App/FeatureSet/Dashboard/src/Components/Postmortem/Document/PostmortemWorkspace.tsx",
         "App/FeatureSet/Dashboard/src/Pages/Incidents/EpisodeView/Postmortem.tsx",
-        "App/FeatureSet/Dashboard/src/Pages/Incidents/View/Postmortem.tsx",
       ].sort(),
     );
 

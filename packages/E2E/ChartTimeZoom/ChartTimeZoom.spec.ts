@@ -1455,7 +1455,7 @@ async function openPreset(page: Page, subject: PageUnderTest): Promise<void> {
   if (subject.picker === "page") {
     await page
       .getByTestId("telemetry-time-range-picker-dropdown")
-      .getByRole("button", { name: subject.preset.option, exact: true })
+      .getByRole("radio", { name: subject.preset.option, exact: true })
       .click();
     return;
   }

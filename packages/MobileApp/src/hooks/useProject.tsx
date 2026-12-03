@@ -285,6 +285,14 @@ export function useProject(): ProjectContextValue {
   return context;
 }
 
+/**
+ * Safely returns the ProjectContext when inside a ProjectProvider, or null
+ * when rendered in isolation (e.g. unit tests or Settings screens outside it).
+ */
+export function useOptionalProject(): ProjectContextValue | null {
+  return useContext(ProjectContext) ?? null;
+}
+
 /*
  * The selected project's id, or null while none is selected - or outside a
  * ProjectProvider, where a list is drawn on its own (its suites): what is

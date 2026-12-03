@@ -2,21 +2,46 @@ import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
 import {
+  DEFAULT_MCP_TOOLSETS,
   MCP_API_KEY_PLACEHOLDER,
   MCP_CLIENTS,
   MCP_CLIENT_CONFIG_FILES,
   MCP_SIGN_IN_ANSWERS,
   MCP_SIGN_IN_COPY,
   MCP_SIGN_IN_TITLE,
+  MCP_TOOLSET_OPTIONS,
   McpClient,
   McpConnectSetupStep,
   McpSignIn,
+  buildMcpUrlWithToolsets,
+  getEstimatedToolCountForToolsets,
   getMcpConnectSetup,
+  toggleMcpToolset,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Mcp/McpConnectSetup";
 import {
   MCP_API_KEY_NOTE,
+  MCP_CHECK_HEALTH_LABEL,
+  MCP_COPY_KEY_BUTTON,
+  MCP_CREATE_API_KEY_BUTTON,
+  MCP_CREATE_API_KEY_PROMPT,
+  MCP_CREATE_KEY_SUBMIT,
+  MCP_HEALTH_HEALTHY_LABEL,
+  MCP_HEALTH_UNREACHABLE_LABEL,
+  MCP_HIDE_KEY_BUTTON,
+  MCP_KEY_ACCESS_LABEL,
+  MCP_KEY_ACCESS_READ_ONLY_DESC,
+  MCP_KEY_ACCESS_READ_WRITE_DESC,
+  MCP_KEY_CREATED_NOTICE,
+  MCP_KEY_MISSING_SECRET_ERROR,
+  MCP_KEY_NAME_LABEL,
+  MCP_KEY_NAME_REQUIRED_ERROR,
+  MCP_KEY_NO_PROJECT_ERROR,
+  MCP_KEY_ROLE_WARNING_TEMPLATE,
   MCP_SERVER_CARD_DESCRIPTION,
   MCP_SIGNED_IN_NOTE,
+  MCP_TOOLSETS_DESCRIPTION,
+  MCP_TOOLSETS_TITLE,
+  MCP_TOOL_COUNT_TEMPLATE,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Mcp/McpServerCard";
 import { DASHBOARD_LANGUAGES } from "../../Helpers/TranslatedLanguages";
 
@@ -33,9 +58,12 @@ const MCP_URL: string = "https://oneuptime.example.com/mcp";
 // The slots McpServerCard draws.
 const DRAWN_SLOTS: ReadonlyArray<string> = [
   "command",
+  "codexLogin",
   "file",
   "connectorsMenu",
   "addConnector",
+  "chatgptAppsMenu",
+  "createApp",
 ];
 
 const LANGUAGES: ReadonlyArray<string> = [...DASHBOARD_LANGUAGES];
@@ -96,6 +124,26 @@ const SENTENCES: Array<string> = [
   MCP_SERVER_CARD_DESCRIPTION,
   MCP_SIGNED_IN_NOTE,
   MCP_API_KEY_NOTE,
+  MCP_TOOLSETS_TITLE,
+  MCP_TOOLSETS_DESCRIPTION,
+  MCP_TOOL_COUNT_TEMPLATE,
+  MCP_CHECK_HEALTH_LABEL,
+  MCP_HEALTH_HEALTHY_LABEL,
+  MCP_HEALTH_UNREACHABLE_LABEL,
+  MCP_CREATE_API_KEY_BUTTON,
+  MCP_CREATE_API_KEY_PROMPT,
+  MCP_KEY_NAME_LABEL,
+  MCP_KEY_ACCESS_LABEL,
+  MCP_KEY_ACCESS_READ_ONLY_DESC,
+  MCP_KEY_ACCESS_READ_WRITE_DESC,
+  MCP_KEY_CREATED_NOTICE,
+  MCP_KEY_NAME_REQUIRED_ERROR,
+  MCP_KEY_NO_PROJECT_ERROR,
+  MCP_KEY_MISSING_SECRET_ERROR,
+  MCP_KEY_ROLE_WARNING_TEMPLATE,
+  MCP_COPY_KEY_BUTTON,
+  MCP_HIDE_KEY_BUTTON,
+  MCP_CREATE_KEY_SUBMIT,
   "Server URL",
   "Your client",
   "Project Settings → Advanced → API Keys",
@@ -138,11 +186,9 @@ describe("a client's setup", () => {
       const code: McpConnectSetupStep["code"] = setupOf(client, signIn).code;
 
       if (!code) {
-        // Only Claude's connector menu has nothing to copy.
-        expect([client, signIn]).toEqual([
-          McpClient.ClaudeDesktop,
-          McpSignIn.OneUptime,
-        ]);
+        // Only Claude Desktop and ChatGPT OAuth connector menus have nothing to copy.
+        expect([McpClient.ClaudeDesktop, McpClient.ChatGpt]).toContain(client);
+        expect(signIn).toBe(McpSignIn.OneUptime);
         return;
       }
 
@@ -197,6 +243,83 @@ describe("a client's setup", () => {
       expect(Object.keys(cursor)).toEqual(["mcpServers"]);
       expect(Object.keys(vsCode)[0]).toBe("servers");
     }
+  });
+
+  test("Windsurf uses mcpServers with serverUrl and ChatGPT / Codex CLI include the MCP URL", () => {
+    const windsurf: Record<
+      string,
+      Record<string, Record<string, unknown>>
+    > = JSON.parse(
+      setupOf(McpClient.Windsurf, McpSignIn.OneUptime).code!.text,
+    ) as Record<string, Record<string, Record<string, unknown>>>;
+    expect(windsurf["mcpServers"]!["oneuptime"]!["serverUrl"]).toBe(MCP_URL);
+
+    expect(
+      setupOf(McpClient.CodexCli, McpSignIn.OneUptime).code!.text,
+    ).toContain(`codex mcp add oneuptime --url ${MCP_URL}`);
+
+    const chatGptKey: Record<string, unknown> = JSON.parse(
+      setupOf(McpClient.ChatGpt, McpSignIn.ApiKey).code!.text,
+    ) as Record<string, unknown>;
+    expect(chatGptKey["url"]).toBe(MCP_URL);
+  });
+
+  test("injects a one-time API key override into snippets that hold a key", () => {
+    const secret: string = "ou-test-secret-key-123";
+    for (const client of [
+      McpClient.ClaudeCode,
+      McpClient.ClaudeDesktop,
+      McpClient.Cursor,
+      McpClient.ChatGpt,
+      McpClient.CodexCli,
+      McpClient.Windsurf,
+    ]) {
+      const snippet: string = getMcpConnectSetup({
+        client,
+        signIn: McpSignIn.ApiKey,
+        mcpUrl: MCP_URL,
+        apiKey: secret,
+      }).code!.text;
+      expect(snippet).toContain(secret);
+      expect(snippet).not.toContain(MCP_API_KEY_PLACEHOLDER);
+    }
+  });
+});
+
+describe("toolset URL builder and toggles", () => {
+  test("keeps base URL clean for default core toolset and appends ?toolsets= for custom selections", () => {
+    expect(buildMcpUrlWithToolsets(MCP_URL, DEFAULT_MCP_TOOLSETS)).toBe(
+      MCP_URL,
+    );
+    expect(buildMcpUrlWithToolsets(MCP_URL, ["core", "security"])).toBe(
+      `${MCP_URL}?toolsets=core,security`,
+    );
+    expect(buildMcpUrlWithToolsets(MCP_URL, ["all"])).toBe(
+      `${MCP_URL}?toolsets=all`,
+    );
+  });
+
+  test("toggles domain chips, handles exclusive 'all', and never leaves selection empty", () => {
+    expect(toggleMcpToolset(["core"], "security")).toEqual([
+      "core",
+      "security",
+    ]);
+    expect(toggleMcpToolset(["core", "security"], "core")).toEqual([
+      "security",
+    ]);
+    expect(toggleMcpToolset(["security"], "security")).toEqual(["core"]);
+    expect(toggleMcpToolset(["core", "security"], "all")).toEqual(["all"]);
+    expect(toggleMcpToolset(["all"], "incidents")).toEqual(["incidents"]);
+    expect(toggleMcpToolset(["all"], "all")).toEqual(["core"]);
+  });
+
+  test("estimates tool counts cleanly for core, combinations, and all", () => {
+    expect(MCP_TOOLSET_OPTIONS.length).toBeGreaterThanOrEqual(15);
+    expect(getEstimatedToolCountForToolsets(["core"])).toBeLessThanOrEqual(60);
+    expect(
+      getEstimatedToolCountForToolsets(["core", "security"]),
+    ).toBeGreaterThan(getEstimatedToolCountForToolsets(["core"]));
+    expect(getEstimatedToolCountForToolsets(["all"])).toBeGreaterThan(300);
   });
 });
 

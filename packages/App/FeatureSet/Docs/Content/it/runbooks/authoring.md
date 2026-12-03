@@ -33,7 +33,7 @@ In **Inizia il tuo runbook**, scegli il tipo del primo passaggio; sotto l'ultimo
 
 ### Metti in ordine i passaggi
 
-I passaggi vengono eseguiti **in ordine**. Per cambiare l'ordine, trascina un passaggio dalla maniglia a sinistra della sua intestazione; da tastiera, porta il focus sulla maniglia, premi Spazio, sposta il passaggio con le frecce e premi di nuovo Spazio.
+I passaggi vengono eseguiti **in ordine**. Per cambiare l'ordine, usa i pulsanti **Sposta su** e **Sposta giù** nell'intestazione di un passaggio, oppure trascina un passaggio dalla maniglia a sinistra della sua intestazione; da tastiera, porta il focus sulla maniglia, premi Spazio, sposta il passaggio con le frecce e premi di nuovo Spazio.
 
 ### Salva i passaggi
 

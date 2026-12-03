@@ -7,8 +7,9 @@ import { forEachWithConcurrency } from "../../Utils/BatchedWork";
 import TelemetryQueueService, {
   MonitorSweepEvaluationJobData,
 } from "../../../Telemetry/Services/Queue/TelemetryQueueService";
-import { CheckOn } from "Common/Types/Monitor/CriteriaFilter";
+import { CheckOn, FilterType } from "Common/Types/Monitor/CriteriaFilter";
 import IncomingMonitorRequest from "Common/Types/Monitor/IncomingMonitor/IncomingMonitorRequest";
+import MonitorSteps from "Common/Types/Monitor/MonitorSteps";
 import MonitorType from "Common/Types/Monitor/MonitorType";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
@@ -22,6 +23,7 @@ import MonitorHeartbeatState, {
   HeartbeatKind,
   HeartbeatWrite,
 } from "Common/Server/Utils/Monitor/MonitorHeartbeatState";
+import ReceivingCoverage from "Common/Server/Utils/Telemetry/ReceivingCoverage";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
 import ProjectService from "Common/Server/Services/ProjectService";
 import OneUptimeDate from "Common/Types/Date";
@@ -257,20 +259,54 @@ const checkHeartbeatPage: (
       ),
     });
 
+  const silenceCutoffByMinutes: Map<number, Date> = new Map();
+  const getSilenceCutoff: (silenceInMinutes: number) => Promise<Date> = async (
+    silenceInMinutes: number,
+  ): Promise<Date> => {
+    const cached: Date | undefined =
+      silenceCutoffByMinutes.get(silenceInMinutes);
+
+    if (cached) {
+      return cached;
+    }
+
+    const cutoff: Date = await ReceivingCoverage.getSilenceCutoff({
+      silenceInMinutes: silenceInMinutes,
+      now: checkedAt,
+    });
+    silenceCutoffByMinutes.set(silenceInMinutes, cutoff);
+    return cutoff;
+  };
+
   const dueCandidates: Array<{
     monitor: Monitor;
     request: IncomingMonitorRequest;
-  }> = candidates.filter(
-    (candidate: { monitor: Monitor; request: IncomingMonitorRequest }) => {
-      if (skippableIds.has(candidate.monitor.id!.toString().toLowerCase())) {
-        logger.debug(
-          `Incoming request monitor ${candidate.monitor.id?.toString()}: its latest request was evaluated and no heartbeat window has passed since. Skipping.`,
-        );
-        return false;
-      }
-      return true;
-    },
-  );
+  }> = [];
+
+  for (const candidate of candidates) {
+    if (skippableIds.has(candidate.monitor.id!.toString().toLowerCase())) {
+      logger.debug(
+        `Incoming request monitor ${candidate.monitor.id?.toString()}: its latest request was evaluated and no heartbeat window has passed since. Skipping.`,
+      );
+      continue;
+    }
+
+    if (
+      await isWithinReceivingOutageGrace({
+        monitorSteps: candidate.monitor.monitorSteps,
+        receivedAt: candidate.request.incomingRequestReceivedAt,
+        checkedAt: checkedAt,
+        getSilenceCutoff: getSilenceCutoff,
+      })
+    ) {
+      logger.debug(
+        `Incoming request monitor ${candidate.monitor.id?.toString()}: within OneUptime receiving-outage grace window. Skipping.`,
+      );
+      continue;
+    }
+
+    dueCandidates.push(candidate);
+  }
 
   if (dueCandidates.length === 0 || !context.isAcquired()) {
     return;
@@ -431,6 +467,19 @@ const checkHeartBeat: (monitor: Monitor) => Promise<void> = async (
       return;
     }
 
+    if (
+      await isWithinReceivingOutageGrace({
+        monitorSteps: monitor.monitorSteps,
+        receivedAt: incomingRequest.incomingRequestReceivedAt,
+        checkedAt: checkedAt,
+      })
+    ) {
+      logger.debug(
+        `Incoming request monitor ${monitor.id?.toString()}: within OneUptime receiving-outage grace window. Skipping.`,
+      );
+      return;
+    }
+
     logger.debug(
       `Processing incoming request monitor: ${monitor.id?.toString()}`,
     );
@@ -486,6 +535,85 @@ const stampStatusCheckedAt: (monitor: Monitor) => Promise<void> = async (
     everySeconds: MonitorHeartbeatState.CHECK_STAMP_WRITE_EVERY_SECONDS,
   });
 };
+
+const DEFAULT_HEARTBEAT_GRACE_WINDOW_MINUTES: number = 1;
+
+function getShortestHeartbeatWindowMinutes(
+  monitorSteps: MonitorSteps | undefined,
+): number {
+  let shortest: number | null = null;
+
+  for (const step of monitorSteps?.data?.monitorStepsInstanceArray || []) {
+    for (const criteria of step.data?.monitorCriteria?.data
+      ?.monitorCriteriaInstanceArray || []) {
+      for (const filter of criteria.data?.filters || []) {
+        if (
+          filter.checkOn !== CheckOn.IncomingRequest ||
+          (filter.filterType !== FilterType.NotRecievedInMinutes &&
+            filter.filterType !== FilterType.RecievedInMinutes)
+        ) {
+          continue;
+        }
+
+        const raw: number | string | undefined = filter.value;
+
+        const numericValue: number =
+          typeof raw === "string"
+            ? parseInt(raw, 10)
+            : typeof raw === "number"
+              ? raw
+              : Number.NaN;
+
+        if (Number.isFinite(numericValue) && numericValue > 0) {
+          shortest =
+            shortest === null ? numericValue : Math.min(shortest, numericValue);
+        }
+      }
+    }
+  }
+
+  return shortest ?? DEFAULT_HEARTBEAT_GRACE_WINDOW_MINUTES;
+}
+
+/*
+ * Outage grace backed by ReceivingCoverage.getSilenceCutoff (#12027): when
+ * OneUptime had a receiving gap (upgrade, restart, or BullMQ ingest lag),
+ * getSilenceCutoff walks back past that gap. Any heartbeat monitor whose last
+ * arrival is newer than that receiving-time cutoff has not actually gone
+ * silent for its heartbeat window in receiving time, so the sweep skips
+ * dispatching/evaluating it instead of mass-firing false Offline incidents.
+ * When OneUptime was receiving continuously (no gap), this never skips.
+ */
+async function isWithinReceivingOutageGrace(data: {
+  monitorSteps: MonitorSteps | undefined;
+  receivedAt: Date | undefined;
+  checkedAt: Date;
+  getSilenceCutoff?: (silenceInMinutes: number) => Promise<Date>;
+}): Promise<boolean> {
+  if (!data.receivedAt) {
+    return false;
+  }
+
+  const windowMinutes: number = getShortestHeartbeatWindowMinutes(
+    data.monitorSteps,
+  );
+  const cutoff: Date = data.getSilenceCutoff
+    ? await data.getSilenceCutoff(windowMinutes)
+    : await ReceivingCoverage.getSilenceCutoff({
+        silenceInMinutes: windowMinutes,
+        now: data.checkedAt,
+      });
+
+  const wallCutoffMs: number =
+    data.checkedAt.getTime() - windowMinutes * 60_000;
+
+  // No receiving gap in this window: evaluate strictly as normal.
+  if (cutoff.getTime() >= wallCutoffMs) {
+    return false;
+  }
+
+  return data.receivedAt.getTime() > cutoff.getTime();
+}
 
 type ShouldProcessRequestFunction = (monitor: Monitor) => boolean;
 

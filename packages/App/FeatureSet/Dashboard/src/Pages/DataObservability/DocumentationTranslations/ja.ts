@@ -32,7 +32,7 @@ PostgreSQL や SQL Server の読み取りレプリカは書き込みカウンタ
 
 - **OneUptime が接続**: 接続文字列を貼り付けます。暗号化して保存され、二度と表示されません。
 - **自社ネットワーク内のプローブが接続**: このプロジェクトのプローブを 1 つ選び、接続文字列を保持するプローブの環境変数の名前を指定します (例: \`ORDERS_DB_URL\`)。接続文字列がネットワークの外に出ることはありません。先にプローブを最新バージョンに更新してください。
-- **自社のデータベースエージェントが接続**: データベースエージェントが横で動いているデータベースサーバーを選び、そのサーバー上で読み取るデータベースの名前を指定します。エージェントは自身のログインでデータベースを読み取るため、OneUptime にログインは保存されません。所有者が実行環境で \`ONEUPTIME_DATA_OBSERVABILITY=true\` を設定すると、PostgreSQL、MySQL、MariaDB を読み取ります。
+- **自社のデータベースエージェントが接続**: データベースエージェントが横で動いているデータベースサーバーを選び、そのサーバー上で読み取るデータベースの名前を指定します（MySQL と MariaDB では、データベース名を空のままにすると、そのログインが読み取れるすべてのデータベースを監視します）。エージェントは自身のログインでデータベースを読み取るため、OneUptime にログインは保存されません。所有者が実行環境で \`ONEUPTIME_DATA_OBSERVABILITY=true\` を設定すると、PostgreSQL、MySQL、MariaDB を読み取ります。
 
 データセキュリティ用にすでに接続されているデータベースも監視されます。
 
@@ -54,7 +54,7 @@ GRANT CONNECT ON DATABASE orders TO oneuptime_reader;
 GRANT USAGE ON SCHEMA public TO oneuptime_reader;
 \`\`\`
 
-MySQL と MariaDB (\`performance_schema\` により、OneUptime は収集と収集の間の書き込みを把握できます):
+MySQL と MariaDB (データベース名を省略して \`*.*\` に権限を付与すると、ログインが読み取れるすべてのデータベースを監視します。\`performance_schema\` により、OneUptime は収集と収集の間の書き込みを把握できます):
 
 \`\`\`sql
 CREATE USER 'oneuptime_reader'@'%' IDENTIFIED BY '...';

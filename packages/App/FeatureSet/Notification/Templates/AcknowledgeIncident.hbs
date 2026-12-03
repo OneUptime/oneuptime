@@ -2,6 +2,9 @@
 
 
 {{> Logo this}}
+{{#if incidentSeverity}}{{#if incidentSeverityColor}}
+{{> SeverityBadge badgeText=incidentSeverity badgeColor=incidentSeverityColor badgeTextColor=incidentSeverityTextColor }}
+{{/if}}{{/if}}
 {{> EmailTitle title=(tt "Incident {{number}}: {{title}}" number=incidentNumber title=incidentTitle) }}
 
 {{#if pageAgainInfo}}
@@ -18,6 +21,16 @@
 {{> InfoBlock plainInfo=observerPageInfo}}
 {{/if}}
 
+{{#if observerPageInfo}}
+{{> InfoBlock info=(tHtml "Seen it? Let the people responding know. This does not acknowledge the incident.")}}
+
+{{> ButtonBlock buttonUrl=acknowledgeIncidentLink buttonText=(t "I've seen it")}}
+{{else}}
+{{> WarningBanner text=(t "ACTION REQUIRED: Please acknowledge this incident by clicking on the button below.")}}
+
+{{> ButtonBlock buttonUrl=acknowledgeIncidentLink buttonText=(t "Acknowledge Incident")}}
+{{/if}}
+
 {{> InfoBlock info=(tHtml "Here are the details:")}}
 
 {{> DetailBoxStart this }}
@@ -29,26 +42,15 @@
 {{> DetailBoxField title=(t "Description") blockText=incidentDescription  }}
 {{> DetailBoxEnd this }}
 
-
-{{#if observerPageInfo}}
-{{> InfoBlock info=(tHtml "Seen it? Let the people responding know. This does not acknowledge the incident.")}}
-
-{{> ButtonBlock buttonUrl=acknowledgeIncidentLink buttonText=(t "I've seen it")}}
-
-{{> LinkBlock linkUrl=acknowledgeIncidentLink linkLabel=(t "You can also copy and paste this link:")}}
-{{else}}
-{{> InfoBlock info=(tHtml "ACTION REQUIRED: Please acknowledge this incident by clicking on the button below.")}}
-
-{{> ButtonBlock buttonUrl=acknowledgeIncidentLink buttonText=(t "Acknowledge Incident")}}
-
 {{> LinkBlock linkUrl=acknowledgeIncidentLink linkLabel=(t "You can also copy and paste this link:")}}
 
+{{#unless observerPageInfo}}
 {{#if passOnLink}}
 {{> InfoBlock info=(tHtml "Can't take it? Escalate it, and you will not be paged again for this incident.")}}
 
 {{> ButtonBlock buttonUrl=passOnLink buttonText=(t "Escalate") secondary=true}}
 {{/if}}
-{{/if}}
+{{/unless}}
 
 {{> InfoBlock info=(tHtml "You will be notified when the status of this incident changes.")}}
 

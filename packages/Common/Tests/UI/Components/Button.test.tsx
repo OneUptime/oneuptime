@@ -1,4 +1,5 @@
 import Button, {
+  BUTTON_KEY_HINT_CLASS_NAMES,
   ButtonSize,
   ButtonStyleType,
   ComponentProps,
@@ -609,5 +610,179 @@ describe("Button shortcut listener lifecycle", () => {
     fireEvent.keyDown(document.body, { key: "s" });
 
     expect(handleClick).not.toBeCalled();
+  });
+
+  test("does not fire shortcutKey when disabled or loading", () => {
+    const onDisabledClick: () => void = jest.fn();
+    const onLoadingClick: () => void = jest.fn();
+
+    render(
+      <>
+        <Button
+          dataTestId="disabled-btn"
+          shortcutKey={ShortcutKey.Settings}
+          disabled={true}
+          onClick={onDisabledClick}
+        />
+        <Button
+          dataTestId="loading-btn"
+          shortcutKey={ShortcutKey.New}
+          isLoading={true}
+          onClick={onLoadingClick}
+        />
+      </>,
+    );
+
+    fireEvent.keyDown(document.body, { key: "s" });
+    fireEvent.keyDown(document.body, { key: "n" });
+
+    expect(onDisabledClick).not.toHaveBeenCalled();
+    expect(onLoadingClick).not.toHaveBeenCalled();
+  });
+
+  test("ignores shortcutKey when modifier keys, defaultPrevented, or text inputs are active", () => {
+    const handleClick: () => void = jest.fn();
+
+    render(
+      <div>
+        <input data-testid="text-input" />
+        <textarea data-testid="text-area" />
+        <div data-testid="editable" contentEditable={true} />
+        <Button
+          dataTestId="test-id"
+          shortcutKey={ShortcutKey.Settings}
+          onClick={handleClick}
+        />
+      </div>,
+    );
+
+    fireEvent.keyDown(document.body, { key: "s", metaKey: true });
+    fireEvent.keyDown(document.body, { key: "s", ctrlKey: true });
+    fireEvent.keyDown(document.body, { key: "s", altKey: true });
+    fireEvent.keyDown(screen.getByTestId("text-input"), { key: "s" });
+    fireEvent.keyDown(screen.getByTestId("text-area"), { key: "s" });
+    fireEvent.keyDown(screen.getByTestId("editable"), { key: "s" });
+
+    const prevented: KeyboardEvent = new KeyboardEvent("keydown", {
+      key: "s",
+      cancelable: true,
+    });
+    prevented.preventDefault();
+    window.dispatchEvent(prevented);
+
+    expect(handleClick).not.toHaveBeenCalled();
+  });
+
+  test("fires shortcutKey when focus is on a non-editable element", () => {
+    const handleClick: () => void = jest.fn();
+
+    render(
+      <div>
+        <div data-testid="panel" tabIndex={0}>
+          Content
+        </div>
+        <Button
+          dataTestId="test-id"
+          shortcutKey={ShortcutKey.Settings}
+          onClick={handleClick}
+        />
+      </div>,
+    );
+
+    fireEvent.keyDown(screen.getByTestId("panel"), { key: "s" });
+
+    expect(handleClick).toHaveBeenCalledTimes(1);
+  });
+
+  test("stands down behind an open modal dialog, but still fires when inside the topmost modal", () => {
+    const onBehindClick: () => void = jest.fn();
+    const onInsideClick: () => void = jest.fn();
+
+    render(
+      <div>
+        <Button
+          dataTestId="behind-modal"
+          shortcutKey={ShortcutKey.Settings}
+          onClick={onBehindClick}
+        />
+        <div role="dialog" aria-modal="true">
+          <Button
+            dataTestId="inside-modal"
+            shortcutKey={ShortcutKey.New}
+            onClick={onInsideClick}
+          />
+        </div>
+      </div>,
+    );
+
+    fireEvent.keyDown(document.body, { key: "s" });
+    fireEvent.keyDown(document.body, { key: "n" });
+
+    expect(onBehindClick).not.toHaveBeenCalled();
+    expect(onInsideClick).toHaveBeenCalledTimes(1);
+  });
+
+  test("unifies shortcutKey keycap styling with BUTTON_KEY_HINT_CLASS_NAMES across filled and plain styles", () => {
+    render(
+      <>
+        <Button
+          dataTestId="primary-btn"
+          title="New"
+          buttonStyle={ButtonStyleType.PRIMARY}
+          shortcutKey={ShortcutKey.New}
+        />
+        <Button
+          dataTestId="danger-btn"
+          title="Delete"
+          buttonStyle={ButtonStyleType.DANGER}
+          shortcutKey={ShortcutKey.Settings}
+        />
+        <Button
+          dataTestId="plain-btn"
+          title="Settings"
+          buttonStyle={ButtonStyleType.NORMAL}
+          shortcutKey={ShortcutKey.Settings}
+        />
+      </>,
+    );
+
+    const primaryKbd: HTMLElement | null = screen
+      .getByTestId("primary-btn")
+      .querySelector("kbd");
+    const dangerKbd: HTMLElement | null = screen
+      .getByTestId("danger-btn")
+      .querySelector("kbd");
+    const plainKbd: HTMLElement | null = screen
+      .getByTestId("plain-btn")
+      .querySelector("kbd");
+
+    expect(primaryKbd?.className).toBe(BUTTON_KEY_HINT_CLASS_NAMES.filled);
+    expect(dangerKbd?.className).toBe(BUTTON_KEY_HINT_CLASS_NAMES.filled);
+    expect(plainKbd?.className).toBe(BUTTON_KEY_HINT_CLASS_NAMES.plain);
+    expect(primaryKbd).toHaveClass("max-sm:hidden");
+    expect(primaryKbd).toHaveAttribute("aria-hidden", "true");
+  });
+
+  test("visual-only shortcutHint paints via data-shortcut-hint without altering textContent or accessible name", () => {
+    render(
+      <Button
+        dataTestId="save-btn"
+        title="Save"
+        buttonStyle={ButtonStyleType.PRIMARY}
+        shortcutHint="⌘↵"
+        isShortcutHintVisualOnly={true}
+        ariaKeyShortcuts="Meta+Enter"
+      />,
+    );
+
+    const button: HTMLElement = screen.getByRole("button", { name: "Save" });
+    expect(button.textContent).toBe("Save");
+    expect(button).toHaveAttribute("aria-keyshortcuts", "Meta+Enter");
+
+    const kbd: HTMLElement | null = button.querySelector("kbd");
+    expect(kbd).not.toBeNull();
+    expect(kbd).toHaveAttribute("data-shortcut-hint", "⌘↵");
+    expect(kbd).toHaveAttribute("aria-hidden", "true");
+    expect(kbd).toHaveClass("ou-shortcut-hint", "max-sm:hidden");
   });
 });

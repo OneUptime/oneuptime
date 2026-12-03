@@ -681,8 +681,13 @@ describe("the form's row", () => {
     expect(readFormTeamId(new ObjectID(TEAM_ID))).toBe(TEAM_ID);
     expect(readFormTeamId({ _id: TEAM_ID })).toBe(TEAM_ID);
     expect(readFormTeamId({ value: TEAM_ID, label: "Platform" })).toBe(TEAM_ID);
+    expect(readFormTeamId([TEAM_ID])).toBe(TEAM_ID);
+    expect(readFormTeamId([{ value: TEAM_ID, label: "Platform" }])).toBe(
+      TEAM_ID,
+    );
     expect(readFormTeamId("Platform")).toBeNull();
     expect(readFormTeamId(undefined)).toBeNull();
-    expect(readFormTeamId([TEAM_ID])).toBeNull();
+    expect(readFormTeamId([])).toBeNull();
+    expect(readFormTeamId(["Platform"])).toBeNull();
   });
 });

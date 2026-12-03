@@ -5,6 +5,7 @@ import InstanceHealthLog, {
 import { Host } from "Common/Server/EnvironmentConfig";
 import EnterpriseEdition from "Common/Server/Enterprise/EnterpriseEdition";
 import EnterpriseFeature from "Common/Server/Enterprise/EnterpriseFeature";
+import Redis from "Common/Server/Infrastructure/Redis";
 import GlobalConfigService from "Common/Server/Services/GlobalConfigService";
 import logger from "Common/Server/Utils/Logger";
 import OneUptimeDate from "Common/Types/Date";
@@ -26,7 +27,11 @@ import {
   notApplicable,
   serializeForMetadata,
 } from "App/FeatureSet/Workers/Jobs/InstanceHealth/InstanceHealthNotification";
-import { getRedisHealthSnapshot, RedisHealthSnapshot } from "./RedisHealth";
+import {
+  getQueueRedisHealthSnapshot,
+  getRedisHealthSnapshot,
+  RedisHealthSnapshot,
+} from "./RedisHealth";
 
 const JOB_NAME: string = "InstanceHealth:EvaluateRedisHealth";
 const LEASE_KEY: string = "oneuptime:instance-health:redis";
@@ -112,14 +117,15 @@ export async function getRedisHealthSettings(): Promise<RedisHealthSettings> {
 export function buildRedisMemoryCheck(data: {
   snapshot: RedisHealthSnapshot;
   thresholdPercent: number;
+  targetLabel?: string | undefined;
 }): InstanceHealthCheckResult | null {
+  const label: string = data.targetLabel || "Valkey";
   const utilization: number | null = data.snapshot.memoryUtilizationPercent;
 
   if (utilization === null) {
     return notApplicable({
-      subject: withHost("Valkey memory notification no longer applies"),
-      resolvedMessage:
-        "The Valkey memory notification was resolved because Valkey has no maxmemory limit configured.",
+      subject: withHost(`${label} memory notification no longer applies`),
+      resolvedMessage: `The ${label} memory notification was resolved because ${label} has no maxmemory limit configured.`,
       snapshot: data.snapshot,
     });
   }
@@ -132,7 +138,7 @@ export function buildRedisMemoryCheck(data: {
   return {
     isBreaching,
     isCritical,
-    subject: withHost(`ACTION REQUIRED: Valkey memory is ${used}% full`),
+    subject: withHost(`ACTION REQUIRED: ${label} memory is ${used}% full`),
     badgeText: isCritical ? "Memory Critical" : "Memory Warning",
     details: [
       { title: "Memory Used: ", text: `${used}% of maxmemory` },
@@ -153,21 +159,22 @@ export function buildRedisMemoryCheck(data: {
       },
     ],
     remediation: willEvict
-      ? "Once Valkey reaches maxmemory it will start evicting keys under the " +
+      ? `Once ${label} reaches maxmemory it will start evicting keys under the ` +
         `${data.snapshot.maxMemoryPolicy} policy, which silently drops cached data and queued job state. ` +
-        "Raise maxmemory, give the Valkey host more memory, or reduce what OneUptime caches."
-      : "The maxmemory policy is noeviction, so once Valkey reaches its limit it will reject " +
-        "writes outright and background jobs will start failing. Raise maxmemory or give the " +
-        "Valkey host more memory.",
+        `Raise maxmemory, give the ${label} host more memory, or reduce what OneUptime caches.`
+      : `The maxmemory policy is noeviction, so once ${label} reaches its limit it will reject ` +
+        `writes outright and background jobs will start failing. Raise maxmemory or give the ` +
+        `${label} host more memory.`,
     breachMessage:
-      `Valkey memory reached ${used}%, meeting the ` +
+      `${label} memory reached ${used}%, meeting the ` +
       `${data.thresholdPercent}% notification threshold.`,
     resolvedMessage:
-      `Valkey memory returned to ${used}%, below the ` +
+      `${label} memory returned to ${used}%, below the ` +
       `${data.thresholdPercent}% notification threshold.`,
     observedPercent: utilization,
     thresholdPercent: data.thresholdPercent,
     metadata: {
+      ...(data.targetLabel ? { target: data.targetLabel } : {}),
       snapshot: serializeForMetadata(data.snapshot),
     },
   };
@@ -182,7 +189,9 @@ export function buildRedisMemoryCheck(data: {
 export function buildRedisConnectionCheck(data: {
   snapshot: RedisHealthSnapshot;
   thresholdPercent: number;
+  targetLabel?: string | undefined;
 }): InstanceHealthCheckResult | null {
+  const label: string = data.targetLabel || "Valkey";
   const utilization: number | null = data.snapshot.clientUtilizationPercent;
   const rejectedDelta: number | null = data.snapshot.rejectedConnectionsDelta;
 
@@ -200,9 +209,9 @@ export function buildRedisConnectionCheck(data: {
   const used: string =
     utilization === null ? "unknown" : utilization.toFixed(2);
   const subject: string = hasRejections
-    ? withHost("ACTION REQUIRED: Valkey is rejecting client connections")
+    ? withHost(`ACTION REQUIRED: ${label} is rejecting client connections`)
     : withHost(
-        `ACTION REQUIRED: Valkey connections are ${used}% of maxclients`,
+        `ACTION REQUIRED: ${label} connections are ${used}% of maxclients`,
       );
 
   return {
@@ -239,22 +248,23 @@ export function buildRedisConnectionCheck(data: {
       },
     ],
     remediation:
-      "Valkey refuses new connections once maxclients is reached, which stalls every OneUptime " +
+      `${label} refuses new connections once maxclients is reached, which stalls every OneUptime ` +
       "process that needs the cache or a job queue. Raise maxclients, or find the client that is " +
       "leaking connections and stop it.",
     breachMessage: hasRejections
-      ? `Valkey rejected ${rejectedDelta} client connection(s) in ` +
+      ? `${label} rejected ${rejectedDelta} client connection(s) in ` +
         `${describeCounterWindow(data.snapshot)}, with connections at ${used}% of maxclients.`
-      : `Valkey connections reached ${used}% of maxclients, meeting the ` +
+      : `${label} connections reached ${used}% of maxclients, meeting the ` +
         `${data.thresholdPercent}% notification threshold.`,
     resolvedMessage:
       utilization === null
-        ? "Valkey is no longer rejecting client connections."
-        : `Valkey connections returned to ${used}% of maxclients with no rejected connections, ` +
+        ? `${label} is no longer rejecting client connections.`
+        : `${label} connections returned to ${used}% of maxclients with no rejected connections, ` +
           `below the ${data.thresholdPercent}% notification threshold.`,
     observedPercent: utilization ?? undefined,
     thresholdPercent: data.thresholdPercent,
     metadata: {
+      ...(data.targetLabel ? { target: data.targetLabel } : {}),
       snapshot: serializeForMetadata(data.snapshot),
     },
   };
@@ -274,7 +284,9 @@ export function buildRedisConnectionCheck(data: {
  */
 export function buildRedisEvictionCheck(data: {
   snapshot: RedisHealthSnapshot;
+  targetLabel?: string | undefined;
 }): InstanceHealthCheckResult | null {
+  const label: string = data.targetLabel || "Valkey";
   const evictedDelta: number | null = data.snapshot.evictedKeysDelta;
 
   if (evictedDelta === null) {
@@ -286,7 +298,7 @@ export function buildRedisEvictionCheck(data: {
   return {
     isBreaching,
     isCritical: true,
-    subject: withHost("ACTION REQUIRED: Valkey is evicting keys"),
+    subject: withHost(`ACTION REQUIRED: ${label} is evicting keys`),
     badgeText: "Data Loss",
     details: [
       {
@@ -306,14 +318,15 @@ export function buildRedisEvictionCheck(data: {
       },
     ],
     remediation:
-      "Valkey reached its memory limit and discarded keys to make room. Cached data and queued " +
-      "job state are lost without warning when this happens. Raise maxmemory, give the Valkey " +
+      `${label} reached its memory limit and discarded keys to make room. Cached data and queued ` +
+      `job state are lost without warning when this happens. Raise maxmemory, give the ${label} ` +
       "host more memory, or reduce what OneUptime caches.",
     breachMessage:
-      `Valkey evicted ${evictedDelta} key(s) in ${describeCounterWindow(data.snapshot)} ` +
+      `${label} evicted ${evictedDelta} key(s) in ${describeCounterWindow(data.snapshot)} ` +
       `because it reached its memory limit under the ${data.snapshot.maxMemoryPolicy} policy.`,
-    resolvedMessage: "Valkey has stopped evicting keys.",
+    resolvedMessage: `${label} has stopped evicting keys.`,
     metadata: {
+      ...(data.targetLabel ? { target: data.targetLabel } : {}),
       snapshot: serializeForMetadata(data.snapshot),
     },
   };
@@ -326,7 +339,9 @@ export function buildRedisEvictionCheck(data: {
  */
 export function buildRedisPersistenceCheck(data: {
   snapshot: RedisHealthSnapshot;
+  targetLabel?: string | undefined;
 }): InstanceHealthCheckResult {
+  const label: string = data.targetLabel || "Valkey";
   const failures: Array<string> = [];
 
   if (
@@ -363,7 +378,7 @@ export function buildRedisPersistenceCheck(data: {
   return {
     isBreaching,
     isCritical: true,
-    subject: withHost("ACTION REQUIRED: Valkey cannot persist to disk"),
+    subject: withHost(`ACTION REQUIRED: ${label} cannot persist to disk`),
     badgeText: "Persistence Failing",
     details: [
       { title: "Last RDB Snapshot: ", text: data.snapshot.rdbLastBgsaveStatus },
@@ -382,15 +397,70 @@ export function buildRedisPersistenceCheck(data: {
       },
     ],
     remediation:
-      "Valkey is serving from memory but cannot write to disk, so everything since the last " +
-      "successful write is lost if it restarts. The usual causes are a full disk on the Valkey " +
+      `${label} is serving from memory but cannot write to disk, so everything since the last ` +
+      `successful write is lost if it restarts. The usual causes are a full disk on the ${label} ` +
       "host or a permissions problem on its data directory.",
-    breachMessage: `Valkey persistence is failing: ${failures.join(", ")}.`,
-    resolvedMessage: "Valkey persistence is healthy again.",
+    breachMessage: `${label} persistence is failing: ${failures.join(", ")}.`,
+    resolvedMessage: `${label} persistence is healthy again.`,
     metadata: {
+      ...(data.targetLabel ? { target: data.targetLabel } : {}),
       snapshot: serializeForMetadata(data.snapshot),
     },
   };
+}
+
+/*
+ * Combine primary Valkey and dedicated Queue Valkey check outcomes when split:
+ *   - Any breaching check fires (preferring critical, then higher observedPercent).
+ *   - If neither is breaching and either could not be evaluated (null), return
+ *     null so an open notification is held rather than falsely resolved.
+ *   - Only resolve once both are evaluated and healthy.
+ */
+function combineSplitValkeyChecks(
+  primaryCheck: InstanceHealthCheckResult | null,
+  queueCheck: InstanceHealthCheckResult | null,
+): InstanceHealthCheckResult | null {
+  const breaching: Array<InstanceHealthCheckResult> = [
+    primaryCheck,
+    queueCheck,
+  ].filter(
+    (
+      check: InstanceHealthCheckResult | null,
+    ): check is InstanceHealthCheckResult => {
+      return Boolean(check && check.isBreaching);
+    },
+  );
+
+  if (breaching.length === 1) {
+    return breaching[0]!;
+  }
+
+  if (breaching.length === 2) {
+    const [first, second] = breaching as [
+      InstanceHealthCheckResult,
+      InstanceHealthCheckResult,
+    ];
+
+    if (second.isCritical && !first.isCritical) {
+      return second;
+    }
+
+    if (first.isCritical && !second.isCritical) {
+      return first;
+    }
+
+    if ((second.observedPercent ?? -1) > (first.observedPercent ?? -1)) {
+      return second;
+    }
+
+    return first;
+  }
+
+  if (!primaryCheck || !queueCheck) {
+    return null;
+  }
+
+  return primaryCheck;
 }
 
 export async function evaluateRedisHealth(): Promise<void> {
@@ -421,18 +491,100 @@ export async function evaluateRedisHealth(): Promise<void> {
     settings.keyEvictionNotificationEnabled ||
     settings.persistenceFailureNotificationEnabled;
 
+  const isQueueSeparate: boolean =
+    typeof Redis.isQueueValkeySeparate === "function" &&
+    Redis.isQueueValkeySeparate();
+
   /*
    * Probing Redis writes a counter sample, so it is skipped entirely when every
    * check is off. Each evaluation below still runs with a null snapshot so a
    * check that was just disabled can close out its open notification.
    */
-  const snapshot: RedisHealthSnapshot | null = isAnyCheckEnabled
-    ? await getRedisHealthSnapshot()
-    : null;
+  const [snapshot, queueSnapshot]: [
+    RedisHealthSnapshot | null,
+    RedisHealthSnapshot | null,
+  ] = isAnyCheckEnabled
+    ? await Promise.all([
+        getRedisHealthSnapshot(),
+        isQueueSeparate ? getQueueRedisHealthSnapshot() : Promise.resolve(null),
+      ])
+    : [null, null];
 
   if (isAnyCheckEnabled && !snapshot) {
     logger.debug(`${JOB_NAME}: Redis was not reachable for evaluation.`);
   }
+
+  if (isAnyCheckEnabled && isQueueSeparate && !queueSnapshot) {
+    logger.debug(`${JOB_NAME}: Queue Valkey was not reachable for evaluation.`);
+  }
+
+  const primaryMemoryCheck: InstanceHealthCheckResult | null = snapshot
+    ? buildRedisMemoryCheck({
+        snapshot,
+        thresholdPercent: settings.memoryNotificationThresholdPercent,
+      })
+    : null;
+  const memoryCheck: InstanceHealthCheckResult | null = isQueueSeparate
+    ? combineSplitValkeyChecks(
+        primaryMemoryCheck,
+        queueSnapshot
+          ? buildRedisMemoryCheck({
+              snapshot: queueSnapshot,
+              thresholdPercent: settings.memoryNotificationThresholdPercent,
+              targetLabel: "Queue Valkey",
+            })
+          : null,
+      )
+    : primaryMemoryCheck;
+
+  const primaryConnectionCheck: InstanceHealthCheckResult | null = snapshot
+    ? buildRedisConnectionCheck({
+        snapshot,
+        thresholdPercent: settings.connectionNotificationThresholdPercent,
+      })
+    : null;
+  const connectionCheck: InstanceHealthCheckResult | null = isQueueSeparate
+    ? combineSplitValkeyChecks(
+        primaryConnectionCheck,
+        queueSnapshot
+          ? buildRedisConnectionCheck({
+              snapshot: queueSnapshot,
+              thresholdPercent: settings.connectionNotificationThresholdPercent,
+              targetLabel: "Queue Valkey",
+            })
+          : null,
+      )
+    : primaryConnectionCheck;
+
+  const primaryEvictionCheck: InstanceHealthCheckResult | null = snapshot
+    ? buildRedisEvictionCheck({ snapshot })
+    : null;
+  const evictionCheck: InstanceHealthCheckResult | null = isQueueSeparate
+    ? combineSplitValkeyChecks(
+        primaryEvictionCheck,
+        queueSnapshot
+          ? buildRedisEvictionCheck({
+              snapshot: queueSnapshot,
+              targetLabel: "Queue Valkey",
+            })
+          : null,
+      )
+    : primaryEvictionCheck;
+
+  const primaryPersistenceCheck: InstanceHealthCheckResult | null = snapshot
+    ? buildRedisPersistenceCheck({ snapshot })
+    : null;
+  const persistenceCheck: InstanceHealthCheckResult | null = isQueueSeparate
+    ? combineSplitValkeyChecks(
+        primaryPersistenceCheck,
+        queueSnapshot
+          ? buildRedisPersistenceCheck({
+              snapshot: queueSnapshot,
+              targetLabel: "Queue Valkey",
+            })
+          : null,
+      )
+    : primaryPersistenceCheck;
 
   await evaluateInstanceHealthNotification({
     eventType: InstanceHealthLogEventType.RedisMemoryNotification,
@@ -441,12 +593,7 @@ export async function evaluateRedisHealth(): Promise<void> {
     healthPageButtonText: HEALTH_PAGE_BUTTON_TEXT,
     isEnabled: settings.memoryNotificationEnabled,
     latestLog: memoryLog,
-    check: snapshot
-      ? buildRedisMemoryCheck({
-          snapshot,
-          thresholdPercent: settings.memoryNotificationThresholdPercent,
-        })
-      : null,
+    check: memoryCheck,
   });
 
   await evaluateInstanceHealthNotification({
@@ -456,12 +603,7 @@ export async function evaluateRedisHealth(): Promise<void> {
     healthPageButtonText: HEALTH_PAGE_BUTTON_TEXT,
     isEnabled: settings.connectionNotificationEnabled,
     latestLog: connectionLog,
-    check: snapshot
-      ? buildRedisConnectionCheck({
-          snapshot,
-          thresholdPercent: settings.connectionNotificationThresholdPercent,
-        })
-      : null,
+    check: connectionCheck,
   });
 
   await evaluateInstanceHealthNotification({
@@ -471,7 +613,7 @@ export async function evaluateRedisHealth(): Promise<void> {
     healthPageButtonText: HEALTH_PAGE_BUTTON_TEXT,
     isEnabled: settings.keyEvictionNotificationEnabled,
     latestLog: evictionLog,
-    check: snapshot ? buildRedisEvictionCheck({ snapshot }) : null,
+    check: evictionCheck,
   });
 
   await evaluateInstanceHealthNotification({
@@ -481,7 +623,7 @@ export async function evaluateRedisHealth(): Promise<void> {
     healthPageButtonText: HEALTH_PAGE_BUTTON_TEXT,
     isEnabled: settings.persistenceFailureNotificationEnabled,
     latestLog: persistenceLog,
-    check: snapshot ? buildRedisPersistenceCheck({ snapshot }) : null,
+    check: persistenceCheck,
   });
 }
 

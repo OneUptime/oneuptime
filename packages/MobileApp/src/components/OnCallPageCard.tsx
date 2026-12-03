@@ -1,8 +1,13 @@
 import React from "react";
-import { View } from "react-native";
+import {
+  ActivityIndicator,
+  Pressable,
+  View,
+  type ViewStyle,
+} from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { useTheme } from "../theme";
-import { spacing } from "../theme/tokens";
+import { radius, spacing, touchTarget } from "../theme/tokens";
 import { formatRelativeTime } from "../utils/date";
 import type { OnCallPageItem } from "../api/types";
 import { PASS_ON_TEXT } from "../oncall/passOn";
@@ -20,6 +25,10 @@ import StatusPill, { getToneColors, type StatusTone } from "./StatusPill";
 interface OnCallPageCardProps {
   page: OnCallPageItem;
   onPress?: (page: OnCallPageItem) => void;
+  onQuickAction?: (page: OnCallPageItem) => void;
+  quickActionLabel?: string;
+  quickActionIcon?: keyof typeof Ionicons.glyphMap;
+  isQuickActionBusy?: boolean;
 }
 
 export interface PageSubject {
@@ -137,6 +146,10 @@ export function getPageStatus(page: OnCallPageItem): {
 export default function OnCallPageCard({
   page,
   onPress,
+  onQuickAction,
+  quickActionLabel,
+  quickActionIcon = "checkmark-circle-outline",
+  isQuickActionBusy = false,
 }: OnCallPageCardProps): React.JSX.Element {
   const { theme } = useTheme();
   const subject: PageSubject = getPageSubject(page);
@@ -229,9 +242,7 @@ export default function OnCallPageCard({
               </AppText>
             ) : null}
           </View>
-          <AppText variant="headline" style={{ fontSize: 17, lineHeight: 23 }}>
-            {subject.title}
-          </AppText>
+          <AppText variant="headline">{subject.title}</AppText>
           <View
             style={{
               flexDirection: "row",
@@ -282,6 +293,68 @@ export default function OnCallPageCard({
           />
         ) : null}
       </View>
+      {onQuickAction && quickActionLabel ? (
+        <View
+          style={{
+            marginTop: spacing.md,
+            paddingTop: spacing.md,
+            borderTopWidth: 1,
+            borderTopColor: theme.colors.borderSubtle,
+            flexDirection: "row",
+            justifyContent: "flex-end",
+          }}
+        >
+          <Pressable
+            testID={`page-quick-action-${page._id}`}
+            accessibilityRole="button"
+            accessibilityLabel={`${quickActionLabel} ${subject.title}`}
+            disabled={isQuickActionBusy}
+            accessibilityState={{
+              disabled: isQuickActionBusy,
+              busy: isQuickActionBusy,
+            }}
+            aria-disabled={isQuickActionBusy}
+            aria-busy={isQuickActionBusy}
+            onPress={(event: { stopPropagation?: () => void }): void => {
+              event?.stopPropagation?.();
+              onQuickAction(page);
+            }}
+            style={({ pressed }: { pressed: boolean }): ViewStyle => {
+              return {
+                minHeight: touchTarget,
+                paddingHorizontal: spacing.md,
+                borderRadius: radius.md,
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "center",
+                gap: spacing.xs + 2,
+                borderWidth: 1,
+                borderColor: theme.colors.borderDefault,
+                backgroundColor: pressed
+                  ? theme.colors.backgroundTertiary
+                  : theme.colors.cardAccent,
+                opacity: isQuickActionBusy ? 0.65 : 1,
+              };
+            }}
+          >
+            {isQuickActionBusy ? (
+              <ActivityIndicator
+                size="small"
+                color={theme.colors.actionPrimary}
+              />
+            ) : (
+              <Ionicons
+                name={quickActionIcon}
+                size={16}
+                color={theme.colors.actionPrimary}
+              />
+            )}
+            <AppText variant="subhead" weight="600" tone="accent">
+              {quickActionLabel}
+            </AppText>
+          </Pressable>
+        </View>
+      ) : null}
     </Card>
   );
 }

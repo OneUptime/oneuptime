@@ -1,6 +1,7 @@
 import AIAgent, {
   AIAgentConnectionStatus,
 } from "Common/Models/DatabaseModels/AIAgent";
+import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import LIMIT_MAX from "Common/Types/Database/LimitMax";
 import ObjectID from "Common/Types/ObjectID";
 import { EVERY_MINUTE } from "Common/Utils/CronTime";
@@ -501,5 +502,98 @@ describe("AIAgent:UpdateConnectionStatus worker", () => {
     expect(staleUpdates[0]!.data).toEqual({
       connectionStatus: AIAgentConnectionStatus.Disconnected,
     });
+  });
+
+  test("paginates past LIMIT_MAX using _id keyset cursor without stopping at 1,000 rows", async () => {
+    const firstPage: Array<AIAgent> = Array.from(
+      { length: LIMIT_MAX },
+      (_value: unknown, index: number): AIAgent => {
+        return makeAIAgent({
+          id: new ObjectID(
+            `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`,
+          ),
+          projectId: PROJECT_1_ID,
+        });
+      },
+    );
+    const secondPage: Array<AIAgent> = Array.from(
+      { length: 25 },
+      (_value: unknown, index: number): AIAgent => {
+        return makeAIAgent({
+          id: new ObjectID(
+            `00000000-0000-4000-8000-${String(LIMIT_MAX + index).padStart(12, "0")}`,
+          ),
+          projectId: PROJECT_1_ID,
+        });
+      },
+    );
+
+    aiAgentService.findBy
+      // Disconnect query: page 1 (full LIMIT_MAX) -> page 2 (25 rows)
+      .mockResolvedValueOnce(firstPage)
+      .mockResolvedValueOnce(secondPage)
+      // Connect query: empty
+      .mockResolvedValueOnce([]);
+
+    await runWorkerTick();
+
+    // 2 pages for disconnect + 1 page for connect = 3 findBy calls.
+    expect(aiAgentService.findBy).toHaveBeenCalledTimes(3);
+
+    const page1Args: FindByArgs & { sort?: Record<string, unknown> } =
+      aiAgentService.findBy.mock.calls[0]![0] as FindByArgs & {
+        sort?: Record<string, unknown>;
+      };
+    const page2Args: FindByArgs & { sort?: Record<string, unknown> } =
+      aiAgentService.findBy.mock.calls[1]![0] as FindByArgs & {
+        sort?: Record<string, unknown>;
+      };
+
+    expect(page1Args.sort).toEqual({ _id: SortOrder.Ascending });
+    expect(page1Args.query["_id"]).toBeUndefined();
+    expect(page2Args.sort).toEqual({ _id: SortOrder.Ascending });
+    expect(page2Args.query["_id"]).toEqual({
+      op: "greaterThan",
+      value: firstPage[firstPage.length - 1]!.id,
+    });
+
+    // All 1,025 agents must be updated, not capped at 1,000.
+    expect(aiAgentService.updateOneById).toHaveBeenCalledTimes(LIMIT_MAX + 25);
+  });
+
+  test("processes status flips with bounded concurrency rather than strictly sequentially", async () => {
+    const agents: Array<AIAgent> = Array.from(
+      { length: 25 },
+      (_value: unknown, index: number): AIAgent => {
+        return makeAIAgent({
+          id: new ObjectID(`aiagent-concurrent-${index}`),
+          projectId: PROJECT_1_ID,
+        });
+      },
+    );
+
+    aiAgentService.findBy
+      .mockResolvedValueOnce(agents)
+      .mockResolvedValueOnce([]);
+
+    let inFlight: number = 0;
+    let maxInFlight: number = 0;
+
+    aiAgentService.updateOneById.mockImplementation(async () => {
+      inFlight++;
+      if (inFlight > maxInFlight) {
+        maxInFlight = inFlight;
+      }
+      await new Promise<void>((resolve: () => void) => {
+        setTimeout(resolve, 5);
+      });
+      inFlight--;
+    });
+
+    await runWorkerTick();
+
+    expect(aiAgentService.updateOneById).toHaveBeenCalledTimes(25);
+    expect(maxInFlight).toBeGreaterThan(1);
+    expect(maxInFlight).toBeLessThanOrEqual(10);
   });
 });

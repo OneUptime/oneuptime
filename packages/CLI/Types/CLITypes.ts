@@ -18,6 +18,7 @@ export enum OutputFormat {
   JSON = "json",
   Table = "table",
   Wide = "wide",
+  YAML = "yaml",
 }
 
 /*

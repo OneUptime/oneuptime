@@ -1,8 +1,13 @@
-import type { AxiosResponse } from "axios";
+import type { AxiosError, AxiosResponse } from "axios";
 import apiClient from "./client";
 import { isRefusedSelect } from "./refusedSelect";
 import { postFilteredList, type ListFilter } from "./recordFilters";
+import { fetchIncidentStates } from "./incidents";
+import { fetchAlertStates } from "./alerts";
+import { getUnresolvedStateIds, toStateIdsQuery } from "../utils/resolvedState";
+import { toPlainText } from "../utils/text";
 import type {
+  ColorField,
   ListResponse,
   MonitorItem,
   MonitorStatusItem,
@@ -30,6 +35,7 @@ function getMonitorSelect(withProjectId: boolean): Record<string, unknown> {
     _id: true,
     name: true,
     description: true,
+    updatedAt: true,
     ...rowStatusSelect,
     currentMonitorStatus: {
       _id: true,
@@ -100,16 +106,40 @@ async function postMonitorList(data: {
  * too, and Monitor issues counts none of them, so the screen a count opens
  * lists the monitors it counted (utils/monitorHealth).
  */
+export type MonitorHealthFilter = "all" | "issues" | "operational" | "disabled";
+
+function getBaseQueryForHealthFilter(
+  healthFilter: MonitorHealthFilter,
+): Record<string, unknown> {
+  switch (healthFilter) {
+    case "issues":
+      return getMonitorIssuesQuery();
+    case "disabled":
+      return getDisabledMonitorsQuery();
+    case "operational":
+      return {
+        ...getListedMonitorsQuery(),
+        disableActiveMonitoring: false,
+      };
+    case "all":
+    default:
+      return getListedMonitorsQuery();
+  }
+}
+
 export async function fetchMonitors(
   projectId: string,
   options: {
     skip?: number;
     limit?: number;
+    healthFilter?: MonitorHealthFilter;
     // The list's filters, asked of the server (api/recordFilters.ts).
     filter?: ListFilter;
   } = {},
 ): Promise<ListResponse<MonitorItem>> {
-  const { skip = 0, limit = 100, filter } = options;
+  const { skip = 0, limit = 100, healthFilter = "all", filter } = options;
+  const baseQuery: Record<string, unknown> =
+    getBaseQueryForHealthFilter(healthFilter);
 
   const post: (query: Record<string, unknown>) => Promise<AxiosResponse> = (
     query: Record<string, unknown>,
@@ -131,11 +161,11 @@ export async function fetchMonitors(
         list: "monitors",
         filters: filter.filters,
         owners: filter.owners,
-        baseQuery: getListedMonitorsQuery(),
+        baseQuery: baseQuery,
         post: post,
         limit: limit,
       })
-    : await post(getListedMonitorsQuery());
+    : await post(baseQuery);
   return response.data;
 }
 
@@ -399,4 +429,315 @@ export async function setMonitorActiveMonitoringDisabled(
       headers: { tenantid: projectId },
     },
   );
+}
+
+export interface MonitorUptimeSummaryStatusData {
+  id: string;
+  name: string;
+  color: string;
+  isOperationalState: boolean;
+  isOfflineState: boolean;
+  priority: number | null;
+}
+
+export interface UptimeStatusDurationData {
+  monitorStatusId: string;
+  seconds: number;
+}
+
+export interface UptimeDayBucketData {
+  bucketStart: string;
+  bucketEnd: string;
+  daySeconds: number;
+  coveredSeconds: number;
+  statusDurations: UptimeStatusDurationData[];
+  monitoringOffSeconds?: number;
+  pausedSeconds?: number;
+  pausedBy?: string;
+}
+
+export interface MonitorUptimeWindowTotalData {
+  key: "24h" | "7d" | "30d" | "90d";
+  startDate: string;
+  endDate: string;
+  windowSeconds: number;
+  coveredSeconds: number;
+  statusDurations: UptimeStatusDurationData[];
+}
+
+export interface MonitorUptimeSummaryData {
+  monitorId: string;
+  timezone: string;
+  generatedAt: string;
+  startDate: string;
+  endDate: string;
+  buckets: UptimeDayBucketData[];
+  windows: MonitorUptimeWindowTotalData[];
+  isComplete: boolean;
+  completeFrom: string | null;
+  statuses: MonitorUptimeSummaryStatusData[];
+}
+
+function getDeviceTimezone(): string {
+  try {
+    const tz: string | undefined =
+      Intl.DateTimeFormat().resolvedOptions().timeZone;
+    return tz && tz.trim().length > 0 ? tz.trim() : "UTC";
+  } catch {
+    return "UTC";
+  }
+}
+
+function isValidUptimeSummaryPayload(
+  raw: unknown,
+): raw is MonitorUptimeSummaryData {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return false;
+  }
+  const obj: Record<string, unknown> = raw as Record<string, unknown>;
+  return (
+    typeof obj["monitorId"] === "string" &&
+    Array.isArray(obj["buckets"]) &&
+    Array.isArray(obj["windows"]) &&
+    Array.isArray(obj["statuses"])
+  );
+}
+
+/**
+ * Fetches the 90-day server-aggregated uptime summary for a monitor.
+ * Returns `null` gracefully on older self-hosted servers (404/501) or when
+ * the responder lacks timeline read permissions (403).
+ */
+export async function fetchMonitorUptimeSummary(
+  projectId: string,
+  monitorId: string,
+  timezone?: string,
+): Promise<MonitorUptimeSummaryData | null> {
+  const requestedTz: string = timezone?.trim() || getDeviceTimezone();
+
+  const requestWithTimezone: (tz: string) => Promise<AxiosResponse> = (
+    tz: string,
+  ): Promise<AxiosResponse> => {
+    return apiClient.get(
+      `/api/monitor/uptime-summary/${encodeURIComponent(monitorId)}?timezone=${encodeURIComponent(tz)}`,
+      { headers: { tenantid: projectId } },
+    );
+  };
+
+  try {
+    const response: AxiosResponse = await requestWithTimezone(requestedTz);
+    return isValidUptimeSummaryPayload(response.data) ? response.data : null;
+  } catch (err: unknown) {
+    const status: number | undefined = (err as AxiosError)?.response?.status;
+    // Retry once in UTC when the device reports a newer IANA zone unknown to the server.
+    if (status === 400 && requestedTz !== "UTC") {
+      try {
+        const retryResponse: AxiosResponse = await requestWithTimezone("UTC");
+        return isValidUptimeSummaryPayload(retryResponse.data)
+          ? retryResponse.data
+          : null;
+      } catch {
+        return null;
+      }
+    }
+    if (status === 403 || status === 404 || status === 501) {
+      return null;
+    }
+    return null;
+  }
+}
+
+export interface MonitorOpenIssueItem {
+  kind: "incident" | "alert";
+  _id: string;
+  title: string;
+  number?: string;
+  stateName?: string;
+  stateColor?: ColorField | string | null;
+  severityName?: string;
+  severityColor?: ColorField | string | null;
+  createdAt?: string;
+}
+
+/**
+ * Fetches currently open (unresolved) incidents and alerts linked to a monitor.
+ * Uses `Promise.allSettled` so missing permissions or disabled products on one
+ * entity never prevent the other from displaying.
+ */
+export async function fetchMonitorOpenIssues(
+  projectId: string,
+  monitorId: string,
+): Promise<MonitorOpenIssueItem[]> {
+  const readOpenIncidents: () => Promise<
+    MonitorOpenIssueItem[]
+  > = async (): Promise<MonitorOpenIssueItem[]> => {
+    const states: Awaited<ReturnType<typeof fetchIncidentStates>> =
+      await fetchIncidentStates(projectId);
+    const unresolvedIds: string[] = getUnresolvedStateIds(states);
+    if (unresolvedIds.length === 0) {
+      return [];
+    }
+    const response: AxiosResponse = await apiClient.post(
+      "/api/incident/get-list?skip=0&limit=10",
+      {
+        query: {
+          monitors: { _type: "Includes", value: [monitorId] },
+          currentIncidentStateId: toStateIdsQuery(unresolvedIds),
+        },
+        select: {
+          _id: true,
+          title: true,
+          incidentNumber: true,
+          incidentNumberWithPrefix: true,
+          createdAt: true,
+          currentIncidentState: { _id: true, name: true, color: true },
+          incidentSeverity: { _id: true, name: true, color: true },
+        },
+        sort: { createdAt: "DESC" },
+      },
+      { headers: { tenantid: projectId } },
+    );
+
+    const rows: unknown = response.data?.data;
+    if (!Array.isArray(rows)) {
+      return [];
+    }
+
+    const items: MonitorOpenIssueItem[] = [];
+    for (const raw of rows) {
+      if (!raw || typeof raw !== "object") {
+        continue;
+      }
+      const row: Record<string, unknown> = raw as Record<string, unknown>;
+      const id: string = toPlainText(row["_id"]);
+      if (!id) {
+        continue;
+      }
+      const state: Record<string, unknown> | null =
+        row["currentIncidentState"] &&
+        typeof row["currentIncidentState"] === "object"
+          ? (row["currentIncidentState"] as Record<string, unknown>)
+          : null;
+      const severity: Record<string, unknown> | null =
+        row["incidentSeverity"] && typeof row["incidentSeverity"] === "object"
+          ? (row["incidentSeverity"] as Record<string, unknown>)
+          : null;
+      const prefixed: string = toPlainText(
+        row["incidentNumberWithPrefix"],
+      ).trim();
+      const rawNum: unknown = row["incidentNumber"];
+      items.push({
+        kind: "incident",
+        _id: id,
+        title: toPlainText(row["title"]).trim() || "Untitled incident",
+        number:
+          prefixed ||
+          (typeof rawNum === "number" || typeof rawNum === "string"
+            ? `#${rawNum}`
+            : undefined),
+        stateName: toPlainText(state?.["name"]).trim() || undefined,
+        stateColor: (state?.["color"] as ColorField | string | null) ?? null,
+        severityName: toPlainText(severity?.["name"]).trim() || undefined,
+        severityColor:
+          (severity?.["color"] as ColorField | string | null) ?? null,
+        createdAt: toPlainText(row["createdAt"]).trim() || undefined,
+      });
+    }
+    return items;
+  };
+
+  const readOpenAlerts: () => Promise<
+    MonitorOpenIssueItem[]
+  > = async (): Promise<MonitorOpenIssueItem[]> => {
+    const states: Awaited<ReturnType<typeof fetchAlertStates>> =
+      await fetchAlertStates(projectId);
+    const unresolvedIds: string[] = getUnresolvedStateIds(states);
+    if (unresolvedIds.length === 0) {
+      return [];
+    }
+    const response: AxiosResponse = await apiClient.post(
+      "/api/alert/get-list?skip=0&limit=10",
+      {
+        query: {
+          monitorId,
+          currentAlertStateId: toStateIdsQuery(unresolvedIds),
+        },
+        select: {
+          _id: true,
+          title: true,
+          alertNumber: true,
+          alertNumberWithPrefix: true,
+          createdAt: true,
+          currentAlertState: { _id: true, name: true, color: true },
+          alertSeverity: { _id: true, name: true, color: true },
+        },
+        sort: { createdAt: "DESC" },
+      },
+      { headers: { tenantid: projectId } },
+    );
+
+    const rows: unknown = response.data?.data;
+    if (!Array.isArray(rows)) {
+      return [];
+    }
+
+    const items: MonitorOpenIssueItem[] = [];
+    for (const raw of rows) {
+      if (!raw || typeof raw !== "object") {
+        continue;
+      }
+      const row: Record<string, unknown> = raw as Record<string, unknown>;
+      const id: string = toPlainText(row["_id"]);
+      if (!id) {
+        continue;
+      }
+      const state: Record<string, unknown> | null =
+        row["currentAlertState"] && typeof row["currentAlertState"] === "object"
+          ? (row["currentAlertState"] as Record<string, unknown>)
+          : null;
+      const severity: Record<string, unknown> | null =
+        row["alertSeverity"] && typeof row["alertSeverity"] === "object"
+          ? (row["alertSeverity"] as Record<string, unknown>)
+          : null;
+      const prefixed: string = toPlainText(row["alertNumberWithPrefix"]).trim();
+      const rawNum: unknown = row["alertNumber"];
+      items.push({
+        kind: "alert",
+        _id: id,
+        title: toPlainText(row["title"]).trim() || "Untitled alert",
+        number:
+          prefixed ||
+          (typeof rawNum === "number" || typeof rawNum === "string"
+            ? `#${rawNum}`
+            : undefined),
+        stateName: toPlainText(state?.["name"]).trim() || undefined,
+        stateColor: (state?.["color"] as ColorField | string | null) ?? null,
+        severityName: toPlainText(severity?.["name"]).trim() || undefined,
+        severityColor:
+          (severity?.["color"] as ColorField | string | null) ?? null,
+        createdAt: toPlainText(row["createdAt"]).trim() || undefined,
+      });
+    }
+    return items;
+  };
+
+  const [incidentsRes, alertsRes] = await Promise.allSettled([
+    readOpenIncidents(),
+    readOpenAlerts(),
+  ]);
+
+  const combined: MonitorOpenIssueItem[] = [
+    ...(incidentsRes.status === "fulfilled" ? incidentsRes.value : []),
+    ...(alertsRes.status === "fulfilled" ? alertsRes.value : []),
+  ];
+
+  // Incidents first, then alerts, newest first within each.
+  return combined.sort((a: MonitorOpenIssueItem, b: MonitorOpenIssueItem) => {
+    if (a.kind !== b.kind) {
+      return a.kind === "incident" ? -1 : 1;
+    }
+    const timeA: number = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+    const timeB: number = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+    return timeB - timeA;
+  });
 }

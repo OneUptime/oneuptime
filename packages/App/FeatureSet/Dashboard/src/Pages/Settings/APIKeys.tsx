@@ -15,7 +15,14 @@ import {
 } from "../../Components/Permission/RoleAccess";
 import RoleAccessNotice from "../../Components/Permission/RoleAccessNotice";
 import { getApiKeyCreateFormFields } from "../../Components/ApiKey/ApiKeyCreateForm";
+import ApiKeyAccessCell, {
+  ApiKeyAccessSummaryData,
+  loadApiKeyAccessSummaries,
+} from "../../Components/ApiKey/ApiKeyAccessSummary";
 import ApiKeyHint from "../../Components/ApiKey/ApiKeyHint";
+import ApiKeyLifecyclePill, {
+  ApiKeyExpiryCell,
+} from "../../Components/ApiKey/ApiKeyLifecyclePill";
 import WhichKeyDoINeedCard from "../../Components/Settings/WhichKeyDoINeedCard";
 import {
   API_KEY_SHOWN_ONCE_TEST_ID,
@@ -39,7 +46,6 @@ import { CardSelectOption } from "Common/UI/Components/CardSelect/CardSelect";
 import { ModelField } from "Common/UI/Components/Forms/ModelForm";
 import { ModalType } from "Common/UI/Components/ModelTable/BaseModelTable";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
-import EnabledPill from "Common/UI/Components/Pill/EnabledPill";
 import ShownOnceSecretModal from "Common/UI/Components/ShownOnceSecret/ShownOnceSecretModal";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import API from "Common/UI/Utils/API/API";
@@ -210,6 +216,53 @@ const APIKeys: FunctionComponent<PageComponentProps> = (): ReactElement => {
 
   // The key just created, until Done: then it is forgotten.
   const [createdKey, setCreatedKey] = useState<CreatedKey | null>(null);
+
+  // Batched Access / Scopes summary per page of keys (no N+1 queries).
+  const [accessSummaries, setAccessSummaries] = useState<
+    Map<string, ApiKeyAccessSummaryData>
+  >(new Map());
+  const [isLoadingAccess, setIsLoadingAccess] = useState<boolean>(false);
+  const accessFetchSeqRef: MutableRefObject<number> = useRef<number>(0);
+
+  const loadAccessForKeys: (keys: Array<ApiKey>) => void = (
+    keys: Array<ApiKey>,
+  ): void => {
+    const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
+    const apiKeyIds: Array<string> = keys
+      .map((item: ApiKey): string => {
+        return item.id?.toString() || item._id?.toString() || "";
+      })
+      .filter((id: string): boolean => {
+        return Boolean(id);
+      });
+
+    const seq: number = ++accessFetchSeqRef.current;
+
+    if (!projectId || apiKeyIds.length === 0) {
+      setAccessSummaries(new Map());
+      setIsLoadingAccess(false);
+      return;
+    }
+
+    setIsLoadingAccess(true);
+
+    loadApiKeyAccessSummaries({
+      projectId: projectId,
+      apiKeyIds: apiKeyIds,
+    })
+      .then((summaries: Map<string, ApiKeyAccessSummaryData>): void => {
+        if (seq === accessFetchSeqRef.current) {
+          setAccessSummaries(summaries);
+          setIsLoadingAccess(false);
+        }
+      })
+      .catch((): void => {
+        if (seq === accessFetchSeqRef.current) {
+          setAccessSummaries(new Map());
+          setIsLoadingAccess(false);
+        }
+      });
+  };
 
   type GetApiKeyRouteFunction = (apiKeyId: ObjectID) => Route;
 
@@ -388,6 +441,9 @@ const APIKeys: FunctionComponent<PageComponentProps> = (): ReactElement => {
           return createdApiKey;
         }}
         showRefreshButton={true}
+        onFetchSuccess={(items: Array<ApiKey>): void => {
+          loadAccessForKeys(items);
+        }}
         searchableFields={["name", "description"]}
         viewPageRoute={Navigation.getCurrentRoute()}
         filters={[
@@ -435,7 +491,25 @@ const APIKeys: FunctionComponent<PageComponentProps> = (): ReactElement => {
             title: "Status",
             type: FieldType.Element,
             getElement: (item: ApiKey): ReactElement => {
-              return <EnabledPill isEnabled={item.isEnabled !== false} />;
+              return <ApiKeyLifecyclePill apiKey={item} />;
+            },
+          },
+          {
+            field: {
+              _id: true,
+            },
+            title: "Access",
+            type: FieldType.Element,
+            disableSort: true,
+            getElement: (item: ApiKey): ReactElement => {
+              const id: string =
+                item.id?.toString() || item._id?.toString() || "";
+              return (
+                <ApiKeyAccessCell
+                  summary={accessSummaries.get(id)}
+                  isLoading={isLoadingAccess}
+                />
+              );
             },
           },
           {
@@ -451,7 +525,10 @@ const APIKeys: FunctionComponent<PageComponentProps> = (): ReactElement => {
               expiresAt: true,
             },
             title: "Expires",
-            type: FieldType.Date,
+            type: FieldType.Element,
+            getElement: (item: ApiKey): ReactElement => {
+              return <ApiKeyExpiryCell expiresAt={item.expiresAt} />;
+            },
           },
           {
             /*

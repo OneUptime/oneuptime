@@ -125,20 +125,26 @@ describe("each header menu is named by its own button", () => {
     expect(new Set(ids).size).toBe(ids.length);
   });
 
-  test("with both open, Help's menu is named Help and the profile menu User Profile", () => {
-    renderRail({ openAtFirst: true });
+  test("opening Help names its menu Help, and opening User Profile names its menu User Profile", () => {
+    renderRail();
+
+    fireEvent.click(menuButton("Help"));
 
     const helpMenu: HTMLElement = screen.getByRole("menu", { name: "Help" });
+    expect(helpMenu).toHaveAttribute("aria-labelledby", menuButton("Help").id);
+    expect(helpMenu).toHaveTextContent("Quickstart");
+
+    // Opening the second menu closes the first on the tooltip layer.
+    fireEvent.click(menuButton("User Profile"));
+
+    expect(screen.queryByRole("menu", { name: "Help" })).toBeNull();
     const profileMenu: HTMLElement = screen.getByRole("menu", {
       name: "User Profile",
     });
-
-    expect(helpMenu).toHaveAttribute("aria-labelledby", menuButton("Help").id);
     expect(profileMenu).toHaveAttribute(
       "aria-labelledby",
       menuButton("User Profile").id,
     );
-    expect(helpMenu).toHaveTextContent("Quickstart");
     expect(profileMenu).toHaveTextContent("Sign Out");
   });
 

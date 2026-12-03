@@ -1,4 +1,5 @@
 import BadDataException from "Common/Types/Exception/BadDataException";
+import ServiceUnavailableException from "Common/Types/Exception/ServiceUnavailableException";
 import ExceptionMessages from "Common/Types/Exception/ExceptionMessages";
 import { JSONObject } from "Common/Types/JSON";
 import MonitorType from "Common/Types/Monitor/MonitorType";
@@ -8,7 +9,9 @@ import Express, {
   ExpressResponse,
   ExpressRouter,
   NextFunction,
+  headerValueToString,
 } from "Common/Server/Utils/Express";
+import logger from "Common/Server/Utils/Logger";
 import Response from "Common/Server/Utils/Response";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
 import ProjectService from "Common/Server/Services/ProjectService";
@@ -17,6 +20,92 @@ import { ingestMetricsMiddleware } from "../../Middleware/IngestRequestMetrics";
 import OneUptimeDate from "Common/Types/Date";
 
 const router: ExpressRouter = Express.getRouter();
+
+export const SERVER_MONITOR_INGEST_RETRY_AFTER_SECONDS: number = 5;
+export const SERVER_MONITOR_INGEST_QUEUE_UNAVAILABLE_MESSAGE: string =
+  "OneUptime's monitoring queue is temporarily unavailable. Retry this server monitor report shortly.";
+export const SERVER_MONITOR_AGENT_VERSION_HEADER: string =
+  "x-oneuptime-agent-version";
+
+const MAX_AGENT_VERSION_LENGTH: number = 128;
+
+/*
+ * Backpressure answer when the queue cannot accept a server monitor report:
+ * 503 with Retry-After so the InfrastructureAgent backs off and retries
+ * instead of silently losing heartbeats behind a premature HTTP 200 (#12030).
+ */
+function sendQueueUnavailableResponse(
+  req: ExpressRequest,
+  res: ExpressResponse,
+): void {
+  if (typeof res.setHeader === "function") {
+    res.setHeader(
+      "Retry-After",
+      String(SERVER_MONITOR_INGEST_RETRY_AFTER_SECONDS),
+    );
+  }
+
+  return Response.sendErrorResponse(
+    req,
+    res,
+    new ServiceUnavailableException(
+      SERVER_MONITOR_INGEST_QUEUE_UNAVAILABLE_MESSAGE,
+    ),
+  );
+}
+
+function readAgentVersionHeader(req: ExpressRequest): string | undefined {
+  const rawHeader: string | undefined = headerValueToString(
+    req.headers?.[SERVER_MONITOR_AGENT_VERSION_HEADER],
+  );
+
+  if (!rawHeader) {
+    return undefined;
+  }
+
+  const trimmed: string = rawHeader.trim();
+
+  if (!trimmed) {
+    return undefined;
+  }
+
+  return trimmed.slice(0, MAX_AGENT_VERSION_LENGTH);
+}
+
+/*
+ * Capture agentVersion from the X-OneUptime-Agent-Version header onto the
+ * nested serverMonitorResponse object when not already populated in the body,
+ * leaving older agents that send neither header nor field untouched.
+ */
+function withAgentVersion(
+  serverMonitorResponse: JSONObject,
+  headerAgentVersion: string | undefined,
+): JSONObject {
+  if (!headerAgentVersion) {
+    return serverMonitorResponse;
+  }
+
+  const nested: unknown = serverMonitorResponse["serverMonitorResponse"];
+
+  if (!nested || typeof nested !== "object" || Array.isArray(nested)) {
+    return serverMonitorResponse;
+  }
+
+  const nestedRecord: JSONObject = nested as JSONObject;
+  const existingVersion: unknown = nestedRecord["agentVersion"];
+
+  if (typeof existingVersion === "string" && existingVersion.trim()) {
+    return serverMonitorResponse;
+  }
+
+  return {
+    ...serverMonitorResponse,
+    serverMonitorResponse: {
+      ...nestedRecord,
+      agentVersion: headerAgentVersion,
+    },
+  };
+}
 
 // an api to see if secret key is valid
 router.get(
@@ -111,17 +200,32 @@ router.post(
         serverMonitorResponse = req.body as JSONObject;
       }
 
-      // return the response early.
-      Response.sendEmptySuccessResponse(req, res);
+      serverMonitorResponse = withAgentVersion(
+        serverMonitorResponse,
+        readAgentVersionHeader(req),
+      );
 
-      // Add to queue for asynchronous processing
-      await TelemetryQueueService.addServerMonitorIngestJob({
-        secretKey: monitorSecretKeyAsString,
-        serverMonitorResponse: serverMonitorResponse,
-        receivedAt: receivedAt,
-      });
+      /*
+       * Await queue admission BEFORE sending HTTP 200 so queue/Valkey errors
+       * return 503 with Retry-After and the agent retries instead of silently
+       * dropping heartbeats behind a premature success (#12030).
+       */
+      try {
+        await TelemetryQueueService.addServerMonitorIngestJob({
+          secretKey: monitorSecretKeyAsString,
+          serverMonitorResponse: serverMonitorResponse,
+          receivedAt: receivedAt,
+        });
+      } catch (enqueueErr) {
+        logger.error(
+          "Failed to enqueue server monitor report; returning 503 for retry.",
+          { service: "telemetry" },
+        );
+        logger.error(enqueueErr, { service: "telemetry" });
+        return sendQueueUnavailableResponse(req, res);
+      }
 
-      return;
+      return Response.sendEmptySuccessResponse(req, res);
     } catch (err) {
       return next(err);
     }

@@ -2,6 +2,8 @@ import { ClickhouseDatabase } from "../../EnvironmentConfig";
 import {
   ClickhouseAppInstance,
   ClickhouseClient,
+  ClickhouseIngestInstance,
+  ClickhouseMigrationInstance,
 } from "../../Infrastructure/ClickhouseDatabase";
 import AnalyticsTableName from "../../../Types/AnalyticsDatabase/AnalyticsTableName";
 import { JSONObject } from "../../../Types/JSON";
@@ -97,7 +99,29 @@ function quoteIdentifier(value: string): string {
 }
 
 function getClient(): ClickhouseClient {
-  const client: ClickhouseClient | null = ClickhouseAppInstance.getDataSource();
+  const client: ClickhouseClient | null =
+    ClickhouseAppInstance.getDataSource() ||
+    ClickhouseMigrationInstance.getDataSource() ||
+    ClickhouseIngestInstance.getDataSource();
+
+  if (!client) {
+    throw new Error("ClickHouse is not connected.");
+  }
+
+  return client;
+}
+
+/*
+ * Route destructive maintenance DDL (DROP PARTITION) through the primary
+ * writable ClickHouse host with the migration timeout, never CLICKHOUSE_READ_HOST.
+ * Falls back to ClickhouseIngestInstance (also primary), and to
+ * ClickhouseAppInstance only if neither primary pool is connected.
+ */
+function getWriteClient(): ClickhouseClient {
+  const client: ClickhouseClient | null =
+    ClickhouseMigrationInstance.getDataSource() ||
+    ClickhouseIngestInstance.getDataSource() ||
+    ClickhouseAppInstance.getDataSource();
 
   if (!client) {
     throw new Error("ClickHouse is not connected.");
@@ -538,7 +562,7 @@ export async function dropClickhousePartition(data: {
    * task's separate settings field, so system.distributed_ddl_queue shows the
    * ALTER without it. The setting is still applied on every replica.
    */
-  await getClient().command({
+  await getWriteClient().command({
     query: `ALTER TABLE ${database}.${tableName} ON CLUSTER '${cluster}' DROP PARTITION ID '${partitionId}' SETTINGS max_partition_size_to_drop = 0`,
   });
 }

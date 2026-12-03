@@ -35,6 +35,8 @@ import { doesInsightOfferTelemetryAiFix } from "../../../Components/TelemetryAi/
 import SpanMetricsStepPanel from "../../../Components/TelemetryAi/SpanMetricsStepPanel";
 import { doesInsightOfferSpanMetricsStep } from "../../../Components/TelemetryAi/SpanMetricsStepCopy";
 import ChatActivityFeed from "../../../Components/AIChat/ChatActivityFeed";
+import { openAskAi } from "../../../Components/AIChat/AskAiEvents";
+import useAiOffered from "../../../Utils/UseAiOffered";
 import { toActivityFeedRun } from "../../../Components/AIChat/ActivityFeedRun";
 import AiRunFailureNotice from "../../../Components/AI/AiRunFailureNotice";
 import { formatAiRunTime } from "../../../Components/AI/AiRunFailureWords";
@@ -148,6 +150,7 @@ const AIInsightViewPage: FunctionComponent<
   PageComponentProps
 > = (): ReactElement => {
   const translator: Translator = useTranslator();
+  const isAiOffered: boolean = useAiOffered();
   /*
    * The id must come from useParams (a stable string), NOT from
    * Navigation.getLastParamAsObjectID(): that helper mints a fresh ObjectID
@@ -1033,6 +1036,21 @@ const AIInsightViewPage: FunctionComponent<
                       profileMonitorRoute ||
                         buildAIInsightMonitorRoute(modelId.toString()),
                     );
+                  }}
+                />
+              ) : (
+                <></>
+              )}
+              {isAiOffered ? (
+                <Button
+                  title="Ask AI"
+                  icon={IconProp.Sparkles}
+                  buttonStyle={ButtonStyleType.OUTLINE}
+                  buttonSize={ButtonSize.Small}
+                  dataTestId="ai-insight-ask-ai"
+                  tooltip="Ask OneUptime AI about this insight in context."
+                  onClick={() => {
+                    openAskAi();
                   }}
                 />
               ) : (

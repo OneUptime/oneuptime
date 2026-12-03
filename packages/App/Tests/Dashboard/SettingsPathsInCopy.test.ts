@@ -515,6 +515,7 @@ describe("the no-templates dialogs", () => {
   test("the postmortem pages have no such dialog: Apply Template is offered only with a template", () => {
     for (const file of [
       "Pages/Incidents/View/Postmortem.tsx",
+      "Components/Postmortem/Document/PostmortemWorkspace.tsx",
       "Pages/Incidents/EpisodeView/Postmortem.tsx",
     ]) {
       const source: string = readSource(file);
@@ -534,19 +535,23 @@ describe("the no-templates dialogs", () => {
     );
 
     /*
-     * An incident's: as Start from Template beside Write Postmortem while
-     * nothing is written, and as Apply Template in the card's ⋯ once it
-     * is - both handed whether the project has a template.
+     * An incident's, written together on its page (#12070): Apply
+     * Template under the postmortem while it is empty (Start with), and in
+     * the card's ⋯ - both only while the project has a template.
      */
     const incident: string = readSource("Pages/Incidents/View/Postmortem.tsx");
+    const workspace: string = readSource(
+      "Components/Postmortem/Document/PostmortemWorkspace.tsx",
+    );
 
-    expect(incident).toMatch(
-      /const hasTemplates: boolean = postmortemTemplates\.templates\.length > 0;/,
+    expect(incident).toContain("templates={postmortemTemplates.templates}");
+    expect(workspace).toMatch(
+      /const hasTemplates: boolean = props\.templates\.length > 0;/,
     );
-    expect(incident).toMatch(
-      /<PostmortemEmptyState[^>]*hasTemplates=\{hasTemplates\}/,
+    expect(workspace).toMatch(
+      /\{hasTemplates \? \(\s*<Button\s+title=\{APPLY_TEMPLATE\}/,
     );
-    expect(incident).toMatch(
+    expect(workspace).toMatch(
       /<PostmortemMoreMenu[^>]*hasTemplates=\{hasTemplates\}/,
     );
 

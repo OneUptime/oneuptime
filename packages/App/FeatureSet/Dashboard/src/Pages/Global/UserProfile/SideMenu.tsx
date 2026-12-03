@@ -84,6 +84,16 @@ const DashboardSideMenu: (props: ComponentProps) => JSX.Element = (
             }}
             icon={IconProp.ShieldCheck}
           />
+
+          <SideMenuItem
+            link={{
+              title: "Active Sessions",
+              to: RouteUtil.populateRouteParams(
+                RouteMap[PageMap.USER_ACTIVE_SESSIONS] as Route,
+              ),
+            }}
+            icon={IconProp.ComputerDesktop}
+          />
         </SideMenuSection>
       ) : (
         <></>

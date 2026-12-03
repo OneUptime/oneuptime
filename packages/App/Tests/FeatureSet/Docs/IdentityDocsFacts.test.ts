@@ -1630,8 +1630,11 @@ describe("the SSO guide", () => {
 
 describe("the Global SSO guide", () => {
   it("opens the Admin Dashboard from Admin Dashboard in a master admin's user menu", () => {
-    expect(readSource("userMenu")).toMatch(
-      /User\.isMasterAdmin\(\) \?\s*\(\s*<IconDropdownItem\s*title=\{t\("userProfile\.adminDashboard"\)\}[\s\S]{0,200}?Navigation\.navigate\(ADMIN_DASHBOARD_URL\)/,
+    const userMenu: string = readSource("userMenu");
+
+    expect(userMenu).toContain("Boolean(User.isMasterAdmin())");
+    expect(userMenu).toMatch(
+      /isMasterAdmin \?\s*\(\s*<IconDropdownItem\s*title=\{t\("userProfile\.adminDashboard"\)\}[\s\S]{0,200}?Navigation\.navigate\(ADMIN_DASHBOARD_URL\)/,
     );
     expect(english(GLOBAL_SSO)).toContain(
       "Sign in as a master admin and choose **Admin Dashboard** in your user menu.",

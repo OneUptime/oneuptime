@@ -60,13 +60,14 @@ Velg **Profilbilde**, klikk på **Update Profile Picture**, og last opp et bilde
 
 ## Logg inn trygt
 
-Utvid **Sikkerhet** i sidemenyen til **Brukerprofil**. Delen har tre sider.
+Utvid **Sikkerhet** i sidemenyen til **Brukerprofil**. Delen har fire sider.
 
 | Side | Hva den brukes til |
 | --- | --- |
 | **Passordadministrasjon** | Angi et nytt passord. |
 | **Passnøkler** | Logg inn uten passord, med fingeravtrykk, ansikt, skjermlås eller en sikkerhetsnøkkel. |
 | **Tofaktorautentisering** | Be om et andre steg etter passordet eller en lenke på e-post: en kode fra en app, eller en sikkerhetsnøkkel. |
+| **Aktive økter** | Se gjennom nettleserne og enhetene som er logget inn på kontoen din nå, tilbakekall en enkelt økt eller logg ut alle andre økter. |
 
 ### Bytt passord
 
@@ -195,7 +196,7 @@ Du kan høre til så mange prosjekter du vil. Prosjektvelgeren øverst til venst
 | **Slik når man meg** | Hvilken metode som brukes, og etter hvor lang tid, når en vaktpolicy varsler deg. | [Eskaleringsregler](/docs/on-call/escalation-rules) |
 | **Varslingsinnstillinger** | Hvilke oppdateringer om hendelser, varsler, monitorer og mer du får, og på hvilken kanal. | |
 | **E-postinnstillinger** | Hvor mange e-poster du får: én om gangen, eller samlet. | [Varslingsoppsummering](/docs/emails/notification-rollup) |
-| **Vaktlogger** | Hvert varsel sendt til deg, og hva som skjedde med det. | |
+| **Vaktlogger** | Hver tilkalling sendt til deg, og hva som skjedde med den. | |
 | **Innkommende telefonnumre** | Nummeret en policy for innkommende anrop ringer deg på. | [Policy for innkommende anrop](/docs/on-call/incoming-call-policy) |
 | **Kalenderfeed** | Vaktene dine i Google Calendar, Apple Calendar eller Outlook. | [Kalenderfeeder](/docs/on-call/calendar-feeds) |
 

@@ -34,6 +34,7 @@ import {
 } from "Common/Types/Database/OwnersOnCreate";
 import {
   findModelClass,
+  getNamingFieldsOfRelation,
   getSelectableFieldsForModel,
   SelectableFieldsInfo,
 } from "../Services/SelectFieldGenerator";
@@ -64,6 +65,12 @@ interface DescribedField {
    * by, as in {"<relation>": {"<field>": "ASC"}}.
    */
   sortBy?: Array<string>;
+  /*
+   * A relation to a state, a status or a severity: the fields of its record
+   * it comes back with beside the ID, such as its name
+   * (SelectFieldGenerator.NAMING_FIELDS_OF_RELATED_TABLES).
+   */
+  comesBackWith?: Array<string>;
   // Comes back only when `select` names it.
   large?: true;
   // Can be written and never read back.
@@ -178,6 +185,14 @@ function describeDatabaseFields(
           column.modelType as DatabaseBaseModelType,
         );
       }
+    }
+
+    const namingFields: ReadonlyArray<string> | null = isReadable
+      ? getNamingFieldsOfRelation(model, name)
+      : null;
+
+    if (namingFields) {
+      field.comesBackWith = [...namingFields];
     }
 
     if (selectable.heavyFields.includes(name)) {
@@ -299,6 +314,19 @@ function buildUsage(
         : ". Select only what you need: telemetry rows can be large."
     }`,
   };
+
+  /*
+   * A relation to a state, a status or a severity comes back with what it is
+   * called, so that an agent need not look its ID up with another tool.
+   */
+  if (
+    Object.values(described.fields).some((field: DescribedField): boolean => {
+      return field.comesBackWith !== undefined;
+    })
+  ) {
+    usage["select"] =
+      `${usage["select"]} A relation marked comesBackWith comes back with those fields of its record beside its ID, such as its name, whenever it or the field holding its ID is selected.`;
+  }
 
   if (resource.modelType === ModelType.Analytics) {
     usage["time"] =

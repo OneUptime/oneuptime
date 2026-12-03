@@ -1,5 +1,6 @@
-import React, { useRef } from "react";
+import React, { useRef, useState } from "react";
 import { View, ScrollView, RefreshControl } from "react-native";
+import { Ionicons } from "@expo/vector-icons";
 import { useNavigation } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import { useTheme } from "../theme";
@@ -31,6 +32,7 @@ import AppText from "../components/AppText";
 import Banner from "../components/Banner";
 import Card from "../components/Card";
 import IconBadge from "../components/IconBadge";
+import SegmentedControl from "../components/SegmentedControl";
 import { ListGroup, ListItem } from "../components/ListGroup";
 import {
   buildCoverParams,
@@ -62,9 +64,12 @@ export default function OnCallOverviewScreen(): React.JSX.Element {
   const { theme } = useTheme();
   const bottomPadding: number = useScreenPadding();
   const gutters: ContentGutters = useContentGutters();
-  const { lightImpact } = useHaptics();
+  const { lightImpact, selectionFeedback } = useHaptics();
   const navigation: OnCallNavProp = useNavigation<OnCallNavProp>();
   const now: number = useNow();
+  const [shiftDaysAhead, setShiftDaysAhead] = useState<"14" | "30" | "60">(
+    "14",
+  );
   /*
    * On a wide window the overview is the left pane: whatever it opened is on
    * the right, so its row is marked, and rows lose their forward chevron.
@@ -86,7 +91,10 @@ export default function OnCallOverviewScreen(): React.JSX.Element {
   const duty: ReturnType<typeof useOnCallDuty> = useOnCallDuty();
   const overrides: ReturnType<typeof useOnCallOverrides> =
     useOnCallOverrides(now);
-  const myShifts: ReturnType<typeof useMyShifts> = useMyShifts({ now });
+  const myShifts: ReturnType<typeof useMyShifts> = useMyShifts({
+    now,
+    daysAhead: Number(shiftDaysAhead),
+  });
   const calendarFeed: ReturnType<typeof useOnCallCalendarFeedAvailability> =
     useOnCallCalendarFeedAvailability();
 
@@ -291,9 +299,29 @@ export default function OnCallOverviewScreen(): React.JSX.Element {
       <View style={{ marginTop: spacing.md }}>
         <SectionHeader
           title="Your shifts"
-          iconName="calendar-outline"
           count={shiftCount > 0 ? shiftCount : undefined}
         />
+
+        {!myShifts.isUnsupported ? (
+          <View
+            testID="shift-window-selector"
+            style={{ marginBottom: spacing.md }}
+          >
+            <SegmentedControl<"14" | "30" | "60">
+              style={{ marginHorizontal: 0, marginTop: 0, marginBottom: 0 }}
+              segments={[
+                { key: "14", label: "Next 14d" },
+                { key: "30", label: "Next 30d" },
+                { key: "60", label: "Next 60d" },
+              ]}
+              selected={shiftDaysAhead}
+              onSelect={(days: "14" | "30" | "60") => {
+                selectionFeedback?.();
+                setShiftDaysAhead(days);
+              }}
+            />
+          </View>
+        ) : null}
 
         {useServerShifts ? (
           <View testID="my-shifts-list" style={{ gap: spacing.lg }}>
@@ -377,14 +405,25 @@ export default function OnCallOverviewScreen(): React.JSX.Element {
         <View style={{ marginTop: spacing.md }}>
           <SectionHeader
             title="Standing assignments"
-            iconName="person-outline"
             count={duty.summary.standingAssignmentCount}
           />
-          <Card testID="standing-assignments-card">
+          <Card
+            testID="standing-assignments-card"
+            onPress={() => {
+              lightImpact();
+              navigation.navigate("OnCallList");
+            }}
+            accessibilityLabel={`Standing assignments. ${duty.summary.standingAssignmentCount} escalation ${
+              duty.summary.standingAssignmentCount === 1
+                ? "rule pages"
+                : "rules page"
+            } you directly.`}
+            accessibilityHint="Open your on-call policies"
+          >
             <View
               style={{
                 flexDirection: "row",
-                alignItems: "flex-start",
+                alignItems: "center",
                 gap: spacing.md,
               }}
             >
@@ -397,13 +436,20 @@ export default function OnCallOverviewScreen(): React.JSX.Element {
                   ? "1 escalation rule pages you directly, with no shift window. You are reachable through it at any time."
                   : `${duty.summary.standingAssignmentCount} escalation rules page you directly, with no shift window. You are reachable through them at any time.`}
               </AppText>
+              {!listPane.besideDetail ? (
+                <Ionicons
+                  name="chevron-forward"
+                  size={18}
+                  color={theme.colors.textTertiary}
+                />
+              ) : null}
             </View>
           </Card>
         </View>
       ) : null}
 
       <View style={{ marginTop: spacing.md }}>
-        <SectionHeader title="Manage on-call" iconName="options-outline" />
+        <SectionHeader title="Manage on-call" />
         <ListGroup testID="manage-oncall-group">
           <ListItem
             testID="row-policies"

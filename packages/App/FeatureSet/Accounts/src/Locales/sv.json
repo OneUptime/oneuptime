@@ -34,7 +34,13 @@
   "footer": {
     "copyright": "OneUptime",
     "contact": "Kontakt",
-    "privacyAndTerms": "Sekretess och villkor"
+    "privacyAndTerms": "Sekretess och villkor",
+    "theme": {
+      "label": "Tema",
+      "light": "Ljust",
+      "dark": "Mörkt",
+      "system": "System"
+    }
   },
   "captcha": {
     "title": "Mänsklig verifiering",
@@ -128,7 +134,10 @@
       "none": "Om du förlorar din autentiseringsapp eller säkerhetsnyckel måste en administratör återställa tvåfaktorsautentiseringen innan du kan logga in igen.",
       "generate": "Generera reservkoder",
       "skip": "Hoppa över tills vidare",
-      "generateFailed": "Inga reservkoder returnerades. Försök igen från Användarprofil > Tvåfaktorsautentisering."
+      "generateFailed": "Inga reservkoder returnerades. Försök igen från Användarprofil > Tvåfaktorsautentisering.",
+      "copy": "Kopiera koder",
+      "copied": "Kopierat",
+      "copyFailed": "Din webbläsare lät inte sidan kopiera koderna. De är markerade ovan så att du kan kopiera dem själv."
     },
     "magicLink": {
       "title": "Slutför inloggningen",
@@ -187,7 +196,9 @@
     "submitButton": "Skicka länk för återställning",
     "rememberPasswordPrompt": "Kommer du ihåg ditt lösenord?",
     "loginLink": "Logga in.",
-    "cannotEmail": "Den här servern kan inte skicka e-post ännu, så den kan inte skicka en länk för att återställa ditt lösenord. Be serveradministratören att återställa ditt lösenord."
+    "cannotEmail": "Den här servern kan inte skicka e-post ännu, så den kan inte skicka en länk för att återställa ditt lösenord. Be serveradministratören att återställa ditt lösenord.",
+    "sentTitle": "Kolla din e-post",
+    "tryAnotherEmail": "Prova en annan e-postadress"
   },
   "magicLink": {
     "title": "Logga in med en länk",
@@ -324,6 +335,7 @@
     "closed": "Stängd",
     "conversation": "Konversation",
     "noMessages": "Inga meddelanden ännu. När du eller teamet skriver visas meddelandena här.",
+    "stateChanged": "Status ändrad till {{state}}",
     "you": "Du",
     "theTeam": "Teamet",
     "messageLabel": "Meddelande",
@@ -331,7 +343,7 @@
     "send": "Skicka",
     "replyFailed": "Ditt meddelande kunde inte skickas. Försök igen om några minuter.",
     "people": "Personer som följer",
-    "peopleDescription": "Alla här kan öppna den här förfrågan och får ett mejl när någon skriver.",
+    "peopleDescription": "Alla här kan öppna den här förfrågan och får ett mejl när någon skriver eller dess status ändras.",
     "submitter": "Skickade formuläret",
     "addPerson": "Lägg till en person",
     "personEmail": "E-post",
@@ -707,6 +719,11 @@
   "Dismiss": "Dölj",
   "Show password": "Visa lösenord",
   "Hide password": "Dölj lösenord",
+  "Video": "Video",
+  "Unable to play video.": "Det går inte att spela upp videon.",
+  "Open video": "Öppna video",
+  "[video: {{alt}}]": "[video: {{alt}}]",
+  "[video]": "[video]",
   "This form is not available. It may have been turned off, or the link may be out of date.": "Det här formuläret är inte tillgängligt. Det kan ha stängts av, eller så kan länken vara inaktuell.",
   "This form can only be opened from an allowed network.": "Det här formuläret kan bara öppnas från ett tillåtet nätverk.",
   "Too many submissions from your network. Please wait a few minutes and try again.": "För många inskick från ditt nätverk. Vänta några minuter och försök igen.",

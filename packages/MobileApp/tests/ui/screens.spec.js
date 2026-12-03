@@ -46,7 +46,9 @@ async function bottomClearance(page) {
     const scroller = scrollers.sort((a, b) => { return b.clientHeight - a.clientHeight; })[0];
     if (!scroller) { return null; }
     scroller.scrollTop = scroller.scrollHeight;
-    const navigation = document.querySelector('[role="tablist"]:not([aria-label="Inbox categories"])');
+    const navigation = Array.from(document.querySelectorAll('[role="tablist"]')).find((element) => {
+      return !element.closest('[aria-hidden="true"]') && element.textContent?.includes("Home") && element.textContent?.includes("Settings");
+    });
     const controls = Array.from(scroller.querySelectorAll('[role="button"], input, [role="radio"]')).filter((control) => {
       const rect = control.getBoundingClientRect();
       return rect.width > 0 && rect.height > 0;
@@ -76,21 +78,23 @@ test("main screens, searching, project switching and cold restoration", async ({
   await capture(page, "home-bottom", testInfo);
 
   await tab(page, "Incidents");
-  await expect(page.getByText("Checkout API latency above threshold", { exact: true })).toBeVisible();
+  const incidentsList = page.getByTestId("response-list");
+  await expect(incidentsList.getByText("Checkout API latency above threshold", { exact: true })).toBeVisible();
   await capture(page, "incidents", testInfo);
   await page.getByPlaceholder("Search title or ID").fill("no matching incident");
   await expect(page.getByText(/No matching/).first()).toBeVisible();
   await capture(page, "search-empty", testInfo);
   await page.getByRole("button", { name: "Clear search", exact: true }).click();
-  await page.getByText("Checkout API latency above threshold", { exact: true }).click();
+  await incidentsList.getByText("Checkout API latency above threshold", { exact: true }).click();
   await expect(page.getByText("Impact", { exact: true })).toBeVisible();
   await capture(page, "incident-detail", testInfo);
   await bottomClearance(page);
 
   await tab(page, "Alerts");
-  await expect(page.getByText("Database CPU usage above 80%", { exact: true })).toBeVisible();
+  const alertsList = page.getByTestId("response-list");
+  await expect(alertsList.getByText("Database CPU usage above 80%", { exact: true })).toBeVisible();
   await capture(page, "alerts", testInfo);
-  await page.getByText("Database CPU usage above 80%", { exact: true }).click();
+  await alertsList.getByText("Database CPU usage above 80%", { exact: true }).click();
   await expect(page.getByRole("button", { name: "Acknowledge alert", exact: true })).toBeVisible();
   await capture(page, "alert-detail", testInfo);
 
@@ -116,14 +120,21 @@ test("main screens, searching, project switching and cold restoration", async ({
   await expect(page.getByText("Overview", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: /^Switch project, current project/ })).toContainText(projects[1].name);
   await tab(page, "Incidents");
-  await expect(page.getByText("Staging deployment health check", { exact: true })).toBeVisible();
-  await expect(page.getByText("Checkout API latency above threshold", { exact: true })).toHaveCount(0);
+  const switchedList = page.getByTestId("response-list");
+  await expect(switchedList.getByText("Staging deployment health check", { exact: true })).toBeVisible();
+  await expect(switchedList.getByText("Checkout API latency above threshold", { exact: true })).toHaveCount(0);
   await capture(page, "switched-project", testInfo);
   const beforeReload = requests.length;
   await page.reload();
   await expect(page.getByRole("button", { name: /^Switch project, current project/ })).toContainText(projects[1].name);
   await expect(page.getByText("Overview", { exact: true })).toBeVisible();
-  const operational = requests.slice(beforeReload).filter((request) => { return request.path.startsWith("/api/") && request.path !== "/api/project/get-list"; });
+  const operational = requests.slice(beforeReload).filter((request) => {
+    return (
+      request.path.startsWith("/api/") &&
+      request.path !== "/api/project/get-list" &&
+      !request.path.startsWith("/api/user/")
+    );
+  });
   expect(operational.length).toBeGreaterThan(0);
   for (const request of operational) {
     expect(request.projectId).toBe(projects[1]._id);
@@ -187,7 +198,8 @@ test("Home shortcuts reset old searches while detail Back preserves context", as
   await expect(page.getByTestId("inbox-category-alerts")).toHaveAttribute("aria-selected", "true");
   await expect(page.getByRole("button", { name: "Active only", exact: true })).toHaveAttribute("aria-pressed", "true");
   await page.getByPlaceholder("Search title or ID").fill("Database");
-  await page.getByText("Database CPU usage above 80%", { exact: true }).click();
+  const alertsList = page.getByTestId("response-list");
+  await alertsList.getByText("Database CPU usage above 80%", { exact: true }).click();
   await page.getByRole("button", { name: /back/i }).first().click();
   await expect(page.getByTestId("inbox-category-alerts")).toHaveAttribute("aria-selected", "true");
   await expect(page.getByPlaceholder("Search title or ID")).toHaveValue("Database");
@@ -198,7 +210,7 @@ test("Home shortcuts reset old searches while detail Back preserves context", as
   await activeAlerts.click();
   await expect(page.getByPlaceholder("Search title or ID")).toHaveValue("");
   await expect(page.getByRole("button", { name: "Active only", exact: true })).toHaveAttribute("aria-pressed", "true");
-  await expect(page.getByText("Database CPU usage above 80%", { exact: true })).toBeVisible();
+  await expect(alertsList.getByText("Database CPU usage above 80%", { exact: true })).toBeVisible();
   await tab(page, "Home");
   await page.getByRole("button", { name: /Incident Episodes\. Tap to view\./ }).click();
   await expect(page.getByTestId("inbox-category-incidents")).toHaveAttribute("aria-selected", "true");
@@ -234,13 +246,14 @@ test.describe("in dark mode", () => {
       return getComputedStyle(root).backgroundColor;
     });
     // The dark canvas, not the light one.
-    expect(canvas).not.toBe("rgb(243, 244, 247)");
+    expect(canvas).not.toBe("rgb(245, 245, 247)");
     await capture(page, "home-dark", testInfo);
 
     await tab(page, "Incidents");
-    await expect(page.getByText("Checkout API latency above threshold", { exact: true })).toBeVisible();
+    const darkIncidentsList = page.getByTestId("response-list");
+    await expect(darkIncidentsList.getByText("Checkout API latency above threshold", { exact: true })).toBeVisible();
     await capture(page, "incidents-dark", testInfo);
-    await page.getByText("Checkout API latency above threshold", { exact: true }).click();
+    await darkIncidentsList.getByText("Checkout API latency above threshold", { exact: true }).click();
     await expect(page.getByText("Impact", { exact: true })).toBeVisible();
     await capture(page, "incident-detail-dark", testInfo);
 
@@ -251,4 +264,27 @@ test.describe("in dark mode", () => {
     await tab(page, "Settings");
     await capture(page, "settings-dark", testInfo);
   });
+});
+
+test("scheduled maintenance list and detail from Home", async ({ page }, testInfo) => {
+  const { mutations } = await installFixtures(page);
+  await page.goto("/");
+  await expect(page.getByText("Overview", { exact: true })).toBeVisible();
+  const maintenanceRow = page.getByTestId("home-row-scheduled-maintenance");
+  await expect(maintenanceRow).toBeVisible();
+  await expect(maintenanceRow).toContainText("1 ongoing · 1 upcoming");
+  await maintenanceRow.click();
+
+  await expect(page.getByText("Primary PostgreSQL 17 Upgrade", { exact: true })).toBeVisible();
+  await expect(page.getByText("Edge TLS Certificate Rotation", { exact: true })).toBeVisible();
+  await capture(page, "scheduled-maintenance-list", testInfo);
+
+  await page.getByTestId("maintenance-card-sm-1").click();
+  await expect(page.getByText("Maintenance in progress", { exact: true })).toBeVisible();
+  await expect(page.getByText("Acme Public Status", { exact: true })).toBeVisible();
+  await capture(page, "scheduled-maintenance-detail", testInfo);
+
+  await page.getByRole("button", { name: "Mark maintenance completed", exact: true }).click();
+  await expect(page.getByText("Maintenance completed", { exact: true })).toBeVisible();
+  expect(mutations.some((m) => m.path === "/api/scheduled-maintenance-state-timeline")).toBe(true);
 });

@@ -40,9 +40,33 @@
 %>
 
 <div class="code-tabs-container not-prose my-6 overflow-hidden rounded-xl code-surface shadow-lg" id="<%= uniqueId %>">
-   <div class="flex flex-col gap-2 border-b code-divider code-surface-raised px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
-      <h4 class="text-sm font-semibold tracking-wide code-text"><%= title %></h4>
-      <%- include('method-badge', { method: requestType, tone: 'dark' }) -%>
+   <div class="flex flex-wrap items-center justify-between gap-2 border-b code-divider code-surface-raised px-4 py-3">
+      <div class="flex min-w-0 items-center gap-2.5">
+         <%- include('method-badge', { method: requestType, tone: 'dark' }) -%>
+         <div class="truncate text-sm font-semibold tracking-wide code-text"><%= title %></div>
+      </div>
+      <div class="flex shrink-0 items-center gap-2">
+         <label for="<%= uniqueId %>-lang-select" class="sr-only"><%= t('pages.model.codeLanguageSelectAria') %></label>
+         <select id="<%= uniqueId %>-lang-select" data-code-lang-select
+            aria-label="<%= t('pages.model.codeLanguageSelectAria') %>"
+            class="code-lang-select shrink-0">
+            <% tabs.forEach(function(tab, index){ %>
+            <option value="<%= tab.id %>" <%= index === 0 ? 'selected' : '' %>><%= tab.name %></option>
+            <% }); %>
+         </select>
+         <% if (requestUrl && requestType) { %>
+         <button type="button" data-try-it-open
+            data-try-method="<%= requestType %>"
+            data-try-url="<%= requestUrl %>"
+            data-try-title="<%= title %>"
+            class="try-it-trigger">
+            <svg class="h-3 w-3" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+               <path d="M5.25 5.653c0-.856.917-1.398 1.667-.986l11.54 6.347a1.125 1.125 0 0 1 0 1.972l-11.54 6.347a1.125 1.125 0 0 1-1.667-.986V5.653Z"></path>
+            </svg>
+            <span><%= t('ui.tryIt') %></span>
+         </button>
+         <% } %>
+      </div>
    </div>
 
    <% if(requestUrl){ %>
@@ -51,7 +75,7 @@
    </div>
    <% } %>
 
-   <div class="scrollbar-hide flex overflow-x-auto border-b code-divider" role="tablist"
+   <div class="scrollbar-hide code-tablist-scroll flex overflow-x-auto border-b code-divider pe-8" role="tablist"
       aria-label="<%= t('ui.codeLanguageTabsAria') %>">
       <% tabs.forEach(function(tab, index){ %>
       <button type="button" role="tab" id="<%= uniqueId %>-tab-<%= tab.id %>"

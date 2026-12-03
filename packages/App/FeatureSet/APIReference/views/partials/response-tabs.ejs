@@ -1,0 +1,76 @@
+<%#
+   Interactive Response Studio: shows the 200 OK response beside realistic error
+   payloads (400 Bad Request, 401 Unauthorized, and 404 Not Found for item routes).
+
+   Uses role="group" + aria-pressed buttons rather than role="tab" so the
+   12-language code-tabs keyboard strips keep their own tablist semantics.
+   Carries one data-copy-scope + one data-copy-button in the header; scripts.ejs
+   copies the currently visible response panel.
+
+   Locals: title, code, idSeed, includeNotFound (optional boolean).
+-%>
+<%
+   var seedInput = String(typeof idSeed !== 'undefined' && idSeed ? idSeed : title);
+   var responseId = 'response-studio-' + (function (seed) {
+      var hash = 5381;
+      for (var i = 0; i < seed.length; i++) {
+         hash = ((hash * 33) ^ seed.charCodeAt(i)) >>> 0;
+      }
+      return hash.toString(36);
+   })(seedInput);
+
+   var badRequestJson = JSON.stringify({
+      error: "Invalid request parameters or payload."
+   }, null, 4);
+
+   var unauthorizedJson = JSON.stringify({
+      error: "Invalid or missing ApiKey header."
+   }, null, 4);
+
+   var notFoundJson = JSON.stringify({
+      error: "Item not found."
+   }, null, 4);
+
+   var statuses = [
+      { code: '200', label: '200 OK', tone: 'success', json: code },
+      { code: '400', label: '400', tone: 'warn', json: badRequestJson },
+      { code: '401', label: '401', tone: 'danger', json: unauthorizedJson }
+   ];
+
+   if (typeof includeNotFound !== 'undefined' && includeNotFound) {
+      statuses.push({ code: '404', label: '404', tone: 'danger', json: notFoundJson });
+   }
+%>
+<div class="code-block-wrapper response-studio not-prose my-6 overflow-hidden rounded-xl code-surface shadow-lg"
+   id="<%= responseId %>" data-response-studio data-copy-scope>
+   <div class="flex min-h-[2.75rem] flex-wrap items-center gap-2 border-b code-divider code-surface-raised px-3 py-1.5 sm:px-4">
+      <div class="text-xs font-semibold tracking-wide code-text"><%= title -%></div>
+      <div class="flex flex-wrap items-center gap-1" role="group" aria-label="<%= t('pages.model.responseStatusLabel') %>">
+         <% statuses.forEach(function(st, idx){ %>
+         <button type="button"
+            data-response-status="<%= st.code %>"
+            aria-pressed="<%= idx === 0 ? 'true' : 'false' %>"
+            class="response-status-btn<%= idx === 0 ? ' is-active' : '' %>">
+            <span class="response-dot response-dot--<%= st.tone %>" aria-hidden="true"></span>
+            <span dir="ltr"><%= st.label %></span>
+         </button>
+         <% }); %>
+      </div>
+      <button type="button" class="copy-btn ms-auto" data-copy-button aria-label="<%= t('ui.copyCode') %>">
+         <svg class="copy-icon h-3.5 w-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round"
+               d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"></path>
+         </svg>
+         <svg class="check-icon hidden h-3.5 w-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"></path>
+         </svg>
+         <span class="copy-text"><%= t('ui.copy') %></span>
+      </button>
+   </div>
+
+   <% statuses.forEach(function(st, idx){ %>
+   <div data-response-panel="<%= st.code %>"<%= idx === 0 ? '' : ' hidden' %> dir="ltr">
+      <pre class="m-0 overflow-x-auto p-4"><code class="language-json"><%= st.json -%></code></pre>
+   </div>
+   <% }); %>
+</div>

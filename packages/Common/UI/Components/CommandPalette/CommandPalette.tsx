@@ -7,6 +7,7 @@ import KeyboardKey, {
   KeyboardShortcutKey,
 } from "../KeyboardShortcut/KeyboardKey";
 import IconProp from "../../../Types/Icon/IconProp";
+import { wasPressConsumedByAnAnchoredPopup } from "../../Types/LayeredDismissal";
 import useTranslateValue from "../../Utils/Translation";
 import useTranslator from "../../Utils/UseTranslator";
 import { PluralTemplate, Translator } from "../../Utils/TranslateTemplate";
@@ -92,9 +93,10 @@ interface FlatEntry {
   iconColor?: string | undefined;
   breadcrumb?: Array<string> | undefined;
   shortcut?: Array<KeyboardShortcutKey> | undefined;
-  /** The id recorded into recents — only static commands carry one. */
+  /** The id recorded into recents — static commands and opt-in provider results carry one. */
   recentCommandId: string | null;
   onSelect: () => void;
+  onOpenInNewTab?: (() => void) | undefined;
   flatIndex: number;
 }
 
@@ -159,6 +161,7 @@ const commandToEntry: CommandToEntryFunction = (
     shortcut: command.shortcut,
     recentCommandId: command.id,
     onSelect: command.onSelect,
+    onOpenInNewTab: command.onOpenInNewTab,
   };
 };
 
@@ -201,6 +204,12 @@ const CommandPalettePanel: FunctionComponent<PanelProps> = (
 
   const inputRef: React.RefObject<HTMLInputElement> =
     useRef<HTMLInputElement>(null);
+  const panelRef: React.RefObject<HTMLDivElement> =
+    useRef<HTMLDivElement>(null);
+  const backdropPressStartedInsideRef: React.MutableRefObject<boolean> =
+    useRef<boolean>(false);
+  const backdropPressEndedInsideRef: React.MutableRefObject<boolean> =
+    useRef<boolean>(false);
   const rowRefs: React.MutableRefObject<Array<HTMLDivElement | null>> = useRef<
     Array<HTMLDivElement | null>
   >([]);
@@ -451,11 +460,12 @@ const CommandPalettePanel: FunctionComponent<PanelProps> = (
       );
 
       providerSections.forEach((providerSection: ProviderSearchSection) => {
-        // A provider with nothing to show (or that failed) has no section.
-        if (
-          !providerSection.isPending &&
-          providerSection.results.length === 0
-        ) {
+        /*
+         * Only render a provider section once it has results. Pending state is
+         * communicated by a single calm inline spinner in the input bar instead
+         * of per-provider pulsing placeholder headers that cause layout thrash.
+         */
+        if (providerSection.results.length === 0) {
           return;
         }
         pushSection(
@@ -471,8 +481,9 @@ const CommandPalettePanel: FunctionComponent<PanelProps> = (
               iconColor: result.iconColor,
               breadcrumb: result.breadcrumb,
               shortcut: undefined,
-              recentCommandId: null,
+              recentCommandId: result.recentCommandId || null,
               onSelect: result.onSelect,
+              onOpenInNewTab: result.onOpenInNewTab,
             };
           }),
         );
@@ -491,6 +502,12 @@ const CommandPalettePanel: FunctionComponent<PanelProps> = (
     return built;
   }, [trimmedQuery, query, props.commands, recentCommandIds, providerSections]);
 
+  const isSearchingProviders: boolean = providerSections.some(
+    (section: ProviderSearchSection): boolean => {
+      return section.isPending;
+    },
+  );
+
   /*
    * A search that found nothing (props.onSearchFoundNothing): reported once
    * the list has settled empty, or when the palette closes on it. What
@@ -501,6 +518,7 @@ const CommandPalettePanel: FunctionComponent<PanelProps> = (
     !matchedSections.some((section: PaletteSectionView): boolean => {
       return section.entries.length > 0;
     }) &&
+    !isSearchingProviders &&
     !hasPendingSection(matchedSections);
 
   const getFallbackCommands:
@@ -646,12 +664,64 @@ const CommandPalettePanel: FunctionComponent<PanelProps> = (
     }
   }, [activeIndex]);
 
-  const runEntry: (entry: FlatEntry) => void = (entry: FlatEntry): void => {
+  const runEntry: (
+    entry: FlatEntry,
+    options?: { openInNewTab?: boolean | undefined },
+  ) => void = (
+    entry: FlatEntry,
+    options?: { openInNewTab?: boolean | undefined },
+  ): void => {
     if (entry.recentCommandId && props.recentStorageKey) {
       writeRecentCommandId(props.recentStorageKey, entry.recentCommandId);
     }
-    entry.onSelect();
+    if (options?.openInNewTab && entry.onOpenInNewTab) {
+      entry.onOpenInNewTab();
+    } else {
+      entry.onSelect();
+    }
     props.onClose();
+  };
+
+  /*
+   * Trap Tab / Shift+Tab inside the open palette panel so keyboard focus never
+   * escapes behind the modal onto the page beneath it.
+   */
+  const trapTabFocus: (event: React.KeyboardEvent<HTMLDivElement>) => void = (
+    event: React.KeyboardEvent<HTMLDivElement>,
+  ): void => {
+    const panel: HTMLDivElement | null = panelRef.current;
+
+    if (!panel) {
+      event.preventDefault();
+      inputRef.current?.focus();
+      return;
+    }
+
+    const focusable: Array<HTMLElement> = Array.from(
+      panel.querySelectorAll<HTMLElement>(
+        'input:not([disabled]), button:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])',
+      ),
+    );
+
+    if (focusable.length <= 1) {
+      event.preventDefault();
+      (focusable[0] || inputRef.current)?.focus();
+      return;
+    }
+
+    const first: HTMLElement = focusable[0]!;
+    const last: HTMLElement = focusable[focusable.length - 1]!;
+    const active: Element | null = document.activeElement;
+
+    if (event.shiftKey) {
+      if (active === first || !panel.contains(active)) {
+        event.preventDefault();
+        last.focus();
+      }
+    } else if (active === last || !panel.contains(active)) {
+      event.preventDefault();
+      first.focus();
+    }
   };
 
   /*
@@ -672,15 +742,33 @@ const CommandPalettePanel: FunctionComponent<PanelProps> = (
       props.onClose();
       return;
     }
+
+    if (event.key === "Tab") {
+      trapTabFocus(event);
+      return;
+    }
+
     if (flatEntries.length === 0) {
       return;
     }
-    if (event.key === "ArrowDown") {
+
+    const isCtrlMoveDown: boolean =
+      event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey &&
+      event.key.toLowerCase() === "n";
+    const isCtrlMoveUp: boolean =
+      event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey &&
+      event.key.toLowerCase() === "p";
+
+    if (event.key === "ArrowDown" || isCtrlMoveDown) {
       event.preventDefault();
       setActiveIndex((index: number) => {
         return (index + 1) % flatEntries.length;
       });
-    } else if (event.key === "ArrowUp") {
+    } else if (event.key === "ArrowUp" || isCtrlMoveUp) {
       event.preventDefault();
       setActiveIndex((index: number) => {
         return (index - 1 + flatEntries.length) % flatEntries.length;
@@ -692,12 +780,78 @@ const CommandPalettePanel: FunctionComponent<PanelProps> = (
       event.preventDefault();
       setActiveIndex(flatEntries.length - 1);
     } else if (event.key === "Enter") {
+      // Allow activating an explicit focused button (e.g. Clear) directly.
+      if (
+        event.target instanceof HTMLButtonElement &&
+        !(event.metaKey || event.ctrlKey)
+      ) {
+        return;
+      }
       event.preventDefault();
       const entry: FlatEntry | undefined = flatEntries[activeIndex];
       if (entry) {
-        runEntry(entry);
+        runEntry(entry, {
+          openInNewTab: Boolean(event.metaKey || event.ctrlKey),
+        });
       }
     }
+  };
+
+  /*
+   * Drag-safe backdrop dismissal (Modal's pattern): only dismiss when both
+   * press and release stay outside the palette panel, so dragging to select
+   * text in the input and releasing outside never closes the palette.
+   */
+  const isEventOutsidePanel: (
+    event: React.MouseEvent<HTMLDivElement>,
+  ) => boolean = (event: React.MouseEvent<HTMLDivElement>): boolean => {
+    const panel: HTMLDivElement | null = panelRef.current;
+
+    if (!panel) {
+      return false;
+    }
+
+    const target: Node = event.target as Node;
+
+    if (!event.currentTarget.contains(target)) {
+      return false;
+    }
+
+    return !panel.contains(target);
+  };
+
+  const handleBackdropMouseDown: (
+    event: React.MouseEvent<HTMLDivElement>,
+  ) => void = (event: React.MouseEvent<HTMLDivElement>): void => {
+    backdropPressEndedInsideRef.current = false;
+
+    if (wasPressConsumedByAnAnchoredPopup(event.nativeEvent)) {
+      backdropPressStartedInsideRef.current = true;
+      return;
+    }
+
+    backdropPressStartedInsideRef.current = !isEventOutsidePanel(event);
+  };
+
+  const handleBackdropMouseUp: (
+    event: React.MouseEvent<HTMLDivElement>,
+  ) => void = (event: React.MouseEvent<HTMLDivElement>): void => {
+    backdropPressEndedInsideRef.current = !isEventOutsidePanel(event);
+  };
+
+  const handleBackdropClick: (
+    event: React.MouseEvent<HTMLDivElement>,
+  ) => void = (event: React.MouseEvent<HTMLDivElement>): void => {
+    const pressStartedInside: boolean = backdropPressStartedInsideRef.current;
+    const pressEndedInside: boolean = backdropPressEndedInsideRef.current;
+    backdropPressStartedInsideRef.current = false;
+    backdropPressEndedInsideRef.current = false;
+
+    if (pressStartedInside || pressEndedInside || !isEventOutsidePanel(event)) {
+      return;
+    }
+
+    props.onClose();
   };
 
   /*
@@ -763,15 +917,15 @@ const CommandPalettePanel: FunctionComponent<PanelProps> = (
       {/* Scroll + click-away container */}
       <div
         className="fixed inset-0 z-50 overflow-y-auto"
-        onClick={props.onClose}
+        onMouseDown={handleBackdropMouseDown}
+        onMouseUp={handleBackdropMouseUp}
+        onClick={handleBackdropClick}
       >
         <div className="flex min-h-full items-start justify-center p-4 sm:p-6">
           <div
+            ref={panelRef}
             className={`relative mt-[15vh] flex w-full max-w-xl flex-col overflow-hidden rounded-xl bg-white shadow-2xl ring-1 ring-black/5 transition duration-150 ease-out motion-reduce:transition-none ${panelTransitionClassName}`}
             data-testid="command-palette-panel"
-            onClick={(event: React.MouseEvent<HTMLDivElement>) => {
-              event.stopPropagation();
-            }}
             onMouseDown={handlePanelMouseDown}
           >
             {/* Search input */}
@@ -806,6 +960,34 @@ const CommandPalettePanel: FunctionComponent<PanelProps> = (
                 placeholder={tx("Search pages, actions…")}
                 className="flex-1 border-0 bg-transparent p-0 text-sm text-gray-900 placeholder-gray-400 focus:outline-none focus:ring-0"
               />
+              {isSearchingProviders && (
+                <span
+                  role="status"
+                  aria-label={tx("Searching…")}
+                  data-testid="command-palette-searching"
+                  className="inline-flex flex-shrink-0 items-center"
+                >
+                  <span
+                    aria-hidden="true"
+                    className="h-4 w-4 animate-spin rounded-full border-2 border-gray-300 border-t-indigo-600 motion-reduce:animate-none"
+                  />
+                </span>
+              )}
+              {query.length > 0 && (
+                <button
+                  type="button"
+                  data-testid="command-palette-clear"
+                  aria-label={tx("Clear")}
+                  title={tx("Clear")}
+                  onClick={() => {
+                    setQuery("");
+                    inputRef.current?.focus();
+                  }}
+                  className="inline-flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-md text-gray-500 hover:bg-gray-100 hover:text-gray-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 transition-colors"
+                >
+                  <Icon icon={IconProp.Close} className="h-3.5 w-3.5" />
+                </button>
+              )}
               <KeyboardShortcut
                 keys={[KeyboardKey.Mod, "K"]}
                 size={KeyboardShortcutSize.Small}
@@ -832,7 +1014,7 @@ const CommandPalettePanel: FunctionComponent<PanelProps> = (
               aria-label={tx("Commands")}
               className="max-h-[55vh] flex-1 overflow-y-auto overscroll-contain p-2"
             >
-              {flatEntries.length === 0 && !hasPendingSection(sections) ? (
+              {flatEntries.length === 0 && !isSearchingProviders ? (
                 <div
                   data-testid="command-palette-empty"
                   className="flex flex-col items-center justify-center py-14 text-center"
@@ -852,6 +1034,13 @@ const CommandPalettePanel: FunctionComponent<PanelProps> = (
                     </p>
                   )}
                 </div>
+              ) : flatEntries.length === 0 && isSearchingProviders ? (
+                <div
+                  data-testid="command-palette-searching-empty"
+                  className="flex items-center justify-center gap-2 py-10 text-sm text-gray-500"
+                >
+                  {tx("Searching…")}
+                </div>
               ) : (
                 sections.map((section: PaletteSectionView) => {
                   return (
@@ -869,14 +1058,6 @@ const CommandPalettePanel: FunctionComponent<PanelProps> = (
                         <h3 className="text-xs font-semibold uppercase tracking-wider text-gray-500">
                           {section.title}
                         </h3>
-                        {section.isPending && (
-                          <span
-                            data-testid={`command-palette-section-pending-${section.id}`}
-                            className="animate-pulse text-xs font-normal normal-case tracking-normal text-gray-500"
-                          >
-                            {tx("Searching…")}
-                          </span>
-                        )}
                       </div>
                       {section.entries.map((entry: FlatEntry) => {
                         return (
@@ -948,6 +1129,19 @@ const CommandPalettePanel: FunctionComponent<PanelProps> = (
                 />
                 {tx("to select")}
               </span>
+              {activeEntry?.onOpenInNewTab && (
+                <span
+                  data-testid="command-palette-new-tab-hint"
+                  className={COMMAND_PALETTE_HINT_CLASS_NAME}
+                >
+                  <KeyboardShortcut
+                    keys={[KeyboardKey.Mod, KeyboardKey.Enter]}
+                    size={KeyboardShortcutSize.ExtraSmall}
+                    variant={KeyboardShortcutVariant.Ghost}
+                  />
+                  {tx("to open in new tab")}
+                </span>
+              )}
               <span className={COMMAND_PALETTE_HINT_CLASS_NAME}>
                 <KeyboardShortcut
                   keys={[KeyboardKey.Escape]}

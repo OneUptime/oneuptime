@@ -18,7 +18,9 @@ import FlowDatagramDecoder, {
 } from "../Utils/NetFlow/FlowDatagramDecoder";
 import ProbeAPIRequest from "../Utils/ProbeAPIRequest";
 import URL from "Common/Types/API/URL";
+import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPMethod from "Common/Types/API/HTTPMethod";
+import HTTPResponse from "Common/Types/API/HTTPResponse";
 import { JSONObject } from "Common/Types/JSON";
 import { NetworkFlowCollectorPortsUtil } from "Common/Types/NetFlow/NetworkFlowCollectorPorts";
 import NetworkFlowRecord from "Common/Types/NetFlow/NetworkFlowRecord";
@@ -55,6 +57,14 @@ const MAX_BUFFERED_RECORDS: number = FLUSH_RECORD_BATCH_SIZE * 10;
 
 // Give a stuck forward a bounded lifetime so isFlushing can never wedge.
 const FLUSH_REQUEST_TIMEOUT_MS: number = 30000;
+
+/*
+ * A forward that fails fast is sent again, twice, after waits of up to 2
+ * and then 4 seconds: OneUptime answers 503 when it could not store a
+ * batch, and refuses connections while it restarts, and neither lasts.
+ * flush() says why a forward that timed out is not sent again.
+ */
+const FLUSH_REQUEST_RETRIES: number = 2;
 
 // How often the collector says what went wrong with whom (once per minute at most).
 const PROBLEM_REPORT_INTERVAL_MS: number = 60000;
@@ -428,6 +438,12 @@ export default class NetFlowReceiver {
         const addressNames: Record<string, string> =
           NetFlowReceiver.namer.namesFor(batch);
 
+        /*
+         * A batch that still fails after its retries - an error answer, or
+         * no answer at all - is logged and dropped rather than re-buffered:
+         * flow export is lossy by design (UDP), and re-queueing would grow
+         * memory without bound while the server is unreachable.
+         */
         try {
           /*
            * Build the URL from a fresh copy of PROBE_INGEST_URL - Route
@@ -439,26 +455,50 @@ export default class NetFlowReceiver {
             PROBE_INGEST_URL.toString(),
           ).addRoute("/probe/network-flow");
 
-          await API.fetch<JSONObject>({
-            method: HTTPMethod.POST,
-            url: ingestUrl,
-            data: {
-              ...ProbeAPIRequest.getDefaultRequestBody(),
-              flowRecords: batch as unknown as Array<JSONObject>,
-              ...(Object.keys(addressNames).length > 0
-                ? { addressNames: addressNames }
-                : {}),
-            },
-            options: ProbeAPIRequest.getDefaultRequestOptions(ingestUrl, {
-              timeout: FLUSH_REQUEST_TIMEOUT_MS,
-            }),
-          });
-        } catch (err) {
+          const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
+            await API.fetch<JSONObject>({
+              method: HTTPMethod.POST,
+              url: ingestUrl,
+              data: {
+                ...ProbeAPIRequest.getDefaultRequestBody(),
+                flowRecords: batch as unknown as Array<JSONObject>,
+                ...(Object.keys(addressNames).length > 0
+                  ? { addressNames: addressNames }
+                  : {}),
+              },
+              options: {
+                ...ProbeAPIRequest.getDefaultRequestOptions(ingestUrl, {
+                  timeout: FLUSH_REQUEST_TIMEOUT_MS,
+                }),
+                retries: FLUSH_REQUEST_RETRIES,
+                exponentialBackoff: true,
+                retryOnlyOnRetryableErrors: true,
+                /*
+                 * The retries get no more time, waits included, than one
+                 * attempt does. An attempt that timed out may have been
+                 * stored all the same - OneUptime stored the batch and was
+                 * slow to say so - and sending it again would count every
+                 * conversation in it twice. Such an attempt has used up the
+                 * budget by itself, so it is never sent again. A failure
+                 * that comes back fast - a 503, a connection refused while
+                 * OneUptime restarts - leaves nearly all of the budget, and
+                 * is retried. One that is slow to come back is not.
+                 */
+                totalTimeoutInMs: FLUSH_REQUEST_TIMEOUT_MS,
+              },
+            });
+
           /*
-           * Drop the failed batch rather than re-buffering it - flow export
-           * is lossy by design (UDP), and re-queueing would grow memory
-           * without bound while the server is unreachable.
+           * An error answer is returned, not thrown: OneUptime did not
+           * store the batch. Before this was checked, a 503 passed for a
+           * stored batch and its flows were lost without a word.
            */
+          if (response instanceof HTTPErrorResponse) {
+            logger.error(
+              `Flow collector failed to forward a batch of ${batch.length} flow record(s): OneUptime answered HTTP ${response.statusCode}${response.message ? ` - ${response.message}` : ""}.`,
+            );
+          }
+        } catch (err) {
           logger.error(
             `Flow collector failed to forward a batch of ${batch.length} flow record(s): ${err}`,
           );

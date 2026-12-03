@@ -565,7 +565,7 @@ describe("the numbers the checklist quotes", () => {
     const pool: number = Number(
       (
         repoFile("packages/Common/Server/EnvironmentConfig.ts").match(
-          /process\.env\["DATABASE_MAX_OPEN_CONNECTIONS"\] \|\| "(\d+)"/,
+          /parseIntEnvVar\(\s*"DATABASE_MAX_OPEN_CONNECTIONS",\s*(\d+)/,
         ) as RegExpMatchArray
       )[1],
     );

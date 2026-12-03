@@ -181,10 +181,15 @@ const IncidentEpisodeFeedElement: FunctionComponent<ComponentProps> = (
     resetKey: props.incidentEpisodeId.toString(),
   });
 
+  const isLiveFeed: boolean = Boolean(
+    props.standing && props.standing !== EventStanding.Resolved,
+  );
+
   const feed: UseFeedItemsResult = useFeedItems<IncidentEpisodeFeed>({
     resourceKey: props.incidentEpisodeId.toString(),
     viewKey: feedOptions.optionsKey,
     refreshToken: props.refreshToken,
+    isLive: isLiveFeed,
     getItems: async (
       limit: number,
     ): Promise<ListResult<IncidentEpisodeFeed>> => {
@@ -254,6 +259,7 @@ const IncidentEpisodeFeedElement: FunctionComponent<ComponentProps> = (
       }
       feedOptions={feedOptions}
       onRefresh={feed.refresh}
+      isLive={isLiveFeed}
       actions={
         <FeedActionsMenu key="incident-episode-feed-actions-menu">
           {[

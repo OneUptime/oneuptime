@@ -1,5 +1,14 @@
 import Route from "../../../Types/API/Route";
+import {
+  getWordVariants,
+  isSameWord,
+  matchWordWithTypo,
+} from "../../../Utils/WordMatch";
 import Navigation from "../../Utils/Navigation";
+import {
+  isCompactWordPrefix,
+  normalizePaletteQuery,
+} from "../CommandPalette/PaletteFilter";
 import type { MoreMenuHub, MoreMenuItem } from "./NavBar";
 import { useState } from "react";
 
@@ -147,6 +156,758 @@ export function groupItemsByHub(
   return hubs;
 }
 
+/**
+ * How a product in the products menu matched a search query, best first.
+ * Title matches outrank curated keywords, which outrank hub titles, which
+ * outrank descriptions — so typing a product's own name always puts that
+ * product first, ahead of products that merely mention the word in their
+ * description.
+ */
+export enum MenuSearchMatchRank {
+  /** The whole title: "services", "service", "oncall", "on-call". */
+  TitleExact = 0,
+  /** The title starts with the query: "servi", "storage", "docker" -> "Docker Swarm". */
+  TitlePrefix = 1,
+  /** Every query word starts (or is singular/plural of) a word of the title. */
+  TitleWords = 2,
+  /** A curated keyword matches the whole query: "k8s", "rum", "error" -> "errors". */
+  KeywordExact = 3,
+  /** A keyword starts with the query, or holds every query word at word starts. */
+  KeywordWords = 4,
+  /** The hub title matches the query: "Containers & Clusters", "Hosts & Network". */
+  Hub = 5,
+  /** Every query word starts (or is singular/plural of) a word of the description. */
+  DescriptionWords = 6,
+  /** Mid-word substring inside the title ("forms" in "App Platforms"). */
+  TitleSubstring = 7,
+  /**
+   * Substring inside a keyword, hub or description for scripts written without
+   * spaces between words (Chinese, Japanese, Thai, etc.).
+   */
+  ScriptSubstring = 8,
+  /** Title initials ("sm" -> "Scheduled Maintenance"). Fallback only. */
+  TitleInitials = 9,
+  /** Typo in a title or keyword word ("servcies" -> "Services"). Fallback only. */
+  Typo = 10,
+  /**
+   * Mid-word substring inside a keyword, hub or description ("blade" ->
+   * "FlashBlade"). Fallback only, for queries of 4+ characters.
+   */
+  FieldSubstring = 11,
+}
+
+export interface MenuSearchMatch {
+  item: MoreMenuItem;
+  rank: MenuSearchMatchRank;
+  /** Higher is better. */
+  score: number;
+}
+
+const MENU_SEARCH_FALLBACK_RANKS: ReadonlySet<MenuSearchMatchRank> =
+  new Set<MenuSearchMatchRank>([
+    MenuSearchMatchRank.TitleInitials,
+    MenuSearchMatchRank.Typo,
+    MenuSearchMatchRank.FieldSubstring,
+  ]);
+
+// Scripts where words are written without spaces between them.
+const NON_SPACE_SCRIPT: RegExp =
+  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
+
+// Shortest Latin/spaced query allowed to match mid-word inside a title.
+const TITLE_SUBSTRING_MIN_LENGTH: number = 3;
+
+// Shortest Latin/spaced query allowed for mid-word keyword/hub/description fallback.
+const FIELD_SUBSTRING_MIN_LENGTH: number = 4;
+
+// Shortest query word whose plural or singular counts as the same word.
+const SAME_WORD_MIN_LENGTH: number = 3;
+
+// Shortest query word where a typo is forgiven ("form" must not match "from").
+const TYPO_MIN_LENGTH: number = 5;
+
+const SCORE_TITLE_EXACT: number = 100;
+const SCORE_TITLE_LITERAL_BONUS: number = 2;
+const SCORE_TITLE_PREFIX: number = 90;
+const SCORE_TITLE_WORDS: number = 80;
+const SCORE_TITLE_EXACT_WORD_SET_BONUS: number = 4;
+const SCORE_KEYWORD_EXACT: number = 70;
+const SCORE_KEYWORD_LITERAL_BONUS: number = 2;
+const SCORE_KEYWORD_WORDS: number = 60;
+const SCORE_KEYWORD_PREFIX_BONUS: number = 4;
+const SCORE_HUB_EXACT: number = 55;
+const SCORE_HUB_LITERAL_BONUS: number = 1;
+const SCORE_HUB_PREFIX: number = 52;
+const SCORE_HUB_WORDS: number = 50;
+const SCORE_DESCRIPTION_WORDS: number = 40;
+const SCORE_DESCRIPTION_PHRASE_BONUS: number = 4;
+const SCORE_TITLE_SUBSTRING: number = 32;
+const SCORE_SCRIPT_KEYWORD_SUBSTRING: number = 28;
+const SCORE_SCRIPT_HUB_SUBSTRING: number = 26;
+const SCORE_SCRIPT_DESCRIPTION_SUBSTRING: number = 24;
+const SCORE_TITLE_INITIALS: number = 20;
+const SCORE_TITLE_TYPO: number = 18;
+const SCORE_SHORT_TITLE_SUBSTRING: number = 16;
+const SCORE_KEYWORD_TYPO: number = 15;
+const SCORE_FALLBACK_KEYWORD_SUBSTRING: number = 14;
+const SCORE_FALLBACK_HUB_SUBSTRING: number = 13;
+const SCORE_FALLBACK_DESCRIPTION_SUBSTRING: number = 12;
+
+interface PreparedSearchText {
+  words: Array<string>;
+  variants: Array<Array<string>>;
+  compact: string;
+  spaced: string;
+}
+
+const prepareSearchText: (text: string) => PreparedSearchText = (
+  text: string,
+): PreparedSearchText => {
+  const normalized: string = normalizePaletteQuery(text);
+  const words: Array<string> = normalized ? normalized.split(" ") : [];
+
+  return {
+    words,
+    variants: words.map((word: string): Array<string> => {
+      return getWordVariants(word);
+    }),
+    compact: words.join(""),
+    spaced: words.join(" "),
+  };
+};
+
+const prepareUniqueTexts: (
+  texts: ReadonlyArray<string>,
+) => Array<PreparedSearchText> = (
+  texts: ReadonlyArray<string>,
+): Array<PreparedSearchText> => {
+  const seen: Set<string> = new Set();
+  const prepared: Array<PreparedSearchText> = [];
+
+  for (const text of texts) {
+    if (!text) {
+      continue;
+    }
+
+    const entry: PreparedSearchText = prepareSearchText(text);
+
+    if (entry.words.length === 0 || seen.has(entry.spaced)) {
+      continue;
+    }
+
+    seen.add(entry.spaced);
+    prepared.push(entry);
+  }
+
+  return prepared;
+};
+
+const searchWordMatches: (
+  token: string,
+  tokenVariants: Array<string>,
+  word: string,
+  wordVariants: Array<string>,
+) => boolean = (
+  token: string,
+  tokenVariants: Array<string>,
+  word: string,
+  wordVariants: Array<string>,
+): boolean => {
+  if (word.startsWith(token)) {
+    return true;
+  }
+
+  return (
+    token.length >= SAME_WORD_MIN_LENGTH &&
+    isSameWord(token, word, tokenVariants, wordVariants)
+  );
+};
+
+const preparedTextHasWord: (
+  text: PreparedSearchText,
+  token: string,
+  tokenVariants: Array<string>,
+) => boolean = (
+  text: PreparedSearchText,
+  token: string,
+  tokenVariants: Array<string>,
+): boolean => {
+  return text.words.some((word: string, index: number): boolean => {
+    return searchWordMatches(
+      token,
+      tokenVariants,
+      word,
+      text.variants[index] || [],
+    );
+  });
+};
+
+const preparedTextHasEveryWord: (
+  text: PreparedSearchText,
+  query: PreparedSearchText,
+) => boolean = (
+  text: PreparedSearchText,
+  query: PreparedSearchText,
+): boolean => {
+  return query.words.every((token: string, index: number): boolean => {
+    return preparedTextHasWord(text, token, query.variants[index] || []);
+  });
+};
+
+const isSameWordSequence: (
+  text: PreparedSearchText,
+  query: PreparedSearchText,
+) => boolean = (
+  text: PreparedSearchText,
+  query: PreparedSearchText,
+): boolean => {
+  return (
+    text.words.length === query.words.length &&
+    text.words.every((word: string, index: number): boolean => {
+      return isSameWord(
+        query.words[index]!,
+        word,
+        query.variants[index],
+        text.variants[index],
+      );
+    })
+  );
+};
+
+const isSameWordSet: (
+  text: PreparedSearchText,
+  query: PreparedSearchText,
+) => boolean = (
+  text: PreparedSearchText,
+  query: PreparedSearchText,
+): boolean => {
+  return (
+    text.words.length === query.words.length &&
+    text.words.every((word: string, index: number): boolean => {
+      return query.words.some((token: string, queryIndex: number): boolean => {
+        return isSameWord(
+          token,
+          word,
+          query.variants[queryIndex],
+          text.variants[index],
+        );
+      });
+    })
+  );
+};
+
+const isNamePrefix: (
+  name: PreparedSearchText,
+  query: PreparedSearchText,
+) => boolean = (
+  name: PreparedSearchText,
+  query: PreparedSearchText,
+): boolean => {
+  return (
+    name.spaced.startsWith(query.spaced) ||
+    isCompactWordPrefix(name.words, query.compact)
+  );
+};
+
+const hasTypoMatch: (
+  text: PreparedSearchText,
+  query: PreparedSearchText,
+) => boolean = (
+  text: PreparedSearchText,
+  query: PreparedSearchText,
+): boolean => {
+  let typoCount: number = 0;
+
+  const matched: boolean = query.words.every(
+    (token: string, index: number): boolean => {
+      const variants: Array<string> = query.variants[index] || [];
+
+      if (preparedTextHasWord(text, token, variants)) {
+        return true;
+      }
+
+      if (
+        token.length >= TYPO_MIN_LENGTH &&
+        text.words.some((word: string): boolean => {
+          return matchWordWithTypo(token, word);
+        })
+      ) {
+        typoCount++;
+        return true;
+      }
+
+      return false;
+    },
+  );
+
+  return matched && typoCount > 0;
+};
+
+interface PreparedMenuItem {
+  item: MoreMenuItem;
+  titles: Array<PreparedSearchText>;
+  keywords: Array<PreparedSearchText>;
+  hubs: Array<PreparedSearchText>;
+  descriptions: Array<PreparedSearchText>;
+}
+
+const prepareMenuItem: (
+  item: MoreMenuItem,
+  lookUp: MenuWordLookup,
+) => PreparedMenuItem = (
+  item: MoreMenuItem,
+  lookUp: MenuWordLookup,
+): PreparedMenuItem => {
+  return {
+    item,
+    titles: prepareUniqueTexts([getItemTitle(item, lookUp), item.title]),
+    keywords: prepareUniqueTexts(item.keywords || []),
+    hubs: item.hub
+      ? prepareUniqueTexts([getHubTitle(item.hub, lookUp), item.hub.title])
+      : [],
+    descriptions: prepareUniqueTexts([
+      getItemDescription(item, lookUp),
+      item.description,
+    ]),
+  };
+};
+
+const matchPreparedMenuItem: (
+  prepared: PreparedMenuItem,
+  query: PreparedSearchText,
+) => MenuSearchMatch | null = (
+  prepared: PreparedMenuItem,
+  query: PreparedSearchText,
+): MenuSearchMatch | null => {
+  // 1. Title: exact > prefix > all query words.
+  let bestTitleMatch: MenuSearchMatch | null = null;
+
+  for (const title of prepared.titles) {
+    let candidate: MenuSearchMatch | null = null;
+
+    if (title.compact === query.compact) {
+      candidate = {
+        item: prepared.item,
+        rank: MenuSearchMatchRank.TitleExact,
+        score: SCORE_TITLE_EXACT + SCORE_TITLE_LITERAL_BONUS,
+      };
+    } else if (isSameWordSequence(title, query)) {
+      candidate = {
+        item: prepared.item,
+        rank: MenuSearchMatchRank.TitleExact,
+        score: SCORE_TITLE_EXACT,
+      };
+    } else if (isNamePrefix(title, query)) {
+      candidate = {
+        item: prepared.item,
+        rank: MenuSearchMatchRank.TitlePrefix,
+        score: SCORE_TITLE_PREFIX,
+      };
+    } else if (preparedTextHasEveryWord(title, query)) {
+      candidate = {
+        item: prepared.item,
+        rank: MenuSearchMatchRank.TitleWords,
+        score:
+          SCORE_TITLE_WORDS +
+          (isSameWordSet(title, query) ? SCORE_TITLE_EXACT_WORD_SET_BONUS : 0),
+      };
+    }
+
+    if (
+      candidate &&
+      (!bestTitleMatch || candidate.score > bestTitleMatch.score)
+    ) {
+      bestTitleMatch = candidate;
+    }
+  }
+
+  if (bestTitleMatch) {
+    return bestTitleMatch;
+  }
+
+  // 2. Keywords: exact > prefix > all query words.
+  let bestKeywordMatch: MenuSearchMatch | null = null;
+
+  for (const keyword of prepared.keywords) {
+    let candidate: MenuSearchMatch | null = null;
+
+    if (keyword.compact === query.compact) {
+      candidate = {
+        item: prepared.item,
+        rank: MenuSearchMatchRank.KeywordExact,
+        score: SCORE_KEYWORD_EXACT + SCORE_KEYWORD_LITERAL_BONUS,
+      };
+    } else if (isSameWordSequence(keyword, query)) {
+      candidate = {
+        item: prepared.item,
+        rank: MenuSearchMatchRank.KeywordExact,
+        score: SCORE_KEYWORD_EXACT,
+      };
+    } else if (isNamePrefix(keyword, query)) {
+      candidate = {
+        item: prepared.item,
+        rank: MenuSearchMatchRank.KeywordWords,
+        score: SCORE_KEYWORD_WORDS + SCORE_KEYWORD_PREFIX_BONUS,
+      };
+    } else if (preparedTextHasEveryWord(keyword, query)) {
+      candidate = {
+        item: prepared.item,
+        rank: MenuSearchMatchRank.KeywordWords,
+        score: SCORE_KEYWORD_WORDS,
+      };
+    }
+
+    if (
+      candidate &&
+      (!bestKeywordMatch || candidate.score > bestKeywordMatch.score)
+    ) {
+      bestKeywordMatch = candidate;
+    }
+  }
+
+  if (bestKeywordMatch) {
+    return bestKeywordMatch;
+  }
+
+  // 3. Hub title: exact > prefix > all query words.
+  let bestHubMatch: MenuSearchMatch | null = null;
+
+  for (const hub of prepared.hubs) {
+    let candidate: MenuSearchMatch | null = null;
+
+    if (hub.compact === query.compact) {
+      candidate = {
+        item: prepared.item,
+        rank: MenuSearchMatchRank.Hub,
+        score: SCORE_HUB_EXACT + SCORE_HUB_LITERAL_BONUS,
+      };
+    } else if (isSameWordSequence(hub, query)) {
+      candidate = {
+        item: prepared.item,
+        rank: MenuSearchMatchRank.Hub,
+        score: SCORE_HUB_EXACT,
+      };
+    } else if (isNamePrefix(hub, query)) {
+      candidate = {
+        item: prepared.item,
+        rank: MenuSearchMatchRank.Hub,
+        score: SCORE_HUB_PREFIX,
+      };
+    } else if (preparedTextHasEveryWord(hub, query)) {
+      candidate = {
+        item: prepared.item,
+        rank: MenuSearchMatchRank.Hub,
+        score: SCORE_HUB_WORDS,
+      };
+    }
+
+    if (candidate && (!bestHubMatch || candidate.score > bestHubMatch.score)) {
+      bestHubMatch = candidate;
+    }
+  }
+
+  if (bestHubMatch) {
+    return bestHubMatch;
+  }
+
+  // 4. Description: every query word starts (or matches singular/plural of) a word.
+  let bestDescriptionMatch: MenuSearchMatch | null = null;
+
+  for (const description of prepared.descriptions) {
+    if (!preparedTextHasEveryWord(description, query)) {
+      continue;
+    }
+
+    const isPhrase: boolean = description.spaced.includes(query.spaced);
+    const candidate: MenuSearchMatch = {
+      item: prepared.item,
+      rank: MenuSearchMatchRank.DescriptionWords,
+      score:
+        SCORE_DESCRIPTION_WORDS +
+        (isPhrase ? SCORE_DESCRIPTION_PHRASE_BONUS : 0),
+    };
+
+    if (!bestDescriptionMatch || candidate.score > bestDescriptionMatch.score) {
+      bestDescriptionMatch = candidate;
+    }
+  }
+
+  if (bestDescriptionMatch) {
+    return bestDescriptionMatch;
+  }
+
+  const isNonSpaceScript: boolean = NON_SPACE_SCRIPT.test(query.compact);
+
+  // 5. Mid-word substring inside the title ("forms" in "App Platforms").
+  if (query.compact.length >= TITLE_SUBSTRING_MIN_LENGTH || isNonSpaceScript) {
+    for (const title of prepared.titles) {
+      if (
+        title.spaced.includes(query.spaced) ||
+        title.compact.includes(query.compact)
+      ) {
+        return {
+          item: prepared.item,
+          rank: MenuSearchMatchRank.TitleSubstring,
+          score: SCORE_TITLE_SUBSTRING,
+        };
+      }
+    }
+  }
+
+  // 6. Non-space-delimited scripts (Chinese, Japanese, Thai): substrings in other fields.
+  if (isNonSpaceScript) {
+    if (
+      prepared.keywords.some((keyword: PreparedSearchText): boolean => {
+        return (
+          keyword.spaced.includes(query.spaced) ||
+          keyword.compact.includes(query.compact)
+        );
+      })
+    ) {
+      return {
+        item: prepared.item,
+        rank: MenuSearchMatchRank.ScriptSubstring,
+        score: SCORE_SCRIPT_KEYWORD_SUBSTRING,
+      };
+    }
+
+    if (
+      prepared.hubs.some((hub: PreparedSearchText): boolean => {
+        return (
+          hub.spaced.includes(query.spaced) ||
+          hub.compact.includes(query.compact)
+        );
+      })
+    ) {
+      return {
+        item: prepared.item,
+        rank: MenuSearchMatchRank.ScriptSubstring,
+        score: SCORE_SCRIPT_HUB_SUBSTRING,
+      };
+    }
+
+    if (
+      prepared.descriptions.some((description: PreparedSearchText): boolean => {
+        return (
+          description.spaced.includes(query.spaced) ||
+          description.compact.includes(query.compact)
+        );
+      })
+    ) {
+      return {
+        item: prepared.item,
+        rank: MenuSearchMatchRank.ScriptSubstring,
+        score: SCORE_SCRIPT_DESCRIPTION_SUBSTRING,
+      };
+    }
+  }
+
+  // Fallbacks from here on: offered only when no product matched directly.
+
+  // 7. Title initials ("sm" -> "Scheduled Maintenance").
+  if (query.words.length === 1 && query.compact.length >= 2) {
+    for (const title of prepared.titles) {
+      if (title.words.length < 2) {
+        continue;
+      }
+
+      const initials: string = title.words
+        .map((word: string): string => {
+          return word.charAt(0);
+        })
+        .join("");
+
+      if (initials.startsWith(query.compact)) {
+        return {
+          item: prepared.item,
+          rank: MenuSearchMatchRank.TitleInitials,
+          score: SCORE_TITLE_INITIALS,
+        };
+      }
+    }
+  }
+
+  // 8. Typo in a title or keyword word ("servcies" -> "Services").
+  if (
+    prepared.titles.some((title: PreparedSearchText): boolean => {
+      return hasTypoMatch(title, query);
+    })
+  ) {
+    return {
+      item: prepared.item,
+      rank: MenuSearchMatchRank.Typo,
+      score: SCORE_TITLE_TYPO,
+    };
+  }
+
+  if (
+    prepared.keywords.some((keyword: PreparedSearchText): boolean => {
+      return hasTypoMatch(keyword, query);
+    })
+  ) {
+    return {
+      item: prepared.item,
+      rank: MenuSearchMatchRank.Typo,
+      score: SCORE_KEYWORD_TYPO,
+    };
+  }
+
+  // 9. Short (1-2 char) mid-word title substring when no word-start matched.
+  if (query.compact.length < TITLE_SUBSTRING_MIN_LENGTH && !isNonSpaceScript) {
+    for (const title of prepared.titles) {
+      if (
+        title.spaced.includes(query.spaced) ||
+        title.compact.includes(query.compact)
+      ) {
+        return {
+          item: prepared.item,
+          rank: MenuSearchMatchRank.FieldSubstring,
+          score: SCORE_SHORT_TITLE_SUBSTRING,
+        };
+      }
+    }
+  }
+
+  // 10. Mid-word substring in a keyword, hub or description ("blade" -> "FlashBlade").
+  if (query.compact.length >= FIELD_SUBSTRING_MIN_LENGTH) {
+    if (
+      prepared.keywords.some((keyword: PreparedSearchText): boolean => {
+        return (
+          keyword.spaced.includes(query.spaced) ||
+          keyword.compact.includes(query.compact)
+        );
+      })
+    ) {
+      return {
+        item: prepared.item,
+        rank: MenuSearchMatchRank.FieldSubstring,
+        score: SCORE_FALLBACK_KEYWORD_SUBSTRING,
+      };
+    }
+
+    if (
+      prepared.hubs.some((hub: PreparedSearchText): boolean => {
+        return (
+          hub.spaced.includes(query.spaced) ||
+          hub.compact.includes(query.compact)
+        );
+      })
+    ) {
+      return {
+        item: prepared.item,
+        rank: MenuSearchMatchRank.FieldSubstring,
+        score: SCORE_FALLBACK_HUB_SUBSTRING,
+      };
+    }
+
+    if (
+      prepared.descriptions.some((description: PreparedSearchText): boolean => {
+        return description.spaced.includes(query.spaced);
+      })
+    ) {
+      return {
+        item: prepared.item,
+        rank: MenuSearchMatchRank.FieldSubstring,
+        score: SCORE_FALLBACK_DESCRIPTION_SUBSTRING,
+      };
+    }
+  }
+
+  return null;
+};
+
+/**
+ * How one products-menu item matches `query`, or null when it does not match.
+ * Searches the item's words as drawn (in the reader's language) and as handed
+ * over, along with its keywords and hub title, ranking title matches above
+ * keywords, hubs and descriptions.
+ */
+export function matchMenuItem(
+  item: MoreMenuItem,
+  query: string,
+  lookUp: MenuWordLookup,
+): MenuSearchMatch | null {
+  if (query.trim().length === 0) {
+    return {
+      item,
+      rank: MenuSearchMatchRank.TitleExact,
+      score: 0,
+    };
+  }
+
+  const preparedQuery: PreparedSearchText = prepareSearchText(query);
+
+  if (preparedQuery.words.length === 0) {
+    return null;
+  }
+
+  return matchPreparedMenuItem(prepareMenuItem(item, lookUp), preparedQuery);
+}
+
+/**
+ * Filter and rank products-menu items against `query`, best match first.
+ * Ties keep the catalog's own order (so products in use stay ahead of unused
+ * ones, and listed products stay ahead of hidden ones). Fallbacks (initials,
+ * typos, mid-word non-title substrings) are offered only when no item matches
+ * directly.
+ */
+export function searchMenuItems(
+  items: ReadonlyArray<MoreMenuItem>,
+  query: string,
+  lookUp: MenuWordLookup,
+): Array<MoreMenuItem> {
+  if (query.trim().length === 0) {
+    return [...items];
+  }
+
+  const preparedQuery: PreparedSearchText = prepareSearchText(query);
+
+  if (preparedQuery.words.length === 0) {
+    return [];
+  }
+
+  interface IndexedMenuMatch {
+    match: MenuSearchMatch;
+    index: number;
+  }
+
+  const matches: Array<IndexedMenuMatch> = [];
+
+  items.forEach((item: MoreMenuItem, index: number): void => {
+    const match: MenuSearchMatch | null = matchPreparedMenuItem(
+      prepareMenuItem(item, lookUp),
+      preparedQuery,
+    );
+
+    if (match) {
+      matches.push({ match, index });
+    }
+  });
+
+  const hasDirectMatch: boolean = matches.some(
+    (entry: IndexedMenuMatch): boolean => {
+      return !MENU_SEARCH_FALLBACK_RANKS.has(entry.match.rank);
+    },
+  );
+
+  return matches
+    .filter((entry: IndexedMenuMatch): boolean => {
+      return (
+        !hasDirectMatch || !MENU_SEARCH_FALLBACK_RANKS.has(entry.match.rank)
+      );
+    })
+    .sort((a: IndexedMenuMatch, b: IndexedMenuMatch): number => {
+      if (b.match.score !== a.match.score) {
+        return b.match.score - a.match.score;
+      }
+
+      return a.index - b.index;
+    })
+    .map((entry: IndexedMenuMatch): MoreMenuItem => {
+      return entry.match.item;
+    });
+}
+
 /*
  * Whether a product matches what was typed into the menu's search: its
  * words as drawn - so a German admin finds Users by typing "Benutzer" - and
@@ -159,27 +920,7 @@ export function doesItemMatchSearch(
   query: string,
   lookUp: MenuWordLookup,
 ): boolean {
-  const normalizedQuery: string = query.trim().toLowerCase();
-
-  if (!normalizedQuery) {
-    return true;
-  }
-
-  const values: Array<string> = [
-    getItemTitle(item, lookUp),
-    getItemDescription(item, lookUp),
-    item.title,
-    item.description,
-    ...(item.keywords || []),
-  ];
-
-  if (item.hub) {
-    values.push(getHubTitle(item.hub, lookUp), item.hub.title);
-  }
-
-  return values.some((value: string): boolean => {
-    return value.toLowerCase().includes(normalizedQuery);
-  });
+  return matchMenuItem(item, query, lookUp) !== null;
 }
 
 /*
@@ -371,6 +1112,12 @@ export interface CategoryFolds {
    * again. In a menu that folds nothing, it does nothing.
    */
   toggle: (category: string) => void;
+  /*
+   * Open or fold a list of categories at once (for example Expand all /
+   * Collapse all). Categories the menu opens on update for this open menu
+   * without writing to browser memory, matching toggle().
+   */
+  setAllOpen: (categories: ReadonlyArray<string>, isOpen: boolean) => void;
 }
 
 /*
@@ -427,7 +1174,35 @@ export function useCategoryFolds(
     }
   };
 
-  return { isEnabled, isOpen, toggle };
+  const setAllOpen: (
+    categories: ReadonlyArray<string>,
+    nextIsOpen: boolean,
+  ) => void = (
+    categories: ReadonlyArray<string>,
+    nextIsOpen: boolean,
+  ): void => {
+    if (!isEnabled) {
+      return;
+    }
+
+    setChosenNow((previous: Map<string, boolean>) => {
+      const next: Map<string, boolean> = new Map(previous);
+
+      for (const category of categories) {
+        next.set(category, nextIsOpen);
+      }
+
+      return next;
+    });
+
+    for (const category of categories) {
+      if (isCategoryFoldRemembered(category, state)) {
+        rememberCategoryFold(category, nextIsOpen);
+      }
+    }
+  };
+
+  return { isEnabled, isOpen, toggle, setAllOpen };
 }
 
 // The heading of the hidden products' row when the caller names none.

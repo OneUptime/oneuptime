@@ -218,6 +218,7 @@ import Includes from "../../../Types/BaseDatabase/Includes";
 import IsNull from "../../../Types/BaseDatabase/IsNull";
 import ObjectID from "../../../Types/ObjectID";
 import Navigation from "../../../UI/Utils/Navigation";
+import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
 import ProjectUtil from "../../../UI/Utils/Project";
 
 const PROJECT_ID: ObjectID = ObjectID.generate();
@@ -292,6 +293,13 @@ beforeEach(() => {
   capturedHookOptions = null;
 
   jest.spyOn(ProjectUtil, "getCurrentProjectId").mockReturnValue(PROJECT_ID);
+  jest.spyOn(ModelAPI, "getList").mockResolvedValue({
+    data: [],
+    count: 0,
+    skip: 0,
+    limit: 10,
+  } as never);
+  jest.spyOn(ModelAPI, "count").mockResolvedValue(0);
 
   /*
    * The table builds its row link off the current route. In the app the router

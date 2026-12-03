@@ -60,13 +60,14 @@ Choose **Profile Picture**, click **Update Profile Picture** and upload an image
 
 ## Signing in securely
 
-Expand **Security** in the side menu of **User Profile**. It has three pages.
+Expand **Security** in the side menu of **User Profile**. It has four pages.
 
 | Page | What it is for |
 | --- | --- |
 | **Password Management** | Set a new password. |
 | **Passkeys** | Sign in without a password, with your fingerprint, face, screen lock or a security key. |
 | **Two-factor authentication** | Ask for a second step after your password or an emailed link: a code from an app, or a security key. |
+| **Active Sessions** | Review the browsers and devices currently signed in to your account, revoke an individual session, or sign out all other sessions. |
 
 ### Change your password
 

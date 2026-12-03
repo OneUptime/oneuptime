@@ -26,7 +26,7 @@ interface MonitorCardProps {
  * ("SSL Certificate", not the enum's key SSLCertificate, which the server
  * never sends).
  */
-function getMonitorTypeLabel(monitorType?: string): string {
+export function getMonitorTypeLabel(monitorType?: string): string {
   const labels: Record<string, string> = {
     "SSL Certificate": "SSL",
     "Incoming Request": "Incoming",
@@ -54,11 +54,18 @@ export default function MonitorCard({
    * same words.
    */
   const rowStatus: MonitorRowStatus = getMonitorRowStatus(monitor, now);
+  const updatedRelative: string = monitor.updatedAt
+    ? formatRelativeTime(monitor.updatedAt)
+    : "—";
+  const timeLabel: string =
+    updatedRelative !== "—"
+      ? `Updated ${updatedRelative}`
+      : `Created ${formatRelativeTime(monitor.createdAt)}`;
   return (
     <ResponseRow
       title={monitor.name}
       kind={getMonitorTypeLabel(monitor.monitorType)}
-      time={`Created ${formatRelativeTime(monitor.createdAt)}`}
+      time={timeLabel}
       state={rowStatus.text}
       stateColor={getMonitorStatusColor(
         theme.colors,

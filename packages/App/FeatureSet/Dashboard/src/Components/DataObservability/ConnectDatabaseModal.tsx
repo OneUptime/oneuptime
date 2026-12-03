@@ -132,6 +132,9 @@ const ConnectDatabaseModal: FunctionComponent<ComponentProps> = (
   const translator: Translator = useTranslator();
   const [error, setError] = useState<string>("");
   const [isSaving, setIsSaving] = useState<boolean>(false);
+  const [selectedKind, setSelectedKind] = useState<string>(
+    props.suggestion?.kind || DataStoreKind.PostgreSql,
+  );
   const [enableBaselineAlerts, setEnableBaselineAlerts] =
     useState<boolean>(true);
   const [baselineOnCallPolicyIds, setBaselineOnCallPolicyIds] = useState<
@@ -183,6 +186,11 @@ const ConnectDatabaseModal: FunctionComponent<ComponentProps> = (
             dropdownOptions: KIND_OPTIONS,
             required: true,
             stepId: DATABASE_STEP_ID,
+            onChange: (value: unknown): void => {
+              if (typeof value === "string") {
+                setSelectedKind(value);
+              }
+            },
           },
           {
             field: { baselineAlerts: true },
@@ -225,6 +233,7 @@ const ConnectDatabaseModal: FunctionComponent<ComponentProps> = (
             agentOptions: choices.agentOptions,
             // A database Data Security keeps a connection string for may keep it.
             hasSavedConnection: props.suggestion?.hasSavedConnection === true,
+            kind: selectedKind,
             connectionExample: props.suggestion?.connectionExample,
             translator,
           }),

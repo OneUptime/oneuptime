@@ -124,8 +124,9 @@ Disse alternativene virker med hver kommando, før eller etter den:
 | `--api-key <key>` | API-nøkkelen for denne kommandoen, i stedet for den lagrede |
 | `--url <url>` | Adressen til OneUptime-en din for denne kommandoen |
 | `--context <name>` | En lagret kontekst for denne kommandoen, i stedet for den gjeldende |
-| `-o, --output <format>` | `table`, `json` eller `wide`: se [Utdataformater](/docs/cli/output-formats) |
+| `-o, --output <format>` | `table`, `json` eller `wide`, `yaml`: se [Utdataformater](/docs/cli/output-formats) |
 | `--json` | Det samme som `-o json` |
+| `-q, --quiet` | Skriver bare ut ressurs-ID-er, én per linje |
 | `--no-color` | Skriver ut uten farger |
 | `-V, --version` | Skriver ut CLI-ens versjon |
 | `-h, --help` | Viser hjelpen til kommandoen |

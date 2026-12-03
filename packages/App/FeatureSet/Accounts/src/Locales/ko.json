@@ -34,7 +34,13 @@
   "footer": {
     "copyright": "OneUptime",
     "contact": "연락처",
-    "privacyAndTerms": "개인정보 및 약관"
+    "privacyAndTerms": "개인정보 및 약관",
+    "theme": {
+      "label": "테마",
+      "light": "라이트",
+      "dark": "다크",
+      "system": "시스템"
+    }
   },
   "captcha": {
     "title": "사람 확인",
@@ -128,7 +134,10 @@
       "none": "인증 앱이나 보안 키를 분실하면 관리자가 2단계 인증을 재설정해야 다시 로그인할 수 있습니다.",
       "generate": "백업 코드 생성",
       "skip": "지금은 건너뛰기",
-      "generateFailed": "백업 코드가 반환되지 않았습니다. 사용자 프로필 > 2단계 인증에서 다시 시도해 주세요."
+      "generateFailed": "백업 코드가 반환되지 않았습니다. 사용자 프로필 > 2단계 인증에서 다시 시도해 주세요.",
+      "copy": "코드 복사",
+      "copied": "복사됨",
+      "copyFailed": "브라우저가 이 페이지에서 코드를 복사하도록 허용하지 않았습니다. 위에서 코드가 선택되어 있으니 직접 복사하세요."
     },
     "magicLink": {
       "title": "로그인 완료",
@@ -187,7 +196,9 @@
     "submitButton": "비밀번호 재설정 링크 보내기",
     "rememberPasswordPrompt": "비밀번호를 기억하시나요?",
     "loginLink": "로그인.",
-    "cannotEmail": "이 서버는 아직 이메일을 보낼 수 없어 비밀번호 재설정 링크를 보내 드릴 수 없습니다. 서버 관리자에게 비밀번호 재설정을 요청하세요."
+    "cannotEmail": "이 서버는 아직 이메일을 보낼 수 없어 비밀번호 재설정 링크를 보내 드릴 수 없습니다. 서버 관리자에게 비밀번호 재설정을 요청하세요.",
+    "sentTitle": "이메일을 확인하세요",
+    "tryAnotherEmail": "다른 이메일 시도하기"
   },
   "magicLink": {
     "title": "링크로 로그인",
@@ -324,6 +335,7 @@
     "closed": "종료됨",
     "conversation": "대화",
     "noMessages": "아직 메시지가 없습니다. 회원님이나 팀이 메시지를 쓰면 여기에 표시됩니다.",
+    "stateChanged": "상태가 {{state}}(으)로 변경되었습니다",
     "you": "나",
     "theTeam": "팀",
     "messageLabel": "메시지",
@@ -331,7 +343,7 @@
     "send": "보내기",
     "replyFailed": "메시지를 보내지 못했습니다. 몇 분 후에 다시 시도해 주세요.",
     "people": "팔로우하는 사람",
-    "peopleDescription": "여기 있는 모든 사람이 이 요청을 열 수 있으며, 누군가 메시지를 쓰면 이메일을 받습니다.",
+    "peopleDescription": "여기 있는 모든 사람이 이 요청을 열 수 있으며, 누군가 메시지를 쓰거나 상태가 바뀌면 이메일을 받습니다.",
     "submitter": "양식을 보냄",
     "addPerson": "사람 추가",
     "personEmail": "이메일",
@@ -707,6 +719,11 @@
   "Dismiss": "숨기기",
   "Show password": "비밀번호 표시",
   "Hide password": "비밀번호 숨기기",
+  "Video": "동영상",
+  "Unable to play video.": "동영상을 재생할 수 없습니다.",
+  "Open video": "동영상 열기",
+  "[video: {{alt}}]": "[동영상: {{alt}}]",
+  "[video]": "[동영상]",
   "This form is not available. It may have been turned off, or the link may be out of date.": "이 양식을 사용할 수 없습니다. 양식이 꺼졌거나 링크가 오래되었을 수 있습니다.",
   "This form can only be opened from an allowed network.": "이 양식은 허용된 네트워크에서만 열 수 있습니다.",
   "Too many submissions from your network. Please wait a few minutes and try again.": "사용 중인 네트워크에서 제출이 너무 많습니다. 몇 분 후에 다시 시도해 주세요.",

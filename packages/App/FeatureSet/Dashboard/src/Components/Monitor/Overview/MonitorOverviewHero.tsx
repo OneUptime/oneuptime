@@ -16,6 +16,7 @@ import AddOwnersPopup, {
 } from "../../Owners/AddOwnersPopup";
 import MonitorOwnerTeam from "Common/Models/DatabaseModels/MonitorOwnerTeam";
 import MonitorOwnerUser from "Common/Models/DatabaseModels/MonitorOwnerUser";
+import Probe from "Common/Models/DatabaseModels/Probe";
 import { AnchoredFieldPopup } from "Common/UI/Types/UseAnchoredFieldPopup";
 import SloOverviewActionLink from "../../Slo/SloOverviewActionLink";
 import MonitorOverviewActions, { LoadedAtTime } from "./MonitorOverviewActions";
@@ -29,6 +30,7 @@ import {
 import MonitorStatusDot from "./MonitorStatusDot";
 import OneUptimeDate from "Common/Types/Date";
 import IconProp from "Common/Types/Icon/IconProp";
+import MonitorSteps from "Common/Types/Monitor/MonitorSteps";
 import MonitorType, {
   MonitorTypeHelper,
   MonitorTypeProps,
@@ -115,6 +117,14 @@ export interface ComponentProps {
    * status, and each probe that sees it so (MonitorStatusReasonView).
    */
   statusReason?: MonitorOverviewStatusReason | undefined;
+  /*
+   * For the hero's Test Monitor CTA on probeable monitors: the monitor's own
+   * steps and attached probes (never the wider project list).
+   */
+  monitorSteps?: MonitorSteps | undefined;
+  probes?: Array<Probe> | undefined;
+  disabledProbeIds?: Array<string> | undefined;
+  probeLoadError?: string | undefined;
 }
 
 /*
@@ -829,6 +839,11 @@ const MonitorOverviewHero: FunctionComponent<ComponentProps> = (
               <MonitorOverviewActions
                 key={props.monitorId.toString()}
                 monitorId={props.monitorId}
+                monitorType={props.monitorType}
+                monitorSteps={props.monitorSteps}
+                probes={props.probes}
+                disabledProbeIds={props.disabledProbeIds}
+                probeLoadError={props.probeLoadError}
                 isRefreshing={props.isRefreshing}
                 refreshError={props.refreshError}
                 lastLoadedAt={props.lastLoadedAt}
@@ -836,6 +851,7 @@ const MonitorOverviewHero: FunctionComponent<ComponentProps> = (
                 moreActions={presentation.moreActions}
                 currentStatusId={props.currentStatusId}
                 onStatusChanged={props.onStatusChanged}
+                onMonitoringChanged={props.onMonitoringTurnedOn}
               />
             </div>
             <div

@@ -437,16 +437,16 @@ const UNSTAMPED_CASES: Array<UnstampedCase> = [
     code: grpc.status.PERMISSION_DENIED,
   },
   /*
-   * The two branches answered OK on purpose (no retry storm on a degraded
-   * key lookup; a paused install): the export is dropped, not accepted.
+   * Transient key lookup failure returns retryable UNAVAILABLE without
+   * stamping last-used; disabled ingestion still drops silently with OK.
    */
   {
-    label: "a key whose lookup fails (answered OK, data dropped)",
+    label: "a key whose lookup fails (answered UNAVAILABLE)",
     token: TOKEN,
     arrange: (): void => {
       getResolverMock().mockRejectedValue(new Error("postgres is down"));
     },
-    code: grpc.status.OK,
+    code: grpc.status.UNAVAILABLE,
   },
   {
     label:

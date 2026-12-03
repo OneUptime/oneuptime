@@ -1,76 +1,143 @@
-<main class="py-12">
+<%
+   const paginationLoopCode = `async function listAllMonitors(apiKey: string) {
+  const limit = 100;
+  let skip = 0;
+  const allMonitors = [];
+
+  while (true) {
+    const res = await fetch(\`https://oneuptime.com/api/monitor/get-list?skip=\${skip}&limit=\${limit}\`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "ApiKey": apiKey,
+      },
+      body: JSON.stringify({ select: { _id: true, name: true } }),
+    });
+
+    const { data, count } = await res.json();
+    allMonitors.push(...data);
+    skip += data.length;
+
+    if (data.length === 0 || skip >= count) {
+      break;
+    }
+  }
+
+  return allMonitors;
+}`;
+%>
+
+<div class="py-8">
    <article class="prose">
       <!-- Hero Section -->
-      <div class="mb-10">
-         <div class="flex items-center gap-3 mb-4">
-            <div class="flex items-center justify-center w-10 h-10 rounded-xl bg-accent shadow-lg shadow-accent/25">
-               <svg aria-hidden="true" class="w-5 h-5 text-accent-contrast" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+      <div class="mb-7">
+         <div class="mb-3.5 flex items-center gap-2">
+            <span class="ref-eyebrow-pill">
+               <svg aria-hidden="true" class="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 10h16M4 14h16M4 18h16"></path>
                </svg>
-            </div>
-            <span class="text-xs font-semibold text-accent uppercase tracking-wider"><%= t('pages.pagination.badge') %></span>
+               <span><%= t('pages.pagination.badge') %></span>
+            </span>
          </div>
-         <h1 class="font-bold text-3xl text-ink tracking-tight mb-3"><%= t('pages.pagination.title') %></h1>
-         <p class="text-lg text-ink-muted leading-relaxed max-w-2xl"><%= t('pages.pagination.intro') %></p>
+         <h1 class="mb-2.5 text-3xl font-bold tracking-[-0.03em] text-ink sm:text-4xl"><%= t('pages.pagination.title') %></h1>
+         <p class="max-w-2xl text-base leading-relaxed text-ink-muted sm:text-[1.0625rem]"><%= t('pages.pagination.intro') %></p>
       </div>
 
-      <p class="text-ink-muted leading-relaxed"><%- t('pages.pagination.body') %></p>
+      <!-- Pagination Quick Reference Strip -->
+      <div class="not-prose mb-8 grid grid-cols-2 gap-3 sm:grid-cols-4">
+         <div class="rounded-xl border border-line bg-surface p-3.5">
+            <div class="text-[0.6875rem] font-semibold uppercase tracking-wider text-ink-faint"><%= t('pages.pagination.statDefaultLimit') %></div>
+            <div class="mt-1 font-mono text-base font-bold text-ink" dir="ltr">10</div>
+         </div>
+         <div class="rounded-xl border border-line bg-surface p-3.5">
+            <div class="text-[0.6875rem] font-semibold uppercase tracking-wider text-ink-faint"><%= t('pages.pagination.statMaxLimit') %></div>
+            <div class="mt-1 font-mono text-base font-bold text-ink" dir="ltr">10,000</div>
+         </div>
+         <div class="rounded-xl border border-line bg-surface p-3.5">
+            <div class="text-[0.6875rem] font-semibold uppercase tracking-wider text-ink-faint"><%= t('pages.pagination.statOffsetParam') %></div>
+            <div class="mt-1 font-mono text-base font-bold text-ink" dir="ltr">skip</div>
+         </div>
+         <div class="rounded-xl border border-line bg-surface p-3.5">
+            <div class="text-[0.6875rem] font-semibold uppercase tracking-wider text-ink-faint"><%= t('pages.pagination.statTotalField') %></div>
+            <div class="mt-1 font-mono text-base font-bold text-ink" dir="ltr">count</div>
+         </div>
+      </div>
 
-      <h2 id="example-using-skip-limit" class="scroll-mt-24 text-xl font-semibold text-ink mb-6 mt-12">
+      <p class="leading-relaxed text-ink-muted"><%- t('pages.pagination.body') %></p>
+
+      <h2 id="example-using-skip-limit" class="mt-12 mb-6 scroll-mt-24 text-xl font-semibold text-ink">
          <%= t('pages.pagination.exampleHeading') %>
       </h2>
       <div class="grid grid-cols-1 items-start gap-x-16 gap-y-10 2xl:max-w-none 2xl:grid-cols-2">
          <div class="[&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
-            <p class="text-ink-muted leading-relaxed"><%- t('pages.pagination.exampleBody') %></p>
+            <p class="leading-relaxed text-ink-muted"><%- t('pages.pagination.exampleBody') %></p>
 
-            <h3 class="text-base font-semibold text-ink mt-8 mb-3"><%= t('pages.pagination.queryParameters') %></h3>
-            <div class="rounded-lg border border-line bg-surface overflow-hidden">
+            <h3 class="mt-8 mb-3 text-base font-semibold text-ink"><%= t('pages.pagination.queryParameters') %></h3>
+            <div class="overflow-hidden rounded-lg border border-line bg-surface">
                <ul role="list" class="m-0 list-none divide-y divide-line-soft p-0">
                   <li class="m-0 px-4 py-3">
                      <dl class="m-0 flex flex-wrap items-center gap-x-3 gap-y-2">
+                        <dt class="sr-only"><%= t('ui.srName') %></dt>
                         <dd><code class="inline-code">limit</code></dd>
+                        <dt class="sr-only"><%= t('ui.srType') %></dt>
                         <dd class="font-mono text-xs text-ink-subtle"><%= t('pages.pagination.typeNumber') %></dd>
+                        <dt class="sr-only"><%= t('ui.srDescription') %></dt>
                         <dd class="w-full flex-none text-sm text-ink-muted"><%= t('pages.pagination.limitDescription') %></dd>
                      </dl>
                   </li>
                   <li class="m-0 px-4 py-3">
                      <dl class="m-0 flex flex-wrap items-center gap-x-3 gap-y-2">
+                        <dt class="sr-only"><%= t('ui.srName') %></dt>
                         <dd><code class="inline-code">skip</code></dd>
+                        <dt class="sr-only"><%= t('ui.srType') %></dt>
                         <dd class="font-mono text-xs text-ink-subtle"><%= t('pages.pagination.typeNumber') %></dd>
+                        <dt class="sr-only"><%= t('ui.srDescription') %></dt>
                         <dd class="w-full flex-none text-sm text-ink-muted"><%= t('pages.pagination.skipDescription') %></dd>
                      </dl>
                   </li>
                </ul>
             </div>
 
-            <h3 class="text-base font-semibold text-ink mt-8 mb-3"><%= t('pages.pagination.responseBody') %></h3>
-            <div class="rounded-lg border border-line bg-surface overflow-hidden">
+            <h3 class="mt-8 mb-3 text-base font-semibold text-ink"><%= t('pages.pagination.responseBody') %></h3>
+            <div class="overflow-hidden rounded-lg border border-line bg-surface">
                <ul role="list" class="m-0 list-none divide-y divide-line-soft p-0">
                   <li class="m-0 px-4 py-3">
                      <dl class="m-0 flex flex-wrap items-center gap-x-3 gap-y-2">
+                        <dt class="sr-only"><%= t('ui.srName') %></dt>
                         <dd><code class="inline-code">data</code></dd>
+                        <dt class="sr-only"><%= t('ui.srType') %></dt>
                         <dd class="font-mono text-xs text-ink-subtle"><%= t('pages.pagination.typeJsonArray') %></dd>
+                        <dt class="sr-only"><%= t('ui.srDescription') %></dt>
                         <dd class="w-full flex-none text-sm text-ink-muted"><%= t('pages.pagination.dataDescription') %></dd>
                      </dl>
                   </li>
                   <li class="m-0 px-4 py-3">
                      <dl class="m-0 flex flex-wrap items-center gap-x-3 gap-y-2">
+                        <dt class="sr-only"><%= t('ui.srName') %></dt>
                         <dd><code class="inline-code">count</code></dd>
+                        <dt class="sr-only"><%= t('ui.srType') %></dt>
                         <dd class="font-mono text-xs text-ink-subtle"><%= t('pages.pagination.typeNumber') %></dd>
+                        <dt class="sr-only"><%= t('ui.srDescription') %></dt>
                         <dd class="w-full flex-none text-sm text-ink-muted"><%= t('pages.pagination.countDescription') %></dd>
                      </dl>
                   </li>
                   <li class="m-0 px-4 py-3">
                      <dl class="m-0 flex flex-wrap items-center gap-x-3 gap-y-2">
+                        <dt class="sr-only"><%= t('ui.srName') %></dt>
                         <dd><code class="inline-code">limit</code></dd>
+                        <dt class="sr-only"><%= t('ui.srType') %></dt>
                         <dd class="font-mono text-xs text-ink-subtle"><%= t('pages.pagination.typeNumber') %></dd>
+                        <dt class="sr-only"><%= t('ui.srDescription') %></dt>
                         <dd class="w-full flex-none text-sm text-ink-muted"><%= t('pages.pagination.limitDescription') %></dd>
                      </dl>
                   </li>
                   <li class="m-0 px-4 py-3">
                      <dl class="m-0 flex flex-wrap items-center gap-x-3 gap-y-2">
+                        <dt class="sr-only"><%= t('ui.srName') %></dt>
                         <dd><code class="inline-code">skip</code></dd>
+                        <dt class="sr-only"><%= t('ui.srType') %></dt>
                         <dd class="font-mono text-xs text-ink-subtle"><%= t('pages.pagination.typeNumber') %></dd>
+                        <dt class="sr-only"><%= t('ui.srDescription') %></dt>
                         <dd class="w-full flex-none text-sm text-ink-muted"><%= t('pages.pagination.skipDescription') %></dd>
                      </dl>
                   </li>
@@ -78,9 +145,16 @@
             </div>
          </div>
          <div class="[&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0 2xl:sticky 2xl:top-20">
-            <%- include('../partials/code', {title: t('pages.pagination.exampleRequestTitle'), requestUrl: "/api/monitor/get-list?skip=0&limit=3", requestType: "POST", code: pageData.requestCode }) -%>
+            <%- include('../partials/code', {title: t('pages.pagination.exampleRequestTitle'), requestUrl: "/api/monitor/get-list?skip=0&limit=3", requestType: "POST", code: pageData.requestCode, language: "http" }) -%>
             <%- include('../partials/code', {title: t('pages.pagination.exampleResponseTitle'), requestUrl: "", requestType: "", code: pageData.responseCode }) -%>
          </div>
       </div>
+
+      <!-- Paginating All Records Loop Pattern -->
+      <h2 id="paginating-all-records" class="mt-12 mb-4 scroll-mt-24 border-t border-line pt-8 text-xl font-semibold text-ink">
+         <%= t('pages.pagination.loopHeading') %>
+      </h2>
+      <p class="leading-relaxed text-ink-muted"><%= t('pages.pagination.loopBody') %></p>
+      <%- include('../partials/code', {title: t('pages.pagination.loopCodeTitle'), requestUrl: "", requestType: "", code: paginationLoopCode, language: "typescript" }) -%>
    </article>
-</main>
+</div>

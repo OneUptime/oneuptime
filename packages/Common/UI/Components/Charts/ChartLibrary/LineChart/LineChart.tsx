@@ -65,10 +65,11 @@ import useChartBucketsChange from "../Utils/UseChartBucketsChange";
 import { LegendItemRank, useLegendItemRank } from "../Utils/LegendOrder";
 import { getYAxisDomain } from "../Utils/GetYAxisDomain";
 import { hasOnlyOneValueForKey } from "../Utils/HasOnlyOneValueForKey";
-import {
-  PreparedTooltipEntries,
-  prepareTooltipEntries,
-} from "../Utils/TooltipEntries";
+import ChartTooltip, {
+  ChartTooltipCallbackProps,
+  ChartTooltipPayloadItem,
+} from "../Utils/ChartTooltip";
+import { usePrefersReducedMotion } from "../Utils/UsePrefersReducedMotion";
 import ChartCurve from "../../Types/ChartCurve";
 import {
   ChartOwnScale,
@@ -191,16 +192,19 @@ const LegendItem: ({
 
 interface ScrollButtonProps {
   icon: React.ElementType;
+  ariaLabel: string;
   onClick?: () => void;
   disabled?: boolean;
 }
 
 const ScrollButton: ({
   icon,
+  ariaLabel,
   onClick,
   disabled,
 }: ScrollButtonProps) => React.JSX.Element = ({
   icon,
+  ariaLabel,
   onClick,
   disabled,
 }: ScrollButtonProps) => {
@@ -232,9 +236,10 @@ const ScrollButton: ({
   return (
     <button
       type="button"
+      aria-label={ariaLabel}
       className={cx(
         // base
-        "group inline-flex size-5 items-center truncate rounded transition",
+        "group inline-flex size-5 items-center truncate rounded transition focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500",
         // At the end of the legend: locked, as every button looks.
         getHandDrawnLookClassName({
           className:
@@ -288,8 +293,9 @@ const Legend: React.ForwardRefExoticComponent<
       ...other
     } = props;
 
-    const scrollableRef: React.RefObject<HTMLInputElement> =
-      React.useRef<HTMLInputElement>(null);
+    const translator: Translator = useTranslator();
+    const scrollableRef: React.MutableRefObject<HTMLOListElement | null> =
+      React.useRef<HTMLOListElement | null>(null);
     const scrollButtonsRef: React.RefObject<HTMLDivElement> =
       React.useRef<HTMLDivElement>(null);
     const [hasScroll, setHasScroll] = React.useState<HasScrollProps | null>(
@@ -299,8 +305,21 @@ const Legend: React.ForwardRefExoticComponent<
     const intervalRef: React.MutableRefObject<NodeJS.Timeout | null> =
       React.useRef<NodeJS.Timeout | null>(null);
 
+    const setListRef: (node: HTMLOListElement | null) => void =
+      React.useCallback(
+        (node: HTMLOListElement | null): void => {
+          scrollableRef.current = node;
+          if (typeof ref === "function") {
+            ref(node);
+          } else if (ref) {
+            ref.current = node;
+          }
+        },
+        [ref],
+      );
+
     const checkScroll: () => void = React.useCallback(() => {
-      const scrollable: HTMLInputElement | null = scrollableRef?.current;
+      const scrollable: HTMLOListElement | null = scrollableRef?.current;
       if (!scrollable) {
         return;
       }
@@ -315,7 +334,7 @@ const Legend: React.ForwardRefExoticComponent<
     const scrollToTest: (direction: "left" | "right") => void =
       React.useCallback(
         (direction: "left" | "right") => {
-          const element: HTMLInputElement | null = scrollableRef?.current;
+          const element: HTMLOListElement | null = scrollableRef?.current;
           const scrollButtons: HTMLDivElement | null =
             scrollButtonsRef?.current;
           const scrollButtonsWith: number = scrollButtons?.clientWidth ?? 0;
@@ -371,7 +390,7 @@ const Legend: React.ForwardRefExoticComponent<
     };
 
     React.useEffect(() => {
-      const scrollable: HTMLInputElement | null = scrollableRef?.current;
+      const scrollable: HTMLOListElement | null = scrollableRef?.current;
       if (enableLegendSlider) {
         checkScroll();
         scrollable?.addEventListener("keydown", keyDown);
@@ -384,67 +403,82 @@ const Legend: React.ForwardRefExoticComponent<
       };
     }, [checkScroll, enableLegendSlider]);
 
+    const legendItems: Array<React.JSX.Element> = categories.map(
+      (category: string, index: number) => {
+        return (
+          <LegendItem
+            key={`item-${index}`}
+            name={category}
+            color={colors[index] as ChartColorValue}
+            onClick={onClickLegendItem as any}
+            activeLegend={activeLegend!}
+          />
+        );
+      },
+    );
+
+    if (!enableLegendSlider) {
+      return (
+        <ol
+          ref={setListRef}
+          className={cx("relative flex flex-wrap overflow-hidden", className)}
+          {...other}
+        >
+          {legendItems}
+        </ol>
+      );
+    }
+
+    const isSliderActive: boolean = Boolean(
+      hasScroll?.right || hasScroll?.left,
+    );
+
     return (
-      <ol
-        ref={ref}
-        className={cx("relative overflow-hidden", className)}
-        {...other}
-      >
-        <div
-          ref={scrollableRef}
-          tabIndex={0}
+      <div className={cx("relative overflow-hidden", className)}>
+        <ol
+          ref={setListRef}
+          tabIndex={isSliderActive ? 0 : undefined}
           className={cx(
             "flex h-full",
-            enableLegendSlider
-              ? hasScroll?.right || hasScroll?.left
-                ? "snap-mandatory items-center overflow-auto pl-4 pr-12 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-                : ""
-              : "flex-wrap",
+            isSliderActive
+              ? "snap-mandatory items-center overflow-auto pl-4 pr-12 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+              : "",
           )}
+          {...other}
         >
-          {categories.map((category: string, index: number) => {
-            return (
-              <LegendItem
-                key={`item-${index}`}
-                name={category}
-                color={colors[index] as ChartColorValue}
-                onClick={onClickLegendItem as any}
-                activeLegend={activeLegend!}
-              />
-            );
-          })}
-        </div>
-        {enableLegendSlider && (hasScroll?.right || hasScroll?.left) ? (
-          <>
-            <div
-              ref={scrollButtonsRef}
-              className={cx(
-                // base
-                "absolute bottom-0 right-0 top-0 flex h-full items-center justify-center pr-1",
-                // background color
-                "bg-white",
-              )}
-            >
-              <ScrollButton
-                icon={RiArrowLeftSLine}
-                onClick={() => {
-                  setIsKeyDowned(null);
-                  scrollToTest("left");
-                }}
-                disabled={!hasScroll?.left}
-              />
-              <ScrollButton
-                icon={RiArrowRightSLine}
-                onClick={() => {
-                  setIsKeyDowned(null);
-                  scrollToTest("right");
-                }}
-                disabled={!hasScroll?.right}
-              />
-            </div>
-          </>
+          {legendItems}
+        </ol>
+        {isSliderActive ? (
+          <div
+            ref={scrollButtonsRef}
+            className={cx(
+              // base
+              "absolute bottom-0 right-0 top-0 flex h-full items-center justify-center pr-1",
+              // background color
+              "bg-white",
+            )}
+          >
+            <ScrollButton
+              icon={RiArrowLeftSLine}
+              ariaLabel={translator.translateText("Previous") || "Previous"}
+              onClick={() => {
+                setIsKeyDowned(null);
+                scrollToTest("left");
+              }}
+              disabled={!hasScroll?.left}
+            />
+            <ScrollButton
+              icon={RiArrowRightSLine}
+              ariaLabel={translator.translateText("Next") || "Next"}
+              onClick={() => {
+                setIsKeyDowned(null);
+                scrollToTest("right");
+              }}
+              disabled={!hasScroll?.right}
+            />
+          </div>
         ) : null}
-      </ol>
+      </div>
     );
   },
 );
@@ -526,151 +560,9 @@ const ChartLegend: (
 
 //#region Tooltip
 
-type TooltipProps = Pick<ChartTooltipProps, "active" | "payload" | "label">;
+type TooltipProps = ChartTooltipCallbackProps;
 
-export type PayloadItem = {
-  // eslint-disable-next-line react/no-unused-prop-types
-  category: string;
-  // eslint-disable-next-line react/no-unused-prop-types
-  value: number;
-  // eslint-disable-next-line react/no-unused-prop-types
-  index: string;
-  // eslint-disable-next-line react/no-unused-prop-types
-  color: ChartColorValue;
-  // eslint-disable-next-line react/no-unused-prop-types
-  type?: string;
-  // eslint-disable-next-line react/no-unused-prop-types
-  payload: any;
-};
-
-interface ChartTooltipProps {
-  active: boolean | undefined;
-  payload: PayloadItem[];
-  label: string;
-  valueFormatter: (value: number) => string;
-  /*
-   * How a category's value is written when it is not as valueFormatter
-   * writes it: a series on the chart's second axis, in that axis's unit
-   * (SecondYAxis).
-   */
-  categoryValueFormatter?:
-    | ((category: string) => (value: number) => string)
-    | undefined;
-}
-
-const ChartTooltip: ({
-  active,
-  payload,
-  label,
-  valueFormatter,
-  categoryValueFormatter,
-}: ChartTooltipProps) => React.JSX.Element | null = ({
-  active,
-  payload,
-  label,
-  valueFormatter,
-  categoryValueFormatter,
-}: ChartTooltipProps): React.JSX.Element | null => {
-  const translator: Translator = useTranslator();
-
-  if (active && payload && payload.length) {
-    /*
-     * Highest value at the hovered timestamp first, capped — on a grouped
-     * chart (one series per host/pod), the spiking series must be the
-     * first line of the tooltip, not buried at its alphabetical position.
-     */
-    const {
-      entries: legendPayload,
-      overflowCount,
-    }: PreparedTooltipEntries<PayloadItem> = prepareTooltipEntries(payload);
-    return (
-      <div
-        className={cx(
-          // base
-          "rounded-md border text-sm shadow-md",
-          // border color
-          "border-gray-200",
-          // background color
-          "bg-white",
-        )}
-      >
-        <div className={cx("border-b border-inherit px-4 py-2")}>
-          <p
-            className={cx(
-              // base
-              "font-medium",
-              // text color
-              "text-gray-900",
-            )}
-          >
-            {label}
-          </p>
-        </div>
-        <div className={cx("space-y-1 px-4 py-2")}>
-          {legendPayload.map(
-            ({ value, category, color }: PayloadItem, index: number) => {
-              return (
-                <div
-                  key={`id-${index}`}
-                  className="flex items-center justify-between space-x-8"
-                >
-                  <div className="flex items-center space-x-2">
-                    <span
-                      aria-hidden="true"
-                      className={cx(
-                        "h-[3px] w-3.5 shrink-0 rounded-full",
-                        getColorClassName(color, "bg"),
-                      )}
-                      style={
-                        isHexColorValue(color)
-                          ? { backgroundColor: getColorHex(color) }
-                          : undefined
-                      }
-                    />
-                    <p
-                      className={cx(
-                        // base
-                        "whitespace-nowrap text-right",
-                        // text color
-                        "text-gray-700",
-                      )}
-                    >
-                      {category}
-                    </p>
-                  </div>
-                  <p
-                    className={cx(
-                      // base
-                      "whitespace-nowrap text-right font-medium tabular-nums",
-                      // text color
-                      "text-gray-900",
-                    )}
-                  >
-                    {(categoryValueFormatter
-                      ? categoryValueFormatter(category)
-                      : valueFormatter)(value)}
-                  </p>
-                </div>
-              );
-            },
-          )}
-          {overflowCount > 0 ? (
-            <p className={cx("pt-1 text-xs", "text-gray-500")}>
-              {translator.translatePlural(
-                {
-                  one: "+{{count}} more series — highest values shown",
-                  other: "+{{count}} more series — highest values shown",
-                },
-                overflowCount,
-              )}
-            </p>
-          ) : null}
-        </div>
-      </div>
-    );
-  }
-  return null;
-};
+export type PayloadItem = ChartTooltipPayloadItem;
 
 //#region LineChart
 
@@ -855,6 +747,7 @@ const LineChart: React.ForwardRefExoticComponent<
     } = props;
     const CustomTooltip: React.ComponentType<TooltipProps> | undefined =
       customTooltip;
+    const isReducedMotion: boolean = usePrefersReducedMotion();
     const paddingValue: 0 | 20 =
       (!showXAxis && !showYAxis) || (startEndOnly && !showYAxis) ? 0 : 20;
     const [legendHeight, setLegendHeight] = React.useState(60);
@@ -1324,12 +1217,17 @@ const LineChart: React.ForwardRefExoticComponent<
                 },
               )}
               <Tooltip
-                wrapperStyle={{ outline: "none", zIndex: 10 }}
-                isAnimationActive={true}
+                wrapperStyle={{
+                  outline: "none",
+                  zIndex: 10,
+                  pointerEvents: "none",
+                }}
+                isAnimationActive={!isReducedMotion}
                 animationDuration={100}
                 cursor={{
                   stroke: "var(--ou-chart-cursor, #d1d5db)",
                   strokeWidth: 1,
+                  strokeDasharray: "3 3",
                 }}
                 offset={20}
                 position={{ y: 0 }}
@@ -1440,7 +1338,6 @@ const LineChart: React.ForwardRefExoticComponent<
                             const {
                               cx: cxCoord,
                               cy: cyCoord,
-                              stroke,
                               strokeLinecap,
                               strokeLinejoin,
                               strokeWidth,
@@ -1448,7 +1345,6 @@ const LineChart: React.ForwardRefExoticComponent<
                             return (
                               <Dot
                                 className={cx(
-                                  "stroke-white",
                                   onValueChange ? "cursor-pointer" : "",
                                   getColorClassName(lineColor, "fill"),
                                 )}
@@ -1456,7 +1352,7 @@ const LineChart: React.ForwardRefExoticComponent<
                                 cy={cyCoord}
                                 r={5}
                                 fill={isCustomColor ? lineHex : ""}
-                                stroke={stroke}
+                                stroke="var(--ou-chart-marker-ring, #ffffff)"
                                 strokeLinecap={strokeLinecap}
                                 strokeLinejoin={strokeLinejoin}
                                 strokeWidth={strokeWidth}
@@ -1472,7 +1368,6 @@ const LineChart: React.ForwardRefExoticComponent<
                         ? false
                         : (props: any) => {
                             const {
-                              stroke,
                               strokeLinecap,
                               strokeLinejoin,
                               strokeWidth,
@@ -1496,13 +1391,12 @@ const LineChart: React.ForwardRefExoticComponent<
                                   cx={cxCoord}
                                   cy={cyCoord}
                                   r={5}
-                                  stroke={stroke}
+                                  stroke="var(--ou-chart-marker-ring, #ffffff)"
                                   fill={isCustomColor ? lineHex : ""}
                                   strokeLinecap={strokeLinecap}
                                   strokeLinejoin={strokeLinejoin}
                                   strokeWidth={strokeWidth}
                                   className={cx(
-                                    "stroke-white",
                                     onValueChange ? "cursor-pointer" : "",
                                     getColorClassName(lineColor, "fill"),
                                   )}

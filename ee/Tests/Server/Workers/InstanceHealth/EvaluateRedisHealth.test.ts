@@ -4,12 +4,14 @@ import InstanceHealthLog, {
   InstanceHealthLogStatus,
 } from "Common/Models/DatabaseModels/InstanceHealthLog";
 import User from "Common/Models/DatabaseModels/User";
+import Redis from "Common/Server/Infrastructure/Redis";
 import GlobalConfigService from "Common/Server/Services/GlobalConfigService";
 import InstanceHealthLogService from "Common/Server/Services/InstanceHealthLogService";
 import MailService from "Common/Server/Services/MailService";
 import UserService from "Common/Server/Services/UserService";
 import CreateBy from "Common/Server/Types/Database/CreateBy";
 import {
+  getQueueRedisHealthSnapshot,
   getRedisHealthSnapshot,
   RedisHealthSnapshot,
 } from "../../../../Server/Workers/InstanceHealth/RedisHealth";
@@ -46,6 +48,7 @@ jest.mock("../../../../Server/Workers/InstanceHealth/RedisHealth", () => {
     __esModule: true,
     ...actual,
     getRedisHealthSnapshot: jest.fn(),
+    getQueueRedisHealthSnapshot: jest.fn(),
   };
 });
 
@@ -77,6 +80,11 @@ const later: Date = new Date("2026-08-03T13:00:00.000Z");
 
 const snapshotMock: jest.MockedFunction<typeof getRedisHealthSnapshot> =
   getRedisHealthSnapshot as jest.MockedFunction<typeof getRedisHealthSnapshot>;
+const queueSnapshotMock: jest.MockedFunction<
+  typeof getQueueRedisHealthSnapshot
+> = getQueueRedisHealthSnapshot as jest.MockedFunction<
+  typeof getQueueRedisHealthSnapshot
+>;
 
 function makeSnapshot(
   overrides: Partial<RedisHealthSnapshot> = {},
@@ -140,6 +148,7 @@ function mockGlobalConfig(settings: RedisHealthSettings): void {
 describe("EvaluateRedisHealth", () => {
   beforeEach(() => {
     snapshotMock.mockReset();
+    queueSnapshotMock.mockReset();
     jest.spyOn(OneUptimeDate, "getCurrentDate").mockReturnValue(now);
     jest.spyOn(OneUptimeDate, "getSomeMinutesAfter").mockReturnValue(later);
   });
@@ -610,6 +619,127 @@ describe("EvaluateRedisHealth", () => {
         keyEvictionNotificationEnabled: false,
         persistenceFailureNotificationEnabled: false,
       });
+    });
+
+    test("evaluates both primary and separate Queue Valkey when split, alerting when Queue Valkey breaches", async () => {
+      mockGlobalConfig(allSettings());
+      jest.spyOn(Redis, "isQueueValkeySeparate").mockReturnValue(true);
+
+      // Primary Valkey is completely healthy.
+      snapshotMock.mockResolvedValue(
+        makeSnapshot({
+          memoryUtilizationPercent: 30,
+          clientUtilizationPercent: 20,
+          evictedKeysDelta: 0,
+          rdbLastBgsaveStatus: "ok",
+        }),
+      );
+      // Queue Valkey breaches memory & persistence.
+      queueSnapshotMock.mockResolvedValue(
+        makeSnapshot({
+          memoryUtilizationPercent: 92,
+          clientUtilizationPercent: 25,
+          evictedKeysDelta: 0,
+          rdbLastBgsaveStatus: "err",
+        }),
+      );
+
+      await evaluateRedisHealth();
+
+      expect(snapshotMock).toHaveBeenCalledTimes(1);
+      expect(queueSnapshotMock).toHaveBeenCalledTimes(1);
+
+      const createdCalls: Array<CreateBy<InstanceHealthLog>> = (
+        InstanceHealthLogService.create as unknown as jest.Mock
+      ).mock.calls.map((call: Array<CreateBy<InstanceHealthLog>>) => {
+        return call[0]!;
+      });
+
+      expect(
+        createdCalls.map((c: CreateBy<InstanceHealthLog>) => {
+          return c.data.eventType;
+        }),
+      ).toEqual([
+        InstanceHealthLogEventType.RedisMemoryNotification,
+        InstanceHealthLogEventType.RedisPersistenceFailureNotification,
+      ]);
+      expect(createdCalls[0]?.data.message).toContain("Queue Valkey memory");
+      expect(createdCalls[1]?.data.message).toContain(
+        "Queue Valkey persistence",
+      );
+      expect(MailService.sendMail).toHaveBeenCalledWith(
+        expect.objectContaining({
+          subject: expect.stringContaining("Queue Valkey memory is 92.00%"),
+        }),
+        expect.anything(),
+      );
+    });
+
+    test("holds an open notification when Queue Valkey is unreachable while split, even if primary is healthy", async () => {
+      mockGlobalConfig(allSettings());
+      jest.spyOn(Redis, "isQueueValkeySeparate").mockReturnValue(true);
+      snapshotMock.mockResolvedValue(
+        makeSnapshot({
+          memoryUtilizationPercent: 30,
+          clientUtilizationPercent: 20,
+          evictedKeysDelta: 0,
+          rdbLastBgsaveStatus: "ok",
+        }),
+      );
+      queueSnapshotMock.mockResolvedValue(null);
+
+      const activeLog: InstanceHealthLog = new InstanceHealthLog();
+      activeLog.id = new ObjectID("active-queue-log");
+      activeLog.status = InstanceHealthLogStatus.NotificationActive;
+      (
+        InstanceHealthLogService.findOneBy as unknown as jest.Mock
+      ).mockResolvedValue(activeLog as never);
+
+      await evaluateRedisHealth();
+
+      expect(InstanceHealthLogService.create).not.toHaveBeenCalled();
+      expect(MailService.sendMail).not.toHaveBeenCalled();
+    });
+
+    test("resolves an open notification once both primary and separate Queue Valkey are healthy", async () => {
+      mockGlobalConfig(
+        allSettings({
+          connectionNotificationEnabled: false,
+          keyEvictionNotificationEnabled: false,
+          persistenceFailureNotificationEnabled: false,
+        }),
+      );
+      jest.spyOn(Redis, "isQueueValkeySeparate").mockReturnValue(true);
+      snapshotMock.mockResolvedValue(
+        makeSnapshot({ memoryUtilizationPercent: 30 }),
+      );
+      queueSnapshotMock.mockResolvedValue(
+        makeSnapshot({ memoryUtilizationPercent: 40 }),
+      );
+
+      const activeLog: InstanceHealthLog = new InstanceHealthLog();
+      activeLog.id = new ObjectID("active-queue-log");
+      activeLog.status = InstanceHealthLogStatus.NotificationActive;
+      (
+        InstanceHealthLogService.findOneBy as unknown as jest.Mock
+      ).mockImplementation(async (args: { query?: { eventType?: string } }) => {
+        return args.query?.eventType ===
+          InstanceHealthLogEventType.RedisMemoryNotification
+          ? activeLog
+          : null;
+      });
+
+      await evaluateRedisHealth();
+
+      expect(InstanceHealthLogService.create).toHaveBeenCalledTimes(1);
+      expect(
+        (InstanceHealthLogService.create as unknown as jest.Mock).mock
+          .calls[0]?.[0].data.status,
+      ).toBe(InstanceHealthLogStatus.Resolved);
+      expect(
+        (InstanceHealthLogService.create as unknown as jest.Mock).mock
+          .calls[0]?.[0].data.metadata?.resolutionReason,
+      ).toBe("ConditionCleared");
     });
   });
 });

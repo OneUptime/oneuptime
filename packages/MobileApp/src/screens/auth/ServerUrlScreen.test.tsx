@@ -58,6 +58,8 @@ const mockValidateServerUrl: MockedFunction<ValidateServerUrl> =
 const mockSetNeedsServerUrl: MockedFunction<SetNeedsServerUrl> =
   jest.fn<SetNeedsServerUrl>();
 const mockNavigate: MockedFunction<Navigate> = jest.fn<Navigate>();
+const mockGoBack: MockedFunction<() => void> = jest.fn<() => void>();
+let mockCanGoBack: boolean = false;
 let mockPopTo: MockedFunction<Navigate> | undefined;
 
 let mockSystemScheme: "light" | "dark" = "light";
@@ -94,9 +96,16 @@ jest.mock("../../hooks/useAuth", () => {
 jest.mock("@react-navigation/native", () => {
   return {
     useNavigation: () => {
-      return mockPopTo
+      const base: Record<string, unknown> = mockPopTo
         ? { navigate: mockNavigate, popTo: mockPopTo }
         : { navigate: mockNavigate };
+      if (mockCanGoBack) {
+        base["canGoBack"] = () => {
+          return true;
+        };
+        base["goBack"] = mockGoBack;
+      }
+      return base;
     },
   };
 });
@@ -173,6 +182,8 @@ beforeEach(async (): Promise<void> => {
   mockValidateServerUrl.mockReset();
   mockSetNeedsServerUrl.mockReset();
   mockNavigate.mockReset();
+  mockGoBack.mockReset();
+  mockCanGoBack = false;
   mockPopTo = undefined;
 
   mockValidateServerUrl.mockResolvedValue(true);
@@ -576,22 +587,27 @@ describe("What the screen does not do to the url", () => {
    * whose owner cannot see the string that was stored.
    */
 
-  test("a url typed without a scheme is stored exactly as typed", async () => {
-    /*
-     * No scheme is prepended. The probe is asked about the bare host and, if
-     * it says yes, the bare host is what every later request is built from.
-     */
+  test("a url typed without a scheme defaults to https://", async () => {
     await render(<ServerUrlScreen />);
 
     await connectWith("status.internal.example");
 
     expect(mockValidateServerUrl).toHaveBeenCalledWith(
-      "status.internal.example",
+      "https://status.internal.example",
     );
 
     await waitFor(async (): Promise<void> => {
-      expect(await getServerUrl()).toBe("status.internal.example");
+      expect(await getServerUrl()).toBe("https://status.internal.example");
     });
+  });
+
+  test("shows a Back to sign in action when navigated from Login", async () => {
+    mockCanGoBack = true;
+    await render(<ServerUrlScreen />);
+
+    await fireEvent.press(screen.getByTestId("server-url-back"));
+    expect(mockSetNeedsServerUrl).toHaveBeenCalledWith(false);
+    expect(mockGoBack).toHaveBeenCalledTimes(1);
   });
 
   test("http is not silently upgraded to https", async () => {

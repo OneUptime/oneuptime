@@ -26,7 +26,7 @@ export interface ComponentProps<T> {
  * of the row's far end opened nothing (#9245).
  */
 export const STEP_BUTTON_CLASS_NAME: string =
-  "group -mx-1 -my-1 flex w-[calc(100%+0.5rem)] cursor-pointer items-start rounded-md px-1 py-1 text-start focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:items-center";
+  "group -mx-1 -my-1 flex w-[calc(100%+0.5rem)] cursor-pointer items-start rounded-md px-1 py-1 text-start focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:items-center max-lg:mx-0 max-lg:my-0 max-lg:inline-flex max-lg:w-auto max-lg:items-center max-lg:rounded-lg max-lg:border max-lg:border-gray-200 max-lg:bg-white max-lg:px-2.5 max-lg:py-1 max-lg:transition-colors max-lg:duration-150 max-lg:ease-out max-lg:hover:bg-gray-50";
 
 /*
  * The row of a step that opens: a flow root, so the button's -my-1 stays
@@ -69,8 +69,8 @@ const Step: <T extends GenericObject>(
 
   if (props.state === FormStepState.COMPLETED) {
     content = (
-      <span className="group flex items-start">
-        <span className="relative flex h-5 w-5 flex-shrink-0 items-center justify-center">
+      <span className="group flex items-start max-lg:items-center">
+        <span className="relative flex h-5 w-5 flex-shrink-0 items-center justify-center max-lg:h-3.5 max-lg:w-3.5">
           <svg
             className="h-full w-full text-indigo-600 group-hover:text-indigo-800"
             viewBox="0 0 20 20"
@@ -84,7 +84,7 @@ const Step: <T extends GenericObject>(
             />
           </svg>
         </span>
-        <span className="ml-3 w-max text-sm font-medium text-gray-500 group-hover:text-gray-900">
+        <span className="ml-3 w-max text-sm font-medium text-gray-500 group-hover:text-gray-900 max-lg:ml-1.5 max-lg:text-xs max-lg:text-gray-700">
           {title}
         </span>
       </span>
@@ -93,15 +93,19 @@ const Step: <T extends GenericObject>(
 
   if (props.state === FormStepState.ACTIVE) {
     content = (
-      <span className="flex items-start" aria-current="step">
+      <span
+        className="flex items-start max-lg:inline-flex max-lg:items-center max-lg:rounded-lg max-lg:bg-indigo-50 max-lg:px-2.5 max-lg:py-1 max-lg:ring-1 max-lg:ring-inset max-lg:ring-indigo-200 max-lg:[@media(pointer:coarse)]:min-h-11"
+        aria-current="step"
+        data-testid={`form-step-${props.step.id}`}
+      >
         <span
-          className="relative flex h-5 w-5 flex-shrink-0 items-center justify-center"
+          className="relative flex h-5 w-5 flex-shrink-0 items-center justify-center max-lg:h-3.5 max-lg:w-3.5"
           aria-hidden="true"
         >
-          <span className="absolute h-4 w-4 rounded-full bg-indigo-200"></span>
-          <span className="relative block h-2 w-2 rounded-full bg-indigo-600"></span>
+          <span className="absolute h-4 w-4 rounded-full bg-indigo-200 max-lg:hidden"></span>
+          <span className="relative block h-2 w-2 rounded-full bg-indigo-600 max-lg:h-1.5 max-lg:w-1.5"></span>
         </span>
-        <span className="ml-3 w-max text-sm font-medium text-indigo-600">
+        <span className="ml-3 w-max text-sm font-medium text-indigo-600 max-lg:ml-1.5 max-lg:text-xs max-lg:font-semibold max-lg:text-indigo-700">
           {title}
         </span>
       </span>
@@ -110,16 +114,23 @@ const Step: <T extends GenericObject>(
 
   if (props.state === FormStepState.INACTIVE) {
     content = (
-      <span className="group flex items-start">
+      <span
+        className={`group flex items-start max-lg:items-center ${
+          opensOnPress
+            ? ""
+            : "max-lg:inline-flex max-lg:rounded-lg max-lg:border max-lg:border-gray-200 max-lg:bg-gray-50 max-lg:px-2.5 max-lg:py-1 max-lg:[@media(pointer:coarse)]:min-h-11"
+        }`}
+        data-testid={opensOnPress ? undefined : `form-step-${props.step.id}`}
+      >
         <span
-          className="relative flex h-5 w-5 flex-shrink-0 items-center justify-center"
+          className="relative flex h-5 w-5 flex-shrink-0 items-center justify-center max-lg:h-3.5 max-lg:w-3.5"
           aria-hidden="true"
         >
-          <span className="h-2 w-2 rounded-full bg-gray-300"></span>
+          <span className="h-2 w-2 rounded-full bg-gray-300 max-lg:h-1.5 max-lg:w-1.5"></span>
         </span>
         <span
-          className={`ml-3 text-sm font-medium text-gray-500 w-max ${
-            isClickable ? "group-hover:text-gray-900" : ""
+          className={`ml-3 w-max text-sm font-medium text-gray-500 max-lg:ml-1.5 max-lg:text-xs ${
+            isClickable ? "group-hover:text-gray-900 max-lg:text-gray-700" : ""
           }`}
         >
           {title}
@@ -129,11 +140,11 @@ const Step: <T extends GenericObject>(
   }
 
   if (!opensOnPress) {
-    return <li>{content}</li>;
+    return <li className="max-lg:shrink-0">{content}</li>;
   }
 
   return (
-    <li className={STEP_ROW_CLASS_NAME}>
+    <li className={`${STEP_ROW_CLASS_NAME} max-lg:shrink-0`}>
       <button
         type="button"
         className={STEP_BUTTON_CLASS_NAME}

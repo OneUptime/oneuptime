@@ -124,8 +124,9 @@ oneuptime resources
 | `--api-key <key>` | इस कमांड के लिए API कुंजी, सहेजी गई कुंजी की जगह |
 | `--url <url>` | इस कमांड के लिए आपके OneUptime का पता |
 | `--context <name>` | इस कमांड के लिए कोई सहेजा कॉन्टेक्स्ट, मौजूदा कॉन्टेक्स्ट की जगह |
-| `-o, --output <format>` | `table`, `json` या `wide`: [आउटपुट प्रारूप](/docs/cli/output-formats) देखें |
+| `-o, --output <format>` | `table`, `json` या `wide`, `yaml`: [आउटपुट प्रारूप](/docs/cli/output-formats) देखें |
 | `--json` | `-o json` के समान |
+| `-q, --quiet` | केवल संसाधन आईडी प्रिंट करता है, प्रति पंक्ति एक |
 | `--no-color` | बिना रंगों के प्रिंट करता है |
 | `-V, --version` | CLI का संस्करण प्रिंट करता है |
 | `-h, --help` | कमांड की सहायता दिखाता है |

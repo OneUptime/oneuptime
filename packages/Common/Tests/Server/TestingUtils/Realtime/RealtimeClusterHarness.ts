@@ -82,6 +82,7 @@ interface NodeWebSocket {
   on(event: string, listener: (...args: Array<unknown>) => void): void;
   send(data: string): void;
   close(): void;
+  terminate(): void;
 }
 
 // ws's Node entry, by its file: the package's browser export is a stub.
@@ -99,6 +100,8 @@ const NodeWebSocketClient: new (url: string) => NodeWebSocket =
 
 export interface ClusterServer {
   name: string;
+  uid: string;
+  hasPeer: (uid: string) => boolean;
   realtime: typeof RealtimeType;
   sessions: typeof RealtimeSessionsType;
   readers: typeof RealtimeReadersType;
@@ -345,10 +348,11 @@ export async function startClusterServer(data: {
     httpServer.listen(0, "127.0.0.1", resolve);
   });
 
+  const bus: SocketIOClusterBus = data.bus(loaded.cluster);
   const io: SocketIOServer = new SocketIOServer(httpServer, {
     wsEngine: NodeWebSocketServer as never,
     adapter: loaded.cluster.createSocketIOClusterAdapter({
-      bus: data.bus(loaded.cluster),
+      bus: bus,
       channel: data.channel,
       heartbeatInterval: TEST_HEARTBEAT_INTERVAL_MS,
       heartbeatTimeout: TEST_HEARTBEAT_TIMEOUT_MS,
@@ -385,6 +389,7 @@ export async function startClusterServer(data: {
     void Promise.all(
       rooms.map(async (room: string): Promise<void> => {
         await socket.join(room);
+        await loaded.realtime.waitForActiveRoomPresence(room);
       }),
     ).then((): void => {
       socket.emit("test:admitted", {});
@@ -393,18 +398,26 @@ export async function startClusterServer(data: {
 
   await loaded.realtime.init();
 
-  if (!data.redisClient) {
+  const adapter: SocketIOClusterModule.SocketIOClusterAdapter = io.of("/")
+    .adapter as unknown as SocketIOClusterModule.SocketIOClusterAdapter;
+  await adapter.init();
+
+  if (data.redisClient) {
+    // Wait until access-change subscription is actually active on Valkey.
+    await loaded.changes.listen();
+  } else {
     // No Valkey: the server stops trying to listen to it.
     await loaded.changes.stopListening();
   }
-
-  // The cluster heard: the server's first heartbeat is out.
-  await settle(5);
 
   const port: number = (httpServer.address() as AddressInfo).port;
 
   return {
     name: data.name,
+    uid: adapter.getUid(),
+    hasPeer: (uid: string): boolean => {
+      return adapter.hasPeer(uid);
+    },
     realtime: loaded.realtime,
     sessions: loaded.sessions,
     readers: loaded.readers,
@@ -420,6 +433,12 @@ export async function startClusterServer(data: {
           resolve();
         });
       });
+      await loaded.realtime.waitForActiveRoomPresence();
+      loaded.realtime.clearActiveRoomPresenceForTests();
+      const closableBus: { close?: () => void } = bus as unknown as {
+        close?: () => void;
+      };
+      closableBus.close?.();
     },
   };
 }
@@ -494,7 +513,7 @@ export async function openPage(
     socket: socket,
     heard: heard,
     close: (): void => {
-      socket.close();
+      socket.terminate();
     },
   };
 }
@@ -539,4 +558,33 @@ export async function eventually(
   }
 
   return condition();
+}
+
+// Waits until every server in `servers` has discovered every other server's uid.
+export async function waitForClusterPeers(
+  servers: Array<ClusterServer>,
+  timeoutMs: number = 5000,
+): Promise<void> {
+  if (servers.length <= 1) {
+    return;
+  }
+
+  const ready: boolean = await eventually((): boolean => {
+    return servers.every((server: ClusterServer): boolean => {
+      return servers.every((other: ClusterServer): boolean => {
+        return other === server || server.hasPeer(other.uid);
+      });
+    });
+  }, timeoutMs);
+
+  if (!ready) {
+    const names: string = servers
+      .map((server: ClusterServer): string => {
+        return server.name;
+      })
+      .join(", ");
+    throw new Error(
+      `Cluster peers [${names}] did not discover one another within ${timeoutMs}ms.`,
+    );
+  }
 }

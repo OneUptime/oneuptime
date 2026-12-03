@@ -2,9 +2,18 @@ import { describe, expect, test } from "@jest/globals";
 import InstallationHealthUtil, {
   CLICKHOUSE_DISK_FIX_FREE_PERCENT,
   CLICKHOUSE_DISK_WARN_FREE_PERCENT,
+  CLICKHOUSE_FAILED_MUTATIONS_FIX_COUNT,
+  CLICKHOUSE_PARTITION_PARTS_FIX_LIMIT,
+  CLICKHOUSE_PARTITION_PARTS_WARN_LIMIT,
+  ENTERPRISE_LICENSE_EXPIRY_WARN_DAYS,
   INSTALLATION_HEALTH_ADMIN_PATHS,
   INSTALLATION_HEALTH_GUIDES,
+  INSTALLATION_HEALTH_LICENSE_EXPIRING_WORDS,
+  INSTALLATION_HEALTH_LICENSE_GRACE_WORDS,
+  INSTALLATION_HEALTH_POSTGRES_REPLICA_FALLBACK_WORDS,
   INSTALLATION_HEALTH_SETUP_FIX,
+  INSTALLATION_HEALTH_TLS_EXPIRING_WORDS,
+  INSTALLATION_HEALTH_TLS_RENEWAL_FAILING_WORDS,
   INSTALLATION_HEALTH_WORDS,
   InstallationHealthAnswer,
   InstallationHealthCheck,
@@ -14,9 +23,24 @@ import InstallationHealthUtil, {
   InstallationHealthLevel,
   InstallationHealthProduct,
   InstallationHealthProducts,
+  POSTGRES_BLOCKED_QUERIES_FIX_COUNT,
+  POSTGRES_CONNECTIONS_FIX_PERCENT,
+  POSTGRES_CONNECTIONS_WARN_PERCENT,
+  POSTGRES_WRAPAROUND_FIX_PERCENT,
+  POSTGRES_WRAPAROUND_WARN_PERCENT,
+  POSTGRES_XID_WRAPAROUND_LIMIT,
   QUEUE_BACKLOG_LIMIT,
+  TLS_CERT_REPEATED_FAILURE_FIX_COUNT,
+  VALKEY_MEMORY_FIX_PERCENT,
+  VALKEY_MEMORY_WARN_PERCENT,
+  VALKEY_REJECTED_CONNECTIONS_FIX_COUNT,
 } from "../../../Types/InstallationHealth/InstallationHealth";
 import { ProbeBehindWork } from "../../../Types/Probe/ProbeBehind";
+import {
+  ProbeFleetDiagnosticsSummary,
+  ProbeReplicaDiagnostics,
+  ProbeReplicaIssueKind,
+} from "../../../Types/Probe/ProbeReplicaDiagnostics";
 import ProductKey, { PRODUCT_KEYS } from "../../../Types/Product/ProductKey";
 import {
   SWITCHABLE_PRODUCTS,
@@ -1174,5 +1198,837 @@ describe("the answer, read back in a browser", () => {
     expect(parsed!.findings[0]!.adminPath).toBe(null);
     expect(parsed!.findings[0]!.guidePath).toBe(null);
     expect(parsed!.findings[1]!.adminPath).toBe("/admin/setup");
+  });
+});
+
+function makeProbeReplica(
+  overrides: Partial<ProbeReplicaDiagnostics> = {},
+): ProbeReplicaDiagnostics {
+  return {
+    instanceId: "probe-pod-1",
+    hostname: "probe-pod-1",
+    reportedVersion: "14.0.100",
+    reportedAt: EARLIER,
+    uptimeSeconds: 3600,
+    monitoringWorkers: 4,
+    monitorFetchLimit: 50,
+    invertedBatching: false,
+    monitorSlotsUsed: 1,
+    monitorSlotsTotal: 50,
+    syntheticSlotsUsed: 0,
+    syntheticSlotsTotal: 2,
+    syntheticWaiterCount: 0,
+    syntheticRejectedCount: 0,
+    devicePollSlotsUsed: 0,
+    devicePollSlotsTotal: 10,
+    devicePollSaturated: false,
+    monitorBatcherQueueSize: 0,
+    monitorBatcherDroppedCount: 0,
+    deviceBatcherQueueSize: 0,
+    deviceBatcherDroppedCount: 0,
+    eventLoopMaxDriftMs: 50,
+    rssBytes: 256 * 1024 * 1024,
+    heapUsedBytes: 128 * 1024 * 1024,
+    icmpCapable: true,
+    icmpError: null,
+    icmpFallbackActive: false,
+    playwrightReady: true,
+    playwrightError: null,
+    devShmFreeBytes: 512 * 1024 * 1024,
+    ...overrides,
+  };
+}
+
+describe("Day 2 Operations automatic root-cause detection (#12025)", () => {
+  describe("Queue Valkey & Valkey health", () => {
+    test("separate Queue Valkey disconnected is a Fix linking to Redis health", () => {
+      const finding: InstallationHealthFinding = only(
+        healthyFacts({
+          isQueueValkeySeparate: true,
+          isQueueValkeyConnected: false,
+        }),
+      );
+
+      expect(finding.id).toBe(InstallationHealthFindingId.QueueValkey);
+      expect(finding.level).toBe(InstallationHealthLevel.Fix);
+      expect(finding.adminPath).toBe(INSTALLATION_HEALTH_ADMIN_PATHS.redis);
+      expect(finding.sentence).toContain("Queue Valkey does not answer");
+      expect(finding.fixSentence).toContain("VALKEY_QUEUE_HOST");
+    });
+
+    test("Queue Valkey silent when queues share primary Valkey or Queue Valkey is connected", () => {
+      expect(
+        InstallationHealthUtil.evaluate(
+          healthyFacts({
+            isQueueValkeySeparate: false,
+            isQueueValkeyConnected: false,
+          }),
+        ),
+      ).toEqual([]);
+      expect(
+        InstallationHealthUtil.evaluate(
+          healthyFacts({
+            isQueueValkeySeparate: true,
+            isQueueValkeyConnected: true,
+          }),
+        ),
+      ).toEqual([]);
+    });
+
+    test("wrong eviction policy is a Fix on both primary Valkey and separate Queue Valkey", () => {
+      const findings: Array<InstallationHealthFinding> =
+        InstallationHealthUtil.evaluate(
+          healthyFacts({
+            valkeyHealth: { maxMemoryPolicy: "allkeys-lru" },
+            queueValkeyHealth: { maxMemoryPolicy: "volatile-lru" },
+          }),
+        );
+
+      expect(ids(findings)).toEqual([
+        InstallationHealthFindingId.ValkeyEvictionPolicy,
+        `${InstallationHealthFindingId.ValkeyEvictionPolicy}-queue`,
+      ]);
+      expect(findings[0]!.level).toBe(InstallationHealthLevel.Fix);
+      expect(findings[0]!.sentence).toContain("allkeys-lru");
+      expect(findings[0]!.fixSentence).toContain("noeviction");
+      expect(findings[0]!.adminPath).toBe(
+        INSTALLATION_HEALTH_ADMIN_PATHS.redis,
+      );
+      expect(findings[1]!.sentence).toContain("Queue Valkey");
+      expect(findings[1]!.sentence).toContain("volatile-lru");
+    });
+
+    test("noeviction and unknown policy raise no eviction-policy finding", () => {
+      expect(
+        InstallationHealthUtil.evaluate(
+          healthyFacts({
+            valkeyHealth: { maxMemoryPolicy: "noeviction" },
+            queueValkeyHealth: { maxMemoryPolicy: "unknown" },
+          }),
+        ),
+      ).toEqual([]);
+    });
+
+    test("Valkey memory pressure warns at 80% and is a Fix at 90%", () => {
+      const warn: InstallationHealthFinding = only(
+        healthyFacts({
+          valkeyHealth: {
+            usedMemoryInBytes: VALKEY_MEMORY_WARN_PERCENT * 1024 * 1024,
+            maxMemoryInBytes: 100 * 1024 * 1024,
+          },
+        }),
+      );
+      expect(warn.id).toBe(InstallationHealthFindingId.ValkeyMemory);
+      expect(warn.level).toBe(InstallationHealthLevel.Warn);
+      expect(warn.values["percent"]).toBe(String(VALKEY_MEMORY_WARN_PERCENT));
+
+      const fix: InstallationHealthFinding = only(
+        healthyFacts({
+          queueValkeyHealth: {
+            usedMemoryInBytes: VALKEY_MEMORY_FIX_PERCENT * 1024 * 1024,
+            maxMemoryInBytes: 100 * 1024 * 1024,
+          },
+        }),
+      );
+      expect(fix.id).toBe(`${InstallationHealthFindingId.ValkeyMemory}-queue`);
+      expect(fix.level).toBe(InstallationHealthLevel.Fix);
+      expect(fix.sentence).toContain("Queue Valkey");
+
+      // Under warn threshold or unset maxmemory: silent.
+      expect(
+        InstallationHealthUtil.evaluate(
+          healthyFacts({
+            valkeyHealth: {
+              usedMemoryInBytes: 79 * 1024 * 1024,
+              maxMemoryInBytes: 100 * 1024 * 1024,
+            },
+            queueValkeyHealth: {
+              usedMemoryInBytes: 500 * 1024 * 1024,
+              maxMemoryInBytes: 0,
+            },
+          }),
+        ),
+      ).toEqual([]);
+    });
+
+    test("Valkey key evictions, rejected connections, and persistence failures", () => {
+      const evicted: InstallationHealthFinding = only(
+        healthyFacts({ valkeyHealth: { evictedKeys: 42 } }),
+      );
+      expect(evicted.id).toBe(InstallationHealthFindingId.ValkeyEvictions);
+      expect(evicted.level).toBe(InstallationHealthLevel.Fix);
+      expect(evicted.sentence).toContain("42");
+
+      const rejectedWarn: InstallationHealthFinding = only(
+        healthyFacts({ valkeyHealth: { rejectedConnections: 3 } }),
+      );
+      expect(rejectedWarn.id).toBe(
+        InstallationHealthFindingId.ValkeyRejectedConnections,
+      );
+      expect(rejectedWarn.level).toBe(InstallationHealthLevel.Warn);
+
+      const rejectedFix: InstallationHealthFinding = only(
+        healthyFacts({
+          valkeyHealth: {
+            rejectedConnections: VALKEY_REJECTED_CONNECTIONS_FIX_COUNT,
+          },
+        }),
+      );
+      expect(rejectedFix.level).toBe(InstallationHealthLevel.Fix);
+
+      const rdbFailed: InstallationHealthFinding = only(
+        healthyFacts({ valkeyHealth: { rdbLastBgsaveStatus: "err" } }),
+      );
+      expect(rdbFailed.id).toBe(
+        InstallationHealthFindingId.ValkeyPersistenceFailed,
+      );
+      expect(rdbFailed.level).toBe(InstallationHealthLevel.Fix);
+
+      // AOF failure counts only when AOF is enabled.
+      expect(
+        InstallationHealthUtil.evaluate(
+          healthyFacts({
+            valkeyHealth: {
+              rdbLastBgsaveStatus: "ok",
+              isAofEnabled: false,
+              aofLastWriteStatus: "err",
+            },
+          }),
+        ),
+      ).toEqual([]);
+
+      const aofFailed: InstallationHealthFinding = only(
+        healthyFacts({
+          valkeyHealth: {
+            rdbLastBgsaveStatus: "ok",
+            isAofEnabled: true,
+            aofLastWriteStatus: "err",
+          },
+        }),
+      );
+      expect(aofFailed.id).toBe(
+        InstallationHealthFindingId.ValkeyPersistenceFailed,
+      );
+      expect(aofFailed.level).toBe(InstallationHealthLevel.Fix);
+    });
+  });
+
+  describe("PostgreSQL saturation & safety traps", () => {
+    test("PostgreSQL connections warn at 75% and are a Fix at 90%", () => {
+      const warn: InstallationHealthFinding = only(
+        healthyFacts({
+          postgresHealth: {
+            totalConnections: POSTGRES_CONNECTIONS_WARN_PERCENT,
+            maxConnections: 100,
+          },
+        }),
+      );
+      expect(warn.id).toBe(InstallationHealthFindingId.PostgresConnections);
+      expect(warn.level).toBe(InstallationHealthLevel.Warn);
+      expect(warn.adminPath).toBe(INSTALLATION_HEALTH_ADMIN_PATHS.postgres);
+      expect(warn.fixSentence).toContain("PgBouncer");
+
+      const fix: InstallationHealthFinding = only(
+        healthyFacts({
+          postgresHealth: {
+            totalConnections: POSTGRES_CONNECTIONS_FIX_PERCENT,
+            maxConnections: 100,
+          },
+        }),
+      );
+      expect(fix.level).toBe(InstallationHealthLevel.Fix);
+
+      expect(
+        InstallationHealthUtil.evaluate(
+          healthyFacts({
+            postgresHealth: { totalConnections: 74, maxConnections: 100 },
+          }),
+        ),
+      ).toEqual([]);
+    });
+
+    test("PostgreSQL blocked queries warn below 5 and are a Fix at 5+", () => {
+      const warn: InstallationHealthFinding = only(
+        healthyFacts({ postgresHealth: { blockedQueries: 2 } }),
+      );
+      expect(warn.id).toBe(InstallationHealthFindingId.PostgresBlockedQueries);
+      expect(warn.level).toBe(InstallationHealthLevel.Warn);
+
+      const fix: InstallationHealthFinding = only(
+        healthyFacts({
+          postgresHealth: {
+            blockedQueries: POSTGRES_BLOCKED_QUERIES_FIX_COUNT,
+          },
+        }),
+      );
+      expect(fix.level).toBe(InstallationHealthLevel.Fix);
+    });
+
+    test("PostgreSQL XID wraparound warns at 50% and is a Fix at 75%", () => {
+      const warn: InstallationHealthFinding = only(
+        healthyFacts({
+          postgresHealth: {
+            maxXidAge: Math.round(
+              (POSTGRES_XID_WRAPAROUND_LIMIT *
+                POSTGRES_WRAPAROUND_WARN_PERCENT) /
+                100,
+            ),
+          },
+        }),
+      );
+      expect(warn.id).toBe(InstallationHealthFindingId.PostgresWraparound);
+      expect(warn.level).toBe(InstallationHealthLevel.Warn);
+      expect(warn.fixSentence).toContain("VACUUM FREEZE");
+
+      const fix: InstallationHealthFinding = only(
+        healthyFacts({
+          postgresHealth: {
+            maxXidAge: Math.round(
+              (POSTGRES_XID_WRAPAROUND_LIMIT *
+                POSTGRES_WRAPAROUND_FIX_PERCENT) /
+                100,
+            ),
+          },
+        }),
+      );
+      expect(fix.level).toBe(InstallationHealthLevel.Fix);
+    });
+
+    test("PostgreSQL read replica disconnected is a Fix; connected with fallbacks is a Warn", () => {
+      const down: InstallationHealthFinding = only(
+        healthyFacts({
+          postgresHealth: {
+            readReplica: {
+              configured: true,
+              connected: false,
+              fallbackCount: 0,
+            },
+          },
+        }),
+      );
+      expect(down.id).toBe(InstallationHealthFindingId.PostgresReadReplica);
+      expect(down.level).toBe(InstallationHealthLevel.Fix);
+      expect(down.fixSentence).toContain("DATABASE_READ_REPLICA_HOST");
+
+      const fallback: InstallationHealthFinding = only(
+        healthyFacts({
+          postgresHealth: {
+            readReplica: {
+              configured: true,
+              connected: true,
+              fallbackCount: 7,
+            },
+          },
+        }),
+      );
+      expect(fallback.id).toBe(InstallationHealthFindingId.PostgresReadReplica);
+      expect(fallback.level).toBe(InstallationHealthLevel.Warn);
+      expect(fallback.words).toBe(
+        INSTALLATION_HEALTH_POSTGRES_REPLICA_FALLBACK_WORDS,
+      );
+      expect(fallback.sentence).toContain("7 fallbacks");
+
+      // Unconfigured or connected without fallbacks: silent.
+      expect(
+        InstallationHealthUtil.evaluate(
+          healthyFacts({
+            postgresHealth: {
+              readReplica: {
+                configured: false,
+                connected: false,
+                fallbackCount: 0,
+              },
+            },
+          }),
+        ),
+      ).toEqual([]);
+      expect(
+        InstallationHealthUtil.evaluate(
+          healthyFacts({
+            postgresHealth: {
+              readReplica: {
+                configured: true,
+                connected: true,
+                fallbackCount: 0,
+              },
+            },
+          }),
+        ),
+      ).toEqual([]);
+    });
+
+    test("PostgreSQL stripped startup parameters warn with ALTER ROLE guidance", () => {
+      const finding: InstallationHealthFinding = only(
+        healthyFacts({
+          postgresHealth: {
+            sessionDiagnostics: {
+              startupParametersStripped: true,
+              lockTimeoutStripped: true,
+              jitStripped: true,
+              statementTimeoutStripped: false,
+            },
+          },
+        }),
+      );
+
+      expect(finding.id).toBe(
+        InstallationHealthFindingId.PostgresStartupParamsStripped,
+      );
+      expect(finding.level).toBe(InstallationHealthLevel.Warn);
+      expect(finding.sentence).toContain("lock_timeout");
+      expect(finding.sentence).toContain("jit=off");
+      expect(finding.fixSentence).toContain("ALTER ROLE");
+      expect(finding.fixSentence).toContain("ignore_startup_parameters");
+    });
+  });
+
+  describe("ClickHouse ingestion & merge pressure", () => {
+    test("insert backpressure is a Fix, failed mutations Warn/Fix, too many parts Warn/Fix", () => {
+      const bp: InstallationHealthFinding = only(
+        healthyFacts({
+          clickhouseHealth: { isInsertBackpressureActive: true },
+        }),
+      );
+      expect(bp.id).toBe(
+        InstallationHealthFindingId.ClickhouseInsertBackpressure,
+      );
+      expect(bp.level).toBe(InstallationHealthLevel.Fix);
+      expect(bp.adminPath).toBe(INSTALLATION_HEALTH_ADMIN_PATHS.clickhouse);
+
+      const mutWarn: InstallationHealthFinding = only(
+        healthyFacts({ clickhouseHealth: { failedMutations: 2 } }),
+      );
+      expect(mutWarn.id).toBe(
+        InstallationHealthFindingId.ClickhouseFailedMutations,
+      );
+      expect(mutWarn.level).toBe(InstallationHealthLevel.Warn);
+
+      const mutFix: InstallationHealthFinding = only(
+        healthyFacts({
+          clickhouseHealth: {
+            failedMutations: CLICKHOUSE_FAILED_MUTATIONS_FIX_COUNT,
+          },
+        }),
+      );
+      expect(mutFix.level).toBe(InstallationHealthLevel.Fix);
+
+      const partsWarn: InstallationHealthFinding = only(
+        healthyFacts({
+          clickhouseHealth: {
+            maxPartsPerPartition: {
+              table: "MetricItemV2",
+              partition: "20261202",
+              parts: CLICKHOUSE_PARTITION_PARTS_WARN_LIMIT,
+            },
+          },
+        }),
+      );
+      expect(partsWarn.id).toBe(
+        InstallationHealthFindingId.ClickhouseTooManyParts,
+      );
+      expect(partsWarn.level).toBe(InstallationHealthLevel.Warn);
+      expect(partsWarn.sentence).toContain("MetricItemV2");
+      expect(partsWarn.sentence).toContain("20261202");
+
+      const partsFix: InstallationHealthFinding = only(
+        healthyFacts({
+          clickhouseHealth: {
+            maxPartsPerPartition: {
+              table: "MetricItemV2",
+              partition: "20261202",
+              parts: CLICKHOUSE_PARTITION_PARTS_FIX_LIMIT,
+            },
+          },
+        }),
+      );
+      expect(partsFix.level).toBe(InstallationHealthLevel.Fix);
+    });
+  });
+
+  describe("Probe fleet per-replica issues", () => {
+    test("inverted batching, ICMP unavailable, Playwright unavailable, and degraded replica findings", () => {
+      const replica: ProbeReplicaDiagnostics = makeProbeReplica({
+        monitoringWorkers: 25,
+        monitorFetchLimit: 5,
+        invertedBatching: true,
+        icmpCapable: false,
+        icmpError: "EPERM: operation not permitted",
+        playwrightReady: false,
+        playwrightError: "browser executable missing",
+        monitorBatcherDroppedCount: 14,
+        syntheticRejectedCount: 3,
+        eventLoopMaxDriftMs: 3200,
+      });
+
+      const fleet: ProbeFleetDiagnosticsSummary = {
+        probes: [
+          {
+            probeId: "p-1",
+            probeName: "US-East",
+            replicas: [replica],
+            evaluation: {
+              replicaCount: 1,
+              healthyReplicaCount: 0,
+              unhealthyReplicaCount: 1,
+              issues: [
+                {
+                  kind: ProbeReplicaIssueKind.InvertedBatching,
+                  severity: "warning",
+                  instanceId: replica.instanceId,
+                  hostname: replica.hostname,
+                  summary: "Inverted batching",
+                  recommendation: "Raise fetch limit",
+                },
+                {
+                  kind: ProbeReplicaIssueKind.IcmpUnavailable,
+                  severity: "warning",
+                  instanceId: replica.instanceId,
+                  hostname: replica.hostname,
+                  summary: "ICMP ping unavailable: EPERM",
+                  recommendation: "Grant CAP_NET_RAW",
+                },
+                {
+                  kind: ProbeReplicaIssueKind.PlaywrightNotReady,
+                  severity: "warning",
+                  instanceId: replica.instanceId,
+                  hostname: replica.hostname,
+                  summary: "Playwright unavailable",
+                  recommendation: "Check Chromium",
+                },
+                {
+                  kind: ProbeReplicaIssueKind.BatcherDrops,
+                  severity: "critical",
+                  instanceId: replica.instanceId,
+                  hostname: replica.hostname,
+                  summary: "Dropped 14 results",
+                  recommendation: "Inspect resources",
+                },
+              ],
+              issueCountsByKind: {
+                [ProbeReplicaIssueKind.InvertedBatching]: 1,
+                [ProbeReplicaIssueKind.IcmpUnavailable]: 1,
+                [ProbeReplicaIssueKind.PlaywrightNotReady]: 1,
+                [ProbeReplicaIssueKind.BatcherDrops]: 1,
+              },
+            },
+          },
+        ],
+        totalReplicaCount: 1,
+        unhealthyReplicaCount: 1,
+        issueCountsByKind: {
+          [ProbeReplicaIssueKind.InvertedBatching]: 1,
+          [ProbeReplicaIssueKind.IcmpUnavailable]: 1,
+          [ProbeReplicaIssueKind.PlaywrightNotReady]: 1,
+          [ProbeReplicaIssueKind.BatcherDrops]: 1,
+        },
+      };
+
+      const findings: Array<InstallationHealthFinding> =
+        InstallationHealthUtil.evaluate(
+          healthyFacts({ probeFleetDiagnostics: fleet }),
+        );
+
+      expect(ids(findings)).toEqual([
+        `${InstallationHealthFindingId.ProbeInvertedBatching}-p-1`,
+        `${InstallationHealthFindingId.ProbeIcmpUnavailable}-p-1`,
+        `${InstallationHealthFindingId.ProbePlaywrightUnavailable}-p-1`,
+        `${InstallationHealthFindingId.ProbeReplicaDegraded}-p-1`,
+      ]);
+
+      for (const finding of findings) {
+        expect(finding.level).toBe(InstallationHealthLevel.Warn);
+        expect(finding.adminPath).toBe(INSTALLATION_HEALTH_ADMIN_PATHS.probes);
+        expect(finding.sentence).toContain("US-East");
+      }
+
+      expect(findings[0]!.sentence).toContain("25");
+      expect(findings[0]!.sentence).toContain("5");
+      expect(findings[1]!.fixSentence).toContain("CAP_NET_RAW");
+      expect(findings[2]!.fixSentence).toContain("/dev/shm");
+      expect(findings[3]!.sentence).toContain("degraded replicas");
+    });
+  });
+
+  describe("Runtime config, TLS, License, Sending & Proxy traps", () => {
+    test("shared visitor addresses warn and point to Host settings", () => {
+      const finding: InstallationHealthFinding = only(
+        healthyFacts({
+          sharedVisitorAddresses: [{ address: "10.0.0.1", people: 6 }],
+        }),
+      );
+      expect(finding.id).toBe(
+        InstallationHealthFindingId.SharedVisitorAddresses,
+      );
+      expect(finding.level).toBe(InstallationHealthLevel.Warn);
+      expect(finding.sentence).toContain("10.0.0.1");
+      expect(finding.fixSentence).toContain("TRUSTED_PROXY_HOPS");
+      expect(finding.adminPath).toBe(INSTALLATION_HEALTH_ADMIN_PATHS.host);
+    });
+
+    test("insecure TLS bypass, shipped encryption secret (non-dev only), and invalid env vars", () => {
+      const findings: Array<InstallationHealthFinding> =
+        InstallationHealthUtil.evaluate(
+          healthyFacts({
+            runtimeConfig: {
+              isTlsVerifyDisabled: true,
+              isEncryptionSecretShipped: true,
+              isDevelopment: false,
+              invalidEnvVars: ["POSTGRES_PORT", "REDIS_PORT"],
+            },
+          }),
+        );
+
+      expect(ids(findings)).toEqual([
+        InstallationHealthFindingId.InsecureTlsBypass,
+        InstallationHealthFindingId.ShippedEncryptionSecret,
+        InstallationHealthFindingId.InvalidEnvironmentConfig,
+      ]);
+      expect(findings[0]!.level).toBe(InstallationHealthLevel.Fix);
+      expect(findings[0]!.fixSentence).toContain("NODE_EXTRA_CA_CERTS");
+      expect(findings[1]!.level).toBe(InstallationHealthLevel.Fix);
+      expect(findings[2]!.level).toBe(InstallationHealthLevel.Warn);
+      expect(findings[2]!.sentence).toContain("POSTGRES_PORT, REDIS_PORT");
+
+      // Shipped encryption secret is silent in development/test mode.
+      expect(
+        InstallationHealthUtil.evaluate(
+          healthyFacts({
+            runtimeConfig: {
+              isEncryptionSecretShipped: true,
+              isDevelopment: true,
+            },
+          }),
+        ),
+      ).toEqual([]);
+    });
+
+    test("TLS certificates: expired (Fix), repeated ACME renewal failures (Fix), expiring soon (Warn)", () => {
+      const findings: Array<InstallationHealthFinding> =
+        InstallationHealthUtil.evaluate(
+          healthyFacts({
+            tlsCertificateIssues: [
+              {
+                domain: "expired.example.com",
+                status: "expired",
+                daysUntilExpiry: -2,
+                recentOrderFailures: 0,
+              },
+              {
+                domain: "failing.example.com",
+                status: "healthy",
+                daysUntilExpiry: 40,
+                recentOrderFailures: TLS_CERT_REPEATED_FAILURE_FIX_COUNT,
+              },
+              {
+                domain: "soon.example.com",
+                status: "expiring_soon",
+                daysUntilExpiry: 5,
+                recentOrderFailures: 0,
+              },
+              {
+                domain: "ok.example.com",
+                status: "healthy",
+                daysUntilExpiry: 60,
+                recentOrderFailures: 0,
+              },
+            ],
+          }),
+        );
+
+      expect(ids(findings)).toEqual([
+        `${InstallationHealthFindingId.TlsCertificateExpiry}-expired.example.com`,
+        `${InstallationHealthFindingId.TlsCertificateExpiry}-failing.example.com`,
+        `${InstallationHealthFindingId.TlsCertificateExpiry}-soon.example.com`,
+      ]);
+      expect(findings[0]!.level).toBe(InstallationHealthLevel.Fix);
+      expect(findings[1]!.level).toBe(InstallationHealthLevel.Fix);
+      expect(findings[1]!.words).toBe(
+        INSTALLATION_HEALTH_TLS_RENEWAL_FAILING_WORDS,
+      );
+      expect(findings[2]!.level).toBe(InstallationHealthLevel.Warn);
+      expect(findings[2]!.words).toBe(INSTALLATION_HEALTH_TLS_EXPIRING_WORDS);
+      expect(findings[2]!.sentence).toContain("5 days");
+    });
+
+    test("Enterprise license: expired (Fix), grace (Fix), expiring soon (Warn), silent on Community and Cloud", () => {
+      const expired: InstallationHealthFinding = only(
+        healthyFacts({
+          enterpriseLicense: {
+            isEnterpriseLoaded: true,
+            isBillingEnabled: false,
+            status: "expired",
+          },
+        }),
+      );
+      expect(expired.id).toBe(
+        InstallationHealthFindingId.EnterpriseLicenseExpiring,
+      );
+      expect(expired.level).toBe(InstallationHealthLevel.Fix);
+      expect(expired.adminPath).toBe(INSTALLATION_HEALTH_ADMIN_PATHS.license);
+
+      const grace: InstallationHealthFinding = only(
+        healthyFacts({
+          enterpriseLicense: {
+            isEnterpriseLoaded: true,
+            isBillingEnabled: false,
+            status: "grace",
+            daysUntilExpiry: 3,
+          },
+        }),
+      );
+      expect(grace.level).toBe(InstallationHealthLevel.Fix);
+      expect(grace.words).toBe(INSTALLATION_HEALTH_LICENSE_GRACE_WORDS);
+      expect(grace.sentence).toContain("3 days");
+
+      const expiring: InstallationHealthFinding = only(
+        healthyFacts({
+          enterpriseLicense: {
+            isEnterpriseLoaded: true,
+            isBillingEnabled: false,
+            status: "valid",
+            daysUntilExpiry: ENTERPRISE_LICENSE_EXPIRY_WARN_DAYS,
+          },
+        }),
+      );
+      expect(expiring.level).toBe(InstallationHealthLevel.Warn);
+      expect(expiring.words).toBe(INSTALLATION_HEALTH_LICENSE_EXPIRING_WORDS);
+
+      // Community Edition, Cloud (billing enabled), or healthy (>14d): silent.
+      expect(
+        InstallationHealthUtil.evaluate(
+          healthyFacts({
+            enterpriseLicense: {
+              isEnterpriseLoaded: false,
+              status: "expired",
+            },
+          }),
+        ),
+      ).toEqual([]);
+      expect(
+        InstallationHealthUtil.evaluate(
+          healthyFacts({
+            enterpriseLicense: {
+              isEnterpriseLoaded: true,
+              isBillingEnabled: true,
+              status: "expired",
+            },
+          }),
+        ),
+      ).toEqual([]);
+      expect(
+        InstallationHealthUtil.evaluate(
+          healthyFacts({
+            enterpriseLicense: {
+              isEnterpriseLoaded: true,
+              isBillingEnabled: false,
+              status: "valid",
+              daysUntilExpiry: ENTERPRISE_LICENSE_EXPIRY_WARN_DAYS + 1,
+            },
+          }),
+        ),
+      ).toEqual([]);
+    });
+
+    test("extended sending channels failing (WhatsApp & Telegram) link to their settings pages", () => {
+      const findings: Array<InstallationHealthFinding> =
+        InstallationHealthUtil.evaluate(
+          healthyFacts({
+            extendedSendingChannels: [
+              {
+                channel: "whatsapp",
+                state: ServerSendingState.Failing,
+                lastFailure: "401 Unauthorized",
+              },
+              {
+                channel: "telegram",
+                state: ServerSendingState.Failing,
+                lastFailure: "403 Forbidden",
+              },
+              {
+                channel: "slack",
+                state: ServerSendingState.Working,
+              },
+            ],
+          }),
+        );
+
+      expect(ids(findings)).toEqual([
+        `${InstallationHealthFindingId.ExtendedSendingChannelFailing}-whatsapp`,
+        `${InstallationHealthFindingId.ExtendedSendingChannelFailing}-telegram`,
+      ]);
+      expect(findings[0]!.level).toBe(InstallationHealthLevel.Warn);
+      expect(findings[0]!.sentence).toContain("WhatsApp");
+      expect(findings[0]!.sentence).toContain("401 Unauthorized");
+      expect(findings[0]!.adminPath).toBe(
+        INSTALLATION_HEALTH_ADMIN_PATHS.whatsapp,
+      );
+      expect(findings[1]!.sentence).toContain("Telegram");
+      expect(findings[1]!.adminPath).toBe(
+        INSTALLATION_HEALTH_ADMIN_PATHS.telegram,
+      );
+    });
+
+    test("getAnswer records all new checks and parseAnswer round-trips every Day 2 finding", () => {
+      const answer: InstallationHealthAnswer = InstallationHealthUtil.getAnswer(
+        {
+          facts: healthyFacts({
+            isQueueValkeySeparate: true,
+            isQueueValkeyConnected: true,
+            valkeyHealth: { maxMemoryPolicy: "allkeys-lru" },
+            postgresHealth: { totalConnections: 95, maxConnections: 100 },
+            clickhouseHealth: { isInsertBackpressureActive: true },
+            probeFleetDiagnostics: {
+              probes: [],
+              totalReplicaCount: 0,
+              unhealthyReplicaCount: 0,
+              issueCountsByKind: {},
+            },
+            runtimeConfig: { isTlsVerifyDisabled: true },
+            tlsCertificateIssues: [
+              {
+                domain: "status.example.com",
+                status: "expiring_soon",
+                daysUntilExpiry: 7,
+                recentOrderFailures: 0,
+              },
+            ],
+            enterpriseLicense: {
+              isEnterpriseLoaded: true,
+              isBillingEnabled: false,
+              status: "valid",
+              daysUntilExpiry: 10,
+            },
+            extendedSendingChannels: [
+              {
+                channel: "whatsapp",
+                state: ServerSendingState.Failing,
+                lastFailure: "Invalid token",
+              },
+            ],
+          }),
+          addressProof: null,
+          checkedAt: EARLIER,
+        },
+      );
+
+      expect(answer.checked).toEqual(
+        expect.arrayContaining([
+          InstallationHealthCheck.QueueValkey,
+          InstallationHealthCheck.ValkeyHealth,
+          InstallationHealthCheck.PostgresHealth,
+          InstallationHealthCheck.ClickhouseHealth,
+          InstallationHealthCheck.ProbeFleet,
+          InstallationHealthCheck.RuntimeConfig,
+          InstallationHealthCheck.TlsCertificates,
+          InstallationHealthCheck.EnterpriseLicense,
+          InstallationHealthCheck.ExtendedSendingChannels,
+        ]),
+      );
+
+      const roundTripped: InstallationHealthAnswer | null =
+        InstallationHealthUtil.parseAnswer(JSON.parse(JSON.stringify(answer)));
+
+      expect(roundTripped).toEqual(answer);
+    });
   });
 });

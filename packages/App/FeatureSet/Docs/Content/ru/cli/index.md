@@ -124,8 +124,9 @@ oneuptime resources
 | `--api-key <key>` | API-ключ для этой команды вместо сохранённого |
 | `--url <url>` | Адрес вашего OneUptime для этой команды |
 | `--context <name>` | Сохранённый контекст для этой команды вместо текущего |
-| `-o, --output <format>` | `table`, `json` или `wide`: см. [Форматы вывода](/docs/cli/output-formats) |
+| `-o, --output <format>` | `table`, `json` или `wide`, `yaml`: см. [Форматы вывода](/docs/cli/output-formats) |
 | `--json` | То же, что `-o json` |
+| `-q, --quiet` | Выводит только идентификаторы ресурсов, по одному на строку |
 | `--no-color` | Выводит без цветов |
 | `-V, --version` | Выводит версию CLI |
 | `-h, --help` | Показывает справку по команде |

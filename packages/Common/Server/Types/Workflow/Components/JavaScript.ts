@@ -2,6 +2,7 @@ import { WorkflowScriptTimeoutInMS } from "../../../../Server/EnvironmentConfig"
 import VMUtil from "../../../Utils/VM/VMAPI";
 import ComponentCode, { RunOptions, RunReturnType } from "../ComponentCode";
 import BadDataException from "../../../../Types/Exception/BadDataException";
+import TimeoutException from "../../../../Types/Exception/TimeoutException";
 import ReturnResult from "../../../../Types/IsolatedVM/ReturnResult";
 import { JSONObject, JSONValue } from "../../../../Types/JSON";
 import ComponentMetadata, { Port } from "../../../../Types/Workflow/Component";
@@ -66,11 +67,29 @@ export default class JavaScriptCode extends ComponentCode {
 
       const code: string = (args["code"] as string) || "";
 
+      let scriptTimeoutInMs: number = WorkflowScriptTimeoutInMS;
+
+      if (options.getRemainingExecutionTimeInMs) {
+        const remainingWorkflowMs: number =
+          options.getRemainingExecutionTimeInMs();
+
+        if (remainingWorkflowMs <= 0) {
+          throw new TimeoutException(
+            "Not enough workflow execution time remains to run the JavaScript step.",
+          );
+        }
+
+        scriptTimeoutInMs = Math.min(
+          WorkflowScriptTimeoutInMS,
+          Math.max(1, Math.floor(remainingWorkflowMs)),
+        );
+      }
+
       const returnResult: ReturnResult = await VMUtil.runCodeInSandbox({
         code,
         options: {
           args: scriptArgs as JSONObject,
-          timeout: WorkflowScriptTimeoutInMS,
+          timeout: scriptTimeoutInMs,
           /*
            * The sandbox's axios bridge is guarded by the same SSRF blocklist
            * as the API components, and is eligible for the same exception for

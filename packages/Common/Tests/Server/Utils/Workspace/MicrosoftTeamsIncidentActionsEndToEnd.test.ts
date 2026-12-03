@@ -1013,7 +1013,7 @@ describe("harness: the real botbuilder stack", () => {
 
 describe("incident <number>, typed to the bot: the incident, with its buttons and menu", () => {
   test.each([["incident 42"], ["incident #42"], ["incident INC-42"]])(
-    "%s: incident 42's card - its number and title, what it is now, who holds its roles, four buttons, then five in its menu (…)",
+    "%s: incident 42's card - its number and title, what it is now, who holds its roles, three buttons (Resolve primary since already acknowledged), then five in its menu (…)",
     async (typed: string) => {
       const delivery: Delivery = await deliver(message(typed));
 
@@ -1040,6 +1040,11 @@ describe("incident <number>, typed to the bot: the incident, with its buttons an
         "👤 Incident Commander: **Ana Ruiz**",
       ]);
 
+      /*
+       * Incident 42 is already in an acknowledged state (Identified), so
+       * Acknowledge Incident is hidden and Resolve Incident is promoted as the
+       * positive primary button.
+       */
       expect(
         (card["actions"] as Array<JSONObject>).map(
           (action: JSONObject): [string, string, string | undefined] => {
@@ -1051,7 +1056,6 @@ describe("incident <number>, typed to the bot: the incident, with its buttons an
           },
         ),
       ).toEqual([
-        ["Action.Submit", "👀 Acknowledge Incident", undefined],
         ["Action.Submit", "✅ Resolve Incident", undefined],
         ["Action.Submit", "📄 Add Note", undefined],
         ["Action.OpenUrl", "🔗 View Incident", undefined],
@@ -1061,9 +1065,12 @@ describe("incident <number>, typed to the bot: the incident, with its buttons an
         ["Action.Submit", "📟 Page Someone", "secondary"],
         ["Action.Submit", "📝 Edit Custom Fields", "secondary"],
       ]);
+      expect((card["actions"] as Array<JSONObject>)[0]!["style"]).toBe(
+        "positive",
+      );
 
       // Each carries the incident, pressed by the same ids as Slack's.
-      expect((card["actions"] as Array<JSONObject>)[4]!["data"]).toEqual({
+      expect((card["actions"] as Array<JSONObject>)[3]!["data"]).toEqual({
         action: "ViewChangeIncidentSeverity",
         actionValue: INCIDENT_ID.toString(),
       });
@@ -1075,6 +1082,45 @@ describe("incident <number>, typed to the bot: the incident, with its buttons an
       });
     },
   );
+
+  test("incident 42 while still unacknowledged: offers Acknowledge Incident as the positive primary button ahead of Resolve", async () => {
+    jest.spyOn(WorkspaceMemberActions, "getStanding").mockResolvedValue({
+      isAcknowledged: false,
+      isResolved: false,
+      hasStarted: true,
+      isComplete: false,
+    });
+
+    const delivery: Delivery = await deliver(message("incident 42"));
+    expect(delivery.httpStatus).toBe(200);
+
+    const card: JSONObject = cardOf(posted(delivery)[0]);
+    const actions: Array<JSONObject> = card["actions"] as Array<JSONObject>;
+
+    expect(
+      actions.map(
+        (action: JSONObject): [string, string, string | undefined] => {
+          return [
+            String(action["type"]),
+            String(action["title"]),
+            action["mode"] as string | undefined,
+          ];
+        },
+      ),
+    ).toEqual([
+      ["Action.Submit", "👀 Acknowledge Incident", undefined],
+      ["Action.Submit", "✅ Resolve Incident", undefined],
+      ["Action.Submit", "📄 Add Note", undefined],
+      ["Action.OpenUrl", "🔗 View Incident", undefined],
+      ["Action.Submit", "⚠️ Change Severity", "secondary"],
+      ["Action.Submit", "➡️ Change Incident State", "secondary"],
+      ["Action.Submit", "👤 Assign Role", "secondary"],
+      ["Action.Submit", "📟 Page Someone", "secondary"],
+      ["Action.Submit", "📝 Edit Custom Fields", "secondary"],
+    ]);
+    expect(actions[0]!["style"]).toBe("positive");
+    expect(actions[1]!["style"]).toBeUndefined();
+  });
 
   test("a number no incident has, or one Simon may not read: said so, mentioning him, and how to declare one", async () => {
     const delivery: Delivery = await deliver(message("incident 99"));

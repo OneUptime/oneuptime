@@ -124,8 +124,9 @@ oneuptime resources
 | `--api-key <key>` | 此命令使用的 API 金鑰，代替已儲存的金鑰 |
 | `--url <url>` | 此命令使用的 OneUptime 位址 |
 | `--context <name>` | 此命令使用的已儲存情境，代替目前情境 |
-| `-o, --output <format>` | `table`、`json` 或 `wide`：請參閱 [輸出格式](/docs/cli/output-formats) |
+| `-o, --output <format>` | `table`、`json` 或 `wide`, `yaml`：請參閱 [輸出格式](/docs/cli/output-formats) |
 | `--json` | 等同於 `-o json` |
+| `-q, --quiet` | 僅輸出資源 ID，每行一個 |
 | `--no-color` | 不帶顏色地印出 |
 | `-V, --version` | 印出 CLI 的版本 |
 | `-h, --help` | 顯示命令的說明 |

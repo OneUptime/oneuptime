@@ -1,6 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { markupAsSpaces } from "Common/Tests/Helpers/HtmlText";
 import {
   AIDocsLanguageIndex,
   extractDocsCodeIdentifiers,
@@ -20,6 +21,34 @@ const DOCS_SCRIPTS_PATH: string = path.join(
   __dirname,
   "../../../FeatureSet/Docs/Views/Partials/Scripts.ejs",
 );
+
+/*
+ * The link a rendered page marks with `marker` (an attribute of its own,
+ * such as data-reference-docs): where it goes, and the words it shows, its
+ * icon left out. Read whatever order the link's attributes are written in
+ * (#12096).
+ */
+function linkMarkedWith(
+  html: string,
+  marker: string,
+): { href: string; text: string } | null {
+  const link: RegExpMatchArray | null = html.match(
+    new RegExp(`<a\\b[^>]*\\s${marker}(?=[\\s>])[^>]*>([\\s\\S]*?)</a>`),
+  );
+
+  if (!link) {
+    return null;
+  }
+
+  const openingTag: string = link[0].slice(0, link[0].indexOf(">") + 1);
+
+  return {
+    href: openingTag.match(/\shref="([^"]*)"/)?.[1] ?? "",
+    text: markupAsSpaces(link[1] ?? "")
+      .replace(/\s+/g, " ")
+      .trim(),
+  };
+}
 
 interface StubClassList {
   toggle: (name: string, force: boolean) => void;
@@ -183,16 +212,26 @@ describe("Docs & API Reference theme sync and Docs navigation (#11893)", () => {
     const enHtml: string = await renderPage(PAGE_FIXTURES["introduction"]!, {
       lang: "en",
     });
-    expect(enHtml).toContain('data-reference-docs href="/docs">Docs</a>');
-    expect(enHtml).toContain('href="/docs" data-reference-docs-mobile');
+    expect(linkMarkedWith(enHtml, "data-reference-docs")).toEqual({
+      href: "/docs",
+      text: "Docs",
+    });
+    expect(linkMarkedWith(enHtml, "data-reference-docs-mobile")).toEqual({
+      href: "/docs",
+      text: "Docs",
+    });
 
     const deHtml: string = await renderPage(PAGE_FIXTURES["introduction"]!, {
       lang: "de",
     });
-    expect(deHtml).toContain(
-      'data-reference-docs href="/docs/de">Dokumentation</a>',
-    );
-    expect(deHtml).toContain('href="/docs/de" data-reference-docs-mobile');
+    expect(linkMarkedWith(deHtml, "data-reference-docs")).toEqual({
+      href: "/docs/de",
+      text: "Dokumentation",
+    });
+    expect(linkMarkedWith(deHtml, "data-reference-docs-mobile")).toEqual({
+      href: "/docs/de",
+      text: "Dokumentation",
+    });
   });
 });
 

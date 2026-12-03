@@ -117,12 +117,20 @@ export interface IncidentItem
     | "projectId"
   > {
   rootCause?: string;
+  remediationNotes?: string;
   declaredAt: string;
   createdAt: string;
   currentIncidentState: NamedEntityWithColor;
   incidentSeverity: NamedEntityWithColor &
     RequiredModelFields<IncidentSeverity, "_id" | "name">;
   monitors: Array<NamedEntity & RequiredModelFields<Monitor, "_id" | "name">>;
+  incidentEpisodeId?: string | null;
+  incidentEpisode?: {
+    _id: string;
+    title?: string;
+    episodeNumber?: number;
+    episodeNumberWithPrefix?: string;
+  } | null;
   projectId?: string;
 }
 
@@ -146,11 +154,19 @@ export interface AlertItem
     | "projectId"
   > {
   rootCause?: string;
+  remediationNotes?: string;
   createdAt: string;
   currentAlertState: NamedEntityWithColor;
   alertSeverity: NamedEntityWithColor &
     RequiredModelFields<AlertSeverity, "_id" | "name">;
   monitor: NamedEntity | null;
+  alertEpisodeId?: string | null;
+  alertEpisode?: {
+    _id: string;
+    title?: string;
+    episodeNumber?: number;
+    episodeNumberWithPrefix?: string;
+  } | null;
   projectId?: string;
 }
 
@@ -215,6 +231,7 @@ export interface IncidentEpisodeItem
     | "projectId"
   > {
   rootCause?: string;
+  remediationNotes?: string;
   createdAt: string;
   declaredAt: string;
   incidentCount: number;
@@ -241,6 +258,7 @@ export interface AlertEpisodeItem
     "createdAt" | "currentAlertState" | "alertSeverity" | "projectId"
   > {
   rootCause?: string;
+  remediationNotes?: string;
   createdAt: string;
   alertCount: number;
   currentAlertState: NamedEntityWithColor;
@@ -312,6 +330,7 @@ export interface MonitorItem {
   // null while nothing has measured the monitor yet.
   firstMeasuredAt?: string | null;
   monitoringInterval?: string | null;
+  updatedAt?: string;
   createdAt: string;
   projectId?: string;
 }

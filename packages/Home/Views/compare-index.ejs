@@ -1,81 +1,501 @@
 <!DOCTYPE html>
 <html lang="en" id="home">
-
 <meta http-equiv="content-type" content="text/html;charset=utf-8" />
-
 <head>
     <title><%= seo.title %></title>
     <meta name="description" content="<%= seo.description %>">
-    <%- include('head', {
-    enableGoogleTagManager: typeof enableGoogleTagManager !== 'undefined' ? enableGoogleTagManager : false
-}) -%>
+    <%- include('head', { seo: seo }) -%>
     <%- include('./Partials/tailwind-stylesheet') -%>
 </head>
-
-<body>
-
+<body class="bg-white text-gray-900 antialiased">
   <%- include('nav') -%>
+  <style>
+    /* GPU-composited pointer spotlight matching OneUptime's homepage hero */
+    .compare-spotlight-dots {
+      position: absolute;
+      top: 0;
+      left: 0;
+      z-index: -10;
+      width: 34rem;
+      height: 34rem;
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity 0.6s ease;
+      background-image: radial-gradient(circle, rgb(17 24 39 / 0.22) 1px, transparent 1.5px);
+      background-size: 22px 22px;
+      -webkit-mask-image: radial-gradient(closest-side, #000 18%, transparent);
+      mask-image: radial-gradient(closest-side, #000 18%, transparent);
+      will-change: transform;
+    }
+    .compare-spotlight-dots.is-lit {
+      opacity: 1;
+      transition-duration: 0.3s;
+    }
+    @media (hover: none), (pointer: coarse), (prefers-reduced-motion: reduce) {
+      .compare-spotlight-dots {
+        display: none;
+      }
+    }
+    @keyframes ou-pulse-dot {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(1.35); }
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      .ou-pulse-dot {
+        animation: ou-pulse-dot 2.2s ease-in-out infinite;
+      }
+    }
+  </style>
+
+  <%
+    const stackTools = [
+      { slug: 'pagerduty', name: 'PagerDuty', role: 'On-Call & Paging', pillar: 'oncall', defaultSelected: true },
+      { slug: 'datadog', name: 'Datadog', role: 'APM, Logs & Metrics', pillar: 'observability', defaultSelected: true },
+      { slug: 'statuspage.io', name: 'Atlassian Statuspage', role: 'Status Pages', pillar: 'status', defaultSelected: true },
+      { slug: 'pingdom', name: 'Pingdom', role: 'Uptime Monitoring', pillar: 'monitoring', defaultSelected: true },
+      { slug: 'sentry', name: 'Sentry', role: 'Error Tracking', pillar: 'observability', defaultSelected: false },
+      { slug: 'opsgenie', name: 'Opsgenie', role: 'Alerting (Retiring)', pillar: 'oncall', defaultSelected: false },
+      { slug: 'grafana', name: 'Grafana Stack', role: 'Dashboards & Metrics', pillar: 'observability', defaultSelected: false },
+      { slug: 'incident.io', name: 'Incident.io', role: 'Incident Response', pillar: 'oncall', defaultSelected: false },
+      { slug: 'newrelic', name: 'New Relic', role: 'Full-Stack APM', pillar: 'observability', defaultSelected: false },
+      { slug: 'better-uptime', name: 'Better Stack', role: 'Uptime & Logs', pillar: 'monitoring', defaultSelected: false },
+    ];
+
+    const bentoScreens = [
+      {
+        href: '/product/monitoring',
+        eyebrow: 'Replaces Pingdom, Checkly & UptimeRobot',
+        title: 'Global & Private Synthetic Monitoring',
+        text: 'Run HTTP, API, SSL, DNS, TCP, and multi-step Playwright checks as often as every minute, globally or behind your firewall—auto-opening incidents with full evidence.',
+        mock: 'mock-detect',
+        span: 'lg:col-span-4',
+        frame: 'top-0 w-[45rem] scale-[0.5] sm:scale-[0.75] lg:scale-[0.9]',
+        crop: '-mt-[372px]',
+      },
+      {
+        href: '/product/status-page',
+        eyebrow: 'Replaces Statuspage & Instatus',
+        title: 'Auto-Updating Status Pages',
+        text: 'Unlimited public and SSO-protected private portals that stay synced directly with live monitors and incidents.',
+        mock: 'mock-communicate',
+        span: 'lg:col-span-2',
+        frame: 'top-5 w-[45rem] scale-[0.5] sm:scale-[0.75] lg:w-[28rem] lg:scale-[0.72]',
+        crop: '',
+      },
+      {
+        href: '/product/on-call',
+        eyebrow: 'Replaces PagerDuty, Opsgenie & Incident.io',
+        title: 'On-Call, Live Calls & War Rooms',
+        text: 'Rotations, escalations, live inbound call routing, Slack/Teams commands, and one shared incident timeline.',
+        mock: 'mock-respond',
+        span: 'lg:col-span-2',
+        frame: 'top-0 w-[45rem] scale-[0.5] sm:scale-[0.75] lg:w-[28rem] lg:scale-[0.72]',
+        crop: '-mt-[83px]',
+      },
+      {
+        href: '/product/observability',
+        eyebrow: 'Replaces Datadog, New Relic, Sentry & Grafana',
+        title: 'OpenTelemetry Logs, Metrics, Traces & Profiling',
+        text: 'Ingest standard OTLP telemetry with zero proprietary agent lock-in. Jump from a failing alert straight to the slow span, log line, and CPU flamegraph.',
+        mock: 'mock-diagnose',
+        span: 'lg:col-span-4',
+        frame: 'top-0 w-[45rem] scale-[0.5] sm:scale-[0.75] lg:scale-[0.9]',
+        crop: '-mt-[336px]',
+      },
+    ];
+  -%>
+
   <main id="main-content">
 
-  <!-- Hero -->
-  <div class="relative isolate bg-white overflow-hidden">
-    <div class="absolute inset-x-0 top-0 -z-10 h-[40rem] bg-[radial-gradient(55%_60%_at_50%_0%,rgba(16,185,129,0.09),transparent_70%)]" aria-hidden="true"></div>
-    <div class="py-24 sm:py-32">
-      <div class="mx-auto max-w-7xl px-6 lg:px-8">
-        <div class="mx-auto max-w-3xl text-center">
-          <div class="inline-flex items-center gap-2 rounded-full bg-gray-900 px-4 py-1.5 text-sm text-white mb-8">
-            <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor">
-              <path stroke-linecap="round" stroke-linejoin="round" d="M9 4.5v15m6-15v15m-10.875 0h15.75c.621 0 1.125-.504 1.125-1.125V5.625c0-.621-.504-1.125-1.125-1.125H4.125C3.504 4.5 3 5.004 3 5.625v12.75c0 .621.504 1.125 1.125 1.125z" />
-            </svg>
-            <span>Compare</span>
-          </div>
-          <h1 class="text-4xl font-semibold tracking-tight text-gray-900 sm:text-5xl lg:text-6xl lg:leading-[1.1]">
-            OneUptime vs the alternatives
+  <!-- Cinematic Hero + Interactive Stack Consolidator Stage -->
+  <section id="compare-index-hero" class="relative isolate overflow-hidden border-b border-gray-200/70 bg-white" aria-labelledby="compare-index-title">
+    <div class="absolute inset-x-0 top-0 -z-10 h-[36rem] bg-[radial-gradient(55%_60%_at_50%_0%,rgba(16,185,129,0.09),transparent_70%)]" aria-hidden="true"></div>
+    <div class="absolute inset-x-0 bottom-0 -z-10 h-[26rem] border-t border-gray-200/60 bg-gray-50 sm:h-[22rem] lg:h-[18rem]" aria-hidden="true"></div>
+    <div class="compare-spotlight-dots" data-compare-dots aria-hidden="true"></div>
+
+    <div class="mx-auto max-w-6xl px-6 pb-16 pt-8 sm:pt-12 lg:px-8 lg:pb-20 lg:pt-12">
+      <!-- Top Eyebrow -->
+      <div class="inline-flex items-center gap-2.5 rounded-full border border-gray-200/90 bg-white/90 px-3.5 py-1.5 text-xs font-medium text-gray-700 shadow-sm backdrop-blur-sm">
+        <span class="ou-pulse-dot h-2 w-2 rounded-full bg-emerald-500" aria-hidden="true"></span>
+        <span class="font-semibold text-gray-950">Compare OneUptime</span>
+        <span class="text-gray-300" aria-hidden="true">/</span>
+        <span class="text-gray-600"><%= compareCount %> head-to-head engineering guides</span>
+      </div>
+
+      <!-- Editorial Split Headline Row -->
+      <div class="mt-7 grid grid-cols-1 gap-y-7 lg:grid-cols-12 lg:items-end lg:gap-x-10">
+        <div class="lg:col-span-7">
+          <h1 id="compare-index-title" class="text-balance text-[2.75rem] font-semibold leading-[0.97] tracking-[-0.045em] text-gray-950 sm:text-[3.85rem] lg:text-[4.45rem]">
+            One AI-native platform. Zero tool sprawl<span class="sr-only">.</span><span class="ml-[0.06em] inline-block h-[0.15em] w-[0.15em] rounded-[0.02em] bg-[#7ed957]" aria-hidden="true"></span>
           </h1>
-          <p class="mt-6 text-lg leading-8 text-gray-600 max-w-2xl mx-auto">
-            One open-source platform for monitoring, status pages, on-call, and incident management. See how OneUptime compares against <%= compareCount %>+ tools teams use today.
+        </div>
+
+        <div class="lg:col-span-5">
+          <p class="text-[16.5px] leading-7 text-gray-600">
+            Stop jumping across five disconnected consoles during an outage. Compare OneUptime against <%= compareCount %> monitoring, observability, alerting, incident response, and status page tools—purely on architecture, depth, AI automation, and ownership.
           </p>
-          <div class="mt-10 flex flex-col sm:flex-row items-center justify-center gap-4">
-            <a href="/accounts/register" class="w-full sm:w-auto inline-flex items-center justify-center rounded-lg bg-gray-900 px-6 py-3 text-sm font-medium text-white shadow-sm transition-all hover:bg-gray-800">
+          <div class="mt-6 flex flex-col gap-2.5 sm:flex-row sm:items-center">
+            <a href="/accounts/register" class="group inline-flex h-11 items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-gray-950 px-5 text-sm font-semibold text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.12),0_1px_2px_rgba(16,24,40,0.24)] transition-colors hover:bg-gray-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gray-950">
               Sign up free — no credit card
-              <svg class="ml-2 h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M13 7l5 5m0 0l-5 5m5-5H6"></path></svg>
+              <svg class="h-4 w-4 flex-none transition-transform group-hover:translate-x-0.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M13.5 4.5 21 12m0 0-7.5 7.5M21 12H3"></path></svg>
             </a>
-            <a href="/pricing" class="w-full sm:w-auto inline-flex items-center justify-center rounded-lg bg-white px-6 py-3 text-sm font-medium text-gray-700 shadow-sm ring-1 ring-inset ring-gray-300 transition-all hover:bg-gray-50">
-              View pricing
+            <a href="/enterprise/demo" class="inline-flex h-11 items-center justify-center whitespace-nowrap rounded-lg bg-white px-5 text-sm font-semibold text-gray-900 shadow-sm ring-1 ring-inset ring-gray-900/15 transition hover:bg-gray-50 hover:ring-gray-900/25">
+              Book a demo
             </a>
+          </div>
+          <p class="mt-4 text-xs text-gray-500">Apache 2.0 Community Edition &middot; OpenTelemetry-native &middot; Cloud, Self-Hosted, or Air-Gapped</p>
+        </div>
+      </div>
+
+      <!-- INTERACTIVE STACK CONSOLIDATOR STAGE -->
+      <div class="relative mt-9 overflow-hidden rounded-2xl bg-gray-950 text-white shadow-[0_32px_80px_-24px_rgba(16,24,40,0.55)] ring-1 ring-inset ring-white/10" id="stack-consolidator">
+        <div class="pointer-events-none absolute inset-x-0 top-0 h-64 bg-[radial-gradient(60%_70%_at_80%_0%,rgba(16,185,129,0.16),transparent_65%),radial-gradient(50%_60%_at_15%_0%,rgba(99,102,241,0.16),transparent_65%)]" aria-hidden="true"></div>
+
+        <!-- Window Chrome Bar -->
+        <div class="relative flex flex-wrap items-center justify-between gap-3 border-b border-white/10 bg-white/[0.03] px-5 py-3.5">
+          <div class="flex items-center gap-3">
+            <div class="flex items-center gap-1.5" aria-hidden="true">
+              <span class="h-2.5 w-2.5 rounded-full bg-white/20"></span>
+              <span class="h-2.5 w-2.5 rounded-full bg-white/20"></span>
+              <span class="h-2.5 w-2.5 rounded-full bg-white/20"></span>
+            </div>
+            <span class="font-mono text-xs text-gray-400">interactive-stack-planner</span>
+            <span class="max-sm:hidden rounded-full bg-white/10 px-2.5 py-0.5 text-[11px] font-medium text-gray-300 sm:inline-flex">Click tools below to model your consolidation</span>
+          </div>
+
+          <div class="flex items-center gap-2.5">
+            <span id="stack-summary-badge" class="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 px-3 py-1 font-mono text-xs font-semibold text-emerald-300 ring-1 ring-inset ring-emerald-400/30">
+              4 tools &rarr; 1 platform
+            </span>
+            <button type="button" id="stack-reset-btn" class="rounded-md bg-white/[0.06] px-2.5 py-1 text-xs font-medium text-gray-300 ring-1 ring-inset ring-white/10 transition-colors hover:bg-white/10 hover:text-white">
+              Reset
+            </button>
+          </div>
+        </div>
+
+        <!-- 3-Column Interactive Consolidation Canvas -->
+        <div class="relative grid grid-cols-1 items-stretch gap-6 p-6 lg:grid-cols-12 lg:p-7">
+          <!-- Left: Tool Selector Grid -->
+          <div class="lg:col-span-5">
+            <div class="flex items-center justify-between">
+              <p class="text-xs font-semibold uppercase tracking-wider text-gray-400">1. Your current fragmented stack</p>
+              <span id="stack-selected-count" class="font-mono text-[11px] text-emerald-400">4 selected</span>
+            </div>
+            <div class="mt-3.5 grid grid-cols-2 gap-2" id="stack-tool-grid">
+              <% stackTools.forEach(function (tool) { -%>
+              <button
+                type="button"
+                data-stack-tool="<%= tool.slug %>"
+                data-stack-name="<%= tool.name %>"
+                data-stack-pillar="<%= tool.pillar %>"
+                aria-pressed="<%= tool.defaultSelected ? 'true' : 'false' %>"
+                class="flex items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-left transition-all <%= tool.defaultSelected ? 'bg-white/[0.11] text-white ring-1 ring-inset ring-emerald-400/50 shadow-sm' : 'bg-white/[0.03] text-gray-400 ring-1 ring-inset ring-white/10 hover:bg-white/[0.07] hover:text-gray-200' %>"
+              >
+                <span class="min-w-0">
+                  <span class="block truncate text-xs font-semibold <%= tool.defaultSelected ? 'text-white' : 'text-gray-300' %>" data-tool-label><%= tool.name %></span>
+                  <span class="block truncate text-[10.5px] text-gray-400"><%= tool.role %></span>
+                </span>
+                <span class="flex h-4 w-4 flex-none items-center justify-center rounded-full <%= tool.defaultSelected ? 'bg-emerald-500 text-gray-950' : 'border border-white/20 bg-transparent text-transparent' %>" data-tool-check aria-hidden="true">
+                  <svg class="h-2.5 w-2.5" fill="none" viewBox="0 0 24 24" stroke-width="3" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="m4.5 12.75 6 6 9-13.5" /></svg>
+                </span>
+              </button>
+              <% }); -%>
+            </div>
+          </div>
+
+          <!-- Center: Live Animated Bridge -->
+          <div class="flex flex-row items-center justify-center gap-3 py-1 lg:col-span-2 lg:flex-col lg:py-0">
+            <div class="h-px flex-1 bg-gradient-to-r from-transparent via-white/20 to-emerald-400/50 lg:h-16 lg:w-px lg:flex-none lg:bg-gradient-to-b" aria-hidden="true"></div>
+            <div class="flex flex-col items-center rounded-2xl bg-emerald-500/15 px-4 py-3 text-center ring-1 ring-inset ring-emerald-400/35">
+              <span id="stack-bridge-count" class="font-mono text-2xl font-bold leading-none text-white">4</span>
+              <span class="mt-1 text-[10px] font-semibold uppercase tracking-wider text-emerald-300">into one</span>
+              <svg class="mt-1.5 max-lg:hidden h-4 w-4 text-emerald-400 lg:block" fill="none" viewBox="0 0 24 24" stroke-width="2.2" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M13.5 4.5 21 12m0 0-7.5 7.5M21 12H3" /></svg>
+              <svg class="mt-1 h-4 w-4 text-emerald-400 lg:hidden" fill="none" viewBox="0 0 24 24" stroke-width="2.2" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M19.5 13.5 12 21m0 0-7.5-7.5M12 21V3" /></svg>
+            </div>
+            <div class="h-px flex-1 bg-gradient-to-l from-transparent via-white/20 to-emerald-400/50 lg:h-16 lg:w-px lg:flex-none lg:bg-gradient-to-t" aria-hidden="true"></div>
+          </div>
+
+          <!-- Right: Unified OneUptime Output -->
+          <div class="flex flex-col justify-between rounded-xl bg-gradient-to-b from-white/[0.06] to-white/[0.02] p-5 ring-1 ring-inset ring-white/10 lg:col-span-5">
+            <div>
+              <div class="flex items-center justify-between gap-2">
+                <div class="flex items-center gap-2">
+                  <span class="flex items-center gap-1 text-base font-semibold tracking-tight text-white">OneUptime<span class="mb-1 h-1.5 w-1.5 rounded-[1px] bg-[#7ed957]" aria-hidden="true"></span></span>
+                  <span class="rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10.5px] font-semibold text-emerald-300">Unified Core</span>
+                </div>
+                <span class="font-mono text-[11px] text-gray-400">30+ built-in products</span>
+              </div>
+
+              <!-- Live Architectural Outcomes -->
+              <div class="mt-4 grid grid-cols-2 gap-2.5">
+                <div class="rounded-lg bg-black/40 p-3 ring-1 ring-inset ring-white/[0.08]">
+                  <p class="text-[10px] font-semibold uppercase tracking-wider text-gray-400">Incident Consoles</p>
+                  <p id="stack-consoles-metric" class="mt-1 font-mono text-sm font-semibold text-white">4 UIs &rarr; <span class="text-emerald-400">1 timeline</span></p>
+                </div>
+                <div class="rounded-lg bg-black/40 p-3 ring-1 ring-inset ring-white/[0.08]">
+                  <p class="text-[10px] font-semibold uppercase tracking-wider text-gray-400">AI Resolution Loop</p>
+                  <p class="mt-1 font-mono text-sm font-semibold text-emerald-400">RCA + Fix PRs built in</p>
+                </div>
+              </div>
+
+              <!-- Unified Pillars -->
+              <div class="mt-4 grid grid-cols-2 gap-x-3 gap-y-2 text-xs text-gray-200">
+                <span class="flex items-center gap-1.5"><svg class="h-3.5 w-3.5 flex-none text-emerald-400" fill="none" viewBox="0 0 24 24" stroke-width="2.5" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="m4.5 12.75 6 6 9-13.5" /></svg>Global &amp; Private Probes</span>
+                <span class="flex items-center gap-1.5"><svg class="h-3.5 w-3.5 flex-none text-emerald-400" fill="none" viewBox="0 0 24 24" stroke-width="2.5" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="m4.5 12.75 6 6 9-13.5" /></svg>On-Call &amp; Live Calls</span>
+                <span class="flex items-center gap-1.5"><svg class="h-3.5 w-3.5 flex-none text-emerald-400" fill="none" viewBox="0 0 24 24" stroke-width="2.5" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="m4.5 12.75 6 6 9-13.5" /></svg>OTel Logs, Metrics &amp; Traces</span>
+                <span class="flex items-center gap-1.5"><svg class="h-3.5 w-3.5 flex-none text-emerald-400" fill="none" viewBox="0 0 24 24" stroke-width="2.5" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="m4.5 12.75 6 6 9-13.5" /></svg>Unlimited Status Pages</span>
+                <span class="flex items-center gap-1.5"><svg class="h-3.5 w-3.5 flex-none text-emerald-400" fill="none" viewBox="0 0 24 24" stroke-width="2.5" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="m4.5 12.75 6 6 9-13.5" /></svg>Error Tracking &amp; Profiling</span>
+                <span class="flex items-center gap-1.5"><svg class="h-3.5 w-3.5 flex-none text-emerald-400" fill="none" viewBox="0 0 24 24" stroke-width="2.5" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="m4.5 12.75 6 6 9-13.5" /></svg>Self-Hosted &amp; Air-Gapped</span>
+              </div>
+            </div>
+
+            <!-- Dynamic Deep Links to Selected Comparisons -->
+            <div class="mt-5 border-t border-white/10 pt-4">
+              <p class="text-[11px] font-semibold uppercase tracking-wider text-gray-400">Open your tailored comparisons</p>
+              <div id="stack-deep-links" class="mt-2.5 flex flex-wrap gap-2">
+                <a href="/compare/pagerduty" class="inline-flex items-center gap-1 rounded-lg bg-white/10 px-2.5 py-1.5 text-xs font-semibold text-white ring-1 ring-inset ring-white/15 transition-colors hover:bg-emerald-500/20 hover:text-emerald-200 hover:ring-emerald-400/40">vs PagerDuty &rarr;</a>
+                <a href="/compare/datadog" class="inline-flex items-center gap-1 rounded-lg bg-white/10 px-2.5 py-1.5 text-xs font-semibold text-white ring-1 ring-inset ring-white/15 transition-colors hover:bg-emerald-500/20 hover:text-emerald-200 hover:ring-emerald-400/40">vs Datadog &rarr;</a>
+                <a href="/compare/statuspage.io" class="inline-flex items-center gap-1 rounded-lg bg-white/10 px-2.5 py-1.5 text-xs font-semibold text-white ring-1 ring-inset ring-white/15 transition-colors hover:bg-emerald-500/20 hover:text-emerald-200 hover:ring-emerald-400/40">vs Atlassian Statuspage &rarr;</a>
+                <a href="/compare/pingdom" class="inline-flex items-center gap-1 rounded-lg bg-white/10 px-2.5 py-1.5 text-xs font-semibold text-white ring-1 ring-inset ring-white/15 transition-colors hover:bg-emerald-500/20 hover:text-emerald-200 hover:ring-emerald-400/40">vs Pingdom &rarr;</a>
+              </div>
+            </div>
           </div>
         </div>
       </div>
     </div>
+  </section>
+
+  <!-- Customer Social Proof Logo Roll -->
+  <div class="border-b border-gray-200/70">
+    <%- include('logo-roll') -%>
   </div>
 
-  <!-- Comparison groups -->
-  <section class="py-24 sm:py-32 bg-gray-50">
-    <div class="mx-auto max-w-7xl px-6 lg:px-8 space-y-16">
-      <% for(var g=0; g<compareGroups.length; g++) { %>
-      <div>
-        <h2 class="text-xl font-semibold tracking-tight text-gray-900 mb-6"><%= compareGroups[g].title %></h2>
-        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
-          <% for(var i=0; i<compareGroups[g].items.length; i++) { %>
-          <a href="/compare/<%= compareGroups[g].items[i].slug %>" class="group flex flex-col rounded-2xl bg-white p-6 ring-1 ring-gray-200 transition-all duration-300 hover:ring-gray-300 hover:shadow-[0_4px_16px_-4px_rgba(0,0,0,0.08)] hover:-translate-y-0.5">
-            <div class="flex items-center gap-3 mb-4">
-              <%# The tool's official mark in the page's grey, or its initials (Utils/CompareMark): its name is written beside it. %>
-              <%- include('Partials/integrations/mark', { mark: compareGroups[g].items[i].mark, size: 'md' }) -%>
-              <div class="min-w-0">
-                <p class="text-xs text-gray-400">OneUptime vs</p>
-                <h3 class="text-base font-semibold text-gray-900 truncate"><%= compareGroups[g].items[i].productName %></h3>
+  <!-- Asymmetric Product Visual Bento (Real Product Screens, Zero Generic Boxes) -->
+  <section class="border-b border-gray-200/70 bg-white py-20 sm:py-24" aria-labelledby="compare-bento-title">
+    <div class="mx-auto max-w-6xl px-6 lg:px-8">
+      <div class="max-w-3xl">
+        <p class="text-sm font-semibold text-emerald-600">Why teams consolidate</p>
+        <h2 id="compare-bento-title" class="mt-3 text-3xl font-semibold tracking-tight text-gray-950 sm:text-4xl">
+          Every reliability discipline in one workspace. <span class="text-gray-500">Zero brittle webhooks between vendors.</span>
+        </h2>
+      </div>
+
+      <div class="mt-12 grid grid-cols-1 gap-4 lg:grid-cols-6">
+        <% bentoScreens.forEach(function (card) { -%>
+        <a href="<%= card.href %>" class="group flex flex-col overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-[0_1px_3px_rgba(16,24,40,0.06)] transition-all hover:-translate-y-0.5 hover:border-gray-300 hover:shadow-[0_14px_34px_-16px_rgba(16,24,40,0.16)] <%= card.span %>">
+          <div class="relative h-48 overflow-hidden bg-gradient-to-b from-slate-50 to-white sm:h-64" aria-hidden="true">
+            <div class="pointer-events-none absolute left-5 origin-top-left select-none <%= card.frame %>">
+              <div class="<%= card.crop %>">
+                <%- include('./Partials/home-mocks/' + card.mock) -%>
               </div>
             </div>
-            <p class="text-sm text-gray-500 leading-relaxed flex-1"><%= compareGroups[g].items[i].tagline %></p>
-            <span class="mt-4 inline-flex items-center gap-1 text-sm font-medium text-gray-900">
-              Compare
-              <svg class="h-4 w-4 text-gray-400 transition-transform group-hover:translate-x-0.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7"></path></svg>
+            <div class="absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-white to-transparent"></div>
+          </div>
+          <div class="flex flex-1 flex-col border-t border-gray-100 p-6">
+            <p class="font-mono text-[11px] font-medium text-emerald-700"><%= card.eyebrow %></p>
+            <h3 class="mt-1.5 text-base font-semibold text-gray-950"><%= card.title %></h3>
+            <p class="mt-2 text-sm leading-6 text-gray-600"><%= card.text %></p>
+            <span class="mt-4 inline-flex items-center gap-1 text-sm font-semibold text-gray-950">
+              Explore product
+              <svg class="h-4 w-4 transition-transform group-hover:translate-x-0.5" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M13.5 4.5 21 12m0 0-7.5 7.5M21 12H3" /></svg>
             </span>
-          </a>
-          <% } %>
+          </div>
+        </a>
+        <% }); -%>
+      </div>
+    </div>
+  </section>
+
+  <!-- Interactive Comparison Directory -->
+  <section id="compare-directory" class="bg-gray-50/60 pb-24 pt-16 sm:pb-28 sm:pt-20" aria-labelledby="compare-directory-title">
+    <div class="mx-auto max-w-6xl px-6 lg:px-8">
+      <div class="flex flex-col gap-5 lg:flex-row lg:items-end lg:justify-between">
+        <div class="max-w-2xl">
+          <p class="text-sm font-semibold text-emerald-600">Head-to-head engineering guides</p>
+          <h2 id="compare-directory-title" class="mt-2.5 text-3xl font-semibold tracking-tight text-gray-950 sm:text-4xl">
+            Pick the tool you run today. <span class="text-gray-500">See every architectural gap.</span>
+          </h2>
+        </div>
+
+        <!-- Search Box with Keyboard Hint -->
+        <div class="w-full lg:w-80">
+          <label for="compare-search" class="sr-only">Filter comparison tools</label>
+          <div class="relative">
+            <svg class="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="m21 21-5.197-5.197m0 0A7.5 7.5 0 1 0 5.196 5.196a7.5 7.5 0 0 0 10.607 10.607Z" /></svg>
+            <input
+              type="search"
+              id="compare-search"
+              placeholder="Search 29 tools (PagerDuty, Datadog...)"
+              autocomplete="off"
+              class="w-full rounded-xl border border-gray-200 bg-white py-2.5 pl-10 pr-12 text-sm text-gray-900 shadow-sm placeholder:text-gray-400 focus:border-gray-950 focus:outline-none focus:ring-2 focus:ring-gray-950/10"
+            />
+            <kbd class="pointer-events-none absolute right-3 top-1/2 max-sm:hidden -translate-y-1/2 rounded border border-gray-200 bg-gray-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-gray-400 sm:inline-block">/</kbd>
+          </div>
         </div>
       </div>
-      <% } %>
+
+      <!-- Sticky Category Filter Strip -->
+      <div class="mt-7 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-gray-200/80 bg-white p-2 shadow-sm">
+        <div class="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="Filter comparisons by category" id="compare-category-tabs">
+          <button
+            type="button"
+            role="tab"
+            aria-selected="true"
+            data-filter-group="all"
+            class="inline-flex items-center gap-2 rounded-xl bg-gray-950 px-3.5 py-2 text-xs font-semibold text-white transition-colors"
+          >
+            All tools
+            <span class="rounded-full bg-white/15 px-1.5 py-0.5 font-mono text-[10px] text-gray-200"><%= compareCount %></span>
+          </button>
+          <% compareGroups.forEach(function (group) {
+            const groupKey = group.key || group.title.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+          -%>
+          <button
+            type="button"
+            role="tab"
+            aria-selected="false"
+            data-filter-group="<%= groupKey %>"
+            class="inline-flex items-center gap-2 rounded-xl bg-transparent px-3.5 py-2 text-xs font-semibold text-gray-600 transition-colors hover:bg-gray-100 hover:text-gray-950"
+          >
+            <%= group.title %>
+            <span class="rounded-full bg-gray-100 px-1.5 py-0.5 font-mono text-[10px] text-gray-500"><%= group.items.length %></span>
+          </button>
+          <% }); -%>
+        </div>
+
+        <span id="compare-results-count" class="max-sm:hidden px-3 font-mono text-xs text-gray-500 sm:inline-block">Showing <%= compareCount %> of <%= compareCount %></span>
+      </div>
+
+      <!-- Empty Search State -->
+      <div id="compare-empty-state" class="mt-10 hidden rounded-2xl border border-dashed border-gray-300 bg-white p-12 text-center">
+        <p class="text-base font-semibold text-gray-950">No matching comparison found</p>
+        <p class="mt-1.5 text-sm text-gray-500">Try searching for PagerDuty, Datadog, Grafana, Opsgenie, Statuspage, or Sentry.</p>
+        <button type="button" id="compare-reset-filter" class="mt-4 inline-flex items-center rounded-lg bg-gray-950 px-4 py-2 text-xs font-semibold text-white hover:bg-gray-800">Show all <%= compareCount %> comparisons</button>
+      </div>
+
+      <!-- Categorized Comparison Groups -->
+      <div class="mt-12 space-y-14" id="compare-groups-container">
+        <% compareGroups.forEach(function (group) {
+          const groupKey = group.key || group.title.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+        -%>
+        <div data-compare-group="<%= groupKey %>">
+          <div class="flex flex-col gap-1 border-b border-gray-200/80 pb-4 sm:flex-row sm:items-end sm:justify-between">
+            <div>
+              <h3 class="text-xl font-semibold tracking-tight text-gray-950"><%= group.title %></h3>
+              <% if (group.subtitle) { %>
+              <p class="mt-1 text-sm text-gray-500"><%= group.subtitle %></p>
+              <% } %>
+            </div>
+            <span class="font-mono text-xs font-medium text-gray-400"><%= group.items.length %> guides</span>
+          </div>
+
+          <div class="mt-6 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            <% group.items.forEach(function (item) {
+              const searchBlob = [item.productName, item.slug, item.competitorArchetype || '', item.tagline || '', (item.cardHighlights || []).join(' ')].join(' ').toLowerCase();
+            -%>
+            <a
+              href="/compare/<%= item.slug %>"
+              data-compare-card
+              data-group="<%= groupKey %>"
+              data-search="<%= searchBlob %>"
+              class="group flex flex-col justify-between rounded-2xl border border-gray-200/90 bg-white p-6 shadow-[0_1px_2px_rgba(16,24,40,0.04)] transition-all duration-200 hover:-translate-y-0.5 hover:border-gray-300 hover:shadow-[0_16px_36px_-18px_rgba(16,24,40,0.16)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gray-950"
+            >
+              <div>
+                <div class="flex items-start justify-between gap-3">
+                  <div class="flex items-center gap-3.5">
+                    <%- include('Partials/integrations/mark', { mark: item.mark, size: 'md' }) -%>
+                    <div class="min-w-0">
+                      <p class="font-mono text-[10px] font-semibold uppercase tracking-wider text-gray-400">OneUptime vs</p>
+                      <h4 class="truncate text-base font-semibold tracking-tight text-gray-950"><%= item.productName %></h4>
+                    </div>
+                  </div>
+                  <span class="flex h-7 w-7 flex-none items-center justify-center rounded-full bg-gray-50 text-gray-400 ring-1 ring-inset ring-gray-200/80 transition-all group-hover:bg-gray-950 group-hover:text-white group-hover:ring-gray-950" aria-hidden="true">
+                    <svg class="h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5" fill="none" viewBox="0 0 24 24" stroke-width="2.2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M13.5 4.5 21 12m0 0-7.5 7.5M21 12H3" /></svg>
+                  </span>
+                </div>
+
+                <% if (item.competitorArchetype) { %>
+                <p class="mt-3 inline-flex rounded-md bg-gray-100 px-2 py-0.5 text-[11px] font-medium text-gray-600"><%= item.competitorArchetype %></p>
+                <% } %>
+
+                <p class="mt-3 line-clamp-3 text-sm leading-6 text-gray-600"><%= item.tagline %></p>
+              </div>
+
+              <div class="mt-5">
+                <% if (item.cardHighlights && item.cardHighlights.length) { %>
+                <div class="flex flex-wrap gap-1.5">
+                  <% item.cardHighlights.slice(0, 2).forEach(function (chip) { -%>
+                  <span class="inline-flex items-center gap-1 rounded-md bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700 ring-1 ring-inset ring-emerald-200/80">
+                    <svg class="h-3 w-3 flex-none text-emerald-600" fill="none" viewBox="0 0 24 24" stroke-width="2.5" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="m4.5 12.75 6 6 9-13.5" /></svg>
+                    <%= chip %>
+                  </span>
+                  <% }); -%>
+                </div>
+                <% } %>
+
+                <div class="mt-4 flex items-center justify-between border-t border-gray-100 pt-3.5 text-xs font-semibold text-gray-950">
+                  <span>Full engineering breakdown</span>
+                  <span class="font-mono text-[11px] font-medium text-emerald-600">6/6 OneUptime</span>
+                </div>
+              </div>
+            </a>
+            <% }); -%>
+          </div>
+        </div>
+        <% }); -%>
+      </div>
+    </div>
+  </section>
+
+  <!-- Live Platform Preview (Dark Editorial Showcase) -->
+  <section class="relative isolate overflow-hidden bg-gray-950 py-20 sm:py-28" aria-labelledby="compare-index-preview-title">
+    <div class="absolute inset-x-0 top-0 -z-10 h-[36rem] bg-[radial-gradient(55%_60%_at_75%_0%,rgba(99,102,241,0.18),transparent_70%),radial-gradient(45%_50%_at_15%_15%,rgba(16,185,129,0.14),transparent_70%)]" aria-hidden="true"></div>
+    <div class="mx-auto max-w-6xl px-6 lg:px-8">
+      <div class="max-w-3xl">
+        <p class="text-sm font-semibold text-emerald-400">Inside OneUptime</p>
+        <h2 id="compare-index-preview-title" class="mt-3 text-3xl font-semibold tracking-tight text-white sm:text-4xl">
+          From slow OpenTelemetry trace to reviewed GitHub fix PR. <span class="text-gray-400">In one unified workspace.</span>
+        </h2>
+        <p class="mt-4 text-base leading-7 text-gray-400">
+          Point tools stop halfway—alerting without telemetry, tracing without on-call, or status pages without live monitors. OneUptime connects every signal so engineers resolve incidents in minutes.
+        </p>
+      </div>
+
+      <div class="mt-12 grid grid-cols-1 items-start gap-8 lg:grid-cols-12">
+        <div class="lg:col-span-7">
+          <p class="mb-3 flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-gray-400">
+            <span class="flex h-5 w-5 items-center justify-center rounded-full bg-white/10 font-mono text-[10px] text-emerald-300">1</span>
+            OpenTelemetry Trace Waterfall — pinpoints 1.94 s stuck in pg.pool.connect
+          </p>
+          <%- include('./Partials/home-mocks/mock-diagnose') -%>
+
+          <div class="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div class="rounded-xl bg-white/[0.04] p-4 ring-1 ring-inset ring-white/10">
+              <p class="text-xs font-semibold text-emerald-400">Zero proprietary agents</p>
+              <p class="mt-1 text-xs leading-relaxed text-gray-400">Ingest standard OTLP traces, logs, metrics, and profiles without vendor SDK lock-in.</p>
+            </div>
+            <div class="rounded-xl bg-white/[0.04] p-4 ring-1 ring-inset ring-white/10">
+              <p class="text-xs font-semibold text-sky-400">Shared incident timeline</p>
+              <p class="mt-1 text-xs leading-relaxed text-gray-400">Jump straight from a failing monitor check or on-call page to the exact slow span.</p>
+            </div>
+            <div class="rounded-xl bg-white/[0.04] p-4 ring-1 ring-inset ring-white/10">
+              <p class="text-xs font-semibold text-indigo-300">Deploy anywhere</p>
+              <p class="mt-1 text-xs leading-relaxed text-gray-400">Run on OneUptime Cloud, self-host with Helm or Docker, or deploy fully air-gapped.</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="lg:col-span-5">
+          <p class="mb-3 flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-gray-400">
+            <span class="flex h-5 w-5 items-center justify-center rounded-full bg-white/10 font-mono text-[10px] text-indigo-300">2</span>
+            OneUptime AI — cites live evidence &amp; opens pull request #482
+          </p>
+          <div class="overflow-hidden rounded-xl bg-white shadow-[0_24px_60px_-20px_rgba(0,0,0,0.5)] ring-1 ring-gray-900/10">
+            <%- include('./Partials/home-mocks/mock-autofix') -%>
+            <%- include('./Partials/home-mocks/mock-fix-pr') -%>
+          </div>
+        </div>
+      </div>
     </div>
   </section>
 
@@ -85,6 +505,235 @@
   </main>
   <%- include('footer') -%>
 
-</body>
+  <script>
+  (function () {
+    // 1. Pointer spotlight on hero dots (respects reduced motion and touch devices)
+    const hero = document.getElementById('compare-index-hero');
+    const dots = hero ? hero.querySelector('[data-compare-dots]') : null;
+    if (dots && window.matchMedia && window.requestAnimationFrame) {
+      const finePointer = window.matchMedia('(hover: hover) and (pointer: fine)');
+      const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+      if (finePointer.matches && !reducedMotion.matches) {
+        const spacing = 22;
+        const follow = 0.2;
+        let targetX = 0, targetY = 0, x = 0, y = 0, half = 0, lit = false, frame = 0, lastAt = 0;
+        const draw = function () {
+          const left = Math.round(x - half);
+          const top = Math.round(y - half);
+          dots.style.transform = 'translate3d(' + left + 'px, ' + top + 'px, 0)';
+          dots.style.backgroundPosition = -(((left % spacing) + spacing) % spacing) + 'px ' + -(((top % spacing) + spacing) % spacing) + 'px';
+        };
+        const tick = function (now) {
+          frame = 0;
+          const dt = Math.min(Math.max(now - lastAt, 0), 100);
+          const pull = 1 - Math.pow(1 - follow, dt / (1000 / 60));
+          lastAt = now;
+          x += (targetX - x) * pull;
+          y += (targetY - y) * pull;
+          draw();
+          if (Math.abs(targetX - x) > 0.5 || Math.abs(targetY - y) > 0.5) {
+            frame = requestAnimationFrame(tick);
+          }
+        };
+        hero.addEventListener('pointermove', function (e) {
+          const rect = hero.getBoundingClientRect();
+          half = dots.offsetWidth / 2;
+          targetX = e.clientX - rect.left;
+          targetY = e.clientY - rect.top;
+          if (!lit) {
+            x = targetX;
+            y = targetY;
+            draw();
+            lit = true;
+            dots.classList.add('is-lit');
+          }
+          if (!frame) {
+            lastAt = performance.now();
+            frame = requestAnimationFrame(tick);
+          }
+        });
+        hero.addEventListener('pointerleave', function () {
+          lit = false;
+          dots.classList.remove('is-lit');
+        });
+      }
+    }
 
+    // 2. Interactive Stack Consolidator
+    const toolGrid = document.getElementById('stack-tool-grid');
+    const summaryBadge = document.getElementById('stack-summary-badge');
+    const selectedCountEl = document.getElementById('stack-selected-count');
+    const bridgeCountEl = document.getElementById('stack-bridge-count');
+    const consolesMetricEl = document.getElementById('stack-consoles-metric');
+    const deepLinksEl = document.getElementById('stack-deep-links');
+    const stackResetBtn = document.getElementById('stack-reset-btn');
+
+    if (toolGrid) {
+      const toolButtons = Array.from(toolGrid.querySelectorAll('[data-stack-tool]'));
+      const defaultSelectedSlugs = ['pagerduty', 'datadog', 'statuspage.io', 'pingdom'];
+
+      function setButtonState(btn, selected) {
+        btn.setAttribute('aria-pressed', selected ? 'true' : 'false');
+        const label = btn.querySelector('[data-tool-label]');
+        const check = btn.querySelector('[data-tool-check]');
+        if (selected) {
+          btn.classList.remove('bg-white/[0.03]', 'text-gray-400', 'ring-white/10', 'hover:bg-white/[0.07]', 'hover:text-gray-200');
+          btn.classList.add('bg-white/[0.11]', 'text-white', 'ring-emerald-400/50', 'shadow-sm');
+          if (label) { label.classList.remove('text-gray-300'); label.classList.add('text-white'); }
+          if (check) { check.classList.remove('border', 'border-white/20', 'bg-transparent', 'text-transparent'); check.classList.add('bg-emerald-500', 'text-gray-950'); }
+        } else {
+          btn.classList.remove('bg-white/[0.11]', 'text-white', 'ring-emerald-400/50', 'shadow-sm');
+          btn.classList.add('bg-white/[0.03]', 'text-gray-400', 'ring-white/10', 'hover:bg-white/[0.07]', 'hover:text-gray-200');
+          if (label) { label.classList.remove('text-white'); label.classList.add('text-gray-300'); }
+          if (check) { check.classList.remove('bg-emerald-500', 'text-gray-950'); check.classList.add('border', 'border-white/20', 'bg-transparent', 'text-transparent'); }
+        }
+      }
+
+      function renderConsolidation() {
+        const active = toolButtons.filter(function (b) { return b.getAttribute('aria-pressed') === 'true'; });
+        const count = active.length;
+        if (summaryBadge) summaryBadge.textContent = count + (count === 1 ? ' tool' : ' tools') + ' → 1 platform';
+        if (selectedCountEl) selectedCountEl.textContent = count + ' selected';
+        if (bridgeCountEl) bridgeCountEl.textContent = String(count);
+        if (consolesMetricEl) {
+          consolesMetricEl.innerHTML = count + (count === 1 ? ' UI' : ' UIs') + ' &rarr; <span class="text-emerald-400">1 timeline</span>';
+        }
+        if (deepLinksEl) {
+          deepLinksEl.textContent = '';
+          if (count === 0) {
+            const msg = document.createElement('span');
+            msg.className = 'text-xs text-gray-400';
+            msg.textContent = 'Select any tool on the left to generate tailored comparison links.';
+            deepLinksEl.appendChild(msg);
+          } else {
+            active.forEach(function (btn) {
+              const slug = btn.getAttribute('data-stack-tool');
+              const name = btn.getAttribute('data-stack-name');
+              const a = document.createElement('a');
+              a.href = '/compare/' + slug;
+              a.className = 'inline-flex items-center gap-1 rounded-lg bg-white/10 px-2.5 py-1.5 text-xs font-semibold text-white ring-1 ring-inset ring-white/15 transition-colors hover:bg-emerald-500/20 hover:text-emerald-200 hover:ring-emerald-400/40';
+              a.textContent = 'vs ' + name + ' →';
+              deepLinksEl.appendChild(a);
+            });
+          }
+        }
+      }
+
+      toolGrid.addEventListener('click', function (e) {
+        const btn = e.target.closest('[data-stack-tool]');
+        if (!btn) return;
+        const next = btn.getAttribute('aria-pressed') !== 'true';
+        setButtonState(btn, next);
+        renderConsolidation();
+      });
+
+      if (stackResetBtn) {
+        stackResetBtn.addEventListener('click', function () {
+          toolButtons.forEach(function (btn) {
+            const slug = btn.getAttribute('data-stack-tool');
+            setButtonState(btn, defaultSelectedSlugs.indexOf(slug) !== -1);
+          });
+          renderConsolidation();
+        });
+      }
+    }
+
+    // 3. Directory Live Search + Category Tabs + "/" Keyboard Shortcut
+    const searchInput = document.getElementById('compare-search');
+    const tabContainer = document.getElementById('compare-category-tabs');
+    const groups = Array.from(document.querySelectorAll('[data-compare-group]'));
+    const cards = Array.from(document.querySelectorAll('[data-compare-card]'));
+    const emptyState = document.getElementById('compare-empty-state');
+    const resetBtn = document.getElementById('compare-reset-filter');
+    const resultsCountEl = document.getElementById('compare-results-count');
+
+    if (cards.length) {
+      let activeGroup = 'all';
+      let query = '';
+
+      function updateFilter() {
+        let totalVisible = 0;
+        const q = query.trim().toLowerCase();
+
+        if (tabContainer) {
+          tabContainer.querySelectorAll('[data-filter-group]').forEach(function (btn) {
+            const isActive = btn.getAttribute('data-filter-group') === activeGroup;
+            btn.setAttribute('aria-selected', isActive ? 'true' : 'false');
+            const badge = btn.querySelector('span');
+            if (isActive) {
+              btn.classList.remove('bg-transparent', 'text-gray-600', 'hover:bg-gray-100', 'hover:text-gray-950');
+              btn.classList.add('bg-gray-950', 'text-white');
+              if (badge) { badge.classList.remove('bg-gray-100', 'text-gray-500'); badge.classList.add('bg-white/15', 'text-gray-200'); }
+            } else {
+              btn.classList.remove('bg-gray-950', 'text-white');
+              btn.classList.add('bg-transparent', 'text-gray-600', 'hover:bg-gray-100', 'hover:text-gray-950');
+              if (badge) { badge.classList.remove('bg-white/15', 'text-gray-200'); badge.classList.add('bg-gray-100', 'text-gray-500'); }
+            }
+          });
+        }
+
+        groups.forEach(function (groupEl) {
+          const groupKey = groupEl.getAttribute('data-compare-group');
+          const groupCards = Array.from(groupEl.querySelectorAll('[data-compare-card]'));
+          let visibleInGroup = 0;
+
+          groupCards.forEach(function (card) {
+            const matchesGroup = activeGroup === 'all' || groupKey === activeGroup;
+            const blob = card.getAttribute('data-search') || '';
+            const matchesQuery = !q || blob.indexOf(q) !== -1;
+            const visible = matchesGroup && matchesQuery;
+            card.classList.toggle('hidden', !visible);
+            if (visible) {
+              visibleInGroup++;
+              totalVisible++;
+            }
+          });
+
+          groupEl.classList.toggle('hidden', visibleInGroup === 0);
+        });
+
+        if (emptyState) {
+          emptyState.classList.toggle('hidden', totalVisible > 0);
+        }
+        if (resultsCountEl) {
+          resultsCountEl.textContent = 'Showing ' + totalVisible + ' of ' + cards.length;
+        }
+      }
+
+      if (tabContainer) {
+        tabContainer.addEventListener('click', function (e) {
+          const btn = e.target.closest('[data-filter-group]');
+          if (!btn) return;
+          activeGroup = btn.getAttribute('data-filter-group') || 'all';
+          updateFilter();
+        });
+      }
+
+      if (searchInput) {
+        searchInput.addEventListener('input', function () {
+          query = searchInput.value || '';
+          updateFilter();
+        });
+
+        document.addEventListener('keydown', function (e) {
+          if (e.key === '/' && document.activeElement !== searchInput && !/INPUT|TEXTAREA|SELECT/.test((document.activeElement && document.activeElement.tagName) || '')) {
+            e.preventDefault();
+            searchInput.focus();
+            searchInput.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          }
+        });
+      }
+
+      if (resetBtn) {
+        resetBtn.addEventListener('click', function () {
+          activeGroup = 'all';
+          query = '';
+          if (searchInput) searchInput.value = '';
+          updateFilter();
+        });
+      }
+    }
+  })();
+  </script>
+</body>
 </html>

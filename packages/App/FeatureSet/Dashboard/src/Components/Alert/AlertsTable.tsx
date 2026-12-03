@@ -85,7 +85,10 @@ import {
   CreatedRecordKind,
   getCreateFromRecordQuery,
 } from "../CreateFromRecord/CreateFromRecord";
+import { getRouteWithComposerOpen } from "../EventNotes/EventNotesUtil";
 import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
+
+const ACTIVE_QUEUE_POLL_INTERVAL_IN_MS: number = 20000;
 
 export interface ComponentProps {
   query?: Query<Alert> | undefined;
@@ -106,6 +109,11 @@ export interface ComponentProps {
    * own, so this replaces the create values it used to take and never used.
    */
   createFrom?: CreateFromRecordAddress | undefined;
+  /*
+   * Active triage queue ("Active Alerts"): enables direct 1-click Acknowledge
+   * on unacknowledged rows and visibility-aware live refresh.
+   */
+  isActiveQueue?: boolean | undefined;
 }
 
 /*
@@ -228,6 +236,21 @@ const AlertsTable: FunctionComponent<ComponentProps> = (
   } = useEventStateActions<Alert>({
     kind: EventStateKind.Alert,
     states: alertStates,
+    isInstantRowAcknowledge: props.isActiveQueue,
+    getAddNoteRoute: props.isActiveQueue
+      ? (alert: Alert): Route | null => {
+          if (!alert.id) {
+            return null;
+          }
+
+          return getRouteWithComposerOpen(
+            RouteUtil.populateRouteParams(
+              RouteMap[PageMap.ALERT_VIEW_INTERNAL_NOTE] as Route,
+              { modelId: alert.id },
+            ),
+          );
+        }
+      : undefined,
   });
 
   // Change Severity: the alert's Edit form's severity, from the list.
@@ -687,6 +710,9 @@ const AlertsTable: FunctionComponent<ComponentProps> = (
         }}
         noItemsMessage={props.noItemsMessage}
         showRefreshButton={true}
+        livePollIntervalInMs={
+          props.isActiveQueue ? ACTIVE_QUEUE_POLL_INTERVAL_IN_MS : undefined
+        }
         searchableFields={["title", "description"]}
         showViewIdButton={true}
         saveFilterProps={props.saveFilterProps}
@@ -934,7 +960,7 @@ const AlertsTable: FunctionComponent<ComponentProps> = (
               if (item["alertSeverity"]) {
                 return (
                   <Pill
-                    isMinimal={false}
+                    isMinimal={true}
                     color={item.alertSeverity.color || Black}
                     text={item.alertSeverity.name || "Unknown"}
                     isUserContent={isRecordNameAsWritten(

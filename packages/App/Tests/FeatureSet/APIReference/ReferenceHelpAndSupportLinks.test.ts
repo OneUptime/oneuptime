@@ -62,7 +62,7 @@ const INTRODUCTION: PageFixture = PAGE_FIXTURES["introduction"]!;
 
 // The top bar's links, as drawn (the nav before the sign-in button).
 const topBarOf: (html: string) => string = (html: string): string => {
-  const start: number = html.indexOf('<nav class="max-xl:hidden xl:block"');
+  const start: number = html.indexOf('<nav class="max-lg:hidden lg:block"');
   const end: number = html.indexOf("</nav>", start);
 
   return start >= 0 && end > start ? html.slice(start, end) : "";

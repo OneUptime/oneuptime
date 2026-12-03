@@ -1582,4 +1582,14 @@ describe("A project's SSO sign-in link", () => {
     expect(await screen.findByLabelText("Email")).toBeTruthy();
     expect(mockNavigation.navigate).not.toHaveBeenCalled();
   });
+
+  test("surfaces unexpected errors thrown during SSO session startup", async () => {
+    globalDiscovery().mockResolvedValue(found([globalProvider()]));
+    authSession().mockRejectedValue(new Error("Browser unavailable"));
+
+    await renderScreen();
+    await fireEvent.press(await screen.findByLabelText("Acme Corporate SAML"));
+
+    expect(await screen.findByText("Browser unavailable")).toBeTruthy();
+  });
 });

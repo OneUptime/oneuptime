@@ -1,5 +1,6 @@
 import * as grpc from "@grpc/grpc-js";
 import {
+  GRPC_INGEST_UNAVAILABLE_MESSAGE,
   INVALID_INGESTION_TOKEN_MESSAGE,
   startGrpcServer,
 } from "../../FeatureSet/Telemetry/GrpcServer";
@@ -330,13 +331,13 @@ describe.each(signals)(
       },
     );
 
-    test("keeps an auth-backend failure non-retryable and out of the queue", async () => {
+    test("returns sanitized UNAVAILABLE on transient auth-backend failure instead of silently dropping data", async () => {
       /*
-       * handleExport's terminal catch also covers authenticateGrpcRequest. Only
-       * the enqueue maps to a retryable UNAVAILABLE: a Postgres or billing
-       * outage answered that way would have every exporter retry an
-       * already-degraded auth backend, uncached, on a port with no per-key
-       * rate limit. It stays a silent success, and the error stays logged.
+       * A transient Postgres/Redis failure during key lookup or budget checks
+       * must return retryable UNAVAILABLE so OTLP/gRPC exporters retain and
+       * retry the batch with exponential backoff rather than dropping it
+       * behind a false OK (#12030). The error stays logged and is never
+       * leaked in status details.
        */
       (
         TelemetryIngestionKeyService.getPolicyFromSecretKey as jest.Mock
@@ -355,7 +356,17 @@ describe.each(signals)(
         );
       });
       expect(callback).toHaveBeenCalledTimes(1);
-      expect(callback).toHaveBeenCalledWith(null, {});
+      expect(callback).toHaveBeenCalledWith(
+        expect.objectContaining({
+          code: grpc.status.UNAVAILABLE,
+          details: GRPC_INGEST_UNAVAILABLE_MESSAGE,
+        }),
+        undefined,
+      );
+      const error: grpc.ServiceError = callback.mock.calls[0]![0];
+      expect(error.message).toBe(GRPC_INGEST_UNAVAILABLE_MESSAGE);
+      expect(error.metadata).toBeInstanceOf(grpc.Metadata);
+      expect(error.metadata.getMap()).toEqual({});
       expect(queue).not.toHaveBeenCalled();
       expect(loggedText()).toContain("private-payload-and-backend-error");
       expect(loggedText()).not.toContain("must-not-be-logged");

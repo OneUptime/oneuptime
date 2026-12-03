@@ -296,8 +296,10 @@ COPY ./ee /usr/src/ee
 # Type-check the ee server, as `npm run compile` does for core: the image runs
 # the JavaScript compiled below without checking it, so this is the only type
 # check ee gets in the image. The ee UI is type-checked in CI (compile-ee), just
-# as the image never type-checks the frontends either.
-RUN ./node_modules/.bin/tsc -p tsconfig.json
+# as the image never type-checks the frontends either. Give tsc the same 8 GiB
+# heap that ee/package.json and packages/App/package.json use: ee/Server
+# reaches Common/Server and outgrows Node's default 4 GiB heap.
+RUN NODE_OPTIONS="--max-old-space-size=8192${NODE_OPTIONS:+ $NODE_OPTIONS}" ./node_modules/.bin/tsc -p tsconfig.json
 WORKDIR /usr/src/app
 # Rebuild ONLY the two frontends that have an Enterprise UI.
 # ONEUPTIME_EDITION=enterprise turns a missing ee plugin into a build error

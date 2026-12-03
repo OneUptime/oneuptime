@@ -1466,4 +1466,20 @@ describe("Monitor detail in light and dark appearance", () => {
     openUrlSpy.mockRestore();
     shareSpy.mockRestore();
   });
+
+  test("Manual and archived monitors hide Pause Monitoring", async () => {
+    mockMonitorQuery.current = queryState<MonitorItem>({
+      data: makeMonitor({ monitorType: "Manual" }),
+    });
+    await renderScreen("light");
+    expect(screen.queryByTestId("monitor-toggle-active-monitoring")).toBeNull();
+    expect(screen.getByTestId("monitor-declare-incident-button")).toBeTruthy();
+
+    mockMonitorQuery.current = queryState<MonitorItem>({
+      data: makeMonitor({ isArchived: true }),
+    });
+    await renderScreen("light");
+    expect(screen.queryByTestId("monitor-toggle-active-monitoring")).toBeNull();
+    expect(screen.queryByTestId("monitor-declare-incident-button")).toBeNull();
+  });
 });

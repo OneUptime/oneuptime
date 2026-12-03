@@ -19,9 +19,13 @@ import { Mock } from "jest-mock";
 import React from "react";
 import Route from "../../../Types/API/Route";
 import IconProp from "../../../Types/Icon/IconProp";
+import { MATCHED_TEXT_MARK_CLASS_NAME } from "../../../UI/Components/CommandPalette/MatchedText";
 import { MoreMenuItem } from "../../../UI/Components/Navbar/NavBar";
-import NavBarMenuModal from "../../../UI/Components/Navbar/NavBarMenuModal";
+import NavBarMenuModal, {
+  PRODUCT_PIN_BUTTON_TEST_ID,
+} from "../../../UI/Components/Navbar/NavBarMenuModal";
 import Navigation from "../../../UI/Utils/Navigation";
+import Toast from "../../../UI/Utils/Toast";
 
 jest.mock("../../../UI/Utils/Translation", () => {
   return {
@@ -522,6 +526,322 @@ describe.each(MENU_KINDS)(
       fireEvent.click(action);
       expect(onClose).toHaveBeenCalledTimes(1);
       expect(onAction).toHaveBeenCalledWith("INC-42");
+    });
+
+    test("ranks title matches first, surfaces their category and selects them for Enter", () => {
+      const onClose: Mock<() => void> = jest.fn<() => void>();
+      const catalog: Array<MoreMenuItem> = [
+        {
+          title: "Metrics",
+          description: "Monitor system metrics across your services.",
+          route: new Route("/products/metrics"),
+          icon: IconProp.ChartBar,
+          category: "Observability",
+        },
+        {
+          title: "Traces",
+          description: "Track requests across your services.",
+          route: new Route("/products/traces"),
+          icon: IconProp.Logs,
+          category: "Observability",
+        },
+        {
+          title: "Hosts",
+          description: "Server health.",
+          route: new Route("/products/hosts"),
+          icon: IconProp.Server,
+          category: "Infrastructure",
+          hub: { id: "hosts-and-network", title: "Hosts & Network" },
+        },
+        {
+          title: "Network",
+          description: "Monitor network devices via SNMP.",
+          route: new Route("/products/network"),
+          icon: IconProp.Globe,
+          category: "Infrastructure",
+          hub: { id: "hosts-and-network", title: "Hosts & Network" },
+        },
+        {
+          title: "App Platforms",
+          description: "Monitor apps on managed platforms.",
+          route: new Route("/products/app-platforms"),
+          icon: IconProp.Cloud,
+          category: "Cloud",
+        },
+        {
+          title: "Services",
+          description: "Catalog every service you run.",
+          route: new Route("/products/services"),
+          icon: IconProp.Cube,
+          category: "Resources",
+        },
+        {
+          title: "Forms",
+          description: "Intake forms for incidents.",
+          route: new Route("/products/forms"),
+          icon: IconProp.Document,
+          category: "Automation",
+        },
+      ];
+
+      renderMenu(catalog, onClose);
+
+      // Exact title match surfaces Resources above Observability.
+      queryFor("services");
+      expect(
+        screen
+          .getAllByRole("heading", { level: 3 })
+          .map((h: HTMLElement): string | null => {
+            return h.textContent;
+          }),
+      ).toEqual(["Resources", "Observability"]);
+      expect(resultTitles()).toEqual(["Services", "Metrics", "Traces"]);
+      expect(selectedOption()).toHaveTextContent("Services");
+
+      // Exact title match beats hub match within the same category.
+      queryFor("network");
+      expect(resultTitles()).toEqual(["Network", "Hosts"]);
+      expect(selectedOption()).toHaveTextContent("Network");
+
+      // Exact title match beats mid-word title substring ("App Platforms").
+      queryFor("forms");
+      expect(resultTitles()).toEqual(["Forms", "App Platforms"]);
+      expect(selectedOption()).toHaveTextContent("Forms");
+
+      // Pressing Enter opens the top-ranked product.
+      fireEvent.keyDown(screen.getByRole("combobox"), { key: "Enter" });
+      expect(Navigation.navigate).toHaveBeenCalledWith(
+        new Route("/products/forms"),
+      );
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
+    test("highlights matches using MatchedText across accents, hyphens and word order", () => {
+      const catalog: Array<MoreMenuItem> = [
+        {
+          title: "On-Call",
+          description: "Who gets paged.",
+          route: new Route("/products/on-call"),
+          icon: IconProp.Call,
+          category: "Essentials",
+        },
+        {
+          title: "Métricas",
+          description: "Supervisa las métricas del sistema.",
+          route: new Route("/products/metrics"),
+          icon: IconProp.ChartBar,
+          category: "Observability",
+        },
+        {
+          title: "Real User Monitoring",
+          description: "Understand actual visitor behavior.",
+          route: new Route("/products/rum"),
+          icon: IconProp.Globe,
+          category: "Resources",
+        },
+      ];
+
+      renderMenu(catalog);
+
+      queryFor("oncall");
+      const onCallMark: HTMLElement | null = screen
+        .getByRole("option")
+        .querySelector("mark");
+      expect(onCallMark).toHaveTextContent("On-Call");
+      expect(onCallMark?.className).toBe(MATCHED_TEXT_MARK_CLASS_NAME);
+
+      queryFor("metricas");
+      expect(
+        Array.from(screen.getByRole("option").querySelectorAll("mark")).map(
+          (mark: Element): string => {
+            return mark.textContent || "";
+          },
+        ),
+      ).toEqual(["Métricas", "métricas"]);
+
+      queryFor("monitoring user");
+      expect(
+        Array.from(screen.getByRole("option").querySelectorAll("mark")).map(
+          (mark: Element): string => {
+            return mark.textContent || "";
+          },
+        ),
+      ).toEqual(["User Monitoring"]);
+    });
+
+    test("typo and initials fallbacks find products when no direct match exists, without marking stray letters", () => {
+      renderMenu();
+
+      queryFor("kubernets");
+      expect(resultTitles()).toEqual(["Kubernetes"]);
+      expect(selectedOption()).toHaveTextContent("Kubernetes");
+      expect(screen.getByRole("option").querySelector("mark")).toBeNull();
+
+      queryFor("rb");
+      expect(resultTitles()).toEqual(["Reports [beta]"]);
+      expect(screen.getByRole("option").querySelector("mark")).toBeNull();
+    });
+
+    test("hidden products still rank first when matched by exact title, under More products", () => {
+      const listed: Array<MoreMenuItem> = [
+        {
+          title: "Metrics",
+          description: "System metrics across your services.",
+          route: new Route("/products/metrics"),
+          icon: IconProp.ChartBar,
+          category: "Observability",
+        },
+      ];
+      const hidden: Array<MoreMenuItem> = [
+        {
+          title: "Services",
+          description: "Catalog every service you run.",
+          route: new Route("/products/services"),
+          icon: IconProp.Cube,
+          category: "Resources",
+        },
+      ];
+
+      render(
+        <NavBarMenuModal
+          items={listed}
+          hiddenItems={hidden}
+          categoriesOpenByDefault={categoriesOpenByDefault}
+          onClose={() => {}}
+        />,
+      );
+
+      queryFor("services");
+      expect(resultTitles()).toEqual(["Services", "Metrics"]);
+      expect(selectedOption()).toHaveTextContent("Services");
+      expect(
+        screen
+          .getAllByRole("heading", { level: 3 })
+          .map((h: HTMLElement): string | null => {
+            return h.textContent;
+          }),
+      ).toEqual(["More products", "Observability"]);
+    });
+
+    test("resets listbox scroll position to top when the query changes", () => {
+      renderMenu();
+
+      const listbox: HTMLElement = screen.getByRole("listbox");
+      listbox.scrollTop = 240;
+
+      queryFor("k8s");
+      expect(listbox.scrollTop).toBe(0);
+    });
+
+    test("shows pinned-count indicator and inline pin confirmation without global Toast (#11991)", () => {
+      Toast.dismissAll();
+      const onTogglePin: Mock<(item: MoreMenuItem) => void> =
+        jest.fn<(item: MoreMenuItem) => void>();
+      const keyedItems: Array<MoreMenuItem> = ITEMS.map(
+        (item: MoreMenuItem, idx: number): MoreMenuItem => {
+          return { ...item, key: `product-${idx}` };
+        },
+      );
+
+      const { rerender } = render(
+        <NavBarMenuModal
+          items={keyedItems}
+          pinnedItems={[keyedItems[0]!]}
+          onTogglePin={onTogglePin}
+          canPinMore={true}
+          categoriesOpenByDefault={categoriesOpenByDefault}
+          onClose={() => {}}
+        />,
+      );
+
+      expect(screen.getByTestId("navbar-menu-pin-count")).toHaveTextContent(
+        "1/5 pinned",
+      );
+      expect(screen.queryByTestId("navbar-menu-pin-feedback")).toBeNull();
+
+      // Search for Logs so its card is visible in both folded and unfolded modes, then pin it.
+      queryFor("logs");
+      const pinButtons: Array<HTMLElement> = screen.getAllByTestId(
+        PRODUCT_PIN_BUTTON_TEST_ID,
+      );
+      fireEvent.click(pinButtons[0]!);
+
+      expect(onTogglePin).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId("navbar-menu-pin-feedback")).toHaveTextContent(
+        "Pinned Logs",
+      );
+      expect(Toast.getToasts()).toEqual([]);
+
+      // Unpinning updates count and announces unpin inline.
+      rerender(
+        <NavBarMenuModal
+          items={keyedItems}
+          pinnedItems={[keyedItems[0]!, keyedItems[2]!]}
+          onTogglePin={onTogglePin}
+          canPinMore={true}
+          categoriesOpenByDefault={categoriesOpenByDefault}
+          onClose={() => {}}
+        />,
+      );
+      expect(screen.getByTestId("navbar-menu-pin-count")).toHaveTextContent(
+        "2/5 pinned",
+      );
+      fireEvent.click(screen.getAllByTestId(PRODUCT_PIN_BUTTON_TEST_ID)[0]!);
+      expect(screen.getByTestId("navbar-menu-pin-feedback")).toHaveTextContent(
+        "Unpinned Logs",
+      );
+    });
+
+    test("renders searchFooterAction continuously while query is non-empty, even when products match (#11991)", () => {
+      const onClose: Mock<() => void> = jest.fn<() => void>();
+      const onSearchEverywhere: Mock<(q: string) => void> =
+        jest.fn<(q: string) => void>();
+
+      render(
+        <NavBarMenuModal
+          items={ITEMS}
+          categoriesOpenByDefault={categoriesOpenByDefault}
+          onClose={onClose}
+          searchFooterAction={(searchQuery: string, closeMenu: () => void) => {
+            return (
+              <button
+                type="button"
+                data-testid="custom-search-footer-action"
+                onClick={() => {
+                  closeMenu();
+                  onSearchEverywhere(searchQuery);
+                }}
+              >
+                Search everything for {searchQuery}
+              </button>
+            );
+          }}
+        />,
+      );
+
+      // Hidden while query is empty or whitespace.
+      expect(screen.queryByTestId("navbar-menu-search-footer")).toBeNull();
+      queryFor("   ");
+      expect(screen.queryByTestId("navbar-menu-search-footer")).toBeNull();
+
+      // Visible even when products match.
+      queryFor("logs");
+      expect(resultTitles()).toContain("Logs");
+      const footerButton: HTMLElement = screen.getByTestId(
+        "custom-search-footer-action",
+      );
+      expect(footerButton).toHaveTextContent("Search everything for logs");
+
+      // Also stays visible on 0-result queries and fires callback with trimmed query.
+      queryFor("  no-product-match  ");
+      expect(resultTitles()).toEqual([]);
+      expect(
+        screen.getByTestId("custom-search-footer-action"),
+      ).toHaveTextContent("Search everything for no-product-match");
+
+      fireEvent.click(screen.getByTestId("custom-search-footer-action"));
+      expect(onClose).toHaveBeenCalledTimes(1);
+      expect(onSearchEverywhere).toHaveBeenCalledWith("no-product-match");
     });
   },
 );

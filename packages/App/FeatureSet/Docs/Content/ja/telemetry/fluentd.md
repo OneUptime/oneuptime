@@ -102,7 +102,7 @@ Fluentd の構成ファイルは通常 `/etc/fluent/fluentd.conf` です。古�
 </label>
 ```
 
-`json_array true` はバッファーのチャンクごとに 1 つの JSON 配列として送り、`flush_interval 10s` は 10 秒ごとにバッファーを送ります。`chunk_limit_size 900k` は各リクエストを、このエンドポイントで OneUptime が受け付ける上限の 1 MB 未満に保ちます。
+`json_array true` はバッファーのチャンクごとに 1 つの JSON 配列として送り、`flush_interval 10s` は 10 秒ごとにバッファーを送ります。`chunk_limit_size 900k` は各リクエストを、このエンドポイントで OneUptime が受け付ける上限の 50 MB より十分小さく保ちます。
 
 Fluentd の既定の設定でも動作します。`content_type` と `json_array true` がない場合、Fluentd は改行区切りの JSON を 1 行に 1 レコードずつ送り、OneUptime は各行をそのレコードとして読み取ります。`compress gzip` の有無は問いません。
 
@@ -272,7 +272,7 @@ Fluentd のログも、ほかのログと同じように [ログパイプライ�
 :::
 
 :::details Fluentd が `413` を記録する
-リクエストが、このエンドポイントで OneUptime が受け付ける上限の 1 MB を超えています。上の設定と同じように、`<buffer>` セクションに `chunk_limit_size 900k` を設定してください。
+リクエストが、このエンドポイントで OneUptime が受け付ける上限の 50 MB を超えています。上の設定と同じように、`<buffer>` セクションに `chunk_limit_size 900k` を設定してください。
 :::
 
 :::details Fluentd が `429`、`502`、`503`、`504` を記録する

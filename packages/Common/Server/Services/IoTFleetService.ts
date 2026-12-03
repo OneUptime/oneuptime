@@ -17,7 +17,6 @@ import ResourceHeartbeat, {
 import ObjectID from "../../Types/ObjectID";
 import QueryHelper from "../Types/Database/QueryHelper";
 import OneUptimeDate from "../../Types/Date";
-import LIMIT_MAX from "../../Types/Database/LimitMax";
 import GlobalCache from "../Infrastructure/GlobalCache";
 import logger, { LogAttributes } from "../Utils/Logger";
 import crypto from "crypto";
@@ -358,34 +357,20 @@ export class Service extends ProjectReferencesService<Model> {
       silenceInMinutes: 15,
     });
 
-    const connectedFleets: Array<Model> = await this.findBy({
-      query: {
-        otelCollectorStatus: "connected",
-        lastSeenAt: QueryHelper.lessThan(silenceCutoff),
-      },
-      select: {
-        _id: true,
-      },
-      limit: LIMIT_MAX,
-      skip: 0,
-      props: {
-        isRoot: true,
-      },
-    });
-
-    for (const fleet of connectedFleets) {
-      if (fleet._id) {
-        await this.updateOneById({
-          id: new ObjectID(fleet._id.toString()),
-          data: {
-            otelCollectorStatus: "disconnected",
-          },
-          props: {
-            isRoot: true,
-          },
-        });
-      }
-    }
+    /*
+     * Single conditional bulk UPDATE: removes the 1,000-row LIMIT_MAX ceiling
+     * and N-query loop, and prevents a heartbeat arriving mid-sweep from being
+     * overwritten to disconnected (#12047).
+     */
+    await this.getRepository().manager.query(
+      `UPDATE "IoTFleet"
+        SET "otelCollectorStatus" = 'disconnected',
+          "updatedAt" = CURRENT_TIMESTAMP
+        WHERE "otelCollectorStatus" = 'connected'
+          AND "lastSeenAt" < $1
+          AND "deletedAt" IS NULL`,
+      [silenceCutoff],
+    );
   }
 }
 

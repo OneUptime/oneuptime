@@ -91,6 +91,16 @@ export default function SecurityCaseCard({
     isMine,
   );
 
+  const detectionCount: number =
+    typeof securityCase.detectionCount === "number" &&
+    securityCase.detectionCount > 0
+      ? securityCase.detectionCount
+      : 0;
+  const detectionLabel: string | undefined =
+    detectionCount > 0
+      ? `${detectionCount} ${detectionCount === 1 ? "detection" : "detections"}`
+      : undefined;
+
   return (
     <ResponseRow
       title={securityCase.title}
@@ -106,8 +116,15 @@ export default function SecurityCaseCard({
           : theme.colors.textTertiary
       }
       severity={priority || undefined}
+      severityColor={
+        securityCase.securityCasePriority?.color
+          ? rgbToHex(securityCase.securityCasePriority.color)
+          : undefined
+      }
       context={assignee.text}
       contextIcon={assignee.isTeam ? "people-outline" : "person-outline"}
+      secondaryContext={detectionLabel}
+      secondaryContextIcon="analytics-outline"
       badge={
         awaitingApproval
           ? { label: "Approval needed", tone: "warning" }

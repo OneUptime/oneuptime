@@ -713,6 +713,12 @@ export default interface Field<TEntity> {
   // If true, a password field renders an accessible show/hide visibility toggle.
   showPasswordToggle?: boolean | undefined;
 
+  /*
+   * Explicit focus control for a field. When omitted, FormField autofocuses
+   * the first field unless disableAutofocus is set on the form.
+   */
+  autoFocus?: boolean | undefined;
+
   // Consecutive visible fields with the same id share one collapsible section.
   collapsibleSection?: FormFieldCollapsibleSection<TEntity> | undefined;
 }

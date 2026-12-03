@@ -1,4 +1,4 @@
-import { CodeExamplesPath, ViewsPath } from "../Utils/Config";
+import { ViewsPath } from "../Utils/Config";
 import CodeExampleGenerator, {
   CodeExamples,
 } from "../Utils/CodeExampleGenerator";
@@ -29,9 +29,7 @@ import Permission, {
   PermissionHelper,
   PermissionProps,
 } from "Common/Types/Permission";
-import LocalCache from "Common/Server/Infrastructure/LocalCache";
 import { ExpressRequest, ExpressResponse } from "Common/Server/Utils/Express";
-import LocalFile from "Common/Server/Utils/LocalFile";
 import { GoogleTagManagerEnabled } from "Common/Server/EnvironmentConfig";
 import AnalyticsTableColumn from "Common/Types/AnalyticsDatabase/TableColumn";
 import { getColumnsRequiredOnCreate } from "Common/Utils/DeveloperDocs/TerraformSchema";
@@ -805,140 +803,6 @@ export default class ServiceHandler {
       delete: getDocumentedPermissions(deletePermissions),
       create: getDocumentedPermissions(createPermissions),
     };
-
-    // Cache the list request data
-    pageData["listRequest"] = await LocalCache.getOrSetString(
-      "model",
-      "list-request",
-      async () => {
-        // Read the list request data from a file
-        return await LocalFile.read(`${CodeExamplesPath}/Model/ListRequest.md`);
-      },
-    );
-
-    // Cache the item request data
-    pageData["itemRequest"] = await LocalCache.getOrSetString(
-      "model",
-      "item-request",
-      async () => {
-        // Read the item request data from a file
-        return await LocalFile.read(`${CodeExamplesPath}/Model/ItemRequest.md`);
-      },
-    );
-
-    // Cache the item response data
-    pageData["itemResponse"] = await LocalCache.getOrSetString(
-      "model",
-      "item-response",
-      async () => {
-        // Read the item response data from a file
-        return await LocalFile.read(
-          `${CodeExamplesPath}/Model/ItemResponse.md`,
-        );
-      },
-    );
-
-    // Cache the count request data
-    pageData["countRequest"] = await LocalCache.getOrSetString(
-      "model",
-      "count-request",
-      async () => {
-        // Read the count request data from a file
-        return await LocalFile.read(
-          `${CodeExamplesPath}/Model/CountRequest.md`,
-        );
-      },
-    );
-
-    // Cache the count response data
-    pageData["countResponse"] = await LocalCache.getOrSetString(
-      "model",
-      "count-response",
-      async () => {
-        // Read the CountResponse.md file
-        return await LocalFile.read(
-          `${CodeExamplesPath}/Model/CountResponse.md`,
-        );
-      },
-    );
-
-    pageData["updateRequest"] = await LocalCache.getOrSetString(
-      "model",
-      "update-request",
-      async () => {
-        // Read the UpdateRequest.md file
-        return await LocalFile.read(
-          `${CodeExamplesPath}/Model/UpdateRequest.md`,
-        );
-      },
-    );
-
-    pageData["updateResponse"] = await LocalCache.getOrSetString(
-      "model",
-      "update-response",
-      async () => {
-        // Read the UpdateResponse.md file
-        return await LocalFile.read(
-          `${CodeExamplesPath}/Model/UpdateResponse.md`,
-        );
-      },
-    );
-
-    pageData["createRequest"] = await LocalCache.getOrSetString(
-      "model",
-      "create-request",
-      async () => {
-        // Read the CreateRequest.md file
-        return await LocalFile.read(
-          `${CodeExamplesPath}/Model/CreateRequest.md`,
-        );
-      },
-    );
-
-    pageData["createResponse"] = await LocalCache.getOrSetString(
-      "model",
-      "create-response",
-      async () => {
-        // Read the CreateResponse.md file
-        return await LocalFile.read(
-          `${CodeExamplesPath}/Model/CreateResponse.md`,
-        );
-      },
-    );
-
-    pageData["deleteRequest"] = await LocalCache.getOrSetString(
-      "model",
-      "delete-request",
-      async () => {
-        // Read the DeleteRequest.md file
-        return await LocalFile.read(
-          `${CodeExamplesPath}/Model/DeleteRequest.md`,
-        );
-      },
-    );
-
-    pageData["deleteResponse"] = await LocalCache.getOrSetString(
-      "model",
-      "delete-response",
-      async () => {
-        // Read the DeleteResponse.md file
-        return await LocalFile.read(
-          `${CodeExamplesPath}/Model/DeleteResponse.md`,
-        );
-      },
-    );
-
-    // Get list response from cache or set it if it's not available
-    pageData["listResponse"] = await LocalCache.getOrSetString(
-      "model",
-      "list-response",
-      async () => {
-        // Read the list response from a file
-        return await LocalFile.read(
-          `${CodeExamplesPath}/Model/ListResponse.md`,
-        );
-      },
-    );
 
     // Generate a unique ID for the example object
     const exampleObjectID: string = ObjectID.generate().toString();

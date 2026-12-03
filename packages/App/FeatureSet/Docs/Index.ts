@@ -1026,8 +1026,11 @@ const DocsFeatureSet: FeatureSet = {
             };
           };
 
-          const localizedCategory: { title: string } = {
+          const localizedCategory: { title: string; url: string | null } = {
             title: t(`navGroups.${currentCategory.title}`),
+            url: currentCategory.links[0]?.url
+              ? localizeDocsUrl(currentCategory.links[0].url, lang)
+              : null,
           };
           const localizedLink: { title: string; url: string } = {
             title: t(`navLinks.${currentNavLink.title}`),

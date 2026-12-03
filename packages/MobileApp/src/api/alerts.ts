@@ -1,7 +1,12 @@
 import type { AxiosResponse } from "axios";
 import apiClient from "./client";
+import { isRefusedSelect } from "./refusedSelect";
 import { postFilteredList, type ListFilter } from "./recordFilters";
-import { getUnresolvedStateIds, toStateIdsQuery } from "../utils/resolvedState";
+import {
+  getResolvedStateIds,
+  getUnresolvedStateIds,
+  toStateIdsQuery,
+} from "../utils/resolvedState";
 import type {
   ListResponse,
   AlertItem,
@@ -16,14 +21,21 @@ export async function fetchAlerts(
     skip?: number;
     limit?: number;
     unresolvedOnly?: boolean;
+    resolvedOnly?: boolean;
     // The list's filters, asked of the server (api/recordFilters.ts).
     filter?: ListFilter;
   } = {},
 ): Promise<ListResponse<AlertItem>> {
-  const { skip = 0, limit = 20, unresolvedOnly = false, filter } = options;
+  const {
+    skip = 0,
+    limit = 20,
+    unresolvedOnly = false,
+    resolvedOnly = false,
+    filter,
+  } = options;
 
   const query: Record<string, unknown> = {};
-  if (unresolvedOnly) {
+  if (unresolvedOnly && !resolvedOnly) {
     /*
      * Open alerts: in a state that is not resolved by the project's
      * rule (utils/resolvedState). A state placed after Resolved is not
@@ -31,6 +43,10 @@ export async function fetchAlerts(
      */
     query.currentAlertStateId = toStateIdsQuery(
       getUnresolvedStateIds(await fetchAlertStates(projectId)),
+    );
+  } else if (resolvedOnly && !unresolvedOnly) {
+    query.currentAlertStateId = toStateIdsQuery(
+      getResolvedStateIds(await fetchAlertStates(projectId)),
     );
   }
 
@@ -117,28 +133,58 @@ export async function fetchAlertById(
   projectId: string,
   alertId: string,
 ): Promise<AlertItem | null> {
-  const response: AxiosResponse = await apiClient.post(
-    "/api/alert/get-list?skip=0&limit=1",
-    {
-      query: { _id: alertId },
-      select: {
-        _id: true,
-        title: true,
-        alertNumber: true,
-        alertNumberWithPrefix: true,
-        description: true,
-        rootCause: true,
-        createdAt: true,
-        currentAlertState: { _id: true, name: true, color: true },
-        alertSeverity: { _id: true, name: true, color: true },
-        monitor: { _id: true, name: true },
+  const baseSelect: Record<string, unknown> = {
+    _id: true,
+    title: true,
+    alertNumber: true,
+    alertNumberWithPrefix: true,
+    description: true,
+    rootCause: true,
+    createdAt: true,
+    currentAlertState: { _id: true, name: true, color: true },
+    alertSeverity: { _id: true, name: true, color: true },
+    monitor: { _id: true, name: true },
+  };
+
+  let response: AxiosResponse;
+  try {
+    response = await apiClient.post(
+      "/api/alert/get-list?skip=0&limit=1",
+      {
+        query: { _id: alertId },
+        select: {
+          ...baseSelect,
+          remediationNotes: true,
+          alertEpisodeId: true,
+          alertEpisode: {
+            _id: true,
+            title: true,
+            episodeNumber: true,
+            episodeNumberWithPrefix: true,
+          },
+        },
+        sort: {},
       },
-      sort: {},
-    },
-    {
-      headers: { tenantid: projectId },
-    },
-  );
+      {
+        headers: { tenantid: projectId },
+      },
+    );
+  } catch (err: unknown) {
+    if (!isRefusedSelect(err)) {
+      throw err;
+    }
+    response = await apiClient.post(
+      "/api/alert/get-list?skip=0&limit=1",
+      {
+        query: { _id: alertId },
+        select: baseSelect,
+        sort: {},
+      },
+      {
+        headers: { tenantid: projectId },
+      },
+    );
+  }
 
   /*
    * `null` for a row that is not there, and never `undefined`.
@@ -242,6 +288,20 @@ export async function changeAlertState(
         projectId,
       },
     },
+    {
+      headers: { tenantid: projectId },
+    },
+  );
+}
+
+export async function updateAlertRootCauseAndRemediation(
+  projectId: string,
+  alertId: string,
+  data: { rootCause?: string; remediationNotes?: string },
+): Promise<void> {
+  await apiClient.put(
+    `/api/alert/${encodeURIComponent(alertId)}`,
+    { data },
     {
       headers: { tenantid: projectId },
     },

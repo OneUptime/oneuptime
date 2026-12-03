@@ -4103,23 +4103,30 @@ describe("MonitorOverviewPresentationUtil clock", () => {
 });
 
 /*
- * The hero's More actions (⋯) menu, beside Refresh. "Please move the change
- * status button near the refresh button, and it should be hidden behind the
- * more button (three dots)." A manual monitor's Change status lives there
- * now; every other monitor sets its own status from its checks, so it gets
- * no menu at all (an empty list draws none).
+ * The hero's More actions (⋯) menu, beside Refresh. A manual monitor's Change
+ * status lives there; automated live monitors get Pause/Resume Monitoring,
+ * Declare Incident, and Edit Criteria; archived automated monitors get no
+ * menu at all (an empty list draws none).
  */
 describe("MonitorOverviewPresentationUtil more actions", () => {
   it.each(SCENARIOS)(
-    "$name offers Change status only when it is manual",
+    "$name offers Change status only when it is manual, and quick actions when live and automated",
     (scenario: Scenario) => {
       const presentation: MonitorOverviewPresentation = build(scenario.input);
 
-      expect(presentation.moreActions).toEqual(
-        presentation.runState === MonitorOverviewRunState.Manual
-          ? ["changeStatus"]
-          : [],
-      );
+      if (presentation.runState === MonitorOverviewRunState.Manual) {
+        expect(presentation.moreActions).toEqual(["changeStatus"]);
+      } else if (scenario.input.pause.isArchived) {
+        expect(presentation.moreActions).toEqual([]);
+      } else {
+        expect(presentation.moreActions).toEqual([
+          scenario.input.pause.isDisabled
+            ? "resumeMonitoring"
+            : "pauseMonitoring",
+          "declareIncident",
+          "editCriteria",
+        ]);
+      }
     },
   );
 
@@ -4127,7 +4134,9 @@ describe("MonitorOverviewPresentationUtil more actions", () => {
     "a running %s monitor offers Change status only if it is Manual",
     (monitorType: MonitorType) => {
       expect(build(running(monitorType)).moreActions).toEqual(
-        monitorType === MonitorType.Manual ? ["changeStatus"] : [],
+        monitorType === MonitorType.Manual
+          ? ["changeStatus"]
+          : ["pauseMonitoring", "declareIncident", "editCriteria"],
       );
     },
   );
@@ -4199,7 +4208,7 @@ describe("MonitorOverviewPresentationUtil more actions", () => {
     }
   });
 
-  it("is decided by the run state alone", () => {
+  it("offers quick actions for live automated states, Resume when disabled, and none when archived", () => {
     for (const runState of Object.values(MonitorOverviewRunState)) {
       expect({
         runState,
@@ -4209,12 +4218,40 @@ describe("MonitorOverviewPresentationUtil more actions", () => {
       }).toEqual({
         runState,
         moreActions:
+          runState === MonitorOverviewRunState.Manual
+            ? ["changeStatus"]
+            : ["pauseMonitoring", "declareIncident", "editCriteria"],
+      });
+
+      expect({
+        runState,
+        moreActions: MonitorOverviewPresentationUtil.getMoreActions({
+          runState: runState,
+          isMonitoringOff: true,
+        }),
+      }).toEqual({
+        runState,
+        moreActions:
+          runState === MonitorOverviewRunState.Manual
+            ? ["changeStatus"]
+            : ["resumeMonitoring", "declareIncident", "editCriteria"],
+      });
+
+      expect({
+        runState,
+        moreActions: MonitorOverviewPresentationUtil.getMoreActions({
+          runState: runState,
+          isArchived: true,
+        }),
+      }).toEqual({
+        runState,
+        moreActions:
           runState === MonitorOverviewRunState.Manual ? ["changeStatus"] : [],
       });
     }
   });
 
-  it("the other states keep their own call to action, and get no menu", () => {
+  it("the other states keep their own call to action alongside the quick actions menu", () => {
     const disabled: MonitorOverviewPresentation = build(
       running(MonitorType.API, {
         pause: {
@@ -4226,7 +4263,11 @@ describe("MonitorOverviewPresentationUtil more actions", () => {
     );
 
     expect(disabled.callToAction?.text).toBe("Turn monitoring on");
-    expect(disabled.moreActions).toEqual([]);
+    expect(disabled.moreActions).toEqual([
+      "resumeMonitoring",
+      "declareIncident",
+      "editCriteria",
+    ]);
 
     const noProbes: MonitorOverviewPresentation = build(
       running(MonitorType.API, {
@@ -4236,6 +4277,23 @@ describe("MonitorOverviewPresentationUtil more actions", () => {
     );
 
     expect(noProbes.callToAction?.text).toBe("Manage probes");
-    expect(noProbes.moreActions).toEqual([]);
+    expect(noProbes.moreActions).toEqual([
+      "pauseMonitoring",
+      "declareIncident",
+      "editCriteria",
+    ]);
+
+    const archived: MonitorOverviewPresentation = build(
+      running(MonitorType.API, {
+        pause: {
+          isArchived: true,
+          isDisabled: false,
+          byManualIncident: false,
+          byScheduledMaintenance: false,
+        },
+      }),
+    );
+
+    expect(archived.moreActions).toEqual([]);
   });
 });

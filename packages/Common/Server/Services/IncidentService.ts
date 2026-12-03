@@ -1,4 +1,7 @@
 import DatabaseConfig from "../DatabaseConfig";
+import WorkspaceLiveMessageKey, {
+  WorkspaceLiveMessageAnnouncementRecordType,
+} from "../../Types/Workspace/WorkspaceLiveMessageKey";
 import MonitorOpenRecords from "../Utils/Monitor/MonitorOpenRecords";
 import MonitorIncidentPause, {
   MonitorHeldStatus,
@@ -93,6 +96,8 @@ import IncidentPostmortemPublication, {
   PostmortemNotificationAction,
 } from "../../Types/StatusPage/IncidentPostmortemPublication";
 import PostmortemStatusUtil from "../../Utils/Incident/PostmortemStatus";
+import WriteSource from "../../Types/BaseDatabase/WriteSource";
+import PostmortemCollaboration from "../Utils/Realtime/PostmortemCollaboration";
 import IncidentPostmortemStatus from "../../Models/DatabaseModels/IncidentPostmortemStatus";
 import StatusPageVisibility from "../../Types/StatusPage/StatusPageVisibility";
 import StatusPageVisibilityQuery from "../Utils/StatusPage/StatusPageVisibilityQuery";
@@ -5072,6 +5077,10 @@ ${FeedMarkdown.asMarkdown(incident.remediationNotes || "No remediation notes pro
           appendMessageBlocks: incidentCreateMessageBlocks,
           sendWorkspaceNotification: true,
           announcesRecord: true,
+          keepPostsAs: WorkspaceLiveMessageKey.forRecordAnnouncement(
+            WorkspaceLiveMessageAnnouncementRecordType.Incident,
+            incident.id!,
+          ),
         },
       });
     } catch (error) {
@@ -5642,6 +5651,59 @@ ${FeedMarkdown.asMarkdown(incident.remediationNotes || "No remediation notes pro
     });
   }
 
+  /*
+   * "Postmortem Note updated" (or "cleared") in the incident's feed and its
+   * Slack and Microsoft Teams channels, with the note as it now reads: once
+   * per update of the note, and once per editing session of the postmortem
+   * editor, when it closes (IncidentPostmortemDocumentService, #12071).
+   */
+  @CaptureSpan()
+  public async writePostmortemNoteFeedItem(data: {
+    incidentId: ObjectID;
+    projectId: ObjectID;
+    note: string;
+    userId: ObjectID | undefined;
+    apiKeyActor?: FeedApiKeyActor | undefined;
+    // Worked out here when the caller does not have them.
+    incidentLabel?: string | undefined;
+    incidentLink?: URL | undefined;
+  }): Promise<void> {
+    let incidentLabel: string | undefined = data.incidentLabel;
+
+    if (!incidentLabel) {
+      const number: { number: number | null; numberWithPrefix: string | null } =
+        await this.getIncidentNumber({ incidentId: data.incidentId });
+      incidentLabel = `Incident ${number.numberWithPrefix || `#${number.number}`}`;
+    }
+
+    const incidentLink: URL =
+      data.incidentLink ||
+      (await this.getIncidentLinkInDashboard(data.projectId, data.incidentId));
+
+    const postmortemFeedMarkdown: string =
+      IncidentPostmortemPublication.hasNote(data.note)
+        ? mdText`**📘 Postmortem Note updated for [${incidentLabel}](${incidentLink.toString()})**\n\n${FeedMarkdown.asMarkdown(data.note)}`.toString()
+        : mdText`**📘 Postmortem Note cleared for [${incidentLabel}](${incidentLink.toString()})**\n\n_No postmortem note provided._`.toString();
+
+    await IncidentFeedService.createIncidentFeedItem({
+      incidentId: data.incidentId,
+      projectId: data.projectId,
+      incidentFeedEventType: IncidentFeedEventType.PostmortemNote,
+      displayColor: Blue500,
+      feedInfoInMarkdown: postmortemFeedMarkdown,
+      userId: data.userId,
+      apiKeyActor: data.apiKeyActor,
+      /*
+       * Posted as it reads, opening with its heading: a name in front of
+       * "Postmortem Note updated for Incident INC-18" is no sentence. The
+       * feed names who wrote or cleared it.
+       */
+      workspaceNotification: {
+        sendWorkspaceNotification: true,
+      },
+    });
+  }
+
   @CaptureSpan()
   public async getIncidentLinkInDashboard(
     projectId: ObjectID,
@@ -5665,7 +5727,13 @@ ${FeedMarkdown.asMarkdown(incident.remediationNotes || "No remediation notes pro
    *   its Slack and Microsoft Teams channels, once: "Postmortem Note
    *   updated", or "cleared" when it was emptied. Writing back the note the
    *   incident holds - every save of the Edit Postmortem form does - records
-   *   nothing;
+   *   nothing. Neither does the postmortem editor writing back what people
+   *   are writing together (WriteSource.PostmortemEditor): it records the
+   *   update once their editing session closes (#12071);
+   * - a note written anywhere but the postmortem editor - the API, a
+   *   template, OneUptime AI - is merged into the document people may be
+   *   editing together, and every open editor shows it
+   *   (PostmortemCollaboration.onNoteWrittenElsewhere);
    * - an update that publishes the postmortem - the status page did not show
    *   it, and does now - queues its subscriber notification
    *   (getNotificationAction). Saving it again, editing it while it is
@@ -5691,6 +5759,8 @@ ${FeedMarkdown.asMarkdown(incident.remediationNotes || "No remediation notes pro
     apiKeyActor?: FeedApiKeyActor | undefined;
     written: Record<string, unknown>;
     postmortemBeforeUpdate: IncidentPostmortemStoredState | undefined;
+    // Written back by the postmortem editor (WriteSource.PostmortemEditor).
+    isWrittenByPostmortemEditor: boolean;
   }): Promise<void> {
     const comparison: {
       stored: IncidentPostmortemStoredState | undefined;
@@ -5706,28 +5776,36 @@ ${FeedMarkdown.asMarkdown(incident.remediationNotes || "No remediation notes pro
           ? data.written["postmortemNote"]
           : "";
 
-      const postmortemFeedMarkdown: string =
-        IncidentPostmortemPublication.hasNote(noteValue)
-          ? mdText`**📘 Postmortem Note updated for [${data.incidentLabel}](${data.incidentLink.toString()})**\n\n${FeedMarkdown.asMarkdown(noteValue)}`.toString()
-          : mdText`**📘 Postmortem Note cleared for [${data.incidentLabel}](${data.incidentLink.toString()})**\n\n_No postmortem note provided._`.toString();
+      if (!data.isWrittenByPostmortemEditor) {
+        await this.writePostmortemNoteFeedItem({
+          incidentId: data.incidentId,
+          projectId: data.projectId,
+          incidentLabel: data.incidentLabel,
+          incidentLink: data.incidentLink,
+          note: noteValue,
+          userId: data.userId,
+          apiKeyActor: data.apiKeyActor,
+        });
 
-      await IncidentFeedService.createIncidentFeedItem({
-        incidentId: data.incidentId,
-        projectId: data.projectId,
-        incidentFeedEventType: IncidentFeedEventType.PostmortemNote,
-        displayColor: Blue500,
-        feedInfoInMarkdown: postmortemFeedMarkdown,
-        userId: data.userId,
-        apiKeyActor: data.apiKeyActor,
         /*
-         * Posted as it reads, opening with its heading: a name in front of
-         * "Postmortem Note updated for Incident INC-18" is no sentence. The
-         * feed names who wrote or cleared it.
+         * Into the live document, for everyone editing it now and everyone
+         * who opens it next. Never holds up the update: a document that
+         * could not take it reads the note again when it is next opened.
          */
-        workspaceNotification: {
-          sendWorkspaceNotification: true,
-        },
-      });
+        PostmortemCollaboration.onNoteWrittenElsewhere({
+          projectId: data.projectId,
+          incidentId: data.incidentId,
+          note: noteValue,
+        }).catch((error: unknown): void => {
+          logger.error(
+            `Merging a postmortem note into its live document failed: ${error}`,
+            {
+              projectId: data.projectId.toString(),
+              incidentId: data.incidentId.toString(),
+            } as LogAttributes,
+          );
+        });
+      }
     }
 
     const action: PostmortemNotificationAction =
@@ -6160,6 +6238,9 @@ ${FeedMarkdown.asMarkdown(incident.remediationNotes || "No remediation notes pro
             postmortemBeforeUpdate: (
               onUpdate.carryForward as UpdateCarryForward | undefined
             )?.[incidentId.toString()]?.postmortemBeforeUpdate,
+            isWrittenByPostmortemEditor:
+              onUpdate.updateBy.props.writeSource ===
+              WriteSource.PostmortemEditor,
           });
         }
 

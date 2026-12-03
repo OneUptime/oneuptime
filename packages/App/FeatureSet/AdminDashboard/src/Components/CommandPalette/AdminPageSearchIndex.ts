@@ -69,7 +69,7 @@ const ADMIN_CORE_PAGES: ReadonlyArray<AdminPageIndexEntry> = [
   },
   {
     id: "admin-page-send-email",
-    page: PageMap.SEND_EMAIL,
+    page: PageMap.MORE_EMAIL,
     title: "Send Email",
     category: "Admin Dashboard",
     icon: IconProp.SendMessage,

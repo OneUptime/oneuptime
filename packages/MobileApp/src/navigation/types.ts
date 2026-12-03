@@ -101,12 +101,18 @@ export type SettingsStackParamList = {
  */
 export interface CreateOnCallOverrideParams {
   projectId: string;
-  scheduleId: string;
+  scheduleId?: string;
   scheduleName?: string;
-  startsAt: string;
-  endsAt: string;
+  startsAt?: string;
+  endsAt?: string;
   policyId?: string;
   policies?: Array<{ policyId: string; policyName: string }>;
+  initialDirection?: "cover-me" | "take-over";
+  initialCounterpart?: {
+    userId: string;
+    name?: string;
+    email?: string;
+  };
 }
 
 /*
@@ -179,7 +185,15 @@ export type IncidentsStackParamList = {
     episodeId: string;
     projectId: string;
   } & PushPageActionParams;
-  CreateIncident: { projectId?: string } | undefined;
+  CreateIncident:
+    | {
+        projectId?: string;
+        prefillTitle?: string;
+        prefillDescription?: string;
+        prefillMonitorIds?: string[];
+        sourceAlertId?: string;
+      }
+    | undefined;
 };
 
 export type AlertsStackParamList = {
@@ -234,4 +248,8 @@ export type MonitorsStackParamList = {
     | { initialFilter?: "all" | "issues" | "operational" | "disabled" }
     | undefined;
   MonitorDetail: { monitorId: string; projectId: string };
+  ScheduledMaintenanceList:
+    | { initialFilter?: "all" | "ongoing" | "scheduled" | "ended" }
+    | undefined;
+  ScheduledMaintenanceDetail: { maintenanceId: string; projectId: string };
 };

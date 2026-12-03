@@ -318,7 +318,7 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
     useState<InBetween<Date> | null>(null);
 
   const [severity, setSeverity] = useState<
-    { name: string; color: Color } | undefined
+    { id?: string | undefined; name: string; color: Color } | undefined
   >(undefined);
   const [isPrivate, setIsPrivate] = useState<boolean>(false);
   const [eventNumber, setEventNumber] = useState<string | undefined>(undefined);
@@ -711,6 +711,7 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
             alertNumber: true,
             alertNumberWithPrefix: true,
             alertSeverity: {
+              _id: true,
               name: true,
               color: true,
             },
@@ -773,6 +774,7 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
 
       if (alert?.alertSeverity) {
         setSeverity({
+          id: alert.alertSeverity.id?.toString(),
           name: alert.alertSeverity.name || "Unknown",
           color: alert.alertSeverity.color || Black,
         });
@@ -1145,6 +1147,9 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
           onViewAIInvestigation={handleViewAIInvestigation}
           onActionComplete={() => {
             refreshData();
+            setDetailsRefresher((current: boolean): boolean => {
+              return !current;
+            });
             // The state change is a new feed entry.
             refreshFeed();
             // Acknowledging it ends the reader's own page, if they had one.

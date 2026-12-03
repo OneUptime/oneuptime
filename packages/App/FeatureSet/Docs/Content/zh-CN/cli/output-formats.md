@@ -24,11 +24,12 @@ flowchart TB
 | `table` | 最多六列的表格；单条记录按每个字段一行显示 | 在终端中阅读 |
 | `json` | OneUptime 发送的原样回答，以两个空格缩进 | 脚本、`jq` 和文件 |
 | `wide` | 每个字段一列的表格 | 一眼比较许多字段 |
+| `yaml` | YAML 格式的响应 | 配置文件和易读的自动化脚本 |
 
 `-o` 和 `--json` 适用于每条命令，可以写在命令行的任何位置。打印记录的命令按图中所示选择格式。回答是一句话的命令（例如 `delete` 或 `acknowledge`）无论在终端还是管道中都打印这句话，除非 `-o json` 或 `--json` 要求 JSON。`-o` 的其他任何值都会在发送请求之前被拒绝：
 
 ```text
-error: option '-o, --output <format>' argument 'yaml' is invalid. Allowed choices are json, table, wide.
+error: option '-o, --output <format>' argument 'xml' is invalid. Allowed choices are json, table, wide, yaml.
 ```
 
 ## 表格

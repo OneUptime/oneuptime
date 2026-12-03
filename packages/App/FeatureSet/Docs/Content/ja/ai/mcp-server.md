@@ -41,7 +41,7 @@ flowchart TB
 - **定期メンテナンス**: メンテナンスイベントを作成・管理します。
 - **テレメトリ**: ログ、メトリクス、トレース、例外、モニターログ、セキュリティイベントなどを照会します(読み取り専用)。
 
-66 種類のレコードについて作成・取得・一覧・更新・削除・件数のツールがあり、9 種類のテレメトリについて一覧と件数のツールがあり、インシデント対応用のツールもあります。インシデントとアラートの関連付けのように、作成後に変更できるフィールドがない種類のレコードには、更新ツールはありません。読み取り専用のツールには `readOnlyHint` が、何かを変更するすべてのツールには `destructiveHint` が付くため、クライアントは読み取り専用の呼び出しを自分で実行し、何かを変更する前にはあなたに確認できます。`openWorldHint` は、プロジェクトの外に届くツールに付きます。公開ステータスページのツール、ステータスページに表示されてその購読者に送られる変更（たとえば新しいインシデント、その状態の変更、公開メモ）、まだプロジェクトにいなくてもよい人にメールで送られる招待、そしてモニター、データストア、BI ツールを作成または変更するツールです。作成や変更のあと、OneUptime は指定されたアドレスにアクセスします。失敗したツール呼び出しは、MCP プロトコルのエラーではなく、`statusCode`、詳細、提案を含むツールの結果(`isError: true`)として返るため、エージェントは失敗を読んで自分で修正できます。 既定では `tools/list` は厳選された `core` ツールセット（60 個未満）を返すため、IDE クライアントのツール上限内に収まります。表示するツールグループを選ぶには `?toolsets=core,incidents,monitors,telemetry` または `?toolsets=all` を付けてください。日付と色のフィールドは型付きオブジェクトに加えて、通常の ISO-8601 文字列（`"2026-07-04T00:00:00Z"`）と 16 進カラー（`"#ff0000"`）も受け付けます。
+68 種類のレコードについて作成・取得・一覧・更新・削除・件数のツールがあり、9 種類のテレメトリについて一覧と件数のツールがあり、インシデント対応用のツールもあります。インシデントとアラートの関連付けのように、作成後に変更できるフィールドがない種類のレコードには、更新ツールはありません。読み取り専用のツールには `readOnlyHint` が、何かを変更するすべてのツールには `destructiveHint` が付くため、クライアントは読み取り専用の呼び出しを自分で実行し、何かを変更する前にはあなたに確認できます。`openWorldHint` は、プロジェクトの外に届くツールに付きます。公開ステータスページのツール、ステータスページに表示されてその購読者に送られる変更（たとえば新しいインシデント、その状態の変更、公開メモ）、まだプロジェクトにいなくてもよい人にメールで送られる招待、そしてモニター、データストア、BI ツールを作成または変更するツールです。作成や変更のあと、OneUptime は指定されたアドレスにアクセスします。失敗したツール呼び出しは、MCP プロトコルのエラーではなく、`statusCode`、詳細、提案を含むツールの結果(`isError: true`)として返るため、エージェントは失敗を読んで自分で修正できます。 既定では `tools/list` は厳選された `core` ツールセット（最大 60 個）を返すため、IDE クライアントのツール上限内に収まります。表示するツールグループを選ぶには `?toolsets=core,incidents,monitors,telemetry` または `?toolsets=all` を付けてください。日付と色のフィールドは型付きオブジェクトに加えて、通常の ISO-8601 文字列（`"2026-07-04T00:00:00Z"`）と 16 進カラー（`"#ff0000"`）も受け付けます。
 
 ## 始める前に
 
@@ -80,6 +80,23 @@ Claude で **Customize → Connectors** を開き、**Add custom connector** を
   "mcpServers": {
     "oneuptime": {
       "url": "https://oneuptime.com/mcp"
+    }
+  }
+}
+```
+@tab ChatGPT
+ChatGPT で設定 > アプリとコネクターを開き、作成を選んで `https://oneuptime.com/mcp` を入力してください。初めてデータが必要になったとき、ChatGPT から OneUptime へのサインインを求められます。
+@tab Codex CLI
+```bash
+codex mcp add oneuptime --url https://oneuptime.com/mcp
+```
+次に `codex mcp login oneuptime` を実行してサインインしてください。
+@tab Windsurf
+```json
+{
+  "mcpServers": {
+    "oneuptime": {
+      "serverUrl": "https://oneuptime.com/mcp"
     }
   }
 }
@@ -205,6 +222,32 @@ claude mcp add --transport http oneuptime https://oneuptime.com/mcp --header "x-
   "mcpServers": {
     "oneuptime": {
       "url": "https://oneuptime.com/mcp",
+      "headers": {
+        "x-api-key": "your-api-key-here"
+      }
+    }
+  }
+}
+```
+@tab ChatGPT
+```json
+{
+  "url": "https://oneuptime.com/mcp",
+  "headers": {
+    "x-api-key": "your-api-key-here"
+  }
+}
+```
+@tab Codex CLI
+```bash
+codex mcp add oneuptime --url https://oneuptime.com/mcp --header "x-api-key: your-api-key-here"
+```
+@tab Windsurf
+```json
+{
+  "mcpServers": {
+    "oneuptime": {
+      "serverUrl": "https://oneuptime.com/mcp",
       "headers": {
         "x-api-key": "your-api-key-here"
       }
@@ -341,6 +384,8 @@ curl https://oneuptime.com/mcp/tools
 
 **`get_setup_health`** ツールはプロジェクト内の設定ミスや不足（オンコールポリシーのないモニター、未検証の通知方法、切断されたプローブ、モニターのないステータスページなど）を確認し、各検出項目の推奨修正方法を返します。変更は行いません。
 
+**`oneuptime_call_read_tool`** ツールは、`oneuptime_list_resources` で見つけた任意のプロジェクト読み取り専用ツール（`list_security_events`、`get_runbook`、`get_data_table_lineage` など）を、デフォルトの `core` ツールセットに直接含まれていない場合でも実行します。`tool` と任意の `arguments` オブジェクトを渡します。何も変更せず書き込みツールは拒否します。`core` 外の書き込みツールを呼び出すには `?toolsets=all` または該当ドメインのツールセットで接続してください。
+
 **`get_data_table_freshness`** ツールは、Data Observability が監視しているテーブルのデータをエージェントが使う前に、そのテーブルが新しいかどうかを伝えます。テーブル自身のリズムに対して新しいか遅れているか、最後に変更された時刻、未解決のアラート、そのテーブルに書き込む各パイプラインの最新の実行結果です。`table` には `schema.table`、テーブル名のみ、または ID を渡します。何も変更しません。
 
 **`get_data_table_lineage`** ツールは、エージェントがテーブルを変更したりそのデータを信頼したりする前に、Data Observability が監視しているテーブルが何から作られ、そこから何が作られているかを伝えます。遅れている、削除された、未解決のアラートがある、またはパイプラインが最後の実行に失敗した上流と下流のテーブルを近い順に、それぞれ何ステップ離れているかとともに示し、続いて残りのテーブル、外部からソースを読み込むパイプライン、その上に作られた BI ダッシュボードを示します。各方向に 3 ステップ、`depth` で最大 5 ステップたどります。`table` は `get_data_table_freshness` と同じように渡します。何も変更しません。
@@ -410,7 +455,7 @@ AI に質問 は、このうちいくつかの前に、何が変わるか、何�
 
 ## フィールドの選択とページング
 
-`get_` と `list_` のツールは、フィールド名の配列 `select` を任意で受け取ります。既定では、重いもの(JSON、非常に長いテキスト、HTML の列)を除くすべての読み取り可能なフィールドが返り、重いものは `select` で指定する必要があります。
+`get_` と `list_` のツールは、フィールド名の配列 `select` を任意で受け取ります。既定では、重いもの(JSON、非常に長いテキスト、HTML の列)を除くすべての読み取り可能なフィールドが返り、重いものは `select` で指定する必要があります。状態、ステータス、重大度は、ID と並んで名前も返ります。インシデントの `currentIncidentState` は `{"_id": ..., "name": "Resolved", "isResolvedState": true}` のように返り、`incidentSeverity` は `name` とともに返ります。アラートの状態と重大度も同じように返り、モニターの `currentMonitorStatus` には稼働中かオフラインかが含まれます。そのため、エージェントは `list_incidents` だけで、どのインシデントがまだ解決していないか、それぞれの重大度がどれくらいかを答えられます。
 
 一覧ツールは `limit`(既定 10、最大 100)と `skip` でページングし、一覧の応答はそれぞれ何を返したかを正確に示します:
 
@@ -527,7 +572,7 @@ MCP サーバーはステートレスで、セッション ID の発行も追跡
 | 分野 | 作成・取得・一覧・更新・削除・件数のツールがあるレコード |
 | --- | --- |
 | 監視 | Monitor, Monitor Status, Monitor Status Event |
-| インシデント | Incident, Incident State, Incident Severity, Incident State Timeline, Incident Public Note, Incident Internal Note, Incident Alert, Postmortem Action Item, Postmortem Status |
+| インシデント | Incident, Incident State, Incident Severity, Incident State Timeline, Incident Public Note, Incident Internal Note, Incident Alert, Postmortem Action Item, Postmortem Comment, Postmortem Status, Postmortem Version |
 | アラート | Alert, Alert State, Alert Severity, Alert State Timeline, Alert Internal Note |
 | ステータスページ | Status Page, Status Page Announcement |
 | 定期メンテナンス | Maintenance Event, Scheduled Maintenance State, Scheduled Maintenance State Timeline |

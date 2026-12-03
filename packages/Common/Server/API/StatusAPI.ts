@@ -6,11 +6,13 @@ import Express, {
   ExpressResponse,
   ExpressRouter,
 } from "../Utils/Express";
+import GracefulShutdown from "../Utils/GracefulShutdown";
 import logger, { getLogAttributesFromRequest } from "../Utils/Logger";
 import Response from "../Utils/Response";
 import Telemetry, { TelemetryCounter } from "../Utils/Telemetry";
 import Exception from "../../Types/Exception/Exception";
 import ServerException from "../../Types/Exception/ServerException";
+import ServiceUnavailableException from "../../Types/Exception/ServiceUnavailableException";
 
 /**
  * The checks behind the Kubernetes probes. The Helm chart points the
@@ -48,6 +50,12 @@ export interface StatusAPIOptions {
   globalCacheCheck?: (() => Promise<void>) | undefined;
   analyticsDatabaseCheck?: (() => Promise<void>) | undefined;
   databaseCheck?: (() => Promise<void>) | undefined;
+  /**
+   * Hard ceiling (ms) for `/status/ready` so a hanging readiness check always
+   * returns an error and caches the failure before Kubernetes kills the probe.
+   * Defaults to StatusAPI.DEFAULT_READY_CHECK_TIMEOUT_MS (3500ms).
+   */
+  readyCheckTimeoutMs?: number | undefined;
 }
 
 /**
@@ -86,6 +94,53 @@ export default class StatusAPI {
   private static readonly HEALTH_CHECK_CACHE_TTL_MS: number = 5000;
 
   /**
+   * Default upper bound for `/status/ready` checks (ms). Kept strictly below
+   * Kubernetes's default `readinessProbe.timeoutSeconds` (5s) so a hanging
+   * readiness check fails cleanly and populates the failure cache before the
+   * kubelet times out the probe.
+   */
+  public static readonly DEFAULT_READY_CHECK_TIMEOUT_MS: number = 3500;
+
+  private static async runWithTimeout(
+    checkFn: () => Promise<void>,
+    timeoutMs: number,
+    timeoutMessage: string,
+  ): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const checkPromise: Promise<void> = Promise.resolve().then(() => {
+      return checkFn();
+    });
+
+    // Avoid unhandled rejections if checkFn settles after the timeout wins.
+    checkPromise.catch(() => {
+      return undefined;
+    });
+
+    const timeoutPromise: Promise<never> = new Promise<never>(
+      (_resolve: (value: never) => void, reject: (reason: Error) => void) => {
+        timer = setTimeout(() => {
+          reject(new ServiceUnavailableException(timeoutMessage));
+        }, timeoutMs);
+
+        if (
+          timer &&
+          typeof (timer as { unref?: () => void }).unref === "function"
+        ) {
+          (timer as { unref: () => void }).unref();
+        }
+      },
+    );
+
+    try {
+      await Promise.race([checkPromise, timeoutPromise]);
+    } finally {
+      if (timer !== null) {
+        clearTimeout(timer);
+      }
+    }
+  }
+
+  /**
    * Runs `checkFn` with two layers of protection:
    *   1. TTL cache — if the same check ran in the last HEALTH_CHECK_CACHE_TTL_MS
    *      ms, reuse its result (success or failure) without re-running.
@@ -114,6 +169,10 @@ export default class StatusAPI {
       inflight = (async (): Promise<void> => {
         try {
           await checkFn();
+          if (checkName === "ready" && GracefulShutdown.isInProgress()) {
+            this.checkResultCache.delete("ready");
+            throw new ServiceUnavailableException("Server is shutting down.");
+          }
           this.checkResultCache.set(
             checkName,
             { ok: true },
@@ -121,11 +180,15 @@ export default class StatusAPI {
           );
         } catch (e) {
           const error: Error = e instanceof Error ? e : new Error(String(e));
-          this.checkResultCache.set(
-            checkName,
-            { ok: false, error },
-            this.HEALTH_CHECK_CACHE_TTL_MS,
-          );
+          if (checkName === "ready" && GracefulShutdown.isInProgress()) {
+            this.checkResultCache.delete("ready");
+          } else {
+            this.checkResultCache.set(
+              checkName,
+              { ok: false, error },
+              this.HEALTH_CHECK_CACHE_TTL_MS,
+            );
+          }
           throw error;
         } finally {
           this.inflightChecks.delete(checkName);
@@ -178,6 +241,17 @@ export default class StatusAPI {
     );
 
     const router: ExpressRouter = Express.getRouter();
+
+    /*
+     * Proactively invalidate any cached readiness success the instant SIGTERM
+     * / SIGINT arrives so kube-proxy and load balancers drain traffic without
+     * waiting out the 5s health-check cache TTL.
+     */
+    if (typeof GracefulShutdown.whenStarted === "function") {
+      void GracefulShutdown.whenStarted().then(() => {
+        this.checkResultCache.delete("ready");
+      });
+    }
 
     router.get("/app-name", (_req: ExpressRequest, res: ExpressResponse) => {
       res.send({ app: LocalCache.getString("app", "name") });
@@ -267,10 +341,39 @@ export default class StatusAPI {
   ): Promise<void> {
     try {
       /*
-       * Cached for HEALTH_CHECK_CACHE_TTL_MS so k8s probe traffic does not
-       * hammer the underlying check on every request.
+       * Fail readiness immediately with 503 once graceful shutdown starts,
+       * bypassing and invalidating the 5s result cache so kube-proxy and load
+       * balancers stop routing new traffic right away on SIGTERM.
        */
-      await this.runCachedCheck("ready", options.readyCheck);
+      if (GracefulShutdown.isInProgress()) {
+        this.checkResultCache.delete("ready");
+        throw new ServiceUnavailableException("Server is shutting down.");
+      }
+
+      const readyTimeoutMs: number = Math.max(
+        1,
+        options.readyCheckTimeoutMs ?? this.DEFAULT_READY_CHECK_TIMEOUT_MS,
+      );
+
+      /*
+       * Cached for HEALTH_CHECK_CACHE_TTL_MS so k8s probe traffic does not
+       * hammer the underlying check on every request, and bounded by
+       * readyTimeoutMs so a hanging check always answers and caches its
+       * failure before Kubernetes times out the probe.
+       */
+      await this.runCachedCheck("ready", () => {
+        return this.runWithTimeout(
+          options.readyCheck,
+          readyTimeoutMs,
+          "Readiness check timed out.",
+        );
+      });
+
+      if (GracefulShutdown.isInProgress()) {
+        this.checkResultCache.delete("ready");
+        throw new ServiceUnavailableException("Server is shutting down.");
+      }
+
       logger.debug("Ready check: ok", getLogAttributesFromRequest(req as any));
       statusReadySuccess.add(1);
 

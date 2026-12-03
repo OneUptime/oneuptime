@@ -1,8 +1,19 @@
 import { changeIncidentState } from "./incidents";
 import { changeAlertState } from "./alerts";
+import {
+  changeIncidentEpisodeState,
+  createIncidentEpisodeNote,
+} from "./incidentEpisodes";
+import {
+  changeAlertEpisodeState,
+  createAlertEpisodeNote,
+} from "./alertEpisodes";
 import { createIncidentNote } from "./incidentNotes";
 import { createAlertNote } from "./alertNotes";
-import { createIncidentPublicNote } from "./incidentCommander";
+import {
+  createIncidentEpisodePublicNote,
+  createIncidentPublicNote,
+} from "./incidentCommander";
 import {
   setOfflineMutationExecutor,
   type OfflineMutationPayload,
@@ -23,6 +34,20 @@ export async function replayOfflineMutationPayload(
       await changeAlertState(
         payload.projectId,
         payload.alertId,
+        payload.alertStateId,
+      );
+      return;
+    case "incident-episode-state-change":
+      await changeIncidentEpisodeState(
+        payload.projectId,
+        payload.episodeId,
+        payload.incidentStateId,
+      );
+      return;
+    case "alert-episode-state-change":
+      await changeAlertEpisodeState(
+        payload.projectId,
+        payload.episodeId,
         payload.alertStateId,
       );
       return;
@@ -47,6 +72,32 @@ export async function replayOfflineMutationPayload(
       return;
     case "alert-note":
       await createAlertNote(payload.projectId, payload.alertId, payload.note);
+      return;
+    case "incident-episode-note":
+      if (payload.isPublic) {
+        await createIncidentEpisodePublicNote(
+          payload.projectId,
+          payload.episodeId,
+          payload.note,
+          {
+            shouldStatusPageSubscribersBeNotifiedOnNoteCreated:
+              payload.notifySubscribers ?? true,
+          },
+        );
+      } else {
+        await createIncidentEpisodeNote(
+          payload.projectId,
+          payload.episodeId,
+          payload.note,
+        );
+      }
+      return;
+    case "alert-episode-note":
+      await createAlertEpisodeNote(
+        payload.projectId,
+        payload.episodeId,
+        payload.note,
+      );
       return;
   }
 }

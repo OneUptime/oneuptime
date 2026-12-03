@@ -2319,7 +2319,7 @@ describe("Monitor overview page: Change status in the hero", () => {
     expect(listRequests(MonitorStatus)).toHaveLength(1);
   });
 
-  test("a monitor that checks itself has no ⋯, and never reads the statuses", async () => {
+  test("a monitor that checks itself offers no Change status in ⋯, and never reads the statuses", async () => {
     await renderPage();
 
     const actions: HTMLElement = screen.getByRole("group", {
@@ -2329,9 +2329,17 @@ describe("Monitor overview page: Change status in the hero", () => {
     expect(
       within(actions).getByRole("button", { name: "Refresh" }),
     ).toBeInTheDocument();
+
+    const moreButton: HTMLElement = within(actions).getByRole("button", {
+      name: "More actions",
+    });
+    fireEvent.click(moreButton);
+
+    const menu: HTMLElement = screen.getByRole("menu");
+    expect(within(menu).queryByText("Change status")).toBeNull();
     expect(
-      within(actions).queryByRole("button", { name: "More actions" }),
-    ).toBeNull();
+      within(menu).getByRole("menuitem", { name: "Pause Monitoring" }),
+    ).toBeInTheDocument();
     expect(listRequests(MonitorStatus)).toHaveLength(0);
   });
 });

@@ -116,7 +116,8 @@ const GUARDED_PAGES: Array<GuardedPage> = [
     routePrefix: "/monitor-template/",
   },
   {
-    page: ["Pages", "Incidents", "View", "Postmortem.tsx"],
+    // The incident's postmortem, written together: its workspace asks AI for a draft.
+    page: ["Components", "Postmortem", "Document", "PostmortemWorkspace.tsx"],
     routePrefix: "/incident/generate-postmortem-from-ai/",
   },
   {

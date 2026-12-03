@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect } from "react";
 import { Platform, ScrollView, View, type ViewStyle } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { useNavigation } from "@react-navigation/native";
@@ -22,6 +22,7 @@ import {
   type TestPageFromApp,
   useTestPageFromApp,
 } from "../hooks/useTestPageFromApp";
+import { setFirstRunPushPromptDeferred } from "../hooks/usePushNotifications";
 import { getPhoneSettingsActionLabel } from "../notifications/criticalAlerts";
 import {
   GET_READY_TEXT,
@@ -245,6 +246,12 @@ export default function GetReadyScreen(): React.JSX.Element {
     userId: userId,
   });
 
+  useEffect((): (() => void) => {
+    return (): void => {
+      setFirstRunPushPromptDeferred(false);
+    };
+  }, []);
+
   const steps: GetReadySteps = buildGetReadySteps({
     platform:
       Platform.OS === "ios"
@@ -365,6 +372,13 @@ export default function GetReadyScreen(): React.JSX.Element {
           view,
           detail: testPage.state.statusMessage,
           detailTone: "success",
+          action: {
+            label: GET_READY_TEXT.sendAnother,
+            onPress: () => {
+              selectionFeedback();
+              void testPage.send();
+            },
+          },
         };
       case "sending":
         return {

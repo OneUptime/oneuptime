@@ -27,14 +27,14 @@
 --}}
 {{#if @root.isSelfHosted}}
 <table role="presentation" class="st-Copy st-Width st-Width--mobile" border="0" cellpadding="0" cellspacing="0" width="100%" style="width: 100%; table-layout: fixed;">
-  <tr><td class="st-Gutter " style="padding: 0 40px 16px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif; font-size: 15px; line-height: 24px; color: #475569; overflow-wrap: anywhere; word-break: break-word;">
+  <tr><td class="st-Gutter st-Body" style="padding: 0 40px 16px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif; font-size: 15px; line-height: 24px; color: #475569; overflow-wrap: anywhere; word-break: break-word;">
     {{#if @root.serverSupportEmail}}{{#if @root.inviterName}}{{ttMailtoHtml "Need help? Ask {{inviter}}, who invited you, or write to {{address}}." inviter=@root.inviterName address=@root.serverSupportEmail}}{{else}}{{ttMailtoHtml "Need help? Write to {{address}}." address=@root.serverSupportEmail}}{{/if}}{{else}}{{#if @root.inviterName}}{{tt "Need help? Ask {{inviter}}, who invited you, or your server's admin." inviter=@root.inviterName}}{{else}}{{t "Need help? Ask your server's admin."}}{{/if}}{{/if}}
   </td></tr>
 </table>
 {{else}}{{#unless @root.isBrandRenamed}}
 <table role="presentation" class="st-Copy st-Width st-Width--mobile" border="0" cellpadding="0" cellspacing="0" width="100%" style="width: 100%; table-layout: fixed;">
-  <tr><td class="st-Gutter " style="padding: 0 40px 16px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif; font-size: 15px; line-height: 24px; color: #475569; overflow-wrap: anywhere; word-break: break-word;">
-    {{t "Need help?"}} <a href="mailto:support@oneuptime.com" style="color: #111111; text-decoration: underline; font-weight: 500;">{{t "Contact support"}}</a>
+  <tr><td class="st-Gutter st-Body" style="padding: 0 40px 16px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif; font-size: 15px; line-height: 24px; color: #475569; overflow-wrap: anywhere; word-break: break-word;">
+    {{t "Need help?"}} <a href="mailto:support@oneuptime.com" class="st-Link" style="color: #111111; text-decoration: underline; font-weight: 500;">{{t "Contact support"}}</a>
   </td></tr>
 </table>
 {{/unless}}{{/if}}

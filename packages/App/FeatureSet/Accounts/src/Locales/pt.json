@@ -34,7 +34,13 @@
   "footer": {
     "copyright": "OneUptime",
     "contact": "Contato",
-    "privacyAndTerms": "Privacidade e Termos"
+    "privacyAndTerms": "Privacidade e Termos",
+    "theme": {
+      "label": "Tema",
+      "light": "Claro",
+      "dark": "Escuro",
+      "system": "Sistema"
+    }
   },
   "captcha": {
     "title": "Verificação humana",
@@ -128,7 +134,10 @@
       "none": "Se você perder o seu app autenticador ou a sua chave de segurança, um administrador terá que redefinir a autenticação de dois fatores antes que você possa fazer login novamente.",
       "generate": "Gerar códigos de backup",
       "skip": "Pular por enquanto",
-      "generateFailed": "Nenhum código de backup foi retornado. Tente novamente em Perfil do usuário > Autenticação de dois fatores."
+      "generateFailed": "Nenhum código de backup foi retornado. Tente novamente em Perfil do usuário > Autenticação de dois fatores.",
+      "copy": "Copiar códigos",
+      "copied": "Copiado",
+      "copyFailed": "O seu navegador não deixou esta página copiar os códigos. Eles estão selecionados acima, para que os possa copiar."
     },
     "magicLink": {
       "title": "Concluir o acesso",
@@ -187,7 +196,9 @@
     "submitButton": "Enviar link de redefinição",
     "rememberPasswordPrompt": "Lembra da sua senha?",
     "loginLink": "Entrar.",
-    "cannotEmail": "Este servidor ainda não consegue enviar e-mails, por isso não pode enviar-lhe um link para redefinir a sua senha. Peça ao administrador do servidor para redefinir a sua senha."
+    "cannotEmail": "Este servidor ainda não consegue enviar e-mails, por isso não pode enviar-lhe um link para redefinir a sua senha. Peça ao administrador do servidor para redefinir a sua senha.",
+    "sentTitle": "Verifique seu e-mail",
+    "tryAnotherEmail": "Tentar outro e-mail"
   },
   "magicLink": {
     "title": "Entrar com um link",
@@ -324,6 +335,7 @@
     "closed": "Encerrada",
     "conversation": "Conversa",
     "noMessages": "Nenhuma mensagem ainda. Quando você ou a equipe escreverem, as mensagens aparecerão aqui.",
+    "stateChanged": "Status alterado para {{state}}",
     "you": "Você",
     "theTeam": "A equipe",
     "messageLabel": "Mensagem",
@@ -331,7 +343,7 @@
     "send": "Enviar",
     "replyFailed": "Não foi possível enviar sua mensagem. Tente novamente em alguns minutos.",
     "people": "Pessoas que acompanham",
-    "peopleDescription": "Todas estas pessoas podem abrir esta solicitação e recebem um e-mail quando alguém escreve.",
+    "peopleDescription": "Todas estas pessoas podem abrir esta solicitação e recebem um e-mail quando alguém escreve ou o status muda.",
     "submitter": "Enviou o formulário",
     "addPerson": "Adicionar uma pessoa",
     "personEmail": "E-mail",
@@ -707,6 +719,11 @@
   "Dismiss": "Dispensar",
   "Show password": "Mostrar senha",
   "Hide password": "Ocultar senha",
+  "Video": "Vídeo",
+  "Unable to play video.": "Não foi possível reproduzir o vídeo.",
+  "Open video": "Abrir vídeo",
+  "[video: {{alt}}]": "[vídeo: {{alt}}]",
+  "[video]": "[vídeo]",
   "This form is not available. It may have been turned off, or the link may be out of date.": "Este formulário não está disponível. Ele pode ter sido desativado ou o link pode estar desatualizado.",
   "This form can only be opened from an allowed network.": "Este formulário só pode ser aberto a partir de uma rede permitida.",
   "Too many submissions from your network. Please wait a few minutes and try again.": "Muitos relatos enviados da sua rede. Aguarde alguns minutos e tente novamente.",

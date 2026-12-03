@@ -15,6 +15,7 @@ import Response from "Common/Server/Utils/Response";
 import BadDataException from "Common/Types/Exception/BadDataException";
 import { JSONObject } from "Common/Types/JSON";
 import { isPushNotificationCategory } from "Common/Types/PushNotification/PushNotificationCategory";
+import OldestKeyMap from "Common/Utils/OldestKeyMap";
 import PushNotificationService, {
   ExpoDeviceNotRegisteredError,
   ExpoInterruptionLevel,
@@ -69,18 +70,33 @@ export const RELAY_RATE_LIMIT_PER_ADDRESS: number = 60;
 export const RELAY_RATE_LIMIT_PER_IPV6_NETWORK: number =
   getIpv6NetworkRateLimit(RELAY_RATE_LIMIT_PER_ADDRESS);
 
+export const RELAY_RATE_LIMITER_MAX_ENTRIES: number = 10_000;
+
 /*
  * A simple in-memory rate limiter: `maxRequests` a minute for each key it
- * counts - a client address, or an IPv6 /64.
+ * counts - a client address, or an IPv6 /64. Bounded to `maxEntries` with
+ * oldest-entry eviction so spoofed/rotating client addresses cannot grow the
+ * map without limit.
  */
 export class RelayRateLimiter {
   public readonly maxRequests: number;
+  public readonly maxEntries: number;
 
-  private readonly entries: Map<string, { count: number; resetTime: number }> =
-    new Map();
+  private readonly entries: OldestKeyMap<
+    string,
+    { count: number; resetTime: number }
+  > = new OldestKeyMap();
 
-  public constructor(maxRequests: number = RELAY_RATE_LIMIT_PER_ADDRESS) {
+  public constructor(
+    maxRequests: number = RELAY_RATE_LIMIT_PER_ADDRESS,
+    maxEntries: number = RELAY_RATE_LIMITER_MAX_ENTRIES,
+  ) {
     this.maxRequests = maxRequests;
+    this.maxEntries = Math.max(1, Math.floor(maxEntries));
+  }
+
+  public get size(): number {
+    return this.entries.size;
   }
 
   public isRateLimited(key: string, now: number = Date.now()): boolean {
@@ -88,6 +104,21 @@ export class RelayRateLimiter {
       this.entries.get(key);
 
     if (!entry || now > entry.resetTime) {
+      if (entry) {
+        // Refresh insertion order so active keys are not evicted as oldest.
+        this.entries.delete(key);
+      } else {
+        while (this.entries.size >= this.maxEntries) {
+          const oldestKey: string | undefined = this.entries.oldestKey();
+
+          if (oldestKey === undefined) {
+            break;
+          }
+
+          this.entries.delete(oldestKey);
+        }
+      }
+
       this.entries.set(key, {
         count: 1,
         resetTime: now + RATE_LIMIT_WINDOW_MS,
@@ -152,8 +183,8 @@ function createRouteRateLimit(route: string): RelayRouteRateLimit {
 const sendRateLimit: RelayRouteRateLimit = createRouteRateLimit("send");
 const receiptsRateLimit: RelayRouteRateLimit = createRouteRateLimit("receipts");
 
-// Clean up stale rate limit entries every 5 minutes
-setInterval(
+// Clean up stale rate limit entries every 5 minutes without keeping the event loop alive.
+const relayRateLimitCleanupTimer: ReturnType<typeof setInterval> = setInterval(
   () => {
     for (const rateLimit of [sendRateLimit, receiptsRateLimit]) {
       rateLimit.perAddress.prune();
@@ -162,6 +193,10 @@ setInterval(
   },
   5 * 60 * 1000,
 );
+
+if (typeof relayRateLimitCleanupTimer.unref === "function") {
+  relayRateLimitCleanupTimer.unref();
+}
 
 /*
  * Counts one request against one key of a limiter, and answers whether it

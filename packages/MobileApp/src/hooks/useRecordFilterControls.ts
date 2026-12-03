@@ -1,6 +1,8 @@
-import { useState } from "react";
+import { useContext, useState } from "react";
 import { usePaneState } from "../navigation/paneState";
 import { useFilterOptions } from "./useFilterOptions";
+import { AuthContext, type AuthContextValue } from "./authContext";
+import { getCurrentUserIdSync } from "../auth/currentUser";
 import {
   NO_FILTERS,
   applyListFilters,
@@ -29,6 +31,7 @@ export interface RecordFilterControls {
   hasActive: boolean;
   items: Array<FilterSummaryItem>;
   options: FilterSheetOptions;
+  canFilterByMe: boolean;
   sheetVisible: boolean;
   focusFacet: FilterFacet | null;
   open: (facet?: FilterFacet) => void;
@@ -58,6 +61,12 @@ export function useRecordFilterControls(
   const [sheetVisible, setSheetVisible] = useState<boolean>(false);
   const [focusFacet, setFocusFacet] = useState<FilterFacet | null>(null);
   const hasActive: boolean = hasActiveFilters(filters, list);
+  const auth: AuthContextValue | undefined = useContext(AuthContext);
+  const currentUserId: string | null = auth
+    ? auth.user?._id ?? getCurrentUserIdSync()
+    : null;
+  // Inside AuthProvider, only offer "You" when the user's id is actually known.
+  const canFilterByMe: boolean = auth ? Boolean(currentUserId) : true;
   const options: FilterSheetOptions = useFilterOptions(
     list,
     sheetVisible || hasActive,
@@ -78,6 +87,7 @@ export function useRecordFilterControls(
     hasActive: hasActive,
     items: getActiveFilterItems(list, filters, options),
     options: options,
+    canFilterByMe: canFilterByMe,
     sheetVisible: sheetVisible,
     focusFacet: focusFacet,
     open: (facet?: FilterFacet): void => {

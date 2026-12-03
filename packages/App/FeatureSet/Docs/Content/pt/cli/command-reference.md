@@ -33,8 +33,9 @@ flowchart LR
 | `--api-key <key>` | A chave de API para este comando | `ONEUPTIME_API_KEY`, depois a chave do contexto |
 | `--url <url>` | O endereço do seu OneUptime para este comando | `ONEUPTIME_URL`, depois a URL do contexto |
 | `--context <name>` | O contexto salvo a usar para este comando | O contexto atual |
-| `-o, --output <format>` | `json`, `table` ou `wide` | `table` em um terminal, `json` em um pipe |
+| `-o, --output <format>` | `json`, `table`, `wide` ou `yaml` | `table` em um terminal, `json` em um pipe |
 | `--json` | O mesmo que `-o json` | |
+| `-q, --quiet` | Imprime apenas os IDs de recursos, um por linha | |
 | `--no-color` | Imprime sem cores | Cores, a menos que `NO_COLOR` esteja definida |
 | `-V, --version` | Imprime a versão da CLI | |
 | `-h, --help` | Mostra a ajuda de um comando | |

@@ -23,6 +23,8 @@ import OpenStackProbeLogs, {
   OpenStackProbeLogsPayload,
 } from "Common/Server/Utils/OpenStack/OpenStackProbeLogs";
 import Response from "Common/Server/Utils/Response";
+import ProbePendingWorkHints from "Common/Server/Utils/Probe/ProbePendingWorkHints";
+import { ProbePendingWorkFeature } from "Common/Types/Probe/ProbePendingWork";
 import BadDataException from "Common/Types/Exception/BadDataException";
 import { JSONObject } from "Common/Types/JSON";
 import ProductType from "Common/Types/MeteredPlan/ProductType";
@@ -192,6 +194,10 @@ export function createOpenStackCollectionRouter(
           readBody(req)["runningOpenStackCloudIds"],
         );
 
+        const collectionClaimLimit: number = getCollectionClaimLimit(
+          runningIds.length,
+        );
+
         /*
          * With telemetry ingestion switched off on this instance, a collection could only
          * be thrown away, so none is handed out. Tests still run: they ingest nothing.
@@ -202,7 +208,7 @@ export function createOpenStackCollectionRouter(
             : await store.claimForCollection({
                 probeId: probeId,
                 runningOpenStackCloudIds: runningIds,
-                limit: getCollectionClaimLimit(runningIds.length),
+                limit: collectionClaimLimit,
               });
 
         const tests: Array<OpenStackConnectionTestJob> =
@@ -210,6 +216,19 @@ export function createOpenStackCollectionRouter(
             probeId: probeId,
             limit: OPENSTACK_PROBE_TEST_BATCH_SIZE,
           });
+
+        const hasWork: boolean = collections.length > 0 || tests.length > 0;
+        if (
+          hasWork ||
+          collectionClaimLimit > 0 ||
+          TelemetryIngestionDisabled.isDisabled()
+        ) {
+          ProbePendingWorkHints.recordPollOutcome(
+            probeId,
+            ProbePendingWorkFeature.OpenStackWork,
+            hasWork,
+          ).catch(() => {});
+        }
 
         return Response.sendJsonObjectResponse(req, res, {
           collections: collections as unknown as Array<JSONObject>,

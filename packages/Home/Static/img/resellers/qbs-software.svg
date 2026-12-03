@@ -1,0 +1,197 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" id="Layer_1" viewBox="0 0 500 419.23">
+  <defs>
+    <style>.cls-1{clip-path:url(#clippath);}.cls-2{fill:none;}.cls-2,.cls-3,.cls-4,.cls-5,.cls-6,.cls-7,.cls-8,.cls-9,.cls-10,.cls-11{stroke-width:0px;}.cls-12{mask:url(#mask);}.cls-3{fill:url(#linear-gradient);}.cls-13{clip-path:url(#clippath-1);}.cls-14{clip-path:url(#clippath-4);}.cls-15{clip-path:url(#clippath-3);}.cls-16{clip-path:url(#clippath-2);}.cls-17{clip-path:url(#clippath-7);}.cls-18{clip-path:url(#clippath-8);}.cls-19{clip-path:url(#clippath-6);}.cls-20{clip-path:url(#clippath-5);}.cls-21{clip-path:url(#clippath-9);}.cls-22{clip-path:url(#clippath-20);}.cls-23{clip-path:url(#clippath-14);}.cls-24{clip-path:url(#clippath-13);}.cls-25{clip-path:url(#clippath-12);}.cls-26{clip-path:url(#clippath-10);}.cls-27{clip-path:url(#clippath-15);}.cls-28{clip-path:url(#clippath-17);}.cls-29{clip-path:url(#clippath-16);}.cls-30{clip-path:url(#clippath-19);}.cls-31{clip-path:url(#clippath-11);}.cls-32{clip-path:url(#clippath-18);}.cls-33{opacity:.17;}.cls-4{fill:#434244;}.cls-5{fill:#cfd0d1;}.cls-6{fill:url(#linear-gradient-4);}.cls-7{fill:url(#linear-gradient-2);}.cls-8{fill:url(#linear-gradient-3);}.cls-9{fill:url(#linear-gradient-5);}.cls-10{fill:url(#linear-gradient-6);}.cls-11{fill:#0392c2;}</style>
+    <clipPath id="clippath">
+      <rect class="cls-2" x="-557.77" y="679.19" width="1920" height="1080"></rect>
+    </clipPath>
+    <clipPath id="clippath-1">
+      <rect class="cls-2" x="-557.77" y="679.19" width="1920" height="1080"></rect>
+    </clipPath>
+    <clipPath id="clippath-2">
+      <rect class="cls-2" x="-2498.04" y="-421.02" width="1920.27" height="1097.29"></rect>
+    </clipPath>
+    <clipPath id="clippath-3">
+      <rect class="cls-2" x="-2795.16" y="-251.3" width="2367.66" height="1707.59"></rect>
+    </clipPath>
+    <clipPath id="clippath-4">
+      <path class="cls-2" d="M-2795.16,260.72h0s622.23,1195.57,622.23,1195.57L-427.5,547.89-885.96-251.3s-770.53,1065.84-1909.2,512.02"></path>
+    </clipPath>
+    <linearGradient id="linear-gradient" x1="-557.77" y1="1759.21" x2="-556.77" y2="1759.21" gradientTransform="translate(3370039.74 -1066930.77) rotate(-90) scale(1916.57 -1916.57)" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#1b3168"></stop>
+      <stop offset=".17" stop-color="#19376d"></stop>
+      <stop offset=".41" stop-color="#15497e"></stop>
+      <stop offset=".68" stop-color="#0d6699"></stop>
+      <stop offset=".98" stop-color="#038ebe"></stop>
+      <stop offset="1" stop-color="#0392c2"></stop>
+    </linearGradient>
+    <clipPath id="clippath-5">
+      <rect class="cls-2" x="-557.77" y="679.19" width="1920" height="1080"></rect>
+    </clipPath>
+    <clipPath id="clippath-6">
+      <rect class="cls-2" x="-2498.04" y="-421.02" width="1920.27" height="1097.29"></rect>
+    </clipPath>
+    <clipPath id="clippath-7">
+      <path class="cls-2" d="M-175.81-855.88S-889.26,544.06-2176.56,595.3l800.94,817.98L405.39-330.61-175.81-855.88Z"></path>
+    </clipPath>
+    <clipPath id="clippath-8">
+      <rect class="cls-2" x="-2497.76" y="-1396.62" width="3224.36" height="3350.64" transform="translate(-709.35 -632.82) rotate(-61.59)"></rect>
+    </clipPath>
+    <linearGradient id="linear-gradient-2" x1="-557.77" y1="1759.22" x2="-556.77" y2="1759.22" gradientTransform="translate(3703705.15 -1173248.17) rotate(-90) scale(2105.82 -2105.82)" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#1b3168"></stop>
+      <stop offset=".17" stop-color="#19376d"></stop>
+      <stop offset=".41" stop-color="#15497e"></stop>
+      <stop offset=".68" stop-color="#0d6699"></stop>
+      <stop offset=".98" stop-color="#038ebe"></stop>
+      <stop offset="1" stop-color="#0392c2"></stop>
+    </linearGradient>
+    <clipPath id="clippath-9">
+      <rect class="cls-2" x="-557.77" y="679.19" width="1920" height="1080"></rect>
+    </clipPath>
+    <clipPath id="clippath-10">
+      <rect class="cls-2" x="-2498.04" y="-421.02" width="1920.27" height="1097.29"></rect>
+    </clipPath>
+    <clipPath id="clippath-11">
+      <path class="cls-2" d="M-250.51,45.04s-1231.71,975.58-2423.38,486.01l387.47,1077.25L59.1,764.65-250.51,45.04Z"></path>
+    </clipPath>
+    <clipPath id="clippath-12">
+      <rect class="cls-2" x="-2699.52" y="-745.92" width="2784.25" height="3145.18" transform="translate(-1304.9 -720.15) rotate(-57.6)"></rect>
+    </clipPath>
+    <linearGradient id="linear-gradient-3" x1="-557.77" y1="1759.22" x2="-556.77" y2="1759.22" gradientTransform="translate(1429614.65 -452639.67) rotate(-90) scale(813.39 -813.39)" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#1c407b"></stop>
+      <stop offset=".19" stop-color="#1a4680"></stop>
+      <stop offset=".45" stop-color="#14578f"></stop>
+      <stop offset=".75" stop-color="#0b74a8"></stop>
+      <stop offset="1" stop-color="#0392c2"></stop>
+    </linearGradient>
+    <clipPath id="clippath-13">
+      <rect class="cls-2" x="-557.77" y="679.19" width="1920" height="1080"></rect>
+    </clipPath>
+    <clipPath id="clippath-14">
+      <rect class="cls-2" x="-2498.04" y="-421.02" width="1920.27" height="1097.29"></rect>
+    </clipPath>
+    <clipPath id="clippath-15">
+      <path class="cls-2" d="M-702.26-837.75S-493.2,460.84-1690.21,874.31l1285.39,405.41L187.03-596.82l-889.29-240.93Z"></path>
+    </clipPath>
+    <clipPath id="clippath-16">
+      <rect class="cls-2" x="-1690.21" y="-837.75" width="1877.25" height="2117.47"></rect>
+    </clipPath>
+    <linearGradient id="linear-gradient-4" x1="-557.77" y1="1759.19" x2="-556.77" y2="1759.19" gradientTransform="translate(1045384.59 3302656.98) scale(1877.25 -1877.25)" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#666"></stop>
+      <stop offset=".21" stop-color="#666"></stop>
+      <stop offset=".29" stop-color="#6c6c6c"></stop>
+      <stop offset=".4" stop-color="#7e7e7e"></stop>
+      <stop offset=".53" stop-color="#9b9b9b"></stop>
+      <stop offset=".67" stop-color="#c4c4c4"></stop>
+      <stop offset=".82" stop-color="#f7f7f7"></stop>
+      <stop offset=".84" stop-color="#fff"></stop>
+      <stop offset="1" stop-color="#fff"></stop>
+    </linearGradient>
+    <mask id="mask" x="-1690.21" y="-837.75" width="1877.25" height="2117.47" maskUnits="userSpaceOnUse">
+      <rect class="cls-6" x="-1690.21" y="-837.75" width="1877.25" height="2117.47"></rect>
+    </mask>
+    <linearGradient id="linear-gradient-5" x1="-557.77" y1="1759.19" x2="-556.77" y2="1759.19" gradientTransform="translate(1045384.59 3302656.98) scale(1877.25 -1877.25)" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#1c407b"></stop>
+      <stop offset=".21" stop-color="#1c407b"></stop>
+      <stop offset=".52" stop-color="#1b3a74"></stop>
+      <stop offset=".84" stop-color="#1b3168"></stop>
+      <stop offset="1" stop-color="#1b3168"></stop>
+    </linearGradient>
+    <clipPath id="clippath-17">
+      <rect class="cls-2" x="-557.77" y="679.19" width="1920" height="1080"></rect>
+    </clipPath>
+    <clipPath id="clippath-18">
+      <rect class="cls-2" x="-2498.04" y="-421.02" width="1920.27" height="1097.29"></rect>
+    </clipPath>
+    <clipPath id="clippath-19">
+      <path class="cls-2" d="M-582.37-653.07s209.06,1298.59-987.96,1712.06l1285.39,405.41L306.91-412.14l-889.29-240.93Z"></path>
+    </clipPath>
+    <clipPath id="clippath-20">
+      <rect class="cls-2" x="-1570.33" y="-653.07" width="1877.25" height="2117.47"></rect>
+    </clipPath>
+    <linearGradient id="linear-gradient-6" x1="-557.77" y1="1759.19" x2="-556.77" y2="1759.19" gradientTransform="translate(1045504.47 3302841.67) scale(1877.25 -1877.25)" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#1b3168"></stop>
+      <stop offset=".19" stop-color="#1b3168"></stop>
+      <stop offset=".36" stop-color="#1b2f61"></stop>
+      <stop offset=".59" stop-color="#1d2b50"></stop>
+      <stop offset=".85" stop-color="#202333"></stop>
+      <stop offset="1" stop-color="#231f20"></stop>
+    </linearGradient>
+    <clipPath id="clippath-21">
+      <rect class="cls-2" x="-557.77" y="679.19" width="1920" height="1080"></rect>
+    </clipPath>
+    <clipPath id="clippath-23">
+      <rect class="cls-2" x="-557.77" y="679.19" width="1920" height="1080"></rect>
+    </clipPath>
+  </defs>
+  <g class="cls-1">
+    <g class="cls-13">
+      <g class="cls-16">
+        <g class="cls-33">
+          <g class="cls-15">
+            <g class="cls-14">
+              <rect class="cls-3" x="-2936.61" y="-848.08" width="2650.56" height="2901.16" transform="translate(-1344.41 -1096.96) rotate(-60.57)"></rect>
+            </g>
+          </g>
+        </g>
+      </g>
+    </g>
+    <g class="cls-20">
+      <g class="cls-19">
+        <g class="cls-17">
+          <g class="cls-18">
+            <rect class="cls-7" x="-3899.99" y="-2746" width="6028.82" height="6049.4" transform="translate(-709.35 -632.82) rotate(-61.59)"></rect>
+          </g>
+        </g>
+      </g>
+    </g>
+    <g class="cls-21">
+      <g class="cls-26">
+        <g class="cls-31">
+          <g class="cls-25">
+            <rect class="cls-8" x="-4122.39" y="-2005.51" width="5629.99" height="5664.35" transform="translate(-1304.9 -720.15) rotate(-57.6)"></rect>
+          </g>
+        </g>
+      </g>
+    </g>
+    <g class="cls-24">
+      <g class="cls-23">
+        <g class="cls-27">
+          <g class="cls-29">
+            <g class="cls-12">
+              <rect class="cls-9" x="-1690.21" y="-837.75" width="1877.25" height="2117.47"></rect>
+            </g>
+          </g>
+        </g>
+      </g>
+    </g>
+    <g class="cls-28">
+      <g class="cls-32">
+        <g class="cls-30">
+          <g class="cls-22">
+            <rect class="cls-10" x="-1570.33" y="-653.07" width="1877.25" height="2117.47"></rect>
+          </g>
+        </g>
+      </g>
+    </g>
+  </g>
+  <path class="cls-11" d="M90.51.02C142.42.02,178.26,38.6,178.26,86.24c.16,19.28-6.1,38.07-17.79,53.43l27.38,30.4h-36.77l-10.56-11.97c-14.87,9.64-32.28,14.65-50.01,14.42-51.88-.04-87.71-38.62-87.71-86.28S38.63.02,90.51.02M90.51,143.73c10.5.08,20.79-2.93,29.57-8.65l-52.37-58.75,36.27-.1,34.62,38.74c4.8-8.85,7.27-18.77,7.19-28.83,0-31.47-23.54-57.28-55.28-57.28s-55.24,25.81-55.24,57.38,23.5,57.51,55.24,57.51v-.02Z"></path>
+  <path class="cls-11" d="M284.04,2.41c18.97,0,29.58,4.57,37.76,11.74,9.89,8.47,15.61,20.8,15.66,33.8-.17,10.32-4.01,20.25-10.83,28.01,15.77,8.49,25.5,25.02,25.23,42.88-.03,13.62-5.57,26.65-15.38,36.15-9.36,9.35-22.34,15.08-43.98,15.08h-65.72V2.41h57.25ZM259.23,67.1h22.74c10.11,0,14.67-2.39,18.04-6.01,3.04-3.26,4.76-7.52,4.82-11.97-.04-4.45-1.73-8.73-4.73-12.03-3.37-3.59-7.94-5.97-18.04-5.97h-22.82v35.98ZM291.7,141.26c11.26,0,17.53-2.88,21.64-7.42,7.98-8.67,7.98-21.98,0-30.65-4.14-4.55-10.33-7.43-21.64-7.43h-32.47v45.58l32.47-.08Z"></path>
+  <path class="cls-11" d="M402.21,125.31c10.1,11.35,24.45,18.06,39.66,18.54,14.47,0,24.49-8.88,24.49-21.09,0-21.57-31.23-24.18-53.84-37.34-13.19-7.68-23.79-19.18-23.79-38.1C388.74,17.28,416.41.02,444.27.02c17.58-.38,34.78,5.19,48.77,15.8l-16.8,24c-8.07-7-18.39-10.88-29.08-10.96-12.26,0-25.96,5.27-25.96,18.21,0,27.06,77.63,18.68,77.63,75.2,0,29.68-26.68,50.3-56.96,50.3-22.61,0-43.5-9.35-60.8-25.15l21.14-22.1Z"></path>
+  <rect class="cls-5" x="2.45" y="215.78" width="494.17" height="6.71"></rect>
+  <path class="cls-4" d="M6.96,303.9c3.34,3.72,8.06,5.91,13.06,6.05,4.73,0,8.06-2.9,8.06-6.94,0-7.09-10.33-7.95-17.73-12.36-4.8-2.34-7.84-7.2-7.83-12.52,0-9.86,9.11-15.55,18.29-15.55,5.79-.12,11.45,1.71,16.06,5.21l-5.54,7.89c-2.65-2.31-6.05-3.59-9.57-3.63-4.13,0-8.56,1.73-8.56,5.99,0,8.9,25.57,6.18,25.57,24.72,0,9.76-8.78,16.48-18.74,16.48-7.48-.13-14.64-3.07-20.03-8.24l6.96-7.11Z"></path>
+  <path class="cls-4" d="M85.06,262.65c15.73-.42,28.83,11.95,29.26,27.63.42,15.68-11.99,28.74-27.72,29.16-.51.01-1.02.01-1.54,0-15.73.42-28.83-11.95-29.26-27.63-.42-15.68,11.99-28.74,27.72-29.16.51-.01,1.02-.01,1.54,0M85.06,310.02c10.48.44,19.34-7.66,19.78-18.11.45-10.45-7.69-19.27-18.17-19.72-10.48-.44-19.34,7.66-19.78,18.11-.01.27-.02.54-.02.81-.3,10.11,7.69,18.54,17.83,18.84.12,0,.24,0,.36,0v.06Z"></path>
+  <polygon class="cls-4" points="144.81 272.9 144.81 284.34 161.82 284.34 161.82 293.81 144.81 293.81 144.81 318.63 134.13 318.63 134.13 263.45 167.4 263.45 167.4 272.9 144.81 272.9"></polygon>
+  <polygon class="cls-4" points="224.73 263.45 224.73 272.9 210.1 272.9 210.1 318.63 199.42 318.63 199.42 272.9 184.78 272.9 184.78 263.45 224.73 263.45"></polygon>
+  <polygon class="cls-4" points="241.8 263.45 252.57 263.45 264.04 297.89 276.22 263.45 283.74 263.45 295.91 297.89 307.38 263.45 318.15 263.45 299.67 318.63 292.23 318.63 279.83 283.61 267.58 318.63 260.05 318.63 241.8 263.45"></polygon>
+  <path class="cls-4" d="M326.54,318.63l23.73-55.18h7.52l23.75,55.18h-11.16l-5.23-12.21h-22.32l-5.23,12.21h-11.06ZM346.86,297.02h14.08l-7.05-16.48-7.03,16.48Z"></path>
+  <path class="cls-4" d="M409.93,294.2v24.43h-10.68v-55.18h20.17c4.42-.28,8.78,1.2,12.11,4.12,6.25,5.85,6.56,15.64.69,21.87-.22.24-.45.47-.69.69-1.58,1.47-3.48,2.58-5.54,3.23l20.67,25.3h-13.23l-19.7-24.43-3.8-.02ZM418.78,284.73c3.1,0,4.44-.62,5.39-1.65,1-1.14,1.56-2.6,1.57-4.12.02-1.56-.54-3.08-1.57-4.26-1.44-1.36-3.43-1.99-5.39-1.73h-8.85v11.7l8.85.06Z"></path>
+  <polygon class="cls-4" points="474.41 272.9 474.41 284.34 491.42 284.34 491.42 293.81 474.41 293.81 474.41 309.18 497.77 309.18 497.77 318.63 463.75 318.63 463.75 263.45 496.96 263.45 496.96 272.9 474.41 272.9"></polygon>
+  <polygon class="cls-11" points="307.98 391.62 315.48 391.62 311.73 382.9 307.98 391.62"></polygon>
+  <path class="cls-11" d="M257.65,378.79h-5.16v7.37h5.16c1.31.16,2.61-.28,3.56-1.19.64-.67.99-1.55.98-2.48.01-.94-.34-1.85-.98-2.54-.95-.9-2.26-1.33-3.56-1.17Z"></path>
+  <path class="cls-11" d="M391.73,378.41c-5.58-.24-10.3,4.1-10.53,9.68,0,.14,0,.28,0,.42-.18,5.4,4.05,9.93,9.45,10.11.08,0,.15,0,.23,0,5.58.24,10.3-4.1,10.53-9.68.24-5.58-4.09-10.3-9.68-10.53Z"></path>
+  <path class="cls-11" d="M189.14,378.79h-4.71v6.31h4.71c1.66,0,2.38-.33,2.87-.88,1.25-1.26,1.24-3.29-.01-4.55-.75-.74-1.81-1.07-2.85-.88Z"></path>
+  <path class="cls-11" d="M44.43,382.06c-1.84-2.24-4.64-3.46-7.54-3.28h-4.24v19.37h4.22c2.9.19,5.7-1.03,7.54-3.28,2.87-3.79,2.87-9.03,0-12.82h.02Z"></path>
+  <path class="cls-11" d="M3.3,355.91v63.31h496.7v-63.31H3.3ZM49.15,397.75c-.78,1-1.68,1.9-2.67,2.67-3.01,2.05-6.61,3.03-10.24,2.79h-9.28v-29.49h9.28c3.62-.24,7.23.73,10.24,2.76,6.61,5.13,7.81,14.65,2.67,21.26ZM76.97,403.24h-18.12v-29.49h17.71v5.06l-12.02-.02v6.14h9.07v5.06h-9.07v8.19h12.43v5.06ZM102.13,403.21h-18.12v-29.49h5.69v24.43h12.43v5.06ZM114.28,403.21h-5.75v-29.49h5.75v29.49ZM136,403.21h-4.09l-11.94-29.49h5.86l8.05,20.13,8.19-20.13h5.88l-11.94,29.49ZM171.75,403.24h-18.16v-29.49h17.69v5.06l-11.96-.02v6.14h9.01v5.06h-9.01v8.19h12.43v5.06ZM196.98,403.22l-10.48-13.06h-2.07v13.06h-5.69v-29.49h10.75c2.36-.15,4.68.64,6.45,2.19,3.32,3.07,3.53,8.25.47,11.57-.15.16-.31.32-.47.47-.84.79-1.85,1.39-2.95,1.74l11.04,13.51h-7.04ZM218.71,389.86v13.35h-5.67v-13.35l-10.12-16.14h6.49l6.49,10.36,6.43-10.36h6.49l-10.12,16.14ZM265.56,388.66c-2.05,1.94-4.85,2.9-7.66,2.62l-5.4-.06v12h-5.67v-29.49h11.08c2.82-.28,5.61.68,7.66,2.64,3.15,3.49,3.15,8.79,0,12.28ZM292.11,403.21h-18.12v-29.49h5.67v24.43h12.45v5.06ZM320.54,403.21l-2.79-6.53h-11.83l-2.78,6.53h-6.02l12.63-29.49h4.1l12.63,29.49h-5.94ZM348.39,378.79h-7.8v24.43h-5.69v-24.43h-7.78v-5.06h21.27v5.06ZM372.46,378.83l-12-.04v6.14h9.07v5.06h-9.07v13.27h-5.69v-29.48h17.69v5.06ZM391.1,403.64c-8.3-.11-14.97-6.87-14.97-15.17-.15-8.23,6.4-15.03,14.63-15.18.25,0,.5,0,.75,0,8.38.11,15.08,7,14.97,15.38-.11,8.38-7,15.08-15.38,14.97ZM431.66,403.22l-10.49-13.06h-1.98v13.06h-5.69v-29.49h10.75c2.36-.15,4.68.64,6.45,2.19,3.32,3.07,3.53,8.25.47,11.57-.15.16-.3.32-.47.47-.84.79-1.85,1.39-2.95,1.74l11.04,13.51h-7.12ZM473.29,403.21h-5.69v-16.38l-7.08,11.59h-3.95l-7.08-11.59v16.38h-5.69v-29.48h4.1l10.57,17.65,10.75-17.65h4.1v29.48Z"></path>
+  <path class="cls-11" d="M423.9,378.79h-4.71v6.31h4.71c1.66,0,2.38-.33,2.87-.88,1.12-1.29,1.12-3.21,0-4.51-.76-.73-1.82-1.07-2.87-.92Z"></path>
+</svg>

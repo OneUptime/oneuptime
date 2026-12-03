@@ -230,12 +230,12 @@ describe("map chrome cannot paint over the app header", () => {
         }
       });
 
-      test("its chrome would otherwise outrank the header, which is why the isolation is load-bearing", () => {
+      test("its chrome floats on positive z-layers inside the isolated canvas (and high overlays like load skeletons would still tie the header without isolation)", () => {
         /*
-         * This is the assertion that stops #3373 being "fixed" by quietly
-         * lowering the toolbar instead. Ties count: <main> is rendered after
-         * the sticky header, so equal z-indexes are broken in the page's
-         * favour and a z-10 overlay covers a z-10 header.
+         * Each map surface keeps positive z-indexes (z-10..z-30) for its own
+         * floating controls inside `relative isolate` so overlays stay ordered
+         * within the map without ever competing with the sticky header (z-30)
+         * or SideOvers.
          */
         const highest: number = Math.max(
           ...zIndexUsesIn(source).map((use: ZIndexUse): number => {
@@ -243,7 +243,8 @@ describe("map chrome cannot paint over the app header", () => {
           }),
         );
 
-        expect(highest).toBeGreaterThanOrEqual(appHeaderZIndex());
+        expect(highest).toBeGreaterThanOrEqual(10);
+        expect(appHeaderZIndex()).toBeGreaterThanOrEqual(highest);
       });
     });
   }

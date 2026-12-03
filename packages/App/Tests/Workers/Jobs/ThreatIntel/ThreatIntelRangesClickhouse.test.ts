@@ -458,6 +458,12 @@ integration("threat intel address ranges against ClickHouse (#11518)", () => {
       useConnection(connection);
       ThreatIntelEnricher.clearCaches();
       jest.mocked(logger.error).mockClear();
+      /*
+       * Connecting to a standalone ClickHouse server logs a warning when
+       * ON CLUSTER database creation falls back to local CREATE DATABASE;
+       * clear setup calls so each analyzer run only watches its own queries.
+       */
+      jest.mocked(logger.warn).mockClear();
       now = OneUptimeDate.getCurrentDate();
 
       const inWindow: Date = new Date(now.getTime() - 5 * MINUTE);

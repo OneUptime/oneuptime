@@ -148,6 +148,8 @@ const LEFT_OUT: Readonly<Record<string, LeftOut>> = {
   // A person following a form submission, by the name they or others gave.
   FormSubmissionFollower: LeftOut.PartOfAnotherRecord,
   IncidentPostmortemActionItem: LeftOut.PartOfAnotherRecord,
+  // A saved version of a postmortem, by the name someone gave it: two may share one.
+  IncidentPostmortemVersion: LeftOut.PartOfAnotherRecord,
   IncomingCallPolicyEscalationRule: LeftOut.PartOfAnotherRecord,
   IoTDeviceCredential: LeftOut.PartOfAnotherRecord,
   LogPipelineProcessor: LeftOut.PartOfAnotherRecord,

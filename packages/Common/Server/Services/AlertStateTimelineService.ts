@@ -1,5 +1,9 @@
 import ProjectMilestoneService from "./ProjectMilestoneService";
 import ActivationMilestone from "../../Types/Analytics/ActivationMilestone";
+import { WorkspaceLiveMessageAnnouncementRecordType } from "../../Types/Workspace/WorkspaceLiveMessageKey";
+import WorkspaceRecordAnnouncementCard from "../Utils/Workspace/LiveMessages/WorkspaceRecordAnnouncementCard";
+import FormFollowUp from "../Utils/Form/FormFollowUp";
+import FormTargetType from "../../Types/Form/FormTargetType";
 import CreateBy from "../Types/Database/CreateBy";
 import AlertMeasurementValueService from "./AlertMeasurementValueService";
 import DeleteBy from "../Types/Database/DeleteBy";
@@ -598,6 +602,35 @@ ${FeedMarkdown.asMarkdown(createdItem.rootCause)}`.toString()
         ],
       },
     });
+
+    if (
+      !createdItem.endsAt &&
+      onCreate.carryForward.statusTimelineBeforeThisStatus &&
+      createdItem.projectId &&
+      createdItem.alertId
+    ) {
+      WorkspaceRecordAnnouncementCard.refreshInBackground({
+        projectId: createdItem.projectId,
+        recordType: WorkspaceLiveMessageAnnouncementRecordType.Alert,
+        recordId: createdItem.alertId,
+        stateName: stateName,
+        stateEmoji: stateEmoji,
+        isAcknowledged: isAcknowledged,
+        isResolved: isResolvedState,
+      });
+
+      /*
+       * The people following the request a form submission created this
+       * alert from are emailed its new state (FormFollowUp), for the same
+       * move of its current state - never its first state.
+       */
+      FormFollowUp.tellOfStateChangeInBackground({
+        recordType: FormTargetType.Alert,
+        recordId: createdItem.alertId,
+        projectId: createdItem.projectId,
+        stateId: createdItem.alertStateId,
+      });
+    }
 
     /*
      * The private notes that came with the change, which onBeforeCreate built

@@ -41,7 +41,7 @@ Servern är tillståndslös: den utfärdar inga sessions-id:n och varje begäran
 - **Schemalagt underhåll**: skapa och hantera underhållshändelser.
 - **Telemetri**: fråga efter loggar, mätvärden, spår, undantag, monitorloggar, säkerhetshändelser med mera, endast läsning.
 
-Det finns verktyg för att skapa, hämta, lista, uppdatera, ta bort och räkna för 66 sorters poster, verktyg för att lista och räkna för 9 sorters telemetri, och verktyg gjorda för incidenthantering. En sorts post utan något fält som du kan ändra när den väl har skapats, som en incidents koppling till ett larm, har inget verktyg för att uppdatera. Skrivskyddade verktyg har `readOnlyHint` och varje verktyg som ändrar något har `destructiveHint`, så att en klient själv kan köra skrivskyddade anrop och fråga dig före varje ändring. `openWorldHint` markerar verktygen som når utanför ditt projekt: verktygen för publika statussidor; de ändringar som visas på en statussida och skickas till dess prenumeranter, som en ny incident, en ändring av dess tillstånd eller en publik anteckning; inbjudningar, som mejlas till personer som ännu inte behöver vara med i ditt projekt; och de verktyg som skapar eller ändrar en monitor, ett datalager eller ett BI-verktyg, eftersom OneUptime sedan kontaktar adressen du anger. Ett misslyckat verktygsanrop kommer tillbaka som ett verktygsresultat (`isError: true`) med en `statusCode`, detaljerna och ett förslag, inte som ett fel i MCP-protokollet, så att agenten kan läsa felet och rätta sig själv. Som standard returnerar `tools/list` den utvalda `core`-verktygsuppsättningen (under 60 verktyg) så att IDE-klienter håller sig inom sina gränser; lägg till `?toolsets=core,incidents,monitors,telemetry` eller `?toolsets=all` för att välja vilka verktygsgrupper som listas. Datum- och färgfält godtar vanliga ISO-8601-strängar (`"2026-07-04T00:00:00Z"`) och hex-färger (`"#ff0000"`) utöver typade objekt.
+Det finns verktyg för att skapa, hämta, lista, uppdatera, ta bort och räkna för 68 sorters poster, verktyg för att lista och räkna för 9 sorters telemetri, och verktyg gjorda för incidenthantering. En sorts post utan något fält som du kan ändra när den väl har skapats, som en incidents koppling till ett larm, har inget verktyg för att uppdatera. Skrivskyddade verktyg har `readOnlyHint` och varje verktyg som ändrar något har `destructiveHint`, så att en klient själv kan köra skrivskyddade anrop och fråga dig före varje ändring. `openWorldHint` markerar verktygen som når utanför ditt projekt: verktygen för publika statussidor; de ändringar som visas på en statussida och skickas till dess prenumeranter, som en ny incident, en ändring av dess tillstånd eller en publik anteckning; inbjudningar, som mejlas till personer som ännu inte behöver vara med i ditt projekt; och de verktyg som skapar eller ändrar en monitor, ett datalager eller ett BI-verktyg, eftersom OneUptime sedan kontaktar adressen du anger. Ett misslyckat verktygsanrop kommer tillbaka som ett verktygsresultat (`isError: true`) med en `statusCode`, detaljerna och ett förslag, inte som ett fel i MCP-protokollet, så att agenten kan läsa felet och rätta sig själv. Som standard returnerar `tools/list` den utvalda `core`-verktygsuppsättningen (upp till 60 verktyg) så att IDE-klienter håller sig inom sina gränser; lägg till `?toolsets=core,incidents,monitors,telemetry` eller `?toolsets=all` för att välja vilka verktygsgrupper som listas. Datum- och färgfält godtar vanliga ISO-8601-strängar (`"2026-07-04T00:00:00Z"`) och hex-färger (`"#ff0000"`) utöver typade objekt.
 
 ## Innan du börjar
 
@@ -80,6 +80,23 @@ Lägg till det här i din MCP-konfiguration (se [VS Code med GitHub Copilot](#vs
   "mcpServers": {
     "oneuptime": {
       "url": "https://oneuptime.com/mcp"
+    }
+  }
+}
+```
+@tab ChatGPT
+Öppna Inställningar > Appar och anslutningar i ChatGPT, välj Skapa och ange `https://oneuptime.com/mcp`. ChatGPT ber dig logga in i OneUptime första gången den behöver dina data.
+@tab Codex CLI
+```bash
+codex mcp add oneuptime --url https://oneuptime.com/mcp
+```
+Kör sedan `codex mcp login oneuptime` för att logga in.
+@tab Windsurf
+```json
+{
+  "mcpServers": {
+    "oneuptime": {
+      "serverUrl": "https://oneuptime.com/mcp"
     }
   }
 }
@@ -205,6 +222,32 @@ Indatavariabeln med `"password": true` frågar efter nyckeln när servern starta
   "mcpServers": {
     "oneuptime": {
       "url": "https://oneuptime.com/mcp",
+      "headers": {
+        "x-api-key": "your-api-key-here"
+      }
+    }
+  }
+}
+```
+@tab ChatGPT
+```json
+{
+  "url": "https://oneuptime.com/mcp",
+  "headers": {
+    "x-api-key": "your-api-key-here"
+  }
+}
+```
+@tab Codex CLI
+```bash
+codex mcp add oneuptime --url https://oneuptime.com/mcp --header "x-api-key: your-api-key-here"
+```
+@tab Windsurf
+```json
+{
+  "mcpServers": {
+    "oneuptime": {
+      "serverUrl": "https://oneuptime.com/mcp",
       "headers": {
         "x-api-key": "your-api-key-here"
       }
@@ -341,6 +384,8 @@ Verktyget **`oneuptime_whoami`** returnerar projektet som dina inloggningsuppgif
 
 Verktyget **`get_setup_health`** kontrollerar vad som är felkonfigurerat eller saknas i projektet (monitorer utan jourpolicy, overifierade aviseringsmetoder, frånkopplade sonder, statussidor utan monitorer) och returnerar den rekommenderade åtgärden för varje fynd. Det ändrar ingenting.
 
+Verktyget **`oneuptime_call_read_tool`** kör valfritt skrivskyddat projektverktyg som hittas via `oneuptime_list_resources` — som `list_security_events`, `get_runbook` eller `get_data_table_lineage` — även när det inte listas direkt i standarduppsättningen `core`. Skicka `tool` och ett valfritt `arguments`-objekt. Det ändrar ingenting och avvisar skrivverktyg; anslut med `?toolsets=all` eller en domänuppsättning för att anropa skrivverktyg utanför `core`.
+
 Verktyget **`get_data_table_freshness`** talar om för en agent om en tabell som Data Observability bevakar är färsk innan den använder datan: färsk eller sen mätt mot tabellens egen rytm, när den senast ändrades, dess öppna larm och hur den senaste körningen av varje pipeline som skriver den gick. Ange `table` som `schema.table`, bara tabellens namn eller dess ID. Det ändrar ingenting.
 
 Verktyget **`get_data_table_lineage`** talar om för en agent vad en övervakad tabell byggs av och vad som byggs av den, innan den ändrar tabellen eller litar på datan: de uppströms och nedströms tabeller som är sena, borttagna, har öppna larm eller vars pipeline misslyckades vid sin senaste körning, de närmaste först, var och en med hur många steg bort den är, sedan resten, de pipelines som laddar dess källor utifrån och de BI-instrumentpaneler som byggs på den. Det går tre steg åt varje håll, eller upp till fem med `depth`. Ange `table` som för `get_data_table_freshness`. Det ändrar ingenting.
@@ -410,7 +455,7 @@ De andra `list_`-verktygen, för incidenter, monitorer och alla andra sorters po
 
 ## Fältval och sidindelning
 
-Verktygen `get_` och `list_` tar en valfri `select`-array med fältnamn. Som standard returneras alla läsbara fält utom de tunga (JSON, mycket lång text och HTML-kolumner), som måste begäras i `select`.
+Verktygen `get_` och `list_` tar en valfri `select`-array med fältnamn. Som standard returneras alla läsbara fält utom de tunga (JSON, mycket lång text och HTML-kolumner), som måste begäras i `select`. Ett tillstånd, en status eller en allvarlighetsgrad kommer tillbaka med sitt namn bredvid sitt ID: en incidents `currentIncidentState` som `{"_id": ..., "name": "Resolved", "isResolvedState": true}`, dess `incidentSeverity` med sitt `name`, ett larms tillstånd och allvarlighetsgrad på samma sätt, och en monitors `currentMonitorStatus` med om den är i drift eller offline. Så kan en agent med enbart `list_incidents` avgöra vilka incidenter som fortfarande är öppna och hur allvarlig var och en är.
 
 Listverktyg bläddrar med `limit` (10 som standard, högst 100) och `skip`, och varje listsvar säger exakt vad det returnerade:
 
@@ -527,7 +572,7 @@ MCP-servern är tillståndslös: den varken utfärdar eller spårar sessions-id:
 | Område | Poster med verktyg för att skapa, hämta, lista, uppdatera, ta bort och räkna |
 | --- | --- |
 | Övervakning | Monitor, Monitor Status, Monitor Status Event |
-| Incidenter | Incident, Incident State, Incident Severity, Incident State Timeline, Incident Public Note, Incident Internal Note, Incident Alert, Postmortem Action Item, Postmortem Status |
+| Incidenter | Incident, Incident State, Incident Severity, Incident State Timeline, Incident Public Note, Incident Internal Note, Incident Alert, Postmortem Action Item, Postmortem Comment, Postmortem Status, Postmortem Version |
 | Larm | Alert, Alert State, Alert Severity, Alert State Timeline, Alert Internal Note |
 | Statussidor | Status Page, Status Page Announcement |
 | Schemalagt underhåll | Maintenance Event, Scheduled Maintenance State, Scheduled Maintenance State Timeline |

@@ -34,6 +34,9 @@ import ServerEmailEnvironment, {
   ServerEmailEnvironmentReading,
   ServerEmailSettings,
 } from "Common/Types/Email/ServerEmailEnvironment";
+import NotificationGlobalConfigCacheGeneration, {
+  NOTIFICATION_GLOBAL_CONFIG_SELECT,
+} from "Common/Server/Utils/Notification/NotificationGlobalConfigCacheGeneration";
 
 type GetGlobalSMTPConfig = () => Promise<EmailServer | null>;
 
@@ -49,66 +52,16 @@ interface ServerEmailSettingsRead {
 
 const DEFAULT_GLOBAL_CONFIG_CACHE_TTL_MS: number = 60 * 1000;
 
-/*
- * Superset of all GlobalConfig columns read by notification channel getters
- * (email, SendGrid, HTTP mail providers, Twilio, Meta WhatsApp, Telegram).
- * Fetching this superset once per TTL window eliminates 2-3 redundant
- * Postgres SELECTs per email/SMS/call/WhatsApp/Telegram dispatch.
- */
-const NOTIFICATION_GLOBAL_CONFIG_SELECT: Select<GlobalConfig> = {
-  emailServerType: true,
-  smtpFromEmail: true,
-  smtpHost: true,
-  smtpPort: true,
-  smtpUsername: true,
-  smtpPassword: true,
-  isSMTPSecure: true,
-  smtpFromName: true,
-  smtpTransportType: true,
-  smtpAuthType: true,
-  smtpClientId: true,
-  smtpClientSecret: true,
-  smtpTokenUrl: true,
-  smtpScope: true,
-  smtpOAuthProviderType: true,
-  amazonSesAuthenticationType: true,
-  amazonSesAccessKeyId: true,
-  amazonSesSecretAccessKey: true,
-  amazonSesRegion: true,
-  amazonSesFromEmail: true,
-  amazonSesFromName: true,
-  mailgunApiKey: true,
-  mailgunDomain: true,
-  mailgunRegion: true,
-  mailgunFromEmail: true,
-  mailgunFromName: true,
-  postmarkServerToken: true,
-  postmarkFromEmail: true,
-  postmarkFromName: true,
-  resendApiKey: true,
-  resendFromEmail: true,
-  resendFromName: true,
-  sendgridApiKey: true,
-  sendgridFromEmail: true,
-  sendgridFromName: true,
-  ...GLOBAL_TWILIO_CONFIG_SELECT,
-  metaWhatsAppAccessToken: true,
-  metaWhatsAppPhoneNumberId: true,
-  metaWhatsAppBusinessAccountId: true,
-  metaWhatsAppAppId: true,
-  metaWhatsAppAppSecret: true,
-  telegramBotToken: true,
-  telegramBotUsername: true,
-  telegramWebhookSecretToken: true,
-};
-
 interface GlobalConfigCacheEntry {
   value: GlobalConfig | null;
   expiresAt: number;
+  generation: string;
 }
 
 let cachedGlobalConfig: GlobalConfigCacheEntry | null = null;
 let inflightGlobalConfigRead: Promise<GlobalConfig | null> | null = null;
+let inflightGlobalConfigGeneration: string | null = null;
+let localCacheEpoch: number = 0;
 
 function getGlobalConfigCacheTtlMs(): number {
   const configured: string | undefined =
@@ -135,9 +88,20 @@ function getGlobalConfigCacheTtlMs(): number {
 }
 
 export function invalidateGlobalConfigCache(): void {
+  localCacheEpoch++;
   cachedGlobalConfig = null;
   inflightGlobalConfigRead = null;
+  inflightGlobalConfigGeneration = null;
 }
+
+/*
+ * Drop the cached row immediately whenever GlobalConfigService updates
+ * notification settings in this process (cross-replica updates are observed
+ * via NotificationGlobalConfigCacheGeneration.get() on read).
+ */
+NotificationGlobalConfigCacheGeneration.onLocalInvalidate(
+  invalidateGlobalConfigCache,
+);
 
 async function readGlobalConfigRow(
   select: Select<GlobalConfig>,
@@ -156,16 +120,26 @@ async function readGlobalConfigRow(
     });
   }
 
+  const generation: string =
+    await NotificationGlobalConfigCacheGeneration.get();
   const now: number = Date.now();
 
-  if (cachedGlobalConfig && now < cachedGlobalConfig.expiresAt) {
+  if (
+    cachedGlobalConfig &&
+    now < cachedGlobalConfig.expiresAt &&
+    cachedGlobalConfig.generation === generation
+  ) {
     return cachedGlobalConfig.value;
   }
 
-  if (inflightGlobalConfigRead) {
+  if (
+    inflightGlobalConfigRead &&
+    inflightGlobalConfigGeneration === generation
+  ) {
     return await inflightGlobalConfigRead;
   }
 
+  const readEpoch: number = localCacheEpoch;
   const readPromise: Promise<GlobalConfig | null> =
     GlobalConfigService.findOneBy({
       query: {
@@ -176,20 +150,25 @@ async function readGlobalConfigRow(
       },
       select: NOTIFICATION_GLOBAL_CONFIG_SELECT,
     }).then((row: GlobalConfig | null): GlobalConfig | null => {
-      cachedGlobalConfig = {
-        value: row,
-        expiresAt: Date.now() + ttlMs,
-      };
+      if (readEpoch === localCacheEpoch) {
+        cachedGlobalConfig = {
+          value: row,
+          expiresAt: Date.now() + ttlMs,
+          generation: generation,
+        };
+      }
       return row;
     });
 
   inflightGlobalConfigRead = readPromise;
+  inflightGlobalConfigGeneration = generation;
 
   try {
     return await readPromise;
   } finally {
     if (inflightGlobalConfigRead === readPromise) {
       inflightGlobalConfigRead = null;
+      inflightGlobalConfigGeneration = null;
     }
   }
 }

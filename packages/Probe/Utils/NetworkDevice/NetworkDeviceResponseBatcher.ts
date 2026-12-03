@@ -17,6 +17,8 @@ import GracefulShutdown, {
   ShutdownPriority,
 } from "Common/Server/Utils/GracefulShutdown";
 import logger from "Common/Server/Utils/Logger";
+import Telemetry from "Common/Server/Utils/Telemetry";
+import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
 
 /*
  * Keep each batched network-device poll payload comfortably below Nginx's
@@ -215,6 +217,7 @@ export default class NetworkDeviceResponseBatcher {
 
   private static batchUnsupportedUntilMs: number = 0;
   private static batchUnsupportedBaseUrl: string | null = null;
+  private static droppedCount: number = 0;
 
   public static configure(options: NetworkDeviceResponseBatcherOptions): void {
     if (options.batchSize !== undefined) {
@@ -286,10 +289,15 @@ export default class NetworkDeviceResponseBatcher {
     };
     this.batchUnsupportedUntilMs = 0;
     this.batchUnsupportedBaseUrl = null;
+    this.droppedCount = 0;
   }
 
   public static getPendingCount(): number {
     return this.queue.length;
+  }
+
+  public static getDroppedCount(): number {
+    return this.droppedCount;
   }
 
   public static isBatchFallbackActive(): boolean {
@@ -307,6 +315,21 @@ export default class NetworkDeviceResponseBatcher {
     }
 
     this.shutdownRegistered = true;
+    if (
+      typeof AppMetrics.registerProbeNetworkDeviceIngestQueueGauge ===
+      "function"
+    ) {
+      try {
+        AppMetrics.registerProbeNetworkDeviceIngestQueueGauge(() => {
+          return {
+            pending: this.queue.length,
+            queuedBytes: this.queuedBytes,
+          };
+        });
+      } catch {
+        // Ignore metrics registration errors.
+      }
+    }
     GracefulShutdown.registerHandler(
       "NetworkDeviceResponseBatcher",
       ShutdownPriority.Buffers,
@@ -316,10 +339,96 @@ export default class NetworkDeviceResponseBatcher {
     );
   }
 
+  private static recordDropped(
+    count: number,
+    reason: "queue_full" | "delivery_failed",
+  ): void {
+    if (count <= 0) {
+      return;
+    }
+
+    this.droppedCount += count;
+
+    if (
+      typeof Telemetry.isMetricsEnabled !== "function" ||
+      !Telemetry.isMetricsEnabled() ||
+      typeof AppMetrics.getProbeNetworkDeviceIngestDroppedCounter !== "function"
+    ) {
+      return;
+    }
+
+    try {
+      AppMetrics.getProbeNetworkDeviceIngestDroppedCounter().add(count, {
+        reason,
+      });
+    } catch {
+      // Ignore metrics errors.
+    }
+  }
+
+  private static recordBatchDelivery(data: {
+    outcome: "success" | "fallback" | "error";
+    batchLength: number;
+    totalBytes: number;
+    durationMs: number;
+  }): void {
+    if (
+      typeof Telemetry.isMetricsEnabled !== "function" ||
+      !Telemetry.isMetricsEnabled()
+    ) {
+      return;
+    }
+
+    try {
+      const attrs: Record<string, string> = {
+        outcome: data.outcome,
+      };
+
+      if (
+        typeof AppMetrics.getProbeNetworkDeviceIngestBatchCounter === "function"
+      ) {
+        AppMetrics.getProbeNetworkDeviceIngestBatchCounter().add(1, attrs);
+      }
+
+      if (
+        typeof AppMetrics.getProbeNetworkDeviceIngestBatchDuration ===
+        "function"
+      ) {
+        AppMetrics.getProbeNetworkDeviceIngestBatchDuration().record(
+          data.durationMs,
+          attrs,
+        );
+      }
+
+      if (
+        typeof AppMetrics.getProbeNetworkDeviceIngestBatchSize === "function"
+      ) {
+        AppMetrics.getProbeNetworkDeviceIngestBatchSize().record(
+          data.batchLength,
+          attrs,
+        );
+      }
+
+      if (
+        data.totalBytes > 0 &&
+        typeof AppMetrics.getProbeNetworkDeviceIngestBatchBytesCounter ===
+          "function"
+      ) {
+        AppMetrics.getProbeNetworkDeviceIngestBatchBytesCounter().add(
+          data.totalBytes,
+          attrs,
+        );
+      }
+    } catch {
+      // Ignore metrics errors.
+    }
+  }
+
   public static enqueue(data: EnqueueNetworkDevicePollInput): Promise<void> {
     this.ensureShutdownRegistered();
 
     if (this.queue.length >= this.maxQueueSize) {
+      this.recordDropped(1, "queue_full");
       logger.warn(
         `NetworkDeviceResponseBatcher queue is full (${this.queue.length}/${this.maxQueueSize}); rejecting report for device ${data.report.networkDeviceId} so probe memory stays bounded.`,
       );
@@ -497,8 +606,25 @@ export default class NetworkDeviceResponseBatcher {
   private static async deliverBatch(
     batch: Array<QueuedNetworkDevicePoll>,
   ): Promise<void> {
+    const startNs: bigint = process.hrtime.bigint();
+    const totalBytes: number = batch.reduce(
+      (sum: number, item: QueuedNetworkDevicePoll): number => {
+        return sum + item.estimatedBytes;
+      },
+      0,
+    );
+    const getDurationMs: () => number = (): number => {
+      return Number(process.hrtime.bigint() - startNs) / 1e6;
+    };
+
     if (this.isBatchFallbackActive()) {
       await this.deliverItemsIndividually(batch);
+      this.recordBatchDelivery({
+        outcome: "fallback",
+        batchLength: batch.length,
+        totalBytes,
+        durationMs: getDurationMs(),
+      });
       return;
     }
 
@@ -526,6 +652,12 @@ export default class NetworkDeviceResponseBatcher {
           });
 
         if (!isErrorHttpResponse(response)) {
+          this.recordBatchDelivery({
+            outcome: "success",
+            batchLength: batch.length,
+            totalBytes,
+            durationMs: getDurationMs(),
+          });
           for (const item of batch) {
             item.resolve();
           }
@@ -539,14 +671,31 @@ export default class NetworkDeviceResponseBatcher {
             `NetworkDeviceResponseBatcher: POST /probe/network-device/response/ingest-batch returned HTTP ${response.statusCode}; falling back to /probe/network-device/response/ingest for ${Math.round(this.batchFallbackTtlMs / 1000)}s for rolling-upgrade compatibility.`,
           );
           await this.deliverItemsIndividually(batch);
+          this.recordBatchDelivery({
+            outcome: "fallback",
+            batchLength: batch.length,
+            totalBytes,
+            durationMs: getDurationMs(),
+          });
           return;
         }
 
-        if (response.statusCode === 400 && batch.length > 1) {
+        if (
+          (response.statusCode === 400 || response.statusCode === 413) &&
+          batch.length > 1
+        ) {
           logger.warn(
-            `NetworkDeviceResponseBatcher: batch of ${batch.length} network device polls rejected with HTTP 400; retrying items individually to isolate any malformed entry.`,
+            response.statusCode === 413
+              ? `NetworkDeviceResponseBatcher: batch of ${batch.length} network device polls rejected with HTTP 413 Payload Too Large; splitting and delivering items individually so polls are not dropped.`
+              : `NetworkDeviceResponseBatcher: batch of ${batch.length} network device polls rejected with HTTP 400; retrying items individually to isolate any malformed entry.`,
           );
           await this.deliverItemsIndividually(batch);
+          this.recordBatchDelivery({
+            outcome: "fallback",
+            batchLength: batch.length,
+            totalBytes,
+            durationMs: getDurationMs(),
+          });
           return;
         }
 
@@ -566,6 +715,13 @@ export default class NetworkDeviceResponseBatcher {
         }
 
         const reason: string = describeHttpFailure(response);
+        this.recordDropped(batch.length, "delivery_failed");
+        this.recordBatchDelivery({
+          outcome: "error",
+          batchLength: batch.length,
+          totalBytes,
+          durationMs: getDurationMs(),
+        });
         for (const item of batch) {
           item.reject(buildReportError(item, reason));
         }
@@ -581,6 +737,13 @@ export default class NetworkDeviceResponseBatcher {
         }
 
         const reason: string = API.getFriendlyErrorMessage(err as Error);
+        this.recordDropped(batch.length, "delivery_failed");
+        this.recordBatchDelivery({
+          outcome: "error",
+          batchLength: batch.length,
+          totalBytes,
+          durationMs: getDurationMs(),
+        });
         for (const item of batch) {
           item.reject(buildReportError(item, reason));
         }
@@ -660,6 +823,7 @@ export default class NetworkDeviceResponseBatcher {
           continue;
         }
 
+        this.recordDropped(1, "delivery_failed");
         item.reject(buildReportError(item, describeHttpFailure(response)));
         return;
       } catch (err) {
@@ -672,6 +836,7 @@ export default class NetworkDeviceResponseBatcher {
           continue;
         }
 
+        this.recordDropped(1, "delivery_failed");
         item.reject(
           buildReportError(item, API.getFriendlyErrorMessage(err as Error)),
         );

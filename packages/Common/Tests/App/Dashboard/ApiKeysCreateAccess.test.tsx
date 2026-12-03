@@ -1257,6 +1257,19 @@ describe("the new key, shown once (#8902)", () => {
       fireEvent.click(within(shown).getByRole("button", { name: "Done" }));
     });
 
+    // Without copying first, the dialog asks once more before discarding the secret (#12003).
+    expect(shownKey()).toBe(KEY);
+    expect(
+      within(shown).getByTestId("shown-once-uncopied-warning"),
+    ).toBeVisible();
+    expect(navigateCalls).toEqual([]);
+
+    await act(async () => {
+      fireEvent.click(
+        within(shown).getByRole("button", { name: "Done anyway" }),
+      );
+    });
+
     expect(shownKey()).toBeNull();
     expect(navigateCalls).toEqual([keyRoute(NEW_KEY_ID)]);
     expect(document.body.textContent).not.toContain(KEY);
@@ -1298,13 +1311,16 @@ describe("the new key, shown once (#8902)", () => {
       expect(shownKey()).toBe(KEY);
     });
 
+    const shown: HTMLElement = screen.getByRole("dialog", {
+      name: ApiKeyShownOnceCopy.shownOnceTitle,
+    });
+
+    await act(async () => {
+      fireEvent.click(within(shown).getByRole("button", { name: "Done" }));
+    });
     await act(async () => {
       fireEvent.click(
-        within(
-          screen.getByRole("dialog", {
-            name: ApiKeyShownOnceCopy.shownOnceTitle,
-          }),
-        ).getByRole("button", { name: "Done" }),
+        within(shown).getByRole("button", { name: "Done anyway" }),
       );
     });
 

@@ -1,11 +1,12 @@
 import React from "react";
 import { Alert, StyleSheet } from "react-native";
 import {
+  act,
+  fireEvent,
   render,
   screen,
-  fireEvent,
   waitFor,
-  act,
+  within,
 } from "@testing-library/react-native";
 import { describe, expect, test, beforeEach } from "@jest/globals";
 import AlertsScreen from "./AlertsScreen";
@@ -22,7 +23,8 @@ import {
   makeNamedEntityWithColor,
 } from "../__tests__/testSupport";
 import { ThemeProvider, darkColors, lightColors } from "../theme";
-import { radius, spacing } from "../theme/tokens";
+import { ToastProvider } from "../components/Toast";
+import { radius, spacing, typography } from "../theme/tokens";
 import type {
   AlertItem,
   AlertState,
@@ -748,7 +750,9 @@ describe("Active and Resolved are decided by state id, never by state name", () 
       expect(screen.getByRole("header", { name: "Active" })).toBeTruthy();
     });
 
-    expect(screen.getByText("Acknowledge")).toBeTruthy();
+    expect(
+      within(screen.getByTestId("swipe-action-right")).getByText("Acknowledge"),
+    ).toBeTruthy();
   });
 
   test("a resolved alert whose state is named something else is still filed as resolved", async () => {
@@ -936,6 +940,100 @@ describe("The episode link switches between alerts and episodes", () => {
       episodeId: "alert-episode-1",
       projectId: PROJECT_ID,
     });
+  });
+});
+
+describe("Acknowledging every open alert at once", () => {
+  // The same press as on Incidents (IncidentsScreen.test.tsx), for alerts.
+  function openAlert(id: string, title: string): ProjectAlertItem {
+    return wrapAlert(
+      makeAlert({
+        _id: id,
+        title,
+        currentAlertState: makeNamedEntityWithColor({
+          _id: CREATED_STATE_ID,
+          name: "Created",
+        }),
+      }),
+    );
+  }
+
+  const ACK_ALL: RegExp = /^Acknowledge all \d+ unacknowledged alerts$/;
+
+  type AlertButton = { text?: string; style?: string; onPress?: () => void };
+
+  async function renderWithToasts(): Promise<void> {
+    const QueryWrapper: React.ComponentType<{ children: React.ReactNode }> =
+      createQueryWrapper(createTestQueryClient());
+    await render(
+      <QueryWrapper>
+        <ToastProvider>
+          <AlertsScreen />
+        </ToastProvider>
+      </QueryWrapper>,
+    );
+  }
+
+  test("asks first, then acknowledges each open alert and says so once", async () => {
+    mockAlerts.current = alertsWith({
+      items: [
+        openAlert("alert-a", "Disk almost full"),
+        openAlert("alert-b", "Memory pressure"),
+        openAlert("alert-c", "Queue backlog"),
+        resolvedAlert(),
+      ],
+    });
+    await renderWithToasts();
+
+    const action: RenderedElement = await screen.findByRole("button", {
+      name: ACK_ALL,
+    });
+    expect(action.props.accessibilityLabel).toBe(
+      "Acknowledge all 3 unacknowledged alerts",
+    );
+    await fireEvent.press(action);
+
+    expect(mockAlertDialog).toHaveBeenCalledWith(
+      "Acknowledge 3 alerts?",
+      "Your team sees you are on each of them, and their on-call pages stop escalating.",
+      expect.any(Array),
+    );
+    expect(mockChangeAlertState).not.toHaveBeenCalled();
+
+    const calls: Array<Array<unknown>> = mockAlertDialog.mock.calls;
+    const buttons: Array<AlertButton> = calls[
+      calls.length - 1
+    ]![2] as Array<AlertButton>;
+    await act(async (): Promise<void> => {
+      buttons.find((button: AlertButton) => {
+        return button.text === "Acknowledge All";
+      })!.onPress!();
+      await new Promise<void>((resolve: () => void): void => {
+        setTimeout(resolve, 20);
+      });
+    });
+
+    expect(
+      mockChangeAlertState.mock.calls
+        .map((call: Array<unknown>) => {
+          return call[1];
+        })
+        .sort(),
+    ).toEqual(["alert-a", "alert-b", "alert-c"]);
+    expect(mockRefetchAlerts).toHaveBeenCalledTimes(1);
+    expect(mockSuccessFeedback).toHaveBeenCalledTimes(1);
+    expect(await screen.findByText("3 alerts acknowledged")).toBeTruthy();
+  });
+
+  test("is not offered for a single open alert", async () => {
+    mockAlerts.current = alertsWith({
+      items: [activeAlert(), resolvedAlert()],
+    });
+
+    await renderWithToasts();
+    await screen.findByLabelText(ACTIVE_ALERT_LABEL);
+
+    expect(screen.queryByRole("button", { name: ACK_ALL })).toBeNull();
   });
 });
 
@@ -1399,20 +1497,21 @@ describe("The alerts/episodes switch", () => {
     ).toBe("Show related alerts grouped into episodes");
   });
 
-  test("the line under the switch describes the list that is showing", async () => {
+  test("the switch toggles between individual alerts and episodes without redundant filler copy", async () => {
     await renderAlertsScreen();
 
-    expect(screen.getByText("Each alert, listed on its own.")).toBeTruthy();
-    expect(
-      screen.queryByText("Related alerts, grouped into episodes."),
-    ).toBeNull();
+    expect(screen.queryByText("Each alert, listed on its own.")).toBeNull();
+    expect(screen.getByLabelText(ACTIVE_ALERT_LABEL)).toBeTruthy();
 
     await fireEvent.press(screen.getByRole("button", { name: "Episodes" }));
 
     expect(
-      screen.getByText("Related alerts, grouped into episodes."),
-    ).toBeTruthy();
-    expect(screen.queryByText("Each alert, listed on its own.")).toBeNull();
+      screen.queryByText("Related alerts, grouped into episodes."),
+    ).toBeNull();
+    expect(screen.queryByLabelText(ACTIVE_ALERT_LABEL)).toBeNull();
+    expect(isSelected(screen.getByRole("button", { name: "Episodes" }))).toBe(
+      true,
+    );
   });
 
   test("choosing the view that is already showing changes nothing", async () => {
@@ -1437,12 +1536,13 @@ describe("The alerts/episodes switch", () => {
     expect(screen.queryByLabelText(ACTIVE_ALERT_LABEL)).toBeNull();
   });
 
-  test("the switch is a filled track whose selected half is a raised card", async () => {
+  test("the switch is a 44-point track whose selected half is a raised card", async () => {
     await renderAlertsScreen();
 
     expect(screen.getByTestId("response-view-switch")).toHaveStyle({
       backgroundColor: lightColors.backgroundTertiary,
-      borderRadius: radius.md,
+      borderRadius: radius.md - 2,
+      padding: 2,
     });
     const selected: RenderedElement = screen.getByTestId(
       "response-view-alerts",
@@ -1452,8 +1552,13 @@ describe("The alerts/episodes switch", () => {
     );
     expect(selected).toHaveStyle({
       backgroundColor: lightColors.backgroundElevated,
-      minHeight: 44,
+      minHeight: 40,
     });
+    /*
+     * Each half is 40 points inside a 2-point inset, and answers to the
+     * track's full 44: the inset is part of its target.
+     */
+    expect(selected.props.hitSlop).toEqual({ top: 2, bottom: 2 });
     expect(styleOf(selected).boxShadow).toEqual(expect.any(String));
     expect(unselected).toHaveStyle({ backgroundColor: "transparent" });
     expect(styleOf(unselected).boxShadow).toBeUndefined();
@@ -1510,11 +1615,11 @@ describe("Section headings and their counts", () => {
     ).toHaveTextContent("1");
   });
 
-  test("headings use the design system's title style", async () => {
+  test("headings use the design system's headline style", async () => {
     await renderAlertsScreen();
 
     expect(screen.getByRole("header", { name: "Active" })).toHaveStyle({
-      fontSize: 18,
+      fontSize: typography.headline.fontSize,
       fontWeight: "600",
       color: lightColors.textPrimary,
     });
@@ -1707,7 +1812,9 @@ describe("The acknowledge swipe as drawn", () => {
       borderRadius: radius.lg,
       bottom: spacing.md,
     });
-    expect(screen.getByText("Acknowledge")).toHaveStyle({
+    expect(
+      within(screen.getByTestId("swipe-action-right")).getByText("Acknowledge"),
+    ).toHaveStyle({
       color: lightColors.textInverse,
     });
   });
@@ -1755,10 +1862,10 @@ describe("In dark mode", () => {
     await renderAlertsScreenDark();
 
     expect(screen.getByTestId("response-view-switch")).toHaveStyle({
-      backgroundColor: darkColors.backgroundTertiary,
+      backgroundColor: darkColors.backgroundSecondary,
     });
     expect(screen.getByTestId("response-view-alerts")).toHaveStyle({
-      backgroundColor: darkColors.backgroundElevated,
+      backgroundColor: darkColors.backgroundTertiary,
     });
   });
 
@@ -1768,7 +1875,9 @@ describe("In dark mode", () => {
     expect(screen.getByTestId("swipe-action-right")).toHaveStyle({
       backgroundColor: darkColors.statusSuccess,
     });
-    expect(screen.getByText("Acknowledge")).toHaveStyle({
+    expect(
+      within(screen.getByTestId("swipe-action-right")).getByText("Acknowledge"),
+    ).toHaveStyle({
       color: darkColors.textInverse,
     });
   });
@@ -1994,5 +2103,53 @@ describe("Drawn afresh in another pane after a fold", () => {
     expect(screen.getByRole("button", { name: "All states" })).toBeSelected();
     expect(screen.getByLabelText(ACTIVE_ALERT_LABEL)).toBeTruthy();
     expect(screen.queryByText("Certificate expiring")).toBeNull();
+  });
+});
+
+describe("Alerts quick resolve, sort & pagination (#11954)", () => {
+  test("shows Quick Resolve on an acknowledged alert and transitions it to resolved", async () => {
+    const acked: ProjectAlertItem = wrapAlert(
+      makeAlert({
+        _id: "alert-ack",
+        title: "Queue backlog",
+        currentAlertState: makeNamedEntityWithColor({
+          _id: ACKNOWLEDGED_STATE_ID,
+          name: "Acknowledged",
+        }),
+      }),
+    );
+    mockAlerts.current = alertsWith({ items: [acked] });
+    mockChangeAlertState.mockResolvedValue(undefined);
+
+    await renderAlertsScreen();
+
+    await fireEvent.press(screen.getByTestId("quick-resolve-alert-alert-ack"));
+
+    await waitFor(() => {
+      expect(mockChangeAlertState).toHaveBeenCalledWith(
+        PROJECT_ID,
+        "alert-ack",
+        RESOLVED_STATE_ID,
+      );
+    });
+  });
+
+  test("cycles sort order and renders Load more when server has additional alerts", async () => {
+    mockAlerts.current = {
+      ...alertsWith({ items: [activeAlert()] }),
+      totalCount: 150,
+      hasMore: true,
+      isFetching: false,
+    };
+    await renderAlertsScreen();
+
+    expect(screen.getByTestId("list-load-more")).toBeTruthy();
+    expect(
+      screen.getByTestId("list-sort-button").props.accessibilityLabel,
+    ).toBe("Sort: Newest");
+    await fireEvent.press(screen.getByTestId("list-sort-button"));
+    expect(
+      screen.getByTestId("list-sort-button").props.accessibilityLabel,
+    ).toBe("Sort: Oldest");
   });
 });

@@ -59,11 +59,13 @@ export default function EpisodeCard(
         state?.color ? rgbToHex(state.color) : theme.colors.textTertiary
       }
       severity={severity?.name}
+      severityColor={severity?.color ? rgbToHex(severity.color) : undefined}
       context={
         childCount > 0
           ? `${childCount} ${type}${childCount === 1 ? "" : "s"}`
           : undefined
       }
+      contextIcon="layers-outline"
       projectName={projectName}
       muted={muted}
       selected={selected}

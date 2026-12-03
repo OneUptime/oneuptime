@@ -147,6 +147,12 @@ interface ColouredRow {
 }
 
 const COLOURED_ROWS: Array<ColouredRow> = [
+  // A form request's record moved: its new status, to the people following it.
+  {
+    template: "FormFollowUpStateChanged.hbs",
+    label: "Status",
+    variable: "currentState",
+  },
   // On-call page-outs: labels with no colon, as on every other card (fu-i18n-larger).
   {
     template: "AcknowledgeAlert.hbs",
@@ -838,7 +844,9 @@ describe.each([
       expect(html).toContain("background-color: #ef4444;");
       expect(html).toContain(`background-color: ${PALE};`);
       expect(html).toContain(`color: ${PALE_TEXT};`);
-      expect(html.match(/class="st-ColorDot"/g)).toHaveLength(2);
+      const expectedDotCount: number =
+        template === "MonitorOwnerStatusChanged.hbs" ? 3 : 2;
+      expect(html.match(/class="st-ColorDot"/g)).toHaveLength(expectedDotCount);
     });
   },
 );

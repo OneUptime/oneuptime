@@ -266,10 +266,15 @@ const AlertFeedElement: FunctionComponent<ComponentProps> = (
     resetKey: alertIdString,
   });
 
+  const isLiveFeed: boolean = Boolean(
+    props.standing && props.standing !== EventStanding.Resolved,
+  );
+
   const feed: UseFeedItemsResult = useFeedItems<AlertFeed>({
     resourceKey: alertIdString,
     viewKey: feedOptions.optionsKey,
     refreshToken: props.refreshToken,
+    isLive: isLiveFeed,
     getItems: async (limit: number): Promise<ListResult<AlertFeed>> => {
       return await ModelAPI.getList({
         modelType: AlertFeed,
@@ -324,6 +329,7 @@ const AlertFeedElement: FunctionComponent<ComponentProps> = (
       }
       feedOptions={feedOptions}
       onRefresh={feed.refresh}
+      isLive={isLiveFeed}
       actions={
         <FeedActionsMenu key="alert-feed-actions-menu">
           {[

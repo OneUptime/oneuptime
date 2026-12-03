@@ -362,8 +362,8 @@ const OverviewStats: FunctionComponent<ComponentProps> = (
                 <div className="break-words text-xs font-medium uppercase leading-4 tracking-wide text-gray-500">
                   {translator.translateText(definition.label)}
                 </div>
-                <div className="mt-2 h-7 w-12 animate-pulse rounded bg-gray-100"></div>
-                <div className="mt-2 h-4 w-24 animate-pulse rounded bg-gray-100"></div>
+                <div className="mt-2 h-7 w-12 motion-safe:animate-pulse rounded bg-gray-100"></div>
+                <div className="mt-2 h-4 w-24 motion-safe:animate-pulse rounded bg-gray-100"></div>
               </div>
             );
           }

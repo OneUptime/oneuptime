@@ -33,6 +33,7 @@ import {
   getFailedJobsForQueue,
   getPostgresClusterHealth,
   getPostgresStats,
+  getQueueRedisStats,
   getQueueStats,
   getRedisStats,
   SUPPORT_QUEUE_NAMES,
@@ -119,10 +120,11 @@ export async function getClickhouseHealthSummary(): Promise<JSONObject> {
  * lives on each subsystem's own page.
  */
 export async function getHealthSummary(): Promise<JSONObject> {
-  const [postgres, clickhouse, redis, queues] = await Promise.all([
+  const [postgres, clickhouse, redis, queueRedis, queues] = await Promise.all([
     getPostgresStats(),
     getClickhouseHealthSummary(),
     getRedisStats(),
+    getQueueRedisStats(),
     getQueueStats(),
   ]);
 
@@ -167,6 +169,15 @@ export async function getHealthSummary(): Promise<JSONObject> {
       connected: Boolean(redis["connected"]),
       usedMemoryInBytes: redis["usedMemoryInBytes"] ?? null,
       maxMemoryInBytes: redis["maxMemoryInBytes"] ?? null,
+      ...(queueRedis
+        ? {
+            queueRedis: {
+              connected: Boolean(queueRedis["connected"]),
+              usedMemoryInBytes: queueRedis["usedMemoryInBytes"] ?? null,
+              maxMemoryInBytes: queueRedis["maxMemoryInBytes"] ?? null,
+            },
+          }
+        : {}),
     },
     queues: {
       totalQueues,
@@ -593,7 +604,15 @@ export function registerHealthDashboardRoutes(router: ExpressRouter): void {
           EnterpriseFeature.InstanceHealth,
         );
 
-        return Response.sendJsonObjectResponse(req, res, await getRedisStats());
+        const [redisStats, queueRedisStats] = await Promise.all([
+          getRedisStats(),
+          getQueueRedisStats(),
+        ]);
+
+        return Response.sendJsonObjectResponse(req, res, {
+          ...redisStats,
+          ...(queueRedisStats ? { queueRedis: queueRedisStats } : {}),
+        });
       } catch (err) {
         return next(err);
       }

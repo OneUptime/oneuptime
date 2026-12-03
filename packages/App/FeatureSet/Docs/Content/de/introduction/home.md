@@ -207,6 +207,7 @@ Drücken Sie `g` und dann einen Buchstaben, um direkt zu einem Produkt zu spring
 | `g` dann `d` | Dashboards |
 | `g` dann `l` | Protokolle |
 | `g` dann `t` | Traces |
+| `g` dann `p` | Projekteinstellungen |
 
 Die Tastenkürzel stehen Ihnen nicht im Weg. `?`, `/` und `g` tun nichts, während Sie in einem Feld tippen, und solange ein Dialog offen ist, navigiert nichts weg, sodass eine versehentliche Taste kein halb ausgefülltes Formular verliert. Jedes andere Produkt ist mit `Mod` + `K` eine Suche entfernt.
 

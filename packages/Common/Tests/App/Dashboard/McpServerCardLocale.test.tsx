@@ -93,6 +93,9 @@ describe("the MCP Server card in the reader's language", () => {
         "Claude Desktop",
         "VS Code",
         "Cursor",
+        "ChatGPT",
+        "Codex CLI",
+        "Windsurf",
       ]);
     },
   );

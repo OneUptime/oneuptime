@@ -60,13 +60,14 @@ Choisissez **Photo de profil**, cliquez sur **Update Profile Picture** et télé
 
 ## Se connecter en sécurité
 
-Dépliez **Sécurité** dans le menu latéral de **Profil utilisateur**. La section compte trois pages.
+Dépliez **Sécurité** dans le menu latéral de **Profil utilisateur**. La section compte quatre pages.
 
 | Page | À quoi elle sert |
 | --- | --- |
 | **Gestion des mots de passe** | Définir un nouveau mot de passe. |
 | **Clés d'accès** | Se connecter sans mot de passe, avec votre empreinte digitale, votre visage, le verrouillage de votre écran ou une clé de sécurité. |
 | **Authentification à deux facteurs** | Demander une deuxième étape après votre mot de passe ou un lien envoyé par e-mail : un code issu d'une application, ou une clé de sécurité. |
+| **Sessions actives** | Consulter les navigateurs et appareils actuellement connectés à votre compte, révoquer une session précise ou déconnecter toutes les autres sessions. |
 
 ### Changer votre mot de passe
 

@@ -69,7 +69,11 @@ export default function CaseSheet({
       visible={visible}
       transparent
       animationType="slide"
-      onRequestClose={onClose}
+      onRequestClose={(): void => {
+        if (dismissible) {
+          onClose();
+        }
+      }}
     >
       <KeyboardAvoidingView
         testID={`${testID}-backdrop`}
@@ -111,11 +115,13 @@ export default function CaseSheet({
           <ScrollView
             keyboardShouldPersistTaps="handled"
             bounces={false}
-            style={{ flexGrow: 0 }}
+            style={{ flexGrow: 0, flexShrink: 1 }}
             contentContainerStyle={{
               paddingHorizontal: spacing.xl,
               paddingTop: spacing.sm,
-              paddingBottom: Math.max(paddingBottom, spacing.xl),
+              paddingBottom: footer
+                ? spacing.lg
+                : Math.max(paddingBottom, spacing.xl),
             }}
           >
             <View style={{ alignItems: "center", paddingBottom: spacing.lg }}>
@@ -165,20 +171,25 @@ export default function CaseSheet({
             </View>
 
             {children}
-
-            {footer ? (
-              <View
-                style={{
-                  flexDirection: "row",
-                  flexWrap: "wrap",
-                  gap: spacing.md,
-                  marginTop: spacing.xl,
-                }}
-              >
-                {footer}
-              </View>
-            ) : null}
           </ScrollView>
+
+          {footer ? (
+            <View
+              testID={`${testID}-footer`}
+              style={{
+                flexDirection: "row",
+                flexWrap: "wrap",
+                gap: spacing.md,
+                paddingHorizontal: spacing.xl,
+                paddingTop: spacing.md,
+                paddingBottom: Math.max(paddingBottom, spacing.xl),
+                borderTopWidth: 1,
+                borderTopColor: theme.colors.borderSubtle,
+              }}
+            >
+              {footer}
+            </View>
+          ) : null}
         </View>
       </KeyboardAvoidingView>
     </Modal>

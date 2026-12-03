@@ -2,6 +2,7 @@
   /* Critical layout, spacing and colors also live inline for email clients.
      Do not reset a/span/div padding: buttons, badges and rich content need it.
      Keep the body[override] prefix in mobile rules for Yahoo Mail. */
+  :root { color-scheme: light dark; supported-color-schemes: light dark; }
   html, body { margin: 0; padding: 0; width: 100%; }
   table { mso-table-lspace: 0pt; mso-table-rspace: 0pt; }
   td { overflow-wrap: anywhere; word-break: break-word; }
@@ -67,4 +68,49 @@
     body[override] .st-Stat .st-Stat-value { font-size: 18px !important; line-height: 26px !important; }
     body[override] .st-Button-link { padding-left: 12px !important; padding-right: 12px !important; }
   }
+  @media (prefers-color-scheme: dark) {
+    .st-Bg, .st-Email, .st-Background { background-color: #0b1120 !important; }
+    .st-Wrapper, .st-Card { background-color: #111827 !important; border-color: #1f2937 !important; }
+    .st-DetailCard, .st-Code, .st-Stat { background-color: #1e293b !important; border-color: #334155 !important; }
+    .st-DetailCard-content > div { border-color: #334155 !important; }
+    .st-DetailCard-label, .st-Muted, .st-Stat-label, .st-Transition-arrow span { color: #94a3b8 !important; }
+    .st-DetailCard-value, .st-ColorText, .st-Code, .st-EmailTitle, .st-Title, .st-Wordmark, .st-Wordmark a, .st-Stat-value, .st-Rich h1, .st-Rich h2, .st-Rich h3 { color: #f8fafc !important; }
+    .st-Body, td.st-Gutter.st-Rich, .st-Rich, .st-Transition-cell > span { color: #cbd5e1 !important; }
+    a, .st-Link, .st-Rich a { color: #e2e8f0 !important; }
+    a:focus-visible { outline-color: #f8fafc !important; }
+    .st-Button-primary { background-color: #f8fafc !important; }
+    .st-Button-primary .st-Button-link { background-color: #f8fafc !important; border-color: #f8fafc !important; color: #0f172a !important; }
+    .st-Button-secondary { background-color: #1e293b !important; }
+    .st-Button-secondary .st-Button-link { background-color: #1e293b !important; border-color: #334155 !important; color: #f8fafc !important; }
+    .st-WarningBanner { background-color: #451a03 !important; border-color: #92400e !important; color: #fde68a !important; }
+    .st-Badge-severity > span { background-color: #1e293b !important; color: #f8fafc !important; }
+    .st-Badge--critical { background-color: #450a0a !important; border-color: #991b1b !important; color: #fecaca !important; }
+    .st-Badge--warning { background-color: #451a03 !important; border-color: #92400e !important; color: #fde68a !important; }
+    .st-Badge--success { background-color: #052e16 !important; border-color: #166534 !important; color: #bbf7d0 !important; }
+    .st-Badge--info { background-color: #172554 !important; border-color: #1d4ed8 !important; color: #bfdbfe !important; }
+    .st-Badge--neutral { background-color: #1e293b !important; border-color: #475569 !important; color: #e2e8f0 !important; }
+    .st-Rich pre { background-color: #0f172a !important; color: #e2e8f0 !important; }
+    .st-Rich blockquote { border-left-color: #475569 !important; color: #cbd5e1 !important; }
+    .st-ReportTable th { background-color: #1e293b !important; color: #94a3b8 !important; border-color: #334155 !important; }
+    .st-ReportTable td { color: #e2e8f0 !important; border-color: #334155 !important; }
+    .st-Footer { border-color: #1f2937 !important; color: #94a3b8 !important; }
+    .st-Footer a, .st-Footer strong { color: #cbd5e1 !important; }
+    .st-Footer span { color: #475569 !important; }
+  }
+  [data-ogsb] .st-Bg, [data-ogsc] .st-Bg, [data-ogsb] .st-Email, [data-ogsb] .st-Background { background-color: #0b1120 !important; }
+  [data-ogsb] .st-Wrapper, [data-ogsc] .st-Wrapper, [data-ogsb] .st-Card { background-color: #111827 !important; border-color: #1f2937 !important; }
+  [data-ogsb] .st-DetailCard, [data-ogsc] .st-DetailCard, [data-ogsb] .st-Code, [data-ogsb] .st-Stat { background-color: #1e293b !important; border-color: #334155 !important; }
+  [data-ogsc] .st-DetailCard-content > div, [data-ogsb] .st-DetailCard-content > div { border-color: #334155 !important; }
+  [data-ogsc] .st-DetailCard-label, [data-ogsc] .st-Muted, [data-ogsc] .st-Stat-label { color: #94a3b8 !important; }
+  [data-ogsc] .st-DetailCard-value, [data-ogsc] .st-ColorText, [data-ogsc] .st-Code, [data-ogsc] .st-EmailTitle, [data-ogsc] .st-Title, [data-ogsc] .st-Wordmark, [data-ogsc] .st-Wordmark a, [data-ogsc] .st-Stat-value { color: #f8fafc !important; }
+  [data-ogsc] .st-Body, [data-ogsc] td.st-Gutter.st-Rich, [data-ogsc] .st-Rich { color: #cbd5e1 !important; }
+  [data-ogsc] .st-Link, [data-ogsc] .st-Rich a { color: #e2e8f0 !important; }
+  [data-ogsb] .st-Button-primary, [data-ogsc] .st-Button-primary { background-color: #f8fafc !important; }
+  [data-ogsb] .st-Button-primary .st-Button-link, [data-ogsc] .st-Button-primary .st-Button-link { background-color: #f8fafc !important; border-color: #f8fafc !important; color: #0f172a !important; }
+  [data-ogsb] .st-Button-secondary, [data-ogsc] .st-Button-secondary { background-color: #1e293b !important; }
+  [data-ogsb] .st-Button-secondary .st-Button-link, [data-ogsc] .st-Button-secondary .st-Button-link { background-color: #1e293b !important; border-color: #334155 !important; color: #f8fafc !important; }
+  [data-ogsb] .st-WarningBanner, [data-ogsc] .st-WarningBanner { background-color: #451a03 !important; border-color: #92400e !important; color: #fde68a !important; }
+  [data-ogsb] .st-Badge-severity > span, [data-ogsc] .st-Badge-severity > span { background-color: #1e293b !important; color: #f8fafc !important; }
+  [data-ogsc] .st-Footer { border-color: #1f2937 !important; color: #94a3b8 !important; }
+  [data-ogsc] .st-Footer a, [data-ogsc] .st-Footer strong { color: #cbd5e1 !important; }
 </style>

@@ -29,6 +29,11 @@ import {
 import { getHeightClass, type ContentGutters } from "../layout/windowLayout";
 import { useSecurityCasesAvailability } from "../hooks/useSecurityCases";
 import {
+  formatInboxBadge,
+  useInboxCategoryCounts,
+  type InboxCategoryCounts,
+} from "../hooks/useInboxBadgeCount";
+import {
   useProductsOffOnServer,
   type ProductsOffOnServer,
 } from "../hooks/useProductsOffOnServer";
@@ -138,6 +143,7 @@ export default function InboxScreen(): React.JSX.Element {
    */
   const security: ReturnType<typeof useSecurityCasesAvailability> =
     useSecurityCasesAvailability();
+  const categoryCounts: InboxCategoryCounts = useInboxCategoryCounts();
   /*
    * A product the server's admin switched off is no category (#7478), the
    * one on screen included: its records are not the app's to list then.
@@ -208,11 +214,27 @@ export default function InboxScreen(): React.JSX.Element {
     }
   }, [focusedRoute, navigation, selectedView]);
 
+  const showCategoryTabs: boolean = visibleCategories.length > 1;
+  const declareButton: React.JSX.Element | null =
+    selectedView === "incidents" ? (
+      <GradientButton
+        testID="declare-incident-button"
+        label="Declare"
+        accessibilityLabel="Declare incident"
+        icon="add"
+        variant="tonal"
+        size="sm"
+        onPress={(): void => {
+          navigation.navigate("CreateIncident");
+        }}
+      />
+    ) : null;
+
   return (
     <View style={{ flex: 1, backgroundColor: theme.colors.backgroundPrimary }}>
       <View
         style={{
-          paddingTop: showTitle ? spacing.xl : spacing.sm,
+          paddingTop: showTitle ? spacing.md : spacing.xs,
           ...gutters,
         }}
       >
@@ -220,124 +242,163 @@ export default function InboxScreen(): React.JSX.Element {
           <ScreenIntro
             title="Inbox"
             compact
-            action={
-              selectedView === "incidents" ? (
-                <GradientButton
-                  testID="declare-incident-button"
-                  label="Declare"
-                  accessibilityLabel="Declare incident"
-                  icon="add"
-                  variant="tonal"
-                  size="sm"
-                  onPress={(): void => {
-                    navigation.navigate("CreateIncident");
-                  }}
-                />
-              ) : undefined
-            }
+            action={declareButton ?? undefined}
+            style={{ marginBottom: showCategoryTabs ? spacing.xs : spacing.sm }}
           />
         ) : null}
         {/*
          * The category switch is the page's own navigation, so it reads as
          * tabs: a hairline the width of the page with a rounded indicator
-         * under the selected label. The incidents/episodes switch inside each
-         * list is a filled segmented track, which keeps the two levels from
-         * looking like one control stacked twice.
+         * under the selected label. Hide the tab strip when only a single
+         * category is available on this server so it does not waste a row.
          */}
-        <View
-          accessibilityRole="tablist"
-          accessibilityLabel="Inbox categories"
-          style={{
-            flexDirection: "row",
-            gap: spacing.xs,
-            borderBottomWidth: 1,
-            borderBottomColor: theme.colors.borderSubtle,
-          }}
-        >
-          {visibleCategories.map(
-            (category: InboxCategory): React.JSX.Element => {
-              const selected: boolean = category.key === selectedView;
-              const contentColor: string = selected
-                ? theme.colors.actionPrimary
-                : theme.colors.textSecondary;
-              return (
-                <Pressable
-                  key={category.key}
-                  accessibilityRole="tab"
-                  accessibilityLabel={category.label}
-                  accessibilityState={{ selected }}
-                  aria-selected={selected}
-                  testID={`inbox-category-${category.key}`}
-                  onPress={(): void => {
-                    if (!selected) {
-                      navigation.setParams(
-                        category.key === "security"
-                          ? { initialView: "security" }
-                          : {
-                              initialView: category.key,
-                              initialSegment: category.key,
-                              initialFilter: "all",
-                            },
-                      );
-                    }
-                  }}
-                  style={({
-                    pressed,
-                  }: PressableStateCallbackType): ViewStyle => {
-                    return {
-                      flex: 1,
-                      minHeight: 48,
-                      flexDirection: "row",
-                      gap: spacing.sm,
-                      alignItems: "center",
-                      justifyContent: "center",
-                      borderTopLeftRadius: radius.md,
-                      borderTopRightRadius: radius.md,
-                      backgroundColor: pressed
-                        ? withAlpha(
-                            theme.colors.actionPrimary,
-                            theme.dark ? 0.16 : 0.08,
-                          )
-                        : "transparent",
-                    };
-                  }}
-                >
-                  {showIcons ? (
-                    <Ionicons
-                      name={selected ? category.selectedIcon : category.icon}
-                      size={18}
-                      color={contentColor}
-                    />
-                  ) : null}
-                  <Text
-                    style={{
-                      ...typography.callout,
-                      fontWeight: selected ? "700" : "600",
-                      color: contentColor,
-                    }}
-                  >
-                    {category.label}
-                  </Text>
-                  <View
-                    testID={`inbox-category-${category.key}-indicator`}
-                    style={{
-                      position: "absolute",
-                      left: spacing.lg,
-                      right: spacing.lg,
-                      bottom: -1,
-                      height: 3,
-                      borderTopLeftRadius: 3,
-                      borderTopRightRadius: 3,
-                      backgroundColor: selected
-                        ? theme.colors.actionPrimary
-                        : "transparent",
-                    }}
-                  />
-                </Pressable>
-              );
-            },
-          )}
-        </View>
+        {showCategoryTabs ? (
+          <View
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              gap: spacing.sm,
+            }}
+          >
+            <View
+              accessibilityRole="tablist"
+              accessibilityLabel="Inbox categories"
+              style={{
+                flex: 1,
+                flexDirection: "row",
+                gap: spacing.xs,
+                borderBottomWidth: 1,
+                borderBottomColor: theme.colors.borderSubtle,
+              }}
+            >
+              {visibleCategories.map(
+                (category: InboxCategory): React.JSX.Element => {
+                  const selected: boolean = category.key === selectedView;
+                  const contentColor: string = selected
+                    ? theme.colors.actionPrimary
+                    : theme.colors.textSecondary;
+                  const badgeValue: string | number | undefined =
+                    formatInboxBadge(categoryCounts[category.key]);
+                  return (
+                    <Pressable
+                      key={category.key}
+                      accessibilityRole="tab"
+                      accessibilityLabel={category.label}
+                      accessibilityState={{ selected }}
+                      aria-selected={selected}
+                      testID={`inbox-category-${category.key}`}
+                      onPress={(): void => {
+                        if (!selected) {
+                          navigation.setParams({
+                            initialView: category.key,
+                            initialSegment: undefined,
+                            initialFilter: undefined,
+                            initialCaseFilter: undefined,
+                          });
+                        }
+                      }}
+                      style={({
+                        pressed,
+                      }: PressableStateCallbackType): ViewStyle => {
+                        return {
+                          flex: 1,
+                          minHeight: 48,
+                          flexDirection: "row",
+                          gap: spacing.xs + 2,
+                          alignItems: "center",
+                          justifyContent: "center",
+                          borderTopLeftRadius: radius.md,
+                          borderTopRightRadius: radius.md,
+                          backgroundColor: pressed
+                            ? withAlpha(
+                                theme.colors.actionPrimary,
+                                theme.dark ? 0.16 : 0.08,
+                              )
+                            : "transparent",
+                        };
+                      }}
+                    >
+                      {showIcons ? (
+                        <Ionicons
+                          name={
+                            selected ? category.selectedIcon : category.icon
+                          }
+                          size={16}
+                          color={contentColor}
+                        />
+                      ) : null}
+                      <Text
+                        style={{
+                          ...typography.callout,
+                          fontWeight: selected ? "600" : "500",
+                          color: contentColor,
+                        }}
+                      >
+                        {category.label}
+                      </Text>
+                      {badgeValue !== undefined ? (
+                        <View
+                          testID={`inbox-category-${category.key}-count`}
+                          style={{
+                            minWidth: 20,
+                            paddingHorizontal: spacing.xs + 2,
+                            paddingVertical: 1,
+                            borderRadius: radius.pill,
+                            alignItems: "center",
+                            backgroundColor: selected
+                              ? theme.colors.cardAccent
+                              : theme.colors.backgroundTertiary,
+                          }}
+                        >
+                          <Text
+                            style={{
+                              ...typography.caption,
+                              fontWeight: "600",
+                              fontVariant: ["tabular-nums"],
+                              color: selected
+                                ? theme.colors.actionPrimary
+                                : theme.colors.textSecondary,
+                            }}
+                          >
+                            {badgeValue}
+                          </Text>
+                        </View>
+                      ) : null}
+                      <View
+                        testID={`inbox-category-${category.key}-indicator`}
+                        style={{
+                          position: "absolute",
+                          left: spacing.md,
+                          right: spacing.md,
+                          bottom: -1,
+                          height: 2,
+                          borderTopLeftRadius: 2,
+                          borderTopRightRadius: 2,
+                          backgroundColor: selected
+                            ? theme.colors.actionPrimary
+                            : "transparent",
+                        }}
+                      />
+                    </Pressable>
+                  );
+                },
+              )}
+            </View>
+            {!showTitle && declareButton ? (
+              <View style={{ paddingBottom: spacing.xs }}>{declareButton}</View>
+            ) : null}
+          </View>
+        ) : !showTitle && declareButton ? (
+          <View
+            style={{
+              flexDirection: "row",
+              justifyContent: "flex-end",
+              paddingBottom: spacing.xs,
+            }}
+          >
+            {declareButton}
+          </View>
+        ) : null}
       </View>
       {selectedView === "security" ? (
         <SecurityCasesScreen />

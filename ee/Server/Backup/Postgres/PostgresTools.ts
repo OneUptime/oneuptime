@@ -3,7 +3,9 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { Readable, Writable } from "stream";
-import { PostgresConnectionTarget } from "Common/Server/Infrastructure/Postgres/PostgresAdminConnection";
+import PostgresAdminConnection, {
+  PostgresConnectionTarget,
+} from "Common/Server/Infrastructure/Postgres/PostgresAdminConnection";
 
 /*
  * PostgreSQL's own tools - pg_dump and pg_restore - which the Enterprise
@@ -247,7 +249,8 @@ export function buildPostgresToolEnvironment(
     PGHOST: target.host,
     PGPORT: String(target.port),
     PGUSER: target.user,
-    PGPASSWORD: target.password,
+    // As it is now: the app's target reads DATABASE_PASSWORD_FILE again.
+    PGPASSWORD: PostgresAdminConnection.getPassword(target),
     PGDATABASE: target.database,
     PGAPPNAME: "oneuptime-backup",
     PGCONNECT_TIMEOUT: "30",

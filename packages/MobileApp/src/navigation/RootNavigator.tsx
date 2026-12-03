@@ -1,4 +1,10 @@
-import React, { useState, useEffect, useCallback, useMemo } from "react";
+import React, {
+  useState,
+  useEffect,
+  useCallback,
+  useMemo,
+  useRef,
+} from "react";
 import {
   NavigationContainer,
   DarkTheme,
@@ -34,7 +40,13 @@ import { isFirstRunOfThisInstall } from "../onboarding/firstRun";
 import AuthStackNavigator from "./AuthStackNavigator";
 import MainTabNavigator from "./MainTabNavigator";
 import BiometricLockScreen from "../screens/BiometricLockScreen";
-import { View, ActivityIndicator, Alert } from "react-native";
+import {
+  View,
+  ActivityIndicator,
+  Alert,
+  AppState,
+  type AppStateStatus,
+} from "react-native";
 
 const prefix: string = Linking.createURL("/");
 
@@ -95,6 +107,12 @@ export default function RootNavigator(): React.JSX.Element {
   const biometric: ReturnType<typeof useBiometric> = useBiometric();
 
   const [biometricPassed, setBiometricPassed] = useState(false);
+  const biometricHydrated: boolean = biometric.isLoaded !== false;
+  const waitingForBiometric: boolean = isAuthenticated && !biometricHydrated;
+  const isLockedByBiometric: boolean =
+    isAuthenticated &&
+    (!biometricHydrated || (biometric.isEnabled && !biometricPassed));
+  const wasBackgroundedRef: React.MutableRefObject<boolean> = useRef(false);
 
   usePushNotifications(navigationRef);
 
@@ -208,12 +226,35 @@ export default function RootNavigator(): React.JSX.Element {
     }
   }, [isAuthenticated]);
 
+  /*
+   * Re-lock whenever the app actually goes to the background and returns.
+   * Only `"background"` (not `"inactive"`) arms the re-lock so Face ID sheets,
+   * notification banners and system permission alerts do not lock the responder
+   * out mid-prompt.
+   */
+  useEffect((): (() => void) | undefined => {
+    if (!isAuthenticated || !biometric.isEnabled) {
+      wasBackgroundedRef.current = false;
+      return undefined;
+    }
+
+    const subscription: { remove: () => void } | undefined =
+      AppState.addEventListener("change", (nextState: AppStateStatus): void => {
+        if (nextState === "background") {
+          wasBackgroundedRef.current = true;
+        } else if (nextState === "active" && wasBackgroundedRef.current) {
+          wasBackgroundedRef.current = false;
+          setBiometricPassed(false);
+        }
+      });
+
+    return (): void => {
+      subscription?.remove();
+    };
+  }, [isAuthenticated, biometric.isEnabled]);
+
   useEffect((): (() => void) | void => {
-    if (
-      !isAuthenticated ||
-      isLoading ||
-      (biometric.isEnabled && !biometricPassed)
-    ) {
+    if (!isAuthenticated || isLoading || isLockedByBiometric) {
       return;
     }
     let active: boolean = true;
@@ -228,14 +269,14 @@ export default function RootNavigator(): React.JSX.Element {
     return (): void => {
       active = false;
     };
-  }, [isAuthenticated, isLoading, biometric.isEnabled, biometricPassed]);
+  }, [isAuthenticated, isLoading, isLockedByBiometric]);
 
   // Hide the native splash screen once initial loading completes
   useEffect(() => {
-    if (!isLoading) {
+    if (!isLoading && !waitingForBiometric) {
       SplashScreen.hideAsync();
     }
-  }, [isLoading]);
+  }, [isLoading, waitingForBiometric]);
 
   /*
    * Process pending notification and deep link when auth/biometric state
@@ -243,7 +284,7 @@ export default function RootNavigator(): React.JSX.Element {
    * fired for AuthStackNavigator before the user signed in, or after biometric unlock).
    */
   useEffect(() => {
-    if (isAuthenticated && !isLoading) {
+    if (isAuthenticated && !isLoading && !isLockedByBiometric) {
       const timer: ReturnType<typeof setTimeout> = setTimeout(() => {
         processPendingNotification();
         processPendingDeepLink();
@@ -253,7 +294,7 @@ export default function RootNavigator(): React.JSX.Element {
       };
     }
     return undefined;
-  }, [isAuthenticated, isLoading, biometricPassed]);
+  }, [isAuthenticated, isLoading, isLockedByBiometric, biometricPassed]);
 
   const handleNavigationReady: () => void = useCallback((): void => {
     processPendingNotification();
@@ -279,7 +320,7 @@ export default function RootNavigator(): React.JSX.Element {
     };
   }, [theme]);
 
-  if (isLoading) {
+  if (isLoading || waitingForBiometric) {
     return (
       <View
         style={{

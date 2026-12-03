@@ -44,3 +44,25 @@ export async function createAlertNote(
     },
   );
 }
+
+export async function updateAlertNote(
+  projectId: string,
+  noteId: string,
+  note: string,
+): Promise<void> {
+  await apiClient.put(
+    `/api/alert-internal-note/${encodeURIComponent(noteId)}`,
+    { data: { note } },
+    { headers: { tenantid: projectId } },
+  );
+}
+
+export async function deleteAlertNote(
+  projectId: string,
+  noteId: string,
+): Promise<void> {
+  await apiClient.delete(
+    `/api/alert-internal-note/${encodeURIComponent(noteId)}`,
+    { headers: { tenantid: projectId } },
+  );
+}

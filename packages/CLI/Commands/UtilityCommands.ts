@@ -17,7 +17,9 @@ import {
   createJsonOption,
   createOutputOption,
   formatOutput,
-  isJsonOutputRequested,
+  formatQuiet,
+  isQuietRequested,
+  isStructuredOutputRequested,
   printInfo,
   printError,
   printSuccess,
@@ -176,7 +178,7 @@ export function registerUtilityCommands(program: Command): void {
     .addOption(createOutputOption())
     .addOption(createJsonOption())
     .action((_options: unknown, cmd: Command) => {
-      if (isJsonOutputRequested(cmd)) {
+      if (isStructuredOutputRequested(cmd)) {
         // eslint-disable-next-line no-console
         console.log(
           formatOutput({ version: readCliVersion() }, resolveOutputFormat(cmd)),
@@ -199,7 +201,7 @@ export function registerUtilityCommands(program: Command): void {
     .addOption(createOutputOption())
     .addOption(createJsonOption())
     .action(async (options: { check?: boolean }, cmd: Command) => {
-      const asJson: boolean = isJsonOutputRequested(cmd);
+      const asStructured: boolean = isStructuredOutputRequested(cmd);
 
       try {
         const opts: Record<string, unknown> = program.opts();
@@ -221,7 +223,7 @@ export function registerUtilityCommands(program: Command): void {
             throw error;
           }
 
-          if (asJson) {
+          if (asStructured) {
             // eslint-disable-next-line no-console
             console.log(
               formatOutput({ authenticated: false }, resolveOutputFormat(cmd)),
@@ -275,7 +277,7 @@ export function registerUtilityCommands(program: Command): void {
           }
         }
 
-        if (asJson) {
+        if (asStructured) {
           // eslint-disable-next-line no-console
           console.log(formatOutput(answer, resolveOutputFormat(cmd)));
         } else {
@@ -359,7 +361,23 @@ export function registerUtilityCommands(program: Command): void {
 
       const outputFormat: OutputFormat = resolveOutputFormat(cmd);
 
-      if (outputFormat === OutputFormat.JSON) {
+      if (isQuietRequested(cmd)) {
+        const quietOutput: string = formatQuiet(
+          filtered.map((r: ResourceInfo): string => {
+            return r.name;
+          }),
+        );
+        if (quietOutput.length > 0) {
+          // eslint-disable-next-line no-console
+          console.log(quietOutput);
+        }
+        return;
+      }
+
+      if (
+        outputFormat === OutputFormat.JSON ||
+        outputFormat === OutputFormat.YAML
+      ) {
         const rows: Array<JSONObject> = filtered.map(
           (r: ResourceInfo): JSONObject => {
             return {

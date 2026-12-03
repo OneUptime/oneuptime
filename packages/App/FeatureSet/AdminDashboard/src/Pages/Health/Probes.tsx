@@ -5,6 +5,7 @@ import HealthPage from "./HealthPage";
 import GlobalProbeStatusElement from "../../Components/Probe/GlobalProbeStatus";
 import Route from "Common/Types/API/Route";
 import IsNull from "Common/Types/BaseDatabase/IsNull";
+import ProbeReportedVersionUtil from "Common/Types/Probe/ProbeReportedVersion";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
 import ProbeElement from "Common/UI/Components/Probe/Probe";
 import FieldType from "Common/UI/Components/Types/FieldType";
@@ -12,6 +13,29 @@ import Probe from "Common/Models/DatabaseModels/Probe";
 import React, { FunctionComponent, ReactElement } from "react";
 import { drawsItsOwnLines } from "Common/UI/Components/Table/ColumnLineText";
 import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
+
+/*
+ * What Admin Health > Global Probes shows in the Version column (#12026):
+ * the release the running probe actually reported in Probe.reportedVersion,
+ * falling back to Probe.probeVersion only when reportedVersion is empty
+ * (for probes older than 17.1.0 or not yet connected).
+ */
+export const getGlobalProbeDisplayVersion: (probe: Probe) => string | null = (
+  probe: Probe,
+): string | null => {
+  const reported: string | null =
+    typeof probe.reportedVersion === "string" && probe.reportedVersion.trim()
+      ? probe.reportedVersion.trim()
+      : null;
+
+  if (reported) {
+    return ProbeReportedVersionUtil.getRelease(reported) || reported;
+  }
+
+  const fallback: string | undefined = probe.probeVersion?.toString()?.trim();
+
+  return fallback || null;
+};
 
 const HealthProbes: FunctionComponent = (): ReactElement => {
   return (
@@ -42,6 +66,7 @@ const HealthProbes: FunctionComponent = (): ReactElement => {
         showRefreshButton={true}
         selectMoreFields={{
           lastAlive: true,
+          probeVersion: true,
           // Whether it is behind, and how far (GlobalProbeStatus).
           checksLateSince: true,
           checksLastLateAt: true,
@@ -85,17 +110,15 @@ const HealthProbes: FunctionComponent = (): ReactElement => {
           },
           {
             field: {
-              probeVersion: true,
+              reportedVersion: true,
             },
             title: "Version",
             type: FieldType.Text,
             hideOnMobile: true,
             getElement: (item: Probe): ReactElement => {
-              return (
-                <span>
-                  {item["probeVersion"]?.toString() || <TableEmptyValue />}
-                </span>
-              );
+              const version: string | null = getGlobalProbeDisplayVersion(item);
+
+              return <span>{version || <TableEmptyValue />}</span>;
             },
           },
         ]}

@@ -20,6 +20,7 @@ import Select from "Common/Server/Types/Database/Select";
 import Markdown, { MarkdownContentType } from "Common/Server/Types/Markdown";
 import { MarkdownText } from "Common/Utils/Markdown/FeedMarkdown";
 import EmailColorUtil from "Common/Utils/Email/EmailColorUtil";
+import EmailPreheaderUtil from "Common/Utils/Email/EmailPreheaderUtil";
 import logger from "Common/Server/Utils/Logger";
 import Incident from "Common/Models/DatabaseModels/Incident";
 import IncidentState from "Common/Models/DatabaseModels/IncidentState";
@@ -299,6 +300,14 @@ async function notifyOwnersOfIncident(
     fallback: "None",
   });
 
+  const preheader: string = EmailPreheaderUtil.build([
+    incident.incidentSeverity?.name,
+    incident.currentIncidentState?.name,
+    resourcesAffected,
+    Markdown.convertToPlainText(incident.rootCause || ""),
+    incident.project?.name,
+  ]);
+
   // Whom a run that stopped part way told already.
   for (const user of delivery.toldEarlier) {
     moreIncidentFeedInformationInMarkdown +=
@@ -315,6 +324,7 @@ async function notifyOwnersOfIncident(
           incidentTitle: incident.title!,
           incidentNumber: incidentNumberStr,
           projectName: incident.project!.name!,
+          preheader: preheader,
           currentState: incident.currentIncidentState!.name!,
           ...EmailColorUtil.getTemplateVariables(
             "currentState",

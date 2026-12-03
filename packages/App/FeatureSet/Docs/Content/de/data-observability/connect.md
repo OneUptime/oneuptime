@@ -13,7 +13,7 @@ Wählen Sie unter **Data Observability > Datenbanken** die Option **Datenbank ve
 
 - **OneUptime verbindet sich**: Fügen Sie eine Verbindungszeichenfolge ein. Sie wird verschlüsselt gespeichert, nur von den Workern von OneUptime verwendet und nie wieder angezeigt.
 - **Eine Sonde in meinem Netzwerk verbindet sich**: Wählen Sie eine Ihrer Sonden und nennen Sie die Umgebungsvariable auf der Sonde, die die Verbindungszeichenfolge enthält, etwa `ORDERS_DB_URL`. Die Verbindungszeichenfolge verlässt Ihr Netzwerk nie. Siehe [Benutzerdefinierte Sonden](/docs/probe/custom-probe).
-- **Mein Datenbank-Agent verbindet sich**: Wählen Sie den Datenbankserver, neben dem sein [Database Agent](/docs/telemetry/databases) bereits läuft, und nennen Sie die Datenbank darauf, die gelesen werden soll. Der Agent liest sie mit Logins aus seiner eigenen Umgebung, sodass kein Login in OneUptime gespeichert wird. Siehe [Über einen Database Agent](#über-einen-database-agent).
+- **Mein Datenbank-Agent verbindet sich**: Wählen Sie den Datenbankserver, neben dem sein [Database Agent](/docs/telemetry/databases) bereits läuft, und nennen Sie die Datenbank darauf, die gelesen werden soll (oder lassen Sie den Datenbanknamen bei MySQL und MariaDB leer, um jede Datenbank zu überwachen, die sein Login lesen kann). Der Agent liest sie mit Logins aus seiner eigenen Umgebung, sodass kein Login in OneUptime gespeichert wird. Siehe [Über einen Database Agent](#über-einen-database-agent).
 
 Eine Datenbank, die bereits für Datensicherheit verbunden ist, wird ebenfalls überwacht, ohne dass Sie etwas verbinden müssen, und ebenso jedes BigQuery-Dataset, das Ihre [Cloud-Verbindung](/docs/telemetry/cloud-accounts) gefunden hat.
 
@@ -25,7 +25,7 @@ Eine Datenbank, die bereits für Datensicherheit verbunden ist, wird ebenfalls �
 
 Ein Database Agent erreicht seinen Datenbankserver bereits und sendet dessen Metriken. Er kann die PostgreSQL-, MySQL- und MariaDB-Datenbanken dieses Servers auch für Data Observability lesen, sobald sein Betreiber das einschaltet: Fügen Sie `ONEUPTIME_DATA_OBSERVABILITY=true` zur `.env` des Agents hinzu und führen Sie `docker compose up -d` aus. Bis dahin wird der Agent mit **Data Observability aus** aufgeführt, und eine über ihn verbundene Datenbank sagt, was zu tun ist.
 
-OneUptime teilt dem Agent mit, welche Datenbank er lesen soll und welche Prüfungen fällig sind, jede mit ihrem Typ und der Tabelle und den Spalten, die sie liest. Es sendet nie eine Anweisung oder ein Login. Der Agent baut jede Anweisung selbst, aus denselben festen Formen, die auch die eigenen Collectors von OneUptime verwenden, und führt jede in einer schreibgeschützten Transaktion mit einem Limit von 30 Sekunden aus. Er führt eine Prüfung nur aus, wenn jede Tabelle und Spalte, die sie nennt, in dem Katalog steht, den er gerade gelesen hat, bindet jeden Wert, mit dem die Prüfung vergleicht, und sendet pro Prüfung eine Zahl zurück, nie eine Zeile. Prüfungen vom Typ **Benutzerdefiniertes SQL** und **Fehlerhafte Zeilen** laufen nur, wo der Betreiber des Agents `ONEUPTIME_DATA_OBSERVABILITY_ALLOW_CUSTOM_SQL=true` setzt; anderswo sagen sie das, und jede andere Prüfung läuft.
+OneUptime teilt dem Agent mit, welche Datenbank er lesen soll (oder jede zugängliche Nicht-Systemdatenbank auf einem MySQL- oder MariaDB-Server, wenn keine Datenbank genannt ist) und welche Prüfungen fällig sind, jede mit ihrem Typ und der Tabelle und den Spalten, die sie liest. Es sendet nie eine Anweisung oder ein Login. Der Agent baut jede Anweisung selbst, aus denselben festen Formen, die auch die eigenen Collectors von OneUptime verwenden, und führt jede in einer schreibgeschützten Transaktion mit einem Limit von 30 Sekunden aus. Er führt eine Prüfung nur aus, wenn jede Tabelle und Spalte, die sie nennt, in dem Katalog steht, den er gerade gelesen hat, bindet jeden Wert, mit dem die Prüfung vergleicht, und sendet pro Prüfung eine Zahl zurück, nie eine Zeile. Prüfungen vom Typ **Benutzerdefiniertes SQL** und **Fehlerhafte Zeilen** laufen nur, wo der Betreiber des Agents `ONEUPTIME_DATA_OBSERVABILITY_ALLOW_CUSTOM_SQL=true` setzt; anderswo sagen sie das, und jede andere Prüfung läuft.
 
 Der Agent liest den Katalog mit `ONEUPTIME_DATA_OBSERVABILITY_DATABASE_USERNAME` oder dem Login des Collectors und führt Prüfungen mit `ONEUPTIME_DATA_OBSERVABILITY_CHECKS_USERNAME` oder dem Login des Katalogs aus: Geben Sie jedem nur, was die Tabs unten dafür auflisten. Die README des Agents listet jede Variable auf.
 
@@ -47,7 +47,7 @@ GRANT SHOW VIEW, REFERENCES ON orders.* TO 'oneuptime_reader'@'%';
 GRANT SELECT ON performance_schema.table_io_waits_summary_by_table TO 'oneuptime_reader'@'%';
 ```
 
-Mit `performance_schema` sieht OneUptime Schreib- und Lesezugriffe zwischen den Erfassungen; ohne es sagt `information_schema.TABLES` trotzdem, wann sich jede Tabelle zuletzt geändert hat.
+Mit `performance_schema` sieht OneUptime Schreib- und Lesezugriffe zwischen den Erfassungen; ohne es sagt `information_schema.TABLES` trotzdem, wann sich jede Tabelle zuletzt geändert hat. Nennen Sie eine Datenbank, um nur sie zu überwachen, oder lassen Sie sie weg (und erteilen Sie Rechte auf `*.*` statt `orders.*`), um jede Datenbank zu überwachen, die das Login lesen kann, außer den eigenen des Servers.
 @tab SQL Server
 ```sql
 CREATE LOGIN oneuptime_reader WITH PASSWORD = '...';

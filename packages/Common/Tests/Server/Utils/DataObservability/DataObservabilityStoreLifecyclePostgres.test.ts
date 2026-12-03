@@ -59,6 +59,7 @@ import Permission from "../../../../Types/Permission";
 import AiResourceType from "../../../../Types/ResourceAiAgent/AiResourceType";
 import UserType from "../../../../Types/UserType";
 import {
+  DATABASE_AGENT_MIN_WORK_VERSION,
   DATABASE_AGENT_WORK_VERSION,
   DatabaseAgentWork,
 } from "../../../../Utils/DataObservability/DatabaseAgent/DatabaseAgentWork";
@@ -1633,6 +1634,307 @@ describePostgres(
         expect(row?.connectionString).toBe("postgres://reader:pw@db/orders");
         // Never sampled before it had a way in, and not now: no value leaves the database.
         expect(row?.isContentScanEnabled).toBe(false);
+      });
+
+      test("MySQL/MariaDB allows empty databaseName for server-wide discovery, while PostgreSQL requires a databaseName", async () => {
+        await insertAgent({
+          server: mysqlServerId,
+          dataObservability: {
+            isOn: true,
+            workVersion: DATABASE_AGENT_WORK_VERSION,
+            engine: "mysql",
+          },
+        });
+
+        // Connect a new MySQL store with no databaseName -> stored as null, shown as Ready.
+        const connected: { dataStoreId: string } =
+          await DataDataObservabilityAPI.connectStore(projectId, {
+            name: "Shop MySQL Server",
+            kind: DataStoreKind.MySql,
+            databaseServerId: mysqlServerId.toString(),
+            databaseName: "",
+          });
+        const mysqlStoreId: ObjectID = new ObjectID(connected.dataStoreId);
+        const row: DataStore | null = await readStoreRow(mysqlStoreId);
+
+        expect(row?.tableHealthDatabaseServerId?.toString()).toBe(
+          mysqlServerId.toString(),
+        );
+        expect(row?.tableHealthDatabaseName).toBeNull();
+        expect(queued.length).toBe(0);
+
+        const settings: StoreSettings =
+          await DataObservabilityStoreSettings.read({
+            projectId,
+            dataStoreId: mysqlStoreId,
+            props: DATA_OBSERVABILITY_ADMIN(),
+          });
+
+        expect(settings.connection).toMatchObject({
+          collector: DataObservabilityCollector.DatabaseAgent,
+          databaseServer: { id: mysqlServerId.toString(), name: "shop-db" },
+          databaseName: null,
+          agentState: DataObservabilityAgentState.Ready,
+        });
+
+        // Switch from server-wide -> named database -> back to server-wide via Settings.update.
+        await DataObservabilityStoreSettings.update({
+          projectId,
+          dataStoreId: mysqlStoreId,
+          body: {
+            connection: {
+              collector: DataObservabilityCollector.DatabaseAgent,
+              databaseServerId: mysqlServerId.toString(),
+              databaseName: "orders",
+            },
+          },
+          props: DATA_OBSERVABILITY_ADMIN(),
+        });
+        expect(
+          (await readStoreRow(mysqlStoreId))?.tableHealthDatabaseName,
+        ).toBe("orders");
+
+        await DataObservabilityStoreSettings.update({
+          projectId,
+          dataStoreId: mysqlStoreId,
+          body: {
+            connection: {
+              collector: DataObservabilityCollector.DatabaseAgent,
+              databaseServerId: mysqlServerId.toString(),
+              databaseName: null,
+            },
+          },
+          props: DATA_OBSERVABILITY_ADMIN(),
+        });
+        expect(
+          (await readStoreRow(mysqlStoreId))?.tableHealthDatabaseName,
+        ).toBeNull();
+
+        // Connect a known MySQL store (previously named) as server-wide via connectStore -> clears tableHealthDatabaseName to null.
+        const knownMysql: ObjectID = await insertStore({
+          kind: DataStoreKind.MySql,
+          foundFrom: "Database product",
+          agentServer: mysqlServerId,
+          agentDatabase: "legacy_db",
+        });
+
+        await DataDataObservabilityAPI.connectStore(projectId, {
+          name: "Known MySQL Server",
+          kind: DataStoreKind.MySql,
+          dataStoreId: knownMysql.toString(),
+          databaseServerId: mysqlServerId.toString(),
+          databaseName: null,
+        });
+        expect(
+          (await readStoreRow(knownMysql))?.tableHealthDatabaseName,
+        ).toBeNull();
+
+        // PostgreSQL still refuses an empty/null databaseName on connect and update.
+        await expect(
+          DataDataObservabilityAPI.connectStore(projectId, {
+            name: "Postgres No DB",
+            kind: DataStoreKind.PostgreSql,
+            databaseServerId: serverId.toString(),
+            databaseName: "",
+          }),
+        ).rejects.toThrow("Name the database on that server");
+
+        const pgStore: ObjectID = await insertStore({
+          kind: DataStoreKind.PostgreSql,
+          agentServer: serverId,
+          agentDatabase: "orders",
+        });
+
+        await expect(
+          DataObservabilityStoreSettings.update({
+            projectId,
+            dataStoreId: pgStore,
+            body: {
+              connection: {
+                collector: DataObservabilityCollector.DatabaseAgent,
+                databaseServerId: serverId.toString(),
+                databaseName: null,
+              },
+            },
+            props: DATA_OBSERVABILITY_ADMIN(),
+          }),
+        ).rejects.toThrow("Name the database on that server");
+      });
+
+      test("claims, hands out, and accepts server-wide MySQL work (databaseName null), and never claims PostgreSQL with null databaseName", async () => {
+        const mysqlAgent: ResourceAiAgent = await insertAgent({
+          server: mysqlServerId,
+          dataObservability: {
+            isOn: true,
+            workVersion: DATABASE_AGENT_WORK_VERSION,
+            engine: "mysql",
+          },
+        });
+        const mysqlServerWideStore: ObjectID = await insertStore({
+          kind: DataStoreKind.MySql,
+          agentServer: mysqlServerId,
+          agentDatabase: null,
+        });
+        // A PostgreSQL row missing tableHealthDatabaseName must never be claimed.
+        const badPgStore: ObjectID = await insertStore({
+          kind: DataStoreKind.PostgreSql,
+          agentServer: serverId,
+          agentDatabase: null,
+        });
+
+        expect(
+          await claimDueTableHealthStoresForAgent({
+            databaseServerId: serverId,
+            projectId,
+            limit: 5,
+          }),
+        ).toEqual([]);
+        expect((await readStoreRow(badPgStore))?.tableHealthDatabaseName).toBe(
+          null,
+        );
+
+        const work: Array<DatabaseAgentWork> =
+          await DataObservabilityAgentCollect.handOutWork(mysqlAgent);
+
+        expect(work).toHaveLength(1);
+        expect(work[0]).toMatchObject({
+          dataStoreId: mysqlServerWideStore.toString(),
+          engine: "mysql",
+          databaseName: null,
+        });
+
+        const recorded: SpyInstance<typeof TableHealthIngest.recordSnapshot> =
+          jest
+            .spyOn(TableHealthIngest, "recordSnapshot")
+            .mockResolvedValue({ schemaChanges: 0 } as never);
+        jest
+          .spyOn(DataCheckIngest, "recordResults")
+          .mockResolvedValue(undefined as never);
+
+        const serverWideSnapshot: JSONObject = {
+          engine: "mysql",
+          collectedAt: new Date().toISOString(),
+          tables: [
+            {
+              schema: "orders",
+              name: "items",
+              kind: "Table",
+              estimatedRows: 10,
+              sizeInBytes: 16384,
+              writeCount: 2,
+              secondsSinceChange: 30,
+              readCount: 1,
+              secondsSinceRead: null,
+              columns: [],
+            },
+            {
+              schema: "billing",
+              name: "invoices",
+              kind: "Table",
+              estimatedRows: 4,
+              sizeInBytes: 8192,
+              writeCount: 1,
+              secondsSinceChange: 60,
+              readCount: 1,
+              secondsSinceRead: null,
+              columns: [],
+            },
+          ],
+          isComplete: true,
+          warnings: [],
+          secondsSinceStatsReset: 60,
+          target: { databaseName: null, host: "shop-db", port: 3306 },
+        };
+
+        expect(
+          await DataObservabilityAgentCollect.acceptResult(mysqlAgent, {
+            dataStoreId: mysqlServerWideStore.toString(),
+            snapshot: serverWideSnapshot,
+          }),
+        ).toMatchObject({ accepted: true, tables: 2 });
+        expect(recorded).toHaveBeenCalledTimes(1);
+        expect(recorded.mock.calls[0]![0].snapshot.target?.databaseName).toBe(
+          null,
+        );
+      });
+
+      test("v1 agents keep working for named databases, while server-wide MySQL shows NeedsUpdate and records a failure instead of handing out unreadable work", async () => {
+        const v1Agent: ResourceAiAgent = await insertAgent({
+          server: mysqlServerId,
+          dataObservability: {
+            isOn: true,
+            workVersion: DATABASE_AGENT_MIN_WORK_VERSION,
+            engine: "mysql",
+          },
+        });
+        const namedStore: ObjectID = await insertStore({
+          kind: DataStoreKind.MySql,
+          agentServer: mysqlServerId,
+          agentDatabase: "orders",
+        });
+        const serverWideStore: ObjectID = await insertStore({
+          kind: DataStoreKind.MySql,
+          agentServer: mysqlServerId,
+          agentDatabase: null,
+        });
+
+        const namedSettings: StoreSettings =
+          await DataObservabilityStoreSettings.read({
+            projectId,
+            dataStoreId: namedStore,
+            props: DATA_OBSERVABILITY_ADMIN(),
+          });
+        const serverWideSettings: StoreSettings =
+          await DataObservabilityStoreSettings.read({
+            projectId,
+            dataStoreId: serverWideStore,
+            props: DATA_OBSERVABILITY_ADMIN(),
+          });
+
+        expect(namedSettings.connection.agentState).toBe(
+          DataObservabilityAgentState.Ready,
+        );
+        expect(serverWideSettings.connection.agentState).toBe(
+          DataObservabilityAgentState.NeedsUpdate,
+        );
+
+        const summaries: Array<DataObservabilityStoreSummary> =
+          await DataDataObservabilityAPI.getStoreSummaries(
+            projectId,
+            new Date(),
+          );
+        const byId: Map<string, DataObservabilityStoreSummary> = new Map(
+          summaries.map((s: DataObservabilityStoreSummary) => {
+            return [s.dataStoreId, s];
+          }),
+        );
+
+        expect(byId.get(namedStore.toString())?.agentState).toBe(
+          DataObservabilityAgentState.Ready,
+        );
+        expect(byId.get(serverWideStore.toString())?.agentState).toBe(
+          DataObservabilityAgentState.NeedsUpdate,
+        );
+
+        const failure: SpyInstance<typeof TableHealthIngest.recordFailure> =
+          jest
+            .spyOn(TableHealthIngest, "recordFailure")
+            .mockResolvedValue(undefined as never);
+
+        const work: Array<DatabaseAgentWork> =
+          await DataObservabilityAgentCollect.handOutWork(v1Agent);
+
+        // Only the named store is handed to the v1 agent; the server-wide store gets a clear upgrade error.
+        expect(
+          work.map((item: DatabaseAgentWork) => {
+            return item.dataStoreId;
+          }),
+        ).toEqual([namedStore.toString()]);
+        expect(failure).toHaveBeenCalledTimes(1);
+        expect(failure.mock.calls[0]![0].storeId.toString()).toBe(
+          serverWideStore.toString(),
+        );
+        expect(failure.mock.calls[0]![0].error).toContain("too old");
       });
     });
   },

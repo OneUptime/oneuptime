@@ -624,29 +624,61 @@ function attributeOf(table: ListTable, name: string): string {
 }
 
 /*
- * An attribute's value, or - for one written as a constant of the page
- * (`emptyState={devicesEmptyState}`) - what the constant is made of.
+ * An attribute's value, together with the initializer of any local variable
+ * referenced inside it (for example `emptyState={devicesEmptyState}`,
+ * `topContent={firstRun.getTopContent(tableTopContent)}`, or
+ * `query={tableQuery}`).
  */
 function attributeSourceOf(table: ListTable, name: string): string {
-  const text: string = attributeOf(table, name);
+  const attribute: ts.JsxAttribute | undefined = attributeNamed(
+    table.element.attributes,
+    name,
+  );
+  const text: string = attributeText(attribute);
 
-  if (!IDENTIFIER.test(text)) {
+  if (
+    !attribute?.initializer ||
+    !ts.isJsxExpression(attribute.initializer) ||
+    !attribute.initializer.expression
+  ) {
     return text;
   }
 
-  let definition: string = text;
+  const referencedNames: Set<string> = new Set<string>();
+  visit(attribute.initializer.expression, (node: ts.Node): void => {
+    if (!ts.isIdentifier(node)) {
+      return;
+    }
+
+    if (
+      (ts.isPropertyAccessExpression(node.parent) &&
+        node.parent.name === node) ||
+      (ts.isPropertyAssignment(node.parent) && node.parent.name === node)
+    ) {
+      return;
+    }
+
+    referencedNames.add(node.text);
+  });
+
+  if (referencedNames.size === 0) {
+    return text;
+  }
+
+  const parts: Array<string> = [text];
 
   visit(table.sourceFile, (node: ts.Node): void => {
     if (
       ts.isVariableDeclaration(node) &&
-      node.name.getText() === text &&
+      ts.isIdentifier(node.name) &&
+      referencedNames.has(node.name.text) &&
       node.initializer
     ) {
-      definition = node.initializer.getText();
+      parts.push(node.initializer.getText());
     }
   });
 
-  return definition;
+  return parts.join("\n");
 }
 
 // The column objects of a table's `columns={[...]}`.
@@ -816,9 +848,11 @@ describe("every list of a kind with owners has the Owner chip", () => {
     });
 
     // The chips over the table, their empty state and the query.
-    expect(attributeOf(table, "topContent")).toContain("filterBar");
+    expect(attributeSourceOf(table, "topContent")).toContain("filterBar");
     expect(attributeSourceOf(table, "emptyState")).toContain("facetEmptyState");
-    expect(attributeOf(table, "query")).toContain("mergeFiltersIntoQuery(");
+    expect(attributeSourceOf(table, "query")).toContain(
+      "mergeFiltersIntoQuery(",
+    );
 
     // A list with saved views saves and restores the chips with them.
     if (attributeNamed(table.element.attributes, "saveFilterProps")) {

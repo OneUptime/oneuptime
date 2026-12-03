@@ -11,27 +11,24 @@ import {
 import { PingResult, createClient, ClickHouseClient } from "@clickhouse/client";
 import DatabaseNotConnectedException from "../../Types/Exception/DatabaseNotConnectedException";
 import Sleep from "../../Types/Sleep";
-import API from "../../Utils/API";
-import URL from "../../Types/API/URL";
-import HTTPErrorResponse from "../../Types/API/HTTPErrorResponse";
-import HTTPResponse from "../../Types/API/HTTPResponse";
-import { JSONObject } from "../../Types/JSON";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import ClickhouseQuerySpans from "../Utils/Telemetry/ClickhouseQuerySpans";
 import GracefulShutdown, { ShutdownPriority } from "../Utils/GracefulShutdown";
+import { onClusterClause } from "../Utils/AnalyticsDatabase/ClusterConfig";
 
 export type ClickhouseClient = ClickHouseClient;
 
 export default class ClickhouseDatabase {
-  private dataSource!: ClickhouseClient | null;
+  private dataSource: ClickhouseClient | null = null;
+  private connectPromise: Promise<ClickhouseClient> | null = null;
   private options: ClickHouseClientConfigOptions;
   private readonly isReadReplica: boolean;
   private readonly poolRole: "read" | "ingest" | "migration" | undefined;
 
   /*
-   * Each instance owns its own pool (App vs. Ingest), so each needs a
-   * distinct shutdown-handler name. The two instances share a database name,
-   * so a per-instance counter is what makes the names unique.
+   * Each instance owns its own pool (App, Ingest, Migration), so each needs a
+   * distinct shutdown-handler name. The instances share a database name, so a
+   * per-instance counter is what makes the names unique.
    */
   private static instanceCounter: number = 0;
   private readonly instanceId: number = ++ClickhouseDatabase.instanceCounter;
@@ -68,6 +65,67 @@ export default class ClickhouseDatabase {
     return Boolean(this.dataSource);
   }
 
+  private static readonly CLUSTER_NOT_FOUND_PATTERN: RegExp =
+    /Requested cluster .* not found/i;
+  private static readonly NO_KEEPER_DDL_PATTERN: RegExp =
+    /NO_ZOOKEEPER|no\s+zookeeper\s+configuration|ZooKeeper.*not configured|Distributed DDL.*not configured|DDLWorker.*not/i;
+
+  private static isStandaloneClusterFallbackError(error: unknown): boolean {
+    if (!error || typeof error !== "object") {
+      return false;
+    }
+
+    const code: string = String(
+      (error as { code?: string | number | undefined }).code ?? "",
+    );
+    const type: string = String(
+      (error as { type?: string | undefined }).type ?? "",
+    );
+    const message: string = String(
+      (error as { message?: string | undefined }).message ?? "",
+    );
+
+    // ClickHouse BAD_GET (170): "Requested cluster '<name>' not found"
+    if (
+      code === "170" ||
+      ClickhouseDatabase.CLUSTER_NOT_FOUND_PATTERN.test(message)
+    ) {
+      return true;
+    }
+
+    /*
+     * ClickHouse NO_ZOOKEEPER (225) or NO_ELEMENTS_IN_CONFIG (139) with
+     * "There is no Zookeeper configuration in server config." when a
+     * standalone node defines the cluster (e.g. built-in 'default') without
+     * Keeper / DDLWorker.
+     */
+    if (
+      code === "225" ||
+      type === "NO_ZOOKEEPER" ||
+      ClickhouseDatabase.NO_KEEPER_DDL_PATTERN.test(message)
+    ) {
+      return true;
+    }
+
+    return false;
+  }
+
+  public async ensureConnected(): Promise<ClickhouseClient> {
+    if (this.dataSource) {
+      return this.dataSource;
+    }
+
+    if (!this.connectPromise) {
+      this.connectPromise = this.connect(this.getDatasourceOptions()).finally(
+        () => {
+          this.connectPromise = null;
+        },
+      );
+    }
+
+    return await this.connectPromise;
+  }
+
   @CaptureSpan()
   public async connect(
     dataSourceOptions: ClickHouseClientConfigOptions,
@@ -85,16 +143,45 @@ export default class ClickhouseDatabase {
              * ClickhouseMigrationInstance run CREATE DATABASE IF NOT EXISTS
              * against the primary.
              */
-            if (!this.isReadReplica) {
+            if (!this.isReadReplica && dataSourceOptions.database) {
               const defaultDbClient: ClickhouseClient = createClient({
                 ...dataSourceOptions,
                 database: "default",
               });
-              await defaultDbClient.exec({
-                query: `CREATE DATABASE IF NOT EXISTS ${dataSourceOptions.database}`,
-              });
-
-              await defaultDbClient.close();
+              const clusterClause: string = onClusterClause();
+              try {
+                try {
+                  await defaultDbClient.exec({
+                    query: `CREATE DATABASE IF NOT EXISTS ${dataSourceOptions.database}${clusterClause}`,
+                  });
+                } catch (createDbErr: unknown) {
+                  /*
+                   * Fall back to a local CREATE DATABASE only when the target
+                   * server does not define the configured cluster / Keeper DDL
+                   * queue (e.g. a stock single-node test container). Any other
+                   * failure (auth, network, DDL timeout) is rethrown so
+                   * clustered deployments never silently create the database
+                   * on a single shard.
+                   */
+                  if (
+                    clusterClause &&
+                    ClickhouseDatabase.isStandaloneClusterFallbackError(
+                      createDbErr,
+                    )
+                  ) {
+                    logger.warn(
+                      `ClickHouse ON CLUSTER database creation is unavailable on this server; falling back to local CREATE DATABASE IF NOT EXISTS ${dataSourceOptions.database}.`,
+                    );
+                    await defaultDbClient.exec({
+                      query: `CREATE DATABASE IF NOT EXISTS ${dataSourceOptions.database}`,
+                    });
+                  } else {
+                    throw createDbErr;
+                  }
+                }
+              } finally {
+                await defaultDbClient.close();
+              }
             }
 
             const clickhouseClient: ClickhouseClient =
@@ -107,15 +194,25 @@ export default class ClickhouseDatabase {
               poolRole: this.poolRole,
             });
 
-            this.dataSource = clickhouseClient;
-
-            const result: PingResult = await clickhouseClient.ping();
+            const result: PingResult = await clickhouseClient
+              .ping()
+              .catch(async (pingErr: unknown) => {
+                await clickhouseClient.close().catch(() => {
+                  return;
+                });
+                throw pingErr;
+              });
 
             if (result.success === false) {
+              await clickhouseClient.close().catch(() => {
+                return;
+              });
               throw new DatabaseNotConnectedException(
                 "Clickhouse Database is not connected",
               );
             }
+
+            this.dataSource = clickhouseClient;
 
             logger.debug(
               `Clickhouse Database Connected: ${dataSourceOptions.url?.toString()}`,
@@ -167,52 +264,34 @@ export default class ClickhouseDatabase {
 
   @CaptureSpan()
   public async checkConnnectionStatus(): Promise<boolean> {
-    // Ping clickhouse to check if the connection is still alive
+    // Ping ClickHouse through the configured client so TLS, mTLS certs, and auth are honored.
     try {
       logger.debug(
         "Checking Clickhouse Connection Status - pinging clickhouse",
       );
 
-      const dbUrl: string | undefined = this.getDatasourceOptions().url as
-        | string
-        | undefined;
+      const client: ClickhouseClient | null = this.getDataSource();
 
-      if (!dbUrl) {
-        throw new DatabaseNotConnectedException("Clickhouse URL not found");
+      if (!client) {
+        logger.debug("Clickhouse client is not initialized");
+        return false;
       }
 
-      const result: HTTPErrorResponse | HTTPResponse<JSONObject> =
-        await API.get({
-          url: URL.fromString(dbUrl.toString()),
-        });
+      const result: PingResult = await client.ping();
 
       logger.debug("Clickhouse Connection Status Result");
       logger.debug(result);
 
-      if (!result) {
-        throw new DatabaseNotConnectedException(
-          "Clickhouse Database is not connected",
-        );
-      }
-
-      if (result instanceof HTTPErrorResponse) {
-        throw new DatabaseNotConnectedException(
-          "Clickhouse Database is not connected",
-        );
-      }
-
-      if (
-        result.data &&
-        ((result.data as JSONObject)["data"] as string) &&
-        ((result.data as JSONObject)["data"] as string).toString().trim() ===
-          "Ok."
-      ) {
+      if (result && result.success) {
         return true;
       }
 
-      throw new DatabaseNotConnectedException(
-        "Clickhouse Database is not connected",
-      );
+      logger.error("Clickhouse Connection Lost");
+      if (result && "error" in result && result.error) {
+        logger.error(result.error);
+      }
+
+      return false;
     } catch (err) {
       logger.error("Clickhouse Connection Lost");
       logger.error(err);

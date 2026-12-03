@@ -1,11 +1,11 @@
 <%#
-   The endpoint chip above each operation on a model page: the methods it
-   answers, the path, and a button to copy the path.
+   The endpoint chip under each operation's heading on a model page: the
+   methods it answers, the path, and a button to copy the path.
 
    Locals: methods (array), path.
 -%>
 <div class="not-prose mb-6 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-line bg-surface-soft px-3 py-2.5"
-   data-copy-scope>
+   data-copy-scope data-endpoint-chip>
    <div class="flex items-center gap-2">
       <% methods.forEach(function(method, index){ %>
       <% if (index > 0) { %>
@@ -15,14 +15,25 @@
       <% }); %>
    </div>
    <code class="endpoint-path min-w-0 flex-1 break-all font-mono text-xs text-ink-muted sm:text-sm"><%= path %></code>
-   <button type="button" class="ms-auto shrink-0 rounded-md p-1.5 text-ink-faint transition-colors hover:bg-surface hover:text-ink"
-      data-copy-button aria-label="<%= t('ui.copy') %>">
-      <svg class="copy-icon h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
-         <path stroke-linecap="round" stroke-linejoin="round"
-            d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"></path>
-      </svg>
-      <svg class="check-icon hidden h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
-         <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"></path>
-      </svg>
-   </button>
+   <div class="ms-auto flex shrink-0 items-center gap-1.5">
+      <button type="button" data-try-it-open
+         data-try-method="<%= methods.indexOf('DELETE') !== -1 ? 'DELETE' : (methods.indexOf('PUT') !== -1 ? 'PUT' : (methods.indexOf('POST') !== -1 ? 'POST' : methods[0])) %>"
+         data-try-url="<%= path %>"
+         class="inline-flex items-center gap-1 rounded-md border border-accent/35 bg-accent-soft px-2.5 py-1 text-xs font-semibold text-accent transition-colors hover:bg-accent hover:text-accent-contrast">
+         <svg class="h-3 w-3" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M5.25 5.653c0-.856.917-1.398 1.667-.986l11.54 6.347a1.125 1.125 0 0 1 0 1.972l-11.54 6.347a1.125 1.125 0 0 1-1.667-.986V5.653Z"></path>
+         </svg>
+         <span><%= t('ui.tryIt') %></span>
+      </button>
+      <button type="button" class="shrink-0 rounded-md p-1.5 text-ink-faint transition-colors hover:bg-surface hover:text-ink"
+         data-copy-button aria-label="<%= t('ui.copy') %>">
+         <svg class="copy-icon h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round"
+               d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"></path>
+         </svg>
+         <svg class="check-icon hidden h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"></path>
+         </svg>
+      </button>
+   </div>
 </div>

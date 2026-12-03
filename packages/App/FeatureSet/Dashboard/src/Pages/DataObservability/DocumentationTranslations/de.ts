@@ -32,7 +32,7 @@ Verwenden Sie ein **schreibgeschütztes Login**. Wählen Sie in der Übersicht o
 
 - **OneUptime verbindet sich**: Fügen Sie eine Verbindungszeichenfolge ein. Sie wird verschlüsselt gespeichert und nie wieder angezeigt.
 - **Eine Sonde in meinem Netzwerk verbindet sich**: Wählen Sie eine der Sonden dieses Projekts und benennen Sie die Umgebungsvariable der Sonde, die die Verbindungszeichenfolge enthält (zum Beispiel \`ORDERS_DB_URL\`). Die Verbindungszeichenfolge verlässt Ihr Netzwerk nie. Aktualisieren Sie die Sonde zuerst auf die neueste Version.
-- **Mein Datenbank-Agent verbindet sich**: Wählen Sie den Datenbankserver, neben dem sein Datenbank-Agent läuft, und benennen Sie die Datenbank darauf, die gelesen werden soll. Der Agent liest sie mit eigenen Logins, daher wird keines in OneUptime gespeichert. Er liest PostgreSQL, MySQL und MariaDB, sobald sein Betreiber dort, wo er läuft, \`ONEUPTIME_DATA_OBSERVABILITY=true\` setzt.
+- **Mein Datenbank-Agent verbindet sich**: Wählen Sie den Datenbankserver, neben dem sein Datenbank-Agent läuft, und benennen Sie die Datenbank darauf, die gelesen werden soll (oder lassen Sie den Datenbanknamen bei MySQL und MariaDB leer, um jede Datenbank zu überwachen, die sein Login lesen kann). Der Agent liest sie mit eigenen Logins, daher wird keines in OneUptime gespeichert. Er liest PostgreSQL, MySQL und MariaDB, sobald sein Betreiber dort, wo er läuft, \`ONEUPTIME_DATA_OBSERVABILITY=true\` setzt.
 
 Eine Datenbank, die bereits für die Datensicherheit verbunden ist, wird ebenfalls überwacht.
 
@@ -54,7 +54,7 @@ GRANT CONNECT ON DATABASE orders TO oneuptime_reader;
 GRANT USAGE ON SCHEMA public TO oneuptime_reader;
 \`\`\`
 
-MySQL und MariaDB (\`performance_schema\` lässt OneUptime Schreibvorgänge zwischen den Erfassungen sehen):
+MySQL und MariaDB (lassen Sie den Datenbanknamen weg und erteilen Sie Rechte auf \`*.*\`, um jede Datenbank zu überwachen, die das Login lesen kann; \`performance_schema\` lässt OneUptime Schreibvorgänge zwischen den Erfassungen sehen):
 
 \`\`\`sql
 CREATE USER 'oneuptime_reader'@'%' IDENTIFIED BY '...';

@@ -523,18 +523,41 @@ test.describe("Metrics → AI → Insights", () => {
         ).toBeVisible();
 
         // Four kinds: each row says its own, and the type filter offers them.
-        const kinds: Array<{ title: string; kind: string }> = [
-          { title: CARDINALITY_TITLE, kind: "High Cardinality" },
-          { title: BUCKETS_TITLE, kind: "Wrong Histogram Buckets" },
-          { title: NAMES_TITLE, kind: "High Cardinality" },
-          { title: MISSING_TITLE, kind: "Missing Metrics" },
-          { title: REQUESTS_TITLE, kind: "Missing Request Metrics" },
+        const kinds: Array<{ id: string; title: string; kind: string }> = [
+          {
+            id: CARDINALITY_INSIGHT,
+            title: CARDINALITY_TITLE,
+            kind: "High Cardinality",
+          },
+          {
+            id: BUCKETS_INSIGHT,
+            title: BUCKETS_TITLE,
+            kind: "Wrong Histogram Buckets",
+          },
+          { id: NAMES_INSIGHT, title: NAMES_TITLE, kind: "High Cardinality" },
+          {
+            id: MISSING_INSIGHT,
+            title: MISSING_TITLE,
+            kind: "Missing Metrics",
+          },
+          {
+            id: REQUESTS_INSIGHT,
+            title: REQUESTS_TITLE,
+            kind: "Missing Request Metrics",
+          },
         ];
 
         for (const row of kinds) {
+          const item: Locator = page
+            .getByTestId("ai-insight-row")
+            .filter({ hasText: row.title });
+          await expect(item).toContainText(row.kind);
           await expect(
-            page.getByRole("link").filter({ hasText: row.title }),
-          ).toContainText(row.kind);
+            item.getByRole("link", { name: row.title }),
+          ).toHaveAttribute(
+            "href",
+            new RegExp(`/metrics/ai/insights/${row.id}$`),
+          );
         }
 
         // "All types" is the picker's placeholder; the kinds are its choices.

@@ -308,9 +308,9 @@ describe("a metric chart's details", () => {
 
     act(() => {
       fireEvent.click(
-        document.querySelector<HTMLElement>(
-          `button[title="${words["View metric details"] || "View metric details"}"]`,
-        )!,
+        screen.getByRole("button", {
+          name: words["View metric details"] || "View metric details",
+        }),
       );
     });
   }

@@ -34,7 +34,13 @@
   "footer": {
     "copyright": "OneUptime",
     "contact": "Contact",
-    "privacyAndTerms": "Privacy & Terms"
+    "privacyAndTerms": "Privacy & Terms",
+    "theme": {
+      "label": "Theme",
+      "light": "Light",
+      "dark": "Dark",
+      "system": "System"
+    }
   },
   "captcha": {
     "title": "Human Verification",
@@ -128,7 +134,10 @@
       "none": "If you lose your authenticator app or security key, an administrator will have to reset two factor authentication before you can sign in again.",
       "generate": "Generate Backup Codes",
       "skip": "Skip for now",
-      "generateFailed": "No backup codes were returned. Please try again from User Profile > Two Factor Authentication."
+      "generateFailed": "No backup codes were returned. Please try again from User Profile > Two Factor Authentication.",
+      "copy": "Copy codes",
+      "copied": "Copied",
+      "copyFailed": "Your browser didn't let this page copy the codes. They are selected above, so you can copy them yourself."
     },
     "magicLink": {
       "title": "Finish signing in",
@@ -187,7 +196,9 @@
     "submitButton": "Send Password Reset Link",
     "rememberPasswordPrompt": "Remember your password?",
     "loginLink": "Sign in.",
-    "cannotEmail": "This server cannot send email yet, so it cannot email you a link to reset your password. Ask your server's admin to reset your password."
+    "cannotEmail": "This server cannot send email yet, so it cannot email you a link to reset your password. Ask your server's admin to reset your password.",
+    "sentTitle": "Check your email",
+    "tryAnotherEmail": "Try another email"
   },
   "magicLink": {
     "title": "Sign in with a link",
@@ -324,6 +335,7 @@
     "closed": "Closed",
     "conversation": "Conversation",
     "noMessages": "No messages yet. When you or the team write, the messages show here.",
+    "stateChanged": "Status changed to {{state}}",
     "you": "You",
     "theTeam": "The team",
     "messageLabel": "Message",
@@ -331,7 +343,7 @@
     "send": "Send",
     "replyFailed": "Your message could not be sent. Please try again in a few minutes.",
     "people": "People following",
-    "peopleDescription": "Everybody here can open this request and is emailed when anybody writes.",
+    "peopleDescription": "Everybody here can open this request, and is emailed when anybody writes or its status changes.",
     "submitter": "Sent the form",
     "addPerson": "Add a person",
     "personEmail": "Email",
@@ -707,6 +719,11 @@
   "Dismiss": "Dismiss",
   "Show password": "Show password",
   "Hide password": "Hide password",
+  "Video": "Video",
+  "Unable to play video.": "Unable to play video.",
+  "Open video": "Open video",
+  "[video: {{alt}}]": "[video: {{alt}}]",
+  "[video]": "[video]",
   "This form is not available. It may have been turned off, or the link may be out of date.": "This form is not available. It may have been turned off, or the link may be out of date.",
   "This form can only be opened from an allowed network.": "This form can only be opened from an allowed network.",
   "Too many submissions from your network. Please wait a few minutes and try again.": "Too many submissions from your network. Please wait a few minutes and try again.",

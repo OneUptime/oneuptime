@@ -53,6 +53,11 @@ const INGEST_LOCATIONS = [
   "/source-maps",
   // An iOS app's dSYMs (#9922).
   "/dsyms",
+  // OTLP over gRPC (issue #12032).
+  "^~ /opentelemetry.proto.collector.",
+  // Fluentd/Fluent Bit and HTTP syslog log ingest (issue #12032).
+  "/fluentd/logs",
+  "/syslog/v1/logs",
   // Splunk HEC's root paths (the compatible ingest endpoints, #6797).
   "/services/collector",
 ];
@@ -60,15 +65,11 @@ const INGEST_LOCATIONS = [
 const IMMUTABLE_CACHE_CONTROL = "public, max-age=31536000, immutable";
 
 /*
- * The one location in the primary ingress that proxies without asking for
- * HTTP/1.1 upstream. It predates these changes: it is the PWA
- * manifest/service-worker regex, which proxies from inside `if` blocks and is
- * hit twice per page load rather than once per bundle chunk. It is listed here
- * explicitly, and asserted on exactly, so the allow-list cannot quietly grow.
+ * Every proxying location in the primary ingress now asks for HTTP/1.1
+ * upstream; no exceptions remain (issue #12032 split and fixed the PWA
+ * manifest/service-worker locations).
  */
-const PROXY_HTTP_VERSION_EXCEPTIONS = [
-  "~* ^/(manifest\\.json|service-worker\\.js)$",
-];
+const PROXY_HTTP_VERSION_EXCEPTIONS = [];
 
 /*
  * The calendar feed location: the on-call feeds and the team's scheduled
@@ -422,7 +423,7 @@ test("OTLP ingest takes the same batch on /otlp, /telemetry and gRPC", () => {
   const telemetry = clientMaxBodySizeOf("/telemetry");
   assert.equal(clientMaxBodySizeOf("/otlp"), telemetry);
   assert.equal(
-    clientMaxBodySizeOf("~ /opentelemetry.proto.collector*"),
+    clientMaxBodySizeOf("^~ /opentelemetry.proto.collector."),
     telemetry,
   );
 });
@@ -1357,6 +1358,7 @@ const CUSTOM_DOMAIN_VERIFICATION_LOCATION_SPEC =
 const PROXY_TIMEOUT_LOCATIONS = {
   [AI_GENERATION_LOCATION_SPEC]: "300s", // synchronous LLM generation/chat endpoints — GH#3434
   [CUSTOM_DOMAIN_VERIFICATION_LOCATION_SPEC]: "300s", // custom-domain DNS verification and ACME SSL orders — GH#1692
+  "/realtime": "300s", // idle Socket.IO WebSockets between heartbeats — issue #12032
   "/mqtt": "300s", // device-controlled keepalive intervals
   "/mcp": "120s", // bounded MCP SSE connections
 };
@@ -2756,13 +2758,6 @@ test("every proxying location forwards the visitor's scheme", () => {
           return header.startsWith("proxy_set_header X-Forwarded-Proto ");
         },
       );
-
-      if (location.spec === "/notification") {
-        assert.deepEqual(headers, [
-          "proxy_set_header X-Forwarded-Proto $forwarded_proto;",
-        ]);
-        continue;
-      }
 
       if (!/proxy_pass|grpc_pass/.test(location.body)) {
         continue;

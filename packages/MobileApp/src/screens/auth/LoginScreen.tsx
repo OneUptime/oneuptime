@@ -2,6 +2,10 @@ import React, { useState, useEffect, useRef } from "react";
 import { View, TextInput } from "react-native";
 import { spacing } from "../../theme";
 import { useAuth } from "../../hooks/useAuth";
+import {
+  usePasskeyAuthSession,
+  type PasskeyRunContext,
+} from "../../hooks/usePasskeyAuthSession";
 import { LoginResponse } from "../../api/auth";
 import {
   fetchServerSignInMethods,
@@ -83,14 +87,16 @@ export default function LoginScreen(): React.JSX.Element {
     isSsoRequired: false,
   });
   const [error, setError] = useState<string | null>(null);
-  const [passkeyProgress, setPasskeyProgress] =
-    useState<PasskeyProgress | null>(null);
-  const [passkeyNotice, setPasskeyNotice] = useState<string | null>(null);
-  const [passkeyError, setPasskeyError] = useState<string | null>(null);
   const [showPasskeyHelp, setShowPasskeyHelp] = useState(false);
-  const passkeyAttempt: React.MutableRefObject<AbortController | null> =
-    useRef<AbortController | null>(null);
-  const isPasskeyLoading: boolean = passkeyProgress !== null;
+  const passkey: ReturnType<typeof usePasskeyAuthSession<PasskeyProgress>> =
+    usePasskeyAuthSession<PasskeyProgress>({
+      canceledNotice:
+        "Passkey sign-in canceled. You can try again or use another sign-in option.",
+    });
+  const passkeyProgress: PasskeyProgress | null = passkey.progress;
+  const passkeyNotice: string | null = passkey.notice;
+  const passkeyError: string | null = passkey.error;
+  const isPasskeyLoading: boolean = passkey.isBusy;
   const isOAuthLoading: boolean = oauthProviderLoading !== null;
 
   useEffect(() => {
@@ -122,9 +128,7 @@ export default function LoginScreen(): React.JSX.Element {
     const removeBlur: (() => void) | undefined = navigation.addListener?.(
       "blur",
       (): void => {
-        passkeyAttempt.current?.abort();
-        passkeyAttempt.current = null;
-        setPasskeyProgress(null);
+        passkey.abortSilently();
       },
     );
     return (): void => {
@@ -132,10 +136,8 @@ export default function LoginScreen(): React.JSX.Element {
       removeServerListener?.();
       removeFocus?.();
       removeBlur?.();
-      passkeyAttempt.current?.abort();
-      passkeyAttempt.current = null;
     };
-  }, []);
+  }, [passkey.abortSilently]);
 
   /*
    * Discover whether the active server offers Continue with Google or Sign in
@@ -209,55 +211,37 @@ export default function LoginScreen(): React.JSX.Element {
   };
 
   const handlePasskeyLogin: () => Promise<void> = async (): Promise<void> => {
-    if (passkeyAttempt.current || isLoading || isOAuthLoading) {
-      return;
-    }
-    const attempt: AbortController = new AbortController();
-    passkeyAttempt.current = attempt;
-    setError(null);
-    setPasskeyError(null);
-    setPasskeyNotice(null);
-    setPasskeyProgress("preparing");
-    try {
-      const response: LoginResponse | null = await loginWithPasskey({
-        signal: attempt.signal,
-        onProgress: (progress: PasskeyProgress): void => {
-          if (passkeyAttempt.current === attempt && !attempt.signal.aborted) {
-            setPasskeyProgress(progress);
-          }
+    await passkey.start(
+      async ({
+        signal,
+        onProgress,
+        isActive,
+      }: PasskeyRunContext<PasskeyProgress>): Promise<void> => {
+        const response: LoginResponse | null = await loginWithPasskey({
+          signal,
+          onProgress,
+        });
+        if (isActive() && !response) {
+          passkey.setNotice(
+            "Passkey sign-in canceled. You can try again or use another sign-in option.",
+          );
+        }
+      },
+      {
+        blocked: isLoading || isOAuthLoading,
+        onBeforeStart: (): void => {
+          setError(null);
         },
-      });
-      if (passkeyAttempt.current === attempt && !response) {
-        setPasskeyNotice(
-          "Passkey sign-in canceled. You can try again or use another sign-in option.",
-        );
-      }
-    } catch (err: unknown) {
-      if (passkeyAttempt.current === attempt && !attempt.signal.aborted) {
-        setPasskeyError(getFriendlyErrorMessage(err));
-      }
-    } finally {
-      if (passkeyAttempt.current === attempt) {
-        passkeyAttempt.current = null;
-        setPasskeyProgress(null);
-      }
-    }
-  };
-
-  const handleCancelPasskey: () => void = (): void => {
-    if (passkeyProgress === "verifying") {
-      return;
-    }
-    passkeyAttempt.current?.abort();
-    passkeyAttempt.current = null;
-    setPasskeyProgress(null);
-    setPasskeyNotice(
-      "Passkey sign-in canceled. You can try again or use another sign-in option.",
+      },
     );
   };
 
+  const handleCancelPasskey: () => void = (): void => {
+    passkey.cancel();
+  };
+
   const handleLogin: () => Promise<void> = async (): Promise<void> => {
-    if (passkeyAttempt.current || isLoading || isOAuthLoading) {
+    if (isPasskeyLoading || isLoading || isOAuthLoading) {
       return;
     }
     if (!email.trim() || !password.trim()) {
@@ -312,7 +296,7 @@ export default function LoginScreen(): React.JSX.Element {
     if (passkeyProgress === "verifying" || isLoading || isOAuthLoading) {
       return;
     }
-    if (passkeyAttempt.current || isPasskeyLoading) {
+    if (isPasskeyLoading) {
       handleCancelPasskey();
     }
     setNeedsServerUrl(true);
@@ -334,7 +318,7 @@ export default function LoginScreen(): React.JSX.Element {
       title="Welcome back"
       description="Sign in to your workspace."
     >
-      <View style={{ gap: spacing.lg }}>
+      <Card padding={spacing.lg + 2} style={{ gap: spacing.lg }}>
         {/*
          * Why the server signed the person out, when it said why: its idle
          * timeout or its session length. Without it the app seems to sign
@@ -366,6 +350,7 @@ export default function LoginScreen(): React.JSX.Element {
           placeholder="you@example.com"
           autoCapitalize="none"
           autoCorrect={false}
+          autoComplete="email"
           keyboardType="email-address"
           textContentType="emailAddress"
           returnKeyType="next"
@@ -409,23 +394,23 @@ export default function LoginScreen(): React.JSX.Element {
           disabled={isBusy}
           style={authPrimaryButtonStyle}
         />
-      </View>
 
-      {/*
-       * Under the password button, where the web sign-in puts it and where
-       * somebody who has just failed to remember their password is
-       * already looking.
-       */}
-      <View style={{ marginTop: spacing.xs }}>
-        <AuthLink
-          label="Forgot password?"
-          testID="forgot-password-link"
-          disabled={isBusy}
-          onPress={() => {
-            navigation.navigate("ForgotPassword");
-          }}
-        />
-      </View>
+        {/*
+         * Under the password button, where the web sign-in puts it and where
+         * somebody who has just failed to remember their password is
+         * already looking.
+         */}
+        <View style={{ marginTop: -spacing.sm }}>
+          <AuthLink
+            label="Forgot password?"
+            testID="forgot-password-link"
+            disabled={isBusy}
+            onPress={() => {
+              navigation.navigate("ForgotPassword");
+            }}
+          />
+        </View>
+      </Card>
 
       {/*
        * The other ways in, under "or", in the order and words of the web

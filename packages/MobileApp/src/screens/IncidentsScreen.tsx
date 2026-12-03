@@ -51,13 +51,26 @@ import type {
   RecordFilters,
 } from "../filters/recordFilters";
 import ListStatusScroll from "../components/ListStatusScroll";
+import ListSortButton, { type SortOption } from "../components/ListSortButton";
+import ListLoadMoreFooter from "../components/ListLoadMoreFooter";
 import { matchesSearch } from "../utils/search";
-import { getResolvedStateIds } from "../utils/resolvedState";
+import { getResolvedState, getResolvedStateIds } from "../utils/resolvedState";
 import {
   getAcknowledgedState,
   isAcknowledgedById,
 } from "../utils/acknowledgedState";
-import { useAllProjectIncidents } from "../hooks/useAllProjectIncidents";
+import {
+  acknowledgeEach,
+  confirmAcknowledgeAll,
+  describeAcknowledgeAll,
+  type AcknowledgeOutcome,
+  type BulkAcknowledgeSummary,
+  type RecordNoun,
+} from "../utils/bulkAcknowledge";
+import {
+  DEFAULT_LIST_FETCH_LIMIT,
+  useAllProjectIncidents,
+} from "../hooks/useAllProjectIncidents";
 import { useAllProjectIncidentEpisodes } from "../hooks/useAllProjectIncidentEpisodes";
 import { useAllProjectIncidentStates } from "../hooks/useAllProjectIncidentStates";
 import { changeIncidentState } from "../api/incidents";
@@ -66,6 +79,7 @@ import {
   type ExecuteOrQueueResult,
 } from "../api/offlineMutationQueue";
 import { useHaptics } from "../hooks/useHaptics";
+import { useToast } from "../components/Toast";
 import IncidentCard from "../components/IncidentCard";
 import EpisodeCard from "../components/EpisodeCard";
 import SwipeableCard from "../components/SwipeableCard";
@@ -88,6 +102,67 @@ const PAGE_SIZE: number = 20;
 
 type Segment = "incidents" | "episodes";
 type StateFilter = "all" | "active" | "resolved";
+type IncidentSort = "newest" | "oldest" | "severity";
+
+const SORT_OPTIONS: Array<SortOption<IncidentSort>> = [
+  { key: "newest", label: "Newest" },
+  { key: "oldest", label: "Oldest" },
+  { key: "severity", label: "Severity" },
+];
+
+function getSeveritySortRank(name: string | undefined): number {
+  if (!name) {
+    return 5;
+  }
+  const lower: string = name.trim().toLowerCase();
+  if (
+    lower.includes("critical") ||
+    lower.includes("p0") ||
+    lower.includes("sev 0") ||
+    lower.includes("sev0")
+  ) {
+    return 0;
+  }
+  if (
+    lower.includes("major") ||
+    lower.includes("high") ||
+    lower.includes("p1") ||
+    lower.includes("sev 1") ||
+    lower.includes("sev1")
+  ) {
+    return 1;
+  }
+  if (
+    lower.includes("warning") ||
+    lower.includes("medium") ||
+    lower.includes("p2") ||
+    lower.includes("sev 2") ||
+    lower.includes("sev2")
+  ) {
+    return 2;
+  }
+  if (
+    lower.includes("minor") ||
+    lower.includes("low") ||
+    lower.includes("p3") ||
+    lower.includes("sev 3") ||
+    lower.includes("sev3")
+  ) {
+    return 3;
+  }
+  if (lower.includes("info")) {
+    return 4;
+  }
+  return 5;
+}
+
+function parseDateMs(value: string | undefined): number {
+  if (!value) {
+    return 0;
+  }
+  const parsed: number = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
 
 type NavProp = NativeStackNavigationProp<
   IncidentsStackParamList,
@@ -101,6 +176,8 @@ interface IncidentSection {
   data: ProjectIncidentItem[];
 }
 
+const INCIDENT_NOUN: RecordNoun = { one: "incident", many: "incidents" };
+
 interface EpisodeSection {
   title: string;
   isActive: boolean;
@@ -112,20 +189,14 @@ const VIEW_OPTIONS: Array<ViewOption<Segment>> = [
   {
     key: "incidents",
     label: "Incidents",
-    icon: "list-outline",
     accessibilityHint: "Show individual incidents",
   },
   {
     key: "episodes",
     label: "Episodes",
-    icon: "layers-outline",
     accessibilityHint: "Show related incidents grouped into episodes",
   },
 ];
-
-const INCIDENTS_DESCRIPTION: string = "Each incident, listed on its own.";
-const EPISODES_DESCRIPTION: string =
-  "Related incidents, grouped into episodes.";
 
 interface IncidentsScreenProps {
   embedded?: boolean;
@@ -148,6 +219,23 @@ export default function IncidentsScreen({
     "incidents.filter",
     "all",
   );
+  const [sortOrder, setSortOrder] = usePaneState<IncidentSort>(
+    "incidents.sort",
+    "newest",
+  );
+  const [serverLimit, setServerLimit] = useState<number>(
+    DEFAULT_LIST_FETCH_LIMIT,
+  );
+  const [episodeServerLimit, setEpisodeServerLimit] = useState<number>(
+    DEFAULT_LIST_FETCH_LIMIT,
+  );
+  const [busyActionById, setBusyActionById] = useState<
+    Record<string, "ack" | "resolve">
+  >({});
+  const busyIdsRef: React.MutableRefObject<Set<string>> = useRef<Set<string>>(
+    new Set(),
+  );
+  const [acknowledgingAll, setAcknowledgingAll] = useState<boolean>(false);
   const [refreshing, setRefreshing] = useState(false);
   const navigation: NavProp = useNavigation<NavProp>();
   const route: RouteProp<IncidentsStackParamList, "IncidentsList"> =
@@ -243,10 +331,16 @@ export default function IncidentsScreen({
 
   const {
     items: allIncidents,
+    totalCount: serverIncidentTotal,
+    hasMore: hasMoreIncidentsOnServer = false,
+    isFetching: isFetchingIncidents = false,
     isLoading,
     isError,
     refetch,
-  } = useAllProjectIncidents(recordFilters.filters);
+  } = useAllProjectIncidents(recordFilters.filters, {
+    stateFilter,
+    limit: serverLimit,
+  });
   const {
     statesMap,
     isLoading: statesLoading,
@@ -254,11 +348,18 @@ export default function IncidentsScreen({
   } = useAllProjectIncidentStates();
   const {
     items: allEpisodes,
+    totalCount: serverEpisodeTotal,
+    hasMore: hasMoreEpisodesOnServer = false,
+    isFetching: isFetchingEpisodes = false,
     isLoading: episodesLoading,
     isError: episodesError,
     refetch: refetchEpisodes,
-  } = useAllProjectIncidentEpisodes(recordFilters.filters);
+  } = useAllProjectIncidentEpisodes(recordFilters.filters, {
+    stateFilter,
+    limit: episodeServerLimit,
+  });
   const { successFeedback, errorFeedback, lightImpact } = useHaptics();
+  const { showToast } = useToast();
   const queryClient: QueryClient = useQueryClient();
 
   /*
@@ -276,30 +377,95 @@ export default function IncidentsScreen({
   }, [statesMap]);
 
   const filteredIncidents: ProjectIncidentItem[] = useMemo(() => {
-    return allIncidents.filter((wrapped: ProjectIncidentItem) => {
-      return matchesSearch(search, [
-        wrapped.item.title,
-        wrapped.item._id,
-        wrapped.item.incidentNumber,
-        wrapped.item.incidentNumberWithPrefix,
-        wrapped.projectName,
-      ]);
-    });
-  }, [allIncidents, search]);
+    const matching: ProjectIncidentItem[] = allIncidents.filter(
+      (wrapped: ProjectIncidentItem) => {
+        return matchesSearch(search, [
+          wrapped.item.title,
+          wrapped.item._id,
+          wrapped.item.incidentNumber,
+          wrapped.item.incidentNumberWithPrefix,
+          wrapped.item.description,
+          wrapped.item.currentIncidentState?.name,
+          wrapped.item.incidentSeverity?.name,
+          wrapped.projectName,
+          ...(wrapped.item.monitors ?? []).map((monitor: { name: string }) => {
+            return monitor.name;
+          }),
+        ]);
+      },
+    );
+    if (sortOrder === "newest") {
+      return matching;
+    }
+    return [...matching].sort(
+      (a: ProjectIncidentItem, b: ProjectIncidentItem): number => {
+        if (sortOrder === "oldest") {
+          return (
+            parseDateMs(a.item.declaredAt || a.item.createdAt) -
+            parseDateMs(b.item.declaredAt || b.item.createdAt)
+          );
+        }
+        const rankDiff: number =
+          getSeveritySortRank(a.item.incidentSeverity?.name) -
+          getSeveritySortRank(b.item.incidentSeverity?.name);
+        if (rankDiff !== 0) {
+          return rankDiff;
+        }
+        return (
+          parseDateMs(b.item.declaredAt || b.item.createdAt) -
+          parseDateMs(a.item.declaredAt || a.item.createdAt)
+        );
+      },
+    );
+  }, [allIncidents, search, sortOrder]);
 
   const filteredEpisodes: ProjectIncidentEpisodeItem[] = useMemo(() => {
-    return allEpisodes.filter((wrapped: ProjectIncidentEpisodeItem) => {
-      return matchesSearch(search, [
-        wrapped.item.title,
-        wrapped.item._id,
-        wrapped.item.episodeNumber,
-        wrapped.item.episodeNumberWithPrefix,
-        wrapped.projectName,
-      ]);
-    });
-  }, [allEpisodes, search]);
+    const matching: ProjectIncidentEpisodeItem[] = allEpisodes.filter(
+      (wrapped: ProjectIncidentEpisodeItem) => {
+        return matchesSearch(search, [
+          wrapped.item.title,
+          wrapped.item._id,
+          wrapped.item.episodeNumber,
+          wrapped.item.episodeNumberWithPrefix,
+          wrapped.item.description,
+          wrapped.item.currentIncidentState?.name,
+          wrapped.item.incidentSeverity?.name,
+          wrapped.projectName,
+        ]);
+      },
+    );
+    if (sortOrder === "newest") {
+      return matching;
+    }
+    return [...matching].sort(
+      (
+        a: ProjectIncidentEpisodeItem,
+        b: ProjectIncidentEpisodeItem,
+      ): number => {
+        if (sortOrder === "oldest") {
+          return (
+            parseDateMs(a.item.declaredAt || a.item.createdAt) -
+            parseDateMs(b.item.declaredAt || b.item.createdAt)
+          );
+        }
+        const rankDiff: number =
+          getSeveritySortRank(a.item.incidentSeverity?.name) -
+          getSeveritySortRank(b.item.incidentSeverity?.name);
+        if (rankDiff !== 0) {
+          return rankDiff;
+        }
+        return (
+          parseDateMs(b.item.declaredAt || b.item.createdAt) -
+          parseDateMs(a.item.declaredAt || a.item.createdAt)
+        );
+      },
+    );
+  }, [allEpisodes, search, sortOrder]);
 
-  const incidentSections: IncidentSection[] = useMemo(() => {
+  const [activeIncidents, resolvedIncidents] = useMemo((): [
+    ProjectIncidentItem[],
+    ProjectIncidentItem[],
+  ] => {
     const active: ProjectIncidentItem[] = [];
     const resolved: ProjectIncidentItem[] = [];
     for (const wrapped of filteredIncidents) {
@@ -311,6 +477,12 @@ export default function IncidentsScreen({
         active.push(wrapped);
       }
     }
+    return [active, resolved];
+  }, [filteredIncidents, resolvedStateIds]);
+
+  const incidentSections: IncidentSection[] = useMemo(() => {
+    const active: ProjectIncidentItem[] = activeIncidents;
+    const resolved: ProjectIncidentItem[] = resolvedIncidents;
     const sections: IncidentSection[] = [];
     if (active.length > 0 && stateFilter !== "resolved") {
       sections.push({
@@ -329,7 +501,39 @@ export default function IncidentsScreen({
       });
     }
     return sections;
-  }, [filteredIncidents, resolvedStateIds, visibleCount, stateFilter]);
+  }, [activeIncidents, resolvedIncidents, visibleCount, stateFilter]);
+
+  /*
+   * Swiping acknowledges an incident nobody has acknowledged yet: not one in
+   * the acknowledged state or in a state placed after it
+   * (utils/acknowledgedState), where it would be a move back up the list.
+   * Acknowledge All takes the same open incidents the rows offer it on.
+   */
+  const canAcknowledgeIncident: (wrapped: ProjectIncidentItem) => boolean =
+    useCallback(
+      (wrapped: ProjectIncidentItem): boolean => {
+        const projectStates: IncidentState[] | undefined = statesMap.get(
+          wrapped.projectId,
+        );
+        return (
+          Boolean(getAcknowledgedState(projectStates)) &&
+          !isAcknowledgedById(
+            projectStates,
+            wrapped.item.currentIncidentState?._id,
+          )
+        );
+      },
+      [statesMap],
+    );
+
+  const acknowledgeableIncidents: ProjectIncidentItem[] = useMemo(() => {
+    return activeIncidents.filter(canAcknowledgeIncident);
+  }, [activeIncidents, canAcknowledgeIncident]);
+  // The latest of them, for a confirmation answered after the list moved on.
+  const acknowledgeableIncidentsRef: React.MutableRefObject<
+    ProjectIncidentItem[]
+  > = useRef<ProjectIncidentItem[]>(acknowledgeableIncidents);
+  acknowledgeableIncidentsRef.current = acknowledgeableIncidents;
 
   const episodeSections: EpisodeSection[] = useMemo(() => {
     const active: ProjectIncidentEpisodeItem[] = [];
@@ -435,32 +639,245 @@ export default function IncidentsScreen({
       [navigation],
     );
 
+  // Marks rows as acknowledging, or done acknowledging, together.
+  const setAcknowledging: (ids: ReadonlyArray<string>, busy: boolean) => void =
+    useCallback((ids: ReadonlyArray<string>, busy: boolean): void => {
+      for (const id of ids) {
+        if (busy) {
+          busyIdsRef.current.add(id);
+        } else {
+          busyIdsRef.current.delete(id);
+        }
+      }
+      setBusyActionById((prev: Record<string, "ack" | "resolve">) => {
+        const next: Record<string, "ack" | "resolve"> = { ...prev };
+        for (const id of ids) {
+          if (busy) {
+            next[id] = "ack";
+          } else {
+            delete next[id];
+          }
+        }
+        return next;
+      });
+    }, []);
+
+  /*
+   * Moves an incident to its project's acknowledged state, or queues the
+   * move while offline. "skipped" when the project has no such state.
+   * Throws when the server refuses it.
+   */
+  const sendAcknowledge: (
+    wrapped: ProjectIncidentItem,
+  ) => Promise<AcknowledgeOutcome> = useCallback(
+    async (wrapped: ProjectIncidentItem): Promise<AcknowledgeOutcome> => {
+      const acknowledgeState: IncidentState | undefined = getAcknowledgedState(
+        statesMap.get(wrapped.projectId),
+      );
+      if (!acknowledgeState) {
+        return "skipped";
+      }
+      const outcome: ExecuteOrQueueResult = await executeOrQueueMutation(
+        {
+          type: "incident-state-change",
+          projectId: wrapped.projectId,
+          incidentId: wrapped.item._id,
+          incidentStateId: acknowledgeState._id,
+          stateName: acknowledgeState.name,
+        },
+        () => {
+          return changeIncidentState(
+            wrapped.projectId,
+            wrapped.item._id,
+            acknowledgeState._id,
+          );
+        },
+      );
+      return outcome.status;
+    },
+    [statesMap],
+  );
+
   const handleAcknowledge: (wrapped: ProjectIncidentItem) => Promise<void> =
     useCallback(
       async (wrapped: ProjectIncidentItem) => {
+        const incidentId: string = wrapped.item._id;
+        if (
+          busyIdsRef.current.has(incidentId) ||
+          !getAcknowledgedState(statesMap.get(wrapped.projectId))
+        ) {
+          return;
+        }
+        setAcknowledging([incidentId], true);
+        try {
+          const outcome: AcknowledgeOutcome = await sendAcknowledge(wrapped);
+          if (outcome === "skipped") {
+            return;
+          }
+          await successFeedback();
+          if (outcome === "completed") {
+            await refetch();
+            await queryClient.invalidateQueries({ queryKey: ["incidents"] });
+            showToast({
+              message: "Incident acknowledged",
+              tone: "success",
+            });
+          } else {
+            showToast({
+              message: "Queued — will sync when online",
+              tone: "warning",
+            });
+          }
+        } catch {
+          await errorFeedback();
+          Alert.alert(
+            "Error",
+            "Failed to acknowledge this incident. It is still unacknowledged.",
+          );
+        } finally {
+          setAcknowledging([incidentId], false);
+        }
+      },
+      [
+        statesMap,
+        setAcknowledging,
+        sendAcknowledge,
+        successFeedback,
+        errorFeedback,
+        refetch,
+        queryClient,
+        showToast,
+      ],
+    );
+
+  /*
+   * Every open incident of the list that nobody has acknowledged yet, after
+   * one confirmation: each row spins while it is sent, the list refreshes
+   * once, and the responder hears once how it went.
+   */
+  const runAcknowledgeAll: (
+    targets: ReadonlyArray<ProjectIncidentItem>,
+  ) => Promise<void> = useCallback(
+    async (targets: ReadonlyArray<ProjectIncidentItem>): Promise<void> => {
+      const ids: Array<string> = targets.map((wrapped: ProjectIncidentItem) => {
+        return wrapped.item._id;
+      });
+      setAcknowledgingAll(true);
+      setAcknowledging(ids, true);
+      try {
+        const summary: BulkAcknowledgeSummary = await acknowledgeEach(
+          targets,
+          sendAcknowledge,
+        );
+        if (summary.attempted === 0) {
+          return;
+        }
+        if (summary.failed > 0) {
+          await errorFeedback();
+        } else {
+          await successFeedback();
+        }
+        if (summary.completed > 0 || summary.failed > 0) {
+          await refetch();
+          await queryClient.invalidateQueries({ queryKey: ["incidents"] });
+        }
+        const result: ReturnType<typeof describeAcknowledgeAll> =
+          describeAcknowledgeAll(summary, INCIDENT_NOUN);
+        if (result?.kind === "toast") {
+          showToast({ message: result.message, tone: result.tone });
+        } else if (result?.kind === "alert") {
+          Alert.alert(result.title, result.message);
+        }
+      } finally {
+        setAcknowledging(ids, false);
+        setAcknowledgingAll(false);
+      }
+    },
+    [
+      setAcknowledging,
+      sendAcknowledge,
+      successFeedback,
+      errorFeedback,
+      refetch,
+      queryClient,
+      showToast,
+    ],
+  );
+
+  const handleAcknowledgeAll: () => void = useCallback((): void => {
+    const targets: Array<ProjectIncidentItem> = acknowledgeableIncidents.filter(
+      (wrapped: ProjectIncidentItem) => {
+        return !busyIdsRef.current.has(wrapped.item._id);
+      },
+    );
+    if (targets.length === 0 || acknowledgingAll) {
+      return;
+    }
+    const question: ReturnType<typeof confirmAcknowledgeAll> =
+      confirmAcknowledgeAll(targets.length, INCIDENT_NOUN);
+    Alert.alert(question.title, question.message, [
+      { text: "Cancel", style: "cancel" },
+      {
+        text: question.confirmLabel,
+        onPress: () => {
+          /*
+           * Only what is still waiting now: the list may have refreshed
+           * while the question was open, and somebody else may have
+           * acknowledged one of them.
+           */
+          const stillWaiting: Set<string> = new Set(
+            acknowledgeableIncidentsRef.current.map(
+              (wrapped: ProjectIncidentItem) => {
+                return wrapped.item._id;
+              },
+            ),
+          );
+          void runAcknowledgeAll(
+            targets.filter((wrapped: ProjectIncidentItem) => {
+              return (
+                stillWaiting.has(wrapped.item._id) &&
+                !busyIdsRef.current.has(wrapped.item._id)
+              );
+            }),
+          );
+        },
+      },
+    ]);
+  }, [acknowledgeableIncidents, acknowledgingAll, runAcknowledgeAll]);
+
+  const handleResolve: (wrapped: ProjectIncidentItem) => Promise<void> =
+    useCallback(
+      async (wrapped: ProjectIncidentItem) => {
+        const incidentId: string = wrapped.item._id;
+        if (busyIdsRef.current.has(incidentId)) {
+          return;
+        }
         const projectStates: IncidentState[] | undefined = statesMap.get(
           wrapped.projectId,
         );
-        // Where Acknowledge moves it: the project's acknowledged state.
-        const acknowledgeState: IncidentState | undefined =
-          getAcknowledgedState(projectStates);
-        if (!acknowledgeState) {
+        const resolvedState: IncidentState | undefined =
+          getResolvedState(projectStates);
+        if (!resolvedState) {
           return;
         }
+        busyIdsRef.current.add(incidentId);
+        setBusyActionById((prev: Record<string, "ack" | "resolve">) => {
+          return { ...prev, [incidentId]: "resolve" };
+        });
         try {
           const outcome: ExecuteOrQueueResult = await executeOrQueueMutation(
             {
               type: "incident-state-change",
               projectId: wrapped.projectId,
-              incidentId: wrapped.item._id,
-              incidentStateId: acknowledgeState._id,
-              stateName: acknowledgeState.name,
+              incidentId,
+              incidentStateId: resolvedState._id,
+              stateName: resolvedState.name,
             },
             () => {
               return changeIncidentState(
                 wrapped.projectId,
-                wrapped.item._id,
-                acknowledgeState._id,
+                incidentId,
+                resolvedState._id,
               );
             },
           );
@@ -468,29 +885,39 @@ export default function IncidentsScreen({
           if (outcome.status === "completed") {
             await refetch();
             await queryClient.invalidateQueries({ queryKey: ["incidents"] });
+            showToast({
+              message: "Incident resolved",
+              tone: "success",
+            });
           } else {
-            Alert.alert("Queued", "Queued — will sync when online.");
+            showToast({
+              message: "Queued — will sync when online",
+              tone: "warning",
+            });
           }
         } catch {
           await errorFeedback();
-          /*
-           * A buzz is not a report. The swipe leaves no trace once the row
-           * springs back, so a responder who acknowledged from a pocket, or
-           * who simply did not register the haptic, cannot tell an
-           * acknowledge that reached the server from one that never left the
-           * handset - and the escalation policy goes on paging somebody who
-           * believes they have already taken it. The detail screens say so out
-           * loud for exactly this failure; the list has to as well. The haptic
-           * stays: it is the faster of the two signals for anyone who does
-           * feel it.
-           */
           Alert.alert(
             "Error",
-            "Failed to acknowledge this incident. It is still unacknowledged.",
+            "Failed to resolve this incident. Please try again.",
           );
+        } finally {
+          busyIdsRef.current.delete(incidentId);
+          setBusyActionById((prev: Record<string, "ack" | "resolve">) => {
+            const next: Record<string, "ack" | "resolve"> = { ...prev };
+            delete next[incidentId];
+            return next;
+          });
         }
       },
-      [statesMap, successFeedback, errorFeedback, refetch, queryClient],
+      [
+        statesMap,
+        successFeedback,
+        errorFeedback,
+        refetch,
+        queryClient,
+        showToast,
+      ],
     );
 
   const showLoading: boolean =
@@ -506,9 +933,14 @@ export default function IncidentsScreen({
         return statesMap.has(wrapped.projectId);
       },
     );
+  const currentItemsLength: number =
+    segment === "incidents" ? allIncidents.length : allEpisodes.length;
+  const listError: boolean = segment === "incidents" ? isError : episodesError;
   const showError: boolean =
     (statesError && !hasStateMetadata) ||
-    (segment === "incidents" ? isError : episodesError);
+    (listError && currentItemsLength === 0);
+  const showRefreshErrorNotice: boolean =
+    listError && currentItemsLength > 0 && !(statesError && !hasStateMetadata);
 
   const hasFilters: boolean =
     search.trim().length > 0 ||
@@ -520,15 +952,34 @@ export default function IncidentsScreen({
     recordFilters.clear();
     setVisibleCount(PAGE_SIZE);
     setVisibleEpisodeCount(PAGE_SIZE);
+    setServerLimit(DEFAULT_LIST_FETCH_LIMIT);
+    setEpisodeServerLimit(DEFAULT_LIST_FETCH_LIMIT);
   };
-  const viewDescription: string =
-    segment === "incidents" ? INCIDENTS_DESCRIPTION : EPISODES_DESCRIPTION;
+  const currentServerTotal: number =
+    segment === "incidents"
+      ? serverIncidentTotal ?? allIncidents.length
+      : serverEpisodeTotal ?? allEpisodes.length;
+  const currentHasMoreOnServer: boolean =
+    segment === "incidents"
+      ? hasMoreIncidentsOnServer
+      : hasMoreEpisodesOnServer;
+  const visibleSectionResultCount: number = (
+    segment === "incidents" ? incidentSections : episodeSections
+  ).reduce((total: number, section: { count: number }) => {
+    return total + section.count;
+  }, 0);
+  const resultCountLabel: string | undefined =
+    showLoading || showError
+      ? undefined
+      : search.trim().length === 0 && currentHasMoreOnServer
+        ? `Showing ${visibleSectionResultCount} of ${currentServerTotal}`
+        : undefined;
+
   const listHeader: React.JSX.Element = (
     <View style={{ marginBottom: spacing.xs }}>
       {!embedded ? (
         <ScreenIntro
           title="Incidents"
-          description="One place to understand what needs your response."
           action={
             <GradientButton
               testID="declare-incident-button"
@@ -542,6 +993,7 @@ export default function IncidentsScreen({
               }}
             />
           }
+          style={{ marginBottom: spacing.md }}
         />
       ) : null}
       <ViewSwitch<Segment>
@@ -553,17 +1005,7 @@ export default function IncidentsScreen({
           setVisibleEpisodeCount(PAGE_SIZE);
         }}
       />
-      <Text
-        style={{
-          ...typography.footnote,
-          marginTop: spacing.sm,
-          paddingHorizontal: spacing.xs,
-          color: theme.colors.textSecondary,
-        }}
-      >
-        {viewDescription}
-      </Text>
-      <View style={{ marginTop: spacing.md }}>
+      <View style={{ marginTop: spacing.sm + 2 }}>
         <SearchFilterRow
           search={search}
           onSearch={(value: string) => {
@@ -579,8 +1021,7 @@ export default function IncidentsScreen({
             recordFilters.open();
           }}
         />
-        {(segment === "incidents" ? allIncidents.length : allEpisodes.length) >=
-        100 ? (
+        {currentHasMoreOnServer || currentItemsLength >= 100 ? (
           <View
             style={{
               flexDirection: "row",
@@ -603,9 +1044,13 @@ export default function IncidentsScreen({
                 color: theme.colors.textSecondary,
               }}
             >
-              {recordFilters.hasActive
-                ? `Showing the 100 newest ${segment === "incidents" ? "incidents" : "episodes"} that match your filters.`
-                : `Search covers the 100 most recent ${segment === "incidents" ? "incidents" : "episodes"}.`}
+              {currentHasMoreOnServer
+                ? recordFilters.hasActive
+                  ? `Showing ${currentItemsLength} of ${currentServerTotal} matching ${segment === "incidents" ? "incidents" : "episodes"}.`
+                  : `Showing ${currentItemsLength} of ${currentServerTotal} ${segment === "incidents" ? "incidents" : "episodes"}.`
+                : recordFilters.hasActive
+                  ? `Showing the 100 newest ${segment === "incidents" ? "incidents" : "episodes"} that match your filters.`
+                  : `Search covers the 100 most recent ${segment === "incidents" ? "incidents" : "episodes"}.`}
             </Text>
           </View>
         ) : null}
@@ -615,6 +1060,15 @@ export default function IncidentsScreen({
           <QueryErrorNotice
             message="Could not refresh incident states. Showing last loaded states."
             retryLabel="Retry incident states"
+            onRetry={onRefresh}
+          />
+        </View>
+      ) : null}
+      {showRefreshErrorNotice ? (
+        <View style={{ marginTop: spacing.md }}>
+          <QueryErrorNotice
+            message="Could not refresh incidents. Showing last loaded results."
+            retryLabel="Retry"
             onRetry={onRefresh}
           />
         </View>
@@ -634,16 +1088,21 @@ export default function IncidentsScreen({
           setStateFilter(value);
           setVisibleCount(PAGE_SIZE);
           setVisibleEpisodeCount(PAGE_SIZE);
+          setServerLimit(DEFAULT_LIST_FETCH_LIMIT);
+          setEpisodeServerLimit(DEFAULT_LIST_FETCH_LIMIT);
         }}
         resultCount={
-          showLoading || showError
-            ? undefined
-            : (segment === "incidents"
-                ? incidentSections
-                : episodeSections
-              ).reduce((total: number, section: { count: number }) => {
-                return total + section.count;
-              }, 0)
+          showLoading || showError ? undefined : visibleSectionResultCount
+        }
+        resultCountLabel={resultCountLabel}
+        trailing={
+          !showLoading && !showError ? (
+            <ListSortButton<IncidentSort>
+              options={SORT_OPTIONS}
+              selected={sortOrder}
+              onSelect={setSortOrder}
+            />
+          ) : undefined
         }
         onReset={hasFilters ? resetFilters : undefined}
       >
@@ -667,7 +1126,7 @@ export default function IncidentsScreen({
       noun={segment === "incidents" ? "incidents" : "episodes"}
       value={recordFilters.filters}
       options={recordFilters.options}
-      canFilterByMe
+      canFilterByMe={recordFilters.canFilterByMe}
       focusFacet={recordFilters.focusFacet}
       onApply={(next: RecordFilters): void => {
         /*
@@ -694,6 +1153,7 @@ export default function IncidentsScreen({
   );
   const contentContainerStyle: ViewStyle = {
     padding: spacing.xl,
+    ...(embedded ? { paddingTop: spacing.md } : {}),
     paddingBottom: bottomPadding,
     ...gutters,
     flexGrow: 1,
@@ -785,11 +1245,27 @@ export default function IncidentsScreen({
           renderSectionHeader={(params: {
             section: DefaultSectionT & IncidentSection;
           }) => {
+            /*
+             * Two or more to acknowledge: with one, its own row's button
+             * is the same press.
+             */
+            const offerAcknowledgeAll: boolean =
+              params.section.isActive && acknowledgeableIncidents.length > 1;
             return (
               <ListSectionHeader
                 title={params.section.title}
                 count={params.section.count}
                 isActive={params.section.isActive}
+                action={
+                  offerAcknowledgeAll
+                    ? {
+                        label: "Acknowledge All",
+                        accessibilityLabel: `Acknowledge all ${acknowledgeableIncidents.length} unacknowledged incidents`,
+                        onPress: handleAcknowledgeAll,
+                        busy: acknowledgingAll,
+                      }
+                    : undefined
+                }
               />
             );
           }}
@@ -804,19 +1280,14 @@ export default function IncidentsScreen({
             const projectStates: IncidentState[] | undefined = statesMap.get(
               wrapped.projectId,
             );
-            /*
-             * Swiping acknowledges an incident nobody has acknowledged yet:
-             * not one in the acknowledged state or in a state placed after
-             * it (utils/acknowledgedState), where it would be a move back up
-             * the list.
-             */
             const canAcknowledge: boolean =
+              !isResolved && canAcknowledgeIncident(wrapped);
+            const canResolve: boolean =
               !isResolved &&
-              Boolean(getAcknowledgedState(projectStates)) &&
-              !isAcknowledgedById(
-                projectStates,
-                wrapped.item.currentIncidentState?._id,
-              );
+              !canAcknowledge &&
+              Boolean(getResolvedState(projectStates));
+            const itemBusyAction: "ack" | "resolve" | null =
+              busyActionById[wrapped.item._id] ?? null;
             return (
               <SwipeableCard
                 actionInsetBottom={spacing.md}
@@ -830,7 +1301,16 @@ export default function IncidentsScreen({
                           return handleAcknowledge(wrapped);
                         },
                       }
-                    : undefined
+                    : canResolve
+                      ? {
+                          label: "Resolve",
+                          icon: "checkmark-done",
+                          color: theme.colors.statusSuccess,
+                          onAction: () => {
+                            return handleResolve(wrapped);
+                          },
+                        }
+                      : undefined
                 }
               >
                 <IncidentCard
@@ -841,10 +1321,18 @@ export default function IncidentsScreen({
                     projectId: wrapped.projectId,
                   })}
                   showChevron={!listPane.besideDetail}
+                  quickActionLoading={itemBusyAction}
                   onQuickAcknowledge={
                     canAcknowledge
                       ? () => {
                           void handleAcknowledge(wrapped);
+                        }
+                      : undefined
+                  }
+                  onQuickResolve={
+                    canResolve
+                      ? () => {
+                          void handleResolve(wrapped);
                         }
                       : undefined
                   }
@@ -867,6 +1355,24 @@ export default function IncidentsScreen({
               onAction={hasFilters ? resetFilters : undefined}
               icon={hasFilters ? "incidents" : "success"}
             />
+          }
+          ListFooterComponent={
+            hasMoreIncidentsOnServer ? (
+              <ListLoadMoreFooter
+                loadedCount={allIncidents.length}
+                totalCount={serverIncidentTotal ?? allIncidents.length}
+                isLoadingMore={isFetchingIncidents}
+                noun="incidents"
+                onLoadMore={() => {
+                  setServerLimit((prev: number) => {
+                    return prev + DEFAULT_LIST_FETCH_LIMIT;
+                  });
+                  setVisibleCount((prev: number) => {
+                    return prev + DEFAULT_LIST_FETCH_LIMIT;
+                  });
+                }}
+              />
+            ) : null
           }
           stickySectionHeadersEnabled={false}
           refreshControl={refreshControl}
@@ -941,6 +1447,24 @@ export default function IncidentsScreen({
               onAction={hasFilters ? resetFilters : undefined}
               icon="episodes"
             />
+          }
+          ListFooterComponent={
+            hasMoreEpisodesOnServer ? (
+              <ListLoadMoreFooter
+                loadedCount={allEpisodes.length}
+                totalCount={serverEpisodeTotal ?? allEpisodes.length}
+                isLoadingMore={isFetchingEpisodes}
+                noun="episodes"
+                onLoadMore={() => {
+                  setEpisodeServerLimit((prev: number) => {
+                    return prev + DEFAULT_LIST_FETCH_LIMIT;
+                  });
+                  setVisibleEpisodeCount((prev: number) => {
+                    return prev + DEFAULT_LIST_FETCH_LIMIT;
+                  });
+                }}
+              />
+            ) : null
           }
           stickySectionHeadersEnabled={false}
           refreshControl={refreshControl}

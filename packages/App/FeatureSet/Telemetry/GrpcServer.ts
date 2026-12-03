@@ -50,7 +50,13 @@ import {
   isRetryableTelemetryIngestionBudgetRefusal,
   isTelemetryIngestionBudgetSignal,
 } from "Common/Types/Telemetry/TelemetryIngestionBudget";
-import TelemetryIngestShedding from "Common/Server/Utils/Telemetry/TelemetryIngestShedding";
+import TelemetryIngestShedding, {
+  TelemetryIngestShedError,
+} from "Common/Server/Utils/Telemetry/TelemetryIngestShedding";
+import GracefulShutdown, {
+  ShutdownPriority,
+} from "Common/Server/Utils/GracefulShutdown";
+import { GRPC_MAX_CONCURRENT_STREAMS } from "./Config";
 import {
   QUEUE_REFUSAL_SURFACE_FOR_SIGNAL,
   TelemetryIngestRefusalReason,
@@ -70,6 +76,10 @@ import TelemetryIngestUnknownKeyRefusals, {
 
 const GRPC_PORT: number = 4317;
 const RATE_COUNTER_UNAVAILABLE_LOG_INTERVAL_MS: number = 60 * 1000;
+
+export const GRPC_INGEST_UNAVAILABLE_MESSAGE: string =
+  "Telemetry ingest temporarily unavailable. Please retry.";
+export const GRPC_SHUTDOWN_GRACE_MS: number = 5_000;
 
 const PROTO_DIR: string = path.resolve(__dirname, "ProtoFiles", "OTel", "v1");
 
@@ -842,18 +852,29 @@ export async function handleExport(
        * buffer on success and the payload cannot be re-derived. Same ordering
        * as SecurityEventsIngestService and the session replay ingest path - see
        * TelemetryQueueService.addSessionReplayIngestJob.
-       *
-       * Scoped to the enqueue ALONE, deliberately. The terminal catch below
-       * also covers authenticateGrpcRequest, and mapping a Postgres or billing
-       * outage onto a retryable UNAVAILABLE would have every exporter retry an
-       * already-degraded auth backend - uncached, because
-       * getPolicyFromSecretKey caches the not-found and success paths but never
-       * a throw - on a port that carries no per-key rate limit (the limiter is
-       * HTTP-only; see TelemetryIngestionKeyGuard).
        */
       try {
         await queueFn(req);
       } catch (queueErr) {
+        if (queueErr instanceof TelemetryIngestShedError) {
+          outcome = "rejected";
+          AppMetrics.getIngestRejectedCounter().add(1, {
+            "telemetry.signal": signal,
+            "telemetry.surface": TelemetryIngestSurface.Grpc,
+            reason: "queue_shed",
+          });
+          TelemetryIngestRefusalRecorder.record({
+            projectId: projectId,
+            ingestionKeyId: authentication.policy.ingestionKeyId,
+            reason: getTelemetryIngestRefusalReasonForBudget(queueErr.refusal),
+            surface: isTelemetryIngestionBudgetSignal(productType)
+              ? QUEUE_REFUSAL_SURFACE_FOR_SIGNAL[productType]
+              : TelemetryIngestSurface.Grpc,
+          });
+          callback(buildIngestionBudgetServiceError(queueErr.refusal));
+          return;
+        }
+
         outcome = "error";
         spanErrorMessage =
           queueErr instanceof Error ? queueErr.message : String(queueErr);
@@ -953,8 +974,20 @@ export async function handleExport(
         service: "telemetry",
       });
       logger.error(err, { service: "telemetry" });
-      // Return success to avoid OTel SDK retries
-      callback(null, {});
+      /*
+       * Transient datastore or unexpected backend error (Postgres/Redis blip
+       * during key resolution or budget check): answer with sanitized
+       * UNAVAILABLE (retryable by OTLP/gRPC exporters with exponential
+       * backoff) rather than OK so telemetry batches are not silently dropped
+       * behind a false success (#12030). Fixed details and empty metadata keep
+       * internal errors, payloads, and tokens out of the response.
+       */
+      callback(
+        buildServiceError(
+          grpc.status.UNAVAILABLE,
+          GRPC_INGEST_UNAVAILABLE_MESSAGE,
+        ),
+      );
     } finally {
       const durationMs: number =
         Number(process.hrtime.bigint() - startNs) / 1e6;
@@ -1047,6 +1080,73 @@ export const OTLP_PROTO_LOADER_OPTIONS: protoLoader.Options = {
   includeDirs: [PROTO_DIR],
 };
 
+export async function shutdownGrpcServer(
+  server: grpc.Server,
+  graceMs: number = GRPC_SHUTDOWN_GRACE_MS,
+): Promise<void> {
+  await new Promise<void>((resolve: () => void): void => {
+    let settled: boolean = false;
+    let forceTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const finish: () => void = (): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      if (forceTimer) {
+        clearTimeout(forceTimer);
+        forceTimer = null;
+      }
+      resolve();
+    };
+
+    const forceShutdownSafely: () => void = (): void => {
+      try {
+        server.forceShutdown();
+      } catch (forceErr) {
+        logger.error("Failed to force-shutdown gRPC server:", {
+          service: "telemetry",
+        });
+        logger.error(forceErr, { service: "telemetry" });
+      }
+    };
+
+    forceTimer = setTimeout(() => {
+      logger.warn(
+        `gRPC OTLP server did not drain within ${graceMs}ms; forcing shutdown.`,
+        { service: "telemetry" },
+      );
+      forceShutdownSafely();
+      finish();
+    }, graceMs);
+    forceTimer.unref();
+
+    try {
+      server.tryShutdown((err?: Error): void => {
+        if (err) {
+          logger.warn(
+            `gRPC OTLP server tryShutdown failed (${err.message}); forcing shutdown.`,
+            { service: "telemetry" },
+          );
+          forceShutdownSafely();
+        } else {
+          logger.info("gRPC OTLP server shut down cleanly.", {
+            service: "telemetry",
+          });
+        }
+        finish();
+      });
+    } catch (tryErr) {
+      logger.warn("gRPC OTLP server tryShutdown threw; forcing shutdown.", {
+        service: "telemetry",
+      });
+      logger.error(tryErr, { service: "telemetry" });
+      forceShutdownSafely();
+      finish();
+    }
+  });
+}
+
 export function startGrpcServer(): void {
   const traceServiceDef: protoLoader.PackageDefinition = protoLoader.loadSync(
     path.join(PROTO_DIR, "trace_service.proto"),
@@ -1135,6 +1235,7 @@ export function startGrpcServer(): void {
 
   const server: grpc.Server = new grpc.Server({
     "grpc.max_receive_message_length": 50 * 1024 * 1024, // 50MB
+    "grpc.max_concurrent_streams": GRPC_MAX_CONCURRENT_STREAMS,
   });
 
   server.addService(useRawProtobufRequestDeserialize(traceServiceDefinition), {
@@ -1199,6 +1300,14 @@ export function startGrpcServer(): void {
       logger.info(`gRPC OTLP server started on port: ${port}`, {
         service: "telemetry",
       });
+    },
+  );
+
+  GracefulShutdown.registerHandler(
+    "GrpcServer",
+    ShutdownPriority.HttpServer,
+    async (): Promise<void> => {
+      await shutdownGrpcServer(server);
     },
   );
 }

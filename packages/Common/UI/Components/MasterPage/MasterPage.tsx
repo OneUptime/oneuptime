@@ -197,7 +197,7 @@ const MasterPage: FunctionComponent<ComponentProps> = (
       {hasTopSection && (
         <div
           ref={topSectionRef}
-          className={props.makeTopSectionUnstick ? "" : "sticky top-0 z-10"}
+          className={props.makeTopSectionUnstick ? "" : "sticky top-0 z-30"}
         >
           <TopSection
             hideHeader={props.hideHeader}

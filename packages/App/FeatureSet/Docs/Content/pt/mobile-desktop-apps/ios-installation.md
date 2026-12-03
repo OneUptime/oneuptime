@@ -98,10 +98,10 @@ No aplicativo, abra **Settings** e ative **Critical On-Call Alerts** em **Notifi
 Quando o iOS perguntar se o OneUptime On-Call pode enviar alertas críticos, toque em **Permitir**. O iOS então adiciona uma chave **Alertas Críticos** para o aplicativo em **Ajustes → Notificações → OneUptime On-Call**, onde você pode mudar de ideia depois. A linha abaixo da chave do aplicativo diz se os acionamentos vão tocar.
 
 ### Escolher um som de alarme e o volume dele
-Toque em **Alarm sound** abaixo da chave. Além do som de alerta crítico do próprio dispositivo, ele oferece Klaxon, Siren, Digital alarm, Smoke alarm e Rising alarm, que começa baixo e vai aumentando. Toque em reproduzir ao lado de um som para ouvi-lo. Depois escolha o volume em que um acionamento toca: 25%, 50%, 75% ou 100%, o padrão.
+Toque em **Alarm Sound** abaixo da chave. Além do som de alerta crítico do próprio dispositivo, ele oferece Klaxon, Siren, Digital alarm, Smoke alarm e Rising alarm, que começa baixo e vai aumentando. Toque em reproduzir ao lado de um som para ouvi-lo. Depois escolha o volume em que um acionamento toca: 25%, 50%, 75% ou 100%, o padrão.
 :::
 
-Só os acionamentos de plantão tocam mesmo assim, e só os de regras de plantão em **Alerta crítico**, o padrão. Uma regra em **Normal** segue as configurações do dispositivo, diga o que disser a chave, assim você pode ser acordado por um incidente crítico e acionado em silêncio por um menor. Envie uma **Notificação de teste** com o dispositivo no silencioso para ouvir o que um acionamento fará. A prévia da tela **Alarm sound** toca no volume da campainha, e nada no silencioso; um acionamento real toca mesmo no modo silencioso, no volume que você escolheu.
+Só os acionamentos de plantão tocam mesmo assim, e só os de regras de plantão em **Alerta crítico**, o padrão. Uma regra em **Normal** segue as configurações do dispositivo, diga o que disser a chave, assim você pode ser acordado por um incidente crítico e acionado em silêncio por um menor. Envie uma **Notificação de teste** com o dispositivo no silencioso para ouvir o que um acionamento fará. A prévia da tela **Alarm Sound** toca no volume da campainha, e nada no silencioso; um acionamento real toca mesmo no modo silencioso, no volume que você escolheu.
 
 > [!NOTE]
 > Os alertas críticos precisam do OneUptime On-Call 1.5.0 ou posterior da App Store. As versões anteriores foram compiladas sem a permissão da Apple para alertas críticos, então o iOS nunca lhes ofereceu a chave.
@@ -143,7 +143,7 @@ Ative primeiro **Critical On-Call Alerts** no aplicativo: o iOS só adiciona a c
 :::
 
 :::details Os alertas críticos ficam mudos
-Abra **Settings** no aplicativo: a linha abaixo de **Critical On-Call Alerts** diz o que falta. Verifique se **Alertas Críticos** está ativado em **Ajustes → Notificações → OneUptime On-Call**, e se o volume na tela **Alarm sound** do aplicativo não está baixo.
+Abra **Settings** no aplicativo: a linha abaixo de **Critical On-Call Alerts** diz o que falta. Verifique se **Alertas Críticos** está ativado em **Ajustes → Notificações → OneUptime On-Call**, e se o volume na tela **Alarm Sound** do aplicativo não está baixo.
 :::
 
 :::details Não há chave Biometric Unlock

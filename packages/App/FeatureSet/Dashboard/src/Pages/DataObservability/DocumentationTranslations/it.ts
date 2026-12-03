@@ -32,7 +32,7 @@ Usa un'**utenza in sola lettura**. Nella panoramica o in Database, scegli **Coll
 
 - **OneUptime si collega**: incolla una stringa di connessione. Viene salvata cifrata e non viene più mostrata.
 - **Una sonda nella mia rete si collega**: scegli una delle sonde di questo progetto e indica la variabile d'ambiente della sonda che contiene la stringa di connessione (per esempio \`ORDERS_DB_URL\`). La stringa di connessione non lascia mai la tua rete. Aggiorna prima la sonda all'ultima versione.
-- **Il mio Database Agent si collega**: scegli il server di database accanto al quale è in esecuzione il suo Database Agent e indica il database da leggere su quel server. L'agente lo legge con utenze proprie, quindi in OneUptime non ne viene salvata nessuna. Legge PostgreSQL, MySQL e MariaDB non appena il suo responsabile imposta \`ONEUPTIME_DATA_OBSERVABILITY=true\` dove è in esecuzione.
+- **Il mio Database Agent si collega**: scegli il server di database accanto al quale è in esecuzione il suo Database Agent e indica il database da leggere su quel server (oppure lascia vuoto il nome del database su MySQL e MariaDB per monitorare ogni database che la sua utenza può leggere). L'agente lo legge con utenze proprie, quindi in OneUptime non ne viene salvata nessuna. Legge PostgreSQL, MySQL e MariaDB non appena il suo responsabile imposta \`ONEUPTIME_DATA_OBSERVABILITY=true\` dove è in esecuzione.
 
 Anche un database già collegato per la Sicurezza dei dati viene sorvegliato.
 
@@ -54,7 +54,7 @@ GRANT CONNECT ON DATABASE orders TO oneuptime_reader;
 GRANT USAGE ON SCHEMA public TO oneuptime_reader;
 \`\`\`
 
-MySQL e MariaDB (\`performance_schema\` permette a OneUptime di vedere le scritture tra una raccolta e l'altra):
+MySQL e MariaDB (ometti il nome del database e concedi i privilegi su \`*.*\` per monitorare ogni database che l'utenza può leggere; \`performance_schema\` permette a OneUptime di vedere le scritture tra una raccolta e l'altra):
 
 \`\`\`sql
 CREATE USER 'oneuptime_reader'@'%' IDENTIFIED BY '...';

@@ -28,6 +28,7 @@ export enum AppProduct {
   Alerts = "alerts",
   OnCall = "on-call",
   SecurityEvents = "security-events",
+  ScheduledMaintenance = "scheduled-maintenance",
 }
 
 export const APP_PRODUCTS: ReadonlyArray<AppProduct> = [
@@ -36,6 +37,7 @@ export const APP_PRODUCTS: ReadonlyArray<AppProduct> = [
   AppProduct.Alerts,
   AppProduct.OnCall,
   AppProduct.SecurityEvents,
+  AppProduct.ScheduledMaintenance,
 ];
 
 // Why the server says a product is off (Types/Product/ServerProducts).

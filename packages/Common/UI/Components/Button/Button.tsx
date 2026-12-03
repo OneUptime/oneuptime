@@ -5,6 +5,10 @@ import ButtonType from "./ButtonTypes";
 import IconProp from "../../../Types/Icon/IconProp";
 import useTranslateValue from "../../Utils/Translation";
 import { withProductText } from "../../Utils/ProductText";
+import {
+  hasOpenModalDialog,
+  shouldIgnoreGlobalKeyPress,
+} from "../../Utils/GlobalKeyboardShortcut";
 import React, {
   FunctionComponent,
   ReactElement,
@@ -313,6 +317,17 @@ export interface ComponentProps {
    */
   shortcutHint?: string | undefined;
   /*
+   * Paints shortcutHint via CSS ::after (data-shortcut-hint) instead of a text
+   * node so the button's accessible name and textContent remain purely its
+   * title (for universal submit hints on forms, modals and side-overs).
+   */
+  isShortcutHintVisualOnly?: boolean | undefined;
+  /*
+   * WAI-ARIA aria-keyshortcuts value describing the keyboard shortcut that
+   * activates this button (e.g. "Meta+Enter" or "Control+Enter").
+   */
+  ariaKeyShortcuts?: string | undefined;
+  /*
    * On a phone the words are read out but not drawn, and the button is a
    * square round its icon: a composer's Send beside its pickers keeps them
    * on one line. Needs an icon.
@@ -349,6 +364,8 @@ const Button: FunctionComponent<ComponentProps> = ({
   ariaHaspopup,
   ariaControls,
   shortcutHint,
+  isShortcutHintVisualOnly,
+  ariaKeyShortcuts,
   isTitleHiddenOnPhone,
   dataState,
 }: ComponentProps): ReactElement => {
@@ -358,48 +375,6 @@ const Button: FunctionComponent<ComponentProps> = ({
     ? title
     : translateString(title);
   const translatedTooltip: string | undefined = translateString(tooltip);
-  useEffect(() => {
-    if (!shortcutKey) {
-      return undefined;
-    }
-
-    /*
-     * One stable function for the whole subscription. The previous version
-     * passed a fresh arrow function to removeEventListener, which never
-     * matches the one that was added — every render leaked a live keydown
-     * listener for the lifetime of the page.
-     */
-    const onKeyDown: (event: KeyboardEventProp) => void = (
-      event: KeyboardEventProp,
-    ): void => {
-      return handleKeyboard(event);
-    };
-
-    window.addEventListener(`keydown`, onKeyDown);
-
-    return () => {
-      window.removeEventListener(`keydown`, onKeyDown);
-    };
-  }, [shortcutKey, onClick]);
-
-  type HandleKeyboardFunction = (event: KeyboardEventProp) => void;
-
-  const handleKeyboard: HandleKeyboardFunction = (
-    event: KeyboardEventProp,
-  ): void => {
-    if (event.target instanceof HTMLBodyElement && event.key && shortcutKey) {
-      switch (event.key) {
-        case shortcutKey.toUpperCase():
-        case shortcutKey.toLowerCase():
-          if (onClick) {
-            onClick();
-          }
-          return;
-        default:
-          return;
-      }
-    }
-  };
 
   /*
    * Locked - it cannot be pressed - or busy, which cannot be pressed while
@@ -416,6 +391,91 @@ const Button: FunctionComponent<ComponentProps> = ({
     useRef<HTMLButtonElement>(null);
   const wrapperRef: React.RefObject<HTMLSpanElement> =
     useRef<HTMLSpanElement>(null);
+  const onClickRef: React.MutableRefObject<(() => void) | undefined> = useRef<
+    (() => void) | undefined
+  >(onClick);
+  onClickRef.current = onClick;
+  const isInertRef: React.MutableRefObject<boolean> = useRef<boolean>(isInert);
+  isInertRef.current = isInert;
+
+  useEffect(() => {
+    if (!shortcutKey) {
+      return undefined;
+    }
+
+    /*
+     * One stable function for the whole subscription. The previous version
+     * passed a fresh arrow function to removeEventListener, which never
+     * matches the one that was added — every render leaked a live keydown
+     * listener for the lifetime of the page.
+     *
+     * Routes through GlobalKeyboardShortcut so disabled/loading buttons,
+     * modifier chords, IME compositions, text fields and buttons hidden behind
+     * an open modal dialog are all ignored safely, while non-editable focused
+     * elements (and buttons inside the topmost open modal) still respond.
+     */
+    const onKeyDown: (event: KeyboardEventProp) => void = (
+      event: KeyboardEventProp,
+    ): void => {
+      if (
+        isInertRef.current ||
+        !event.key ||
+        event.isComposing ||
+        shouldIgnoreGlobalKeyPress(event)
+      ) {
+        return;
+      }
+
+      const matchesShortcut: boolean =
+        event.key.toLowerCase() === shortcutKey.toLowerCase() ||
+        (shortcutKey === ShortcutKey.Esc && event.key === "Escape");
+
+      if (!matchesShortcut) {
+        return;
+      }
+
+      /*
+       * Native Enter on a focused interactive control (another button or link)
+       * belongs to that control rather than a separate shortcut button.
+       */
+      if (
+        shortcutKey === ShortcutKey.Enter &&
+        event.target instanceof HTMLElement &&
+        event.target !== buttonRef.current &&
+        (event.target instanceof HTMLButtonElement ||
+          event.target instanceof HTMLAnchorElement)
+      ) {
+        return;
+      }
+
+      if (hasOpenModalDialog(document)) {
+        const openDialogs: NodeListOf<Element> = document.querySelectorAll(
+          '[role="dialog"][aria-modal="true"]',
+        );
+        const topmostModal: Element | undefined =
+          openDialogs[openDialogs.length - 1];
+
+        if (
+          !topmostModal ||
+          !buttonRef.current ||
+          !topmostModal.contains(buttonRef.current)
+        ) {
+          return;
+        }
+      }
+
+      if (onClickRef.current) {
+        event.preventDefault();
+        onClickRef.current();
+      }
+    };
+
+    window.addEventListener(`keydown`, onKeyDown);
+
+    return () => {
+      window.removeEventListener(`keydown`, onKeyDown);
+    };
+  }, [shortcutKey]);
   // When the button was last pressed while it had the focus.
   const focusedPressAtRef: React.MutableRefObject<number | null> = useRef<
     number | null
@@ -666,6 +726,7 @@ const Button: FunctionComponent<ComponentProps> = ({
         aria-expanded={ariaExpanded}
         aria-haspopup={ariaHaspopup}
         aria-controls={ariaControls}
+        aria-keyshortcuts={ariaKeyShortcuts}
       >
         {isLoading && buttonStyle !== ButtonStyleType.ICON && (
           <Icon icon={IconProp.Spinner} className={loadingIconClassName} />
@@ -693,22 +754,37 @@ const Button: FunctionComponent<ComponentProps> = ({
 
         {shortcutHint && (
           <kbd
+            aria-hidden="true"
+            data-shortcut-hint={
+              isShortcutHintVisualOnly ? shortcutHint : undefined
+            }
+            className={
+              isShortcutHintVisualOnly
+                ? `${
+                    FILLED_BUTTON_STYLES.includes(buttonStyle)
+                      ? BUTTON_KEY_HINT_CLASS_NAMES.filled
+                      : BUTTON_KEY_HINT_CLASS_NAMES.plain
+                  } ou-shortcut-hint`
+                : FILLED_BUTTON_STYLES.includes(buttonStyle)
+                  ? BUTTON_KEY_HINT_CLASS_NAMES.filled
+                  : BUTTON_KEY_HINT_CLASS_NAMES.plain
+            }
+          >
+            {isShortcutHintVisualOnly ? null : shortcutHint}
+          </kbd>
+        )}
+
+        {shortcutKey && (
+          <kbd
+            aria-hidden="true"
             className={
               FILLED_BUTTON_STYLES.includes(buttonStyle)
                 ? BUTTON_KEY_HINT_CLASS_NAMES.filled
                 : BUTTON_KEY_HINT_CLASS_NAMES.plain
             }
           >
-            {shortcutHint}
+            {shortcutKey}
           </kbd>
-        )}
-
-        {shortcutKey && (
-          <div className="ms-2">
-            <kbd className="inline-flex items-center rounded border border-gray-200 px-2 font-sans text-sm font-medium text-gray-500">
-              {shortcutKey}
-            </kbd>
-          </div>
         )}
       </button>
     );

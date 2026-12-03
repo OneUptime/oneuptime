@@ -41,7 +41,7 @@ The server is stateless: it issues no session ids, and every request stands on i
 - **Scheduled maintenance**: create and manage maintenance events.
 - **Telemetry**: query logs, metrics, traces, exceptions, monitor logs, security events and more, read-only.
 
-There are create, get, list, update, delete and count tools for 66 kinds of record, list and count tools for 9 kinds of telemetry, and tools made for incident response. A kind of record with no field you can change once it is made, such as an incident's link to an alert, has no update tool. Read-only tools carry `readOnlyHint` and every tool that changes something carries `destructiveHint`, so a client can run read-only calls on its own and ask you before any change. `openWorldHint` marks the tools that reach past your project: the public status page tools; the changes that are shown on a status page and sent to its subscribers, such as a new incident, a change of its state or a public note; invitations, which are emailed to people who need not be in your project yet; and the tools that make or change a monitor, a data store or a BI tool, since OneUptime then reaches the address you give it. A failed tool call comes back as a tool result (`isError: true`) with a `statusCode`, the details and a suggestion, not as an MCP protocol error, so the agent can read the failure and correct itself. By default, `tools/list` returns the curated `core` toolset (under 60 tools) so IDE clients stay within their tool limits; append `?toolsets=core,incidents,monitors,telemetry` or `?toolsets=all` to choose which tool groups are listed. Date and color fields accept plain ISO-8601 strings (`"2026-07-04T00:00:00Z"`) and hex colors (`"#ff0000"`) as well as typed objects.
+There are create, get, list, update, delete and count tools for 68 kinds of record, list and count tools for 9 kinds of telemetry, and tools made for incident response. A kind of record with no field you can change once it is made, such as an incident's link to an alert, has no update tool. Read-only tools carry `readOnlyHint` and every tool that changes something carries `destructiveHint`, so a client can run read-only calls on its own and ask you before any change. `openWorldHint` marks the tools that reach past your project: the public status page tools; the changes that are shown on a status page and sent to its subscribers, such as a new incident, a change of its state or a public note; invitations, which are emailed to people who need not be in your project yet; and the tools that make or change a monitor, a data store or a BI tool, since OneUptime then reaches the address you give it. A failed tool call comes back as a tool result (`isError: true`) with a `statusCode`, the details and a suggestion, not as an MCP protocol error, so the agent can read the failure and correct itself. By default, `tools/list` returns the curated `core` toolset (up to 60 tools) so IDE clients stay within their tool limits; append `?toolsets=core,incidents,monitors,telemetry` or `?toolsets=all` to choose which tool groups are listed. Date and color fields accept plain ISO-8601 strings (`"2026-07-04T00:00:00Z"`) and hex colors (`"#ff0000"`) as well as typed objects.
 
 ## Before you begin
 
@@ -80,6 +80,23 @@ Add this to your MCP configuration (see [VS Code with GitHub Copilot](#vs-code-w
   "mcpServers": {
     "oneuptime": {
       "url": "https://oneuptime.com/mcp"
+    }
+  }
+}
+```
+@tab ChatGPT
+In ChatGPT, open Settings > Apps & Connectors, choose Create, and enter `https://oneuptime.com/mcp`. ChatGPT asks you to sign in to OneUptime the first time it needs your data.
+@tab Codex CLI
+```bash
+codex mcp add oneuptime --url https://oneuptime.com/mcp
+```
+Then run `codex mcp login oneuptime` to sign in.
+@tab Windsurf
+```json
+{
+  "mcpServers": {
+    "oneuptime": {
+      "serverUrl": "https://oneuptime.com/mcp"
     }
   }
 }
@@ -205,6 +222,32 @@ The input variable with `"password": true` asks for the key when the server star
   "mcpServers": {
     "oneuptime": {
       "url": "https://oneuptime.com/mcp",
+      "headers": {
+        "x-api-key": "your-api-key-here"
+      }
+    }
+  }
+}
+```
+@tab ChatGPT
+```json
+{
+  "url": "https://oneuptime.com/mcp",
+  "headers": {
+    "x-api-key": "your-api-key-here"
+  }
+}
+```
+@tab Codex CLI
+```bash
+codex mcp add oneuptime --url https://oneuptime.com/mcp --header "x-api-key: your-api-key-here"
+```
+@tab Windsurf
+```json
+{
+  "mcpServers": {
+    "oneuptime": {
+      "serverUrl": "https://oneuptime.com/mcp",
       "headers": {
         "x-api-key": "your-api-key-here"
       }
@@ -341,6 +384,8 @@ The **`oneuptime_whoami`** tool returns the project your credentials belong to (
 
 The **`get_setup_health`** tool checks what is misconfigured or missing in the project (monitors with no on-call policy, unverified notification methods, disconnected probes, status pages without monitors) and returns the recommended fix for each finding. It changes nothing.
 
+The **`oneuptime_call_read_tool`** tool runs any project read-only tool discovered through `oneuptime_list_resources` — such as `list_security_events`, `get_runbook` or `get_data_table_lineage` — even when it is not listed directly in the default `core` toolset. Pass `tool` and an optional `arguments` object. It changes nothing and refuses write tools; connect with `?toolsets=all` or a domain toolset to call write tools outside `core`.
+
 The **`get_data_table_freshness`** tool tells an agent whether a table Data Observability watches is fresh, before it uses the data: fresh or late by the table's own rhythm, when it last changed, its open alerts, and how the latest run of each pipeline that writes it went. Pass `table` as `schema.table`, the table's name alone, or its ID. It changes nothing.
 
 The **`get_data_table_lineage`** tool tells an agent what a watched table is built from and what is built from it, before it changes the table or trusts its data: the tables upstream and downstream that are late, dropped, have open alerts or whose pipeline failed its last run, nearest first, with how many steps away each is, then the rest, the pipelines that load its sources from outside and the BI dashboards built on it. It goes three steps each way, or up to five with `depth`. Pass `table` as for `get_data_table_freshness`. It changes nothing.
@@ -410,7 +455,7 @@ The other `list_` tools, of incidents, monitors and every other kind of record, 
 
 ## Field Selection and Pagination
 
-`get_` and `list_` tools take an optional `select` array of field names. By default every readable field comes back except the heavy ones (JSON, very long text and HTML columns), which must be asked for in `select`.
+`get_` and `list_` tools take an optional `select` array of field names. By default every readable field comes back except the heavy ones (JSON, very long text and HTML columns), which must be asked for in `select`. A state, a status or a severity comes back with its name beside its ID: an incident's `currentIncidentState` as `{"_id": ..., "name": "Resolved", "isResolvedState": true}`, its `incidentSeverity` with its `name`, an alert's state and severity the same way, and a monitor's `currentMonitorStatus` with whether it is operational or offline. So an agent can tell which incidents are still open, and how severe each one is, from `list_incidents` alone.
 
 List tools page with `limit` (10 by default, 100 at most) and `skip`, and every list answer says exactly what it returned:
 
@@ -527,7 +572,7 @@ The MCP server is stateless: it neither issues nor tracks session ids, so every 
 | Area | Records with create, get, list, update, delete and count tools |
 | --- | --- |
 | Monitoring | Monitor, Monitor Status, Monitor Status Event |
-| Incidents | Incident, Incident State, Incident Severity, Incident State Timeline, Incident Public Note, Incident Internal Note, Incident Alert, Postmortem Action Item, Postmortem Status |
+| Incidents | Incident, Incident State, Incident Severity, Incident State Timeline, Incident Public Note, Incident Internal Note, Incident Alert, Postmortem Action Item, Postmortem Comment, Postmortem Status, Postmortem Version |
 | Alerts | Alert, Alert State, Alert Severity, Alert State Timeline, Alert Internal Note |
 | Status pages | Status Page, Status Page Announcement |
 | Scheduled maintenance | Maintenance Event, Scheduled Maintenance State, Scheduled Maintenance State Timeline |

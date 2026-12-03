@@ -311,9 +311,13 @@ describe("the reseller inquiry email", () => {
     const lines: Array<EmailElement> = previewLines(render());
 
     expect(lines).toHaveLength(1);
-    expect(decodeHtmlEntities(textOf(lines[0]!)).trim()).toBe(
-      "Jane Kim at Acme Korea · South Korea, Japan",
-    );
+    const rawPreview: string = textOf(lines[0]!);
+
+    // Start.hbs pads the hidden preview with &zwnj;&nbsp; so inbox clients do not pull card headers into it.
+    expect(rawPreview).toContain("&zwnj;&nbsp;");
+    expect(
+      decodeHtmlEntities(rawPreview.replace(/(?:&zwnj;&nbsp;)+$/, "")).trim(),
+    ).toBe("Jane Kim at Acme Korea · South Korea, Japan");
     expect(lines[0]!.attributes["style"]).toContain("max-height: 0");
   });
 
@@ -325,7 +329,12 @@ describe("the reseller inquiry email", () => {
     );
 
     expect(lines).toHaveLength(1);
-    expect(decodeHtmlEntities(textOf(lines[0]!))).toBe(hostile);
+    const rawPreview: string = textOf(lines[0]!);
+
+    expect(rawPreview).toContain("&zwnj;&nbsp;");
+    expect(
+      decodeHtmlEntities(rawPreview.replace(/(?:&zwnj;&nbsp;)+$/, "")),
+    ).toBe(hostile);
     // Nothing a visitor typed became an element.
     expect(
       findElements(lines[0]!, (): boolean => {

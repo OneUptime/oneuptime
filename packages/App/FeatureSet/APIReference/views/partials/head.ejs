@@ -91,22 +91,10 @@
    </script>
 
    <link rel="preload" href="/reference/fonts/InterVariable.woff2" as="font" type="font/woff2" crossorigin>
+   <link rel="preload" href="/reference/fonts/JetBrainsMono-Regular.woff2" as="font" type="font/woff2" crossorigin>
 
    <link rel="stylesheet" href="/oneuptime-assets/highlight/styles/github-dark.min.css">
-   <script src="/oneuptime-assets/highlight/highlight.min.js"></script>
-   <%# Grammars for every language the code tabs offer. -%>
-   <script src="/oneuptime-assets/highlight/languages/python.min.js"></script>
-   <script src="/oneuptime-assets/highlight/languages/go.min.js"></script>
-   <script src="/oneuptime-assets/highlight/languages/java.min.js"></script>
-   <script src="/oneuptime-assets/highlight/languages/csharp.min.js"></script>
-   <script src="/oneuptime-assets/highlight/languages/php.min.js"></script>
-   <script src="/oneuptime-assets/highlight/languages/ruby.min.js"></script>
-   <script src="/oneuptime-assets/highlight/languages/rust.min.js"></script>
-   <script src="/oneuptime-assets/highlight/languages/powershell.min.js"></script>
-   <script src="/oneuptime-assets/highlight/languages/bash.min.js"></script>
-   <script src="/oneuptime-assets/highlight/languages/json.min.js"></script>
-   <script src="/oneuptime-assets/highlight/languages/javascript.min.js"></script>
-   <script src="/oneuptime-assets/highlight/languages/typescript.min.js"></script>
+   <script src="/oneuptime-assets/highlight/highlight.min.js" defer></script>
 
    <%
    /*
@@ -197,21 +185,23 @@
 
    <%# Follows the resolved theme so browser chrome does not clash with the page. -%>
    <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
-   <meta name="theme-color" content="#0b1020" media="(prefers-color-scheme: dark)">
+   <meta name="theme-color" content="#09090b" media="(prefers-color-scheme: dark)">
 
-   <meta property="og:title" content="OneUptime - One Complete Observability platform.">
-   <meta property="og:url" content="https://oneuptime.com">
+   <%
+      var metaFullTitle = (typeof t !== 'undefined' ? t('ui.metaTitleSuffix') : 'OneUptime API Reference') + ' - ' + pageTitle;
+      var metaCanonicalUrl = (typeof seo !== 'undefined' && seo && seo.canonicalUrl) ? seo.canonicalUrl : 'https://oneuptime.com/reference';
+   -%>
+   <meta property="og:title" content="<%= metaFullTitle -%>">
+   <meta property="og:url" content="<%= metaCanonicalUrl -%>">
    <meta property="og:type" content="website" />
-   <meta property="og:description"
-      content="OneUptime monitors websites, API's, and servers and alerts your team if something goes wrong. It also keeps your customers updated about any downtime. ">
+   <meta property="og:description" content="<%= pageDescription -%>">
    <meta property="og:image" content="https://oneuptime.com/img/hou-wb.svg">
 
    <meta name="twitter:card" content="summary">
    <meta name="twitter:image" content="/img/ou-wb.svg">
    <meta name="twitter:site" content="@OneUptimeHQ">
-   <meta name="twitter:title" content="OneUptime - One Complete Observability platform.">
-   <meta name="twitter:description"
-      content="OneUptime monitors websites, API's, and servers and alerts your team if something goes wrong. It also keeps your customers updated about any downtime.">
+   <meta name="twitter:title" content="<%= metaFullTitle -%>">
+   <meta name="twitter:description" content="<%= pageDescription -%>">
 
    <script type="application/ld+json">
      {

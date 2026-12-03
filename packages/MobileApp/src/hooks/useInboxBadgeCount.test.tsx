@@ -1,8 +1,12 @@
 import React from "react";
 import { Text } from "react-native";
 import { act, render, screen, waitFor } from "@testing-library/react-native";
-import type { QueryClient } from "@tanstack/react-query";
-import { formatInboxBadge, useInboxBadgeCount } from "./useInboxBadgeCount";
+import { QueryClient } from "@tanstack/react-query";
+import {
+  formatInboxBadge,
+  useInboxBadgeCount,
+  useInboxCategoryCounts,
+} from "./useInboxBadgeCount";
 import {
   createQueryWrapper,
   createTestQueryClient,
@@ -87,5 +91,58 @@ describe("useInboxBadgeCount", () => {
     await waitFor(() => {
       expect(screen.getByTestId("badge-count").props.children).toBe("5");
     });
+  });
+
+  test("includes cached open security case counts without issuing a new security request", async () => {
+    const client: QueryClient = new QueryClient({
+      defaultOptions: {
+        queries: {
+          retry: false,
+          gcTime: 1000,
+          staleTime: 0,
+        },
+      },
+    });
+    const Wrapper: React.ComponentType<{ children: React.ReactNode }> =
+      createQueryWrapper(client);
+
+    function CategoryProbe(): React.JSX.Element {
+      const counts: {
+        incidents: number;
+        alerts: number;
+        security: number;
+      } = useInboxCategoryCounts();
+      const total: number = useInboxBadgeCount();
+      return (
+        <Text testID="category-counts">
+          {`${counts.incidents}/${counts.alerts}/${counts.security}/${total}`}
+        </Text>
+      );
+    }
+
+    const { unmount } = await render(
+      <Wrapper>
+        <CategoryProbe />
+      </Wrapper>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("category-counts").props.children).toBe(
+        "3/4/0/7",
+      );
+    });
+
+    await act(async () => {
+      client.setQueryData(["security-cases-open-count", "proj-1"], 2);
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("category-counts").props.children).toBe(
+        "3/4/2/9",
+      );
+    });
+
+    await unmount();
+    client.clear();
   });
 });

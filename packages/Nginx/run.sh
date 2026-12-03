@@ -25,9 +25,42 @@ fi
 
 # Detect the DNS resolver from /etc/resolv.conf for nginx.
 # This works in both Docker (127.0.0.11) and Kubernetes (kube-dns IP).
-NGINX_RESOLVER=$(grep -m1 '^nameserver' /etc/resolv.conf | awk '{print $2}')
-if [ -z "$NGINX_RESOLVER" ]; then
-  NGINX_RESOLVER="127.0.0.11"
+# Nginx requires IPv6 resolver addresses to be wrapped in brackets ([fd00::10]);
+# a bare IPv6 address causes nginx to crash-loop on IPv6-only clusters.
+format_nginx_resolver() {
+  local addr="$1"
+  case "$addr" in
+    \[*\]*)
+      printf '%s' "$addr"
+      ;;
+    *:*:*)
+      printf '[%s]' "$addr"
+      ;;
+    *)
+      printf '%s' "$addr"
+      ;;
+  esac
+}
+
+detect_nginx_resolver() {
+  local resolv_conf="${NGINX_RESOLV_CONF:-/etc/resolv.conf}"
+  local resolver=""
+
+  if [ -r "$resolv_conf" ]; then
+    resolver=$(grep -m1 '^[[:space:]]*nameserver[[:space:]]' "$resolv_conf" 2>/dev/null | awk '{print $2}' | tr -d '\r')
+  fi
+
+  if [ -z "$resolver" ]; then
+    resolver="127.0.0.11"
+  fi
+
+  format_nginx_resolver "$resolver"
+}
+
+if [ -z "${NGINX_RESOLVER:-}" ]; then
+  NGINX_RESOLVER=$(detect_nginx_resolver)
+else
+  NGINX_RESOLVER=$(format_nginx_resolver "$NGINX_RESOLVER")
 fi
 export NGINX_RESOLVER
 
@@ -126,6 +159,18 @@ if [ "${NGINX_STATUS_PAGE_PROXY_CACHE:-}" = "true" ]; then
   mkdir -p /var/cache/nginx/status-page
   chown -R nginx:nginx /var/cache/nginx/status-page 2>/dev/null || true
 fi
+
+# Default dedicated ingest upstream to the app backend when not split out
+# (Docker Compose and single-tier Helm leave SERVER_INGEST_HOSTNAME unset).
+if [ -z "${SERVER_INGEST_HOSTNAME:-}" ]; then
+  SERVER_INGEST_HOSTNAME="${SERVER_APP_HOSTNAME:-}"
+fi
+export SERVER_INGEST_HOSTNAME
+
+if [ -z "${INGEST_PORT:-}" ]; then
+  INGEST_PORT="${APP_PORT:-}"
+fi
+export INGEST_PORT
 
 # Run envsubst on template
 /etc/nginx/envsubst-on-templates.sh

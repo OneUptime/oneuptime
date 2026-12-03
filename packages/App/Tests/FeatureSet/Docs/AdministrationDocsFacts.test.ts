@@ -762,7 +762,10 @@ describe("Inviting People", () => {
     );
 
     // The subject says who invited them, or what it always said (#7471).
-    expect(service).toContain("subject: InvitationInviterUtil.getSubject({");
+    expect(service).toContain(
+      "const invitationSubject: string = InvitationInviterUtil.getSubject({",
+    );
+    expect(service).toContain("subject: invitationSubject,");
     expect(inviter).toContain(
       "return getInvitationSubject(getServerTranslator(data.language), {",
     );
@@ -1200,12 +1203,12 @@ describe("Inviting People", () => {
       );
     });
 
-    it("hands a master admin the invitation link dialog after Invite, and opens the person's page on Done", () => {
-      // After Invite: a master admin gets the dialog; anyone else the person's page.
+    it("hands a master admin the invitation link dialog after Invite, and stays on the Users list on Done", () => {
+      // After Invite: a master admin gets the dialog for a single invite; anyone else stays on the Users list with a toast.
       expect(usersPage).toContain(
-        "if ( cannotSendEmail(serverEmail) && serverEmail.isMasterAdmin && teamMember.id ) { setInvitationLinkFor({ teamMemberId: teamMember.id, viewPageRoute: new Route(viewPageRoute), isEmailNotSent: false, }); } else { Navigation.navigate(new Route(viewPageRoute)); }",
+        "if ( cannotSendEmail(serverEmail) && serverEmail.isMasterAdmin && teamMember.id && emails.length <= 1 ) { setInvitationLinkFor({ teamMemberId: teamMember.id, viewPageRoute: null, isEmailNotSent: false, }); }",
       );
-      // Done closes the dialog and goes on to the person's page.
+      // Done closes the dialog and opens the route if one was supplied.
       expect(usersPage).toContain(
         "const viewPageRoute: Route | null = invitationLinkFor.viewPageRoute; setInvitationLinkFor(null); if (viewPageRoute) { Navigation.navigate(viewPageRoute); }",
       );
@@ -1231,7 +1234,7 @@ describe("Inviting People", () => {
 
     it("sends anyone else to the server's admin, as the invite dialog's Email field does", () => {
       expect(usersPage).toContain(
-        'description: cannotSendEmail(serverEmail) ? serverEmail.isMasterAdmin ? SERVER_EMAIL_COPY.inviteEmailDescriptionForAdmin : SERVER_EMAIL_COPY.inviteEmailDescription : "We email them an invitation to the team you pick.",',
+        'description: cannotSendEmail(serverEmail) ? serverEmail.isMasterAdmin ? SERVER_EMAIL_COPY.inviteEmailDescriptionForAdmin : SERVER_EMAIL_COPY.inviteEmailDescription : "Enter one or more email addresses separated by commas or newlines. We email them an invitation to the selected team.",',
       );
       expect(serverEmail).toContain(
         "inviteEmailDescription: translationKey( \"This server cannot send email yet, so they get no invitation email. The invitation is still created: ask your server's admin to set up email.",
@@ -3521,13 +3524,14 @@ describe("Audit Logs", () => {
       "Resource Name",
       "Action",
       "User Email",
+      "User Type",
       // What a workflow's step ran as, and whose permissions (#9766).
       "Workflow Ran As",
       "Workflow Permissions Given By",
       "Time",
     ]);
     expect(section(page, "## Read the audit log")).toContain(
-      "Filter by **Resource Type**, **Resource Name**, **Action**, **User Email**, **Workflow Ran As**, **Workflow Permissions Given By** or **Time**.",
+      "Filter by **Resource Type**, **Resource Name**, **Action**, **User Email**, **User Type**, **Workflow Ran As**, **Workflow Permissions Given By** or **Time**.",
     );
     expect(section(page, "## Read the audit log")).toContain(
       "A workflow's change says what it ran as and with whose permissions.",

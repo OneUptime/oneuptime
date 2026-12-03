@@ -2381,8 +2381,8 @@ describe("Sizing & Capacity Planning, against the Helm chart", () => {
     expect(
       valueAt(values, "postgresOperator.cnpg.parameters.max_connections"),
     ).toBe("500");
-    expect(readSource("environmentConfig")).toContain(
-      'process.env["DATABASE_MAX_OPEN_CONNECTIONS"] || "50"',
+    expect(readSource("environmentConfig")).toMatch(
+      /parseIntEnvVar\(\s*"DATABASE_MAX_OPEN_CONNECTIONS",\s*50,/,
     );
     expect(valueAt(values, "pgbouncer.enabled")).toBe(false);
     expect(page).toContain(

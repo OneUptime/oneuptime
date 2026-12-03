@@ -28,6 +28,8 @@ import {
   getApprovalActions,
   getApproverNames,
   getStepTemplate,
+  hasNoActiveApprovers,
+  hasNoEligibleApprovers,
 } from "./PublicNoteApprovalUtil";
 
 /*
@@ -159,6 +161,10 @@ const NoteApprovalPanel: FunctionComponent<ComponentProps> = (
   const step: { template: string; values: Record<string, string> } | null =
     getStepTemplate(props.summary?.step);
   const approverNames: Array<string> = getApproverNames(props.summary?.step);
+  const noActiveApprovers: boolean =
+    approverNames.length > 0 && hasNoActiveApprovers(props.summary?.step);
+  const noEligibleApprovers: boolean =
+    approverNames.length > 0 && hasNoEligibleApprovers(props.summary?.step);
 
   const buttonClassName: string =
     "inline-flex h-8 items-center gap-1.5 rounded-md px-3 text-sm font-medium shadow-sm transition focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500";
@@ -209,6 +215,22 @@ const NoteApprovalPanel: FunctionComponent<ComponentProps> = (
                     )
                   : tx(PublicNoteApprovalCopy.nobodyToApprove)}
               </p>
+              {noActiveApprovers && (
+                <p
+                  className="mt-1 text-xs font-medium"
+                  data-testid="note-approval-no-active-approvers"
+                >
+                  {tx(PublicNoteApprovalCopy.stepNoActiveApprovers)}
+                </p>
+              )}
+              {!noActiveApprovers && noEligibleApprovers && (
+                <p
+                  className="mt-1 text-xs font-medium"
+                  data-testid="note-approval-no-eligible-approvers"
+                >
+                  {tx(PublicNoteApprovalCopy.stepNoEligibleApprovers)}
+                </p>
+              )}
               {props.summary?.submittedBy && (
                 <p className="mt-0.5 text-xs opacity-80">
                   {translator.translateTemplate(PublicNoteApprovalCopy.sentBy, {
@@ -217,14 +239,17 @@ const NoteApprovalPanel: FunctionComponent<ComponentProps> = (
                   · {timeLabel(props.summary.submittedAt)}
                 </p>
               )}
-              {!actions.canApprove && props.summary?.decisionRefusal && (
-                <p
-                  className="mt-1 text-xs opacity-80"
-                  data-testid="note-approval-refusal"
-                >
-                  {tx(props.summary.decisionRefusal)}
-                </p>
-              )}
+              {!actions.canApprove &&
+                !noActiveApprovers &&
+                !noEligibleApprovers &&
+                props.summary?.decisionRefusal && (
+                  <p
+                    className="mt-1 text-xs opacity-80"
+                    data-testid="note-approval-refusal"
+                  >
+                    {tx(props.summary.decisionRefusal)}
+                  </p>
+                )}
             </div>
           </div>
         )}

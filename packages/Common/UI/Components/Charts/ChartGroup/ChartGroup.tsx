@@ -28,6 +28,7 @@ import {
 } from "../../../Utils/LineDirection";
 import { ReadingDirection } from "../../../../Types/ReadingDirection";
 import TimeRangeZoomHint from "../TimeRangeZoom/TimeRangeZoomHint";
+import Tooltip from "../../Tooltip/Tooltip";
 import React, { FunctionComponent, ReactElement, useState } from "react";
 
 /*
@@ -256,21 +257,26 @@ const ChartGroup: FunctionComponent<ComponentProps> = (
       return <></>;
     }
 
+    const label: string =
+      translator.translateText("View metric details") || "View metric details";
+
     return (
-      <button
-        type="button"
-        className="ml-1.5 inline-flex items-center justify-center rounded-full w-5 h-5 text-gray-400 hover:text-gray-600 hover:bg-gray-100 transition-all duration-150"
-        title={translator.translateText("View metric details")}
-        onClick={() => {
-          setMetricInfoModalChart(chart.metricInfo || null);
-        }}
-      >
-        <Icon
-          icon={IconProp.InformationCircle}
-          size={SizeProp.Smaller}
-          className="h-3.5 w-3.5"
-        />
-      </button>
+      <Tooltip text="View metric details">
+        <button
+          type="button"
+          className="ml-1.5 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-gray-400 transition-colors duration-150 hover:bg-gray-100 hover:text-gray-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11"
+          aria-label={label}
+          onClick={() => {
+            setMetricInfoModalChart(chart.metricInfo || null);
+          }}
+        >
+          <Icon
+            icon={IconProp.InformationCircle}
+            size={SizeProp.Smaller}
+            className="h-3.5 w-3.5"
+          />
+        </button>
+      </Tooltip>
     );
   };
 
@@ -283,21 +289,27 @@ const ChartGroup: FunctionComponent<ComponentProps> = (
       return <></>;
     }
 
+    const label: string =
+      translator.translateText("Open in Metric Explorer") ||
+      "Open in Metric Explorer";
+
     return (
-      <button
-        type="button"
-        className="ml-1.5 inline-flex items-center justify-center rounded-full w-5 h-5 text-gray-400 hover:text-gray-600 hover:bg-gray-100 transition-all duration-150"
-        title={translator.translateText("Open in Metric Explorer")}
-        onClick={() => {
-          chart.onOpenInExplorer?.();
-        }}
-      >
-        <Icon
-          icon={IconProp.ExternalLink}
-          size={SizeProp.Smaller}
-          className="h-3.5 w-3.5"
-        />
-      </button>
+      <Tooltip text="Open in Metric Explorer">
+        <button
+          type="button"
+          className="ml-1.5 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-gray-400 transition-colors duration-150 hover:bg-gray-100 hover:text-gray-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11"
+          aria-label={label}
+          onClick={() => {
+            chart.onOpenInExplorer?.();
+          }}
+        >
+          <Icon
+            icon={IconProp.ExternalLink}
+            size={SizeProp.Smaller}
+            className="h-3.5 w-3.5"
+          />
+        </button>
+      </Tooltip>
     );
   };
 

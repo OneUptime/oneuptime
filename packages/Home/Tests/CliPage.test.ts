@@ -33,6 +33,7 @@ import {
   jsonOption,
   optionValue,
   outputOption,
+  quietOption,
   readCliManifest,
   readCliProgram,
   readCliResources,
@@ -388,6 +389,7 @@ describe("the CLI as its sources define it", () => {
         "--context <name>",
         "-o, --output <format>",
         "--json",
+        "-q, --quiet",
         "--no-color",
       ]),
     );
@@ -409,10 +411,26 @@ describe("the CLI as its sources define it", () => {
       expect.arrayContaining(["list", "count"]),
     );
     expect(outputOption().choices).toEqual(enumValues("OutputFormat"));
-    expect(outputOption().choices).toEqual(["json", "table", "wide"]);
+    expect(outputOption().choices).toEqual(["json", "table", "wide", "yaml"]);
     expect([jsonOption().flags, jsonOption().takesValue]).toEqual([
       "--json",
       false,
+    ]);
+    expect([quietOption().flags, quietOption().takesValue]).toEqual([
+      "-q, --quiet",
+      false,
+    ]);
+    expect(
+      readInvocation(
+        ["incident", "list", "-q", "-o", "yaml"],
+        program,
+        resources,
+      ).options.map((given: CliOptionGiven): [string, string | null] => {
+        return [given.name, given.value];
+      }),
+    ).toEqual([
+      ["-q", null],
+      ["-o", "yaml"],
     ]);
 
     // Every command that prints takes both, a resource's subcommands too.
@@ -463,7 +481,7 @@ describe("the CLI as its sources define it", () => {
       [["log", "resolve", "x"], "has no subcommand resolve"],
       [["incident", "list", "--state", "active"], "Unknown option --state"],
       [["monitor", "create", "--query", "{}"], "has no option --query"],
-      [["incident", "list", "-o", "yaml"], "takes json, table, wide"],
+      [["incident", "list", "-o", "xml"], "takes json, table, wide, yaml"],
       [["incident", "add-note", "x"], "needs --note <markdown>"],
       [["incident", "get"], "not 0 arguments"],
       [["login", "key", "url", "extra"], "not 3 arguments"],

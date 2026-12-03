@@ -586,5 +586,12 @@
   "The {{itemName}} was not created.": "Échec de la création : {{itemName}}.",
   "The {{itemName}} was not saved.": "Échec de l'enregistrement : {{itemName}}.",
   "The {{itemName}} could not be loaded.": "Échec du chargement : {{itemName}}.",
-  "Page Did Not Load": "La page ne s'est pas chargée"
+  "Page Did Not Load": "La page ne s'est pas chargée",
+  "Show password": "Afficher le mot de passe",
+  "Hide password": "Masquer le mot de passe",
+  "Video": "Vidéo",
+  "Unable to play video.": "Impossible de lire la vidéo.",
+  "Open video": "Ouvrir la vidéo",
+  "[video: {{alt}}]": "[vidéo : {{alt}}]",
+  "[video]": "[vidéo]"
 }

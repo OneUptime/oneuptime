@@ -33,7 +33,7 @@ Kies onder **Begin met uw runbook** het type van de eerste stap; onder de laatst
 
 ### De stappen ordenen
 
-Stappen lopen **op volgorde**. Sleep een stap aan de greep links in de kop om de volgorde te wijzigen; met het toetsenbord zet u de focus op de greep, drukt u op Spatie, verplaatst u de stap met de pijltjestoetsen en drukt u opnieuw op Spatie.
+Stappen lopen **op volgorde**. Gebruik de knoppen **Omhoog** en **Omlaag** in de kop van een stap of sleep een stap aan de greep links in de kop om de volgorde te wijzigen; met het toetsenbord zet u de focus op de greep, drukt u op Spatie, verplaatst u de stap met de pijltjestoetsen en drukt u opnieuw op Spatie.
 
 ### De stappen opslaan
 

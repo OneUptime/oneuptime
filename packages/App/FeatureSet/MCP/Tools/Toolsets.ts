@@ -8,7 +8,7 @@
  * Clients can connect with `?toolsets=core,incidents,monitors,telemetry` (or
  * `?toolsets=all` for the full catalog). When `?toolsets=` is omitted against
  * the full catalog, `tools/list` defaults to the curated `core` profile (<= 60
- * tools, < 60 KB) while keeping every tool callable by name for backward
+ * tools, < 64 KB) while keeping every tool callable by name for backward
  * compatibility. Passing `?toolsets=...` explicitly scopes both `tools/list`
  * and `tools/call`.
  */
@@ -43,7 +43,7 @@ export const MCP_TOOLSET_DEFINITIONS: ReadonlyArray<McpToolsetDefinition> = [
   {
     name: "core",
     description:
-      "Curated default SRE profile (<= 60 tools): incidents, alerts, monitors, on-call, status pages, telemetry, SLOs, services, hosts, workflows, runbooks, setup health, and docs.",
+      "Curated default SRE profile (<= 60 tools): incidents, alerts, monitors, on-call, status pages, telemetry, SLOs, services, hosts, workflows, runbooks, setup health, docs, and cross-domain read access via oneuptime_call_read_tool.",
   },
   {
     name: "incidents",
@@ -147,7 +147,7 @@ const ALWAYS_INCLUDED_HELPER_TOOLS: ReadonlySet<string> = new Set<string>([
 
 /**
  * Curated `core` profile: covers everyday SRE workflows in <= 60 tools and
- * < 60 KB of `tools/list` payload so clients like Cursor, VS Code Copilot, and
+ * < 64 KB of `tools/list` payload so clients like Cursor, VS Code Copilot, and
  * Claude connect cleanly out of the box.
  *
  * The plugins (ChatGPT's, and the coding agent plugin for Cursor and Claude)
@@ -157,22 +157,24 @@ const ALWAYS_INCLUDED_HELPER_TOOLS: ReadonlySet<string> = new Set<string>([
  * CodingAgentPlugin.test.ts fail on one that is missing.
  */
 export const CORE_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
-  // Discovery, orientation, setup health & docs (7)
+  // Discovery, orientation, cross-domain read, setup health & docs (8)
   "oneuptime_help",
   "oneuptime_list_resources",
   "oneuptime_describe_resource",
+  "oneuptime_call_read_tool",
   "oneuptime_whoami",
   "get_setup_health",
   "search_docs",
   "read_docs",
 
-  // Incidents (9)
+  // Incidents (10)
   "list_incidents",
   "get_incident",
   "create_incident",
   "count_incidents",
   "list_incident_states",
   "list_incident_severities",
+  "list_incident_internal_notes",
   "acknowledge_incident",
   "resolve_incident",
   "add_incident_note",
@@ -185,11 +187,12 @@ export const CORE_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
   "resolve_alert",
   "add_alert_note",
 
-  // Monitors (8)
+  // Monitors (9)
   "list_monitors",
   "get_monitor",
   "count_monitors",
   "list_monitor_statuses",
+  "list_monitor_status_events",
   "list_monitor_logs",
   "create_monitor",
   "set_up_website_monitoring",
@@ -250,7 +253,9 @@ const DOMAIN_TOOLSET_RULES: Record<
       "IncidentInternalNote",
       "IncidentAlert",
       "IncidentPostmortemActionItem",
+      "IncidentPostmortemComment",
       "IncidentPostmortemStatus",
+      "IncidentPostmortemVersion",
       "Label",
     ]),
     tools: new Set([
@@ -529,7 +534,56 @@ function toolMatchesToolset(
   }
 
   const rule: DomainToolsetRule = DOMAIN_TOOLSET_RULES[toolset];
-  return rule.tools.has(tool.name) || rule.tables.has(tool.tableName);
+  return (
+    rule.tools.has(tool.name) ||
+    (Boolean(tool.apiPath) && rule.tables.has(tool.tableName))
+  );
+}
+
+const DOMAIN_TOOLSET_NAMES: ReadonlyArray<
+  Exclude<McpToolsetName, "core" | "all">
+> = Object.keys(DOMAIN_TOOLSET_RULES) as Array<
+  Exclude<McpToolsetName, "core" | "all">
+>;
+
+/**
+ * Return the toolset names (excluding "all") that include the given tool,
+ * listing specific domain toolsets before "core" so callers know the most
+ * targeted `?toolsets=<name>` to add.
+ */
+export function getToolsetsForTool(tool: McpToolInfo): McpToolsetName[] {
+  const directToolMatches: McpToolsetName[] = [];
+  const tableMatches: McpToolsetName[] = [];
+
+  for (const name of DOMAIN_TOOLSET_NAMES) {
+    const rule: DomainToolsetRule = DOMAIN_TOOLSET_RULES[name];
+    if (rule.tools.has(tool.name)) {
+      directToolMatches.push(name);
+    } else if (Boolean(tool.apiPath) && rule.tables.has(tool.tableName)) {
+      tableMatches.push(name);
+    }
+  }
+
+  const ordered: McpToolsetName[] = [...directToolMatches, ...tableMatches];
+
+  if (CORE_TOOL_NAMES.has(tool.name)) {
+    ordered.push("core");
+  }
+
+  return ordered;
+}
+
+/**
+ * Return the domain toolsets (excluding "core" and "all") that cover a table.
+ */
+export function getDomainToolsetsForTable(
+  tableName: string,
+): Array<Exclude<McpToolsetName, "core" | "all">> {
+  return DOMAIN_TOOLSET_NAMES.filter(
+    (name: Exclude<McpToolsetName, "core" | "all">): boolean => {
+      return DOMAIN_TOOLSET_RULES[name].tables.has(tableName);
+    },
+  );
 }
 
 /**

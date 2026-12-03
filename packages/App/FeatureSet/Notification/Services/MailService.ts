@@ -157,12 +157,18 @@ interface ValidatedHostCacheEntry {
 export class TransporterPool {
   private static pools: Map<string, PooledTransporter> = new Map();
   private static semaphore: Map<string, number> = new Map();
-  private static semaphoreWaiters: Map<string, Array<() => void>> = new Map();
+  private static semaphoreWaiters: Map<
+    string,
+    Array<{ wake: () => void; cancel: () => void }>
+  > = new Map();
   private static validatedHostCache: OldestKeyMap<
     string,
     ValidatedHostCacheEntry
   > = new OldestKeyMap();
   private static readonly MAX_CONCURRENT_CONNECTIONS = 100;
+  public static readonly DEFAULT_SMTP_GREETING_TIMEOUT_MS: number = 30_000;
+  public static readonly DEFAULT_SMTP_SOCKET_TIMEOUT_MS: number = 60_000;
+  public static readonly ACQUIRE_CONNECTION_TIMEOUT_MS: number = 30_000;
   private static readonly DEFAULT_MAX_POOLS: number = 500;
   private static readonly DNS_VALIDATION_CACHE_TTL_MS: number = 60 * 1000;
   private static readonly MAX_DNS_CACHE_ENTRIES: number = 1000;
@@ -752,6 +758,14 @@ export class TransporterPool {
     logger.debug("Creating OAuth transporter for SMTP");
     logger.debug(`OAuth token obtained for user: ${emailServer.username}`);
 
+    const connectionTimeout: number = options.timeout || 60_000;
+    const greetingTimeout: number = Math.min(
+      connectionTimeout,
+      this.DEFAULT_SMTP_GREETING_TIMEOUT_MS,
+    );
+    const socketTimeout: number =
+      options.timeout || this.DEFAULT_SMTP_SOCKET_TIMEOUT_MS;
+
     // Use nodemailer's built-in XOAUTH2 support
     return nodemailer.createTransport({
       host: emailServer.host!.toString(),
@@ -765,10 +779,12 @@ export class TransporterPool {
         user: emailServer.username,
         accessToken: accessToken,
       },
-      connectionTimeout: options.timeout || 60000,
+      connectionTimeout,
+      greetingTimeout,
+      socketTimeout,
       ...this.getSocketOptions(emailServer, {
         portNumber,
-        timeoutInMs: options.timeout || 60000,
+        timeoutInMs: connectionTimeout,
         validatedAddresses,
       }),
     } as SMTPTransportOptions);
@@ -806,6 +822,14 @@ export class TransporterPool {
     }
     // For SMTPAuthenticationType.None, auth remains undefined
 
+    const connectionTimeout: number = options.timeout || 60_000;
+    const greetingTimeout: number = Math.min(
+      connectionTimeout,
+      this.DEFAULT_SMTP_GREETING_TIMEOUT_MS,
+    );
+    const socketTimeout: number =
+      options.timeout || this.DEFAULT_SMTP_SOCKET_TIMEOUT_MS;
+
     return nodemailer.createTransport({
       host: emailServer.host!.toString(),
       port: portNumber,
@@ -813,12 +837,14 @@ export class TransporterPool {
       requireTLS,
       tls: tlsOptions,
       auth,
-      connectionTimeout: options.timeout || 60000,
+      connectionTimeout,
+      greetingTimeout,
+      socketTimeout,
       pool: true, // Enable connection pooling
       maxConnections: this.MAX_CONCURRENT_CONNECTIONS,
       ...this.getSocketOptions(emailServer, {
         portNumber,
-        timeoutInMs: options.timeout || 60000,
+        timeoutInMs: connectionTimeout,
         validatedAddresses,
       }),
     });
@@ -826,6 +852,7 @@ export class TransporterPool {
 
   public static async acquireConnection(
     emailServer: EmailServer,
+    timeoutMs: number = this.ACQUIRE_CONNECTION_TIMEOUT_MS,
   ): Promise<void> {
     const key: string = this.getConnectionKey(emailServer);
     const active: number = this.semaphore.get(key) || 0;
@@ -835,20 +862,84 @@ export class TransporterPool {
       return;
     }
 
-    // Event-driven FIFO queue: wakes immediately on releaseConnection with zero 100ms polling.
-    await new Promise<void>((resolve: () => void) => {
-      const queue: Array<() => void> = this.semaphoreWaiters.get(key) || [];
-      queue.push(resolve);
-      this.semaphoreWaiters.set(key, queue);
-    });
+    /*
+     * Event-driven FIFO queue with bounded wait so a stalled SMTP server cannot
+     * pile up unbounded waiter promises in memory.
+     */
+    await new Promise<void>(
+      (resolve: () => void, reject: (err: Error) => void) => {
+        let settled: boolean = false;
+
+        const waiterEntry: { wake: () => void; cancel: () => void } = {
+          wake: (): void => {
+            if (settled) {
+              return;
+            }
+            settled = true;
+            clearTimeout(timer);
+            resolve();
+          },
+          cancel: (): void => {
+            if (settled) {
+              return;
+            }
+            settled = true;
+            clearTimeout(timer);
+            reject(
+              new Error(
+                "SMTP connection pool was shut down while waiting for an available connection slot.",
+              ),
+            );
+          },
+        };
+
+        const timer: ReturnType<typeof setTimeout> = setTimeout(() => {
+          if (settled) {
+            return;
+          }
+          settled = true;
+
+          const currentQueue:
+            | Array<{ wake: () => void; cancel: () => void }>
+            | undefined = this.semaphoreWaiters.get(key);
+
+          if (currentQueue) {
+            const idx: number = currentQueue.indexOf(waiterEntry);
+            if (idx >= 0) {
+              currentQueue.splice(idx, 1);
+            }
+            if (currentQueue.length === 0) {
+              this.semaphoreWaiters.delete(key);
+            }
+          }
+
+          reject(
+            new Error(
+              `Timed out after ${timeoutMs}ms waiting for an available SMTP connection slot (max ${this.MAX_CONCURRENT_CONNECTIONS} concurrent connections). Check SMTP server responsiveness or increase capacity.`,
+            ),
+          );
+        }, timeoutMs);
+
+        if (typeof timer.unref === "function") {
+          timer.unref();
+        }
+
+        const queue: Array<{ wake: () => void; cancel: () => void }> =
+          this.semaphoreWaiters.get(key) || [];
+        queue.push(waiterEntry);
+        this.semaphoreWaiters.set(key, queue);
+      },
+    );
   }
 
   public static releaseConnection(emailServer: EmailServer): void {
     const key: string = this.getConnectionKey(emailServer);
-    const queue: Array<() => void> | undefined = this.semaphoreWaiters.get(key);
+    const queue: Array<{ wake: () => void; cancel: () => void }> | undefined =
+      this.semaphoreWaiters.get(key);
 
     if (queue && queue.length > 0) {
-      const nextWaiter: (() => void) | undefined = queue.shift();
+      const nextWaiter: { wake: () => void; cancel: () => void } | undefined =
+        queue.shift();
 
       if (queue.length === 0) {
         this.semaphoreWaiters.delete(key);
@@ -856,7 +947,7 @@ export class TransporterPool {
 
       if (nextWaiter) {
         // Transfer the active semaphore slot directly to the next queued waiter.
-        nextWaiter();
+        nextWaiter.wake();
         return;
       }
     }
@@ -899,6 +990,13 @@ export class TransporterPool {
     }
 
     await Promise.all(closePromises);
+
+    for (const waiters of this.semaphoreWaiters.values()) {
+      for (const waiter of waiters) {
+        waiter.cancel();
+      }
+    }
+
     this.pools.clear();
     this.semaphore.clear();
     this.semaphoreWaiters.clear();

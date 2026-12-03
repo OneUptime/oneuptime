@@ -13,6 +13,19 @@ This second redesign introduces the paper-and-ink theme, five-tab navigation,
 a unified Inbox, compact response layouts and simpler authentication. These
 captures replace the earlier navy design and wait for navigation to settle.
 
+The December 2026 refresh keeps those layouts and draws them flat: neutral
+surfaces, colour only for status, one indigo accent and quieter type, as
+[the design system's visual language](../DESIGN_SYSTEM.md#visual-language)
+sets out. Every image here was captured again in it.
+
+A second pass stops small labels shouting in capitals, gives segmented
+controls quieter counts, puts an incident's postmortem on its page and lets
+the Inbox acknowledge every waiting incident or alert at once.
+
+| Postmortem on the incident page                    | Acknowledge All in the Inbox                              |
+| -------------------------------------------------- | --------------------------------------------------------- |
+| ![Postmortem](iphone-size-incident-postmortem.png) | ![Acknowledge All](iphone-size-inbox-acknowledge-all.png) |
+
 | Project-focused overview      | Remembered project switcher                         | Incident inbox                          |
 | ----------------------------- | --------------------------------------------------- | --------------------------------------- |
 | ![Home](iphone-size-home.png) | ![Switch project](iphone-size-project-switcher.png) | ![Incidents](iphone-size-incidents.png) |

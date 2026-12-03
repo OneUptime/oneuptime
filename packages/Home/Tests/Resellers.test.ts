@@ -153,7 +153,7 @@ describe("the list of resellers", () => {
     /*
      * https://www.slexn.com: "(유)슬렉슨", an address in 서울 강서구, and
      * "소프트웨어 기반 솔루션 & 컨설팅 전문" (software-based solutions and
-     * consulting). No logo until SLEXN supplies one.
+     * consulting), and the logo its header shows.
      */
     expect(slexn).toEqual({
       name: "SLEXN",
@@ -164,6 +164,29 @@ describe("the list of resellers", () => {
       region: "Asia Pacific",
       websiteUrl: "https://www.slexn.com",
       summary: "Software solutions and consulting.",
+      logoPath: "/img/resellers/slexn.png",
+    });
+  });
+
+  test("lists QBS Software of the United Kingdom, with only what its own website says", () => {
+    const qbs: Reseller | undefined = Resellers.find((entry: Reseller) => {
+      return entry.name === "QBS Software";
+    });
+
+    /*
+     * https://www.qbssoftware.com: "long-tail software distribution" and "a
+     * reseller network of more than 6,000 partners across EMEA". A
+     * distributor: it sells OneUptime itself and through those resellers.
+     * Its logo is the one its header shows.
+     */
+    expect(qbs).toEqual({
+      name: "QBS Software",
+      country: "United Kingdom",
+      region: "Europe, Middle East and Africa",
+      websiteUrl: "https://www.qbssoftware.com",
+      summary:
+        "Software distribution, through more than 6,000 reseller partners across EMEA.",
+      logoPath: "/img/resellers/qbs-software.svg",
     });
   });
 });
@@ -267,7 +290,7 @@ describe("a reseller's card", () => {
       websiteUrl: "https://www.slexn.com",
       websiteLabel: "slexn.com",
       summary: "Software solutions and consulting.",
-      logoPath: null,
+      logoPath: "/img/resellers/slexn.png",
     });
   });
 });
@@ -285,6 +308,21 @@ describe("the resellers by region", () => {
         return card.name;
       }),
     ).toContain("SLEXN");
+  });
+
+  test("puts QBS Software under Europe, Middle East and Africa", () => {
+    const emea: ResellerRegionGroup | undefined = getResellerRegionGroups(
+      Resellers,
+    ).find((group: ResellerRegionGroup) => {
+      return group.region === "Europe, Middle East and Africa";
+    });
+
+    expect(emea?.anchorId).toBe("europe-middle-east-and-africa");
+    expect(
+      emea?.resellers.map((card: ResellerCard) => {
+        return card.name;
+      }),
+    ).toContain("QBS Software");
   });
 
   test("shows every reseller of the list exactly once", () => {

@@ -1,6 +1,7 @@
 import { describe, expect, test, beforeEach } from "@jest/globals";
 import {
   getCurrentUserIdSync,
+  getUserFromToken,
   getUserIdFromToken,
   loadCurrentUserId,
 } from "./currentUser";
@@ -148,5 +149,48 @@ describe("loadCurrentUserId", () => {
     } as never);
 
     await expect(loadCurrentUserId()).resolves.toBeNull();
+  });
+});
+
+describe("getUserFromToken", () => {
+  test("extracts userId, name, email, timezone, and isMasterAdmin from JWT claims", () => {
+    const token: string = tokenFor({
+      userId: "user-42",
+      email: "ada@example.com",
+      name: "Ada Lovelace",
+      timezone: "Europe/London",
+      isMasterAdmin: true,
+    });
+
+    expect(getUserFromToken(token)).toEqual({
+      _id: "user-42",
+      email: "ada@example.com",
+      name: "Ada Lovelace",
+      timezone: "Europe/London",
+      isMasterAdmin: true,
+    });
+  });
+
+  test("unwraps OneUptime serialized value objects in JWT claims", () => {
+    const token: string = tokenFor({
+      userId: { _type: "ObjectID", value: "user-99" },
+      email: { _type: "Email", value: "grace@example.com" },
+      name: { _type: "Name", value: "Grace Hopper" },
+      isMasterAdmin: false,
+    });
+
+    expect(getUserFromToken(token)).toEqual({
+      _id: "user-99",
+      email: "grace@example.com",
+      name: "Grace Hopper",
+      isMasterAdmin: false,
+    });
+  });
+
+  test("returns null when userId is absent or token is unreadable", () => {
+    expect(getUserFromToken(null)).toBeNull();
+    expect(
+      getUserFromToken(tokenFor({ email: "no-id@example.com" })),
+    ).toBeNull();
   });
 });

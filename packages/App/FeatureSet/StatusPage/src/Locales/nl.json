@@ -586,5 +586,12 @@
   "The {{itemName}} was not created.": "{{itemName}} is niet aangemaakt.",
   "The {{itemName}} was not saved.": "{{itemName}} is niet opgeslagen.",
   "The {{itemName}} could not be loaded.": "{{itemName}} kon niet worden geladen.",
-  "Page Did Not Load": "Pagina niet geladen"
+  "Page Did Not Load": "Pagina niet geladen",
+  "Show password": "Wachtwoord tonen",
+  "Hide password": "Wachtwoord verbergen",
+  "Video": "Video",
+  "Unable to play video.": "Kan video niet afspelen.",
+  "Open video": "Video openen",
+  "[video: {{alt}}]": "[video: {{alt}}]",
+  "[video]": "[video]"
 }

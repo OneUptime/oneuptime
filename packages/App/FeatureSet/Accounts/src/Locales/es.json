@@ -34,7 +34,13 @@
   "footer": {
     "copyright": "OneUptime",
     "contact": "Contacto",
-    "privacyAndTerms": "Privacidad y Términos"
+    "privacyAndTerms": "Privacidad y Términos",
+    "theme": {
+      "label": "Tema",
+      "light": "Claro",
+      "dark": "Oscuro",
+      "system": "Sistema"
+    }
   },
   "captcha": {
     "title": "Verificación humana",
@@ -128,7 +134,10 @@
       "none": "Si pierde su aplicación de autenticación o su llave de seguridad, un administrador tendrá que restablecer la autenticación de dos factores antes de que pueda volver a iniciar sesión.",
       "generate": "Generar códigos de respaldo",
       "skip": "Omitir por ahora",
-      "generateFailed": "No se devolvió ningún código de respaldo. Vuelva a intentarlo desde Perfil de usuario > Autenticación de dos factores."
+      "generateFailed": "No se devolvió ningún código de respaldo. Vuelva a intentarlo desde Perfil de usuario > Autenticación de dos factores.",
+      "copy": "Copiar códigos",
+      "copied": "Copiado",
+      "copyFailed": "Tu navegador no ha permitido que esta página copie los códigos. Están seleccionados arriba para que puedas copiarlos."
     },
     "magicLink": {
       "title": "Terminar de iniciar sesión",
@@ -187,7 +196,9 @@
     "submitButton": "Enviar enlace de restablecimiento",
     "rememberPasswordPrompt": "¿Recuerda su contraseña?",
     "loginLink": "Iniciar sesión.",
-    "cannotEmail": "Este servidor aún no puede enviar correos electrónicos, así que no puede enviarle un enlace para restablecer su contraseña. Pida al administrador del servidor que restablezca su contraseña."
+    "cannotEmail": "Este servidor aún no puede enviar correos electrónicos, así que no puede enviarle un enlace para restablecer su contraseña. Pida al administrador del servidor que restablezca su contraseña.",
+    "sentTitle": "Revise su correo electrónico",
+    "tryAnotherEmail": "Probar otro correo electrónico"
   },
   "magicLink": {
     "title": "Iniciar sesión con un enlace",
@@ -324,6 +335,7 @@
     "closed": "Cerrada",
     "conversation": "Conversación",
     "noMessages": "Aún no hay mensajes. Cuando tú o el equipo escriban, los mensajes aparecerán aquí.",
+    "stateChanged": "Estado cambiado a {{state}}",
     "you": "Tú",
     "theTeam": "El equipo",
     "messageLabel": "Mensaje",
@@ -331,7 +343,7 @@
     "send": "Enviar",
     "replyFailed": "No se pudo enviar tu mensaje. Inténtalo de nuevo en unos minutos.",
     "people": "Personas que la siguen",
-    "peopleDescription": "Todas estas personas pueden abrir esta solicitud y reciben un correo cuando alguien escribe.",
+    "peopleDescription": "Todas estas personas pueden abrir esta solicitud y reciben un correo cuando alguien escribe o su estado cambia.",
     "submitter": "Envió el formulario",
     "addPerson": "Añadir una persona",
     "personEmail": "Correo electrónico",
@@ -707,6 +719,11 @@
   "Dismiss": "Descartar",
   "Show password": "Mostrar contraseña",
   "Hide password": "Ocultar contraseña",
+  "Video": "Vídeo",
+  "Unable to play video.": "No se puede reproducir el vídeo.",
+  "Open video": "Abrir vídeo",
+  "[video: {{alt}}]": "[vídeo: {{alt}}]",
+  "[video]": "[vídeo]",
   "This form is not available. It may have been turned off, or the link may be out of date.": "Este formulario no está disponible. Es posible que se haya desactivado o que el enlace esté desactualizado.",
   "This form can only be opened from an allowed network.": "Este formulario solo se puede abrir desde una red permitida.",
   "Too many submissions from your network. Please wait a few minutes and try again.": "Se han enviado demasiados informes desde tu red. Espera unos minutos y vuelve a intentarlo.",

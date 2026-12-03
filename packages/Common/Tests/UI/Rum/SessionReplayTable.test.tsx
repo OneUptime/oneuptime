@@ -2575,7 +2575,7 @@ describe("SessionReplayTable header", () => {
     });
 
     fireEvent.click(screen.getByTestId("telemetry-time-range-picker-button"));
-    fireEvent.click(screen.getByRole("button", { name: "Past 1 Week" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Past 1 Week" }));
 
     await waitFor(() => {
       expect(requestsTo("/session-replay/list").length).toBe(3);

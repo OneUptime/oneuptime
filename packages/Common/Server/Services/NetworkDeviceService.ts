@@ -3861,14 +3861,49 @@ export class Service extends ProjectReferencesService<Model> {
         FROM "due"
         WHERE device."_id" = "due"."_id"
         RETURNING device."_id"
+      ),
+      "flags" AS (
+        SELECT (
+          (SELECT count(*) FROM "due") < $3
+          AND EXISTS (
+            SELECT 1
+            FROM (
+              SELECT nd."_id", nd."projectId", nd."probeId",
+                nd."isPollingEnabled", nd."deletedAt", nd."hostname",
+                nd."monitoringMethod"
+              FROM "NetworkDevice" nd
+              WHERE nd."probeId" = $1
+                AND nd."nextPollAt" <= $2
+                AND nd."_id" NOT IN (SELECT "_id" FROM "due")
+              ORDER BY nd."nextPollAt" ASC
+              LIMIT $6
+            ) nd
+            LEFT JOIN LATERAL (
+              SELECT * FROM "Project" p
+              WHERE p."_id" = nd."projectId"
+              LIMIT 1
+            ) p ON true
+            LEFT JOIN LATERAL (
+              SELECT * FROM "Probe" pr
+              WHERE pr."_id" = nd."probeId"
+              LIMIT 1
+            ) pr ON true
+            WHERE (
+              ${Service.getPollableSql("$4")}
+            ) IS NOT TRUE
+          )
+        ) AS "steppedOver"
       )
-      SELECT "_id" FROM "claimed"
+      SELECT c."_id", f."steppedOver"
+      FROM "flags" f
+      LEFT JOIN "claimed" c ON true
     `;
 
     /*
      * A SELECT of the rows the UPDATE wrote, so the answer is those rows:
      * TypeORM hands a top-level UPDATE ... RETURNING back as
      * [rows, rowCount] instead (see updateColumnsByIdIfUnlockedWithoutHooks).
+     * One row with no _id when nothing was claimed, for the steppedOver flag.
      */
     const claimedRows: unknown = await this.getRepository().manager.query(
       claimQuery,
@@ -3878,37 +3913,66 @@ export class Service extends ProjectReferencesService<Model> {
         data.limit,
         activeSubscriptionStatuses,
         Service.getPollScheduleStart(currentDate),
+        SET_ASIDE_PER_CLAIM,
       ],
     );
 
-    const claimed: Array<ObjectID> = Array.isArray(claimedRows)
-      ? claimedRows.map((row: { _id: string }) => {
-          return new ObjectID(row._id);
-        })
-      : [];
+    const rows: Array<{ _id?: string | null; steppedOver?: boolean }> =
+      Array.isArray(claimedRows)
+        ? (claimedRows as Array<{
+            _id?: string | null;
+            steppedOver?: boolean;
+          }>)
+        : [];
+
+    const claimed: Array<ObjectID> = rows
+      .filter((row: { _id?: string | null }): boolean => {
+        return Boolean(row._id);
+      })
+      .map((row: { _id?: string | null }) => {
+        return new ObjectID(row._id!);
+      });
 
     /*
-     * Housekeeping that must never cost the probe the devices it was just
-     * handed: a failure is logged, the devices stay due, and the next claim
-     * tries again.
+     * Only run setAsideUnpollable when the claim came up short of `limit` AND
+     * stepped over due unpollable rows (matching MonitorProbeService, #12027),
+     * eliminating the unconditional second Postgres statement on every healthy
+     * poll batch.
      */
-    try {
-      // Another round while a round moved a full batch (Utils/Probe/ClaimSetAside).
-      for (let round: number = 0; round < SET_ASIDE_ROUNDS_PER_CLAIM; round++) {
-        const setAside: number = await this.setAsideUnpollable({
-          probeId: data.probeId,
-          currentDate: currentDate,
-        });
+    const steppedOver: boolean =
+      claimed.length < data.limit &&
+      rows.some((row: { steppedOver?: boolean }): boolean => {
+        return row.steppedOver === true;
+      });
 
-        if (setAside < SET_ASIDE_PER_CLAIM) {
-          break;
+    if (steppedOver) {
+      /*
+       * Housekeeping that must never cost the probe the devices it was just
+       * handed: a failure is logged, the devices stay due, and the next claim
+       * tries again.
+       */
+      try {
+        // Another round while a round moved a full batch (Utils/Probe/ClaimSetAside).
+        for (
+          let round: number = 0;
+          round < SET_ASIDE_ROUNDS_PER_CLAIM;
+          round++
+        ) {
+          const setAside: number = await this.setAsideUnpollable({
+            probeId: data.probeId,
+            currentDate: currentDate,
+          });
+
+          if (setAside < SET_ASIDE_PER_CLAIM) {
+            break;
+          }
         }
+      } catch (err) {
+        logger.error(
+          `claimDevicesForPolling: could not set aside the due network devices of probe ${data.probeId.toString()} that nothing may poll now; the next claim tries again.`,
+        );
+        logger.error(err);
       }
-    } catch (err) {
-      logger.error(
-        `claimDevicesForPolling: could not set aside the due network devices of probe ${data.probeId.toString()} that nothing may poll now; the next claim tries again.`,
-      );
-      logger.error(err);
     }
 
     return claimed;

@@ -942,4 +942,19 @@ describe("the records each step makes, beside the steps (#10276)", () => {
       "bg-emerald-500",
     );
   });
+
+  test("animates step content and completion summary reveals with ou-animate-panel-in (#11991)", () => {
+    const { rerender } = render(
+      draw({ steps: steps(false, false, false), openStepKey: "first" }),
+    );
+
+    expect(
+      screen.getByTestId("guided-setup-step-first-content").className,
+    ).toContain("ou-animate-panel-in");
+
+    rerender(draw({ steps: steps(true, true, true), openStepKey: null }));
+    expect(screen.getByTestId("guided-setup-summary").className).toContain(
+      "ou-animate-panel-in",
+    );
+  });
 });

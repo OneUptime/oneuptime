@@ -1,7 +1,6 @@
 import {
   DatabaseHost,
   DatabaseName,
-  DatabasePassword,
   DatabasePort,
   DatabaseReadReplicaHost,
   DatabaseReadReplicaPassword,
@@ -15,6 +14,7 @@ import {
   MaxPostgresConnections,
   PostgresConnectionAcquireTimeoutMs,
   PostgresConnectionMaxLifetimeMs,
+  PostgresDisableJit,
   PostgresLockTimeoutMs,
   PostgresIdleInTransactionTimeoutMs,
   PostgresIdleSessionTimeoutMs,
@@ -27,6 +27,7 @@ import {
   ShouldDatabaseSslEnable,
 } from "../../../Server/EnvironmentConfig";
 import CancelOnTimeoutClient from "./CancelOnTimeoutClient";
+import PostgresPassword, { PostgresPasswordOption } from "./PostgresPassword";
 import PostgresQueryLogger from "./PostgresQueryLogger";
 import Migrations from "./SchemaMigrations/Index";
 import logger from "../../Utils/Logger";
@@ -70,9 +71,12 @@ const JIT_OFF_OPTION_PATTERN: RegExp = /(?:^|\s)-c\s+jit=off(?:\s|$)/i;
 export const postgresStartupOptions: (
   idleSessionTimeoutMs: number,
   pgOptions?: string,
-) => {
-  options: string;
-} = (idleSessionTimeoutMs: number, pgOptions?: string): { options: string } => {
+  disableJit?: boolean,
+) => { options: string } | Record<never, never> = (
+  idleSessionTimeoutMs: number,
+  pgOptions?: string,
+  disableJit: boolean = true,
+): { options: string } | Record<never, never> => {
   const parts: Array<string> = [];
   const trimmedPgOptions: string = pgOptions?.trim() || "";
 
@@ -84,8 +88,12 @@ export const postgresStartupOptions: (
     parts.push(`-c idle_session_timeout=${idleSessionTimeoutMs}`);
   }
 
-  if (!JIT_OFF_OPTION_PATTERN.test(trimmedPgOptions)) {
+  if (disableJit && !JIT_OFF_OPTION_PATTERN.test(trimmedPgOptions)) {
     parts.push("-c jit=off");
+  }
+
+  if (parts.length === 0) {
+    return {};
   }
 
   return {
@@ -99,7 +107,8 @@ export interface PostgresReplicationConfig {
   replicaHost: string | null;
   replicaPort: number;
   username: string;
-  password: string;
+  // A function when it is read from DATABASE_PASSWORD_FILE (PostgresPassword).
+  password: PostgresPasswordOption;
   replicaUsername?: string | undefined;
   replicaPassword?: string | undefined;
   database: string;
@@ -176,6 +185,14 @@ const databaseSslOptions:
     }
   : false;
 
+/*
+ * DATABASE_PASSWORD, or with DATABASE_PASSWORD_FILE a function node-postgres
+ * calls for every new connection, so a rotated password is used without a
+ * restart. See PostgresPassword.
+ */
+const databasePassword: PostgresPasswordOption =
+  PostgresPassword.forConnections();
+
 const replicationOptions:
   | { replication: PostgresReplicationBlock }
   | Record<never, never> = postgresReplicationOptions({
@@ -186,7 +203,7 @@ const replicationOptions:
     : null,
   replicaPort: DatabaseReadReplicaPort.toNumber(),
   username: DatabaseUsername,
-  password: DatabasePassword,
+  password: databasePassword,
   replicaUsername: DatabaseReadReplicaUsername,
   replicaPassword: DatabaseReadReplicaPassword,
   database: DatabaseName,
@@ -198,7 +215,7 @@ const dataSourceOptions: DataSourceOptions = {
   host: DatabaseHost.toString(),
   port: DatabasePort.toNumber(),
   username: DatabaseUsername,
-  password: DatabasePassword,
+  password: databasePassword,
   database: DatabaseName,
   ...("replication" in replicationOptions
     ? { replication: replicationOptions.replication }
@@ -282,17 +299,15 @@ const dataSourceOptions: DataSourceOptions = {
      * Bound how long a statement WAITS for a lock, so contention on a hot row
      * fails fast instead of forming a queue (see PostgresLockTimeoutMs).
      *
-     * Not on this pool in a process that runs migrations (App/Migrate.ts, and
-     * every boot under docker compose). App/Migrate.ts connects DIRECTLY to the
-     * backend (bypassing any pooler), where startup parameters really do take
-     * effect, and its data migrations run on this pool and are left free to
-     * wait for row locks, as they always were. Its SCHEMA migrations do not
-     * run here: SchemaMigrationRunner gives them a connection of their own
-     * with DATABASE_MIGRATION_LOCK_TIMEOUT_MS (2 s, below this 3 s) and
-     * retries a migration that runs out - failing fast instead of queueing
-     * ahead of every query on the table, without failing the deploy.
+     * Always enforced on the runtime pool — including when
+     * RUN_DATABASE_MIGRATIONS_ON_BOOT=true (Docker Compose, single-pod
+     * self-hosted deployments, and migrate.enabled=false) — so runtime traffic
+     * on those deployments is never exposed to unbounded row-lock convoys.
+     * Schema migrations never run on this pool: SchemaMigrationRunner opens a
+     * dedicated connection of its own with DATABASE_MIGRATION_LOCK_TIMEOUT_MS
+     * (2 s, below this 3 s) and retries a migration that runs out.
      */
-    ...(PostgresLockTimeoutMs > 0 && !RunDatabaseMigrationsOnBoot
+    ...(PostgresLockTimeoutMs > 0
       ? { lock_timeout: PostgresLockTimeoutMs }
       : {}),
     /*
@@ -309,6 +324,7 @@ const dataSourceOptions: DataSourceOptions = {
     ...postgresStartupOptions(
       PostgresIdleSessionTimeoutMs,
       process.env["PGOPTIONS"],
+      PostgresDisableJit,
     ),
   },
   /*

@@ -775,28 +775,28 @@ resources:
   app:
     requests:
       cpu: "2"
-      memory: 4Gi
+      memory: 6Gi
     limits:
       cpu: "6"
       memory: 8Gi
   worker:
     requests:
       cpu: "2"
-      memory: 4Gi
+      memory: 6Gi
     limits:
       cpu: "4"
       memory: 8Gi
   telemetryWriter:
     requests:
       cpu: "2"
-      memory: 4Gi
+      memory: 6Gi
     limits:
       cpu: "4"
       memory: 8Gi
   ingest:
     requests:
       cpu: "2"
-      memory: 2Gi
+      memory: 3Gi
     limits:
       cpu: "4"
       memory: 4Gi
@@ -809,11 +809,11 @@ resources:
       memory: 1Gi
   probe:
     requests:
-      cpu: 500m
-      memory: 1Gi
-    limits:
-      cpu: "2"
+      cpu: "1"
       memory: 4Gi
+    limits:
+      cpu: "4"
+      memory: 8Gi
   globalRunner:
     requests:
       cpu: 500m
@@ -852,7 +852,7 @@ resources:
   valkey:
     requests:
       cpu: "1"
-      memory: 4Gi
+      memory: 16Gi
     limits:
       memory: 16Gi
 {{- else if eq $scale "petabyte" }}
@@ -899,28 +899,28 @@ resources:
   app:
     requests:
       cpu: "4"
-      memory: 8Gi
+      memory: 12Gi
     limits:
       cpu: "8"
       memory: 16Gi
   worker:
     requests:
       cpu: "4"
-      memory: 8Gi
+      memory: 12Gi
     limits:
       cpu: "8"
       memory: 16Gi
   telemetryWriter:
     requests:
       cpu: "4"
-      memory: 8Gi
+      memory: 12Gi
     limits:
       cpu: "8"
       memory: 16Gi
   ingest:
     requests:
       cpu: "4"
-      memory: 4Gi
+      memory: 6Gi
     limits:
       cpu: "8"
       memory: 8Gi
@@ -933,11 +933,11 @@ resources:
       memory: 2Gi
   probe:
     requests:
-      cpu: "1"
-      memory: 2Gi
+      cpu: "2"
+      memory: 6Gi
     limits:
       cpu: "4"
-      memory: 6Gi
+      memory: 10Gi
   globalRunner:
     requests:
       cpu: "1"
@@ -976,7 +976,7 @@ resources:
   valkey:
     requests:
       cpu: "2"
-      memory: 8Gi
+      memory: 32Gi
     limits:
       memory: 32Gi
 {{- else }}
@@ -2406,6 +2406,73 @@ never linger in plain text in Helm release values.
 {{- end }}
 
 {{/*
+The Secret and key DATABASE_PASSWORD comes from (oneuptime.env.runtime), as
+YAML with `name` and `key`, or nothing when it comes from no Secret. Same
+choice as DATABASE_PASSWORD's, which renders externalPostgres.existingSecret
+after externalPostgres.password, so the existing Secret wins when both are set.
+*/}}
+{{- define "oneuptime.postgres.passwordSecret" -}}
+{{- if .Values.postgresOperator.cnpg.enabled -}}
+name: {{ printf "%s-postgresql-cnpg-superuser" .Release.Name }}
+key: password
+{{- else if .Values.postgresql.enabled -}}
+{{- $pgExistingSecret := include "oneuptime.postgresql.existingSecretName" . -}}
+{{- if $pgExistingSecret }}
+name: {{ $pgExistingSecret }}
+key: {{ include "oneuptime.postgresql.existingSecretPasswordKey" . }}
+{{- else }}
+name: {{ printf "%s-postgresql" .Release.Name }}
+key: postgres-password
+{{- end }}
+{{- else if .Values.externalPostgres.existingSecret.name -}}
+name: {{ .Values.externalPostgres.existingSecret.name }}
+key: {{ .Values.externalPostgres.existingSecret.passwordKey }}
+{{- else if .Values.externalPostgres.password -}}
+name: {{ printf "%s-external-postgres" .Release.Name }}
+key: password
+{{- end -}}
+{{- end }}
+
+{{/*
+DATABASE_PASSWORD's Secret, mounted as a file for the pods that connect to
+PostgreSQL: the app, worker, telemetry-writer, ingest and nginx pods. The kubelet
+keeps a Secret's files current when the Secret changes (unless it is mounted
+with subPath, which this is not), and OneUptime reads the file for every new
+connection (DATABASE_PASSWORD_FILE), so a rotated password reaches running
+pods without a restart. An environment variable keeps the value the
+container started with.
+
+passwordFile.volume goes under the pod's volumes, passwordFile.volumeMount
+under the container's volumeMounts, and the container's oneuptime.env.runtime
+gets "PostgresPasswordFile" true. All three render nothing when the password
+comes from no Secret.
+*/}}
+{{- define "oneuptime.postgres.passwordFile.path" -}}
+/etc/oneuptime/postgres/password
+{{- end }}
+
+{{- define "oneuptime.postgres.passwordFile.volume" -}}
+{{- $secret := include "oneuptime.postgres.passwordSecret" . | fromYaml -}}
+{{- if $secret.name -}}
+- name: oneuptime-postgres-password
+  secret:
+    secretName: {{ $secret.name }}
+    items:
+      - key: {{ $secret.key }}
+        path: {{ base (include "oneuptime.postgres.passwordFile.path" .) }}
+{{- end -}}
+{{- end }}
+
+{{- define "oneuptime.postgres.passwordFile.volumeMount" -}}
+{{- $secret := include "oneuptime.postgres.passwordSecret" . | fromYaml -}}
+{{- if $secret.name -}}
+- name: oneuptime-postgres-password
+  mountPath: {{ dir (include "oneuptime.postgres.passwordFile.path" .) }}
+  readOnly: true
+{{- end -}}
+{{- end }}
+
+{{/*
 letsEncrypt.existingSecret.name, or nothing when letsEncrypt.accountKey is set
 inline (or left empty). Refuses setting both so the account private key stays
 out of plain-text Helm values and GitOps repositories.
@@ -3468,6 +3535,13 @@ values are set. Secrets can come from an existing Kubernetes secret.
         key: {{ $.Values.externalPostgres.existingSecret.passwordKey }}
   {{- end }}
   {{- end }}
+{{- if and .PostgresPasswordFile (include "oneuptime.postgres.passwordSecret" $) }}
+# The same Secret, mounted as a file the kubelet keeps current
+# (oneuptime.postgres.passwordFile.volume): read for every new connection, so a
+# rotated password is used without a restart.
+- name: DATABASE_PASSWORD_FILE
+  value: {{ include "oneuptime.postgres.passwordFile.path" $ | quote }}
+{{- end }}
 - name: DATABASE_NAME
   {{- if $cnpg.enabled }}
   value: {{ include "oneuptime.envValue" ($cnpg.database | default "oneuptimedb") }}
@@ -4152,7 +4226,35 @@ not set" on upgrade. Mirrors the leading newline that oneuptime.service relies o
 {{- if hasKey $o "maxReplicas" -}}{{- $maxReplicas = $o.maxReplicas -}}{{- end -}}
 {{- $targets := include "oneuptime.autoscalerTargets" (dict "Values" .Values "Override" $o) | fromYaml -}}
 {{- $targetCPU := $targets.cpu -}}
-{{- $targetMemory := $targets.memory }}
+{{- $targetMemory := $targets.memory -}}
+{{- $globalBehavior := ($g.behavior) | default dict -}}
+{{- $tierBehavior := ($o.behavior) | default dict -}}
+{{- $gUp := $globalBehavior.scaleUp | default dict -}}
+{{- $tUp := $tierBehavior.scaleUp | default dict -}}
+{{- $upStabilization := 30 -}}
+{{- if not (kindIs "invalid" $gUp.stabilizationWindowSeconds) -}}{{- $upStabilization = int $gUp.stabilizationWindowSeconds -}}{{- end -}}
+{{- if not (kindIs "invalid" $tUp.stabilizationWindowSeconds) -}}{{- $upStabilization = int $tUp.stabilizationWindowSeconds -}}{{- end -}}
+{{- $upSelectPolicy := $tUp.selectPolicy | default $gUp.selectPolicy | default "Max" -}}
+{{- $upPolicies := list (dict "type" "Percent" "value" 100 "periodSeconds" 60) (dict "type" "Pods" "value" 4 "periodSeconds" 60) -}}
+{{- if $gUp.policies -}}{{- $upPolicies = $gUp.policies -}}{{- end -}}
+{{- if $tUp.policies -}}{{- $upPolicies = $tUp.policies -}}{{- end -}}
+{{- $gDown := $globalBehavior.scaleDown | default dict -}}
+{{- $tDown := $tierBehavior.scaleDown | default dict -}}
+{{- $downStabilization := 300 -}}
+{{- if not (kindIs "invalid" $gDown.stabilizationWindowSeconds) -}}{{- $downStabilization = int $gDown.stabilizationWindowSeconds -}}{{- end -}}
+{{- if not (kindIs "invalid" $tDown.stabilizationWindowSeconds) -}}{{- $downStabilization = int $tDown.stabilizationWindowSeconds -}}{{- end -}}
+{{- $downSelectPolicy := $tDown.selectPolicy | default $gDown.selectPolicy | default "Max" -}}
+{{- $downPolicies := list (dict "type" "Percent" "value" 25 "periodSeconds" 60) -}}
+{{- if $gDown.policies -}}{{- $downPolicies = $gDown.policies -}}{{- end -}}
+{{- if $tDown.policies -}}{{- $downPolicies = $tDown.policies -}}{{- end -}}
+{{- $upPolicyList := list -}}
+{{- range $upPolicies -}}
+  {{- $upPolicyList = append $upPolicyList (dict "type" .type "value" (int .value) "periodSeconds" (int .periodSeconds)) -}}
+{{- end -}}
+{{- $downPolicyList := list -}}
+{{- range $downPolicies -}}
+  {{- $downPolicyList = append $downPolicyList (dict "type" .type "value" (int .value) "periodSeconds" (int .periodSeconds)) -}}
+{{- end }}
 apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler
 metadata:
@@ -4184,6 +4286,17 @@ spec:
           type: Utilization
           averageUtilization: {{ $targetMemory }}
     {{- end }}
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: {{ $upStabilization }}
+      policies:
+        {{- toYaml $upPolicyList | nindent 8 }}
+      selectPolicy: {{ $upSelectPolicy }}
+    scaleDown:
+      stabilizationWindowSeconds: {{ $downStabilization }}
+      policies:
+        {{- toYaml $downPolicyList | nindent 8 }}
+      selectPolicy: {{ $downSelectPolicy }}
 {{- end }}
 {{- end }}
 
@@ -4310,6 +4423,104 @@ tests/hpa-request-warning_test.yaml checks the two agree.
 {{- join "\n" $lines -}}
 {{- end -}}
 
+
+{{/*
+oneuptime.singleProcessCpuWarnings returns one line per Node.js service whose
+CPU utilization target is above what one Node.js process can reach, for
+NOTES.txt. Every pod of these services runs one Node.js process (app, worker,
+ingest and telemetryWriter are the App image with different roles; probes and
+home each run `node Index.js`), and one process uses at most one CPU, however
+many the pod requests. Utilization is measured against the request, so the
+most a pod can show is 100 / requests.cpu (in cores) percent, and a higher
+target is never reached: the service never scales up and its pods saturate
+until the liveness probe restarts them. Services that are not one Node.js
+process (nginx, the global Runner, the databases) are left out.
+
+Warns when target * request (in millicores) > 100000, and never fails: an
+install with such a target keeps upgrading. A service with no CPU request is
+left to oneuptime.autoscalerRequestWarnings (and, for KEDA, to the render
+failure that already asks for it). Each service's conditions mirror the
+template that renders its KEDA ScaledObject (templates/keda-scaledobjects.yaml)
+or, otherwise, its HPA (oneuptime.autoscalerRequestWarnings lists those);
+KEDA replaces the HPA, as there. The probes' ScaledObjects have no CPU
+trigger, so only their HPA is covered.
+tests/single-process-cpu-target-warning_test.yaml checks them.
+*/}}
+{{- define "oneuptime.singleProcessCpuWarnings" -}}
+{{- $V := .Values -}}
+{{- $services := list -}}
+{{- if not $V.deployment.disableDeployments -}}
+{{- $workerEnabled := eq (include "oneuptime.worker.enabled" (dict "Values" $V)) "true" -}}
+{{- $twEnabled := eq (include "oneuptime.telemetryWriter.enabled" (dict "Values" $V)) "true" -}}
+{{- $ingestEnabled := eq (include "oneuptime.ingest.enabled" (dict "Values" $V)) "true" -}}
+{{- /* KEDA: the ScaledObject's own CPU target, with its service's resources. */ -}}
+{{- $kedaApp := and $V.keda.enabled $V.app.enabled (($V.app.keda).enabled) (not $V.app.disableAutoscaler) -}}
+{{- $kedaWorker := and $V.keda.enabled $workerEnabled (($V.worker.keda).enabled) (not $V.worker.disableAutoscaler) -}}
+{{- $kedaTw := and $V.keda.enabled $twEnabled (($V.telemetryWriter.keda).enabled) -}}
+{{- $kedaIngest := and $V.keda.enabled $ingestEnabled (($V.ingest.keda).enabled) (not $V.ingest.disableAutoscaler) -}}
+{{- if $kedaApp -}}
+{{- $services = append $services (dict "Key" "app" "Path" "app.keda.targetCPUUtilizationPercentage" "Target" $V.app.keda.targetCPUUtilizationPercentage "Scaler" "KEDA" "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "app" "Configured" $V.app.resources) | fromYaml)) -}}
+{{- else if and $V.app.enabled (not $V.app.disableAutoscaler) -}}
+{{- $services = append $services (dict "Key" "app" "Override" $V.app.autoscaling "Scaler" "HPA" "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "app" "Configured" $V.app.resources) | fromYaml)) -}}
+{{- end -}}
+{{- if $kedaWorker -}}
+{{- $services = append $services (dict "Key" "worker" "Path" "worker.keda.targetCPUUtilizationPercentage" "Target" $V.worker.keda.targetCPUUtilizationPercentage "Scaler" "KEDA" "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "worker" "Configured" $V.worker.resources) | fromYaml)) -}}
+{{- else if and $workerEnabled (not $V.worker.disableAutoscaler) -}}
+{{- $services = append $services (dict "Key" "worker" "Override" $V.worker.autoscaling "Scaler" "HPA" "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "worker" "Configured" $V.worker.resources) | fromYaml)) -}}
+{{- end -}}
+{{- if $kedaIngest -}}
+{{- $services = append $services (dict "Key" "ingest" "Path" "ingest.keda.targetCPUUtilizationPercentage" "Target" $V.ingest.keda.targetCPUUtilizationPercentage "Scaler" "KEDA" "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "ingest" "Configured" $V.ingest.resources) | fromYaml)) -}}
+{{- else if and $ingestEnabled (not $V.ingest.disableAutoscaler) -}}
+{{- $services = append $services (dict "Key" "ingest" "Override" $V.ingest.autoscaling "Scaler" "HPA" "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "ingest" "Configured" $V.ingest.resources) | fromYaml)) -}}
+{{- end -}}
+{{- if $kedaTw -}}
+{{- $services = append $services (dict "Key" "telemetryWriter" "Path" "telemetryWriter.keda.targetCPUUtilizationPercentage" "Target" $V.telemetryWriter.keda.targetCPUUtilizationPercentage "Scaler" "KEDA" "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "telemetryWriter" "Configured" $V.telemetryWriter.resources) | fromYaml)) -}}
+{{- else if and $twEnabled (($V.telemetryWriter.autoscaling | default dict).enabled) -}}
+{{- $services = append $services (dict "Key" "telemetryWriter" "Override" $V.telemetryWriter.autoscaling "Scaler" "HPA" "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "telemetryWriter" "Configured" $V.telemetryWriter.resources) | fromYaml)) -}}
+{{- end -}}
+{{- if and $V.home.enabled (not $V.home.disableAutoscaler) -}}
+{{- $homeStockResources := dict "requests" (dict "cpu" "300m" "memory" "512Mi") -}}
+{{- $services = append $services (dict "Key" "home" "Override" $V.home.autoscaling "Scaler" "HPA" "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "home" "Configured" $V.home.resources "StockDefault" $homeStockResources) | fromYaml)) -}}
+{{- end -}}
+{{- range $key, $val := $V.probes -}}
+{{- if and (or (not (hasKey $val "enabled")) $val.enabled) (not $val.disableAutoscaler) (not (and $V.keda.enabled (and $val.keda $val.keda.enabled))) -}}
+{{- $services = append $services (dict "Key" (printf "probes.%s" $key) "Override" $val.autoscaling "Scaler" "HPA" "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "probe" "Configured" $val.resources) | fromYaml)) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- $lines := list -}}
+{{- range $services -}}
+{{- $path := .Path -}}
+{{- $target := .Target -}}
+{{- if eq .Scaler "HPA" -}}
+{{- $override := .Override | default dict -}}
+{{- if eq (include "oneuptime.autoscalingEnabled" (dict "Values" $V "Override" $override)) "true" -}}
+{{- $targets := include "oneuptime.autoscalerTargets" (dict "Values" $V "Override" $override) | fromYaml -}}
+{{- $target = $targets.cpu -}}
+{{- $path = "autoscaling.targetCPUUtilizationPercentage" -}}
+{{- if hasKey $override "targetCPUUtilizationPercentage" -}}{{- $path = printf "%s.autoscaling.targetCPUUtilizationPercentage" .Key -}}{{- end -}}
+{{- else -}}
+{{- $target = 0 -}}
+{{- end -}}
+{{- end -}}
+{{- $request := (.Resources | default dict).requests | default dict -}}
+{{- $cpu := get $request "cpu" -}}
+{{- $targetPercent := int ($target | default 0) -}}
+{{- if and $cpu (gt $targetPercent 0) -}}
+{{- $millicores := include "oneuptime.cpuToMillicores" $cpu | int64 -}}
+{{- if and (gt $millicores 0) (gt (mul $targetPercent $millicores) 100000) -}}
+{{- $ceiling := div 100000 $millicores -}}
+{{- $fitMillicores := div 100000 $targetPercent -}}
+{{- $fit := printf "%dm" $fitMillicores -}}
+{{- if ge $fitMillicores 1000 -}}{{- $fit = printf "%d" (div $fitMillicores 1000) -}}{{- end -}}
+{{- $scaler := "KEDA" -}}{{- if eq .Scaler "HPA" -}}{{- $scaler = "the HPA" -}}{{- end -}}
+{{- $unit := "CPU" -}}{{- if ge $fitMillicores 2000 -}}{{- $unit = "CPUs" -}}{{- end -}}{{- if lt $fitMillicores 1000 -}}{{- $unit = "" -}}{{- end -}}
+{{- $lines = append $lines (printf "  - %s is %d with %s.resources.requests.cpu %s: one Node.js process per pod tops out near %d%%, so %s may never scale it. Use a target of %d or lower, or request %s%s." $path $targetPercent .Key (toString $cpu) $ceiling $scaler $ceiling $fit (ternary (printf " %s" $unit) "" (ne $unit ""))) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- join "\n" $lines -}}
+{{- end -}}
 
 {{/*
 PodDisruptionBudget template for a stateless deployment.

@@ -4,6 +4,7 @@ import InMemoryTTLCache from "../../../Server/Infrastructure/InMemoryTTLCache";
 import PostgresAppInstance from "../../../Server/Infrastructure/PostgresDatabase";
 import Redis from "../../../Server/Infrastructure/Redis";
 import InfrastructureStatus from "../../../Server/Infrastructure/Status";
+import GracefulShutdown from "../../../Server/Utils/GracefulShutdown";
 import logger from "../../../Server/Utils/Logger";
 import { JSONObject } from "../../../Types/JSON";
 import Sleep from "../../../Types/Sleep";
@@ -234,6 +235,173 @@ describe("StatusAPI probes when a datastore is down", () => {
             ? { path, status: 500, body: { message: outage.message } }
             : { path, status: 200, body: { status: "ok" } },
         );
+      }
+    });
+  });
+
+  describe("graceful shutdown awareness and readiness timeout ceiling (#12028)", () => {
+    test("DEFAULT_READY_CHECK_TIMEOUT_MS stays strictly below K8s 5s readinessProbe timeout", () => {
+      expect(StatusAPI.DEFAULT_READY_CHECK_TIMEOUT_MS).toBeGreaterThan(0);
+      expect(StatusAPI.DEFAULT_READY_CHECK_TIMEOUT_MS).toBeLessThan(5000);
+    });
+
+    test("/status/ready immediately returns 503 during GracefulShutdown, bypassing a warm 200 cache entry while /status/live stays 200", async () => {
+      // Populate the 5s cache with a healthy 200 readiness response first.
+      const beforeShutdown: HttpResult = await get(port, "/status/ready");
+      expect(beforeShutdown).toEqual({ status: 200, body: { status: "ok" } });
+
+      const cache: InMemoryTTLCache<unknown> = (
+        StatusAPI as unknown as { checkResultCache: InMemoryTTLCache<unknown> }
+      ).checkResultCache;
+      expect(cache.get("ready")).toBeDefined();
+
+      const shutdownSpy: SpyInstance<() => boolean> = jest
+        .spyOn(GracefulShutdown, "isInProgress")
+        .mockReturnValue(true);
+
+      try {
+        pings.postgres.mockClear();
+        pings.valkey.mockClear();
+
+        const duringShutdown: HttpResult = await get(port, "/status/ready");
+        expect(duringShutdown).toEqual({
+          status: 503,
+          body: { message: "Server is shutting down." },
+        });
+
+        // Cache entry was invalidated and underlying datastore checks were not run.
+        expect(cache.get("ready")).toBeUndefined();
+        expect(pings.postgres).not.toHaveBeenCalled();
+        expect(pings.valkey).not.toHaveBeenCalled();
+
+        // Liveness probe MUST remain 200 during drain so kubelet does not SIGKILL the pod.
+        const liveDuringShutdown: HttpResult = await get(port, "/status/live");
+        expect(liveDuringShutdown).toEqual({
+          status: 200,
+          body: { status: "ok" },
+        });
+      } finally {
+        shutdownSpy.mockRestore();
+      }
+    });
+
+    test("/status/ready returns 503 if GracefulShutdown starts while a readiness check is already in flight and does not cache ok", async () => {
+      let releaseCheck: () => void = () => {};
+      let shuttingDown: boolean = false;
+      const shutdownSpy: SpyInstance<() => boolean> = jest
+        .spyOn(GracefulShutdown, "isInProgress")
+        .mockImplementation(() => {
+          return shuttingDown;
+        });
+
+      const app: express.Express = express();
+      app.use(
+        "/",
+        StatusAPI.init({
+          liveCheck: async () => {},
+          readyCheck: () => {
+            return new Promise<void>((resolve: () => void) => {
+              releaseCheck = resolve;
+            });
+          },
+        }),
+      );
+
+      const tempServer: http.Server = http.createServer(app);
+      await new Promise<void>((resolve: () => void) => {
+        tempServer.listen(0, "127.0.0.1", resolve);
+      });
+      const tempPort: number = (tempServer.address() as AddressInfo).port;
+
+      try {
+        const requestPromise: Promise<HttpResult> = get(
+          tempPort,
+          "/status/ready",
+        );
+
+        // Give the route handler a tick to enter readyCheck().
+        await new Promise<void>((resolve: () => void) => {
+          setTimeout(resolve, 20);
+        });
+
+        // SIGTERM arrives while readyCheck is still in flight.
+        shuttingDown = true;
+        releaseCheck();
+
+        const result: HttpResult = await requestPromise;
+        expect(result).toEqual({
+          status: 503,
+          body: { message: "Server is shutting down." },
+        });
+
+        const cache: InMemoryTTLCache<unknown> = (
+          StatusAPI as unknown as {
+            checkResultCache: InMemoryTTLCache<unknown>;
+          }
+        ).checkResultCache;
+        expect(cache.get("ready")).toBeUndefined();
+      } finally {
+        shutdownSpy.mockRestore();
+        await new Promise<void>((resolve: () => void) => {
+          tempServer.close(() => {
+            resolve();
+          });
+        });
+      }
+    });
+
+    test("/status/ready bounds a hanging readyCheck with 503 and caches the failure for subsequent probes", async () => {
+      const readyCheck: ReturnType<typeof jest.fn> = jest.fn(() => {
+        return new Promise<void>(() => {
+          // Simulates a permanently hung readiness check.
+        });
+      });
+
+      const app: express.Express = express();
+      app.use(
+        "/",
+        StatusAPI.init({
+          liveCheck: async () => {},
+          readyCheck: readyCheck as () => Promise<void>,
+          readyCheckTimeoutMs: 50,
+        }),
+      );
+
+      const tempServer: http.Server = http.createServer(app);
+      await new Promise<void>((resolve: () => void) => {
+        tempServer.listen(0, "127.0.0.1", resolve);
+      });
+      const tempPort: number = (tempServer.address() as AddressInfo).port;
+
+      try {
+        const startedAt: number = Date.now();
+        const first: HttpResult = await get(tempPort, "/status/ready");
+        const firstElapsedMs: number = Date.now() - startedAt;
+
+        expect(first).toEqual({
+          status: 503,
+          body: { message: "Readiness check timed out." },
+        });
+        expect(firstElapsedMs).toBeLessThan(500);
+        expect(readyCheck).toHaveBeenCalledTimes(1);
+
+        // Second probe within 5s TTL must hit the cached failure immediately.
+        const secondStart: number = Date.now();
+        const second: HttpResult = await get(tempPort, "/status/ready");
+        const secondElapsedMs: number = Date.now() - secondStart;
+
+        expect(second).toEqual({
+          status: 503,
+          body: { message: "Readiness check timed out." },
+        });
+        expect(secondElapsedMs).toBeLessThan(50);
+        expect(readyCheck).toHaveBeenCalledTimes(1);
+      } finally {
+        await new Promise<void>((resolve: () => void) => {
+          tempServer.close(() => {
+            resolve();
+          });
+        });
       }
     });
   });

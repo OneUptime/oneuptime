@@ -1,17 +1,17 @@
-<main class="py-12">
+<div class="py-8">
    <article class="prose">
       <!-- Hero Section -->
-      <div class="mb-10">
-         <div class="flex items-center gap-3 mb-4">
-            <div class="flex items-center justify-center w-10 h-10 rounded-xl bg-accent shadow-lg shadow-accent/25">
-               <svg aria-hidden="true" class="w-5 h-5 text-accent-contrast" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+      <div class="mb-7">
+         <div class="mb-3.5 flex items-center gap-2">
+            <span class="ref-eyebrow-pill">
+               <svg aria-hidden="true" class="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4M7.835 4.697a3.42 3.42 0 001.946-.806 3.42 3.42 0 014.438 0 3.42 3.42 0 001.946.806 3.42 3.42 0 013.138 3.138 3.42 3.42 0 00.806 1.946 3.42 3.42 0 010 4.438 3.42 3.42 0 00-.806 1.946 3.42 3.42 0 01-3.138 3.138 3.42 3.42 0 00-1.946.806 3.42 3.42 0 01-4.438 0 3.42 3.42 0 00-1.946-.806 3.42 3.42 0 01-3.138-3.138 3.42 3.42 0 00-.806-1.946 3.42 3.42 0 010-4.438 3.42 3.42 0 00.806-1.946 3.42 3.42 0 013.138-3.138z"></path>
                </svg>
-            </div>
-            <span class="text-xs font-semibold text-accent uppercase tracking-wider"><%= t('pages.masterAdminApis.badge') %></span>
+               <span><%= t('pages.masterAdminApis.badge') %></span>
+            </span>
          </div>
-         <h1 class="font-bold text-3xl text-ink tracking-tight mb-3"><%= t('pages.masterAdminApis.title') %></h1>
-         <p class="text-lg text-ink-muted leading-relaxed max-w-2xl"><%= t('pages.masterAdminApis.intro') %></p>
+         <h1 class="mb-2.5 text-3xl font-bold tracking-[-0.03em] text-ink sm:text-4xl"><%= t('pages.masterAdminApis.title') %></h1>
+         <p class="max-w-2xl text-base leading-relaxed text-ink-muted sm:text-[1.0625rem]"><%= t('pages.masterAdminApis.intro') %></p>
       </div>
 
       <p class="text-ink-muted leading-relaxed"><%= t('pages.masterAdminApis.body') %></p>
@@ -62,6 +62,7 @@
                title: t('pages.masterAdminApis.exampleRequestTitle'),
                requestUrl: "",
                requestType: "",
+               language: "bash",
                code: "curl --header \"ApiKey: {master-api-key}\" \\\n  " + pageData.hostUrl + "api/admin/health/overview"
             }) -%>
          </div>
@@ -75,11 +76,13 @@
       <div class="rounded-xl border border-line bg-surface overflow-hidden">
          <ul role="list" class="m-0 list-none divide-y divide-line-soft p-0">
             <% pageData.endpoints.forEach(function(endpoint){ %>
-            <li class="m-0 px-5 py-4">
+            <li class="m-0 px-5 py-4" data-copy-scope>
                <dl class="m-0 flex flex-wrap items-center gap-x-3 gap-y-2">
-                  <dt class="sr-only"><%= t('ui.srEndpoint') %></dt>
+                  <dt class="sr-only"><%= t('ui.srType') %></dt>
                   <dd><code class="inline-flex items-center rounded-md bg-success-soft px-2 py-1 text-xs font-medium text-success ring-1 ring-inset ring-success/30">GET</code></dd>
-                  <dd><code class="text-sm font-mono text-ink break-all"><%= pageData.basePath %><%= endpoint.path %></code></dd>
+                  <dt class="sr-only"><%= t('ui.srEndpoint') %></dt>
+                  <dd><code data-copy-body class="break-all font-mono text-sm text-ink"><%= pageData.basePath %><%= endpoint.path %></code></dd>
+                  <dt class="sr-only"><%= t('ui.srValue') %></dt>
                   <dd>
                      <% if(endpoint.isEnterpriseEdition){ %>
                      <span class="inline-flex items-center rounded-md bg-accent-soft px-2 py-1 text-xs font-medium text-accent ring-1 ring-inset ring-accent/25"><%= t('pages.masterAdminApis.enterpriseOnly') %></span>
@@ -87,8 +90,33 @@
                      <span class="inline-flex items-center rounded-md bg-surface-soft px-2 py-1 text-xs font-medium text-ink-muted ring-1 ring-inset ring-line"><%= t('pages.masterAdminApis.allEditions') %></span>
                      <% } %>
                   </dd>
+                  <dt class="sr-only"><%= t('ui.copy') %></dt>
+                  <dd class="ms-auto flex items-center gap-1.5">
+                     <button type="button" data-try-it-open
+                        data-try-method="GET"
+                        data-try-url="<%= pageData.basePath %><%= endpoint.path %>"
+                        data-try-title="GET <%= pageData.basePath %><%= endpoint.path %>"
+                        class="inline-flex items-center gap-1 rounded-md border border-accent/35 bg-accent-soft px-2 py-1 text-xs font-semibold text-accent transition-colors hover:bg-accent hover:text-accent-contrast">
+                        <svg class="h-3 w-3" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                           <path d="M5.25 5.653c0-.856.917-1.398 1.667-.986l11.54 6.347a1.125 1.125 0 0 1 0 1.972l-11.54 6.347a1.125 1.125 0 0 1-1.667-.986V5.653Z"></path>
+                        </svg>
+                        <span><%= t('ui.tryIt') %></span>
+                     </button>
+                     <button type="button" data-copy-button
+                        aria-label="<%= t('ui.copy') %> <%= pageData.basePath %><%= endpoint.path %>"
+                        class="inline-flex items-center gap-1 rounded-md border border-line bg-surface-soft px-2 py-1 text-xs font-medium text-ink-subtle transition-colors hover:border-accent/40 hover:text-ink">
+                        <svg class="copy-icon h-3.5 w-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+                           <path stroke-linecap="round" stroke-linejoin="round" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"></path>
+                        </svg>
+                        <svg class="check-icon hidden h-3.5 w-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+                           <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"></path>
+                        </svg>
+                        <span class="copy-text"><%= t('ui.copy') %></span>
+                     </button>
+                  </dd>
+                  <dt class="sr-only"><%= t('ui.srDescription') %></dt>
                   <%# Drawn raw, like the page's other strings with markup: every description comes from the locale files, and some hold <code>. -%>
-                  <dd class="w-full flex-none text-sm text-ink-muted mt-1"><%- t('pages.masterAdminApis.' + endpoint.key + 'Desc') %></dd>
+                  <dd class="mt-1 w-full flex-none text-sm text-ink-muted"><%- t('pages.masterAdminApis.' + endpoint.key + 'Desc') %></dd>
                </dl>
             </li>
             <% }) %>
@@ -157,4 +185,4 @@
       </h2>
       <p class="text-ink-muted leading-relaxed"><%- t('pages.masterAdminApis.notAvailableBody') %></p>
    </article>
-</main>
+</div>

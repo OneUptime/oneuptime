@@ -679,6 +679,92 @@ describe("when Valkey is nearly full", () => {
   });
 });
 
+describe("when Queue Valkey is split from primary Valkey (VALKEY_QUEUE_HOST)", () => {
+  test("reads queue depths and INFO memory from Redis.getBullMqClient() instead of primary cache Valkey", async () => {
+    const queueValkey: FakeValkey & { status: string } = {
+      status: "ready",
+      info: jest.fn<(section: string) => Promise<string>>(),
+      llen: jest.fn<(key: string) => Promise<number>>(),
+      lrange:
+        jest.fn<
+          (key: string, start: number, stop: number) => Promise<Array<string>>
+        >(),
+      zcard: jest.fn<(key: string) => Promise<number>>(),
+      zrandmember:
+        jest.fn<(key: string, count: number) => Promise<Array<string>>>(),
+    };
+
+    // Primary Valkey is completely empty and well under memory limit.
+    queueHolds({ queued: 0, usedBytes: 100, maxBytes: 10_000 });
+
+    // Queue Valkey holds a flooding project AND is over 85% memory.
+    queueValkey.llen.mockImplementation(
+      async (key: string): Promise<number> => {
+        return key === TELEMETRY_WAIT_KEY ? 50_000 : 0;
+      },
+    );
+    queueValkey.lrange.mockResolvedValue(ids("metrics", FLOODING, 500));
+    queueValkey.zcard.mockResolvedValue(0);
+    queueValkey.zrandmember.mockResolvedValue([]);
+    queueValkey.info.mockResolvedValue(memoryInfo(900, 1000));
+
+    jest.spyOn(Redis, "isQueueValkeySeparate").mockReturnValue(true);
+    jest
+      .spyOn(Redis, "getBullMqClient")
+      .mockReturnValue(queueValkey as unknown as ClientType);
+
+    await TelemetryIngestShedding.refresh(NOW);
+
+    // Queue Valkey was queried; primary Valkey was never touched.
+    expect(queueValkey.llen).toHaveBeenCalledWith(TELEMETRY_WAIT_KEY);
+    expect(queueValkey.info).toHaveBeenCalledWith("memory");
+    expect(valkey.llen).not.toHaveBeenCalled();
+    expect(valkey.info).not.toHaveBeenCalled();
+
+    // 90% memory on Queue Valkey triggers QueueFull shedding.
+    expect(refusalFor(QUIET, ProductType.Logs, NOW + 1)?.kind).toBe(
+      TelemetryIngestionBudgetRefusalKind.QueueFull,
+    );
+
+    // Under memory limit, per-project shedding still triggers from Queue Valkey.
+    queueValkey.info.mockResolvedValue(memoryInfo(100, 1000));
+    await TelemetryIngestShedding.refresh(NOW + 10_000);
+
+    expect(refusalFor(FLOODING, ProductType.Metrics, NOW + 10_001)?.kind).toBe(
+      TelemetryIngestionBudgetRefusalKind.QueueBacklogged,
+    );
+    expect(refusalFor(QUIET, ProductType.Logs, NOW + 10_001)).toBeNull();
+  });
+
+  test("fails open without reading primary Valkey when Queue Valkey is separate and not ready", async () => {
+    const reconnectingQueueValkey: FakeValkey & { status: string } = {
+      status: "reconnecting",
+      info: jest.fn<(section: string) => Promise<string>>(),
+      llen: jest.fn<(key: string) => Promise<number>>(),
+      lrange:
+        jest.fn<
+          (key: string, start: number, stop: number) => Promise<Array<string>>
+        >(),
+      zcard: jest.fn<(key: string) => Promise<number>>(),
+      zrandmember:
+        jest.fn<(key: string, count: number) => Promise<Array<string>>>(),
+    };
+
+    jest.spyOn(Redis, "isQueueValkeySeparate").mockReturnValue(true);
+    jest
+      .spyOn(Redis, "getBullMqClient")
+      .mockReturnValue(reconnectingQueueValkey as unknown as ClientType);
+
+    await TelemetryIngestShedding.refresh(NOW);
+
+    expect(reconnectingQueueValkey.llen).not.toHaveBeenCalled();
+    expect(reconnectingQueueValkey.info).not.toHaveBeenCalled();
+    expect(valkey.llen).not.toHaveBeenCalled();
+    expect(valkey.info).not.toHaveBeenCalled();
+    expect(refusalFor(FLOODING, ProductType.Metrics, NOW + 1)).toBeNull();
+  });
+});
+
 describe("the settings", () => {
   const KEYS: Array<string> = [
     "TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT",

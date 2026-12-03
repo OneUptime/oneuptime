@@ -48,10 +48,13 @@ export interface DashboardGoToShortcut {
    * learned stops working.
    */
   product?: ProductKey | undefined;
+  /** Optional shorter i18n key for the compact live chord HUD pill. */
+  hudTitleKey?: string | undefined;
+  hudDefaultTitle?: string | undefined;
 }
 
 /*
- * Ten destinations, each keyed on the first letter of its own name, so the
+ * Destinations, each keyed on the first letter of its own name, so the
  * shortcut is guessable from the page it opens. Deliberately not the whole
  * product catalog: a list long enough to need a lookup table is a list nobody
  * memorises, and Cmd/Ctrl+K already covers everything else by name.
@@ -126,7 +129,18 @@ const DASHBOARD_GO_TO_SHORTCUTS: Array<DashboardGoToShortcut> = [
     titleKey: "navbar.items.tracesTitle",
     defaultTitle: "Traces",
   },
+  {
+    key: "p",
+    pageMap: PageMap.SETTINGS,
+    titleKey: "Project Settings",
+    defaultTitle: "Project Settings",
+    hudTitleKey: "Settings",
+    hudDefaultTitle: "Settings",
+  },
 ];
+
+// Curated subset shown in the compact floating HUD pill when the leader is armed.
+const CHORD_HUD_KEYS: ReadonlyArray<string> = ["h", "m", "i", "a", "s", "p"];
 
 export function getDashboardGoToShortcuts(): Array<DashboardGoToShortcut> {
   // A copy, so a caller sorting or splicing for display cannot edit the source.
@@ -143,6 +157,31 @@ export function getListedDashboardGoToShortcuts(
   return getDashboardGoToShortcuts().filter(
     (shortcut: DashboardGoToShortcut): boolean => {
       return !shortcut.product || !hiddenProducts.includes(shortcut.product);
+    },
+  );
+}
+
+/*
+ * The compact set of shortcuts shown in the live floating "G → ..." chord HUD
+ * pill, respecting products hidden in the project or switched off on the server.
+ */
+export function getChordHudGoToShortcuts(
+  hiddenProducts: ReadonlyArray<ProductKey>,
+): Array<DashboardGoToShortcut> {
+  const listed: Array<DashboardGoToShortcut> =
+    getListedDashboardGoToShortcuts(hiddenProducts);
+
+  return CHORD_HUD_KEYS.map(
+    (key: string): DashboardGoToShortcut | undefined => {
+      return listed.find((shortcut: DashboardGoToShortcut): boolean => {
+        return shortcut.key === key;
+      });
+    },
+  ).filter(
+    (
+      shortcut: DashboardGoToShortcut | undefined,
+    ): shortcut is DashboardGoToShortcut => {
+      return Boolean(shortcut);
     },
   );
 }
@@ -255,6 +294,19 @@ export function resolveDashboardKeyPress(input: {
     return {
       ...ignored,
       sequenceState: EMPTY_KEYBOARD_SEQUENCE_STATE,
+    };
+  }
+
+  // Pressing Escape while the leader is armed cancels the chord cleanly.
+  if (
+    input.sequenceState.leaderPressedAt !== null &&
+    input.event.key === "Escape"
+  ) {
+    return {
+      action: DashboardKeyAction.None,
+      pageMap: null,
+      sequenceState: EMPTY_KEYBOARD_SEQUENCE_STATE,
+      shouldPreventDefault: true,
     };
   }
 

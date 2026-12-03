@@ -33,6 +33,9 @@ import IncidentEpisodeFeedService from "./IncidentEpisodeFeedService";
 import { IncidentEpisodeFeedEventType } from "../../Models/DatabaseModels/IncidentEpisodeFeed";
 import { Red500, Yellow500, Purple500 } from "../../Types/BrandColors";
 import URL from "../../Types/API/URL";
+import WorkspaceLiveMessageKey, {
+  WorkspaceLiveMessageAnnouncementRecordType,
+} from "../../Types/Workspace/WorkspaceLiveMessageKey";
 import DatabaseConfig from "../DatabaseConfig";
 import IncidentSeverityService from "./IncidentSeverityService";
 import ProjectScopedReferenceValidator, {
@@ -1307,6 +1310,10 @@ export class Service extends ProjectReferencesService<Model> {
         appendMessageBlocks: episodeCreateMessageBlocks,
         sendWorkspaceNotification: true,
         announcesRecord: true,
+        keepPostsAs: WorkspaceLiveMessageKey.forRecordAnnouncement(
+          WorkspaceLiveMessageAnnouncementRecordType.IncidentEpisode,
+          episode.id,
+        ),
       },
     });
   }

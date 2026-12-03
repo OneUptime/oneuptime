@@ -19,8 +19,8 @@ interface CreateOnCallOverrideInput {
   /* Whose pages are being redirected - the person going off-grid. */
   overrideUserId: string;
 
-  /* Who receives them instead. The server rejects these being equal. */
-  routeAlertsToUserId: string;
+  /* Who receives them instead, or null to skip to the next person in rotation. */
+  routeAlertsToUserId: string | null;
 
   startsAt: Date;
   endsAt: Date;

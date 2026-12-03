@@ -3,13 +3,19 @@ import {
   ScrollView,
   RefreshControl,
   Alert,
+  Pressable,
+  Text,
   View,
   type ViewStyle,
 } from "react-native";
-import type { NativeStackScreenProps } from "@react-navigation/native-stack";
+import { Ionicons } from "@expo/vector-icons";
+import type {
+  NativeStackNavigationProp,
+  NativeStackScreenProps,
+} from "@react-navigation/native-stack";
 import type { BottomTabNavigationProp } from "@react-navigation/bottom-tabs";
 import { useTheme } from "../theme";
-import { spacing } from "../theme/tokens";
+import { spacing, typography } from "../theme/tokens";
 import { useScreenPadding } from "../hooks/useScreenPadding";
 import { useContentGutters } from "../layout/WindowLayoutProvider";
 import type { ContentGutters } from "../layout/windowLayout";
@@ -22,12 +28,24 @@ import {
   useAlertStateTimeline,
   useAlertFeed,
 } from "../hooks/useAlertDetail";
+import {
+  useAlertNoteTemplates,
+  useOptionalCurrentUserId,
+} from "../hooks/useIncidentCommanderExtras";
 import { useAlertNotes } from "../hooks/useAlertNotes";
-import { changeAlertState } from "../api/alerts";
-import { createAlertNote } from "../api/alertNotes";
+import {
+  changeAlertState,
+  updateAlertRootCauseAndRemediation,
+} from "../api/alerts";
+import {
+  createAlertNote,
+  deleteAlertNote,
+  updateAlertNote,
+} from "../api/alertNotes";
 import {
   executeOrQueueMutation,
   type ExecuteOrQueueResult,
+  type PendingOfflineNote,
 } from "../api/offlineMutationQueue";
 import {
   useOfflineMutationQueue,
@@ -36,7 +54,12 @@ import {
 import Banner from "../components/Banner";
 import { rgbToHex } from "../utils/color";
 import { formatDateTime } from "../utils/date";
+import { getFriendlyErrorMessage } from "../utils/error";
 import { toPlainText } from "../utils/text";
+import {
+  computeResponseTimelineSummary,
+  type ResponseTimelineSummary,
+} from "../utils/stateTimelineMetrics";
 import { getResolvedState, isResolvedStateId } from "../utils/resolvedState";
 import {
   getAcknowledgedState,
@@ -44,22 +67,26 @@ import {
 } from "../utils/acknowledgedState";
 import type {
   AlertsStackParamList,
+  InboxStackParamList,
   MainTabParamList,
 } from "../navigation/types";
 import { openRecordInWeb, shareRecord } from "../utils/webRecordLink";
 import { QueryClient, useQueryClient } from "@tanstack/react-query";
-import type { AlertState } from "../api/types";
+import type { AlertItem, AlertState, NoteItem } from "../api/types";
 import AddNoteModal from "../components/AddNoteModal";
 import EmptyState from "../components/EmptyState";
 import FeedTimeline from "../components/FeedTimeline";
-import GradientButton from "../components/GradientButton";
+import MarkdownEditorSheet from "../components/MarkdownEditorSheet";
 import StatePickerSheet from "../components/StatePickerSheet";
 import {
+  LabelsManagerSheet,
   OwnersManagerSheet,
   PageOnCallSheet,
   SeverityPickerSheet,
 } from "../components/CommanderActionSheets";
 import {
+  CommanderActionGrid,
+  DetailHeaderIconButton,
   ResponseDetailHeader,
   ResponseDetailSkeleton,
   ResponseActions,
@@ -71,6 +98,7 @@ import {
   getResponseStage,
   getResponseStageAppearance,
   responseActionIcons,
+  type CommanderActionItem,
   type ResponseAction,
   type ResponseStage,
 } from "../components/ResponseDetailLayout";
@@ -78,6 +106,7 @@ import NotesSection from "../components/NotesSection";
 import RootCauseCard from "../components/RootCauseCard";
 import MarkdownContent from "../components/MarkdownContent";
 import { useHaptics } from "../hooks/useHaptics";
+import { useToast } from "../components/Toast";
 import { usePassOnAction, type PassOnControls } from "../hooks/usePassOnAction";
 import {
   useObserverPageAction,
@@ -90,6 +119,8 @@ import {
   isPagedAgain,
 } from "../oncall/pagedActions";
 import { getObserverPageGuidance } from "../oncall/observerPage";
+import { useProductsOffOnServer } from "../hooks/useProductsOffOnServer";
+import { AppProduct } from "../api/serverProducts";
 
 type Props = NativeStackScreenProps<AlertsStackParamList, "AlertDetail">;
 
@@ -99,6 +130,7 @@ export default function AlertDetailScreen({
 }: Props): React.JSX.Element {
   const { alertId, projectId } = route.params;
   const { theme } = useTheme();
+  const { showToast } = useToast();
   const bottomPadding: number = useScreenPadding();
   const gutters: ContentGutters = useContentGutters();
   const queryClient: QueryClient = useQueryClient();
@@ -115,10 +147,8 @@ export default function AlertDetailScreen({
     error: statesFailure,
     refetch: refetchStates,
   } = useAlertStates(projectId);
-  const { refetch: refetchTimeline } = useAlertStateTimeline(
-    projectId,
-    alertId,
-  );
+  const { data: stateTimeline, refetch: refetchTimeline } =
+    useAlertStateTimeline(projectId, alertId);
   const {
     data: feed,
     isError: feedError,
@@ -132,19 +162,40 @@ export default function AlertDetailScreen({
     refetch: refetchNotes,
   } = useAlertNotes(projectId, alertId);
 
+  const currentUserId: string | null = useOptionalCurrentUserId();
+  const productsOff: ReturnType<typeof useProductsOffOnServer> =
+    useProductsOffOnServer();
+  const canDeclareIncident: boolean = !productsOff.isOff(AppProduct.Incidents);
   const { successFeedback, errorFeedback } = useHaptics();
   const offlineQueue: UseOfflineMutationQueueResult = useOfflineMutationQueue();
   const hasQueuedChanges: boolean = offlineQueue.hasPendingForRecord(
     "alert",
     alertId,
   );
+  const pendingInternalNotes: PendingOfflineNote[] =
+    offlineQueue.getPendingNotesForRecord("alert", alertId);
   const [changingState, setChangingState] = useState(false);
+  const [busyActionKey, setBusyActionKey] = useState<string | null>(null);
   const [noteModalVisible, setNoteModalVisible] = useState(false);
+  const [editingNote, setEditingNote] = useState<{
+    id: string;
+    text: string;
+  } | null>(null);
   const [submittingNote, setSubmittingNote] = useState(false);
   const [stateSheetVisible, setStateSheetVisible] = useState(false);
   const [severitySheetVisible, setSeveritySheetVisible] = useState(false);
   const [ownersSheetVisible, setOwnersSheetVisible] = useState(false);
+  const [labelsSheetVisible, setLabelsSheetVisible] = useState(false);
   const [pageOnCallSheetVisible, setPageOnCallSheetVisible] = useState(false);
+  const [editingMarkdownField, setEditingMarkdownField] = useState<
+    "rootCause" | "remediationNotes" | null
+  >(null);
+  const [savingMarkdownField, setSavingMarkdownField] = useState(false);
+
+  const { data: noteTemplates } = useAlertNoteTemplates(
+    projectId,
+    noteModalVisible && !editingNote,
+  );
 
   // "Escalate", for the person an on-call policy is paging about it.
   const passOn: PassOnControls = usePassOnAction({
@@ -180,6 +231,12 @@ export default function AlertDetailScreen({
       refetchTimeline(),
       refetchFeed(),
       refetchNotes(),
+      queryClient.invalidateQueries({
+        queryKey: ["record-owners", "alerts", projectId, alertId],
+      }),
+      queryClient.invalidateQueries({
+        queryKey: ["record-labels", "alerts", projectId, alertId],
+      }),
       passOn.refetch(),
       observer.refetch(),
     ]);
@@ -188,8 +245,9 @@ export default function AlertDetailScreen({
   const handleStateChange: (
     stateId: string,
     stateName: string,
+    actionKey?: string,
   ) => Promise<void> = useCallback(
-    async (stateId: string, stateName: string) => {
+    async (stateId: string, stateName: string, actionKey?: string) => {
       if (!alert) {
         return;
       }
@@ -209,6 +267,7 @@ export default function AlertDetailScreen({
         });
       }
       setChangingState(true);
+      setBusyActionKey(actionKey ?? null);
       try {
         const outcome: ExecuteOrQueueResult = await executeOrQueueMutation(
           {
@@ -226,6 +285,15 @@ export default function AlertDetailScreen({
         if (outcome.status === "completed") {
           await Promise.all([refetchAlert(), refetchTimeline(), refetchFeed()]);
           await queryClient.invalidateQueries({ queryKey: ["alerts"] });
+          showToast({
+            message: `Marked as ${stateName}`,
+            tone: "success",
+          });
+        } else {
+          showToast({
+            message: "Queued — will sync when online",
+            tone: "warning",
+          });
         }
       } catch {
         queryClient.setQueryData(queryKey, previousData);
@@ -233,6 +301,7 @@ export default function AlertDetailScreen({
         Alert.alert("Error", `Failed to change state to ${stateName}.`);
       } finally {
         setChangingState(false);
+        setBusyActionKey(null);
       }
     },
     [
@@ -244,6 +313,9 @@ export default function AlertDetailScreen({
       refetchTimeline,
       refetchFeed,
       queryClient,
+      showToast,
+      successFeedback,
+      errorFeedback,
     ],
   );
 
@@ -305,6 +377,16 @@ export default function AlertDetailScreen({
     async (noteText: string) => {
       setSubmittingNote(true);
       try {
+        if (editingNote) {
+          await updateAlertNote(projectId, editingNote.id, noteText);
+          await successFeedback();
+          await Promise.allSettled([refetchNotes(), refetchFeed()]);
+          showToast({ message: "Note updated", tone: "success" });
+          setEditingNote(null);
+          setNoteModalVisible(false);
+          return;
+        }
+
         const outcome: ExecuteOrQueueResult = await executeOrQueueMutation(
           {
             type: "alert-note",
@@ -316,20 +398,134 @@ export default function AlertDetailScreen({
             return createAlertNote(projectId, alertId, noteText);
           },
         );
+        await successFeedback();
         if (outcome.status === "completed") {
-          await refetchNotes();
+          await Promise.allSettled([refetchNotes(), refetchFeed()]);
+          showToast({ message: "Internal note added", tone: "success" });
         } else {
-          await successFeedback();
+          showToast({
+            message: "Note queued — will sync when online",
+            tone: "warning",
+          });
         }
         setNoteModalVisible(false);
-      } catch {
-        Alert.alert("Error", "Failed to add note.");
+      } catch (err: unknown) {
+        await errorFeedback();
+        Alert.alert(
+          "Error",
+          editingNote ? getFriendlyErrorMessage(err) : "Failed to add note.",
+        );
       } finally {
         setSubmittingNote(false);
       }
     },
-    [projectId, alertId, refetchNotes, successFeedback],
+    [
+      projectId,
+      alertId,
+      editingNote,
+      refetchNotes,
+      refetchFeed,
+      successFeedback,
+      errorFeedback,
+      showToast,
+    ],
   );
+
+  const handleDeleteNote: (note: NoteItem) => void = useCallback(
+    (note: NoteItem): void => {
+      if (!note._id) {
+        return;
+      }
+      Alert.alert("Delete note?", "This cannot be undone.", [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Delete",
+          style: "destructive",
+          onPress: () => {
+            void (async (): Promise<void> => {
+              try {
+                await deleteAlertNote(projectId, note._id);
+                await successFeedback();
+                await Promise.allSettled([refetchNotes(), refetchFeed()]);
+                showToast({ message: "Note deleted", tone: "success" });
+              } catch (err: unknown) {
+                await errorFeedback();
+                Alert.alert(
+                  "Could not delete note",
+                  getFriendlyErrorMessage(err),
+                );
+              }
+            })();
+          },
+        },
+      ]);
+    },
+    [
+      projectId,
+      refetchNotes,
+      refetchFeed,
+      successFeedback,
+      errorFeedback,
+      showToast,
+    ],
+  );
+
+  const handleSaveMarkdownField: (value: string) => Promise<void> = useCallback(
+    async (value: string): Promise<void> => {
+      if (!editingMarkdownField) {
+        return;
+      }
+      setSavingMarkdownField(true);
+      try {
+        await updateAlertRootCauseAndRemediation(projectId, alertId, {
+          [editingMarkdownField]: value,
+        });
+        await successFeedback();
+        await Promise.allSettled([refetchAlert(), refetchFeed()]);
+        showToast({
+          message:
+            editingMarkdownField === "rootCause"
+              ? "Root cause saved"
+              : "Remediation notes saved",
+          tone: "success",
+        });
+        setEditingMarkdownField(null);
+      } catch (err: unknown) {
+        await errorFeedback();
+        Alert.alert("Could not save changes", getFriendlyErrorMessage(err));
+      } finally {
+        setSavingMarkdownField(false);
+      }
+    },
+    [
+      editingMarkdownField,
+      projectId,
+      alertId,
+      refetchAlert,
+      refetchFeed,
+      successFeedback,
+      errorFeedback,
+      showToast,
+    ],
+  );
+
+  const handleDeclareIncidentFromAlert: () => void = useCallback((): void => {
+    if (!alert) {
+      return;
+    }
+    const nav: NativeStackNavigationProp<InboxStackParamList, "AlertDetail"> =
+      navigation as unknown as NativeStackNavigationProp<
+        InboxStackParamList,
+        "AlertDetail"
+      >;
+    nav.navigate("CreateIncident", {
+      projectId,
+      prefillTitle: alert.title,
+      prefillDescription: toPlainText(alert.description),
+      prefillMonitorIds: alert.monitor?._id ? [alert.monitor._id] : [],
+      sourceAlertId: alertId,
+    });
+  }, [alert, alertId, navigation, projectId]);
 
   const handleOpenMonitor: (monitorId: string) => void = useCallback(
     (monitorId: string): void => {
@@ -435,7 +631,29 @@ export default function AlertDetailScreen({
   const rootCauseTextRaw: string = toPlainText(alert.rootCause);
   const rootCauseText: string | undefined =
     rootCauseTextRaw.trim() || undefined;
+  const remediationNotesRaw: string = toPlainText(alert.remediationNotes);
+  const remediationNotesText: string | undefined =
+    remediationNotesRaw.trim() || undefined;
   const descriptionText: string = toPlainText(alert.description);
+  const timelineMetrics: ResponseTimelineSummary =
+    computeResponseTimelineSummary({
+      startedAt: alert.createdAt,
+      timeline: stateTimeline,
+      states,
+    });
+  const parentEpisodeId: string | null =
+    alert.alertEpisode?._id ?? alert.alertEpisodeId ?? null;
+  const parentEpisodeLabel: string = (() => {
+    const ep: AlertItem["alertEpisode"] = alert.alertEpisode;
+    const epNum: string =
+      ep?.episodeNumberWithPrefix ||
+      (ep?.episodeNumber !== undefined ? `#${ep.episodeNumber}` : "");
+    const epTitle: string = toPlainText(ep?.title).trim();
+    if (epNum && epTitle) {
+      return `${epNum} · ${epTitle}`;
+    }
+    return epTitle || epNum || "View parent episode";
+  })();
 
   /*
    * Acknowledge again first while the reader is paged again, then the
@@ -449,6 +667,7 @@ export default function AlertDetailScreen({
     isAcknowledged,
     acknowledge: acknowledgeState
       ? {
+          key: "acknowledge",
           label: "Acknowledge",
           accessibilityLabel: "Acknowledge alert",
           icon: responseActionIcons.acknowledge,
@@ -457,17 +676,23 @@ export default function AlertDetailScreen({
             return handleStateChange(
               acknowledgeState._id,
               acknowledgeState.name,
+              "acknowledge",
             );
           },
         }
       : null,
     resolve: resolveState
       ? {
+          key: "resolve",
           label: "Resolve",
           accessibilityLabel: "Resolve alert",
           icon: responseActionIcons.resolve,
           onPress: () => {
-            return handleStateChange(resolveState._id, resolveState.name);
+            return handleStateChange(
+              resolveState._id,
+              resolveState.name,
+              "resolve",
+            );
           },
         }
       : null,
@@ -476,6 +701,15 @@ export default function AlertDetailScreen({
     seen: observer.action,
   };
   const actions: ResponseAction[] = getPagedResponseActions(pagedActionsInput);
+  const effectiveBusyActionKey: string | null = busyActionKey
+    ? busyActionKey
+    : passOn.passingOn
+      ? passOn.action?.accessibilityLabel ?? null
+      : passOn.acknowledgingAgain
+        ? passOn.acknowledgeAgainAction?.accessibilityLabel ?? null
+        : observer.markingSeen
+          ? observer.action?.accessibilityLabel ?? null
+          : null;
 
   const stage: ResponseStage = getResponseStage(
     isResolved,
@@ -530,6 +764,38 @@ export default function AlertDetailScreen({
             : undefined
         }
         meta={describeResponseAge("Created", alert.createdAt)}
+        headerActions={
+          <>
+            <DetailHeaderIconButton
+              testID="alert-open-web-button"
+              icon="open-outline"
+              accessibilityLabel="Open alert in web browser"
+              onPress={() => {
+                void openRecordInWeb({
+                  kind: "alert",
+                  projectId,
+                  recordId: alertId,
+                });
+              }}
+            />
+            <DetailHeaderIconButton
+              testID="alert-share-button"
+              icon="share-outline"
+              accessibilityLabel="Share alert link"
+              onPress={() => {
+                void shareRecord({
+                  kind: "alert",
+                  projectId,
+                  recordId: alertId,
+                  title: alert.title,
+                  number:
+                    alert.alertNumberWithPrefix ||
+                    (alert.alertNumber ? `#${alert.alertNumber}` : undefined),
+                });
+              }}
+            />
+          </>
+        }
       />
       {statesError ? (
         <QueryErrorNotice
@@ -561,109 +827,88 @@ export default function AlertDetailScreen({
               passOn.acknowledgingAgain ||
               observer.markingSeen
             }
+            busyActionKey={effectiveBusyActionKey}
             style={{ marginBottom: 0 }}
           />
         ) : null}
       </ResponseGuidance>
-      <View
+      <CommanderActionGrid
         testID="alert-commander-actions"
-        style={{
-          flexDirection: "row",
-          flexWrap: "wrap",
-          gap: spacing.sm,
-          marginBottom: spacing.xl,
-        }}
-      >
-        {states && states.length > 1 ? (
-          <GradientButton
-            testID="alert-change-state-button"
-            label={isResolved ? "Reopen" : "Change State"}
-            accessibilityLabel={
-              isResolved ? "Reopen alert" : "Change alert state"
-            }
-            icon={isResolved ? "refresh-outline" : "swap-horizontal-outline"}
-            variant="secondary"
-            size="sm"
-            disabled={changingState}
-            onPress={() => {
-              setStateSheetVisible(true);
-            }}
-          />
-        ) : null}
-        <GradientButton
-          testID="alert-change-severity-button"
-          label="Severity"
-          accessibilityLabel="Change alert severity"
-          icon="flame-outline"
-          variant="secondary"
-          size="sm"
-          onPress={() => {
-            setSeveritySheetVisible(true);
-          }}
-        />
-        <GradientButton
-          testID="alert-manage-owners-button"
-          label="Owners"
-          accessibilityLabel="Manage alert owners"
-          icon="people-outline"
-          variant="secondary"
-          size="sm"
-          onPress={() => {
-            setOwnersSheetVisible(true);
-          }}
-        />
-        <GradientButton
-          testID="alert-page-oncall-button"
-          label="Page On-Call"
-          accessibilityLabel="Page on-call policy"
-          icon="megaphone-outline"
-          variant="secondary"
-          size="sm"
-          onPress={() => {
-            setPageOnCallSheetVisible(true);
-          }}
-        />
-        <GradientButton
-          testID="alert-open-web-button"
-          label="Open in Web"
-          accessibilityLabel="Open alert in web browser"
-          icon="open-outline"
-          variant="secondary"
-          size="sm"
-          onPress={() => {
-            void openRecordInWeb({
-              kind: "alert",
-              projectId,
-              recordId: alertId,
-            });
-          }}
-        />
-        <GradientButton
-          testID="alert-share-button"
-          label="Share"
-          accessibilityLabel="Share alert link"
-          icon="share-outline"
-          variant="secondary"
-          size="sm"
-          onPress={() => {
-            void shareRecord({
-              kind: "alert",
-              projectId,
-              recordId: alertId,
-              title: alert.title,
-              number:
-                alert.alertNumberWithPrefix ||
-                (alert.alertNumber ? `#${alert.alertNumber}` : undefined),
-            });
-          }}
-        />
-      </View>
+        items={[
+          ...(states && states.length > 1
+            ? [
+                {
+                  testID: "alert-change-state-button",
+                  label: isResolved ? "Reopen" : "State",
+                  accessibilityLabel: isResolved
+                    ? "Reopen alert"
+                    : "Change alert state",
+                  icon: (isResolved
+                    ? "refresh-outline"
+                    : "swap-horizontal-outline") as CommanderActionItem["icon"],
+                  disabled: changingState,
+                  onPress: () => {
+                    setStateSheetVisible(true);
+                  },
+                },
+              ]
+            : []),
+          {
+            testID: "alert-change-severity-button",
+            label: "Severity",
+            accessibilityLabel: "Change alert severity",
+            icon: "flame-outline",
+            onPress: () => {
+              setSeveritySheetVisible(true);
+            },
+          },
+          {
+            testID: "alert-manage-owners-button",
+            label: "Owners",
+            accessibilityLabel: "Manage alert owners",
+            icon: "people-outline",
+            onPress: () => {
+              setOwnersSheetVisible(true);
+            },
+          },
+          {
+            testID: "alert-manage-labels-button",
+            label: "Labels",
+            accessibilityLabel: "Manage alert labels",
+            icon: "pricetags-outline",
+            onPress: () => {
+              setLabelsSheetVisible(true);
+            },
+          },
+          {
+            testID: "alert-page-oncall-button",
+            label: "Page On-Call",
+            accessibilityLabel: "Page on-call policy",
+            icon: "megaphone-outline",
+            onPress: () => {
+              setPageOnCallSheetVisible(true);
+            },
+          },
+          ...(canDeclareIncident
+            ? [
+                {
+                  testID: "alert-declare-incident-button",
+                  label: "Declare Incident",
+                  accessibilityLabel: "Declare incident from alert",
+                  icon: "warning-outline" as CommanderActionItem["icon"],
+                  emphasized: true,
+                  onPress: handleDeclareIncidentFromAlert,
+                },
+              ]
+            : []),
+        ]}
+      />
       {descriptionText ? (
-        <ResponseSection title="Description" iconName="document-text-outline">
+        <ResponseSection title="Description">
           <MarkdownContent content={descriptionText} />
         </ResponseSection>
       ) : null}
-      <ResponseSection title="Details" iconName="information-circle-outline">
+      <ResponseSection title="Details">
         {alert.monitor ? (
           <ResponseMonitorsRow
             label="Monitor"
@@ -671,19 +916,150 @@ export default function AlertDetailScreen({
             onPressMonitor={handleOpenMonitor}
           />
         ) : null}
+        {parentEpisodeId ? (
+          <Pressable
+            testID="alert-parent-episode-row"
+            accessibilityRole="button"
+            accessibilityLabel={`Episode: ${parentEpisodeLabel}`}
+            onPress={() => {
+              navigation?.navigate?.("AlertEpisodeDetail", {
+                episodeId: parentEpisodeId,
+                projectId,
+              });
+            }}
+            style={({ pressed }: { pressed: boolean }): ViewStyle => {
+              return {
+                flexDirection: "row",
+                alignItems: "center",
+                gap: spacing.lg,
+                minHeight: 44,
+                paddingVertical: spacing.md,
+                opacity: pressed ? 0.65 : 1,
+              };
+            }}
+          >
+            <Text
+              style={{
+                ...typography.subhead,
+                width: 96,
+                flexShrink: 0,
+                color: theme.colors.textSecondary,
+              }}
+            >
+              Episode
+            </Text>
+            <View
+              style={{
+                flex: 1,
+                flexDirection: "row",
+                alignItems: "center",
+                gap: spacing.xs,
+              }}
+            >
+              <Ionicons
+                name="layers-outline"
+                size={15}
+                color={theme.colors.actionPrimary}
+              />
+              <Text
+                numberOfLines={2}
+                style={{
+                  ...typography.subhead,
+                  flex: 1,
+                  fontWeight: "600",
+                  color: theme.colors.actionPrimary,
+                }}
+              >
+                {parentEpisodeLabel}
+              </Text>
+              <Ionicons
+                name="chevron-forward"
+                size={16}
+                color={theme.colors.textTertiary}
+              />
+            </View>
+          </Pressable>
+        ) : null}
         <ResponseInfoRow
           label="Created"
           value={formatDateTime(alert.createdAt)}
         />
+        {timelineMetrics.summaryText ? (
+          <ResponseInfoRow
+            label="Response"
+            value={timelineMetrics.summaryText}
+          />
+        ) : null}
         <RecordOwnersAndLabels
           list="alerts"
           projectId={projectId}
           recordId={alertId}
         />
       </ResponseSection>
-      <ResponseSection title="Root Cause" iconName="bulb-outline">
-        <RootCauseCard rootCauseText={rootCauseText} />
+      <ResponseSection
+        title="Root Cause"
+        actionLabel={rootCauseText ? "Edit" : undefined}
+        onAction={
+          rootCauseText
+            ? () => {
+                setEditingMarkdownField("rootCause");
+              }
+            : undefined
+        }
+      >
+        <RootCauseCard
+          rootCauseText={rootCauseText}
+          addActionLabel="Add root cause"
+          onEdit={() => {
+            setEditingMarkdownField("rootCause");
+          }}
+        />
       </ResponseSection>
+      <ResponseSection
+        title="Remediation Notes"
+        actionLabel={remediationNotesText ? "Edit" : undefined}
+        onAction={
+          remediationNotesText
+            ? () => {
+                setEditingMarkdownField("remediationNotes");
+              }
+            : undefined
+        }
+      >
+        <RootCauseCard
+          rootCauseText={remediationNotesText}
+          emptyText="No remediation steps documented yet."
+          addActionLabel="Add remediation"
+          testIDPrefix="remediation-notes"
+          onEdit={() => {
+            setEditingMarkdownField("remediationNotes");
+          }}
+        />
+      </ResponseSection>
+      <View style={{ marginBottom: spacing.xl }}>
+        <NotesSection
+          notes={notes}
+          pendingNotes={pendingInternalNotes}
+          currentUserId={currentUserId}
+          onEditNote={(note: NoteItem) => {
+            setEditingNote({
+              id: note._id,
+              text: toPlainText(note.note),
+            });
+            setNoteModalVisible(true);
+          }}
+          onDeleteNote={handleDeleteNote}
+          setNoteModalVisible={(visible: boolean) => {
+            if (visible) {
+              setEditingNote(null);
+            }
+            setNoteModalVisible(visible);
+          }}
+          isLoading={notesLoading}
+          isError={notesError}
+          onRetry={refetchNotes}
+        />
+      </View>
       {feedError ? (
         <QueryErrorNotice
           message="Unable to load the latest activity."
@@ -693,24 +1069,75 @@ export default function AlertDetailScreen({
         />
       ) : null}
       {feed && feed.length > 0 ? (
-        <ResponseSection title="Activity Feed" iconName="pulse-outline">
-          <FeedTimeline feed={feed} />
+        <ResponseSection title="Activity Feed" count={feed.length}>
+          <FeedTimeline feed={feed} maxInitialItems={5} />
         </ResponseSection>
       ) : null}
-      <NotesSection
-        notes={notes}
-        setNoteModalVisible={setNoteModalVisible}
-        isLoading={notesLoading}
-        isError={notesError}
-        onRetry={refetchNotes}
-      />
       <AddNoteModal
         visible={noteModalVisible}
         onClose={() => {
-          return setNoteModalVisible(false);
+          setEditingNote(null);
+          setNoteModalVisible(false);
         }}
         onSubmit={handleAddNote}
         isSubmitting={submittingNote}
+        templates={noteTemplates}
+        editingNote={editingNote}
+      />
+      <MarkdownEditorSheet
+        visible={editingMarkdownField !== null}
+        testID={
+          editingMarkdownField === "remediationNotes"
+            ? "remediation-editor-sheet"
+            : "root-cause-editor-sheet"
+        }
+        title={
+          editingMarkdownField === "remediationNotes"
+            ? "Remediation Notes"
+            : "Root Cause"
+        }
+        description={
+          editingMarkdownField === "remediationNotes"
+            ? "Document recovery steps and follow-up actions. Markdown is supported."
+            : "Explain what caused this alert. Markdown is supported."
+        }
+        placeholder={
+          editingMarkdownField === "remediationNotes"
+            ? "Steps taken to resolve the alert..."
+            : "Describe the root cause..."
+        }
+        icon={
+          editingMarkdownField === "remediationNotes"
+            ? "medkit-outline"
+            : "bulb-outline"
+        }
+        initialValue={
+          editingMarkdownField === "remediationNotes"
+            ? remediationNotesRaw
+            : rootCauseTextRaw
+        }
+        saving={savingMarkdownField}
+        onSave={handleSaveMarkdownField}
+        onClose={() => {
+          setEditingMarkdownField(null);
+        }}
+      />
+      <LabelsManagerSheet
+        visible={labelsSheetVisible}
+        kind="alert"
+        projectId={projectId}
+        recordId={alertId}
+        onUpdated={async () => {
+          await Promise.allSettled([
+            queryClient.invalidateQueries({
+              queryKey: ["record-labels", "alerts", projectId, alertId],
+            }),
+            refetchFeed(),
+          ]);
+        }}
+        onClose={() => {
+          setLabelsSheetVisible(false);
+        }}
       />
       {states && states.length > 0 ? (
         <StatePickerSheet

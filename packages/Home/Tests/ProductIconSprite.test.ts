@@ -261,6 +261,7 @@ describe("where the sprite is used", () => {
     "Blog/Partials/BlogCta.ejs",
     "Partials/home-products.ejs",
     "nav.ejs",
+    "product-compare.ejs",
   ];
 
   test("is only the templates that have been looked at", () => {

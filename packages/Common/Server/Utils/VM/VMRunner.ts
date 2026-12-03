@@ -1292,6 +1292,15 @@ export default class VMRunner {
           timeout: timeout,
         });
 
+        /*
+         * Attach a no-op rejection handler before racing so that if
+         * overallTimeout wins and finally's isolate.dispose() causes
+         * resultPromise to reject later, Node never surfaces an
+         * unhandledRejection. Promise.race still observes resultPromise's
+         * original rejection if it settles before overallTimeout.
+         */
+        resultPromise.catch((): void => {});
+
         const overallTimeout: Promise<never> = new Promise(
           (
             _resolve: (value: never) => void,
@@ -1306,6 +1315,7 @@ export default class VMRunner {
             pendingHostTimeouts.add(timeoutHandle);
           },
         );
+        overallTimeout.catch((): void => {});
 
         result = await Promise.race([resultPromise, overallTimeout]);
       } catch (error: unknown) {

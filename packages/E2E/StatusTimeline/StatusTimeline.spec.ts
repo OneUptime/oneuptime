@@ -717,9 +717,7 @@ test.describe("a monitor's Status Timeline", () => {
     ).toBeDisabled();
 
     await page.getByTestId("monitor-status-timeline-range-button").click();
-    await page
-      .getByRole("button", { name: "Past 1 Week", exact: true })
-      .click();
+    await page.getByRole("radio", { name: "Past 1 Week", exact: true }).click();
 
     await expect
       .poll(async () => {

@@ -318,9 +318,9 @@ Keep `PrioritizeReleaseRuns.sh` running through it. The release is out when
   [agents/AndroidAgent/RELEASING.md](agents/AndroidAgent/RELEASING.md).
 - `Publish the Crossplane provider to the Upbound Marketplace` is skipped, with
   a notice naming what is missing, until its repository secrets are set; once
-  they are, it copies the package GHCR has to the Upbound Marketplace and signs
-  it. Nothing waits for it, so when it fails the release is out anyway: re-run
-  it once its cause is fixed
+  they are, it copies the package GHCR has to the Upbound Marketplace, adds
+  OneUptime's icon to the copy, and signs it. Nothing waits for it, so when it
+  fails the release is out anyway: re-run it once its cause is fixed
   ([Scripts/CrossplaneProvider/RELEASING.md](Scripts/CrossplaneProvider/RELEASING.md)).
 
 ### 9. Start the next release - if `main` has something new

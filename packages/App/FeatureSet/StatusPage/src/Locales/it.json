@@ -586,5 +586,12 @@
   "The {{itemName}} was not created.": "Creazione non riuscita: {{itemName}}.",
   "The {{itemName}} was not saved.": "Salvataggio non riuscito: {{itemName}}.",
   "The {{itemName}} could not be loaded.": "Caricamento non riuscito: {{itemName}}.",
-  "Page Did Not Load": "La pagina non è stata caricata"
+  "Page Did Not Load": "La pagina non è stata caricata",
+  "Show password": "Mostra password",
+  "Hide password": "Nascondi password",
+  "Video": "Video",
+  "Unable to play video.": "Impossibile riprodurre il video.",
+  "Open video": "Apri video",
+  "[video: {{alt}}]": "[video: {{alt}}]",
+  "[video]": "[video]"
 }

@@ -181,6 +181,10 @@ const HELD_RELATIONS: Record<string, Array<string>> = {
   // An incident or, since forms create alerts (#10760, PR #10888), an alert.
   FormSubmission: ["alert -> Alert", "incident -> Incident"],
   Incident: ["incidentEpisode -> IncidentEpisode"],
+  // A reply's thread comment is itself a part of its incident (#12073).
+  IncidentPostmortemComment: ["thread -> IncidentPostmortemComment"],
+  // Internal live postmortem document, read and written only by OneUptime (#12071).
+  IncidentPostmortemDocument: ["incident -> Incident"],
   OnCallDutyPolicyExecutionLogTimeline: [
     "onCallDutyPolicyExecutionLog -> OnCallDutyPolicyExecutionLog",
   ],

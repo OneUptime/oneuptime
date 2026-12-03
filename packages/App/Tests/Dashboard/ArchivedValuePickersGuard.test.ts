@@ -66,6 +66,8 @@ const HANDLES_ARCHIVED: Array<string> = [
  * monitor finds it, archived or not, as it did.
  */
 const READS_EVERY_VALUE: Record<string, string> = {
+  "Components/Postmortem/Document/usePostmortemIncidentFacts.ts":
+    "works out an incident's times to acknowledge and resolve from its state timeline, for the facts above its postmortem, as its overview does: a timeline may name a state archived since",
   "Components/Alert/AlertRootCauseMetricChart.tsx":
     "works out an alert's times and moments from its state timeline, for the ranges and marks of its metrics",
   "Components/AlertEpisode/AlertEpisodeRootCauseMetricChart.tsx":
@@ -84,6 +86,8 @@ const READS_EVERY_VALUE: Record<string, string> = {
     "reads severities by id, to show the ones records have",
   "Components/Label/FetchLabels.tsx":
     "reads labels by id, to show the ones records have",
+  "Components/Monitor/MonitorStatusSummaryCards.tsx":
+    "partitions every status into operational, degraded and offline buckets so clicking a summary tile filters monitors to match its count, including monitors still in an archived status",
   "Components/Monitor/MonitorSteps/MonitorSteps.tsx":
     "shows a monitor's saved criteria, whatever they name",
   "Components/MonitorGroup/MonitorGroupStatusReason.ts":

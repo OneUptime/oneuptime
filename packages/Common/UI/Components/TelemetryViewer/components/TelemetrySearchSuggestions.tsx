@@ -1,4 +1,10 @@
-import React, { FunctionComponent, ReactElement, RefObject } from "react";
+import React, {
+  FunctionComponent,
+  ReactElement,
+  RefObject,
+  useEffect,
+  useRef,
+} from "react";
 import { Translator } from "../../../Utils/TranslateTemplate";
 import useTranslator from "../../../Utils/UseTranslator";
 import AttributeValuesLoadError from "./AttributeValuesLoadError";
@@ -7,6 +13,10 @@ import { TelemetryLoadError } from "../../../Utils/Telemetry/TelemetryLoadError"
 import LayeredPopover, {
   LAYERED_POPOVER_AS_WIDE_AS_ANCHOR_CLASS_NAME,
 } from "../../Tooltip/LayeredPopover";
+import {
+  HighlightParts,
+  splitSuggestionHighlight,
+} from "./TelemetrySearchScoring";
 
 export interface TelemetrySearchSuggestionsProps {
   /*
@@ -29,6 +39,10 @@ export interface TelemetrySearchSuggestionsProps {
    * When false, items are top-level field names (no prefix).
    */
   isAttributeMode?: boolean | undefined;
+  // Query fragment to highlight inside each suggestion with <mark>.
+  query?: string | undefined;
+  // Whether the user typed a leading `-` negation prefix before this term.
+  isNegated?: boolean | undefined;
   isLoading?: boolean | undefined;
   /*
    * Shown beside the spinner, already in the reader's language (the search
@@ -51,7 +65,7 @@ export interface TelemetrySearchSuggestionsProps {
   hasNoValues?: boolean | undefined;
 }
 
-const MAX_VISIBLE_SUGGESTIONS: number = 8;
+export const MAX_VISIBLE_SUGGESTIONS: number = 8;
 
 // The dropdown under the search box, for tests that read what it offers.
 export const SEARCH_SUGGESTIONS_TEST_ID: string = "search-suggestions";
@@ -81,6 +95,52 @@ const TelemetrySearchSuggestions: FunctionComponent<
     0,
     MAX_VISIBLE_SUGGESTIONS,
   );
+  const itemRefs: React.MutableRefObject<Array<HTMLButtonElement | null>> =
+    useRef<Array<HTMLButtonElement | null>>([]);
+
+  useEffect(() => {
+    if (props.selectedIndex < 0 || props.selectedIndex >= visible.length) {
+      return;
+    }
+
+    const activeItem: HTMLButtonElement | null | undefined =
+      itemRefs.current[props.selectedIndex];
+
+    if (activeItem && typeof activeItem.scrollIntoView === "function") {
+      activeItem.scrollIntoView({ block: "nearest" });
+    }
+  }, [props.selectedIndex, visible.length]);
+
+  const renderHighlightedSuggestion: (text: string) => ReactElement | string = (
+    text: string,
+  ): ReactElement | string => {
+    const parts: HighlightParts | null = splitSuggestionHighlight(
+      text,
+      props.query,
+    );
+
+    if (!parts) {
+      return text;
+    }
+
+    return (
+      <>
+        {parts.before}
+        {/*
+         * Explicit inline display keeps accessible-name calculation from
+         * inserting a word separator around <mark> in environments without
+         * a browser UA stylesheet (such as jsdom / dom-accessibility-api).
+         */}
+        <mark
+          className="rounded-sm bg-amber-100 font-semibold text-inherit"
+          style={{ display: "inline" }}
+        >
+          {parts.match}
+        </mark>
+        {parts.after}
+      </>
+    );
+  };
 
   return (
     <LayeredPopover anchorRef={props.anchorRef} isFieldPopup={true}>
@@ -155,7 +215,11 @@ const TelemetrySearchSuggestions: FunctionComponent<
           return (
             <button
               key={suggestion}
+              ref={(el: HTMLButtonElement | null) => {
+                itemRefs.current[index] = el;
+              }}
               type="button"
+              aria-selected={isSelected}
               className={`flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm transition-colors ${
                 isSelected
                   ? "bg-indigo-50 text-indigo-700"
@@ -169,17 +233,50 @@ const TelemetrySearchSuggestions: FunctionComponent<
               {props.fieldContext ? (
                 <>
                   <span className="font-mono text-xs text-gray-500">
+                    {props.isNegated ? (
+                      <span
+                        className="font-semibold text-red-600"
+                        style={{ display: "inline" }}
+                      >
+                        -
+                      </span>
+                    ) : null}
+                    {props.isAttributeMode ? "@" : ""}
                     {props.fieldContext}:
                   </span>
-                  <span className="font-mono">{suggestion}</span>
+                  <span className="font-mono">
+                    {renderHighlightedSuggestion(suggestion)}
+                  </span>
                 </>
               ) : props.isAttributeMode ? (
                 <>
-                  <span className="font-mono text-xs text-indigo-400">@</span>
-                  <span className="font-mono">{suggestion}</span>
+                  <span className="font-mono text-xs text-indigo-500">
+                    {props.isNegated ? (
+                      <span
+                        className="font-semibold text-red-600"
+                        style={{ display: "inline" }}
+                      >
+                        -
+                      </span>
+                    ) : null}
+                    @
+                  </span>
+                  <span className="font-mono">
+                    {renderHighlightedSuggestion(suggestion)}
+                  </span>
                 </>
               ) : (
-                <span className="font-mono">{suggestion}</span>
+                <span className="font-mono">
+                  {props.isNegated ? (
+                    <span
+                      className="font-semibold text-red-600"
+                      style={{ display: "inline" }}
+                    >
+                      -
+                    </span>
+                  ) : null}
+                  {renderHighlightedSuggestion(suggestion)}
+                </span>
               )}
             </button>
           );

@@ -19,44 +19,36 @@ async function playFeedback(feedback: () => Promise<void>): Promise<void> {
   }
 }
 
-export function useHaptics(): HapticsResult {
-  const successFeedback: () => Promise<void> = async (): Promise<void> => {
+const HAPTICS_RESULT: HapticsResult = Object.freeze({
+  successFeedback: async (): Promise<void> => {
     await playFeedback(() => {
       return Haptics.notificationAsync(
         Haptics.NotificationFeedbackType.Success,
       );
     });
-  };
-
-  const errorFeedback: () => Promise<void> = async (): Promise<void> => {
+  },
+  errorFeedback: async (): Promise<void> => {
     await playFeedback(() => {
       return Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
     });
-  };
-
-  const lightImpact: () => Promise<void> = async (): Promise<void> => {
+  },
+  lightImpact: async (): Promise<void> => {
     await playFeedback(() => {
       return Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     });
-  };
-
-  const mediumImpact: () => Promise<void> = async (): Promise<void> => {
+  },
+  mediumImpact: async (): Promise<void> => {
     await playFeedback(() => {
       return Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     });
-  };
-
-  const selectionFeedback: () => Promise<void> = async (): Promise<void> => {
+  },
+  selectionFeedback: async (): Promise<void> => {
     await playFeedback(() => {
       return Haptics.selectionAsync();
     });
-  };
+  },
+});
 
-  return {
-    successFeedback,
-    errorFeedback,
-    lightImpact,
-    mediumImpact,
-    selectionFeedback,
-  };
+export function useHaptics(): HapticsResult {
+  return HAPTICS_RESULT;
 }

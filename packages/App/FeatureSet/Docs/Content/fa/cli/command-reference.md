@@ -33,8 +33,9 @@ flowchart LR
 | `--api-key <key>` | کلید API برای همین دستور | `ONEUPTIME_API_KEY`، سپس کلید زمینه |
 | `--url <url>` | نشانی OneUptime شما برای همین دستور | `ONEUPTIME_URL`، سپس URL زمینه |
 | `--context <name>` | زمینهٔ ذخیره‌شده‌ای که این دستور به کار می‌برد | زمینهٔ فعلی |
-| `-o, --output <format>` | `json`، `table` یا `wide` | `table` در ترمینال، `json` در پایپ |
+| `-o, --output <format>` | `json`، `table`، `wide` یا `yaml` | `table` در ترمینال، `json` در پایپ |
 | `--json` | همان `-o json` | |
+| `-q, --quiet` | فقط شناسه‌های منبع را چاپ می‌کند، هر خط یک شناسه | |
 | `--no-color` | بدون رنگ چاپ می‌کند | رنگی، مگر این‌که `NO_COLOR` تنظیم شده باشد |
 | `-V, --version` | نسخهٔ CLI را چاپ می‌کند | |
 | `-h, --help` | راهنمای یک دستور را نشان می‌دهد | |

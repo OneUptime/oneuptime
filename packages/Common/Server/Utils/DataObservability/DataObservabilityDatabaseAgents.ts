@@ -17,9 +17,11 @@ import {
   parseResourceAiAgentPosture,
 } from "../../../Types/ResourceAiAgent/ResourceAiAccess";
 import {
-  DATABASE_AGENT_WORK_VERSION,
+  DATABASE_AGENT_MIN_WORK_VERSION,
+  DATABASE_AGENT_SERVER_WIDE_WORK_VERSION,
   DatabaseAgentDataObservabilityPosture,
   DatabaseAgentEngine,
+  doesDatabaseAgentEngineSupportServerWide,
   getDatabaseAgentEngineOfSystem,
 } from "../../../Utils/DataObservability/DatabaseAgent/DatabaseAgentWork";
 
@@ -44,6 +46,15 @@ const KIND_OF_ENGINE: Readonly<Record<DatabaseAgentEngine, DataStoreKind>> = {
 
 export const DATABASE_AGENT_KINDS: ReadonlyArray<DataStoreKind> =
   Object.values(KIND_OF_ENGINE);
+
+// The kinds a Database Agent can read server-wide without naming one database (#11799).
+export const DATABASE_AGENT_SERVER_WIDE_KINDS: ReadonlyArray<DataStoreKind> = (
+  Object.keys(KIND_OF_ENGINE) as Array<DatabaseAgentEngine>
+)
+  .filter(doesDatabaseAgentEngineSupportServerWide)
+  .map((engine: DatabaseAgentEngine): DataStoreKind => {
+    return KIND_OF_ENGINE[engine];
+  });
 
 export function getDatabaseAgentKindOfEngine(
   engine: DatabaseAgentEngine | null,
@@ -74,6 +85,8 @@ export interface AgentStateInput {
   serverSystem: string | null | undefined;
   agent: ResourceAiAgent | null;
   isAgentOnline: boolean;
+  // Minimum work version required: 1 for a named database, 2 for server-wide MySQL (#11799).
+  minWorkVersion?: number | undefined;
 }
 
 /*
@@ -99,11 +112,10 @@ export function getDatabaseAgentState(
 
   const dataObservability: DatabaseAgentDataObservabilityPosture | null =
     readAgentDataObservability(input.agent);
+  const minWorkVersion: number =
+    input.minWorkVersion ?? DATABASE_AGENT_MIN_WORK_VERSION;
 
-  if (
-    !dataObservability ||
-    dataObservability.workVersion < DATABASE_AGENT_WORK_VERSION
-  ) {
+  if (!dataObservability || dataObservability.workVersion < minWorkVersion) {
     return DataObservabilityAgentState.NeedsUpdate;
   }
 
@@ -112,6 +124,54 @@ export function getDatabaseAgentState(
   }
 
   return DataObservabilityAgentState.Ready;
+}
+
+// Minimum work version a store needs from its Database Agent: v2 for server-wide MySQL, v1 otherwise.
+export function getRequiredDatabaseAgentWorkVersion(data: {
+  kind: string | null | undefined;
+  databaseName: string | null | undefined;
+}): number {
+  const engine: DatabaseAgentEngine | null = getDatabaseAgentEngineOfKind(
+    data.kind,
+  );
+
+  if (
+    engine &&
+    doesDatabaseAgentEngineSupportServerWide(engine) &&
+    !(data.databaseName || "").trim()
+  ) {
+    return DATABASE_AGENT_SERVER_WIDE_WORK_VERSION;
+  }
+
+  return DATABASE_AGENT_MIN_WORK_VERSION;
+}
+
+export interface DatabaseAgentOfServer {
+  server: DatabaseServer;
+  agent: ResourceAiAgent | null;
+  isAgentOnline: boolean;
+  state: DataObservabilityAgentState;
+}
+
+// Whether a store's Database Agent can read this specific store now (named or server-wide).
+export function getDatabaseAgentStateForStore(data: {
+  agentOfServer: DatabaseAgentOfServer | null | undefined;
+  kind: string | null | undefined;
+  databaseName: string | null | undefined;
+}): DataObservabilityAgentState {
+  if (!data.agentOfServer) {
+    return DataObservabilityAgentState.NoAgent;
+  }
+
+  return getDatabaseAgentState({
+    serverSystem: data.agentOfServer.server.dbSystem,
+    agent: data.agentOfServer.agent,
+    isAgentOnline: data.agentOfServer.isAgentOnline,
+    minWorkVersion: getRequiredDatabaseAgentWorkVersion({
+      kind: data.kind,
+      databaseName: data.databaseName,
+    }),
+  });
 }
 
 // What an agent's posture says of Data Observability, read strictly; null from an agent that says nothing.
@@ -127,12 +187,6 @@ export function readAgentDataObservability(
   );
 
   return posture?.dataObservability || null;
-}
-
-export interface DatabaseAgentOfServer {
-  server: DatabaseServer;
-  agent: ResourceAiAgent | null;
-  state: DataObservabilityAgentState;
 }
 
 export default class DataObservabilityDatabaseAgents {
@@ -283,16 +337,18 @@ export default class DataObservabilityDatabaseAgents {
 
       const key: string = server.id.toString().toLowerCase();
       const agent: ResourceAiAgent | null = agents.get(key) || null;
+      const isAgentOnline: boolean = agent
+        ? ResourceAiAgentService.isOnline(agent, now)
+        : false;
 
       byServer.set(key, {
         server,
         agent,
+        isAgentOnline,
         state: getDatabaseAgentState({
           serverSystem: server.dbSystem,
           agent,
-          isAgentOnline: agent
-            ? ResourceAiAgentService.isOnline(agent, now)
-            : false,
+          isAgentOnline,
         }),
       });
     }

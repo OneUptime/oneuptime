@@ -42,7 +42,6 @@ import UserOverrideEdit, {
 } from "Common/Types/OnCallDutyPolicy/UserOverrideEdit";
 import { UserOverrideTimes } from "Common/Types/OnCallDutyPolicy/UserOverrideOverlap";
 import { FormType, ModelField } from "Common/UI/Components/Forms/ModelForm";
-import FormValues from "Common/UI/Components/Forms/Types/FormValues";
 import ModelFormModal from "Common/UI/Components/ModelFormModal/ModelFormModal";
 import { translateCreateAction } from "Common/UI/Components/ModelTable/BaseModelTable";
 import ProjectUtil from "Common/UI/Utils/Project";
@@ -133,6 +132,11 @@ export interface ComponentProps {
   onCallDutyPolicyId?: ObjectID | undefined;
   // What an Add starts on instead of now: a Get cover link's window.
   initialTimes?: { startsAt: Date; endsAt: Date } | undefined;
+  /*
+   * Who "Who is away?" starts as instead of the person signed in: clicking a
+   * shift on the Schedule Timeline or Final Schedule calendar to override it.
+   */
+  initialAwayUserId?: string | undefined;
   onClose: () => void;
   // Saved: the list reads its overrides again.
   onSaved: () => void;
@@ -268,6 +272,7 @@ const UserOverrideFormModal: FunctionComponent<ComponentProps> = (
 
       return getUserOverrideFormFields<OnCallDutyPolicyUserOverride>({
         currentUserId: currentUserId,
+        awayUserId: props.initialAwayUserId,
         editing: saved ? { saved: saved, now: openedAt } : undefined,
         teamLimit: formTeamLimit,
         isKnownOverlap: (values: unknown): boolean => {
@@ -323,6 +328,7 @@ const UserOverrideFormModal: FunctionComponent<ComponentProps> = (
       });
     }, [
       currentUserId,
+      props.initialAwayUserId,
       editTarget?.id,
       props.onCallDutyPolicyId?.toString(),
       teamLimitSignature,
@@ -357,11 +363,18 @@ const UserOverrideFormModal: FunctionComponent<ComponentProps> = (
       modelType={OnCallDutyPolicyUserOverride}
       modelIdToEdit={editTarget ? new ObjectID(editTarget.id) : undefined}
       initialValues={
-        !editTarget && props.initialTimes
-          ? ({
-              startsAt: props.initialTimes.startsAt,
-              endsAt: props.initialTimes.endsAt,
-            } as FormValues<OnCallDutyPolicyUserOverride>)
+        !editTarget && (props.initialTimes || props.initialAwayUserId)
+          ? {
+              ...(props.initialAwayUserId
+                ? { overrideUserId: new ObjectID(props.initialAwayUserId) }
+                : {}),
+              ...(props.initialTimes
+                ? {
+                    startsAt: props.initialTimes.startsAt,
+                    endsAt: props.initialTimes.endsAt,
+                  }
+                : {}),
+            }
           : undefined
       }
       submitButtonText={

@@ -1,4 +1,5 @@
 import { Service as NetworkDeviceServiceType } from "../../../Server/Services/NetworkDeviceService";
+import { SET_ASIDE_PER_CLAIM } from "../../../Server/Utils/Probe/ClaimSetAside";
 import SubscriptionStatus, {
   SubscriptionStatusUtil,
 } from "../../../Types/Billing/SubscriptionStatus";
@@ -62,6 +63,20 @@ type ProjectStatuses = {
 };
 
 /*
+ * The claim holds the rule twice (#12027): in the rows it claims, and in its
+ * steppedOver check for unpollable rows it passed over. Both bind the one
+ * shared list, matching MonitorProbeService.
+ */
+const PREDICATES_IN_CLAIM: number = 2;
+
+function admits(
+  statement: CapturedStatement,
+  project: ProjectStatuses,
+): boolean {
+  return claimAdmitsProject(statement, project, PREDICATES_IN_CLAIM);
+}
+
+/*
  * The claim is ONE statement (issue #7194): `claimedRows` is what it
  * answers, the devices it claimed.
  */
@@ -99,7 +114,7 @@ describe("NetworkDeviceService.claimDevicesForPolling keeps past_due projects po
       const { select } = await captureClaim();
 
       expect(
-        claimAdmitsProject(select, {
+        admits(select, {
           paymentProviderSubscriptionStatus: SubscriptionStatus.Active,
           paymentProviderMeteredSubscriptionStatus: SubscriptionStatus.PastDue,
         }),
@@ -110,7 +125,7 @@ describe("NetworkDeviceService.claimDevicesForPolling keeps past_due projects po
       const { select } = await captureClaim();
 
       expect(
-        claimAdmitsProject(select, {
+        admits(select, {
           paymentProviderSubscriptionStatus: SubscriptionStatus.PastDue,
           paymentProviderMeteredSubscriptionStatus: SubscriptionStatus.PastDue,
         }),
@@ -121,7 +136,7 @@ describe("NetworkDeviceService.claimDevicesForPolling keeps past_due projects po
       const { select } = await captureClaim();
 
       expect(
-        claimAdmitsProject(select, {
+        admits(select, {
           paymentProviderSubscriptionStatus: SubscriptionStatus.Canceled,
           paymentProviderMeteredSubscriptionStatus: SubscriptionStatus.PastDue,
         }),
@@ -144,7 +159,7 @@ describe("NetworkDeviceService.claimDevicesForPolling keeps past_due projects po
           const { select } = await captureClaim();
 
           expect(
-            claimAdmitsProject(select, {
+            admits(select, {
               [column]: status,
               [otherColumn]: SubscriptionStatus.Active,
             } as ProjectStatuses),
@@ -158,7 +173,7 @@ describe("NetworkDeviceService.claimDevicesForPolling keeps past_due projects po
           const { select } = await captureClaim();
 
           expect(
-            claimAdmitsProject(select, {
+            admits(select, {
               [column]: status,
               [otherColumn]: SubscriptionStatus.Active,
             } as ProjectStatuses),
@@ -172,7 +187,7 @@ describe("NetworkDeviceService.claimDevicesForPolling keeps past_due projects po
           const { select } = await captureClaim();
 
           expect(
-            claimAdmitsProject(select, {
+            admits(select, {
               [column]: SubscriptionStatus.PastDue,
               [otherColumn]: status,
             } as ProjectStatuses),
@@ -180,10 +195,12 @@ describe("NetworkDeviceService.claimDevicesForPolling keeps past_due projects po
         },
       );
 
-      test("appears exactly once and binds the shared active list", async () => {
+      test("appears in both the claim and steppedOver check and binds the shared active list", async () => {
         const { select } = await captureClaim();
 
-        expect([...getBoundStatusList(select, column)].sort()).toEqual(
+        expect(
+          [...getBoundStatusList(select, column, PREDICATES_IN_CLAIM)].sort(),
+        ).toEqual(
           [...SubscriptionStatusUtil.getActiveSubscriptionStatuses()].sort(),
         );
       });
@@ -206,7 +223,7 @@ describe("NetworkDeviceService.claimDevicesForPolling keeps past_due projects po
         expect({
           planStatus,
           meteredStatus,
-          admitted: claimAdmitsProject(select, {
+          admitted: admits(select, {
             paymentProviderSubscriptionStatus: planStatus,
             paymentProviderMeteredSubscriptionStatus: meteredStatus,
           }),
@@ -229,10 +246,10 @@ describe("NetworkDeviceService.claimDevicesForPolling keeps past_due projects po
   });
 
   describe("the statement itself", () => {
-    test("binds probeId, now, limit, the active statuses and the minute the next polls count from, in that order", async () => {
+    test("binds probeId, now, limit, the active statuses, the minute the next polls count from, and the set-aside cap, in that order", async () => {
       const { select } = await captureClaim([], 7);
 
-      expect(select.parameters).toHaveLength(5);
+      expect(select.parameters).toHaveLength(6);
       expect(select.parameters[0]).toBe(PROBE_ID.toString());
       expect(select.parameters[1]).toBeInstanceOf(Date);
       expect(select.parameters[2]).toBe(7);
@@ -246,6 +263,7 @@ describe("NetworkDeviceService.claimDevicesForPolling keeps past_due projects po
         ),
       );
       expect((select.parameters[4] as Date).getTime() % 60000).toBe(0);
+      expect(select.parameters[5]).toBe(SET_ASIDE_PER_CLAIM);
     });
 
     test("uses every bound parameter and no unbound placeholder", async () => {
@@ -275,7 +293,7 @@ describe("NetworkDeviceService.claimDevicesForPolling keeps past_due projects po
 
       expect(select.parameters[3]).toEqual([SubscriptionStatus.Trialing]);
       expect(
-        claimAdmitsProject(select, {
+        admits(select, {
           paymentProviderSubscriptionStatus: SubscriptionStatus.Active,
           paymentProviderMeteredSubscriptionStatus: null,
         }),
@@ -312,35 +330,45 @@ describe("NetworkDeviceService.claimDevicesForPolling keeps past_due projects po
      * The claim, then the set-aside of the due devices nothing may poll
      * (setAsideUnpollable) - which never claims anything itself.
      */
-    test("returns nothing when nothing is due, and still sets aside what nothing may poll", async () => {
-      const { statements, claimed } = await captureClaim([]);
+    test("returns nothing when nothing is due, and sets aside only when steppedOver is true", async () => {
+      const { statements: idleStatements, claimed: idleClaimed } =
+        await captureClaim([{ _id: null, steppedOver: false }]);
+
+      expect(idleStatements).toHaveLength(1);
+      expect(idleClaimed).toEqual([]);
+
+      const { statements, claimed } = await captureClaim([
+        { _id: null, steppedOver: true },
+      ]);
 
       expect(statements).toHaveLength(2);
       expect(normalizeSql(statements[1]!.sql)).toContain('"unpollable"');
       expect(claimed).toEqual([]);
     });
 
-    test("claims and advances the due devices in the same one statement", async () => {
+    test("claims and advances the due devices in the same one statement without running set-aside when steppedOver is false", async () => {
       const firstId: string = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
       const secondId: string = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 
       const { statements, claimed } = await captureClaim([
-        { _id: firstId },
-        { _id: secondId },
+        { _id: firstId, steppedOver: false },
+        { _id: secondId, steppedOver: false },
       ]);
 
       /*
        * The claim and the advance are one statement: nothing comes back to
-       * Node between the two. The set-aside after it is a statement of its
-       * own, which claims nothing.
+       * Node between the two, and no set-aside runs when nothing unpollable
+       * was stepped over.
        */
-      expect(statements).toHaveLength(2);
+      expect(statements).toHaveLength(1);
 
       const sql: string = normalizeSql(statements[0]!.sql);
 
       expect(sql).toContain('UPDATE "NetworkDevice" AS device');
       expect(sql).toContain('RETURNING device."_id"');
-      expect(sql).toContain('SELECT "_id" FROM "claimed"');
+      expect(sql).toContain(
+        'SELECT c."_id", f."steppedOver" FROM "flags" f LEFT JOIN "claimed" c ON true',
+      );
       expectPlaceholdersMatchParameters(statements[0]!);
 
       expect(

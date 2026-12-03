@@ -17,7 +17,9 @@ import SnmpV3NotificationProcessor, {
 import SnmpV3UserTable from "../Utils/Snmp/V3/SnmpV3UserTable";
 import SnmpTrapRefusals from "../Utils/Snmp/V3/SnmpTrapRefusals";
 import URL from "Common/Types/API/URL";
+import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPMethod from "Common/Types/API/HTTPMethod";
+import HTTPResponse from "Common/Types/API/HTTPResponse";
 import { JSONObject } from "Common/Types/JSON";
 import SnmpTrap, {
   SnmpTrapVarbind,
@@ -91,6 +93,14 @@ const SNMP_TRAP_OID_VARBIND: string = "1.3.6.1.6.3.1.1.4.1.0";
  * use).
  */
 const FORWARD_REQUEST_TIMEOUT_MS: number = 30000;
+
+/*
+ * A forward that fails fast is sent again, twice: OneUptime answers 503 when
+ * it could not queue a trap (with a Retry-After the retry waits for), and
+ * refuses connections while it restarts, and neither lasts.
+ * forwardToOneUptime says why a forward that timed out is not sent again.
+ */
+export const FORWARD_REQUEST_RETRIES: number = 2;
 
 // How long SNMPv3 datagrams wait for the first set of users, and how many.
 export const USERS_LOAD_WAIT_MS: number = 60 * 1000;
@@ -787,17 +797,48 @@ export default class SnmpTrapReceiver {
       "/probe/snmp-trap",
     );
 
-    await API.fetch<JSONObject>({
-      method: HTTPMethod.POST,
-      url: ingestUrl,
-      data: {
-        ...ProbeAPIRequest.getDefaultRequestBody(),
-        snmpTrap: trap as unknown as JSONObject,
-      },
-      options: ProbeAPIRequest.getDefaultRequestOptions(ingestUrl, {
-        timeout: FORWARD_REQUEST_TIMEOUT_MS,
-      }),
-    });
+    const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
+      await API.fetch<JSONObject>({
+        method: HTTPMethod.POST,
+        url: ingestUrl,
+        data: {
+          ...ProbeAPIRequest.getDefaultRequestBody(),
+          snmpTrap: trap as unknown as JSONObject,
+        },
+        options: {
+          ...ProbeAPIRequest.getDefaultRequestOptions(ingestUrl, {
+            timeout: FORWARD_REQUEST_TIMEOUT_MS,
+          }),
+          retries: FORWARD_REQUEST_RETRIES,
+          exponentialBackoff: true,
+          retryOnlyOnRetryableErrors: true,
+          /*
+           * The retries get no more time, waits included, than one attempt
+           * does. An attempt that timed out may have been queued all the
+           * same - OneUptime took the trap and was slow to say so - and
+           * sending it again would record it twice. Such an attempt has used
+           * up the budget by itself, so it is never sent again. A failure
+           * that comes back fast - a 503, a connection refused while
+           * OneUptime restarts - leaves nearly all of the budget, and is
+           * retried.
+           */
+          totalTimeoutInMs: FORWARD_REQUEST_TIMEOUT_MS,
+        },
+      });
+
+    /*
+     * An error answer is returned, not thrown: OneUptime did not record the
+     * trap. Before this was checked, a 503 passed for a recorded trap and the
+     * trap was lost without a word. Thrown here, it is logged where every
+     * failed forward is (forward()). A trap that still fails is not kept to
+     * send again: under a trap storm that would grow memory without bound
+     * while OneUptime is unreachable.
+     */
+    if (response instanceof HTTPErrorResponse) {
+      throw new Error(
+        `OneUptime did not record the trap ${trap.trapOid} from ${trap.sourceIpAddress}: it answered HTTP ${response.statusCode}${response.message ? ` (${response.message})` : ""}.`,
+      );
+    }
   }
 
   public static parseNotification(notification: JSONObject): SnmpTrap | null {

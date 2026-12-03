@@ -2,6 +2,7 @@ import GlobalConfig, {
   EmailServerType,
 } from "Common/Models/DatabaseModels/GlobalConfig";
 import GlobalConfigService from "Common/Server/Services/GlobalConfigService";
+import NotificationGlobalConfigCacheGeneration from "Common/Server/Utils/Notification/NotificationGlobalConfigCacheGeneration";
 import DataSourceEgressGuard from "Common/Server/Utils/DataSource/EgressGuard";
 import Hostname from "Common/Types/API/Hostname";
 import URL from "Common/Types/API/URL";
@@ -28,6 +29,7 @@ import type Twilio from "twilio";
 import {
   getEmailServerType,
   getGlobalSMTPConfig,
+  getTelegramConfig,
   getTwilioConfig,
   invalidateGlobalConfigCache,
 } from "../../FeatureSet/Notification/Config";
@@ -75,11 +77,13 @@ describe("Notification pooling and caching (#11749)", () => {
 
   beforeEach(() => {
     invalidateGlobalConfigCache();
+    NotificationGlobalConfigCacheGeneration.clear();
     TwilioHttpClient.destroyPooledClientsAndAgents();
   });
 
   afterEach(async () => {
     invalidateGlobalConfigCache();
+    NotificationGlobalConfigCacheGeneration.clear();
     await TransporterPool.cleanup();
     TwilioHttpClient.destroyPooledClientsAndAgents();
 
@@ -148,6 +152,150 @@ describe("Notification pooling and caching (#11749)", () => {
     invalidateGlobalConfigCache();
     await getEmailServerType();
     expect(findSpy).toHaveBeenCalledTimes(2);
+  });
+
+  test("Notification/Config invalidates cache immediately on local GlobalConfig updates and cross-replica generation bumps", async () => {
+    process.env["NOTIFICATION_GLOBAL_CONFIG_CACHE_TTL_MS"] = "60000";
+
+    let currentPassword: string = "password-v1";
+    let currentBotToken: string = "111111:bot-token-v1";
+
+    const findSpy: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(GlobalConfigService, "findOneBy")
+      .mockImplementation(async (): Promise<GlobalConfig> => {
+        return Object.assign(new GlobalConfig(), {
+          emailServerType: EmailServerType.CustomSMTP,
+          smtpHost: new Hostname("smtp.cached.example.com"),
+          smtpPort: new Port(587),
+          smtpUsername: "user",
+          smtpPassword: currentPassword,
+          isSMTPSecure: true,
+          smtpFromEmail: new Email("alerts@example.com"),
+          smtpFromName: "OneUptime",
+          telegramBotToken: currentBotToken,
+        });
+      });
+
+    // Prime cache with v1 credentials.
+    expect((await getGlobalSMTPConfig())?.password).toBe("password-v1");
+    expect((await getTelegramConfig()).botToken).toBe("111111:bot-token-v1");
+    expect(findSpy).toHaveBeenCalledTimes(1);
+
+    // Local process update via GlobalConfigService.onUpdateSuccess invalidates immediately.
+    currentPassword = "password-v2";
+    const hooks: {
+      onUpdateSuccess: (
+        onUpdate: unknown,
+        ids: Array<ObjectID>,
+      ) => Promise<unknown>;
+    } = GlobalConfigService as unknown as {
+      onUpdateSuccess: (
+        onUpdate: unknown,
+        ids: Array<ObjectID>,
+      ) => Promise<unknown>;
+    };
+    jest
+      .spyOn(GlobalConfigService, "forgetServerSendingHealthOf")
+      .mockResolvedValue(undefined);
+
+    await hooks.onUpdateSuccess(
+      {
+        updateBy: {
+          query: { _id: ObjectID.getZeroObjectID().toString() },
+          data: { smtpPassword: "password-v2" },
+          props: { isRoot: true },
+        },
+        carryForward: null,
+      },
+      [ObjectID.getZeroObjectID()],
+    );
+
+    expect((await getGlobalSMTPConfig())?.password).toBe("password-v2");
+    expect(findSpy).toHaveBeenCalledTimes(2);
+
+    // Cross-replica invalidation: remote pod bumps CacheGenerations token.
+    const genSpy: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(NotificationGlobalConfigCacheGeneration, "get")
+      .mockResolvedValue("remote-gen-1");
+
+    await getTelegramConfig();
+    expect(findSpy).toHaveBeenCalledTimes(3);
+
+    // Same generation reuses cache.
+    await getTelegramConfig();
+    expect(findSpy).toHaveBeenCalledTimes(3);
+
+    // Generation changed on remote pod -> immediate fresh read.
+    currentBotToken = "222222:bot-token-v2";
+    genSpy.mockResolvedValue("remote-gen-2");
+
+    expect((await getTelegramConfig()).botToken).toBe("222222:bot-token-v2");
+    expect(findSpy).toHaveBeenCalledTimes(4);
+  });
+
+  test("TransporterPool sets explicit greetingTimeout/socketTimeout and bounds acquireConnection waiter timeout", async () => {
+    jest
+      .spyOn(DataSourceEgressGuard, "assertHostnameAllowed")
+      .mockResolvedValue([{ address: "93.184.216.34", family: 4 }]);
+
+    const createTransportSpy: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(nodemailer, "createTransport")
+      .mockImplementation(() => {
+        return {
+          sendMail: jest.fn(),
+          close: jest.fn(),
+        } as never;
+      });
+
+    const server: EmailServer = makeProjectServer("99");
+    await TransporterPool.getTransporter(server, {});
+
+    expect(createTransportSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        connectionTimeout: 60_000,
+        greetingTimeout: 30_000,
+        socketTimeout: 60_000,
+      }),
+    );
+
+    // Also verify OAuth transporter sets explicit greetingTimeout and socketTimeout.
+    jest
+      .spyOn(SMTPOAuthService, "getAccessToken")
+      .mockResolvedValue("oauth-token-1");
+    const oauthServer: EmailServer = makeProjectServer("98", {
+      authType: SMTPAuthenticationType.OAuth,
+      password: undefined,
+      clientId: "cid",
+      clientSecret: "csec",
+      tokenUrl: URL.fromString("https://login.example.com/token"),
+      scope: "https://outlook.office365.com/.default",
+      oauthProviderType: OAuthProviderType.ClientCredentials,
+    });
+    await TransporterPool.getTransporter(oauthServer, {});
+
+    expect(createTransportSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        connectionTimeout: 60_000,
+        greetingTimeout: 30_000,
+        socketTimeout: 60_000,
+      }),
+    );
+
+    // Fill all 100 concurrent connection slots, then verify waiter times out cleanly.
+    const slotServer: EmailServer = makeProjectServer("97");
+    for (let i: number = 0; i < 100; i++) {
+      await TransporterPool.acquireConnection(slotServer, 1_000);
+    }
+
+    await expect(
+      TransporterPool.acquireConnection(slotServer, 30),
+    ).rejects.toThrow(/Timed out after 30ms waiting for an available SMTP/);
+
+    // Releasing one slot allows a subsequent acquire to succeed immediately.
+    TransporterPool.releaseConnection(slotServer);
+    await expect(
+      TransporterPool.acquireConnection(slotServer, 100),
+    ).resolves.toBeUndefined();
   });
 
   test("TransporterPool caches DNS egress checks on pool hits, bounds pools with LRU eviction, and pools/closes OAuth transporters", async () => {

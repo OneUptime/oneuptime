@@ -197,9 +197,11 @@ describe("the steps name the app's own screens", () => {
     expect(group).toContain("onValueChange={handleCriticalAlertsToggle}");
   });
 
-  test("Alarm sound sits in the same group, shown once the switch is on", () => {
+  test("Alarm Sound sits in the same group, shown once the switch is on", () => {
     const group: string = notificationsGroup();
-    const shownWhenOn: number = group.indexOf("{criticalAlerts.isEnabled ? (");
+    const shownWhenOn: number = group.indexOf(
+      "{criticalAlerts.isSupported && criticalAlerts.isEnabled ? (",
+    );
     const row: number = group.indexOf(
       `title="${MOBILE_APP_LABELS.alarmSoundRow}"`,
     );
@@ -405,7 +407,7 @@ describe("the steps follow what the app does on each platform", () => {
 
   test("once it is on: the alarm is chosen in the app, and the test notification plays it", () => {
     expect(filled(CRITICAL_ALERT_ONCE_ON)).toBe(
-      "Once it's on, choose the alarm sound for on-call pages under Settings > Notifications > Alarm sound.",
+      "Once it's on, choose the alarm sound for on-call pages under Settings > Notifications > Alarm Sound.",
     );
     expect(CRITICAL_ALERT_HOW_TO_HEAR_IT).toBe(
       "To hear it, silence the phone and send it a Test Notification from this list.",

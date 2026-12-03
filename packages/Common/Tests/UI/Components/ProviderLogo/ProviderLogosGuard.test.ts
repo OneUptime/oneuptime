@@ -243,6 +243,10 @@ const SVG_DATA_URLS_KEPT: ReadonlyArray<KeptOnPurpose> = [
     file: "packages/Common/UI/Components/QR/QRCodeImage.ts",
     why: "a QR code a camera reads (two-factor setup, Telegram's verification): a picture of data, not an icon, sharp at any size as an SVG (#6638)",
   },
+  {
+    file: "packages/App/FeatureSet/Dashboard/src/Components/FormBuilder/FormShareEmbedSection.tsx",
+    why: "decodes the QR code SVG data URL produced by QRCodeImage so a user can download the form's QR code as an SVG file; never draws an icon",
+  },
 ];
 
 // Drawings a frontend keeps in several colours on purpose.

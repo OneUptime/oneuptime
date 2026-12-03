@@ -81,6 +81,19 @@ import {
   createRecordPageSearchProvider,
   loadOpenRecordTitle,
 } from "./RecordPageSearchProvider";
+import {
+  getRecentRecordCommandId,
+  readRecentRecords,
+  RecentPaletteRecord,
+  writeRecentRecord,
+} from "./RecentRecords";
+import {
+  DashboardLanguage,
+  SUPPORTED_DASHBOARD_LANGUAGES,
+} from "Common/Types/Dashboard/DashboardLanguage";
+import { switchDashboardLanguage } from "../../Utils/DashboardLanguageSwitch";
+import GlobalConfigUtil from "Common/UI/Utils/GlobalConfig";
+import UserLanguageUtil from "Common/UI/Utils/UserLanguage";
 import { useProductFeedbackSettings } from "Common/UI/Utils/ProductFeedback";
 import { ProductFeedbackSettings } from "Common/Types/ProductFeedback/ProductFeedback";
 import { getMobileAppOffer } from "Common/Types/HelpAndSupport/HelpAndSupport";
@@ -189,6 +202,7 @@ import React, {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import { useTranslation } from "react-i18next";
@@ -455,6 +469,8 @@ export interface ComponentProps {
    */
   projects?: Array<Project> | undefined;
   onProjectSelected?: ((project: Project) => void) | undefined;
+  /** Opens the Create New Project modal when triggered from the palette. */
+  onCreateProject?: (() => void) | undefined;
 }
 
 /*
@@ -469,6 +485,7 @@ function createEntitySearchProvider<
   modelType: { new (): TBaseModel };
   sectionTitle: string;
   onNavigate: () => void;
+  onRecordOpened?: ((record: RecentPaletteRecord) => void) | undefined;
 }): PaletteSearchProvider {
   return {
     id: data.spec.id,
@@ -500,19 +517,35 @@ function createEntitySearchProvider<
             continue;
           }
 
+          const recordId: string = `${data.spec.id}-${modelId}`;
+          const route: Route = RouteUtil.populateRouteParams(
+            RouteMap[data.spec.viewPageMap] as Route,
+            { modelId: new ObjectID(modelId) },
+          );
+          const recordSnapshot: RecentPaletteRecord = {
+            id: recordId,
+            title,
+            routePath: route.toString(),
+            icon: data.spec.icon,
+            iconColor: data.spec.iconColor,
+            kindTitle: data.sectionTitle,
+          };
+
           results.push({
-            id: `${data.spec.id}-${modelId}`,
+            id: recordId,
             title,
             icon: data.spec.icon,
             iconColor: data.spec.iconColor,
+            recentCommandId: getRecentRecordCommandId(recordId),
             onSelect: () => {
+              data.onRecordOpened?.(recordSnapshot);
               data.onNavigate();
-              Navigation.navigate(
-                RouteUtil.populateRouteParams(
-                  RouteMap[data.spec.viewPageMap] as Route,
-                  { modelId: new ObjectID(modelId) },
-                ),
-              );
+              Navigation.navigate(route);
+            },
+            onOpenInNewTab: () => {
+              data.onRecordOpened?.(recordSnapshot);
+              data.onNavigate();
+              Navigation.navigate(route, { openInNewTab: true });
             },
           });
         }
@@ -537,6 +570,7 @@ function createEntitySearchProvider<
 export function createMemberSearchProvider(data: {
   sectionTitle: string;
   onNavigate: () => void;
+  onRecordOpened?: ((record: RecentPaletteRecord) => void) | undefined;
 }): PaletteSearchProvider {
   return {
     id: "members",
@@ -552,20 +586,37 @@ export function createMemberSearchProvider(data: {
 
       return members.map(
         (member: ProjectMemberSearchMatch): PaletteSearchResult => {
+          const recordId: string = `members-${member.userId}`;
+          const title: string = member.name || member.email || "";
+          const route: Route = RouteUtil.populateRouteParams(
+            RouteMap[PageMap.USER_VIEW] as Route,
+            { modelId: new ObjectID(member.userId) },
+          );
+          const recordSnapshot: RecentPaletteRecord = {
+            id: recordId,
+            title,
+            routePath: route.toString(),
+            icon: IconProp.User,
+            iconColor: "blue",
+            kindTitle: data.sectionTitle,
+          };
+
           return {
-            id: `members-${member.userId}`,
-            title: member.name || member.email || "",
+            id: recordId,
+            title,
             description: member.name && member.email ? member.email : undefined,
             icon: IconProp.User,
             iconColor: "blue",
+            recentCommandId: getRecentRecordCommandId(recordId),
             onSelect: () => {
+              data.onRecordOpened?.(recordSnapshot);
               data.onNavigate();
-              Navigation.navigate(
-                RouteUtil.populateRouteParams(
-                  RouteMap[PageMap.USER_VIEW] as Route,
-                  { modelId: new ObjectID(member.userId) },
-                ),
-              );
+              Navigation.navigate(route);
+            },
+            onOpenInNewTab: () => {
+              data.onRecordOpened?.(recordSnapshot);
+              data.onNavigate();
+              Navigation.navigate(route, { openInNewTab: true });
             },
           };
         },
@@ -596,23 +647,26 @@ export function createDocsSearchProvider(data: {
 
       return hits.map(
         (hit: DocsSearchHit, index: number): PaletteSearchResult => {
+          const openDoc: () => void = (): void => {
+            data.onNavigate();
+            // Which docs page Search sent the person to (#7207).
+            recordDocsLinkOpened({
+              href: hit.url,
+              source: DocsLinkSource.Search,
+            });
+            Navigation.navigate(URL.fromString(hit.url), {
+              openInNewTab: true,
+            });
+          };
+
           return {
             id: `docs-${index}-${hit.url}`,
             title: hit.title,
             description: hit.where,
             icon: IconProp.Book,
             iconColor: "indigo",
-            onSelect: () => {
-              data.onNavigate();
-              // Which docs page Search sent the person to (#7207).
-              recordDocsLinkOpened({
-                href: hit.url,
-                source: DocsLinkSource.Search,
-              });
-              Navigation.navigate(URL.fromString(hit.url), {
-                openInNewTab: true,
-              });
-            },
+            onSelect: openDoc,
+            onOpenInNewTab: openDoc,
           };
         },
       );
@@ -656,6 +710,39 @@ const DashboardCommandPalette: FunctionComponent<ComponentProps> = (
    */
   const isMobileAppOffered: boolean =
     getMobileAppOffer(useHelpAndSupport()) !== null;
+
+  const [canCreateProject, setCanCreateProject] = useState<boolean>(true);
+  const hasCheckedCreateProjectRef: React.MutableRefObject<boolean> =
+    useRef<boolean>(false);
+
+  useEffect(() => {
+    if (
+      !isOpen ||
+      !props.onCreateProject ||
+      hasCheckedCreateProjectRef.current
+    ) {
+      return;
+    }
+
+    hasCheckedCreateProjectRef.current = true;
+
+    if (User.isMasterAdmin()) {
+      setCanCreateProject(true);
+      return;
+    }
+
+    if (typeof GlobalConfigUtil.fetchVars !== "function") {
+      return;
+    }
+
+    GlobalConfigUtil.fetchVars()
+      .then((vars: { disableUserProjectCreation: boolean }) => {
+        setCanCreateProject(!vars.disableUserProjectCreation);
+      })
+      .catch(() => {
+        setCanCreateProject(true);
+      });
+  }, [isOpen, props.onCreateProject]);
 
   const closePalette: () => void = useCallback((): void => {
     setIsOpen(false);
@@ -852,8 +939,14 @@ const DashboardCommandPalette: FunctionComponent<ComponentProps> = (
    * carries a ":param" placeholder (no project selected) — same guard the
    * breadcrumbs use. Closes the palette first so navigation feels instant.
    */
-  const navigateToPageMap: (pageMap: PageMap) => void = useCallback(
-    (pageMap: PageMap): void => {
+  const navigateToPageMap: (
+    pageMap: PageMap,
+    options?: { openInNewTab?: boolean | undefined },
+  ) => void = useCallback(
+    (
+      pageMap: PageMap,
+      options?: { openInNewTab?: boolean | undefined },
+    ): void => {
       const populated: Route = RouteUtil.populateRouteParams(
         RouteMap[pageMap] as Route,
       );
@@ -861,7 +954,11 @@ const DashboardCommandPalette: FunctionComponent<ComponentProps> = (
         return;
       }
       closePalette();
-      Navigation.navigate(populated);
+      if (options?.openInNewTab) {
+        Navigation.navigate(populated, { openInNewTab: true });
+      } else {
+        Navigation.navigate(populated);
+      }
     },
     [closePalette],
   );
@@ -872,8 +969,14 @@ const DashboardCommandPalette: FunctionComponent<ComponentProps> = (
    * Chosen on that list already, the address is replaced rather than added
    * to, so Back still leaves the list once the form is closed.
    */
-  const navigateToListCreateForm: (pageMap: PageMap) => void = useCallback(
-    (pageMap: PageMap): void => {
+  const navigateToListCreateForm: (
+    pageMap: PageMap,
+    options?: { openInNewTab?: boolean | undefined },
+  ) => void = useCallback(
+    (
+      pageMap: PageMap,
+      options?: { openInNewTab?: boolean | undefined },
+    ): void => {
       const populated: Route = RouteUtil.populateRouteParams(
         RouteMap[pageMap] as Route,
       );
@@ -881,10 +984,16 @@ const DashboardCommandPalette: FunctionComponent<ComponentProps> = (
         return;
       }
       closePalette();
-      Navigation.navigate(
-        new Route(`${populated.toString()}${CREATE_FORM_QUERY_STRING}`),
-        { replace: Navigation.isOnThisPage(populated) },
+      const targetRoute: Route = new Route(
+        `${populated.toString()}${CREATE_FORM_QUERY_STRING}`,
       );
+      if (options?.openInNewTab) {
+        Navigation.navigate(targetRoute, { openInNewTab: true });
+      } else {
+        Navigation.navigate(targetRoute, {
+          replace: Navigation.isOnThisPage(populated),
+        });
+      }
     },
     [closePalette],
   );
@@ -895,11 +1004,33 @@ const DashboardCommandPalette: FunctionComponent<ComponentProps> = (
    * every page.
    */
   let commands: Array<PaletteCommand> = [];
-  let searchProviders: Array<PaletteSearchProvider> | undefined = undefined;
 
   const currentProjectId: string =
     ProjectUtil.getCurrentProjectId()?.toString() || "";
   const hasProjectSelected: boolean = currentProjectId.length > 0;
+
+  const heldPermissions: HeldPermissions = isOpen
+    ? PermissionGate.getHeldPermissions()
+    : {
+        allowed: [],
+        allowedProjectWide: [],
+        blocked: [],
+        blockedForSomeLabels: [],
+      };
+  const isMasterAdmin: boolean = isOpen ? User.isMasterAdmin() : false;
+
+  const currentProjectIdRef: React.MutableRefObject<string> =
+    useRef<string>(currentProjectId);
+  currentProjectIdRef.current = currentProjectId;
+
+  const recordOpenedRecord: (record: RecentPaletteRecord) => void = useCallback(
+    (record: RecentPaletteRecord): void => {
+      if (currentProjectIdRef.current) {
+        writeRecentRecord(currentProjectIdRef.current, record);
+      }
+    },
+    [],
+  );
 
   // What the page rows are built from, while the palette is open.
   let pageCatalogEntries: Array<PaletteNavigationCatalogEntry> = [];
@@ -997,6 +1128,12 @@ const DashboardCommandPalette: FunctionComponent<ComponentProps> = (
               closePalette();
               Navigation.navigate(new Route(descriptor.routePath));
             },
+            onOpenInNewTab: () => {
+              closePalette();
+              Navigation.navigate(new Route(descriptor.routePath), {
+                openInNewTab: true,
+              });
+            },
           };
         },
       );
@@ -1005,10 +1142,6 @@ const DashboardCommandPalette: FunctionComponent<ComponentProps> = (
      * --- actions ----------------------------------------------------------
      * What the user holds, and what a team of theirs blocks.
      */
-    const heldPermissions: HeldPermissions =
-      PermissionGate.getHeldPermissions();
-    const isMasterAdmin: boolean = User.isMasterAdmin();
-
     const visibleActionIds: Array<PaletteActionId> =
       withoutActionsOfProductsOff(
         getVisibleActionIds({
@@ -1068,6 +1201,9 @@ const DashboardCommandPalette: FunctionComponent<ComponentProps> = (
         onSelect: () => {
           navigateToListCreateForm(listAction.page);
         },
+        onOpenInNewTab: () => {
+          navigateToListCreateForm(listAction.page, { openInNewTab: true });
+        },
       };
     }
 
@@ -1083,6 +1219,9 @@ const DashboardCommandPalette: FunctionComponent<ComponentProps> = (
         onSelect: () => {
           navigateToPageMap(PageMap.INCIDENT_CREATE);
         },
+        onOpenInNewTab: () => {
+          navigateToPageMap(PageMap.INCIDENT_CREATE, { openInNewTab: true });
+        },
       },
       "action-create-monitor": {
         id: "action-create-monitor",
@@ -1094,6 +1233,9 @@ const DashboardCommandPalette: FunctionComponent<ComponentProps> = (
         onSelect: () => {
           navigateToPageMap(PageMap.MONITOR_CREATE);
         },
+        onOpenInNewTab: () => {
+          navigateToPageMap(PageMap.MONITOR_CREATE, { openInNewTab: true });
+        },
       },
       "action-create-alert": {
         id: "action-create-alert",
@@ -1104,6 +1246,9 @@ const DashboardCommandPalette: FunctionComponent<ComponentProps> = (
         keywords: ["new", "add"],
         onSelect: () => {
           navigateToPageMap(PageMap.ALERT_CREATE);
+        },
+        onOpenInNewTab: () => {
+          navigateToPageMap(PageMap.ALERT_CREATE, { openInNewTab: true });
         },
       },
       "action-create-scheduled-maintenance": {
@@ -1119,6 +1264,11 @@ const DashboardCommandPalette: FunctionComponent<ComponentProps> = (
         onSelect: () => {
           navigateToPageMap(PageMap.SCHEDULED_MAINTENANCE_EVENT_CREATE);
         },
+        onOpenInNewTab: () => {
+          navigateToPageMap(PageMap.SCHEDULED_MAINTENANCE_EVENT_CREATE, {
+            openInNewTab: true,
+          });
+        },
       },
       "action-create-announcement": {
         id: "action-create-announcement",
@@ -1132,6 +1282,11 @@ const DashboardCommandPalette: FunctionComponent<ComponentProps> = (
         keywords: ["new", "add", "status page", "post"],
         onSelect: () => {
           navigateToPageMap(PageMap.ANNOUNCEMENT_CREATE);
+        },
+        onOpenInNewTab: () => {
+          navigateToPageMap(PageMap.ANNOUNCEMENT_CREATE, {
+            openInNewTab: true,
+          });
         },
       },
       "action-toggle-theme": {
@@ -1288,6 +1443,9 @@ const DashboardCommandPalette: FunctionComponent<ComponentProps> = (
         onSelect: () => {
           navigateToPageMap(PageMap.ACTIVE_INCIDENTS);
         },
+        onOpenInNewTab: () => {
+          navigateToPageMap(PageMap.ACTIVE_INCIDENTS, { openInNewTab: true });
+        },
       },
       "action-my-on-call-policies": {
         id: "action-my-on-call-policies",
@@ -1301,6 +1459,11 @@ const DashboardCommandPalette: FunctionComponent<ComponentProps> = (
         keywords: ["duty", "escalation", "schedule"],
         onSelect: () => {
           navigateToPageMap(PageMap.MY_ON_CALL_POLICIES);
+        },
+        onOpenInNewTab: () => {
+          navigateToPageMap(PageMap.MY_ON_CALL_POLICIES, {
+            openInNewTab: true,
+          });
         },
       },
       "action-project-invitations": {
@@ -1316,6 +1479,11 @@ const DashboardCommandPalette: FunctionComponent<ComponentProps> = (
         onSelect: () => {
           navigateToPageMap(PageMap.PROJECT_INVITATIONS);
         },
+        onOpenInNewTab: () => {
+          navigateToPageMap(PageMap.PROJECT_INVITATIONS, {
+            openInNewTab: true,
+          });
+        },
       },
       "action-admin-dashboard": {
         id: "action-admin-dashboard",
@@ -1327,6 +1495,10 @@ const DashboardCommandPalette: FunctionComponent<ComponentProps> = (
         onSelect: () => {
           closePalette();
           Navigation.navigate(ADMIN_DASHBOARD_URL);
+        },
+        onOpenInNewTab: () => {
+          closePalette();
+          Navigation.navigate(ADMIN_DASHBOARD_URL, { openInNewTab: true });
         },
       },
       "action-log-out": {
@@ -1460,146 +1632,330 @@ const DashboardCommandPalette: FunctionComponent<ComponentProps> = (
         },
       );
 
+    /*
+     * --- explicit Theme, Switch Language & Create Project quick commands ---
+     * Search-only so browse mode stays calm while power users can jump
+     * straight to Light / Dark / System theme, any supported language, or
+     * creating a new project from Cmd/Ctrl+K.
+     */
+    const directThemeCommands: Array<PaletteCommand> = [
+      {
+        id: "action-theme-light",
+        title: t("commandPalette.actions.themeLight", "Theme: Light"),
+        icon: IconProp.Sun,
+        iconColor: "indigo",
+        category: actionsCategory,
+        keywords: ["theme", "light", "mode", "appearance", "bright"],
+        isSearchOnly: true,
+        searchPriority: PALETTE_SEARCH_PRIORITY.action,
+        onSelect: () => {
+          ThemeUtil.setPreference(ThemePreference.Light);
+        },
+      },
+      {
+        id: "action-theme-dark",
+        title: t("commandPalette.actions.themeDark", "Theme: Dark"),
+        icon: IconProp.Moon,
+        iconColor: "indigo",
+        category: actionsCategory,
+        keywords: ["theme", "dark", "mode", "appearance", "night"],
+        isSearchOnly: true,
+        searchPriority: PALETTE_SEARCH_PRIORITY.action,
+        onSelect: () => {
+          ThemeUtil.setPreference(ThemePreference.Dark);
+        },
+      },
+      {
+        id: "action-theme-system",
+        title: t("commandPalette.actions.themeSystem", "Theme: System"),
+        icon: IconProp.ComputerDesktop,
+        iconColor: "indigo",
+        category: actionsCategory,
+        keywords: ["theme", "system", "device", "auto", "mode", "appearance"],
+        isSearchOnly: true,
+        searchPriority: PALETTE_SEARCH_PRIORITY.action,
+        onSelect: () => {
+          ThemeUtil.setPreference(ThemePreference.System);
+        },
+      },
+    ];
+
+    const languageCommands: Array<PaletteCommand> =
+      SUPPORTED_DASHBOARD_LANGUAGES.map(
+        (lang: DashboardLanguage): PaletteCommand => {
+          return {
+            id: `action-switch-language-${lang.code.toLowerCase()}`,
+            title: translator.translateTemplate(
+              "Switch language: {{language}}",
+              {
+                language: lang.nativeName,
+              },
+            ),
+            keywords: [
+              "language",
+              "locale",
+              "translate",
+              "switch language",
+              lang.nativeName,
+              lang.englishName,
+              lang.code,
+            ],
+            icon: IconProp.Language,
+            iconColor: "indigo",
+            category: accountCategory,
+            isSearchOnly: true,
+            searchPriority: PALETTE_SEARCH_PRIORITY.action,
+            onSelect: () => {
+              closePalette();
+              if (i18n && typeof i18n.changeLanguage === "function") {
+                switchDashboardLanguage(i18n, lang.code)
+                  .then(() => {
+                    return UserLanguageUtil.saveSignedInUserLanguage(lang.code);
+                  })
+                  .catch((): void => {
+                    // Best-effort switch and persistence.
+                  });
+              }
+            },
+          };
+        },
+      );
+
+    const createProjectCommands: Array<PaletteCommand> =
+      props.onCreateProject && canCreateProject
+        ? [
+            {
+              id: "action-create-project",
+              title:
+                translator.translateText("Create New Project") ||
+                "Create New Project",
+              keywords: [
+                "create project",
+                "new project",
+                "add project",
+                "workspace",
+              ],
+              icon: IconProp.Add,
+              iconColor: "indigo",
+              category: projectsCategory,
+              isSearchOnly: true,
+              searchPriority: PALETTE_SEARCH_PRIORITY.action,
+              onSelect: () => {
+                closePalette();
+                props.onCreateProject?.();
+              },
+            },
+          ]
+        : [];
+
+    /*
+     * --- recently opened records (scoped per project) ----------------------
+     * Stored when the user opens a monitor, incident, alert, status page, user
+     * or other entity through Search so they appear in Recents on empty query.
+     */
+    const recentRecordCommands: Array<PaletteCommand> = hasProjectSelected
+      ? readRecentRecords(currentProjectId).map(
+          (record: RecentPaletteRecord): PaletteCommand => {
+            return {
+              id: getRecentRecordCommandId(record.id),
+              title: record.title,
+              breadcrumb: [record.kindTitle],
+              icon: record.icon,
+              iconColor: record.iconColor,
+              category: record.kindTitle,
+              isSearchOnly: true,
+              searchPriority: PALETTE_SEARCH_PRIORITY.action,
+              onSelect: () => {
+                recordOpenedRecord(record);
+                closePalette();
+                Navigation.navigate(new Route(record.routePath));
+              },
+              onOpenInNewTab: () => {
+                recordOpenedRecord(record);
+                closePalette();
+                Navigation.navigate(new Route(record.routePath), {
+                  openInNewTab: true,
+                });
+              },
+            };
+          },
+        )
+      : [];
+
     commands = [
       ...actionCommands,
+      ...directThemeCommands,
       ...navigationCommands,
       ...projectCommands,
+      ...createProjectCommands,
+      ...languageCommands,
+      ...recentRecordCommands,
       ...glossaryCommands,
     ];
+  }
 
-    /*
-     * --- live entity search (project-scoped, so project required) ---------
-     * One provider per kind the person may read: a kind they may not would
-     * only send a request the server refuses.
-     */
-    if (hasProjectSelected) {
-      const specs: Array<PaletteEntitySearchSpec> = getEntitySearchSpecs();
+  /*
+   * --- live entity, member, record-page and docs search providers ----------
+   * Memoized on a stable key so async state updates inside the open palette
+   * (glossaryEntries, openRecordTitles, feedbackSettings, theme) never change
+   * the `searchProviders` array identity or reset useProviderSearch's debounce.
+   */
+  const searchProvidersKey: string = isOpen
+    ? JSON.stringify([
+        currentProjectId,
+        hasProjectSelected,
+        language || "",
+        translator.language,
+        isMasterAdmin,
+        heldPermissions.allowed,
+        heldPermissions.blocked,
+        products.answer.usage,
+        products.answer.hidden,
+        offProducts,
+      ])
+    : "";
 
-      searchProviders = ENTITY_SEARCH_KINDS.filter(
-        (kind: EntitySearchKind): boolean => {
-          // Scope live fan-out to products active/in-use and not hidden/off (#11668).
-          const viewPage: PageMap | undefined = specs.find(
-            (spec: PaletteEntitySearchSpec): boolean => {
-              return spec.id === kind.specId;
-            },
-          )?.viewPageMap;
-          const product: ProductKey | null = viewPage
-            ? getProductOfPage(viewPage)
-            : null;
-
-          if (
-            !isEntitySearchKindScopedIn({
-              specId: kind.specId,
-              product,
-              usage: products.answer.usage,
-              hiddenProducts: products.answer.hidden,
-              offProducts,
-            })
-          ) {
-            return false;
-          }
-
-          return canSearchRecordsOf({
-            model: new kind.modelType(),
-            held: heldPermissions,
-            isMasterAdmin,
-          });
-        },
-      ).map((kind: EntitySearchKind): PaletteSearchProvider => {
-        return createEntitySearchProvider<DatabaseBaseModel>({
-          spec: specs.find((spec: PaletteEntitySearchSpec): boolean => {
-            return spec.id === kind.specId;
-          }) as PaletteEntitySearchSpec,
-          modelType: kind.modelType,
-          sectionTitle: kind.sectionKey
-            ? t(kind.sectionKey, kind.sectionTitle)
-            : translator.translateText(kind.sectionTitle) || kind.sectionTitle,
-          onNavigate: closePalette,
-        });
-      });
-
-      /*
-       * --- the project's people (#7036), after the kinds of record ------
-       * Only for someone who may see them on the Users page; the server
-       * holds anyone else to a refusal too.
-       */
-      if (
-        !offProducts.includes(ProductKey.Users) &&
-        canSearchMembers({ held: heldPermissions, isMasterAdmin })
-      ) {
-        searchProviders = [
-          ...(searchProviders || []),
-          createMemberSearchProvider({
-            sectionTitle: translator.translateText("Users") || "Users",
-            onNavigate: closePalette,
-          }),
-        ];
+  const searchProviders: Array<PaletteSearchProvider> | undefined =
+    useMemo(() => {
+      if (!isOpen) {
+        return undefined;
       }
 
-      /*
-       * --- a record's pages (#9204): "status page sso" ------------------
-       * Looked up in the kinds the person may read, whose product is on.
-       */
-      const recordPageModels: Map<string, RecordPageSearchModel> =
-        getRecordPageSearchModels();
-      const recordPageKinds: Array<RecordPageSearchKind> =
-        getRecordPageSearchKinds()
-          .filter((kind: RecordPageSearchKind): boolean => {
-            const model: RecordPageSearchModel | undefined =
-              recordPageModels.get(kind.id);
-            const product: ProductKey | null = kind.pages[0]
-              ? getProductOfPage(kind.pages[0].page as PageMap)
+      let providers: Array<PaletteSearchProvider> = [];
+
+      if (hasProjectSelected) {
+        const specs: Array<PaletteEntitySearchSpec> = getEntitySearchSpecs();
+
+        providers = ENTITY_SEARCH_KINDS.filter(
+          (kind: EntitySearchKind): boolean => {
+            // Scope live fan-out to products active/in-use and not hidden/off (#11668).
+            const viewPage: PageMap | undefined = specs.find(
+              (spec: PaletteEntitySearchSpec): boolean => {
+                return spec.id === kind.specId;
+              },
+            )?.viewPageMap;
+            const product: ProductKey | null = viewPage
+              ? getProductOfPage(viewPage)
               : null;
 
-            return (
-              Boolean(model) &&
-              !(product && offProducts.includes(product)) &&
-              canSearchRecordsOf({
-                model: new model!.modelType(),
-                held: heldPermissions,
-                isMasterAdmin,
+            if (
+              !isEntitySearchKindScopedIn({
+                specId: kind.specId,
+                product,
+                usage: products.answer.usage,
+                hiddenProducts: products.answer.hidden,
+                offProducts,
               })
-            );
-          })
-          // A host's Security Events only while its menu shows them (#9547).
-          .map((kind: RecordPageSearchKind): RecordPageSearchKind => {
-            return withResourcePagesShown(kind, products.answer);
-          });
+            ) {
+              return false;
+            }
 
-      if (recordPageKinds.length > 0) {
-        searchProviders = [
-          ...(searchProviders || []),
-          createRecordPageSearchProvider({
-            kinds: recordPageKinds,
-            models: recordPageModels,
-            translate: (text: string): string => {
-              return translator.translateText(text) || text;
-            },
-            sectionTitle: t(
-              "commandPalette.sections.recordPages",
-              "Pages of Records",
-            ),
+            return canSearchRecordsOf({
+              model: new kind.modelType(),
+              held: heldPermissions,
+              isMasterAdmin,
+            });
+          },
+        ).map((kind: EntitySearchKind): PaletteSearchProvider => {
+          return createEntitySearchProvider<DatabaseBaseModel>({
+            spec: specs.find((spec: PaletteEntitySearchSpec): boolean => {
+              return spec.id === kind.specId;
+            }) as PaletteEntitySearchSpec,
+            modelType: kind.modelType,
+            sectionTitle: kind.sectionKey
+              ? t(kind.sectionKey, kind.sectionTitle)
+              : translator.translateText(kind.sectionTitle) ||
+                kind.sectionTitle,
             onNavigate: closePalette,
-          }),
-        ];
-      }
-    }
+            onRecordOpened: recordOpenedRecord,
+          });
+        });
 
-    /*
-     * --- the docs (#6822), under the pages and records -------------------
-     * Read from the installation's own docs search, in the reader's
-     * language, with or without a project; each opens in a new tab, so
-     * the page the person was on stays where it was.
-     */
-    searchProviders = [
-      ...(searchProviders || []),
-      createDocsSearchProvider({
-        sectionTitle: t("help.documentation", "Documentation"),
-        language,
-        onNavigate: closePalette,
-      }),
-    ];
-  }
+        /*
+         * --- the project's people (#7036), after the kinds of record ------
+         * Only for someone who may see them on the Users page; the server
+         * holds anyone else to a refusal too.
+         */
+        if (
+          !offProducts.includes(ProductKey.Users) &&
+          canSearchMembers({ held: heldPermissions, isMasterAdmin })
+        ) {
+          providers = [
+            ...providers,
+            createMemberSearchProvider({
+              sectionTitle: translator.translateText("Users") || "Users",
+              onNavigate: closePalette,
+              onRecordOpened: recordOpenedRecord,
+            }),
+          ];
+        }
+
+        /*
+         * --- a record's pages (#9204): "status page sso" ------------------
+         * Looked up in the kinds the person may read, whose product is on.
+         */
+        const recordPageModels: Map<string, RecordPageSearchModel> =
+          getRecordPageSearchModels();
+        const recordPageKinds: Array<RecordPageSearchKind> =
+          getRecordPageSearchKinds()
+            .filter((kind: RecordPageSearchKind): boolean => {
+              const model: RecordPageSearchModel | undefined =
+                recordPageModels.get(kind.id);
+              const product: ProductKey | null = kind.pages[0]
+                ? getProductOfPage(kind.pages[0].page as PageMap)
+                : null;
+
+              return (
+                Boolean(model) &&
+                !(product && offProducts.includes(product)) &&
+                canSearchRecordsOf({
+                  model: new model!.modelType(),
+                  held: heldPermissions,
+                  isMasterAdmin,
+                })
+              );
+            })
+            // A host's Security Events only while its menu shows them (#9547).
+            .map((kind: RecordPageSearchKind): RecordPageSearchKind => {
+              return withResourcePagesShown(kind, products.answer);
+            });
+
+        if (recordPageKinds.length > 0) {
+          providers = [
+            ...providers,
+            createRecordPageSearchProvider({
+              kinds: recordPageKinds,
+              models: recordPageModels,
+              translate: (text: string): string => {
+                return translator.translateText(text) || text;
+              },
+              sectionTitle: t(
+                "commandPalette.sections.recordPages",
+                "Pages of Records",
+              ),
+              onNavigate: closePalette,
+            }),
+          ];
+        }
+      }
+
+      /*
+       * --- the docs (#6822), under the pages and records -------------------
+       * Read from the installation's own docs search, in the reader's
+       * language, with or without a project; each opens in a new tab, so
+       * the page the person was on stays where it was.
+       */
+      providers = [
+        ...providers,
+        createDocsSearchProvider({
+          sectionTitle: t("help.documentation", "Documentation"),
+          language,
+          onNavigate: closePalette,
+        }),
+      ];
+
+      return providers;
+    }, [searchProvidersKey, closePalette, recordOpenedRecord]);
 
   /*
    * Every page the menus link to, and the actions done on them: about four
@@ -1694,6 +2050,12 @@ const DashboardCommandPalette: FunctionComponent<ComponentProps> = (
           onSelect: () => {
             closePalette();
             Navigation.navigate(new Route(descriptor.routePath));
+          },
+          onOpenInNewTab: () => {
+            closePalette();
+            Navigation.navigate(new Route(descriptor.routePath), {
+              openInNewTab: true,
+            });
           },
         };
       });

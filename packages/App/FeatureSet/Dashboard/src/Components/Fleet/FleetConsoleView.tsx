@@ -12,9 +12,13 @@ import {
   FleetConnectionStatus,
   FleetFilterState,
   FleetItem,
+  FleetSortColumn,
+  FleetSortState,
   FleetSummaryCounts,
   filterFleetItems,
+  getFleetRowPrimaryAction,
   getFleetSummaryCounts,
+  sortFleetItemsBy,
 } from "./FleetTypes";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
@@ -39,6 +43,8 @@ import Dropdown, {
 import Icon from "Common/UI/Components/Icon/Icon";
 import Pill, { PillSize } from "Common/UI/Components/Pill/Pill";
 import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
+import Toggle from "Common/UI/Components/Toggle/Toggle";
+import Tooltip from "Common/UI/Components/Tooltip/Tooltip";
 import { ColumnWidthKind } from "Common/UI/Components/Table/ColumnResize/ColumnWidths";
 import ResizableHeaderCell from "Common/UI/Components/Table/ColumnResize/ResizableHeaderCell";
 import useResizableColumns, {
@@ -54,8 +60,11 @@ import React, {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
+
+export const FLEET_AUTO_REFRESH_INTERVAL_MS: number = 30_000;
 
 /*
  * UNIFIED "AGENTS, PROBES & CONNECTIONS (FLEET)" CONSOLE (#11670).
@@ -120,6 +129,14 @@ const FleetConsoleView: FunctionComponent = (): ReactElement => {
     useState<FleetConnectionStatus | null>(null);
   const [attentionOnly, setAttentionOnly] = useState<boolean>(false);
   const [outdatedOnly, setOutdatedOnly] = useState<boolean>(false);
+  const [autoRefreshEnabled, setAutoRefreshEnabled] = useState<boolean>(false);
+  const [sortState, setSortState] = useState<FleetSortState>({
+    column: "status",
+    direction: "asc",
+  });
+  const lastFetchedAtRef: React.MutableRefObject<number> = useRef<number>(
+    Date.now(),
+  );
   const [activeModal, setActiveModal] = useState<{
     item: FleetItem;
     mode: "upgrade" | "troubleshoot";
@@ -149,6 +166,7 @@ const FleetConsoleView: FunctionComponent = (): ReactElement => {
         });
         setItems(result.items);
         setHadPartialFailure(result.hadPartialFailure);
+        lastFetchedAtRef.current = Date.now();
       } catch {
         setHadPartialFailure(true);
       } finally {
@@ -163,6 +181,46 @@ const FleetConsoleView: FunctionComponent = (): ReactElement => {
     void fetchFleet(false);
   }, [fetchFleet]);
 
+  useEffect(() => {
+    if (!autoRefreshEnabled) {
+      return undefined;
+    }
+
+    const interval: ReturnType<typeof setInterval> = setInterval(() => {
+      if (
+        typeof document !== "undefined" &&
+        document.visibilityState !== "visible"
+      ) {
+        return;
+      }
+      void fetchFleet(true);
+    }, FLEET_AUTO_REFRESH_INTERVAL_MS);
+
+    const handleVisibilityChange: () => void = (): void => {
+      if (
+        typeof document !== "undefined" &&
+        document.visibilityState === "visible" &&
+        Date.now() - lastFetchedAtRef.current >= FLEET_AUTO_REFRESH_INTERVAL_MS
+      ) {
+        void fetchFleet(true);
+      }
+    };
+
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", handleVisibilityChange);
+    }
+
+    return () => {
+      clearInterval(interval);
+      if (typeof document !== "undefined") {
+        document.removeEventListener(
+          "visibilitychange",
+          handleVisibilityChange,
+        );
+      }
+    };
+  }, [autoRefreshEnabled, fetchFleet]);
+
   const summary: FleetSummaryCounts = useMemo(() => {
     return getFleetSummaryCounts(items);
   }, [items]);
@@ -176,7 +234,12 @@ const FleetConsoleView: FunctionComponent = (): ReactElement => {
   };
 
   const filteredItems: Array<FleetItem> = useMemo(() => {
-    return filterFleetItems(items, filters, translate);
+    const matching: Array<FleetItem> = filterFleetItems(
+      items,
+      filters,
+      translate,
+    );
+    return sortFleetItemsBy(matching, sortState, translate);
   }, [
     items,
     searchQuery,
@@ -184,8 +247,70 @@ const FleetConsoleView: FunctionComponent = (): ReactElement => {
     selectedStatus,
     attentionOnly,
     outdatedOnly,
+    sortState,
     translator,
   ]);
+
+  const handleSortColumn: (column: FleetSortColumn) => void = (
+    column: FleetSortColumn,
+  ): void => {
+    setSortState((prev: FleetSortState): FleetSortState => {
+      if (prev.column === column) {
+        return {
+          column: column,
+          direction: prev.direction === "asc" ? "desc" : "asc",
+        };
+      }
+
+      return {
+        column: column,
+        direction: column === "lastHeartbeat" ? "desc" : "asc",
+      };
+    });
+  };
+
+  const renderSortHeader: (
+    column: FleetSortColumn,
+    label: string,
+  ) => ReactElement = (
+    column: FleetSortColumn,
+    label: string,
+  ): ReactElement => {
+    const isActive: boolean = sortState.column === column;
+    const icon: IconProp = isActive
+      ? sortState.direction === "asc"
+        ? IconProp.ArrowUp
+        : IconProp.ArrowDown
+      : IconProp.ArrowUpDown;
+
+    return (
+      <button
+        type="button"
+        data-testid={`fleet-sort-${column}`}
+        onClick={() => {
+          handleSortColumn(column);
+        }}
+        className="inline-flex items-center gap-1 font-semibold uppercase tracking-wide text-gray-600 hover:text-gray-900 focus:outline-none focus-visible:underline"
+      >
+        <span>{label}</span>
+        <Icon
+          icon={icon}
+          className={`h-3.5 w-3.5 ${isActive ? "text-indigo-600" : "text-gray-400"}`}
+        />
+      </button>
+    );
+  };
+
+  const getAriaSort: (
+    column: FleetSortColumn,
+  ) => "ascending" | "descending" | "none" = (
+    column: FleetSortColumn,
+  ): "ascending" | "descending" | "none" => {
+    if (sortState.column !== column) {
+      return "none";
+    }
+    return sortState.direction === "asc" ? "ascending" : "descending";
+  };
 
   const hasActiveFilters: boolean = Boolean(
     searchQuery.trim() ||
@@ -235,17 +360,29 @@ const FleetConsoleView: FunctionComponent = (): ReactElement => {
           </div>
           <div className="flex flex-wrap items-center gap-2 self-end sm:self-auto">
             {items.length > 0 ? (
-              <Button
-                title={FLEET_CONSOLE_COPY.refreshButton}
-                buttonStyle={ButtonStyleType.OUTLINE}
-                buttonSize={ButtonSize.Small}
-                icon={IconProp.Refresh}
-                isLoading={isRefreshing}
-                dataTestId="fleet-refresh-button"
-                onClick={() => {
-                  void fetchFleet(true);
-                }}
-              />
+              <>
+                <div className="mr-1 flex items-center">
+                  <Toggle
+                    title={FLEET_CONSOLE_COPY.autoRefreshLabel}
+                    value={autoRefreshEnabled}
+                    dataTestId="fleet-auto-refresh-toggle"
+                    onChange={(value: boolean) => {
+                      setAutoRefreshEnabled(value);
+                    }}
+                  />
+                </div>
+                <Button
+                  title={FLEET_CONSOLE_COPY.refreshButton}
+                  buttonStyle={ButtonStyleType.OUTLINE}
+                  buttonSize={ButtonSize.Small}
+                  icon={IconProp.Refresh}
+                  isLoading={isRefreshing}
+                  dataTestId="fleet-refresh-button"
+                  onClick={() => {
+                    void fetchFleet(true);
+                  }}
+                />
+              </>
             ) : (
               <></>
             )}
@@ -588,6 +725,7 @@ const FleetConsoleView: FunctionComponent = (): ReactElement => {
                     <tr>
                       <ResizableHeaderCell
                         scope="col"
+                        aria-sort={getAriaSort("resource")}
                         className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide text-gray-600"
                         resize={fleetColumns.getResize(
                           "resource",
@@ -595,10 +733,14 @@ const FleetConsoleView: FunctionComponent = (): ReactElement => {
                           ColumnWidthKind.Name,
                         )}
                       >
-                        {translate(FLEET_CONSOLE_COPY.colResource)}
+                        {renderSortHeader(
+                          "resource",
+                          translate(FLEET_CONSOLE_COPY.colResource),
+                        )}
                       </ResizableHeaderCell>
                       <ResizableHeaderCell
                         scope="col"
+                        aria-sort={getAriaSort("type")}
                         className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide text-gray-600"
                         resize={fleetColumns.getResize(
                           "type",
@@ -606,10 +748,14 @@ const FleetConsoleView: FunctionComponent = (): ReactElement => {
                           ColumnWidthKind.Text,
                         )}
                       >
-                        {translate(FLEET_CONSOLE_COPY.colType)}
+                        {renderSortHeader(
+                          "type",
+                          translate(FLEET_CONSOLE_COPY.colType),
+                        )}
                       </ResizableHeaderCell>
                       <ResizableHeaderCell
                         scope="col"
+                        aria-sort={getAriaSort("status")}
                         className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide text-gray-600"
                         resize={fleetColumns.getResize(
                           "status",
@@ -617,10 +763,14 @@ const FleetConsoleView: FunctionComponent = (): ReactElement => {
                           ColumnWidthKind.Whole,
                         )}
                       >
-                        {translate(FLEET_CONSOLE_COPY.colStatus)}
+                        {renderSortHeader(
+                          "status",
+                          translate(FLEET_CONSOLE_COPY.colStatus),
+                        )}
                       </ResizableHeaderCell>
                       <ResizableHeaderCell
                         scope="col"
+                        aria-sort={getAriaSort("version")}
                         className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide text-gray-600"
                         resize={fleetColumns.getResize(
                           "version",
@@ -628,10 +778,14 @@ const FleetConsoleView: FunctionComponent = (): ReactElement => {
                           ColumnWidthKind.Whole,
                         )}
                       >
-                        {translate(FLEET_CONSOLE_COPY.colVersion)}
+                        {renderSortHeader(
+                          "version",
+                          translate(FLEET_CONSOLE_COPY.colVersion),
+                        )}
                       </ResizableHeaderCell>
                       <ResizableHeaderCell
                         scope="col"
+                        aria-sort={getAriaSort("lastHeartbeat")}
                         className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide text-gray-600"
                         resize={fleetColumns.getResize(
                           "lastHeartbeat",
@@ -639,7 +793,10 @@ const FleetConsoleView: FunctionComponent = (): ReactElement => {
                           ColumnWidthKind.Whole,
                         )}
                       >
-                        {translate(FLEET_CONSOLE_COPY.colLastHeartbeat)}
+                        {renderSortHeader(
+                          "lastHeartbeat",
+                          translate(FLEET_CONSOLE_COPY.colLastHeartbeat),
+                        )}
                       </ResizableHeaderCell>
                       <ResizableHeaderCell
                         scope="col"
@@ -656,17 +813,13 @@ const FleetConsoleView: FunctionComponent = (): ReactElement => {
                   </thead>
                   <tbody className="divide-y divide-gray-100 bg-white">
                     {filteredItems.map((item: FleetItem): ReactElement => {
-                      const actionLabel: string =
-                        item.isOutdated && item.agentKind
-                          ? FLEET_CONSOLE_COPY.actionUpgrade
-                          : item.status === FleetConnectionStatus.Error ||
-                              item.status === FleetConnectionStatus.Disconnected
-                            ? FLEET_CONSOLE_COPY.actionTroubleshoot
-                            : FLEET_CONSOLE_COPY.actionGuide;
+                      const primaryAction: {
+                        label: string;
+                        mode: "upgrade" | "troubleshoot";
+                      } = getFleetRowPrimaryAction(item);
+                      const actionLabel: string = primaryAction.label;
                       const actionMode: "upgrade" | "troubleshoot" =
-                        item.isOutdated && item.agentKind
-                          ? "upgrade"
-                          : "troubleshoot";
+                        primaryAction.mode;
 
                       return (
                         <tr
@@ -726,9 +879,18 @@ const FleetConsoleView: FunctionComponent = (): ReactElement => {
                           </td>
                           <td className="whitespace-nowrap px-4 py-3 text-sm text-gray-600">
                             {item.lastSeenAt ? (
-                              OneUptimeDate.getDateAsUserFriendlyLocalFormattedString(
-                                item.lastSeenAt,
-                              )
+                              <Tooltip
+                                text={OneUptimeDate.getDateAsUserFriendlyLocalFormattedString(
+                                  item.lastSeenAt,
+                                )}
+                              >
+                                <span
+                                  data-testid={`fleet-heartbeat-${item.id}`}
+                                  className="cursor-default"
+                                >
+                                  {OneUptimeDate.fromNow(item.lastSeenAt)}
+                                </span>
+                              </Tooltip>
                             ) : (
                               <EmptyValue />
                             )}

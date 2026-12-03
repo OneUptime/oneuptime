@@ -50,6 +50,15 @@ export function shouldDehydratePersistedQuery(query: Query): boolean {
     return false;
   }
 
+  /*
+   * `override-team-people` stores a Map<string, Set<string>> (membersByTeam),
+   * which JSON.stringify turns into `{}` and crashes cold-start readers with
+   * `membersByTeam.get is not a function`.
+   */
+  if (key[0] === "override-team-people") {
+    return false;
+  }
+
   return true;
 }
 

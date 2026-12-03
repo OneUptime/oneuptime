@@ -817,41 +817,36 @@ describe("XcpNgPoolService heartbeats", () => {
 });
 
 describe("XcpNgPoolService.markDisconnectedPools", () => {
-  test("marks the connected pools not read since the silence cutoff disconnected", async () => {
+  test("marks the connected pools not read since the silence cutoff disconnected in a single bulk UPDATE", async () => {
     const cutoff: Date = new Date("2026-11-24T10:00:00.000Z");
     jest.spyOn(ReceivingCoverage, "getSilenceCutoff").mockResolvedValue(cutoff);
-    const lessThan: jest.SpyInstance = jest.spyOn(QueryHelper, "lessThan");
-    const first: ObjectID = ObjectID.generate();
-    const second: ObjectID = ObjectID.generate();
-    const findBy: jest.SpyInstance = jest
-      .spyOn(XcpNgPoolService, "findBy")
-      .mockResolvedValue([new XcpNgPool(first), new XcpNgPool(second)]);
-    const updates: Array<{ id: ObjectID; data: unknown }> = [];
-    jest
-      .spyOn(XcpNgPoolService, "updateOneById")
-      .mockImplementation(async (input: unknown): Promise<number> => {
-        updates.push(input as { id: ObjectID; data: unknown });
-        return 1;
-      });
+    const query: jest.Mock = jest.fn().mockResolvedValue([]);
+    jest.spyOn(XcpNgPoolService, "getRepository").mockReturnValue({
+      manager: { query },
+    } as unknown as ReturnType<typeof XcpNgPoolService.getRepository>);
+    const findBy: jest.SpyInstance = jest.spyOn(XcpNgPoolService, "findBy");
+    const updateOneById: jest.SpyInstance = jest.spyOn(
+      XcpNgPoolService,
+      "updateOneById",
+    );
 
     await XcpNgPoolService.markDisconnectedPools();
 
     expect(ReceivingCoverage.getSilenceCutoff).toHaveBeenCalledWith({
       silenceInMinutes: 15,
     });
-    expect(lessThan).toHaveBeenCalledWith(cutoff);
-    const query: Record<string, unknown> = (
-      findBy.mock.calls[0]![0] as { query: Record<string, unknown> }
-    ).query;
-    expect(query["otelCollectorStatus"]).toBe("connected");
-    expect(
-      updates.map((update: { id: ObjectID; data: unknown }) => {
-        return [update.id.toString(), update.data];
-      }),
-    ).toEqual([
-      [first.toString(), { otelCollectorStatus: "disconnected" }],
-      [second.toString(), { otelCollectorStatus: "disconnected" }],
-    ]);
+    expect(findBy).not.toHaveBeenCalled();
+    expect(updateOneById).not.toHaveBeenCalled();
+    expect(query).toHaveBeenCalledTimes(1);
+
+    const sql: string = query.mock.calls[0]![0] as string;
+    expect(sql).toContain(`UPDATE "XcpNgPool"`);
+    expect(sql).toContain(`SET "otelCollectorStatus" = 'disconnected'`);
+    expect(sql).toContain(`"otelCollectorStatus" = 'connected'`);
+    expect(sql).toContain(`"lastSeenAt" < $1`);
+    expect(sql).toContain(`"deletedAt" IS NULL`);
+    expect(sql).not.toMatch(/\bLIMIT\b/i);
+    expect(query.mock.calls[0]![1]).toEqual([cutoff]);
   });
 });
 

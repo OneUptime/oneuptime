@@ -1,7 +1,18 @@
 import ScheduleTimelineAPI from "./ScheduleTimelineAPI";
+import {
+  TimelineGapFillRequest,
+  TimelineShiftOverrideRequest,
+} from "./TimelineBar";
 import TimelineGrid from "./TimelineGrid";
 import { LABEL_COLUMN_WIDTH } from "./TimelineRow";
 import TimelineLegend from "./TimelineLegend";
+import { notifyScheduleUserOverridesChanged } from "../OnCallScheduleLayer/ScheduleOverrides";
+import { getGlobalUserOverrideLock } from "../UserOverrides/GlobalUserOverrideLock";
+import UserOverrideFormModal, {
+  UserOverrideEditTarget,
+} from "../UserOverrides/UserOverrideFormModal";
+import OnCallDutyPolicyUserOverride from "Common/Models/DatabaseModels/OnCallDutyPolicyUserOverride";
+import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
 import TimelineModel, {
   ALL_TEAMS,
   AttentionFilter,
@@ -213,6 +224,42 @@ const ScheduleTimeline: FunctionComponent<ComponentProps> = (
   );
   const [highlightedUserId, setHighlightedUserId] = useState<string | null>(
     null,
+  );
+  const [overrideDialog, setOverrideDialog] = useState<
+    | {
+        kind: "shift";
+        request: TimelineShiftOverrideRequest;
+      }
+    | {
+        kind: "gap";
+        request: TimelineGapFillRequest;
+      }
+    | {
+        kind: "edit";
+        target: UserOverrideEditTarget;
+      }
+    | null
+  >(null);
+
+  const canCreateOverride: boolean = useMemo(() => {
+    return (
+      PermissionGate.check(
+        new OnCallDutyPolicyUserOverride(),
+        ModelAction.Create,
+      ).isAllowed && !getGlobalUserOverrideLock(ModelAction.Create)
+    );
+  }, []);
+
+  const handleOverrideShift: (request: TimelineShiftOverrideRequest) => void =
+    useCallback((request: TimelineShiftOverrideRequest): void => {
+      setOverrideDialog({ kind: "shift", request });
+    }, []);
+
+  const handleFillGap: (request: TimelineGapFillRequest) => void = useCallback(
+    (request: TimelineGapFillRequest): void => {
+      setOverrideDialog({ kind: "gap", request });
+    },
+    [],
   );
 
   const range: TimelineRange = useMemo(() => {
@@ -592,6 +639,9 @@ const ScheduleTimeline: FunctionComponent<ComponentProps> = (
           onToggleGroup={toggleGroup}
           highlightedUserId={highlightedUserId}
           onToggleHighlight={toggleHighlight}
+          canCreateOverride={canCreateOverride}
+          onOverrideShift={handleOverrideShift}
+          onFillGap={handleFillGap}
           body={gridBody}
         />
         {data && !isInitialLoad && (
@@ -764,6 +814,85 @@ const ScheduleTimeline: FunctionComponent<ComponentProps> = (
           {renderBody()}
         </div>
       </Card>
+
+      {overrideDialog && (
+        <UserOverrideFormModal
+          key={
+            overrideDialog.kind === "edit"
+              ? `edit-${overrideDialog.target.id}`
+              : overrideDialog.kind === "shift"
+                ? `shift-${overrideDialog.request.scheduleId}-${overrideDialog.request.userId}-${overrideDialog.request.startsAt.getTime()}`
+                : `gap-${overrideDialog.request.scheduleId}-${overrideDialog.request.startsAt.getTime()}`
+          }
+          overrideToEdit={
+            overrideDialog.kind === "edit" ? overrideDialog.target : undefined
+          }
+          initialAwayUserId={
+            overrideDialog.kind === "shift"
+              ? overrideDialog.request.userId
+              : undefined
+          }
+          initialTimes={
+            overrideDialog.kind === "edit"
+              ? undefined
+              : {
+                  startsAt: overrideDialog.request.startsAt,
+                  endsAt: overrideDialog.request.endsAt,
+                }
+          }
+          timezone={
+            overrideDialog.kind === "edit"
+              ? timezone
+              : overrideDialog.request.scheduleTimezone || timezone
+          }
+          beforeFormElement={
+            overrideDialog.kind !== "edit" &&
+            overrideDialog.request.scheduleName ? (
+              <div
+                data-testid="timeline-override-modal-context"
+                className="mb-4 flex items-center gap-2 rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-xs text-gray-700"
+              >
+                <Icon
+                  icon={
+                    overrideDialog.kind === "gap"
+                      ? IconProp.Alert
+                      : IconProp.Calendar
+                  }
+                  className={`h-4 w-4 shrink-0 ${
+                    overrideDialog.kind === "gap"
+                      ? "text-amber-600"
+                      : "text-indigo-500"
+                  }`}
+                />
+                <span className="min-w-0 truncate">
+                  {overrideDialog.kind === "gap"
+                    ? translator.translateTemplate(
+                        "Filling coverage gap on {{schedule}}",
+                        { schedule: overrideDialog.request.scheduleName },
+                      )
+                    : translator.translateTemplate(
+                        "Overriding shift on {{schedule}}",
+                        { schedule: overrideDialog.request.scheduleName },
+                      )}
+                </span>
+              </div>
+            ) : undefined
+          }
+          onClose={() => {
+            setOverrideDialog(null);
+          }}
+          onSaved={() => {
+            setOverrideDialog(null);
+            notifyScheduleUserOverridesChanged();
+            setReloadCounter((count: number): number => {
+              return count + 1;
+            });
+          }}
+          onEditOverride={(target: UserOverrideEditTarget) => {
+            setOverrideDialog({ kind: "edit", target });
+          }}
+        />
+      )}
     </div>
   );
 };

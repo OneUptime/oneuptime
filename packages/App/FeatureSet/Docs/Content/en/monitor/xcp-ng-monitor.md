@@ -4,7 +4,7 @@ An XCP-ng monitor watches one XCP-ng pool — its hosts, VMs, storage repositori
 
 :::cards
 - [Create the monitor](#create-an-xcp-ng-monitor): Six steps in the dashboard.
-- [Templates](#pre-built-alert-templates): Ten ready-made alerts, one incident per host, VM or storage repository.
+- [Templates](#pre-built-alert-templates): Twelve ready-made alerts, one incident per host, VM or storage repository.
 - [Resource identity](#resource-identity): How to target one host, VM or storage repository.
 - [Metrics](#collected-metrics): Every series the monitor can alert on.
 :::

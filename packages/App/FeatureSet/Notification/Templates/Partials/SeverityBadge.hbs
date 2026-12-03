@@ -30,10 +30,10 @@
       >
         <div class="st-Spacer st-Spacer--filler"></div>
       </td>
-      <td style="border: 0; margin: 0; padding: 0;">
+      <td class="st-Badge-severity" style="border: 0; margin: 0; padding: 0;">
         <span
           style="display:inline-block;padding:6px 14px;border-radius:9999px;font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:0.5px;background-color:#ffffff;color:{{#if badgeTextColor}}{{badgeTextColor}}{{else}}{{badgeColor}}{{/if}};border:1px solid {{badgeColor}};font-family:-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Ubuntu, sans-serif;"
-        ><span class="st-ColorDot" aria-hidden="true" style="display:inline-block;width:8px;height:8px;margin:0 6px 0 0;border-radius:9999px;background-color:{{badgeColor}};vertical-align:middle;"></span><span style="vertical-align:middle;">{{badgeText}}</span></span>
+        ><span class="st-ColorDot" aria-hidden="true" style="display:inline-block;width:8px;height:8px;margin: {{#if @root.isEmailRightToLeft}}0 0 0 8px{{else}}0 8px 0 0{{/if}};border-radius:9999px;background-color:{{badgeColor}};vertical-align:middle;"></span><span style="vertical-align:middle;">{{badgeText}}</span></span>
       </td>
       <td
         class="st-Spacer st-Spacer--gutter"

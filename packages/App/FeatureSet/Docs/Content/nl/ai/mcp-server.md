@@ -41,7 +41,7 @@ De server is stateless: hij geeft geen sessie-id's uit en elk verzoek staat op z
 - **Gepland onderhoud**: onderhoudsgebeurtenissen aanmaken en beheren.
 - **Telemetrie**: logs, metrieken, traces, uitzonderingen, monitorlogs, beveiligingsgebeurtenissen en meer opvragen, alleen lezen.
 
-Er zijn tools om aan te maken, op te halen, op te sommen, bij te werken, te verwijderen en te tellen voor 66 soorten records, tools om op te sommen en te tellen voor 9 soorten telemetrie, en tools speciaal voor incidentrespons. Een soort record zonder veld dat je na het aanmaken kunt wijzigen, zoals de koppeling van een incident aan een waarschuwing, heeft geen tool om bij te werken. Alleen-lezen-tools hebben `readOnlyHint` en elke tool die iets wijzigt heeft `destructiveHint`, zodat een client alleen-lezen-aanroepen zelf kan uitvoeren en je vóór elke wijziging iets kan vragen. `openWorldHint` markeert de tools die verder reiken dan je project: de tools voor openbare statuspagina's; de wijzigingen die op een statuspagina worden getoond en naar de abonnees ervan worden gestuurd, zoals een nieuw incident, een wijziging van de toestand ervan of een openbare notitie; uitnodigingen, die worden gemaild naar mensen die nog niet in je project hoeven te zitten; en de tools die een monitor, een datastore of een BI-tool aanmaken of wijzigen, omdat OneUptime daarna het adres benadert dat je opgeeft. Een mislukte toolaanroep komt terug als toolresultaat (`isError: true`) met een `statusCode`, de details en een suggestie, niet als MCP-protocolfout, zodat de agent de fout kan lezen en zichzelf kan corrigeren. Standaard geeft `tools/list` de geselecteerde `core`-toolset terug (minder dan 60 tools) zodat IDE-clients binnen hun toollimiet blijven; voeg `?toolsets=core,incidents,monitors,telemetry` of `?toolsets=all` toe om te kiezen welke toolgroepen worden getoond. Datum- en kleurvelden accepteren naast getypeerde objecten ook gewone ISO-8601-tekenreeksen (`"2026-07-04T00:00:00Z"`) en hex-kleuren (`"#ff0000"`).
+Er zijn tools om aan te maken, op te halen, op te sommen, bij te werken, te verwijderen en te tellen voor 68 soorten records, tools om op te sommen en te tellen voor 9 soorten telemetrie, en tools speciaal voor incidentrespons. Een soort record zonder veld dat je na het aanmaken kunt wijzigen, zoals de koppeling van een incident aan een waarschuwing, heeft geen tool om bij te werken. Alleen-lezen-tools hebben `readOnlyHint` en elke tool die iets wijzigt heeft `destructiveHint`, zodat een client alleen-lezen-aanroepen zelf kan uitvoeren en je vóór elke wijziging iets kan vragen. `openWorldHint` markeert de tools die verder reiken dan je project: de tools voor openbare statuspagina's; de wijzigingen die op een statuspagina worden getoond en naar de abonnees ervan worden gestuurd, zoals een nieuw incident, een wijziging van de toestand ervan of een openbare notitie; uitnodigingen, die worden gemaild naar mensen die nog niet in je project hoeven te zitten; en de tools die een monitor, een datastore of een BI-tool aanmaken of wijzigen, omdat OneUptime daarna het adres benadert dat je opgeeft. Een mislukte toolaanroep komt terug als toolresultaat (`isError: true`) met een `statusCode`, de details en een suggestie, niet als MCP-protocolfout, zodat de agent de fout kan lezen en zichzelf kan corrigeren. Standaard geeft `tools/list` de geselecteerde `core`-toolset terug (tot 60 tools) zodat IDE-clients binnen hun toollimiet blijven; voeg `?toolsets=core,incidents,monitors,telemetry` of `?toolsets=all` toe om te kiezen welke toolgroepen worden getoond. Datum- en kleurvelden accepteren naast getypeerde objecten ook gewone ISO-8601-tekenreeksen (`"2026-07-04T00:00:00Z"`) en hex-kleuren (`"#ff0000"`).
 
 ## Voordat je begint
 
@@ -80,6 +80,23 @@ Voeg dit toe aan je MCP-configuratie (zie [VS Code met GitHub Copilot](#vs-code-
   "mcpServers": {
     "oneuptime": {
       "url": "https://oneuptime.com/mcp"
+    }
+  }
+}
+```
+@tab ChatGPT
+Open in ChatGPT Instellingen > Apps en connectors, kies Maken en voer `https://oneuptime.com/mcp` in. ChatGPT vraagt u zich bij OneUptime aan te melden zodra het uw gegevens voor het eerst nodig heeft.
+@tab Codex CLI
+```bash
+codex mcp add oneuptime --url https://oneuptime.com/mcp
+```
+Voer daarna `codex mcp login oneuptime` uit om u aan te melden.
+@tab Windsurf
+```json
+{
+  "mcpServers": {
+    "oneuptime": {
+      "serverUrl": "https://oneuptime.com/mcp"
     }
   }
 }
@@ -205,6 +222,32 @@ De invoervariabele met `"password": true` vraagt om de sleutel wanneer de server
   "mcpServers": {
     "oneuptime": {
       "url": "https://oneuptime.com/mcp",
+      "headers": {
+        "x-api-key": "your-api-key-here"
+      }
+    }
+  }
+}
+```
+@tab ChatGPT
+```json
+{
+  "url": "https://oneuptime.com/mcp",
+  "headers": {
+    "x-api-key": "your-api-key-here"
+  }
+}
+```
+@tab Codex CLI
+```bash
+codex mcp add oneuptime --url https://oneuptime.com/mcp --header "x-api-key: your-api-key-here"
+```
+@tab Windsurf
+```json
+{
+  "mcpServers": {
+    "oneuptime": {
+      "serverUrl": "https://oneuptime.com/mcp",
       "headers": {
         "x-api-key": "your-api-key-here"
       }
@@ -341,6 +384,8 @@ De tool **`oneuptime_whoami`** geeft het project terug waartoe je inloggegevens 
 
 De tool **`get_setup_health`** controleert wat er in het project verkeerd is geconfigureerd of ontbreekt (monitors zonder oproepbeleid, niet-geverifieerde meldingsmethoden, losgekoppelde sondes, statuspagina's zonder monitors) en geeft voor elke bevinding de aanbevolen oplossing terug. Deze tool wijzigt niets.
 
+De tool **`oneuptime_call_read_tool`** voert elke alleen-lezen projecttool uit die via `oneuptime_list_resources` wordt gevonden — zoals `list_security_events`, `get_runbook` of `get_data_table_lineage` — ook wanneer deze niet rechtstreeks in de standaardtoolset `core` staat. Geef `tool` en een optioneel `arguments`-object mee. Deze tool wijzigt niets en weigert schrijftools; maak verbinding met `?toolsets=all` of een domeintoolset om schrijftools buiten `core` aan te roepen.
+
 De tool **`get_data_table_freshness`** vertelt een agent of een tabel die Data Observability bewaakt actueel is voordat hij de gegevens gebruikt: actueel of te laat volgens het eigen ritme van de tabel, wanneer die voor het laatst veranderde, de open waarschuwingen, en hoe de laatste run ging van elke pipeline die de tabel schrijft. Geef `table` op als `schema.table`, alleen de naam van de tabel of de ID. Hij verandert niets.
 
 De tool **`get_data_table_lineage`** vertelt een agent waaruit een bewaakte tabel is opgebouwd en wat er uit haar is opgebouwd, voordat hij de tabel wijzigt of op de gegevens vertrouwt: de stroomopwaartse en stroomafwaartse tabellen die te laat zijn, verwijderd zijn, open waarschuwingen hebben of waarvan de pipeline bij de laatste run mislukte, de dichtstbijzijnde eerst, elk met hoeveel stappen ze verwijderd is, dan de overige, de pipelines die haar bronnen van buiten laden en de BI-dashboards die erop zijn gebouwd. Hij gaat drie stappen in elke richting, of tot vijf met `depth`. Geef `table` op zoals voor `get_data_table_freshness`. Hij verandert niets.
@@ -410,7 +455,7 @@ De andere `list_`-tools, voor incidenten, monitors en elk ander soort record, so
 
 ## Veldselectie en paginering
 
-De tools `get_` en `list_` nemen een optionele array `select` met veldnamen. Standaard komt elk leesbaar veld terug, behalve de zware (JSON-, zeer lange tekst- en HTML-kolommen), die in `select` moeten worden opgevraagd.
+De tools `get_` en `list_` nemen een optionele array `select` met veldnamen. Standaard komt elk leesbaar veld terug, behalve de zware (JSON-, zeer lange tekst- en HTML-kolommen), die in `select` moeten worden opgevraagd. Een status of een ernstniveau komt terug met zijn naam naast zijn ID: de `currentIncidentState` van een incident als `{"_id": ..., "name": "Resolved", "isResolvedState": true}`, zijn `incidentSeverity` met zijn `name`, de status en het ernstniveau van een waarschuwing op dezelfde manier, en de `currentMonitorStatus` van een monitor met of hij operationeel of offline is. Zo kan een agent met alleen `list_incidents` zeggen welke incidenten nog open zijn en hoe ernstig elk is.
 
 Lijsttools bladeren met `limit` (standaard 10, hoogstens 100) en `skip`, en elk lijstantwoord zegt precies wat het teruggaf:
 
@@ -527,7 +572,7 @@ De MCP-server is stateless: hij geeft geen sessie-id's uit en houdt ze niet bij,
 | Gebied | Records met tools om aan te maken, op te halen, op te sommen, bij te werken, te verwijderen en te tellen |
 | --- | --- |
 | Bewaking | Monitor, Monitor Status, Monitor Status Event |
-| Incidenten | Incident, Incident State, Incident Severity, Incident State Timeline, Incident Public Note, Incident Internal Note, Incident Alert, Postmortem Action Item, Postmortem Status |
+| Incidenten | Incident, Incident State, Incident Severity, Incident State Timeline, Incident Public Note, Incident Internal Note, Incident Alert, Postmortem Action Item, Postmortem Comment, Postmortem Status, Postmortem Version |
 | Waarschuwingen | Alert, Alert State, Alert Severity, Alert State Timeline, Alert Internal Note |
 | Statuspagina's | Status Page, Status Page Announcement |
 | Gepland onderhoud | Maintenance Event, Scheduled Maintenance State, Scheduled Maintenance State Timeline |

@@ -41,7 +41,7 @@ O servidor não guarda estado: ele não emite ids de sessão e cada requisição
 - **Manutenção programada**: criar e gerenciar eventos de manutenção.
 - **Telemetria**: consultar logs, métricas, traces, exceções, logs de monitores, eventos de segurança e mais, somente leitura.
 
-Há ferramentas de criar, obter, listar, atualizar, excluir e contar para 66 tipos de registro, ferramentas de listar e contar para 9 tipos de telemetria e ferramentas feitas para a resposta a incidentes. Um tipo de registro sem nenhum campo que você possa alterar depois de criado, como o vínculo de um incidente com um alerta, não tem ferramenta de atualizar. As ferramentas somente leitura levam `readOnlyHint` e toda ferramenta que altera algo leva `destructiveHint`, então um cliente pode executar sozinho as chamadas somente leitura e perguntar a você antes de qualquer alteração. `openWorldHint` marca as ferramentas que vão além do seu projeto: as ferramentas de páginas de status públicas; as alterações exibidas em uma página de status e enviadas aos seus assinantes, como um novo incidente, uma mudança do seu estado ou uma nota pública; os convites, enviados por e-mail a pessoas que ainda não precisam estar no seu projeto; e as ferramentas que criam ou alteram um monitor, um armazenamento de dados ou uma ferramenta de BI, já que depois o OneUptime acessa o endereço que você informa. Uma chamada de ferramenta que falha volta como resultado da ferramenta (`isError: true`) com um `statusCode`, os detalhes e uma sugestão, não como um erro do protocolo MCP, então o agente consegue ler a falha e se corrigir. Por padrão, `tools/list` retorna o conjunto selecionado `core` (menos de 60 ferramentas) para que clientes de IDE permaneçam dentro dos seus limites; adicione `?toolsets=core,incidents,monitors,telemetry` ou `?toolsets=all` para escolher quais grupos são listados. Campos de data e cor aceitam strings ISO-8601 simples (`"2026-07-04T00:00:00Z"`) e cores hexadecimais (`"#ff0000"`) além de objetos tipados.
+Há ferramentas de criar, obter, listar, atualizar, excluir e contar para 68 tipos de registro, ferramentas de listar e contar para 9 tipos de telemetria e ferramentas feitas para a resposta a incidentes. Um tipo de registro sem nenhum campo que você possa alterar depois de criado, como o vínculo de um incidente com um alerta, não tem ferramenta de atualizar. As ferramentas somente leitura levam `readOnlyHint` e toda ferramenta que altera algo leva `destructiveHint`, então um cliente pode executar sozinho as chamadas somente leitura e perguntar a você antes de qualquer alteração. `openWorldHint` marca as ferramentas que vão além do seu projeto: as ferramentas de páginas de status públicas; as alterações exibidas em uma página de status e enviadas aos seus assinantes, como um novo incidente, uma mudança do seu estado ou uma nota pública; os convites, enviados por e-mail a pessoas que ainda não precisam estar no seu projeto; e as ferramentas que criam ou alteram um monitor, um armazenamento de dados ou uma ferramenta de BI, já que depois o OneUptime acessa o endereço que você informa. Uma chamada de ferramenta que falha volta como resultado da ferramenta (`isError: true`) com um `statusCode`, os detalhes e uma sugestão, não como um erro do protocolo MCP, então o agente consegue ler a falha e se corrigir. Por padrão, `tools/list` retorna o conjunto selecionado `core` (até 60 ferramentas) para que clientes de IDE permaneçam dentro dos seus limites; adicione `?toolsets=core,incidents,monitors,telemetry` ou `?toolsets=all` para escolher quais grupos são listados. Campos de data e cor aceitam strings ISO-8601 simples (`"2026-07-04T00:00:00Z"`) e cores hexadecimais (`"#ff0000"`) além de objetos tipados.
 
 ## Antes de começar
 
@@ -80,6 +80,23 @@ Adicione isto à sua configuração de MCP (veja [VS Code com GitHub Copilot](#v
   "mcpServers": {
     "oneuptime": {
       "url": "https://oneuptime.com/mcp"
+    }
+  }
+}
+```
+@tab ChatGPT
+No ChatGPT, abra Configurações > Aplicativos e conectores, escolha Criar e informe `https://oneuptime.com/mcp`. O ChatGPT pede que você entre no OneUptime na primeira vez que precisar dos seus dados.
+@tab Codex CLI
+```bash
+codex mcp add oneuptime --url https://oneuptime.com/mcp
+```
+Depois execute `codex mcp login oneuptime` para entrar.
+@tab Windsurf
+```json
+{
+  "mcpServers": {
+    "oneuptime": {
+      "serverUrl": "https://oneuptime.com/mcp"
     }
   }
 }
@@ -205,6 +222,32 @@ A variável de entrada com `"password": true` pede a chave quando o servidor ini
   "mcpServers": {
     "oneuptime": {
       "url": "https://oneuptime.com/mcp",
+      "headers": {
+        "x-api-key": "your-api-key-here"
+      }
+    }
+  }
+}
+```
+@tab ChatGPT
+```json
+{
+  "url": "https://oneuptime.com/mcp",
+  "headers": {
+    "x-api-key": "your-api-key-here"
+  }
+}
+```
+@tab Codex CLI
+```bash
+codex mcp add oneuptime --url https://oneuptime.com/mcp --header "x-api-key: your-api-key-here"
+```
+@tab Windsurf
+```json
+{
+  "mcpServers": {
+    "oneuptime": {
+      "serverUrl": "https://oneuptime.com/mcp",
       "headers": {
         "x-api-key": "your-api-key-here"
       }
@@ -341,6 +384,8 @@ A ferramenta **`oneuptime_whoami`** retorna o projeto a que pertencem as suas cr
 
 A ferramenta **`get_setup_health`** verifica o que está mal configurado ou faltando no projeto (monitores sem política de plantão, métodos de notificação não verificados, sondas desconectadas, páginas de status sem monitores) e retorna a correção recomendada para cada item. Ela não altera nada.
 
+A ferramenta **`oneuptime_call_read_tool`** executa qualquer ferramenta de projeto somente leitura descoberta via `oneuptime_list_resources` — como `list_security_events`, `get_runbook` ou `get_data_table_lineage` — mesmo quando não está listada diretamente no conjunto padrão `core`. Passe `tool` e um objeto opcional `arguments`. Ela não altera nada e recusa ferramentas de gravação; conecte-se com `?toolsets=all` ou um conjunto de domínio para chamar ferramentas de gravação fora de `core`.
+
 A ferramenta **`get_data_table_freshness`** diz a um agente se uma tabela que o Data Observability vigia está atualizada antes de usar os dados: atualizada ou atrasada pelo ritmo da própria tabela, quando mudou pela última vez, os alertas abertos e como foi a última execução de cada pipeline que a escreve. Passe `table` como `schema.table`, só o nome da tabela ou o ID. Ela não altera nada.
 
 A ferramenta **`get_data_table_lineage`** diz a um agente a partir do que uma tabela observada é construída e o que é construído a partir dela, antes de alterar a tabela ou confiar nos dados: as tabelas a montante e a jusante que estão atrasadas, foram removidas, têm alertas abertos ou cujo pipeline falhou na última execução, as mais próximas primeiro, cada uma com quantos passos a separam, depois as demais, os pipelines que carregam as fontes dela de fora e os painéis de BI construídos sobre ela. Ela vai três passos em cada direção, ou até cinco com `depth`. Passe `table` como para `get_data_table_freshness`. Ela não altera nada.
@@ -410,7 +455,7 @@ As outras ferramentas `list_`, de incidentes, monitores e todo outro tipo de reg
 
 ## Seleção de campos e paginação
 
-As ferramentas `get_` e `list_` recebem um array `select` opcional de nomes de campos. Por padrão, todo campo legível volta, exceto os pesados (colunas JSON, de texto muito longo e HTML), que precisam ser pedidos em `select`.
+As ferramentas `get_` e `list_` recebem um array `select` opcional de nomes de campos. Por padrão, todo campo legível volta, exceto os pesados (colunas JSON, de texto muito longo e HTML), que precisam ser pedidos em `select`. Um estado, um status ou uma severidade volta com o nome ao lado do ID: o `currentIncidentState` de um incidente como `{"_id": ..., "name": "Resolved", "isResolvedState": true}`, o seu `incidentSeverity` com o seu `name`, o estado e a severidade de um alerta da mesma forma, e o `currentMonitorStatus` de um monitor dizendo se ele está operacional ou offline. Assim um agente consegue dizer, só com `list_incidents`, quais incidentes ainda estão abertos e qual a severidade de cada um.
 
 As ferramentas de listagem paginam com `limit` (10 por padrão, 100 no máximo) e `skip`, e toda resposta de listagem diz exatamente o que retornou:
 
@@ -527,7 +572,7 @@ O servidor MCP não guarda estado: ele nem emite nem rastreia ids de sessão, en
 | Área | Registros com ferramentas de criar, obter, listar, atualizar, excluir e contar |
 | --- | --- |
 | Monitoramento | Monitor, Monitor Status, Monitor Status Event |
-| Incidentes | Incident, Incident State, Incident Severity, Incident State Timeline, Incident Public Note, Incident Internal Note, Incident Alert, Postmortem Action Item, Postmortem Status |
+| Incidentes | Incident, Incident State, Incident Severity, Incident State Timeline, Incident Public Note, Incident Internal Note, Incident Alert, Postmortem Action Item, Postmortem Comment, Postmortem Status, Postmortem Version |
 | Alertas | Alert, Alert State, Alert Severity, Alert State Timeline, Alert Internal Note |
 | Páginas de status | Status Page, Status Page Announcement |
 | Manutenção programada | Maintenance Event, Scheduled Maintenance State, Scheduled Maintenance State Timeline |

@@ -33,6 +33,10 @@ import ScheduledMaintenancePublicNote from "../../Models/DatabaseModels/Schedule
 import ScheduledMaintenanceState from "../../Models/DatabaseModels/ScheduledMaintenanceState";
 import StateMoveCheck from "../Utils/StateMoveCheck";
 import { StateMoveRecord, StateMoveState } from "../../Utils/StateMove";
+import { WorkspaceLiveMessageAnnouncementRecordType } from "../../Types/Workspace/WorkspaceLiveMessageKey";
+import WorkspaceRecordAnnouncementCard from "../Utils/Workspace/LiveMessages/WorkspaceRecordAnnouncementCard";
+import FormFollowUp from "../Utils/Form/FormFollowUp";
+import FormTargetType from "../../Types/Form/FormTargetType";
 import ScheduledMaintenanceStateTimeline from "../../Models/DatabaseModels/ScheduledMaintenanceStateTimeline";
 import { IsBillingEnabled } from "../EnvironmentConfig";
 import StateTimelineRowsKept from "../Utils/Database/StateTimelineRowsKept";
@@ -733,6 +737,36 @@ export class Service extends ProjectReferencesService<ScheduledMaintenanceStateT
           isCurrentState: isCurrentState,
           getStates: getProjectStates,
         })));
+
+    if (
+      isCurrentState &&
+      onCreate.carryForward.statusTimelineBeforeThisStatus &&
+      createdItem.projectId &&
+      createdItem.scheduledMaintenanceId
+    ) {
+      WorkspaceRecordAnnouncementCard.refreshInBackground({
+        projectId: createdItem.projectId,
+        recordType:
+          WorkspaceLiveMessageAnnouncementRecordType.ScheduledMaintenance,
+        recordId: createdItem.scheduledMaintenanceId,
+        stateName: stateName,
+        stateEmoji: stateEmoji,
+        isOngoing: isMovingIntoProgress && !isEnd,
+        isEnded: isEnd,
+      });
+
+      /*
+       * The people following the request a form submission scheduled this
+       * event from are emailed its new state (FormFollowUp), for the same
+       * move of its current state - never its first state.
+       */
+      FormFollowUp.tellOfStateChangeInBackground({
+        recordType: FormTargetType.ScheduledMaintenance,
+        recordId: createdItem.scheduledMaintenanceId,
+        projectId: createdItem.projectId,
+        stateId: createdItem.scheduledMaintenanceStateId!,
+      });
+    }
 
     if (isStart) {
       if (

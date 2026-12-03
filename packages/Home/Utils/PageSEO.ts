@@ -156,7 +156,7 @@ export const PageSEOConfig: Record<string, PageSEOData> = {
   "/compare": {
     title: "Compare Monitoring, On-Call & Status Page Tools | OneUptime",
     description:
-      "Compare OneUptime with PagerDuty, Datadog, Grafana, Opsgenie, Statuspage and 25+ other tools. See features, pricing, and why teams consolidate monitoring, on-call, incidents, and status pages onto one open-source platform.",
+      "Compare OneUptime with PagerDuty, Datadog, Grafana, Opsgenie, Statuspage and 25+ tools on architecture, AI root cause, OpenTelemetry observability, and migration.",
     canonicalPath: "/compare",
     twitterCard: "summary_large_image",
     pageType: "compare",
@@ -891,6 +891,110 @@ export const PageSEOConfig: Record<string, PageSEOData> = {
         "Incidents, on-call and status pages in the same product",
         "Agent or agentless collection",
         "Self-hosted and air-gap capable",
+        "Open source",
+      ],
+    },
+  },
+
+  "/product/data-security": {
+    title: "Data Security | Find Sensitive Data & Exposure | OneUptime",
+    description:
+      "Find the sensitive data in your cloud buckets, databases, warehouses and telemetry, and what is wrong with how it is kept: 143 data types, 35 checks of each store, access, data flows, residency and nine compliance frameworks. Masked evidence only. Open source.",
+    canonicalPath: "/product/data-security",
+    twitterCard: "summary_large_image",
+    pageType: "product",
+    breadcrumbs: [
+      { name: "Home", url: "/" },
+      { name: "Products", url: "/#products" },
+      { name: "Data Security", url: "/product/data-security" },
+    ],
+    softwareApplication: {
+      name: "OneUptime Data Security",
+      applicationCategory: "SecurityApplication",
+      operatingSystem: "Web, Cloud",
+      description:
+        "Discover data stores across AWS, Azure, Google Cloud, the databases you run and your OneUptime telemetry; classify sensitive data with masked samples; run checks of each store; and open issues ranked by risk, with security cases, on-call and AI-assisted fixes in the same product.",
+      features: [
+        "143 sensitive data types, plus your own",
+        "35 checks of each store, in nine groups",
+        "Discovery of AWS, Azure and Google Cloud stores and databases you run",
+        "Telemetry scanned every hour, with Scrub It to mask at ingest",
+        "Who can reach each store, ranked by risk",
+        "Data flows from real traffic, including AI providers",
+        "Residency rules",
+        "Nine compliance frameworks scored from the scans",
+        "Masked samples only, never a value",
+        "Security cases, on-call and owner email",
+        "Analyze Issue and Fix with AI, without sending your data",
+        "Open source scanner",
+      ],
+    },
+  },
+
+  "/product/storage-arrays": {
+    title: "Storage Array Monitoring | Capacity & Latency | OneUptime",
+    description:
+      "Monitor Pure Storage, Dell, NetApp ONTAP and HPE storage arrays in one product: capacity and data reduction, latency, IOPS, volumes, hosts, replication and hardware health, with incidents, on-call and status pages built in. Agent or agentless, self-hosted. Open source.",
+    canonicalPath: "/product/storage-arrays",
+    twitterCard: "summary_large_image",
+    pageType: "product",
+    breadcrumbs: [
+      { name: "Home", url: "/" },
+      { name: "Products", url: "/#products" },
+      { name: "Storage Arrays", url: "/product/storage-arrays" },
+    ],
+    softwareApplication: {
+      name: "OneUptime Storage Array Monitoring",
+      applicationCategory: "DeveloperApplication",
+      operatingSystem: "Web, Cloud",
+      description:
+        "Monitor storage arrays from eight platforms with one agent per array or a probe and no agent: an overview that lists what needs attention first, capacity, performance, volumes, hosts, replication, hardware, file systems and buckets, more than 100 ready-made alert templates, and incidents with on-call and status pages in a single product.",
+      features: [
+        "Pure Storage FlashArray and FlashBlade",
+        "NetApp ONTAP and Amazon FSx for NetApp ONTAP, through NetApp Harvest",
+        "Dell PowerStore, PowerScale and PowerMax",
+        "HPE 3PAR, Primera, Alletra 9000, Alletra 6000 and Nimble",
+        "Overview that lists what needs someone first",
+        "Capacity, data reduction, latency, IOPS and bandwidth",
+        "Volumes, hosts, replication and hardware health",
+        "More than 100 ready-made alert templates",
+        "Incidents, on-call and status pages in the same product",
+        "Agent or agentless collection",
+        "Self-hosted",
+        "Open source",
+      ],
+    },
+  },
+
+  "/product/xcp-ng": {
+    title: "XCP-ng Monitoring | Pools, Hosts & VMs | OneUptime",
+    description:
+      "Monitor every XCP-ng pool your Xen Orchestra manages: hosts, VMs, storage repositories and virtual disks, with a triage-first overview, 21 ready-made alert templates, and incidents, on-call and status pages in the same product. Agent or agentless. Open source.",
+    canonicalPath: "/product/xcp-ng",
+    twitterCard: "summary_large_image",
+    pageType: "product",
+    breadcrumbs: [
+      { name: "Home", url: "/" },
+      { name: "Products", url: "/#products" },
+      { name: "XCP-ng", url: "/product/xcp-ng" },
+    ],
+    softwareApplication: {
+      name: "OneUptime Monitoring for XCP-ng",
+      applicationCategory: "DeveloperApplication",
+      operatingSystem: "Web, Cloud",
+      description:
+        "Monitor XCP-ng pools through Xen Orchestra's OpenMetrics plugin with one agent, or from a probe with nothing to install: pool health, hosts, VMs, storage repositories, virtual disks, topology, HA, alarms and backups, with ready-made alert templates and incidents, on-call and status pages in a single product.",
+      features: [
+        "Pool overview that lists what needs attention first",
+        "Hosts, VMs, storage repositories, virtual disks and XOSTOR",
+        "Topology map of each pool",
+        "21 ready-made alert templates",
+        "HA, XAPI alarms, backups and missing patches from a probe",
+        "One agent reads every pool a Xen Orchestra manages",
+        "Agentless collection through Xen Orchestra or XAPI",
+        "Read-only AI investigations",
+        "Incidents, on-call and status pages in the same product",
+        "Self-hosted or cloud",
         "Open source",
       ],
     },
@@ -2198,7 +2302,7 @@ export const getPageSEO: (path: string) => PageSEOData = (
 
     return {
       title,
-      description: `${productName} vs OneUptime: compare features, pricing and migration. Monitoring, status pages, incidents and on-call in one open-source platform.`,
+      description: `${productName} vs OneUptime: compare architecture, AI root cause, OpenTelemetry observability, on-call, and status pages.`,
       canonicalPath: path,
       twitterCard: "summary_large_image",
       pageType: "compare",

@@ -20,6 +20,7 @@ import {
 import DataTypeUtil from "./DataTypes";
 import ResourceUtil from "./Resources";
 import { ReferencePageSeo, getReferencePageSeo } from "./Seo";
+import { AppApiRoute } from "Common/ServiceRoute";
 import Dictionary from "Common/Types/Dictionary";
 import { ExpressRequest } from "Common/Server/Utils/Express";
 import { IsBillingEnabled } from "Common/Server/EnvironmentConfig";
@@ -96,8 +97,19 @@ export function getSearchIndexForLanguage(
     return cached;
   }
 
+  const apiPathBySlug: Record<string, string> = {};
+  const apiPrefix: string = AppApiRoute.toString();
+
+  for (const resource of ResourceUtil.getResources()) {
+    const crudPath: string | undefined = resource.model.crudApiPath?.toString();
+    apiPathBySlug[resource.path] = crudPath
+      ? `${apiPrefix}${crudPath}`
+      : `${apiPrefix}/${resource.path}`;
+  }
+
   const index: Array<ReferenceSearchEntry> = buildSearchIndex(
     getNavigationForLanguage(lang),
+    apiPathBySlug,
   );
 
   searchIndexCache[lang] = index;

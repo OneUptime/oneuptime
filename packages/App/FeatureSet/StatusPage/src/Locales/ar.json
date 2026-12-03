@@ -586,5 +586,12 @@
   "The {{itemName}} was not created.": "لم يتم إنشاء {{itemName}}.",
   "The {{itemName}} was not saved.": "لم يتم حفظ {{itemName}}.",
   "The {{itemName}} could not be loaded.": "تعذّر تحميل {{itemName}}.",
-  "Page Did Not Load": "لم يتم تحميل الصفحة"
+  "Page Did Not Load": "لم يتم تحميل الصفحة",
+  "Show password": "إظهار كلمة المرور",
+  "Hide password": "إخفاء كلمة المرور",
+  "Video": "فيديو",
+  "Unable to play video.": "تعذّر تشغيل الفيديو.",
+  "Open video": "فتح الفيديو",
+  "[video: {{alt}}]": "[فيديو: {{alt}}]",
+  "[video]": "[فيديو]"
 }

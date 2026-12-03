@@ -1,5 +1,7 @@
 import {
   countMatches,
+  DATA_TYPE_PAGE,
+  DATA_TYPES_GUIDE_PAGE,
   PAGE_FIXTURES,
   PageFixture,
   renderPage,
@@ -14,7 +16,11 @@ import { describe, expect, it } from "@jest/globals";
  * button loses the only text it had.
  */
 
-const ALL_PAGES: Array<[string, PageFixture]> = Object.entries(PAGE_FIXTURES);
+const ALL_PAGES: Array<[string, PageFixture]> = [
+  ...Object.entries(PAGE_FIXTURES),
+  ["dataType", DATA_TYPE_PAGE],
+  ["dataTypes", DATA_TYPES_GUIDE_PAGE],
+];
 
 const HAS_ARIA_LABEL: RegExp = /aria-label="[^"]+"/;
 const HAS_ANY_LABEL: RegExp = /aria-label(?:ledby)?="[^"]+"/;
@@ -51,6 +57,50 @@ describe.each(ALL_PAGES)("%s", (_name: string, fixture: PageFixture) => {
     const html: string = await renderPage(fixture);
 
     expect(countMatches(html, /<h1[\s>]/g)).toBe(1);
+  });
+
+  it("has exactly one main landmark without nested main elements", async () => {
+    const html: string = await renderPage(fixture);
+
+    expect(countMatches(html, /<main[\s>]/g)).toBe(1);
+  });
+
+  it("pairs every definition list with dt terms and avoids stray child elements", async () => {
+    const html: string = await renderPage(fixture);
+
+    const hasDt: RegExp = /<dt[\s>]/;
+    const invalidLists: Array<string> = Array.from(
+      html.matchAll(/<dl\b[^>]*>([\s\S]*?)<\/dl>/g),
+    )
+      .filter((match: RegExpMatchArray) => {
+        const inner: string = match[1]!;
+        return !hasDt.test(inner);
+      })
+      .map((match: RegExpMatchArray) => {
+        return match[0]!.slice(0, 120);
+      });
+
+    expect(invalidLists).toEqual([]);
+  });
+
+  it("never skips heading levels", async () => {
+    const html: string = await renderPage(fixture);
+    const levels: Array<number> = Array.from(
+      html.matchAll(/<h([1-6])[\s>]/g),
+    ).map((match: RegExpMatchArray) => {
+      return Number(match[1]);
+    });
+
+    const skips: Array<string> = [];
+    for (let i: number = 1; i < levels.length; i++) {
+      const prev: number = levels[i - 1]!;
+      const curr: number = levels[i]!;
+      if (curr > prev + 1) {
+        skips.push(`h${prev} -> h${curr}`);
+      }
+    }
+
+    expect(skips).toEqual([]);
   });
 
   it("uses every id once", async () => {
@@ -201,5 +251,28 @@ describe("landmarks", () => {
     const html: string = await renderPage(PAGE_FIXTURES["model"]!);
 
     expect(html).toContain("prefers-reduced-motion: reduce");
+  });
+});
+
+describe("the drawer", () => {
+  /*
+   * Closed, the drawer was only moved past the page's edge: its shadow fell
+   * across the left of every page on a phone, and Tab went through its
+   * links, out of sight, before it reached the page.
+   */
+  it("is hidden once it has slid out, its shadow and its links with it", async () => {
+    const html: string = await renderPage(PAGE_FIXTURES["model"]!);
+    const closed: string | undefined = html.match(
+      /\n\s*#mobile-menu-panel\.-translate-x-full\s*\{([^}]*)\}/,
+    )?.[1];
+
+    // The script closes the drawer with this class, and it starts closed.
+    expect(html).toMatch(
+      /id="mobile-menu-panel"[^>]*class="[^"]*-translate-x-full[^"]*\bduration-200\b/,
+    );
+    expect(closed).toBeDefined();
+    expect(closed).toMatch(/visibility:\s*hidden/);
+    // Not before the slide out, which takes the panel's 200ms, has ended.
+    expect(closed).toMatch(/visibility 0s linear 0\.2s/);
   });
 });

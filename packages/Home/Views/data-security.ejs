@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html lang="en" id="home">
+
+<meta http-equiv="content-type" content="text/html;charset=utf-8" />
+
+<head>
+  <title><%= seo.title %></title>
+  <meta name="description" content="<%= seo.description %>">
+  <%- include('head', {
+    enableGoogleTagManager: typeof enableGoogleTagManager !== 'undefined' ? enableGoogleTagManager : false
+}) -%>
+  <%- include('./Partials/tailwind-stylesheet') -%>
+</head>
+
+<body>
+  <%- include('nav') -%>
+
+  <main id="main-content">
+    <!-- Hero Section -->
+    <div class="relative isolate overflow-hidden bg-white" id="data-security-hero-section">
+      <div class="absolute inset-x-0 top-0 -z-10 h-[40rem] bg-[radial-gradient(55%_60%_at_50%_0%,rgba(168,85,247,0.09),transparent_70%)]" aria-hidden="true"></div>
+
+      <div class="pb-8 pt-20 sm:pt-28 lg:pt-32">
+        <div class="mx-auto max-w-7xl px-6 lg:px-8">
+          <div class="mx-auto max-w-3xl text-center">
+            <p class="text-sm font-medium text-purple-600 mb-4">Data Security</p>
+
+            <h1 class="text-4xl font-semibold tracking-tight text-gray-900 sm:text-5xl lg:text-6xl">
+              Find your sensitive data, and what is wrong with how it is kept
+            </h1>
+            <p class="mt-6 text-lg leading-8 text-gray-600 max-w-2xl mx-auto">
+              Data Security finds the stores your company keeps data in - cloud buckets, databases, warehouses and the telemetry you send OneUptime - finds the sensitive data inside them, and opens an issue for each problem, ranked by risk. Every finding keeps counts and masked samples, never a value.
+            </p>
+
+            <div class="mt-10 flex items-center justify-center gap-x-6">
+              <a href="/accounts/register"
+                class="rounded-lg bg-gray-900 px-5 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-gray-800 transition-colors">
+                Get started
+              </a>
+              <a href="/enterprise/demo" class="text-sm font-semibold text-gray-900 hover:text-gray-600 transition-colors">
+                Request demo <span aria-hidden="true">&rarr;</span>
+              </a>
+            </div>
+
+            <div class="mt-12 flex flex-wrap items-center justify-center gap-x-8 gap-y-3 text-sm text-gray-500">
+              <span>143 data types</span>
+              <span class="max-sm:hidden sm:inline text-gray-300">|</span>
+              <span>35 checks of each store</span>
+              <span class="max-sm:hidden sm:inline text-gray-300">|</span>
+              <span>Your telemetry scanned too</span>
+              <span class="max-sm:hidden sm:inline text-gray-300">|</span>
+              <span>Open source scanner</span>
+            </div>
+          </div>
+
+          <!-- The product, on a stage -->
+          <div class="mt-16 sm:mt-20">
+            <div class="relative mx-auto max-w-5xl rounded-[1.75rem] bg-gradient-to-b from-slate-100 via-slate-50 to-emerald-50/70 p-2 ring-1 ring-inset ring-gray-200/70 sm:p-6 lg:p-10">
+              <%# Drawn at its desktop width, and scaled down on smaller screens the way a screenshot would be. -%>
+              <div class="mx-auto w-[45rem] [zoom:0.4] sm:[zoom:0.75] md:[zoom:0.9] lg:w-auto lg:[zoom:1]">
+                <%- include('./Partials/home-mocks/mock-data-security') -%>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Four questions -->
+    <div class="relative bg-white py-24 sm:py-32">
+      <div class="mx-auto max-w-7xl px-6 lg:px-8">
+        <div class="mx-auto max-w-2xl text-center mb-16">
+          <p class="text-sm font-medium text-purple-600 uppercase tracking-wide mb-3">Four questions, answered</p>
+          <h2 class="text-3xl font-semibold tracking-tight text-gray-900 sm:text-4xl">Where it is, whether it is exposed, who reaches it, whether it meets your rules</h2>
+        </div>
+        <div class="grid grid-cols-1 gap-6 sm:grid-cols-2">
+          <div class="rounded-2xl border border-gray-200 bg-white p-6 transition-all duration-300 hover:border-purple-200 hover:shadow-lg">
+            <h3 class="text-lg font-semibold text-gray-900">Where is our sensitive data?</h3>
+            <p class="mt-2 text-sm text-gray-600 leading-relaxed">143 data types, from card numbers and national IDs to API keys and tokens, found in buckets, tables and telemetry. Each value is matched by its shape, checked by its validator where it has one, and weighed by the words around it. Add data types of your own, such as employee IDs, and try them in the Test It box.</p>
+          </div>
+          <div class="rounded-2xl border border-gray-200 bg-white p-6 transition-all duration-300 hover:border-purple-200 hover:shadow-lg">
+            <h3 class="text-lg font-semibold text-gray-900">Is it exposed?</h3>
+            <p class="mt-2 text-sm text-gray-600 leading-relaxed">35 checks of each store, in nine groups: exposure, encryption, recovery, visibility, access, data hygiene, telemetry, residency and AI. A failing check opens one issue, and the issue closes by itself once the check passes.</p>
+          </div>
+          <div class="rounded-2xl border border-gray-200 bg-white p-6 transition-all duration-300 hover:border-purple-200 hover:shadow-lg">
+            <h3 class="text-lg font-semibold text-gray-900">Who can reach it, and where does it go?</h3>
+            <p class="mt-2 text-sm text-gray-600 leading-relaxed">Every identity that can reach each store, the riskiest first, which services use it, and which AI providers and outside hosts its data reaches. Flows come from your real traffic on the service map, and copies of production data are found by comparing fingerprints.</p>
+          </div>
+          <div class="rounded-2xl border border-gray-200 bg-white p-6 transition-all duration-300 hover:border-purple-200 hover:shadow-lg">
+            <h3 class="text-lg font-semibold text-gray-900">Does it meet our rules?</h3>
+            <p class="mt-2 text-sm text-gray-600 leading-relaxed">Residency rules for the regions each kind of data may live in, and nine frameworks scored from what the scans found: GDPR, CCPA, HIPAA, PCI DSS, SOC 2, ISO 27001, NIST CSF, LGPD and DPDP. A score is evidence for an audit, not a certification.</p>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Where it looks -->
+    <div class="relative bg-gray-50 py-24 sm:py-32">
+      <div class="mx-auto max-w-7xl px-6 lg:px-8">
+        <div class="mx-auto max-w-2xl text-center mb-16">
+          <p class="text-sm font-medium text-purple-600 uppercase tracking-wide mb-3">Where it looks</p>
+          <h2 class="text-3xl font-semibold tracking-tight text-gray-900 sm:text-4xl">The stores you already have, found on their own</h2>
+          <p class="mt-4 text-lg text-gray-600">Discovery reads your cloud inventory, the databases OneUptime monitors, the databases your services talk to on the service map, and each service's telemetry. You add a store by hand only when nothing lists it.</p>
+        </div>
+        <div class="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-4">
+          <div class="rounded-2xl border border-gray-200 bg-white p-6">
+            <h3 class="text-base font-semibold text-gray-900">AWS</h3>
+            <p class="mt-2 text-sm text-gray-600 leading-relaxed">S3, RDS, Aurora, RDS snapshots, DynamoDB, Redshift, DocumentDB, OpenSearch, ElastiCache, EFS and Athena.</p>
+          </div>
+          <div class="rounded-2xl border border-gray-200 bg-white p-6">
+            <h3 class="text-base font-semibold text-gray-900">Azure</h3>
+            <p class="mt-2 text-sm text-gray-600 leading-relaxed">Storage accounts, Azure SQL, Cosmos DB, and Azure Database for PostgreSQL and MySQL.</p>
+          </div>
+          <div class="rounded-2xl border border-gray-200 bg-white p-6">
+            <h3 class="text-base font-semibold text-gray-900">Google Cloud</h3>
+            <p class="mt-2 text-sm text-gray-600 leading-relaxed">Cloud Storage, Cloud SQL, BigQuery, Firestore, Spanner and Bigtable.</p>
+          </div>
+          <div class="rounded-2xl border border-gray-200 bg-white p-6">
+            <h3 class="text-base font-semibold text-gray-900">Stores you run</h3>
+            <p class="mt-2 text-sm text-gray-600 leading-relaxed">PostgreSQL, MySQL, MongoDB, SQL Server, Oracle, Redis, Elasticsearch, OpenSearch, Snowflake, ClickHouse, Databricks and Microsoft Dataverse, read with a read-only connection string or from a probe in your network.</p>
+          </div>
+        </div>
+        <p class="mt-8 text-center text-sm text-gray-500">Content samples are read from the stores that support them, and only where you allow it. Everything else is checked from its configuration alone.</p>
+      </div>
+    </div>
+
+    <!-- Telemetry -->
+    <div class="relative bg-white py-24 sm:py-32">
+      <div class="mx-auto max-w-7xl px-6 lg:px-8">
+        <div class="mx-auto max-w-2xl text-center mb-16">
+          <p class="text-sm font-medium text-purple-600 uppercase tracking-wide mb-3">Your telemetry is a data store</p>
+          <h2 class="text-3xl font-semibold tracking-tight text-gray-900 sm:text-4xl">An email address in a log line is a finding</h2>
+          <p class="mt-4 text-lg text-gray-600">Each service's logs, traces, metrics, exceptions and AI conversations, and each RUM application's sessions, are sampled every hour and checked like a bucket. There is nothing to set up.</p>
+        </div>
+        <ul class="mx-auto max-w-2xl space-y-3 text-gray-600">
+          <li class="flex gap-3"><svg class="h-4 w-4 text-purple-500 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" /></svg><span><strong class="font-medium text-gray-800">Scrub It</strong> turns a finding into a rule that masks that data at ingest, in the service it was found in, from then on.</span></li>
+          <li class="flex gap-3"><svg class="h-4 w-4 text-purple-500 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" /></svg><span>A finding names where it was found, such as <code class="text-sm">attributes.user.email</code>, and opens the records it came from.</span></li>
+          <li class="flex gap-3"><svg class="h-4 w-4 text-purple-500 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" /></svg><span>Fix it in the code with one pull request that stops a service writing its leaks, and the issue resolves once the new version stops writing the data.</span></li>
+          <li class="flex gap-3"><svg class="h-4 w-4 text-purple-500 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" /></svg><span>Prompts and answers sent to an AI provider are read too, so sensitive data reaching a model is an issue of its own.</span></li>
+        </ul>
+      </div>
+    </div>
+
+    <!-- With the rest of OneUptime -->
+    <div class="relative bg-gray-50 py-24 sm:py-32">
+      <div class="mx-auto max-w-7xl px-6 lg:px-8">
+        <div class="mx-auto max-w-2xl text-center mb-16">
+          <p class="text-sm font-medium text-purple-600 uppercase tracking-wide mb-3">From issue to fixed</p>
+          <h2 class="text-3xl font-semibold tracking-tight text-gray-900 sm:text-4xl">Handed to the parts of OneUptime that already act</h2>
+          <p class="mt-4 text-lg text-gray-600">Data Security does not run a pager or a security queue of its own. A Critical issue opens a security case on the store, it can page whoever is on call or declare an incident, and every new issue is emailed to the store's owners.</p>
+        </div>
+        <div class="mx-auto grid max-w-4xl grid-cols-1 gap-4 sm:grid-cols-4 text-center">
+          <a href="/product/security-events" class="rounded-xl border border-gray-200 bg-white p-5 hover:border-purple-200 hover:shadow-md"><p class="text-sm font-semibold text-gray-900">Security case</p><p class="mt-1 text-xs text-gray-500">For every Critical issue</p></a>
+          <a href="/product/on-call" class="rounded-xl border border-gray-200 bg-white p-5 hover:border-purple-200 hover:shadow-md"><p class="text-sm font-semibold text-gray-900">On-call</p><p class="mt-1 text-xs text-gray-500">Page the right person</p></a>
+          <a href="/product/incident-management" class="rounded-xl border border-gray-200 bg-white p-5 hover:border-purple-200 hover:shadow-md"><p class="text-sm font-semibold text-gray-900">Incident</p><p class="mt-1 text-xs text-gray-500">For a breach to run</p></a>
+          <a href="/product/workflows" class="rounded-xl border border-gray-200 bg-white p-5 hover:border-purple-200 hover:shadow-md"><p class="text-sm font-semibold text-gray-900">Workflows</p><p class="mt-1 text-xs text-gray-500">Automate the rest</p></a>
+        </div>
+        <div class="mt-16 grid grid-cols-1 gap-6 lg:grid-cols-3">
+          <div class="rounded-2xl border border-gray-200 bg-white p-6">
+            <h3 class="text-base font-semibold text-gray-900">Was it a breach?</h3>
+            <p class="mt-2 text-sm text-gray-600 leading-relaxed">Each Critical exposure is assessed: how long it lasted, who could read it, whose data it held, and the breach laws that may apply.</p>
+          </div>
+          <div class="rounded-2xl border border-gray-200 bg-white p-6">
+            <h3 class="text-base font-semibold text-gray-900">Close an exposure</h3>
+            <p class="mt-2 text-sm text-gray-600 leading-relaxed">Block public access or stop sharing from an issue or a playbook, and turn on a missing protection. These are the only writes a connection can be given, and they are off until you turn them on.</p>
+          </div>
+          <div class="rounded-2xl border border-gray-200 bg-white p-6">
+            <h3 class="text-base font-semibold text-gray-900">Audit evidence</h3>
+            <p class="mt-2 text-sm text-gray-600 leading-relaxed">A record of processing written from your stores, impact assessments for the stores that need one, and what an auditor reads under each requirement, exported with your issue history.</p>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- AI -->
+    <div class="relative bg-white py-24 sm:py-32">
+      <div class="mx-auto max-w-7xl px-6 lg:px-8">
+        <div class="mx-auto max-w-2xl text-center mb-16">
+          <p class="text-sm font-medium text-purple-600 uppercase tracking-wide mb-3">OneUptime AI</p>
+          <h2 class="text-3xl font-semibold tracking-tight text-gray-900 sm:text-4xl">Help with the fix, without seeing your data</h2>
+          <p class="mt-4 text-lg text-gray-600">OneUptime AI is sent names, shapes, counts and configuration, never a value of your data, a masked sample, a record or a connection string. It runs on your project's own model, a self-hosted one included, and everything in Data Security works with AI switched off.</p>
+        </div>
+        <div class="grid grid-cols-1 gap-6 sm:grid-cols-3">
+          <div class="rounded-2xl border border-gray-200 bg-white p-6">
+            <h3 class="text-base font-semibold text-gray-900">Analyze Issue</h3>
+            <p class="mt-2 text-sm text-gray-600 leading-relaxed">Whether an issue is real, what it puts at risk, what the fix would break and the shortest path to fixed.</p>
+          </div>
+          <div class="rounded-2xl border border-gray-200 bg-white p-6">
+            <h3 class="text-base font-semibold text-gray-900">Fix with AI</h3>
+            <p class="mt-2 text-sm text-gray-600 leading-relaxed">Opens a pull request in your infrastructure code that fixes the issue, for your team to review.</p>
+          </div>
+          <div class="rounded-2xl border border-gray-200 bg-white p-6">
+            <h3 class="text-base font-semibold text-gray-900">Fields no detector placed</h3>
+            <p class="mt-2 text-sm text-gray-600 leading-relaxed">Suggests what a field holds when no data type matched it, for a person to confirm.</p>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- How it works -->
+    <div class="relative bg-gray-50 py-24 sm:py-32">
+      <div class="mx-auto max-w-7xl px-6 lg:px-8">
+        <div class="mx-auto max-w-2xl text-center mb-16">
+          <p class="text-sm font-medium text-purple-600 uppercase tracking-wide mb-3">How it works</p>
+          <h2 class="text-3xl font-semibold tracking-tight text-gray-900 sm:text-4xl">From a cloud connection to ranked issues</h2>
+        </div>
+        <div class="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-4">
+          <div class="rounded-2xl border border-gray-200 bg-white p-6">
+            <div class="flex h-8 w-8 items-center justify-center rounded-full bg-purple-50 text-sm font-semibold text-purple-700 ring-1 ring-purple-200">1</div>
+            <h3 class="mt-4 text-base font-semibold text-gray-900">Connect a cloud account</h3>
+            <p class="mt-2 text-sm text-gray-600 leading-relaxed">Or edit a connection you already have. A database you run is read with a read-only connection string instead.</p>
+          </div>
+          <div class="rounded-2xl border border-gray-200 bg-white p-6">
+            <div class="flex h-8 w-8 items-center justify-center rounded-full bg-purple-50 text-sm font-semibold text-purple-700 ring-1 ring-purple-200">2</div>
+            <h3 class="mt-4 text-base font-semibold text-gray-900">Choose a level</h3>
+            <p class="mt-2 text-sm text-gray-600 leading-relaxed">Configuration only checks how every store is set up. Configuration and content samples also finds the sensitive data inside. The docs list exactly what each level grants.</p>
+          </div>
+          <div class="rounded-2xl border border-gray-200 bg-white p-6">
+            <div class="flex h-8 w-8 items-center justify-center rounded-full bg-purple-50 text-sm font-semibold text-purple-700 ring-1 ring-purple-200">3</div>
+            <h3 class="mt-4 text-base font-semibold text-gray-900">Stores appear</h3>
+            <p class="mt-2 text-sm text-gray-600 leading-relaxed">Discovery runs every 15 minutes, and a connection's configuration is read within the hour.</p>
+          </div>
+          <div class="rounded-2xl border border-gray-200 bg-white p-6">
+            <div class="flex h-8 w-8 items-center justify-center rounded-full bg-purple-50 text-sm font-semibold text-purple-700 ring-1 ring-purple-200">4</div>
+            <h3 class="mt-4 text-base font-semibold text-gray-900">Work the issues</h3>
+            <p class="mt-2 text-sm text-gray-600 leading-relaxed">Issues open as soon as a read or scan finishes, each with its risk score, and the Overview shows the five riskiest.</p>
+          </div>
+        </div>
+        <p class="mt-8 text-center text-sm text-gray-600">Guides: <a href="/docs/data-security/index" class="font-medium text-purple-600 hover:text-purple-700">overview</a>, <a href="/docs/data-security/setup" class="font-medium text-purple-600 hover:text-purple-700">setup</a>, <a href="/docs/data-security/data-types" class="font-medium text-purple-600 hover:text-purple-700">data types</a>, <a href="/docs/data-security/checks-and-issues" class="font-medium text-purple-600 hover:text-purple-700">checks and issues</a> and <a href="/docs/data-security/compliance" class="font-medium text-purple-600 hover:text-purple-700">compliance</a>.</p>
+      </div>
+    </div>
+
+    <!-- FAQ -->
+    <div class="relative bg-white py-24 sm:py-32" id="data-security-faq">
+      <div class="mx-auto max-w-4xl px-6 lg:px-8">
+        <div class="mx-auto max-w-2xl text-center mb-16">
+          <p class="text-sm font-medium text-purple-600 uppercase tracking-wide mb-3">FAQ</p>
+          <h2 class="text-3xl font-semibold tracking-tight text-gray-900 sm:text-4xl">Questions security teams ask</h2>
+        </div>
+        <dl class="divide-y divide-gray-200">
+          <div class="py-8">
+            <dt class="text-lg font-semibold text-gray-900">Does OneUptime keep a copy of my sensitive data?</dt>
+            <dd class="mt-3 text-gray-600 leading-relaxed">No. A finding keeps counts and at most three masked samples, such as <code class="text-sm">j***@e******.com</code>, masked inside the scanner before anything leaves it. Turn samples off and it keeps counts only.</dd>
+          </div>
+          <div class="py-8">
+            <dt class="text-lg font-semibold text-gray-900">Do I have to let it read my data?</dt>
+            <dd class="mt-3 text-gray-600 leading-relaxed">No. Each cloud connection is read at one of three levels: off, configuration only, or configuration and content samples. Configuration only reads settings, never data, and still finds a public bucket or an unencrypted database.</dd>
+          </div>
+          <div class="py-8">
+            <dt class="text-lg font-semibold text-gray-900">How do I know why something was flagged?</dt>
+            <dd class="mt-3 text-gray-600 leading-relaxed">The scanner is open source. Every data type's pattern, checksum, context words and test values are in OneUptime's source code, and the same code runs on OneUptime's workers, on a probe and in the Test It box.</dd>
+          </div>
+          <div class="py-8">
+            <dt class="text-lg font-semibold text-gray-900">Who can see what it finds?</dt>
+            <dd class="mt-3 text-gray-600 leading-relaxed">Project Owners, Project Admins and Security Admins change its settings, Security Members work issues, and Security Viewers read what it found. Other roles see none of it unless their team is given its permissions.</dd>
+          </div>
+          <div class="py-8">
+            <dt class="text-lg font-semibold text-gray-900">Is a compliance score a certification?</dt>
+            <dd class="mt-3 text-gray-600 leading-relaxed">No. Each framework's requirements are met or failed by the checks that are evidence for them, which helps you prepare for an audit. It does not replace one.</dd>
+          </div>
+          <div class="py-8">
+            <dt class="text-lg font-semibold text-gray-900">Where do I start?</dt>
+            <dd class="mt-3 text-gray-600 leading-relaxed">Connect a cloud account, choose its data security level, and open <strong class="font-medium text-gray-800">Data Security</strong> in the sidebar. Your telemetry is scanned without any setup. The <a href="/docs/data-security/index" class="text-purple-600 hover:text-purple-700 font-medium">Data Security guide</a> walks through it.</dd>
+          </div>
+        </dl>
+      </div>
+    </div>
+
+    <%- include('./Partials/enterprise-ready') -%>
+    <%- include('features-table') -%>
+    <%- include('cta') -%>
+  </main>
+
+  <%- include('footer') -%>
+  <%- include('./Partials/video-script') -%>
+</body>
+
+</html>

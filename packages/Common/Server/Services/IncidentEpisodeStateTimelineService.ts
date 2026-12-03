@@ -27,6 +27,8 @@ import SubscriberNotificationResendAccess from "../Utils/StatusPage/SubscriberNo
 import logger, { LogAttributes } from "../Utils/Logger";
 import IncidentEpisodeFeedService from "./IncidentEpisodeFeedService";
 import WorkspaceStateChangePosting from "../Utils/Workspace/WorkspaceStateChangePosting";
+import { WorkspaceLiveMessageAnnouncementRecordType } from "../../Types/Workspace/WorkspaceLiveMessageKey";
+import WorkspaceRecordAnnouncementCard from "../Utils/Workspace/LiveMessages/WorkspaceRecordAnnouncementCard";
 import NotificationRuleUpdates from "../../Types/Workspace/NotificationRules/NotificationRuleUpdates";
 import { IncidentEpisodeFeedEventType } from "../../Models/DatabaseModels/IncidentEpisodeFeed";
 import { SemaphoreMutex } from "../Infrastructure/Semaphore";
@@ -607,6 +609,23 @@ export class Service extends ProjectReferencesService<IncidentEpisodeStateTimeli
         ],
       },
     });
+
+    if (
+      !createdItem.endsAt &&
+      onCreate.carryForward.statusTimelineBeforeThisStatus &&
+      createdItem.projectId &&
+      createdItem.incidentEpisodeId
+    ) {
+      WorkspaceRecordAnnouncementCard.refreshInBackground({
+        projectId: createdItem.projectId,
+        recordType: WorkspaceLiveMessageAnnouncementRecordType.IncidentEpisode,
+        recordId: createdItem.incidentEpisodeId,
+        stateName: stateName,
+        stateEmoji: stateEmoji,
+        isAcknowledged: isAcknowledged,
+        isResolved: isResolvedState,
+      });
+    }
 
     /*
      * The private notes that came with the change, which onBeforeCreate built

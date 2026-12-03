@@ -148,6 +148,10 @@ export const buildOpenRecordPageCommands: (data: {
           data.onNavigate();
           Navigation.navigate(route);
         },
+        onOpenInNewTab: () => {
+          data.onNavigate();
+          Navigation.navigate(route, { openInNewTab: true });
+        },
       };
     })
     .filter((command: PaletteCommand | null): command is PaletteCommand => {
@@ -313,6 +317,10 @@ export const createRecordPageSearchProvider: (data: {
                     onSelect: () => {
                       data.onNavigate();
                       Navigation.navigate(route);
+                    },
+                    onOpenInNewTab: () => {
+                      data.onNavigate();
+                      Navigation.navigate(route, { openInNewTab: true });
                     },
                   });
                 }

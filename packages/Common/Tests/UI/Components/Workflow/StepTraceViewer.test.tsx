@@ -13,6 +13,8 @@
 import StepTraceViewer, {
   formatStepDuration,
 } from "../../../../UI/Components/Workflow/StepTraceViewer";
+import Clipboard from "../../../../UI/Utils/Clipboard";
+import getJestMockFunction, { MockFunction } from "../../../MockType";
 import {
   WorkflowStepStatus,
   WorkflowStepTrace,
@@ -117,7 +119,7 @@ const outcomeOf: (card: HTMLElement) => HTMLElement = (
 const toggleOf: (card: HTMLElement) => HTMLElement = (
   card: HTMLElement,
 ): HTMLElement => {
-  return within(card).getByRole("button");
+  return within(card).getByTestId("workflow-run-step-toggle");
 };
 
 // The numbered dot on the path, beside the step's card.
@@ -1426,6 +1428,223 @@ describe("StepTraceViewer", () => {
       expect(next).toHaveLength(1);
       // A next step without a title is called by its id.
       expect(next[0]).toHaveTextContent("log-1 log-1");
+    });
+  });
+
+  describe("StepTraceViewer craft: Copy, Expand all / Collapse all, step jump & pinned output", () => {
+    test("Expand all / Collapse all toggles every step card and updates aria-expanded", () => {
+      renderTrace({
+        steps: [
+          aStep({ title: "First", componentId: "step-1" }),
+          aStep({ title: "Second", componentId: "step-2" }),
+          aStep({ title: "Third", componentId: "step-3" }),
+        ],
+      });
+
+      const toggleAll: HTMLElement = screen.getByTestId(
+        "workflow-run-steps-expand-toggle",
+      );
+
+      expect(toggleAll).toHaveTextContent("Expand all");
+      expect(toggleAll).toHaveAttribute("aria-expanded", "false");
+      expect(toggleOf(stepCards()[0]!)).toHaveAttribute(
+        "aria-expanded",
+        "false",
+      );
+      expect(toggleOf(stepCards()[1]!)).toHaveAttribute(
+        "aria-expanded",
+        "false",
+      );
+
+      fireEvent.click(toggleAll);
+
+      expect(toggleAll).toHaveTextContent("Collapse all");
+      expect(toggleAll).toHaveAttribute("aria-expanded", "true");
+      expect(toggleOf(stepCards()[0]!)).toHaveAttribute(
+        "aria-expanded",
+        "true",
+      );
+      expect(toggleOf(stepCards()[1]!)).toHaveAttribute(
+        "aria-expanded",
+        "true",
+      );
+      expect(toggleOf(stepCards()[2]!)).toHaveAttribute(
+        "aria-expanded",
+        "true",
+      );
+
+      fireEvent.click(toggleAll);
+
+      expect(toggleAll).toHaveTextContent("Expand all");
+      expect(toggleAll).toHaveAttribute("aria-expanded", "false");
+      expect(toggleOf(stepCards()[0]!)).toHaveAttribute(
+        "aria-expanded",
+        "false",
+      );
+    });
+
+    test("clicking a ran NextStepLabel button expands and scrolls smoothly to the target step card", () => {
+      renderTrace({
+        steps: [
+          aStep({
+            title: "If / Else",
+            componentId: "if-else-1",
+            executedPort: "yes",
+            executedPortTitle: "Yes",
+            nextSteps: [{ componentId: "email-1", title: "Send Email" }],
+          }),
+          aStep({ title: "Log", componentId: "log-1" }),
+          aStep({
+            title: "Send Email",
+            componentId: "email-1",
+            argumentValues: { to: "ops@example.com" },
+          }),
+        ],
+      });
+
+      const targetCard: HTMLElement = stepCards()[2]!;
+      const scrollSpy: MockFunction = getJestMockFunction();
+      targetCard.scrollIntoView = scrollSpy as unknown as (
+        arg?: boolean | ScrollIntoViewOptions,
+      ) => void;
+
+      expect(toggleOf(targetCard)).toHaveAttribute("aria-expanded", "false");
+
+      const jumpButton: HTMLElement = within(
+        outcomeOf(stepCards()[0]!),
+      ).getByTestId("workflow-run-step-next-button");
+      expect(jumpButton.tagName).toBe("BUTTON");
+      expect(jumpButton).toHaveAttribute("type", "button");
+
+      fireEvent.click(jumpButton);
+
+      expect(toggleOf(targetCard)).toHaveAttribute("aria-expanded", "true");
+      expect(screen.getByText("ops@example.com")).toBeInTheDocument();
+      expect(scrollSpy).toHaveBeenCalledWith({
+        behavior: "smooth",
+        block: "nearest",
+      });
+    });
+
+    test("next step that did not run stays plain non-clickable text", () => {
+      renderTrace({
+        steps: [
+          aStep({
+            executedPort: "success",
+            executedPortTitle: "Success",
+            nextSteps: [{ componentId: "slack-1", title: "Send to Slack" }],
+          }),
+        ],
+        singleStepComponentId: "api-get-1",
+      });
+
+      expect(
+        screen.queryByTestId("workflow-run-step-next-button"),
+      ).not.toBeInTheDocument();
+    });
+
+    test("copies Received section JSON, Returned section JSON, JSON <pre> block, and Copy as pinned output via Clipboard.copyToClipboard", async () => {
+      const copySpy: ReturnType<typeof jest.spyOn> = jest
+        .spyOn(Clipboard, "copyToClipboard")
+        .mockResolvedValue(true);
+
+      try {
+        renderTrace({
+          steps: [
+            aStep({
+              componentId: "api-get-1",
+              argumentValues: {
+                url: "https://api.example.com",
+                headers: { accept: "application/json" } as never,
+              },
+              returnValues: {
+                "response-status": 200,
+                "response-body": { ok: true, count: 3 } as never,
+              },
+            }),
+          ],
+        });
+
+        await act(async () => {
+          fireEvent.click(
+            screen.getByTestId("workflow-run-step-copy-received"),
+          );
+        });
+        expect(copySpy).toHaveBeenLastCalledWith(
+          JSON.stringify(
+            {
+              url: "https://api.example.com",
+              headers: { accept: "application/json" },
+            },
+            null,
+            2,
+          ),
+        );
+
+        await act(async () => {
+          fireEvent.click(
+            screen.getByTestId("workflow-run-step-copy-returned"),
+          );
+        });
+        expect(copySpy).toHaveBeenLastCalledWith(
+          JSON.stringify(
+            {
+              "response-status": 200,
+              "response-body": { ok: true, count: 3 },
+            },
+            null,
+            2,
+          ),
+        );
+
+        const blockCopyButtons: Array<HTMLElement> = screen.getAllByTestId(
+          "workflow-run-step-copy-block",
+        );
+        expect(blockCopyButtons.length).toBeGreaterThanOrEqual(2);
+
+        await act(async () => {
+          fireEvent.click(blockCopyButtons[1]!);
+        });
+        expect(copySpy).toHaveBeenLastCalledWith(
+          JSON.stringify({ ok: true, count: 3 }, null, 2),
+        );
+
+        const pinnedButton: HTMLElement = screen.getByTestId(
+          "workflow-run-step-copy-pinned-output",
+        );
+        expect(pinnedButton).toHaveTextContent("Copy as pinned output");
+
+        await act(async () => {
+          fireEvent.click(pinnedButton);
+        });
+        expect(copySpy).toHaveBeenLastCalledWith(
+          JSON.stringify(
+            {
+              "api-get-1": {
+                "response-status": 200,
+                "response-body": { ok: true, count: 3 },
+              },
+            },
+            null,
+            2,
+          ),
+        );
+      } finally {
+        copySpy.mockRestore();
+      }
+    });
+
+    test("omits Copy as pinned output when a step returned nothing", () => {
+      renderTrace({
+        steps: [aStep({ componentId: "log-1", returnValues: {} })],
+      });
+
+      expect(
+        screen.queryByTestId("workflow-run-step-copy-pinned-output"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByTestId("workflow-run-step-copy-returned"),
+      ).not.toBeInTheDocument();
     });
   });
 });

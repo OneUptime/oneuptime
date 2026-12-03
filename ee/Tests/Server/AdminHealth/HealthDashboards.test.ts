@@ -83,6 +83,9 @@ jest.mock("Common/Server/Utils/InstanceHealth/RedisHealth", () => {
     getRedisInfoSnapshot: jest.fn(async (): Promise<null> => {
       return null;
     }),
+    getQueueRedisInfoSnapshot: jest.fn(async (): Promise<null> => {
+      return null;
+    }),
   };
 });
 
@@ -178,6 +181,7 @@ import {
   NextFunction,
 } from "Common/Server/Utils/Express";
 import {
+  getQueueRedisInfoSnapshot,
   getRedisInfoSnapshot,
   RedisInfoSnapshot,
 } from "Common/Server/Utils/InstanceHealth/RedisHealth";
@@ -458,6 +462,7 @@ const queueStats: (overrides: Partial<QueueStats>) => QueueStats = (
     completed: 0,
     failed: 0,
     delayed: 0,
+    repeatable: 0,
     total: 0,
     ...overrides,
   };
@@ -575,6 +580,7 @@ beforeEach(() => {
   resetHealthDashboardCachesForTests();
 
   jest.mocked(getRedisInfoSnapshot).mockClear();
+  jest.mocked(getQueueRedisInfoSnapshot).mockClear();
   jest.mocked(getTelemetryIngestionBySignal).mockClear();
   jest.mocked(getTelemetryIngestionByProject).mockClear();
 
@@ -809,8 +815,8 @@ describe("the live OneUptime Health dashboards are licensed", () => {
 
       expect((await get(routePath)).status).toBe(200);
       expect((await get(routePath)).status).toBe(200);
-      // One read of the four queues, however many requests inside the TTL.
-      expect(Queue.getQueueStats).toHaveBeenCalledTimes(4);
+      // One read of all 11 queues, however many requests inside the TTL.
+      expect(Queue.getQueueStats).toHaveBeenCalledTimes(11);
 
       fake.setSnapshot(createLicenseSnapshotWithStatus("expired"));
       const locked: HttpResult = await get(routePath);
@@ -821,7 +827,7 @@ describe("the live OneUptime Health dashboards are licensed", () => {
 
       fake.setSnapshot(createLicenseSnapshot());
       expect((await get(routePath)).status).toBe(200);
-      expect(Queue.getQueueStats).toHaveBeenCalledTimes(4);
+      expect(Queue.getQueueStats).toHaveBeenCalledTimes(11);
     },
   );
 
@@ -911,6 +917,29 @@ describe("failed jobs for one queue", () => {
       { start: 0, end: 24 },
     );
   });
+
+  test.each([
+    QueueName.WorkerCritical,
+    QueueName.WorkerNotifications,
+    QueueName.MonitorIngest,
+    QueueName.TelemetryMonitorEvaluation,
+    QueueName.SessionReplay,
+    QueueName.MarketingEvent,
+    QueueName.AIInvestigation,
+  ])(
+    "accepts newly monitored queue %s in the failed-jobs inspector",
+    async (queueName: QueueName) => {
+      jest
+        .spyOn(Queue, "getQueueStats")
+        .mockResolvedValue(queueStats({ failed: 1, repeatable: 2, total: 3 }));
+
+      const result: HttpResult = await get(`/queues/${queueName}/failed-jobs`);
+
+      expect(result.status).toBe(200);
+      expect(result.body["name"]).toBe(queueName);
+      expect((result.body["stats"] as JSONObject)["repeatable"]).toBe(2);
+    },
+  );
 });
 
 describe("the overview roll-up", () => {
@@ -951,13 +980,13 @@ describe("the overview roll-up", () => {
         maxMemoryInBytes: 1000,
       },
       queues: {
-        totalQueues: 4,
-        healthyQueues: 2,
+        totalQueues: 11,
+        healthyQueues: 9,
         failingQueues: 1,
         unavailableQueues: 1,
         failedJobs: 2,
         waitingJobs: 8,
-        delayedJobs: 3,
+        delayedJobs: 17,
       },
     });
   });
@@ -974,14 +1003,47 @@ describe("the overview roll-up", () => {
         maxMemoryInBytes: null,
       },
       queues: {
-        totalQueues: 4,
+        totalQueues: 11,
         healthyQueues: 0,
         failingQueues: 0,
-        unavailableQueues: 4,
+        unavailableQueues: 11,
         failedJobs: 0,
         waitingJobs: 0,
         delayedJobs: 0,
       },
+    });
+  });
+
+  test("surfaces separate Queue Valkey stats on GET /redis and in overview summary when split", async () => {
+    installFakeEnterpriseModule();
+    jest.spyOn(Redis, "isQueueValkeySeparate").mockReturnValue(true);
+    jest
+      .mocked(getRedisInfoSnapshot)
+      .mockResolvedValue(
+        redisSnapshot({ usedMemoryInBytes: 100, maxMemoryInBytes: 1000 }),
+      );
+    jest
+      .mocked(getQueueRedisInfoSnapshot)
+      .mockResolvedValue(
+        redisSnapshot({ usedMemoryInBytes: 400, maxMemoryInBytes: 2000 }),
+      );
+
+    const redisResult: HttpResult = await get("/redis");
+    expect(redisResult.status).toBe(200);
+    expect(redisResult.body["connected"]).toBe(true);
+    expect(redisResult.body["usedMemoryInBytes"]).toBe(100);
+    expect(redisResult.body["queueRedis"]).toMatchObject({
+      separate: true,
+      connected: true,
+      usedMemoryInBytes: 400,
+      maxMemoryInBytes: 2000,
+    });
+
+    const summary: JSONObject = await getHealthSummary();
+    expect((summary["redis"] as JSONObject)["queueRedis"]).toEqual({
+      connected: true,
+      usedMemoryInBytes: 400,
+      maxMemoryInBytes: 2000,
     });
   });
 
@@ -1008,7 +1070,7 @@ describe("the overview roll-up", () => {
     expect(Object.keys(summary).sort()).toEqual(
       ["clickhouse", "postgres", "queues", "redis"].sort(),
     );
-    expect((summary["queues"] as JSONObject)["totalQueues"]).toBe(4);
+    expect((summary["queues"] as JSONObject)["totalQueues"]).toBe(11);
   });
 });
 

@@ -110,6 +110,26 @@ export const getWorkflowHistoryShortcut: (
   return null;
 };
 
+/*
+ * Whether a keydown is Cmd/Ctrl+S, which immediately flushes the builder's
+ * autosave buffer instead of opening the browser's Save Webpage dialog.
+ */
+export const isWorkflowSaveShortcut: (
+  event: WorkflowHistoryKeyEvent,
+) => boolean = (event: WorkflowHistoryKeyEvent): boolean => {
+  if (event.altKey || event.shiftKey) {
+    return false;
+  }
+
+  const isModifierDown: boolean = Boolean(event.metaKey || event.ctrlKey);
+
+  if (!isModifierDown) {
+    return false;
+  }
+
+  return isLetter(event, "s");
+};
+
 // What the shortcut is read against: the element focused, and the page.
 interface ElementLike {
   closest?: ((selector: string) => unknown) | undefined;
@@ -168,6 +188,30 @@ export const shouldWorkflowHandleHistoryShortcut: (data: {
   }
 
   if (isInside(event.target, TEXT_TAKING_ANCESTORS)) {
+    return false;
+  }
+
+  if (isInside(event.target, DIALOG_ANCESTORS)) {
+    return false;
+  }
+
+  return !hasOpenModalDialog(data.page);
+};
+
+/*
+ * Whether the builder handles Cmd/Ctrl+S: whenever the shortcut has not
+ * already been consumed and no modal dialog is open over the canvas.
+ */
+export const shouldWorkflowHandleSaveShortcut: (data: {
+  event: WorkflowHistoryKeyEvent;
+  page: ParentNode | null | undefined;
+}) => boolean = (data: {
+  event: WorkflowHistoryKeyEvent;
+  page: ParentNode | null | undefined;
+}): boolean => {
+  const event: WorkflowHistoryKeyEvent = data.event;
+
+  if (event.defaultPrevented || event.isComposing) {
     return false;
   }
 

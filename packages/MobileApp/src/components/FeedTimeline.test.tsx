@@ -1,6 +1,11 @@
 import React from "react";
 import { StyleSheet } from "react-native";
-import { render, screen, within } from "@testing-library/react-native";
+import {
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react-native";
 import {
   afterEach,
   beforeEach,
@@ -407,5 +412,30 @@ describe("In dark mode", () => {
     expect(screen.getAllByTestId("feed-entry-halo")[0]).toHaveStyle({
       backgroundColor: withAlpha(darkColors.actionPrimary, 0.24),
     });
+  });
+});
+
+describe("Collapsible long feeds (#11955)", () => {
+  test("collapses entries beyond maxInitialItems and expands on toggle", async () => {
+    const items: ReturnType<typeof makeFeedItem>[] = Array.from(
+      { length: 7 },
+      (_: unknown, idx: number) => {
+        return makeFeedItem({
+          _id: `feed-${idx}`,
+          feedInfoInMarkdown: `Event number ${idx + 1}`,
+        });
+      },
+    );
+
+    await render(<FeedTimeline feed={items} maxInitialItems={5} />);
+
+    expect(screen.getAllByTestId("feed-entry")).toHaveLength(5);
+    expect(screen.queryByText("Event number 7")).toBeNull();
+    expect(screen.getByText("Show all 7 events")).toBeTruthy();
+
+    await fireEvent.press(screen.getByTestId("feed-timeline-toggle"));
+    expect(screen.getAllByTestId("feed-entry")).toHaveLength(7);
+    expect(screen.getByText("Event number 7")).toBeTruthy();
+    expect(screen.getByText("Show fewer")).toBeTruthy();
   });
 });

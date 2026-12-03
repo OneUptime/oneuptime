@@ -54,6 +54,21 @@ export enum ServerSendingChannel {
   Push = "push",
 }
 
+/*
+ * Additional server-configured messaging channels tracked in
+ * GlobalConfig.serverSendingHealth so Admin Health Doctor can surface broken
+ * Meta WhatsApp or Telegram bot credentials without altering the four core
+ * Server Setup checklist channels above.
+ */
+export enum ServerExtendedSendingChannel {
+  WhatsApp = "whatsapp",
+  Telegram = "telegram",
+}
+
+export type ServerSendingHealthChannel =
+  | ServerSendingChannel
+  | ServerExtendedSendingChannel;
+
 export enum ServerSendingState {
   NotSetUp = "not-set-up",
   Untested = "untested",
@@ -96,6 +111,15 @@ export const SERVER_SENDING_CHANNELS: ReadonlyArray<ServerSendingChannel> = [
   ServerSendingChannel.Push,
 ];
 
+export const SERVER_EXTENDED_SENDING_CHANNELS: ReadonlyArray<ServerExtendedSendingChannel> =
+  [
+    ServerExtendedSendingChannel.WhatsApp,
+    ServerExtendedSendingChannel.Telegram,
+  ];
+
+export const ALL_SERVER_SENDING_HEALTH_CHANNELS: ReadonlyArray<ServerSendingHealthChannel> =
+  [...SERVER_SENDING_CHANNELS, ...SERVER_EXTENDED_SENDING_CHANNELS];
+
 /*
  * What the server remembers of one channel's own sends, as ISO dates: when
  * one last went out, when one last failed, since when they have been failing
@@ -136,7 +160,7 @@ export interface ServerSendingHealthEntry {
 }
 
 export type ServerSendingHealth = Partial<
-  Record<ServerSendingChannel, ServerSendingHealthEntry>
+  Record<ServerSendingHealthChannel, ServerSendingHealthEntry>
 >;
 
 /*
@@ -396,7 +420,7 @@ export default class ServerSendingStatusUtil {
       return health;
     }
 
-    for (const channel of SERVER_SENDING_CHANNELS) {
+    for (const channel of ALL_SERVER_SENDING_HEALTH_CHANNELS) {
       if (isObject(value[channel])) {
         health[channel] = ServerSendingStatusUtil.readEntry(value[channel]);
       }
@@ -407,7 +431,7 @@ export default class ServerSendingStatusUtil {
 
   public static getEntry(
     health: ServerSendingHealth,
-    channel: ServerSendingChannel,
+    channel: ServerSendingHealthChannel,
   ): ServerSendingHealthEntry {
     return health[channel] ? { ...health[channel]! } : { ...EMPTY_ENTRY };
   }
@@ -422,7 +446,7 @@ export default class ServerSendingStatusUtil {
    */
   public static getCurrentEntry(
     health: ServerSendingHealth,
-    channel: ServerSendingChannel,
+    channel: ServerSendingHealthChannel,
     fingerprints: ServerSendingSettingsFingerprints | null,
   ): ServerSendingHealthEntry {
     const entry: ServerSendingHealthEntry = ServerSendingStatusUtil.getEntry(

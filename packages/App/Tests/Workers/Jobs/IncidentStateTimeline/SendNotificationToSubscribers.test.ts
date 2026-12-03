@@ -1727,6 +1727,7 @@ describe("IncidentStateTimeline default messages", () => {
     );
     expect(sentMail()[0]!["vars"]).toEqual({
       emailTitle: `Incident on Checkout API is ${INCIDENT_STATE_NAME}`,
+      preheader: `${INCIDENT_STATE_NAME} · ${INCIDENT_SEVERITY} · ${INCIDENT_TITLE} · Acme Status`,
       statusPageName: "Acme Status",
       statusPageUrl: STATUS_PAGE_URL,
       detailsUrl: DETAILS_URL,

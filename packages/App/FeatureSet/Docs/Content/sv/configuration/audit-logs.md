@@ -70,7 +70,7 @@ En ändring av de här inställningarna träder i kraft inom en minut.
 | **Aktör** | Vem som gjorde ändringen: en person, en API-nyckel, ett arbetsflöde eller `System` för en ändring som OneUptime själv gjorde. En persons ändring via en MCP-klient anger vilken. Ett arbetsflödes ändring anger vad det kördes som och med vems behörigheter. |
 | **Ändringar** | Hur många fält som ändrades, eller registrerades vid ett skapande eller en borttagning. För en inloggning eller en session: hur inloggningen gick till, varför den misslyckades eller varför sessionen slutade. Klicka för att se varje fält. |
 
-Filtrera efter **Resurstyp**, **Resursnamn**, **Åtgärd**, **Användares e-post**, **Arbetsflöde kört som**, **Arbetsflödets behörigheter givna av** eller **Tid**. En ändring visar bara de fält som ändrades, före och efter, och en sparning som inte ändrar något lägger inte till någon post.
+Filtrera efter **Resurstyp**, **Resursnamn**, **Åtgärd**, **Användares e-post**, **User Type**, **Arbetsflöde kört som**, **Arbetsflödets behörigheter givna av** eller **Tid**. En ändring visar bara de fält som ändrades, före och efter, och en sparning som inte ändrar något lägger inte till någon post.
 
 Ett fält som pekar på en annan resurs, till exempel en monitors status, visar resursens nuvarande namn med dess ID under. En resurs du inte får läsa visar **Namn dolt**, och en som har tagits bort sedan dess visar **Borttagen**.
 

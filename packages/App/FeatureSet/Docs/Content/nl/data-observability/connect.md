@@ -13,7 +13,7 @@ Kies op **Data Observability > Databases** de knop **Een database koppelen**, en
 
 - **OneUptime maakt verbinding**: plak een verbindingsreeks. Die wordt versleuteld opgeslagen, alleen door de workers van OneUptime gebruikt en nooit meer getoond.
 - **Een sonde in mijn netwerk maakt verbinding**: kies een van je sondes en geef de naam op van de omgevingsvariabele op de sonde die de verbindingsreeks bevat, zoals `ORDERS_DB_URL`. De verbindingsreeks verlaat je netwerk nooit. Zie [Aangepaste sondes](/docs/probe/custom-probe).
-- **Mijn Database Agent maakt verbinding**: kies de databaseserver waarnaast zijn [Database Agent](/docs/telemetry/databases) al draait, en geef de database daarop op die gelezen moet worden. De agent leest hem met logins uit zijn eigen omgeving, dus er wordt geen login in OneUptime opgeslagen. Zie [Via een Database Agent](#via-een-database-agent).
+- **Mijn Database Agent maakt verbinding**: kies de databaseserver waarnaast zijn [Database Agent](/docs/telemetry/databases) al draait, en geef de database daarop op die gelezen moet worden (of laat de databasenaam leeg bij MySQL en MariaDB om elke database te volgen die zijn login kan lezen). De agent leest hem met logins uit zijn eigen omgeving, dus er wordt geen login in OneUptime opgeslagen. Zie [Via een Database Agent](#via-een-database-agent).
 
 Een database die al voor Gegevensbeveiliging is gekoppeld, wordt ook bewaakt, zonder dat je iets hoeft te koppelen, net als elke BigQuery-dataset die je [cloudkoppeling](/docs/telemetry/cloud-accounts) heeft gevonden.
 
@@ -25,7 +25,7 @@ Een database die al voor Gegevensbeveiliging is gekoppeld, wordt ook bewaakt, zo
 
 Een Database Agent bereikt zijn databaseserver al en stuurt de metrics ervan. Hij kan de PostgreSQL-, MySQL- en MariaDB-databases van die server ook voor Data Observability lezen, zodra de eigenaar dat inschakelt: voeg `ONEUPTIME_DATA_OBSERVABILITY=true` toe aan de `.env` van de agent en voer `docker compose up -d` uit. Tot die tijd staat de agent in de lijst met **Data Observability uit**, en een database die via hem is gekoppeld, zegt wat je moet doen.
 
-OneUptime vertelt de agent welke database hij moet lezen en welke controles aan de beurt zijn, elk met zijn type en de tabel en kolommen die hij leest. Het stuurt nooit een statement of een login. De agent bouwt elk statement zelf, uit dezelfde vaste vormen die de eigen collectors van OneUptime gebruiken, en voert elk uit in een alleen-lezen transactie met een limiet van 30 seconden. Hij voert een controle alleen uit wanneer elke tabel en kolom die ze noemt in de catalogus staat die hij net heeft gelezen, bindt elke waarde waarmee de controle vergelijkt, en stuurt per controle één getal terug, nooit een rij. Controles van het type **Aangepaste SQL** en **Mislukte rijen** draaien alleen waar de eigenaar van de agent `ONEUPTIME_DATA_OBSERVABILITY_ALLOW_CUSTOM_SQL=true` instelt; elders melden ze dat, en draait elke andere controle.
+OneUptime vertelt de agent welke database hij moet lezen (of elke toegankelijke niet-systeemdatabase op een MySQL- of MariaDB-server wanneer er geen database is opgegeven) en welke controles aan de beurt zijn, elk met zijn type en de tabel en kolommen die hij leest. Het stuurt nooit een statement of een login. De agent bouwt elk statement zelf, uit dezelfde vaste vormen die de eigen collectors van OneUptime gebruiken, en voert elk uit in een alleen-lezen transactie met een limiet van 30 seconden. Hij voert een controle alleen uit wanneer elke tabel en kolom die ze noemt in de catalogus staat die hij net heeft gelezen, bindt elke waarde waarmee de controle vergelijkt, en stuurt per controle één getal terug, nooit een rij. Controles van het type **Aangepaste SQL** en **Mislukte rijen** draaien alleen waar de eigenaar van de agent `ONEUPTIME_DATA_OBSERVABILITY_ALLOW_CUSTOM_SQL=true` instelt; elders melden ze dat, en draait elke andere controle.
 
 De agent leest de catalogus met `ONEUPTIME_DATA_OBSERVABILITY_DATABASE_USERNAME`, of met de login van de collector, en voert controles uit met `ONEUPTIME_DATA_OBSERVABILITY_CHECKS_USERNAME`, of met de login van de catalogus: geef elk alleen wat de tabbladen hieronder ervoor opsommen. De README van de agent somt elke variabele op.
 
@@ -47,7 +47,7 @@ GRANT SHOW VIEW, REFERENCES ON orders.* TO 'oneuptime_reader'@'%';
 GRANT SELECT ON performance_schema.table_io_waits_summary_by_table TO 'oneuptime_reader'@'%';
 ```
 
-Met `performance_schema` ziet OneUptime schrijf- en leesacties tussen twee verzamelrondes; zonder dat zegt `information_schema.TABLES` nog steeds wanneer elke tabel voor het laatst is gewijzigd.
+Met `performance_schema` ziet OneUptime schrijf- en leesacties tussen twee verzamelrondes; zonder dat zegt `information_schema.TABLES` nog steeds wanneer elke tabel voor het laatst is gewijzigd. Geef een database op om alleen die te volgen, of laat hem weg (en geef rechten op `*.*` in plaats van `orders.*`) om elke database te volgen die de login kan lezen, behalve die van de server zelf.
 @tab SQL Server
 ```sql
 CREATE LOGIN oneuptime_reader WITH PASSWORD = '...';

@@ -1,0 +1,201 @@
+<%#
+  The checkout-api service overview page in the Dashboard: ResourceHeroLayout
+  card with spec chips, 4 golden RED + runtime metric tiles, synchronized
+  Requests and Latency charts showing the deploy spike after v2026.09.14-2,
+  and downstream dependencies beside correlated logs and exceptions.
+-%>
+<%
+  const specChips = ['Tier 1', 'Production', 'Node.js 22', 'v2026.09.14-2', 'us-east-1'];
+
+  const metricTiles = [
+    { label: 'Requests', value: '148.4K', note: 'spans, selected range', tone: 'text-gray-950', bar: null },
+    { label: 'Error rate', value: '3.8%', note: '5,639 errored', tone: 'text-rose-600', bar: 'w-[38%] bg-rose-500' },
+    { label: 'Latency (p95)', value: '2.31 s', note: 'span duration', tone: 'text-amber-700', bar: 'w-[82%] bg-amber-500' },
+    { label: 'Heap memory', value: '74%', note: '1.48 of 2.0 GiB', tone: 'text-gray-950', bar: 'w-[74%] bg-violet-500' },
+  ];
+
+  const dependencies = [
+    { name: 'orders-db', kind: 'PostgreSQL', err: '2.1% err', errTone: 'text-rose-600 font-semibold', latency: '1.94 s', latTone: 'text-amber-700 font-semibold', dot: 'bg-amber-500' },
+    { name: 'inventory-svc', kind: 'gRPC', err: '0.0% err', errTone: 'text-emerald-600', latency: '96 ms', latTone: 'text-gray-700', dot: 'bg-emerald-500' },
+    { name: 'stripe-api', kind: 'HTTPS', err: '0.0% err', errTone: 'text-emerald-600', latency: '180 ms', latTone: 'text-gray-700', dot: 'bg-emerald-500' },
+  ];
+
+  const signals = [
+    { kind: 'ERROR', kindTone: 'bg-red-50 text-red-700 ring-red-200', text: 'PoolExhaustedError: waiting for idle slot (10/10)', meta: '312 logs' },
+    { kind: 'EXC', kindTone: 'bg-orange-50 text-orange-700 ring-orange-200', text: 'PoolExhaustedError in acquireConnection', meta: '2 unresolved' },
+    { kind: 'INC', kindTone: 'bg-rose-600 text-white ring-rose-600', text: '#1042 Checkout API p95 latency above 2s', meta: 'Investigating' },
+  ];
+-%>
+<div role="img" aria-label="The checkout-api service overview page in OneUptime showing status Receiving data, 1 active incident, metadata chips for Tier 1, Production, Node.js 22, v2026.09.14-2 and us-east-1. Four golden metric tiles show 148.4K requests, 3.8% error rate, 2.31 s p95 latency and 74% heap memory. Synchronized charts show requests with an error spike and p95 latency jumping from 310 ms to 2.31 s right after the v2026.09.14-2 deploy marker, alongside downstream dependencies for orders-db, inventory-svc and stripe-api and correlated logs and exceptions.">
+  <div class="overflow-hidden rounded-xl bg-white text-left shadow-[0_24px_60px_-20px_rgba(16,24,40,0.30)] ring-1 ring-gray-900/10">
+    <%- include('./app-topbar', { incidentCount: 1 }) -%>
+
+    <div class="bg-gray-50 px-5 pb-5 pt-4">
+      <div class="flex items-center gap-1.5 text-[12px] text-gray-500">Project <svg class="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" /></svg> Services <svg class="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" /></svg> <span class="text-gray-700">checkout-api</span></div>
+
+      <!-- ResourceHeroLayout card -->
+      <div class="mt-3 overflow-hidden rounded-xl border border-gray-200 bg-gradient-to-r from-indigo-50 via-white to-white">
+        <div class="flex items-start justify-between gap-3 p-4">
+          <div class="flex min-w-0 items-start gap-3">
+            <span class="flex h-10 w-10 flex-none items-center justify-center rounded-lg bg-indigo-600/10 text-indigo-600 ring-1 ring-inset ring-indigo-200">
+              <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke-width="1.75" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M3.75 6A2.25 2.25 0 016 3.75h2.25A2.25 2.25 0 0110.5 6v2.25a2.25 2.25 0 01-2.25 2.25H6a2.25 2.25 0 01-2.25-2.25V6zM3.75 15.75A2.25 2.25 0 016 13.5h2.25a2.25 2.25 0 012.25 2.25V18a2.25 2.25 0 01-2.25 2.25H6A2.25 2.25 0 013.75 18v-2.25zM13.5 6a2.25 2.25 0 012.25-2.25H18A2.25 2.25 0 0120.25 6v2.25A2.25 2.25 0 0118 10.5h-2.25a2.25 2.25 0 01-2.25-2.25V6zM13.5 15.75a2.25 2.25 0 012.25-2.25H18a2.25 2.25 0 012.25 2.25V18A2.25 2.25 0 0118 20.25h-2.25a2.25 2.25 0 01-2.25-2.25v-2.25z" /></svg>
+            </span>
+            <div class="min-w-0">
+              <div class="flex flex-wrap items-center gap-2">
+                <p class="text-[17px] font-semibold text-gray-950">checkout-api</p>
+                <span class="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700 ring-1 ring-inset ring-emerald-200"><span class="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>Receiving data</span>
+                <span class="inline-flex items-center gap-1 rounded-full bg-red-50 px-2 py-0.5 text-[10px] font-medium text-red-700 ring-1 ring-inset ring-red-200"><span class="h-1.5 w-1.5 rounded-full bg-red-500"></span>1 Active Incident ›</span>
+              </div>
+              <p class="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-gray-500">
+                <span class="font-mono text-[10.5px] text-gray-600">service.name: checkout-api</span>
+                <span class="text-gray-300">·</span>
+                <span>Last seen 3s ago</span>
+                <span class="text-gray-300">·</span>
+                <span class="inline-flex items-center gap-1">
+                  <span class="flex -space-x-1">
+                    <span class="flex h-4 w-4 items-center justify-center rounded-full bg-indigo-600 text-[7.5px] font-semibold text-white ring-1 ring-white">MC</span>
+                    <span class="flex h-4 w-4 items-center justify-center rounded-full bg-sky-600 text-[7.5px] font-semibold text-white ring-1 ring-white">SR</span>
+                  </span>
+                  <span>Checkout team</span>
+                </span>
+              </p>
+            </div>
+          </div>
+          <div class="flex flex-none items-center gap-1.5">
+            <span class="inline-flex items-center gap-1 rounded-md border border-gray-200 bg-white px-2 py-1 text-[10.5px] text-gray-600">
+              <span class="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>
+              Auto-refresh: 30s
+            </span>
+            <span class="inline-flex items-center gap-1 rounded-md border border-gray-200 bg-white px-2 py-1 text-[10.5px] text-gray-600">Past 1 hour</span>
+          </div>
+        </div>
+        <div class="flex flex-wrap items-center justify-between gap-2 border-t border-indigo-100/80 bg-white/80 px-4 py-2">
+          <div class="flex flex-wrap items-center gap-1.5">
+            <% specChips.forEach(function (chip) { -%>
+            <span class="rounded-md bg-gray-100/90 px-2 py-0.5 font-mono text-[10px] font-medium text-gray-700"><%= chip %></span>
+            <% }); -%>
+          </div>
+          <div class="flex items-center gap-2 text-[10.5px]">
+            <span class="rounded-md bg-indigo-50 px-2 py-0.5 font-medium text-indigo-700">Overview</span>
+            <span class="text-gray-500">Dependencies</span>
+            <span class="text-gray-500">Operations</span>
+            <span class="text-gray-500">Traces</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- 4 Golden Metric Tiles (RED + Runtime) -->
+      <div class="mt-3 grid grid-cols-4 divide-x divide-gray-100 overflow-hidden rounded-xl border border-gray-200 bg-white">
+        <% metricTiles.forEach(function (tile) { -%>
+        <div class="px-3.5 py-2.5">
+          <p class="truncate text-[9.5px] font-medium uppercase tracking-wider text-gray-500"><%= tile.label %></p>
+          <p class="mt-1 text-[17px] font-semibold leading-none tabular-nums <%= tile.tone %>"><%= tile.value %></p>
+          <% if (tile.bar) { -%>
+          <div class="mt-2 h-1 w-full overflow-hidden rounded-full bg-gray-100">
+            <div class="h-full rounded-full <%= tile.bar %>"></div>
+          </div>
+          <% } -%>
+          <p class="mt-1 truncate text-[10px] text-gray-500"><%= tile.note %></p>
+        </div>
+        <% }); -%>
+      </div>
+
+      <!-- 2x1 Synchronized Signal Charts -->
+      <div class="mt-3 grid grid-cols-2 gap-3">
+        <!-- Requests + Errors -->
+        <div class="rounded-xl border border-gray-200 bg-white p-3.5">
+          <div class="flex items-center justify-between gap-2">
+            <p class="text-[12.5px] font-semibold text-gray-950">Requests</p>
+            <div class="flex items-center gap-2.5 text-[10px] text-gray-500">
+              <span class="inline-flex items-center gap-1"><span class="h-2 w-2 rounded-full bg-indigo-500"></span>Requests</span>
+              <span class="inline-flex items-center gap-1"><span class="h-2 w-2 rounded-full bg-red-500"></span>Errors</span>
+            </div>
+          </div>
+          <svg class="mt-2 h-[108px] w-full" viewBox="0 0 360 108" preserveAspectRatio="none">
+            <defs>
+              <linearGradient id="mockSvcReqGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+                <stop offset="0%" style="stop-color:#6366f1;stop-opacity:0.18" />
+                <stop offset="100%" style="stop-color:#6366f1;stop-opacity:0" />
+              </linearGradient>
+            </defs>
+            <line x1="0" y1="27" x2="360" y2="27" stroke="#f3f4f6" stroke-width="1" />
+            <line x1="0" y1="54" x2="360" y2="54" stroke="#f3f4f6" stroke-width="1" />
+            <line x1="0" y1="81" x2="360" y2="81" stroke="#f3f4f6" stroke-width="1" />
+            <line x1="224" y1="0" x2="224" y2="108" stroke="#6366f1" stroke-width="1" stroke-dasharray="3 3" opacity="0.55" />
+            <path d="M0,46 L30,44 L60,48 L90,41 L120,45 L150,39 L180,43 L210,38 L240,34 L270,30 L300,32 L330,28 L360,31 L360,108 L0,108 Z" fill="url(#mockSvcReqGrad)" />
+            <polyline fill="none" stroke="#6366f1" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke" points="0,46 30,44 60,48 90,41 120,45 150,39 180,43 210,38 240,34 270,30 300,32 330,28 360,31" />
+            <polyline fill="none" stroke="#ef4444" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke" points="0,101 30,102 60,101 90,102 120,101 150,100 180,102 210,100 228,84 252,62 280,54 310,58 340,64 360,62" />
+          </svg>
+          <div class="mt-1 flex justify-between font-mono text-[9.5px] text-gray-400"><span>17:00</span><span>17:30</span><span class="text-indigo-600">17:52 deploy</span><span>18:00</span></div>
+        </div>
+
+        <!-- Latency (p95) -->
+        <div class="rounded-xl border border-gray-200 bg-white p-3.5">
+          <div class="flex items-center justify-between gap-2">
+            <p class="text-[12.5px] font-semibold text-gray-950">Latency (p95)</p>
+            <span class="rounded-md bg-amber-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-700 ring-1 ring-inset ring-amber-200">310 ms → 2.31 s</span>
+          </div>
+          <svg class="mt-2 h-[108px] w-full" viewBox="0 0 360 108" preserveAspectRatio="none">
+            <defs>
+              <linearGradient id="mockSvcLatGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+                <stop offset="0%" style="stop-color:#f59e0b;stop-opacity:0.22" />
+                <stop offset="100%" style="stop-color:#f59e0b;stop-opacity:0" />
+              </linearGradient>
+            </defs>
+            <line x1="0" y1="27" x2="360" y2="27" stroke="#f3f4f6" stroke-width="1" />
+            <line x1="0" y1="54" x2="360" y2="54" stroke="#f3f4f6" stroke-width="1" />
+            <line x1="0" y1="81" x2="360" y2="81" stroke="#f3f4f6" stroke-width="1" />
+            <line x1="224" y1="0" x2="224" y2="108" stroke="#6366f1" stroke-width="1" stroke-dasharray="3 3" opacity="0.55" />
+            <path d="M0,84 L30,86 L60,83 L90,85 L120,84 L150,82 L180,85 L210,83 L228,58 L252,24 L280,14 L310,18 L340,16 L360,18 L360,108 L0,108 Z" fill="url(#mockSvcLatGrad)" />
+            <polyline fill="none" stroke="#f59e0b" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke" points="0,84 30,86 60,83 90,85 120,84 150,82 180,85 210,83 228,58 252,24 280,14 310,18 340,16 360,18" />
+          </svg>
+          <div class="mt-1 flex justify-between font-mono text-[9.5px] text-gray-400"><span>17:00</span><span>17:30</span><span class="text-indigo-600">v2026.09.14-2</span><span>18:00</span></div>
+        </div>
+      </div>
+
+      <!-- Bottom 2-col: Downstream dependencies + Logs & Exceptions -->
+      <div class="mt-3 grid grid-cols-2 gap-3">
+        <div class="overflow-hidden rounded-xl border border-gray-200 bg-white">
+          <div class="flex items-center justify-between border-b border-gray-100 px-3.5 py-2">
+            <p class="text-[12px] font-semibold text-gray-950">Downstream dependencies</p>
+            <span class="text-[10px] text-gray-400">3 services</span>
+          </div>
+          <div class="divide-y divide-gray-100">
+            <% dependencies.forEach(function (dep) { -%>
+            <div class="flex items-center justify-between gap-2 px-3.5 py-2 text-[11px]">
+              <div class="flex min-w-0 items-center gap-2">
+                <span class="h-2 w-2 flex-none rounded-full <%= dep.dot %>"></span>
+                <span class="truncate font-semibold text-gray-900"><%= dep.name %></span>
+                <span class="rounded bg-gray-100 px-1.5 py-0.5 text-[9.5px] text-gray-500"><%= dep.kind %></span>
+              </div>
+              <div class="flex flex-none items-center gap-2.5 font-mono text-[10.5px] tabular-nums">
+                <span class="<%= dep.errTone %>"><%= dep.err %></span>
+                <span class="text-gray-300">·</span>
+                <span class="<%= dep.latTone %>"><%= dep.latency %></span>
+              </div>
+            </div>
+            <% }); -%>
+          </div>
+        </div>
+
+        <div class="overflow-hidden rounded-xl border border-gray-200 bg-white">
+          <div class="flex items-center justify-between border-b border-gray-100 px-3.5 py-2">
+            <p class="text-[12px] font-semibold text-gray-950">Logs &amp; Exceptions</p>
+            <span class="truncate text-[10px] text-gray-500">312 error logs · 2 unresolved exceptions · 1 open incident</span>
+          </div>
+          <div class="divide-y divide-gray-100">
+            <% signals.forEach(function (sig) { -%>
+            <div class="flex items-center justify-between gap-2 px-3.5 py-2 text-[11px]">
+              <div class="flex min-w-0 items-center gap-2">
+                <span class="flex-none rounded px-1.5 py-0.5 font-mono text-[9px] font-semibold ring-1 ring-inset <%= sig.kindTone %>"><%= sig.kind %></span>
+                <span class="truncate text-gray-800"><%= sig.text %></span>
+              </div>
+              <span class="flex-none text-[10px] font-medium text-gray-500"><%= sig.meta %></span>
+            </div>
+            <% }); -%>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>

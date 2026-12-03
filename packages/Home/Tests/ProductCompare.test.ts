@@ -1,14 +1,24 @@
 import { RetiredClaim, RetiredEditionClaims } from "../Utils/Claims";
+import { getPageSEO } from "../Utils/PageSEO";
 import ProductCompare, {
+  CapabilityScorecardItem,
   Category,
+  CompareCardSummary,
+  CompareIndexGroup,
   FAQ,
   Item,
   KeyDifference,
   PricingTier,
   Product,
   UseCaseComparison,
+  WorkflowScenario,
+  getCompareIndexGroups,
   getProductCompareSlugs,
+  getRelatedComparisons,
 } from "../Utils/ProductCompare";
+import { getProductComparePageLocals } from "../Utils/ProductComparePage";
+import ejs from "ejs";
+import path from "path";
 
 /*
  * The /compare/<competitor> pages are sales-critical, SEO-indexed landing
@@ -88,6 +98,9 @@ describe("Every product is fully populated", () => {
   const requiredText: Array<keyof Product> = [
     "productName",
     "tagline",
+    "heroHeadline",
+    "competitorArchetype",
+    "verdictSummary",
     "description",
     "descriptionLine2",
     "productDescription",
@@ -139,6 +152,110 @@ describe("Every product is fully populated", () => {
       for (const entry of product.faq as Array<FAQ>) {
         expect(entry.question.trim().length).toBeGreaterThan(0);
         expect(entry.answer.trim().length).toBeGreaterThan(0);
+      }
+    },
+  );
+
+  test.each(slugs)(
+    "%s has rich value-first scorecard, strengths, workflow scenarios, and migration benefits",
+    (slug: string) => {
+      const product: Product = ProductCompare(slug);
+
+      expect(Array.isArray(product.cardHighlights)).toBe(true);
+      expect(product.cardHighlights!.length).toBeGreaterThanOrEqual(2);
+      for (const highlight of product.cardHighlights!) {
+        expect(highlight.trim().length).toBeGreaterThan(0);
+      }
+
+      expect(Array.isArray(product.scorecard)).toBe(true);
+      expect(product.scorecard!.length).toBe(6);
+      for (const pillar of product.scorecard as Array<CapabilityScorecardItem>) {
+        expect(pillar.pillar.trim().length).toBeGreaterThan(0);
+        expect(["core", "partial", "addon", "missing"]).toContain(
+          pillar.competitorStatus,
+        );
+        expect(pillar.competitorLabel.trim().length).toBeGreaterThan(0);
+        expect(pillar.oneuptimeLabel.trim().length).toBeGreaterThan(0);
+      }
+
+      expect(Array.isArray(product.competitorLimitations)).toBe(true);
+      expect(product.competitorLimitations!.length).toBeGreaterThanOrEqual(3);
+
+      expect(Array.isArray(product.oneuptimeAdvantages)).toBe(true);
+      expect(product.oneuptimeAdvantages!.length).toBeGreaterThanOrEqual(3);
+
+      expect(Array.isArray(product.workflowScenarios)).toBe(true);
+      expect(product.workflowScenarios!.length).toBeGreaterThanOrEqual(3);
+      for (const scenario of product.workflowScenarios as Array<WorkflowScenario>) {
+        expect(scenario.tag.trim().length).toBeGreaterThan(0);
+        expect(scenario.scenario.trim().length).toBeGreaterThan(0);
+        expect(scenario.competitorExperience.trim().length).toBeGreaterThan(0);
+        expect(scenario.competitorOutcome.trim().length).toBeGreaterThan(0);
+        expect(scenario.oneuptimeExperience.trim().length).toBeGreaterThan(0);
+        expect(scenario.oneuptimeOutcome.trim().length).toBeGreaterThan(0);
+      }
+
+      expect(Array.isArray(product.migrationBenefits)).toBe(true);
+      expect(product.migrationBenefits!.length).toBeGreaterThanOrEqual(4);
+    },
+  );
+
+  test.each(slugs)(
+    "%s focuses on product value rather than stale competitor dollar pricing",
+    (slug: string) => {
+      const product: Product = ProductCompare(slug);
+      const dollarPattern: RegExp = /\$\d+/;
+      const allCopy: Array<string> = [
+        product.tagline,
+        product.heroHeadline || "",
+        product.verdictSummary || "",
+        product.description,
+        product.descriptionLine2,
+        product.productDescription,
+        product.oneUptimeDescription,
+        product.competitorFocus,
+        product.oneuptimeFocus,
+        ...(product.cardHighlights || []),
+        ...(product.competitorLimitations || []),
+        ...(product.oneuptimeAdvantages || []),
+        ...(product.migrationBenefits || []),
+        ...(product.scorecard || []).flatMap(
+          (item: CapabilityScorecardItem) => {
+            return [item.competitorLabel, item.oneuptimeLabel];
+          },
+        ),
+        ...(product.workflowScenarios || []).flatMap(
+          (scenario: WorkflowScenario) => {
+            return [
+              scenario.tag,
+              scenario.scenario,
+              scenario.competitorExperience,
+              scenario.competitorOutcome,
+              scenario.oneuptimeExperience,
+              scenario.oneuptimeOutcome,
+            ];
+          },
+        ),
+        ...product.keyDifferences.flatMap((diff: KeyDifference) => {
+          return [diff.title, diff.description];
+        }),
+        ...product.items.flatMap((category: Category) => {
+          return category.data.flatMap((item: Item) => {
+            return [
+              item.title,
+              item.description || "",
+              item.productColumn,
+              item.oneuptimeColumn,
+            ];
+          });
+        }),
+        ...product.faq.flatMap((entry: FAQ) => {
+          return [entry.question, entry.answer];
+        }),
+      ];
+
+      for (const text of allCopy) {
+        expect(text).not.toMatch(dollarPattern);
       }
     },
   );
@@ -319,11 +436,21 @@ const oneUptimeCopyOf: OneUptimeCopyFunction = (
 
   return [
     product.tagline,
+    product.heroHeadline || "",
+    product.verdictSummary || "",
     product.oneuptimeFocus,
     product.oneUptimeDescription,
     product.description,
     product.descriptionLine2,
+    ...(product.cardHighlights || []),
+    ...(product.oneuptimeAdvantages || []),
     ...(product.migrationBenefits || []),
+    ...(product.scorecard || []).map((item: CapabilityScorecardItem) => {
+      return `${item.pillar}: ${item.oneuptimeLabel}`;
+    }),
+    ...(product.workflowScenarios || []).map((scenario: WorkflowScenario) => {
+      return `${scenario.oneuptimeExperience} ${scenario.oneuptimeOutcome}`;
+    }),
     ...product.keyDifferences.map((difference: KeyDifference) => {
       return `${difference.title}: ${difference.description}`;
     }),
@@ -528,5 +655,135 @@ describe("Comparison pages do not deny per-user pricing", () => {
     "Status pages with unlimited subscribers included, not a seat-based add-on",
   ])("accurate wording passes: %s", (text: string) => {
     expect(seatPricingDenialsIn([text])).toEqual([]);
+  });
+});
+
+describe("Compare index grouping and related comparisons", () => {
+  test("getCompareIndexGroups covers every comparison slug exactly once", () => {
+    const groups: Array<CompareIndexGroup> = getCompareIndexGroups(slugs);
+    expect(groups.length).toBeGreaterThanOrEqual(4);
+
+    const groupedSlugs: Array<string> = groups.flatMap(
+      (group: CompareIndexGroup) => {
+        expect(group.title.trim().length).toBeGreaterThan(0);
+        expect(group.subtitle.trim().length).toBeGreaterThan(0);
+        expect(group.items.length).toBeGreaterThan(0);
+        return group.items.map((card: CompareCardSummary) => {
+          expect(card.productName.trim().length).toBeGreaterThan(0);
+          expect(card.tagline.trim().length).toBeGreaterThan(0);
+          expect(card.mark).toBeDefined();
+          return card.slug;
+        });
+      },
+    );
+
+    expect(new Set(groupedSlugs).size).toBe(slugs.length);
+    expect(new Set(groupedSlugs)).toEqual(new Set(slugs));
+  });
+
+  test.each(slugs)(
+    "getRelatedComparisons(%s) returns distinct peer slugs excluding itself",
+    (slug: string) => {
+      const related: Array<CompareCardSummary> = getRelatedComparisons(slug, 4);
+      expect(related.length).toBe(4);
+      const relatedSlugs: Array<string> = related.map(
+        (card: CompareCardSummary) => {
+          return card.slug;
+        },
+      );
+      expect(relatedSlugs).not.toContain(slug);
+      expect(new Set(relatedSlugs).size).toBe(relatedSlugs.length);
+      for (const relatedSlug of relatedSlugs) {
+        expect(slugs).toContain(relatedSlug);
+      }
+    },
+  );
+});
+
+describe("Rendered comparison templates", () => {
+  const viewsRoot: string = path.join(__dirname, "..", "Views");
+
+  test("compare-index.ejs renders search, category filters, all competitor cards, and product preview", async () => {
+    const html: string = await ejs.renderFile(
+      path.join(viewsRoot, "compare-index.ejs"),
+      {
+        support: false,
+        enableGoogleTagManager: false,
+        footerCards: true,
+        cta: true,
+        blackLogo: false,
+        requestDemoCta: false,
+        compareGroups: getCompareIndexGroups(slugs),
+        compareCount: slugs.length,
+        seo: {
+          ...getPageSEO("/compare"),
+          fullCanonicalUrl: "https://oneuptime.com/compare",
+        },
+      },
+    );
+
+    expect(html).toContain('id="stack-consolidator"');
+    expect(html).toContain('data-stack-tool="pagerduty"');
+    expect(html).toContain('id="compare-bento-title"');
+    expect(html).toContain('id="compare-search"');
+    expect(html).toContain("data-filter-group");
+    expect(html).toContain("Inside OneUptime");
+    expect(html).toContain("Sign up free — no credit card");
+    for (const slug of slugs) {
+      expect(html).toContain(`href="/compare/${slug}"`);
+    }
+  });
+
+  test("product-compare.ejs renders hero stage, sticky switcher, stack consolidation, 5-stage live tour, AI workbench, scenario theatre, matrix summary and search, the import, platform explorer, and zero pricing grids", async () => {
+    const html: string = await ejs.renderFile(
+      path.join(viewsRoot, "product-compare.ejs"),
+      {
+        support: false,
+        enableGoogleTagManager: false,
+        footerCards: true,
+        cta: true,
+        blackLogo: false,
+        requestDemoCta: false,
+        ...getProductComparePageLocals("pagerduty")!,
+        onlyShowCompareTable: false,
+        seo: {
+          ...getPageSEO("/compare/pagerduty"),
+          fullCanonicalUrl: "https://oneuptime.com/compare/pagerduty",
+        },
+      },
+    );
+
+    expect(html).toContain("Capability Scorecard");
+    expect(html).toContain('id="hero-stage-tabs"');
+    expect(html).toContain('id="compare-switch-chip"');
+    expect(html).toContain('id="compare-sticky-bar"');
+    expect(html).toContain('id="competitor-switcher-menu"');
+    expect(html).toContain('id="architecture-gap-title"');
+    expect(html).toContain('id="consolidation-title"');
+    expect(html).toContain('id="live-tour-title"');
+    expect(html).toContain("data-tour-tab");
+    expect(html).toContain('id="compare-ai-title"');
+    expect(html).toContain('id="compare-ai-tabs"');
+    expect(html).toContain('id="compare-platform-title"');
+    expect(html).toContain('id="platform-pillar-tabs"');
+    expect(html).toContain('id="monitor-catalog-title"');
+    expect(html).toContain('id="workflow-scenarios-title"');
+    expect(html).toContain('id="scenario-tabs"');
+    expect(html).toContain('id="matrix-summary"');
+    expect(html).toContain("data-matrix-cat");
+    expect(html).toContain('id="matrix-search"');
+    expect(html).toContain('id="matrix-diff-toggle"');
+    expect(html).toContain('id="sovereignty-title"');
+    expect(html).toContain('id="deploy-cmd-tabs"');
+    expect(html).toContain('id="migration-title"');
+    expect(html).toContain('id="compare-import-mock"');
+    expect(html).toContain('id="compare-import-mapping"');
+    expect(html).toContain('id="compare-faq-title"');
+    expect(html).toContain('id="related-compare-title"');
+    expect(html).toContain("Sign up free — no credit card");
+    expect(html).not.toContain("Hidden Costs");
+    expect(html).not.toContain("Pricing Tiers");
+    // The testimonial strip is gone: its quotes rendered empty.
+    expect(html).not.toContain("compare-reviews-title");
   });
 });

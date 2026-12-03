@@ -204,6 +204,7 @@ export default class ProbeResponseBatcher {
 
   private static batchUnsupportedUntilMs: number = 0;
   private static batchUnsupportedBaseUrl: string | null = null;
+  private static droppedCount: number = 0;
 
   public static configure(options: ProbeResponseBatcherOptions): void {
     if (options.batchSize !== undefined) {
@@ -272,10 +273,15 @@ export default class ProbeResponseBatcher {
     };
     this.batchUnsupportedUntilMs = 0;
     this.batchUnsupportedBaseUrl = null;
+    this.droppedCount = 0;
   }
 
   public static getPendingCount(): number {
     return this.queue.length;
+  }
+
+  public static getDroppedCount(): number {
+    return this.droppedCount;
   }
 
   public static isBatchFallbackActive(): boolean {
@@ -318,8 +324,13 @@ export default class ProbeResponseBatcher {
     count: number,
     reason: "queue_full" | "delivery_failed",
   ): void {
+    if (count <= 0) {
+      return;
+    }
+
+    this.droppedCount += count;
+
     if (
-      count <= 0 ||
       typeof Telemetry.isMetricsEnabled !== "function" ||
       !Telemetry.isMetricsEnabled() ||
       typeof AppMetrics.getProbeIngestDroppedCounter !== "function"
@@ -634,9 +645,14 @@ export default class ProbeResponseBatcher {
           return;
         }
 
-        if (response.statusCode === 400 && batch.length > 1) {
+        if (
+          (response.statusCode === 400 || response.statusCode === 413) &&
+          batch.length > 1
+        ) {
           logger.warn(
-            `ProbeResponseBatcher: batch of ${batch.length} responses rejected with HTTP 400; retrying items individually to isolate any malformed entry.`,
+            response.statusCode === 413
+              ? `ProbeResponseBatcher: batch of ${batch.length} responses rejected with HTTP 413 Payload Too Large; splitting and delivering items individually so results are not dropped.`
+              : `ProbeResponseBatcher: batch of ${batch.length} responses rejected with HTTP 400; retrying items individually to isolate any malformed entry.`,
           );
           await this.deliverItemsIndividually(batch);
           this.recordBatchDelivery({

@@ -42,6 +42,7 @@ import AppLink from "../AppLink/AppLink";
 import ProjectProducts from "../../Utils/ProjectProducts/ProjectProductsStore";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import { ServerEmail, cannotSendEmail } from "../../Utils/ServerEmail";
+import { ChecklistProgressChange } from "Common/Types/Analytics/ChecklistProgress";
 import { ProductEventName } from "Common/Types/Analytics/ProductEvent";
 import Route from "Common/Types/API/Route";
 import { PlanType } from "Common/Types/Billing/SubscriptionPlan";
@@ -447,6 +448,8 @@ const GettingStarted: FunctionComponent<ComponentProps> = (
   const [isChangingGoals, setIsChangingGoals] = useState<boolean>(false);
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [error, setError] = useState<string>("");
+  const [showCompletionCelebration, setShowCompletionCelebration] =
+    useState<boolean>(false);
 
   /*
    * One read per project: what this browser remembered of the checklist
@@ -462,6 +465,7 @@ const GettingStarted: FunctionComponent<ComponentProps> = (
     setIsLoaded(false);
     setIsChangingGoals(false);
     setError("");
+    setShowCompletionCelebration(false);
 
     const load: () => Promise<void> = async (): Promise<void> => {
       const fromLegacy: WelcomeChecklistAnswer | null =
@@ -514,14 +518,19 @@ const GettingStarted: FunctionComponent<ComponentProps> = (
       current[state.step] = state.isDone;
     }
 
-    ChecklistEvents.noteProgress({
-      projectId: projectIdString,
-      current: current,
-      stepKeys: counted.map((state: WelcomeChecklistStepState): string => {
-        return state.step;
-      }),
-      goals: goalsEventValue,
-    });
+    const progressChange: ChecklistProgressChange | null =
+      ChecklistEvents.noteProgress({
+        projectId: projectIdString,
+        current: current,
+        stepKeys: counted.map((state: WelcomeChecklistStepState): string => {
+          return state.step;
+        }),
+        goals: goalsEventValue,
+      });
+
+    if (progressChange?.isFinished) {
+      setShowCompletionCelebration(true);
+    }
   }, [answer]);
 
   /*
@@ -558,8 +567,50 @@ const GettingStarted: FunctionComponent<ComponentProps> = (
     );
   }, [isLoaded, view, isTakingHome, isOfferingFirstMonitor]);
 
+  const renderCompletionCelebration: () => ReactElement = (): ReactElement => {
+    return (
+      <div
+        data-testid="welcome-checklist-celebration"
+        role="status"
+        className={`ou-animate-panel-in flex items-start justify-between gap-4 rounded-2xl border border-emerald-200 bg-emerald-50/60 px-5 py-4 shadow-sm ${
+          props.className || ""
+        }`}
+      >
+        <div className="flex min-w-0 items-start gap-3">
+          <span
+            aria-hidden="true"
+            className="flex h-10 w-10 flex-none items-center justify-center rounded-xl bg-emerald-100 text-emerald-700 ring-1 ring-inset ring-emerald-200"
+          >
+            <Icon icon={IconProp.Sparkles} className="h-5 w-5" />
+          </span>
+          <div className="min-w-0">
+            <h2 className="text-sm font-semibold text-emerald-900">
+              {translator.translateText("Setup checklist complete")}
+            </h2>
+            <p className="mt-0.5 text-sm leading-5 text-emerald-800">
+              {translator.translateText(
+                "All of your project setup steps are done. You are ready to monitor, respond, and ship with confidence.",
+              )}
+            </p>
+          </div>
+        </div>
+        <button
+          type="button"
+          data-testid="welcome-checklist-celebration-dismiss"
+          aria-label={translator.translateText("Dismiss")}
+          onClick={() => {
+            setShowCompletionCelebration(false);
+          }}
+          className="flex-none rounded-md p-1.5 text-emerald-700 transition hover:bg-emerald-100 hover:text-emerald-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
+        >
+          <Icon icon={IconProp.Close} className="h-4 w-4" />
+        </button>
+      </div>
+    );
+  };
+
   if (!answer || view === WelcomeCardView.None) {
-    return <></>;
+    return showCompletionCelebration ? renderCompletionCelebration() : <></>;
   }
 
   // Sends a change, and draws the card the server answers with.
@@ -893,7 +944,7 @@ const GettingStarted: FunctionComponent<ComponentProps> = (
    * whole of Home. Its Hide is this person's, as the checklist's is.
    */
   if (view === WelcomeCardView.More) {
-    return (
+    const moreStepsElement: ReactElement = (
       <WelcomeMoreSteps
         moreSteps={getMoreSteps(answer)}
         offersPhone={offersPhone}
@@ -913,6 +964,17 @@ const GettingStarted: FunctionComponent<ComponentProps> = (
         }}
       />
     );
+
+    if (showCompletionCelebration) {
+      return (
+        <div className="space-y-5">
+          {renderCompletionCelebration()}
+          {moreStepsElement}
+        </div>
+      );
+    }
+
+    return moreStepsElement;
   }
 
   const goalsRow: ReactElement = answer.canChooseGoals ? (

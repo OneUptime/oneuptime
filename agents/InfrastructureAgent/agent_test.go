@@ -155,6 +155,7 @@ type agentRecordedRequest struct {
 	method          string
 	path            string
 	contentEncoding string
+	agentVersion    string
 	body            []byte
 	readErr         error
 }
@@ -219,6 +220,7 @@ func newRecordingAgentServer(t *testing.T, status int, responseBody string) (*ht
 			method:          r.Method,
 			path:            r.URL.Path,
 			contentEncoding: r.Header.Get("Content-Encoding"),
+			agentVersion:    r.Header.Get(agentVersionHeader),
 			body:            body,
 			readErr:         err,
 		})
@@ -733,4 +735,126 @@ func TestRandomStartupJitterWithinBounds(t *testing.T) {
 			t.Fatalf("randomStartupJitter() = %v, want [0, %v)", d, startupJitterMax)
 		}
 	}
+}
+
+func TestAgentVersionHeaderAndPayload(t *testing.T) {
+	previousVersion := version
+	version = "18.2.0"
+	t.Cleanup(func() {
+		version = previousVersion
+	})
+
+	t.Run("verify request sends X-OneUptime-Agent-Version header", func(t *testing.T) {
+		captureAgentLogs(t)
+		srv, recorder := newRecordingAgentServer(t, http.StatusOK, "")
+
+		if got := verifySecretKey(context.Background(), testSecretKey, srv.URL, ""); got != keyAccepted {
+			t.Fatalf("verifySecretKey() = %v, want keyAccepted", got)
+		}
+
+		req := recorder.only(t)
+		if req.agentVersion != "18.2.0" {
+			t.Errorf("%s header = %q, want %q", agentVersionHeader, req.agentVersion, "18.2.0")
+		}
+	})
+
+	t.Run("ingest request sends X-OneUptime-Agent-Version header and agentVersion payload field", func(t *testing.T) {
+		captureAgentLogs(t)
+		srv, recorder := newRecordingAgentServer(t, http.StatusOK, "")
+
+		collectMetricsJob(context.Background(), testSecretKey, srv.URL, "")
+
+		req := recorder.only(t)
+		if req.agentVersion != "18.2.0" {
+			t.Errorf("%s header = %q, want %q", agentVersionHeader, req.agentVersion, "18.2.0")
+		}
+
+		var payload struct {
+			ServerMonitorResponse *model.ServerMonitorReport `json:"serverMonitorResponse"`
+		}
+		if err := json.Unmarshal(req.body, &payload); err != nil {
+			t.Fatalf("request body is not valid JSON: %v", err)
+		}
+		if payload.ServerMonitorResponse == nil {
+			t.Fatalf("request body has no serverMonitorResponse object")
+		}
+		if payload.ServerMonitorResponse.AgentVersion != "18.2.0" {
+			t.Errorf("serverMonitorResponse.agentVersion = %q, want %q", payload.ServerMonitorResponse.AgentVersion, "18.2.0")
+		}
+	})
+}
+
+func TestClientErrorStatusClassificationAndBackoff(t *testing.T) {
+	for _, status := range []int{
+		http.StatusBadRequest,
+		http.StatusUnauthorized,
+		http.StatusForbidden,
+		http.StatusNotFound,
+		http.StatusUnprocessableEntity,
+	} {
+		if !isClientErrorIngestStatus(status) {
+			t.Errorf("isClientErrorIngestStatus(%d) = false, want true", status)
+		}
+		if isTransientIngestStatus(status) {
+			t.Errorf("isTransientIngestStatus(%d) = true, want false", status)
+		}
+	}
+
+	for _, status := range []int{
+		http.StatusOK,
+		http.StatusRequestTimeout,
+		http.StatusTooManyRequests,
+		http.StatusInternalServerError,
+		http.StatusServiceUnavailable,
+	} {
+		if isClientErrorIngestStatus(status) {
+			t.Errorf("isClientErrorIngestStatus(%d) = true, want false", status)
+		}
+	}
+
+	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	b := &ingestBackoff{}
+
+	firstDelay := b.recordFailure(http.StatusUnauthorized, "", now)
+	if firstDelay < 48*time.Second || firstDelay > 72*time.Second {
+		t.Errorf("first 401 backoff = %v, want [48s..1m12s]", firstDelay)
+	}
+	if !b.shouldSkip(now.Add(30 * time.Second)) {
+		t.Error("backoff should skip 30s tick after 401")
+	}
+
+	var capDelay time.Duration
+	for i := 0; i < 10; i++ {
+		capDelay = b.recordFailure(http.StatusForbidden, "", now)
+		if capDelay > maxClientErrorBackoff {
+			t.Fatalf("4xx backoff exceeded cap: %v > %v", capDelay, maxClientErrorBackoff)
+		}
+	}
+	if capDelay < 24*time.Minute || capDelay > maxClientErrorBackoff {
+		t.Errorf("saturated 4xx backoff = %v, want [24m..30m]", capDelay)
+	}
+
+	b.recordSuccess()
+	if b.shouldSkip(now) {
+		t.Error("recordSuccess should reset 4xx backoff")
+	}
+}
+
+func TestCollectMetricsJobBacksOffOn4xxResponses(t *testing.T) {
+	buf := captureAgentLogs(t)
+	srv, recorder := newRecordingAgentServer(t, http.StatusUnauthorized, `{"error":"Invalid Secret Key"}`)
+	backoff := &ingestBackoff{}
+
+	collectMetricsJobWithBackoff(context.Background(), testSecretKey, srv.URL, "", backoff)
+	// Immediate second tick must be skipped due to 4xx backoff.
+	collectMetricsJobWithBackoff(context.Background(), testSecretKey, srv.URL, "", backoff)
+
+	if got := len(recorder.all()); got != 1 {
+		t.Fatalf("expected exactly 1 request before 4xx backoff skipped subsequent tick, got %d", got)
+	}
+	logs := buf.String()
+	if !strings.Contains(logs, "Backing off metrics ingestion after client error response") {
+		t.Errorf("expected 4xx backoff warning in log, got:\n%s", logs)
+	}
+	assertNoSecretInLogs(t, buf, testSecretKey)
 }

@@ -1,17 +1,19 @@
 import React from "react";
-import { Pressable, Text, View, type ViewStyle } from "react-native";
-import { Ionicons } from "@expo/vector-icons";
+import { View } from "react-native";
 import { useTheme } from "../theme";
-import { radius, spacing, typography } from "../theme/tokens";
-import { rgbToHex, withAlpha } from "../utils/color";
+import { spacing } from "../theme/tokens";
+import { rgbToHex } from "../utils/color";
 import { formatRelativeTime } from "../utils/date";
 import ResponseRow from "./ResponseRow";
+import RowQuickAction from "./RowQuickAction";
 import type { AlertItem } from "../api/types";
 
 interface AlertCardProps {
   alert: AlertItem;
   onPress: () => void;
   onQuickAcknowledge?: () => void;
+  onQuickResolve?: () => void;
+  quickActionLoading?: "ack" | "resolve" | null;
   projectName?: string;
   muted?: boolean;
   /** Open in the detail pane beside the list. */
@@ -23,6 +25,8 @@ export default function AlertCard({
   alert,
   onPress,
   onQuickAcknowledge,
+  onQuickResolve,
+  quickActionLoading = null,
   projectName,
   muted,
   selected,
@@ -31,7 +35,43 @@ export default function AlertCard({
   const { theme } = useTheme();
   const alertNumberLabel: string =
     alert.alertNumberWithPrefix || `#${alert.alertNumber}`;
-  const row: React.JSX.Element = (
+  const isBusy: boolean = quickActionLoading !== null;
+
+  const footer: React.JSX.Element | undefined =
+    onQuickAcknowledge || onQuickResolve ? (
+      <View
+        style={{
+          flexDirection: "row",
+          justifyContent: "flex-end",
+          gap: spacing.sm,
+        }}
+      >
+        {onQuickAcknowledge ? (
+          <RowQuickAction
+            testID={`quick-acknowledge-alert-${alert._id}`}
+            label="Acknowledge"
+            accessibilityLabel={`Acknowledge alert ${alertNumberLabel}`}
+            icon="checkmark-circle-outline"
+            loading={quickActionLoading === "ack"}
+            busy={isBusy}
+            onPress={onQuickAcknowledge}
+          />
+        ) : null}
+        {onQuickResolve ? (
+          <RowQuickAction
+            testID={`quick-resolve-alert-${alert._id}`}
+            label="Resolve"
+            accessibilityLabel={`Resolve alert ${alertNumberLabel}`}
+            icon="checkmark-done-outline"
+            loading={quickActionLoading === "resolve"}
+            busy={isBusy}
+            onPress={onQuickResolve}
+          />
+        ) : null}
+      </View>
+    ) : undefined;
+
+  return (
     <ResponseRow
       title={alert.title}
       kind="Alert"
@@ -44,71 +84,21 @@ export default function AlertCard({
           : theme.colors.textTertiary
       }
       severity={alert.alertSeverity?.name}
+      severityColor={
+        alert.alertSeverity?.color
+          ? rgbToHex(alert.alertSeverity.color)
+          : undefined
+      }
       context={alert.monitor?.name}
       contextLabel={alert.monitor ? "Linked monitor" : undefined}
       projectName={projectName}
       muted={muted}
       selected={selected}
       showChevron={showChevron}
-      noBottomMargin={Boolean(onQuickAcknowledge)}
+      footer={footer}
       accessibilityLabel={`Alert ${alert.alertNumberWithPrefix || alert.alertNumber}, ${alert.title}. State: ${alert.currentAlertState?.name ?? "unknown"}. Severity: ${alert.alertSeverity?.name ?? "unknown"}.`}
       accessibilityHint="Open details and response actions"
       onPress={onPress}
     />
-  );
-
-  if (!onQuickAcknowledge) {
-    return row;
-  }
-
-  return (
-    <View style={{ marginBottom: spacing.md, gap: spacing.xs }}>
-      {row}
-      <View style={{ flexDirection: "row", justifyContent: "flex-end" }}>
-        <Pressable
-          testID={`quick-acknowledge-alert-${alert._id}`}
-          accessibilityRole="button"
-          accessibilityLabel={`Acknowledge alert ${alertNumberLabel}`}
-          onPress={onQuickAcknowledge}
-          style={({ pressed }: { pressed: boolean }): ViewStyle => {
-            return {
-              flexDirection: "row",
-              alignItems: "center",
-              gap: spacing.xs,
-              minHeight: 36,
-              paddingHorizontal: spacing.md,
-              paddingVertical: spacing.xs,
-              borderRadius: radius.pill,
-              borderWidth: 1,
-              borderColor: withAlpha(theme.colors.statusSuccess, 0.4),
-              backgroundColor: pressed
-                ? withAlpha(
-                    theme.colors.statusSuccess,
-                    theme.dark ? 0.28 : 0.18,
-                  )
-                : withAlpha(
-                    theme.colors.statusSuccess,
-                    theme.dark ? 0.16 : 0.09,
-                  ),
-            };
-          }}
-        >
-          <Ionicons
-            name="checkmark-circle-outline"
-            size={15}
-            color={theme.colors.statusSuccess}
-          />
-          <Text
-            style={{
-              ...typography.footnote,
-              fontWeight: "600",
-              color: theme.colors.statusSuccess,
-            }}
-          >
-            Quick Ack
-          </Text>
-        </Pressable>
-      </View>
-    </View>
   );
 }

@@ -1,6 +1,8 @@
 import {
   ClickhouseAppInstance,
   ClickhouseClient,
+  ClickhouseIngestInstance,
+  ClickhouseMigrationInstance,
 } from "../../../../Server/Infrastructure/ClickhouseDatabase";
 import {
   buildClickhousePruningPlan,
@@ -217,5 +219,70 @@ describe("dropClickhousePartition", () => {
     ).rejects.toThrow("Invalid ClickHouse daily partition id");
 
     expect(command).not.toHaveBeenCalled();
+  });
+
+  test("routes DROP PARTITION to ClickhouseMigrationInstance (primary) ahead of ingest and read-replica app pools", async () => {
+    const migrationCommand: jest.Mock = jest.fn().mockResolvedValue({});
+    const ingestCommand: jest.Mock = jest.fn().mockResolvedValue({});
+
+    jest.spyOn(ClickhouseMigrationInstance, "getDataSource").mockReturnValue({
+      command: migrationCommand,
+    } as unknown as ClickhouseClient);
+    jest.spyOn(ClickhouseIngestInstance, "getDataSource").mockReturnValue({
+      command: ingestCommand,
+    } as unknown as ClickhouseClient);
+
+    await dropClickhousePartition({
+      tableName: "SpanItemV3Local",
+      partitionId: "20260101",
+    });
+
+    expect(migrationCommand).toHaveBeenCalledTimes(1);
+    expect(migrationCommand).toHaveBeenCalledWith({
+      query:
+        "ALTER TABLE `oneuptime`.`SpanItemV3Local` ON CLUSTER 'oneuptime' " +
+        "DROP PARTITION ID '20260101' SETTINGS max_partition_size_to_drop = 0",
+    });
+    expect(ingestCommand).not.toHaveBeenCalled();
+    expect(command).not.toHaveBeenCalled();
+  });
+
+  test("falls back to ClickhouseIngestInstance (primary) when ClickhouseMigrationInstance is disconnected", async () => {
+    const ingestCommand: jest.Mock = jest.fn().mockResolvedValue({});
+
+    jest
+      .spyOn(ClickhouseMigrationInstance, "getDataSource")
+      .mockReturnValue(null);
+    jest.spyOn(ClickhouseIngestInstance, "getDataSource").mockReturnValue({
+      command: ingestCommand,
+    } as unknown as ClickhouseClient);
+
+    await dropClickhousePartition({
+      tableName: "LogItemV3Local",
+      partitionId: "20260102",
+    });
+
+    expect(ingestCommand).toHaveBeenCalledTimes(1);
+    expect(ingestCommand).toHaveBeenCalledWith({
+      query:
+        "ALTER TABLE `oneuptime`.`LogItemV3Local` ON CLUSTER 'oneuptime' " +
+        "DROP PARTITION ID '20260102' SETTINGS max_partition_size_to_drop = 0",
+    });
+    expect(command).not.toHaveBeenCalled();
+  });
+
+  test("throws when no ClickHouse client is connected", async () => {
+    jest
+      .spyOn(ClickhouseMigrationInstance, "getDataSource")
+      .mockReturnValue(null);
+    jest.spyOn(ClickhouseIngestInstance, "getDataSource").mockReturnValue(null);
+    jest.spyOn(ClickhouseAppInstance, "getDataSource").mockReturnValue(null);
+
+    await expect(
+      dropClickhousePartition({
+        tableName: "SpanItemV3Local",
+        partitionId: "20260101",
+      }),
+    ).rejects.toThrow("ClickHouse is not connected.");
   });
 });

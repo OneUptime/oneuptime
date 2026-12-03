@@ -108,6 +108,12 @@ const ALLOWED_REPEATED_FILLED_BUTTONS: Array<AllowedRepeatedButton> = [
     reason:
       "Written inside the steps' map, but only the step a run is waiting on gets it (Mark complete, Approve and run, or Approve & continue: RunbookExecutionWaitCopy), and a runbook execution waits on one step at a time.",
   },
+  {
+    file: "packages/App/FeatureSet/Dashboard/src/Components/AIChat/AskAiHistory.tsx",
+    label: "Save",
+    reason:
+      "Written inside the conversations' map, but only the conversation currently being renamed inline (renamingId === conversationId) draws it, and one row can be renamed at a time.",
+  },
 ];
 
 interface AllowedButtonGroup {

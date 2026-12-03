@@ -24,8 +24,8 @@ const IN_SCOPE: RegExp = /^Components\/[M-R]/;
 
 const ALLOWED: Record<string, { count: number; why: string }> = {
   "Components/Mcp/McpConnectSetup.ts": {
-    count: 7,
-    why: "the MCP clients' setup snippets (#4990): the `claude mcp add` command and each client's JSON config, code that is copied as it is",
+    count: 12,
+    why: "the MCP clients' setup snippets (#4990, #12004): CLI commands and each client's JSON config, code that is copied as it is",
   },
   "Components/MicrosoftTeams/MicrosoftTeamsIntegration.tsx": {
     count: 1,

@@ -12,23 +12,30 @@ export default class AppQueueService {
   public static async getQueueBacklogSize(): Promise<number> {
     const [
       workerSize,
+      workerCriticalSize,
+      workerNotificationsSize,
       workflowSize,
       telemetrySize,
       runbookSize,
       aiInvestigationSize,
-    ]: [number, number, number, number, number] = await Promise.all([
-      Queue.getQueueBacklogSize(QueueName.Worker),
-      Queue.getQueueBacklogSize(QueueName.Workflow),
-      /*
-       * Without its bulk telemetry while ClickHouse is refusing inserts:
-       * more pods cannot store it faster (TelemetryInsertBackpressure).
-       */
-      TelemetryInsertBackpressure.getTelemetryBacklogForScaling(),
-      Queue.getQueueBacklogSize(QueueName.Runbook),
-      Queue.getQueueBacklogSize(QueueName.AIInvestigation),
-    ]);
+    ]: [number, number, number, number, number, number, number] =
+      await Promise.all([
+        Queue.getQueueBacklogSize(QueueName.Worker),
+        Queue.getQueueBacklogSize(QueueName.WorkerCritical),
+        Queue.getQueueBacklogSize(QueueName.WorkerNotifications),
+        Queue.getQueueBacklogSize(QueueName.Workflow),
+        /*
+         * Without its bulk telemetry while ClickHouse is refusing inserts:
+         * more pods cannot store it faster (TelemetryInsertBackpressure).
+         */
+        TelemetryInsertBackpressure.getTelemetryBacklogForScaling(),
+        Queue.getQueueBacklogSize(QueueName.Runbook),
+        Queue.getQueueBacklogSize(QueueName.AIInvestigation),
+      ]);
     return (
       workerSize +
+      workerCriticalSize +
+      workerNotificationsSize +
       workflowSize +
       telemetrySize +
       runbookSize +

@@ -8,12 +8,23 @@ import OneUptimeOperation from "../Types/OneUptimeOperation";
 import ModelType from "../Types/ModelType";
 import { sanitizeToolName } from "./SchemaConverter";
 import { readOnlyToolAnnotations } from "./ToolAnnotations";
+import { CALL_READ_TOOL_NAME } from "./CallReadTool";
 import { describeResource } from "./DescribeResource";
 import {
   MOVE_IN_LIST_TOOL_NAME,
   findMovableList,
   isMovableTable,
 } from "./MoveInList";
+import {
+  AVAILABLE_TOOLSET_NAMES,
+  CORE_TOOL_NAMES,
+  McpToolsetName,
+  filterToolsByToolsets,
+  getDomainToolsetsForTable,
+} from "./Toolsets";
+
+export const DEFAULT_UNFILTERED_RESOURCES_LIMIT: number = 25;
+export const MAX_LIST_RESOURCES_LIMIT: number = 200;
 
 export const DESCRIBE_RESOURCE_TOOL_NAME: string =
   "oneuptime_describe_resource";
@@ -154,7 +165,8 @@ COMMON WORKFLOWS:
 4. Investigate: Use list_logs, list_metrics, list_spans, list_monitor_logs (always with a time-range filter)
 5. Create incident: Use list_incident_severities to get a severity ID, then create_incident
 6. Filter or sort on a field: Use ${DESCRIBE_RESOURCE_TOOL_NAME} to see a resource's fields
-7. Set up monitoring: Use set_up_website_monitoring, set_up_paging and publish_status_page, one call each`,
+7. Read any other resource: Use ${CALL_READ_TOOL_NAME} for read-only tools not listed in core
+8. Set up monitoring: Use set_up_website_monitoring, set_up_paging and publish_status_page, one call each`,
     inputSchema: {
       type: "object",
       properties: {
@@ -188,11 +200,23 @@ COMMON WORKFLOWS:
 function createResourceInfoTool(): McpToolInfo {
   return {
     name: "oneuptime_list_resources",
-    description:
-      "List all available OneUptime resources and their supported operations. Use this to discover what resources you can manage through the MCP server.",
+    description: "List available OneUptime resources and their tools.",
     inputSchema: {
       type: "object",
-      properties: {},
+      properties: {
+        search: {
+          type: "string",
+          description: "Filter by name or tool.",
+        },
+        toolset: {
+          type: "string",
+          description: "Filter by toolset name.",
+        },
+        limit: {
+          type: "number",
+          description: `Max results (default ${DEFAULT_UNFILTERED_RESOURCES_LIMIT}).`,
+        },
+      },
       additionalProperties: false,
     },
     title: "List OneUptime Resources",
@@ -243,13 +267,19 @@ export function handleHelperTool(
   toolName: string,
   args: Record<string, unknown>,
   resourceTools: McpToolInfo[],
+  readOnlyWorkflowTools?: McpToolInfo[] | undefined,
 ): string {
   const resourceList: ResourceInfo[] = getResources(resourceTools);
 
   if (toolName === "oneuptime_help") {
     return handleHelpTool(args, resourceList);
   } else if (toolName === "oneuptime_list_resources") {
-    return handleListResourcesTool(resourceList);
+    return handleListResourcesTool(
+      resourceList,
+      args,
+      resourceTools,
+      readOnlyWorkflowTools,
+    );
   } else if (toolName === DESCRIBE_RESOURCE_TOOL_NAME) {
     return handleDescribeResourceTool(args, resourceList);
   }
@@ -282,7 +312,7 @@ function handleHelpTool(
           };
         });
       (response["data"] as Record<string, unknown>)["hint"] =
-        "Use the specific tool for each operation. For example: list_incidents, create_incident, get_incident, update_incident, delete_incident, count_incidents";
+        `Use the specific tool for each operation (e.g. list_incidents, create_incident, get_incident). Any read-only tool (get_*, list_*, count_*) not listed directly in the default core toolset can be invoked via ${CALL_READ_TOOL_NAME}.`;
       break;
 
     case "incidents":
@@ -406,8 +436,8 @@ function handleHelpTool(
         {
           name: "Respond to an incident",
           steps: [
-            "1. Use acknowledge_incident to signal you are on it",
-            "2. Investigate: list_monitor_logs for the failing monitor, list_logs / list_exceptions for the affected service (always filter by time range)",
+            "1. Use acknowledge_incident to signal you are on it and list_incident_internal_notes to read existing responder notes",
+            "2. Investigate: list_monitor_logs and list_monitor_status_events for failing monitors, list_change_events for recent deploys, and list_logs / list_exception_instances / list_spans for the affected service (always filter by time range)",
             "3. Use add_incident_note (visibility: public) to post a status update",
             "4. Use resolve_incident once fixed",
           ],
@@ -494,15 +524,16 @@ function handleHelpTool(
         "3. Use 'list_*' tools to browse existing data",
         `4. Use '${DESCRIBE_RESOURCE_TOOL_NAME}' to see a resource's fields before filtering or sorting`,
         "5. Use 'acknowledge_incident', 'resolve_incident', 'add_incident_note' for incident response",
-        "6. Use 'list_logs', 'list_metrics', 'list_spans' to investigate telemetry (always filter by time range)",
-        "7. Connect with ?toolsets=core,incidents,monitors,telemetry (or ?toolsets=all) to choose which tool groups appear in tools/list",
+        "6. Use 'list_logs', 'list_metrics', 'list_spans', 'list_change_events' to investigate telemetry (always filter by time range)",
+        `7. Use '${CALL_READ_TOOL_NAME}' to invoke any read-only tool discovered via 'oneuptime_list_resources' that is not listed directly in the default core profile`,
+        "8. Connect with ?toolsets=core,incidents,monitors,telemetry (or ?toolsets=all) to choose which tool groups appear in tools/list",
       ];
       (response["data"] as Record<string, unknown>)["resourceCount"] =
         resourceList.length;
       break;
   }
 
-  return JSON.stringify(response, null, 2);
+  return JSON.stringify(response);
 }
 
 // A resource's tools by operation.
@@ -551,11 +582,137 @@ function getListedTools(resource: ResourceInfo): Record<string, string> {
   };
 }
 
-function handleListResourcesTool(resources: ResourceInfo[]): string {
+function isCoreResource(resource: ResourceInfo): boolean {
+  const tools: Record<string, string> = getResourceTools(resource);
+  return Object.values(tools).some((toolName: string): boolean => {
+    return CORE_TOOL_NAMES.has(toolName);
+  });
+}
+
+function buildToolsetSummary(
+  resources: ResourceInfo[],
+): Array<{ toolset: string; resourceCount: number }> {
+  const counts: Map<string, number> = new Map();
+
+  for (const resource of resources) {
+    for (const domain of getDomainToolsetsForTable(resource.name)) {
+      counts.set(domain, (counts.get(domain) || 0) + 1);
+    }
+  }
+
+  return Array.from(counts.entries())
+    .sort((a: [string, number], b: [string, number]): number => {
+      return a[0].localeCompare(b[0]);
+    })
+    .map(
+      ([toolset, resourceCount]: [string, number]): {
+        toolset: string;
+        resourceCount: number;
+      } => {
+        return { toolset, resourceCount };
+      },
+    );
+}
+
+function handleListResourcesTool(
+  resources: ResourceInfo[],
+  args: Record<string, unknown> = {},
+  resourceTools: McpToolInfo[] = [],
+  readOnlyWorkflowTools?: McpToolInfo[] | undefined,
+): string {
+  const rawSearch: unknown = args["search"];
+  const rawToolset: unknown = args["toolset"];
+  const rawLimit: unknown = args["limit"];
+
+  const search: string | undefined =
+    typeof rawSearch === "string" && rawSearch.trim().length > 0
+      ? rawSearch.trim().toLowerCase()
+      : undefined;
+
+  let toolset: McpToolsetName | undefined = undefined;
+  if (typeof rawToolset === "string" && rawToolset.trim().length > 0) {
+    const normalizedToolset: string = rawToolset.trim().toLowerCase();
+    if (
+      !AVAILABLE_TOOLSET_NAMES.includes(normalizedToolset as McpToolsetName)
+    ) {
+      throw new Error(
+        `Unknown toolset "${rawToolset}". Valid toolsets are: ${AVAILABLE_TOOLSET_NAMES.join(", ")}.`,
+      );
+    }
+    toolset = normalizedToolset as McpToolsetName;
+  }
+
+  let requestedLimit: number | undefined = undefined;
+  if (typeof rawLimit === "number" && Number.isFinite(rawLimit)) {
+    requestedLimit = Math.max(
+      1,
+      Math.min(Math.floor(rawLimit), MAX_LIST_RESOURCES_LIMIT),
+    );
+  }
+
+  let filtered: ResourceInfo[] = resources;
+
+  if (toolset && toolset !== "all") {
+    const matchingTools: McpToolInfo[] = filterToolsByToolsets(resourceTools, [
+      toolset,
+    ]);
+    const matchingTables: Set<string> = new Set<string>(
+      matchingTools.map((t: McpToolInfo): string => {
+        return t.tableName;
+      }),
+    );
+    filtered = filtered.filter((r: ResourceInfo): boolean => {
+      return matchingTables.has(r.name);
+    });
+  }
+
+  if (search) {
+    filtered = filtered.filter((r: ResourceInfo): boolean => {
+      const toolNames: Array<string> = Object.values(getListedTools(r));
+      return (
+        r.name.toLowerCase().includes(search) ||
+        r.singularName.toLowerCase().includes(search) ||
+        r.pluralName.toLowerCase().includes(search) ||
+        (r.apiSingularName?.toLowerCase().includes(search) ?? false) ||
+        (r.apiPluralName?.toLowerCase().includes(search) ?? false) ||
+        r.description.toLowerCase().includes(search) ||
+        toolNames.some((toolName: string): boolean => {
+          return toolName.toLowerCase().includes(search);
+        })
+      );
+    });
+  }
+
+  const isUnfiltered: boolean = !search && !toolset;
+
+  // When unfiltered on a large catalog, surface core SRE resources first.
+  const ordered: ResourceInfo[] =
+    isUnfiltered && filtered.length > DEFAULT_UNFILTERED_RESOURCES_LIMIT
+      ? [...filtered].sort((a: ResourceInfo, b: ResourceInfo): number => {
+          const aCore: number = isCoreResource(a) ? 0 : 1;
+          const bCore: number = isCoreResource(b) ? 0 : 1;
+          return aCore - bCore;
+        })
+      : filtered;
+
+  const effectiveLimit: number =
+    requestedLimit !== undefined
+      ? requestedLimit
+      : isUnfiltered
+        ? DEFAULT_UNFILTERED_RESOURCES_LIMIT
+        : MAX_LIST_RESOURCES_LIMIT;
+
+  const limited: ResourceInfo[] = ordered.slice(0, effectiveLimit);
+  const truncated: boolean = limited.length < filtered.length;
+
   const response: Record<string, unknown> = {
     success: true,
-    totalResources: resources.length,
-    resources: resources.map((r: ResourceInfo) => {
+    totalResources: filtered.length,
+    returnedCount: limited.length,
+    ...(truncated ? { truncated: true } : {}),
+    ...(search ? { search } : {}),
+    ...(toolset ? { toolset } : {}),
+    resources: limited.map((r: ResourceInfo) => {
       return {
         name: r.name,
         singularName: r.singularName,
@@ -567,7 +724,47 @@ function handleListResourcesTool(resources: ResourceInfo[]): string {
     }),
   };
 
-  return JSON.stringify(response, null, 2);
+  const readOnlyCallHint: string = `Any read-only tool (get_*, list_*, count_*) listed can be invoked via '${CALL_READ_TOOL_NAME}' even when not listed directly in the default core toolset. To call write tools outside core, connect with ?toolsets=all or the relevant domain toolset.`;
+
+  if (truncated) {
+    response["toolsetSummary"] = buildToolsetSummary(resources);
+    response["hint"] =
+      `Showing ${limited.length} of ${filtered.length} resources. Pass { search: "keyword" } or { toolset: "<name>" } (or a higher { limit }) to inspect specific domains. ${readOnlyCallHint}`;
+  } else {
+    response["hint"] = readOnlyCallHint;
+  }
+
+  if (readOnlyWorkflowTools && readOnlyWorkflowTools.length > 0) {
+    let matchingWorkflowReads: McpToolInfo[] = readOnlyWorkflowTools;
+    if (toolset && toolset !== "all") {
+      matchingWorkflowReads = filterToolsByToolsets(matchingWorkflowReads, [
+        toolset,
+      ]);
+    }
+    if (search) {
+      matchingWorkflowReads = matchingWorkflowReads.filter(
+        (tool: McpToolInfo): boolean => {
+          return (
+            tool.name.toLowerCase().includes(search) ||
+            (tool.title?.toLowerCase().includes(search) ?? false) ||
+            tool.description.toLowerCase().includes(search)
+          );
+        },
+      );
+    }
+    if (matchingWorkflowReads.length > 0) {
+      response["readOnlyWorkflowTools"] = matchingWorkflowReads.map(
+        (tool: McpToolInfo) => {
+          return {
+            name: tool.name,
+            title: tool.title || tool.name,
+          };
+        },
+      );
+    }
+  }
+
+  return JSON.stringify(response);
 }
 
 // A resource by its name, in any form, or by the name of one of its tools.

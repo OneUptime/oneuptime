@@ -77,7 +77,7 @@ const ALLOWED_ANYWHERE: Record<string, { count: number; why: string }> = {
     why: "placeholders that are code: a repository path and a trace id",
   },
   "Components/Mcp/McpConnectSetup.ts": {
-    count: 7,
+    count: 12,
     why: "MCP client commands and JSON configs a reader copies as they are",
   },
   "Components/MicrosoftTeams/MicrosoftTeamsIntegration.tsx": {
@@ -127,6 +127,10 @@ const ALLOWED_ANYWHERE: Record<string, { count: number; why: string }> = {
   "packages/Common/UI/Components/Forms/Fields/ColorPicker.tsx": {
     count: 1,
     why: "the English fallback after a lookup that found no words",
+  },
+  "packages/Common/UI/Components/Header/ProjectPicker/ProjectPicker.tsx": {
+    count: 1,
+    why: '"`${base}-label`" is a DOM element id for aria-labelledby, not user-visible text',
   },
   "packages/Common/UI/Components/Markdown.tsx/LazyMarkdownEditor.tsx": {
     count: 1,

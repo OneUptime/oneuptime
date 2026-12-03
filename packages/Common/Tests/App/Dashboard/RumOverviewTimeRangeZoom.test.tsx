@@ -865,7 +865,7 @@ describe("RUM overview: the zoom and the rest of the page", () => {
     clearFetches();
 
     fireEvent.click(pickerButton());
-    fireEvent.click(screen.getByRole("button", { name: "Past 1 Day" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Past 1 Day" }));
     await settle();
 
     const [start, end]: [number, number] =

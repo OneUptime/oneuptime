@@ -37,6 +37,13 @@ import React, {
 } from "react";
 import { EventNoteKind } from "./EventNoteKind";
 import {
+  clearEventNoteDraft,
+  EventNoteDraftKey,
+  loadEventNoteDraft,
+  RestoredEventNoteDraft,
+  saveEventNoteDraft,
+} from "./EventNoteDraftStorage";
+import {
   NoteActionFailedCopy,
   NotesCopy,
   applyTemplateToDraft,
@@ -64,6 +71,7 @@ import usePublicNoteApproval, {
 import {
   PublicNoteApprovalCopy,
   getApproverNames,
+  hasNoActiveApprovers,
 } from "./PublicNoteApproval/PublicNoteApprovalUtil";
 import {
   getCreateNotifyDescriptions,
@@ -298,23 +306,36 @@ function EventNoteComposer<TNote extends BaseModel>(
   const firstStepApprovers: Array<string> = getApproverNames(
     approval.policy?.steps[0],
   );
+  const firstStepHasNoActiveApprovers: boolean = hasNoActiveApprovers(
+    approval.policy?.steps[0],
+  );
   const submitLabel: string = isApprovalRequired
     ? PublicNoteApprovalCopy.composerSubmit
     : copy.submitLabel;
   const approvalNotice: ReactElement | undefined = isApprovalRequired ? (
-    <p data-testid="note-composer-approval-notice">
-      {tx(PublicNoteApprovalCopy.composerNotice)}
-      {firstStepApprovers.length > 0
-        ? ` ${translator.translateTemplate(
-            PublicNoteApprovalCopy.composerNoticeApprovers,
-            {
-              approvers: composedValue((sentence: Translator): string => {
-                return formatList(firstStepApprovers, sentence);
-              }),
-            },
-          )}`
-        : ""}
-    </p>
+    <div data-testid="note-composer-approval-notice">
+      <p>
+        {tx(PublicNoteApprovalCopy.composerNotice)}
+        {firstStepApprovers.length > 0
+          ? ` ${translator.translateTemplate(
+              PublicNoteApprovalCopy.composerNoticeApprovers,
+              {
+                approvers: composedValue((sentence: Translator): string => {
+                  return formatList(firstStepApprovers, sentence);
+                }),
+              },
+            )}`
+          : ""}
+      </p>
+      {firstStepHasNoActiveApprovers && (
+        <p
+          className="mt-1 font-medium"
+          data-testid="note-composer-no-active-approvers"
+        >
+          {tx(PublicNoteApprovalCopy.composerNoActiveApprovers)}
+        </p>
+      )}
+    </div>
   ) : undefined;
 
   const heldPermissions: HeldPermissions =
@@ -371,7 +392,17 @@ function EventNoteComposer<TNote extends BaseModel>(
   const isNotifyingByDefault: boolean =
     kind.subscriberNotifications?.isNotifyingByDefault ?? true;
 
-  const createDraft: () => NoteComposerValues = (): NoteComposerValues => {
+  const parentIdString: string = kind.parentId.toString();
+
+  const draftStorageKey: EventNoteDraftKey = useMemo((): EventNoteDraftKey => {
+    return {
+      recordType: kind.parentIdField,
+      recordId: parentIdString,
+      visibility: kind.visibility,
+    };
+  }, [kind.parentIdField, parentIdString, kind.visibility]);
+
+  const createEmptyDraft: () => NoteComposerValues = (): NoteComposerValues => {
     return {
       note: "",
       attachments: [],
@@ -380,13 +411,36 @@ function EventNoteComposer<TNote extends BaseModel>(
     };
   };
 
-  const [draft, setDraft] = useState<NoteComposerValues>(createDraft);
+  const initialRestoredDraft: RestoredEventNoteDraft | null = useMemo(() => {
+    return loadEventNoteDraft(draftStorageKey);
+  }, []);
+
+  const [draft, setDraft] = useState<NoteComposerValues>(() => {
+    if (initialRestoredDraft) {
+      return {
+        note: initialRestoredDraft.note,
+        attachments: initialRestoredDraft.attachments,
+        shouldNotify: initialRestoredDraft.shouldNotify ?? isNotifyingByDefault,
+        postedAt: null,
+      };
+    }
+
+    return createEmptyDraft();
+  });
+  const [isDraftRestored, setIsDraftRestored] = useState<boolean>(
+    Boolean(initialRestoredDraft),
+  );
   const [composerRevision, setComposerRevision] = useState<number>(0);
   const [isPosting, setIsPosting] = useState<boolean>(false);
   const [postError, setPostError] = useState<string>("");
   const [isDiscardConfirmOpen, setIsDiscardConfirmOpen] =
     useState<boolean>(false);
   const [isAIModalOpen, setIsAIModalOpen] = useState<boolean>(false);
+  const previousDraftKeyRef: React.MutableRefObject<EventNoteDraftKey> =
+    useRef<EventNoteDraftKey>(draftStorageKey);
+  const draftRef: React.MutableRefObject<NoteComposerValues> =
+    useRef<NoteComposerValues>(draft);
+  draftRef.current = draft;
   /*
    * "Draft with AI" is offered only where AI can run: with the project's AI
    * switched off it would only open a dialog the server refuses
@@ -423,10 +477,78 @@ function EventNoteComposer<TNote extends BaseModel>(
       ?.focus();
   }, []);
 
+  /*
+   * Keep draft text and attachments when toggling Public <-> Private on the
+   * same record (e.g. Hero Post Update modal), while loading each record's own
+   * session draft when switching to a different event.
+   */
+  useEffect(() => {
+    const previousKey: EventNoteDraftKey = previousDraftKeyRef.current;
+
+    if (
+      previousKey.recordType === draftStorageKey.recordType &&
+      previousKey.recordId === draftStorageKey.recordId &&
+      previousKey.visibility === draftStorageKey.visibility
+    ) {
+      return;
+    }
+
+    previousDraftKeyRef.current = draftStorageKey;
+    setPostError("");
+
+    const isSameRecord: boolean =
+      previousKey.recordType === draftStorageKey.recordType &&
+      previousKey.recordId === draftStorageKey.recordId;
+
+    if (isSameRecord) {
+      const currentDraft: NoteComposerValues = draftRef.current;
+      const hasCurrentContent: boolean =
+        !isNoteBlank(currentDraft.note) || currentDraft.attachments.length > 0;
+
+      if (hasCurrentContent) {
+        // Carry typed work across Public <-> Private toggle and migrate its storage key.
+        clearEventNoteDraft(previousKey);
+        saveEventNoteDraft(draftStorageKey, currentDraft);
+        return;
+      }
+    }
+
+    const restored: RestoredEventNoteDraft | null =
+      loadEventNoteDraft(draftStorageKey);
+
+    if (restored) {
+      setDraft({
+        note: restored.note,
+        attachments: restored.attachments,
+        shouldNotify: restored.shouldNotify ?? isNotifyingByDefault,
+        postedAt: null,
+      });
+      setIsDraftRestored(true);
+    } else {
+      setDraft(createEmptyDraft());
+      setIsDraftRestored(false);
+    }
+
+    setComposerRevision((revision: number) => {
+      return revision + 1;
+    });
+  }, [draftStorageKey, isNotifyingByDefault]);
+
+  // Persist unsent drafts in sessionStorage and clear when emptied.
+  useEffect(() => {
+    saveEventNoteDraft(draftStorageKey, draft);
+
+    if (isNoteBlank(draft.note) && draft.attachments.length === 0) {
+      setIsDraftRestored(false);
+    }
+  }, [draftStorageKey, draft]);
+
   const resetComposer: (options: { isOpen: boolean }) => void = (options: {
     isOpen: boolean;
   }): void => {
-    setDraft(createDraft());
+    clearEventNoteDraft(draftStorageKey);
+    setDraft(createEmptyDraft());
+    setIsDraftRestored(false);
     setPostError("");
     setComposerRevision((revision: number) => {
       return revision + 1;
@@ -523,6 +645,9 @@ function EventNoteComposer<TNote extends BaseModel>(
         modelType: kind.modelType,
       });
 
+      clearEventNoteDraft(draftStorageKey);
+      setIsDraftRestored(false);
+
       if (presentation.type === "inline") {
         resetComposer({ isOpen: true });
       }
@@ -540,6 +665,9 @@ function EventNoteComposer<TNote extends BaseModel>(
 
   // Puts the composer away: folded on the page, closed in a dialog.
   const close: () => void = (): void => {
+    clearEventNoteDraft(draftStorageKey);
+    setIsDraftRestored(false);
+
     if (presentation.type === "dialog") {
       presentation.onClose();
       return;
@@ -705,6 +833,14 @@ function EventNoteComposer<TNote extends BaseModel>(
         leadingActions={composerActions}
         submitLabel={isApprovalRequired ? submitLabel : undefined}
         notice={approvalNotice}
+        isDraftRestored={isDraftRestored}
+        onDiscardDraft={
+          isDraftRestored
+            ? () => {
+                resetComposer({ isOpen: true });
+              }
+            : undefined
+        }
         dataTestId="note-composer"
         onSubmit={() => {
           void postNote();

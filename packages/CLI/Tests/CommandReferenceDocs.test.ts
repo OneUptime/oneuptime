@@ -438,6 +438,7 @@ describe("the CLI docs hold the real program", () => {
           "--context <name>",
           "-o, --output <format>",
           "--json",
+          "-q, --quiet",
           "--no-color",
         ]),
       );
@@ -503,13 +504,13 @@ describe("the CLI docs hold the real program", () => {
     it("gives the output option's choices as the program does", () => {
       const choices: Array<string> = createOutputOption().argChoices || [];
 
-      expect(choices).toEqual(["json", "table", "wide"]);
+      expect(choices).toEqual(["json", "table", "wide", "yaml"]);
       expect(
         rowFor(
           section(docsPage("command-reference"), "## Global options"),
           "-o, --output <format>",
         )[1],
-      ).toBe("`json`, `table` or `wide`");
+      ).toBe("`json`, `table`, `wide` or `yaml`");
       expect(
         tableRows(
           section(docsPage("output-formats"), "## How the format is chosen"),
@@ -751,7 +752,7 @@ describe("the CLI docs hold the real program", () => {
           "incident",
           "list",
           "-o",
-          "yaml",
+          "xml",
         ]),
       ).rejects.toBeInstanceOf(CommanderError);
 

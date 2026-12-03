@@ -67,7 +67,7 @@ export const APP_LABELS: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Settings",
     "Critical On-Call Alerts",
     "Notifications",
-    "Alarm sound",
+    "Alarm Sound",
     "Biometric Unlock",
     "Appearance",
     // Get Ready for On-Call, the app's first steps (#7041, #9462).
@@ -90,7 +90,7 @@ export const APP_LABELS: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Settings",
     "Critical On-Call Alerts",
     "Notifications",
-    "Alarm sound",
+    "Alarm Sound",
     "Biometric Unlock",
     "Appearance",
     // Get Ready for On-Call, the app's first steps (#7041, #9462).

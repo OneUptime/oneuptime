@@ -158,7 +158,7 @@ describe("CommandPalette search providers", () => {
     expect(search).toHaveBeenCalledWith("mon");
   });
 
-  test("shows a pending indicator per section while a provider is in flight", async () => {
+  test("shows a single inline searching indicator while a provider is in flight instead of empty per-provider sections", async () => {
     const deferred: Deferred<Array<PaletteSearchResult>> =
       createDeferred<Array<PaletteSearchResult>>();
     const search: jest.Mock = jest.fn(() => {
@@ -176,17 +176,18 @@ describe("CommandPalette search providers", () => {
     typeQuery("api");
     await advance(PROVIDER_SEARCH_DEBOUNCE_MS);
 
+    expect(screen.getByTestId("command-palette-searching")).toBeInTheDocument();
+    // No empty pulsing per-provider section placeholder while in flight.
+    expect(screen.queryByTestId("command-palette-section-monitors")).toBeNull();
     expect(
-      screen.getByTestId("command-palette-section-pending-monitors"),
-    ).toBeInTheDocument();
+      screen.queryByTestId("command-palette-section-pending-monitors"),
+    ).toBeNull();
 
     await act(async () => {
       deferred.resolve([makeResult("mon-1", "API Monitor")]);
     });
 
-    expect(
-      screen.queryByTestId("command-palette-section-pending-monitors"),
-    ).toBeNull();
+    expect(screen.queryByTestId("command-palette-searching")).toBeNull();
     expect(
       screen.getByTestId("command-palette-option-monitors-mon-1"),
     ).toHaveTextContent("API Monitor");
@@ -278,9 +279,7 @@ describe("CommandPalette search providers", () => {
       screen.queryByTestId("command-palette-option-monitors-stale"),
     ).toBeNull();
     // Still waiting on the current dispatch.
-    expect(
-      screen.getByTestId("command-palette-section-pending-monitors"),
-    ).toBeInTheDocument();
+    expect(screen.getByTestId("command-palette-searching")).toBeInTheDocument();
 
     await act(async () => {
       secondDeferred.resolve([makeResult("fresh", "Fresh Monitor")]);

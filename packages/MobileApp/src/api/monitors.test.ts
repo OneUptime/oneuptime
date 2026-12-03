@@ -5,12 +5,16 @@ import {
   fetchMonitorById,
   fetchMonitorCount,
   fetchMonitorFeed,
+  fetchMonitorOpenIssues,
   fetchMonitorProbes,
   fetchMonitorStatusTimeline,
   fetchMonitorStatuses,
+  fetchMonitorUptimeSummary,
   fetchMonitors,
+  type MonitorOpenIssueItem,
   type MonitorProbeItem,
   type MonitorStatusTimelineItem,
+  type MonitorUptimeSummaryData,
 } from "./monitors";
 import {
   makeColor,
@@ -31,7 +35,7 @@ import type {
 import { describe, expect, test, beforeEach } from "@jest/globals";
 
 jest.mock("./client", () => {
-  return { __esModule: true, default: { post: jest.fn() } };
+  return { __esModule: true, default: { post: jest.fn(), get: jest.fn() } };
 });
 
 /*
@@ -259,6 +263,7 @@ describe("fetchMonitors", () => {
         "_id",
         "name",
         "description",
+        "updatedAt",
         "projectId",
       ].sort(),
     );
@@ -489,6 +494,7 @@ describe("fetchMonitorById", () => {
         "_id",
         "name",
         "description",
+        "updatedAt",
       ].sort(),
     );
     expect(requestSelect()["firstMeasuredAt"]).toBe(true);
@@ -1084,5 +1090,166 @@ describe("fetchInoperationalMonitorCount", () => {
     await fetchInoperationalMonitorCount(PROJECT_ID);
 
     expect(requestHeaders()).toEqual({ tenantid: PROJECT_ID });
+  });
+});
+
+describe("fetchMonitorUptimeSummary", () => {
+  const getMock: jest.Mock = apiClient.get as unknown as jest.Mock;
+
+  beforeEach(() => {
+    getMock.mockReset();
+  });
+
+  test("requests the server aggregate with tenantid and timezone", async () => {
+    const payload: MonitorUptimeSummaryData = {
+      monitorId: MONITOR_ID,
+      timezone: "America/New_York",
+      generatedAt: "2026-11-30T12:00:00.000Z",
+      startDate: "2026-09-01T00:00:00.000Z",
+      endDate: "2026-11-30T12:00:00.000Z",
+      buckets: [],
+      windows: [],
+      isComplete: true,
+      completeFrom: null,
+      statuses: [],
+    };
+    getMock.mockResolvedValueOnce({ data: payload });
+
+    const result: MonitorUptimeSummaryData | null =
+      await fetchMonitorUptimeSummary(
+        PROJECT_ID,
+        MONITOR_ID,
+        "America/New_York",
+      );
+
+    expect(getMock).toHaveBeenCalledWith(
+      `/api/monitor/uptime-summary/${MONITOR_ID}?timezone=America%2FNew_York`,
+      { headers: { tenantid: PROJECT_ID } },
+    );
+    expect(result).toEqual(payload);
+  });
+
+  test("retries once in UTC when the server rejects an unknown IANA zone with 400", async () => {
+    const payload: MonitorUptimeSummaryData = {
+      monitorId: MONITOR_ID,
+      timezone: "UTC",
+      generatedAt: "2026-11-30T12:00:00.000Z",
+      startDate: "2026-09-01T00:00:00.000Z",
+      endDate: "2026-11-30T12:00:00.000Z",
+      buckets: [],
+      windows: [],
+      isComplete: true,
+      completeFrom: null,
+      statuses: [],
+    };
+    getMock
+      .mockRejectedValueOnce({ isAxiosError: true, response: { status: 400 } })
+      .mockResolvedValueOnce({ data: payload });
+
+    const result: MonitorUptimeSummaryData | null =
+      await fetchMonitorUptimeSummary(
+        PROJECT_ID,
+        MONITOR_ID,
+        "America/Coyhaique",
+      );
+
+    expect(getMock).toHaveBeenCalledTimes(2);
+    expect(getMock.mock.calls[1]![0]).toBe(
+      `/api/monitor/uptime-summary/${MONITOR_ID}?timezone=UTC`,
+    );
+    expect(result).toEqual(payload);
+  });
+
+  test("returns null gracefully on 404 or 403", async () => {
+    getMock.mockRejectedValueOnce({
+      isAxiosError: true,
+      response: { status: 404 },
+    });
+    expect(
+      await fetchMonitorUptimeSummary(PROJECT_ID, MONITOR_ID, "UTC"),
+    ).toBeNull();
+  });
+});
+
+describe("fetchMonitorOpenIssues", () => {
+  beforeEach(() => {
+    postMock.mockReset();
+  });
+
+  test("fetches unresolved incidents and alerts for the monitor and orders incidents first", async () => {
+    postMock
+      .mockResolvedValueOnce({
+        data: makeListResponse([
+          {
+            _id: "inc-st-open",
+            name: "Created",
+            isCreatedState: true,
+            isAcknowledgedState: false,
+            isResolvedState: false,
+            order: 1,
+          },
+          {
+            _id: "inc-st-res",
+            name: "Resolved",
+            isCreatedState: false,
+            isAcknowledgedState: false,
+            isResolvedState: true,
+            order: 2,
+          },
+        ]),
+      })
+      .mockResolvedValueOnce({
+        data: makeListResponse([
+          {
+            _id: "alt-st-open",
+            name: "Created",
+            isCreatedState: true,
+            isAcknowledgedState: false,
+            isResolvedState: false,
+            order: 1,
+          },
+        ]),
+      })
+      .mockResolvedValueOnce({
+        data: makeListResponse([
+          {
+            _id: "inc-1",
+            title: "API outage",
+            incidentNumberWithPrefix: "INC-10",
+            createdAt: "2026-11-30T10:00:00.000Z",
+            currentIncidentState: {
+              _id: "inc-st-open",
+              name: "Created",
+              color: { r: 239, g: 68, b: 68 },
+            },
+          },
+        ]),
+      })
+      .mockResolvedValueOnce({
+        data: makeListResponse([
+          {
+            _id: "alt-1",
+            title: "Latency spike",
+            alertNumberWithPrefix: "ALT-5",
+            createdAt: "2026-11-30T11:00:00.000Z",
+            currentAlertState: {
+              _id: "alt-st-open",
+              name: "Created",
+              color: { r: 245, g: 158, b: 11 },
+            },
+          },
+        ]),
+      });
+
+    const issues: MonitorOpenIssueItem[] = await fetchMonitorOpenIssues(
+      PROJECT_ID,
+      MONITOR_ID,
+    );
+
+    expect(issues).toHaveLength(2);
+    expect(issues[0]!.kind).toBe("incident");
+    expect(issues[0]!.title).toBe("API outage");
+    expect(issues[1]!.kind).toBe("alert");
+    expect(issues[1]!.title).toBe("Latency spike");
   });
 });

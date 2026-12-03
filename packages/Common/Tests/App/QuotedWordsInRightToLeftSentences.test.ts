@@ -383,6 +383,17 @@ const SHOWN_AS_WRITTEN: Array<ShownAsWritten> = [
     reason:
       "An example Logs Explorer full-text search term typed literally into the query box.",
   },
+  {
+    english: "a copy of the built-in Read only role",
+    words: ["Read only"],
+    reason:
+      "Xen Orchestra's built-in role, by the name Xen Orchestra gives it.",
+  },
+  {
+    english: 'Write inputs as a JSON object, such as {"host"',
+    words: ["host"],
+    reason: "A key of a JSON inputs object, typed as it is.",
+  },
 ];
 
 interface Sentence {

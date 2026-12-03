@@ -1,0 +1,28 @@
+<%
+    var footerLinks = typeof helpLinks !== 'undefined' && helpLinks ? helpLinks : null;
+    var footerSupportUrl = footerLinks ? footerLinks.supportUrl : '/support';
+    var isFooterSupportOwn = Boolean(footerSupportUrl) && footerSupportUrl !== '/support';
+    var isFooterGitHubShown = !footerLinks || footerLinks.isGitHubShown !== false;
+%>
+<footer class="docs-footer" aria-label="<%= t('ui.footerAria') %>">
+    <div class="mx-auto flex w-full max-w-8xl flex-col items-start justify-between gap-4 px-5 py-6 sm:flex-row sm:items-center sm:px-6 lg:px-8 xl:px-10">
+        <div class="flex flex-wrap items-center gap-3">
+            <a aria-label="<%= t('ui.homePage') %>" href="/" class="flex flex-none items-center">
+                <img class="docs-logo docs-logo--light h-5 w-auto" src="/docs/static/images/logo-light.svg" alt="OneUptime">
+                <img class="docs-logo docs-logo--dark h-5 w-auto" src="/docs/static/images/logo-dark.svg" alt="OneUptime">
+            </a>
+            <span aria-hidden="true" class="docs-footer__dot"></span>
+            <p class="docs-footer__tagline"><%- t('ui.footerTagline') %></p>
+        </div>
+        <nav aria-label="<%= t('ui.footerAria') %>" class="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm">
+            <a class="docs-footer__link" href="/reference/<%= lang %>/introduction"><%- t('ui.apiReference') %></a>
+            <a class="docs-footer__link" href="/docs/llms.txt"><%- t('ui.llmsTxt') %></a>
+            <% if (footerSupportUrl) { %>
+            <a class="docs-footer__link" href="<%= footerSupportUrl %>"<% if (isFooterSupportOwn) { %> target="_blank" rel="noopener noreferrer"<% } %>><%- t('ui.support') %></a>
+            <% } %>
+            <% if (isFooterGitHubShown) { %>
+            <a class="docs-footer__link" href="https://github.com/oneuptime/oneuptime" target="_blank" rel="noopener noreferrer">GitHub</a>
+            <% } %>
+        </nav>
+    </div>
+</footer>

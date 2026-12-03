@@ -39,7 +39,7 @@ kubectl apply -f provider.yaml
 kubectl get providers.pkg.crossplane.io provider-oneuptime
 ```
 
-`INSTALLED`와 `HEALTHY`가 모두 `True`이면 프로바이더가 실행 중입니다. 같은 패키지가 Docker Hub에도 `docker.io/oneuptime/provider-oneuptime`으로 올라와 있습니다.
+`INSTALLED`와 `HEALTHY`가 모두 `True`이면 프로바이더가 실행 중입니다. 같은 패키지가 Docker Hub에도 `docker.io/oneuptime/provider-oneuptime`으로, Upbound에도 `xpkg.upbound.io/oneuptime/provider-oneuptime`으로 올라와 있습니다. [Upbound Marketplace](https://marketplace.upbound.io/providers/oneuptime/provider-oneuptime/)에는 이 프로바이더가 관리하는 모든 kind와 함께 등록되어 있습니다.
 
 ### 버전 고르기
 

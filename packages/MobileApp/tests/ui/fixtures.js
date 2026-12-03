@@ -30,7 +30,47 @@ const labels = [
   { _id: "label-payments", name: "payments", color: { r: 22, g: 163, b: 74 } },
 ];
 
-function dataFor(projectId) {
+// The postmortem the resolved incident (INC-1040) was written up in.
+const postmortemStatuses = [
+  { _id: "pm-status-draft", name: "Draft", color: { r: 245, g: 158, b: 11 }, isDraftStatus: true, order: 2 },
+];
+const postmortemNote = [
+  "## Summary",
+  "",
+  "The customer dashboard returned errors for 38 minutes after a cache node ran out of memory and the load balancer kept sending it traffic.",
+  "",
+  "## Timeline",
+  "",
+  "- 08:00 The uptime monitor reports errors and pages on call.",
+  "- 08:12 The cache node is found out of memory.",
+  "- 08:38 The cache configuration is rolled back and errors stop.",
+  "",
+  "## What went well",
+  "",
+  "- The uptime monitor paged within a minute.",
+  "- Rolling back the cache configuration restored service.",
+  "",
+  "## What we will change",
+  "",
+  "Health checks will cover the cache, and memory alerts will page before a node is exhausted.",
+].join("\n");
+
+function postmortemActionItemsFor(incidentId) {
+  if (incidentId !== "incident-3") {
+    return [];
+  }
+  return [
+    { _id: "pm-item-1", title: "Add the cache to the load balancer health check", status: "Open", dueDate: "2026-09-08T00:00:00Z", ownerUser: priyaUser },
+    { _id: "pm-item-2", title: "Page on cache memory above 85%", status: "Open", dueDate: "2026-09-18T00:00:00Z", ownerUser: user },
+    { _id: "pm-item-3", title: "Roll back the cache configuration", status: "Done", closedAt: "2026-09-10T08:40:00Z", ownerUser: { _id: "responder-3", name: "Jordan Lee", email: "jordan@example.test" } },
+  ];
+}
+
+/*
+ * incidentStorm: two more incidents nobody has acknowledged yet, as a storm
+ * opens them, so the Inbox offers Acknowledge All.
+ */
+function dataFor(projectId, { incidentStorm = false } = {}) {
   const staging = projectId === projects[1]._id;
   const title = staging ? "Staging deployment health check" : "Checkout API latency above threshold";
   const monitors = [
@@ -42,8 +82,14 @@ function dataFor(projectId) {
   const incidents = [
     { _id: "incident-1", projectId, title, incidentNumber: 1042, incidentNumberWithPrefix: "INC-1042", currentIncidentState: states[0], incidentSeverity: critical, monitors: [monitors[0]], createdAt: "2026-09-10T09:42:00Z", declaredAt: "2026-09-10T09:42:00Z", description: "## Impact\nCustomers may see slower checkout requests. The team is investigating elevated database connection times.\n\n- Response time: **2.4 seconds**\n- Affected region: Europe\n\nNext update in 15 minutes.", rootCause: "Connection pool capacity was exhausted during a traffic increase." },
     { _id: "incident-2", projectId, title: "Background jobs processing slowly", incidentNumber: 1041, incidentNumberWithPrefix: "INC-1041", currentIncidentState: states[1], incidentSeverity: warning, monitors: [monitors[2]], createdAt: "2026-09-10T09:10:00Z", declaredAt: "2026-09-10T09:10:00Z" },
-    { _id: "incident-3", projectId, title: "Dashboard availability recovered", incidentNumber: 1040, incidentNumberWithPrefix: "INC-1040", currentIncidentState: states[2], incidentSeverity: warning, monitors: [monitors[1]], createdAt: "2026-09-10T08:00:00Z" },
+    { _id: "incident-3", projectId, title: "Dashboard availability recovered", incidentNumber: 1040, incidentNumberWithPrefix: "INC-1040", currentIncidentState: states[2], incidentSeverity: warning, monitors: [monitors[1]], createdAt: "2026-09-10T08:00:00Z", rootCause: "A cache node ran out of memory and kept receiving traffic.", postmortemNote, postmortemStatus: postmortemStatuses[0], showPostmortemOnStatusPage: false },
   ];
+  if (incidentStorm) {
+    incidents.splice(1, 0,
+      { _id: "incident-4", projectId, title: "Payment confirmations delayed", incidentNumber: 1043, incidentNumberWithPrefix: "INC-1043", currentIncidentState: states[0], incidentSeverity: critical, monitors: [monitors[2]], createdAt: "2026-09-10T09:44:00Z", declaredAt: "2026-09-10T09:44:00Z" },
+      { _id: "incident-5", projectId, title: "Order history fails to load", incidentNumber: 1044, incidentNumberWithPrefix: "INC-1044", currentIncidentState: states[0], incidentSeverity: warning, monitors: [monitors[1]], createdAt: "2026-09-10T09:46:00Z", declaredAt: "2026-09-10T09:46:00Z" },
+    );
+  }
   const alerts = incidents.map((incident, index) => ({ ...incident, _id: `alert-${index + 1}`, title: index === 0 ? (staging ? "Staging CPU usage above 80%" : "Database CPU usage above 80%") : incident.title, alertNumber: 208 + index, alertNumberWithPrefix: `ALT-${208 + index}`, currentAlertState: incident.currentIncidentState, alertSeverity: incident.incidentSeverity }));
   // Who owns what, and how it is labelled: the reader owns the first of each kind.
   const ownership = { "incident-1": { users: [user], teams: [platformTeam] }, "incident-2": { users: [priyaUser], teams: [databaseTeam] }, "alert-1": { users: [user], teams: [] }, "alert-2": { users: [], teams: [databaseTeam] }, "monitor-1": { users: [user], teams: [platformTeam] }, "monitor-3": { users: [priyaUser], teams: [] } };
@@ -53,7 +99,65 @@ function dataFor(projectId) {
   }
   const incidentEpisodes = [{ ...incidents[0], _id: "incident-episode-1", title: "Checkout service degradation", episodeNumber: 36, episodeNumberWithPrefix: "IE-36", incidentCount: 2, incidents, lastIncidentAddedAt: now }];
   const alertEpisodes = [{ ...alerts[0], _id: "alert-episode-1", title: "Database resource pressure", episodeNumber: 18, episodeNumberWithPrefix: "AE-18", alertCount: 2, alerts, lastAlertAddedAt: now }];
-  return { monitors, incidents, alerts, incidentEpisodes, alertEpisodes, ownership };
+  const maintenanceStates = [
+    { _id: "sm-state-scheduled", name: "Scheduled", color: { r: 245, g: 158, b: 11 }, order: 1, isScheduledState: true, isOngoingState: false, isEndedState: false, isResolvedState: false },
+    { _id: "sm-state-ongoing", name: "Ongoing", color: { r: 37, g: 99, b: 235 }, order: 2, isScheduledState: false, isOngoingState: true, isEndedState: false, isResolvedState: false },
+    { _id: "sm-state-completed", name: "Completed", color: { r: 16, g: 185, b: 129 }, order: 3, isScheduledState: false, isOngoingState: false, isEndedState: true, isResolvedState: true },
+  ];
+  const scheduledMaintenances = [
+    {
+      _id: "sm-1",
+      projectId,
+      title: staging ? "Staging Replica Failover" : "Primary PostgreSQL 17 Upgrade",
+      description: "Rolling upgrade of the primary database cluster with brief read-only failover.",
+      scheduledMaintenanceNumber: 14,
+      scheduledMaintenanceNumberWithPrefix: "SM-14",
+      startsAt: "2026-09-10T09:00:00Z",
+      endsAt: "2026-09-10T12:00:00Z",
+      createdAt: "2026-09-08T10:00:00Z",
+      currentScheduledMaintenanceStateId: maintenanceStates[1]._id,
+      currentScheduledMaintenanceState: maintenanceStates[1],
+      monitors: [monitors[0], monitors[1]],
+      statusPages: [{ _id: "sp-1", name: "Acme Public Status" }],
+      labels: [labels[1]],
+      isVisibleOnStatusPage: true,
+    },
+    {
+      _id: "sm-2",
+      projectId,
+      title: "Edge TLS Certificate Rotation",
+      description: "Zero-downtime certificate rotation across edge gateways.",
+      scheduledMaintenanceNumber: 15,
+      scheduledMaintenanceNumberWithPrefix: "SM-15",
+      startsAt: "2026-09-11T02:00:00Z",
+      endsAt: "2026-09-11T04:00:00Z",
+      createdAt: "2026-09-09T10:00:00Z",
+      currentScheduledMaintenanceStateId: maintenanceStates[0]._id,
+      currentScheduledMaintenanceState: maintenanceStates[0],
+      monitors: [monitors[0]],
+      statusPages: [{ _id: "sp-1", name: "Acme Public Status" }],
+      labels: [labels[0]],
+      isVisibleOnStatusPage: true,
+    },
+    {
+      _id: "sm-3",
+      projectId,
+      title: "Redis Cluster Minor Patch",
+      description: "Completed memory compaction and patch upgrade.",
+      scheduledMaintenanceNumber: 13,
+      scheduledMaintenanceNumberWithPrefix: "SM-13",
+      startsAt: "2026-09-09T01:00:00Z",
+      endsAt: "2026-09-09T02:30:00Z",
+      createdAt: "2026-09-07T09:00:00Z",
+      currentScheduledMaintenanceStateId: maintenanceStates[2]._id,
+      currentScheduledMaintenanceState: maintenanceStates[2],
+      monitors: [monitors[1]],
+      statusPages: [{ _id: "sp-1", name: "Acme Public Status" }],
+      labels: [],
+      isVisibleOnStatusPage: true,
+    },
+  ];
+  return { monitors, incidents, alerts, incidentEpisodes, alertEpisodes, maintenanceStates, scheduledMaintenances, ownership };
 }
 
 // A list's filters as the app sends them (api/recordFilters.ts), answered as the server would.
@@ -211,7 +315,7 @@ const DECISION_PATH = /^\/api\/security-playbook-run\/([^/]+)\/(approve|reject)$
 // The on-call page routes: GET/POST pass-on (Escalate), POST acknowledge (Acknowledge again).
 const ON_CALL_PAGE_PATH = /^\/api\/on-call-page\/(pass-on|acknowledge)\/([a-z-]+)\/([^/]+)$/;
 
-async function installFixtures(page, { signedIn = true, loginMode = "normal", requireProjectSso = false, security = false, pagedAgain = false } = {}) {
+async function installFixtures(page, { signedIn = true, loginMode = "normal", requireProjectSso = false, security = false, pagedAgain = false, incidentStorm = false } = {}) {
   const requests = [];
   const mutations = [];
   /*
@@ -224,6 +328,7 @@ async function installFixtures(page, { signedIn = true, loginMode = "normal", re
   const securityState = { cases: securityCasesFor(user), runs: securityRunsFor(), notes: [{ _id: "0e7e0000-0001-4000-8000-000000000001", note: "Called Alice: she is at home and did not sign in.", createdAt: "2026-09-10T09:55:00Z", createdByUser: priya }] };
   const overrides = new Map();
   const feeds = new Map();
+  const maintenanceStateOverrides = new Map();
   await page.clock.setFixedTime(new Date(now));
   await page.addInitScript(({ tokens: storedTokens, signedIn: authenticated }) => {
     if (!sessionStorage.getItem("preview-initialized")) {
@@ -241,7 +346,7 @@ async function installFixtures(page, { signedIn = true, loginMode = "normal", re
     const projectId = request.headers().tenantid ?? projects[0]._id;
     const body = request.postDataJSON() || {};
     requests.push({ path: url.pathname, projectId, headers: request.headers(), body });
-    const data = dataFor(projectId);
+    const data = dataFor(projectId, { incidentStorm });
     const reply = (value) => { return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(value) }); };
     if (url.pathname === "/api/on-call-calendar/feed/current") { return reply(feeds.get(projectId) || { exists: false, isEnabled: false }); }
     if (url.pathname === "/api/on-call-calendar/feed/rotate") {
@@ -322,6 +427,215 @@ async function installFixtures(page, { signedIn = true, loginMode = "normal", re
       return reply({ pages: open ? [{ executionLogId: "page-again-" + onCallPage[2], preview: { policyName: "Primary response" }, sentence: "This will immediately page level 2, without waiting.", isPageAgain: true }] : [] });
     }
     if (url.pathname === "/api/status") { return reply({ status: "ok" }); }
+    if (url.pathname === `/api/user/${user._id}/get-item`) {
+      return reply({
+        _id: user._id,
+        name: user.name,
+        email: user.email,
+        timezone: "America/Los_Angeles",
+        isMasterAdmin: false,
+      });
+    }
+    if (url.pathname.startsWith("/api/monitor/uptime-summary/")) {
+      const monitorId = decodeURIComponent(url.pathname.split("/").pop() || "monitor-1");
+      const endMs = new Date(now).getTime();
+      const dayMs = 24 * 60 * 60 * 1000;
+      const buckets = Array.from({ length: 90 }, (_, index) => {
+        const daysAgo = 89 - index;
+        const start = new Date(endMs - (daysAgo + 1) * dayMs);
+        const end = new Date(endMs - daysAgo * dayMs);
+        const isDegradedDay = monitorId === "monitor-1" && (daysAgo === 0 || daysAgo === 4 || daysAgo === 19 || daysAgo === 52);
+        const degradedSeconds = daysAgo === 0 ? 1800 : isDegradedDay ? 900 : 0;
+        const operationalSeconds = 86400 - degradedSeconds;
+        return {
+          bucketStart: start.toISOString(),
+          bucketEnd: end.toISOString(),
+          daySeconds: 86400,
+          coveredSeconds: 86400,
+          statusDurations: degradedSeconds > 0
+            ? [
+                { monitorStatusId: "up", seconds: operationalSeconds },
+                { monitorStatusId: "down", seconds: degradedSeconds },
+              ]
+            : [{ monitorStatusId: "up", seconds: 86400 }],
+        };
+      });
+      const makeWindow = (key, days, downSeconds) => {
+        const windowSeconds = days * 86400;
+        return {
+          key,
+          startDate: new Date(endMs - days * dayMs).toISOString(),
+          endDate: now,
+          windowSeconds,
+          coveredSeconds: windowSeconds,
+          statusDurations: downSeconds > 0
+            ? [
+                { monitorStatusId: "up", seconds: windowSeconds - downSeconds },
+                { monitorStatusId: "down", seconds: downSeconds },
+              ]
+            : [{ monitorStatusId: "up", seconds: windowSeconds }],
+        };
+      };
+      const isPrimary = monitorId === "monitor-1";
+      return reply({
+        monitorId,
+        timezone: url.searchParams.get("timezone") || "UTC",
+        generatedAt: now,
+        startDate: buckets[0].bucketStart,
+        endDate: now,
+        buckets,
+        windows: [
+          makeWindow("24h", 1, isPrimary ? 1800 : 0),
+          makeWindow("7d", 7, isPrimary ? 2700 : 0),
+          makeWindow("30d", 30, isPrimary ? 3600 : 0),
+          makeWindow("90d", 90, isPrimary ? 4500 : 0),
+        ],
+        isComplete: true,
+        completeFrom: buckets[0].bucketStart,
+        statuses: [
+          { id: "up", name: "Operational", color: "#16a34a", isOperationalState: true, isOfflineState: false, priority: 1 },
+          { id: "down", name: "Degraded", color: "#f59e0b", isOperationalState: false, isOfflineState: false, priority: 2 },
+        ],
+      });
+    }
+    if (url.pathname === "/api/monitor-probe/get-list") {
+      return reply({
+        data: [
+          {
+            _id: "mp-1",
+            probeId: "probe-us",
+            probe: { _id: "probe-us", name: "US East (Virginia)" },
+            lastMonitoringLog: {
+              "step-1": { isOnline: true, responseTimeInMs: 142, responseCode: 200, monitoredAt: "2026-09-10T09:59:00Z" },
+            },
+          },
+          {
+            _id: "mp-2",
+            probeId: "probe-eu",
+            probe: { _id: "probe-eu", name: "EU West (Frankfurt)" },
+            lastMonitoringLog: {
+              "step-1": { isOnline: true, responseTimeInMs: 186, responseCode: 200, monitoredAt: "2026-09-10T09:59:00Z" },
+            },
+          },
+          {
+            _id: "mp-3",
+            probeId: "probe-ap",
+            probe: { _id: "probe-ap", name: "AP South (Singapore)" },
+            lastMonitoringLog: {
+              "step-1": { isOnline: false, responseTimeInMs: 612, responseCode: 503, failureCause: "Upstream HTTP 503 Service Unavailable", monitoredAt: "2026-09-10T09:59:00Z" },
+            },
+          },
+        ],
+        count: 3,
+      });
+    }
+    if (url.pathname === "/api/monitor-status-timeline/get-list") {
+      return reply({
+        data: [
+          { _id: "mst-1", createdAt: "2026-09-10T09:30:00Z", startsAt: "2026-09-10T09:30:00Z", monitorStatus: statuses[0], rootCause: "AP South probe returned HTTP 503." },
+          { _id: "mst-2", createdAt: "2026-09-06T14:15:00Z", startsAt: "2026-09-06T14:15:00Z", endsAt: "2026-09-10T09:30:00Z", monitorStatus: statuses[1] },
+        ],
+        count: 2,
+      });
+    }
+    if (url.pathname === "/api/incident-postmortem-action-item/get-list") {
+      const rows = postmortemActionItemsFor(body.query?.incidentId);
+      return reply({ data: rows, count: rows.length });
+    }
+    if (url.pathname === "/api/incident-member/get-list") {
+      return reply({
+        data: [
+          { _id: "im-1", userId: user._id, user, incidentRoleId: "role-ic", incidentRole: { _id: "role-ic", name: "Incident Commander", color: { r: 99, g: 102, b: 241 }, isPrimaryRole: true } },
+          { _id: "im-2", userId: priyaUser._id, user: priyaUser, incidentRoleId: "role-comms", incidentRole: { _id: "role-comms", name: "Communications Lead", color: { r: 14, g: 165, b: 233 }, isPrimaryRole: false } },
+        ],
+        count: 2,
+      });
+    }
+    if (url.pathname === "/api/incident-video-call/get-list") {
+      return reply({
+        data: [
+          { _id: "ivc-1", title: "Checkout Latency War Room", joinUrl: "https://zoom.example.test/j/123456789", provider: "Zoom", createdAt: "2026-09-10T09:44:00Z" },
+        ],
+        count: 1,
+      });
+    }
+    if (url.pathname === "/api/incident-note-template/get-list" || url.pathname === "/api/alert-note-template/get-list") {
+      return reply({
+        data: [
+          { _id: "nt-1", templateName: "Investigating update", note: "We are actively investigating elevated latency and will provide the next update in 15 minutes." },
+          { _id: "nt-2", templateName: "Mitigation deployed", note: "A mitigation has been deployed and metrics are recovering. Monitoring closely." },
+        ],
+        count: 2,
+      });
+    }
+    if (url.pathname === "/api/incident-templates/get-list") {
+      return reply({
+        data: [
+          { _id: "it-1", templateName: "API Latency Degradation", title: "API latency above SLO threshold", description: "Elevated p99 latency detected on core API endpoints.", incidentSeverityId: critical._id },
+        ],
+        count: 1,
+      });
+    }
+    if (url.pathname === "/api/incident-episode-member/get-list") {
+      return reply({
+        data: [
+          { _id: "iem-1", incidentId: data.incidents[0]._id, addedAt: "2026-09-10T09:42:00Z", incident: data.incidents[0] },
+          { _id: "iem-2", incidentId: data.incidents[1]._id, addedAt: "2026-09-10T09:10:00Z", incident: data.incidents[1] },
+        ],
+        count: 2,
+      });
+    }
+    if (url.pathname === "/api/alert-episode-member/get-list") {
+      return reply({
+        data: [
+          { _id: "aem-1", alertId: data.alerts[0]._id, addedAt: "2026-09-10T09:42:00Z", alert: data.alerts[0] },
+          { _id: "aem-2", alertId: data.alerts[1]._id, addedAt: "2026-09-10T09:10:00Z", alert: data.alerts[1] },
+        ],
+        count: 2,
+      });
+    }
+    if (url.pathname === "/api/on-call-duty-policy/get-list") {
+      return reply({
+        data: [
+          { _id: "policy-1", name: "Primary response" },
+          { _id: "policy-2", name: "Database escalation" },
+        ],
+        count: 2,
+      });
+    }
+    if (url.pathname === "/api/user-push/get-list") {
+      return reply({
+        data: [{ _id: "up-1", deviceName: "Alex's iPhone 16 Pro", deviceType: "iOS", isVerified: true, isCriticalAlertEnabled: true }],
+        count: 1,
+      });
+    }
+    if (url.pathname === "/api/user-email/get-list") {
+      return reply({
+        data: [{ _id: "ue-1", email: user.email, isVerified: true }],
+        count: 1,
+      });
+    }
+    if (url.pathname === "/api/user-sms/get-list") {
+      return reply({
+        data: [{ _id: "us-1", phone: "+1 415-555-0142", isVerified: true }],
+        count: 1,
+      });
+    }
+    if (url.pathname === "/api/user-call/get-list") {
+      return reply({
+        data: [{ _id: "uc-1", phone: "+1 415-555-0142", isVerified: true }],
+        count: 1,
+      });
+    }
+    if (url.pathname === "/api/user-notification-rule/get-list") {
+      return reply({
+        data: [
+          { _id: "unr-1", ruleType: "When Incident Created (Critical)", userPush: { _id: "up-1", deviceName: "Alex's iPhone 16 Pro" } },
+          { _id: "unr-2", ruleType: "When On-Call Page Escalates", userCall: { _id: "uc-1", phone: "+1 415-555-0142" } },
+        ],
+        count: 2,
+      });
+    }
     if (url.pathname === "/identity/login") {
       if (loginMode === "two-factor") { return reply({ ...user, _miscData: { totpAuthList: [{ _id: "totp-1", name: "Authenticator app" }], backupCodeCount: 8 } }); }
       if (loginMode === "enrolment") { return reply({ ...user, _miscData: { twoFactorEnrolmentRequired: true, twoFactorAuthId: "totp-1", twoFactorOtpUrl: "otpauth://totp/OneUptime:alex%40example.test?secret=JBSWY3DPEHPK3PXP&issuer=OneUptime" } }); }
@@ -388,6 +702,28 @@ async function installFixtures(page, { signedIn = true, loginMode = "normal", re
     else if (url.pathname.includes("/monitor/get-list")) { rows = data.monitors; }
     else if (url.pathname.includes("/incident-episode/get-list")) { rows = data.incidentEpisodes; }
     else if (url.pathname.includes("/alert-episode/get-list")) { rows = data.alertEpisodes; }
+    else if (url.pathname === "/api/scheduled-maintenance-state/get-list") { rows = data.maintenanceStates; }
+    else if (url.pathname === "/api/scheduled-maintenance/get-list") {
+      rows = data.scheduledMaintenances.map((item) => {
+        const overriddenStateId = maintenanceStateOverrides.get(`${projectId}:${item._id}`);
+        if (!overriddenStateId) { return item; }
+        const matched = data.maintenanceStates.find((s) => { return s._id === overriddenStateId; });
+        return matched ? { ...item, currentScheduledMaintenanceStateId: matched._id, currentScheduledMaintenanceState: matched } : item;
+      });
+    }
+    else if (url.pathname === "/api/scheduled-maintenance-state-timeline") {
+      mutations.push({ path: url.pathname, projectId, body });
+      if (body.data?.scheduledMaintenanceId && body.data?.scheduledMaintenanceStateId) {
+        maintenanceStateOverrides.set(
+          `${projectId}:${body.data.scheduledMaintenanceId}`,
+          body.data.scheduledMaintenanceStateId,
+        );
+      }
+      return reply({});
+    }
+    else if (url.pathname === "/api/scheduled-maintenance-feed/get-list") {
+      rows = [{ _id: "sm-feed-1", feedInfoInMarkdown: "Maintenance moved to **Ongoing**.", displayColor: { r: 37, g: 99, b: 235 }, postedAt: "2026-09-10T09:05:00Z", createdAt: "2026-09-10T09:05:00Z" }];
+    }
     else if (url.pathname.includes("/incident-state/get-list") || url.pathname.includes("/alert-state/get-list")) { rows = states; }
     else if (url.pathname.includes("/monitor-status/get-list")) { rows = statuses; }
     else if (url.pathname.includes("-note/get-list")) { rows = [{ _id: "note-1", note: "Investigating database connections. Next update in 15 minutes.", createdAt: "2026-09-10T09:50:00Z", createdByUser: user }]; }
@@ -399,6 +735,7 @@ async function installFixtures(page, { signedIn = true, loginMode = "normal", re
       if (stateIds?._type === "Includes") { rows = rows.filter((item) => { return stateIds.value.includes(item[idKey] ?? item[stateKey]?._id); }); }
     }
     if (body.query?.disableActiveMonitoring === true) { rows = rows.filter((item) => { return item.disableActiveMonitoring; }); }
+    if (body.query?.disableActiveMonitoring === false) { rows = rows.filter((item) => { return !item.disableActiveMonitoring; }); }
     if (body.query?.currentMonitorStatus?.isOperationalState === false) { rows = rows.filter((item) => { return !item.currentMonitorStatus?.isOperationalState; }); }
     if (!url.pathname.includes("get-list") && request.method() !== "GET") { mutations.push({ path: url.pathname, projectId, body }); }
     return reply({ data: rows.slice(Number(url.searchParams.get("skip") ?? 0), Number(url.searchParams.get("skip") ?? 0) + Number(url.searchParams.get("limit") ?? 100)), count: rows.length });

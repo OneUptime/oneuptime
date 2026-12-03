@@ -965,6 +965,12 @@ import IncidentStateService, {
 import IncidentPostmortemStatusService, {
   Service as IncidentPostmortemStatusServiceType,
 } from "Common/Server/Services/IncidentPostmortemStatusService";
+import IncidentPostmortemCommentService, {
+  Service as IncidentPostmortemCommentServiceType,
+} from "Common/Server/Services/IncidentPostmortemCommentService";
+import IncidentPostmortemVersionService, {
+  Service as IncidentPostmortemVersionServiceType,
+} from "Common/Server/Services/IncidentPostmortemVersionService";
 import MonitorTestService, {
   Service as MonitorTestServiceType,
 } from "Common/Server/Services/MonitorTestService";
@@ -1817,6 +1823,8 @@ import IncidentRole from "Common/Models/DatabaseModels/IncidentRole";
 import IncidentMember from "Common/Models/DatabaseModels/IncidentMember";
 import IncidentState from "Common/Models/DatabaseModels/IncidentState";
 import IncidentPostmortemStatus from "Common/Models/DatabaseModels/IncidentPostmortemStatus";
+import IncidentPostmortemComment from "Common/Models/DatabaseModels/IncidentPostmortemComment";
+import IncidentPostmortemVersion from "Common/Models/DatabaseModels/IncidentPostmortemVersion";
 import IncidentStateTimeline from "Common/Models/DatabaseModels/IncidentStateTimeline";
 import IncidentTemplate from "Common/Models/DatabaseModels/IncidentTemplate";
 import FormSubmission from "Common/Models/DatabaseModels/FormSubmission";
@@ -5780,6 +5788,29 @@ const BaseAPIFeatureSet: FeatureSet = {
         IncidentPostmortemStatus,
         IncidentPostmortemStatusServiceType
       >(IncidentPostmortemStatus, IncidentPostmortemStatusService).getRouter(),
+    );
+
+    // A postmortem's comments and its earlier versions (#12073, #12076).
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<
+        IncidentPostmortemComment,
+        IncidentPostmortemCommentServiceType
+      >(
+        IncidentPostmortemComment,
+        IncidentPostmortemCommentService,
+      ).getRouter(),
+    );
+
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<
+        IncidentPostmortemVersion,
+        IncidentPostmortemVersionServiceType
+      >(
+        IncidentPostmortemVersion,
+        IncidentPostmortemVersionService,
+      ).getRouter(),
     );
 
     app.use(

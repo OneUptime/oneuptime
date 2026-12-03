@@ -117,6 +117,7 @@ for (const record of RECORDS) {
     await expect(page.getByText("Overview", { exact: true })).toBeVisible();
     await openInboxCategory(page, record.category);
     await page
+      .getByTestId("response-list")
       .getByText("Background jobs processing slowly", { exact: true })
       .first()
       .click();
@@ -237,6 +238,7 @@ test("in dark mode, the page again reads as a warning on the dark surface", asyn
   await expect(page.getByText("Overview", { exact: true })).toBeVisible();
   await openInboxCategory(page, "incidents");
   await page
+    .getByTestId("response-list")
     .getByText("Background jobs processing slowly", { exact: true })
     .first()
     .click();

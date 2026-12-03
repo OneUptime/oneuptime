@@ -26,6 +26,7 @@ import {
 } from "Common/Types/Runbook/HttpStepCertificates";
 import { WebhookCertificates } from "Common/Types/Webhook/WebhookMessage";
 import { getRequestErrorCode } from "Common/Utils/RequestErrorCode";
+import RetryAfter from "Common/Utils/RetryAfter";
 import NotificationDeliveryMetrics, {
   NotificationDeliveryChannel,
   NotificationDeliveryProvider,
@@ -35,8 +36,15 @@ import NotificationDeliveryMetrics, {
 import crypto from "crypto";
 
 export const WEBHOOK_REQUEST_TIMEOUT_MS: number = 10_000;
+export const WEBHOOK_MAX_RETRIES: number = 2;
+export const WEBHOOK_RETRY_BASE_DELAY_MS: number = 1_000;
+export const WEBHOOK_MAX_RETRY_AFTER_MS: number = 5_000;
 const MAX_LOGGED_BODY_LENGTH: number = 2_000;
 const MAX_REQUEST_BODY_LENGTH: number = 200_000;
+
+export function isRetryableWebhookStatusCode(statusCode: number): boolean {
+  return statusCode === 429 || (statusCode >= 500 && statusCode <= 599);
+}
 
 /*
  * Project webhook URLs are configured by members of the project, so a
@@ -96,6 +104,13 @@ export interface WebhookSendOptions {
 }
 
 export default class WebhookService {
+  // Waits between retry attempts. Kept as a static method for testability.
+  public static sleep(ms: number): Promise<void> {
+    return new Promise<void>((resolve: () => void): void => {
+      setTimeout(resolve, ms);
+    });
+  }
+
   @CaptureSpan()
   public static async sendWebhook(
     message: WebhookSendInput,
@@ -247,8 +262,15 @@ export default class WebhookService {
         headers["X-OneUptime-Signature"] = `sha256=${signature}`;
       }
 
-      const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
-        await SafeWebhookRequest.send<JSONObject>(target, {
+      const maxAttempts: number = 1 + WEBHOOK_MAX_RETRIES;
+      let response: HTTPResponse<JSONObject> | HTTPErrorResponse | undefined =
+        undefined;
+      let statusCode: number = 0;
+      let attempts: number = 0;
+
+      for (let attempt: number = 0; attempt < maxAttempts; attempt++) {
+        attempts = attempt + 1;
+        response = await SafeWebhookRequest.send<JSONObject>(target, {
           data: message.payload || {},
           headers,
           timeout: WEBHOOK_REQUEST_TIMEOUT_MS,
@@ -258,35 +280,94 @@ export default class WebhookService {
           tls: getTlsOptions(certificates),
         });
 
-      const statusCode: number =
-        response instanceof HTTPErrorResponse
-          ? response.statusCode || 0
-          : response.statusCode;
+        statusCode =
+          response instanceof HTTPErrorResponse
+            ? response.statusCode || 0
+            : response.statusCode;
+
+        if (
+          !(response instanceof HTTPErrorResponse) &&
+          statusCode >= 200 &&
+          statusCode < 300
+        ) {
+          break;
+        }
+
+        if (
+          isRetryableWebhookStatusCode(statusCode) &&
+          attempt < WEBHOOK_MAX_RETRIES
+        ) {
+          const retryAfterMs: number | undefined = RetryAfter.msFromHeaders(
+            response.headers,
+            {
+              minMs: 0,
+              maxMs: WEBHOOK_MAX_RETRY_AFTER_MS,
+            },
+          );
+          const backoffMs: number = Math.min(
+            WEBHOOK_MAX_RETRY_AFTER_MS,
+            WEBHOOK_RETRY_BASE_DELAY_MS * Math.pow(2, attempt),
+          );
+          const delayMs: number =
+            retryAfterMs !== undefined ? retryAfterMs : backoffMs;
+
+          logger.warn(
+            `Webhook endpoint ${webhookLog.webhookUrl} returned transient status ${statusCode} (attempt ${attempts}/${maxAttempts}). Retrying in ${delayMs}ms.`,
+            EXTERNAL_FAULT,
+          );
+          await WebhookService.sleep(delayMs);
+          continue;
+        }
+
+        break;
+      }
 
       webhookLog.responseStatusCode = statusCode;
 
       const responseBodyText: string = serializeResponseBody(
         response instanceof HTTPErrorResponse
           ? response.data
-          : response.jsonData,
+          : response?.jsonData,
       );
       webhookLog.responseBody = truncate(
         responseBodyText,
         MAX_LOGGED_BODY_LENGTH,
       );
 
-      if (response instanceof HTTPErrorResponse) {
-        webhookLog.status = WebhookStatus.Error;
-        webhookLog.statusMessage = `Webhook endpoint returned status ${statusCode}.`;
-      } else if (statusCode >= 200 && statusCode < 300) {
+      if (
+        response &&
+        !(response instanceof HTTPErrorResponse) &&
+        statusCode >= 200 &&
+        statusCode < 300
+      ) {
         webhookLog.status = WebhookStatus.Success;
         webhookLog.statusMessage = `Webhook delivered successfully (HTTP ${statusCode}).`;
+      } else if (isRetryableWebhookStatusCode(statusCode)) {
+        webhookLog.status = WebhookStatus.Error;
+        webhookLog.statusMessage = `Webhook endpoint returned status ${statusCode} after ${attempts} attempts.`;
+        logger.error(
+          `Webhook delivery to ${webhookLog.webhookUrl} failed with status ${statusCode} after ${attempts} attempts.`,
+          EXTERNAL_FAULT,
+        );
+        sendError = new BadDataException(
+          webhookLog.statusMessage,
+        ).asUserError();
+      } else if (response instanceof HTTPErrorResponse) {
+        webhookLog.status = WebhookStatus.Error;
+        webhookLog.statusMessage = `Webhook endpoint returned status ${statusCode}.`;
+        logger.warn(
+          `Webhook endpoint ${webhookLog.webhookUrl} returned non-success status ${statusCode}.`,
+          EXTERNAL_FAULT,
+        );
       } else {
         webhookLog.status = WebhookStatus.Error;
         webhookLog.statusMessage = `Webhook endpoint returned non-success status ${statusCode}.`;
+        logger.warn(
+          `Webhook endpoint ${webhookLog.webhookUrl} returned non-success status ${statusCode}.`,
+          EXTERNAL_FAULT,
+        );
       }
 
-      // The endpoint's answer, which is not thrown when it refused.
       if (webhookLog.status === WebhookStatus.Success) {
         dispatch.markSucceeded();
       } else {

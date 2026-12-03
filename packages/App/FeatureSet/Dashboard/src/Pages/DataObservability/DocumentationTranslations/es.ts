@@ -32,7 +32,7 @@ Usa un **inicio de sesión de solo lectura**. En la vista general o en Bases de 
 
 - **OneUptime se conecta**: pega una cadena de conexión. Se guarda cifrada y no se vuelve a mostrar.
 - **Una sonda de mi red se conecta**: elige una de las sondas de este proyecto e indica la variable de entorno de la sonda que contiene la cadena de conexión (por ejemplo \`ORDERS_DB_URL\`). La cadena de conexión nunca sale de tu red. Actualiza antes la sonda a la última versión.
-- **Mi agente de bases de datos se conecta**: elige el servidor de bases de datos junto al que se ejecuta su agente de bases de datos e indica la base de datos que se leerá en él. El agente la lee con sus propias credenciales, así que no se guarda ninguna en OneUptime. Lee PostgreSQL, MySQL y MariaDB en cuanto su responsable define \`ONEUPTIME_DATA_OBSERVABILITY=true\` donde se ejecuta.
+- **Mi agente de bases de datos se conecta**: elige el servidor de bases de datos junto al que se ejecuta su agente de bases de datos e indica la base de datos que se leerá en él (o deja vacío el nombre de la base de datos en MySQL y MariaDB para supervisar todas las bases de datos que sus credenciales puedan leer). El agente la lee con sus propias credenciales, así que no se guarda ninguna en OneUptime. Lee PostgreSQL, MySQL y MariaDB en cuanto su responsable define \`ONEUPTIME_DATA_OBSERVABILITY=true\` donde se ejecuta.
 
 Una base de datos ya conectada para Seguridad de datos también se vigila.
 
@@ -54,7 +54,7 @@ GRANT CONNECT ON DATABASE orders TO oneuptime_reader;
 GRANT USAGE ON SCHEMA public TO oneuptime_reader;
 \`\`\`
 
-MySQL y MariaDB (\`performance_schema\` permite a OneUptime ver las escrituras entre recopilaciones):
+MySQL y MariaDB (omite el nombre de la base de datos y concede permisos en \`*.*\` para supervisar todas las bases de datos que las credenciales puedan leer; \`performance_schema\` permite a OneUptime ver las escrituras entre recopilaciones):
 
 \`\`\`sql
 CREATE USER 'oneuptime_reader'@'%' IDENTIFIED BY '...';

@@ -1,5 +1,7 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
+  Alert,
+  BackHandler,
   View,
   Text,
   Pressable,
@@ -86,6 +88,32 @@ export default function BackupCodesScreen(): React.JSX.Element {
    */
   const isShowingCodes: boolean =
     codes.length > 0 || route.params?.mode === "show";
+
+  /*
+   * Prevent accidental Android hardware Back from dismissing show-once recovery
+   * codes before the user has confirmed saving them.
+   */
+  useEffect((): (() => void) | void => {
+    if (!isShowingCodes || hasSavedCodes) {
+      return;
+    }
+
+    const subscription: { remove: () => void } = BackHandler.addEventListener(
+      "hardwareBackPress",
+      (): boolean => {
+        Alert.alert(
+          "Save your backup codes first",
+          "This is the only time these codes will be shown. Save them somewhere safe, then tick the confirmation box to continue.",
+          [{ text: "OK" }],
+        );
+        return true;
+      },
+    );
+
+    return (): void => {
+      subscription.remove();
+    };
+  }, [isShowingCodes, hasSavedCodes]);
 
   /*
    * `user` from the context is null on this screen -- the login is being HELD,
@@ -424,7 +452,7 @@ export default function BackupCodesScreen(): React.JSX.Element {
   return (
     <AuthLayout
       title={isShowingCodes ? "Keep a way back in" : "Add backup codes"}
-      eyebrow="ACCOUNT RECOVERY"
+      eyebrow="Account recovery"
       icon="key-outline"
       iconTone={isShowingCodes ? "accent" : "warning"}
       compact

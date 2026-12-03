@@ -26,12 +26,31 @@ for (var n = 0; n < nav.length; n++) {
 }
 %>
 <nav class="docs-nav text-sm" data-docs-nav aria-label="<%= t('ui.documentation') %>">
+    <div class="docs-nav-filter mb-4">
+        <svg class="docs-nav-filter__icon h-3.5 w-3.5 flex-none" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/>
+        </svg>
+        <input type="search"
+               id="<%= idPrefix %>-nav-filter"
+               data-nav-filter
+               aria-label="<%= t('ui.filterNavigation') %>"
+               placeholder="<%= t('ui.filterNavigation') %>"
+               autocomplete="off"
+               spellcheck="false"
+               class="docs-nav-filter__input">
+        <button type="button" data-nav-filter-clear hidden aria-label="<%= t('ui.clearSearch') %>" class="docs-nav-filter__clear">
+            <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M18 6L6 18M6 6l12 12"/>
+            </svg>
+        </button>
+    </div>
+    <p class="docs-nav-filter__empty" data-nav-filter-empty hidden><%- t('ui.filterNoMatches') %></p>
     <ul role="list" class="docs-nav__sections">
         <% for (var r = 0; r < runs.length; r++) {
             var run = runs[r];
             var sectionId = idPrefix + '-section-' + r;
         %>
-        <li class="docs-nav__section">
+        <li class="docs-nav__section" data-nav-section>
             <% if (run.title) { %>
             <p class="docs-nav__section-title" id="<%= sectionId %>"><%- run.title %></p>
             <% } %>
@@ -42,14 +61,14 @@ for (var n = 0; n < nav.length; n++) {
                     var catIcon = nav[i].icon ? nav[i].icon : defaultIcon;
                     var listId = idPrefix + '-group-' + i;
                 %>
-                <li class="docs-nav__group">
+                <li class="docs-nav__group" data-nav-group data-nav-group-key="<%= nav[i].key || nav[i].title %>">
                     <button type="button"
                             class="docs-nav__toggle <%= isActiveCategory ? 'is-current' : '' %>"
                             data-nav-toggle
                             aria-controls="<%= listId %>"
                             aria-expanded="<%= isActiveCategory ? 'true' : 'false' %>">
                         <svg class="docs-nav__icon" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><%- catIcon %></svg>
-                        <span class="flex-1 truncate"><%- nav[i].title -%></span>
+                        <span class="flex-1 truncate" data-nav-group-title><%- nav[i].title -%></span>
                         <svg class="docs-nav__chevron" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M9 5l7 7-7 7"/>
                         </svg>
@@ -60,7 +79,7 @@ for (var n = 0; n < nav.length; n++) {
                                 <% for(var j=0; j<nav[i].links.length; j++) {
                                     var isActiveLink = link && link.url === nav[i].links[j].url;
                                 %>
-                                <li>
+                                <li data-nav-item>
                                     <a class="docs-nav__link <%= isActiveLink ? 'is-active' : '' %>"
                                        <%- isActiveLink ? 'aria-current="page" data-nav-active' : '' %>
                                        href="<%- nav[i].links[j].url -%>">

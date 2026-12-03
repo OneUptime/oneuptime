@@ -47,7 +47,7 @@ Jedes Mal, wenn Telemetrie eintrifft, rückt **Zuletzt gesehen** des Dienstes vo
 
 ## Einen Dienst finden
 
-Öffnen Sie **Produkte → Ressourcen → Dienste**. **Alle Dienste** listet jeden Dienst mit **Name**, **Beschreibung**, **Technologie**, **Zuletzt gesehen**, **Beschriftungen** und **Eigentümer**.
+Öffnen Sie **Produkte → Ressourcen → Dienste**. **Alle Dienste** listet jeden Dienst mit **Name**, **Integrität**, **Beschreibung**, **Technologie**, **Zuletzt gesehen**, **Beschriftungen** und **Eigentümer**.
 
 - Suchen Sie nach Name oder Beschreibung, und filtern Sie über die Leiste über der Liste nach Eigentümer oder Beschriftung.
 - Wählen Sie mehrere Dienste aus, um allen auf einmal Beschriftungen oder Eigentümer zu geben oder sie zu archivieren.

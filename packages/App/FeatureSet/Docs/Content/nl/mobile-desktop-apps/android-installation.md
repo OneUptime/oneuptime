@@ -108,7 +108,7 @@ Open in de app **Settings** en schakel onder **Notifications** de schakelaar **C
 Android opent zijn lijst **Toegang tot Niet storen**. Schakel de toegang in voor OneUptime On-Call en ga terug naar de app: die controleert de toegang en meldt onder de schakelaar of oproepen zullen klinken.
 
 ### Een alarmgeluid kiezen
-Tik onder de schakelaar op **Alarm sound**. Naast het eigen geluid van de telefoon biedt de app Klaxon, Siren, Digital alarm, Smoke alarm en Rising alarm, dat zacht begint en steeds harder wordt. Tik naast een geluid op afspelen om het te horen. Een kritieke oproep speelt op het alarmvolume van de telefoon, dus houd dat hoog.
+Tik onder de schakelaar op **Alarm Sound**. Naast het eigen geluid van de telefoon biedt de app Klaxon, Siren, Digital alarm, Smoke alarm en Rising alarm, dat zacht begint en steeds harder wordt. Tik naast een geluid op afspelen om het te horen. Een kritieke oproep speelt op het alarmvolume van de telefoon, dus houd dat hoog.
 :::
 
 Alleen dienstoproepen klinken toch, en alleen van bereikbaarheidsregels die op **Kritieke waarschuwing** staan, de standaard. Een regel op **Normaal** volgt de instellingen van de telefoon, wat de schakelaar ook zegt, zodat u gewekt kunt worden voor een kritiek incident en stil opgeroepen voor een klein incident. Stuur een **Testmelding** terwijl de telefoon gedempt is om te horen wat een oproep zal doen.

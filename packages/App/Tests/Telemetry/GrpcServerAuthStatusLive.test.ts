@@ -4,6 +4,7 @@ import { EventEmitter } from "events";
 import path from "path";
 import zlib from "zlib";
 import {
+  GRPC_INGEST_UNAVAILABLE_MESSAGE,
   OTLP_PROTO_LOADER_OPTIONS,
   startGrpcServer,
 } from "../../FeatureSet/Telemetry/GrpcServer";
@@ -1588,7 +1589,7 @@ describe.each(signals)("live gRPC $name Export", (signal: Signal) => {
     assertNothingEnqueued();
   });
 
-  test("an auth backend that throws is answered OK (documented: no retry storm on a degraded backend) and enqueues nothing", async () => {
+  test("an auth backend that throws is answered sanitized UNAVAILABLE (retryable, no silent data loss) and enqueues nothing", async () => {
     getPolicyResolverMock().mockRejectedValue(
       new Error("postgres-connection-refused"),
     );
@@ -1599,9 +1600,10 @@ describe.each(signals)("live gRPC $name Export", (signal: Signal) => {
       tokenMetadata(token),
     );
 
-    expect(outcome.error).toBeNull();
-    expect(outcome.response).toEqual({});
-    expect(outcome.status.code).toBe(grpc.status.OK);
+    expect(outcome.error?.code).toBe(grpc.status.UNAVAILABLE);
+    expect(outcome.error?.details).toBe(GRPC_INGEST_UNAVAILABLE_MESSAGE);
+    expect(isRetryableForOtlpExporter(outcome.error!.code)).toBe(true);
+    expect(outcome.status.code).toBe(grpc.status.UNAVAILABLE);
     expect(outcome.status.details).not.toContain("postgres-connection-refused");
     expect(clientObservableText(outcome)).not.toContain(token);
     expect(getPolicyResolverMock()).toHaveBeenCalledTimes(1);

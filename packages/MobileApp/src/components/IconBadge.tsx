@@ -23,7 +23,12 @@ const dimensions: Record<IconBadgeSize, { box: number; icon: number }> = {
   lg: { box: 52, icon: 26 },
 };
 
-/** A tinted tile that gives an icon a consistent footprint in rows and cards. */
+/**
+ * A soft tile that gives an icon a consistent footprint where it stands for a
+ * whole card or state (an empty state, a sheet's heading). Rows in a list
+ * draw their icon bare instead (ListItem): a tile on every row turned a
+ * settings page into a wall of coloured squares.
+ */
 export default function IconBadge({
   name,
   color,

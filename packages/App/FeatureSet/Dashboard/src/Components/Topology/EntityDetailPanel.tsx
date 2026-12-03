@@ -1352,6 +1352,8 @@ const EntityDetailPanel: FunctionComponent<ComponentProps> = (
       isDescriptionTranslated={true}
       onClose={props.onClose}
       size={SideOverSize.Small}
+      // Opening the inspector beside the map leaves keyboard focus on the map node.
+      disableInitialFocus={true}
     >
       <div ref={contentRef} className="relative">
         {/*

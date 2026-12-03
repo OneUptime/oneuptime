@@ -1,12 +1,18 @@
 import ProjectPickerFilterBox from "./ProjectPickerFilterBox";
 import { ProjectPickerMenuPlacement } from "./ProjectPickerMenuPlacement";
+import { LAYERED_POPOVER_AS_WIDE_AS_ANCHOR_CLASS_NAME } from "../../Tooltip/LayeredPopover";
 import {
   PluralTemplate,
   translationKey,
   Translator,
 } from "../../../Utils/TranslateTemplate";
 import useTranslator from "../../../Utils/UseTranslator";
-import React, { CSSProperties, FunctionComponent, ReactElement } from "react";
+import React, {
+  CSSProperties,
+  FunctionComponent,
+  ReactElement,
+  RefObject,
+} from "react";
 
 /*
  * The list under the search box scrolls past six and a half rows (16rem of
@@ -14,7 +20,7 @@ import React, { CSSProperties, FunctionComponent, ReactElement } from "react";
  * cut on a row's edge reads as the whole list.
  */
 export const PROJECT_PICKER_LIST_CLASS_NAME: string =
-  "max-h-64 overflow-auto pb-2";
+  "max-h-64 overflow-auto py-1 overscroll-contain";
 
 /*
  * A search that found no project, said in the rows' place: lined up with
@@ -51,9 +57,20 @@ export interface ComponentProps {
   onSearchKeyDown?:
     | ((event: React.KeyboardEvent<HTMLInputElement>) => void)
     | undefined;
-  // The list was opened from the keyboard: the search box takes the focus.
+  // Whether to show the filter input above the project list (shown when > 4 projects).
+  showFilterBox?: boolean | undefined;
+  // Focus the search box when opened via keyboard or on desktop pointer-fine devices.
   focusSearch?: boolean | undefined;
   onSearchFocusChange?: ((isFocused: boolean) => void) | undefined;
+  // Keyboard navigation directly on the listbox when the filter input is omitted.
+  listboxRef?: RefObject<HTMLUListElement> | undefined;
+  onListboxKeyDown?:
+    | ((event: React.KeyboardEvent<HTMLUListElement>) => void)
+    | undefined;
+  onListboxFocus?: (() => void) | undefined;
+  onListboxBlur?: (() => void) | undefined;
+  // Non-scrolling footer pinned beneath the scrollable project list (Create New Project).
+  footer?: ReactElement | undefined;
   /*
    * What is typed in the search box, and how many projects it lists: a
    * search that lists none says so where the rows were, and a screen reader
@@ -64,25 +81,27 @@ export interface ComponentProps {
 }
 
 /*
- * The project picker's list (#7487): a search box, then the list of
- * projects and Create New Project. The list is a listbox of those rows and
- * nothing else, named "Projects" in the reader's language; the search box
- * sits above it, outside it, as the list's combobox. Until #7487 the box was
- * drawn inside the listbox, the listbox was named by an id no element had
- * (listbox-label), it named a fixed listbox-option-3 as the active row, and
- * every row shared the one id listbox-option-0.
- *
- * The box stays put while a long list scrolls under it.
+ * The project picker's list (#7487): an optional search box (when more than
+ * four projects exist), then the scrollable listbox of projects named
+ * "Projects" in the reader's language, and a non-scrolling footer pinned
+ * underneath for Create New Project.
  */
 const ProjectPickerMenu: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
+  const showFilterBox: boolean = props.showFilterBox !== false;
 
+  /*
+   * Placed on the shared tooltip layer by ProjectPicker's LayeredPopover,
+   * which aligns the start edge and keeps it inside the window in both LTR
+   * and RTL. When the trigger is narrower than 20rem (phones, tablets, tight
+   * headers), `placement.widthInPx` widens the panel to 20rem (or the window
+   * less its gutters); otherwise it matches the trigger's own width.
+   */
   const placementStyle: CSSProperties | undefined = props.placement
     ? {
         width: `${props.placement.widthInPx}px`,
-        [props.placement.side]: `${props.placement.offsetInPx}px`,
       }
     : undefined;
 
@@ -113,31 +132,40 @@ const ProjectPickerMenu: FunctionComponent<ComponentProps> = (
 
   return (
     <div
-      className="absolute z-10 mt-2 w-full origin-top rounded-xl bg-white pt-2 text-base shadow-lg ring-1 ring-gray-200 focus:outline-none sm:text-sm ou-animate-menu-in"
+      className={`${LAYERED_POPOVER_AS_WIDE_AS_ANCHOR_CLASS_NAME} max-w-[calc(100vw-2rem)] origin-top rounded-xl bg-white pt-2 text-base shadow-lg ring-1 ring-gray-200 focus:outline-none sm:text-sm ou-animate-menu-in`}
       style={placementStyle}
       data-testid="project-picker-menu"
     >
-      <ProjectPickerFilterBox
-        inputId={props.searchInputId}
-        listboxId={props.listboxId}
-        activeOptionId={props.activeOptionId}
-        onKeyDown={props.onSearchKeyDown}
-        autoFocus={props.focusSearch}
-        onFocus={() => {
-          props.onSearchFocusChange?.(true);
-        }}
-        onBlur={() => {
-          props.onSearchFocusChange?.(false);
-        }}
-        onChange={(value: string) => {
-          props.onFilter(value);
-        }}
-      />
+      {showFilterBox && (
+        <ProjectPickerFilterBox
+          inputId={props.searchInputId}
+          listboxId={props.listboxId}
+          value={props.searchText || ""}
+          activeOptionId={props.activeOptionId}
+          onKeyDown={props.onSearchKeyDown}
+          autoFocus={props.focusSearch}
+          onFocus={() => {
+            props.onSearchFocusChange?.(true);
+          }}
+          onBlur={() => {
+            props.onSearchFocusChange?.(false);
+          }}
+          onChange={(value: string) => {
+            props.onFilter(value);
+          }}
+        />
+      )}
       <ul
+        ref={props.listboxRef}
         id={props.listboxId}
         role="listbox"
+        tabIndex={showFilterBox ? undefined : -1}
         aria-label={translator.translateText("Projects")}
-        className={PROJECT_PICKER_LIST_CLASS_NAME}
+        aria-activedescendant={showFilterBox ? undefined : props.activeOptionId}
+        onKeyDown={showFilterBox ? undefined : props.onListboxKeyDown}
+        onFocus={showFilterBox ? undefined : props.onListboxFocus}
+        onBlur={showFilterBox ? undefined : props.onListboxBlur}
+        className={`${PROJECT_PICKER_LIST_CLASS_NAME} focus:outline-none`}
         data-testid="project-picker-list"
       >
         {props.children}
@@ -153,6 +181,14 @@ const ProjectPickerMenu: FunctionComponent<ComponentProps> = (
         >
           {noMatches}
         </p>
+      )}
+      {props.footer && (
+        <div
+          className="border-t border-gray-100 p-2"
+          data-testid="project-picker-footer"
+        >
+          {props.footer}
+        </div>
       )}
       <p
         className="sr-only"

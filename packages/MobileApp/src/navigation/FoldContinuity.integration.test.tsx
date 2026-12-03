@@ -87,10 +87,16 @@ const STATES: Array<IncidentState> = [
   RESOLVED_STATE,
 ];
 
-function incident(id: string, title: string, number: number): IncidentItem {
+function incident(
+  id: string,
+  title: string,
+  number: number,
+  description: string,
+): IncidentItem {
   return makeIncident({
     _id: id,
     title,
+    description,
     incidentNumber: number,
     incidentNumberWithPrefix: `INC-${number}`,
     currentIncidentState: makeNamedEntityWithColor({
@@ -100,8 +106,18 @@ function incident(id: string, title: string, number: number): IncidentItem {
   });
 }
 
-const CHECKOUT: IncidentItem = incident("incident-1", "Checkout is down", 7);
-const SEARCH: IncidentItem = incident("incident-2", "Search is slow", 8);
+const CHECKOUT: IncidentItem = incident(
+  "incident-1",
+  "Checkout is down",
+  7,
+  "Checkout returns 500 for every request.",
+);
+const SEARCH: IncidentItem = incident(
+  "incident-2",
+  "Search is slow",
+  8,
+  "Search latency spiked above 5s.",
+);
 
 const mockIncidentsById: Record<string, IncidentItem> = {
   [CHECKOUT._id]: CHECKOUT,

@@ -124,8 +124,9 @@ oneuptime resources
 | `--api-key <key>` | کلید API برای همین دستور، به‌جای کلید ذخیره‌شده |
 | `--url <url>` | نشانی OneUptime شما برای همین دستور |
 | `--context <name>` | یک زمینهٔ ذخیره‌شده برای همین دستور، به‌جای زمینهٔ فعلی |
-| `-o, --output <format>` | `table`، `json` یا `wide`: [قالب‌های خروجی](/docs/cli/output-formats) را ببینید |
+| `-o, --output <format>` | `table`، `json` یا `wide`, `yaml`: [قالب‌های خروجی](/docs/cli/output-formats) را ببینید |
 | `--json` | همان `-o json` |
+| `-q, --quiet` | فقط شناسه‌های منبع را چاپ می‌کند، هر خط یک شناسه |
 | `--no-color` | بدون رنگ چاپ می‌کند |
 | `-V, --version` | نسخهٔ CLI را چاپ می‌کند |
 | `-h, --help` | راهنمای دستور را نشان می‌دهد |

@@ -13,6 +13,7 @@ import {
 import { Ionicons } from "@expo/vector-icons";
 import { useTheme } from "../theme";
 import { elevation, radius, spacing, typography } from "../theme/tokens";
+import { getReadableIndicatorColor } from "../utils/color";
 import { formatDateTime, formatRelativeTime } from "../utils/date";
 import { OBSERVER_PAGE_TEXT } from "../oncall/observerPage";
 import IconBadge from "./IconBadge";
@@ -156,6 +157,9 @@ export function getResponseStageAppearance(stage: ResponseStage): {
  */
 export const RESPONSE_ACTION_MIN_WIDTH: number = 148;
 
+/** How tall a response action is: the standard height of a large button. */
+export const RESPONSE_ACTION_HEIGHT: number = 50;
+
 /*
  * Paged again, the first action is "Acknowledge again": two words, which a
  * row too narrow for them breaks across two lines - in a browser too. Its
@@ -177,6 +181,49 @@ export const responseActionIcons: Readonly<{
   resolve: "checkmark-circle-outline",
 };
 
+interface DetailHeaderIconButtonProps {
+  icon: IconName;
+  accessibilityLabel: string;
+  onPress: () => void;
+  testID?: string;
+}
+
+/**
+ * Compact 44pt utility icon button placed in the top-right corner of a detail
+ * screen header (e.g. Open in Web, Share) so utility links never crowd
+ * commander action rows or squeeze the navigation bar's project switcher.
+ */
+export function DetailHeaderIconButton({
+  icon,
+  accessibilityLabel,
+  onPress,
+  testID,
+}: DetailHeaderIconButtonProps): React.JSX.Element {
+  const { theme } = useTheme();
+  return (
+    <Pressable
+      testID={testID}
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel}
+      onPress={onPress}
+      style={({ pressed }: { pressed: boolean }): ViewStyle => {
+        return {
+          width: 44,
+          height: 44,
+          borderRadius: radius.pill,
+          alignItems: "center",
+          justifyContent: "center",
+          backgroundColor: pressed
+            ? theme.colors.borderSubtle
+            : theme.colors.backgroundTertiary,
+        };
+      }}
+    >
+      <Ionicons name={icon} size={19} color={theme.colors.actionPrimary} />
+    </Pressable>
+  );
+}
+
 interface ResponseDetailHeaderProps {
   title: string;
   kind: string;
@@ -188,6 +235,73 @@ interface ResponseDetailHeaderProps {
   severityColor?: string;
   /** One short line under the pills, e.g. "Declared 2h ago". */
   meta?: string;
+  /** Utility icon actions aligned to the top-right of the header. */
+  headerActions?: React.ReactNode;
+}
+
+function getDetailSeverityPalette(
+  severity: string,
+  colors: ReturnType<typeof useTheme>["theme"]["colors"],
+): { text: string; background: string } {
+  const lower: string = severity.trim().toLowerCase();
+  if (
+    lower.includes("critical") ||
+    lower.includes("sev 0") ||
+    lower.includes("sev0") ||
+    lower.includes("p0") ||
+    lower.includes("urgent")
+  ) {
+    return {
+      text: colors.severityCritical,
+      background: colors.severityCriticalBg,
+    };
+  }
+  if (
+    lower.includes("major") ||
+    lower.includes("high") ||
+    lower.includes("sev 1") ||
+    lower.includes("sev1") ||
+    lower.includes("p1")
+  ) {
+    return {
+      text: colors.severityMajor,
+      background: colors.severityMajorBg,
+    };
+  }
+  if (
+    lower.includes("warning") ||
+    lower.includes("medium") ||
+    lower.includes("sev 2") ||
+    lower.includes("sev2") ||
+    lower.includes("p2")
+  ) {
+    return {
+      text: colors.severityWarning,
+      background: colors.severityWarningBg,
+    };
+  }
+  if (
+    lower.includes("minor") ||
+    lower.includes("low") ||
+    lower.includes("sev 3") ||
+    lower.includes("sev3") ||
+    lower.includes("p3")
+  ) {
+    return {
+      text: colors.severityMinor,
+      background: colors.severityMinorBg,
+    };
+  }
+  if (lower.includes("info")) {
+    return {
+      text: colors.severityInfo,
+      background: colors.severityInfoBg,
+    };
+  }
+  return {
+    text: colors.textSecondary,
+    background: colors.backgroundTertiary,
+  };
 }
 
 /** The resource at the top of a detail page: what it is, and where it stands. */
@@ -200,8 +314,16 @@ export function ResponseDetailHeader({
   severity,
   severityColor,
   meta,
+  headerActions,
 }: ResponseDetailHeaderProps): React.JSX.Element {
   const { theme } = useTheme();
+  const severityPalette: { text: string; background: string } | null = severity
+    ? getDetailSeverityPalette(severity, theme.colors)
+    : null;
+  const useSemanticSeverity: boolean = Boolean(
+    severityPalette &&
+      severityPalette.background !== theme.colors.backgroundTertiary,
+  );
   return (
     <View
       testID="response-detail-header"
@@ -214,40 +336,63 @@ export function ResponseDetailHeader({
       <View
         style={{
           flexDirection: "row",
-          flexWrap: "wrap",
           alignItems: "center",
+          justifyContent: "space-between",
           gap: spacing.sm,
         }}
       >
-        <Text
+        <View
           style={{
-            ...typography.overline,
-            color: theme.colors.actionPrimary,
+            flex: 1,
+            flexDirection: "row",
+            flexWrap: "wrap",
+            alignItems: "center",
+            gap: spacing.sm,
           }}
         >
-          {kind}
-        </Text>
-        {number ? (
-          <>
+          <Text
+            style={{
+              ...typography.subhead,
+              fontWeight: "600",
+              color: theme.colors.textSecondary,
+            }}
+          >
+            {kind}
+          </Text>
+          {number ? (
             <View
               style={{
-                width: 3,
-                height: 3,
-                borderRadius: 2,
-                backgroundColor: theme.colors.textTertiary,
-              }}
-            />
-            <Text
-              style={{
-                ...typography.footnote,
-                fontWeight: "600",
-                color: theme.colors.textSecondary,
-                fontVariant: ["tabular-nums"],
+                paddingHorizontal: spacing.sm - 2,
+                paddingVertical: 1,
+                borderRadius: radius.sm - 2,
+                backgroundColor: theme.colors.backgroundTertiary,
               }}
             >
-              {number}
-            </Text>
-          </>
+              <Text
+                style={{
+                  ...typography.footnote,
+                  fontWeight: "500",
+                  color: theme.colors.textSecondary,
+                  fontVariant: ["tabular-nums"],
+                }}
+              >
+                {number}
+              </Text>
+            </View>
+          ) : null}
+        </View>
+        {headerActions ? (
+          <View
+            testID="detail-header-actions"
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              gap: spacing.xs + 2,
+              flexShrink: 0,
+            }}
+          >
+            {headerActions}
+          </View>
         ) : null}
       </View>
       <Text
@@ -276,9 +421,9 @@ export function ResponseDetailHeader({
                 flexDirection: "row",
                 alignItems: "center",
                 gap: spacing.sm,
-                minHeight: 32,
-                paddingHorizontal: spacing.md,
-                paddingVertical: spacing.xs + 2,
+                minHeight: 30,
+                paddingHorizontal: spacing.md - 2,
+                paddingVertical: spacing.xs,
                 borderRadius: radius.pill,
                 backgroundColor: theme.colors.backgroundElevated,
                 borderWidth: 1,
@@ -288,16 +433,20 @@ export function ResponseDetailHeader({
               <View
                 testID="detail-state-dot"
                 style={{
-                  height: 10,
-                  width: 10,
-                  borderRadius: 5,
-                  backgroundColor: stateColor,
+                  height: 8,
+                  width: 8,
+                  borderRadius: 4,
+                  backgroundColor: getReadableIndicatorColor(
+                    stateColor,
+                    theme.colors.backgroundElevated,
+                    theme.dark,
+                  ),
                 }}
               />
               <Text
                 style={{
                   ...typography.subhead,
-                  fontWeight: "700",
+                  fontWeight: "600",
                   color: theme.colors.textPrimary,
                 }}
               >
@@ -305,30 +454,34 @@ export function ResponseDetailHeader({
               </Text>
             </View>
           ) : null}
-          {severity ? (
+          {severity && severityPalette ? (
             <View
               testID="detail-severity-pill"
               style={{
                 flexDirection: "row",
                 alignItems: "center",
-                gap: spacing.xs + 2,
-                minHeight: 32,
-                paddingHorizontal: spacing.md,
-                paddingVertical: spacing.xs + 2,
+                gap: spacing.xs + 1,
+                minHeight: 30,
+                paddingHorizontal: spacing.md - 2,
+                paddingVertical: spacing.xs,
                 borderRadius: radius.pill,
-                backgroundColor: theme.colors.backgroundTertiary,
+                backgroundColor: severityPalette.background,
               }}
             >
               <Ionicons
                 name="flag"
-                size={13}
-                color={severityColor ?? theme.colors.textSecondary}
+                size={12}
+                color={
+                  useSemanticSeverity
+                    ? severityPalette.text
+                    : severityColor ?? theme.colors.textSecondary
+                }
               />
               <Text
                 style={{
                   ...typography.subhead,
                   fontWeight: "600",
-                  color: theme.colors.textSecondary,
+                  color: severityPalette.text,
                 }}
               >
                 {severity}
@@ -399,7 +552,7 @@ export function ResponseGuidance({
     <View
       testID={testID}
       style={{
-        marginBottom: spacing.xxl,
+        marginBottom: spacing.xl,
         padding: spacing.lg,
         gap: spacing.lg,
         borderRadius: radius.lg,
@@ -451,6 +604,7 @@ export function ResponseGuidance({
 }
 
 export interface ResponseAction {
+  key?: string;
   label: string;
   accessibilityLabel: string;
   busyAccessibilityLabel?: string;
@@ -468,11 +622,14 @@ export interface ResponseAction {
 export function ResponseActions({
   actions,
   busy,
+  busyActionKey,
   style,
   minWidth = RESPONSE_ACTION_MIN_WIDTH,
 }: {
   actions: ResponseAction[];
   busy: boolean;
+  /** When set alongside `busy`, only the matching button renders a spinner. */
+  busyActionKey?: string | null;
   style?: StyleProp<ViewStyle>;
   /*
    * The narrowest each action may be before they stack: a screen whose labels
@@ -496,6 +653,9 @@ export function ResponseActions({
       ]}
     >
       {actions.map((action: ResponseAction) => {
+        const actionKey: string = action.key ?? action.accessibilityLabel;
+        const isActionSpinning: boolean =
+          busy && (!busyActionKey || busyActionKey === actionKey);
         const contentColor: string = action.primary
           ? theme.colors.textInverse
           : theme.colors.textPrimary;
@@ -510,17 +670,17 @@ export function ResponseActions({
                 ? action.busyAccessibilityLabel ?? action.accessibilityLabel
                 : action.accessibilityLabel
             }
-            accessibilityState={{ disabled: busy, busy }}
+            accessibilityState={{ disabled: busy, busy: isActionSpinning }}
             aria-disabled={busy}
-            aria-busy={busy}
+            aria-busy={isActionSpinning}
             style={({ pressed }: { pressed: boolean }): ViewStyle => {
               return {
                 flex: 1,
                 flexDirection: "row",
                 gap: spacing.sm,
                 minWidth: Math.max(minWidth, action.minWidth ?? 0),
-                minHeight: 54,
-                paddingVertical: spacing.md,
+                minHeight: RESPONSE_ACTION_HEIGHT,
+                paddingVertical: spacing.md - 2,
                 paddingHorizontal: spacing.lg,
                 borderRadius: radius.md,
                 justifyContent: "center",
@@ -535,21 +695,20 @@ export function ResponseActions({
                     ? theme.colors.backgroundTertiary
                     : theme.colors.backgroundElevated,
                 opacity: busy ? 0.65 : 1,
-                transform: [{ scale: pressed && !busy ? 0.98 : 1 }],
               };
             }}
           >
-            {busy ? (
+            {isActionSpinning ? (
               <ActivityIndicator size="small" color={contentColor} />
             ) : (
               <>
                 {action.icon ? (
-                  <Ionicons name={action.icon} size={20} color={contentColor} />
+                  <Ionicons name={action.icon} size={18} color={contentColor} />
                 ) : null}
                 <Text
                   style={{
                     ...typography.headline,
-                    fontWeight: "700",
+                    fontWeight: "600",
                     color: contentColor,
                   }}
                 >
@@ -564,6 +723,112 @@ export function ResponseActions({
   );
 }
 
+export interface CommanderActionItem {
+  testID?: string;
+  label: string;
+  accessibilityLabel: string;
+  icon: IconName;
+  /** The one tile that is the next step here, drawn on a soft accent fill. */
+  emphasized?: boolean;
+  disabled?: boolean;
+  onPress: () => void;
+}
+
+/**
+ * Symmetrical quick-action tile grid for incident, alert, and episode
+ * commander controls — eliminates ragged multi-row pill clouds while keeping
+ * every target comfortable (>= 48pt tall) across phones and tablets.
+ *
+ * Every tile draws its icon in the one accent colour. A tile per colour of
+ * the palette made a row of tools look like a row of warnings; the label
+ * says what each one does.
+ */
+export function CommanderActionGrid({
+  items,
+  testID,
+}: {
+  items: CommanderActionItem[];
+  testID?: string;
+}): React.JSX.Element | null {
+  const { theme } = useTheme();
+  if (items.length === 0) {
+    return null;
+  }
+
+  return (
+    <View
+      testID={testID}
+      style={{
+        flexDirection: "row",
+        flexWrap: "wrap",
+        gap: spacing.sm,
+        marginBottom: spacing.xl,
+      }}
+    >
+      {items.map((item: CommanderActionItem) => {
+        return (
+          <Pressable
+            key={item.testID ?? item.label}
+            testID={item.testID}
+            accessibilityRole="button"
+            accessibilityLabel={item.accessibilityLabel}
+            accessibilityState={item.disabled ? { disabled: true } : undefined}
+            disabled={item.disabled}
+            onPress={item.onPress}
+            style={({ pressed }: { pressed: boolean }): ViewStyle => {
+              return {
+                flexBasis: "30%",
+                flexGrow: 1,
+                minWidth: 96,
+                minHeight: 68,
+                paddingHorizontal: spacing.sm,
+                paddingVertical: spacing.sm + 2,
+                borderRadius: radius.md,
+                alignItems: "center",
+                justifyContent: "center",
+                gap: spacing.xs + 2,
+                borderWidth: 1,
+                borderColor: theme.colors.borderSubtle,
+                backgroundColor: pressed
+                  ? theme.colors.backgroundTertiary
+                  : item.emphasized
+                    ? theme.colors.cardAccent
+                    : theme.colors.backgroundElevated,
+                opacity: item.disabled ? 0.55 : 1,
+                ...elevation("card", theme.dark),
+              };
+            }}
+          >
+            <Ionicons
+              name={item.icon}
+              size={22}
+              color={theme.colors.actionPrimary}
+            />
+            {/*
+             * Two lines, so a longer label ("Declare incident" on a narrow
+             * phone) wraps under its icon instead of losing its last word.
+             * The tiles of a row stretch to the tallest of them.
+             */}
+            <Text
+              numberOfLines={2}
+              style={{
+                ...typography.footnote,
+                fontWeight: item.emphasized ? "600" : "500",
+                color: item.emphasized
+                  ? theme.colors.actionPrimary
+                  : theme.colors.textPrimary,
+                textAlign: "center",
+              }}
+            >
+              {item.label}
+            </Text>
+          </Pressable>
+        );
+      })}
+    </View>
+  );
+}
+
 /**
  * A titled card. Direct children are separated by hairlines, so a list of
  * info rows reads as one group without each row drawing its own border.
@@ -571,7 +836,6 @@ export function ResponseActions({
 export function ResponseSection({
   title,
   children,
-  iconName,
   count,
   actionLabel,
   onAction,
@@ -579,7 +843,6 @@ export function ResponseSection({
 }: {
   title: string;
   children: React.ReactNode;
-  iconName?: IconName;
   count?: number;
   actionLabel?: string;
   onAction?: () => void;
@@ -591,7 +854,6 @@ export function ResponseSection({
     <View testID={testID} style={{ marginBottom: spacing.xxl }}>
       <SectionHeader
         title={title}
-        iconName={iconName}
         count={count}
         actionLabel={actionLabel}
         onAction={onAction}

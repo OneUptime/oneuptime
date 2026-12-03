@@ -33,6 +33,13 @@ import ProbeConnectionRefusals from "Common/Types/Probe/ProbeConnectionRefusals"
  * AUTHENTICATED one, never one named in the body: a probe only ever hears
  * its own devices' and sites' users, and only ever writes its own report.
  *
+ * All of a probe's replicas ask at the same moment and are handed the same
+ * users, so they are read once for every request for that probe in this
+ * process that comes while the read runs or within twenty seconds of its
+ * start, keyed by the authenticated probe (getSharedUsersForProbe,
+ * SnmpTrapReceiverUsersCache). A read that fails fails the requests
+ * waiting for it, and the next request reads again.
+ *
  * A receiver that is off is handed no users. A project's own probe keeps
  * its report whole; a global probe keeps on itself only what belongs to no
  * project, and each project's refused traps are kept for that project alone
@@ -83,10 +90,11 @@ router.post(
 
       /*
        * The users first: a global probe's refusals are split by project
-       * against the user names each project handed it (#11173).
+       * against the user names each project handed it (#11173). Shared
+       * with the probe's other replicas, and frozen.
        */
-      const users: Array<SnmpTrapReceiverUser> = report.isEnabled
-        ? await SnmpTrapReceiverUsers.getUsersForProbe(probeId)
+      const users: ReadonlyArray<SnmpTrapReceiverUser> = report.isEnabled
+        ? await SnmpTrapReceiverUsers.getSharedUsersForProbe(probeId)
         : [];
 
       const isReportKept: boolean = await SnmpTrapReceiverReports.record({

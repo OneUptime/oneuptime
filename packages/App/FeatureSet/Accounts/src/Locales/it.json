@@ -34,7 +34,13 @@
   "footer": {
     "copyright": "OneUptime",
     "contact": "Contatto",
-    "privacyAndTerms": "Privacy e termini"
+    "privacyAndTerms": "Privacy e termini",
+    "theme": {
+      "label": "Tema",
+      "light": "Chiaro",
+      "dark": "Scuro",
+      "system": "Sistema"
+    }
   },
   "captcha": {
     "title": "Verifica umana",
@@ -128,7 +134,10 @@
       "none": "Se perdi la tua app di autenticazione o la tua chiave di sicurezza, un amministratore dovrà reimpostare l'autenticazione a due fattori prima che tu possa accedere di nuovo.",
       "generate": "Genera codici di backup",
       "skip": "Salta per ora",
-      "generateFailed": "Non è stato restituito alcun codice di backup. Riprova da Profilo utente > Autenticazione a due fattori."
+      "generateFailed": "Non è stato restituito alcun codice di backup. Riprova da Profilo utente > Autenticazione a due fattori.",
+      "copy": "Copia i codici",
+      "copied": "Copiato",
+      "copyFailed": "Il tuo browser non ha permesso a questa pagina di copiare i codici. Sono selezionati qui sopra, così puoi copiarli tu."
     },
     "magicLink": {
       "title": "Completa l'accesso",
@@ -187,7 +196,9 @@
     "submitButton": "Invia link per il reset",
     "rememberPasswordPrompt": "Ricordi la tua password?",
     "loginLink": "Accedi.",
-    "cannotEmail": "Questo server non può ancora inviare email, quindi non può inviarti un link per reimpostare la password. Chiedi all’amministratore del server di reimpostare la tua password."
+    "cannotEmail": "Questo server non può ancora inviare email, quindi non può inviarti un link per reimpostare la password. Chiedi all’amministratore del server di reimpostare la tua password.",
+    "sentTitle": "Controlla la tua e-mail",
+    "tryAnotherEmail": "Prova un'altra email"
   },
   "magicLink": {
     "title": "Accedi con un link",
@@ -324,6 +335,7 @@
     "closed": "Chiusa",
     "conversation": "Conversazione",
     "noMessages": "Ancora nessun messaggio. Quando tu o il team scrivete, i messaggi compaiono qui.",
+    "stateChanged": "Stato cambiato in {{state}}",
     "you": "Tu",
     "theTeam": "Il team",
     "messageLabel": "Messaggio",
@@ -331,7 +343,7 @@
     "send": "Invia",
     "replyFailed": "Non è stato possibile inviare il tuo messaggio. Riprova tra qualche minuto.",
     "people": "Persone che seguono",
-    "peopleDescription": "Tutte queste persone possono aprire questa richiesta e ricevono un'e-mail quando qualcuno scrive.",
+    "peopleDescription": "Tutte queste persone possono aprire questa richiesta e ricevono un'e-mail quando qualcuno scrive o il suo stato cambia.",
     "submitter": "Ha inviato il modulo",
     "addPerson": "Aggiungi una persona",
     "personEmail": "E-mail",
@@ -707,6 +719,11 @@
   "Dismiss": "Nascondi",
   "Show password": "Mostra password",
   "Hide password": "Nascondi password",
+  "Video": "Video",
+  "Unable to play video.": "Impossibile riprodurre il video.",
+  "Open video": "Apri video",
+  "[video: {{alt}}]": "[video: {{alt}}]",
+  "[video]": "[video]",
   "This form is not available. It may have been turned off, or the link may be out of date.": "Questo modulo non è disponibile. Potrebbe essere stato disattivato oppure il link potrebbe non essere più valido.",
   "This form can only be opened from an allowed network.": "Questo modulo può essere aperto solo da una rete consentita.",
   "Too many submissions from your network. Please wait a few minutes and try again.": "Troppe segnalazioni dalla tua rete. Attendi qualche minuto e riprova.",

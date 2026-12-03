@@ -255,6 +255,17 @@ const MADE_WITH_THE_COLUMNS: ReadonlyArray<{
     table: "InstanceIngestLossPeriod",
     migration: "1809188160000-AddInstanceIngestLossPeriod.ts",
   },
+  // Collaborative postmortems — comments, live document and version history (#12110).
+  ...[
+    "IncidentPostmortemComment",
+    "IncidentPostmortemDocument",
+    "IncidentPostmortemVersion",
+  ].map((table: string): { table: string; migration: string } => {
+    return {
+      table,
+      migration: "1809188420000-AddCollaborativePostmortems.ts",
+    };
+  }),
 ];
 
 const MIGRATIONS_FOLDER: string = path.resolve(

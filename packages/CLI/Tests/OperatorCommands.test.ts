@@ -386,8 +386,9 @@ describe("OperatorCommands", () => {
       ["bash", "_oneuptime_completions"],
       ["zsh", "#compdef oneuptime"],
       ["fish", "complete -c oneuptime"],
+      ["powershell", "Register-ArgumentCompleter"],
     ])(
-      "generates a %s completion script including core and resource commands",
+      "generates a %s completion script including core, resource, action, and dynamic context completions",
       async (shell: string, expectedSnippet: string) => {
         const program: Command = createProgram();
         await program.parseAsync(["node", "test", "completion", shell]);
@@ -398,8 +399,35 @@ describe("OperatorCommands", () => {
         expect(script).toContain("doctor");
         expect(script).toContain("logs");
         expect(script).toContain("incident");
+        expect(script).toContain("acknowledge");
+        expect(script).toContain("resolve");
+        expect(script).toContain("add-note");
+        expect(script).toContain("yaml");
+        expect(script).toContain("config.json");
       },
     );
+
+    it("removes the Fish 40-resource cap by using a helper condition covering every resource", async () => {
+      const program: Command = createProgram();
+      await program.parseAsync(["node", "test", "completion", "fish"]);
+
+      const script: string = String(consoleLogSpy.mock.calls[0][0]);
+      expect(script).toContain("function __oneuptime_using_resource");
+      expect(script).toContain("function __oneuptime_contexts");
+      // Resources far past alphabetical index 40 are registered and supported
+      expect(script).toContain(
+        'complete -c oneuptime -n "__fish_use_subcommand" -a "workflow"',
+      );
+      expect(script).toContain(
+        'complete -c oneuptime -n "__oneuptime_using_resource" -a "list"',
+      );
+      expect(script).toContain(
+        'complete -c oneuptime -n "__fish_seen_subcommand_from incident; and __oneuptime_needs_subcommand" -a "acknowledge"',
+      );
+      expect(script).toContain(
+        'complete -c oneuptime -n "__fish_seen_subcommand_from scheduled-maintenance-event; and __oneuptime_needs_subcommand" -a "start"',
+      );
+    });
 
     it("outputs structured JSON when --json is passed", async () => {
       const program: Command = createProgram();
@@ -418,9 +446,32 @@ describe("OperatorCommands", () => {
       expect(parsed.script).toContain("_oneuptime_completions");
     });
 
+    it("outputs YAML when -o yaml is passed to doctor", async () => {
+      process.env["ONEUPTIME_API_KEY"] = "sk-valid-key-0123456789";
+      process.env["ONEUPTIME_URL"] = "https://oneuptime.example.com";
+
+      mockGetServerVersion.mockResolvedValueOnce(readCliVersion());
+      mockExecuteApiRequest.mockResolvedValueOnce({
+        data: [{ _id: "proj-1", name: "Acme" }],
+      });
+      mockGetAdminDoctorHealth.mockResolvedValueOnce({
+        status: "ok",
+        statusCode: 200,
+        data: { status: "healthy" },
+      } as AdminDoctorResult);
+
+      const program: Command = createProgram();
+      await program.parseAsync(["node", "test", "doctor", "-o", "yaml"]);
+
+      expect(exitSpy).not.toHaveBeenCalled();
+      const yamlOut: string = String(consoleLogSpy.mock.calls[0][0]);
+      expect(yamlOut).toContain("ok: true");
+      expect(yamlOut).toContain("checks:");
+    });
+
     it("rejects unsupported shells with exit code 1", async () => {
       const program: Command = createProgram();
-      await program.parseAsync(["node", "test", "completion", "powershell"]);
+      await program.parseAsync(["node", "test", "completion", "tcsh"]);
 
       expect(exitSpy).toHaveBeenCalledWith(1);
       expect(consoleErrorSpy.mock.calls[0][0]).toContain("Unsupported shell");

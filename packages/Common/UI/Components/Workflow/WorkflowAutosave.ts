@@ -363,8 +363,9 @@ export default class WorkflowAutosave {
 
   /*
    * Sends what is waiting now rather than in a moment: on leaving the page,
-   * and after a restore. Resolves once the server has it, or the save failed.
-   * Nothing is sent over someone else's change while the person chooses.
+   * after a restore, or when pressing Cmd/Ctrl+S. Resolves once the server has
+   * it, or the save failed. Nothing is sent over someone else's change while
+   * the person chooses.
    */
   public async flush(): Promise<void> {
     if (this.timer !== null) {
@@ -372,6 +373,27 @@ export default class WorkflowAutosave {
     }
 
     await this.saveNow();
+  }
+
+  /*
+   * Confirms the workflow is saved when the person explicitly triggers save
+   * (Cmd/Ctrl+S) and the canvas already matches the server. Never marks saved
+   * when unsaved changes, an error, or a conflict remain.
+   */
+  public confirmSaved(): void {
+    if (
+      this.conflict ||
+      this.status.hasUnsavedChanges ||
+      this.status.state !== WorkflowSaveState.Idle
+    ) {
+      return;
+    }
+
+    this.setStatus({
+      state: WorkflowSaveState.Saved,
+      error: "",
+      hasUnsavedChanges: false,
+    });
   }
 
   // Tries again what failed to save (the Try again of the status pill).

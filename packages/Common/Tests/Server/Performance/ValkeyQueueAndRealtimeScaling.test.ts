@@ -145,10 +145,16 @@ describe("Valkey, BullMQ, Realtime Cluster, and Telemetry fence scaling optimiza
           delayed: 4,
         };
       });
+      const getJobSchedulersCount: ReturnType<typeof jest.fn> = jest.fn(
+        async () => {
+          return 3;
+        },
+      );
       const getWaitingCount: ReturnType<typeof jest.fn> = jest.fn();
 
       jest.spyOn(Queue, "getQueue").mockReturnValue({
         getJobCounts,
+        getJobSchedulersCount,
         getWaitingCount,
       } as never);
 
@@ -158,10 +164,12 @@ describe("Valkey, BullMQ, Realtime Cluster, and Telemetry fence scaling optimiza
         completed: number;
         failed: number;
         delayed: number;
+        repeatable: number;
         total: number;
       } = await Queue.getQueueStats(QueueName.Telemetry);
 
       expect(getJobCounts).toHaveBeenCalledTimes(1);
+      expect(getJobSchedulersCount).toHaveBeenCalledTimes(1);
       expect(getWaitingCount).not.toHaveBeenCalled();
       expect(stats).toEqual({
         waiting: 7,
@@ -169,6 +177,7 @@ describe("Valkey, BullMQ, Realtime Cluster, and Telemetry fence scaling optimiza
         completed: 10,
         failed: 1,
         delayed: 4,
+        repeatable: 3,
         total: 25,
       });
 

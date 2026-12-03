@@ -66,6 +66,7 @@ describe("ProbeSchedulingMetrics", () => {
       [
         ProbeSchedulingLane.MonitorList,
         ProbeSchedulingLane.MonitorTests,
+        ProbeSchedulingLane.NetworkDevices,
         ProbeSchedulingLane.Work,
       ].sort(),
     );

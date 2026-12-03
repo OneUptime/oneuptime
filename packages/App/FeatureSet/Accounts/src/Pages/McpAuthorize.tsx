@@ -247,7 +247,7 @@ const McpAuthorize: () => JSX.Element = () => {
     return (
       <div className="w-full max-w-md mx-auto">
         <ProductLogo />
-        <h2 className="mt-4 sm:mt-6 text-center text-xl sm:text-2xl tracking-tight text-gray-900">
+        <h2 className="mt-4 sm:mt-6 text-center text-xl sm:text-2xl font-semibold tracking-tight text-gray-900">
           {t("mcpAuthorize.title")}
         </h2>
         {subtitle ? (
@@ -275,7 +275,7 @@ const McpAuthorize: () => JSX.Element = () => {
         {renderHeader()}
         <div className="mt-6 sm:mt-8 w-full max-w-md mx-auto">
           <div
-            className="bg-white py-6 px-4 shadow-sm sm:shadow rounded-lg sm:py-8 sm:px-10"
+            className="bg-white py-6 px-4 rounded-xl border border-gray-200/80 shadow-sm sm:py-8 sm:px-10"
             data-testid="mcp-authorize-problem"
           >
             <p className="text-sm font-medium text-gray-900">
@@ -361,7 +361,7 @@ const McpAuthorize: () => JSX.Element = () => {
       )}
 
       <div className="mt-6 sm:mt-8 w-full max-w-md mx-auto">
-        <div className="bg-white py-6 px-4 shadow-sm sm:shadow rounded-lg sm:py-8 sm:px-10 space-y-6">
+        <div className="bg-white py-6 px-4 rounded-xl border border-gray-200/80 shadow-sm sm:py-8 sm:px-10 space-y-6">
           {/* Who is asking, and where the browser goes next. */}
           <dl className="text-sm space-y-3" data-testid="mcp-authorize-client">
             {details.client.verifiedHost ? (

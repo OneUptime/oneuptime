@@ -26,6 +26,24 @@ import { Column, Entity, Index } from "typeorm";
   name: "AcmeCertificate",
 })
 export default class AcmeCertificate extends BaseModel {
+  /*
+   * Reserved sentinel domain used to persist an auto-generated ACME account
+   * key durably in Postgres (encrypted at rest via certificateKey) so Valkey
+   * restarts or evictions never cause account-key churn. Not a valid DNS
+   * hostname; filtered out by nginx cert writers, renewal sweeps, cleanup
+   * jobs, and TLS expiry diagnostics.
+   */
+  public static readonly ACME_ACCOUNT_KEY_RECORD_DOMAIN: string =
+    "__oneuptime_acme_account_key__";
+
+  public static isInternalRecordDomain(domain?: string | undefined): boolean {
+    const normalized: string = (domain || "").trim().toLowerCase();
+    return (
+      normalized === AcmeCertificate.ACME_ACCOUNT_KEY_RECORD_DOMAIN ||
+      normalized.startsWith("__oneuptime_")
+    );
+  }
+
   @Index()
   @ColumnAccessControl({
     create: [],

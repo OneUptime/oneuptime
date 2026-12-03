@@ -348,4 +348,40 @@ describe("buildSearchIndex", () => {
 
     expect(new Set(slugs).size).toBe(slugs.length);
   });
+
+  it("tags every entry with sectionId and equips resources with apiPath (#11970)", () => {
+    const intro: ReferenceSearchEntry | undefined = entries.find(
+      (entry: ReferenceSearchEntry) => {
+        return entry.slug === "introduction";
+      },
+    );
+    const monitor: ReferenceSearchEntry | undefined = entries.find(
+      (entry: ReferenceSearchEntry) => {
+        return entry.slug === "monitor";
+      },
+    );
+    const step: ReferenceSearchEntry | undefined = entries.find(
+      (entry: ReferenceSearchEntry) => {
+        return entry.slug === "monitor-step";
+      },
+    );
+
+    expect(intro?.sectionId).toBe(GUIDES_SECTION_ID);
+    expect(intro?.apiPath).toBeUndefined();
+    expect(monitor?.sectionId).toBe(RESOURCES_SECTION_ID);
+    expect(monitor?.apiPath).toBe("/api/monitor");
+    expect(step?.sectionId).toBe(DATA_TYPES_SECTION_ID);
+    expect(step?.apiPath).toBeUndefined();
+
+    const custom: Array<ReferenceSearchEntry> = buildSearchIndex(
+      fixtureNavigation({ showMasterAdminApis: false }),
+      { monitor: "/api/custom-monitor" },
+    );
+    const customMonitor: ReferenceSearchEntry | undefined = custom.find(
+      (entry: ReferenceSearchEntry) => {
+        return entry.slug === "monitor";
+      },
+    );
+    expect(customMonitor?.apiPath).toBe("/api/custom-monitor");
+  });
 });

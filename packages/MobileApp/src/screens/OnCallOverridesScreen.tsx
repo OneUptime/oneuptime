@@ -73,8 +73,12 @@ export default function OnCallOverridesScreen(): React.JSX.Element {
   const overrides: ReturnType<typeof useOnCallOverrides> =
     useOnCallOverrides(now);
 
-  const [cancellingId, setCancellingId] = useState<string | null>(null);
-  const [endingId, setEndingId] = useState<string | null>(null);
+  const [cancellingIds, setCancellingIds] = useState<Set<string>>(() => {
+    return new Set<string>();
+  });
+  const [endingIds, setEndingIds] = useState<Set<string>>(() => {
+    return new Set<string>();
+  });
 
   /*
    * For someone who manages the user overrides of their own teams' people
@@ -168,7 +172,11 @@ export default function OnCallOverridesScreen(): React.JSX.Element {
   const performCancel: (override: OnCallOverrideItem) => Promise<void> = async (
     override: OnCallOverrideItem,
   ): Promise<void> => {
-    setCancellingId(override._id);
+    setCancellingIds((prev: Set<string>): Set<string> => {
+      const next: Set<string> = new Set<string>(prev);
+      next.add(override._id);
+      return next;
+    });
 
     try {
       await overrides.cancelOverride(override);
@@ -177,7 +185,11 @@ export default function OnCallOverridesScreen(): React.JSX.Element {
       errorFeedback();
       alertError("Could not cancel override", err);
     } finally {
-      setCancellingId(null);
+      setCancellingIds((prev: Set<string>): Set<string> => {
+        const next: Set<string> = new Set<string>(prev);
+        next.delete(override._id);
+        return next;
+      });
     }
   };
 
@@ -203,7 +215,11 @@ export default function OnCallOverridesScreen(): React.JSX.Element {
   const performEndNow: (override: OnCallOverrideItem) => Promise<void> = async (
     override: OnCallOverrideItem,
   ): Promise<void> => {
-    setEndingId(override._id);
+    setEndingIds((prev: Set<string>): Set<string> => {
+      const next: Set<string> = new Set<string>(prev);
+      next.add(override._id);
+      return next;
+    });
 
     try {
       await overrides.endOverrideNow(override);
@@ -212,7 +228,11 @@ export default function OnCallOverridesScreen(): React.JSX.Element {
       errorFeedback();
       alertError("Could not end override", err);
     } finally {
-      setEndingId(null);
+      setEndingIds((prev: Set<string>): Set<string> => {
+        const next: Set<string> = new Set<string>(prev);
+        next.delete(override._id);
+        return next;
+      });
     }
   };
 
@@ -333,7 +353,7 @@ export default function OnCallOverridesScreen(): React.JSX.Element {
         testID={`overrides-section-${state}`}
         style={{ marginTop: spacing.xxl }}
       >
-        <SectionHeader title={title} iconName={iconName} count={items.length} />
+        <SectionHeader title={title} count={items.length} />
         <View style={{ gap: spacing.md }}>
           {items.map((override: OnCallOverrideItem) => {
             return (
@@ -349,10 +369,10 @@ export default function OnCallOverridesScreen(): React.JSX.Element {
                  * nor Edit, for one that has ended.
                  */
                 onCancel={state === "upcoming" ? confirmCancel : undefined}
-                isCancelling={cancellingId === override._id}
+                isCancelling={cancellingIds.has(override._id)}
                 onEdit={state === "past" ? undefined : openEdit}
                 onEndNow={state === "active" ? confirmEndNow : undefined}
-                isEnding={endingId === override._id}
+                isEnding={endingIds.has(override._id)}
                 editLockedReason={
                   state === "past" ? null : getTeamLock(override, "update")
                 }

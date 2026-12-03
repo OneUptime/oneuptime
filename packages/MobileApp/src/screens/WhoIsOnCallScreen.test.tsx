@@ -1,4 +1,5 @@
 import React from "react";
+import { NavigationContext } from "@react-navigation/native";
 import {
   act,
   render,
@@ -294,7 +295,7 @@ describe("WhoIsOnCallScreen", () => {
 
     await render(<WhoIsOnCallScreen />);
 
-    expect(screen.getByText("YOU")).toBeTruthy();
+    expect(screen.getByText("You")).toBeTruthy();
   });
 
   test("filters as the responder types", async (): Promise<void> => {
@@ -318,13 +319,13 @@ describe("WhoIsOnCallScreen", () => {
     ];
     await render(<WhoIsOnCallScreen />);
     expect(screen.getByText("1 of 2 schedules covered")).toBeTruthy();
-    await fireEvent.press(screen.getByText("Needs cover (1)"));
+    await fireEvent.press(screen.getByRole("tab", { name: "Needs cover (1)" }));
     expect(screen.queryByTestId("roster-card-covered")).toBeNull();
     expect(screen.getByTestId("roster-card-gap")).toBeTruthy();
     await fireEvent.changeText(screen.getByTestId("roster-search"), "Priya");
     expect(screen.getByText("No schedules match that search.")).toBeTruthy();
     expect(screen.getByText("1 of 2 schedules covered")).toBeTruthy();
-    await fireEvent.press(screen.getByText("On call (1)"));
+    await fireEvent.press(screen.getByRole("tab", { name: "On call (1)" }));
     expect(screen.getByTestId("roster-card-covered")).toBeTruthy();
     expect(screen.queryByTestId("roster-card-gap")).toBeNull();
     expect(
@@ -338,7 +339,7 @@ describe("WhoIsOnCallScreen", () => {
       entry("covered", "Primary", { _id: "priya", name: "Priya Rao" }),
     ];
     await render(<WhoIsOnCallScreen />);
-    await fireEvent.press(screen.getByText("Needs cover (0)"));
+    await fireEvent.press(screen.getByRole("tab", { name: "Needs cover (0)" }));
     expect(
       screen.getByText("No coverage gaps. Every schedule has someone on call."),
     ).toBeTruthy();
@@ -739,6 +740,48 @@ describe("WhoIsOnCallScreen layout", () => {
     expect(screen.getByText("Could not load the on-call roster")).toBeTruthy();
     expect(screen.queryByTestId("coverage-summary")).toBeNull();
     expect(screen.queryByText(/schedules covered/)).toBeNull();
+  });
+
+  test("quick-action cover shortcuts navigate to CreateOnCallOverride with prefilled direction and counterpart", async (): Promise<void> => {
+    const navigate: jest.Mock = jest.fn();
+    mockSchedules.current.isError = false;
+    mockSchedules.current.schedules = [
+      entry("gap", "Payments Gap", null),
+      entry("teammate", "Checkout", {
+        _id: "user-priya",
+        name: "Priya Rao",
+        email: "priya@example.com",
+      }),
+    ];
+
+    await render(
+      <NavigationContext.Provider value={{ navigate } as never}>
+        <WhoIsOnCallScreen />
+      </NavigationContext.Provider>,
+    );
+
+    await fireEvent.press(screen.getByTestId("roster-cover-gap"));
+    expect(navigate).toHaveBeenCalledWith("CreateOnCallOverride", {
+      projectId: "project-1",
+      scheduleId: "gap",
+      scheduleName: "Payments Gap",
+      initialDirection: "take-over",
+      initialCounterpart: undefined,
+    });
+
+    navigate.mockClear();
+    await fireEvent.press(screen.getByTestId("roster-cover-teammate"));
+    expect(navigate).toHaveBeenCalledWith("CreateOnCallOverride", {
+      projectId: "project-1",
+      scheduleId: "teammate",
+      scheduleName: "Checkout",
+      initialDirection: "take-over",
+      initialCounterpart: {
+        userId: "user-priya",
+        name: "Priya Rao",
+        email: "priya@example.com",
+      },
+    });
   });
 });
 

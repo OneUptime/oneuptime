@@ -6,9 +6,10 @@ import {
   createJsonOption,
   createOutputOption,
   formatOutput,
-  isJsonOutputRequested,
+  formatQuiet,
+  isQuietRequested,
+  isStructuredOutputRequested,
   printSuccess,
-  printError,
   printInfo,
   printWarning,
   resolveOutputFormat,
@@ -20,6 +21,7 @@ import {
   promptText,
   readStdinTrimmed,
 } from "../Utils/InteractivePrompt";
+import { createSpinner, Spinner } from "../Utils/Spinner";
 import URL from "Common/Types/API/URL";
 import { JSONObject } from "Common/Types/JSON";
 import Table from "cli-table3";
@@ -76,7 +78,10 @@ export function registerConfigCommands(program: Command): void {
             ""
           ).trim();
 
+          let usedInteractivePrompt: boolean = false;
+
           if (!resolvedUrl && isInteractiveTerminal()) {
+            usedInteractivePrompt = true;
             resolvedUrl = (
               await promptText("OneUptime instance URL", DEFAULT_INSTANCE_URL)
             ).trim();
@@ -113,6 +118,7 @@ export function registerConfigCommands(program: Command): void {
           } else if (process.env["ONEUPTIME_API_KEY"]) {
             resolvedApiKey = process.env["ONEUPTIME_API_KEY"].trim();
           } else if (isInteractiveTerminal()) {
+            usedInteractivePrompt = true;
             resolvedApiKey = (await promptSecret("API key")).trim();
           }
 
@@ -124,7 +130,7 @@ export function registerConfigCommands(program: Command): void {
 
           if (
             passedKeyInArgv &&
-            !isJsonOutputRequested(cmd) &&
+            !isStructuredOutputRequested(cmd) &&
             process.stderr.isTTY
           ) {
             printWarning(
@@ -136,11 +142,20 @@ export function registerConfigCommands(program: Command): void {
           let project: { _id: string; name: string } | null = null;
 
           if (!options.skipVerify) {
-            project = await readKeyProject({
-              apiUrl: normalizedUrl,
-              apiKey: resolvedApiKey,
-            });
-            verified = true;
+            const spinner: Spinner = createSpinner(
+              `Verifying credentials against ${normalizedUrl}...`,
+              { disabled: isStructuredOutputRequested(cmd) },
+            ).start();
+
+            try {
+              project = await readKeyProject({
+                apiUrl: normalizedUrl,
+                apiKey: resolvedApiKey,
+              });
+              verified = true;
+            } finally {
+              spinner.stop();
+            }
           }
 
           const context: CLIContext = {
@@ -152,7 +167,7 @@ export function registerConfigCommands(program: Command): void {
           ConfigManager.addContext(context);
           ConfigManager.setCurrentContext(context.name);
 
-          if (isJsonOutputRequested(cmd)) {
+          if (isStructuredOutputRequested(cmd)) {
             // eslint-disable-next-line no-console
             console.log(
               formatOutput(
@@ -172,6 +187,26 @@ export function registerConfigCommands(program: Command): void {
           printSuccess(
             `Logged in successfully. Context "${context.name}" is now active.`,
           );
+
+          if (verified && (project || usedInteractivePrompt)) {
+            // eslint-disable-next-line no-console
+            console.log(`Context: ${context.name}`);
+            // eslint-disable-next-line no-console
+            console.log(`Host:    ${context.apiUrl}`);
+
+            if (project) {
+              const projectSummary: string = project.name
+                ? `${project.name} (${project._id})`
+                : project._id;
+              // eslint-disable-next-line no-console
+              console.log(`Project: ${projectSummary}`);
+            } else {
+              // eslint-disable-next-line no-console
+              console.log(
+                "Project: API key accepted (limited project read scope)",
+              );
+            }
+          }
         } catch (error) {
           handleError(error);
         }
@@ -197,7 +232,23 @@ export function registerConfigCommands(program: Command): void {
 
       const outputFormat: OutputFormat = resolveOutputFormat(cmd);
 
-      if (outputFormat === OutputFormat.JSON) {
+      if (isQuietRequested(cmd)) {
+        const quietOutput: string = formatQuiet(
+          contexts.map((ctx: CLIContext & { isCurrent: boolean }): string => {
+            return ctx.name;
+          }),
+        );
+        if (quietOutput.length > 0) {
+          // eslint-disable-next-line no-console
+          console.log(quietOutput);
+        }
+        return;
+      }
+
+      if (
+        outputFormat === OutputFormat.JSON ||
+        outputFormat === OutputFormat.YAML
+      ) {
         // Same fields as the table; API keys are never printed.
         const rows: Array<JSONObject> = contexts.map(
           (ctx: CLIContext & { isCurrent: boolean }): JSONObject => {
@@ -248,7 +299,7 @@ export function registerConfigCommands(program: Command): void {
       try {
         ConfigManager.setCurrentContext(name);
 
-        if (isJsonOutputRequested(cmd)) {
+        if (isStructuredOutputRequested(cmd)) {
           // eslint-disable-next-line no-console
           console.log(
             formatOutput({ name, isCurrent: true }, resolveOutputFormat(cmd)),
@@ -258,8 +309,7 @@ export function registerConfigCommands(program: Command): void {
 
         printSuccess(`Switched to context "${name}".`);
       } catch (error) {
-        printError(error instanceof Error ? error.message : String(error));
-        process.exit(1);
+        handleError(error);
       }
     });
 
@@ -270,10 +320,10 @@ export function registerConfigCommands(program: Command): void {
     .addOption(createJsonOption())
     .action((_options: unknown, cmd: Command) => {
       const ctx: CLIContext | null = ConfigManager.getCurrentContext();
-      const asJson: boolean = isJsonOutputRequested(cmd);
+      const asStructured: boolean = isStructuredOutputRequested(cmd);
 
       if (!ctx) {
-        if (asJson) {
+        if (asStructured) {
           // eslint-disable-next-line no-console
           console.log(formatOutput(null, resolveOutputFormat(cmd)));
           return;
@@ -285,9 +335,15 @@ export function registerConfigCommands(program: Command): void {
         return;
       }
 
+      if (isQuietRequested(cmd)) {
+        // eslint-disable-next-line no-console
+        console.log(ctx.name);
+        return;
+      }
+
       const maskedKey: string = maskApiKey(ctx.apiKey);
 
-      if (asJson) {
+      if (asStructured) {
         // eslint-disable-next-line no-console
         console.log(
           formatOutput(
@@ -315,7 +371,7 @@ export function registerConfigCommands(program: Command): void {
       try {
         ConfigManager.removeContext(name);
 
-        if (isJsonOutputRequested(cmd)) {
+        if (isStructuredOutputRequested(cmd)) {
           // eslint-disable-next-line no-console
           console.log(
             formatOutput({ name, deleted: true }, resolveOutputFormat(cmd)),
@@ -325,8 +381,7 @@ export function registerConfigCommands(program: Command): void {
 
         printSuccess(`Context "${name}" deleted.`);
       } catch (error) {
-        printError(error instanceof Error ? error.message : String(error));
-        process.exit(1);
+        handleError(error);
       }
     });
 }

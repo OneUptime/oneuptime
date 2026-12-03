@@ -1,6 +1,6 @@
 {
   "name": "mobileapp",
-  "version": "18.2.1",
+  "version": "18.3.0",
   "license": "Apache-2.0",
   "main": "index.ts",
   "scripts": {
@@ -42,7 +42,6 @@
     "expo-device": "~57.0.1",
     "expo-font": "~57.0.3",
     "expo-haptics": "~57.0.2",
-    "expo-linear-gradient": "~57.0.1",
     "expo-linking": "~57.0.14",
     "expo-local-authentication": "~57.0.2",
     "expo-notifications": "~57.0.26",

@@ -49,6 +49,52 @@ import RealtimeMetrics, {
 } from "./Realtime/RealtimeMetrics";
 import EnterpriseEdition from "../Enterprise/EnterpriseEdition";
 import { SessionLengths } from "../../Types/UserSession/SessionLength";
+import {
+  PostmortemDocumentAccess,
+  PostmortemDocumentDelivery,
+  PostmortemDocumentMembership,
+  PostmortemDocumentOpening,
+  PostmortemDocumentRealtimeHandler,
+  PostmortemDocumentRefusedException,
+} from "./Realtime/PostmortemDocumentRealtime";
+import {
+  parsePostmortemDocumentAwarenessRequest,
+  parsePostmortemDocumentJoinRequest,
+  parsePostmortemDocumentLeaveRequest,
+  parsePostmortemDocumentUpdateRequest,
+  PostmortemDocumentAwarenessRequest,
+  PostmortemDocumentEvent,
+  PostmortemDocumentEventKind,
+  PostmortemDocumentJoinAnswer,
+  PostmortemDocumentJoinRequest,
+  PostmortemDocumentLeaveRequest,
+  PostmortemDocumentRefusal,
+  PostmortemDocumentUpdateAnswer,
+  PostmortemDocumentUpdateRequest,
+} from "../../Types/Realtime/PostmortemDocumentMessages";
+import {
+  base64ToBytes,
+  bytesToBase64,
+} from "../../Utils/CollaborativeDocument/DocumentYjs";
+
+/*
+ * The table name a postmortem document's room is tracked under in the
+ * cluster's active rooms (RealtimeUtil.getPostmortemDocumentRoomId names
+ * it so), so a server with no page in such a room is not asked about it.
+ */
+const POSTMORTEM_DOCUMENT_ROOM_TABLE: string = "IncidentPostmortemDocument";
+
+// Calls a socket.io acknowledgement, when the page asked for one.
+const answerWith: <T>(answer: unknown, reply: T) => T = <T>(
+  answer: unknown,
+  reply: T,
+): T => {
+  if (typeof answer === "function") {
+    (answer as (reply: T) => void)(reply);
+  }
+
+  return reply;
+};
 
 // What became of one ListenToModelEvent (or ListenToProjectUsage) request.
 export enum ListenToModelEventOutcome {
@@ -142,6 +188,21 @@ export default abstract class Realtime {
   private static socketServer: SocketServer | null = null;
 
   /*
+   * The postmortems written together (#12071): PostmortemCollaboration,
+   * which hands itself over as it loads (setPostmortemDocuments). Until it
+   * has, a page that opens a postmortem is answered that it failed, and
+   * tries again.
+   */
+  private static postmortemDocuments: PostmortemDocumentRealtimeHandler | null =
+    null;
+
+  public static setPostmortemDocuments(
+    handler: PostmortemDocumentRealtimeHandler,
+  ): void {
+    this.postmortemDocuments = handler;
+  }
+
+  /*
    * The most events one delivery works out at once, and the most a model,
    * project and kind keeps waiting behind a delivery in progress. Past that
    * the newest are dropped (and logged): a live update only tells an open
@@ -213,6 +274,10 @@ export default abstract class Realtime {
   private static activeRoomScopeCounts: Map<string, number> = new Map<
     string,
     number
+  >();
+  private static activeRoomWriteQueue: Map<string, Promise<void>> = new Map<
+    string,
+    Promise<void>
   >();
   private static activeRoomRefreshTimer: ReturnType<typeof setInterval> | null =
     null;
@@ -350,6 +415,49 @@ export default abstract class Realtime {
               logger.error(err);
             },
           );
+        });
+
+        // Writing an incident's postmortem together (#12071).
+        socket.on(
+          EventName.JoinPostmortemDocument,
+          (data: unknown, answer: unknown): void => {
+            Realtime.handleJoinPostmortemDocument(socket, data, answer).catch(
+              (err: unknown) => {
+                logger.error(err);
+              },
+            );
+          },
+        );
+
+        socket.on(
+          EventName.PostmortemDocumentUpdate,
+          (data: unknown, answer: unknown): void => {
+            Realtime.handlePostmortemDocumentUpdate(socket, data, answer).catch(
+              (err: unknown) => {
+                logger.error(err);
+              },
+            );
+          },
+        );
+
+        socket.on(
+          EventName.PostmortemDocumentAwareness,
+          (data: unknown): void => {
+            Realtime.handlePostmortemDocumentAwareness(socket, data);
+          },
+        );
+
+        socket.on(EventName.LeavePostmortemDocument, (data: unknown): void => {
+          Realtime.handleLeavePostmortemDocument(socket, data).catch(
+            (err: unknown) => {
+              logger.error(err);
+            },
+          );
+        });
+
+        // A page that goes takes its cursors with it.
+        socket.on("disconnecting", (): void => {
+          Realtime.leaveEveryPostmortemDocument(socket);
         });
       });
     }
@@ -760,6 +868,7 @@ export default abstract class Realtime {
     logger.debug(`Joining room with ID: ${data.roomId}`, listenLogAttributes);
 
     await socket.join(data.roomId);
+    await this.waitForActiveRoomPresence(data.roomId);
 
     // Ended while it joined: it leaves again, as every room of an ended session does.
     if (RealtimeSessions.hasEnded(socket)) {
@@ -1567,6 +1676,435 @@ export default abstract class Realtime {
   }
 
   /*
+   * A page opens an incident's postmortem to write it together (#12071):
+   * asked as a model's room is (RealtimeJoinAccess), then as the incident's
+   * own read (PostmortemCollaboration.decideAccess). An allowed page joins
+   * the document's room with its session kept on the socket, and is told
+   * what it is missing of the document and whether it may edit. Answered
+   * once, by the acknowledgement; never throws.
+   */
+  @CaptureSpan()
+  public static async handleJoinPostmortemDocument(
+    socket: Socket,
+    data: unknown,
+    answer: unknown,
+  ): Promise<PostmortemDocumentJoinAnswer> {
+    const request: PostmortemDocumentJoinRequest | null =
+      parsePostmortemDocumentJoinRequest(data);
+
+    if (!request) {
+      logger.debug("JoinPostmortemDocument is malformed", EXTERNAL_FAULT);
+      return answerWith<PostmortemDocumentJoinAnswer>(answer, {
+        isJoined: false,
+        refusal: PostmortemDocumentRefusal.InvalidRequest,
+      });
+    }
+
+    const refuse: (
+      refusal: PostmortemDocumentRefusal,
+    ) => PostmortemDocumentJoinAnswer = (
+      refusal: PostmortemDocumentRefusal,
+    ): PostmortemDocumentJoinAnswer => {
+      return answerWith<PostmortemDocumentJoinAnswer>(answer, {
+        isJoined: false,
+        refusal: refusal,
+      });
+    };
+
+    const logAttributes: LogAttributes = { projectId: request.tenantId };
+    const documents: PostmortemDocumentRealtimeHandler | null =
+      this.postmortemDocuments;
+
+    if (!documents) {
+      return refuse(PostmortemDocumentRefusal.Failed);
+    }
+
+    try {
+      if (!this.socketServer) {
+        await this.init();
+      }
+
+      if (RealtimeSessions.hasEnded(socket)) {
+        return refuse(PostmortemDocumentRefusal.AuthenticationRequired);
+      }
+
+      const decision: RealtimeJoinDecision = await RealtimeJoinAccess.decide(
+        socket,
+        request.tenantId,
+      );
+
+      if (!decision.allowed) {
+        if (decision.refusal === RealtimeJoinRefusal.AuthenticationRequired) {
+          return refuse(PostmortemDocumentRefusal.AuthenticationRequired);
+        }
+
+        if (decision.refusal === RealtimeJoinRefusal.SsoRequired) {
+          return refuse(PostmortemDocumentRefusal.SsoRequired);
+        }
+
+        return refuse(PostmortemDocumentRefusal.NotAuthorized);
+      }
+
+      const session: RealtimeSocketSession = decision.session;
+      const identity: RealtimeReaderIdentity = {
+        userId: session.userId,
+        isMasterAdmin: session.isMasterAdmin,
+      };
+
+      const access: PostmortemDocumentAccess = await documents.decideAccess({
+        identity: identity,
+        tenantId: request.tenantId,
+        incidentId: request.incidentId,
+      });
+
+      if (!access.canRead) {
+        return refuse(PostmortemDocumentRefusal.NotAuthorized);
+      }
+
+      const opening: PostmortemDocumentOpening | null =
+        await documents.openForPage({
+          incidentId: request.incidentId,
+          stateVector: base64ToBytes(request.stateVector),
+        });
+
+      if (!opening) {
+        return refuse(PostmortemDocumentRefusal.NotAuthorized);
+      }
+
+      const membership: PostmortemDocumentMembership = {
+        tenantId: request.tenantId,
+        incidentId: request.incidentId,
+        roomId: RealtimeUtil.getPostmortemDocumentRoomId(
+          request.tenantId,
+          request.incidentId,
+        ),
+        canEdit: access.canEdit,
+        person: await documents.describePerson(session.userId),
+        awarenessClients: new Map<number, number>(),
+      };
+
+      // Ended while the join was decided: as admitToRoom, never kept.
+      if (
+        RealtimeSessions.hasEnded(socket) ||
+        RealtimeSessions.wasEnded({
+          userId: session.userId,
+          sessionId: session.sessionId,
+          issuedAtMs: decision.issuedAtMs,
+        })
+      ) {
+        return refuse(PostmortemDocumentRefusal.AuthenticationRequired);
+      }
+
+      RealtimeSessions.begin(socket, session);
+      await socket.join(membership.roomId);
+      await this.waitForActiveRoomPresence(membership.roomId);
+
+      if (RealtimeSessions.hasEnded(socket)) {
+        await socket.leave(membership.roomId);
+        return refuse(PostmortemDocumentRefusal.AuthenticationRequired);
+      }
+
+      documents.addMembership(socket, membership);
+
+      // The pages already in the room hear what a note written elsewhere changed.
+      if (opening.mergedUpdate) {
+        documents.queueEvent({
+          tenantId: request.tenantId,
+          incidentId: request.incidentId,
+          event: {
+            kind: PostmortemDocumentEventKind.Update,
+            update: opening.mergedUpdate,
+            exceptSocketId: socket.id,
+          },
+        });
+      }
+
+      return answerWith<PostmortemDocumentJoinAnswer>(answer, {
+        isJoined: true,
+        canEdit: access.canEdit,
+        update: bytesToBase64(opening.update),
+        stateVector: bytesToBase64(opening.stateVector),
+      });
+    } catch (err) {
+      logger.error(err, logAttributes);
+      return refuse(PostmortemDocumentRefusal.Failed);
+    }
+  }
+
+  /*
+   * An edit from a page in a postmortem's room: kept and sent on to the
+   * others, when the page joined to edit and its person still may - asked
+   * again at most every 30 seconds (PostmortemCollaboration
+   * .canEditPostmortem). Answered by the acknowledgement; never throws.
+   */
+  @CaptureSpan()
+  public static async handlePostmortemDocumentUpdate(
+    socket: Socket,
+    data: unknown,
+    answer: unknown,
+  ): Promise<PostmortemDocumentUpdateAnswer> {
+    const refuse: (
+      refusal: PostmortemDocumentRefusal,
+    ) => PostmortemDocumentUpdateAnswer = (
+      refusal: PostmortemDocumentRefusal,
+    ): PostmortemDocumentUpdateAnswer => {
+      return answerWith<PostmortemDocumentUpdateAnswer>(answer, {
+        isSaved: false,
+        refusal: refusal,
+      });
+    };
+
+    const request: PostmortemDocumentUpdateRequest | null =
+      parsePostmortemDocumentUpdateRequest(data);
+
+    if (!request) {
+      return refuse(PostmortemDocumentRefusal.InvalidRequest);
+    }
+
+    const documents: PostmortemDocumentRealtimeHandler | null =
+      this.postmortemDocuments;
+    const membership: PostmortemDocumentMembership | null =
+      this.getJoinedPostmortemDocument(socket, request);
+
+    if (!documents || !membership) {
+      return refuse(PostmortemDocumentRefusal.NotJoined);
+    }
+
+    const session: RealtimeSocketSession | null =
+      RealtimeSessions.getSession(socket);
+
+    if (!session || RealtimeSessions.hasEnded(socket)) {
+      return refuse(PostmortemDocumentRefusal.AuthenticationRequired);
+    }
+
+    if (!membership.canEdit) {
+      return refuse(PostmortemDocumentRefusal.ReadOnly);
+    }
+
+    try {
+      const mayEdit: boolean = await documents.canEditPostmortem({
+        identity: {
+          userId: session.userId,
+          isMasterAdmin: session.isMasterAdmin,
+        },
+        tenantId: membership.tenantId,
+        incidentId: membership.incidentId,
+      });
+
+      if (!mayEdit) {
+        membership.canEdit = false;
+        return refuse(PostmortemDocumentRefusal.ReadOnly);
+      }
+
+      await documents.applyEdit({
+        socketId: socket.id,
+        membership: membership,
+        update: base64ToBytes(request.update),
+        userId: session.userId,
+      });
+
+      return answerWith<PostmortemDocumentUpdateAnswer>(answer, {
+        isSaved: true,
+      });
+    } catch (err) {
+      if (err instanceof PostmortemDocumentRefusedException) {
+        return refuse(err.refusal);
+      }
+
+      logger.error(err, { projectId: membership.tenantId } as LogAttributes);
+      return refuse(PostmortemDocumentRefusal.Failed);
+    }
+  }
+
+  /*
+   * A page's cursor and presence in a postmortem it joined: sent on to the
+   * others there, as the person the page is (PostmortemCollaboration
+   * .applyAwareness). Never kept, never answered.
+   */
+  public static handlePostmortemDocumentAwareness(
+    socket: Socket,
+    data: unknown,
+  ): void {
+    const request: PostmortemDocumentAwarenessRequest | null =
+      parsePostmortemDocumentAwarenessRequest(data);
+
+    if (!request || RealtimeSessions.hasEnded(socket)) {
+      return;
+    }
+
+    const documents: PostmortemDocumentRealtimeHandler | null =
+      this.postmortemDocuments;
+    const membership: PostmortemDocumentMembership | null =
+      this.getJoinedPostmortemDocument(socket, request);
+
+    if (!documents || !membership) {
+      return;
+    }
+
+    documents.applyAwareness({
+      socketId: socket.id,
+      membership: membership,
+      update: base64ToBytes(request.update),
+    });
+  }
+
+  // A page closed a postmortem: it leaves the room, and its cursors go.
+  @CaptureSpan()
+  public static async handleLeavePostmortemDocument(
+    socket: Socket,
+    data: unknown,
+  ): Promise<void> {
+    const request: PostmortemDocumentLeaveRequest | null =
+      parsePostmortemDocumentLeaveRequest(data);
+
+    if (!request) {
+      return;
+    }
+
+    const roomId: string = RealtimeUtil.getPostmortemDocumentRoomId(
+      request.tenantId,
+      request.incidentId,
+    );
+
+    this.postmortemDocuments?.removeMembership(socket, roomId);
+    await socket.leave(roomId);
+  }
+
+  // A page going away: its cursors go from every postmortem it was in.
+  public static leaveEveryPostmortemDocument(socket: Socket): void {
+    const documents: PostmortemDocumentRealtimeHandler | null =
+      this.postmortemDocuments;
+
+    if (!documents) {
+      return;
+    }
+
+    for (const membership of documents.getMemberships(socket)) {
+      documents.removeMembership(socket, membership.roomId);
+    }
+  }
+
+  // The postmortem a message names, when the page is in its room.
+  private static getJoinedPostmortemDocument(
+    socket: Socket,
+    request: { tenantId: string; incidentId: string },
+  ): PostmortemDocumentMembership | null {
+    const roomId: string = RealtimeUtil.getPostmortemDocumentRoomId(
+      request.tenantId,
+      request.incidentId,
+    );
+
+    if (!socket.rooms || !socket.rooms.has(roomId)) {
+      return null;
+    }
+
+    return this.postmortemDocuments?.getMembership(socket, roomId) || null;
+  }
+
+  /*
+   * Edits and cursors of a postmortem's document leave the server here
+   * (#12071): to the sockets in its room, on every App server, whose person
+   * may read the incident now - worked out as a model event's listeners are
+   * (RealtimeAudience, with the incident's own read access) - and only while
+   * their session lasts. A page does not hear back what it sent itself.
+   */
+  @CaptureSpan()
+  public static async deliverPostmortemDocumentEvents(
+    delivery: PostmortemDocumentDelivery,
+  ): Promise<void> {
+    const documents: PostmortemDocumentRealtimeHandler | null =
+      this.postmortemDocuments;
+
+    if (!this.socketServer || !documents || delivery.events.length === 0) {
+      return;
+    }
+
+    const listening: Array<ListeningSocket> = await this.fetchListeningSockets(
+      [delivery.roomId],
+      {
+        tenantId: delivery.tenantId,
+        tableName: POSTMORTEM_DOCUMENT_ROOM_TABLE,
+      },
+    );
+
+    const listeners: Map<
+      string,
+      { identity: RealtimeReaderIdentity; sockets: Array<ListeningSocket> }
+    > = new Map<
+      string,
+      { identity: RealtimeReaderIdentity; sockets: Array<ListeningSocket> }
+    >();
+
+    for (const socket of listening) {
+      const identity: RealtimeReaderIdentity | null =
+        this.getReaderOfSocket(socket);
+
+      if (!identity) {
+        continue;
+      }
+
+      const key: string = RealtimeReaders.getKey(identity, delivery.tenantId);
+      const listener: {
+        identity: RealtimeReaderIdentity;
+        sockets: Array<ListeningSocket>;
+      } = listeners.get(key) || { identity: identity, sockets: [] };
+
+      listener.sockets.push(socket);
+      listeners.set(key, listener);
+    }
+
+    if (listeners.size === 0) {
+      return;
+    }
+
+    const readable: Map<
+      string,
+      Set<string>
+    > = await RealtimeAudience.getReadableIds({
+      tenantId: delivery.tenantId,
+      access: documents.getIncidentReadAccess(),
+      readers: Array.from(listeners.values()).map(
+        (listener: {
+          identity: RealtimeReaderIdentity;
+          sockets: Array<ListeningSocket>;
+        }): RealtimeReaderIdentity => {
+          return listener.identity;
+        },
+      ),
+      modelIds: [delivery.incidentId],
+      deadlineMs: Date.now() + this.DELIVERY_DECISION_TIMEOUT_IN_MS,
+    });
+
+    const incidentId: string = normalizeRealtimeId(delivery.incidentId);
+    const socketIds: Array<string> = [];
+
+    for (const [key, listener] of listeners) {
+      if (!readable.get(key)?.has(incidentId)) {
+        continue;
+      }
+
+      for (const socket of listener.sockets) {
+        socketIds.push(socket.id);
+      }
+    }
+
+    for (const event of delivery.events) {
+      const payload: PostmortemDocumentEvent = {
+        kind: event.kind,
+        update: bytesToBase64(event.update),
+      };
+
+      this.sendToSockets(
+        socketIds.filter((socketId: string): boolean => {
+          return socketId !== event.exceptSocketId;
+        }),
+        delivery.roomId,
+        payload as unknown as JSONObject,
+      );
+    }
+  }
+
+  /*
    * The one place a model event leaves the server: to the sockets named,
    * each of which deliver checked. An empty list sends nothing - socket.io
    * reads `to([])` as no room at all, which is every socket.
@@ -1920,6 +2458,54 @@ export default abstract class Realtime {
     }
   }
 
+  private static enqueueActiveRoomScopeWrite(
+    scope: string,
+    task: () => Promise<void>,
+  ): Promise<void> {
+    const previous: Promise<void> =
+      this.activeRoomWriteQueue.get(scope) || Promise.resolve();
+
+    const tracked: Promise<void> = previous
+      .catch((): void => {
+        // Prior Redis errors are already logged and never block later updates.
+      })
+      .then(task)
+      .finally((): void => {
+        if (this.activeRoomWriteQueue.get(scope) === tracked) {
+          this.activeRoomWriteQueue.delete(scope);
+        }
+      });
+
+    this.activeRoomWriteQueue.set(scope, tracked);
+    return tracked;
+  }
+
+  /*
+   * Waits until pending Redis active-room presence writes for `room` (or for
+   * every scope when omitted) have completed, so a writer on another pod
+   * checking hasActiveRemoteListeners right after a join never short-circuits
+   * ahead of the joining pod's HSET.
+   */
+  public static async waitForActiveRoomPresence(room?: string): Promise<void> {
+    if (room !== undefined) {
+      const scope: string | null = this.parseRoomScope(room);
+      if (!scope) {
+        return;
+      }
+
+      const pending: Promise<void> | undefined =
+        this.activeRoomWriteQueue.get(scope);
+      if (pending) {
+        await pending;
+      }
+      return;
+    }
+
+    while (this.activeRoomWriteQueue.size > 0) {
+      await Promise.all(Array.from(this.activeRoomWriteQueue.values()));
+    }
+  }
+
   private static recordRoomScopeJoin(room: string): void {
     const scope: string | null = this.parseRoomScope(room);
     if (!scope) {
@@ -1930,7 +2516,9 @@ export default abstract class Realtime {
     this.activeRoomScopeCounts.set(scope, nextCount);
 
     if (nextCount === 1) {
-      void this.writeActiveRoomScopeToRedis(scope);
+      void this.enqueueActiveRoomScopeWrite(scope, async (): Promise<void> => {
+        await this.writeActiveRoomScopeToRedis(scope);
+      });
     }
   }
 
@@ -1943,7 +2531,9 @@ export default abstract class Realtime {
     const currentCount: number = this.activeRoomScopeCounts.get(scope) || 0;
     if (currentCount <= 1) {
       this.activeRoomScopeCounts.delete(scope);
-      void this.removeActiveRoomScopeFromRedis(scope);
+      void this.enqueueActiveRoomScopeWrite(scope, async (): Promise<void> => {
+        await this.removeActiveRoomScopeFromRedis(scope);
+      });
     } else {
       this.activeRoomScopeCounts.set(scope, currentCount - 1);
     }
@@ -1952,6 +2542,10 @@ export default abstract class Realtime {
   private static async writeActiveRoomScopeToRedis(
     scope: string,
   ): Promise<void> {
+    if ((this.activeRoomScopeCounts.get(scope) || 0) <= 0) {
+      return;
+    }
+
     if (!Redis.isConnected()) {
       return;
     }
@@ -1975,6 +2569,10 @@ export default abstract class Realtime {
   private static async removeActiveRoomScopeFromRedis(
     scope: string,
   ): Promise<void> {
+    if ((this.activeRoomScopeCounts.get(scope) || 0) > 0) {
+      return;
+    }
+
     if (!Redis.isConnected()) {
       return;
     }
@@ -2070,6 +2668,7 @@ export default abstract class Realtime {
 
   public static clearActiveRoomPresenceForTests(): void {
     this.activeRoomScopeCounts.clear();
+    this.activeRoomWriteQueue.clear();
     if (this.activeRoomRefreshTimer) {
       clearInterval(this.activeRoomRefreshTimer);
       this.activeRoomRefreshTimer = null;

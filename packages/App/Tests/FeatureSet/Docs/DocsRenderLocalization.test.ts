@@ -2,6 +2,7 @@ import DocsNav, { NavGroup } from "../../../FeatureSet/Docs/Utils/Nav";
 import {
   DOCS_DEFAULT_ICON,
   DOCS_EXTERNAL_LINK_ICON,
+  DOCS_SECTION_LINK_ICON,
   getDocsNavIcon,
 } from "../../../FeatureSet/Docs/Utils/NavIcons";
 import DocsRender, {
@@ -229,6 +230,24 @@ describe("card icons", () => {
     expect(html).not.toContain(
       '<span class="docs-card__icon" aria-hidden="true"></span>',
     );
+  });
+
+  /*
+   * 1,547 cards in the English docs go to a heading of their own page. With
+   * no page to borrow a group's icon from, each drew the plain page icon.
+   */
+  it("mark a card that goes to a section of its own page", async () => {
+    const html: string = await render(
+      ":::cards\n- [Install](#install): Get it running.\n- [Configure](#configure)\n:::",
+      "fr",
+      "fr",
+    );
+
+    expect(html.split(DOCS_SECTION_LINK_ICON).length - 1).toBe(2);
+    expect(html).not.toContain(DOCS_DEFAULT_ICON);
+    // The section's address stays as written, in every language.
+    expect(html).toContain('href="#install"');
+    expect(DOCS_SECTION_LINK_ICON).not.toBe(DOCS_DEFAULT_ICON);
   });
 
   it("find a page's group, or failing that its category's first group", () => {

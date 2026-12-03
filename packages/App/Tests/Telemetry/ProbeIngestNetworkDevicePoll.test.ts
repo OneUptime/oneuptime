@@ -7,6 +7,7 @@ import logger from "Common/Server/Utils/Logger";
 import NetworkDevice from "Common/Models/DatabaseModels/NetworkDevice";
 import Probe from "Common/Models/DatabaseModels/Probe";
 import BadDataException from "Common/Types/Exception/BadDataException";
+import ServiceUnavailableException from "Common/Types/Exception/ServiceUnavailableException";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import SnmpVersion from "Common/Types/Monitor/SnmpMonitor/SnmpVersion";
@@ -165,7 +166,9 @@ function makeRequest(data: {
   return req as unknown as ExpressRequest;
 }
 
-const mockResponse: ExpressResponse = {} as ExpressResponse;
+const mockResponse: ExpressResponse = {
+  setHeader: jest.fn(),
+} as unknown as ExpressResponse;
 
 type CallEndpointFunction = (
   req: ExpressRequest,
@@ -1825,7 +1828,7 @@ describe("POST /probe/network-device/response/ingest", () => {
     expect(queuedWalkBody()["probeCapabilities"]).toEqual(["snmpTables"]);
   });
 
-  test("passes queue failures to the error handler", async () => {
+  test("returns HTTP 503 with Retry-After when Redis/BullMQ enqueue fails (#12027)", async () => {
     const boom: Error = new Error("queue down");
     queueService.addNetworkDeviceWalkJob.mockRejectedValue(boom as never);
 
@@ -1839,7 +1842,14 @@ describe("POST /probe/network-device/response/ingest", () => {
       }),
     );
 
-    expect(next).toHaveBeenCalledWith(boom);
+    expect(next).not.toHaveBeenCalled();
+    expect(responseUtil.sendJsonObjectResponse).not.toHaveBeenCalled();
+    expect(mockResponse.setHeader).toHaveBeenCalledWith("Retry-After", "5");
+    expect(responseUtil.sendErrorResponse).toHaveBeenCalledWith(
+      expect.anything(),
+      mockResponse,
+      expect.any(ServiceUnavailableException),
+    );
   });
 });
 

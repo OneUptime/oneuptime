@@ -70,7 +70,7 @@ A change to these settings applies within a minute.
 | **Actor** | Who made the change: a person, an API key, a workflow, or `System` for a change OneUptime made by itself. A person's change made through an MCP client says which one. A workflow's change says what it ran as and with whose permissions. |
 | **Changes** | How many fields changed, or were captured for a create or a delete. For a sign-in or a session, how it signed in, why it failed or why it ended. Click it to see each field. |
 
-Filter by **Resource Type**, **Resource Name**, **Action**, **User Email**, **Workflow Ran As**, **Workflow Permissions Given By** or **Time**. An update lists only the fields that changed, before and after, and a save that changes nothing adds no entry.
+Filter by **Resource Type**, **Resource Name**, **Action**, **User Email**, **User Type**, **Workflow Ran As**, **Workflow Permissions Given By** or **Time**. An update lists only the fields that changed, before and after, and a save that changes nothing adds no entry.
 
 A field that points to another resource, such as a monitor's status, shows that resource's current name, with its ID under it. A resource you may not read shows **Name hidden**, and one deleted since shows **Deleted**.
 

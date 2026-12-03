@@ -102,7 +102,7 @@ Fluentd의 구성 파일은 보통 `/etc/fluent/fluentd.conf`이고, 예전 td-a
 </label>
 ```
 
-`json_array true`는 버퍼의 청크마다 하나의 JSON 배열로 보내고, `flush_interval 10s`는 10초마다 버퍼를 보냅니다. `chunk_limit_size 900k`는 각 요청을 이 엔드포인트에서 OneUptime이 받는 최대 크기인 1MB 미만으로 유지합니다.
+`json_array true`는 버퍼의 청크마다 하나의 JSON 배열로 보내고, `flush_interval 10s`는 10초마다 버퍼를 보냅니다. `chunk_limit_size 900k`는 각 요청을 이 엔드포인트에서 OneUptime이 받는 최대 크기인 50MB보다 훨씬 작게 유지합니다.
 
 Fluentd의 기본 설정도 동작합니다. `content_type`과 `json_array true`가 없으면 Fluentd는 줄바꿈으로 구분된 JSON을 한 줄에 레코드 하나씩 보내고, OneUptime은 각 줄을 그 레코드로 읽습니다. `compress gzip`을 쓰든 쓰지 않든 같습니다.
 
@@ -272,7 +272,7 @@ Fluentd 로그도 다른 로그처럼 [로그 파이프라인](/docs/telemetry/l
 :::
 
 :::details Fluentd가 `413`을 기록함
-요청이 이 엔드포인트에서 OneUptime이 받는 최대 크기인 1MB를 넘습니다. 위 구성처럼 `<buffer>` 섹션에 `chunk_limit_size 900k`를 설정하세요.
+요청이 이 엔드포인트에서 OneUptime이 받는 최대 크기인 50MB를 넘습니다. 위 구성처럼 `<buffer>` 섹션에 `chunk_limit_size 900k`를 설정하세요.
 :::
 
 :::details Fluentd가 `429`, `502`, `503` 또는 `504`를 기록함

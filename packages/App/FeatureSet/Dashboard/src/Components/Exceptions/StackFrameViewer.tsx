@@ -23,11 +23,13 @@ import {
 } from "../../Utils/SourceMapFrames";
 import {
   RawStackTraceLine,
+  SourceCodeToken,
   StackTraceDisplayItem,
   StackTraceFrameOrder,
   StackTraceViewMode,
   buildStackTraceDisplayItems,
   formatFrameLocation,
+  formatResolvedStackTrace,
   getFramePackageName,
   getStackTraceHeadline,
   getTopAppFrameIndex,
@@ -36,6 +38,7 @@ import {
   orderStackTraceDisplayItems,
   parseRawStackTraceLines,
   shortenFramePath,
+  tokenizeSourceLine,
 } from "../../Utils/StackTracePresentation";
 import ExceptionSegmentedControl from "./ExceptionSegmentedControl";
 import useTranslator from "Common/UI/Utils/UseTranslator";
@@ -149,7 +152,39 @@ export const SourceSnippetBlock: FunctionComponent<SourceSnippetProps> = ({
                         : "text-gray-300"
                     }`}
                   >
-                    {line || " "}
+                    {line
+                      ? tokenizeSourceLine(line).map(
+                          (
+                            token: SourceCodeToken,
+                            tokenIndex: number,
+                          ): ReactElement => {
+                            if (token.kind === "plain") {
+                              return (
+                                <React.Fragment key={tokenIndex}>
+                                  {token.text}
+                                </React.Fragment>
+                              );
+                            }
+                            const tokenClassName: string =
+                              token.kind === "keyword"
+                                ? "font-medium text-indigo-300"
+                                : token.kind === "string"
+                                  ? "text-emerald-300"
+                                  : token.kind === "number"
+                                    ? "text-amber-300"
+                                    : "italic text-gray-400";
+                            return (
+                              <span
+                                key={tokenIndex}
+                                data-token-kind={token.kind}
+                                className={tokenClassName}
+                              >
+                                {token.text}
+                              </span>
+                            );
+                          },
+                        )
+                      : " "}
                   </td>
                 </tr>
               );
@@ -688,6 +723,13 @@ const StackFrameViewer: FunctionComponent<ComponentProps> = (
     return getStackTraceHeadline(props.stackTrace);
   }, [props.stackTrace]);
 
+  const resolvedStackTrace: string = useMemo(() => {
+    if (resolvedFrameCount === 0) {
+      return props.stackTrace;
+    }
+    return formatResolvedStackTrace({ headline, frames });
+  }, [resolvedFrameCount, props.stackTrace, headline, frames]);
+
   const openFrames: Set<number> =
     expandedFrames ||
     new Set<number>(topAppFrameIndex >= 0 ? [topAppFrameIndex] : []);
@@ -769,13 +811,33 @@ const StackFrameViewer: FunctionComponent<ComponentProps> = (
             ].join(" · ")
       }
       rightElement={
-        <CopyTextButton
-          textToBeCopied={props.stackTrace}
-          size="sm"
-          variant="soft"
-          label="Copy stack trace"
-          title="Copy the raw stack trace"
-        />
+        resolvedFrameCount > 0 ? (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <CopyTextButton
+              textToBeCopied={resolvedStackTrace}
+              size="sm"
+              variant="soft"
+              label="Copy stack trace"
+              title="Copy the source-mapped stack trace"
+            />
+            <CopyTextButton
+              textToBeCopied={props.stackTrace}
+              size="sm"
+              variant="ghost"
+              className="text-gray-600 hover:text-gray-900"
+              label="Copy raw"
+              title="Copy the raw stack trace"
+            />
+          </div>
+        ) : (
+          <CopyTextButton
+            textToBeCopied={props.stackTrace}
+            size="sm"
+            variant="soft"
+            label="Copy stack trace"
+            title="Copy the raw stack trace"
+          />
+        )
       }
     >
       <div className="space-y-4">

@@ -25,6 +25,7 @@ import {
   settle,
   startClusterServer,
   useNodeTimers,
+  waitForClusterPeers,
 } from "../../TestingUtils/Realtime/RealtimeClusterHarness";
 import getTestRedisConnectionOptions from "../../TestingUtils/Redis/TestRedisOptions";
 
@@ -93,7 +94,7 @@ async function start(name: string): Promise<ClusterServer> {
   });
 
   servers.push(server);
-  await settle(20);
+  await waitForClusterPeers(servers);
 
   return server;
 }
@@ -147,7 +148,13 @@ beforeAll(async () => {
 }, 30_000);
 
 afterAll(async () => {
-  listener?.disconnect();
+  if (listener) {
+    try {
+      await listener.quit();
+    } catch {
+      listener.disconnect();
+    }
+  }
   restoreTimers();
 });
 
@@ -169,7 +176,11 @@ afterEach(async () => {
   }
 
   for (const client of clients) {
-    client.disconnect();
+    try {
+      await client.quit();
+    } catch {
+      client.disconnect();
+    }
   }
 
   jest.restoreAllMocks();

@@ -148,6 +148,7 @@ const App: () => JSX.Element = () => {
   const [error, setError] = useState<string | null>(null);
   const [dashboardId, setDashboardId] = useState<ObjectID | null>(null);
   const [dashboardName, setDashboardName] = useState<string>("Dashboard");
+  const [dashboardLogoUrl, setDashboardLogoUrl] = useState<string | null>(null);
   const [isPublicDashboard, setIsPublicDashboard] = useState<boolean>(false);
   const [isForbidden, setIsForbidden] = useState<boolean>(false);
   /*
@@ -282,6 +283,17 @@ const App: () => JSX.Element = () => {
           (response.data["pageTitle"] as string) || name;
         setDashboardName(name);
         document.title = pageTitle;
+
+        const logoData: JSONObject | null =
+          (response.data["logoFile"] as JSONObject) || null;
+        if (logoData && logoData["file"]) {
+          const logoFileData: string = logoData["file"] as string;
+          const logoFileType: string =
+            (logoData["fileType"] as string) || "image/png";
+          setDashboardLogoUrl(`data:${logoFileType};base64,${logoFileData}`);
+        } else {
+          setDashboardLogoUrl(null);
+        }
 
         // Set favicon if available
         const faviconData: JSONObject | null =
@@ -489,7 +501,12 @@ const App: () => JSX.Element = () => {
 
         <PageRoute
           path={RouteMap[PageMap.MASTER_PASSWORD]?.toString() || ""}
-          element={<MasterPassword dashboardName={dashboardName} />}
+          element={
+            <MasterPassword
+              dashboardName={dashboardName}
+              logoUrl={dashboardLogoUrl}
+            />
+          }
         />
 
         <PageRoute
@@ -529,7 +546,12 @@ const App: () => JSX.Element = () => {
 
         <PageRoute
           path={RouteMap[PageMap.PREVIEW_MASTER_PASSWORD]?.toString() || ""}
-          element={<MasterPassword dashboardName={dashboardName} />}
+          element={
+            <MasterPassword
+              dashboardName={dashboardName}
+              logoUrl={dashboardLogoUrl}
+            />
+          }
         />
 
         <PageRoute

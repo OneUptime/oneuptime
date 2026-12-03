@@ -68,7 +68,7 @@ server totals, so they can exceed the matching rows in these recent lists.
   lists, `Banner` for inline messages and `EmptyState` for empty and failed reads.
 - Use the `spacing`, `radius` and `typography` tokens: 20-point page gutters,
   16-point card corners, 12-point control corners and controls at least 48
-  points tall (54 for response actions).
+  points tall (50 for response actions).
 - Never hard-code a colour. Every token exists in the light and dark palettes,
   and `src/theme/colors.test.ts` checks 4.5:1 contrast for text, status tints
   and filled-control labels in both.

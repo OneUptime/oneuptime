@@ -98,10 +98,10 @@ flowchart TB
 Når iOS spør om OneUptime On-Call kan sende kritiske varsler, trykker du på **Tillat**. iOS legger da til en bryter **Kritiske varsler** for appen under **Innstillinger → Varslinger → OneUptime On-Call**, der du kan ombestemme deg senere. Linjen under appens bryter sier om varsler vil ringe gjennom.
 
 ### Velg en alarmlyd og volumet
-Trykk på **Alarm sound** under bryteren. I tillegg til enhetens egen lyd for kritiske varsler tilbyr appen Klaxon, Siren, Digital alarm, Smoke alarm og Rising alarm, som starter lavt og blir sterkere. Trykk på spill av ved siden av en lyd for å høre den. Velg deretter volumet et varsel spilles med: 25 %, 50 %, 75 % eller 100 %, standarden.
+Trykk på **Alarm Sound** under bryteren. I tillegg til enhetens egen lyd for kritiske varsler tilbyr appen Klaxon, Siren, Digital alarm, Smoke alarm og Rising alarm, som starter lavt og blir sterkere. Trykk på spill av ved siden av en lyd for å høre den. Velg deretter volumet et varsel spilles med: 25 %, 50 %, 75 % eller 100 %, standarden.
 :::
 
-Bare vaktvarsler ringer gjennom, og bare fra vaktregler satt til **Kritisk varsel**, standarden. En regel satt til **Normal** følger enhetens innstillinger uansett hva bryteren sier, så du kan bli vekket av en kritisk hendelse og varslet stille om en mindre. Send en **Testvarsling** med enheten på lydløs for å høre hva et varsel vil gjøre. Forhåndsvisningen på skjermen **Alarm sound** spilles med ringevolumet, og ikke i det hele tatt på lydløs; et ekte varsel ringer gjennom lydløs med volumet du valgte.
+Bare vaktvarsler ringer gjennom, og bare fra vaktregler satt til **Kritisk varsel**, standarden. En regel satt til **Normal** følger enhetens innstillinger uansett hva bryteren sier, så du kan bli vekket av en kritisk hendelse og varslet stille om en mindre. Send en **Testvarsling** med enheten på lydløs for å høre hva et varsel vil gjøre. Forhåndsvisningen på skjermen **Alarm Sound** spilles med ringevolumet, og ikke i det hele tatt på lydløs; et ekte varsel ringer gjennom lydløs med volumet du valgte.
 
 > [!NOTE]
 > Kritiske varsler krever OneUptime On-Call 1.5.0 eller nyere fra App Store. Tidligere versjoner ble bygget uten Apples tillatelse til kritiske varsler, så iOS tilbød dem aldri bryteren.
@@ -143,7 +143,7 @@ Slå først på **Critical On-Call Alerts** i appen: iOS legger bare til brytere
 :::
 
 :::details Kritiske varsler er stille
-Åpne **Settings** i appen: linjen under **Critical On-Call Alerts** sier hva som mangler. Sjekk at **Kritiske varsler** er på under **Innstillinger → Varslinger → OneUptime On-Call**, og at volumet på appens skjerm **Alarm sound** ikke står lavt.
+Åpne **Settings** i appen: linjen under **Critical On-Call Alerts** sier hva som mangler. Sjekk at **Kritiske varsler** er på under **Innstillinger → Varslinger → OneUptime On-Call**, og at volumet på appens skjerm **Alarm Sound** ikke står lavt.
 :::
 
 :::details Ingen bryter for Biometric Unlock

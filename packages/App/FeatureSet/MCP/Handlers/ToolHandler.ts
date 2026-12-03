@@ -22,6 +22,11 @@ import OneUptimeApiService, {
   OneUptimeApiError,
 } from "../Services/OneUptimeApiService";
 import { LIST_DEFAULT_LIMIT } from "../Config/ServerConfig";
+import {
+  CALL_READ_TOOL_NAME,
+  ResolveReadToolCallResult,
+  resolveReadToolCall,
+} from "../Tools/CallReadTool";
 import { isDocsTool, handleDocsTool } from "../Tools/DocsTools";
 import {
   DESCRIBE_RESOURCE_TOOL_NAME,
@@ -35,6 +40,7 @@ import {
 } from "../Tools/PublicStatusPageTools";
 import {
   generateWorkflowTools,
+  isReadOnlyWorkflowTool,
   isWorkflowTool,
   handleWorkflowTool,
 } from "../Tools/WorkflowTools";
@@ -45,6 +51,8 @@ import {
   WritePolicy,
 } from "../Tools/ToolGenerator";
 import { sanitizeToolName } from "../Tools/SchemaConverter";
+import { getListedToolAnnotations } from "../Tools/ToolAnnotations";
+import { getToolsetsForTool, McpToolsetName } from "../Tools/Toolsets";
 import RequestGate, { McpToolAccess } from "../OAuth/RequestGate";
 import McpCredentialUtil, {
   McpCredential,
@@ -104,8 +112,10 @@ export function registerToolHandlers(
   tools: McpToolInfo[],
   credential: McpCredentialInput,
   listedTools?: McpToolInfo[] | undefined,
+  allServerTools?: McpToolInfo[] | undefined,
 ): void {
   const toolsForListing: McpToolInfo[] = listedTools ?? tools;
+  const fullCatalog: McpToolInfo[] = allServerTools ?? tools;
 
   // Register list tools handler
   mcpServer.server.setRequestHandler(ListToolsRequestSchema, async () => {
@@ -116,7 +126,12 @@ export function registerToolHandlers(
   mcpServer.server.setRequestHandler(
     CallToolRequestSchema,
     async (request: CallToolRequest) => {
-      return handleCallTool(request, tools, McpCredentialUtil.from(credential));
+      return handleCallTool(
+        request,
+        tools,
+        McpCredentialUtil.from(credential),
+        fullCatalog,
+      );
     },
   );
 
@@ -132,12 +147,16 @@ function handleListTools(tools: McpToolInfo[]): {
   tools: ListedTool[];
 } {
   const mcpTools: ListedTool[] = tools.map((tool: McpToolInfo): ListedTool => {
+    // Its hints, and its title again, for the Claude Connectors Directory.
+    const annotations: ToolAnnotations | undefined =
+      getListedToolAnnotations(tool);
+
     return {
       name: tool.name,
       description: tool.description,
       inputSchema: tool.inputSchema,
       ...(tool.title ? { title: tool.title } : {}),
-      ...(tool.annotations ? { annotations: tool.annotations } : {}),
+      ...(annotations ? { annotations } : {}),
     };
   });
 
@@ -374,6 +393,247 @@ function getSuggestionForStatusCode(
   }
 }
 
+function levenshteinDistance(a: string, b: string): number {
+  const m: number = a.length;
+  const n: number = b.length;
+
+  if (m === 0) {
+    return n;
+  }
+  if (n === 0) {
+    return m;
+  }
+
+  let prev: Array<number> = Array.from(
+    { length: n + 1 },
+    (_v: unknown, i: number): number => {
+      return i;
+    },
+  );
+  let curr: Array<number> = new Array<number>(n + 1).fill(0);
+
+  for (let i: number = 1; i <= m; i++) {
+    curr[0] = i;
+    const ca: string = a.charAt(i - 1);
+
+    for (let j: number = 1; j <= n; j++) {
+      const cost: number = ca === b.charAt(j - 1) ? 0 : 1;
+      curr[j] = Math.min(
+        (prev[j] as number) + 1,
+        (curr[j - 1] as number) + 1,
+        (prev[j - 1] as number) + cost,
+      );
+    }
+
+    const tmp: Array<number> = prev;
+    prev = curr;
+    curr = tmp;
+  }
+
+  return prev[n] as number;
+}
+
+/**
+ * Compute up to `maxResults` closest fuzzy-matched tool names for an unknown
+ * tool request using edit distance plus underscore-token overlap.
+ */
+export function findClosestToolNames(
+  query: string,
+  candidates: ReadonlyArray<string>,
+  maxResults: number = 5,
+): string[] {
+  const needle: string = query.trim().toLowerCase();
+  if (!needle || candidates.length === 0) {
+    return [];
+  }
+
+  const needleTokens: Set<string> = new Set(
+    needle.split(/[^a-z0-9]+/).filter((tok: string): boolean => {
+      return tok.length > 0;
+    }),
+  );
+
+  const scored: Array<{ name: string; score: number }> = [];
+
+  for (const candidate of candidates) {
+    const lower: string = candidate.toLowerCase();
+    const maxLen: number = Math.max(needle.length, lower.length);
+    const editSim: number = 1 - levenshteinDistance(needle, lower) / maxLen;
+
+    const candTokens: Array<string> = lower
+      .split(/[^a-z0-9]+/)
+      .filter((tok: string): boolean => {
+        return tok.length > 0;
+      });
+    let matchedTokens: number = 0;
+    for (const tok of candTokens) {
+      if (needleTokens.has(tok)) {
+        matchedTokens++;
+      } else {
+        for (const nt of needleTokens) {
+          if (
+            nt.length >= 3 &&
+            (tok.startsWith(nt) ||
+              nt.startsWith(tok) ||
+              levenshteinDistance(nt, tok) <= 1)
+          ) {
+            matchedTokens += 0.7;
+            break;
+          }
+        }
+      }
+    }
+
+    const tokenUnion: number = Math.max(
+      1,
+      new Set([...needleTokens, ...candTokens]).size,
+    );
+    const tokenSim: number = matchedTokens / tokenUnion;
+
+    const containsBonus: number =
+      lower.includes(needle) || needle.includes(lower) ? 0.2 : 0;
+
+    const score: number = editSim * 0.55 + tokenSim * 0.45 + containsBonus;
+
+    if (score >= 0.45) {
+      scored.push({ name: candidate, score });
+    }
+  }
+
+  scored.sort(
+    (
+      a: { name: string; score: number },
+      b: { name: string; score: number },
+    ): number => {
+      if (b.score !== a.score) {
+        return b.score - a.score;
+      }
+      return a.name.localeCompare(b.name);
+    },
+  );
+
+  return scored
+    .slice(0, maxResults)
+    .map((entry: { name: string; score: number }): string => {
+      return entry.name;
+    });
+}
+
+function isCrudToolDisabledByWritePolicy(
+  name: string,
+  catalog: McpToolInfo[],
+  policy: WritePolicy,
+): boolean {
+  if (!policy.readOnly && policy.allowDestructive) {
+    return false;
+  }
+
+  const isDeleteName: boolean = name.startsWith("delete_");
+  const isCreateOrUpdateName: boolean =
+    name.startsWith("create_") || name.startsWith("update_");
+
+  if (!isDeleteName && !isCreateOrUpdateName) {
+    return false;
+  }
+
+  if (isCreateOrUpdateName && !policy.readOnly) {
+    return false;
+  }
+
+  const targetSuffix: string = name.slice(name.indexOf("_") + 1);
+  if (!targetSuffix) {
+    return false;
+  }
+
+  return catalog.some((candidate: McpToolInfo): boolean => {
+    if (!candidate.apiPath) {
+      return false;
+    }
+    const singular: string = sanitizeToolName(
+      candidate.apiSingularName || candidate.singularName,
+    );
+    return singular === targetSuffix;
+  });
+}
+
+function resolveUnavailableTool(data: {
+  name: string;
+  tools: McpToolInfo[];
+  fullCatalog: McpToolInfo[];
+  credential: McpCredential;
+}): ToolCallResult {
+  const { name, tools, fullCatalog, credential } = data;
+  const policy: WritePolicy = getServerWritePolicy();
+
+  // 1. Check whether the tool exists as a workflow tool disabled by server write policy
+  const wfTool: McpToolInfo | undefined = generateWorkflowTools().find(
+    (candidate: McpToolInfo): boolean => {
+      return candidate.name === name;
+    },
+  );
+  if (wfTool && applyWritePolicy([wfTool], policy).length === 0) {
+    return buildErrorResult(
+      name,
+      new Error(getWritePolicyRefusal(policy)),
+      credential,
+      "Do not retry this tool: it is turned off on this server. The tools it lists still work.",
+    );
+  }
+
+  // 2. Check whether a generated CRUD write/delete tool was disabled by write policy
+  if (isCrudToolDisabledByWritePolicy(name, fullCatalog, policy)) {
+    return buildErrorResult(
+      name,
+      new Error(getWritePolicyRefusal(policy)),
+      credential,
+      "Do not retry this tool: it is turned off on this server. The tools it lists still work.",
+    );
+  }
+
+  // 3. Check whether the tool exists in another toolset not enabled for this request
+  const otherToolsetTool: McpToolInfo | undefined =
+    fullCatalog.find((candidate: McpToolInfo): boolean => {
+      return candidate.name === name;
+    }) || wfTool;
+
+  if (otherToolsetTool) {
+    const toolsets: McpToolsetName[] = getToolsetsForTool(otherToolsetTool);
+    if (toolsets.length > 0) {
+      const primary: McpToolsetName = toolsets[0]!;
+      const extraHint: string =
+        toolsets.length > 1
+          ? ` (available in: ${toolsets.join(", ")}, or use ?toolsets=all)`
+          : " (or use ?toolsets=all)";
+      throw new McpError(
+        ErrorCode.MethodNotFound,
+        `Tool '${name}' is not enabled in the requested toolsets. Connect with ?toolsets=${primary}${extraHint} to enable it.`,
+      );
+    }
+
+    throw new McpError(
+      ErrorCode.MethodNotFound,
+      `Tool '${name}' is not enabled in the requested toolsets. Connect with ?toolsets=all to enable every tool.`,
+    );
+  }
+
+  // 4. Truly unknown tool: suggest closest available tools
+  const availableNames: Array<string> = tools.map((t: McpToolInfo): string => {
+    return t.name;
+  });
+  const suggestions: Array<string> = findClosestToolNames(
+    name,
+    availableNames,
+    5,
+  );
+  const didYouMean: string =
+    suggestions.length > 0 ? ` Did you mean: ${suggestions.join(", ")}?` : "";
+
+  throw new McpError(
+    ErrorCode.MethodNotFound,
+    `Unknown tool: ${name}.${didYouMean} Use 'oneuptime_list_resources' or 'oneuptime_help' to see available tools.`,
+  );
+}
+
 /**
  * Handle tool call request
  */
@@ -381,6 +641,7 @@ async function handleCallTool(
   request: CallToolRequest,
   tools: McpToolInfo[],
   credential: McpCredential,
+  fullCatalog: McpToolInfo[] = tools,
 ): Promise<ToolCallResult> {
   const { name } = request.params;
   const startNs: bigint = process.hrtime.bigint();
@@ -435,6 +696,7 @@ async function handleCallTool(
           request,
           tools,
           credential,
+          fullCatalog,
         );
         const outcome: "success" | "refused" = result.isError
           ? "refused"
@@ -459,6 +721,7 @@ async function executeCallTool(
   request: CallToolRequest,
   tools: McpToolInfo[],
   credential: McpCredential,
+  fullCatalog: McpToolInfo[] = tools,
 ): Promise<ToolCallResult> {
   const { name } = request.params;
   // `arguments` is optional in the MCP CallToolRequest — normalize once here.
@@ -502,6 +765,13 @@ async function executeCallTool(
             !isWorkflowTool(t.name)
           );
         }),
+        tools.filter((t: McpToolInfo) => {
+          return (
+            isWorkflowTool(t.name) &&
+            isReadOnlyWorkflowTool(t.name) &&
+            t.name !== CALL_READ_TOOL_NAME
+          );
+        }),
       );
       return textToToolResult(responseText);
     }
@@ -533,30 +803,12 @@ async function executeCallTool(
           return offered.name === name;
         })
       ) {
-        const policy: WritePolicy = getServerWritePolicy();
-        const wfTool: McpToolInfo | undefined = generateWorkflowTools().find(
-          (candidate: McpToolInfo): boolean => {
-            return candidate.name === name;
-          },
-        );
-        const removedByWritePolicy: boolean =
-          wfTool !== undefined &&
-          applyWritePolicy([wfTool], policy).length === 0;
-
-        if (removedByWritePolicy) {
-          return buildErrorResult(
-            name,
-            new Error(getWritePolicyRefusal(policy)),
-            credential,
-            // Nothing is wrong with the arguments, so the default would mislead.
-            "Do not retry this tool: it is turned off on this server. The tools it lists still work.",
-          );
-        }
-
-        throw new McpError(
-          ErrorCode.MethodNotFound,
-          `Tool '${name}' is not enabled in the requested toolsets. Connect with ?toolsets=all or include the toolset for this tool.`,
-        );
+        return resolveUnavailableTool({
+          name,
+          tools,
+          fullCatalog,
+          credential,
+        });
       }
 
       logger.debug(`Executing workflow tool: ${name}`);
@@ -568,6 +820,59 @@ async function executeCallTool(
           ),
         );
       }
+
+      if (name === CALL_READ_TOOL_NAME) {
+        const resolved: ResolveReadToolCallResult = resolveReadToolCall({
+          args,
+          callableTools: tools,
+          getToolAccess: (toolName: string, catalog: McpToolInfo[]) => {
+            return RequestGate.getToolAccess(toolName, catalog);
+          },
+          isPublicTool: (toolName: string): boolean => {
+            return (
+              isHelperTool(toolName) ||
+              isDocsTool(toolName) ||
+              isPublicStatusPageTool(toolName)
+            );
+          },
+          isMutatingWorkflowTool: (toolName: string): boolean => {
+            return (
+              isWorkflowTool(toolName) && !isReadOnlyWorkflowTool(toolName)
+            );
+          },
+          getDomainToolsets: (candidate: McpToolInfo): Array<string> => {
+            return getToolsetsForTool(candidate).filter(
+              (toolsetName: McpToolsetName): boolean => {
+                return toolsetName !== "core" && toolsetName !== "all";
+              },
+            );
+          },
+        });
+
+        if (!resolved.ok) {
+          return buildErrorResult(
+            CALL_READ_TOOL_NAME,
+            new Error(resolved.error),
+            credential,
+            resolved.suggestion,
+          );
+        }
+
+        return executeCallTool(
+          {
+            ...request,
+            params: {
+              ...request.params,
+              name: resolved.targetName,
+              arguments: resolved.targetArgs,
+            },
+          },
+          tools,
+          credential,
+          fullCatalog,
+        );
+      }
+
       const envelope: JSONObject = await handleWorkflowTool(
         name,
         args,
@@ -582,10 +887,12 @@ async function executeCallTool(
     });
 
     if (!tool) {
-      throw new McpError(
-        ErrorCode.MethodNotFound,
-        `Unknown tool: ${name}. Use 'oneuptime_help' to see available tools.`,
-      );
+      return resolveUnavailableTool({
+        name,
+        tools,
+        fullCatalog,
+        credential,
+      });
     }
 
     logger.debug(`Executing tool: ${name} for model: ${tool.modelName}`);

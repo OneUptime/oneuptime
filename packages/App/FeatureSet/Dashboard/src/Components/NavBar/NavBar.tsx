@@ -22,6 +22,11 @@ import Button, {
   ButtonSize,
   ButtonStyleType,
 } from "Common/UI/Components/Button/Button";
+import Icon from "Common/UI/Components/Icon/Icon";
+import KeyboardKey from "Common/UI/Components/KeyboardShortcut/KeyboardKey";
+import KeyboardShortcut, {
+  KeyboardShortcutSize,
+} from "Common/UI/Components/KeyboardShortcut/KeyboardShortcut";
 import NavBar, { MoreMenuItem } from "Common/UI/Components/Navbar/NavBar";
 import ErrorLine from "Common/UI/Components/ErrorMessage/ErrorLine";
 import API from "Common/UI/Utils/API/API";
@@ -66,6 +71,11 @@ export const UNPIN_FAILED_TITLE: string = translationKey(
 // 1-click bridge from 0-result Products modal search into Cmd+K (#11668).
 export const SEARCH_EVERYWHERE_FOR_QUERY_TITLE: string = translationKey(
   'Search all pages, settings & records for "{{query}}"',
+);
+
+// Continuous search-bar footer bridge from Products modal into Cmd+K (#11991).
+export const SEARCH_EVERYTHING_FOOTER_TITLE: string = translationKey(
+  'Search everything for "{{query}}"',
 );
 
 const DashboardNavbar: FunctionComponent<ComponentProps> = (
@@ -193,6 +203,39 @@ const DashboardNavbar: FunctionComponent<ComponentProps> = (
               });
             }}
           />
+        );
+      }}
+      moreMenuSearchFooterAction={(
+        searchQuery: string,
+        closeMenu: () => void,
+      ): ReactElement => {
+        return (
+          <div className="flex items-center justify-between gap-3">
+            <button
+              type="button"
+              data-testid="navbar-menu-search-footer-button"
+              onClick={() => {
+                closeMenu();
+                GlobalEvents.dispatchEvent(EventName.COMMAND_PALETTE_TOGGLE, {
+                  open: true,
+                  initialQuery: searchQuery,
+                });
+              }}
+              className="group inline-flex min-w-0 items-center gap-2 rounded-md px-2 py-1 text-xs font-medium text-indigo-600 transition-colors hover:bg-indigo-50 hover:text-indigo-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+            >
+              <Icon icon={IconProp.Search} className="h-3.5 w-3.5 flex-none" />
+              <span className="truncate">
+                {translator.translateTemplate(SEARCH_EVERYTHING_FOOTER_TITLE, {
+                  query: searchQuery,
+                })}
+              </span>
+            </button>
+            <KeyboardShortcut
+              keys={[KeyboardKey.Mod, "K"]}
+              size={KeyboardShortcutSize.Small}
+              className="max-sm:hidden flex-none sm:inline-flex"
+            />
+          </div>
         );
       }}
       moreMenuKeyboardHint={t("navbar.search.hint")}

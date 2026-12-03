@@ -236,6 +236,7 @@ const SignInPage: FunctionComponent<ComponentProps> = (
                 // The sign-in password: password managers fill it.
                 autoComplete: "current-password",
                 isOwnCredential: true,
+                showPasswordToggle: true,
                 disableSpellCheck: true,
                 sideLink: {
                   text: SIGN_IN_COPY.forgotPassword,

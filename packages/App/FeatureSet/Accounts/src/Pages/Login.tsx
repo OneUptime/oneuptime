@@ -61,6 +61,12 @@ import React, { ComponentType, lazy, Suspense } from "react";
 import { useTranslation } from "react-i18next";
 import useAsyncEffect from "use-async-effect";
 import BasicForm from "Common/UI/Components/Forms/BasicForm";
+// A file of its own: drawn only on the second-step verification/enrolment screen.
+import OtpCodeInput from "Common/UI/Components/OtpCodeInput/LazyOtpCodeInput";
+import Clipboard from "Common/UI/Utils/Clipboard";
+import useClipboardCopy, {
+  ClipboardCopy,
+} from "Common/UI/Utils/UseClipboardCopy";
 import API from "Common/UI/Utils/API/API";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
@@ -78,7 +84,8 @@ import {
 } from "Common/UI/Components/SignInOption/SignInOptionStyle";
 import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
 import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
-import AuthenticatorAppSetupCode from "Common/UI/Components/AuthenticatorAppSetupCode/AuthenticatorAppSetupCode";
+// A file of its own: drawn only during forced two-factor enrolment.
+import AuthenticatorAppSetupCode from "Common/UI/Components/AuthenticatorAppSetupCode/LazyAuthenticatorAppSetupCode";
 import { SSO_REQUIRED_SIGN_IN_MESSAGE } from "Common/Types/SSO/SignInMethods";
 import {
   MAGIC_LINK_ROUTE,
@@ -524,6 +531,11 @@ const LoginPage: (props: ComponentProps) => JSX.Element = (
     React.useState<boolean>(false);
   const [twofactorAuthError, setTwoFactorAuthError] =
     React.useState<string>("");
+  const isSubmittingTwoFactorRef: React.MutableRefObject<boolean> =
+    React.useRef<boolean>(false);
+  const backupCodesListRef: React.RefObject<HTMLDivElement> =
+    React.useRef<HTMLDivElement>(null);
+  const backupCodesCopy: ClipboardCopy = useClipboardCopy();
 
   const isCaptchaEnabled: boolean =
     CAPTCHA_ENABLED && Boolean(CAPTCHA_SITE_KEY);
@@ -537,6 +549,10 @@ const LoginPage: (props: ComponentProps) => JSX.Element = (
       return current + 1;
     });
   }, []);
+  const hasPrefilledEmail: boolean = Boolean(formStartValues?.["email"]);
+  const shouldAutofocusLoginField: boolean =
+    !isPasskeyLoading && !passkeyNotice;
+
   let loginFields: Array<ModelField<User>> = [
     {
       field: {
@@ -547,6 +563,7 @@ const LoginPage: (props: ComponentProps) => JSX.Element = (
       required: true,
       title: t("common.email"),
       dataTestId: "email",
+      autoFocus: shouldAutofocusLoginField && !hasPrefilledEmail,
       disableSpellCheck: true,
     },
     {
@@ -560,6 +577,8 @@ const LoginPage: (props: ComponentProps) => JSX.Element = (
       // The sign-in password: password managers fill it.
       autoComplete: "current-password",
       isOwnCredential: true,
+      showPasswordToggle: true,
+      autoFocus: shouldAutofocusLoginField && hasPrefilledEmail,
       sideLink: {
         text: t("login.forgotPassword"),
         url: new Route("/accounts/forgot-password"),
@@ -1102,6 +1121,7 @@ const LoginPage: (props: ComponentProps) => JSX.Element = (
     const mintedCodes: Array<string> = readBackupCodes(miscData);
 
     if (mintedCodes.length > 0) {
+      backupCodesCopy.reset();
       setHasSavedCodes(false);
       setCodesToSave(mintedCodes);
       setPendingLogin({ user: user, miscData: miscData });
@@ -1266,6 +1286,7 @@ const LoginPage: (props: ComponentProps) => JSX.Element = (
           throw new Error(t("login.backupCodes.generateFailed"));
         }
 
+        backupCodesCopy.reset();
         setHasSavedCodes(false);
         setCodesToSave(codes);
       } catch (error) {
@@ -1380,7 +1401,7 @@ const LoginPage: (props: ComponentProps) => JSX.Element = (
          */}
         {pendingLogin && (
           <>
-            <h2 className="mt-4 sm:mt-6 text-center text-xl sm:text-2xl tracking-tight text-gray-900">
+            <h2 className="mt-4 sm:mt-6 text-center text-xl sm:text-2xl font-semibold tracking-tight text-gray-900">
               {codesToSave.length > 0
                 ? t("login.backupCodes.title")
                 : t("login.backupCodes.setUpTitle")}
@@ -1398,7 +1419,7 @@ const LoginPage: (props: ComponentProps) => JSX.Element = (
           !totpEnrolment &&
           props.isMagicLinkSignIn && (
             <>
-              <h2 className="mt-4 sm:mt-6 text-center text-xl sm:text-2xl tracking-tight text-gray-900">
+              <h2 className="mt-4 sm:mt-6 text-center text-xl sm:text-2xl font-semibold tracking-tight text-gray-900">
                 {t("login.magicLink.title")}
               </h2>
               {canSignInWithMagicLink && (
@@ -1414,7 +1435,7 @@ const LoginPage: (props: ComponentProps) => JSX.Element = (
           !totpEnrolment &&
           !props.isMagicLinkSignIn && (
             <>
-              <h2 className="mt-4 sm:mt-6 text-center text-xl sm:text-2xl tracking-tight text-gray-900">
+              <h2 className="mt-4 sm:mt-6 text-center text-xl sm:text-2xl font-semibold tracking-tight text-gray-900">
                 {isMasterAdminPasswordPage
                   ? t("adminLogin.title")
                   : t("login.title")}
@@ -1438,7 +1459,7 @@ const LoginPage: (props: ComponentProps) => JSX.Element = (
 
         {!pendingLogin && showTwoFactorAuth && (
           <>
-            <h2 className="mt-4 sm:mt-6 text-center text-xl sm:text-2xl tracking-tight text-gray-900">
+            <h2 className="mt-4 sm:mt-6 text-center text-xl sm:text-2xl font-semibold tracking-tight text-gray-900">
               {t("login.twoFactor.title")}
             </h2>
             <p className="mt-2 text-balance text-center text-sm text-gray-600 px-2 sm:px-0">
@@ -1464,7 +1485,7 @@ const LoginPage: (props: ComponentProps) => JSX.Element = (
 
         {!pendingLogin && !showTwoFactorAuth && totpEnrolment && (
           <>
-            <h2 className="mt-4 sm:mt-6 text-center text-xl sm:text-2xl tracking-tight text-gray-900">
+            <h2 className="mt-4 sm:mt-6 text-center text-xl sm:text-2xl font-semibold tracking-tight text-gray-900">
               {t("login.twoFactorEnrolment.title")}
             </h2>
             <p className="mt-2 text-balance text-center text-sm text-gray-600 px-2 sm:px-0">
@@ -1475,7 +1496,7 @@ const LoginPage: (props: ComponentProps) => JSX.Element = (
       </div>
 
       <div className="mt-6 sm:mt-8 w-full max-w-md mx-auto">
-        <div className="bg-white py-6 px-4 shadow-sm sm:shadow sm:rounded-lg sm:py-8 sm:px-10 rounded-lg">
+        <div className="bg-white py-6 px-4 rounded-xl border border-gray-200/80 shadow-sm sm:py-8 sm:px-10">
           {/*
            * SHOWN ONCE, AND ONLY ONCE.
            *
@@ -1497,6 +1518,7 @@ const LoginPage: (props: ComponentProps) => JSX.Element = (
               </div>
 
               <div
+                ref={backupCodesListRef}
                 className="grid grid-cols-2 gap-2 rounded-lg border border-gray-200 bg-gray-50 p-4"
                 data-testid="backup-codes-list"
               >
@@ -1513,15 +1535,57 @@ const LoginPage: (props: ComponentProps) => JSX.Element = (
                 })}
               </div>
 
-              <div>
-                <Link
-                  onClick={() => {
-                    downloadBackupCodes();
-                  }}
-                  className="text-indigo-500 hover:text-indigo-900 cursor-pointer text-sm"
-                >
-                  {t("login.backupCodes.download")}
-                </Link>
+              <div className="space-y-1.5">
+                <div className="flex flex-wrap items-center gap-4">
+                  <button
+                    type="button"
+                    data-testid="backup-codes-copy"
+                    onClick={async () => {
+                      const copied: boolean = await backupCodesCopy.copy(
+                        codesToSave.join("\n"),
+                      );
+                      if (!copied) {
+                        Clipboard.selectForManualCopy(
+                          backupCodesListRef.current,
+                        );
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded text-sm font-medium text-indigo-600 hover:text-indigo-800 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                  >
+                    <Icon
+                      icon={
+                        backupCodesCopy.status === "copied"
+                          ? IconProp.Check
+                          : IconProp.Copy
+                      }
+                      className="h-4 w-4"
+                    />
+                    <span>
+                      {backupCodesCopy.status === "copied"
+                        ? t("login.backupCodes.copied")
+                        : t("login.backupCodes.copy")}
+                    </span>
+                  </button>
+
+                  <Link
+                    onClick={() => {
+                      downloadBackupCodes();
+                    }}
+                    className="inline-flex items-center gap-1.5 text-indigo-500 hover:text-indigo-900 cursor-pointer text-sm"
+                  >
+                    {t("login.backupCodes.download")}
+                  </Link>
+                </div>
+
+                {backupCodesCopy.status === "failed" && (
+                  <p
+                    role="status"
+                    data-testid="backup-codes-copy-failed"
+                    className="text-xs text-gray-600"
+                  >
+                    {t("login.backupCodes.copyFailed")}
+                  </p>
+                )}
               </div>
 
               <label className="flex items-start gap-2 cursor-pointer">
@@ -1549,6 +1613,7 @@ const LoginPage: (props: ComponentProps) => JSX.Element = (
                 onClick={() => {
                   const finished: PendingLogin = pendingLogin;
 
+                  backupCodesCopy.reset();
                   setCodesToSave([]);
                   setHasSavedCodes(false);
                   setPendingLogin(undefined);
@@ -1710,7 +1775,6 @@ const LoginPage: (props: ComponentProps) => JSX.Element = (
                     modelType={User}
                     id="login-form"
                     name="Login"
-                    disableAutofocus={true}
                     initialValues={formStartValues}
                     fields={loginFields}
                     createOrUpdateApiUrl={apiUrl}
@@ -2219,7 +2283,31 @@ const LoginPage: (props: ComponentProps) => JSX.Element = (
                     description: t("login.twoFactor.codeFieldDescription"),
                     required: true,
                     dataTestId: "code",
-                    fieldType: FormFieldSchemaType.Text,
+                    fieldType: FormFieldSchemaType.CustomComponent,
+                    getCustomElement: (
+                      values: FormValues<JSONObject>,
+                      customProps: CustomElementProps,
+                    ) => {
+                      return (
+                        <OtpCodeInput
+                          value={(values["code"] as string) || ""}
+                          dataTestId="code"
+                          autoFocus={true}
+                          disabled={isTwoFactorAuthLoading}
+                          error={customProps.error}
+                          ariaLabelledby={customProps.ariaLabelledby}
+                          ariaDescribedby={customProps.ariaDescribedby}
+                          onChange={(value: string) => {
+                            customProps.onChange?.(value);
+                          }}
+                          onComplete={() => {
+                            customProps.onEnterPress?.();
+                          }}
+                          onEnterPress={customProps.onEnterPress}
+                          onBlur={customProps.onBlur}
+                        />
+                      );
+                    },
                   },
                 ]}
                 submitButtonText={t("login.submitButton")}
@@ -2227,7 +2315,12 @@ const LoginPage: (props: ComponentProps) => JSX.Element = (
                 isLoading={isTwoFactorAuthLoading}
                 error={twofactorAuthError}
                 onSubmit={async (data: JSONObject) => {
+                  if (isSubmittingTwoFactorRef.current) {
+                    return;
+                  }
+                  isSubmittingTwoFactorRef.current = true;
                   setIsTwoFactorAuthLoading(true);
+                  setTwoFactorAuthError("");
 
                   try {
                     const code: string = data["code"] as string;
@@ -2265,9 +2358,10 @@ const LoginPage: (props: ComponentProps) => JSX.Element = (
                     setTwoFactorAuthError(
                       API.getFriendlyErrorMessage(error as Error),
                     );
+                  } finally {
+                    isSubmittingTwoFactorRef.current = false;
+                    setIsTwoFactorAuthLoading(false);
                   }
-
-                  setIsTwoFactorAuthLoading(false);
                 }}
               />
             )}
@@ -2415,7 +2509,31 @@ const LoginPage: (props: ComponentProps) => JSX.Element = (
                       ),
                       required: true,
                       dataTestId: "enrolment-code",
-                      fieldType: FormFieldSchemaType.Text,
+                      fieldType: FormFieldSchemaType.CustomComponent,
+                      getCustomElement: (
+                        values: FormValues<JSONObject>,
+                        customProps: CustomElementProps,
+                      ) => {
+                        return (
+                          <OtpCodeInput
+                            value={(values["code"] as string) || ""}
+                            dataTestId="enrolment-code"
+                            autoFocus={true}
+                            disabled={isTwoFactorAuthLoading}
+                            error={customProps.error}
+                            ariaLabelledby={customProps.ariaLabelledby}
+                            ariaDescribedby={customProps.ariaDescribedby}
+                            onChange={(value: string) => {
+                              customProps.onChange?.(value);
+                            }}
+                            onComplete={() => {
+                              customProps.onEnterPress?.();
+                            }}
+                            onEnterPress={customProps.onEnterPress}
+                            onBlur={customProps.onBlur}
+                          />
+                        );
+                      },
                     },
                   ]}
                   submitButtonText={t("login.twoFactorEnrolment.submitButton")}
@@ -2423,6 +2541,10 @@ const LoginPage: (props: ComponentProps) => JSX.Element = (
                   isLoading={isTwoFactorAuthLoading}
                   error={twofactorAuthError}
                   onSubmit={async (data: JSONObject) => {
+                    if (isSubmittingTwoFactorRef.current) {
+                      return;
+                    }
+                    isSubmittingTwoFactorRef.current = true;
                     setIsTwoFactorAuthLoading(true);
                     setTwoFactorAuthError("");
 
@@ -2487,15 +2609,16 @@ const LoginPage: (props: ComponentProps) => JSX.Element = (
                       setTwoFactorAuthError(
                         API.getFriendlyErrorMessage(error as Error),
                       );
+                    } finally {
+                      isSubmittingTwoFactorRef.current = false;
+                      setIsTwoFactorAuthLoading(false);
                     }
-
-                    setIsTwoFactorAuthLoading(false);
                   }}
                 />
               </div>
             )}
         </div>
-        <div className="mt-6 sm:mt-10 text-center">
+        <div className="mt-6 sm:mt-10 space-y-2 text-center">
           {/*
            * `!showTwoFactorAuth` as well as the three screen flags. Somebody
            * standing at a two factor challenge has an account -- offering them

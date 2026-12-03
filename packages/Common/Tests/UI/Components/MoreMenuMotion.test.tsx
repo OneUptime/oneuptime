@@ -1,5 +1,6 @@
 import MoreMenu from "../../../UI/Components/MoreMenu/MoreMenu";
 import MoreMenuItem from "../../../UI/Components/MoreMenu/MoreMenuItem";
+import { LAYERED_POPOVER_CLASS_NAME } from "../../../UI/Components/Tooltip/LayeredPopover";
 import "@testing-library/jest-dom";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import React from "react";
@@ -133,26 +134,62 @@ describe("MoreMenu entrance motion", () => {
  * the (one, long) className template cannot quietly drop one of them.
  */
 describe("MoreMenu opening direction", () => {
-  test("opens downwards by default, anchored under its trigger", () => {
+  test("opens downwards by default, anchored under its trigger on the tooltip layer", () => {
     const trigger: HTMLElement = renderMenuTrigger();
 
     fireEvent.click(trigger);
 
     const menu: HTMLElement = screen.getByRole("menu");
+    const layer: HTMLElement | null = menu.closest<HTMLElement>(
+      `.${LAYERED_POPOVER_CLASS_NAME}`,
+    );
 
-    expect(menu).toHaveClass("mt-2", "origin-top-right");
-    expect(menu).not.toHaveClass("bottom-full", "mb-2", "origin-bottom-right");
+    expect(layer).not.toBeNull();
+    expect(layer).toHaveAttribute("data-popper-placement", "bottom-end");
+    expect(menu).toHaveClass("origin-top-right");
+    expect(menu).not.toHaveClass(
+      "absolute",
+      "bottom-full",
+      "mb-2",
+      "origin-bottom-right",
+    );
   });
 
   test("opens upwards when the caller says it sits at the bottom of its surface", () => {
     const trigger: HTMLElement = renderMenuTrigger(true);
 
+    /*
+     * Place the trigger near the bottom of the viewport so LayeredPopover has
+     * room above it (jsdom defaults every rect to top: 0, where the layer
+     * flips below to stay on screen).
+     */
+    trigger.getBoundingClientRect = (): DOMRect => {
+      return {
+        x: 400,
+        y: 500,
+        top: 500,
+        left: 400,
+        bottom: 530,
+        right: 432,
+        width: 32,
+        height: 30,
+        toJSON: () => {
+          return {};
+        },
+      } as DOMRect;
+    };
+
     fireEvent.click(trigger);
 
     const menu: HTMLElement = screen.getByRole("menu");
+    const layer: HTMLElement | null = menu.closest<HTMLElement>(
+      `.${LAYERED_POPOVER_CLASS_NAME}`,
+    );
 
-    expect(menu).toHaveClass("bottom-full", "mb-2", "origin-bottom-right");
-    expect(menu).not.toHaveClass("mt-2", "origin-top-right");
+    expect(layer).not.toBeNull();
+    expect(layer).toHaveAttribute("data-popper-placement", "top-end");
+    expect(menu).toHaveClass("origin-bottom-right");
+    expect(menu).not.toHaveClass("absolute", "mt-2", "origin-top-right");
   });
 
   test("isOpeningUpwards={false} is the downward menu, not a third state", () => {
@@ -160,7 +197,13 @@ describe("MoreMenu opening direction", () => {
 
     fireEvent.click(trigger);
 
-    expect(screen.getByRole("menu")).toHaveClass("mt-2", "origin-top-right");
+    const menu: HTMLElement = screen.getByRole("menu");
+    const layer: HTMLElement | null = menu.closest<HTMLElement>(
+      `.${LAYERED_POPOVER_CLASS_NAME}`,
+    );
+
+    expect(layer).toHaveAttribute("data-popper-placement", "bottom-end");
+    expect(menu).toHaveClass("origin-top-right");
   });
 
   test.each([

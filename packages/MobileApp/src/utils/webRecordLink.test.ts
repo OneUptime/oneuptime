@@ -43,6 +43,34 @@ describe("webRecordLink", () => {
       "mon-3",
       "https://acme.internal/oneuptime/dashboard/proj-3/monitors/mon-3",
     ],
+    [
+      "incident-episode",
+      "https://oneuptime.com",
+      "proj-1",
+      "ep-1",
+      "https://oneuptime.com/dashboard/proj-1/incidents/episodes/ep-1",
+    ],
+    [
+      "alert-episode",
+      "https://oneuptime.com/",
+      "proj-2",
+      "aep-2",
+      "https://oneuptime.com/dashboard/proj-2/alerts/episodes/aep-2",
+    ],
+    [
+      "security-case",
+      "https://oneuptime.com",
+      "proj-4",
+      "case-9",
+      "https://oneuptime.com/dashboard/proj-4/security-events/cases/case-9",
+    ],
+    [
+      "scheduled-maintenance",
+      "https://oneuptime.com",
+      "proj-5",
+      "sm-12",
+      "https://oneuptime.com/dashboard/proj-5/scheduled-maintenance-events/sm-12",
+    ],
   ])(
     "builds dashboard URL for %s",
     (
@@ -72,6 +100,24 @@ describe("webRecordLink", () => {
 
     expect(openUrlSpy).toHaveBeenCalledWith(
       "https://ops.example.com/dashboard/proj-1/incidents/inc-42",
+    );
+  });
+
+  test("opens a page of the record, such as an incident's postmortem", async () => {
+    await setServerUrl("https://ops.example.com/");
+    const openUrlSpy: jest.SpyInstance = jest
+      .spyOn(Linking, "openURL")
+      .mockResolvedValue(true);
+
+    await openRecordInWeb({
+      kind: "incident",
+      projectId: "proj-1",
+      recordId: "inc-42",
+      page: "postmortem",
+    });
+
+    expect(openUrlSpy).toHaveBeenCalledWith(
+      "https://ops.example.com/dashboard/proj-1/incidents/inc-42/postmortem",
     );
   });
 

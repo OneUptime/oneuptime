@@ -586,5 +586,12 @@
   "The {{itemName}} was not created.": "{{itemName}}は作成されませんでした。",
   "The {{itemName}} was not saved.": "{{itemName}}は保存されませんでした。",
   "The {{itemName}} could not be loaded.": "{{itemName}}を読み込めませんでした。",
-  "Page Did Not Load": "ページを読み込めませんでした"
+  "Page Did Not Load": "ページを読み込めませんでした",
+  "Show password": "パスワードを表示",
+  "Hide password": "パスワードを非表示",
+  "Video": "動画",
+  "Unable to play video.": "動画を再生できません。",
+  "Open video": "動画を開く",
+  "[video: {{alt}}]": "[動画: {{alt}}]",
+  "[video]": "[動画]"
 }

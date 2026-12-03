@@ -48,7 +48,7 @@ Use a **read-only login**. On the Overview or on Databases, choose **Connect a D
 
 - **OneUptime connects**: paste a connection string. It is stored encrypted and never shown again.
 - **A probe in my network connects**: pick one of this project's probes and name the probe's environment variable that holds the connection string (for example \`ORDERS_DB_URL\`). The connection string never leaves your network. Update the probe to the latest version first.
-- **My Database Agent connects**: pick the database server whose Database Agent runs beside it, and name the database on it to read. The agent reads it with logins of its own, so none is saved in OneUptime. It reads PostgreSQL, MySQL and MariaDB once its owner sets \`ONEUPTIME_DATA_OBSERVABILITY=true\` where it runs.
+- **My Database Agent connects**: pick the database server whose Database Agent runs beside it, and name the database on it to read (or leave the database name empty on MySQL and MariaDB to watch every database its login can read). The agent reads it with logins of its own, so none is saved in OneUptime. It reads PostgreSQL, MySQL and MariaDB once its owner sets \`ONEUPTIME_DATA_OBSERVABILITY=true\` where it runs.
 
 A database already connected for Data Security is watched too.
 
@@ -70,7 +70,7 @@ GRANT CONNECT ON DATABASE orders TO oneuptime_reader;
 GRANT USAGE ON SCHEMA public TO oneuptime_reader;
 \`\`\`
 
-MySQL and MariaDB (\`performance_schema\` lets OneUptime see writes between collections):
+MySQL and MariaDB (leave the database name out and grant on \`*.*\` to watch every database the login can read; \`performance_schema\` lets OneUptime see writes between collections):
 
 \`\`\`sql
 CREATE USER 'oneuptime_reader'@'%' IDENTIFIED BY '...';

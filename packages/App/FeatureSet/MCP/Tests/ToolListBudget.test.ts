@@ -149,9 +149,27 @@ import ModelType from "../Types/ModelType";
  * conversational setup actions joined MCP (set_up_monitor, set_up_slo, and
  * apply_setup_health_fix), trimmed by 746 bytes so no description restates
  * its enum, taking the full ?toolsets=all catalog to 355,369 bytes while the
- * default `core` profile stays well below 50,000 bytes.
+ * default `core` profile stays well below 50,000 bytes. 372,000 on
+ * 2026-12-02: every tool now names itself in its annotations too
+ * (annotations.title, the same words as its title), as the Claude
+ * Connectors Directory asks - its submission portal flagged all 57 tools of
+ * the default listing "Missing title annotation". That is each of the 448
+ * tools' title once more, 14,666 bytes, which took the answer from 356,831
+ * to 371,497, and the default `core` listing from 58,042 to 59,637. The
+ * title on the tool stays, as MCP's 2025-06-18 spec and ChatGPT name a tool
+ * by it, so there was nothing to cut in exchange. The budget is that and a
+ * small margin. 373,500 on 2026-12-02 (#12038): `oneuptime_call_read_tool`
+ * joined the catalog as a strictly read-only cross-domain dispatcher for
+ * agents on the default `core` profile (and `oneuptime_help` gained a one-line
+ * mention of it), taking the full ?toolsets=all catalog (449 tools) from
+ * 371,497 to 372,513 bytes. 381,000 on 2026-12-02 (#12110): collaborative
+ * postmortems added IncidentPostmortemComment (6 CRUD tools, #12073) and
+ * IncidentPostmortemVersion (5 tools, #12076) to the `incidents` toolset
+ * (11 generated tools, 7,340 bytes), taking the full ?toolsets=all catalog
+ * (460 tools) from 372,513 to 379,853 bytes while the default `core` profile
+ * stayed unchanged.
  */
-const MAX_TOOLS_LIST_BYTES: number = 357_000;
+const MAX_TOOLS_LIST_BYTES: number = 381_000;
 
 /*
  * The budget for the default curated `core` profile served at `/mcp`. 60,000
@@ -162,9 +180,16 @@ const MAX_TOOLS_LIST_BYTES: number = 357_000;
  * add_monitors_to_status_page, add_to_on_call_policy, set_how_to_reach_me,
  * invite_people and list_change_events). They took core from 46,749 bytes to
  * 58,042. Staying under 50,000 meant cutting 8,000 bytes from descriptions
- * that the full catalog serves too.
+ * that the full catalog serves too. Kept at 60,000 on 2026-12-02, when each
+ * tool's title in its annotations, for the Claude Connectors Directory, took
+ * core's 57 tools to 59,637 bytes. 64,000 on 2026-12-02 (#12038): `core`
+ * filled its last three slots (57 -> 60 of 60 max) with
+ * `oneuptime_call_read_tool`, `list_incident_internal_notes`, and
+ * `list_monitor_status_events` so agents on default `/mcp` can read responder
+ * notes, monitor outage timelines, and any other read-only resource across the
+ * product without switching toolsets, taking core from 59,637 to 62,946 bytes.
  */
-const MAX_CORE_TOOLS_LIST_BYTES: number = 60_000;
+const MAX_CORE_TOOLS_LIST_BYTES: number = 64_000;
 
 /*
  * The most any one tool may take of it. 5,500 on 2026-12-01 (#11910): a
@@ -172,7 +197,9 @@ const MAX_CORE_TOOLS_LIST_BYTES: number = 60_000;
  * client can check a call, and Status Page has more fields than any other
  * model (76). Its visualTheme field (#11871: a type, a default and four
  * values, 95 bytes) took create_status_page to 5,078 bytes and
- * update_status_page to 5,043, with no description left to trim.
+ * update_status_page to 5,043, with no description left to trim. Kept at
+ * 5,500 on 2026-12-02, when the title in their annotations took them to
+ * 5,107 and 5,072.
  */
 const MAX_TOOL_BYTES: number = 5_500;
 

@@ -41,10 +41,36 @@ export const PUBLIC_NOTE_APPROVAL_SETTINGS_COPY: Record<
   },
 };
 
+export const PUBLIC_NOTE_APPROVAL_READINESS_COPY: {
+  oneStepNoActiveApprovers: string;
+  manyStepsNoActiveApprovers: string;
+  stepNoActiveApproversBadge: string;
+  stepNoActiveApproversTooltip: string;
+} = {
+  oneStepNoActiveApprovers: translationKey(
+    "An approval step has no active approvers yet: public notes that reach it will wait until someone joins its teams, accepts their invitation, or is added.",
+  ),
+  manyStepsNoActiveApprovers: translationKey(
+    "{{count}} approval steps have no active approvers yet: public notes that reach them will wait until someone joins their teams, accepts their invitation, or is added.",
+  ),
+  stepNoActiveApproversBadge: translationKey("No active approvers yet"),
+  stepNoActiveApproversTooltip: translationKey(
+    "Nobody in this step is an active project member yet. Notes that reach it will wait until someone joins its teams, accepts their invitation, or is added.",
+  ),
+};
+
 export function getPublicNoteApprovalSwitchColumn(
   eventType: PublicNoteApprovalEventType,
 ): PublicNoteApprovalSwitchColumn {
   return eventType === PublicNoteApprovalEventType.ScheduledMaintenance
     ? "requireApprovalForScheduledMaintenancePublicNotes"
     : "requireApprovalForIncidentPublicNotes";
+}
+
+export function getPublicNoteApprovalApiPath(
+  eventType: PublicNoteApprovalEventType,
+): string {
+  return eventType === PublicNoteApprovalEventType.ScheduledMaintenance
+    ? "/scheduled-maintenance-public-note"
+    : "/incident-public-note";
 }

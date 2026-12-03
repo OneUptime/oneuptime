@@ -29,6 +29,12 @@ export interface OverrideDraft {
   /* The other person - whoever the signed-in user is not. */
   counterpartUserId: string | null;
 
+  /*
+   * When true (and direction is "cover-me"), routes alerts to null so the next
+   * person in rotation covers instead of a named teammate.
+   */
+  useRotation?: boolean;
+
   durationHours: number;
 
   /* When set, wins over `durationHours`. */
@@ -36,8 +42,8 @@ export interface OverrideDraft {
 
   /*
    * Scope the override to one escalation policy. Only ever set for a
-   * policy-variant shift, which exists inside that policy alone; a plain
-   * "cover for me" stays project-wide on purpose.
+   * policy-variant shift or when the user explicitly narrows policy scope; a
+   * plain "cover for me" stays project-wide by default.
    */
   onCallDutyPolicyId?: string | null;
 }
@@ -71,6 +77,107 @@ export function createDefaultScheduledWindow(now: number): OverrideWindow {
     startsAt: new Date(roundedStart),
     endsAt: new Date(roundedStart + FOUR_HOURS_MS),
   };
+}
+
+export interface ScheduledWindowPreset {
+  key: "tonight" | "tomorrow" | "weekend";
+  label: string;
+  window: OverrideWindow;
+}
+
+/**
+ * Quick presets for scheduling a future override so responders don't have to
+ * tap +/- buttons dozens of times for common windows.
+ */
+export function getScheduledWindowPresets(
+  now: number,
+): ScheduledWindowPreset[] {
+  const base: Date = new Date(now);
+  const nextCleanStart: Date = new Date(
+    Math.ceil((now + THIRTY_MINUTES_MS) / THIRTY_MINUTES_MS) *
+      THIRTY_MINUTES_MS,
+  );
+  nextCleanStart.setSeconds(0, 0);
+
+  // Tonight: 6:00 PM today -> 8:00 AM tomorrow (or next 30m boundary if already evening).
+  const tonightStart: Date = new Date(base);
+  tonightStart.setHours(18, 0, 0, 0);
+  const tonightEnd: Date = new Date(base);
+  tonightEnd.setDate(tonightEnd.getDate() + 1);
+  tonightEnd.setHours(8, 0, 0, 0);
+
+  let effectiveTonightStart: Date = tonightStart;
+  let effectiveTonightEnd: Date = tonightEnd;
+  if (now >= tonightStart.getTime() - THIRTY_MINUTES_MS) {
+    if (now < tonightEnd.getTime() - 60 * 60 * 1000) {
+      effectiveTonightStart = nextCleanStart;
+    } else {
+      effectiveTonightStart = new Date(tonightStart);
+      effectiveTonightStart.setDate(effectiveTonightStart.getDate() + 1);
+      effectiveTonightEnd = new Date(tonightEnd);
+      effectiveTonightEnd.setDate(effectiveTonightEnd.getDate() + 1);
+    }
+  }
+
+  // Tomorrow 9-5: 9:00 AM -> 5:00 PM tomorrow.
+  const tomorrowStart: Date = new Date(base);
+  tomorrowStart.setDate(tomorrowStart.getDate() + 1);
+  tomorrowStart.setHours(9, 0, 0, 0);
+  const tomorrowEnd: Date = new Date(tomorrowStart);
+  tomorrowEnd.setHours(17, 0, 0, 0);
+
+  // This weekend: Saturday 9:00 AM -> Monday 9:00 AM.
+  const dayOfWeek: number = base.getDay(); // 0 = Sun ... 6 = Sat
+  let weekendStart: Date;
+  let weekendEnd: Date;
+  if (dayOfWeek === 6 || dayOfWeek === 0) {
+    const daysUntilMonday: number = dayOfWeek === 6 ? 2 : 1;
+    weekendEnd = new Date(base);
+    weekendEnd.setDate(weekendEnd.getDate() + daysUntilMonday);
+    weekendEnd.setHours(9, 0, 0, 0);
+
+    const satNine: Date = new Date(base);
+    satNine.setHours(9, 0, 0, 0);
+    if (dayOfWeek === 6 && now < satNine.getTime() - THIRTY_MINUTES_MS) {
+      weekendStart = satNine;
+    } else if (now < weekendEnd.getTime() - 60 * 60 * 1000) {
+      weekendStart = nextCleanStart;
+    } else {
+      // Already late Sunday night/early Monday: target next weekend.
+      weekendStart = new Date(base);
+      weekendStart.setDate(weekendStart.getDate() + (6 - dayOfWeek + 7));
+      weekendStart.setHours(9, 0, 0, 0);
+      weekendEnd = new Date(weekendStart);
+      weekendEnd.setDate(weekendEnd.getDate() + 2);
+      weekendEnd.setHours(9, 0, 0, 0);
+    }
+  } else {
+    const daysUntilSaturday: number = 6 - dayOfWeek;
+    weekendStart = new Date(base);
+    weekendStart.setDate(weekendStart.getDate() + daysUntilSaturday);
+    weekendStart.setHours(9, 0, 0, 0);
+    weekendEnd = new Date(weekendStart);
+    weekendEnd.setDate(weekendEnd.getDate() + 2);
+    weekendEnd.setHours(9, 0, 0, 0);
+  }
+
+  return [
+    {
+      key: "tonight",
+      label: "Tonight 6–8",
+      window: { startsAt: effectiveTonightStart, endsAt: effectiveTonightEnd },
+    },
+    {
+      key: "tomorrow",
+      label: "Tomorrow 9–5",
+      window: { startsAt: tomorrowStart, endsAt: tomorrowEnd },
+    },
+    {
+      key: "weekend",
+      label: "This weekend",
+      window: { startsAt: weekendStart, endsAt: weekendEnd },
+    },
+  ];
 }
 
 /**
@@ -144,19 +251,24 @@ export function buildOverrideRequest(
     };
   }
 
-  if (!draft.counterpartUserId) {
-    return { ok: false, reason: "Choose a teammate." };
-  }
+  const isRotationSkip: boolean =
+    draft.direction === "cover-me" && Boolean(draft.useRotation);
 
-  if (draft.counterpartUserId === currentUserId) {
-    /*
-     * The server rejects this too, but only after a round trip. Catching it
-     * here means the user finds out while their thumb is still on the picker.
-     */
-    return {
-      ok: false,
-      reason: "Pick somebody other than yourself to route pages to.",
-    };
+  if (!isRotationSkip) {
+    if (!draft.counterpartUserId) {
+      return { ok: false, reason: "Choose a teammate." };
+    }
+
+    if (draft.counterpartUserId === currentUserId) {
+      /*
+       * The server rejects this too, but only after a round trip. Catching it
+       * here means the user finds out while their thumb is still on the picker.
+       */
+      return {
+        ok: false,
+        reason: "Pick somebody other than yourself to route pages to.",
+      };
+    }
   }
 
   const window:
@@ -168,10 +280,15 @@ export function buildOverrideRequest(
   }
 
   const overrideUserId: string =
-    draft.direction === "cover-me" ? currentUserId : draft.counterpartUserId;
+    draft.direction === "cover-me"
+      ? currentUserId
+      : (draft.counterpartUserId as string);
 
-  const routeAlertsToUserId: string =
-    draft.direction === "cover-me" ? draft.counterpartUserId : currentUserId;
+  const routeAlertsToUserId: string | null = isRotationSkip
+    ? null
+    : draft.direction === "cover-me"
+      ? (draft.counterpartUserId as string)
+      : currentUserId;
 
   const input: CreateOverrideInput = {
     projectId: draft.projectId,
@@ -201,9 +318,13 @@ export function describeOverride(
   counterpartName: string,
   durationHours: number,
   windowLabel?: string | null,
+  useRotation: boolean = false,
 ): string {
   if (windowLabel) {
     if (direction === "cover-me") {
+      if (useRotation) {
+        return `Your on-call turns go to the next person in the rotation ${windowLabel}.`;
+      }
       return `Your on-call pages go to ${counterpartName} ${windowLabel}.`;
     }
 
@@ -214,6 +335,9 @@ export function describeOverride(
     durationHours === 1 ? "1 hour" : `${durationHours} hours`;
 
   if (direction === "cover-me") {
+    if (useRotation) {
+      return `Your on-call turns go to the next person in the rotation for the next ${durationLabel}.`;
+    }
     return `Your on-call pages go to ${counterpartName} for the next ${durationLabel}.`;
   }
 

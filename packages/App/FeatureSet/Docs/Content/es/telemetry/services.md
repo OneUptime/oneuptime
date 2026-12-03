@@ -47,7 +47,7 @@ Cada vez que llega telemetría, el **Visto por última vez** del servicio avanza
 
 ## Encontrar un servicio
 
-Vaya a **Productos → Recursos → Servicios**. **Todos los servicios** enumera cada servicio con su **Nombre**, **Descripción**, **Tecnología**, **Visto por última vez**, **Etiquetas** y **Propietarios**.
+Vaya a **Productos → Recursos → Servicios**. **Todos los servicios** enumera cada servicio con su **Nombre**, **Salud**, **Descripción**, **Tecnología**, **Visto por última vez**, **Etiquetas** y **Propietarios**.
 
 - Busque por nombre o descripción, y filtre por propietario o etiqueta con la barra situada sobre la lista.
 - Seleccione varios servicios para añadirles etiquetas o propietarios a todos a la vez, o para archivarlos.

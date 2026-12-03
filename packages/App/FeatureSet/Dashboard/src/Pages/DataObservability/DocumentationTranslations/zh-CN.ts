@@ -32,7 +32,7 @@ PostgreSQL 或 SQL Server 的只读副本不会推动写入计数器，因此 On
 
 - **OneUptime 进行连接**：粘贴连接字符串。它会加密存储，并且不会再次显示。
 - **我网络中的探测器进行连接**：选择此项目的一个探测器，并指定探测器上保存连接字符串的环境变量名（例如 \`ORDERS_DB_URL\`）。连接字符串永远不会离开你的网络。请先将探测器更新到最新版本。
-- **我的 Database Agent 进行连接**：选择旁边运行着 Database Agent 的数据库服务器，并指定该服务器上要读取的数据库名称。代理使用自己的登录账号读取它，因此 OneUptime 中不会保存任何登录账号。只要代理的所有者在其运行环境中设置 \`ONEUPTIME_DATA_OBSERVABILITY=true\`，它就会读取 PostgreSQL、MySQL 和 MariaDB。
+- **我的 Database Agent 进行连接**：选择旁边运行着 Database Agent 的数据库服务器，并指定该服务器上要读取的数据库名称（在 MySQL 和 MariaDB 上留空数据库名称，则会监视其登录账号可读取的所有数据库）。代理使用自己的登录账号读取它，因此 OneUptime 中不会保存任何登录账号。只要代理的所有者在其运行环境中设置 \`ONEUPTIME_DATA_OBSERVABILITY=true\`，它就会读取 PostgreSQL、MySQL 和 MariaDB。
 
 已经为数据安全连接的数据库也会被监视。
 
@@ -54,7 +54,7 @@ GRANT CONNECT ON DATABASE orders TO oneuptime_reader;
 GRANT USAGE ON SCHEMA public TO oneuptime_reader;
 \`\`\`
 
-MySQL 和 MariaDB（\`performance_schema\` 让 OneUptime 能看到两次收集之间的写入）：
+MySQL 和 MariaDB（留空数据库名称并在 \`*.*\` 上授予权限，即可监视登录账号可读取的所有数据库；\`performance_schema\` 让 OneUptime 能看到两次收集之间的写入）：
 
 \`\`\`sql
 CREATE USER 'oneuptime_reader'@'%' IDENTIFIED BY '...';

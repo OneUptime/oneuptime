@@ -29,7 +29,7 @@ import type { OnCallOverrideItem, ProjectItem } from "../api/types";
 export interface CreateOverrideInput {
   projectId: string;
   overrideUserId: string;
-  routeAlertsToUserId: string;
+  routeAlertsToUserId: string | null;
   startsAt: Date;
   endsAt: Date;
 

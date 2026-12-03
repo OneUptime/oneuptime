@@ -323,7 +323,7 @@ describe("the logs viewer seeds its time range from the query's window", () => {
 
     // handleClearAllFilters.
     expect(LOGS_VIEWER).toContain(
-      `setAppliedFacetFilters(new Map()); const base: Query<Log> = buildBaseQuery(props); ${fromPickerState}`,
+      `setAppliedFacetFilters(new Map()); setSearchQuery(""); setSubmittedSearch(""); submittedSearchRef.current = ""; const base: Query<Log> = buildBaseQuery(props); ${fromPickerState}`,
     );
   });
 

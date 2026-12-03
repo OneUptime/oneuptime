@@ -319,8 +319,12 @@ describe("the Give Feedback email", () => {
     );
 
     expect(lines).toHaveLength(1);
-    expect(decodeHtmlEntities(textOf(lines[0]!)).trim()).toBe(
-      "Something's broken · Ada Lovelace · Acme Production",
-    );
+    const rawPreview: string = textOf(lines[0]!);
+
+    // Start.hbs pads the hidden preview with &zwnj;&nbsp; so inbox clients do not pull card headers into it.
+    expect(rawPreview).toContain("&zwnj;&nbsp;");
+    expect(
+      decodeHtmlEntities(rawPreview.replace(/(?:&zwnj;&nbsp;)+$/, "")).trim(),
+    ).toBe("Something's broken · Ada Lovelace · Acme Production");
   });
 });

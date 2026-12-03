@@ -33,7 +33,7 @@ Sous **Commencez votre runbook**, choisissez le type de la première étape ; so
 
 ### Ordonner les étapes
 
-Les étapes s'exécutent **dans l'ordre**. Pour changer l'ordre, faites glisser une étape par la poignée à gauche de son en-tête ; au clavier, placez le focus sur la poignée, appuyez sur Espace, déplacez l'étape avec les flèches et appuyez de nouveau sur Espace.
+Les étapes s'exécutent **dans l'ordre**. Pour changer l'ordre, utilisez les boutons **Monter** et **Descendre** dans l'en-tête d'une étape, ou faites glisser une étape par la poignée à gauche de son en-tête ; au clavier, placez le focus sur la poignée, appuyez sur Espace, déplacez l'étape avec les flèches et appuyez de nouveau sur Espace.
 
 ### Enregistrer les étapes
 

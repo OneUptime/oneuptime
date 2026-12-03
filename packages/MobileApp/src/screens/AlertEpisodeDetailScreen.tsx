@@ -1,8 +1,9 @@
-import React, { useState, useCallback } from "react";
+import React, { useState, useCallback, useMemo } from "react";
 import {
   ScrollView,
   RefreshControl,
   Alert,
+  View,
   type ViewStyle,
 } from "react-native";
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
@@ -12,6 +13,7 @@ import { useScreenPadding } from "../hooks/useScreenPadding";
 import { useContentGutters } from "../layout/WindowLayoutProvider";
 import type { ContentGutters } from "../layout/windowLayout";
 import { useRefresh } from "../hooks/useRefresh";
+import { useToast } from "../components/Toast";
 import QueryErrorNotice from "../components/QueryErrorNotice";
 import RecordOwnersAndLabels from "../components/RecordOwnersAndLabels";
 import {
@@ -21,13 +23,40 @@ import {
   useAlertEpisodeNotes,
   useAlertEpisodeFeed,
 } from "../hooks/useAlertEpisodeDetail";
+import { useAlertEpisodeMembers } from "../hooks/useEpisodeExtras";
+import {
+  useAlertNoteTemplates,
+  useOptionalCurrentUserId,
+} from "../hooks/useIncidentCommanderExtras";
 import {
   changeAlertEpisodeState,
   createAlertEpisodeNote,
 } from "../api/alertEpisodes";
+import {
+  deleteAlertEpisodeInternalNote,
+  updateAlertEpisodeInternalNote,
+  updateEpisodeRootCauseAndRemediation,
+} from "../api/incidentCommander";
+import {
+  executeOrQueueMutation,
+  getPendingNotesForRecord,
+  type ExecuteOrQueueResult,
+  type PendingOfflineNote,
+} from "../api/offlineMutationQueue";
+import {
+  useOfflineMutationQueue,
+  type UseOfflineMutationQueueResult,
+} from "../hooks/useOfflineMutationQueue";
+import Banner from "../components/Banner";
 import { rgbToHex } from "../utils/color";
 import { formatDateTime } from "../utils/date";
+import { getFriendlyErrorMessage } from "../utils/error";
 import { toPlainText } from "../utils/text";
+import { openRecordInWeb, shareRecord } from "../utils/webRecordLink";
+import {
+  computeResponseTimelineSummary,
+  type ResponseTimelineSummary,
+} from "../utils/stateTimelineMetrics";
 import { getResolvedState, isResolvedStateId } from "../utils/resolvedState";
 import {
   getAcknowledgedState,
@@ -35,11 +64,22 @@ import {
 } from "../utils/acknowledgedState";
 import type { AlertsStackParamList } from "../navigation/types";
 import { QueryClient, useQueryClient } from "@tanstack/react-query";
-import type { AlertState } from "../api/types";
+import type { AlertState, NoteItem } from "../api/types";
 import AddNoteModal from "../components/AddNoteModal";
+import {
+  LabelsManagerSheet,
+  OwnersManagerSheet,
+  PageOnCallSheet,
+  SeverityPickerSheet,
+} from "../components/CommanderActionSheets";
+import EpisodeMembersSection from "../components/EpisodeMembersSection";
+import MarkdownEditorSheet from "../components/MarkdownEditorSheet";
+import StatePickerSheet from "../components/StatePickerSheet";
 import EmptyState from "../components/EmptyState";
 import FeedTimeline from "../components/FeedTimeline";
 import {
+  CommanderActionGrid,
+  DetailHeaderIconButton,
   ResponseDetailHeader,
   ResponseDetailSkeleton,
   ResponseActions,
@@ -50,6 +90,7 @@ import {
   getResponseStage,
   getResponseStageAppearance,
   responseActionIcons,
+  type CommanderActionItem,
   type ResponseAction,
   type ResponseStage,
 } from "../components/ResponseDetailLayout";
@@ -81,6 +122,8 @@ export default function AlertEpisodeDetailScreen({
   const bottomPadding: number = useScreenPadding();
   const gutters: ContentGutters = useContentGutters();
   const queryClient: QueryClient = useQueryClient();
+  const { showToast } = useToast();
+  const currentUserId: string | null = useOptionalCurrentUserId();
 
   const {
     data: episode,
@@ -94,10 +137,8 @@ export default function AlertEpisodeDetailScreen({
     error: statesFailure,
     refetch: refetchStates,
   } = useAlertEpisodeStates(projectId);
-  const { refetch: refetchTimeline } = useAlertEpisodeStateTimeline(
-    projectId,
-    episodeId,
-  );
+  const { data: stateTimeline, refetch: refetchTimeline } =
+    useAlertEpisodeStateTimeline(projectId, episodeId);
   const {
     data: feed,
     isError: feedError,
@@ -110,11 +151,34 @@ export default function AlertEpisodeDetailScreen({
     isError: notesError,
     refetch: refetchNotes,
   } = useAlertEpisodeNotes(projectId, episodeId);
+  const { data: members, refetch: refetchMembers } = useAlertEpisodeMembers(
+    projectId,
+    episodeId,
+  );
 
   const { successFeedback, errorFeedback } = useHaptics();
   const [changingState, setChangingState] = useState(false);
+  const [busyActionKey, setBusyActionKey] = useState<string | null>(null);
   const [noteModalVisible, setNoteModalVisible] = useState(false);
+  const [editingNote, setEditingNote] = useState<{
+    id: string;
+    text: string;
+  } | null>(null);
   const [submittingNote, setSubmittingNote] = useState(false);
+  const [stateSheetVisible, setStateSheetVisible] = useState(false);
+  const [severitySheetVisible, setSeveritySheetVisible] = useState(false);
+  const [ownersSheetVisible, setOwnersSheetVisible] = useState(false);
+  const [labelsSheetVisible, setLabelsSheetVisible] = useState(false);
+  const [pageOnCallSheetVisible, setPageOnCallSheetVisible] = useState(false);
+  const [editingMarkdownField, setEditingMarkdownField] = useState<
+    "rootCause" | "remediationNotes" | null
+  >(null);
+  const [savingMarkdownField, setSavingMarkdownField] = useState(false);
+
+  const { data: noteTemplates } = useAlertNoteTemplates(
+    projectId,
+    noteModalVisible && !editingNote,
+  );
 
   // "Escalate", for the person an on-call policy is paging about it.
   const passOn: PassOnControls = usePassOnAction({
@@ -150,16 +214,38 @@ export default function AlertEpisodeDetailScreen({
       refetchTimeline(),
       refetchFeed(),
       refetchNotes(),
+      refetchMembers(),
+      queryClient.invalidateQueries({
+        queryKey: ["record-owners", "alertEpisodes", projectId, episodeId],
+      }),
+      queryClient.invalidateQueries({
+        queryKey: ["record-labels", "alertEpisodes", projectId, episodeId],
+      }),
       passOn.refetch(),
       observer.refetch(),
     ]);
   });
 
+  const offlineQueue: UseOfflineMutationQueueResult = useOfflineMutationQueue();
+  const hasQueuedChanges: boolean = offlineQueue.hasPendingForRecord(
+    "alert-episode",
+    episodeId,
+  );
+  const pendingInternalNotes: PendingOfflineNote[] = useMemo(() => {
+    return getPendingNotesForRecord(
+      offlineQueue.items,
+      "alert-episode",
+      episodeId,
+      { isPublic: false },
+    );
+  }, [offlineQueue.items, episodeId]);
+
   const handleStateChange: (
     stateId: string,
     stateName: string,
+    actionKey?: string,
   ) => Promise<void> = useCallback(
-    async (stateId: string, stateName: string) => {
+    async (stateId: string, stateName: string, actionKey?: string) => {
       if (!episode) {
         return;
       }
@@ -179,36 +265,49 @@ export default function AlertEpisodeDetailScreen({
         });
       }
       setChangingState(true);
+      setBusyActionKey(actionKey ?? null);
       try {
-        await changeAlertEpisodeState(projectId, episodeId, stateId);
+        const outcome: ExecuteOrQueueResult = await executeOrQueueMutation(
+          {
+            type: "alert-episode-state-change",
+            projectId,
+            episodeId,
+            alertStateId: stateId,
+            stateName,
+          },
+          () => {
+            return changeAlertEpisodeState(projectId, episodeId, stateId);
+          },
+        );
         await successFeedback();
-        await Promise.all([refetchEpisode(), refetchTimeline(), refetchFeed()]);
-        await queryClient.invalidateQueries({
-          queryKey: ["alert-episodes"],
-        });
-        /*
-         * The episode list is not the only list this just falsified. An
-         * episode is a bundle of alerts, and changing the episode's state
-         * changes the state of every alert inside it server-side - so the
-         * moment a responder resolves an episode, every cached row on the
-         * Alerts tab that belongs to it is wrong.
-         *
-         * Invalidating only ["alert-episodes"] left the responder returning
-         * to a list where the episode reads Resolved and its member alerts
-         * still read as open. On an on-call app that is not cosmetic: an
-         * alert that looks unresolved is an alert somebody goes and works,
-         * or one that makes a responder doubt that their resolve landed. The
-         * alert detail screen already invalidates ["alerts"] after the same
-         * kind of state change; the episode screen has the same duty and had
-         * simply never been given it.
-         */
-        await queryClient.invalidateQueries({ queryKey: ["alerts"] });
+        if (outcome.status === "completed") {
+          await Promise.all([
+            refetchEpisode(),
+            refetchTimeline(),
+            refetchFeed(),
+            refetchMembers(),
+          ]);
+          await queryClient.invalidateQueries({
+            queryKey: ["alert-episodes"],
+          });
+          await queryClient.invalidateQueries({ queryKey: ["alerts"] });
+          showToast({
+            message: `Marked as ${stateName}`,
+            tone: "success",
+          });
+        } else {
+          showToast({
+            message: `Queued state change to ${stateName}`,
+            tone: "warning",
+          });
+        }
       } catch {
         queryClient.setQueryData(queryKey, previousData);
         await errorFeedback();
         Alert.alert("Error", `Failed to change state to ${stateName}.`);
       } finally {
         setChangingState(false);
+        setBusyActionKey(null);
       }
     },
     [
@@ -219,7 +318,11 @@ export default function AlertEpisodeDetailScreen({
       refetchEpisode,
       refetchTimeline,
       refetchFeed,
+      refetchMembers,
       queryClient,
+      successFeedback,
+      errorFeedback,
+      showToast,
     ],
   );
 
@@ -268,7 +371,11 @@ export default function AlertEpisodeDetailScreen({
     },
     acknowledge: () => {
       return acknowledgeState
-        ? handleStateChange(acknowledgeState._id, acknowledgeState.name)
+        ? handleStateChange(
+            acknowledgeState._id,
+            acknowledgeState.name,
+            "acknowledge",
+          )
         : undefined;
     },
     acknowledgeAgain: passOn.acknowledgeAgain,
@@ -281,16 +388,143 @@ export default function AlertEpisodeDetailScreen({
     async (noteText: string) => {
       setSubmittingNote(true);
       try {
-        await createAlertEpisodeNote(projectId, episodeId, noteText);
-        await refetchNotes();
+        if (editingNote) {
+          await updateAlertEpisodeInternalNote(
+            projectId,
+            editingNote.id,
+            noteText,
+          );
+          await successFeedback();
+          await Promise.allSettled([refetchNotes(), refetchFeed()]);
+          showToast({ message: "Note updated", tone: "success" });
+          setEditingNote(null);
+          setNoteModalVisible(false);
+          return;
+        }
+        const outcome: ExecuteOrQueueResult = await executeOrQueueMutation(
+          {
+            type: "alert-episode-note",
+            projectId,
+            episodeId,
+            note: noteText,
+          },
+          () => {
+            return createAlertEpisodeNote(projectId, episodeId, noteText);
+          },
+        );
+        await successFeedback();
+        if (outcome.status === "completed") {
+          await Promise.allSettled([refetchNotes(), refetchFeed()]);
+          showToast({ message: "Note added", tone: "success" });
+        } else {
+          showToast({
+            message: "Note queued — will sync when online",
+            tone: "warning",
+          });
+        }
         setNoteModalVisible(false);
       } catch {
-        Alert.alert("Error", "Failed to add note.");
+        await errorFeedback();
+        Alert.alert(
+          "Error",
+          editingNote ? "Failed to update note." : "Failed to add note.",
+        );
       } finally {
         setSubmittingNote(false);
       }
     },
-    [projectId, episodeId, refetchNotes],
+    [
+      editingNote,
+      projectId,
+      episodeId,
+      refetchNotes,
+      refetchFeed,
+      successFeedback,
+      errorFeedback,
+      showToast,
+    ],
+  );
+
+  const handleDeleteNote: (note: NoteItem) => void = useCallback(
+    (note: NoteItem): void => {
+      Alert.alert(
+        "Delete note?",
+        "This note will be permanently removed from the episode.",
+        [
+          { text: "Cancel", style: "cancel" },
+          {
+            text: "Delete",
+            style: "destructive",
+            onPress: () => {
+              void (async (): Promise<void> => {
+                try {
+                  await deleteAlertEpisodeInternalNote(projectId, note._id);
+                  await Promise.allSettled([refetchNotes(), refetchFeed()]);
+                  await successFeedback();
+                  showToast({ message: "Note deleted", tone: "success" });
+                } catch (err: unknown) {
+                  await errorFeedback();
+                  Alert.alert(
+                    "Could not delete note",
+                    getFriendlyErrorMessage(err),
+                  );
+                }
+              })();
+            },
+          },
+        ],
+      );
+    },
+    [
+      projectId,
+      refetchNotes,
+      refetchFeed,
+      successFeedback,
+      errorFeedback,
+      showToast,
+    ],
+  );
+
+  const handleSaveMarkdownField: (value: string) => Promise<void> = useCallback(
+    async (value: string): Promise<void> => {
+      if (!editingMarkdownField) {
+        return;
+      }
+      setSavingMarkdownField(true);
+      try {
+        await updateEpisodeRootCauseAndRemediation(
+          projectId,
+          "alert-episode",
+          episodeId,
+          { [editingMarkdownField]: value },
+        );
+        await successFeedback();
+        await Promise.allSettled([refetchEpisode(), refetchFeed()]);
+        showToast({
+          message:
+            editingMarkdownField === "rootCause"
+              ? "Root cause saved"
+              : "Remediation notes saved",
+          tone: "success",
+        });
+        setEditingMarkdownField(null);
+      } catch (err: unknown) {
+        await errorFeedback();
+        Alert.alert("Could not save changes", getFriendlyErrorMessage(err));
+      } finally {
+        setSavingMarkdownField(false);
+      }
+    },
+    [
+      editingMarkdownField,
+      projectId,
+      episodeId,
+      refetchEpisode,
+      refetchFeed,
+      successFeedback,
+      errorFeedback,
+      showToast,
+    ],
   );
 
   /*
@@ -315,27 +549,6 @@ export default function AlertEpisodeDetailScreen({
     );
   }
 
-  /*
-   * "We asked, and this episode does not exist" and "we could not ask" are
-   * different facts, and they used to arrive at the same sentence. A responder
-   * who has just been paged and taps through over a flaky connection was told
-   * the episode was not found - so the page looked spurious, or already
-   * cleaned up by somebody else, and there was nothing on screen to press to
-   * find out otherwise. The only recovery was to back out and hope the list
-   * still held the row.
-   *
-   * A failure gets its own screen and a retry, because the honest answer is
-   * "ask again". A deleted episode falls through to the sentence below, which
-   * is the one case where "not found" is the truth and a retry button would be
-   * a lie. Nothing here has to guess which is which: `fetchAlertEpisodeById`
-   * resolves `null` for an episode that is not there, so that miss arrives as
-   * settled data and `isError` is left meaning only "the request failed".
-   *
-   * The `!episode` guard keeps this specific to a failure that left us with
-   * nothing: react-query holds the last good payload through a failed refetch,
-   * and stale episode data on screen beats an error page for somebody who is
-   * mid-response.
-   */
   if (isError && !episode) {
     return (
       <ScrollView
@@ -377,7 +590,18 @@ export default function AlertEpisodeDetailScreen({
   const rootCauseTextRaw: string = toPlainText(episode.rootCause);
   const rootCauseText: string | undefined =
     rootCauseTextRaw.trim() || undefined;
+  const remediationNotesRaw: string = toPlainText(episode.remediationNotes);
+  const remediationNotesText: string | undefined =
+    remediationNotesRaw.trim() || undefined;
   const descriptionText: string = toPlainText(episode.description);
+  const episodeNumber: string =
+    episode.episodeNumberWithPrefix || `#${episode.episodeNumber}`;
+  const timelineMetrics: ResponseTimelineSummary =
+    computeResponseTimelineSummary({
+      startedAt: episode.createdAt,
+      timeline: stateTimeline,
+      states,
+    });
 
   /*
    * Acknowledge again first while the reader is paged again, then the
@@ -391,6 +615,7 @@ export default function AlertEpisodeDetailScreen({
     isAcknowledged,
     acknowledge: acknowledgeState
       ? {
+          key: "acknowledge",
           label: "Acknowledge",
           accessibilityLabel: "Acknowledge alert episode",
           icon: responseActionIcons.acknowledge,
@@ -401,19 +626,25 @@ export default function AlertEpisodeDetailScreen({
             return handleStateChange(
               acknowledgeState._id,
               acknowledgeState.name,
+              "acknowledge",
             );
           },
         }
       : null,
     resolve: resolveState
       ? {
+          key: "resolve",
           label: "Resolve",
           accessibilityLabel: "Resolve alert episode",
           icon: responseActionIcons.resolve,
           busyAccessibilityLabel:
             "Resolve alert episode, state change in progress",
           onPress: () => {
-            return handleStateChange(resolveState._id, resolveState.name);
+            return handleStateChange(
+              resolveState._id,
+              resolveState.name,
+              "resolve",
+            );
           },
         }
       : null,
@@ -422,6 +653,15 @@ export default function AlertEpisodeDetailScreen({
     seen: observer.action,
   };
   const actions: ResponseAction[] = getPagedResponseActions(pagedActionsInput);
+  const effectiveBusyActionKey: string | null = busyActionKey
+    ? busyActionKey
+    : passOn.passingOn
+      ? passOn.action?.accessibilityLabel ?? null
+      : passOn.acknowledgingAgain
+        ? passOn.acknowledgeAgainAction?.accessibilityLabel ?? null
+        : observer.markingSeen
+          ? observer.action?.accessibilityLabel ?? null
+          : null;
 
   const stage: ResponseStage = getResponseStage(
     isResolved,
@@ -466,7 +706,7 @@ export default function AlertEpisodeDetailScreen({
       <ResponseDetailHeader
         title={episode.title}
         kind="Alert episode"
-        number={episode.episodeNumberWithPrefix || `#${episode.episodeNumber}`}
+        number={episodeNumber}
         state={episode.currentAlertState?.name}
         stateColor={stateColor}
         severity={episode.alertSeverity?.name}
@@ -476,6 +716,36 @@ export default function AlertEpisodeDetailScreen({
             : undefined
         }
         meta={describeResponseAge("Created", episode.createdAt)}
+        headerActions={
+          <>
+            <DetailHeaderIconButton
+              testID="alert-episode-open-web-button"
+              icon="open-outline"
+              accessibilityLabel="Open alert episode in web browser"
+              onPress={() => {
+                void openRecordInWeb({
+                  kind: "alert-episode",
+                  projectId,
+                  recordId: episodeId,
+                });
+              }}
+            />
+            <DetailHeaderIconButton
+              testID="alert-episode-share-button"
+              icon="share-outline"
+              accessibilityLabel="Share alert episode link"
+              onPress={() => {
+                void shareRecord({
+                  kind: "alert-episode",
+                  projectId,
+                  recordId: episodeId,
+                  title: episode.title,
+                  number: episodeNumber,
+                });
+              }}
+            />
+          </>
+        }
       />
       {statesError ? (
         <QueryErrorNotice
@@ -483,6 +753,15 @@ export default function AlertEpisodeDetailScreen({
           retryLabel="Retry actions"
           onRetry={refetchStates}
           error={statesFailure}
+        />
+      ) : null}
+      {hasQueuedChanges ? (
+        <Banner
+          testID="queued-sync-banner"
+          tone="info"
+          icon="cloud-upload-outline"
+          message="Queued — will sync when online"
+          style={{ marginBottom: spacing.lg }}
         />
       ) : null}
       <ResponseGuidance
@@ -498,20 +777,97 @@ export default function AlertEpisodeDetailScreen({
               passOn.acknowledgingAgain ||
               observer.markingSeen
             }
+            busyActionKey={effectiveBusyActionKey}
             style={{ marginBottom: 0 }}
           />
         ) : null}
       </ResponseGuidance>
+      <CommanderActionGrid
+        testID="alert-episode-commander-actions"
+        items={[
+          ...(states && states.length > 1
+            ? [
+                {
+                  testID: "alert-episode-change-state-button",
+                  label: isResolved ? "Reopen" : "State",
+                  accessibilityLabel: isResolved
+                    ? "Reopen alert episode"
+                    : "Change alert episode state",
+                  icon: (isResolved
+                    ? "refresh-outline"
+                    : "swap-horizontal-outline") as CommanderActionItem["icon"],
+                  disabled: changingState,
+                  onPress: () => {
+                    setStateSheetVisible(true);
+                  },
+                },
+              ]
+            : []),
+          {
+            testID: "alert-episode-change-severity-button",
+            label: "Severity",
+            accessibilityLabel: "Change alert episode severity",
+            icon: "flame-outline",
+            onPress: () => {
+              setSeveritySheetVisible(true);
+            },
+          },
+          {
+            testID: "alert-episode-manage-owners-button",
+            label: "Owners",
+            accessibilityLabel: "Manage alert episode owners",
+            icon: "people-outline",
+            onPress: () => {
+              setOwnersSheetVisible(true);
+            },
+          },
+          {
+            testID: "alert-episode-manage-labels-button",
+            label: "Labels",
+            accessibilityLabel: "Manage alert episode labels",
+            icon: "pricetags-outline",
+            onPress: () => {
+              setLabelsSheetVisible(true);
+            },
+          },
+          {
+            testID: "alert-episode-page-oncall-button",
+            label: "Page On-Call",
+            accessibilityLabel: "Page on-call policy",
+            icon: "megaphone-outline",
+            onPress: () => {
+              setPageOnCallSheetVisible(true);
+            },
+          },
+        ]}
+      />
       {descriptionText ? (
-        <ResponseSection title="Description" iconName="document-text-outline">
+        <ResponseSection title="Description">
           <MarkdownContent content={descriptionText} />
         </ResponseSection>
       ) : null}
-      <ResponseSection title="Details" iconName="information-circle-outline">
+      <EpisodeMembersSection
+        title="Member Alerts"
+        members={members ?? []}
+        testID="alert-episode-members-section"
+        onPressMember={(alertId: string) => {
+          navigation?.navigate?.("AlertDetail", {
+            alertId,
+            projectId,
+          });
+        }}
+      />
+      <ResponseSection title="Details">
         <ResponseInfoRow
           label="Created"
           value={formatDateTime(episode.createdAt)}
         />
+        {timelineMetrics.summaryText ? (
+          <ResponseInfoRow
+            label="Response"
+            value={timelineMetrics.summaryText}
+          />
+        ) : null}
         <ResponseInfoRow label="Alerts" value={episode.alertCount ?? 0} />
         <RecordOwnersAndLabels
           list="alertEpisodes"
@@ -519,9 +875,70 @@ export default function AlertEpisodeDetailScreen({
           recordId={episodeId}
         />
       </ResponseSection>
-      <ResponseSection title="Root Cause" iconName="bulb-outline">
-        <RootCauseCard rootCauseText={rootCauseText} />
+      <ResponseSection
+        title="Root Cause"
+        actionLabel={rootCauseText ? "Edit" : undefined}
+        onAction={
+          rootCauseText
+            ? () => {
+                setEditingMarkdownField("rootCause");
+              }
+            : undefined
+        }
+      >
+        <RootCauseCard
+          rootCauseText={rootCauseText}
+          addActionLabel="Add root cause"
+          onEdit={() => {
+            setEditingMarkdownField("rootCause");
+          }}
+        />
       </ResponseSection>
+      <ResponseSection
+        title="Remediation Notes"
+        actionLabel={remediationNotesText ? "Edit" : undefined}
+        onAction={
+          remediationNotesText
+            ? () => {
+                setEditingMarkdownField("remediationNotes");
+              }
+            : undefined
+        }
+      >
+        <RootCauseCard
+          rootCauseText={remediationNotesText}
+          emptyText="No remediation steps documented yet."
+          addActionLabel="Add remediation"
+          testIDPrefix="remediation-notes"
+          onEdit={() => {
+            setEditingMarkdownField("remediationNotes");
+          }}
+        />
+      </ResponseSection>
+      <View style={{ marginBottom: spacing.xl }}>
+        <NotesSection
+          notes={notes}
+          pendingNotes={pendingInternalNotes}
+          currentUserId={currentUserId}
+          onEditNote={(note: NoteItem) => {
+            setEditingNote({
+              id: note._id,
+              text: toPlainText(note.note),
+            });
+            setNoteModalVisible(true);
+          }}
+          onDeleteNote={handleDeleteNote}
+          setNoteModalVisible={(visible: boolean) => {
+            if (visible) {
+              setEditingNote(null);
+            }
+            setNoteModalVisible(visible);
+          }}
+          isLoading={notesLoading}
+          isError={notesError}
+          onRetry={refetchNotes}
+        />
+      </View>
       {feedError ? (
         <QueryErrorNotice
           message="Unable to load the latest activity."
@@ -531,24 +948,150 @@ export default function AlertEpisodeDetailScreen({
         />
       ) : null}
       {feed && feed.length > 0 ? (
-        <ResponseSection title="Activity Feed" iconName="pulse-outline">
-          <FeedTimeline feed={feed} />
+        <ResponseSection title="Activity Feed" count={feed.length}>
+          <FeedTimeline feed={feed} maxInitialItems={5} />
         </ResponseSection>
       ) : null}
-      <NotesSection
-        notes={notes}
-        setNoteModalVisible={setNoteModalVisible}
-        isLoading={notesLoading}
-        isError={notesError}
-        onRetry={refetchNotes}
-      />
       <AddNoteModal
         visible={noteModalVisible}
         onClose={() => {
-          return setNoteModalVisible(false);
+          setEditingNote(null);
+          setNoteModalVisible(false);
         }}
         onSubmit={handleAddNote}
         isSubmitting={submittingNote}
+        templates={noteTemplates}
+        editingNote={editingNote}
+      />
+      <MarkdownEditorSheet
+        visible={editingMarkdownField !== null}
+        testID={
+          editingMarkdownField === "remediationNotes"
+            ? "remediation-editor-sheet"
+            : "root-cause-editor-sheet"
+        }
+        title={
+          editingMarkdownField === "remediationNotes"
+            ? "Remediation Notes"
+            : "Root Cause"
+        }
+        description={
+          editingMarkdownField === "remediationNotes"
+            ? "Document recovery steps and follow-up actions. Markdown is supported."
+            : "Explain what caused this alert episode. Markdown is supported."
+        }
+        placeholder={
+          editingMarkdownField === "remediationNotes"
+            ? "Steps taken to resolve the alert episode..."
+            : "Describe the root cause..."
+        }
+        icon={
+          editingMarkdownField === "remediationNotes"
+            ? "medkit-outline"
+            : "bulb-outline"
+        }
+        initialValue={
+          editingMarkdownField === "remediationNotes"
+            ? remediationNotesRaw
+            : rootCauseTextRaw
+        }
+        saving={savingMarkdownField}
+        onSave={handleSaveMarkdownField}
+        onClose={() => {
+          setEditingMarkdownField(null);
+        }}
+      />
+      {states && states.length > 0 ? (
+        <StatePickerSheet
+          visible={stateSheetVisible}
+          recordLabel="alert episode"
+          states={states}
+          currentStateId={currentStateId}
+          isSubmitting={changingState}
+          onSelectState={(stateId: string, stateName: string) => {
+            setStateSheetVisible(false);
+            void handleStateChange(stateId, stateName);
+          }}
+          onClose={() => {
+            setStateSheetVisible(false);
+          }}
+        />
+      ) : null}
+      <SeverityPickerSheet
+        visible={severitySheetVisible}
+        kind="alert-episode"
+        projectId={projectId}
+        recordId={episodeId}
+        currentSeverityId={episode.alertSeverity?._id}
+        onUpdated={async () => {
+          await Promise.allSettled([refetchEpisode(), refetchFeed()]);
+          await queryClient.invalidateQueries({
+            queryKey: ["alert-episodes"],
+          });
+        }}
+        onClose={() => {
+          setSeveritySheetVisible(false);
+        }}
+      />
+      <OwnersManagerSheet
+        visible={ownersSheetVisible}
+        kind="alert-episode"
+        projectId={projectId}
+        recordId={episodeId}
+        onUpdated={async () => {
+          await Promise.allSettled([
+            queryClient.invalidateQueries({
+              queryKey: [
+                "record-owners",
+                "alertEpisodes",
+                projectId,
+                episodeId,
+              ],
+            }),
+            refetchFeed(),
+          ]);
+        }}
+        onClose={() => {
+          setOwnersSheetVisible(false);
+        }}
+      />
+      <LabelsManagerSheet
+        visible={labelsSheetVisible}
+        kind="alert-episode"
+        projectId={projectId}
+        recordId={episodeId}
+        onUpdated={async () => {
+          await Promise.allSettled([
+            queryClient.invalidateQueries({
+              queryKey: [
+                "record-labels",
+                "alertEpisodes",
+                projectId,
+                episodeId,
+              ],
+            }),
+            refetchFeed(),
+          ]);
+        }}
+        onClose={() => {
+          setLabelsSheetVisible(false);
+        }}
+      />
+      <PageOnCallSheet
+        visible={pageOnCallSheetVisible}
+        kind="alert-episode"
+        projectId={projectId}
+        recordId={episodeId}
+        onPaged={async () => {
+          await Promise.allSettled([
+            refetchFeed(),
+            passOn.refetch(),
+            observer.refetch(),
+          ]);
+        }}
+        onClose={() => {
+          setPageOnCallSheetVisible(false);
+        }}
       />
     </ScrollView>
   );

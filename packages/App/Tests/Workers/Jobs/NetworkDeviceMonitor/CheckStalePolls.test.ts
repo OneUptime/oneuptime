@@ -1,5 +1,8 @@
 import Monitor from "Common/Models/DatabaseModels/Monitor";
 import NetworkDevice from "Common/Models/DatabaseModels/NetworkDevice";
+import Probe, {
+  ProbeConnectionStatus,
+} from "Common/Models/DatabaseModels/Probe";
 import Project from "Common/Models/DatabaseModels/Project";
 import { CheckOn, FilterType } from "Common/Types/Monitor/CriteriaFilter";
 import MonitorStep from "Common/Types/Monitor/MonitorStep";
@@ -58,6 +61,13 @@ jest.mock("Common/Server/Utils/Logger", () => {
 });
 
 jest.mock("Common/Server/Services/NetworkDeviceService", () => {
+  return {
+    __esModule: true,
+    default: { findBy: jest.fn() },
+  };
+});
+
+jest.mock("Common/Server/Services/ProbeService", () => {
   return {
     __esModule: true,
     default: { findBy: jest.fn() },
@@ -157,11 +167,13 @@ jest.mock("Common/Server/Utils/Monitor/MonitorResource", () => {
 import JobDeadline from "Common/Server/Utils/JobDeadline";
 import MonitorNetworkDeviceService from "Common/Server/Services/MonitorNetworkDeviceService";
 import NetworkDeviceService from "Common/Server/Services/NetworkDeviceService";
+import ProbeService from "Common/Server/Services/ProbeService";
 import ProjectService from "Common/Server/Services/ProjectService";
 import logger from "Common/Server/Utils/Logger";
 import MonitorResourceUtil from "Common/Server/Utils/Monitor/MonitorResource";
 import NetworkDeviceStalePollReports from "Common/Server/Utils/Monitor/NetworkDeviceStalePollReports";
 import NetworkDeviceWalkUtil from "Common/Server/Utils/Monitor/NetworkDeviceWalkUtil";
+import ReceivingCoverage from "Common/Server/Utils/Telemetry/ReceivingCoverage";
 import { EVERY_FIVE_MINUTE } from "Common/Utils/CronTime";
 import {
   JOB_NAME,
@@ -172,6 +184,7 @@ import {
 
 const deviceFindBy: jest.Mock =
   NetworkDeviceService.findBy as unknown as jest.Mock;
+const probeFindBy: jest.Mock = ProbeService.findBy as unknown as jest.Mock;
 const projectFindBy: jest.Mock = ProjectService.findBy as unknown as jest.Mock;
 const goneRows: jest.Mock =
   MonitorNetworkDeviceService.findRowsOfGoneDevices as unknown as jest.Mock;
@@ -269,6 +282,7 @@ function device(overrides: DeviceOverrides = {}): NetworkDevice {
 // What the job reads: the devices it is handed and the monitors watching them.
 let devices: Array<NetworkDevice> = [];
 let monitors: Array<Monitor> = [];
+let probes: Array<Probe> = [];
 let activeProjects: Array<string> = [];
 
 async function tick(): Promise<void> {
@@ -286,6 +300,7 @@ beforeEach(() => {
   mockStamps.clear();
   devices = [];
   monitors = [];
+  probes = [];
   activeProjects = [PROJECT_ID.toString()];
 
   (ProjectService.getActiveProjectStatusQuery as jest.Mock).mockReturnValue(
@@ -303,6 +318,10 @@ beforeEach(() => {
     return activeProjects.map((id: string): Project => {
       return new Project(new ObjectID(id));
     });
+  });
+
+  probeFindBy.mockImplementation(async () => {
+    return probes;
   });
 
   goneRows.mockResolvedValue([]);
@@ -1338,5 +1357,120 @@ describe("NetworkDeviceMonitor:CheckStalePolls", () => {
 
     expect(seenKeys).toHaveLength(totalDevices);
     expect(new Set(seenKeys).size).toBe(totalDevices);
+  });
+
+  test("honors ReceivingCoverage.getSilenceCutoff outage grace so upgrades/restarts/lag do not mass-flag healthy devices offline (#12027)", async () => {
+    const polledBeforeOutage: NetworkDevice = device({
+      pollingIntervalInMinutes: 5, // stale window = 15 min
+      lastPolledAt: minutesAgo(20), // wall-clock stale (20 >= 15), but inside a 15-min OneUptime outage
+    });
+    const genuinelyStale: NetworkDevice = device({
+      pollingIntervalInMinutes: 5, // stale window = 15 min
+      lastPolledAt: minutesAgo(40), // stale even after excluding the 15-min OneUptime outage
+    });
+    devices = [polledBeforeOutage, genuinelyStale];
+    monitors = [
+      monitorWith(deviceStep({ deviceId: polledBeforeOutage.id!.toString() })),
+      monitorWith(deviceStep({ deviceId: genuinelyStale.id!.toString() })),
+    ];
+
+    // Simulate a 15-minute OneUptime receiving outage: cutoff shifts back 15 extra minutes.
+    const cutoffSpy: jest.SpyInstance = jest
+      .spyOn(ReceivingCoverage, "getSilenceCutoff")
+      .mockImplementation(
+        async (args: {
+          silenceInMinutes: number;
+          now?: Date | undefined;
+        }): Promise<Date> => {
+          const base: Date = args.now || new Date();
+          return new Date(
+            base.getTime() - (args.silenceInMinutes + 15) * 60_000,
+          );
+        },
+      );
+
+    await tick();
+
+    expect(cutoffSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ silenceInMinutes: 10 }),
+    );
+    expect(cutoffSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ silenceInMinutes: 15 }),
+    );
+    // Only the genuinely stale device is evaluated; the one polled before the outage is protected.
+    expect(monitorResource).toHaveBeenCalledTimes(1);
+    const evaluatedResponse: ProbeMonitorResponse = monitorResource.mock
+      .calls[0]![0] as ProbeMonitorResponse;
+    expect(evaluatedResponse.monitorId.toString()).toBe(
+      monitors[1]!.id!.toString(),
+    );
+  });
+
+  test("attributes stale polls to a Disconnected assigned probe and caches probe lookup per sweep (#11880)", async () => {
+    const staleA: NetworkDevice = device({ lastPolledAt: minutesAgo(30) });
+    const staleB: NetworkDevice = device({ lastPolledAt: minutesAgo(35) });
+    devices = [staleA, staleB];
+    monitors = [
+      monitorWith(deviceStep({ deviceId: staleA.id!.toString() })),
+      monitorWith(deviceStep({ deviceId: staleB.id!.toString() })),
+    ];
+
+    const disconnectedProbe: Probe = new Probe(PROBE_ID);
+    disconnectedProbe.name = "Edge-Site-Probe";
+    disconnectedProbe.connectionStatus = ProbeConnectionStatus.Disconnected;
+    disconnectedProbe.lastAlive = minutesAgo(28);
+    probes = [disconnectedProbe];
+
+    await tick();
+
+    expect(evaluated()).toHaveLength(2);
+    // Looked up once for both devices sharing PROBE_ID.
+    expect(probeFindBy).toHaveBeenCalledTimes(1);
+    for (const response of evaluated()) {
+      expect(response.failureCause).toContain(
+        'Assigned probe "Edge-Site-Probe" is disconnected',
+      );
+      expect(response.failureCause).toContain(
+        "Check that the probe is running and able to reach OneUptime.",
+      );
+    }
+  });
+
+  test("attributes stale polls to a Connected probe falling behind on device polls (#11880)", async () => {
+    const stale: NetworkDevice = device({ lastPolledAt: minutesAgo(30) });
+    devices = [stale];
+    monitors = [monitorWith(deviceStep({ deviceId: stale.id!.toString() }))];
+
+    const behindProbe: Probe = new Probe(PROBE_ID);
+    behindProbe.name = "Core-SNMP-Probe";
+    behindProbe.connectionStatus = ProbeConnectionStatus.Connected;
+    behindProbe.lastAlive = minutesAgo(1);
+    behindProbe.devicePollsLateSince = minutesAgo(25);
+    behindProbe.devicePollsLastLateDueAt = minutesAgo(20);
+    probes = [behindProbe];
+
+    await tick();
+
+    expect(evaluated()).toHaveLength(1);
+    expect(evaluated()[0]!.failureCause).toContain(
+      'Assigned probe "Core-SNMP-Probe" is connected but falling behind on its network device polls',
+    );
+    expect(evaluated()[0]!.failureCause).toContain(
+      "PROBE_NETWORK_DEVICE_POLL_CONCURRENCY",
+    );
+  });
+
+  test("falls back cleanly to default stale reason when ProbeService lookup throws (#11880)", async () => {
+    const stale: NetworkDevice = device({ lastPolledAt: minutesAgo(30) });
+    devices = [stale];
+    monitors = [monitorWith(deviceStep({ deviceId: stale.id!.toString() }))];
+    probeFindBy.mockRejectedValueOnce(new Error("probe table timeout"));
+
+    await tick();
+
+    expect(evaluated()).toHaveLength(1);
+    expect(evaluated()[0]!.failureCause).toContain(
+      "Its probe may be down or disconnected",
+    );
   });
 });

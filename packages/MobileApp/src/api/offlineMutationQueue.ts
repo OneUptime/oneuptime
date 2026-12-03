@@ -39,6 +39,20 @@ export type OfflineMutationPayload =
       stateName: string;
     }
   | {
+      type: "incident-episode-state-change";
+      projectId: string;
+      episodeId: string;
+      incidentStateId: string;
+      stateName: string;
+    }
+  | {
+      type: "alert-episode-state-change";
+      projectId: string;
+      episodeId: string;
+      alertStateId: string;
+      stateName: string;
+    }
+  | {
       type: "incident-note";
       projectId: string;
       incidentId: string;
@@ -50,6 +64,20 @@ export type OfflineMutationPayload =
       type: "alert-note";
       projectId: string;
       alertId: string;
+      note: string;
+    }
+  | {
+      type: "incident-episode-note";
+      projectId: string;
+      episodeId: string;
+      note: string;
+      isPublic?: boolean;
+      notifySubscribers?: boolean;
+    }
+  | {
+      type: "alert-episode-note";
+      projectId: string;
+      episodeId: string;
       note: string;
     };
 
@@ -68,6 +96,7 @@ export interface OfflineMutationRejection {
 export interface OfflineMutationQueueSnapshot {
   items: QueuedOfflineMutation[];
   isFlushing: boolean;
+  waitingToRetry: boolean;
   lastRejection: OfflineMutationRejection | null;
 }
 
@@ -77,7 +106,10 @@ export type ExecuteOrQueueResult =
 
 let queueItems: QueuedOfflineMutation[] = [];
 let hydrated: boolean = false;
+let hydrationPromise: Promise<QueuedOfflineMutation[]> | null = null;
+let queueGeneration: number = 0;
 let isFlushingQueue: boolean = false;
+let waitingToRetryQueue: boolean = false;
 let lastRejectionNotice: OfflineMutationRejection | null = null;
 let networkOnline: boolean = true;
 let activeFlushPromise: Promise<void> | null = null;
@@ -86,6 +118,7 @@ let idCounter: number = 0;
 let cachedSnapshot: OfflineMutationQueueSnapshot = {
   items: queueItems,
   isFlushing: isFlushingQueue,
+  waitingToRetry: waitingToRetryQueue,
   lastRejection: lastRejectionNotice,
 };
 
@@ -95,6 +128,7 @@ function emitChange(): void {
   cachedSnapshot = {
     items: [...queueItems],
     isFlushing: isFlushingQueue,
+    waitingToRetry: waitingToRetryQueue,
     lastRejection: lastRejectionNotice,
   };
   listeners.forEach((listener: () => void): void => {
@@ -123,35 +157,73 @@ export async function hydrateOfflineMutationQueue(): Promise<
   if (hydrated) {
     return [...queueItems];
   }
-  hydrated = true;
-  try {
-    const raw: string | null = await AsyncStorage.getItem(
-      OFFLINE_MUTATION_QUEUE_KEY,
-    );
-    if (raw) {
-      const parsed: unknown = JSON.parse(raw);
-      if (Array.isArray(parsed)) {
-        queueItems = parsed.filter(
-          (entry: unknown): entry is QueuedOfflineMutation => {
-            return (
-              Boolean(entry) &&
-              typeof entry === "object" &&
-              typeof (entry as QueuedOfflineMutation).id === "string" &&
-              Boolean((entry as QueuedOfflineMutation).payload)
-            );
-          },
-        );
-        emitChange();
-      }
-    }
-  } catch {
-    queueItems = [];
+  if (hydrationPromise) {
+    return hydrationPromise;
   }
-  return [...queueItems];
+
+  const startedGeneration: number = queueGeneration;
+
+  hydrationPromise = (async (): Promise<QueuedOfflineMutation[]> => {
+    try {
+      const raw: string | null = await AsyncStorage.getItem(
+        OFFLINE_MUTATION_QUEUE_KEY,
+      );
+      if (startedGeneration !== queueGeneration) {
+        return [...queueItems];
+      }
+      if (raw) {
+        const parsed: unknown = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          const restored: QueuedOfflineMutation[] = parsed.filter(
+            (entry: unknown): entry is QueuedOfflineMutation => {
+              return (
+                Boolean(entry) &&
+                typeof entry === "object" &&
+                typeof (entry as QueuedOfflineMutation).id === "string" &&
+                Boolean((entry as QueuedOfflineMutation).payload)
+              );
+            },
+          );
+          if (restored.length > 0) {
+            const existingIds: Set<string> = new Set(
+              queueItems.map((entry: QueuedOfflineMutation) => {
+                return entry.id;
+              }),
+            );
+            const merged: QueuedOfflineMutation[] = [
+              ...restored.filter((entry: QueuedOfflineMutation) => {
+                return !existingIds.has(entry.id);
+              }),
+              ...queueItems,
+            ];
+            queueItems = merged;
+            emitChange();
+          }
+        }
+      }
+    } catch {
+      if (startedGeneration === queueGeneration && queueItems.length === 0) {
+        queueItems = [];
+      }
+    } finally {
+      if (startedGeneration === queueGeneration) {
+        hydrated = true;
+      }
+      hydrationPromise = null;
+    }
+    return [...queueItems];
+  })();
+
+  return hydrationPromise;
 }
 
 export function setNetworkOnline(online: boolean): void {
+  const changed: boolean = networkOnline !== online;
   networkOnline = online;
+  if (changed && waitingToRetryQueue) {
+    waitingToRetryQueue = false;
+    emitChange();
+  }
 }
 
 export function isNetworkOnline(): boolean {
@@ -192,10 +264,20 @@ function describePayload(payload: OfflineMutationPayload): string {
       return `Incident state change to ${payload.stateName}`;
     case "alert-state-change":
       return `Alert state change to ${payload.stateName}`;
+    case "incident-episode-state-change":
+      return `Incident episode state change to ${payload.stateName}`;
+    case "alert-episode-state-change":
+      return `Alert episode state change to ${payload.stateName}`;
     case "incident-note":
       return payload.isPublic ? "Public status update" : "Incident note";
     case "alert-note":
       return "Alert note";
+    case "incident-episode-note":
+      return payload.isPublic
+        ? "Public status update"
+        : "Incident episode note";
+    case "alert-episode-note":
+      return "Alert episode note";
   }
 }
 
@@ -266,7 +348,7 @@ async function invalidateQueriesForPayload(
         }),
         queryClient.invalidateQueries({
           queryKey: [
-            "incident-timeline",
+            "incident-state-timeline",
             payload.projectId,
             payload.incidentId,
           ],
@@ -275,6 +357,8 @@ async function invalidateQueriesForPayload(
           queryKey: ["incident-feed", payload.projectId, payload.incidentId],
         }),
         queryClient.invalidateQueries({ queryKey: ["incidents"] }),
+        queryClient.invalidateQueries({ queryKey: ["on-call-pass-on"] }),
+        queryClient.invalidateQueries({ queryKey: ["oncall", "my-pages"] }),
       ]);
       return;
     case "alert-state-change":
@@ -283,12 +367,68 @@ async function invalidateQueriesForPayload(
           queryKey: ["alert", payload.projectId, payload.alertId],
         }),
         queryClient.invalidateQueries({
-          queryKey: ["alert-timeline", payload.projectId, payload.alertId],
+          queryKey: [
+            "alert-state-timeline",
+            payload.projectId,
+            payload.alertId,
+          ],
         }),
         queryClient.invalidateQueries({
           queryKey: ["alert-feed", payload.projectId, payload.alertId],
         }),
         queryClient.invalidateQueries({ queryKey: ["alerts"] }),
+        queryClient.invalidateQueries({ queryKey: ["on-call-pass-on"] }),
+        queryClient.invalidateQueries({ queryKey: ["oncall", "my-pages"] }),
+      ]);
+      return;
+    case "incident-episode-state-change":
+      await Promise.allSettled([
+        queryClient.invalidateQueries({
+          queryKey: ["incident-episode", payload.projectId, payload.episodeId],
+        }),
+        queryClient.invalidateQueries({
+          queryKey: [
+            "incident-episode-state-timeline",
+            payload.projectId,
+            payload.episodeId,
+          ],
+        }),
+        queryClient.invalidateQueries({
+          queryKey: [
+            "incident-episode-feed",
+            payload.projectId,
+            payload.episodeId,
+          ],
+        }),
+        queryClient.invalidateQueries({ queryKey: ["incident-episodes"] }),
+        queryClient.invalidateQueries({ queryKey: ["incidents"] }),
+        queryClient.invalidateQueries({ queryKey: ["on-call-pass-on"] }),
+        queryClient.invalidateQueries({ queryKey: ["oncall", "my-pages"] }),
+      ]);
+      return;
+    case "alert-episode-state-change":
+      await Promise.allSettled([
+        queryClient.invalidateQueries({
+          queryKey: ["alert-episode", payload.projectId, payload.episodeId],
+        }),
+        queryClient.invalidateQueries({
+          queryKey: [
+            "alert-episode-state-timeline",
+            payload.projectId,
+            payload.episodeId,
+          ],
+        }),
+        queryClient.invalidateQueries({
+          queryKey: [
+            "alert-episode-feed",
+            payload.projectId,
+            payload.episodeId,
+          ],
+        }),
+        queryClient.invalidateQueries({ queryKey: ["alert-episodes"] }),
+        queryClient.invalidateQueries({ queryKey: ["alerts"] }),
+        queryClient.invalidateQueries({ queryKey: ["on-call-pass-on"] }),
+        queryClient.invalidateQueries({ queryKey: ["oncall", "my-pages"] }),
       ]);
       return;
     case "incident-note":
@@ -315,6 +455,44 @@ async function invalidateQueriesForPayload(
         }),
       ]);
       return;
+    case "incident-episode-note":
+      await Promise.allSettled([
+        queryClient.invalidateQueries({
+          queryKey: [
+            payload.isPublic
+              ? "incident-episode-public-notes"
+              : "incident-episode-notes",
+            payload.projectId,
+            payload.episodeId,
+          ],
+        }),
+        queryClient.invalidateQueries({
+          queryKey: [
+            "incident-episode-feed",
+            payload.projectId,
+            payload.episodeId,
+          ],
+        }),
+      ]);
+      return;
+    case "alert-episode-note":
+      await Promise.allSettled([
+        queryClient.invalidateQueries({
+          queryKey: [
+            "alert-episode-notes",
+            payload.projectId,
+            payload.episodeId,
+          ],
+        }),
+        queryClient.invalidateQueries({
+          queryKey: [
+            "alert-episode-feed",
+            payload.projectId,
+            payload.episodeId,
+          ],
+        }),
+      ]);
+      return;
   }
 }
 
@@ -326,10 +504,16 @@ export async function flushOfflineMutationQueue(options?: {
     return activeFlushPromise;
   }
 
+  const flushGeneration: number = queueGeneration;
+
   activeFlushPromise = (async (): Promise<void> => {
     await hydrateOfflineMutationQueue();
 
-    if (!networkOnline || queueItems.length === 0) {
+    if (
+      flushGeneration !== queueGeneration ||
+      !networkOnline ||
+      queueItems.length === 0
+    ) {
       return;
     }
 
@@ -341,14 +525,24 @@ export async function flushOfflineMutationQueue(options?: {
     }
 
     isFlushingQueue = true;
+    waitingToRetryQueue = false;
     emitChange();
 
     try {
-      while (queueItems.length > 0 && networkOnline) {
+      while (
+        flushGeneration === queueGeneration &&
+        queueItems.length > 0 &&
+        networkOnline
+      ) {
         const next: QueuedOfflineMutation = queueItems[0]!;
         try {
           await runPayload(next.payload);
-          queueItems = queueItems.slice(1);
+          if (flushGeneration !== queueGeneration) {
+            break;
+          }
+          queueItems = queueItems.filter((entry: QueuedOfflineMutation) => {
+            return entry.id !== next.id;
+          });
           await persistQueue();
           if (options?.queryClient) {
             await invalidateQueriesForPayload(
@@ -358,8 +552,12 @@ export async function flushOfflineMutationQueue(options?: {
           }
           emitChange();
         } catch (err: unknown) {
+          if (flushGeneration !== queueGeneration) {
+            break;
+          }
           if (isOfflineOrNetworkError(err)) {
-            // Still offline or network dropped mid-flush; stop and retry on next reconnect.
+            // Still unreachable while OS reports online: let the user tap to retry.
+            waitingToRetryQueue = networkOnline;
             break;
           }
 
@@ -367,7 +565,9 @@ export async function flushOfflineMutationQueue(options?: {
            * Server rejected the mutation (4xx/5xx): drop it so it won't wedge the queue,
            * and surface the server's friendly message to the responder.
            */
-          queueItems = queueItems.slice(1);
+          queueItems = queueItems.filter((entry: QueuedOfflineMutation) => {
+            return entry.id !== next.id;
+          });
           lastRejectionNotice = {
             id: next.id,
             label: describePayload(next.payload),
@@ -383,9 +583,14 @@ export async function flushOfflineMutationQueue(options?: {
           emitChange();
         }
       }
+      if (queueItems.length === 0) {
+        waitingToRetryQueue = false;
+      }
     } finally {
-      isFlushingQueue = false;
-      emitChange();
+      if (flushGeneration === queueGeneration) {
+        isFlushingQueue = false;
+        emitChange();
+      }
       activeFlushPromise = null;
     }
   })();
@@ -401,9 +606,12 @@ export function dismissOfflineMutationRejection(): void {
 }
 
 export function clearOfflineMutationQueue(): void {
+  queueGeneration += 1;
   queueItems = [];
   hydrated = true;
+  hydrationPromise = null;
   isFlushingQueue = false;
+  waitingToRetryQueue = false;
   lastRejectionNotice = null;
   emitChange();
   void AsyncStorage.removeItem(OFFLINE_MUTATION_QUEUE_KEY).catch((): void => {
@@ -412,9 +620,12 @@ export function clearOfflineMutationQueue(): void {
 }
 
 export function resetOfflineMutationQueueForTesting(): void {
+  queueGeneration += 1;
   queueItems = [];
   hydrated = false;
+  hydrationPromise = null;
   isFlushingQueue = false;
+  waitingToRetryQueue = false;
   lastRejectionNotice = null;
   networkOnline = true;
   activeFlushPromise = null;
@@ -435,23 +646,96 @@ export function subscribeOfflineMutationQueue(
   };
 }
 
+export type OfflineQueueRecordKind =
+  | "incident"
+  | "alert"
+  | "incident-episode"
+  | "alert-episode";
+
+export interface PendingOfflineNote {
+  id: string;
+  note: string;
+  createdAt: string;
+}
+
+export function getPendingNotesForRecord(
+  items: QueuedOfflineMutation[],
+  kind: OfflineQueueRecordKind,
+  recordId: string,
+  options?: { isPublic?: boolean },
+): PendingOfflineNote[] {
+  const wantPublic: boolean = options?.isPublic ?? false;
+  const result: PendingOfflineNote[] = [];
+
+  for (const entry of items) {
+    const p: OfflineMutationPayload = entry.payload;
+    if (
+      kind === "incident" &&
+      p.type === "incident-note" &&
+      p.incidentId === recordId &&
+      Boolean(p.isPublic) === wantPublic
+    ) {
+      result.push({ id: entry.id, note: p.note, createdAt: entry.createdAt });
+    } else if (
+      kind === "alert" &&
+      p.type === "alert-note" &&
+      p.alertId === recordId &&
+      !wantPublic
+    ) {
+      result.push({ id: entry.id, note: p.note, createdAt: entry.createdAt });
+    } else if (
+      kind === "incident-episode" &&
+      p.type === "incident-episode-note" &&
+      p.episodeId === recordId &&
+      Boolean(p.isPublic) === wantPublic
+    ) {
+      result.push({ id: entry.id, note: p.note, createdAt: entry.createdAt });
+    } else if (
+      kind === "alert-episode" &&
+      p.type === "alert-episode-note" &&
+      p.episodeId === recordId &&
+      !wantPublic
+    ) {
+      result.push({ id: entry.id, note: p.note, createdAt: entry.createdAt });
+    }
+  }
+
+  return result.reverse();
+}
+
 export function hasPendingMutationForRecord(
   items: QueuedOfflineMutation[],
-  kind: "incident" | "alert",
+  kind: OfflineQueueRecordKind,
   recordId: string,
 ): boolean {
   return items.some((entry: QueuedOfflineMutation): boolean => {
     const p: OfflineMutationPayload = entry.payload;
-    if (kind === "incident") {
-      return (
-        (p.type === "incident-state-change" || p.type === "incident-note") &&
-        p.incidentId === recordId
-      );
+    switch (kind) {
+      case "incident":
+        return (
+          (p.type === "incident-state-change" || p.type === "incident-note") &&
+          p.incidentId === recordId
+        );
+      case "alert":
+        return (
+          (p.type === "alert-state-change" || p.type === "alert-note") &&
+          p.alertId === recordId
+        );
+      case "incident-episode":
+        return (
+          (p.type === "incident-episode-state-change" ||
+            p.type === "incident-episode-note") &&
+          p.episodeId === recordId
+        );
+      case "alert-episode":
+        return (
+          (p.type === "alert-episode-state-change" ||
+            p.type === "alert-episode-note") &&
+          p.episodeId === recordId
+        );
+      default:
+        return false;
     }
-    return (
-      (p.type === "alert-state-change" || p.type === "alert-note") &&
-      p.alertId === recordId
-    );
   });
 }
 

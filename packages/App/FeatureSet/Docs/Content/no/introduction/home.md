@@ -207,6 +207,7 @@ Trykk `g` og deretter en bokstav for å gå rett til et produkt. Trykk bokstaven
 | `g` deretter `d` | Dashbord |
 | `g` deretter `l` | Logger |
 | `g` deretter `t` | Spor |
+| `g` deretter `p` | Prosjektinnstillinger |
 
 Hurtigtastene står ikke i veien for deg. `?`, `/` og `g` gjør ingenting mens du skriver i et felt, og ingenting navigerer bort mens en dialog er åpen, så et feiltrykk kan ikke koste deg et halvutfylt skjema. Alle andre produkter er ett søk unna med `Mod` + `K`.
 

@@ -384,7 +384,7 @@ describe("Core & Infrastructure Self-Observability Metrics and Spans", () => {
       });
     });
 
-    test("emits oneuptime.cron.run.{count,duration}, propagates runOnStartup failures, and catches scheduled tick failures", async () => {
+    test("emits oneuptime.cron.run.{count,duration}, catches runOnStartup failures, and catches scheduled tick failures", async () => {
       const runCounts: Array<MetricRecord> = [];
       const runDurations: Array<MetricRecord> = [];
       let scheduledTick: (() => Promise<void>) | null = null;
@@ -410,6 +410,11 @@ describe("Core & Infrastructure Self-Observability Metrics and Spans", () => {
       }) as unknown as typeof cron.schedule);
 
       let callCount: number = 0;
+      /*
+       * BasicCron returns void and callers do not await it (#12031), so
+       * runOnStartup failures are caught and recorded as outcome="error"
+       * instead of leaking an unhandled rejection.
+       */
       await expect(
         BasicCron({
           jobName: "TestCronJob",
@@ -427,7 +432,7 @@ describe("Core & Infrastructure Self-Observability Metrics and Spans", () => {
             }
           },
         }) as unknown as Promise<void>,
-      ).rejects.toThrow("startup boom");
+      ).resolves.toBeUndefined();
 
       expect(callCount).toBe(1);
       expect(scheduledTick).not.toBeNull();

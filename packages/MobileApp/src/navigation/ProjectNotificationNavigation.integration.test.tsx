@@ -788,10 +788,12 @@ test("Home shortcuts select the requested Inbox category and filter without addi
     initialFilter: "active",
   });
   await fireEvent.press(screen.getByTestId("inbox-category-incidents"));
+  expect(screen.getByText("Production incident list")).toBeTruthy();
   expect(navigationRef.getCurrentRoute()?.params).toEqual({
     initialView: "incidents",
-    initialSegment: "incidents",
-    initialFilter: "all",
+    initialSegment: undefined,
+    initialFilter: undefined,
+    initialCaseFilter: undefined,
   });
 });
 

@@ -86,8 +86,8 @@ import {
 } from "../../Types/Telemetry/TelemetryRetentionLimits";
 import ServerChannelSetup from "../Utils/ServerSending/ServerChannelSetup";
 import ServerSendingStatusUtil, {
-  ServerSendingChannel,
   ServerSendingHealth,
+  ServerSendingHealthChannel,
 } from "../../Types/ServerSending/ServerSendingStatus";
 import { JSONObject } from "../../Types/JSON";
 import PartialEntity from "../../Types/Database/PartialEntity";
@@ -110,6 +110,9 @@ import crypto from "crypto";
 import Reauthentication from "../Utils/Reauthentication/Reauthentication";
 import { ReauthenticationPurpose } from "../../Types/Accounts/Reauthentication";
 import { ADMIN_UNVERIFIED_PHONE_NOT_ON_CLOUD_MESSAGE } from "../../Types/UserNotification/AdminPhoneVerificationPolicy";
+import NotificationGlobalConfigCacheGeneration, {
+  isNotificationGlobalConfigTouched,
+} from "../Utils/Notification/NotificationGlobalConfigCacheGeneration";
 
 // The server's two limits for each kind of resolved record (issue #6941).
 export interface ResolvedRecordRetentionLimitColumns {
@@ -1993,7 +1996,7 @@ export class Service extends DatabaseService<Model> {
    * with the settings before. Never fails the save it follows.
    */
   public async forgetServerSendingHealthOf(
-    channels: Array<ServerSendingChannel>,
+    channels: Array<ServerSendingHealthChannel>,
   ): Promise<void> {
     if (channels.length === 0) {
       return;
@@ -2860,12 +2863,27 @@ export class Service extends DatabaseService<Model> {
     }
 
     /*
-     * A channel's settings saved - email, SMS and calls, push: it starts
-     * again at untested, so a banner about the old settings goes, and the
-     * next send says how the new ones do.
+     * Notification provider credentials (SMTP, SendGrid, SES, Mailgun,
+     * Postmark, Resend, Twilio, Meta WhatsApp, Telegram) changed: invalidate
+     * Notification/Config's cached GlobalConfig row immediately in this
+     * process and across all replicas via CacheGenerations (Redis + Pub/Sub).
      */
-    const savedChannels: Array<ServerSendingChannel> =
-      ServerChannelSetup.getChannelsWrittenBy(onUpdate.updateBy.data);
+    if (isNotificationGlobalConfigTouched(onUpdate.updateBy.data)) {
+      await NotificationGlobalConfigCacheGeneration.bump();
+    }
+
+    /*
+     * A channel's settings saved - email, SMS and calls, push, WhatsApp,
+     * Telegram: it starts again at untested, so a banner or health finding
+     * about the old settings clears and the next send says how the new ones
+     * do.
+     */
+    const savedChannels: Array<ServerSendingHealthChannel> = [
+      ...ServerChannelSetup.getChannelsWrittenBy(onUpdate.updateBy.data),
+      ...ServerChannelSetup.getExtendedChannelsWrittenBy(
+        onUpdate.updateBy.data,
+      ),
+    ];
 
     if (savedChannels.length > 0) {
       try {

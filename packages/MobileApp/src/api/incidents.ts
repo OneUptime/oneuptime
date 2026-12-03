@@ -1,7 +1,12 @@
 import type { AxiosResponse } from "axios";
 import apiClient from "./client";
+import { isRefusedSelect } from "./refusedSelect";
 import { postFilteredList, type ListFilter } from "./recordFilters";
-import { getUnresolvedStateIds, toStateIdsQuery } from "../utils/resolvedState";
+import {
+  getResolvedStateIds,
+  getUnresolvedStateIds,
+  toStateIdsQuery,
+} from "../utils/resolvedState";
 import type {
   ListResponse,
   IncidentItem,
@@ -16,14 +21,21 @@ export async function fetchIncidents(
     skip?: number;
     limit?: number;
     unresolvedOnly?: boolean;
+    resolvedOnly?: boolean;
     // The list's filters, asked of the server (api/recordFilters.ts).
     filter?: ListFilter;
   } = {},
 ): Promise<ListResponse<IncidentItem>> {
-  const { skip = 0, limit = 20, unresolvedOnly = false, filter } = options;
+  const {
+    skip = 0,
+    limit = 20,
+    unresolvedOnly = false,
+    resolvedOnly = false,
+    filter,
+  } = options;
 
   const query: Record<string, unknown> = {};
-  if (unresolvedOnly) {
+  if (unresolvedOnly && !resolvedOnly) {
     /*
      * Open incidents: in a state that is not resolved by the project's
      * rule (utils/resolvedState). A state placed after Resolved is not
@@ -31,6 +43,10 @@ export async function fetchIncidents(
      */
     query.currentIncidentStateId = toStateIdsQuery(
       getUnresolvedStateIds(await fetchIncidentStates(projectId)),
+    );
+  } else if (resolvedOnly && !unresolvedOnly) {
+    query.currentIncidentStateId = toStateIdsQuery(
+      getResolvedStateIds(await fetchIncidentStates(projectId)),
     );
   }
 
@@ -119,29 +135,59 @@ export async function fetchIncidentById(
   projectId: string,
   incidentId: string,
 ): Promise<IncidentItem | null> {
-  const response: AxiosResponse = await apiClient.post(
-    "/api/incident/get-list?skip=0&limit=1",
-    {
-      query: { _id: incidentId },
-      select: {
-        _id: true,
-        title: true,
-        incidentNumber: true,
-        incidentNumberWithPrefix: true,
-        description: true,
-        rootCause: true,
-        declaredAt: true,
-        createdAt: true,
-        currentIncidentState: { _id: true, name: true, color: true },
-        incidentSeverity: { _id: true, name: true, color: true },
-        monitors: { _id: true, name: true },
+  const baseSelect: Record<string, unknown> = {
+    _id: true,
+    title: true,
+    incidentNumber: true,
+    incidentNumberWithPrefix: true,
+    description: true,
+    rootCause: true,
+    declaredAt: true,
+    createdAt: true,
+    currentIncidentState: { _id: true, name: true, color: true },
+    incidentSeverity: { _id: true, name: true, color: true },
+    monitors: { _id: true, name: true },
+  };
+
+  let response: AxiosResponse;
+  try {
+    response = await apiClient.post(
+      "/api/incident/get-list?skip=0&limit=1",
+      {
+        query: { _id: incidentId },
+        select: {
+          ...baseSelect,
+          remediationNotes: true,
+          incidentEpisodeId: true,
+          incidentEpisode: {
+            _id: true,
+            title: true,
+            episodeNumber: true,
+            episodeNumberWithPrefix: true,
+          },
+        },
+        sort: {},
       },
-      sort: {},
-    },
-    {
-      headers: { tenantid: projectId },
-    },
-  );
+      {
+        headers: { tenantid: projectId },
+      },
+    );
+  } catch (err: unknown) {
+    if (!isRefusedSelect(err)) {
+      throw err;
+    }
+    response = await apiClient.post(
+      "/api/incident/get-list?skip=0&limit=1",
+      {
+        query: { _id: incidentId },
+        select: baseSelect,
+        sort: {},
+      },
+      {
+        headers: { tenantid: projectId },
+      },
+    );
+  }
 
   /*
    * `null` for a row that is not there, and never `undefined`.
@@ -244,6 +290,20 @@ export async function changeIncidentState(
         projectId,
       },
     },
+    {
+      headers: { tenantid: projectId },
+    },
+  );
+}
+
+export async function updateIncidentRootCauseAndRemediation(
+  projectId: string,
+  incidentId: string,
+  data: { rootCause?: string; remediationNotes?: string },
+): Promise<void> {
+  await apiClient.put(
+    `/api/incident/${encodeURIComponent(incidentId)}`,
+    { data },
     {
       headers: { tenantid: projectId },
     },

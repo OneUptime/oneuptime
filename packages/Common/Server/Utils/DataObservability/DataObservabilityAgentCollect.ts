@@ -11,11 +11,13 @@ import AiResourceType from "../../../Types/ResourceAiAgent/AiResourceType";
 import {
   DATABASE_AGENT_MAX_COLUMNS,
   DATABASE_AGENT_MAX_TABLES,
+  DATABASE_AGENT_MIN_WORK_VERSION,
+  DATABASE_AGENT_SERVER_WIDE_WORK_VERSION,
   DATABASE_AGENT_STORES_PER_POLL,
-  DATABASE_AGENT_WORK_VERSION,
   DatabaseAgentDataObservabilityPosture,
   DatabaseAgentEngine,
   DatabaseAgentWork,
+  doesDatabaseAgentEngineSupportServerWide,
   isDatabaseAgentDatabaseName,
 } from "../../../Utils/DataObservability/DatabaseAgent/DatabaseAgentWork";
 import logger from "../Logger";
@@ -23,6 +25,7 @@ import DataCheckIngest from "./DataCheckIngest";
 import DataCheckPlanner, { DataCheckAgentPlan } from "./DataCheckPlanner";
 import {
   DATABASE_AGENT_KINDS,
+  DATABASE_AGENT_SERVER_WIDE_KINDS,
   getDatabaseAgentEngineOfKind,
   readAgentDataObservability,
 } from "./DataObservabilityDatabaseAgents";
@@ -63,7 +66,8 @@ export interface ClaimedAgentStore {
  * Whether a store may be handed to its Database Agent now, over the aliases
  * `ds` (the DataStore) and `p` (its Project): watched, in Data
  * Observability, not archived, of a kind an agent reads, with the database
- * to read named, of a served project.
+ * to read named (or omitted for MySQL/MariaDB server-wide discovery, #11799),
+ * of a served project.
  */
 export const AGENT_TABLE_HEALTH_COLLECTABLE_SQL: string = [
   `ds."deletedAt" IS NULL`,
@@ -71,8 +75,7 @@ export const AGENT_TABLE_HEALTH_COLLECTABLE_SQL: string = [
   `ds."tableHealthRemovedAt" IS NULL`,
   `ds."isArchived" = false`,
   `ds."kind" = ANY($3::text[])`,
-  `ds."tableHealthDatabaseName" IS NOT NULL`,
-  `ds."tableHealthDatabaseName" <> ''`,
+  `(ds."kind" = ANY($8::text[]) OR (ds."tableHealthDatabaseName" IS NOT NULL AND ds."tableHealthDatabaseName" <> ''))`,
   `p."deletedAt" IS NULL`,
   `p."isBlocked" = false`,
   `(p."paymentProviderSubscriptionStatus" IS NULL OR p."paymentProviderSubscriptionStatus" = ANY($5::text[]))`,
@@ -130,6 +133,7 @@ export async function claimDueTableHealthStoresForAgent(data: {
       SubscriptionStatusUtil.getActiveSubscriptionStatuses(),
       Math.floor(data.limit),
       OneUptimeDate.addRemoveMinutes(now, TABLE_HEALTH_CLAIM_IN_MINUTES),
+      [...DATABASE_AGENT_SERVER_WIDE_KINDS],
     ],
   );
 
@@ -146,18 +150,29 @@ export function buildDatabaseAgentWork(
     store.kind,
   );
 
-  if (
-    !store.id ||
-    !engine ||
-    !isDatabaseAgentDatabaseName(store.tableHealthDatabaseName)
-  ) {
+  if (!store.id || !engine) {
+    return null;
+  }
+
+  const rawName: string = (store.tableHealthDatabaseName || "").trim();
+  let databaseName: string | null;
+
+  if (!rawName) {
+    if (!doesDatabaseAgentEngineSupportServerWide(engine)) {
+      return null;
+    }
+
+    databaseName = null;
+  } else if (isDatabaseAgentDatabaseName(rawName)) {
+    databaseName = rawName;
+  } else {
     return null;
   }
 
   return {
     dataStoreId: store.id.toString(),
     engine,
-    databaseName: store.tableHealthDatabaseName,
+    databaseName,
     maxTables: DATABASE_AGENT_MAX_TABLES,
     maxColumns: DATABASE_AGENT_MAX_COLUMNS,
     exclusions: (store.scanExclusions || []).filter(
@@ -205,7 +220,7 @@ export function getAgentDataObservability(
 
   if (
     !posture?.isOn ||
-    posture.workVersion < DATABASE_AGENT_WORK_VERSION ||
+    posture.workVersion < DATABASE_AGENT_MIN_WORK_VERSION ||
     !posture.engine
   ) {
     return null;
@@ -281,6 +296,22 @@ export default class DataObservabilityAgentCollect {
         await TableHealthIngest.recordFailure({
           storeId: store.id,
           error: `The Database Agent of this database's server reads ${posture.engine === "mysql" ? "MySQL" : "PostgreSQL"} databases, and this database is ${store.kind}. Choose the agent of the server it is on.`,
+        });
+        continue;
+      }
+
+      const isServerWide: boolean =
+        doesDatabaseAgentEngineSupportServerWide(engine) &&
+        !(store.tableHealthDatabaseName || "").trim();
+
+      if (
+        isServerWide &&
+        posture.workVersion < DATABASE_AGENT_SERVER_WIDE_WORK_VERSION
+      ) {
+        await TableHealthIngest.recordFailure({
+          storeId: store.id,
+          error:
+            "This Database Agent is too old to read every database on a MySQL server at once. Update it by running its install.sh again, or name one database in this database's Settings.",
         });
         continue;
       }

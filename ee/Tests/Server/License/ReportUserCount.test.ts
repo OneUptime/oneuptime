@@ -364,7 +364,10 @@ describe("EnterpriseLicense:ReportUserCount", () => {
 
       expect(
         (apiPost.mock.calls[0]![0] as JSONObject)["options"] as JSONObject,
-      ).toEqual({ sameServerRedirectsOnly: true });
+      ).toEqual({
+        sameServerRedirectsOnly: true,
+        timeout: 15_000,
+      });
     });
 
     it("sends the key, the seat count, this instance's identity and its version", async () => {

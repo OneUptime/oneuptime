@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "@jest/globals";
 import "@testing-library/jest-dom";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import * as React from "react";
 
 jest.mock(
@@ -137,5 +137,37 @@ describe("GuidedSetupSummaryCard", () => {
 
     expect(screen.queryByText("What next")).toBeNull();
     expect(screen.queryByTestId("guided-setup-back-to-setup")).toBeNull();
+  });
+
+  test("renders a warm dismissible completion celebration banner without altering the summary header (#11991)", () => {
+    render(
+      <GuidedSetupSummaryCard
+        title="All set."
+        titleDataTestId="guided-setup-summary-title"
+        rows={[
+          {
+            key: "only",
+            label: "Status",
+            value: "Ready",
+          },
+        ]}
+        nextTitle="What next"
+        nextLinks={[]}
+        actions={<button type="button">Start over</button>}
+      />,
+    );
+
+    const celebration: HTMLElement = screen.getByTestId(
+      "guided-setup-celebration",
+    );
+    expect(celebration).toBeInTheDocument();
+    expect(celebration.className).toContain("ou-animate-panel-in");
+    expect(celebration).toHaveTextContent("Setup complete");
+
+    fireEvent.click(screen.getByTestId("guided-setup-celebration-dismiss"));
+    expect(screen.queryByTestId("guided-setup-celebration")).toBeNull();
+    expect(screen.getByTestId("guided-setup-summary-title")).toHaveTextContent(
+      "All set.",
+    );
   });
 });

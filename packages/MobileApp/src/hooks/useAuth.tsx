@@ -1,12 +1,13 @@
 import React, {
-  createContext,
   useContext,
   useState,
   useEffect,
   useCallback,
+  useMemo,
+  useRef,
   ReactNode,
 } from "react";
-import { getTokens } from "../storage/keychain";
+import { getCachedAccessToken, getTokens } from "../storage/keychain";
 import { getServerUrl } from "../storage/serverUrl";
 import {
   login as apiLogin,
@@ -15,9 +16,13 @@ import {
   verifyBackupCode as apiVerifyBackupCode,
   verifyTotpEnrolment as apiVerifyTotpEnrolment,
   LoginResponse,
-  TwoFactorMethod,
 } from "../api/auth";
+import { fetchCurrentUserProfile } from "../api/userProfile";
 import { setOnAuthFailure } from "../api/client";
+import {
+  getUserFromToken,
+  type CurrentUserFromToken,
+} from "../auth/currentUser";
 import type { SessionEndReason } from "../auth/sessionEnded";
 import { clearPersistedQueryCache } from "../api/queryClient";
 import { clearOfflineMutationQueue } from "../api/offlineMutationQueue";
@@ -36,8 +41,14 @@ import {
   completeSsoLoginFromUrl,
   type CompleteSsoLoginOutcome,
 } from "../sso/session";
+import {
+  clearLastSsoSignInUser,
+  consumeLastSsoSignInUser,
+} from "../sso/ssoUserCache";
+import type { SsoCallbackUser } from "../sso/callbackUrl";
 import { clearAllSsoDenials } from "../sso/ssoDenials";
 import { clearAllProjectPermissions } from "../api/projectPermissions";
+import { clearPendingDeepLink } from "../navigation/deepLinking";
 import {
   signInWithPasskey,
   discardPasskeySession,
@@ -50,131 +61,13 @@ import {
 } from "../passkeys/enrol";
 import { isPasskeyEnrolmentAvailable } from "../passkeys/enrolment";
 import { Platform } from "react-native";
+import {
+  AuthContext,
+  type AuthContextValue,
+  type PendingTwoFactor,
+} from "./authContext";
 
-/**
- * A password step that succeeded and is waiting on a second factor.
- *
- * IT HOLDS THE PASSWORD, and that is why it lives here rather than in
- * navigation params. Every identity verify route re-submits the email and
- * password -- there is no session until the second step completes, so there is
- * nothing else to authenticate them with -- and React Navigation params are
- * serialized into navigation state, which is persisted, restored and logged by
- * developer tooling. This object is in memory, is never written to storage,
- * and is dropped the moment the login finishes or is abandoned.
- */
-export interface PendingTwoFactor {
-  email: string;
-  password: string;
-
-  /* The factors the challenge screen can offer. */
-  totpAuthList: Array<TwoFactorMethod>;
-  webAuthnList: Array<TwoFactorMethod>;
-
-  /*
-   * Unused recovery codes, or null for "the server did not say". Null is not
-   * zero: zero is what makes the app tell the user they have no way in.
-   */
-  backupCodeCount: number | null;
-
-  /* Set instead of the lists when the account is being forced to enrol. */
-  enrolment?: {
-    twoFactorAuthId: string;
-    twoFactorOtpUrl: string;
-    /*
-     * Whether a passkey is offered beside the authenticator app (#9817):
-     * the server offers one, it is reached over HTTPS, and this phone's
-     * browser makes passkeys (passkeys/enrolment). Decided once, at the
-     * password step, where the server's address is at hand.
-     */
-    canEnrolPasskey: boolean;
-  };
-}
-
-interface AuthContextValue {
-  isAuthenticated: boolean;
-  isLoading: boolean;
-  needsServerUrl: boolean;
-  user: LoginResponse["user"] | null;
-  login: (email: string, password: string) => Promise<LoginResponse>;
-  /*
-   * Sign in with a passkey, in the phone's browser. `keepsPendingSignIn`:
-   * started from a password's second step (#9817), whose challenge stays
-   * until the passkey has signed the person in - so a canceled passkey
-   * leaves them on the challenge they were on.
-   */
-  loginWithPasskey: (
-    options: PasskeySignInOptions & { keepsPendingSignIn?: boolean },
-  ) => Promise<LoginResponse | null>;
-  logout: () => Promise<void>;
-  setNeedsServerUrl: (value: boolean) => void;
-  setIsAuthenticated: (value: boolean) => void;
-
-  /*
-   * Why the server ended the last session, when it said why: its length or
-   * its idle timeout (auth/sessionEnded, issue #8381). The sign-in screen
-   * says it above the form. Null after any other end - a sign-out, a
-   * session signed out elsewhere - and from the next sign-in on.
-   */
-  sessionEndReason: SessionEndReason | null;
-
-  /* The challenge in flight, or null when there is not one. */
-  pendingTwoFactor: PendingTwoFactor | null;
-
-  /*
-   * Recovery codes waiting to be shown exactly once, in plaintext.
-   *
-   * Here rather than in navigation params for the same reason the password is:
-   * these are sign-in credentials, and navigation params are serialized into
-   * navigation state that tooling reads and persists. In memory, dropped the
-   * moment the user acknowledges them.
-   */
-  pendingBackupCodes: Array<string> | null;
-
-  /* Hand a freshly minted set to the screen that will display it. */
-  showBackupCodes: (codes: Array<string>) => void;
-
-  /*
-   * The id of a user whose sign-in is finished but held for one more screen.
-   * `user` is deliberately still null at that point -- publishing it is what
-   * swaps the navigator -- so the held screens read the id from here.
-   */
-  pendingLoginUserId: string | null;
-
-  /* Abandon it -- "sign in as a different user" from a challenge screen. */
-  cancelTwoFactor: () => void;
-
-  verifyTotpAuth: (data: {
-    twoFactorAuthId: string;
-    code: string;
-  }) => Promise<LoginResponse>;
-  verifyBackupCode: (data: { backupCode: string }) => Promise<LoginResponse>;
-  verifyTotpEnrolment: (data: { code: string }) => Promise<LoginResponse>;
-
-  /*
-   * Finish that setup with a passkey instead (#9817, passkeys/enrol): in the
-   * phone's browser, then saved with the password the challenge holds. On
-   * "enrolled" the session is stored and the second step settled as the
-   * authenticator app's is; "unsupported" means this browser cannot make
-   * one, and the authenticator app is the way.
-   */
-  enrolPasskey: (
-    options: PasskeyEnrolmentOptions,
-  ) => Promise<PasskeyEnrolmentOutcome>;
-
-  /*
-   * Finish a login that was held back for one more screen -- the codes the
-   * enrolment minted, or the offer to mint some. Kept separate from the verify
-   * calls because the SESSION already exists by then: the tokens are stored
-   * and the server considers the user signed in. All this does is let the app
-   * navigate, which is what must not happen while a set of show-once codes is
-   * still on screen.
-   */
-  completePendingLogin: () => void;
-}
-
-const AuthContext: React.Context<AuthContextValue | undefined> = createContext<
-  AuthContextValue | undefined
->(undefined);
+export type { AuthContextValue, PendingTwoFactor };
 
 /*
  * Whether a required setup may offer a passkey beside the authenticator app
@@ -228,6 +121,14 @@ export function AuthProvider({
    * else, ever.
    */
   const [heldUser, setHeldUser] = useState<LoginResponse["user"] | null>(null);
+  const heldUserRef: React.MutableRefObject<LoginResponse["user"] | null> =
+    useRef<LoginResponse["user"] | null>(null);
+
+  const updateHeldUser: (next: LoginResponse["user"] | null) => void =
+    useCallback((next: LoginResponse["user"] | null): void => {
+      heldUserRef.current = next;
+      setHeldUser(next);
+    }, []);
 
   const [pendingBackupCodes, setPendingBackupCodes] =
     useState<Array<string> | null>(null);
@@ -278,7 +179,28 @@ export function AuthProvider({
             await completeSsoLoginFromUrl(launchCallbackUrl);
 
           if (completed.status === "success") {
+            const ssoUser: SsoCallbackUser | null = consumeLastSsoSignInUser();
+            if (ssoUser) {
+              setUser({
+                _id: ssoUser.userId,
+                email: ssoUser.email,
+                name: ssoUser.name,
+                isMasterAdmin: ssoUser.isMasterAdmin,
+              });
+            } else {
+              const restoredFromToken: CurrentUserFromToken | null =
+                getUserFromToken(
+                  typeof getCachedAccessToken === "function"
+                    ? getCachedAccessToken()
+                    : null,
+                );
+              if (restoredFromToken) {
+                setUser(restoredFromToken);
+              }
+            }
             setIsAuthenticated(true);
+            await getSsoTokens();
+            await getGlobalSsoToken();
             setIsLoading(false);
             return;
           }
@@ -287,6 +209,11 @@ export function AuthProvider({
         const tokens: { accessToken: string; refreshToken: string } | null =
           await getTokens();
         if (tokens?.accessToken) {
+          const restoredFromToken: CurrentUserFromToken | null =
+            getUserFromToken(tokens.accessToken);
+          if (restoredFromToken) {
+            setUser(restoredFromToken);
+          }
           setIsAuthenticated(true);
         }
 
@@ -307,9 +234,113 @@ export function AuthProvider({
     };
   }, []);
 
+  /*
+   * Hydrate the signed-in responder's name, email, and timezone on every
+   * authenticated session (cold starts, SSO/OAuth logins, and token restores):
+   * seed immediately from any SSO user payload or JWT claims, then enrich
+   * best-effort from `/api/user/:id/get-item`.
+   */
+  useEffect((): (() => void) | undefined => {
+    if (!isAuthenticated) {
+      return undefined;
+    }
+
+    let cancelled: boolean = false;
+
+    const hydrateProfile: () => Promise<void> = async (): Promise<void> => {
+      const ssoUser: SsoCallbackUser | null = consumeLastSsoSignInUser();
+      let tokenUser: CurrentUserFromToken | null = getUserFromToken(
+        typeof getCachedAccessToken === "function"
+          ? getCachedAccessToken()
+          : null,
+      );
+
+      if (!tokenUser && !ssoUser) {
+        const stored: { accessToken: string } | null = await getTokens().catch(
+          (): null => {
+            return null;
+          },
+        );
+        tokenUser = getUserFromToken(stored?.accessToken ?? null);
+      }
+
+      if (cancelled) {
+        return;
+      }
+
+      const seeded: LoginResponse["user"] | null = ssoUser
+        ? {
+            _id: ssoUser.userId,
+            email: ssoUser.email || tokenUser?.email || "",
+            name: ssoUser.name || tokenUser?.name || "",
+            isMasterAdmin: ssoUser.isMasterAdmin,
+            ...(tokenUser?.timezone ? { timezone: tokenUser.timezone } : {}),
+          }
+        : tokenUser;
+
+      if (seeded) {
+        setUser(
+          (
+            current: LoginResponse["user"] | null,
+          ): LoginResponse["user"] | null => {
+            if (!current) {
+              return seeded;
+            }
+            return {
+              ...seeded,
+              ...current,
+              name: current.name || seeded.name,
+              email: current.email || seeded.email,
+              timezone: current.timezone || seeded.timezone,
+            };
+          },
+        );
+      }
+
+      const targetUserId: string | undefined = seeded?._id;
+      if (!targetUserId) {
+        return;
+      }
+
+      const fetched: Partial<LoginResponse["user"]> | null =
+        await fetchCurrentUserProfile(targetUserId);
+
+      if (cancelled || !fetched) {
+        return;
+      }
+
+      setUser(
+        (
+          current: LoginResponse["user"] | null,
+        ): LoginResponse["user"] | null => {
+          const base: LoginResponse["user"] = current ??
+            seeded ?? {
+              _id: targetUserId,
+              email: "",
+              name: "",
+              isMasterAdmin: false,
+            };
+          return {
+            ...base,
+            ...(fetched.name ? { name: fetched.name } : {}),
+            ...(fetched.email ? { email: fetched.email } : {}),
+            ...(fetched.timezone ? { timezone: fetched.timezone } : {}),
+          };
+        },
+      );
+    };
+
+    void hydrateProfile();
+
+    return (): void => {
+      cancelled = true;
+    };
+  }, [isAuthenticated]);
+
   // Register auth failure handler for 401 interceptor
   useEffect((): void => {
     setOnAuthFailure((reason: SessionEndReason | null): void => {
+      clearLastSsoSignInUser();
       setIsAuthenticated(false);
       setUser(null);
 
@@ -343,8 +374,16 @@ export function AuthProvider({
       clearPersistedQueryCache();
       clearOfflineMutationQueue();
 
-      // And what the departing person may do, for the same reason.
+      /*
+       * Clear SSO tokens, denials, permissions, and deferred deep links so a
+       * subsequent user on a shared handset cannot inherit them.
+       */
+      void clearAllSsoTokens().catch((): void => {
+        // Best-effort disk wipe; in-memory SSO caches are cleared synchronously.
+      });
+      clearAllSsoDenials();
       clearAllProjectPermissions();
+      clearPendingDeepLink();
     });
   }, []);
 
@@ -363,7 +402,7 @@ export function AuthProvider({
          * back to this screen, including the ones nobody has thought of yet.
          */
         setPendingTwoFactor(null);
-        setHeldUser(null);
+        updateHeldUser(null);
         setPendingBackupCodes(null);
 
         const response: LoginResponse = await apiLogin(email, password);
@@ -417,7 +456,7 @@ export function AuthProvider({
     ): Promise<LoginResponse | null> => {
       const forgetPendingSignIn: () => void = (): void => {
         setPendingTwoFactor(null);
-        setHeldUser(null);
+        updateHeldUser(null);
         setPendingBackupCodes(null);
       };
 
@@ -442,9 +481,9 @@ export function AuthProvider({
 
   const cancelTwoFactor: () => void = useCallback((): void => {
     setPendingTwoFactor(null);
-    setHeldUser(null);
+    updateHeldUser(null);
     setPendingBackupCodes(null);
-  }, []);
+  }, [updateHeldUser]);
 
   /*
    * What every second step funnels through.
@@ -477,7 +516,7 @@ export function AuthProvider({
 
       setPendingTwoFactor(null);
 
-      setHeldUser(response.user);
+      updateHeldUser(response.user);
 
       if (response.backupCodes && response.backupCodes.length > 0) {
         setPendingBackupCodes(response.backupCodes);
@@ -502,15 +541,13 @@ export function AuthProvider({
      */
     setPendingBackupCodes(null);
 
-    setHeldUser((current: LoginResponse["user"] | null) => {
-      if (current) {
-        setUser(current);
-        setIsAuthenticated(true);
-      }
-
-      return null;
-    });
-  }, []);
+    const current: LoginResponse["user"] | null = heldUserRef.current;
+    updateHeldUser(null);
+    if (current) {
+      setUser(current);
+      setIsAuthenticated(true);
+    }
+  }, [updateHeldUser]);
 
   const verifyTotpAuth: (data: {
     twoFactorAuthId: string;
@@ -651,11 +688,13 @@ export function AuthProvider({
      */
     clearPersistedQueryCache();
     clearOfflineMutationQueue();
+    clearPendingDeepLink();
+    clearLastSsoSignInUser();
 
     setIsAuthenticated(false);
     setUser(null);
     setPendingTwoFactor(null);
-    setHeldUser(null);
+    updateHeldUser(null);
     setPendingBackupCodes(null);
 
     /*
@@ -666,33 +705,52 @@ export function AuthProvider({
     setSessionEndReason(null);
   }, []);
 
+  const contextValue: AuthContextValue = useMemo((): AuthContextValue => {
+    return {
+      isAuthenticated,
+      isLoading,
+      needsServerUrl,
+      user,
+      login,
+      loginWithPasskey,
+      logout,
+      setNeedsServerUrl,
+      setIsAuthenticated,
+      sessionEndReason,
+      pendingTwoFactor,
+      pendingBackupCodes,
+      showBackupCodes,
+      pendingLoginUserId: heldUser?._id || null,
+      cancelTwoFactor,
+      verifyTotpAuth,
+      verifyBackupCode,
+      verifyTotpEnrolment,
+      enrolPasskey,
+      completePendingLogin,
+    };
+  }, [
+    isAuthenticated,
+    isLoading,
+    needsServerUrl,
+    user,
+    login,
+    loginWithPasskey,
+    logout,
+    sessionEndReason,
+    pendingTwoFactor,
+    pendingBackupCodes,
+    showBackupCodes,
+    heldUser,
+    cancelTwoFactor,
+    verifyTotpAuth,
+    verifyBackupCode,
+    verifyTotpEnrolment,
+    enrolPasskey,
+    completePendingLogin,
+  ]);
+
   return (
-    <AuthContext.Provider
-      value={{
-        isAuthenticated,
-        isLoading,
-        needsServerUrl,
-        user,
-        login,
-        loginWithPasskey,
-        logout,
-        setNeedsServerUrl,
-        setIsAuthenticated,
-        sessionEndReason,
-        pendingTwoFactor,
-        pendingBackupCodes,
-        showBackupCodes,
-        pendingLoginUserId: heldUser?._id || null,
-        cancelTwoFactor,
-        verifyTotpAuth,
-        verifyBackupCode,
-        verifyTotpEnrolment,
-        enrolPasskey,
-        completePendingLogin,
-      }}
-    >
-      {children}
-    </AuthContext.Provider>
+    <AuthContext.Provider value={contextValue}>{children}</AuthContext.Provider>
   );
 }
 

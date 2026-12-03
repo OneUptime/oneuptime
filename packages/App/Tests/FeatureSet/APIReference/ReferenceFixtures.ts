@@ -258,12 +258,36 @@ export const PAGE_FIXTURES: Record<string, PageFixture> = {
   introduction: {
     page: "introduction",
     slug: "introduction",
-    pageData: { featuredResources: FIXTURE_RESOURCES },
+    pageData: {
+      featuredResources: FIXTURE_RESOURCES,
+      apiBaseUrl: "https://oneuptime.com/api",
+      quickstartExamples: fixtureCodeExamples({
+        query: {},
+        select: { _id: true, name: true },
+        limit: 10,
+        skip: 0,
+      }),
+      quickstartResponse: JSON.stringify(
+        {
+          data: [{ _id: "monitor-id", name: "Production API" }],
+          count: 1,
+          skip: 0,
+          limit: 10,
+        },
+        null,
+        2,
+      ),
+    },
   },
   authentication: {
     page: "authentication",
     slug: "authentication",
-    pageData: {},
+    pageData: {
+      hostUrl: "https://oneuptime.com",
+      authExamples: fixtureCodeExamples({
+        select: { name: true, monitorType: true },
+      }),
+    },
   },
   pagination: {
     page: "pagination",
@@ -339,12 +363,41 @@ export const DATA_TYPE_PAGE: PageFixture = {
     values: [],
     jsonExample: '{ "_type": "MonitorSteps", "value": {} }',
     relatedTypes: [],
-    typeHierarchy: [],
+    typeHierarchy: [
+      { name: "MonitorSteps", path: "monitor-steps" },
+      { name: "MonitorStep", path: "monitor-step" },
+    ],
     propertyCount: 1,
     valueCount: 0,
     jsonWrapperType: "MonitorSteps",
     jsonWrapperKeys: ["value"],
   },
+};
+
+export const DATA_TYPES_GUIDE_PAGE: PageFixture = {
+  page: "data-types",
+  slug: "data-types",
+  pageData: Object.fromEntries(
+    [
+      "select",
+      "sort",
+      "sortThroughRelation",
+      "equalTo",
+      "notEqualTo",
+      "equalToOrNull",
+      "isNull",
+      "notNull",
+      "greaterThan",
+      "greaterThanOrEqual",
+      "greaterThanOrNull",
+      "lessThan",
+      "lessThanOrEqual",
+      "lessThanOrNull",
+      "includes",
+    ].map((sample: string): [string, string] => {
+      return [`${sample}Code`, '{ "query": {} }'];
+    }),
+  ),
 };
 
 export interface RenderOptions {

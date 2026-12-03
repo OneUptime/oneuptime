@@ -23,11 +23,14 @@ import {
   TABLE_DRAG_HANDLE_CELL_CLASS_NAME,
   TABLE_END_FILLER_BODY_CELL_CLASS_NAME,
   TABLE_END_FILLER_TEST_ID,
+  TABLE_MOBILE_ACTIVE_ROW_CLASS_NAME,
   TABLE_MOBILE_FIELD_CLASS_NAME,
   TABLE_MOBILE_FIELD_NAME_CLASS_NAME,
   TABLE_MOBILE_FIELD_VALUE_CLASS_NAME,
   TABLE_MOBILE_ROW_CLASS_NAME,
   TABLE_MOBILE_SELECTED_ROW_CLASS_NAME,
+  TABLE_ACTIVE_ROW_CLASS_NAME,
+  TABLE_ACTIVE_SELECTED_ROW_CLASS_NAME,
   TABLE_ROW_CLASS_NAME,
   TABLE_CARD_ROW_NOTE_CLASS_NAME,
   TABLE_ROW_LIT_CLASS_NAME,
@@ -78,7 +81,7 @@ import {
   getPhoneNumbersOfValue,
   getPhoneNumberValueText,
 } from "../../../Types/PhoneNumberDirection";
-import React, { ReactElement, useState } from "react";
+import React, { ReactElement, useRef, useState } from "react";
 import useIsBelowWidth, {
   PHONE_BELOW_WIDTH_IN_PX,
 } from "../../Utils/UseIsBelowWidth";
@@ -148,9 +151,31 @@ export interface ComponentProps<T extends GenericObject> {
 
   // bulk actions
   isBulkActionsEnabled?: undefined | boolean;
-  onItemSelected?: undefined | ((item: T) => void);
-  onItemDeselected?: undefined | ((item: T) => void);
+  onItemSelected?:
+    | undefined
+    | ((
+        item: T,
+        options?: {
+          shiftKey?: boolean | undefined;
+          rowIndex?: number | undefined;
+        },
+      ) => void);
+  onItemDeselected?:
+    | undefined
+    | ((
+        item: T,
+        options?: {
+          shiftKey?: boolean | undefined;
+          rowIndex?: number | undefined;
+        },
+      ) => void);
   isItemSelected?: boolean | undefined;
+  /*
+   * Keyboard active-row highlight (j/k navigation) and this row's index in the
+   * visible page, used for Shift+Click range selection.
+   */
+  isActiveRow?: boolean | undefined;
+  rowIndex?: number | undefined;
   /*
    * FALSE locks this row's checkbox. Defaulted true by the caller, so a table
    * that says nothing about selectability keeps behaving exactly as before.
@@ -334,6 +359,9 @@ const TableRow: TableRowFunction = <T extends GenericObject>(
    */
   const isClickable: boolean = Boolean(props.rowProps?.onClick);
 
+  const lastBulkShiftKeyRef: React.MutableRefObject<boolean> =
+    useRef<boolean>(false);
+
   /*
    * The bulk-select box, identical on the mobile card and the desktop row. It is
    * one function rather than two copies because the two used to drift: the
@@ -351,15 +379,27 @@ const TableRow: TableRowFunction = <T extends GenericObject>(
             ? props.itemSelectLabel
             : props.itemNotSelectableReason || props.itemSelectLabel
         }
+        onClick={(event: React.MouseEvent<HTMLInputElement>) => {
+          lastBulkShiftKeyRef.current = event.shiftKey;
+        }}
         onChange={(value: boolean) => {
+          const shiftKey: boolean = lastBulkShiftKeyRef.current;
+          lastBulkShiftKeyRef.current = false;
+
           if (!isItemSelectable) {
             return;
           }
 
           if (value) {
-            props.onItemSelected?.(props.item);
+            props.onItemSelected?.(props.item, {
+              shiftKey: shiftKey,
+              rowIndex: props.rowIndex,
+            });
           } else {
-            props.onItemDeselected?.(props.item);
+            props.onItemDeselected?.(props.item, {
+              shiftKey: shiftKey,
+              rowIndex: props.rowIndex,
+            });
           }
         }}
       />
@@ -705,10 +745,17 @@ const TableRow: TableRowFunction = <T extends GenericObject>(
             {...props.rowProps}
             {...provided?.draggableProps}
             ref={provided?.innerRef}
+            data-selected={props.isItemSelected ? "true" : undefined}
+            data-active-row={props.isActiveRow ? "true" : undefined}
+            aria-selected={props.isActiveRow ? "true" : undefined}
             className={[
               props.isItemSelected
-                ? TABLE_MOBILE_SELECTED_ROW_CLASS_NAME
-                : TABLE_MOBILE_ROW_CLASS_NAME,
+                ? props.isActiveRow
+                  ? `${TABLE_MOBILE_SELECTED_ROW_CLASS_NAME} ${TABLE_ACTIVE_SELECTED_ROW_CLASS_NAME}`
+                  : TABLE_MOBILE_SELECTED_ROW_CLASS_NAME
+                : props.isActiveRow
+                  ? TABLE_MOBILE_ACTIVE_ROW_CLASS_NAME
+                  : TABLE_MOBILE_ROW_CLASS_NAME,
               isClickable
                 ? `${TABLE_CLICKABLE_ROW_CLASS_NAME} active:bg-gray-100`
                 : "",
@@ -982,8 +1029,12 @@ const TableRow: TableRowFunction = <T extends GenericObject>(
       ? ` ${TABLE_ROW_RULE_CLASS_NAME}`
       : "";
     const rowClassName: string = props.isItemSelected
-      ? TABLE_SELECTED_ROW_CLASS_NAME
-      : TABLE_ROW_CLASS_NAME;
+      ? props.isActiveRow
+        ? `${TABLE_SELECTED_ROW_CLASS_NAME} ${TABLE_ACTIVE_SELECTED_ROW_CLASS_NAME}`
+        : TABLE_SELECTED_ROW_CLASS_NAME
+      : props.isActiveRow
+        ? TABLE_ACTIVE_ROW_CLASS_NAME
+        : TABLE_ROW_CLASS_NAME;
 
     // Desktop view: render as table row
     return (
@@ -995,9 +1046,11 @@ const TableRow: TableRowFunction = <T extends GenericObject>(
           style={rowStyle}
           ref={provided?.innerRef}
           data-selected={props.isItemSelected ? "true" : undefined}
+          data-active-row={props.isActiveRow ? "true" : undefined}
+          aria-selected={props.isActiveRow ? "true" : undefined}
           className={[
             rowClassName,
-            isNoteRowLit && !props.isItemSelected
+            isNoteRowLit && !props.isItemSelected && !props.isActiveRow
               ? TABLE_ROW_LIT_CLASS_NAME
               : "",
             isClickable ? TABLE_CLICKABLE_ROW_CLASS_NAME : "",

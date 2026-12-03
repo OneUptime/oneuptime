@@ -343,6 +343,8 @@ describe("which columns record a person doing something", () => {
        * each row an update made in a project really changes; no request
        * chooses it (Types/Database/RecordActor).
        */
+      // Who edited a postmortem's live document last (#12071).
+      "lastEdited",
       "lastModified",
       /*
        * SecurityBlock.liftedByUserId: who lifted a block of the blocklist
@@ -396,6 +398,12 @@ describe("which columns record a person doing something", () => {
       "projectCreated",
       "projectDeleted",
       "requested",
+      /*
+       * IncidentPostmortemComment.resolvedByUserId: who resolved a thread of
+       * comments on a postmortem (#12073). The comment service stamps it from
+       * the caller as the thread is resolved; no request chooses it.
+       */
+      "resolved",
       /*
        * Workflow.runAsGivenByUserId: the person whose permissions a workflow
        * that runs as more than Default runs with - whoever last chose its

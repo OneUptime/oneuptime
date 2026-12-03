@@ -15,6 +15,8 @@ import Express, {
 import logger from "Common/Server/Utils/Logger";
 import PcapFile from "Common/Server/Utils/PacketCapture/PcapFile";
 import Response from "Common/Server/Utils/Response";
+import ProbePendingWorkHints from "Common/Server/Utils/Probe/ProbePendingWorkHints";
+import { ProbePendingWorkFeature } from "Common/Types/Probe/ProbePendingWork";
 import BadDataException from "Common/Types/Exception/BadDataException";
 import { JSONArray, JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
@@ -280,6 +282,14 @@ router.post(
               limit: limit,
             })
           : [];
+
+      if (limit > 0) {
+        ProbePendingWorkHints.recordPollOutcome(
+          probeId,
+          ProbePendingWorkFeature.PacketCaptures,
+          claimed.length > 0 || stopIds.length > 0,
+        ).catch(() => {});
+      }
 
       const jobs: Array<PacketCaptureJob> = [];
 

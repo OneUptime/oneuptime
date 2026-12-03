@@ -16,7 +16,9 @@ import {
   within,
 } from "@testing-library/react";
 import React from "react";
-import ToastRegion from "../../../../UI/Components/Toast/ToastRegion";
+import ToastRegion, {
+  TOAST_EXIT_DURATION_IN_MS,
+} from "../../../../UI/Components/Toast/ToastRegion";
 import Toast, { SUCCESS_DURATION_IN_MS } from "../../../../UI/Utils/Toast";
 
 /*
@@ -238,12 +240,120 @@ describe("ToastRegion", () => {
       Toast.success("Changes saved");
     });
 
-    // Theme.css plays ou-animate-pop-in under prefers-reduced-motion: no-preference only.
+    // Theme.css plays ou-animate-toast-in under prefers-reduced-motion: no-preference only.
     expect(screen.getByTestId("toast").className).toContain(
-      "ou-animate-pop-in",
+      "ou-animate-toast-in",
     );
     expect(screen.getByTestId("toast").className).not.toMatch(
       /(^|\s)(animate-|transition-all)/,
     );
+  });
+
+  test("renders a 2px CSS countdown bar that pauses while hovered or focused, and omits it on errors", () => {
+    render(<ToastRegion />);
+
+    act(() => {
+      Toast.success("Changes saved");
+      Toast.error("Couldn't save.");
+    });
+
+    const progress: HTMLElement = screen.getByTestId("toast-progress");
+    expect(progress).toHaveClass("ou-toast-progress", "h-0.5", "bg-green-500");
+    expect(progress).toHaveAttribute("aria-hidden", "true");
+    expect(progress.style.animationDuration).toBe(
+      `${SUCCESS_DURATION_IN_MS}ms`,
+    );
+    expect(progress.style.animationPlayState).toBe("running");
+
+    const statusToast: HTMLElement = within(
+      screen.getByTestId("toast-region-status"),
+    ).getByTestId("toast");
+    fireEvent.mouseEnter(statusToast);
+    expect(screen.getByTestId("toast-progress").style.animationPlayState).toBe(
+      "paused",
+    );
+
+    fireEvent.mouseLeave(statusToast);
+    expect(screen.getByTestId("toast-progress").style.animationPlayState).toBe(
+      "running",
+    );
+
+    fireEvent.focus(within(statusToast).getByTestId("toast-dismiss"));
+    expect(screen.getByTestId("toast-progress").style.animationPlayState).toBe(
+      "paused",
+    );
+
+    // Persistent errors have no countdown bar and carry a subtle semantic red border.
+    const errorToast: HTMLElement = within(
+      screen.getByTestId("toast-region-errors"),
+    ).getByTestId("toast");
+    expect(within(errorToast).queryByTestId("toast-progress")).toBeNull();
+    expect(errorToast).toHaveClass("border-red-200");
+    expect(statusToast).toHaveClass("border-gray-200");
+  });
+
+  test("dismiss button provides a touch-friendly 44px hit target and hover ground", () => {
+    render(<ToastRegion />);
+
+    act(() => {
+      Toast.success("Changes saved");
+    });
+
+    const dismiss: HTMLElement = screen.getByTestId("toast-dismiss");
+    expect(dismiss).toHaveClass(
+      "hover:bg-gray-100",
+      "[@media(pointer:coarse)]:min-h-11",
+      "[@media(pointer:coarse)]:min-w-11",
+    );
+  });
+
+  test("plays a smooth exit animation when prefers-reduced-motion: no-preference matches", () => {
+    const originalMatchMedia: typeof window.matchMedia = window.matchMedia;
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      writable: true,
+      value: (query: string) => {
+        return {
+          matches: query === "(prefers-reduced-motion: no-preference)",
+          media: query,
+          onchange: null,
+          addListener: jest.fn(),
+          removeListener: jest.fn(),
+          addEventListener: jest.fn(),
+          removeEventListener: jest.fn(),
+          dispatchEvent: jest.fn(),
+        };
+      },
+    });
+
+    try {
+      render(<ToastRegion />);
+
+      act(() => {
+        Toast.success("Saved with motion");
+      });
+
+      fireEvent.click(screen.getByTestId("toast-dismiss"));
+
+      const exiting: HTMLElement = screen.getByTestId("toast");
+      expect(exiting).toHaveAttribute("data-toast-exiting", "true");
+      expect(exiting).toHaveAttribute("aria-hidden", "true");
+      expect(exiting).toHaveClass(
+        "ou-animate-toast-out",
+        "pointer-events-none",
+      );
+
+      act(() => {
+        jest.advanceTimersByTime(TOAST_EXIT_DURATION_IN_MS);
+      });
+
+      expect(screen.queryByText("Saved with motion")).not.toBeInTheDocument();
+    } finally {
+      Object.defineProperty(window, "matchMedia", {
+        configurable: true,
+        writable: true,
+        value: originalMatchMedia,
+      });
+    }
   });
 });

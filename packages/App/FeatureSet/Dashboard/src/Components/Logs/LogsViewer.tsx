@@ -163,7 +163,11 @@ import InBetween from "Common/Types/BaseDatabase/InBetween";
 import TelemetryQueryTimeRange from "Common/Utils/Telemetry/TelemetryQueryTimeRange";
 import TelemetryType from "Common/Types/Telemetry/TelemetryType";
 import { shouldAdoptTimeRangeOverride } from "../../Utils/SharedTelemetryTimeCursor";
-import { writeTelemetryViewerUrlState } from "../../Utils/TelemetryViewerUrlState";
+import {
+  readTimeRangeFromUrlParams,
+  writeTelemetryViewerUrlState,
+} from "../../Utils/TelemetryViewerUrlState";
+import { queryStringToFilter } from "Common/Types/Log/LogQueryToFilter";
 import {
   doesHostOwnLogsView,
   InitialSavedViewResolution,
@@ -405,6 +409,8 @@ const SAVED_VIEW_SEARCH_DEBOUNCE_MS: number = 250;
 export const INITIAL_SAVED_VIEW_WAIT_MS: number = 5000;
 
 interface InitialUrlState {
+  search: string;
+  viewMode: LogsViewMode;
   facetFilters: Map<string, Set<string>>;
   timeRange: RangeStartAndEndDateTime;
   page: number;
@@ -422,8 +428,8 @@ interface InitialUrlState {
    */
   hasPageSize: boolean;
   /*
-   * Whether the link described a slice of its own (chips or a window). The
-   * project's default saved view must not auto-apply over one: a
+   * Whether the link described a slice of its own (chips, search or a window).
+   * The project's default saved view must not auto-apply over one: a
    * cross-signal pivot, an AI-investigation link or a hand-off from the
    * Insights tab all arrive this way, and overwriting them a tick after
    * mount is what made those links appear to work and then not.
@@ -437,6 +443,7 @@ interface InitialUrlState {
    */
   hasFilters: boolean;
   hasRange: boolean;
+  hasSearch: boolean;
 }
 
 /*
@@ -473,6 +480,10 @@ const POSITIVE_INT_REGEX: RegExp = /^\d+$/;
 function readInitialUrlState(defaultPageSize: number): InitialUrlState {
   const params: URLSearchParams = new URLSearchParams(window.location.search);
 
+  const search: string = params.get("search") || "";
+  const viewMode: LogsViewMode =
+    params.get("view") === "analytics" ? "analytics" : "list";
+
   const facetFilters: Map<string, Set<string>> = new Map();
   const filtersRaw: string | null = params.get("filters");
   if (filtersRaw) {
@@ -502,30 +513,10 @@ function readInitialUrlState(defaultPageSize: number): InitialUrlState {
     }
   }
 
-  let timeRange: RangeStartAndEndDateTime = { range: TimeRange.PAST_ONE_HOUR };
-  const rangeRaw: string | null = params.get("range");
-  if (rangeRaw) {
-    const knownRanges: Array<string> = Object.values(TimeRange);
-    if (knownRanges.includes(rangeRaw)) {
-      const matched: TimeRange = rangeRaw as TimeRange;
-      if (matched === TimeRange.CUSTOM) {
-        const startStr: string | null = params.get("start");
-        const endStr: string | null = params.get("end");
-        if (startStr && endStr) {
-          const startDate: Date = new Date(startStr);
-          const endDate: Date = new Date(endStr);
-          if (!isNaN(startDate.getTime()) && !isNaN(endDate.getTime())) {
-            timeRange = {
-              range: matched,
-              startAndEndDate: new InBetween<Date>(startDate, endDate),
-            };
-          }
-        }
-      } else {
-        timeRange = { range: matched };
-      }
-    }
-  }
+  const { timeRange, hasRange } = readTimeRangeFromUrlParams(
+    params,
+    TimeRange.PAST_ONE_HOUR,
+  );
 
   const pageRaw: string | null = params.get("page");
   const page: number =
@@ -546,25 +537,22 @@ function readInitialUrlState(defaultPageSize: number): InitialUrlState {
       ? savedViewIdRaw.trim()
       : null;
 
-  /*
-   * Read from the raw params rather than from the parsed values above: a
-   * `range` the parser rejected (an unknown enum) still means the link was
-   * trying to describe a window, and `timeRange` has already fallen back to
-   * the default by this point.
-   */
   const hasFilters: boolean = facetFilters.size > 0;
-  const hasRange: boolean = Boolean(params.get("range"));
+  const hasSearch: boolean = search.trim().length > 0;
 
   return {
+    search,
+    viewMode,
     facetFilters,
     timeRange,
     page,
     pageSize,
     savedViewId,
     hasPageSize,
-    hasScope: hasFilters || hasRange,
+    hasScope: hasFilters || hasRange || hasSearch,
     hasFilters,
     hasRange,
+    hasSearch,
   };
 }
 
@@ -817,6 +805,16 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
     undefined,
   );
   const [isLoading, setIsLoading] = useState<boolean>(false);
+  const [searchQuery, setSearchQuery] = useState<string>(
+    initialUrlState?.search || "",
+  );
+  const [submittedSearch, setSubmittedSearch] = useState<string>(
+    initialUrlState?.search || "",
+  );
+  const submittedSearchRef: React.MutableRefObject<string> =
+    useRef<string>(submittedSearch);
+  submittedSearchRef.current = submittedSearch;
+
   const [filterOptions, setFilterOptions] = useState<Query<Log>>(() => {
     const base: Query<Log> = buildBaseQuery(props);
     const defaultRange: InBetween<Date> =
@@ -825,15 +823,28 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
       defaultRange.startValue,
       defaultRange.endValue,
     );
+    const pinnedAttributes: Dictionary<DictionaryEntryValue> | undefined = (
+      props.logQuery as any
+    )?.attributes as Dictionary<DictionaryEntryValue> | undefined;
+    const withTypedSearch: Query<Log> =
+      initialUrlState?.search && initialUrlState.search.trim().length > 0
+        ? preserveBaseAttributesInTypedFilter(
+            {
+              ...base,
+              ...(queryStringToFilter(initialUrlState.search) as Query<Log>),
+            } as Query<Log>,
+            pinnedAttributes,
+          )
+        : base;
     /*
-     * URL-hydrated chips must reach the list query too, not just the chip
-     * row and the histogram — otherwise every filter-carrying deep link
-     * (cross-signal pivots, AI-insight investigation links, exception
-     * occurrence links) lands on a page whose chips claim a scope the list
-     * silently ignores.
+     * URL-hydrated chips and search must reach the list query too, not just
+     * the chip row and the histogram — otherwise every filter-carrying deep
+     * link (cross-signal pivots, AI-insight investigation links, exception
+     * occurrence links, shared search URLs) lands on a page whose UI claims a
+     * scope the list silently ignores.
      */
     return applyLogsFacetFiltersToQuery(
-      base,
+      withTypedSearch,
       initialUrlState?.facetFilters || new Map(),
     );
   });
@@ -867,6 +878,20 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
   );
   const [isLiveEnabled, setIsLiveEnabled] = useState<boolean>(false);
   const [isLiveUpdating, setIsLiveUpdating] = useState<boolean>(false);
+  const [isInspectingLog, setIsInspectingLog] = useState<boolean>(false);
+  const [isScrollAutoPaused, setIsScrollAutoPaused] = useState<boolean>(false);
+  const [liveResumeOverride, setLiveResumeOverride] = useState<boolean>(false);
+  const [lastLiveUpdatedAt, setLastLiveUpdatedAt] = useState<Date | null>(null);
+  const isLiveAutoPaused: boolean =
+    isLiveEnabled &&
+    !liveResumeOverride &&
+    (isInspectingLog || isScrollAutoPaused);
+
+  useEffect(() => {
+    if (!isInspectingLog && !isScrollAutoPaused) {
+      setLiveResumeOverride(false);
+    }
+  }, [isInspectingLog, isScrollAutoPaused]);
   const [savedViews, setSavedViews] = useState<Array<LogSavedView>>([]);
   // How many saved views this page has: the list reads its first ones.
   const [savedViewCount, setSavedViewCount] = useState<number>(0);
@@ -916,7 +941,9 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
    */
   const [hasFetchedSavedViews, setHasFetchedSavedViews] =
     useState<boolean>(false);
-  const [viewMode, setViewMode] = useState<LogsViewMode>("list");
+  const [viewMode, setViewMode] = useState<LogsViewMode>(
+    initialUrlState?.viewMode || "list",
+  );
 
   const hasAppliedInitialSavedView: React.MutableRefObject<boolean> =
     useRef<boolean>(false);
@@ -1144,6 +1171,9 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
       return;
     }
     const params: URLSearchParams = new URLSearchParams();
+    if (submittedSearch.trim().length > 0) {
+      params.set("search", submittedSearch.trim());
+    }
     if (appliedFacetFilters.size > 0) {
       const tuples: Array<[string, Array<string>]> = Array.from(
         appliedFacetFilters.entries(),
@@ -1170,6 +1200,9 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
     if (pageSize !== effectiveDefaultPageSize) {
       params.set("pageSize", String(pageSize));
     }
+    if (viewMode === "analytics") {
+      params.set("view", "analytics");
+    }
     /*
      * The selected saved view travels with the filters it produced. Without
      * it the Insights tab could inherit the right slice but not the name of
@@ -1184,6 +1217,8 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
     writeTelemetryViewerUrlState(Object.fromEntries(params.entries()));
   }, [
     props.syncUrlState,
+    submittedSearch,
+    viewMode,
     appliedFacetFilters,
     timeRange,
     page,
@@ -1601,6 +1636,9 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
         }
 
         setLogs(listResult.data);
+        if (skipLoadingState) {
+          setLastLiveUpdatedAt(new Date());
+        }
         setRowsWindow(
           (query as any).time instanceof InBetween
             ? ((query as any).time as InBetween<Date>)
@@ -2129,6 +2167,9 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
     setSortOrder(cleared.sortOrder);
     setSelectedColumns(cleared.columns);
     setSelectedSavedViewId(null);
+    setSearchQuery("");
+    setSubmittedSearch("");
+    submittedSearchRef.current = "";
     disableLiveMode();
   }, [props, pinnedTimeRange, effectiveDefaultPageSize, disableLiveMode]);
 
@@ -2337,6 +2378,7 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
   useLiveLogsRefresh({
     isLive: isLiveEnabled,
     isEligible:
+      !isLiveAutoPaused &&
       !awaitsInitialSavedView &&
       page === 1 &&
       sortField === "time" &&
@@ -2370,6 +2412,7 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
       },
       (_model: Log) => {
         if (
+          !isLiveAutoPaused &&
           page === 1 &&
           sortField === "time" &&
           sortOrder === SortOrder.Descending
@@ -2389,6 +2432,7 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
   }, [
     fetchItems,
     isLiveEnabled,
+    isLiveAutoPaused,
     page,
     sortField,
     sortOrder,
@@ -2411,8 +2455,12 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
         if (sortOrder !== SortOrder.Descending) {
           setSortOrder(SortOrder.Descending);
         }
+
+        setLiveResumeOverride(false);
       } else {
         setIsLiveUpdating(false);
+        setIsScrollAutoPaused(false);
+        setLiveResumeOverride(false);
       }
 
       setIsLiveEnabled(shouldEnable);
@@ -2420,28 +2468,63 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
     [page, sortField, sortOrder],
   );
 
+  const handleLiveResume: () => void = useCallback((): void => {
+    setIsScrollAutoPaused(false);
+    setLiveResumeOverride(true);
+  }, []);
+
+  const handleSearchSubmitFromViewer: (nextQuery: string) => void = useCallback(
+    (nextQuery: string): void => {
+      const trimmed: string = nextQuery.trim();
+      submittedSearchRef.current = trimmed;
+      setSubmittedSearch(trimmed);
+    },
+    [],
+  );
+
   const handleFilterChanged: (newFilter: Query<Log>) => void = useCallback(
     (newFilter: Query<Log>): void => {
-      /*
-       * The bar's submit spreads a parsed `attributes` object over the
-       * query, which would drop the page's pinned attributes from the list
-       * while the locked chips still show them — keep them underneath, then
-       * re-apply the chips on top: a chip the user can see stays true (it
-       * wins over a typed value for the same column, as it always has), and
-       * a typed value for any other key survives. Without this second pass a
-       * typed `@env:prod` silently dropped an applied `k8s.namespace` chip
-       * from the list and the facets while the chart still honoured it.
-       */
-      setFilterOptions(
-        applyLogsFacetFiltersToQuery(
-          preserveBaseAttributesInTypedFilter(newFilter, logQueryAttributes),
-          appliedFacetFilters,
-        ),
-      );
+      const currentSubmittedSearch: string = submittedSearchRef.current;
+
+      if (currentSubmittedSearch.length === 0) {
+        const base: Query<Log> = buildBaseQuery(props);
+        const dateRange: InBetween<Date> =
+          RangeStartAndEndDateTimeUtil.getStartAndEndDate(timeRange);
+        (base as any).time = new InBetween<Date>(
+          dateRange.startValue,
+          dateRange.endValue,
+        );
+        setFilterOptions(
+          applyLogsFacetFiltersToQuery(base, appliedFacetFilters),
+        );
+      } else {
+        /*
+         * The bar's submit spreads a parsed `attributes` object over the
+         * query, which would drop the page's pinned attributes from the list
+         * while the locked chips still show them — keep them underneath, then
+         * re-apply the chips on top: a chip the user can see stays true (it
+         * wins over a typed value for the same column, as it always has), and
+         * a typed value for any other key survives. Without this second pass a
+         * typed `@env:prod` silently dropped an applied `k8s.namespace` chip
+         * from the list and the facets while the chart still honoured it.
+         */
+        setFilterOptions(
+          applyLogsFacetFiltersToQuery(
+            preserveBaseAttributesInTypedFilter(newFilter, logQueryAttributes),
+            appliedFacetFilters,
+          ),
+        );
+      }
       setPage(1);
       disableLiveMode();
     },
-    [disableLiveMode, logQueryAttributes, appliedFacetFilters],
+    [
+      disableLiveMode,
+      logQueryAttributes,
+      appliedFacetFilters,
+      props,
+      timeRange,
+    ],
   );
 
   const handlePageChange: (nextPage: number) => void = useCallback(
@@ -2556,15 +2639,38 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
         dateRange.endValue,
       );
 
+      const currentSubmittedSearch: string = submittedSearchRef.current.trim();
+      const withTypedSearch: Query<Log> =
+        currentSubmittedSearch.length > 0
+          ? preserveBaseAttributesInTypedFilter(
+              {
+                ...updatedFilter,
+                ...(queryStringToFilter(currentSubmittedSearch) as Query<Log>),
+              } as Query<Log>,
+              logQueryAttributes,
+            )
+          : updatedFilter;
+
       /*
        * One shared compilation (facet chips -> query predicates) for this
        * interaction path AND the URL-hydration paths above, so a deep link
        * and a hand-applied chip always produce the same list query.
        */
-      return applyLogsFacetFiltersToQuery(updatedFilter, facets);
+      return applyLogsFacetFiltersToQuery(withTypedSearch, facets);
     },
-    [props, timeRange],
+    [props, timeRange, logQueryAttributes],
   );
+
+  useEffect(() => {
+    if (searchQuery === "" && submittedSearch !== "") {
+      submittedSearchRef.current = "";
+      setSubmittedSearch("");
+      setFilterOptions(
+        rebuildFilterOptionsFromFacets(appliedFacetFiltersRef.current),
+      );
+      setPage(1);
+    }
+  }, [searchQuery, submittedSearch, rebuildFilterOptionsFromFacets]);
 
   /*
    * Put a value in exactly one state: kept (a facet value clicked, a
@@ -2658,6 +2764,9 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
   const handleClearAllFilters: () => void = useCallback((): void => {
     appliedFacetFiltersRef.current = new Map();
     setAppliedFacetFilters(new Map());
+    setSearchQuery("");
+    setSubmittedSearch("");
+    submittedSearchRef.current = "";
     const base: Query<Log> = buildBaseQuery(props);
     const dateRange: InBetween<Date> =
       RangeStartAndEndDateTimeUtil.getStartAndEndDate(timeRange);
@@ -3175,6 +3284,19 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
       [handleFacetInclude],
     );
 
+  // Handle negated field:value selection from search bar or attribute Exclude button
+  const handleFieldValueExclude: (fieldKey: string, value: string) => void =
+    useCallback(
+      (fieldKey: string, value: string): void => {
+        const resolvedKey: string = isLogSearchFieldAlias(fieldKey)
+          ? resolveLogSearchField(fieldKey)
+          : `attributes.${fieldKey}`;
+
+        handleFacetExclude(resolvedKey, value);
+      },
+      [handleFacetExclude],
+    );
+
   // Build read-only base filter chips from props (serviceIds, logQuery entityKeys, traceIds, spanIds, logQuery attributes)
   const baseActiveFilters: Array<ActiveFilter> = useMemo(() => {
     /*
@@ -3572,9 +3694,18 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
           onSortChange={handleSortChange}
           liveOptions={{
             isLive: isLiveEnabled,
+            isAutoPaused: isLiveAutoPaused,
+            pollIntervalMs: LIVE_POLL_INTERVAL_MS,
+            lastUpdatedAt: lastLiveUpdatedAt,
             onToggle: handleLiveToggle,
+            onResume: handleLiveResume,
+            onScrollPauseChange: setIsScrollAutoPaused,
             isDisabled: isLiveUpdating,
           }}
+          searchQuery={searchQuery}
+          onSearchQueryChange={setSearchQuery}
+          onSearchSubmit={handleSearchSubmitFromViewer}
+          onInspectingChange={setIsInspectingLog}
           getEntityRoute={getEntityRoute}
           getTraceRoute={getTraceRoute}
           getSpanRoute={getSpanRoute}
@@ -3652,6 +3783,7 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
           onClearAllFilters={handleClearAllFilters}
           valueSuggestions={valueSuggestions}
           onFieldValueSelect={handleFieldValueSelect}
+          onFieldValueExclude={handleFieldValueExclude}
           timeRange={timeRange}
           onTimeRangeChange={handleTimeRangeChange}
           onShowDocumentation={props.onShowDocumentation}

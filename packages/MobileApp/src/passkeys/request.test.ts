@@ -3,6 +3,7 @@ import {
   createPasskeyRequest,
   parsePasskeyCallback,
   passkeyServerOrigin,
+  passkeyServerTarget,
   PasskeyRequest,
 } from "./request";
 
@@ -34,14 +35,41 @@ describe("A passkey request stays bound to its selected HTTPS server", () => {
     ["https://example.com:443", "https://example.com"],
     ["https://example.com:8443", "https://example.com:8443"],
     ["https://[::1]:8443", "https://[::1]:8443"],
+    ["https://example.com/oneuptime/", "https://example.com"],
   ])("normalizes %s", (input: string, expected: string) => {
     expect(passkeyServerOrigin(input)).toBe(expected);
   });
+
+  test("preserves safe sub-path in serverBaseUrl while binding serverOrigin to the origin", async () => {
+    expect(passkeyServerTarget("https://example.com/oneuptime/")).toEqual({
+      serverOrigin: "https://example.com",
+      serverBaseUrl: "https://example.com/oneuptime",
+    });
+
+    jest
+      .mocked(Crypto.getRandomBytesAsync)
+      .mockResolvedValueOnce(new Uint8Array(32).fill(170))
+      .mockResolvedValueOnce(new Uint8Array(32).fill(187));
+    jest
+      .mocked(Crypto.digestStringAsync)
+      .mockResolvedValue(`${"+".repeat(21)}${"/".repeat(22)}=`);
+
+    const created: PasskeyRequest = await createPasskeyRequest(
+      "https://example.com/oneuptime/",
+    );
+    expect(created.serverOrigin).toBe("https://example.com");
+    expect(created.serverBaseUrl).toBe("https://example.com/oneuptime");
+    expect(created.url).toMatch(
+      /^https:\/\/example\.com\/oneuptime\/accounts\/mobile-passkey\?state=/,
+    );
+  });
+
   test.each([
     "http://example.com",
     "javascript:alert(1)",
     "https://user:secret@example.com",
-    "https://example.com/path",
+    "https://example.com/../evil",
+    "https://example.com//evil",
     "https://example.com?next=other",
     "https://example.com#fragment",
     "https://example.com:65536",

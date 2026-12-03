@@ -6,6 +6,8 @@ import React, {
   useState,
 } from "react";
 import Card from "../Card/Card";
+import Pill, { PillSize } from "../Pill/Pill";
+import { PillTone } from "../Pill/PillTone";
 import FeedFilterModal from "./FeedFilterModal";
 import FeedFilterSummary from "./FeedFilterSummary";
 import FeedMoreMenu from "./FeedMoreMenu";
@@ -25,6 +27,8 @@ export interface ComponentProps {
    * nothing to do but read shows the ⋯ alone.
    */
   actions?: ReactElement | undefined;
+  // When true, shows a quiet pulsing "Live" indicator in the card header.
+  isLive?: boolean | undefined;
   // The feed itself: its loader, error, items and More button.
   children: React.ReactNode;
 }
@@ -94,6 +98,21 @@ const FeedCard: FunctionComponent<ComponentProps> = (
   };
 
   const buttons: Array<ReactElement> = [];
+
+  if (props.isLive) {
+    buttons.push(
+      <div key="feed-live-status" className="flex items-center">
+        <Pill
+          text="Live"
+          tone={PillTone.Success}
+          size={PillSize.Small}
+          isPulsing={true}
+          tooltip="Automatically refreshes while this tab is active."
+          dataTestId="feed-live-pill"
+        />
+      </div>,
+    );
+  }
 
   if (props.actions) {
     buttons.push(props.actions);

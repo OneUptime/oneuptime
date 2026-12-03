@@ -22,7 +22,11 @@ import {
   readPage,
   scanMarkdown,
 } from "./DocsContentSupport";
-import { drawnActionLabel, isActionLabel } from "./DocsDashboardLabels";
+import {
+  drawnActionLabel,
+  drawnLabelOnPage,
+  isActionLabel,
+} from "./DocsDashboardLabels";
 import {
   PATH_SEPARATOR,
   boldLabels,
@@ -189,7 +193,8 @@ function englishBoldDrawings(
 ): Array<[string, string]> {
   return [
     ...dashboardLabels(page).map((label: string): [string, string] => {
-      return [`**${label}**`, `**${drawnActionLabel(language, label)}**`];
+      // A label drawn by a key of its own on this page (Bold, bold text) by that key.
+      return [`**${label}**`, `**${drawnLabelOnPage(language, page, label)}**`];
     }),
     ...dashboardPaths(page).map((segments: Array<string>): [string, string] => {
       return [drawnPath("en", segments), drawnPath(language, segments)];

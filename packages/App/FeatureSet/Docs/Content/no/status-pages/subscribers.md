@@ -249,7 +249,7 @@ En hendelses meldinger — opprettet, tilstand endret, offentlig notat og ettera
 
 Abonnenter hører om en hendelses etteranalyse én gang, når den publiseres: første gang statussiden viser den. Statussiden viser en etteranalyse når **Publiser på statussiden** er på og etteranalysen har et notat; vedleggene vises sammen med notatet, aldri uten det. Så å slå på publisering over et skrevet notat publiserer den, og det gjør også å skrive notatet til en etteranalyse som er slått på. **Varsle abonnenter** på det samme skjemaet avgjør om de blir varslet i det hele tatt. Etter det:
 
-- **Å lagre den på nytt varsler ingen.** Skjemaet **Rediger evalueringsnotat** sender hele etteranalysen ved hver lagring, og en API-klient, Terraform eller en arbeidsflyt kan skrive hele hendelsen tilbake; det som allerede var publisert, er ikke nytt.
+- **Å lagre den på nytt varsler ingen.** Skjemaet **Rediger publisering** sender **Publiser på statussiden** ved hver lagring, og en API-klient, Terraform eller en arbeidsflyt kan skrive hele hendelsen tilbake; det som allerede var publisert, er ikke nytt.
 - **Å redigere en publisert etteranalyse varsler heller ingen.** Statussiden viser det nye notatet med en gang, og hendelsesfeeden registrerer det én gang, som **Postmortem Note updated**, men abonnentene er allerede varslet. Mellomrom rundt notatet teller ikke som en endring.
 - **Å fjerne den fra statussiden varsler ingen, og å publisere den igjen varsler dem igjen**: de så den forsvinne. Å tømme notatet i en publisert etteranalyse fjerner den også fra statussiden.
 - **En etteranalyse som er slått på uten notat, viser ingenting**, så ingen blir varslet før notatet er skrevet.

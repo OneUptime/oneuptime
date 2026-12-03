@@ -2568,12 +2568,22 @@ test.describe("the hero's actions", () => {
     ).toHaveText(/^Refreshed at 12:00( PM)?$/);
 
     await refresh.hover();
-    await expect(page.locator("[data-tippy-root]")).toContainText(
-      "Refresh now. This page also refreshes every minute.",
-    );
+    await expect(
+      page.locator("[data-tippy-root]:not(.layered-popover)"),
+    ).toContainText("Refresh now. This page also refreshes every minute.");
 
-    // A monitor that checks itself has no ⋯.
-    await expect(moreActionsButton(page)).toHaveCount(0);
+    // A live automated monitor's ⋯ offers quick operational actions (not Change status).
+    await expect(moreActionsButton(page)).toBeVisible();
+    await moreActionsButton(page).click();
+    await expect(page.getByRole("menu")).toBeVisible();
+    expect(await menuItemTexts(page)).toEqual([
+      "Pause Monitoring",
+      "Declare Incident",
+      "Edit Criteria",
+    ]);
+    await expect(page.getByRole("menu")).not.toContainText("CHANGE STATUS TO");
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("menu")).toHaveCount(0);
 
     // Refresh reads the page again, and runs no check.
     const readsBefore: number = (await overviewMonitorReads(page)).length;
@@ -2921,7 +2931,9 @@ test.describe("the hero's actions", () => {
     await expect(offline).toHaveAttribute("aria-disabled", "true");
 
     await offline.hover();
-    await expect(page.locator("[data-tippy-root]")).toContainText(
+    await expect(
+      page.locator("[data-tippy-root]:not(.layered-popover)"),
+    ).toContainText(
       "You do not have permission to create this Monitor Status Event.",
     );
 

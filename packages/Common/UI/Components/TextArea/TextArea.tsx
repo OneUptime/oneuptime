@@ -2,6 +2,7 @@ import FieldError from "../Forms/Fields/FieldError";
 import Icon from "../Icon/Icon";
 import IconProp from "../../../Types/Icon/IconProp";
 import joinAriaIds from "../../Utils/AriaIds";
+import { isSubmitShortcutEvent } from "../../Utils/SubmitShortcut";
 import { TYPED_TEXT_READS_ITS_OWN_WAY_CLASS_NAME } from "../../Utils/TypedTextDirection";
 import useTranslateValue from "../../Utils/Translation";
 import React, {
@@ -43,6 +44,15 @@ export interface ComponentProps {
   isPlaceholderTranslated?: boolean | undefined;
   onFocus?: () => void;
   onBlur?: () => void;
+  onKeyDown?:
+    | undefined
+    | ((event: React.KeyboardEvent<HTMLTextAreaElement>) => void);
+  /*
+   * Called on Cmd+Enter (macOS) or Ctrl+Enter (Win/Linux) when not already
+   * prevented by onKeyDown or an IME composition. When omitted, the event
+   * bubbles cleanly to any enclosing BasicForm, Modal or SideOver.
+   */
+  onSubmitShortcut?: undefined | (() => void);
   className?: undefined | string;
   tabIndex?: number | undefined;
   error?: string | undefined;
@@ -313,6 +323,18 @@ const TextArea: FunctionComponent<ComponentProps> = (
               props.onBlur();
             }
           }}
+          onKeyDown={
+            props.onKeyDown || props.onSubmitShortcut
+              ? (event: React.KeyboardEvent<HTMLTextAreaElement>): void => {
+                  props.onKeyDown?.(event);
+
+                  if (props.onSubmitShortcut && isSubmitShortcutEvent(event)) {
+                    event.preventDefault();
+                    props.onSubmitShortcut();
+                  }
+                }
+              : undefined
+          }
           tabIndex={props.tabIndex}
         />
         {props.error && (

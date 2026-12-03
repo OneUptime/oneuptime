@@ -86,11 +86,24 @@ describe("App/Index.ts starts its queue workers once it has started", () => {
       "await Redis.connect();",
       "await ClickhouseAppInstance.connect(",
       "await ClickhouseIngestInstance.connect(",
+      "await ClickhouseMigrationInstance.connect(",
     ]) {
       expect({ connect, before: indexOfOnly(source, connect) < start }).toEqual(
         { connect, before: true },
       );
     }
+  });
+
+  test("connects ClickhouseMigrationInstance unconditionally (not gated on RunDatabaseMigrationsOnBoot)", () => {
+    /*
+     * Default Helm deployments run with RUN_DATABASE_MIGRATIONS_ON_BOOT=false
+     * (migrations owned by the dedicated migrate Job), yet runtime worker jobs
+     * (GDPR session erasure, product analytics retention, session pinning,
+     * security user vault erasure, emergency disk pruning) execute through
+     * ClickhouseMigrationInstance / MigrationExecuteOptions.
+     */
+    indexOfOnly(source, "await ClickhouseMigrationInstance.connect(");
+    expect(source).not.toContain("RunDatabaseMigrationsOnBoot");
   });
 
   test("after every feature set that builds a queue worker is initialized", () => {

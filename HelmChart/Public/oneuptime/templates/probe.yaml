@@ -1,4 +1,5 @@
 {{- if not $.Values.deployment.disableDeployments }}
+{{- $ingestEnabled := eq (include "oneuptime.ingest.enabled" (dict "Values" $.Values)) "true" }}
 {{- range $key, $val := $.Values.probes }}
 {{- $probeEnabled := or (not (hasKey $val "enabled")) $val.enabled }}
 {{- if $probeEnabled }}
@@ -179,7 +180,11 @@ spec:
             {{- end }}
             {{- include "oneuptime.env.telemetryIdentity" (dict "Values" $.Values "DeploymentName" (printf "%s-%s" $.Release.Name (printf "probe-%s" $key))) | nindent 12 }}
             - name: ONEUPTIME_URL
+              {{- if $ingestEnabled }}
+              value: http://{{ $.Release.Name }}-ingest.{{ $.Release.Namespace }}.svc.{{ $.Values.global.clusterDomain }}:{{ $.Values.ingest.ports.http }}
+              {{- else }}
               value: http://{{ $.Release.Name }}-app.{{ $.Release.Namespace }}.svc.{{ $.Values.global.clusterDomain }}:{{ $.Values.app.ports.http }}
+              {{- end }}
             - name: PROBE_NAME
               value: {{ include "oneuptime.envValue" $val.name }}
             - name: PROBE_DESCRIPTION

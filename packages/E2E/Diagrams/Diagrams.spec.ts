@@ -58,6 +58,13 @@ const DIAGRAM_CODE: RegExp = /mermaid|katex/;
 const DARK_THEME_FILL: RegExp = /#1f2020/i;
 const DEFAULT_THEME_FILL: RegExp = /#ececff/i;
 
+/*
+ * The docs draw in their own colours, on mermaid's "base" theme
+ * (Docs/Views/Partials/Head.ejs): a box's fill, light and dark.
+ */
+const DOCS_LIGHT_FILL: RegExp = /#eef2ff/i;
+const DOCS_DARK_FILL: RegExp = /#1e1b4b/i;
+
 type ResponsesFunction = (page: Page) => Array<Response>;
 
 // Every response the page gets, from before it navigates.
@@ -869,7 +876,7 @@ test.describe("the docs", () => {
     await page.waitForTimeout(300);
     await expect(diagramsIn(page)).toHaveCount(2);
 
-    expect(await styleOf(diagramsIn(page).first())).toMatch(DEFAULT_THEME_FILL);
+    expect(await styleOf(diagramsIn(page).first())).toMatch(DOCS_LIGHT_FILL);
     await expect(diagramsIn(page).first().locator("math")).toHaveCount(1);
     await expect(diagramsIn(page).first()).toContainText("Plain label");
     await expect(diagramsIn(page).nth(1)).toContainText("Hello Bob");
@@ -901,7 +908,7 @@ test.describe("the docs", () => {
       .poll(async () => {
         return styleOf(page.locator(".docs-diagram .mermaid svg").first());
       })
-      .toMatch(DARK_THEME_FILL);
+      .toMatch(DOCS_DARK_FILL);
 
     await expect(page.locator(".docs-diagram__note")).toHaveCount(1);
     expect(
@@ -1005,7 +1012,7 @@ test.describe("the docs", () => {
       .poll(async () => {
         return styleOf(diagramsIn(page).first());
       })
-      .toMatch(DARK_THEME_FILL);
+      .toMatch(DOCS_DARK_FILL);
 
     // What the docs' theme switch does (Docs/Views/Partials/Scripts.ejs).
     await page.evaluate(() => {
@@ -1017,7 +1024,7 @@ test.describe("the docs", () => {
       .poll(async () => {
         return styleOf(diagramsIn(page).first());
       })
-      .toMatch(DEFAULT_THEME_FILL);
+      .toMatch(DOCS_LIGHT_FILL);
     await expect(diagramsIn(page).first().locator("math")).toHaveCount(1);
   });
 });

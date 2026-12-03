@@ -421,7 +421,7 @@ const IncidentEpisodesTable: FunctionComponent<ComponentProps> = (
               if (item["incidentSeverity"]) {
                 return (
                   <Pill
-                    isMinimal={false}
+                    isMinimal={true}
                     color={item.incidentSeverity.color || Black}
                     text={item.incidentSeverity.name || "Unknown"}
                     isUserContent={isRecordNameAsWritten(

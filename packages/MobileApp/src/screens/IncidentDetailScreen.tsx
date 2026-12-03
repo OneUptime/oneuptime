@@ -3,13 +3,17 @@ import {
   ScrollView,
   RefreshControl,
   Alert,
+  Linking,
+  Pressable,
+  Text,
   View,
   type ViewStyle,
 } from "react-native";
+import { Ionicons } from "@expo/vector-icons";
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import type { BottomTabNavigationProp } from "@react-navigation/bottom-tabs";
 import { useTheme } from "../theme";
-import { spacing } from "../theme/tokens";
+import { elevation, radius, spacing, typography } from "../theme/tokens";
 import { useScreenPadding } from "../hooks/useScreenPadding";
 import { useContentGutters } from "../layout/WindowLayoutProvider";
 import type { ContentGutters } from "../layout/windowLayout";
@@ -22,27 +26,56 @@ import {
   useIncidentStateTimeline,
   useIncidentFeed,
 } from "../hooks/useIncidentDetail";
+import {
+  useIncidentMembers,
+  useIncidentNoteTemplates,
+  useIncidentVideoCalls,
+  useOptionalCurrentUserId,
+} from "../hooks/useIncidentCommanderExtras";
 import { useIncidentNotes } from "../hooks/useIncidentNotes";
 import {
   useIncidentPublicNoteReach,
   useIncidentPublicNotes,
 } from "../hooks/useIncidentPublicNotes";
-import { changeIncidentState } from "../api/incidents";
-import { createIncidentNote } from "../api/incidentNotes";
-import { createIncidentPublicNote } from "../api/incidentCommander";
+import {
+  useIncidentPostmortem,
+  useIncidentPostmortemActionItems,
+} from "../hooks/useIncidentPostmortem";
+import { useNow } from "../hooks/useNow";
+import {
+  changeIncidentState,
+  updateIncidentRootCauseAndRemediation,
+} from "../api/incidents";
+import {
+  createIncidentNote,
+  deleteIncidentNote,
+  deleteIncidentPublicNote,
+  updateIncidentNote,
+  updateIncidentPublicNote,
+} from "../api/incidentNotes";
+import {
+  createIncidentPublicNote,
+  type IncidentMemberItem,
+  type IncidentVideoCallItem,
+} from "../api/incidentCommander";
 import {
   executeOrQueueMutation,
   type ExecuteOrQueueResult,
+  type PendingOfflineNote,
 } from "../api/offlineMutationQueue";
 import {
   useOfflineMutationQueue,
   type UseOfflineMutationQueueResult,
 } from "../hooks/useOfflineMutationQueue";
 import Banner from "../components/Banner";
-import { rgbToHex } from "../utils/color";
+import { rgbToHex, withAlpha } from "../utils/color";
 import { formatDateTime } from "../utils/date";
 import { getFriendlyErrorMessage } from "../utils/error";
 import { toPlainText } from "../utils/text";
+import {
+  computeResponseTimelineSummary,
+  type ResponseTimelineSummary,
+} from "../utils/stateTimelineMetrics";
 import { getResolvedState, isResolvedStateId } from "../utils/resolvedState";
 import {
   getAcknowledgedState,
@@ -57,14 +90,17 @@ import { QueryClient, useQueryClient } from "@tanstack/react-query";
 import AddNoteModal, { type NoteVisibility } from "../components/AddNoteModal";
 import EmptyState from "../components/EmptyState";
 import FeedTimeline from "../components/FeedTimeline";
-import GradientButton from "../components/GradientButton";
+import MarkdownEditorSheet from "../components/MarkdownEditorSheet";
 import StatePickerSheet from "../components/StatePickerSheet";
 import {
+  LabelsManagerSheet,
   OwnersManagerSheet,
   PageOnCallSheet,
   SeverityPickerSheet,
 } from "../components/CommanderActionSheets";
 import {
+  CommanderActionGrid,
+  DetailHeaderIconButton,
   ResponseDetailHeader,
   ResponseDetailSkeleton,
   ResponseActions,
@@ -76,13 +112,16 @@ import {
   getResponseStage,
   getResponseStageAppearance,
   responseActionIcons,
+  type CommanderActionItem,
   type ResponseAction,
   type ResponseStage,
 } from "../components/ResponseDetailLayout";
 import NotesSection from "../components/NotesSection";
 import RootCauseCard from "../components/RootCauseCard";
+import PostmortemSection from "../components/PostmortemSection";
 import MarkdownContent from "../components/MarkdownContent";
 import { useHaptics } from "../hooks/useHaptics";
+import { useToast } from "../components/Toast";
 import { usePassOnAction, type PassOnControls } from "../hooks/usePassOnAction";
 import {
   useObserverPageAction,
@@ -95,7 +134,7 @@ import {
   isPagedAgain,
 } from "../oncall/pagedActions";
 import { getObserverPageGuidance } from "../oncall/observerPage";
-import type { IncidentItem, IncidentState } from "../api/types";
+import type { IncidentItem, IncidentState, NoteItem } from "../api/types";
 
 type Props = NativeStackScreenProps<IncidentsStackParamList, "IncidentDetail">;
 
@@ -105,6 +144,7 @@ export default function IncidentDetailScreen({
 }: Props): React.JSX.Element {
   const { incidentId, projectId } = route.params;
   const { theme } = useTheme();
+  const { showToast } = useToast();
   const bottomPadding: number = useScreenPadding();
   const gutters: ContentGutters = useContentGutters();
   const queryClient: QueryClient = useQueryClient();
@@ -121,10 +161,8 @@ export default function IncidentDetailScreen({
     error: statesFailure,
     refetch: refetchStates,
   } = useIncidentStates(projectId);
-  const { refetch: refetchTimeline } = useIncidentStateTimeline(
-    projectId,
-    incidentId,
-  );
+  const { data: stateTimeline, refetch: refetchTimeline } =
+    useIncidentStateTimeline(projectId, incidentId);
   const {
     data: feed,
     isError: feedError,
@@ -139,29 +177,66 @@ export default function IncidentDetailScreen({
   } = useIncidentNotes(projectId, incidentId);
   const { data: publicNotes, refetch: refetchPublicNotes } =
     useIncidentPublicNotes(projectId, incidentId);
+  const { data: incidentMembers, refetch: refetchMembers } = useIncidentMembers(
+    projectId,
+    incidentId,
+  );
+  const { data: videoCalls, refetch: refetchVideoCalls } =
+    useIncidentVideoCalls(projectId, incidentId);
+  const { data: postmortem, refetch: refetchPostmortem } =
+    useIncidentPostmortem(projectId, incidentId);
+  const { data: postmortemActionItems, refetch: refetchPostmortemActionItems } =
+    useIncidentPostmortemActionItems(projectId, incidentId);
+  // Whether an action item is overdue changes at midnight, not every second.
+  const now: number = useNow(60 * 1000);
 
+  const currentUserId: string | null = useOptionalCurrentUserId();
   const { successFeedback, errorFeedback } = useHaptics();
   const offlineQueue: UseOfflineMutationQueueResult = useOfflineMutationQueue();
   const hasQueuedChanges: boolean = offlineQueue.hasPendingForRecord(
     "incident",
     incidentId,
   );
+  const pendingInternalNotes: PendingOfflineNote[] =
+    offlineQueue.getPendingNotesForRecord("incident", incidentId, {
+      isPublic: false,
+    });
+  const pendingPublicNotes: PendingOfflineNote[] =
+    offlineQueue.getPendingNotesForRecord("incident", incidentId, {
+      isPublic: true,
+    });
+
   const [changingState, setChangingState] = useState(false);
+  const [busyActionKey, setBusyActionKey] = useState<string | null>(null);
   const [noteModalVisible, setNoteModalVisible] = useState(false);
   const [noteVisibility, setNoteVisibility] =
     useState<NoteVisibility>("internal");
+  const [editingNote, setEditingNote] = useState<{
+    id: string;
+    text: string;
+    isPublic: boolean;
+  } | null>(null);
   const [submittingNote, setSubmittingNote] = useState(false);
   const [stateSheetVisible, setStateSheetVisible] = useState(false);
   const [severitySheetVisible, setSeveritySheetVisible] = useState(false);
   const [ownersSheetVisible, setOwnersSheetVisible] = useState(false);
+  const [labelsSheetVisible, setLabelsSheetVisible] = useState(false);
   const [pageOnCallSheetVisible, setPageOnCallSheetVisible] = useState(false);
+  const [editingMarkdownField, setEditingMarkdownField] = useState<
+    "rootCause" | "remediationNotes" | null
+  >(null);
+  const [savingMarkdownField, setSavingMarkdownField] = useState(false);
 
   const { data: publicNoteReach, isLoading: loadingPublicNoteReach } =
     useIncidentPublicNoteReach(
       projectId,
       incidentId,
-      noteModalVisible && noteVisibility === "public",
+      noteModalVisible && noteVisibility === "public" && !editingNote,
     );
+  const { data: noteTemplates } = useIncidentNoteTemplates(
+    projectId,
+    noteModalVisible && !editingNote,
+  );
 
   // "Escalate", for the person an on-call policy is paging about it.
   const passOn: PassOnControls = usePassOnAction({
@@ -198,6 +273,16 @@ export default function IncidentDetailScreen({
       refetchFeed(),
       refetchNotes(),
       refetchPublicNotes(),
+      refetchMembers(),
+      refetchVideoCalls(),
+      refetchPostmortem(),
+      refetchPostmortemActionItems(),
+      queryClient.invalidateQueries({
+        queryKey: ["record-owners", "incidents", projectId, incidentId],
+      }),
+      queryClient.invalidateQueries({
+        queryKey: ["record-labels", "incidents", projectId, incidentId],
+      }),
       passOn.refetch(),
       observer.refetch(),
     ]);
@@ -206,8 +291,9 @@ export default function IncidentDetailScreen({
   const handleStateChange: (
     stateId: string,
     stateName: string,
+    actionKey?: string,
   ) => Promise<void> = useCallback(
-    async (stateId: string, stateName: string) => {
+    async (stateId: string, stateName: string, actionKey?: string) => {
       if (!incident) {
         return;
       }
@@ -230,6 +316,7 @@ export default function IncidentDetailScreen({
         });
       }
       setChangingState(true);
+      setBusyActionKey(actionKey ?? null);
       try {
         const outcome: ExecuteOrQueueResult = await executeOrQueueMutation(
           {
@@ -251,6 +338,15 @@ export default function IncidentDetailScreen({
             refetchFeed(),
           ]);
           await queryClient.invalidateQueries({ queryKey: ["incidents"] });
+          showToast({
+            message: `Marked as ${stateName}`,
+            tone: "success",
+          });
+        } else {
+          showToast({
+            message: "Queued — will sync when online",
+            tone: "warning",
+          });
         }
       } catch {
         queryClient.setQueryData(queryKey, previousData);
@@ -258,6 +354,7 @@ export default function IncidentDetailScreen({
         Alert.alert("Error", `Failed to change state to ${stateName}.`);
       } finally {
         setChangingState(false);
+        setBusyActionKey(null);
       }
     },
     [
@@ -269,6 +366,9 @@ export default function IncidentDetailScreen({
       refetchTimeline,
       refetchFeed,
       queryClient,
+      showToast,
+      successFeedback,
+      errorFeedback,
     ],
   );
 
@@ -332,6 +432,21 @@ export default function IncidentDetailScreen({
     async (noteText: string) => {
       setSubmittingNote(true);
       try {
+        if (editingNote) {
+          if (editingNote.isPublic) {
+            await updateIncidentPublicNote(projectId, editingNote.id, noteText);
+            await Promise.allSettled([refetchPublicNotes(), refetchFeed()]);
+          } else {
+            await updateIncidentNote(projectId, editingNote.id, noteText);
+            await Promise.allSettled([refetchNotes(), refetchFeed()]);
+          }
+          await successFeedback();
+          showToast({ message: "Note updated", tone: "success" });
+          setEditingNote(null);
+          setNoteModalVisible(false);
+          return;
+        }
+
         const outcome: ExecuteOrQueueResult = await executeOrQueueMutation(
           {
             type: "incident-note",
@@ -344,19 +459,130 @@ export default function IncidentDetailScreen({
             return createIncidentNote(projectId, incidentId, noteText);
           },
         );
+        await successFeedback();
         if (outcome.status === "completed") {
-          await refetchNotes();
+          await Promise.allSettled([refetchNotes(), refetchFeed()]);
+          showToast({ message: "Internal note added", tone: "success" });
         } else {
-          await successFeedback();
+          showToast({
+            message: "Note queued — will sync when online",
+            tone: "warning",
+          });
         }
         setNoteModalVisible(false);
-      } catch {
-        Alert.alert("Error", "Failed to add note.");
+      } catch (err: unknown) {
+        await errorFeedback();
+        Alert.alert(
+          "Error",
+          editingNote ? getFriendlyErrorMessage(err) : "Failed to add note.",
+        );
       } finally {
         setSubmittingNote(false);
       }
     },
-    [projectId, incidentId, refetchNotes, successFeedback],
+    [
+      projectId,
+      incidentId,
+      editingNote,
+      refetchNotes,
+      refetchPublicNotes,
+      refetchFeed,
+      successFeedback,
+      errorFeedback,
+      showToast,
+    ],
+  );
+
+  const handleDeleteNote: (note: NoteItem, isPublic: boolean) => void =
+    useCallback(
+      (note: NoteItem, isPublic: boolean): void => {
+        if (!note._id) {
+          return;
+        }
+        Alert.alert(
+          isPublic ? "Delete status update?" : "Delete note?",
+          "This cannot be undone.",
+          [
+            { text: "Cancel", style: "cancel" },
+            {
+              text: "Delete",
+              style: "destructive",
+              onPress: () => {
+                void (async (): Promise<void> => {
+                  try {
+                    if (isPublic) {
+                      await deleteIncidentPublicNote(projectId, note._id);
+                      await Promise.allSettled([
+                        refetchPublicNotes(),
+                        refetchFeed(),
+                      ]);
+                    } else {
+                      await deleteIncidentNote(projectId, note._id);
+                      await Promise.allSettled([refetchNotes(), refetchFeed()]);
+                    }
+                    await successFeedback();
+                    showToast({ message: "Note deleted", tone: "success" });
+                  } catch (err: unknown) {
+                    await errorFeedback();
+                    Alert.alert(
+                      "Could not delete note",
+                      getFriendlyErrorMessage(err),
+                    );
+                  }
+                })();
+              },
+            },
+          ],
+        );
+      },
+      [
+        projectId,
+        refetchNotes,
+        refetchPublicNotes,
+        refetchFeed,
+        successFeedback,
+        errorFeedback,
+        showToast,
+      ],
+    );
+
+  const handleSaveMarkdownField: (value: string) => Promise<void> = useCallback(
+    async (value: string): Promise<void> => {
+      if (!editingMarkdownField) {
+        return;
+      }
+      setSavingMarkdownField(true);
+      try {
+        await updateIncidentRootCauseAndRemediation(projectId, incidentId, {
+          [editingMarkdownField]: value,
+        });
+        await successFeedback();
+        await Promise.allSettled([refetchIncident(), refetchFeed()]);
+        showToast({
+          message:
+            editingMarkdownField === "rootCause"
+              ? "Root cause saved"
+              : "Remediation notes saved",
+          tone: "success",
+        });
+        setEditingMarkdownField(null);
+      } catch (err: unknown) {
+        await errorFeedback();
+        Alert.alert("Could not save changes", getFriendlyErrorMessage(err));
+      } finally {
+        setSavingMarkdownField(false);
+      }
+    },
+    [
+      editingMarkdownField,
+      projectId,
+      incidentId,
+      refetchIncident,
+      refetchFeed,
+      successFeedback,
+      errorFeedback,
+      showToast,
+    ],
   );
 
   const handleAddPublicNote: (
@@ -385,6 +611,12 @@ export default function IncidentDetailScreen({
         await successFeedback();
         if (outcome.status === "completed") {
           await Promise.allSettled([refetchPublicNotes(), refetchFeed()]);
+          showToast({ message: "Status page update posted", tone: "success" });
+        } else {
+          showToast({
+            message: "Update queued — will sync when online",
+            tone: "warning",
+          });
         }
         setNoteModalVisible(false);
       } catch (err: unknown) {
@@ -409,6 +641,7 @@ export default function IncidentDetailScreen({
 
   const openNoteModal: (initialVisibility: NoteVisibility) => void =
     useCallback((initialVisibility: NoteVisibility): void => {
+      setEditingNote(null);
       setNoteVisibility(initialVisibility);
       setNoteModalVisible(true);
     }, []);
@@ -518,7 +751,31 @@ export default function IncidentDetailScreen({
   const rootCauseTextRaw: string = toPlainText(incident.rootCause);
   const rootCauseText: string | undefined =
     rootCauseTextRaw.trim() || undefined;
+  const remediationNotesRaw: string = toPlainText(incident.remediationNotes);
+  const remediationNotesText: string | undefined =
+    remediationNotesRaw.trim() || undefined;
   const descriptionText: string = toPlainText(incident.description);
+  const timelineMetrics: ResponseTimelineSummary =
+    computeResponseTimelineSummary({
+      startedAt: incident.declaredAt || incident.createdAt,
+      timeline: stateTimeline,
+      states,
+    });
+  const activeVideoCall: IncidentVideoCallItem | undefined = videoCalls?.[0];
+  const rolesList: IncidentMemberItem[] = incidentMembers ?? [];
+  const parentEpisodeId: string | null =
+    incident.incidentEpisode?._id ?? incident.incidentEpisodeId ?? null;
+  const parentEpisodeLabel: string = (() => {
+    const ep: IncidentItem["incidentEpisode"] = incident.incidentEpisode;
+    const epNum: string =
+      ep?.episodeNumberWithPrefix ||
+      (ep?.episodeNumber !== undefined ? `#${ep.episodeNumber}` : "");
+    const epTitle: string = toPlainText(ep?.title).trim();
+    if (epNum && epTitle) {
+      return `${epNum} · ${epTitle}`;
+    }
+    return epTitle || epNum || "View parent episode";
+  })();
 
   /*
    * Acknowledge again first while the reader is paged again, then the
@@ -532,6 +789,7 @@ export default function IncidentDetailScreen({
     isAcknowledged,
     acknowledge: acknowledgeState
       ? {
+          key: "acknowledge",
           label: "Acknowledge",
           accessibilityLabel: "Acknowledge incident",
           icon: responseActionIcons.acknowledge,
@@ -540,17 +798,23 @@ export default function IncidentDetailScreen({
             return handleStateChange(
               acknowledgeState._id,
               acknowledgeState.name,
+              "acknowledge",
             );
           },
         }
       : null,
     resolve: resolveState
       ? {
+          key: "resolve",
           label: "Resolve",
           accessibilityLabel: "Resolve incident",
           icon: responseActionIcons.resolve,
           onPress: () => {
-            return handleStateChange(resolveState._id, resolveState.name);
+            return handleStateChange(
+              resolveState._id,
+              resolveState.name,
+              "resolve",
+            );
           },
         }
       : null,
@@ -559,6 +823,15 @@ export default function IncidentDetailScreen({
     seen: observer.action,
   };
   const actions: ResponseAction[] = getPagedResponseActions(pagedActionsInput);
+  const effectiveBusyActionKey: string | null = busyActionKey
+    ? busyActionKey
+    : passOn.passingOn
+      ? passOn.action?.accessibilityLabel ?? null
+      : passOn.acknowledgingAgain
+        ? passOn.acknowledgeAgainAction?.accessibilityLabel ?? null
+        : observer.markingSeen
+          ? observer.action?.accessibilityLabel ?? null
+          : null;
 
   const stage: ResponseStage = getResponseStage(
     isResolved,
@@ -619,6 +892,40 @@ export default function IncidentDetailScreen({
             ? describeResponseAge("Declared", incident.declaredAt)
             : describeResponseAge("Created", incident.createdAt)
         }
+        headerActions={
+          <>
+            <DetailHeaderIconButton
+              testID="incident-open-web-button"
+              icon="open-outline"
+              accessibilityLabel="Open incident in web browser"
+              onPress={() => {
+                void openRecordInWeb({
+                  kind: "incident",
+                  projectId,
+                  recordId: incidentId,
+                });
+              }}
+            />
+            <DetailHeaderIconButton
+              testID="incident-share-button"
+              icon="share-outline"
+              accessibilityLabel="Share incident link"
+              onPress={() => {
+                void shareRecord({
+                  kind: "incident",
+                  projectId,
+                  recordId: incidentId,
+                  title: incident.title,
+                  number:
+                    incident.incidentNumberWithPrefix ||
+                    (incident.incidentNumber
+                      ? `#${incident.incidentNumber}`
+                      : undefined),
+                });
+              }}
+            />
+          </>
+        }
       />
       {statesError ? (
         <QueryErrorNotice
@@ -650,122 +957,179 @@ export default function IncidentDetailScreen({
               passOn.acknowledgingAgain ||
               observer.markingSeen
             }
+            busyActionKey={effectiveBusyActionKey}
             style={{ marginBottom: 0 }}
           />
         ) : null}
       </ResponseGuidance>
-      <View
-        testID="incident-commander-actions"
-        style={{
-          flexDirection: "row",
-          flexWrap: "wrap",
-          gap: spacing.sm,
-          marginBottom: spacing.xl,
-        }}
-      >
-        {states && states.length > 1 ? (
-          <GradientButton
-            testID="incident-change-state-button"
-            label={isResolved ? "Reopen" : "Change State"}
-            accessibilityLabel={
-              isResolved ? "Reopen incident" : "Change incident state"
-            }
-            icon={isResolved ? "refresh-outline" : "swap-horizontal-outline"}
-            variant="secondary"
-            size="sm"
-            disabled={changingState}
-            onPress={() => {
-              setStateSheetVisible(true);
+      {activeVideoCall ? (
+        <Pressable
+          testID="incident-war-room-card"
+          accessibilityRole="button"
+          accessibilityLabel={`Join war-room call${activeVideoCall.title ? `: ${activeVideoCall.title}` : ""}`}
+          onPress={() => {
+            void Linking.openURL(activeVideoCall.joinUrl).catch(() => {
+              Alert.alert(
+                "Could not open meeting",
+                "Check that a compatible browser or meeting app is installed.",
+              );
+            });
+          }}
+          style={({ pressed }: { pressed: boolean }): ViewStyle => {
+            return {
+              flexDirection: "row",
+              alignItems: "center",
+              gap: spacing.md,
+              padding: spacing.md + 2,
+              marginBottom: spacing.lg,
+              borderRadius: radius.lg,
+              borderWidth: 1,
+              borderColor: theme.colors.borderSubtle,
+              backgroundColor: pressed
+                ? theme.colors.backgroundTertiary
+                : theme.colors.backgroundElevated,
+              ...elevation("card", theme.dark),
+            };
+          }}
+        >
+          <View
+            style={{
+              width: 40,
+              height: 40,
+              borderRadius: radius.md,
+              alignItems: "center",
+              justifyContent: "center",
+              backgroundColor: theme.colors.cardAccent,
             }}
-          />
-        ) : null}
-        <GradientButton
-          testID="incident-change-severity-button"
-          label="Severity"
-          accessibilityLabel="Change incident severity"
-          icon="flame-outline"
-          variant="secondary"
-          size="sm"
-          onPress={() => {
-            setSeveritySheetVisible(true);
-          }}
-        />
-        <GradientButton
-          testID="incident-manage-owners-button"
-          label="Owners"
-          accessibilityLabel="Manage incident owners"
-          icon="people-outline"
-          variant="secondary"
-          size="sm"
-          onPress={() => {
-            setOwnersSheetVisible(true);
-          }}
-        />
-        <GradientButton
-          testID="incident-page-oncall-button"
-          label="Page On-Call"
-          accessibilityLabel="Page on-call policy"
-          icon="megaphone-outline"
-          variant="secondary"
-          size="sm"
-          onPress={() => {
-            setPageOnCallSheetVisible(true);
-          }}
-        />
-        <GradientButton
-          testID="incident-public-update-button"
-          label="Status Update"
-          accessibilityLabel="Post public status page update"
-          icon="globe-outline"
-          variant="secondary"
-          size="sm"
-          onPress={() => {
-            openNoteModal("public");
-          }}
-        />
-        <GradientButton
-          testID="incident-open-web-button"
-          label="Open in Web"
-          accessibilityLabel="Open incident in web browser"
-          icon="open-outline"
-          variant="secondary"
-          size="sm"
-          onPress={() => {
-            void openRecordInWeb({
-              kind: "incident",
-              projectId,
-              recordId: incidentId,
-            });
-          }}
-        />
-        <GradientButton
-          testID="incident-share-button"
-          label="Share"
-          accessibilityLabel="Share incident link"
-          icon="share-outline"
-          variant="secondary"
-          size="sm"
-          onPress={() => {
-            void shareRecord({
-              kind: "incident",
-              projectId,
-              recordId: incidentId,
-              title: incident.title,
-              number:
-                incident.incidentNumberWithPrefix ||
-                (incident.incidentNumber
-                  ? `#${incident.incidentNumber}`
-                  : undefined),
-            });
-          }}
-        />
-      </View>
+          >
+            <Ionicons
+              name="videocam"
+              size={20}
+              color={theme.colors.actionPrimary}
+            />
+          </View>
+          <View style={{ flex: 1, gap: 2 }}>
+            <Text
+              style={{
+                ...typography.headline,
+                color: theme.colors.textPrimary,
+              }}
+            >
+              {activeVideoCall.title || "Incident War Room"}
+            </Text>
+            <Text
+              style={{
+                ...typography.footnote,
+                color: theme.colors.textSecondary,
+              }}
+            >
+              {activeVideoCall.provider
+                ? `Join ${activeVideoCall.provider} call`
+                : "Tap to join video bridge"}
+            </Text>
+          </View>
+          <View
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              gap: spacing.xs,
+              paddingHorizontal: spacing.md,
+              paddingVertical: spacing.xs + 2,
+              borderRadius: radius.pill,
+              backgroundColor: theme.colors.actionPrimary,
+            }}
+          >
+            <Text
+              style={{
+                ...typography.footnote,
+                fontWeight: "600",
+                color: theme.colors.textInverse,
+              }}
+            >
+              Join Call
+            </Text>
+            <Ionicons
+              name="arrow-forward"
+              size={13}
+              color={theme.colors.textInverse}
+            />
+          </View>
+        </Pressable>
+      ) : null}
+      <CommanderActionGrid
+        testID="incident-commander-actions"
+        items={[
+          ...(states && states.length > 1
+            ? [
+                {
+                  testID: "incident-change-state-button",
+                  label: isResolved ? "Reopen" : "State",
+                  accessibilityLabel: isResolved
+                    ? "Reopen incident"
+                    : "Change incident state",
+                  icon: (isResolved
+                    ? "refresh-outline"
+                    : "swap-horizontal-outline") as CommanderActionItem["icon"],
+                  disabled: changingState,
+                  onPress: () => {
+                    setStateSheetVisible(true);
+                  },
+                },
+              ]
+            : []),
+          {
+            testID: "incident-change-severity-button",
+            label: "Severity",
+            accessibilityLabel: "Change incident severity",
+            icon: "flame-outline",
+            onPress: () => {
+              setSeveritySheetVisible(true);
+            },
+          },
+          {
+            testID: "incident-manage-owners-button",
+            label: "Owners",
+            accessibilityLabel: "Manage incident owners",
+            icon: "people-outline",
+            onPress: () => {
+              setOwnersSheetVisible(true);
+            },
+          },
+          {
+            testID: "incident-manage-labels-button",
+            label: "Labels",
+            accessibilityLabel: "Manage incident labels",
+            icon: "pricetags-outline",
+            onPress: () => {
+              setLabelsSheetVisible(true);
+            },
+          },
+          {
+            testID: "incident-page-oncall-button",
+            label: "Page On-Call",
+            accessibilityLabel: "Page on-call policy",
+            icon: "megaphone-outline",
+            onPress: () => {
+              setPageOnCallSheetVisible(true);
+            },
+          },
+          {
+            testID: "incident-public-update-button",
+            label: "Status Update",
+            accessibilityLabel: "Post public status page update",
+            icon: "globe-outline",
+            onPress: () => {
+              openNoteModal("public");
+            },
+          },
+        ]}
+      />
       {descriptionText ? (
-        <ResponseSection title="Description" iconName="document-text-outline">
+        <ResponseSection title="Description">
           <MarkdownContent content={descriptionText} />
         </ResponseSection>
       ) : null}
-      <ResponseSection title="Details" iconName="information-circle-outline">
+      <ResponseSection title="Details">
         {incident.declaredAt ? (
           <ResponseInfoRow
             label="Declared"
@@ -776,6 +1140,12 @@ export default function IncidentDetailScreen({
           label="Created"
           value={formatDateTime(incident.createdAt)}
         />
+        {timelineMetrics.summaryText ? (
+          <ResponseInfoRow
+            label="Response"
+            value={timelineMetrics.summaryText}
+          />
+        ) : null}
         {incident.monitors?.length > 0 ? (
           <ResponseMonitorsRow
             label="Monitors"
@@ -783,15 +1153,263 @@ export default function IncidentDetailScreen({
             onPressMonitor={handleOpenMonitor}
           />
         ) : null}
+        {parentEpisodeId ? (
+          <Pressable
+            testID="incident-parent-episode-row"
+            accessibilityRole="button"
+            accessibilityLabel={`Episode: ${parentEpisodeLabel}`}
+            onPress={() => {
+              navigation?.navigate?.("IncidentEpisodeDetail", {
+                episodeId: parentEpisodeId,
+                projectId,
+              });
+            }}
+            style={({ pressed }: { pressed: boolean }): ViewStyle => {
+              return {
+                flexDirection: "row",
+                alignItems: "center",
+                gap: spacing.lg,
+                minHeight: 44,
+                paddingVertical: spacing.md,
+                opacity: pressed ? 0.65 : 1,
+              };
+            }}
+          >
+            <Text
+              style={{
+                ...typography.subhead,
+                width: 96,
+                flexShrink: 0,
+                color: theme.colors.textSecondary,
+              }}
+            >
+              Episode
+            </Text>
+            <View
+              style={{
+                flex: 1,
+                flexDirection: "row",
+                alignItems: "center",
+                gap: spacing.xs,
+              }}
+            >
+              <Ionicons
+                name="layers-outline"
+                size={15}
+                color={theme.colors.actionPrimary}
+              />
+              <Text
+                numberOfLines={2}
+                style={{
+                  ...typography.subhead,
+                  flex: 1,
+                  fontWeight: "600",
+                  color: theme.colors.actionPrimary,
+                }}
+              >
+                {parentEpisodeLabel}
+              </Text>
+              <Ionicons
+                name="chevron-forward"
+                size={16}
+                color={theme.colors.textTertiary}
+              />
+            </View>
+          </Pressable>
+        ) : null}
+        {rolesList.length > 0 ? (
+          <View
+            testID="incident-roles-row"
+            style={{
+              flexDirection: "row",
+              alignItems: "flex-start",
+              gap: spacing.lg,
+              minHeight: 44,
+              paddingVertical: spacing.md,
+            }}
+          >
+            <Text
+              style={{
+                ...typography.subhead,
+                width: 96,
+                flexShrink: 0,
+                color: theme.colors.textSecondary,
+              }}
+            >
+              Roles
+            </Text>
+            <View style={{ flex: 1, gap: spacing.xs + 2 }}>
+              {rolesList.map((member: IncidentMemberItem) => {
+                return (
+                  <View
+                    key={member._id}
+                    testID={`incident-role-${member._id}`}
+                    style={{
+                      flexDirection: "row",
+                      flexWrap: "wrap",
+                      alignItems: "center",
+                      gap: spacing.xs + 2,
+                    }}
+                  >
+                    <View
+                      style={{
+                        paddingHorizontal: spacing.sm,
+                        paddingVertical: 2,
+                        borderRadius: radius.pill,
+                        backgroundColor: withAlpha(
+                          member.roleColor
+                            ? rgbToHex(member.roleColor)
+                            : theme.colors.actionPrimary,
+                          theme.dark ? 0.22 : 0.12,
+                        ),
+                      }}
+                    >
+                      <Text
+                        style={{
+                          ...typography.caption,
+                          fontWeight: "700",
+                          color: theme.colors.textPrimary,
+                        }}
+                      >
+                        {member.roleName}
+                      </Text>
+                    </View>
+                    <Text
+                      style={{
+                        ...typography.subhead,
+                        color: theme.colors.textPrimary,
+                      }}
+                    >
+                      {member.userName}
+                    </Text>
+                  </View>
+                );
+              })}
+            </View>
+          </View>
+        ) : null}
         <RecordOwnersAndLabels
           list="incidents"
           projectId={projectId}
           recordId={incidentId}
         />
       </ResponseSection>
-      <ResponseSection title="Root Cause" iconName="bulb-outline">
-        <RootCauseCard rootCauseText={rootCauseText} />
+      <ResponseSection
+        title="Root Cause"
+        actionLabel={rootCauseText ? "Edit" : undefined}
+        onAction={
+          rootCauseText
+            ? () => {
+                setEditingMarkdownField("rootCause");
+              }
+            : undefined
+        }
+      >
+        <RootCauseCard
+          rootCauseText={rootCauseText}
+          addActionLabel="Add root cause"
+          onEdit={() => {
+            setEditingMarkdownField("rootCause");
+          }}
+        />
       </ResponseSection>
+      <ResponseSection
+        title="Remediation Notes"
+        actionLabel={remediationNotesText ? "Edit" : undefined}
+        onAction={
+          remediationNotesText
+            ? () => {
+                setEditingMarkdownField("remediationNotes");
+              }
+            : undefined
+        }
+      >
+        <RootCauseCard
+          rootCauseText={remediationNotesText}
+          emptyText="No remediation steps documented yet."
+          addActionLabel="Add remediation"
+          testIDPrefix="remediation-notes"
+          onEdit={() => {
+            setEditingMarkdownField("remediationNotes");
+          }}
+        />
+      </ResponseSection>
+      <PostmortemSection
+        postmortem={postmortem}
+        actionItems={postmortemActionItems}
+        currentUserId={currentUserId}
+        now={new Date(now)}
+        onOpenOnWeb={() => {
+          void openRecordInWeb({
+            kind: "incident",
+            projectId,
+            recordId: incidentId,
+            page: "postmortem",
+          });
+        }}
+      />
+      {(publicNotes && publicNotes.length > 0) ||
+      pendingPublicNotes.length > 0 ? (
+        <View style={{ marginBottom: spacing.xl }}>
+          <NotesSection
+            notes={publicNotes}
+            pendingNotes={pendingPublicNotes}
+            currentUserId={currentUserId}
+            onEditNote={(note: NoteItem) => {
+              setEditingNote({
+                id: note._id,
+                text: toPlainText(note.note),
+                isPublic: true,
+              });
+              setNoteVisibility("public");
+              setNoteModalVisible(true);
+            }}
+            onDeleteNote={(note: NoteItem) => {
+              handleDeleteNote(note, true);
+            }}
+            setNoteModalVisible={(visible: boolean) => {
+              if (visible) {
+                openNoteModal("public");
+              } else {
+                setNoteModalVisible(false);
+              }
+            }}
+            title="Status Page Updates"
+            actionLabel="Post Update"
+            testIDPrefix="public-notes"
+            badgeLabel="Public"
+          />
+        </View>
+      ) : null}
+      <View style={{ marginBottom: spacing.xl }}>
+        <NotesSection
+          notes={notes}
+          pendingNotes={pendingInternalNotes}
+          currentUserId={currentUserId}
+          onEditNote={(note: NoteItem) => {
+            setEditingNote({
+              id: note._id,
+              text: toPlainText(note.note),
+              isPublic: false,
+            });
+            setNoteVisibility("internal");
+            setNoteModalVisible(true);
+          }}
+          onDeleteNote={(note: NoteItem) => {
+            handleDeleteNote(note, false);
+          }}
+          setNoteModalVisible={(visible: boolean) => {
+            if (visible) {
+              openNoteModal("internal");
+            } else {
+              setNoteModalVisible(false);
+            }
+          }}
+          isLoading={notesLoading}
+          isError={notesError}
+          onRetry={refetchNotes}
+        />
+      </View>
       {feedError ? (
         <QueryErrorNotice
           message="Unable to load the latest activity."
@@ -801,46 +1419,15 @@ export default function IncidentDetailScreen({
         />
       ) : null}
       {feed && feed.length > 0 ? (
-        <ResponseSection title="Activity Feed" iconName="pulse-outline">
-          <FeedTimeline feed={feed} />
+        <ResponseSection title="Activity Feed" count={feed.length}>
+          <FeedTimeline feed={feed} maxInitialItems={5} />
         </ResponseSection>
       ) : null}
-      {publicNotes && publicNotes.length > 0 ? (
-        <View style={{ marginBottom: spacing.xl }}>
-          <NotesSection
-            notes={publicNotes}
-            setNoteModalVisible={(visible: boolean) => {
-              if (visible) {
-                openNoteModal("public");
-              } else {
-                setNoteModalVisible(false);
-              }
-            }}
-            title="Status Page Updates"
-            iconName="globe-outline"
-            actionLabel="Post Update"
-            testIDPrefix="public-notes"
-            badgeLabel="Public"
-          />
-        </View>
-      ) : null}
-      <NotesSection
-        notes={notes}
-        setNoteModalVisible={(visible: boolean) => {
-          if (visible) {
-            openNoteModal("internal");
-          } else {
-            setNoteModalVisible(false);
-          }
-        }}
-        isLoading={notesLoading}
-        isError={notesError}
-        onRetry={refetchNotes}
-      />
       <AddNoteModal
         visible={noteModalVisible}
         onClose={() => {
-          return setNoteModalVisible(false);
+          setEditingNote(null);
+          setNoteModalVisible(false);
         }}
         onSubmit={handleAddNote}
         isSubmitting={submittingNote}
@@ -850,6 +1437,63 @@ export default function IncidentDetailScreen({
         isLoadingReach={loadingPublicNoteReach}
         onVisibilityChange={setNoteVisibility}
         onSubmitPublic={handleAddPublicNote}
+        templates={noteTemplates}
+        editingNote={editingNote}
+      />
+      <MarkdownEditorSheet
+        visible={editingMarkdownField !== null}
+        testID={
+          editingMarkdownField === "remediationNotes"
+            ? "remediation-editor-sheet"
+            : "root-cause-editor-sheet"
+        }
+        title={
+          editingMarkdownField === "remediationNotes"
+            ? "Remediation Notes"
+            : "Root Cause"
+        }
+        description={
+          editingMarkdownField === "remediationNotes"
+            ? "Document recovery steps and follow-up actions. Markdown is supported."
+            : "Explain what caused this incident. Markdown is supported."
+        }
+        placeholder={
+          editingMarkdownField === "remediationNotes"
+            ? "Steps taken to restore service..."
+            : "Describe the root cause..."
+        }
+        icon={
+          editingMarkdownField === "remediationNotes"
+            ? "medkit-outline"
+            : "bulb-outline"
+        }
+        initialValue={
+          editingMarkdownField === "remediationNotes"
+            ? remediationNotesRaw
+            : rootCauseTextRaw
+        }
+        saving={savingMarkdownField}
+        onSave={handleSaveMarkdownField}
+        onClose={() => {
+          setEditingMarkdownField(null);
+        }}
+      />
+      <LabelsManagerSheet
+        visible={labelsSheetVisible}
+        kind="incident"
+        projectId={projectId}
+        recordId={incidentId}
+        onUpdated={async () => {
+          await Promise.allSettled([
+            queryClient.invalidateQueries({
+              queryKey: ["record-labels", "incidents", projectId, incidentId],
+            }),
+            refetchFeed(),
+          ]);
+        }}
+        onClose={() => {
+          setLabelsSheetVisible(false);
+        }}
       />
       {states && states.length > 0 ? (
         <StatePickerSheet

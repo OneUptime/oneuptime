@@ -34,7 +34,13 @@
   "footer": {
     "copyright": "OneUptime",
     "contact": "お問い合わせ",
-    "privacyAndTerms": "プライバシーと利用規約"
+    "privacyAndTerms": "プライバシーと利用規約",
+    "theme": {
+      "label": "テーマ",
+      "light": "ライト",
+      "dark": "ダーク",
+      "system": "システム"
+    }
   },
   "captcha": {
     "title": "人間認証",
@@ -128,7 +134,10 @@
       "none": "認証アプリやセキュリティキーを紛失した場合、再びサインインするには管理者が二要素認証をリセットする必要があります。",
       "generate": "バックアップコードを生成",
       "skip": "今はスキップ",
-      "generateFailed": "バックアップコードが返されませんでした。ユーザープロファイル > 二要素認証 からもう一度お試しください。"
+      "generateFailed": "バックアップコードが返されませんでした。ユーザープロファイル > 二要素認証 からもう一度お試しください。",
+      "copy": "コードをコピー",
+      "copied": "コピーしました",
+      "copyFailed": "ブラウザーでコードをコピーできませんでした。上で選択してあるので、ご自身でコピーしてください。"
     },
     "magicLink": {
       "title": "サインインを完了する",
@@ -187,7 +196,9 @@
     "submitButton": "パスワードリセットリンクを送信",
     "rememberPasswordPrompt": "パスワードを覚えていますか？",
     "loginLink": "ログイン。",
-    "cannotEmail": "このサーバーはまだメールを送信できないため、パスワードを再設定するリンクをお送りできません。サーバー管理者にパスワードの再設定を依頼してください。"
+    "cannotEmail": "このサーバーはまだメールを送信できないため、パスワードを再設定するリンクをお送りできません。サーバー管理者にパスワードの再設定を依頼してください。",
+    "sentTitle": "メールを確認してください",
+    "tryAnotherEmail": "別のメールアドレスを試す"
   },
   "magicLink": {
     "title": "リンクでサインイン",
@@ -324,6 +335,7 @@
     "closed": "クローズ",
     "conversation": "やり取り",
     "noMessages": "まだメッセージはありません。あなたかチームが書き込むと、ここに表示されます。",
+    "stateChanged": "ステータスが「{{state}}」に変わりました",
     "you": "あなた",
     "theTeam": "チーム",
     "messageLabel": "メッセージ",
@@ -331,7 +343,7 @@
     "send": "送信",
     "replyFailed": "メッセージを送信できませんでした。数分後にもう一度お試しください。",
     "people": "フォローしている人",
-    "peopleDescription": "ここにいる全員がこのリクエストを開くことができ、誰かが書き込むとメールが届きます。",
+    "peopleDescription": "ここにいる全員がこのリクエストを開くことができ、誰かが書き込んだときやステータスが変わったときにメールが届きます。",
     "submitter": "フォームを送信",
     "addPerson": "人を追加",
     "personEmail": "メール",
@@ -707,6 +719,11 @@
   "Dismiss": "非表示",
   "Show password": "パスワードを表示",
   "Hide password": "パスワードを非表示",
+  "Video": "動画",
+  "Unable to play video.": "動画を再生できません。",
+  "Open video": "動画を開く",
+  "[video: {{alt}}]": "[動画: {{alt}}]",
+  "[video]": "[動画]",
   "This form is not available. It may have been turned off, or the link may be out of date.": "このフォームは利用できません。無効になっているか、リンクが古くなっている可能性があります。",
   "This form can only be opened from an allowed network.": "このフォームは許可されたネットワークからのみ開くことができます。",
   "Too many submissions from your network. Please wait a few minutes and try again.": "お使いのネットワークからの送信が多すぎます。数分待ってから再度お試しください。",

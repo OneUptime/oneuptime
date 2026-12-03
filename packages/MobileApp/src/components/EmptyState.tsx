@@ -17,6 +17,7 @@ type EmptyIcon =
   | "access"
   | "success"
   | "error"
+  | "search"
   | "default";
 
 interface EmptyStateProps {
@@ -39,6 +40,7 @@ const iconMap: Record<EmptyIcon, keyof typeof Ionicons.glyphMap> = {
   access: "lock-closed-outline",
   success: "checkmark-circle-outline",
   error: "cloud-offline-outline",
+  search: "search-outline",
   default: "remove-circle-outline",
 };
 
@@ -79,7 +81,7 @@ export default function EmptyState({
         accessibilityRole="header"
         variant="title3"
         align="center"
-        style={{ marginTop: spacing.lg, fontSize: 19, lineHeight: 25 }}
+        style={{ marginTop: spacing.lg }}
       >
         {title}
       </AppText>

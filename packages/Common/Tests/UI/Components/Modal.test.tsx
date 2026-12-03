@@ -1845,3 +1845,132 @@ describe("pickInitialFocusElement", () => {
     });
   });
 });
+
+describe("Modal portal layering and mobile touch target", () => {
+  it("portals out of ancestor stacking contexts to document.body", () => {
+    const { getByTestId } = render(
+      <div
+        data-testid="transformed-ancestor"
+        style={{ transform: "translateZ(0)", overflow: "hidden" }}
+      >
+        <Modal title="Portaled Modal" onClose={getJestMockFunction()}>
+          <div>Escaped content</div>
+        </Modal>
+      </div>,
+    );
+
+    const ancestor: HTMLElement = getByTestId("transformed-ancestor");
+    const modal: HTMLElement = getByTestId("modal");
+
+    expect(ancestor.contains(modal)).toBe(false);
+    expect(document.body.contains(modal)).toBe(true);
+    // The portal wrapper is a direct child of document.body.
+    expect(getByTestId("modal-portal-root").parentElement).toBe(document.body);
+  });
+
+  it("stacks nested portaled modals by nesting depth even when mounted together", () => {
+    const onParentClose: MockFunction = getJestMockFunction();
+    const onChildClose: MockFunction = getJestMockFunction();
+
+    const { getAllByTestId } = render(
+      <Modal title="Parent Modal" onClose={onParentClose}>
+        <div>
+          <Modal title="Child Modal" onClose={onChildClose}>
+            <div>Child content</div>
+          </Modal>
+        </div>
+      </Modal>,
+    );
+
+    const modals: Array<HTMLElement> = getAllByTestId("modal");
+    const depths: Array<string | null> = modals.map((el: HTMLElement) => {
+      return el.getAttribute("data-modal-depth");
+    });
+
+    expect(depths.sort()).toEqual(["0", "1"]);
+
+    // Escape closes only the deeper (child) modal even though both mounted together.
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(onChildClose).toHaveBeenCalledTimes(1);
+    expect(onParentClose).not.toHaveBeenCalled();
+  });
+
+  it("portals into document.fullscreenElement and follows fullscreenchange", () => {
+    const fullscreenHost: HTMLDivElement = document.createElement("div");
+    fullscreenHost.setAttribute("data-testid", "fullscreen-host");
+    document.body.appendChild(fullscreenHost);
+
+    let currentFullscreen: Element | null = fullscreenHost;
+    Object.defineProperty(document, "fullscreenElement", {
+      configurable: true,
+      get: (): Element | null => {
+        return currentFullscreen;
+      },
+    });
+
+    try {
+      const { getByTestId } = render(
+        <Modal title="Fullscreen Modal" onClose={getJestMockFunction()}>
+          <div>Inside fullscreen</div>
+        </Modal>,
+      );
+
+      expect(fullscreenHost.contains(getByTestId("modal"))).toBe(true);
+
+      // Exiting fullscreen moves the portal seamlessly back to document.body.
+      currentFullscreen = null;
+      act(() => {
+        document.dispatchEvent(new Event("fullscreenchange"));
+      });
+
+      const modalAfterExit: HTMLElement = getByTestId("modal");
+      expect(fullscreenHost.contains(modalAfterExit)).toBe(false);
+      expect(document.body.contains(modalAfterExit)).toBe(true);
+    } finally {
+      Object.defineProperty(document, "fullscreenElement", {
+        configurable: true,
+        get: (): Element | null => {
+          return null;
+        },
+      });
+      fullscreenHost.remove();
+    }
+  });
+
+  it("wraps the portaled modal root when portalWrapperTestId or portalWrapperClassName is provided", () => {
+    const { getByTestId } = render(
+      <div data-testid="inline-parent">
+        <Modal
+          title="Wrapped Portaled Modal"
+          portalWrapperTestId="custom-portal-wrapper"
+          portalWrapperClassName="text-align-left"
+          onClose={getJestMockFunction()}
+        >
+          <div>Wrapped modal body</div>
+        </Modal>
+      </div>,
+    );
+
+    const wrapper: HTMLElement = getByTestId("custom-portal-wrapper");
+    const modal: HTMLElement = getByTestId("modal");
+
+    expect(wrapper.parentElement).toBe(document.body);
+    expect(wrapper).toHaveClass("text-align-left");
+    expect(wrapper).toContainElement(modal);
+    expect(wrapper).toHaveTextContent("Wrapped modal body");
+    expect(getByTestId("inline-parent")).not.toContainElement(wrapper);
+  });
+
+  it("keeps a 44px coarse-pointer touch target on the header close button", () => {
+    const { getByTestId } = render(
+      <Modal title="Touch Modal" onClose={getJestMockFunction()}>
+        <div>Modal content</div>
+      </Modal>,
+    );
+
+    expect(getByTestId("close-button")).toHaveClass(
+      "[@media(pointer:coarse)]:min-h-11",
+      "[@media(pointer:coarse)]:min-w-11",
+    );
+  });
+});

@@ -126,10 +126,15 @@ jest.mock("../../../UI/Utils/User", () => {
 });
 
 import MonitorTestForm, {
+  formatMonitorTestElapsedTime,
+  getMonitorTestPollDelayInMs,
+  getMonitorTestStageIndex,
   getStartingTestProbeId,
   MONITOR_TEST_MAX_POLL_ATTEMPTS,
-  MONITOR_TEST_TIMED_OUT_MESSAGE,
   MONITOR_TEST_POLL_INTERVAL_IN_MS,
+  MONITOR_TEST_POLL_SCHEDULE_IN_MS,
+  MONITOR_TEST_STAGE_LABELS,
+  MONITOR_TEST_TIMED_OUT_MESSAGE,
   toProbeIds,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Form/Monitor/MonitorTest";
 import {
@@ -226,9 +231,9 @@ async function flush(): Promise<void> {
   await act(async () => {});
 }
 
-async function tick(): Promise<void> {
+async function tick(attemptIndex: number = 0): Promise<void> {
   await act(async () => {
-    jest.advanceTimersByTime(MONITOR_TEST_POLL_INTERVAL_IN_MS);
+    jest.advanceTimersByTime(getMonitorTestPollDelayInMs(attemptIndex));
   });
 }
 
@@ -502,7 +507,7 @@ describe("waiting for the probe to report", () => {
     await runTestOnProbe("Ohio Probe");
 
     for (let i: number = 0; i <= MONITOR_TEST_MAX_POLL_ATTEMPTS; i++) {
-      await tick();
+      await tick(i);
     }
 
     expect(
@@ -512,8 +517,8 @@ describe("waiting for the probe to report", () => {
     const callsAtGiveUp: number = getItemMock.mock.calls.length;
 
     // And it really stopped rather than just reporting.
-    await tick();
-    await tick();
+    await tick(MONITOR_TEST_MAX_POLL_ATTEMPTS + 1);
+    await tick(MONITOR_TEST_MAX_POLL_ATTEMPTS + 2);
     expect(getItemMock).toHaveBeenCalledTimes(callsAtGiveUp);
   });
 
@@ -1467,5 +1472,207 @@ describe("what the result says when the criteria it matches changes no status", 
         criteria: [{ ...OFFLINE_CRITERIA, id: "" }],
       }),
     ).toBeUndefined();
+  });
+});
+
+describe("stepped fast polling, live progress and re-run loop (#11993)", () => {
+  test("follows the stepped delay schedule starting at 2s and backing off to 8s", async () => {
+    expect(MONITOR_TEST_POLL_INTERVAL_IN_MS).toBe(2000);
+    expect(MONITOR_TEST_POLL_SCHEDULE_IN_MS).toEqual([
+      2000, 2000, 3000, 5000, 8000,
+    ]);
+    expect(getMonitorTestPollDelayInMs(0)).toBe(2000);
+    expect(getMonitorTestPollDelayInMs(1)).toBe(2000);
+    expect(getMonitorTestPollDelayInMs(2)).toBe(3000);
+    expect(getMonitorTestPollDelayInMs(3)).toBe(5000);
+    expect(getMonitorTestPollDelayInMs(4)).toBe(8000);
+    expect(getMonitorTestPollDelayInMs(10)).toBe(8000);
+
+    getItemMock.mockResolvedValue(null);
+
+    renderForm();
+    await clickTestMonitor();
+    await runTestOnProbe("Ohio Probe");
+
+    // 1.9s in: nothing fetched yet.
+    await act(async () => {
+      jest.advanceTimersByTime(1900);
+    });
+    expect(getItemMock).toHaveBeenCalledTimes(0);
+
+    // At 2.0s: first poll fires (5x faster than the old 15s wait).
+    await act(async () => {
+      jest.advanceTimersByTime(100);
+    });
+    expect(getItemMock).toHaveBeenCalledTimes(1);
+
+    // At +2.0s (4.0s total): second poll fires.
+    await act(async () => {
+      jest.advanceTimersByTime(2000);
+    });
+    expect(getItemMock).toHaveBeenCalledTimes(2);
+
+    // At +2.0s (6.0s total): third poll has NOT fired yet (3000ms step).
+    await act(async () => {
+      jest.advanceTimersByTime(2000);
+    });
+    expect(getItemMock).toHaveBeenCalledTimes(2);
+
+    // At +1.0s (7.0s total): third poll fires.
+    await act(async () => {
+      jest.advanceTimersByTime(1000);
+    });
+    expect(getItemMock).toHaveBeenCalledTimes(3);
+
+    // At +4.0s (11.0s total): fourth poll has NOT fired yet (5000ms step).
+    await act(async () => {
+      jest.advanceTimersByTime(4000);
+    });
+    expect(getItemMock).toHaveBeenCalledTimes(3);
+
+    // At +1.0s (12.0s total): fourth poll fires.
+    await act(async () => {
+      jest.advanceTimersByTime(1000);
+    });
+    expect(getItemMock).toHaveBeenCalledTimes(4);
+
+    // At +8.0s (20.0s total): fifth poll fires.
+    await act(async () => {
+      jest.advanceTimersByTime(8000);
+    });
+    expect(getItemMock).toHaveBeenCalledTimes(5);
+  });
+
+  test("shows live elapsed timer, named probe, and 3-stage progress while running", async () => {
+    expect(MONITOR_TEST_STAGE_LABELS).toEqual([
+      "Queued",
+      "Checking",
+      "Evaluating criteria",
+    ]);
+    expect(
+      getMonitorTestStageIndex({ hasCreatedTest: false, pollAttempt: 0 }),
+    ).toBe(0);
+    expect(
+      getMonitorTestStageIndex({ hasCreatedTest: true, pollAttempt: 0 }),
+    ).toBe(0);
+    expect(
+      getMonitorTestStageIndex({ hasCreatedTest: true, pollAttempt: 1 }),
+    ).toBe(1);
+    expect(
+      getMonitorTestStageIndex({ hasCreatedTest: true, pollAttempt: 2 }),
+    ).toBe(1);
+    expect(
+      getMonitorTestStageIndex({ hasCreatedTest: true, pollAttempt: 3 }),
+    ).toBe(2);
+    expect(formatMonitorTestElapsedTime(0)).toBe("0:00");
+    expect(formatMonitorTestElapsedTime(4)).toBe("0:04");
+    expect(formatMonitorTestElapsedTime(65)).toBe("1:05");
+
+    getItemMock.mockResolvedValue(null);
+
+    renderForm();
+    await clickTestMonitor();
+    await runTestOnProbe("Frankfurt Probe");
+
+    expect(
+      screen.getByTestId("test-monitor-running-state"),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("test-monitor-running-probe")).toHaveTextContent(
+      "Running check from Frankfurt Probe",
+    );
+    expect(screen.getByTestId("test-monitor-elapsed-time")).toHaveTextContent(
+      "0:00",
+    );
+    expect(screen.getByTestId("test-monitor-stage-0")).toHaveAttribute(
+      "aria-current",
+      "step",
+    );
+
+    // Advance 2s (1st poll) + 2s (2nd poll) = 4s: elapsed timer updates to 0:04 and stage moves to Checking.
+    await tick(0);
+    await tick(1);
+
+    expect(screen.getByTestId("test-monitor-elapsed-time")).toHaveTextContent(
+      "0:04",
+    );
+    expect(screen.getByTestId("test-monitor-stage-1")).toHaveAttribute(
+      "aria-current",
+      "step",
+    );
+
+    // Advance 3s (3rd poll at 7s total): stage moves to Evaluating criteria.
+    await tick(2);
+
+    expect(screen.getByTestId("test-monitor-elapsed-time")).toHaveTextContent(
+      "0:07",
+    );
+    expect(screen.getByTestId("test-monitor-stage-2")).toHaveAttribute(
+      "aria-current",
+      "step",
+    );
+  });
+
+  test("Run Again immediately re-runs on the same probe without reopening the picker", async () => {
+    getItemMock.mockResolvedValue(finishedRow());
+
+    renderForm();
+    await clickTestMonitor();
+    await runTestOnProbe("Frankfurt Probe");
+    await tick(0);
+
+    expect(createMock).toHaveBeenCalledTimes(1);
+    expect(
+      screen.getByTestId("test-monitor-run-again-button"),
+    ).toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("test-monitor-run-again-button"));
+    });
+    await flush();
+
+    // Did not open the probe picker; created a second test on the same probe.
+    expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
+    expect(createMock).toHaveBeenCalledTimes(2);
+
+    const secondRequest: { model: MonitorTest } = createMock.mock
+      .calls[1]![0] as { model: MonitorTest };
+    expect(secondRequest.model.probeId?.toString()).toBe(OTHER_PROBE_ID);
+  });
+
+  test("Test Another Probe returns to the probe picker when multiple probes exist, and is hidden for a single probe", async () => {
+    getItemMock.mockResolvedValue(finishedRow());
+
+    renderForm();
+    await clickTestMonitor();
+    await runTestOnProbe("Ohio Probe");
+    await tick(0);
+
+    const anotherProbeBtn: HTMLElement = screen.getByTestId(
+      "test-monitor-another-probe-button",
+    );
+    expect(anotherProbeBtn).toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.click(anotherProbeBtn);
+    });
+
+    // Returned to the probe picker modal.
+    expect(screen.getByRole("combobox")).toBeInTheDocument();
+    expect(screen.getByText("Run Test")).toBeInTheDocument();
+
+    cleanup();
+
+    // Single probe: Test Another Probe button is not offered.
+    renderForm({ probes: [probe(PROBE_ID, "Ohio Probe")] });
+    await clickTestMonitor();
+    await pressRunTest();
+    await tick(0);
+
+    expect(
+      screen.getByTestId("test-monitor-run-again-button"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("test-monitor-another-probe-button"),
+    ).not.toBeInTheDocument();
   });
 });

@@ -544,9 +544,9 @@ export interface DataObservabilityConnectStoreRequest {
   connectionString?: string | undefined;
   probeId?: string | undefined;
   probeConnectionVariable?: string | undefined;
-  // Or a database server whose Database Agent reads the database, and which of its databases (#11148).
+  // Or a database server whose Database Agent reads the database, and which of its databases (optional on MySQL/MariaDB, #11148, #11799).
   databaseServerId?: string | undefined;
-  databaseName?: string | undefined;
+  databaseName?: string | null | undefined;
 }
 
 /*
@@ -554,7 +554,8 @@ export interface DataObservabilityConnectStoreRequest {
  *
  * Never the connection string: only whether one is saved. A probe's
  * variable names where the probe holds it; a Database Agent's database
- * says which of its server's databases it reads.
+ * says which of its server's databases it reads, or null when it reads
+ * every accessible database on a MySQL/MariaDB server (#11799).
  */
 export interface DataObservabilityStoreConnection {
   collector: DataObservabilityCollector;
@@ -641,7 +642,7 @@ export interface DataObservabilityStoreUpdateRequest {
         probeId?: string | undefined;
         probeConnectionVariable?: string | undefined;
         databaseServerId?: string | undefined;
-        databaseName?: string | undefined;
+        databaseName?: string | null | undefined;
       }
     | undefined;
 }

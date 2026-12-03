@@ -78,6 +78,7 @@ tests:
     templates:
       - templates/app.yaml
       - templates/nginx.yaml
+      - templates/ingest.yaml
       - templates/worker.yaml
       - templates/telemetry-writer.yaml
       - templates/pgbouncer.yaml
@@ -86,6 +87,7 @@ tests:
       - templates/valkey-statefulset.yaml
       - templates/clickhouse-statefulset.yaml
     set:
+      ingest.enabled: true
       worker.enabled: true
       telemetryWriter.enabled: true
       pgbouncer.enabled: true
@@ -108,6 +110,16 @@ tests:
             - -c
             - sleep 10
       - template: templates/nginx.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.spec.containers[0].lifecycle.preStop.exec.command
+          value:
+            - /bin/sh
+            - -c
+            - sleep 10
+      - template: templates/ingest.yaml
         documentSelector:
           path: kind
           value: Deployment
@@ -254,6 +266,21 @@ tests:
           value: 50m
       - equal:
           path: spec.template.spec.initContainers[0].resources.limits.memory
+          value: 128Mi
+      - equal:
+          path: spec.template.spec.initContainers[1].name
+          value: wait-for-clickhouse
+      - equal:
+          path: spec.template.spec.initContainers[1].securityContext.allowPrivilegeEscalation
+          value: false
+      - equal:
+          path: spec.template.spec.initContainers[1].securityContext.runAsNonRoot
+          value: true
+      - equal:
+          path: spec.template.spec.initContainers[1].resources.requests.cpu
+          value: 50m
+      - equal:
+          path: spec.template.spec.initContainers[1].resources.limits.memory
           value: 128Mi
 
   # ---------------------------------------------------------------------------

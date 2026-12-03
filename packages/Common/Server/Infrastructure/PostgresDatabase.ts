@@ -2,9 +2,12 @@ import logger from "../Utils/Logger";
 import {
   DatabaseConnectionShares,
   DatabaseMaxQueueJobConnections,
+  DatabaseName,
+  DatabaseUsername,
   DisableQueueWorkers,
   MaxPostgresConnections,
   PostgresConnectionAcquireTimeoutMs,
+  PostgresDisableJit,
   ProbeSchedulingMaxConcurrentMonitorTestRequests,
   ProbeSchedulingMaxConcurrentRequests,
 } from "../EnvironmentConfig";
@@ -19,6 +22,7 @@ import SchemaMigrationWait, {
   SchemaMigrationWaitTimeoutError,
 } from "./Postgres/SchemaMigrationWait";
 import { recordSchemaMigrationFailureBestEffort } from "../Utils/Database/MigrationFailureLog";
+import Exception from "../../Types/Exception/Exception";
 import Sleep from "../../Types/Sleep";
 import { DataSource, DataSourceOptions, QueryRunner } from "typeorm";
 import { createDatabase, dropDatabase } from "typeorm-extension";
@@ -36,9 +40,133 @@ export type DatabaseSourceOptions = DataSourceOptions;
 export type DatabaseSource = DataSource;
 export type DatabaseQueryRunner = QueryRunner;
 
+export interface PostgresSessionDiagnostics {
+  checkedAt: string;
+  lockTimeout: string | null;
+  lockTimeoutMs: number | null;
+  expectedLockTimeoutMs: number | null;
+  lockTimeoutStripped: boolean;
+  jit: string | null;
+  expectedJitOff: boolean;
+  jitStripped: boolean;
+  statementTimeout: string | null;
+  statementTimeoutMs: number | null;
+  expectedStatementTimeoutMs: number | null;
+  statementTimeoutStripped: boolean;
+  startupParametersStripped: boolean;
+  warnings: Array<string>;
+  error?: string | undefined;
+}
+
+const JIT_OFF_STARTUP_OPTION_PATTERN: RegExp = /(?:^|\s)-c\s+jit=off(?:\s|$)/i;
+
+/*
+ * Parses Postgres duration strings returned by `SHOW lock_timeout` /
+ * `SHOW statement_timeout` (e.g. "0", "3s", "500ms", "1min") into
+ * milliseconds. Returns null when the input cannot be parsed.
+ */
+export function parsePostgresDurationToMs(
+  raw: string | null | undefined,
+): number | null {
+  if (typeof raw !== "string") {
+    return null;
+  }
+
+  const trimmed: string = raw.trim().toLowerCase();
+
+  if (!trimmed) {
+    return null;
+  }
+
+  if (trimmed === "0") {
+    return 0;
+  }
+
+  const match: RegExpMatchArray | null = trimmed.match(
+    /^(\d+(?:\.\d+)?)\s*(us|ms|s|min|h|d)?$/,
+  );
+
+  if (!match || !match[1]) {
+    return null;
+  }
+
+  const amount: number = Number(match[1]);
+
+  if (!Number.isFinite(amount)) {
+    return null;
+  }
+
+  const unit: string = match[2] || "ms";
+
+  switch (unit) {
+    case "us":
+      return amount / 1000;
+    case "ms":
+      return amount;
+    case "s":
+      return amount * 1000;
+    case "min":
+      return amount * 60 * 1000;
+    case "h":
+      return amount * 60 * 60 * 1000;
+    case "d":
+      return amount * 24 * 60 * 60 * 1000;
+    default:
+      return null;
+  }
+}
+
+export interface PostgresReadReplicaStatus {
+  configured: boolean;
+  connected: boolean;
+  error?: string | undefined;
+  checkedAt?: string | undefined;
+}
+
+export interface PostgresReadReplicaFallbackStats {
+  fallbackCount: number;
+  lastError: string | null;
+  lastFallbackAt: string | null;
+}
+
+/*
+ * Postgres SQLSTATE codes that indicate a standby read replica disconnected,
+ * restarted, or cancelled a query due to a hot-standby recovery conflict.
+ */
+export const READ_REPLICA_FAILOVER_SQLSTATE_CODES: ReadonlyArray<string> = [
+  "40001", // serialization_failure / hot-standby conflict with recovery
+  "57P01", // admin_shutdown
+  "57P02", // crash_shutdown
+  "57P03", // cannot_connect_now
+];
+
+/*
+ * Node.js / OS network error codes indicating the read replica endpoint is
+ * unreachable or dropped the socket.
+ */
+export const READ_REPLICA_FAILOVER_ERRNO_CODES: ReadonlyArray<string> = [
+  "ECONNREFUSED",
+  "ETIMEDOUT",
+  "ENOTFOUND",
+  "ECONNRESET",
+  "EPIPE",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+  "EAI_AGAIN",
+];
+
+const POSTGRES_CONNECTION_EXCEPTION_SQLSTATE: RegExp = /^08[0-9A-Z]{3}$/;
+
+const READ_REPLICA_FAILOVER_MESSAGE_PATTERN: RegExp =
+  /connection terminated|connection ended unexpectedly|client has encountered a connection error|timeout exceeded when trying to connect|conflict with recovery|server closed the connection unexpectedly|socket hang up|the database system is shutting down|the database system is starting up|terminating connection due to administrator command|econnrefused|etimedout|enotfound|econnreset|ehostunreach|enetunreach/i;
+
 export default class Database {
   protected static dataSourceOptions: DataSourceOptions | null = null;
   protected static dataSource: DataSource | null = null;
+  protected static sessionDiagnostics: PostgresSessionDiagnostics | null = null;
+  private static readReplicaFallbackCount: number = 0;
+  private static readReplicaLastFallbackError: string | null = null;
+  private static readReplicaLastFallbackAt: string | null = null;
 
   /*
    * No @CaptureSpan on the accessors: getRepository() calls two of them
@@ -55,8 +183,17 @@ export default class Database {
     return this.dataSource;
   }
 
+  /*
+   * Snapshot from the post-connect runtime session check
+   * (verifyRuntimeSessionSettings). Untraced like the other accessors so
+   * health/diagnostic readers pay no span overhead.
+   */
+  public static getSessionDiagnostics(): PostgresSessionDiagnostics | null {
+    return this.sessionDiagnostics;
+  }
+
   public static isConnected(): boolean {
-    return Boolean(this.dataSource);
+    return Boolean(this.dataSource?.isInitialized);
   }
 
   /*
@@ -69,6 +206,90 @@ export default class Database {
       ?.driver as { isReplicated?: boolean } | undefined;
 
     return Boolean(driver?.isReplicated);
+  }
+
+  /*
+   * Returns true only when `error` is a genuine read-replica connectivity or
+   * hot-standby recovery conflict failure that is safe to retry against the
+   * primary. Caller/application errors (BadDataException, SQL syntax errors,
+   * constraint violations, etc.) return false so they are never swallowed.
+   */
+  public static isReadReplicaFailoverError(error: unknown): boolean {
+    if (!error || typeof error !== "object") {
+      return false;
+    }
+
+    if (error instanceof Exception) {
+      return false;
+    }
+
+    const candidates: Array<Record<string, unknown>> = [];
+    const pushCandidate: (value: unknown) => void = (value: unknown): void => {
+      if (value && typeof value === "object") {
+        candidates.push(value as Record<string, unknown>);
+      }
+    };
+
+    pushCandidate(error);
+    pushCandidate((error as { driverError?: unknown }).driverError);
+    pushCandidate((error as { cause?: unknown }).cause);
+
+    const aggregateErrors: unknown = (error as { errors?: unknown }).errors;
+    if (Array.isArray(aggregateErrors)) {
+      for (const nested of aggregateErrors) {
+        pushCandidate(nested);
+      }
+    }
+
+    for (const candidate of candidates) {
+      for (const rawCode of [
+        candidate["code"],
+        candidate["errno"],
+        candidate["postgresErrorCode"],
+      ]) {
+        if (typeof rawCode !== "string" || !rawCode) {
+          continue;
+        }
+
+        if (
+          READ_REPLICA_FAILOVER_SQLSTATE_CODES.includes(rawCode) ||
+          POSTGRES_CONNECTION_EXCEPTION_SQLSTATE.test(rawCode) ||
+          READ_REPLICA_FAILOVER_ERRNO_CODES.includes(rawCode.toUpperCase())
+        ) {
+          return true;
+        }
+      }
+
+      if (
+        typeof candidate["message"] === "string" &&
+        READ_REPLICA_FAILOVER_MESSAGE_PATTERN.test(candidate["message"])
+      ) {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  public static recordReadReplicaFallback(error: unknown): void {
+    this.readReplicaFallbackCount += 1;
+    this.readReplicaLastFallbackError =
+      error instanceof Error ? error.message : String(error);
+    this.readReplicaLastFallbackAt = new Date().toISOString();
+  }
+
+  public static getReadReplicaFallbackStats(): PostgresReadReplicaFallbackStats {
+    return {
+      fallbackCount: this.readReplicaFallbackCount,
+      lastError: this.readReplicaLastFallbackError,
+      lastFallbackAt: this.readReplicaLastFallbackAt,
+    };
+  }
+
+  public static resetReadReplicaFallbackStats(): void {
+    this.readReplicaFallbackCount = 0;
+    this.readReplicaLastFallbackError = null;
+    this.readReplicaLastFallbackAt = null;
   }
 
   public static readPoolSnapshots(): Array<{
@@ -150,7 +371,7 @@ export default class Database {
      * the existing pool. Return the live DataSource instead of building a new
      * one.
      */
-    if (this.dataSource) {
+    if (this.dataSource?.isInitialized) {
       return this.dataSource;
     }
 
@@ -271,6 +492,15 @@ export default class Database {
       const dataSource: DataSource = await connectToDatabase();
 
       /*
+       * Verify that Postgres actually kept the runtime startup GUCs
+       * (lock_timeout, jit, statement_timeout) and that a pooler such as
+       * PgBouncer in transaction mode did not silently strip them. Best-effort:
+       * never fails connect(), and records a diagnostic snapshot for Admin
+       * Health.
+       */
+      await this.verifyRuntimeSessionSettings(dataSource, dataSourceOptions);
+
+      /*
        * Queue jobs hold at most their share of this pool, so requests always
        * have the rest however busy the jobs are (QueueJobConnections). Only
        * where this process runs the queue workers and the share is less
@@ -341,11 +571,286 @@ export default class Database {
     }
   }
 
+  /*
+   * Lightweight post-connect runtime check: queries `SHOW lock_timeout`,
+   * `SHOW jit`, and `SHOW statement_timeout` once after connect to detect when
+   * an external PgBouncer (especially in transaction pool mode with
+   * ignore_startup_parameters) stripped client startup options. Logs clear
+   * actionable ALTER ROLE / pgbouncer.ini guidance and stores a snapshot
+   * readable via getSessionDiagnostics(). Best-effort: never throws.
+   */
+  public static async verifyRuntimeSessionSettings(
+    dataSource?: DataSource | null,
+    options?: DataSourceOptions | null,
+  ): Promise<PostgresSessionDiagnostics | null> {
+    const targetDataSource: DataSource | null = dataSource ?? this.dataSource;
+
+    if (!targetDataSource || !targetDataSource.isInitialized) {
+      return null;
+    }
+
+    const targetOptions: DataSourceOptions | null =
+      options ?? this.dataSourceOptions ?? DatabaseDataSourceOptions;
+    const extra: Record<string, unknown> =
+      (targetOptions as { extra?: Record<string, unknown> } | null)?.extra ||
+      {};
+
+    const rawExpectedLockTimeout: unknown = extra["lock_timeout"];
+    const expectedLockTimeoutMs: number | null =
+      typeof rawExpectedLockTimeout === "number" &&
+      Number.isFinite(rawExpectedLockTimeout) &&
+      rawExpectedLockTimeout > 0
+        ? rawExpectedLockTimeout
+        : null;
+
+    const rawExpectedStatementTimeout: unknown = extra["statement_timeout"];
+    const expectedStatementTimeoutMs: number | null =
+      typeof rawExpectedStatementTimeout === "number" &&
+      Number.isFinite(rawExpectedStatementTimeout) &&
+      rawExpectedStatementTimeout > 0
+        ? rawExpectedStatementTimeout
+        : null;
+
+    const rawStartupOptions: unknown = extra["options"];
+    const expectedJitOff: boolean =
+      typeof rawStartupOptions === "string"
+        ? JIT_OFF_STARTUP_OPTION_PATTERN.test(rawStartupOptions)
+        : PostgresDisableJit && process.env["DATABASE_DISABLE_JIT"] !== "false";
+
+    const checkedAt: string = new Date().toISOString();
+
+    const extractShowValue: (rows: unknown, key: string) => string | null = (
+      rows: unknown,
+      key: string,
+    ): string | null => {
+      if (!Array.isArray(rows) || rows.length === 0) {
+        return null;
+      }
+
+      const firstRow: unknown = rows[0];
+
+      if (!firstRow || typeof firstRow !== "object") {
+        return null;
+      }
+
+      const record: Record<string, unknown> = firstRow as Record<
+        string,
+        unknown
+      >;
+      const direct: unknown = record[key];
+
+      if (typeof direct === "string") {
+        return direct.trim();
+      }
+
+      const values: Array<unknown> = Object.values(record);
+      return typeof values[0] === "string" ? values[0].trim() : null;
+    };
+
+    try {
+      const lockTimeoutRows: unknown =
+        await targetDataSource.query("SHOW lock_timeout");
+      const jitRows: unknown = await targetDataSource.query("SHOW jit");
+      const statementTimeoutRows: unknown = await targetDataSource.query(
+        "SHOW statement_timeout",
+      );
+
+      const lockTimeout: string | null = extractShowValue(
+        lockTimeoutRows,
+        "lock_timeout",
+      );
+      const lockTimeoutMs: number | null =
+        parsePostgresDurationToMs(lockTimeout);
+
+      const jitRaw: string | null = extractShowValue(jitRows, "jit");
+      const jit: string | null = jitRaw ? jitRaw.toLowerCase() : null;
+
+      const statementTimeout: string | null = extractShowValue(
+        statementTimeoutRows,
+        "statement_timeout",
+      );
+      const statementTimeoutMs: number | null =
+        parsePostgresDurationToMs(statementTimeout);
+
+      const lockTimeoutStripped: boolean = Boolean(
+        expectedLockTimeoutMs !== null &&
+          expectedLockTimeoutMs > 0 &&
+          lockTimeoutMs === 0,
+      );
+      const jitStripped: boolean = Boolean(expectedJitOff && jit === "on");
+      const statementTimeoutStripped: boolean = Boolean(
+        expectedStatementTimeoutMs !== null &&
+          expectedStatementTimeoutMs > 0 &&
+          statementTimeoutMs === 0,
+      );
+
+      const escapeIdentifier: (value: string) => string = (
+        value: string,
+      ): string => {
+        return value.replace(/"/g, '""');
+      };
+
+      const role: string = escapeIdentifier(
+        String(
+          (targetOptions as { username?: unknown } | null)?.username ||
+            DatabaseUsername ||
+            "postgres",
+        ),
+      );
+      const database: string = escapeIdentifier(
+        String(
+          (targetOptions as { database?: unknown } | null)?.database ||
+            DatabaseName ||
+            "oneuptimedb",
+        ),
+      );
+
+      const warnings: Array<string> = [];
+
+      if (lockTimeoutStripped) {
+        warnings.push(
+          `Postgres session lock_timeout is 0 (expected ${expectedLockTimeoutMs}ms). A connection pooler such as PgBouncer in transaction mode likely stripped client startup parameters (ignore_startup_parameters in pgbouncer.ini). Enforce lock_timeout on the Postgres role so row-lock convoys cannot stall the pool: ALTER ROLE "${role}" IN DATABASE "${database}" SET lock_timeout = '${expectedLockTimeoutMs}ms';`,
+        );
+      }
+
+      if (jitStripped) {
+        warnings.push(
+          `Postgres session jit is "on" (expected "off"). A connection pooler such as PgBouncer in transaction mode likely stripped libpq startup options (ignore_startup_parameters in pgbouncer.ini). Disable JIT on the Postgres role or database to avoid 170-270ms per-query compilation stalls: ALTER ROLE "${role}" IN DATABASE "${database}" SET jit = off;`,
+        );
+      }
+
+      if (statementTimeoutStripped) {
+        warnings.push(
+          `Postgres session statement_timeout is 0 (expected ${expectedStatementTimeoutMs}ms). A connection pooler such as PgBouncer in transaction mode likely stripped client startup parameters (ignore_startup_parameters in pgbouncer.ini). Enforce statement_timeout on the Postgres role: ALTER ROLE "${role}" IN DATABASE "${database}" SET statement_timeout = '${expectedStatementTimeoutMs}ms';`,
+        );
+      }
+
+      for (const warning of warnings) {
+        logger.warn(warning);
+      }
+
+      const diagnostics: PostgresSessionDiagnostics = {
+        checkedAt,
+        lockTimeout,
+        lockTimeoutMs,
+        expectedLockTimeoutMs,
+        lockTimeoutStripped,
+        jit,
+        expectedJitOff,
+        jitStripped,
+        statementTimeout,
+        statementTimeoutMs,
+        expectedStatementTimeoutMs,
+        statementTimeoutStripped,
+        startupParametersStripped:
+          lockTimeoutStripped || jitStripped || statementTimeoutStripped,
+        warnings,
+      };
+
+      this.sessionDiagnostics = diagnostics;
+      return diagnostics;
+    } catch (err) {
+      const errorMessage: string =
+        err instanceof Error ? err.message : String(err);
+
+      logger.debug(
+        `Could not verify Postgres runtime session settings: ${errorMessage}`,
+      );
+
+      const diagnostics: PostgresSessionDiagnostics = {
+        checkedAt,
+        lockTimeout: null,
+        lockTimeoutMs: null,
+        expectedLockTimeoutMs,
+        lockTimeoutStripped: false,
+        jit: null,
+        expectedJitOff,
+        jitStripped: false,
+        statementTimeout: null,
+        statementTimeoutMs: null,
+        expectedStatementTimeoutMs,
+        statementTimeoutStripped: false,
+        startupParametersStripped: false,
+        warnings: [],
+        error: errorMessage,
+      };
+
+      this.sessionDiagnostics = diagnostics;
+      return diagnostics;
+    }
+  }
+
   @CaptureSpan()
   public static async disconnect(): Promise<void> {
     if (this.dataSource) {
       await this.dataSource.destroy();
       this.dataSource = null;
+    }
+    this.sessionDiagnostics = null;
+    this.resetReadReplicaFallbackStats();
+  }
+
+  @CaptureSpan()
+  public static async checkReadReplicaStatus(): Promise<PostgresReadReplicaStatus> {
+    const checkedAt: string = new Date().toISOString();
+    const configured: boolean = this.hasReadReplica();
+
+    if (!configured) {
+      return {
+        configured: false,
+        connected: false,
+        checkedAt,
+      };
+    }
+
+    if (!this.dataSource?.isInitialized) {
+      return {
+        configured: true,
+        connected: false,
+        error: "Postgres DataSource is not initialized.",
+        checkedAt,
+      };
+    }
+
+    let queryRunner: QueryRunner | null = null;
+
+    try {
+      queryRunner = this.dataSource.createQueryRunner("slave");
+      const result: unknown = await queryRunner.query("SELECT 1");
+
+      if (!result) {
+        return {
+          configured: true,
+          connected: false,
+          error: "Read replica returned an empty response to SELECT 1.",
+          checkedAt,
+        };
+      }
+
+      return {
+        configured: true,
+        connected: true,
+        checkedAt,
+      };
+    } catch (err) {
+      const errorMessage: string =
+        err instanceof Error ? err.message : String(err);
+
+      logger.warn(`Postgres read replica health check failed: ${errorMessage}`);
+
+      return {
+        configured: true,
+        connected: false,
+        error: errorMessage,
+        checkedAt,
+      };
+    } finally {
+      if (queryRunner) {
+        await queryRunner.release().catch((releaseErr: unknown) => {
+          logger.warn("Could not release read replica health-check runner");
+          logger.warn(releaseErr);
+        });
+      }
     }
   }
 

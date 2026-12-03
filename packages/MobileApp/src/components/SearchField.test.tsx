@@ -109,11 +109,11 @@ test("an explicit accessible label describes what is searched", async () => {
 });
 
 describe("How the field is drawn", () => {
-  test("at rest: a 48pt card-coloured box with the default border and a muted icon", async () => {
+  test("at rest: a 44pt card-coloured box with the default border and a muted icon", async () => {
     await render(<Search />);
 
     expect(fieldBox("Search incidents")).toHaveStyle({
-      minHeight: 48,
+      minHeight: 44,
       borderRadius: radius.md,
       backgroundColor: lightColors.backgroundElevated,
       borderWidth: 1,

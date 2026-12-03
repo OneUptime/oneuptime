@@ -4,12 +4,31 @@ import OneUptimeDate from "Common/Types/Date";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import WorkflowStatus from "Common/Types/Workflow/WorkflowStatus";
 import { EVERY_MINUTE } from "Common/Utils/CronTime";
+import { WorkflowTimeoutInMs } from "Common/Server/EnvironmentConfig";
 import WorkflowLogService from "Common/Server/Services/WorkflowLogService";
 import QueryHelper from "Common/Server/Types/Database/QueryHelper";
 import JobDeadline from "Common/Server/Utils/JobDeadline";
 import WorkflowLog from "Common/Models/DatabaseModels/WorkflowLog";
 
 const BATCH_SIZE: number = 500;
+
+/*
+ * Minimum age before a WorkflowStatus.Running row is reaped as an abandoned
+ * zombie (e.g., worker OOMKill or Valkey restart mid-execution). Scales to
+ * 2x WorkflowTimeoutInMs when operators configure a longer workflow budget.
+ */
+export const MIN_RUNNING_STALE_TIMEOUT_MS: number = 10 * 60 * 1000;
+
+export function getRunningWorkflowStaleThresholdMs(
+  workflowTimeoutInMs: number = WorkflowTimeoutInMs,
+): number {
+  const safeTimeoutMs: number =
+    Number.isFinite(workflowTimeoutInMs) && workflowTimeoutInMs > 0
+      ? workflowTimeoutInMs
+      : 0;
+
+  return Math.max(safeTimeoutMs * 2, MIN_RUNNING_STALE_TIMEOUT_MS);
+}
 
 RunCron(
   "Workflow:TimeoutJobs",
@@ -61,6 +80,7 @@ RunCron(
 
         await WorkflowLogService.markTimedOutWithoutSelectingLogs({
           id: stalledWorkflowLog.id,
+          expectedStatus: WorkflowStatus.Scheduled,
           logLine: ` \n ${OneUptimeDate.getCurrentDateAsFormattedString({
             showSeconds: true,
           })}: Workflow was not picked up by the runner and has timed out.`,
@@ -123,6 +143,7 @@ RunCron(
 
         await WorkflowLogService.markTimedOutWithoutSelectingLogs({
           id: stuckWaitingWorkflowLog.id,
+          expectedStatus: WorkflowStatus.Waiting,
           completedAt: OneUptimeDate.getCurrentDate(),
           clearResumeState: true,
           logLine: ` \n ${OneUptimeDate.getCurrentDateAsFormattedString({
@@ -141,6 +162,79 @@ RunCron(
       }
 
       waitingAfterId = lastId;
+    }
+
+    /*
+     * Reap zombie runs left in WorkflowStatus.Running after a worker OOMKill,
+     * crash, or Valkey restart. We key off `updatedAt` (not `startedAt` or
+     * `createdAt`) because a workflow that resumed after a long Sleep step
+     * keeps its original `startedAt` while stamping a fresh `updatedAt` when
+     * it transitions back into Running.
+     */
+    const runningStaleThresholdMs: number =
+      getRunningWorkflowStaleThresholdMs(WorkflowTimeoutInMs);
+    const runningCutoff: Date = new Date(
+      OneUptimeDate.getCurrentDate().getTime() - runningStaleThresholdMs,
+    );
+    let runningAfterId: string | null = null;
+
+    while (!deadline.hasPassed()) {
+      const stuckRunningWorkflowLogs: Array<WorkflowLog> =
+        await WorkflowLogService.findAllBy({
+          query: {
+            workflowStatus: WorkflowStatus.Running,
+            updatedAt: QueryHelper.lessThan(runningCutoff),
+            ...(runningAfterId
+              ? { _id: QueryHelper.greaterThan(new ObjectID(runningAfterId)) }
+              : {}),
+          },
+          select: {
+            _id: true,
+          },
+          sort: {
+            _id: SortOrder.Ascending,
+          },
+          limit: BATCH_SIZE,
+          skip: 0,
+          props: {
+            isRoot: true,
+          },
+        });
+
+      if (stuckRunningWorkflowLogs.length === 0) {
+        break;
+      }
+
+      for (const stuckRunningWorkflowLog of stuckRunningWorkflowLogs) {
+        if (deadline.hasPassed()) {
+          break;
+        }
+
+        if (!stuckRunningWorkflowLog.id) {
+          continue;
+        }
+
+        await WorkflowLogService.markTimedOutWithoutSelectingLogs({
+          id: stuckRunningWorkflowLog.id,
+          expectedStatus: WorkflowStatus.Running,
+          completedAt: OneUptimeDate.getCurrentDate(),
+          clearResumeState: true,
+          logLine: ` \n ${OneUptimeDate.getCurrentDateAsFormattedString({
+            showSeconds: true,
+          })}: Workflow execution timed out because the worker stopped before completing it.`,
+        });
+      }
+
+      const lastId: string | undefined =
+        stuckRunningWorkflowLogs[
+          stuckRunningWorkflowLogs.length - 1
+        ]?._id?.toString();
+
+      if (stuckRunningWorkflowLogs.length < BATCH_SIZE || !lastId) {
+        break;
+      }
+
+      runningAfterId = lastId;
     }
   },
 );

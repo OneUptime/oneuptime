@@ -14,6 +14,7 @@ import PublicNoteApprovalPolicy, {
   PUBLIC_NOTE_APPROVAL_SWITCH_COLUMNS,
   PublicNoteApprovalPolicyMessages,
 } from "../../../../Server/Utils/Notes/PublicNoteApprovalPolicy";
+import ProjectMembership from "../../../../Server/Utils/TeamMember/ProjectMembership";
 import BadDataException from "../../../../Types/Exception/BadDataException";
 import { JSONObject } from "../../../../Types/JSON";
 import ObjectID from "../../../../Types/ObjectID";
@@ -377,6 +378,70 @@ describe("PublicNoteApprovalPolicy: teams", () => {
       }),
     ).toEqual({});
     expect(find).not.toHaveBeenCalled();
+  });
+
+  test("getStepMembership batches direct user and team membership lookups across steps", async () => {
+    const memberIdsSpy: jest.SpyInstance = getJestSpyOn(
+      ProjectMembership,
+      "getMemberUserIds",
+    ).mockResolvedValue(new Set<string>([ALICE.toLowerCase()]));
+    const teamMembersSpy: jest.SpyInstance = getJestSpyOn(
+      PublicNoteApprovalPolicy,
+      "getTeamMemberIds",
+    ).mockResolvedValue({ [TEAM]: [ALICE] });
+
+    const membership: {
+      acceptedUserIds: Set<string>;
+      teamMembers: Record<string, Array<string>>;
+    } = await PublicNoteApprovalPolicy.getStepMembership({
+      projectId: PROJECT_ID,
+      steps: [
+        rule({ id: "s1", userIds: [ALICE], teamIds: [TEAM] }),
+        rule({ id: "s2", userIds: [ALICE], teamIds: [TEAM] }),
+      ],
+    });
+
+    expect(membership.acceptedUserIds).toEqual(
+      new Set<string>([ALICE.toLowerCase()]),
+    );
+    expect(membership.teamMembers).toEqual({ [TEAM]: [ALICE] });
+    expect(memberIdsSpy).toHaveBeenCalledTimes(1);
+    expect(memberIdsSpy).toHaveBeenCalledWith({
+      projectId: PROJECT_ID,
+      userIds: [ALICE],
+    });
+    expect(teamMembersSpy).toHaveBeenCalledTimes(1);
+    expect(teamMembersSpy).toHaveBeenCalledWith({
+      projectId: PROJECT_ID,
+      teamIds: [TEAM],
+    });
+
+    memberIdsSpy.mockClear();
+    teamMembersSpy.mockClear();
+
+    // Only teams (e.g., an empty approver team): skips direct user membership lookup.
+    await PublicNoteApprovalPolicy.getStepMembership({
+      projectId: PROJECT_ID,
+      steps: [rule({ id: "s1", teamIds: [TEAM] })],
+    });
+    expect(memberIdsSpy).not.toHaveBeenCalled();
+    expect(teamMembersSpy).toHaveBeenCalledTimes(1);
+
+    memberIdsSpy.mockClear();
+    teamMembersSpy.mockClear();
+
+    // No steps: reads nothing at all.
+    expect(
+      await PublicNoteApprovalPolicy.getStepMembership({
+        projectId: PROJECT_ID,
+        steps: [],
+      }),
+    ).toEqual({
+      acceptedUserIds: new Set<string>(),
+      teamMembers: {},
+    });
+    expect(memberIdsSpy).not.toHaveBeenCalled();
+    expect(teamMembersSpy).not.toHaveBeenCalled();
   });
 });
 

@@ -12,6 +12,7 @@ import {
 import {
   AddressCoverage,
   AddressCoverageReading,
+  AddressRequestsStillReading,
 } from "./Evidence/AddressRequests";
 import {
   STEP_CHECK_DOCS_PATH,
@@ -71,15 +72,36 @@ export function afterGrace(moment: Date | null): Date | null {
     : null;
 }
 
-// What a check says when it could not read its data: it tries again soon.
-export function readFailed(): StepCheckResult {
+// How soon a check whose read failed looks again, the first time (settleStepCheck waits longer after that).
+export const READ_FAILED_RECHECK_MINUTES: number = 2;
+
+// How soon a check looks again while an address's requests are still being counted.
+export const STILL_READING_RECHECK_MINUTES: number = 1;
+
+/*
+ * What a check says when it could not read its data: it tries again soon,
+ * and later each time in a row it still cannot (settleStepCheck). An
+ * address's requests still being counted (AddressRequestsStillReading) that
+ * this check counted more of are read on a minute later, from where the
+ * count stopped, however long the count takes; one that counted nothing it
+ * could keep is a read that failed.
+ */
+export function readFailed(error?: unknown): StepCheckResult {
+  const isStillReading: boolean =
+    error instanceof AddressRequestsStillReading && error.isProgressing();
+
   return {
     state: SecurityCaseStepCheckState.CannotTell,
     evidence: evidenceOf({
       sentence: sentence(CHECK_CANNOT_READ_FAILED),
-      data: { readFailed: true },
+      data: {
+        readFailed: true,
+        ...(isStillReading ? { isStillReading: true } : {}),
+      },
     }),
-    recheckInMinutes: 2,
+    recheckInMinutes: isStillReading
+      ? STILL_READING_RECHECK_MINUTES
+      : READ_FAILED_RECHECK_MINUTES,
   };
 }
 

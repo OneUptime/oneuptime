@@ -4,7 +4,7 @@ import axios, {
   InternalAxiosRequestConfig,
   AxiosError,
 } from "axios";
-import { getServerUrl } from "../storage/serverUrl";
+import { getServerUrl, subscribeServerUrlChange } from "../storage/serverUrl";
 import {
   getCachedAccessToken,
   getSignInRevision,
@@ -201,6 +201,13 @@ export function areSessionRenewalsClosed(): boolean {
   return true;
 }
 
+export class NoRefreshTokenError extends Error {
+  public constructor() {
+    super("No refresh token available");
+    this.name = "NoRefreshTokenError";
+  }
+}
+
 /*
  * A renewal went through at the server, but its tokens were not stored: a
  * sign-out or a sign-in wrote the tokens while it was on its way. The
@@ -351,7 +358,7 @@ async function renewSession(): Promise<string> {
   const startedAtRevision: number = getTokenRevision();
   const tokens: StoredTokens | null = await getTokens();
   if (!tokens?.refreshToken) {
-    throw new Error("No refresh token available");
+    throw new NoRefreshTokenError();
   }
 
   const serverUrl: string = await getServerUrl();
@@ -437,9 +444,22 @@ function getAccessTokenExpiresAtMs(token: string): number | null {
   return expiryOfToken.expiresAtMs;
 }
 
-// Whether the server said the session is over: the refresh itself was refused.
-function isRenewalRefused(failure: unknown): boolean {
-  return axios.isAxiosError(failure) && failure.response?.status === 401;
+/*
+ * Whether the session is definitively over: either the server explicitly
+ * refused the refresh token (401/403), or there is no refresh token left to
+ * renew with. Transient failures (network drop, timeout, 5xx deploy restart,
+ * captive-portal HTML) do NOT end the session so the responder keeps their
+ * refresh token, persisted 24h query cache, and offline mutation queue.
+ */
+function isRenewalDefinitivelyFailed(failure: unknown): boolean {
+  if (failure instanceof NoRefreshTokenError) {
+    return true;
+  }
+  if (axios.isAxiosError(failure)) {
+    const status: number | undefined = failure.response?.status;
+    return status === 401 || status === 403;
+  }
+  return false;
 }
 
 /*
@@ -512,7 +532,7 @@ export function renewSessionAheadOfExpiry(
       if (isRenewalOutlived(failure)) {
         // The tokens are a sign-out's or a newer sign-in's: they stay as they are.
         onRefreshFailed();
-      } else if (isRenewalRefused(failure) || refreshSubscribers.length > 0) {
+      } else if (isRenewalDefinitivelyFailed(failure)) {
         onRefreshFailed();
 
         try {
@@ -520,6 +540,13 @@ export function renewSessionAheadOfExpiry(
         } catch {
           // Its tokens could not be removed: its next request is refused all the same.
         }
+      } else {
+        /*
+         * Transient failure (network drop, 5xx deploy, captive portal): fail
+         * any waiting requests so screens show Retry instead of spinning, but
+         * leave the tokens, persisted cache and offline queue intact.
+         */
+        onRefreshFailed();
       }
     } finally {
       endRenewal();
@@ -542,11 +569,20 @@ export async function waitForSessionRenewal(): Promise<void> {
   }
 }
 
+let cachedRequestBaseUrl: string | null = null;
+
+if (typeof subscribeServerUrlChange === "function") {
+  subscribeServerUrlChange((url: string): void => {
+    cachedRequestBaseUrl = url;
+  });
+}
+
 // Forgets when the last renewal started, and opens renewals a sign-out closed. For tests.
 export function resetSessionRenewalForTests(): void {
   lastRenewalStartedAtMs = null;
   expiryOfToken = null;
   renewalsClosedAtSignIn = null;
+  cachedRequestBaseUrl = null;
 }
 
 const apiClient: AxiosInstance = axios.create({
@@ -560,7 +596,10 @@ const apiClient: AxiosInstance = axios.create({
 apiClient.interceptors.request.use(
   async (config: InternalAxiosRequestConfig) => {
     if (!config.baseURL) {
-      config.baseURL = await getServerUrl();
+      if (!cachedRequestBaseUrl) {
+        cachedRequestBaseUrl = await getServerUrl();
+      }
+      config.baseURL = cachedRequestBaseUrl;
     }
 
     const token: string | null = getCachedAccessToken();
@@ -641,11 +680,17 @@ apiClient.interceptors.response.use(
     return response;
   },
   async (error: AxiosError) => {
-    const originalRequest: InternalAxiosRequestConfig & {
-      _retry?: boolean;
-    } = error.config as InternalAxiosRequestConfig & {
-      _retry?: boolean;
-    };
+    const originalRequest:
+      | (InternalAxiosRequestConfig & {
+          _retry?: boolean;
+          skipAuthRefresh?: boolean;
+        })
+      | undefined = error.config as
+      | (InternalAxiosRequestConfig & {
+          _retry?: boolean;
+          skipAuthRefresh?: boolean;
+        })
+      | undefined;
 
     /*
      * 406 is ExceptionCode.SsoAuthorizationException - the server saying this
@@ -674,7 +719,12 @@ apiClient.interceptors.response.use(
       }
     }
 
-    if (error.response?.status !== 401 || originalRequest._retry) {
+    if (
+      error.response?.status !== 401 ||
+      !originalRequest ||
+      originalRequest._retry ||
+      originalRequest.skipAuthRefresh
+    ) {
       return Promise.reject(error);
     }
 
@@ -694,6 +744,7 @@ apiClient.interceptors.response.use(
         ): void => {
           subscribeTokenRefresh({
             onRefreshed: (newToken: string): void => {
+              originalRequest._retry = true;
               if (originalRequest.headers) {
                 originalRequest.headers.Authorization = `Bearer ${newToken}`;
               }
@@ -750,10 +801,12 @@ apiClient.interceptors.response.use(
       onRefreshFailed();
 
       /*
-       * A sign-out or a sign-in wrote the tokens while it was on its way:
-       * they are not this session's to end.
+       * Only end the session when the server explicitly refused the renewal
+       * (401/403) or no refresh token exists. Transient network drops, 5xx
+       * restarts, or captive-portal responses leave tokens, persisted cache
+       * and offline queue intact so the responder can retry once reachable.
        */
-      if (!isRenewalOutlived(failure)) {
+      if (!isRenewalOutlived(failure) && isRenewalDefinitivelyFailed(failure)) {
         await endSession(getSessionEndReasonOfRefusal(failure));
       }
 

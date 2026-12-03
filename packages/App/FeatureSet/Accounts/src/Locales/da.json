@@ -34,7 +34,13 @@
   "footer": {
     "copyright": "OneUptime",
     "contact": "Kontakt",
-    "privacyAndTerms": "Privatliv og betingelser"
+    "privacyAndTerms": "Privatliv og betingelser",
+    "theme": {
+      "label": "Tema",
+      "light": "Lyst",
+      "dark": "Mørkt",
+      "system": "System"
+    }
   },
   "captcha": {
     "title": "Menneskelig verifikation",
@@ -128,7 +134,10 @@
       "none": "Hvis du mister din godkendelsesapp eller sikkerhedsnøgle, skal en administrator nulstille tofaktorgodkendelse, før du kan logge ind igen.",
       "generate": "Generer backup-koder",
       "skip": "Spring over for nu",
-      "generateFailed": "Der blev ikke returneret nogen backup-koder. Prøv venligst igen fra Brugerprofil > Tofaktorgodkendelse."
+      "generateFailed": "Der blev ikke returneret nogen backup-koder. Prøv venligst igen fra Brugerprofil > Tofaktorgodkendelse.",
+      "copy": "Kopiér koder",
+      "copied": "Kopieret",
+      "copyFailed": "Din browser lod ikke siden kopiere koderne. De er markeret ovenfor, så du selv kan kopiere dem."
     },
     "magicLink": {
       "title": "Fuldfør login",
@@ -187,7 +196,9 @@
     "submitButton": "Send link til nulstilling",
     "rememberPasswordPrompt": "Husker du din adgangskode?",
     "loginLink": "Log ind.",
-    "cannotEmail": "Denne server kan endnu ikke sende e-mails, så den kan ikke sende dig et link til at nulstille din adgangskode. Bed din serveradministrator om at nulstille din adgangskode."
+    "cannotEmail": "Denne server kan endnu ikke sende e-mails, så den kan ikke sende dig et link til at nulstille din adgangskode. Bed din serveradministrator om at nulstille din adgangskode.",
+    "sentTitle": "Tjek din e-mail",
+    "tryAnotherEmail": "Prøv en anden e-mailadresse"
   },
   "magicLink": {
     "title": "Log ind med et link",
@@ -324,6 +335,7 @@
     "closed": "Lukket",
     "conversation": "Samtale",
     "noMessages": "Ingen beskeder endnu. Når du eller teamet skriver, vises beskederne her.",
+    "stateChanged": "Status ændret til {{state}}",
     "you": "Dig",
     "theTeam": "Teamet",
     "messageLabel": "Besked",
@@ -331,7 +343,7 @@
     "send": "Send",
     "replyFailed": "Din besked kunne ikke sendes. Prøv igen om et par minutter.",
     "people": "Personer, der følger",
-    "peopleDescription": "Alle her kan åbne denne anmodning og får en e-mail, når nogen skriver.",
+    "peopleDescription": "Alle her kan åbne denne anmodning og får en e-mail, når nogen skriver, eller dens status ændres.",
     "submitter": "Sendte formularen",
     "addPerson": "Tilføj en person",
     "personEmail": "E-mail",
@@ -707,6 +719,11 @@
   "Dismiss": "Skjul",
   "Show password": "Vis adgangskode",
   "Hide password": "Skjul adgangskode",
+  "Video": "Video",
+  "Unable to play video.": "Kan ikke afspille videoen.",
+  "Open video": "Åbn video",
+  "[video: {{alt}}]": "[video: {{alt}}]",
+  "[video]": "[video]",
   "This form is not available. It may have been turned off, or the link may be out of date.": "Denne formular er ikke tilgængelig. Den kan være slået fra, eller linket kan være forældet.",
   "This form can only be opened from an allowed network.": "Denne formular kan kun åbnes fra et tilladt netværk.",
   "Too many submissions from your network. Please wait a few minutes and try again.": "For mange indsendelser fra dit netværk. Vent et par minutter, og prøv igen.",

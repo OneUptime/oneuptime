@@ -9,12 +9,14 @@ import DockerSwarmClusterService from "../../../Server/Services/DockerSwarmClust
 import HostService from "../../../Server/Services/HostService";
 import IoTFleetService from "../../../Server/Services/IoTFleetService";
 import KubernetesClusterService from "../../../Server/Services/KubernetesClusterService";
+import OpenStackCloudService from "../../../Server/Services/OpenStackCloudService";
 import PodmanHostService from "../../../Server/Services/PodmanHostService";
 import ProxmoxClusterService from "../../../Server/Services/ProxmoxClusterService";
 import RumApplicationService from "../../../Server/Services/RumApplicationService";
 import ServerlessFunctionService from "../../../Server/Services/ServerlessFunctionService";
 import StorageArrayService from "../../../Server/Services/StorageArrayService";
 import VMwareVCenterService from "../../../Server/Services/VMwareVCenterService";
+import XcpNgPoolService from "../../../Server/Services/XcpNgPoolService";
 import ReceivingCoverage from "../../../Server/Utils/Telemetry/ReceivingCoverage";
 import ReceivingGapsUtil, {
   ReceivingGap,
@@ -39,17 +41,17 @@ import ts from "typescript";
 
 const SENTINEL_CUTOFF: Date = new Date("2026-10-09T11:31:07.000Z");
 
-type Sweep = {
+type BulkSqlSweep = {
   name: string;
-  service: { findBy: (...args: Array<unknown>) => Promise<unknown> };
+  service: { getRepository: () => unknown };
   run: () => Promise<unknown>;
   silenceInMinutes: number;
 };
 
-const FIND_BY_SWEEPS: Array<Sweep> = [
+const BULK_SQL_SWEEPS: Array<BulkSqlSweep> = [
   {
     name: "HostService.markDisconnectedHosts",
-    service: HostService as unknown as Sweep["service"],
+    service: HostService as unknown as BulkSqlSweep["service"],
     run: () => {
       return HostService.markDisconnectedHosts();
     },
@@ -57,7 +59,7 @@ const FIND_BY_SWEEPS: Array<Sweep> = [
   },
   {
     name: "DockerHostService.markDisconnectedHosts",
-    service: DockerHostService as unknown as Sweep["service"],
+    service: DockerHostService as unknown as BulkSqlSweep["service"],
     run: () => {
       return DockerHostService.markDisconnectedHosts();
     },
@@ -65,7 +67,7 @@ const FIND_BY_SWEEPS: Array<Sweep> = [
   },
   {
     name: "PodmanHostService.markDisconnectedHosts",
-    service: PodmanHostService as unknown as Sweep["service"],
+    service: PodmanHostService as unknown as BulkSqlSweep["service"],
     run: () => {
       return PodmanHostService.markDisconnectedHosts();
     },
@@ -73,7 +75,7 @@ const FIND_BY_SWEEPS: Array<Sweep> = [
   },
   {
     name: "KubernetesClusterService.markDisconnectedClusters",
-    service: KubernetesClusterService as unknown as Sweep["service"],
+    service: KubernetesClusterService as unknown as BulkSqlSweep["service"],
     run: () => {
       return KubernetesClusterService.markDisconnectedClusters();
     },
@@ -81,7 +83,7 @@ const FIND_BY_SWEEPS: Array<Sweep> = [
   },
   {
     name: "DockerSwarmClusterService.markDisconnectedClusters",
-    service: DockerSwarmClusterService as unknown as Sweep["service"],
+    service: DockerSwarmClusterService as unknown as BulkSqlSweep["service"],
     run: () => {
       return DockerSwarmClusterService.markDisconnectedClusters();
     },
@@ -89,7 +91,7 @@ const FIND_BY_SWEEPS: Array<Sweep> = [
   },
   {
     name: "ProxmoxClusterService.markDisconnectedClusters",
-    service: ProxmoxClusterService as unknown as Sweep["service"],
+    service: ProxmoxClusterService as unknown as BulkSqlSweep["service"],
     run: () => {
       return ProxmoxClusterService.markDisconnectedClusters();
     },
@@ -97,7 +99,7 @@ const FIND_BY_SWEEPS: Array<Sweep> = [
   },
   {
     name: "CephClusterService.markDisconnectedClusters",
-    service: CephClusterService as unknown as Sweep["service"],
+    service: CephClusterService as unknown as BulkSqlSweep["service"],
     run: () => {
       return CephClusterService.markDisconnectedClusters();
     },
@@ -105,7 +107,7 @@ const FIND_BY_SWEEPS: Array<Sweep> = [
   },
   {
     name: "VMwareVCenterService.markDisconnectedVCenters",
-    service: VMwareVCenterService as unknown as Sweep["service"],
+    service: VMwareVCenterService as unknown as BulkSqlSweep["service"],
     run: () => {
       return VMwareVCenterService.markDisconnectedVCenters();
     },
@@ -113,53 +115,61 @@ const FIND_BY_SWEEPS: Array<Sweep> = [
   },
   {
     name: "StorageArrayService.markDisconnectedArrays",
-    service: StorageArrayService as unknown as Sweep["service"],
+    service: StorageArrayService as unknown as BulkSqlSweep["service"],
     run: () => {
       return StorageArrayService.markDisconnectedArrays();
     },
     silenceInMinutes: 15,
   },
   {
-    name: "IoTFleetService.markDisconnectedFleets",
-    service: IoTFleetService as unknown as Sweep["service"],
-    run: () => {
-      return IoTFleetService.markDisconnectedFleets();
-    },
-    silenceInMinutes: 15,
-  },
-  {
     name: "ServerlessFunctionService.markDisconnectedFunctions",
-    service: ServerlessFunctionService as unknown as Sweep["service"],
+    service: ServerlessFunctionService as unknown as BulkSqlSweep["service"],
     run: () => {
       return ServerlessFunctionService.markDisconnectedFunctions();
     },
     silenceInMinutes: 15,
   },
   {
-    name: "RumApplicationService.markDisconnectedApplications",
-    service: RumApplicationService as unknown as Sweep["service"],
-    run: () => {
-      return RumApplicationService.markDisconnectedApplications();
-    },
-    silenceInMinutes: 15,
-  },
-  {
     name: "CloudResourceService.markDisconnectedResources",
-    service: CloudResourceService as unknown as Sweep["service"],
+    service: CloudResourceService as unknown as BulkSqlSweep["service"],
     run: () => {
       return CloudResourceService.markDisconnectedResources();
     },
     silenceInMinutes: CLOUD_ENVIRONMENT_DISCONNECTED_MINUTES,
   },
+  {
+    name: "XcpNgPoolService.markDisconnectedPools",
+    service: XcpNgPoolService as unknown as BulkSqlSweep["service"],
+    run: () => {
+      return XcpNgPoolService.markDisconnectedPools();
+    },
+    silenceInMinutes: 15,
+  },
+  {
+    name: "OpenStackCloudService.markDisconnectedClouds",
+    service: OpenStackCloudService as unknown as BulkSqlSweep["service"],
+    run: () => {
+      return OpenStackCloudService.markDisconnectedClouds();
+    },
+    silenceInMinutes: 15,
+  },
+  {
+    name: "IoTFleetService.markDisconnectedFleets",
+    service: IoTFleetService as unknown as BulkSqlSweep["service"],
+    run: () => {
+      return IoTFleetService.markDisconnectedFleets();
+    },
+    silenceInMinutes: 15,
+  },
+  {
+    name: "RumApplicationService.markDisconnectedApplications",
+    service: RumApplicationService as unknown as BulkSqlSweep["service"],
+    run: () => {
+      return RumApplicationService.markDisconnectedApplications();
+    },
+    silenceInMinutes: 15,
+  },
 ];
-
-// The value a QueryHelper.lessThan(...) was built with.
-function lessThanValue(operator: unknown): unknown {
-  const parameters: Record<string, unknown> =
-    (operator as { objectLiteralParameters?: Record<string, unknown> })
-      ?.objectLiteralParameters || {};
-  return Object.values(parameters)[0];
-}
 
 afterEach(() => {
   jest.restoreAllMocks();
@@ -167,29 +177,32 @@ afterEach(() => {
 
 describe("Every disconnected sweep measures silence in receiving time", () => {
   test.each(
-    FIND_BY_SWEEPS.map((sweep: Sweep): [string, Sweep] => {
+    BULK_SQL_SWEEPS.map((sweep: BulkSqlSweep): [string, BulkSqlSweep] => {
       return [sweep.name, sweep];
     }),
   )(
-    "%s asks for its cutoff and queries by it",
-    async (_name: string, sweep: Sweep) => {
+    "%s asks for its cutoff and bulk-updates by it",
+    async (_name: string, sweep: BulkSqlSweep) => {
       const cutoffSpy: SpyInstance<typeof ReceivingCoverage.getSilenceCutoff> =
         jest
           .spyOn(ReceivingCoverage, "getSilenceCutoff")
           .mockResolvedValue(SENTINEL_CUTOFF);
-      const findBy: SpyInstance<(...args: Array<unknown>) => Promise<unknown>> =
-        jest.spyOn(sweep.service, "findBy").mockResolvedValue([]);
+      const query: Mock<
+        (sql: string, parameters: Array<unknown>) => Promise<unknown>
+      > = jest.fn(async () => {
+        return [];
+      });
+      jest
+        .spyOn(sweep.service, "getRepository")
+        .mockReturnValue({ manager: { query } });
 
       await sweep.run();
 
       expect(cutoffSpy).toHaveBeenCalledWith({
         silenceInMinutes: sweep.silenceInMinutes,
       });
-      expect(findBy).toHaveBeenCalledTimes(1);
-      const query: Record<string, unknown> = (
-        findBy.mock.calls[0]![0] as { query: Record<string, unknown> }
-      ).query;
-      expect(lessThanValue(query["lastSeenAt"])).toEqual(SENTINEL_CUTOFF);
+      expect(query).toHaveBeenCalledTimes(1);
+      expect(query.mock.calls[0]![1]).toContain(SENTINEL_CUTOFF);
     },
   );
 
@@ -355,7 +368,7 @@ describe("Guard: silence sweeps use ReceivingCoverage", () => {
   }
 
   test("finds every sweep this suite knows about", () => {
-    expect(sweeps.length).toBeGreaterThanOrEqual(FIND_BY_SWEEPS.length + 2);
+    expect(sweeps.length).toBeGreaterThanOrEqual(BULK_SQL_SWEEPS.length + 2);
   });
 
   test("every sweep asks ReceivingCoverage for its cutoff", () => {

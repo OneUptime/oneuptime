@@ -41,7 +41,7 @@ flowchart TB
 - **计划维护**：创建和管理维护事件。
 - **遥测**：查询日志、指标、追踪、异常、监视器日志、安全事件等，只读。
 
-有针对 66 种记录的创建、获取、列出、更新、删除和计数工具，有针对 9 种遥测的列出和计数工具，还有专为事件响应打造的工具。像事件与警报之间的关联这样、创建后没有任何字段可以更改的记录类型，没有更新工具。只读工具带有 `readOnlyHint`，每个会更改内容的工具都带有 `destructiveHint`，因此客户端可以自行执行只读调用，并在做出任何更改之前询问您。`openWorldHint` 标记那些会触及您的项目之外的工具：公共状态页工具；会显示在状态页上并发送给其订阅者的更改，例如新事件、事件状态的变化或公开备注；通过电子邮件发送给尚不必是项目成员的人的邀请；以及创建或更改监视器、数据存储或 BI 工具的工具，因为之后 OneUptime 会访问您提供的地址。失败的工具调用会作为工具结果（`isError: true`）返回，其中包含 `statusCode`、详细信息和建议，而不是作为 MCP 协议错误返回，因此代理可以读取失败原因并自行纠正。 默认情况下，`tools/list` 返回精选的 `core` 工具集（少于 60 个工具），让 IDE 客户端保持在工具数量限制内；附加 `?toolsets=core,incidents,monitors,telemetry` 或 `?toolsets=all` 可选择列出的工具分组。日期和颜色字段除类型化对象外，也接受纯 ISO-8601 字符串（`"2026-07-04T00:00:00Z"`）和十六进制颜色（`"#ff0000"`）。
+有针对 68 种记录的创建、获取、列出、更新、删除和计数工具，有针对 9 种遥测的列出和计数工具，还有专为事件响应打造的工具。像事件与警报之间的关联这样、创建后没有任何字段可以更改的记录类型，没有更新工具。只读工具带有 `readOnlyHint`，每个会更改内容的工具都带有 `destructiveHint`，因此客户端可以自行执行只读调用，并在做出任何更改之前询问您。`openWorldHint` 标记那些会触及您的项目之外的工具：公共状态页工具；会显示在状态页上并发送给其订阅者的更改，例如新事件、事件状态的变化或公开备注；通过电子邮件发送给尚不必是项目成员的人的邀请；以及创建或更改监视器、数据存储或 BI 工具的工具，因为之后 OneUptime 会访问您提供的地址。失败的工具调用会作为工具结果（`isError: true`）返回，其中包含 `statusCode`、详细信息和建议，而不是作为 MCP 协议错误返回，因此代理可以读取失败原因并自行纠正。 默认情况下，`tools/list` 返回精选的 `core` 工具集（最多 60 个工具），让 IDE 客户端保持在工具数量限制内；附加 `?toolsets=core,incidents,monitors,telemetry` 或 `?toolsets=all` 可选择列出的工具分组。日期和颜色字段除类型化对象外，也接受纯 ISO-8601 字符串（`"2026-07-04T00:00:00Z"`）和十六进制颜色（`"#ff0000"`）。
 
 ## 开始之前
 
@@ -80,6 +80,23 @@ claude mcp add --transport http oneuptime https://oneuptime.com/mcp
   "mcpServers": {
     "oneuptime": {
       "url": "https://oneuptime.com/mcp"
+    }
+  }
+}
+```
+@tab ChatGPT
+在 ChatGPT 中打开设置 > 应用和连接器，选择创建，然后输入 `https://oneuptime.com/mcp`。ChatGPT 首次需要您的数据时，会请您登录 OneUptime。
+@tab Codex CLI
+```bash
+codex mcp add oneuptime --url https://oneuptime.com/mcp
+```
+然后运行 `codex mcp login oneuptime` 登录。
+@tab Windsurf
+```json
+{
+  "mcpServers": {
+    "oneuptime": {
+      "serverUrl": "https://oneuptime.com/mcp"
     }
   }
 }
@@ -205,6 +222,32 @@ claude mcp add --transport http oneuptime https://oneuptime.com/mcp --header "x-
   "mcpServers": {
     "oneuptime": {
       "url": "https://oneuptime.com/mcp",
+      "headers": {
+        "x-api-key": "your-api-key-here"
+      }
+    }
+  }
+}
+```
+@tab ChatGPT
+```json
+{
+  "url": "https://oneuptime.com/mcp",
+  "headers": {
+    "x-api-key": "your-api-key-here"
+  }
+}
+```
+@tab Codex CLI
+```bash
+codex mcp add oneuptime --url https://oneuptime.com/mcp --header "x-api-key: your-api-key-here"
+```
+@tab Windsurf
+```json
+{
+  "mcpServers": {
+    "oneuptime": {
+      "serverUrl": "https://oneuptime.com/mcp",
       "headers": {
         "x-api-key": "your-api-key-here"
       }
@@ -341,6 +384,8 @@ curl https://oneuptime.com/mcp/tools
 
 **`get_setup_health`** 工具会检查项目中配置错误或缺失的项（未配置值班策略的监视器、未验证的通知方式、离线探测器、无监视器的状态页），并返回每项发现的建议修复方法。它不会更改任何内容。
 
+**`oneuptime_call_read_tool`** 工具可运行通过 `oneuptime_list_resources` 发现的任何项目只读工具（例如 `list_security_events`、`get_runbook` 或 `get_data_table_lineage`），即使它未直接列在默认的 `core` 工具集中。传入 `tool` 以及可选的 `arguments` 对象即可。它不会修改任何内容并会拒绝写入工具；要调用 `core` 之外的写入工具，请使用 `?toolsets=all` 或对应领域工具集连接。
+
 **`get_data_table_freshness`** 工具在智能体使用数据之前，告诉它 Data Observability 监视的某张表是否新鲜：按表自身的节奏判断是新鲜还是延迟、最后一次变更的时间、未关闭的警报，以及写入该表的每条管道最近一次运行的结果。`table` 传入 `schema.table`、仅表名或其 ID。它不做任何更改。
 
 **`get_data_table_lineage`** 工具在智能体更改某张表或信任其数据之前，告诉它 Data Observability 监视的这张表由什么构建、由它构建了什么：延迟、被删除、有未关闭的警报或其管道上次运行失败的上游和下游表，由近及远，每张表都附上相隔几步，然后是其余的表、从外部加载其来源的管道，以及基于它构建的 BI 仪表板。它每个方向走三步，用 `depth` 最多五步。`table` 的传法与 `get_data_table_freshness` 相同。它不做任何更改。
@@ -410,7 +455,7 @@ curl https://oneuptime.com/mcp/tools
 
 ## 字段选择和分页
 
-`get_` 和 `list_` 工具接受一个可选的字段名数组 `select`。默认情况下，除较重的字段（JSON、很长的文本和 HTML 列）外，所有可读字段都会返回，较重的字段必须在 `select` 中请求。
+`get_` 和 `list_` 工具接受一个可选的字段名数组 `select`。默认情况下，除较重的字段（JSON、很长的文本和 HTML 列）外，所有可读字段都会返回，较重的字段必须在 `select` 中请求。状态和严重性会在 ID 旁附带名称一起返回：事件的 `currentIncidentState` 返回为 `{"_id": ..., "name": "Resolved", "isResolvedState": true}`，其 `incidentSeverity` 附带 `name`，警报的状态和严重性也是如此，监视器的 `currentMonitorStatus` 则说明它是正常运行还是离线。因此，代理仅凭 `list_incidents` 就能说出哪些事件仍未解决，以及每个事件有多严重。
 
 列表工具使用 `limit`（默认 10，最多 100）和 `skip` 分页，每个列表回答都会准确说明它返回了什么：
 
@@ -527,7 +572,7 @@ MCP 服务器是无状态的：它既不发放也不跟踪会话 ID，因此每�
 | 领域 | 带有创建、获取、列出、更新、删除和计数工具的记录 |
 | --- | --- |
 | 监控 | Monitor, Monitor Status, Monitor Status Event |
-| 事件 | Incident, Incident State, Incident Severity, Incident State Timeline, Incident Public Note, Incident Internal Note, Incident Alert, Postmortem Action Item, Postmortem Status |
+| 事件 | Incident, Incident State, Incident Severity, Incident State Timeline, Incident Public Note, Incident Internal Note, Incident Alert, Postmortem Action Item, Postmortem Comment, Postmortem Status, Postmortem Version |
 | 警报 | Alert, Alert State, Alert Severity, Alert State Timeline, Alert Internal Note |
 | 状态页 | Status Page, Status Page Announcement |
 | 计划维护 | Maintenance Event, Scheduled Maintenance State, Scheduled Maintenance State Timeline |

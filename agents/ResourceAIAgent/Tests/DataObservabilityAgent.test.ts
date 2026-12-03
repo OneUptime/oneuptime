@@ -566,6 +566,199 @@ describe("Data Observability on a Database Agent: one collection, over scripted 
     );
   });
 
+  test("MySQL server-wide (databaseName null): omits default database on both logins, reads tables, checks and freshness across databases", async () => {
+    const connection: FakeSqlConnection = new FakeSqlConnection(
+      (sql: string): Array<SqlRow> => {
+        if (sql === MYSQL_TABLES_SQL) {
+          return [
+            {
+              table_schema: "shop",
+              table_name: "orders",
+              table_type: "BASE TABLE",
+              estimated_rows: "5",
+              size_bytes: "16384",
+              seconds_since_change: "60",
+            },
+            {
+              table_schema: "billing",
+              table_name: "invoices",
+              table_type: "BASE TABLE",
+              estimated_rows: "3",
+              size_bytes: "8192",
+              seconds_since_change: "120",
+            },
+            {
+              table_schema: "audit",
+              table_name: "events",
+              table_type: "BASE TABLE",
+              estimated_rows: "9",
+              size_bytes: "4096",
+              seconds_since_change: "10",
+            },
+          ];
+        }
+
+        if (sql === MYSQL_COLUMNS_SQL) {
+          return [
+            {
+              table_schema: "shop",
+              table_name: "orders",
+              column_name: "id",
+              data_type: "int",
+              is_nullable: "NO",
+              ordinal_position: 1,
+            },
+            {
+              table_schema: "shop",
+              table_name: "orders",
+              column_name: "updated_at",
+              data_type: "datetime",
+              is_nullable: "NO",
+              ordinal_position: 2,
+            },
+            {
+              table_schema: "billing",
+              table_name: "invoices",
+              column_name: "total",
+              data_type: "decimal",
+              is_nullable: "YES",
+              ordinal_position: 1,
+            },
+          ];
+        }
+
+        if (sql.includes("FROM `shop`.`orders`")) {
+          if (sql.includes("MAX(`updated_at`)")) {
+            return [{ newest: new Date(Date.now() - 600_000) }];
+          }
+
+          return [{ value: "5" }];
+        }
+
+        if (sql.includes("FROM `billing`.`invoices`")) {
+          return [{ value: "42" }];
+        }
+
+        return [];
+      },
+    );
+    const drivers: FakeDrivers = new FakeDrivers(connection);
+    const report: DatabaseAgentReport = await collectDatabase({
+      work: workOf({
+        engine: "mysql",
+        databaseName: null,
+        exclusions: ["audit"],
+        checks: [
+          checkOf({
+            checkId: "00000000-0000-4000-8000-000000000021",
+            type: DataCheckType.RowCount,
+            schemaName: "shop",
+            tableName: "orders",
+          }),
+          checkOf({
+            checkId: "00000000-0000-4000-8000-000000000022",
+            type: DataCheckType.Sum,
+            schemaName: "billing",
+            tableName: "invoices",
+            columnName: "total",
+          }),
+          checkOf({
+            checkId: "00000000-0000-4000-8000-000000000023",
+            type: DataCheckType.RowCount,
+            schemaName: "audit",
+            tableName: "events",
+          }),
+        ],
+        freshnessReads: [
+          {
+            tableKey: "shop.orders",
+            schemaName: "shop",
+            tableName: "orders",
+            columnName: "updated_at",
+          },
+        ],
+      }),
+      settings: settingsOf({
+        ...ON,
+        DATABASE_SYSTEM: "mariadb",
+        ONEUPTIME_DATA_OBSERVABILITY_CHECKS_USERNAME: "do_checks",
+        ONEUPTIME_DATA_OBSERVABILITY_CHECKS_PASSWORD: "checks-password",
+      }),
+      drivers,
+      target: { host: "mysql.internal", port: 3306 },
+    });
+
+    assert.strictEqual(report.error, undefined, report.error || "");
+    assert.strictEqual(drivers.connects.length, 2);
+    assert.strictEqual(drivers.connects[0]!.engine, "mysql");
+    assert.strictEqual(drivers.connects[0]!.options.mysqlDatabase, undefined);
+    assert.strictEqual(drivers.connects[1]!.engine, "mysql");
+    assert.strictEqual(drivers.connects[1]!.options.mysqlDatabase, undefined);
+
+    assert.deepStrictEqual(report.snapshot?.target, {
+      databaseName: null,
+      host: "mysql.internal",
+      port: 3306,
+    });
+    assert.deepStrictEqual(
+      (report.snapshot?.tables || []).map(
+        (table: { schema: string; name: string }) => {
+          return `${table.schema}.${table.name}`;
+        },
+      ),
+      ["shop.orders", "billing.invoices"],
+    );
+    assert.strictEqual(report.snapshot?.tables[0]?.isChangeTimeFromData, true);
+    assert.deepStrictEqual(
+      (report.snapshot?.checkResults || []).map(
+        (result: {
+          checkId: string;
+          values: Array<{ value: number }>;
+          error: string | null;
+        }) => {
+          return {
+            checkId: result.checkId,
+            value: result.values[0]?.value ?? null,
+            hasError: result.error !== null,
+          };
+        },
+      ),
+      [
+        {
+          checkId: "00000000-0000-4000-8000-000000000021",
+          value: 5,
+          hasError: false,
+        },
+        {
+          checkId: "00000000-0000-4000-8000-000000000022",
+          value: 42,
+          hasError: false,
+        },
+        {
+          checkId: "00000000-0000-4000-8000-000000000023",
+          value: null,
+          hasError: true,
+        },
+      ],
+    );
+  });
+
+  test("PostgreSQL refuses server-wide work (databaseName null) without opening a connection", async () => {
+    const drivers: FakeDrivers = new FakeDrivers();
+    const report: DatabaseAgentReport = await collectDatabase({
+      work: workOf({ engine: "postgresql", databaseName: null }),
+      settings: settingsOf(ON),
+      drivers,
+      target: { host: null, port: null },
+    });
+
+    assert.match(
+      report.error || "",
+      /Name the database on this PostgreSQL server/,
+    );
+    assert.strictEqual(drivers.connects.length, 0);
+  });
+
   test("a work item for another engine is refused, and an agent that is off reads nothing", async () => {
     const drivers: FakeDrivers = new FakeDrivers();
     const mismatch: DatabaseAgentReport = await collectDatabase({
@@ -683,6 +876,77 @@ describe("Data Observability on a Database Agent: the loop", () => {
     assert.strictEqual(reported[0]!.body["agentKey"], "key-1");
     assert.strictEqual(reported[0]!.body["dataStoreId"], STORE_ID);
     assert.ok(reported[0]!.body["snapshot"]);
+  });
+
+  test("accepts server-wide MySQL work (databaseName null) from /data-observability/work and reports its snapshot", async () => {
+    server.reset();
+    server.setDefault("/data-observability/work", {
+      json: {
+        stores: [
+          workOf({ engine: "mysql", databaseName: null }),
+          // PostgreSQL with databaseName null is dropped as malformed.
+          workOf({
+            dataStoreId: "44444444-4444-4444-8444-444444444444",
+            engine: "postgresql",
+            databaseName: null,
+          }),
+        ],
+      },
+    });
+    server.setDefault("/data-observability/result", {
+      json: { accepted: true },
+    });
+
+    const mysqlDrivers: FakeDrivers = new FakeDrivers(
+      new FakeSqlConnection((sql: string): Array<SqlRow> => {
+        if (sql === MYSQL_TABLES_SQL) {
+          return [
+            {
+              table_schema: "orders",
+              table_name: "items",
+              table_type: "BASE TABLE",
+              estimated_rows: "4",
+              size_bytes: "8192",
+              seconds_since_change: "30",
+            },
+            {
+              table_schema: "billing",
+              table_name: "invoices",
+              table_type: "BASE TABLE",
+              estimated_rows: "2",
+              size_bytes: "4096",
+              seconds_since_change: "45",
+            },
+          ];
+        }
+
+        return [];
+      }),
+    );
+    const collector: DataObservabilityCollector =
+      new DataObservabilityCollector({
+        env: { ...BASE_ENV, ...ON, DATABASE_SYSTEM: "mysql" },
+        client: new IngestClient({ oneuptimeUrl: server.url, apiKey: "k" }),
+        session,
+        logger: quiet,
+        drivers: mysqlDrivers,
+      });
+
+    await collector.tick();
+
+    const reported: Array<{ body: Record<string, unknown> }> =
+      server.requestsTo("/data-observability/result");
+
+    assert.strictEqual(reported.length, 1);
+    assert.strictEqual(reported[0]!.body["dataStoreId"], STORE_ID);
+    const snapshot: Record<string, unknown> = reported[0]!.body[
+      "snapshot"
+    ] as Record<string, unknown>;
+    assert.strictEqual(
+      (snapshot["target"] as Record<string, unknown>)["databaseName"],
+      null,
+    );
+    assert.strictEqual((snapshot["tables"] as Array<unknown>).length, 2);
   });
 
   test("a OneUptime without the conversation is asked again only after a while", async () => {

@@ -29,6 +29,7 @@ const {
   http2Findings,
   applySafeConfigFixes,
   sslConfigFindings,
+  day2ConfigFindings,
   reminder,
   configFindings,
   containersOf,
@@ -2173,7 +2174,10 @@ describe("npm run doctor", () => {
     const firstWarn = lines.findIndex((line) => line.startsWith("  !"));
     expect(lastFix).toBeLessThan(firstWarn);
     expect(lines[lines.length - 2]).toBe(
-      "2 things to fix, and 3 worth a look.",
+      "2 things to fix, and 4 worth a look.",
+    );
+    expect(result.output).toContain(
+      "HTTP_PROTOCOL=https is paired with loopback HOST=localhost",
     );
     expect(lines[lines.length - 1]).toContain("#troubleshooting");
   });
@@ -3262,5 +3266,142 @@ describe("doctor --fix, new health checks, and low-RAM Compose hardening (#11687
     );
     expect(lowRam.services.app.environment.GLOBAL_RUNNER_REPLICAS).toBe("0");
     expect(lowRam.services["global-runner"].profiles).toContain("full-stack");
+  });
+});
+
+describe("day2ConfigFindings", () => {
+  test("config.example.env produces zero Day 2 warnings", () => {
+    expect(day2ConfigFindings(readSettings(TEMPLATE))).toEqual([]);
+  });
+
+  test("warns on inverted Probe classic-monitor batching (workers > 10 and fetch limit < 10)", () => {
+    const findings = day2ConfigFindings(
+      settingsOf([
+        "GLOBAL_PROBE_1_MONITORING_WORKERS=20",
+        "GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT=5",
+        "GLOBAL_PROBE_2_MONITORING_WORKERS=5",
+        "GLOBAL_PROBE_2_MONITOR_FETCH_LIMIT=10",
+        "PROBE_MONITORING_WORKERS=16",
+        "PROBE_MONITOR_FETCH_LIMIT=2",
+      ]),
+    );
+
+    expect(findings.length).toBe(2);
+    expect(findings[0].level).toBe("warn");
+    expect(findings[0].message).toContain(
+      "GLOBAL_PROBE_1_MONITORING_WORKERS=20 is paired with GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT=5",
+    );
+    expect(findings[0].fix).toContain("GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT");
+    expect(findings[1].message).toContain(
+      "PROBE_MONITORING_WORKERS=16 is paired with PROBE_MONITOR_FETCH_LIMIT=2",
+    );
+  });
+
+  test("does not warn when Probe workers and fetch limits are balanced", () => {
+    expect(
+      day2ConfigFindings(
+        settingsOf([
+          "GLOBAL_PROBE_1_MONITORING_WORKERS=20",
+          "GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT=50",
+          "GLOBAL_PROBE_2_MONITORING_WORKERS=10",
+          "GLOBAL_PROBE_2_MONITOR_FETCH_LIMIT=5",
+        ]),
+      ),
+    ).toEqual([]);
+  });
+
+  test("warns when NODE_TLS_REJECT_UNAUTHORIZED=0 disables global TLS verification", () => {
+    const findings = day2ConfigFindings(
+      settingsOf(["NODE_TLS_REJECT_UNAUTHORIZED=0"]),
+    );
+
+    expect(findings.length).toBe(1);
+    expect(findings[0].level).toBe("warn");
+    expect(findings[0].message).toContain("NODE_TLS_REJECT_UNAUTHORIZED=0");
+    expect(findings[0].fix).toContain("NODE_EXTRA_CA_CERTS");
+
+    expect(
+      day2ConfigFindings(settingsOf(["NODE_TLS_REJECT_UNAUTHORIZED=1"])),
+    ).toEqual([]);
+  });
+
+  test.each([
+    "localhost",
+    "localhost:8443",
+    "127.0.0.1",
+    "127.0.1.1:8443",
+    "[::1]",
+    "app.localhost",
+  ])("warns when HTTP_PROTOCOL=https is paired with loopback HOST=%s", (host) => {
+    const findings = day2ConfigFindings(
+      settingsOf(["HTTP_PROTOCOL=https", `HOST=${host}`]),
+    );
+
+    expect(findings.length).toBe(1);
+    expect(findings[0].level).toBe("warn");
+    expect(findings[0].message).toContain(`loopback HOST=${host}`);
+    expect(findings[0].fix).toContain("HTTP_PROTOCOL=http");
+  });
+
+  test("does not warn for HTTP_PROTOCOL=http on localhost or https on a real domain", () => {
+    expect(
+      day2ConfigFindings(
+        settingsOf(["HTTP_PROTOCOL=http", "HOST=localhost"]),
+      ),
+    ).toEqual([]);
+    expect(
+      day2ConfigFindings(
+        settingsOf(["HTTP_PROTOCOL=https", "HOST=oneuptime.example.com"]),
+      ),
+    ).toEqual([]);
+  });
+
+  test("warns on non-integer numeric timeouts and pool limits (for example 30s)", () => {
+    const findings = day2ConfigFindings(
+      settingsOf([
+        "DATABASE_STATEMENT_TIMEOUT_MS=30s",
+        "DATABASE_LOCK_TIMEOUT_MS=5000ms",
+        "DATABASE_MAX_OPEN_CONNECTIONS=abc",
+        "WORKFLOW_TIMEOUT_IN_MS=2m",
+        "GLOBAL_PROBE_1_MONITORING_WORKERS=five",
+        "CLICKHOUSE_REQUEST_TIMEOUT_MS=60000",
+        "VALKEY_CONNECT_TIMEOUT_MS=",
+      ]),
+    );
+
+    expect(findings.length).toBe(1);
+    expect(findings[0].level).toBe("warn");
+    expect(findings[0].message).toContain("DATABASE_STATEMENT_TIMEOUT_MS=30s");
+    expect(findings[0].message).toContain("DATABASE_LOCK_TIMEOUT_MS=5000ms");
+    expect(findings[0].message).toContain("DATABASE_MAX_OPEN_CONNECTIONS=abc");
+    expect(findings[0].message).toContain("WORKFLOW_TIMEOUT_IN_MS=2m");
+    expect(findings[0].message).toContain(
+      "GLOBAL_PROBE_1_MONITORING_WORKERS=five",
+    );
+    expect(findings[0].message).not.toContain("CLICKHOUSE_REQUEST_TIMEOUT_MS");
+    expect(findings[0].message).not.toContain("VALKEY_CONNECT_TIMEOUT_MS");
+  });
+
+  test("configFindings surfaces day2ConfigFindings automatically", () => {
+    const findings = configFindings(
+      settingsOf([
+        "HOST=oneuptime.example.com",
+        "HTTP_PROTOCOL=https",
+        "NODE_TLS_REJECT_UNAUTHORIZED=0",
+        "DATABASE_STATEMENT_TIMEOUT_MS=30s",
+      ]),
+      {},
+    );
+
+    expect(
+      findings.some((entry) => {
+        return entry.message.includes("NODE_TLS_REJECT_UNAUTHORIZED=0");
+      }),
+    ).toBe(true);
+    expect(
+      findings.some((entry) => {
+        return entry.message.includes("DATABASE_STATEMENT_TIMEOUT_MS=30s");
+      }),
+    ).toBe(true);
   });
 });

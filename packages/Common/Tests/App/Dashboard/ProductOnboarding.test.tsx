@@ -105,6 +105,7 @@ import API from "../../../UI/Utils/API/API";
 import Navigation from "../../../UI/Utils/Navigation";
 import PermissionGate from "../../../UI/Utils/PermissionGate";
 import TableFilterUrlState from "../../../UI/Utils/TableFilterUrlState";
+import CloudConnection from "../../../Models/DatabaseModels/CloudConnection";
 import Page, {
   PAGE_TITLE_ROW_CLASS_NAME,
   PAGE_TITLE_ROW_TEST_ID,
@@ -1189,6 +1190,32 @@ describe("the status page and telemetry guided setups, from their products (#714
         guidedSetup: PRODUCT_ONBOARDINGS[product].guidedSetup,
       }).toEqual({ product, guidedSetup: undefined });
     }
+  });
+
+  test("Hosts, Kubernetes, Docker and Cloud wire the Infrastructure guided setup (#11991)", () => {
+    for (const product of [
+      ProductKey.Hosts,
+      ProductKey.Kubernetes,
+      ProductKey.Docker,
+    ] as Array<OnboardedProductKey>) {
+      expect({
+        product,
+        guidedSetup: PRODUCT_ONBOARDINGS[product].guidedSetup,
+      }).toEqual({
+        product,
+        guidedSetup: {
+          page: PageMap.INFRASTRUCTURE_GUIDED_SETUP,
+          buttonTitle: "Guided setup",
+          modelType: TelemetryIngestionKey,
+        },
+      });
+    }
+
+    expect(PRODUCT_ONBOARDINGS[ProductKey.Cloud].guidedSetup).toEqual({
+      page: PageMap.INFRASTRUCTURE_GUIDED_SETUP,
+      buttonTitle: "Guided setup",
+      modelType: CloudConnection,
+    });
   });
 
   test("its words name the page it opens, as each setup's breadcrumb does", () => {

@@ -416,6 +416,7 @@ describe("MonitorOwner:SendStatusChangeEmail worker", () => {
     const expectedVars: Dictionary<string> = {
       monitorName: "API Monitor",
       projectName: "Acme Status",
+      preheader: "Operational · Upstream database is unreachable · Acme Status",
       currentStatus: "Operational",
       currentStatusColor: Green.toString(),
       // The readable shade of the status colour, for its name.

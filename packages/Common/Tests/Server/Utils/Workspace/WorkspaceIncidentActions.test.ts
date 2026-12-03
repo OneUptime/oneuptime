@@ -754,7 +754,12 @@ describe("WorkspaceIncidentActions.getCard: the incident, as `/oneuptime inciden
    * only, and when it was created, when given.
    */
   function stubIncident(
-    options: { isBare?: boolean; stateName?: string; createdAt?: Date } = {},
+    options: {
+      isBare?: boolean;
+      stateName?: string;
+      stateId?: ObjectID;
+      createdAt?: Date;
+    } = {},
   ): SpyInstance<typeof IncidentService.findOneBy> {
     const incident: Incident = new Incident();
     incident.id = INCIDENT_ID;
@@ -773,6 +778,10 @@ describe("WorkspaceIncidentActions.getCard: the incident, as `/oneuptime inciden
       incident.incidentSeverity = severity;
       const state: IncidentState = new IncidentState();
       state.name = options.stateName || "Identified";
+      if (options.stateId) {
+        state.id = options.stateId;
+        incident.currentIncidentStateId = options.stateId;
+      }
       incident.currentIncidentState = state;
     }
 
@@ -923,6 +932,114 @@ describe("WorkspaceIncidentActions.getCard: the incident, as `/oneuptime inciden
       "Severity: Critical · State: Resolved · Declared {{DATE(2026-10-15T09:30:00Z, SHORT)}} at {{TIME(2026-10-15T09:30:00Z)}}",
     );
     expect(linesOf(card).join("\n")).not.toContain("since");
+  });
+
+  test("decides acknowledged and resolved buttons by state order, not raw flags alone", async () => {
+    const makeState: (data: {
+      id: ObjectID;
+      name: string;
+      order: number;
+      isAcknowledgedState?: boolean;
+      isResolvedState?: boolean;
+    }) => IncidentState = (data: {
+      id: ObjectID;
+      name: string;
+      order: number;
+      isAcknowledgedState?: boolean;
+      isResolvedState?: boolean;
+    }): IncidentState => {
+      const state: IncidentState = new IncidentState();
+      state.id = data.id;
+      state.name = data.name;
+      state.order = data.order;
+      state.isAcknowledgedState = Boolean(data.isAcknowledgedState);
+      state.isResolvedState = Boolean(data.isResolvedState);
+      return state;
+    };
+
+    const createdId: ObjectID = ObjectID.generate();
+    const ackId: ObjectID = ObjectID.generate();
+    const investigatingId: ObjectID = ObjectID.generate();
+    const resolvedId: ObjectID = ObjectID.generate();
+    const closedId: ObjectID = ObjectID.generate();
+
+    jest.spyOn(IncidentStateService, "getAllIncidentStates").mockResolvedValue([
+      makeState({ id: createdId, name: "Created", order: 1 }),
+      makeState({
+        id: ackId,
+        name: "Acknowledged",
+        order: 2,
+        isAcknowledgedState: true,
+      }),
+      // Custom state after Acknowledged without isAcknowledgedState set.
+      makeState({ id: investigatingId, name: "Investigating", order: 3 }),
+      makeState({
+        id: resolvedId,
+        name: "Resolved",
+        order: 4,
+        isResolvedState: true,
+      }),
+      // Custom state after Resolved without isResolvedState set.
+      makeState({ id: closedId, name: "Closed", order: 5 }),
+    ]);
+    stubHolders([]);
+
+    stubIncident({ stateName: "Investigating", stateId: investigatingId });
+    const investigatingCard: WorkspaceIncidentCard | null =
+      await WorkspaceIncidentActions.getCard({
+        incidentId: INCIDENT_ID,
+        projectId: PROJECT_ID,
+        props: memberProps(),
+        workspaceType: WorkspaceType.Slack,
+        actions: SLACK_INCIDENT_ACTION_IDS,
+      });
+
+    const investigatingButtons: WorkspacePayloadButtons =
+      investigatingCard!.messageBlocks.find(
+        (block: WorkspaceMessageBlock): boolean => {
+          return block._type === "WorkspacePayloadButtons";
+        },
+      ) as WorkspacePayloadButtons;
+
+    expect(
+      investigatingButtons.buttons.map(
+        (button: { title: string; isPrimary?: boolean | undefined }) => {
+          return [button.title, Boolean(button.isPrimary)];
+        },
+      ),
+    ).toEqual([
+      ["✅ Resolve Incident", true],
+      ["📄 Add Note", false],
+      ["🔗 View Incident", false],
+    ]);
+
+    stubIncident({ stateName: "Closed", stateId: closedId });
+    const closedCard: WorkspaceIncidentCard | null =
+      await WorkspaceIncidentActions.getCard({
+        incidentId: INCIDENT_ID,
+        projectId: PROJECT_ID,
+        props: memberProps(),
+        workspaceType: WorkspaceType.Slack,
+        actions: SLACK_INCIDENT_ACTION_IDS,
+      });
+
+    const closedButtons: WorkspacePayloadButtons =
+      closedCard!.messageBlocks.find(
+        (block: WorkspaceMessageBlock): boolean => {
+          return block._type === "WorkspacePayloadButtons";
+        },
+      ) as WorkspacePayloadButtons;
+
+    expect(
+      closedButtons.buttons.map(
+        (button: { title: string; isPrimary?: boolean | undefined }) => {
+          return [button.title, Boolean(button.isPrimary)];
+        },
+      ),
+    ).toEqual([
+      ["📄 Add Note", false],
+      ["🔗 View Incident", false],
+    ]);
   });
 
   test("declared when it was created, for an incident with no declared time", async () => {

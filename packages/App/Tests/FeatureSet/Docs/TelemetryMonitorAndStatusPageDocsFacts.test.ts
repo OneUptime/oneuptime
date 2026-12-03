@@ -3859,13 +3859,16 @@ describe("status page branding", () => {
       statusPage.getTableColumnMetadata("hidePoweredByOneUptimeBranding")
         .defaultValue,
     ).toBe(false);
-    expect(
-      oneLine(
-        readSource(
-          "App/FeatureSet/StatusPage/src/Components/Footer/Footer.tsx",
-        ),
-      ),
-    ).toContain("if (!props.hidePoweredByOneUptimeBranding) {");
+    const footerSource: string = oneLine(
+      readSource("App/FeatureSet/StatusPage/src/Components/Footer/Footer.tsx"),
+    );
+
+    expect(footerSource).toContain(
+      "const showPoweredBy: boolean = !props.hidePoweredByOneUptimeBranding;",
+    );
+    expect(footerSource).toContain(
+      "showPoweredBy ? getPoweredByLink() : null;",
+    );
     // Folded under More settings, below the card of what the page shows.
     expect(BRANDING).toContain(
       `It has a card of its own, **${StatusPagePoweredByCopy.cardTitle}**, folded under **More settings** below the **${StatusPageDisplaySettingsCopy.cardTitle}** card on **Status Pages → your page → Advanced → Settings** (\`{id}/settings\`): **${StatusPagePoweredByCopy.switchTitle}**, on by default.`,

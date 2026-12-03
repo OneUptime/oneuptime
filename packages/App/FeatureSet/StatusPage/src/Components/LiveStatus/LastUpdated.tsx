@@ -109,7 +109,7 @@ const LastUpdated: FunctionComponent<ComponentProps> = (
         onClick={props.onRefreshClick}
         disabled={props.isRefreshing}
         data-testid="status-page-refresh-button"
-        className={`inline-flex items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-xs font-medium text-gray-600 shadow-sm transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-gray-500 ${getHandDrawnButtonStateClassName(
+        className={`status-page-refresh-btn inline-flex items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-2.5 py-1 text-xs font-medium text-gray-600 shadow-sm transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-gray-500 ${getHandDrawnButtonStateClassName(
           {
             isBusy: props.isRefreshing,
             hoverClassName:

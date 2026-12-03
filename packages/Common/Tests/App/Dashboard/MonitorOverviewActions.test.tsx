@@ -29,9 +29,17 @@ import { isVisibleAtWidth } from "../../ResponsiveVisibility";
 import { getJestSpyOn } from "../../Spy";
 import OneUptimeDate from "../../../Types/Date";
 import { JSONObject } from "../../../Types/JSON";
+import MonitorStep from "../../../Types/Monitor/MonitorStep";
+import MonitorSteps from "../../../Types/Monitor/MonitorSteps";
+import MonitorType from "../../../Types/Monitor/MonitorType";
 import ObjectID from "../../../Types/ObjectID";
+import Monitor from "../../../Models/DatabaseModels/Monitor";
+import Probe from "../../../Models/DatabaseModels/Probe";
 import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
+import Navigation from "../../../UI/Utils/Navigation";
 import PermissionGate from "../../../UI/Utils/PermissionGate";
+import ProjectUtil from "../../../UI/Utils/Project";
+import Toast from "../../../UI/Utils/Toast";
 import { HERO_ICON_BUTTON_CLASS_NAME } from "../../../../App/FeatureSet/Dashboard/src/Components/Monitor/Overview/MonitorOverviewHeroButton";
 import MonitorOverviewActions, {
   ComponentProps,
@@ -40,7 +48,14 @@ import MonitorOverviewActions, {
   MONITOR_OVERVIEW_REFRESH_ANNOUNCEMENT_TEST_ID,
   MONITOR_OVERVIEW_REFRESH_TEST_ID,
   MONITOR_OVERVIEW_REFRESHED_AT_TEST_ID,
+  MONITOR_OVERVIEW_TEST_MONITOR_TEST_ID,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Monitor/Overview/MonitorOverviewActions";
+import {
+  MONITOR_DECLARE_INCIDENT_ACTION_TEST_ID,
+  MONITOR_EDIT_CRITERIA_ACTION_TEST_ID,
+  MONITOR_PAUSE_ACTION_TEST_ID,
+  MONITOR_RESUME_ACTION_TEST_ID,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/Monitor/Overview/MonitorQuickActionsMenu";
 import { MONITOR_OVERVIEW_REFRESH_INTERVAL_MS } from "../../../../App/FeatureSet/Dashboard/src/Components/Monitor/Overview/useMonitorOverviewData";
 
 /*
@@ -98,6 +113,18 @@ beforeEach(() => {
 
   // The ⋯'s own read and gate (MonitorChangeStatusMenu has its own suite).
   getJestSpyOn(PermissionGate, "check").mockReturnValue({ isAllowed: true });
+  getJestSpyOn(PermissionGate, "checkColumnUpdate").mockReturnValue({
+    isAllowed: true,
+  });
+  getJestSpyOn(ProjectUtil, "getCurrentProjectId").mockReturnValue(
+    new ObjectID("22222222-2222-4222-8222-222222222222"),
+  );
+  getJestSpyOn(Toast, "success").mockImplementation((): string => {
+    return "";
+  });
+  getJestSpyOn(Toast, "error").mockImplementation((): string => {
+    return "";
+  });
   getJestSpyOn(ModelAPI, "getList").mockImplementation(
     async (): Promise<unknown> => {
       return { data: [], count: 0, skip: 0, limit: 10 };
@@ -603,5 +630,195 @@ describe("in German", () => {
     );
 
     expect(announcement()).toHaveTextContent(inGerman("Monitor refreshed."));
+  });
+});
+
+describe("Hero Test Monitor CTA and automated quick actions (#11993)", () => {
+  function sampleSteps(): MonitorSteps {
+    const monitorSteps: MonitorSteps = new MonitorSteps();
+    monitorSteps.data = { monitorStepsInstanceArray: [new MonitorStep()] };
+    return monitorSteps;
+  }
+
+  function sampleProbe(): Probe {
+    return Object.assign(new Probe(), {
+      _id: "44444444-4444-4444-8444-444444444444",
+      name: "US-East Probe",
+    });
+  }
+
+  test("shows Test Monitor button in the hero for probeable monitors with probes, and hides it for Manual or non-probeable monitors", () => {
+    const view: RenderResult = renderActions({
+      monitorType: MonitorType.API,
+      monitorSteps: sampleSteps(),
+      probes: [sampleProbe()],
+      disabledProbeIds: [],
+      probeLoadError: "",
+      moreActions: ["pauseMonitoring", "declareIncident", "editCriteria"],
+    });
+
+    expect(
+      screen.getByTestId(MONITOR_OVERVIEW_TEST_MONITOR_TEST_ID),
+    ).toBeInTheDocument();
+
+    // Non-probeable (Logs): no Test Monitor CTA.
+    view.rerender(
+      <MonitorOverviewActions
+        {...propsWith({
+          monitorType: MonitorType.Logs,
+          monitorSteps: sampleSteps(),
+          probes: [sampleProbe()],
+          disabledProbeIds: [],
+          probeLoadError: "",
+          moreActions: ["pauseMonitoring", "declareIncident", "editCriteria"],
+        })}
+      />,
+    );
+
+    expect(
+      screen.queryByTestId(MONITOR_OVERVIEW_TEST_MONITOR_TEST_ID),
+    ).toBeNull();
+
+    // Manual: no Test Monitor CTA.
+    view.rerender(
+      <MonitorOverviewActions
+        {...propsWith({
+          monitorType: MonitorType.Manual,
+          moreActions: ["changeStatus"],
+        })}
+      />,
+    );
+
+    expect(
+      screen.queryByTestId(MONITOR_OVERVIEW_TEST_MONITOR_TEST_ID),
+    ).toBeNull();
+  });
+
+  test("Pause Monitoring asks for confirmation, writes disableActiveMonitoring=true, and notifies onStatusChanged", async () => {
+    const updateSpy: ReturnType<typeof getJestSpyOn> = getJestSpyOn(
+      ModelAPI,
+      "updateById",
+    ).mockResolvedValue(undefined as never);
+    const onStatusChanged: MockFunction = getJestMockFunction();
+
+    renderActions({
+      monitorType: MonitorType.API,
+      moreActions: ["pauseMonitoring", "declareIncident", "editCriteria"],
+      onStatusChanged,
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "More actions" }));
+    fireEvent.click(screen.getByTestId(MONITOR_PAUSE_ACTION_TEST_ID));
+
+    // Confirmation modal appears before any write happens.
+    expect(updateSpy).not.toHaveBeenCalled();
+    expect(screen.getByText("Turn monitoring off?")).toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole("button", { name: "Turn monitoring off" }),
+      );
+      await Promise.resolve();
+    });
+
+    expect(updateSpy).toHaveBeenCalledTimes(1);
+    expect(updateSpy).toHaveBeenCalledWith({
+      modelType: Monitor,
+      id: expect.any(ObjectID),
+      data: {
+        disableActiveMonitoring: true,
+      },
+    });
+    expect(onStatusChanged).toHaveBeenCalledTimes(1);
+  });
+
+  test("Resume Monitoring immediately writes disableActiveMonitoring=false and notifies onStatusChanged", async () => {
+    const updateSpy: ReturnType<typeof getJestSpyOn> = getJestSpyOn(
+      ModelAPI,
+      "updateById",
+    ).mockResolvedValue(undefined as never);
+    const onStatusChanged: MockFunction = getJestMockFunction();
+
+    renderActions({
+      monitorType: MonitorType.API,
+      moreActions: ["resumeMonitoring", "declareIncident", "editCriteria"],
+      onStatusChanged,
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "More actions" }));
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId(MONITOR_RESUME_ACTION_TEST_ID));
+      await Promise.resolve();
+    });
+
+    expect(updateSpy).toHaveBeenCalledTimes(1);
+    expect(updateSpy).toHaveBeenCalledWith({
+      modelType: Monitor,
+      id: expect.any(ObjectID),
+      data: {
+        disableActiveMonitoring: false,
+      },
+    });
+    expect(onStatusChanged).toHaveBeenCalledTimes(1);
+  });
+
+  test("Declare Incident navigates to the incident create page pre-filled with monitorId, and Edit Criteria opens Criteria settings", () => {
+    const navigateSpy: ReturnType<typeof getJestSpyOn> = getJestSpyOn(
+      Navigation,
+      "navigate",
+    ).mockImplementation(() => {});
+
+    renderActions({
+      monitorType: MonitorType.API,
+      moreActions: ["pauseMonitoring", "declareIncident", "editCriteria"],
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "More actions" }));
+    fireEvent.click(
+      screen.getByTestId(MONITOR_DECLARE_INCIDENT_ACTION_TEST_ID),
+    );
+
+    expect(navigateSpy).toHaveBeenCalledTimes(1);
+    const incidentRoute: string = String(navigateSpy.mock.calls[0]![0]);
+    expect(incidentRoute).toContain("/incidents/create");
+    expect(incidentRoute).toContain(`monitorId=${MONITOR_ID.toString()}`);
+
+    fireEvent.click(screen.getByRole("button", { name: "More actions" }));
+    fireEvent.click(screen.getByTestId(MONITOR_EDIT_CRITERIA_ACTION_TEST_ID));
+
+    expect(navigateSpy).toHaveBeenCalledTimes(2);
+    const criteriaRoute: string = String(navigateSpy.mock.calls[1]![0]);
+    expect(criteriaRoute).toContain(MONITOR_ID.toString());
+    expect(criteriaRoute).toContain("criteria");
+  });
+
+  test("locks Pause Monitoring and Declare Incident when permissions are denied", () => {
+    getJestSpyOn(PermissionGate, "checkColumnUpdate").mockReturnValue({
+      isAllowed: false,
+      disabledReason: "Missing edit monitor permission.",
+    });
+    getJestSpyOn(PermissionGate, "check").mockReturnValue({
+      isAllowed: false,
+      disabledReason: "Missing create incident permission.",
+    });
+
+    renderActions({
+      monitorType: MonitorType.API,
+      moreActions: ["pauseMonitoring", "declareIncident", "editCriteria"],
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "More actions" }));
+
+    expect(screen.getByTestId(MONITOR_PAUSE_ACTION_TEST_ID)).toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
+    expect(
+      screen.getByTestId(MONITOR_DECLARE_INCIDENT_ACTION_TEST_ID),
+    ).toHaveAttribute("aria-disabled", "true");
+    expect(
+      screen.getByTestId(MONITOR_EDIT_CRITERIA_ACTION_TEST_ID),
+    ).not.toHaveAttribute("aria-disabled", "true");
   });
 });

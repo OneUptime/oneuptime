@@ -98,10 +98,10 @@ Dans l'application, ouvrez **Settings** et activez **Critical On-Call Alerts** s
 Quand iOS demande si OneUptime On-Call peut envoyer des alertes critiques, touchez **Autoriser**. iOS ajoute alors un interrupteur **Alertes critiques** pour l'application sous **Réglages → Notifications → OneUptime On-Call**, où vous pourrez changer d'avis plus tard. La ligne sous l'interrupteur de l'application indique si les alertes sonneront.
 
 ### Choisir un son d'alarme et son volume
-Touchez **Alarm sound** sous l'interrupteur. En plus du son d'alerte critique de l'appareil, elle propose Klaxon, Siren, Digital alarm, Smoke alarm et Rising alarm, qui commence doucement et monte. Touchez lecture à côté d'un son pour l'écouter. Choisissez ensuite le volume auquel une alerte sonne : 25 %, 50 %, 75 % ou 100 %, la valeur par défaut.
+Touchez **Alarm Sound** sous l'interrupteur. En plus du son d'alerte critique de l'appareil, elle propose Klaxon, Siren, Digital alarm, Smoke alarm et Rising alarm, qui commence doucement et monte. Touchez lecture à côté d'un son pour l'écouter. Choisissez ensuite le volume auquel une alerte sonne : 25 %, 50 %, 75 % ou 100 %, la valeur par défaut.
 :::
 
-Seules les alertes d'astreinte sonnent malgré tout, et seulement celles des règles d'astreinte réglées sur **Alerte critique**, la valeur par défaut. Une règle sur **Standard** suit les réglages de l'appareil quoi qu'indique l'interrupteur : vous pouvez ainsi être réveillé pour un incident critique et alerté discrètement pour un incident mineur. Envoyez une **Notification de test** appareil en silencieux pour entendre ce que fera une alerte. L'aperçu de l'écran **Alarm sound** joue au volume de la sonnerie, et pas du tout en silencieux ; une vraie alerte sonne malgré le mode silencieux au volume que vous avez choisi.
+Seules les alertes d'astreinte sonnent malgré tout, et seulement celles des règles d'astreinte réglées sur **Alerte critique**, la valeur par défaut. Une règle sur **Standard** suit les réglages de l'appareil quoi qu'indique l'interrupteur : vous pouvez ainsi être réveillé pour un incident critique et alerté discrètement pour un incident mineur. Envoyez une **Notification de test** appareil en silencieux pour entendre ce que fera une alerte. L'aperçu de l'écran **Alarm Sound** joue au volume de la sonnerie, et pas du tout en silencieux ; une vraie alerte sonne malgré le mode silencieux au volume que vous avez choisi.
 
 > [!NOTE]
 > Les alertes critiques demandent OneUptime On-Call 1.5.0 ou version ultérieure depuis l'App Store. Les versions antérieures ont été compilées sans l'autorisation d'Apple pour les alertes critiques : iOS ne leur a donc jamais proposé l'interrupteur.
@@ -143,7 +143,7 @@ Activez d'abord **Critical On-Call Alerts** dans l'application : iOS n'ajoute so
 :::
 
 :::details Les alertes critiques restent muettes
-Ouvrez **Settings** dans l'application : la ligne sous **Critical On-Call Alerts** indique ce qui manque. Vérifiez que **Alertes critiques** est activé sous **Réglages → Notifications → OneUptime On-Call**, et que le volume de l'écran **Alarm sound** de l'application n'est pas trop bas.
+Ouvrez **Settings** dans l'application : la ligne sous **Critical On-Call Alerts** indique ce qui manque. Vérifiez que **Alertes critiques** est activé sous **Réglages → Notifications → OneUptime On-Call**, et que le volume de l'écran **Alarm Sound** de l'application n'est pas trop bas.
 :::
 
 :::details Pas d'interrupteur Biometric Unlock

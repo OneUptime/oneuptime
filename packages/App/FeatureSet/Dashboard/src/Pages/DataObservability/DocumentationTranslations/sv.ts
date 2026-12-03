@@ -32,7 +32,7 @@ Använd en **skrivskyddad inloggning**. Välj **Anslut en databas** i översikte
 
 - **OneUptime ansluter**: klistra in en anslutningssträng. Den lagras krypterad och visas aldrig igen.
 - **En sond i mitt nätverk ansluter**: välj en av projektets sonder och ange den miljövariabel på sonden som innehåller anslutningssträngen (till exempel \`ORDERS_DB_URL\`). Anslutningssträngen lämnar aldrig ditt nätverk. Uppdatera sonden till den senaste versionen först.
-- **Min Database Agent ansluter**: välj den databasserver som dess Database Agent körs bredvid, och ange den databas på servern som ska läsas. Agenten läser den med egna inloggningar, så ingen sparas i OneUptime. Den läser PostgreSQL, MySQL och MariaDB så snart dess ägare anger \`ONEUPTIME_DATA_OBSERVABILITY=true\` där den körs.
+- **Min Database Agent ansluter**: välj den databasserver som dess Database Agent körs bredvid, och ange den databas på servern som ska läsas (eller lämna databasnamnet tomt för MySQL och MariaDB för att övervaka alla databaser som dess inloggning kan läsa). Agenten läser den med egna inloggningar, så ingen sparas i OneUptime. Den läser PostgreSQL, MySQL och MariaDB så snart dess ägare anger \`ONEUPTIME_DATA_OBSERVABILITY=true\` där den körs.
 
 En databas som redan är ansluten för Datasäkerhet bevakas också.
 
@@ -54,7 +54,7 @@ GRANT CONNECT ON DATABASE orders TO oneuptime_reader;
 GRANT USAGE ON SCHEMA public TO oneuptime_reader;
 \`\`\`
 
-MySQL och MariaDB (\`performance_schema\` låter OneUptime se skrivningar mellan insamlingarna):
+MySQL och MariaDB (utelämna databasnamnet och ge behörighet på \`*.*\` för att övervaka alla databaser som inloggningen kan läsa; \`performance_schema\` låter OneUptime se skrivningar mellan insamlingarna):
 
 \`\`\`sql
 CREATE USER 'oneuptime_reader'@'%' IDENTIFIED BY '...';

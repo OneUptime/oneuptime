@@ -26,6 +26,13 @@
  * as its whole text.
  */
 export const MEANING_KEYS: ReadonlyArray<string> = [
+  /*
+   * Bold text: the formatting button of the Markdown editor and of the menu
+   * over words selected in a postmortem (#12072). The bare "Bold" is the
+   * status page's visual theme, worded as "striking" ("Kräftig",
+   * "Audacieux"), which read as a strange word on a formatting button.
+   */
+  "Bold (text formatting)",
   // A data security issue that is still open (DataSecurityPills).
   "Open (status)",
   // An invoice that is issued and not paid yet (Settings > Invoices).

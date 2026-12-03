@@ -349,10 +349,12 @@ describe("the incident's message as Slack draws it: one actions block, four butt
       title: string,
       actionId: string,
       url?: string | undefined,
+      style?: string | undefined,
     ) => JSONObject = (
       title: string,
       actionId: string,
       url?: string | undefined,
+      style?: string | undefined,
     ): JSONObject => {
       return {
         type: "button",
@@ -360,6 +362,7 @@ describe("the incident's message as Slack draws it: one actions block, four butt
         value: id,
         action_id: actionId,
         url: url,
+        ...(style ? { style: style } : {}),
       };
     };
 
@@ -378,7 +381,12 @@ describe("the incident's message as Slack draws it: one actions block, four butt
       {
         type: "actions",
         elements: [
-          button("👀 Acknowledge Incident", "AcknowledgeIncident"),
+          button(
+            "👀 Acknowledge Incident",
+            "AcknowledgeIncident",
+            undefined,
+            "primary",
+          ),
           button("✅ Resolve Incident", "ResolveIncident"),
           button("📄 Add Note", "ViewAddIncidentNote"),
           button("🔗 View Incident", "ViewIncident", INCIDENT_LINK),
@@ -467,7 +475,10 @@ describe("the incident's card as Microsoft Teams draws it: the buttons, then the
     };
 
     expect(card["actions"]).toEqual([
-      submit("👀 Acknowledge Incident", "AcknowledgeIncident"),
+      {
+        ...submit("👀 Acknowledge Incident", "AcknowledgeIncident"),
+        style: "positive",
+      },
       submit("✅ Resolve Incident", "ResolveIncident"),
       submit("📄 Add Note", "ViewAddIncidentNote"),
       {
@@ -516,5 +527,42 @@ describe("the incident's card as Microsoft Teams draws it: the buttons, then the
     ]);
     expect(byType[0]!.messageBlocks).toEqual(byType[1]!.messageBlocks);
     expect(byType[2]!.messageBlocks).toEqual(byType[0]!.messageBlocks);
+  });
+
+  test("promotes Resolve to primary once acknowledged and hides both Acknowledge and Resolve once resolved", async () => {
+    const ackBlocks: Array<WorkspaceMessageBlock> =
+      await SlackIncidentMessages.getIncidentCreateMessageBlocks({
+        incidentId,
+        projectId,
+        state: { isAcknowledged: true, isResolved: false },
+      });
+
+    expect(
+      buttonsOf(ackBlocks).map((button: WorkspaceMessagePayloadButton) => {
+        return [button.actionId, Boolean(button.isPrimary)];
+      }),
+    ).toEqual([
+      [SlackActionType.ResolveIncident, true],
+      [SlackActionType.ViewAddIncidentNote, false],
+      [SlackActionType.ViewIncident, false],
+    ]);
+    expect(menuOf(ackBlocks)).toHaveLength(5);
+
+    const resolvedBlocks: Array<WorkspaceMessageBlock> =
+      await SlackIncidentMessages.getIncidentCreateMessageBlocks({
+        incidentId,
+        projectId,
+        state: { isAcknowledged: true, isResolved: true },
+      });
+
+    expect(
+      buttonsOf(resolvedBlocks).map((button: WorkspaceMessagePayloadButton) => {
+        return [button.actionId, Boolean(button.isPrimary)];
+      }),
+    ).toEqual([
+      [SlackActionType.ViewAddIncidentNote, false],
+      [SlackActionType.ViewIncident, false],
+    ]);
+    expect(menuOf(resolvedBlocks)).toHaveLength(5);
   });
 });

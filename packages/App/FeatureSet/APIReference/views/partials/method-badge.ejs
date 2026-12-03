@@ -20,5 +20,5 @@
    var toneClass = (tone === 'dark' ? darkToneClasses : methodToneClasses)[method];
 %>
 <% if (toneClass) { %>
-<span class="inline-flex shrink-0 items-center rounded-md px-2 py-0.5 font-mono text-[0.6875rem] font-bold uppercase tracking-wide ring-1 ring-inset <%= toneClass %>"><%= method %></span>
+<span data-method-badge="<%= method %>" class="inline-flex shrink-0 items-center rounded-md px-2 py-0.5 font-mono text-[0.6875rem] font-bold uppercase tracking-wide ring-1 ring-inset <%= toneClass %>"><%= method %></span>
 <% } %>

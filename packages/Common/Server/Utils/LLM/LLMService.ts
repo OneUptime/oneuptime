@@ -404,6 +404,23 @@ const AZURE_DEPLOYMENT_NOT_FOUND_CODES: Set<string> = new Set([
 ]);
 
 /*
+ * Anthropic credential prefixes that are not Messages API keys, so a 401 or
+ * 403 from api.anthropic.com can name what went wrong instead of repeating
+ * "invalid x-api-key":
+ *
+ *  - sk-ant-oat* / sk-ant-ort*: Claude subscription OAuth access and refresh
+ *    tokens (e.g. from `claude setup-token`), which Anthropic restricts to
+ *    Claude Code and native Claude apps.
+ *  - sk-ant-admin*: Anthropic Console Admin API keys, which manage
+ *    organizations and usage reports rather than calling /v1/messages.
+ */
+const ANTHROPIC_OAUTH_TOKEN_PREFIX: RegExp = /^sk-ant-o[ar]t\d*-/i;
+const ANTHROPIC_ADMIN_KEY_PREFIX: RegExp = /^sk-ant-admin\d*-/i;
+const ANTHROPIC_OFFICIAL_HOST: string = LlmProviderEndpoint.splitBaseUrl(
+  LlmProviderEndpoint.ANTHROPIC_DEFAULT_BASE_URL,
+).host;
+
+/*
  * What OneUptime calls on an OpenAI-compatible server: its chat completions,
  * and - for a provider whose Model Name is blank - the list of the models it
  * serves.
@@ -3161,6 +3178,11 @@ export default class LLMService {
         request,
         response,
         logAttributes: anthropicLogAttributes,
+        hint: this.describeAnthropicFailure({
+          response: response,
+          apiKey: config.apiKey,
+          requestUrl: anthropicRequestUrl,
+        }),
       });
     }
 
@@ -3174,6 +3196,44 @@ export default class LLMService {
       ...parsed,
       modelName: modelName,
     };
+  }
+
+  /*
+   * What to change when Anthropic's own API refuses the configured credential
+   * because the user pasted a non-Messages key shape (a Claude subscription
+   * OAuth token or an Admin API key). Checked only after api.anthropic.com
+   * itself refuses the request with 401 or 403, so custom gateways, Microsoft
+   * Foundry, and any key Anthropic accepts are never affected.
+   */
+  private static describeAnthropicFailure(data: {
+    response: HTTPErrorResponse;
+    apiKey: string;
+    requestUrl: string;
+  }): string | undefined {
+    const statusCode: number = data.response.statusCode;
+
+    if (statusCode !== 401 && statusCode !== 403) {
+      return undefined;
+    }
+
+    if (
+      LlmProviderEndpoint.splitBaseUrl(data.requestUrl).host !==
+      ANTHROPIC_OFFICIAL_HOST
+    ) {
+      return undefined;
+    }
+
+    const key: string = data.apiKey.trim();
+
+    if (ANTHROPIC_OAUTH_TOKEN_PREFIX.test(key)) {
+      return `Anthropic did not accept this token (HTTP ${statusCode}). Claude subscription OAuth tokens (such as from claude setup-token) are restricted by Anthropic to Claude Code and native Claude apps. Create an API key at console.anthropic.com under API Keys instead.`;
+    }
+
+    if (ANTHROPIC_ADMIN_KEY_PREFIX.test(key)) {
+      return `Anthropic did not accept this key (HTTP ${statusCode}). Anthropic Admin API keys cannot call the Messages API. Create an API key at console.anthropic.com under API Keys instead.`;
+    }
+
+    return undefined;
   }
 
   private static buildAnthropicRequestBody(

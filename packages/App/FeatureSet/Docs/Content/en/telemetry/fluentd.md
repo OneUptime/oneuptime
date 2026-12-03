@@ -102,7 +102,7 @@ Add a `<match>` section that sends records to OneUptime. Replace `YOUR_SERVICE_T
 </label>
 ```
 
-`json_array true` sends each buffer chunk as one JSON array, and `flush_interval 10s` sends the buffer every 10 seconds. `chunk_limit_size 900k` keeps each request under 1 MB, the most OneUptime accepts on this endpoint.
+`json_array true` sends each buffer chunk as one JSON array, and `flush_interval 10s` sends the buffer every 10 seconds. `chunk_limit_size 900k` keeps each request well under 50 MB, the most OneUptime accepts on this endpoint.
 
 Fluentd's own default works as well: without `content_type` and `json_array true`, it sends newline-delimited JSON, one record a line, and OneUptime reads each line as the record it is, with `compress gzip` or without.
 
@@ -272,7 +272,7 @@ The ingestion key is missing, unknown or expired. Check the `x-oneuptime-token` 
 :::
 
 :::details Fluentd logs `413`
-The request is over 1 MB, the most OneUptime accepts on this endpoint. Set `chunk_limit_size 900k` in the `<buffer>` section, as in the configuration above.
+The request is over 50 MB, the most OneUptime accepts on this endpoint. Set `chunk_limit_size 900k` in the `<buffer>` section, as in the configuration above.
 :::
 
 :::details Fluentd logs `429`, `502`, `503` or `504`

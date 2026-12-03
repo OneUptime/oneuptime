@@ -3,6 +3,7 @@ import { Pressable, Text, View, type ViewStyle } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { useTheme } from "../theme";
 import { elevation, radius, spacing, typography } from "../theme/tokens";
+import { getReadableIndicatorColor } from "../utils/color";
 import StatusPill, { type StatusTone } from "./StatusPill";
 
 interface ResponseRowProps {
@@ -13,10 +14,14 @@ interface ResponseRowProps {
   state?: string;
   stateColor: string;
   severity?: string;
+  severityColor?: string;
   context?: string;
   contextLabel?: string;
   /** The icon beside the context line; a monitor's pulse unless a row says otherwise. */
   contextIcon?: keyof typeof Ionicons.glyphMap;
+  /** Optional second context line (e.g. detection count on security cases). */
+  secondaryContext?: string;
+  secondaryContextIcon?: keyof typeof Ionicons.glyphMap;
   /**
    * One short word or two that this row needs a decision ("Approval needed"),
    * drawn as a pill under the title. The words carry the meaning.
@@ -38,13 +43,85 @@ interface ResponseRowProps {
   accessibilityLabel: string;
   accessibilityHint: string;
   onPress: () => void;
+  /** Optional inline footer bar (e.g. Quick Ack / Quick Resolve) rendered inside the card. */
+  footer?: React.ReactNode;
   /** Suppress default bottom margin when an attached quick-action sits beneath. */
   noBottomMargin?: boolean;
+}
+
+function getSeverityBadgePalette(
+  severity: string,
+  colors: ReturnType<typeof useTheme>["theme"]["colors"],
+): { text: string; background: string } {
+  const lower: string = severity.trim().toLowerCase();
+  if (
+    lower.includes("critical") ||
+    lower.includes("sev 0") ||
+    lower.includes("sev0") ||
+    lower.includes("p0") ||
+    lower.includes("urgent")
+  ) {
+    return {
+      text: colors.severityCritical,
+      background: colors.severityCriticalBg,
+    };
+  }
+  if (
+    lower.includes("major") ||
+    lower.includes("high") ||
+    lower.includes("sev 1") ||
+    lower.includes("sev1") ||
+    lower.includes("p1")
+  ) {
+    return {
+      text: colors.severityMajor,
+      background: colors.severityMajorBg,
+    };
+  }
+  if (
+    lower.includes("warning") ||
+    lower.includes("medium") ||
+    lower.includes("sev 2") ||
+    lower.includes("sev2") ||
+    lower.includes("p2")
+  ) {
+    return {
+      text: colors.severityWarning,
+      background: colors.severityWarningBg,
+    };
+  }
+  if (
+    lower.includes("minor") ||
+    lower.includes("low") ||
+    lower.includes("sev 3") ||
+    lower.includes("sev3") ||
+    lower.includes("p3")
+  ) {
+    return {
+      text: colors.severityMinor,
+      background: colors.severityMinorBg,
+    };
+  }
+  if (lower.includes("info")) {
+    return {
+      text: colors.severityInfo,
+      background: colors.severityInfoBg,
+    };
+  }
+  return {
+    text: colors.textSecondary,
+    background: colors.backgroundTertiary,
+  };
 }
 
 /**
  * A scan-friendly response card: status first, then the problem, then where
  * it came from. State is always spelled out; the coloured dot only repeats it.
+ *
+ * The card is plain. Severity is said once, in its badge, rather than again
+ * in a coloured rail down the card's edge: a list of rails turned every
+ * screen into a bar chart of red and orange, and the eye stopped reading the
+ * titles.
  */
 export default function ResponseRow({
   title,
@@ -54,9 +131,12 @@ export default function ResponseRow({
   state,
   stateColor,
   severity,
+  severityColor,
   context,
   contextLabel,
   contextIcon = "pulse-outline",
+  secondaryContext,
+  secondaryContextIcon = "pulse-outline",
   badge,
   projectName,
   muted,
@@ -65,10 +145,28 @@ export default function ResponseRow({
   accessibilityLabel,
   accessibilityHint,
   onPress,
+  footer,
   noBottomMargin = false,
 }: ResponseRowProps): React.JSX.Element {
   const { theme } = useTheme();
   const meta: string = [number, kind].filter(Boolean).join(" · ");
+  const readableStateColor: string = getReadableIndicatorColor(
+    stateColor,
+    selected ? theme.colors.cardAccent : theme.colors.backgroundElevated,
+    theme.dark,
+  );
+  const severityPalette: { text: string; background: string } | null = severity
+    ? getSeverityBadgePalette(severity, theme.colors)
+    : null;
+  const readableSeverityDot: string | null =
+    severityColor &&
+    severityPalette?.background === theme.colors.backgroundTertiary
+      ? getReadableIndicatorColor(
+          severityColor,
+          theme.colors.backgroundTertiary,
+          theme.dark,
+        )
+      : null;
 
   return (
     <Pressable
@@ -84,6 +182,7 @@ export default function ResponseRow({
           padding: spacing.lg - (selected ? 1 : 0),
           marginBottom: noBottomMargin ? 0 : spacing.md,
           borderRadius: radius.lg,
+          overflow: "hidden",
           borderWidth: selected ? 2 : 1,
           borderColor: selected
             ? theme.colors.actionPrimary
@@ -93,6 +192,7 @@ export default function ResponseRow({
             : pressed
               ? theme.colors.backgroundTertiary
               : theme.colors.backgroundElevated,
+          transform: pressed && !selected ? [{ scale: 0.992 }] : undefined,
           ...elevation(muted ? "none" : "card", theme.dark),
         };
       }}
@@ -115,46 +215,67 @@ export default function ResponseRow({
           }}
         >
           <View
-            testID="response-status-marker"
             style={{
-              width: 10,
-              height: 10,
-              borderRadius: 5,
-              backgroundColor: stateColor,
-              opacity: muted ? 0.6 : 1,
+              flexDirection: "row",
+              alignItems: "center",
+              gap: spacing.xs + 2,
             }}
-          />
-          {state ? (
-            <Text
+          >
+            <View
+              testID="response-status-marker"
               style={{
-                ...typography.footnote,
-                fontWeight: "700",
-                color: theme.colors.textPrimary,
+                width: 8,
+                height: 8,
+                borderRadius: 4,
+                backgroundColor: readableStateColor,
+                opacity: muted ? 0.6 : 1,
+              }}
+            />
+            {state ? (
+              <Text
+                style={{
+                  ...typography.footnote,
+                  fontWeight: "600",
+                  color: theme.colors.textPrimary,
+                }}
+              >
+                {state}
+              </Text>
+            ) : null}
+          </View>
+          {severity && severityPalette ? (
+            <View
+              testID="response-severity-badge"
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: spacing.xs,
+                paddingHorizontal: spacing.sm,
+                paddingVertical: 1,
+                borderRadius: radius.pill,
+                backgroundColor: severityPalette.background,
               }}
             >
-              {state}
-            </Text>
-          ) : null}
-          {state && severity ? (
-            <Text
-              style={{
-                ...typography.footnote,
-                color: theme.colors.textTertiary,
-              }}
-            >
-              ·
-            </Text>
-          ) : null}
-          {severity ? (
-            <Text
-              style={{
-                ...typography.footnote,
-                fontWeight: "500",
-                color: theme.colors.textSecondary,
-              }}
-            >
-              {severity}
-            </Text>
+              {readableSeverityDot ? (
+                <View
+                  style={{
+                    width: 6,
+                    height: 6,
+                    borderRadius: 3,
+                    backgroundColor: readableSeverityDot,
+                  }}
+                />
+              ) : null}
+              <Text
+                style={{
+                  ...typography.caption,
+                  fontWeight: "600",
+                  color: severityPalette.text,
+                }}
+              >
+                {severity}
+              </Text>
+            </View>
           ) : null}
         </View>
         <Text
@@ -180,8 +301,6 @@ export default function ResponseRow({
           numberOfLines={3}
           style={{
             ...typography.headline,
-            fontSize: 17,
-            lineHeight: 23,
             flex: 1,
             minWidth: 0,
             color: muted
@@ -195,9 +314,9 @@ export default function ResponseRow({
           <Ionicons
             testID="response-row-chevron"
             name="chevron-forward"
-            size={18}
+            size={16}
             color={theme.colors.textTertiary}
-            style={{ marginTop: 2 }}
+            style={{ marginTop: 3, marginRight: -spacing.xxs }}
           />
         ) : null}
       </View>
@@ -212,50 +331,91 @@ export default function ResponseRow({
         />
       ) : null}
 
-      <View style={{ marginTop: spacing.sm, gap: spacing.xs }}>
-        <Text
-          numberOfLines={1}
-          style={{ ...typography.footnote, color: theme.colors.textSecondary }}
-        >
-          {meta}
-        </Text>
-        {context ? (
-          <View
-            style={{
-              flexDirection: "row",
-              alignItems: "flex-start",
-              gap: spacing.xs + 2,
-            }}
-          >
-            <Ionicons
-              name={contextIcon}
-              size={14}
-              color={theme.colors.textTertiary}
-              style={{ marginTop: 2 }}
-            />
-            <Text
-              numberOfLines={2}
-              style={{
-                ...typography.footnote,
-                flex: 1,
-                color: theme.colors.textSecondary,
-              }}
-            >
-              {contextLabel ? `${contextLabel}: ${context}` : context}
-            </Text>
-          </View>
-        ) : null}
-        {projectName ? (
+      <View
+        style={{
+          marginTop: spacing.sm,
+          flexDirection: footer ? "row" : "column",
+          alignItems: footer ? "flex-end" : "stretch",
+          justifyContent: footer ? "space-between" : "flex-start",
+          gap: spacing.sm,
+        }}
+      >
+        <View style={{ flex: footer ? 1 : undefined, minWidth: 0, gap: 3 }}>
           <Text
             numberOfLines={1}
             style={{
               ...typography.footnote,
               color: theme.colors.textSecondary,
+              fontVariant: ["tabular-nums"],
             }}
           >
-            {projectName}
+            {meta}
           </Text>
-        ) : null}
+          {context ? (
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "flex-start",
+                gap: spacing.xs + 2,
+              }}
+            >
+              <Ionicons
+                name={contextIcon}
+                size={13}
+                color={theme.colors.textTertiary}
+                style={{ marginTop: 2 }}
+              />
+              <Text
+                numberOfLines={2}
+                style={{
+                  ...typography.footnote,
+                  flex: 1,
+                  color: theme.colors.textSecondary,
+                }}
+              >
+                {contextLabel ? `${contextLabel}: ${context}` : context}
+              </Text>
+            </View>
+          ) : null}
+          {secondaryContext ? (
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "flex-start",
+                gap: spacing.xs + 2,
+              }}
+            >
+              <Ionicons
+                name={secondaryContextIcon}
+                size={13}
+                color={theme.colors.textTertiary}
+                style={{ marginTop: 2 }}
+              />
+              <Text
+                numberOfLines={1}
+                style={{
+                  ...typography.footnote,
+                  flex: 1,
+                  color: theme.colors.textSecondary,
+                }}
+              >
+                {secondaryContext}
+              </Text>
+            </View>
+          ) : null}
+          {projectName ? (
+            <Text
+              numberOfLines={1}
+              style={{
+                ...typography.footnote,
+                color: theme.colors.textSecondary,
+              }}
+            >
+              {projectName}
+            </Text>
+          ) : null}
+        </View>
+        {footer ? <View style={{ flexShrink: 0 }}>{footer}</View> : null}
       </View>
     </Pressable>
   );

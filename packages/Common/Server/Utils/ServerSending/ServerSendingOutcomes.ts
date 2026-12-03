@@ -1,6 +1,6 @@
 import {
-  ServerSendingChannel,
   ServerSendingFailureScope,
+  ServerSendingHealthChannel,
 } from "../../../Types/ServerSending/ServerSendingStatus";
 
 /*
@@ -21,7 +21,7 @@ import {
  */
 
 export interface ServerSendingOutcome {
-  channel: ServerSendingChannel;
+  channel: ServerSendingHealthChannel;
   succeeded: boolean;
   // Why it failed, in the sender's words. Ignored for a send that went out.
   reason?: string | undefined;
@@ -74,7 +74,7 @@ export default class ServerSendingOutcomes {
   }
 
   public static async recordSucceeded(
-    channel: ServerSendingChannel,
+    channel: ServerSendingHealthChannel,
     recipient?: string | undefined,
   ): Promise<void> {
     const outcome: ServerSendingOutcome = { channel: channel, succeeded: true };
@@ -87,7 +87,7 @@ export default class ServerSendingOutcomes {
   }
 
   public static async recordFailed(
-    channel: ServerSendingChannel,
+    channel: ServerSendingHealthChannel,
     reason: string | undefined,
     whose?: {
       scope: ServerSendingFailureScope;

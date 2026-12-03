@@ -634,7 +634,7 @@ describe("moving through time", () => {
 
     fireEvent.click(screen.getByTestId("monitor-status-timeline-range-button"));
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Past 1 Week" }));
+      fireEvent.click(screen.getByRole("radio", { name: "Past 1 Week" }));
     });
 
     const between: InBetween<Date> = timelineReads()[2]!.query[

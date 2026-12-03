@@ -173,7 +173,13 @@ describe("monitoring", () => {
 
     await service.claimDevicesForPolling({ probeId: PROBE_ID, limit: 10 });
 
-    expectClaimSkipsBlockedProjects(statements[0]!);
+    /*
+     * One statement (#12027): the rows it claims hold the whole rule, and so
+     * does its steppedOver check (IS NOT TRUE there: a blocked project's due
+     * devices are set aside).
+     */
+    expectClaimSkipsBlockedProjects(statements[0]!, 2);
+    expect(normalizeSql(statements[0]!.sql)).toContain(") IS NOT TRUE");
   });
 
   /*

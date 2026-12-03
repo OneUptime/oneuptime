@@ -24,6 +24,7 @@ import {
 import { McpServerPlanNote } from "../Utils/McpServerPage";
 import PageSEOConfig from "../Utils/PageSEO";
 import { getProductCompareSlugs } from "../Utils/ProductCompare";
+import { UNLIMITED_PLANS_NOTE } from "../Utils/ProductComparePage";
 import McpOAuthConfig from "Common/Server/Utils/Mcp/McpOAuthConfig";
 import { JSONObject } from "Common/Types/JSON";
 import McpOAuthScope from "Common/Types/Mcp/McpOAuthScope";
@@ -96,6 +97,20 @@ describe("AIDiscovery", () => {
     expect(md).not.toBeNull();
     expect(md).toContain("# OneUptime vs PagerDuty");
     expect(md).toContain("## Feature Comparison");
+    // What the page says beyond the profile: the stack, and the way over.
+    expect(md).toContain("## Your Stack, Consolidated");
+    expect(md).toContain("## Switching from PagerDuty");
+    expect(md).toContain("### Import from PagerDuty");
+    expect(md).toContain(
+      "Guide: https://oneuptime.com/docs/moving-to-oneuptime/pagerduty",
+    );
+    // Its "unlimited" status page claims say which plans they are on.
+    expect(md).toContain(UNLIMITED_PLANS_NOTE);
+
+    // A tool with no importer is shown the config change that starts the move.
+    const datadog: string = generateCompareMarkdown("datadog", homeUrl) || "";
+    expect(datadog).not.toContain("### Import from");
+    expect(datadog).toContain("```yaml\napi_key: YOUR_TELEMETRY_KEY");
 
     expect(generateCompareMarkdown("not-a-real-product", homeUrl)).toBeNull();
   });
@@ -557,6 +572,10 @@ describe("the resellers, for machines", () => {
     expect(md).toContain(
       "- [SLEXN](https://www.slexn.com) (슬렉슨), Seoul, South Korea: Software solutions and consulting.",
     );
+    expect(md).toContain("### Europe, Middle East and Africa");
+    expect(md).toContain(
+      "- [QBS Software](https://www.qbssoftware.com), United Kingdom: Software distribution, through more than 6,000 reseller partners across EMEA.",
+    );
   });
 
   test("/resellers.md says how to become one, and where to write", () => {
@@ -729,7 +748,7 @@ describe("the cloud marketplaces, for machines", () => {
       md.split("\n").filter((line: string): boolean => {
         return line.startsWith("### ");
       }),
-    ).toEqual(["### Asia Pacific"]);
+    ).toEqual(["### Asia Pacific", "### Europe, Middle East and Africa"]);
   });
 
   test("pricing markdown names OneUptime Cloud's public listings under the plans", () => {

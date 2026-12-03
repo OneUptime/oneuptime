@@ -799,11 +799,16 @@ function createdPayload(index: number = 0): Record<string, unknown> {
   ) as Record<string, unknown>;
 }
 
-async function openActions(noteCard: HTMLElement): Promise<void> {
-  fireEvent.click(
-    within(noteCard).getByRole("button", { name: "Note actions" }),
-  );
-  await within(noteCard).findByRole("menuitem", { name: "Edit note" });
+async function openActions(noteCard: HTMLElement): Promise<HTMLElement> {
+  const trigger: HTMLElement = within(noteCard).getByRole("button", {
+    name: "Note actions",
+  });
+  fireEvent.click(trigger);
+  const menu: HTMLElement = await screen.findByRole("menu");
+  expect(menu).toHaveAttribute("aria-labelledby", trigger.id);
+  expect(trigger).toHaveAttribute("aria-controls", menu.id);
+  await within(menu).findByRole("menuitem", { name: "Edit note" });
+  return menu;
 }
 
 /*
@@ -831,6 +836,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  window.sessionStorage.clear();
   getListMock.mockReset();
   createMock.mockReset();
   updateMock.mockReset();
@@ -2002,23 +2008,17 @@ describe("event notes: permissions", () => {
     expect(screen.queryByTestId("notes-empty-cta")).toBeNull();
 
     // Edit and delete stay in the menu, locked, next to the id copier.
-    await act(async () => {
-      fireEvent.click(
-        within(card("Monitoring.")).getByRole("button", {
-          name: "Note actions",
-        }),
-      );
-    });
+    const menu: HTMLElement = await openActions(card("Monitoring."));
     expect(
-      within(card("Monitoring.")).getByRole("menuitem", { name: "Edit note" }),
+      within(menu).getByRole("menuitem", { name: "Edit note" }),
     ).toHaveAttribute("aria-disabled", "true");
     expect(
-      within(card("Monitoring.")).getByRole("menuitem", {
+      within(menu).getByRole("menuitem", {
         name: "Delete note",
       }),
     ).toHaveAttribute("aria-disabled", "true");
     expect(
-      within(card("Monitoring.")).getByRole("menuitem", {
+      within(menu).getByRole("menuitem", {
         name: "Copy note ID",
       }),
     ).toBeEnabled();
@@ -2402,10 +2402,8 @@ describe("event notes: drafting with AI", () => {
 describe("event notes: editing", () => {
   async function startEditing(text: string): Promise<HTMLElement> {
     const noteCard: HTMLElement = card(text);
-    await openActions(noteCard);
-    fireEvent.click(
-      within(noteCard).getByRole("menuitem", { name: "Edit note" }),
-    );
+    const menu: HTMLElement = await openActions(noteCard);
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Edit note" }));
     return within(noteCard).findByTestId("note-edit-composer");
   }
 
@@ -2551,9 +2549,9 @@ describe("event notes: deleting", () => {
     await renderPublic();
 
     const noteCard: HTMLElement = card("Monitoring.");
-    await openActions(noteCard);
+    const menu: HTMLElement = await openActions(noteCard);
     fireEvent.click(
-      within(noteCard).getByRole("menuitem", { name: "Delete note" }),
+      within(menu).getByRole("menuitem", { name: "Delete note" }),
     );
 
     const dialog: HTMLElement = screen.getByRole("dialog", {
@@ -2584,9 +2582,9 @@ describe("event notes: deleting", () => {
     await renderPrivate();
 
     const noteCard: HTMLElement = card("Rotated the cert");
-    await openActions(noteCard);
+    const menu: HTMLElement = await openActions(noteCard);
     fireEvent.click(
-      within(noteCard).getByRole("menuitem", { name: "Delete note" }),
+      within(menu).getByRole("menuitem", { name: "Delete note" }),
     );
     fireEvent.click(screen.getByText("Keep note"));
 
@@ -2604,9 +2602,9 @@ describe("event notes: deleting", () => {
     );
 
     const noteCard: HTMLElement = card("Rotated the cert");
-    await openActions(noteCard);
+    const menu: HTMLElement = await openActions(noteCard);
     fireEvent.click(
-      within(noteCard).getByRole("menuitem", { name: "Delete note" }),
+      within(menu).getByRole("menuitem", { name: "Delete note" }),
     );
     await act(async () => {
       fireEvent.click(
@@ -3051,10 +3049,8 @@ describe("event notes: a private incident or episode", () => {
     await renderPublic({ isPrivateEvent: true });
 
     const noteCard: HTMLElement = card("Monitoring.");
-    await openActions(noteCard);
-    fireEvent.click(
-      within(noteCard).getByRole("menuitem", { name: "Edit note" }),
-    );
+    const menu: HTMLElement = await openActions(noteCard);
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Edit note" }));
     const composer: HTMLElement =
       await within(noteCard).findByTestId("note-edit-composer");
 
@@ -3083,10 +3079,8 @@ describe("event notes: a private incident or episode", () => {
     await renderPublic({ isPrivateEvent: true });
 
     const noteCard: HTMLElement = card("Monitoring.");
-    await openActions(noteCard);
-    fireEvent.click(
-      within(noteCard).getByRole("menuitem", { name: "Edit note" }),
-    );
+    const menu: HTMLElement = await openActions(noteCard);
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Edit note" }));
     const composer: HTMLElement =
       await within(noteCard).findByTestId("note-edit-composer");
     const audience: HTMLElement = within(composer).getByTestId("note-audience");
@@ -3103,10 +3097,8 @@ describe("event notes: a private incident or episode", () => {
     await renderPublic({ isPrivateEvent: true, eventNoun: "episode" });
 
     const noteCard: HTMLElement = card("Monitoring.");
-    await openActions(noteCard);
-    fireEvent.click(
-      within(noteCard).getByRole("menuitem", { name: "Edit note" }),
-    );
+    const menu: HTMLElement = await openActions(noteCard);
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Edit note" }));
     const composer: HTMLElement =
       await within(noteCard).findByTestId("note-edit-composer");
 
@@ -3120,9 +3112,9 @@ describe("event notes: a private incident or episode", () => {
     await renderPublic({ isPrivateEvent: true });
 
     const noteCard: HTMLElement = card("Monitoring.");
-    await openActions(noteCard);
+    const menu: HTMLElement = await openActions(noteCard);
     fireEvent.click(
-      within(noteCard).getByRole("menuitem", { name: "Delete note" }),
+      within(menu).getByRole("menuitem", { name: "Delete note" }),
     );
 
     const dialog: HTMLElement = screen.getByRole("dialog", {
@@ -3194,10 +3186,8 @@ describe("event notes: a private incident or episode", () => {
     await renderPublic({ isPrivateEvent: false });
 
     const noteCard: HTMLElement = card("Monitoring.");
-    await openActions(noteCard);
-    fireEvent.click(
-      within(noteCard).getByRole("menuitem", { name: "Edit note" }),
-    );
+    const menu: HTMLElement = await openActions(noteCard);
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Edit note" }));
     const composer: HTMLElement =
       await within(noteCard).findByTestId("note-edit-composer");
 
@@ -3206,9 +3196,9 @@ describe("event notes: a private incident or episode", () => {
     );
 
     fireEvent.click(within(composer).getByText("Cancel"));
-    await openActions(card("Identified."));
+    const deleteMenu: HTMLElement = await openActions(card("Identified."));
     fireEvent.click(
-      within(card("Identified.")).getByRole("menuitem", {
+      within(deleteMenu).getByRole("menuitem", {
         name: "Delete note",
       }),
     );
@@ -3691,9 +3681,9 @@ describe("event notes: sending a note's notification again", () => {
       await renderPublic(withResend());
 
       const noteCard: HTMLElement = card("Monitoring.");
-      await openActions(noteCard);
+      const menu: HTMLElement = await openActions(noteCard);
       fireEvent.click(
-        within(noteCard).getByRole("menuitem", { name: "Edit note" }),
+        within(menu).getByRole("menuitem", { name: "Edit note" }),
       );
       const composer: HTMLElement =
         await within(noteCard).findByTestId("note-edit-composer");
@@ -4122,9 +4112,9 @@ describe("event notes: what the composer promises of a status page", () => {
   describe("a note being edited, and one being deleted", () => {
     async function startEditing(text: string): Promise<HTMLElement> {
       const noteCard: HTMLElement = card(text);
-      await openActions(noteCard);
+      const menu: HTMLElement = await openActions(noteCard);
       fireEvent.click(
-        within(noteCard).getByRole("menuitem", { name: "Edit note" }),
+        within(menu).getByRole("menuitem", { name: "Edit note" }),
       );
       return within(noteCard).findByTestId("note-edit-composer");
     }
@@ -4219,9 +4209,9 @@ describe("event notes: what the composer promises of a status page", () => {
       });
 
       const noteCard: HTMLElement = card("Monitoring.");
-      await openActions(noteCard);
+      const menu: HTMLElement = await openActions(noteCard);
       fireEvent.click(
-        within(noteCard).getByRole("menuitem", { name: "Delete note" }),
+        within(menu).getByRole("menuitem", { name: "Delete note" }),
       );
 
       const dialog: HTMLElement = screen.getByRole("dialog", {

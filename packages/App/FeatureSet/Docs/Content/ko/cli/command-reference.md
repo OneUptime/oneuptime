@@ -33,8 +33,9 @@ flowchart LR
 | `--api-key <key>` | 이 명령에 쓸 API 키 | `ONEUPTIME_API_KEY`, 그다음 컨텍스트의 키 |
 | `--url <url>` | 이 명령에 쓸 OneUptime 주소 | `ONEUPTIME_URL`, 그다음 컨텍스트의 URL |
 | `--context <name>` | 이 명령에 쓸 저장된 컨텍스트 | 현재 컨텍스트 |
-| `-o, --output <format>` | `json`, `table` 또는 `wide` | 터미널에서는 `table`, 파이프에서는 `json` |
+| `-o, --output <format>` | `json`, `table`, `wide` 또는 `yaml` | 터미널에서는 `table`, 파이프에서는 `json` |
 | `--json` | `-o json`과 같습니다 | |
+| `-q, --quiet` | 리소스 ID만 한 줄에 하나씩 출력합니다 | |
 | `--no-color` | 색 없이 출력합니다 | 색 있음(`NO_COLOR`가 설정되지 않은 경우) |
 | `-V, --version` | CLI 버전을 출력합니다 | |
 | `-h, --help` | 명령의 도움말을 보여 줍니다 | |

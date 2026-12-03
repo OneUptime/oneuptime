@@ -13,6 +13,7 @@ import {
   PROBE_MONITOR_RETRY_LIMIT,
   PROBE_PRIVATE_NETWORK_MONITOR_POLICY,
   PROBE_PACKET_CAPTURE_SETTINGS,
+  getInvertedMonitorBatchingWarning,
 } from "./Config";
 import AliveJob from "./Jobs/Alive";
 import FetchMonitorList from "./Jobs/Monitor/FetchList";
@@ -38,6 +39,7 @@ import SyslogReceiver from "./Services/SyslogReceiver";
 import MetricsAPI from "./API/Metrics";
 import { createIngressApp } from "./API/IncomingRequestIngress";
 import ProbeApiDiagnostics from "./Utils/ProbeApiDiagnostics";
+import ProbeCapabilityCheck from "./Utils/ProbeCapabilityCheck";
 import ProbeReadiness from "./Utils/ProbeReadiness";
 import ProxyConfig from "./Utils/ProxyConfig";
 import PrivateNetworkMonitorPolicy from "./Utils/PrivateNetworkMonitorPolicy";
@@ -87,6 +89,14 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
     logger.info(
       `Probe Service - Monitoring workers: ${PROBE_MONITORING_WORKERS}, Monitor fetch limit: ${PROBE_MONITOR_FETCH_LIMIT}, Network device poll concurrency: ${PROBE_NETWORK_DEVICE_POLL_CONCURRENCY}, Synthetic concurrency: ${PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY}, Synthetic process-tree memory limit: ${PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES} bytes, Synthetic per-run disk limit: ${PROBE_SYNTHETIC_MONITOR_MAX_DISK_BYTES} bytes, Script timeout: ${PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS}ms / ${PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS}ms, Retry limit: ${PROBE_MONITOR_RETRY_LIMIT}`,
     );
+    const invertedBatchingWarning: string | null =
+      getInvertedMonitorBatchingWarning({
+        monitoringWorkers: PROBE_MONITORING_WORKERS,
+        monitorFetchLimit: PROBE_MONITOR_FETCH_LIMIT,
+      });
+    if (invertedBatchingWarning) {
+      logger.warn(invertedBatchingWarning);
+    }
     if (!PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED) {
       logger.warn(
         "Synthetic Chromium OS sandbox is disabled. Install a Playwright-compatible seccomp profile and set PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED=true for defense in depth.",
@@ -254,7 +264,9 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
        */
       NetFlowReceiver.start();
 
+      await ProbeCapabilityCheck.checkPlaywrightReadiness();
       await Register.reportIfOffline();
+      ProbeCapabilityCheck.startPeriodicRecheck();
     } catch (err) {
       logger.error(ProbeStartupMessages.couldNotConnect);
       logger.error(err);

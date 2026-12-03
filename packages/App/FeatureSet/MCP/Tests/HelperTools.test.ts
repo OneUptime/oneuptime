@@ -9,6 +9,7 @@
 
 import { describe, it, expect } from "@jest/globals";
 import {
+  DEFAULT_UNFILTERED_RESOURCES_LIMIT,
   generateHelperTools,
   handleHelperTool,
   isHelperTool,
@@ -154,6 +155,126 @@ describe("HelperTools", () => {
         delete: "delete_incident",
         count: "count_incidents",
       });
+    });
+
+    it("outputs compact JSON without pretty-print indentation bloat", () => {
+      const raw: string = handleHelperTool(
+        "oneuptime_list_resources",
+        {},
+        resourceTools,
+      );
+      expect(raw).not.toContain("\n  ");
+      expect(() => {
+        JSON.parse(raw);
+      }).not.toThrow();
+    });
+
+    it("supports filtering by search, toolset, and limit, and caps large unfiltered catalogs with a hint", () => {
+      const largeCatalog: McpToolInfo[] = [
+        makeTool(OneUptimeOperation.List, "Incident", "Incident", "Incidents"),
+        makeTool(
+          OneUptimeOperation.List,
+          "SecurityCase",
+          "Security Case",
+          "Security Cases",
+        ),
+        makeTool(
+          OneUptimeOperation.List,
+          "CloudBudget",
+          "Cloud Budget",
+          "Cloud Budgets",
+        ),
+        ...Array.from({ length: 40 }, (_v: unknown, idx: number) => {
+          return makeTool(
+            OneUptimeOperation.List,
+            `ExtraModel${idx}`,
+            `Extra Model ${idx}`,
+            `Extra Models ${idx}`,
+          );
+        }),
+      ];
+
+      // Unfiltered large catalog is capped and includes toolsetSummary + hint
+      const unfiltered: {
+        totalResources: number;
+        returnedCount: number;
+        truncated?: boolean;
+        toolsetSummary?: Array<{ toolset: string; resourceCount: number }>;
+        hint?: string;
+        resources: ResourceEntry[];
+      } = JSON.parse(
+        handleHelperTool("oneuptime_list_resources", {}, largeCatalog),
+      );
+
+      expect(unfiltered.totalResources).toBe(43);
+      expect(unfiltered.returnedCount).toBe(DEFAULT_UNFILTERED_RESOURCES_LIMIT);
+      expect(unfiltered.truncated).toBe(true);
+      expect(unfiltered.resources).toHaveLength(
+        DEFAULT_UNFILTERED_RESOURCES_LIMIT,
+      );
+      expect(unfiltered.hint).toContain("search");
+      expect(unfiltered.hint).toContain("toolset");
+      expect(unfiltered.toolsetSummary).toEqual(
+        expect.arrayContaining([
+          { toolset: "incidents", resourceCount: 1 },
+          { toolset: "security", resourceCount: 1 },
+          { toolset: "cloud-costs", resourceCount: 1 },
+        ]),
+      );
+
+      // Search filters by name/description/tool name
+      const bySearch: {
+        totalResources: number;
+        resources: ResourceEntry[];
+      } = JSON.parse(
+        handleHelperTool(
+          "oneuptime_list_resources",
+          { search: "security" },
+          largeCatalog,
+        ),
+      );
+      expect(bySearch.totalResources).toBe(1);
+      expect(bySearch.resources[0]?.name).toBe("SecurityCase");
+
+      // Toolset filters by MCP domain toolset
+      const byToolset: {
+        totalResources: number;
+        resources: ResourceEntry[];
+      } = JSON.parse(
+        handleHelperTool(
+          "oneuptime_list_resources",
+          { toolset: "cloud-costs" },
+          largeCatalog,
+        ),
+      );
+      expect(byToolset.totalResources).toBe(1);
+      expect(byToolset.resources[0]?.name).toBe("CloudBudget");
+
+      // Limit caps returned count explicitly
+      const byLimit: {
+        totalResources: number;
+        returnedCount: number;
+        truncated?: boolean;
+        resources: ResourceEntry[];
+      } = JSON.parse(
+        handleHelperTool(
+          "oneuptime_list_resources",
+          { limit: 3 },
+          largeCatalog,
+        ),
+      );
+      expect(byLimit.returnedCount).toBe(3);
+      expect(byLimit.truncated).toBe(true);
+      expect(byLimit.resources).toHaveLength(3);
+
+      // Unknown toolset throws an actionable error listing valid toolsets
+      expect(() => {
+        handleHelperTool(
+          "oneuptime_list_resources",
+          { toolset: "nonexistent-domain" },
+          largeCatalog,
+        );
+      }).toThrow(/Unknown toolset.*Valid toolsets/);
     });
   });
 });

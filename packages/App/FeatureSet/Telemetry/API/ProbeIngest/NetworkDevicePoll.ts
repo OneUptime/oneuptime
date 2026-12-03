@@ -37,6 +37,9 @@ import Express, {
   NextFunction,
 } from "Common/Server/Utils/Express";
 import Response from "Common/Server/Utils/Response";
+import ProbePendingWorkHints from "Common/Server/Utils/Probe/ProbePendingWorkHints";
+import ProbeSchedulingLane from "Common/Server/Utils/Probe/ProbeSchedulingLane";
+import { ProbePendingWorkFeature } from "Common/Types/Probe/ProbePendingWork";
 import NumberUtil from "Common/Utils/Number";
 import logger from "Common/Server/Utils/Logger";
 
@@ -246,13 +249,16 @@ router.post(
   "/probe/network-device/list",
   ProbeAuthorization.isAuthorizedServiceMiddleware,
   /*
-   * Under the probe scheduling limit; a refused request claims nothing and
-   * is answered busy (ProbeSchedulingMiddleware): devices stay due.
+   * Under the probe scheduling limit, isolated in its own NetworkDevices lane
+   * so auxiliary feature pollers can never starve network device polling
+   * (#12027); a refused request claims nothing and is answered busy
+   * (ProbeSchedulingMiddleware): devices stay due.
    */
   ProbeSchedulingMiddleware.limit(
     (req: ExpressRequest, res: ExpressResponse): void => {
       return Response.sendJsonObjectResponse(req, res, { devices: [] });
     },
+    { lane: ProbeSchedulingLane.NetworkDevices },
   ),
   async (
     req: ProbeExpressRequest,
@@ -288,11 +294,22 @@ router.post(
       const isFullBatch: boolean = claimedDeviceIds.length >= limit;
 
       if (claimedDeviceIds.length === 0) {
+        ProbePendingWorkHints.recordPollOutcome(
+          probeId,
+          ProbePendingWorkFeature.NetworkDevices,
+          false,
+        ).catch(() => {});
         return Response.sendJsonObjectResponse(req, res, {
           devices: [],
           isFullBatch: false,
         });
       }
+
+      ProbePendingWorkHints.recordPollOutcome(
+        probeId,
+        ProbePendingWorkFeature.NetworkDevices,
+        true,
+      ).catch(() => {});
 
       const devices: Array<NetworkDevice> = await NetworkDeviceService.findBy({
         query: {
@@ -748,14 +765,26 @@ router.post(
        * is forwarded as received (absent fields stay absent) and the
        * processor fills in the defaults, so a job queued by either probe
        * generation is processed the same way.
+       *
+       * Return HTTP 503 with Retry-After when Redis/BullMQ is unavailable
+       * (matching ingest-batch, #12027) so probes back off and retry instead
+       * of receiving a generic 500.
        */
-      await TelemetryQueueService.addNetworkDeviceWalkJob({
-        walkRequestBody: {
-          ...parsed.walkRequestBody,
-          probeId: probeId.toString(),
-        },
-        receivedAt: receivedAt,
-      });
+      try {
+        await TelemetryQueueService.addNetworkDeviceWalkJob({
+          walkRequestBody: {
+            ...parsed.walkRequestBody,
+            probeId: probeId.toString(),
+          },
+          receivedAt: receivedAt,
+        });
+      } catch (enqueueErr) {
+        logger.error(
+          `Failed to enqueue network device poll report from probe ${probeId.toString()}; returning 503 for retry.`,
+        );
+        logger.error(enqueueErr);
+        return sendQueueUnavailableResponse(req, res);
+      }
 
       return Response.sendJsonObjectResponse(req, res, { result: "ok" });
     } catch (err) {

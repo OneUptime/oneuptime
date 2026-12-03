@@ -1,6 +1,7 @@
 import Redis from "../../../../Server/Infrastructure/Redis";
 import {
   buildRedisInfoSnapshot,
+  getQueueRedisInfoSnapshot,
   getRedisInfoSnapshot,
   parseRedisInfo,
   readInfoSnapshot,
@@ -237,6 +238,69 @@ describe("RedisHealth", () => {
 
       expect(snapshot?.maxClients).toBeNull();
       expect(snapshot?.clientUtilizationPercent).toBeNull();
+    });
+
+    test("accepts an explicit client and skips non-ready clients", async () => {
+      const explicitClient: FakeRedisClient & { status: string } = {
+        ...makeClient(),
+        status: "ready",
+      };
+      const primarySpy: jest.SpyInstance = jest.spyOn(Redis, "getClient");
+
+      const snapshot: RedisInfoSnapshot | null = await getRedisInfoSnapshot(
+        explicitClient as never,
+      );
+
+      expect(primarySpy).not.toHaveBeenCalled();
+      expect(snapshot?.memoryUtilizationPercent).toBe(50);
+
+      explicitClient.status = "reconnecting";
+      expect(await getRedisInfoSnapshot(explicitClient as never)).toBeNull();
+      expect(await getRedisInfoSnapshot(null)).toBeNull();
+    });
+  });
+
+  describe("getQueueRedisInfoSnapshot", () => {
+    test("returns null when Queue Valkey is not separate from primary", async () => {
+      jest.spyOn(Redis, "isQueueValkeySeparate").mockReturnValue(false);
+      const bullSpy: jest.SpyInstance = jest.spyOn(Redis, "getBullMqClient");
+
+      expect(await getQueueRedisInfoSnapshot()).toBeNull();
+      expect(bullSpy).not.toHaveBeenCalled();
+    });
+
+    test("returns null when separate Queue Valkey client is missing or reconnecting", async () => {
+      jest.spyOn(Redis, "isQueueValkeySeparate").mockReturnValue(true);
+      jest.spyOn(Redis, "getBullMqClient").mockReturnValue(null);
+      expect(await getQueueRedisInfoSnapshot()).toBeNull();
+
+      const reconnectingClient: FakeRedisClient & { status: string } = {
+        ...makeClient(),
+        status: "reconnecting",
+      };
+      jest
+        .spyOn(Redis, "getBullMqClient")
+        .mockReturnValue(reconnectingClient as never);
+      expect(await getQueueRedisInfoSnapshot()).toBeNull();
+    });
+
+    test("reads INFO from the separate BullMQ client without touching primary", async () => {
+      jest.spyOn(Redis, "isQueueValkeySeparate").mockReturnValue(true);
+      const queueClient: FakeRedisClient & { status: string } = {
+        ...makeClient(),
+        status: "ready",
+      };
+      jest
+        .spyOn(Redis, "getBullMqClient")
+        .mockReturnValue(queueClient as never);
+      const primarySpy: jest.SpyInstance = jest.spyOn(Redis, "getClient");
+
+      const snapshot: RedisInfoSnapshot | null =
+        await getQueueRedisInfoSnapshot();
+
+      expect(primarySpy).not.toHaveBeenCalled();
+      expect(queueClient.info).toHaveBeenCalledTimes(1);
+      expect(snapshot?.memoryUtilizationPercent).toBe(50);
     });
   });
 

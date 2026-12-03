@@ -1,4 +1,10 @@
-import React, { useCallback, useMemo, useState } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   Alert,
   RefreshControl,
@@ -13,6 +19,7 @@ import { useScreenPadding } from "../hooks/useScreenPadding";
 import { useContentGutters } from "../layout/WindowLayoutProvider";
 import type { ContentGutters } from "../layout/windowLayout";
 import { useRefresh } from "../hooks/useRefresh";
+import { scheduleModalSwap } from "../utils/modalSwap";
 import { useHaptics } from "../hooks/useHaptics";
 import { useCurrentUserId } from "../hooks/useCurrentUserId";
 import { useProjectUsers } from "../hooks/useProjectUsers";
@@ -76,6 +83,7 @@ import { rgbToHex } from "../utils/color";
 import { formatDateTime } from "../utils/date";
 import { toPlainText } from "../utils/text";
 import { getFriendlyErrorMessage } from "../utils/error";
+import { openRecordInWeb, shareRecord } from "../utils/webRecordLink";
 import type { InboxStackParamList } from "../navigation/types";
 import AddNoteModal from "../components/AddNoteModal";
 import EmptyState from "../components/EmptyState";
@@ -83,8 +91,10 @@ import FeedTimeline from "../components/FeedTimeline";
 import MarkdownContent from "../components/MarkdownContent";
 import NotesSection from "../components/NotesSection";
 import QueryErrorNotice from "../components/QueryErrorNotice";
+import { useToast } from "../components/Toast";
 import UserPickerModal from "../components/UserPickerModal";
 import {
+  DetailHeaderIconButton,
   ResponseActions,
   ResponseDetailHeader,
   ResponseDetailSkeleton,
@@ -205,6 +215,7 @@ export default function SecurityCaseDetailScreen({
   const gutters: ContentGutters = useContentGutters();
   const queryClient: QueryClient = useQueryClient();
   const { successFeedback, errorFeedback } = useHaptics();
+  const { showToast } = useToast();
   const userId: string | null = useCurrentUserId();
 
   const caseQuery: ReturnType<typeof useSecurityCaseDetail> =
@@ -229,6 +240,16 @@ export default function SecurityCaseDetailScreen({
 
   const [busy, setBusy] = useState<boolean>(false);
   const [sheet, setSheet] = useState<OpenSheet | null>(null);
+  const sheetSwapTimerRef: React.MutableRefObject<ReturnType<
+    typeof setTimeout
+  > | null> = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect((): (() => void) => {
+    return (): void => {
+      if (sheetSwapTimerRef.current) {
+        clearTimeout(sheetSwapTimerRef.current);
+      }
+    };
+  }, []);
   const [decision, setDecision] = useState<{
     step: WaitingPlaybookStep;
     decision: PlaybookDecision;
@@ -239,9 +260,12 @@ export default function SecurityCaseDetailScreen({
   const [submittingNote, setSubmittingNote] = useState<boolean>(false);
   const isAssignSheetOpen: boolean = sheet?.kind === "assign";
   // The project's people, read once Assign to someone else is opened.
-  const { users, isLoading: usersLoading } = useProjectUsers(
-    isAssignSheetOpen ? projectId : null,
-  );
+  const {
+    users,
+    isLoading: usersLoading,
+    isError: usersError,
+    refetch: refetchUsers,
+  } = useProjectUsers(isAssignSheetOpen ? projectId : null);
 
   const statuses: Array<SecurityCaseStatusItem> = statusesQuery.data ?? [];
   const priorities: Array<SecurityCasePriorityItem> =
@@ -339,14 +363,22 @@ export default function SecurityCaseDetailScreen({
   const applyChange: (
     write: CaseWrite,
     failureTitle: string,
+    successMessage?: string,
   ) => Promise<boolean> = useCallback(
-    async (write: CaseWrite, failureTitle: string): Promise<boolean> => {
+    async (
+      write: CaseWrite,
+      failureTitle: string,
+      successMessage?: string,
+    ): Promise<boolean> => {
       setBusy(true);
       try {
         await updateSecurityCase(projectId, caseId, write);
         await successFeedback();
         await Promise.allSettled([caseQuery.refetch(), feedQuery.refetch()]);
         await refreshLists();
+        if (successMessage) {
+          showToast({ message: successMessage, tone: "success" });
+        }
         return true;
       } catch (error: unknown) {
         await errorFeedback();
@@ -357,7 +389,7 @@ export default function SecurityCaseDetailScreen({
         setBusy(false);
       }
     },
-    [projectId, caseId, caseQuery, feedQuery, refreshLists],
+    [projectId, caseId, caseQuery, feedQuery, refreshLists, showToast],
   );
 
   const decide: (data: {
@@ -475,6 +507,7 @@ export default function SecurityCaseDetailScreen({
       try {
         await createSecurityCaseNote(projectId, caseId, note);
         await Promise.allSettled([notesQuery.refetch(), feedQuery.refetch()]);
+        showToast({ message: "Note added", tone: "success" });
         setNoteModalVisible(false);
       } catch (error: unknown) {
         Alert.alert("Could not add the note", getFriendlyErrorMessage(error));
@@ -658,7 +691,11 @@ export default function SecurityCaseDetailScreen({
       icon: "person-add-outline",
       primary: guidance.stage === "unassigned" && !approvalLeads,
       onPress: async (): Promise<void> => {
-        await applyChange(getAssignWrite(userId), "Could not assign the case");
+        await applyChange(
+          getAssignWrite(userId),
+          "Could not assign the case",
+          "Assigned to you",
+        );
       },
     });
   }
@@ -704,7 +741,17 @@ export default function SecurityCaseDetailScreen({
         toStatusId: target._id,
       })
     ) {
-      openClose(target);
+      /*
+       * Dismiss the status sheet before presenting CloseCaseSheet so iOS UIKit
+       * does not drop the incoming modal while the previous dismiss is in flight.
+       */
+      if (sheetSwapTimerRef.current) {
+        clearTimeout(sheetSwapTimerRef.current);
+      }
+      setSheet(null);
+      sheetSwapTimerRef.current = scheduleModalSwap((): void => {
+        openClose(target);
+      });
       return;
     }
     setSheet(null);
@@ -762,6 +809,36 @@ export default function SecurityCaseDetailScreen({
                 )
               : describeResponseAge("Opened", securityCase.createdAt)
           }
+          headerActions={
+            <>
+              <DetailHeaderIconButton
+                testID="security-case-open-web-button"
+                icon="open-outline"
+                accessibilityLabel="Open security case in web browser"
+                onPress={() => {
+                  void openRecordInWeb({
+                    kind: "security-case",
+                    projectId,
+                    recordId: caseId,
+                  });
+                }}
+              />
+              <DetailHeaderIconButton
+                testID="security-case-share-button"
+                icon="share-outline"
+                accessibilityLabel="Share security case link"
+                onPress={() => {
+                  void shareRecord({
+                    kind: "security-case",
+                    projectId,
+                    recordId: caseId,
+                    title: securityCase.title,
+                    number: getCaseNumber(securityCase) || undefined,
+                  });
+                }}
+              />
+            </>
+          }
         />
 
         {runsQuery.isError ? (
@@ -769,6 +846,7 @@ export default function SecurityCaseDetailScreen({
             message="Could not check for playbook steps waiting for your approval."
             retryLabel="Retry approvals"
             onRetry={runsQuery.refetch}
+            error={runsQuery.error}
           />
         ) : null}
         {decidedApproval ? (
@@ -794,6 +872,15 @@ export default function SecurityCaseDetailScreen({
             message="Unable to load the project's case statuses, which the response actions need."
             retryLabel="Retry statuses"
             onRetry={statusesQuery.refetch}
+            error={statusesQuery.error}
+          />
+        ) : null}
+        {prioritiesQuery.isError ? (
+          <QueryErrorNotice
+            message="Unable to load the project's case priorities."
+            retryLabel="Retry priorities"
+            onRetry={prioritiesQuery.refetch}
+            error={prioritiesQuery.error}
           />
         ) : null}
         <ResponseGuidance
@@ -840,6 +927,7 @@ export default function SecurityCaseDetailScreen({
             message="Could not read what the case's playbooks contained."
             retryLabel="Retry playbook runs"
             onRetry={caseRunsQuery.refetch}
+            error={caseRunsQuery.error}
           />
         ) : null}
         <ContainedTargetsSection
@@ -848,11 +936,7 @@ export default function SecurityCaseDetailScreen({
           onUndo={confirmUndo}
         />
 
-        <ResponseSection
-          title="Details"
-          iconName="information-circle-outline"
-          testID="case-details-section"
-        >
+        <ResponseSection title="Details" testID="case-details-section">
           <CaseFieldRow
             testID="case-field-status"
             label="Status"
@@ -950,21 +1034,13 @@ export default function SecurityCaseDetailScreen({
         </ResponseSection>
 
         {isClosed && securityCase.closingNote ? (
-          <ResponseSection
-            title="Closing note"
-            iconName="checkmark-done-outline"
-            testID="case-closing-note"
-          >
+          <ResponseSection title="Closing note" testID="case-closing-note">
             <MarkdownContent content={securityCase.closingNote} />
           </ResponseSection>
         ) : null}
 
         {securityCase.description ? (
-          <ResponseSection
-            title="Description"
-            iconName="document-text-outline"
-            testID="case-description"
-          >
+          <ResponseSection title="Description" testID="case-description">
             <MarkdownContent content={securityCase.description} />
           </ResponseSection>
         ) : null}
@@ -974,15 +1050,12 @@ export default function SecurityCaseDetailScreen({
             message="Unable to load the case's timeline."
             retryLabel="Retry timeline"
             onRetry={feedQuery.refetch}
+            error={feedQuery.error}
           />
         ) : null}
         {timeline.length > 0 ? (
-          <ResponseSection
-            title="Timeline"
-            iconName="pulse-outline"
-            testID="case-timeline"
-          >
-            <FeedTimeline feed={timeline} />
+          <ResponseSection title="Timeline" testID="case-timeline">
+            <FeedTimeline feed={timeline} maxInitialItems={5} />
           </ResponseSection>
         ) : null}
 
@@ -1066,6 +1139,10 @@ export default function SecurityCaseDetailScreen({
         title={`Assign ${caseNumber}`}
         users={users}
         isLoading={usersLoading}
+        error={usersError ? "Could not load project members." : null}
+        onRetry={() => {
+          void refetchUsers();
+        }}
         selectedUserId={securityCase.assignedToUserId ?? null}
         onSelect={(user: ProjectUserItem): void => {
           setSheet(null);

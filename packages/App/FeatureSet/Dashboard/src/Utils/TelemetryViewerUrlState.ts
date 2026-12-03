@@ -1,4 +1,7 @@
 import Dictionary from "Common/Types/Dictionary";
+import InBetween from "Common/Types/BaseDatabase/InBetween";
+import RangeStartAndEndDateTime from "Common/Types/Time/RangeStartAndEndDateTime";
+import TimeRange from "Common/Types/Time/TimeRange";
 import Navigation from "Common/UI/Utils/Navigation";
 
 /**
@@ -131,6 +134,78 @@ export type NotifyTelemetryViewerUrlStateListenersFunction = () => void;
  * keep the tab links honest. Each listener is isolated: one that throws must
  * not stop the rest from hearing about the change.
  */
+export interface ParsedUrlTimeRange {
+  timeRange: RangeStartAndEndDateTime;
+  hasRange: boolean;
+}
+
+/**
+ * Parse `range` / `start` / `end` query parameters into a
+ * {@link RangeStartAndEndDateTime}. Malformed values fall back cleanly to
+ * `defaultRange` without throwing.
+ */
+export const readTimeRangeFromUrlParams: (
+  params: URLSearchParams,
+  defaultRange: TimeRange,
+) => ParsedUrlTimeRange = (
+  params: URLSearchParams,
+  defaultRange: TimeRange,
+): ParsedUrlTimeRange => {
+  let timeRange: RangeStartAndEndDateTime = { range: defaultRange };
+  const rangeRaw: string | null = params.get("range");
+  const hasRange: boolean = Boolean(rangeRaw);
+
+  if (rangeRaw) {
+    const knownRanges: Array<string> = Object.values(TimeRange);
+    if (knownRanges.includes(rangeRaw)) {
+      const matched: TimeRange = rangeRaw as TimeRange;
+      if (matched === TimeRange.CUSTOM) {
+        const startStr: string | null = params.get("start");
+        const endStr: string | null = params.get("end");
+        if (startStr && endStr) {
+          const startDate: Date = new Date(startStr);
+          const endDate: Date = new Date(endStr);
+          if (!isNaN(startDate.getTime()) && !isNaN(endDate.getTime())) {
+            timeRange = {
+              range: matched,
+              startAndEndDate: new InBetween<Date>(startDate, endDate),
+            };
+          }
+        }
+      } else {
+        timeRange = { range: matched };
+      }
+    }
+  }
+
+  return { timeRange, hasRange };
+};
+
+/**
+ * Serialize a {@link RangeStartAndEndDateTime} into `range` / `start` / `end`
+ * params for {@link Navigation.setQueryString}, explicitly nulling `start` and
+ * `end` when a preset range is active so stale custom bounds disappear.
+ */
+export const buildTimeRangeUrlParams: (
+  timeRange: RangeStartAndEndDateTime,
+) => Dictionary<string | null> = (
+  timeRange: RangeStartAndEndDateTime,
+): Dictionary<string | null> => {
+  if (timeRange.range === TimeRange.CUSTOM && timeRange.startAndEndDate) {
+    return {
+      range: timeRange.range,
+      start: timeRange.startAndEndDate.startValue.toISOString(),
+      end: timeRange.startAndEndDate.endValue.toISOString(),
+    };
+  }
+
+  return {
+    range: timeRange.range,
+    start: null,
+    end: null,
+  };
+};
+
 export const notifyTelemetryViewerUrlStateListeners: NotifyTelemetryViewerUrlStateListenersFunction =
   (): void => {
     for (const listener of Array.from(urlStateListeners)) {

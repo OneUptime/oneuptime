@@ -13,10 +13,36 @@ hand. Every screen follows the same few rules so that it reads as one product.
   surfaces over the grey `backgroundPrimary` canvas. Avoid bare full-bleed
   white strips and nested cards.
 - **Comfortable targets.** Controls are at least 44–48 points tall; response
-  actions are 54.
+  actions are 50 (`RESPONSE_ACTION_HEIGHT`). A control may draw smaller than
+  its target - a 34-point filter chip in a 48-point row - but never answer to
+  less.
 - **Light and dark.** The app follows the device appearance, and people can
   override it under Settings → Appearance. Never hard-code a colour: read it
   from `useTheme().theme.colors`.
+
+## Visual language
+
+The app should feel like a calm, native tool, not a dashboard on alert.
+
+- **Flat surfaces.** No gradients, glows or sheens: buttons are solid fills,
+  cards are a surface, a hairline and the faint `card` shadow.
+- **Colour means status.** One accent (indigo) marks actions, links and
+  selection. Red, orange, amber and green appear only where they say how
+  something stands - a severity, a state dot, a count of problems - never to
+  decorate an icon, a heading or a tool. A row's icon is the list's grey
+  unless its own count needs a look.
+- **Say it once.** A severity is its badge; it is not repeated in a coloured
+  rail down the card, a tinted border and a coloured icon as well.
+- **Selection is a soft accent.** Selected chips, tiles and filters take the
+  `cardAccent` fill, an accent border and an accent label; a single choice
+  needs no check mark. Segmented controls raise the selected half as a card;
+  their labels are 13pt like the system's, and a count follows its label in
+  the tertiary colour (`count` on a segment) rather than in brackets.
+- **Quiet type.** Weights stop at 700 (large titles and big figures); labels
+  are 500-600. Headings are words: no icon beside every section title.
+  Eyebrows, group titles and status labels ("On call") are sentence case,
+  never shouted capitals: the `overline` style is a semibold 13pt label and
+  does not change the case of its text.
 
 ## Styling rules
 
@@ -30,7 +56,7 @@ hand. Every screen follows the same few rules so that it reads as one product.
   - `radius`: `sm 8`, `md 12` (buttons, inputs), `lg 16` (cards), `xl 22`
     (sheets), `pill`.
   - `typography`: `largeTitle`, `title`, `title2`, `title3`, `headline`,
-    `body`, `callout`, `subhead`, `footnote`, `caption`, `overline`. Spread a
+    `body`, `callout`, `subhead`, `footnote`, `overline`, `caption`. Spread a
     variant into a text style (`...typography.subhead`) or use `AppText`.
   - `elevation(level, theme.dark)`: `card`, `raised`, `overlay` shadows.
 - Tint a colour with `withAlpha(color, 0.12)` from `src/utils/color.ts`,
@@ -55,28 +81,31 @@ both palettes by `src/theme/colors.test.ts`.
 
 ## Components
 
-| Component                                                                       | Use it for                                                                                                                |
-| ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `AppText`                                                                       | Any text: `variant` from the type scale, `tone` for colour.                                                               |
-| `Card`                                                                          | A rounded surface; pass `onPress` for a tappable card. Variants: `elevated`, `outlined`, `tinted`.                        |
-| `ListGroup` + `ListItem`                                                        | Settings-style grouped rows with icon, title, subtitle, value and chevron or trailing control.                            |
-| `IconBadge`                                                                     | An icon on a soft tinted tile.                                                                                            |
-| `StatusPill`                                                                    | A compact status label with an optional coloured dot. Tones: `neutral`, `danger`, `warning`, `success`, `info`, `accent`. |
-| `Banner`                                                                        | Inline info, warning, error or success messages, optionally tappable or with an action.                                   |
-| `GradientButton`                                                                | Buttons. Variants: `primary`, `secondary`, `tonal`, `destructive`, `ghost`; sizes `md`, `sm`.                             |
-| `ScreenIntro`                                                                   | A screen's large title and one-line description.                                                                          |
-| `SectionHeader`                                                                 | A section title with optional icon, count and action link.                                                                |
-| `EmptyState`                                                                    | Empty, error and success placeholders with an optional action.                                                            |
-| `SearchField`, `ListFilters`, `SegmentedControl`                                | List search, filter chips and view switching.                                                                             |
-| `SearchFilterRow`, `FilterButton`                                               | A list's search with its Filter button beside it; the button is tinted and counts the filters that are on.                |
-| `FilterSheet`, `FilterChip`                                                     | A list's filters, one section per facet, values as toggle chips; nothing applies until Show results.                      |
-| `ActiveFilterBar`                                                               | The filters that are on, under the search: each opens the sheet or comes off with its own cross.                          |
-| `RecordOwnersAndLabels`                                                         | A record's owners (You first) and labels, as rows of its Details section.                                                 |
-| `ResponseRow`                                                                   | Incident, alert, episode, monitor and security case list cards; `badge` for a word that needs a decision.                 |
-| `ResponseDetailHeader`, `ResponseActions`, `ResponseSection`, `ResponseInfoRow` | Detail page structure.                                                                                                    |
-| `QueryErrorNotice`                                                              | A failed background read with a retry.                                                                                    |
-| `EmptyDetailPane`                                                               | The detail pane beside a list before anything is opened in it: "No incident selected" and how to fill it.                 |
-| `CaseSheet`, `CaseSheetOption`                                                  | A security case's decision sheets (status, priority, close, approval): the question, radio choices, the buttons last.     |
+| Component                                                                       | Use it for                                                                                                                                  |
+| ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `AppText`                                                                       | Any text: `variant` from the type scale, `tone` for colour.                                                                                 |
+| `Card`                                                                          | A rounded surface; pass `onPress` for a tappable card. Variants: `elevated`, `outlined`, `tinted`.                                          |
+| `ListGroup` + `ListItem`                                                        | Settings-style grouped rows with icon, title, subtitle, value and chevron or trailing control.                                              |
+| `IconBadge`                                                                     | An icon on a soft tinted tile, for the one icon that speaks for a card (guidance, an empty state); list rows use a bare icon.               |
+| `StatusPill`                                                                    | A compact status label with an optional coloured dot. Tones: `neutral`, `danger`, `warning`, `success`, `info`, `accent`.                   |
+| `Banner`                                                                        | Inline info, warning, error or success messages, optionally tappable or with an action.                                                     |
+| `GradientButton`                                                                | Buttons, drawn as flat fills (the name is historical). Variants: `primary`, `secondary`, `tonal`, `destructive`, `ghost`; sizes `md`, `sm`. |
+| `ScreenIntro`                                                                   | A screen's large title and one-line description.                                                                                            |
+| `SectionHeader`                                                                 | A section title with an optional count and action link.                                                                                     |
+| `ListSectionHeader`                                                             | A list's Active / Resolved heading and count; `action` for one thing to do with every row (Acknowledge All).                                |
+| `PostmortemSection`                                                             | An incident's postmortem, read-only: its status, a preview of the write-up and its action items.                                            |
+| `EmptyState`                                                                    | Empty, error and success placeholders with an optional action.                                                                              |
+| `SearchField`, `ListFilters`, `SegmentedControl`                                | List search, filter chips and view switching.                                                                                               |
+| `SearchFilterRow`, `FilterButton`                                               | A list's search with its Filter button beside it; the button is tinted and counts the filters that are on.                                  |
+| `FilterSheet`, `FilterChip`                                                     | A list's filters, one section per facet, values as toggle chips; nothing applies until Show results.                                        |
+| `ActiveFilterBar`                                                               | The filters that are on, under the search: each opens the sheet or comes off with its own cross.                                            |
+| `RecordOwnersAndLabels`                                                         | A record's owners (You first) and labels, as rows of its Details section.                                                                   |
+| `ResponseRow`                                                                   | Incident, alert, episode, monitor and security case list cards; `badge` for a word that needs a decision.                                   |
+| `RowQuickAction`                                                                | The neutral Acknowledge / Resolve button at the foot of a list row.                                                                         |
+| `ResponseDetailHeader`, `ResponseActions`, `ResponseSection`, `ResponseInfoRow` | Detail page structure.                                                                                                                      |
+| `QueryErrorNotice`                                                              | A failed background read with a retry.                                                                                                      |
+| `EmptyDetailPane`                                                               | The detail pane beside a list before anything is opened in it: "No incident selected" and how to fill it.                                   |
+| `CaseSheet`, `CaseSheetOption`                                                  | A security case's decision sheets (status, priority, close, approval): the question, radio choices, the buttons last.                       |
 
 ## Layout
 

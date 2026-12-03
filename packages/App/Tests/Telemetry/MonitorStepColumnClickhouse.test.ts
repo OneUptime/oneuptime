@@ -121,14 +121,34 @@ const RUN: string = `${process.pid}_${Date.now()}`;
 
 const MINUTE: number = 60 * 1000;
 
-// The newest check, on the minute an hour ago: inside every row's retention.
+/*
+ * Yesterday at 12:30 UTC: always in the past, inside every row's retention,
+ * and every minute of the fixture (12:00..12:31 UTC, including the +1m write)
+ * stays inside one daily partition (`toYYYYMMDD(time)`). Anchoring to
+ * `Date.now() - 60m` split the fixture across two daily partitions whenever CI
+ * ran near 01:00 UTC, shifting `ONE_STEP_MONITOR` past the midpoint of its
+ * single 8,192-row granule where ClickHouse's `MergeTreeRangeReader` stops
+ * skipping trailing non-matching rows of post-PREWHERE columns.
+ */
+const NOW: Date = new Date();
 const END: Date = new Date(
-  Math.floor(Date.now() / MINUTE) * MINUTE - 60 * MINUTE,
+  Date.UTC(
+    NOW.getUTCFullYear(),
+    NOW.getUTCMonth(),
+    NOW.getUTCDate() - 1,
+    12,
+    30,
+    0,
+    0,
+  ),
 );
 const WINDOW_START: Date = new Date(END.getTime() - 10 * MINUTE);
 
 const PROJECT_ID: ObjectID = new ObjectID(
   "0192f1a0-0000-7000-8000-0000001158a1",
+);
+const OTHER_PROJECT_ID: ObjectID = new ObjectID(
+  "0192f1a0-0000-7000-8000-0000001158a2",
 );
 // A Website monitor of one step, checked from two probes.
 const ONE_STEP_MONITOR: ObjectID = new ObjectID(
@@ -820,15 +840,21 @@ integration("a step's windows read its column, in a real ClickHouse", () => {
 
       /*
        * Other series' rows around them, written in the same minutes: 4,000
-       * monitors of the project checked every minute, with maps of the size
-       * telemetry sends - about 450 bytes a row. They fill the granules the
-       * monitor's own rows are in.
+       * monitors checked every minute, with maps of the size telemetry sends -
+       * about 450 bytes a row. Placing 60 noise monitors before
+       * ONE_STEP_MONITOR and the other 3,940 after it (with the non-ResponseTime
+       * metrics that sort before ResponseTime on OTHER_PROJECT_ID) keeps
+       * ONE_STEP_MONITOR at a fixed ~1,988-row offset inside granule 0 (around
+       * 25% into the ~8,061-row granule, immune to adaptive-granule drift
+       * across earlier granules), surrounded by ~7,800 noise rows in the same
+       * granule so both the map-vs-column and column-vs-noStepFilter bounds
+       * hold with wide margin.
        */
       await client.command({
         query: `INSERT INTO ${database}.${localTable} (projectId, primaryEntityId, primaryEntityType, name, metricPointType, time, timeUnixNano, attributes, attributeKeys, entityKeys, value, retentionDate, _id, createdAt)
         SELECT
-          '${PROJECT_ID.toString()}',
-          concat('0192f1a0-0000-7000-8000-', leftPad(toString(number % 4000), 12, '0')),
+          if(intDiv(number, 4000) % 4 IN (1, 2), '${OTHER_PROJECT_ID.toString()}', '${PROJECT_ID.toString()}'),
+          concat('0192f1a0-0000-7000-8000-', if(number % 4000 < 60, '00000000', '00000020'), leftPad(toString(number % 4000), 4, '0')),
           'Monitor',
           arrayElement(['${MonitorMetricType.ResponseTime}', '${MonitorMetricType.IsOnline}', 'http.server.duration', 'system.cpu.utilization'], 1 + intDiv(number, 4000) % 4),
           'Sum',

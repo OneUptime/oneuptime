@@ -24,9 +24,6 @@ import {
   getTailwindStylesheetFileName,
   serveTailwindStylesheet,
 } from "../Utils/TailwindStylesheet";
-import ProductCompare, {
-  getProductCompareSlugs,
-} from "../Utils/ProductCompare";
 import { ArchitectureTiers } from "../Utils/SelfHosted";
 import {
   KITCHEN_SINK_MARKDOWN,
@@ -586,9 +583,6 @@ describe("classes assembled from a variable", () => {
       "review-glow-<%= color %>",
       "hover:ring-<%= color %>-200",
     ],
-    "product-compare.ejs": [
-      "lg:grid-cols-<%= productConfig.competitorPricingTiers.length >= 4 ? '4' : productConfig.competitorPricingTiers.length %>",
-    ],
     "self-hosted.ejs": [
       "bg-<%= tier.accent %>-50",
       "text-<%= tier.accent %>-600",
@@ -635,20 +629,6 @@ describe("classes assembled from a variable", () => {
           `ring-${tier.accent}-100`,
         ]),
       );
-    }
-  });
-
-  test("product-compare.ejs: every product's column count", () => {
-    for (const slug of getProductCompareSlugs()) {
-      const tiers: number = (ProductCompare(slug).competitorPricingTiers || [])
-        .length;
-
-      if (tiers > 0) {
-        expect([
-          slug,
-          DynamicClasses.includes(`lg:grid-cols-${Math.min(tiers, 4)}`),
-        ]).toEqual([slug, true]);
-      }
     }
   });
 

@@ -21,22 +21,69 @@ import IconProp from "../../../Types/Icon/IconProp";
 import useTranslateValue from "../../Utils/Translation";
 import { wasPressConsumedByAnAnchoredPopup } from "../../Types/LayeredDismissal";
 import { usePageScrollLock } from "../../Utils/PageScrollLock";
+import {
+  getSubmitShortcutAriaKeyShortcuts,
+  getSubmitShortcutHint,
+  isDestructiveButtonStyle,
+  isSubmitShortcutEvent,
+} from "../../Utils/SubmitShortcut";
 import { UNSAVED_CHANGES_SCOPE_ATTRIBUTE } from "../../Utils/NewVersion/UnsavedChanges";
 import React, {
   FunctionComponent,
   ReactElement,
   useCallback,
+  useContext,
   useEffect,
   useId,
   useRef,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
+
+/*
+ * Nesting depth of open modals in the React tree (0 for a top-level modal,
+ * 1 for a modal rendered inside another modal, and so on).
+ *
+ * Because Modal portals to document.body (or document.fullscreenElement), two
+ * nested modals that mount in the same commit are appended to the portal target
+ * bottom-up (child before parent). Tracking depth in React context preserves
+ * true visual stacking order (z-index 50 + depth, capped below
+ * DROPDOWN_MENU_Z_INDEX) and guarantees `isTopmostDialog` always identifies the
+ * innermost modal regardless of portal DOM insertion order.
+ */
+const ModalDepthContext: React.Context<number> = React.createContext<number>(0);
 
 export enum ModalWidth {
   Normal,
   Medium,
   Large,
 }
+
+type PortalTargetFunction = () => HTMLElement | null;
+
+/*
+ * Where the modal is appended in the DOM, not where it appears on screen — it
+ * is `position: fixed` either way.
+ *
+ * Portaling to `document.fullscreenElement || document.body` prevents any
+ * ancestor stacking context (SideOver at z-30, transformed tabs, overflow
+ * containers) from clipping or trapping the modal, and ensures modals opened
+ * inside a fullscreen dashboard or chart still paint in the browser's top
+ * layer (matching SideOver's contract).
+ */
+const getPortalTarget: PortalTargetFunction = (): HTMLElement | null => {
+  if (typeof document === "undefined") {
+    return null;
+  }
+
+  const fullscreenElement: Element | null = document.fullscreenElement;
+
+  if (fullscreenElement instanceof HTMLElement) {
+    return fullscreenElement;
+  }
+
+  return document.body;
+};
 
 /*
  * What a dialog counts as a form when a field draws late: a <form>, or the
@@ -195,6 +242,14 @@ export interface ComponentProps {
    * description under the title is read out instead.
    */
   describedById?: string | undefined;
+  /*
+   * Optional wrapper attributes rendered inside the modal's portal around
+   * `modal-portal-root` so callers that identify or align a portaled dialog
+   * container (such as RowActionDialogs) keep that wrapper around the modal
+   * instead of leaving an empty outer portal div in document.body.
+   */
+  portalWrapperTestId?: string | undefined;
+  portalWrapperClassName?: string | undefined;
 }
 
 /*
@@ -386,6 +441,7 @@ const Modal: FunctionComponent<ComponentProps> = (
     props.closeButtonText,
   );
   const translatedCloseLabel: string = translateString("Close") || "Close";
+  const modalDepth: number = useContext(ModalDepthContext);
   const modalRef: React.RefObject<HTMLDivElement> =
     useRef<HTMLDivElement>(null);
   const contentRef: React.RefObject<HTMLDivElement> =
@@ -402,14 +458,41 @@ const Modal: FunctionComponent<ComponentProps> = (
   const onCloseRef: React.MutableRefObject<(() => void) | undefined> = useRef<
     (() => void) | undefined
   >(props.onClose);
+  const onSubmitRef: React.MutableRefObject<(() => void) | undefined> = useRef<
+    (() => void) | undefined
+  >(props.onSubmit);
+  onSubmitRef.current = props.onSubmit;
+  const secondaryButtonRef: React.MutableRefObject<
+    ModalSecondaryButton | undefined
+  > = useRef<ModalSecondaryButton | undefined>(props.secondaryButton);
+  secondaryButtonRef.current = props.secondaryButton;
+  const isLoadingRef: React.MutableRefObject<boolean> = useRef<boolean>(
+    Boolean(props.isLoading),
+  );
+  isLoadingRef.current = Boolean(props.isLoading);
+  const isBodyLoadingRef: React.MutableRefObject<boolean> = useRef<boolean>(
+    Boolean(props.isBodyLoading),
+  );
+  isBodyLoadingRef.current = Boolean(props.isBodyLoading);
+  const disableSubmitButtonRef: React.MutableRefObject<boolean> =
+    useRef<boolean>(Boolean(props.disableSubmitButton));
+  disableSubmitButtonRef.current = Boolean(props.disableSubmitButton);
   const submitButtonStyleType: ButtonStyleType =
     props.submitButtonStyleType ?? ButtonStyleType.PRIMARY;
+  const isSubmitDestructive: boolean = isDestructiveButtonStyle(
+    submitButtonStyleType,
+  );
   const isSubmitDestructiveRef: React.MutableRefObject<boolean> =
-    useRef<boolean>(false);
+    useRef<boolean>(isSubmitDestructive);
+  isSubmitDestructiveRef.current = isSubmitDestructive;
   const isInitialFocusOnDialogRef: React.MutableRefObject<boolean> =
     useRef<boolean>(Boolean(props.isInitialFocusOnDialog));
+  isInitialFocusOnDialogRef.current = Boolean(props.isInitialFocusOnDialog);
   const isInitialFocusOnCloseButtonRef: React.MutableRefObject<boolean> =
     useRef<boolean>(Boolean(props.isInitialFocusOnCloseButton));
+  isInitialFocusOnCloseButtonRef.current = Boolean(
+    props.isInitialFocusOnCloseButton,
+  );
   // Whether the way out waits, as the Escape handler reads it (isCloseDisabled).
   const isCloseDisabledRef: React.MutableRefObject<boolean> = useRef<boolean>(
     Boolean(props.isCloseDisabled),
@@ -461,9 +544,6 @@ const Modal: FunctionComponent<ComponentProps> = (
     setShowDiscardConfirm(false);
     onCloseRef.current?.();
   }, []);
-  isSubmitDestructiveRef.current =
-    submitButtonStyleType === ButtonStyleType.DANGER ||
-    submitButtonStyleType === ButtonStyleType.DANGER_OUTLINE;
   const backdropPressStartedOutsideRef: React.MutableRefObject<boolean> =
     useRef<boolean>(false);
   const backdropPressEndedInsideRef: React.MutableRefObject<boolean> =
@@ -477,6 +557,26 @@ const Modal: FunctionComponent<ComponentProps> = (
    * the panel would simply appear.
    */
   const [hasEntered, setHasEntered] = useState<boolean>(false);
+  const [portalTarget, setPortalTarget] = useState<HTMLElement | null>(
+    getPortalTarget,
+  );
+
+  useEffect(() => {
+    const syncPortalTarget: () => void = (): void => {
+      setPortalTarget(getPortalTarget());
+    };
+
+    /*
+     * Re-read once on mount as well: the first render happens before the
+     * browser has necessarily settled document.fullscreenElement.
+     */
+    syncPortalTarget();
+    document.addEventListener("fullscreenchange", syncPortalTarget);
+
+    return () => {
+      document.removeEventListener("fullscreenchange", syncPortalTarget);
+    };
+  }, []);
 
   /*
    * A body taller than the modal hides content above and below the fold. The
@@ -603,7 +703,25 @@ const Modal: FunctionComponent<ComponentProps> = (
       document.querySelectorAll('[role="dialog"][aria-modal="true"]'),
     );
 
-    return openDialogs[openDialogs.length - 1] === modal;
+    if (openDialogs.length === 0) {
+      return false;
+    }
+
+    let highestDepth: number = -1;
+    let topmostDialog: Element | null = null;
+
+    for (const dialog of openDialogs) {
+      const depth: number = Number(
+        dialog.getAttribute("data-modal-depth") || "0",
+      );
+
+      if (depth >= highestDepth) {
+        highestDepth = depth;
+        topmostDialog = dialog;
+      }
+    }
+
+    return topmostDialog === modal;
   }, []);
 
   useEffect(() => {
@@ -814,6 +932,45 @@ const Modal: FunctionComponent<ComponentProps> = (
         return;
       }
 
+      /*
+       * Cmd+Enter (macOS) / Ctrl+Enter (Win/Linux) submits the topmost
+       * non-destructive modal, or advances Next on a non-final stepped wizard
+       * step. Never fires on destructive confirmations, close-button-first or
+       * dialog-first confirmations, loading/disabled states, discard prompts,
+       * IME compositions, or already-handled events.
+       */
+      if (isSubmitShortcutEvent(event)) {
+        const isBlockedBySafetyGuard: boolean =
+          isSubmitDestructiveRef.current ||
+          isInitialFocusOnCloseButtonRef.current ||
+          isInitialFocusOnDialogRef.current ||
+          isLoadingRef.current ||
+          isBodyLoadingRef.current ||
+          showDiscardConfirmRef.current;
+
+        if (isBlockedBySafetyGuard) {
+          return;
+        }
+
+        if (onSubmitRef.current && !disableSubmitButtonRef.current) {
+          event.preventDefault();
+          onSubmitRef.current();
+          return;
+        }
+
+        if (
+          !onSubmitRef.current &&
+          secondaryButtonRef.current &&
+          !secondaryButtonRef.current.disabled
+        ) {
+          event.preventDefault();
+          secondaryButtonRef.current.onClick();
+          return;
+        }
+
+        return;
+      }
+
       if (event.key !== "Tab") {
         return;
       }
@@ -977,217 +1134,276 @@ const Modal: FunctionComponent<ComponentProps> = (
     ? "opacity-100"
     : "translate-y-6 opacity-0 sm:translate-y-0 sm:scale-95";
 
-  return (
-    <div className="relative z-50">
-      <div
-        className={`fixed inset-0 bg-gray-950/45 backdrop-blur-[2px] transition-opacity duration-150 ease-out motion-reduce:transition-none ${
-          hasEntered ? "opacity-100" : "opacity-0"
-        }`}
-        data-testid="modal-backdrop"
-        aria-hidden="true"
-      />
+  const showSubmitShortcutHint: boolean = Boolean(
+    props.onSubmit &&
+      submitButtonStyleType === ButtonStyleType.PRIMARY &&
+      !isSubmitDestructive &&
+      !props.isInitialFocusOnCloseButton &&
+      !props.isInitialFocusOnDialog &&
+      !props.isLoading &&
+      !props.isBodyLoading &&
+      !props.disableSubmitButton &&
+      !showDiscardConfirm,
+  );
 
+  /*
+   * Keep nested modals above their parent (50..59) while staying beneath
+   * DROPDOWN_MENU_Z_INDEX (60) so portalled menus and tooltips always paint
+   * over modals at any depth.
+   */
+  const nestedZIndexStyle: React.CSSProperties | undefined =
+    modalDepth > 0 ? { zIndex: 50 + Math.min(modalDepth, 9) } : undefined;
+
+  const modalElement: ReactElement = (
+    <ModalDepthContext.Provider value={modalDepth + 1}>
       <div
-        className="fixed inset-0 z-50 overflow-y-auto"
-        onMouseDown={onBackdropMouseDown}
-        onMouseUp={onBackdropMouseUp}
-        onClick={onBackdropClick}
+        className="relative z-50"
+        data-testid="modal-portal-root"
+        style={nestedZIndexStyle}
       >
-        <div className="flex min-h-full items-end justify-center p-0 text-center sm:items-center sm:p-6">
-          <div
-            ref={modalRef}
-            className={`relative flex max-h-[calc(100dvh-1rem)] w-full flex-col rounded-t-2xl border border-gray-200/80 bg-white text-start shadow-2xl ring-1 ring-black/5 transition duration-150 ease-out focus:outline-none motion-reduce:transition-none max-sm:has-[[data-fills-phone-sheet]]:h-[calc(100dvh-1rem)] sm:my-8 sm:max-h-[calc(100dvh-4rem)] sm:rounded-xl ${modalWidthClassName} ${panelTransitionClassName}`}
-            data-testid="modal"
-            aria-labelledby={titleId}
-            aria-describedby={
-              translatedDescription ? descriptionId : props.describedById
-            }
-            role="dialog"
-            aria-modal="true"
-            tabIndex={-1}
-          >
+        <div
+          className={`fixed inset-0 bg-gray-950/45 backdrop-blur-[2px] transition-opacity duration-150 ease-out motion-reduce:transition-none ${
+            hasEntered ? "opacity-100" : "opacity-0"
+          }`}
+          data-testid="modal-backdrop"
+          aria-hidden="true"
+        />
+
+        <div
+          className="fixed inset-0 z-50 overflow-y-auto"
+          style={nestedZIndexStyle}
+          onMouseDown={onBackdropMouseDown}
+          onMouseUp={onBackdropMouseUp}
+          onClick={onBackdropClick}
+        >
+          <div className="flex min-h-full items-end justify-center p-0 text-center sm:items-center sm:p-6">
             <div
-              data-testid="modal-header"
-              className={`relative z-10 flex shrink-0 items-start gap-3 rounded-t-2xl border-b border-gray-100 bg-white px-5 py-4 transition-shadow duration-200 sm:gap-4 sm:rounded-t-xl sm:px-6 ${
-                isContentHiddenAbove
-                  ? "shadow-[0_6px_10px_-10px_var(--ou-modal-scroll-shadow,rgb(15_23_42_/_0.35))]"
-                  : ""
-              }`}
+              ref={modalRef}
+              className={`relative flex max-h-[calc(100dvh-1rem)] w-full flex-col rounded-t-2xl border border-gray-200/80 bg-white text-start shadow-2xl ring-1 ring-black/5 transition duration-150 ease-out focus:outline-none motion-reduce:transition-none max-sm:has-[[data-fills-phone-sheet]]:h-[calc(100dvh-1rem)] sm:my-8 sm:max-h-[calc(100dvh-4rem)] sm:rounded-xl ${modalWidthClassName} ${panelTransitionClassName}`}
+              data-testid="modal"
+              data-modal-depth={modalDepth}
+              aria-labelledby={titleId}
+              aria-describedby={
+                translatedDescription ? descriptionId : props.describedById
+              }
+              role="dialog"
+              aria-modal="true"
+              tabIndex={-1}
             >
-              <div className="min-w-0 flex-1">
-                {/*
-                 * A name in the title or the description - a variable, a
-                 * host, a URL - may be one long word: it breaks rather than
-                 * running under the close button.
-                 */}
-                <h3
-                  data-testid="modal-title"
-                  className="text-base font-semibold leading-6 tracking-tight text-gray-900 [overflow-wrap:anywhere]"
-                  id={titleId}
-                >
-                  {translatedTitle}
-                </h3>
-                {/*
-                 * text-pretty: a description that runs onto a second line
-                 * takes a few words with it, never leaves one alone there
-                 * ("... status pages and / team.").
-                 */}
-                {translatedDescription && (
-                  <p
-                    id={descriptionId}
-                    data-testid="modal-description"
-                    className="mt-0.5 text-pretty text-sm leading-5 text-gray-500 [overflow-wrap:anywhere]"
+              <div
+                data-testid="modal-header"
+                className={`relative z-10 flex shrink-0 items-start gap-3 rounded-t-2xl border-b border-gray-100 bg-white px-5 py-4 transition-shadow duration-200 sm:gap-4 sm:rounded-t-xl sm:px-6 ${
+                  isContentHiddenAbove
+                    ? "shadow-[0_6px_10px_-10px_var(--ou-modal-scroll-shadow,rgb(15_23_42_/_0.35))]"
+                    : ""
+                }`}
+              >
+                <div className="min-w-0 flex-1">
+                  {/*
+                   * A name in the title or the description - a variable, a
+                   * host, a URL - may be one long word: it breaks rather than
+                   * running under the close button.
+                   */}
+                  <h3
+                    data-testid="modal-title"
+                    className="text-base font-semibold leading-6 tracking-tight text-gray-900 [overflow-wrap:anywhere]"
+                    id={titleId}
                   >
-                    {readAsWritten(translatedDescription, translator.language)}
-                  </p>
+                    {translatedTitle}
+                  </h3>
+                  {/*
+                   * text-pretty: a description that runs onto a second line
+                   * takes a few words with it, never leaves one alone there
+                   * ("... status pages and / team.").
+                   */}
+                  {translatedDescription && (
+                    <p
+                      id={descriptionId}
+                      data-testid="modal-description"
+                      className="mt-0.5 text-pretty text-sm leading-5 text-gray-500 [overflow-wrap:anywhere]"
+                    >
+                      {readAsWritten(
+                        translatedDescription,
+                        translator.language,
+                      )}
+                    </p>
+                  )}
+                </div>
+                {props.rightElement && (
+                  <div
+                    data-testid="right-element"
+                    className="flex shrink-0 items-center"
+                  >
+                    {props.rightElement}
+                  </div>
+                )}
+                {props.onClose && (
+                  <button
+                    type="button"
+                    title={translatedCloseLabel}
+                    aria-label={translatedCloseLabel}
+                    data-testid="close-button"
+                    onClick={handleExplicitClose}
+                    // Locked while what the dialog started runs (isCloseDisabled).
+                    disabled={Boolean(props.isCloseDisabled)}
+                    className={`-mr-1.5 -mt-0.5 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-gray-400 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11 ${getHandDrawnButtonStateClassName(
+                      {
+                        isLocked: Boolean(props.isCloseDisabled),
+                        hoverClassName: "hover:bg-gray-100 hover:text-gray-700",
+                      },
+                    )}`}
+                  >
+                    <Icon icon={IconProp.Close} className="h-4 w-4" />
+                  </button>
                 )}
               </div>
-              {props.rightElement && (
-                <div
-                  data-testid="right-element"
-                  className="flex shrink-0 items-center"
-                >
-                  {props.rightElement}
-                </div>
-              )}
-              {props.onClose && (
-                <button
-                  type="button"
-                  title={translatedCloseLabel}
-                  aria-label={translatedCloseLabel}
-                  data-testid="close-button"
-                  onClick={handleExplicitClose}
-                  // Locked while what the dialog started runs (isCloseDisabled).
-                  disabled={Boolean(props.isCloseDisabled)}
-                  className={`-mr-1.5 -mt-0.5 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-gray-400 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 ${getHandDrawnButtonStateClassName(
-                    {
-                      isLocked: Boolean(props.isCloseDisabled),
-                      hoverClassName: "hover:bg-gray-100 hover:text-gray-700",
-                    },
-                  )}`}
-                >
-                  <Icon icon={IconProp.Close} className="h-4 w-4" />
-                </button>
-              )}
-            </div>
 
-            <div
-              ref={contentRef}
-              className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-5 sm:px-6"
-              data-testid="modal-content"
-              /*
-               * A popup that stays inside its surroundings (the color field's)
-               * is kept inside this body: over the fields, never over the
-               * header or the footer's buttons (UseAnchoredFieldPopup).
-               */
-              data-anchored-popup-boundary="true"
-            >
-              <div ref={contentInnerRef}>
-                <ModalBody
-                  error={props.error}
-                  whatFailed={
-                    props.errorWhatFailed ||
-                    getDialogWhatFailed(translator, translatedTitle)
-                  }
-                >
-                  {!props.isBodyLoading ? (
-                    /*
-                     * A dialog is a surface of its own: a card drawn in it is
-                     * never a section of the card it was opened from, nor is
-                     * what it draws a value of the detail card it was opened
-                     * from (DetailValueContext), nor a cell of the table it
-                     * was opened from (TableCellContext), nor are its
-                     * options that card's (CardMenuExtrasContext). It is a
-                     * page of its own for the words it marks too: they are
-                     * counted apart from the page's (GlossaryMarks).
-                     */
-                    <CardSurfaceContext.Provider value={CardSurface.Page}>
-                      <CardMenuExtrasContext.Provider value={null}>
-                        <DetailValueContext.Provider value={false}>
-                          <TableCellContext.Provider value={false}>
-                            <GlossaryMarksPage>
-                              {props.children}
-                            </GlossaryMarksPage>
-                          </TableCellContext.Provider>
-                        </DetailValueContext.Provider>
-                      </CardMenuExtrasContext.Provider>
-                    </CardSurfaceContext.Provider>
-                  ) : (
-                    <div className="modal-body flex justify-center py-16">
-                      <Loader
-                        loaderType={LoaderType.Bar}
-                        color={LOADER_COLOR}
-                        size={200}
-                      />
-                    </div>
-                  )}
-                </ModalBody>
-              </div>
-            </div>
-            <ModalFooter
-              submitButtonType={
-                props.submitButtonType
-                  ? props.submitButtonType
-                  : ButtonType.Button
-              }
-              /*
-               * `??`, not a truthiness test: ButtonStyleType.PRIMARY is 0, so
-               * `style ? style : default` threw an explicit PRIMARY away.
-               */
-              submitButtonStyleType={submitButtonStyleType}
-              closeButtonStyleType={
-                props.closeButtonStyleType ?? ButtonStyleType.NORMAL
-              }
-              submitButtonText={
-                translatedSubmitButtonText
-                  ? translatedSubmitButtonText
-                  : translateString("Save") || "Save"
-              }
-              closeButtonText={
-                translatedCloseButtonText
-                  ? translatedCloseButtonText
-                  : translateString("Cancel") || "Cancel"
-              }
-              onSubmit={props.onSubmit}
-              onClose={props.onClose ? handleExplicitClose : undefined}
-              isCloseDisabled={props.isCloseDisabled}
-              isLoading={props.isLoading || false}
-              disableSubmitButton={
-                props.isBodyLoading || props.disableSubmitButton
-              }
-              leftFooterElement={props.leftFooterElement}
-              hasContentHiddenBelow={isContentHiddenBelow}
-              showDiscardConfirm={showDiscardConfirm}
-              onKeepEditing={handleKeepEditing}
-              onConfirmDiscard={handleConfirmDiscard}
-              discardConfirmMessage={
-                translateString("Discard unsaved changes?") ||
-                "Discard unsaved changes?"
-              }
-              keepEditingButtonText={
-                translateString("Keep Editing") || "Keep Editing"
-              }
-              discardButtonText={translateString("Discard") || "Discard"}
-              secondaryButton={
-                props.secondaryButton
-                  ? {
-                      ...props.secondaryButton,
-                      title:
-                        translateString(props.secondaryButton.title) ||
-                        props.secondaryButton.title,
-                      disabled:
-                        props.isLoading ||
-                        props.isBodyLoading ||
-                        props.secondaryButton.disabled,
+              <div
+                ref={contentRef}
+                className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-5 sm:px-6"
+                data-testid="modal-content"
+                /*
+                 * A popup that stays inside its surroundings (the color field's)
+                 * is kept inside this body: over the fields, never over the
+                 * header or the footer's buttons (UseAnchoredFieldPopup).
+                 */
+                data-anchored-popup-boundary="true"
+              >
+                <div ref={contentInnerRef}>
+                  <ModalBody
+                    error={props.error}
+                    whatFailed={
+                      props.errorWhatFailed ||
+                      getDialogWhatFailed(translator, translatedTitle)
                     }
-                  : undefined
-              }
-            />
+                  >
+                    {!props.isBodyLoading ? (
+                      /*
+                       * A dialog is a surface of its own: a card drawn in it is
+                       * never a section of the card it was opened from, nor is
+                       * what it draws a value of the detail card it was opened
+                       * from (DetailValueContext), nor a cell of the table it
+                       * was opened from (TableCellContext), nor are its
+                       * options that card's (CardMenuExtrasContext). It is a
+                       * page of its own for the words it marks too: they are
+                       * counted apart from the page's (GlossaryMarks).
+                       */
+                      <CardSurfaceContext.Provider value={CardSurface.Page}>
+                        <CardMenuExtrasContext.Provider value={null}>
+                          <DetailValueContext.Provider value={false}>
+                            <TableCellContext.Provider value={false}>
+                              <GlossaryMarksPage>
+                                {props.children}
+                              </GlossaryMarksPage>
+                            </TableCellContext.Provider>
+                          </DetailValueContext.Provider>
+                        </CardMenuExtrasContext.Provider>
+                      </CardSurfaceContext.Provider>
+                    ) : (
+                      <div className="modal-body flex justify-center py-16">
+                        <Loader
+                          loaderType={LoaderType.Bar}
+                          color={LOADER_COLOR}
+                          size={200}
+                        />
+                      </div>
+                    )}
+                  </ModalBody>
+                </div>
+              </div>
+              <ModalFooter
+                submitButtonType={
+                  props.submitButtonType
+                    ? props.submitButtonType
+                    : ButtonType.Button
+                }
+                /*
+                 * `??`, not a truthiness test: ButtonStyleType.PRIMARY is 0, so
+                 * `style ? style : default` threw an explicit PRIMARY away.
+                 */
+                submitButtonStyleType={submitButtonStyleType}
+                closeButtonStyleType={
+                  props.closeButtonStyleType ?? ButtonStyleType.NORMAL
+                }
+                submitButtonText={
+                  translatedSubmitButtonText
+                    ? translatedSubmitButtonText
+                    : translateString("Save") || "Save"
+                }
+                submitShortcutHint={
+                  showSubmitShortcutHint ? getSubmitShortcutHint() : undefined
+                }
+                submitAriaKeyShortcuts={
+                  showSubmitShortcutHint
+                    ? getSubmitShortcutAriaKeyShortcuts()
+                    : undefined
+                }
+                closeButtonText={
+                  translatedCloseButtonText
+                    ? translatedCloseButtonText
+                    : translateString("Cancel") || "Cancel"
+                }
+                onSubmit={props.onSubmit}
+                onClose={props.onClose ? handleExplicitClose : undefined}
+                isCloseDisabled={props.isCloseDisabled}
+                isLoading={props.isLoading || false}
+                disableSubmitButton={
+                  props.isBodyLoading || props.disableSubmitButton
+                }
+                leftFooterElement={props.leftFooterElement}
+                hasContentHiddenBelow={isContentHiddenBelow}
+                showDiscardConfirm={showDiscardConfirm}
+                onKeepEditing={handleKeepEditing}
+                onConfirmDiscard={handleConfirmDiscard}
+                discardConfirmMessage={
+                  translateString("Discard unsaved changes?") ||
+                  "Discard unsaved changes?"
+                }
+                keepEditingButtonText={
+                  translateString("Keep Editing") || "Keep Editing"
+                }
+                discardButtonText={translateString("Discard") || "Discard"}
+                secondaryButton={
+                  props.secondaryButton
+                    ? {
+                        ...props.secondaryButton,
+                        title:
+                          translateString(props.secondaryButton.title) ||
+                          props.secondaryButton.title,
+                        disabled:
+                          props.isLoading ||
+                          props.isBodyLoading ||
+                          props.secondaryButton.disabled,
+                      }
+                    : undefined
+                }
+              />
+            </div>
           </div>
         </div>
       </div>
-    </div>
+    </ModalDepthContext.Provider>
   );
+
+  const portaledContent: ReactElement =
+    props.portalWrapperTestId || props.portalWrapperClassName ? (
+      <div
+        {...(props.portalWrapperClassName
+          ? { className: props.portalWrapperClassName }
+          : {})}
+        {...(props.portalWrapperTestId
+          ? { "data-testid": props.portalWrapperTestId }
+          : {})}
+      >
+        {modalElement}
+      </div>
+    ) : (
+      modalElement
+    );
+
+  return portalTarget
+    ? createPortal(portaledContent, portalTarget)
+    : portaledContent;
 };
 
 export default Modal;

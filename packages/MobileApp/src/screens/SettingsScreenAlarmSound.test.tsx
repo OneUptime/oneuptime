@@ -145,7 +145,7 @@ describe("the Alarm sound row", () => {
     await waitFor(() => {
       expect(screen.getByTestId("settings-row-alarm-sound")).toBeTruthy();
     });
-    expect(screen.getByText("Alarm sound")).toBeTruthy();
+    expect(screen.getByText("Alarm Sound")).toBeTruthy();
   });
 
   test("is not offered while they are off: the alarm plays only for critical pages", async () => {
@@ -251,7 +251,7 @@ describe("the Alarm sound row", () => {
     ) as unknown as { props: Record<string, unknown> };
 
     expect(row.props["accessibilityRole"]).toBe("button");
-    expect(row.props["accessibilityLabel"]).toBe("Alarm sound");
+    expect(row.props["accessibilityLabel"]).toBe("Alarm Sound");
     expect(row.props["accessibilityHint"]).toBe(
       "Choose the sound critical on-call pages play on this phone.",
     );

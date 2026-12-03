@@ -6,13 +6,20 @@ import {
   screen,
   within,
 } from "@testing-library/react";
-import { afterEach, describe, expect, test } from "@jest/globals";
+import { afterEach, describe, expect, jest, test } from "@jest/globals";
+import { SpyInstance } from "jest-mock";
 import * as React from "react";
 import StackFrameViewer from "../../../../App/FeatureSet/Dashboard/src/Components/Exceptions/StackFrameViewer";
+import {
+  SourceCodeToken,
+  formatResolvedStackTrace,
+  tokenizeSourceLine,
+} from "../../../../App/FeatureSet/Dashboard/src/Utils/StackTracePresentation";
 import {
   MinifiedStackFrame,
   ResolvedStackFrame,
 } from "../../../Types/Telemetry/SourceMap";
+import Clipboard from "../../../UI/Utils/Clipboard";
 
 /*
  * The Stack Trace page. Frames arrive parsed from the latest occurrence and,
@@ -436,5 +443,123 @@ describe("StackFrameViewer", () => {
     expect(
       screen.getByRole("button", { name: "Copy the raw stack trace" }),
     ).toBeInTheDocument();
+    expect(screen.queryByText("Copy raw")).not.toBeInTheDocument();
+  });
+
+  test("copies the source-map-resolved stack trace by default and offers Copy raw when resolved frames exist", async () => {
+    const copySpy: SpyInstance<typeof Clipboard.copyToClipboard> = jest
+      .spyOn(Clipboard, "copyToClipboard")
+      .mockResolvedValue(true);
+
+    try {
+      renderViewer({ resolvedFrames: RESOLVED });
+
+      const copyResolvedButton: HTMLElement = screen.getByRole("button", {
+        name: "Copy the source-mapped stack trace",
+      });
+      const copyRawButton: HTMLElement = screen.getByRole("button", {
+        name: "Copy the raw stack trace",
+      });
+
+      expect(copyResolvedButton).toHaveTextContent("Copy stack trace");
+      expect(copyRawButton).toHaveTextContent("Copy raw");
+
+      fireEvent.click(copyResolvedButton);
+      expect(copySpy).toHaveBeenCalledTimes(1);
+      const copiedResolved: string = String(copySpy.mock.calls[0]![0]);
+      expect(copiedResolved).toContain(
+        "InventoryReservationError: Could not reserve 3 units of SKU-4821",
+      );
+      expect(copiedResolved).toContain(
+        "at InventoryService.reserveInventory (src/services/inventory.ts:187:13)",
+      );
+      expect(copiedResolved).not.toContain("/app/dist/services/inventory.js");
+
+      fireEvent.click(copyRawButton);
+      expect(copySpy).toHaveBeenCalledTimes(2);
+      expect(copySpy.mock.calls[1]![0]).toBe(STACK_TRACE);
+    } finally {
+      copySpy.mockRestore();
+    }
+  });
+
+  test("syntax-highlights keywords, strings, numbers and comments in SourceSnippetBlock losslessly", () => {
+    const snippetFrames: Array<ResolvedStackFrame> = FRAMES.map(
+      (frame: MinifiedStackFrame, index: number): ResolvedStackFrame => {
+        if (index === 0) {
+          return {
+            ...frame,
+            resolved: true,
+            originalFileName: "src/services/inventory.ts",
+            originalLineNumber: 187,
+            originalColumnNumber: 13,
+            originalFunctionName: "InventoryService.reserveInventory",
+            sourceCodeSnippet: {
+              startLine: 186,
+              highlightLine: 187,
+              lines: [
+                "const limit = 42; // max retries",
+                'throw new InventoryReservationError("out of stock");',
+              ],
+            },
+          };
+        }
+        return { ...frame, resolved: false };
+      },
+    );
+
+    renderViewer({ resolvedFrames: snippetFrames });
+
+    const snippet: HTMLElement = screen.getByTestId(
+      "stack-frame-source-snippet",
+    );
+    expect(
+      snippet.querySelector('[data-token-kind="keyword"]'),
+    ).toHaveTextContent("const");
+    expect(
+      snippet.querySelector('[data-token-kind="number"]'),
+    ).toHaveTextContent("42");
+    expect(
+      snippet.querySelector('[data-token-kind="comment"]'),
+    ).toHaveTextContent("// max retries");
+    expect(
+      snippet.querySelector('[data-token-kind="string"]'),
+    ).toHaveTextContent('"out of stock"');
+
+    // Pure helper round-trips every character faithfully
+    const sampleLine: string =
+      'return fetch("https://api.example.com/v1\\"ok\\"", 0xff); /* retry */';
+    const tokens: Array<SourceCodeToken> = tokenizeSourceLine(sampleLine);
+    expect(
+      tokens
+        .map((token: SourceCodeToken): string => {
+          return token.text;
+        })
+        .join(""),
+    ).toBe(sampleLine);
+    expect(
+      tokens.some((token: SourceCodeToken): boolean => {
+        return token.kind === "keyword" && token.text === "return";
+      }),
+    ).toBe(true);
+    expect(
+      tokens.some((token: SourceCodeToken): boolean => {
+        return token.kind === "number" && token.text === "0xff";
+      }),
+    ).toBe(true);
+    expect(
+      tokens.some((token: SourceCodeToken): boolean => {
+        return token.kind === "comment" && token.text === "/* retry */";
+      }),
+    ).toBe(true);
+
+    // formatResolvedStackTrace outputs headline and resolved frame locations
+    const formatted: string = formatResolvedStackTrace({
+      headline: "Error: boom",
+      frames: [RESOLVED[0]!],
+    });
+    expect(formatted).toBe(
+      "Error: boom\n    at InventoryService.reserveInventory (src/services/inventory.ts:187:13)",
+    );
   });
 });

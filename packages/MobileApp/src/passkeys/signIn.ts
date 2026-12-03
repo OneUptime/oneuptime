@@ -8,9 +8,10 @@ import {
 import {
   createPasskeyRequest,
   parsePasskeyCallback,
-  passkeyServerOrigin,
+  passkeyServerTarget,
   PasskeyCallback,
   PasskeyRequest,
+  PasskeyServerTarget,
 } from "./request";
 
 export type PasskeyProgress = "preparing" | "browser" | "verifying";
@@ -33,12 +34,19 @@ export async function signInWithPasskey(
     await getServerUrl(),
   );
 
+  const expectedBaseUrl: string = request.serverBaseUrl ?? request.serverOrigin;
+
   const isCurrent: () => Promise<boolean> = async (): Promise<boolean> => {
     if (signal.aborted) {
       return false;
     }
-    const serverOrigin: string = passkeyServerOrigin(await getServerUrl());
-    if (serverOrigin !== request.serverOrigin) {
+    const target: PasskeyServerTarget = passkeyServerTarget(
+      await getServerUrl(),
+    );
+    if (
+      target.serverOrigin !== request.serverOrigin ||
+      target.serverBaseUrl !== expectedBaseUrl
+    ) {
       throw new Error(
         "Your server changed during sign-in. Please try again on the selected server.",
       );
@@ -63,7 +71,7 @@ export async function signInWithPasskey(
   }
   onProgress("verifying");
   const response: LoginResponse = await exchangePasskeyCode({
-    serverOrigin: request.serverOrigin,
+    serverOrigin: expectedBaseUrl,
     code: callback.code,
     codeVerifier: request.codeVerifier,
     state: request.state,

@@ -51,3 +51,47 @@ export async function createIncidentNote(
     },
   );
 }
+
+export async function updateIncidentNote(
+  projectId: string,
+  noteId: string,
+  note: string,
+): Promise<void> {
+  await apiClient.put(
+    `/api/incident-internal-note/${encodeURIComponent(noteId)}`,
+    { data: { note } },
+    { headers: { tenantid: projectId } },
+  );
+}
+
+export async function deleteIncidentNote(
+  projectId: string,
+  noteId: string,
+): Promise<void> {
+  await apiClient.delete(
+    `/api/incident-internal-note/${encodeURIComponent(noteId)}`,
+    { headers: { tenantid: projectId } },
+  );
+}
+
+export async function updateIncidentPublicNote(
+  projectId: string,
+  noteId: string,
+  note: string,
+): Promise<void> {
+  await apiClient.put(
+    `/api/incident-public-note/${encodeURIComponent(noteId)}`,
+    { data: { note } },
+    { headers: { tenantid: projectId } },
+  );
+}
+
+export async function deleteIncidentPublicNote(
+  projectId: string,
+  noteId: string,
+): Promise<void> {
+  await apiClient.delete(
+    `/api/incident-public-note/${encodeURIComponent(noteId)}`,
+    { headers: { tenantid: projectId } },
+  );
+}

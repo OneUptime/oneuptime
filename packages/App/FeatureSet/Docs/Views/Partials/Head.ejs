@@ -80,7 +80,7 @@
     })();
 </script>
 <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#0a0d14" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#09090b" media="(prefers-color-scheme: dark)">
 <!-- Shown above a diagram the page could not draw; read by the diagram script below. -->
 <meta name="oneuptime-docs-diagram-not-drawn" content="<%= t('ui.diagramNotDrawn') %>">
 <link rel="preload" href="/docs/static/fonts/InterVariable.woff2" as="font" type="font/woff2" crossorigin>
@@ -115,8 +115,8 @@
      * the first paint is already the right theme at the right size — the
      * stylesheet below only refines it.
      */
-    :root { --docs-boot-bg: #ffffff; --docs-boot-fg: #384456; }
-    html.dark { --docs-boot-bg: #0a0d14; --docs-boot-fg: #c3cbd9; }
+    :root { --docs-boot-bg: #ffffff; --docs-boot-fg: #334155; }
+    html.dark { --docs-boot-bg: #0b0f19; --docs-boot-fg: #cbd5e1; }
     html { background-color: var(--docs-boot-bg); }
     body {
         margin: 0;
@@ -211,7 +211,7 @@ var metaDescription = typeof pageDescription !== 'undefined' && pageDescription 
 <meta name="twitter:title" content="<%= typeof link !== 'undefined' && link && link.title ? link.title : t('ui.metaTitleDefault') %>">
 <meta name="twitter:description" content="<%= metaDescription %>">
 <link rel="icon" href="/favicon.ico" type="image/x-icon" sizes="16x16">
-<link rel="stylesheet" href="/oneuptime-assets/highlight/styles/vs2015.min.css">
+<link rel="stylesheet" href="/oneuptime-assets/highlight/styles/github-dark.min.css">
 <script src="/oneuptime-assets/highlight/highlight.min.js" defer></script>
 <script>
     /*
@@ -238,12 +238,80 @@ var metaDescription = typeof pageDescription !== 'undefined' && pageDescription 
             'xml': 'xml', 'yaml': 'yaml', 'yml': 'yaml'
         };
 
+        var inlineLangMap = {
+            'hcl': 'hcl', 'terraform': 'hcl', 'tf': 'hcl',
+            'markdown': 'markdown', 'md': 'markdown'
+        };
+
+        function registerHclLanguage() {
+            if (typeof hljs === 'undefined' || hljs.getLanguage('hcl')) {
+                return;
+            }
+            hljs.registerLanguage('hcl', function (h) {
+                var interp = {
+                    className: 'subst',
+                    begin: '\\$\\{',
+                    end: '\\}',
+                    contains: [h.QUOTE_STRING_MODE, h.C_NUMBER_MODE]
+                };
+                var str = {
+                    className: 'string',
+                    begin: '"',
+                    end: '"',
+                    illegal: '\\n',
+                    contains: [h.BACKSLASH_ESCAPE, interp]
+                };
+                var heredoc = {
+                    className: 'string',
+                    begin: '<<-?(?:EOF|EOT|JSON|YAML|HCL|TEXT)\\b',
+                    end: '^\\s*(?:EOF|EOT|JSON|YAML|HCL|TEXT)\\b',
+                    contains: [interp]
+                };
+                return {
+                    name: 'HCL',
+                    aliases: ['terraform', 'tf'],
+                    keywords: {
+                        keyword: 'resource data variable output locals module provider terraform required_providers required_version backend lifecycle dynamic moved import check removed for in if',
+                        literal: 'true false null',
+                        built_in: 'var local path each count self module data'
+                    },
+                    contains: [
+                        h.HASH_COMMENT_MODE,
+                        h.C_LINE_COMMENT_MODE,
+                        h.C_BLOCK_COMMENT_MODE,
+                        heredoc,
+                        str,
+                        { className: 'attr', begin: '\\b[A-Za-z_][A-Za-z0-9_-]*(?=\\s*=[^=])' },
+                        { className: 'title function_', begin: '\\b[a-z_][a-z0-9_]*(?=\\()' },
+                        h.C_NUMBER_MODE
+                    ]
+                };
+            });
+        }
+
+        function resolveLanguage(raw) {
+            return langMap[raw] || inlineLangMap[raw] || null;
+        }
+
         var blocks = document.querySelectorAll('.docs-code pre code[class*="language-"]');
         var needed = {};
+        var hasHighlightable = false;
         blocks.forEach(function (el) {
             var match = el.className.match(/language-([\w-]+)/);
-            if (match && langMap[match[1]]) {
-                needed[langMap[match[1]]] = true;
+            if (!match) {
+                return;
+            }
+            var mapped = resolveLanguage(match[1]);
+            if (!mapped) {
+                return;
+            }
+            hasHighlightable = true;
+            if (mapped === 'hcl') {
+                registerHclLanguage();
+                return;
+            }
+            if (langMap[match[1]] && (typeof hljs === 'undefined' || !hljs.getLanguage(mapped))) {
+                needed[mapped] = true;
             }
         });
 
@@ -251,17 +319,23 @@ var metaDescription = typeof pageDescription !== 'undefined' && pageDescription 
             if (typeof hljs === 'undefined') {
                 return;
             }
+            registerHclLanguage();
             hljs.configure({ ignoreUnescapedHTML: true });
             blocks.forEach(function (el) {
                 var match = el.className.match(/language-([\w-]+)/);
-                if (match && langMap[match[1]] && hljs.getLanguage(langMap[match[1]])) {
+                var mapped = match ? resolveLanguage(match[1]) : null;
+                if (mapped && hljs.getLanguage(mapped)) {
                     hljs.highlightElement(el);
                 }
             });
         }
 
+        if (!hasHighlightable) {
+            return;
+        }
         var langs = Object.keys(needed);
         if (langs.length === 0) {
+            highlight();
             return;
         }
         var loaded = 0;
@@ -369,13 +443,114 @@ var metaDescription = typeof pageDescription !== 'undefined' && pageDescription 
          */
         const MIN_DIAGRAM_SCALE = 3 / 4;
 
+        /*
+         * Diagrams in the docs' own colours (Static/css/style.css), not
+         * mermaid's stock yellow and lavender: boxes in the accent's soft
+         * tint, lines and frames in the page's greys, and labels on the
+         * diagram box's own background (--docs-bg-raised), so a label sits
+         * on its line without a grey patch around it. Set in the page's
+         * font, which mermaid measures every label in.
+         */
+        const DIAGRAM_FONT = 'Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+        const DIAGRAM_COLOURS = {
+            light: {
+                darkMode: false,
+                fontFamily: DIAGRAM_FONT,
+                background: '#ffffff',
+                primaryColor: '#eef2ff',
+                primaryBorderColor: '#a5b4fc',
+                primaryTextColor: '#18181b',
+                secondaryColor: '#f4f4f5',
+                secondaryBorderColor: '#d4d4d8',
+                secondaryTextColor: '#27272a',
+                tertiaryColor: '#fafafa',
+                tertiaryBorderColor: '#e4e4e7',
+                tertiaryTextColor: '#27272a',
+                mainBkg: '#eef2ff',
+                nodeBorder: '#a5b4fc',
+                clusterBkg: '#fafafa',
+                clusterBorder: '#e4e4e7',
+                lineColor: '#a1a1aa',
+                textColor: '#3f3f46',
+                titleColor: '#18181b',
+                edgeLabelBackground: '#ffffff',
+                noteBkgColor: '#fffbeb',
+                noteBorderColor: '#fcd34d',
+                noteTextColor: '#3f3f46',
+                actorBkg: '#eef2ff',
+                actorBorder: '#a5b4fc',
+                actorTextColor: '#18181b',
+                actorLineColor: '#d4d4d8',
+                signalColor: '#71717a',
+                signalTextColor: '#27272a',
+                labelBoxBkgColor: '#f4f4f5',
+                labelBoxBorderColor: '#d4d4d8',
+                labelTextColor: '#27272a',
+                loopTextColor: '#3f3f46',
+                activationBkgColor: '#e0e7ff',
+                activationBorderColor: '#818cf8',
+                sequenceNumberColor: '#ffffff',
+            },
+            dark: {
+                darkMode: true,
+                fontFamily: DIAGRAM_FONT,
+                background: '#111115',
+                primaryColor: '#1e1b4b',
+                primaryBorderColor: '#6366f1',
+                primaryTextColor: '#f4f4f5',
+                secondaryColor: '#18181b',
+                secondaryBorderColor: '#3f3f46',
+                secondaryTextColor: '#e4e4e7',
+                tertiaryColor: '#16161b',
+                tertiaryBorderColor: '#27272e',
+                tertiaryTextColor: '#e4e4e7',
+                mainBkg: '#1e1b4b',
+                nodeBorder: '#6366f1',
+                clusterBkg: '#16161b',
+                clusterBorder: '#27272e',
+                lineColor: '#71717a',
+                textColor: '#d4d4d8',
+                titleColor: '#fafafa',
+                edgeLabelBackground: '#111115',
+                noteBkgColor: '#292218',
+                noteBorderColor: '#a16207',
+                noteTextColor: '#e4e4e7',
+                actorBkg: '#1e1b4b',
+                actorBorder: '#6366f1',
+                actorTextColor: '#f4f4f5',
+                actorLineColor: '#3f3f46',
+                signalColor: '#a1a1aa',
+                signalTextColor: '#e4e4e7',
+                labelBoxBkgColor: '#18181b',
+                labelBoxBorderColor: '#3f3f46',
+                labelTextColor: '#e4e4e7',
+                loopTextColor: '#d4d4d8',
+                activationBkgColor: '#312e81',
+                activationBorderColor: '#6366f1',
+                sequenceNumberColor: '#09090b',
+            },
+        };
+
         const draw = async () => {
             const thisDraw = ++latestDraw;
+            /*
+             * mermaid sizes each box to its label as the label measures when
+             * it draws: measured in a fallback font while Inter is still on
+             * its way, a label would not fit its box once Inter arrived.
+             */
+            if (document.fonts && document.fonts.ready) {
+                await document.fonts.ready;
+                if (thisDraw !== latestDraw) {
+                    return;
+                }
+            }
+            const isDark = document.documentElement.classList.contains('dark');
             mermaid.initialize({
                 startOnLoad: false,
                 // The page says a diagram could not be drawn; mermaid draws no graphic for it.
                 suppressErrorRendering: true,
-                theme: document.documentElement.classList.contains('dark') ? 'dark' : 'default',
+                theme: 'base',
+                themeVariables: Object.assign({}, isDark ? DIAGRAM_COLOURS.dark : DIAGRAM_COLOURS.light),
                 /*
                  * Sequence diagrams laid out to fit the article's 590px column.
                  * mermaid's own spacing - a 50px margin on each side, 50px

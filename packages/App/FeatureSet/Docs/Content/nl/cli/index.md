@@ -124,8 +124,9 @@ Deze opties werken met elke opdracht, ervoor of erna:
 | `--api-key <key>` | De API-sleutel voor deze opdracht, in plaats van de opgeslagen |
 | `--url <url>` | Het adres van je OneUptime voor deze opdracht |
 | `--context <name>` | Een opgeslagen context voor deze opdracht, in plaats van de huidige |
-| `-o, --output <format>` | `table`, `json` of `wide`: zie [Uitvoerformaten](/docs/cli/output-formats) |
+| `-o, --output <format>` | `table`, `json` of `wide`, `yaml`: zie [Uitvoerformaten](/docs/cli/output-formats) |
 | `--json` | Hetzelfde als `-o json` |
+| `-q, --quiet` | Drukt alleen bron-ID's af, één per regel |
 | `--no-color` | Drukt af zonder kleuren |
 | `-V, --version` | Drukt de versie van de CLI af |
 | `-h, --help` | Toont de hulp van de opdracht |

@@ -32,7 +32,7 @@ Use um **login somente leitura**. Na visão geral ou em Bancos de dados, escolha
 
 - **O OneUptime conecta**: cole uma string de conexão. Ela é armazenada criptografada e nunca mais é exibida.
 - **Uma sonda na minha rede conecta**: escolha uma das sondas deste projeto e indique a variável de ambiente da sonda que contém a string de conexão (por exemplo \`ORDERS_DB_URL\`). A string de conexão nunca sai da sua rede. Atualize a sonda para a versão mais recente antes.
-- **Meu Database Agent conecta**: escolha o servidor de banco de dados ao lado do qual o Database Agent dele roda e informe o banco de dados a ler nesse servidor. O agente o lê com logins próprios, então nenhum é salvo no OneUptime. Ele lê PostgreSQL, MySQL e MariaDB assim que o responsável por ele define \`ONEUPTIME_DATA_OBSERVABILITY=true\` onde ele roda.
+- **Meu Database Agent conecta**: escolha o servidor de banco de dados ao lado do qual o Database Agent dele roda e informe o banco de dados a ler nesse servidor (ou deixe o nome do banco de dados vazio no MySQL e no MariaDB para acompanhar todos os bancos de dados que o login dele pode ler). O agente o lê com logins próprios, então nenhum é salvo no OneUptime. Ele lê PostgreSQL, MySQL e MariaDB assim que o responsável por ele define \`ONEUPTIME_DATA_OBSERVABILITY=true\` onde ele roda.
 
 Um banco de dados já conectado para a Segurança de dados também é vigiado.
 
@@ -54,7 +54,7 @@ GRANT CONNECT ON DATABASE orders TO oneuptime_reader;
 GRANT USAGE ON SCHEMA public TO oneuptime_reader;
 \`\`\`
 
-MySQL e MariaDB (\`performance_schema\` permite ao OneUptime ver as escritas entre coletas):
+MySQL e MariaDB (deixe o nome do banco de dados de fora e conceda permissões em \`*.*\` para acompanhar todos os bancos de dados que o login pode ler; \`performance_schema\` permite ao OneUptime ver as escritas entre coletas):
 
 \`\`\`sql
 CREATE USER 'oneuptime_reader'@'%' IDENTIFIED BY '...';

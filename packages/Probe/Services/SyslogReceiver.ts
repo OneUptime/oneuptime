@@ -7,7 +7,9 @@ import {
 import ProbeAPIRequest from "../Utils/ProbeAPIRequest";
 import SyslogStreamFramer from "../Utils/Syslog/SyslogStreamFramer";
 import URL from "Common/Types/API/URL";
+import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPMethod from "Common/Types/API/HTTPMethod";
+import HTTPResponse from "Common/Types/API/HTTPResponse";
 import { JSONObject } from "Common/Types/JSON";
 import SyslogMessage, {
   MAX_SYSLOG_RAW_LENGTH,
@@ -62,6 +64,14 @@ const MAX_BUFFERED_CHARACTERS: number = 32 * 1024 * 1024;
 
 // Give a stuck forward a bounded lifetime so isFlushing can never wedge.
 const FLUSH_REQUEST_TIMEOUT_MS: number = 30000;
+
+/*
+ * A forward that fails fast is sent again, twice, after waits of up to 2
+ * and then 4 seconds: OneUptime answers 503 when it could not store a
+ * batch, and refuses connections while it restarts, and neither lasts.
+ * flush() says why a forward that timed out is not sent again.
+ */
+const FLUSH_REQUEST_RETRIES: number = 2;
 
 /*
  * TCP connections held open at once, per address family. A device keeps
@@ -632,6 +642,14 @@ export default class SyslogReceiver {
           SyslogReceiver.bufferedCharacters = 0;
         }
 
+        /*
+         * A batch that still fails after its retries - an error answer, or
+         * no answer at all - is logged and dropped rather than re-buffered:
+         * syslog is lossy by design (most of it arrives over UDP, and the
+         * buffer already sheds its oldest messages under back-pressure), and
+         * re-queueing would grow memory without bound while the server is
+         * unreachable.
+         */
         try {
           /*
            * Build the URL from a fresh copy of PROBE_INGEST_URL — Route
@@ -643,23 +661,47 @@ export default class SyslogReceiver {
             PROBE_INGEST_URL.toString(),
           ).addRoute("/probe/syslog");
 
-          await API.fetch<JSONObject>({
-            method: HTTPMethod.POST,
-            url: ingestUrl,
-            data: {
-              ...ProbeAPIRequest.getDefaultRequestBody(),
-              syslogMessages: batch as unknown as Array<JSONObject>,
-            },
-            options: ProbeAPIRequest.getDefaultRequestOptions(ingestUrl, {
-              timeout: FLUSH_REQUEST_TIMEOUT_MS,
-            }),
-          });
-        } catch (err) {
+          const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
+            await API.fetch<JSONObject>({
+              method: HTTPMethod.POST,
+              url: ingestUrl,
+              data: {
+                ...ProbeAPIRequest.getDefaultRequestBody(),
+                syslogMessages: batch as unknown as Array<JSONObject>,
+              },
+              options: {
+                ...ProbeAPIRequest.getDefaultRequestOptions(ingestUrl, {
+                  timeout: FLUSH_REQUEST_TIMEOUT_MS,
+                }),
+                retries: FLUSH_REQUEST_RETRIES,
+                exponentialBackoff: true,
+                retryOnlyOnRetryableErrors: true,
+                /*
+                 * The retries get no more time, waits included, than one
+                 * attempt does. An attempt that timed out may have been
+                 * stored all the same - OneUptime stored the batch and was
+                 * slow to say so - and sending it again would store every
+                 * message in it twice. Such an attempt has used up the
+                 * budget by itself, so it is never sent again. A failure
+                 * that comes back fast - a 503, a connection refused while
+                 * OneUptime restarts - leaves nearly all of the budget, and
+                 * is retried. One that is slow to come back is not.
+                 */
+                totalTimeoutInMs: FLUSH_REQUEST_TIMEOUT_MS,
+              },
+            });
+
           /*
-           * Drop the failed batch rather than re-buffering it — syslog is
-           * lossy by design (UDP) and re-queueing would grow memory without
-           * bound while the server is unreachable.
+           * An error answer is returned, not thrown: OneUptime did not
+           * store the batch. Before this was checked, a 503 passed for a
+           * stored batch and its messages were lost without a word.
            */
+          if (response instanceof HTTPErrorResponse) {
+            logger.error(
+              `Syslog receiver failed to forward a batch of ${batch.length} message(s): OneUptime answered HTTP ${response.statusCode}${response.message ? ` - ${response.message}` : ""}.`,
+            );
+          }
+        } catch (err) {
           logger.error(
             `Syslog receiver failed to forward a batch of ${batch.length} message(s): ${err}`,
           );

@@ -1,6 +1,10 @@
 import * as Crypto from "expo-crypto";
 import { decodeBase64Url } from "../utils/jwt";
-import { passkeyServerOrigin } from "./request";
+import {
+  passkeyServerOrigin,
+  passkeyServerTarget,
+  type PasskeyServerTarget,
+} from "./request";
 
 /*
  * SETTING UP A PASSKEY WHEN SIGN-IN REQUIRES A SECOND STEP (issue #9817).
@@ -63,6 +67,7 @@ const NOT_VERIFIED_MESSAGE: string =
 
 export interface PasskeyEnrolmentRequest {
   serverOrigin: string;
+  serverBaseUrl?: string;
   state: string;
   url: string;
 }
@@ -133,7 +138,8 @@ export async function createPasskeyEnrolmentRequest(
   serverUrl: string,
   handOffId: string,
 ): Promise<PasskeyEnrolmentRequest> {
-  const serverOrigin: string = passkeyServerOrigin(serverUrl);
+  const { serverOrigin, serverBaseUrl }: PasskeyServerTarget =
+    passkeyServerTarget(serverUrl);
 
   if (HAND_OFF_ID_PATTERN.exec(handOffId)?.[0] !== handOffId) {
     throw new Error(
@@ -145,8 +151,9 @@ export async function createPasskeyEnrolmentRequest(
 
   return {
     serverOrigin,
+    serverBaseUrl,
     state,
-    url: `${serverOrigin}${PASSKEY_ENROLMENT_PAGE_PATH}#handOff=${handOffId}&state=${state}`,
+    url: `${serverBaseUrl}${PASSKEY_ENROLMENT_PAGE_PATH}#handOff=${handOffId}&state=${state}`,
   };
 }
 

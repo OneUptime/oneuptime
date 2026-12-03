@@ -4,6 +4,7 @@ import { StatusAPIOptions } from "../API/StatusAPI";
 import {
   AppVersion,
   EncryptionSecretWarning,
+  getEnvironmentConfigWarnings,
   GoogleTagManagerEnabled,
   TrustedProxyHops,
 } from "../EnvironmentConfig";
@@ -469,6 +470,10 @@ const init: InitFunction = async (
     if (EncryptionSecretWarning) {
       logger.warn(EncryptionSecretWarning);
     }
+  }
+
+  for (const configWarning of getEnvironmentConfigWarnings()) {
+    logger.warn(configWarning.message);
   }
 
   await Express.launchApplication(appName, port);

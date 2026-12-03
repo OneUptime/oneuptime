@@ -33,7 +33,7 @@ Under **Kom igång med din runbook** väljer du typen för det första steget; u
 
 ### Ordna stegen
 
-Steg körs **i ordning**. Du ändrar ordningen genom att dra ett steg i handtaget till vänster i dess rubrik; med tangentbordet sätter du fokus på handtaget, trycker på blanksteg, flyttar steget med piltangenterna och trycker på blanksteg igen.
+Steg körs **i ordning**. Du ändrar ordningen med knapparna **Flytta upp** och **Flytta ned** i ett stegs rubrik eller genom att dra ett steg i handtaget till vänster i dess rubrik; med tangentbordet sätter du fokus på handtaget, trycker på blanksteg, flyttar steget med piltangenterna och trycker på blanksteg igen.
 
 ### Spara stegen
 

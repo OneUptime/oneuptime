@@ -32,18 +32,40 @@ interface SlotWaiter {
   resolve: (taken: number) => void;
 }
 
+export interface MonitorCheckSlotsOptions {
+  /*
+   * Optional upper bound on queued waiters (#12027). When reached, additional
+   * reservations that cannot be satisfied immediately are rejected instead of
+   * growing memory without bound.
+   */
+  maxWaiters?: number | undefined;
+}
+
 export default class MonitorCheckSlots {
   private readonly capacity: number;
+  private readonly maxWaiters: number | null;
   private inUse: number = 0;
+  private rejectedWaiters: number = 0;
   private readonly waiters: Array<SlotWaiter> = [];
 
-  public constructor(capacity: number) {
+  public constructor(
+    capacity: number,
+    options?: MonitorCheckSlotsOptions | undefined,
+  ) {
     this.capacity = Math.max(1, Math.floor(capacity) || 1);
+    this.maxWaiters =
+      options?.maxWaiters !== undefined && Number.isFinite(options.maxWaiters)
+        ? Math.max(0, Math.floor(options.maxWaiters))
+        : null;
   }
 
   // The most checks that run at once.
   public getCapacity(): number {
     return this.capacity;
+  }
+
+  public getMaxWaiters(): number | null {
+    return this.maxWaiters;
   }
 
   // The checks running now, and the room reserved for monitors being fetched.
@@ -60,12 +82,37 @@ export default class MonitorCheckSlots {
     return this.waiters.length;
   }
 
+  // Reservations refused because the bounded waiter queue was already full.
+  public getRejectedCount(): number {
+    return this.rejectedWaiters;
+  }
+
+  public isWaiterQueueFull(): boolean {
+    return this.maxWaiters !== null && this.waiters.length >= this.maxWaiters;
+  }
+
+  public hasReserveCapacity(atLeast: number = 1): boolean {
+    const enough: number = Math.min(
+      this.capacity,
+      Math.max(1, Math.floor(atLeast) || 1),
+    );
+
+    if (this.waiters.length === 0 && this.getFree() >= enough) {
+      return true;
+    }
+
+    return !this.isWaiterQueueFull();
+  }
+
   /*
-   * Waits for room, then takes up to `want` slots - at least `atLeast` of
-   * them, and never more than are free - and says how many it took. Resolves
-   * at once when that much is free and nobody asked first.
+   * Non-throwing bounded reservation: returns a Promise<number> when room is
+   * free or the waiter queue still has capacity, or null immediately when the
+   * bounded waiter queue is full (incrementing getRejectedCount()).
    */
-  public reserve(want: number, atLeast: number = want): Promise<number> {
+  public tryReserve(
+    want: number,
+    atLeast: number = want,
+  ): Promise<number> | null {
     const wanted: number = Math.max(1, Math.floor(want) || 1);
     const enough: number = Math.min(
       wanted,
@@ -79,9 +126,30 @@ export default class MonitorCheckSlots {
       return Promise.resolve(taken);
     }
 
+    if (this.isWaiterQueueFull()) {
+      this.rejectedWaiters++;
+      return null;
+    }
+
     return new Promise<number>((resolve: (taken: number) => void) => {
       this.waiters.push({ want: wanted, atLeast: enough, resolve: resolve });
     });
+  }
+
+  /*
+   * Waits for room, then takes up to `want` slots - at least `atLeast` of
+   * them, and never more than are free - and says how many it took. Resolves
+   * at once when that much is free and nobody asked first, or resolves 0 when
+   * `maxWaiters` is set and the waiter queue is full.
+   */
+  public reserve(want: number, atLeast: number = want): Promise<number> {
+    const reservation: Promise<number> | null = this.tryReserve(want, atLeast);
+
+    if (reservation === null) {
+      return Promise.resolve(0);
+    }
+
+    return reservation;
   }
 
   /*
@@ -126,6 +194,7 @@ export default class MonitorCheckSlots {
    */
   public reset(): void {
     this.inUse = 0;
+    this.rejectedWaiters = 0;
 
     for (const waiter of this.waiters.splice(0)) {
       waiter.resolve(0);
@@ -141,7 +210,9 @@ export enum MonitorCheckLane {
 /*
  * Splits probe check concurrency into a lightweight lane (HTTP/API/Ping/Port/DNS/etc.)
  * and a dedicated synthetic lane (Playwright browser checks) so slow browser
- * scripts can never starve fast lightweight checks (#11745).
+ * scripts can never starve fast lightweight checks (#11745). The synthetic lane
+ * enforces a bounded waiter queue cap (#12027) so synthetic backlogs never pile
+ * up unboundedly in probe memory.
  */
 export class SplitMonitorCheckSlots {
   public readonly lightweight: MonitorCheckSlots;
@@ -150,9 +221,21 @@ export class SplitMonitorCheckSlots {
   public constructor(data: {
     lightweightCapacity: number;
     syntheticCapacity: number;
+    syntheticMaxWaiters?: number | undefined;
   }) {
+    const syntheticCapacity: number = Math.max(
+      1,
+      Math.floor(data.syntheticCapacity) || 1,
+    );
+    const syntheticMaxWaiters: number =
+      data.syntheticMaxWaiters !== undefined
+        ? Math.max(0, Math.floor(data.syntheticMaxWaiters))
+        : Math.max(4, syntheticCapacity * 4);
+
     this.lightweight = new MonitorCheckSlots(data.lightweightCapacity);
-    this.synthetic = new MonitorCheckSlots(data.syntheticCapacity);
+    this.synthetic = new MonitorCheckSlots(syntheticCapacity, {
+      maxWaiters: syntheticMaxWaiters,
+    });
   }
 
   public static laneForMonitorType(
@@ -167,6 +250,18 @@ export class SplitMonitorCheckSlots {
     return lane === MonitorCheckLane.Synthetic
       ? this.synthetic
       : this.lightweight;
+  }
+
+  public getSyntheticWaiterCount(): number {
+    return this.synthetic.getWaiting();
+  }
+
+  public getSyntheticRejectedCount(): number {
+    return this.synthetic.getRejectedCount();
+  }
+
+  public isSyntheticSaturated(): boolean {
+    return !this.synthetic.hasReserveCapacity(1);
   }
 
   public reset(): void {

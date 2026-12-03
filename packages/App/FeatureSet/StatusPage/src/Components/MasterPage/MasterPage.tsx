@@ -25,6 +25,10 @@ import Banner from "../Banner/Banner";
 import Footer from "../Footer/Footer";
 import Header from "../Header/Header";
 import NavBar from "../NavBar/NavBar";
+import {
+  getAllSubscribePages,
+  getFirstEnabledSubscribePage,
+} from "../../Pages/Subscribe/FirstEnabledSubscribeChannel";
 import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
@@ -498,6 +502,44 @@ const DashboardMasterPage: FunctionComponent<ComponentProps> = (
       "statusPage.coverImageFile",
     ) as BaseModel) || undefined;
 
+  let subscribeRoute: Route | undefined = undefined;
+  let isOnSubscribePage: boolean = false;
+
+  if (
+    statusPage?.showSubscriberPageOnStatusPage &&
+    (props.enableEmailSubscribers ||
+      props.enableSMSSubscribers ||
+      props.enableSlackSubscribers ||
+      props.enableMicrosoftTeamsSubscribers ||
+      props.enableWebhookSubscribers)
+  ) {
+    const firstEnabledSubscribePage: PageMap | null =
+      getFirstEnabledSubscribePage({
+        channels: {
+          enableEmailSubscribers: props.enableEmailSubscribers,
+          enableSMSSubscribers: props.enableSMSSubscribers,
+          enableSlackSubscribers: props.enableSlackSubscribers,
+          enableMicrosoftTeamsSubscribers:
+            props.enableMicrosoftTeamsSubscribers,
+          enableWebhookSubscribers: props.enableWebhookSubscribers,
+        },
+        isPreview: props.isPreview,
+      });
+
+    if (firstEnabledSubscribePage) {
+      subscribeRoute = RouteUtil.populateRouteParams(
+        RouteMap[firstEnabledSubscribePage] as Route,
+      );
+      isOnSubscribePage = getAllSubscribePages(props.isPreview).some(
+        (page: PageMap): boolean => {
+          return Navigation.isOnThisPage(
+            RouteUtil.populateRouteParams(RouteMap[page] as Route),
+          );
+        },
+      );
+    }
+  }
+
   return (
     <div className="status-page-shell flex min-h-screen flex-col">
       <a
@@ -525,6 +567,8 @@ const DashboardMasterPage: FunctionComponent<ComponentProps> = (
               }
               name={publicName}
               overviewRoute={overviewRoute}
+              subscribeRoute={subscribeRoute}
+              isOnSubscribePage={isOnSubscribePage}
               links={links}
               onLogoClicked={() => {
                 Navigation.navigate(overviewRoute);
@@ -592,8 +636,7 @@ const DashboardMasterPage: FunctionComponent<ComponentProps> = (
               isPrivateStatusPage={props.isPrivateStatusPage}
               isPreview={props.isPreview}
               className="status-page-footer-band mt-auto w-full border-t border-gray-200 bg-white"
-              innerClassName="mx-auto w-full max-w-5xl gap-4 px-4 py-6 sm:px-6 md:flex md:items-center md:justify-between"
-              copyrightClassName="mt-5 md:order-1 md:mt-0"
+              innerClassName="mx-auto w-full max-w-5xl px-4 py-7 sm:px-6 sm:py-8"
               copyright={
                 (JSONFunctions.getJSONValueInPath(
                   masterPageData || {},

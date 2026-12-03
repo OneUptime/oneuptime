@@ -1,9 +1,10 @@
 import AcmeWriteCertificatesJob from "./Jobs/AcmeWriteCertificates";
 import WriteCustomCertsToDiskJob from "./Jobs/WriteCustomCertsToDisk";
 import WriteServerCertToDiskJob from "./Jobs/WriteServerCertToDisk";
+import CertificateSync from "./Utils/CertificateSync";
+import NginxHealthCheck from "./Utils/NginxHealthCheck";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import PostgresAppInstance from "Common/Server/Infrastructure/PostgresDatabase";
-import InfrastructureStatus from "Common/Server/Infrastructure/Status";
 import logger from "Common/Server/Utils/Logger";
 import App from "Common/Server/Utils/StartServer";
 import Telemetry from "Common/Server/Utils/Telemetry";
@@ -23,13 +24,19 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
       serviceName: APP_NAME,
     });
     const readyCheck: PromiseVoidFunction = async (): Promise<void> => {
-      // Ready only while Postgres, which the certificate jobs read, is reachable.
-      return await InfrastructureStatus.checkStatusWithRetry({
-        checkClickhouseStatus: false,
-        checkPostgresStatus: true,
-        checkRedisStatus: false,
-        retryCount: 3,
-      });
+      /*
+       * Decoupled from PostgreSQL (issue #12032): nginx continues proxying
+       * traffic and serving TLS certificates from disk while Postgres is
+       * down or refuses a rotated password, so the database must never
+       * eject the entire ingress tier from the LoadBalancer. Certificate
+       * sync jobs retry Postgres on their own schedule.
+       *
+       * What readiness does wait for is the certificates' first copy to
+       * disk: a new pod starts without them, and serves no custom domain
+       * until it has them. See CertificateSync.
+       */
+      await NginxHealthCheck.checkLocalNginxReady();
+      CertificateSync.assertFirstCopyDone();
     };
 
     // init the app

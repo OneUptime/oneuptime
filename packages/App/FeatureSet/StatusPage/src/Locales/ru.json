@@ -586,5 +586,12 @@
   "The {{itemName}} was not created.": "Не удалось создать: {{itemName}}.",
   "The {{itemName}} was not saved.": "Не удалось сохранить: {{itemName}}.",
   "The {{itemName}} could not be loaded.": "Не удалось загрузить: {{itemName}}.",
-  "Page Did Not Load": "Страница не загрузилась"
+  "Page Did Not Load": "Страница не загрузилась",
+  "Show password": "Показать пароль",
+  "Hide password": "Скрыть пароль",
+  "Video": "Видео",
+  "Unable to play video.": "Не удалось воспроизвести видео.",
+  "Open video": "Открыть видео",
+  "[video: {{alt}}]": "[видео: {{alt}}]",
+  "[video]": "[видео]"
 }

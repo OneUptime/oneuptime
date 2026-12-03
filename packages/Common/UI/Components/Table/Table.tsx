@@ -95,6 +95,12 @@ import SizedColumnsStyle, {
   SizedColumn,
 } from "./ColumnResize/SizedColumnsStyle";
 import FieldType from "../Types/FieldType";
+import { ROW_CONTROL_SELECTOR } from "./RowClick";
+import { LAYERED_POPOVER_CLASS_NAME } from "../Tooltip/LayeredPopover";
+import {
+  hasOpenModalDialog,
+  isTextEntryTarget,
+} from "../../Utils/GlobalKeyboardShortcut";
 import SortOrder from "../../../Types/BaseDatabase/SortOrder";
 import GenericObject from "../../../Types/GenericObject";
 import IconProp from "../../../Types/Icon/IconProp";
@@ -139,6 +145,166 @@ export interface BulkActionProps<T extends GenericObject> {
  */
 export const DRAG_HANDLE_USAGE_INSTRUCTIONS: string =
   "Press Space to pick up this row. Use the arrow keys to move it, Space to drop it, or Escape to put it back.";
+
+const TABLE_ENTER_INTERACTIVE_SELECTOR: string = `${ROW_CONTROL_SELECTOR}, [role='option'], [role='combobox']`;
+
+interface TableKeyboardEntry {
+  regionRef: React.RefObject<HTMLDivElement>;
+  canHandleRef: React.MutableRefObject<boolean>;
+  handleKeyDownRef: React.MutableRefObject<(event: KeyboardEvent) => boolean>;
+}
+
+const activeKeyboardTables: Array<TableKeyboardEntry> = [];
+
+function isTableElementHidden(element: HTMLElement): boolean {
+  if (!element.isConnected) {
+    return true;
+  }
+
+  if (element.closest("[hidden]") !== null) {
+    return true;
+  }
+
+  if (typeof window !== "undefined" && window.getComputedStyle) {
+    const style: CSSStyleDeclaration = window.getComputedStyle(element);
+
+    if (style.display === "none" || style.visibility === "hidden") {
+      return true;
+    }
+  }
+
+  if (
+    typeof element.checkVisibility === "function" &&
+    !element.checkVisibility()
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+function hasOpenPopoverOrMenu(doc: Document): boolean {
+  return (
+    doc.querySelector(
+      `.${LAYERED_POPOVER_CLASS_NAME}, [role="menu"], [role="listbox"]`,
+    ) !== null
+  );
+}
+
+function pickKeyboardTableEntry(
+  event: KeyboardEvent,
+): TableKeyboardEntry | null {
+  if (activeKeyboardTables.length === 0) {
+    return null;
+  }
+
+  if (hasOpenModalDialog(document) || hasOpenPopoverOrMenu(document)) {
+    return null;
+  }
+
+  const openDialogs: Array<Element> = Array.from(
+    document.querySelectorAll('[role="dialog"]'),
+  );
+
+  // Escape belongs to an open non-modal dialog (e.g. SideOver) before a table.
+  if (event.key === "Escape" && openDialogs.length > 0) {
+    return null;
+  }
+
+  const activeElement: Element | null = document.activeElement;
+  const viewportHeight: number =
+    typeof window !== "undefined"
+      ? window.innerHeight || document.documentElement.clientHeight || 0
+      : 0;
+  const viewportWidth: number =
+    typeof window !== "undefined"
+      ? window.innerWidth || document.documentElement.clientWidth || 0
+      : 0;
+
+  let bestEntry: TableKeyboardEntry | null = null;
+  let bestTier: number = Number.POSITIVE_INFINITY;
+  let bestDistance: number = Number.POSITIVE_INFINITY;
+
+  for (const entry of activeKeyboardTables) {
+    if (!entry.canHandleRef.current) {
+      continue;
+    }
+
+    const region: HTMLDivElement | null = entry.regionRef.current;
+
+    if (!region || isTableElementHidden(region)) {
+      continue;
+    }
+
+    // Background tables stand down while a non-modal drawer is open over them.
+    if (
+      openDialogs.length > 0 &&
+      !openDialogs.some((dialog: Element): boolean => {
+        return dialog.contains(region);
+      })
+    ) {
+      continue;
+    }
+
+    if (activeElement && region.contains(activeElement)) {
+      return entry;
+    }
+
+    const rect: DOMRect = region.getBoundingClientRect();
+    const hasLayout: boolean =
+      rect.width > 0 || rect.height > 0 || rect.top !== 0 || rect.bottom !== 0;
+
+    if (hasLayout && viewportHeight > 0 && viewportWidth > 0) {
+      const isInViewport: boolean =
+        rect.bottom > 0 &&
+        rect.top < viewportHeight &&
+        rect.right > 0 &&
+        rect.left < viewportWidth;
+      const tier: number = isInViewport ? 0 : 1;
+      const distance: number = isInViewport
+        ? Math.max(0, rect.top)
+        : rect.bottom <= 0
+          ? -rect.bottom
+          : rect.top - viewportHeight;
+
+      if (tier < bestTier || (tier === bestTier && distance < bestDistance)) {
+        bestEntry = entry;
+        bestTier = tier;
+        bestDistance = distance;
+      }
+
+      continue;
+    }
+
+    if (2 < bestTier) {
+      bestEntry = entry;
+      bestTier = 2;
+      bestDistance = 0;
+    }
+  }
+
+  return bestEntry;
+}
+
+function handleTableKeyboardNavigation(event: KeyboardEvent): void {
+  if (
+    event.key !== "j" &&
+    event.key !== "k" &&
+    event.key !== "x" &&
+    event.key !== "Enter" &&
+    event.key !== "Escape"
+  ) {
+    return;
+  }
+
+  const entry: TableKeyboardEntry | null = pickKeyboardTableEntry(event);
+
+  if (!entry) {
+    return;
+  }
+
+  entry.handleKeyDownRef.current(event);
+}
 
 export interface ComponentProps<T extends GenericObject> {
   data: Array<T>;
@@ -378,6 +544,14 @@ const Table: TableFunction = <T extends GenericObject>(
     Boolean(props.enableDragAndDrop),
   );
   const [bulkSelectedItems, setBulkSelectedItems] = useState<Array<T>>([]);
+  /*
+   * Last bulk checkbox index toggled by the reader, used as the anchor for
+   * Shift+Click range selection, plus the keyboard-active row index (j/k).
+   */
+  const lastBulkAnchorIndexRef: React.MutableRefObject<number | null> = useRef<
+    number | null
+  >(null);
+  const [activeRowIndex, setActiveRowIndex] = useState<number | null>(null);
 
   /*
    * What the rows' actions have open - an action's question, an error, the
@@ -486,9 +660,51 @@ const Table: TableFunction = <T extends GenericObject>(
        */
       if (props.bulkSelectedItems.length === 0) {
         setIsAllItemsSelected(false);
+        lastBulkAnchorIndexRef.current = null;
       }
     }
   }, [props.bulkSelectedItems]);
+
+  const activeRowIndexRef: React.MutableRefObject<number | null> = useRef<
+    number | null
+  >(activeRowIndex);
+  activeRowIndexRef.current = activeRowIndex;
+
+  useEffect(() => {
+    lastBulkAnchorIndexRef.current = null;
+
+    const current: number | null = activeRowIndexRef.current;
+
+    if (current === null) {
+      return;
+    }
+
+    const next: number | null =
+      props.data.length === 0 ? null : Math.min(current, props.data.length - 1);
+
+    if (next !== current) {
+      setActiveRowIndex(next);
+    }
+  }, [props.data]);
+
+  useEffect(() => {
+    if (activeRowIndexRef.current !== null) {
+      setActiveRowIndex(null);
+    }
+  }, [props.currentPageNumber]);
+
+  useEffect(() => {
+    if (activeRowIndex === null) {
+      return;
+    }
+
+    const activeRowEl: HTMLElement | null =
+      regionRef.current?.querySelector<HTMLElement>(
+        '[data-active-row="true"]',
+      ) || null;
+
+    activeRowEl?.scrollIntoView?.({ block: "nearest" });
+  }, [activeRowIndex]);
 
   /*
    * The columns drawn here: folded (TableFit), every one but those marked
@@ -1085,6 +1301,142 @@ const Table: TableFunction = <T extends GenericObject>(
     );
   };
 
+  const isSameBulkItem: (a: T, b: T) => boolean = (a: T, b: T): boolean => {
+    const matchBy: keyof T | undefined = props.matchBulkSelectedItemByField;
+
+    if (matchBy !== undefined) {
+      return a[matchBy]?.toString() === b[matchBy]?.toString();
+    }
+
+    return a === b;
+  };
+
+  const applyBulkSelectionChange: (
+    item: T,
+    shouldSelect: boolean,
+    options?: {
+      shiftKey?: boolean | undefined;
+      rowIndex?: number | undefined;
+    },
+  ) => void = (
+    item: T,
+    shouldSelect: boolean,
+    options?: {
+      shiftKey?: boolean | undefined;
+      rowIndex?: number | undefined;
+    },
+  ): void => {
+    const rowIndex: number =
+      options?.rowIndex !== undefined
+        ? options.rowIndex
+        : props.data.indexOf(item);
+    const anchorIndex: number | null = lastBulkAnchorIndexRef.current;
+
+    let targetItems: Array<T> = [item];
+
+    if (
+      options?.shiftKey &&
+      anchorIndex !== null &&
+      rowIndex >= 0 &&
+      anchorIndex >= 0 &&
+      anchorIndex < props.data.length
+    ) {
+      const start: number = Math.min(anchorIndex, rowIndex);
+      const end: number = Math.max(anchorIndex, rowIndex);
+
+      targetItems = props.data
+        .slice(start, end + 1)
+        .filter((candidate: T): boolean => {
+          return props.isItemSelectable
+            ? props.isItemSelectable(candidate)
+            : true;
+        });
+    } else if (props.isItemSelectable && !props.isItemSelectable(item)) {
+      targetItems = [];
+    }
+
+    if (rowIndex >= 0) {
+      lastBulkAnchorIndexRef.current = rowIndex;
+    }
+
+    if (targetItems.length === 0) {
+      return;
+    }
+
+    if (shouldSelect) {
+      const itemsToAdd: Array<T> = targetItems.filter(
+        (candidate: T): boolean => {
+          return !bulkSelectedItems.some((selected: T): boolean => {
+            return isSameBulkItem(selected, candidate);
+          });
+        },
+      );
+
+      if (itemsToAdd.length === 0) {
+        return;
+      }
+
+      setBulkSelectedItems((current: Array<T>): Array<T> => {
+        const next: Array<T> = [...current];
+
+        for (const toAdd of itemsToAdd) {
+          if (
+            !next.some((selected: T): boolean => {
+              return isSameBulkItem(selected, toAdd);
+            })
+          ) {
+            next.push(toAdd);
+          }
+        }
+
+        return next;
+      });
+
+      for (const toAdd of itemsToAdd) {
+        props.onBulkSelectedItemAdded?.(toAdd);
+      }
+
+      return;
+    }
+
+    const itemsToRemove: Array<T> = targetItems.filter(
+      (candidate: T): boolean => {
+        return bulkSelectedItems.some((selected: T): boolean => {
+          return isSameBulkItem(selected, candidate);
+        });
+      },
+    );
+
+    if (itemsToRemove.length === 0) {
+      return;
+    }
+
+    if (props.matchBulkSelectedItemByField !== undefined) {
+      /*
+       * Rebuild rather than splice: this array is the parent's state
+       * array by reference (see the sync effect above), so mutating it
+       * in place edits React state behind React's back.
+       */
+      setBulkSelectedItems((current: Array<T>): Array<T> => {
+        return current.filter((selected: T): boolean => {
+          return !itemsToRemove.some((toRemove: T): boolean => {
+            return isSameBulkItem(selected, toRemove);
+          });
+        });
+      });
+    } else {
+      setBulkSelectedItems((current: Array<T>): Array<T> => {
+        return current.filter((selected: T): boolean => {
+          return !itemsToRemove.includes(selected);
+        });
+      });
+    }
+
+    for (const toRemove of itemsToRemove) {
+      props.onBulkSelectedItemRemoved?.(toRemove);
+    }
+  };
+
   const getTablebody: GetReactElementFunction = (): ReactElement => {
     if (isFirstPageLoading) {
       return (
@@ -1138,34 +1490,26 @@ const Table: TableFunction = <T extends GenericObject>(
         isBulkActionsEnabled={isBulkActionsEnabled}
         isOverflowing={scrollState.isOverflowing}
         hasEndFiller={hasEndFiller}
-        onItemSelected={(item: T) => {
-          // set bulk selected items.
-          setBulkSelectedItems([...bulkSelectedItems, item]);
-          props.onBulkSelectedItemAdded?.(item);
+        onItemSelected={(
+          item: T,
+          options?: {
+            shiftKey?: boolean | undefined;
+            rowIndex?: number | undefined;
+          },
+        ) => {
+          applyBulkSelectionChange(item, true, options);
         }}
-        onItemDeselected={(item: T) => {
-          // set bulk selected items.
-          if (props.matchBulkSelectedItemByField === undefined) {
-            return;
-          }
-
-          /*
-           * Rebuild rather than splice: this array is the parent's state
-           * array by reference (see the sync effect above), so mutating it
-           * in place edits React state behind React's back.
-           */
-          setBulkSelectedItems(
-            bulkSelectedItems.filter((x: T) => {
-              return (
-                x[props.matchBulkSelectedItemByField!]?.toString() !==
-                item[props.matchBulkSelectedItemByField!]?.toString()
-              );
-            }),
-          );
-
-          props.onBulkSelectedItemRemoved?.(item);
+        onItemDeselected={(
+          item: T,
+          options?: {
+            shiftKey?: boolean | undefined;
+            rowIndex?: number | undefined;
+          },
+        ) => {
+          applyBulkSelectionChange(item, false, options);
         }}
         selectedItems={bulkSelectedItems}
+        activeRowIndex={activeRowIndex}
         matchBulkSelectedItemByField={props.matchBulkSelectedItemByField}
         isItemSelectable={props.isItemSelectable}
         itemNotSelectableReason={props.itemNotSelectableReason}
@@ -1274,6 +1618,8 @@ const Table: TableFunction = <T extends GenericObject>(
   // The select-all box's two moves, over rows and over cards alike.
   const onAllItemsDeselected: () => void = (): void => {
     setIsAllItemsSelected(false);
+    setBulkSelectedItems([]);
+    lastBulkAnchorIndexRef.current = null;
     props.onBulkClearAllItems?.();
   };
 
@@ -1282,6 +1628,209 @@ const Table: TableFunction = <T extends GenericObject>(
       props.onBulkSelectItemsOnCurrentPage();
     }
   };
+
+  /*
+   * Linear-style keyboard navigation (j/k active row, x bulk toggle, Enter
+   * open clickable row) and Escape to clear bulk selection (or active row).
+   * Shared via a registry so when multiple tables are mounted, only the
+   * focused or first visible in-viewport table responds.
+   */
+  const canHandleKeyboard: boolean =
+    (!isFirstPageLoading && !isLoadError && props.data.length > 0) ||
+    Boolean(isBulkActionsEnabled && bulkSelectedItems.length > 0);
+  const canHandleKeyboardRef: React.MutableRefObject<boolean> =
+    useRef<boolean>(canHandleKeyboard);
+  canHandleKeyboardRef.current = canHandleKeyboard;
+
+  const handleKeyboardNavigation: (event: KeyboardEvent) => boolean = (
+    event: KeyboardEvent,
+  ): boolean => {
+    const region: HTMLDivElement | null = regionRef.current;
+
+    if (
+      !region ||
+      event.defaultPrevented ||
+      event.isComposing ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.altKey
+    ) {
+      return false;
+    }
+
+    const isTextTarget: (target: EventTarget | null | undefined) => boolean = (
+      target: EventTarget | null | undefined,
+    ): boolean => {
+      if (
+        target instanceof HTMLInputElement &&
+        target.type === "checkbox" &&
+        region.contains(target)
+      ) {
+        return false;
+      }
+
+      return isTextEntryTarget(target);
+    };
+
+    if (isTextTarget(event.target) || isTextTarget(document.activeElement)) {
+      return false;
+    }
+
+    if (event.key === "Escape") {
+      if (isBulkActionsEnabled && bulkSelectedItems.length > 0) {
+        event.preventDefault();
+        onAllItemsDeselected();
+        return true;
+      }
+
+      if (activeRowIndex !== null) {
+        event.preventDefault();
+        setActiveRowIndex(null);
+        return true;
+      }
+
+      return false;
+    }
+
+    if (
+      event.shiftKey ||
+      props.data.length === 0 ||
+      isFirstPageLoading ||
+      isLoadError
+    ) {
+      return false;
+    }
+
+    const blurTableCheckboxFocus: () => void = (): void => {
+      if (
+        document.activeElement instanceof HTMLInputElement &&
+        document.activeElement.type === "checkbox" &&
+        region.contains(document.activeElement)
+      ) {
+        document.activeElement.blur();
+      }
+    };
+
+    if (event.key === "j") {
+      event.preventDefault();
+      blurTableCheckboxFocus();
+      setActiveRowIndex((current: number | null): number => {
+        if (current === null) {
+          return 0;
+        }
+
+        return Math.min(current + 1, props.data.length - 1);
+      });
+      return true;
+    }
+
+    if (event.key === "k") {
+      event.preventDefault();
+      blurTableCheckboxFocus();
+      setActiveRowIndex((current: number | null): number => {
+        if (current === null) {
+          return 0;
+        }
+
+        return Math.max(current - 1, 0);
+      });
+      return true;
+    }
+
+    if (event.key === "x") {
+      if (!isBulkActionsEnabled || activeRowIndex === null) {
+        return false;
+      }
+
+      const activeItem: T | undefined = props.data[activeRowIndex];
+
+      if (
+        !activeItem ||
+        (props.isItemSelectable && !props.isItemSelectable(activeItem))
+      ) {
+        return false;
+      }
+
+      event.preventDefault();
+      applyBulkSelectionChange(activeItem, !isRowSelected(activeItem), {
+        shiftKey: false,
+        rowIndex: activeRowIndex,
+      });
+      return true;
+    }
+
+    if (event.key === "Enter") {
+      if (activeRowIndex === null) {
+        return false;
+      }
+
+      const targetElement: Element | null =
+        event.target instanceof Element ? event.target : null;
+      const focusedElement: Element | null =
+        document.activeElement instanceof Element
+          ? document.activeElement
+          : null;
+
+      if (
+        targetElement?.closest(TABLE_ENTER_INTERACTIVE_SELECTOR) ||
+        focusedElement?.closest(TABLE_ENTER_INTERACTIVE_SELECTOR)
+      ) {
+        return false;
+      }
+
+      const activeItem: T | undefined = props.data[activeRowIndex];
+
+      if (!activeItem || !props.getRowProps?.(activeItem)?.onClick) {
+        return false;
+      }
+
+      const activeRowEl: HTMLElement | null = region.querySelector<HTMLElement>(
+        '[data-active-row="true"]',
+      );
+
+      if (!activeRowEl) {
+        return false;
+      }
+
+      event.preventDefault();
+      activeRowEl.click();
+      return true;
+    }
+
+    return false;
+  };
+
+  const handleKeyboardNavigationRef: React.MutableRefObject<
+    (event: KeyboardEvent) => boolean
+  > = useRef<(event: KeyboardEvent) => boolean>(handleKeyboardNavigation);
+  handleKeyboardNavigationRef.current = handleKeyboardNavigation;
+
+  useEffect(() => {
+    const entry: TableKeyboardEntry = {
+      regionRef: regionRef,
+      canHandleRef: canHandleKeyboardRef,
+      handleKeyDownRef: handleKeyboardNavigationRef,
+    };
+
+    const wasEmpty: boolean = activeKeyboardTables.length === 0;
+    activeKeyboardTables.push(entry);
+
+    if (wasEmpty) {
+      document.addEventListener("keydown", handleTableKeyboardNavigation);
+    }
+
+    return () => {
+      const index: number = activeKeyboardTables.indexOf(entry);
+
+      if (index !== -1) {
+        activeKeyboardTables.splice(index, 1);
+      }
+
+      if (activeKeyboardTables.length === 0) {
+        document.removeEventListener("keydown", handleTableKeyboardNavigation);
+      }
+    };
+  }, []);
 
   return (
     /*
@@ -1339,8 +1888,7 @@ const Table: TableFunction = <T extends GenericObject>(
           }
           buttons={bulkActionButtons}
           onClearSelectionClick={() => {
-            props.onBulkClearAllItems?.();
-            setIsAllItemsSelected(false);
+            onAllItemsDeselected();
           }}
           onSelectAllClick={async () => {
             const didSelectAllItems: boolean =

@@ -10,7 +10,8 @@ import ts from "typescript";
  * nor break an assertion.
  *
  * The rule is on StatusAPIOptions: liveCheck must not depend on Postgres,
- * Valkey or ClickHouse, and readyCheck must check them. Both services used to
+ * Valkey or ClickHouse, and readyCheck checks the ones a service needs to
+ * serve its traffic - none for nginx, below. Both services used to
  * pass one datastore check as both, which went unnoticed only because the
  * check could not fail. The negative controls at the bottom feed the
  * checkers that old wiring.
@@ -165,12 +166,6 @@ describe.each(SERVICES)("$name", ({ file }: { file: string }) => {
   test("its liveness check reaches no datastore", () => {
     expect(datastoresReachedBy(probeCheck(source, "liveCheck"))).toEqual([]);
   });
-
-  test("its readiness check checks a datastore", () => {
-    expect(
-      datastoresCheckedBy(probeCheck(source, "readyCheck")).length,
-    ).toBeGreaterThan(0);
-  });
 });
 
 /*
@@ -190,6 +185,40 @@ describe("App's readiness", () => {
     expect(
       datastoresCheckedBy(probeCheck(source, "readyCheck")).sort(),
     ).toEqual(["checkPostgresStatus", "checkRedisStatus"]);
+  });
+});
+
+/*
+ * Nginx's readiness must NOT depend on Postgres, Valkey or ClickHouse
+ * (issue #12032): the ingress proxies traffic and serves TLS certificates
+ * already written to disk while background certificate jobs retry Postgres
+ * on their own. Checking Postgres on /status/ready ejected the entire ingress
+ * tier from the LoadBalancer on any brief Postgres hiccup, and for good when
+ * the database's password was rotated under a running pod.
+ *
+ * What it does wait for is the certificates' first copy to disk: a new pod
+ * starts without them, and fails every custom domain's TLS handshake until
+ * the certificate jobs have run once (CertificateSync).
+ */
+describe("Nginx's readiness", () => {
+  const source: ts.SourceFile = parse(
+    fs.readFileSync(path.join(REPO_ROOT, "packages/Nginx/Index.ts"), "utf8"),
+  );
+
+  test("is decoupled from Postgres, Valkey and ClickHouse", () => {
+    expect(datastoresCheckedBy(probeCheck(source, "readyCheck"))).toEqual([]);
+    expect(datastoresReachedBy(probeCheck(source, "readyCheck"))).toEqual([]);
+  });
+
+  test("waits for the certificates' first copy to disk", () => {
+    const calls: Array<string> = findAll(
+      probeCheck(source, "readyCheck"),
+      ts.isCallExpression,
+    ).map((call: ts.CallExpression) => {
+      return call.expression.getText(source);
+    });
+
+    expect(calls).toContain("CertificateSync.assertFirstCopyDone");
   });
 });
 

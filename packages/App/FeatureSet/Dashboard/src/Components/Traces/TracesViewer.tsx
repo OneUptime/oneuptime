@@ -1130,9 +1130,43 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
   >({});
 
   const [isLive, setIsLive] = useState<boolean>(false);
+  const [isScrollAutoPaused, setIsScrollAutoPaused] = useState<boolean>(false);
+  const [liveResumeOverride, setLiveResumeOverride] = useState<boolean>(false);
+  const [lastLiveUpdatedAt, setLastLiveUpdatedAt] = useState<Date | null>(null);
 
   // spanId of the row whose inline detail panel is open (null = all collapsed).
   const [expandedSpanId, setExpandedSpanId] = useState<string | null>(null);
+  const [pinnedExpandedSpan, setPinnedExpandedSpan] = useState<Span | null>(
+    null,
+  );
+
+  const isInspectingSpan: boolean = expandedSpanId !== null;
+  const isLiveAutoPaused: boolean =
+    isLive && !liveResumeOverride && (isInspectingSpan || isScrollAutoPaused);
+
+  useEffect(() => {
+    if (!isInspectingSpan && !isScrollAutoPaused && liveResumeOverride) {
+      setLiveResumeOverride(false);
+    }
+  }, [isInspectingSpan, isScrollAutoPaused, liveResumeOverride]);
+
+  /*
+   * Keep the pinned expanded span synced when it is still in the visible list,
+   * and keep it mounted if a live refresh pushes the row off page 1 so the
+   * details panel never slams shut mid-read.
+   */
+  useEffect(() => {
+    if (!expandedSpanId) {
+      setPinnedExpandedSpan(null);
+      return;
+    }
+    const matchingSpan: Span | undefined = spans.find((span: Span): boolean => {
+      return (span.spanId?.toString() || "") === expandedSpanId;
+    });
+    if (matchingSpan) {
+      setPinnedExpandedSpan(matchingSpan);
+    }
+  }, [spans, expandedSpanId]);
 
   // Telemetry attribute state for attribute-based search
   const [telemetryAttributes, setTelemetryAttributes] = useState<Array<string>>(
@@ -1786,11 +1820,20 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
   const histogramRequestSeqRef: React.MutableRefObject<number> =
     useRef<number>(0);
 
+  const histogramInFlightRef: React.MutableRefObject<boolean> =
+    useRef<boolean>(false);
+
   // Fetch spans list
   const fetchSpans: (options?: {
     skipLoadingState?: boolean;
+    refreshLiveWindow?: boolean;
   }) => Promise<void> = useCallback(
-    async (options: { skipLoadingState?: boolean } = {}) => {
+    async (
+      options: {
+        skipLoadingState?: boolean;
+        refreshLiveWindow?: boolean;
+      } = {},
+    ) => {
       // Analytics mode hides the list — skip the fetch until switched back.
       if (viewMode === "analytics") {
         return;
@@ -1806,10 +1849,24 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
       }
       setError("");
       const skip: number = (page - 1) * pageSize;
+      const effectiveQuery: Query<Span> =
+        options.refreshLiveWindow && timeRange.range !== TimeRange.CUSTOM
+          ? ((): Query<Span> => {
+              const liveRange: InBetween<Date> =
+                RangeStartAndEndDateTimeUtil.getStartAndEndDate(timeRange);
+              return {
+                ...baseQuery,
+                startTime: new InBetween<Date>(
+                  liveRange.startValue,
+                  liveRange.endValue,
+                ),
+              };
+            })()
+          : baseQuery;
       try {
         const result: ListResult<Span> = await AnalyticsModelAPI.getList<Span>({
           modelType: Span,
-          query: baseQuery,
+          query: effectiveQuery,
           limit: pageSize,
           skip: skip,
           select: listSelect,
@@ -1825,8 +1882,11 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
         setSpans(result.data);
         setTotalCount(result.count);
         setListError(undefined);
+        if (options.skipLoadingState) {
+          setLastLiveUpdatedAt(new Date());
+        }
         setListAnswer({
-          query: baseQuery,
+          query: effectiveQuery,
           page: {
             rowCount: result.data.length,
             skip: skip,
@@ -1857,7 +1917,7 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
         }
       }
     },
-    [baseQuery, page, pageSize, listSelect, viewMode],
+    [baseQuery, page, pageSize, listSelect, viewMode, timeRange],
   );
 
   /*
@@ -2506,6 +2566,86 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
     viewMode,
   ]);
 
+  // Silently refresh histogram during live polls without showing loading skeletons
+  const refreshHistogramSilent: () => Promise<void> = useCallback(async () => {
+    if (viewMode === "analytics" || histogramInFlightRef.current) {
+      return;
+    }
+
+    const startingSeq: number = histogramRequestSeqRef.current;
+    histogramInFlightRef.current = true;
+
+    const dateRange: InBetween<Date> =
+      RangeStartAndEndDateTimeUtil.getStartAndEndDate(timeRange);
+    const bucketSizeInMinutes: number = computeBucketSizeInMinutes(
+      dateRange.startValue,
+      dateRange.endValue,
+    );
+    const isLatencyChart: boolean = chartMetric !== "count";
+    const histogramTimezone: Timezone | undefined =
+      getHistogramRequestTimezone();
+
+    const baseLivePayload: JSONObject = {
+      ...aggregationRequest,
+      ...(timeRange.range !== TimeRange.CUSTOM
+        ? {
+            startTime: dateRange.startValue.toISOString(),
+            endTime: dateRange.endValue.toISOString(),
+          }
+        : {}),
+      bucketSizeInMinutes,
+      ...(histogramTimezone ? { timezone: histogramTimezone } : {}),
+    };
+
+    const histogramPayload: JSONObject = isLatencyChart
+      ? {
+          ...baseLivePayload,
+          chartType: "timeseries",
+          metric: chartMetric,
+        }
+      : baseLivePayload;
+
+    try {
+      const response: HTTPResponse<JSONObject> = await postApi(
+        isLatencyChart
+          ? "/telemetry/traces/analytics"
+          : "/telemetry/traces/histogram",
+        histogramPayload,
+      );
+
+      if (startingSeq !== histogramRequestSeqRef.current) {
+        return;
+      }
+
+      if (isLatencyChart) {
+        const rows: Array<{ time: string; value: number }> = (response.data[
+          "data"
+        ] || []) as unknown as Array<{
+          time: string;
+          value: number;
+        }>;
+        setHistogramBuckets(
+          rows.map((row: { time: string; value: number }): HistogramBucket => {
+            return { time: row.time, series: "latency", count: row.value };
+          }),
+        );
+      } else {
+        const buckets: Array<HistogramBucket> = (response.data["buckets"] ||
+          []) as unknown as Array<HistogramBucket>;
+        setHistogramBuckets(buckets);
+      }
+      setHistogramBucketIntervalMs(bucketSizeInMinutes * 60 * 1000);
+      setHistogramBucketTimezone(
+        readHistogramBucketTimezone(response.data["bucketTimezone"]),
+      );
+      setHistogramError(undefined);
+    } catch {
+      // Silent live refresh leaves existing histogram data intact on transient failure.
+    } finally {
+      histogramInFlightRef.current = false;
+    }
+  }, [aggregationRequest, chartMetric, timeRange, viewMode]);
+
   useEffect(() => {
     void fetchSpans();
   }, [fetchSpans]);
@@ -2513,6 +2653,19 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
   useEffect(() => {
     void fetchHistogramAndFacets();
   }, [fetchHistogramAndFacets]);
+
+  /*
+   * Traces list is always sorted newest-first (`startTime: Descending`).
+   * Gate live polling on page 1, newest-first sort, list view, and not
+   * auto-paused while inspecting or scrolled away — matching LogsViewer.
+   */
+  const isNewestFirstSort: boolean = true;
+  const isLivePollingEligible: boolean =
+    isLive &&
+    !isLiveAutoPaused &&
+    page === 1 &&
+    isNewestFirstSort &&
+    viewMode !== "analytics";
 
   // Live polling (visibility-aware, jittered, overlap-guarded)
   useVisibilityAwareInterval(
@@ -2525,10 +2678,35 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
       if (spansInFlightRef.current) {
         return undefined;
       }
-      return fetchSpans({ skipLoadingState: true });
+      void refreshHistogramSilent();
+      return fetchSpans({
+        skipLoadingState: true,
+        refreshLiveWindow: true,
+      });
     },
-    isLive ? LIVE_POLL_INTERVAL_MS : null,
+    isLivePollingEligible ? LIVE_POLL_INTERVAL_MS : null,
   );
+
+  const handleLiveToggle: (nextLive: boolean) => void = useCallback(
+    (nextLive: boolean): void => {
+      if (nextLive) {
+        if (page !== 1) {
+          setPage(1);
+        }
+        setLiveResumeOverride(false);
+      } else {
+        setIsScrollAutoPaused(false);
+        setLiveResumeOverride(false);
+      }
+      setIsLive(nextLive);
+    },
+    [page],
+  );
+
+  const handleLiveResume: () => void = useCallback((): void => {
+    setIsScrollAutoPaused(false);
+    setLiveResumeOverride(true);
+  }, []);
 
   // Max duration in visible set — for duration bar scaling
   const maxDurationNano: number = useMemo(() => {
@@ -4055,7 +4233,13 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
               maxDurationNano={maxDurationNano}
               isExpanded={isExpanded}
               onToggle={() => {
-                setExpandedSpanId(isExpanded ? null : spanKey || null);
+                if (isExpanded) {
+                  setExpandedSpanId(null);
+                  setPinnedExpandedSpan(null);
+                } else {
+                  setExpandedSpanId(spanKey || null);
+                  setPinnedExpandedSpan(spanKey ? span : null);
+                }
               }}
             />
             {isExpanded && (
@@ -4075,6 +4259,15 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
                     buildSearchTokenValue(value),
                   );
                   setExpandedSpanId(null);
+                  setPinnedExpandedSpan(null);
+                }}
+                onExcludeByAttribute={(key: string, value: string) => {
+                  handleFacetExclude(
+                    `${ATTRIBUTE_CHIP_PREFIX}${key}`,
+                    buildSearchTokenValue(value),
+                  );
+                  setExpandedSpanId(null);
+                  setPinnedExpandedSpan(null);
                 }}
               />
             )}
@@ -4084,6 +4277,73 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
       getRowKey={(span: Span, index: number): string => {
         return `${span.spanId?.toString() || "row"}-${index}`;
       }}
+      isInspecting={isInspectingSpan}
+      pinnedDetailContent={
+        pinnedExpandedSpan &&
+        expandedSpanId &&
+        !spans.some((span: Span): boolean => {
+          return (span.spanId?.toString() || "") === expandedSpanId;
+        })
+          ? ((): ReactElement => {
+              const pinnedEntity: {
+                service?: Service | undefined;
+                entity?: ResolvedTelemetryEntity | undefined;
+              } = getSpanEntity({
+                spanEntityId: pinnedExpandedSpan.primaryEntityId,
+                serviceById,
+                entityNames,
+              });
+              return (
+                <div
+                  className="border-b border-gray-200 bg-gray-50/40"
+                  data-testid="pinned-span-details-panel"
+                >
+                  <div className="flex items-center justify-between border-b border-gray-200 px-3 py-1.5">
+                    <span className="truncate font-mono text-xs font-medium text-gray-700">
+                      {pinnedExpandedSpan.name?.toString() ||
+                        pinnedExpandedSpan.spanId?.toString() ||
+                        translator.translateText("Selected span")}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setExpandedSpanId(null);
+                        setPinnedExpandedSpan(null);
+                      }}
+                      className="rounded p-1 text-gray-500 transition-colors hover:bg-gray-200/70 hover:text-gray-800"
+                      title={translator.translateText("Close")}
+                      aria-label={translator.translateText("Close")}
+                    >
+                      <Icon icon={IconProp.Close} className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                  <SpanDetailsPanel
+                    span={pinnedExpandedSpan}
+                    service={pinnedEntity.service}
+                    entity={pinnedEntity.entity}
+                    traceRoute={getTraceRoute(pinnedExpandedSpan)}
+                    onFilterByAttribute={(key: string, value: string) => {
+                      handleFacetInclude(
+                        `${ATTRIBUTE_CHIP_PREFIX}${key}`,
+                        buildSearchTokenValue(value),
+                      );
+                      setExpandedSpanId(null);
+                      setPinnedExpandedSpan(null);
+                    }}
+                    onExcludeByAttribute={(key: string, value: string) => {
+                      handleFacetExclude(
+                        `${ATTRIBUTE_CHIP_PREFIX}${key}`,
+                        buildSearchTokenValue(value),
+                      );
+                      setExpandedSpanId(null);
+                      setPinnedExpandedSpan(null);
+                    }}
+                  />
+                </div>
+              );
+            })()
+          : undefined
+      }
       // Search
       searchValue={searchValue}
       onSearchChange={setSearchValue}
@@ -4140,6 +4400,42 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
         handleFacetInclude(chip.facetKey, chip.value);
         return;
       }}
+      onSearchFieldValueExclude={(fieldKey: string, value: string) => {
+        const lowerFieldKey: string = fieldKey.toLowerCase();
+        const predicate: SearchValuePredicate = parseSearchValue(value);
+        const isPlainEquality: boolean =
+          predicate.operator === SearchValueOperator.Equals &&
+          predicate.value.length > 0;
+
+        if (isPlainEquality && lowerFieldKey === "status") {
+          handleFacetExclude(
+            "statusCode",
+            String(toSpanStatusCode(predicate.value)),
+          );
+          return;
+        }
+
+        if (isPlainEquality && lowerFieldKey === "kind") {
+          handleFacetExclude("kind", toSpanKind(predicate.value));
+          return;
+        }
+
+        const chip: TraceSearchChip | null = resolveTraceSearchChip(
+          fieldKey,
+          value,
+        );
+
+        if (!chip) {
+          return false;
+        }
+
+        if (chip.value.length === 0) {
+          return;
+        }
+
+        handleFacetExclude(chip.facetKey, chip.value);
+        return;
+      }}
       searchFieldAliasMap={TRACE_FIELD_ALIAS_MAP}
       searchHelpRows={SEARCH_HELP_ROWS}
       searchHelpCombinedExample="status:error @http.status_code:>499 -@http.method:GET"
@@ -4154,7 +4450,12 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
       // Live
       live={{
         isLive,
-        onToggle: setIsLive,
+        isAutoPaused: isLiveAutoPaused,
+        pollIntervalMs: LIVE_POLL_INTERVAL_MS,
+        lastUpdatedAt: lastLiveUpdatedAt,
+        onToggle: handleLiveToggle,
+        onResume: handleLiveResume,
+        onScrollPauseChange: setIsScrollAutoPaused,
       }}
       // Facets
       showFacetSidebar={true}
@@ -4267,7 +4568,12 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
       totalCount={totalCount}
       hasMore={listAnswer?.page.hasMore}
       resultTotal={resultTotal}
-      onPageChange={setPage}
+      onPageChange={(nextPage: number) => {
+        setPage(nextPage);
+        if (nextPage !== 1) {
+          setIsLive(false);
+        }
+      }}
       onPageSizeChange={(size: number) => {
         setPageSize(size);
         setPage(1);

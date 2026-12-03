@@ -194,6 +194,15 @@ export class SocketIOClusterAdapter extends ClusterAdapterWithHeartbeat {
     return this.uid;
   }
 
+  // Whether this member currently knows about another cluster member by uid.
+  public hasPeer(uid: ServerId): boolean {
+    const nodesMap: Map<ServerId, number> | undefined = (
+      this as unknown as { nodesMap?: Map<ServerId, number> }
+    ).nodesMap;
+
+    return Boolean(nodesMap?.has(uid));
+  }
+
   // The cluster channel name (used to namespace active-room presence keys).
   public getChannel(): string {
     return this.channel;

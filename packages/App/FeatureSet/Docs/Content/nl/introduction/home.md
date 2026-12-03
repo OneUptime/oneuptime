@@ -207,6 +207,7 @@ Druk op `g` en dan op een letter om direct naar een product te gaan. Druk de let
 | `g` dan `d` | Dashboards |
 | `g` dan `l` | Logboeken |
 | `g` dan `t` | Traces |
+| `g` dan `p` | Projectinstellingen |
 
 De sneltoetsen zitten u niet in de weg. `?`, `/` en `g` doen niets terwijl u in een veld typt, en zolang een dialoogvenster open is, navigeert niets weg, dus een verdwaalde toets kan u geen half ingevuld formulier kosten. Elk ander product is met `Mod` + `K` één zoekopdracht verwijderd.
 

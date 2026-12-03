@@ -29,6 +29,7 @@ import InvitationEmailWindow, {
   InvitationEmailWindowClaim,
 } from "../Utils/TeamMember/InvitationEmailWindow";
 import InvitationSsoSignInLink from "../Utils/TeamMember/InvitationSsoSignInLink";
+import EmailPreheaderUtil from "../../Utils/Email/EmailPreheaderUtil";
 import PendingInviteeProfiles from "../Utils/TeamMember/PendingInviteeProfiles";
 import { StatementContext } from "../Utils/Database/StatementOutcome";
 import Exception from "../../Types/Exception/Exception";
@@ -1352,10 +1353,18 @@ export class TeamMemberService extends ProjectReferencesService<TeamMember> {
           httpProtocol: httpProtocol,
         });
 
+    const invitationSubject: string = InvitationInviterUtil.getSubject({
+      projectName: project.name!,
+      inviter: inviter,
+      isAccepted: data.isAccepted,
+      language: language,
+    });
+
     return {
       toEmail: email,
       templateType: EmailTemplateType.InviteMember,
       vars: {
+        preheader: EmailPreheaderUtil.build([invitationSubject]),
         signInLink: URL.fromString(
           new URL(
             httpProtocol,
@@ -1379,12 +1388,7 @@ export class TeamMemberService extends ProjectReferencesService<TeamMember> {
         homeUrl: new URL(httpProtocol, host).toString(),
         ...InvitationInviterUtil.getTemplateVars(inviter),
       },
-      subject: InvitationInviterUtil.getSubject({
-        projectName: project.name!,
-        inviter: inviter,
-        isAccepted: data.isAccepted,
-        language: language,
-      }),
+      subject: invitationSubject,
       projectLogSubject: InvitationInviterUtil.getSubject({
         projectName: project.name!,
         inviter: inviter,

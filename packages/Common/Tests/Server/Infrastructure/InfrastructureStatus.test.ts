@@ -165,4 +165,74 @@ describe("InfrastructureStatus.checkStatusWithRetry", () => {
     expect(redis).not.toHaveBeenCalled();
     expect(clickhouse).not.toHaveBeenCalled();
   });
+
+  describe("bounded readiness timeout ceiling (#12028)", () => {
+    test("default per-check and total timeout ceilings stay strictly under K8s 5s readinessProbe timeout", () => {
+      expect(InfrastructureStatus.DEFAULT_CHECK_TIMEOUT_MS).toBeGreaterThan(0);
+      expect(InfrastructureStatus.DEFAULT_CHECK_TIMEOUT_MS).toBeLessThan(5000);
+      expect(InfrastructureStatus.DEFAULT_TOTAL_TIMEOUT_MS).toBeGreaterThan(0);
+      expect(InfrastructureStatus.DEFAULT_TOTAL_TIMEOUT_MS).toBeLessThan(5000);
+    });
+
+    test("times out a hanging Postgres check within the bounded timeout instead of hanging across retries", async () => {
+      postgres.mockImplementation(() => {
+        return new Promise<boolean>(() => {
+          // Simulates a blackholed Postgres TCP connection.
+        });
+      });
+
+      const startedAt: number = Date.now();
+
+      await expect(
+        InfrastructureStatus.checkStatusWithRetry({
+          ...POSTGRES_ONLY,
+          retryCount: 3,
+          checkTimeoutMs: 40,
+          totalTimeoutMs: 120,
+        }),
+      ).rejects.toThrow("Postgres status check timed out.");
+
+      const elapsedMs: number = Date.now() - startedAt;
+      expect(elapsedMs).toBeLessThan(500);
+      // Should not waste a 1s sleep once remaining time is below retry delay.
+      expect(sleep).not.toHaveBeenCalled();
+      expect(postgres).toHaveBeenCalledTimes(1);
+    });
+
+    test("times out a hanging Valkey check within the bounded timeout", async () => {
+      redis.mockImplementation(() => {
+        return new Promise<boolean>(() => {
+          // Simulates a blackholed Valkey TCP connection.
+        });
+      });
+
+      await expect(
+        InfrastructureStatus.checkReady({
+          checkRedisStatus: true,
+          checkPostgresStatus: true,
+          checkClickhouseStatus: false,
+          checkTimeoutMs: 40,
+          totalTimeoutMs: 120,
+        }),
+      ).rejects.toThrow("Valkey status check timed out.");
+
+      expect(redis).toHaveBeenCalledTimes(1);
+      expect(postgres).not.toHaveBeenCalled();
+    });
+
+    test("checkReady resolves cleanly when datastores respond within the timeout", async () => {
+      await expect(
+        InfrastructureStatus.checkReady({
+          checkRedisStatus: true,
+          checkPostgresStatus: true,
+          checkClickhouseStatus: false,
+          checkTimeoutMs: 500,
+          totalTimeoutMs: 1000,
+        }),
+      ).resolves.toBeUndefined();
+
+      expect(redis).toHaveBeenCalledTimes(1);
+      expect(postgres).toHaveBeenCalledTimes(1);
+    });
+  });
 });

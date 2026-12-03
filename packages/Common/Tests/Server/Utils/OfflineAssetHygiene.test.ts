@@ -135,7 +135,15 @@ function collectViewFiles(directory: string): Array<ViewFile> {
   return files;
 }
 
-const EJS_INCLUDE_PATTERN: RegExp = /include\(\s*['"]([^'"]+)['"]/g;
+/*
+ * An include of a partial named in full: a quoted name that is the whole
+ * first argument, followed by the call's next argument or its end. A name
+ * put together when the page renders - the blog's call to action draws each
+ * product's icon with include('../../Partials/icons/' + product.icon, ...) -
+ * names no one file, so reading the view cannot follow it: taken for a file
+ * of its own, its quoted part read as "icons/.ejs", which is no file.
+ */
+const EJS_INCLUDE_PATTERN: RegExp = /include\(\s*['"]([^'"]+)['"]\s*[,)]/g;
 
 /*
  * A view's own text and the text of every partial it includes, followed down:
@@ -447,7 +455,7 @@ describe("every /oneuptime-assets URL a view uses resolves to a real file", () =
         [
           "/oneuptime-assets/tailwind/tailwind-3.4.5.js",
           "/oneuptime-assets/highlight/highlight.min.js",
-          "/oneuptime-assets/highlight/styles/vs2015.min.css",
+          "/oneuptime-assets/highlight/styles/github-dark.min.css",
           MermaidEntryUrl,
         ],
       ],

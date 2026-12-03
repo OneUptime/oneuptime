@@ -3,6 +3,7 @@ import {
   DataObservabilityCollector,
   DataObservabilityDatabaseAgent,
 } from "Common/Types/DataObservability/DataObservabilityApiTypes";
+import { DataStoreKind } from "Common/Types/DataSecurity/DataStoreKind";
 import { JSONObject } from "Common/Types/JSON";
 import { DropdownOption } from "Common/UI/Components/Dropdown/Dropdown";
 import Fields from "Common/UI/Components/Forms/Types/Fields";
@@ -29,6 +30,13 @@ import {
  */
 
 export const COLLECTOR_FIELD: string = "collector";
+
+// MySQL and MariaDB treat each database as a schema, so leaving Database Name empty watches every accessible one (#11799).
+export function isDatabaseAgentDatabaseNameOptional(
+  kind: string | null | undefined,
+): boolean {
+  return kind === DataStoreKind.MySql;
+}
 
 // The agents a database can be read through, each with its engine and whether it can read now.
 export function getDatabaseAgentOptions(
@@ -67,11 +75,16 @@ export function getDatabaseConnectionFields(data: {
   agentOptions: Array<DropdownOption>;
   // A connection string is saved already: leaving the field empty keeps it.
   hasSavedConnection: boolean;
+  // The database's engine (DataStoreKind): MySQL/MariaDB lets Database Name stay empty to watch every accessible database.
+  kind?: string | null | undefined;
   // A connection string to start from, for a database the project knows of.
   connectionExample?: string | null | undefined;
   translator: Translator;
 }): Fields<JSONObject> {
   const step: { stepId?: string } = data.stepId ? { stepId: data.stepId } : {};
+  const isDatabaseNameOptional: boolean = isDatabaseAgentDatabaseNameOptional(
+    data.kind,
+  );
 
   return [
     {
@@ -178,12 +191,20 @@ export function getDatabaseConnectionFields(data: {
       field: { databaseName: true },
       title: "Database Name",
       ...step,
-      description:
-        "The database on that server to read, as the server names it.",
+      description: isDatabaseNameOptional
+        ? "The database on that server to read. Leave empty to watch every database its login can read."
+        : "The database on that server to read, as the server names it.",
       placeholder: "orders",
       fieldType: FormFieldSchemaType.Text,
       required: (values: FormValues<JSONObject>): boolean => {
-        return isCollector(values, DataObservabilityCollector.DatabaseAgent);
+        const effectiveKind: unknown = data.kind ?? values["kind"];
+
+        return (
+          isCollector(values, DataObservabilityCollector.DatabaseAgent) &&
+          !isDatabaseAgentDatabaseNameOptional(
+            typeof effectiveKind === "string" ? effectiveKind : null,
+          )
+        );
       },
       showIf: (values: FormValues<JSONObject>): boolean => {
         return isCollector(values, DataObservabilityCollector.DatabaseAgent);
@@ -199,7 +220,7 @@ export function readDatabaseConnection(values: FormValues<JSONObject>): {
   probeId?: string;
   probeConnectionVariable?: string;
   databaseServerId?: string;
-  databaseName?: string;
+  databaseName?: string | null;
 } {
   const collector: DataObservabilityCollector =
     (values[COLLECTOR_FIELD] as DataObservabilityCollector) ||
@@ -216,10 +237,12 @@ export function readDatabaseConnection(values: FormValues<JSONObject>): {
   }
 
   if (collector === DataObservabilityCollector.DatabaseAgent) {
+    const databaseName: string = String(values["databaseName"] || "").trim();
+
     return {
       collector,
       databaseServerId: String(values["databaseServerId"] || ""),
-      databaseName: String(values["databaseName"] || "").trim(),
+      databaseName: databaseName || null,
     };
   }
 

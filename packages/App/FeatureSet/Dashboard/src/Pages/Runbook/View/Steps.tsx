@@ -8,6 +8,7 @@ import Button, {
   ButtonSize,
   ButtonStyleType,
 } from "Common/UI/Components/Button/Button";
+import { getHandDrawnButtonStateClassName } from "Common/UI/Components/Button/ButtonStates";
 import Icon, { SizeProp } from "Common/UI/Components/Icon/Icon";
 import Input from "Common/UI/Components/Input/Input";
 import TextArea from "Common/UI/Components/TextArea/TextArea";
@@ -15,6 +16,8 @@ import CodeEditor from "Common/UI/Components/CodeEditor/CodeEditor";
 import Toggle from "Common/UI/Components/Toggle/Toggle";
 import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
 import Modal, { ModalWidth } from "Common/UI/Components/Modal/Modal";
+import MoreMenu from "Common/UI/Components/MoreMenu/MoreMenu";
+import MoreMenuItem from "Common/UI/Components/MoreMenu/MoreMenuItem";
 import Dropdown, {
   DropdownOption,
   DropdownValue,
@@ -29,6 +32,14 @@ import { MORE_FIELDS_SECTION_TITLE } from "Common/UI/Components/FoldedSection/Fo
 import RunnerPicker from "../../../Components/Runner/RunnerPicker";
 import RunbookVariablePicker from "../../../Components/Runbook/Steps/RunbookVariablePicker";
 import RunbookVariableChips from "../../../Components/Runbook/Steps/RunbookVariableChips";
+import RunbookRunWithInputsModal from "../../../Components/Runbook/Steps/RunbookRunWithInputsModal";
+import {
+  getRunbookRunGate,
+  getRunbookRunLockedReason,
+} from "../../../Components/Runbook/RunbookRunGate";
+import PageMap from "../../../Utils/PageMap";
+import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
+import Route from "Common/Types/API/Route";
 import SshTargetInput from "../../../Components/Runbook/Steps/SshTargetInput";
 import UnknownVariablesNote from "../../../Components/Runbook/Steps/UnknownVariablesNote";
 import { HTTP_STEP_VARIABLES_HELP } from "../../../Components/Runbook/RunbookVariableCopy";
@@ -117,7 +128,7 @@ import { JSONArray, JSONObject } from "Common/Types/JSON";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import URL from "Common/Types/API/URL";
-import { APP_API_URL } from "Common/UI/Config";
+import { APP_API_URL, RUNBOOK_URL } from "Common/UI/Config";
 import {
   AIStepConfig,
   BashStepConfig,
@@ -141,10 +152,12 @@ import { useAsyncEffect } from "use-async-effect";
 import React, {
   Fragment,
   FunctionComponent,
+  MutableRefObject,
   ReactElement,
   ReactNode,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import {
@@ -192,6 +205,61 @@ interface LlmProviderOption {
 
 // The empty value stands for "no pin" — use whatever the project defaults to.
 const PROJECT_DEFAULT_PROVIDER_VALUE: string = "";
+
+// Move Up / Move Down header controls with the shared locked-button look.
+const getStepMoveButtonClassName: (isLocked: boolean) => string = (
+  isLocked: boolean,
+): string => {
+  return `inline-flex h-7 w-7 items-center justify-center rounded-md text-gray-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${getHandDrawnButtonStateClassName(
+    {
+      isLocked: isLocked,
+      hoverClassName: "hover:bg-gray-200 hover:text-gray-700",
+    },
+  )}`;
+};
+
+function insertTextAtCursorOrAppend(args: {
+  fieldId: string;
+  currentValue: string;
+  insertion: string;
+  onChange: (nextValue: string) => void;
+}): void {
+  const el: HTMLElement | null =
+    typeof document !== "undefined"
+      ? document.getElementById(args.fieldId)
+      : null;
+
+  if (
+    el &&
+    (el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement) &&
+    document.activeElement === el &&
+    typeof el.selectionStart === "number" &&
+    typeof el.selectionEnd === "number"
+  ) {
+    const start: number = el.selectionStart;
+    const end: number = el.selectionEnd;
+    const nextValue: string =
+      args.currentValue.slice(0, start) +
+      args.insertion +
+      args.currentValue.slice(end);
+    args.onChange(nextValue);
+
+    window.requestAnimationFrame(() => {
+      el.focus();
+      const caret: number = start + args.insertion.length;
+      el.setSelectionRange(caret, caret);
+    });
+    return;
+  }
+
+  const separator: string =
+    args.currentValue.length > 0 &&
+    !args.currentValue.endsWith(" ") &&
+    !args.currentValue.endsWith("\n")
+      ? " "
+      : "";
+  args.onChange(`${args.currentValue}${separator}${args.insertion}`);
+}
 
 const HTTP_METHODS: HttpRequestMethod[] = [
   "GET",
@@ -639,6 +707,10 @@ const Steps: FunctionComponent<PageComponentProps> = (): ReactElement => {
   const [steps, setSteps] = useState<RunbookStep[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [isSaving, setIsSaving] = useState<boolean>(false);
+  const [isRunning, setIsRunning] = useState<boolean>(false);
+  const [isRunbookEnabled, setIsRunbookEnabled] = useState<boolean>(true);
+  const [showRunModal, setShowRunModal] = useState<boolean>(false);
+  const [runModalError, setRunModalError] = useState<string>("");
   const [error, setError] = useState<string>("");
   // The Add Step dialog, which lists the step types to add one from.
   const [showStepTypePicker, setShowStepTypePicker] = useState<boolean>(false);
@@ -785,7 +857,7 @@ const Steps: FunctionComponent<PageComponentProps> = (): ReactElement => {
           ModelAPI.getItem<Runbook>({
             modelType: Runbook,
             id: modelId,
-            select: { steps: true },
+            select: { steps: true, isEnabled: true },
             requestOptions: {},
           }),
           RunnerChoicesLoader.load(ProjectUtil.getCurrentProjectId()!),
@@ -809,6 +881,7 @@ const Steps: FunctionComponent<PageComponentProps> = (): ReactElement => {
         initialCollapsed[s.id] = true;
       });
       setSteps(loaded);
+      setIsRunbookEnabled(runbook?.isEnabled !== false);
       setSavedStepsSignature(getRunbookStepsSignature(loaded));
       setCollapsedState(initialCollapsed);
 
@@ -887,7 +960,31 @@ const Steps: FunctionComponent<PageComponentProps> = (): ReactElement => {
     });
   };
 
+  const updateConfigById: (
+    stepId: string,
+    patch: Record<string, unknown>,
+  ) => void = (stepId: string, patch: Record<string, unknown>): void => {
+    setSteps((prev: RunbookStep[]) => {
+      return prev.map((candidate: RunbookStep): RunbookStep => {
+        if (candidate.id !== stepId) {
+          return candidate;
+        }
+        return applyStepConfigChange(candidate, patch);
+      });
+    });
+  };
+
   const remove: (idx: number) => void = (idx: number): void => {
+    const removedStep: RunbookStep | undefined = steps[idx];
+    if (!removedStep) {
+      return;
+    }
+
+    const removedStepId: string = removedStep.id || `step-${idx}`;
+    const wasCollapsed: boolean = collapsedState[removedStepId] !== false;
+    const removedTitle: string =
+      removedStep.title || STEP_TYPE_META[removedStep.type].label;
+
     setSteps((prev: RunbookStep[]) => {
       const copy: RunbookStep[] = prev
         .filter((_: RunbookStep, i: number) => {
@@ -898,6 +995,106 @@ const Steps: FunctionComponent<PageComponentProps> = (): ReactElement => {
         });
       return copy;
     });
+
+    let restored: boolean = false;
+    Toast.info(
+      translator.translateTemplate("Removed {{title}}", {
+        title: removedTitle,
+      }),
+      {
+        action: {
+          title: translator.translateText("Undo") || "Undo",
+          onClick: () => {
+            if (restored) {
+              return;
+            }
+            restored = true;
+            setSteps((prev: RunbookStep[]) => {
+              const copy: RunbookStep[] = [...prev];
+              const insertAt: number = Math.min(idx, copy.length);
+              copy.splice(insertAt, 0, removedStep);
+              return copy.map((s: RunbookStep, i: number) => {
+                return { ...s, order: i };
+              });
+            });
+            setCollapsedState((prev: Record<string, boolean>) => {
+              return { ...prev, [removedStepId]: wasCollapsed };
+            });
+          },
+        },
+        dataTestId: "runbook-step-delete-undo-toast",
+      },
+    );
+  };
+
+  const moveStep: (idx: number, offset: number) => void = (
+    idx: number,
+    offset: number,
+  ): void => {
+    const targetIndex: number = idx + offset;
+    if (targetIndex < 0 || targetIndex >= steps.length || offset === 0) {
+      return;
+    }
+    setSteps((prev: RunbookStep[]) => {
+      if (targetIndex < 0 || targetIndex >= prev.length) {
+        return prev;
+      }
+      const copy: RunbookStep[] = [...prev];
+      const [moved] = copy.splice(idx, 1);
+      if (!moved) {
+        return prev;
+      }
+      copy.splice(targetIndex, 0, moved);
+      return copy.map((s: RunbookStep, i: number) => {
+        return { ...s, order: i };
+      });
+    });
+  };
+
+  const duplicateStep: (idx: number) => void = (idx: number): void => {
+    const source: RunbookStep | undefined = steps[idx];
+    if (!source) {
+      return;
+    }
+    const meta: StepTypeMeta = STEP_TYPE_META[source.type];
+    const cloned: RunbookStep = JSON.parse(
+      JSON.stringify(source),
+    ) as RunbookStep;
+    cloned.id = UUID.generate();
+    cloned.title = translator.translateTemplate("{{title}} (Copy)", {
+      title: source.title || meta.label,
+    });
+
+    setSteps((prev: RunbookStep[]) => {
+      const copy: RunbookStep[] = [...prev];
+      copy.splice(idx + 1, 0, cloned);
+      return copy.map((s: RunbookStep, i: number) => {
+        return { ...s, order: i };
+      });
+    });
+    setCollapsedState((prev: Record<string, boolean>) => {
+      return { ...prev, [cloned.id!]: false };
+    });
+  };
+
+  const areAllExpanded: boolean = useMemo(() => {
+    return (
+      steps.length > 0 &&
+      steps.every((s: RunbookStep, idx: number): boolean => {
+        const id: string = s.id || `step-${idx}`;
+        return collapsedState[id] === false;
+      })
+    );
+  }, [steps, collapsedState]);
+
+  const toggleExpandAll: () => void = (): void => {
+    const nextCollapsed: boolean = areAllExpanded;
+    const nextState: Record<string, boolean> = {};
+    steps.forEach((s: RunbookStep, idx: number) => {
+      const id: string = s.id || `step-${idx}`;
+      nextState[id] = nextCollapsed;
+    });
+    setCollapsedState(nextState);
   };
 
   const add: (type: RunbookStepType) => void = (
@@ -941,10 +1138,14 @@ const Steps: FunctionComponent<PageComponentProps> = (): ReactElement => {
   // The examples under a script or a prompt: a label, then one chip each.
   const renderScriptExampleChips: (args: {
     examples: Array<ScriptExample>;
+    currentValue: string;
     onInsert: (code: string) => void;
+    onRestore: (previousCode: string) => void;
   }) => ReactElement = (args: {
     examples: Array<ScriptExample>;
+    currentValue: string;
     onInsert: (code: string) => void;
+    onRestore: (previousCode: string) => void;
   }): ReactElement => {
     return (
       <div>
@@ -966,7 +1167,36 @@ const Steps: FunctionComponent<PageComponentProps> = (): ReactElement => {
                 type="button"
                 title={translator.translateText(ex.description)}
                 onClick={() => {
+                  const previousCode: string = args.currentValue;
+                  if (previousCode === ex.code) {
+                    return;
+                  }
+                  const hasCustomEdits: boolean =
+                    previousCode.trim().length > 0 &&
+                    !args.examples.some((candidate: ScriptExample): boolean => {
+                      return candidate.code === previousCode;
+                    });
                   args.onInsert(ex.code);
+                  if (hasCustomEdits) {
+                    let restored: boolean = false;
+                    Toast.info(
+                      translator.translateText("Replaced with example") ||
+                        "Replaced with example",
+                      {
+                        action: {
+                          title: translator.translateText("Undo") || "Undo",
+                          onClick: () => {
+                            if (restored) {
+                              return;
+                            }
+                            restored = true;
+                            args.onRestore(previousCode);
+                          },
+                        },
+                        dataTestId: "runbook-example-undo-toast",
+                      },
+                    );
+                  }
                 }}
                 className="inline-flex items-center gap-1 rounded-md border border-gray-300 bg-white px-2 py-1 text-xs text-gray-700 hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700 transition-colors"
               >
@@ -993,18 +1223,24 @@ const Steps: FunctionComponent<PageComponentProps> = (): ReactElement => {
    */
   const renderScriptHelpers: (args: {
     examples: Array<ScriptExample>;
+    currentValue: string;
     onInsert: (code: string) => void;
+    onRestore: (previousCode: string) => void;
     variables?: ReactElement | undefined;
   }) => ReactElement = (args: {
     examples: Array<ScriptExample>;
+    currentValue: string;
     onInsert: (code: string) => void;
+    onRestore: (previousCode: string) => void;
     variables?: ReactElement | undefined;
   }): ReactElement => {
     return (
       <div className="flex flex-col gap-3 rounded-md border border-gray-200 bg-gray-50 px-3 py-2.5">
         {renderScriptExampleChips({
           examples: args.examples,
+          currentValue: args.currentValue,
           onInsert: args.onInsert,
+          onRestore: args.onRestore,
         })}
         {args.variables}
       </div>
@@ -1051,6 +1287,105 @@ const Steps: FunctionComponent<PageComponentProps> = (): ReactElement => {
       setError(API.getFriendlyMessage(err));
     }
   };
+
+  const saveAndRun: (inputs: JSONObject | undefined) => Promise<void> = async (
+    inputs: JSONObject | undefined,
+  ): Promise<void> => {
+    setIsRunning(true);
+    setRunModalError("");
+    try {
+      if (hasUnsaved) {
+        await saveSteps();
+      }
+      const result: HTTPErrorResponse | HTTPResponse<JSONObject> =
+        await API.post<JSONObject>({
+          url: URL.fromString(RUNBOOK_URL.toString()).addRoute(
+            `/run/${modelId.toString()}`,
+          ),
+          data: inputs ? { inputs } : {},
+          headers: ModelAPI.getCommonHeaders({}),
+        });
+
+      if (result instanceof HTTPErrorResponse) {
+        throw result;
+      }
+
+      setShowRunModal(false);
+      const runbookExecutionId: string | undefined = (
+        result.data as JSONObject
+      )?.["runbookExecutionId"] as string | undefined;
+
+      if (runbookExecutionId) {
+        Navigation.navigate(
+          RouteUtil.populateRouteParams(
+            RouteMap[PageMap.RUNBOOK_VIEW_EXECUTION] as Route,
+            {
+              modelId,
+              subModelId: runbookExecutionId,
+            },
+          ),
+        );
+      } else {
+        Navigation.navigate(
+          RouteUtil.populateRouteParams(
+            RouteMap[PageMap.RUNBOOK_VIEW_EXECUTIONS] as Route,
+            { modelId },
+          ),
+        );
+      }
+    } catch (err) {
+      setRunModalError(API.getFriendlyMessage(err));
+    } finally {
+      setIsRunning(false);
+    }
+  };
+
+  // Cmd/Ctrl+S saves the steps without leaving the editor.
+  const saveShortcutStateRef: MutableRefObject<{
+    hasUnsaved: boolean;
+    isSaving: boolean;
+    save: () => Promise<void>;
+  }> = useRef({
+    hasUnsaved,
+    isSaving,
+    save,
+  });
+  saveShortcutStateRef.current = {
+    hasUnsaved,
+    isSaving,
+    save,
+  };
+
+  useEffect(() => {
+    const handleKeyDown: (event: KeyboardEvent) => void = (
+      event: KeyboardEvent,
+    ): void => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
+        event.preventDefault();
+        if (
+          saveShortcutStateRef.current.hasUnsaved &&
+          !saveShortcutStateRef.current.isSaving
+        ) {
+          void saveShortcutStateRef.current.save();
+        }
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, []);
+
+  const runPermissionLockedReason: string | undefined =
+    getRunbookRunLockedReason(getRunbookRunGate());
+  const runLockedReason: string | undefined =
+    runPermissionLockedReason ||
+    (!isRunbookEnabled
+      ? translator.translateText(
+          "This runbook is turned off. Turn it on under Settings to run it.",
+        )
+      : undefined);
 
   if (isLoading) {
     return <PageSkeleton />;
@@ -1390,6 +1725,7 @@ const Steps: FunctionComponent<PageComponentProps> = (): ReactElement => {
   // A script field with its line of help, its examples and the variables.
   const renderScriptField: (args: {
     id: string;
+    stepId: string;
     label: string;
     type: CodeType;
     value: string;
@@ -1398,6 +1734,7 @@ const Steps: FunctionComponent<PageComponentProps> = (): ReactElement => {
     examples: Array<ScriptExample>;
   }) => ReactElement = (args: {
     id: string;
+    stepId: string;
     label: string;
     type: CodeType;
     value: string;
@@ -1429,11 +1766,23 @@ const Steps: FunctionComponent<PageComponentProps> = (): ReactElement => {
         <div className="mt-2">
           {renderScriptHelpers({
             examples: args.examples,
+            currentValue: args.value,
             onInsert: args.onChange,
+            onRestore: (previousCode: string) => {
+              updateConfigById(args.stepId, { script: previousCode });
+            },
             variables: (
               <RunbookVariableChips
                 choices={variableChoices}
                 dataTestId={`${args.id}-variables`}
+                onInsert={(reference: string) => {
+                  insertTextAtCursorOrAppend({
+                    fieldId: args.id,
+                    currentValue: args.value,
+                    insertion: reference,
+                    onChange: args.onChange,
+                  });
+                }}
               />
             ),
           })}
@@ -1520,6 +1869,7 @@ const Steps: FunctionComponent<PageComponentProps> = (): ReactElement => {
       <>
         {renderScriptField({
           id: `runbook-step-${idx}-javascript-script`,
+          stepId: step.id,
           label: "Script",
           type: CodeType.JavaScript,
           value: config.script || "",
@@ -1841,6 +2191,7 @@ const Steps: FunctionComponent<PageComponentProps> = (): ReactElement => {
       <>
         {renderScriptField({
           id: `runbook-step-${idx}-bash-script`,
+          stepId: step.id,
           label: "Bash script",
           type: CodeType.Bash,
           value: config.script || "",
@@ -1957,6 +2308,7 @@ const Steps: FunctionComponent<PageComponentProps> = (): ReactElement => {
         />
         {renderScriptField({
           id: `runbook-step-${idx}-ssh-script`,
+          stepId: step.id,
           label: "Bash script",
           type: CodeType.Bash,
           value: config.script || "",
@@ -2141,6 +2493,7 @@ const Steps: FunctionComponent<PageComponentProps> = (): ReactElement => {
         />
         {renderScriptField({
           id: `runbook-step-${idx}-kubectl-script`,
+          stepId: step.id,
           label: "Script",
           type: CodeType.Bash,
           value: config.script || "",
@@ -2228,10 +2581,14 @@ const Steps: FunctionComponent<PageComponentProps> = (): ReactElement => {
           <div className="mt-2">
             {renderScriptHelpers({
               examples: AI_PROMPT_EXAMPLES,
+              currentValue: config.prompt || "",
               onInsert: (code: string) => {
                 updateConfig(idx, {
                   prompt: code,
                 });
+              },
+              onRestore: (previousCode: string) => {
+                updateConfigById(step.id, { prompt: previousCode });
               },
             })}
           </div>
@@ -2387,17 +2744,46 @@ const Steps: FunctionComponent<PageComponentProps> = (): ReactElement => {
       <Card
         title="Runbook Steps"
         description="Steps run in order. A manual step waits until someone ticks it off, and a step that needs approval until someone approves it. Drag a step to move it."
+        headerLayout="stacked"
         rightElement={
-          steps.length > 0 ? (
+          steps.length > 0 && hasUnsaved ? (
             <div className="flex items-center gap-2">
-              {hasUnsaved ? (
-                <span className="text-xs text-amber-600 flex items-center gap-1">
-                  <span className="inline-block w-1.5 h-1.5 rounded-full bg-amber-500"></span>
-                  {translator.translateText("Unsaved changes")}
-                </span>
-              ) : null}
+              <span className="text-xs text-amber-600 flex items-center gap-1">
+                <span className="inline-block w-1.5 h-1.5 rounded-full bg-amber-500"></span>
+                {translator.translateText("Unsaved changes")}
+              </span>
             </div>
           ) : undefined
+        }
+        buttons={
+          steps.length > 0
+            ? [
+                <Button
+                  key="toggle-expand-all"
+                  title={areAllExpanded ? "Collapse All" : "Expand All"}
+                  icon={areAllExpanded ? IconProp.Collapse : IconProp.Expand}
+                  buttonStyle={ButtonStyleType.OUTLINE}
+                  buttonSize={ButtonSize.Small}
+                  ariaExpanded={areAllExpanded}
+                  dataTestId="runbook-steps-toggle-all"
+                  onClick={toggleExpandAll}
+                />,
+                <Button
+                  key="save-and-run"
+                  title="Save & Run"
+                  icon={IconProp.Play}
+                  buttonStyle={ButtonStyleType.SUCCESS_OUTLINE}
+                  buttonSize={ButtonSize.Small}
+                  dataTestId="runbook-steps-save-and-run"
+                  disabled={isSaving || isRunning || Boolean(runLockedReason)}
+                  tooltip={runLockedReason}
+                  onClick={() => {
+                    setRunModalError("");
+                    setShowRunModal(true);
+                  }}
+                />,
+              ]
+            : undefined
         }
       >
         <>
@@ -2628,7 +3014,73 @@ const Steps: FunctionComponent<PageComponentProps> = (): ReactElement => {
                                         )}
                                       </div>
                                     </button>
-                                    <div className="relative z-10 flex-shrink-0 flex items-center gap-1">
+                                    <div className="relative z-10 flex-shrink-0 max-sm:hidden items-center gap-0.5 sm:flex">
+                                      <button
+                                        type="button"
+                                        className={getStepMoveButtonClassName(
+                                          idx === 0,
+                                        )}
+                                        aria-label={translator.translateTemplate(
+                                          "Move Up: {{name}}",
+                                          {
+                                            name: step.title || meta.label,
+                                          },
+                                        )}
+                                        title={translator.translateText(
+                                          "Move Up",
+                                        )}
+                                        disabled={idx === 0}
+                                        data-testid={`runbook-step-${idx}-move-up`}
+                                        onClick={() => {
+                                          moveStep(idx, -1);
+                                        }}
+                                      >
+                                        <Icon
+                                          icon={IconProp.ChevronUp}
+                                          className="h-4 w-4"
+                                        />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className={getStepMoveButtonClassName(
+                                          idx === steps.length - 1,
+                                        )}
+                                        aria-label={translator.translateTemplate(
+                                          "Move Down: {{name}}",
+                                          {
+                                            name: step.title || meta.label,
+                                          },
+                                        )}
+                                        title={translator.translateText(
+                                          "Move Down",
+                                        )}
+                                        disabled={idx === steps.length - 1}
+                                        data-testid={`runbook-step-${idx}-move-down`}
+                                        onClick={() => {
+                                          moveStep(idx, 1);
+                                        }}
+                                      >
+                                        <Icon
+                                          icon={IconProp.ChevronDown}
+                                          className="h-4 w-4"
+                                        />
+                                      </button>
+                                      <Button
+                                        icon={IconProp.DocumentDuplicate}
+                                        buttonStyle={ButtonStyleType.ICON}
+                                        buttonSize={ButtonSize.Small}
+                                        ariaLabel={translator.translateTemplate(
+                                          "Duplicate {{itemName}}",
+                                          {
+                                            itemName: step.title || meta.label,
+                                          },
+                                        )}
+                                        isAriaLabelTranslated={true}
+                                        dataTestId={`runbook-step-${idx}-duplicate`}
+                                        onClick={() => {
+                                          duplicateStep(idx);
+                                        }}
+                                      />
                                       <Button
                                         icon={IconProp.Trash}
                                         buttonStyle={ButtonStyleType.ICON}
@@ -2644,6 +3096,66 @@ const Steps: FunctionComponent<PageComponentProps> = (): ReactElement => {
                                           return remove(idx);
                                         }}
                                       />
+                                    </div>
+                                    <div className="relative z-10 flex-shrink-0 sm:hidden">
+                                      <MoreMenu
+                                        isMenuPortaled={true}
+                                        elementToBeShownInsteadOfButton={
+                                          <Button
+                                            icon={IconProp.EllipsisHorizontal}
+                                            buttonStyle={ButtonStyleType.ICON}
+                                            buttonSize={ButtonSize.Small}
+                                            ariaLabel={translator.translateTemplate(
+                                              "More actions for {{name}}",
+                                              {
+                                                name: step.title || meta.label,
+                                              },
+                                            )}
+                                            isAriaLabelTranslated={true}
+                                            dataTestId={`runbook-step-${idx}-more-actions`}
+                                          />
+                                        }
+                                      >
+                                        {[
+                                          <MoreMenuItem
+                                            key="move-up"
+                                            icon={IconProp.ChevronUp}
+                                            text="Move Up"
+                                            isDisabled={idx === 0}
+                                            onClick={() => {
+                                              moveStep(idx, -1);
+                                            }}
+                                          />,
+                                          <MoreMenuItem
+                                            key="move-down"
+                                            icon={IconProp.ChevronDown}
+                                            text="Move Down"
+                                            isDisabled={
+                                              idx === steps.length - 1
+                                            }
+                                            onClick={() => {
+                                              moveStep(idx, 1);
+                                            }}
+                                          />,
+                                          <MoreMenuItem
+                                            key="duplicate"
+                                            icon={IconProp.DocumentDuplicate}
+                                            text="Duplicate"
+                                            onClick={() => {
+                                              duplicateStep(idx);
+                                            }}
+                                          />,
+                                          <MoreMenuItem
+                                            key="delete"
+                                            icon={IconProp.Trash}
+                                            text="Delete"
+                                            isDestructive={true}
+                                            onClick={() => {
+                                              return remove(idx);
+                                            }}
+                                          />,
+                                        ]}
+                                      </MoreMenu>
                                     </div>
                                   </div>
 
@@ -2720,6 +3232,21 @@ const Steps: FunctionComponent<PageComponentProps> = (): ReactElement => {
           ) : null}
         </>
       </Card>
+
+      {showRunModal && (
+        <RunbookRunWithInputsModal
+          hasUnsaved={hasUnsaved}
+          isRunning={isRunning}
+          error={runModalError || undefined}
+          onClose={() => {
+            if (!isRunning) {
+              setShowRunModal(false);
+              setRunModalError("");
+            }
+          }}
+          onRun={saveAndRun}
+        />
+      )}
 
       {showStepTypePicker && (
         <Modal

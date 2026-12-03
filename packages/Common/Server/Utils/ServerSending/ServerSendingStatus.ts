@@ -15,14 +15,18 @@ import { ProbeConnectionStatus } from "../../../Models/DatabaseModels/Probe";
 import ObjectID from "../../../Types/ObjectID";
 import PositiveNumber from "../../../Types/PositiveNumber";
 import ServerSendingStatusUtil, {
+  SERVER_EXTENDED_SENDING_CHANNELS,
   SERVER_SENDING_CHANNELS,
   ServerChannelStatus,
+  ServerExtendedSendingChannel,
   ServerGlobalProbesStatus,
   ServerSendingChannel,
   ServerSendingFailureScope,
   ServerSendingHealth,
+  ServerSendingHealthChannel,
   ServerSendingHealthEntry,
   ServerSendingSettingsFingerprints,
+  ServerSendingState,
   ServerSendingStatusAnswer,
 } from "../../../Types/ServerSending/ServerSendingStatus";
 
@@ -70,8 +74,18 @@ export const SERVER_SENDING_HEALTH_CACHE_TTL_MS: number = 60 * 1000;
 
 // Per channel, the fingerprints of the settings it sends with (ServerSendingSettings).
 type ChannelFingerprints = Partial<
-  Record<ServerSendingChannel, ServerSendingSettingsFingerprints | null>
+  Record<ServerSendingHealthChannel, ServerSendingSettingsFingerprints | null>
 >;
+
+export interface ServerExtendedChannelHealthStatus {
+  channel: ServerExtendedSendingChannel;
+  state: ServerSendingState;
+  hasWorked: boolean;
+  lastWorkedAt: string | null;
+  failingSince: string | null;
+  lastFailure: string | null;
+  setUpProblem: string | null;
+}
 
 interface CachedHealth {
   health: ServerSendingHealth;
@@ -166,6 +180,69 @@ export default class ServerSendingStatus {
       await ServerSendingStatus.readConfig(),
       channel,
     );
+  }
+
+  public static getExtendedChannelStatusFrom(
+    config: GlobalConfig | null,
+    channel: ServerExtendedSendingChannel,
+  ): ServerExtendedChannelHealthStatus {
+    const health: ServerSendingHealth = ServerSendingStatusUtil.readHealth(
+      config?.serverSendingHealth,
+    );
+    const setUpProblem: string | null =
+      ServerChannelSetup.getExtendedSetUpProblem(channel, config);
+    const entry: ServerSendingHealthEntry = ServerSendingStatusUtil.getEntry(
+      health,
+      channel,
+    );
+
+    return {
+      channel,
+      state: ServerSendingStatusUtil.getState({
+        isSetUp: !setUpProblem,
+        entry,
+      }),
+      hasWorked: Boolean(entry.lastSucceededAt),
+      lastWorkedAt: entry.lastSucceededAt,
+      failingSince: entry.failingSince,
+      lastFailure: entry.lastFailure,
+      setUpProblem,
+    };
+  }
+
+  public static getExtendedChannelStatusesFrom(
+    config: GlobalConfig | null,
+  ): Array<ServerExtendedChannelHealthStatus> {
+    return SERVER_EXTENDED_SENDING_CHANNELS.map(
+      (
+        channel: ServerExtendedSendingChannel,
+      ): ServerExtendedChannelHealthStatus => {
+        return ServerSendingStatus.getExtendedChannelStatusFrom(
+          config,
+          channel,
+        );
+      },
+    );
+  }
+
+  @CaptureSpan()
+  public static async getExtendedChannelStatuses(): Promise<
+    Array<ServerExtendedChannelHealthStatus>
+  > {
+    const config: GlobalConfig | null = await GlobalConfigService.findOneById({
+      id: ObjectID.getZeroObjectID(),
+      select: {
+        metaWhatsAppAccessToken: true,
+        metaWhatsAppPhoneNumberId: true,
+        telegramBotToken: true,
+        serverSendingHealth: true,
+      },
+      props: {
+        isRoot: true,
+      },
+    });
+
+    return ServerSendingStatus.getExtendedChannelStatusesFrom(config);
   }
 
   /*
@@ -475,7 +552,7 @@ export default class ServerSendingStatus {
    */
   @CaptureSpan()
   public static async forgetChannels(
-    channels: Array<ServerSendingChannel>,
+    channels: Array<ServerSendingHealthChannel>,
   ): Promise<void> {
     await GlobalConfigService.forgetServerSendingHealthOf(channels);
     ServerSendingStatus.clearCache();

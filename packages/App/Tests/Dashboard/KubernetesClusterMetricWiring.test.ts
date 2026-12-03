@@ -650,7 +650,7 @@ describe("accuracy anchors: the numbers the overview texts quote", () => {
     const service: string = between(
       readCommonCode("Server/Services/KubernetesClusterService.ts"),
       "public async markDisconnectedClusters()",
-      'otelCollectorStatus: "disconnected"',
+      "SET \"otelCollectorStatus\" = 'disconnected'",
     );
     const match: RegExpMatchArray | null = service.match(DISCONNECT_MINUTES);
 

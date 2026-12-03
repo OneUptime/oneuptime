@@ -74,7 +74,7 @@ const Logo: FunctionComponent<ComponentProps> = (
      * name their logo's link: the nav bar's Home, just below, is the link
      * named Home.
      */
-    <div className="relative z-10 flex items-center border-r border-gray-200 pr-2 mr-2 -ml-2 sm:pr-4 sm:mr-4 sm:-ml-5">
+    <div className="relative z-10 flex items-center border-e border-gray-200 pe-2 me-2 sm:pe-4 sm:me-4">
       <Link
         to={getLogoDestination()}
         onClick={props.onClick}

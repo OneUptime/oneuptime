@@ -1,0 +1,110 @@
+<section class="docs-hub-hero mb-10" aria-label="<%= t('ui.hubBadge') %>">
+    <div class="docs-hub-hero__grid" aria-hidden="true"></div>
+    <div class="docs-hub-hero__glow" aria-hidden="true"></div>
+    <div class="docs-hub-hero__inner">
+        <div class="mb-3.5 flex flex-wrap items-center gap-2.5">
+            <span class="docs-hub-badge">
+                <span class="docs-hub-badge__dot" aria-hidden="true"></span>
+                <%- t('ui.hubBadge') %>
+            </span>
+            <span class="docs-hub-meta">Apache 2.0</span>
+        </div>
+
+        <h1 class="docs-title"><%- link.title %></h1>
+        <p class="docs-hub-hero__subtitle"><%- t('ui.hubSubtitle') %></p>
+
+        <!-- Primary & secondary CTAs + subtle Markdown/LLM utility pills -->
+        <div class="mt-5 flex flex-wrap items-center justify-between gap-3">
+            <div class="flex flex-wrap items-center gap-2.5">
+                <a href="/docs/<%= lang %>/introduction/quickstart" class="docs-btn docs-btn--primary">
+                    <%- t('ui.hubCtaQuickstart') %>
+                    <svg class="docs-rtl-mirror h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7"/>
+                    </svg>
+                </a>
+                <a href="/reference/<%= lang %>/introduction" class="docs-btn docs-btn--secondary">
+                    <svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M10 20l4-16m4 4l4 4-4 4M6 16l-4-4 4-4"></path>
+                    </svg>
+                    <%- t('ui.apiReference') %>
+                </a>
+            </div>
+            <% if (typeof markdownUrl !== 'undefined' && markdownUrl) { %>
+            <div class="docs-page-actions docs-hub-hero__util">
+                <button type="button" class="docs-page-action" data-copy-page data-markdown-url="<%= markdownUrl %>" hidden>
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg>
+                    <span class="docs-page-action__label"><%- t('ui.copyPage') %></span>
+                </button>
+                <a class="docs-page-action" href="<%= markdownUrl %>" target="_blank" rel="noopener nofollow">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
+                    <span><%- t('ui.viewAsMarkdown') %></span>
+                </a>
+                <a class="docs-page-action" href="/docs/llms.txt" target="_blank" rel="noopener">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
+                    <span><%- t('ui.llmsTxt') %></span>
+                </a>
+            </div>
+            <% } %>
+        </div>
+
+        <!-- Popular topic quick-jump chips -->
+        <div class="docs-hub-topics mt-4">
+            <span class="docs-hub-topics__label"><%- t('ui.hubPopularTopics') %></span>
+            <a class="docs-hub-chip" href="/docs/<%= lang %>/introduction/quickstart"><%- t('navLinks.Quickstart') %></a>
+            <a class="docs-hub-chip" href="/docs/<%= lang %>/telemetry/open-telemetry">OpenTelemetry</a>
+            <a class="docs-hub-chip" href="/docs/<%= lang %>/installation/kubernetes">Kubernetes</a>
+            <a class="docs-hub-chip" href="/docs/<%= lang %>/on-call/index"><%- t('navGroups.On-Call') %></a>
+            <a class="docs-hub-chip" href="/docs/<%= lang %>/status-pages/index"><%- t('navGroups.Status Pages') %></a>
+            <a class="docs-hub-chip" href="/docs/<%= lang %>/terraform/quick-start">Terraform</a>
+            <a class="docs-hub-chip" href="/reference/<%= lang %>/introduction"><%- t('ui.apiReference') %></a>
+        </div>
+    </div>
+
+    <!-- Floating macOS-grade Interactive Developer Quick-Launch Terminal -->
+    <div class="docs-quicklaunch mt-6" data-quicklaunch>
+        <div class="docs-quicklaunch__head">
+            <div class="docs-quicklaunch__chrome">
+                <span class="docs-quicklaunch__dots" aria-hidden="true">
+                    <span></span><span></span><span></span>
+                </span>
+                <span class="docs-quicklaunch__title"><%- t('ui.hubQuickLaunchTitle') %></span>
+            </div>
+            <div class="docs-quicklaunch__tabs" role="tablist" aria-label="<%= t('ui.hubQuickLaunchTitle') %>">
+                <button type="button" role="tab" id="ql-tab-docker" aria-selected="true" aria-controls="ql-panel-docker" tabindex="0" class="docs-quicklaunch__tab" data-ql-tab="docker">Docker</button>
+                <button type="button" role="tab" id="ql-tab-helm" aria-selected="false" aria-controls="ql-panel-helm" tabindex="-1" class="docs-quicklaunch__tab" data-ql-tab="helm">Helm</button>
+                <button type="button" role="tab" id="ql-tab-cli" aria-selected="false" aria-controls="ql-panel-cli" tabindex="-1" class="docs-quicklaunch__tab" data-ql-tab="cli">CLI</button>
+                <button type="button" role="tab" id="ql-tab-terraform" aria-selected="false" aria-controls="ql-panel-terraform" tabindex="-1" class="docs-quicklaunch__tab" data-ql-tab="terraform">Terraform</button>
+                <button type="button" role="tab" id="ql-tab-mcp" aria-selected="false" aria-controls="ql-panel-mcp" tabindex="-1" class="docs-quicklaunch__tab" data-ql-tab="mcp">MCP</button>
+            </div>
+        </div>
+        <div class="docs-quicklaunch__panels">
+            <div role="tabpanel" id="ql-panel-docker" aria-labelledby="ql-tab-docker" class="docs-quicklaunch__panel is-active" data-ql-panel="docker">
+                <pre><code>git clone https://github.com/OneUptime/oneuptime.git
+cd oneuptime &amp;&amp; cp config.example.env config.env
+docker compose up -d</code></pre>
+                <button type="button" class="docs-quicklaunch__copy" data-copy-quicklaunch aria-label="<%= t('ui.copyCode') %>"><%- t('ui.copy') %></button>
+            </div>
+            <div role="tabpanel" id="ql-panel-helm" aria-labelledby="ql-tab-helm" class="docs-quicklaunch__panel" data-ql-panel="helm" hidden>
+                <pre><code>helm repo add oneuptime https://helm-chart.oneuptime.com
+helm install oneuptime oneuptime/oneuptime --namespace oneuptime --create-namespace</code></pre>
+                <button type="button" class="docs-quicklaunch__copy" data-copy-quicklaunch aria-label="<%= t('ui.copyCode') %>"><%- t('ui.copy') %></button>
+            </div>
+            <div role="tabpanel" id="ql-panel-cli" aria-labelledby="ql-tab-cli" class="docs-quicklaunch__panel" data-ql-panel="cli" hidden>
+                <pre><code>npm install -g @oneuptime/cli
+oneuptime login &amp;&amp; oneuptime monitor list</code></pre>
+                <button type="button" class="docs-quicklaunch__copy" data-copy-quicklaunch aria-label="<%= t('ui.copyCode') %>"><%- t('ui.copy') %></button>
+            </div>
+            <div role="tabpanel" id="ql-panel-terraform" aria-labelledby="ql-tab-terraform" class="docs-quicklaunch__panel" data-ql-panel="terraform" hidden>
+                <pre><code>provider "oneuptime" {
+  api_key    = var.oneuptime_api_key
+  project_id = var.oneuptime_project_id
+}</code></pre>
+                <button type="button" class="docs-quicklaunch__copy" data-copy-quicklaunch aria-label="<%= t('ui.copyCode') %>"><%- t('ui.copy') %></button>
+            </div>
+            <div role="tabpanel" id="ql-panel-mcp" aria-labelledby="ql-tab-mcp" class="docs-quicklaunch__panel" data-ql-panel="mcp" hidden>
+                <pre><code>npx -y @oneuptime/mcp --api-key "$ONEUPTIME_API_KEY"</code></pre>
+                <button type="button" class="docs-quicklaunch__copy" data-copy-quicklaunch aria-label="<%= t('ui.copyCode') %>"><%- t('ui.copy') %></button>
+            </div>
+        </div>
+    </div>
+</section>

@@ -59,6 +59,7 @@ import WorkspaceActionAuthorization from "./WorkspaceActionAuthorization";
 import WorkspaceCommands, { WorkspaceCommandName } from "./WorkspaceCommands";
 import WorkspaceMemberActions, {
   WorkspaceEventRecord,
+  WorkspaceEventStanding,
   WorkspaceEventType,
 } from "./WorkspaceMemberActions";
 import WorkspaceMessageTime from "./WorkspaceMessageTime";
@@ -194,6 +195,12 @@ export const WORKSPACE_INCIDENT_FORM_TEXT: {
 
 export type { WorkspaceIncidentNumberWord };
 
+// Current lifecycle state used to highlight the next action and hide stale ones.
+export interface WorkspaceRecordActionState {
+  isAcknowledged?: boolean | undefined;
+  isResolved?: boolean | undefined;
+}
+
 // The incident, with its buttons and menu, as a command answers it.
 export interface WorkspaceIncidentCard {
   messageBlocks: Array<WorkspaceMessageBlock>;
@@ -294,38 +301,63 @@ export default class WorkspaceIncidentActions {
     incidentId: ObjectID;
     incidentLink: URL;
     actions: WorkspaceIncidentActionIds;
+    state?: WorkspaceRecordActionState | undefined;
   }): WorkspacePayloadButtons {
     const value: string = data.incidentId.toString();
+    const isResolved: boolean = Boolean(data.state?.isResolved);
+    const isAcknowledged: boolean = Boolean(data.state?.isAcknowledged);
 
     const button: (
       title: string,
       actionId: string,
+      isPrimary?: boolean | undefined,
     ) => WorkspaceMessagePayloadButton = (
       title: string,
       actionId: string,
+      isPrimary?: boolean | undefined,
     ): WorkspaceMessagePayloadButton => {
       return {
         _type: "WorkspaceMessagePayloadButton",
         title: title,
         value: value,
         actionId: actionId,
+        ...(isPrimary ? { isPrimary: true } : {}),
       };
     };
 
-    return {
-      _type: "WorkspacePayloadButtons",
-      buttons: [
+    const buttons: Array<WorkspaceMessagePayloadButton> = [];
+
+    if (!isResolved && !isAcknowledged) {
+      buttons.push(
         button(
           WORKSPACE_INCIDENT_BUTTONS.acknowledge,
           data.actions.acknowledge,
+          true,
         ),
-        button(WORKSPACE_INCIDENT_BUTTONS.resolve, data.actions.resolve),
-        button(WORKSPACE_INCIDENT_BUTTONS.addNote, data.actions.addNote),
-        {
-          ...button(WORKSPACE_INCIDENT_BUTTONS.view, data.actions.view),
-          url: data.incidentLink,
-        },
-      ],
+      );
+    }
+
+    if (!isResolved) {
+      buttons.push(
+        button(
+          WORKSPACE_INCIDENT_BUTTONS.resolve,
+          data.actions.resolve,
+          isAcknowledged,
+        ),
+      );
+    }
+
+    buttons.push(
+      button(WORKSPACE_INCIDENT_BUTTONS.addNote, data.actions.addNote),
+    );
+    buttons.push({
+      ...button(WORKSPACE_INCIDENT_BUTTONS.view, data.actions.view),
+      url: data.incidentLink,
+    });
+
+    return {
+      _type: "WorkspacePayloadButtons",
+      buttons: buttons,
       menuButtons: [
         button(
           WORKSPACE_INCIDENT_BUTTONS.changeSeverity,
@@ -590,6 +622,7 @@ export default class WorkspaceIncidentActions {
           incidentNumberWithPrefix: true,
           declaredAt: true,
           createdAt: true,
+          currentIncidentStateId: true,
           currentIncidentState: {
             name: true,
           },
@@ -664,11 +697,36 @@ export default class WorkspaceIncidentActions {
       } as WorkspacePayloadMarkdown);
     }
 
+    const currentStateId: ObjectID | undefined =
+      incident.currentIncidentStateId ||
+      incident.currentIncidentState?.id ||
+      undefined;
+
+    let actionState: WorkspaceRecordActionState | undefined = undefined;
+
+    if (currentStateId) {
+      const standing: WorkspaceEventStanding =
+        await WorkspaceMemberActions.getStanding({
+          type: WorkspaceEventType.Incident,
+          id: incident.id,
+          projectId: data.projectId,
+          currentStateId: currentStateId,
+          number: incident.incidentNumber ?? null,
+          numberWithPrefix: incident.incidentNumberWithPrefix ?? null,
+        });
+
+      actionState = {
+        isAcknowledged: standing.isAcknowledged,
+        isResolved: standing.isResolved,
+      };
+    }
+
     messageBlocks.push(
       WorkspaceIncidentActions.getButtonsBlock({
         incidentId: incident.id,
         incidentLink: link,
         actions: data.actions,
+        state: actionState,
       }),
     );
 

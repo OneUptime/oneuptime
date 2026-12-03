@@ -192,6 +192,8 @@ export interface CutMarkdown {
 }
 
 export default class SlackUtil extends WorkspaceBase {
+  public static readonly SLACK_API_TIMEOUT_MS: number = 30_000;
+
   /*
    * Block Kit limits. A section's text may be at most 3000 characters, a
    * message may carry at most 50 blocks and a modal view at most 100. Going
@@ -304,6 +306,9 @@ export default class SlackUtil extends WorkspaceBase {
             Authorization: `Bearer ${data.authToken}`,
             ["Content-Type"]: "application/x-www-form-urlencoded",
           },
+          options: {
+            timeout: SlackUtil.SLACK_API_TIMEOUT_MS,
+          },
         });
 
       if (
@@ -373,6 +378,7 @@ export default class SlackUtil extends WorkspaceBase {
         options: {
           retries: 3,
           exponentialBackoff: true,
+          timeout: SlackUtil.SLACK_API_TIMEOUT_MS,
         },
       });
 
@@ -445,6 +451,7 @@ export default class SlackUtil extends WorkspaceBase {
         options: {
           retries: 3,
           exponentialBackoff: true,
+          timeout: SlackUtil.SLACK_API_TIMEOUT_MS,
         },
       },
     );
@@ -545,6 +552,7 @@ export default class SlackUtil extends WorkspaceBase {
         options: {
           retries: 1,
           retryOnlyOnRetryableErrors: true,
+          timeout: SlackUtil.SLACK_API_TIMEOUT_MS,
         },
       },
     );
@@ -581,6 +589,7 @@ export default class SlackUtil extends WorkspaceBase {
         options: {
           retries: 1,
           retryOnlyOnRetryableErrors: true,
+          timeout: SlackUtil.SLACK_API_TIMEOUT_MS,
         },
       },
     );
@@ -639,6 +648,7 @@ export default class SlackUtil extends WorkspaceBase {
         options: {
           retries: 3,
           exponentialBackoff: true,
+          timeout: SlackUtil.SLACK_API_TIMEOUT_MS,
         },
       });
 
@@ -718,6 +728,7 @@ export default class SlackUtil extends WorkspaceBase {
         options: {
           retries: 1,
           retryOnlyOnRetryableErrors: true,
+          timeout: SlackUtil.SLACK_API_TIMEOUT_MS,
         },
       });
 
@@ -775,6 +786,7 @@ export default class SlackUtil extends WorkspaceBase {
         options: {
           retries: 1,
           retryOnlyOnRetryableErrors: true,
+          timeout: SlackUtil.SLACK_API_TIMEOUT_MS,
         },
       });
 
@@ -881,6 +893,7 @@ export default class SlackUtil extends WorkspaceBase {
           options: {
             retries: 3,
             exponentialBackoff: true,
+            timeout: SlackUtil.SLACK_API_TIMEOUT_MS,
           },
         });
 
@@ -930,6 +943,7 @@ export default class SlackUtil extends WorkspaceBase {
         options: {
           retries: 3,
           exponentialBackoff: true,
+          timeout: SlackUtil.SLACK_API_TIMEOUT_MS,
         },
       });
 
@@ -999,6 +1013,7 @@ export default class SlackUtil extends WorkspaceBase {
         options: {
           retries: 3,
           exponentialBackoff: true,
+          timeout: SlackUtil.SLACK_API_TIMEOUT_MS,
         },
       });
 
@@ -1189,6 +1204,7 @@ export default class SlackUtil extends WorkspaceBase {
         options: {
           retries: 3,
           exponentialBackoff: true,
+          timeout: SlackUtil.SLACK_API_TIMEOUT_MS,
         },
       });
 
@@ -1368,6 +1384,7 @@ export default class SlackUtil extends WorkspaceBase {
           options: {
             retries: 3,
             exponentialBackoff: true,
+            timeout: SlackUtil.SLACK_API_TIMEOUT_MS,
           },
         });
 
@@ -2369,6 +2386,7 @@ export default class SlackUtil extends WorkspaceBase {
         options: {
           retries: 3,
           exponentialBackoff: true,
+          timeout: SlackUtil.SLACK_API_TIMEOUT_MS,
         },
       });
 
@@ -2466,6 +2484,7 @@ export default class SlackUtil extends WorkspaceBase {
         options: {
           retries: 3,
           exponentialBackoff: true,
+          timeout: SlackUtil.SLACK_API_TIMEOUT_MS,
         },
       });
 
@@ -2523,6 +2542,7 @@ export default class SlackUtil extends WorkspaceBase {
         options: {
           retries: 3,
           exponentialBackoff: true,
+          timeout: SlackUtil.SLACK_API_TIMEOUT_MS,
         },
       });
 
@@ -2606,6 +2626,7 @@ export default class SlackUtil extends WorkspaceBase {
         options: {
           retries: 3,
           exponentialBackoff: true,
+          timeout: SlackUtil.SLACK_API_TIMEOUT_MS,
         },
       });
 
@@ -2657,6 +2678,9 @@ export default class SlackUtil extends WorkspaceBase {
           headers: {
             Authorization: `Bearer ${data.authToken}`,
             ["Content-Type"]: "application/json",
+          },
+          options: {
+            timeout: SlackUtil.SLACK_API_TIMEOUT_MS,
           },
         });
 
@@ -2726,6 +2750,7 @@ export default class SlackUtil extends WorkspaceBase {
         },
         options: {
           retries: 1,
+          timeout: SlackUtil.SLACK_API_TIMEOUT_MS,
         },
       });
 
@@ -2858,6 +2883,7 @@ export default class SlackUtil extends WorkspaceBase {
         options: {
           retries: 3,
           exponentialBackoff: true,
+          timeout: SlackUtil.SLACK_API_TIMEOUT_MS,
         },
       });
 
@@ -2944,6 +2970,7 @@ export default class SlackUtil extends WorkspaceBase {
         options: {
           retries: 3,
           exponentialBackoff: true,
+          timeout: SlackUtil.SLACK_API_TIMEOUT_MS,
         },
       });
 
@@ -3192,6 +3219,7 @@ export default class SlackUtil extends WorkspaceBase {
         options: {
           retries: 3,
           exponentialBackoff: true,
+          timeout: SlackUtil.SLACK_API_TIMEOUT_MS,
         },
       });
 
@@ -4538,6 +4566,7 @@ export default class SlackUtil extends WorkspaceBase {
           options: {
             retries: 3,
             exponentialBackoff: true,
+            timeout: SlackUtil.SLACK_API_TIMEOUT_MS,
           },
         });
 
@@ -4697,6 +4726,7 @@ export default class SlackUtil extends WorkspaceBase {
         options: {
           retries: 3,
           exponentialBackoff: true,
+          timeout: SlackUtil.SLACK_API_TIMEOUT_MS,
           /*
            * The host is pinned to hooks.slack.com, but do not let a redirect
            * from it bounce this request to an internal address.
@@ -5023,6 +5053,7 @@ export default class SlackUtil extends WorkspaceBase {
           options: {
             retries: 3,
             exponentialBackoff: true,
+            timeout: SlackUtil.SLACK_API_TIMEOUT_MS,
           },
         });
 

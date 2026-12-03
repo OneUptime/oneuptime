@@ -467,13 +467,20 @@ const ConnectionSummary: FunctionComponent<{
       <div className="space-y-2 text-sm text-gray-700">
         <div className="flex flex-wrap items-center gap-2">
           <span>
-            {translator.translateTemplate(
-              "The Database Agent of {{server}} reads the database {{database}}",
-              {
-                server: serverName,
-                database: connection.databaseName || "",
-              },
-            )}
+            {connection.databaseName
+              ? translator.translateTemplate(
+                  "The Database Agent of {{server}} reads the database {{database}}",
+                  {
+                    server: serverName,
+                    database: connection.databaseName,
+                  },
+                )
+              : translator.translateTemplate(
+                  "The Database Agent of {{server}} reads every database its login can read",
+                  {
+                    server: serverName,
+                  },
+                )}
           </span>
           <Pill
             text={DATABASE_AGENT_STATE_LABELS[state]}
@@ -574,6 +581,7 @@ const ChangeConnectionModal: FunctionComponent<{
           probeOptions: choices.probeOptions,
           agentOptions: choices.agentOptions,
           hasSavedConnection: connection.hasConnectionString,
+          kind: props.settings.kind,
           translator,
         }),
       }}

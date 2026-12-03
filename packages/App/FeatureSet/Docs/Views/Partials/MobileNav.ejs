@@ -19,6 +19,21 @@
             </svg>
         </button>
     </div>
+    <div class="mb-4">
+        <a href="/reference/<%= lang %>/introduction"
+           data-docs-mobile-api-ref
+           class="docs-pill flex w-full items-center justify-between rounded-lg px-3 py-2 text-sm font-medium">
+            <span class="flex items-center gap-2">
+                <svg class="h-4 w-4 flex-none" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 20l4-16m4 4l4 4-4 4M6 16l-4-4 4-4"></path>
+                </svg>
+                <%- t('ui.apiReference') %>
+            </span>
+            <svg class="docs-rtl-mirror h-3.5 w-3.5 opacity-60" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7"/>
+            </svg>
+        </a>
+    </div>
     <%- include('./Nav.ejs', { nav: nav, category: category, link: link, t: t, lang: lang, navIdPrefix: 'drawer' }) %>
 
     <%
@@ -46,4 +61,10 @@
         </div>
     </div>
     <% } %>
+    <div class="mt-4">
+        <a href="/dashboard"
+           class="docs-cta flex w-full items-center justify-center rounded-lg px-4 py-2 text-sm font-semibold transition-colors">
+            <%- t('ui.signIn') %>
+        </a>
+    </div>
 </aside>

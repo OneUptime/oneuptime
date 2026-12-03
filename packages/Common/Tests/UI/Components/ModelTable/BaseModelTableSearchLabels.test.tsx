@@ -1,5 +1,11 @@
 import "@testing-library/jest-dom";
-import { act, cleanup, render, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  waitFor,
+} from "@testing-library/react";
 import React from "react";
 import {
   afterEach,
@@ -77,6 +83,10 @@ import Query from "../../../../Types/BaseDatabase/Query";
 import ListResult from "../../../../Types/BaseDatabase/ListResult";
 import { JSONObject } from "../../../../Types/JSON";
 import { SHARED_NAME_VALUE_DETAIL_TEST_ID } from "../../../../UI/Components/Dropdown/SharedNameOptionLines";
+import {
+  LAYERED_POPOVER_AS_WIDE_AS_ANCHOR_CLASS_NAME,
+  LAYERED_POPOVER_CLASS_NAME,
+} from "../../../../UI/Components/Tooltip/LayeredPopover";
 
 const LABEL_ID: string = "0192f2ce-1b1a-7000-8000-0000000000aa";
 
@@ -526,5 +536,70 @@ describe("BaseModelTable in-search label chips", () => {
     await waitFor(() => {
       expect(TableFilterUrlState.read("monitors-table", "view")).toBeNull();
     });
+  });
+
+  test("typing @ opens label suggestions on LayeredPopover with anchor width and aria-owns", async () => {
+    const props: BaseModelTableProps<Monitor> = makeProps(WITH_LABEL_FILTERS);
+
+    props.callbacks = {
+      ...props.callbacks,
+      getList: async (data: {
+        modelType: unknown;
+        query: Query<Monitor>;
+        limit: number;
+      }): Promise<ListResult<Monitor>> => {
+        calls.push({ modelType: data.modelType, query: data.query });
+
+        return data.modelType === Label
+          ? {
+              data: [
+                Object.assign(new Label(), {
+                  _id: LABEL_ID,
+                  name: "Production",
+                  color: "#ef4444",
+                }),
+              ] as never,
+              count: 1,
+              skip: 0,
+              limit: data.limit,
+            }
+          : { data: [], count: 0, skip: 0, limit: data.limit };
+      },
+    } as unknown as BaseTableCallbacks<Monitor>;
+
+    const view: ReturnType<typeof render> = render(
+      <BaseModelTable<Monitor> {...props} />,
+    );
+
+    await waitFor(() => {
+      expect(rowCalls().length).toBeGreaterThan(0);
+    });
+
+    const input: HTMLInputElement = view.getByRole(
+      "textbox",
+    ) as HTMLInputElement;
+
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: "@pr" } });
+
+    const option: HTMLElement = await view.findByRole("button", {
+      name: /Production/,
+    });
+    const layer: HTMLElement | null = option.closest<HTMLElement>(
+      `.${LAYERED_POPOVER_CLASS_NAME}`,
+    );
+    const panel: HTMLElement | null =
+      layer?.firstElementChild as HTMLElement | null;
+
+    expect(layer).not.toBeNull();
+    expect(layer?.parentElement).toBe(document.body);
+    expect(panel).not.toBeNull();
+    expect(panel).toHaveClass(LAYERED_POPOVER_AS_WIDE_AS_ANCHOR_CLASS_NAME);
+    expect(panel).not.toHaveClass("absolute", "top-full", "mt-1.5");
+    expect(panel?.id).toBeTruthy();
+    expect(input.closest("[aria-owns]")).toHaveAttribute(
+      "aria-owns",
+      panel!.id,
+    );
   });
 });

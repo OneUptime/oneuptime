@@ -390,6 +390,10 @@ const MonitorView: FunctionComponent<PageComponentProps> = (): ReactElement => {
           statusReason={statusReason}
           monitorId={modelId}
           monitorType={monitorType}
+          monitorSteps={monitor.monitorSteps}
+          probes={probes}
+          disabledProbeIds={disabledProbeIds}
+          probeLoadError={probeLoadError}
           presentation={presentation}
           owners={ownersResult.owners}
           isRefreshing={data.isRefreshing}

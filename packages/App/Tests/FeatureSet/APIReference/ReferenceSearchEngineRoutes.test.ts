@@ -373,3 +373,55 @@ describe("the File resource's page", () => {
     expect(served.html).toContain(">AuthenticatedRequest</code>");
   });
 });
+
+describe("the cross-site search index endpoint (#11970)", () => {
+  it("serves a cached JSON search index for supported languages with apiPath and url", async () => {
+    const response: Response = await fetchManual(
+      "/reference/search-index/de.json",
+    );
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toContain("max-age=600");
+
+    const payload: {
+      lang: string;
+      entries: Array<{
+        name: string;
+        slug: string;
+        section: string;
+        sectionId: string;
+        description: string;
+        apiPath: string;
+        url: string;
+      }>;
+    } = (await response.json()) as never;
+
+    expect(payload.lang).toBe("de");
+    expect(payload.entries.length).toBeGreaterThan(50);
+
+    const monitor:
+      | {
+          name: string;
+          slug: string;
+          sectionId: string;
+          apiPath: string;
+          url: string;
+        }
+      | undefined = payload.entries.find((entry: { slug: string }) => {
+      return entry.slug === "monitor";
+    });
+
+    expect(monitor).toBeDefined();
+    expect(monitor?.sectionId).toBe("resources");
+    expect(monitor?.apiPath).toContain("/api/");
+    expect(monitor?.url).toBe("/reference/de/monitor");
+  });
+
+  it("answers an unsupported language with 404", async () => {
+    const response: Response = await fetchManual(
+      "/reference/search-index/xx.json",
+    );
+
+    expect(response.status).toBe(404);
+  });
+});

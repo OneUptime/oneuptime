@@ -2764,6 +2764,9 @@ const RouteMap: Dictionary<Route> = {
   [PageMap.USER_TWO_FACTOR_AUTH]: new Route(
     `/dashboard/user-profile/two-factor-auth`,
   ),
+  [PageMap.USER_ACTIVE_SESSIONS]: new Route(
+    `/dashboard/user-profile/active-sessions`,
+  ),
   [PageMap.USER_PROFILE_PICTURE]: new Route(
     `/dashboard/user-profile/profile-picture`,
   ),
@@ -11417,6 +11420,7 @@ export class RouteUtil {
       route.toString() === RouteMap[PageMap.USER_PROFILE_PICTURE]?.toString() ||
       route.toString() === RouteMap[PageMap.USER_PASSKEYS]?.toString() ||
       route.toString() === RouteMap[PageMap.USER_TWO_FACTOR_AUTH]?.toString() ||
+      route.toString() === RouteMap[PageMap.USER_ACTIVE_SESSIONS]?.toString() ||
       route.toString() === RouteMap[PageMap.USER_PROFILE_DELETE]?.toString() ||
       route.toString() === RouteMap[PageMap.PROJECT_INVITATIONS]?.toString() ||
       route.toString() === RouteMap[PageMap.ACTIVE_INCIDENTS]?.toString() ||

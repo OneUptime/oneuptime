@@ -7,6 +7,7 @@ import DocsNav, { NavGroup, NavLink } from "./Nav";
 import {
   DOCS_DEFAULT_ICON,
   DOCS_EXTERNAL_LINK_ICON,
+  DOCS_SECTION_LINK_ICON,
   getDocsNavIcon,
 } from "./NavIcons";
 import {
@@ -151,6 +152,23 @@ export const findDocsNavGroupForUrl: (url: string) => NavGroup | null = (
   );
 };
 
+/*
+ * Per-page icon overrides for multi-topic groups like Guides and Introduction
+ * so top-level hub cards each show a distinct domain icon instead of repeating
+ * the same group icon.
+ */
+const CARD_PAGE_ICON_GROUPS: Record<string, string> = {
+  "/docs/guides/website-down": "Monitor",
+  "/docs/guides/paging": "On-Call",
+  "/docs/guides/status-page": "Status Pages",
+  "/docs/introduction/quickstart": "App Platforms",
+  "/docs/introduction/core-concepts": "Inventory",
+  "/docs/introduction/glossary": "Runbooks",
+  "/docs/introduction/which-one": "Moving to OneUptime",
+  "/docs/introduction/home": "Dashboards",
+  "/docs/installation/docker-compose": "Crossplane Provider",
+};
+
 const iconForCard: (href: string | null) => string = (
   href: string | null,
 ): string => {
@@ -160,6 +178,25 @@ const iconForCard: (href: string | null) => string = (
 
   if (EXTERNAL_URL.test(href)) {
     return DOCS_EXTERNAL_LINK_ICON;
+  }
+
+  // A section further down this page: no group to borrow an icon from.
+  if (href.startsWith("#")) {
+    return DOCS_SECTION_LINK_ICON;
+  }
+
+  const parsed: { category: string; page: string; rest: string } | null =
+    parseDocsPageHref(href);
+
+  if (parsed) {
+    const normalizedPath: string =
+      `/docs/${parsed.category}/${parsed.page}`.toLowerCase();
+    const overrideGroup: string | undefined =
+      CARD_PAGE_ICON_GROUPS[normalizedPath];
+
+    if (overrideGroup) {
+      return getDocsNavIcon(overrideGroup);
+    }
   }
 
   const group: NavGroup | null = findDocsNavGroupForUrl(href);
