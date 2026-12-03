@@ -695,10 +695,14 @@ describe("Status page overview in Shanghai - a monitor group's days (issue #6697
 
     /*
      * In the address of a GET (#12391), so a cache in front of OneUptime
-     * keeps one copy of the page for each zone, and no body.
+     * keeps one copy of the page for each zone, and no body; without the
+     * timeline rows, which the page draws nothing from (#12393).
      */
     expect(mockReads).toHaveLength(1);
-    expect(mockReads[0]!.params).toEqual({ timezone: "Asia/Shanghai" });
+    expect(mockReads[0]!.params).toEqual({
+      timezone: "Asia/Shanghai",
+      monitorStatusTimelines: "false",
+    });
     expect(mockReads[0]!.data).toBeUndefined();
   });
 

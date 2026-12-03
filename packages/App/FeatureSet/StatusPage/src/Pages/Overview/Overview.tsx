@@ -55,6 +55,7 @@ import {
   UptimeDailyAggregate,
 } from "Common/Types/StatusPage/UptimeDailyAggregate";
 import UptimeDailyAggregateUtil from "Common/Utils/StatusPage/UptimeDailyAggregateUtil";
+import StatusPageOverviewTimelines from "Common/Utils/StatusPage/StatusPageOverviewTimelines";
 import MonitorGroupUptimeDailyAggregateUtil from "Common/Utils/StatusPage/MonitorGroupUptimeDailyAggregateUtil";
 import { MergedDowntimeTotals } from "Common/Types/StatusPage/MergedDowntimeTotals";
 import MonitorGroupMergedDowntimeUtil from "Common/Utils/StatusPage/MonitorGroupMergedDowntimeUtil";
@@ -507,6 +508,17 @@ const Overview: FunctionComponent<PageComponentProps> = (
          */
         params: {
           timezone: OneUptimeDate.getCurrentTimezone(),
+          /*
+           * Without its timeline rows: up to 10,000 of them, about half a
+           * kilobyte each, which the page draws nothing from. Its bars and
+           * uptime come from the day buckets, which hold every day of every
+           * monitor and monitor group it draws, and each resource's status
+           * from its current status (StatusPageOverviewTimelines, #12393).
+           * A server from before ignores this and sends them, and they are
+           * read as before.
+           */
+          [StatusPageOverviewTimelines.PARAMETER]:
+            StatusPageOverviewTimelines.LEAVE_OUT,
         },
         headers: API.getDefaultHeaders(),
       });
@@ -586,6 +598,11 @@ const Overview: FunctionComponent<PageComponentProps> = (
         IncidentState,
       );
 
+      /*
+       * None from this server, which was asked for none (#12393). A server
+       * from before sends them, and what its day buckets leave out - a
+       * monitor it has none for - is still drawn from them.
+       */
       const monitorStatusTimelines: Array<MonitorStatusTimeline> =
         BaseModel.fromJSONArray(
           (data["monitorStatusTimelines"] as JSONArray) || [],

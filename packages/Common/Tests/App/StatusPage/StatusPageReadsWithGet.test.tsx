@@ -49,6 +49,12 @@ const STATUS_PAGE_ID: string = "12391000-0000-4000-8000-000000000001";
 const ITEM_ID: string = "12391000-0000-4000-8000-000000000002";
 const API: string = "/status-page-api";
 
+// What the overview's address names: the visitor's zone, and no rows (#12393).
+const OVERVIEW_PARAMS: JSONObject = {
+  timezone: "America/New_York",
+  monitorStatusTimelines: "false",
+};
+
 // The headers the app's API sends for this page (Utils/API).
 const PAGE_HEADERS: JSONObject = {
   "status-page-id": STATUS_PAGE_ID,
@@ -352,16 +358,20 @@ describe("the status page app reads each page with GET (#12391)", () => {
     },
   );
 
-  test("the overview names the visitor's zone in its address, and nothing else", async () => {
+  test("the overview names the visitor's zone in its address, and that it wants no timeline rows, and nothing else", async () => {
     expect(OneUptimeDate.getCurrentTimezone()).toBe("America/New_York");
 
     await openPage(Overview as PageComponent, "/");
 
+    /*
+     * The same for every visitor in the zone, so one copy serves them all;
+     * the rows are left out, as the page draws nothing from them (#12393).
+     */
     expect(
       mockSent.map((request: SentRequest): JSONObject | undefined => {
         return request.params;
       }),
-    ).toEqual([{ timezone: "America/New_York" }]);
+    ).toEqual([OVERVIEW_PARAMS]);
   });
 
   test("a list or an item names nothing in its address: one copy of each for every visitor", async () => {
@@ -412,7 +422,7 @@ describe("the status page app reads each page with GET (#12391)", () => {
     ]);
 
     for (const request of mockSent) {
-      expect(request.params).toEqual({ timezone: "America/New_York" });
+      expect(request.params).toEqual(OVERVIEW_PARAMS);
       expect(request.data).toBeUndefined();
     }
   });
