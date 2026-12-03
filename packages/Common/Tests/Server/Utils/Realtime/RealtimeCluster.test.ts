@@ -27,6 +27,7 @@ import {
   settle,
   startClusterServer,
   useNodeTimers,
+  waitForClusterPeers,
 } from "../../TestingUtils/Realtime/RealtimeClusterHarness";
 
 /*
@@ -104,7 +105,7 @@ async function start(name: string): Promise<ClusterServer> {
 
   servers.push(server);
   // Every member has heard of the others.
-  await settle(10);
+  await waitForClusterPeers(servers);
 
   return server;
 }
@@ -499,7 +500,7 @@ describe("a server that restarts, or goes without a word", () => {
 
     // B is back: the others hear of it, and what it writes reaches them again.
     lostBus.regain();
-    await settle(20);
+    await waitForClusterPeers([serverA, serverB]);
     readable(READER, RECORD_A, RECORD_B);
     await write(serverB, [RECORD_B]);
 
