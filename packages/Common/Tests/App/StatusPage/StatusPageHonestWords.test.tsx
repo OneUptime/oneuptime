@@ -87,10 +87,10 @@ function nested(language: string, section: string, key: string): string {
   return (readLocale(language)[section] as JSONObject)[key] as string;
 }
 
-type PostResponse = HTTPResponse<JSONObject> | HTTPErrorResponse;
+type ReadResponse = HTTPResponse<JSONObject> | HTTPErrorResponse;
 
-let mockRespondToPost: (url: string) => PostResponse = (): PostResponse => {
-  throw new Error("mockRespondToPost was not set by the test");
+let mockRespondToRead: (url: string) => ReadResponse = (): ReadResponse => {
+  throw new Error("mockRespondToRead was not set by the test");
 };
 
 jest.mock("../../../../App/FeatureSet/StatusPage/src/Utils/User", () => {
@@ -111,8 +111,8 @@ jest.mock("../../../../App/FeatureSet/StatusPage/src/Utils/API", () => {
   return {
     __esModule: true,
     default: {
-      post: (options: { url: { toString: () => string } }) => {
-        return Promise.resolve(mockRespondToPost(options.url.toString()));
+      get: (options: { url: { toString: () => string } }) => {
+        return Promise.resolve(mockRespondToRead(options.url.toString()));
       },
       getDefaultHeaders: () => {
         return {};
@@ -187,7 +187,7 @@ function noEpisodes(): HTTPErrorResponse {
 }
 
 function respondWithIncidents(data: JSONObject): void {
-  mockRespondToPost = (url: string): PostResponse => {
+  mockRespondToRead = (url: string): ReadResponse => {
     return url.includes("/incidents/") ? ok(data) : noEpisodes();
   };
 }
@@ -380,7 +380,7 @@ describe("the incidents list names its window", () => {
 
 describe("the announcements list names its window", () => {
   test("empty, it says none in the page's own number of days", async () => {
-    mockRespondToPost = (): PostResponse => {
+    mockRespondToRead = (): ReadResponse => {
       return ok({
         announcements: [],
         statusPageResources: [],
@@ -401,7 +401,7 @@ describe("the announcements list names its window", () => {
 
 describe("the maintenance list names its window", () => {
   test("empty, it says nothing is planned and none took place in the window", async () => {
-    mockRespondToPost = (): PostResponse => {
+    mockRespondToRead = (): ReadResponse => {
       return ok({
         scheduledMaintenanceEvents: [],
         scheduledMaintenanceEventsPublicNotes: [],
@@ -429,7 +429,7 @@ describe("the maintenance list names its window", () => {
 describe("an episode is an incident on the public page", () => {
   test("a missing one is an Incident Report that says the incident was not found", async () => {
     window.history.replaceState({}, "", `/incidents/${ITEM_ID}`);
-    mockRespondToPost = (url: string): PostResponse => {
+    mockRespondToRead = (url: string): ReadResponse => {
       if (url.includes("/incidents/")) {
         return ok(emptyIncidents());
       }
@@ -481,7 +481,7 @@ describe("an episode is an incident on the public page", () => {
 
 describe("a status page with no resources", () => {
   test("tells a visitor it isn't showing any services yet, with no check mark and no note for its owner", async () => {
-    mockRespondToPost = (): PostResponse => {
+    mockRespondToRead = (): ReadResponse => {
       return ok(noResourcesOverview());
     };
     await renderPage(Overview as PageComponent);
@@ -515,7 +515,7 @@ describe("a status page with no resources", () => {
   test("tells its owner, in the Dashboard's preview, how to add resources", async () => {
     window.history.replaceState({}, "", `/status-page/${STATUS_PAGE_ID}/`);
     expect(StatusPageUtil.isPreviewPage()).toBe(true);
-    mockRespondToPost = (): PostResponse => {
+    mockRespondToRead = (): ReadResponse => {
       return ok(noResourcesOverview());
     };
     await renderPage(Overview as PageComponent);
@@ -548,7 +548,7 @@ describe("the owner's note in the preview links to the page's Resources", () => 
 
   async function renderPreview(): Promise<void> {
     window.history.replaceState({}, "", `/status-page/${STATUS_PAGE_ID}/`);
-    mockRespondToPost = (): PostResponse => {
+    mockRespondToRead = (): ReadResponse => {
       return ok(noResourcesOverview());
     };
     await renderPage(Overview as PageComponent);
@@ -599,7 +599,7 @@ describe("the owner's note in the preview links to the page's Resources", () => 
   });
 
   test("is never shown to a visitor of the page itself", async () => {
-    mockRespondToPost = (): PostResponse => {
+    mockRespondToRead = (): ReadResponse => {
       return ok(noResourcesOverview());
     };
     await renderPage(Overview as PageComponent);

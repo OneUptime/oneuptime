@@ -240,12 +240,16 @@ const Overview: FunctionComponent<PageComponentProps> = (
       }
 
       // Fetch incidents
+      /*
+       * Read with GET (#12391): a page for everyone answers with an ETag
+       * that the browser, and any cache in front of OneUptime, keeps for a
+       * few seconds; a page that is not is answered no-store, kept by none.
+       */
       const incidentsResponse: HTTPResponse<JSONObject> =
-        await API.post<JSONObject>({
+        await API.get<JSONObject>({
           url: URL.fromString(STATUS_PAGE_API_URL.toString()).addRoute(
             `/incidents/${id.toString()}`,
           ),
-          data: {},
           headers: API.getDefaultHeaders(),
         });
 
@@ -261,11 +265,10 @@ const Overview: FunctionComponent<PageComponentProps> = (
 
       try {
         const episodesResponse: HTTPResponse<JSONObject> =
-          await API.post<JSONObject>({
+          await API.get<JSONObject>({
             url: URL.fromString(STATUS_PAGE_API_URL.toString()).addRoute(
               `/episodes/${id.toString()}`,
             ),
-            data: {},
             headers: API.getDefaultHeaders(),
           });
 

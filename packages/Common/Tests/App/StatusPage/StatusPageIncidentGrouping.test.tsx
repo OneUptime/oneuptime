@@ -96,10 +96,10 @@ function readLocale(language: string): JSONObject {
   ) as JSONObject;
 }
 
-type PostResponse = HTTPResponse<JSONObject> | HTTPErrorResponse;
+type ReadResponse = HTTPResponse<JSONObject> | HTTPErrorResponse;
 
-let mockRespondToPost: (url: string) => PostResponse = (): PostResponse => {
-  throw new Error("mockRespondToPost was not set by the test");
+let mockRespondToRead: (url: string) => ReadResponse = (): ReadResponse => {
+  throw new Error("mockRespondToRead was not set by the test");
 };
 
 jest.mock("../../../../App/FeatureSet/StatusPage/src/Utils/User", () => {
@@ -120,8 +120,8 @@ jest.mock("../../../../App/FeatureSet/StatusPage/src/Utils/API", () => {
   return {
     __esModule: true,
     default: {
-      post: (options: { url: { toString: () => string } }) => {
-        return Promise.resolve(mockRespondToPost(options.url.toString()));
+      get: (options: { url: { toString: () => string } }) => {
+        return Promise.resolve(mockRespondToRead(options.url.toString()));
       },
       getDefaultHeaders: () => {
         return {};
@@ -339,7 +339,7 @@ function episodesAnswer(
 
 // What the Incidents tab reads, for a page in each mode.
 function respondForMode(mode: string | undefined): void {
-  mockRespondToPost = (url: string): PostResponse => {
+  mockRespondToRead = (url: string): ReadResponse => {
     if (url.includes("/incidents/")) {
       return mode === "EpisodesOnly"
         ? refused("Incidents are not enabled on this status page.")
@@ -567,7 +567,7 @@ describe("the Incidents tab, grouped by episode", () => {
   });
 
   test("an episode that lists no incident, its incidents all hidden, is not drawn", async () => {
-    mockRespondToPost = (url: string): PostResponse => {
+    mockRespondToRead = (url: string): ReadResponse => {
       if (url.includes("/incidents/")) {
         return ok({ ...incidentsAnswer("GroupedByEpisode"), incidents: [] });
       }
@@ -584,7 +584,7 @@ describe("the Incidents tab, grouped by episode", () => {
   });
 
   test("an incident whose episode the page does not show keeps a card of its own", async () => {
-    mockRespondToPost = (url: string): PostResponse => {
+    mockRespondToRead = (url: string): ReadResponse => {
       return url.includes("/incidents/")
         ? ok(incidentsAnswer("GroupedByEpisode"))
         : ok(episodesAnswer("GroupedByEpisode", []));
@@ -660,7 +660,7 @@ describe("an incident's own page and an episode's", () => {
   test("grouped, an incident's page says which episode it is part of, linking to it", async () => {
     window.history.replaceState({}, "", `/incidents/${OUTAGE_API}`);
 
-    mockRespondToPost = (): PostResponse => {
+    mockRespondToRead = (): ReadResponse => {
       return ok({
         ...incidentsAnswer("GroupedByEpisode"),
         incidents: [OUTAGE_INCIDENTS[1]!],
@@ -682,7 +682,7 @@ describe("an incident's own page and an episode's", () => {
   test("an incident in no episode says nothing of one", async () => {
     window.history.replaceState({}, "", `/incidents/${LONE}`);
 
-    mockRespondToPost = (): PostResponse => {
+    mockRespondToRead = (): ReadResponse => {
       return ok({
         ...incidentsAnswer("GroupedByEpisode"),
         incidents: [LONE_INCIDENT],
@@ -699,7 +699,7 @@ describe("an incident's own page and an episode's", () => {
   test("grouped, an episode's own page shows its incidents open", async () => {
     window.history.replaceState({}, "", `/incidents/${OUTAGE}`);
 
-    mockRespondToPost = (url: string): PostResponse => {
+    mockRespondToRead = (url: string): ReadResponse => {
       if (url.includes("/incidents/")) {
         // Not an incident: the page looks the id up as an episode next.
         return ok({ ...incidentsAnswer("GroupedByEpisode"), incidents: [] });
@@ -734,7 +734,7 @@ describe("an incident's own page and an episode's", () => {
   test("separate, an episode's own page lists the incidents it groups, open, each opening its page", async () => {
     window.history.replaceState({}, "", `/incidents/${OUTAGE}`);
 
-    mockRespondToPost = (url: string): PostResponse => {
+    mockRespondToRead = (url: string): ReadResponse => {
       if (url.includes("/incidents/")) {
         return ok({ ...incidentsAnswer("Separate"), incidents: [] });
       }
@@ -774,7 +774,7 @@ describe("an incident's own page and an episode's", () => {
   test("separate, an incident's page names its episode too", async () => {
     window.history.replaceState({}, "", `/incidents/${OUTAGE_API}`);
 
-    mockRespondToPost = (): PostResponse => {
+    mockRespondToRead = (): ReadResponse => {
       return ok({
         ...incidentsAnswer("Separate"),
         incidents: [OUTAGE_INCIDENTS[1]!],
@@ -792,7 +792,7 @@ describe("an incident's own page and an episode's", () => {
   test("episodes only, an episode's own page names no incident", async () => {
     window.history.replaceState({}, "", `/incidents/${OUTAGE}`);
 
-    mockRespondToPost = (url: string): PostResponse => {
+    mockRespondToRead = (url: string): ReadResponse => {
       if (url.includes("/incidents/")) {
         return refused("Incidents are not enabled on this status page.");
       }
@@ -881,7 +881,7 @@ function barOn(strip: HTMLElement, label: string): HTMLElement {
 
 describe("the overview", () => {
   test("grouped, its active incidents are the episode's card, folded, and the incident of no episode", async () => {
-    mockRespondToPost = (): PostResponse => {
+    mockRespondToRead = (): ReadResponse => {
       return ok(
         overviewAnswer({
           mode: "GroupedByEpisode",
@@ -906,7 +906,7 @@ describe("the overview", () => {
   });
 
   test("separate, it lists every active incident and then the episode, as before", async () => {
-    mockRespondToPost = (): PostResponse => {
+    mockRespondToRead = (): ReadResponse => {
       return ok(
         overviewAnswer({
           mode: "Separate",
@@ -933,7 +933,7 @@ describe("the overview", () => {
 
     const declared: Date = new Date("2026-11-23T09:00:00.000Z");
 
-    mockRespondToPost = (): PostResponse => {
+    mockRespondToRead = (): ReadResponse => {
       return ok(
         overviewAnswer({
           mode: "EpisodesOnly",
@@ -1034,7 +1034,7 @@ describe("in the reader's language", () => {
     await i18next.changeLanguage("de");
     window.history.replaceState({}, "", `/incidents/${OUTAGE_API}`);
 
-    mockRespondToPost = (): PostResponse => {
+    mockRespondToRead = (): ReadResponse => {
       return ok({
         ...incidentsAnswer("GroupedByEpisode"),
         incidents: [OUTAGE_INCIDENTS[1]!],

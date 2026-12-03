@@ -488,7 +488,14 @@ const Overview: FunctionComponent<PageComponentProps> = (
       if (!id) {
         throw new BadDataException("Status Page ID is required");
       }
-      const response: HTTPResponse<JSONObject> = await API.post<JSONObject>({
+      /*
+       * Read with GET (#12391), the first view and every refresh: a page for
+       * everyone answers with an ETag that the browser, and any cache in
+       * front of OneUptime, keeps for a few seconds - one copy for every
+       * visitor in the same zone. A page that is not for everyone is answered
+       * no-store, kept by none.
+       */
+      const response: HTTPResponse<JSONObject> = await API.get<JSONObject>({
         url: URL.fromString(STATUS_PAGE_API_URL.toString()).addRoute(
           `/overview/${id.toString()}`,
         ),
@@ -498,7 +505,7 @@ const Overview: FunctionComponent<PageComponentProps> = (
          * maintenance its tooltip lists - in that same zone - are the day's.
          * The bars used to be UTC days for everyone (issue #6697).
          */
-        data: {
+        params: {
           timezone: OneUptimeDate.getCurrentTimezone(),
         },
         headers: API.getDefaultHeaders(),
