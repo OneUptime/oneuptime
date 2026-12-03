@@ -97,8 +97,16 @@ receivers:
         metrics:
           process.cpu.utilization:
             enabled: true
-          process.memory.utilization:
-            enabled: true
+          # OneUptime reads the share above, not the seconds.
+          process.cpu.time:
+            enabled: false
+        # Every reading of a process would carry them; OneUptime shows its
+        # name and command.
+        resource_attributes:
+          process.command_line:
+            enabled: false
+          process.executable.path:
+            enabled: false
 
   # The systemd journal: every unit's logs, info and above. Each line is sent
   # as its message, at its level, with the unit it is about and - for a unit
@@ -278,8 +286,16 @@ receivers:
         metrics:
           process.cpu.utilization:
             enabled: true
-          process.memory.utilization:
-            enabled: true
+          # OneUptime reads the share above, not the seconds.
+          process.cpu.time:
+            enabled: false
+        # Every reading of a process would carry them; OneUptime shows its
+        # name and command.
+        resource_attributes:
+          process.command_line:
+            enabled: false
+          process.executable.path:
+            enabled: false
 
   filelog/system:
     include:
@@ -393,8 +409,16 @@ receivers:
         metrics:
           process.cpu.utilization:
             enabled: true
-          process.memory.utilization:
-            enabled: true
+          # OneUptime reads the share above, not the seconds.
+          process.cpu.time:
+            enabled: false
+        # Every reading of a process would carry them; OneUptime shows its
+        # name and command.
+        resource_attributes:
+          process.command_line:
+            enabled: false
+          process.executable.path:
+            enabled: false
 
   windowseventlog/system:
     channel: System

@@ -37,6 +37,7 @@ import {
 import { HOST_COLLECTOR_VERSION } from "../../../FeatureSet/Dashboard/src/Components/AgentVersion/AgentKind";
 import {
   HOST_COLLECTOR_EXCLUDED_FILESYSTEM_TYPES,
+  HOST_COLLECTOR_PROCESS_SERIES,
   JOURNALD_SYSTEMD_EXIT_CODE_ATTRIBUTE,
   JOURNALD_SYSTEMD_EXIT_STATUS_ATTRIBUTE,
   JOURNALD_SYSTEMD_RESULT_ATTRIBUTE,
@@ -1379,6 +1380,46 @@ describe("the host collector page, against the setup guide", () => {
         "`exclude_fs_types`",
         "`exclude_mount_points`",
       );
+    });
+
+    /*
+     * Each process's series as OneUptime's default sends them (#12447): not
+     * its CPU in seconds, its share of the host's memory, its whole command
+     * line or its executable's path, which nothing in OneUptime reads and
+     * every reading of a process would carry.
+     */
+    it("sends of each process what OneUptime's default does", () => {
+      const codes: Array<string> = fencesOf(HOST_PAGE)
+        .filter((fence: DocsFence): boolean => {
+          return fence.info === 'yaml title="config.yaml"';
+        })
+        .map((fence: DocsFence): string => {
+          return fence.code;
+        })
+        .filter((code: string): boolean => {
+          return Boolean(
+            at(yamlOf(code), "receivers.hostmetrics.scrapers.process"),
+          );
+        });
+      const expected: YamlNode = yamlOf(
+        `process:\n${HOST_COLLECTOR_PROCESS_SERIES}`,
+      )["process"] as YamlNode;
+
+      // Linux, macOS and Windows; the lean starting point has no processes.
+      expect(codes).toHaveLength(3);
+      for (const code of codes) {
+        const scraper: YamlNode = at(
+          yamlOf(code),
+          "receivers.hostmetrics.scrapers.process",
+        ) as YamlNode;
+        expect(scraper["metrics"]).toEqual(expected["metrics"]);
+        expect(scraper["resource_attributes"]).toEqual(
+          expected["resource_attributes"],
+        );
+        expect(code).toContain(
+          `        mute_process_io_error: true\n${HOST_COLLECTOR_PROCESS_SERIES}\n`,
+        );
+      }
     });
 
     it("and so does every other hostmetrics receiver it hands out", () => {

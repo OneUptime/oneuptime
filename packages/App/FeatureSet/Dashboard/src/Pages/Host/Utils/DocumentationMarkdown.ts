@@ -11,6 +11,7 @@ import { getKubernetesSetupGuide } from "../../Kubernetes/Utils/DocumentationMar
 import { HOST_COLLECTOR_VERSION } from "../../../Components/AgentVersion/AgentKind";
 import {
   HOST_COLLECTOR_FILESYSTEM_EXCLUSION,
+  HOST_COLLECTOR_PROCESS_SERIES,
   getHostCollectorCloudDetection,
 } from "Common/Utils/HostCollector/HostCollectorDefaultConfig";
 import { getHostAiAgentInstallCommand } from "../../../Components/ResourceAiAgent/ResourceAiAgentInstall";
@@ -220,11 +221,7 @@ ${HOST_COLLECTOR_FILESYSTEM_EXCLUSION}
         mute_process_name_error: true
         mute_process_exe_error: true
         mute_process_io_error: true
-        metrics:
-          process.cpu.utilization:
-            enabled: true
-          process.memory.utilization:
-            enabled: true
+${HOST_COLLECTOR_PROCESS_SERIES}
 
 processors:
   resourcedetection:

@@ -5,6 +5,7 @@ import {
   HOST_COLLECTOR_MEMORY_LIMIT_MIB,
   HOST_COLLECTOR_MEMORY_SPIKE_LIMIT_MIB,
   HOST_COLLECTOR_PIPELINE_PROCESSORS,
+  HOST_COLLECTOR_PROCESS_SERIES,
   HOST_COLLECTOR_SENDING_QUEUE_MIB,
   JOURNALD_SYSTEMD_EXIT_CODE_ATTRIBUTE,
   JOURNALD_SYSTEMD_EXIT_STATUS_ATTRIBUTE,
@@ -19,6 +20,10 @@ import {
   readHostCollectorHostFeatures,
 } from "../../../Utils/HostCollector/HostCollectorDefaultConfig";
 import { WINDOWS_PROVIDERS } from "../../../Utils/SecurityEvent/LogParsers/WindowsEventLogParser";
+import {
+  HostMetricDefinition,
+  getAllHostMetrics,
+} from "../../../Types/Monitor/HostMetricCatalog";
 import {
   HOST_COLLECTOR_EXPORTER_ENDPOINT,
   HOST_COLLECTOR_INGESTION_KEY_REFERENCE,
@@ -55,6 +60,16 @@ interface ParsedConfig {
 
 function parse(text: string): ParsedConfig {
   return yaml.load(text, { schema: yaml.CORE_SCHEMA }) as ParsedConfig;
+}
+
+function processScraperOf(
+  text: string,
+): Record<string, Record<string, unknown>> {
+  return (
+    (parse(text).receivers["host_metrics"] as Record<string, unknown>)[
+      "scrapers"
+    ] as Record<string, Record<string, Record<string, unknown>>>
+  )["process"]!;
 }
 
 const LINUX_FEATURE_SETS: Array<[string, HostCollectorHostFeatures]> = [
@@ -339,6 +354,99 @@ describe("every default config", () => {
       expect(filesystem["metrics"]).toEqual({
         "system.filesystem.utilization": { enabled: true },
       });
+    },
+  );
+
+  /*
+   * What is sent of each process (#12447): only what the Processes list, a
+   * process's page and the Host metric catalog read. Its CPU in seconds, its
+   * share of the host's memory, its whole command line and its executable's
+   * path were four of a Linux process's nine readings a scrape and most of
+   * each reading's bytes, and nothing read them.
+   */
+  test.each(everyDefault())(
+    "%s sends each process's series OneUptime reads, and not its CPU seconds, memory share, command line or path",
+    (_label: string, text: string) => {
+      const scraper: Record<string, Record<string, unknown>> = processScraperOf(
+        text,
+      );
+
+      expect(scraper["metrics"]).toEqual({
+        "process.cpu.utilization": { enabled: true },
+        "process.cpu.time": { enabled: false },
+      });
+      expect(scraper["resource_attributes"]).toEqual({
+        "process.command_line": { enabled: false },
+        "process.executable.path": { enabled: false },
+      });
+      // A process it cannot read all of is still reported, quietly.
+      expect(Object.keys(scraper).sort()).toEqual([
+        "metrics",
+        "mute_process_exe_error",
+        "mute_process_io_error",
+        "mute_process_name_error",
+        "mute_process_user_error",
+        "resource_attributes",
+      ]);
+      // As the Hosts guide and the docs hand it out, comments and all.
+      expect(text).toContain(
+        `        mute_process_user_error: true\n${HOST_COLLECTOR_PROCESS_SERIES}\n`,
+      );
+    },
+  );
+
+  /*
+   * The pages read CPU, resident and virtual memory and disk I/O, and the
+   * process's pid, executable name, command and owner; a host monitor can
+   * read any process series in the catalog. The scraper sends all of them
+   * but CPU utilization unless told not to, so none may be turned off.
+   */
+  test.each(everyDefault())(
+    "%s still sends every process series and attribute the pages and the Host metric catalog read",
+    (_label: string, text: string) => {
+      const scraper: Record<string, Record<string, unknown>> = processScraperOf(
+        text,
+      );
+      // On unless a config turns them off (processscraper/metadata.yaml).
+      const onByDefault: Array<string> = [
+        "process.cpu.time",
+        "process.memory.usage",
+        "process.memory.virtual",
+        "process.disk.io",
+      ];
+      const sent: (metric: string) => boolean = (metric: string): boolean => {
+        const setting: { enabled?: boolean } | undefined = (
+          scraper["metrics"] as Record<string, { enabled?: boolean }>
+        )[metric];
+        return setting?.enabled ?? onByDefault.includes(metric);
+      };
+
+      const catalogued: Array<string> = getAllHostMetrics()
+        .map((metric: HostMetricDefinition): string => {
+          return metric.metricName;
+        })
+        .filter((name: string): boolean => {
+          return name.startsWith("process.");
+        });
+      expect(catalogued).toContain("process.cpu.utilization");
+
+      for (const metric of [
+        ...catalogued,
+        "process.cpu.utilization",
+        "process.memory.usage",
+        "process.memory.virtual",
+        "process.disk.io",
+      ]) {
+        expect([metric, sent(metric)]).toEqual([metric, true]);
+      }
+      for (const attribute of [
+        "process.pid",
+        "process.executable.name",
+        "process.command",
+        "process.owner",
+      ]) {
+        expect(scraper["resource_attributes"]).not.toHaveProperty([attribute]);
+      }
     },
   );
 });

@@ -88,6 +88,41 @@ export const HOST_COLLECTOR_FILESYSTEM_EXCLUSION: string = `        # Leave out 
           match_type: strict`;
 
 /*
+ * WHAT IS SENT OF EACH PROCESS (#12447), as every host collector config
+ * OneUptime writes or hands out sets it, indented to sit under `process:` in
+ * `scrapers:` (the Hosts guide's config.yaml and the docs' configs too).
+ *
+ * Each process is a resource of its own, and each of its readings is a row
+ * that carries the resource's attributes. The Processes list and a process's
+ * page read its CPU as a share of every core (process.cpu.utilization, off
+ * unless turned on), its resident and virtual memory and its disk I/O, and
+ * the process's pid, executable name, command and owner. Nothing reads:
+ *   - process.cpu.time, the same CPU in seconds: three readings a process on
+ *     Linux, two elsewhere;
+ *   - process.memory.utilization, its share of the host's memory, which the
+ *     list works out from resident memory instead (Windows sends the share
+ *     in percent, Linux as a fraction). It is off unless turned on, as the
+ *     default used to;
+ *   - process.command_line, the whole command line (often kilobytes for a
+ *     JVM or Node process), and process.executable.path, on every row.
+ * They were four of a Linux process's nine readings a scrape, and most of
+ * the bytes of each one.
+ */
+export const HOST_COLLECTOR_PROCESS_SERIES: string = `        metrics:
+          process.cpu.utilization:
+            enabled: true
+          # OneUptime reads the share above, not the seconds.
+          process.cpu.time:
+            enabled: false
+        # Every reading of a process would carry them; OneUptime shows its
+        # name and command.
+        resource_attributes:
+          process.command_line:
+            enabled: false
+          process.executable.path:
+            enabled: false`;
+
+/*
  * The receivers every system shares: CPU, memory, disks, network, processes,
  * and how long the host has been up.
  */
@@ -121,11 +156,7 @@ ${HOST_COLLECTOR_FILESYSTEM_EXCLUSION}
         mute_process_exe_error: true
         mute_process_io_error: true
         mute_process_user_error: true
-        metrics:
-          process.cpu.utilization:
-            enabled: true
-          process.memory.utilization:
-            enabled: true`;
+${HOST_COLLECTOR_PROCESS_SERIES}`;
 
 /*
  * The journal, as the host's Logs and its Systemd Units pages read it

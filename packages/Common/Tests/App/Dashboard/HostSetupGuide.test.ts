@@ -36,6 +36,7 @@ import ExceptionCode from "../../../Types/Exception/ExceptionCode";
 import {
   HOST_COLLECTOR_EXCLUDED_FILESYSTEM_TYPES,
   HOST_COLLECTOR_FILESYSTEM_EXCLUSION,
+  HOST_COLLECTOR_PROCESS_SERIES,
   getHostCollectorDefaultConfig,
 } from "../../../Utils/HostCollector/HostCollectorDefaultConfig";
 import { HostCollectorOsType } from "../../../Types/HostCollector/HostCollector";
@@ -557,6 +558,40 @@ describe("the shared collector config", () => {
     expect(
       filesystem["metrics"]["system.filesystem.utilization"]["enabled"],
     ).toBe(true);
+  });
+
+  /*
+   * Each process's series as OneUptime's default sends them (#12447): the
+   * Processes list and a process's page read CPU, memory and disk I/O and
+   * the process's pid, name, command and owner, never its CPU in seconds,
+   * its share of the host's memory, its whole command line or its path.
+   */
+  test("sends of each process what OneUptime's default does", () => {
+    const scraper: YamlMap =
+      config["receivers"]["hostmetrics"]["scrapers"]["process"];
+    const defaultProcess: YamlMap = (
+      yaml.load(
+        getHostCollectorDefaultConfig(HostCollectorOsType.Linux),
+      ) as YamlMap
+    )["receivers"]["host_metrics"]["scrapers"]["process"];
+
+    expect(scraper["metrics"]).toEqual(defaultProcess["metrics"]);
+    expect(scraper["resource_attributes"]).toEqual(
+      defaultProcess["resource_attributes"],
+    );
+    expect(scraper["metrics"]).toEqual({
+      "process.cpu.utilization": { enabled: true },
+      "process.cpu.time": { enabled: false },
+    });
+    expect(scraper["resource_attributes"]).toEqual({
+      "process.command_line": { enabled: false },
+      "process.executable.path": { enabled: false },
+    });
+    expect(
+      getHostCollectorConfig({ oneuptimeUrl: URL, apiKey: KEY }),
+    ).toContain(
+      `      process:\n        mute_process_name_error: true\n        mute_process_exe_error: true\n        mute_process_io_error: true\n${HOST_COLLECTOR_PROCESS_SERIES}\n`,
+    );
   });
 
   test("turns on the logical CPU count the Hosts list caches", () => {
