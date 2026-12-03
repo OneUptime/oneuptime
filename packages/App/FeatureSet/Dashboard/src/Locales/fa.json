@@ -71470,5 +71470,11 @@
   "This is an HAProxy log format. OneUptime reads HAProxy's httplog and httpslog lines as they are, so leave this empty.": "این قالب لاگ HAProxy است. OneUptime خط‌های httplog و httpslog در HAProxy را همان‌طور که هستند می‌خواند، پس این را خالی بگذارید.",
   "AI History Retention (Days)": "نگهداری تاریخچه هوش مصنوعی (روز)",
   "The budget's currency, as three letters: USD, EUR, GBP. Costs billed in it count; a USD budget also counts costs converted to US dollars.": "ارز بودجه، با سه حرف: USD، EUR، GBP. هزینه‌هایی که با آن صورت‌حساب شده‌اند شمرده می‌شوند؛ بودجه‌ای به USD هزینه‌های تبدیل‌شده به دلار آمریکا را هم می‌شمارد.",
-  "Next Rollup Due At": "زمان تجمیع بعدی"
+  "Next Rollup Due At": "زمان تجمیع بعدی",
+  "It polls about {{count}} devices a minute, more than the {{due}} it needs to poll each as often as set, so it is catching up.": "در هر دقیقه از حدود {{count}} دستگاه پرس‌وجو می‌کند، بیشتر از {{due}} دستگاهی که برای پرس‌وجوی هر دستگاه به اندازه‌ی تنظیم‌شده لازم است، پس در حال جبران عقب‌ماندگی است.",
+  "It polls about {{count}} devices a minute, more than the {{due}} it needs to poll each as often as set, so it is catching up._one": "در هر دقیقه از حدود {{count}} دستگاه پرس‌وجو می‌کند، بیشتر از {{due}} دستگاهی که برای پرس‌وجوی هر دستگاه به اندازه‌ی تنظیم‌شده لازم است، پس در حال جبران عقب‌ماندگی است.",
+  "It polls about {{count}} devices a minute; to poll each as often as set, it needs to poll about {{due}}.": "در هر دقیقه از حدود {{count}} دستگاه پرس‌وجو می‌کند؛ برای اینکه از هر دستگاه به اندازه‌ی تنظیم‌شده پرس‌وجو شود، باید از حدود {{due}} دستگاه پرس‌وجو کند.",
+  "It polls about {{count}} devices a minute; to poll each as often as set, it needs to poll about {{due}}._one": "در هر دقیقه از حدود {{count}} دستگاه پرس‌وجو می‌کند؛ برای اینکه از هر دستگاه به اندازه‌ی تنظیم‌شده پرس‌وجو شود، باید از حدود {{due}} دستگاه پرس‌وجو کند.",
+  "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each.": "برای عقب نماندن، {{count}} نسخه از پراب را اجرا کنید و روی هر کدام {{setting}} را روی {{value}} بگذارید.",
+  "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each._one": "برای عقب نماندن، {{setting}} را روی پراب برابر {{value}} قرار دهید و آن را دوباره راه‌اندازی کنید."
 }

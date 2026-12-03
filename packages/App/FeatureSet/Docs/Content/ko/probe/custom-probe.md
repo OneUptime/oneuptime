@@ -473,7 +473,10 @@ OneUptime이 프로브에 작업을 넘기지 않아 프로브가 지연될 수�
 
 - 프로브를 업데이트하세요. 이전 프로브는 1분에 한 번만 디바이스를 요청하므로 1분에 최대 `NETWORK_DEVICE_POLL_FETCH_LIMIT`개(기본값 250개)만 폴링합니다.
 - 한 번에 더 많은 디바이스를 폴링하게 하세요. `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` 값을 높인 다음 프로브를 다시 시작합니다. 자체 호스팅 OneUptime이 실행하는 프로브의 경우 Docker Compose에서는 `config.env`의 `GLOBAL_PROBE_1_NETWORK_DEVICE_POLL_CONCURRENCY`, Helm 차트에서는 프로브의 `networkDevicePollConcurrency` 값입니다.
+- CPU와 메모리를 더 주거나, 같은 `PROBE_ID`와 `PROBE_KEY`로 프로브를 하나 더 실행하세요. 복사본끼리 디바이스를 나눠 맡습니다.
 - 디바이스 일부를 다른 프로브로 옮기세요.
+
+디바이스 폴링이 지연되는 동안 프로브 페이지에는 1분에 폴링하는 디바이스 수, 각 디바이스를 설정한 빈도로 폴링하는 데 필요한 수, 그리고 밀리지 않으려면 `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` 값을 얼마로 설정하고 복사본을 몇 개 실행해야 하는지가 표시됩니다. 소유자에게 가는 알림에도 같은 내용이 적혀 있습니다. 자체 호스팅 OneUptime이 직접 실행하는 프로브는 관리자 대시보드의 OneUptime 상태에 무엇을 설정해야 하는지가 표시됩니다.
 
 ### 그 밖의 문제
 

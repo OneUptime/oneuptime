@@ -5040,5 +5040,10 @@
   "Code tasks, investigations and chats with AI, with every step AI took. What is still going stays, and so does a task whose pull request is open.": "コードタスク、調査、AI とのチャット（AI が行ったすべてのステップを含む）。進行中のものは残り、プルリクエストが開いているタスクも残ります。",
   "A call message is text. Write it as text, or leave it empty.": "通話のメッセージはテキストです。テキストで書くか、空欄のままにしてください。",
   "A call message holds up to {{count}} characters. Make it shorter.": "通話のメッセージは {{count}} 文字までです。短くしてください。",
-  "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} は通話で読み上げられません。「テンプレート変数」から変数を選ぶか、削除してください。"
+  "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} は通話で読み上げられません。「テンプレート変数」から変数を選ぶか、削除してください。",
+  "about {{count}} devices": "約 {{count}} 台のデバイス",
+  "about {{count}} devices_one": "約 {{count}} 台のデバイス",
+  "It polls {{polls}} a minute, and needs to poll {{due}} a minute to poll each as often as set. To keep up, set GLOBAL_PROBE_1_NETWORK_DEVICE_POLL_CONCURRENCY in config.env, or the probe's networkDevicePollConcurrency in the Helm values, to {{value}}, and give it the CPU to match.": "このプローブは 1 分あたり {{polls}}をポーリングしていますが、各デバイスを設定どおりの頻度でポーリングするには 1 分あたり {{due}}をポーリングする必要があります。追いつくには、config.env の GLOBAL_PROBE_1_NETWORK_DEVICE_POLL_CONCURRENCY、または Helm の値でプローブの networkDevicePollConcurrency を {{value}} に設定し、それに見合う CPU を割り当ててください。",
+  "It polls {{polls}} a minute, and needs to poll {{due}} a minute to poll each as often as set. To keep up, set the probe's replicaCount to {{copies}} and its networkDevicePollConcurrency to {{value}} in the Helm values, and give it the CPU to match.": "このプローブは 1 分あたり {{polls}}をポーリングしていますが、各デバイスを設定どおりの頻度でポーリングするには 1 分あたり {{due}}をポーリングする必要があります。追いつくには、Helm の値でプローブの replicaCount を {{copies}} に、networkDevicePollConcurrency を {{value}} に設定し、それに見合う CPU を割り当ててください。",
+  "It polls {{polls}} a minute and needs to poll only {{due}} a minute to poll each as often as set, so it is catching up: nothing on it needs to change.": "このプローブは 1 分あたり {{polls}}をポーリングしており、各デバイスを設定どおりの頻度でポーリングするのに必要な 1 分あたり {{due}}を上回っているため、遅れを取り戻しつつあります。プローブ側で変更する必要はありません。"
 }

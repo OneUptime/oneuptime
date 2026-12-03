@@ -473,7 +473,10 @@ Una sonda sondea hasta `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` dispositivos de r
 
 - Actualiza la sonda. Una sonda más antigua pide sus dispositivos solo una vez por minuto, así que sondea como mucho `NETWORK_DEVICE_POLL_FETCH_LIMIT` dispositivos por minuto, 250 de forma predeterminada.
 - Deja que sondee más dispositivos a la vez: aumenta `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` y reinicia la sonda. Para las sondas que ejecuta un OneUptime autoalojado, es `GLOBAL_PROBE_1_NETWORK_DEVICE_POLL_CONCURRENCY` en `config.env` con Docker Compose, o `networkDevicePollConcurrency` de la sonda en los valores del chart de Helm.
+- Dale más CPU y memoria, o ejecuta otra copia con el mismo `PROBE_ID` y el mismo `PROBE_KEY`: las copias se reparten sus dispositivos.
 - Mueve algunos de sus dispositivos a otra sonda.
+
+Mientras va retrasada con sus dispositivos, su página dice cuántos sondea por minuto, cuántos necesita sondear para sondear cada uno con la frecuencia configurada, y en qué valor establecer `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY`, y en cuántas copias, para mantener el ritmo. El aviso que reciben sus propietarios dice lo mismo. Para las sondas que un OneUptime autoalojado ejecuta por sí mismo, Estado de OneUptime en el Panel de administración indica qué establecer.
 
 ### Otros problemas
 

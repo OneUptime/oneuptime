@@ -71470,5 +71470,11 @@
   "This is an HAProxy log format. OneUptime reads HAProxy's httplog and httpslog lines as they are, so leave this empty.": "هذا تنسيق سجلات HAProxy. يقرأ OneUptime أسطر httplog وhttpslog من HAProxy كما هي، لذا اترك هذا الحقل فارغًا.",
   "AI History Retention (Days)": "مدة الاحتفاظ بسجل الذكاء الاصطناعي (بالأيام)",
   "The budget's currency, as three letters: USD, EUR, GBP. Costs billed in it count; a USD budget also counts costs converted to US dollars.": "عملة الميزانية، بثلاثة أحرف: USD، EUR، GBP. تُحتسب التكاليف المفوترة بها، وتحتسب الميزانية بعملة USD أيضًا التكاليف المحوّلة إلى الدولار الأمريكي.",
-  "Next Rollup Due At": "وقت التجميع التالي"
+  "Next Rollup Due At": "وقت التجميع التالي",
+  "It polls about {{count}} devices a minute, more than the {{due}} it needs to poll each as often as set, so it is catching up.": "يستطلع نحو {{count}} من الأجهزة في الدقيقة، وهذا أكثر مما يلزمه ليستطلع كل جهاز بالتواتر المضبوط، وهو نحو {{due}}، لذا فهو يعوّض تأخّره.",
+  "It polls about {{count}} devices a minute, more than the {{due}} it needs to poll each as often as set, so it is catching up._one": "يستطلع نحو {{count}} جهاز في الدقيقة، وهذا أكثر مما يلزمه ليستطلع كل جهاز بالتواتر المضبوط، وهو نحو {{due}}، لذا فهو يعوّض تأخّره.",
+  "It polls about {{count}} devices a minute; to poll each as often as set, it needs to poll about {{due}}.": "يستطلع نحو {{count}} من الأجهزة في الدقيقة؛ وليستطلع كل جهاز بالتواتر المضبوط، يلزمه أن يستطلع نحو {{due}}.",
+  "It polls about {{count}} devices a minute; to poll each as often as set, it needs to poll about {{due}}._one": "يستطلع نحو {{count}} جهاز في الدقيقة؛ وليستطلع كل جهاز بالتواتر المضبوط، يلزمه أن يستطلع نحو {{due}}.",
+  "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each.": "لمواكبة الأجهزة، شغّل نسخًا من المسبار (عدد النسخ: {{count}}) واضبط {{setting}} على {{value}} في كل نسخة.",
+  "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each._one": "لمواكبة الأجهزة، اضبط {{setting}} على {{value}} في المسبار ثم أعد تشغيله."
 }

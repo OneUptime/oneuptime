@@ -162,13 +162,18 @@ export const PROBE_INGEST_MAX_QUEUE_SIZE: number =
   });
 
 /*
- * How many NetworkDevice SNMP walks this probe runs at once.
+ * How many network devices this probe polls at once: each poll pings the
+ * device and, with credentials, walks it over SNMP.
  *
- * This is the probe half of the fleet's poll cadence, and it has to be read
- * against the server's NETWORK_DEVICE_POLL_FETCH_LIMIT: the server claims a
- * batch and advances every claimed device's nextPollAt whether or not the
- * walk happens, so a probe that cannot get through a batch inside its
- * one-minute cycle does not poll those devices late, it skips them.
+ * This sets how fast the probe gets through its fleet. It asks the server
+ * for as many due devices as it has room to poll, and asks again as soon as
+ * it has room while its batch comes back full (#9499); the server's
+ * NETWORK_DEVICE_POLL_FETCH_LIMIT caps only one ask. A device's next poll is
+ * counted from its claim, so a probe that cannot keep up polls its devices
+ * late - each less often than set - and its page says it is Behind, how
+ * far, and what to set this to on how many copies (#11880). Copies of a
+ * probe with the same PROBE_ID and PROBE_KEY share its devices, and each
+ * polls this many at once.
  *
  * The old value was 5, which put a hard ~5-walks-per-round-trip ceiling on a
  * probe and left large fleets minutes behind their configured intervals.

@@ -473,7 +473,10 @@ Une sonde interroge jusqu'à `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` équipement
 
 - Mettez la sonde à jour. Une sonde plus ancienne ne demande ses équipements qu'une fois par minute, et en interroge donc au plus `NETWORK_DEVICE_POLL_FETCH_LIMIT` par minute, 250 par défaut.
 - Laissez-la interroger plus d'équipements à la fois : augmentez `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY`, puis redémarrez la sonde. Pour les sondes qu'un OneUptime auto-hébergé fait tourner, c'est `GLOBAL_PROBE_1_NETWORK_DEVICE_POLL_CONCURRENCY` dans `config.env` avec Docker Compose, ou le `networkDevicePollConcurrency` de la sonde dans les valeurs du chart Helm.
+- Donnez-lui plus de CPU et de mémoire, ou lancez une autre copie avec le même `PROBE_ID` et le même `PROBE_KEY` : les copies se partagent ses équipements.
 - Déplacez une partie de ses équipements vers une autre sonde.
+
+Tant qu'elle est en retard sur ses équipements, sa page indique combien elle en interroge par minute, combien elle devrait en interroger pour interroger chacun aussi souvent que prévu, et sur quelle valeur régler `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY`, et sur combien de copies, pour suivre le rythme. La notification envoyée à ses propriétaires dit la même chose. Pour les sondes qu'un OneUptime auto-hébergé fait tourner lui-même, Santé OneUptime indique dans le tableau de bord admin ce qu'il faut régler.
 
 ### Autres problèmes
 

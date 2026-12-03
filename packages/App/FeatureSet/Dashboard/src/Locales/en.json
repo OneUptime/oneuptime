@@ -71470,5 +71470,11 @@
   "This is an HAProxy log format. OneUptime reads HAProxy's httplog and httpslog lines as they are, so leave this empty.": "This is an HAProxy log format. OneUptime reads HAProxy's httplog and httpslog lines as they are, so leave this empty.",
   "AI History Retention (Days)": "AI History Retention (Days)",
   "The budget's currency, as three letters: USD, EUR, GBP. Costs billed in it count; a USD budget also counts costs converted to US dollars.": "The budget's currency, as three letters: USD, EUR, GBP. Costs billed in it count; a USD budget also counts costs converted to US dollars.",
-  "Next Rollup Due At": "Next Rollup Due At"
+  "Next Rollup Due At": "Next Rollup Due At",
+  "It polls about {{count}} devices a minute, more than the {{due}} it needs to poll each as often as set, so it is catching up.": "It polls about {{count}} devices a minute, more than the {{due}} it needs to poll each as often as set, so it is catching up.",
+  "It polls about {{count}} devices a minute, more than the {{due}} it needs to poll each as often as set, so it is catching up._one": "It polls about {{count}} device a minute, more than the {{due}} it needs to poll each as often as set, so it is catching up.",
+  "It polls about {{count}} devices a minute; to poll each as often as set, it needs to poll about {{due}}.": "It polls about {{count}} devices a minute; to poll each as often as set, it needs to poll about {{due}}.",
+  "It polls about {{count}} devices a minute; to poll each as often as set, it needs to poll about {{due}}._one": "It polls about {{count}} device a minute; to poll each as often as set, it needs to poll about {{due}}.",
+  "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each.": "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each.",
+  "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each._one": "To keep up, set {{setting}} to {{value}} on the probe and restart it."
 }

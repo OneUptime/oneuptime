@@ -473,7 +473,10 @@ Een sonde bevraagt tot `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` netwerkapparaten 
 
 - Werk de sonde bij. Een oudere sonde vraagt maar één keer per minuut om haar apparaten, en bevraagt er dus hooguit `NETWORK_DEVICE_POLL_FETCH_LIMIT` per minuut, standaard 250.
 - Laat haar meer apparaten tegelijk bevragen: verhoog `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` en start de sonde opnieuw. Voor de sondes die een zelf gehoste OneUptime draait, is dat `GLOBAL_PROBE_1_NETWORK_DEVICE_POLL_CONCURRENCY` in `config.env` met Docker Compose, of `networkDevicePollConcurrency` van de sonde in de waarden van de Helm-chart.
+- Geef haar meer CPU en geheugen, of draai nog een kopie met dezelfde `PROBE_ID` en dezelfde `PROBE_KEY`: de kopieën verdelen haar apparaten.
 - Verplaats een deel van haar apparaten naar een andere sonde.
+
+Zolang ze achterloopt met haar apparaten, zegt haar pagina hoeveel ze er per minuut bevraagt, hoeveel ze er moet bevragen om elk apparaat zo vaak als ingesteld te bevragen, en op welke waarde je `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` op hoeveel kopieën zet om bij te blijven. De melding aan haar eigenaren zegt hetzelfde. Voor de sondes die een zelf gehoste OneUptime zelf draait, zegt OneUptime-gezondheid in het Admin-dashboard wat je moet instellen.
 
 ### Andere problemen
 
