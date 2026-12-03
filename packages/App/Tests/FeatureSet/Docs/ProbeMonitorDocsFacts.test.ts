@@ -24,6 +24,7 @@ import MonitorCriteria from "Common/Types/Monitor/MonitorCriteria";
 import MonitorCriteriaInstance from "Common/Types/Monitor/MonitorCriteriaInstance";
 import MonitorStep, {
   DEFAULT_MONITOR_REQUEST_TIMEOUT_IN_MS,
+  DEFAULT_PING_REQUEST_TIMEOUT_IN_MS,
   MAX_MONITOR_REQUEST_TIMEOUT_IN_MS,
   MAX_MONITOR_RETRY_COUNT,
 } from "Common/Types/Monitor/MonitorStep";
@@ -409,10 +410,13 @@ describe.each(PROBE_PAGES)("$page", (probePage: ProbePage) => {
       "Request Timeout (seconds)",
     );
 
+    // Ping and IP wait 5 seconds by default (#12301), the others 60.
+    const defaultInMs: number = ICMP_PAGES.includes(probePage)
+      ? DEFAULT_PING_REQUEST_TIMEOUT_IN_MS
+      : DEFAULT_MONITOR_REQUEST_TIMEOUT_IN_MS;
+
     expect(timeout).toBeDefined();
-    expect(timeout![1]).toBe(
-      `\`${DEFAULT_MONITOR_REQUEST_TIMEOUT_IN_MS / 1000}\``,
-    );
+    expect(timeout![1]).toBe(`\`${defaultInMs / 1000}\``);
     expect(timeout![2]).toContain(
       `The maximum is ${MAX_MONITOR_REQUEST_TIMEOUT_IN_MS / 1000} seconds.`,
     );
@@ -1245,6 +1249,43 @@ describe("ping and IP checks", () => {
       );
     },
   );
+
+  it.each(ICMP_PAGES)(
+    "$page says its echo requests go a fifth of a second apart, and the wait starts after the last (#12301)",
+    (probePage: ProbePage) => {
+      const page: string = englishPage(probePage);
+      const timeout: Array<string> | undefined = rowFor(
+        tableRows(section(page, "## Configuration options")),
+        "Request Timeout (seconds)",
+      );
+
+      expect(numericConstant(ping, "PING_PACKET_SPACING_IN_MS")).toBe(200);
+      expect(page).toContain(
+        "sends five echo requests to the " +
+          (probePage === PING ? "host" : "address") +
+          ", a fifth of a second apart.",
+      );
+      expect(ping).toContain(
+        'config.extra = ["-i", String(PING_PACKET_SPACING_IN_MS / 1000)];',
+      );
+      expect(timeout![2]).toContain(
+        "How long to wait for a reply on each attempt, after its last echo request.",
+      );
+    },
+  );
+
+  it("the probe waits the documented default when a Ping or IP step sets no timeout", () => {
+    const pingAndIp: string = sourceBetween(
+      readRepoFile(PROBE_MONITOR_FILE),
+      "if (monitorType === MonitorType.Ping || monitorType === MonitorType.IP) {",
+      "if (ProbeCapabilityCheck.isIcmpFallbackActive()) {",
+    );
+
+    expect(pingAndIp).toContain(
+      "defaultTimeoutInMs: DEFAULT_PING_REQUEST_TIMEOUT_IN_MS,",
+    );
+    expect(DEFAULT_PING_REQUEST_TIMEOUT_IN_MS).toBe(5000);
+  });
 
   it.each(ICMP_PAGES)(
     "$page says a probe that cannot ping checks TCP port 80 instead",

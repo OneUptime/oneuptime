@@ -20907,6 +20907,7 @@
   "How long to wait for the endpoint to respond before failing the step.": "Hoe lang er op een antwoord van het endpoint wordt gewacht voordat de stap mislukt.",
   "How long to wait for the registration lookup to respond before timing out": "How long to wait for the registration lookup to respond before timing out",
   "How long to wait for the server's reply on each attempt, including the DNS lookup. Each retry gets a new timeout. Defaults to 5 seconds. Maximum is 60 seconds.": "Hoe lang bij elke poging op het antwoord van de server wordt gewacht, inclusief de DNS-lookup. Elke nieuwe poging krijgt een nieuwe time-out. Standaard is 5 seconden. Maximaal 60 seconden.",
+  "How long to wait for a reply on each attempt, after its last echo request. Each retry gets a new timeout. Defaults to 5 seconds. Maximum is 60 seconds.": "Hoe lang bij elke poging na het laatste echoverzoek op een antwoord wordt gewacht. Elke nieuwe poging krijgt een nieuwe time-out. Standaard is 5 seconden. Maximaal 60 seconden.",
   "How long to wait to establish a connection (max 30000)": "How long to wait to establish a connection (max 30000)",
   "How long until the cluster is near full, and each pool's days to full, at the current growth.": "Hoelang het duurt tot het cluster bijna vol is, en per pool het aantal dagen tot vol, bij de huidige groei.",
   "How long we wait for a response before failing a check.": "How long we wait for a response before failing a check.",

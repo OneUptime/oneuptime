@@ -11,7 +11,7 @@ Ein IP-Monitor prüft, ob eine IPv4- oder IPv6-Adresse auf Ping antwortet (ICMP-
 
 ## So funktioniert es
 
-Ein IP-Monitor führt dieselbe Prüfung aus wie ein [Ping-Monitor](/docs/monitor/ping-monitor). Bei jeder Prüfung sendet eine Sonde fünf Echo-Anfragen an die Adresse. Kommt mindestens eine Antwort zurück, ist die Adresse online, und die Sonde hält die durchschnittliche Umlaufzeit als Antwortzeit fest, dazu den Paketverlust, den Jitter und die schnellste und langsamste Antwort. Kommt keine Antwort zurück, versucht es die Sonde erneut, bis zur Zahl der Wiederholungen, die Sie zulassen. Danach prüft OneUptime das Ergebnis anhand der Kriterien des Monitors.
+Ein IP-Monitor führt dieselbe Prüfung aus wie ein [Ping-Monitor](/docs/monitor/ping-monitor). Bei jeder Prüfung sendet eine Sonde fünf Echo-Anfragen im Abstand von einer Fünftelsekunde an die Adresse. Kommt mindestens eine Antwort zurück, ist die Adresse online, und die Sonde hält die durchschnittliche Umlaufzeit als Antwortzeit fest, dazu den Paketverlust, den Jitter und die schnellste und langsamste Antwort. Kommt keine Antwort zurück, versucht es die Sonde erneut, bis zur Zahl der Wiederholungen, die Sie zulassen. Danach prüft OneUptime das Ergebnis anhand der Kriterien des Monitors.
 
 ```mermaid title="Eine Prüfung einer IP-Adresse"
 flowchart TB
@@ -75,7 +75,7 @@ Behalten oder ändern Sie die **Sonden** und das **Überwachungsintervall** (es 
 | Feld | Standard | Was eingetragen wird |
 | --- | --- | --- |
 | **IP-Adresse** | Keine | Eine IPv4-Adresse, etwa `192.168.1.1`, oder eine IPv6-Adresse, etwa `2001:db8::1`. Klammern um eine IPv6-Adresse werden entfernt. |
-| **Anfrage-Zeitlimit (Sekunden)** (unter **Weitere Felder**) | `60` | Wie lange bei jedem Versuch auf eine Antwort gewartet wird. Das Maximum sind 60 Sekunden. |
+| **Anfrage-Zeitlimit (Sekunden)** (unter **Weitere Felder**) | `5` | Wie lange bei jedem Versuch nach der letzten Echo-Anfrage auf eine Antwort gewartet wird. Das Maximum sind 60 Sekunden. |
 | **Wiederholungen bei Fehlschlag** (unter **Weitere Felder**) | Standard der Sonde, meist `3` | Wie oft ein fehlgeschlagener Versuch wiederholt wird. Das Maximum ist 3. |
 
 **Wiederholungen bei Fehlschlag** zählt die Wiederholungen _nach_ dem ersten Versuch, also führt `0` die Prüfung einmal aus und `2` bis zu dreimal. Bleibt das Feld leer, gilt der Standard der Sonde: 3, sofern `PROBE_MONITOR_RETRY_LIMIT` der Sonde nichts anderes sagt. Jeder Fehler wird wiederholt, Zeitüberschreitungen eingeschlossen, mit einer Pause von einer Sekunde zwischen den Versuchen. Auch eine erfolgreiche Prüfung, deren Antworten länger als 10 Sekunden gedauert haben, wird erneut geprüft.

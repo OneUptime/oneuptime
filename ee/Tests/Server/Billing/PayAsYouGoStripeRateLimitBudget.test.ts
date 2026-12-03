@@ -13,7 +13,9 @@ import PayAsYouGoBillingService from "Common/Server/Services/PayAsYouGoBillingSe
 import MonitorService from "Common/Server/Services/MonitorService";
 import MonitorStatusService from "Common/Server/Services/MonitorStatusService";
 import ProjectService from "Common/Server/Services/ProjectService";
-import TelemetryUsageBillingService from "Common/Server/Services/TelemetryUsageBillingService";
+import TelemetryUsageBillingService, {
+  ClaimedUsageBilling,
+} from "Common/Server/Services/TelemetryUsageBillingService";
 import LogService from "Common/Server/Services/LogService";
 import MetricService from "Common/Server/Services/MetricService";
 import SpanService from "Common/Server/Services/SpanService";
@@ -291,9 +293,21 @@ function stageYesterdayOfEveryProduct(): void {
       totalCostInUSD: new Decimal(1.25),
     }),
   ]);
-  getJestSpyOn(TelemetryUsageBillingService, "updateOneById").mockResolvedValue(
-    1,
-  );
+  // Each report claims the rows it charges before it writes (#12373).
+  getJestSpyOn(
+    TelemetryUsageBillingService,
+    "claimUnreportedUsageBilling",
+  ).mockImplementation((async (data: {
+    ids: Array<ObjectID>;
+  }): Promise<Array<ClaimedUsageBilling>> => {
+    return data.ids.map((id: ObjectID): ClaimedUsageBilling => {
+      return { id: id, totalCostInUSD: 1.25 };
+    });
+  }) as never);
+  getJestSpyOn(
+    TelemetryUsageBillingService,
+    "releaseClaimedUsageBilling",
+  ).mockResolvedValue(1);
 }
 
 describe("Stripe rate-limit budget for pay-as-you-go billing", () => {

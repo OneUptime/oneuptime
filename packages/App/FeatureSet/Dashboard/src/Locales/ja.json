@@ -20907,6 +20907,7 @@
   "How long to wait for the endpoint to respond before failing the step.": "ステップを失敗にするまでに、エンドポイントの応答を待つ時間。",
   "How long to wait for the registration lookup to respond before timing out": "タイムアウトするまでに、登録情報の照会の応答を待つ時間",
   "How long to wait for the server's reply on each attempt, including the DNS lookup. Each retry gets a new timeout. Defaults to 5 seconds. Maximum is 60 seconds.": "各試行でサーバーの応答を待つ時間で、DNS ルックアップも含みます。再試行のたびにタイムアウトが新たに開始されます。デフォルト値は 5 秒です。最大は 60 秒です。",
+  "How long to wait for a reply on each attempt, after its last echo request. Each retry gets a new timeout. Defaults to 5 seconds. Maximum is 60 seconds.": "各試行で最後のエコー要求の後に応答を待つ時間です。再試行のたびにタイムアウトが新たに開始されます。デフォルト値は 5 秒です。最大は 60 秒です。",
   "How long to wait to establish a connection (max 30000)": "接続の確立を待つ時間（最大 30000）",
   "How long until the cluster is near full, and each pool's days to full, at the current growth.": "現在の増加ペースで、クラスターが満杯近くになるまでの期間と、各プールが満杯になるまでの日数を表示します。",
   "How long we wait for a response before failing a check.": "チェックを失敗にするまでに、応答を待つ時間。",

@@ -67,6 +67,7 @@ import PublicNoteSubscriberNotificationDefault from "Common/Types/StatusPage/Pub
 import InvestigationPanel, {
   InvestigationConversationSlot,
 } from "../../../Components/AI/InvestigationPanel";
+import InvestigationHeaderReader from "../../../Components/AI/InvestigationHeaderReader";
 import InvestigationConversation from "../../../Components/AI/InvestigationConversation/InvestigationConversation";
 import EntityRunbooks from "../../../Components/Runbook/EntityRunbooks";
 import MountWhenTabOpened from "Common/UI/Components/Tabs/MountWhenTabOpened";
@@ -565,7 +566,28 @@ const IncidentView: FunctionComponent<
     });
   }, []);
 
-  const refreshFeedAfterAnalysisAvailable: () => void = refreshFeed;
+  /*
+   * The AI report is out, so is its RootCause entry: the feed reads again,
+   * once per run - the header's reader sees the report first, and the AI
+   * card sees it again once its tab is opened (#12512).
+   */
+  const feedRefreshedForRunsRef: React.MutableRefObject<Set<string>> = useRef<
+    Set<string>
+  >(new Set<string>());
+  const refreshFeedAfterAnalysisAvailable: (runId: string) => void =
+    useCallback(
+      (runId: string): void => {
+        const runKey: string = `${modelIdString}:${runId}`;
+
+        if (feedRefreshedForRunsRef.current.has(runKey)) {
+          return;
+        }
+
+        feedRefreshedForRunsRef.current.add(runKey);
+        refreshFeed();
+      },
+      [modelIdString, refreshFeed],
+    );
 
   /*
    * The incident's video calls: the card in the right column, and the Join
@@ -2169,50 +2191,68 @@ const IncidentView: FunctionComponent<
             name: "Telemetry & AI",
             children: (
               <div className="space-y-6">
-                <InvestigationPanel
+                {/*
+                 * The header's AI status, report summary and verdict, read
+                 * on their own - and nothing else of the investigation -
+                 * until this tab is opened, when the AI card below reads
+                 * them with the rest (#12512). It draws nothing.
+                 */}
+                <InvestigationHeaderReader
                   subjectType="incident"
                   subjectId={modelId}
                   onStatusChange={onAIInvestigationStatusChange}
                   onReportSummaryChange={onAIInvestigationReportSummaryChange}
                   onVerdictChange={onAIInvestigationVerdictChange}
                   onAnalysisAvailable={refreshFeedAfterAnalysisAvailable}
-                  // Nothing is tried again on a resolved incident.
                   isRecordResolved={standing === EventStanding.Resolved}
-                  renderConversation={(slot: InvestigationConversationSlot) => {
-                    return (
-                      <InvestigationConversation
-                        subjectType="incident"
-                        subjectId={modelId}
-                        investigationStage={slot.investigationStage}
-                        fold={slot.fold}
-                        standing={standing}
-                        mayChangeState={mayChangeState}
-                      />
-                    );
-                  }}
-                  renderCallSummaries={() => {
-                    return (
-                      <CallSummarySection
-                        incidentId={modelId}
-                        calls={videoCalls.calls as Array<IncidentVideoCall>}
-                        onChanged={() => {
-                          videoCalls.refresh();
-                          // A root cause used from the call is a new feed entry.
-                          refreshFeed();
-                        }}
-                      />
-                    );
-                  }}
                 />
 
                 {/*
                  * What only a reader of this tab needs reads what it shows
-                 * when the tab is first opened, not with the page: the
-                 * monitor's telemetry, which is ClickHouse reads, and its
-                 * summary (#12429). The AI investigation above mounts
-                 * with the page, as the header's AI status comes from it.
+                 * when the tab is first opened, not with the page: the AI
+                 * investigation, whose events, report and evidence are its
+                 * card's alone (#12512), the monitor's telemetry, which is
+                 * ClickHouse reads, and its summary (#12429).
                  */}
                 <MountWhenTabOpened>
+                  <InvestigationPanel
+                    subjectType="incident"
+                    subjectId={modelId}
+                    onStatusChange={onAIInvestigationStatusChange}
+                    onReportSummaryChange={onAIInvestigationReportSummaryChange}
+                    onVerdictChange={onAIInvestigationVerdictChange}
+                    onAnalysisAvailable={refreshFeedAfterAnalysisAvailable}
+                    // Nothing is tried again on a resolved incident.
+                    isRecordResolved={standing === EventStanding.Resolved}
+                    renderConversation={(
+                      slot: InvestigationConversationSlot,
+                    ) => {
+                      return (
+                        <InvestigationConversation
+                          subjectType="incident"
+                          subjectId={modelId}
+                          investigationStage={slot.investigationStage}
+                          fold={slot.fold}
+                          standing={standing}
+                          mayChangeState={mayChangeState}
+                        />
+                      );
+                    }}
+                    renderCallSummaries={() => {
+                      return (
+                        <CallSummarySection
+                          incidentId={modelId}
+                          calls={videoCalls.calls as Array<IncidentVideoCall>}
+                          onChanged={() => {
+                            videoCalls.refresh();
+                            // A root cause used from the call is a new feed entry.
+                            refreshFeed();
+                          }}
+                        />
+                      );
+                    }}
+                  />
+
                   {isMetricSnapshot && telemetryQuery ? (
                     /*
                      * A metrics monitor's incident: the metrics it watched, to

@@ -148,12 +148,15 @@ export interface ComponentProps {
   subjectType: InvestigationSubjectType;
   subjectId: ObjectID;
   onStatusChange?: ((status: AIRunStatus | null) => void) | undefined;
-  onAnalysisAvailable?: (() => void) | undefined;
+  // Once per run whose report the card has, with the run's id.
+  onAnalysisAvailable?: ((runId: string) => void) | undefined;
   /*
    * The completed report's short summary for the event header: the TL;DR,
    * or the report's own Summary as plain text when there is no TL;DR. Called
    * whenever it changes, and with null on a subject change or when there is
-   * no report to summarise.
+   * no report to summarise - but not before the card has read its first
+   * subject: until then the host keeps what it shows, which the page's own
+   * read of the header's summary put there (InvestigationHeaderReader).
    */
   onReportSummaryChange?: ((summary: string | null) => void) | undefined;
   /*
@@ -262,17 +265,27 @@ interface ReportedValue<T> {
  * first value (null until its report loads) and the header can never show
  * the previous subject's. The callback is read through a ref, so a host that
  * passes a new function on every render neither re-reports nor goes stale.
+ *
+ * Nothing is handed on before the card has read its first subject
+ * (`isRead`): the card mounts when its tab is first opened, and the header
+ * already shows what the page's own read of it found (#12512) - it is not
+ * cleared for the moment the card takes to read the same.
  */
 function useReportToHost<T>(
   subjectKey: string,
   value: T,
   callbackRef: React.MutableRefObject<((value: T) => void) | undefined>,
+  isRead: boolean,
 ): void {
   const reportedRef: React.MutableRefObject<ReportedValue<T> | null> =
     useRef<ReportedValue<T> | null>(null);
 
   useEffect(() => {
     const reported: ReportedValue<T> | null = reportedRef.current;
+
+    if (!reported && !isRead) {
+      return;
+    }
 
     if (
       reported &&
@@ -284,7 +297,7 @@ function useReportToHost<T>(
 
     reportedRef.current = { subjectKey, value };
     callbackRef.current?.(value);
-  }, [callbackRef, subjectKey, value]);
+  }, [callbackRef, subjectKey, value, isRead]);
 }
 
 /*
@@ -1215,7 +1228,7 @@ const InvestigationPanel: FunctionComponent<ComponentProps> = (
     }
 
     notifiedAnalysisRef.current.add(notificationKey);
-    props.onAnalysisAvailable?.();
+    props.onAnalysisAvailable?.(runId);
   }, [
     analysisMarkdown,
     loadedSubjectKey,
@@ -1256,21 +1269,24 @@ const InvestigationPanel: FunctionComponent<ComponentProps> = (
     ? getAIInvestigationVerdict(humanVerdict)
     : null;
 
+  // The answer about this subject's run has arrived.
+  const isInvestigationLoaded: boolean =
+    hasLoadedOnce && loadedSubjectKey === subjectKey;
+
   // The host shows both in the event header.
   useReportToHost<string | null>(
     subjectKey,
     reportSummary,
     onReportSummaryChangeRef,
+    isInvestigationLoaded,
   );
   useReportToHost<AIRunHumanVerdict | null>(
     subjectKey,
     reportVerdict,
     onVerdictChangeRef,
+    isInvestigationLoaded,
   );
 
-  // The answer about this subject's run has arrived.
-  const isInvestigationLoaded: boolean =
-    hasLoadedOnce && loadedSubjectKey === subjectKey;
   /*
    * Not investigated for a reason the project chose (AiOffSummaryData):
    * the card is one line when fixing did nothing for one either.
