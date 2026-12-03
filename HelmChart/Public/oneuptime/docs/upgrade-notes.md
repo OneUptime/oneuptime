@@ -49,6 +49,18 @@ See [Installation & Upgrades](installation.md#upgrading) for the upgrade command
   runs at the size the profile gave it before. The `medium`, `large` and
   `petabyte` profiles are unchanged.
 
+- **Unreleased (after 18.3.0)** — The worker pods start the queues'
+  consumers alone (`worker.role: worker`, `APP_ROLE=worker`), and the
+  telemetry writer pods the Telemetry feature set alone
+  (`telemetryWriter.role: telemetry-writer`). Before, both started every
+  feature set of the App: the API, the UI, the docs, MCP, and OTLP gRPC and
+  MQTT listeners, none of which anything reaches on them. Measured on 18.3.0,
+  a worker pod was ready in 14 to 17 s instead of 21 to 23 s and used about
+  30 MiB less at rest; a telemetry writer pod, 13 to 14 s instead of 17 to
+  19 s and about 20 MiB less. Nothing to do on upgrade. To have either start
+  everything again, set `worker.role: all` or `telemetryWriter.role: all`
+  ([Worker tier](configuration.md#worker-tier)).
+
 - **14.0.0 (2026-09-21)** — The app ships as two editions, and the image
   now decides which one runs. The **Community Edition** images
   (`image.type: community-edition`, the default) are Apache-2.0, include SAML

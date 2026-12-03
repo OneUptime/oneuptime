@@ -149,6 +149,17 @@ spec:
             {{- end }}
             - name: PORT
               value: {{ $.Values.worker.ports.http | quote }}
+            # The queues' consumers alone (APP_ROLE=worker, #12135): no API,
+            # UI, docs or MCP routes, and no gRPC or MQTT listener, which
+            # nothing reaches here. worker.role "all" starts every feature
+            # set, as worker pods did up to 18.3.0; worker.enabledFeatures
+            # names them instead.
+            - name: APP_ROLE
+              value: {{ $.Values.worker.role | default "worker" | quote }}
+            {{- if $.Values.worker.enabledFeatures }}
+            - name: ENABLED_FEATURES
+              value: {{ include "oneuptime.envValue" $.Values.worker.enabledFeatures }}
+            {{- end }}
             # This pod IS the worker role — it must consume the queues.
             - name: DISABLE_QUEUE_WORKERS
               value: "false"

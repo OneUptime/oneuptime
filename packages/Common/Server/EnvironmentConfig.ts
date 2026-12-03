@@ -1331,7 +1331,9 @@ export const DisableQueueWorkers: boolean =
  * them and set it to "false", so they never vouch that OneUptime was
  * receiving (InstanceReceivingHeartbeat): if every app pod is down while the
  * workers keep running, that time is still recorded as time OneUptime was
- * not receiving, and nobody's hosts are marked down for it.
+ * not receiving, and nobody's hosts are marked down for it. Nor does such a
+ * process open the OTLP gRPC and MQTT listeners, which nothing reaches on it
+ * (App/FeatureSet/Telemetry/Utils/TelemetryListeners.ts).
  */
 export const ReceivesIngressTraffic: boolean =
   process.env["RECEIVES_INGRESS_TRAFFIC"] !== "false";

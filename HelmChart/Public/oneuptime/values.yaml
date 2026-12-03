@@ -3095,7 +3095,7 @@ app:
   enabled: true
   replicaCount: 1
   # Optional App role for feature-set splitting: "all" (default, mounts every
-  # feature set), "ingest", "telemetry-writer", or "status-page".
+  # feature set), "ingest", "telemetry-writer", "status-page", or "worker".
   role: "all"
   # Optional comma-separated list of FeatureSet names to mount (overrides role).
   enabledFeatures: ""
@@ -3277,6 +3277,14 @@ app:
 worker:
   enabled: false
   replicaCount: 1
+  # App role of these pods (APP_ROLE, #12135). "worker" (the default) starts
+  # the queues' consumers alone: no API, UI, docs or MCP routes, and no gRPC
+  # or MQTT listener, none of which anything reaches here. "all" starts every
+  # feature set, as worker pods did up to 18.3.0.
+  role: "worker"
+  # Optional comma-separated list of FeatureSet names to start (overrides
+  # role), e.g. "workers,workflow,runbook".
+  enabledFeatures: ""
   # Override the per-pod Postgres pool ceiling (DATABASE_MAX_OPEN_CONNECTIONS)
   # for this service. Empty = inherit deployment.databaseMaxOpenConnections.
   # The worker fans out widely under KEDA, so this is the most impactful one
@@ -3420,6 +3428,13 @@ telemetryWriter:
   # Fixed size — scale by capacity math, not autoscaling. 2 gives you rolling
   # restarts and one-pod-failure headroom at 8 total concurrent inserts.
   replicaCount: 2
+  # App role of these pods (APP_ROLE, #12135). "telemetry-writer" (the
+  # default) starts the Telemetry feature set alone, which mounts the insert
+  # endpoint. "all" starts every feature set, as these pods did up to 18.3.0.
+  role: "telemetry-writer"
+  # Optional comma-separated list of FeatureSet names to start (overrides
+  # role).
+  enabledFeatures: ""
   # Override the per-pod Postgres pool ceiling (DATABASE_MAX_OPEN_CONNECTIONS)
   # for this service. Empty = inherit deployment.databaseMaxOpenConnections.
   # Telemetry writers spend almost all their work inserting into ClickHouse,

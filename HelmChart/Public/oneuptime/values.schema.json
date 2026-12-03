@@ -6772,6 +6772,7 @@
                         "ingest",
                         "telemetry-writer",
                         "status-page",
+                        "worker",
                         null
                     ]
                 },
@@ -6836,6 +6837,27 @@
                 },
                 "replicaCount": {
                     "type": "integer"
+                },
+                "role": {
+                    "type": [
+                        "string",
+                        "null"
+                    ],
+                    "enum": [
+                        "",
+                        "all",
+                        "ingest",
+                        "telemetry-writer",
+                        "status-page",
+                        "worker",
+                        null
+                    ]
+                },
+                "enabledFeatures": {
+                    "type": [
+                        "string",
+                        "null"
+                    ]
                 },
                 "databaseMaxOpenConnections": {
                     "type": [
@@ -7318,6 +7340,27 @@
                 "replicaCount": {
                     "type": "integer",
                     "minimum": 1
+                },
+                "role": {
+                    "type": [
+                        "string",
+                        "null"
+                    ],
+                    "enum": [
+                        "",
+                        "all",
+                        "ingest",
+                        "telemetry-writer",
+                        "status-page",
+                        "worker",
+                        null
+                    ]
+                },
+                "enabledFeatures": {
+                    "type": [
+                        "string",
+                        "null"
+                    ]
                 },
                 "databaseMaxOpenConnections": {
                     "type": [
@@ -9447,6 +9490,7 @@
                         "ingest",
                         "telemetry-writer",
                         "status-page",
+                        "worker",
                         null
                     ]
                 },

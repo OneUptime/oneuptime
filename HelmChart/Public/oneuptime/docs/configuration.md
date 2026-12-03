@@ -758,6 +758,20 @@ features. See the full [Local AI with vLLM](ai-vllm.md) guide.
 | `vllm.resources`                                       | Pod resources. Defaults request one `nvidia.com/gpu`.                                            | see `values.yaml` |
 | `vllm.nodeSelector` / `vllm.tolerations`               | Schedule vLLM onto your GPU nodes.                                                               | `{}` / `[]` |
 
+## Worker tier
+
+Optional deployment that runs the queues' consumers (telemetry processing, the
+background and cron jobs, workflows and runbooks), so the `app` pods only serve
+requests. The `small`, `medium`, `large` and `petabyte` scale profiles turn it
+on. Its pods start the queues' consumers alone: no API, UI, docs or MCP routes,
+and no OTLP gRPC or MQTT listener, none of which anything reaches on them.
+
+| Parameter                 | Description                                                                                                                   | Default  |
+|---------------------------|-------------------------------------------------------------------------------------------------------------------------------|----------|
+| `worker.enabled`          | Deploy the tier. The `app` pods then stop consuming the queues (`DISABLE_QUEUE_WORKERS=true`).                                | `false`, or the scale profile's |
+| `worker.role`             | The App role of its pods (`APP_ROLE`). `worker` starts the queues' consumers alone; `all` starts every feature set, as worker pods did up to 18.3.0. | `worker` |
+| `worker.enabledFeatures`  | Comma-separated feature sets to start instead of the role's, such as `workers,workflow,runbook`.                               | `""`     |
+
 ## Telemetry writer tier
 
 Optional fixed-size deployment that owns all telemetry ClickHouse inserts.
@@ -778,6 +792,8 @@ you autoscale the workers.
 |------------------------------------------------------|------------------------------------------------------------------------------------------------------|---------|
 | `telemetryWriter.enabled`                            | Deploy the tier and route app/worker telemetry inserts through it.                                   | `false` |
 | `telemetryWriter.replicaCount`                       | Fixed pod count — a ClickHouse capacity decision, not a demand one. Never autoscaled on queue depth. | `2` |
+| `telemetryWriter.role`                               | The App role of its pods (`APP_ROLE`). `telemetry-writer` starts the Telemetry feature set alone, which mounts the insert endpoint; `all` starts every feature set, as these pods did up to 18.3.0. | `telemetry-writer` |
+| `telemetryWriter.enabledFeatures`                    | Comma-separated feature sets to start instead of the role's.                                         | `""` |
 | `telemetryWriter.autoscaling.enabled`                | Opt-in CPU/memory HPA (explicit enable only — the global `autoscaling` block never applies here). Requires `resources.requests`. | `false` |
 | `telemetryWriter.keda.enabled`                       | Opt-in KEDA scaling on the tier-wide shed rate (429s over ~2 min, Valkey-backed); optional CPU/memory triggers compose. | `false` |
 | `telemetryWriter.keda.shedCountThreshold`            | Sheds in the last ~2 minutes per replica before scaling up.                                          | `100` |
