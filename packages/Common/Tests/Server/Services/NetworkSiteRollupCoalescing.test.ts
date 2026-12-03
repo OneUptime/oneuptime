@@ -37,6 +37,7 @@ import DeduplicatedQueueInMemory, {
   QueuedJobInMemory,
 } from "../TestingUtils/DeduplicatedQueueInMemory";
 import FakeSiteRollupRedis from "../TestingUtils/Redis/FakeSiteRollupRedis";
+import { SeededRandom, seededRandom } from "../../Helpers/SeededRandom";
 import {
   afterEach,
   beforeEach,
@@ -1231,22 +1232,6 @@ describe("the same statuses, timeline rows and alerts as rolling each change up 
   });
 });
 
-/*
- * A small deterministic random generator (mulberry32), so a failing order
- * is the same order every run.
- */
-function random(seed: number): () => number {
-  let state: number = seed >>> 0;
-
-  return (): number => {
-    state = (state + 0x6d2b79f5) >>> 0;
-    let t: number = state;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
 interface Scenario {
   maintained: Array<number>;
   thresholdSites: Array<number>;
@@ -1255,11 +1240,13 @@ interface Scenario {
   landingInRun: Array<number>;
 }
 
+/*
+ * The status changes of a seed: the same order on every run, so a failing
+ * order can be run again and read (Tests/Helpers/SeededRandom).
+ */
 function scenario(seed: number): Scenario {
-  const next: () => number = random(seed);
-  const pick: (count: number) => number = (count: number): number => {
-    return Math.floor(next() * count);
-  };
+  // A whole number below the count.
+  const pick: SeededRandom = seededRandom(seed);
 
   const phases: Array<Array<Change>> = [everyDevice(OPERATIONAL_STATUS_ID)];
   const landingInRun: Array<number> = [0];
