@@ -445,7 +445,12 @@ describe("Arabic script in OneUptime's own font", () => {
   test("the vendored assets README lists the font, its authors and its licence", () => {
     const readme: string = read("Common/Server/Static/Vendor/README.md");
 
-    expect(readme).toContain("`fonts/vazirmatn/vazirmatn-arabic.<hash>.woff2`");
+    /*
+     * By the name it has on disk: code scanning skips this directory, and
+     * Tests/Ops/CodeQlWorkflow.test.js reads each file Contents lists by that
+     * very name.
+     */
+    expect(readme).toContain(`\`fonts/vazirmatn/${path.basename(fontFile)}\``);
     expect(readme).toContain("SIL Open Font License 1.1");
     expect(readme).toContain("Copyright 2015 The Vazirmatn Project Authors");
   });
