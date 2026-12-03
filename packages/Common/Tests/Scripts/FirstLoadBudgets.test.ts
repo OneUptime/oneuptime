@@ -906,6 +906,14 @@ describe("the pages' ceilings", () => {
     ).toHaveLength(Budgets.PAGES.length - publicPages.length);
   });
 
+  test("each says beside it what loading moment-timezone's time zone data from 1970 on took off it, and its ceiling was lowered with it (#12417)", () => {
+    expect(
+      source.match(
+        /\/\/ 2026-12-03: [\d,]+ bytes \([\d.]+ KiB\), loading moment-timezone's time zone data from 1970 on \(#12417\): [\d,]+ bytes less; plain http's gzip counts [\d,]+, [\d,]+ less\. The ceiling lowered to about 2% above it\./g,
+      ),
+    ).toHaveLength(Budgets.PAGES.length);
+  });
+
   test("a page its entry draws has no route, and one a route draws names it", () => {
     const routes: Record<string, string | undefined> = {};
 

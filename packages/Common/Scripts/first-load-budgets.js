@@ -141,7 +141,8 @@ const PAGES = [
     // 2026-11-23: 751,547 bytes, and the ceiling raised to about 2% above it. Since 17.1.0 (740,372 bytes) the form it draws asks the User model's lists which fields to draw and whether anybody may send it, and every model's lists are read with the product levels (#10289), with the product tables those read (5.4 KiB); the permissions they name, the levels' own among them (2.9 KiB); every date is written from OneUptime's time zone data, in the reader's language (1.6 KiB); any request may meet the refusal that waits for "confirm it's you" (#10155, 1.1 KiB); and the form's API client adds or takes off a list's single entries (0.9 KiB) and reads through a relation only what its reader may (0.5 KiB). The captcha loads only while the server asks for one (6.8 KiB), and the tables of no product not at all (1 KiB).
     // 2026-12-03: its <head> counted too (headAssets): the Tailwind stylesheet the Accounts build compiles, 19,006 bytes (18.6 KiB), which it links in place of Tailwind's runtime - 135,919 bytes (132.7 KiB) the page waited for, then ran, and no ceiling counted (#12407). The ceiling raised by the stylesheet and 1 KiB for the classes code adds to it.
     // 2026-12-03: counted as a browser is sent it (#12520): 653,799 bytes (638.5 KiB), the brotli the build writes, which every browser takes over https (#12392), where gzip level 5, which the ingress no longer sends a browser, counted 785,966 - 2.5 KiB under 770 KiB - and plain http's gzip level 9 counts 773,359. The ceiling about 2% above it.
-    ceiling: 652 * KIB,
+    // 2026-12-03: 644,545 bytes (629.4 KiB), loading moment-timezone's time zone data from 1970 on (#12417): 9,360 bytes less; plain http's gzip counts 757,453, 16,087 less. The ceiling lowered to about 2% above it.
+    ceiling: 643 * KIB,
   },
   {
     frontend: "Accounts",
@@ -157,7 +158,8 @@ const PAGES = [
     // 2026-11-30: 744,902 bytes (727.4 KiB), and the ceiling raised to ~2% above it. Already at 724.5 KiB (0.5 KiB under 725 KiB) on main; moving i18next 23.16.8 -> 27.2.10 and react-i18next 15.7.4 -> 18.0.3 for GHSA-6jcc-5g8w-32mx (#10871) added ~2.9 KiB gzipped across every frontend.
     // 2026-12-03: its <head> counted too (headAssets): the Tailwind stylesheet the Accounts build compiles, 19,006 bytes (18.6 KiB), which it links in place of Tailwind's runtime - 135,919 bytes (132.7 KiB) the page waited for, then ran, and no ceiling counted (#12407). The ceiling raised by the stylesheet and 1 KiB for the classes code adds to it.
     // 2026-12-03: counted as a browser is sent it (#12520): 642,752 bytes (627.7 KiB), the brotli the build writes, which every browser takes over https (#12392), where gzip level 5, which the ingress no longer sends a browser, counted 773,862, and plain http's gzip level 9 counts 760,790. The ceiling about 2% above it.
-    ceiling: 641 * KIB,
+    // 2026-12-03: 633,471 bytes (618.6 KiB), loading moment-timezone's time zone data from 1970 on (#12417): 9,404 bytes less; plain http's gzip counts 744,884, 16,092 less. The ceiling lowered to about 2% above it.
+    ceiling: 631 * KIB,
   },
   {
     frontend: "StatusPage",
@@ -172,7 +174,8 @@ const PAGES = [
     // 2026-11-20: 952,251 bytes, and the ceiling raised to about 2% above it. Since 17.0.0 (946,666 bytes) the page loads tzdata 2026f (moment-timezone 0.6.6, #9999), which every time it shows is converted with - 1.1 KiB, enough alone to take it over 925 KiB; the models its pages read, and those they name, grown with the features since (a Kubernetes node's disk, new settings of monitors, projects and teams, and their permissions: 2.6 KiB); and the layer every tooltip is drawn on (#9769), the words for a name a project already has (#9674) and the Android mark (1.8 KiB).
     // 2026-12-03: its <head> counted too (headAssets): the Tailwind stylesheet the status page build compiles, 26,508 bytes (25.9 KiB), which it links in place of Tailwind's runtime - 135,919 bytes (132.7 KiB) the page waited for, then ran, and no ceiling counted (#12407). A page whose own header, footer or JavaScript is served loads the runtime still, as it did. The ceiling raised by the stylesheet and 1 KiB for the classes code adds to it.
     // 2026-12-03: counted as a browser is sent it (#12520): 756,815 bytes (739.1 KiB), the brotli the build writes, which every browser takes over https (#12392), where gzip level 5, which the ingress no longer sends a browser, counted 935,989, and plain http's gzip level 9 counts 919,518. The ceiling about 2% above it.
-    ceiling: 754 * KIB,
+    // 2026-12-03: 747,765 bytes (730.2 KiB), loading moment-timezone's time zone data from 1970 on (#12417): 9,478 bytes less; plain http's gzip counts 904,102, 16,106 less. The ceiling lowered to about 2% above it.
+    ceiling: 745 * KIB,
   },
   {
     frontend: "PublicDashboard",
@@ -189,28 +192,32 @@ const PAGES = [
     // 2026-11-23: 1,377,224 bytes, and the ceiling raised to about 2% above it. Since 17.1.0 (1,329,669 bytes) its widgets draw more of their charts: a value axis stepped so no two ticks read alike, a PromQL query read as written (#6796), a retired cloud metric's query moved onto its successor, a Data Source widget's queries read in one place (about 12 KiB); the models they read have the product levels their lists are read with (#10289, 4.8 KiB), the permissions those name (2.8 KiB) and their resources' new fields (about 3 KiB); a dashboard that asks its visitors to sign in (#10250) words its sign-in pages in each of the 18 languages the page has every word of from its first render (Common/UI/Utils/VisitorLanguage: 6.4 KiB); every date is written from OneUptime's time zone data; and any request may meet the "confirm it's you" refusal (#10155, 1.1 KiB). The sign-in pages themselves load only when one is drawn (1.6 KiB), and the tables of no product not at all (1 KiB).
     // 2026-12-03: its <head> counted too (headAssets): the Tailwind stylesheet the public dashboard build compiles, 25,481 bytes (24.9 KiB), which it links in place of Tailwind's runtime - 135,919 bytes (132.7 KiB) the page waited for, then ran, and no ceiling counted (#12407). The ceiling has room for it: 877.5 KiB with it that day.
     // 2026-12-03: counted as a browser is sent it (#12520): 753,310 bytes (735.7 KiB), the brotli the build writes, which every browser takes over https (#12392), where gzip level 5, which the ingress no longer sends a browser, counted 899,031, and plain http's gzip level 9 counts 886,150. The ceiling about 2% above it again: it stayed at 1,375 KiB when code-splitting the widgets (2026-11-29) took a third off the page.
-    ceiling: 751 * KIB,
+    // 2026-12-03: 744,159 bytes (726.7 KiB), loading moment-timezone's time zone data from 1970 on (#12417): 9,546 bytes less; plain http's gzip counts 870,301, 16,126 less. The ceiling lowered to about 2% above it.
+    ceiling: 742 * KIB,
   },
   {
     frontend: "Dashboard",
     page: "a project's home (/dashboard/:projectId/home)",
     // No route: src/App.tsx imports Home statically, so the entry draws it.
     // 2026-12-03: first held to a ceiling (#12415): 2,192,183 bytes (2140.8 KiB) in 549 files as a browser is sent them over https, the entry 178,102 of it and its <head>'s Tailwind stylesheet 30,981; plain http's gzip counts 2,589,039. The ceiling about 2% above it. Every page of the Dashboard loads this before its own: a page a route loads lazily adds its route's chunks to it.
-    ceiling: 2184 * KIB,
+    // 2026-12-03: 2,183,448 bytes (2132.3 KiB), loading moment-timezone's time zone data from 1970 on (#12417): 9,017 bytes less; plain http's gzip counts 2,573,706, 16,004 less. The ceiling lowered to about 2% above it.
+    ceiling: 2175 * KIB,
   },
   {
     frontend: "Dashboard",
     page: "a project's monitors (/dashboard/:projectId/monitors)",
     route: "src/Routes/MonitorsRoutes.tsx",
     // 2026-12-03: first held to a ceiling (#12415): 4,171,252 bytes (4073.5 KiB) in 978 files as a browser is sent them over https, the entry 178,102 of it and its <head>'s Tailwind stylesheet 30,981; plain http's gzip counts 4,873,284. The ceiling about 2% above it. Its route brings every page of a monitor's with it (src/Routes/MonitorsRoutes.tsx imports them statically): 1,979,069 bytes more than a project's home.
-    ceiling: 4155 * KIB,
+    // 2026-12-03: 4,162,659 bytes (4065.1 KiB), loading moment-timezone's time zone data from 1970 on (#12417): 9,178 bytes less; plain http's gzip counts 4,858,032, 15,817 less. The ceiling lowered to about 2% above it.
+    ceiling: 4147 * KIB,
   },
   {
     frontend: "AdminDashboard",
     page: "any page (/admin)",
     // No route: its entry draws every page, and loads none lazily.
     // 2026-12-03: first held to a ceiling (#12415): 1,321,254 bytes (1290.3 KiB) in 133 files as a browser is sent them over https, the entry 324,043 of it and its <head>'s Tailwind stylesheet 17,538; plain http's gzip counts 1,568,881. The ceiling about 2% above it.
-    ceiling: 1317 * KIB,
+    // 2026-12-03: 1,312,318 bytes (1281.6 KiB), loading moment-timezone's time zone data from 1970 on (#12417): 8,628 bytes less; plain http's gzip counts 1,553,300, 16,140 less. The ceiling lowered to about 2% above it.
+    ceiling: 1308 * KIB,
   },
 ];
 
