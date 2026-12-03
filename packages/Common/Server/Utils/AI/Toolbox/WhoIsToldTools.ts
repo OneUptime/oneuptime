@@ -9,6 +9,7 @@ import {
   WhoIsToldCriteria,
   WhoIsToldDeclaration,
   WhoIsToldDependency,
+  WhoIsToldEpisode,
   WhoIsToldEscalationLevel,
   WhoIsToldEvent,
   WhoIsToldGroupingRule,
@@ -30,6 +31,7 @@ import {
 } from "../../../../Types/Monitor/WhoIsTold";
 import ObjectID from "../../../../Types/ObjectID";
 import { getOnCallPageChannelName } from "../../../../Types/OnCallDutyPolicy/OnCallPageChannel";
+import { OnCallTestPageRecordKind } from "../../../../Types/OnCallDutyPolicy/OnCallTestPage";
 import Permission from "../../../../Types/Permission";
 import { parseWebsiteAddress } from "../../../../Utils/GuidedSetup/WebsiteMonitorRecords";
 import QueryHelper from "../../../Types/Database/QueryHelper";
@@ -248,18 +250,28 @@ function describePerson(person: WhoIsToldPerson): string {
 }
 
 /*
- * What runs a policy (#7525): the criteria naming it, and the on-call rules
- * of what opens that page it (its ruleIds), by name - so "which rule pages
- * the Default policy?" is answered, never guessed.
+ * What runs a policy (#7525): the criteria naming it - or for an episode,
+ * the grouping rule naming it (#12124) - and the on-call rules of what
+ * opens that page it (its ruleIds), by name - so "which rule pages the
+ * Default policy?" is answered, never guessed.
  */
 function describeWhatRunsPolicy(
   policy: WhoIsToldPolicy,
   rules: ReadonlyArray<WhoIsToldRule>,
+  groupingRule?: WhoIsToldGroupingRule | undefined,
 ): string {
   const runs: Array<string> = [];
 
   if (policy.isNamedByCriteria) {
     runs.push("named by the criteria");
+  }
+
+  if (
+    groupingRule?.episodePolicies.some((named: WhoIsToldRule): boolean => {
+      return named.id === policy.id;
+    })
+  ) {
+    runs.push("named by the grouping rule");
   }
 
   const ruleNames: Array<string> = policy.ruleIds
@@ -283,8 +295,10 @@ function describeWhatRunsPolicy(
 function describePolicy(
   policy: WhoIsToldPolicy,
   rules: ReadonlyArray<WhoIsToldRule>,
+  // For the episode a grouping rule opens (#12124): the rule.
+  groupingRule?: WhoIsToldGroupingRule | undefined,
 ): string {
-  const runBy: string = describeWhatRunsPolicy(policy, rules);
+  const runBy: string = describeWhatRunsPolicy(policy, rules, groupingRule);
 
   if (policy.isHidden) {
     return `an on-call policy the person may not read (paging is set up, and who is hidden)${runBy}`;
@@ -375,6 +389,61 @@ function describeGroupingRule(rule: WhoIsToldGroupingRule): string {
     .join(", ");
 
   return `${name} (groups into an episode and routes to on-call policies: ${policies})`;
+}
+
+/*
+ * THE EPISODE A GROUPING RULE OPENS, AND WHOM IT PAGES (#12124), as the
+ * card's rows under the grouping rule say it: a page of its own, beside
+ * what opens - its episode on-call rules, the label rules whose labels
+ * change which of them match, and the policies it pages, each person by
+ * their on-call rules for episodes. A rule that waits for more matching
+ * records opens it only once that many are ongoing.
+ */
+function describeEpisode(
+  rule: WhoIsToldGroupingRule,
+  indent: string,
+): Array<string> {
+  const episode: WhoIsToldEpisode | undefined = rule.episode;
+
+  if (!episode) {
+    return [];
+  }
+
+  const records: string =
+    rule.kind === OnCallTestPageRecordKind.Alert ? "alerts" : "incidents";
+  const when: string = episode.recordsToOpen
+    ? ` once ${episode.recordsToOpen} matching ${records} of its group are ongoing (until then, each pages only through its own policies)`
+    : "";
+
+  const lines: Array<string> = [`${indent}- the episode it opens${when}:`];
+
+  lines.push(
+    episode.rules.length > 0
+      ? `${indent}    - episode on-call rules that match: ${episode.rules
+          .map(describeOnCallRule)
+          .join(", ")}`
+      : `${indent}    - no episode on-call rule matches`,
+  );
+
+  if (episode.labelRules && episode.labelRules.length > 0) {
+    lines.push(
+      `${indent}    - episode label rules whose labels decide which episode on-call rules page it: ${describeRules(episode.labelRules, "an episode label rule")}`,
+    );
+  }
+
+  if (episode.policies.length === 0) {
+    lines.push(
+      `${indent}    - pages nobody: neither the grouping rule nor an episode on-call rule runs a policy for it`,
+    );
+  }
+
+  for (const policy of episode.policies) {
+    lines.push(
+      `${indent}    - pages ${describePolicy(policy, episode.rules, rule)}`,
+    );
+  }
+
+  return lines;
 }
 
 /*
@@ -544,7 +613,9 @@ function describeEvent(
 
   if (event.policies.length === 0) {
     lines.push(
-      `${indent}    - pages nobody: no on-call rule runs a policy for it`,
+      (event.groupingRule?.episode?.policies.length || 0) > 0
+        ? `${indent}    - pages nobody itself: no on-call rule runs a policy for it - the episode it is grouped into pages (below)`
+        : `${indent}    - pages nobody: no on-call rule runs a policy for it`,
     );
   }
 
@@ -576,6 +647,7 @@ function describeEvent(
     lines.push(
       `${indent}    - matched by grouping rule: ${describeGroupingRule(event.groupingRule)}`,
     );
+    lines.push(...describeEpisode(event.groupingRule, `${indent}    `));
   }
 
   // The incident an alert incident rule declares from it (#7216), said as any incident.
