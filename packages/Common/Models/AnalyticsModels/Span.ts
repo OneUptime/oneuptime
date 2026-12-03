@@ -1464,11 +1464,12 @@ export default class Span extends AnalyticsBaseModel {
           query:
             "SELECT projectId, primaryEntityId, toStartOfMinute(startTime) AS minute, count() AS cnt, avg(durationUnixNano) AS avg_duration, quantile(0.99)(durationUnixNano) AS p99_duration GROUP BY projectId, primaryEntityId, minute",
         },
-        {
-          name: "proj_trace_by_id",
-          query:
-            "SELECT projectId, traceId, startTime, primaryEntityId, spanId, parentSpanId, name, durationUnixNano, statusCode, hasException ORDER BY (projectId, traceId, startTime)",
-        },
+        /*
+         * No proj_trace_by_id (#12231): no read of a trace could use it, as
+         * each reads more than its 10 columns and is held to retentionDate.
+         * A trace's spans are found through idx_trace_id.
+         * DropTraceByIdAndExceptionGroupProjections drops it where it was built.
+         */
         {
           /*
            * v2 adds `isEntrySpan` and `hasException` to the minute histogram

@@ -544,7 +544,6 @@ integration("DropReplacedHistogramProjections against ClickHouse", () => {
       "proj_agg_by_service",
       "proj_hist_by_minute",
       "proj_hist_by_minute_v2",
-      "proj_trace_by_id",
     ]);
 
     partsBefore = new Map<string, Array<Part>>();
@@ -618,7 +617,6 @@ integration("DropReplacedHistogramProjections against ClickHouse", () => {
     expect(await projectionsOf(SPANS)).toEqual([
       "proj_agg_by_service",
       "proj_hist_by_minute_v2",
-      "proj_trace_by_id",
     ]);
 
     // One mutation each, to take the files out of the parts.
