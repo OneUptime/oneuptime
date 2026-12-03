@@ -379,8 +379,9 @@ export default class MonitorUtil {
         },
         headers: {},
         options: {
-          ...ProbeAPIRequest.getDefaultRequestOptions(data.url),
+          // Default options last so sameServerRedirectsOnly: true always wins.
           ...REPORT_RESULT_RETRY_OPTIONS,
+          ...ProbeAPIRequest.getDefaultRequestOptions(data.url),
         },
       });
     } catch (err) {

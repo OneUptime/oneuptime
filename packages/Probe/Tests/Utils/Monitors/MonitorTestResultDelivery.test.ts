@@ -106,6 +106,27 @@ describe("what a monitor test's result is sent with", () => {
     expect(typeof call.options.timeout).toBe("number");
     expect(call.options.sameServerRedirectsOnly).toBe(true);
   });
+
+  test("the probe's default redirect rule wins over anything on the retry options", async () => {
+    const fetchSpy: jest.SpyInstance = jest
+      .spyOn(API, "fetch")
+      .mockResolvedValue({ data: {}, statusCode: 200 } as never);
+
+    const retryOptions: Record<string, unknown> =
+      REPORT_RESULT_RETRY_OPTIONS as Record<string, unknown>;
+    retryOptions["sameServerRedirectsOnly"] = false;
+
+    try {
+      await MonitorUtil.probeMonitorTest(makeMonitorTest());
+    } finally {
+      delete retryOptions["sameServerRedirectsOnly"];
+    }
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    const call: { options: RequestOptions } = fetchSpy.mock.calls[0]![0];
+    expect(call.options.sameServerRedirectsOnly).toBe(true);
+  });
 });
 
 describe("an error answer is a failure, never a recorded result", () => {

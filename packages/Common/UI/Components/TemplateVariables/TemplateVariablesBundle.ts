@@ -1,4 +1,10 @@
 import InsertTemplateVariableButton from "./InsertTemplateVariableButton";
-import TemplateVariableTextControl from "./TemplateVariableTextControl";
+import TemplateVariableTextControl, {
+  TemplateVariableTextControlAttachment,
+} from "./TemplateVariableTextControl";
 
-export { InsertTemplateVariableButton, TemplateVariableTextControl };
+export {
+  InsertTemplateVariableButton,
+  TemplateVariableTextControl,
+  TemplateVariableTextControlAttachment,
+};
