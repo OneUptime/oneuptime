@@ -71333,5 +71333,11 @@
   "The episode opens only once {{count}} matching alerts are ongoing._one": "エピソードは、一致するアラートが {{count}} 件進行中になって初めて開かれます。",
   "The episode opens only once {{count}} matching incidents are ongoing.": "エピソードは、一致するインシデントが {{count}} 件進行中になって初めて開かれます。",
   "The episode opens only once {{count}} matching incidents are ongoing._one": "エピソードは、一致するインシデントが {{count}} 件進行中になって初めて開かれます。",
-  "a grouping rule you can't see": "閲覧できないグループ化ルール"
+  "a grouping rule you can't see": "閲覧できないグループ化ルール",
+  "Internal record of an edit to the live document an incident's postmortem is written in together, kept until it is folded into the document.": "インシデントのポストモーテムを共同で書くためのリアルタイムドキュメントへの編集の内部記録です。ドキュメントに統合されるまで保持されます。",
+  "Pending Edit Bytes": "保留中の編集のバイト数",
+  "Pending Edit Count": "保留中の編集の数",
+  "Postmortem Document Edit": "ポストモーテムのドキュメントの編集",
+  "Postmortem Document Edits": "ポストモーテムのドキュメントの編集",
+  "Yjs Update": "Yjs の更新"
 }

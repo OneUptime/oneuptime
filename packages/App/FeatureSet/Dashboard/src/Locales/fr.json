@@ -71333,5 +71333,11 @@
   "The episode opens only once {{count}} matching alerts are ongoing._one": "L'épisode ne s'ouvre qu'une fois {{count}} alerte correspondante en cours.",
   "The episode opens only once {{count}} matching incidents are ongoing.": "L'épisode ne s'ouvre qu'une fois {{count}} incidents correspondants en cours.",
   "The episode opens only once {{count}} matching incidents are ongoing._one": "L'épisode ne s'ouvre qu'une fois {{count}} incident correspondant en cours.",
-  "a grouping rule you can't see": "une règle de regroupement que vous ne pouvez pas voir"
+  "a grouping rule you can't see": "une règle de regroupement que vous ne pouvez pas voir",
+  "Internal record of an edit to the live document an incident's postmortem is written in together, kept until it is folded into the document.": "Enregistrement interne d'une modification du document en direct dans lequel le post-mortem d'un incident est rédigé à plusieurs, conservé jusqu'à ce qu'elle soit intégrée au document.",
+  "Pending Edit Bytes": "Octets des modifications en attente",
+  "Pending Edit Count": "Nombre de modifications en attente",
+  "Postmortem Document Edit": "Modification du document de post-mortem",
+  "Postmortem Document Edits": "Modifications du document de post-mortem",
+  "Yjs Update": "Mise à jour Yjs"
 }

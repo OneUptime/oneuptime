@@ -71333,5 +71333,11 @@
   "The episode opens only once {{count}} matching alerts are ongoing._one": "لا تُفتح الحلقة إلا بعد أن يصبح عدد التنبيهات المطابقة الجارية {{count}}.",
   "The episode opens only once {{count}} matching incidents are ongoing.": "لا تُفتح الحلقة إلا بعد أن يصبح عدد الحوادث المطابقة الجارية {{count}}.",
   "The episode opens only once {{count}} matching incidents are ongoing._one": "لا تُفتح الحلقة إلا بعد أن يصبح عدد الحوادث المطابقة الجارية {{count}}.",
-  "a grouping rule you can't see": "قاعدة تجميع لا يمكنك رؤيتها"
+  "a grouping rule you can't see": "قاعدة تجميع لا يمكنك رؤيتها",
+  "Internal record of an edit to the live document an incident's postmortem is written in together, kept until it is folded into the document.": "سجل داخلي لتعديل على المستند المباشر الذي يُكتب فيه تقرير ما بعد الحادثة لحادثة ما بشكل مشترك، ويُحتفظ به حتى يُدمج في المستند.",
+  "Pending Edit Bytes": "بايتات التعديلات المعلّقة",
+  "Pending Edit Count": "عدد التعديلات المعلّقة",
+  "Postmortem Document Edit": "تعديل مستند تقرير ما بعد الحادثة",
+  "Postmortem Document Edits": "تعديلات مستندات تقارير ما بعد الحادثة",
+  "Yjs Update": "تحديث Yjs"
 }

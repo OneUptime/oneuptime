@@ -71333,5 +71333,11 @@
   "The episode opens only once {{count}} matching alerts are ongoing._one": "只有当 {{count}} 个匹配的警报正在进行时，事件集才会开启。",
   "The episode opens only once {{count}} matching incidents are ongoing.": "只有当 {{count}} 个匹配的事件正在进行时，事件集才会开启。",
   "The episode opens only once {{count}} matching incidents are ongoing._one": "只有当 {{count}} 个匹配的事件正在进行时，事件集才会开启。",
-  "a grouping rule you can't see": "您无法查看的分组规则"
+  "a grouping rule you can't see": "您无法查看的分组规则",
+  "Internal record of an edit to the live document an incident's postmortem is written in together, kept until it is folded into the document.": "多人共同撰写事件事后分析所用实时文档的一次编辑的内部记录，在并入文档之前一直保留。",
+  "Pending Edit Bytes": "待处理编辑字节数",
+  "Pending Edit Count": "待处理编辑数",
+  "Postmortem Document Edit": "事后分析文档编辑",
+  "Postmortem Document Edits": "事后分析文档编辑",
+  "Yjs Update": "Yjs 更新"
 }

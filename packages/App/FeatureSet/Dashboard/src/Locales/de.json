@@ -71333,5 +71333,11 @@
   "The episode opens only once {{count}} matching alerts are ongoing._one": "Die Episode wird erst eröffnet, sobald {{count}} passende Warnung offen ist.",
   "The episode opens only once {{count}} matching incidents are ongoing.": "Die Episode wird erst eröffnet, sobald {{count}} passende Vorfälle offen sind.",
   "The episode opens only once {{count}} matching incidents are ongoing._one": "Die Episode wird erst eröffnet, sobald {{count}} passender Vorfall offen ist.",
-  "a grouping rule you can't see": "eine Gruppierungsregel, die Sie nicht sehen können"
+  "a grouping rule you can't see": "eine Gruppierungsregel, die Sie nicht sehen können",
+  "Internal record of an edit to the live document an incident's postmortem is written in together, kept until it is folded into the document.": "Interne Aufzeichnung einer Bearbeitung des Live-Dokuments, in dem das Postmortem eines Vorfalls gemeinsam geschrieben wird, aufbewahrt, bis sie in das Dokument eingearbeitet ist.",
+  "Pending Edit Bytes": "Ausstehende Bearbeitungen (Bytes)",
+  "Pending Edit Count": "Anzahl ausstehender Bearbeitungen",
+  "Postmortem Document Edit": "Bearbeitung des Postmortem-Dokuments",
+  "Postmortem Document Edits": "Bearbeitungen des Postmortem-Dokuments",
+  "Yjs Update": "Yjs-Update"
 }

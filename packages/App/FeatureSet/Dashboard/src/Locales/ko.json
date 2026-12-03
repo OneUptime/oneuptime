@@ -71333,5 +71333,11 @@
   "The episode opens only once {{count}} matching alerts are ongoing._one": "일치하는 경고가 {{count}}건 진행 중이어야 에피소드가 열립니다.",
   "The episode opens only once {{count}} matching incidents are ongoing.": "일치하는 인시던트가 {{count}}건 진행 중이어야 에피소드가 열립니다.",
   "The episode opens only once {{count}} matching incidents are ongoing._one": "일치하는 인시던트가 {{count}}건 진행 중이어야 에피소드가 열립니다.",
-  "a grouping rule you can't see": "볼 수 없는 그룹화 규칙"
+  "a grouping rule you can't see": "볼 수 없는 그룹화 규칙",
+  "Internal record of an edit to the live document an incident's postmortem is written in together, kept until it is folded into the document.": "인시던트 포스트모템을 함께 작성하는 실시간 문서에 대한 편집의 내부 기록입니다. 문서에 병합될 때까지 보관됩니다.",
+  "Pending Edit Bytes": "대기 중인 편집 바이트",
+  "Pending Edit Count": "대기 중인 편집 수",
+  "Postmortem Document Edit": "포스트모템 문서 편집",
+  "Postmortem Document Edits": "포스트모템 문서 편집",
+  "Yjs Update": "Yjs 업데이트"
 }

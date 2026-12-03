@@ -71333,5 +71333,11 @@
   "The episode opens only once {{count}} matching alerts are ongoing._one": "The episode opens only once {{count}} matching alert is ongoing.",
   "The episode opens only once {{count}} matching incidents are ongoing.": "The episode opens only once {{count}} matching incidents are ongoing.",
   "The episode opens only once {{count}} matching incidents are ongoing._one": "The episode opens only once {{count}} matching incident is ongoing.",
-  "a grouping rule you can't see": "a grouping rule you can't see"
+  "a grouping rule you can't see": "a grouping rule you can't see",
+  "Internal record of an edit to the live document an incident's postmortem is written in together, kept until it is folded into the document.": "Internal record of an edit to the live document an incident's postmortem is written in together, kept until it is folded into the document.",
+  "Pending Edit Bytes": "Pending Edit Bytes",
+  "Pending Edit Count": "Pending Edit Count",
+  "Postmortem Document Edit": "Postmortem Document Edit",
+  "Postmortem Document Edits": "Postmortem Document Edits",
+  "Yjs Update": "Yjs Update"
 }
