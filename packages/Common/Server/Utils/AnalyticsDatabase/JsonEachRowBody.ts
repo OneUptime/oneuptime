@@ -34,11 +34,34 @@ export interface JsonEachRowLines {
   chunks: Array<Buffer>;
   rowCount: number;
   byteLength: number;
+  /*
+   * None: JSONEachRow rows name their own columns. Lines that come with a
+   * line naming their columns are JsonCompactEachRowLines (#12225), which
+   * this type does not take.
+   */
+  names?: undefined;
 }
+
+/*
+ * What a line holds: a JSON object, as JSONEachRow's rows do, or a JSON
+ * array, as JSONCompactEachRowWithNames' rows and the line naming their
+ * columns do (#12225).
+ */
+export type JsonLineShape = "object" | "array";
 
 const LINE_FEED: number = 0x0a;
 const OPEN_BRACE: number = 0x7b;
 const CLOSE_BRACE: number = 0x7d;
+const OPEN_BRACKET: number = 0x5b;
+const CLOSE_BRACKET: number = 0x5d;
+
+function openingByte(shape: JsonLineShape): number {
+  return shape === "array" ? OPEN_BRACKET : OPEN_BRACE;
+}
+
+function closingByte(shape: JsonLineShape): number {
+  return shape === "array" ? CLOSE_BRACKET : CLOSE_BRACE;
+}
 
 export default class JsonEachRowBody {
   // The body, in pieces, exactly as the client's own encoder writes it.
@@ -88,6 +111,26 @@ export default class JsonEachRowBody {
   public static objectLineEnds(
     chunks: ReadonlyArray<Buffer>,
   ): Array<number> | null {
+    return JsonEachRowBody.lineEnds(chunks, "object");
+  }
+
+  /*
+   * The same, for lines that each hold one JSON array, opening with "[" and
+   * closing with "]": a JSONCompactEachRowWithNames body's rows, and the
+   * line naming their columns (#12225).
+   */
+  public static arrayLineEnds(
+    chunks: ReadonlyArray<Buffer>,
+  ): Array<number> | null {
+    return JsonEachRowBody.lineEnds(chunks, "array");
+  }
+
+  private static lineEnds(
+    chunks: ReadonlyArray<Buffer>,
+    shape: JsonLineShape,
+  ): Array<number> | null {
+    const opening: number = openingByte(shape);
+    const closingExpected: number = closingByte(shape);
     const ends: Array<number> = [];
     let offset: number = 0;
     let atLineStart: boolean = true;
@@ -98,7 +141,7 @@ export default class JsonEachRowBody {
         continue;
       }
 
-      if (atLineStart && chunk[0] !== OPEN_BRACE) {
+      if (atLineStart && chunk[0] !== opening) {
         return null;
       }
 
@@ -107,11 +150,11 @@ export default class JsonEachRowBody {
       while (index !== -1) {
         const closing: number = index > 0 ? chunk[index - 1]! : lastByte;
 
-        if (closing !== CLOSE_BRACE) {
+        if (closing !== closingExpected) {
           return null;
         }
 
-        if (index + 1 < chunk.byteLength && chunk[index + 1] !== OPEN_BRACE) {
+        if (index + 1 < chunk.byteLength && chunk[index + 1] !== opening) {
           return null;
         }
 
@@ -164,14 +207,18 @@ export default class JsonEachRowBody {
   /*
    * Bytes read as `rowCount` lines as encode writes them, or why they are
    * not: every line, the last too, ends in a line feed, and holds one JSON
-   * object, opening with "{" and closing with "}". Only the framing is read,
-   * at the speed of a search for line feeds; the JSON in a line is
-   * ClickHouse's to read.
+   * object, opening with "{" and closing with "}" - or, for the rows of a
+   * JSONCompactEachRowWithNames body (#12225), one JSON array, opening with
+   * "[" and closing with "]". Only the framing is read, at the speed of a
+   * search for line feeds; the JSON in a line is ClickHouse's to read.
    */
   public static readLines(
     bytes: Buffer,
     rowCount: number,
+    shape: JsonLineShape = "object",
   ): JsonEachRowLines | { error: string } {
+    const opening: number = openingByte(shape);
+    const closing: number = closingByte(shape);
     let lines: number = 0;
     let start: number = 0;
 
@@ -184,11 +231,11 @@ export default class JsonEachRowBody {
 
       if (
         end === start ||
-        bytes[start] !== OPEN_BRACE ||
-        bytes[end - 1] !== CLOSE_BRACE
+        bytes[start] !== opening ||
+        bytes[end - 1] !== closing
       ) {
         return {
-          error: `Row ${lines + 1} is not a JSON object on a line of its own.`,
+          error: `Row ${lines + 1} is not a JSON ${shape} on a line of its own.`,
         };
       }
 

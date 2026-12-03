@@ -1,5 +1,5 @@
 import { JSONObject, JSONValue } from "../../../Types/JSON";
-import { JSON_EACH_ROW_CHUNK_CHARS } from "./JsonEachRowBody";
+import { JSON_EACH_ROW_CHUNK_CHARS, JsonEachRowLines } from "./JsonEachRowBody";
 
 /*
  * ---------------------------------------------------------------------------
@@ -39,6 +39,36 @@ import { JSON_EACH_ROW_CHUNK_CHARS } from "./JsonEachRowBody";
 
 export const JSON_COMPACT_EACH_ROW_WITH_NAMES: string =
   "JSONCompactEachRowWithNames";
+
+/*
+ * Rows written as JSONCompactEachRowWithNames lines, with the line naming
+ * their columns kept apart from them: what a worker posts to the
+ * telemetry-writer tier, which inserts them as they came (#12225). It puts
+ * the rows of many posts under one names line when their names lines are
+ * the same. Each row is a JSON array of its values, in the names' order.
+ */
+export interface JsonCompactEachRowLines {
+  // The line naming the columns, `["_id","projectId",...]`, and its line feed.
+  names: Buffer;
+  // The rows' lines, after the names line.
+  chunks: Array<Buffer>;
+  rowCount: number;
+  // The rows' bytes. The names line is not counted.
+  byteLength: number;
+}
+
+/*
+ * Rows already written as the lines an insert takes as they are:
+ * JSONEachRow's (#12220), or JSONCompactEachRowWithNames' under their
+ * names line (#12225).
+ */
+export type InsertLines = JsonEachRowLines | JsonCompactEachRowLines;
+
+export function isJsonCompactEachRowLines(
+  lines: InsertLines,
+): lines is JsonCompactEachRowLines {
+  return lines.names !== undefined;
+}
 
 /*
  * The settings sent with every compact insert. They are set here, not left
@@ -326,5 +356,206 @@ export default class JsonCompactEachRowBody {
     }
 
     return chunks;
+  }
+
+  /*
+   * The rows under a names line the caller gives, rather than one built
+   * from the keys they write (#12225). The caller gives every column of the
+   * table's model, in the model's order. So every batch of a table gets the
+   * same names line, whichever builders wrote its rows, and the
+   * telemetry-writer tier can insert the batches many workers post as one.
+   *
+   * A row gets a null for each column it leaves out, as in encode. That is
+   * allowed only where `mayBeNull` says ClickHouse stores the null the way
+   * it stores a column left out. Returns null, and the rows go as
+   * JSONEachRow, when a row writes a key the names do not list, leaves out
+   * a column that may not be null, or is not an object JSON.stringify
+   * writes key by key.
+   *
+   * The rows of one builder write the same keys in the same order. So each
+   * row is first checked against the order of the row before it, one
+   * string compare per key, as encodeAlike does. A row that writes its keys
+   * in another order has each key looked up, and its order becomes the one
+   * the next row is checked against.
+   */
+  public static encodeUnderNames(
+    rows: ReadonlyArray<JSONObject>,
+    columns: ReadonlyArray<string>,
+    mayBeNull: (column: string) => boolean,
+    chunkChars: number = JSON_EACH_ROW_CHUNK_CHARS,
+  ): JsonCompactEachRowLines | null {
+    const columnIndex: Map<string, number> = new Map();
+
+    for (let position: number = 0; position < columns.length; position++) {
+      // Names listed twice are no header ClickHouse reads.
+      if (columnIndex.has(columns[position]!)) {
+        return null;
+      }
+
+      columnIndex.set(columns[position]!, position);
+    }
+
+    const required: Array<string> = columns.filter(
+      (column: string): boolean => {
+        return !mayBeNull(column);
+      },
+    );
+    const forIn: boolean = objectPrototypeHasNoEnumerableKeys();
+    const values: Array<JSONValue | null> = new Array(columns.length).fill(
+      null,
+    );
+    // The keys the row before wrote, in order, and their places in the names.
+    let orderKeys: Array<string> = [];
+    let order: Array<number> = [];
+    const chunks: Array<Buffer> = [];
+    let chunk: string = "";
+    let byteLength: number = 0;
+
+    for (const row of rows) {
+      if (!isRowObject(row)) {
+        return null;
+      }
+
+      /*
+       * The same keys as the row before, in the same order: the same places
+       * are filled, so the nulls left in the others are this row's too.
+       */
+      let sameOrder: boolean = forIn && orderKeys.length > 0 && isPlainRow(row);
+
+      if (sameOrder) {
+        let index: number = 0;
+
+        for (const key in row) {
+          const value: JSONValue | undefined = row[key];
+
+          if (
+            index >= orderKeys.length ||
+            key !== orderKeys[index] ||
+            !isWritten(value)
+          ) {
+            sameOrder = false;
+            break;
+          }
+
+          values[order[index]!] = value as JSONValue;
+          index++;
+        }
+
+        if (index !== orderKeys.length) {
+          sameOrder = false;
+        }
+      }
+
+      if (!sameOrder) {
+        const nextKeys: Array<string> = [];
+        const nextOrder: Array<number> = [];
+
+        values.fill(null);
+
+        for (const key of Object.keys(row)) {
+          const value: JSONValue | undefined = row[key];
+
+          if (!isWritten(value)) {
+            continue;
+          }
+
+          const position: number | undefined = columnIndex.get(key);
+
+          if (position === undefined) {
+            return null;
+          }
+
+          values[position] = value as JSONValue;
+          nextKeys.push(key);
+          nextOrder.push(position);
+        }
+
+        for (const column of required) {
+          if (
+            !Object.prototype.hasOwnProperty.call(row, column) ||
+            !isWritten(row[column])
+          ) {
+            return null;
+          }
+        }
+
+        orderKeys = nextKeys;
+        order = nextOrder;
+      }
+
+      chunk += JSON.stringify(values) + "\n";
+
+      if (chunk.length >= chunkChars) {
+        const piece: Buffer = Buffer.from(chunk, "utf-8");
+        chunks.push(piece);
+        byteLength += piece.byteLength;
+        chunk = "";
+      }
+    }
+
+    if (chunk.length > 0) {
+      const piece: Buffer = Buffer.from(chunk, "utf-8");
+      chunks.push(piece);
+      byteLength += piece.byteLength;
+    }
+
+    return {
+      names: Buffer.from(JSON.stringify(columns) + "\n", "utf-8"),
+      chunks: chunks,
+      rowCount: rows.length,
+      byteLength: byteLength,
+    };
+  }
+
+  /*
+   * The rows of compact lines, parsed back into objects. This is only for an
+   * insert that cannot take the lines as they are: a target with no
+   * insertJsonCompactLines, or a transport. A null comes back as a null,
+   * which an insert of the rows stores as the compact insert would have
+   * (input_format_null_as_default). A row with more or fewer values than
+   * the names line has columns throws, as ClickHouse refuses it.
+   */
+  public static decode(lines: JsonCompactEachRowLines): Array<JSONObject> {
+    const columns: Array<string> = JSON.parse(
+      lines.names.toString("utf-8"),
+    ) as Array<string>;
+    const text: string = Buffer.concat(
+      lines.chunks as Array<Uint8Array>,
+    ).toString("utf-8");
+    const rows: Array<JSONObject> = [];
+    let start: number = 0;
+
+    while (start < text.length) {
+      let end: number = text.indexOf("\n", start);
+
+      if (end === -1) {
+        end = text.length;
+      }
+
+      if (end > start) {
+        const values: Array<JSONValue> = JSON.parse(
+          text.slice(start, end),
+        ) as Array<JSONValue>;
+
+        if (!Array.isArray(values) || values.length !== columns.length) {
+          throw new Error(
+            `Row ${rows.length + 1} does not hold one value for each of the ${columns.length} columns its names line names.`,
+          );
+        }
+
+        // fromEntries: a column named __proto__ is a key like any other.
+        rows.push(
+          Object.fromEntries(
+            columns.map((column: string, position: number) => {
+              return [column, values[position]];
+            }),
+          ) as JSONObject,
+        );
+      }
+
+      start = end + 1;
+    }
+
+    return rows;
   }
 }

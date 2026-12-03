@@ -10,7 +10,10 @@ import ClickhouseDatabase, {
   ClickhouseClient,
 } from "Common/Server/Infrastructure/ClickhouseDatabase";
 import AnalyticsDatabaseService from "Common/Server/Services/AnalyticsDatabaseService";
-import { JsonEachRowLines } from "Common/Server/Utils/AnalyticsDatabase/JsonEachRowBody";
+import JsonCompactEachRowBody, {
+  InsertLines,
+  JsonCompactEachRowLines,
+} from "Common/Server/Utils/AnalyticsDatabase/JsonCompactEachRowBody";
 import { Statement } from "Common/Server/Utils/AnalyticsDatabase/Statement";
 import StatementGenerator from "Common/Server/Utils/AnalyticsDatabase/StatementGenerator";
 import {
@@ -61,6 +64,13 @@ import {
  * And ClickHouse refuses a whole insert for one row it cannot read: rows
  * merged from three workers, one of them with such a row, are stored but
  * for that worker's, which alone is refused.
+ *
+ * A worker posts them with their columns named once, too (#12225): under a
+ * line naming every column of the model, then each row as an array, which
+ * the writer inserts as JSONCompactEachRowWithNames. What ClickHouse holds
+ * is again what the envelope stored, byte for byte - also when workers of
+ * three releases post into one batch: JSONEachRow lines, and rows under
+ * two names lines.
  *
  * Opt in locally by pointing TEST_CLICKHOUSE_URL at a disposable server:
  *
@@ -129,7 +139,22 @@ const ENV_KEYS: Array<string> = [
   "TELEMETRY_WRITER_URL",
   "TELEMETRY_WRITER_NDJSON",
   "TELEMETRY_WRITER_MAX_BODY_BYTES",
+  "CLICKHOUSE_INSERT_JSON_COMPACT",
 ];
+
+// How a post's rows were written: the envelope's JSON, or NDJSON's format.
+function formatOf(args: WriterSendArgs): string {
+  if (args.contentType !== TELEMETRY_WRITER_NDJSON_CONTENT_TYPE) {
+    return "envelope";
+  }
+
+  const firstLine: string = args.body
+    .subarray(0, args.body.indexOf(0x0a))
+    .toString("utf8");
+
+  return ((JSON.parse(firstLine) as JSONObject)["format"] ||
+    "JSONEachRow") as string;
+}
 
 integration(
   "rows posted to the telemetry writer as NDJSON are stored as the envelope's were, byte for byte",
@@ -175,14 +200,18 @@ integration(
       return service;
     }
 
-    // What a table holds, as ClickHouse writes it out: JSONEachRow by _id.
+    /*
+     * What a table holds, as ClickHouse writes it out: its JSONEachRow lines,
+     * sorted. Rows of different golden files share _ids, so ORDER BY _id
+     * alone leaves their order to how the rows were split into inserts.
+     */
     async function stored(tableName: string): Promise<string> {
       const result: { text: () => Promise<string> } = (await client.query({
         query: `SELECT * FROM ${database}.${tableName} ORDER BY _id`,
         format: "JSONEachRow",
       })) as unknown as { text: () => Promise<string> };
 
-      return await result.text();
+      return (await result.text()).split("\n").filter(Boolean).sort().join("\n");
     }
 
     /*
@@ -196,6 +225,7 @@ integration(
     ): {
       send: (args: WriterSendArgs) => Promise<WriterPostResult>;
       contentTypes: Array<string>;
+      formats: Array<string>;
     } {
       const writer: TelemetryFanInWriter = new TelemetryFanInWriter({
         maxBatchRows,
@@ -223,18 +253,20 @@ integration(
         },
         submitLines: (
           target: FanInInsertTarget,
-          lines: JsonEachRowLines,
+          lines: InsertLines,
           options: WriterSubmitOptions,
         ): Promise<FanInSubmitResult> => {
           return writer.submitLines(target, lines, options);
         },
       };
       const contentTypes: Array<string> = [];
+      const formats: Array<string> = [];
 
       const send: (args: WriterSendArgs) => Promise<WriterPostResult> = async (
         args: WriterSendArgs,
       ): Promise<WriterPostResult> => {
         contentTypes.push(args.contentType);
+        formats.push(formatOf(args));
 
         const outcome: WriterInsertOutcome =
           args.contentType === TELEMETRY_WRITER_NDJSON_CONTENT_TYPE
@@ -253,7 +285,39 @@ integration(
         };
       };
 
-      return { send, contentTypes };
+      return { send, contentTypes, formats };
+    }
+
+    /*
+     * The target a worker's transport is handed for `tableName`: one that
+     * cannot write rows with their columns named once, as before #12225, or
+     * one that writes them under `names`.
+     */
+    function workerTarget(
+      tableName: string,
+      names?: Array<string>,
+    ): FanInInsertTarget {
+      return {
+        model: { tableName },
+        insertJsonRows: async (): Promise<void> => {
+          throw new Error("a worker's transport never inserts directly");
+        },
+        ...(names
+          ? {
+              encodeJsonCompactLines: (
+                rows: ReadonlyArray<JSONObject>,
+              ): JsonCompactEachRowLines | null => {
+                return JsonCompactEachRowBody.encodeUnderNames(
+                  rows,
+                  names,
+                  (): boolean => {
+                    return true;
+                  },
+                );
+              },
+            }
+          : {}),
+      };
     }
 
     // A worker's transport posting `rows` for `tableName`, in groups of `perGroup`.
@@ -262,21 +326,18 @@ integration(
       tableName: string,
       rows: Array<JSONObject>,
       perGroup: number,
+      target: FanInInsertTarget = workerTarget(tableName),
+      worker: string = "worker",
     ): Promise<Array<PromiseSettledResult<void>>> {
       const posts: Array<Promise<void>> = [];
 
       for (let start: number = 0; start < rows.length; start += perGroup) {
         posts.push(
           createTelemetryWriterTransport(undefined, { send })(
-            {
-              model: { tableName },
-              insertJsonRows: async (): Promise<void> => {
-                throw new Error("a worker's transport never inserts directly");
-              },
-            },
+            target,
             rows.slice(start, start + perGroup),
             {
-              dedupToken: `worker-${start}:${tableName}:0`,
+              dedupToken: `${worker}-${start}:${tableName}:0`,
               clickhouseSettings: undefined,
             },
           ),
@@ -284,6 +345,16 @@ integration(
       }
 
       return await Promise.allSettled(posts);
+    }
+
+    function modelColumns(modelType: {
+      new (): AnalyticsBaseModel;
+    }): Array<string> {
+      return new modelType().tableColumns.map(
+        (column: { key: string }): string => {
+          return column.key;
+        },
+      );
     }
 
     beforeAll(async (): Promise<void> => {
@@ -317,13 +388,18 @@ integration(
       for (const entry of TABLES) {
         await createTable(entry.modelType, entry.table);
         await createTable(entry.modelType, `${entry.table}_byEnvelope`);
+        await createTable(entry.modelType, `${entry.table}_byCompact`);
       }
 
       await createTable(Log, "LogItemV3_oneRowRefused");
+      await createTable(Log, "LogItemV3_oneCompactRowRefused");
+      await createTable(Log, "LogItemV3_threeReleases");
+      await createTable(Log, "LogItemV3_threeReleasesByEnvelope");
     });
 
     afterEach(() => {
       delete process.env["TELEMETRY_WRITER_NDJSON"];
+      jest.restoreAllMocks();
     });
 
     afterAll(async (): Promise<void> => {
@@ -383,23 +459,149 @@ integration(
           5,
         );
 
-        for (const settled of [...before, ...after]) {
+        /*
+         * And with their columns named once (#12225): the worker's target is
+         * the service, as in a worker, which names every column of the model.
+         */
+        const compactService: AnalyticsDatabaseService<AnalyticsBaseModel> =
+          serviceFor(entry.modelType, `${entry.table}_byCompact`);
+        const compact: ReturnType<typeof writerTier> = writerTier(
+          [compactService],
+          rows!.length,
+        );
+        const named: Array<PromiseSettledResult<void>> = await postAsWorkers(
+          compact.send,
+          `${entry.table}_byCompact`,
+          rows!,
+          5,
+          compactService as unknown as FanInInsertTarget,
+        );
+
+        for (const settled of [...before, ...after, ...named]) {
           expect(settled.status).toBe("fulfilled");
         }
         expect(new Set(envelope.contentTypes)).toEqual(
           new Set(["application/json"]),
         );
-        expect(new Set(ndjson.contentTypes)).toEqual(
-          new Set(["application/x-ndjson"]),
+        expect(new Set(ndjson.formats)).toEqual(new Set(["JSONEachRow"]));
+        expect(new Set(compact.formats)).toEqual(
+          new Set(["JSONCompactEachRowWithNames"]),
         );
 
         const byNdjson: string = await stored(entry.table);
         const byEnvelope: string = await stored(`${entry.table}_byEnvelope`);
+        const byCompact: string = await stored(`${entry.table}_byCompact`);
 
         expect(byNdjson.split("\n").filter(Boolean)).toHaveLength(rows!.length);
         expect(byNdjson).toBe(byEnvelope);
+        expect(byCompact).toBe(byEnvelope);
       },
     );
+
+    test("workers of three releases post into one batch - JSONEachRow lines, and rows under two names lines - and ClickHouse holds what the envelope stored (#12225)", async () => {
+      const rows: Array<JSONObject> = goldenRows().get("LogItemV3")!;
+      const columns: Array<string> = modelColumns(Log);
+      const third: number = Math.ceil(rows.length / 3);
+
+      // Before: the envelope.
+      process.env["TELEMETRY_WRITER_NDJSON"] = "false";
+      const envelope: ReturnType<typeof writerTier> = writerTier(
+        [serviceFor(Log, "LogItemV3_threeReleasesByEnvelope")],
+        rows.length,
+      );
+      const before: Array<PromiseSettledResult<void>> = await postAsWorkers(
+        envelope.send,
+        "LogItemV3_threeReleasesByEnvelope",
+        rows,
+        third,
+      );
+      delete process.env["TELEMETRY_WRITER_NDJSON"];
+
+      const service: AnalyticsDatabaseService<AnalyticsBaseModel> = serviceFor(
+        Log,
+        "LogItemV3_threeReleases",
+      );
+      const linesInserts: jest.SpyInstance = jest.spyOn(
+        service,
+        "insertJsonEachRowLines",
+      );
+      const compactInserts: jest.SpyInstance = jest.spyOn(
+        service,
+        "insertJsonCompactLines",
+      );
+      const tier: ReturnType<typeof writerTier> = writerTier(
+        [service],
+        rows.length,
+      );
+
+      // All at once, so the writer inserts them from one batch.
+      const settled: Array<PromiseSettledResult<void>> = (
+        await Promise.all([
+          // A worker from before #12225: JSONEachRow lines.
+          postAsWorkers(
+            tier.send,
+            "LogItemV3_threeReleases",
+            rows.slice(0, third),
+            third,
+            workerTarget("LogItemV3_threeReleases"),
+            "older",
+          ),
+          // This release's: under the line naming every column of the model.
+          postAsWorkers(
+            tier.send,
+            "LogItemV3_threeReleases",
+            rows.slice(third, 2 * third),
+            third,
+            service as unknown as FanInInsertTarget,
+            "this",
+          ),
+          // A release whose model names its columns in another order.
+          postAsWorkers(
+            tier.send,
+            "LogItemV3_threeReleases",
+            rows.slice(2 * third),
+            third,
+            workerTarget("LogItemV3_threeReleases", [...columns].reverse()),
+            "other",
+          ),
+        ])
+      ).flat();
+
+      for (const result of [...before, ...settled]) {
+        expect(result.status).toBe("fulfilled");
+      }
+      expect([...tier.formats].sort()).toEqual([
+        "JSONCompactEachRowWithNames",
+        "JSONCompactEachRowWithNames",
+        "JSONEachRow",
+      ]);
+
+      // An insert for each way the batch's rows were written.
+      expect(linesInserts).toHaveBeenCalledTimes(1);
+      expect(compactInserts).toHaveBeenCalledTimes(2);
+      expect(
+        compactInserts.mock.calls
+          .map((call: [JsonCompactEachRowLines, ...Array<unknown>]) => {
+            return JSON.parse(call[0].names.toString("utf8")) as Array<string>;
+          })
+          .sort((a: Array<string>, b: Array<string>) => {
+            return a[0]!.localeCompare(b[0]!);
+          }),
+      ).toEqual(
+        [columns, [...columns].reverse()].sort(
+          (a: Array<string>, b: Array<string>) => {
+            return a[0]!.localeCompare(b[0]!);
+          },
+        ),
+      );
+
+      const byReleases: string = await stored("LogItemV3_threeReleases");
+
+      expect(byReleases.split("\n").filter(Boolean)).toHaveLength(rows.length);
+      expect(byReleases).toBe(
+        await stored("LogItemV3_threeReleasesByEnvelope"),
+      );
+    });
 
     test("one worker's row ClickHouse cannot read: its rows alone are refused, the others' stored", async () => {
       const rows: Array<JSONObject> = goldenRows()
@@ -441,6 +643,59 @@ integration(
       const keptIds: Array<string> = kept.map((line: string) => {
         return (JSON.parse(line) as JSONObject)["_id"] as string;
       });
+
+      expect(keptIds.sort()).toEqual(
+        [...rows.slice(0, 3), ...rows.slice(6, 9)]
+          .map((row: JSONObject) => {
+            return row["_id"] as string;
+          })
+          .sort(),
+      );
+    });
+
+    test("one worker's row ClickHouse cannot read, posted with its columns named once: its rows alone are refused, the others' stored (#12225)", async () => {
+      const rows: Array<JSONObject> = goldenRows()
+        .get("LogItemV3")!
+        .slice(0, 9);
+      const unreadable: Array<JSONObject> = rows.map(
+        (row: JSONObject, index: number) => {
+          return index === 5 ? { ...row, time: "not a time at all" } : row;
+        },
+      );
+
+      const service: AnalyticsDatabaseService<AnalyticsBaseModel> = serviceFor(
+        Log,
+        "LogItemV3_oneCompactRowRefused",
+      );
+      const tier: ReturnType<typeof writerTier> = writerTier([service], 9);
+      const settled: Array<PromiseSettledResult<void>> = await postAsWorkers(
+        tier.send,
+        "LogItemV3_oneCompactRowRefused",
+        unreadable,
+        3,
+        service as unknown as FanInInsertTarget,
+      );
+
+      expect(new Set(tier.formats)).toEqual(
+        new Set(["JSONCompactEachRowWithNames"]),
+      );
+      expect(
+        settled.map((result: PromiseSettledResult<void>) => {
+          return result.status;
+        }),
+      ).toEqual(["fulfilled", "rejected", "fulfilled"]);
+      expect(
+        String((settled[1] as PromiseRejectedResult).reason?.message),
+      ).toContain("returned status 500");
+
+      const keptIds: Array<string> = (
+        await stored("LogItemV3_oneCompactRowRefused")
+      )
+        .split("\n")
+        .filter(Boolean)
+        .map((line: string) => {
+          return (JSON.parse(line) as JSONObject)["_id"] as string;
+        });
 
       expect(keptIds.sort()).toEqual(
         [...rows.slice(0, 3), ...rows.slice(6, 9)]

@@ -69,6 +69,7 @@ import JsonEachRowBody, {
 import JsonCompactEachRowBody, {
   JSON_COMPACT_EACH_ROW_INSERT_SETTINGS,
   JSON_COMPACT_EACH_ROW_WITH_NAMES,
+  JsonCompactEachRowLines,
   isJsonCompactInsertEnabled,
 } from "../Utils/AnalyticsDatabase/JsonCompactEachRowBody";
 import BaseService from "./BaseService";
@@ -495,6 +496,42 @@ export default class AnalyticsDatabaseService<
     return this.nullSameAsLeftOutColumns.has(column);
   }
 
+  // Every column of the model, in the model's order.
+  private modelColumnKeys: Array<string> | null = null;
+
+  /*
+   * The rows as a worker posts them to the telemetry-writer tier, with their
+   * columns named once (#12225). The names line lists every column of the
+   * model, in the model's order, whichever keys the rows write. So the
+   * batches of every worker on this release get the same line, and the
+   * writer inserts them together. Returns null when the rows go as
+   * JSONEachRow lines: a row writes a key the model does not declare, or
+   * CLICKHOUSE_INSERT_JSON_COMPACT=false.
+   */
+  public encodeJsonCompactLines(
+    rows: ReadonlyArray<JSONObject>,
+  ): JsonCompactEachRowLines | null {
+    if (!isJsonCompactInsertEnabled()) {
+      return null;
+    }
+
+    if (!this.modelColumnKeys) {
+      this.modelColumnKeys = this.model.tableColumns.map(
+        (column: AnalyticsTableColumn): string => {
+          return column.key;
+        },
+      );
+    }
+
+    return JsonCompactEachRowBody.encodeUnderNames(
+      rows,
+      this.modelColumnKeys,
+      (column: string): boolean => {
+        return this.isNullSameAsLeftOut(column);
+      },
+    );
+  }
+
   /*
    * Rows already written as JSONEachRow lines - a worker's, posted to the
    * telemetry-writer tier as NDJSON (#12220) - inserted as they are: the
@@ -514,6 +551,34 @@ export default class AnalyticsDatabaseService<
       lines.rowCount,
       (): InsertBody => {
         return { format: "JSONEachRow", chunks: lines.chunks };
+      },
+      options,
+    );
+  }
+
+  /*
+   * Rows already written as JSONCompactEachRowWithNames lines, inserted as
+   * they are, under the names line they came with (#12225). These are the
+   * rows of workers' compact posts to the telemetry-writer tier. No row is
+   * parsed or written again, and ClickHouse reads them with the settings
+   * insertJsonRows sends for its own compact inserts.
+   */
+  @CaptureSpan()
+  public async insertJsonCompactLines(
+    lines: JsonCompactEachRowLines,
+    options?: InsertJsonRowsOptions,
+  ): Promise<void> {
+    if (!lines || lines.rowCount === 0) {
+      return;
+    }
+
+    await this.insertBody(
+      lines.rowCount,
+      (): InsertBody => {
+        return {
+          format: JSON_COMPACT_EACH_ROW_WITH_NAMES,
+          chunks: [lines.names, ...lines.chunks],
+        };
       },
       options,
     );
