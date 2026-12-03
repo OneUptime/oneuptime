@@ -1160,24 +1160,42 @@ const ModelForm: <TBaseModel extends BaseModel>(
 
   /*
    * What a dropdown's options depend on, and nothing else: the model, the
-   * two columns read off it, the order it is listed in and the query that
-   * narrows it. The request below takes no closure state, so two fields with
-   * the same five always get the same list back - which is what makes
-   * caching them safe.
+   * two columns read off it, the order it is listed in, the query that
+   * narrows it and whether each record's labels are read with it
+   * (readsRecordLabels). The request below takes no closure state, so two
+   * fields with the same six always get the same list back - which is what
+   * makes caching them safe.
    */
   type GetCachedDropdownOptionsFunction = (
     dropdownModal: NonNullable<Field<TBaseModel>["dropdownModal"]>,
+    readsLabels: boolean,
   ) => DropdownOptionsCacheEntry | undefined;
 
   type SetCachedDropdownOptionsFunction = (
     dropdownModal: NonNullable<Field<TBaseModel>["dropdownModal"]>,
+    readsLabels: boolean,
     entry: DropdownOptionsCacheEntry,
   ) => void;
 
+  /*
+   * Whether a dropdown's list is read with each record's labels: they make
+   * "Select items by Labels", which only a multi-select draws (FormField).
+   * A single pick read them too (#12413): every record's labels were sent
+   * for nothing, and the join took the list down TypeORM's paginated path,
+   * two queries where one does.
+   */
+  const readsRecordLabels: (field: Field<TBaseModel>) => boolean = (
+    field: Field<TBaseModel>,
+  ): boolean => {
+    return field.fieldType === FormFieldSchemaType.MultiSelectDropdown;
+  };
+
   const getDropdownColumnsKey: (
     dropdownModal: NonNullable<Field<TBaseModel>["dropdownModal"]>,
+    readsLabels: boolean,
   ) => string = (
     dropdownModal: NonNullable<Field<TBaseModel>["dropdownModal"]>,
+    readsLabels: boolean,
   ): string => {
     const sortKey: string = Object.entries(dropdownModal.sort || {})
       .map((entry: [string, string]): string => {
@@ -1187,25 +1205,27 @@ const ModelForm: <TBaseModel extends BaseModel>(
 
     const queryKey: string = JSON.stringify(dropdownModal.query || {});
 
-    return `${dropdownModal.labelField}|${dropdownModal.valueField}|${sortKey}|${queryKey}`;
+    return `${dropdownModal.labelField}|${dropdownModal.valueField}|${sortKey}|${queryKey}|${readsLabels ? "labels" : ""}`;
   };
 
   const getCachedDropdownOptions: GetCachedDropdownOptionsFunction = (
     dropdownModal: NonNullable<Field<TBaseModel>["dropdownModal"]>,
+    readsLabels: boolean,
   ): DropdownOptionsCacheEntry | undefined => {
     return dropdownOptionsCache.current.get(dropdownModal.type)?.[
-      getDropdownColumnsKey(dropdownModal)
+      getDropdownColumnsKey(dropdownModal, readsLabels)
     ];
   };
 
   const setCachedDropdownOptions: SetCachedDropdownOptionsFunction = (
     dropdownModal: NonNullable<Field<TBaseModel>["dropdownModal"]>,
+    readsLabels: boolean,
     entry: DropdownOptionsCacheEntry,
   ): void => {
     const byColumns: Dictionary<DropdownOptionsCacheEntry> =
       dropdownOptionsCache.current.get(dropdownModal.type) || {};
 
-    byColumns[getDropdownColumnsKey(dropdownModal)] = entry;
+    byColumns[getDropdownColumnsKey(dropdownModal, readsLabels)] = entry;
 
     dropdownOptionsCache.current.set(dropdownModal.type, byColumns);
   };
@@ -1229,7 +1249,7 @@ const ModelForm: <TBaseModel extends BaseModel>(
       }
 
       const cached: DropdownOptionsCacheEntry | undefined =
-        getCachedDropdownOptions(field.dropdownModal);
+        getCachedDropdownOptions(field.dropdownModal, readsRecordLabels(field));
 
       if (cached) {
         field.dropdownOptions = cached.dropdownOptions;
@@ -1270,9 +1290,14 @@ const ModelForm: <TBaseModel extends BaseModel>(
      * to - and a form-wide error on every step would say the form is broken
      * when it is not. The dropdown then just has nothing to pick.
      */
-    let firstFetchError: unknown = null;
+    type FetchFieldOptionsFunction = (
+      field: Field<TBaseModel>,
+    ) => Promise<unknown>;
 
-    for (const field of fieldsToFetch) {
+    // Reads one dropdown's options; resolves to the failure to show, or null.
+    const fetchFieldOptions: FetchFieldOptionsFunction = async (
+      field: Field<TBaseModel>,
+    ): Promise<unknown> => {
       try {
         if (field.dropdownModal && field.dropdownModal.type) {
           const tempModel: BaseModel = new field.dropdownModal.type();
@@ -1314,8 +1339,11 @@ const ModelForm: <TBaseModel extends BaseModel>(
             select[sortColumnName] = true;
           }
 
-          const accessControlColumnName: string | null =
-            tempModel.getAccessControlColumn();
+          const accessControlColumnName: string | null = readsRecordLabels(
+            field,
+          )
+            ? tempModel.getAccessControlColumn()
+            : null;
 
           // also select labels, so they can select resources by labels. This is useful for resources like monitors, etc.
           if (accessControlColumnName) {
@@ -1581,27 +1609,54 @@ const ModelForm: <TBaseModel extends BaseModel>(
             field.dropdownOptions = [];
           }
 
-          setCachedDropdownOptions(field.dropdownModal, {
-            dropdownOptions: (field.dropdownOptions ||
-              []) as Array<DropdownOption>,
-            selectByAccessControlProps: field.selectByAccessControlProps,
-          });
+          setCachedDropdownOptions(
+            field.dropdownModal,
+            readsRecordLabels(field),
+            {
+              dropdownOptions: (field.dropdownOptions ||
+                []) as Array<DropdownOption>,
+              selectByAccessControlProps: field.selectByAccessControlProps,
+            },
+          );
         }
       } catch (err) {
         if (isListRefusedForLackOfPermission(err) && field.dropdownModal) {
           field.dropdownOptions = [];
 
-          setCachedDropdownOptions(field.dropdownModal, {
-            dropdownOptions: [],
-            selectByAccessControlProps: undefined,
-          });
+          setCachedDropdownOptions(
+            field.dropdownModal,
+            readsRecordLabels(field),
+            {
+              dropdownOptions: [],
+              selectByAccessControlProps: undefined,
+            },
+          );
 
-          continue;
+          return null;
         }
 
-        if (firstFetchError === null) {
-          firstFetchError = err;
-        }
+        return err;
+      }
+
+      return null;
+    };
+
+    /*
+     * Every dropdown's list at once (#12413): read one after another, the
+     * form waited for the sum of them before it drew - six reads for a new
+     * incident - and now for the slowest. The first failure in the form's
+     * order is the one shown, as before.
+     */
+    const fetchFailures: Array<unknown> = await Promise.all(
+      fieldsToFetch.map(fetchFieldOptions),
+    );
+
+    let firstFetchError: unknown = null;
+
+    for (const fetchFailure of fetchFailures) {
+      if (fetchFailure !== null) {
+        firstFetchError = fetchFailure;
+        break;
       }
     }
 
