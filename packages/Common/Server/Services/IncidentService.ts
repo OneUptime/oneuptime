@@ -2964,11 +2964,11 @@ export class Service extends ProjectReferencesService<Model> {
     /*
      * An incident gets its owners after it is written: from
      * onCreateSuccess's chain (the owners handed over with the create - a
-     * monitor's criteria's and those of the network device it watches among
-     * them - and the project's owner rules, before its Slack / Microsoft
-     * Teams channels are opened), from its create as it returns (its
-     * creator), and from the code that made it once the create returns (an
-     * SLO rule). The owners' "Incident Created" notification is sent by a
+     * monitor's criteria's and those of the network device it watches, an
+     * SLO rule's, among them - and the project's owner rules, before its
+     * Slack / Microsoft Teams channels are opened), from its create as it
+     * returns (its creator), and from any code that adds them once the
+     * create returns. The owners' "Incident Created" notification is sent by a
      * job that runs every minute and takes every incident not yet marked as
      * notified: run in between, it would find no owners, tell the project's
      * owners instead, and mark the incident done, and its owners would hear
@@ -4287,11 +4287,11 @@ export class Service extends ProjectReferencesService<Model> {
       .then(async () => {
         /*
          * Its rules are matched from here on, on what it ends up with: the
-         * owners and labels this chain adds are in - a monitor's criteria's
-         * among them. Those its creator and the code that made it add - an
-         * SLO rule's - are waited for a moment, in a project with a rule
-         * that asks who owns an incident (WorkspaceRuleOwnersOnCreate).
-         * Never throws.
+         * owners and labels this chain adds are in - those handed over with
+         * the create among them. Those its creator and any code that made it
+         * add once the create returns are waited for a moment, in a project
+         * with a rule that asks who owns an incident
+         * (WorkspaceRuleOwnersOnCreate). Never throws.
          */
         await WorkspaceRuleOwnersOnCreate.waitForOwnersOfCreate({
           createBy: onCreate.createBy,

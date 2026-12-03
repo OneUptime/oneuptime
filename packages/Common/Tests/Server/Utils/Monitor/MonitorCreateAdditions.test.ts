@@ -249,25 +249,6 @@ describe("MonitorCreateAdditions in the create", () => {
     ).toBeNull();
   });
 
-  test("hands its owners over to be told, and nobody when there is nobody", () => {
-    expect(
-      MonitorCreateAdditionsUtil.ownersToMiscDataProps({
-        userIds: [new ObjectID(MEMBER)],
-        teamIds: [],
-      }),
-    ).toEqual({
-      ownerUsers: [new ObjectID(MEMBER)],
-      ownerTeams: [],
-      notifyOwners: true,
-    });
-    expect(
-      MonitorCreateAdditionsUtil.ownersToMiscDataProps({
-        userIds: [],
-        teamIds: [],
-      }),
-    ).toEqual({});
-  });
-
   test("carries the criteria's member roles as ids, leaving out one that names no role or no user", () => {
     expect(
       MonitorCreateAdditionsUtil.memberRolesOf([

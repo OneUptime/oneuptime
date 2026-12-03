@@ -72,9 +72,7 @@ import {
 } from "../Utils/NetworkDevice/DeviceHealthAggregation";
 import { mdText } from "../../Utils/Markdown/FeedMarkdown";
 import SnmpTrapReceiverUsersGeneration from "../Utils/Monitor/SnmpTrapReceiverUsersGeneration";
-import CreatedNotificationHold, {
-  OwnersAddedBy,
-} from "../Utils/Notification/CreatedNotificationHold";
+import HandedOverOwners from "../Utils/RecordCreatedFollowUp/HandedOverOwners";
 
 /**
  * How many sites are stamped with each MonitorStatus. `monitorStatusId` is
@@ -3192,34 +3190,29 @@ export class Service extends ProjectReferencesService<Model> {
     alert.rootCause =
       mdText`Network site **${site.name || site.id.toString()}** rolled up to **${statusName}**.`.toString();
 
-    const createBy: CreateBy<Alert> = {
+    /*
+     * The site's owners own its alert (#10188), so they hear of it. They go
+     * with the create (#12642): the alert's own first steps add them,
+     * notified, before its owners' "Alert Created" notification goes out
+     * (CreatedNotificationHold), and its follow-up job adds them should this
+     * server stop right after the create (RecordCreatedFollowUp). Added once
+     * the create had returned, a stop in between lost them.
+     */
+    const owners: NetworkSiteOwners | null =
+      await this.readSiteOwnersForAlert(site);
+
+    const createdAlert: Alert = await AlertService.create({
       data: alert,
+      miscDataProps: owners
+        ? HandedOverOwners.toMiscDataProps({
+            userIds: owners.ownerUserIds,
+            teamIds: owners.ownerTeamIds,
+          })
+        : {},
       props: {
         isRoot: true,
       },
-    };
-
-    /*
-     * The site's owners own its alert (#10188), so they hear of it: added
-     * once it exists, and its owners' "Alert Created" notification waits for
-     * them (CreatedNotificationHold).
-     */
-    CreatedNotificationHold.willAddOwners(createBy, OwnersAddedBy.Caller);
-
-    let createdAlert: Alert;
-
-    try {
-      createdAlert = await AlertService.create(createBy);
-
-      if (createdAlert.id) {
-        await this.addSiteOwnersToAlert({
-          site: site,
-          alertId: createdAlert.id,
-        });
-      }
-    } finally {
-      await CreatedNotificationHold.ownersAreIn(createBy, OwnersAddedBy.Caller);
-    }
+    });
 
     if (createdAlert.id) {
       await this.updateColumnsByIdWithoutHooks({
@@ -3232,48 +3225,28 @@ export class Service extends ProjectReferencesService<Model> {
   }
 
   /*
-   * The people and teams who own a site become owners of the alert it
-   * raises (#10188). Best effort: an alert without them is still the
-   * site's, and its "Alert Created" notification then goes to the
-   * project's owners, as any alert's with no owner does.
+   * Who owns a site, for the alert it raises. A failed read never costs the
+   * site its alert: logged, and the alert is raised without them, to the
+   * project's owners as an alert nobody owns is.
    */
-  private async addSiteOwnersToAlert(data: {
-    site: Model;
-    alertId: ObjectID;
-  }): Promise<void> {
-    if (!data.site.id || !data.site.projectId) {
-      return;
+  private async readSiteOwnersForAlert(
+    site: Model,
+  ): Promise<NetworkSiteOwners | null> {
+    if (!site.id || !site.projectId) {
+      return null;
     }
 
     try {
-      const owners: NetworkSiteOwners =
-        await NetworkSiteOwnerUserService.getSiteOwners({
-          projectId: data.site.projectId,
-          networkSiteId: data.site.id,
-        });
-
-      if (
-        owners.ownerUserIds.length === 0 &&
-        owners.ownerTeamIds.length === 0
-      ) {
-        return;
-      }
-
-      await AlertService.addOwners(
-        data.site.projectId,
-        data.alertId,
-        owners.ownerUserIds,
-        owners.ownerTeamIds,
-        true, // notify owners
-        {
-          isRoot: true,
-        },
-      );
+      return await NetworkSiteOwnerUserService.getSiteOwners({
+        projectId: site.projectId,
+        networkSiteId: site.id,
+      });
     } catch (err) {
       logger.error(
-        `Network site alerting: could not make the owners of site ${data.site.id.toString()} owners of alert ${data.alertId.toString()}.`,
+        `Network site alerting: could not read the owners of site ${site.id.toString()}; its alert is raised without them.`,
       );
       logger.error(err);
+      return null;
     }
   }
 

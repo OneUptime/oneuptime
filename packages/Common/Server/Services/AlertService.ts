@@ -1135,15 +1135,15 @@ export class Service extends ProjectReferencesService<Model> {
 
     /*
      * An alert gets its owners after it is written: from onCreateSuccess's
-     * chain (the owners picked on its create form or handed over by the
-     * monitor that raised it - its criteria's, the network device's, a data
-     * asset's - and the project's owner rules), from its create as it
-     * returns (its creator), and from the code that made it once the create
-     * returns (an SLO rule, a network site). The owners' "Alert Created"
-     * notification is sent by a job that runs every minute and takes every
-     * alert not yet marked as notified: run in between, it would find no
-     * owners and tell the project's owners instead, and the alert's owners
-     * would hear nothing of it. So every alert is written as notified
+     * chain (the owners picked on its create form or handed over by what
+     * raised it - a monitor's criteria's, the network device's, a data
+     * asset's, an SLO rule's, a network site's - and the project's owner
+     * rules), from its create as it returns (its creator), and from any
+     * code that adds them once the create returns. The owners' "Alert
+     * Created" notification is sent by a job that runs every minute and
+     * takes every alert not yet marked as notified: run in between, it would
+     * find no owners and tell the project's owners instead, and the alert's
+     * owners would hear nothing of it. So every alert is written as notified
      * already, and is marked not notified once all of its owners are in
      * (CreatedNotificationHold, releaseCreatedNotificationHeldForOwners):
      * the job then tells them - or, should it have no owner at all, the
@@ -1626,10 +1626,11 @@ export class Service extends ProjectReferencesService<Model> {
         try {
           /*
            * A rule with an Alert Owner condition matches on the alert's
-           * owners: those its creator and the code that made it add - an
-           * SLO rule's, a network site's - are waited for a moment first
-           * (AlertOnCallRulesOnOwnerChange). A monitor's criteria's and the
-           * network device's are in already: handed over with the create.
+           * owners: those its creator and any code that made it add once
+           * the create returns are waited for a moment first
+           * (AlertOnCallRulesOnOwnerChange). Those handed over with the
+           * create - a monitor's criteria's, the network device's, an SLO
+           * rule's, a network site's - are in already.
            */
           await AlertOnCallRulesOnOwnerChange.waitForOwnersOfCreate({
             createBy: onCreate.createBy,
@@ -1780,10 +1781,10 @@ export class Service extends ProjectReferencesService<Model> {
       .then(async () => {
         /*
          * Its rules are matched from here on, on what it ends up with: the
-         * owners and labels this chain adds are in - a monitor's criteria's
-         * among them. Those its creator and the code that made it add - an
-         * SLO rule's, a network site's - are waited for a moment, in a
-         * project with a rule that asks who owns an alert
+         * owners and labels this chain adds are in - those handed over with
+         * the create among them. Those its creator and any code that made it
+         * add once the create returns are waited for a moment, in a project
+         * with a rule that asks who owns an alert
          * (WorkspaceRuleOwnersOnCreate). Never throws.
          */
         await WorkspaceRuleOwnersOnCreate.waitForOwnersOfCreate({
@@ -2606,10 +2607,11 @@ export class Service extends ProjectReferencesService<Model> {
    * Run before a new alert's incident rules are matched, in a project that
    * has one. The incident a rule declares takes the alert's owners
    * (IncidentAlertService.copyAlertOwnersToIncident), so this waits a moment
-   * for the owners the alert's creator and the code that made it add: a
-   * monitor's criteria, the network device. Those owners are nearly always
-   * in by now, because the rules run after the alert's pages. Before #12324
-   * the rules also ran after its channels, which gave the owners more time.
+   * for the owners the alert's creator and any code that made it add once
+   * the create returns. Those owners are nearly always in by now, because
+   * the rules run after the alert's pages; the ones handed over with the
+   * create - a monitor's criteria's, the network device's, an SLO rule's, a
+   * network site's - are in already (#12533, #12642).
    * Waits OWNERS_WAITED_FOR_AT_MOST_MS at most, and never throws.
    */
   private async waitForOwnersAnIncidentTakes(data: {

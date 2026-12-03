@@ -16,6 +16,8 @@ import Alert from "../../../../Models/DatabaseModels/Alert";
 import Incident from "../../../../Models/DatabaseModels/Incident";
 import IncidentMember from "../../../../Models/DatabaseModels/IncidentMember";
 import Monitor from "../../../../Models/DatabaseModels/Monitor";
+import MonitorStatus from "../../../../Models/DatabaseModels/MonitorStatus";
+import NetworkSite from "../../../../Models/DatabaseModels/NetworkSite";
 import Queue, { QueueJob } from "../../../../Server/Infrastructure/Queue";
 import Redis, { ClientType } from "../../../../Server/Infrastructure/Redis";
 import AlertGroupingEngineService from "../../../../Server/Services/AlertGroupingEngineService";
@@ -36,6 +38,8 @@ import IncidentPrivacyRuleEngineService from "../../../../Server/Services/Incide
 import IncidentService from "../../../../Server/Services/IncidentService";
 import IncidentStateTimelineService from "../../../../Server/Services/IncidentStateTimelineService";
 import NetworkDeviceOwnerUserService from "../../../../Server/Services/NetworkDeviceOwnerUserService";
+import NetworkSiteOwnerUserService from "../../../../Server/Services/NetworkSiteOwnerUserService";
+import NetworkSiteService from "../../../../Server/Services/NetworkSiteService";
 import RunbookExecutionService from "../../../../Server/Services/RunbookExecutionService";
 import RunbookRuleEngineService from "../../../../Server/Services/RunbookRuleEngineService";
 import TeamMemberService from "../../../../Server/Services/TeamMemberService";
@@ -85,32 +89,36 @@ import {
 jest.mock("../../../../Server/Utils/Logger");
 
 /*
- * WHAT A MONITOR ADDS TO THE INCIDENT OR ALERT IT OPENS SURVIVES A SERVER
- * THAT STOPS RIGHT AFTER THE CREATE (#12533).
+ * WHAT OneUptime HANDS OVER WITH A NEW INCIDENT'S OR ALERT'S CREATE
+ * SURVIVES A SERVER THAT STOPS RIGHT AFTER THE CREATE (#12533, #12642).
  *
  * A monitor adds more to the record it opens than its row holds: the owners
  * its criteria names and those of the network device it watches, notified,
  * the criteria's incident member roles, what the rules on an OpenStack
  * project add and who asked to hear of it, and what a data alert is about.
- * It used to add them itself once the create had returned. A server that
+ * A network site makes its owners the owners of the alert it raises, and an
+ * SLO rule its owners those of its alert or incident, notified too. Each
+ * used to add them itself once the create had returned. A server that
  * stopped right then lost them for good: the record's follow-up job
  * (RecordCreatedFollowUp, #12323) took over the record's own steps, but
- * knew nothing of these, and the ingest job's retry found the record open
- * and created nothing.
+ * knew nothing of these, and the retry found the record open and created
+ * nothing.
  *
- * Here the real MonitorIncident (MonitorAlert) opens the record. Its create
- * queues the follow-up job as the service's onCreateSuccess does, from the
- * create the monitor hands it - and then the server stops: nothing after the
- * insert runs here, not the create's own steps, not the monitor's. A worker
- * runs the job on a real BullMQ queue once its lease runs out, as the
- * Workers feature set does (RecordCreatedFollowUpRun).
+ * Here the real MonitorIncident (MonitorAlert, NetworkSiteService) opens the
+ * record. Its create queues the follow-up job as the service's
+ * onCreateSuccess does, from the create it is handed - and then the server
+ * stops: nothing after the insert runs here, not the create's own steps, not
+ * the code that made it. A worker runs the job on a real BullMQ queue once
+ * its lease runs out, as the Workers feature set does
+ * (RecordCreatedFollowUpRun). (The SLO rule lives in the App: its worker's
+ * tests check that it hands its owners over the same way.)
  *
  * It needs Valkey, as RecordCreatedFollowUpValkey.test.ts does: CI's
  * test-setup.sh starts one on localhost:6310. Locally, a disposable one:
  *
  *   docker run -d --rm -p 16323:6379 valkey/valkey:9.1-alpine
  *   RECORD_CREATED_FOLLOW_UP_TEST_REDIS_URL=redis://localhost:16323 \
- *     npx jest Tests/Server/Utils/RecordCreatedFollowUp/MonitorCreateAdditionsValkey.test.ts
+ *     npx jest Tests/Server/Utils/RecordCreatedFollowUp/HandedOverWithCreateValkey.test.ts
  */
 
 const redisUrl: string | undefined =
@@ -168,6 +176,17 @@ const MEMBER: ObjectID = new ObjectID("12533000-0000-4000-8000-0000000000d1");
 const DEPARTED: ObjectID = new ObjectID("12533000-0000-4000-8000-0000000000d2");
 const DATA_ASSET_ID: ObjectID = new ObjectID(
   "12533000-0000-4000-8000-0000000000e1",
+);
+
+// A network site's owners: two people and a team.
+const SITE_USER: ObjectID = new ObjectID(
+  "12642000-0000-4000-8000-0000000000b1",
+);
+const SECOND_SITE_USER: ObjectID = new ObjectID(
+  "12642000-0000-4000-8000-0000000000b2",
+);
+const SITE_TEAM: ObjectID = new ObjectID(
+  "12642000-0000-4000-8000-0000000000b3",
 );
 
 let bullmq: typeof BullMQ;
@@ -393,6 +412,8 @@ interface OwnersAddedCall {
 function recordOwnersAdded(
   service: { addOwners: unknown },
   calls: Array<OwnersAddedCall>,
+  // Where the take-over's steps are logged: "owners", as each add happens.
+  steps?: Array<string>,
 ): void {
   jest.spyOn(service as never, "addOwners" as never).mockImplementation(((
     _projectId: ObjectID,
@@ -402,6 +423,7 @@ function recordOwnersAdded(
     notifyOwners: boolean,
     props: DatabaseCommonInteractionProps,
   ) => {
+    steps?.push("owners");
     calls.push({
       userIds: userIds.map((id: ObjectID): string => {
         return id.toString();
@@ -907,6 +929,85 @@ describe("what a monitor adds to the alert it opens, when its server stops right
         },
       },
     ]);
+
+    expect(await handle.handOver()).toBe(HandOverResult.TakenOver);
+  });
+});
+
+describe("the owners a network site hands over with the alert it raises, when its server stops right after the create", () => {
+  test("REGRESSION: the alert's follow-up job adds the site's owners, notified", async () => {
+    const projectId: ObjectID = project();
+    const stop: ReturnType<typeof serverStopsRightAfterTheCreate> =
+      serverStopsRightAfterTheCreate("alert");
+
+    const ownersAdded: Array<OwnersAddedCall> = [];
+    const steps: Array<string> = [];
+    recordOwnersAdded(AlertService, ownersAdded, steps);
+    jest.spyOn(NetworkSiteOwnerUserService, "getSiteOwners").mockResolvedValue({
+      ownerUserIds: [SITE_USER, SECOND_SITE_USER],
+      ownerTeamIds: [SITE_TEAM],
+    });
+
+    const site: NetworkSite = new NetworkSite(ObjectID.generate());
+    site.projectId = projectId;
+    site.name = "Store 0660";
+    site.shouldAlertWhenUnhealthy = true;
+    site.alertSeverityId = SEVERITY_ID;
+
+    const offline: MonitorStatus = new MonitorStatus();
+    offline.name = "Offline";
+    offline.isOperationalState = false;
+
+    // The site rolls up unhealthy: it raises its alert, and its server stops.
+    void (
+      NetworkSiteService as unknown as {
+        syncSiteAlertForStatusTransition: (data: {
+          site: NetworkSite;
+          newStatus: MonitorStatus | null;
+        }) => Promise<void>;
+      }
+    ).syncSiteAlertForStatusTransition({ site: site, newStatus: offline });
+
+    await waitUntil(() => {
+      return stop.created() !== null;
+    }, 5000);
+    const { handle, recordId } = stop.created()!;
+    expect(await handle.isQueued()).toBe(true);
+
+    // Nothing ran here after the insert: no owner.
+    expect(ownersAdded).toEqual([]);
+
+    const alert: Alert = new Alert();
+    alert.id = recordId;
+    alert.projectId = projectId;
+    alert.createdAt = new Date();
+    stubAlertTakeOver({ alert, steps });
+
+    (handle as unknown as { stopHeartbeat: () => void }).stopHeartbeat();
+    startWorker();
+
+    await waitUntil(() => {
+      return steps.includes("the rest");
+    }, LEASE_MS + 5000);
+
+    // The site's people and team, told: the people its alert is for.
+    expect(ownersAdded).toEqual([
+      {
+        userIds: [SITE_USER.toString(), SECOND_SITE_USER.toString()],
+        teamIds: [SITE_TEAM.toString()],
+        notifyOwners: true,
+        props: { isRoot: true },
+      },
+    ]);
+
+    // In the alert's own order: before its owner rules, and before its owners are told.
+    expect(steps.indexOf("owners")).toBeGreaterThan(-1);
+    expect(steps.indexOf("owner rules")).toBeGreaterThan(
+      steps.indexOf("owners"),
+    );
+    expect(steps.indexOf("owners told")).toBeGreaterThan(
+      steps.indexOf("owner rules"),
+    );
 
     expect(await handle.handOver()).toBe(HandOverResult.TakenOver);
   });
