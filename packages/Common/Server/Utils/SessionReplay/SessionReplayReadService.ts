@@ -2475,6 +2475,15 @@ export default class SessionReplayReadService {
      * deliberately inclusive so a row sharing the boundary timestamp is
      * not skipped.
      *
+     * The bound is exact while no version of a session starts before its
+     * newest. Without its Redis memo the ingest can give a session's
+     * versions different starts; a newest version that starts later than
+     * an older one is hidden once the cursor passes it, and the older one
+     * lists the session again. The finalizer writes at the earliest start
+     * any version has, so a finalized session is listed once; a session
+     * still recording, or finalized before that (#12524), can be listed
+     * twice.
+     *
      * Only for the startTime sort: for any other key the cursor value is
      * an aggregate, and a WHERE on startTime would drop sessions that
      * belong on later pages.
