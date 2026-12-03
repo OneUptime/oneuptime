@@ -132,7 +132,7 @@ const ProjectPickerMenu: FunctionComponent<ComponentProps> = (
 
   return (
     <div
-      className={`${LAYERED_POPOVER_AS_WIDE_AS_ANCHOR_CLASS_NAME} max-w-[calc(100vw-1rem)] origin-top rounded-xl bg-white pt-2 text-base shadow-lg ring-1 ring-gray-200 focus:outline-none sm:text-sm ou-animate-menu-in`}
+      className={`${LAYERED_POPOVER_AS_WIDE_AS_ANCHOR_CLASS_NAME} max-w-[calc(100vw-2rem)] origin-top rounded-xl bg-white pt-2 text-base shadow-lg ring-1 ring-gray-200 focus:outline-none sm:text-sm ou-animate-menu-in`}
       style={placementStyle}
       data-testid="project-picker-menu"
     >

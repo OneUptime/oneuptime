@@ -86,7 +86,7 @@ const ProjectPickerMenuItem: FunctionComponent<ComponentProps> = (
 
   return (
     <li
-      className={`text-gray-700 relative select-none py-2 px-3 mx-2 cursor-pointer hover:bg-gray-50 rounded-lg transition-colors duration-150 ${
+      className={`text-gray-700 relative select-none py-2 px-2 mx-1.5 sm:px-3 sm:mx-2 cursor-pointer hover:bg-gray-50 rounded-lg transition-colors duration-150 ${
         props.isActive && props.showsActive
           ? PROJECT_PICKER_ACTIVE_ROW_CLASS_NAME
           : ""
@@ -106,7 +106,7 @@ const ProjectPickerMenuItem: FunctionComponent<ComponentProps> = (
         openProjectFromPicker(props.project, props.onProjectSelected);
       }}
     >
-      <div className="flex items-center gap-2.5">
+      <div className="flex items-center gap-1.5 sm:gap-2.5">
         {props.icon && props.icon !== IconProp.Folder ? (
           <Icon
             icon={props.icon}
@@ -116,7 +116,7 @@ const ProjectPickerMenuItem: FunctionComponent<ComponentProps> = (
           <span
             aria-hidden="true"
             data-testid="project-picker-monogram"
-            className={`flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-md text-xs font-semibold select-none ${monogramToneClassName}`}
+            className={`flex h-5 w-5 text-[11px] sm:h-6 sm:w-6 sm:text-xs flex-shrink-0 items-center justify-center rounded-md font-semibold select-none ${monogramToneClassName}`}
           >
             {monogramLetters}
           </span>

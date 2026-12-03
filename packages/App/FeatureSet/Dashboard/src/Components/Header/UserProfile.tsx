@@ -334,7 +334,7 @@ const DashboardUserProfile: FunctionComponent<ComponentProps> = (
               </div>
               <span className="min-w-0 flex-1 truncate font-medium">
                 {t("language.label", "Language")}
-              </span>
+              </span>{" "}
               <span className="flex flex-shrink-0 items-center gap-1 text-xs text-gray-500">
                 <span dir="auto">{activeLanguageOption?.nativeName}</span>
                 <Icon

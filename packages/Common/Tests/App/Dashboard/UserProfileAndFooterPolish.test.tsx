@@ -185,8 +185,7 @@ describe("UserProfile identity header, inline language switcher and Sign Out div
       "user-profile-language-toggle",
     );
     expect(toggle).toHaveAttribute("aria-expanded", "false");
-    expect(toggle).toHaveTextContent("Language");
-    expect(toggle).toHaveTextContent("English");
+    expect(toggle).toHaveTextContent("Language English");
 
     fireEvent.click(toggle);
     expect(toggle).toHaveAttribute("aria-expanded", "true");

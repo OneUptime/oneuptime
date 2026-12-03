@@ -7,6 +7,7 @@ import ProjectPickerMenuItem, {
 } from "./ProjectPickerMenuItem";
 import {
   getProjectPickerMenuPlacement,
+  PROJECT_PICKER_MENU_GUTTER_IN_PX,
   ProjectPickerMenuPlacement,
 } from "./ProjectPickerMenuPlacement";
 import { createProjectSearch, ProjectSearch } from "./ProjectSearch";
@@ -348,8 +349,13 @@ const ProjectPicker: FunctionComponent<ComponentProps> = (
     if (event.key === "Tab") {
       /*
        * LayeredPopover's keepTabOrder hands focus back to the picker button
-       * and closes the popover before the browser's Tab advances.
+       * and closes the popover on forward Tab, while Shift+Tab returns focus
+       * to the picker button without closing it. Close the list on Shift+Tab
+       * too so an open project list never stays covering the page behind it.
        */
+      if (event.shiftKey) {
+        closeList();
+      }
       return;
     }
 
@@ -521,6 +527,7 @@ const ProjectPicker: FunctionComponent<ComponentProps> = (
             anchorRef={buttonRef}
             align="start"
             gap={8}
+            windowPaddingPx={PROJECT_PICKER_MENU_GUTTER_IN_PX}
             onClose={closeList}
           >
             <ProjectPickerMenu

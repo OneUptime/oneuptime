@@ -114,6 +114,8 @@ interface LayeredPopoverPlacementProps {
   side?: LayeredPopoverSide | undefined;
   // Between the control and the menu, in pixels.
   gap?: number | undefined;
+  // Minimum distance kept from the viewport's edges, in pixels (default 8).
+  windowPaddingPx?: number | undefined;
   dataTestId?: string | undefined;
 }
 
@@ -592,6 +594,8 @@ const LayeredPopover: FunctionComponent<ComponentProps> = (
   const side: LayeredPopoverSide = props.side || "bottom";
   const align: LayeredPopoverAlignment = props.align || "start";
   const gap: number = props.gap ?? DEFAULT_GAP_PX;
+  const windowPadding: number =
+    props.windowPaddingPx ?? LAYERED_POPOVER_WINDOW_PADDING_PX;
 
   /*
    * Where it goes, as Tippy's props: read as it opens, and handed to it
@@ -617,7 +621,7 @@ const LayeredPopover: FunctionComponent<ComponentProps> = (
           {
             name: "preventOverflow",
             options: {
-              padding: LAYERED_POPOVER_WINDOW_PADDING_PX,
+              padding: windowPadding,
               altAxis: false,
             },
           },
@@ -787,7 +791,7 @@ const LayeredPopover: FunctionComponent<ComponentProps> = (
         getPlacementPropsRef.current(instance.reference as HTMLElement),
       );
     }
-  }, [side, align, gap]);
+  }, [side, align, gap, windowPadding]);
 
   // Placed again as what it shows changes.
   useEffect(() => {
