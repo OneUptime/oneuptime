@@ -143,14 +143,6 @@ interface FrontendConfig {
    * host.
    */
   staticFilesOnEveryHost?: boolean;
-  /*
-   * Its env.js written into its page (#12396), which then waits on no
-   * request to the App before its scripts run. The page is sent under
-   * env.js's own cache policy - kept by no browser or cache, as env.js
-   * never is (setFrontendEnvironmentCacheHeaders) - and its template still
-   * loads env.js where nothing was written.
-   */
-  writesEnvironmentIntoPage?: boolean;
   getVariablesToRenderIndexPage?: (
     req: ExpressRequest,
     res: ExpressResponse,
@@ -233,7 +225,6 @@ const StatusPageFrontendConfig: FrontendConfig = {
   routePrefix: "/status-page",
   publicPath: StatusPagePublicPath,
   indexViewPath: StatusPageViewPath,
-  writesEnvironmentIntoPage: true,
   getVariablesToRenderIndexPage: async (
     req: ExpressRequest,
     res: ExpressResponse,
@@ -384,7 +375,6 @@ const PublicDashboardFrontendConfig: FrontendConfig = {
   routePrefix: "/public-dashboard",
   publicPath: PublicDashboardPublicPath,
   indexViewPath: PublicDashboardViewPath,
-  writesEnvironmentIntoPage: true,
   getVariablesToRenderIndexPage: async (
     req: ExpressRequest,
     res: ExpressResponse,
@@ -587,15 +577,22 @@ const renderFrontendIndexPage: (
       entryScriptSrc: getEntryScriptSrc(frontendConfig),
     };
 
-    if (frontendConfig.writesEnvironmentIntoPage) {
-      const environmentScript: string | null = await getPageEnvironmentScript(
-        frontendConfig.routePrefix,
-      );
+    /*
+     * The frontend's env.js, written into its page (#12396, #12423): the
+     * page then waits on no request to the App before its scripts run,
+     * where every view of every frontend waited on one. Sent under env.js's
+     * own cache policy - kept by no browser or cache, as env.js never is
+     * (setFrontendEnvironmentCacheHeaders). Where it could not be built,
+     * nothing is written, and the template loads env.js, which still
+     * answers - for a tab running an older page too.
+     */
+    const environmentScript: string | null = await getPageEnvironmentScript(
+      frontendConfig.routePrefix,
+    );
 
-      if (environmentScript) {
-        variables[FRONTEND_ENVIRONMENT_VIEW_VARIABLE] = environmentScript;
-        setFrontendEnvironmentCacheHeaders(res);
-      }
+    if (environmentScript) {
+      variables[FRONTEND_ENVIRONMENT_VIEW_VARIABLE] = environmentScript;
+      setFrontendEnvironmentCacheHeaders(res);
     }
 
     if (frontendConfig.getVariablesToRenderIndexPage) {
@@ -1060,11 +1057,6 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
      * and loads its bundle from that domain.
      */
     staticFilesOnEveryHost: true,
-    /*
-     * Its environment in its page, with where this server sends its people
-     * for help, as its env.js has it (#12396).
-     */
-    writesEnvironmentIntoPage: true,
     /*
      * A self-hosted server with no account yet: its sign-in page sends the
      * browser on to register (Identity/Utils/FirstAccount.ts).
