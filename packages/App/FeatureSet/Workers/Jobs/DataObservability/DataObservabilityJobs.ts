@@ -10,7 +10,6 @@ import DataReconciliationCompare from "Common/Server/Utils/DataObservability/Dat
 import {
   DATA_OBSERVABILITY_COLLECT_STORE_JOB,
   DATA_OBSERVABILITY_DISCOVER_TABLE_USAGE_JOB,
-  queueTableHealthCollectionForEach,
   queueTableUsageDiscoveryForEach,
 } from "Common/Server/Utils/DataObservability/DataObservabilityJobs";
 import TableUsageDiscovery from "Common/Server/Utils/DataObservability/TableUsageDiscovery";
@@ -23,6 +22,7 @@ import {
   EVERY_HOUR,
 } from "Common/Utils/CronTime";
 import { IsBillingEnabled } from "Common/Server/EnvironmentConfig";
+import JobDeadline from "Common/Server/Utils/JobDeadline";
 import DataStoreService from "Common/Server/Services/DataStoreService";
 import logger from "Common/Server/Utils/Logger";
 import { WatchedTableMeteredPlan } from "Common/Server/Types/Billing/MeteredPlan/AllMeteredPlans";
@@ -33,8 +33,11 @@ import ObjectID from "Common/Types/ObjectID";
  * DATA OBSERVABILITY'S SCHEDULE.
  *
  * Every five minutes, claim the stores whose table health is due on a
- * worker and queue one collection per store. Stores a probe collects are
- * claimed by their probe's own poll instead (ProbeIngest/DataObservability).
+ * worker, oldest due first, and queue one collection per store - every
+ * store due, a claim of 500 at a time, up to 10,000 a run (#12367,
+ * DataObservabilityRunner.claimAndQueueDueStores). Stores a probe collects
+ * are claimed by their probe's own poll instead
+ * (ProbeIngest/DataObservability).
  *
  * Every fifteen minutes, queue one table usage discovery per project whose
  * databases are read: which services read and write each table, from the
@@ -56,9 +59,6 @@ import ObjectID from "Common/Types/ObjectID";
  * failed refreshes (DataBiRefreshCheck).
  */
 
-// The most stores claimed for collection per run.
-const STORES_CLAIMED_PER_RUN: number = 100;
-
 // How long one store's collection may run: a handful of catalog statements, each bounded.
 const COLLECT_STORE_TIMEOUT_IN_MS: number = 5 * 60 * 1000;
 
@@ -78,10 +78,8 @@ RunCron(
     runOnStartup: false,
     timeoutInMS: 4 * 60 * 1000,
   },
-  async () => {
-    await queueTableHealthCollectionForEach(
-      await DataObservabilityRunner.claimDueStores(STORES_CLAIMED_PER_RUN),
-    );
+  async (deadline: JobDeadline = JobDeadline.none()): Promise<void> => {
+    await DataObservabilityRunner.claimAndQueueDueStores(deadline);
   },
 );
 
