@@ -9,6 +9,7 @@ import UpdateBy from "../Types/Database/UpdateBy";
 import NameTakenBy from "../Utils/Database/NameTakenBy";
 import RelationIdUtil from "../Utils/Database/RelationIdUtil";
 import logger from "../Utils/Logger";
+import WorkflowScheduleVariables from "../Utils/Workflow/WorkflowScheduleVariables";
 import WorkflowRunAsAuthority, {
   WorkflowRunAsAction,
   WorkflowRunAsGiver,
@@ -39,6 +40,23 @@ import Model from "../../Models/DatabaseModels/WorkflowVariable";
 
 // The workflow a variable belongs to, under each of its names.
 const WORKFLOW_KEYS: Array<string> = ["workflowId", "workflow"];
+
+/*
+ * What a schedule's cron is worked out from, of a variable it names: the
+ * name it is named by, and its value (#12481).
+ */
+const SCHEDULE_VALUE_COLUMNS: ReadonlyArray<string> = ["name", "content"];
+
+// Whether an update writes a column a schedule's cron is worked out from.
+function changesWhatSchedulesName(data: unknown): boolean {
+  if (!data || typeof data !== Typeof.Object) {
+    return false;
+  }
+
+  return SCHEDULE_VALUE_COLUMNS.some((column: string): boolean => {
+    return column in (data as Record<string, unknown>);
+  });
+}
 
 /*
  * Whether a value of isSecret marks a variable secret. What comes back from
@@ -327,7 +345,48 @@ export class Service extends ProjectReferencesService<Model> {
       props: onCreate.createBy.props,
     });
 
+    // A schedule that named it before it was there resolves now.
+    if (createdItem.id) {
+      await this.moveSchedulesNaming([createdItem.id]);
+    }
+
     return createdItem;
+  }
+
+  /*
+   * A variable created or changed moves the schedules that name it
+   * (#12481): each live scheduled workflow whose "Schedule at" names it is
+   * put on the Workflow queue again, with the cron as it now resolves, as
+   * saving the workflow does. A deleted one moves nothing: the schedule
+   * stays as it is, as one whose cron does not resolve does. Never fails
+   * the save - the variable is written already - and the schedule
+   * reconciler's next pass, within the hour, puts right what a failure here
+   * leaves.
+   */
+  private async moveSchedulesNaming(
+    variableIds: Array<ObjectID>,
+  ): Promise<void> {
+    if (variableIds.length === 0) {
+      return;
+    }
+
+    try {
+      const variables: Array<Model> = await this.findBy({
+        query: { _id: QueryHelper.anyOfIds(variableIds) },
+        select: { _id: true, name: true, workflowId: true, projectId: true },
+        skip: 0,
+        limit: variableIds.length,
+        props: { isRoot: true },
+      });
+
+      await WorkflowScheduleVariables.moveSchedulesNaming(variables);
+    } catch (err) {
+      logger.error(
+        `Could not move the schedules that name the workflow variables just saved; the schedule reconciler moves them within the hour: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    }
   }
 
   // A raised workflow's variable, changed by who may change the workflow.
@@ -571,6 +630,14 @@ export class Service extends ProjectReferencesService<Model> {
         workflowIds: raisedWorkflowIds,
         props: onUpdate.updateBy.props,
       });
+    }
+
+    // A new name or a new value moves the schedules that name the variable.
+    if (
+      updatedItemIds.length > 0 &&
+      changesWhatSchedulesName(onUpdate.updateBy.data)
+    ) {
+      await this.moveSchedulesNaming(updatedItemIds);
     }
 
     const carryForward: UpdateCarryForward | null =

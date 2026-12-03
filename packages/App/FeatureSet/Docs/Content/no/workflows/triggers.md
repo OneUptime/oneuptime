@@ -53,7 +53,7 @@ Tidene er i UTC, så regn om fra din egen tidssone når du velger timen. De fem 
 | `0 9 * * 1-5` | Hver ukedag kl. 9:00 UTC.              |
 | `0 9 * * 1`   | Hver mandag kl. 9:00 UTC.              |
 
-Ingenting planlegges mens arbeidsflyten er slått av. En tidsplan med **Variabel** leser en arbeidsflytvariabel eller en global variabel, som `{{local.variables.schedule}}`. Blir den ikke til et gyldig cron-uttrykk, planlegges ikke arbeidsflyten, og en mislykket kjøring i listen over kjøringer sier hvorfor.
+Ingenting planlegges mens arbeidsflyten er slått av. En tidsplan med **Variabel** leser en arbeidsflytvariabel eller en global variabel, som `{{local.variables.schedule}}`. En ny verdi som lagres i variabelen, endrer tidsplanen med en gang, uten at arbeidsflyten lagres. Blir den ikke til et gyldig cron-uttrykk, beholder arbeidsflyten tidsplanen den hadde, og en rad **Ikke planlagt** i listen over kjøringer sier hvorfor. En slettet variabel lar tidsplanen være som den er.
 
 For å teste arbeidsflyten uten å vente på tidsplanen klikker du på **Kjør arbeidsflyt** i **Bygger**: det starter en kjøring med en gang.
 

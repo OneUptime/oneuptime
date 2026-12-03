@@ -112,6 +112,9 @@ const getRoleChangeKind: (change: RoleChange) => RoleChangeKind = (
 };
 
 export class Service extends ProjectReferencesService<Model> {
+  // countBy rewrites the query as onBeforeFind does: list and count run at once.
+  public override supportsParallelListCount: boolean = true;
+
   // The changes onUpdatePermitted read, for onUpdateSuccess to tell.
   private roleChanges: WeakMap<UpdateBy<Model>, RoleChange> = new WeakMap<
     UpdateBy<Model>,

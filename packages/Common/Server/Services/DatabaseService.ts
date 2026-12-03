@@ -755,6 +755,9 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
    * `onBeforeFind`, and `false` when it overrides `onBeforeFind` unless the
    * service explicitly opts in with `public override supportsParallelListCount = true`
    * after ensuring `countBy` applies identical query/privacy filters.
+   * ParallelListCountReadHooksGuard keeps the two in step (#12193): a
+   * service whose `onBeforeFind` and `countBy` rewrite the query alike opts
+   * in, and one that opts in beside a read hook of its own rewrites alike.
    */
   public supportsParallelListCount: boolean;
 

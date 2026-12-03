@@ -11,6 +11,9 @@ import { applyOptionalIncidentRelatedRecordPrivacyFilter } from "../Utils/Incide
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 
 export class Service extends DatabaseService<Model> {
+  // countBy rewrites the query as onBeforeFind does: list and count run at once.
+  public override supportsParallelListCount: boolean = true;
+
   public constructor() {
     super(Model);
   }

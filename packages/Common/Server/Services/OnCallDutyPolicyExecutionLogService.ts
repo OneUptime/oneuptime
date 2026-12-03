@@ -173,6 +173,9 @@ export const ON_CALL_POLICY_RUN_IN_FLIGHT_STATUSES: ReadonlyArray<OnCallDutyPoli
   ];
 
 export class Service extends ProjectReferencesService<Model> {
+  // countBy rewrites the query as onBeforeFind does: list and count run at once.
+  public override supportsParallelListCount: boolean = true;
+
   public constructor() {
     super(Model);
     if (IsBillingEnabled) {

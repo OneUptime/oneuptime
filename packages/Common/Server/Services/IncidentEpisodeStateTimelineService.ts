@@ -51,6 +51,9 @@ import CountBy from "../Types/Database/CountBy";
 import { applyIncidentEpisodeRelatedRecordPrivacyFilter } from "../Utils/IncidentEpisode/IncidentEpisodePrivacyFilter";
 
 export class Service extends ProjectReferencesService<IncidentEpisodeStateTimeline> {
+  // countBy rewrites the query as onBeforeFind does: list and count run at once.
+  public override supportsParallelListCount: boolean = true;
+
   /*
    * The creates that reopen a recently resolved episode for its grouping
    * rule's reopen window (createReopen): OneUptime's own move, and the one

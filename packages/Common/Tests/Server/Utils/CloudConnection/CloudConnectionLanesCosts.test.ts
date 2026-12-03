@@ -38,6 +38,7 @@ import {
   CloudCostState,
   CloudSavingKind,
 } from "../../../../Types/Cloud/CloudCost";
+import { CloudCostBasis } from "../../../../Types/Cloud/CloudCostBasis";
 import { CloudProvider } from "../../../../Types/Cloud/CloudPlatform";
 import { CloudConnectionFailureKind } from "../../../../Types/CloudConnection/CloudConnectionTest";
 import { JSONObject } from "../../../../Types/JSON";
@@ -962,5 +963,239 @@ describe("the costs lane, carrying on where a read stopped", () => {
 
     expect(state.costsPending).toBeUndefined();
     expect(state.costsReadAt).toBe(NOW.toISOString());
+  });
+
+  /*
+   * An Azure subscription too large for one read is read a few days at a
+   * time over several reads (#12584): each read writes the days it read in
+   * full on the bases it read them, whether the subscription is read to
+   * the end, queued for the rest or failed part way.
+   */
+  const NOVEMBER: { start: Date; end: Date } = {
+    start: new Date("2026-11-01T00:00:00.000Z"),
+    end: new Date("2026-11-21T00:00:00.000Z"),
+  };
+  const SINCE_OCTOBER: { start: Date; end: Date } = {
+    start: new Date("2026-10-01T00:00:00.000Z"),
+    end: new Date("2026-11-21T00:00:00.000Z"),
+  };
+  const SUB_E: string = "aaaaaaaa-0000-4000-8000-00000000000e";
+
+  test("an account read in parts is written part by part, queued, failed or read: each part over its own days, on its own bases", () => {
+    expect(
+      CloudConnectionLanes.groupCostAccountsByWindow({
+        outcomes: [
+          { accountId: SUB_A, state: CloudCostState.Reading },
+          // Queued part way, its amortized cost read further back than its actual.
+          {
+            accountId: SUB_B,
+            state: CloudCostState.Queued,
+            message: QUEUED_MESSAGE,
+            retryAt: RETRY_AT,
+            writes: [
+              {
+                window: SINCE_OCTOBER,
+                bases: [CloudCostBasis.Amortized, CloudCostBasis.Net],
+              },
+              { window: NOVEMBER, bases: [CloudCostBasis.Billed] },
+            ],
+          },
+          // Failed part way: the days read before are written on every basis.
+          {
+            accountId: SUB_C,
+            state: CloudCostState.Failed,
+            message: "Cost Management is having a bad day",
+            writes: [{ window: NOVEMBER }],
+          },
+          // Queued before it brought anything: nothing written.
+          {
+            accountId: SUB_D,
+            state: CloudCostState.Queued,
+            message: QUEUED_MESSAGE,
+            retryAt: RETRY_AT,
+          },
+          // Read to its end this time: what this read brought, not the lane's window.
+          {
+            accountId: SUB_E,
+            state: CloudCostState.Reading,
+            writes: [{ window: NOVEMBER, bases: [CloudCostBasis.Billed] }],
+          },
+        ],
+        window: LANE_WINDOW,
+      }),
+    ).toEqual([
+      { window: LANE_WINDOW, accounts: new Set([SUB_A]) },
+      {
+        window: SINCE_OCTOBER,
+        accounts: new Set([SUB_B]),
+        bases: [CloudCostBasis.Amortized, CloudCostBasis.Net],
+      },
+      {
+        window: NOVEMBER,
+        accounts: new Set([SUB_B, SUB_E]),
+        bases: [CloudCostBasis.Billed],
+      },
+      { window: NOVEMBER, accounts: new Set([SUB_C]) },
+    ]);
+  });
+
+  test("where a connector's read got to is kept as it hands it back: a field handed back empty is taken away, one not named stays", () => {
+    const state: CloudConnectionPullState = {
+      costsReadAt: "2026-11-20T00:00:00.000Z",
+      azureCostQueryDays: { [SUB_A]: 7 },
+      azureActualCostsReadAt: { [SUB_A]: "2026-11-19T12:00:00.000Z" },
+    };
+    const reads: NonNullable<CloudConnectionPullState["azureCostReads"]> = {
+      [SUB_B]: {
+        start: FIRST_WINDOW.start.toISOString(),
+        end: FIRST_WINDOW.end.toISOString(),
+        amortizedFrom: SINCE_OCTOBER.start.toISOString(),
+      },
+    };
+
+    CloudConnectionLanes.keepConnectorCostProgress({
+      state,
+      progress: { azureCostReads: reads, azureCostQueryDays: {} },
+    });
+
+    expect(state).toEqual({
+      costsReadAt: "2026-11-20T00:00:00.000Z",
+      azureCostReads: reads,
+      azureActualCostsReadAt: { [SUB_A]: "2026-11-19T12:00:00.000Z" },
+    });
+
+    // A connector that hands back nothing leaves everything as it is.
+    CloudConnectionLanes.keepConnectorCostProgress({
+      state,
+      progress: undefined,
+    });
+
+    expect(Object.keys(state).sort()).toEqual([
+      "azureActualCostsReadAt",
+      "azureCostReads",
+      "costsReadAt",
+    ]);
+  });
+
+  function readInParts(): CloudCostsResult {
+    return {
+      records: [],
+      accounts: [
+        {
+          accountId: SUB_C,
+          state: CloudCostState.Queued,
+          message: QUEUED_MESSAGE,
+          retryAt: RETRY_AT,
+          writes: [
+            {
+              window: NOVEMBER,
+              bases: [CloudCostBasis.Amortized, CloudCostBasis.Net],
+            },
+          ],
+        },
+      ],
+      warnings: [],
+      complete: false,
+      progress: {
+        azureCostReads: {
+          [SUB_C]: {
+            start: FIRST_WINDOW.start.toISOString(),
+            end: FIRST_WINDOW.end.toISOString(),
+            amortizedFrom: NOVEMBER.start.toISOString(),
+            actualFrom: FIRST_WINDOW.end.toISOString(),
+          },
+        },
+        azureCostQueryDays: { [SUB_C]: 31 },
+        azureActualCostsReadAt: {},
+      },
+    };
+  }
+
+  test("a read in parts: the days it read are written, the account says when the rest are read, and where it got to is kept", async () => {
+    const write: SpyInstance<typeof CloudCostWriter.write> = jest
+      .spyOn(CloudCostWriter, "write")
+      .mockImplementation(async () => {
+        return { seriesCount: 1, rowsWritten: 1, recordsWithoutAccount: 0 };
+      });
+    const state: CloudConnectionPullState = {};
+
+    await CloudConnectionLanes.runCosts(
+      azureLane(
+        connector({
+          provider: CloudProvider.Azure,
+          readCosts: async (): Promise<CloudCostsResult> => {
+            return readInParts();
+          },
+        }),
+        state,
+      ),
+    );
+
+    expect(
+      write.mock.calls.map((call: Parameters<typeof CloudCostWriter.write>) => {
+        return [
+          call[0].window,
+          call[0].bases,
+          Array.from(call[0].accountsRead),
+        ];
+      }),
+    ).toEqual([
+      [NOVEMBER, [CloudCostBasis.Amortized, CloudCostBasis.Net], [SUB_C]],
+    ]);
+
+    // Never read in full: queued, with when the rest is read.
+    const byId: Map<string, JSONObject> = new Map(
+      accountUpdates.map((entry: { id: string; data: JSONObject }) => {
+        return [entry.id, entry.data];
+      }),
+    );
+
+    expect(byId.get(ROWS[SUB_C]!.toString())!["costSummary"]).toMatchObject({
+      state: CloudCostState.Queued,
+      nextReadAt: "2026-11-20T12:05:00.000Z",
+    });
+    expect(state.costsPending).toEqual({ accounts: [SUB_C], at: RETRY_AT });
+    expect(state.costAccountsReadAt).toBeUndefined();
+    expect(state.azureCostReads).toEqual(
+      readInParts().progress!.azureCostReads,
+    );
+    expect(state.azureCostQueryDays).toEqual({ [SUB_C]: 31 });
+    expect(state.azureActualCostsReadAt).toBeUndefined();
+  });
+
+  test("a read in parts whose costs cannot be written keeps where the last written read got to, so its days are read again", async () => {
+    jest.spyOn(CloudCostWriter, "write").mockImplementation(async () => {
+      throw new Error("the costs database is away");
+    });
+    const kept: NonNullable<CloudConnectionPullState["azureCostReads"]> = {
+      [SUB_C]: {
+        start: FIRST_WINDOW.start.toISOString(),
+        end: FIRST_WINDOW.end.toISOString(),
+        amortizedFrom: FIRST_WINDOW.end.toISOString(),
+        actualFrom: FIRST_WINDOW.end.toISOString(),
+      },
+    };
+    const state: CloudConnectionPullState = {
+      azureCostReads: kept,
+      azureCostQueryDays: { [SUB_C]: 31 },
+    };
+
+    const outcome: CloudCostsLaneOutcome = await CloudConnectionLanes.runCosts(
+      azureLane(
+        connector({
+          provider: CloudProvider.Azure,
+          readCosts: async (): Promise<CloudCostsResult> => {
+            return readInParts();
+          },
+        }),
+        state,
+      ),
+    );
+
+    expect(outcome.warnings).toEqual([
+      "Could not keep the accounts' costs: the costs database is away",
+    ]);
+    expect(state.azureCostReads).toBe(kept);
+    expect(state.azureCostQueryDays).toEqual({ [SUB_C]: 31 });
   });
 });

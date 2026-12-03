@@ -60,6 +60,9 @@ import { applyAlertRelatedRecordPrivacyFilter } from "../Utils/Alert/AlertPrivac
 import StateChangeLogScreenshots from "../../Utils/Monitor/StateChangeLogScreenshots";
 
 export class Service extends ProjectReferencesService<AlertStateTimeline> {
+  // countBy rewrites the query as onBeforeFind does: list and count run at once.
+  public override supportsParallelListCount: boolean = true;
+
   public constructor() {
     super(AlertStateTimeline);
     if (IsBillingEnabled) {

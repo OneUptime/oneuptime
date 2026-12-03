@@ -1,5 +1,6 @@
 import ProfileAggregationService, {
   FlamegraphRequest,
+  FUNCTION_LIST_OWN_CODE_LEADERS,
   FunctionListResult,
   ServiceHotSpotsItem,
   ServiceHotSpotsRequest,
@@ -7,11 +8,13 @@ import ProfileAggregationService, {
 import ProfileSampleDatabaseService from "../../../Server/Services/ProfileSampleService";
 import { Results } from "../../../Server/Services/AnalyticsDatabaseService";
 import {
+  AGGREGATION_SCAN_MAX_THREADS,
+  AGGREGATION_SCAN_PREFERRED_BLOCK_SIZE_IN_BYTES,
   DEFAULT_INTERACTIVE_MAX_RESULT_ROWS,
   getQuerySettings,
   INTERACTIVE_READ_TIME_LIMIT,
 } from "../../../Server/Utils/AnalyticsDatabase/QuerySettingsHelper";
-import { ClickhouseRowsRead } from "../../../Server/Utils/AnalyticsDatabase/ClickhouseReadResult";
+import { PROFILE_FUNCTIONS_MAX_BLOCK_SIZE } from "../../../Server/Utils/Profile/ProfileFunctionsStatement";
 import { Statement } from "../../../Server/Utils/AnalyticsDatabase/Statement";
 import BadDataException from "../../../Types/Exception/BadDataException";
 import { JSONObject } from "../../../Types/JSON";
@@ -21,6 +24,10 @@ import { afterEach, describe, expect, jest, test } from "@jest/globals";
 import type { SpyInstance } from "jest-mock";
 import { findAliasShadows } from "../../Helpers/ClickhouseAliasScan";
 import { decodedQueryParams, echoStatement } from "../../Helpers/StatementEcho";
+import {
+  isProfileFunctionsStatement,
+  profileFunctionRows,
+} from "../../Helpers/ProfileFunctionRows";
 
 /*
  * The Profiles overview's service hot spots, every service in one read
@@ -36,10 +43,15 @@ import { decodedQueryParams, echoStatement } from "../../Helpers/StatementEcho";
  * in another. Each service's answer must be what its own function list read
  * answered.
  *
+ * Each service's stacks are counted into its functions in ClickHouse
+ * (#12518): the read answers only each service's first function by self
+ * time and its own-code leaders.
+ *
  * These tests pin the two statements and the answers, the ClickHouse
- * boundary answering fixture rows. The App suite
- * ProfileServiceHotSpotsClickhouse runs them against a real ClickHouse
- * beside the reads per service.
+ * boundary answering fixture rows (the functions as ClickHouse counts the
+ * stacks: Helpers/ProfileFunctionRows). The App suites
+ * ProfileServiceHotSpotsClickhouse and ProfileFunctionsClickhouse run them
+ * against a real ClickHouse beside the reads per service.
  */
 
 type BuildStatement = (request: FlamegraphRequest) => Statement;
@@ -50,8 +62,11 @@ function builder(name: string): BuildStatement {
   )[name]!.bind(ProfileAggregationService);
 }
 
-const buildServiceStacksQuery: BuildStatement = builder(
-  "buildServiceStacksQuery",
+const buildServiceStacksSelect: BuildStatement = builder(
+  "buildServiceStacksSelect",
+);
+const buildServiceHotSpotsQuery: BuildStatement = builder(
+  "buildServiceHotSpotsQuery",
 );
 const buildServiceWindowTotalsQuery: BuildStatement = builder(
   "buildServiceWindowTotalsQuery",
@@ -98,7 +113,7 @@ interface Passes {
 function passesOf(statement: Statement): Passes {
   const text: string = echoed(statement);
   const shape: RegExpMatchArray | null = text.match(
-    /^SELECT serviceId, stackFrames AS stacktrace, frameTypes, totalValue, sampleCount FROM \( SELECT primaryEntityId AS serviceId, any\(stacktrace\) AS stackFrames, frameTypes, toFloat64\(sum\(value\)\) AS totalValue, count\(\) AS sampleCount FROM ProfileSampleItemV3 WHERE (.+) AND \(primaryEntityId, stacktraceHash\) GLOBAL IN \(SELECT primaryEntityId, stacktraceHash FROM ProfileSampleItemV3 WHERE (.+?) (GROUP BY primaryEntityId, stacktraceHash ORDER BY .*)$/,
+    /^SELECT serviceId, stackFrames AS stacktrace, frameTypes, totalValue, sampleCount, stacktraceHash FROM \( SELECT primaryEntityId AS serviceId, stacktraceHash, any\(stacktrace\) AS stackFrames, frameTypes, toFloat64\(sum\(value\)\) AS totalValue, count\(\) AS sampleCount FROM ProfileSampleItemV3 WHERE (.+) AND \(primaryEntityId, stacktraceHash\) GLOBAL IN \(SELECT primaryEntityId, stacktraceHash FROM ProfileSampleItemV3 WHERE (.+?) (GROUP BY primaryEntityId, stacktraceHash ORDER BY .*)$/,
   );
 
   expect(shape).not.toBeNull();
@@ -122,14 +137,27 @@ function whereOf(statement: Statement): string {
   return match![1]!.trim();
 }
 
-function settingsText(withSerialFormatting: boolean): string {
+function settingsText(): string {
   return getQuerySettings({
     ...INTERACTIVE_READ_TIME_LIMIT,
     tier: "interactive",
     boundScanMemory: true,
-    ...(withSerialFormatting && {
-      additionalSettings: { output_format_parallel_formatting: 0 },
-    }),
+  })
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+// A read that counts stacks into functions: smaller blocks (#12518).
+function functionsSettingsText(): string {
+  return getQuerySettings({
+    ...INTERACTIVE_READ_TIME_LIMIT,
+    tier: "interactive",
+    additionalSettings: {
+      max_block_size: PROFILE_FUNCTIONS_MAX_BLOCK_SIZE,
+      preferred_block_size_bytes:
+        AGGREGATION_SCAN_PREFERRED_BLOCK_SIZE_IN_BYTES,
+      max_threads: AGGREGATION_SCAN_MAX_THREADS,
+    },
   })
     .replace(/\s+/g, " ")
     .trim();
@@ -191,19 +219,47 @@ afterEach(() => {
 describe("the services' stacks statement", () => {
   test("ranks each service's stacks by hash and keeps each service's heaviest 10,000", () => {
     const passes: Passes = passesOf(
-      buildServiceStacksQuery(filters[0]!.request),
+      buildServiceStacksSelect(filters[0]!.request),
     );
 
     expect(passes.outer).toBe(
-      "SELECT serviceId, stackFrames AS stacktrace, frameTypes, totalValue, sampleCount",
+      "SELECT serviceId, stackFrames AS stacktrace, frameTypes, totalValue, sampleCount, stacktraceHash",
     );
+    // Stacks of the same value kept, and met, by their hash, then their frame types.
     expect(passes.tail).toBe(
-      `GROUP BY primaryEntityId, stacktraceHash ORDER BY toFloat64(sum(value)) DESC LIMIT _CAST(10000, 'Int32') BY primaryEntityId) GROUP BY primaryEntityId, stacktraceHash, frameTypes ) ORDER BY totalValue DESC LIMIT _CAST(10000, 'Int32') BY serviceId ${settingsText(true)}`,
+      "GROUP BY primaryEntityId, stacktraceHash ORDER BY toFloat64(sum(value)) DESC, stacktraceHash ASC LIMIT _CAST(10000, 'Int32') BY primaryEntityId) GROUP BY primaryEntityId, stacktraceHash, frameTypes ) ORDER BY totalValue DESC, stacktraceHash ASC, frameTypes ASC LIMIT _CAST(10000, 'Int32') BY serviceId",
+    );
+  });
+
+  test("is counted into each service's functions, its stacks apart from every other service's", () => {
+    const request: FlamegraphRequest = filters[0]!.request;
+    const text: string = echoed(buildServiceHotSpotsQuery(request));
+
+    // The services' stacks, read as they are read for nothing else.
+    expect(text).toContain(
+      ` FROM ( ${echoed(buildServiceStacksSelect(request))})`,
+    );
+    // Each service's stacks ranked, and its functions grouped and sorted, apart.
+    expect(text).toContain(
+      "row_number() OVER (PARTITION BY serviceId ORDER BY totalValue DESC, stacktraceHash ASC, frameTypes ASC) AS stackRank, count() OVER (PARTITION BY serviceId) AS stackCount",
+    );
+    expect(text).toContain("GROUP BY serviceId, functionKey");
+    expect(text).toContain(
+      "row_number() OVER (PARTITION BY serviceId ORDER BY selfValue DESC, firstSeen ASC) AS sortRank",
+    );
+    // Each service's first function by self time, and its ten own-code leaders.
+    expect(text).toContain(
+      "WHERE sortRank <= _CAST(1, 'Int32') OR (ownValue > 0 AND ownRank <= _CAST(10, 'Int32')) ORDER BY serviceId, sortRank SETTINGS ",
+    );
+    expect(text.endsWith(functionsSettingsText())).toBe(true);
+    expect(text.match(/ SETTINGS /g)).toHaveLength(1);
+    expect(findAliasShadows(buildServiceHotSpotsQuery(request).query)).toEqual(
+      [],
     );
   });
 
   test("no pass groups the samples by their frames, and every pass groups by service", () => {
-    const text: string = echoed(buildServiceStacksQuery(filters[0]!.request));
+    const text: string = echoed(buildServiceStacksSelect(filters[0]!.request));
 
     expect(text).not.toMatch(/GROUP BY[^)]*\bstacktrace\b/);
     expect(text.match(/GROUP BY /g)).toHaveLength(2);
@@ -218,7 +274,7 @@ describe("the services' stacks statement", () => {
   test.each(filters)(
     "both passes read the samples each service's own function list reads: $name",
     ({ request }: { request: FlamegraphRequest }) => {
-      const passes: Passes = passesOf(buildServiceStacksQuery(request));
+      const passes: Passes = passesOf(buildServiceStacksSelect(request));
 
       expect(passes.firstWhere).toBe(passes.secondWhere);
       // The function list's own read of the same services, filter for filter.
@@ -233,7 +289,7 @@ describe("the services' stacks statement", () => {
   );
 
   test("both passes keep to the services asked for", () => {
-    const statement: Statement = buildServiceStacksQuery(filters[2]!.request);
+    const statement: Statement = buildServiceStacksSelect(filters[2]!.request);
     const passes: Passes = passesOf(statement);
 
     for (const where of [passes.firstWhere, passes.secondWhere]) {
@@ -247,7 +303,7 @@ describe("the services' stacks statement", () => {
   });
 
   test("names the service by a name no column has, and reads no alias in place of a column", () => {
-    const statement: Statement = buildServiceStacksQuery(filters[0]!.request);
+    const statement: Statement = buildServiceStacksSelect(filters[0]!.request);
     const text: string = echoed(statement);
 
     expect(findAliasShadows(statement.query)).toEqual([]);
@@ -260,7 +316,7 @@ describe("the services' stacks statement", () => {
   });
 
   test("reads the project's own samples table, in both passes", () => {
-    const statement: Statement = buildServiceStacksQuery(filters[0]!.request);
+    const statement: Statement = buildServiceStacksSelect(filters[0]!.request);
     const values: Array<unknown> = Object.values(decodedQueryParams(statement));
 
     expect(
@@ -306,7 +362,7 @@ describe("the services' window totals statement", () => {
       expect(whereOf(statement)).toBe(
         whereOf(buildWindowTotalQuery(request)).trim(),
       );
-      expect(text.endsWith(settingsText(false))).toBe(true);
+      expect(text.endsWith(settingsText())).toBe(true);
       expect(findAliasShadows(statement.query)).toEqual([]);
     },
   );
@@ -436,33 +492,26 @@ function resultOf(rows: Array<JSONObject>): Results {
 }
 
 interface Sent {
-  streamed: Array<Statement>;
-  executed: Array<Statement>;
+  functions: Array<Statement>;
+  totals: Array<Statement>;
 }
 
-// The one read's boundary: the stacks streamed, the totals answered whole.
+/*
+ * The one read's boundary: every service's stacks, counted into each
+ * service's functions as ClickHouse counts them, and the totals.
+ */
 function stubOneRead(rows: Array<JSONObject>, totals: Array<JSONObject>): Sent {
-  const sent: Sent = { streamed: [], executed: [] };
-
-  jest
-    .spyOn(ProfileSampleDatabaseService, "readRowsAsTheyArrive")
-    .mockImplementation((async (data: {
-      statement: Statement;
-      onRow: (row: JSONObject) => void;
-    }): Promise<ClickhouseRowsRead> => {
-      sent.streamed.push(data.statement);
-
-      for (const row of rows) {
-        data.onRow(row);
-      }
-
-      return { columns: [], rowCount: rows.length };
-    }) as never);
+  const sent: Sent = { functions: [], totals: [] };
 
   jest
     .spyOn(ProfileSampleDatabaseService, "executeQuery")
     .mockImplementation((async (statement: Statement): Promise<Results> => {
-      sent.executed.push(statement);
+      if (isProfileFunctionsStatement(statement)) {
+        sent.functions.push(statement);
+        return resultOf(profileFunctionRows(statement, rows));
+      }
+
+      sent.totals.push(statement);
       return resultOf(totals);
     }) as never);
 
@@ -511,7 +560,7 @@ async function functionListOf(serviceId: string): Promise<FunctionListResult> {
           ]);
         }
 
-        return resultOf(fixture.stacks);
+        return resultOf(profileFunctionRows(statement, fixture.stacks));
       }) as never);
 
   try {
@@ -577,7 +626,7 @@ describe("ProfileAggregationService.getServiceHotSpots", () => {
   });
 
   test.each([1, 2, PROFILE_SERVICE_HOT_SPOTS_MAX_SERVICES])(
-    "%i service(s): two statements, the stacks streamed and the totals read whole",
+    "%i service(s): two statements, the functions counted in ClickHouse and the totals",
     async (count: number) => {
       const services: Array<string> = [
         CHECKOUT,
@@ -593,12 +642,15 @@ describe("ProfileAggregationService.getServiceHotSpots", () => {
       const answers: Array<ServiceHotSpotsItem> =
         await ProfileAggregationService.getServiceHotSpots(request(services));
 
-      expect(sent.streamed).toHaveLength(1);
-      expect(sent.executed).toHaveLength(1);
-      expect(sent.streamed[0]!.query).toContain(
+      expect(sent.functions).toHaveLength(1);
+      expect(sent.totals).toHaveLength(1);
+      expect(sent.functions[0]!.query).toContain(
         "(primaryEntityId, stacktraceHash) GLOBAL IN",
       );
-      expect(sent.executed[0]!.query).toContain("AS windowTotal");
+      expect(sent.functions[0]!.query).toContain(
+        "GROUP BY serviceId, functionKey",
+      );
+      expect(sent.totals[0]!.query).toContain("AS windowTotal");
       expect(
         answers.map((answer: ServiceHotSpotsItem): string => {
           return answer.serviceId;
@@ -606,7 +658,7 @@ describe("ProfileAggregationService.getServiceHotSpots", () => {
       ).toEqual(services);
 
       // Both statements keep to the services asked for.
-      for (const statement of [sent.streamed[0]!, sent.executed[0]!]) {
+      for (const statement of [sent.functions[0]!, sent.totals[0]!]) {
         expect(Object.values(decodedQueryParams(statement))).toContainEqual(
           services,
         );
@@ -624,7 +676,7 @@ describe("ProfileAggregationService.getServiceHotSpots", () => {
       }),
     );
 
-    for (const statement of [sent.streamed[0]!, sent.executed[0]!]) {
+    for (const statement of [sent.functions[0]!, sent.totals[0]!]) {
       const text: string = echoed(statement);
 
       expect(text).toContain(
@@ -683,8 +735,8 @@ describe("ProfileAggregationService.getServiceHotSpots", () => {
     await expect(
       ProfileAggregationService.getServiceHotSpots(request(services)),
     ).rejects.toBeInstanceOf(BadDataException);
-    expect(sent.streamed).toHaveLength(0);
-    expect(sent.executed).toHaveLength(0);
+    expect(sent.functions).toHaveLength(0);
+    expect(sent.totals).toHaveLength(0);
   });
 
   test("no service: no answer, and nothing read", async () => {
@@ -693,8 +745,8 @@ describe("ProfileAggregationService.getServiceHotSpots", () => {
     expect(
       await ProfileAggregationService.getServiceHotSpots(request([])),
     ).toEqual([]);
-    expect(sent.streamed).toHaveLength(0);
-    expect(sent.executed).toHaveLength(0);
+    expect(sent.functions).toHaveLength(0);
+    expect(sent.totals).toHaveLength(0);
   });
 
   test("a service asked for twice is read and answered once", async () => {
@@ -707,9 +759,9 @@ describe("ProfileAggregationService.getServiceHotSpots", () => {
 
     expect(answers).toHaveLength(1);
     expect(answers[0]!.functions[0]!.selfValue).toBe(500);
-    expect(Object.values(decodedQueryParams(sent.streamed[0]!))).toContainEqual(
-      [SEARCH],
-    );
+    expect(
+      Object.values(decodedQueryParams(sent.functions[0]!)),
+    ).toContainEqual([SEARCH]);
   });
 
   test("a row of a service not asked for counts toward none", async () => {
@@ -732,13 +784,16 @@ describe("ProfileAggregationService.getServiceHotSpots", () => {
     ).toBe(false);
   });
 
-  test("a stacks read that fails fails the read", async () => {
-    jest
-      .spyOn(ProfileSampleDatabaseService, "readRowsAsTheyArrive")
-      .mockRejectedValue(new Error("Code: 159. TIMEOUT_EXCEEDED") as never);
+  test("a functions read that fails fails the read", async () => {
     jest
       .spyOn(ProfileSampleDatabaseService, "executeQuery")
-      .mockResolvedValue(resultOf([]) as never);
+      .mockImplementation((async (statement: Statement): Promise<Results> => {
+        if (isProfileFunctionsStatement(statement)) {
+          throw new Error("Code: 159. TIMEOUT_EXCEEDED");
+        }
+
+        return resultOf([]);
+      }) as never);
 
     await expect(
       ProfileAggregationService.getServiceHotSpots(request([CHECKOUT])),
@@ -746,21 +801,112 @@ describe("ProfileAggregationService.getServiceHotSpots", () => {
   });
 
   /*
-   * The most rows the read returns - each service's stacks up to the
-   * function list's cut - stay under what an interactive read may return,
-   * so a busy window is answered, never refused for its size.
+   * The most rows the read returns - each service's first function and its
+   * ten own-code leaders - stay far under what an interactive read may
+   * return, however many stacks each service keeps (10,000).
    */
-  test("the most services it answers, each at the cut, fit in what an interactive read may return", () => {
+  test("the most services it answers return at most each one's first function and ten leaders", () => {
     const passes: Passes = passesOf(
-      buildServiceStacksQuery(filters[1]!.request),
+      buildServiceStacksSelect(filters[1]!.request),
     );
     const cut: number = Number(
-      /LIMIT _CAST\((\d+), 'Int32'\) BY serviceId/.exec(passes.tail)![1],
+      passes.tail.match(/LIMIT _CAST\((\d+), 'Int32'\) BY serviceId/)![1],
     );
+    const text: string = echoed(buildServiceHotSpotsQuery(filters[1]!.request));
 
     expect(cut).toBe(10000);
-    expect(PROFILE_SERVICE_HOT_SPOTS_MAX_SERVICES * cut).toBeLessThanOrEqual(
-      DEFAULT_INTERACTIVE_MAX_RESULT_ROWS,
+    expect(text).toContain(
+      "WHERE sortRank <= _CAST(1, 'Int32') OR (ownValue > 0 AND ownRank <= _CAST(10, 'Int32'))",
     );
+    expect(
+      PROFILE_SERVICE_HOT_SPOTS_MAX_SERVICES *
+        (1 + FUNCTION_LIST_OWN_CODE_LEADERS),
+    ).toBeLessThanOrEqual(DEFAULT_INTERACTIVE_MAX_RESULT_ROWS);
+  });
+
+  test("each service's rows are read whatever order they come in, and its truncation from the stacks it kept", async () => {
+    jest
+      .spyOn(ProfileSampleDatabaseService, "executeQuery")
+      .mockImplementation((async (statement: Statement): Promise<Results> => {
+        if (!isProfileFunctionsStatement(statement)) {
+          return resultOf(totalsOf([CHECKOUT, SEARCH]));
+        }
+
+        // A leader before the first function, and the services interleaved.
+        return resultOf([
+          {
+            serviceId: SEARCH,
+            functionName: "leader",
+            fileName: "/app/src/leader.go",
+            lineNumber: 4,
+            frameType: "go",
+            selfValue: 1,
+            totalValue: 9,
+            sampleCount: "3",
+            ownValue: 9,
+            sortRank: "7",
+            ownRank: "1",
+            keptStacks: "10000",
+          },
+          {
+            serviceId: CHECKOUT,
+            functionName: "first",
+            fileName: "",
+            lineNumber: 0,
+            frameType: "native",
+            selfValue: 50,
+            totalValue: 50,
+            sampleCount: "5",
+            ownValue: 0,
+            sortRank: "1",
+            ownRank: "2",
+            keptStacks: "12",
+          },
+          {
+            serviceId: SEARCH,
+            functionName: "busiest",
+            fileName: "/app/src/busiest.go",
+            lineNumber: 8,
+            frameType: "go",
+            selfValue: 20,
+            totalValue: 20,
+            sampleCount: "2",
+            ownValue: 0,
+            sortRank: "1",
+            ownRank: "3",
+            keptStacks: "10000",
+          },
+        ]);
+      }) as never);
+
+    const answers: Array<ServiceHotSpotsItem> =
+      await ProfileAggregationService.getServiceHotSpots(
+        request([CHECKOUT, SEARCH]),
+      );
+
+    expect(answers[0]).toEqual({
+      serviceId: CHECKOUT,
+      functions: [
+        {
+          functionName: "first",
+          fileName: "",
+          lineNumber: 0,
+          frameType: "native",
+          selfValue: 50,
+          totalValue: 50,
+          sampleCount: 5,
+          ownValue: 0,
+        },
+      ],
+      windowTotal: 1200,
+      windowSampleCount: 120,
+      truncated: false,
+    });
+    expect(
+      answers[1]!.functions.map((item: { functionName: string }) => {
+        return item.functionName;
+      }),
+    ).toEqual(["busiest", "leader"]);
+    expect(answers[1]!.truncated).toBe(true);
   });
 });

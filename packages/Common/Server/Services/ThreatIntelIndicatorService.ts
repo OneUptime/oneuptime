@@ -159,8 +159,15 @@ export function chunkLookupValues(
   return chunks;
 }
 
-// How long a project's range lengths are remembered between lookups.
-export const RANGE_PREFIX_LENGTHS_CACHE_TTL_IN_MS: number = 60 * 1000;
+/*
+ * How long the lengths of a project's ranges, or of a feed's, are
+ * remembered: by the enricher's lookups of a batch's addresses and by the
+ * checks. Every write of a range starts a new generation of them
+ * (ThreatIntelIndicatorService.generations), in every process, so this
+ * only bounds how long lengths kept while Redis could not be reached are
+ * served (#12504).
+ */
+export const RANGE_PREFIX_LENGTHS_CACHE_TTL_IN_MS: number = 10 * 60 * 1000;
 
 /*
  * The most values one check looks up among its feed's indicators (#12239):
@@ -174,15 +181,6 @@ export const RANGE_PREFIX_LENGTHS_CACHE_TTL_IN_MS: number = 60 * 1000;
 export const MATCH_WINDOW_MAX_LOOKUP_VALUES: number = 50000;
 export const MATCH_WINDOW_MAX_LOOKUP_BYTES: number =
   16 * LOOKUP_VALUES_MAX_BYTES;
-
-/*
- * How long a check remembers the lengths of its feed's ranges. Every write
- * of a range starts a new generation of them
- * (ThreatIntelIndicatorService.generations), in every process, so this
- * only bounds how long lengths kept while Redis could not be reached are
- * served.
- */
-export const FEED_RANGE_PREFIX_LENGTHS_CACHE_TTL_IN_MS: number = 10 * 60 * 1000;
 
 // The key a project's range lengths are kept under, however its id is written.
 function getRangeLengthsKey(projectId: ObjectID | string): string {
@@ -446,12 +444,13 @@ function appendActiveHavingClause(statement: Statement, now: Date): void {
 
 export class ThreatIntelIndicatorService extends AnalyticsDatabaseService<ThreatIntelIndicator> {
   /*
-   * Generations of the range lengths the checks remember, by project
-   * (#12239): one for the process, whatever instances of the service there
-   * are. Every write of a range (insertJsonRows) starts a new one, once the
-   * range is stored: here at once, and in every other process through Redis
-   * within a second. So a range of a length its feed never had before is
-   * matched from the next check on, as when every check read the lengths
+   * Generations of the range lengths the checks (#12239) and the enricher's
+   * lookups (#12504) remember, by project: one for the process, whatever
+   * instances of the service there are. Every write of a range
+   * (insertJsonRows) starts a new one, once the range is stored: here at
+   * once, and in every other process through Redis within a second. So a
+   * range of a length its feed never had before is matched from the next
+   * check, and the next batch of events, on - as when each read the lengths
    * afresh.
    */
   private static readonly generations: CacheGenerations = new CacheGenerations({
@@ -464,8 +463,8 @@ export class ThreatIntelIndicatorService extends AnalyticsDatabaseService<Threat
   /*
    * The lengths of the ranges each project's feeds hold, as the lookups
    * last read them (findRangePrefixLengths): a lookup of addresses asks
-   * for the ranges of those lengths alone. Remembered for a minute, and
-   * forgotten by the poller once it writes a project's indicators.
+   * for the ranges of those lengths alone. Kept under their project's
+   * generation (ThreatIntelIndicatorService.generations), as a feed's are.
    */
   private rangePrefixLengthsCache: InMemoryTTLCache<IndicatorRangePrefixLengths> =
     new InMemoryTTLCache<IndicatorRangePrefixLengths>();
@@ -480,11 +479,6 @@ export class ThreatIntelIndicatorService extends AnalyticsDatabaseService<Threat
 
   public constructor(clickhouseDatabase?: ClickhouseDatabase | undefined) {
     super({ modelType: ThreatIntelIndicator, database: clickhouseDatabase });
-  }
-
-  // The poller wrote the project's indicators: its next lookup reads the lengths again.
-  public forgetRangePrefixLengths(projectId: ObjectID): void {
-    this.rangePrefixLengthsCache.delete(projectId.toString());
   }
 
   // Test seam.
@@ -692,13 +686,18 @@ export class ThreatIntelIndicatorService extends AnalyticsDatabaseService<Threat
 
   /*
    * The lengths of the ranges a project's feeds hold, as findRangePrefixLengths
-   * reads them, remembered for RANGE_PREFIX_LENGTHS_CACHE_TTL_IN_MS: the
-   * lookups ask for them with every batch of events.
+   * reads them: the lookups ask for them with every batch of events. Remembered
+   * under the project's generation (ThreatIntelIndicatorService.generations),
+   * read before the lengths are, so every process reads a project's range
+   * rows once each time a range is written (#12504), not once a minute.
    */
   private async getProjectRangePrefixLengths(
     projectId: ObjectID,
   ): Promise<IndicatorRangePrefixLengths> {
-    const key: string = projectId.toString();
+    const project: string = getRangeLengthsKey(projectId);
+    const generation: string =
+      await ThreatIntelIndicatorService.generations.get(project);
+    const key: string = `${project}|${generation}`;
     const cached: IndicatorRangePrefixLengths | undefined =
       this.rangePrefixLengthsCache.get(key);
 
@@ -750,7 +749,7 @@ export class ThreatIntelIndicatorService extends AnalyticsDatabaseService<Threat
     this.feedRangePrefixLengthsCache.set(
       key,
       lengths,
-      FEED_RANGE_PREFIX_LENGTHS_CACHE_TTL_IN_MS,
+      RANGE_PREFIX_LENGTHS_CACHE_TTL_IN_MS,
     );
 
     return lengths;

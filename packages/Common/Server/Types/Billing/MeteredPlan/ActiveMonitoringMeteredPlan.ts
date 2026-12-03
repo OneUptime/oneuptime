@@ -33,11 +33,13 @@ export default class ActiveMonitoringMeteredPlan extends ServerMeteredPlan {
     const count: number = await ActiveMonitorLimit.refreshCount(projectId);
 
     /*
-     * This runs on every monitor create and delete, so each live check here
-     * is a payment-provider read on a request path. Check once, and hand the
-     * answer to the usage write instead of letting it read the same payment
-     * setup again a moment later. The daily report has checked already, for
-     * all of the project's plans, and hands that check in.
+     * This runs after monitors are created or deleted - once for a burst of
+     * them, a little later (ActiveMonitorUsageReportJob, #12372), or at once
+     * where the job could not be queued - so each live check here is a
+     * payment-provider read. Check once, and hand the answer to the usage
+     * write instead of letting it read the same payment setup again a
+     * moment later. The daily report has checked already, for all of the
+     * project's plans, and hands that check in.
      */
     const liveAuthorization: LiveUsageAuthorization | null =
       await PayAsYouGoBillingService.authorizeUsageForReport(

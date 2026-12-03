@@ -2376,11 +2376,18 @@ describe("Billing & Usage", () => {
     const count: string = between(
       service,
       "public async getUniqueTeamMemberCountInProject(",
-      "return [...new Set(memberIds)].length;",
+      "statement: PEOPLE_IN_PROJECT_STATEMENT,",
+    );
+    const people: string = between(
+      service,
+      "export const PEOPLE_IN_PROJECT_STATEMENT: string =",
+      ";",
     );
 
     // Every membership counts, an invitation not accepted yet included.
     expect(count).not.toContain("hasAcceptedInvitation");
+    expect(people).toContain('COUNT(DISTINCT "userId")');
+    expect(people).not.toContain("hasAcceptedInvitation");
     expect(
       between(
         service,
