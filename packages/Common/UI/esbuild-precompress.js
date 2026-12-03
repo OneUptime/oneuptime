@@ -16,7 +16,9 @@
  * gzip level 5 - 21% and 30% smaller. A file of LARGE_FILE_BYTES or more (the
  * Dashboard's translations, 7 to 12 MB each) gets quality 9: quality 11 took
  * 19 seconds for the largest, quality 9 under one, and is still 28% smaller
- * than gzip level 5 (1,881,808 bytes against 2,625,656).
+ * than gzip level 5 (1,881,808 bytes against 2,625,656). So does each part of
+ * something that large the build names (largeFileParts): the shards a
+ * language of the Dashboard loads area by area (#12408).
  *
  * What is compressed: every file of the build's folder, and the files copied
  * beside it (Tailwind's runtime), whose type compresses -
@@ -61,8 +63,16 @@ const LARGE_FILE_BROTLI_QUALITY = 9;
 
 const GZIP_LEVEL = zlib.constants.Z_BEST_COMPRESSION;
 
-function brotliQualityFor(byteLength) {
-  return byteLength >= LARGE_FILE_BYTES
+/*
+ * A part of something large is compressed as the whole would be: a language
+ * the Dashboard loads area by area (#12408) is thousands of small files that
+ * take as long as the language whole. The 2,630 of its 2,755 shards long
+ * enough to compress took 51.5 seconds at BROTLI_QUALITY against 14.5 at
+ * LARGE_FILE_BROTLI_QUALITY, for 9% fewer bytes, where a browser loads a
+ * few of them at a time once.
+ */
+function brotliQualityFor(byteLength, isLargeFilePart) {
+  return isLargeFilePart || byteLength >= LARGE_FILE_BYTES
     ? LARGE_FILE_BROTLI_QUALITY
     : BROTLI_QUALITY;
 }
@@ -75,10 +85,13 @@ const ENCODINGS = [
   {
     encoding: "br",
     suffix: ".br",
-    compress: (bytes, extension) => {
+    compress: (bytes, extension, isLargeFilePart) => {
       return brotliCompress(bytes, {
         params: {
-          [zlib.constants.BROTLI_PARAM_QUALITY]: brotliQualityFor(bytes.length),
+          [zlib.constants.BROTLI_PARAM_QUALITY]: brotliQualityFor(
+            bytes.length,
+            isLargeFilePart,
+          ),
           [zlib.constants.BROTLI_PARAM_MODE]:
             extension === ".wasm"
               ? zlib.constants.BROTLI_MODE_GENERIC
@@ -135,17 +148,21 @@ function listFiles(directory) {
 /*
  * Writes `filePath`'s encodings beside it, those that are smaller than it,
  * and removes any other it had. What it weighs, as it is and as each.
+ * options.isLargeFilePart: it is a part of something large (brotliQualityFor).
  */
-async function precompressFile(filePath) {
+async function precompressFile(filePath, options) {
   const bytes = fs.readFileSync(filePath);
   const extension = path.extname(filePath).toLowerCase();
+  const isLargeFilePart = Boolean(options && options.isLargeFilePart);
   const sizes = { file: filePath, bytes: bytes.length };
   const shouldCompress =
     isCompressible(filePath) && bytes.length >= MINIMUM_BYTES;
 
   for (const { encoding, suffix, compress } of ENCODINGS) {
     const encodedPath = `${filePath}${suffix}`;
-    const encoded = shouldCompress ? await compress(bytes, extension) : null;
+    const encoded = shouldCompress
+      ? await compress(bytes, extension, isLargeFilePart)
+      : null;
 
     if (encoded && encoded.length < bytes.length) {
       fs.writeFileSync(encodedPath, encoded);
@@ -173,11 +190,19 @@ function defaultConcurrency() {
   return Math.max(1, Math.min(threads, cores));
 }
 
-// Each of `filePaths` through precompressFile, largest first, `concurrency` at a time.
+/*
+ * Each of `filePaths` through precompressFile, largest first, `concurrency` at
+ * a time; those of `largeFileParts` as parts of something large.
+ */
 async function precompressFiles(filePaths, options) {
   const concurrency = Math.max(
     1,
     (options && options.concurrency) || defaultConcurrency(),
+  );
+  const largeFileParts = new Set(
+    ((options && options.largeFileParts) || []).map((file) => {
+      return path.resolve(file);
+    }),
   );
   const queue = filePaths
     .map((file) => {
@@ -193,7 +218,13 @@ async function precompressFiles(filePaths, options) {
 
   const work = async () => {
     while (queue.length > 0) {
-      results.push(await precompressFile(queue.shift()));
+      const file = queue.shift();
+
+      results.push(
+        await precompressFile(file, {
+          isLargeFilePart: largeFileParts.has(path.resolve(file)),
+        }),
+      );
     }
   };
 
@@ -210,7 +241,8 @@ function kilobytes(bytes) {
 
 /*
  * The build in `outdir`, and `alsoFiles` (copied beside it), each with its
- * encodings. What it compressed, and a line that says so.
+ * encodings; those of `largeFileParts` (any of them) as parts of something
+ * large. What it compressed, and a line that says so.
  */
 async function precompressBuild(options) {
   const startedAt = Date.now();
