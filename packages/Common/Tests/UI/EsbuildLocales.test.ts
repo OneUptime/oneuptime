@@ -11,6 +11,8 @@ import {
   getRuntimeLocale,
   getSameAsEnglishMarks,
   isLocaleTree,
+  NO_BREAK_SPACES_SET_EXPORT,
+  NO_BREAK_SPACES_SOURCE,
   RUNTIME_LOCALES_PLUGIN_NAME,
   RuntimeLocalesPluginOptions,
   RuntimeLocaleTree,
@@ -19,6 +21,10 @@ import {
   withoutFallbackEntries,
   withoutIdentityEntries,
 } from "../../UI/esbuild-locales";
+import {
+  NoBreakLocaleTree,
+  withNoBreakSpacesInLocale,
+} from "../../Types/NoBreakSpaces";
 import {
   DEFAULT_DASHBOARD_LANGUAGE,
   SUPPORTED_DASHBOARD_LANGUAGE_CODES,
@@ -220,6 +226,23 @@ function treeDifferences(
   }
 
   return differences;
+}
+
+/*
+ * A language's words as the page set them when i18next loaded them, against
+ * English as it ships (Common/Types/NoBreakSpaces): what a build with
+ * setsNoBreakSpaces ships instead (#12409).
+ */
+function asThePageSetsThem(
+  locale: RuntimeLocaleTree,
+  language: string,
+  english: RuntimeLocaleTree,
+): RuntimeLocaleTree {
+  return withNoBreakSpacesInLocale({
+    locale: locale as NoBreakLocaleTree,
+    language,
+    english: english as NoBreakLocaleTree,
+  }) as RuntimeLocaleTree;
 }
 
 describe("withoutIdentityEntries: what en.json ships", () => {
@@ -977,6 +1000,32 @@ describe("getLocaleModule: what the bundle carries of a locale", () => {
   test("an empty locale is an empty object", () => {
     expect(evaluateLocaleModule(getLocaleModule({}))).toEqual({});
   });
+
+  /*
+   * A language whose words the build set as it sets a line says so beside
+   * them (#12409), and the page leaves them as they came; one that does
+   * not is set by the page.
+   */
+  test("says the build set its words when it did, and only then", () => {
+    const marked: string = getLocaleModule(TRICKY, { noBreakSpacesSet: true });
+    const lines: Array<string> = marked.split("\n").filter(Boolean);
+
+    expect(NO_BREAK_SPACES_SET_EXPORT).toBe("noBreakSpacesSet");
+    expect(lines).toEqual([
+      getLocaleModule(TRICKY).trim(),
+      `export const ${NO_BREAK_SPACES_SET_EXPORT} = true;`,
+    ]);
+    expect(evaluateLocaleModule(`${lines[0]}\n`)).toEqual(TRICKY);
+
+    for (const unmarked of [
+      getLocaleModule(TRICKY, { noBreakSpacesSet: false }),
+      getLocaleModule(TRICKY, {}),
+      getLocaleModule(TRICKY),
+    ]) {
+      expect(unmarked).toBe(getLocaleModule(TRICKY));
+      expect(unmarked).not.toContain(NO_BREAK_SPACES_SET_EXPORT);
+    }
+  });
 });
 
 describe("createRuntimeLocalesPlugin", () => {
@@ -1057,6 +1106,14 @@ describe("createRuntimeLocalesPlugin", () => {
       },
       '"shipsWholeLocales" must be true or false when given',
     ],
+    [
+      {
+        localesDirectory: DASHBOARD_LOCALES,
+        fallbackLanguage: "en",
+        setsNoBreakSpaces: "yes",
+      },
+      '"setsNoBreakSpaces" must be true or false when given',
+    ],
   ])("refuses the options %j", (options: unknown, message: string) => {
     expect(() => {
       return createRuntimeLocalesPlugin(options as RuntimeLocalesPluginOptions);
@@ -1071,6 +1128,19 @@ describe("createRuntimeLocalesPlugin", () => {
           localesDirectory: DASHBOARD_LOCALES,
           fallbackLanguage: "en",
           shipsWholeLocales: shipsWholeLocales,
+        }).name,
+      ).toBe(RUNTIME_LOCALES_PLUGIN_NAME);
+    },
+  );
+
+  test.each([true, false, undefined])(
+    "takes setsNoBreakSpaces: %s",
+    (setsNoBreakSpaces: boolean | undefined) => {
+      expect(
+        createRuntimeLocalesPlugin({
+          localesDirectory: DASHBOARD_LOCALES,
+          fallbackLanguage: "en",
+          setsNoBreakSpaces: setsNoBreakSpaces,
         }).name,
       ).toBe(RUNTIME_LOCALES_PLUGIN_NAME);
     },
@@ -1123,16 +1193,27 @@ interface Fixture {
   localesDirectory: string;
   entry: string;
   outdir: string;
+  // The languages the bundle loads lazily: every one but English.
+  lazyCodes: Array<string>;
 }
 
-function makeFixture(): Fixture {
+const FIXTURE_LOCALES: Record<string, RuntimeLocaleTree> = {
+  en: FIXTURE_ENGLISH,
+  de: FIXTURE_GERMAN,
+  ja: FIXTURE_JAPANESE,
+};
+
+function makeFixture(
+  locales: Record<string, RuntimeLocaleTree> = FIXTURE_LOCALES,
+): Fixture {
   const root: string = makeTempDir("oneuptime-runtime-locales-");
   const src: string = path.join(root, "src");
   const localesDirectory: string = path.join(src, "Locales");
 
-  writeJson(path.join(localesDirectory, "en.json"), FIXTURE_ENGLISH);
-  writeJson(path.join(localesDirectory, "de.json"), FIXTURE_GERMAN);
-  writeJson(path.join(localesDirectory, "ja.json"), FIXTURE_JAPANESE);
+  for (const [code, locale] of Object.entries(locales)) {
+    writeJson(path.join(localesDirectory, `${code}.json`), locale);
+  }
+
   writeFile(path.join(localesDirectory, "README.md"), "# Not a locale\n");
 
   // Shaped like a locale, but not in the locales directory.
@@ -1159,6 +1240,14 @@ function makeFixture(): Fixture {
     export const exportsOf = async (code: string): Promise<Array<string>> => {
       return Object.keys(await import(\`../Locales/\${code}.json\`));
     };
+
+    // Whether a lazy locale's module says the build set its words (#12409).
+    export const setByTheBuild = async (code: string): Promise<boolean> => {
+      const imported: { noBreakSpacesSet?: unknown } = await import(
+        \`../Locales/\${code}.json\`
+      );
+      return imported.noBreakSpacesSet === true;
+    };
     `,
   );
 
@@ -1166,10 +1255,14 @@ function makeFixture(): Fixture {
     path.join(src, "Index.ts"),
     `
     import en from "./Locales/en.json";
+    import * as englishModule from "./Locales/en.json";
     import settings from "./Data/settings.json";
     import otherEnglish from "./Other/Locales/en.json";
-    export { exportsOf, load } from "./Utils/Loader";
+    export { exportsOf, load, setByTheBuild } from "./Utils/Loader";
     export const english: unknown = en;
+    export const englishSetByTheBuild: boolean =
+      (englishModule as { noBreakSpacesSet?: unknown }).noBreakSpacesSet ===
+      true;
     export const data: unknown = settings;
     export const other: unknown = otherEnglish;
     `,
@@ -1180,6 +1273,9 @@ function makeFixture(): Fixture {
     localesDirectory,
     entry: path.join(src, "Index.ts"),
     outdir: path.join(root, "out"),
+    lazyCodes: Object.keys(locales).filter((code: string): boolean => {
+      return code !== "en";
+    }),
   };
 }
 
@@ -1192,6 +1288,7 @@ interface FixtureLists {
 // The plugin's other options, beside the lists.
 interface FixtureOptions extends FixtureLists {
   shipsWholeLocales?: boolean;
+  setsNoBreakSpaces?: boolean;
 }
 
 /*
@@ -1247,9 +1344,13 @@ interface FixtureBuild {
   ok: boolean;
   error: string;
   english: unknown;
+  // Whether English's module says the build set its words.
+  englishSetByTheBuild: boolean;
   lazy: Record<string, unknown>;
   // Each lazy locale's module exports, by name.
   exported: Record<string, Array<string>>;
+  // Whether each lazy locale's module says the build set its words.
+  setByTheBuild: Record<string, boolean>;
   data: unknown;
   other: unknown;
   outputs: Array<OutputSummary>;
@@ -1337,17 +1438,21 @@ function buildFixture(
       const bundle = await import(url.pathToFileURL(path.join(outdir, "Index.js")).href);
       const lazy = {};
       const exported = {};
-      for (const code of ["de", "ja"]) {
+      const setByTheBuild = {};
+      for (const code of ${JSON.stringify(fixture.lazyCodes)}) {
         lazy[code] = await bundle.load(code);
         exported[code] = await bundle.exportsOf(code);
+        setByTheBuild[code] = await bundle.setByTheBuild(code);
       }
 
       console.log(JSON.stringify({
         ok: true,
         error: "",
         english: bundle.english,
+        englishSetByTheBuild: bundle.englishSetByTheBuild,
         lazy: lazy,
         exported: exported,
+        setByTheBuild: setByTheBuild,
         data: bundle.data,
         other: bundle.other,
         outputs: summarize(result.metafile, process.cwd()),
@@ -1489,6 +1594,9 @@ describe("bundling a fixture for real", () => {
 
   test("a lazy locale's module exports its locale alone, as its default (#8650)", () => {
     expect(production.exported).toEqual({ de: ["default"], ja: ["default"] });
+    // Without setsNoBreakSpaces, no language says the build set its words.
+    expect(production.setByTheBuild).toEqual({ de: false, ja: false });
+    expect(production.englishSetByTheBuild).toBe(false);
   });
 
   test("a lazy chunk names each key once, and weighs about the words it ships", () => {
@@ -1826,6 +1934,307 @@ describe("bundling a fixture for real", () => {
     },
     BUILD_TIMEOUT_MS,
   );
+});
+
+/*
+ * A frontend whose build sets each language's words as the language sets a
+ * line (setsNoBreakSpaces, #12409): the Dashboard and the Admin Dashboard.
+ * Their pages set every word of a language as i18next loaded it, on every
+ * load; the build sets them once, the same way, and the language's module
+ * says so, so the page leaves them as they came.
+ */
+const SET_ENGLISH: RuntimeLocaleTree = {
+  ...FIXTURE_ENGLISH,
+  uptime: { dayLabel: "{{count}} days" },
+  "Every {{minutes}} min": "Every {{minutes}} min",
+  "{{size}} MB free": "{{size}} MB free",
+  "Note: this cannot be undone.": "Note: this cannot be undone.",
+  "Are you sure?": "Are you sure?",
+};
+
+const SET_LOCALES: Record<string, RuntimeLocaleTree> = {
+  en: SET_ENGLISH,
+  de: {
+    ...FIXTURE_GERMAN,
+    uptime: { dayLabel: "{{count}} Tage" },
+    "Every {{minutes}} min": "Alle {{minutes}} Min.",
+    "{{size}} MB free": "{{size}} MB frei",
+    "Note: this cannot be undone.":
+      "Hinweis: Dies kann nicht rückgängig gemacht werden.",
+    "Are you sure?": "Sind Sie sicher?",
+  },
+  fr: {
+    common: { save: "Enregistrer", Cancel: "Annuler" },
+    menu: { title: "Shared Menu Sentinel" },
+    Save: "Enregistrer",
+    "Loading...": "Chargement...",
+    "Delete {{itemName}}": "Supprimer {{itemName}}",
+    "{{count}} monitors": "{{count}} moniteurs",
+    "{{count}} monitors_one": "{{count}} moniteur",
+    legacyTitle: "Legacy Title Sentinel",
+    IDENTITY_SENTINEL: "IDENTITY_SENTINEL",
+    uptime: { dayLabel: "{{count}} jours" },
+    "Every {{minutes}} min": "Toutes les {{minutes}} min",
+    "{{size}} MB free": "{{size}} Mo libres",
+    "Note: this cannot be undone.": "Remarque : cette action est irréversible.",
+    "Are you sure?": "Êtes-vous sûr ?",
+  },
+  ja: {
+    ...FIXTURE_JAPANESE,
+    "Every {{minutes}} min": "{{minutes}} 分ごと",
+  },
+};
+
+// A language as getRuntimeLocale ships it, unset: what the page was handed.
+function shippedUnset(code: string): RuntimeLocaleTree {
+  return getRuntimeLocale({
+    language: code,
+    fallbackLanguage: "en",
+    locale: SET_LOCALES[code] as RuntimeLocaleTree,
+    fallback: code === "en" ? undefined : SET_ENGLISH,
+  });
+}
+
+describe("a build that sets each language's words as it sets a line (setsNoBreakSpaces)", () => {
+  let built: FixtureBuild;
+
+  beforeAll(() => {
+    built = buildFixture(
+      makeFixture(SET_LOCALES),
+      { NODE_ENV: "production" },
+      { setsNoBreakSpaces: true },
+    );
+  }, BUILD_TIMEOUT_MS);
+
+  test("ships every language but English as the page set it, against English as it ships", () => {
+    expect([built.ok, built.error]).toEqual([true, ""]);
+
+    const english: RuntimeLocaleTree = shippedUnset("en");
+
+    for (const code of ["de", "fr", "ja"]) {
+      expect([
+        code,
+        treeDifferences(
+          built.lazy[code],
+          asThePageSetsThem(shippedUnset(code), code, english),
+        ),
+      ]).toEqual([code, []]);
+    }
+  });
+
+  test("holds each number with its unit, and French's marks with their words", () => {
+    const german: RuntimeLocaleTree = built.lazy["de"] as RuntimeLocaleTree;
+    const french: RuntimeLocaleTree = built.lazy["fr"] as RuntimeLocaleTree;
+
+    expect(german["Every {{minutes}} min"]).toBe("Alle {{minutes}}\u00A0Min.");
+    expect(german["{{size}} MB free"]).toBe("{{size}}\u00A0MB frei");
+    // A nested entry, against English's entry at the same place.
+    expect(german["uptime"]).toEqual({ dayLabel: "{{count}}\u00A0Tage" });
+    // German sets no mark apart; French does.
+    expect(german["Note: this cannot be undone."]).toBe(
+      "Hinweis: Dies kann nicht rückgängig gemacht werden.",
+    );
+    expect(french["Note: this cannot be undone."]).toBe(
+      "Remarque\u00A0: cette action est irréversible.",
+    );
+    expect(french["Are you sure?"]).toBe("Êtes-vous sûr\u202F?");
+    expect(french["{{size}} MB free"]).toBe("{{size}}\u00A0Mo libres");
+  });
+
+  test("leaves English as it ships, and says the build set every other language", () => {
+    expect(built.english).toEqual(shippedUnset("en"));
+    expect(built.englishSetByTheBuild).toBe(false);
+    expect(built.setByTheBuild).toEqual({ de: true, fr: true, ja: true });
+    expect(built.exported).toEqual({
+      de: ["default", NO_BREAK_SPACES_SET_EXPORT],
+      fr: ["default", NO_BREAK_SPACES_SET_EXPORT],
+      ja: ["default", NO_BREAK_SPACES_SET_EXPORT],
+    });
+  });
+
+  test(
+    "a development build sets them too",
+    () => {
+      const development: FixtureBuild = buildFixture(
+        makeFixture(SET_LOCALES),
+        {},
+        { setsNoBreakSpaces: true },
+      );
+
+      expect([development.ok, development.error]).toEqual([true, ""]);
+      expect(development.lazy).toEqual(built.lazy);
+      expect(development.setByTheBuild).toEqual(built.setByTheBuild);
+    },
+    BUILD_TIMEOUT_MS,
+  );
+});
+
+/*
+ * The module the build sets the words with is Common/Types/NoBreakSpaces.ts,
+ * the one the pages imported, compiled for the build's own process: so the
+ * build sets them as the page did, and a change to that module, or to what
+ * it imports, changes what ships, in watch mode too.
+ */
+describe("getNoBreakSpacesSetter: what the build sets a language's words with", () => {
+  interface SetterRun {
+    files: Array<string>;
+    set: RuntimeLocaleTree;
+    sameWhileUnchanged: boolean;
+    first: Record<string, string>;
+    afterChange: Record<string, string>;
+    recompiled: boolean;
+    refused: string;
+    watched: Record<string, Array<string>>;
+  }
+
+  const SAMPLE: RuntimeLocaleTree = {
+    "Every {{minutes}} min": "Toutes les {{minutes}} min",
+    "Note: this cannot be undone.": "Remarque : cette action est irréversible.",
+    uptime: { dayLabel: "{{count}} jours" },
+  };
+  const SAMPLE_ENGLISH: RuntimeLocaleTree = {
+    uptime: { dayLabel: "{{count}} days" },
+  };
+
+  let root: string;
+  let localesDirectory: string;
+  let run: SetterRun;
+
+  beforeAll(() => {
+    root = makeTempDir("oneuptime-no-break-setter-");
+    localesDirectory = makeFixture(SET_LOCALES).localesDirectory;
+
+    // Laid out as Types/NoBreakSpaces.ts is: it imports from Utils.
+    writeFile(
+      path.join(root, "Types", "Setter.ts"),
+      [
+        'import { held } from "../Utils/Held";',
+        "export const withNoBreakSpacesInLocale = (input: {",
+        "  locale: Record<string, string>;",
+        "}): Record<string, string> => {",
+        "  const set: Record<string, string> = {};",
+        "  for (const key of Object.keys(input.locale)) {",
+        "    set[key] = held(input.locale[key] as string);",
+        "  }",
+        "  return set;",
+        "};",
+        "",
+      ].join("\n"),
+    );
+    writeFile(
+      path.join(root, "Utils", "Held.ts"),
+      'export const held = (text: string): string => text.replace(/ /g, "\\u00A0");\n',
+    );
+    writeFile(
+      path.join(root, "Types", "Nothing.ts"),
+      "export const somethingElse: number = 1;\n",
+    );
+
+    const script: string = `
+      const fs = require("fs");
+      const path = require("path");
+      const locales = require(${JSON.stringify(ESBUILD_LOCALES)});
+      const esbuild = require(require.resolve("esbuild", {
+        paths: [${JSON.stringify(UI_DIR)}],
+      }));
+      const root = ${JSON.stringify(root)};
+      const localesDirectory = ${JSON.stringify(localesDirectory)};
+
+      const real = locales.getNoBreakSpacesSetter();
+      const set = real.withNoBreakSpacesInLocale({
+        locale: ${JSON.stringify(SAMPLE)},
+        language: "fr",
+        english: ${JSON.stringify(SAMPLE_ENGLISH)},
+      });
+
+      const source = path.join(root, "Types", "Setter.ts");
+      const first = locales.getNoBreakSpacesSetter({ source: source, esbuild: esbuild });
+      const again = locales.getNoBreakSpacesSetter({ source: source });
+      fs.writeFileSync(
+        path.join(root, "Utils", "Held.ts"),
+        "export const held = (text: string): string => text.toUpperCase();\\n",
+      );
+      const changed = locales.getNoBreakSpacesSetter({ source: source });
+
+      let refused = "";
+      try {
+        locales.getNoBreakSpacesSetter({ source: path.join(root, "Types", "Nothing.ts") });
+      } catch (error) {
+        refused = error.message;
+      }
+
+      // What a locale's build watches, with the option and without it.
+      const watched = {};
+      for (const [name, options] of [["set", { setsNoBreakSpaces: true }], ["plain", {}]]) {
+        let onLoad = null;
+        locales.createRuntimeLocalesPlugin(Object.assign({
+          localesDirectory: localesDirectory,
+          fallbackLanguage: "en",
+        }, options)).setup({
+          esbuild: esbuild,
+          onLoad: function (filter, callback) { onLoad = callback; },
+          onResolve: function () {},
+        });
+        for (const code of ["en", "de"]) {
+          watched[name + " " + code] = onLoad({
+            path: path.join(localesDirectory, code + ".json"),
+          }).watchFiles;
+        }
+      }
+
+      console.log(JSON.stringify({
+        files: real.files,
+        set: set,
+        sameWhileUnchanged: first === again,
+        first: first.withNoBreakSpacesInLocale({ locale: { a: "x y" } }),
+        afterChange: changed.withNoBreakSpacesInLocale({ locale: { a: "x y" } }),
+        recompiled: changed !== first && changed.digest !== first.digest,
+        refused: refused,
+        watched: watched,
+      }));
+    `;
+
+    run = runNode({ script, cwd: root }) as SetterRun;
+  }, BUILD_TIMEOUT_MS);
+
+  test("compiles Common/Types/NoBreakSpaces.ts, which sets the words as the page's import of it does", () => {
+    expect(NO_BREAK_SPACES_SOURCE).toBe(
+      path.resolve(__dirname, "..", "..", "Types", "NoBreakSpaces.ts"),
+    );
+    expect(run.files).toContain(NO_BREAK_SPACES_SOURCE);
+    expect(run.files).toContain(
+      path.resolve(__dirname, "..", "..", "Utils", "RegExpEscape.ts"),
+    );
+    expect(run.set).toEqual(asThePageSetsThem(SAMPLE, "fr", SAMPLE_ENGLISH));
+    expect(run.set).toEqual({
+      "Every {{minutes}} min": "Toutes les {{minutes}}\u00A0min",
+      "Note: this cannot be undone.":
+        "Remarque\u00A0: cette action est irréversible.",
+      uptime: { dayLabel: "{{count}}\u00A0jours" },
+    });
+  });
+
+  test("compiles once while its files are unchanged, and again once one it imports changes", () => {
+    expect(run.sameWhileUnchanged).toBe(true);
+    expect(run.first).toEqual({ a: "x\u00A0y" });
+    expect(run.recompiled).toBe(true);
+    expect(run.afterChange).toEqual({ a: "X Y" });
+  });
+
+  test("refuses a module that exports no withNoBreakSpacesInLocale", () => {
+    expect(run.refused).toBe(
+      `${path.join(root, "Types", "Nothing.ts")} exports no withNoBreakSpacesInLocale.`,
+    );
+  });
+
+  test("a language's build watches that module and what it imports; English's, and a build without the option, do not", () => {
+    const englishFile: string = path.join(localesDirectory, "en.json");
+
+    expect(run.watched["set de"]).toEqual([englishFile, ...run.files]);
+    expect(run.watched["set en"]).toEqual([]);
+    expect(run.watched["plain de"]).toEqual([englishFile]);
+    expect(run.watched["plain en"]).toEqual([]);
+  });
 });
 
 describe("rebuilding in watch mode", () => {
