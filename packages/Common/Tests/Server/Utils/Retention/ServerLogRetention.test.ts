@@ -1,0 +1,144 @@
+import GlobalConfig from "../../../../Models/DatabaseModels/GlobalConfig";
+import GlobalConfigService from "../../../../Server/Services/GlobalConfigService";
+import FindOneByID from "../../../../Server/Types/Database/FindOneByID";
+import ServerLogRetention from "../../../../Server/Utils/Retention/ServerLogRetention";
+import ObjectID from "../../../../Types/ObjectID";
+import {
+  LogRetentionInDays,
+  LogRetentionKind,
+} from "../../../../Types/Retention/LogRetention";
+import { afterEach, describe, expect, jest, test } from "@jest/globals";
+import type { SpyInstance } from "jest-mock";
+
+/*
+ * HOW LONG THIS SERVER KEEPS ITS NOTIFICATION AND RUN LOGS, AS A RUN OF THE
+ * PURGE READS IT (issue #12202): the two lengths a master admin set, read
+ * from the server's one GlobalConfig row as OneUptime, and nothing else. A
+ * server with no row yet, an empty length, or one that is no number of days
+ * keeps every log of its kind; a length under the kind's shortest choice -
+ * written straight to the database - deletes no more than that choice.
+ */
+
+function storedConfig(values: Record<string, unknown>): GlobalConfig {
+  const config: GlobalConfig = new GlobalConfig();
+
+  for (const [column, value] of Object.entries(values)) {
+    config.setColumnValue(column, value);
+  }
+
+  return config;
+}
+
+function readFrom(
+  config: GlobalConfig | null,
+): SpyInstance<typeof GlobalConfigService.findOneById> {
+  return jest
+    .spyOn(GlobalConfigService, "findOneById")
+    .mockResolvedValue(config);
+}
+
+afterEach(() => {
+  jest.restoreAllMocks();
+});
+
+describe("ServerLogRetention.read", () => {
+  test("reads the two lengths from the server's settings, as OneUptime, and nothing else", async () => {
+    const find: SpyInstance<typeof GlobalConfigService.findOneById> = readFrom(
+      storedConfig({
+        notificationLogRetentionInDays: 30,
+        runLogRetentionInDays: 90,
+      }),
+    );
+
+    expect(await ServerLogRetention.read()).toEqual({
+      [LogRetentionKind.NotificationLogs]: 30,
+      [LogRetentionKind.RunLogs]: 90,
+    });
+
+    expect(find).toHaveBeenCalledTimes(1);
+
+    const request: FindOneByID<GlobalConfig> = find.mock.calls[0]![0];
+
+    expect(request.id.toString()).toBe(ObjectID.getZeroObjectID().toString());
+    expect(request.select).toEqual({
+      notificationLogRetentionInDays: true,
+      runLogRetentionInDays: true,
+    });
+    expect(request.props).toEqual({ isRoot: true });
+  });
+
+  test("each length a master admin picks is read as itself", async () => {
+    readFrom(
+      storedConfig({
+        notificationLogRetentionInDays: 365,
+        runLogRetentionInDays: 1095,
+      }),
+    );
+
+    expect(await ServerLogRetention.read()).toEqual({
+      [LogRetentionKind.NotificationLogs]: 365,
+      [LogRetentionKind.RunLogs]: 1095,
+    });
+  });
+
+  test("a server with no settings yet keeps every log", async () => {
+    readFrom(null);
+
+    const lengths: LogRetentionInDays = await ServerLogRetention.read();
+
+    expect(lengths).toEqual({
+      [LogRetentionKind.NotificationLogs]: 0,
+      [LogRetentionKind.RunLogs]: 0,
+    });
+  });
+
+  test("Forever (empty) keeps every log of its kind, and only of its kind", async () => {
+    readFrom(
+      storedConfig({
+        notificationLogRetentionInDays: null,
+        runLogRetentionInDays: 180,
+      }),
+    );
+
+    expect(await ServerLogRetention.read()).toEqual({
+      [LogRetentionKind.NotificationLogs]: 0,
+      [LogRetentionKind.RunLogs]: 180,
+    });
+  });
+
+  test("a length that is no number of days keeps every log", async () => {
+    readFrom(
+      storedConfig({
+        notificationLogRetentionInDays: -5,
+        runLogRetentionInDays: "forever",
+      }),
+    );
+
+    expect(await ServerLogRetention.read()).toEqual({
+      [LogRetentionKind.NotificationLogs]: 0,
+      [LogRetentionKind.RunLogs]: 0,
+    });
+  });
+
+  test("a length under the shortest choice, written straight to the database, deletes no more than that choice", async () => {
+    readFrom(
+      storedConfig({
+        notificationLogRetentionInDays: 1,
+        runLogRetentionInDays: 7,
+      }),
+    );
+
+    expect(await ServerLogRetention.read()).toEqual({
+      [LogRetentionKind.NotificationLogs]: 7,
+      [LogRetentionKind.RunLogs]: 90,
+    });
+  });
+
+  test("a read that fails is the caller's to handle", async () => {
+    jest
+      .spyOn(GlobalConfigService, "findOneById")
+      .mockRejectedValue(new Error("connection reset"));
+
+    await expect(ServerLogRetention.read()).rejects.toThrow("connection reset");
+  });
+});

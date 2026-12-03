@@ -100,6 +100,11 @@ import {
   readResolvedRecordRetentionMaximumInDays,
   toResolvedRecordRetentionServerValue,
 } from "../../Types/Retention/ResolvedRecordRetention";
+import {
+  LOG_RETENTION_POLICIES,
+  getLogRetentionProblem,
+  toLogRetentionServerValue,
+} from "../../Types/Retention/LogRetention";
 import HashedString from "../../Types/HashedString";
 import { MasterApiKeyState } from "../../Types/MasterApiKey/MasterApiKeyAnswer";
 import MasterApiKey from "../Utils/MasterApiKey";
@@ -696,6 +701,32 @@ export class Service extends DatabaseService<Model> {
       ) {
         data[limit.defaultColumn] = maximumInDays;
       }
+    }
+  }
+
+  /*
+   * How long a self-hosted server keeps its notification logs and its run
+   * logs (issue #12202, Types/Retention/LogRetention): each one of its kind's
+   * choices, or empty (null, "" or 0) to keep every log of the kind, stored
+   * as null. Any other number is refused: a typo must never delete more than
+   * was meant. A write that names neither is not judged on them.
+   */
+  public static applyLogRetentionRules(data: Record<string, unknown>): void {
+    for (const policy of LOG_RETENTION_POLICIES) {
+      if (data[policy.column] === undefined) {
+        continue;
+      }
+
+      const problem: string | null = getLogRetentionProblem(
+        policy,
+        data[policy.column],
+      );
+
+      if (problem) {
+        throw new BadDataException(problem);
+      }
+
+      data[policy.column] = toLogRetentionServerValue(data[policy.column]);
     }
   }
 
@@ -2458,6 +2489,9 @@ export class Service extends DatabaseService<Model> {
       createBy.data as unknown as Record<string, unknown>,
       {},
     );
+    Service.applyLogRetentionRules(
+      createBy.data as unknown as Record<string, unknown>,
+    );
     Service.applyAmazonSesAuthenticationRules(
       createBy.data as unknown as Record<string, unknown>,
     );
@@ -2520,6 +2554,9 @@ export class Service extends DatabaseService<Model> {
     );
     await this.applyResolvedRecordRetentionLimitRulesOnUpdate(updateBy);
     await this.applyTelemetryRetentionLimitRulesOnUpdate(updateBy);
+    Service.applyLogRetentionRules(
+      updateBy.data as unknown as Record<string, unknown>,
+    );
     await this.prepareCallAndSmsGateway(updateBy);
 
     if (updateBy.data.telegramWebhookSecretToken !== undefined) {

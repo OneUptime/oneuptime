@@ -1,6 +1,7 @@
 import PageMap from "../../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 import DashboardSideMenu from "../SideMenu";
+import LogRetentionCard from "./LogRetentionCard";
 import ResolvedRecordRetentionLimitsCard from "./ResolvedRecordRetentionLimitsCard";
 import {
   ALERT_RETENTION_LIMITS_COPY,
@@ -64,6 +65,13 @@ const Settings: FunctionComponent = (): ReactElement => {
         copy={INCIDENT_RETENTION_LIMITS_COPY}
       />
       <ResolvedRecordRetentionLimitsCard copy={ALERT_RETENTION_LIMITS_COPY} />
+
+      {/*
+       * How long this server keeps its notification and run logs (issue
+       * #12202), the busiest tables of its database: beside the resolved
+       * records, as the other half of what grows it. Not on OneUptime Cloud.
+       */}
+      <LogRetentionCard />
 
       <CardModelDetail<GlobalConfig>
         name="Telemetry Data Retention Limits"

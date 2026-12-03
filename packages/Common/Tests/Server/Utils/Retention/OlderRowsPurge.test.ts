@@ -15,6 +15,10 @@ import DeleteBy from "../../../../Server/Types/Database/DeleteBy";
 import Query from "../../../../Server/Types/Database/Query";
 import QueryHelper from "../../../../Server/Types/Database/QueryHelper";
 import OnCallDutyPolicyStatus from "../../../../Types/OnCallDutyPolicy/OnCallDutyPolicyStatus";
+import {
+  LOG_RETENTION_POLICIES,
+  LogRetentionKind,
+} from "../../../../Types/Retention/LogRetention";
 import WorkflowStatus from "../../../../Types/Workflow/WorkflowStatus";
 import JobDeadline from "../../../../Server/Utils/JobDeadline";
 import logger from "../../../../Server/Utils/Logger";
@@ -687,7 +691,248 @@ describe("a run", () => {
 });
 
 /*
- * ROWS STILL IN FLIGHT STAY, HOWEVER OLD: a table that says
+ * A SELF-HOSTED SERVER'S OWN LENGTHS FOR ITS LOGS (issue #12202): a log table
+ * that says which kind it holds (hardDeleteItemsOlderThanServerLogRetention)
+ * and has no window of its own is purged by the length the job hands the run
+ * for its kind; a window of its own - OneUptime Cloud's - wins; no length, or
+ * 0, keeps every log; a table of no kind is never purged by a length.
+ */
+describe("a self-hosted server's lengths for its logs", () => {
+  // A log table of `kind` with no window of its own, as on a self-hosted server.
+  const logTable: (
+    kind: LogRetentionKind,
+    options?: Parameters<typeof fakeService>[0],
+  ) => FakeService = (
+    kind: LogRetentionKind,
+    options: Parameters<typeof fakeService>[0] = {},
+  ): FakeService => {
+    const service: FakeService = fakeService({
+      model: WhatsAppLog as unknown as { new (): BaseModel },
+      ...options,
+    });
+    service.hardDeleteItemsOlderThanServerLogRetention(kind, "createdAt");
+    return service;
+  };
+
+  test("a log table with no window keeps its rows until the run has a length for its kind", () => {
+    const service: FakeService = logTable(LogRetentionKind.NotificationLogs);
+
+    expect(service.serverLogRetention).toEqual({
+      kind: LogRetentionKind.NotificationLogs,
+      columnName: "createdAt",
+    });
+    expect(OlderRowsPurge.isPurged(service)).toBe(false);
+    expect(OlderRowsPurge.isPurged(service, {})).toBe(false);
+    expect(
+      OlderRowsPurge.getWindow(service, {
+        [LogRetentionKind.NotificationLogs]: 30,
+      }),
+    ).toEqual({ columnName: "createdAt", days: 30 });
+  });
+
+  test.each([0, -7, Number.NaN, Number.POSITIVE_INFINITY, undefined])(
+    "a length of %p keeps every log of its kind",
+    (days: number | undefined) => {
+      const service: FakeService = logTable(LogRetentionKind.RunLogs);
+
+      expect(
+        OlderRowsPurge.isPurged(service, {
+          [LogRetentionKind.RunLogs]: days as number,
+        }),
+      ).toBe(false);
+    },
+  );
+
+  test("a length is for its own kind only", () => {
+    const runLogs: FakeService = logTable(LogRetentionKind.RunLogs);
+
+    expect(
+      OlderRowsPurge.isPurged(runLogs, {
+        [LogRetentionKind.NotificationLogs]: 7,
+      }),
+    ).toBe(false);
+    expect(
+      OlderRowsPurge.getWindow(runLogs, {
+        [LogRetentionKind.NotificationLogs]: 7,
+        [LogRetentionKind.RunLogs]: 90,
+      }),
+    ).toEqual({ columnName: "createdAt", days: 90 });
+  });
+
+  test("a window of the service's own - OneUptime Cloud's - wins over the server's length", () => {
+    const cloud: FakeService = logTable(LogRetentionKind.NotificationLogs, {
+      column: "createdAt",
+      days: 3,
+    });
+
+    expect(
+      OlderRowsPurge.getWindow(cloud, {
+        [LogRetentionKind.NotificationLogs]: 30,
+      }),
+    ).toEqual({ columnName: "createdAt", days: 3 });
+    expect(OlderRowsPurge.getWindow(cloud)).toEqual({
+      columnName: "createdAt",
+      days: 3,
+    });
+  });
+
+  test("a table of no kind is never purged by a length", () => {
+    const rules: FakeService = fakeService({});
+
+    expect(
+      OlderRowsPurge.isPurged(rules, {
+        [LogRetentionKind.NotificationLogs]: 7,
+        [LogRetentionKind.RunLogs]: 90,
+      }),
+    ).toBe(false);
+  });
+
+  test("a batch asks for the logs older than the server's length, as OneUptime, 1000 at most", async () => {
+    const service: FakeService = logTable(LogRetentionKind.NotificationLogs, {
+      answers: [12],
+    });
+
+    expect(
+      await OlderRowsPurge.purgeBatch(service, {
+        [LogRetentionKind.NotificationLogs]: 30,
+      }),
+    ).toBe(12);
+
+    const request: DeleteBy<BaseModel> = requestOf(service);
+
+    expect(Object.keys(request.query)).toEqual(["createdAt"]);
+    expect(cutoffOf(request, "createdAt")).toEqual(
+      new Date(START.getTime() - 30 * DAY_MS),
+    );
+    expect(request.props.isRoot).toBe(true);
+    expect(request.limit).toBe(OLDER_ROWS_PURGE_BATCH_SIZE);
+    expect(request.skip).toBe(0);
+    expect(request.unordered).toBe(true);
+    expect(
+      OlderRowsPurge.getCutoff(service, {
+        [LogRetentionKind.NotificationLogs]: 30,
+      }),
+    ).toEqual(new Date(START.getTime() - 30 * DAY_MS));
+  });
+
+  /*
+   * Regression: a batch of a table with no window used to be cut off at
+   * now - 0 days, every row of the table. None is sent now.
+   */
+  test("a batch of a table that keeps its rows deletes nothing, and asks for nothing", async () => {
+    const service: FakeService = logTable(LogRetentionKind.RunLogs, {
+      answers: [1000],
+    });
+
+    expect(await OlderRowsPurge.purgeBatch(service)).toBe(0);
+    expect(
+      await OlderRowsPurge.purgeBatch(service, {
+        [LogRetentionKind.RunLogs]: 0,
+      }),
+    ).toBe(0);
+    expect(service.hardDeleteBy).not.toHaveBeenCalled();
+  });
+
+  test("a run purges the log tables the server keeps for a length, each by its kind, and no other", async () => {
+    const notifications: FakeService = logTable(
+      LogRetentionKind.NotificationLogs,
+      { answers: [4, 0] },
+    );
+    const runs: FakeService = logTable(LogRetentionKind.RunLogs, {
+      model: AlertLabelRule as unknown as { new (): BaseModel },
+      answers: [2, 0],
+    });
+    const rules: FakeService = fakeService({ answers: [9] });
+
+    const summary: OlderRowsPurgeSummary = await OlderRowsPurge.run({
+      services: [rules, notifications, runs],
+      logRetention: {
+        [LogRetentionKind.NotificationLogs]: 30,
+        [LogRetentionKind.RunLogs]: 90,
+      },
+    });
+
+    expect(rules.hardDeleteBy).not.toHaveBeenCalled();
+    expect(cutoffOf(requestOf(notifications), "createdAt")).toEqual(
+      new Date(START.getTime() - 30 * DAY_MS),
+    );
+    expect(cutoffOf(requestOf(runs), "createdAt")).toEqual(
+      new Date(START.getTime() - 90 * DAY_MS),
+    );
+    expect(summary).toEqual({
+      tables: 2,
+      purged: 6,
+      purgedTables: [
+        { table: "WhatsAppLog", purged: 4 },
+        { table: "AlertLabelRule", purged: 2 },
+      ],
+      failedTables: 0,
+      isCutShort: false,
+    });
+  });
+
+  test("a run with no lengths - OneUptime Cloud, or a read that failed - purges only the services' own windows", async () => {
+    const notifications: FakeService = logTable(
+      LogRetentionKind.NotificationLogs,
+      { answers: [4] },
+    );
+
+    const summary: OlderRowsPurgeSummary = await OlderRowsPurge.run({
+      services: [notifications],
+    });
+
+    expect(notifications.hardDeleteBy).not.toHaveBeenCalled();
+    expect(summary.tables).toBe(0);
+  });
+
+  test("a failed table is logged with the length it was purged by", async () => {
+    const failing: FakeService = logTable(LogRetentionKind.RunLogs, {
+      throwsOnCall: 1,
+    });
+
+    await OlderRowsPurge.run({
+      services: [failing],
+      logRetention: { [LogRetentionKind.RunLogs]: 180 },
+    });
+
+    expect(errorLog.mock.calls[0]![0]).toBe(
+      "Retention: deleting the WhatsAppLog rows older than 180 days failed. They are tried again next run.",
+    );
+  });
+
+  test("every log service the job walks says its kind, as Types/Retention/LogRetention lists it", () => {
+    const declared: Map<string, LogRetentionKind> = new Map();
+
+    for (const service of Services) {
+      if (!(service instanceof DatabaseService)) {
+        continue;
+      }
+
+      const typed: DatabaseService<BaseModel> =
+        service as DatabaseService<BaseModel>;
+
+      if (!typed.serverLogRetention) {
+        continue;
+      }
+
+      expect(typed.serverLogRetention.columnName).toBe("createdAt");
+      declared.set(typed.getModel().tableName!, typed.serverLogRetention.kind);
+    }
+
+    const listed: Map<string, LogRetentionKind> = new Map();
+
+    for (const policy of LOG_RETENTION_POLICIES) {
+      for (const table of policy.tables) {
+        listed.set(table, policy.kind);
+      }
+    }
+
+    expect(Object.fromEntries(declared)).toEqual(Object.fromEntries(listed));
+  });
+});
+
+/*
+ * ROWS STILL IN FLIGHT STAY, HOWEVER OLD (issue #12202): a table that says
  * which rows the purge by age may take (onlyPurgeByAgeRowsWhere) has every
  * batch narrowed to them, on every installation - a workflow run waiting on
  * a Sleep, an on-call run still paging.

@@ -4990,5 +4990,13 @@
   "HTTP header": "ترويسة HTTP",
   "Shell environment variable": "متغير بيئة الصدفة",
   "Clear filter": "مسح عامل التصفية",
-  "No matching items": "لا توجد عناصر مطابقة"
+  "No matching items": "لا توجد عناصر مطابقة",
+  "Notification and Run Logs": "سجلات الإشعارات والتشغيل",
+  "How long this server keeps the logs of what its projects sent and ran. Older logs are deleted every day and can't be brought back.": "المدة التي يحتفظ فيها هذا الخادم بسجلات ما أرسلته مشاريعه وما شغّلته. تُحذف السجلات الأقدم كل يوم ولا يمكن استعادتها.",
+  "Edit Log Retention": "تعديل مدة الاحتفاظ بالسجلات",
+  "Notification Logs": "سجلات الإشعارات",
+  "What projects sent: emails, SMS, calls, push notifications, webhooks, and WhatsApp, Telegram and workspace messages.": "ما أرسلته المشاريع: رسائل البريد الإلكتروني والرسائل النصية والمكالمات والإشعارات الفورية وخطافات الويب ورسائل WhatsApp وTelegram ومساحات العمل.",
+  "Run Logs": "سجلات التشغيل",
+  "Workflow runs, on-call policy runs and the pages they sent, data pipeline runs and AI Logs.": "عمليات تشغيل سير العمل وعمليات تشغيل سياسات المناوبة والاستدعاءات التي أرسلتها وعمليات تشغيل مسارات البيانات وسجلات الذكاء الاصطناعي.",
+  "Forever": "إلى الأبد"
 }

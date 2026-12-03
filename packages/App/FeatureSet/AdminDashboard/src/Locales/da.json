@@ -4990,5 +4990,13 @@
   "HTTP header": "HTTP-header",
   "Shell environment variable": "Shell-miljøvariabel",
   "Clear filter": "Ryd filter",
-  "No matching items": "Ingen matchende elementer"
+  "No matching items": "Ingen matchende elementer",
+  "Notification and Run Logs": "Notifikations- og kørselslogs",
+  "How long this server keeps the logs of what its projects sent and ran. Older logs are deleted every day and can't be brought back.": "Hvor længe denne server gemmer logs over det, dens projekter har sendt og kørt. Ældre logs slettes hver dag og kan ikke gendannes.",
+  "Edit Log Retention": "Rediger opbevaring af logs",
+  "Notification Logs": "Notifikationslogs",
+  "What projects sent: emails, SMS, calls, push notifications, webhooks, and WhatsApp, Telegram and workspace messages.": "Det, projekterne har sendt: e-mails, SMS, opkald, push-notifikationer, webhooks samt WhatsApp-, Telegram- og workspace-beskeder.",
+  "Run Logs": "Kørselslogs",
+  "Workflow runs, on-call policy runs and the pages they sent, data pipeline runs and AI Logs.": "Arbejdsgangskørsler, kørsler af vagtpolitikker og de kald, de sendte, datapipelinekørsler og AI-logs.",
+  "Forever": "For altid"
 }

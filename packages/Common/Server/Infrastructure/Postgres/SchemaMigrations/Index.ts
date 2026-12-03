@@ -1260,6 +1260,7 @@ import { AddAdminUserProfileAndPhoneVerificationPolicy1809188400000 } from "./18
 import { AddEmailRollupPendingFlushIndex1809188410000 } from "./1809188410000-AddEmailRollupPendingFlushIndex";
 import { AddCollaborativePostmortems1809188420000 } from "./1809188420000-AddCollaborativePostmortems";
 import { AddProjectMeteredBillingStartsAt1809188430000 } from "./1809188430000-AddProjectMeteredBillingStartsAt";
+import { AddNotificationAndRunLogRetention1809188440000 } from "./1809188440000-AddNotificationAndRunLogRetention";
 
 export default [
   InitialMigration,
@@ -2524,4 +2525,5 @@ export default [
   AddEmailRollupPendingFlushIndex1809188410000,
   AddCollaborativePostmortems1809188420000,
   AddProjectMeteredBillingStartsAt1809188430000,
+  AddNotificationAndRunLogRetention1809188440000,
 ];

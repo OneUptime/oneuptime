@@ -48,6 +48,7 @@ import UserNotificationEventType from "../../Types/UserNotification/UserNotifica
 import OnCallDutyPolicyEscalationRule from "../../Models/DatabaseModels/OnCallDutyPolicyEscalationRule";
 import Model from "../../Models/DatabaseModels/OnCallDutyPolicyExecutionLog";
 import { IsBillingEnabled } from "../EnvironmentConfig";
+import { LogRetentionKind } from "../../Types/Retention/LogRetention";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import IncidentFeedService from "./IncidentFeedService";
 import { IncidentFeedEventType } from "../../Models/DatabaseModels/IncidentFeed";
@@ -176,6 +177,12 @@ export class Service extends ProjectReferencesService<Model> {
     if (IsBillingEnabled) {
       this.hardDeleteItemsOlderThanInDays("createdAt", 30);
     }
+
+    // A self-hosted server keeps them as long as its admin sets for run logs (#12202).
+    this.hardDeleteItemsOlderThanServerLogRetention(
+      LogRetentionKind.RunLogs,
+      "createdAt",
+    );
 
     // A run still paging stays, however old (ON_CALL_POLICY_RUN_IN_FLIGHT_STATUSES).
     this.onlyPurgeByAgeRowsWhere((): Query<Model> => {

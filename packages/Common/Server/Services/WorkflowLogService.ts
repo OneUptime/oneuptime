@@ -1,4 +1,5 @@
 import { IsBillingEnabled } from "../EnvironmentConfig";
+import { LogRetentionKind } from "../../Types/Retention/LogRetention";
 import DatabaseService from "./DatabaseService";
 import Model from "../../Models/DatabaseModels/WorkflowLog";
 import ObjectID from "../../Types/ObjectID";
@@ -25,6 +26,12 @@ export class Service extends DatabaseService<Model> {
     if (IsBillingEnabled) {
       this.hardDeleteItemsOlderThanInDays("createdAt", 30);
     }
+
+    // A self-hosted server keeps them as long as its admin sets for run logs (#12202).
+    this.hardDeleteItemsOlderThanServerLogRetention(
+      LogRetentionKind.RunLogs,
+      "createdAt",
+    );
 
     // A run still in flight stays, however old (WORKFLOW_RUN_IN_FLIGHT_STATUSES).
     this.onlyPurgeByAgeRowsWhere((): Query<Model> => {

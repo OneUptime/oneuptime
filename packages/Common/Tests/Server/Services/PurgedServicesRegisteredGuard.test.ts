@@ -18,8 +18,10 @@ import ts from "typescript";
  * listed in Server/Services/Index.ts. A service that asks for its old rows
  * to be deleted (DatabaseService.hardDeleteItemsOlderThanInDays) - or for
  * its soft-deleted rows to be purged on every installation
- * (purgesSoftDeletedRowsOnEveryInstall) - and is not in that list is never
- * purged at all. A dashboard's and a form's private user sessions (#10275,
+ * (purgesSoftDeletedRowsOnEveryInstall), or for its logs to be kept as long
+ * as a self-hosted server's admin sets for their kind
+ * (hardDeleteItemsOlderThanServerLogRetention, #12202) - and is not in that
+ * list is never purged at all. A dashboard's and a form's private user sessions (#10275,
  * #10447) were: their base class asked for their expired refresh tokens to
  * go 30 days after they lapse, and nothing ever deleted one.
  *
@@ -57,6 +59,8 @@ enum PurgeAsk {
   Window = "a window",
   // this.purgesSoftDeletedRowsOnEveryInstall = true
   SoftDeletedRows = "its soft-deleted rows purged on every install",
+  // this.hardDeleteItemsOlderThanServerLogRetention(kind, column)
+  ServerLogLength = "the server's length for its kind of logs",
 }
 
 interface ClassInSource {
@@ -112,6 +116,16 @@ function asksOf(declaration: ts.ClassDeclaration): Array<PurgeAsk> {
       isThisMember(node.expression, "hardDeleteItemsOlderThanInDays")
     ) {
       asks.add(PurgeAsk.Window);
+    }
+
+    if (
+      ts.isCallExpression(node) &&
+      isThisMember(
+        node.expression,
+        "hardDeleteItemsOlderThanServerLogRetention",
+      )
+    ) {
+      asks.add(PurgeAsk.ServerLogLength);
     }
 
     if (
@@ -515,8 +529,43 @@ describe("the sweep sees every way a service asks", () => {
   test("a window set only where billing is on, which a test never sees set", () => {
     expect(ASKERS).toContainEqual({
       module: "LlmLogService",
-      asks: [PurgeAsk.Window],
+      asks: [PurgeAsk.Window, PurgeAsk.ServerLogLength],
     });
+  });
+
+  /*
+   * A self-hosted server's length for its notification and run logs
+   * (#12202): every log table of either kind asks for it, beside OneUptime
+   * Cloud's window.
+   */
+  test("the server's length for its logs: every notification and run log table", () => {
+    for (const module of [
+      "CallLogService",
+      "EmailLogService",
+      "PushNotificationLogService",
+      "SmsLogService",
+      "TelegramLogService",
+      "WebhookLogService",
+      "WhatsAppLogService",
+      "WorkspaceNotificationLogService",
+      "DataPipelineRunService",
+      "LlmLogService",
+      "OnCallDutyPolicyExecutionLogService",
+      "UserOnCallLogService",
+      "WorkflowLogService",
+    ]) {
+      expect(
+        ASKERS.find((asker: PurgeAsker): boolean => {
+          return asker.module === module;
+        })?.asks,
+      ).toContain(PurgeAsk.ServerLogLength);
+    }
+
+    expect(
+      ASKERS.filter((asker: PurgeAsker): boolean => {
+        return asker.asks.includes(PurgeAsk.ServerLogLength);
+      }).length,
+    ).toBe(13);
   });
 
   test("soft-deleted rows purged on every install: the discovered devices", () => {
@@ -538,7 +587,8 @@ describe("the sweep sees every way a service asks", () => {
         return (
           OlderRowsPurge.isPurged(service) ||
           (service instanceof DatabaseService &&
-            service.purgesSoftDeletedRowsOnEveryInstall)
+            (service.purgesSoftDeletedRowsOnEveryInstall ||
+              service.serverLogRetention !== null))
         );
       },
     )
@@ -675,6 +725,50 @@ describe("the guard itself", () => {
       { module: "ReportLogService", asks: [PurgeAsk.Window] },
       { module: "WidgetPrivateUserSessionService", asks: [PurgeAsk.Window] },
     ]);
+  });
+
+  test("fails on a log table that asks only for the server's length for its logs (#12202), left out of the list", () => {
+    const sources: Map<string, ServiceSource> = fixtureSources();
+
+    sources.set(
+      "RunLogService",
+      readServiceSource(
+        "RunLogService",
+        [
+          'import DatabaseService from "./DatabaseService";',
+          'import { LogRetentionKind } from "../../Types/Retention/LogRetention";',
+          "export class Service extends DatabaseService<Model> {",
+          "  public constructor() {",
+          "    super(Model);",
+          "    this.hardDeleteItemsOlderThanServerLogRetention(",
+          "      LogRetentionKind.RunLogs,",
+          '      "createdAt",',
+          "    );",
+          "  }",
+          "}",
+          "export default new Service();",
+        ].join("\n"),
+      ),
+    );
+
+    expect(findPurgeAskers(sources)).toContainEqual({
+      module: "RunLogService",
+      asks: [PurgeAsk.ServerLogLength],
+    });
+
+    const everyOtherAsker: Array<string> = [
+      "ReportLogService",
+      "WidgetPrivateUserSessionService",
+    ];
+
+    expect(
+      modulesOf(
+        findUnlistedPurgeAskers({
+          sources: sources,
+          registryText: registry(everyOtherAsker, everyOtherAsker),
+        }),
+      ),
+    ).toEqual(["RunLogService"]);
   });
 });
 

@@ -1811,6 +1811,7 @@ jobs:
           Tests/Server/Services/AIDailyLimitNoticeAndCatchUpPostgres.test.ts
           Tests/Server/Services/PlanCutoffNoticePostgres.test.ts
           Tests/Server/Utils/Retention/OlderRowsPurgePostgres.test.ts
+          Tests/Server/Utils/Retention/LogRetentionPurgePostgres.test.ts
           Tests/Server/Infrastructure/Postgres/LinkCodeWorkToTheRecordsItCarriesPostgres.test.ts
           Tests/Server/Services/RunbookSchedulerPostgres.test.ts
           Tests/Server/Utils/Runbook/RunbookVariablesMovePostgres.test.ts

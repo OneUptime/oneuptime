@@ -9,14 +9,41 @@ import JobDeadline from "Common/Server/Utils/JobDeadline";
 import logger from "Common/Server/Utils/Logger";
 import OlderRowsPurge, {
   OLDER_ROWS_PURGE_TIME_BUDGET_MS,
+  OlderRowsPurgeLogRetention,
   OlderRowsPurgeSummary,
 } from "Common/Server/Utils/Retention/OlderRowsPurge";
+import ServerLogRetention from "Common/Server/Utils/Retention/ServerLogRetention";
 import SoftDeletedRowsPurge, {
   SOFT_DELETED_ROWS_PURGE_TIME_BUDGET_MS,
   SOFT_DELETED_ROWS_RETENTION_IN_DAYS,
   SoftDeletedRowsPurgeSummary,
 } from "Common/Server/Utils/Retention/SoftDeletedRowsPurge";
 import { TablePurgedTable } from "Common/Server/Utils/Retention/TablePurgeWalk";
+
+/*
+ * How long this server keeps its notification and run logs (#12202), as its
+ * master admin set it, where billing is off: OneUptime Cloud's log tables
+ * keep their own windows. A read that fails leaves the run to the
+ * services' own windows - no log is deleted by a length that could not be
+ * read - and the next run reads it again.
+ */
+async function readServerLogRetention(): Promise<
+  OlderRowsPurgeLogRetention | undefined
+> {
+  if (IsBillingEnabled) {
+    return undefined;
+  }
+
+  try {
+    return await ServerLogRetention.read();
+  } catch (error) {
+    logger.error(
+      "Retention: reading how long this server keeps its notification and run logs failed. They are kept this run.",
+    );
+    logger.error(error);
+    return undefined;
+  }
+}
 
 // The tables a run deleted rows from, and how many, for its log line.
 function listPurgedTables(tables: Array<TablePurgedTable>): string {
@@ -78,8 +105,9 @@ RunCron(
  * Deletes for good the rows older than their table keeps them: each
  * service names the column and the number of days
  * (DatabaseService.hardDeleteItemsOlderThanInDays), most only where billing
- * is on, some on every install. See OlderRowsPurge for which rows, how, and
- * why (issue #8894).
+ * is on, some on every install; where billing is off, the notification and
+ * run logs as long as the server's master admin set (#12202). See
+ * OlderRowsPurge for which rows, how, and why (issue #8894).
  *
  * Daily, a bounded amount of work a run: 1,000 rows a statement, within a
  * time budget, then one batch for each table left. The timeout leaves the
@@ -98,6 +126,7 @@ RunCron(
       const summary: OlderRowsPurgeSummary = await OlderRowsPurge.run({
         services: Services,
         deadline: deadline,
+        logRetention: await readServerLogRetention(),
       });
 
       if (

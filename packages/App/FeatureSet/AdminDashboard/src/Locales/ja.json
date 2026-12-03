@@ -4990,5 +4990,13 @@
   "HTTP header": "HTTP ヘッダー",
   "Shell environment variable": "シェル環境変数",
   "Clear filter": "フィルターをクリア",
-  "No matching items": "一致する項目がありません"
+  "No matching items": "一致する項目がありません",
+  "Notification and Run Logs": "通知ログと実行ログ",
+  "How long this server keeps the logs of what its projects sent and ran. Older logs are deleted every day and can't be brought back.": "このサーバーが、プロジェクトが送信・実行した内容のログを保持する期間です。古いログは毎日削除され、元に戻すことはできません。",
+  "Edit Log Retention": "ログの保持を編集",
+  "Notification Logs": "通知ログ",
+  "What projects sent: emails, SMS, calls, push notifications, webhooks, and WhatsApp, Telegram and workspace messages.": "プロジェクトが送信したもの：メール、SMS、通話、プッシュ通知、Webhook、WhatsApp・Telegram・ワークスペースのメッセージ。",
+  "Run Logs": "実行ログ",
+  "Workflow runs, on-call policy runs and the pages they sent, data pipeline runs and AI Logs.": "ワークフローの実行、オンコールポリシーの実行とそれが送信した呼び出し、データパイプラインの実行、AI ログ。",
+  "Forever": "無期限"
 }

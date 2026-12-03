@@ -1,6 +1,7 @@
 import DatabaseService from "./DatabaseService";
 import Model from "../../Models/DatabaseModels/LlmLog";
 import { IsBillingEnabled } from "../EnvironmentConfig";
+import { LogRetentionKind } from "../../Types/Retention/LogRetention";
 import ObjectID from "../../Types/ObjectID";
 import BadDataException from "../../Types/Exception/BadDataException";
 import AiTokenCount from "../../Types/AI/AiTokenCount";
@@ -79,6 +80,12 @@ export class Service extends DatabaseService<Model> {
         LLM_LOG_CLOUD_RETENTION_IN_DAYS,
       );
     }
+
+    // A self-hosted server keeps them as long as its admin sets for run logs (#12202).
+    this.hardDeleteItemsOlderThanServerLogRetention(
+      LogRetentionKind.RunLogs,
+      "createdAt",
+    );
   }
 
   /*

@@ -4990,5 +4990,13 @@
   "HTTP header": "HTTP हेडर",
   "Shell environment variable": "शेल पर्यावरण चर",
   "Clear filter": "फ़िल्टर साफ़ करें",
-  "No matching items": "कोई मिलान आइटम नहीं"
+  "No matching items": "कोई मिलान आइटम नहीं",
+  "Notification and Run Logs": "सूचना और रन लॉग",
+  "How long this server keeps the logs of what its projects sent and ran. Older logs are deleted every day and can't be brought back.": "यह सर्वर अपने प्रोजेक्ट्स द्वारा भेजी और चलाई गई चीज़ों के लॉग कितने समय तक रखता है। पुराने लॉग हर दिन हटाए जाते हैं और वापस नहीं लाए जा सकते।",
+  "Edit Log Retention": "लॉग प्रतिधारण संपादित करें",
+  "Notification Logs": "सूचना लॉग",
+  "What projects sent: emails, SMS, calls, push notifications, webhooks, and WhatsApp, Telegram and workspace messages.": "प्रोजेक्ट्स ने जो भेजा: ईमेल, SMS, कॉल, पुश सूचनाएँ, वेबहुक, और WhatsApp, Telegram तथा वर्कस्पेस संदेश।",
+  "Run Logs": "रन लॉग",
+  "Workflow runs, on-call policy runs and the pages they sent, data pipeline runs and AI Logs.": "वर्कफ़्लो रन, ऑन-कॉल नीति रन और उनके भेजे गए पेज, डेटा पाइपलाइन रन और AI लॉग।",
+  "Forever": "हमेशा के लिए"
 }

@@ -4990,5 +4990,13 @@
   "HTTP header": "HTTP-header",
   "Shell environment variable": "Shell-miljøvariabel",
   "Clear filter": "Fjern filter",
-  "No matching items": "Ingen samsvarende elementer"
+  "No matching items": "Ingen samsvarende elementer",
+  "Notification and Run Logs": "Varslings- og kjøringslogger",
+  "How long this server keeps the logs of what its projects sent and ran. Older logs are deleted every day and can't be brought back.": "Hvor lenge denne serveren oppbevarer logger over det prosjektene har sendt og kjørt. Eldre logger slettes hver dag og kan ikke gjenopprettes.",
+  "Edit Log Retention": "Rediger oppbevaring av logger",
+  "Notification Logs": "Varslingslogger",
+  "What projects sent: emails, SMS, calls, push notifications, webhooks, and WhatsApp, Telegram and workspace messages.": "Det prosjektene har sendt: e-poster, SMS, anrop, push-varsler, webhooker og WhatsApp-, Telegram- og arbeidsområdemeldinger.",
+  "Run Logs": "Kjøringslogger",
+  "Workflow runs, on-call policy runs and the pages they sent, data pipeline runs and AI Logs.": "Arbeidsflytkjøringer, kjøringer av vaktpolicyer og varslene de sendte, datapipelinekjøringer og AI-logger.",
+  "Forever": "For alltid"
 }

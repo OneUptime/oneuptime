@@ -28,6 +28,7 @@ import User from "../../Models/DatabaseModels/User";
 import UserNotificationRule from "../../Models/DatabaseModels/UserNotificationRule";
 import Model from "../../Models/DatabaseModels/UserOnCallLog";
 import { IsBillingEnabled } from "../EnvironmentConfig";
+import { LogRetentionKind } from "../../Types/Retention/LogRetention";
 import Alert from "../../Models/DatabaseModels/Alert";
 import AlertService from "./AlertService";
 import AlertEpisode from "../../Models/DatabaseModels/AlertEpisode";
@@ -174,6 +175,12 @@ export class Service extends DatabaseService<Model> {
     if (IsBillingEnabled) {
       this.hardDeleteItemsOlderThanInDays("createdAt", 30);
     }
+
+    // A self-hosted server keeps them as long as its admin sets for run logs (#12202).
+    this.hardDeleteItemsOlderThanServerLogRetention(
+      LogRetentionKind.RunLogs,
+      "createdAt",
+    );
   }
 
   /**

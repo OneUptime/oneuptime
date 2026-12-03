@@ -156,6 +156,7 @@ import OlderRowsPurge, {
   OLDER_ROWS_PURGE_BATCH_SIZE,
   OLDER_ROWS_PURGE_TIME_BUDGET_MS,
 } from "Common/Server/Utils/Retention/OlderRowsPurge";
+import ServerLogRetention from "Common/Server/Utils/Retention/ServerLogRetention";
 import SoftDeletedRowsPurge, {
   SOFT_DELETED_ROWS_PURGE_BATCH_SIZE,
   SOFT_DELETED_ROWS_PURGE_TIME_BUDGET_MS,
@@ -163,6 +164,10 @@ import SoftDeletedRowsPurge, {
 } from "Common/Server/Utils/Retention/SoftDeletedRowsPurge";
 import LIMIT_MAX from "Common/Types/Database/LimitMax";
 import OneUptimeDate from "Common/Types/Date";
+import {
+  KEEP_EVERY_LOG_RETENTION,
+  LogRetentionKind,
+} from "Common/Types/Retention/LogRetention";
 import AlertLabelRule from "Common/Models/DatabaseModels/AlertLabelRule";
 import WhatsAppLog from "Common/Models/DatabaseModels/WhatsAppLog";
 
@@ -337,6 +342,13 @@ beforeEach(() => {
     return clock;
   };
   jest.clearAllMocks();
+  /*
+   * A self-hosted server's lengths for its logs (#12202) are read from its
+   * settings, in the database: none here unless a test says so.
+   */
+  jest
+    .spyOn(ServerLogRetention, "read")
+    .mockResolvedValue({ ...KEEP_EVERY_LOG_RETENTION });
 });
 
 afterEach(() => {
@@ -1335,5 +1347,148 @@ describe("nothing else purges soft-deleted rows", () => {
     expect(job).not.toContain("LIMIT_MAX");
     expect(job).not.toContain("hardDeleteBy(");
     expect(job).not.toMatch(/\bwhile\s*\(/);
+  });
+});
+
+/*
+ * A SELF-HOSTED SERVER'S LENGTHS FOR ITS NOTIFICATION AND RUN LOGS (#12202):
+ * where billing is off, the retention sweep reads them from the server's
+ * settings every run and hands them to the purge; OneUptime Cloud's log
+ * tables keep their own windows and read nothing. A read that fails is
+ * logged, and the run goes on with the services' own windows - no log is
+ * deleted by a length that could not be read.
+ */
+describe("the retention sweep and a self-hosted server's lengths for its logs", () => {
+  const emptySummary: {
+    tables: number;
+    purged: number;
+    purgedTables: Array<never>;
+    failedTables: number;
+    isCutShort: boolean;
+  } = {
+    tables: 0,
+    purged: 0,
+    purgedTables: [],
+    failedTables: 0,
+    isCutShort: false,
+  };
+
+  test("with billing off, it reads them each run and hands them to the purge", async () => {
+    mockBillingEnabled = false;
+
+    const read: jest.SpyInstance = jest
+      .spyOn(ServerLogRetention, "read")
+      .mockResolvedValue({
+        [LogRetentionKind.NotificationLogs]: 30,
+        [LogRetentionKind.RunLogs]: 90,
+      });
+    const run: jest.SpyInstance = jest
+      .spyOn(OlderRowsPurge, "run")
+      .mockResolvedValue(emptySummary);
+    const deadline: JobDeadline = new JobDeadline();
+
+    await runSweep(RETENTION_SWEEP, deadline);
+    await runSweep(RETENTION_SWEEP, deadline);
+
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(run.mock.calls[0]![0]).toEqual({
+      services: mockServices,
+      deadline: deadline,
+      logRetention: {
+        [LogRetentionKind.NotificationLogs]: 30,
+        [LogRetentionKind.RunLogs]: 90,
+      },
+    });
+  });
+
+  test("with billing on - OneUptime Cloud - it reads nothing, and the log tables keep their own windows", async () => {
+    mockBillingEnabled = true;
+
+    const read: jest.SpyInstance = jest.spyOn(ServerLogRetention, "read");
+    const run: jest.SpyInstance = jest
+      .spyOn(OlderRowsPurge, "run")
+      .mockResolvedValue(emptySummary);
+
+    await runSweep(RETENTION_SWEEP);
+
+    expect(read).not.toHaveBeenCalled();
+    expect(
+      (run.mock.calls[0]![0] as { logRetention?: unknown }).logRetention,
+    ).toBeUndefined();
+  });
+
+  test("a read that fails is logged, and the run goes on with the services' own windows", async () => {
+    mockBillingEnabled = false;
+
+    jest
+      .spyOn(ServerLogRetention, "read")
+      .mockRejectedValue(new Error("Postgres is down"));
+
+    const session: FakeService = fakeService({
+      modelType: asModel(AlertLabelRule),
+      retentionColumn: "createdAt",
+      retentionDays: 30,
+      deletedPerCall: [2, 0],
+    });
+    const notifications: FakeService = fakeService({
+      modelType: asModel(WhatsAppLog),
+      deletedPerCall: [7, 0],
+    });
+    notifications.hardDeleteItemsOlderThanServerLogRetention(
+      LogRetentionKind.NotificationLogs,
+      "createdAt",
+    );
+    mockServices.push(session, notifications);
+
+    await expect(runSweep(RETENTION_SWEEP)).resolves.toBeUndefined();
+
+    expect(errorLogs()[0]).toBe(
+      "Retention: reading how long this server keeps its notification and run logs failed. They are kept this run.",
+    );
+    expect((errorLogs()[1] as Error).message).toBe("Postgres is down");
+    expect(session.hardDeleteBy).toHaveBeenCalledTimes(2);
+    expect(notifications.hardDeleteBy).not.toHaveBeenCalled();
+  });
+
+  test("with billing off, each log table goes by its kind's length, and a kind kept Forever is not touched", async () => {
+    mockBillingEnabled = false;
+
+    jest.spyOn(ServerLogRetention, "read").mockResolvedValue({
+      [LogRetentionKind.NotificationLogs]: 30,
+      [LogRetentionKind.RunLogs]: 0,
+    });
+
+    const notifications: FakeService = fakeService({
+      modelType: asModel(WhatsAppLog),
+      deletedPerCall: [1000, 12, 0],
+    });
+    notifications.hardDeleteItemsOlderThanServerLogRetention(
+      LogRetentionKind.NotificationLogs,
+      "createdAt",
+    );
+    const runs: FakeService = fakeService({
+      modelType: asModel(AlertLabelRule),
+      deletedPerCall: [5, 0],
+    });
+    runs.hardDeleteItemsOlderThanServerLogRetention(
+      LogRetentionKind.RunLogs,
+      "createdAt",
+    );
+    mockServices.push(notifications, runs);
+
+    await runSweep(RETENTION_SWEEP);
+
+    expect(notifications.hardDeleteBy).toHaveBeenCalledTimes(3);
+    expect(runs.hardDeleteBy).not.toHaveBeenCalled();
+
+    const cutoff: unknown = firstQuery(notifications)["createdAt"];
+
+    expect(boundDate(cutoff)).toEqual(new Date(START.getTime() - 30 * DAY_MS));
+    expect(sqlOf(cutoff)).toMatch(/^\(col < :\w+\)$/);
+    expect(callOf(notifications).props.isRoot).toBe(true);
+    expect(callOf(notifications).limit).toBe(OLDER_ROWS_PURGE_BATCH_SIZE);
+    expect(infoLogs()).toEqual([
+      "Retention: deleted 1012 rows for good that were older than their table keeps them (WhatsAppLog: 1012).",
+    ]);
   });
 });

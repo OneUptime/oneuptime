@@ -4990,5 +4990,13 @@
   "HTTP header": "HTTP 请求头",
   "Shell environment variable": "Shell 环境变量",
   "Clear filter": "清除筛选",
-  "No matching items": "没有匹配的项目"
+  "No matching items": "没有匹配的项目",
+  "Notification and Run Logs": "通知日志和运行日志",
+  "How long this server keeps the logs of what its projects sent and ran. Older logs are deleted every day and can't be brought back.": "此服务器保留其项目所发送和运行内容的日志的时长。更早的日志每天都会删除，且无法恢复。",
+  "Edit Log Retention": "编辑日志保留",
+  "Notification Logs": "通知日志",
+  "What projects sent: emails, SMS, calls, push notifications, webhooks, and WhatsApp, Telegram and workspace messages.": "项目发送的内容：电子邮件、短信、电话、推送通知、Webhook，以及 WhatsApp、Telegram 和工作区消息。",
+  "Run Logs": "运行日志",
+  "Workflow runs, on-call policy runs and the pages they sent, data pipeline runs and AI Logs.": "工作流运行、值班策略运行及其发出的呼叫、数据管道运行和 AI 日志。",
+  "Forever": "永久"
 }

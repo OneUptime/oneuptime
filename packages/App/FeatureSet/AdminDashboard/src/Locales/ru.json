@@ -4990,5 +4990,13 @@
   "HTTP header": "HTTP-заголовок",
   "Shell environment variable": "Переменная окружения оболочки",
   "Clear filter": "Сбросить фильтр",
-  "No matching items": "Совпадений не найдено"
+  "No matching items": "Совпадений не найдено",
+  "Notification and Run Logs": "Журналы уведомлений и запусков",
+  "How long this server keeps the logs of what its projects sent and ran. Older logs are deleted every day and can't be brought back.": "Как долго этот сервер хранит журналы того, что его проекты отправили и запустили. Более старые журналы удаляются каждый день, и восстановить их нельзя.",
+  "Edit Log Retention": "Изменить хранение журналов",
+  "Notification Logs": "Журналы уведомлений",
+  "What projects sent: emails, SMS, calls, push notifications, webhooks, and WhatsApp, Telegram and workspace messages.": "То, что отправили проекты: письма, SMS, звонки, push-уведомления, вебхуки и сообщения WhatsApp, Telegram и рабочих пространств.",
+  "Run Logs": "Журналы запусков",
+  "Workflow runs, on-call policy runs and the pages they sent, data pipeline runs and AI Logs.": "Запуски рабочих процессов, запуски политик дежурства и отправленные ими вызовы, запуски конвейеров данных и журналы ИИ.",
+  "Forever": "Бессрочно"
 }

@@ -4990,5 +4990,13 @@
   "HTTP header": "Encabezado HTTP",
   "Shell environment variable": "Variable de entorno de shell",
   "Clear filter": "Borrar filtro",
-  "No matching items": "No hay elementos coincidentes"
+  "No matching items": "No hay elementos coincidentes",
+  "Notification and Run Logs": "Registros de notificaciones y ejecuciones",
+  "How long this server keeps the logs of what its projects sent and ran. Older logs are deleted every day and can't be brought back.": "Cuánto tiempo conserva este servidor los registros de lo que sus proyectos enviaron y ejecutaron. Los registros más antiguos se eliminan cada día y no se pueden recuperar.",
+  "Edit Log Retention": "Editar retención de registros",
+  "Notification Logs": "Registros de notificación",
+  "What projects sent: emails, SMS, calls, push notifications, webhooks, and WhatsApp, Telegram and workspace messages.": "Lo que enviaron los proyectos: correos electrónicos, SMS, llamadas, notificaciones push, webhooks y mensajes de WhatsApp, Telegram y del espacio de trabajo.",
+  "Run Logs": "Registros de ejecución",
+  "Workflow runs, on-call policy runs and the pages they sent, data pipeline runs and AI Logs.": "Ejecuciones de flujos de trabajo, ejecuciones de políticas de guardia y los avisos que enviaron, ejecuciones de canalizaciones de datos y registros de IA.",
+  "Forever": "Para siempre"
 }

@@ -4990,5 +4990,13 @@
   "HTTP header": "HTTP-header",
   "Shell environment variable": "Shell-omgevingsvariabele",
   "Clear filter": "Filter wissen",
-  "No matching items": "Geen overeenkomende items"
+  "No matching items": "Geen overeenkomende items",
+  "Notification and Run Logs": "Meldings- en uitvoeringslogboeken",
+  "How long this server keeps the logs of what its projects sent and ran. Older logs are deleted every day and can't be brought back.": "Hoe lang deze server de logboeken bewaart van wat zijn projecten hebben verzonden en uitgevoerd. Oudere logboeken worden elke dag verwijderd en kunnen niet worden teruggehaald.",
+  "Edit Log Retention": "Bewaring van logboeken bewerken",
+  "Notification Logs": "Meldingslogboeken",
+  "What projects sent: emails, SMS, calls, push notifications, webhooks, and WhatsApp, Telegram and workspace messages.": "Wat projecten hebben verzonden: e-mails, sms'jes, oproepen, pushmeldingen, webhooks en WhatsApp-, Telegram- en werkruimteberichten.",
+  "Run Logs": "Uitvoeringslogboeken",
+  "Workflow runs, on-call policy runs and the pages they sent, data pipeline runs and AI Logs.": "Workflow-uitvoeringen, uitvoeringen van dienstbeleid en de oproepen die ze verstuurden, uitvoeringen van datapijplijnen en AI-logboeken.",
+  "Forever": "Voor altijd"
 }

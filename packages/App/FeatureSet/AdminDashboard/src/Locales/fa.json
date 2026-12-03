@@ -4990,5 +4990,13 @@
   "HTTP header": "سربرگ HTTP",
   "Shell environment variable": "متغیر محیطی شل",
   "Clear filter": "پاک کردن فیلتر",
-  "No matching items": "موردی مطابقت ندارد"
+  "No matching items": "موردی مطابقت ندارد",
+  "Notification and Run Logs": "گزارش‌های اعلان و اجرا",
+  "How long this server keeps the logs of what its projects sent and ran. Older logs are deleted every day and can't be brought back.": "مدتی که این سرور گزارش‌های آنچه پروژه‌هایش فرستاده‌اند و اجرا کرده‌اند را نگه می‌دارد. گزارش‌های قدیمی‌تر هر روز حذف می‌شوند و قابل بازگرداندن نیستند.",
+  "Edit Log Retention": "ویرایش نگهداری گزارش‌ها",
+  "Notification Logs": "گزارش‌های اعلان",
+  "What projects sent: emails, SMS, calls, push notifications, webhooks, and WhatsApp, Telegram and workspace messages.": "آنچه پروژه‌ها فرستاده‌اند: ایمیل‌ها، پیامک‌ها، تماس‌ها، اعلان‌های فوری، وب‌هوک‌ها و پیام‌های WhatsApp، Telegram و فضای کاری.",
+  "Run Logs": "گزارش‌های اجرا",
+  "Workflow runs, on-call policy runs and the pages they sent, data pipeline runs and AI Logs.": "اجراهای گردش کاری، اجراهای سیاست‌های آماده‌به‌کار و فراخوان‌هایی که فرستادند، اجراهای خط لوله داده و گزارش‌های هوش مصنوعی.",
+  "Forever": "برای همیشه"
 }

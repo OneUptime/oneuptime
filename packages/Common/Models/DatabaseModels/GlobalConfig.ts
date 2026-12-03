@@ -2376,6 +2376,53 @@ export default class GlobalConfig extends GlobalConfigModel {
   })
   public defaultTelemetryRetentionInDays?: number = undefined;
 
+  /*
+   * How long a self-hosted server keeps its notification logs and its run
+   * logs (issue #12202, Admin Dashboard > Settings > Data Retention; Types/
+   * Retention/LogRetention): one of each kind's choices, or empty to keep
+   * every log of the kind. A server starts at 30 and 90 days, an upgraded one
+   * too (the columns' defaults). The daily purge by age deletes the older ones
+   * where billing is off (OlderRowsPurge, ServerLogRetention). Written only by
+   * master admins, checked by GlobalConfigService.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.Number,
+    title: "Notification Log Retention (Days)",
+    description:
+      "How long this self-hosted server keeps every email, SMS, call, push notification, WhatsApp, Telegram, webhook and workspace message log: 7, 14, 30, 60, 90, 180 or 365 days. Empty keeps every one. Default is 30 days.",
+    example: 30,
+  })
+  @Column({
+    type: ColumnType.Number,
+    nullable: true,
+    default: 30,
+  })
+  public notificationLogRetentionInDays?: number = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.Number,
+    title: "Run Log Retention (Days)",
+    description:
+      "How long this self-hosted server keeps workflow runs, on-call policy runs and the pages they sent, data pipeline runs and AI Logs: 90, 180, 365, 730 or 1095 days. Empty keeps every one. Default is 90 days.",
+    example: 90,
+  })
+  @Column({
+    type: ColumnType.Number,
+    nullable: true,
+    default: 90,
+  })
+  public runLogRetentionInDays?: number = undefined;
+
   @ColumnAccessControl({
     create: [],
     read: [],

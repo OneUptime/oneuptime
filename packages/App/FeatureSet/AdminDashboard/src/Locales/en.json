@@ -4990,5 +4990,13 @@
   "HTTP header": "HTTP header",
   "Shell environment variable": "Shell environment variable",
   "Clear filter": "Clear filter",
-  "No matching items": "No matching items"
+  "No matching items": "No matching items",
+  "Notification and Run Logs": "Notification and Run Logs",
+  "How long this server keeps the logs of what its projects sent and ran. Older logs are deleted every day and can't be brought back.": "How long this server keeps the logs of what its projects sent and ran. Older logs are deleted every day and can't be brought back.",
+  "Edit Log Retention": "Edit Log Retention",
+  "Notification Logs": "Notification Logs",
+  "What projects sent: emails, SMS, calls, push notifications, webhooks, and WhatsApp, Telegram and workspace messages.": "What projects sent: emails, SMS, calls, push notifications, webhooks, and WhatsApp, Telegram and workspace messages.",
+  "Run Logs": "Run Logs",
+  "Workflow runs, on-call policy runs and the pages they sent, data pipeline runs and AI Logs.": "Workflow runs, on-call policy runs and the pages they sent, data pipeline runs and AI Logs.",
+  "Forever": "Forever"
 }

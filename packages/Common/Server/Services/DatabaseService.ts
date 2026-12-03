@@ -302,6 +302,7 @@ import {
   BoundRowsKept,
   RowsKeptOnDeleteRule,
 } from "../Utils/Database/StateTimelineRowsKept";
+import { LogRetentionKind } from "../../Types/Retention/LogRetention";
 
 // A rule criteria field that holds a pattern: monitorNamePattern, nameRegexPattern.
 const RULE_PATTERN_FIELD_NAME: RegExp = /pattern|regex/i;
@@ -535,6 +536,15 @@ export interface PendingRecord {
   id: ObjectID;
   labelIds: Array<string>;
   ownedByCreator: boolean;
+}
+
+/*
+ * The kind of log a table holds, and the column its age is read from, for a
+ * self-hosted server's log retention (hardDeleteItemsOlderThanServerLogRetention).
+ */
+export interface ServerLogRetentionOfTable {
+  kind: LogRetentionKind;
+  columnName: string;
 }
 
 // What an update names that checkUpdateNamedRecords asks about.
@@ -781,6 +791,30 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
   ): void {
     this.hardDeleteItemByColumnName = columnName;
     this.hardDeleteItemsOlderThanDays = olderThan;
+  }
+
+  // The kind of log the table holds, when it holds one. See below.
+  private _serverLogRetention: ServerLogRetentionOfTable | null = null;
+
+  /*
+   * Declared by a log table whose rows a self-hosted server keeps as long as
+   * its master admin sets for their kind (Types/Retention/LogRetention, issue
+   * #12202): notification logs or run logs, by the column their age is read
+   * from. The daily purge by age (OlderRowsPurge) deletes the older ones where
+   * billing is off; a window of the service's own
+   * (hardDeleteItemsOlderThanInDays, OneUptime Cloud's) is used instead
+   * wherever it has one.
+   */
+  public hardDeleteItemsOlderThanServerLogRetention(
+    kind: LogRetentionKind,
+    columnName: string,
+  ): void {
+    this._serverLogRetention = { kind: kind, columnName: columnName };
+  }
+
+  // The kind of log the table holds, or null when it holds none.
+  public get serverLogRetention(): ServerLogRetentionOfTable | null {
+    return this._serverLogRetention;
   }
 
   // The rows the purge by age may take, when it may not take every one.

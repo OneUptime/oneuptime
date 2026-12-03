@@ -4990,5 +4990,13 @@
   "HTTP header": "HTTP 헤더",
   "Shell environment variable": "셸 환경 변수",
   "Clear filter": "필터 지우기",
-  "No matching items": "일치하는 항목이 없습니다"
+  "No matching items": "일치하는 항목이 없습니다",
+  "Notification and Run Logs": "알림 및 실행 로그",
+  "How long this server keeps the logs of what its projects sent and ran. Older logs are deleted every day and can't be brought back.": "이 서버가 프로젝트에서 보내고 실행한 내용의 로그를 보관하는 기간입니다. 오래된 로그는 매일 삭제되며 복구할 수 없습니다.",
+  "Edit Log Retention": "로그 보존 편집",
+  "Notification Logs": "알림 로그",
+  "What projects sent: emails, SMS, calls, push notifications, webhooks, and WhatsApp, Telegram and workspace messages.": "프로젝트가 보낸 것: 이메일, SMS, 전화, 푸시 알림, 웹훅, WhatsApp·Telegram·워크스페이스 메시지.",
+  "Run Logs": "실행 로그",
+  "Workflow runs, on-call policy runs and the pages they sent, data pipeline runs and AI Logs.": "워크플로 실행, 온콜 정책 실행과 그 실행이 보낸 호출, 데이터 파이프라인 실행, AI 로그.",
+  "Forever": "영구 보관"
 }
