@@ -10249,7 +10249,7 @@
   "Compute derived metrics from expressions over your existing metrics. Results are materialized as new series, so dashboards and alerts can query cheap pre-computed values.": "अपने मौजूदा मेट्रिक्स पर एक्सप्रेशन से व्युत्पन्न मेट्रिक्स की गणना करें। परिणाम नई श्रृंखला के रूप में मटेरियलाइज़ किए जाते हैं, ताकि डैशबोर्ड और अलर्ट सस्ते पूर्व-गणना किए गए मानों को क्वेरी कर सकें।",
   "Compute hosts, and what Nova and Placement have promised to instances on each. Allocated is what is promised, not how busy a host is.": "कंप्यूट होस्ट, और Nova व Placement ने हर एक पर इंस्टेंस को क्या देने का वादा किया है। आवंटित वह है जिसका वादा किया गया, होस्ट कितना व्यस्त है यह नहीं।",
   "Computed At": "Computed At",
-  "Computed Until": "Computed Until",
+  "Computed Until": "इस समय तक गणना की गई",
   "Computes": "Computes",
   "Concentric": "Concentric",
   "Concurrency Policy": "समवर्तीता नीति",
@@ -49464,8 +49464,8 @@
   "The 5 fullest datastores, by used space as a share of capacity. Each value is the datastore's latest report, however old, not the selected range.": "क्षमता के हिस्से के रूप में इस्तेमाल हुई जगह के अनुसार 5 सबसे भरे डेटास्टोर। हर मान डेटास्टोर की नवीनतम रिपोर्ट है, चाहे वह कितनी भी पुरानी हो, चुनी गई सीमा नहीं।",
   "The 5 guests using the most CPU at their latest report, each as a share of the CPU cores assigned to that guest. Guests that have sent no update in the last 15 minutes are left out.": "आख़िरी रिपोर्ट के अनुसार सबसे ज़्यादा CPU इस्तेमाल करने वाले 5 गेस्ट, हर एक उस गेस्ट को दिए गए CPU कोर के हिस्से के रूप में। जिन गेस्ट ने पिछले 15 मिनट में कोई अपडेट नहीं भेजा, वे शामिल नहीं हैं।",
   "The 5 guests using the most memory at their latest report, in bytes, with a bar for each guest's usage as a share of its assigned memory. Guests that have sent no update in the last 15 minutes are left out.": "आख़िरी रिपोर्ट के अनुसार सबसे ज़्यादा मेमोरी इस्तेमाल करने वाले 5 गेस्ट, बाइट में, हर गेस्ट के उपयोग के लिए एक बार के साथ जो उसकी दी गई मेमोरी का हिस्सा दिखाता है। जिन गेस्ट ने पिछले 15 मिनट में कोई अपडेट नहीं भेजा, वे शामिल नहीं हैं।",
-  "The 5 pods using the most CPU, as a share of the allocatable CPU of the node each runs on (what the node can hand out to pods), or in cores where that is unknown. Uses each pod's latest minute of data from the past hour and ignores the time range picker.": "सबसे ज़्यादा CPU इस्तेमाल करने वाले 5 पॉड, हर एक जिस नोड पर चलता है उसके आवंटन-योग्य CPU (जो नोड पॉड को दे सकता है) के हिस्से के रूप में, या जहाँ यह पता न हो वहाँ कोर में। पिछले एक घंटे में से हर पॉड के डेटा का नवीनतम मिनट लेता है और समय सीमा चयनकर्ता को अनदेखा करता है।",
-  "The 5 pods using the most memory, as a share of the allocatable memory of the node each runs on (what the node can hand out to pods), with the amount below. Uses each pod's latest minute of data from the past hour and ignores the time range picker.": "सबसे ज़्यादा मेमोरी इस्तेमाल करने वाले 5 पॉड, हर एक जिस नोड पर चलता है उसकी आवंटन-योग्य मेमोरी (जो नोड पॉड को दे सकता है) के हिस्से के रूप में, मात्रा नीचे दी गई है। पिछले एक घंटे में से हर पॉड के डेटा का नवीनतम मिनट लेता है और समय सीमा चयनकर्ता को अनदेखा करता है।",
+  "The 5 pods using the most CPU, as a share of the allocatable CPU of the node each runs on (what the node can hand out to pods), leaving out pods whose share is unknown. Uses each pod's latest reading from the last 15 minutes and ignores the time range picker.": "सबसे ज़्यादा CPU इस्तेमाल करने वाले 5 पॉड, हर एक जिस नोड पर चलता है उसके आवंटन-योग्य CPU (जो नोड पॉड को दे सकता है) के हिस्से के रूप में, जिन पॉड का हिस्सा पता नहीं उन्हें छोड़कर। पिछले 15 मिनट में से हर पॉड की नवीनतम रीडिंग लेता है और समय सीमा चयनकर्ता को अनदेखा करता है।",
+  "The 5 pods using the most memory, as a share of the allocatable memory of the node each runs on (what the node can hand out to pods), with the amount below. Uses each pod's latest reading from the last 15 minutes and ignores the time range picker.": "सबसे ज़्यादा मेमोरी इस्तेमाल करने वाले 5 पॉड, हर एक जिस नोड पर चलता है उसकी आवंटन-योग्य मेमोरी (जो नोड पॉड को दे सकता है) के हिस्से के रूप में, मात्रा नीचे दी गई है। पिछले 15 मिनट में से हर पॉड की नवीनतम रीडिंग लेता है और समय सीमा चयनकर्ता को अनदेखा करता है।",
   "The 5 powered-on VMs that spent the most time waiting for a physical CPU (CPU Ready), from the latest inventory, leaving out VMs with no data in the last 15 minutes. Above 10% a VM is slowed by busy hosts.": "वे 5 चालू VM जिन्होंने भौतिक CPU के इंतज़ार में सबसे ज़्यादा समय बिताया (CPU Ready), नवीनतम इन्वेंटरी के अनुसार, उन VM को छोड़कर जिनका पिछले 15 मिनट में कोई डेटा नहीं है। 10% से ऊपर, व्यस्त होस्ट VM को धीमा कर देते हैं।",
   "The 60-second timeouts keep the charts current and let the probe read the records within a minute.": "60 सेकंड के टाइमआउट चार्ट को ताज़ा रखते हैं और प्रोब को एक मिनट के भीतर रिकॉर्ड पढ़ने देते हैं।",
   "The 95th percentile event duration in each interval: 95% of the page loads, requests and interactions in that interval finished faster than the line.": "हर अंतराल में इवेंट अवधि का 95वाँ पर्सेंटाइल: उस अंतराल के 95% पेज लोड, अनुरोध और इंटरैक्शन रेखा के मान से तेज़ पूरे हुए।",
@@ -71441,7 +71441,7 @@
   "{{shape}} with the {{icon}} icon": "{{icon}} आइकन वाला {{shape}}",
   "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} ऐसा कुछ नहीं है जो कॉल बोल सके। टेम्पलेट वेरिएबल में से कोई वेरिएबल चुनें, या इसे हटा दें।",
   "Compressed Recording": "संपीड़ित रिकॉर्डिंग",
-  "A smaller, cheaper model of this provider for OneUptime AI's short calls, such as classifying an investigation or titling a conversation. Leave empty to use the Model Name.": "OneUptime AI की छोटी कॉल के लिए इस प्रदाता का एक छोटा, सस्ता मॉडल, जैसे किसी जाँच को वर्गीकृत करना या किसी बातचीत को शीर्षक देना। मॉडल नाम इस्तेमाल करने के लिए खाली छोड़ें।",
+  "A smaller, cheaper model of this provider for OneUptime AI's short calls, such as titling a conversation. Leave empty to use the Model Name.": "OneUptime AI की छोटी कॉल के लिए इस प्रदाता का एक छोटा, सस्ता मॉडल, जैसे किसी बातचीत को शीर्षक देना। मॉडल नाम इस्तेमाल करने के लिए खाली छोड़ें।",
   "Fast Model Name": "तेज़ मॉडल नाम",
   "Same as the Model Name": "मॉडल नाम जैसा ही",
   "Every run of every workflow in this project, for as long as this server keeps run logs.": "इस प्रोजेक्ट के हर वर्कफ़्लो का हर रन, जब तक यह सर्वर रन लॉग रखता है।",
@@ -71468,5 +71468,6 @@
   "Snapshot Written At": "स्नैपशॉट लिखे जाने का समय",
   "Requests Made": "भेजे गए अनुरोध",
   "This is an HAProxy log format. OneUptime reads HAProxy's httplog and httpslog lines as they are, so leave this empty.": "यह HAProxy का लॉग फ़ॉर्मैट है। OneUptime HAProxy की httplog और httpslog पंक्तियों को जैसी हैं वैसी ही पढ़ता है, इसलिए इसे खाली छोड़ दें।",
-  "AI History Retention (Days)": "एआई इतिहास प्रतिधारण (दिन)"
+  "AI History Retention (Days)": "एआई इतिहास प्रतिधारण (दिन)",
+  "The budget's currency, as three letters: USD, EUR, GBP. Costs billed in it count; a USD budget also counts costs converted to US dollars.": "बजट की मुद्रा, तीन अक्षरों में: USD, EUR, GBP। उसमें बिल की गई लागत गिनी जाती है; USD वाला बजट अमेरिकी डॉलर में बदली गई लागत भी गिनता है।"
 }

@@ -411,9 +411,10 @@ describe("StartServer wires the exported options into its middlewares", () => {
     );
   });
 
+  // Noting the bytes it read, for the ingest metrics (#12290).
   test("the protobuf parser is body-parser's raw one, read the same way", () => {
     expect(parsersSource).toMatch(
-      /RequestBodyParser\.create\(ExpressRaw, \{\s*type: PROTOBUF_CONTENT_TYPES,\s*limit: limit\.bytes,\s*\}\)/,
+      /RequestBodyParser\.create\(ExpressRaw, \{\s*type: PROTOBUF_CONTENT_TYPES,\s*limit: limit\.bytes,\s*verify: noteBytesReadVerify,\s*\}\)/,
     );
   });
 

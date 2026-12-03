@@ -18,6 +18,13 @@ export default class JobDictionary {
 
   private static timeoutInMsDictionary: Dictionary<number> = {};
 
+  /*
+   * The jobs a dispatcher runs when they have work, with no schedule of
+   * their own (CronOptions.dispatchedBy): a scheduled run of one comes from
+   * a schedule an earlier release registered (runWorkerJob).
+   */
+  private static dispatched: Set<string> = new Set<string>();
+
   public static getJobFunction(name: string): WorkerJobFunction {
     if (this.dictionary[name]) {
       return this.dictionary[name] as WorkerJobFunction;
@@ -39,6 +46,15 @@ export default class JobDictionary {
 
   public static setJobFunction(name: string, job: WorkerJobFunction): void {
     this.dictionary[name] = job;
+  }
+
+  public static setDispatched(name: string): void {
+    this.dispatched.add(name);
+  }
+
+  // Whether a dispatcher runs `name`, which has no schedule of its own.
+  public static isDispatched(name: string): boolean {
+    return this.dispatched.has(name);
   }
 
   public static getTimeoutInMs(name: string): number {

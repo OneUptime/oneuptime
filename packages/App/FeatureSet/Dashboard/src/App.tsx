@@ -1,4 +1,4 @@
-import AskAiPanel from "./Components/AIChat/AskAiPanel";
+import LazyAskAiPanel from "./Components/AIChat/LazyAskAiPanel";
 import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ServerProductGate from "./Components/ServerProducts/ServerProductGate";
 import {
@@ -7,7 +7,7 @@ import {
 } from "./Utils/ProjectProducts/UseProjectProducts";
 import ProductKey from "Common/Types/Product/ProductKey";
 import { parseProjectProductSettings } from "Common/Types/Product/ProjectProducts";
-import DashboardCommandPalette from "./Components/CommandPalette/DashboardCommandPalette";
+import LazyDashboardCommandPalette from "./Components/CommandPalette/LazyDashboardCommandPalette";
 import DashboardKeyboardShortcuts from "./Components/KeyboardShortcuts/DashboardKeyboardShortcuts";
 import HowOneUptimeWorksDialog from "./Components/Home/HowOneUptimeWorksDialog";
 import GiveFeedbackDialog from "./Components/Feedback/GiveFeedbackDialog";
@@ -953,8 +953,13 @@ const App: () => JSX.Element = () => {
       <DashboardRecording
         projectId={effectiveSelectedProject?._id?.toString() || null}
       />
-      {isAskAiOffOnServer ? <></> : <AskAiPanel />}
-      <DashboardCommandPalette
+      {/*
+       * Ask AI and the command palette draw nothing until they are
+       * opened: each is fetched once the page has settled, or at once by a
+       * way in used before then (#12412).
+       */}
+      {isAskAiOffOnServer ? <></> : <LazyAskAiPanel />}
+      <LazyDashboardCommandPalette
         projects={projects}
         onProjectSelected={onProjectSelected}
         onCreateProject={() => {

@@ -7,6 +7,7 @@ import {
   CLOUD_STREAM_LOGS_PATH,
   CLOUD_STREAM_METRICS_PATH,
 } from "Common/Types/CloudConnection/CloudStream";
+import ProductType from "Common/Types/MeteredPlan/ProductType";
 import AwsFirehoseIngestService from "../Services/AwsFirehoseIngestService";
 import { ingestMetricsMiddleware } from "../Middleware/IngestRequestMetrics";
 
@@ -26,14 +27,17 @@ import { ingestMetricsMiddleware } from "../Middleware/IngestRequestMetrics";
 const router: ExpressRouter = Express.getRouter();
 
 for (const path of [CLOUD_STREAM_METRICS_PATH, CLOUD_STREAM_LOGS_PATH]) {
+  const isMetrics: boolean = path === CLOUD_STREAM_METRICS_PATH;
+
   router.post(
     path,
-    ingestMetricsMiddleware(
-      path === CLOUD_STREAM_METRICS_PATH ? "metrics" : "logs",
-      "aws-firehose",
-    ),
+    ingestMetricsMiddleware(isMetrics ? "metrics" : "logs", "aws-firehose"),
     async (req: ExpressRequest, res: ExpressResponse): Promise<void> => {
-      return AwsFirehoseIngestService.ingest(req, res);
+      return AwsFirehoseIngestService.ingest(
+        req,
+        res,
+        isMetrics ? ProductType.Metrics : ProductType.Logs,
+      );
     },
   );
 }

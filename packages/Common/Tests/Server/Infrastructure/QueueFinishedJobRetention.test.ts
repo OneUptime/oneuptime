@@ -45,11 +45,24 @@ describe("the finished jobs a queue keeps", () => {
     }
   });
 
+  test("the audit log's queue keeps no stored job, and 10,000 failed ones (#12230)", () => {
+    /*
+     * A stored job's entries are in ClickHouse. One that failed every try
+     * holds entries ClickHouse never stored, and the startup sweep keeps it
+     * for a day after it failed, as it keeps every queue's failures.
+     */
+    expect(Queue.getFinishedJobRetention(QueueName.AuditLogWrite)).toEqual({
+      removeOnComplete: { count: 0 },
+      removeOnFail: { count: 10_000 },
+    });
+  });
+
   test("every other queue keeps 500 completed and 100 failed, as before", () => {
     const others: Array<QueueName> = Object.values(QueueName).filter(
       (queueName: QueueName): boolean => {
         return (
           queueName !== QueueName.Workflow &&
+          queueName !== QueueName.AuditLogWrite &&
           !HIGH_VOLUME_TELEMETRY_QUEUES.includes(queueName)
         );
       },

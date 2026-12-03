@@ -14,7 +14,13 @@ import Sleep from "../../Types/Sleep";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import ClickhouseQuerySpans from "../Utils/Telemetry/ClickhouseQuerySpans";
 import GracefulShutdown, { ShutdownPriority } from "../Utils/GracefulShutdown";
-import { onClusterClause } from "../Utils/AnalyticsDatabase/ClusterConfig";
+import {
+  getClusterHostsQuery,
+  getNamesOnEveryHostQuery,
+  onClusterClause,
+  toStringLiteral,
+} from "../Utils/AnalyticsDatabase/ClusterConfig";
+import { JSONObject } from "../../Types/JSON";
 
 export type ClickhouseClient = ClickHouseClient;
 
@@ -185,6 +191,56 @@ export default class ClickhouseDatabase {
     return false;
   }
 
+  /*
+   * Whether every host of the cluster has the database already. connect()
+   * then leaves out its CREATE DATABASE IF NOT EXISTS ... ON CLUSTER, which
+   * would do nothing on any host, yet go through Keeper's DDL queue and wait
+   * for every host's DDLWorker - once for each of the App's three pools, on
+   * every start of every pod (#12138). false when that cannot be known (the
+   * cluster is not defined on this server, a host cannot be reached, the
+   * read fails): the CREATE then goes out, as before.
+   */
+  public static async isDatabaseOnEveryHost(
+    client: ClickhouseClient,
+    database: string,
+  ): Promise<boolean> {
+    const rowsOf: (query: string) => Promise<Array<JSONObject>> = async (
+      query: string,
+    ): Promise<Array<JSONObject>> => {
+      const result: { json: () => Promise<unknown> } = await client.query({
+        query,
+        format: "JSONEachRow",
+      });
+
+      return (await result.json()) as Array<JSONObject>;
+    };
+
+    try {
+      const hostRows: Array<JSONObject> = await rowsOf(getClusterHostsQuery());
+      const hosts: number = Number(hostRows[0]?.["hosts"] ?? 0);
+
+      if (!Number.isInteger(hosts) || hosts < 1) {
+        return false;
+      }
+
+      const named: Array<JSONObject> = await rowsOf(
+        getNamesOnEveryHostQuery({
+          hosts,
+          isLocal: Number(hostRows[0]?.["isLocal"] ?? 0) === 1,
+          systemTable: "databases",
+          condition: `name = ${toStringLiteral(database)}`,
+        }),
+      );
+
+      return named.length > 0;
+    } catch (error) {
+      logger.debug(
+        `Could not read whether every host of the ClickHouse cluster has database ${database} - creating it ON CLUSTER: ${(error as Error).message}`,
+      );
+      return false;
+    }
+  }
+
   public async ensureConnected(): Promise<ClickhouseClient> {
     if (this.dataSource) {
       return this.dataSource;
@@ -226,9 +282,21 @@ export default class ClickhouseDatabase {
               const clusterClause: string = onClusterClause();
               try {
                 try {
-                  await defaultDbClient.exec({
-                    query: `CREATE DATABASE IF NOT EXISTS ${dataSourceOptions.database}${clusterClause}`,
-                  });
+                  if (
+                    clusterClause &&
+                    (await ClickhouseDatabase.isDatabaseOnEveryHost(
+                      defaultDbClient,
+                      dataSourceOptions.database,
+                    ))
+                  ) {
+                    logger.debug(
+                      `ClickHouse database ${dataSourceOptions.database} exists on every host of the cluster - not issuing CREATE DATABASE IF NOT EXISTS ... ON CLUSTER.`,
+                    );
+                  } else {
+                    await defaultDbClient.exec({
+                      query: `CREATE DATABASE IF NOT EXISTS ${dataSourceOptions.database}${clusterClause}`,
+                    });
+                  }
                 } catch (createDbErr: unknown) {
                   /*
                    * Fall back to a local CREATE DATABASE only when the target

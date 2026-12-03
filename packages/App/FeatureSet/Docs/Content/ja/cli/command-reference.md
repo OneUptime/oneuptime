@@ -444,7 +444,7 @@ oneuptime logs [--service <name>] [--severity <level>] [--since <duration>] [--s
 | `--search <text>` | いいえ | このテキストに一致するログ本文を絞り込みます | |
 | `--limit <n>` | いいえ | クエリごとに取得する最大ログ件数 | `50` |
 | `-f, --follow` | いいえ | 中断されるまで新しいログを継続的に取得します | |
-| `--interval <seconds>` | いいえ | `--follow` 有効時のポーリング間隔（秒） | `2` |
+| `--interval <seconds>` | いいえ | `--follow` 有効時のポーリング間隔（秒）。新しいログのないポーリングのたびに待ち時間は倍になり（最大 30 秒）、新しいログが届くとこの間隔に戻ります | `2` |
 
 ### `oneuptime completion`
 

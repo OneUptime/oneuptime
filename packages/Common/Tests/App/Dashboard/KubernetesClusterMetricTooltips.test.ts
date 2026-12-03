@@ -641,12 +641,20 @@ describe("accuracy: the AI agent card", () => {
   });
 });
 
+/*
+ * Top pods come off the pods' snapshot rows, as the Pods list reads them
+ * (KubernetesResourceUtils.fetchTopPods, #12428): each pod's latest reading,
+ * counted while it is under 15 minutes old. App's KubernetesClusterMetricWiring
+ * reads the count, the freshness rule and the CPU filter out of the code.
+ */
 describe("accuracy: top resource consumers", () => {
-  test("both lists read each pod's latest minute from the past hour, not the picker", () => {
+  test("both lists read each pod's latest reading from the last 15 minutes, not the picker", () => {
     for (const text of [CLUSTER.topCpuPods, CLUSTER.topMemoryPods]) {
-      expect(text).toContain("latest minute of data from the past hour");
+      expect(text).toContain("latest reading from the last 15 minutes");
       expect(text).toContain("ignores the time range picker");
       expect(text).toContain("The 5 pods");
+      // No longer an hour of per-minute data.
+      expect(text).not.toContain("past hour");
     }
   });
 
@@ -665,8 +673,16 @@ describe("accuracy: top resource consumers", () => {
     );
   });
 
-  test("the CPU list admits the value is in cores when allocatable is unknown", () => {
-    expect(CLUSTER.topCpuPods).toContain("or in cores where that is unknown");
+  /*
+   * The ingest stores a pod's CPU only as a share of its node's allocatable
+   * CPU, so a pod whose share is unknown has no CPU to rank: it is left
+   * out, never shown in cores.
+   */
+  test("the CPU list says a pod whose share is unknown is left out, and never promises cores", () => {
+    expect(CLUSTER.topCpuPods).toContain(
+      "leaving out pods whose share is unknown",
+    );
+    expect(CLUSTER.topCpuPods).not.toContain("cores");
   });
 });
 

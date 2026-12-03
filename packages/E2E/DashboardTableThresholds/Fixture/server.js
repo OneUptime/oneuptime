@@ -23,6 +23,7 @@ const {
 } = require("../../SuiteHelpers/FixtureLocalesBuild.js");
 const esbuild = require("../../../Common/node_modules/esbuild");
 const ejs = require("../../../Common/node_modules/ejs");
+const { serveInterSubset } = require("../../SuiteHelpers/InterSubsets.js");
 
 const repository = path.resolve(__dirname, "../../../..");
 const common = path.join(repository, "packages/Common");
@@ -244,8 +245,8 @@ async function main() {
       return;
     }
 
-    if (url.pathname === "/public-dashboard/assets/fonts/InterVariable.woff2") {
-      send(response, inter, "font/woff2");
+    // Inter, split by script, where the public dashboard's template's partials name it (#12399).
+    if (serveInterSubset(url.pathname, response)) {
       return;
     }
 

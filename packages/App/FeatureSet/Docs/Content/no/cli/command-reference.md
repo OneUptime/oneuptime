@@ -444,7 +444,7 @@ oneuptime logs [--service <name>] [--severity <level>] [--since <duration>] [--s
 | `--search <text>` | Nei | Filtrer loggmeldinger som samsvarer med denne teksten | |
 | `--limit <n>` | Nei | Maksimalt antall loggoppføringer per spørring | `50` |
 | `-f, --follow` | Nei | Fortsett å hente nye logger til avbrytelse | |
-| `--interval <seconds>` | Nei | Spørreintervall i sekunder når `--follow` er aktivert | `2` |
+| `--interval <seconds>` | Nei | Spørreintervall i sekunder når `--follow` er aktivert. Etter hver spørring uten nye logger dobles ventetiden, opptil 30 sekunder, og den går tilbake til dette intervallet når nye logger kommer | `2` |
 
 ### `oneuptime completion`
 

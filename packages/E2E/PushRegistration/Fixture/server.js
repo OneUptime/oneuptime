@@ -51,6 +51,10 @@ const path = require("path");
 const { createConfig } = require("../../../Common/UI/esbuild-config.js");
 const esbuild = require("../../../Common/node_modules/esbuild");
 const {
+  interFontFaces,
+  serveInterSubset,
+} = require("../../SuiteHelpers/InterSubsets.js");
+const {
   generateServiceWorker,
 } = require("../../../Common/Scripts/generate-service-worker.js");
 
@@ -108,12 +112,11 @@ const tailwind = path.join(
 // Production imports Theme.css from src/Index.tsx; serve the same file.
 const theme = path.join(repository, "packages/Common/UI/Styles/Theme.css");
 /*
- * The font production ships, at the path index.ejs loads it from (served
- * below from the Dashboard's public folder), so the card is measured and
- * drawn in Inter.
+ * Inter as index.ejs declares it, split by script and served where its
+ * partial names it (SuiteHelpers/InterSubsets.js, #12399), so the card is
+ * measured and drawn in Inter.
  */
-const interFontPath = "/dashboard/assets/fonts/InterVariable.woff2";
-const fontFace = `@font-face{font-family:'Inter';font-style:normal;font-weight:100 900;font-display:swap;src:url('${interFontPath}') format('woff2') tech('variations'),url('${interFontPath}') format('woff2-variations')}`;
+const fontFace = interFontFaces();
 // The tailwind.config index.ejs sets: class-based dark mode, and Inter.
 const tailwindConfig = `tailwind.config={darkMode:"class",theme:{extend:{fontFamily:{display:["Inter","sans-serif"],body:["Inter","sans-serif"]}}}};`;
 
@@ -662,6 +665,10 @@ async function main() {
 
     if (url.pathname === "/tailwind.js") {
       serveFile(response, tailwind, "application/javascript");
+      return;
+    }
+
+    if (serveInterSubset(url.pathname, response)) {
       return;
     }
 

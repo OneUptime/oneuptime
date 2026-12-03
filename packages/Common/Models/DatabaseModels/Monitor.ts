@@ -64,6 +64,7 @@ import {
   ManyToOne,
 } from "typeorm";
 import NotificationRuleWorkspaceChannel from "../../Types/Workspace/NotificationRules/NotificationRuleWorkspaceChannel";
+import { getNotEncryptedSql } from "../../Types/Database/EncryptedValue";
 
 @OperationalResource()
 @EnableDocumentation()
@@ -3083,7 +3084,13 @@ export default class Monitor extends BaseModel {
       Permission.EditProjectMonitor,
     ],
   })
-  @Index()
+  /*
+   * Only the keys stored as written, before the column was kept encrypted
+   * (#12210): DatabaseService finds such a key by its value while one may be
+   * stored so, and nothing finds a ciphertext by its value. Empty once every
+   * key is protected at rest.
+   */
+  @Index({ where: getNotEncryptedSql('"serverMonitorSecretKey"') })
   @TableColumn({
     secret: true,
     encrypted: true,
@@ -3165,7 +3172,13 @@ export default class Monitor extends BaseModel {
       Permission.EditProjectMonitor,
     ],
   })
-  @Index()
+  /*
+   * Only the keys stored as written, before the column was kept encrypted
+   * (#12210): DatabaseService finds such a key by its value while one may be
+   * stored so, and nothing finds a ciphertext by its value. Empty once every
+   * key is protected at rest.
+   */
+  @Index({ where: getNotEncryptedSql('"incomingRequestSecretKey"') })
   @TableColumn({
     secret: true,
     encrypted: true,
@@ -3429,7 +3442,13 @@ export default class Monitor extends BaseModel {
       Permission.EditProjectMonitor,
     ],
   })
-  @Index()
+  /*
+   * Only the keys stored as written, before the column was kept encrypted
+   * (#12210): DatabaseService finds such a key by its value while one may be
+   * stored so, and nothing finds a ciphertext by its value. Empty once every
+   * key is protected at rest.
+   */
+  @Index({ where: getNotEncryptedSql('"incomingEmailSecretKey"') })
   @TableColumn({
     secret: true,
     encrypted: true,

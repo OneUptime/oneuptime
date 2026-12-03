@@ -204,7 +204,6 @@ export default class AlertNoteTemplate extends BaseModel {
       Permission.EditAlertNoteTemplate,
     ],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.Markdown,
     title: "Note",

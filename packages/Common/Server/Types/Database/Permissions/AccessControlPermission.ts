@@ -33,7 +33,6 @@ import HeldPermissionsUtil, {
 import { combineWithPrivacyClause } from "../../../Utils/PrivacyFilterUtil";
 import QueryHelper from "../QueryHelper";
 import QueryUtil from "../QueryUtil";
-import CaptureSpan from "../../../Utils/Telemetry/CaptureSpan";
 import CallerPlan from "../../../Utils/Billing/CallerPlan";
 import Dictionary from "../../../../Types/Dictionary";
 
@@ -81,7 +80,6 @@ export interface ColumnKeptToLabels {
 }
 
 export default class AccessControlPermission {
-  @CaptureSpan()
   public static async checkAccessControlBlockPermissionByModel<
     TBaseModel extends BaseModel,
   >(data: {
@@ -213,7 +211,6 @@ export default class AccessControlPermission {
    * plan check: an update that only switches the record off passes it below
    * the table's update plan (BillingPermission).
    */
-  @CaptureSpan()
   public static async checkAccessControlPermissionByModel<
     TBaseModel extends BaseModel,
   >(data: {
@@ -385,7 +382,6 @@ export default class AccessControlPermission {
    * (fetchRecordInCallerProject), since whose record it is cannot be told.
    * DatabaseService.findWithAccessControlIds reads it so.
    */
-  @CaptureSpan()
   public static async checkRecordByModel<TBaseModel extends BaseModel>(data: {
     fetchModelWithAccessControlIds: () => Promise<TBaseModel | null>;
     isRecordFound?: (query: Query<TBaseModel>) => Promise<boolean>;
@@ -756,7 +752,6 @@ export default class AccessControlPermission {
    * (BasePermission.addRecordScopeToQuery: getLabelGrantsForQuery per
    * operation, then addGrantToQuery).
    */
-  @CaptureSpan()
   public static async addAccessControlIdsToQuery<TBaseModel extends BaseModel>(
     modelType: { new (): TBaseModel },
     query: Query<TBaseModel>,
@@ -971,7 +966,6 @@ export default class AccessControlPermission {
    * one record by its labels alone (checkRecordByModel) leaves those to the
    * query the operation runs with (getLabelsNarrowingAlone).
    */
-  @CaptureSpan()
   public static getAccessControlIdsForModel(
     modelType: DatabaseBaseModelType,
     props: DatabaseCommonInteractionProps,
@@ -1591,7 +1585,6 @@ export default class AccessControlPermission {
    * list: whether the caller's grants are limited to labels at all, not the
    * records they reach.
    */
-  @CaptureSpan()
   public static getAccessControlIdsForQuery<TBaseModel extends BaseModel>(
     modelType: DatabaseBaseModelType,
     query: Query<TBaseModel>,

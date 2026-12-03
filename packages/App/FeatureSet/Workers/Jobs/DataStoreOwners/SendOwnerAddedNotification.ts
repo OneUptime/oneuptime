@@ -1,4 +1,5 @@
 import RunCron from "../../Utils/Cron";
+import OwnerNotificationJobs from "../../Utils/OwnerNotificationJobs";
 import JobDeadline from "Common/Server/Utils/JobDeadline";
 import Select from "Common/Server/Types/Database/Select";
 import Dictionary from "Common/Types/Dictionary";
@@ -18,7 +19,11 @@ import OwnerNotificationDeliveries, {
   OwnerNotificationDelivery,
 } from "Common/Server/Utils/Notification/OwnerNotificationDeliveries";
 import { OwnerNotificationKind } from "Common/Types/Notification/OwnerNotificationDelivery";
-import { ownersToTell, tellOwnersAdded } from "../../Utils/OwnersAdded";
+import {
+  ownersToTell,
+  tellOwnersAdded,
+  ownersAddedWork,
+} from "../../Utils/OwnersAdded";
 import {
   OwnerAddedMessage,
   isOwnerWorkOff,
@@ -50,7 +55,21 @@ const DATA_STORE_SELECT: Select<DataStore> = {
 
 RunCron(
   DATA_STORE_OWNER_ADDED_JOB_NAME,
-  { schedule: EVERY_MINUTE, runOnStartup: false },
+  {
+    schedule: EVERY_MINUTE,
+    runOnStartup: false,
+    // Run in a minute only when a new owner row is there (OwnerNotificationJobs).
+    dispatchedBy: OwnerNotificationJobs.whenThereIsWork(
+      ownersAddedWork({
+        kind: OwnerNotificationKind.DataStoreOwnerAdded,
+        teamService: DataStoreOwnerTeamService,
+        userService: DataStoreOwnerUserService,
+        isOff: (): Promise<boolean> => {
+          return isOwnerWorkOff("DataStoreOwnerUser");
+        },
+      }),
+    ),
+  },
   async (deadline: JobDeadline = JobDeadline.none()): Promise<void> => {
     if (await isOwnerWorkOff("DataStoreOwnerUser")) {
       return;

@@ -1,8 +1,20 @@
 import zlib from "zlib";
-import { beforeEach, describe, expect, test } from "@jest/globals";
+import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
 import { TelemetryRequest } from "Common/Server/Middleware/TelemetryIngest";
+import logger from "Common/Server/Utils/Logger";
+import TelemetryIngestRefusalRecorder from "Common/Server/Utils/Telemetry/TelemetryIngestRefusalRecorder";
+import TelemetryIngestShedding, {
+  TelemetryIngestShedError,
+} from "Common/Server/Utils/Telemetry/TelemetryIngestShedding";
 import { JSONObject } from "Common/Types/JSON";
+import ProductType from "Common/Types/MeteredPlan/ProductType";
 import ObjectID from "Common/Types/ObjectID";
+import {
+  TelemetryIngestionBudgetRefusal,
+  TelemetryIngestionBudgetRefusalKind,
+  TelemetryIngestionBudgetScope,
+} from "Common/Types/Telemetry/TelemetryIngestionBudget";
+import { TelemetryIngestRefusalReason } from "Common/Types/Telemetry/TelemetryIngestRefusal";
 import TelemetryIngestSurface from "Common/Types/Telemetry/TelemetryIngestSurface";
 import CompatibleIngestService from "../../../FeatureSet/Telemetry/Services/CompatibleIngestService";
 import TelemetryQueueService from "../../../FeatureSet/Telemetry/Services/Queue/TelemetryQueueService";
@@ -721,5 +733,307 @@ describe("CompatibleIngestService.shareIngestBytes", () => {
         ),
       ).toEqual([undefined]);
     }
+  });
+});
+
+describe("while OneUptime catches up (#12291)", () => {
+  const PROJECT_ID: string = "5d3b0f1a-0000-4000-8000-000000000001";
+  const KEY_ID: string = "5d3b0f1a-0000-4000-8000-000000000002";
+
+  // The signals refused for the project, as TelemetryIngestShedding decides them.
+  let refused: Set<ProductType>;
+  // Each job as it was handed to the queue: its signal, and whether it was marked asked about.
+  let handed: Array<{ signal: string; isDecided: unknown }>;
+
+  const refusalOf: (signal: ProductType) => TelemetryIngestionBudgetRefusal = (
+    signal: ProductType,
+  ): TelemetryIngestionBudgetRefusal => {
+    return {
+      kind: TelemetryIngestionBudgetRefusalKind.QueueBacklogged,
+      scope: TelemetryIngestionBudgetScope.Project,
+      signal: signal as TelemetryIngestionBudgetRefusal["signal"],
+      message: `OneUptime has not yet stored the ${signal} this project already sent. Retry in 30 seconds.`,
+      retryAfterSeconds: 30,
+      resetsAt: new Date("2026-12-03T10:00:30Z"),
+    };
+  };
+
+  // A request through the guard: the key's policy on it.
+  const keyedRequest: () => TelemetryRequest = (): TelemetryRequest => {
+    const req: TelemetryRequest = request();
+    (req as unknown as Record<string, unknown>)["ingestionKeyPolicy"] = {
+      projectId: new ObjectID(PROJECT_ID),
+      ingestionKeyId: new ObjectID(KEY_ID),
+    };
+    return req;
+  };
+
+  const askedSignals: () => Array<unknown> = (): Array<unknown> => {
+    return (TelemetryIngestShedding.getRefusal as jest.Mock).mock.calls.map(
+      (call: Array<unknown>): unknown => {
+        return (call[0] as Record<string, unknown>)["signal"];
+      },
+    );
+  };
+
+  // The queue taking a job of `signal`: noted with whether it came marked asked about.
+  const handTo: (
+    signal: QueuedJob["signal"],
+  ) => (req: unknown) => Promise<void> = (
+    signal: QueuedJob["signal"],
+  ): ((req: unknown) => Promise<void>) => {
+    return async (req: unknown): Promise<void> => {
+      handed.push({
+        signal: signal,
+        isDecided: (req as TelemetryRequest).telemetryIngestShedDecided,
+      });
+      recordJob(jobs, signal, req as TelemetryRequest);
+    };
+  };
+
+  beforeEach(() => {
+    refused = new Set();
+    handed = [];
+
+    jest
+      .spyOn(TelemetryIngestShedding, "getRefusal")
+      .mockImplementation(((asked: {
+        projectId: ObjectID;
+        signal: ProductType;
+      }): TelemetryIngestionBudgetRefusal | null => {
+        expect(asked.projectId.toString()).toBe(PROJECT_ID);
+        return refused.has(asked.signal) ? refusalOf(asked.signal) : null;
+      }) as never);
+    jest
+      .spyOn(TelemetryIngestRefusalRecorder, "record")
+      .mockImplementation((): void => {});
+    jest.spyOn(logger, "error").mockImplementation((): void => {});
+    jest.spyOn(logger, "warn").mockImplementation((): void => {});
+
+    queue["addLogIngestJob"]!.mockImplementation(handTo("logs"));
+    queue["addMetricIngestJob"]!.mockImplementation(handTo("metrics"));
+    queue["addTraceIngestJob"]!.mockImplementation(handTo("traces"));
+    queue["addProfileIngestJob"]!.mockImplementation(handTo("profiles"));
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test("a request holding a refused signal is refused whole, before any of it is queued", async () => {
+    refused.add(ProductType.Traces);
+
+    const enqueued: Promise<unknown> = CompatibleIngestService.enqueue({
+      req: keyedRequest(),
+      surface: TelemetryIngestSurface.Sentry,
+      batch: { logs: LOGS, traces: TRACES, profiles: PROFILES },
+    });
+
+    await expect(enqueued).rejects.toBeInstanceOf(TelemetryIngestShedError);
+    await expect(enqueued).rejects.toMatchObject({
+      refusal: refusalOf(ProductType.Traces),
+    });
+
+    // Nothing of it queued: its logs neither, though they were taken.
+    expect(jobs).toHaveLength(0);
+    expect(handed).toHaveLength(0);
+
+    // Logged as no error: the flood is logged once, where it is decided.
+    expect(logger.error).not.toHaveBeenCalled();
+    expect(logger.warn).not.toHaveBeenCalled();
+  });
+
+  test("every signal it became is asked about, in the order they would be queued, until one is refused", async () => {
+    refused.add(ProductType.Profiles);
+
+    await expect(
+      CompatibleIngestService.enqueue({
+        req: keyedRequest(),
+        surface: TelemetryIngestSurface.Sentry,
+        batch: { logs: LOGS, traces: TRACES, profiles: PROFILES },
+      }),
+    ).rejects.toBeInstanceOf(TelemetryIngestShedError);
+
+    expect(askedSignals()).toEqual([
+      ProductType.Logs,
+      ProductType.Traces,
+      ProductType.Profiles,
+    ]);
+    expect(jobs).toHaveLength(0);
+  });
+
+  test("the refusal is counted against the key, under the refused signal, once", async () => {
+    refused.add(ProductType.Metrics);
+
+    await expect(
+      CompatibleIngestService.enqueue({
+        req: keyedRequest(),
+        surface: TelemetryIngestSurface.SplunkHec,
+        batch: { logs: LOGS, metrics: METRICS },
+      }),
+    ).rejects.toBeInstanceOf(TelemetryIngestShedError);
+
+    expect(TelemetryIngestRefusalRecorder.record).toHaveBeenCalledTimes(1);
+    const counted: Record<string, unknown> = (
+      TelemetryIngestRefusalRecorder.record as jest.Mock
+    ).mock.calls[0]![0] as Record<string, unknown>;
+    expect((counted["projectId"] as ObjectID).toString()).toBe(PROJECT_ID);
+    expect((counted["ingestionKeyId"] as ObjectID).toString()).toBe(KEY_ID);
+    expect(counted["reason"]).toBe(
+      TelemetryIngestRefusalReason.QueueBacklogged,
+    );
+    expect(counted["surface"]).toBe(TelemetryIngestSurface.OtelMetrics);
+  });
+
+  test("the queue nearly full for everyone is counted under its own reason", async () => {
+    (TelemetryIngestShedding.getRefusal as jest.Mock).mockImplementation(
+      ((): TelemetryIngestionBudgetRefusal => {
+        return {
+          ...refusalOf(ProductType.Logs),
+          kind: TelemetryIngestionBudgetRefusalKind.QueueFull,
+        };
+      }) as never,
+    );
+
+    await expect(
+      CompatibleIngestService.enqueue({
+        req: keyedRequest(),
+        surface: TelemetryIngestSurface.Loki,
+        batch: { logs: LOGS },
+      }),
+    ).rejects.toBeInstanceOf(TelemetryIngestShedError);
+
+    expect(
+      (
+        (TelemetryIngestRefusalRecorder.record as jest.Mock).mock
+          .calls[0]![0] as Record<string, unknown>
+      )["reason"],
+    ).toBe(TelemetryIngestRefusalReason.QueueFull);
+  });
+
+  test("a request with no key's policy on it is refused all the same, and counted against none", async () => {
+    refused.add(ProductType.Logs);
+
+    await expect(
+      CompatibleIngestService.enqueue({
+        req: request(),
+        surface: TelemetryIngestSurface.Loki,
+        batch: { logs: LOGS },
+      }),
+    ).rejects.toBeInstanceOf(TelemetryIngestShedError);
+
+    expect(TelemetryIngestRefusalRecorder.record).not.toHaveBeenCalled();
+  });
+
+  test("a request of taken signals is queued whole, while another signal is refused", async () => {
+    refused.add(ProductType.Logs);
+    refused.add(ProductType.Profiles);
+
+    const result: Awaited<ReturnType<typeof CompatibleIngestService.enqueue>> =
+      await CompatibleIngestService.enqueue({
+        req: keyedRequest(),
+        surface: TelemetryIngestSurface.Datadog,
+        batch: { metrics: METRICS, traces: TRACES },
+      });
+
+    expect(
+      jobs.map((job: QueuedJob) => {
+        return job.signal;
+      }),
+    ).toEqual(["metrics", "traces"]);
+    expect(result.queuedMetrics).toBe(true);
+    expect(result.queuedTraces).toBe(true);
+    expect(TelemetryIngestRefusalRecorder.record).not.toHaveBeenCalled();
+  });
+
+  test("its jobs are marked as asked about, so the queue does not ask again, and the mark is gone once they are queued", async () => {
+    const req: TelemetryRequest = keyedRequest();
+
+    await CompatibleIngestService.enqueue({
+      req: req,
+      surface: TelemetryIngestSurface.SplunkHec,
+      batch: { logs: LOGS, metrics: METRICS },
+    });
+
+    expect(handed).toEqual([
+      { signal: "logs", isDecided: true },
+      { signal: "metrics", isDecided: true },
+    ]);
+    expect(req.telemetryIngestShedDecided).toBeUndefined();
+    // Asked once each, here.
+    expect(askedSignals()).toEqual([ProductType.Logs, ProductType.Metrics]);
+  });
+
+  test("the mark is gone when the queue fails too, which is still CompatibleQueueUnavailableError, logged", async () => {
+    const req: TelemetryRequest = keyedRequest();
+    queue["addMetricIngestJob"]!.mockRejectedValue(
+      new Error("redis down") as never,
+    );
+
+    await expect(
+      CompatibleIngestService.enqueue({
+        req: req,
+        surface: TelemetryIngestSurface.SplunkHec,
+        batch: { logs: LOGS, metrics: METRICS },
+      }),
+    ).rejects.toBeInstanceOf(CompatibleQueueUnavailableError);
+
+    expect(req.telemetryIngestShedDecided).toBeUndefined();
+    expect(logger.error).toHaveBeenCalled();
+  });
+
+  test("a refusal the queue itself makes passes through as it is, unlogged", async () => {
+    queue["addTraceIngestJob"]!.mockRejectedValue(
+      new TelemetryIngestShedError(refusalOf(ProductType.Traces)) as never,
+    );
+
+    await expect(
+      CompatibleIngestService.enqueue({
+        req: keyedRequest(),
+        surface: TelemetryIngestSurface.Sentry,
+        batch: { traces: TRACES },
+      }),
+    ).rejects.toBeInstanceOf(TelemetryIngestShedError);
+
+    expect(logger.error).not.toHaveBeenCalled();
+  });
+
+  test("staged signals are asked about the same way: refused whole, nothing queued", async () => {
+    refused.add(ProductType.Metrics);
+
+    await expect(
+      CompatibleIngestService.enqueueStaged({
+        req: keyedRequest(),
+        surface: TelemetryIngestSurface.SplunkHec,
+        signals: [
+          CompatibleTranslation.stage("logs", logsOf(2)),
+          CompatibleTranslation.stage("metrics", metricsOf(1)),
+        ],
+        ingestBytes: 100,
+      }),
+    ).rejects.toBeInstanceOf(TelemetryIngestShedError);
+
+    expect(jobs).toHaveLength(0);
+  });
+
+  test("a request that became nothing is not refused: there is nothing to queue", async () => {
+    refused.add(ProductType.Logs);
+    refused.add(ProductType.Metrics);
+
+    const result: Awaited<
+      ReturnType<typeof CompatibleIngestService.enqueueStaged>
+    > = await CompatibleIngestService.enqueueStaged({
+      req: keyedRequest(),
+      surface: TelemetryIngestSurface.SplunkHec,
+      signals: [],
+    });
+
+    expect(result).toEqual({
+      queuedLogs: false,
+      queuedMetrics: false,
+      queuedTraces: false,
+      queuedProfiles: false,
+    });
+    expect(askedSignals()).toEqual([]);
   });
 });

@@ -1300,6 +1300,8 @@ import { AddAIHistoryRetention1809188800000 } from "./1809188800000-AddAIHistory
 import { AddAIHistoryBrinIndexes1809188810000 } from "./1809188810000-AddAIHistoryBrinIndexes";
 import { DropManagedDeviceLastCheckInAtIndex1809188823590 } from "./1809188823590-DropManagedDeviceLastCheckInAtIndex";
 import { SetManagedDeviceFillfactor1809188823600 } from "./1809188823600-SetManagedDeviceFillfactor";
+import { DropIndexesOnMarkdownAndCiphertext1809188830000 } from "./1809188830000-DropIndexesOnMarkdownAndCiphertext";
+import { AddMetricAndTraceRecordingRuleComputedUntil1809188840000 } from "./1809188840000-AddMetricAndTraceRecordingRuleComputedUntil";
 
 export default [
   InitialMigration,
@@ -2604,4 +2606,6 @@ export default [
   AddAIHistoryBrinIndexes1809188810000,
   DropManagedDeviceLastCheckInAtIndex1809188823590,
   SetManagedDeviceFillfactor1809188823600,
+  DropIndexesOnMarkdownAndCiphertext1809188830000,
+  AddMetricAndTraceRecordingRuleComputedUntil1809188840000,
 ];

@@ -444,7 +444,7 @@ oneuptime logs [--service <name>] [--severity <level>] [--since <duration>] [--s
 | `--search <text>` | No | Filtrar cuerpos de registro que coincidan con este texto | |
 | `--limit <n>` | No | Número máximo de entradas de registro por consulta | `50` |
 | `-f, --follow` | No | Seguir consultando nuevos registros hasta interrumpir | |
-| `--interval <seconds>` | No | Intervalo de sondeo en segundos cuando `--follow` está activo | `2` |
+| `--interval <seconds>` | No | Intervalo de sondeo en segundos cuando `--follow` está activo. Tras cada sondeo sin registros nuevos, la espera se duplica, hasta 30 segundos, y vuelve a este intervalo cuando llegan registros nuevos | `2` |
 
 ### `oneuptime completion`
 

@@ -42,6 +42,7 @@ import {
   TimeoutOverflowMode,
 } from "../Utils/AnalyticsDatabase/QuerySettingsHelper";
 import ClickhouseReadResult, {
+  ClickhouseReadLimits,
   ClickhouseRowsRead,
 } from "../Utils/AnalyticsDatabase/ClickhouseReadResult";
 import {
@@ -145,6 +146,8 @@ interface ClickhouseReadRequest {
   query: string;
   queryParams: Record<string, unknown> | undefined;
   timeLimitInSeconds: number | undefined;
+  // The rows and bytes it may read, named when it is refused for its size.
+  readLimits: ClickhouseReadLimits;
   clickhouseSettings: ClickHouseSettings | undefined;
 }
 export type DbJSONResponse = ResponseJSON<{
@@ -3795,11 +3798,13 @@ export default class AnalyticsDatabaseService<
     } catch (error) {
       throw ClickhouseReadResult.toReadError(error, {
         timeLimitInSeconds: read.timeLimitInSeconds,
+        readLimits: read.readLimits,
       });
     }
 
     return ClickhouseReadResult.guard(resultSet, {
       timeLimitInSeconds: read.timeLimitInSeconds,
+      readLimits: read.readLimits,
     });
   }
 
@@ -3839,6 +3844,7 @@ export default class AnalyticsDatabaseService<
     } catch (error) {
       throw ClickhouseReadResult.toReadError(error, {
         timeLimitInSeconds: read.timeLimitInSeconds,
+        readLimits: read.readLimits,
       });
     }
 
@@ -3850,6 +3856,7 @@ export default class AnalyticsDatabaseService<
       data.onRow,
       {
         timeLimitInSeconds: read.timeLimitInSeconds,
+        readLimits: read.readLimits,
         exceptionTag: Array.isArray(exceptionTag)
           ? String(exceptionTag[0] || "") || undefined
           : typeof exceptionTag === "string"
@@ -3884,16 +3891,20 @@ export default class AnalyticsDatabaseService<
         options?.clickhouseSettings,
       );
 
+    const clickhouseSettings: ClickHouseSettings | undefined =
+      AnalyticsDatabaseService.getReadSettings({
+        clickhouseSettings: options?.clickhouseSettings,
+        hasTimeLimit: timeLimitInSeconds !== undefined,
+        useMigrationConnection: Boolean(options?.useMigrationConnection),
+      });
+
     return {
       client: client,
       query: query,
       queryParams: queryParams,
       timeLimitInSeconds: timeLimitInSeconds,
-      clickhouseSettings: AnalyticsDatabaseService.getReadSettings({
-        clickhouseSettings: options?.clickhouseSettings,
-        hasTimeLimit: timeLimitInSeconds !== undefined,
-        useMigrationConnection: Boolean(options?.useMigrationConnection),
-      }),
+      readLimits: ClickhouseReadResult.getReadLimits(query, clickhouseSettings),
+      clickhouseSettings: clickhouseSettings,
     };
   }
 

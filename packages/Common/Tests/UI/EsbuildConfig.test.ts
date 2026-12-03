@@ -382,6 +382,8 @@ describe("the frontend build config's production output settings", () => {
         "treeShaking",
         "splitting",
         "publicPath",
+        // Where a production build writes an imported image (#12421).
+        "assetNames",
         "define",
         "external",
         "alias",

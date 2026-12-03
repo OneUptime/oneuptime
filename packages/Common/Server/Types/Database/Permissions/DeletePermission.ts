@@ -7,10 +7,8 @@ import TablePermission from "./TablePermission";
 import TenantPermission from "./TenantPermission";
 import BaseModel from "../../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import DatabaseCommonInteractionProps from "../../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
-import CaptureSpan from "../../../Utils/Telemetry/CaptureSpan";
 
 export default class DeletePermission {
-  @CaptureSpan()
   public static async checkDeletePermissionByModel<
     TBaseModel extends BaseModel,
   >(data: {
@@ -26,7 +24,6 @@ export default class DeletePermission {
     });
   }
 
-  @CaptureSpan()
   public static async checkDeletePermission<TBaseModel extends BaseModel>(
     modelType: { new (): TBaseModel },
     query: Query<TBaseModel>,

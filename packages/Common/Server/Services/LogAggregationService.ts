@@ -1502,12 +1502,16 @@ export class LogAggregationService {
      * fails with a QueryTimeoutException: a file missing rows it says
      * nothing about is worse than no file (see INTERACTIVE_READ_TIME_LIMIT).
      * Deliberately NOT boundScanMemory: ORDER BY time DESC LIMIT n aligns
-     * with the sorting key prefix so ClickHouse exits early.
+     * with the sorting key prefix so ClickHouse exits early. For the same
+     * reason, no row cap: ClickHouse checks one against every row of the
+     * window, and refused the export of a window holding more than the
+     * tier's 1 billion rows however few it reads (#12263, stopsAtLimit).
      */
     statement.append(
       getQuerySettings({
         ...INTERACTIVE_READ_TIME_LIMIT,
         tier: "export",
+        stopsAtLimit: true,
       }),
     );
 
@@ -1636,11 +1640,18 @@ export class LogAggregationService {
       }}`,
     );
 
+    /*
+     * No row cap (#12263, stopsAtLimit): ClickHouse checks one against
+     * every row of the band the read opens, the whole project's logs in it
+     * (primaryEntityId is the third key column), and refused the 24-hour
+     * band of a busy project however few lines it reads.
+     */
     statement.append(
       getQuerySettings({
         ...INTERACTIVE_READ_TIME_LIMIT,
         tier: "interactive",
         boundScanMemory: true,
+        stopsAtLimit: true,
         additionalSettings: {
           optimize_read_in_order: 1,
         },

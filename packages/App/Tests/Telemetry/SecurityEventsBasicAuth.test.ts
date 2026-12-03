@@ -29,6 +29,7 @@ import { getEmptyTelemetryIngestionBudgetStoredSettings } from "Common/Types/Tel
 import TelemetryIngestionKeyPolicy from "Common/Types/Telemetry/TelemetryIngestionKeyPolicy";
 import TelemetryIngestionKeyType from "Common/Types/Telemetry/TelemetryIngestionKeyType";
 import SecurityEventsIngestAPI from "../../FeatureSet/Telemetry/API/SecurityEventsIngest";
+import TelemetryBodyStore from "../../FeatureSet/Telemetry/Utils/TelemetryBodyStore";
 import PushedConnectionAlerts from "Common/Server/Utils/SecurityEvent/Connectors/PushedConnectionAlerts";
 import SecurityEventConnection from "Common/Models/DatabaseModels/SecurityEventConnection";
 import SecurityEventConnectorProvider from "Common/Types/SecurityEvent/Connectors/SecurityEventConnectorProvider";
@@ -177,6 +178,14 @@ beforeEach(() => {
     return undefined;
   }) as never);
 
+  /*
+   * A job's body is kept in the queue's Valkey before the job is queued
+   * (TelemetryBodyStore): held here as the queue is, so no Valkey is needed.
+   */
+  jest
+    .spyOn(TelemetryBodyStore, "storeBody")
+    .mockResolvedValue("telemetry:body:security-events");
+
   jest
     .spyOn(PushedConnectionAlerts, "findConnection")
     .mockImplementation((async () => {
@@ -221,6 +230,7 @@ describe("Security Events HTTP Basic Auth for webhook senders (#11811)", () => {
 
     expect(res.statusCode).toBe(200);
     expect(queuedJobs).toHaveLength(1);
+    expect(TelemetryBodyStore.storeBody).toHaveBeenCalledTimes(1);
   });
 
   test("refuses an invalid Basic Auth key with 401 and queues nothing", async () => {
@@ -238,6 +248,7 @@ describe("Security Events HTTP Basic Auth for webhook senders (#11811)", () => {
 
     expect(res.statusCode).toBe(401);
     expect(queuedJobs).toHaveLength(0);
+    expect(TelemetryBodyStore.storeBody).not.toHaveBeenCalled();
   });
 
   test("keeps x-oneuptime-token working and taking precedence over Basic Auth", async () => {

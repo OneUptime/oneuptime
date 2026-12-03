@@ -14,7 +14,7 @@ import TableColumnType from "../../../Types/Database/TableColumnType";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import type { Mock } from "jest-mock";
-import { getMetadataArgsStorage } from "typeorm";
+import { FindOperator, getMetadataArgsStorage } from "typeorm";
 import { IndexMetadataArgs } from "typeorm/metadata-args/IndexMetadataArgs";
 
 /*
@@ -331,6 +331,31 @@ describe("each value, as its column keeps it", () => {
     expect(toDeviceColumnJson(ManagedDeviceColumnKind.Integer, "")).toBeNull();
   });
 
+  test("a whole number the column cannot hold is none, so it fails no statement", () => {
+    expect(
+      toDeviceColumnJson(ManagedDeviceColumnKind.Integer, 2147483647),
+    ).toBe(2147483647);
+    expect(
+      toDeviceColumnJson(ManagedDeviceColumnKind.Integer, -2147483648),
+    ).toBe(-2147483648);
+    expect(
+      toDeviceColumnJson(ManagedDeviceColumnKind.Integer, 2147483648),
+    ).toBeNull();
+    expect(
+      toDeviceColumnJson(ManagedDeviceColumnKind.Integer, -2147483649),
+    ).toBeNull();
+    // Rounded first: what rounds into the column is kept.
+    expect(
+      toDeviceColumnJson(ManagedDeviceColumnKind.Integer, 2147483647.4),
+    ).toBe(2147483647);
+    expect(
+      toDeviceColumnJson(ManagedDeviceColumnKind.Integer, "3000000000"),
+    ).toBeNull();
+    expect(
+      toDeviceColumnJson(ManagedDeviceColumnKind.Integer, Infinity),
+    ).toBeNull();
+  });
+
   test("a switch, a time in ISO 8601 and an object as itself", () => {
     expect(toDeviceColumnJson(ManagedDeviceColumnKind.Boolean, false)).toBe(
       false,
@@ -379,6 +404,212 @@ describe("each value, as its column keeps it", () => {
     expect(toStorableText("\uDD25x")).toBe("�x");
     expect(toStorableText("\u{1F525}")).toBe("\u{1F525}");
     expect(toStorableText("plain")).toBe("plain");
+  });
+});
+
+/*
+ * #12378: a read hands the stages after its writes its devices as it wrote
+ * them, without reading them again - so what it holds of each column is
+ * what a read of the row gives back (ManagedDeviceWritesPostgres checks it
+ * against Postgres).
+ */
+describe("a read's columns, as a read of the row gives them back", () => {
+  // Every kind of column, with the values a write has to change on the way.
+  const COLUMNS: Record<string, unknown> = {
+    // 99 letters and an emoji: the cut at 100 falls between its two halves.
+    deviceName: `${"a".repeat(99)}\u{1F525}`,
+    alias: "Store\u0000 12",
+    serialNumber: "",
+    osVersion: 14,
+    imei: null,
+    batteryLevel: 87.6,
+    providerState: "60",
+    isKioskMode: false,
+    lastCheckInAt: CHECK_IN,
+    provisionedAt: "2026-12-03T11:15:00+01:00",
+    removedAt: null,
+    details: { totalRam: "4", seenAt: CHECK_IN, gone: undefined },
+    groupPath: undefined,
+  };
+
+  test("each as its column keeps it: text cut and storable, empty text none, whole numbers, switches, times as Dates, objects as their JSON", () => {
+    const stored: Record<string, unknown> =
+      ManagedDeviceService.toStoredDeviceColumns(COLUMNS);
+
+    expect(stored).toEqual({
+      deviceName: `${"a".repeat(99)}�`,
+      alias: "Store 12",
+      serialNumber: null,
+      osVersion: "14",
+      imei: null,
+      batteryLevel: 88,
+      providerState: 60,
+      isKioskMode: false,
+      lastCheckInAt: CHECK_IN,
+      provisionedAt: new Date("2026-12-03T10:15:00.000Z"),
+      removedAt: null,
+      details: { totalRam: "4", seenAt: "2026-12-03T10:15:00.000Z" },
+    });
+    expect(stored["lastCheckInAt"]).toBeInstanceOf(Date);
+    expect(stored["provisionedAt"]).toBeInstanceOf(Date);
+    // A column left undefined is left out, as the write keeps what the row holds.
+    expect(Object.keys(stored)).not.toContain("groupPath");
+  });
+
+  test("is what the write sends, each value read back as its column's type", async () => {
+    const query: Mock<QueryFunction> = mockQuery();
+
+    await write([{ id: deviceId(1), columns: COLUMNS }]);
+
+    const sent: JSONObject = changesOf(calls(query)[0]!)[0]!;
+    const stored: Record<string, unknown> =
+      ManagedDeviceService.toStoredDeviceColumns(COLUMNS);
+
+    expect(Object.keys(sent).sort()).toEqual(Object.keys(stored).sort());
+
+    for (const [column, value] of Object.entries(sent)) {
+      expect({
+        column,
+        value:
+          READ_WRITTEN_DEVICE_COLUMNS[column] ===
+            ManagedDeviceColumnKind.Time && typeof value === "string"
+            ? new Date(value)
+            : value,
+      }).toEqual({ column, value: stored[column] });
+    }
+  });
+
+  test("a column a read does not write is refused", () => {
+    expect(() => {
+      return ManagedDeviceService.toStoredDeviceColumns({
+        inventoryItemId: "33333333-3333-4333-8333-333333333333",
+      });
+    }).toThrow(`A read does not write a device's "inventoryItemId".`);
+  });
+});
+
+/*
+ * #12378: a connection's devices, a page at a time along its unique index
+ * ("connectionId", "providerDeviceId"): each page past the last one's last
+ * device, never by OFFSET.
+ */
+describe("every device of a connection, a page at a time", () => {
+  interface PageRead {
+    query: Record<string, unknown>;
+    select: JSONObject;
+    sort: JSONObject;
+    skip: number;
+    limit: number;
+    props: JSONObject;
+  }
+
+  function devicesNamed(names: Array<string>): Array<ManagedDevice> {
+    return names.map((name: string): ManagedDevice => {
+      const device: ManagedDevice = new ManagedDevice();
+      device.providerDeviceId = name;
+      return device;
+    });
+  }
+
+  // The parameter of a page's "providerDeviceId > :p", if it reads past one.
+  function readPast(read: PageRead): unknown {
+    const condition: unknown = read.query["providerDeviceId"];
+
+    if (!(condition instanceof FindOperator)) {
+      return undefined;
+    }
+
+    expect(condition.getSql!("x")).toMatch(/^\(x > :[a-z]+\)$/);
+
+    return Object.values(
+      condition.objectLiteralParameters as Record<string, unknown>,
+    )[0];
+  }
+
+  async function walk(
+    pages: Array<Array<ManagedDevice>>,
+    pageSize: number,
+  ): Promise<{ reads: Array<PageRead>; seen: Array<string>; count: number }> {
+    const findBy: Mock<(data: unknown) => Promise<Array<ManagedDevice>>> =
+      jest.fn(async (): Promise<Array<ManagedDevice>> => {
+        return pages.shift() || [];
+      });
+
+    jest
+      .spyOn(ManagedDeviceService, "findBy")
+      .mockImplementation(findBy as never);
+
+    const seen: Array<string> = [];
+    const count: number = await ManagedDeviceService.forEachDeviceOfConnection({
+      projectId: PROJECT,
+      connectionId: CONNECTION,
+      select: { _id: true, lastCheckInAt: true },
+      pageSize,
+      onPage: (devices: Array<ManagedDevice>): void => {
+        for (const device of devices) {
+          seen.push(device.providerDeviceId!);
+        }
+      },
+    });
+
+    return {
+      reads: findBy.mock.calls.map((call: Array<unknown>): PageRead => {
+        return call[0] as PageRead;
+      }),
+      seen,
+      count,
+    };
+  }
+
+  test("each page reads past the last page's last device, in the index's order, from no offset", async () => {
+    const { reads, seen, count } = await walk(
+      [
+        devicesNamed(["a", "b", "c"]),
+        devicesNamed(["d", "e", "f"]),
+        devicesNamed(["g"]),
+      ],
+      3,
+    );
+
+    expect(count).toBe(7);
+    expect(seen).toEqual(["a", "b", "c", "d", "e", "f", "g"]);
+    expect(reads).toHaveLength(3);
+    expect(reads.map(readPast)).toEqual([undefined, "c", "f"]);
+
+    for (const read of reads) {
+      expect(read.query["projectId"]).toEqual(PROJECT);
+      expect(read.query["connectionId"]).toEqual(CONNECTION);
+      expect(read.sort).toEqual({ providerDeviceId: "ASC" });
+      expect(read.skip).toBe(0);
+      expect(read.limit).toBe(3);
+      expect(read.props).toEqual({ isRoot: true });
+      // The key it pages by is read with what the caller asks for.
+      expect(read.select).toEqual({
+        _id: true,
+        lastCheckInAt: true,
+        providerDeviceId: true,
+      });
+    }
+  });
+
+  test("a full last page is followed by one read that finds nothing; a connection with no device is one read", async () => {
+    const full: { reads: Array<PageRead>; count: number } = await walk(
+      [devicesNamed(["a", "b"]), devicesNamed(["c", "d"])],
+      2,
+    );
+
+    expect(full.count).toBe(4);
+    expect(full.reads.map(readPast)).toEqual([undefined, "b", "d"]);
+
+    jest.restoreAllMocks();
+
+    const none: { reads: Array<PageRead>; count: number } = await walk(
+      [],
+      1000,
+    );
+
+    expect(none.count).toBe(0);
+    expect(none.reads).toHaveLength(1);
   });
 });
 

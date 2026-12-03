@@ -444,7 +444,7 @@ oneuptime logs [--service <name>] [--severity <level>] [--since <duration>] [--s
 | `--search <text>` | Nej | Filtrer logtekster, der matcher denne tekst | |
 | `--limit <n>` | Nej | Maksimalt antal logposter pr. forespørgsel | `50` |
 | `-f, --follow` | Nej | Fortsæt med at hente nye logfiler indtil afbrydelse | |
-| `--interval <seconds>` | Nej | Forespørgselsinterval i sekunder, når `--follow` er aktiveret | `2` |
+| `--interval <seconds>` | Nej | Forespørgselsinterval i sekunder, når `--follow` er aktiveret. Efter hver forespørgsel uden nye logfiler fordobles ventetiden, op til 30 sekunder, og den går tilbage til dette interval, når der kommer nye logfiler | `2` |
 
 ### `oneuptime completion`
 

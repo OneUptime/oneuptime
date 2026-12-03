@@ -217,7 +217,8 @@ describe("the trace performance fix's rule", () => {
 
 /*
  * Ask AI's own entry points: the header button, the command palette's Ask
- * AI, the chat's own address, and the dialog itself with the events that
+ * AI, the chat's own address, and the dialog itself - with what stands in
+ * for it until it is loaded (LazyAskAiPanel, #12412) - and the events that
  * open it. They stay with AI off - the dialog says AI is off and links to
  * the switch.
  */
@@ -225,6 +226,7 @@ const ASK_AI_ENTRY_POINTS: ReadonlyArray<string> = [
   "App/FeatureSet/Dashboard/src/Components/Header/AskAI.tsx",
   "App/FeatureSet/Dashboard/src/Components/CommandPalette/DashboardCommandPalette.tsx",
   "App/FeatureSet/Dashboard/src/Components/AIChat/AskAiPanel.tsx",
+  "App/FeatureSet/Dashboard/src/Components/AIChat/LazyAskAiPanel.tsx",
   "App/FeatureSet/Dashboard/src/Components/AIChat/AskAiEvents.ts",
   "App/FeatureSet/Dashboard/src/Pages/AICopilot/AICopilot.tsx",
   "App/FeatureSet/Dashboard/src/Utils/EventName.ts",

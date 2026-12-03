@@ -1,5 +1,9 @@
 import { buildNotificationSms } from "Common/Utils/Sms/NotificationSms";
 import RunCron from "../../Utils/Cron";
+import OwnerNotificationJobs, {
+  OwnerNotificationRows,
+  rowsOf,
+} from "../../Utils/OwnerNotificationJobs";
 import OwnerNotificationBacklog, {
   OwnerNotificationPage,
 } from "../../Utils/OwnerNotificationBacklog";
@@ -50,7 +54,19 @@ const MONITOR_SELECT: Select<Monitor> = {
 
 RunCron(
   "MonitorOwner:SendCreatedResourceEmail",
-  { schedule: EVERY_MINUTE, runOnStartup: false },
+  {
+    schedule: EVERY_MINUTE,
+    runOnStartup: false,
+    // Run in a minute only when a monitor was created (OwnerNotificationJobs).
+    dispatchedBy: OwnerNotificationJobs.whenThereIsWork({
+      kinds: [OwnerNotificationKind.MonitorCreated],
+      rows: (): Array<OwnerNotificationRows> => {
+        return [
+          rowsOf(MonitorService, { isOwnerNotifiedOfResourceCreation: false }),
+        ];
+      },
+    }),
+  },
   async (deadline: JobDeadline = JobDeadline.none()): Promise<void> => {
     /*
      * The owners a run that stopped part way left untold - a worker killed

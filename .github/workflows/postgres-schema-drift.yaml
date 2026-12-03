@@ -1201,6 +1201,7 @@ jobs:
           Tests/Workers/Utils/OwnerNotificationBacklogPostgres.test.ts
           Tests/Workers/Utils/OwnerNotificationGroupsPostgres.test.ts
           Tests/Workers/Utils/OwnerReminderBacklogPostgres.test.ts
+          Tests/Workers/Utils/OwnerNotificationDispatchPostgres.test.ts
           Tests/Telemetry/ProbeShippedKeyUpgradePostgres.test.ts
           Tests/Telemetry/ProbeDispatchThroughputPostgres.test.ts
           Tests/Telemetry/ProbeDispatchLaterReplicasPostgres.test.ts
@@ -2126,12 +2127,16 @@ jobs:
           RUN_POSTGRES_RELATED_IDS_READ_TESTS: "true"
           RUN_POSTGRES_TABLE_USAGE_WRITES_TESTS: "true"
           RUN_POSTGRES_TELEMETRY_USAGE_CLAIM_TESTS: "true"
+          RUN_POSTGRES_TEXT_AND_CIPHERTEXT_INDEX_TESTS: "true"
           TABLE_USAGE_WRITES_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           TABLE_USAGE_WRITES_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           TABLE_USAGE_WRITES_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           TELEMETRY_USAGE_CLAIM_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           TELEMETRY_USAGE_CLAIM_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           TELEMETRY_USAGE_CLAIM_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          TEXT_AND_CIPHERTEXT_INDEX_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          TEXT_AND_CIPHERTEXT_INDEX_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          TEXT_AND_CIPHERTEXT_INDEX_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
         run: >-
           node --max-old-space-size=6144 node_modules/.bin/jest --runInBand --runTestsByPath
           Tests/Server/API/MonitorListTelemetryPostgres.test.ts
@@ -2144,6 +2149,7 @@ jobs:
           Tests/Server/Infrastructure/Postgres/RelatedIdsReadPostgres.test.ts
           Tests/Server/Services/DeleteWorkflowEventsPostgres.test.ts
           Tests/Server/Infrastructure/Postgres/DropRedundantIndexesPostgres.test.ts
+          Tests/Server/Infrastructure/Postgres/IndexesOnMarkdownAndCiphertextPostgres.test.ts
           Tests/Server/Services/FindAllByKeysetPostgres.test.ts
           Tests/Server/Services/TelemetryUsageClaimPostgres.test.ts
           Tests/Server/Services/OnCallPoliciesStartPostgres.test.ts

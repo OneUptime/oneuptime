@@ -10249,7 +10249,7 @@
   "Compute derived metrics from expressions over your existing metrics. Results are materialized as new series, so dashboards and alerts can query cheap pre-computed values.": "既存のメトリクスに対する式から派生メトリクスを計算します。結果は新しいシリーズとしてマテリアライズされるため、ダッシュボードやアラートは安価に事前計算された値をクエリできます。",
   "Compute hosts, and what Nova and Placement have promised to instances on each. Allocated is what is promised, not how busy a host is.": "コンピュートホストと、Nova と Placement が各ホストでインスタンスに約束した量。割り当て済みは約束した量であり、ホストの負荷ではありません。",
   "Computed At": "計算日時",
-  "Computed Until": "Computed Until",
+  "Computed Until": "計算済み期間の終了",
   "Computes": "Computes",
   "Concentric": "同心円",
   "Concurrency Policy": "並行実行ポリシー",
@@ -49464,8 +49464,8 @@
   "The 5 fullest datastores, by used space as a share of capacity. Each value is the datastore's latest report, however old, not the selected range.": "容量に対する使用領域の割合が最も高いデータストア上位 5 件です。各値は選択した範囲ではなく、データストアの最新の報告（古い場合も含む）に基づきます。",
   "The 5 guests using the most CPU at their latest report, each as a share of the CPU cores assigned to that guest. Guests that have sent no update in the last 15 minutes are left out.": "最新の報告時点で CPU 使用率が最も高いゲスト上位 5 台で、それぞれゲストに割り当てられた CPU コアに対する割合です。過去 15 分間に更新を送信していないゲストは除外します。",
   "The 5 guests using the most memory at their latest report, in bytes, with a bar for each guest's usage as a share of its assigned memory. Guests that have sent no update in the last 15 minutes are left out.": "最新の報告時点でメモリ使用量（バイト）が最も多いゲスト上位 5 台で、バーは割り当てられたメモリに対する各ゲストの使用率を示します。過去 15 分間に更新を送信していないゲストは除外します。",
-  "The 5 pods using the most CPU, as a share of the allocatable CPU of the node each runs on (what the node can hand out to pods), or in cores where that is unknown. Uses each pod's latest minute of data from the past hour and ignores the time range picker.": "CPU 使用量が最も多い Pod 上位 5 件で、各 Pod が実行されているノードの割り当て可能な CPU（ノードが Pod に割り当てられる CPU）に対する割合、または不明な場合はコア数で表示します。過去 1 時間の各 Pod の最新 1 分間のデータを使用し、時間範囲の選択は考慮しません。",
-  "The 5 pods using the most memory, as a share of the allocatable memory of the node each runs on (what the node can hand out to pods), with the amount below. Uses each pod's latest minute of data from the past hour and ignores the time range picker.": "メモリ使用量が最も多い Pod 上位 5 件で、各 Pod が実行されているノードの割り当て可能なメモリ（ノードが Pod に割り当てられるメモリ）に対する割合を表示し、その下に使用量を示します。過去 1 時間の各 Pod の最新 1 分間のデータを使用し、時間範囲の選択は考慮しません。",
+  "The 5 pods using the most CPU, as a share of the allocatable CPU of the node each runs on (what the node can hand out to pods), leaving out pods whose share is unknown. Uses each pod's latest reading from the last 15 minutes and ignores the time range picker.": "CPU 使用量が最も多い Pod 上位 5 件で、各 Pod が実行されているノードの割り当て可能な CPU（ノードが Pod に割り当てられる CPU）に対する割合で表示し、割合が不明な Pod は除外します。過去 15 分間の各 Pod の最新の測定値を使用し、時間範囲の選択は考慮しません。",
+  "The 5 pods using the most memory, as a share of the allocatable memory of the node each runs on (what the node can hand out to pods), with the amount below. Uses each pod's latest reading from the last 15 minutes and ignores the time range picker.": "メモリ使用量が最も多い Pod 上位 5 件で、各 Pod が実行されているノードの割り当て可能なメモリ（ノードが Pod に割り当てられるメモリ）に対する割合を表示し、その下に使用量を示します。過去 15 分間の各 Pod の最新の測定値を使用し、時間範囲の選択は考慮しません。",
   "The 5 powered-on VMs that spent the most time waiting for a physical CPU (CPU Ready), from the latest inventory, leaving out VMs with no data in the last 15 minutes. Above 10% a VM is slowed by busy hosts.": "最新のインベントリに基づく、物理 CPU の待ち時間（CPU Ready）が最も長い電源オンの VM 上位 5 台で、過去 15 分間にデータのない VM は除外します。10% を超えると、ホストの混雑によって VM が遅くなっています。",
   "The 60-second timeouts keep the charts current and let the probe read the records within a minute.": "60 秒のタイムアウトにより、グラフが最新に保たれ、プローブが 1 分以内にレコードを読み取れます。",
   "The 95th percentile event duration in each interval: 95% of the page loads, requests and interactions in that interval finished faster than the line.": "各区間のイベントの所要時間の 95 パーセンタイルです。その区間のページ読み込み、リクエスト、操作の 95% は、この線より速く完了しました。",
@@ -71441,7 +71441,7 @@
   "{{shape}} with the {{icon}} icon": "{{icon}} アイコン付きの{{shape}}",
   "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} は通話で読み上げられません。「テンプレート変数」から変数を選ぶか、削除してください。",
   "Compressed Recording": "圧縮された記録",
-  "A smaller, cheaper model of this provider for OneUptime AI's short calls, such as classifying an investigation or titling a conversation. Leave empty to use the Model Name.": "OneUptime AI の短い呼び出し（調査の分類や会話のタイトル付けなど）に使う、このプロバイダーのより小さく安価なモデルです。空欄にするとモデル名を使います。",
+  "A smaller, cheaper model of this provider for OneUptime AI's short calls, such as titling a conversation. Leave empty to use the Model Name.": "OneUptime AI の短い呼び出し（会話のタイトル付けなど）に使う、このプロバイダーのより小さく安価なモデルです。空欄にするとモデル名を使います。",
   "Fast Model Name": "高速モデル名",
   "Same as the Model Name": "モデル名と同じ",
   "Every run of every workflow in this project, for as long as this server keeps run logs.": "このプロジェクトのすべてのワークフローの、このサーバーが実行ログを保持している期間の実行履歴。",
@@ -71468,5 +71468,6 @@
   "Snapshot Written At": "スナップショットの書き込み日時",
   "Requests Made": "送信したリクエスト",
   "This is an HAProxy log format. OneUptime reads HAProxy's httplog and httpslog lines as they are, so leave this empty.": "これは HAProxy のログ形式です。OneUptime は HAProxy の httplog と httpslog の行をそのまま読み取るため、ここは空のままにしてください。",
-  "AI History Retention (Days)": "AI の履歴の保持期間 (日)"
+  "AI History Retention (Days)": "AI の履歴の保持期間 (日)",
+  "The budget's currency, as three letters: USD, EUR, GBP. Costs billed in it count; a USD budget also counts costs converted to US dollars.": "予算の通貨 (3 文字：USD、EUR、GBP)。この通貨で請求されたコストが含まれます。USD の予算には、米ドルに換算されたコストも含まれます。"
 }

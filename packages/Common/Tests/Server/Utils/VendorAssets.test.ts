@@ -11,9 +11,14 @@ import fs from "fs";
 import path from "path";
 import http, { IncomingMessage, Server, createServer } from "http";
 import { AddressInfo } from "net";
-import { createExpressApp } from "../../../Server/Utils/Express";
+import {
+  ExpressResponse,
+  createExpressApp,
+} from "../../../Server/Utils/Express";
 import mountVendorAssets, {
   BrandAssetsPath,
+  IMMUTABLE_CACHE_CONTROL,
+  INTER_SUBSET_FILE_PATTERN,
   MermaidBuildPath,
   MermaidEntryFilename,
   MermaidEntryUrl,
@@ -23,6 +28,7 @@ import mountVendorAssets, {
   OneUptimeLogoUrl,
   VendorAssetsPath,
   VendorAssetsRoute,
+  setVendorAssetHeaders,
 } from "../../../Server/Utils/VendorAssets";
 import {
   MERMAID_BROWSER_BUILD_DIRECTORY,
@@ -526,21 +532,119 @@ describe("vendored browser assets", () => {
   });
 
   describe("fonts", () => {
-    test("serves Inter as a woff2", async () => {
-      const asset: AssetResponse = await getAsset(
-        "/oneuptime-assets/fonts/InterVariable.woff2",
+    const INTER_SUBSETS_DIRECTORY: string = path.join(
+      VendorAssetsPath,
+      "fonts",
+      "inter",
+    );
+
+    test("serves each of Inter's subsets as a woff2, kept a year and never asked for again (#12399)", async () => {
+      const subsets: Array<string> = fs.readdirSync(INTER_SUBSETS_DIRECTORY);
+
+      expect(subsets.length).toBeGreaterThan(5);
+      expect(IMMUTABLE_CACHE_CONTROL).toBe(
+        "public, max-age=31536000, immutable",
       );
 
-      expect(asset.status).toBe(200);
-      expect(asset.contentType).toContain("font/woff2");
-      expect(asset.body.byteLength).toBeGreaterThan(1000);
+      for (const name of subsets) {
+        const asset: AssetResponse = await getAsset(
+          `/oneuptime-assets/fonts/inter/${name}`,
+        );
+
+        expect({
+          name,
+          status: asset.status,
+          contentType: asset.contentType,
+          cacheControl: asset.cacheControl,
+          sameFile: asset.body.equals(
+            fs.readFileSync(path.join(INTER_SUBSETS_DIRECTORY, name)),
+          ),
+        }).toEqual({
+          name,
+          status: 200,
+          contentType: "font/woff2",
+          cacheControl: IMMUTABLE_CACHE_CONTROL,
+          sameFile: true,
+        });
+      }
     });
 
-    test("is byte-identical to the copies the docs and reference already ship", () => {
-      const vendored: Buffer = fs.readFileSync(
-        path.join(VendorAssetsPath, "fonts", "InterVariable.woff2"),
+    test("the fonts not named for their content are kept a year, as before, but asked for again after it", async () => {
+      for (const name of [
+        "InterVariable.woff2",
+        "VazirmatnArabicVariable.woff2",
+      ]) {
+        const asset: AssetResponse = await getAsset(
+          `/oneuptime-assets/fonts/${name}`,
+        );
+
+        expect([name, asset.status, asset.cacheControl]).toEqual([
+          name,
+          200,
+          "public, max-age=31536000",
+        ]);
+      }
+    });
+
+    test("a subset the folder does not have is a 404, not a page", async () => {
+      const asset: AssetResponse = await getAsset(
+        "/oneuptime-assets/fonts/inter/inter-latin.0000000000.woff2",
       );
 
+      expect(asset.status).toBe(404);
+      expect(asset.text).not.toBe(INDEX_PAGE);
+      expect(asset.cacheControl).not.toContain("immutable");
+    });
+
+    test("only a subset's own name is made immutable", () => {
+      const immutableFor: (filePath: string) => boolean = (
+        filePath: string,
+      ): boolean => {
+        const headers: Map<string, string> = new Map<string, string>();
+
+        setVendorAssetHeaders(
+          {
+            setHeader: (name: string, value: string): void => {
+              headers.set(name, value);
+            },
+          } as unknown as ExpressResponse,
+          filePath,
+        );
+
+        return headers.get("Cache-Control") === IMMUTABLE_CACHE_CONTROL;
+      };
+
+      for (const filePath of [
+        path.join(INTER_SUBSETS_DIRECTORY, "inter-latin.ef869de818.woff2"),
+        path.join(
+          INTER_SUBSETS_DIRECTORY,
+          "inter-cyrillic-ext.7ef2c8dfb3.woff2",
+        ),
+        "C:\\OneUptime\\Vendor\\fonts\\inter\\inter-greek.9f8beeff07.woff2",
+      ]) {
+        expect([filePath, immutableFor(filePath)]).toEqual([filePath, true]);
+      }
+
+      for (const filePath of [
+        // The source, the Arabic face and every other vendored file.
+        path.join(VendorAssetsPath, "fonts", "InterVariable.woff2"),
+        path.join(VendorAssetsPath, "fonts", "VazirmatnArabicVariable.woff2"),
+        path.join(VendorAssetsPath, "tailwind", "tailwind-3.4.5.js"),
+        // Names that are not a subset's.
+        path.join(INTER_SUBSETS_DIRECTORY, "inter-latin.woff2"),
+        path.join(INTER_SUBSETS_DIRECTORY, "inter-latin.EF869DE818.woff2"),
+        path.join(INTER_SUBSETS_DIRECTORY, "inter-latin.ef869de818.woff2.map"),
+        path.join(VendorAssetsPath, "fonts", "inter-latin.ef869de818.woff2"),
+      ]) {
+        expect([filePath, immutableFor(filePath)]).toEqual([filePath, false]);
+      }
+
+      expect(
+        INTER_SUBSET_FILE_PATTERN.test("inter-latin.ef869de818.woff2"),
+      ).toBe(false);
+    });
+
+    test("is the only Inter: the docs and the API reference ship no copy of their own", () => {
       const appRoot: string = path.resolve(
         __dirname,
         "..",
@@ -550,7 +654,11 @@ describe("vendored browser assets", () => {
         "App",
       );
 
-      let compared: number = 0;
+      expect(
+        fs.existsSync(
+          path.join(VendorAssetsPath, "fonts", "InterVariable.woff2"),
+        ),
+      ).toBe(true);
 
       for (const service of ["Docs", "APIReference"]) {
         const copy: string = path.join(
@@ -562,18 +670,8 @@ describe("vendored browser assets", () => {
           "InterVariable.woff2",
         );
 
-        if (!fs.existsSync(copy)) {
-          continue;
-        }
-
-        compared++;
-        expect([service, fs.readFileSync(copy).equals(vendored)]).toEqual([
-          service,
-          true,
-        ]);
+        expect([service, fs.existsSync(copy)]).toEqual([service, false]);
       }
-
-      expect(compared).toBe(2);
     });
   });
 

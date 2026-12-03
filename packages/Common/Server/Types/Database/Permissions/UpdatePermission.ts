@@ -14,7 +14,6 @@ import BaseModel from "../../../../Models/DatabaseModels/DatabaseBaseModel/Datab
 import DatabaseCommonInteractionProps from "../../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import QueryDeepPartialEntity from "../../../../Types/Database/PartialEntity";
 import { normalizeReferenceId } from "../../../Utils/Database/ProjectScopedReferenceRefusal";
-import CaptureSpan from "../../../Utils/Telemetry/CaptureSpan";
 
 export default class UpdatePermission {
   /*
@@ -23,7 +22,6 @@ export default class UpdatePermission {
    * still passes the plan check (BillingPermission). Without it, it does
    * not.
    */
-  @CaptureSpan()
   public static async checkUpdatePermissionByModel<
     TBaseModel extends BaseModel,
   >(data: {
@@ -54,7 +52,6 @@ export default class UpdatePermission {
    * records off through below the table's update plan (BillingPermission).
    * Without it, an update below the plan is refused here.
    */
-  @CaptureSpan()
   public static async getUpdatableQuery<TBaseModel extends BaseModel>(
     modelType: { new (): TBaseModel },
     query: Query<TBaseModel>,
@@ -109,7 +106,6 @@ export default class UpdatePermission {
    * master admin callers are left alone. Returns the parents the update
    * names, as checkedParentIds for an ask after the hooks.
    */
-  @CaptureSpan()
   public static async checkParentPermission<
     TBaseModel extends BaseModel,
   >(data: {
@@ -222,7 +218,6 @@ export default class UpdatePermission {
     );
   }
 
-  @CaptureSpan()
   public static async checkUpdatePermissions<TBaseModel extends BaseModel>(
     modelType: { new (): TBaseModel },
     query: Query<TBaseModel>,

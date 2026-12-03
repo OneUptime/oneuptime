@@ -24,7 +24,6 @@ import AllModelTypes from "../../../../Models/DatabaseModels/Index";
 import { UserPermission } from "../../../../Types/Permission";
 import HeldPermissionsUtil from "../../../../Types/HeldPermissions";
 import LabelAccess from "../../../../Types/LabelAccess/LabelAccess";
-import CaptureSpan from "../../../Utils/Telemetry/CaptureSpan";
 import { combineWithPrivacyClause } from "../../../Utils/PrivacyFilterUtil";
 import { FindWhereProperty } from "../../../../Types/BaseDatabase/Query";
 import { FindOperator } from "typeorm";
@@ -209,7 +208,6 @@ export default class ReadPermission {
    * `sort`: the order the read asked for, held to the caller's read (#8839).
    * `options`: how the record rule treats the select (RecordScopeOptions).
    */
-  @CaptureSpan()
   public static async checkReadPermission<TBaseModel extends BaseModel>(
     modelType: { new (): TBaseModel },
     query: Query<TBaseModel>,
@@ -278,7 +276,6 @@ export default class ReadPermission {
    * path applies the same rule where it narrows its rows
    * (BasePermission.addRecordScopeToQuery).
    */
-  @CaptureSpan()
   public static async checkReadBlockPermission<TBaseModel extends BaseModel>(
     modelType: { new (): TBaseModel },
     query: Query<TBaseModel>,

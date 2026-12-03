@@ -1203,6 +1203,79 @@ describe("OpenAPI specification", () => {
   });
 
   /*
+   * A READ OF ONLY THE FIELDS ITS CALLER MAY READ (#12183). A database
+   * model's list and get-item take readableColumnsOnly
+   * (BaseAPI.readsOnlyReadableColumns): the selected fields the caller may
+   * not read are left out of the answer, rather than the read refused for
+   * the first of them.
+   */
+  describe("a read of only the fields its caller may read", () => {
+    function requestProperty(
+      path: string,
+      name: string,
+    ): JSONObject | undefined {
+      const operation: JSONObject = ((paths[path] as JSONObject)["post"] ||
+        {}) as JSONObject;
+
+      return (
+        (
+          (
+            ((operation["requestBody"] as JSONObject)["content"] as JSONObject)[
+              "application/json"
+            ] as JSONObject
+          )["schema"] as JSONObject
+        )["properties"] as JSONObject
+      )[name] as JSONObject | undefined;
+    }
+
+    it("is a boolean on every database model's list and get-item", () => {
+      const problems: Array<string> = [];
+      let reads: number = 0;
+
+      for (const modelType of Models) {
+        const model: DatabaseBaseModel = new modelType();
+
+        if (
+          !model.tableName ||
+          !model.enableDocumentation ||
+          !model.crudApiPath
+        ) {
+          continue;
+        }
+
+        for (const route of ["/get-list", "/{id}/get-item"]) {
+          const path: string = `${model.crudApiPath.toString()}${route}`;
+
+          if (!paths[path]) {
+            continue;
+          }
+
+          reads++;
+
+          const property: JSONObject | undefined = requestProperty(
+            path,
+            "readableColumnsOnly",
+          );
+
+          if (!property || property["type"] !== "boolean") {
+            problems.push(`${path}: ${JSON.stringify(property)}`);
+          }
+        }
+      }
+
+      expect(problems).toEqual([]);
+      expect(reads).toBeGreaterThan(200);
+      expect(
+        requestProperty("/monitor/get-list", "readableColumnsOnly")?.[
+          "description"
+        ],
+      ).toBe(
+        "Leave the selected fields your permissions do not let you read out of the answer, rather than refuse the request for the first of them.",
+      );
+    });
+  });
+
+  /*
    * A PROJECT'S OWN TWILIO ACCOUNT AND MAIL SERVER (#7737).
    *
    * Settings > Notification Channels: the Twilio account that sends a

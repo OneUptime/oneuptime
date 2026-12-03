@@ -456,9 +456,10 @@ export const LlmProviderFormCopy: {
   /*
    * Under Fast Model Name (#12383): the calls it takes are the short,
    * bounded ones (AILogRequest.useFastModel), and empty sends them to the
-   * Model Name, as before.
+   * Model Name, as before. One line under the field (ShortDescriptionsGuard):
+   * the docs list the calls (ai/llm-provider).
    */
   fastModelNameDescription: translationKey(
-    "A smaller, cheaper model of this provider for OneUptime AI's short calls, such as classifying an investigation or titling a conversation. Leave empty to use the Model Name.",
+    "A smaller, cheaper model of this provider for OneUptime AI's short calls, such as titling a conversation. Leave empty to use the Model Name.",
   ),
 };

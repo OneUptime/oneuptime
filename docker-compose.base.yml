@@ -731,6 +731,11 @@ services:
       # Empty falls back to the code defaults (20, used).
       RECORD_CREATED_FOLLOW_UP_CONCURRENCY: ${RECORD_CREATED_FOLLOW_UP_CONCURRENCY:-}
       RECORD_CREATED_FOLLOW_UP_IN_QUEUE: ${RECORD_CREATED_FOLLOW_UP_IN_QUEUE:-}
+      # Audit log jobs this container stores at once, and whether audited
+      # changes queue their entries at all — see config.example.env.
+      # Empty falls back to the code defaults (50, queued).
+      AUDIT_LOG_WRITE_CONCURRENCY: ${AUDIT_LOG_WRITE_CONCURRENCY:-}
+      AUDIT_LOG_WRITE_IN_QUEUE: ${AUDIT_LOG_WRITE_IN_QUEUE:-}
       # Percent of AI investigations that keep a recording for a replay — see
       # config.example.env. Empty falls back to the code default (0: none).
       AI_INVESTIGATION_RECORDING_SAMPLE_PERCENT: ${AI_INVESTIGATION_RECORDING_SAMPLE_PERCENT:-}

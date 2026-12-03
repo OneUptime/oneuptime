@@ -100,10 +100,12 @@ jobs:
       # SyntheticBrowserSlowStorage.test.ts runs Chromium under strace to make
       # its storage slow, and FirefoxNoSyncLibrary.test.ts compiles the no-sync
       # shim with gcc and runs Firefox under strace; on CI both fail rather
-      # than skip without these tools.
+      # than skip without these tools. DiscoveryPingRealFping.test.ts holds
+      # the discovery sweep's fping to the answers of ping, and skips where
+      # fping cannot send.
       - timeout-minutes: 10
         if: steps.apt-from-cache.outcome != 'success'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends strace gcc
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends strace gcc fping
       # A new cache entry only where the restore found none: a key that
       # exists cannot be saved again. Two runs missing at once both try to
       # save; the loser only logs a warning.

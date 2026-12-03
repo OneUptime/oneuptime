@@ -5004,7 +5004,7 @@
   "Edit Check Retention": "編輯檢查保留",
   "Full Checks": "完整檢查",
   "How long a check is kept whole. Then it keeps its status code, response time and matched criteria, not its response body.": "檢查完整保留的時長。之後只保留狀態碼、回應時間和符合的條件，不保留回應內文。",
-  "A smaller, cheaper model of this provider for OneUptime AI's short calls, such as classifying an investigation or titling a conversation. Leave empty to use the Model Name.": "此提供者更小、更便宜的模型，用於 OneUptime AI 的簡短呼叫，例如為調查分類或為對話命名標題。留空則使用模型名稱。",
+  "A smaller, cheaper model of this provider for OneUptime AI's short calls, such as titling a conversation. Leave empty to use the Model Name.": "此提供者更小、更便宜的模型，用於 OneUptime AI 的簡短呼叫，例如為對話命名標題。留空則使用模型名稱。",
   "Fast Model Name": "快速模型名稱",
   "Capacity": "容量",
   "What this server could run out of, and the setting that gives it more room.": "此伺服器可能耗盡的資源，以及為它騰出更多餘裕的設定。",
@@ -5037,7 +5037,7 @@
   "How long this server keeps what OneUptime AI did for its projects. Older history is deleted every day and can't be brought back.": "此伺服器保留 OneUptime AI 為其專案所做工作的時間長度。較舊的歷程記錄每天都會刪除，且無法復原。",
   "Edit AI History Retention": "編輯 AI 歷程記錄保留",
   "Tasks, Investigations and Chats": "任務、調查和聊天",
-  "Code tasks, incident and alert investigations and chats with AI, with every step AI took. What is still going stays, and so does a task whose pull request is open.": "程式碼任務、事件和警示調查以及與 AI 的聊天，包括 AI 執行的每一步。仍在進行的會保留，拉取請求仍處於開啟狀態的任務也會保留。",
+  "Code tasks, investigations and chats with AI, with every step AI took. What is still going stays, and so does a task whose pull request is open.": "程式碼任務、調查以及與 AI 的聊天，包括 AI 執行的每一步。仍在進行的會保留，拉取請求仍處於開啟狀態的任務也會保留。",
   "A call message is text. Write it as text, or leave it empty.": "通話訊息是文字。請以文字填寫，或留空。",
   "A call message holds up to {{count}} characters. Make it shorter.": "通話訊息最多 {{count}} 個字元。請縮短。",
   "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} 不是通話可以說出的內容。請從「範本變數」中選擇變數，或將其刪除。"

@@ -652,6 +652,68 @@ describe("OneUptime API Reference: a request and its answer", () => {
     expect(exact["isCountCapped"]).toBeUndefined();
   });
 
+  /*
+   * #12183: a select naming a field the caller may not read is refused for
+   * the first such field, naming it (SelectPermission, ColumnRefusalMessage),
+   * unless the request says readableColumnsOnly: then those fields are left
+   * out of its select (SelectPermission.withoutUnreadableColumns), on a list
+   * and a get-item alike. The MCP server's tools ask it.
+   */
+  it("leaves the fields a select may not read out of a list or a get-item that asks, as BaseAPI.readsOnlyReadableColumns says", () => {
+    const section: string = englishSection(
+      API_REFERENCE,
+      "### Filter, sort and page",
+    );
+    const request: (data: {
+      query?: JSONObject;
+      body?: JSONObject;
+    }) => ExpressRequest = (data: {
+      query?: JSONObject;
+      body?: JSONObject;
+    }): ExpressRequest => {
+      return {
+        query: data.query || {},
+        body: data.body || {},
+      } as unknown as ExpressRequest;
+    };
+
+    expect(section).toContain(
+      'A `select` naming a field your permissions do not let you read is refused with a `422` that names the field; add `"readableColumnsOnly": true` to a list or a `get-item` request, and those fields are left out of the answer instead.',
+    );
+
+    // Refused as a 422 that names the field.
+    expect(
+      ColumnRefusalMessage.getSelectRefusal({
+        column: "seatLimit",
+        permissions: [],
+      }),
+    ).toContain("You do not have permissions to select on - seatLimit.");
+    expect(ExceptionCode.NotAuthorizedException).toBe(422);
+
+    // Asked for in the body or the query string.
+    expect(
+      BaseAPI.readsOnlyReadableColumns(
+        request({ body: { readableColumnsOnly: true } }),
+      ),
+    ).toBe(true);
+    expect(
+      BaseAPI.readsOnlyReadableColumns(
+        request({ query: { readableColumnsOnly: "true" } }),
+      ),
+    ).toBe(true);
+    expect(BaseAPI.readsOnlyReadableColumns(request({}))).toBe(false);
+
+    // On a list and a get-item alike.
+    for (const method of ["getList", "getItem"]) {
+      expect(baseApiMethod(method)).toContain(
+        "if (select && BaseAPI.readsOnlyReadableColumns(req)) {",
+      );
+      expect(baseApiMethod(method)).toContain(
+        "select = SelectPermission.withoutUnreadableColumns(",
+      );
+    }
+  });
+
   it("answers a list as data and count, as CSV on request, with dates and IDs wrapped", () => {
     const listed: JSONObject = new ListData({
       data: [],

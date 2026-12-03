@@ -4,6 +4,7 @@ import OnlineDdl, {
 } from "../../../../Server/Infrastructure/Postgres/OnlineDdl";
 import { MatchMonitorIndexesToTheirReads1809165000000 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809165000000-MatchMonitorIndexesToTheirReads";
 import SchemaMigrations from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/Index";
+import { getNotEncryptedSql } from "../../../../Types/Database/EncryptedValue";
 import {
   DefaultNamingStrategy,
   QueryRunner,
@@ -293,9 +294,24 @@ describe("the Monitor model says the same", () => {
       indexName(["networkAlertPolicyId"]),
       indexName(["currentMonitorStatusId"]),
       indexName(["isOwnerNotifiedOfResourceCreation"]),
-      indexName(["serverMonitorSecretKey"]),
-      indexName(["incomingRequestSecretKey"]),
-      indexName(["incomingEmailSecretKey"]),
+      /*
+       * The secret keys stored as written, which a request presenting one
+       * finds its monitor by while a key may be stored so: partial since
+       * #12210 (DropIndexesOnMarkdownAndCiphertext1809188830000), holding
+       * no ciphertext and no empty key.
+       */
+      indexName(
+        ["serverMonitorSecretKey"],
+        getNotEncryptedSql('"serverMonitorSecretKey"'),
+      ),
+      indexName(
+        ["incomingRequestSecretKey"],
+        getNotEncryptedSql('"incomingRequestSecretKey"'),
+      ),
+      indexName(
+        ["incomingEmailSecretKey"],
+        getNotEncryptedSql('"incomingEmailSecretKey"'),
+      ),
       /*
        * The keys' lookup hashes, which a request presenting a key finds its
        * monitor by now that the key is kept encrypted (#9012: built online

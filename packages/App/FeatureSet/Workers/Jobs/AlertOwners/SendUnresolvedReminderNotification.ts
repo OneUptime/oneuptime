@@ -1,5 +1,9 @@
 import { buildNotificationSms } from "Common/Utils/Sms/NotificationSms";
 import RunCron from "../../Utils/Cron";
+import OwnerNotificationJobs, {
+  OwnerNotificationRows,
+  rowsOf,
+} from "../../Utils/OwnerNotificationJobs";
 import OwnerReminderBacklog, {
   DueReminder,
 } from "../../Utils/OwnerReminderBacklog";
@@ -82,7 +86,19 @@ const ALERT_SELECT: Select<Alert> = {
 
 RunCron(
   JOB_NAME,
-  { schedule: EVERY_MINUTE, runOnStartup: false },
+  {
+    schedule: EVERY_MINUTE,
+    runOnStartup: false,
+    // Run in a minute only when a reminder is due (OwnerNotificationJobs).
+    dispatchedBy: OwnerNotificationJobs.whenThereIsWork({
+      kinds: [OwnerNotificationKind.AlertReminder],
+      rows: (now: Date): Array<OwnerNotificationRows> => {
+        return [
+          rowsOf(AlertService, OwnerReminderBacklog.getDueQuery<Alert>(now)),
+        ];
+      },
+    }),
+  },
   async (deadline: JobDeadline = JobDeadline.none()): Promise<void> => {
     /*
      * The owners a run that stopped part way left untold - a worker killed

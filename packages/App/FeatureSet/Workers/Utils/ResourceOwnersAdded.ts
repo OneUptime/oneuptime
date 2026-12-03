@@ -24,7 +24,8 @@ import { SMSMessage } from "Common/Types/SMS/SMS";
 import { EVERY_MINUTE } from "Common/Utils/CronTime";
 import { buildNotificationSms } from "Common/Utils/Sms/NotificationSms";
 import RunCron from "./Cron";
-import { ownersToTell, tellOwnersAdded } from "./OwnersAdded";
+import OwnerNotificationJobs from "./OwnerNotificationJobs";
+import { ownersAddedWork, ownersToTell, tellOwnersAdded } from "./OwnersAdded";
 
 /*
  * THE "YOU WERE ADDED AS AN OWNER" JOBS OF EVERY RECORD WHOSE NEW OWNERS
@@ -249,9 +250,9 @@ export function getOwnedRecordSelect<TRecord extends OwnedRecord>(
 }
 
 /*
- * Registers one record's owner-added job: every minute, the owners a stopped
- * run left untold first, then every new owner row (see the top of this
- * file).
+ * Registers one record's owner-added job: in a minute with a new owner row
+ * or owners a stopped run left untold (OwnerNotificationJobs), those owners
+ * first, then every new owner row (see the top of this file).
  */
 export function runResourceOwnerAddedJob<TRecord extends OwnedRecord>(
   job: ResourceOwnerAddedJob<TRecord>,
@@ -260,7 +261,21 @@ export function runResourceOwnerAddedJob<TRecord extends OwnedRecord>(
 
   RunCron(
     job.jobName,
-    { schedule: EVERY_MINUTE, runOnStartup: false },
+    {
+      schedule: EVERY_MINUTE,
+      runOnStartup: false,
+      // Run in a minute only when a new owner row is there (OwnerNotificationJobs).
+      dispatchedBy: OwnerNotificationJobs.whenThereIsWork(
+        ownersAddedWork({
+          kind: job.kind,
+          teamService: job.teamService,
+          userService: job.userService,
+          isOff: (): Promise<boolean> => {
+            return isOwnerWorkOff(job.ownerTableName);
+          },
+        }),
+      ),
+    },
     async (deadline: JobDeadline = JobDeadline.none()): Promise<void> => {
       if (await isOwnerWorkOff(job.ownerTableName)) {
         return;

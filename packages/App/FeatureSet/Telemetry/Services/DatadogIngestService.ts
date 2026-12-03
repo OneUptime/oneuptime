@@ -44,7 +44,10 @@ import CompatibleIngestService from "./CompatibleIngestService";
  * for /v0.3. A body it cannot read is a 400 with {"errors": ["<why>"]},
  * and one over the limits (DatadogIntake, DatadogTraces) a 413 - the Agent
  * and the tracers drop either payload and log why - and a queue that cannot
- * take it a 503 (they retry).
+ * take it a 503 (they retry). While OneUptime catches up, a payload is a
+ * 429 with a Retry-After, which they retry after it: before its body is
+ * read, as each route carries one signal (TelemetryIngestRouteOptions,
+ * #12291).
  *
  * Logs, metrics and traces are counted against their own signals'
  * ingestion budgets as they are queued (CompatibleIngestService), never
@@ -137,7 +140,7 @@ export default class DatadogIngestService {
 
       res.status(202).json({});
     } catch (error) {
-      DatadogIngestService.fail(error, res, next);
+      DatadogIngestService.fail(error, req, res, next);
     }
   }
 
@@ -183,7 +186,7 @@ export default class DatadogIngestService {
 
         res.status(200).json({ rate_by_service: {} });
       } catch (error) {
-        DatadogIngestService.fail(error, res, next);
+        DatadogIngestService.fail(error, req, res, next);
       }
     };
   }
@@ -202,7 +205,7 @@ export default class DatadogIngestService {
 
       res.status(202).json({});
     } catch (error) {
-      DatadogIngestService.fail(error, res, next);
+      DatadogIngestService.fail(error, req, res, next);
     }
   }
 
@@ -219,7 +222,7 @@ export default class DatadogIngestService {
 
       res.status(202).json({ status: "ok" });
     } catch (error) {
-      DatadogIngestService.fail(error, res, next);
+      DatadogIngestService.fail(error, req, res, next);
     }
   }
 
@@ -238,7 +241,7 @@ export default class DatadogIngestService {
 
       res.status(202).json({ errors: [] });
     } catch (error) {
-      DatadogIngestService.fail(error, res, next);
+      DatadogIngestService.fail(error, req, res, next);
     }
   }
 
@@ -255,7 +258,7 @@ export default class DatadogIngestService {
 
       res.status(202).json({});
     } catch (error) {
-      DatadogIngestService.fail(error, res, next);
+      DatadogIngestService.fail(error, req, res, next);
     }
   }
 
@@ -272,7 +275,7 @@ export default class DatadogIngestService {
 
       res.status(202).json({ status: "ok" });
     } catch (error) {
-      DatadogIngestService.fail(error, res, next);
+      DatadogIngestService.fail(error, req, res, next);
     }
   }
 
@@ -349,9 +352,21 @@ export default class DatadogIngestService {
 
   private static fail(
     error: unknown,
+    req: ExpressRequest,
     res: ExpressResponse,
     next: NextFunction,
   ): void {
+    if (
+      CompatibleIngestFailureMapper.answerShed({
+        error: error,
+        req: req,
+        res: res,
+        surface: TelemetryIngestSurface.Datadog,
+      })
+    ) {
+      return;
+    }
+
     const failure: CompatibleIngestFailure | null =
       CompatibleIngestFailureMapper.fromError(error, [DatadogIntakeError]);
 

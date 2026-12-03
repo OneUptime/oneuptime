@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
-import { FindOperator } from "typeorm";
 import { MetricPointType } from "../../../../Models/AnalyticsModels/Metric";
 import GlobalConfig from "../../../../Models/DatabaseModels/GlobalConfig";
 import Host from "../../../../Models/DatabaseModels/Host";
@@ -10,6 +9,7 @@ import HostService from "../../../../Server/Services/HostService";
 import ManagedDeviceService from "../../../../Server/Services/ManagedDeviceService";
 import MetricService from "../../../../Server/Services/MetricService";
 import ManagedDeviceCheckInMetrics, {
+  MANAGED_DEVICE_CHECK_IN_SELECT,
   ManagedDeviceCheckInOutcome,
   buildManagedDeviceBatteryRow,
   buildManagedDeviceChargingRow,
@@ -169,12 +169,14 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 
+// The read hands its devices on, as it wrote them (#12378).
 async function record(): Promise<ManagedDeviceCheckInOutcome> {
   return await ManagedDeviceCheckInMetrics.record({
     projectId: PROJECT,
     connectionId: CONNECTION,
     provider: "esper",
     asOf: AS_OF,
+    devices: devicePages.flat(),
   });
 }
 
@@ -227,8 +229,8 @@ describe("ManagedDeviceCheckInMetrics.record", () => {
     );
   });
 
-  test("reads only the connection's devices the service still lists, in pages", async () => {
-    const fullPage: Array<ManagedDevice> = Array.from(
+  test("writes a reading of each device it is handed that the service still lists, and reads no device itself (#12378)", async () => {
+    const fleet: Array<ManagedDevice> = Array.from(
       { length: 1000 },
       (_value: unknown, index: number): ManagedDevice => {
         return deviceRow({
@@ -238,29 +240,53 @@ describe("ManagedDeviceCheckInMetrics.record", () => {
         });
       },
     );
+    const gone: ManagedDevice = deviceRow({
+      id: "gone",
+      name: "ESP-ID-GONE",
+      minutesQuiet: 3,
+    });
+    gone.removedAt = minutesAgo(2);
     devicePages = [
-      fullPage,
-      [deviceRow({ id: "last", name: "ESP-ID-LAST", minutesQuiet: 2 })],
+      fleet,
+      [gone, deviceRow({ id: "last", name: "ESP-ID-LAST", minutesQuiet: 2 })],
     ];
 
     const outcome: ManagedDeviceCheckInOutcome = await record();
 
-    expect(deviceFindBy).toHaveBeenCalledTimes(2);
+    // The read read them once; nothing here reads them again.
+    expect(deviceFindBy).not.toHaveBeenCalled();
+    // A device that left the service has no reading.
     expect(outcome.readingCount).toBe(1001);
+    expect(rowOf("ESP-ID-LAST")["value"]).toBe(2);
+    expect(
+      writtenRows().some((row: JSONObject): boolean => {
+        return (
+          (row["attributes"] as Dictionary<string>)[
+            "oneuptime.managed_device.name"
+          ] === "ESP-ID-GONE"
+        );
+      }),
+    ).toBe(false);
+  });
 
-    const firstQuery: JSONObject = (
-      deviceFindBy.mock.calls[0]![0] as { query: JSONObject }
-    ).query;
-    expect(firstQuery["projectId"]).toEqual(PROJECT);
-    expect(firstQuery["connectionId"]).toEqual(CONNECTION);
-    // removedAt IS NULL: a device that left the service is not read.
-    const removedAt: FindOperator<unknown> = firstQuery[
-      "removedAt"
-    ] as unknown as FindOperator<unknown>;
-    expect(removedAt).toBeInstanceOf(FindOperator);
-    expect(removedAt.getSql!("removedAt")).toBe("(removedAt IS NULL)");
-    expect((deviceFindBy.mock.calls[1]![0] as { skip: number }).skip).toBe(
-      1000,
+  test("what a reading reads of a device is what the read loads of its fleet", () => {
+    expect(Object.keys(MANAGED_DEVICE_CHECK_IN_SELECT).sort()).toEqual(
+      [
+        "_id",
+        "alias",
+        "batteryLevel",
+        "details",
+        "deviceName",
+        "groupName",
+        "groupPath",
+        "lastCheckInAt",
+        "platform",
+        "providerDeviceId",
+        "providerState",
+        "removedAt",
+        "securityPatchLevel",
+        "serialNumber",
+      ].sort(),
     );
   });
 
@@ -437,12 +463,8 @@ describe("ManagedDeviceCheckInMetrics.record: security patches", () => {
     );
   }
 
-  test("asks for each device's patch level with the rest of what a reading reads", async () => {
-    await record();
-
-    const select: JSONObject = (
-      deviceFindBy.mock.calls[0]![0] as { select: JSONObject }
-    ).select;
+  test("each device's patch level is loaded with the rest of what a reading reads", () => {
+    const select: JSONObject = MANAGED_DEVICE_CHECK_IN_SELECT as JSONObject;
     expect(select["securityPatchLevel"]).toBe(true);
     expect(select["platform"]).toBe(true);
   });
@@ -619,12 +641,8 @@ describe("ManagedDeviceCheckInMetrics.record: battery and storage", () => {
     storageFreeBytes: 1600000000,
   };
 
-  test("asks for each device's battery and details with the rest of what a reading reads", async () => {
-    await record();
-
-    const select: JSONObject = (
-      deviceFindBy.mock.calls[0]![0] as { select: JSONObject }
-    ).select;
+  test("each device's battery and details are loaded with the rest of what a reading reads", () => {
+    const select: JSONObject = MANAGED_DEVICE_CHECK_IN_SELECT as JSONObject;
     expect(select["batteryLevel"]).toBe(true);
     expect(select["details"]).toBe(true);
   });

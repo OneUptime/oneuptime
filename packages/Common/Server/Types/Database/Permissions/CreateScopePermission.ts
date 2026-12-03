@@ -28,7 +28,6 @@ import {
   resolveReferenceId,
   resolveReferenceIds,
 } from "../../../Utils/Database/ProjectScopedReferenceRefusal";
-import CaptureSpan from "../../../Utils/Telemetry/CaptureSpan";
 
 /*
  * The labels each of `ids` - records of `modelType`, a model that carries
@@ -137,7 +136,6 @@ export interface CreateScope {
  * create permissions are checked, on the record as it will be saved.
  */
 export default class CreateScopePermission {
-  @CaptureSpan()
   public static async checkCreateScope<TBaseModel extends BaseModel>(data: {
     modelType: { new (): TBaseModel };
     data: TBaseModel;
@@ -702,7 +700,6 @@ export default class CreateScopePermission {
    * than what they own, are not asked. Root and master admin callers are
    * left alone.
    */
-  @CaptureSpan()
   public static async checkOwnedUpdate<TBaseModel extends BaseModel>(data: {
     modelType: { new (): TBaseModel };
     // What the update writes.

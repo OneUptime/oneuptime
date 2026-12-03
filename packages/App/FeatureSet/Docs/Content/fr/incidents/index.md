@@ -203,7 +203,7 @@ La **Vue d'ensemble** d'un incident a une carte **Qui a été prévenu**. Elle d
 - Ses premiers mots comptent les personnes et les canaux prévenus, disent qui a pris l'incident en compte et combien de temps après le premier appel, et combien de notifications ont échoué.
 - Chaque personne a une ligne : comment l'appel l'a jointe (la politique d'astreinte, le niveau, l'équipe ou le planning), par quel moyen, et où elle en est : **Pris en compte**, **Notifié**, **Envoi en cours**, **Échec** ou **Non appelé**. **Afficher les détails** liste chaque appel et chaque notification dans l'ordre chronologique, avec la raison d'un échec ou la raison pour laquelle quelqu'un n'a pas été appelé.
 - Une équipe ou un planning qui n'a joint personne, une politique qui n'a pas encore appelé (par exemple une qui attend les heures ouvrées), les canaux où il a été publié et les abonnés de la page de statut ont chacun une ligne aussi. Un incident chargé liste ses premières personnes, et les autres sont à un clic.
-- Tant que l'incident est ouvert, la carte se relit toutes les quelques secondes.
+- Tant que l'incident est ouvert, la carte se relit toutes les quelques secondes pendant les cinq premières minutes de l'incident, puis une fois par minute.
 - Elle ne montre que ce que vous pouvez déjà lire : la carte d'un incident privé est pour ceux qui peuvent ouvrir l'incident, et les notifications ou les exécutions de politiques d'astreinte que vous ne pouvez pas ouvrir sont comptées sous la liste, jamais nommées. Les **Journaux de notification** contiennent chaque message en entier.
 
 ## Comment les incidents s'articulent avec le reste de OneUptime

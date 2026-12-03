@@ -204,7 +204,6 @@ export default class IncidentNoteTemplate extends BaseModel {
       Permission.EditIncidentNoteTemplate,
     ],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.Markdown,
     title: "Note",

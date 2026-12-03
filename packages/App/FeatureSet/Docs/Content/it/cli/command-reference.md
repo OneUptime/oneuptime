@@ -444,7 +444,7 @@ oneuptime logs [--service <name>] [--severity <level>] [--since <duration>] [--s
 | `--search <text>` | No | Filtra i corpi dei log che corrispondono a questo testo | |
 | `--limit <n>` | No | Numero massimo di voci di log per query | `50` |
 | `-f, --follow` | No | Continua a interrogare nuovi log fino all'interruzione | |
-| `--interval <seconds>` | No | Intervallo di polling in secondi quando `--follow` è attivo | `2` |
+| `--interval <seconds>` | No | Intervallo di polling in secondi quando `--follow` è attivo. Dopo ogni polling senza nuovi log, l'attesa raddoppia, fino a 30 secondi, e torna a questo intervallo quando arrivano nuovi log | `2` |
 
 ### `oneuptime completion`
 

@@ -1,26 +1,12 @@
 import {
-  getErrorMessage,
-  getLatestInstanceHealthLog,
   InstanceHealthCheckResult,
   notApplicable,
   serializeForMetadata,
 } from "./InstanceHealthNotification";
-import InstanceHealthLog, {
-  InstanceHealthLogEventType,
-  InstanceHealthLogStatus,
-} from "Common/Models/DatabaseModels/InstanceHealthLog";
 import { Host } from "Common/Server/EnvironmentConfig";
-import { readInstanceCapacityFacts } from "Common/Server/Utils/InstanceHealth/InstanceCapacity";
-import logger from "Common/Server/Utils/Logger";
 import { getServerTranslator } from "Common/Server/Utils/ServerTranslation";
-import OneUptimeDate from "Common/Types/Date";
 import InstanceCapacityUtil, {
-  INSTANCE_CAPACITY_CHECKS,
   INSTANCE_CAPACITY_VALKEY_NAMES,
-  InstanceCapacityAnswer,
-  InstanceCapacityCheck,
-  InstanceCapacityFacts,
-  InstanceCapacityNearLimitBefore,
   InstanceCapacityResult,
   InstanceCapacityState,
   InstanceCapacityWords,
@@ -39,144 +25,16 @@ import { Translator } from "Common/Types/Translator";
  * stream is open is also what the checks' hysteresis reads: a check near
  * its limit stays so until it falls below its lower line.
  *
- * Nothing here schedules anything, so the API reads the same answer the
- * job acts on: the job is EvaluateInstanceCapacity, the API's route
- * /api/admin/health/capacity (App/API/AdminHealth.ts).
+ * Nothing here schedules anything: the job is EvaluateInstanceCapacity.
+ * What it acts on, it reads as the API's route /api/admin/health/capacity
+ * (App/API/AdminHealth.ts) does, from Common's InstanceCapacityReader, so
+ * the API loads none of this.
  */
-
-// Each check's instance health log stream.
-export const INSTANCE_CAPACITY_EVENT_TYPES: Readonly<
-  Record<InstanceCapacityCheck, InstanceHealthLogEventType>
-> = {
-  [InstanceCapacityCheck.ValkeyMemory]:
-    InstanceHealthLogEventType.ValkeyCapacityNotification,
-  [InstanceCapacityCheck.QueueBacklog]:
-    InstanceHealthLogEventType.QueueBacklogNotification,
-  [InstanceCapacityCheck.PostgresConnections]:
-    InstanceHealthLogEventType.PostgresConnectionCapacityNotification,
-  [InstanceCapacityCheck.ProbeBacklog]:
-    InstanceHealthLogEventType.ProbeBacklogNotification,
-};
 
 // Where the email's button opens: OneUptime Health > Capacity.
 export const INSTANCE_CAPACITY_HEALTH_ROUTE: string = "/health/capacity";
 export const INSTANCE_CAPACITY_HEALTH_PAGE_BUTTON_TEXT: string =
   "View Capacity";
-
-// Each check's latest log row, or null where it has none.
-export type InstanceCapacityLatestLogs = Record<
-  InstanceCapacityCheck,
-  InstanceHealthLog | null
->;
-
-/*
- * Whether a stream's notification is open: told, or being told - its email
- * pending or waiting out a failed delivery's cooldown. The check was near
- * its limit when it was last evaluated.
- */
-export function isCapacityNotificationOpen(
-  log: InstanceHealthLog | null,
-): boolean {
-  return (
-    log?.status === InstanceHealthLogStatus.NotificationActive ||
-    log?.status === InstanceHealthLogStatus.Running ||
-    log?.status === InstanceHealthLogStatus.Failed
-  );
-}
-
-export function getNearLimitBefore(
-  logs: InstanceCapacityLatestLogs,
-): InstanceCapacityNearLimitBefore {
-  const before: InstanceCapacityNearLimitBefore = {};
-
-  for (const check of INSTANCE_CAPACITY_CHECKS) {
-    before[check] = isCapacityNotificationOpen(logs[check]);
-  }
-
-  return before;
-}
-
-export async function readLatestCapacityLogs(): Promise<InstanceCapacityLatestLogs> {
-  const logs: Array<InstanceHealthLog | null> = await Promise.all(
-    INSTANCE_CAPACITY_CHECKS.map(
-      (check: InstanceCapacityCheck): Promise<InstanceHealthLog | null> => {
-        return getLatestInstanceHealthLog(INSTANCE_CAPACITY_EVENT_TYPES[check]);
-      },
-    ),
-  );
-
-  const latest: Partial<InstanceCapacityLatestLogs> = {};
-
-  INSTANCE_CAPACITY_CHECKS.forEach(
-    (check: InstanceCapacityCheck, index: number): void => {
-      latest[check] = logs[index] || null;
-    },
-  );
-
-  return latest as InstanceCapacityLatestLogs;
-}
-
-// No check has a log row: what a page reads while the log cannot be read.
-const NO_LATEST_LOGS: InstanceCapacityLatestLogs = {
-  [InstanceCapacityCheck.ValkeyMemory]: null,
-  [InstanceCapacityCheck.QueueBacklog]: null,
-  [InstanceCapacityCheck.PostgresConnections]: null,
-  [InstanceCapacityCheck.ProbeBacklog]: null,
-};
-
-/*
- * Each check's outcome now, with the latest log rows it was judged by.
- *
- * The job must know which notifications are open before it acts on them,
- * so a log it cannot read fails the whole evaluation: guessed as closed,
- * every open notification would be emailed again. A page only reads, so
- * it takes the facts without the log (`isLogOptional`): the hysteresis of a
- * value between its two lines is all it loses.
- */
-export async function readInstanceCapacity(options?: {
-  nowMs?: number | undefined;
-  isLogOptional?: boolean | undefined;
-}): Promise<{
-  results: Array<InstanceCapacityResult>;
-  latestLogs: InstanceCapacityLatestLogs;
-}> {
-  const nowMs: number = options?.nowMs ?? Date.now();
-  const [facts, latestLogs]: [
-    InstanceCapacityFacts,
-    InstanceCapacityLatestLogs,
-  ] = await Promise.all([
-    readInstanceCapacityFacts(nowMs),
-    options?.isLogOptional
-      ? readLatestCapacityLogs().catch(
-          (error: unknown): InstanceCapacityLatestLogs => {
-            logger.warn(
-              `InstanceCapacity: the instance health log could not be read, so the capacity checks are judged without it: ${getErrorMessage(error)}`,
-            );
-            return NO_LATEST_LOGS;
-          },
-        )
-      : readLatestCapacityLogs(),
-  ]);
-
-  return {
-    results: InstanceCapacityUtil.evaluate({
-      facts: facts,
-      nearLimitBefore: getNearLimitBefore(latestLogs),
-    }),
-    latestLogs: latestLogs,
-  };
-}
-
-// The answer of GET /api/admin/health/capacity.
-export async function getInstanceCapacityAnswer(): Promise<InstanceCapacityAnswer> {
-  const { results }: { results: Array<InstanceCapacityResult> } =
-    await readInstanceCapacity({ isLogOptional: true });
-
-  return {
-    results: results,
-    checkedAt: OneUptimeDate.getCurrentDate().toISOString(),
-  };
-}
 
 const withHost: (subject: string) => string = (subject: string): string => {
   return Host ? `${subject} on ${Host}` : subject;

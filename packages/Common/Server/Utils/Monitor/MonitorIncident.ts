@@ -77,6 +77,7 @@ import OpenStackScopedRules, {
 import SeriesResourceLinker from "./SeriesResourceLinker";
 import SeriesResourceLabels from "./SeriesResourceLabels";
 import MonitorCreateAdditionsUtil from "./MonitorCreateAdditions";
+import HandedOverOwners from "../RecordCreatedFollowUp/HandedOverOwners";
 import CreateBy from "../../Types/Database/CreateBy";
 import MonitorOpenRecords from "./MonitorOpenRecords";
 import { EventLoopBudget } from "../EventLoop";
@@ -1394,7 +1395,7 @@ export default class MonitorIncident {
           const createBy: CreateBy<Incident> = {
             data: incident,
             miscDataProps: {
-              ...MonitorCreateAdditionsUtil.ownersToMiscDataProps({
+              ...HandedOverOwners.toMiscDataProps({
                 userIds: ownerUserIds,
                 teamIds: ownerTeamIds,
               }),

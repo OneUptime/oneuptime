@@ -14,7 +14,9 @@ import {
  * specification asks for, the others with JSON - while every other request
  * goes on to its budget and its route. Whom to refuse is mocked here
  * (TelemetryIngestShedding is tested on its own); what is under test is the
- * middleware around it.
+ * middleware around it. A route whose surface names no signal - Datadog,
+ * Splunk HEC, Sentry - names the ones it may carry, and is refused when
+ * every one of them is (TelemetryIngestRouteOptions, #12291).
  */
 
 jest.mock("../../../Server/Services/TelemetryIngestionKeyService", () => {
@@ -72,7 +74,10 @@ jest.mock(
   },
 );
 
-import TelemetryIngest from "../../../Server/Middleware/TelemetryIngest";
+import TelemetryIngest, {
+  TelemetryIngestRouteOptions,
+  TelemetryIngestShedAnswer,
+} from "../../../Server/Middleware/TelemetryIngest";
 import TelemetryIngestionKeyService from "../../../Server/Services/TelemetryIngestionKeyService";
 import TelemetryIngestionBudget from "../../../Server/Utils/Telemetry/TelemetryIngestionBudget";
 import TelemetryIngestShedding from "../../../Server/Utils/Telemetry/TelemetryIngestShedding";
@@ -143,12 +148,19 @@ interface RunResult {
   sent: Sent;
 }
 
+interface RunData {
+  headers?: Record<string, string>;
+  body?: unknown;
+  // What the route says of itself (TelemetryIngest.forSurface).
+  options?: TelemetryIngestRouteOptions;
+}
+
 const run: (
   surface: TelemetryIngestSurface,
-  data?: { headers?: Record<string, string>; body?: unknown },
+  data?: RunData,
 ) => Promise<RunResult> = async (
   surface: TelemetryIngestSurface,
-  data?: { headers?: Record<string, string>; body?: unknown },
+  data?: RunData,
 ): Promise<RunResult> => {
   const req: ExpressRequest = {
     headers: { "x-oneuptime-token": TOKEN, ...(data?.headers || {}) },
@@ -185,6 +197,7 @@ const run: (
   await TelemetryIngest.forSurface(
     surface,
     readBody as unknown as RequestHandler,
+    data?.options,
   )(req, res as unknown as ExpressResponse, next as unknown as NextFunction);
 
   return { next: next, readBody: readBody, sent: sent };
@@ -351,6 +364,284 @@ describe("a project far ahead of the workers", () => {
       expect(
         (getRefusal.mock.calls[0]![0] as Record<string, unknown>)["signal"],
       ).toBe(signal);
+    },
+  );
+});
+
+type RefusalOf = (asked: {
+  signal: ProductType;
+}) => TelemetryIngestionBudgetRefusal | null;
+
+// Each signal refused with words of its own, to tell which answered.
+const shedEach: (signals: ReadonlyArray<ProductType>) => RefusalOf = (
+  signals: ReadonlyArray<ProductType>,
+): RefusalOf => {
+  return (asked: {
+    signal: ProductType;
+  }): TelemetryIngestionBudgetRefusal | null => {
+    if (!signals.includes(asked.signal)) {
+      return null;
+    }
+
+    return {
+      ...shed(asked.signal),
+      message: `OneUptime has not yet stored the ${asked.signal} this project already sent. Retry in 30 seconds.`,
+    };
+  };
+};
+
+const askedSignals: () => Array<unknown> = (): Array<unknown> => {
+  return getRefusal.mock.calls.map((call: Array<unknown>): unknown => {
+    return (call[0] as Record<string, unknown>)["signal"];
+  });
+};
+
+describe("a route that names the signals it may carry (#12291)", () => {
+  test.each([
+    [ProductType.Logs, TelemetryIngestSurface.OtelLogs],
+    [ProductType.Metrics, TelemetryIngestSurface.OtelMetrics],
+    [ProductType.Traces, TelemetryIngestSurface.OtelTraces],
+  ])(
+    "a Datadog route carrying %s: 429 with Retry-After and the guard's JSON, its body never read, counted under %s",
+    async (signal: ProductType, countedUnder: TelemetryIngestSurface) => {
+      getRefusal.mockImplementation(shedEach([signal]) as never);
+
+      const result: RunResult = await run(TelemetryIngestSurface.Datadog, {
+        options: { sheddingSignals: [signal as never] },
+      });
+
+      expect(result.next).not.toHaveBeenCalled();
+      expect(result.readBody).not.toHaveBeenCalled();
+      expect(admit).not.toHaveBeenCalled();
+      expect(askedSignals()).toEqual([signal]);
+
+      expect(result.sent.status).toBe(429);
+      expect(result.sent.headers["Retry-After"]).toBe("30");
+      expect(result.sent.body).toEqual({
+        error: "queue-backlogged",
+        message: `OneUptime has not yet stored the ${signal} this project already sent. Retry in 30 seconds.`,
+        resetsAt: "2026-11-27T22:00:30.000Z",
+        retryAfterSeconds: 30,
+      });
+
+      expect(TelemetryIngestRefusalRecorder.record).toHaveBeenCalledTimes(1);
+      expect(TelemetryIngestRefusalRecorder.record).toHaveBeenCalledWith({
+        projectId: policy.projectId,
+        ingestionKeyId: policy.ingestionKeyId,
+        reason: TelemetryIngestRefusalReason.QueueBacklogged,
+        surface: countedUnder,
+      });
+      expect(TelemetryIngestionKeyService.markUsed).not.toHaveBeenCalled();
+    },
+  );
+
+  test("a Datadog route whose signal is taken goes on while the others are refused", async () => {
+    getRefusal.mockImplementation(
+      shedEach([ProductType.Logs, ProductType.Traces]) as never,
+    );
+
+    const result: RunResult = await run(TelemetryIngestSurface.Datadog, {
+      options: { sheddingSignals: [ProductType.Metrics] },
+      body: Buffer.alloc(1),
+    });
+
+    expect(askedSignals()).toEqual([ProductType.Metrics]);
+    expect(result.readBody).toHaveBeenCalledTimes(1);
+    // Its budget is not asked at the door: each part is counted as it is queued.
+    expect(admit).not.toHaveBeenCalled();
+    expect(result.next).toHaveBeenCalledWith();
+    expect(result.sent.status).toBeNull();
+    expect(TelemetryIngestRefusalRecorder.record).not.toHaveBeenCalled();
+  });
+
+  test("a route that may carry several is refused when every one is: the first one's refusal, counted under it", async () => {
+    getRefusal.mockImplementation(
+      shedEach([
+        ProductType.Traces,
+        ProductType.Logs,
+        ProductType.Profiles,
+      ]) as never,
+    );
+
+    const result: RunResult = await run(TelemetryIngestSurface.Sentry, {
+      options: {
+        sheddingSignals: [
+          ProductType.Traces,
+          ProductType.Logs,
+          ProductType.Profiles,
+        ],
+      },
+    });
+
+    expect(askedSignals()).toEqual([
+      ProductType.Traces,
+      ProductType.Logs,
+      ProductType.Profiles,
+    ]);
+    expect(result.readBody).not.toHaveBeenCalled();
+    expect(result.next).not.toHaveBeenCalled();
+    expect(result.sent.status).toBe(429);
+    expect(result.sent.headers["Retry-After"]).toBe("30");
+    expect((result.sent.body as Record<string, unknown>)["message"]).toBe(
+      `OneUptime has not yet stored the ${ProductType.Traces} this project already sent. Retry in 30 seconds.`,
+    );
+
+    // Counted once, under the first signal, as the route's own metrics count it.
+    expect(TelemetryIngestRefusalRecorder.record).toHaveBeenCalledTimes(1);
+    expect(
+      (
+        (TelemetryIngestRefusalRecorder.record as unknown as MockFn).mock
+          .calls[0]![0] as Record<string, unknown>
+      )["surface"],
+    ).toBe(TelemetryIngestSurface.OtelTraces);
+  });
+
+  test.each([[[ProductType.Logs]], [[ProductType.Metrics]], [[]]])(
+    "a route that may carry logs and metrics, with %j refused, is read and goes on: what it holds is asked about as it is queued",
+    async (refused: Array<ProductType>) => {
+      getRefusal.mockImplementation(shedEach(refused) as never);
+
+      const result: RunResult = await run(TelemetryIngestSurface.SplunkHec, {
+        options: { sheddingSignals: [ProductType.Logs, ProductType.Metrics] },
+        body: Buffer.alloc(1),
+      });
+
+      expect(result.readBody).toHaveBeenCalledTimes(1);
+      expect(admit).not.toHaveBeenCalled();
+      expect(result.next).toHaveBeenCalledWith();
+      expect(result.sent.status).toBeNull();
+      expect(TelemetryIngestRefusalRecorder.record).not.toHaveBeenCalled();
+    },
+  );
+
+  test("asks no further once a signal is taken", async () => {
+    const result: RunResult = await run(TelemetryIngestSurface.SplunkHec, {
+      options: { sheddingSignals: [ProductType.Logs, ProductType.Metrics] },
+    });
+
+    expect(askedSignals()).toEqual([ProductType.Logs]);
+    expect(result.next).toHaveBeenCalledWith();
+  });
+
+  test("the queue nearly full for everyone refuses a route of several too, under its own reason", async () => {
+    getRefusal.mockImplementation(((asked: {
+      signal: ProductType;
+    }): TelemetryIngestionBudgetRefusal => {
+      return {
+        ...shed(asked.signal),
+        kind: TelemetryIngestionBudgetRefusalKind.QueueFull,
+      };
+    }) as never);
+
+    const result: RunResult = await run(TelemetryIngestSurface.SplunkHec, {
+      options: { sheddingSignals: [ProductType.Logs, ProductType.Metrics] },
+    });
+
+    expect(result.readBody).not.toHaveBeenCalled();
+    expect(result.sent.status).toBe(429);
+    expect(TelemetryIngestRefusalRecorder.record).toHaveBeenCalledWith({
+      projectId: policy.projectId,
+      ingestionKeyId: policy.ingestionKeyId,
+      reason: TelemetryIngestRefusalReason.QueueFull,
+      surface: TelemetryIngestSurface.OtelLogs,
+    });
+  });
+
+  test("a route's own answer replaces the guard's: given the request, the response and the refusal", async () => {
+    getRefusal.mockImplementation(shedEach([ProductType.Logs]) as never);
+
+    const answerShed: MockFn = jest.fn(
+      (data: {
+        req: ExpressRequest;
+        res: ExpressResponse;
+        refusal: TelemetryIngestionBudgetRefusal;
+      }): void => {
+        data.res.status(503).json({ text: "Server is busy", code: 9 });
+      },
+    ) as unknown as MockFn;
+
+    const result: RunResult = await run(TelemetryIngestSurface.SplunkHec, {
+      options: {
+        sheddingSignals: [ProductType.Logs],
+        answerShed: answerShed as unknown as TelemetryIngestShedAnswer,
+      },
+    });
+
+    expect(answerShed).toHaveBeenCalledTimes(1);
+    const given: {
+      req: ExpressRequest;
+      res: ExpressResponse;
+      refusal: TelemetryIngestionBudgetRefusal;
+    } = answerShed.mock.calls[0]![0] as {
+      req: ExpressRequest;
+      res: ExpressResponse;
+      refusal: TelemetryIngestionBudgetRefusal;
+    };
+    expect(given.refusal.signal).toBe(ProductType.Logs);
+    expect(given.refusal.retryAfterSeconds).toBe(30);
+    expect(given.req.headers["x-oneuptime-token"]).toBe(TOKEN);
+
+    // Only the route's answer: no Retry-After of the guard's, no JSON of its.
+    expect(result.sent.status).toBe(503);
+    expect(result.sent.body).toEqual({ text: "Server is busy", code: 9 });
+    expect(result.sent.headers["Retry-After"]).toBeUndefined();
+    expect(result.readBody).not.toHaveBeenCalled();
+    expect(result.next).not.toHaveBeenCalled();
+
+    // Counted as every refusal is.
+    expect(TelemetryIngestRefusalRecorder.record).toHaveBeenCalledTimes(1);
+  });
+
+  test("a route's own answer is not used while it is taken", async () => {
+    const answerShed: MockFn = jest.fn() as unknown as MockFn;
+
+    const result: RunResult = await run(TelemetryIngestSurface.SplunkHec, {
+      options: {
+        sheddingSignals: [ProductType.Logs],
+        answerShed: answerShed as unknown as TelemetryIngestShedAnswer,
+      },
+    });
+
+    expect(answerShed).not.toHaveBeenCalled();
+    expect(result.next).toHaveBeenCalledWith();
+  });
+
+  test("a route's own answer serves a surface that names its signal too", async () => {
+    getRefusal.mockImplementation(shedEach([ProductType.Metrics]) as never);
+
+    const answerShed: MockFn = jest.fn() as unknown as MockFn;
+
+    await run(TelemetryIngestSurface.PrometheusRemoteWrite, {
+      options: {
+        answerShed: answerShed as unknown as TelemetryIngestShedAnswer,
+      },
+    });
+
+    // Asked about the surface's own signal.
+    expect(askedSignals()).toEqual([ProductType.Metrics]);
+    expect(answerShed).toHaveBeenCalledTimes(1);
+  });
+
+  test.each([
+    TelemetryIngestSurface.Datadog,
+    TelemetryIngestSurface.SplunkHec,
+    TelemetryIngestSurface.Sentry,
+  ])(
+    "%s, naming no signal, is never asked: its route says what it carries",
+    async (surface: TelemetryIngestSurface) => {
+      getRefusal.mockImplementation(
+        shedEach([
+          ProductType.Logs,
+          ProductType.Metrics,
+          ProductType.Traces,
+          ProductType.Profiles,
+        ]) as never,
+      );
+
+      const result: RunResult = await run(surface);
+
+      expect(getRefusal).not.toHaveBeenCalled();
+      expect(result.next).toHaveBeenCalledWith();
     },
   );
 });

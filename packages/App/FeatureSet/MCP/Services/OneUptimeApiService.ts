@@ -64,10 +64,13 @@ export class OneUptimeApiError extends Error {
 }
 
 /*
- * When a scoped API key cannot read one of the columns in the default
- * "all fields" select, the API rejects the whole request with a message like
- * "You do not have permissions to select on - <column>.". We drop the named
- * column and retry so least-privilege keys still get results.
+ * A tool's read selects every column of its table, and asks the API for only
+ * those its caller may read (readableColumnsOnly, #12183): one request, the
+ * others left out. A read the API still refuses for a column with "You do not
+ * have permissions to select on - <column>." - of an analytics table, whose
+ * reads do not take readableColumnsOnly, or by an API from before it - has
+ * that column dropped from the select here, and is sent again, so
+ * least-privilege keys still get results.
  */
 const SELECT_PERMISSION_ERROR_REGEX: RegExp =
   /permissions to select on\s*-\s*([A-Za-z0-9_]+)/;
@@ -652,6 +655,7 @@ export default class OneUptimeApiService {
     const requestData: JSONObject = {
       query: normalizedQuery,
       select: this.resolveSelect(args.select, tableName, modelType),
+      readableColumnsOnly: true,
       skip: args.skip,
       limit: args.limit,
       sort: args.sort,
@@ -668,6 +672,7 @@ export default class OneUptimeApiService {
   ): JSONObject {
     const readRequestData: JSONObject = {
       select: this.resolveSelect(args.select, tableName, modelType),
+      readableColumnsOnly: true,
     } as JSONObject;
 
     MCPLogger.debug(

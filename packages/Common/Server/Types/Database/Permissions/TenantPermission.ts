@@ -25,7 +25,6 @@ import BadDataException from "../../../../Types/Exception/BadDataException";
 import NotAuthorizedException from "../../../../Types/Exception/NotAuthorizedException";
 import ObjectID from "../../../../Types/ObjectID";
 import Permission from "../../../../Types/Permission";
-import CaptureSpan from "../../../Utils/Telemetry/CaptureSpan";
 import CallerPlan from "../../../Utils/Billing/CallerPlan";
 import ArrayUtil from "../../../../Utils/Array";
 
@@ -179,7 +178,6 @@ export default class TenantPermission {
    * (RecordScopeOptions) - a read across projects that leaves its columns
    * kept to labels out of the rows their grants do not reach (#11438).
    */
-  @CaptureSpan()
   public static async addTenantScopeToQuery<TBaseModel extends BaseModel>(
     modelType: { new (): TBaseModel },
     query: Query<TBaseModel>,

@@ -494,9 +494,12 @@ export default class UserPermissionUtil {
     userId: ObjectID,
     permission: UserGlobalAccessPermission,
   ): Promise<void> {
-    await GlobalCache.setJSON("user", userId.toString(), permission, {
-      expiresInSeconds: permissionSetExpiresInSeconds(),
-    });
+    await GlobalCache.setJSON(
+      PermissionNamespace.GlobalPermission,
+      userId.toString(),
+      permission,
+      { expiresInSeconds: permissionSetExpiresInSeconds() },
+    );
 
     this.globalPermissionL1Cache.set(
       this.buildL1GlobalKey(userId),
@@ -621,7 +624,7 @@ export default class UserPermissionUtil {
     }
 
     const json: JSONObject | null = await GlobalCache.getJSONObject(
-      "user",
+      PermissionNamespace.GlobalPermission,
       userId.toString(),
     );
 

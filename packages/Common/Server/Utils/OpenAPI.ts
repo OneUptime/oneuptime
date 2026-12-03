@@ -44,7 +44,15 @@ import {
   OpenApiSpecGroupKey,
 } from "../../Utils/ApiResourceCategories";
 import OpenAPISpecThread, { OpenAPISpecResponse } from "./OpenAPISpecThread";
-import crypto from "crypto";
+import {
+  OPENAPI_SPEC_SERVER_URL_PLACEHOLDER,
+  PREBUILT_OPENAPI_SPEC_PATH,
+  openAPISpecResponseOf,
+  prebuiltOpenAPISpecOf,
+  readPrebuiltOpenAPISpec,
+} from "./OpenAPISpecPrebuilt";
+import logger from "./Logger";
+import fs from "fs";
 import zlib from "zlib";
 
 /*
@@ -63,6 +71,9 @@ export default class OpenAPIUtil {
   // Builds the thread runs or will run, by their groups: asked again, shared.
   private static buildsInThread: Map<string, Promise<OpenAPISpecResponse>> =
     new Map<string, Promise<OpenAPISpecResponse>>();
+  // The spec the image built (OpenAPISpecPrebuilt), and the read of it under way.
+  private static prebuiltSpecPath: string = PREBUILT_OPENAPI_SPEC_PATH;
+  private static prebuiltSpecRead: Promise<OpenAPISpecResponse> | null = null;
 
   /**
    * Helper method to check if permissions should exclude API generation.
@@ -122,18 +133,31 @@ export default class OpenAPIUtil {
    */
   private static toGzippedSpecResponse(spec: JSONObject): OpenAPISpecResponse {
     const json: Buffer = Buffer.from(JSON.stringify(spec), "utf8");
-    const hash: string = crypto
-      .createHash("sha1")
-      .update(json)
-      .digest("base64")
-      .slice(0, 27);
 
-    return {
-      gzip: zlib.gzipSync(json),
-      // Weak: the gzipped and the plain body are the same document.
-      etag: `W/"${json.length.toString(16)}-${hash}"`,
-      bytes: json.length,
-    };
+    return openAPISpecResponseOf(json, zlib.gzipSync(json));
+  }
+
+  /*
+   * What the App image keeps for the whole spec (OpenAPISpecPrebuilt): its
+   * JSON, gzipped, with a placeholder in place of the server URL. Built here,
+   * in this thread, by OpenAPISpecPrebuild.ts when the image is built.
+   */
+  public static buildPrebuiltOpenAPISpec(): Buffer {
+    const spec: JSONObject = OpenAPIUtil.buildOpenAPISpec({
+      serverUrl: OPENAPI_SPEC_SERVER_URL_PLACEHOLDER,
+    });
+
+    return prebuiltOpenAPISpecOf(Buffer.from(JSON.stringify(spec), "utf8"));
+  }
+
+  // The URL of this deployment's API, which a spec names as its server.
+  private static serverUrl(): string {
+    return `${HttpProtocol.toString()}${Host.toString()}/api`;
+  }
+
+  // Test seam: where the App looks for the spec its image built.
+  public static setPrebuiltSpecPath(filePath: string): void {
+    OpenAPIUtil.prebuiltSpecPath = filePath;
   }
 
   /*
@@ -152,21 +176,75 @@ export default class OpenAPIUtil {
   }
 
   /*
-   * What GET /api/openapi/spec serves: the spec's JSON, gzipped, built the
-   * first time it is asked for and kept. The App asks a few seconds after
-   * it starts serving, so the first request finds it built.
+   * What GET /api/openapi/spec serves: the spec's JSON, gzipped. It is made
+   * the first time it is asked for and then kept. The App asks for it a few
+   * seconds after it starts serving, so the first request finds it ready.
    *
-   * Built in a thread of its own (OpenAPISpecThread, #12168): building it
-   * walks every model for seconds of CPU, which on the event loop held up
-   * every request on the pod. A build asked for while one runs is the same
-   * build.
+   * In an image, it is the spec the image built, read from disk with this
+   * deployment's server URL put in (OpenAPISpecPrebuilt, #12497): no build
+   * at all.
+   *
+   * Without one (the App running from its TypeScript sources), it is built
+   * in a thread of its own (OpenAPISpecThread, #12168): building it walks
+   * every model for seconds of CPU, which on the event loop held up every
+   * request on the pod. A build asked for while one runs is the same build,
+   * and so is a read.
    */
   public static async getOpenAPISpecResponse(): Promise<OpenAPISpecResponse> {
     if (!OpenAPIUtil.specResponse) {
-      OpenAPIUtil.specResponse = await OpenAPIUtil.buildInThread([]);
+      OpenAPIUtil.specResponse = await OpenAPIUtil.readOrBuildWholeSpec();
     }
 
     return OpenAPIUtil.specResponse;
+  }
+
+  /*
+   * The prebuilt spec if the image has one, otherwise the thread's build.
+   * Checked synchronously, so that without a prebuilt spec the thread is
+   * asked at once, as it always was.
+   */
+  private static readOrBuildWholeSpec(): Promise<OpenAPISpecResponse> {
+    if (!fs.existsSync(OpenAPIUtil.prebuiltSpecPath)) {
+      return OpenAPIUtil.buildInThread([]);
+    }
+
+    if (!OpenAPIUtil.prebuiltSpecRead) {
+      OpenAPIUtil.prebuiltSpecRead = OpenAPIUtil.readPrebuiltSpec().finally(
+        (): void => {
+          OpenAPIUtil.prebuiltSpecRead = null;
+        },
+      );
+    }
+
+    return OpenAPIUtil.prebuiltSpecRead;
+  }
+
+  /*
+   * A prebuilt spec that can't be read is a fault in the image's build. The
+   * thread then builds the same document, so the API still serves it, and
+   * the error says why it is slower.
+   */
+  private static async readPrebuiltSpec(): Promise<OpenAPISpecResponse> {
+    const filePath: string = OpenAPIUtil.prebuiltSpecPath;
+
+    try {
+      const prebuilt: OpenAPISpecResponse | null =
+        await readPrebuiltOpenAPISpec({
+          filePath: filePath,
+          serverUrl: OpenAPIUtil.serverUrl(),
+        });
+
+      if (prebuilt) {
+        return prebuilt;
+      }
+    } catch (error) {
+      logger.error(
+        `The OpenAPI spec this image built (${filePath}) could not be read. It is built in its thread instead:`,
+      );
+      logger.error(error);
+    }
+
+    return OpenAPIUtil.buildInThread([]);
   }
 
   /*
@@ -243,9 +321,14 @@ export default class OpenAPIUtil {
     return build;
   }
 
-  // The spec, built anew from every model (or only the requested groups). Nothing is kept.
+  /*
+   * The spec, built anew from every model (or only the requested groups),
+   * naming this deployment's API as its server unless told another URL.
+   * Nothing is kept.
+   */
   public static buildOpenAPISpec(options?: {
     groups?: ReadonlyArray<OpenApiSpecGroupKey>;
+    serverUrl?: string;
   }): JSONObject {
     const requestedGroups: ReadonlyArray<OpenApiSpecGroupKey> =
       options?.groups || [];
@@ -440,7 +523,7 @@ export default class OpenAPIUtil {
       },
       servers: [
         {
-          url: `${HttpProtocol.toString()}${Host.toString()}/api`,
+          url: options?.serverUrl ?? OpenAPIUtil.serverUrl(),
           description: "API Server",
         },
       ],
@@ -530,6 +613,12 @@ export default class OpenAPIUtil {
                   description:
                     "Count the matching items no further than this, or than the end of the page if that is further. When more match, count is where it stopped and isCountCapped is true. Leave it out to count every matching item.",
                   minimum: 1,
+                },
+                // BaseAPI.readsOnlyReadableColumns (#12183).
+                readableColumnsOnly: {
+                  type: "boolean",
+                  description:
+                    "Leave the selected fields your permissions do not let you read out of the answer, rather than refuse the request for the first of them.",
                 },
               },
             },
@@ -811,6 +900,12 @@ export default class OpenAPIUtil {
               type: "object",
               properties: {
                 select: { $ref: `#/components/schemas/${selectSchemaName}` },
+                // BaseAPI.readsOnlyReadableColumns (#12183).
+                readableColumnsOnly: {
+                  type: "boolean",
+                  description:
+                    "Leave the selected fields your permissions do not let you read out of the answer, rather than refuse the request for the first of them.",
+                },
               },
             },
           },

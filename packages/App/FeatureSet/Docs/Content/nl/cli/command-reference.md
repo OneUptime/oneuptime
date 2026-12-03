@@ -444,7 +444,7 @@ oneuptime logs [--service <name>] [--severity <level>] [--since <duration>] [--s
 | `--search <text>` | Nee | Filter logberichten die deze tekst bevatten | |
 | `--limit <n>` | Nee | Maximaal aantal logregels per aanvraag | `50` |
 | `-f, --follow` | Nee | Blijf polling uitvoeren voor nieuwe logs tot onderbreking | |
-| `--interval <seconds>` | Nee | Polling-interval in seconden wanneer `--follow` actief is | `2` |
+| `--interval <seconds>` | Nee | Polling-interval in seconden wanneer `--follow` actief is. Na elke poll zonder nieuwe logs verdubbelt de wachttijd, tot 30 seconden, en gaat terug naar dit interval zodra er nieuwe logs binnenkomen | `2` |
 
 ### `oneuptime completion`
 

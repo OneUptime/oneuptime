@@ -35,7 +35,6 @@ import CallerPermission from "../../../Utils/Permission/CallerPermission";
 import { applyIncidentSelfPrivacyFilter } from "../../../Utils/Incident/IncidentPrivacyFilter";
 import { applyIncidentEpisodeSelfPrivacyFilter } from "../../../Utils/IncidentEpisode/IncidentEpisodePrivacyFilter";
 import { shouldBypassRecordPrivacy } from "../../../Utils/PrivacyFilterUtil";
-import CaptureSpan from "../../../Utils/Telemetry/CaptureSpan";
 
 /*
  * The record a model's rows are read through (@CanAccessIfCanReadOn), as a
@@ -122,7 +121,6 @@ export default class CreatePermission {
    * and refuses the same column when it is the caller who sent it
    * (ColumnPermission.checkDataColumnPermissions).
    */
-  @CaptureSpan()
   public static checkCreatePermissions<TBaseModel extends BaseModel>(
     modelType: { new (): TBaseModel },
     data: TBaseModel,
@@ -521,7 +519,6 @@ export default class CreatePermission {
     }
   }
 
-  @CaptureSpan()
   public static checkCreateBlockPermissions<TBaseModel extends BaseModel>(
     modelType: { new (): TBaseModel },
     props: DatabaseCommonInteractionProps,
@@ -581,7 +578,6 @@ export default class CreatePermission {
    * (UpdatePermission.checkParentPermission). Returns the parent ids the
    * create names.
    */
-  @CaptureSpan()
   public static async checkParentPermission<
     TBaseModel extends BaseModel,
   >(data: {
@@ -725,7 +721,6 @@ export default class CreatePermission {
    *
    * A malformed id names no record and is refused unread.
    */
-  @CaptureSpan()
   public static async checkParentIds(data: {
     modelType: DatabaseBaseModelType;
     parent: CreateParent;

@@ -22,3 +22,21 @@ export const ENCRYPTED_VALUE_PREFIX: string = "U2FsdGVkX1";
 export function isEncryptedValue(value: unknown): value is string {
   return typeof value === "string" && value.startsWith(ENCRYPTED_VALUE_PREFIX);
 }
+
+/*
+ * SQL true where `columnSql` holds a value stored as written: no ciphertext.
+ * An empty column is left out too, as NULL NOT LIKE anything is NULL.
+ *
+ * The WHERE of the index of a presented key stored as written (#12210).
+ * DatabaseService.findOneByPresentedKey finds such a key by its value while
+ * one may be stored so (QueryHelper.equalsStoredAsWritten). Nothing finds a
+ * ciphertext by its value: each is salted at random. So the index holds only
+ * those keys, and nothing once every key is protected at rest.
+ *
+ * Postgres reads a partial index only for a query whose WHERE says the
+ * index's own: from the equality alone it cannot tell that a key is no
+ * ciphertext. So the lookup says this too.
+ */
+export function getNotEncryptedSql(columnSql: string): string {
+  return `${columnSql} NOT LIKE '${ENCRYPTED_VALUE_PREFIX}%'`;
+}

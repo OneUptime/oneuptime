@@ -3,6 +3,7 @@ import Dictionary from "../../../Types/Dictionary";
 import BadDataException from "../../../Types/Exception/BadDataException";
 import { JSONObject } from "../../../Types/JSON";
 import LIMIT_MAX from "../../../Types/Database/LimitMax";
+import { getNotEncryptedSql } from "../../../Types/Database/EncryptedValue";
 import ObjectID from "../../../Types/ObjectID";
 import nextQueryParameterName from "./QueryParameterName";
 import Typeof from "../../../Types/Typeof";
@@ -463,6 +464,29 @@ export default class QueryHelper {
       },
       {
         ...valuesObj,
+      },
+    );
+  }
+
+  /*
+   * A presented key stored as written, before its column was kept encrypted:
+   * equal to `value`, and no ciphertext. A key as written is never a
+   * ciphertext, so this finds what the equality finds. It says so anyway:
+   * the index such keys are found by holds only them (getNotEncryptedSql,
+   * #12210), and Postgres reads a partial index only for a query that says
+   * its WHERE. DatabaseService.findOneByPresentedKey's lookup as written.
+   */
+  public static equalsStoredAsWritten(
+    value: string | ObjectID,
+  ): FindWhereProperty<any> {
+    const rid: string = nextQueryParameterName();
+
+    return Raw(
+      (alias: string) => {
+        return `(${alias} = :${rid} AND ${getNotEncryptedSql(alias)})`;
+      },
+      {
+        [rid]: value.toString(),
       },
     );
   }
@@ -2164,7 +2188,8 @@ export default class QueryHelper {
     ) as FindWhereProperty<any>;
   }
 
-  public static greaterThan<T extends number | Date | ObjectID>(
+  // A text too: a key read past in its index's order, as a keyset page is.
+  public static greaterThan<T extends number | Date | ObjectID | string>(
     value: T,
   ): FindWhereProperty<any> {
     const rid: string = nextQueryParameterName();

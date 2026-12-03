@@ -16,6 +16,11 @@ import OwnerNotificationBacklog, {
   OwnerNotificationGroupTable,
   OwnerNotificationPage,
 } from "./OwnerNotificationBacklog";
+import {
+  OwnerNotificationRows,
+  OwnerNotificationWork,
+  rowsOf,
+} from "./OwnerNotificationJobs";
 
 /*
  * THE "YOU WERE ADDED AS AN OWNER" JOBS (issues #8199, #8509, #8862).
@@ -37,6 +42,35 @@ import OwnerNotificationBacklog, {
  * after its people are planned and before they are told; the records the
  * rows name are read once for a page, and each team's members once.
  */
+
+// An owner row whose people were not told yet, as tellOwnersAdded reads it.
+function ownerRowNotTold(): { isOwnerNotified: boolean } {
+  return { isOwnerNotified: false };
+}
+
+/*
+ * What an owner-added job reads to find whom it has to tell - every owner
+ * row, team and user, not told yet - and resumes, for its dispatcher
+ * (OwnerNotificationJobs): the job runs in a minute only when one is there.
+ */
+export function ownersAddedWork(data: {
+  kind: OwnerNotificationKind;
+  teamService: DatabaseService<BaseModel>;
+  userService: DatabaseService<BaseModel>;
+  isOff?: (() => Promise<boolean>) | undefined;
+}): OwnerNotificationWork {
+  return {
+    kinds: [data.kind],
+    // The rows tellOwnersAdded reads: every owner table has the column.
+    rows: (): Array<OwnerNotificationRows> => {
+      return [
+        rowsOf(data.teamService, ownerRowNotTold() as never),
+        rowsOf(data.userService, ownerRowNotTold() as never),
+      ];
+    },
+    isOff: data.isOff,
+  };
+}
 
 // One owner row not notified yet, and the people it added.
 export interface OwnerRowAdded {
@@ -176,7 +210,7 @@ export async function tellOwnersAdded<TRecord extends BaseModel>(data: {
   const tables: Array<OwnerNotificationGroupTable> = [
     {
       service: data.teamService,
-      notYetNotified: { isOwnerNotified: false } as never,
+      notYetNotified: ownerRowNotTold() as never,
       notified: { isOwnerNotified: true } as never,
       select: {
         _id: true,
@@ -185,7 +219,7 @@ export async function tellOwnersAdded<TRecord extends BaseModel>(data: {
     },
     {
       service: data.userService,
-      notYetNotified: { isOwnerNotified: false } as never,
+      notYetNotified: ownerRowNotTold() as never,
       notified: { isOwnerNotified: true } as never,
       select: {
         _id: true,

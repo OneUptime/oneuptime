@@ -5004,7 +5004,7 @@
   "Edit Check Retention": "Editar la retención de comprobaciones",
   "Full Checks": "Comprobaciones completas",
   "How long a check is kept whole. Then it keeps its status code, response time and matched criteria, not its response body.": "Cuánto tiempo se guarda completa una comprobación. Después conserva su código de estado, su tiempo de respuesta y los criterios cumplidos, pero no el cuerpo de la respuesta.",
-  "A smaller, cheaper model of this provider for OneUptime AI's short calls, such as classifying an investigation or titling a conversation. Leave empty to use the Model Name.": "Un modelo más pequeño y barato de este proveedor para las llamadas cortas de OneUptime AI, como clasificar una investigación o poner título a una conversación. Déjelo vacío para usar el nombre del modelo.",
+  "A smaller, cheaper model of this provider for OneUptime AI's short calls, such as titling a conversation. Leave empty to use the Model Name.": "Un modelo más pequeño y barato de este proveedor para las llamadas cortas de OneUptime AI, como poner título a una conversación. Déjelo vacío para usar el nombre del modelo.",
   "Fast Model Name": "Nombre del modelo rápido",
   "Capacity": "Capacidad",
   "What this server could run out of, and the setting that gives it more room.": "Lo que podría agotarse en este servidor y el ajuste que le da más margen.",
@@ -5037,7 +5037,7 @@
   "How long this server keeps what OneUptime AI did for its projects. Older history is deleted every day and can't be brought back.": "Cuánto tiempo conserva este servidor lo que OneUptime AI hizo para sus proyectos. El historial más antiguo se elimina cada día y no se puede recuperar.",
   "Edit AI History Retention": "Editar la retención del historial de IA",
   "Tasks, Investigations and Chats": "Tareas, investigaciones y chats",
-  "Code tasks, incident and alert investigations and chats with AI, with every step AI took. What is still going stays, and so does a task whose pull request is open.": "Tareas de código, investigaciones de incidentes y alertas y chats con la IA, con cada paso que dio la IA. Lo que sigue en curso se conserva, y también una tarea cuya solicitud de extracción está abierta.",
+  "Code tasks, investigations and chats with AI, with every step AI took. What is still going stays, and so does a task whose pull request is open.": "Tareas de código, investigaciones y chats con la IA, con cada paso que dio la IA. Lo que sigue en curso se conserva, y también una tarea cuya solicitud de extracción está abierta.",
   "A call message is text. Write it as text, or leave it empty.": "Un mensaje de las llamadas es texto. Escríbelo como texto o déjalo vacío.",
   "A call message holds up to {{count}} characters. Make it shorter.": "Un mensaje de las llamadas admite hasta {{count}} caracteres. Acórtalo.",
   "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} no es algo que una llamada pueda decir. Elige una variable de Variables de plantilla, o quítala."

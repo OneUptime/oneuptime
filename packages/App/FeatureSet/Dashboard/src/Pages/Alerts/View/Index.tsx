@@ -1819,6 +1819,8 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
                     recordKind={OnCallTestPageRecordKind.Alert}
                     recordId={modelId}
                     isLive={standing !== EventStanding.Resolved}
+                    // An alert starts when it is created (#12435).
+                    recordCreatedAt={alertStartedAt}
                     refreshToken={feedRefreshToken}
                   />
 

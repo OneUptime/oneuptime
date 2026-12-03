@@ -444,7 +444,7 @@ oneuptime logs [--service <name>] [--severity <level>] [--since <duration>] [--s
 | `--search <text>` | 아니요 | 이 텍스트가 포함된 로그 본문 필터링 | |
 | `--limit <n>` | 아니요 | 쿼리당 최대 로그 항목 수 | `50` |
 | `-f, --follow` | 아니요 | 중단될 때까지 새 로그를 계속 폴링 | |
-| `--interval <seconds>` | 아니요 | `--follow` 활성화 시 초 단위 폴링 간격 | `2` |
+| `--interval <seconds>` | 아니요 | `--follow` 활성화 시 초 단위 폴링 간격. 새 로그가 없는 폴링마다 대기 시간이 두 배로 늘어나며(최대 30초), 새 로그가 도착하면 이 간격으로 돌아갑니다 | `2` |
 
 ### `oneuptime completion`
 
