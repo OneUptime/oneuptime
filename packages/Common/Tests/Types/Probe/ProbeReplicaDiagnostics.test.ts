@@ -275,4 +275,25 @@ describe("evaluateProbeReplicaDiagnostics", () => {
       })?.severity,
     ).toBe("warning");
   });
+
+  test("a saturated synthetic lane says to give the probe more memory first, and the concurrency only for a probe without a memory limit (#12515)", () => {
+    const recommendation: string | undefined = evaluateProbeReplicaDiagnostics([
+      makeHealthyReplica({
+        instanceId: "r-full",
+        syntheticSlotsUsed: 1,
+        syntheticSlotsTotal: 1,
+        syntheticWaiterCount: 3,
+        syntheticRejectedCount: 0,
+      }),
+    ]).issues.find((i: { kind: ProbeReplicaIssueKind }): boolean => {
+      return i.kind === ProbeReplicaIssueKind.SyntheticSaturated;
+    })?.recommendation;
+
+    expect(recommendation).toBe(
+      "Give the probe more memory, or scale probe replicas. A probe without a memory limit can also raise PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY and PROBE_SYNTHETIC_MONITOR_MAX_QUEUE_SIZE.",
+    );
+    expect(recommendation!.indexOf("more memory")).toBeLessThan(
+      recommendation!.indexOf("PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY"),
+    );
+  });
 });

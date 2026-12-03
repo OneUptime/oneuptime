@@ -413,8 +413,14 @@ export function evaluateProbeReplicaDiagnostics(
         instanceId: replica.instanceId,
         hostname: replica.hostname,
         summary: `Replica ${replica.hostname} synthetic lane is saturated (${replica.syntheticSlotsUsed}/${replica.syntheticSlotsTotal} running, ${replica.syntheticWaiterCount} waiting, ${replica.syntheticRejectedCount} rejected).`,
+        /*
+         * More memory first (#12515): a probe with a memory limit runs as
+         * many synthetic checks at once as fit it (#12132), so a higher
+         * PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY there gives each check
+         * less memory. The replica does not report whether it has a limit.
+         */
         recommendation:
-          "Scale probe replicas or raise PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY and PROBE_SYNTHETIC_MONITOR_MAX_QUEUE_SIZE.",
+          "Give the probe more memory, or scale probe replicas. A probe without a memory limit can also raise PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY and PROBE_SYNTHETIC_MONITOR_MAX_QUEUE_SIZE.",
       });
     }
 
