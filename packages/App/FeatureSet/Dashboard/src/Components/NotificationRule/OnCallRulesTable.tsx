@@ -1,4 +1,11 @@
-import { NotificationMethodChoice } from "./NotificationMethodChoice";
+import {
+  isPagedMethod,
+  NotificationMethodChoice,
+} from "./NotificationMethodChoice";
+import {
+  isOwnPhonePaged,
+  readAllowUnverifiedAdminPhoneNotificationsFor,
+} from "./OwnUnverifiedAdminPhones";
 import NotificationMethodView, {
   DeletionImpactModal,
 } from "../NotificationMethods/NotificationMethod";
@@ -152,10 +159,12 @@ const getForeignKeyColumn: GetForeignKeyColumn = (
  * Whether a supplied method may be picked at all.
  *
  * Three ways to say no, and each mirrors something the self-serve path gets from
- * its queries rather than from code. Unverified methods are refused because six
- * of the seven model reads below filter `isVerified: true` (webhooks have no
+ * its queries rather than from code. A method a page would not reach is refused
+ * because the model reads below keep only verified rows (webhooks have no
  * verification concept and readiness reports them verified, which is the same
- * asymmetry). A method with no id cannot be addressed. An unknown channel has no
+ * asymmetry) - and, beside them, a number an administrator added that this
+ * server pages before it is verified (isUsableUnverified, #12627), which a page
+ * does reach. A method with no id cannot be addressed. An unknown channel has no
  * column to be written to. Any of the three, allowed through, produces a create
  * the server refuses - or worse, a rule with no method that looks saved.
  *
@@ -174,10 +183,59 @@ const isSelectableMethod: IsSelectableMethod = (
   method: NotificationMethodChoice,
 ): boolean => {
   return Boolean(
-    method.isVerified &&
+    isPagedMethod(method) &&
       method.methodId &&
       getForeignKeyColumn(method.methodType),
   );
+};
+
+/*
+ * What an option for a number that is not verified yet, but which this server
+ * pages because an administrator added it, says under its name: the words the
+ * person's Notification Methods use for the same number, so where it is
+ * picked it says plainly that it is unverified (#12627).
+ */
+const UNVERIFIED_BUT_PAGED_OPTION_DESCRIPTION: string = translationKey(
+  "Added by admin · Active (Unverified)",
+);
+
+/*
+ * Your own options, with those words under a number of yours that waits for
+ * its code: the phone rows offered are only those a page reaches
+ * (loadOwnNotificationMethods), so an unverified one among them is a number
+ * an administrator added that this server pages.
+ */
+type DescribeOwnUnverifiedPhones = (
+  options: Array<DropdownOption>,
+  phones: Array<UserSMS | UserCall>,
+) => Array<DropdownOption>;
+
+const describeOwnUnverifiedPhones: DescribeOwnUnverifiedPhones = (
+  options: Array<DropdownOption>,
+  phones: Array<UserSMS | UserCall>,
+): Array<DropdownOption> => {
+  const unverifiedIds: Set<string> = new Set<string>();
+
+  for (const phone of phones) {
+    if (!phone.isVerified && phone.id) {
+      unverifiedIds.add(phone.id.toString());
+    }
+  }
+
+  if (unverifiedIds.size === 0) {
+    return options;
+  }
+
+  return options.map((option: DropdownOption): DropdownOption => {
+    if (!unverifiedIds.has(String(option.value))) {
+      return option;
+    }
+
+    return {
+      ...option,
+      description: UNVERIFIED_BUT_PAGED_OPTION_DESCRIPTION,
+    };
+  });
 };
 
 /* The supplied methods as dropdown entries, in the order they were given. */
@@ -212,6 +270,9 @@ const getSuppliedDropdownOptions: GetSuppliedDropdownOptions = (
       ),
       value: method.methodId,
       ...NotificationMethodUtil.TRANSLATED_LABEL_OPTION,
+      ...(method.isVerified
+        ? {}
+        : { description: UNVERIFIED_BUT_PAGED_OPTION_DESCRIPTION }),
     });
   }
 
@@ -670,21 +731,24 @@ const OnCallRulesTable: FunctionComponent<ComponentProps> = (
 
   const notificationMethodsDropdownOptions: Array<DropdownOption> =
     isViewerTheOwner
-      ? NotificationMethodUtil.getDropdownOptions(
-          {
-            userCalls: userCalls,
-            userEmails: userEmails,
-            userSMSs: userSMSs,
-            userPush: offeredUserPush,
-            userWhatsApps: userWhatsApps,
-            userTelegrams: userTelegrams,
-            userSlacks: userSlacks,
-            userMicrosoftTeamsAccounts: userMicrosoftTeamsAccounts,
-            userMattermostAccounts: userMattermostAccounts,
-            userWebhooks: userWebhooks,
-            customNotificationChannels: customNotificationChannels,
-          },
-          translator,
+      ? describeOwnUnverifiedPhones(
+          NotificationMethodUtil.getDropdownOptions(
+            {
+              userCalls: userCalls,
+              userEmails: userEmails,
+              userSMSs: userSMSs,
+              userPush: offeredUserPush,
+              userWhatsApps: userWhatsApps,
+              userTelegrams: userTelegrams,
+              userSlacks: userSlacks,
+              userMicrosoftTeamsAccounts: userMicrosoftTeamsAccounts,
+              userMattermostAccounts: userMattermostAccounts,
+              userWebhooks: userWebhooks,
+              customNotificationChannels: customNotificationChannels,
+            },
+            translator,
+          ),
+          [...userSMSs, ...userCalls],
         )
       : getSuppliedDropdownOptions(
           (props.notificationMethods || []).filter(
@@ -1656,17 +1720,23 @@ const OnCallRulesTable: FunctionComponent<ComponentProps> = (
           },
           sort: {},
         }),
+        /*
+         * Your numbers, verified or not, with whether an administrator added
+         * each: one that waits for its code is offered only when a page
+         * would reach it (isPagedPhone below, #12627).
+         */
         ModelAPI.getList<UserSMS>({
           modelType: UserSMS,
           query: {
             projectId: ProjectUtil.getCurrentProjectId()!,
             userId: targetUserId!,
-            isVerified: true,
           },
           limit: LIMIT_PER_PROJECT,
           skip: 0,
           select: {
             phone: true,
+            isVerified: true,
+            isAddedByAdmin: true,
           },
           sort: {},
         }),
@@ -1675,12 +1745,13 @@ const OnCallRulesTable: FunctionComponent<ComponentProps> = (
           query: {
             projectId: ProjectUtil.getCurrentProjectId()!,
             userId: targetUserId!,
-            isVerified: true,
           },
           limit: LIMIT_PER_PROJECT,
           skip: 0,
           select: {
             phone: true,
+            isVerified: true,
+            isAddedByAdmin: true,
           },
           sort: {},
         }),
@@ -1781,8 +1852,9 @@ const OnCallRulesTable: FunctionComponent<ComponentProps> = (
         }),
         /*
          * Webhooks are the one method with no verification step - there is no
-         * device to confirm - so unlike the nine above this query has no
-         * `isVerified` filter. That asymmetry predates this component; it is
+         * device to confirm - so unlike the others above this query has no
+         * `isVerified` filter, nor a check after it (the phone numbers have
+         * one). That asymmetry predates this component; it is
          * carried over deliberately rather than "fixed", because adding the
          * filter here would silently drop every existing webhook rule from the
          * dropdown.
@@ -1802,9 +1874,30 @@ const OnCallRulesTable: FunctionComponent<ComponentProps> = (
         }),
       ]);
 
+      /*
+       * Of your numbers, the ones a page reaches: every verified one, and one
+       * an administrator added while this server pages it before it is
+       * verified (#12627) - the server asked only when you have such a number.
+       */
+      const allowUnverifiedAdminPhoneNotifications: boolean =
+        await readAllowUnverifiedAdminPhoneNotificationsFor({
+          userId: targetUserId!,
+          rows: [...userSMSes.data, ...userCalls.data],
+        });
+
+      const isPagedPhone: (row: UserSMS | UserCall) => boolean = (
+        row: UserSMS | UserCall,
+      ): boolean => {
+        return isOwnPhonePaged({
+          row: row,
+          allowUnverifiedAdminPhoneNotifications:
+            allowUnverifiedAdminPhoneNotifications,
+        });
+      };
+
       setUserEmails(userEmails.data);
-      setUserSMSs(userSMSes.data);
-      setUserCalls(userCalls.data);
+      setUserSMSs(userSMSes.data.filter(isPagedPhone));
+      setUserCalls(userCalls.data.filter(isPagedPhone));
       setUserPush(userPushDevices.data);
       setUserWhatsApps(userWhatsAppList.data);
       setUserTelegrams(userTelegramList.data);

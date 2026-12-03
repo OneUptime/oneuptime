@@ -1538,10 +1538,25 @@ export class Service extends ProjectReferencesService<Model> {
     options: ExecuteNotificationRuleOptions,
   ): Promise<boolean> {
     /*
+     * Whether this server pages numbers administrators added before they
+     * are verified (#11265). A read that fails is a no.
+     */
+    let allowUnverifiedAdminPhoneNotifications: boolean = false;
+
+    try {
+      allowUnverifiedAdminPhoneNotifications =
+        await GlobalConfigService.getAllowUnverifiedAdminPhoneNotifications();
+    } catch (err) {
+      logger.error(err);
+    }
+
+    /*
      * A test page (OnCallTestPage) is about no record: every method of the
      * rule gets the test's own message - TEST first, in the person's
      * language - through the same senders, each a row of the person's
-     * timeline as for any page (OnCallTestPageDelivery).
+     * timeline as for any page (OnCallTestPageDelivery). Its SMS and calls
+     * go to the numbers a real page's would, the policy above included
+     * (#12627).
      */
     if (
       options.userNotificationEventType === UserNotificationEventType.TestPage
@@ -1555,6 +1570,8 @@ export class Service extends ProjectReferencesService<Model> {
         newTimelineRow: (): UserOnCallLogTimeline => {
           return this.buildLogTimelineItem(notificationRuleItem, options);
         },
+        allowUnverifiedAdminPhoneNotifications:
+          allowUnverifiedAdminPhoneNotifications,
       });
     }
 
@@ -1589,15 +1606,6 @@ export class Service extends ProjectReferencesService<Model> {
      * claimed the event, the page vanishes without a trace — the guard at the
      * end of this method turns that into a visible Error row.
      */
-    let allowUnverifiedAdminPhoneNotifications: boolean = false;
-
-    try {
-      allowUnverifiedAdminPhoneNotifications =
-        await GlobalConfigService.getAllowUnverifiedAdminPhoneNotifications();
-    } catch (err) {
-      logger.error(err);
-    }
-
     const isSmsUsable: boolean = isPhoneNotificationMethodUsableForDelivery({
       isVerified: notificationRuleItem.userSms?.isVerified,
       isAddedByAdmin: notificationRuleItem.userSms?.isAddedByAdmin,

@@ -355,6 +355,16 @@ const parseMethod: (json: JSONObject) => ReadinessMethodWire = (
     methodType: readString(json["methodType"]),
     maskedIdentifier: readString(json["maskedIdentifier"]),
     isVerified: Boolean(json["isVerified"]),
+    /*
+     * A number an administrator added, and whether this server pages it
+     * before it is verified (#11265). Kept, not dropped: How to Reach Me
+     * offers such a number for a member's steps, marked unverified
+     * (#12627), and the sentences below say pages reach it.
+     */
+    ...(json["isAddedByAdmin"] === true ? { isAddedByAdmin: true } : {}),
+    ...(json["isUsableUnverified"] === true
+      ? { isUsableUnverified: true }
+      : {}),
   };
 };
 
@@ -670,6 +680,22 @@ export const getVerifiedMethods: (
   });
 };
 
+/*
+ * The methods a page reaches: the verified ones, and a number an
+ * administrator added that this server pages before it is verified
+ * (#11265) - what the server's readiness and its fallback count, so what
+ * the sentences below say reaches the responder (#12627).
+ */
+export const getPagedMethods: (
+  user: UserReadinessWire,
+) => Array<ReadinessMethodWire> = (
+  user: UserReadinessWire,
+): Array<ReadinessMethodWire> => {
+  return user.methods.filter((method: ReadinessMethodWire): boolean => {
+    return method.isVerified || Boolean(method.isUsableUnverified);
+  });
+};
+
 // Compact label for a rule type: the enum's own value is a whole sentence.
 export const getRuleTypeLabel: (ruleType: NotificationRuleType) => string = (
   ruleType: NotificationRuleType,
@@ -802,13 +828,18 @@ export interface ReadinessDeliveryContext {
  * different fix from "they never verified anything", and telling the two apart is
  * the difference between an admin flipping a project setting and an admin sending
  * a pointless email.
+ *
+ * Both count what a page reaches (getPagedMethods): a number an administrator
+ * added is paged before it is verified on a server that allows it, by the
+ * fallback too, so "no verified method for the fallback to use, so that page is
+ * dropped" would be false of it (#12627).
  */
 const hasChannelsSwitchedOff: (user: UserReadinessWire) => boolean = (
   user: UserReadinessWire,
 ): boolean => {
   return (
     user.status === READINESS_STATUS_NOT_REACHABLE &&
-    getVerifiedMethods(user).length > 0
+    getPagedMethods(user).length > 0
   );
 };
 
@@ -823,12 +854,12 @@ const canFallbackDeliver: (
     return false;
   }
 
-  return getVerifiedMethods(user).length > 0;
+  return getPagedMethods(user).length > 0;
 };
 
 /*
- * The verified methods, named for the sentence they are put in: "can only
- * be reached on phone call and SMS". Each is the channel's name as a
+ * The methods a page reaches, named for the sentence they are put in: "can
+ * only be reached on phone call and SMS". Each is the channel's name as a
  * notification method - "Phone call", never the shared "Call" (#7178) - in
  * the sentence's own language (the reader's where it is translated,
  * English where it is not yet) and cased as the middle of a sentence is.
@@ -838,7 +869,7 @@ const getMethodNames: (user: UserReadinessWire) => ComposedValue = (
 ): ComposedValue => {
   return composedValue((translator: Translator): string => {
     return joinList(
-      getVerifiedMethods(user).map((method: ReadinessMethodWire): string => {
+      getPagedMethods(user).map((method: ReadinessMethodWire): string => {
         return toSentenceTerm(
           NotificationMethodUtil.getMethodName(translator, method.methodType),
           translator.language,

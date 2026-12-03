@@ -1,4 +1,5 @@
 import AlertSeverityService from "../../../Server/Services/AlertSeverityService";
+import GlobalConfigService from "../../../Server/Services/GlobalConfigService";
 import IncidentSeverityService from "../../../Server/Services/IncidentSeverityService";
 import PagingLadderService, {
   PAGING_LADDER_ADMIN_WRITE_PERMISSIONS,
@@ -83,7 +84,12 @@ interface MethodRow {
   userId: string;
   projectId: string;
   isVerified: boolean;
+  // A number an administrator added for its owner (#11265).
+  isAddedByAdmin?: boolean;
 }
+
+// What the server's policy answers: may numbers admins added be paged unverified?
+let policySpy: jest.SpyInstance;
 
 // The methods table by table: what each findBy answers.
 let methodRows: Record<string, Array<MethodRow>> = {};
@@ -223,7 +229,8 @@ const mockMethodTable: (service: { findBy: unknown }, table: string) => void = (
     .spyOn(service as { findBy: () => Promise<unknown> }, "findBy")
     .mockImplementation((async (findBy: {
       query: Record<string, unknown>;
-    }): Promise<Array<{ id: ObjectID }>> => {
+      select?: Record<string, unknown>;
+    }): Promise<Array<Record<string, unknown>>> => {
       return (methodRows[table] || [])
         .filter((row: MethodRow): boolean => {
           return queryMatches(
@@ -231,8 +238,21 @@ const mockMethodTable: (service: { findBy: unknown }, table: string) => void = (
             findBy.query,
           );
         })
-        .map((row: MethodRow): { id: ObjectID } => {
-          return { id: new ObjectID(row._id) };
+        .map((row: MethodRow): Record<string, unknown> => {
+          // Only the columns it selected, as the database answers.
+          const answer: Record<string, unknown> = {
+            id: new ObjectID(row._id),
+          };
+
+          if (findBy.select?.["isVerified"]) {
+            answer["isVerified"] = row.isVerified;
+          }
+
+          if (findBy.select?.["isAddedByAdmin"]) {
+            answer["isAddedByAdmin"] = Boolean(row.isAddedByAdmin);
+          }
+
+          return answer;
         });
     }) as never);
 };
@@ -487,6 +507,11 @@ beforeEach(() => {
       "assertNotificationMethodsBelongToUser",
     )
     .mockResolvedValue(undefined as never);
+
+  // Off, as it is on OneUptime Cloud and on a server that never turned it on.
+  policySpy = jest
+    .spyOn(GlobalConfigService, "getAllowUnverifiedAdminPhoneNotifications")
+    .mockResolvedValue(false as never);
 });
 
 afterEach(() => {
@@ -912,6 +937,220 @@ describe("what a ladder may name", () => {
   });
 });
 
+/*
+ * A number an administrator added for a member who cannot verify it yet
+ * (#12627). A self-hosted server may page such a number before it is
+ * verified (#11265, AdminPhoneVerificationPolicy), and a ladder may name
+ * exactly what a page reaches: that number when the policy is on, and
+ * nothing a page would never call.
+ */
+describe("a number an administrator added, not verified yet (#12627)", () => {
+  const ANA_ADMIN_CALL: string = "30000000-0000-4000-8000-000000000006";
+  const ANA_ADMIN_SMS: string = "30000000-0000-4000-8000-000000000007";
+  const ANA_ADMIN_WHATSAPP: string = "30000000-0000-4000-8000-000000000008";
+
+  // Email at once, then the number the admin added after five minutes.
+  const EMAIL_THEN_ADMIN_CALL: Array<Record<string, unknown>> = [
+    { methodColumn: "userEmailId", methodId: ANA_EMAIL, notifyAfterMinutes: 0 },
+    {
+      methodColumn: "userCallId",
+      methodId: ANA_ADMIN_CALL,
+      notifyAfterMinutes: 5,
+    },
+  ];
+
+  const adminSaves: (
+    steps: Array<Record<string, unknown>>,
+  ) => Promise<PagingLadderSaveResult> = (
+    steps: Array<Record<string, unknown>>,
+  ): Promise<PagingLadderSaveResult> => {
+    return save({
+      steps: steps,
+      target: ANA,
+      props: bobProps([Permission.ProjectAdmin]),
+    });
+  };
+
+  // The steps the rows page after the save, as How to Reach Me reads them.
+  const ladderAfterSave: () => string = (): string => {
+    const reading: ReturnType<typeof readPagingLadder> = readPagingLadder({
+      cells: cells(),
+      rules: rulesAfterSave(),
+    });
+
+    expect(reading.isOneLadder).toBe(true);
+
+    return reading.steps
+      .map((step: { methodId: string; notifyAfterMinutes?: number }) => {
+        return `${step.methodId}@${step.notifyAfterMinutes}`;
+      })
+      .join(",");
+  };
+
+  beforeEach(() => {
+    methodRows["call"]!.push({
+      _id: ANA_ADMIN_CALL,
+      userId: ANA.toString(),
+      projectId: PROJECT.toString(),
+      isVerified: false,
+      isAddedByAdmin: true,
+    });
+    methodRows["sms"]!.push({
+      _id: ANA_ADMIN_SMS,
+      userId: ANA.toString(),
+      projectId: PROJECT.toString(),
+      isVerified: false,
+      isAddedByAdmin: true,
+    });
+    methodRows["whatsapp"] = [
+      {
+        _id: ANA_ADMIN_WHATSAPP,
+        userId: ANA.toString(),
+        projectId: PROJECT.toString(),
+        isVerified: false,
+        isAddedByAdmin: true,
+      },
+    ];
+  });
+
+  test("with the server's policy on, an admin puts it on the member's ladder, and it is saved", async () => {
+    policySpy.mockResolvedValue(true as never);
+
+    await adminSaves(EMAIL_THEN_ADMIN_CALL);
+
+    expect(ladderAfterSave()).toBe(`${ANA_EMAIL}@0,${ANA_ADMIN_CALL}@5`);
+    expect(
+      createdRules().some((created: UserNotificationRule): boolean => {
+        return readPagingId(created.userCallId) === ANA_ADMIN_CALL;
+      }),
+    ).toBe(true);
+  });
+
+  test("an SMS step on such a number is saved the same way", async () => {
+    policySpy.mockResolvedValue(true as never);
+
+    await adminSaves([
+      {
+        methodColumn: "userSmsId",
+        methodId: ANA_ADMIN_SMS,
+        notifyAfterMinutes: 0,
+      },
+    ]);
+
+    expect(ladderAfterSave()).toBe(`${ANA_ADMIN_SMS}@0`);
+  });
+
+  test("the member may put it on their own ladder too: it is paged whoever saved the step", async () => {
+    policySpy.mockResolvedValue(true as never);
+
+    await save({ steps: EMAIL_THEN_ADMIN_CALL });
+
+    expect(ladderAfterSave()).toBe(`${ANA_EMAIL}@0,${ANA_ADMIN_CALL}@5`);
+  });
+
+  test("with the policy off - always, on OneUptime Cloud - it is refused, and nothing is written", async () => {
+    await expect(adminSaves(EMAIL_THEN_ADMIN_CALL)).rejects.toThrow(
+      new BadDataException(PAGING_LADDER_METHOD_NOT_USABLE_MESSAGE),
+    );
+
+    expect(createSpy).not.toHaveBeenCalled();
+    expect(updateSpy).not.toHaveBeenCalled();
+    expect(deleteSpy).not.toHaveBeenCalled();
+  });
+
+  test("a number its owner added and never verified is refused even with the policy on: no page calls it", async () => {
+    policySpy.mockResolvedValue(true as never);
+
+    await expect(
+      adminSaves([
+        {
+          methodColumn: "userSmsId",
+          methodId: ANA_UNVERIFIED_SMS,
+          notifyAfterMinutes: 0,
+        },
+      ]),
+    ).rejects.toThrow(PAGING_LADDER_METHOD_NOT_USABLE_MESSAGE);
+
+    expect(createSpy).not.toHaveBeenCalled();
+  });
+
+  test("the policy is for SMS and calls: a WhatsApp number an admin added still waits for its owner to verify it", async () => {
+    policySpy.mockResolvedValue(true as never);
+
+    await expect(
+      adminSaves([
+        {
+          methodColumn: "userWhatsAppId",
+          methodId: ANA_ADMIN_WHATSAPP,
+          notifyAfterMinutes: 0,
+        },
+      ]),
+    ).rejects.toThrow(PAGING_LADDER_METHOD_NOT_USABLE_MESSAGE);
+
+    expect(createSpy).not.toHaveBeenCalled();
+  });
+
+  test("a policy that cannot be read is a no: the step is refused, not saved", async () => {
+    policySpy.mockRejectedValue(new Error("database is away"));
+
+    await expect(adminSaves(EMAIL_THEN_ADMIN_CALL)).rejects.toThrow(
+      PAGING_LADDER_METHOD_NOT_USABLE_MESSAGE,
+    );
+
+    expect(createSpy).not.toHaveBeenCalled();
+  });
+
+  test("the policy is read once for a save, whatever the number of steps", async () => {
+    policySpy.mockResolvedValue(true as never);
+
+    await adminSaves([
+      ...EMAIL_THEN_ADMIN_CALL,
+      {
+        methodColumn: "userSmsId",
+        methodId: ANA_ADMIN_SMS,
+        notifyAfterMinutes: 10,
+      },
+    ]);
+
+    expect(policySpy).toHaveBeenCalledTimes(1);
+  });
+
+  test("once its owner verifies it, nothing needs redoing: the same ladder is already saved", async () => {
+    // The ladder the admin saved while the number was not verified yet.
+    rules = [];
+
+    for (const cell of cells()) {
+      if (cell.isArchived) {
+        continue;
+      }
+
+      rules.push(
+        rule({ cell: cell, column: "userEmailId", methodId: ANA_EMAIL }),
+        rule({
+          cell: cell,
+          column: "userCallId",
+          methodId: ANA_ADMIN_CALL,
+          wait: 5,
+        }),
+      );
+    }
+
+    // Verified now - and with the policy off, it is the verification that counts.
+    methodRows["call"]!.find((row: MethodRow): boolean => {
+      return row._id === ANA_ADMIN_CALL;
+    })!.isVerified = true;
+
+    const result: PagingLadderSaveResult = await save({
+      steps: EMAIL_THEN_ADMIN_CALL,
+    });
+
+    expect(result.createdCount).toBe(0);
+    expect(result.updatedCount).toBe(0);
+    expect(result.deletedCount).toBe(0);
+    expect(result.unchangedCount).toBe(rules.length);
+  });
+});
+
 describe("who may change whose ladder", () => {
   test("a member may not change another member's ladder", async () => {
     await expect(
@@ -1319,6 +1558,42 @@ describe("applying the project's default ladder", () => {
       "Applied the default ladder to their rules for every severity. Left out push notification and phone call: they have not verified them yet. Kept their own email steps meanwhile.",
     );
     expect(ladderOf(BOB)).toBe(`${BOB_EMAIL}@0,${BOB_SMS}@0`);
+  });
+
+  describe("a number an administrator added for them, not verified yet (#12627)", () => {
+    const BOB_ADMIN_CALL: string = "30000000-0000-4000-8000-0000000000b4";
+
+    beforeEach(() => {
+      methodRows["call"]!.push({
+        _id: BOB_ADMIN_CALL,
+        userId: BOB.toString(),
+        projectId: PROJECT.toString(),
+        isVerified: false,
+        isAddedByAdmin: true,
+      });
+    });
+
+    test("with the server's policy on, the default's call step pages it", async () => {
+      policySpy.mockResolvedValue(true as never);
+
+      const [result] = await applyTo([BOB]);
+
+      expect(result!.outcome).toBe(PagingLadderDefaultOutcome.Applied);
+      expect(result!.leftOutChannels).toEqual([OnCallPageChannel.Push]);
+      expect(ladderOf(BOB)).toBe(
+        `${BOB_EMAIL}@0,${BOB_SMS}@0,${BOB_ADMIN_CALL}@5`,
+      );
+    });
+
+    test("with the policy off it is left out, as a page would never call it", async () => {
+      const [result] = await applyTo([BOB]);
+
+      expect(result!.leftOutChannels).toEqual([
+        OnCallPageChannel.Push,
+        OnCallPageChannel.Call,
+      ]);
+      expect(ladderOf(BOB)).toBe(`${BOB_EMAIL}@0,${BOB_SMS}@0`);
+    });
   });
 
   test("somebody with none of the default's channels is skipped: nothing written, nobody mailed", async () => {

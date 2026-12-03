@@ -5,6 +5,7 @@ import UserNotificationRule from "../../../Models/DatabaseModels/UserNotificatio
 import UserOnCallLogTimeline from "../../../Models/DatabaseModels/UserOnCallLogTimeline";
 import GlobalCache from "../../../Server/Infrastructure/GlobalCache";
 import AlertSeverityService from "../../../Server/Services/AlertSeverityService";
+import GlobalConfigService from "../../../Server/Services/GlobalConfigService";
 import IncidentSeverityService from "../../../Server/Services/IncidentSeverityService";
 import OnCallDutyPolicyEscalationRuleScheduleService from "../../../Server/Services/OnCallDutyPolicyEscalationRuleScheduleService";
 import OnCallDutyPolicyEscalationRuleService from "../../../Server/Services/OnCallDutyPolicyEscalationRuleService";
@@ -1071,6 +1072,172 @@ describe("what a test will send, before it is sent", () => {
 
     expect(cost!.callCount).toBe(0);
     expect(cost!.smsCount).toBe(1);
+  });
+
+  /*
+   * A number an administrator added that nobody verified yet (#12627): a
+   * self-hosted server may page it (#11265), and How to Reach Me may name
+   * it then. The preview says what a page does with it - sent, and priced,
+   * exactly when the page sends it.
+   */
+  describe("a number an administrator added, not verified yet", () => {
+    let policy: jest.SpyInstance;
+
+    beforeEach(() => {
+      policy = jest
+        .spyOn(GlobalConfigService, "getAllowUnverifiedAdminPhoneNotifications")
+        .mockResolvedValue(false as never);
+
+      rulesRead.mockResolvedValue([
+        rule("7e5ae000-0000-4000-8000-000000000104", 0, {
+          userSms: {
+            phone: new Phone("+15550100"),
+            isVerified: false,
+            isAddedByAdmin: true,
+          },
+        } as never),
+        rule("7e5ae000-0000-4000-8000-000000000105", 5, {
+          userCall: {
+            phone: new Phone("+15550101"),
+            isVerified: false,
+            isAddedByAdmin: true,
+          },
+        } as never),
+      ] as never);
+    });
+
+    const previewOfAna: () => Promise<
+      OnCallTestPagePreview["people"][number]
+    > = async (): Promise<OnCallTestPagePreview["people"][number]> => {
+      const preview: OnCallTestPagePreview =
+        await OnCallTestPageService.getPreview({
+          projectId: PROJECT,
+          callerUserId: ANA,
+          recordKind: OnCallTestPageRecordKind.Incident,
+          severityId: SEVERITY,
+        });
+
+      return preview.people[0]!;
+    };
+
+    test("with the server's policy on, the test sends to it, and warns of nothing unverified", async () => {
+      policy.mockResolvedValue(true as never);
+
+      const person: OnCallTestPagePreview["people"][number] =
+        await previewOfAna();
+
+      expect(
+        person.methods.map((method: OnCallTestPagePreviewMethod) => {
+          return [method.channel, method.isVerified];
+        }),
+      ).toEqual([
+        [OnCallPageChannel.SMS, true],
+        [OnCallPageChannel.Call, true],
+      ]);
+      expect(
+        (person.warningCodes || []).filter(
+          (warning: { code: OnCallTestPageWarningCode }): boolean => {
+            return warning.code === OnCallTestPageWarningCode.MethodNotVerified;
+          },
+        ),
+      ).toEqual([]);
+    });
+
+    test("with the policy off, it is listed as not verified: the test can't use it", async () => {
+      const person: OnCallTestPagePreview["people"][number] =
+        await previewOfAna();
+
+      expect(
+        person.methods.map((method: OnCallTestPagePreviewMethod) => {
+          return method.isVerified;
+        }),
+      ).toEqual([false, false]);
+      expect(
+        (person.warningCodes || []).filter(
+          (warning: { code: OnCallTestPageWarningCode }): boolean => {
+            return warning.code === OnCallTestPageWarningCode.MethodNotVerified;
+          },
+        ),
+      ).toHaveLength(2);
+    });
+
+    test("the rules are read with whether each number was added by an admin", async () => {
+      await previewOfAna();
+
+      const select: Record<string, Record<string, unknown>> = (
+        rulesRead.mock.calls[0]![0] as {
+          select: Record<string, Record<string, unknown>>;
+        }
+      ).select;
+
+      expect(select["userSms"]!["isAddedByAdmin"]).toBe(true);
+      expect(select["userCall"]!["isAddedByAdmin"]).toBe(true);
+    });
+
+    test("a policy that cannot be read is a no", async () => {
+      policy.mockRejectedValue(new Error("database is away"));
+
+      const person: OnCallTestPagePreview["people"][number] =
+        await previewOfAna();
+
+      expect(
+        person.methods.map((method: OnCallTestPagePreviewMethod) => {
+          return method.isVerified;
+        }),
+      ).toEqual([false, false]);
+    });
+
+    test("one rule read alone: a number its owner added, or a WhatsApp number, is not sent to even with the policy on", () => {
+      const methods: Array<OnCallTestPagePreviewMethod> =
+        getPreviewMethodsOfRule({
+          rule: {
+            notifyAfterMinutes: 0,
+            userSms: {
+              phone: new Phone("+15550100"),
+              isVerified: false,
+              isAddedByAdmin: false,
+            },
+            userWhatsApp: {
+              phone: new Phone("+15550102"),
+              isVerified: false,
+              isAddedByAdmin: true,
+            },
+            userCall: {
+              phone: new Phone("+15550101"),
+              isVerified: false,
+              isAddedByAdmin: true,
+            },
+          } as unknown as UserNotificationRule,
+          showAddresses: false,
+          allowUnverifiedAdminPhoneNotifications: true,
+        });
+
+      expect(
+        methods.map((method: OnCallTestPagePreviewMethod) => {
+          return [method.channel, method.isVerified];
+        }),
+      ).toEqual([
+        [OnCallPageChannel.SMS, false],
+        [OnCallPageChannel.WhatsApp, false],
+        [OnCallPageChannel.Call, true],
+      ]);
+    });
+
+    test("one rule read alone, with nothing said of the policy, is read as off", () => {
+      expect(
+        getPreviewMethodsOfRule({
+          rule: {
+            notifyAfterMinutes: 0,
+            userCall: {
+              phone: new Phone("+15550101"),
+              isVerified: false,
+              isAddedByAdmin: true,
+            },
+          } as unknown as UserNotificationRule,
+          showAddresses: false,
+        })[0]!.isVerified,
+      ).toBe(false);
+    });
   });
 });
 
