@@ -71397,6 +71397,9 @@
   "Edit Call Message": "कॉल का संदेश संपादित करें",
   "Filled in from the incident, alert or episode the call is about.": "उस घटना, अलर्ट या एपिसोड से भरे जाते हैं जिसके बारे में कॉल है।",
   "None: calls say the title.": "कोई नहीं: कॉल शीर्षक बोलती हैं।",
+  "The OneUptime Kubernetes agent's node collector reads host metrics from each node's /proc and /sys through read-only hostPath mounts, which takes root where those node files belong to root.": "OneUptime Kubernetes एजेंट का नोड कलेक्टर केवल-पढ़ने योग्य hostPath माउंट के ज़रिए हर नोड के /proc और /sys से होस्ट मेट्रिक्स पढ़ता है, जिसके लिए जहाँ वे नोड फ़ाइलें root की हों वहाँ root चाहिए।",
+  "The OneUptime Kubernetes agent's node collector reads pod logs from each node's /var/log/pods through a read-only hostPath mount, which takes root where those node files belong to root.": "OneUptime Kubernetes एजेंट का नोड कलेक्टर केवल-पढ़ने योग्य hostPath माउंट के ज़रिए हर नोड के /var/log/pods से पॉड लॉग पढ़ता है, जिसके लिए जहाँ वे नोड फ़ाइलें root की हों वहाँ root चाहिए।",
+  "On-Call Policies Started At": "On-Call Policies Started At",
   "What on-call calls say about the incident or alert after the keys, in place of its title.": "ऑन-कॉल कॉल कुंजियों के निर्देश के बाद, शीर्षक की जगह, घटना या अलर्ट के बारे में क्या कहती हैं।",
   "msdyn_workorder\nmsdyn_customerasset": "msdyn_workorder\nmsdyn_customerasset",
   "These tables are in databases OneUptime watches, but are not watched: {{tables}}. They may be left out of the database's scan, or not collected yet. A Dataverse table is watched once it is named on its database's Settings.": "These tables are in databases OneUptime watches, but are not watched: {{tables}}. They may be left out of the database's scan, or not collected yet. A Dataverse table is watched once it is named on its database's Settings.",
@@ -71410,5 +71413,7 @@
   "Every run of this workflow, for as long as this server keeps run logs.": "इस वर्कफ़्लो का हर रन, जब तक यह सर्वर रन लॉग रखता है।",
   "Looks like no workflow ran in the time this server keeps run logs.": "ऐसा लगता है कि जितने समय तक यह सर्वर रन लॉग रखता है, उसमें कोई वर्कफ़्लो नहीं चला।",
   "Looks like this workflow did not run in the time this server keeps run logs.": "ऐसा लगता है कि जितने समय तक यह सर्वर रन लॉग रखता है, उसमें यह वर्कफ़्लो नहीं चला।",
+  "Probe Monitor Steps": "Probe Monitor Steps",
+  "Probe Monitor Steps Version": "Probe Monitor Steps Version",
   "Stuck After": "इसके बाद अटका हुआ माना जाएगा"
 }

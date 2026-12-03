@@ -71397,6 +71397,9 @@
   "Edit Call Message": "Editar mensaje de las llamadas",
   "Filled in from the incident, alert or episode the call is about.": "Se rellenan con el incidente, la alerta o el episodio del que trata la llamada.",
   "None: calls say the title.": "Ninguno: las llamadas dicen el título.",
+  "The OneUptime Kubernetes agent's node collector reads host metrics from each node's /proc and /sys through read-only hostPath mounts, which takes root where those node files belong to root.": "El collector de nodo del agente de Kubernetes de OneUptime lee las métricas del host desde /proc y /sys de cada nodo mediante montajes hostPath de solo lectura, lo que requiere root cuando esos archivos del nodo pertenecen a root.",
+  "The OneUptime Kubernetes agent's node collector reads pod logs from each node's /var/log/pods through a read-only hostPath mount, which takes root where those node files belong to root.": "El collector de nodo del agente de Kubernetes de OneUptime lee los registros de los pods desde /var/log/pods de cada nodo mediante un montaje hostPath de solo lectura, lo que requiere root cuando esos archivos del nodo pertenecen a root.",
+  "On-Call Policies Started At": "On-Call Policies Started At",
   "What on-call calls say about the incident or alert after the keys, in place of its title.": "Lo que dicen las llamadas de guardia sobre el incidente o la alerta después de indicar las teclas, en lugar de su título.",
   "msdyn_workorder\nmsdyn_customerasset": "msdyn_workorder\nmsdyn_customerasset",
   "These tables are in databases OneUptime watches, but are not watched: {{tables}}. They may be left out of the database's scan, or not collected yet. A Dataverse table is watched once it is named on its database's Settings.": "These tables are in databases OneUptime watches, but are not watched: {{tables}}. They may be left out of the database's scan, or not collected yet. A Dataverse table is watched once it is named on its database's Settings.",
@@ -71410,5 +71413,7 @@
   "Every run of this workflow, for as long as this server keeps run logs.": "Todas las ejecuciones de este flujo de trabajo, mientras este servidor conserve los registros de ejecución.",
   "Looks like no workflow ran in the time this server keeps run logs.": "Parece que no se ha ejecutado ningún flujo de trabajo en el tiempo que este servidor conserva los registros de ejecución.",
   "Looks like this workflow did not run in the time this server keeps run logs.": "Parece que este flujo de trabajo no se ha ejecutado en el tiempo que este servidor conserva los registros de ejecución.",
+  "Probe Monitor Steps": "Probe Monitor Steps",
+  "Probe Monitor Steps Version": "Probe Monitor Steps Version",
   "Stuck After": "Atascado después de"
 }

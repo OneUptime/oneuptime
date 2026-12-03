@@ -71397,6 +71397,9 @@
   "Edit Call Message": "Rediger melding for anrop",
   "Filled in from the incident, alert or episode the call is about.": "Fylles ut fra hendelsen, varselet eller episoden anropet gjelder.",
   "None: calls say the title.": "Ingen: anrop sier tittelen.",
+  "The OneUptime Kubernetes agent's node collector reads host metrics from each node's /proc and /sys through read-only hostPath mounts, which takes root where those node files belong to root.": "Nodeinnsamleren i OneUptime Kubernetes-agenten leser vertsmålinger fra /proc og /sys på hver node gjennom skrivebeskyttede hostPath-monteringer, som krever root der disse nodefilene tilhører root.",
+  "The OneUptime Kubernetes agent's node collector reads pod logs from each node's /var/log/pods through a read-only hostPath mount, which takes root where those node files belong to root.": "Nodeinnsamleren i OneUptime Kubernetes-agenten leser podlogger fra /var/log/pods på hver node gjennom en skrivebeskyttet hostPath-montering, som krever root der disse nodefilene tilhører root.",
+  "On-Call Policies Started At": "On-Call Policies Started At",
   "What on-call calls say about the incident or alert after the keys, in place of its title.": "Hva vaktanrop sier om hendelsen eller varselet etter beskjeden om tastene, i stedet for tittelen.",
   "msdyn_workorder\nmsdyn_customerasset": "msdyn_workorder\nmsdyn_customerasset",
   "These tables are in databases OneUptime watches, but are not watched: {{tables}}. They may be left out of the database's scan, or not collected yet. A Dataverse table is watched once it is named on its database's Settings.": "These tables are in databases OneUptime watches, but are not watched: {{tables}}. They may be left out of the database's scan, or not collected yet. A Dataverse table is watched once it is named on its database's Settings.",
@@ -71410,5 +71413,7 @@
   "Every run of this workflow, for as long as this server keeps run logs.": "Alle kjøringer av denne arbeidsflyten, så lenge denne serveren oppbevarer kjøringslogger.",
   "Looks like no workflow ran in the time this server keeps run logs.": "Det ser ut til at ingen arbeidsflyt har kjørt i tiden denne serveren oppbevarer kjøringslogger.",
   "Looks like this workflow did not run in the time this server keeps run logs.": "Det ser ut til at denne arbeidsflyten ikke har kjørt i tiden denne serveren oppbevarer kjøringslogger.",
+  "Probe Monitor Steps": "Probe Monitor Steps",
+  "Probe Monitor Steps Version": "Probe Monitor Steps Version",
   "Stuck After": "Fastlåst etter"
 }

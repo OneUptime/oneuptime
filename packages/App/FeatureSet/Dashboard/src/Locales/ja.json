@@ -71397,6 +71397,9 @@
   "Edit Call Message": "通話のメッセージを編集",
   "Filled in from the incident, alert or episode the call is about.": "通話の対象となるインシデント、アラート、エピソードの値が入ります。",
   "None: calls say the title.": "なし: 通話ではタイトルを読み上げます。",
+  "The OneUptime Kubernetes agent's node collector reads host metrics from each node's /proc and /sys through read-only hostPath mounts, which takes root where those node files belong to root.": "OneUptime Kubernetes エージェントのノードコレクターは、読み取り専用の hostPath マウントを通じて、各ノードの /proc と /sys からホストのメトリクスを読み取ります。それらのノードファイルが root 所有の場合、root 権限が必要です。",
+  "The OneUptime Kubernetes agent's node collector reads pod logs from each node's /var/log/pods through a read-only hostPath mount, which takes root where those node files belong to root.": "OneUptime Kubernetes エージェントのノードコレクターは、読み取り専用の hostPath マウントを通じて、各ノードの /var/log/pods から Pod のログを読み取ります。それらのノードファイルが root 所有の場合、root 権限が必要です。",
+  "On-Call Policies Started At": "On-Call Policies Started At",
   "What on-call calls say about the incident or alert after the keys, in place of its title.": "オンコール通話がキーの案内の後に、タイトルの代わりにインシデントやアラートについて話す内容です。",
   "msdyn_workorder\nmsdyn_customerasset": "msdyn_workorder\nmsdyn_customerasset",
   "These tables are in databases OneUptime watches, but are not watched: {{tables}}. They may be left out of the database's scan, or not collected yet. A Dataverse table is watched once it is named on its database's Settings.": "These tables are in databases OneUptime watches, but are not watched: {{tables}}. They may be left out of the database's scan, or not collected yet. A Dataverse table is watched once it is named on its database's Settings.",
@@ -71410,5 +71413,7 @@
   "Every run of this workflow, for as long as this server keeps run logs.": "このワークフローの、このサーバーが実行ログを保持している期間の実行履歴。",
   "Looks like no workflow ran in the time this server keeps run logs.": "このサーバーが実行ログを保持している期間に実行されたワークフローはないようです。",
   "Looks like this workflow did not run in the time this server keeps run logs.": "このワークフローは、このサーバーが実行ログを保持している期間に実行されていないようです。",
+  "Probe Monitor Steps": "Probe Monitor Steps",
+  "Probe Monitor Steps Version": "Probe Monitor Steps Version",
   "Stuck After": "停滞判定日時"
 }
