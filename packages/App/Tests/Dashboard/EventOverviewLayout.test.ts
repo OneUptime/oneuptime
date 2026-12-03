@@ -510,6 +510,41 @@ describe.each(PAGES)("%s overview layout", (_name: string, page: EventPage) => {
   });
 
   /*
+   * #12429: the hidden tabs' cards that only their reader needs wait for
+   * their tab; the AI investigation, which the header's status comes from,
+   * mounts with the page.
+   */
+  test("the telemetry, the monitor's summary and the runbooks wait for their tab; the AI investigation does not", () => {
+    const view: string = page.view;
+    const telemetryTab: number = indexOfOrFail(view, 'name: "Telemetry & AI"');
+    const investigation: number = indexOfOrFail(view, "<InvestigationPanel");
+    const waits: number = view.indexOf("<MountWhenTabOpened>", telemetryTab);
+    const runbooksTab: number = indexOfOrFail(view, 'name: "Runbooks"');
+
+    const summary: number = indexOfOrFail(view, "<MonitorSummarySnapshotCard");
+    const waitsUntil: number = view.indexOf("</MountWhenTabOpened>", waits);
+
+    expect(waits).toBeGreaterThan(investigation);
+    expect(waits).toBeLessThan(
+      indexOfOrFail(view, "<EventMetricInvestigationPanel"),
+    );
+    expect(waits).toBeLessThan(indexOfOrFail(view, "<TelemetrySnapshotPanel"));
+    expect(waits).toBeLessThan(summary);
+    // The summary is inside, and an alert's data lineage after it.
+    expect(waitsUntil).toBeGreaterThan(summary);
+    expect(waitsUntil).toBeLessThan(runbooksTab);
+    expect(waitsUntil).toBeGreaterThan(
+      page.model === "Alert" ? indexOfOrFail(view, "<DataAlertLineage") : 0,
+    );
+    expect(view.indexOf("<MountWhenTabOpened>", runbooksTab)).toBeLessThan(
+      indexOfOrFail(view, "<EntityRunbooks"),
+    );
+    expect(view.indexOf("<MountWhenTabOpened>", runbooksTab)).toBeGreaterThan(
+      runbooksTab,
+    );
+  });
+
+  /*
    * Block 43: what OneUptime AI is doing to fix it is the AI card's second
    * step, up top. It was a card of its own down here, under the telemetry
    * and the affected resources, and easy to miss entirely.

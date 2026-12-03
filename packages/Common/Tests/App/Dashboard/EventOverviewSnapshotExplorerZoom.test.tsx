@@ -1161,11 +1161,16 @@ describe.each(CASES)(
       const rendered: RenderResult = await renderSettled(pageCase);
       await zoomFromThePrimary();
 
-      // The reader follows a link to the sibling event: same route, same page.
+      /*
+       * The reader follows a link to the sibling event: same route, same
+       * page. It opens on its overview, and its snapshot is read when the
+       * reader opens Telemetry & AI (#12429).
+       */
       followLinkTo(SIBLING_EVENT_ID);
       await act(async () => {
         rendered.rerender(pageCase.page());
       });
+      await openTab("Telemetry & AI");
       await volumeChartDrawn();
 
       await expectLatest(mockPrimary.self.sources, SNAPSHOT_TEXT);
@@ -1177,6 +1182,7 @@ describe.each(CASES)(
       await act(async () => {
         rendered.rerender(pageCase.page());
       });
+      await openTab("Telemetry & AI");
       await volumeChartDrawn();
 
       await expectLatest(mockPrimary.self.sources, SNAPSHOT_TEXT);
@@ -1202,6 +1208,71 @@ describe.each(CASES)(
       }
       expect(pickerLabel()).toBe(labelOf(SLICE_TEXT));
       expect(cardResetButtons()).toHaveLength(1);
+    });
+  },
+);
+
+/*
+ * #12429: the page keeps its tabs' panels mounted, so the snapshot read the
+ * monitor's logs, traces or exceptions - the explorer's list, its volume
+ * histogram and the lookups beside them - on every open of the page, though
+ * most readers never open Telemetry & AI. It reads them when the tab is
+ * first opened.
+ */
+describe.each(CASES)(
+  "the %s overview's %s snapshot, before Telemetry & AI is opened",
+  (
+    _pageName: string,
+    pageCase: PageCase,
+    _primaryName: string,
+    primary: PrimaryCase,
+  ) => {
+    beforeEach(() => {
+      mockPrimary = primary;
+    });
+
+    // Every telemetry read: lists and lookups, histograms, metric charts.
+    const telemetryReads: () => number = (): number => {
+      const histograms: number = postMock.mock.calls.filter(
+        (call: Array<unknown>): boolean => {
+          return (call[0] as { url: { toString: () => string } }).url
+            .toString()
+            .includes("/telemetry/");
+        },
+      ).length;
+
+      return (
+        analyticsGetListMock.mock.calls.length +
+        histograms +
+        fetchResultsMock.mock.calls.length
+      );
+    };
+
+    test("opening the page reads none of the monitor's telemetry; opening the tab reads what the monitor saw", async () => {
+      serve(pageCase);
+      await act(async () => {
+        render(pageCase.page());
+      });
+      await screen.findByRole("tab", { name: "Telemetry & AI" });
+
+      // The page has loaded, the hidden tab's AI investigation with it.
+      expect(screen.getByTestId("stub-InvestigationPanel")).not.toBeVisible();
+
+      // Whatever the page reads on its own, it has had the time to.
+      await act(async () => {
+        jest.advanceTimersByTime(5000);
+        for (let index: number = 0; index < 50; index++) {
+          await Promise.resolve();
+        }
+      });
+
+      expect(getItemMock).toHaveBeenCalled();
+      expect(telemetryReads()).toBe(0);
+
+      await openTab("Telemetry & AI");
+      await volumeChartDrawn();
+      await expectLatest(primary.self.sources, SNAPSHOT_TEXT);
+      expect(telemetryReads()).toBeGreaterThan(0);
     });
   },
 );

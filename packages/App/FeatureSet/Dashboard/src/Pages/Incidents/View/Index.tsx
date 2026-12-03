@@ -69,6 +69,7 @@ import InvestigationPanel, {
 } from "../../../Components/AI/InvestigationPanel";
 import InvestigationConversation from "../../../Components/AI/InvestigationConversation/InvestigationConversation";
 import EntityRunbooks from "../../../Components/Runbook/EntityRunbooks";
+import MountWhenTabOpened from "Common/UI/Components/Tabs/MountWhenTabOpened";
 import { AFFECTED_RESOURCES_PLACE_ID } from "../../../Components/AutoRemediation/RemediationDecisionLines";
 import { REVEAL_PAGE_PLACE_EVENT } from "../../../Components/AutoRemediation/RemediationDecisionList";
 import { scrollToAIInvestigationPanel } from "../../../Components/AI/AIInvestigationStatus";
@@ -2204,50 +2205,59 @@ const IncidentView: FunctionComponent<
                   }}
                 />
 
-                {isMetricSnapshot && telemetryQuery ? (
-                  /*
-                   * A metrics monitor's incident: the metrics it watched, to
-                   * investigate right here - any time range, the ones around the
-                   * incident first, any other metric - with its moments marked
-                   * on the charts, and the other tabs on the same time range.
-                   */
-                  <EventMetricInvestigationPanel
-                    telemetryQuery={telemetryQuery}
-                    evaluationWindow={telemetrySnapshotWindow}
-                    seriesSummary={seriesSummary}
-                    seriesLabels={seriesLabels}
-                    subject={EventMetricSubject.Incident}
-                    eventId={modelIdString}
-                    startedAt={responseTimes.startedAt}
-                    endedAt={durationEndDate}
-                    impactStartedAt={incidentImpactStartedAt}
-                    stateTimeline={timelineDates}
-                    states={incidentStates}
-                    stateList={StateListType.IncidentState}
-                  />
-                ) : (
-                  <></>
-                )}
+                {/*
+                 * What only a reader of this tab needs reads what it shows
+                 * when the tab is first opened, not with the page: the
+                 * monitor's telemetry, which is ClickHouse reads, and its
+                 * summary (#12429). The AI investigation above mounts
+                 * with the page, as the header's AI status comes from it.
+                 */}
+                <MountWhenTabOpened>
+                  {isMetricSnapshot && telemetryQuery ? (
+                    /*
+                     * A metrics monitor's incident: the metrics it watched, to
+                     * investigate right here - any time range, the ones around the
+                     * incident first, any other metric - with its moments marked
+                     * on the charts, and the other tabs on the same time range.
+                     */
+                    <EventMetricInvestigationPanel
+                      telemetryQuery={telemetryQuery}
+                      evaluationWindow={telemetrySnapshotWindow}
+                      seriesSummary={seriesSummary}
+                      seriesLabels={seriesLabels}
+                      subject={EventMetricSubject.Incident}
+                      eventId={modelIdString}
+                      startedAt={responseTimes.startedAt}
+                      endedAt={durationEndDate}
+                      impactStartedAt={incidentImpactStartedAt}
+                      stateTimeline={timelineDates}
+                      states={incidentStates}
+                      stateList={StateListType.IncidentState}
+                    />
+                  ) : (
+                    <></>
+                  )}
 
-                {telemetryQuery && !isMetricSnapshot && (
-                  /*
-                   * A logs, traces or exceptions monitor's incident: what its query
-                   * finds, over the window the monitor evaluated or any range
-                   * around the incident the reader picks, with the other signals on
-                   * tabs that follow the same range.
-                   */
-                  <TelemetrySnapshotPanel
-                    telemetryQuery={telemetryQuery}
-                    snapshotWindow={telemetrySnapshotWindow}
-                    seriesSummary={seriesSummary}
-                    eventNoun="incident"
-                    subject={EventMetricSubject.Incident}
-                    startedAt={responseTimes.startedAt}
-                    endedAt={durationEndDate}
-                  />
-                )}
+                  {telemetryQuery && !isMetricSnapshot && (
+                    /*
+                     * A logs, traces or exceptions monitor's incident: what its query
+                     * finds, over the window the monitor evaluated or any range
+                     * around the incident the reader picks, with the other signals on
+                     * tabs that follow the same range.
+                     */
+                    <TelemetrySnapshotPanel
+                      telemetryQuery={telemetryQuery}
+                      snapshotWindow={telemetrySnapshotWindow}
+                      seriesSummary={seriesSummary}
+                      eventNoun="incident"
+                      subject={EventMetricSubject.Incident}
+                      startedAt={responseTimes.startedAt}
+                      endedAt={durationEndDate}
+                    />
+                  )}
 
-                <MonitorSummarySnapshotCard incidentId={modelId} />
+                  <MonitorSummarySnapshotCard incidentId={modelId} />
+                </MountWhenTabOpened>
               </div>
             ),
           },
@@ -2255,7 +2265,10 @@ const IncidentView: FunctionComponent<
             name: "Runbooks",
             children: (
               <div className="space-y-6">
-                <EntityRunbooks incidentId={modelId} hideIfEmpty={false} />
+                {/* The runbooks list reads when the tab is first opened (#12429). */}
+                <MountWhenTabOpened>
+                  <EntityRunbooks incidentId={modelId} hideIfEmpty={false} />
+                </MountWhenTabOpened>
               </div>
             ),
           },

@@ -113,6 +113,7 @@ import {
   WorkspaceChannelRecordType,
 } from "Common/Types/Workspace/WorkspaceChannelLink";
 import EntityRunbooks from "../../../Components/Runbook/EntityRunbooks";
+import MountWhenTabOpened from "Common/UI/Components/Tabs/MountWhenTabOpened";
 import { AFFECTED_RESOURCES_PLACE_ID } from "../../../Components/AutoRemediation/RemediationDecisionLines";
 import { REVEAL_PAGE_PLACE_EVENT } from "../../../Components/AutoRemediation/RemediationDecisionList";
 import { scrollToAIInvestigationPanel } from "../../../Components/AI/AIInvestigationStatus";
@@ -2082,52 +2083,62 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
                   }}
                 />
 
-                {isMetricSnapshot && telemetryQuery ? (
-                  /*
-                   * A metrics monitor's alert: the metrics it watched, to
-                   * investigate right here - any time range, the ones around the
-                   * alert first, any other metric - with its moments marked on
-                   * the charts, and the other tabs on the same time range.
-                   */
-                  <EventMetricInvestigationPanel
-                    telemetryQuery={telemetryQuery}
-                    evaluationWindow={telemetrySnapshotWindow}
-                    seriesSummary={seriesSummary}
-                    seriesLabels={seriesLabels}
-                    subject={EventMetricSubject.Alert}
-                    eventId={modelIdString}
-                    startedAt={responseTimes.startedAt}
-                    endedAt={durationEndDate}
-                    impactStartedAt={alertImpactStartedAt}
-                    stateTimeline={timelineDates}
-                    states={alertStates}
-                    stateList={StateListType.AlertState}
-                  />
-                ) : (
-                  <></>
-                )}
+                {/*
+                 * What only a reader of this tab needs reads what it shows
+                 * when the tab is first opened, not with the page: the
+                 * monitor's telemetry, which is ClickHouse reads, its summary
+                 * and the data lineage (#12429). The AI investigation above
+                 * mounts with the page, as the header's AI status comes from
+                 * it.
+                 */}
+                <MountWhenTabOpened>
+                  {isMetricSnapshot && telemetryQuery ? (
+                    /*
+                     * A metrics monitor's alert: the metrics it watched, to
+                     * investigate right here - any time range, the ones around the
+                     * alert first, any other metric - with its moments marked on
+                     * the charts, and the other tabs on the same time range.
+                     */
+                    <EventMetricInvestigationPanel
+                      telemetryQuery={telemetryQuery}
+                      evaluationWindow={telemetrySnapshotWindow}
+                      seriesSummary={seriesSummary}
+                      seriesLabels={seriesLabels}
+                      subject={EventMetricSubject.Alert}
+                      eventId={modelIdString}
+                      startedAt={responseTimes.startedAt}
+                      endedAt={durationEndDate}
+                      impactStartedAt={alertImpactStartedAt}
+                      stateTimeline={timelineDates}
+                      states={alertStates}
+                      stateList={StateListType.AlertState}
+                    />
+                  ) : (
+                    <></>
+                  )}
 
-                {telemetryQuery && !isMetricSnapshot && (
-                  /*
-                   * A logs, traces or exceptions monitor's alert: what its query
-                   * finds, over the window the monitor evaluated or any range
-                   * around the alert the reader picks, with the other signals on
-                   * tabs that follow the same range.
-                   */
-                  <TelemetrySnapshotPanel
-                    telemetryQuery={telemetryQuery}
-                    snapshotWindow={telemetrySnapshotWindow}
-                    seriesSummary={seriesSummary}
-                    eventNoun="alert"
-                    subject={EventMetricSubject.Alert}
-                    startedAt={responseTimes.startedAt}
-                    endedAt={durationEndDate}
-                  />
-                )}
+                  {telemetryQuery && !isMetricSnapshot && (
+                    /*
+                     * A logs, traces or exceptions monitor's alert: what its query
+                     * finds, over the window the monitor evaluated or any range
+                     * around the alert the reader picks, with the other signals on
+                     * tabs that follow the same range.
+                     */
+                    <TelemetrySnapshotPanel
+                      telemetryQuery={telemetryQuery}
+                      snapshotWindow={telemetrySnapshotWindow}
+                      seriesSummary={seriesSummary}
+                      eventNoun="alert"
+                      subject={EventMetricSubject.Alert}
+                      startedAt={responseTimes.startedAt}
+                      endedAt={durationEndDate}
+                    />
+                  )}
 
-                <MonitorSummarySnapshotCard alertId={modelId} />
+                  <MonitorSummarySnapshotCard alertId={modelId} />
 
-                <DataAlertLineage alertId={modelId} />
+                  <DataAlertLineage alertId={modelId} />
+                </MountWhenTabOpened>
               </div>
             ),
           },
@@ -2135,7 +2146,10 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
             name: "Runbooks",
             children: (
               <div className="space-y-6">
-                <EntityRunbooks alertId={modelId} hideIfEmpty={false} />
+                {/* The runbooks list reads when the tab is first opened (#12429). */}
+                <MountWhenTabOpened>
+                  <EntityRunbooks alertId={modelId} hideIfEmpty={false} />
+                </MountWhenTabOpened>
               </div>
             ),
           },

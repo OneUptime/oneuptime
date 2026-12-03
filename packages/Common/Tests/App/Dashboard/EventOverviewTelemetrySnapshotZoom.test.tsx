@@ -662,6 +662,45 @@ describe.each([
 ])(
   "the %s overview's telemetry snapshot",
   (_name: string, pageCase: PageCase) => {
+    /*
+     * #12429: the page keeps its tabs' panels mounted, and the metric
+     * investigation read the monitor's metric on every open of the page,
+     * though most readers never open Telemetry & AI. It reads it when the
+     * tab is first opened.
+     */
+    test("reads the metric only once Telemetry & AI is opened", async () => {
+      serve(pageCase);
+      pageCase.renderPage();
+
+      const telemetryTab: HTMLElement = await screen.findByRole("tab", {
+        name: "Telemetry & AI",
+      });
+
+      // The page has loaded, the hidden tab's AI investigation with it.
+      expect(screen.getByTestId("stub-InvestigationPanel")).not.toBeVisible();
+
+      // Whatever the page reads on its own, it has had the time to.
+      await act(async () => {
+        jest.advanceTimersByTime(5000);
+        for (let index: number = 0; index < 50; index++) {
+          await Promise.resolve();
+        }
+      });
+
+      expect(getItemMock).toHaveBeenCalled();
+      expect(fetchResultsMock).not.toHaveBeenCalled();
+      expect(screen.queryByTestId("metric-charts")).toBeNull();
+
+      fireEvent.click(telemetryTab);
+
+      await waitFor(() => {
+        expect(lastFetchedWindow()).toEqual(
+          windowOf(AROUND_START_START, AROUND_START_END),
+        );
+        expect(screen.getByTestId("metric-charts")).toBeInTheDocument();
+      });
+    });
+
     test("charts the metric around the start, names the range on its picker, and offers a drag", async () => {
       await renderSettled(pageCase);
 

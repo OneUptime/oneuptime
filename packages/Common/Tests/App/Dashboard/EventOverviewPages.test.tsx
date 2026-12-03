@@ -438,6 +438,7 @@ import IncidentState from "../../../Models/DatabaseModels/IncidentState";
 import IncidentStateTimeline from "../../../Models/DatabaseModels/IncidentStateTimeline";
 import IncidentVideoCall from "../../../Models/DatabaseModels/IncidentVideoCall";
 import Monitor from "../../../Models/DatabaseModels/Monitor";
+import DataAlert from "../../../Models/DatabaseModels/DataAlert";
 import Probe from "../../../Models/DatabaseModels/Probe";
 import ServiceLevelObjective from "../../../Models/DatabaseModels/ServiceLevelObjective";
 import AIRunHumanVerdict from "../../../Types/AI/AIRunHumanVerdict";
@@ -4661,3 +4662,86 @@ describe("alert-only behaviour", () => {
     });
   });
 });
+
+/*
+ * #12429: the Telemetry & AI and Runbooks tabs. The page keeps every tab's
+ * panel mounted, so the AI investigation on Telemetry & AI keeps the
+ * header's status live while the reader is on the overview. That mounted
+ * the rest of the hidden tabs too, on every open of an incident or an
+ * alert: the monitor's telemetry and summary, an alert's data lineage and
+ * the runbooks list, each reading what it shows for tabs most responders
+ * never open. They mount when their tab is first opened, and stay.
+ */
+describe.each([
+  ["incident", INCIDENT_CASE],
+  ["alert", ALERT_CASE],
+])(
+  "the %s overview's Telemetry & AI and Runbooks tabs",
+  (_name: string, pageCase: PageCase) => {
+    const dataAlertReads: () => number = (): number => {
+      return getListMock.mock.calls.filter((call: Array<unknown>): boolean => {
+        return (call[0] as { modelType: unknown }).modelType === DataAlert;
+      }).length;
+    };
+
+    test("opening the page mounts the AI investigation, for the header, and nothing else of the hidden tabs", async () => {
+      serve(pageCase, { timeline: REOPENED_TIMELINE, title: "Checkout slow" });
+
+      pageCase.renderPage();
+
+      await waitForPage();
+      await flush();
+
+      expect(mountCounts["InvestigationPanel"]).toBe(1);
+      // Mounted, and hidden with its tab.
+      expect(screen.getByTestId("stub-InvestigationPanel")).not.toBeVisible();
+      expect(mountCounts["MonitorSummary"]).toBeUndefined();
+      expect(mountCounts["Runbooks"]).toBeUndefined();
+      expect(screen.queryByTestId("stub-MonitorSummary")).toBeNull();
+      expect(screen.queryByTestId("stub-Runbooks")).toBeNull();
+      // An alert's data lineage reads its data alerts only on its tab.
+      expect(dataAlertReads()).toBe(0);
+    });
+
+    test("each tab's cards mount when it is first opened, and stay mounted, without reading again, as the reader moves between tabs", async () => {
+      serve(pageCase, { timeline: REOPENED_TIMELINE, title: "Checkout slow" });
+
+      pageCase.renderPage();
+
+      await waitForPage();
+
+      fireEvent.click(screen.getByRole("tab", { name: "Telemetry & AI" }));
+      await flush();
+
+      expect(screen.getByTestId("stub-MonitorSummary")).toBeVisible();
+      expect(mountCounts["MonitorSummary"]).toBe(1);
+      expect(mountCounts["Runbooks"]).toBeUndefined();
+
+      const lineageReads: number = dataAlertReads();
+      expect(lineageReads).toBe(pageCase.noun === "alert" ? 2 : 0);
+
+      fireEvent.click(screen.getByRole("tab", { name: "Runbooks" }));
+      await flush();
+
+      expect(screen.getByTestId("stub-Runbooks")).toBeVisible();
+      expect(mountCounts["Runbooks"]).toBe(1);
+
+      for (const tabName of [
+        "Overview & Timeline",
+        "Telemetry & AI",
+        "Runbooks",
+        "Telemetry & AI",
+      ]) {
+        fireEvent.click(screen.getByRole("tab", { name: tabName }));
+        await flush();
+      }
+
+      expect(screen.getByTestId("stub-MonitorSummary")).toBeVisible();
+      expect(screen.getByTestId("stub-Runbooks")).not.toBeVisible();
+      expect(mountCounts["MonitorSummary"]).toBe(1);
+      expect(mountCounts["Runbooks"]).toBe(1);
+      expect(mountCounts["InvestigationPanel"]).toBe(1);
+      expect(dataAlertReads()).toBe(lineageReads);
+    });
+  },
+);
