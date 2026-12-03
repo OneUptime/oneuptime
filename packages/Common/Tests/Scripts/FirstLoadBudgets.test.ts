@@ -934,7 +934,7 @@ describe("the pages' ceilings", () => {
     expect(bytes(note![2]!)).toBeGreaterThan(1024 * 1024);
     /*
      * Lowered to about 2% above what it measured, in whole KiB, or lower
-     * since, as the notes after it say (#12416, #12424).
+     * since, as the notes after it say (#12416, #12424, #12412).
      */
     expect(monitors?.ceiling).toBeLessThanOrEqual(
       Math.ceil((bytes(note![1]!) * 1.02) / 1024) * 1024,
@@ -951,7 +951,7 @@ describe("the pages' ceilings", () => {
   test("each says beside it what loading the permissions' descriptions only where one is shown took off it, its ceiling lowered with it where 2% above was lower (#12424)", () => {
     const notes: Array<RegExpMatchArray> = [
       ...source.matchAll(
-        /\/\/ 2026-12-03: ([\d,]+) bytes \([\d.]+ KiB\), the permissions' descriptions loaded only by the pages that show one \(#12424\): ([\d,]+) bytes less; plain http's gzip counts [\d,]+, [\d,]+ less\. The ceiling (lowered to about 2% above it|kept, [\d.]+ KiB above it)\.\n\s*ceiling: (\d+) \* KIB,/g,
+        /\/\/ 2026-12-03: ([\d,]+) bytes \([\d.]+ KiB\), the permissions' descriptions loaded only by the pages that show one \(#12424\): ([\d,]+) bytes less; plain http's gzip counts [\d,]+, [\d,]+ less\. The ceiling (lowered to about 2% above it|kept, [\d.]+ KiB above it)\.\n((?:\s*\/\/ [^\n]*\n)*)\s*ceiling: (\d+) \* KIB,/g,
       ),
     ];
     const bytes: (written: string) => number = (written: string): number => {
@@ -964,16 +964,39 @@ describe("the pages' ceilings", () => {
       const twoPercentAbove: number = Math.ceil(
         (bytes(note[1]!) * 1.02) / 1024,
       );
-      const ceiling: number = Number(note[4]);
+      const ceiling: number = Number(note[5]);
+      // A later change's note between it and the ceiling, which took more off (#12412).
+      const isLoweredSince: boolean = note[4]!.trim().length > 0;
 
       // The descriptions were about 12 KB of every page's brotli.
       expect(bytes(note[2]!)).toBeGreaterThan(11 * 1024);
       // Never more than about 2% above what it measured...
       expect(ceiling).toBeLessThanOrEqual(twoPercentAbove);
-      // ...and lowered to it, unless it was already under it.
-      if (note[3]!.startsWith("lowered")) {
+      // ...and lowered to it, unless it was already under it or a later change lowered it further.
+      if (note[3]!.startsWith("lowered") && !isLoweredSince) {
         expect(ceiling).toBe(twoPercentAbove);
       }
+    }
+  });
+
+  test("the Dashboard's pages each say beside them what fetching the command palette and Ask AI once the page has settled took off them, their ceilings lowered with it (#12412)", () => {
+    const notes: Array<RegExpMatchArray> = Array.from(
+      source.matchAll(
+        /\/\/ 2026-12-03: ([\d,]+) bytes \([\d.]+ KiB\) in [\d,]+ files, the command palette and Ask AI each a file of their own, [^\n]*\(#12412\)[^\n]*: ([\d,]+) bytes and [\d,]+ files less; plain http's gzip counts [\d,]+, [\d,]+ less\. The ceiling lowered to about 2% above it\.\n\s*ceiling: (\d+) \* KIB,/g,
+      ),
+    );
+    const bytes: (written: string) => number = (written: string): number => {
+      return Number(written.replace(/,/g, ""));
+    };
+
+    // A project's home and its monitors: every page of the Dashboard loaded both.
+    expect(notes).toHaveLength(2);
+
+    for (const note of notes) {
+      // At least half a megabyte off each, as a browser is sent it.
+      expect(bytes(note[2]!)).toBeGreaterThan(512 * 1024);
+      // About 2% above what it measured, in whole KiB.
+      expect(Number(note[3])).toBe(Math.ceil((bytes(note[1]!) * 1.02) / 1024));
     }
   });
 

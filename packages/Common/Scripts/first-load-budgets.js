@@ -207,7 +207,8 @@ const PAGES = [
     // 2026-12-03: 2,183,448 bytes (2132.3 KiB), loading moment-timezone's time zone data from 1970 on (#12417): 9,017 bytes less; plain http's gzip counts 2,573,706, 16,004 less. The ceiling lowered to about 2% above it.
     // 2026-12-03: 2,197,020 bytes (2145.5 KiB) in 578 files, the monitors' pages loading when they are first opened (#12616): the same 2,416 modules, but the ones those pages share with it are cut into 29 more files, 13,696 bytes more; plain http's gzip counts 2,587,022, 13,383 more. The ceiling kept, 29.5 KiB above it.
     // 2026-12-03: 2,186,093 bytes (2134.9 KiB), the permissions' descriptions loaded only by the pages that show one (#12424): 11,437 bytes less; plain http's gzip counts 2,573,540, 13,903 less. The ceiling kept, 40.1 KiB above it.
-    ceiling: 2175 * KIB,
+    // 2026-12-03: 1,609,787 bytes (1572.1 KiB) in 490 files, the command palette and Ask AI each a file of their own, fetched once the page has settled or at once when one is opened before then (#12412), and with them what only they imported, most of it every kind of monitor's alert templates and metric catalogs, which Ask AI's guided-setup links brought: 577,063 bytes and 89 files less; plain http's gzip counts 1,871,945, 701,990 less. The ceiling lowered to about 2% above it.
+    ceiling: 1604 * KIB,
   },
   {
     frontend: "Dashboard",
@@ -218,7 +219,8 @@ const PAGES = [
     // 2026-12-03: 2,538,429 bytes (2478.9 KiB) in 689 files, loading each page but the list when it is first opened (#12616): 1,624,266 bytes and 289 files less; plain http's gzip counts 2,970,444, 1,887,377 less. The ceiling lowered to about 2% above it. Its route brings the list and a monitor's frame; a monitor's tabs, create, guided setup, the settings, the workspace connections and the Developer pages each load when opened.
     // 2026-12-03: 2,505,211 bytes (2446.5 KiB) in 686 files, react-beautiful-dnd and the react-redux it runs on loaded by the first list that drags, not with the column picker and the cards view every table imports (#12416): 33,586 bytes and 3 files less; plain http's gzip counts 2,932,645, 37,877 less. The ceiling lowered to about 2% above it.
     // 2026-12-03: 2,493,629 bytes (2435.2 KiB), the permissions' descriptions loaded only by the pages that show one (#12424): 11,411 bytes less; plain http's gzip counts 2,918,859, 13,922 less. The ceiling lowered to about 2% above it.
-    ceiling: 2484 * KIB,
+    // 2026-12-03: 1,933,164 bytes (1887.9 KiB) in 607 files, the command palette and Ask AI each a file of their own, fetched once the page has settled or at once when one is opened before then (#12412), and with them what only they imported, most of it every kind of monitor's alert templates and metric catalogs, which Ask AI's guided-setup links brought: 561,717 bytes and 80 files less; plain http's gzip counts 2,234,477, 685,277 less. The ceiling lowered to about 2% above it.
+    ceiling: 1926 * KIB,
   },
   {
     frontend: "AdminDashboard",
