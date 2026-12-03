@@ -202,7 +202,7 @@ Hvert sted, der viser en enhed — listen Enheder, en lokations Enheder-side, ov
 
 | Tilføjelse | Vises når | Hvad du gør |
 | --- | --- | --- |
-| **Forældet** | Der er ikke forsøgt nogen polling i et godt stykke længere end enhedens interval. | Kontrollér, at enhedens sonde er online og følger med sin flåde. |
+| **Forældet** | Der er ikke forsøgt nogen polling i et godt stykke længere end enhedens interval. | Kontrollér, at enhedens sonde er online og følger med sin flåde. Mens dens sonde er bagud, beholder enhedens monitorer deres status, indtil dens polling kommer. |
 | **Ingen sonde** | Enheden polles af en sonde, men har ingen, eller dens polling er slået fra. | Tildel en sonde, der kan nå den; indtil da poller intet den. |
 | **Ingen monitor** | Enheden bruger [tilsidesættelsen med bundet monitor](#tilsidesættelsen-med-bundet-monitor), og intet er bundet. | Bind en monitor, eller skift den tilbage til polling med sonde. |
 | **SNMP failing** | Oppe på ping, men det seneste SNMP-walk fejlede. | Kontrollér loginoplysningerne, SNMP-agenten eller en ACL. |
@@ -301,7 +301,7 @@ Polling ligger på enhedens side **Indstillinger**, på kortet **Polling & Data 
 
 Alt fra **Walk Interfaces** og ned kræver SNMP-loginoplysninger: på en enhed kun med ping bevares de indstillinger og har intet walk at gælde for.
 
-En sonde poller op til `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` enheder ad gangen, 25 som standard, og beder om flere, så snart den har plads, så hver enhed polles med sit interval, uanset hvor stor flåden er. En enheds næste polling regnes fra et halvt minut før den forrige, så den står for tur, når sonden spørger det antal minutter senere, uanset hvornår i minuttet sonden spørger. Når flere enheder står for tur, end sonden kan polle, viser dens **Status** **Bagud**, og dens side viser **Polling af netværksenheder**: [En sonde er bagud](/docs/probe/custom-probe#en-sonde-er-bagud) fortæller, hvad der får den til at indhente det.
+En sonde poller op til `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` enheder ad gangen, 25 som standard, og beder om flere, så snart den har plads, så hver enhed polles med sit interval, uanset hvor stor flåden er. En enheds næste polling regnes fra et halvt minut før den forrige, så den står for tur, når sonden spørger det antal minutter senere, uanset hvornår i minuttet sonden spørger. Når flere enheder står for tur, end sonden kan polle, viser dens **Status** **Bagud**, og dens side viser **Polling af netværksenheder**: [En sonde er bagud](/docs/probe/custom-probe#en-sonde-er-bagud) fortæller, hvad der får den til at indhente det. Sonden poller de enheder, der har ventet længst, først, og en enhed, der venter på sin tur, kaldes ikke offline: dens monitorer beholder deres status, indtil dens polling kommer (se [Én enhed ad gangen](#én-enhed-ad-gangen)).
 
 ### Walk af interfaces
 
