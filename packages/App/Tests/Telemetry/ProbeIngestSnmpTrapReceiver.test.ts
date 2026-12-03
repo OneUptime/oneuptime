@@ -2,6 +2,7 @@ import { mockRouter } from "Common/Tests/Server/API/Helpers";
 import SnmpTrapReceiverReplicaReports from "Common/Server/Utils/Monitor/SnmpTrapReceiverReplicaReports";
 import SnmpTrapReceiverReports from "Common/Server/Utils/Monitor/SnmpTrapReceiverReports";
 import SnmpTrapReceiverUsers from "Common/Server/Utils/Monitor/SnmpTrapReceiverUsers";
+import SnmpTrapReceiverUsersGeneration from "Common/Server/Utils/Monitor/SnmpTrapReceiverUsersGeneration";
 import Probe from "Common/Models/DatabaseModels/Probe";
 import Response from "Common/Server/Utils/Response";
 import BadDataException from "Common/Types/Exception/BadDataException";
@@ -68,7 +69,16 @@ jest.mock("Common/Server/Utils/Monitor/SnmpTrapReceiverReports", () => {
   return {
     __esModule: true,
     default: {
-      record: jest.fn(),
+      recordUnlessUnchanged: jest.fn(),
+    },
+  };
+});
+
+jest.mock("Common/Server/Utils/Monitor/SnmpTrapReceiverUsersGeneration", () => {
+  return {
+    __esModule: true,
+    default: {
+      get: jest.fn(),
     },
   };
 });
@@ -116,13 +126,16 @@ jest.mock("../../FeatureSet/Telemetry/Middleware/ProbeAuthorization", () => {
 
 import { INVALID_REPORT_MESSAGE } from "../../FeatureSet/Telemetry/API/ProbeIngest/SnmpTrapReceiver";
 
-const recordReport: Mock = SnmpTrapReceiverReports.record as unknown as Mock;
+const recordReport: Mock =
+  SnmpTrapReceiverReports.recordUnlessUnchanged as unknown as Mock;
 const combineReports: Mock =
   SnmpTrapReceiverReplicaReports.combine as unknown as Mock;
 const getUsers: Mock =
   SnmpTrapReceiverUsers.getSharedUsersForProbe as unknown as Mock;
 const readUsersAfresh: Mock =
   SnmpTrapReceiverUsers.getUsersForProbe as unknown as Mock;
+const usersGenerationOf: Mock =
+  SnmpTrapReceiverUsersGeneration.get as unknown as Mock;
 const responseUtil: {
   sendErrorResponse: Mock;
   sendJsonObjectResponse: Mock;
@@ -136,6 +149,9 @@ const PROBE_ID: ObjectID = new ObjectID("11050000-0000-4000-8000-00000000aaaa");
 const OTHER_PROBE_ID: ObjectID = new ObjectID(
   "11050000-0000-4000-8000-00000000bbbb",
 );
+
+// The generation of the probe's users each report is read against (#12308).
+const GENERATION: string = "every-probe-token.0/probe-token.3";
 
 const REPORT: SnmpTrapReceiverReport = {
   isEnabled: true,
@@ -208,6 +224,7 @@ function sentBody(): JSONObject {
 beforeEach(() => {
   recordReport.mockResolvedValue(true as never);
   getUsers.mockResolvedValue(USERS as never);
+  usersGenerationOf.mockResolvedValue(GENERATION as never);
   // A probe with one replica: its report is the probe's.
   combineReports.mockImplementation((async (data: {
     report: SnmpTrapReceiverReport;
@@ -239,6 +256,7 @@ describe("a report", () => {
       probeId: PROBE_ID,
       report: REPORT,
       users: USERS,
+      usersGeneration: GENERATION,
     });
     expect(getUsers).toHaveBeenCalledWith(PROBE_ID);
     expect(sentBody()).toEqual({ users: USERS, isReportKept: true });
@@ -276,6 +294,60 @@ describe("a report", () => {
 
     expect(recordReport.mock.calls[0]![0]).toMatchObject({ probeId: PROBE_ID });
     expect(getUsers).toHaveBeenCalledWith(PROBE_ID);
+    expect(usersGenerationOf).toHaveBeenCalledWith(PROBE_ID);
+    expect(usersGenerationOf).not.toHaveBeenCalledWith(OTHER_PROBE_ID);
+  });
+
+  /*
+   * The report is recorded against the generation of the users read for it
+   * (#12308): one that says what the last did, against the same users, is
+   * written once. The generation is read BEFORE the users, so a change made
+   * between the two can only make the report be written again.
+   */
+  test("is recorded against the generation of the probe's users, read before them", async () => {
+    const order: Array<string> = [];
+    usersGenerationOf.mockImplementation((async () => {
+      order.push("generation");
+      return GENERATION;
+    }) as never);
+    getUsers.mockImplementation((async () => {
+      order.push("users");
+      return USERS;
+    }) as never);
+    recordReport.mockImplementation((async () => {
+      order.push("report");
+      return true;
+    }) as never);
+
+    await call(request({ body: { snmpTrapReceiver: REPORT } }));
+
+    expect(order).toEqual(["generation", "users", "report"]);
+    expect(usersGenerationOf).toHaveBeenCalledTimes(1);
+    expect(recordReport.mock.calls[0]![0]).toMatchObject({
+      usersGeneration: GENERATION,
+    });
+  });
+
+  test("with no generation to trust - Valkey unreachable - it is recorded as before, against none", async () => {
+    usersGenerationOf.mockResolvedValue(null as never);
+
+    await call(request({ body: { snmpTrapReceiver: REPORT } }));
+
+    expect(recordReport).toHaveBeenCalledWith({
+      probeId: PROBE_ID,
+      report: REPORT,
+      users: USERS,
+      usersGeneration: null,
+    });
+    expect(sentBody()).toEqual({ users: USERS, isReportKept: true });
+  });
+
+  test("a report that said what the last one did is answered with whether it was kept then", async () => {
+    recordReport.mockResolvedValue(false as never);
+
+    await call(request({ body: { snmpTrapReceiver: REPORT } }));
+
+    expect(sentBody()).toEqual({ users: USERS, isReportKept: false });
   });
 
   test("is kept only as what it can be", async () => {
@@ -330,6 +402,7 @@ describe("a report", () => {
       probeId: PROBE_ID,
       report: { isEnabled: false, refusals: [] },
       users: [],
+      usersGeneration: GENERATION,
     });
     expect(sentBody()).toEqual({ users: [], isReportKept: true });
   });
@@ -375,6 +448,7 @@ describe("a probe's replicas", () => {
       probeId: PROBE_ID,
       report: COMBINED,
       users: USERS,
+      usersGeneration: GENERATION,
     });
     expect(sentBody()).toEqual({ users: USERS, isReportKept: true });
   });
@@ -458,6 +532,7 @@ describe("a probe's replicas", () => {
       probeId: PROBE_ID,
       report: COMBINED,
       users: USERS,
+      usersGeneration: GENERATION,
     });
     expect(sentBody()).toEqual({ users: [], isReportKept: true });
   });
@@ -477,6 +552,7 @@ describe("a probe's replicas", () => {
       probeId: PROBE_ID,
       report: { isEnabled: false, refusals: [] },
       users: [],
+      usersGeneration: GENERATION,
     });
   });
 

@@ -59,6 +59,8 @@ const GENERATION_CACHES: ReadonlyArray<string> = [
   "Server/Services/ThreatIntelIndicatorService.ts",
   // Each project's Data Observability catalog, for OpenLineage events and sync webhooks (#12282).
   "Server/Utils/DataObservability/ProjectCatalogCache.ts",
+  // What each probe's SNMPv3 trap receiver users are read from, for the receiver's asks (#12308).
+  "Server/Utils/Monitor/SnmpTrapReceiverUsersGeneration.ts",
 ];
 
 /*

@@ -2,6 +2,7 @@ import { mockRouter } from "Common/Tests/Server/API/Helpers";
 import Redis, { ClientType } from "Common/Server/Infrastructure/Redis";
 import SnmpTrapReceiverReports from "Common/Server/Utils/Monitor/SnmpTrapReceiverReports";
 import SnmpTrapReceiverUsers from "Common/Server/Utils/Monitor/SnmpTrapReceiverUsers";
+import SnmpTrapReceiverUsersGeneration from "Common/Server/Utils/Monitor/SnmpTrapReceiverUsersGeneration";
 import Probe from "Common/Models/DatabaseModels/Probe";
 import Response from "Common/Server/Utils/Response";
 import { JSONObject } from "Common/Types/JSON";
@@ -63,7 +64,16 @@ jest.mock("Common/Server/Utils/Monitor/SnmpTrapReceiverReports", () => {
   return {
     __esModule: true,
     default: {
-      record: jest.fn(),
+      recordUnlessUnchanged: jest.fn(),
+    },
+  };
+});
+
+jest.mock("Common/Server/Utils/Monitor/SnmpTrapReceiverUsersGeneration", () => {
+  return {
+    __esModule: true,
+    default: {
+      get: jest.fn(),
     },
   };
 });
@@ -99,7 +109,8 @@ import "../../FeatureSet/Telemetry/API/ProbeIngest/SnmpTrapReceiver";
 const URI: string = "/probe/snmp-trap/receiver";
 const PROBE_ID: ObjectID = new ObjectID("11050000-0000-4000-8000-00000000cccc");
 
-const recordReport: Mock = SnmpTrapReceiverReports.record as unknown as Mock;
+const recordReport: Mock =
+  SnmpTrapReceiverReports.recordUnlessUnchanged as unknown as Mock;
 const getUsers: Mock =
   SnmpTrapReceiverUsers.getSharedUsersForProbe as unknown as Mock;
 const sendJson: Mock = (Response as unknown as { sendJsonObjectResponse: Mock })
@@ -223,6 +234,9 @@ beforeEach(() => {
   });
   recordReport.mockResolvedValue(true as never);
   getUsers.mockResolvedValue([] as never);
+  (SnmpTrapReceiverUsersGeneration.get as unknown as Mock).mockResolvedValue(
+    "every-probe-token.0/probe-token.0" as never,
+  );
 });
 
 afterEach(() => {

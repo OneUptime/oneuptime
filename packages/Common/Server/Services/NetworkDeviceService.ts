@@ -1,5 +1,6 @@
 import ProjectReferencesService from "./ProjectReferencesService";
 import ProbePendingWorkHints from "../Utils/Probe/ProbePendingWorkHints";
+import SnmpTrapReceiverUsersGeneration from "../Utils/Monitor/SnmpTrapReceiverUsersGeneration";
 import { ProbePendingWorkFeature } from "../../Types/Probe/ProbePendingWork";
 import MonitorService from "./MonitorService";
 import NetworkAlertPolicyEngineService, {
@@ -738,6 +739,11 @@ function pollResidueReset(): PartialEntity<Model> {
 interface DeviceUpdateCarryForward {
   previousDevices: Array<Model>;
   wasMonitorBackedByDeviceId?: Record<string, boolean>;
+}
+
+// What onBeforeDelete hands onDeleteSuccess: each device's probe, by device.
+interface DeviceDeleteCarryForward {
+  probeIdByDeviceId: Record<string, string | null>;
 }
 
 /*
@@ -1683,6 +1689,8 @@ export class Service extends ProjectReferencesService<Model> {
       {
         _id: true,
         projectId: true,
+        // Whose trap receivers take their SNMPv3 users (onDeleteSuccess).
+        probeId: true,
       },
     );
 
@@ -1830,8 +1838,41 @@ export class Service extends ProjectReferencesService<Model> {
     // Held to the devices read above (findRowsAndHoldDeleteToThem).
     return {
       deleteBy: deleteBy,
-      carryForward: null,
+      carryForward: {
+        probeIdByDeviceId: Object.fromEntries(
+          devices.map((device: Model): [string, string | null] => {
+            return [
+              device.id?.toString() || "",
+              device.probeId?.toString() || null,
+            ];
+          }),
+        ),
+      } as DeviceDeleteCarryForward,
     };
+  }
+
+  /*
+   * A device gone takes its SNMPv3 credentials with it - and its addresses
+   * from a credential other devices share - from its probe's trap receiver
+   * at the probe's next ask (SnmpTrapReceiverUsersGeneration, #12308). Only
+   * the devices the delete removed. Never fatal: they are gone.
+   */
+  @CaptureSpan()
+  protected override async onDeleteSuccess(
+    onDelete: OnDelete<Model>,
+    itemIdsBeforeDelete: Array<ObjectID>,
+  ): Promise<OnDelete<Model>> {
+    const probeIdByDeviceId: Record<string, string | null> =
+      (onDelete.carryForward as DeviceDeleteCarryForward | null)
+        ?.probeIdByDeviceId || {};
+
+    await SnmpTrapReceiverUsersGeneration.bumpProbes(
+      itemIdsBeforeDelete.map((deviceId: ObjectID): string | null => {
+        return probeIdByDeviceId[deviceId.toString()] || null;
+      }),
+    );
+
+    return onDelete;
   }
 
   /*
@@ -2194,6 +2235,13 @@ export class Service extends ProjectReferencesService<Model> {
       createdItem.probeId,
       ProbePendingWorkFeature.NetworkDevices,
     );
+
+    /*
+     * Its SNMPv3 credentials - its own, its profile's or its site's, with
+     * its addresses - are its probe's trap receiver's from the probe's next
+     * ask (SnmpTrapReceiverUsersGeneration, #12308). Never throws.
+     */
+    await SnmpTrapReceiverUsersGeneration.bumpProbes([createdItem.probeId]);
 
     return createdItem;
   }
@@ -2970,6 +3018,39 @@ export class Service extends ProjectReferencesService<Model> {
     onUpdate: OnUpdate<Model>,
     updatedItemIds: Array<ObjectID>,
   ): Promise<OnUpdate<Model>> {
+    /*
+     * A write of what a probe's trap receiver users are read from - a
+     * device's credentials, addresses, site, credential profile or probe -
+     * starts a new generation of them for the probes the devices were on
+     * (the snapshot onBeforeUpdate read, which a probe change always has)
+     * and are on now, so each is handed the change at its next ask
+     * (SnmpTrapReceiverUsersGeneration, #12308). A poll's own column writes
+     * touch none of them. Its own try: the devices are saved already.
+     */
+    if (
+      updatedItemIds.length > 0 &&
+      SnmpTrapReceiverUsersGeneration.isDeviceWrite(
+        Object.keys(onUpdate.updateBy.data || {}),
+      )
+    ) {
+      try {
+        const previousDevices: Array<Model> =
+          (onUpdate.carryForward as DeviceUpdateCarryForward | null)
+            ?.previousDevices || [];
+
+        await SnmpTrapReceiverUsersGeneration.bumpProbes([
+          ...previousDevices.map((device: Model): ObjectID | undefined => {
+            return device.probeId;
+          }),
+          ...(await this.findProbeIdsOfDevices(updatedItemIds)),
+        ]);
+      } catch (error) {
+        logger.error(
+          `Error in NetworkDeviceService.onUpdateSuccess handing a device change to its probes' trap receivers: ${error}`,
+        );
+      }
+    }
+
     /*
      * A write that can make a device pollable again - polling turned on, an
      * address or a probe given - makes it due now: while it could not be
@@ -4729,6 +4810,30 @@ export class Service extends ProjectReferencesService<Model> {
     }
 
     return devices;
+  }
+
+  /*
+   * The probes these devices are on, deleted or not, in one statement:
+   * whose trap receivers take their SNMPv3 users.
+   */
+  private async findProbeIdsOfDevices(
+    deviceIds: Array<ObjectID>,
+  ): Promise<Array<ObjectID>> {
+    const rows: unknown = await this.getRepository().manager.query(
+      `
+        SELECT DISTINCT "probeId"::text AS "id"
+        FROM "NetworkDevice"
+        WHERE "_id" = ANY($1::uuid[])
+          AND "probeId" IS NOT NULL
+      `,
+      [
+        deviceIds.map((deviceId: ObjectID): string => {
+          return deviceId.toString();
+        }),
+      ],
+    );
+
+    return Service.readIds(rows);
   }
 
   private static readIds(rows: unknown): Array<ObjectID> {

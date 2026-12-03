@@ -31,7 +31,10 @@ import { isNonEmptyCredential } from "../../../Utils/NetworkDevice/SnmpCredentia
 import NetworkDeviceHydrationUtil, {
   SnmpConnectionCredentials,
 } from "./NetworkDeviceHydrationUtil";
-import SnmpTrapReceiverUsersCache from "./SnmpTrapReceiverUsersCache";
+import SnmpTrapReceiverUsersCache, {
+  SnmpTrapReceiverUsersRead,
+} from "./SnmpTrapReceiverUsersCache";
+import SnmpTrapReceiverUsersGeneration from "./SnmpTrapReceiverUsersGeneration";
 import logger from "../Logger";
 
 /*
@@ -77,19 +80,30 @@ import logger from "../Logger";
  * for a device added by its DNS name, the addresses the name resolves to
  * (#11559) - else a fleet whose users share a name could have a DNS-named
  * device's user tried too late. The names resolve through trap matching's
- * cache, bounded (resolveDnsNames): every handover, thirty seconds apart,
- * reads them from the cache, and an answer older than five minutes is
- * looked up again behind it, so a device given another address is handed
- * it within about five minutes.
+ * cache, bounded (resolveDnsNames): a read of a probe's users that holds
+ * one is kept for five minutes at most, every read takes the names from
+ * the cache, and an answer older than five minutes is looked up again
+ * behind the read that finds it so, for the read after. So a device given
+ * another address is handed it within fifteen minutes at most, ten as a
+ * rule - and its user is tried meanwhile all the same, after the users at
+ * the trap's address.
  *
- * A probe's replicas all ask at the same moment, every thirty seconds, and
- * are all handed the same users, so the route reads them once for every
- * request for that probe in an App process that comes while the read runs
- * or within twenty seconds of its start (getSharedUsersForProbe,
- * SnmpTrapReceiverUsersCache), not once a request. A read that fails is
- * kept for nobody. So a credential, a credential profile or a device's
- * probe changed still reaches the probe within about a minute: at most
- * twenty seconds until a read that sees it, then the probe's next ask.
+ * A probe asks every thirty seconds - all its replicas at the same moment -
+ * and is handed the same users until one of the records they are read from
+ * changes, so the route keeps a read for as long as none did
+ * (getSharedUsersForProbe, SnmpTrapReceiverUsersCache, #12308): every write
+ * to a device, site, credential profile or probe the users are read from
+ * starts a new generation of them (SnmpTrapReceiverUsersGeneration), and
+ * the next request reads again. A probe that asks while nothing changed
+ * costs no statement. What no write tells - a project blocked, deleted or
+ * no longer paid for, an answer a DNS name resolves to - is read again an
+ * hour after the read (SNMP_TRAP_RECEIVER_USERS_KEPT_FOR_MS), or five
+ * minutes after it where a device's DNS name gave its user addresses
+ * (SNMP_TRAP_RECEIVER_DNS_USERS_KEPT_FOR_MS). With no generation to trust,
+ * a read is shared for twenty seconds, by the replicas asking together. A
+ * read that fails is kept for nobody. So a credential, a credential profile
+ * or a device's probe changed still reaches the probe within about a
+ * minute: its next ask.
  *
  * The users carry their passphrases. They go to the probe over its
  * authenticated connection, as the credentials it polls with do, and are
@@ -103,6 +117,27 @@ export const MAX_TRAP_RECEIVER_DEVICES: number = 20000;
 // The most sites whose default profile one probe is handed.
 export const MAX_TRAP_RECEIVER_SITES: number = 5000;
 const DEVICES_PER_READ: number = 1000;
+
+/*
+ * How long a read of a probe's users answers its asks while nothing it was
+ * read from changed: the bound on what no write tells (a project blocked,
+ * deleted or no longer paid for).
+ */
+export const SNMP_TRAP_RECEIVER_USERS_KEPT_FOR_MS: number = 60 * 60 * 1000;
+
+/*
+ * How long, where a device's DNS name gave its user the addresses its traps
+ * come from: what a name resolves to is looked up again every five minutes
+ * (NetworkDeviceHydrationUtil.resolveHostnames), and a read this old hands
+ * the answer on.
+ */
+export const SNMP_TRAP_RECEIVER_DNS_USERS_KEPT_FOR_MS: number = 5 * 60 * 1000;
+
+// A probe's devices' credentials, and whether any carries a DNS name.
+interface DeviceSources {
+  sources: Array<SnmpTrapReceiverCredentialSource>;
+  isDnsNamed: boolean;
+}
 
 /*
  * One SNMPv3 credential as a record holds it: a device (its own, its
@@ -121,16 +156,19 @@ export default class SnmpTrapReceiverUsers {
   // The reads POST /probe/snmp-trap/receiver shares (getSharedUsersForProbe).
   private static sharedReads: SnmpTrapReceiverUsersCache =
     new SnmpTrapReceiverUsersCache({
-      read: (probeId: ObjectID): Promise<Array<SnmpTrapReceiverUser>> => {
-        return SnmpTrapReceiverUsers.getUsersForProbe(probeId);
+      read: (probeId: ObjectID): Promise<SnmpTrapReceiverUsersRead> => {
+        return SnmpTrapReceiverUsers.readUsersForProbe(probeId);
+      },
+      generation: (probeId: ObjectID): Promise<string | null> => {
+        return SnmpTrapReceiverUsersGeneration.get(probeId);
       },
     });
 
   /*
-   * The users a probe's trap receiver is handed: getUsersForProbe's, read
-   * once for every request for the probe in this process that comes while
-   * the read runs or within twenty seconds of its start, as all of a
-   * probe's replicas ask at once (SnmpTrapReceiverUsersCache). Frozen: what
+   * The users a probe's trap receiver is handed: readUsersForProbe's, read
+   * once for every request for the probe in this process until what they
+   * are read from changes or the read's time runs out - twenty seconds,
+   * with no generation to trust (SnmpTrapReceiverUsersCache). Frozen: what
    * one request is handed, no request can change.
    */
   public static getSharedUsersForProbe(
@@ -148,18 +186,35 @@ export default class SnmpTrapReceiverUsers {
   public static async getUsersForProbe(
     probeId: ObjectID,
   ): Promise<Array<SnmpTrapReceiverUser>> {
+    return (await SnmpTrapReceiverUsers.readUsersForProbe(probeId)).users;
+  }
+
+  /*
+   * A fresh read of the users a probe's trap receiver accepts, with how long
+   * it may answer the probe's asks while nothing it was read from changes:
+   * five minutes where a device's DNS name gave a user addresses, else an
+   * hour.
+   */
+  public static async readUsersForProbe(
+    probeId: ObjectID,
+  ): Promise<SnmpTrapReceiverUsersRead> {
     const [deviceSources, siteSources]: [
-      Array<SnmpTrapReceiverCredentialSource>,
+      DeviceSources,
       Array<SnmpTrapReceiverCredentialSource>,
     ] = await Promise.all([
       SnmpTrapReceiverUsers.getDeviceSources(probeId),
       SnmpTrapReceiverUsers.getSiteDefaultSources(probeId),
     ]);
 
-    return SnmpTrapReceiverUsers.fromSources([
-      ...deviceSources,
-      ...siteSources,
-    ]);
+    return {
+      users: SnmpTrapReceiverUsers.fromSources([
+        ...deviceSources.sources,
+        ...siteSources,
+      ]),
+      keepForMs: deviceSources.isDnsNamed
+        ? SNMP_TRAP_RECEIVER_DNS_USERS_KEPT_FOR_MS
+        : SNMP_TRAP_RECEIVER_USERS_KEPT_FOR_MS,
+    };
   }
 
   /*
@@ -456,20 +511,34 @@ export default class SnmpTrapReceiverUsers {
   }
 
   /*
-   * What the DNS names of the devices that carry an SNMPv3 user resolve to
-   * (#11559), by name in lower case: the addresses those devices send their
-   * traps from. Through trap matching's cache and its bounds
-   * (NetworkDeviceHydrationUtil.resolveHostnames): every such device's
-   * name, at most MAX_TRAP_RECEIVER_DEVICES, a few at a time, answered
-   * within HOSTNAME_RESOLVE_BUDGET_MS. A name not answered in time is
-   * handed without its addresses this once - its user is still tried, after
-   * the users at the trap's address - and is in the cache for the next
-   * handover. Never throws.
+   * What the DNS names of the devices that carry an SNMPv3 user
+   * (getDnsNames) resolve to (#11559), by name in lower case: the addresses
+   * those devices send their traps from. Through trap matching's cache and
+   * its bounds (NetworkDeviceHydrationUtil.resolveHostnames): every such
+   * device's name, at most MAX_TRAP_RECEIVER_DEVICES, a few at a time,
+   * answered within HOSTNAME_RESOLVE_BUDGET_MS. A name not answered in time
+   * is handed without its addresses this once - its user is still tried,
+   * after the users at the trap's address - and is in the cache for the
+   * next handover. Never throws.
    */
   public static async resolveDnsNames(
+    hostnames: Array<string>,
+  ): Promise<Map<string, Array<string>>> {
+    if (hostnames.length === 0) {
+      return new Map();
+    }
+
+    return NetworkDeviceHydrationUtil.resolveHostnames({
+      hostnames: hostnames,
+      maxHostnames: MAX_TRAP_RECEIVER_DEVICES,
+    });
+  }
+
+  // The DNS names of the devices that carry an SNMPv3 user, as typed.
+  public static getDnsNames(
     devices: Array<NetworkDevice>,
     carriersByDeviceId: Map<string, Array<SnmpConnectionCredentials>>,
-  ): Promise<Map<string, Array<string>>> {
+  ): Array<string> {
     const hostnames: Array<string> = [];
 
     for (const device of devices) {
@@ -482,14 +551,7 @@ export default class SnmpTrapReceiverUsers {
       }
     }
 
-    if (hostnames.length === 0) {
-      return new Map();
-    }
-
-    return NetworkDeviceHydrationUtil.resolveHostnames({
-      hostnames: hostnames,
-      maxHostnames: MAX_TRAP_RECEIVER_DEVICES,
-    });
+    return hostnames;
   }
 
   /*
@@ -516,7 +578,7 @@ export default class SnmpTrapReceiverUsers {
 
   private static async getDeviceSources(
     probeId: ObjectID,
-  ): Promise<Array<SnmpTrapReceiverCredentialSource>> {
+  ): Promise<DeviceSources> {
     const deviceIds: Array<ObjectID> =
       await NetworkDeviceService.findDeviceIdsWithSnmpV3OnProbe({
         probeId: probeId,
@@ -524,7 +586,7 @@ export default class SnmpTrapReceiverUsers {
       });
 
     if (deviceIds.length === 0) {
-      return [];
+      return { sources: [], isDnsNamed: false };
     }
 
     const devices: Array<NetworkDevice> = [];
@@ -559,11 +621,19 @@ export default class SnmpTrapReceiverUsers {
       Array<SnmpConnectionCredentials>
     > = await NetworkDeviceHydrationUtil.resolveSnmpV3Carriers(devices);
 
-    return SnmpTrapReceiverUsers.toDeviceSources(
+    const dnsNames: Array<string> = SnmpTrapReceiverUsers.getDnsNames(
       devices,
       carriersByDeviceId,
-      await SnmpTrapReceiverUsers.resolveDnsNames(devices, carriersByDeviceId),
     );
+
+    return {
+      sources: SnmpTrapReceiverUsers.toDeviceSources(
+        devices,
+        carriersByDeviceId,
+        await SnmpTrapReceiverUsers.resolveDnsNames(dnsNames),
+      ),
+      isDnsNamed: dnsNames.length > 0,
+    };
   }
 
   private static async getSiteDefaultSources(

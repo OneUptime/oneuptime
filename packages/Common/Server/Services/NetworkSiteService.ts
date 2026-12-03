@@ -71,6 +71,7 @@ import {
   deviceRollupStateForGroup,
 } from "../Utils/NetworkDevice/DeviceHealthAggregation";
 import { mdText } from "../../Utils/Markdown/FeedMarkdown";
+import SnmpTrapReceiverUsersGeneration from "../Utils/Monitor/SnmpTrapReceiverUsersGeneration";
 import CreatedNotificationHold, {
   OwnersAddedBy,
 } from "../Utils/Notification/CreatedNotificationHold";
@@ -1466,6 +1467,13 @@ export class Service extends ProjectReferencesService<Model> {
     createdItem.materializedPath = path;
     createdItem.depth = MaterializedPathUtil.depthOf(path);
 
+    /*
+     * A site created with a Default Probe hands that probe its default
+     * credential profile, when that is SNMPv3, from the probe's next ask
+     * (SnmpTrapReceiverUsersGeneration, #12308). Never throws.
+     */
+    await SnmpTrapReceiverUsersGeneration.bumpProbes([createdItem.probeId]);
+
     return createdItem;
   }
 
@@ -1797,6 +1805,22 @@ export class Service extends ProjectReferencesService<Model> {
     onUpdate: OnUpdate<Model>,
     updatedItemIds: Array<ObjectID>,
   ): Promise<OnUpdate<Model>> {
+    /*
+     * A site's Default Probe or default credential profile is what its
+     * devices' probes, and the probe it names, hand their trap receivers:
+     * which probes those are takes reads to tell, and such writes are rare,
+     * so every probe's users are read again at its next ask
+     * (SnmpTrapReceiverUsersGeneration, #12308). Never throws.
+     */
+    if (
+      updatedItemIds.length > 0 &&
+      SnmpTrapReceiverUsersGeneration.isSiteWrite(
+        Object.keys(onUpdate.updateBy.data || {}),
+      )
+    ) {
+      await SnmpTrapReceiverUsersGeneration.bumpEveryProbe();
+    }
+
     /*
      * Editing the rollup POLICY (or its threshold) changes what the site's
      * existing devices add up to, without touching a device or the tree. The
@@ -2152,6 +2176,11 @@ export class Service extends ProjectReferencesService<Model> {
     onDelete: OnDelete<Model>,
     itemIdsBeforeDelete: Array<ObjectID>,
   ): Promise<OnDelete<Model>> {
+    // A site gone takes its default credential profile from every probe that had it (#12308).
+    if (itemIdsBeforeDelete.length > 0) {
+      await SnmpTrapReceiverUsersGeneration.bumpEveryProbe();
+    }
+
     const carryForward: DeleteCarryForward | null =
       (onDelete.carryForward as DeleteCarryForward | null) || null;
 

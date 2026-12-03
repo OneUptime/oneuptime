@@ -10,6 +10,8 @@ import DnsResolutionCache from "../../../../Server/Utils/Monitor/DnsResolutionCa
 import SnmpTrapReceiverUsers, {
   MAX_TRAP_RECEIVER_DEVICES,
   MAX_TRAP_RECEIVER_SITES,
+  SNMP_TRAP_RECEIVER_DNS_USERS_KEPT_FOR_MS,
+  SNMP_TRAP_RECEIVER_USERS_KEPT_FOR_MS,
 } from "../../../../Server/Utils/Monitor/SnmpTrapReceiverUsers";
 import {
   FLEET_ACME_EDGE_SWITCH,
@@ -24,6 +26,8 @@ import NetworkDeviceHydrationUtil, {
   SnmpConnectionCredentials,
 } from "../../../../Server/Utils/Monitor/NetworkDeviceHydrationUtil";
 import NetworkDeviceService from "../../../../Server/Services/NetworkDeviceService";
+import SnmpTrapReceiverUsersGeneration from "../../../../Server/Utils/Monitor/SnmpTrapReceiverUsersGeneration";
+import { SnmpTrapReceiverUsersRead } from "../../../../Server/Utils/Monitor/SnmpTrapReceiverUsersCache";
 import NetworkSiteService from "../../../../Server/Services/NetworkSiteService";
 import NetworkSnmpCredentialProfileService from "../../../../Server/Services/NetworkSnmpCredentialProfileService";
 import NetworkDevice from "../../../../Models/DatabaseModels/NetworkDevice";
@@ -502,6 +506,85 @@ describe("getUsersForProbe", () => {
 });
 
 /*
+ * How long a read of a probe's users may answer its asks while nothing it
+ * was read from changes (#12308): what no write tells - a DNS name's answer,
+ * a project no longer served - is read again after it.
+ */
+describe("readUsersForProbe", () => {
+  test("a probe whose devices are all at their addresses keeps its read for an hour", async () => {
+    mockLookups({
+      devices: [device({ ...V3_COLUMNS, hostname: "10.20.0.70" })],
+    });
+
+    const read: SnmpTrapReceiverUsersRead =
+      await SnmpTrapReceiverUsers.readUsersForProbe(PROBE);
+
+    expect(SNMP_TRAP_RECEIVER_USERS_KEPT_FOR_MS).toBe(60 * 60 * 1000);
+    expect(read.keepForMs).toBe(SNMP_TRAP_RECEIVER_USERS_KEPT_FOR_MS);
+    expect(read.users).toEqual(
+      await SnmpTrapReceiverUsers.getUsersForProbe(PROBE),
+    );
+  });
+
+  test("a probe with no SNMPv3 device keeps its read for an hour too, and reads no device", async () => {
+    mockLookups({ devices: [] });
+    const findBy: ReturnType<typeof jest.spyOn> = jest.spyOn(
+      NetworkDeviceService,
+      "findBy",
+    );
+
+    expect(await SnmpTrapReceiverUsers.readUsersForProbe(PROBE)).toEqual({
+      users: [],
+      keepForMs: SNMP_TRAP_RECEIVER_USERS_KEPT_FOR_MS,
+    });
+    expect(findBy).not.toHaveBeenCalled();
+  });
+
+  test("a probe with a device added by its DNS name keeps it five minutes: the name's answer is looked up again that often", async () => {
+    answers["dns-named.acme.example"] = ["10.20.0.71"];
+    mockLookups({
+      devices: [
+        device({ ...V3_COLUMNS, hostname: "dns-named.acme.example" }),
+        device({ ...V3_COLUMNS, hostname: "10.20.0.72" }),
+      ],
+    });
+
+    const read: SnmpTrapReceiverUsersRead =
+      await SnmpTrapReceiverUsers.readUsersForProbe(PROBE);
+
+    expect(SNMP_TRAP_RECEIVER_DNS_USERS_KEPT_FOR_MS).toBe(5 * 60 * 1000);
+    expect(read.keepForMs).toBe(SNMP_TRAP_RECEIVER_DNS_USERS_KEPT_FOR_MS);
+  });
+
+  test("so is one whose DNS name gave no answer yet: it is asked again soon", async () => {
+    mockLookups({
+      devices: [device({ ...V3_COLUMNS, hostname: "unanswered.acme.example" })],
+    });
+
+    expect(
+      (await SnmpTrapReceiverUsers.readUsersForProbe(PROBE)).keepForMs,
+    ).toBe(SNMP_TRAP_RECEIVER_DNS_USERS_KEPT_FOR_MS);
+  });
+
+  test("a DNS-named device that carries no SNMPv3 user is no reason to read sooner", async () => {
+    mockLookups({
+      devices: [
+        device({
+          ...V3_COLUMNS,
+          snmpV3Username: null,
+          hostname: "no-user.acme.example",
+        }),
+        device({ ...V3_COLUMNS, hostname: "10.20.0.73" }),
+      ],
+    });
+
+    expect(
+      (await SnmpTrapReceiverUsers.readUsersForProbe(PROBE)).keepForMs,
+    ).toBe(SNMP_TRAP_RECEIVER_USERS_KEPT_FOR_MS);
+  });
+});
+
+/*
  * What POST /probe/snmp-trap/receiver hands a probe's replicas, which all
  * ask at once: one getUsersForProbe for all of them
  * (SnmpTrapReceiverUsersCache holds the sharing itself).
@@ -585,6 +668,70 @@ describe("getSharedUsersForProbe", () => {
         heldBy: expect.any(Object),
       },
     ]);
+    expect(findIds).toHaveBeenCalledTimes(2);
+  });
+
+  /*
+   * Under the probe's generation (#12308): a probe that asks every thirty
+   * seconds while nothing changed is answered from one read.
+   */
+  test("while the probe's generation stands, an ask ten minutes on is answered from the read before it", async () => {
+    const findIds: ReturnType<typeof jest.spyOn> = mockLookups({
+      devices: [device({ ...V3_COLUMNS, hostname: SHARED_DEVICE_ADDRESS })],
+    });
+    const startedAt: number = Date.now();
+    jest
+      .spyOn(SnmpTrapReceiverUsersGeneration, "get")
+      .mockResolvedValue("generation-1" as never);
+    const clock: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(Date, "now")
+      .mockReturnValue(startedAt);
+
+    const first: ReadonlyArray<SnmpTrapReceiverUser> =
+      await SnmpTrapReceiverUsers.getSharedUsersForProbe(PROBE);
+
+    clock.mockReturnValue(startedAt + 10 * 60 * 1000);
+    expect(await SnmpTrapReceiverUsers.getSharedUsersForProbe(PROBE)).toBe(
+      first,
+    );
+    expect(findIds).toHaveBeenCalledTimes(1);
+  });
+
+  test("a new generation of the probe's users is read again at its next ask", async () => {
+    const findIds: ReturnType<typeof jest.spyOn> = mockLookups({
+      devices: [device({ ...V3_COLUMNS, hostname: SHARED_DEVICE_ADDRESS })],
+    });
+    const generation: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(SnmpTrapReceiverUsersGeneration, "get")
+      .mockResolvedValue("generation-1" as never);
+
+    await SnmpTrapReceiverUsers.getSharedUsersForProbe(PROBE);
+    generation.mockResolvedValue("generation-2" as never);
+    await SnmpTrapReceiverUsers.getSharedUsersForProbe(PROBE);
+
+    expect(findIds).toHaveBeenCalledTimes(2);
+    expect(generation).toHaveBeenCalledWith(PROBE);
+  });
+
+  test("with no generation to trust, a read answers for twenty seconds only", async () => {
+    const findIds: ReturnType<typeof jest.spyOn> = mockLookups({
+      devices: [device({ ...V3_COLUMNS, hostname: SHARED_DEVICE_ADDRESS })],
+    });
+    const startedAt: number = Date.now();
+    jest
+      .spyOn(SnmpTrapReceiverUsersGeneration, "get")
+      .mockResolvedValue(null as never);
+    const clock: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(Date, "now")
+      .mockReturnValue(startedAt);
+
+    await SnmpTrapReceiverUsers.getSharedUsersForProbe(PROBE);
+    clock.mockReturnValue(startedAt + 19 * 1000);
+    await SnmpTrapReceiverUsers.getSharedUsersForProbe(PROBE);
+    expect(findIds).toHaveBeenCalledTimes(1);
+
+    clock.mockReturnValue(startedAt + 20 * 1000);
+    await SnmpTrapReceiverUsers.getSharedUsersForProbe(PROBE);
     expect(findIds).toHaveBeenCalledTimes(2);
   });
 
