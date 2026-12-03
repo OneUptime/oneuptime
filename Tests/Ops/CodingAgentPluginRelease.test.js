@@ -97,6 +97,69 @@ function stepsUsing(definition, action) {
   });
 }
 
+function copyDirectFiles(sourceDirectory, destinationDirectory) {
+  fs.mkdirSync(destinationDirectory, { recursive: true });
+  for (const entry of fs.readdirSync(sourceDirectory, {
+    withFileTypes: true,
+  })) {
+    if (entry.isFile() && entry.name !== ".git") {
+      fs.copyFileSync(
+        path.join(sourceDirectory, entry.name),
+        path.join(destinationDirectory, entry.name),
+      );
+    }
+  }
+}
+
+/*
+ * Materializes a directory holding only what actions/checkout@v4's
+ * sparse-checkout checks out from REPO_ROOT, so the publish and build scripts
+ * are exercised against the working tree without missing a file the job left
+ * out.
+ */
+function materializeSparseCheckout(destination, entries, coneMode) {
+  fs.mkdirSync(destination, { recursive: true });
+
+  if (coneMode) {
+    copyDirectFiles(REPO_ROOT, destination);
+  }
+
+  for (const entry of entries) {
+    const normalized = entry.replace(/^\/+|\/+$/g, "");
+    const source = path.join(REPO_ROOT, normalized);
+    const stat = fs.statSync(source);
+
+    if (coneMode) {
+      expect({ entry, isDirectory: stat.isDirectory() }).toEqual({
+        entry,
+        isDirectory: true,
+      });
+
+      let ancestor = path.dirname(normalized);
+      while (ancestor !== "." && ancestor !== "") {
+        copyDirectFiles(
+          path.join(REPO_ROOT, ancestor),
+          path.join(destination, ancestor),
+        );
+        ancestor = path.dirname(ancestor);
+      }
+    }
+
+    const target = path.join(destination, normalized);
+    if (stat.isDirectory()) {
+      fs.cpSync(source, target, {
+        recursive: true,
+        filter: (file) => {
+          return path.basename(file) !== "node_modules";
+        },
+      });
+    } else {
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.copyFileSync(source, target);
+    }
+  }
+}
+
 describe(`${RELEASE}: ${JOB}`, () => {
   const steps = job.steps;
   const check = steps[0];
@@ -175,6 +238,91 @@ describe(`${RELEASE}: ${JOB}`, () => {
           return step.name || step.uses;
         }),
     ).toEqual([]);
+  });
+
+  test("sparse-checkout covers every file the publish and build scripts read", () => {
+    const checkout = stepsUsing(job, "actions/checkout")[0];
+    const checkoutWith = checkout.with || {};
+    const sparsePaths = String(checkoutWith["sparse-checkout"] || "")
+      .trim()
+      .split("\n")
+      .map((line) => {
+        return line.trim();
+      })
+      .filter(Boolean);
+    const coneMode = checkoutWith["sparse-checkout-cone-mode"] !== false;
+
+    expect(sparsePaths.length).toBeGreaterThan(0);
+
+    const work = fs.mkdtempSync(path.join(os.tmpdir(), "plugin-sparse-"));
+    try {
+      const sparseRoot = path.join(work, "repo");
+      const repository = path.join(work, "oneuptime-agent-plugin.git");
+      const fullOutput = path.join(work, "full-build", "oneuptime");
+
+      materializeSparseCheckout(sparseRoot, sparsePaths, coneMode);
+
+      expect(
+        run(
+          "git",
+          ["init", "--quiet", "--bare", "--initial-branch=main", repository],
+          { env: { ...process.env, ...ISOLATED_GIT } },
+        ).status,
+      ).toBe(0);
+
+      const published = run("bash", [SCRIPT], {
+        cwd: sparseRoot,
+        env: {
+          ...process.env,
+          ...ISOLATED_GIT,
+          PACKAGE_VERSION: "1.2.3",
+          [SECRET]: "deploy key",
+          CODING_AGENT_PLUGIN_REPOSITORY: repository,
+        },
+      });
+
+      expect({ status: published.status, stderr: published.stderr }).toEqual({
+        status: 0,
+        stderr: "",
+      });
+
+      expect(
+        run(process.execPath, [
+          path.join(REPO_ROOT, BUILD),
+          "--version",
+          "1.2.3",
+          fullOutput,
+        ]).status,
+      ).toBe(0);
+
+      const publishedFiles = run(
+        "git",
+        ["--git-dir", repository, "ls-tree", "-r", "--name-only", "main"],
+        { env: { ...process.env, ...ISOLATED_GIT } },
+      )
+        .stdout.trim()
+        .split("\n")
+        .sort();
+
+      const listFiles = (directory) => {
+        return fs
+          .readdirSync(directory, { withFileTypes: true })
+          .flatMap((entry) => {
+            const full = path.join(directory, entry.name);
+            return entry.isDirectory() ? listFiles(full) : [full];
+          });
+      };
+      const expectedFiles = listFiles(fullOutput)
+        .map((file) => {
+          return path.relative(fullOutput, file).split(path.sep).join("/");
+        })
+        .sort();
+
+      expect(publishedFiles).toEqual(expectedFiles);
+      expect(publishedFiles).toContain("assets/antigravity-logo.svg");
+    } finally {
+      fs.rmSync(work, { recursive: true, force: true });
+    }
   });
 
   test("runs the script with the release's version and the key, and nothing else", () => {
