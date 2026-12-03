@@ -34,6 +34,8 @@
  * stay however old they are (DatabaseService.getRowsPurgedByAge).
  */
 
+import { NO_BREAK_SPACE } from "../NoBreakSpaces";
+
 // The two kinds of log a server's master admin keeps for a length of their own.
 export enum LogRetentionKind {
   NotificationLogs = "NotificationLogs",
@@ -208,7 +210,8 @@ export function getLogRetentionProblem(
     return null;
   }
 
-  return `Pick how long ${policy.noun} are kept: ${getChoicesText(policy)} days, or leave it empty to keep every one.`;
+  // The last choice and its unit stay on one line (Docs/ux/README.md#numbers-dates-and-plurals).
+  return `Pick how long ${policy.noun} are kept: ${getChoicesText(policy)}${NO_BREAK_SPACE}days, or leave it empty to keep every one.`;
 }
 
 /*

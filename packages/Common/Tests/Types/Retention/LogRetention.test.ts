@@ -215,10 +215,10 @@ describe("what a write may store", () => {
 
   test("a number that is no choice is refused, naming the choices", () => {
     expect(getLogRetentionProblem(NOTIFICATION_LOG_RETENTION, 45)).toBe(
-      "Pick how long notification logs are kept: 7, 14, 30, 60, 90, 180 or 365 days, or leave it empty to keep every one.",
+      "Pick how long notification logs are kept: 7, 14, 30, 60, 90, 180 or 365\u00A0days, or leave it empty to keep every one.",
     );
     expect(getLogRetentionProblem(RUN_LOG_RETENTION, 30)).toBe(
-      "Pick how long run logs are kept: 90, 180, 365, 730 or 1095 days, or leave it empty to keep every one.",
+      "Pick how long run logs are kept: 90, 180, 365, 730 or 1095\u00A0days, or leave it empty to keep every one.",
     );
     // A notification log length is no run log length.
     expect(getLogRetentionProblem(RUN_LOG_RETENTION, 7)).not.toBeNull();
