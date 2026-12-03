@@ -643,6 +643,33 @@ describe("a holiday typed in", () => {
     expect(error.message).toBe(HOLIDAYS_PER_CALENDAR_LIMIT_MESSAGE);
   });
 
+  test("named by its calendar's relation alone, as a form posts it, is held to that calendar's limit too", async () => {
+    holidays = useInMemoryTable(
+      HolidayService,
+      Array.from({ length: HOLIDAYS_PER_CALENDAR }).map(
+        (_value: unknown, index: number): StoredRow => {
+          return storedHoliday({
+            _id: `62000000-0000-4000-8000-${String(index + 1000).padStart(12, "0")}`,
+          });
+        },
+      ),
+    );
+
+    const calendar: HolidayCalendar = new HolidayCalendar();
+    calendar.id = new ObjectID(CALENDAR_ID);
+
+    const holiday: Holiday = newHoliday();
+    holiday.holidayCalendarId = undefined;
+    holiday.holidayCalendar = calendar;
+
+    const error: Error = await refusalOf(
+      HolidayService.create({ data: holiday, props: member() }),
+    );
+
+    expect(error.message).toBe(HOLIDAYS_PER_CALENDAR_LIMIT_MESSAGE);
+    expect(holidays.inserts).toHaveLength(0);
+  });
+
   test("a new last day is checked against its first", async () => {
     const error: Error = await refusalOf(
       HolidayService.updateOneById({

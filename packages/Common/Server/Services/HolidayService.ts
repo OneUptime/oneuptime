@@ -4,6 +4,7 @@ import { OnCreate, OnDelete, OnUpdate } from "../Types/Database/Hooks";
 import QueryHelper from "../Types/Database/QueryHelper";
 import UpdateBy from "../Types/Database/UpdateBy";
 import { OnCallRuleHolidays } from "../Utils/OnCall/OnCallRulePagingHold";
+import RelationIdUtil from "../Utils/Database/RelationIdUtil";
 import logger from "../Utils/Logger";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import OnCallDutyPolicyScheduleService from "./OnCallDutyPolicyScheduleService";
@@ -50,6 +51,12 @@ import { EntityManager } from "typeorm";
 // Holidays a statement writes at once.
 export const HOLIDAY_INSERT_CHUNK_SIZE: number = 500;
 
+// The two names a write can give a holiday's calendar by, the ID column first.
+const HOLIDAY_CALENDAR_KEYS: Array<string> = [
+  "holidayCalendarId",
+  "holidayCalendar",
+];
+
 export const DELETE_LINK_HOLIDAYS_OF_CALENDAR_SQL: string = `DELETE FROM "Holiday" WHERE "holidayCalendarId" = $1 AND "isFromCalendarLink" = true`;
 
 export const INSERT_LINK_HOLIDAYS_SQL: string = `INSERT INTO "Holiday" ("projectId", "holidayCalendarId", "name", "startsOn", "endsOn", "isFromCalendarLink", "version") SELECT $1::uuid, $2::uuid, "holiday"."name", "holiday"."startsOn", "holiday"."endsOn", true, 1 FROM unnest($3::text[], $4::text[], $5::text[]) AS "holiday"("name", "startsOn", "endsOn")`;
@@ -91,10 +98,20 @@ export class Service extends ProjectReferencesService<Model> {
     createBy.data.startsOn = startsOn as string;
     createBy.data.endsOn = endsOn as string;
 
-    if (createBy.data.holidayCalendarId) {
+    /*
+     * The calendar under either of its names - a form posts the relation,
+     * server code the ID column - left in the ID column for the hooks after.
+     */
+    const calendarId: ObjectID | null = RelationIdUtil.readIntoIdColumn(
+      createBy.data as unknown as Record<string, unknown>,
+      HOLIDAY_CALENDAR_KEYS,
+      "Holiday Calendar",
+    );
+
+    if (calendarId) {
       const typedIn: PositiveNumber = await this.countBy({
         query: {
-          holidayCalendarId: createBy.data.holidayCalendarId,
+          holidayCalendarId: calendarId,
           isFromCalendarLink: false,
         },
         props: {
@@ -115,8 +132,13 @@ export class Service extends ProjectReferencesService<Model> {
     onCreate: OnCreate<Model>,
     createdItem: Model,
   ): Promise<Model> {
-    const calendarId: ObjectID | undefined =
-      createdItem.holidayCalendarId || onCreate.createBy.data.holidayCalendarId;
+    const calendarId: ObjectID | null =
+      createdItem.holidayCalendarId ||
+      RelationIdUtil.readConsistent(
+        onCreate.createBy.data as unknown as Record<string, unknown>,
+        HOLIDAY_CALENDAR_KEYS,
+        "Holiday Calendar",
+      );
 
     if (calendarId) {
       await this.tellCalendarsChanged({
