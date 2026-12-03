@@ -377,6 +377,16 @@ const DECIDED: Readonly<Record<string, Readonly<Record<string, Why>>>> = {
      */
     "Service.recordShares GlobalProbeSnmpTrapReport": Why.Reported,
   },
+  /*
+   * The holidays a holiday calendar's link holds (#12639), as each read of
+   * it finds them: replaced whole by what the calendar's own iCal link
+   * reports, or let go with the link - whose removal the calendar's update
+   * records. Nobody typed them; the holidays typed in are written through
+   * the hooks.
+   */
+  "packages/Common/Server/Services/HolidayService.ts": {
+    "(module) Holiday": Why.Reported,
+  },
   "packages/Common/Server/Services/HostService.ts": {
     "Service.attachLabels Host": Why.Reported,
   },
@@ -882,6 +892,10 @@ const DECIDED: Readonly<Record<string, Readonly<Record<string, Why>>>> = {
   "packages/Common/Server/Utils/OnCall/FirstPagedAt.ts": {
     "(module) Alert": Why.Bookkeeping,
     "(module) Incident": Why.Bookkeeping,
+  },
+  // What the last read of a holiday calendar's link found, or why it failed (#12639).
+  "packages/Common/Server/Utils/OnCall/HolidayCalendarRefresher.ts": {
+    "HolidayCalendarRefresher.readCalendar HolidayCalendar": Why.Reported,
   },
   "packages/Common/Server/Utils/OnCall/ScheduleLayersSave.ts": {
     "ScheduleLayersSave.insertLayerUsers OnCallDutyPolicyScheduleLayerUser":
