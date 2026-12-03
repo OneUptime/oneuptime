@@ -1238,8 +1238,17 @@ describe("Infrastructure AI Agents docs", (): void => {
         "DEFAULT_HEARTBEAT_INTERVAL_MS: number = 30_000",
       );
       expect(config).toContain("DEFAULT_POLL_INTERVAL_MS: number = 3_000");
+      expect(config).toContain("DEFAULT_CLAIM_WAIT_SECONDS: number = 25");
+      expect(
+        readRepoFile(
+          "packages/Common/Server/Utils/Runner/AgentClaimLongPoll.ts",
+        ),
+      ).toContain("MAX_AGENT_CLAIM_WAIT_SECONDS: number = 25");
       expect(flat).toContain("heartbeats every 30 seconds");
-      expect(flat).toContain("asks for work every 3 seconds");
+      expect(flat).toContain(
+        "asks for work and waits for it (OneUptime holds each request up to 25 seconds",
+      );
+      expect(flat).toContain("or asks every 3 seconds)");
 
       // The server's brakes, read from where they are defined.
       const serverConstants: Array<[string, string, string]> = [

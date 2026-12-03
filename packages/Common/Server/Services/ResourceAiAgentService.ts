@@ -46,6 +46,8 @@ import QueryHelper from "../Types/Database/QueryHelper";
 import Select from "../Types/Database/Select";
 import logger from "../Utils/Logger";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
+import Redis, { ClientType } from "../Infrastructure/Redis";
+import { OnDelete, OnUpdate } from "../Types/Database/Hooks";
 import { Amber500, Blue500, Green500 } from "../../Types/BrandColors";
 import Color from "../../Types/Color";
 import ColumnLength from "../../Types/Database/ColumnLength";
@@ -817,6 +819,39 @@ interface DatabaseEndpointIdentity {
 const UNMATCHABLE_KEY_HASH: string = "0".repeat(64);
 
 /*
+ * How long an authenticated agent is kept in Valkey, so its next requests
+ * (a claim, a heartbeat every 30 seconds) skip the Postgres read (#12448),
+ * as the Kubernetes AI agent's do (KubernetesAiAgentService). Every write
+ * that changes what authenticate answers drops the entry: the hooks
+ * (onUpdateSuccess, onDeleteSuccess) and, after a hook-free write,
+ * invalidateAuthCache. A row with a refusal its agent has not answered yet
+ * is never kept, so the next request still answers it.
+ */
+export const RESOURCE_AI_AGENT_AUTH_CACHE_TTL_SECONDS: number = 30;
+
+// An authenticated agent as the cache keeps it: its row, and its key hash.
+interface CachedResourceAiAgentAuthEntry {
+  keyHash: string;
+  agent: {
+    _id: string;
+    createdAt?: string | undefined;
+    updatedAt?: string | undefined;
+    projectId?: string | undefined;
+    resourceType?: string | undefined;
+    resourceId?: string | undefined;
+    resourceIdentifier?: string | undefined;
+    agentVersion?: string | undefined;
+    posture?: JSONObject | undefined;
+    lastAliveAt?: string | undefined;
+    connectionStatus?: string | undefined;
+    lastRegisteredAt?: string | undefined;
+    registeredWithIngestionKeyId?: string | undefined;
+    lastRefusedRegistrationAt?: string | undefined;
+    lastRefusedRegistrationReason?: string | undefined;
+  };
+}
+
+/*
  * The resource AI agent of one infrastructure resource (see the model): its
  * identity, and everything the server does about it.
  *
@@ -839,6 +874,56 @@ export class Service extends DatabaseService<Model> {
 
   public constructor() {
     super(Model);
+  }
+
+  public static getAuthCacheKey(agentId: string): string {
+    return `resource-ai-agent:auth:${agentId}`;
+  }
+
+  public static async invalidateAuthCache(
+    agentId: ObjectID | string,
+  ): Promise<void> {
+    if (!Redis.isConnected()) {
+      return;
+    }
+
+    const client: ClientType | null = Redis.getClient();
+
+    if (!client) {
+      return;
+    }
+
+    try {
+      await client.del(Service.getAuthCacheKey(agentId.toString()));
+    } catch (err) {
+      logger.debug(
+        `ResourceAiAgentService auth cache invalidation skipped: ${String(err)}`,
+      );
+    }
+  }
+
+  @CaptureSpan()
+  protected override async onUpdateSuccess(
+    onUpdate: OnUpdate<Model>,
+    updatedItemIds: Array<ObjectID>,
+  ): Promise<OnUpdate<Model>> {
+    for (const id of updatedItemIds) {
+      await Service.invalidateAuthCache(id);
+    }
+
+    return await super.onUpdateSuccess(onUpdate, updatedItemIds);
+  }
+
+  @CaptureSpan()
+  protected override async onDeleteSuccess(
+    onDelete: OnDelete<Model>,
+    itemIdsBeforeDelete: Array<ObjectID>,
+  ): Promise<OnDelete<Model>> {
+    for (const id of itemIdsBeforeDelete) {
+      await Service.invalidateAuthCache(id);
+    }
+
+    return await super.onDeleteSuccess(onDelete, itemIdsBeforeDelete);
   }
 
   /*
@@ -2722,6 +2807,8 @@ export class Service extends DatabaseService<Model> {
           lastRefusedRegistrationReason: data.reason,
         },
       });
+      // The agent's next request must see the refusal, to answer it.
+      await Service.invalidateAuthCache(data.agentId);
     } catch (error) {
       logger.error(
         `ResourceAiAgent: could not record a refused registration on agent ${data.agentId.toString()}: ${error}`,
@@ -2914,15 +3001,25 @@ export class Service extends DatabaseService<Model> {
       return null;
     }
 
+    const cached: Model | null = await Service.readCachedAgent({
+      agentId,
+      agentKey: data.agentKey,
+    });
+
+    if (cached) {
+      return cached;
+    }
+
     const agent: Model | null = await this.findOneBy({
       query: { _id: agentId },
       select: { ...RESOURCE_AI_AGENT_SELECT_WITHOUT_KEY, keyHash: true },
       props: { isRoot: true },
     });
 
+    const storedKeyHash: string | undefined = agent?.keyHash;
     const matches: boolean = Service.doesKeyMatchHash(
       data.agentKey,
-      agent?.keyHash || UNMATCHABLE_KEY_HASH,
+      storedKeyHash || UNMATCHABLE_KEY_HASH,
     );
 
     if (!agent || !matches) {
@@ -2933,7 +3030,169 @@ export class Service extends DatabaseService<Model> {
 
     await this.answerRefusedRegistration(agent);
 
+    // Not while a refusal is unanswered: the next request must answer it.
+    if (storedKeyHash && !this.getUnansweredRefusalSince(agent)) {
+      await Service.cacheAgent({ agentId, keyHash: storedKeyHash, agent });
+    }
+
     return agent;
+  }
+
+  /*
+   * The agent authenticate answered last for this id, when the key matches
+   * the cached hash; null on a miss, another key, or a cache that cannot be
+   * read (the caller then reads Postgres).
+   */
+  private static async readCachedAgent(data: {
+    agentId: string;
+    agentKey: string;
+  }): Promise<Model | null> {
+    if (!Redis.isConnected()) {
+      return null;
+    }
+
+    const client: ClientType | null = Redis.getClient();
+
+    if (!client) {
+      return null;
+    }
+
+    try {
+      const rawCached: string | null = await client.get(
+        Service.getAuthCacheKey(data.agentId),
+      );
+
+      if (!rawCached) {
+        return null;
+      }
+
+      const parsed: CachedResourceAiAgentAuthEntry = JSON.parse(
+        rawCached,
+      ) as CachedResourceAiAgentAuthEntry;
+
+      if (
+        !parsed ||
+        !parsed.agent ||
+        !Service.doesKeyMatchHash(data.agentKey, parsed.keyHash)
+      ) {
+        return null;
+      }
+
+      const cached: CachedResourceAiAgentAuthEntry["agent"] = parsed.agent;
+      const agent: Model = new Model();
+      agent._id = cached._id;
+
+      if (cached.createdAt) {
+        agent.createdAt = new Date(cached.createdAt);
+      }
+      if (cached.updatedAt) {
+        agent.updatedAt = new Date(cached.updatedAt);
+      }
+      if (cached.projectId) {
+        agent.projectId = new ObjectID(cached.projectId);
+      }
+      if (cached.resourceType !== undefined) {
+        agent.resourceType = cached.resourceType as AiResourceType;
+      }
+      if (cached.resourceId) {
+        agent.resourceId = new ObjectID(cached.resourceId);
+      }
+      if (cached.resourceIdentifier !== undefined) {
+        agent.resourceIdentifier = cached.resourceIdentifier;
+      }
+      if (cached.agentVersion !== undefined) {
+        agent.agentVersion = cached.agentVersion;
+      }
+      if (cached.posture !== undefined) {
+        agent.posture = cached.posture;
+      }
+      if (cached.lastAliveAt) {
+        agent.lastAliveAt = new Date(cached.lastAliveAt);
+      }
+      if (cached.connectionStatus !== undefined) {
+        agent.connectionStatus =
+          cached.connectionStatus as ResourceAiAgentConnectionStatus;
+      }
+      if (cached.lastRegisteredAt) {
+        agent.lastRegisteredAt = new Date(cached.lastRegisteredAt);
+      }
+      if (cached.registeredWithIngestionKeyId) {
+        agent.registeredWithIngestionKeyId = new ObjectID(
+          cached.registeredWithIngestionKeyId,
+        );
+      }
+      if (cached.lastRefusedRegistrationAt) {
+        agent.lastRefusedRegistrationAt = new Date(
+          cached.lastRefusedRegistrationAt,
+        );
+      }
+      if (cached.lastRefusedRegistrationReason !== undefined) {
+        agent.lastRefusedRegistrationReason =
+          cached.lastRefusedRegistrationReason as ResourceAiAgentRegistrationRefusalReason;
+      }
+
+      return agent;
+    } catch (err) {
+      logger.debug(
+        `ResourceAiAgentService auth cache read skipped: ${String(err)}`,
+      );
+      return null;
+    }
+  }
+
+  // Keep an authenticated agent for RESOURCE_AI_AGENT_AUTH_CACHE_TTL_SECONDS.
+  private static async cacheAgent(data: {
+    agentId: string;
+    keyHash: string;
+    agent: Model;
+  }): Promise<void> {
+    if (!Redis.isConnected()) {
+      return;
+    }
+
+    const client: ClientType | null = Redis.getClient();
+
+    if (!client) {
+      return;
+    }
+
+    const { agent } = data;
+
+    try {
+      const entry: CachedResourceAiAgentAuthEntry = {
+        keyHash: data.keyHash,
+        agent: {
+          _id: agent._id?.toString() || data.agentId,
+          createdAt: toIsoString(agent.createdAt) || undefined,
+          updatedAt: toIsoString(agent.updatedAt) || undefined,
+          projectId: agent.projectId?.toString(),
+          resourceType: agent.resourceType,
+          resourceId: agent.resourceId?.toString(),
+          resourceIdentifier: agent.resourceIdentifier,
+          agentVersion: agent.agentVersion,
+          posture: agent.posture,
+          lastAliveAt: toIsoString(agent.lastAliveAt) || undefined,
+          connectionStatus: agent.connectionStatus,
+          lastRegisteredAt: toIsoString(agent.lastRegisteredAt) || undefined,
+          registeredWithIngestionKeyId:
+            agent.registeredWithIngestionKeyId?.toString(),
+          lastRefusedRegistrationAt:
+            toIsoString(agent.lastRefusedRegistrationAt) || undefined,
+          lastRefusedRegistrationReason: agent.lastRefusedRegistrationReason,
+        },
+      };
+
+      await client.set(
+        Service.getAuthCacheKey(data.agentId),
+        JSON.stringify(entry),
+        "EX",
+        RESOURCE_AI_AGENT_AUTH_CACHE_TTL_SECONDS,
+      );
+    } catch (err) {
+      logger.debug(
+        `ResourceAiAgentService auth cache write skipped: ${String(err)}`,
+      );
+    }
   }
 
   /*
@@ -3086,6 +3345,14 @@ export class Service extends DatabaseService<Model> {
       id: agentId,
       data: update as never,
     });
+
+    /*
+     * The cached row (authenticate) read the agent as gone, or holds the
+     * posture this heartbeat replaced: the next request reads it again.
+     */
+    if (isComingBack || posture) {
+      await Service.invalidateAuthCache(agentId);
+    }
 
     if (isComingBack && data.agent.projectId && data.agent.resourceId) {
       this.decideAgainOnceConnected({
@@ -3276,6 +3543,7 @@ export class Service extends DatabaseService<Model> {
       id: data.resourceAiAgentId,
       data: { connectionStatus: "disconnected" },
     });
+    await Service.invalidateAuthCache(data.resourceAiAgentId);
   }
 
   /*

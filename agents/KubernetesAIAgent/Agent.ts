@@ -244,6 +244,7 @@ export default class KubernetesAiAgent {
       executor: this.executor,
       status: this.status,
       pollIntervalMs: this.config.pollIntervalMs,
+      claimWaitSeconds: this.config.claimWaitSeconds,
       timings: this.options.jobTimings,
       sleep: this.options.sleep,
     });

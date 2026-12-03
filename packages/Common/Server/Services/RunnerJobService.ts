@@ -275,6 +275,39 @@ const PUBSUB_FALLBACK_POLL_INTERVAL_MS: number = 5_000;
 export const RUNNER_JOB_TERMINAL_CHANNEL: string = "runner-job:terminal";
 
 /*
+ * Published with a hint scope's name (getHintScopeName) whenever a job
+ * becomes pending for that scope (notifyPendingJobHint), so a claim waiting
+ * for work there (watchPendingJobs) looks again at once, on whichever
+ * server holds it (#12448). The same subscriber connection as
+ * RUNNER_JOB_TERMINAL_CHANNEL carries it: one per process, however many
+ * claims wait.
+ */
+export const RUNNER_JOB_PENDING_CHANNEL: string = "runner-job:pending";
+
+/*
+ * Without Pub/Sub (Valkey down), a waiting claim looks again this often
+ * instead: still fewer reads than the agents' old 3-second polling.
+ */
+export const PENDING_JOB_RECHECK_WITHOUT_PUBSUB_MS: number = 5_000;
+
+/*
+ * A claim's wait for work in one hint scope (watchPendingJobs). Created
+ * before the claim's first look, so a job enqueued between that look and
+ * the wait still wakes it.
+ */
+export interface PendingJobWatch {
+  /*
+   * Resolves true to look again: a job became pending for the scope since
+   * the watch began or since the last wait (or, without Pub/Sub, the
+   * recheck interval passed). False when the time is up, the signal aborts
+   * or the server is shutting down.
+   */
+  wait(timeoutMs: number, signal?: AbortSignal | undefined): Promise<boolean>;
+  // Stop watching. Always call it, once the claim is answered.
+  close(): void;
+}
+
+/*
  * Redis fast-path idle hints for Runner and AI-agent claim loops.
  *
  * When a claim query finds zero pending jobs for a target scope (an agent id
@@ -576,17 +609,29 @@ export class Service extends DatabaseService<Model> {
   private static readonly terminalWaiters: Map<string, Set<() => void>> =
     new Map<string, Set<() => void>>();
   private static shutdownRegistered: boolean = false;
+  // Hint scope name -> the waiting claims' wake-ups (watchPendingJobs).
+  private static readonly pendingJobWatchers: Map<string, Set<() => void>> =
+    new Map<string, Set<() => void>>();
+  // The server is shutting down: no claim waits any more.
+  private static pendingJobWatchesReleased: boolean = false;
+  private static pendingJobWatchShutdownRegistered: boolean = false;
 
   public constructor() {
     super(Model);
+  }
+
+  // The name a hint scope's keys and Pub/Sub messages carry.
+  public static getHintScopeName(scope: PendingJobHintScope): string {
+    return scope.kind === "global"
+      ? "global"
+      : `${scope.kind}:${scope.agentId}`;
   }
 
   public static getIdleHintKeys(scope: PendingJobHintScope): {
     idleKey: string;
     seqKey: string;
   } {
-    const suffix: string =
-      scope.kind === "global" ? "global" : `${scope.kind}:${scope.agentId}`;
+    const suffix: string = Service.getHintScopeName(scope);
 
     return {
       idleKey: `runner:idle:${suffix}`,
@@ -677,6 +722,12 @@ export class Service extends DatabaseService<Model> {
       pipeline.expire(seqKey, PENDING_HINT_SEQ_TTL_SECONDS);
       pipeline.del(idleKey);
       await pipeline.exec();
+
+      // After the idle key is gone: a woken claim must not read it.
+      await client.publish(
+        RUNNER_JOB_PENDING_CHANNEL,
+        Service.getHintScopeName(scope),
+      );
     } catch (err) {
       logger.debug(
         `RunnerJobService pending hint notify skipped: ${String(err)}`,
@@ -754,6 +805,23 @@ export class Service extends DatabaseService<Model> {
       return await Service.terminalSubscriberReady;
     }
 
+    /*
+     * A subscriber that lost its connection is replaced, not kept beside
+     * the new one: every waiting claim asks for the subscriber (#12448), so
+     * keeping it would leave one more connection open on each reconnect.
+     */
+    const staleSubscriber: ClientType | null = Service.terminalSubscriber;
+
+    if (staleSubscriber) {
+      Service.terminalSubscriber = null;
+
+      try {
+        staleSubscriber.disconnect();
+      } catch {
+        // ignore disconnect errors of a connection already lost
+      }
+    }
+
     Service.terminalSubscriberReady = (async (): Promise<boolean> => {
       let subscriber: ClientType | null = null;
 
@@ -773,6 +841,11 @@ export class Service extends DatabaseService<Model> {
         });
 
         subscriber.on("message", (channel: string, message: string) => {
+          if (channel === RUNNER_JOB_PENDING_CHANNEL) {
+            Service.wakePendingJobWatchers(message);
+            return;
+          }
+
           if (channel !== RUNNER_JOB_TERMINAL_CHANNEL) {
             return;
           }
@@ -798,6 +871,7 @@ export class Service extends DatabaseService<Model> {
         }
 
         await subscriber.subscribe(RUNNER_JOB_TERMINAL_CHANNEL);
+        await subscriber.subscribe(RUNNER_JOB_PENDING_CHANNEL);
         Service.terminalSubscriber = subscriber;
 
         if (!Service.shutdownRegistered) {
@@ -831,6 +905,176 @@ export class Service extends DatabaseService<Model> {
     })();
 
     return await Service.terminalSubscriberReady;
+  }
+
+  /*
+   * Wait for a job to become pending for an AI agent (or the Runner pool):
+   * the long poll of an agent's claim (AgentClaimLongPoll, #12448). Woken
+   * through RUNNER_JOB_PENDING_CHANNEL, on whichever server the job was
+   * enqueued; without Pub/Sub, the watch says to look again every
+   * PENDING_JOB_RECHECK_WITHOUT_PUBSUB_MS instead. When the server starts
+   * shutting down, every wait ends at once (releasePendingJobWatches), so
+   * the HTTP server is not held up by claims waiting for work.
+   */
+  public static async watchPendingJobs(
+    scope: PendingJobHintScope,
+  ): Promise<PendingJobWatch> {
+    Service.registerPendingJobWatchShutdown();
+
+    const isSubscribed: boolean =
+      !Service.pendingJobWatchesReleased &&
+      (await Service.ensureTerminalSubscriber());
+
+    const scopeName: string = Service.getHintScopeName(scope);
+    // A job became pending since the watch began, or since the last wait.
+    let isSignalled: boolean = false;
+    let wakeWaiting: (() => void) | null = null;
+
+    const onSignal: () => void = (): void => {
+      isSignalled = true;
+
+      if (wakeWaiting) {
+        wakeWaiting();
+      }
+    };
+
+    const watchers: Set<() => void> =
+      Service.pendingJobWatchers.get(scopeName) || new Set<() => void>();
+    watchers.add(onSignal);
+    Service.pendingJobWatchers.set(scopeName, watchers);
+
+    return {
+      wait: (
+        timeoutMs: number,
+        signal?: AbortSignal | undefined,
+      ): Promise<boolean> => {
+        return new Promise<boolean>((resolve: (value: boolean) => void) => {
+          if (Service.pendingJobWatchesReleased || signal?.aborted) {
+            resolve(false);
+            return;
+          }
+
+          if (isSignalled) {
+            isSignalled = false;
+            resolve(true);
+            return;
+          }
+
+          const waitMs: number = Math.max(0, timeoutMs);
+          // Without Pub/Sub, look again at the recheck interval.
+          const recheckMs: number | null =
+            !isSubscribed && waitMs > PENDING_JOB_RECHECK_WITHOUT_PUBSUB_MS
+              ? PENDING_JOB_RECHECK_WITHOUT_PUBSUB_MS
+              : null;
+          let isSettled: boolean = false;
+
+          const finish: (lookAgain: boolean) => void = (
+            lookAgain: boolean,
+          ): void => {
+            if (isSettled) {
+              return;
+            }
+
+            isSettled = true;
+            clearTimeout(timer);
+            signal?.removeEventListener("abort", onAbort);
+            wakeWaiting = null;
+
+            if (isSignalled) {
+              isSignalled = false;
+            }
+
+            resolve(lookAgain && !Service.pendingJobWatchesReleased);
+          };
+
+          const onAbort: () => void = (): void => {
+            finish(false);
+          };
+
+          const timer: ReturnType<typeof setTimeout> = setTimeout((): void => {
+            finish(recheckMs !== null);
+          }, recheckMs ?? waitMs);
+
+          signal?.addEventListener("abort", onAbort, { once: true });
+          wakeWaiting = (): void => {
+            finish(true);
+          };
+        });
+      },
+      close: (): void => {
+        const current: Set<() => void> | undefined =
+          Service.pendingJobWatchers.get(scopeName);
+
+        if (!current) {
+          return;
+        }
+
+        current.delete(onSignal);
+
+        if (current.size === 0) {
+          Service.pendingJobWatchers.delete(scopeName);
+        }
+      },
+    };
+  }
+
+  // A job became pending for this scope: every claim waiting there looks again.
+  public static wakePendingJobWatchers(scopeName: string): void {
+    const watchers: Set<() => void> | undefined =
+      Service.pendingJobWatchers.get(scopeName);
+
+    if (!watchers) {
+      return;
+    }
+
+    for (const wake of Array.from(watchers)) {
+      wake();
+    }
+  }
+
+  /*
+   * The server is shutting down: every claim waiting for work is answered
+   * now (with no job), and none waits from here on.
+   */
+  public static releasePendingJobWatches(): void {
+    Service.pendingJobWatchesReleased = true;
+
+    for (const watchers of Array.from(Service.pendingJobWatchers.values())) {
+      for (const wake of Array.from(watchers)) {
+        wake();
+      }
+    }
+  }
+
+  // The server is shutting down (releasePendingJobWatches): no claim waits.
+  public static arePendingJobWatchesReleased(): boolean {
+    return Service.pendingJobWatchesReleased;
+  }
+
+  // For tests: claims may wait again, as on a server that just started.
+  public static resetPendingJobWatchesForTests(): void {
+    Service.pendingJobWatchesReleased = false;
+    Service.pendingJobWatchers.clear();
+  }
+
+  /*
+   * With the HTTP server, the first tier of a shutdown: its close waits for
+   * the requests in flight, and a claim would otherwise hold it for as long
+   * as it waits for work.
+   */
+  private static registerPendingJobWatchShutdown(): void {
+    if (Service.pendingJobWatchShutdownRegistered) {
+      return;
+    }
+
+    Service.pendingJobWatchShutdownRegistered = true;
+    GracefulShutdown.registerHandler(
+      "RunnerJobService.pendingJobWatches",
+      ShutdownPriority.HttpServer,
+      async (): Promise<void> => {
+        Service.releasePendingJobWatches();
+      },
+    );
   }
 
   public static async disconnectTerminalSubscriber(): Promise<void> {

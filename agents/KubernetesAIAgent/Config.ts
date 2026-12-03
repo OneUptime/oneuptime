@@ -37,12 +37,28 @@ export const CLUSTER_NAME_ENV: string = "ONEUPTIME_KUBERNETES_CLUSTER_NAME";
 export const CHART_VERSION_ENV: string =
   "ONEUPTIME_KUBERNETES_AGENT_CHART_VERSION";
 export const POLL_INTERVAL_ENV: string = "ONEUPTIME_AI_AGENT_POLL_INTERVAL_MS";
+/*
+ * How long a claim may wait at OneUptime for work, in seconds (a long
+ * poll): OneUptime answers the moment a job is enqueued for this agent, or
+ * when the wait is over. 0 turns it off: a claim every poll interval, as
+ * before. Lower it when a proxy or load balancer between the agent and
+ * OneUptime cuts requests sooner (the agent also halves it on its own when
+ * a waiting claim is cut).
+ */
+export const CLAIM_WAIT_ENV: string = "ONEUPTIME_AI_AGENT_CLAIM_WAIT_SECONDS";
 export const HEARTBEAT_INTERVAL_ENV: string =
   "ONEUPTIME_AI_AGENT_HEARTBEAT_INTERVAL_MS";
 
 export const DEFAULT_PORT: number = 3876;
 export const DEFAULT_POLL_INTERVAL_MS: number = 3_000;
 export const MIN_POLL_INTERVAL_MS: number = 1_000;
+/*
+ * A claim's wait: under the 60-second read timeout of OneUptime's nginx and
+ * of the usual load balancers, and the most OneUptime holds a claim
+ * (MAX_AGENT_CLAIM_WAIT_SECONDS on the server).
+ */
+export const DEFAULT_CLAIM_WAIT_SECONDS: number = 25;
+export const MAX_CLAIM_WAIT_SECONDS: number = 25;
 export const DEFAULT_HEARTBEAT_INTERVAL_MS: number = 30_000;
 export const MIN_HEARTBEAT_INTERVAL_MS: number = 5_000;
 
@@ -98,6 +114,8 @@ export interface AgentConfig {
   podNamespace: string | null;
   port: number;
   pollIntervalMs: number;
+  // CLAIM_WAIT_ENV: how long a claim may wait for work (0: no wait).
+  claimWaitSeconds: number;
   heartbeatIntervalMs: number;
   // This build's version (APP_VERSION, set in the image), or null.
   agentVersion: string | null;
@@ -140,6 +158,20 @@ export function parseWriteNamespaces(
   }
 
   return namespaces;
+}
+
+/*
+ * CLAIM_WAIT_ENV: whole seconds, at most MAX_CLAIM_WAIT_SECONDS; 0 turns
+ * the wait off; DEFAULT_CLAIM_WAIT_SECONDS when unset or not a number.
+ */
+export function parseClaimWaitSeconds(value: string | undefined): number {
+  const raw: string = (value || "").trim();
+
+  if (!DIGITS_PATTERN.test(raw)) {
+    return DEFAULT_CLAIM_WAIT_SECONDS;
+  }
+
+  return Math.min(parseInt(raw, 10), MAX_CLAIM_WAIT_SECONDS);
 }
 
 /*
@@ -307,6 +339,7 @@ export function parseConfig(env: NodeJS.ProcessEnv): ParsedConfig {
         defaultValue: DEFAULT_POLL_INTERVAL_MS,
         min: MIN_POLL_INTERVAL_MS,
       }),
+      claimWaitSeconds: parseClaimWaitSeconds(env[CLAIM_WAIT_ENV]),
       heartbeatIntervalMs: parseInterval({
         value: env[HEARTBEAT_INTERVAL_ENV],
         defaultValue: DEFAULT_HEARTBEAT_INTERVAL_MS,

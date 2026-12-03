@@ -261,10 +261,52 @@ export function getJobRefusal(job: ClaimedJob): string | null {
 export const MAX_CLAIM_BACKOFF_MS: number = 60_000;
 export const MAX_CLAIM_RETRY_AFTER_MS: number = 300_000;
 
+/*
+ * The longest an empty claim's pollAfterSeconds holds the next claim back:
+ * under the 60 seconds OneUptime gives an AI command to be picked up, so an
+ * agent told to wait longer still picks up the first command after AI is
+ * turned back on.
+ */
+export const MAX_POLL_AFTER_SECONDS: number = 30;
+
+/*
+ * A claim that asked to wait for work and failed after at least this long
+ * was cut on the way (a proxy or load balancer that closes requests sooner
+ * than the wait): the agent halves its wait, and below this, stops asking
+ * to wait at all.
+ */
+export const MIN_CLAIM_WAIT_SECONDS: number = 5;
+
+// A wait the agent cut down is tried in full again after this long.
+export const CLAIM_WAIT_RETRY_FULL_AFTER_MS: number = 60 * 60 * 1000;
+
+/*
+ * When OneUptime said to ask again, in an empty claim's answer
+ * (pollAfterSeconds; a server that held the claim for work says 0: now),
+ * at most MAX_POLL_AFTER_SECONDS; null when it said nothing usable.
+ */
+export function readPollAfterSeconds(
+  body: Record<string, unknown> | null,
+): number | null {
+  const value: unknown = body ? body["pollAfterSeconds"] : null;
+
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+    return null;
+  }
+
+  return Math.min(value, MAX_POLL_AFTER_SECONDS);
+}
+
 export function getNextPollDelayMs(data: {
   pollIntervalMs: number;
   failuresInARow: number;
   retryAfterSeconds: number | null;
+  /*
+   * The last claim was empty and OneUptime said when to ask again
+   * (readPollAfterSeconds), and how long that claim took.
+   */
+  pollAfterSeconds?: number | null | undefined;
+  claimElapsedMs?: number | undefined;
   random?: (() => number) | undefined;
 }): number {
   const rand: number = Math.min(1, Math.max(0, (data.random || Math.random)()));
@@ -294,6 +336,23 @@ export function getNextPollDelayMs(data: {
     }
 
     return Math.max(1, Math.round(expMs * (0.75 + rand * 0.5)));
+  }
+
+  if (
+    typeof data.pollAfterSeconds === "number" &&
+    Number.isFinite(data.pollAfterSeconds) &&
+    data.pollAfterSeconds >= 0
+  ) {
+    const askedMs: number = Math.round(
+      Math.min(data.pollAfterSeconds, MAX_POLL_AFTER_SECONDS) * 1000,
+    );
+    // Never more than one claim a poll interval, however soon it was answered.
+    const spacingMs: number = Math.max(
+      0,
+      baseMs - Math.max(0, data.claimElapsedMs ?? 0),
+    );
+
+    return Math.max(askedMs, spacingMs);
   }
 
   return Math.max(1, Math.round(baseMs * (0.85 + rand * 0.3)));
@@ -332,6 +391,12 @@ export interface JobLoopDependencies {
   executor: KubectlExecutor;
   status: AgentStatus;
   pollIntervalMs: number;
+  /*
+   * How long a claim may wait at OneUptime for work, in seconds (a long
+   * poll; CLAIM_WAIT_ENV). 0 or unset: no wait, a claim every poll
+   * interval.
+   */
+  claimWaitSeconds?: number | undefined;
   timings?: Partial<JobTimings> | undefined;
   sleep?: SleepFunction | undefined;
 }
@@ -345,10 +410,29 @@ export default class JobLoop {
   private current: Promise<boolean> | null = null;
   private claimFailuresInARow: number = 0;
   private lastClaimRetryAfterSeconds: number | null = null;
+  // What the last empty claim's answer said about the next one, and how long it took.
+  private lastPollAfterSeconds: number | null = null;
+  private lastClaimElapsedMs: number = 0;
+  /*
+   * The claim waiting for work at OneUptime: stop() gives it up rather
+   * than wait out its wait. A claim that does not wait is left to finish,
+   * so a job it brings back is still reported as not run.
+   */
+  private claimInFlight: AbortController | null = null;
+  // How long claims wait for work, as configured, and as used now.
+  private readonly configuredClaimWaitSeconds: number;
+  private claimWaitSeconds: number;
+  // When a cut claim made the agent halve its wait (epoch ms), or null.
+  private claimWaitCutAtMs: number | null = null;
 
   public constructor(private readonly deps: JobLoopDependencies) {
     this.timings = { ...DEFAULT_JOB_TIMINGS, ...(deps.timings || {}) };
     this.sleep = deps.sleep || defaultSleep;
+    this.configuredClaimWaitSeconds = Math.max(
+      0,
+      Math.floor(deps.claimWaitSeconds ?? 0),
+    );
+    this.claimWaitSeconds = this.configuredClaimWaitSeconds;
   }
 
   public start(): void {
@@ -367,6 +451,10 @@ export default class JobLoop {
       clearTimeout(this.timer);
       this.timer = null;
     }
+
+    // A claim waiting for work is given up; a job in progress is not.
+    this.claimInFlight?.abort();
+    this.claimInFlight = null;
 
     return waitAtMost(this.current, graceMs);
   }
@@ -409,6 +497,8 @@ export default class JobLoop {
               pollIntervalMs: this.deps.pollIntervalMs,
               failuresInARow: this.claimFailuresInARow,
               retryAfterSeconds: this.lastClaimRetryAfterSeconds,
+              pollAfterSeconds: this.lastPollAfterSeconds,
+              claimElapsedMs: this.lastClaimElapsedMs,
             });
         this.schedule(nextDelayMs);
       });
@@ -426,8 +516,32 @@ export default class JobLoop {
       return false;
     }
 
-    const response: IngestResponse =
-      await this.deps.client.claimNextJob(identity);
+    const waitSeconds: number = this.getClaimWaitSeconds();
+    const waiting: AbortController | null =
+      waitSeconds > 0 ? new AbortController() : null;
+    const startedAtMs: number = Date.now();
+    let response: IngestResponse;
+
+    this.claimInFlight = waiting;
+
+    try {
+      response = await this.deps.client.claimNextJob(identity, {
+        waitSeconds,
+        signal: waiting?.signal,
+      });
+    } finally {
+      if (this.claimInFlight === waiting) {
+        this.claimInFlight = null;
+      }
+    }
+
+    this.lastClaimElapsedMs = Date.now() - startedAtMs;
+    this.lastPollAfterSeconds = null;
+
+    // stop() gave the waiting claim up: nothing went wrong.
+    if (waiting?.signal.aborted) {
+      return false;
+    }
 
     if (response.kind === "auth" || response.kind === "api_missing") {
       this.lastClaimRetryAfterSeconds = null;
@@ -442,6 +556,7 @@ export default class JobLoop {
       this.claimFailuresInARow++;
       this.lastClaimRetryAfterSeconds = response.retryAfterSeconds;
       this.deps.status.recordError(response.message);
+      this.noteWaitingClaimFailed(waitSeconds);
 
       if (this.claimFailuresInARow === 1) {
         Logger.warn(`Could not ask OneUptime for work: ${response.message}`);
@@ -461,6 +576,7 @@ export default class JobLoop {
     const rawJob: unknown = response.body ? response.body["job"] : null;
 
     if (rawJob === null || rawJob === undefined) {
+      this.lastPollAfterSeconds = readPollAfterSeconds(response.body);
       return false;
     }
 
@@ -475,6 +591,54 @@ export default class JobLoop {
 
     await this.runJob(identity, job);
     return true;
+  }
+
+  /*
+   * How long the next claim may wait for work: as configured, or less while
+   * a cut claim has the agent asking for less (noteWaitingClaimFailed),
+   * which it tries in full again after CLAIM_WAIT_RETRY_FULL_AFTER_MS.
+   */
+  private getClaimWaitSeconds(): number {
+    if (
+      this.claimWaitCutAtMs !== null &&
+      Date.now() - this.claimWaitCutAtMs >= CLAIM_WAIT_RETRY_FULL_AFTER_MS
+    ) {
+      this.claimWaitSeconds = this.configuredClaimWaitSeconds;
+      this.claimWaitCutAtMs = null;
+    }
+
+    return this.claimWaitSeconds;
+  }
+
+  /*
+   * A claim that asked to wait failed after waiting a while: something
+   * between the agent and OneUptime (a proxy or load balancer) closes
+   * requests sooner than the wait. Ask for half as long from now on, and
+   * below MIN_CLAIM_WAIT_SECONDS not to wait at all, so claims get through
+   * instead of failing on every wait.
+   */
+  private noteWaitingClaimFailed(waitSeconds: number): void {
+    if (
+      waitSeconds <= 0 ||
+      this.lastClaimElapsedMs < MIN_CLAIM_WAIT_SECONDS * 1000
+    ) {
+      return;
+    }
+
+    const halved: number = Math.floor(waitSeconds / 2);
+
+    this.claimWaitSeconds = halved >= MIN_CLAIM_WAIT_SECONDS ? halved : 0;
+    this.claimWaitCutAtMs = Date.now();
+
+    Logger.warn(
+      `A claim waiting for work at OneUptime failed after ${Math.round(
+        this.lastClaimElapsedMs / 1000,
+      )}s: a proxy or load balancer between this agent and OneUptime may close requests sooner. Claims now wait ${
+        this.claimWaitSeconds > 0
+          ? `at most ${this.claimWaitSeconds}s`
+          : "for no work at all, and ask every poll interval"
+      } (${waitSeconds}s before); set ONEUPTIME_AI_AGENT_CLAIM_WAIT_SECONDS to choose.`,
+    );
   }
 
   // Run one claimed job and deliver its result. Public for tests.

@@ -414,11 +414,38 @@ export default class IngestClient {
     );
   }
 
-  public claimNextJob(credentials: AgentCredentials): Promise<IngestResponse> {
-    return this.post("/claim-next-job", {
-      agentId: credentials.agentId,
-      agentKey: credentials.agentKey,
-    });
+  /*
+   * The next job for this agent. With waitSeconds, OneUptime holds the claim
+   * until a job is enqueued for the agent or the wait is over, and then
+   * answers { job: null, pollAfterSeconds: 0 }; an older OneUptime ignores
+   * waitSeconds and answers at once, as it always has. Such a claim gets the
+   * usual timeout on top of its wait.
+   */
+  public claimNextJob(
+    credentials: AgentCredentials,
+    options: RequestOptions & { waitSeconds?: number | undefined } = {},
+  ): Promise<IngestResponse> {
+    const waitSeconds: number =
+      typeof options.waitSeconds === "number" &&
+      Number.isFinite(options.waitSeconds) &&
+      options.waitSeconds > 0
+        ? Math.floor(options.waitSeconds)
+        : 0;
+
+    return this.post(
+      "/claim-next-job",
+      {
+        agentId: credentials.agentId,
+        agentKey: credentials.agentKey,
+        ...(waitSeconds > 0 ? { waitSeconds } : {}),
+      },
+      {
+        signal: options.signal,
+        ...(waitSeconds > 0
+          ? { timeoutMs: this.timeoutMs + waitSeconds * 1000 }
+          : {}),
+      },
+    );
   }
 
   public jobHeartbeat(
