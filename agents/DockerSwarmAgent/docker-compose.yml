@@ -55,12 +55,13 @@ services:
       # limiter's, batches' and exporter's limits; 0.165.3: each container
       # log looked at for new lines once a second, not five times, #12455;
       # 0.165.4: the collector's container memory limit and GOMEMLIMIT,
-      # #12456).
+      # #12456; 0.165.5: each log line's level read with less CPU, the
+      # readers that search the whole line run once each, #12463).
       # OneUptime shows a sign beside an agent that reports less. Raise it
       # with any change to this file, the collector config or
       # inventory-snapshot.sh, and set it back to the collector's version
       # when `image:` moves on.
-      - APP_VERSION=${APP_VERSION:-0.165.4}
+      - APP_VERSION=${APP_VERSION:-0.165.5}
       # Log operators of your own, for a format the agent does not read: one
       # collector (stanza) operator each, as JSON, which install.sh writes
       # into .env. Named without a value, each is passed only when set, as an

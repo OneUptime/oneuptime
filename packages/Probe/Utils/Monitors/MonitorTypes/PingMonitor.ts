@@ -26,6 +26,9 @@ import ProbeNetworkFailureUtil, {
 } from "Common/Utils/ProbeNetworkFailureUtil";
 import logger from "Common/Server/Utils/Logger";
 import ping from "ping";
+import NetworkDeviceBatchPing, {
+  EchoRoundTripTimes,
+} from "../../NetworkDevice/NetworkDeviceBatchPing";
 import { writeProbeTimeoutFailureCause } from "Common/Utils/Monitor/ProbeFailureReading";
 import {
   ProbeFailureCause,
@@ -290,6 +293,14 @@ export default class PingMonitor {
    *   - ping() reports a timeout as isOnline: true ("slow, not down"). A
    *     device that answers no echo within its wait is unreachable.
    *
+   * The devices whose polls start together are pinged from one fping
+   * (NetworkDeviceBatchPing, #12650), not one ping process each. A device
+   * that answered an echo there is reachable, with fping's numbers. One
+   * that answered neither is checked with ping below, less the try fping
+   * made, so the cause still comes from what ping says. Any other device -
+   * alone in its turn, named by a host name or an IPv6 address, on a probe
+   * without fping - is checked with ping alone, as it always was.
+   *
    * Never throws. An unroutable host, a missing ping binary, no ICMP
    * privileges — every failure comes back as isOnline false with the cause,
    * because the caller's job is to report the outcome, not recover from it.
@@ -347,12 +358,54 @@ export default class PingMonitor {
       failureCause: `No ICMP echo reply from ${hostAddress}`,
     };
 
+    let attempts: number = retries + 1;
+
+    const batchEchoes: EchoRoundTripTimes | null = await this.pingInBatch({
+      address: hostAddress,
+      echoes: packetCount,
+      replyWaitInMs: timeoutInSeconds * 1000,
+    });
+
+    if (batchEchoes) {
+      const times: Array<number> = batchEchoes.filter(
+        (time: number | null): time is number => {
+          return time !== null;
+        },
+      );
+
+      if (times.length > 0) {
+        const averageInMs: number =
+          times.reduce((sum: number, time: number) => {
+            return sum + time;
+          }, 0) / times.length;
+
+        return {
+          isOnline: true,
+          // To the microsecond, as ping gives its average.
+          avgRttMs: Math.round(averageInMs * 1000) / 1000,
+          packetLossPercent:
+            Math.round(
+              ((batchEchoes.length - times.length) / batchEchoes.length) *
+                100 *
+                100,
+            ) / 100,
+          failureCause: "",
+        };
+      }
+
+      /*
+       * Neither echo was answered: that was the first try. ping makes the
+       * rest, and one at least, for the cause it gives.
+       */
+      attempts = Math.max(1, retries);
+    }
+
     /*
      * No sleep between attempts: ping itself already spaces its packets a
      * second apart and holds each for the full wait, so the retry is
      * naturally several seconds after the first packet went out.
      */
-    for (let attempt: number = 1; attempt <= retries + 1; attempt++) {
+    for (let attempt: number = 1; attempt <= attempts; attempt++) {
       try {
         /*
          * A fresh copy per attempt: the library mutates the config it is
@@ -398,7 +451,7 @@ export default class PingMonitor {
         };
 
         logger.debug(
-          `Device reachability check ${hostAddress} attempt ${attempt}/${retries + 1}: no reply (${lastFailure.failureCause})`,
+          `Device reachability check ${hostAddress} attempt ${attempt}/${attempts}: no reply (${lastFailure.failureCause})`,
         );
 
         if (deadHost.isPermanentInfraFailure) {
@@ -413,7 +466,7 @@ export default class PingMonitor {
         };
 
         logger.debug(
-          `Device reachability check ${hostAddress} attempt ${attempt}/${retries + 1} failed: ${lastFailure.failureCause}`,
+          `Device reachability check ${hostAddress} attempt ${attempt}/${attempts} failed: ${lastFailure.failureCause}`,
         );
 
         if (this.isPermanentInfraError(err, isIPv6Target)) {
@@ -423,6 +476,26 @@ export default class PingMonitor {
     }
 
     return lastFailure;
+  }
+
+  /*
+   * The device's echoes from the fping its turn shares, or null to check it
+   * with ping. NetworkDeviceBatchPing never rejects; should it, the device
+   * is checked with ping all the same, as checkReachability never throws.
+   */
+  private static async pingInBatch(data: {
+    address: string;
+    echoes: number;
+    replyWaitInMs: number;
+  }): Promise<EchoRoundTripTimes | null> {
+    try {
+      return await NetworkDeviceBatchPing.ping(data);
+    } catch (err: unknown) {
+      logger.debug(
+        `Device reachability check ${data.address}: the shared fping failed, so ping checks it: ${(err as Error)?.message || String(err)}`,
+      );
+      return null;
+    }
   }
 
   /*

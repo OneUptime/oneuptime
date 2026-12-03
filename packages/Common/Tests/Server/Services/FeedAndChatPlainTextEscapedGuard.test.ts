@@ -202,6 +202,12 @@ const ALLOWED_UNTAGGED: Array<AllowedUntagged> = [
     inFunction: "buildIncidentSummary",
     reason: PROMPT_REASON,
   },
+  // The alerts of other series an alert investigation covers (#12573).
+  {
+    file: "packages/Common/Server/Utils/AI/SRE/InvestigationCoveredSeries.ts",
+    inFunction: "buildPromptLine",
+    reason: PROMPT_REASON,
+  },
   {
     file: "packages/Common/Server/Utils/Monitor/MonitorCriteriaEvaluator.ts",
     text: "`\\n- ${item}`",

@@ -1,6 +1,7 @@
 import Entities from "../../../Models/DatabaseModels/Index";
 import Incident from "../../../Models/DatabaseModels/Incident";
 import Monitor from "../../../Models/DatabaseModels/Monitor";
+import ScheduledMaintenance from "../../../Models/DatabaseModels/ScheduledMaintenance";
 import ScheduledMaintenanceStateTimeline from "../../../Models/DatabaseModels/ScheduledMaintenanceStateTimeline";
 import PostgresAppInstance from "../../../Server/Infrastructure/PostgresDatabase";
 import Semaphore, {
@@ -13,7 +14,9 @@ import MonitorStatusTimelineService from "../../../Server/Services/MonitorStatus
 import ScheduledMaintenanceFeedService from "../../../Server/Services/ScheduledMaintenanceFeedService";
 import ScheduledMaintenanceMeasurementValueService from "../../../Server/Services/ScheduledMaintenanceMeasurementValueService";
 import ScheduledMaintenanceService from "../../../Server/Services/ScheduledMaintenanceService";
-import ScheduledMaintenanceStateTimelineService from "../../../Server/Services/ScheduledMaintenanceStateTimelineService";
+import ScheduledMaintenanceStateTimelineService, {
+  MONITORS_RELEASED_AT_ONCE,
+} from "../../../Server/Services/ScheduledMaintenanceStateTimelineService";
 import WorkspaceNotificationRuleService from "../../../Server/Services/WorkspaceNotificationRuleService";
 import { OnCreate } from "../../../Server/Types/Database/Hooks";
 import MonitorIncidentPause from "../../../Server/Utils/Monitor/MonitorIncidentPause";
@@ -1761,6 +1764,213 @@ describePostgres(
 
         expect(await timeline(monitorId)).toEqual(before);
         expect(await statusOf(monitorId)).toBe("Under Maintenance");
+      });
+    });
+
+    /*
+     * An event over many monitors (#12190): its end gives them back a few
+     * at a time, not one after another, each monitor still taking what
+     * holds it on its own.
+     */
+    describe("an event over many monitors (#12190)", () => {
+      interface ManyMonitors {
+        // Nothing but the event holds them.
+        free: Array<ObjectID>;
+        // Another event holds them too, in Partial Outage.
+        heldByEvent: Array<ObjectID>;
+        // An incident declared by hand holds them too, in Major Outage.
+        heldByIncident: Array<ObjectID>;
+        // All of them, in the event's order: the held ones among the free.
+        inOrder: Array<ObjectID>;
+      }
+
+      async function seedManyMonitors(count: number): Promise<ManyMonitors> {
+        const monitors: ManyMonitors = {
+          free: [],
+          heldByEvent: [],
+          heldByIncident: [],
+          inOrder: [],
+        };
+
+        for (let n: number = 0; n < count; n++) {
+          const monitorId: ObjectID = await seedMonitor();
+          monitors.inOrder.push(monitorId);
+
+          if (n % 10 === 3) {
+            monitors.heldByEvent.push(monitorId);
+          } else if (n % 10 === 7) {
+            monitors.heldByIncident.push(monitorId);
+          } else {
+            monitors.free.push(monitorId);
+          }
+        }
+
+        return monitors;
+      }
+
+      // Where a monitor ends: its row, and the statuses its timeline went through.
+      async function outcomeOf(
+        monitorId: ObjectID,
+      ): Promise<{ row: MonitorRow; statuses: Array<string> }> {
+        return {
+          row: await monitorRow(monitorId),
+          statuses: (await timeline(monitorId)).map(
+            (row: TimelineRow): string => {
+              return `${nameOf(row.monitorStatusId)}${
+                row.isMonitoringOff ? " (monitoring off)" : ""
+              }`;
+            },
+          ),
+        };
+      }
+
+      // The monitors something else holds stay where it holds them.
+      async function expectHeldWhereTheyWere(
+        monitors: ManyMonitors,
+      ): Promise<void> {
+        for (const monitorId of monitors.heldByEvent) {
+          expect(await monitorRow(monitorId)).toEqual({
+            statusId: statusIds["Partial Outage"].toString(),
+            incident: false,
+            maintenance: true,
+          });
+        }
+
+        for (const monitorId of monitors.heldByIncident) {
+          expect(await monitorRow(monitorId)).toEqual({
+            statusId: statusIds["Major Outage"].toString(),
+            incident: true,
+            maintenance: false,
+          });
+        }
+      }
+
+      test("its end gives every monitor back: operational, or in the status of what still holds it", async () => {
+        const monitors: ManyMonitors = await seedManyMonitors(30);
+
+        await declareIncident({
+          monitorIds: monitors.heldByIncident,
+          status: "Major Outage",
+        });
+        await startEvent({
+          monitorIds: monitors.heldByEvent,
+          status: "Partial Outage",
+        });
+        const event: { id: ObjectID; name: string } = await startEvent({
+          monitorIds: monitors.inOrder,
+          status: "Under Maintenance",
+        });
+
+        for (const monitorId of monitors.inOrder) {
+          expect((await monitorRow(monitorId)).maintenance).toBe(true);
+        }
+
+        await endEvent(event.id);
+
+        for (const monitorId of monitors.free) {
+          expect(await outcomeOf(monitorId)).toEqual({
+            row: {
+              statusId: statusIds["Operational"].toString(),
+              incident: false,
+              maintenance: false,
+            },
+            statuses: ["Operational", "Under Maintenance", "Operational"],
+          });
+        }
+
+        await expectHeldWhereTheyWere(monitors);
+      });
+
+      test("40 monitors are given back in less time than each on its own, every one of them where it would be", async () => {
+        const together: ManyMonitors = await seedManyMonitors(40);
+        const oneAtATime: ManyMonitors = await seedManyMonitors(40);
+
+        await declareIncident({
+          monitorIds: [
+            ...together.heldByIncident,
+            ...oneAtATime.heldByIncident,
+          ],
+          status: "Major Outage",
+        });
+        await startEvent({
+          monitorIds: [...together.heldByEvent, ...oneAtATime.heldByEvent],
+          status: "Partial Outage",
+        });
+        const togetherEvent: { id: ObjectID; name: string } = await startEvent({
+          monitorIds: together.inOrder,
+          status: "Under Maintenance",
+        });
+        const oneAtATimeEvent: { id: ObjectID; name: string } =
+          await startEvent({
+            monitorIds: oneAtATime.inOrder,
+            status: "Under Maintenance",
+          });
+
+        // Both are over: neither holds its monitors. Their release is timed on its own.
+        await database.query(
+          `UPDATE "ScheduledMaintenance" SET "currentScheduledMaintenanceStateId" = $2 WHERE "_id" = ANY($1::uuid[])`,
+          [
+            [togetherEvent.id.toString(), oneAtATimeEvent.id.toString()],
+            endedStateId.toString(),
+          ],
+        );
+
+        function over(
+          eventId: ObjectID,
+          monitorIds: Array<ObjectID>,
+        ): ScheduledMaintenance {
+          const scheduledMaintenance: ScheduledMaintenance =
+            new ScheduledMaintenance(eventId);
+          scheduledMaintenance.projectId = projectId;
+          scheduledMaintenance.monitors = monitorIds.map(
+            (monitorId: ObjectID): Monitor => {
+              return new Monitor(monitorId);
+            },
+          );
+          return scheduledMaintenance;
+        }
+
+        // First, so the one at a time after it reads warmer pages.
+        const togetherStarted: number = Date.now();
+        await ScheduledMaintenanceStateTimelineService.enableActiveMonitoringForMonitors(
+          over(togetherEvent.id, together.inOrder),
+        );
+        const togetherMs: number = Date.now() - togetherStarted;
+
+        // As before #12190: one monitor after the other.
+        const oneAtATimeStarted: number = Date.now();
+        for (const monitorId of oneAtATime.inOrder) {
+          await ScheduledMaintenanceStateTimelineService.enableActiveMonitoringForMonitors(
+            over(oneAtATimeEvent.id, [monitorId]),
+          );
+        }
+        const oneAtATimeMs: number = Date.now() - oneAtATimeStarted;
+
+        // Each monitor ends where its twin, given back on its own, ends.
+        for (let index: number = 0; index < together.inOrder.length; index++) {
+          expect(await outcomeOf(together.inOrder[index]!)).toEqual(
+            await outcomeOf(oneAtATime.inOrder[index]!),
+          );
+        }
+
+        for (const monitorId of together.free) {
+          expect(await statusOf(monitorId)).toBe("Operational");
+          expect((await monitorRow(monitorId)).maintenance).toBe(false);
+        }
+
+        await expectHeldWhereTheyWere(together);
+
+        /*
+         * Each monitor is a dozen statements, one after the other; eight
+         * monitors at a time finish well inside the time of one at a time
+         * on any machine. (Each release on its own also reads the
+         * operational status once more: a read of one row.)
+         */
+        // eslint-disable-next-line no-console
+        console.info(
+          `#12190: 40 monitors given back in ${togetherMs} ms, ${MONITORS_RELEASED_AT_ONCE} at a time; ${oneAtATimeMs} ms one at a time.`,
+        );
+        expect(togetherMs).toBeLessThan(oneAtATimeMs * 0.6);
       });
     });
   },

@@ -320,8 +320,6 @@ export class ExceptionAggregationService {
     /*
      * Read-side retention filter: rows past their per-service retention
      * stay on disk until the midnight after it (RetentionTtl).
-     * Raw `time` predicates already make these queries ineligible for the
-     * proj_exception_group projection, so the extra predicate is free.
      */
     statement.append(" AND retentionDate >= now()");
 

@@ -106,8 +106,12 @@ export const DEFAULT_MESSAGE_QUEUE_MIN_SPANS: number = 3;
  */
 export const MESSAGE_QUEUE_LATE_METRIC_MINUTES: number = 45;
 
-const SPAN_TABLE: string = `oneuptime.${AnalyticsTableName.Span}`;
-const METRIC_TABLE: string = `oneuptime.${AnalyticsTableName.Metric}`;
+/*
+ * Named without a database, so the connection's own: CLICKHOUSE_DATABASE
+ * names it (#12647).
+ */
+const SPAN_TABLE: string = AnalyticsTableName.Span;
+const METRIC_TABLE: string = AnalyticsTableName.Metric;
 
 /*
  * The one stored span kind the span query leaves out. A messaging operation

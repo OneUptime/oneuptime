@@ -35,6 +35,8 @@ Et hul er en alvorlighed uden regel, på fanen for hændelser, hændelsesepisode
 
 Når projektet beder alle på vagt om en telefonmetode, under **Telefon for folk på vagt**, bliver en modtager uden et bekræftet nummer til sms, telefonopkald eller WhatsApp også markeret med **Ingen telefonmetode**, uanset status, og Opsætningens tilstand nævner vedkommende. Ingen bliver låst ude: et tilkald når dem stadig på de metoder, de har.
 
+Hvor en selvhostet server sender tilkald til et nummer til sms eller opkald, som en administrator har tilføjet, før det er bekræftet, tæller Parathed nummeret som en bekræftet metode, og det gør **Anvend standardrækkefølge** også: se [Bekræft teammedlemmers telefonnumre](/docs/self-hosted/twilio-integration#5-bekræft-teammedlemmers-telefonnumre).
+
 ## Siden Parathed
 
 Åbn **Vagt → Parathed**. Kortet **Vagtparathed** viser alle, som en vagtpolitik i projektet kan nå, med dem, der har brug for noget, først. Alle i projektet kan åbne det.

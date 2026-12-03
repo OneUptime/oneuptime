@@ -251,35 +251,41 @@ test("all three server blocks expand gzip_types with SVG, WASM, and manifest JSO
 // A subset of Inter, as every page names it (#12399).
 const INTER_SUBSET_SAMPLE =
   "/oneuptime-assets/fonts/inter/inter-latin.ef869de818.woff2";
+// Vazirmatn, Inter's Arabic-script face, as every page names it (#12653).
+const ARABIC_SCRIPT_FONT_SAMPLE =
+  "/oneuptime-assets/fonts/vazirmatn/vazirmatn-arabic.84a382e46c.woff2";
 
-test("versioned static assets (tailwind, woff2 fonts, Inter's subsets) match immutable caching across all three server blocks", () => {
+test("versioned static assets (tailwind, woff2 fonts, Inter's subsets, Vazirmatn) match immutable caching across all three server blocks", () => {
   for (const [block, samplePaths] of [
     [
       httpCustomDomainBlock,
       [
         "/assets/js/tailwind-3.4.5.js",
-        "/assets/fonts/VazirmatnArabicVariable.woff2",
+        "/assets/fonts/CourierPrime-Regular.woff2",
         "/status-page/assets/js/tailwind-3.4.5.js",
         "/public-dashboard/dist/chunk-ABCDEFGH.js",
         INTER_SUBSET_SAMPLE,
+        ARABIC_SCRIPT_FONT_SAMPLE,
       ],
     ],
     [
       httpsCustomDomainBlock,
       [
         "/assets/js/tailwind-3.4.5.js",
-        "/assets/fonts/VazirmatnArabicVariable.woff2",
+        "/assets/fonts/CourierPrime-Regular.woff2",
         "/status-page/dist/chunk-ABCDEFGH.js",
         INTER_SUBSET_SAMPLE,
+        ARABIC_SCRIPT_FONT_SAMPLE,
       ],
     ],
     [
       primaryServerBlock,
       [
         "/dashboard/assets/js/tailwind-3.4.5.js",
-        "/status-page/assets/fonts/VazirmatnArabicVariable.woff2",
+        "/dashboard/assets/fonts/CourierPrime-Regular.woff2",
         "/public-dashboard/assets/js/tailwind-3.4.5.js",
         INTER_SUBSET_SAMPLE,
+        ARABIC_SCRIPT_FONT_SAMPLE,
       ],
     ],
   ]) {

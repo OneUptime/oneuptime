@@ -174,11 +174,12 @@ export const DOCKER_SWARM_AGENT_COLLECTOR_VERSION: string = "0.165.0";
  * 1s, send_batch_max_size 4096, and bounded exporter compression/retry/queue;
  * 0.165.3, each container's log looked at for new lines once a second, not
  * five times (#12455); 0.165.4, the collector's container memory limit and
- * GOMEMLIMIT (#12456).
+ * GOMEMLIMIT (#12456); 0.165.5, each log line's level read with less CPU,
+ * the readers that search the whole line run once each (#12463).
  * AgentKind.test.ts and AgentFilesVersion.test.ts fail when the agent's
  * files move on without this.
  */
-export const DOCKER_SWARM_AGENT_VERSION: string = "0.165.4";
+export const DOCKER_SWARM_AGENT_VERSION: string = "0.165.5";
 
 /*
  * The version the Database agent reports: the oneuptime.agent.version every

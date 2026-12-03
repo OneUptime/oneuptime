@@ -960,10 +960,18 @@ export default class MicrosoftEntraIdConnector
       checks: [],
       details: {},
     };
+    /*
+     * The Microsoft 365 audit log is listed by when each blob became
+     * available, the time this framework polls by, so none of it is late:
+     * a late sweep (the catalog's lateSweep, #12570) reads the Graph logs
+     * again and leaves it out, rather than download its blobs again.
+     */
+    const includeMicrosoft365: boolean =
+      parsed.includeMicrosoft365 && options.purpose !== "lateSweep";
     const budgets: Partial<Record<EntraPass, PassBudget>> =
       MicrosoftEntraIdConnector.splitBudget(options, {
         includeBackgroundSignIns: parsed.includeBackgroundSignIns,
-        includeMicrosoft365: parsed.includeMicrosoft365,
+        includeMicrosoft365,
       });
 
     let phaseKey: string = GRAPH_LOGS.directoryAudits.key;
@@ -1028,7 +1036,7 @@ export default class MicrosoftEntraIdConnector
       }
     }
 
-    if (parsed.includeMicrosoft365) {
+    if (includeMicrosoft365) {
       await MicrosoftEntraIdConnector.microsoft365Pass({
         client,
         run,

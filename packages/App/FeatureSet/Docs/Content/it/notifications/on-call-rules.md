@@ -56,12 +56,12 @@ Anche la telefonata che verifica il vostro numero di telefono è nella vostra li
 
 ## Una sola sequenza per tutto
 
-**Impostazioni utente → Come contattarmi** si apre sulla tua sequenza: passaggi numerati che ogni chiamata prova a turno, per incidenti, avvisi ed episodi di qualsiasi gravità. Ogni passaggio è un momento, ad esempio subito o dopo 5 minuti, con i metodi verificati che partono insieme in quel momento. Un passaggio successivo parte solo se nessuno ha ancora confermato la chiamata.
+**Impostazioni utente → Come contattarmi** si apre sulla tua sequenza: passaggi numerati che ogni chiamata prova a turno, per incidenti, avvisi ed episodi di qualsiasi gravità. Ogni passaggio è un momento, ad esempio subito o dopo 5 minuti, con i metodi che partono insieme in quel momento. Un passaggio successivo parte solo se nessuno ha ancora confermato la chiamata.
 
 :::steps
 ### Aggiungere un modo per raggiungerti
 
-Fai clic su **Aggiungi** in un passaggio per inviare uno dei tuoi metodi verificati al momento di quel passaggio, oppure su **Aggiungi passaggio** per iniziare un nuovo passaggio dopo l'ultimo. Un numero o un indirizzo che aspetta ancora il suo codice compare in **Non ancora verificato**, con **Verifica**. Senza lasciare la pagina, **Aggiungi il tuo telefono** sotto i passaggi invia un codice al tuo numero e, una volta verificato, il numero ti chiama via SMS e con una chiamata telefonica; **Usa questo browser** e **Scarica l'app** aggiungono il push allo stesso modo.
+Fai clic su **Aggiungi** in un passaggio per inviare uno dei tuoi metodi verificati al momento di quel passaggio, oppure su **Aggiungi passaggio** per iniziare un nuovo passaggio dopo l'ultimo. Un numero o un indirizzo che aspetta ancora il suo codice compare in **Non ancora verificato**, con **Verifica**. Un numero per SMS o chiamate telefoniche che un amministratore ha aggiunto per te può andare in un passaggio prima che tu lo verifichi, contrassegnato **Non verificato**, se il tuo server lo consente: vedi [Le regole di un collega](#le-regole-di-un-collega). Senza lasciare la pagina, **Aggiungi il tuo telefono** sotto i passaggi invia un codice al tuo numero e, una volta verificato, il numero ti chiama via SMS e con una chiamata telefonica; **Usa questo browser** e **Scarica l'app** aggiungono il push allo stesso modo.
 
 ### Scegliere quando usarlo
 
@@ -117,9 +117,9 @@ Con una sequenza predefinita, un metodo che verificate riceve una regola a ogni 
 
 Per darla ai membri che hanno già delle regole, un amministratore usa **Applica sequenza predefinita** nella pagina Prontezza: vedete [Applicare la sequenza predefinita](/docs/on-call/readiness#applicare-la-sequenza-predefinita). Ognuno di loro riceve un'e-mail.
 
-Per seguirla voi stessi, fate clic su **Parti dalla sequenza predefinita**, accanto a **Diverso per alcune gravità**. I vostri passaggi diventano quelli della sequenza, con i vostri metodi verificati: un modo che non avete verificato viene escluso e nominato, e al suo posto tenete i vostri passaggi. Nulla cambia finché non fate clic su **Salva modifiche**.
+Per seguirla voi stessi, fate clic su **Parti dalla sequenza predefinita**, accanto a **Diverso per alcune gravità**. I vostri passaggi diventano quelli della sequenza, con i vostri metodi verificati, o un numero contrassegnato **Non verificato** se il vostro server lo consente: un modo che non può ancora raggiungervi viene escluso e nominato, e al suo posto tenete i vostri passaggi. Nulla cambia finché non fate clic su **Salva modifiche**.
 
-**Telefono per le persone reperibili**, accanto, chiede a tutte le persone reperibili un numero verificato per SMS, chiamate telefoniche o WhatsApp. Finché non ne avete uno, questa pagina lo dice sopra **Aggiungi il tuo telefono**, e Prontezza e Stato della configurazione vi nominano. Nessuno resta escluso.
+**Telefono per le persone reperibili**, accanto, chiede a tutte le persone reperibili un numero verificato per SMS, chiamate telefoniche o WhatsApp, o un numero per SMS o chiamate telefoniche contrassegnato **Non verificato** se il vostro server lo consente. Finché non ne avete uno, questa pagina lo dice sopra **Aggiungi il tuo telefono**, e Prontezza e Stato della configurazione vi nominano. Nessuno resta escluso.
 
 ## Aggiungere una regola
 
@@ -130,7 +130,7 @@ Andate in **Impostazioni utente → Come contattarmi**, aprite la scheda del tip
 
 ### Scegliete il metodo
 
-Fate clic su **Aggiungi regola di notifica**. In **Metodo di notifica**, scegliete uno dei vostri metodi verificati; un metodo che non avete verificato non viene proposto.
+Fate clic su **Aggiungi regola di notifica**. In **Metodo di notifica**, scegliete uno dei vostri metodi verificati; un metodo che non avete verificato non viene proposto, tranne un numero per SMS o chiamate telefoniche aggiunto da un amministratore, se il vostro server lo consente, che riporta **Aggiunto dall'amministratore · Attivo (Non verificato)** sotto il suo nome.
 
 ### Scegliete il suono di un push
 
@@ -177,6 +177,8 @@ Un Proprietario del progetto, o qualcuno con **Manage Billing**, può impostare 
 ## Le regole di un collega
 
 I Proprietari del progetto e gli Amministratori del progetto possono vedere e cambiare la stessa pagina per chiunque nel progetto: in **Utenti** aprono la persona, poi **Come contattarmi** nella sezione **Reperibilità**. **Prontezza**, lì accanto, mostra se ogni gravità la raggiunge. Quando qualcun altro aggiunge, cambia o elimina le vostre regole, ricevete un'e-mail al riguardo, e ogni modifica compare nel log di audit del progetto.
+
+Possono anche aggiungere un numero per SMS o chiamate telefoniche per qualcuno, in **Metodi di notifica**, lì accanto. Solo il suo proprietario può verificarlo, ma l'amministratore di un server self-hosted può lasciare che una chiamata lo raggiunga prima: vedete [Verificare i numeri di telefono dei membri del team](/docs/self-hosted/twilio-integration#5-verificare-i-numeri-di-telefono-dei-membri-del-team). Il numero può allora andare in un passaggio senza attendere, contrassegnato **Non verificato** dove viene scelto e nel suo passaggio, e appena il suo proprietario lo verifica, il contrassegno sparisce e i passaggi che lo nominano restano come sono. Con quell'impostazione disattivata, come lo è sempre su OneUptime Cloud, una chiamata raggiunge un numero solo una volta verificato, e un passaggio che nomina ancora un numero non verificato è anch'esso contrassegnato **Non verificato**, con il motivo per cui non viene inviato.
 
 ## Risoluzione dei problemi
 

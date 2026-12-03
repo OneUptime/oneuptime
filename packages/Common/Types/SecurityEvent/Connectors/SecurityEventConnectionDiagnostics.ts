@@ -135,7 +135,7 @@ export interface SecurityEventConnectionRunResult {
   /*
    * ISO time no scheduled window may start before. Set to the window end of
    * a forced advance and carried forward while cursor minus the provider's
-   * overlap is still earlier than it: without it, a 15 or 30 minute overlap
+   * overlap is still earlier than it: without it, a 5 or 10 minute overlap
    * drags every following window back over the minute that overflowed,
    * each of those polls overflows on the same records, and polling skips
    * one more minute per poll for the whole overlap.

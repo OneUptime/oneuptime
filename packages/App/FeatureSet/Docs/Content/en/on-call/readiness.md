@@ -35,6 +35,8 @@ A gap is a severity with no rule, on the incidents, incident episodes, alerts or
 
 When the project asks everyone on call for a phone method, under **Phone for People on Call**, a responder with no verified SMS, phone call or WhatsApp number is also marked **No phone method**, whatever their status, and Setup Health names them. Nobody is locked out: a page still reaches them on the methods they have.
 
+Where a self-hosted server pages an SMS or call number an admin added before it is verified, Readiness counts that number as a verified method, and so does **Apply Default Ladder**: see [Verify team members' phone numbers](/docs/self-hosted/twilio-integration#5-verify-team-members-phone-numbers).
+
 ## The Readiness page
 
 Open **On-Call → Readiness**. The **On-call readiness** card lists everyone any on-call policy in the project can reach, the people who need something first. Anyone in the project can open it.

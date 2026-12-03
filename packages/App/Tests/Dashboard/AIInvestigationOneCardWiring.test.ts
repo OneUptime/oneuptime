@@ -98,6 +98,15 @@ const CARD_IMPORT: RegExp = /from "Common\/UI\/Components\/Card\/Card"/;
 const CARD_ELEMENT: RegExp = /<Card[\s>]/g;
 const ALERT_IMPORT: RegExp = /from "Common\/UI\/Components\/Alerts\/Alert"/;
 
+/*
+ * The conversation the page hands the panel's slot. Prettier puts the
+ * slot's parameter on a line of its own once the panel sits deep enough in
+ * the page (#12512 mounts it only once its tab is opened), which reads
+ * "( slot: InvestigationConversationSlot, )" once the source is collapsed.
+ */
+const CONVERSATION_SLOT: RegExp =
+  /renderConversation=\{\( ?slot: InvestigationConversationSlot,? ?\) => \{ return \( (<InvestigationConversation [^>]*\/>) \); \}\}/;
+
 const EVENT_PAGES: Array<[string, string]> = [
   ["incident", INCIDENT_VIEW],
   ["alert", ALERT_VIEW],
@@ -112,9 +121,7 @@ describe.each(EVENT_PAGES)(
     });
 
     test("the conversation is rendered only through the panel's slot", () => {
-      const slot: RegExpMatchArray | null = view.match(
-        /renderConversation=\{\(slot: InvestigationConversationSlot\) => \{ return \( (<InvestigationConversation [^>]*\/>) \); \}\}/,
-      );
+      const slot: RegExpMatchArray | null = view.match(CONVERSATION_SLOT);
 
       expect(slot).not.toBeNull();
       // The only one on the page is the one inside the slot.
@@ -133,9 +140,7 @@ describe.each(EVENT_PAGES)(
      * offers to acknowledge what is acknowledged or resolved.
      */
     test(`tells the conversation where the ${subjectType} stands, read from its state timeline`, () => {
-      const slot: RegExpMatchArray | null = view.match(
-        /renderConversation=\{\(slot: InvestigationConversationSlot\) => \{ return \( (<InvestigationConversation [^>]*\/>) \); \}\}/,
-      );
+      const slot: RegExpMatchArray | null = view.match(CONVERSATION_SLOT);
 
       expect(slot![1]).toContain("standing={standing}");
       expect(view).toContain(
@@ -151,9 +156,7 @@ describe.each(EVENT_PAGES)(
      * owning team's member was offered "Acknowledge this incident").
      */
     test(`asks OneUptime AI to acknowledge the ${subjectType} only for a reader who may change its state`, () => {
-      const slot: RegExpMatchArray | null = view.match(
-        /renderConversation=\{\(slot: InvestigationConversationSlot\) => \{ return \( (<InvestigationConversation [^>]*\/>) \); \}\}/,
-      );
+      const slot: RegExpMatchArray | null = view.match(CONVERSATION_SLOT);
       const timeline: string =
         subjectType === "incident"
           ? "IncidentStateTimeline"

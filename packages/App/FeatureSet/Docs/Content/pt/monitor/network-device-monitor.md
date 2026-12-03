@@ -164,6 +164,8 @@ As demais ações em massa são tratadas onde fazem sentido: **Set OID Collectio
 
 Toda sondagem de um dispositivo consultado pela sonda é um ping. Quando o dispositivo tem credenciais SNMP utilizáveis, a sonda também executa um walk SNMP completo. Os dois correm lado a lado e o walk nunca espera o ping, então um equipamento SNMP atrás de uma ACL que descarta ICMP continua aparecendo como **Operacional**.
 
+A sonda faz o ping dos dispositivos IPv4 cujas sondagens começam juntas a partir de um único processo `fping`, com os dois ecos com um segundo de intervalo que o `ping` enviaria a cada um. Um dispositivo que não responde a nenhum recebe um novo ping do `ping` do sistema operacional, que informa o motivo. Os dispositivos indicados por um nome de host ou um endereço IPv6, e todos os dispositivos de uma sonda sem `fping`, recebem o ping do `ping`, o que custa mais CPU à sonda.
+
 | Resultado | Dispositivo só com ping | Dispositivo com credenciais SNMP |
 | --- | --- | --- |
 | Status (Up ou Down) | Do ping | Do ping ou do walk: basta um dos dois responder |
@@ -1046,7 +1048,7 @@ No histórico de traps, um trap SNMPv3 diz o que chegou, ao lado do OID e dos va
 
 Os traps são associados pelo inventário de dispositivos:
 
-1. Um trap chega ao receptor de uma sonda e é encaminhado ao OneUptime.
+1. Um trap chega ao receptor de uma sonda, que espera até um segundo por outros e os encaminha juntos ao OneUptime, na ordem em que os recebeu.
 2. O OneUptime procura os dispositivos de rede atribuídos a essa sonda cujo nome do host, ou um dos **Outros endereços**, é o endereço IP de origem do trap, ou cujo nome DNS resolve para ele.
 3. O trap é registrado no histórico de traps do dispositivo, e cada monitor de dispositivo de rede de um dispositivo correspondente o avalia contra os seus critérios, normalmente um filtro **Trap SNMP recebido (OID do trap)**. Em um servidor auto-hospedado com a ingestão de telemetria desligada (`DISABLE_TELEMETRY_INGESTION=true`), os traps não são registrados, mas os monitores continuam avaliando-os e abrindo incidentes e alertas.
 

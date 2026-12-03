@@ -348,6 +348,7 @@ function renderModelled(setting, { certificate, key, overrides = {} }) {
       overrides.SERVER_INGEST_HOSTNAME || containerEnv.SERVER_APP_HOSTNAME,
     INGEST_PORT: overrides.INGEST_PORT || containerEnv.APP_PORT,
     BACKEND_APP_TARGET: "$backend_app",
+    BACKEND_APP_REALTIME_TARGET: "$backend_app",
     BACKEND_APP_GRPC_TARGET: "$backend_app_grpc",
     BACKEND_INGEST_TARGET: "$backend_ingest",
     BACKEND_INGEST_GRPC_TARGET: "$backend_ingest_grpc",

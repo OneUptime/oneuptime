@@ -51,7 +51,7 @@ Sie sind mit Absicht getrennt. Jeden Kanal in den **Benachrichtigungseinstellung
 
 **Erste Schritte** und **Warnungen & Benachrichtigungen** sind geöffnet; die anderen Abschnitte starten eingeklappt, und ein Abschnitt öffnet sich von selbst, wenn Sie auf einer seiner Seiten sind. **Arbeitsbereich** erscheint nur, wenn das Projekt Slack, Microsoft Teams oder Mattermost verbunden hat.
 
-Projektinhaber und Projektadministratoren können Ihre Einrichtung ebenfalls ansehen: Unter **Benutzer** öffnen sie Ihre Zeile und deren Abschnitt **Bereitschaft**, mit **Einsatzbereitschaft**, **Benachrichtigungsmethoden** und **Wie ich erreichbar bin**. Sie können dort eine Methode für Sie hinzufügen, aber der Code geht an die Methode selbst, sodass nur Sie sie verifizieren können.
+Projektinhaber und Projektadministratoren können Ihre Einrichtung ebenfalls ansehen: Unter **Benutzer** öffnen sie Ihre Zeile und deren Abschnitt **Bereitschaft**, mit **Einsatzbereitschaft**, **Benachrichtigungsmethoden** und **Wie ich erreichbar bin**. Sie können dort eine Methode für Sie hinzufügen, aber der Code geht an die Methode selbst, sodass nur Sie sie verifizieren können. Auf einem selbst gehosteten Server, dessen Admin es erlaubt, wird an eine Nummer für SMS oder Anrufe, die sie hinzufügen, kein Code gesendet, und die Nummer kann Sie alarmieren, bevor Sie sie verifizieren, markiert als **Nicht verifiziert** auf der Seite Wie ich erreichbar bin: siehe [Regeln eines Teammitglieds](/docs/notifications/on-call-rules#regeln-eines-teammitglieds).
 
 ## Womit Sie starten
 

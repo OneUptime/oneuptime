@@ -211,6 +211,12 @@ jobs:
       # (SecurityProjectReadsPostgres, #12148). A schema of its own, dropped
       # after.
       RUN_POSTGRES_SECURITY_PROJECT_READS_TESTS: "true"
+      # A serverless function's instance is recorded in one statement: its
+      # row at its first sighting, its last sighting moved on at a later one
+      # more than 4 minutes on, nothing written for one sooner, one row when
+      # three workers see it at once (ServerlessFunctionInstanceRecordPostgres,
+      # #12387). A schema of its own, dropped after.
+      RUN_POSTGRES_SERVERLESS_INSTANCE_TESTS: "true"
     steps:
       - uses: actions/checkout@v4
       # Core is the Community Edition by construction: it must build and pass

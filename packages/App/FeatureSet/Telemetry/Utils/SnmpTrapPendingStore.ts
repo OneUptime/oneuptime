@@ -60,18 +60,23 @@ export const MAX_ATTEMPTS_PER_TRAP: number = 3;
 const TTL_SECONDS: number = OneUptimeDate.getSecondsInDays(1);
 
 /*
- * Push a trap, drop the oldest past the limit, re-arm the expiry. Returns
- * how many were dropped.
+ * Push a sender's traps (ARGV[3] on, oldest first), drop the oldest past
+ * the limit (ARGV[1]), re-arm the expiry (ARGV[2]). Returns how many were
+ * dropped. One RPUSH a trap rather than one for all: a batch of any size
+ * stays under Lua's limit on unpacked arguments, and is still one round trip.
  */
 const PUSH_SCRIPT: string =
-  "local length = redis.call('RPUSH', KEYS[1], ARGV[1]) " +
-  "local max = tonumber(ARGV[2]) " +
+  "local length = 0 " +
+  "for index = 3, #ARGV do " +
+  "length = redis.call('RPUSH', KEYS[1], ARGV[index]) " +
+  "end " +
+  "local max = tonumber(ARGV[1]) " +
   "local dropped = 0 " +
   "if length > max then " +
   "dropped = length - max " +
   "redis.call('LTRIM', KEYS[1], dropped, -1) " +
   "end " +
-  "redis.call('EXPIRE', KEYS[1], ARGV[3]) " +
+  "redis.call('EXPIRE', KEYS[1], ARGV[2]) " +
   "return dropped";
 
 // Remove the head only while it is still the entry the caller processed.
@@ -106,22 +111,79 @@ export default class SnmpTrapPendingStore {
     sourceIpAddress: string;
     payload: ProbeIngestJobData;
   }): Promise<void> {
-    const stored: StoredTrap = { payload: data.payload };
-
     const dropped: unknown =
       await SnmpTrapPendingStore.getConnectedClient().eval(
         PUSH_SCRIPT,
         1,
-        SnmpTrapPendingStore.getKey(data.probeId, data.sourceIpAddress),
-        JSON.stringify(stored),
-        String(MAX_PENDING_TRAPS_PER_SENDER),
-        String(TTL_SECONDS),
+        ...SnmpTrapPendingStore.getPushArguments({
+          probeId: data.probeId,
+          sourceIpAddress: data.sourceIpAddress,
+          payloads: [data.payload],
+        }),
       );
 
-    if (typeof dropped === "number" && dropped > 0) {
-      logger.warn(
-        `SNMP traps from ${data.sourceIpAddress} via probe ${data.probeId}: more than ${MAX_PENDING_TRAPS_PER_SENDER} are waiting to be processed, so the oldest ${dropped} was dropped.`,
+    SnmpTrapPendingStore.logDropped(data, dropped);
+  }
+
+  /*
+   * Queue the traps of a probe's batch (POST /probe/snmp-trap/batch,
+   * #12315) behind their senders' others: one push a sender, its traps in
+   * the order given, and every sender's push in one pipeline. Throws when
+   * Redis is unavailable or a push failed: the caller must not add a job for
+   * traps that are not stored. A push that failed after others went through
+   * leaves those stored, as a trap pushed before its job could not be added
+   * is: sent again, they wait twice.
+   */
+  public static async pushMany(
+    senders: Array<{
+      probeId: string;
+      sourceIpAddress: string;
+      // Oldest first.
+      payloads: Array<ProbeIngestJobData>;
+    }>,
+  ): Promise<void> {
+    const pushes: Array<{
+      probeId: string;
+      sourceIpAddress: string;
+      payloads: Array<ProbeIngestJobData>;
+    }> = senders.filter(
+      (sender: { payloads: Array<ProbeIngestJobData> }): boolean => {
+        return sender.payloads.length > 0;
+      },
+    );
+
+    if (pushes.length === 0) {
+      return;
+    }
+
+    const pipeline: ReturnType<ClientType["pipeline"]> =
+      SnmpTrapPendingStore.getConnectedClient().pipeline();
+
+    for (const push of pushes) {
+      pipeline.eval(
+        PUSH_SCRIPT,
+        1,
+        ...SnmpTrapPendingStore.getPushArguments(push),
       );
+    }
+
+    const results: Array<[Error | null, unknown]> | null =
+      await pipeline.exec();
+
+    if (!results || results.length !== pushes.length) {
+      throw new Error(
+        "Redis did not answer every push of a batch of SNMP traps, so they may not be stored.",
+      );
+    }
+
+    for (let index: number = 0; index < results.length; index++) {
+      const [err, dropped]: [Error | null, unknown] = results[index]!;
+
+      if (err) {
+        throw err;
+      }
+
+      SnmpTrapPendingStore.logDropped(pushes[index]!, dropped);
     }
   }
 
@@ -229,6 +291,35 @@ export default class SnmpTrapPendingStore {
     );
 
     return length > 0;
+  }
+
+  // PUSH_SCRIPT's key and arguments, for a sender's traps.
+  private static getPushArguments(data: {
+    probeId: string;
+    sourceIpAddress: string;
+    payloads: Array<ProbeIngestJobData>;
+  }): Array<string> {
+    return [
+      SnmpTrapPendingStore.getKey(data.probeId, data.sourceIpAddress),
+      String(MAX_PENDING_TRAPS_PER_SENDER),
+      String(TTL_SECONDS),
+      ...data.payloads.map((payload: ProbeIngestJobData): string => {
+        const stored: StoredTrap = { payload: payload };
+        return JSON.stringify(stored);
+      }),
+    ];
+  }
+
+  // What PUSH_SCRIPT dropped from a sender's list, said once a push.
+  private static logDropped(
+    sender: { probeId: string; sourceIpAddress: string },
+    dropped: unknown,
+  ): void {
+    if (typeof dropped === "number" && dropped > 0) {
+      logger.warn(
+        `SNMP traps from ${sender.sourceIpAddress} via probe ${sender.probeId}: more than ${MAX_PENDING_TRAPS_PER_SENDER} are waiting to be processed, so the oldest ${dropped} ${dropped === 1 ? "was" : "were"} dropped.`,
+      );
+    }
   }
 
   private static getConnectedClient(): ClientType {

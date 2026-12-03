@@ -4,6 +4,7 @@ import {
   LOG_ERROR_PATTERN_MAX_LENGTH,
   LOG_ERROR_PATTERN_RULES,
   LogErrorPatternRule,
+  getErrorPatternLiteralRuns,
 } from "../../../Utils/Telemetry/LogErrorPattern";
 
 /*
@@ -131,6 +132,58 @@ export function clampLogErrorPattern(pattern: string): string {
   }
 
   return codePoints.slice(0, LOG_ERROR_PATTERN_MAX_LENGTH).join("");
+}
+
+// The most runs of a pattern its prefilter asks a body for.
+export const LOG_ERROR_PATTERN_PREFILTER_RUN_LIMIT: number = 8;
+
+// Shorter runs ("at", ":") are in most bodies, and would leave out none.
+export const LOG_ERROR_PATTERN_PREFILTER_MIN_RUN_LENGTH: number = 3;
+
+/*
+ * `position(assumeNotNull(body), '<run>') > 0 AND ...` for the longest runs
+ * of the pattern every body grouped under it holds as written
+ * (getErrorPatternLiteralRuns): put before a read's equality on the
+ * pattern, so only the bodies that hold them are put through the eight
+ * regular expressions of the pattern's expression, and none of the
+ * pattern's own is left out (#12267). A search for a few words in a body is
+ * a small part of what normalizing it takes. Null when the pattern holds no
+ * run long enough (`<num>`), and its read normalizes every body as before.
+ *
+ * `pattern` is the value the expression is compared with, already clamped
+ * (clampLogErrorPattern); each run is a bound parameter.
+ */
+export function buildLogErrorPatternPrefilter(
+  pattern: string,
+): Statement | null {
+  const runs: Array<string> = getErrorPatternLiteralRuns(pattern)
+    .filter((run: string): boolean => {
+      return (
+        Array.from(run).length >= LOG_ERROR_PATTERN_PREFILTER_MIN_RUN_LENGTH
+      );
+    })
+    .slice(0, LOG_ERROR_PATTERN_PREFILTER_RUN_LIMIT);
+
+  if (runs.length === 0) {
+    return null;
+  }
+
+  const statement: Statement = new Statement();
+
+  runs.forEach((run: string, index: number): void => {
+    if (index > 0) {
+      statement.append(" AND ");
+    }
+
+    statement.append(
+      SQL`position(assumeNotNull(body), ${{
+        type: TableColumnType.Text,
+        value: run,
+      }}) > 0`,
+    );
+  });
+
+  return statement;
 }
 
 export type { LogErrorPatternRule };

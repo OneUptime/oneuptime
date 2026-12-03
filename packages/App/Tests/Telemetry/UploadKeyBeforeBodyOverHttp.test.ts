@@ -2,6 +2,7 @@ import DsymIngestAPI from "../../FeatureSet/Telemetry/API/DsymIngest";
 import PyroscopeAPI from "../../FeatureSet/Telemetry/API/Pyroscope";
 import SourceMapIngestAPI from "../../FeatureSet/Telemetry/API/SourceMapIngest";
 import TelemetryBodyStore from "../../FeatureSet/Telemetry/Utils/TelemetryBodyStore";
+import DsymUploadThread from "../../FeatureSet/Telemetry/Utils/Dsym/DsymUploadThread";
 import TelemetryDsym from "Common/Models/DatabaseModels/TelemetryDsym";
 import TelemetrySourceMap from "Common/Models/DatabaseModels/TelemetrySourceMap";
 import Queue from "Common/Server/Infrastructure/Queue";
@@ -47,7 +48,10 @@ import ServiceType from "Common/Types/Telemetry/ServiceType";
 import TelemetryIngestionKeyPolicy from "Common/Types/Telemetry/TelemetryIngestionKeyPolicy";
 import TelemetryIngestionKeyType from "Common/Types/Telemetry/TelemetryIngestionKeyType";
 import { JsonElementLimit } from "Common/Utils/JsonElementCount";
-import { encodeAppleSymbols } from "Common/Utils/Telemetry/AppleSymbols";
+import {
+  countStoredAppleSymbols,
+  encodeAppleSymbols,
+} from "Common/Utils/Telemetry/AppleSymbols";
 import {
   afterAll,
   afterEach,
@@ -58,6 +62,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import path from "path";
 import { Readable } from "stream";
 import zlib from "zlib";
 
@@ -251,6 +256,14 @@ const DSYM_JSON: Upload = {
   headers: { "content-type": "application/json", "x-oneuptime-token": KEY },
   body: CLI_DSYMS,
 };
+
+// A dSYM upload's thread that is busy for as long as its part's name says (#12289).
+const BUSY_DSYM_THREAD: string = path.join(
+  __dirname,
+  "Dsym",
+  "Fixtures",
+  "DsymThreadFake.cjs",
+);
 
 let queued: number = 0;
 const storedSourceMaps: Array<string> = [];
@@ -454,18 +467,24 @@ beforeAll(async () => {
       },
     );
 
-  // dSYMs: each binary kept.
+  /*
+   * dSYMs: each binary kept - its table as the upload's thread wrote it
+   * (#12289), counted as the row counts it.
+   */
   jest
     .spyOn(TelemetryDsymService, "replaceSymbolFile")
     .mockImplementation(
       async (data: {
-        file: { debugId: string; symbols: Array<unknown> };
+        file: { debugId: string; symbols: Array<unknown> | string };
       }): Promise<TelemetryDsym> => {
         storedDsyms.push(data.file.debugId);
 
         const dsym: TelemetryDsym = new TelemetryDsym();
         dsym._id = ObjectID.generate().toString();
-        dsym.symbolCount = data.file.symbols.length;
+        dsym.symbolCount =
+          typeof data.file.symbols === "string"
+            ? countStoredAppleSymbols(data.file.symbols)
+            : data.file.symbols.length;
         return dsym;
       },
     );
@@ -944,5 +963,86 @@ describe("a raw profile, which Pyroscope's /ingest takes", () => {
 
     expect(sent.answer.status).toBe(400);
     expectNothingTaken();
+  });
+});
+
+/*
+ * #12289: dSYMs are read in a thread of their own, one upload at a time.
+ * One more than may wait behind the upload being read is answered 429, with
+ * when to send it again, and nothing of it is stored.
+ */
+describe("dSYMs, while another upload is read", () => {
+  afterEach(() => {
+    DsymUploadThread.configure({});
+  });
+
+  test("one more than may wait is answered 429 with Retry-After, and the upload being read is taken", async () => {
+    DsymUploadThread.configure({
+      workerPath: BUSY_DSYM_THREAD,
+      maxWaitingUploads: 0,
+    });
+
+    // When the first upload is handed to be read, its key checked and its body read.
+    const read: typeof DsymUploadThread.read = DsymUploadThread.read;
+    let reading: () => void = (): void => {};
+    const isReading: Promise<void> = new Promise<void>(
+      (resolve: () => void) => {
+        reading = resolve;
+      },
+    );
+    const readSpy: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(DsymUploadThread, "read")
+      .mockImplementation(
+        (
+          upload: Parameters<typeof DsymUploadThread.read>[0],
+        ): ReturnType<typeof DsymUploadThread.read> => {
+          reading();
+          return read.call(DsymUploadThread, upload);
+        },
+      );
+
+    try {
+      const url: string = `http://127.0.0.1:${server.port}/dsyms/v1/upload`;
+      const first: Promise<globalThis.Response> = fetch(url, {
+        method: "POST",
+        headers: { "content-type": MULTIPART_TYPE, "x-oneuptime-token": KEY },
+        body: new Uint8Array(
+          multipart([
+            { name: "appName", value: Buffer.from("storefront-ios") },
+            {
+              name: "dsym",
+              value: Buffer.alloc(16, 1),
+              filename: "slow:500",
+            },
+          ]),
+        ),
+      });
+
+      await isReading;
+
+      const refused: globalThis.Response = await fetch(url, {
+        method: "POST",
+        headers: DSYM_FORM.headers,
+        body: new Uint8Array(DSYM_FORM.body),
+      });
+
+      expect(refused.status).toBe(429);
+      expect(refused.headers.get("retry-after")).toBe("10");
+      expect(JSON.parse(await refused.text())).toEqual({
+        error:
+          "OneUptime is reading other dSYM uploads. Send this one again in 10 seconds.",
+      });
+
+      const taken: globalThis.Response = await first;
+
+      expect(taken.status).toBe(200);
+      expect(JSON.parse(await taken.text())).toMatchObject({
+        appName: "storefront-ios",
+        dsyms: [{ binaryName: "slow:500" }],
+      });
+      expect(storedDsyms).toEqual(["12289000-0000-4000-8000-000000000001"]);
+    } finally {
+      readSpy.mockRestore();
+    }
   });
 });

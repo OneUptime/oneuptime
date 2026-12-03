@@ -93,6 +93,7 @@ import ArrayUtil from "../../Utils/Array";
 import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import SortOrder from "../../Types/BaseDatabase/SortOrder";
 import SubscriberContactSql from "../Utils/StatusPage/SubscriberContactSql";
+import { getStatusPageCustomCodeClasses } from "../Utils/StatusPage/StatusPageCustomCodeClasses";
 import { isPoweredByOneUptimeHidden } from "../Utils/StatusPage/StatusPagePoweredBy";
 import { LIMIT_PER_PROJECT } from "../../Types/Database/LimitMax";
 import OneUptimeDate from "../../Types/Date";
@@ -589,13 +590,19 @@ export const keepOwnStatusPageImages: KeepOwnStatusPageImagesFunction = (
  * header or footer HTML, or JavaScript - of its own. Where that code is
  * served (its custom domains), its page loads Tailwind's runtime, which
  * styles the classes the code writes, rather than the stylesheet built for
- * OneUptime's own (App/FeatureSet/Frontend/Index.ts, #12407). Only the
- * flag is kept, never the code.
+ * OneUptime's own (App/FeatureSet/Frontend/Index.ts, #12407) - unless the
+ * stylesheet holds every class the code writes (#12502). So the classes are
+ * kept with the flag, never the code itself.
  */
 export interface StatusPageSeoEntry {
   seo: JSONObject;
   isOpenToEveryone: boolean;
   hasCustomCode: boolean;
+  /*
+   * The classes its header and footer HTML write, or null where only the
+   * runtime can tell what its code styles (StatusPageCustomCodeClasses).
+   */
+  customCodeClasses: Array<string> | null;
 }
 
 export default class StatusPageAPI extends BaseAPI<
@@ -762,6 +769,8 @@ export default class StatusPageAPI extends BaseAPI<
         statusPageId: ObjectID;
         // Whether the page has custom code of its own (StatusPageSeoEntry).
         hasCustomCode?: boolean | undefined;
+        // The classes that code writes, or null where only the runtime can tell.
+        customCodeClasses?: Array<string> | null | undefined;
         /*
          * Whether anyone may read the page (StatusPageSeoEntry): its HTML
          * says so, and the app asks for its overview alongside its
@@ -805,6 +814,7 @@ export default class StatusPageAPI extends BaseAPI<
       data: seoEntry.seo,
       statusPageId: statusPageId,
       hasCustomCode: seoEntry.hasCustomCode === true,
+      customCodeClasses: seoEntry.customCodeClasses,
       isOpenToEveryone: seoEntry.isOpenToEveryone === true,
     };
   }
@@ -9033,6 +9043,11 @@ export default class StatusPageAPI extends BaseAPI<
           statusPage.footerHTML ||
           statusPage.customJavaScript,
       ),
+      customCodeClasses: getStatusPageCustomCodeClasses({
+        headerHTML: statusPage.headerHTML,
+        footerHTML: statusPage.footerHTML,
+        customJavaScript: statusPage.customJavaScript,
+      }),
       seo: {
         // Its Page Title, else its name: what its header and tab say (#7467).
         title: getStatusPagePublicName(statusPage),

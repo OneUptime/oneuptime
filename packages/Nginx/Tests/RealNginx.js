@@ -36,8 +36,12 @@ const scriptSkipReason =
     ? false
     : "sh or envsubst not on PATH";
 
-// The config uses `http2 on;`, which nginx before 1.25.1 refuses.
-const MINIMUM_NGINX_VERSION = [1, 27, 4];
+/*
+ * The config uses `http2 on;`, which nginx before 1.25.1 refuses, and with
+ * the upstream pools `sticky` (/realtime's, #12595), which open-source nginx
+ * has since 1.29.6.
+ */
+const MINIMUM_NGINX_VERSION = [1, 29, 6];
 
 const nginxSkipReason = (() => {
   if (scriptSkipReason) {

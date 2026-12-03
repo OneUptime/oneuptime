@@ -11,7 +11,8 @@ server_names_hash_max_size ${SERVER_NAMES_HASH_MAX_SIZE};
 ## resolve yet and looks it up again every 30 seconds (`valid=30s`): it follows
 ## an app container that comes back at a new IP, or a Service recreated with a
 ## new ClusterIP, without a reload. proxy_pass targets follow the same toggle
-## via ${BACKEND_APP_TARGET} / ${BACKEND_INGEST_TARGET}.
+## via ${BACKEND_APP_TARGET} / ${BACKEND_INGEST_TARGET}, and /realtime's via
+## ${BACKEND_APP_REALTIME_TARGET}.
 # BEGIN upstream-keepalive
 upstream backend_app {
     zone backend_app 64k;
@@ -28,6 +29,50 @@ upstream backend_app {
     keepalive_requests 1000;
     keepalive_time 30s;
 }
+
+## A page's live updates over HTTP long-polling, kept on one app pod (#12595).
+##
+## A page opens its live updates as one WebSocket (#12173), which stays with
+## the pod that answered it, so any pod may take it: backend_app. On a network
+## that blocks WebSockets the page falls back to long-polling, a stream of
+## requests (the handshake, then one poll and one send after another), each of
+## which has to reach the pod that holds the page's session. Through
+## backend_app each went to any pod, so with more than one app replica such a
+## page kept being refused ("Session ID unknown") and reconnecting.
+##
+## Those requests come here ($realtime_backend, below): to the app's pods, each
+## a server of its own (SERVER_APP_REALTIME_HOSTNAME, the Helm chart's
+## <release>-app-headless Service, looked up again as pods come and go). The
+## first, which carries no cookie, goes to any pod, and nginx's answer sets the
+## oneuptime_realtime_route cookie, which names that pod: every request the
+## browser sends here after it reaches the same pod. When that pod is gone, the
+## next request goes to another, and the cookie names that one. Open-source
+## nginx has `sticky` since 1.29.6.
+upstream backend_app_realtime {
+    # Room for every app pod, each a server of its own here: a 64k zone, as
+    # the pools that name one Service address have, holds about 40 of them
+    # and leaves the rest out ("no memory in upstream zone"); 1m holds over
+    # 1,000.
+    zone backend_app_realtime 1m;
+    resolver ${NGINX_RESOLVER} valid=30s;
+    server ${SERVER_APP_REALTIME_HOSTNAME}:${APP_PORT} ${NGINX_UPSTREAM_SERVER_PARAMS};
+    sticky cookie oneuptime_realtime_route path=/realtime httponly samesite=lax;
+    keepalive ${NGINX_UPSTREAM_KEEPALIVE_CONNECTIONS};
+    keepalive_timeout 60s;
+    keepalive_requests 1000;
+    keepalive_time 30s;
+}
+
+## Where a request at /realtime goes (#12595), by engine.io's query: a
+## WebSocket that opens a connection (transport=websocket, no session id yet)
+## to backend_app, any pod, as every request there went before; the rest -
+## long-polling, and the WebSocket that upgrades a long-polling session - to
+## backend_app_realtime, the pod that holds the session.
+map "$arg_transport:$arg_sid" $realtime_backend {
+    "websocket:" backend_app;
+    default      backend_app_realtime;
+}
+
 upstream backend_ingest {
     zone backend_ingest 64k;
     resolver ${NGINX_RESOLVER} valid=30s;
@@ -315,13 +360,14 @@ ${NGINX_IPV6_LISTEN_DEFAULT_DIRECTIVE}
         }
     }
 
-    # Inter, split by script and named for its content (#12399): the same
+    # Inter, split by script (#12399), and Vazirmatn, its face for Arabic and
+    # Persian letters (#12653), each file named for its content: the same
     # files for every page of the product, on every host, which the App
     # serves at /oneuptime-assets (Common/Server/Utils/VendorAssets.ts). Kept
     # at the ingress like the frontends' own fonts above, but keyed by the
     # address alone: they are the same bytes on every host, so OneUptime's
     # own and every status page's domain share one copy.
-    location ~ "^/oneuptime-assets/fonts/inter/inter-[a-z-]+\.[0-9a-f]{10}\.woff2$" {
+    location ~ "^/oneuptime-assets/fonts/(?:inter/inter-[a-z-]+|vazirmatn/vazirmatn-arabic)\.[0-9a-f]{10}\.woff2$" {
         resolver ${NGINX_RESOLVER} valid=30s;
         set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
         proxy_set_header Host $host;
@@ -931,13 +977,14 @@ ${NGINX_IPV6_LISTEN_SSL_DEFAULT_DIRECTIVE}
         proxy_pass ${BACKEND_APP_TARGET};
     }
 
-    # Inter, split by script and named for its content (#12399): the same
+    # Inter, split by script (#12399), and Vazirmatn, its face for Arabic and
+    # Persian letters (#12653), each file named for its content: the same
     # files for every page of the product, on every host, which the App
     # serves at /oneuptime-assets (Common/Server/Utils/VendorAssets.ts). Kept
     # at the ingress like the frontends' own fonts above, but keyed by the
     # address alone: they are the same bytes on every host, so OneUptime's
     # own and every status page's domain share one copy.
-    location ~ "^/oneuptime-assets/fonts/inter/inter-[a-z-]+\.[0-9a-f]{10}\.woff2$" {
+    location ~ "^/oneuptime-assets/fonts/(?:inter/inter-[a-z-]+|vazirmatn/vazirmatn-arabic)\.[0-9a-f]{10}\.woff2$" {
         resolver ${NGINX_RESOLVER} valid=30s;
         set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
         proxy_set_header Host $host;
@@ -2260,13 +2307,14 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         proxy_pass ${BACKEND_APP_TARGET};
     }
 
-    # Inter, split by script and named for its content (#12399): the same
+    # Inter, split by script (#12399), and Vazirmatn, its face for Arabic and
+    # Persian letters (#12653), each file named for its content: the same
     # files for every page of the product, on every host, which the App
     # serves at /oneuptime-assets (Common/Server/Utils/VendorAssets.ts). Kept
     # at the ingress like the frontends' own fonts above, but keyed by the
     # address alone: they are the same bytes on every host, so OneUptime's
     # own and every status page's domain share one copy.
-    location ~ "^/oneuptime-assets/fonts/inter/inter-[a-z-]+\.[0-9a-f]{10}\.woff2$" {
+    location ~ "^/oneuptime-assets/fonts/(?:inter/inter-[a-z-]+|vazirmatn/vazirmatn-arabic)\.[0-9a-f]{10}\.woff2$" {
         resolver ${NGINX_RESOLVER} valid=30s;
         set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
         proxy_set_header Host $host;
@@ -2679,7 +2727,10 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $connection_upgrade;
-        proxy_pass ${BACKEND_APP_TARGET};
+        # With the upstream pools: a WebSocket that opens a connection to any
+        # app pod, and long-polling to the pod that holds its session
+        # ($realtime_backend, #12595). Without them, as every other location.
+        proxy_pass ${BACKEND_APP_REALTIME_TARGET};
 
         # Keep idle Socket.IO WebSockets alive well past nginx's 60s default
         # (matching /mqtt).

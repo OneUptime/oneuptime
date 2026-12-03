@@ -174,6 +174,12 @@ describe("trace-linked dependency SQL", () => {
     );
     expect(hostile).toContain("projectId = 'x\\' OR 1=1 --'");
   });
+
+  test("names the span table without a database, so it reads CLICKHOUSE_DATABASE's (#12647)", () => {
+    // The parent side, and the entries on both sides of the join.
+    expect(sql.split("FROM SpanItemV3 ").length - 1).toBe(3);
+    expect(sql).not.toContain(".SpanItemV3");
+  });
 });
 
 describe("client span dependency SQL", () => {
@@ -213,6 +219,12 @@ describe("client span dependency SQL", () => {
   test("returns the busiest dependencies first within the row cap", () => {
     expect(sql).toContain("ORDER BY callCount DESC LIMIT 77");
   });
+
+  test("names the span table without a database, so it reads CLICKHOUSE_DATABASE's (#12647)", () => {
+    // The outbound spans, and the children that rule them out.
+    expect(sql.split("FROM SpanItemV3 ").length - 1).toBe(2);
+    expect(sql).not.toContain(".SpanItemV3");
+  });
 });
 
 describe("service graph metric SQL", () => {
@@ -251,6 +263,11 @@ describe("service graph metric SQL", () => {
     expect(sql).toContain("LIMIT 50");
     expect(sql).toContain("AND retentionDate >= now()");
     expect(sql).toContain("max_block_size = 8192");
+  });
+
+  test("names the metric table without a database, so it reads CLICKHOUSE_DATABASE's (#12647)", () => {
+    expect(sql.split("FROM MetricItemV3 ").length - 1).toBe(1);
+    expect(sql).not.toContain(".MetricItemV3");
   });
 });
 

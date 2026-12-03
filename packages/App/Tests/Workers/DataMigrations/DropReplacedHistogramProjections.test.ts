@@ -618,25 +618,40 @@ describe("DropReplacedHistogramProjections", () => {
       ) as { default: typeof ClickHouseMigrationUtil }
     ).default;
 
-    test("reads the table's projections from system.projections, through the migration connection, in order", async () => {
-      metricService.executeQuery.mockImplementation(async () => {
+    // A server that has system.projections, as 24.10 and later have.
+    function answerAsServerWithSystemProjections(
+      projections: Array<string>,
+    ): void {
+      metricService.executeQuery.mockImplementation((async (query: string) => {
         return {
           json: async () => {
-            return {
-              data: [
-                { name: "proj_hist_by_minute" },
-                { name: "proj_trace_by_id" },
-              ],
-            };
+            return query.includes("name = 'projections'")
+              ? { data: [{ found: "1" }] }
+              : {
+                  data: projections.map((name: string) => {
+                    return { name };
+                  }),
+                };
           },
         };
-      });
+      }) as never);
+    }
+
+    test("reads the table's projections from system.projections, through the migration connection, in order", async () => {
+      answerAsServerWithSystemProjections([
+        "proj_hist_by_minute",
+        "proj_trace_by_id",
+      ]);
 
       expect(await actual.getProjectionNames("SpanItemV3Local")).toEqual([
         "proj_hist_by_minute",
         "proj_trace_by_id",
       ]);
       expect(metricService.executeQuery.mock.calls).toEqual([
+        [
+          "SELECT count() AS found FROM system.tables WHERE database = 'system' AND name = 'projections'",
+          MigrationExecuteOptions,
+        ],
         [
           "SELECT name FROM system.projections WHERE database = currentDatabase() AND table = 'SpanItemV3Local' ORDER BY name",
           MigrationExecuteOptions,
@@ -645,16 +660,10 @@ describe("DropReplacedHistogramProjections", () => {
     });
 
     test("answers none for a table without projections, and quotes the name it is given", async () => {
-      metricService.executeQuery.mockImplementation(async () => {
-        return {
-          json: async () => {
-            return {};
-          },
-        };
-      });
+      answerAsServerWithSystemProjections([]);
 
       expect(await actual.getProjectionNames("Odd'Table")).toEqual([]);
-      expect(metricService.executeQuery.mock.calls[0]![0]).toContain(
+      expect(metricService.executeQuery.mock.calls[1]![0]).toContain(
         "table = 'Odd''Table'",
       );
     });

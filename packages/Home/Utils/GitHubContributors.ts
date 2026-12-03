@@ -6,7 +6,9 @@ import API from "Common/Utils/API";
 import logger from "Common/Server/Utils/Logger";
 
 /*
- * The contributors the about page shows, read from GitHub a page at a time.
+ * The contributors the about page shows, read from GitHub a page at a time by
+ * the hourly job (Jobs/FetchGitHubStats.ts), which keeps the list for the
+ * page: a visitor's request never waits on GitHub (#12402).
  *
  * The /about route used to walk the pages itself and stop only when a page
  * held fewer than 30 entries. An answer that is not a list has no length -
@@ -19,9 +21,9 @@ import logger from "Common/Server/Utils/Logger";
  *
  * Now the walk ends at the first answer that is not a page of contributors,
  * at the first request that fails, and after MAX_CONTRIBUTOR_PAGES pages
- * whatever happens. It never throws: the page renders with whatever arrived,
- * or with none, which Views/about.ejs already shows as a link to GitHub's
- * own list.
+ * whatever happens. It never throws: it returns whatever arrived, or none,
+ * and says whether that was GitHub's whole list, so the job never puts a list
+ * GitHub cut short in place of a longer one it read before.
  */
 
 export const GITHUB_CONTRIBUTORS_URL: string =
@@ -39,7 +41,7 @@ export const CONTRIBUTORS_PER_PAGE: number = 100;
  */
 export const MAX_CONTRIBUTOR_PAGES: number = 10;
 
-// Long enough for a slow answer, short enough for a visitor to still be there.
+// Long enough for a slow answer, short enough that a walk ends within minutes.
 export const CONTRIBUTORS_PAGE_TIMEOUT_IN_MS: number = 10 * 1000;
 
 type IsContributorFunction = (entry: unknown) => entry is JSONObject;
@@ -50,10 +52,22 @@ const isContributor: IsContributorFunction = (
   return typeof entry === "object" && entry !== null && !Array.isArray(entry);
 };
 
-export type FetchGitHubContributorsFunction = () => Promise<Array<JSONObject>>;
+export interface GitHubContributorsWalk {
+  // The contributors read, in GitHub's order: most contributions first.
+  contributors: Array<JSONObject>;
+  /*
+   * Whether that is GitHub's whole list: the walk ended at a page short of
+   * full. One GitHub refused, that failed, or that stopped at
+   * MAX_CONTRIBUTOR_PAGES holds only what it read before.
+   */
+  complete: boolean;
+}
+
+export type FetchGitHubContributorsFunction =
+  () => Promise<GitHubContributorsWalk>;
 
 export const fetchGitHubContributors: FetchGitHubContributorsFunction =
-  async (): Promise<Array<JSONObject>> => {
+  async (): Promise<GitHubContributorsWalk> => {
     let contributors: Array<JSONObject> = [];
 
     for (let page: number = 1; page <= MAX_CONTRIBUTOR_PAGES; page++) {
@@ -74,35 +88,35 @@ export const fetchGitHubContributors: FetchGitHubContributorsFunction =
         });
       } catch (err) {
         logger.warn(
-          `About page: could not read page ${page} of GitHub's contributors, showing the ${contributors.length} already read.`,
+          `GitHub contributors: could not read page ${page}, keeping the ${contributors.length} already read.`,
           { service: "home" },
         );
         logger.debug(err);
-        return contributors;
+        return { contributors, complete: false };
       }
 
       const entries: unknown = response.data;
 
       if (response instanceof HTTPErrorResponse || !Array.isArray(entries)) {
         logger.warn(
-          `About page: GitHub answered page ${page} of its contributors with status ${response.statusCode} and no list, showing the ${contributors.length} already read.`,
+          `GitHub contributors: GitHub answered page ${page} with status ${response.statusCode} and no list, keeping the ${contributors.length} already read.`,
           { service: "home" },
         );
-        return contributors;
+        return { contributors, complete: false };
       }
 
       contributors = contributors.concat(entries.filter(isContributor));
 
       // A page short of full is the last one.
       if (entries.length < CONTRIBUTORS_PER_PAGE) {
-        return contributors;
+        return { contributors, complete: true };
       }
     }
 
     logger.warn(
-      `About page: stopped reading GitHub's contributors after ${MAX_CONTRIBUTOR_PAGES} full pages.`,
+      `GitHub contributors: stopped reading after ${MAX_CONTRIBUTOR_PAGES} full pages.`,
       { service: "home" },
     );
 
-    return contributors;
+    return { contributors, complete: false };
   };

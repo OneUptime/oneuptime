@@ -164,6 +164,8 @@ Die übrigen Massenaktionen werden dort beschrieben, wo sie hingehören: **OID-S
 
 Jede Abfrage eines sondenabgefragten Geräts ist ein Ping. Wenn das Gerät brauchbare SNMP-Anmeldedaten hat, führt die Sonde zusätzlich einen vollständigen SNMP-Walk aus. Beide laufen nebeneinander, und der Walk wartet nie auf den Ping, sodass SNMP-Geräte hinter einer ACL, die ICMP verwirft, trotzdem **Up** melden.
 
+Die Sonde pingt die IPv4-Geräte, deren Abfragen gleichzeitig beginnen, aus einem einzigen `fping`-Prozess, mit den zwei Echos im Abstand von einer Sekunde, die `ping` jedem von ihnen schicken würde. Ein Gerät, das auf keines antwortet, wird noch einmal mit dem `ping` des Betriebssystems gepingt, das den Grund meldet. Geräte, die über einen Hostnamen oder eine IPv6-Adresse angegeben sind, und alle Geräte auf einer Sonde ohne `fping` werden mit `ping` gepingt, was die Sonde mehr CPU kostet.
+
 | Ergebnis | Nur angepingtes Gerät | Gerät mit SNMP-Anmeldedaten |
 | --- | --- | --- |
 | Status (Up oder Ausgefallen) | Aus dem Ping | Aus dem Ping oder dem Walk: Es genügt, wenn einer antwortet |
@@ -1046,7 +1048,7 @@ Im Trap-Verlauf sagt ein SNMPv3-Trap neben seiner OID und seinen Varbinds, was a
 
 Traps werden über das Geräteinventar zugeordnet:
 
-1. Ein Trap trifft beim Empfänger einer Sonde ein und wird an OneUptime weitergeleitet.
+1. Ein Trap trifft beim Empfänger einer Sonde ein, der bis zu einer Sekunde auf weitere wartet und sie gemeinsam an OneUptime weiterleitet, in der Reihenfolge, in der er sie empfangen hat.
 2. OneUptime sucht die dieser Sonde zugewiesenen Netzwerkgeräte, deren Hostname, oder eine ihrer **Weitere Adressen**, die Quell-IP-Adresse des Traps ist, oder deren DNS-Name in sie aufgelöst wird.
 3. Der Trap wird im Trap-Verlauf des Geräts protokolliert, und jeder Netzwerkgerät-Monitor auf einem passenden Gerät wertet ihn gegen seine Kriterien aus, typischerweise einen Filter **SNMP-Trap empfangen (Trap-OID)**. Auf einem selbst gehosteten Server mit ausgeschalteter Telemetrie-Erfassung (`DISABLE_TELEMETRY_INGESTION=true`) werden Traps nicht protokolliert, aber die Monitore werten sie weiterhin aus und lösen Vorfälle und Warnungen aus.
 

@@ -315,6 +315,13 @@ const ADMIN_KEYS: Record<string, string> = {
   "Project Call Voices": "Project Call Voices",
   "Let projects choose their call voice":
     "Let projects choose their call voice",
+  /*
+   * Settings > Call and SMS > More settings: whether a page reaches a number
+   * an admin added before it is verified (#11265, #12627).
+   */
+  "Admin-Added Phone Verification": "Admin-Added Phone Verification",
+  "Allow paging admin-added phone numbers before verification":
+    "Allow paging admin-added phone numbers before verification",
 };
 
 // The bold words of a page that name the Admin Dashboard, paths included.
@@ -335,6 +342,8 @@ const ADMIN_LABELS: Record<string, Array<string>> = {
     "Admin Dashboard > Settings > Call and SMS",
     "Project Call Voices",
     "Let projects choose their call voice",
+    "Admin-Added Phone Verification",
+    "Allow paging admin-added phone numbers before verification",
   ],
   [SIZING]: [
     "Keep for at most",

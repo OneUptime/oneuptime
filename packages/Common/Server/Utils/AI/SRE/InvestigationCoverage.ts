@@ -2,11 +2,13 @@ import { createHash } from "crypto";
 import ObjectID from "../../../../Types/ObjectID";
 import AIRunStatus from "../../../../Types/AI/AIRunStatus";
 import AIRunType from "../../../../Types/AI/AIRunType";
+import Query from "../../../../Types/BaseDatabase/Query";
 import SortOrder from "../../../../Types/BaseDatabase/SortOrder";
 import { Blue500 } from "../../../../Types/BrandColors";
 import AIRun from "../../../../Models/DatabaseModels/AIRun";
 import Alert from "../../../../Models/DatabaseModels/Alert";
 import { AlertFeedEventType } from "../../../../Models/DatabaseModels/AlertFeed";
+import { MarkdownText } from "../../../../Utils/Markdown/FeedMarkdown";
 import AIRunService from "../../../Services/AIRunService";
 import AlertService from "../../../Services/AlertService";
 import AlertFeedService from "../../../Services/AlertFeedService";
@@ -16,11 +18,18 @@ import ReadAudienceReader, {
   ReadNarrowingPermissions,
 } from "../../ReadAudience/ReadAudienceReader";
 import RemediationHandoff from "./RemediationHandoff";
+import InvestigationRules from "./InvestigationRules";
+import InvestigationCoveredSeries, {
+  CoveredAlert,
+  getAlertNumber,
+  isSameSignalValue,
+} from "./InvestigationCoveredSeries";
 import logger from "../../Logger";
 import CaptureSpan from "../../Telemetry/CaptureSpan";
 
 /*
- * AI SRE - ONE INVESTIGATION OF A SIGNAL AT A TIME (#12350).
+ * AI SRE - ONE INVESTIGATION OF A SIGNAL, OR OF A STORM, AT A TIME (#12350,
+ * #12573).
  *
  * A flapping monitor or an alert storm opens alert after alert of the same
  * signal, and every new alert used to start a full investigation of its
@@ -34,6 +43,19 @@ import CaptureSpan from "../../Telemetry/CaptureSpan";
  * handed to auto remediation, as the run's own alert is. The alert's AI
  * card says which alert's investigation covers it (covered_by_investigation).
  *
+ * A storm spread over a monitor's series - a metric monitor's criteria
+ * firing for 50 hosts, a Kubernetes monitor's for 50 pods - or over an alert
+ * episode is one investigation too (#12573): a new alert joins an
+ * investigation in flight of another series of its monitor's criteria, or of
+ * another alert of its episode. That run knows the series it covers
+ * (CoveredSeriesBriefing): its prompt names each one, its command tools
+ * reach the clusters and infrastructure of every alert it covers when it
+ * starts, an alert that joins while it works is named to the model before
+ * its next step, and its report says which findings hold for which series.
+ * The report posted on each covered alert opens with a line that names that
+ * alert's series (InvestigationCoveredSeries.buildReportLead) - and says so
+ * when the alert joined too late for the report to look at it.
+ *
  * This is no limit (#6440): nothing is left uninvestigated, and a repeat
  * signal once the investigation has settled is investigated again. The
  * opt-in cooldown (AIWorkloadLimits) is what keeps a settled one from being
@@ -43,9 +65,17 @@ import CaptureSpan from "../../Telemetry/CaptureSpan";
  *
  *   - the same signal: the same monitor, the criteria that opened the alert
  *     (Alert.createdCriteriaId) and the series it is about
- *     (Alert.seriesFingerprint). Two criteria of one monitor (slow, then
- *     down), or two hosts of one metric monitor, are two signals, each
- *     investigated. An alert with no monitor never joins;
+ *     (Alert.seriesFingerprint); or another series of the same monitor and
+ *     criteria; or another alert of the same alert episode
+ *     (Alert.alertEpisodeId, set by grouping before the alert is
+ *     investigated). Two criteria of one monitor (slow, then down) outside
+ *     an episode are two investigations, and so is an alert no criteria
+ *     opened and one of another series. An alert with no monitor never
+ *     joins;
+ *   - for another series or another alert of the episode, the same AI rules
+ *     (InvestigationRules.getAlertRuleKeys): the run's external MCP
+ *     servers, code repositories and AI context are its own alert's, so
+ *     they must be the joining alert's too;
  *   - the same LLM provider pick (an AI rule's, AIRun.llmProviderId);
  *   - the same readers: neither alert is private, and nobody's reads are
  *     narrowed in the project, by owner or by label
@@ -59,8 +89,10 @@ import CaptureSpan from "../../Telemetry/CaptureSpan";
  *
  * A storm's alerts arrive together, and each would find no run of its
  * signal in flight and start one. So the first alert's run is created
- * under a lock of the signal (Semaphore), and every alert looks for a run
- * to join again under that lock before it starts one. The lock is taken
+ * under a lock (Semaphore) - of the alert's episode, else of its monitor's
+ * criteria whatever the series, else of its signal (getLockKey) - and every
+ * alert looks for a run to join again under that lock before it starts
+ * one. The lock is taken
  * only when no run was found without it: once the first run exists, the
  * rest of the storm joins it without waiting on each other. A lock that
  * cannot be taken leaves the alert to start its own run, as before.
@@ -84,16 +116,24 @@ import CaptureSpan from "../../Telemetry/CaptureSpan";
 export const MAX_ALERTS_COVERED_PER_RUN: number = 200;
 
 /*
- * The most runs of a signal read when looking for one to join, oldest
- * first: more than one only when the first covers as many alerts as it may
- * or another provider's run is in flight.
+ * The most runs of a monitor (and of an episode) read when looking for one
+ * to join, oldest first: more than one only when the first covers as many
+ * alerts as it may, another provider's run is in flight, or one of another
+ * criteria.
  */
 export const MAX_COVERING_RUNS_READ: number = 10;
+
+/*
+ * The most of an episode's latest alerts whose runs in flight a new alert
+ * may join: as many as one run covers, so the alert whose run a storm has
+ * joined is among them for as long as that run takes more.
+ */
+export const MAX_EPISODE_ALERTS_READ: number = MAX_ALERTS_COVERED_PER_RUN;
 
 export const INVESTIGATION_COVERAGE_LOCK_NAMESPACE: string =
   "InvestigationCoverage";
 
-// What makes two alerts the same signal.
+// What makes two alerts the same signal, or one storm.
 export interface AlertSignal {
   // The monitor that opened the alert.
   monitorId: ObjectID;
@@ -101,15 +141,25 @@ export interface AlertSignal {
   criteriaId?: string | undefined;
   // The series it is about (Alert.seriesFingerprint).
   seriesFingerprint?: string | undefined;
+  // The alert episode grouping put it in (Alert.alertEpisodeId), if any.
+  alertEpisodeId?: ObjectID | undefined;
 }
 
-// A run in flight that a new alert of its signal may join.
+/*
+ * How a run in flight covers a new alert: as an alert of its own signal
+ * (#12350), of another series of its monitor's criteria, or as another
+ * alert of its episode (#12573).
+ */
+export type CoverageKind = "signal" | "series" | "episode";
+
+// A run in flight that a new alert may join.
 export interface CoveringRun {
   runId: ObjectID;
   // The alert the run investigates.
   alertId: ObjectID;
   // That alert's number, as the Dashboard numbers alerts (ALT-42, #42).
   alertNumber?: string | undefined;
+  coverage: CoverageKind;
 }
 
 export type CoverageOutcome =
@@ -131,37 +181,77 @@ export interface RunCoverage {
   coveredAlertIds: Array<ObjectID>;
 }
 
-// Two optional values of a signal are the same when both are unset, or equal.
-function isSameSignalValue(
-  first: string | null | undefined,
-  second: string | null | undefined,
-): boolean {
-  return (first || null) === (second || null);
-}
-
 export default class InvestigationCoverage {
-  // The lock of a signal: its project, monitor, criteria and series.
+  /*
+   * The lock of the alerts one run may cover: their project and episode;
+   * else their monitor and its criteria, whatever the series (#12573); else,
+   * for an alert no criteria opened, its monitor and series.
+   */
   public static getLockKey(data: {
     projectId: ObjectID;
     signal: AlertSignal;
   }): string {
-    const criteriaAndSeries: string = createHash("sha256")
+    if (data.signal.alertEpisodeId) {
+      return `${data.projectId.toString()}-episode-${data.signal.alertEpisodeId.toString()}`;
+    }
+
+    const criteriaOrSeries: string = createHash("sha256")
       .update(
-        JSON.stringify([
-          data.signal.criteriaId || null,
-          data.signal.seriesFingerprint || null,
-        ]),
+        JSON.stringify(
+          data.signal.criteriaId
+            ? [data.signal.criteriaId]
+            : [null, data.signal.seriesFingerprint || null],
+        ),
       )
       .digest("hex")
       .slice(0, 32);
 
-    return `${data.projectId.toString()}-${data.signal.monitorId.toString()}-${criteriaAndSeries}`;
+    return `${data.projectId.toString()}-${data.signal.monitorId.toString()}-${criteriaOrSeries}`;
   }
 
   /*
-   * The alert investigations of the signal in flight that a new alert of
-   * it may join, oldest first: Queued or Running, with the same LLM
-   * provider pick, about another alert of the signal that is not private.
+   * How a run about `alert` would cover a new alert of `signal`: as one of
+   * its own signal, of another series of its monitor's criteria, or of its
+   * episode. Null when it would not.
+   */
+  public static getCoverageKind(data: {
+    signal: AlertSignal;
+    alert: Alert;
+  }): CoverageKind | null {
+    const { signal, alert } = data;
+
+    if (
+      alert.monitorId?.toString() === signal.monitorId.toString() &&
+      isSameSignalValue(alert.createdCriteriaId, signal.criteriaId)
+    ) {
+      if (
+        isSameSignalValue(alert.seriesFingerprint, signal.seriesFingerprint)
+      ) {
+        return "signal";
+      }
+
+      // Another series of a criteria: an alert no criteria opened is apart.
+      if (signal.criteriaId) {
+        return "series";
+      }
+    }
+
+    if (
+      signal.alertEpisodeId &&
+      alert.alertEpisodeId?.toString() === signal.alertEpisodeId.toString()
+    ) {
+      return "episode";
+    }
+
+    return null;
+  }
+
+  /*
+   * The alert investigations in flight that a new alert may join, oldest
+   * first - its monitor's, then its episode's: Queued or Running, with the
+   * same LLM provider pick, about another alert that is not private, of the
+   * alert's signal, of another series of its monitor's criteria, or of its
+   * episode (getCoverageKind).
    */
   @CaptureSpan()
   public static async findCoveringRuns(data: {
@@ -170,27 +260,45 @@ export default class InvestigationCoverage {
     signal: AlertSignal;
     llmProviderId?: ObjectID | undefined;
   }): Promise<Array<CoveringRun>> {
-    const runs: Array<AIRun> = await AIRunService.findBy({
-      query: {
-        projectId: data.projectId,
-        monitorId: data.signal.monitorId,
-        runType: AIRunType.Investigation,
-        status: QueryHelper.any([AIRunStatus.Queued, AIRunStatus.Running]),
-        triggeredByAlertId: QueryHelper.notNull(),
-        triggeredByIncidentId: QueryHelper.isNull(),
-        llmProviderId: data.llmProviderId || QueryHelper.isNull(),
-      },
-      select: {
-        _id: true,
-        triggeredByAlertId: true,
-      },
-      sort: {
-        createdAt: SortOrder.Ascending,
-      },
-      limit: MAX_COVERING_RUNS_READ,
-      skip: 0,
-      props: { isRoot: true },
+    const inFlight: Query<AIRun> = {
+      projectId: data.projectId,
+      runType: AIRunType.Investigation,
+      status: QueryHelper.any([AIRunStatus.Queued, AIRunStatus.Running]),
+      triggeredByAlertId: QueryHelper.notNull(),
+      triggeredByIncidentId: QueryHelper.isNull(),
+      llmProviderId: data.llmProviderId || QueryHelper.isNull(),
+    };
+
+    const runs: Array<AIRun> = await this.findRunsInFlight({
+      ...inFlight,
+      monitorId: data.signal.monitorId,
     });
+
+    if (data.signal.alertEpisodeId) {
+      const episodeAlertIds: Array<ObjectID> = await this.findEpisodeAlertIds({
+        projectId: data.projectId,
+        alertId: data.alertId,
+        alertEpisodeId: data.signal.alertEpisodeId,
+      });
+
+      if (episodeAlertIds.length > 0) {
+        const runIds: Set<string> = new Set<string>(
+          runs.map((run: AIRun): string => {
+            return run.id?.toString() || "";
+          }),
+        );
+
+        for (const run of await this.findRunsInFlight({
+          ...inFlight,
+          triggeredByAlertId: QueryHelper.any(episodeAlertIds),
+        })) {
+          if (run.id && !runIds.has(run.id.toString())) {
+            runIds.add(run.id.toString());
+            runs.push(run);
+          }
+        }
+      }
+    }
 
     const alertIds: Array<ObjectID> = [];
 
@@ -214,8 +322,10 @@ export default class InvestigationCoverage {
       },
       select: {
         _id: true,
+        monitorId: true,
         createdCriteriaId: true,
         seriesFingerprint: true,
+        alertEpisodeId: true,
         isPrivate: true,
         alertNumber: true,
         alertNumberWithPrefix: true,
@@ -244,30 +354,82 @@ export default class InvestigationCoverage {
         !run.id ||
         !alert?.id ||
         alert.id.toString() === data.alertId.toString() ||
-        alert.isPrivate === true ||
-        !isSameSignalValue(alert.createdCriteriaId, data.signal.criteriaId) ||
-        !isSameSignalValue(
-          alert.seriesFingerprint,
-          data.signal.seriesFingerprint,
-        )
+        alert.isPrivate === true
       ) {
         continue;
       }
 
-      const alertNumber: string | undefined =
-        alert.alertNumberWithPrefix ||
-        (alert.alertNumber !== undefined && alert.alertNumber !== null
-          ? `#${alert.alertNumber}`
-          : undefined);
+      const coverage: CoverageKind | null = this.getCoverageKind({
+        signal: data.signal,
+        alert,
+      });
+
+      if (!coverage) {
+        continue;
+      }
+
+      const alertNumber: string | undefined = getAlertNumber(alert);
 
       coveringRuns.push({
         runId: run.id,
         alertId: alert.id,
         ...(alertNumber ? { alertNumber } : {}),
+        coverage,
       });
     }
 
     return coveringRuns;
+  }
+
+  // The alert investigations in flight that match `query`, oldest first.
+  private static async findRunsInFlight(
+    query: Query<AIRun>,
+  ): Promise<Array<AIRun>> {
+    return await AIRunService.findBy({
+      query,
+      select: {
+        _id: true,
+        triggeredByAlertId: true,
+      },
+      sort: {
+        createdAt: SortOrder.Ascending,
+      },
+      limit: MAX_COVERING_RUNS_READ,
+      skip: 0,
+      props: { isRoot: true },
+    });
+  }
+
+  // The latest other alerts of an episode: whose runs a new alert may join.
+  private static async findEpisodeAlertIds(data: {
+    projectId: ObjectID;
+    alertId: ObjectID;
+    alertEpisodeId: ObjectID;
+  }): Promise<Array<ObjectID>> {
+    const alerts: Array<Alert> = await AlertService.findBy({
+      query: {
+        projectId: data.projectId,
+        alertEpisodeId: data.alertEpisodeId,
+        _id: QueryHelper.notEquals(data.alertId),
+      },
+      select: {
+        _id: true,
+      },
+      sort: {
+        createdAt: SortOrder.Descending,
+      },
+      limit: MAX_EPISODE_ALERTS_READ,
+      skip: 0,
+      props: { isRoot: true },
+    });
+
+    return alerts
+      .map((alert: Alert): ObjectID | null => {
+        return alert.id;
+      })
+      .filter((id: ObjectID | null): id is ObjectID => {
+        return Boolean(id);
+      });
   }
 
   /*
@@ -311,6 +473,53 @@ export default class InvestigationCoverage {
     // Read once, and only when there is a run to join.
     const readers: { areAlike: boolean | null } = { areAlike: null };
 
+    /*
+     * Each alert's AI rules (InvestigationRules.getAlertRuleKeys), read once
+     * and only for a run of another series or alert of the episode. An alert
+     * whose rules cannot be read has none: it joins no such run.
+     */
+    const ruleKeys: Map<string, string | null> = new Map<
+      string,
+      string | null
+    >();
+
+    const isInvestigatedAlike: (
+      otherAlertId: ObjectID,
+    ) => Promise<boolean> = async (
+      otherAlertId: ObjectID,
+    ): Promise<boolean> => {
+      const unread: Array<ObjectID> = [data.alertId, otherAlertId].filter(
+        (alertId: ObjectID): boolean => {
+          return !ruleKeys.has(alertId.toString());
+        },
+      );
+
+      if (unread.length > 0) {
+        const keys: Map<string, string> | null =
+          await InvestigationRules.getAlertRuleKeys({
+            projectId: data.projectId,
+            alertIds: unread,
+          });
+
+        for (const alertId of unread) {
+          ruleKeys.set(
+            alertId.toString(),
+            keys?.get(alertId.toString()) ?? null,
+          );
+        }
+      }
+
+      const ownKey: string | null | undefined = ruleKeys.get(
+        data.alertId.toString(),
+      );
+
+      return (
+        ownKey !== null &&
+        ownKey !== undefined &&
+        ownKey === ruleKeys.get(otherAlertId.toString())
+      );
+    };
+
     const join: () => Promise<CoveringRun | null> =
       async (): Promise<CoveringRun | null> => {
         const coveringRuns: Array<CoveringRun> = await this.findCoveringRuns({
@@ -333,6 +542,18 @@ export default class InvestigationCoverage {
         }
 
         for (const coveringRun of coveringRuns) {
+          /*
+           * Another series, or another alert of the episode: only when the
+           * same AI rules decide both investigations - the run's MCP
+           * servers, code repositories and AI context are its own alert's.
+           */
+          if (
+            coveringRun.coverage !== "signal" &&
+            !(await isInvestigatedAlike(coveringRun.alertId))
+          ) {
+            continue;
+          }
+
           if (
             await AIRunService.coverAlert({
               runId: coveringRun.runId,
@@ -352,7 +573,7 @@ export default class InvestigationCoverage {
       coveringRun: CoveringRun,
     ): CoverageOutcome => {
       logger.debug(
-        `AI: alert ${data.alertId.toString()} joined run ${coveringRun.runId.toString()}, the investigation of alert ${coveringRun.alertId.toString()} of the same signal, instead of starting its own.`,
+        `AI: alert ${data.alertId.toString()} joined run ${coveringRun.runId.toString()}, the investigation of alert ${coveringRun.alertId.toString()} (${coveringRun.coverage === "signal" ? "the same signal" : coveringRun.coverage === "series" ? "another series of the same criteria" : "the same episode"}), instead of starting its own.`,
       );
 
       return { covered: true, coveringRun };
@@ -478,13 +699,27 @@ export default class InvestigationCoverage {
    * covers, once it has completed: no alert joins it any more. Posted only
    * while the alerts still read alike - none of them nor the run's own
    * alert has been made private, and the project narrows nobody's reads -
-   * and not to Slack or Microsoft Teams. Never throws.
+   * and not to Slack or Microsoft Teams. Each alert's report opens with a
+   * line that names its series (InvestigationCoveredSeries.buildReportLead)
+   * when the runner can place one. Never throws.
    */
   @CaptureSpan()
   public static async postReportToCoveredAlerts(data: {
     projectId: ObjectID;
     runId: ObjectID;
     analysisMarkdown: string;
+    /*
+     * The report with a first line of OneUptime's own
+     * (AIInvestigationEngine): what a covered alert gets, opened by the
+     * line about it. Left out, each gets the report as it is.
+     */
+    buildReportWithLead?: ((lead: MarkdownText) => string) | undefined;
+    /*
+     * The covered alerts of other series whose series the model was told
+     * before it wrote the report (CoveredSeriesBriefing): the others joined
+     * too late for it, and their line says so.
+     */
+    briefedAlertIds?: ReadonlySet<string> | undefined;
   }): Promise<void> {
     try {
       const coverage: RunCoverage = await this.getCoverage({
@@ -503,33 +738,18 @@ export default class InvestigationCoverage {
         return;
       }
 
-      const alerts: Array<Alert> = await AlertService.findBy({
-        query: {
+      const alerts: Map<string, CoveredAlert> =
+        await InvestigationCoveredSeries.readAlerts({
           projectId: data.projectId,
-          _id: QueryHelper.any([
-            coverage.coveringAlertId,
-            ...coverage.coveredAlertIds,
-          ]),
-        },
-        select: {
-          _id: true,
-          isPrivate: true,
-        },
-        limit: coverage.coveredAlertIds.length + 1,
-        skip: 0,
-        props: { isRoot: true },
-      });
+          alertIds: [coverage.coveringAlertId, ...coverage.coveredAlertIds],
+        });
 
-      const privacyById: Map<string, boolean> = new Map<string, boolean>();
-
-      for (const alert of alerts) {
-        if (alert.id) {
-          privacyById.set(alert.id.toString(), alert.isPrivate === true);
-        }
-      }
+      const ownAlert: CoveredAlert | undefined = alerts.get(
+        coverage.coveringAlertId.toString(),
+      );
 
       // The run's own alert made private since: its report is its own.
-      if (privacyById.get(coverage.coveringAlertId.toString()) !== false) {
+      if (!ownAlert || ownAlert.isPrivate) {
         logger.warn(
           `AI: not posting the report of run ${data.runId.toString()} to the alerts it covers: its own alert is private now, or gone.`,
         );
@@ -537,10 +757,22 @@ export default class InvestigationCoverage {
       }
 
       for (const alertId of coverage.coveredAlertIds) {
+        const coveredAlert: CoveredAlert | undefined = alerts.get(
+          alertId.toString(),
+        );
+
         // Made private since, or gone.
-        if (privacyById.get(alertId.toString()) !== false) {
+        if (!coveredAlert || coveredAlert.isPrivate) {
           continue;
         }
+
+        const lead: MarkdownText | null = data.buildReportWithLead
+          ? InvestigationCoveredSeries.buildReportLead({
+              ownAlert,
+              coveredAlert,
+              isBriefed: Boolean(data.briefedAlertIds?.has(alertId.toString())),
+            })
+          : null;
 
         await AlertFeedService.createAlertFeedItem({
           alertId,
@@ -548,7 +780,10 @@ export default class InvestigationCoverage {
           aiRunId: data.runId,
           alertFeedEventType: AlertFeedEventType.RootCause,
           displayColor: Blue500,
-          feedInfoInMarkdown: data.analysisMarkdown,
+          feedInfoInMarkdown:
+            lead && data.buildReportWithLead
+              ? data.buildReportWithLead(lead)
+              : data.analysisMarkdown,
         });
       }
     } catch (error) {

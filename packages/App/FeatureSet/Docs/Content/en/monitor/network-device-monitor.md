@@ -164,6 +164,8 @@ The other bulk actions are covered where they belong: **Set OID Collection Templ
 
 Every poll of a probe-polled device is a ping. When the device has usable SNMP credentials, the probe also runs a full SNMP walk. The two run side by side and the walk never waits for the ping, so SNMP gear behind an ACL that drops ICMP still reports **Up**.
 
+The probe pings the IPv4 devices whose polls start together from one `fping` process, with the two echoes a second apart that `ping` would send each. A device that answers neither is pinged again with the operating system's `ping`, which reports why. Devices named by a host name or an IPv6 address, and every device on a probe without `fping`, are pinged with `ping`, which costs the probe more CPU.
+
 | Result | Ping-only device | Device with SNMP credentials |
 | --- | --- | --- |
 | Status (Up or Down) | From the ping | From the ping or the walk: either answering is enough |
@@ -1046,7 +1048,7 @@ In the trap history an SNMPv3 trap says what arrived, beside its OID and varbind
 
 Traps are matched through the device inventory:
 
-1. A trap arrives at a probe's receiver and is forwarded to OneUptime.
+1. A trap arrives at a probe's receiver, which waits up to a second for others and forwards them to OneUptime together, in the order it received them.
 2. OneUptime looks for the network devices assigned to that probe whose hostname, or one of whose **Other Addresses**, is the trap's source IP address, or whose DNS name resolves to it.
 3. The trap is logged in the device's trap history, and every Network Device monitor on a matching device evaluates it against its criteria, typically an **SNMP Trap Received (Trap OID)** filter. On a self-hosted server with telemetry ingestion switched off (`DISABLE_TELEMETRY_INGESTION=true`), traps are not logged, but the monitors still evaluate them and raise incidents and alerts.
 

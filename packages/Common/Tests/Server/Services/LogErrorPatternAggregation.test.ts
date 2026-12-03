@@ -1,11 +1,9 @@
 import LogAggregationService, {
   DEFAULT_ERROR_LOG_SEVERITIES,
-  ErrorPatternAttribute,
   ErrorPatternCoOccurrence,
-  ErrorPatternResource,
+  ErrorPatternDetail,
+  ErrorPatternOccurrences,
   ErrorPatternSample,
-  ErrorPatternTimelinePoint,
-  ErrorPatternTrace,
   TopErrorPattern,
 } from "../../../Server/Services/LogAggregationService";
 import LogDatabaseService from "../../../Server/Services/LogService";
@@ -19,6 +17,7 @@ import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
 import { decodedQueryParams } from "../../Helpers/StatementEcho";
+import type { SpyInstance } from "jest-mock";
 
 /*
  * The error-pattern reads are what turn the Logs Insights page from a pile
@@ -84,9 +83,9 @@ const DETAIL_READS: Array<{
   run: (request: any) => Promise<unknown>;
 }> = [
   {
-    name: "timeline",
+    name: "occurrences",
     run: (request: any) => {
-      return LogAggregationService.getErrorPatternTimeline(request);
+      return LogAggregationService.getErrorPatternOccurrences(request);
     },
   },
   {
@@ -96,30 +95,35 @@ const DETAIL_READS: Array<{
     },
   },
   {
-    name: "attributes",
-    run: (request: any) => {
-      return LogAggregationService.getErrorPatternAttributes(request);
-    },
-  },
-  {
-    name: "resources",
-    run: (request: any) => {
-      return LogAggregationService.getErrorPatternResources(request);
-    },
-  },
-  {
-    name: "traces",
-    run: (request: any) => {
-      return LogAggregationService.getErrorPatternTraces(request);
-    },
-  },
-  {
     name: "samples",
     run: (request: any) => {
       return LogAggregationService.getErrorPatternSamples(request);
     },
   },
 ];
+
+/*
+ * The text after the last `GLOBAL IN (`: where the co-occurrence read's
+ * equality on the pattern is. Every other read has one WHERE, all of it.
+ */
+function patternScopedPart(query: string): string {
+  const at: number = query.lastIndexOf("GLOBAL IN (");
+
+  return at < 0 ? query : query.slice(at);
+}
+
+// The bound value of each `position(assumeNotNull(body), {pN:String})`.
+function prefilterRuns(statement: Statement): Array<string> {
+  const params: Record<string, unknown> = decodedQueryParams(statement);
+
+  return Array.from(
+    statement.query.matchAll(
+      /position\(assumeNotNull\(body\), \{(p\d+):String\}\) > 0/g,
+    ),
+  ).map((match: RegExpMatchArray): string => {
+    return params[match[1] as string] as string;
+  });
+}
 
 afterEach(() => {
   jest.restoreAllMocks();
@@ -431,6 +435,45 @@ describe("error-pattern drill-downs share the top list's scope", () => {
   );
 
   test.each(DETAIL_READS)(
+    "$name normalizes only the bodies that hold the pattern's words",
+    async ({ run }: { run: (request: any) => Promise<unknown> }) => {
+      const captured: Array<Statement> = stubAndCapture([]);
+
+      await run(detailRequest());
+
+      const statement: Statement = captured[0]!;
+      const scoped: string = patternScopedPart(statement.query);
+
+      /*
+       * "connection refused to <ip>:<num>": its runs of three characters or
+       * more, the longest first, each as a bound parameter.
+       */
+      expect(prefilterRuns(statement)).toEqual(["connection", "refused"]);
+      expect(statement.query).not.toContain("connection");
+
+      // Asked before the expression, so the expression reads only those.
+      expect(scoped.indexOf("position(assumeNotNull(body), ")).toBeGreaterThan(
+        -1,
+      );
+      expect(scoped.indexOf("position(assumeNotNull(body), ")).toBeLessThan(
+        scoped.indexOf("replaceRegexpAll("),
+      );
+    },
+  );
+
+  test.each(DETAIL_READS)(
+    "$name normalizes every body when the pattern holds no word to ask for",
+    async ({ run }: { run: (request: any) => Promise<unknown> }) => {
+      const captured: Array<Statement> = stubAndCapture([]);
+
+      await run(detailRequest({ pattern: "<num> <ip>:<num>" }));
+
+      expect(prefilterRuns(captured[0]!)).toEqual([]);
+      expect(captured[0]!.query).toContain("replaceRegexpAll(");
+    },
+  );
+
+  test.each(DETAIL_READS)(
     "$name carries the caller's service scope",
     async ({ run }: { run: (request: any) => Promise<unknown> }) => {
       const serviceId: ObjectID = ObjectID.generate();
@@ -545,19 +588,18 @@ describe("error-pattern drill-downs share the top list's scope", () => {
   );
 });
 
-describe("getErrorPatternTimeline", () => {
+describe("getErrorPatternOccurrences", () => {
   test("buckets by the requested interval, in seconds", async () => {
     const captured: Array<Statement> = stubAndCapture([]);
 
-    await LogAggregationService.getErrorPatternTimeline(
+    await LogAggregationService.getErrorPatternOccurrences(
       detailRequest({ bucketSizeInMinutes: 15 }),
     );
 
     expect(captured[0]!.query).toMatch(
-      /toStartOfInterval\(time, INTERVAL \{p\d+:Int32\} SECOND\) AS bucket/,
+      /\('bucket', toString\(toStartOfInterval\(time, INTERVAL \{p\d+:Int32\} SECOND\)\), '', ''\)/,
     );
     expect(Object.values(decodedQueryParams(captured[0]!))).toContain(15 * 60);
-    expect(captured[0]!.query).toContain("ORDER BY bucket ASC");
   });
 
   test.each([0, -5, Number.NaN, undefined])(
@@ -565,7 +607,7 @@ describe("getErrorPatternTimeline", () => {
     async (bucketSizeInMinutes: number | undefined) => {
       const captured: Array<Statement> = stubAndCapture([]);
 
-      await LogAggregationService.getErrorPatternTimeline(
+      await LogAggregationService.getErrorPatternOccurrences(
         detailRequest({ bucketSizeInMinutes }),
       );
 
@@ -581,19 +623,356 @@ describe("getErrorPatternTimeline", () => {
     },
   );
 
-  test("maps rows to time/count points", async () => {
+  test("reads the window once, for every panel", async () => {
+    const captured: Array<Statement> = stubAndCapture([]);
+
+    await LogAggregationService.getErrorPatternOccurrences(detailRequest());
+
+    const query: string = captured[0]!.query;
+
+    expect(captured.length).toBe(1);
+    expect((query.match(/ FROM LogItemV3/g) || []).length).toBe(1);
+    expect((query.match(/ WHERE projectId = /g) || []).length).toBe(1);
+    // The four the page draws: buckets, resources, traces, attributes.
+    for (const kind of ["bucket", "resource", "trace", "attribute"]) {
+      expect(query).toContain(`('${kind}', `);
+    }
+  });
+
+  test("array-joins over the pattern's occurrences, not the raw table", async () => {
+    const captured: Array<Statement> = stubAndCapture([]);
+
+    await LogAggregationService.getErrorPatternOccurrences(detailRequest());
+
+    const query: string = captured[0]!.query;
+
+    /*
+     * Written flat, the ARRAY JOIN explodes the whole window into one row
+     * per attribute before the pattern predicate narrows it. The subquery
+     * is what keeps a tooltip-sized answer from costing a twentyfold scan.
+     */
+    expect(query).toContain("FROM (SELECT time AS occurredAt, arrayConcat(");
+    expect(query).toContain(
+      ") ARRAY JOIN entries AS entry GROUP BY entryKind, entryKey, entryValue)",
+    );
+    expect(query.indexOf("ARRAY JOIN")).toBeGreaterThan(
+      query.indexOf("WHERE projectId"),
+    );
+    expect(query.indexOf("ARRAY JOIN")).toBeGreaterThan(
+      query.lastIndexOf("replaceRegexpAll("),
+    );
+  });
+
+  test("an occurrence adds its trace only when it has one, and every attribute it carries", async () => {
+    const captured: Array<Statement> = stubAndCapture([]);
+
+    await LogAggregationService.getErrorPatternOccurrences(detailRequest());
+
+    const query: string = captured[0]!.query;
+
+    expect(query).toContain(
+      "if(ifNull(traceId, '') != '', [('trace', ifNull(traceId, ''), '', toString(primaryEntityId))], [])",
+    );
+    expect(query).toContain(
+      "arrayMap((attributeKey, attributeValue) -> ('attribute', attributeKey, attributeValue, ''), mapKeys(attributes), mapValues(attributes))",
+    );
+    /*
+     * primaryEntityType is Nullable — a row written before the
+     * discriminator existed would otherwise surface as a null resource
+     * type and break the UI's dispatch to the right detail page.
+     */
+    expect(query).toContain(
+      "('resource', toString(primaryEntityId), '', toString(ifNull(primaryEntityType, '')))",
+    );
+  });
+
+  test("keeps every bucket, and the most common of each other panel, ties the latest seen first", async () => {
+    const captured: Array<Statement> = stubAndCapture([]);
+
+    await LogAggregationService.getErrorPatternOccurrences(
+      detailRequest({ limit: 5000 }),
+    );
+
+    const query: string = captured[0]!.query;
+
+    expect(query).toContain(
+      "row_number() OVER (PARTITION BY entryKind ORDER BY cnt DESC, lastSeen DESC, entryKey ASC, entryValue ASC) AS entryRank",
+    );
+    expect(query).toMatch(
+      /\) WHERE entryKind = 'bucket' OR entryRank <= \{p\d+:Int32\}/,
+    );
+
+    // The panels' limit is clamped as the top list's is.
+    const numbers: Array<number> = Object.values(
+      decodedQueryParams(captured[0]!),
+    ).filter((value: unknown): value is number => {
+      return typeof value === "number";
+    });
+
+    expect(numbers[numbers.length - 1]).toBe(50);
+  });
+
+  test("sorts each row into its panel: buckets by time, the rest by rank, keyless ones dropped", async () => {
     stubAndCapture([
-      { bucket: "2026-08-20 10:00:00.000000000", cnt: 4 },
-      { bucket: "2026-08-20 11:00:00.000000000", cnt: 0 },
+      {
+        entryKind: "attribute",
+        entryKey: "host.name",
+        entryValue: "web-4",
+        entryAux: "",
+        cnt: 12,
+        lastSeen: "2026-08-20 21:00:00.000000000",
+        entryRank: 2,
+      },
+      {
+        entryKind: "bucket",
+        entryKey: "2026-08-20 11:00:00",
+        entryValue: "",
+        entryAux: "",
+        cnt: 1,
+        lastSeen: "2026-08-20 11:59:00.000000000",
+        entryRank: 1,
+      },
+      {
+        entryKind: "trace",
+        entryKey: "abc",
+        entryValue: "",
+        entryAux: "svc-1",
+        cnt: 3,
+        lastSeen: "2026-08-20 22:00:00.000000000",
+        entryRank: 1,
+      },
+      // A log with no trace adds no trace entry; one that did is dropped.
+      {
+        entryKind: "trace",
+        entryKey: "",
+        entryValue: "",
+        entryAux: "svc-1",
+        cnt: 99,
+        lastSeen: "2026-08-20 22:00:00.000000000",
+        entryRank: 2,
+      },
+      {
+        entryKind: "attribute",
+        entryKey: "host.name",
+        entryValue: "web-3",
+        entryAux: "",
+        cnt: 30,
+        lastSeen: "2026-08-20 22:00:00.000000000",
+        entryRank: 1,
+      },
+      {
+        entryKind: "attribute",
+        entryKey: "",
+        entryValue: "orphan",
+        entryAux: "",
+        cnt: 1,
+        lastSeen: "2026-08-20 22:00:00.000000000",
+        entryRank: 3,
+      },
+      {
+        entryKind: "bucket",
+        entryKey: "2026-08-20 10:00:00",
+        entryValue: "",
+        entryAux: "",
+        cnt: 4,
+        lastSeen: "2026-08-20 10:30:00.000000000",
+        entryRank: 0,
+      },
+      {
+        entryKind: "resource",
+        entryKey: "svc-1",
+        entryValue: "",
+        entryAux: "Host",
+        cnt: 21,
+        lastSeen: "2026-08-20 22:00:00.000000000",
+        entryRank: 1,
+      },
+      // A row of no panel the page draws is not read.
+      { entryKind: "something-else", entryKey: "x", cnt: 1, entryRank: 1 },
     ]);
 
-    const points: Array<ErrorPatternTimelinePoint> =
-      await LogAggregationService.getErrorPatternTimeline(detailRequest());
+    const occurrences: ErrorPatternOccurrences =
+      await LogAggregationService.getErrorPatternOccurrences(detailRequest());
 
-    expect(points).toEqual([
-      { time: "2026-08-20 10:00:00.000000000", count: 4 },
-      { time: "2026-08-20 11:00:00.000000000", count: 0 },
-    ]);
+    expect(occurrences).toEqual({
+      timeline: [
+        { time: "2026-08-20 10:00:00", count: 4 },
+        { time: "2026-08-20 11:00:00", count: 1 },
+      ],
+      attributes: [
+        { key: "host.name", value: "web-3", count: 30 },
+        { key: "host.name", value: "web-4", count: 12 },
+      ],
+      resources: [
+        {
+          resourceId: "svc-1",
+          resourceType: "Host",
+          count: 21,
+          lastSeenAt: "2026-08-20 22:00:00.000000000",
+        },
+      ],
+      traces: [
+        {
+          traceId: "abc",
+          count: 3,
+          lastSeenAt: "2026-08-20 22:00:00.000000000",
+          resourceId: "svc-1",
+        },
+      ],
+    });
+  });
+
+  test("no rows is four empty panels", async () => {
+    stubAndCapture([]);
+
+    expect(
+      await LogAggregationService.getErrorPatternOccurrences(detailRequest()),
+    ).toEqual({ timeline: [], attributes: [], resources: [], traces: [] });
+  });
+});
+
+describe("getErrorPatternDetail", () => {
+  function spyOnReads(): {
+    occurrences: SpyInstance<
+      typeof LogAggregationService.getErrorPatternOccurrences
+    >;
+    coOccurrences: SpyInstance<
+      typeof LogAggregationService.getErrorPatternCoOccurrences
+    >;
+    samples: SpyInstance<typeof LogAggregationService.getErrorPatternSamples>;
+  } {
+    return {
+      occurrences: jest
+        .spyOn(LogAggregationService, "getErrorPatternOccurrences")
+        .mockResolvedValue({
+          timeline: [{ time: "2026-08-20 10:00:00", count: 4 }],
+          attributes: [{ key: "host.name", value: "web-3", count: 4 }],
+          resources: [
+            {
+              resourceId: "svc-1",
+              resourceType: "Service",
+              count: 4,
+              lastSeenAt: "2026-08-20 10:10:00",
+            },
+          ],
+          traces: [],
+        }),
+      coOccurrences: jest
+        .spyOn(LogAggregationService, "getErrorPatternCoOccurrences")
+        .mockResolvedValue([
+          { pattern: "upstream timed out", count: 7, sampleBody: "upstream" },
+        ]),
+      samples: jest
+        .spyOn(LogAggregationService, "getErrorPatternSamples")
+        .mockResolvedValue([]),
+    };
+  }
+
+  test("makes three reads, at once, of one request", async () => {
+    const reads: ReturnType<typeof spyOnReads> = spyOnReads();
+    const request: any = detailRequest();
+
+    const detail: ErrorPatternDetail =
+      await LogAggregationService.getErrorPatternDetail(request);
+
+    for (const spy of [reads.occurrences, reads.coOccurrences, reads.samples]) {
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(spy.mock.calls[0]![0]).toBe(request);
+    }
+
+    expect(detail).toEqual({
+      timeline: [{ time: "2026-08-20 10:00:00", count: 4 }],
+      attributes: [{ key: "host.name", value: "web-3", count: 4 }],
+      resources: [
+        {
+          resourceId: "svc-1",
+          resourceType: "Service",
+          count: 4,
+          lastSeenAt: "2026-08-20 10:10:00",
+        },
+      ],
+      traces: [],
+      coOccurringPatterns: [
+        { pattern: "upstream timed out", count: 7, sampleBody: "upstream" },
+      ],
+      samples: [],
+      failedReads: [],
+    });
+  });
+
+  test("the occurrences read failing empties its four panels and no other", async () => {
+    const reads: ReturnType<typeof spyOnReads> = spyOnReads();
+    reads.occurrences.mockRejectedValue(new Error("timed out"));
+
+    const detail: ErrorPatternDetail =
+      await LogAggregationService.getErrorPatternDetail(detailRequest());
+
+    expect(detail.timeline).toEqual([]);
+    expect(detail.attributes).toEqual([]);
+    expect(detail.resources).toEqual([]);
+    expect(detail.traces).toEqual([]);
+    expect(detail.coOccurringPatterns).toHaveLength(1);
+    expect(detail.failedReads).toEqual(["occurrences"]);
+  });
+
+  test("the co-occurrence read failing empties its panel and no other", async () => {
+    const reads: ReturnType<typeof spyOnReads> = spyOnReads();
+    reads.coOccurrences.mockRejectedValue(new Error("timed out"));
+
+    const detail: ErrorPatternDetail =
+      await LogAggregationService.getErrorPatternDetail(detailRequest());
+
+    expect(detail.coOccurringPatterns).toEqual([]);
+    expect(detail.timeline).toHaveLength(1);
+    expect(detail.failedReads).toEqual(["coOccurringPatterns"]);
+  });
+
+  test("every read failing still answers, every panel empty, each read named", async () => {
+    const reads: ReturnType<typeof spyOnReads> = spyOnReads();
+    for (const spy of [reads.occurrences, reads.coOccurrences, reads.samples]) {
+      (spy as any).mockRejectedValue(new Error("clickhouse is down"));
+    }
+
+    const detail: ErrorPatternDetail =
+      await LogAggregationService.getErrorPatternDetail(detailRequest());
+
+    expect(detail).toEqual({
+      timeline: [],
+      attributes: [],
+      resources: [],
+      traces: [],
+      coOccurringPatterns: [],
+      samples: [],
+      failedReads: expect.arrayContaining([
+        "occurrences",
+        "coOccurringPatterns",
+        "samples",
+      ]),
+    });
+    expect(detail.failedReads).toHaveLength(3);
+  });
+
+  test("against the database: three statements, one each", async () => {
+    const captured: Array<Statement> = stubAndCapture([]);
+
+    await LogAggregationService.getErrorPatternDetail(detailRequest());
+
+    expect(captured.length).toBe(3);
+    expect(
+      captured.filter((statement: Statement): boolean => {
+        return statement.query.includes("ARRAY JOIN entries AS entry");
+      }),
+    ).toHaveLength(1);
+    expect(
+      captured.filter((statement: Statement): boolean => {
+        return statement.query.includes("GLOBAL IN (");
+      }),
+    ).toHaveLength(1);
+    expect(
+      captured.filter((statement: Statement): boolean => {
+        return statement.query.includes("ORDER BY time DESC");
+      }),
+    ).toHaveLength(1);
   });
 });
 
@@ -622,6 +1001,27 @@ describe("getErrorPatternCoOccurrences", () => {
       "GLOBAL IN (SELECT DISTINCT toStartOfInterval(time,",
     );
     expect(query).toContain("GROUP BY pattern");
+  });
+
+  test("asks for the pattern's words only where it finds the pattern's buckets", async () => {
+    const captured: Array<Statement> = stubAndCapture([]);
+
+    await LogAggregationService.getErrorPatternCoOccurrences(detailRequest());
+
+    const query: string = captured[0]!.query;
+    const subquery: number = query.indexOf("GLOBAL IN (");
+
+    /*
+     * The outer read counts every OTHER pattern in those buckets, which
+     * holds none of this one's words: asked for them there, it would count
+     * nothing.
+     */
+    expect(
+      (query.match(/position\(assumeNotNull\(body\), /g) || []).length,
+    ).toBe(2);
+    expect(query.indexOf("position(assumeNotNull(body), ")).toBeGreaterThan(
+      subquery,
+    );
   });
 
   test("the inner bucket subquery is scoped identically to the outer read", async () => {
@@ -658,105 +1058,6 @@ describe("getErrorPatternCoOccurrences", () => {
 
     expect(rows).toEqual([
       { pattern: "upstream timed out", count: 7, sampleBody: "upstream timed" },
-    ]);
-  });
-});
-
-describe("getErrorPatternAttributes", () => {
-  test("array-joins over a pre-filtered subquery, not the raw table", async () => {
-    const captured: Array<Statement> = stubAndCapture([]);
-
-    await LogAggregationService.getErrorPatternAttributes(detailRequest());
-
-    const query: string = captured[0]!.query;
-
-    /*
-     * Written flat, the ARRAY JOIN explodes the whole window into one row
-     * per attribute before the pattern predicate narrows it. The subquery
-     * is what keeps a tooltip-sized answer from costing a twentyfold scan.
-     */
-    expect(query).toContain("FROM (SELECT attributes FROM");
-    expect(query).toContain(
-      ") ARRAY JOIN mapKeys(attributes) AS attrKey, mapValues(attributes) AS attrValue",
-    );
-    expect(query.indexOf("ARRAY JOIN")).toBeGreaterThan(
-      query.indexOf("WHERE projectId"),
-    );
-    expect(query).toContain("GROUP BY attrKey, attrValue");
-  });
-
-  test("maps key/value/count rows and drops keyless ones", async () => {
-    stubAndCapture([
-      { attrKey: "host.name", attrValue: "web-3", cnt: 30 },
-      { attrKey: "", attrValue: "orphan", cnt: 1 },
-    ]);
-
-    const rows: Array<ErrorPatternAttribute> =
-      await LogAggregationService.getErrorPatternAttributes(detailRequest());
-
-    expect(rows).toEqual([{ key: "host.name", value: "web-3", count: 30 }]);
-  });
-});
-
-describe("getErrorPatternResources", () => {
-  test("groups by the resource the log belongs to and keeps its type", async () => {
-    const captured: Array<Statement> = stubAndCapture([
-      {
-        resourceId: "svc-1",
-        resourceType: "Host",
-        cnt: 21,
-        lastSeen: "2026-08-20 22:00:00.000000000",
-      },
-    ]);
-
-    const rows: Array<ErrorPatternResource> =
-      await LogAggregationService.getErrorPatternResources(detailRequest());
-
-    expect(captured[0]!.query).toContain("GROUP BY resourceId");
-    /*
-     * primaryEntityType is Nullable — a row written before the
-     * discriminator existed would otherwise surface as a null resource
-     * type and break the UI's dispatch to the right detail page.
-     */
-    expect(captured[0]!.query).toContain(
-      "any(ifNull(primaryEntityType, '')) AS resourceType",
-    );
-
-    expect(rows).toEqual([
-      {
-        resourceId: "svc-1",
-        resourceType: "Host",
-        count: 21,
-        lastSeenAt: "2026-08-20 22:00:00.000000000",
-      },
-    ]);
-  });
-});
-
-describe("getErrorPatternTraces", () => {
-  test("excludes logs with no trace instead of returning an empty trace id", async () => {
-    // The trace id comes back as patternTraceId, never as the column's name (#12543).
-    const captured: Array<Statement> = stubAndCapture([
-      {
-        patternTraceId: "abc",
-        cnt: 3,
-        lastSeen: "2026-08-20 22:00:00.000000000",
-        resourceId: "svc-1",
-      },
-      { patternTraceId: "", cnt: 99 },
-    ]);
-
-    const rows: Array<ErrorPatternTrace> =
-      await LogAggregationService.getErrorPatternTraces(detailRequest());
-
-    expect(captured[0]!.query).toContain("AND ifNull(traceId, '') != ''");
-    expect(rows).toEqual([
-      {
-        traceId: "abc",
-        count: 3,
-        lastSeenAt: "2026-08-20 22:00:00.000000000",
-        resourceId: "svc-1",
-      },
     ]);
   });
 });

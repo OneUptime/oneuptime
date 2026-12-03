@@ -31,6 +31,12 @@ import MoveInListUtil, {
   MoveInListResult,
 } from "../../Types/Database/MoveInList";
 import {
+  COUNT_BY_GROUP_ROUTE,
+  CountByGroupResult,
+  countByGroupResultToJSON,
+  parseCountByGroupColumns,
+} from "../../Types/Database/CountByGroup";
+import {
   readCrudCreateItem,
   readCrudUpdateData,
 } from "../Utils/Database/CrudRouteWrites";
@@ -139,6 +145,19 @@ export default class BaseAPI<
       async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
         try {
           await this.count(req, res);
+        } catch (err) {
+          next(err);
+        }
+      },
+    );
+
+    // How many of each value of a few columns, in one read (#12436).
+    router.post(
+      `${new this.entityType().getCrudApiPath()?.toString()}${COUNT_BY_GROUP_ROUTE}`,
+      UserMiddleware.getUserMiddleware,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          await this.countByGroup(req, res);
         } catch (err) {
           next(err);
         }
@@ -719,6 +738,54 @@ export default class BaseAPI<
     return Response.sendJsonObjectResponse(req, res, {
       count: count.toNumber(),
     });
+  }
+
+  /*
+   * POST /<path>/count-by-group { "query": ..., "groupBy": [...] }: how many
+   * of the records the query matches there are of each value of the
+   * columns named (Types/Database/CountByGroup, #12436) - a strip of tiles
+   * over a list in one read, where it asked one count a tile. Asked as a
+   * count is, with the reader's own permissions; a column they may not
+   * read is refused, as a list read selecting it would be
+   * (DatabaseService.countByGroup).
+   */
+  @CaptureSpan()
+  public async countByGroup(
+    req: ExpressRequest,
+    res: ExpressResponse,
+  ): Promise<void> {
+    await this.onBeforeCount(req, res);
+
+    let query: Query<BaseModel> = {};
+
+    if (req.body && req.body["query"]) {
+      query = JSONFunctions.deserialize(req.body["query"]) as Query<BaseModel>;
+    }
+
+    const groupBy: Array<string> = parseCountByGroupColumns(
+      req.body ? req.body["groupBy"] : undefined,
+    );
+
+    const databaseProps: DatabaseCommonInteractionProps =
+      await CommonAPI.getDatabaseCommonInteractionProps(req);
+
+    // From the read replica where it may be (see getList).
+    const fromReplica: ReadReplicaOption = ReadReplicaRouting.hasReadReplica()
+      ? await this.getReadReplicaOption(databaseProps)
+      : {};
+
+    const result: CountByGroupResult = await this.service.countByGroup({
+      query: query as Query<TBaseModel>,
+      groupBy: groupBy,
+      props: databaseProps,
+      ...fromReplica,
+    });
+
+    return Response.sendJsonObjectResponse(
+      req,
+      res,
+      countByGroupResultToJSON(result),
+    );
   }
 
   @CaptureSpan()

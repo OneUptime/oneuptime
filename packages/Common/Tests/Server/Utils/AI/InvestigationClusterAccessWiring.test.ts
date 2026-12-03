@@ -1,5 +1,6 @@
 import AIIncidentInvestigationRunner from "../../../../Server/Utils/AI/SRE/IncidentInvestigationRunner";
 import AIAlertInvestigationRunner from "../../../../Server/Utils/AI/SRE/AlertInvestigationRunner";
+import CoveredSeriesBriefing from "../../../../Server/Utils/AI/SRE/CoveredSeriesBriefing";
 import AIInvestigationEngine, {
   InvestigationRequest,
 } from "../../../../Server/Utils/AI/SRE/AIInvestigationEngine";
@@ -559,6 +560,71 @@ describe("Investigation runners wire cluster access", () => {
       expect(request.contextSummary).not.toContain("# Cluster access");
     },
   );
+
+  test("an alert's investigation that covers other series as it starts reaches their clusters too, each once (#12573)", async () => {
+    const OTHER_CLUSTER_ID: string = "55555555-5555-4555-8555-555555555555";
+    const onSameCluster: ObjectID = ObjectID.generate();
+    const onOtherCluster: ObjectID = ObjectID.generate();
+    const unreadable: ObjectID = ObjectID.generate();
+    jest
+      .spyOn(CoveredSeriesBriefing.prototype, "readOpening")
+      .mockResolvedValue({
+        contextSection:
+          '\n\n# Other series this investigation covers\n- Alert #2: series "Pod: web-2"',
+        instructions: "## Several series\nSay which findings hold where.",
+        alertIds: [onSameCluster, onOtherCluster, unreadable],
+      });
+    getStatuses.mockImplementation(
+      async (data: {
+        alertId: ObjectID;
+      }): Promise<Array<KubernetesClusterAiAccessStatus>> => {
+        if (data.alertId.toString() === unreadable.toString()) {
+          throw new Error("database is down");
+        }
+
+        return data.alertId.toString() === onOtherCluster.toString()
+          ? [
+              readyStatus({
+                clusterId: OTHER_CLUSTER_ID,
+                clusterName: "prod-eu",
+                clusterIdentifier: "prod-eu",
+              }),
+            ]
+          : [readyStatus()];
+      },
+    );
+    const loggedError: jest.SpyInstance = jest
+      .spyOn(logger, "error")
+      .mockImplementation((): void => {
+        return undefined;
+      });
+
+    await investigate("alert");
+
+    expect(getStatuses).toHaveBeenCalledTimes(4);
+    expect(getStatuses.mock.calls[0]![0]).toEqual({ projectId, alertId });
+
+    const request: InvestigationRequest = sentRequest(executeRun);
+
+    expect(
+      request.contextSummary.split(
+        `- Cluster "prod-us" (clusterId: ${CLUSTER_ID})`,
+      ),
+    ).toHaveLength(2);
+    expect(request.contextSummary).toContain(
+      `- Cluster "prod-eu" (clusterId: ${OTHER_CLUSTER_ID})`,
+    );
+    expect(request.contextSummary).toContain(
+      "# Other series this investigation covers",
+    );
+    expect(request.additionalInstructions).toContain("## Several series");
+    expect(loggedError).toHaveBeenCalledWith(
+      expect.stringContaining(
+        `could not read the clusters of covered alert ${unreadable.toString()}`,
+      ),
+    );
+    expect(failOrRequeue).not.toHaveBeenCalled();
+  });
 });
 
 /*

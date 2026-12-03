@@ -12,9 +12,12 @@ import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import {
   AppleSymbolFile,
   AppleSymbolTable,
+  StoredAppleSymbolFile,
   countStoredAppleSymbols,
   decodeAppleSymbols,
   encodeAppleSymbols,
+  isStoredAppleSymbolFile,
+  isStoredAppleSymbols,
   normalizeAppleDebugId,
 } from "../../Utils/Telemetry/AppleSymbols";
 
@@ -73,7 +76,12 @@ export class Service extends ProjectReferencesService<Model> {
       );
     }
 
-    if (!decodeAppleSymbols(symbols)) {
+    /*
+     * Read as decodeAppleSymbols would read it, without reading every
+     * symbol: a build's table is megabytes, and this is the thread that
+     * serves requests (#12289).
+     */
+    if (!isStoredAppleSymbols(symbols)) {
       throw new BadDataException(
         "The dSYM's symbols are not in the form OneUptime keeps them. Upload the dSYM itself, or what the OneUptime CLI reads from it.",
       );
@@ -111,11 +119,14 @@ export class Service extends ProjectReferencesService<Model> {
    * before. Hard deletes: a replaced dSYM has no restore story, and
    * soft-deleted rows would hold megabytes until a sweep. Used by the
    * authenticated upload, hence isRoot.
+   *
+   * The symbols as read, or as the table the upload's thread already wrote
+   * from them (#12289), which is stored as it is.
    */
   @CaptureSpan()
   public async replaceSymbolFile(data: {
     projectId: ObjectID;
-    file: AppleSymbolFile;
+    file: AppleSymbolFile | StoredAppleSymbolFile;
     appName?: string | undefined;
   }): Promise<Model> {
     const debugId: string | null = normalizeAppleDebugId(data.file.debugId);
@@ -143,10 +154,12 @@ export class Service extends ProjectReferencesService<Model> {
     dsym.debugId = debugId;
     dsym.binaryName = data.file.binaryName;
     dsym.architecture = data.file.architecture;
-    dsym.symbols = encodeAppleSymbols({
-      symbols: data.file.symbols,
-      textEndOffset: data.file.textEndOffset,
-    });
+    dsym.symbols = isStoredAppleSymbolFile(data.file)
+      ? data.file.symbols
+      : encodeAppleSymbols({
+          symbols: data.file.symbols,
+          textEndOffset: data.file.textEndOffset,
+        });
 
     if (data.appName) {
       dsym.appName = data.appName;

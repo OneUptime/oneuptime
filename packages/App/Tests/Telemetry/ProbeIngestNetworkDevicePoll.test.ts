@@ -19,6 +19,7 @@ import {
   NextFunction,
 } from "Common/Server/Utils/Express";
 import OneUptimeDate from "Common/Types/Date";
+import ProbeDevicePollRate from "Common/Server/Utils/Probe/ProbeDevicePollRate";
 import {
   afterEach,
   beforeEach,
@@ -2104,5 +2105,75 @@ describe("POST /probe/network-device/list: devices polled in an SNMPv3 context",
       (devices[1]!["snmpMonitor"] as unknown as MonitorStepSnmpMonitor)
         .snmpV3Auth?.contextName,
     ).toBeUndefined();
+  });
+});
+
+/*
+ * #11880: what a behind probe's page says to set turns on how many devices
+ * the probe polls a minute, and a behind probe claims only as many as it
+ * has room to poll. So every claim adds its devices to the probe's count for
+ * the minute it was made in (ProbeDevicePollRate) - never waited for, and
+ * never failing the probe's request.
+ */
+describe("POST /probe/network-device/list: counting the devices a probe polls a minute", () => {
+  const probeId: ObjectID = ObjectID.generate();
+  let recordClaimed: SpyInstance<typeof ProbeDevicePollRate.recordClaimed>;
+  let clock: SpyInstance<typeof OneUptimeDate.getCurrentDate>;
+  const CLAIMED_AT: Date = new Date("2026-12-03T12:00:30.000Z");
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    deviceService.claimDevicesForPolling.mockResolvedValue([] as never);
+    deviceService.findBy.mockResolvedValue([] as never);
+    oidTemplateService.findBy.mockResolvedValue([] as never);
+    recordClaimed = jest
+      .spyOn(ProbeDevicePollRate, "recordClaimed")
+      .mockResolvedValue(undefined);
+    clock = jest
+      .spyOn(OneUptimeDate, "getCurrentDate")
+      .mockReturnValue(CLAIMED_AT);
+  });
+
+  afterEach(() => {
+    recordClaimed.mockRestore();
+    clock.mockRestore();
+  });
+
+  test("a claim adds the devices it claimed to the probe's count for its minute", async () => {
+    deviceService.claimDevicesForPolling.mockResolvedValue([
+      ObjectID.generate(),
+      ObjectID.generate(),
+      ObjectID.generate(),
+    ] as never);
+
+    await callListEndpoint(makeRequest({ probeId, body: { limit: 12 } }));
+
+    expect(recordClaimed).toHaveBeenCalledTimes(1);
+    const counted: { probeId: ObjectID; count: number; at: Date } =
+      recordClaimed.mock.calls[0]![0];
+    expect(counted.probeId.toString()).toBe(probeId.toString());
+    expect(counted.count).toBe(3);
+    expect(counted.at).toBe(CLAIMED_AT);
+  });
+
+  test("a claim of nothing counts nothing", async () => {
+    await callListEndpoint(makeRequest({ probeId, body: { limit: 12 } }));
+
+    expect(recordClaimed).not.toHaveBeenCalled();
+  });
+
+  test("a count that fails never fails the probe's request", async () => {
+    recordClaimed.mockRejectedValue(new Error("Valkey is down") as never);
+    deviceService.claimDevicesForPolling.mockResolvedValue([
+      ObjectID.generate(),
+    ] as never);
+
+    const { next } = await callListEndpoint(
+      makeRequest({ probeId, body: { limit: 12 } }),
+    );
+
+    expect(next).not.toHaveBeenCalled();
+    expect(responseUtil.sendJsonObjectResponse).toHaveBeenCalledTimes(1);
+    expect(responseUtil.sendErrorResponse).not.toHaveBeenCalled();
   });
 });

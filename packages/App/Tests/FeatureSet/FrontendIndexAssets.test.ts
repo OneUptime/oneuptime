@@ -104,8 +104,12 @@ describe("a frontend's page names only files it has", () => {
         frontend.prefix,
       );
 
-      // The page names its fonts and its Tailwind runtime at least.
-      expect(named.length).toBeGreaterThan(2);
+      /*
+       * The page names its Tailwind runtime at least. Its fonts are the
+       * product's, named under /oneuptime-assets: Inter since #12399, the
+       * Arabic script's since #12653.
+       */
+      expect(named).toEqual(expect.arrayContaining(BUILT_ASSETS));
 
       expect(
         named.filter((asset: string): boolean => {

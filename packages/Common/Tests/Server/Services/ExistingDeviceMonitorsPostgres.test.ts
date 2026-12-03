@@ -19,6 +19,8 @@ import Semaphore, {
 import Queue from "../../../Server/Infrastructure/Queue";
 import DatabaseService from "../../../Server/Services/DatabaseService";
 import NetworkDeviceAutoImportRuleEngineService from "../../../Server/Services/NetworkDeviceAutoImportRuleEngineService";
+import NetworkDeviceAutoImportRuleService from "../../../Server/Services/NetworkDeviceAutoImportRuleService";
+import NetworkDeviceDiscoveryScanService from "../../../Server/Services/NetworkDeviceDiscoveryScanService";
 import logger from "../../../Server/Utils/Logger";
 import DiscoveryImportRunner from "../../../Server/Utils/NetworkDiscovery/DiscoveryImportRunner";
 import ProductAnalytics from "../../../Server/Utils/ProductAnalytics";
@@ -1049,5 +1051,232 @@ describePostgres(
         `#12376: a pass read ${monitorRowsRead(plan)} monitor rows and no steps; the read it replaced read ${monitorRowsRead(everyMonitor)} rows and ${stepBytes[0]!.bytes} bytes of steps`,
       );
     }, 180000);
+
+    /*
+     * A running scan's reports and the auto-import pass's stamp (#12375), on
+     * the row: a report written as the ingest endpoint writes it, landing
+     * while a pass evaluates the hosts it read, and the stamp's
+     * compare-and-set on the version.
+     */
+    describe("a running scan's progress and the pass's stamp (#12375)", () => {
+      const saveRunningScan: (
+        hosts: Array<DiscoveredNetworkDevice>,
+      ) => Promise<NetworkDeviceDiscoveryScan> = async (
+        hosts: Array<DiscoveredNetworkDevice>,
+      ): Promise<NetworkDeviceDiscoveryScan> => {
+        const scan: NetworkDeviceDiscoveryScan =
+          new NetworkDeviceDiscoveryScan();
+        scan.projectId = projectId;
+        scan.probeId = probeId;
+        scan.name = "Branch sweep";
+        scan.cidr = "10.20.0.0/24";
+        scan.status = "In Progress" as never;
+        scan.startedAt = OneUptimeDate.getSomeMinutesAgo(10);
+        scan.statusMessage =
+          "Scan in progress: 64 of 256 addresses swept so far. These results update as the sweep continues.";
+        scan.scannedHostCount = 64;
+        scan.respondedHostCount = hosts.length;
+        scan.discoveredDevices = hosts;
+        scan.snmpVersion = "V2c" as never;
+        scan.snmpCommunityString = "public";
+        scan.snmpPort = 161;
+        return await database.manager.save(scan);
+      };
+
+      // An import rule that adds devices and no monitor.
+      const saveImportRule: () => Promise<NetworkDeviceAutoImportRule> =
+        async (): Promise<NetworkDeviceAutoImportRule> => {
+          const rule: NetworkDeviceAutoImportRule =
+            new NetworkDeviceAutoImportRule();
+          rule.projectId = projectId;
+          rule.name = "Branch switches";
+          rule.isEnabled = true;
+          rule.isExclusion = false;
+          rule.ipMatchTarget = "10.20.0.0/24";
+          return await database.manager.save(rule);
+        };
+
+      /*
+       * A report of a running sweep, written as the ingest endpoint writes it
+       * (App FeatureSet/Telemetry/API/ProbeIngest/DiscoveryScan.ts): with
+       * hosts, it stores them, clears the marker and moves the version on;
+       * without, it stores the count and the sentence alone.
+       */
+      const report: (data: {
+        scanId: ObjectID;
+        scannedHostCount: number;
+        hosts?: Array<DiscoveredNetworkDevice> | undefined;
+      }) => Promise<void> = async (data: {
+        scanId: ObjectID;
+        scannedHostCount: number;
+        hosts?: Array<DiscoveredNetworkDevice> | undefined;
+      }): Promise<void> => {
+        const hasHostReport: boolean = data.hosts !== undefined;
+
+        await NetworkDeviceDiscoveryScanService.updateColumnsByIdWithoutHooks({
+          id: data.scanId,
+          data: {
+            statusMessage: `Scan in progress: ${data.scannedHostCount} of 256 addresses swept so far. These results update as the sweep continues.`,
+            scannedHostCount: data.scannedHostCount,
+            ...(data.hosts
+              ? {
+                  discoveredDevices: data.hosts,
+                  respondedHostCount: data.hosts.length,
+                  autoImportProcessedAt: null,
+                }
+              : {}),
+          } as never,
+          expectedData: { status: "In Progress" } as never,
+          moveVersionOn: hasHostReport,
+        });
+      };
+
+      /*
+       * Lands `write` while the next pass reads the project's rules: after
+       * it has read the scan, before it stamps it.
+       */
+      const duringNextPass: (write: () => Promise<void>) => void = (
+        write: () => Promise<void>,
+      ): void => {
+        const readRules: (...args: Array<unknown>) => Promise<unknown> = (
+          NetworkDeviceAutoImportRuleService.findBy as unknown as (
+            ...args: Array<unknown>
+          ) => Promise<unknown>
+        ).bind(NetworkDeviceAutoImportRuleService);
+
+        jest
+          .spyOn(NetworkDeviceAutoImportRuleService, "findBy")
+          .mockImplementationOnce((async (
+            ...args: Array<unknown>
+          ): Promise<unknown> => {
+            await write();
+            return await readRules(...args);
+          }) as never);
+      };
+
+      // One tick of the worker over the scan.
+      const runPass: (
+        scanId: ObjectID,
+      ) => Promise<AutoImportRuleRunResult | null> = async (
+        scanId: ObjectID,
+      ): Promise<AutoImportRuleRunResult | null> => {
+        return await NetworkDeviceAutoImportRuleEngineService.processCompletedScan(
+          {
+            scanId: scanId,
+            existingHostnamesByProjectId: new Map(),
+          },
+        );
+      };
+
+      type ScanRow = {
+        version: number;
+        autoImportProcessedAt: Date | null;
+        scannedHostCount: number | null;
+        discoveredDevices: Array<DiscoveredNetworkDevice> | null;
+      };
+
+      const rowOf: (scanId: ObjectID) => Promise<ScanRow> = async (
+        scanId: ObjectID,
+      ): Promise<ScanRow> => {
+        const rows: Array<ScanRow> = await database.query(
+          `SELECT "version", "autoImportProcessedAt", "scannedHostCount", "discoveredDevices" FROM "${schema}"."NetworkDeviceDiscoveryScan" WHERE "_id" = $1`,
+          [scanId.toString()],
+        );
+        return rows[0]!;
+      };
+
+      test("a report of progress alone leaves the pass's stamp standing, and new hosts make it miss", async () => {
+        jest.spyOn(Queue, "addJob").mockResolvedValue({} as never);
+
+        const devices: Array<NetworkDevice> = [];
+
+        for (let index: number = 1; index <= 3; index++) {
+          devices.push(
+            await saveDevice({
+              name: `BRCHLANSWI1${index}`,
+              address: `10.20.0.${40 + index}`,
+            }),
+          );
+        }
+
+        const hosts: Array<DiscoveredNetworkDevice> = devices.map(hostOf);
+        const scan: NetworkDeviceDiscoveryScan = await saveRunningScan(
+          hosts.slice(0, 2),
+        );
+        await saveImportRule();
+
+        const firstRead: ScanRow = await rowOf(scan.id!);
+        expect(firstRead.autoImportProcessedAt).toBeNull();
+
+        /*
+         * A report of progress alone lands while the pass evaluates the
+         * hosts it read. It changes none of them, so the pass stamps the
+         * scan all the same. Held to the swept-address count, as it was,
+         * this stamp missed, and the next tick evaluated the same hosts.
+         */
+        duringNextPass(() => {
+          return report({ scanId: scan.id!, scannedHostCount: 128 });
+        });
+
+        expect(await runPass(scan.id!)).toMatchObject({
+          hostsSkippedAlreadyRegistered: 2,
+        });
+
+        let row: ScanRow = await rowOf(scan.id!);
+        expect(row.scannedHostCount).toBe(128);
+        expect(row.version).toBe(firstRead.version);
+        expect(row.autoImportProcessedAt).not.toBeNull();
+
+        // Nor does one after the pass send the scan back to it.
+        await report({ scanId: scan.id!, scannedHostCount: 192 });
+
+        row = await rowOf(scan.id!);
+        expect(row.scannedHostCount).toBe(192);
+        expect(row.autoImportProcessedAt).not.toBeNull();
+        expect(await runPass(scan.id!)).toBeNull();
+
+        // New hosts do, and move the version on.
+        await report({ scanId: scan.id!, scannedHostCount: 224, hosts: hosts });
+
+        row = await rowOf(scan.id!);
+        expect(row.autoImportProcessedAt).toBeNull();
+        expect(row.version).toBe(firstRead.version + 1);
+        expect(row.discoveredDevices).toHaveLength(3);
+
+        /*
+         * New hosts landing while a pass evaluates the ones before: the
+         * stamp misses, and the scan waits for the next pass...
+         */
+        duringNextPass(() => {
+          return report({
+            scanId: scan.id!,
+            scannedHostCount: 240,
+            hosts: [
+              ...hosts,
+              {
+                ipAddress: "10.20.0.50",
+                snmpReachable: false,
+              } as DiscoveredNetworkDevice,
+            ],
+          });
+        });
+
+        expect(await runPass(scan.id!)).toMatchObject({
+          hostsSkippedAlreadyRegistered: 3,
+        });
+
+        row = await rowOf(scan.id!);
+        expect(row.version).toBe(firstRead.version + 2);
+        expect(row.discoveredDevices).toHaveLength(4);
+        expect(row.autoImportProcessedAt).toBeNull();
+
+        // ...which takes them, and stamps it.
+        expect(await runPass(scan.id!)).not.toBeNull();
+
+        row = await rowOf(scan.id!);
+        expect(row.autoImportProcessedAt).not.toBeNull();
+        expect(row.version).toBe(firstRead.version + 2);
+      }, 180000);
+    });
   },
 );

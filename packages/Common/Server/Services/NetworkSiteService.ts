@@ -103,6 +103,18 @@ export interface SiteOfProject {
 }
 
 /*
+ * Every site of the projects ($1) not yet due made due at $2
+ * (markSitesOfProjectsDue, #12649). A site already due keeps its moment, and
+ * with it its place in the sweep's order. Read through the index on
+ * ("projectId", "parentSiteId").
+ */
+export const MARK_SITES_OF_PROJECTS_DUE_SQL: string = `UPDATE "NetworkSite"
+   SET "nextRollupDueAt" = $2
+ WHERE "projectId" = ANY($1::uuid[])
+   AND "deletedAt" IS NULL
+   AND "nextRollupDueAt" > $2`;
+
+/*
  * Both spellings of "this site's parent" in a write payload: the dashboard's
  * site form posts the `parentSite` relation while server-side callers write
  * the `parentSiteId` column. Watching only the column let a re-parent done
@@ -3602,6 +3614,53 @@ export class Service extends ProjectReferencesService<Model> {
         `NetworkSiteService: could not mark site ${siteId.toString()} due for the stale-rollup sweep after its rollup failed: ${error}`,
         {
           siteId: siteId.toString(),
+        } as LogAttributes,
+      );
+    }
+  }
+
+  /*
+   * Makes every site of these projects due for the stale-rollup sweep, in
+   * one statement (#12649). A site rolls up to one of its project's monitor
+   * statuses, picked by their priorities and by which is the operational and
+   * which the offline one (recomputeRollupForSite). So an edit to them can
+   * change what every site of the project rolls up to while no device
+   * changes, and nothing else marks the sites (MonitorStatusService). The
+   * sweep then rolls them up, 500 a run, as it does any due site. Such edits
+   * are rare and made by hand, so nothing finer is needed. Never throws: the
+   * edit stands either way, and each site still comes due at its safety
+   * net.
+   */
+  @CaptureSpan()
+  public async markSitesOfProjectsDue(
+    projectIds: Array<ObjectID | null | undefined>,
+  ): Promise<void> {
+    const ids: Array<string> = Array.from(
+      new Set<string>(
+        projectIds
+          .filter((projectId: ObjectID | null | undefined): boolean => {
+            return Boolean(projectId);
+          })
+          .map((projectId: ObjectID | null | undefined): string => {
+            return projectId!.toString();
+          }),
+      ),
+    );
+
+    if (ids.length === 0) {
+      return;
+    }
+
+    try {
+      await this.getRepository().manager.query(MARK_SITES_OF_PROJECTS_DUE_SQL, [
+        ids,
+        OneUptimeDate.getCurrentDate(),
+      ]);
+    } catch (error) {
+      logger.error(
+        `NetworkSiteService: could not mark the sites of project(s) ${ids.join(", ")} due for the stale-rollup sweep after an edit to their monitor statuses: ${error}`,
+        {
+          projectId: ids[0],
         } as LogAttributes,
       );
     }

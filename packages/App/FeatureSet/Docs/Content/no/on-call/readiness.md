@@ -35,6 +35,8 @@ Et hull er en alvorlighetsgrad uten regel, på fanen for hendelser, hendelsesepi
 
 Når prosjektet ber alle på vakt om en telefonmetode, under **Telefon for folk på vakt**, blir en mottaker uten et verifisert nummer for SMS, telefonsamtaler eller WhatsApp også merket med **Ingen telefonmetode**, uansett status, og Oppsettets helse nevner vedkommende. Ingen blir låst ute: en tilkalling når dem fortsatt på metodene de har.
 
+Der en selvdriftet server sender tilkallinger til et nummer for SMS eller anrop som en administrator har lagt til, før det er verifisert, teller Beredskap nummeret som en verifisert metode, og det gjør også **Bruk standardrekkefølge**: se [Bekreft teammedlemmenes telefonnumre](/docs/self-hosted/twilio-integration#5-bekreft-teammedlemmenes-telefonnumre).
+
 ## Siden Beredskap
 
 Åpne **Vakt → Beredskap**. Kortet **Vaktberedskap** viser alle som en vaktpolicy i prosjektet kan nå, med dem som trenger noe først. Alle i prosjektet kan åpne den.

@@ -14,10 +14,8 @@ import {
   ResellersPageContent,
   getResellersPageContent,
 } from "../Utils/Resellers";
-import {
-  CONTRIBUTORS_PER_PAGE,
-  MAX_CONTRIBUTOR_PAGES,
-} from "../Utils/GitHubContributors";
+import LocalCache from "Common/Server/Infrastructure/LocalCache";
+import { refreshGitHubContributors } from "../Jobs/FetchGitHubStats";
 import {
   CloudMarketplacesContent,
   getCloudMarketplacesContent,
@@ -161,7 +159,7 @@ jest.mock("Common/Utils/API", () => {
 
         // A walk that never stops is the bug: fail it instead of spinning.
         if (mockGitHubRequests > 1000) {
-          throw new Error("The about page never stopped asking GitHub.");
+          throw new Error("The contributor walk never stopped asking GitHub.");
         }
 
         await new Promise<void>((resolve: () => void) => {
@@ -225,8 +223,7 @@ const createExpressApp: () => ExpressApplication = (
 /*
  * Register the route table on `app` and serve it on a free local port. The
  * first boot uses the app BlogAPI registered its routes on when Routes.ts
- * imported it; a later boot gets a fresh app, and with it a fresh /about
- * cache.
+ * imported it; a later boot gets a fresh app.
  */
 async function bootHome(app: ExpressApplication): Promise<BootedHome> {
   const renders: Array<RenderedView> = [];
@@ -338,14 +335,6 @@ function pageOf(entries: Array<unknown>): HTTPResponse<Array<JSONObject>> {
   response.data = entries as Array<JSONObject>;
 
   return response;
-}
-
-function fullPage(page: number): HTTPResponse<Array<JSONObject>> {
-  return pageOf(
-    Array.from({ length: CONTRIBUTORS_PER_PAGE }, (_: unknown, i: number) => {
-      return contributor((page - 1) * CONTRIBUTORS_PER_PAGE + i);
-    }),
-  );
 }
 
 function rateLimited(): HTTPErrorResponse {
@@ -1210,15 +1199,26 @@ describe("the route table over HTTP", () => {
   });
 });
 
-describe("/about while GitHub misbehaves", () => {
+interface MutableLocalCache {
+  cache: Record<string, unknown>;
+}
+
+describe("/about shows the contributors the hourly job keeps, and asks GitHub nothing (#12402)", () => {
   let home: BootedHome;
   let quietWarnings: jest.SpyInstance;
 
+  // What GitHub answers a visitor's request: nothing, it must not be asked.
+  const askedDuringARequest: () => GitHubAnswer = (): GitHubAnswer => {
+    return new Error("A visitor's request asked GitHub.");
+  };
+
   beforeEach(async () => {
-    // A fresh app per test, and with it an empty contributor cache.
+    // A fresh app, no list kept yet, and a GitHub nobody may ask.
+    (LocalCache as unknown as MutableLocalCache).cache = {};
     mockGitHubRequests = 0;
+    mockGitHubAnswer = askedDuringARequest;
     home = await bootHome(createExpressApp());
-    // Each refusal is logged; GitHubContributors.test.ts asserts on that.
+    // Each refusal the job meets is logged; GitHubContributors.test.ts asserts on that.
     quietWarnings = jest
       .spyOn(console, "warn")
       .mockImplementation((): void => {});
@@ -1239,62 +1239,45 @@ describe("/about while GitHub misbehaves", () => {
     return render.locals["contributors"] as Array<JSONObject>;
   }
 
-  test("a rate-limit error object renders the page without contributors, after one request", async () => {
+  test("before the job has read any, the page renders without contributors, and asks GitHub nothing", async () => {
+    await expect(visitAbout()).resolves.toEqual([]);
+    await expect(visitAbout()).resolves.toEqual([]);
+    expect(mockGitHubRequests).toBe(0);
+  });
+
+  test("the page shows the list the job read, without asking GitHub for it", async () => {
+    mockGitHubAnswer = (): GitHubAnswer => {
+      return pageOf([contributor(1), contributor(2)]);
+    };
+    await refreshGitHubContributors();
+    expect(mockGitHubRequests).toBe(1);
+
+    mockGitHubAnswer = askedDuringARequest;
+
+    for (let visit: number = 0; visit < 3; visit++) {
+      await expect(visitAbout()).resolves.toEqual([
+        contributor(1),
+        contributor(2),
+      ]);
+    }
+
+    expect(mockGitHubRequests).toBe(1);
+  });
+
+  test("while GitHub refuses the job, the page keeps the list read before", async () => {
+    mockGitHubAnswer = (): GitHubAnswer => {
+      return pageOf([contributor(1), contributor(2)]);
+    };
+    await refreshGitHubContributors();
+
     mockGitHubAnswer = (): GitHubAnswer => {
       return rateLimited();
     };
-
-    await expect(visitAbout()).resolves.toEqual([]);
-    expect(mockGitHubRequests).toBe(1);
-  });
-
-  test("an answer that is not a list renders the page without contributors", async () => {
-    mockGitHubAnswer = (): GitHubAnswer => {
-      return pageOf({ message: "Not Found" } as unknown as Array<unknown>);
-    };
-
-    await expect(visitAbout()).resolves.toEqual([]);
-    expect(mockGitHubRequests).toBe(1);
-  });
-
-  test("a request that fails renders the page with the contributors already read", async () => {
-    mockGitHubAnswer = (requestNumber: number): GitHubAnswer => {
-      return requestNumber === 1
-        ? fullPage(1)
-        : new Error("Request failed to api.github.com. Connection timed out");
-    };
-
-    const contributors: Array<JSONObject> = await visitAbout();
-
-    expect(contributors).toHaveLength(CONTRIBUTORS_PER_PAGE);
+    await refreshGitHubContributors();
     expect(mockGitHubRequests).toBe(2);
-  });
 
-  test(`full pages without end stop after ${MAX_CONTRIBUTOR_PAGES} requests`, async () => {
-    mockGitHubAnswer = (requestNumber: number): GitHubAnswer => {
-      return fullPage(requestNumber);
-    };
+    mockGitHubAnswer = askedDuringARequest;
 
-    const contributors: Array<JSONObject> = await visitAbout();
-
-    expect(mockGitHubRequests).toBe(MAX_CONTRIBUTOR_PAGES);
-    expect(contributors).toHaveLength(
-      MAX_CONTRIBUTOR_PAGES * CONTRIBUTORS_PER_PAGE,
-    );
-  });
-
-  test("a refused visit asks again next time, and a list that arrived is kept", async () => {
-    mockGitHubAnswer = (requestNumber: number): GitHubAnswer => {
-      return requestNumber === 1
-        ? rateLimited()
-        : pageOf([contributor(1), contributor(2)]);
-    };
-
-    await expect(visitAbout()).resolves.toEqual([]);
-    await expect(visitAbout()).resolves.toEqual([
-      contributor(1),
-      contributor(2),
-    ]);
     await expect(visitAbout()).resolves.toEqual([
       contributor(1),
       contributor(2),

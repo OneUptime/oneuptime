@@ -164,6 +164,8 @@ De øvrige massehandlinger beskrives der, hvor de hører til: **Set OID Collecti
 
 Hver polling af en sonde-pollet enhed er et ping. Når enheden har brugbare SNMP-loginoplysninger, kører sonden også et fuldt SNMP-walk. De to kører side om side, og walket venter aldrig på pinget, så SNMP-udstyr bag en ACL, der smider ICMP væk, stadig rapporterer **Oppe**.
 
+Sonden pinger de IPv4-enheder, hvis pollinger starter samtidig, fra én `fping`-proces med de to ekkoer med et sekunds mellemrum, som `ping` ville sende hver af dem. En enhed, der ikke svarer på nogen af dem, pinges igen med operativsystemets `ping`, som rapporterer hvorfor. Enheder angivet med et værtsnavn eller en IPv6-adresse og alle enheder på en sonde uden `fping` pinges med `ping`, hvilket koster sonden mere CPU.
+
 | Resultat | Enhed kun med ping | Enhed med SNMP-loginoplysninger |
 | --- | --- | --- |
 | Status (Up eller Down) | Fra pinget | Fra pinget eller walket: det er nok, at én af dem svarer |
@@ -1046,7 +1048,7 @@ I trap-historikken siger en SNMPv3-trap, hvad der ankom, ved siden af dens OID o
 
 Traps matches gennem enhedsinventaret:
 
-1. En trap ankommer til en sondes modtager og videresendes til OneUptime.
+1. En trap ankommer til en sondes modtager, som venter op til et sekund på andre og videresender dem samlet til OneUptime i den rækkefølge, den modtog dem.
 2. OneUptime leder efter de netværksenheder, der er tildelt den sonde, hvis værtsnavn, eller en af hvis **Andre adresser**, er trappens kilde-IP-adresse, eller hvis DNS-navn slås op til den.
 3. Trappen logges i enhedens traphistorik, og hver netværksenheds-monitor på en matchende enhed vurderer den mod sine kriterier, typisk et filter **SNMP-trap modtaget (trap-OID)**. På en selvhostet server med telemetri-indtagelse slået fra (`DISABLE_TELEMETRY_INGESTION=true`) logges traps ikke, men monitorerne vurderer dem stadig og opretter hændelser og advarsler.
 

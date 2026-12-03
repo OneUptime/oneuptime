@@ -51,7 +51,7 @@ Abre **Ajustes de usuario**, a la derecha de la barra que está debajo de la bar
 
 **Primeros pasos** y **Alertas y notificaciones** están abiertas; las demás secciones empiezan plegadas, y una sección se abre sola cuando estás en una de sus páginas. **Espacio de trabajo** solo aparece si el proyecto ha conectado Slack, Microsoft Teams o Mattermost.
 
-Los Propietarios del proyecto y Administradores del proyecto también pueden ver tu configuración: en **Usuarios**, abren tu fila y su sección **Guardia**, con **Preparación**, **Métodos de notificación** y **Cómo contactarme**. Pueden añadir un método por ti allí, pero el código va al propio método, así que solo tú puedes verificarlo.
+Los Propietarios del proyecto y Administradores del proyecto también pueden ver tu configuración: en **Usuarios**, abren tu fila y su sección **Guardia**, con **Preparación**, **Métodos de notificación** y **Cómo contactarme**. Pueden añadir un método por ti allí, pero el código va al propio método, así que solo tú puedes verificarlo. En un servidor autoalojado cuyo administrador lo permita, no se envía ningún código a un número de SMS o de llamadas que añadan, y ese número puede avisarte antes de que lo verifiques, marcado **Sin verificar** en Cómo contactarme: consulta [Las reglas de un compañero](/docs/notifications/on-call-rules#las-reglas-de-un-compañero).
 
 ## Con qué empiezas
 

@@ -5,7 +5,7 @@ Import the [Okta System Log](https://developer.okta.com/docs/reference/system-lo
 :::cards
 - [Set up the connection](#set-up-the-connection): An API token, and the connection's form.
 - [What is imported](#what-is-imported): Which events, and how each becomes a security event.
-- [How polling works](#how-polling-works): The window each poll reads, and why it overlaps by 15 minutes.
+- [How polling works](#how-polling-works): The window each poll reads, and why it overlaps by 5 minutes.
 - [Troubleshooting](#troubleshooting): What each error means, and what to change.
 :::
 
@@ -115,7 +115,7 @@ GET {Okta organization URL}/api/v1/logs?since={window start}&until={window end}&
 
 - **Publish time is the cursor.** A System Log event is the activity itself, so `published` is both when it happened and what polling reads.
 - **The first poll looks back 24 hours**, so a new connection shows its recent events at once.
-- **Every later poll starts 15 minutes before the saved cursor.** Okta warns that a request with an end time may leave out events that are delayed, which it calls rare. The overlap reads them on the next poll. One delayed by more than 15 minutes can fall behind the cursor: import its time range to recover it.
+- **Every later poll starts 5 minutes before the saved cursor.** Okta warns that a request with an end time may leave out events that are delayed, which it calls rare. The overlap reads them on the next poll. One delayed by more than 5 minutes can fall behind the cursor: import its time range to recover it.
 - **A poll reads at most 24 hours past the cursor.** A connection whose cursor fell behind catches up in a row of 24 hour windows, and its **Health** reads **Catching up**.
 - **Duplicates are dropped by `uuid`** within the project, so the overlap, a retried window and an import never store an event twice.
 
@@ -129,9 +129,9 @@ A poll reads at most 10,000 events, in at most 20 requests. When a window holds 
 Stopped after collecting 10000 events; the window holds more. The last event read was published at 2026-09-14T08:12:44.000Z.
 ```
 
-Events are read oldest first, so OneUptime moves the cursor to the publish time of the last event it read, and the next poll starts there, without the 15 minute overlap, with the same window length. A busy org catches up 10,000 events a poll, instead of reading the same ones again. The overlap comes back once the cursor has moved 15 minutes past that point.
+Events are read oldest first, so OneUptime moves the cursor to the publish time of the last event it read, and the next poll starts there, without the 5 minute overlap, with the same window length. A busy org catches up 10,000 events a poll, instead of reading the same ones again. The overlap comes back once the cursor has moved 5 minutes past that point.
 
-When a run cannot get past the saved cursor at all, for example because the 15 minutes of overlap alone hold more than 10,000 events, OneUptime shortens the window instead:
+When a run cannot get past the saved cursor at all, for example because the 5 minutes of overlap alone hold more than 10,000 events, OneUptime shortens the window instead:
 
 1. **Narrow.** The next poll reads a window half as long, from the same starting point, and halves again until a window reads completely, down to one minute. The run's warning says so: `This window holds more records than one poll can read; the next poll reads a {n} minute window from the same starting point.`
 2. **Grow back.** After a window reads completely, the next one is twice as long again, up to 24 hours.

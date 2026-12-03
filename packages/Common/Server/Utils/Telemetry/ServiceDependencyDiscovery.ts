@@ -364,8 +364,12 @@ export interface DependencyQueryWindow {
   maxRows: number;
 }
 
-const SPAN_TABLE: string = `oneuptime.${AnalyticsTableName.Span}`;
-const METRIC_TABLE: string = `oneuptime.${AnalyticsTableName.Metric}`;
+/*
+ * Named without a database, so the connection's own: CLICKHOUSE_DATABASE
+ * names it (#12647).
+ */
+const SPAN_TABLE: string = AnalyticsTableName.Span;
+const METRIC_TABLE: string = AnalyticsTableName.Metric;
 
 const ENTRY_KINDS_SQL: string = `('${SpanKind.Server}', '${SpanKind.Consumer}')`;
 const OUTBOUND_KINDS_SQL: string = `('${SpanKind.Client}', '${SpanKind.Producer}')`;

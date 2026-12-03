@@ -1,4 +1,5 @@
 import { describe, expect, test } from "@jest/globals";
+import crypto from "crypto";
 import fs from "fs";
 import path from "path";
 import { fontNames } from "../../Woff2Font";
@@ -13,66 +14,56 @@ import { fontNames } from "../../Woff2Font";
  * with an Arabic unicode-range: a font list that names Inter draws Arabic
  * script in it, and only a page that shows an Arabic letter downloads it.
  * Served from the install itself, never a font CDN.
+ *
+ * One file for the whole product (#12653). Each part used to name its own
+ * copy at its own address, and a browser caches by address: a reader who
+ * opened a status page, signed in and opened the Dashboard downloaded the
+ * same 46 KB three times. Every page now includes one partial, which names
+ * one file at /oneuptime-assets, served on every host and named for its
+ * content, so it is kept a year and a new Vazirmatn arrives at a new address.
  */
 
 const PACKAGES: string = path.resolve(__dirname, "..", "..", "..", "..");
-const FONT_NAME: string = "VazirmatnArabicVariable.woff2";
 
-// Inter's own faces, which every page includes (#12399).
-const INTER_FACES_PARTIAL: string = path.join(
+const PARTIALS: string = path.join(
   PACKAGES,
   "Common",
   "Server",
   "Views",
   "Partials",
-  "InterFontFaces.ejs",
 );
+const ARABIC_FACE_PARTIAL: string = path.join(
+  PARTIALS,
+  "ArabicScriptFontFace.ejs",
+);
+// Inter's own faces, which every page includes (#12399).
+const INTER_FACES_PARTIAL: string = path.join(PARTIALS, "InterFontFaces.ejs");
 const INTER_SUBSETS_URL: string = "/oneuptime-assets/fonts/inter/";
 const INTER_SOURCE: string =
   "Common/Server/Static/Vendor/fonts/InterVariable.woff2";
 
-type Page = {
-  file: string;
-  fontPrefix: string;
-  fontDirectory: string;
-};
+// The one Vazirmatn, where every service serves it (Utils/VendorAssets.ts).
+const FONT_DIRECTORY: string = path.join(
+  PACKAGES,
+  "Common",
+  "Server",
+  "Static",
+  "Vendor",
+  "fonts",
+  "vazirmatn",
+);
+const FONT_URL_PREFIX: string = "/oneuptime-assets/fonts/vazirmatn/";
+const FONT_NAME_PATTERN: RegExp = /^vazirmatn-arabic\.([0-9a-f]{10})\.woff2$/;
 
-const PAGES: Array<Page> = [
-  {
-    file: "App/FeatureSet/Dashboard/views/index.ejs",
-    fontPrefix: "/dashboard/assets/fonts/",
-    fontDirectory: "App/FeatureSet/Dashboard/public/assets/fonts",
-  },
-  {
-    file: "App/FeatureSet/Accounts/views/index.ejs",
-    fontPrefix: "/accounts/assets/fonts/",
-    fontDirectory: "App/FeatureSet/Accounts/public/assets/fonts",
-  },
-  {
-    file: "App/FeatureSet/AdminDashboard/views/index.ejs",
-    fontPrefix: "/admin/assets/fonts/",
-    fontDirectory: "App/FeatureSet/AdminDashboard/public/assets/fonts",
-  },
-  {
-    file: "App/FeatureSet/PublicDashboard/views/index.ejs",
-    fontPrefix: "/public-dashboard/assets/fonts/",
-    fontDirectory: "App/FeatureSet/PublicDashboard/public/assets/fonts",
-  },
-  {
-    file: "App/FeatureSet/StatusPage/views/index.ejs",
-    fontPrefix: "/status-page/assets/fonts/",
-    fontDirectory: "App/FeatureSet/StatusPage/public/assets/fonts",
-  },
-  {
-    file: "Common/Server/Views/Partials/Head.ejs",
-    fontPrefix: "/oneuptime-assets/fonts/",
-    fontDirectory: "Common/Server/Static/Vendor/fonts",
-  },
-  {
-    file: "App/FeatureSet/Identity/Views/Partials/Head.ejs",
-    fontPrefix: "/oneuptime-assets/fonts/",
-    fontDirectory: "Common/Server/Static/Vendor/fonts",
-  },
+// Every page that draws Arabic script in Vazirmatn.
+const PAGES: Array<string> = [
+  "App/FeatureSet/Dashboard/views/index.ejs",
+  "App/FeatureSet/Accounts/views/index.ejs",
+  "App/FeatureSet/AdminDashboard/views/index.ejs",
+  "App/FeatureSet/PublicDashboard/views/index.ejs",
+  "App/FeatureSet/StatusPage/views/index.ejs",
+  "Common/Server/Views/Partials/Head.ejs",
+  "App/FeatureSet/Identity/Views/Partials/Head.ejs",
 ];
 
 const LOCALE_DIRECTORIES: Array<string> = [
@@ -90,8 +81,29 @@ const read: (relative: string) => string = (relative: string): string => {
   return fs.readFileSync(path.join(PACKAGES, relative), "utf8");
 };
 
-// A page's source with Inter's faces in it, where it includes their partial.
-const withInterFaces: (relative: string) => string = (
+type Include = {
+  target: string;
+  index: number;
+};
+
+// The partials a page includes, by file, where it includes them.
+const includesOf: (relative: string) => Array<Include> = (
+  relative: string,
+): Array<Include> => {
+  const directory: string = path.dirname(path.join(PACKAGES, relative));
+
+  return [...read(relative).matchAll(/include\('([^']+)'/g)].map(
+    (match: RegExpMatchArray): Include => {
+      return {
+        target: path.resolve(directory, `${match[1]!}.ejs`),
+        index: match.index!,
+      };
+    },
+  );
+};
+
+// A page's source with the two font partials' CSS in place of their includes.
+const withFontFaces: (relative: string) => string = (
   relative: string,
 ): string => {
   const directory: string = path.dirname(path.join(PACKAGES, relative));
@@ -99,8 +111,10 @@ const withInterFaces: (relative: string) => string = (
   return read(relative).replace(
     /<%-\s*include\('([^']+)'\)\s*-?%>/g,
     (include: string, target: string): string => {
-      return path.resolve(directory, `${target}.ejs`) === INTER_FACES_PARTIAL
-        ? fs.readFileSync(INTER_FACES_PARTIAL, "utf8")
+      const file: string = path.resolve(directory, `${target}.ejs`);
+
+      return file === INTER_FACES_PARTIAL || file === ARABIC_FACE_PARTIAL
+        ? fs.readFileSync(file, "utf8")
         : include;
     },
   );
@@ -110,16 +124,11 @@ const withInterFaces: (relative: string) => string = (
 const fontFaces: (source: string) => Array<string> = (
   source: string,
 ): Array<string> => {
-  const faces: Array<string> = [];
-  const pattern: RegExp = /@font-face\s*\{([^}]*)\}/g;
-  let match: RegExpExecArray | null = pattern.exec(source);
-
-  while (match) {
-    faces.push(match[1]!);
-    match = pattern.exec(source);
-  }
-
-  return faces;
+  return [...source.matchAll(/@font-face\s*\{([^}]*)\}/g)].map(
+    (match: RegExpMatchArray): string => {
+      return match[1]!;
+    },
+  );
 };
 
 type CodePointRange = [number, number];
@@ -154,14 +163,6 @@ const isCovered: (
   });
 };
 
-const arabicFace: (source: string) => string | undefined = (
-  source: string,
-): string | undefined => {
-  return fontFaces(source).find((face: string): boolean => {
-    return face.includes(FONT_NAME);
-  });
-};
-
 // Every string of a locale tree.
 const leaves: (tree: unknown) => Array<string> = (
   tree: unknown,
@@ -177,63 +178,172 @@ const leaves: (tree: unknown) => Array<string> = (
   return [];
 };
 
+// An @font-face of the Inter family, and a file of Vazirmatn's by its name.
+const INTER_FAMILY: RegExp = /font-family:\s*'Inter'/;
+const VAZIRMATN_FILE: RegExp = /vazirmatn/i;
+
+// Every file under a directory, but what is installed or built there.
+const SKIPPED_DIRECTORIES: Array<string> = [
+  "node_modules",
+  "build",
+  "dist",
+  "test-results",
+  "playwright-report",
+];
+
+const filesUnder: (directory: string) => Array<string> = (
+  directory: string,
+): Array<string> => {
+  const files: Array<string> = [];
+
+  for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+    if (
+      SKIPPED_DIRECTORIES.includes(entry.name) ||
+      entry.name.startsWith(".")
+    ) {
+      continue;
+    }
+
+    const full: string = path.join(directory, entry.name);
+
+    if (entry.isDirectory()) {
+      files.push(...filesUnder(full));
+    } else if (entry.isFile()) {
+      files.push(full);
+    }
+  }
+
+  return files;
+};
+
 // Arabic-script letters and marks: the blocks a font has to draw them from.
 const ARABIC_SCRIPT: RegExp =
   /[\u0600-\u06FF\u0750-\u077F\u0870-\u089F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/u;
 
 describe("Arabic script in OneUptime's own font", () => {
-  const ranges: Array<CodePointRange> = parseUnicodeRange(
-    arabicFace(read(PAGES[0]!.file)) || "",
-  );
+  const partial: string = fs.readFileSync(ARABIC_FACE_PARTIAL, "utf8");
+  const faces: Array<string> = fontFaces(partial);
+  const face: string = faces[0] || "";
+  const ranges: Array<CodePointRange> = parseUnicodeRange(face);
+  const fontFiles: Array<string> = fs.readdirSync(FONT_DIRECTORY);
+  const fontFile: string = path.join(FONT_DIRECTORY, fontFiles[0] || "");
+
+  test("the partial declares Vazirmatn as an Arabic-script face of Inter, from the one file at /oneuptime-assets", () => {
+    expect(faces).toHaveLength(1);
+    expect(fontFiles).toHaveLength(1);
+
+    const url: string = `${FONT_URL_PREFIX}${fontFiles[0]!}`;
+
+    expect(face).toMatch(/font-family:\s*'Inter';/);
+    expect(face).toMatch(/font-style:\s*normal;/);
+    expect(face).toMatch(/font-weight:\s*100 900;/);
+    expect(face).toMatch(/font-display:\s*swap;/);
+    expect(face).toContain(`url('${url}') format('woff2') tech('variations')`);
+    expect(face).toContain(`url('${url}') format('woff2-variations')`);
+    // The one address: nothing else, and never a font CDN.
+    expect(
+      [...face.matchAll(/url\('([^']+)'\)/g)].map(
+        (match: RegExpMatchArray): string => {
+          return match[1]!;
+        },
+      ),
+    ).toEqual([url, url]);
+  });
+
+  test("the file is named for its content, so its address names one set of bytes for all time", () => {
+    const name: string = fontFiles[0]!;
+    const content: Buffer = fs.readFileSync(fontFile);
+    const hash: string = crypto
+      .createHash("sha256")
+      .update(content)
+      .digest("hex")
+      .slice(0, 10);
+
+    expect(name).toMatch(FONT_NAME_PATTERN);
+    // A new Vazirmatn is named for its own content, and the partial names it.
+    expect(name).toBe(`vazirmatn-arabic.${hash}.woff2`);
+    expect(content.subarray(0, 4).toString("latin1")).toBe("wOF2");
+    expect(content.byteLength).toBeGreaterThan(10_000);
+    expect(content.byteLength).toBeLessThan(64 * 1024);
+  });
 
   test.each(PAGES)(
-    "$file declares Vazirmatn as an Arabic-script face of Inter, after Inter's own",
-    (page: Page) => {
-      const faces: Array<string> = fontFaces(withInterFaces(page.file));
-      const interIndexes: Array<number> = faces
-        .map((face: string, index: number): number => {
-          return face.includes(INTER_SUBSETS_URL) ? index : -1;
+    "%s includes the shared face after Inter's, in its <style>, and declares none of its own",
+    (page: string) => {
+      const template: string = read(page);
+      const includes: Array<Include> = includesOf(page);
+      const arabic: Array<Include> = includes.filter(
+        (include: Include): boolean => {
+          return include.target === ARABIC_FACE_PARTIAL;
+        },
+      );
+      const inter: Array<Include> = includes.filter(
+        (include: Include): boolean => {
+          return include.target === INTER_FACES_PARTIAL;
+        },
+      );
+
+      expect(arabic).toHaveLength(1);
+      expect(inter).toHaveLength(1);
+      expect(arabic[0]!.index).toBeGreaterThan(inter[0]!.index);
+
+      // CSS, so inside a <style> element.
+      const before: string = template.slice(0, arabic[0]!.index);
+
+      expect(before.lastIndexOf("<style")).toBeGreaterThan(
+        before.lastIndexOf("</style>"),
+      );
+
+      // No face of its own, so no copy at an address of its own.
+      expect(
+        fontFaces(template).filter((own: string): boolean => {
+          return INTER_FAMILY.test(own);
+        }),
+      ).toEqual([]);
+      expect(template).not.toContain("VazirmatnArabicVariable");
+
+      // As the browser reads it: Inter's subsets, then Vazirmatn, tried first.
+      const pageFaces: Array<string> = fontFaces(withFontFaces(page));
+      const interIndexes: Array<number> = pageFaces
+        .map((candidate: string, index: number): number => {
+          return candidate.includes(INTER_SUBSETS_URL) ? index : -1;
         })
         .filter((index: number): boolean => {
           return index >= 0;
         });
-      const arabicIndex: number = faces.findIndex((face: string): boolean => {
-        return face.includes(FONT_NAME);
-      });
-
-      // Inter split by script, one face a subset.
-      expect(interIndexes.length).toBeGreaterThan(5);
-      // Later faces are tried first for a letter two could draw.
-      expect(arabicIndex).toBeGreaterThan(Math.max(...interIndexes));
-
-      const face: string = faces[arabicIndex]!;
-
-      expect(face).toMatch(/font-family:\s*'Inter';/);
-      expect(face).toMatch(/font-weight:\s*100 900;/);
-      expect(face).toMatch(/font-display:\s*swap;/);
-      expect(face).toContain(
-        `url('${page.fontPrefix}${FONT_NAME}') format('woff2') tech('variations')`,
-      );
-      expect(face).toContain(
-        `url('${page.fontPrefix}${FONT_NAME}') format('woff2-variations')`,
-      );
-      // The same letters on every page.
-      expect(parseUnicodeRange(face)).toEqual(ranges);
-
-      // Inter's faces leave them to it: none holds a character of its range.
-      for (const index of interIndexes) {
-        const overlapping: Array<CodePointRange> = parseUnicodeRange(
-          faces[index]!,
-        ).filter((interRange: CodePointRange): boolean => {
-          return ranges.some((range: CodePointRange): boolean => {
-            return interRange[0] <= range[1] && range[0] <= interRange[1];
-          });
+      const arabicIndexes: Array<number> = pageFaces
+        .map((candidate: string, index: number): number => {
+          return candidate.includes(FONT_URL_PREFIX) ? index : -1;
+        })
+        .filter((index: number): boolean => {
+          return index >= 0;
         });
 
-        expect(overlapping).toEqual([]);
-      }
+      expect(interIndexes.length).toBeGreaterThan(5);
+      expect(arabicIndexes).toHaveLength(1);
+      expect(arabicIndexes[0]).toBeGreaterThan(Math.max(...interIndexes));
     },
   );
+
+  test("Inter's faces leave Arabic script to it: none holds a character of its range", () => {
+    const interFaces: Array<string> = fontFaces(
+      fs.readFileSync(INTER_FACES_PARTIAL, "utf8"),
+    );
+
+    expect(interFaces.length).toBeGreaterThan(5);
+
+    for (const interFace of interFaces) {
+      const overlapping: Array<CodePointRange> = parseUnicodeRange(
+        interFace,
+      ).filter((interRange: CodePointRange): boolean => {
+        return ranges.some((range: CodePointRange): boolean => {
+          return interRange[0] <= range[1] && range[0] <= interRange[1];
+        });
+      });
+
+      expect(overlapping).toEqual([]);
+    }
+  });
 
   test("only Arabic script is in the range: an English page never downloads it", () => {
     expect(ranges.length).toBeGreaterThan(0);
@@ -308,41 +418,41 @@ describe("Arabic script in OneUptime's own font", () => {
     expect(isCovered(0x200d, ranges)).toBe(true);
   });
 
-  test("every page's font file is there, a woff2, small, and the same file everywhere", () => {
-    const directories: Array<string> = Array.from(
-      new Set<string>(
-        PAGES.map((page: Page): string => {
-          return page.fontDirectory;
-        }),
-      ),
-    );
-    const copies: Array<Buffer> = directories.map(
-      (directory: string): Buffer => {
-        return fs.readFileSync(path.join(PACKAGES, directory, FONT_NAME));
-      },
-    );
+  test("it is the only Vazirmatn in the tree: no part of the product ships a copy of its own", () => {
+    const font: Buffer = fs.readFileSync(fontFile);
+    const copies: Array<string> = filesUnder(PACKAGES)
+      .filter((file: string): boolean => {
+        if (VAZIRMATN_FILE.test(path.basename(file))) {
+          return true;
+        }
 
-    expect(directories).toHaveLength(6);
+        // A copy under another name.
+        return (
+          file.endsWith(".woff2") &&
+          fs.statSync(file).size === font.byteLength &&
+          fs.readFileSync(file).equals(font)
+        );
+      })
+      .map((file: string): string => {
+        return path.relative(PACKAGES, file).split(path.sep).join("/");
+      });
 
-    for (const copy of copies) {
-      expect(copy.subarray(0, 4).toString("latin1")).toBe("wOF2");
-      expect(copy.byteLength).toBeGreaterThan(10_000);
-      expect(copy.byteLength).toBeLessThan(64 * 1024);
-      expect(copy.equals(copies[0]!)).toBe(true);
-    }
+    expect(copies).toEqual([
+      path.relative(PACKAGES, fontFile).split(path.sep).join("/"),
+    ]);
   });
 
   test("the vendored assets README lists the font, its authors and its licence", () => {
     const readme: string = read("Common/Server/Static/Vendor/README.md");
 
-    expect(readme).toContain(`fonts/${FONT_NAME}`);
+    expect(readme).toContain("`fonts/vazirmatn/vazirmatn-arabic.<hash>.woff2`");
     expect(readme).toContain("SIL Open Font License 1.1");
     expect(readme).toContain("Copyright 2015 The Vazirmatn Project Authors");
   });
 
   test("the font file carries its own copyright notice and its licence's address", () => {
     const names: Map<number, Array<string>> = fontNames(
-      fs.readFileSync(path.join(PACKAGES, PAGES[0]!.fontDirectory, FONT_NAME)),
+      fs.readFileSync(fontFile),
     );
 
     expect(names.get(0)).toContain(
@@ -362,13 +472,5 @@ describe("Arabic script in OneUptime's own font", () => {
       "Copyright 2015 The Vazirmatn Project Authors (https://github.com/rastikerdar/vazirmatn)",
     );
     expect(names.get(14)).toContain("http://scripts.sil.org/OFL");
-  });
-
-  test("no page loads it from a font CDN", () => {
-    for (const page of PAGES) {
-      const face: string = arabicFace(read(page.file)) || "";
-
-      expect(face).not.toMatch(/https?:\/\//);
-    }
   });
 });

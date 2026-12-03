@@ -164,6 +164,8 @@ De andere bulkacties komen aan bod waar ze thuishoren: **Set OID Collection Temp
 
 Elke poll van een door een sonde gepold apparaat is een ping. Als het apparaat bruikbare SNMP-inloggegevens heeft, voert de sonde ook een volledige SNMP-walk uit. De twee lopen naast elkaar en de walk wacht nooit op de ping, dus SNMP-apparatuur achter een ACL die ICMP laat vallen, meldt nog steeds **Online**.
 
+De sonde pingt de IPv4-apparaten waarvan de polls tegelijk beginnen vanuit één `fping`-proces, met de twee echo's met een seconde ertussen die `ping` elk zou sturen. Een apparaat dat op geen van beide antwoordt, wordt nog een keer gepingd met de `ping` van het besturingssysteem, die meldt waarom. Apparaten die met een hostnaam of een IPv6-adres zijn opgegeven, en alle apparaten op een sonde zonder `fping`, worden gepingd met `ping`, wat de sonde meer CPU kost.
+
 | Resultaat | Apparaat met alleen ping | Apparaat met SNMP-inloggegevens |
 | --- | --- | --- |
 | Status (Up of Down) | Uit de ping | Uit de ping of de walk: één van beide die antwoordt is genoeg |
@@ -1046,7 +1048,7 @@ In de trapgeschiedenis zegt een SNMPv3-trap wat er binnenkwam, naast zijn OID en
 
 Traps worden gekoppeld via de apparaatinventaris:
 
-1. Een trap komt aan bij de ontvanger van een sonde en wordt doorgestuurd naar OneUptime.
+1. Een trap komt aan bij de ontvanger van een sonde, die tot een seconde op andere wacht en ze samen doorstuurt naar OneUptime, in de volgorde waarin hij ze ontving.
 2. OneUptime zoekt de netwerkapparaten die aan die sonde zijn toegewezen en waarvan de hostnaam, of een van de **Overige adressen**, het bron-IP-adres van de trap is, of waarvan de DNS-naam naar dat adres wordt omgezet.
 3. De trap wordt vastgelegd in de trapgeschiedenis van het apparaat, en elke netwerkapparaat-monitor op een passend apparaat beoordeelt hem tegen zijn criteria, meestal een filter **SNMP-trap ontvangen (trap-OID)**. Op een zelf gehoste server met telemetrie-inname uitgeschakeld (`DISABLE_TELEMETRY_INGESTION=true`) worden traps niet vastgelegd, maar de monitors beoordelen ze nog steeds en openen incidenten en waarschuwingen.
 

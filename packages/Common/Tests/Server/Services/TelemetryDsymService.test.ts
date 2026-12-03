@@ -7,14 +7,23 @@ import TelemetryDsym from "../../../Models/DatabaseModels/TelemetryDsym";
 import BadDataException from "../../../Types/Exception/BadDataException";
 import ObjectID from "../../../Types/ObjectID";
 import SortOrder from "../../../Types/BaseDatabase/SortOrder";
+import DatabaseService from "../../../Server/Services/DatabaseService";
+import * as AppleSymbols from "../../../Utils/Telemetry/AppleSymbols";
 import {
   APPLE_SYMBOLS_HEADER,
+  AppleSymbol,
   AppleSymbolFile,
   AppleSymbolTable,
+  StoredAppleSymbolFile,
   encodeAppleSymbols,
 } from "../../../Utils/Telemetry/AppleSymbols";
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
 import { stubProjectDirectory } from "../TestingUtils/ProjectDirectory";
+import {
+  InMemoryTable,
+  StoredRow,
+  useInMemoryTable,
+} from "../TestingUtils/InMemoryRepository";
 
 /*
  * #9922: one row per build of an iOS app's binary, its function symbols as
@@ -166,6 +175,37 @@ describe("a UUID uploaded again", () => {
     expect(stored.symbols).toBe(SYMBOLS);
   });
 
+  test("a table its upload's thread already wrote is stored as it is, not written again (#12289)", async () => {
+    jest
+      .spyOn(TelemetryDsymService, "hardDeleteBy")
+      .mockResolvedValue(undefined as never);
+    const create: jest.SpiedFunction<typeof TelemetryDsymService.create> = jest
+      .spyOn(TelemetryDsymService, "create")
+      .mockImplementation(async (createBy: CreateBy<TelemetryDsym>) => {
+        return createBy.data;
+      });
+    const encode: jest.SpiedFunction<typeof AppleSymbols.encodeAppleSymbols> =
+      jest.spyOn(AppleSymbols, "encodeAppleSymbols");
+
+    const file: StoredAppleSymbolFile = {
+      debugId: "70b89f2716343580a69557cdb41d7743",
+      architecture: "arm64",
+      binaryName: "MyApp",
+      symbols: SYMBOLS,
+      symbolCount: 2,
+    };
+
+    const stored: TelemetryDsym = await TelemetryDsymService.replaceSymbolFile({
+      projectId: PROJECT_ID,
+      file,
+    });
+
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(stored.debugId).toBe(APP_UUID);
+    expect(stored.symbols).toBe(SYMBOLS);
+    expect(encode).not.toHaveBeenCalled();
+  });
+
   test("a binary with no UUID is refused before anything is deleted", async () => {
     const hardDeleteBy: jest.SpiedFunction<
       typeof TelemetryDsymService.hardDeleteBy
@@ -246,5 +286,97 @@ describe("the tables ingest reads", () => {
       ).size,
     ).toBe(0);
     expect(findBy).not.toHaveBeenCalled();
+  });
+});
+
+/*
+ * #12289: a build's table is stored by the thread that serves the pod's
+ * requests, and can be tens of megabytes. Checking that it is a table used
+ * to read every symbol of it into arrays (95 ms for 400,000 symbols); now
+ * its first two lines are read, with the same answer.
+ */
+describe("a build's table, stored without being read again", () => {
+  // A large app's table: 50,000 functions.
+  function largeTable(): string {
+    const symbols: Array<AppleSymbol> = [];
+
+    for (let index: number = 0; index < 50_000; index++) {
+      symbols.push({
+        offset: 0x4000 + index * 16,
+        name: `$s5MyApp${index}C18CartViewControllerC8checkoutyyF`,
+      });
+    }
+
+    return encodeAppleSymbols({ symbols, textEndOffset: 0x4000 + 50_000 * 16 });
+  }
+
+  test("is checked to be a table without its symbols being read, and counted and weighed as before", async () => {
+    const table: string = largeTable();
+    const decode: jest.SpiedFunction<typeof AppleSymbols.decodeAppleSymbols> =
+      jest.spyOn(AppleSymbols, "decodeAppleSymbols");
+
+    const created: CreateBy<TelemetryDsym> = await onBeforeCreate(
+      makeCreateBy({ symbols: table }),
+    );
+
+    expect(decode).not.toHaveBeenCalled();
+    expect(created.data.symbols).toBe(table);
+    expect(created.data.symbolCount).toBe(50_000);
+    expect(created.data.sizeInBytes).toBe(Buffer.byteLength(table, "utf8"));
+
+    // What is not a table is still refused, as decoding it refused it.
+    expect((await rejection(makeCreateBy({ symbols: "1 main" }))).message).toBe(
+      "The dSYM's symbols are not in the form OneUptime keeps them. Upload the dSYM itself, or what the OneUptime CLI reads from it.",
+    );
+    expect(decode).not.toHaveBeenCalled();
+  });
+
+  test("through the real create, into a dSYM table in memory: the row is the table the upload's thread wrote, counted, and replaces the build's last", async () => {
+    // As the upload's thread wrote it, before anything here is watched.
+    const table: string = largeTable();
+    const decode: jest.SpiedFunction<typeof AppleSymbols.decodeAppleSymbols> =
+      jest.spyOn(AppleSymbols, "decodeAppleSymbols");
+    const encode: jest.SpiedFunction<typeof AppleSymbols.encodeAppleSymbols> =
+      jest.spyOn(AppleSymbols, "encodeAppleSymbols");
+    const memory: InMemoryTable = useInMemoryTable(
+      TelemetryDsymService as unknown as DatabaseService<TelemetryDsym>,
+      [
+        {
+          _id: "12289000-0000-4000-8000-0000000000a1",
+          projectId: PROJECT_ID.toString(),
+          debugId: APP_UUID,
+          binaryName: "MyApp",
+          architecture: "arm64",
+          symbols: SYMBOLS,
+          symbolCount: 2,
+          createdAt: new Date("2026-12-01T09:00:00.000Z"),
+        },
+      ],
+    );
+
+    await TelemetryDsymService.replaceSymbolFile({
+      projectId: PROJECT_ID,
+      file: {
+        debugId: "70b89f2716343580a69557cdb41d7743",
+        architecture: "arm64",
+        binaryName: "MyApp",
+        symbols: table,
+        symbolCount: 50_000,
+      },
+      appName: "storefront-ios",
+    });
+
+    expect(memory.deletes).toEqual(["12289000-0000-4000-8000-0000000000a1"]);
+    expect(memory.inserts).toHaveLength(1);
+
+    const row: StoredRow = memory.inserts[0]!;
+
+    expect(row["debugId"]).toBe(APP_UUID);
+    expect(row["symbols"]).toBe(table);
+    expect(row["symbolCount"]).toBe(50_000);
+    expect(row["sizeInBytes"]).toBe(Buffer.byteLength(table, "utf8"));
+    expect(row["appName"]).toBe("storefront-ios");
+    expect(decode).not.toHaveBeenCalled();
+    expect(encode).not.toHaveBeenCalled();
   });
 });

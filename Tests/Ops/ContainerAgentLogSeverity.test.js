@@ -12,12 +12,17 @@
  *     add-exception-severity        an exception's header: ERROR
  *     add-warning-severity          a Python or Node warning category: WARN
  *     parse-numeric-severity        pino/bunyan's "level":30
- *     parse-severity-from-body      a level word where a level sits
- *     add-fallback-severity         nothing read, on stdout: INFO
- *   default:
- *     severity-unspecified          nothing read, on stderr: no severity
+ *     ...                           each anchored on where its format keeps it
+ *   default, each read once and its finding checked:
+ *     parse-severity-from-body      a level word in the line's preamble
+ *     parse-severity-field          ...or as the value of a level field
+ *     parse-slog-severity           slog's levels between its names
+ *   with nothing read:
+ *     add-fallback-severity         on stdout: INFO
+ *     remove-unread-severity        on stderr: no severity
  *   severity-parser                 the text -> the OTel severity number
  *   remove-severity-attr            drop the scratch attribute
+ *   severity-unspecified            the end
  *
  * HOW IT GOT HERE.
  *
@@ -54,7 +59,8 @@
  * operator is well-formed. So:
  *
  *   1. structure  — every operator, in order, and an operator graph in which
- *                   nothing is unreachable and every branch converges;
+ *                   nothing is unreachable, every branch converges, and no
+ *                   reader that searches the whole line runs twice;
  *   2. escaping   — each route's regex and its parser's regex are the same
  *                   pattern after their two different layers of quoting;
  *   3. coverage   — every text a parser can capture, and every level an `add`
@@ -91,13 +97,16 @@ const {
 const behaviour = require("./Utils/LogSeverityBehaviour.js");
 const { CASES, PROSE } = require("./Utils/LogSeverityCorpus.js");
 const {
+  READ_CHECK_EXPR,
   STDOUT_ROUTE_EXPR,
   USER_LEVEL_ROUTE_EXPR,
+  chainReaders,
   classify,
   compileRe2AsJs,
   extractMatchesPattern,
   indexOperatorsById,
   isBodyRoute,
+  matchesEveryLine,
   oneUptimeLogSeverity,
   outputTargets,
   resolveSeverityNumber,
@@ -105,16 +114,15 @@ const {
   unescapeGoStringLiteral,
 } = require("./Utils/StanzaSeverity.js");
 
-/** The chain, in the order the operators must appear in the list. */
 /**
  * The router's routes, in the order they must be tried. Order is meaning
  * here: stanza takes the FIRST route whose expression holds, so a reader that
  * knows exactly where a format keeps its level (klog's letter, an
  * exception's header, pino's top-level number, the formats of issue #11226
  * that keep it in a place of their own) goes before the general read, which
- * would otherwise find a level field further along the same line; slog's
- * levels between its names come after it, so a line the general read reads
- * keeps that level; the stdout fallback is last.
+ * would otherwise find a level field further along the same line. Each is
+ * anchored at the start of the line, so its route fails at once on a line of
+ * any other format.
  */
 const ROUTE_OUTPUTS = [
   "parse-klog-severity",
@@ -133,8 +141,36 @@ const ROUTE_OUTPUTS = [
   "parse-sidekiq-severity",
   "parse-php-severity",
   "parse-gitea-severity",
-  "parse-severity-from-body",
-  "parse-slog-severity",
+];
+
+/**
+ * The readers a line none of the routes takes goes on to, in turn, each with
+ * the check after it and where that sends a line it read nothing off: the
+ * general read's preamble, then its level field, then slog's levels between
+ * their names, so a line the general read reads keeps that level. Each
+ * searches the whole line, so each runs once (issue #12463): its pattern
+ * matches every line, and the check hands the line to the severity parser
+ * when it lifted a level.
+ */
+const WHOLE_LINE_READERS = {
+  "parse-severity-from-body": {
+    check: "severity-preamble-read",
+    next: "parse-severity-field",
+  },
+  "parse-severity-field": {
+    check: "severity-field-read",
+    next: "parse-slog-severity",
+  },
+  "parse-slog-severity": {
+    check: "severity-slog-read",
+    next: "remove-unread-severity",
+  },
+};
+
+/** Every reader, in the order a line is offered to them; the stdout fallback last. */
+const READERS = [
+  ...ROUTE_OUTPUTS,
+  ...Object.keys(WHOLE_LINE_READERS),
   "add-fallback-severity",
 ];
 
@@ -147,14 +183,24 @@ const ADDED_LEVELS = {
 };
 
 /** The readers that lift a text with a regex_parser. */
-const REGEX_READERS = ROUTE_OUTPUTS.filter((id) => {
+const REGEX_READERS = READERS.filter((id) => {
   return !Object.prototype.hasOwnProperty.call(ADDED_LEVELS, id);
+});
+
+/** The readers the router routes to, each behind a test of its own pattern. */
+const ROUTED_REGEX_READERS = ROUTE_OUTPUTS.filter((id) => {
+  return REGEX_READERS.includes(id);
 });
 
 /** The chain, in the order the operators must appear in the list. */
 const SEVERITY_CHAIN_IDS = [
   "severity-router",
   ...ROUTE_OUTPUTS,
+  ...Object.entries(WHOLE_LINE_READERS).flatMap(([id, { check }]) => {
+    return [id, check];
+  }),
+  "add-fallback-severity",
+  "remove-unread-severity",
   "severity-parser",
   "remove-severity-attr",
   "severity-unspecified",
@@ -164,10 +210,16 @@ const SEVERITY_CHAIN_IDS = [
 const OPERATOR_TYPES = {
   "severity-router": "router",
   ...Object.fromEntries(
-    ROUTE_OUTPUTS.map((id) => {
+    READERS.map((id) => {
       return [id, REGEX_READERS.includes(id) ? "regex_parser" : "add"];
     }),
   ),
+  ...Object.fromEntries(
+    Object.values(WHOLE_LINE_READERS).map(({ check }) => {
+      return [check, "router"];
+    }),
+  ),
+  "remove-unread-severity": "remove",
   "severity-parser": "severity_parser",
   "remove-severity-attr": "remove",
   "severity-unspecified": "noop",
@@ -358,8 +410,10 @@ describe.each([...CONFIGS.keys()])("%s: the severity chain", (source) => {
 
   /*
    * A stanza router has no implicit fall-through: an entry that matches no
-   * route and has no `default` is dropped. The default is what keeps every
-   * line nothing reads, and it must lead to no severity at all.
+   * route and has no `default` is dropped. The defaults are what keep every
+   * line the routes do not take: on through the whole-line readers, each
+   * checked, and at the end of them to INFO on stdout and to no severity at
+   * all on stderr.
    */
   test("tries the readers in order, and sends what none of them reads on stderr to no severity", () => {
     expect(
@@ -367,7 +421,100 @@ describe.each([...CONFIGS.keys()])("%s: the severity chain", (source) => {
         return route.output;
       }),
     ).toEqual(["severity-parser", ...ROUTE_OUTPUTS]);
-    expect(router.default).toBe("severity-unspecified");
+    expect(router.default).toBe("parse-severity-from-body");
+
+    for (const [id, { check, next }] of Object.entries(WHOLE_LINE_READERS)) {
+      expect([id, byId.get(id).output]).toEqual([id, check]);
+      expect([
+        check,
+        byId.get(check).routes[0],
+        byId.get(check).default,
+      ]).toEqual([
+        check,
+        { output: "severity-parser", expr: READ_CHECK_EXPR },
+        next,
+      ]);
+    }
+
+    expect(byId.get("severity-preamble-read").routes).toHaveLength(1);
+    expect(byId.get("severity-field-read").routes).toHaveLength(1);
+    expect(byId.get("severity-slog-read").routes).toEqual([
+      { output: "severity-parser", expr: READ_CHECK_EXPR },
+      { output: "add-fallback-severity", expr: STDOUT_ROUTE_EXPR },
+    ]);
+    expect(byId.get("remove-unread-severity")).toEqual({
+      type: "remove",
+      id: "remove-unread-severity",
+      field: SCRATCH_ATTRIBUTE,
+      output: "severity-unspecified",
+    });
+    expect(
+      chainReaders(operators).map((operator) => {
+        return operator.id;
+      }),
+    ).toEqual(READERS);
+  });
+
+  /*
+   * Issue #12463. The general read and slog's read search the whole line.
+   * Behind routes, each ran twice on every line it read, once in its route's
+   * test and once to lift the level, and the general read's pattern is big
+   * enough that RE2 runs it in its slowest engine. Each now runs once: no
+   * route tests its pattern, it is a regex_parser whose pattern matches
+   * every line (its level group empty where it found none), and a check of
+   * what it wrote comes after it. A route that tests the line is the router's
+   * route to a reader of its own pattern, anchored at the start of the line,
+   * so it fails at once on a line of any other format.
+   */
+  test("runs each reader that searches the whole line once: no route tests it, and its pattern matches every line", () => {
+    const bodyRoutes = chain()
+      .filter((operator) => {
+        return operator.type === "router";
+      })
+      .flatMap((operator) => {
+        return operator.routes
+          .filter((route) => {
+            return isBodyRoute(route.expr);
+          })
+          .map((route) => {
+            return [
+              operator.id,
+              route.output,
+              extractMatchesPattern(route.expr),
+            ];
+          });
+      });
+
+    expect(
+      bodyRoutes.map(([routerId, output]) => {
+        return [routerId, output];
+      }),
+    ).toEqual(
+      ROUTE_OUTPUTS.map((id) => {
+        return ["severity-router", id];
+      }),
+    );
+
+    for (const [, output, pattern] of bodyRoutes) {
+      expect([output, pattern.startsWith("^")]).toEqual([output, true]);
+    }
+
+    for (const id of Object.keys(WHOLE_LINE_READERS)) {
+      const pattern = parserPattern(operators, id);
+
+      expect([id, matchesEveryLine(pattern)]).toEqual([id, true]);
+
+      for (const body of ["", "\n", "no level here", "level=nothing"]) {
+        expect([id, body, compileRe2AsJs(pattern).test(body)]).toEqual([
+          id,
+          body,
+          true,
+        ]);
+      }
+
+      expect(byId.get(id).parse_from).toBe("body");
+      expect(byId.get(id).parse_to).toBeUndefined();
+    }
   });
 
   /*
@@ -421,9 +568,11 @@ describe.each([...CONFIGS.keys()])("%s: the severity chain", (source) => {
   });
 
   test("only an unread line on stdout falls back to the stream, and to INFO", () => {
-    const fallbackRoute = router.routes.find((route) => {
-      return route.output === "add-fallback-severity";
-    });
+    const fallbackRoute = byId
+      .get("severity-slog-read")
+      .routes.find((route) => {
+        return route.output === "add-fallback-severity";
+      });
 
     expect(fallbackRoute.expr).toBe(STDOUT_ROUTE_EXPR);
     expect(byId.get("add-fallback-severity").value).toBe("INFO");
@@ -458,19 +607,34 @@ describe.each([...CONFIGS.keys()])("%s: the severity chain", (source) => {
 
   /*
    * Every reader hands its text to the severity parser, which flows on to the
-   * cleanup, which flows on to the noop the default leads to. If the cleanup
-   * were reachable from only some branches, those records would ship a stray
-   * `severity_text` attribute; if the default led past the noop to the
-   * cleanup, every unread stderr line would log a "field does not exist"
-   * error.
+   * cleanup, which flows on to the noop an unread stderr line ends at. If the
+   * cleanup were reachable from only some branches, those records would ship
+   * a stray `severity_text` attribute. An unread line carries the empty text
+   * the whole-line readers wrote: on stdout the fallback writes INFO over it,
+   * and on stderr remove-unread-severity removes it before the noop. Only a
+   * line those readers have read reaches that remove, so the field is always
+   * there: a remove of a field that is not would log a "field does not exist"
+   * error for every unread stderr line.
    */
   test("every reader converges on the severity parser, then the cleanup, then the end", () => {
-    for (const output of ROUTE_OUTPUTS) {
+    for (const output of [...ROUTE_OUTPUTS, "add-fallback-severity"]) {
       expect([output, byId.get(output).output]).toEqual([
         output,
         "severity-parser",
       ]);
     }
+
+    for (const { check } of Object.values(WHOLE_LINE_READERS)) {
+      expect([check, byId.get(check).routes[0].output]).toEqual([
+        check,
+        "severity-parser",
+      ]);
+    }
+
+    expect(byId.get("remove-unread-severity").field).toBe(SCRATCH_ATTRIBUTE);
+    expect(byId.get("remove-unread-severity").output).toBe(
+      "severity-unspecified",
+    );
 
     for (const id of ["severity-parser", "remove-severity-attr"]) {
       expect(byId.get(id).output).toBeUndefined();
@@ -560,7 +724,7 @@ describe.each([...CONFIGS.keys()])("%s: the severity chain", (source) => {
    * would admit lines the parser cannot parse (leaving them Unspecified, with
    * an error logged for each) or reject lines that carry a level.
    */
-  test.each(REGEX_READERS)(
+  test.each(ROUTED_REGEX_READERS)(
     "the route to %s uses its parser's pattern",
     (id) => {
       expect(routePattern(operators, id)).toBe(
@@ -603,7 +767,15 @@ describe.each([...CONFIGS.keys()])("%s: the severity chain", (source) => {
   });
 
   test("every route's pattern compiles", () => {
-    for (const route of router.routes) {
+    const routers = chain().filter((operator) => {
+      return operator.type === "router";
+    });
+
+    expect(routers).toHaveLength(4);
+
+    for (const route of routers.flatMap((operator) => {
+      return operator.routes;
+    })) {
       if (isBodyRoute(route.expr)) {
         expect(() => {
           return compileRe2AsJs(extractMatchesPattern(route.expr));
@@ -776,6 +948,25 @@ describe.each([...CONFIGS.keys()])("%s: the severity chain", (source) => {
     }
   });
 
+  /*
+   * The general read is one read in two halves (issue #12463), its preamble
+   * and its level field, and a word is a level in either place or in
+   * neither: the two lift the same words, in the same order, the longer
+   * before the shorter, and end them the same way.
+   */
+  test("the general read's two halves read the same words, ended the same way", () => {
+    const preamble = parserPattern(operators, "parse-severity-from-body");
+    const field = parserPattern(operators, "parse-severity-field");
+    const words = (pattern) => {
+      return pattern.slice(pattern.indexOf("(?P<severity_text>"));
+    };
+
+    expect(severityKeywordsFromRegex(field)).toEqual(
+      severityKeywordsFromRegex(preamble),
+    );
+    expect(words(field)).toBe(words(preamble));
+  });
+
   test("matching is case-insensitive, as stanza lower-cases before lookup", () => {
     for (const text of ["ERROR", "error", "Error", "eRRoR"]) {
       expect(resolveSeverityNumber(text, severityParser)).toBe(17);
@@ -820,13 +1011,23 @@ describe.each([...CONFIGS.keys()])("%s: the severity chain", (source) => {
   });
 
   describe("how the body reader decides", () => {
-    const regex = compileRe2AsJs(
-      parserPattern(operators, "parse-severity-from-body"),
+    // Its preamble, then its level field, as the chain reads them: each
+    // matches every line, and lifts no word where its group takes no part.
+    const halves = ["parse-severity-from-body", "parse-severity-field"].map(
+      (id) => {
+        return compileRe2AsJs(parserPattern(operators, id));
+      },
     );
     const read = (body) => {
-      const match = regex.exec(body);
+      for (const regex of halves) {
+        const text = regex.exec(body).groups.severity_text;
 
-      return match ? match.groups.severity_text : null;
+        if (text) {
+          return text;
+        }
+      }
+
+      return null;
     };
 
     /*
@@ -844,9 +1045,8 @@ describe.each([...CONFIGS.keys()])("%s: the severity chain", (source) => {
     });
 
     /*
-     * The preamble branch is anchored at the start of the body, so whenever it
-     * matches its match begins at offset 0, which beats the level-field branch
-     * anywhere later in the line.
+     * The preamble is read first, and only at the start of the body, so a
+     * level it finds beats a level field anywhere later in the line.
      */
     test("an anchored preamble level beats a level field later in the line", () => {
       expect(read("[ERROR] could not apply level=debug")).toBe("ERROR");
@@ -1072,20 +1272,34 @@ describe.each([...CONFIGS.keys()])("%s: the severity chain", (source) => {
     "every reader is linear on pathological input: %s",
     (shape) => {
       const body = PATHOLOGICAL[shape](30000);
+      // The routes' patterns, and the whole-line readers', which no route
+      // tests.
+      const patterns = [
+        ...router.routes
+          .filter((route) => {
+            return isBodyRoute(route.expr);
+          })
+          .map((route) => {
+            return [route.output, extractMatchesPattern(route.expr)];
+          }),
+        ...Object.keys(WHOLE_LINE_READERS).map((id) => {
+          return [id, parserPattern(operators, id)];
+        }),
+      ];
 
-      for (const route of router.routes) {
-        if (!isBodyRoute(route.expr)) {
-          continue;
-        }
+      expect(patterns).toHaveLength(
+        ROUTE_OUTPUTS.length + Object.keys(WHOLE_LINE_READERS).length,
+      );
 
-        const regex = compileRe2AsJs(extractMatchesPattern(route.expr));
+      for (const [reader, pattern] of patterns) {
+        const regex = compileRe2AsJs(pattern);
         const started = process.hrtime.bigint();
 
         regex.exec(body);
 
         const elapsedMs = Number(process.hrtime.bigint() - started) / 1e6;
 
-        expect([route.output, elapsedMs < 1000]).toEqual([route.output, true]);
+        expect([reader, elapsedMs < 1000]).toEqual([reader, true]);
       }
     },
   );
@@ -1243,6 +1457,97 @@ describe("the helpers this suite reads the chain with", () => {
     expect(() => {
       return classify(drifted, "x", "stdout");
     }).toThrow(/cannot parse a body its route admitted/);
+  });
+
+  /*
+   * As stanza runs a whole-line reader (issue #12463): its regex_parser
+   * writes its group even when the group took no part, as "", and the check
+   * after it reads that as nothing found.
+   */
+  test("walks a whole-line reader and its check as stanza runs them", () => {
+    const whole = [
+      {
+        type: "router",
+        id: "severity-router",
+        routes: [],
+        default: "whole",
+      },
+      {
+        type: "regex_parser",
+        id: "whole",
+        regex: String.raw`^(?:[\s\S]*?lvl=(?P<severity_text>[a-z]+))?`,
+        parse_from: "body",
+        output: "check",
+      },
+      {
+        type: "router",
+        id: "check",
+        routes: [
+          { output: "severity-parser", expr: READ_CHECK_EXPR },
+          { output: "fallback", expr: STDOUT_ROUTE_EXPR },
+        ],
+        default: "cleanup",
+      },
+      {
+        type: "add",
+        id: "fallback",
+        field: "attributes.severity_text",
+        value: "INFO",
+        output: "severity-parser",
+      },
+      {
+        type: "remove",
+        id: "cleanup",
+        field: "attributes.severity_text",
+        output: "end",
+      },
+      { type: "severity_parser", id: "severity-parser" },
+      { type: "noop", id: "end" },
+    ];
+
+    expect(classify(whole, "x lvl=error", "stderr")).toEqual({
+      reader: "whole",
+      text: "error",
+      number: 17,
+      severity: "Error",
+    });
+    expect(classify(whole, "x", "stdout")).toMatchObject({
+      reader: "fallback",
+      text: "INFO",
+    });
+    expect(classify(whole, "x", "stderr")).toEqual({
+      reader: "end",
+      text: null,
+      number: 0,
+      severity: "Unspecified",
+    });
+    expect(
+      chainReaders(whole).map((operator) => {
+        return operator.id;
+      }),
+    ).toEqual(["whole", "fallback"]);
+
+    // The collector logs an error for a remove of a field that is not there.
+    const removedTwice = whole.map((operator) => {
+      return operator.id === "fallback"
+        ? { ...operator, type: "remove", value: undefined, output: "cleanup" }
+        : operator;
+    });
+
+    expect(() => {
+      return classify(removedTwice, "x", "stdout");
+    }).toThrow(/which the record does not have/);
+  });
+
+  test("tells a pattern that matches every line from one that does not", () => {
+    expect(matchesEveryLine("^(?:x)?")).toBe(true);
+    expect(
+      matchesEveryLine(String.raw`(?i)^(?:[\s\S]*?(?:a|b)(?P<x>c))?`),
+    ).toBe(true);
+    expect(matchesEveryLine("^(?:x)")).toBe(false);
+    expect(matchesEveryLine("^(?:x)?y")).toBe(false);
+    expect(matchesEveryLine("^(?:x)|(?:y)?")).toBe(false);
+    expect(matchesEveryLine("(?:x)?")).toBe(false);
   });
 });
 
@@ -1659,6 +1964,194 @@ describe("agent-log-severity-behaviour.sh", () => {
     expect(behaviour.severityOf({ severityNumber: 17 })).toBe("Error");
     expect(behaviour.severityOf({ severityNumber: 21 })).toBe("Fatal");
     expect(behaviour.severityOf({ severityNumber: 25 })).toBe("Unspecified");
+  });
+
+  /*
+   * Issue #12463: what the chain costs, measured, when asked with
+   * --throughput: the corpus many times over through the chart's node
+   * collector at the DaemonSet's CPU limit, as the chain renders and with
+   * every line sent past its readers. The checks above run without it, and
+   * CI runs those.
+   */
+  test("measures the chain at the DaemonSet's CPU limit only when asked, with its readers and past them", () => {
+    const script = readRepoFile(SCRIPT);
+    const asked = script.indexOf('if [ "${1:-}" = "--throughput" ]; then');
+
+    expect(asked).toBeGreaterThan(-1);
+    expect(asked).toBeLessThan(
+      script.indexOf("\nkubernetes_case kubernetes-pinned\n"),
+    );
+    expect(script).toContain(
+      'docker run -d --name "${name}" --cpus "$(cat "${dir}/cpus")"',
+    );
+    expect(script).toContain("for config in chain no-chain; do");
+
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "log-severity-"));
+    const operators = CONFIGS.get(KUBERNETES_SOURCE);
+    const rendered = [
+      {
+        kind: "ConfigMap",
+        metadata: { name: "agent-daemonset" },
+        data: {
+          "otel-collector-config.yaml": yaml.dump({
+            receivers: {
+              filelog: { include: ["/var/log/pods/*/*/*.log"], operators },
+            },
+            processors: { batch: {} },
+            exporters: {
+              otlphttp: { endpoint: "https://oneuptime.example.com" },
+            },
+            service: {
+              pipelines: {
+                logs: {
+                  receivers: ["filelog"],
+                  processors: ["batch"],
+                  exporters: ["otlphttp"],
+                },
+              },
+            },
+          }),
+        },
+      },
+      {
+        kind: "DaemonSet",
+        metadata: { name: "agent" },
+        spec: {
+          template: {
+            spec: {
+              volumes: [
+                { name: "config", configMap: { name: "agent-daemonset" } },
+              ],
+              containers: [
+                {
+                  image: "otel/opentelemetry-collector-contrib:0.165.0",
+                  resources: { limits: { cpu: "200m", memory: "1Gi" } },
+                },
+              ],
+            },
+          },
+        },
+      },
+    ];
+
+    try {
+      fs.writeFileSync(
+        path.join(dir, "rendered.yaml"),
+        rendered
+          .map((doc) => {
+            return yaml.dump(doc);
+          })
+          .join("---\n"),
+      );
+      behaviour.throughputConfig(path.join(dir, "rendered.yaml"), dir);
+
+      const read = (file) => {
+        return fs.readFileSync(path.join(dir, file), "utf8");
+      };
+      const withChain = yaml.load(read("chain.yaml"));
+      const pastIt = yaml.load(read("no-chain.yaml"));
+
+      expect(read("cpus")).toBe("0.2");
+      expect(read("image")).toBe(
+        "otel/opentelemetry-collector-contrib:0.165.0",
+      );
+      expect(withChain.receivers.filelog.operators).toEqual(operators);
+      expect(withChain.receivers.filelog.start_at).toBe("beginning");
+      expect(withChain.service.pipelines.logs).toEqual({
+        receivers: ["filelog"],
+        exporters: ["debug"],
+      });
+      expect(withChain.exporters.debug.verbosity).toBe("basic");
+      // Past the readers: the router sends every line to the fallback, and
+      // the rest of the receiver is as it ships.
+      expect(
+        pastIt.receivers.filelog.operators.find((operator) => {
+          return operator.id === "severity-router";
+        }).routes,
+      ).toEqual([{ output: "add-fallback-severity", expr: "true" }]);
+      expect(
+        pastIt.receivers.filelog.operators.filter((operator) => {
+          return operator.id !== "severity-router";
+        }),
+      ).toEqual(
+        operators.filter((operator) => {
+          return operator.id !== "severity-router";
+        }),
+      );
+
+      // The corpus, over a few pod log files where the chart reads them.
+      const records = behaviour.throughputFixtures(path.join(dir, "logs"), 2);
+      const files = fs.readdirSync(path.join(dir, "logs"));
+
+      expect(records).toBe(2 * behaviour.allRecords().length);
+      expect(files).toHaveLength(behaviour.THROUGHPUT_FILES);
+      for (const pod of files) {
+        expect(pod).toMatch(/^throughput_load-\d+_[0-9a-f-]{36}$/);
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+
+    expect(behaviour.dockerCpus("200m")).toBe(0.2);
+    expect(behaviour.dockerCpus("1")).toBe(1);
+    expect(() => {
+      return behaviour.dockerCpus(undefined);
+    }).toThrow(/not a quantity/);
+  });
+
+  test("rates a run off the debug exporter's batches, from its first to its last", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "log-severity-"));
+    const log = path.join(dir, "collector.log");
+    const batch = (at, records) => {
+      return `${at}\tinfo\tLogs\t{"otelcol.component.id": "debug", "resource logs": 1, "log records": ${records}}`;
+    };
+
+    try {
+      fs.writeFileSync(
+        log,
+        [
+          "2026-12-03T20:00:00.000Z\tinfo\tservice@v0.165.0/service.go:1\tStarting",
+          batch("2026-12-03T20:00:01.000Z", 100),
+          batch("2026-12-03T20:00:02.000Z", 500),
+          batch("2026-12-03T20:00:03.000Z", 400),
+        ].join("\n"),
+      );
+
+      expect(behaviour.throughputRate("chain", log, "40000")).toEqual({
+        config: "chain",
+        records: 1000,
+        perSecond: 450,
+        cpuMicrosPerRecord: 40,
+      });
+      expect(behaviour.throughputRate("chain", log, "")).toMatchObject({
+        cpuMicrosPerRecord: null,
+      });
+
+      fs.writeFileSync(
+        path.join(dir, "runs.jsonl"),
+        [
+          { config: "chain", perSecond: 3000, cpuMicrosPerRecord: 40 },
+          { config: "chain", perSecond: 3400, cpuMicrosPerRecord: 36 },
+          { config: "chain", perSecond: 3200, cpuMicrosPerRecord: 38 },
+          { config: "no-chain", perSecond: 6000, cpuMicrosPerRecord: 21 },
+          { config: "no-chain", perSecond: 6200, cpuMicrosPerRecord: 20 },
+          { config: "no-chain", perSecond: 5800, cpuMicrosPerRecord: 22 },
+        ]
+          .map((run) => {
+            return JSON.stringify(run);
+          })
+          .join("\n"),
+      );
+      expect(behaviour.throughputSummary(path.join(dir, "runs.jsonl"))).toEqual(
+        {
+          chain: { perSecond: 3200, cpuMicrosPerRecord: 38 },
+          noChain: { perSecond: 6000, cpuMicrosPerRecord: 21 },
+          readersCpuMicrosPerRecord: 17,
+        },
+      );
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test("in the Ops Config Test workflow, after the event severity test", () => {

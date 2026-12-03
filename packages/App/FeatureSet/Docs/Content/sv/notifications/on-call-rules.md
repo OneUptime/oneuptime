@@ -56,12 +56,12 @@ Samtalet som verifierar ditt telefonnummer är också på ditt språk: det säge
 
 ## En ordning för allt
 
-**Användarinställningar → Så når man mig** öppnas med din ordning: numrerade steg som varje larm provar i tur och ordning, för incidenter, larm och episoder av alla allvarlighetsgrader. Varje steg är en tidpunkt, till exempel direkt eller efter 5 minuter, med de verifierade metoder som går ut tillsammans då. Ett senare steg går bara ut om ingen har bekräftat larmet innan dess.
+**Användarinställningar → Så når man mig** öppnas med din ordning: numrerade steg som varje larm provar i tur och ordning, för incidenter, larm och episoder av alla allvarlighetsgrader. Varje steg är en tidpunkt, till exempel direkt eller efter 5 minuter, med de metoder som går ut tillsammans då. Ett senare steg går bara ut om ingen har bekräftat larmet innan dess.
 
 :::steps
 ### Lägg till ett sätt att nå dig
 
-Klicka på **Lägg till** vid ett steg för att skicka en av dina verifierade metoder vid stegets tidpunkt, eller på **Lägg till steg** för att börja ett nytt steg efter det sista. Ett nummer eller en adress som fortfarande väntar på sin kod står under **Inte verifierad än**, med **Verifiera**. Utan att lämna sidan skickar **Lägg till din telefon** under stegen en kod till ditt nummer, och när det är verifierat larmar numret dig via SMS och telefonsamtal; **Använd den här webbläsaren** och **Skaffa appen** lägger till push på samma sätt.
+Klicka på **Lägg till** vid ett steg för att skicka en av dina verifierade metoder vid stegets tidpunkt, eller på **Lägg till steg** för att börja ett nytt steg efter det sista. Ett nummer eller en adress som fortfarande väntar på sin kod står under **Inte verifierad än**, med **Verifiera**. Ett nummer för SMS eller samtal som en administratör har lagt till åt dig kan hamna i ett steg innan du verifierar det, markerat **Ej verifierad**, om din server tillåter det: se [En kollegas regler](#en-kollegas-regler). Utan att lämna sidan skickar **Lägg till din telefon** under stegen en kod till ditt nummer, och när det är verifierat larmar numret dig via SMS och telefonsamtal; **Använd den här webbläsaren** och **Skaffa appen** lägger till push på samma sätt.
 
 ### Välj när den används
 
@@ -117,9 +117,9 @@ Med en standardordning får en metod som du verifierar en regel vid varje steg i
 
 För att ge den till medlemmar som redan har regler använder en administratör **Använd standardordning** på sidan Beredskap: se [Använd standardordningen](/docs/on-call/readiness#använd-standardordningen). Var och en av dem får ett e-postmeddelande.
 
-För att följa den själv klickar du på **Börja från projektets standardordning**, bredvid **Annorlunda för vissa allvarlighetsgrader**. Dina steg blir standardens, med dina egna verifierade metoder: ett sätt som du inte har verifierat utelämnas och nämns, och du behåller dina egna steg i stället. Ingenting ändras förrän du klickar på **Spara ändringar**.
+För att följa den själv klickar du på **Börja från projektets standardordning**, bredvid **Annorlunda för vissa allvarlighetsgrader**. Dina steg blir standardens, med dina egna verifierade metoder, eller ett nummer markerat **Ej verifierad** om din server tillåter det: ett sätt som ännu inte kan nå dig utelämnas och nämns, och du behåller dina egna steg i stället. Ingenting ändras förrän du klickar på **Spara ändringar**.
 
-**Telefon för personer i jour**, bredvid, ber alla i jour att ha ett verifierat nummer för SMS, telefonsamtal eller WhatsApp. Så länge du inte har något säger den här sidan det ovanför **Lägg till din telefon**, och Beredskap och Inställningarnas hälsa nämner dig. Ingen blir utelåst.
+**Telefon för personer i jour**, bredvid, ber alla i jour att ha ett verifierat nummer för SMS, telefonsamtal eller WhatsApp, eller ett nummer för SMS eller samtal markerat **Ej verifierad** om din server tillåter det. Så länge du inte har något säger den här sidan det ovanför **Lägg till din telefon**, och Beredskap och Inställningarnas hälsa nämner dig. Ingen blir utelåst.
 
 ## Lägg till en regel
 
@@ -130,7 +130,7 @@ Gå till **Användarinställningar → Så når man mig**, öppna fliken för ty
 
 ### Välj metoden
 
-Klicka på **Lägg till aviseringsregel**. Välj under **Aviseringsmetod** en av dina verifierade metoder; en metod som du inte har verifierat erbjuds inte.
+Klicka på **Lägg till aviseringsregel**. Välj under **Aviseringsmetod** en av dina verifierade metoder; en metod som du inte har verifierat erbjuds inte, utom ett nummer för SMS eller samtal som en administratör har lagt till, om din server tillåter det: under namnet står **Tillagd av administratör · Aktiv (Ej verifierad)**.
 
 ### Välj hur en push låter
 
@@ -177,6 +177,8 @@ En Projektägare, eller någon med **Manage Billing**, kan ställa in projektets
 ## En kollegas regler
 
 Projektägare och Projektadministratörer kan se och ändra samma sida för alla i projektet: under **Användare** öppnar de personen och sedan **Så når man mig** i avsnittet **Jour**. **Beredskap**, bredvid, visar om varje allvarlighetsgrad når personen. När någon annan lägger till, ändrar eller tar bort dina regler får du ett e-postmeddelande om det, och varje ändring finns i projektets granskningslogg.
+
+De kan också lägga till ett nummer för SMS eller samtal åt någon, under **Aviseringsmetoder** bredvid. Bara ägaren kan verifiera det, men administratören för en självhostad server kan låta ett larm nå det redan innan dess: se [Verifiera teammedlemmarnas telefonnummer](/docs/self-hosted/twilio-integration#5-verifiera-teammedlemmarnas-telefonnummer). Numret kan då hamna i ett steg utan att vänta, markerat **Ej verifierad** där det väljs och i sitt steg, och så snart ägaren verifierar det försvinner markeringen och stegen som nämner det blir kvar som de är. Med den inställningen avstängd, som den alltid är på OneUptime Cloud, når ett larm ett nummer först när det är verifierat, och ett steg som fortfarande nämner ett overifierat nummer är också markerat **Ej verifierad**, med skälet till att det inte skickas.
 
 ## Felsökning
 

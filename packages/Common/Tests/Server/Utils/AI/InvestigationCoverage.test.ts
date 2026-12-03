@@ -5,8 +5,11 @@ import InvestigationCoverage, {
   INVESTIGATION_COVERAGE_LOCK_NAMESPACE,
   MAX_ALERTS_COVERED_PER_RUN,
   MAX_COVERING_RUNS_READ,
+  MAX_EPISODE_ALERTS_READ,
 } from "../../../../Server/Utils/AI/SRE/InvestigationCoverage";
+import InvestigationRules from "../../../../Server/Utils/AI/SRE/InvestigationRules";
 import RemediationHandoff from "../../../../Server/Utils/AI/SRE/RemediationHandoff";
+import { MarkdownText } from "../../../../Utils/Markdown/FeedMarkdown";
 import AIRunService from "../../../../Server/Services/AIRunService";
 import AlertService from "../../../../Server/Services/AlertService";
 import AlertFeedService from "../../../../Server/Services/AlertFeedService";
@@ -24,13 +27,16 @@ import ObjectID from "../../../../Types/ObjectID";
 import { afterEach, describe, expect, test } from "@jest/globals";
 
 /*
- * ONE INVESTIGATION OF A SIGNAL AT A TIME (#12350).
+ * ONE INVESTIGATION OF A SIGNAL, OR OF A STORM, AT A TIME (#12350, #12573).
  *
  * A new alert of a signal OneUptime AI is already investigating - an alert
  * investigation of the same monitor, criteria and series, Queued or
- * Running - joins that run instead of starting its own; when the run
- * completes its report is posted on every alert it covers, and when it
- * settles every one of them is handed to auto remediation. Here, with the
+ * Running - joins that run instead of starting its own, and so does an
+ * alert of another series of the same criteria, or of the same alert
+ * episode, that the same AI rules decide; when the run completes its report
+ * is posted on every alert it covers, opened by a line that names that
+ * alert's series, and when it settles every one of them is handed to auto
+ * remediation. Here, with the
  * database, the lock and the read narrowing stubbed: which runs may cover
  * an alert, when the lock is taken, what falls back to the alert's own run,
  * and what a settled run does for the alerts it covers.
@@ -78,16 +84,22 @@ function aRun(alertId: ObjectID): AIRun {
 
 function anAlert(data: {
   id: ObjectID;
+  monitorId?: ObjectID | undefined;
   criteriaId?: string | undefined;
   seriesFingerprint?: string | undefined;
+  seriesLabels?: Record<string, string> | undefined;
+  alertEpisodeId?: ObjectID | undefined;
   isPrivate?: boolean | undefined;
   alertNumber?: number | undefined;
   alertNumberWithPrefix?: string | undefined;
 }): Alert {
   return {
     id: data.id,
+    monitorId: "monitorId" in data ? data.monitorId : monitorId,
     createdCriteriaId: data.criteriaId,
     seriesFingerprint: data.seriesFingerprint,
+    seriesLabels: data.seriesLabels,
+    alertEpisodeId: data.alertEpisodeId,
     isPrivate: data.isPrivate,
     alertNumber: data.alertNumber,
     alertNumberWithPrefix: data.alertNumberWithPrefix,
@@ -245,22 +257,151 @@ describe("InvestigationCoverage.findCoveringRuns", () => {
         runId: prefixed.run.id,
         alertId: prefixed.alert.id,
         alertNumber: "ALT-7",
+        coverage: "signal",
       },
-      { runId: plain.run.id, alertId: plain.alert.id, alertNumber: "#9" },
+      {
+        runId: plain.run.id,
+        alertId: plain.alert.id,
+        alertNumber: "#9",
+        coverage: "signal",
+      },
     ]);
   });
 
-  test("another criteria, another series or a private alert is another report", async () => {
+  test("another criteria, another monitor or a private alert is another report", async () => {
     mockInFlight([
       inFlight({ criteriaId: "criteria-slow" }),
-      inFlight({ seriesFingerprint: "series-host-b" }),
-      inFlight({ seriesFingerprint: undefined }),
+      inFlight({ monitorId: ObjectID.generate() }),
       inFlight({ isPrivate: true }),
     ]);
 
     await expect(
       InvestigationCoverage.findCoveringRuns({ projectId, alertId, signal }),
     ).resolves.toEqual([]);
+  });
+
+  test("another series of the same criteria is a run of the storm (#12573)", async () => {
+    const hostB: { run: AIRun; alert: Alert } = inFlight({
+      seriesFingerprint: "series-host-b",
+    });
+    const noSeries: { run: AIRun; alert: Alert } = inFlight({
+      seriesFingerprint: undefined,
+    });
+    mockInFlight([hostB, noSeries]);
+
+    const runs: Array<CoveringRun> =
+      await InvestigationCoverage.findCoveringRuns({
+        projectId,
+        alertId,
+        signal,
+      });
+
+    expect(
+      runs.map((run: CoveringRun): [string, string] => {
+        return [run.runId.toString(), run.coverage];
+      }),
+    ).toEqual([
+      [hostB.run.id!.toString(), "series"],
+      [noSeries.run.id!.toString(), "series"],
+    ]);
+  });
+
+  test("an alert no criteria opened is not of a storm: another series is another report", async () => {
+    mockInFlight([
+      inFlight({ criteriaId: undefined, seriesFingerprint: "series-host-b" }),
+    ]);
+
+    await expect(
+      InvestigationCoverage.findCoveringRuns({
+        projectId,
+        alertId,
+        signal: { monitorId, seriesFingerprint: "series-host-a" },
+      }),
+    ).resolves.toEqual([]);
+  });
+
+  test("an alert of an episode looks for the runs of the episode's latest alerts too, of any monitor, after its monitor's", async () => {
+    const alertEpisodeId: ObjectID = ObjectID.generate();
+    const ofMonitor: { run: AIRun; alert: Alert } = inFlight();
+    const ofEpisode: { run: AIRun; alert: Alert } = inFlight({
+      monitorId: ObjectID.generate(),
+      criteriaId: "criteria-db-down",
+      seriesFingerprint: undefined,
+      alertEpisodeId,
+    });
+    const ofAnotherEpisode: { run: AIRun; alert: Alert } = inFlight({
+      monitorId: ObjectID.generate(),
+      alertEpisodeId: ObjectID.generate(),
+    });
+
+    const findRuns: jest.SpyInstance = jest
+      .spyOn(AIRunService, "findBy")
+      .mockResolvedValueOnce([ofMonitor.run])
+      .mockResolvedValueOnce([
+        ofMonitor.run,
+        ofEpisode.run,
+        ofAnotherEpisode.run,
+      ]);
+    const findAlerts: jest.SpyInstance = jest
+      .spyOn(AlertService, "findBy")
+      .mockResolvedValueOnce([ofEpisode.alert, ofAnotherEpisode.alert])
+      .mockResolvedValueOnce([
+        ofMonitor.alert,
+        ofEpisode.alert,
+        ofAnotherEpisode.alert,
+      ]);
+
+    const runs: Array<CoveringRun> =
+      await InvestigationCoverage.findCoveringRuns({
+        projectId,
+        alertId,
+        signal: { ...signal, alertEpisodeId },
+      });
+
+    expect(
+      runs.map((run: CoveringRun): [string, string] => {
+        return [run.runId.toString(), run.coverage];
+      }),
+    ).toEqual([
+      [ofMonitor.run.id!.toString(), "signal"],
+      [ofEpisode.run.id!.toString(), "episode"],
+    ]);
+
+    // The episode's latest other alerts, then their runs in flight.
+    const episodeRead: FindRead = findAlerts.mock.calls[0]![0] as FindRead;
+
+    expect(episodeRead).toMatchObject({
+      select: { _id: true },
+      limit: MAX_EPISODE_ALERTS_READ,
+      props: { isRoot: true },
+    });
+    expect(episodeRead.query["projectId"]).toBe(projectId);
+    expect(episodeRead.query["alertEpisodeId"]).toBe(alertEpisodeId);
+    expect(boundValues(episodeRead.query["_id"])).toEqual([alertId.toString()]);
+
+    const episodeRuns: FindRead = findRuns.mock.calls[1]![0] as FindRead;
+
+    expect(episodeRuns.query["monitorId"]).toBeUndefined();
+    expect(episodeRuns.query["llmProviderId"]).toBeDefined();
+    expect(boundValues(episodeRuns.query["triggeredByAlertId"])).toEqual([
+      [ofEpisode.alert.id!.toString(), ofAnotherEpisode.alert.id!.toString()],
+    ]);
+  });
+
+  test("an alert in no episode reads no episode: its monitor's runs, and their alerts", async () => {
+    const { findRuns, findAlerts } = mockInFlight([inFlight()]);
+
+    await InvestigationCoverage.findCoveringRuns({
+      projectId,
+      alertId,
+      signal,
+    });
+
+    expect(findRuns).toHaveBeenCalledTimes(1);
+    expect(findAlerts).toHaveBeenCalledTimes(1);
+    expect(
+      (findAlerts.mock.calls[0]![0] as FindRead).query["alertEpisodeId"],
+    ).toBeUndefined();
   });
 
   test("an alert with no criteria and no series is the signal of another such alert", async () => {
@@ -317,6 +458,10 @@ describe("InvestigationCoverage.coverOrEnqueue", () => {
     mockInFlight([covering]);
     mockNarrowing({});
     const { lock } = mockLock();
+    const ruleKeys: jest.SpyInstance = jest.spyOn(
+      InvestigationRules,
+      "getAlertRuleKeys",
+    );
     const coverAlert: jest.SpyInstance = jest
       .spyOn(AIRunService, "coverAlert")
       .mockResolvedValue(true);
@@ -332,6 +477,7 @@ describe("InvestigationCoverage.coverOrEnqueue", () => {
         runId: covering.run.id,
         alertId: covering.alert.id,
         alertNumber: "ALT-42",
+        coverage: "signal",
       },
     });
     expect(coverAlert).toHaveBeenCalledWith({
@@ -342,7 +488,106 @@ describe("InvestigationCoverage.coverOrEnqueue", () => {
     });
     expect(enqueue).not.toHaveBeenCalled();
     expect(lock).not.toHaveBeenCalled();
+    // Its own signal: the run's rules are its own, as before #12573.
+    expect(ruleKeys).not.toHaveBeenCalled();
   });
+
+  test("a run of another series covers the alert when the same AI rules decide both (#12573)", async () => {
+    const covering: { run: AIRun; alert: Alert } = inFlight({
+      seriesFingerprint: "series-host-b",
+    });
+    mockInFlight([covering]);
+    mockNarrowing({});
+    const { lock } = mockLock();
+    const ruleKeys: jest.SpyInstance = jest
+      .spyOn(InvestigationRules, "getAlertRuleKeys")
+      .mockImplementation(
+        async (data: {
+          alertIds: Array<ObjectID>;
+        }): Promise<Map<string, string>> => {
+          return new Map<string, string>(
+            data.alertIds.map((id: ObjectID): [string, string] => {
+              return [id.toString(), "rule-1,rule-2"];
+            }),
+          );
+        },
+      );
+    jest.spyOn(AIRunService, "coverAlert").mockResolvedValue(true);
+    const enqueue: jest.Mock = jest.fn();
+
+    const outcome: CoverageOutcome = await coverOrEnqueue(
+      enqueue as unknown as () => Promise<ObjectID | null>,
+    );
+
+    expect(outcome).toMatchObject({
+      covered: true,
+      coveringRun: { runId: covering.run.id, coverage: "series" },
+    });
+    expect(ruleKeys).toHaveBeenCalledWith({
+      projectId,
+      alertIds: [alertId, covering.alert.id],
+    });
+    expect(enqueue).not.toHaveBeenCalled();
+    expect(lock).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    [
+      "other AI rules decide its alert",
+      (ids: Array<ObjectID>): Map<string, string> | null => {
+        return new Map<string, string>([
+          [ids[0]!.toString(), "rule-1"],
+          [ids[1]!.toString(), "rule-1,rule-2"],
+        ]);
+      },
+    ],
+    [
+      "the AI rules cannot be read",
+      (): Map<string, string> | null => {
+        return null;
+      },
+    ],
+    [
+      "its alert cannot be read",
+      (ids: Array<ObjectID>): Map<string, string> | null => {
+        return new Map<string, string>([[ids[0]!.toString(), ""]]);
+      },
+    ],
+  ])(
+    "a run of another series is passed over when %s: the alert starts its own run, reading the rules once",
+    async (
+      _why: string,
+      keysOf: (ids: Array<ObjectID>) => Map<string, string> | null,
+    ) => {
+      mockInFlight([inFlight({ seriesFingerprint: "series-host-b" })]);
+      mockNarrowing({});
+      const { lock } = mockLock();
+      const ruleKeys: jest.SpyInstance = jest
+        .spyOn(InvestigationRules, "getAlertRuleKeys")
+        .mockImplementation(
+          async (data: {
+            alertIds: Array<ObjectID>;
+          }): Promise<Map<string, string> | null> => {
+            return keysOf(data.alertIds);
+          },
+        );
+      const coverAlert: jest.SpyInstance = jest.spyOn(
+        AIRunService,
+        "coverAlert",
+      );
+      const runId: ObjectID = ObjectID.generate();
+
+      await expect(
+        coverOrEnqueue(async (): Promise<ObjectID | null> => {
+          return runId;
+        }),
+      ).resolves.toEqual({ covered: false, enqueuedRunId: runId });
+      expect(coverAlert).not.toHaveBeenCalled();
+      expect(lock).toHaveBeenCalledTimes(1);
+      // Looked twice, before the lock and under it; the rules read once.
+      expect(ruleKeys).toHaveBeenCalledTimes(1);
+    },
+  );
 
   test("with no run in flight, the alert's own run starts under the signal's lock, after one more look", async () => {
     const { findRuns } = mockInFlight([]);
@@ -519,7 +764,7 @@ describe("InvestigationCoverage.coverOrEnqueue", () => {
     expect(release).toHaveBeenCalledTimes(1);
   });
 
-  test("the lock is the signal's: another criteria or series is another lock", () => {
+  test("the lock is the criteria's, whatever the series: another criteria is another lock", () => {
     const key: string = InvestigationCoverage.getLockKey({
       projectId,
       signal,
@@ -537,15 +782,52 @@ describe("InvestigationCoverage.coverOrEnqueue", () => {
     expect(
       InvestigationCoverage.getLockKey({
         projectId,
-        signal: { ...signal, criteriaId: "criteria-slow" },
+        signal: { ...signal, seriesFingerprint: "series-host-b" },
       }),
-    ).not.toBe(key);
+    ).toBe(key);
     expect(
       InvestigationCoverage.getLockKey({
         projectId,
-        signal: { ...signal, seriesFingerprint: "series-host-b" },
+        signal: { ...signal, criteriaId: "criteria-slow" },
       }),
     ).not.toBe(key);
+  });
+
+  test("an alert no criteria opened takes its series' lock, and an alert of an episode the episode's", () => {
+    const bareA: string = InvestigationCoverage.getLockKey({
+      projectId,
+      signal: { monitorId, seriesFingerprint: "series-host-a" },
+    });
+
+    expect(
+      InvestigationCoverage.getLockKey({
+        projectId,
+        signal: { monitorId, seriesFingerprint: "series-host-b" },
+      }),
+    ).not.toBe(bareA);
+    expect(
+      InvestigationCoverage.getLockKey({
+        projectId,
+        signal: { monitorId, seriesFingerprint: "series-host-a" },
+      }),
+    ).toBe(bareA);
+
+    const alertEpisodeId: ObjectID = ObjectID.generate();
+    const episodeKey: string = InvestigationCoverage.getLockKey({
+      projectId,
+      signal: { ...signal, alertEpisodeId },
+    });
+
+    expect(episodeKey).toBe(
+      `${projectId.toString()}-episode-${alertEpisodeId.toString()}`,
+    );
+    // Any monitor, criteria or series of the episode.
+    expect(
+      InvestigationCoverage.getLockKey({
+        projectId,
+        signal: { monitorId: ObjectID.generate(), alertEpisodeId },
+      }),
+    ).toBe(episodeKey);
   });
 });
 
@@ -641,6 +923,121 @@ describe("what a settled run does for the alerts it covers", () => {
       });
       expect(data["workspaceNotification"]).toBeUndefined();
     }
+  });
+
+  test("with the runner's lead, each covered alert's report opens with a line that names its series (#12573)", async () => {
+    const coveredC: ObjectID = ObjectID.generate();
+    const coveredD: ObjectID = ObjectID.generate();
+    mockRun([
+      coveredA.toString(),
+      coveredB.toString(),
+      coveredC.toString(),
+      coveredD.toString(),
+    ]);
+    mockNarrowing({});
+    const ofCriteria: (
+      id: ObjectID,
+      host: string | undefined,
+      overrides?: Partial<Parameters<typeof anAlert>[0]>,
+    ) => Alert = (
+      id: ObjectID,
+      host: string | undefined,
+      overrides: Partial<Parameters<typeof anAlert>[0]> = {},
+    ): Alert => {
+      return anAlert({
+        id,
+        criteriaId: "criteria-cpu",
+        seriesFingerprint: host ? `series-${host}` : undefined,
+        seriesLabels: host ? { "host.name": host } : undefined,
+        isPrivate: false,
+        ...overrides,
+      });
+    };
+    jest.spyOn(AlertService, "findBy").mockResolvedValue([
+      ofCriteria(coveringAlertId, "web-1", {
+        alertNumberWithPrefix: "ALT-1",
+      }),
+      ofCriteria(coveredA, "web-7"),
+      ofCriteria(coveredB, "web-9"),
+      ofCriteria(coveredC, "web-1"),
+      ofCriteria(coveredD, undefined),
+    ]);
+    const post: jest.SpyInstance = jest
+      .spyOn(AlertFeedService, "createAlertFeedItem")
+      .mockResolvedValue(undefined);
+
+    await InvestigationCoverage.postReportToCoveredAlerts({
+      projectId,
+      runId,
+      analysisMarkdown: "report",
+      buildReportWithLead: (lead: MarkdownText): string => {
+        return `LEAD ${lead.toString()}\n\nreport`;
+      },
+      // coveredB joined after the report was being written.
+      briefedAlertIds: new Set<string>([
+        coveredA.toString(),
+        coveredD.toString(),
+      ]),
+    });
+
+    const posted: Map<string, string> = new Map<string, string>(
+      post.mock.calls.map(
+        (
+          call: Array<{ alertId: ObjectID; feedInfoInMarkdown: string }>,
+        ): [string, string] => {
+          return [call[0]!.alertId.toString(), call[0]!.feedInfoInMarkdown];
+        },
+      ),
+    );
+
+    // Another series, named to the model: the report says which holds where.
+    expect(posted.get(coveredA.toString())).toContain(
+      "**Covered** by the investigation of alert ALT-1, which looked at this alert's series `Host: web-7` along with the other series it covers. The report below says which findings hold for which series.",
+    );
+    // Another series that joined too late: said so.
+    expect(posted.get(coveredB.toString())).toContain(
+      "which was writing its report when this alert's series `Host: web-9` joined it: the findings below are about the other series it covers.",
+    );
+    // The run's own signal: about its series already.
+    expect(posted.get(coveredC.toString())).toContain(
+      "**Covered** by the investigation of alert ALT-1, which is about this alert's series too: `Host: web-1`.",
+    );
+    // Another series with no labels to name.
+    expect(posted.get(coveredD.toString())).toContain(
+      "which looked at this alert along with the other series it covers.",
+    );
+
+    for (const markdown of posted.values()) {
+      expect(markdown.startsWith("LEAD ")).toBe(true);
+      expect(markdown.endsWith("\n\nreport")).toBe(true);
+    }
+  });
+
+  test("an alert of the run's own signal with no series gets the report as it is", async () => {
+    mockRun([coveredA.toString()]);
+    mockNarrowing({});
+    mockAlerts({
+      [coveringAlertId.toString()]: false,
+      [coveredA.toString()]: false,
+    });
+    const post: jest.SpyInstance = jest
+      .spyOn(AlertFeedService, "createAlertFeedItem")
+      .mockResolvedValue(undefined);
+    const buildReportWithLead: jest.Mock = jest.fn();
+
+    await InvestigationCoverage.postReportToCoveredAlerts({
+      projectId,
+      runId,
+      analysisMarkdown: "report",
+      buildReportWithLead,
+      briefedAlertIds: new Set<string>(),
+    });
+
+    expect(buildReportWithLead).not.toHaveBeenCalled();
+    expect(post.mock.calls[0]![0]).toMatchObject({
+      alertId: coveredA,
+      feedInfoInMarkdown: "report",
+    });
   });
 
   test("an alert made private since is left out, and a covering alert made private keeps its report", async () => {

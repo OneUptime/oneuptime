@@ -35,6 +35,8 @@ Uma lacuna é uma gravidade sem regra, na aba de incidentes, episódios de incid
 
 Quando o projeto pede um método por telefone a todos de plantão, em **Telefone para quem está de plantão**, um destinatário sem um número verificado de SMS, chamada telefônica ou WhatsApp também é marcado com **Sem método por telefone**, seja qual for o status, e Saúde da configuração o cita. Ninguém fica bloqueado: um acionamento ainda chega a ele pelos métodos que tem.
 
+Onde um servidor auto-hospedado envia acionamentos a um número de SMS ou de chamada telefônica adicionado por um administrador antes de ele ser verificado, Prontidão conta esse número como um método verificado, e **Aplicar sequência padrão** também: veja [Verifique os números de telefone dos membros da equipe](/docs/self-hosted/twilio-integration#5-verifique-os-números-de-telefone-dos-membros-da-equipe).
+
 ## A página Prontidão
 
 Abra **Plantão → Prontidão**. O cartão **Prontidão do plantão** lista cada pessoa que uma política de plantão do projeto pode alcançar, primeiro as que precisam de algo. Qualquer pessoa do projeto pode abri-lo.
