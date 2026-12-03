@@ -122,6 +122,7 @@ import "./Jobs/NetworkDeviceDiscovery/SyncDiscoveredDeviceInventory";
 
 // Network Sites
 import "./Jobs/NetworkSite/RecomputeStaleRollups";
+import "./Jobs/NetworkSite/RecomputeDueRollups";
 
 // Network Alert Policies
 import "./Jobs/NetworkAlertPolicy/ReconcilePolicies";

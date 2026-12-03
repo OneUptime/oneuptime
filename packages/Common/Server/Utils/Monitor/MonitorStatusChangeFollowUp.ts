@@ -12,8 +12,9 @@ import logger, { LogAttributes } from "../Logger";
  * Two things follow a status change (MonitorStatusTimelineService.create):
  *
  *   - the bridge: the network devices bound to the monitor take its new
- *     status, and their sites' rollups are worked out again
- *     (NetworkSiteService.onMonitorStatusChanged), which can open alerts;
+ *     status, and their sites' rollups are marked due
+ *     (NetworkSiteService.onMonitorStatusChanged), for the project's rollup
+ *     job, which can open alerts (NetworkSiteRollupQueue);
  *   - the feed entry, "Changed Monitor State to Offline", which the
  *     project's rules post to Slack, Microsoft Teams and Mattermost: third-
  *     party HTTP, a few hundred ms a channel when all is well, minutes when

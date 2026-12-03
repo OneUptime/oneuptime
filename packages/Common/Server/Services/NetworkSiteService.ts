@@ -59,6 +59,7 @@ import SiteStatusRollupUtil, {
 import { parseSiteHealthRollupPolicy } from "../../Types/NetworkSite/SiteHealthRollupPolicy";
 import NetworkSiteMaintenanceSuppression from "../Utils/NetworkSite/NetworkSiteMaintenanceSuppression";
 import NetworkSiteHierarchyLock from "../Utils/NetworkSite/NetworkSiteHierarchyLock";
+import NetworkSiteRollupQueue from "../Utils/NetworkSite/NetworkSiteRollupQueue";
 import JobDeadline from "../Utils/JobDeadline";
 import NetworkSiteLeafPurge, {
   LeafPurgeShape,
@@ -3261,8 +3262,8 @@ export class Service extends ProjectReferencesService<Model> {
    * Errors are logged per site and the rest go on. The five-minute
    * stale-rollup sweep is the backstop, as for a maintenance change.
    *
-   * Once the deadline has passed, the sites not reached yet are returned,
-   * for a next run.
+   * Once the deadline has passed, the sites not reached yet are returned
+   * for the next run (recomputeDueRollups).
    */
   @CaptureSpan()
   public async recomputeRollupsForSitesAndAncestors(data: {
@@ -3344,6 +3345,49 @@ export class Service extends ProjectReferencesService<Model> {
     }
 
     return { rolledUp: rolledUp, notReached: [] };
+  }
+
+  /*
+   * The project's rollup job (NetworkSiteRollupQueue, #12355). It takes
+   * every site whose rollup a status change marked due, and rolls up each
+   * of them and each site above them once. Sites not reached before the
+   * deadline are due again, and the project's next job is queued for them.
+   *
+   * Throws when Valkey cannot be read or written, so BullMQ runs the job
+   * again. The sites it took stay taken until then.
+   */
+  @CaptureSpan()
+  public async recomputeDueRollups(data: {
+    projectId: ObjectID;
+    deadline?: JobDeadline | undefined;
+  }): Promise<SiteRollupRun> {
+    const siteIds: Array<ObjectID> = await NetworkSiteRollupQueue.takeDueSites(
+      data.projectId,
+    );
+
+    if (siteIds.length === 0) {
+      return { rolledUp: 0, notReached: [] };
+    }
+
+    const run: SiteRollupRun = await this.recomputeRollupsForSitesAndAncestors({
+      siteIds: siteIds,
+      deadline: data.deadline,
+    });
+
+    await NetworkSiteRollupQueue.finish({
+      projectId: data.projectId,
+      notReached: run.notReached,
+    });
+
+    if (run.notReached.length > 0) {
+      // Out of time: the rest go on right after this job, not a burst later.
+      await NetworkSiteRollupQueue.queueJob({
+        projectId: data.projectId,
+        delayInMs: 0,
+      });
+    }
+
+    return run;
   }
 
   /*
@@ -3439,8 +3483,10 @@ export class Service extends ProjectReferencesService<Model> {
    * path every status change, probe-driven or manual, passes through) and
    * from MonitorService.refreshMonitorCurrentStatus when a repair moves the
    * id. Resolves which NetworkDevices these monitors report on, stamps those
-   * devices' currentMonitorStatusId, then rolls up every affected site and
-   * every site above them, each once. Never throws - a rollup failure must
+   * devices' currentMonitorStatusId, then marks every affected site's rollup
+   * due. The project's rollup job rolls up those sites and the sites above
+   * them, once for a whole burst (NetworkSiteRollupQueue). Without Valkey or
+   * the queue, they are rolled up here. Never throws - a rollup failure must
    * never break a monitor status change.
    *
    * A device is reached two ways, and both are checked:
@@ -3806,12 +3852,22 @@ export class Service extends ProjectReferencesService<Model> {
       const siteIds: Array<ObjectID> = Array.from(distinctSiteIds.values());
 
       /*
-       * Each site and each site above them once: the stores of one market
-       * share its rollup, and their region's and the root's (#12355).
+       * The status change only marks the sites due. The project's rollup
+       * job rolls them up, once for a whole burst of status changes
+       * (NetworkSiteRollupQueue, #12355). Without Valkey or the queue,
+       * they are rolled up here, as before.
        */
-      if (siteIds.length > 0) {
-        await this.recomputeRollupsForSitesAndAncestors({ siteIds: siteIds });
+      if (
+        siteIds.length === 0 ||
+        (await NetworkSiteRollupQueue.markDue({
+          projectId: data.projectId,
+          siteIds: siteIds,
+        }))
+      ) {
+        return;
       }
+
+      await this.recomputeRollupsForSitesAndAncestors({ siteIds: siteIds });
     } catch (error) {
       logger.error(
         `NetworkSiteService.onMonitorStatusChanged: failed to update network site rollups: ${error}`,

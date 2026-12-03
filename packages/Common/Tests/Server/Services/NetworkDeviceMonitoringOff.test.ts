@@ -347,7 +347,7 @@ interface Spies {
   siteRollups: SpyInstance<
     typeof NetworkSiteService.recomputeRollupForSiteAndAncestors
   >;
-  // How a monitor's status change rolls its sites up (#12355).
+  // How a monitor's status change rolls its sites up without Valkey (#12355).
   sitesRolledUp: SpyInstance<
     typeof NetworkSiteService.recomputeRollupsForSitesAndAncestors
   >;
@@ -1213,6 +1213,7 @@ describe("NetworkSiteService.onMonitorStatusChanged and a monitor that is not ch
       isReachable: null,
     });
     expect(spies.statusRead).not.toHaveBeenCalled();
+    // Valkey is not connected here: the status change rolls the site up itself.
     expect(spies.sitesRolledUp).toHaveBeenCalledTimes(1);
     expect(
       spies.sitesRolledUp.mock.calls[0]![0].siteIds.map(

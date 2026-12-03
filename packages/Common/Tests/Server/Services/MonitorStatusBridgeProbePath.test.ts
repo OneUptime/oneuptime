@@ -22,10 +22,12 @@
  *     (an endsAt: a backfilled historical row that is not the current
  *     status). It bridges AFTER super.create has resolved and the
  *     per-monitor mutex has been released: the bridge stamps every bound
- *     device and recomputes each site chain (alerts, workspace
- *     notifications), and holding the lock across that would refuse
- *     concurrent status writes for the monitor past the semaphore's
- *     acquire timeout,
+ *     device and marks their sites' rollups due (without Valkey it rolls
+ *     them up: alerts, workspace notifications), and holding the lock
+ *     across that would refuse concurrent status writes for the monitor
+ *     past the semaphore's acquire timeout,
+ *   - the bridge in create() reads no site's devices and rolls no site up:
+ *     the project's rollup job does (NetworkSiteRollupQueue, #12355),
  *   - onCreateSuccess (which runs UNDER that mutex, and gives it back once
  *     the monitor is written) writes the monitor's currentMonitorStatusId
  *     and does NOT call the bridge itself,
@@ -69,9 +71,16 @@ import MonitorStatusTimelineService, {
 import DatabaseService from "../../../Server/Services/DatabaseService";
 import MonitorService from "../../../Server/Services/MonitorService";
 import NetworkSiteService from "../../../Server/Services/NetworkSiteService";
+import NetworkDeviceService from "../../../Server/Services/NetworkDeviceService";
+import MonitorStatusService from "../../../Server/Services/MonitorStatusService";
+import MonitorStatusChangeFollowUp from "../../../Server/Utils/Monitor/MonitorStatusChangeFollowUp";
+import NetworkSiteRollupQueue from "../../../Server/Utils/NetworkSite/NetworkSiteRollupQueue";
 import logger from "../../../Server/Utils/Logger";
 import MonitorStatusTimeline from "../../../Models/DatabaseModels/MonitorStatusTimeline";
 import Monitor from "../../../Models/DatabaseModels/Monitor";
+import MonitorStatus from "../../../Models/DatabaseModels/MonitorStatus";
+import NetworkDevice from "../../../Models/DatabaseModels/NetworkDevice";
+import NetworkDeviceMonitoringMethod from "../../../Types/NetworkDevice/NetworkDeviceMonitoringMethod";
 import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import ObjectID from "../../../Types/ObjectID";
 import CreateBy from "../../../Server/Types/Database/CreateBy";
@@ -499,6 +508,82 @@ describe("MonitorStatusTimelineService.create - the probe path bridge", () => {
     expect(String(error.mock.calls[0]![0])).toContain("rollup exploded");
 
     // The failed bridge did not stop the feed item either.
+    expect(feedItemSpy).toHaveBeenCalledTimes(1);
+  });
+
+  /*
+   * #12355: the bridge used to roll the device's site and every site above
+   * it up inside create(), each a read of its whole subtree's devices, so a
+   * status write took longer the bigger the estate. It now stamps the
+   * device and marks the site due; the project's rollup job rolls it up.
+   */
+  it("stamps the bound device and marks its site due, without reading any site's devices or rolling a site up", async () => {
+    const siteId: ObjectID = new ObjectID(
+      "77777777-7777-4777-8777-777777777777",
+    );
+    const deviceId: ObjectID = new ObjectID(
+      "88888888-8888-4888-8888-888888888888",
+    );
+
+    // Followed up here, not in the monitor's line (MonitorStatusChangeFollowUp).
+    jest.spyOn(MonitorStatusChangeFollowUp, "queue").mockResolvedValue(false);
+
+    // A ping-only device bound to the monitor, at a site.
+    jest.spyOn(MonitorService, "findBy").mockResolvedValue([]);
+    jest.spyOn(NetworkDeviceService, "findBy").mockResolvedValue([
+      {
+        id: deviceId,
+        siteId: siteId,
+        monitoringMethod: NetworkDeviceMonitoringMethod.Monitor,
+        monitorId: MONITOR_ID,
+      },
+    ] as unknown as Array<NetworkDevice>);
+    jest.spyOn(MonitorStatusService, "findOneBy").mockResolvedValue({
+      id: OFFLINE_STATUS_ID,
+      isOfflineState: true,
+    } as unknown as MonitorStatus);
+
+    const stamp: jest.SpyInstance = jest
+      .spyOn(NetworkDeviceService, "updateColumnsByIdWithoutHooks")
+      .mockResolvedValue(undefined as never);
+    const markDue: jest.SpyInstance = jest
+      .spyOn(NetworkSiteRollupQueue, "markDue")
+      .mockResolvedValue(true);
+    const healthReads: jest.SpyInstance = jest
+      .spyOn(NetworkDeviceService, "getHealthGroupsForSites")
+      .mockResolvedValue([] as never);
+    const siteRollups: jest.SpyInstance = jest
+      .spyOn(NetworkSiteService, "recomputeRollupForSite")
+      .mockResolvedValue(undefined as never);
+
+    const createdItem: MonitorStatusTimeline = fakeTimelineRow({
+      monitorStatusId: OFFLINE_STATUS_ID,
+      projectId: PROJECT_ID,
+    });
+    stubSuperCreate(createdItem);
+
+    await expect(runCreate({ createdItem: createdItem })).resolves.toBe(
+      createdItem,
+    );
+
+    expect(stamp).toHaveBeenCalledTimes(1);
+    expect(stamp.mock.calls[0]![0]).toEqual({
+      id: deviceId,
+      data: { currentMonitorStatusId: OFFLINE_STATUS_ID, isReachable: false },
+    });
+
+    expect(markDue).toHaveBeenCalledTimes(1);
+    expect(markDue.mock.calls[0]![0].projectId.toString()).toBe(
+      PROJECT_ID.toString(),
+    );
+    expect(
+      markDue.mock.calls[0]![0].siteIds.map((id: ObjectID) => {
+        return id.toString();
+      }),
+    ).toEqual([siteId.toString()]);
+
+    expect(healthReads).not.toHaveBeenCalled();
+    expect(siteRollups).not.toHaveBeenCalled();
     expect(feedItemSpy).toHaveBeenCalledTimes(1);
   });
 });

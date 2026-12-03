@@ -9,6 +9,7 @@ import NetworkSiteMaintenanceSuppression from "../../../Server/Utils/NetworkSite
 import NetworkSiteHierarchyLock, {
   NETWORK_SITE_HIERARCHY_ROOT_SCOPE_ERROR_MESSAGE,
 } from "../../../Server/Utils/NetworkSite/NetworkSiteHierarchyLock";
+import NetworkSiteRollupQueue from "../../../Server/Utils/NetworkSite/NetworkSiteRollupQueue";
 import JobDeadline from "../../../Server/Utils/JobDeadline";
 import MonitorService from "../../../Server/Services/MonitorService";
 import MonitorStatusService from "../../../Server/Services/MonitorStatusService";
@@ -75,8 +76,10 @@ afterEach(() => {
  *     closes the open NetworkSiteStatusTimeline row and opens a new one on a
  *     change, and only stamps lastRollupAt when nothing changed (or no
  *     device contributes),
- *   - onMonitorStatusChanged stamps the referenced devices and rolls up
- *     each affected site and the sites above them once, and NEVER throws,
+ *   - onMonitorStatusChanged stamps the referenced devices and marks each
+ *     affected site due for the project's rollup job once (without Valkey,
+ *     rolls up each affected site and the sites above them, once), and
+ *     NEVER throws,
  *   - onBeforeUpdate rejects cycles (a site under itself or one of its own
  *     descendants) with BadDataException,
  *   - onUpdateSuccess rebases the entire subtree's materialized paths on a
@@ -916,6 +919,119 @@ describe("NetworkSiteService.recomputeRollupsForSitesAndAncestors", () => {
         return siteId.toString();
       }),
     ).toEqual([STORE_A2, MARKET_A, MARKET_B, ROOT]);
+  });
+});
+
+describe("NetworkSiteService.recomputeDueRollups", () => {
+  const PROJECT: ObjectID = new ObjectID(
+    "b0000000-0000-4000-8000-000000000001",
+  );
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it("rolls up the sites it takes, and is done with them", async () => {
+    jest
+      .spyOn(NetworkSiteRollupQueue, "takeDueSites")
+      .mockResolvedValue([SITE_ID] as never);
+    const rollups: jest.SpyInstance = jest
+      .spyOn(NetworkSiteService, "recomputeRollupsForSitesAndAncestors")
+      .mockResolvedValue({ rolledUp: 3, notReached: [] } as never);
+    const finish: jest.SpyInstance = jest
+      .spyOn(NetworkSiteRollupQueue, "finish")
+      .mockResolvedValue(undefined as never);
+    const queueJob: jest.SpyInstance = jest.spyOn(
+      NetworkSiteRollupQueue,
+      "queueJob",
+    );
+    const deadline: JobDeadline = new JobDeadline();
+
+    expect(
+      await NetworkSiteService.recomputeDueRollups({
+        projectId: PROJECT,
+        deadline: deadline,
+      }),
+    ).toEqual({ rolledUp: 3, notReached: [] });
+
+    expect(rollups).toHaveBeenCalledWith({
+      siteIds: [SITE_ID],
+      deadline: deadline,
+    });
+    expect(finish).toHaveBeenCalledWith({
+      projectId: PROJECT,
+      notReached: [],
+    });
+    expect(queueJob).not.toHaveBeenCalled();
+  });
+
+  it("puts the sites it did not reach back, and queues the next job to run at once", async () => {
+    jest
+      .spyOn(NetworkSiteRollupQueue, "takeDueSites")
+      .mockResolvedValue([SITE_ID] as never);
+    jest
+      .spyOn(NetworkSiteService, "recomputeRollupsForSitesAndAncestors")
+      .mockResolvedValue({
+        rolledUp: 1,
+        notReached: [PARENT_SITE_ID],
+      } as never);
+    const finish: jest.SpyInstance = jest
+      .spyOn(NetworkSiteRollupQueue, "finish")
+      .mockResolvedValue(undefined as never);
+    const queueJob: jest.SpyInstance = jest
+      .spyOn(NetworkSiteRollupQueue, "queueJob")
+      .mockResolvedValue(undefined as never);
+
+    await NetworkSiteService.recomputeDueRollups({ projectId: PROJECT });
+
+    expect(finish).toHaveBeenCalledWith({
+      projectId: PROJECT,
+      notReached: [PARENT_SITE_ID],
+    });
+    expect(queueJob).toHaveBeenCalledWith({
+      projectId: PROJECT,
+      delayInMs: 0,
+    });
+    // Put back before the next job is queued, so it finds them.
+    expect(finish.mock.invocationCallOrder[0]!).toBeLessThan(
+      queueJob.mock.invocationCallOrder[0]!,
+    );
+  });
+
+  it("rolls nothing up and writes nothing back when nothing is due", async () => {
+    jest
+      .spyOn(NetworkSiteRollupQueue, "takeDueSites")
+      .mockResolvedValue([] as never);
+    const rollups: jest.SpyInstance = jest.spyOn(
+      NetworkSiteService,
+      "recomputeRollupsForSitesAndAncestors",
+    );
+    const finish: jest.SpyInstance = jest.spyOn(
+      NetworkSiteRollupQueue,
+      "finish",
+    );
+
+    expect(
+      await NetworkSiteService.recomputeDueRollups({ projectId: PROJECT }),
+    ).toEqual({ rolledUp: 0, notReached: [] });
+
+    expect(rollups).not.toHaveBeenCalled();
+    expect(finish).not.toHaveBeenCalled();
+  });
+
+  it("throws when the due sites cannot be read, for BullMQ to run the job again", async () => {
+    jest
+      .spyOn(NetworkSiteRollupQueue, "takeDueSites")
+      .mockRejectedValue(new Error("Valkey is not connected") as never);
+    const rollups: jest.SpyInstance = jest.spyOn(
+      NetworkSiteService,
+      "recomputeRollupsForSitesAndAncestors",
+    );
+
+    await expect(
+      NetworkSiteService.recomputeDueRollups({ projectId: PROJECT }),
+    ).rejects.toThrow("Valkey is not connected");
+    expect(rollups).not.toHaveBeenCalled();
   });
 });
 
@@ -2913,7 +3029,12 @@ describe("NetworkSiteService.onMonitorStatusChanged", () => {
       .sort();
   }
 
-  // Two devices of the monitor, at two sites.
+  /*
+   * Two devices of the monitor, at two sites. With Valkey up the sites are
+   * marked due for the project's rollup job (#12355). Valkey is not
+   * connected in this suite, so the bridge rolls them up itself unless a
+   * test stubs NetworkSiteRollupQueue.markDue.
+   */
   function twoDevicesAtTwoSites(): {
     stampSpy: jest.SpyInstance;
     otherSiteId: ObjectID;
@@ -2945,7 +3066,7 @@ describe("NetworkSiteService.onMonitorStatusChanged", () => {
     return { stampSpy, otherSiteId };
   }
 
-  it("stamps referenced devices, and rolls up each distinct site and the sites above them, together", async () => {
+  it("stamps referenced devices, and without Valkey rolls up each distinct site and the sites above them, together", async () => {
     const { stampSpy, otherSiteId } = twoDevicesAtTwoSites();
     const rollupSpy: jest.SpyInstance = jest
       .spyOn(NetworkSiteService, "recomputeRollupsForSitesAndAncestors")
@@ -2968,6 +3089,67 @@ describe("NetworkSiteService.onMonitorStatusChanged", () => {
     expect(siteIdsOf(rollupSpy.mock.calls[0]!)).toEqual(
       [SITE_ID.toString(), otherSiteId.toString()].sort(),
     );
+  });
+
+  it("marks each distinct site due for the project's rollup job, and rolls none up itself (#12355)", async () => {
+    const { stampSpy, otherSiteId } = twoDevicesAtTwoSites();
+    const markDue: jest.SpyInstance = jest
+      .spyOn(NetworkSiteRollupQueue, "markDue")
+      .mockResolvedValue(true as never);
+    const rollupSpy: jest.SpyInstance = jest.spyOn(
+      NetworkSiteService,
+      "recomputeRollupsForSitesAndAncestors",
+    );
+    const siteRollupSpy: jest.SpyInstance = jest.spyOn(
+      NetworkSiteService,
+      "recomputeRollupForSite",
+    );
+    const healthReadSpy: jest.SpyInstance = jest.spyOn(
+      NetworkDeviceService,
+      "getHealthGroupsForSites",
+    );
+
+    await NetworkSiteService.onMonitorStatusChanged({
+      projectId: PROJECT_ID,
+      monitorIds: [MONITOR_ID],
+      monitorStatusId: OFFLINE_STATUS_ID,
+    });
+
+    // The devices are stamped first: the job reads what they now say.
+    expect(stampSpy).toHaveBeenCalledTimes(2);
+    expect(stampSpy.mock.invocationCallOrder[1]!).toBeLessThan(
+      markDue.mock.invocationCallOrder[0]!,
+    );
+
+    expect(markDue).toHaveBeenCalledTimes(1);
+    expect(markDue.mock.calls[0]![0].projectId.toString()).toBe(
+      PROJECT_ID.toString(),
+    );
+    expect(siteIdsOf(markDue.mock.calls[0]!)).toEqual(
+      [SITE_ID.toString(), otherSiteId.toString()].sort(),
+    );
+
+    expect(rollupSpy).not.toHaveBeenCalled();
+    expect(siteRollupSpy).not.toHaveBeenCalled();
+    expect(healthReadSpy).not.toHaveBeenCalled();
+  });
+
+  it("rolls the sites up itself when they cannot be marked due", async () => {
+    twoDevicesAtTwoSites();
+    jest
+      .spyOn(NetworkSiteRollupQueue, "markDue")
+      .mockResolvedValue(false as never);
+    const rollupSpy: jest.SpyInstance = jest
+      .spyOn(NetworkSiteService, "recomputeRollupsForSitesAndAncestors")
+      .mockResolvedValue({ rolledUp: 0, notReached: [] } as never);
+
+    await NetworkSiteService.onMonitorStatusChanged({
+      projectId: PROJECT_ID,
+      monitorIds: [MONITOR_ID],
+      monitorStatusId: OFFLINE_STATUS_ID,
+    });
+
+    expect(rollupSpy).toHaveBeenCalledTimes(1);
   });
 
   it("deduplicates devices that share a site", async () => {
@@ -3020,6 +3202,10 @@ describe("NetworkSiteService.onMonitorStatusChanged", () => {
       NetworkSiteService,
       "recomputeRollupsForSitesAndAncestors",
     );
+    const markDue: jest.SpyInstance = jest.spyOn(
+      NetworkSiteRollupQueue,
+      "markDue",
+    );
 
     await NetworkSiteService.onMonitorStatusChanged({
       projectId: PROJECT_ID,
@@ -3029,6 +3215,7 @@ describe("NetworkSiteService.onMonitorStatusChanged", () => {
 
     expect(stampSpy).toHaveBeenCalledTimes(1);
     expect(rollupSpy).not.toHaveBeenCalled();
+    expect(markDue).not.toHaveBeenCalled();
   });
 
   it("does nothing when the monitors are not NetworkDevice monitors", async () => {
@@ -3050,6 +3237,10 @@ describe("NetworkSiteService.onMonitorStatusChanged", () => {
       NetworkSiteService,
       "recomputeRollupsForSitesAndAncestors",
     );
+    const markDue: jest.SpyInstance = jest.spyOn(
+      NetworkSiteRollupQueue,
+      "markDue",
+    );
 
     await NetworkSiteService.onMonitorStatusChanged({
       projectId: PROJECT_ID,
@@ -3060,6 +3251,7 @@ describe("NetworkSiteService.onMonitorStatusChanged", () => {
     // No device resolved, so nothing is stamped and no rollup is recomputed.
     expect(stampSpy).not.toHaveBeenCalled();
     expect(rollupSpy).not.toHaveBeenCalled();
+    expect(markDue).not.toHaveBeenCalled();
   });
 
   it("NEVER throws - a failing lookup is logged, not propagated", async () => {
