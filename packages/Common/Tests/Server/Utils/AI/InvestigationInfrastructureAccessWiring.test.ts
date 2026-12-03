@@ -1,5 +1,6 @@
 import AIIncidentInvestigationRunner from "../../../../Server/Utils/AI/SRE/IncidentInvestigationRunner";
 import AIAlertInvestigationRunner from "../../../../Server/Utils/AI/SRE/AlertInvestigationRunner";
+import CoveredSeriesBriefing from "../../../../Server/Utils/AI/SRE/CoveredSeriesBriefing";
 import AIInvestigationEngine, {
   InvestigationRequest,
 } from "../../../../Server/Utils/AI/SRE/AIInvestigationEngine";
@@ -718,4 +719,81 @@ describe("Investigation runners wire infrastructure access beside cluster access
       expect(dockerTail.textForLlm).toContain("DOCKER-LAST-LINE");
     },
   );
+
+  test("an alert's investigation that covers other series as it starts reaches their infrastructure too, each once (#12573)", async () => {
+    const onSameHost: ObjectID = ObjectID.generate();
+    const onOtherHost: ObjectID = ObjectID.generate();
+    const unreadable: ObjectID = ObjectID.generate();
+    jest
+      .spyOn(CoveredSeriesBriefing.prototype, "readOpening")
+      .mockResolvedValue({
+        contextSection:
+          '\n\n# Other series this investigation covers\n- Alert #2: series "Host: db-host"',
+        instructions: "## Several series\nSay which findings hold where.",
+        alertIds: [onSameHost, onOtherHost, unreadable],
+      });
+    resourceStatuses.mockImplementation(
+      async (data: {
+        alertId: ObjectID;
+      }): Promise<Array<ResourceAiAccessStatus>> => {
+        if (data.alertId.toString() === unreadable.toString()) {
+          throw new Error("database is down");
+        }
+
+        return data.alertId.toString() === onOtherHost.toString()
+          ? [unreachableHost()]
+          : [resourceStatus()];
+      },
+    );
+
+    await investigate("alert");
+
+    expect(resourceStatuses).toHaveBeenCalledTimes(4);
+    expect(resourceStatuses.mock.calls[0]![0]).toEqual({ projectId, alertId });
+
+    const request: InvestigationRequest = sentRequest(executeRun);
+
+    expect(
+      request.contextSummary.split(
+        `- Docker host "web-1" (resourceId: ${DOCKER_ID})`,
+      ),
+    ).toHaveLength(2);
+    expect(request.contextSummary).toContain(
+      "NO direct access — No Host AI agent is connected. Install the Host AI agent.",
+    );
+    expect(request.additionalInstructions).toContain(
+      'CANNOT inspect directly: Host "db-host"',
+    );
+    expect(request.additionalInstructions).toContain("## Several series");
+    expect(failOrRequeue).not.toHaveBeenCalled();
+  });
+
+  test("an alert's own infrastructure that cannot be read takes the infrastructure tools away, as before, whatever its covered alerts' (#12573)", async () => {
+    jest
+      .spyOn(CoveredSeriesBriefing.prototype, "readOpening")
+      .mockResolvedValue({
+        contextSection: "\n\n# Other series this investigation covers",
+        instructions: "## Several series",
+        alertIds: [ObjectID.generate()],
+      });
+    resourceStatuses.mockImplementation(
+      async (data: {
+        alertId: ObjectID;
+      }): Promise<Array<ResourceAiAccessStatus>> => {
+        if (data.alertId.toString() === alertId.toString()) {
+          throw new Error("database is down");
+        }
+
+        return [resourceStatus()];
+      },
+    );
+
+    await investigate("alert");
+
+    expect(resourceStatuses).toHaveBeenCalledTimes(1);
+    expect(sentRequest(executeRun).contextSummary).not.toContain(
+      "# Infrastructure access",
+    );
+    expect(failOrRequeue).not.toHaveBeenCalled();
+  });
 });

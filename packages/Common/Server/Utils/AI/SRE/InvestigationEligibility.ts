@@ -227,13 +227,14 @@ export default class InvestigationEligibility {
         nextStep: `To look into it anyway, ask OneUptime AI below. The wait is set on the AI rules under ${moreSettings}.`,
       },
       /*
-       * Only ever recorded when an alert is created (InvestigationCoverage,
-       * #12350): it joined the investigation of an alert of the same signal
-       * that was in flight, whose report is posted on its timeline too.
+       * Only ever recorded when an alert is created (InvestigationCoverage):
+       * it joined the investigation in flight of an alert of the same
+       * signal (#12350), of another series of its criteria or of its
+       * episode (#12573), whose report is posted on its timeline too.
        */
       covered_by_investigation: {
         title: `Covered by the investigation of another ${kind}`,
-        description: `When this ${kind} was created, OneUptime AI was already investigating ${details?.coveringAlertNumber ? `${kind} ${details.coveringAlertNumber}` : `another ${kind}`} of the same monitor, opened by the same criteria for the same series. This ${kind} joined that investigation instead of starting its own, and its report is posted on this ${kind}'s timeline too.`,
+        description: `When this ${kind} was created, OneUptime AI was already investigating ${details?.coveringAlertNumber ? `${kind} ${details.coveringAlertNumber}` : `another ${kind}`} of the same monitor and criteria, or of the same episode. This ${kind} joined that investigation instead of starting its own, and its report is posted on this ${kind}'s timeline too.`,
         nextStep: `To look into this ${kind} on its own, ask OneUptime AI below.`,
       },
       /*

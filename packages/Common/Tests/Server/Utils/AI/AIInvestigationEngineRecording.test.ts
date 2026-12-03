@@ -498,6 +498,46 @@ describe("AIInvestigationEngine.executeRun: what an investigation keeps for a re
     expect(saveForRun).not.toHaveBeenCalled();
   });
 
+  test("a run whose model was told of alerts that joined it as it worked keeps nothing: a replay could not tell it the same (#12573)", async () => {
+    answer = async (): Promise<ObservabilityAssistantResult> => {
+      await expect(assistantRequests[0]!.getNewContext!()).resolves.toBe(
+        "Alert #9 joined.",
+      );
+      return result();
+    };
+
+    await run({
+      getNewContext: async (): Promise<string | null> => {
+        return "Alert #9 joined.";
+      },
+    });
+
+    expect(order).toContain("completed");
+    expect(order).toContain("posted");
+    expect(saveForRun).not.toHaveBeenCalled();
+  });
+
+  test("a run asked before each step, with nothing new, keeps its recording", async () => {
+    answer = async (): Promise<ObservabilityAssistantResult> => {
+      await expect(assistantRequests[0]!.getNewContext!()).resolves.toBeNull();
+      return result();
+    };
+
+    await run({
+      getNewContext: async (): Promise<string | null> => {
+        return null;
+      },
+    });
+
+    saved();
+  });
+
+  test("a run that does not ask before each step tells its loop nothing to ask", async () => {
+    await run();
+
+    expect(assistantRequests[0]!.getNewContext).toBeUndefined();
+  });
+
   test("a run the operator's sample does not take keeps nothing, and its loop is told no outcome to record", async () => {
     isRunRecorded.mockReturnValue(false);
 

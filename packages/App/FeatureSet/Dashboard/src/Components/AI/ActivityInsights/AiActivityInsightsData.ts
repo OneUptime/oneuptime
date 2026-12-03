@@ -2147,7 +2147,7 @@ export const NOT_INVESTIGATED_REASONS: Record<
       "They were resolved during an AI rule's wait.",
     ),
     covered_by_investigation: translationKey(
-      "They joined an investigation of the same monitor, criteria and series already under way, whose report was posted on them too.",
+      "They joined an investigation already under way, of the same monitor and criteria or of the same episode, whose report was posted on them too.",
     ),
     daily_budget_exhausted: translationKey(
       "The daily AI token limit was reached.",
@@ -2189,7 +2189,7 @@ export const NOT_INVESTIGATED_REASONS: Record<
       "They were resolved during an AI rule's wait.",
     ),
     covered_by_investigation: translationKey(
-      "They joined an investigation of the same monitor, criteria and series already under way, whose report was posted on them too.",
+      "They joined an investigation already under way, of the same monitor and criteria or of the same episode, whose report was posted on them too.",
     ),
     daily_budget_exhausted: translationKey(
       "The daily AI token limit was reached.",

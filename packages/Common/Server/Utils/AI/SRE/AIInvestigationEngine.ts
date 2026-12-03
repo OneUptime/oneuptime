@@ -317,6 +317,13 @@ export interface InvestigationRequest {
     analysisMarkdown: string;
     confidence: ConfidenceSignal;
     result: ObservabilityAssistantResult;
+    /*
+     * The same report with another first line of the runner's in place of
+     * reportLead: what an alert the run covers gets, opened by the line
+     * that names its series (InvestigationCoverage, #12573). The engine
+     * always hands it over.
+     */
+    buildReportWithLead?: ((lead: MarkdownText) => string) | undefined;
   }) => Promise<void>;
   /*
    * Incident and alert RCA runs opt into a persisted code-fix decision.
@@ -393,6 +400,15 @@ export interface InvestigationRequest {
   additionalInstructions?: string | undefined;
   // Replaces the "A new signal has just been declared..." user preamble.
   questionOverride?: string | undefined;
+  /*
+   * Asked before each model call (ObservabilityAssistantRequest
+   * .getNewContext): what the run learned since it started - the alerts of
+   * other series that joined an alert's investigation while it worked
+   * (CoveredSeriesBriefing, #12573). A run that was handed any keeps no
+   * recording (recordForReplay): a replay could not hand its model the same
+   * text at the same step.
+   */
+  getNewContext?: (() => Promise<string | null>) | undefined;
   /*
    * The AI rules whose AI context the run reads after the project's
    * (Types/AI/AiContext): the rules that investigate its incident or alert
@@ -993,6 +1009,11 @@ export default class AIInvestigationEngine {
         ? new InvestigationRecorder()
         : null;
 
+    // What the run learns as it works, and whether the model was handed any.
+    const readNewContext: (() => Promise<string | null>) | undefined =
+      request.getNewContext;
+    let wasHandedNewContext: boolean = false;
+
     // Alive between steps too: one slow model call can outlast the sweep.
     const heartbeatTimer: ReturnType<typeof setInterval> = setInterval(() => {
       keepAlive().catch((error: unknown) => {
@@ -1060,6 +1081,19 @@ export default class AIInvestigationEngine {
               ? AI_RUN_ATTEMPT_SUPERSEDED_MESSAGE
               : null;
           },
+          ...(readNewContext
+            ? {
+                getNewContext: async (): Promise<string | null> => {
+                  const newContext: string | null = await readNewContext();
+
+                  if (newContext && newContext.trim()) {
+                    wasHandedNewContext = true;
+                  }
+
+                  return newContext;
+                },
+              }
+            : {}),
           extraTools: request.extraTools,
           onToolResult: request.onToolResult,
           ...(recorder
@@ -1123,9 +1157,10 @@ export default class AIInvestigationEngine {
       /*
        * What the run saw, kept for a replay once this attempt has completed
        * it (recordForReplay). Best-effort: a recording that cannot be
-       * written changes nothing else about the run.
+       * written changes nothing else about the run. Not for a run handed
+       * new context as it worked (getNewContext): a replay would not be.
        */
-      if (recorder) {
+      if (recorder && !wasHandedNewContext) {
         await this.saveRecording({
           projectId,
           aiRunId,
@@ -1364,6 +1399,16 @@ export default class AIInvestigationEngine {
         analysisMarkdown: investigationAnalysisMarkdown,
         confidence,
         result,
+        buildReportWithLead: (lead: MarkdownText): string => {
+          return this.buildBrandedMarkdown(
+            result,
+            analysis,
+            clusterToolCallCount,
+            infrastructureToolCallCount,
+            lead,
+            request.reportHeading,
+          );
+        },
       });
 
       /*
