@@ -90,6 +90,8 @@ import RumSessionChunkService from "Common/Server/Services/RumSessionChunkServic
 import RumSessionService from "Common/Server/Services/RumSessionService";
 import AnalyticsDatabaseService, {
   ClickHouseSettings,
+  DbJSONResponse,
+  Results,
 } from "Common/Server/Services/AnalyticsDatabaseService";
 import SessionReplayReadService, {
   SessionReplayListCursor,
@@ -98,6 +100,8 @@ import SessionReplayReadService, {
   SessionReplayListResult,
 } from "Common/Server/Utils/SessionReplay/SessionReplayReadService";
 import SessionReplayUserFlowReadService, {
+  clampUserFlowMaxSessions,
+  UserFlowJourneysRequest,
   UserFlowJourneysScope,
 } from "Common/Server/Utils/SessionReplay/SessionReplayUserFlowReadService";
 
@@ -1596,6 +1600,115 @@ integration("the session list narrowed by a semi-join (#12240)", () => {
       }
     });
 
+    /*
+     * User Flows (#12485): its chunk read is keyed by the window's newest
+     * sessions, a subquery over the headers. Through Distributed tables a
+     * plain IN over it is refused (Code 288), and the whole request failed.
+     * GLOBAL picks the newest sessions once, across both shards. Each shard
+     * holds some of the browser's seven sessions, so with a cap of 3 a set
+     * picked shard by shard would hold at least four.
+     */
+    interface FlowRead {
+      scope: UserFlowJourneysScope | undefined;
+      maxSessions: number | undefined;
+    }
+
+    const FLOW_READS: Array<FlowRead> = [
+      { scope: undefined, maxSessions: undefined },
+      { scope: undefined, maxSessions: 3 },
+      { scope: { kind: "visitor", visitorId: V_MANY }, maxSessions: undefined },
+      { scope: { kind: "visitor", visitorId: V_MANY }, maxSessions: 3 },
+      { scope: { kind: "visitor", visitorId: V_SKEW }, maxSessions: undefined },
+      {
+        scope: { kind: "user", identifiedUserKey: K_JANE },
+        maxSessions: undefined,
+      },
+      {
+        scope: { kind: "user", identifiedUserKey: K_FORMER },
+        maxSessions: undefined,
+      },
+      {
+        scope: { kind: "session", sessionId: MANY_SESSIONS[0]! },
+        maxSessions: undefined,
+      },
+    ];
+
+    function flowRequest(read: FlowRead): UserFlowJourneysRequest {
+      return {
+        projectId: projectId,
+        rumApplicationId: new ObjectID(APPLICATION),
+        startTime: windowStart,
+        endTime: windowEnd,
+        scope: read.scope,
+        maxSessions: read.maxSessions,
+        includeIdentifiedUserLabel: true,
+      };
+    }
+
+    function readFlows(
+      read: FlowRead,
+    ): () => Promise<UserFlowJourneysResponseDto> {
+      return (): Promise<UserFlowJourneysResponseDto> => {
+        return SessionReplayUserFlowReadService.readJourneys(flowRequest(read));
+      };
+    }
+
+    // The sessions whose chunks the chunk read returns, in order.
+    function readChunkSessions(read: FlowRead): () => Promise<Array<string>> {
+      return async (): Promise<Array<string>> => {
+        const results: Results = await RumSessionChunkService.executeQuery(
+          SessionReplayUserFlowReadService.buildChunkStatement(
+            flowRequest(read),
+            clampUserFlowMaxSessions(read.maxSessions),
+          ),
+        );
+        const json: DbJSONResponse = await results.json<{
+          data?: Array<JSONObject>;
+        }>();
+
+        return (json.data || [])
+          .map((row: JSONObject): string => {
+            return String(row["flowSessionId"]);
+          })
+          .sort();
+      };
+    }
+
+    test("User Flows reads what a single shard reads", async () => {
+      for (const read of FLOW_READS) {
+        const single: UserFlowJourneysResponseDto = await readFlows(read)();
+        const shardedFlows: UserFlowJourneysResponseDto = await throughShards(
+          readFlows(read),
+        );
+
+        expect([read, shardedFlows]).toEqual([read, single]);
+        expect([read, await throughShards(readChunkSessions(read))]).toEqual([
+          read,
+          await readChunkSessions(read)(),
+        ]);
+      }
+
+      /*
+       * Not vacuous: the browser's newest three, picked across both shards,
+       * with their journeys, and only their chunks read.
+       */
+      const newestThree: FlowRead = {
+        scope: { kind: "visitor", visitorId: V_MANY },
+        maxSessions: 3,
+      };
+      const flows: UserFlowJourneysResponseDto = await throughShards(
+        readFlows(newestThree),
+      );
+
+      expect(flows.sessions).toHaveLength(3);
+      expect(flows.sessionsInWindow).toBe(MANY_SESSIONS.length);
+      expect(flows.pages).toContain(`${ORIGIN}/checkout`);
+      // The browser's newest three are its first three, a day apart from now.
+      expect(await throughShards(readChunkSessions(newestThree))).toEqual(
+        MANY_SESSIONS.slice(0, 3),
+      );
+    });
+
     test("on the older analyzer, too", async () => {
       const older: Connection | null = await connectWithOlderAnalyzer(
         shardDatabases[0]!,
@@ -1624,6 +1737,13 @@ integration("the session list narrowed by a semi-join (#12240)", () => {
             single.pages,
           ]);
           expect(olderList.cursors).toEqual(single.cursors);
+        }
+
+        for (const read of FLOW_READS) {
+          expect([read, await readingThrough(older, readFlows(read))]).toEqual([
+            read,
+            await readFlows(read)(),
+          ]);
         }
       } finally {
         await older.database.disconnect();

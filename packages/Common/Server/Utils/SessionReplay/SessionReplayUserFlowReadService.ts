@@ -539,8 +539,20 @@ export default class SessionReplayUserFlowReadService {
               type: TableColumnType.ObjectID,
               value: request.rumApplicationId,
             }}
-            AND sessionId IN (`;
+            AND sessionId GLOBAL IN (`;
 
+    /*
+     * GLOBAL: on a sharded install both tables are Distributed, and a plain
+     * IN whose subquery reads another Distributed table is refused there
+     * (Code 288, DISTRIBUTED_IN_JOIN_SUBQUERY_DENIED, under the default
+     * distributed_product_mode = 'deny'). That failed the whole User Flows
+     * request (#12485). GLOBAL picks the window's newest sessions once,
+     * across every shard, on the node that runs the read, and sends that set
+     * to each shard, which reads its own chunks of exactly those sessions.
+     * Run on each shard instead, as distributed_product_mode = 'local'
+     * would, the subquery would pick each shard's own newest sessions. On
+     * one shard the set and the rows are the same.
+     */
     SessionReplayUserFlowReadService.appendNewestSessionIds(
       statement,
       request,
