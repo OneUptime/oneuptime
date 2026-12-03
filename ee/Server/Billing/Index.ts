@@ -19,8 +19,10 @@ import StripeBillingProvider from "./StripeBillingProvider";
  *
  *   getBillingProvider()   the Stripe client (StripeBillingProvider.ts)
  *   registerWorkerJobs()   the metered plan usage report and the
- *                          subscription jobs (Jobs/), and the seat sync a
- *                          membership change queues (SyncTeamMemberSeats)
+ *                          subscription jobs (Jobs/), the seat sync a
+ *                          membership change queues (SyncTeamMemberSeats),
+ *                          and the usage report a monitor create or delete
+ *                          queues (ReportActiveMonitorUsage)
  */
 
 // The cron jobs registerWorkerJobs() registers (their RunCron names).
@@ -88,6 +90,12 @@ export const registerBillingWorkerJobs: () => Promise<void> =
      */
     // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
     require("./Jobs/SyncTeamMemberSeats");
+    /*
+     * Not a cron either: a monitor create or delete queues it
+     * (ActiveMonitorUsageReportJob, #12372).
+     */
+    // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
+    require("./Jobs/ReportActiveMonitorUsage");
   };
 
 const BillingArea: EnterpriseArea = {

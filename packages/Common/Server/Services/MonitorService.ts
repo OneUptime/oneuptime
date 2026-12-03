@@ -11,6 +11,7 @@ import CreateBy from "../Types/Database/CreateBy";
 import CreateLimit from "../Types/Database/CreateLimit";
 import { OnCreate, OnDelete, OnUpdate } from "../Types/Database/Hooks";
 import ActiveMonitorLimit from "../Utils/Billing/ActiveMonitorLimit";
+import ActiveMonitorUsageReportJob from "../Utils/Billing/ActiveMonitorUsageReportJob";
 import QueryHelper from "../Types/Database/QueryHelper";
 import ProjectReferencesService from "./ProjectReferencesService";
 import CustomFieldMappingService from "./CustomFieldMappingService";
@@ -878,7 +879,8 @@ export class Service extends ProjectReferencesService<Model> {
     /*
      * Every project the deleted monitors were in is counted again: its bill
      * and Project.currentActiveMonitorsCount (ActiveMonitorLimit
-     * .refreshCount). Taken from the monitors the delete removed
+     * .refreshCount), a little later and once for a burst of deletes
+     * (reportActiveMonitorsOf). Taken from the monitors the delete removed
      * (onBeforeDelete) rather than from the request's project, which a
      * delete made as OneUptime - a master admin's, a job's - does not
      * name, and which left the count behind until the next day's report.
@@ -886,9 +888,7 @@ export class Service extends ProjectReferencesService<Model> {
     if (IsBillingEnabled) {
       for (const projectId of this.getProjectIdsOfDeletedMonitors(onDelete)) {
         try {
-          await ActiveMonitoringMeteredPlan.reportQuantityToBillingProvider(
-            projectId,
-          );
+          await this.reportActiveMonitorsOf(projectId);
         } catch (error) {
           logger.error(
             `Error while reporting active monitor quantity to billing provider for project ${projectId.toString()}: ${error}`,
@@ -931,6 +931,24 @@ export class Service extends ProjectReferencesService<Model> {
     }
 
     return Array.from(projectIds.values());
+  }
+
+  /*
+   * The project's active monitors, counted and reported to the payment
+   * provider after a monitor create or delete: queued to run a little
+   * later, once for a burst of creates and deletes - a Terraform apply, an
+   * import, an auto-import rule - with the count it ends at
+   * (ActiveMonitorUsageReportJob, #12372). Reported now where Valkey, or
+   * the queue, cannot take the job.
+   */
+  public async reportActiveMonitorsOf(projectId: ObjectID): Promise<void> {
+    if (await ActiveMonitorUsageReportJob.queue({ projectId: projectId })) {
+      return;
+    }
+
+    await ActiveMonitoringMeteredPlan.reportQuantityToBillingProvider(
+      projectId,
+    );
   }
 
   @CaptureSpan()
@@ -3868,9 +3886,7 @@ export class Service extends ProjectReferencesService<Model> {
       .then(async () => {
         try {
           if (IsBillingEnabled) {
-            return await ActiveMonitoringMeteredPlan.reportQuantityToBillingProvider(
-              createdItem.projectId!,
-            );
+            return await this.reportActiveMonitorsOf(createdItem.projectId!);
           }
           return Promise.resolve();
         } catch (error) {
