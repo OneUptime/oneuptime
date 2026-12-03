@@ -444,7 +444,7 @@ oneuptime logs [--service <name>] [--severity <level>] [--since <duration>] [--s
 | `--search <text>` | Nein | Protokolleinträge filtern, deren Text diesen Ausdruck enthält | |
 | `--limit <n>` | Nein | Maximale Anzahl von Protokolleinträgen pro Abfrage | `50` |
 | `-f, --follow` | Nein | Weiterhin nach neuen Protokollen abfragen bis zum Abbruch | |
-| `--interval <seconds>` | Nein | Abfrageintervall in Sekunden, wenn `--follow` aktiviert ist | `2` |
+| `--interval <seconds>` | Nein | Abfrageintervall in Sekunden, wenn `--follow` aktiviert ist. Nach jeder Abfrage ohne neue Protokolle verdoppelt sich die Wartezeit, bis zu 30 Sekunden, und kehrt zu diesem Intervall zurück, sobald neue Protokolle eintreffen | `2` |
 
 ### `oneuptime completion`
 

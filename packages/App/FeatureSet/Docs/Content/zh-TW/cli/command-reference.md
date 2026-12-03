@@ -444,7 +444,7 @@ oneuptime logs [--service <name>] [--severity <level>] [--since <duration>] [--s
 | `--search <text>` | 否 | 篩選符合此文字的日誌內容 | |
 | `--limit <n>` | 否 | 每次查詢傳回的最大日誌筆數 | `50` |
 | `-f, --follow` | 否 | 持續輪詢新日誌直到中斷 | |
-| `--interval <seconds>` | 否 | 啟用 `--follow` 時的輪詢間隔（秒） | `2` |
+| `--interval <seconds>` | 否 | 啟用 `--follow` 時的輪詢間隔（秒）。每次輪詢沒有新日誌時，等待時間加倍，最長 30 秒；有新日誌到達時恢復為此間隔 | `2` |
 
 ### `oneuptime completion`
 

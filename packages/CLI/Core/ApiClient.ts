@@ -45,6 +45,53 @@ export interface ApiRequestOptions {
   onAnswerHeaders?: ((headers: Headers) => void) | undefined;
 }
 
+/*
+ * An answer the server refused: its status, and the Retry-After it sent, for
+ * a caller that waits and asks again (`oneuptime logs --follow` on a 429,
+ * #12464). Its message is the one every command has always printed.
+ */
+export class ApiRequestError extends Error {
+  public readonly statusCode: number;
+  public readonly retryAfter: string | undefined;
+
+  public constructor(data: {
+    statusCode: number;
+    message: string;
+    retryAfter?: string | undefined;
+  }) {
+    super(`API error (${data.statusCode}): ${data.message || "Unknown error"}`);
+    this.statusCode = data.statusCode;
+    this.retryAfter = data.retryAfter;
+  }
+}
+
+/*
+ * A header's value, whatever the case of its name (the first, of a header
+ * the answer repeats).
+ */
+export function readAnswerHeader(
+  headers: Record<string, unknown> | undefined,
+  name: string,
+): string | undefined {
+  const wanted: string = name.toLowerCase();
+
+  for (const key of Object.keys(headers || {})) {
+    if (key.toLowerCase() === wanted) {
+      const value: unknown = (headers as Record<string, unknown>)[key];
+
+      if (typeof value === "string") {
+        return value;
+      }
+
+      return Array.isArray(value) && typeof value[0] === "string"
+        ? value[0]
+        : undefined;
+    }
+  }
+
+  return undefined;
+}
+
 function buildApiRoute(
   apiPath: string,
   operation: ApiOperation,
@@ -266,9 +313,11 @@ export async function executeApiRequest(
   }
 
   if (response instanceof HTTPErrorResponse) {
-    throw new Error(
-      `API error (${response.statusCode}): ${response.message || "Unknown error"}`,
-    );
+    throw new ApiRequestError({
+      statusCode: response.statusCode,
+      message: response.message,
+      retryAfter: readAnswerHeader(response.headers, "retry-after"),
+    });
   }
 
   options.onAnswerHeaders?.(response.headers || {});

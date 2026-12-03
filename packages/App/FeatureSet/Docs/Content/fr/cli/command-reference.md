@@ -444,7 +444,7 @@ oneuptime logs [--service <name>] [--severity <level>] [--since <duration>] [--s
 | `--search <text>` | Non | Filtrer les messages de journal contenant ce texte | |
 | `--limit <n>` | Non | Nombre maximal d'entrées de journal par requête | `50` |
 | `-f, --follow` | Non | Continuer à récupérer les nouveaux journaux jusqu'à interruption | |
-| `--interval <seconds>` | Non | Intervalle d'interrogation en secondes lorsque `--follow` est activé | `2` |
+| `--interval <seconds>` | Non | Intervalle d'interrogation en secondes lorsque `--follow` est activé. Après chaque interrogation sans nouveau journal, l'attente double, jusqu'à 30 secondes, puis revient à cet intervalle dès que de nouveaux journaux arrivent | `2` |
 
 ### `oneuptime completion`
 

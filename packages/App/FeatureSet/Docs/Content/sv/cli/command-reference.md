@@ -444,7 +444,7 @@ oneuptime logs [--service <name>] [--severity <level>] [--since <duration>] [--s
 | `--search <text>` | Nej | Filtrera loggtexter som matchar denna text | |
 | `--limit <n>` | Nej | Maximalt antal loggposter per fråga | `50` |
 | `-f, --follow` | Nej | Fortsätt hämta nya loggar tills avbrott | |
-| `--interval <seconds>` | Nej | Avsökningsintervall i sekunder när `--follow` är aktiverat | `2` |
+| `--interval <seconds>` | Nej | Avsökningsintervall i sekunder när `--follow` är aktiverat. Efter varje avsökning utan nya loggar fördubblas väntetiden, upp till 30 sekunder, och går tillbaka till detta intervall när nya loggar kommer | `2` |
 
 ### `oneuptime completion`
 
