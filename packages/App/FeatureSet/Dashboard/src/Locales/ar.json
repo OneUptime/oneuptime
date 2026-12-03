@@ -68924,5 +68924,7 @@
   "From OneUptime's default. Add memory_limiter to your processors, first in every pipeline, and give your exporter these settings instead of its own.": "من الإعداد الافتراضي في OneUptime. أضف memory_limiter إلى المعالِجات لديك، أولًا في كل مسار، وأعطِ مُصدِّرك هذه الإعدادات بدلًا من إعداداته.",
   "Compressed Content": "المحتوى المضغوط",
   "Internal: the JSON of uploaded source maps, compressed and kept once per service for every release that uploads the same map.": "داخلي: ملفات JSON لخرائط المصدر المرفوعة، مضغوطة ومحفوظة مرة واحدة لكل خدمة لجميع الإصدارات التي ترفع الخريطة نفسها.",
-  "Source Map Contents": "محتويات خرائط المصدر"
+  "Source Map Contents": "محتويات خرائط المصدر",
+  "Fast Model Cost Per Million Tokens (USD Cents)": "تكلفة النموذج السريع لكل مليون رمز (بالسنت الأمريكي)",
+  "Cost per million tokens of calls on the Fast Model Name, in USD cents. Leave empty to charge them the Cost Per Million Tokens.": "التكلفة لكل مليون رمز لاستدعاءات النموذج السريع، بالسنت الأمريكي. اتركه فارغًا لاحتسابها بالتكلفة لكل مليون رمز."
 }

@@ -504,6 +504,7 @@ describe("rarely used options", () => {
         "requestTimeoutInSeconds",
         "fastModelName",
         "costPerMillionTokensInUSDCents",
+        "fastModelCostPerMillionTokensInUSDCents",
       ],
     ],
     [

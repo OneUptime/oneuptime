@@ -5045,5 +5045,7 @@
   "about {{count}} devices_one": "約 {{count}} 台裝置",
   "It polls {{polls}} a minute, and needs to poll {{due}} a minute to poll each as often as set. To keep up, set GLOBAL_PROBE_1_NETWORK_DEVICE_POLL_CONCURRENCY in config.env, or the probe's networkDevicePollConcurrency in the Helm values, to {{value}}, and give it the CPU to match.": "該探測器每分鐘輪詢{{polls}}，而要按設定的頻率輪詢每台裝置，每分鐘需要輪詢{{due}}。要跟上進度，請將 config.env 中的 GLOBAL_PROBE_1_NETWORK_DEVICE_POLL_CONCURRENCY 或 Helm 值中該探測器的 networkDevicePollConcurrency 設為 {{value}}，並為它分配相應的 CPU。",
   "It polls {{polls}} a minute, and needs to poll {{due}} a minute to poll each as often as set. To keep up, set the probe's replicaCount to {{copies}} and its networkDevicePollConcurrency to {{value}} in the Helm values, and give it the CPU to match.": "該探測器每分鐘輪詢{{polls}}，而要按設定的頻率輪詢每台裝置，每分鐘需要輪詢{{due}}。要跟上進度，請在 Helm 值中將該探測器的 replicaCount 設為 {{copies}}、networkDevicePollConcurrency 設為 {{value}}，並為它分配相應的 CPU。",
-  "It polls {{polls}} a minute and needs to poll only {{due}} a minute to poll each as often as set, so it is catching up: nothing on it needs to change.": "該探測器每分鐘輪詢{{polls}}，而按設定的頻率輪詢每台裝置每分鐘只需輪詢{{due}}，因此它正在趕上進度：探測器上無需做任何變更。"
+  "It polls {{polls}} a minute and needs to poll only {{due}} a minute to poll each as often as set, so it is catching up: nothing on it needs to change.": "該探測器每分鐘輪詢{{polls}}，而按設定的頻率輪詢每台裝置每分鐘只需輪詢{{due}}，因此它正在趕上進度：探測器上無需做任何變更。",
+  "Fast Model Cost Per Million Tokens (USD Cents)": "快速模型每百萬權杖成本（USD 分）",
+  "Cost per million tokens of calls on the Fast Model Name, in USD cents. Leave empty to charge them the Cost Per Million Tokens.": "快速模型呼叫每百萬權杖的成本，以 USD 分為單位。留空則按每百萬權杖成本計費。"
 }

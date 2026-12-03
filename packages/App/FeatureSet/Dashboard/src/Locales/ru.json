@@ -10915,7 +10915,7 @@
   "Cost Group": "Группа затрат",
   "Cost Group ID": "ID группы затрат",
   "Cost Groups": "Группы затрат",
-  "Cost Per Million Tokens (USD Cents)": "Cost Per Million Tokens (USD Cents)",
+  "Cost Per Million Tokens (USD Cents)": "Стоимость за миллион токенов (центы USD)",
   "Cost Reports": "Отчеты о затратах",
   "Cost Settings": "Настройки затрат",
   "Cost Source": "Cost Source",
@@ -68924,5 +68924,7 @@
   "From OneUptime's default. Add memory_limiter to your processors, first in every pipeline, and give your exporter these settings instead of its own.": "Из конфигурации OneUptime по умолчанию. Добавьте memory_limiter к своим процессорам, первым в каждом конвейере, а своему экспортёру задайте эти настройки вместо его собственных.",
   "Compressed Content": "Сжатое содержимое",
   "Internal: the JSON of uploaded source maps, compressed and kept once per service for every release that uploads the same map.": "Внутреннее: JSON загруженных карт исходного кода, сжатый и хранящийся один раз для каждого сервиса для всех релизов, которые загружают одну и ту же карту.",
-  "Source Map Contents": "Содержимое карт исходного кода"
+  "Source Map Contents": "Содержимое карт исходного кода",
+  "Fast Model Cost Per Million Tokens (USD Cents)": "Стоимость быстрой модели за миллион токенов (центы USD)",
+  "Cost per million tokens of calls on the Fast Model Name, in USD cents. Leave empty to charge them the Cost Per Million Tokens.": "Стоимость за миллион токенов для вызовов быстрой модели, в центах USD. Оставьте пустым, чтобы списывать за них стоимость за миллион токенов."
 }

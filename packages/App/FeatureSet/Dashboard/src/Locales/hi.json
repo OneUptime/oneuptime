@@ -10915,7 +10915,7 @@
   "Cost Group": "लागत समूह",
   "Cost Group ID": "लागत समूह ID",
   "Cost Groups": "लागत समूह",
-  "Cost Per Million Tokens (USD Cents)": "Cost Per Million Tokens (USD Cents)",
+  "Cost Per Million Tokens (USD Cents)": "प्रति मिलियन टोकन लागत (USD सेंट)",
   "Cost Reports": "लागत रिपोर्टें",
   "Cost Settings": "लागत सेटिंग्स",
   "Cost Source": "Cost Source",
@@ -68924,5 +68924,7 @@
   "From OneUptime's default. Add memory_limiter to your processors, first in every pipeline, and give your exporter these settings instead of its own.": "OneUptime के डिफ़ॉल्ट कॉन्फ़िग से। memory_limiter को अपने प्रोसेसर में जोड़ें, हर पाइपलाइन में सबसे पहले, और अपने एक्सपोर्टर को उसकी अपनी सेटिंग की जगह ये सेटिंग दें।",
   "Compressed Content": "संपीड़ित सामग्री",
   "Internal: the JSON of uploaded source maps, compressed and kept once per service for every release that uploads the same map.": "आंतरिक: अपलोड किए गए सोर्स मैप का JSON, संपीड़ित करके हर सेवा के लिए केवल एक बार रखा जाता है, उन सभी रिलीज़ के लिए जो वही मैप अपलोड करती हैं।",
-  "Source Map Contents": "सोर्स मैप सामग्री"
+  "Source Map Contents": "सोर्स मैप सामग्री",
+  "Fast Model Cost Per Million Tokens (USD Cents)": "तेज़ मॉडल की प्रति मिलियन टोकन लागत (USD सेंट)",
+  "Cost per million tokens of calls on the Fast Model Name, in USD cents. Leave empty to charge them the Cost Per Million Tokens.": "तेज़ मॉडल पर हुई कॉल की USD सेंट में प्रति मिलियन टोकन लागत। खाली छोड़ने पर उनका शुल्क प्रति मिलियन टोकन लागत पर लगता है।"
 }

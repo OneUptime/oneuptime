@@ -68924,5 +68924,7 @@
   "From OneUptime's default. Add memory_limiter to your processors, first in every pipeline, and give your exporter these settings instead of its own.": "Issues de la configuration par défaut de OneUptime. Ajoutez memory_limiter à vos processeurs, en premier dans chaque pipeline, et donnez à votre exportateur ces réglages à la place des siens.",
   "Compressed Content": "Contenu compressé",
   "Internal: the JSON of uploaded source maps, compressed and kept once per service for every release that uploads the same map.": "Interne : le JSON des source maps envoyées, compressé et conservé une seule fois par service pour toutes les versions qui envoient la même map.",
-  "Source Map Contents": "Contenus de source maps"
+  "Source Map Contents": "Contenus de source maps",
+  "Fast Model Cost Per Million Tokens (USD Cents)": "Coût du modèle rapide par million de jetons (cents USD)",
+  "Cost per million tokens of calls on the Fast Model Name, in USD cents. Leave empty to charge them the Cost Per Million Tokens.": "Coût par million de jetons des appels au modèle rapide, en cents USD. Laissez vide pour les facturer au coût par million de jetons."
 }

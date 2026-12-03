@@ -10915,7 +10915,7 @@
   "Cost Group": "Gruppo di costi",
   "Cost Group ID": "ID del gruppo di costi",
   "Cost Groups": "Gruppi di costi",
-  "Cost Per Million Tokens (USD Cents)": "Cost Per Million Tokens (USD Cents)",
+  "Cost Per Million Tokens (USD Cents)": "Costo per milione di token (centesimi USD)",
   "Cost Reports": "Report dei costi",
   "Cost Settings": "Impostazioni dei costi",
   "Cost Source": "Cost Source",
@@ -68924,5 +68924,7 @@
   "From OneUptime's default. Add memory_limiter to your processors, first in every pipeline, and give your exporter these settings instead of its own.": "Dalla configurazione predefinita di OneUptime. Aggiungi memory_limiter ai tuoi processor, per primo in ogni pipeline, e dai al tuo exporter queste impostazioni al posto delle sue.",
   "Compressed Content": "Contenuto compresso",
   "Internal: the JSON of uploaded source maps, compressed and kept once per service for every release that uploads the same map.": "Interno: il JSON delle source map caricate, compresso e conservato una sola volta per servizio per ogni release che carica la stessa map.",
-  "Source Map Contents": "Contenuti delle source map"
+  "Source Map Contents": "Contenuti delle source map",
+  "Fast Model Cost Per Million Tokens (USD Cents)": "Costo del modello rapido per milione di token (centesimi USD)",
+  "Cost per million tokens of calls on the Fast Model Name, in USD cents. Leave empty to charge them the Cost Per Million Tokens.": "Costo per milione di token delle chiamate al modello rapido, in centesimi USD. Lascia vuoto per addebitarle al costo per milione di token."
 }

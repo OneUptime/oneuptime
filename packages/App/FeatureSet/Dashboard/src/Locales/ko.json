@@ -10915,7 +10915,7 @@
   "Cost Group": "비용 그룹",
   "Cost Group ID": "비용 그룹 ID",
   "Cost Groups": "비용 그룹",
-  "Cost Per Million Tokens (USD Cents)": "Cost Per Million Tokens (USD Cents)",
+  "Cost Per Million Tokens (USD Cents)": "백만 토큰당 비용 (USD 센트)",
   "Cost Reports": "비용 보고서",
   "Cost Settings": "비용 설정",
   "Cost Source": "Cost Source",
@@ -68924,5 +68924,7 @@
   "From OneUptime's default. Add memory_limiter to your processors, first in every pipeline, and give your exporter these settings instead of its own.": "OneUptime 기본 구성에서 가져온 것입니다. memory_limiter를 프로세서에 추가하고 모든 파이프라인에서 맨 앞에 지정한 다음, 익스포터에는 자체 설정 대신 이 설정을 지정하세요.",
   "Compressed Content": "압축된 콘텐츠",
   "Internal: the JSON of uploaded source maps, compressed and kept once per service for every release that uploads the same map.": "내부용: 업로드된 소스 맵의 JSON으로, 압축되어 같은 맵을 업로드하는 모든 릴리스를 위해 서비스별로 한 번만 저장됩니다.",
-  "Source Map Contents": "소스 맵 콘텐츠"
+  "Source Map Contents": "소스 맵 콘텐츠",
+  "Fast Model Cost Per Million Tokens (USD Cents)": "빠른 모델의 백만 토큰당 비용 (USD 센트)",
+  "Cost per million tokens of calls on the Fast Model Name, in USD cents. Leave empty to charge them the Cost Per Million Tokens.": "빠른 모델 호출의 백만 토큰당 비용(USD 센트)입니다. 비워 두면 백만 토큰당 비용으로 청구됩니다."
 }

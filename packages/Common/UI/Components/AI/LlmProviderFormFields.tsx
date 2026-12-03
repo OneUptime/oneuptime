@@ -490,7 +490,8 @@ export const getProjectLlmProviderFormFields: () => Array<
  * A global LLM provider (the Admin Dashboard's Global LLM Providers): the
  * same, less the default switch - a global provider is every project's
  * fallback, never one's default - and, where projects are billed for AI
- * (includeCost), with its price per million tokens under More fields.
+ * (includeCost), with its price per million tokens, and its fast model's
+ * (#12611), under More fields.
  */
 export const getGlobalLlmProviderFormFields: (options: {
   includeCost: boolean;
@@ -526,6 +527,25 @@ export const getGlobalLlmProviderFormFields: (options: {
              */
             defaultValue: 0,
             placeholder: "0",
+          },
+          /*
+           * What a call on the Fast Model Name costs (#12611). Left empty,
+           * those calls cost the price above, as before.
+           */
+          {
+            field: {
+              fastModelCostPerMillionTokensInUSDCents: true,
+            },
+            title: "Fast Model Cost Per Million Tokens (USD Cents)",
+            description:
+              "Cost per million tokens of calls on the Fast Model Name, in USD cents. Leave empty to charge them the Cost Per Million Tokens.",
+            stepId: "connection",
+            fieldType: FormFieldSchemaType.Number,
+            required: false,
+            collapsibleSection: advancedSection,
+            validation: {
+              minValue: 0,
+            },
           },
         ]
       : []),

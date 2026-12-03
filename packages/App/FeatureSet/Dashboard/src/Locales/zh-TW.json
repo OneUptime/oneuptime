@@ -10915,7 +10915,7 @@
   "Cost Group": "成本群組",
   "Cost Group ID": "成本群組 ID",
   "Cost Groups": "成本群組",
-  "Cost Per Million Tokens (USD Cents)": "Cost Per Million Tokens (USD Cents)",
+  "Cost Per Million Tokens (USD Cents)": "每百萬權杖成本（USD 分）",
   "Cost Reports": "成本報告",
   "Cost Settings": "成本設定",
   "Cost Source": "Cost Source",
@@ -68924,5 +68924,7 @@
   "From OneUptime's default. Add memory_limiter to your processors, first in every pipeline, and give your exporter these settings instead of its own.": "摘自 OneUptime 的預設設定。將 memory_limiter 加入你的處理器，並在每個管線中將其列在首位，再用這些設定取代你的匯出器自己的設定。",
   "Compressed Content": "壓縮的內容",
   "Internal: the JSON of uploaded source maps, compressed and kept once per service for every release that uploads the same map.": "內部：已上傳原始碼對應的 JSON，經過壓縮，每個服務只保存一份，供上傳相同對應的所有版本使用。",
-  "Source Map Contents": "原始碼對應內容"
+  "Source Map Contents": "原始碼對應內容",
+  "Fast Model Cost Per Million Tokens (USD Cents)": "快速模型每百萬權杖成本（USD 分）",
+  "Cost per million tokens of calls on the Fast Model Name, in USD cents. Leave empty to charge them the Cost Per Million Tokens.": "快速模型呼叫每百萬權杖的成本，以 USD 分為單位。留空則按每百萬權杖成本計費。"
 }
