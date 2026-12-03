@@ -62,6 +62,8 @@ const NOTIFICATION_SETTING_SERVICE: string =
   "packages/Common/Server/Services/UserNotificationSettingService.ts";
 
 const WHITESPACE_RUN: RegExp = /\s+/;
+// A comment in a select: no field it reads, and none it leaves out.
+const COMMENT: RegExp = /\/\*[\s\S]*?\*\/|\/\/[^\n]*/g;
 const NUMBER_WITH_PREFIX_SELECTED: RegExp =
   /(incident|alert|episode)NumberWithPrefix:true,/;
 
@@ -244,7 +246,11 @@ describe("the pages", () => {
    * select that lost the severity or the project would leave them out of
    * every page without a word. Each record is read once for the messages
    * of a pass (readIncidentOfAPage and the others, #12333), with the select
-   * kept beside the service's class.
+   * kept beside the service's class. Of the project, exactly two things:
+   * its name, which every page's text names, and its own call message
+   * (#12547, #12596), which its calls say in place of the default words -
+   * a select that lost it would put the default words back on every call
+   * without a word either. Comments in a select are not read as fields.
    */
   test.each([
     ["INCIDENT_OF_A_PAGE_SELECT: Select<Incident>", "incidentSeverity"],
@@ -255,7 +261,7 @@ describe("the pages", () => {
       "incidentSeverity",
     ],
   ])(
-    "%s reads the title, number, project and severity names",
+    "%s reads the title, number, severity name, and the project's name and call message",
     (declaration: string, severity: string) => {
       const start: number = source.indexOf(`const ${declaration} = {`);
 
@@ -263,11 +269,14 @@ describe("the pages", () => {
 
       const select: string = source
         .slice(start, source.indexOf("\n};", start))
+        .replace(COMMENT, "")
         .split(WHITESPACE_RUN)
         .join("");
 
       expect(select).toContain("title:true,");
-      expect(select).toContain("project:{name:true,},");
+      expect(select).toContain(
+        "project:{name:true,callMessageTemplate:true,},",
+      );
       expect(select).toContain(`${severity}:{name:true,`);
       expect(select).toMatch(NUMBER_WITH_PREFIX_SELECTED);
 
