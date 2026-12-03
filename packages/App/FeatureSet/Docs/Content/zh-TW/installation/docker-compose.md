@@ -527,8 +527,11 @@ MQTT_INGEST_ENABLED=false
 | `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE` | ClickHouse，單位位元組 | 1/3 | 1024 MB |
 | `VALKEY_MAX_MEMORY` | Valkey | 1/16 | 256 MB |
 | `GLOBAL_PROBE_1_NODE_MAX_HEAP_MB` | `probe-1` 的 Node.js 堆積，單位 MB | 1/16 | 384 MB |
+| `GLOBAL_PROBE_1_MEMORY_LIMIT` | 整個 `probe-1`：它的 Node.js 程序和合成執行所用的瀏覽器 | — | 2048 MB |
 | `INGRESS_NODE_MAX_HEAP_MB` | `ingress` 的 Node.js 堆積，單位 MB | 1/20 | 384 MB |
 | `GLOBAL_RUNNER_NODE_MAX_HEAP_MB` | `global-runner` 的 Node.js 堆積，單位 MB | 1/20 | 384 MB |
+
+`GLOBAL_PROBE_1_MEMORY_LIMIT` 在每台設定它的伺服器上都是 2048 MB：足以容納探測器和一次最多 1.5 GiB 的合成執行，因此 `probe-1` 一次只進行一次合成執行，啟動時日誌會說明這一點。它不計入那五分之四，因為一次執行的瀏覽器通常佔用 600 到 900 MiB，且只在執行期間佔用記憶體。只要 `config.env` 設定了 `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY` 或 `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES`，`npm start` 就不給 `probe-1` 設定上限，並在每次啟動時提示：18.3.0 及更早版本的 `config.env` 將它們設為 `4` 和 `1610612736`，即同時進行四次執行、每次最多 1.5 GiB，2048 MB 容納不下。清空這兩項即可設定該上限。
 
 `npm start` 只會填入空白或缺少的設定：你設定的值會保留，你清空的設定會在下次啟動時重新計算。記憶體在 16 GB 以上時，它不設定任何值，每個服務保留自己的預設值。使用低記憶體覆寫設定時它也不設定，因為該覆寫設定會自行限制每個容器。在這些設定出現之前安裝的執行個體，在 `config.env` 中有 `VALKEY_MAX_MEMORY=2gb`，`npm start` 會保留它：當它提示上限合計占記憶體過多時，請清空該設定。
 

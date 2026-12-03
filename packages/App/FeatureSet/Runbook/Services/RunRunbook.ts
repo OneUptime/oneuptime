@@ -1,4 +1,8 @@
 import RunbookExecutionService from "Common/Server/Services/RunbookExecutionService";
+import RunnerJobService, {
+  isTerminalAgentJobStatus,
+} from "Common/Server/Services/RunnerJobService";
+import RunnerJob from "Common/Models/DatabaseModels/RunnerJob";
 import RunbookExecution from "Common/Models/DatabaseModels/RunbookExecution";
 import ObjectID from "Common/Types/ObjectID";
 import logger from "Common/Server/Utils/Logger";
@@ -183,6 +187,18 @@ export default class RunRunbook {
 
     let didFail: boolean = false;
 
+    /*
+     * Whether this run has looked once more at a parked step's job, after
+     * queueing its next look (below): once is enough.
+     */
+    let lookedAgainAfterParking: boolean = false;
+
+    /*
+     * Set when this run could not queue a parked step's next look: the step
+     * then waits for its Runner here, as every step did before (#12161).
+     */
+    let waitForRunnerHere: boolean = false;
+
     for (let i: number = 0; i < stepExecutions.length; i++) {
       const stepExec: RunbookStepExecutionState = stepExecutions[i]!;
 
@@ -252,13 +268,28 @@ export default class RunRunbook {
 
       // Pending or Running — execute the step.
       const stepStartNs: bigint = process.hrtime.bigint();
-      stepExec.status = RunbookStepExecutionStatus.Running;
-      stepExec.startedAt = new Date().toISOString();
-      await this.persistStepExecutions(
-        execution._id!,
-        stepExecutions,
-        RunbookExecutionStatus.Running,
-      );
+
+      /*
+       * A step already Running is one this run takes up again (#12161): its
+       * Runner job's result came in, or its next look is due, or the Worker
+       * running it stopped. It keeps the start it was given, and with it
+       * the deadline the stuck-execution sweep reads (stuckAfter) - where
+       * each such run wrote a new start, the page moved the step's start on
+       * and the sweep its deadline. Its job keeps its own clock either way
+       * (StepExecutors).
+       */
+      if (
+        stepExec.status !== RunbookStepExecutionStatus.Running ||
+        !stepExec.startedAt
+      ) {
+        stepExec.status = RunbookStepExecutionStatus.Running;
+        stepExec.startedAt = new Date().toISOString();
+        await this.persistStepExecutions(
+          execution._id!,
+          stepExecutions,
+          RunbookExecutionStatus.Running,
+        );
+      }
 
       if (stepExec.step.type === RunbookStepType.Manual) {
         stepExec.status = RunbookStepExecutionStatus.WaitingForUser;
@@ -276,6 +307,7 @@ export default class RunRunbook {
         return;
       }
 
+      const waitsForRunnerHere: boolean = waitForRunnerHere;
       let result: StepRunResult;
       try {
         result = await Telemetry.startActiveSpan<Promise<StepRunResult>>({
@@ -302,6 +334,7 @@ export default class RunRunbook {
                   trigger: execution.triggerType,
                   triggerDetails: execution.triggerDetails,
                   inputs: execution.inputs,
+                  waitForRunnerHere: waitsForRunnerHere,
                 },
               );
               span.setStatus({
@@ -342,6 +375,65 @@ export default class RunRunbook {
        */
       if (await this.hasReachedTerminalState(execution._id!)) {
         RunRunbook.recordExecutionMetric("cancelled", executionStartNs);
+        return;
+      }
+
+      /*
+       * THE STEP'S JOB IS WITH ITS RUNNER STILL, OR WAITING FOR ONE (#12161).
+       * The run parks here, the step Running, and gives its queue job back:
+       * a run used to hold one of the pod's runbook slots for as long as a
+       * Runner took - an hour to be claimed and an hour to run, at most -
+       * so 25 steps waiting on a Runner that was offline held every slot,
+       * and no other run of any runbook started there.
+       *
+       * The job's result queues the run again (RunnerJobService.submitResult),
+       * and the next look queued here takes its turn when nothing does:
+       * when the step's claim window, its Runner's lease or its whole
+       * window runs out, which only a look can tell, the step fails then,
+       * as it did. A result that came in before the look was queued may have
+       * been dropped in favour of it (RunbookExecutionJob), so the job is
+       * read once more after: a result there is taken now, in this run.
+       */
+      if (result.waitingOnRunner) {
+        let isParked: boolean = false;
+
+        try {
+          await QueueRunbook.addExecutionToQueue({
+            runbookExecutionId: new ObjectID(execution._id!),
+            delayInMs: result.waitingOnRunner.nextLookAt.getTime() - Date.now(),
+          });
+          isParked = true;
+        } catch (err) {
+          logger.error(
+            `Could not queue the next look of runbook execution ${execution._id!.toString()}; its step waits for its Runner in this run instead.`,
+          );
+          logger.error(err);
+        }
+
+        if (!isParked) {
+          waitForRunnerHere = true;
+          i--;
+          continue;
+        }
+
+        if (
+          !lookedAgainAfterParking &&
+          (await this.hasStepJobFinished({
+            runbookExecutionId: new ObjectID(execution._id!),
+            stepId: stepExec.step.id,
+          }))
+        ) {
+          lookedAgainAfterParking = true;
+          i--;
+          continue;
+        }
+
+        RunRunbook.recordStepMetric(
+          String(stepExec.step.type),
+          "waiting",
+          stepStartNs,
+        );
+        RunRunbook.recordExecutionMetric("waiting", executionStartNs);
         return;
       }
 
@@ -442,6 +534,17 @@ export default class RunRunbook {
           errorMessage: `Unknown step type: ${String(step.type)}`,
         };
     }
+  }
+
+  // Whether the job a parked step sent has its result now (#12161).
+  private async hasStepJobFinished(data: {
+    runbookExecutionId: ObjectID;
+    stepId: string;
+  }): Promise<boolean> {
+    const job: RunnerJob | null =
+      await RunnerJobService.findLatestJobForStep(data);
+
+    return Boolean(job && isTerminalAgentJobStatus(job.status));
   }
 
   private async hasReachedTerminalState(executionId: string): Promise<boolean> {

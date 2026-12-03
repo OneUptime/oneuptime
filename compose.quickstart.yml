@@ -22,6 +22,7 @@
 #   CLICKHOUSE_MAX_SERVER_MEMORY_USAGE=2684354560
 #   VALKEY_MAX_MEMORY=448mb
 #   GLOBAL_PROBE_1_NODE_MAX_HEAP_MB=448
+#   GLOBAL_PROBE_1_MEMORY_LIMIT=2048m
 #   INGRESS_NODE_MAX_HEAP_MB=384
 #   GLOBAL_RUNNER_NODE_MAX_HEAP_MB=384
 #
@@ -455,6 +456,9 @@ services:
     image: oneuptime/probe:${APP_TAG:-release}
     restart: always
     stop_grace_period: 30s
+    # All the memory the probe may take, its synthetic checks' browsers too,
+    # which it fits to this limit. 0, when empty: no limit.
+    mem_limit: ${GLOBAL_PROBE_1_MEMORY_LIMIT:-0}
     shm_size: ${GLOBAL_PROBE_1_SHM_SIZE:-512m}
     networks:
       - oneuptime

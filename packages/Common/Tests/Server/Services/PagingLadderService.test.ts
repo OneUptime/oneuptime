@@ -17,6 +17,7 @@ import {
   PagingLadderDefaultMemberResult,
   PagingLadderDefaultOutcome,
   PagingLadderDefaultStep,
+  PagingLadderMethodReference,
 } from "../../../Types/NotificationRule/PagingLadderDefault";
 import { OnCallPageChannel } from "../../../Types/OnCallDutyPolicy/OnCallPageChannel";
 import UserCallService from "../../../Server/Services/UserCallService";
@@ -1113,6 +1114,59 @@ describe("a number an administrator added, not verified yet (#12627)", () => {
     ]);
 
     expect(policySpy).toHaveBeenCalledTimes(1);
+  });
+
+  /*
+   * What Ask AI's set_how_to_reach_me maps a ladder to: the number is
+   * marked not verified yet, so the model is told so and never says every
+   * step goes to a verified number. A verified one is not marked.
+   */
+  test("the methods a ladder may name mark such a number as not verified yet, and only it", async () => {
+    policySpy.mockResolvedValue(true as never);
+
+    const methods: Array<PagingLadderMethodReference> =
+      await PagingLadderService.getUsableMethods({
+        projectId: PROJECT,
+        userId: ANA,
+      });
+
+    const marked: Array<string> = methods
+      .filter((method: PagingLadderMethodReference): boolean => {
+        return method.isUsableUnverified === true;
+      })
+      .map((method: PagingLadderMethodReference): string => {
+        return `${method.methodColumn}:${method.methodId}`;
+      })
+      .sort();
+
+    expect(marked).toEqual(
+      [`userCallId:${ANA_ADMIN_CALL}`, `userSmsId:${ANA_ADMIN_SMS}`].sort(),
+    );
+    // Its owner's verified numbers are named, unmarked.
+    expect(methods).toEqual(
+      expect.arrayContaining([
+        { methodColumn: "userSmsId", methodId: ANA_SMS },
+        { methodColumn: "userCallId", methodId: ANA_CALL },
+      ]),
+    );
+
+    // With the policy off - always, on OneUptime Cloud - it is not named at all.
+    policySpy.mockResolvedValue(false as never);
+
+    expect(
+      (
+        await PagingLadderService.getUsableMethods({
+          projectId: PROJECT,
+          userId: ANA,
+        })
+      ).some((method: PagingLadderMethodReference): boolean => {
+        return (
+          method.isUsableUnverified === true ||
+          method.methodId === ANA_ADMIN_CALL ||
+          method.methodId === ANA_ADMIN_SMS
+        );
+      }),
+    ).toBe(false);
   });
 
   test("once its owner verifies it, nothing needs redoing: the same ladder is already saved", async () => {

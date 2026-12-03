@@ -24,6 +24,9 @@ import {
   appendSessionHeaderSemiJoin,
   SessionHeaderMatch,
 } from "./SessionHeaderSemiJoin";
+import SessionReplayReadService, {
+  NewestSessions,
+} from "./SessionReplayReadService";
 
 /*
  * The read behind the User Flows page: the ordered page journey of every
@@ -59,6 +62,11 @@ import {
  *    scanning a table that has no time in its key.
  * A session that started between the two reads is simply absent from the
  * chunk side and falls back to its entry URL, so the race costs nothing.
+ *
+ * A read over everyone first finds the window's newest sessions in the sort
+ * key, and the two statements then take only the sessions that read reached
+ * (#12538, readJourneys): grouping every session of a busy week, twice, to
+ * keep N of them held gigabytes.
  *
  * A read can be narrowed to one person or one session (UserFlowJourneysScope):
  * every statement takes the same narrowing, so the three still agree. Only a
@@ -221,6 +229,25 @@ function readHasRecording(row: JSONObject): boolean {
   );
 }
 
+/*
+ * Whether the newest maxSessions of the sessions a read over everyone's key
+ * read reached are the window's (readJourneys): as many as it asked for, the
+ * last of them starting at the millisecond that read stopped at or later.
+ */
+function isNewestOfTheWindow(
+  headers: Array<HeaderRow>,
+  maxSessions: number,
+  sessionsStartedSince: Date,
+): boolean {
+  const last: HeaderRow | undefined = headers[maxSessions - 1];
+
+  return (
+    headers.length === maxSessions &&
+    last !== undefined &&
+    last.startUnixMs >= sessionsStartedSince.getTime()
+  );
+}
+
 export default class SessionReplayUserFlowReadService {
   /*
    * WHERE for the header table: the sort-key prefix plus retention. Shared
@@ -368,9 +395,35 @@ export default class SessionReplayUserFlowReadService {
       )`);
   }
 
+  /*
+   * The sessions with a version that started from `since` to the window's
+   * end, as a statement fragment returning one column, sessionId: those a
+   * read over everyone's key read reached (readJourneys). A plain read of
+   * rows the sort key holds together, with no grouping.
+   */
+  private static appendSessionIdsStartedSince(
+    statement: Statement,
+    request: UserFlowJourneysRequest,
+    since: Date,
+  ): void {
+    statement.append(`
+      SELECT sessionId`);
+    SessionReplayUserFlowReadService.appendHeaderWindow(statement, {
+      ...request,
+      startTime: since,
+    });
+  }
+
+  /*
+   * sessionsStartedSince narrows the read to the sessions with a version
+   * from that instant on (readJourneys). Each is still grouped over every
+   * version it has in the window, so its start and facts are the ones the
+   * whole window's read gives it.
+   */
   public static buildHeaderStatement(
     request: UserFlowJourneysRequest,
     maxSessions: number,
+    sessionsStartedSince?: Date | undefined,
   ): Statement {
     /*
      * Aliases avoid every physical column name: see the ILLEGAL_AGGREGATION
@@ -400,6 +453,22 @@ export default class SessionReplayUserFlowReadService {
     }
 
     SessionReplayUserFlowReadService.appendHeaderWindow(statement, request);
+
+    if (sessionsStartedSince) {
+      /*
+       * GLOBAL for the reason the chunk read's IN is (#12485): on a sharded
+       * install a plain IN over the Distributed header table is refused.
+       */
+      statement.append(`
+        AND sessionId GLOBAL IN (`);
+      SessionReplayUserFlowReadService.appendSessionIdsStartedSince(
+        statement,
+        request,
+        sessionsStartedSince,
+      );
+      statement.append(`
+        )`);
+    }
 
     statement.append(`
         GROUP BY sessionId`);
@@ -439,8 +508,15 @@ export default class SessionReplayUserFlowReadService {
       return narrowed;
     }
 
+    /*
+     * Each session id counted by a 64-bit hash of it. uniqExact of a string
+     * keeps a 128-bit hash of each, so this holds half the state: on a week
+     * of 1.4M sessions 191 MB instead of 448 MB, and 0.56 s of CPU instead of
+     * 1.18 s (#12538). Two ids share a 64-bit hash about once in 20 million
+     * such weeks, and the count is then one short.
+     */
     const statement: Statement = SQL`
-      SELECT toFloat64(uniqExact(sessionId)) AS flowSessionCount`;
+      SELECT toFloat64(uniqExact(cityHash64(sessionId))) AS flowSessionCount`;
 
     SessionReplayUserFlowReadService.appendHeaderWindow(statement, request);
     statement.append(READ_QUERY_SETTINGS);
@@ -448,9 +524,15 @@ export default class SessionReplayUserFlowReadService {
     return statement;
   }
 
+  /*
+   * sessionsStartedSince reads the chunks of every session with a version
+   * from that instant on (readJourneys) in place of the window's newest
+   * maxSessions: the header read's sessions are among them.
+   */
   public static buildChunkStatement(
     request: UserFlowJourneysRequest,
     maxSessions: number,
+    sessionsStartedSince?: Date | undefined,
   ): Statement {
     /*
      * Inner: one row per chunk (the newest delivery of each; pinned copies
@@ -553,11 +635,19 @@ export default class SessionReplayUserFlowReadService {
      * would, the subquery would pick each shard's own newest sessions. On
      * one shard the set and the rows are the same.
      */
-    SessionReplayUserFlowReadService.appendNewestSessionIds(
-      statement,
-      request,
-      maxSessions,
-    );
+    if (sessionsStartedSince) {
+      SessionReplayUserFlowReadService.appendSessionIdsStartedSince(
+        statement,
+        request,
+        sessionsStartedSince,
+      );
+    } else {
+      SessionReplayUserFlowReadService.appendNewestSessionIds(
+        statement,
+        request,
+        maxSessions,
+      );
+    }
 
     statement.append(`
             )`);
@@ -573,69 +663,170 @@ export default class SessionReplayUserFlowReadService {
     return statement;
   }
 
+  /*
+   * A read over everyone finds the window's newest sessions in the sort key
+   * first (#12538), as the session list does: findNewestSessions reads
+   * (startTime, sessionId) newest first and stops past the window's newest
+   * maxSessions sessions, a few granules of each part. Grouping every
+   * session of the window to keep them - once for the headers, again for
+   * the chunk read's set - held 1.7 GB and 0.9 GB at once on a week of 1.4M
+   * sessions, and took 9.5 s of CPU. Found this way, the newest 5,000 take
+   * the key read and the two reads about 0.1 GB each, and 0.65 s of CPU.
+   *
+   * The headers are then grouped only for the sessions with a version from
+   * the millisecond the key read stopped at (boundaryStartMs), each over
+   * every version it has in the window, and the chunks are read for those
+   * sessions alone. That answers what the whole window's statements answer:
+   *
+   *  - Every session the key read did not reach has all its rows before
+   *    that millisecond, so its newest version starts before it.
+   *  - Each session grouped is grouped as the whole window's read groups it,
+   *    so its start, facts and journey are the same.
+   *  - So when the newest maxSessions of the sessions grouped all start at
+   *    that millisecond or later, no other session can be among them.
+   *
+   * They do not when a session's newest version starts before that
+   * millisecond while an older one starts after it: the ingest gave its
+   * versions different starts while its start memo was out of reach. Then
+   * the window is read whole, as before.
+   *
+   * A window the key read reads to its start holds fewer rows than it asked
+   * for: the whole window's statements read it, and its count is the
+   * sessions the key read found. A narrowed read already reads only the
+   * person's or the session's granules, and reads as it did.
+   */
   @CaptureSpan()
   public static async readJourneys(
     request: UserFlowJourneysRequest,
   ): Promise<UserFlowJourneysResponseDto> {
     const maxSessions: number = clampUserFlowMaxSessions(request.maxSessions);
 
-    const [headerResult, chunkResult, countResult]: [
-      Results,
-      Results,
-      Results,
+    const newest: NewestSessions | null = request.scope
+      ? null
+      : await SessionReplayReadService.findNewestSessions(request, maxSessions);
+
+    if (newest && newest.sessionIds.length === 0) {
+      // Nothing started in the window.
+      return SessionReplayUserFlowReadService.toResponse({
+        headers: [],
+        chunks: new Map<string, ChunkRollupRow>(),
+        sessionsInWindow: 0,
+        maxSessions: maxSessions,
+        request: request,
+      });
+    }
+
+    const sessionsStartedSince: Date | undefined =
+      newest && newest.boundaryStartMs !== null
+        ? new Date(newest.boundaryStartMs)
+        : undefined;
+
+    const [headers, chunks, sessionsInWindow]: [
+      Array<HeaderRow>,
+      Map<string, ChunkRollupRow>,
+      number,
     ] = await Promise.all([
-      RumSessionService.executeQuery(
-        SessionReplayUserFlowReadService.buildHeaderStatement(
-          request,
-          maxSessions,
-        ),
+      SessionReplayUserFlowReadService.readHeaders(
+        request,
+        maxSessions,
+        sessionsStartedSince,
       ),
-      RumSessionChunkService.executeQuery(
-        SessionReplayUserFlowReadService.buildChunkStatement(
-          request,
-          maxSessions,
-        ),
+      SessionReplayUserFlowReadService.readChunks(
+        request,
+        maxSessions,
+        sessionsStartedSince,
       ),
-      RumSessionService.executeQuery(
-        SessionReplayUserFlowReadService.buildCountStatement(request),
-      ),
+      newest && !sessionsStartedSince
+        ? Promise.resolve(newest.sessionIds.length)
+        : SessionReplayUserFlowReadService.readSessionCount(request),
     ]);
 
-    const [headerJson, chunkJson, countJson]: [
-      DbJSONResponse,
-      DbJSONResponse,
-      DbJSONResponse,
-    ] = await Promise.all([
-      headerResult.json<{ data?: Array<JSONObject> }>(),
-      chunkResult.json<{ data?: Array<JSONObject> }>(),
-      countResult.json<{ data?: Array<JSONObject> }>(),
-    ]);
+    if (
+      sessionsStartedSince &&
+      !isNewestOfTheWindow(headers, maxSessions, sessionsStartedSince)
+    ) {
+      const [wholeHeaders, wholeChunks]: [
+        Array<HeaderRow>,
+        Map<string, ChunkRollupRow>,
+      ] = await Promise.all([
+        SessionReplayUserFlowReadService.readHeaders(request, maxSessions),
+        SessionReplayUserFlowReadService.readChunks(request, maxSessions),
+      ]);
 
-    const headers: Array<HeaderRow> = (headerJson.data || []).map(
-      (row: JSONObject): HeaderRow => {
-        return {
-          sessionId: readString(row, "flowSessionId"),
-          startUnixMs: readNumber(row, "flowStartUnixMs"),
-          deviceType: readString(row, "flowDeviceType"),
-          browserName: readString(row, "flowBrowserName"),
-          countryCode: readString(row, "flowCountryCode"),
-          entryUrl: readString(row, "flowEntryUrl"),
-          ...(request.scope && {
-            identifiedUserKey: readString(row, "flowIdentifiedUserKey"),
-            visitorId: readString(row, "flowVisitorId"),
-            identifiedUserLabel: readString(row, "flowIdentifiedUserLabel"),
-            hasRecording: readHasRecording(row),
-          }),
-        };
-      },
+      return SessionReplayUserFlowReadService.toResponse({
+        headers: wholeHeaders,
+        chunks: wholeChunks,
+        sessionsInWindow: sessionsInWindow,
+        maxSessions: maxSessions,
+        request: request,
+      });
+    }
+
+    return SessionReplayUserFlowReadService.toResponse({
+      headers: headers,
+      chunks: chunks,
+      sessionsInWindow: sessionsInWindow,
+      maxSessions: maxSessions,
+      request: request,
+    });
+  }
+
+  private static async readHeaders(
+    request: UserFlowJourneysRequest,
+    maxSessions: number,
+    sessionsStartedSince?: Date | undefined,
+  ): Promise<Array<HeaderRow>> {
+    const result: Results = await RumSessionService.executeQuery(
+      SessionReplayUserFlowReadService.buildHeaderStatement(
+        request,
+        maxSessions,
+        sessionsStartedSince,
+      ),
     );
+    const json: DbJSONResponse = await result.json<{
+      data?: Array<JSONObject>;
+    }>();
+
+    return (json.data || []).map((row: JSONObject): HeaderRow => {
+      return {
+        sessionId: readString(row, "flowSessionId"),
+        startUnixMs: readNumber(row, "flowStartUnixMs"),
+        deviceType: readString(row, "flowDeviceType"),
+        browserName: readString(row, "flowBrowserName"),
+        countryCode: readString(row, "flowCountryCode"),
+        entryUrl: readString(row, "flowEntryUrl"),
+        ...(request.scope && {
+          identifiedUserKey: readString(row, "flowIdentifiedUserKey"),
+          visitorId: readString(row, "flowVisitorId"),
+          identifiedUserLabel: readString(row, "flowIdentifiedUserLabel"),
+          hasRecording: readHasRecording(row),
+        }),
+      };
+    });
+  }
+
+  private static async readChunks(
+    request: UserFlowJourneysRequest,
+    maxSessions: number,
+    sessionsStartedSince?: Date | undefined,
+  ): Promise<Map<string, ChunkRollupRow>> {
+    const result: Results = await RumSessionChunkService.executeQuery(
+      SessionReplayUserFlowReadService.buildChunkStatement(
+        request,
+        maxSessions,
+        sessionsStartedSince,
+      ),
+    );
+    const json: DbJSONResponse = await result.json<{
+      data?: Array<JSONObject>;
+    }>();
 
     const chunks: Map<string, ChunkRollupRow> = new Map<
       string,
       ChunkRollupRow
     >();
 
-    for (const row of chunkJson.data || []) {
+    for (const row of json.data || []) {
       chunks.set(readString(row, "flowSessionId"), {
         pages: readStringArray(row, "flowPages"),
         signals: readSignalTuples(row, "flowSignals"),
@@ -645,18 +836,20 @@ export default class SessionReplayUserFlowReadService {
       });
     }
 
-    const sessionsInWindow: number = readNumber(
-      (countJson.data || [])[0] || {},
-      "flowSessionCount",
-    );
+    return chunks;
+  }
 
-    return SessionReplayUserFlowReadService.toResponse({
-      headers: headers,
-      chunks: chunks,
-      sessionsInWindow: sessionsInWindow,
-      maxSessions: maxSessions,
-      request: request,
-    });
+  private static async readSessionCount(
+    request: UserFlowJourneysRequest,
+  ): Promise<number> {
+    const result: Results = await RumSessionService.executeQuery(
+      SessionReplayUserFlowReadService.buildCountStatement(request),
+    );
+    const json: DbJSONResponse = await result.json<{
+      data?: Array<JSONObject>;
+    }>();
+
+    return readNumber((json.data || [])[0] || {}, "flowSessionCount");
   }
 
   /*

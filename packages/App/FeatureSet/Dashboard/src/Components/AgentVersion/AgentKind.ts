@@ -242,9 +242,11 @@ export const PROXMOX_AGENT_COLLECTOR_VERSION: string = "0.165.0";
  * once more - 0.165.1, memory_limiter check_interval 1s, send_batch_max_size 4096, and
  * bounded exporter compression/retry/queue; 0.165.2, each Kolla service's log looked at
  * for new lines once a second, not five times (#12455); 0.165.3, GOMEMLIMIT on every
- * collector, and a container memory limit on the logs and traces collectors (#12456).
+ * collector, and a container memory limit on the logs and traces collectors (#12456);
+ * 0.165.4, the main collector the first thing the kernel stops should it outgrow the
+ * machine (#12617).
  */
-export const OPENSTACK_AGENT_VERSION: string = "0.165.3";
+export const OPENSTACK_AGENT_VERSION: string = "0.165.4";
 // The collector the OpenStack agent runs: the image its docker-compose.yml pins.
 export const OPENSTACK_AGENT_COLLECTOR_VERSION: string = "0.165.0";
 export const CEPH_AGENT_VERSION: string = "0.165.1";

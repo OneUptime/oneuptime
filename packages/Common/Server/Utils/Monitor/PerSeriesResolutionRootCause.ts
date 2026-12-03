@@ -34,6 +34,11 @@ export default class PerSeriesResolutionRootCause {
      * a series.
      */
     seriesFingerprint?: string | undefined;
+    /*
+     * How many series the record stood for, when it stood for many
+     * (MonitorSeriesRollup): it resolves once none of them satisfies it.
+     */
+    rolledUpSeriesCount?: number | undefined;
   }): string {
     const seriesSummary: string = SeriesLabelDisplay.buildInlineSummary(
       input.seriesLabels,
@@ -58,6 +63,10 @@ export default class PerSeriesResolutionRootCause {
     const criteria: MarkdownText = criteriaName
       ? mdText`criteria "${criteriaName}"`
       : mdText`the criteria that raised it`;
+
+    if (input.rolledUpSeriesCount !== undefined) {
+      return mdText`None of the ${input.rolledUpSeriesCount} series it stood for satisfies ${criteria} any more.`.toString();
+    }
 
     return mdText`${series} no longer satisfies ${criteria}.`.toString();
   }

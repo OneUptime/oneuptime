@@ -812,6 +812,12 @@ services:
     restart: always
     stop_grace_period: 30s
     network_mode: host
+    # All the memory the probe may take: its Node.js process and its
+    # synthetic checks' browsers, which it fits to this limit. On a server
+    # under 16 GB npm start sets 2048m, room for one check at a time of up to
+    # 1.5 GiB (Scripts/Install/MemoryBudget.js, #12514). 0, when empty: no
+    # limit.
+    mem_limit: ${GLOBAL_PROBE_1_MEMORY_LIMIT:-0}
     # A /dev/shm larger than Docker's 64MB default. The synthetic runtime's
     # browsers do not use it: Playwright starts Chromium with
     # --disable-dev-shm-usage, so Chromium keeps its shared memory in the

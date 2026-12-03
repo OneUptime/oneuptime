@@ -265,6 +265,8 @@ The side-menu item carries a red count badge using the same query, so the badge 
 
 The practical consequence: a custom state you add above the resolved state keeps incidents in this list — "Mitigated" is not "done" — and one you place after it takes them off, as the resolved state does. Alerts and episodes follow the same rule with their own states, and the side-menu counts, reminders, status pages and the mobile app all read it.
 
+**All Projects**, at the top of this list when you belong to more than one project, opens it for every project you belong to at once, with each incident's project beside it. The notification bell, and **Active Incidents** in the command palette, open it too. Each project's incidents follow its own states, each incident opens in its own project, and you see what you could see in that project: nothing from a project where your role cannot read incidents, or that requires single sign-on until you sign in with it, and a private incident only if you, or a team you are on, own it. **Not acknowledged** narrows the list to the incidents still in their project's created state. The bell counts those, and opens the list on them.
+
 ## Telling status page subscribers about a state change
 
 A state change can notify your status page subscribers, but it goes through several gates. Understanding them saves a lot of "why didn't anyone get notified" debugging.

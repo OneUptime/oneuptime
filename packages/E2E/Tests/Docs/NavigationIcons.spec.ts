@@ -113,9 +113,9 @@ async function expectNavigation(page: Page, nav: Locator): Promise<string[]> {
       });
     });
 
-  const navigationCount: number = await page.locator("[data-docs-nav]").count();
-  expect(navigationCount).toBe(2);
-  expect(targets).toHaveLength(groupCount * navigationCount);
+  // One navigation: the drawer shows the sidebar's own while it is open (#12600).
+  await expect(page.locator("[data-docs-nav]")).toHaveCount(1);
+  expect(targets).toHaveLength(groupCount);
   for (const target of targets) {
     expect(target.controls, target.title).toBeTruthy();
     expect(target.matchingLists, target.title).toBe(1);
@@ -190,7 +190,8 @@ test.describe("Docs: category icons", () => {
         const nav: Locator = mobile ? drawerNav : sidebar;
         const shapes: string[] = await expectNavigation(page, nav);
         expect(shapes).toEqual(englishShapes);
-        expect(await iconShapes(mobile ? sidebar : drawerNav)).toEqual(shapes);
+        // The page's one navigation is where the reader is looking, and only there.
+        await expect(mobile ? sidebar : drawerNav).toHaveCount(0);
 
         await expect(
           nav.getByRole("button", {
@@ -242,6 +243,19 @@ test.describe("Docs: category icons", () => {
             "false",
           );
           await expect(openNavigation).toBeFocused();
+          /*
+           * Closed, the drawer hands the navigation back to the sidebar,
+           * groups as they were. A phone does not show the sidebar, so its
+           * buttons are found hidden.
+           */
+          await expect(drawerNav).toHaveCount(0);
+          await expect(
+            sidebar.getByRole("button", {
+              name: locale.navGroups["Self Hosted"]!,
+              exact: true,
+              includeHidden: true,
+            }),
+          ).toHaveAttribute("aria-expanded", "true");
         } else {
           // 3-state theme toggle cycles system -> light -> dark.
           const toggleTheme: Locator = page.getByRole("button", {

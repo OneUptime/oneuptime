@@ -249,6 +249,7 @@ import DefaultAttributeKeysToMapKeys from "./DefaultAttributeKeysToMapKeys";
 import AddIconsToNetworkDeviceRoles from "./AddIconsToNetworkDeviceRoles";
 import DropTraceByIdAndExceptionGroupProjections from "./DropTraceByIdAndExceptionGroupProjections";
 import TightenRumSessionIdBloomFilter from "./TightenRumSessionIdBloomFilter";
+import LetLightweightDeletesRebuildProjections from "./LetLightweightDeletesRebuildProjections";
 
 // This is the order in which the migrations will be run. Add new migrations to the end of the array.
 
@@ -1974,6 +1975,14 @@ const DataMigrations: Array<DataMigrationBase> = [
    * data. Idempotent. Before the two slots kept last.
    */
   new DropTraceByIdAndExceptionGroupProjections(),
+  /*
+   * Lets a lightweight DELETE delete rows from the tables with projections
+   * (#12235): lightweight_mutation_projection_mode = 'rebuild' on the log,
+   * span, product analytics event and security event tables, ON CLUSTER,
+   * where the server has the setting (24.8 has not). Metadata only;
+   * idempotent. Before the two slots kept last.
+   */
+  new LetLightweightDeletesRebuildProjections(),
   /*
    * Names the account whose sign-in read each incident call transcript an
    * earlier release read from Zoom, Google Meet or Microsoft Teams

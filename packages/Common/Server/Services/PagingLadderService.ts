@@ -403,7 +403,8 @@ export class PagingLadderService extends BaseService {
    * is still refused - the policy off (always, on OneUptime Cloud), or the
    * number added by its owner: a step naming it would never be sent. When
    * its owner verifies it later, it is the same row, so every step naming
-   * it stays as it is.
+   * it stays as it is. Until then it carries isUsableUnverified, so what
+   * says what a ladder does - Ask AI's set_how_to_reach_me - can say so.
    */
   @CaptureSpan()
   public async getUsableMethods(data: {
@@ -465,7 +466,14 @@ export class PagingLadderService extends BaseService {
               const id: string = readPagingId(row.id);
 
               if (id) {
-                methods.push({ methodColumn: table.column, methodId: id });
+                methods.push({
+                  methodColumn: table.column,
+                  methodId: id,
+                  // Paged before it is verified: said so wherever it is used.
+                  ...(isReadWhole && phone.isVerified !== true
+                    ? { isUsableUnverified: true }
+                    : {}),
+                });
               }
             }
 

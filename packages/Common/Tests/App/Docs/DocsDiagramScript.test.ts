@@ -5,8 +5,8 @@ import { DOMWindow, JSDOM, VirtualConsole } from "jsdom";
 import path from "path";
 
 /*
- * The docs' diagram script - the <script type="module"> in
- * App/FeatureSet/Docs/Views/Partials/Head.ejs - run in jsdom against a
+ * The docs' diagram script - App/FeatureSet/Docs/Static/js/diagrams.js, the
+ * module the docs' head links (#12600) - run in jsdom against a
  * stand-in for mermaid. jsdom lays nothing out, so mermaid itself cannot
  * draw here; the offline Playwright suite (E2E/Diagrams) draws with the real
  * one. This pins what the page does around it: where mermaid draws, what a
@@ -30,6 +30,15 @@ const HEAD_TEMPLATE: string = path.join(
   "Partials",
   "Head.ejs",
 );
+const DIAGRAM_SCRIPT: string = path.join(
+  DOCS_ROOT,
+  "Static",
+  "js",
+  "diagrams.js",
+);
+// How the head links it: a module, by its content's address where the server gives one.
+const DIAGRAM_MODULE_TAG: RegExp =
+  /<script type="module" src="\/docs\/static\/js\/diagrams\.js(?:\?v=[0-9a-f]{12})?"><\/script>/g;
 const MERMAID_IMPORT: string =
   "await import('/oneuptime-assets/mermaid/mermaid.mjs')";
 const NOTE_META: RegExp =
@@ -40,7 +49,7 @@ const SEQUENCE: string = "sequenceDiagram\n  Alice->>Bob: Hello Bob";
 // Does not parse.
 const BROKEN: string = "graph LR\n  A -->";
 const ENGLISH_NOTE: string = "This diagram could not be drawn.";
-// How the docs lay out a sequence diagram (Head.ejs).
+// How the docs lay out a sequence diagram (diagrams.js).
 const SEQUENCE_LAYOUT: {
   diagramMarginX: number;
   actorMargin: number;
@@ -78,22 +87,14 @@ const renderHead: (lang: string) => string = (lang: string): string => {
 };
 
 /*
- * The diagram module's code, with its import of the mermaid build pointed at
- * the stand-in, as the body of an async function: a module may await at its
- * top level, and the test waits for it to finish.
+ * The diagram module the head links, with its import of the mermaid build
+ * pointed at the stand-in, as the body of an async function: a module may
+ * await at its top level, and the test waits for it to finish.
  */
 const diagramScriptOf: (head: string) => string = (head: string): string => {
-  const modules: Array<string> = (
-    head.match(/<script type="module">[\s\S]*?<\/script>/g) || []
-  ).filter((script: string): boolean => {
-    return script.includes("/oneuptime-assets/mermaid/");
-  });
+  expect(head.match(DIAGRAM_MODULE_TAG) || []).toHaveLength(1);
 
-  expect(modules).toHaveLength(1);
-
-  const code: string = (modules[0] as string)
-    .replace(/^<script type="module">/, "")
-    .replace(/<\/script>$/, "");
+  const code: string = fs.readFileSync(DIAGRAM_SCRIPT, "utf8");
 
   expect(code).toContain(MERMAID_IMPORT);
 
@@ -183,7 +184,7 @@ interface OpenOptions {
 
 /*
  * The theme a draw is in. The docs draw on mermaid's "base" theme, in the
- * light or the dark of their own colours (Head.ejs).
+ * light or the dark of their own colours (diagrams.js).
  */
 const themeOf: (config: Record<string, unknown>) => string = (
   config: Record<string, unknown>,
@@ -333,7 +334,7 @@ const openDocsPage: (
         window.document.querySelectorAll<HTMLElement>(".docs-diagram__note"),
       );
     },
-    // What the docs' theme switch does (Docs/Views/Partials/Scripts.ejs).
+    // What the docs' theme switch does (Docs/Static/js/docs.js).
     switchTheme: (dark: boolean): void => {
       window.document.documentElement.classList.toggle("dark", dark);
       window.dispatchEvent(new window.Event("docs:themechange"));

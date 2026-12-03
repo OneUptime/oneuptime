@@ -28,11 +28,11 @@ import {
   bytesToReadable,
   evaluateInstanceHealthNotification,
   getErrorMessage,
-  getLatestInstanceHealthLog,
   InstanceHealthCheckResult,
   notApplicable,
   serializeForMetadata,
 } from "App/FeatureSet/Workers/Jobs/InstanceHealth/InstanceHealthNotification";
+import { getLatestInstanceHealthLog } from "Common/Server/Utils/InstanceHealth/InstanceCapacityReader";
 
 const JOB_NAME: string = "InstanceHealth:EvaluatePostgresHealth";
 const LEASE_KEY: string = "oneuptime:instance-health:postgres";

@@ -97,14 +97,18 @@ export default class MonitorRecordText {
   /*
    * A title as the record keeps it: as rendered, or - longer than
    * MaxRecordTitleLength - cut to it, ending in "...", never between the two
-   * halves of a character outside the basic plane, such as an emoji.
+   * halves of a character outside the basic plane, such as an emoji. Cut to
+   * `maxLength` instead when something is to follow it (MonitorSeriesRollup).
    */
-  public static toKeptTitle(title: string): string {
-    if (title.length <= MaxRecordTitleLength) {
+  public static toKeptTitle(
+    title: string,
+    maxLength: number = MaxRecordTitleLength,
+  ): string {
+    if (title.length <= maxLength) {
       return title;
     }
 
-    let end: number = MaxRecordTitleLength - TitleEllipsis.length;
+    let end: number = maxLength - TitleEllipsis.length;
     const lastCharCode: number = title.charCodeAt(end - 1);
 
     if (lastCharCode >= 0xd800 && lastCharCode <= 0xdbff) {

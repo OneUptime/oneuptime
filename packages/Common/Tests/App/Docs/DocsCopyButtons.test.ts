@@ -4,11 +4,13 @@ import fs from "fs";
 import { DOMWindow, JSDOM, VirtualConsole } from "jsdom";
 import path from "path";
 import Markdown, { MarkdownContentType } from "../../../Server/Types/Markdown";
+import { withPageScriptInline } from "./DocsPageScript";
 
 /*
  * The docs' copy buttons - Copy on every code block, Copy page at the top of
- * a page - run in jsdom from the real page script (Views/Partials/
- * Scripts.ejs), over a code block as the docs' Markdown renderer writes it.
+ * a page - run in jsdom from the real page script (Static/js/docs.js, after
+ * the strings Views/Partials/Scripts.ejs gives it), over a code block as the
+ * docs' Markdown renderer writes it.
  *
  * Issue #5132's class of bug, on the docs a self-hosted install serves: on a
  * docs page served over plain http there is no navigator.clipboard, and a
@@ -57,19 +59,20 @@ function uiString(lang: string, name: string): string {
 function renderScripts(lang: string): string {
   const strings: LocaleStrings = stringsIn(lang);
 
-  return ejs.render(
-    fs.readFileSync(SCRIPTS_TEMPLATE, "utf8"),
-    {
-      t: (key: string): string => {
-        const [section, name] = key.split(".");
-        const value: unknown =
-          section && name ? strings[section]?.[name] : undefined;
-        return typeof value === "string" ? value : key;
+  return withPageScriptInline(
+    ejs.render(
+      fs.readFileSync(SCRIPTS_TEMPLATE, "utf8"),
+      {
+        t: (key: string): string => {
+          const [section, name] = key.split(".");
+          const value: unknown =
+            section && name ? strings[section]?.[name] : undefined;
+          return typeof value === "string" ? value : key;
+        },
+        lang,
       },
-      nav: [],
-      lang,
-    },
-    { filename: SCRIPTS_TEMPLATE },
+      { filename: SCRIPTS_TEMPLATE },
+    ),
   );
 }
 

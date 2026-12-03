@@ -111,6 +111,8 @@ const COUNTERS_NOT_KEYED_ON_A_CLIENT: Record<string, string> = {
     "the generation of a project's shared answer to whether it may incur usage charges, moved on when its payment setup changes: a project's, never a client's",
   "packages/Common/Server/Utils/Telemetry/ProbeReadAgentData.ts":
     "datapoints left out per probe-read resource and day when reporting partial reads",
+  "packages/Common/Server/Utils/Probe/ProbeDevicePollRate.ts":
+    "network devices a probe claims to poll per minute, every copy of it together, for what a behind probe's page says to set (#11880): what a probe polls, never who sent it",
   "packages/Common/Server/Utils/TelemetryUsage/TelemetryUsageIngestTracker.ts":
     "ingested telemetry rows and bytes per signal, project, UTC day and entity (#11741)",
 };

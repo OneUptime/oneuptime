@@ -241,7 +241,7 @@ describe("Get Started with Security", () => {
 
   it("turns on your logs, the recommended rules and Enrich New Cases in one click", () => {
     const api: string = flat(
-      source(`${DASHBOARD}/Components/SecurityCase/SecurityCaseApi.ts`),
+      source(`${DASHBOARD}/Components/SecurityOverview/SecuritySetupApi.ts`),
     );
 
     expect(api).toContain("logs: options.logs !== false,");

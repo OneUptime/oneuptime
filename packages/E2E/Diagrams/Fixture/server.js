@@ -6,8 +6,9 @@
  *               frontends' own esbuild config - and so with mermaid built
  *               from its ES module source (Common/UI/esbuild-mermaid.js).
  *   /docs       the docs' real <head> (App/FeatureSet/Docs/Views/Partials/
- *               Head.ejs, rendered with ejs) above diagrams written the way
- *               the docs' Markdown renderer writes them.
+ *               Head.ejs, rendered with ejs, and the diagram script it links
+ *               from /docs/static/js) above diagrams written the way the
+ *               docs' Markdown renderer writes them.
  *   /blog       a post body under the blog's real scripts and stylesheet,
  *               taken out of Home/Views/Blog/Post.ejs.
  *

@@ -33,12 +33,26 @@ const { listed, gigabytes } = require("./StartOutput");
  * chart's small profile gives them; the probe's checks run their browsers
  * outside its heap, which takes less than the chart's on a small server.
  *
- * Every limit is one a service keeps to by itself, with no container memory
- * limit for the kernel to enforce: V8 collects harder near its heap ceiling
- * (NODE_MAX_HEAP_MB, which the images' start scripts read), ClickHouse
- * refuses a query that would take it past max_server_memory_usage, and
- * Valkey refuses a write past its maxmemory, which the app answers with an
- * error the sender retries.
+ * Every limit but probe-1's is one a service keeps to by itself, with no
+ * container memory limit for the kernel to enforce: V8 collects harder near
+ * its heap ceiling (NODE_MAX_HEAP_MB, which the images' start scripts read),
+ * ClickHouse refuses a query that would take it past
+ * max_server_memory_usage, and Valkey refuses a write past its maxmemory,
+ * which the app answers with an error the sender retries.
+ *
+ * probe-1 gets a container memory limit as well, GLOBAL_PROBE_1_MEMORY_LIMIT
+ * (#12514). Its synthetic checks run browsers beside its heap, usually 600
+ * to 900 MiB each, and with no limit it ran up to 4 at once of up to 1.5 GiB
+ * each, beside the limits sized here. Under a limit the probe fits them to
+ * it (packages/Probe/Utils/Monitors/SyntheticRuntime/SyntheticMemoryBudget.ts):
+ * 2048m holds the probe and one check of up to 1.5 GiB, which it then runs
+ * one at a time. That limit is not counted in what the limits come to: a
+ * check holds its browser only while it runs, and counted, the 2048m would
+ * take an 8 GB server's limits past its memory. The probe keeps the two
+ * synthetic settings where config.env sets them, and a config.env from
+ * release 18.3.0 or earlier sets them to 4 and 1610612736, four checks at
+ * once that 2048m cannot hold: while either is set, probe-1 is given no
+ * limit, and npm start says to empty them.
  *
  * docker-compose.low-ram.yml gives every container a memory limit of its own
  * and sizes each service inside it, so with that override nothing is sized
@@ -94,12 +108,25 @@ const RUNNER_REPLICAS_SETTING = "GLOBAL_RUNNER_REPLICAS";
 const POSTGRES_SHARED_BUFFERS_SETTING = "POSTGRES_SHARED_BUFFERS";
 // PostgreSQL's shared buffers when POSTGRES_SHARED_BUFFERS is empty.
 const UNSET_POSTGRES_SHARED_BUFFERS_MB = 256;
+const PROBE_1_LIMIT_SETTING = "GLOBAL_PROBE_1_MEMORY_LIMIT";
+/*
+ * How many synthetic checks probe-1 runs at once, and the most memory each
+ * may hold. The probe fits one that is empty to its memory limit, and keeps
+ * one that is set.
+ */
+const PROBE_1_SYNTHETIC_SETTINGS = [
+  "GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY",
+  "GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES",
+];
 
 /*
  * The limits `npm start` sizes: each a share of Docker's memory (one
  * `divisor`th of it), at least `minimumMb`, written as the service reads it
- * (`unit`): a heap in MB, ClickHouse's in bytes, Valkey's as "<n>mb".
- * `unsetMb` is what the service takes with the setting empty.
+ * (`unit`): a heap in MB, ClickHouse's in bytes, Valkey's as "<n>mb", a
+ * container's as Compose's "<n>m". `unsetMb` is what the service takes with
+ * the setting empty. One with no `divisor` is `minimumMb` on every server;
+ * one not `counted` is left out of what the limits come to; and one is not
+ * sized while config.env sets any of its `heldBy`.
  *
  * On an 8 GB server (8.1 GB to Docker): the app's heap 1920 MB, ClickHouse
  * 2560 MiB, Valkey 448 MB, the probe's heap 448 MB, the ingress sidecar's
@@ -138,6 +165,24 @@ const BUDGETS = [
     minimumMb: 384,
     unit: "megabytes",
     unsetMb: UNSET_HEAP_MB,
+  },
+  {
+    setting: PROBE_1_LIMIT_SETTING,
+    /*
+     * On every server: room for the 384 MiB the probe keeps for itself and
+     * one synthetic check of up to 1.5 GiB, the most a check may take on a
+     * probe with no limit, in whole GiB as the probe asks for it
+     * (SyntheticMemoryBudget's memoryForChecks) and as the Helm chart's
+     * small profile gives a probe. So each check gets the memory it got
+     * before, and they run one at a time.
+     */
+    divisor: null,
+    minimumMb: 2048,
+    unit: "container",
+    // No limit.
+    unsetMb: null,
+    counted: false,
+    heldBy: PROBE_1_SYNTHETIC_SETTINGS,
   },
   {
     setting: "INGRESS_NODE_MAX_HEAP_MB",
@@ -204,6 +249,10 @@ const usesLowRamOverride = (composeFile, separator) => {
 
 // The limit `budget` gets on a server with `memoryBytes`, in MB.
 const sizedMbOf = (budget, memoryBytes) => {
+  if (!budget.divisor) {
+    return budget.minimumMb;
+  }
+
   const share =
     Math.floor(memoryBytes / MEBIBYTE / budget.divisor / STEP_MB) * STEP_MB;
 
@@ -218,6 +267,10 @@ const writtenValueOf = (budget, megabytes) => {
 
   if (budget.unit === "valkey") {
     return `${megabytes}mb`;
+  }
+
+  if (budget.unit === "container") {
+    return `${megabytes}m`;
   }
 
   return String(megabytes);
@@ -257,6 +310,20 @@ const VALKEY_UNITS = {
 };
 
 /*
+ * A container's limit as Compose reads mem_limit: a number with a b, k, m,
+ * g or t, each a power of 1024, and an i or a b after it or not ("2048m",
+ * "2g", "2GiB").
+ */
+const CONTAINER_LIMIT = /^(\d+(?:\.\d+)?) ?([kmgt])?i?b?$/;
+const CONTAINER_UNITS = {
+  "": 1,
+  k: 1024,
+  m: MEBIBYTE,
+  g: 1024 * MEBIBYTE,
+  t: 1024 * 1024 * MEBIBYTE,
+};
+
+/*
  * Pure: a limit as config.env writes it, in MB, read as the service reads
  * it, or null when it is empty or the service would not read it as a size.
  */
@@ -277,6 +344,14 @@ const megabytesOf = (budget, value) => {
 
   if (budget.unit === "bytes") {
     return /^\d+$/.test(text) ? Number(text) / MEBIBYTE : null;
+  }
+
+  if (budget.unit === "container") {
+    const limit = CONTAINER_LIMIT.exec(text);
+
+    return limit
+      ? (Number(limit[1]) * CONTAINER_UNITS[limit[2] || ""]) / MEBIBYTE
+      : null;
   }
 
   const match = /^(\d+)([a-z]*)$/.exec(text);
@@ -318,13 +393,18 @@ const sharedBuffersMbOf = (value) => {
  * each Node.js heap as the images take it (the global Runner's once per
  * replica), ClickHouse's limit (the smaller of
  * CLICKHOUSE_MAX_SERVER_MEMORY_USAGE and its ratio of the memory), Valkey's,
- * and PostgreSQL's shared buffers.
+ * and PostgreSQL's shared buffers. Not probe-1's container limit, whose
+ * synthetic checks hold their browsers only while they run.
  */
 const limitsTotalMb = (settings, memoryBytes) => {
   const memoryMb = memoryBytes / MEBIBYTE;
   let total = sharedBuffersMbOf(settings.get(POSTGRES_SHARED_BUFFERS_SETTING));
 
   for (const budget of BUDGETS) {
+    if (budget.counted === false) {
+      continue;
+    }
+
     const configured = megabytesOf(budget, settings.get(budget.setting));
 
     if (budget.setting === CLICKHOUSE_SETTING) {
@@ -361,24 +441,29 @@ const limitsTotalMb = (settings, memoryBytes) => {
 /*
  * Pure: config.env's contents in, with every limit it has none of sized
  * for `memoryBytes` (an empty line of the setting given the value, a
- * missing one added at the end), and what was sized and what was kept.
- * Every other line - comments, quotes, `export`, line endings - comes back
- * as it was, so a second run changes nothing.
+ * missing one added at the end), and what was sized, what was kept, and
+ * what was held back by a setting of its `heldBy` (each with those settings
+ * as `by`). Every other line - comments, quotes, `export`, line endings -
+ * comes back as it was, so a second run changes nothing.
  */
 const sizeMemoryBudget = (contents, memoryBytes) => {
   const budget = budgetFor(memoryBytes);
 
   if (budget.length === 0) {
-    return { contents: contents, sized: [], kept: [] };
+    return { contents: contents, sized: [], kept: [], held: [] };
   }
 
   const settings = readSettings(contents);
   const toSize = {};
   const sized = [];
   const kept = [];
+  const held = [];
 
   for (const limit of budget) {
     const value = settings.get(limit.setting);
+    const by = (budgetOf(limit.setting).heldBy || []).filter((setting) => {
+      return settings.get(setting);
+    });
 
     if (value) {
       kept.push({
@@ -388,6 +473,14 @@ const sizeMemoryBudget = (contents, memoryBytes) => {
         sizedValue: limit.value,
         sizedMegabytes: limit.megabytes,
       });
+    } else if (by.length > 0) {
+      held.push({
+        setting: limit.setting,
+        value: limit.value,
+        by: by.map((setting) => {
+          return { setting: setting, value: settings.get(setting) };
+        }),
+      });
     } else {
       toSize[limit.setting] = limit.value;
       sized.push({ setting: limit.setting, value: limit.value });
@@ -395,7 +488,7 @@ const sizeMemoryBudget = (contents, memoryBytes) => {
   }
 
   if (sized.length === 0) {
-    return { contents: contents, sized: sized, kept: kept };
+    return { contents: contents, sized: sized, kept: kept, held: held };
   }
 
   const written = {};
@@ -436,18 +529,35 @@ const sizeMemoryBudget = (contents, memoryBytes) => {
     }
   }
 
-  return { contents: sizedContents, sized: sized, kept: kept };
+  return { contents: sizedContents, sized: sized, kept: kept, held: held };
+};
+
+/*
+ * Pure: what to add where npm start says what the limits come to, when
+ * probe-1 has a container limit of its own, which they leave out.
+ */
+const uncountedOf = (settings) => {
+  const probeLimit = megabytesOf(
+    budgetOf(PROBE_1_LIMIT_SETTING),
+    settings.get(PROBE_1_LIMIT_SETTING),
+  );
+
+  return probeLimit
+    ? ", not counting probe-1's synthetic checks, which its own limit holds"
+    : "";
 };
 
 /*
  * Pure: what `npm start` says about the limits, a line each: what it sized,
- * and - when `reportTotal` - what the limits come to, and whether that is
- * more than most of the memory. `settings` are config.env's, after sizing.
+ * - when `reportTotal` - what the limits come to, and whether that is more
+ * than most of the memory, and what it held back and why. `settings` are
+ * config.env's, after sizing.
  */
 const budgetFindings = (options) => {
   const memoryBytes = options.memoryBytes;
   const sized = options.sized || [];
   const kept = options.kept || [];
+  const held = options.held || [];
   const findings = [];
 
   if (!isSized(memoryBytes)) {
@@ -457,6 +567,7 @@ const budgetFindings = (options) => {
   const totalBytes = limitsTotalMb(options.settings, memoryBytes) * MEBIBYTE;
   const share = Math.round((totalBytes / memoryBytes) * 100);
   const memory = gigabytes(memoryBytes);
+  const uncounted = uncountedOf(options.settings);
   const overBudget =
     options.reportTotal && totalBytes > memoryBytes * MOST_OF_THE_MEMORY;
 
@@ -471,7 +582,7 @@ const budgetFindings = (options) => {
           }),
         )}.` +
         (options.reportTotal && !overBudget
-          ? ` With PostgreSQL's shared buffers, the limits come to ${gigabytes(totalBytes)}, ${share}% of it.`
+          ? ` With PostgreSQL's shared buffers, the limits come to ${gigabytes(totalBytes)}, ${share}% of it${uncounted}.`
           : "") +
         " npm start keeps a value you set there; empty one to have it sized again.",
     });
@@ -482,7 +593,9 @@ const budgetFindings = (options) => {
     const above = kept
       .filter((entry) => {
         return (
-          entry.megabytes !== null && entry.megabytes > entry.sizedMegabytes
+          budgetOf(entry.setting).counted !== false &&
+          entry.megabytes !== null &&
+          entry.megabytes > entry.sizedMegabytes
         );
       })
       .sort((a, b) => {
@@ -507,8 +620,25 @@ const budgetFindings = (options) => {
     findings.push({
       level: "warn",
       message:
-        `The memory limits in config.env come to ${gigabytes(totalBytes)}, ${share}% of the ${memory} Docker has, ` +
+        `The memory limits in config.env come to ${gigabytes(totalBytes)}, ${share}% of the ${memory} Docker has${uncounted}, ` +
         `so a busy moment can still run the server out of memory. ${fix}`,
+    });
+  }
+
+  // probe-1's limit, held back by a synthetic setting config.env sets.
+  for (const entry of held) {
+    const one = entry.by.length === 1;
+
+    findings.push({
+      level: "warn",
+      message:
+        "probe-1 has no memory limit, so its synthetic checks have only the server's memory to hold them. " +
+        `config.env sets ${listed(
+          entry.by.map((setting) => {
+            return `${setting.setting}=${setting.value}`;
+          }),
+        )}, which the probe keeps whatever its limit is, so npm start does not give it ${entry.setting}=${entry.value}, which holds one check at a time. ` +
+        `Empty ${one ? "it" : "them"} there, and npm start sets that limit and the probe fits its checks to it.`,
     });
   }
 
@@ -561,6 +691,7 @@ const applyMemoryBudget = (options) => {
       memoryBytes: options.memoryBytes,
       sized: result.sized,
       kept: result.kept,
+      held: result.held,
       settings: readSettings(result.contents),
       reportTotal: options.reportTotal,
     }),

@@ -11,13 +11,20 @@ import path from "path";
  * A docs diagram that cannot be drawn - it does not parse, or this server has
  * no mermaid build - keeps its source, under a short note saying so. The note
  * is in the reader's language: Head.ejs writes it into a meta tag, and the
- * page's diagram script reads it from there (a module script cannot read
+ * page's diagram script (Static/js/diagrams.js) reads it from there (a module script cannot read
  * anything from its own tag). How the page behaves is checked in a browser,
  * in packages/E2E/Diagrams.
  */
 
 const DOCS_ROOT: string = path.resolve(__dirname, "../../../FeatureSet/Docs");
 const HEAD: string = path.join(DOCS_ROOT, "Views", "Partials", "Head.ejs");
+// The diagram script the head links (#12600).
+const DIAGRAM_SCRIPT: string = path.join(
+  DOCS_ROOT,
+  "Static",
+  "js",
+  "diagrams.js",
+);
 const KEY: string = "diagramNotDrawn";
 const ENGLISH: string = "This diagram could not be drawn.";
 
@@ -75,9 +82,9 @@ describe("the note on a docs diagram that cannot be drawn", () => {
   });
 
   it("is read from that meta tag by the diagram script, with English to fall back on", () => {
-    const head: string = fs.readFileSync(HEAD, "utf8");
+    const script: string = fs.readFileSync(DIAGRAM_SCRIPT, "utf8");
 
-    expect(head).toContain('meta[name="oneuptime-docs-diagram-not-drawn"]');
-    expect(head).toContain(JSON.stringify(ENGLISH).slice(1, -1));
+    expect(script).toContain('meta[name="oneuptime-docs-diagram-not-drawn"]');
+    expect(script).toContain(JSON.stringify(ENGLISH).slice(1, -1));
   });
 });

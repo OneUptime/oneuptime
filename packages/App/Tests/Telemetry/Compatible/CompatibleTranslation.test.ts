@@ -1,6 +1,11 @@
+import path from "path";
+import protobuf from "protobufjs";
 import v8 from "v8";
 import zlib from "zlib";
 import { describe, expect, test } from "@jest/globals";
+import BadRequestException from "Common/Types/Exception/BadRequestException";
+import Exception from "Common/Types/Exception/Exception";
+import PayloadTooLargeException from "Common/Types/Exception/PayloadTooLargeException";
 import { JSONObject } from "Common/Types/JSON";
 import { COMPATIBLE_JSON_MAX_VALUES } from "Common/Types/Telemetry/CompatibleIngest";
 import { binaryToBase64Replacer } from "../../../FeatureSet/Telemetry/Utils/BinaryToBase64Replacer";
@@ -22,6 +27,13 @@ import PrometheusRemoteWrite, {
   PrometheusRemoteWriteVersion,
   WriteRequestV1,
 } from "../../../FeatureSet/Telemetry/Utils/Compatible/PrometheusRemoteWrite";
+import PyroscopeProfiles, {
+  JFR_UNSUPPORTED_MESSAGE,
+  PYROSCOPE_TOO_LARGE_MESSAGE,
+  PyroscopeProfileError,
+  PyroscopeProfileTooLargeError,
+  PyroscopeUpload,
+} from "../../../FeatureSet/Telemetry/Utils/Compatible/PyroscopeProfiles";
 import { SentryEnvelopeError } from "../../../FeatureSet/Telemetry/Utils/Compatible/SentryEnvelope";
 import SplunkHec, {
   SplunkHecParseResult,
@@ -602,5 +614,383 @@ describe("translating: refused as the endpoints refuse", () => {
     expect((error as Error).message).toMatch(/Send fewer events a request\.$/);
     expect(parse).not.toHaveBeenCalled();
     parse.mockRestore();
+  });
+});
+
+/*
+ * Pyroscope's profiles (#12286): an upload or a push translated as
+ * PyroscopeIngestService translated it on the request thread, staged as the
+ * one profiles export request it queued, and its refusals sent back as the
+ * 400s and 413s it answered.
+ */
+describe("Pyroscope: translated as the endpoint translated it", () => {
+  const PPROF: protobuf.Type = protobuf
+    .loadSync(
+      path.resolve(
+        __dirname,
+        "../../../FeatureSet/Telemetry/ProtoFiles/pprof/profile.proto",
+      ),
+    )
+    .lookupType("perftools.profiles.Profile");
+
+  const PUSH: protobuf.Type = protobuf
+    .loadSync(
+      path.resolve(
+        __dirname,
+        "../../../FeatureSet/Telemetry/ProtoFiles/pyroscope/push.proto",
+      ),
+    )
+    .lookupType("push.v1.PushRequest");
+
+  // The endpoint's words for a body it cannot read, as it has always said them.
+  const NOT_A_PROFILE: string =
+    "Unable to parse profile payload. Send pprof (optionally gzipped) or folded/collapsed text (format=folded).";
+  const NOT_FOLDED: string =
+    'Request body is not valid folded/collapsed profile text. Expected UTF-8 lines of "frame;frame;frame <value>".';
+
+  // 2026-09-24T00:00:00Z and 15 seconds later.
+  const FROM: string = "1790208000000000000";
+  const UNTIL: string = "1790208015000000000";
+
+  // Two CPU samples, one carrying a span, captured in the window above.
+  const pprof: () => Buffer = (): Buffer => {
+    return Buffer.from(
+      PPROF.encode(
+        PPROF.fromObject({
+          sampleType: [{ type: 1, unit: 2 }],
+          sample: [
+            { locationId: [1, 2], value: [10_000_000] },
+            {
+              locationId: [2],
+              value: [20_000_000],
+              label: [{ key: 5, str: 6 }],
+            },
+          ],
+          location: [
+            { id: 1, line: [{ functionId: 1, line: 12 }] },
+            { id: 2, line: [{ functionId: 2, line: 30 }] },
+          ],
+          function: [
+            { id: 1, name: 3, filename: 7 },
+            { id: 2, name: 4, filename: 7 },
+          ],
+          stringTable: [
+            "",
+            "cpu",
+            "nanoseconds",
+            "checkout.Pay",
+            "main",
+            "span_id",
+            "00f067aa0ba902b7",
+            "main.go",
+          ],
+          timeNanos: FROM,
+          durationNanos: "15000000000",
+          period: 10_000_000,
+          periodType: { type: 1, unit: 2 },
+        }),
+      ).finish(),
+    );
+  };
+
+  const pushOf: (samples: Array<Buffer>) => Buffer = (
+    samples: Array<Buffer>,
+  ): Buffer => {
+    return Buffer.from(
+      PUSH.encode(
+        PUSH.fromObject({
+          series: samples.length
+            ? [
+                {
+                  labels: [
+                    { name: "__name__", value: "process_cpu" },
+                    { name: "service_name", value: "checkout" },
+                  ],
+                  samples: samples.map((sample: Buffer) => {
+                    return { rawProfile: sample };
+                  }),
+                },
+              ]
+            : [],
+        }),
+      ).finish(),
+    );
+  };
+
+  const upload: (
+    format?: string,
+  ) => CompatibleTranslationTask & PyroscopeUpload = (
+    format?: string,
+  ): CompatibleTranslationTask & PyroscopeUpload => {
+    return {
+      kind: CompatibleTranslationKind.PyroscopeUpload,
+      encoding: "none",
+      format: format || "",
+      appName: "checkout",
+      fromUnixNano: FROM,
+      untilUnixNano: UNTIL,
+    };
+  };
+
+  // A profile's id is random: the rest of the export request is compared.
+  const withoutProfileIds: (value: unknown) => unknown = (
+    value: unknown,
+  ): unknown => {
+    if (Array.isArray(value)) {
+      return value.map(withoutProfileIds);
+    }
+
+    if (value && typeof value === "object") {
+      const result: Record<string, unknown> = {};
+
+      for (const [key, item] of Object.entries(value)) {
+        result[key] = key === "profileId" ? "<id>" : withoutProfileIds(item);
+      }
+
+      return result;
+    }
+
+    return value;
+  };
+
+  const profilesOf: (json: string) => Array<JSONObject> = (
+    json: string,
+  ): Array<JSONObject> => {
+    return (JSON.parse(json) as JSONObject)[
+      "resourceProfiles"
+    ] as Array<JSONObject>;
+  };
+
+  test("an upload: the export request PyroscopeProfiles builds, staged zstd-coded and counted at its JSON", async () => {
+    const result: CompatibleTranslationResult =
+      await CompatibleTranslation.translate(
+        upload(),
+        zlib.gzipSync(pprof() as unknown as Uint8Array),
+      );
+
+    expect(result.signals).toHaveLength(1);
+
+    const staged: CompatibleStagedSignal = result.signals[0]!;
+    const json: string = await workerReads(staged);
+
+    expect(staged.signal).toBe("profiles");
+    expect(staged.encoding).toBe("zstd");
+    expect(staged.records).toBe(1);
+    expect(staged.jsonBytes).toBe(Buffer.byteLength(json));
+    // No size of the request's: each job is counted at its JSON, as before.
+    expect(result.ingestBytes).toEqual({});
+
+    // The very text the queue wrote for the object it was handed before.
+    expect(json).toBe(asQueuedBefore(JSON.parse(json)));
+    expect(withoutProfileIds(JSON.parse(json))).toEqual(
+      withoutProfileIds(
+        await PyroscopeProfiles.translateUpload(
+          upload(),
+          zlib.gzipSync(pprof() as unknown as Uint8Array),
+        ),
+      ),
+    );
+
+    const profile: JSONObject = (
+      (profilesOf(json)[0]!["scopeProfiles"] as Array<JSONObject>)[0]![
+        "profiles"
+      ] as Array<JSONObject>
+    )[0]!;
+
+    expect(profile["startTimeUnixNano"]).toBe(FROM);
+    expect(profile["endTimeUnixNano"]).toBe(UNTIL);
+    expect(
+      ((profile["profile"] as JSONObject)["linkTable"] as Array<JSONObject>)[1],
+    ).toEqual({ traceId: "", spanId: "00f067aa0ba902b7" });
+  });
+
+  test("folded text, named so or not, is converted as the endpoint converted it", async () => {
+    const folded: Buffer = Buffer.from("main;work;inner 12\nmain;idle 3\n");
+
+    for (const format of ["folded", ""]) {
+      const result: CompatibleTranslationResult =
+        await CompatibleTranslation.translate(upload(format), folded);
+
+      expect(result.signals).toHaveLength(1);
+      expect(
+        withoutProfileIds(JSON.parse(await workerReads(result.signals[0]!))),
+      ).toEqual(
+        withoutProfileIds(
+          await PyroscopeProfiles.translateUpload(upload(format), folded),
+        ),
+      );
+    }
+  });
+
+  test("a push: its samples' profiles in one export request, and nothing staged for a push of none", async () => {
+    const result: CompatibleTranslationResult =
+      await CompatibleTranslation.translate(
+        { kind: CompatibleTranslationKind.PyroscopePush, encoding: "none" },
+        pushOf([pprof(), zlib.gzipSync(pprof() as unknown as Uint8Array)]),
+      );
+
+    expect(result.signals).toHaveLength(1);
+    expect(result.signals[0]!.records).toBe(2);
+    expect(profilesOf(await workerReads(result.signals[0]!))).toHaveLength(2);
+
+    const none: CompatibleTranslationResult =
+      await CompatibleTranslation.translate(
+        { kind: CompatibleTranslationKind.PyroscopePush, encoding: "none" },
+        pushOf([]),
+      );
+
+    expect(none.signals).toEqual([]);
+  });
+
+  test.each<[string, () => CompatibleTranslationTask, () => Buffer, string]>([
+    [
+      "an upload that is neither pprof nor folded text: 400",
+      upload,
+      (): Buffer => {
+        return Buffer.from(JSON.stringify({ profile: "nothing" }));
+      },
+      NOT_A_PROFILE,
+    ],
+    [
+      "a JFR recording sent without format=jfr: 400",
+      upload,
+      (): Buffer => {
+        return Buffer.from("FLR\u0000\u0002\u0000\u0001", "latin1");
+      },
+      JFR_UNSUPPORTED_MESSAGE,
+    ],
+    [
+      "folded text that is not: 400",
+      (): CompatibleTranslationTask => {
+        return upload("folded");
+      },
+      (): Buffer => {
+        return Buffer.from("no value on this line\n");
+      },
+      NOT_FOLDED,
+    ],
+  ])(
+    "%s, in the endpoint's words",
+    async (
+      _name: string,
+      task: () => CompatibleTranslationTask,
+      body: () => Buffer,
+      message: string,
+    ) => {
+      const error: unknown = await failureOf(
+        CompatibleTranslation.translate(task(), body()),
+      );
+
+      expect(error).toBeInstanceOf(PyroscopeProfileError);
+      expect(error).toBeInstanceOf(BadRequestException);
+      expect((error as Exception).code).toBe(400);
+      expect((error as Error).message).toBe(message);
+    },
+  );
+
+  test("the pprof decode's own error goes with the 400, for the log", async () => {
+    const error: PyroscopeProfileError = (await failureOf(
+      CompatibleTranslation.translate(
+        upload(),
+        Buffer.from(JSON.stringify({ profile: "nothing" })),
+      ),
+    )) as PyroscopeProfileError;
+
+    expect(typeof error.detail).toBe("string");
+    expect(error.detail!.length).toBeGreaterThan(0);
+  });
+
+  test.each<[string, CompatibleTranslationTask, () => Buffer]>([
+    [
+      "an upload that inflates past 32 MiB",
+      {
+        kind: CompatibleTranslationKind.PyroscopeUpload,
+        encoding: "none",
+        format: "folded",
+        appName: "checkout",
+        fromUnixNano: null,
+        untilUnixNano: null,
+      },
+      (): Buffer => {
+        return zlib.gzipSync(
+          Buffer.alloc(32 * 1024 * 1024 + 1) as unknown as Uint8Array,
+        );
+      },
+    ],
+    [
+      "a push whose sample inflates past 32 MiB",
+      { kind: CompatibleTranslationKind.PyroscopePush, encoding: "none" },
+      (): Buffer => {
+        return pushOf([
+          zlib.gzipSync(
+            Buffer.alloc(32 * 1024 * 1024 + 1) as unknown as Uint8Array,
+          ),
+        ]);
+      },
+    ],
+  ])(
+    "%s: 413, saying nothing of how much",
+    async (
+      _name: string,
+      task: CompatibleTranslationTask,
+      body: () => Buffer,
+    ) => {
+      const error: unknown = await failureOf(
+        CompatibleTranslation.translate(task, body()),
+      );
+
+      expect(error).toBeInstanceOf(PyroscopeProfileTooLargeError);
+      expect(error).toBeInstanceOf(PayloadTooLargeException);
+      expect((error as Exception).code).toBe(413);
+      expect((error as Error).message).toBe(PYROSCOPE_TOO_LARGE_MESSAGE);
+    },
+  );
+
+  test("its refusals cross back from a thread as the classes answered 400 and 413", () => {
+    const crossed: (error: unknown) => Error = (error: unknown): Error => {
+      return CompatibleTranslation.reviveError(
+        v8.deserialize(
+          v8.serialize(CompatibleTranslation.describeError(error)),
+        ) as CompatibleTranslationFailure,
+      );
+    };
+
+    const notAProfile: PyroscopeProfileError = new PyroscopeProfileError(
+      NOT_A_PROFILE,
+      "index out of range: 3 + 9 > 10",
+    );
+    const revived: Error = crossed(notAProfile);
+
+    expect(revived).toBeInstanceOf(PyroscopeProfileError);
+    expect(revived).toBeInstanceOf(BadRequestException);
+    expect((revived as Exception).code).toBe(400);
+    expect(revived.name).toBe("PyroscopeProfileError");
+    expect(revived.message).toBe(NOT_A_PROFILE);
+    expect((revived as PyroscopeProfileError).detail).toBe(
+      "index out of range: 3 + 9 > 10",
+    );
+    expect(revived.stack).toBe(notAProfile.stack);
+
+    const tooLarge: PyroscopeProfileTooLargeError =
+      new PyroscopeProfileTooLargeError();
+    const revivedTooLarge: Error = crossed(tooLarge);
+
+    expect(revivedTooLarge).toBeInstanceOf(PyroscopeProfileTooLargeError);
+    expect(revivedTooLarge).toBeInstanceOf(PayloadTooLargeException);
+    expect((revivedTooLarge as Exception).code).toBe(413);
+    expect(revivedTooLarge.name).toBe("PyroscopeProfileTooLargeError");
+    expect(revivedTooLarge.message).toBe(PYROSCOPE_TOO_LARGE_MESSAGE);
+  });
+
+  test("a push that is not protobuf fails as the endpoint failed, with no 4xx of its own", async () => {
+    const error: unknown = await failureOf(
+      CompatibleTranslation.translate(
+        { kind: CompatibleTranslationKind.PyroscopePush, encoding: "none" },
+        Buffer.from([0x0a, 0xff, 0xff, 0xff, 0xff, 0x0f]),
+      ),
+    );
+
+    expect(error).toBeInstanceOf(Error);
+    expect(error).not.toBeInstanceOf(Exception);
   });
 });

@@ -6,7 +6,7 @@ import Text from "Common/Types/Text";
  *
  * Shared between the OTLP profiles path (OtelProfilesIngestService, where
  * these keys are the fallback when a sample carries no link-table entry)
- * and the Pyroscope path (PyroscopeIngestService, where labels are the
+ * and the Pyroscope path (PyroscopeProfiles, where labels are the
  * ONLY place an SDK can put trace context — pprof has no link table).
  * Keeping one key list is what guarantees a `trace_id` label means the
  * same thing regardless of which wire format delivered the profile.

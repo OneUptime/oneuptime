@@ -236,6 +236,12 @@ const PROBE_FAN_OUT_CONCURRENCY: number = 50;
  */
 export const MONITOR_STATUS_CHANGES_AT_ONCE: number = 8;
 
+/*
+ * How many deleted monitors one delete of their status page resources
+ * names (onBeforeDelete, #12198): one uuid[] parameter, however many.
+ */
+export const MONITORS_CLEANED_UP_PER_DELETE: number = 1000;
+
 export interface MonitorDestinationInfo {
   monitorDestination: string;
   requestType: string;
@@ -722,35 +728,46 @@ export class Service extends ProjectReferencesService<Model> {
     /*
      * The monitors the delete removes, and the delete held to them: only
      * their status page resources go and only their channels are archived.
+     * Read with the channels each posts to, so the monitors with none - most
+     * of them - are not read again to find that out (#12198).
      */
     const monitorsPendingDeletion: Array<Model> =
       await this.findRowsAndHoldDeleteToThem(deleteBy, {
         _id: true,
         projectId: true,
+        postUpdatesToWorkspaceChannels: true,
       });
+
+    const monitorIdsPendingDeletion: Array<ObjectID> = monitorsPendingDeletion
+      .map((monitor: Model) => {
+        return monitor.id;
+      })
+      .filter((id: ObjectID | null): id is ObjectID => {
+        return Boolean(id);
+      });
+
+    // All their status page resources, in one delete (#12198).
+    await this.deleteStatusPageResourcesOfMonitors(monitorIdsPendingDeletion);
 
     for (const monitor of monitorsPendingDeletion) {
       if (!monitor.id) {
         continue;
       }
 
-      // delete all the status page resources for this monitor.
-      await StatusPageResourceService.deleteBy({
-        query: {
-          monitorId: monitor.id,
-        },
-        limit: LIMIT_MAX,
-        skip: 0,
-        props: {
-          isRoot: true,
-        },
-      });
-
       const projectId: ObjectID | undefined = monitor.projectId as
         | ObjectID
         | undefined;
 
       if (!projectId) {
+        continue;
+      }
+
+      /*
+       * A monitor that posts to no channel has none to archive: the archive
+       * would read the monitor again for each workspace type to find that
+       * out (#12198).
+       */
+      if ((monitor.postUpdatesToWorkspaceChannels || []).length === 0) {
         continue;
       }
 
@@ -791,14 +808,6 @@ export class Service extends ProjectReferencesService<Model> {
      */
     let networkDeviceIdsToRefresh: Array<ObjectID> = [];
 
-    const monitorIdsPendingDeletion: Array<ObjectID> = monitorsPendingDeletion
-      .map((monitor: Model) => {
-        return monitor.id;
-      })
-      .filter((id: ObjectID | null): id is ObjectID => {
-        return Boolean(id);
-      });
-
     if (monitorIdsPendingDeletion.length > 0) {
       try {
         const boundDevices: Array<NetworkDevice> =
@@ -837,6 +846,46 @@ export class Service extends ProjectReferencesService<Model> {
         networkDeviceIdsToRefresh: networkDeviceIdsToRefresh,
       },
     };
+  }
+
+  /*
+   * Deletes the status page resources of the monitors a delete removes, as
+   * StatusPageResourceService deletes them: one delete for up to
+   * MONITORS_CLEANED_UP_PER_DELETE monitors, not one a monitor (#12198). A
+   * delete of 1,000 monitors - a network alert policy's, a device's - made
+   * 1,000 deletes, each reading its rows first. A delete that reaches
+   * LIMIT_MAX rows is made again until it removes fewer, so every resource
+   * goes, as each monitor's own delete took up to LIMIT_MAX.
+   */
+  private async deleteStatusPageResourcesOfMonitors(
+    monitorIds: Array<ObjectID>,
+  ): Promise<void> {
+    for (
+      let start: number = 0;
+      start < monitorIds.length;
+      start += MONITORS_CLEANED_UP_PER_DELETE
+    ) {
+      const chunk: Array<ObjectID> = monitorIds.slice(
+        start,
+        start + MONITORS_CLEANED_UP_PER_DELETE,
+      );
+
+      let deleted: number = 0;
+
+      do {
+        deleted = await StatusPageResourceService.deleteBy({
+          query: {
+            // One uuid[] parameter, not one parameter a monitor.
+            monitorId: QueryHelper.anyOfIds(chunk),
+          },
+          limit: LIMIT_MAX,
+          skip: 0,
+          props: {
+            isRoot: true,
+          },
+        });
+      } while (deleted >= LIMIT_MAX);
+    }
   }
 
   @CaptureSpan()

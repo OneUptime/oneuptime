@@ -9,12 +9,18 @@ import AlertStateService from "../../Services/AlertStateService";
 import IncidentService from "../../Services/IncidentService";
 import IncidentStateService from "../../Services/IncidentStateService";
 import QueryHelper from "../../Types/Database/QueryHelper";
+import MonitorSeriesRollup from "./MonitorSeriesRollup";
 
 // An alert or incident a monitor's criteria opened and that is still open.
 export interface OpenCriteriaRecord {
   createdCriteriaId: string | undefined;
   // Set on a per-series record, absent on one for the whole monitor.
   seriesFingerprint: string | undefined;
+  /*
+   * The series it stands for, when it stands for many (MonitorSeriesRollup):
+   * the criteria is in effect for each of them.
+   */
+  rolledUpSeriesFingerprints?: Array<string> | undefined;
 }
 
 /**
@@ -92,6 +98,12 @@ export default class CriteriaInEffect {
       }
 
       openSeries.add(record.seriesFingerprint || "");
+
+      for (const fingerprint of MonitorSeriesRollup.getRolledUpFingerprints(
+        record,
+      )) {
+        openSeries.add(fingerprint);
+      }
     }
 
     return openSeriesByCriteria;
@@ -174,6 +186,7 @@ export default class CriteriaInEffect {
               _id: true,
               createdCriteriaId: true,
               seriesFingerprint: true,
+              rolledUpSeriesFingerprints: true,
             },
             props: {
               isRoot: true,
@@ -196,6 +209,7 @@ export default class CriteriaInEffect {
               _id: true,
               createdCriteriaId: true,
               seriesFingerprint: true,
+              rolledUpSeriesFingerprints: true,
             },
             props: {
               isRoot: true,
@@ -209,6 +223,7 @@ export default class CriteriaInEffect {
         return {
           createdCriteriaId: record.createdCriteriaId?.toString() || undefined,
           seriesFingerprint: record.seriesFingerprint || undefined,
+          rolledUpSeriesFingerprints: record.rolledUpSeriesFingerprints,
         };
       },
     );

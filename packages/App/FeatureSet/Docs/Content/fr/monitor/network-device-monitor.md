@@ -202,7 +202,7 @@ Chaque endroit qui montre un équipement — la liste des appareils, la page App
 
 | Qualificatif | Affiché quand | Que faire |
 | --- | --- | --- |
-| **Obsolète** | Aucune interrogation n'a été tentée depuis bien plus que l'intervalle de l'équipement. | Vérifiez que la sonde de l'équipement est en ligne et suit le rythme de sa flotte. |
+| **Obsolète** | Aucune interrogation n'a été tentée depuis bien plus que l'intervalle de l'équipement. | Vérifiez que la sonde de l'équipement est en ligne et suit le rythme de sa flotte. Tant que sa sonde est en retard, les moniteurs de l'équipement gardent leur statut jusqu'à ce que son interrogation arrive. |
 | **Aucune sonde** | L'équipement est interrogé par sonde mais n'en a pas, ou son interrogation est désactivée. | Assignez une sonde qui peut le joindre ; rien ne l'interroge d'ici là. |
 | **Aucun moniteur** | L'équipement utilise le [remplacement par un moniteur lié](#le-remplacement-par-un-moniteur-lié) et rien n'est lié. | Liez un moniteur, ou repassez-le en interrogation par sonde. |
 | **SNMP failing** | Joignable par ping, mais le dernier parcours SNMP a échoué. | Vérifiez les identifiants, l'agent SNMP ou une ACL. |
@@ -301,7 +301,7 @@ L'interrogation se règle sur la page **Paramètres** de l'équipement, dans la 
 
 Tout ce qui suit **Walk Interfaces** demande des identifiants SNMP : sur un équipement seulement pingué, ces paramètres sont conservés mais n'ont aucun parcours auquel s'appliquer.
 
-Une sonde interroge jusqu'à `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` équipements à la fois, 25 par défaut, et en demande d'autres dès qu'elle a de la place, si bien que chaque équipement est interrogé à son intervalle, quelle que soit la taille du parc. La prochaine interrogation d'un équipement compte à partir d'une demi-minute avant la précédente, si bien que la sonde le trouve dû quand elle demande ce nombre de minutes plus tard, à quelque moment de la minute qu'elle demande. Quand plus d'équipements sont dus que la sonde ne peut en interroger, son **Statut** indique **En retard** et sa page affiche **Interrogations des équipements réseau** : [Une sonde est en retard](/docs/probe/custom-probe#une-sonde-est-en-retard) dit ce qui lui permet de rattraper son retard.
+Une sonde interroge jusqu'à `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` équipements à la fois, 25 par défaut, et en demande d'autres dès qu'elle a de la place, si bien que chaque équipement est interrogé à son intervalle, quelle que soit la taille du parc. La prochaine interrogation d'un équipement compte à partir d'une demi-minute avant la précédente, si bien que la sonde le trouve dû quand elle demande ce nombre de minutes plus tard, à quelque moment de la minute qu'elle demande. Quand plus d'équipements sont dus que la sonde ne peut en interroger, son **Statut** indique **En retard** et sa page affiche **Interrogations des équipements réseau** : [Une sonde est en retard](/docs/probe/custom-probe#une-sonde-est-en-retard) dit ce qui lui permet de rattraper son retard. La sonde interroge d'abord les équipements qui attendent depuis le plus longtemps, et un équipement qui attend son tour n'est pas déclaré hors ligne : ses moniteurs gardent leur statut jusqu'à ce que son interrogation arrive (voir [Un équipement à la fois](#un-équipement-à-la-fois)).
 
 ### Parcours des interfaces
 

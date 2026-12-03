@@ -2152,6 +2152,7 @@ describe("each service's memory limit, on a server with less than 16 GB", () => 
     "CLICKHOUSE_MAX_SERVER_MEMORY_USAGE=2684354560",
     "VALKEY_MAX_MEMORY=448mb",
     "GLOBAL_PROBE_1_NODE_MAX_HEAP_MB=448",
+    "GLOBAL_PROBE_1_MEMORY_LIMIT=2048m",
     "INGRESS_NODE_MAX_HEAP_MB=384",
     "GLOBAL_RUNNER_NODE_MAX_HEAP_MB=384",
   ];
@@ -2186,7 +2187,7 @@ describe("each service's memory limit, on a server with less than 16 GB", () => 
       "  ✓ Docker 29.8.1 with Docker Compose 5.5.1.",
       "  ✓ 8.1 GB of memory.",
       "  ✓ 120 GB free for Docker's images and data.",
-      "  ✓ Sized each service's memory limit to the 8.1 GB Docker has, in config.env: APP_NODE_MAX_HEAP_MB=1920, CLICKHOUSE_MAX_SERVER_MEMORY_USAGE=2684354560, VALKEY_MAX_MEMORY=448mb, GLOBAL_PROBE_1_NODE_MAX_HEAP_MB=448, INGRESS_NODE_MAX_HEAP_MB=384 and GLOBAL_RUNNER_NODE_MAX_HEAP_MB=384. With PostgreSQL's shared buffers, the limits come to 6.7 GB, 83% of it. npm start keeps a value you set there; empty one to have it sized again.",
+      "  ✓ Sized each service's memory limit to the 8.1 GB Docker has, in config.env: APP_NODE_MAX_HEAP_MB=1920, CLICKHOUSE_MAX_SERVER_MEMORY_USAGE=2684354560, VALKEY_MAX_MEMORY=448mb, GLOBAL_PROBE_1_NODE_MAX_HEAP_MB=448, GLOBAL_PROBE_1_MEMORY_LIMIT=2048m, INGRESS_NODE_MAX_HEAP_MB=384 and GLOBAL_RUNNER_NODE_MAX_HEAP_MB=384. With PostgreSQL's shared buffers, the limits come to 6.7 GB, 83% of it, not counting probe-1's synthetic checks, which its own limit holds. npm start keeps a value you set there; empty one to have it sized again.",
       "  ✓ Ports 80, 443, 3874 and 5400 are free.",
       "  ! HOST is localhost, so only this computer can open OneUptime. To open it from other computers, set HOST in config.env to this server's domain name or IP address, such as HOST=203.0.113.5, then run npm start again.",
     ]);
@@ -2241,14 +2242,81 @@ describe("each service's memory limit, on a server with less than 16 GB", () => 
       "CLICKHOUSE_MAX_SERVER_MEMORY_USAGE=2684354560",
       "VALKEY_MAX_MEMORY=2gb",
       "GLOBAL_PROBE_1_NODE_MAX_HEAP_MB=448",
+      "GLOBAL_PROBE_1_MEMORY_LIMIT=2048m",
       "INGRESS_NODE_MAX_HEAP_MB=384",
       "GLOBAL_RUNNER_NODE_MAX_HEAP_MB=384",
     ]);
     // Added at the end, after everything config.env had.
     expect(result.config.startsWith(earlier)).toBe(true);
     expect(result.lines).toContain(
-      "  ! The memory limits in config.env come to 8.4 GB, 104% of the 8.1 GB Docker has, so a busy moment can still run the server out of memory. VALKEY_MAX_MEMORY=2gb is more than npm start gives this server (448mb): empty it in config.env and npm start sizes it, or give Docker more memory.",
+      "  ! The memory limits in config.env come to 8.4 GB, 104% of the 8.1 GB Docker has, not counting probe-1's synthetic checks, which its own limit holds, so a busy moment can still run the server out of memory. VALKEY_MAX_MEMORY=2gb is more than npm start gives this server (448mb): empty it in config.env and npm start sizes it, or give Docker more memory.",
     );
+  });
+
+  test("a config.env that sets probe-1's synthetic settings, as 18.3.0's template did: every other limit sized, probe-1 given none, and why said at every start", async () => {
+    const before = TEMPLATE.replace(
+      /^GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY=$/m,
+      "GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY=4",
+    ).replace(
+      /^GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES=$/m,
+      "GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES=1610612736",
+    );
+    const sized =
+      "  ✓ Sized each service's memory limit to the 8.1 GB Docker has, in config.env: APP_NODE_MAX_HEAP_MB=1920, CLICKHOUSE_MAX_SERVER_MEMORY_USAGE=2684354560, VALKEY_MAX_MEMORY=448mb, GLOBAL_PROBE_1_NODE_MAX_HEAP_MB=448, INGRESS_NODE_MAX_HEAP_MB=384 and GLOBAL_RUNNER_NODE_MAX_HEAP_MB=384. With PostgreSQL's shared buffers, the limits come to 6.7 GB, 83% of it. npm start keeps a value you set there; empty one to have it sized again.";
+    const heldBack =
+      "  ! probe-1 has no memory limit, so its synthetic checks have only the server's memory to hold them. config.env sets GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY=4 and GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES=1610612736, which the probe keeps whatever its limit is, so npm start does not give it GLOBAL_PROBE_1_MEMORY_LIMIT=2048m, which holds one check at a time. Empty them there, and npm start sets that limit and the probe fits its checks to it.";
+
+    const first = await runWith({
+      config: before,
+      docker: onServerOf(EIGHT_GB_SERVER),
+    });
+
+    expect(before).not.toBe(TEMPLATE);
+    expect(first.code).toBe(0);
+    expect(limitsIn(first.config)).toEqual(
+      EIGHT_GB_LIMITS.map((line) => {
+        return line.startsWith("GLOBAL_PROBE_1_MEMORY_LIMIT=")
+          ? "GLOBAL_PROBE_1_MEMORY_LIMIT="
+          : line;
+      }),
+    );
+    expect(first.lines.indexOf(sized)).toBeGreaterThan(0);
+    expect(first.lines.indexOf(heldBack)).toBe(first.lines.indexOf(sized) + 1);
+
+    const second = await runWith({
+      config: first.config,
+      docker: onServerOf(EIGHT_GB_SERVER),
+    });
+
+    expect(second.config).toBe(first.config);
+    expect(
+      second.lines.filter((line) => {
+        return line.includes("memory limit");
+      }),
+    ).toEqual([heldBack]);
+
+    // Both emptied: the next start gives probe-1 its limit.
+    const emptied = await runWith({
+      config: first.config
+        .replace(
+          /^(GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY=)4$/m,
+          "$1",
+        )
+        .replace(
+          /^(GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES=)1610612736$/m,
+          "$1",
+        ),
+      docker: onServerOf(EIGHT_GB_SERVER),
+    });
+
+    expect(limitsIn(emptied.config)).toEqual(EIGHT_GB_LIMITS);
+    expect(
+      emptied.lines.filter((line) => {
+        return line.includes("memory limit");
+      }),
+    ).toEqual([
+      "  ✓ Sized each service's memory limit to the 8.1 GB Docker has, in config.env: GLOBAL_PROBE_1_MEMORY_LIMIT=2048m. With PostgreSQL's shared buffers, the limits come to 6.7 GB, 83% of it, not counting probe-1's synthetic checks, which its own limit holds. npm start keeps a value you set there; empty one to have it sized again.",
+    ]);
   });
 
   test("a server of 16 GB or more is left as it was", async () => {
@@ -2273,7 +2341,7 @@ describe("each service's memory limit, on a server with less than 16 GB", () => 
       `  ! Docker has 3.8 GB of memory. OneUptime needs at least 8 GB, and without it may run slowly or stop. To run monitoring, status pages, incidents and on-call in 4 to 8 GB, without telemetry, add COMPOSE_FILE=${LOW_RAM_COMPOSE_FILE} to config.env, then run npm start again.`,
     );
     expect(result.lines).toContain(
-      "  ✓ Sized each service's memory limit to the 3.8 GB Docker has, in config.env: APP_NODE_MAX_HEAP_MB=1536, CLICKHOUSE_MAX_SERVER_MEMORY_USAGE=1275068416, VALKEY_MAX_MEMORY=256mb, GLOBAL_PROBE_1_NODE_MAX_HEAP_MB=384, INGRESS_NODE_MAX_HEAP_MB=384 and GLOBAL_RUNNER_NODE_MAX_HEAP_MB=384. npm start keeps a value you set there; empty one to have it sized again.",
+      "  ✓ Sized each service's memory limit to the 3.8 GB Docker has, in config.env: APP_NODE_MAX_HEAP_MB=1536, CLICKHOUSE_MAX_SERVER_MEMORY_USAGE=1275068416, VALKEY_MAX_MEMORY=256mb, GLOBAL_PROBE_1_NODE_MAX_HEAP_MB=384, GLOBAL_PROBE_1_MEMORY_LIMIT=2048m, INGRESS_NODE_MAX_HEAP_MB=384 and GLOBAL_RUNNER_NODE_MAX_HEAP_MB=384. npm start keeps a value you set there; empty one to have it sized again.",
     );
   });
 

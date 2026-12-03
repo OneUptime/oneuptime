@@ -112,7 +112,7 @@ export const MAX_ACCESS_ENTRIES_PER_STORE: number = 1000;
 export const ACCESS_STORES_PER_BATCH: number = 100;
 
 // The most access entries one statement reads.
-const ACCESS_READ_PAGE_SIZE: number = 5000;
+export const ACCESS_READ_PAGE_SIZE: number = 5000;
 
 // The most revoked access entries one delete removes.
 export const ACCESS_REVOKE_BATCH_SIZE: number = 1000;
@@ -184,8 +184,11 @@ const STORE_COMPARE_SELECT: Select<DataStore> = {
   lastActivityAt: true,
 };
 
-// An access entry's columns a read compares with what it found.
-const ACCESS_COMPARE_SELECT: Select<DataStoreAccess> = {
+/*
+ * An access entry's columns a read compares with what it found, and the
+ * traces' entries with what the service map shows (DataSecurityTracedAccess).
+ */
+export const ACCESS_COMPARE_SELECT: Select<DataStoreAccess> = {
   _id: true,
   dataStoreId: true,
   accessKey: true,

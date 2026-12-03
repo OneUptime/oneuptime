@@ -38,6 +38,7 @@ beforeAll(() => {
   write("fonts/Inter.woff2", "font bytes");
   write("images/logo.svg", "<svg/>");
   write("images/screens/en/shot.webp", "picture");
+  write("js/docs.js", "var page = 1;");
   write("scripts/install.sh", "echo install");
 });
 
@@ -46,7 +47,7 @@ afterAll(() => {
 });
 
 describe("the address a page links a file by", () => {
-  it("names a stylesheet's, a font's and a picture's content", () => {
+  it("names a stylesheet's, a font's, a picture's and a page script's content", () => {
     expect(docsStaticUrl("/css/style.css", root)).toBe(
       `/docs/static/css/style.css?v=${versionOf(".a{color:red}")}`,
     );
@@ -55,6 +56,10 @@ describe("the address a page links a file by", () => {
     );
     expect(docsStaticUrl("/images/logo.svg", root)).toBe(
       `/docs/static/images/logo.svg?v=${versionOf("<svg/>")}`,
+    );
+    // The page's scripts, which left the page (#12600).
+    expect(docsStaticUrl("/js/docs.js", root)).toBe(
+      `/docs/static/js/docs.js?v=${versionOf("var page = 1;")}`,
     );
   });
 
@@ -119,6 +124,9 @@ describe("how long a request for a file is kept", () => {
     expect(
       cacheControlOf("images/screens/en/shot.webp", versionOf("picture")),
     ).toBe(DOCS_STATIC_IMMUTABLE_CACHE_CONTROL);
+    expect(cacheControlOf("js/docs.js", versionOf("var page = 1;"))).toBe(
+      DOCS_STATIC_IMMUTABLE_CACHE_CONTROL,
+    );
   });
 
   it("as serve-static says, for a stylesheet or a font at another address", () => {
@@ -134,6 +142,8 @@ describe("how long a request for a file is kept", () => {
     }
 
     expect(cacheControlOf("fonts/Inter.woff2", undefined)).toBeNull();
+    expect(cacheControlOf("js/docs.js", undefined)).toBeNull();
+    expect(cacheControlOf("js/docs.js", "000000000000")).toBeNull();
   });
 
   it("a day, for a picture at its plain address or another build's", () => {

@@ -180,6 +180,18 @@ function pickLanguage(req: ExpressRequest): string {
 }
 
 /*
+ * The docs' views are drawn without their indentation, which was a third of
+ * a page: EJS leaves out each template line's leading and trailing
+ * whitespace as it compiles them (#12600). The article is the page's
+ * content, not a template, so its code blocks and diagrams keep their
+ * layout; a view that means a code line's own indentation writes it as
+ * &#32;. EJS keeps a compiled template by its file, so a partial the docs
+ * share with another page (the fonts', the consent's) is kept as whichever
+ * page compiled it first: either draws the same.
+ */
+const DOCS_VIEW_OPTIONS: { rmWhitespace: boolean } = { rmWhitespace: true };
+
+/*
  * The docs' own 404 page, in the given language: a 404 status, with the
  * sidebar and the search box, so the reader can find the page they were
  * after. Its header follows this server's Help and Support settings, as
@@ -196,6 +208,7 @@ async function renderNotFound(
 
   res.status(404);
   return res.render(`${ViewsPath}/NotFound`, {
+    ...DOCS_VIEW_OPTIONS,
     nav: getLocalizedNav(lang),
     t: makeT(lang),
     lang: lang,
@@ -1098,6 +1111,7 @@ const DocsFeatureSet: FeatureSet = {
             });
 
           const html: string = await renderView(res, `${ViewsPath}/Index`, {
+            ...DOCS_VIEW_OPTIONS,
             nav: localizedNav,
             t: t,
             lang: lang,

@@ -32,6 +32,7 @@ import IncidentStateService from "Common/Server/Services/IncidentStateService";
 import AlertService from "Common/Server/Services/AlertService";
 import AlertStateService from "Common/Server/Services/AlertStateService";
 import QueryHelper from "Common/Server/Types/Database/QueryHelper";
+import MonitorSeriesRollup from "Common/Server/Utils/Monitor/MonitorSeriesRollup";
 import Incident from "Common/Models/DatabaseModels/Incident";
 import Alert from "Common/Models/DatabaseModels/Alert";
 import logger from "Common/Server/Utils/Logger";
@@ -159,10 +160,11 @@ export const toPromQLSeriesBreakdown: (
 };
 
 /*
- * The series fingerprints this monitor has an incident or alert open for:
- * read only when an expression returns more series than a check judges,
- * so the series already acted on are judged first, and none of them is
- * resolved for being left out.
+ * The series fingerprints this monitor has an incident or alert open for -
+ * each series one that stands for many stands for, too: read only when an
+ * expression returns more series than a check judges, so the series already
+ * acted on are judged first, and none of them is resolved for being left
+ * out.
  */
 export type ReadOpenSeriesFingerprints = (data: {
   monitorId: ObjectID;
@@ -184,7 +186,7 @@ export const readOpenSeriesFingerprints: ReadOpenSeriesFingerprints =
             ),
           ),
         },
-        select: { seriesFingerprint: true },
+        select: { seriesFingerprint: true, rolledUpSeriesFingerprints: true },
         skip: 0,
         limit: LIMIT_PER_PROJECT,
         props: { isRoot: true },
@@ -196,7 +198,7 @@ export const readOpenSeriesFingerprints: ReadOpenSeriesFingerprints =
             await AlertStateService.getUnresolvedAlertStateIds(data.projectId),
           ),
         },
-        select: { seriesFingerprint: true },
+        select: { seriesFingerprint: true, rolledUpSeriesFingerprints: true },
         skip: 0,
         limit: LIMIT_PER_PROJECT,
         props: { isRoot: true },
@@ -208,6 +210,13 @@ export const readOpenSeriesFingerprints: ReadOpenSeriesFingerprints =
     for (const record of [...incidents, ...alerts] as Array<Incident | Alert>) {
       if (record.seriesFingerprint) {
         fingerprints.add(record.seriesFingerprint);
+      }
+
+      // And each series one that stands for many stands for (MonitorSeriesRollup).
+      for (const fingerprint of MonitorSeriesRollup.getRolledUpFingerprints(
+        record,
+      )) {
+        fingerprints.add(fingerprint);
       }
     }
 

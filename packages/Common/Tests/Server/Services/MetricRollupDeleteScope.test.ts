@@ -3,7 +3,9 @@ import { MetricService } from "../../../Server/Services/MetricService";
 import Metric from "../../../Models/AnalyticsModels/Metric";
 import AnalyticsModelPermission from "../../../Server/Types/AnalyticsDatabase/ModelPermission";
 import Query from "../../../Server/Types/AnalyticsDatabase/Query";
+import RowDeletion from "../../../Server/Utils/AnalyticsDatabase/RowDeletion";
 import { Statement } from "../../../Server/Utils/AnalyticsDatabase/Statement";
+import logger from "../../../Server/Utils/Logger";
 import Includes from "../../../Types/BaseDatabase/Includes";
 import IncludesNone from "../../../Types/BaseDatabase/IncludesNone";
 import InBetween from "../../../Types/BaseDatabase/InBetween";
@@ -40,6 +42,7 @@ let statements: Array<Statement>;
 beforeEach(() => {
   service = new MetricService();
   statements = [];
+  RowDeletion.refusedUntil.clear();
 
   (service as unknown as { database: unknown }).database = {
     getDatasourceOptions: () => {
@@ -57,6 +60,7 @@ beforeEach(() => {
 
 afterEach(() => {
   jest.restoreAllMocks();
+  RowDeletion.refusedUntil.clear();
 });
 
 // A delete as the caller asked for it, and as the deleter's permissions narrowed it.
@@ -180,5 +184,116 @@ describe("deleting metrics clears their rollups only for the resources the calle
     });
 
     expect(rollupDeletes()).toHaveLength(0);
+  });
+});
+
+// Each statement that deletes from a rollup, as its verb and the table it names.
+function rollupDeleteVerbs(): Array<string> {
+  return rollupDeletes().map((statement: Statement): string => {
+    return `${statement.query.split(" ")[0]} ${String(
+      statement.query_params["p1"],
+    )}`;
+  });
+}
+
+/*
+ * The rollups' rows are deleted from their local tables, ON CLUSTER, as
+ * every analytics delete is (RowDeletion, #12235). The cascade sent its
+ * DELETE to the Distributed tables before, which ClickHouse refuses: no
+ * rollup row was ever deleted.
+ */
+describe("the rollups' rows are deleted from their local tables, on every node", () => {
+  test("by a lightweight DELETE on each rollup's local table, ON CLUSTER", async () => {
+    await deleteMetrics({
+      requested: { projectId, primaryEntityId: serviceA },
+      scoped: { projectId, primaryEntityId: serviceA },
+    });
+
+    expect(rollupDeleteVerbs()).toEqual([
+      "DELETE MetricItemAggMV1mLocal",
+      "DELETE MetricBaselineHourlyLocal",
+    ]);
+
+    for (const statement of rollupDeletes()) {
+      expect(statement.query).toMatch(
+        /^DELETE FROM \{p0:Identifier\}\.\{p1:Identifier\} ON CLUSTER 'oneuptime' WHERE TRUE AND /,
+      );
+      expect(statement.query_params["p0"]).toBe("oneuptime");
+      expect(Object.values(statement.query_params)).toContain(serviceA);
+    }
+  });
+
+  test("by the mutation, on a rollup whose server refuses the lightweight DELETE", async () => {
+    jest.spyOn(service, "execute").mockImplementation((async (
+      statement: Statement,
+    ) => {
+      statements.push(statement);
+
+      if (
+        statement.query.startsWith("DELETE FROM") &&
+        statement.query_params["p1"] === "MetricBaselineHourlyLocal"
+      ) {
+        throw Object.assign(
+          new Error("Lightweight delete is not supported for this table"),
+          { code: "344", type: "SUPPORT_IS_DISABLED" },
+        );
+      }
+
+      return {};
+    }) as never);
+
+    await deleteMetrics({
+      requested: { projectId, primaryEntityId: serviceA },
+      scoped: { projectId, primaryEntityId: serviceA },
+    });
+
+    expect(rollupDeleteVerbs()).toEqual([
+      "DELETE MetricItemAggMV1mLocal",
+      "DELETE MetricBaselineHourlyLocal",
+      "ALTER MetricBaselineHourlyLocal",
+    ]);
+    expect(rollupDeletes()[2]!.query).toMatch(
+      /^ALTER TABLE \{p0:Identifier\}\.\{p1:Identifier\} ON CLUSTER 'oneuptime' DELETE WHERE TRUE AND /,
+    );
+  });
+
+  test("a rollup the delete cannot reach is logged, and the metrics' delete still succeeds", async () => {
+    const errorSpy: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(logger, "error")
+      .mockImplementation(() => {
+        return undefined;
+      });
+    jest.spyOn(logger, "warn").mockImplementation(() => {
+      return undefined;
+    });
+
+    jest.spyOn(service, "execute").mockImplementation((async (
+      statement: Statement,
+    ) => {
+      statements.push(statement);
+
+      if (statement.query_params["p1"] === "MetricItemAggMV1mLocal") {
+        throw new Error("Timeout exceeded");
+      }
+
+      return {};
+    }) as never);
+
+    await expect(
+      deleteMetrics({
+        requested: { projectId, primaryEntityId: serviceA },
+        scoped: { projectId, primaryEntityId: serviceA },
+      }),
+    ).resolves.toBeUndefined();
+
+    // The minute rollup's DELETE and mutation both failed; the baseline's DELETE went.
+    expect(rollupDeleteVerbs()).toEqual([
+      "DELETE MetricItemAggMV1mLocal",
+      "ALTER MetricItemAggMV1mLocal",
+      "DELETE MetricBaselineHourlyLocal",
+    ]);
+    expect(errorSpy).toHaveBeenCalledWith(
+      "Cascade delete into MetricItemAggMV1m failed; dashboard widgets reading from this MV may temporarily show stale aggregated values for the deleted entity.",
+    );
   });
 });

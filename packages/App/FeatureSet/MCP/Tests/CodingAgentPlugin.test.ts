@@ -1327,6 +1327,20 @@ describe("the coding agent plugin", () => {
 
       expect(skill.text).toContain("makes nothing twice");
     });
+
+    /*
+     * A self-hosted server may page a number an admin added before it is
+     * verified, and set_how_to_reach_me may name it (#12627): the agent is
+     * told both cases, so it never says every step is verified.
+     */
+    test("says set_how_to_reach_me reaches verified methods, and an admin-added number only where the server pages it", () => {
+      expect(skill.text).toContain(
+        "It reaches the methods they have verified and, only on a self-hosted server set to page them before they are verified, an SMS or call number an admin added for them: the result names any way that goes to such a number, so never say every step goes to a verified one.",
+      );
+      expect(skill.text).not.toContain(
+        "reaches only the methods they have verified",
+      );
+    });
   });
 
   describe("the add-opentelemetry skill", () => {

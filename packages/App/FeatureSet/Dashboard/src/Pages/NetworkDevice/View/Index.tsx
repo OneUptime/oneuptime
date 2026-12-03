@@ -13,7 +13,6 @@ import DeviceSnmpTrapRefusals from "../../../Components/NetworkDevice/DeviceSnmp
 import SnmpEngineIdValue from "../../../Components/Probe/SnmpEngineIdValue";
 import DeviceAttachmentCard from "../../../Components/NetworkDevice/DeviceAttachmentCard";
 import DeviceDiagnosticsCard from "../../../Components/NetworkDevice/DeviceDiagnosticsCard";
-import ResourceSecurityCard from "../../../Components/SecurityConnections/ResourceSecurityCard";
 import ResourceActivityCards from "../../../Components/ResourceActivity/ResourceActivityCards";
 import { SecurityConnectionKind } from "Common/Types/SecurityCase/SecurityConnection";
 import {
@@ -53,13 +52,26 @@ import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
 import React, {
   Fragment,
   FunctionComponent,
+  lazy,
   ReactElement,
+  Suspense,
   useEffect,
   useState,
 } from "react";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
+
+/*
+ * What Security Events found about the record downloads when its card
+ * draws (#12636), as a monitor's does (#12616): the card's API reads the
+ * setup model, which brings the detection rule library with it.
+ */
+const ResourceSecurityCard: React.LazyExoticComponent<
+  typeof import("../../../Components/SecurityConnections/ResourceSecurityCard").default
+> = lazy(() => {
+  return import("../../../Components/SecurityConnections/ResourceSecurityCard");
+});
 
 /*
  * Device Overview — the "is it OK, and what is it?" page. Health hero on
@@ -550,10 +562,12 @@ const NetworkDeviceView: FunctionComponent<
        * syslog events name a device by its name or its addresses - for
        * whoever may read it (Components/SecurityConnections).
        */}
-      <ResourceSecurityCard
-        kind={SecurityConnectionKind.NetworkDevice}
-        modelId={modelId}
-      />
+      <Suspense fallback={<></>}>
+        <ResourceSecurityCard
+          kind={SecurityConnectionKind.NetworkDevice}
+          modelId={modelId}
+        />
+      </Suspense>
     </Fragment>
   );
 };

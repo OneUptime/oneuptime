@@ -527,8 +527,11 @@ Docker의 메모리가 16 GB 미만인 서버에서는 `npm start`가 각 서비
 | `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE` | ClickHouse(바이트) | 1/3 | 1024 MB |
 | `VALKEY_MAX_MEMORY` | Valkey | 1/16 | 256 MB |
 | `GLOBAL_PROBE_1_NODE_MAX_HEAP_MB` | `probe-1`의 Node.js 힙(MB) | 1/16 | 384 MB |
+| `GLOBAL_PROBE_1_MEMORY_LIMIT` | `probe-1` 전체: Node.js 프로세스와 합성 실행의 브라우저 | — | 2048 MB |
 | `INGRESS_NODE_MAX_HEAP_MB` | `ingress`의 Node.js 힙(MB) | 1/20 | 384 MB |
 | `GLOBAL_RUNNER_NODE_MAX_HEAP_MB` | `global-runner`의 Node.js 힙(MB) | 1/20 | 384 MB |
+
+`GLOBAL_PROBE_1_MEMORY_LIMIT`는 설정되는 모든 서버에서 2048 MB입니다. 프로브와 1.5 GiB까지의 합성 실행 한 번이 들어갈 크기이므로, `probe-1`은 합성 실행을 한 번에 하나씩 하며 시작할 때 로그에 그렇게 남깁니다. 실행 한 번의 브라우저는 보통 600에서 900 MiB이고 실행하는 동안에만 메모리를 쓰므로, 이 제한은 5분의 4에 포함되지 않습니다. `config.env`에 `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY` 또는 `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES`가 설정되어 있는 동안 `npm start`는 `probe-1`에 제한을 주지 않으며, 시작할 때마다 그렇게 알립니다. 릴리스 18.3.0 이하의 `config.env`는 이 값을 `4`와 `1610612736`으로 설정하는데, 각각 최대 1.5 GiB인 실행 네 개를 동시에 하는 것이라 2048 MB에 들어가지 않습니다. 제한이 설정되게 하려면 둘 다 비우세요.
 
 `npm start`는 비어 있거나 없는 설정만 채웁니다. 직접 설정한 값은 그대로 남고, 비운 설정은 다음 시작 때 다시 계산됩니다. 16 GB 이상이면 아무것도 설정하지 않으며 각 서비스는 자체 기본값을 유지합니다. 저사양 RAM 오버레이를 사용할 때도 오버레이가 각 컨테이너를 직접 제한하므로 아무것도 설정하지 않습니다. 이 설정들이 생기기 전에 설치한 경우 `VALKEY_MAX_MEMORY=2gb`가 `config.env`에 있으며, `npm start`는 이를 유지합니다. 제한의 합이 메모리에 비해 너무 크다고 표시되면 이 설정을 비우세요.
 

@@ -30,8 +30,11 @@
  * entry loads and which each area does. The sentences are grouped by the
  * exact set of areas that spell them, as esbuild groups code by the entry
  * points that reach it: a group one area spells, or one smaller than
- * minimumSharedBytes of English, joins the shard of each of its areas; a
- * larger group is a shard of its own, which each of its areas loads.
+ * minimumSharedBytes of English that at most maximumCopies areas spell,
+ * joins the shard of each of its areas; the other groups smaller than
+ * minimumSharedBytes make one shard together, which each of their areas
+ * loads; a larger group is a shard of its own, which each of its areas
+ * loads.
  *
  * An import of the importer's that is not an area - one it does not name
  * in a withLocaleArea call, or one another module of its chunk imports too,
@@ -61,6 +64,20 @@ const {
  * sentence or two.
  */
 const MINIMUM_SHARED_SHARD_BYTES = 4096;
+
+/*
+ * A small group (above) that more areas than this spell is not copied into
+ * each of their shards: every such group joins one shard, which each of
+ * their areas loads (#12563). Copied into every area that spells it, the
+ * Dashboard's small groups took its 17 languages' shards to 140.9 MB, with
+ * 35.1 MB of brotli and 39.2 MB of gzip beside them, all in the App image.
+ * With the groups of more than 8 areas in one shard, they take 99.1 MB,
+ * 24.9 MB and 27.5 MB. An area loads 0.74 shards more on average; opening
+ * one first brings about 15 KB of brotli more, of words it does not draw,
+ * while every area's words together take 1.47 MB of brotli a language, not
+ * 2.07 MB.
+ */
+const MAXIMUM_SHARED_COPIES = 8;
 
 function hasOwn(object, key) {
   return Object.prototype.hasOwnProperty.call(object, key);
@@ -390,6 +407,7 @@ function shardNameOf(area) {
  * @param {string} options.importer - The module whose dynamic imports load the areas, as the metafile names it ("src/App.tsx")
  * @param {Object} options.fallback - The parsed fallback locale file
  * @param {number} [options.minimumSharedBytes] - The English a shared group needs to be a shard of its own
+ * @param {number} [options.maximumCopies] - How many areas' shards a group under minimumSharedBytes may be copied into; such a group that more areas spell joins the one shard of them all
  * @param {Set<string>} [options.dataSentences] - Sentences that can reach any page as data (getDataSentences), which load first
  * @returns {Object} The plan, with coreSentences (how many load first), dataSentences (how many of those load first only as data) and skipped (each import of the importer's that is not an area, and why)
  */
@@ -401,6 +419,7 @@ function getLocaleAreaPlan(options) {
     importer,
     fallback,
     minimumSharedBytes = MINIMUM_SHARED_SHARD_BYTES,
+    maximumCopies = MAXIMUM_SHARED_COPIES,
     dataSentences = new Set(),
   } = options || {};
   const outputs = (metafile && metafile.outputs) || {};
@@ -666,6 +685,8 @@ function getLocaleAreaPlan(options) {
     return [];
   });
   const shared = [];
+  // The small groups more than maximumCopies areas spell, and those areas.
+  const widelyShared = { users: new Set(), sentences: [] };
 
   for (const key of Array.from(groups.keys()).sort()) {
     const users = key.split(",").map(Number);
@@ -674,10 +695,19 @@ function getLocaleAreaPlan(options) {
       return sum + (bytesOf.get(sentence) || 0);
     }, 0);
 
-    if (users.length === 1 || bytes < minimumSharedBytes) {
+    if (
+      users.length === 1 ||
+      (bytes < minimumSharedBytes && users.length <= maximumCopies)
+    ) {
       for (const user of users) {
         own[user].push(...group);
       }
+    } else if (bytes < minimumSharedBytes) {
+      for (const user of users) {
+        widelyShared.users.add(user);
+      }
+
+      widelyShared.sentences.push(...group);
     } else {
       shared.push({ users: users, sentences: group });
     }
@@ -716,6 +746,20 @@ function getLocaleAreaPlan(options) {
       sentences: group.sentences.sort(),
     });
   });
+
+  if (widelyShared.sentences.length > 0) {
+    shards.push({
+      name: uniqueName("shared-widely"),
+      areas: Array.from(widelyShared.users)
+        .sort((a, b) => {
+          return a - b;
+        })
+        .map((user) => {
+          return areas[user].area;
+        }),
+      sentences: widelyShared.sentences.sort(),
+    });
+  }
 
   const shardsOfSentence = new Map();
   const shardsOfArea = new Map(
@@ -885,6 +929,7 @@ function describeLocaleAreaPlan(plan) {
 
 module.exports = {
   MINIMUM_SHARED_SHARD_BYTES,
+  MAXIMUM_SHARED_COPIES,
   getSpelledStrings,
   getSourceLiterals,
   getDataSentences,

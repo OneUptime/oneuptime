@@ -1092,9 +1092,10 @@ describe(`agents/OpenStackAgent/${COLLECTOR_UNIT}`, () => {
 
   test("runs the binary and the config the installer puts down, with the .env it writes", () => {
     expect(values("ExecStart")).toHaveLength(1);
+    // env first sets GOMEMLIMIT from the .env's memory limit (#12617).
     expect(values("ExecStart")[0]).toMatch(
       new RegExp(
-        `^${DEFAULT_INSTALL_DIR}/otelcol-contrib --config=${DEFAULT_INSTALL_DIR}/otel-collector-config\\.yaml `,
+        `^/usr/bin/env GOMEMLIMIT=\\$\\{OPENSTACK_AGENT_MEMORY_LIMIT_MIB\\}MiB ${DEFAULT_INSTALL_DIR}/otelcol-contrib --config=${DEFAULT_INSTALL_DIR}/otel-collector-config\\.yaml `,
       ),
     );
     expect(values("EnvironmentFile")).toEqual([`${DEFAULT_INSTALL_DIR}/.env`]);

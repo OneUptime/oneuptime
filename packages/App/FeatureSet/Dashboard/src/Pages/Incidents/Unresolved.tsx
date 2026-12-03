@@ -1,4 +1,5 @@
 import IncidentsTable from "../../Components/Incident/IncidentsTable";
+import { getAllProjectsCardButtons } from "../../Components/Incident/ActiveIncidentsView";
 import useUnresolvedStateIds from "../../Components/EventView/useUnresolvedStateIds";
 import ProjectUtil from "Common/UI/Utils/Project";
 import Includes from "Common/Types/BaseDatabase/Includes";
@@ -43,6 +44,8 @@ const IncidentsPage: FunctionComponent<
       title="Active Incidents"
       description="Incidents that are not resolved yet: problems affecting your users right now. View an incident to see who is responding and to post updates."
       isActiveQueue={true}
+      // Every project's, for someone in more than one (#12604).
+      cardButtons={getAllProjectsCardButtons()}
     />
   );
 };

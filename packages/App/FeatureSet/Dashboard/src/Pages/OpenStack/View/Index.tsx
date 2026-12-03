@@ -41,8 +41,10 @@ import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterv
 import React, {
   Fragment,
   FunctionComponent,
+  lazy,
   MutableRefObject,
   ReactElement,
+  Suspense,
   useEffect,
   useRef,
   useState,
@@ -65,7 +67,6 @@ import {
 import OpenStackRegionsCard from "../../../Components/OpenStack/OpenStackRegionsCard";
 import OpenStackServicesCard from "../../../Components/OpenStack/OpenStackServicesCard";
 import OpenStackTopConsumersCard from "../../../Components/OpenStack/OpenStackTopConsumersCard";
-import ResourceSecurityCard from "../../../Components/SecurityConnections/ResourceSecurityCard";
 import {
   OpenStackPartRoutes,
   getOpenStackPartRoutes,
@@ -132,6 +133,17 @@ import {
   hasOpenStackHostPastAllocationLine,
   isOpenStackRowInRegion,
 } from "../Utils/OpenStackServices";
+
+/*
+ * What Security Events found about the record downloads when its card
+ * draws (#12636), as a monitor's does (#12616): the card's API reads the
+ * setup model, which brings the detection rule library with it.
+ */
+const ResourceSecurityCard: React.LazyExoticComponent<
+  typeof import("../../../Components/SecurityConnections/ResourceSecurityCard").default
+> = lazy(() => {
+  return import("../../../Components/SecurityConnections/ResourceSecurityCard");
+});
 
 /*
  * A cloud's Overview: before any chart, whether it is healthy and what needs someone
@@ -1721,10 +1733,12 @@ const OpenStackCloudOverview: FunctionComponent<
        * its audit trail, once the agent's logs profile sends one.
        */}
       {isConnected ? (
-        <ResourceSecurityCard
-          kind={SecurityConnectionKind.OpenStackCloud}
-          modelId={modelId}
-        />
+        <Suspense fallback={<></>}>
+          <ResourceSecurityCard
+            kind={SecurityConnectionKind.OpenStackCloud}
+            modelId={modelId}
+          />
+        </Suspense>
       ) : (
         <></>
       )}

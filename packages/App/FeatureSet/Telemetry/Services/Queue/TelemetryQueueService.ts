@@ -545,7 +545,7 @@ export interface TelemetryIngestJobData {
    * `bodyFormat` / `bodyEncoding`. Every OTel-type job carries
    * `bodyKey` + `bodyFormat` + `productType` — raw HTTP bodies are
    * stored as-is, while producers that hand us an already-parsed
-   * object (gRPC, Pyroscope conversion) are serialized to JSON
+   * object (gRPC, the cloud streams) are serialized to JSON
    * before storage so the worker has a single resolution path.
    */
   bodyKey?: string;
@@ -994,8 +994,8 @@ export function readDecodeSizeHint(
  * An OTLP/HTTP export is stored as it was sent, and the Collector's
  * otlphttp exporter gzips it. But grpc-js undoes an OTLP/gRPC export's
  * grpc-encoding before the handler sees its bytes, an SDK may send OTLP/HTTP
- * uncompressed, and the OTLP JSON that MQTT, the cloud streams, Pyroscope
- * and the probe collections hand the queue is built here. Stored as they
+ * uncompressed, and the OTLP JSON that MQTT, the cloud streams and the
+ * probe collections hand the queue is built here. Stored as they
  * came, those bodies sat in Valkey at five to ten times the size of the same
  * batch gzipped - for up to six hours while ClickHouse refuses inserts - and
  * Valkey's memory is what the ingest sheds load on (TelemetryIngestShedding).
@@ -1437,9 +1437,9 @@ export default class TelemetryQueueService {
           req.productType ?? PRODUCT_TYPE_BY_TELEMETRY_TYPE[type];
       } else if (isOtelType) {
         /*
-         * Parsed-object producers (e.g. Pyroscope's pprof->OTLP conversion,
-         * the cloud streams, the probe collections, or legacy decoded-object
-         * callers) hand us a decoded JS object. The worker resolves OTel
+         * Parsed-object producers (e.g. the cloud streams, the probe
+         * collections, or legacy decoded-object callers) hand us a decoded
+         * JS object. The worker resolves OTel
          * payloads exclusively through `bodyKey` (resolveOtelBody throws
          * without it), so serialize the object back to JSON and store it
          * the same way as a raw body — every OTel-type job then carries

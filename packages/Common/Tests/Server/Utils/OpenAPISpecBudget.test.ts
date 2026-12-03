@@ -61,6 +61,13 @@ import { JSONObject, JSONValue } from "../../../Types/JSON";
  * as schemas of their own every resource refers to
  * (ModelSchema.BASE_COLUMN_SCHEMA_NAMES), where they were written out 5,321
  * times: 24,467,439 bytes. This leaves room for about 2.2% more.
+ *
+ * Kept on 2026-12-03, when the spec had reached 25,011,388 bytes: every
+ * database model's list and get-item came to take readableColumnsOnly
+ * (#12183), its type and words written out on each of 1,087 - 0.21 MB.
+ * It is now described once, as a schema of its own each refers to
+ * (OpenAPI.ts, READABLE_COLUMNS_ONLY_SCHEMA_NAME): 24,882,228 bytes. This
+ * leaves room for about 0.5% more.
  */
 const MAX_SPEC_BYTES: number = 25_000_000;
 
@@ -79,6 +86,10 @@ const MAX_SPEC_BYTES: number = 25_000_000;
  * Kept on 2026-11-28: 1,185,619 bytes gzipped, and 1,164,060 with the
  * columns every record has described once (above). This leaves room for
  * about 3.1% more.
+ *
+ * Kept on 2026-12-03: 1,174,980 bytes gzipped, and 1,175,896 with
+ * readableColumnsOnly described once (above) - its words, the same 1,087
+ * times, had compressed well. This leaves room for about 2% more.
  */
 const MAX_SPEC_GZIP_BYTES: number = 1_200_000;
 

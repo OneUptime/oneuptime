@@ -106,6 +106,18 @@ const getListCards: (data: {
   });
 };
 
+// The episodes the tab lists when the page's episodes read is refused or fails: none.
+const noEpisodes: () => JSONObject = (): JSONObject => {
+  return {
+    episodes: [],
+    episodePublicNotes: [],
+    episodeStateTimelines: [],
+    incidentStates: [],
+    statusPageResources: [],
+    monitorsInGroup: {},
+  };
+};
+
 export const RESOLVED_INCIDENTS_PAGE_SIZE: number = 10;
 
 // Event item with date, searchable text, and affected resource ids for filtering
@@ -239,45 +251,43 @@ const Overview: FunctionComponent<PageComponentProps> = (
         throw new BadDataException("Status Page ID is required");
       }
 
-      // Fetch incidents
       /*
-       * Read with GET (#12391): a page for everyone answers with an ETag
-       * that the browser, and any cache in front of OneUptime, keeps for a
-       * few seconds; a page that is not is answered no-store, kept by none.
+       * The page's incidents and its episodes, read at once (#12505): neither
+       * read needs the other's answer, so the tab waits for one round trip,
+       * not two in a row. Each is read with GET (#12391): a page for everyone
+       * answers with an ETag that the browser, and any cache in front of
+       * OneUptime, keeps for a few seconds; a page that is not is answered
+       * no-store, kept by none.
        */
-      const incidentsResponse: HTTPResponse<JSONObject> =
-        await API.get<JSONObject>({
+      const incidentsRead: Promise<HTTPResponse<JSONObject>> =
+        API.get<JSONObject>({
           url: URL.fromString(STATUS_PAGE_API_URL.toString()).addRoute(
             `/incidents/${id.toString()}`,
           ),
           headers: API.getDefaultHeaders(),
         });
 
-      // Fetch episodes (may fail if episodes are not enabled)
-      let episodesData: JSONObject = {
-        episodes: [],
-        episodePublicNotes: [],
-        episodeStateTimelines: [],
-        incidentStates: [],
-        statusPageResources: [],
-        monitorsInGroup: {},
-      };
+      /*
+       * The episodes read is refused on a page that has episodes turned off,
+       * and fails the tab in no case: the tab then lists none.
+       */
+      const episodesRead: Promise<JSONObject> = API.get<JSONObject>({
+        url: URL.fromString(STATUS_PAGE_API_URL.toString()).addRoute(
+          `/episodes/${id.toString()}`,
+        ),
+        headers: API.getDefaultHeaders(),
+      })
+        .then((episodesResponse: HTTPResponse<JSONObject>): JSONObject => {
+          return episodesResponse.isSuccess()
+            ? episodesResponse.data
+            : noEpisodes();
+        })
+        .catch((): JSONObject => {
+          return noEpisodes();
+        });
 
-      try {
-        const episodesResponse: HTTPResponse<JSONObject> =
-          await API.get<JSONObject>({
-            url: URL.fromString(STATUS_PAGE_API_URL.toString()).addRoute(
-              `/episodes/${id.toString()}`,
-            ),
-            headers: API.getDefaultHeaders(),
-          });
-
-        if (episodesResponse.isSuccess()) {
-          episodesData = episodesResponse.data;
-        }
-      } catch {
-        // Episodes endpoint might not be enabled, use empty data
-      }
+      const incidentsResponse: HTTPResponse<JSONObject> = await incidentsRead;
+      const episodesData: JSONObject = await episodesRead;
 
       if (!incidentsResponse.isSuccess()) {
         throw incidentsResponse;

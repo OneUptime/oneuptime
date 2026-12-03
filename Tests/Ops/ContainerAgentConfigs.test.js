@@ -590,7 +590,9 @@ describe.each(COLLECTOR_SERVICES)("%s %s", (file, name, service) => {
    * The OpenStack agent's limiter is OPENSTACK_AGENT_MEMORY_LIMIT_MIB, which
    * a very large cloud raises: GOMEMLIMIT follows it, and no fixed container
    * limit is set, as one would stop the collector of a cloud that raised
-   * the setting alone. Compose cannot work out a quarter above it (#12617).
+   * the setting alone. Compose cannot work out a quarter above it. Instead,
+   * the collector is the first thing the kernel stops should it ever
+   * outgrow the machine (#12617).
    */
   const fromSetting = /^\$\{env:([A-Z_]+)\}$/.exec(limits[0]);
 
@@ -632,6 +634,14 @@ describe.each(COLLECTOR_SERVICES)("%s %s", (file, name, service) => {
 
     expect(service.mem_limit).toBe(`${(Number(limits[0]) * 5) / 4}m`);
   });
+
+  test("with no fixed limit, it is the first thing the kernel stops when the machine runs out of memory", () => {
+    if (!fromSetting) {
+      return;
+    }
+
+    expect(service.oom_score_adj).toBe(1000);
+  });
 });
 
 /*
@@ -668,8 +678,9 @@ describe.each(["DockerAgent", "PodmanAgent"])(
  * traces profiles'. Each is bounded as its compose service is: GOMEMLIMIT at
  * the memory limiter's limit_mib, and MemoryMax a quarter above it. The
  * OpenStack agent's own limiter is OPENSTACK_AGENT_MEMORY_LIMIT_MIB, which a
- * very large cloud raises, so its unit has no fixed MemoryMax, as its compose
- * service has no mem_limit (#12617).
+ * very large cloud raises, so, as in its compose service, GOMEMLIMIT follows
+ * the setting, there is no fixed MemoryMax, and the kernel stops the
+ * collector first should it outgrow the machine (#12617).
  */
 function nativeCollectorUnits() {
   return fs
@@ -687,7 +698,10 @@ function nativeCollectorUnits() {
           return `agents/${agent}/systemd/${name}`;
         })
         .filter((file) => {
-          return /^ExecStart=\S*\/otelcol-contrib /m.test(readRepoFile(file));
+          // The collector, or env starting it with a setting filled in.
+          return /^ExecStart=(?:\/usr\/bin\/env \S+ )?\S*\/otelcol-contrib /m.test(
+            readRepoFile(file),
+          );
         });
     })
     .sort();
@@ -725,15 +739,47 @@ describe.each(NATIVE_COLLECTOR_UNITS)("%s", (file) => {
     yaml.load(readRepoFile(config)).processors.memory_limiter.limit_mib,
   );
 
-  test("GOMEMLIMIT is the memory limiter's limit, and MemoryMax a quarter above it", () => {
-    if (/^\$\{env:[A-Z_]+\}$/.test(limit)) {
-      expect(unitValues(unit, "MemoryMax")).toEqual([]);
+  const setting = /^\$\{env:([A-Z_]+)\}$/.exec(limit);
+
+  test("GOMEMLIMIT is the memory limiter's limit", () => {
+    if (setting) {
+      /*
+       * Environment= cannot build GOMEMLIMIT from the setting, so env sets
+       * it on the command line, where systemd fills the setting in; the
+       * unit gives the setting a default, so it is never empty.
+       */
+      expect(unitValues(unit, "ExecStart")[0]).toMatch(
+        new RegExp(
+          `^/usr/bin/env GOMEMLIMIT=\\$\\{${setting[1]}\\}MiB \\S+/otelcol-contrib `,
+        ),
+      );
+      expect(unitValues(unit, "Environment")).toEqual(
+        expect.arrayContaining([
+          expect.stringMatching(new RegExp(`^${setting[1]}=\\d+$`)),
+        ]),
+      );
       return;
     }
 
     expect(unitValues(unit, "Environment")).toContain(`GOMEMLIMIT=${limit}MiB`);
+  });
+
+  test("it may take a quarter more than the limiter's limit, and no more", () => {
+    if (setting) {
+      expect(unitValues(unit, "MemoryMax")).toEqual([]);
+      return;
+    }
+
     expect(unitValues(unit, "MemoryMax")).toEqual([
       `${(Number(limit) * 5) / 4}M`,
     ]);
+  });
+
+  test("with no fixed limit, it is the first thing the kernel stops when the machine runs out of memory", () => {
+    if (!setting) {
+      return;
+    }
+
+    expect(unitValues(unit, "OOMScoreAdjust")).toEqual(["1000"]);
   });
 });
