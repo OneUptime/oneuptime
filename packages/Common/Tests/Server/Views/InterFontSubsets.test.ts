@@ -570,12 +570,17 @@ describe("Inter, split by script, at one address (#12399)", () => {
 
       expect(template).not.toContain("InterVariable");
 
-      // Its own Inter faces, if any, draw only Arabic script, in Vazirmatn.
-      for (const face of template.matchAll(/@font-face\s*\{([^}]*)\}/g)) {
-        if ((/font-family:\s*'Inter'/).test(face[1]!)) {
-          expect(face[1]).toContain("VazirmatnArabicVariable.woff2");
-        }
-      }
+      /*
+       * No Inter face of its own: Arabic script's is a partial too
+       * (ArabicScriptFontFace.ejs, #12653).
+       */
+      expect(
+        [...template.matchAll(/@font-face\s*\{([^}]*)\}/g)].filter(
+          (face: RegExpMatchArray): boolean => {
+            return face[1]!.match(/font-family:\s*'Inter'/) !== null;
+          },
+        ),
+      ).toEqual([]);
     },
   );
 

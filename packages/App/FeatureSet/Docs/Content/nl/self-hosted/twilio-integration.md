@@ -295,6 +295,8 @@ Een nummer dat voor sms is geverifieerd, is ook voor oproepen geverifieerd, zond
 
 De sms met de code is in de taal waarin de persoon OneUptime gebruikt, net als de oproep, met de code aan het eind als gewone cijfers. Hij past in elke taal in één sms: een sms in Latijnse letters gaat uit in het GSM-7-alfabet, dus een paar accenten, zoals de ó van het Spaans, vallen weg, en een sms in een ander schrift, zoals Russisch of Japans, in Unicode.
 
+Een hoofdbeheerder kan een nummer voor sms of oproepen dat een **Projecteigenaar** of **Projectbeheerder** voor een teamgenoot heeft toegevoegd, al laten oproepen voordat de eigenaar het verifieert: zet **Oproepen naar door beheerders toegevoegde telefoonnummers vóór verificatie toestaan** aan in de kaart **Verificatie van door beheerder toegevoegde telefoonnummers** onder **Meer instellingen** op **Admin Dashboard > Instellingen > Oproep en sms**. Er wordt dan geen code gestuurd wanneer zo'n nummer wordt toegevoegd, en het kan zonder wachten op een stap van Hoe ik bereikbaar ben van die persoon staan, gemarkeerd als niet geverifieerd tot die persoon het verifieert: zie [Regels van een teamgenoot](/docs/notifications/on-call-rules#regels-van-een-teamgenoot). De schakelaar staat eerst uit, en zolang hij uit staat, wordt een nummer pas opgeroepen als de eigenaar het heeft geverifieerd. OneUptime Cloud biedt dit niet.
+
 ## Volgende stappen
 
 :::cards

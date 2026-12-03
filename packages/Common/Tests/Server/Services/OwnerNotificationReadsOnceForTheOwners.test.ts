@@ -46,6 +46,10 @@ import WhatsAppService from "../../../Server/Services/WhatsAppService";
 import WorkspaceNotificationLogService from "../../../Server/Services/WorkspaceNotificationLogService";
 import WorkspaceProjectAuthTokenService from "../../../Server/Services/WorkspaceProjectAuthTokenService";
 import WorkspaceUserNotificationService from "../../../Server/Services/WorkspaceUserNotificationService";
+import CloudBudgetNotices, {
+  CLOUD_BUDGET_NOTICE_KIND,
+  CloudBudgetNoticeFacts,
+} from "../../../Server/Utils/CloudCost/CloudBudgetNotices";
 import { OwnerNotificationDelivery } from "../../../Server/Utils/Notification/OwnerNotificationDeliveries";
 import logger from "../../../Server/Utils/Logger";
 import SharedReads from "../../../Server/Utils/SharedReads";
@@ -120,6 +124,9 @@ const INCIDENT_ID: ObjectID = new ObjectID(
 );
 const CHANNEL_ID: ObjectID = new ObjectID(
   "c0000000-0000-4000-8000-00000000000c",
+);
+const BUDGET_ID: ObjectID = new ObjectID(
+  "d0000000-0000-4000-8000-00000000000d",
 );
 const EVENT_TYPE: NotificationSettingEventType =
   NotificationSettingEventType.SEND_INCIDENT_CREATED_OWNER_NOTIFICATION;
@@ -1302,6 +1309,148 @@ describe("a notification's owners read what is theirs once (#12334)", () => {
       "owner4@example.com",
     ]);
   });
+
+  /*
+   * A cloud budget's notice seeds each person's setting as it tells them,
+   * with a seeding of its own (addCloudBudgetNotificationSettings: its
+   * channels follow the person's "Alert created" setting), inside the
+   * delivery's pass (CloudBudgetNotices.tell). The pass read everybody's
+   * setting at the first person's notice, before the others' were made, and
+   * handed each of them none: of the people a budget's first notice was for,
+   * only the first was told.
+   */
+  test("REGRESSION: the people a cloud budget notice tells, whose setting it makes as it tells them, are each told", async () => {
+    const people: Array<User> = [
+      addOwner(tables, 1, { hasSetting: false }),
+      addOwner(tables, 2, { hasSetting: false }),
+      addOwner(tables, 3, { hasSetting: false }),
+    ];
+    const seeded: Array<string> = seedSettingsAsTheJobsDo();
+    const facts: CloudBudgetNoticeFacts = {
+      budgetId: BUDGET_ID,
+      projectId: PROJECT_ID,
+      budgetName: "Payments",
+      projectName: "Checkout",
+      threshold: 80,
+      title: 'Cloud budget "Payments" passed 80%',
+      description: "$8,000 of $10,000 spent this month.",
+      budgetLink: "https://oneuptime.example/cloud/budgets/1",
+    };
+
+    const told: number = await CloudBudgetNotices.tell({
+      delivery: new OwnerNotificationDelivery({
+        notification: {
+          kind: CLOUD_BUDGET_NOTICE_KIND,
+          projectId: PROJECT_ID,
+          resourceId: BUDGET_ID,
+          eventId: BUDGET_ID,
+          occurrence: CloudBudgetNotices.getOccurrence({
+            windowKey: "2026-10",
+            threshold: 80,
+          }),
+        },
+        isProjectOwners: false,
+        owners: people.map((user: User): { user: User; rowId: null } => {
+          return { user: user, rowId: null };
+        }),
+        toldEarlier: [],
+      }),
+      facts: facts,
+    });
+    await settle();
+
+    expect(told).toBe(3);
+    expect(seeded).toEqual(
+      [1, 2, 3].map((index: number): string => {
+        return ownerId(index).toString();
+      }),
+    );
+    expect(emailsSentTo()).toEqual([
+      "owner1@example.com",
+      "owner2@example.com",
+      "owner3@example.com",
+    ]);
+  });
+
+  /*
+   * Every way the service makes a person's default setting for an event -
+   * the plain one most events use, and the two that start from another
+   * setting's channels - makes it so the person's notification in the same
+   * pass reads it (createDefaultSetting).
+   */
+  test.each([
+    {
+      seeding: "ensureSettingExistsForUser",
+      eventType:
+        NotificationSettingEventType.SEND_POSTMORTEM_MENTION_NOTIFICATION,
+      seed: async (userId: ObjectID): Promise<void> => {
+        await UserNotificationSettingService.ensureSettingExistsForUser({
+          userId: userId,
+          projectId: PROJECT_ID,
+          eventType:
+            NotificationSettingEventType.SEND_POSTMORTEM_MENTION_NOTIFICATION,
+        });
+      },
+    },
+    {
+      seeding: "addIncidentSlaBreachedNotificationSettings",
+      eventType:
+        NotificationSettingEventType.SEND_INCIDENT_SLA_BREACHED_OWNER_NOTIFICATION,
+      seed: async (userId: ObjectID): Promise<void> => {
+        await UserNotificationSettingService.addIncidentSlaBreachedNotificationSettings(
+          userId,
+          PROJECT_ID,
+        );
+      },
+    },
+    {
+      seeding: "addCloudBudgetNotificationSettings",
+      eventType:
+        NotificationSettingEventType.SEND_CLOUD_BUDGET_THRESHOLD_NOTIFICATION,
+      seed: async (userId: ObjectID): Promise<void> => {
+        await UserNotificationSettingService.addCloudBudgetNotificationSettings(
+          userId,
+          PROJECT_ID,
+        );
+      },
+    },
+  ])(
+    "a setting $seeding makes inside a pass is the one the person's notification reads",
+    async (data: {
+      seeding: string;
+      eventType: NotificationSettingEventType;
+      seed: (userId: ObjectID) => Promise<void>;
+    }) => {
+      const people: Array<User> = [
+        addOwner(tables, 1, { hasSetting: false }),
+        addOwner(tables, 2, { hasSetting: false }),
+        addOwner(tables, 3, { hasSetting: false }),
+      ];
+      const seeded: Array<string> = seedSettingsAsTheJobsDo();
+
+      await SharedReads.newPass({
+        people: people.map((user: User): ObjectID => {
+          return user.id!;
+        }),
+      }).run(async (): Promise<void> => {
+        for (const person of people) {
+          await data.seed(person.id!);
+          await UserNotificationSettingService.sendUserNotification({
+            ...notificationFor(person),
+            eventType: data.eventType,
+          });
+        }
+      });
+      await settle();
+
+      expect(seeded).toHaveLength(3);
+      expect(emailsSentTo()).toEqual([
+        "owner1@example.com",
+        "owner2@example.com",
+        "owner3@example.com",
+      ]);
+    },
+  );
 
   test("the burst rollup holds back exactly the emails it held back, its count read once", async () => {
     /*

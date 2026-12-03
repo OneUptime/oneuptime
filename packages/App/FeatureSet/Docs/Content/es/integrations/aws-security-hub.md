@@ -5,7 +5,7 @@ Importa los hallazgos de [AWS Security Hub](https://aws.amazon.com/security-hub/
 :::cards
 - [Configurar la conexión](#configurar-la-conexión): Una política de IAM, una clave de acceso y el formulario de la conexión.
 - [Qué se importa](#qué-se-importa): Cómo cada hallazgo se convierte en un evento de seguridad.
-- [Cómo funciona el sondeo](#cómo-funciona-el-sondeo): La ventana que lee cada sondeo, y por qué se solapa 30 minutos con la anterior.
+- [Cómo funciona el sondeo](#cómo-funciona-el-sondeo): La ventana que lee cada sondeo, y por qué se solapa 10 minutos con la anterior.
 - [Solución de problemas](#solución-de-problemas): Qué significa cada error y qué cambiar.
 :::
 
@@ -113,7 +113,7 @@ POST https://securityhub.{region}.amazonaws.com/findings
 
 - **La hora de creación es el cursor.** Los hallazgos se listan por `CreatedAt`, nunca por `FirstObservedAt`. GuardDuty crea un hallazgo cuando ha visto suficiente actividad, y una comprobación de control cuando Security Hub comprueba el recurso por primera vez, horas o días después de que empezara la actividad. Un cursor sobre la hora de observación se los saltaría.
 - **El primer sondeo mira 24 horas atrás**, para que una conexión nueva muestre enseguida sus hallazgos recientes.
-- **Cada sondeo posterior empieza 30 minutos antes del cursor guardado.** `CreatedAt` lo fija el servicio que encontró el problema, y el hallazgo llega a Security Hub más tarde: GuardDuty envía los hallazgos nuevos en menos de cinco minutos, y una entrega fallida a través de EventBridge se reintenta durante hasta 24 horas. El solapamiento lee esos hallazgos en el siguiente sondeo. Uno que llega más de 30 minutos después de su `CreatedAt` puede quedar detrás del cursor: importa su intervalo de tiempo para recuperarlo.
+- **Cada sondeo posterior empieza 10 minutos antes del cursor guardado.** `CreatedAt` lo fija el servicio que encontró el problema, y el hallazgo llega a Security Hub más tarde: GuardDuty envía los hallazgos nuevos en menos de cinco minutos, y una entrega fallida a través de EventBridge se reintenta durante hasta 24 horas. El solapamiento lee esos hallazgos en el siguiente sondeo. Una vez por hora, un sondeo también vuelve a leer las 3 horas anteriores al cursor, y su comprobación **Read late records** dice lo que encontró, así que un hallazgo que llega a Security Hub hasta con 2 horas de retraso se lee en aproximadamente una hora. Uno que llega más de 2 horas después de su `CreatedAt` puede quedar detrás del cursor: importa su intervalo de tiempo para recuperarlo.
 - **Un sondeo lee como mucho 24 horas más allá del cursor.** Una conexión cuyo cursor se quedó atrás se pone al día en una serie de ventanas de 24 horas, y su **Salud** indica **Poniéndose al día**.
 - **Los duplicados se descartan por el `Id` del hallazgo** dentro del proyecto, para que el solapamiento, una ventana reintentada y una importación nunca guarden un hallazgo dos veces.
 
@@ -125,9 +125,9 @@ Un sondeo envía como mucho 20 solicitudes de 100 hallazgos: 2.000 hallazgos. Cu
 Stopped after 20 findings requests (the per-run request limit) before the window was fully read. The last finding read was created at 2026-09-14T08:12:44.000Z.
 ```
 
-Los hallazgos se leen de más antiguos a más nuevos, así que OneUptime mueve el cursor a la hora de creación del último hallazgo leído, y el siguiente sondeo empieza ahí, sin el solapamiento de 30 minutos, con la misma longitud de ventana. Una cuenta con mucha actividad se pone al día unos 2.000 hallazgos por sondeo, en lugar de volver a leer los mismos. El solapamiento vuelve cuando el cursor ha avanzado 30 minutos más allá de ese punto.
+Los hallazgos se leen de más antiguos a más nuevos, así que OneUptime mueve el cursor a la hora de creación del último hallazgo leído, y el siguiente sondeo empieza ahí, sin el solapamiento de 10 minutos, con la misma longitud de ventana. Una cuenta con mucha actividad se pone al día unos 2.000 hallazgos por sondeo, en lugar de volver a leer los mismos. El solapamiento vuelve cuando el cursor ha avanzado 10 minutos más allá de ese punto.
 
-Cuando una ejecución no consigue avanzar en absoluto más allá del cursor guardado, por ejemplo porque los 30 minutos de solapamiento por sí solos contienen más de 2.000 hallazgos, OneUptime acorta la ventana en su lugar:
+Cuando una ejecución no consigue avanzar en absoluto más allá del cursor guardado, por ejemplo porque los 10 minutos de solapamiento por sí solos contienen más de 2.000 hallazgos, OneUptime acorta la ventana en su lugar:
 
 1. **Reducir.** El siguiente sondeo lee una ventana de la mitad de largo, desde el mismo punto de partida, y sigue reduciéndola a la mitad hasta que una ventana se lee entera, hasta un minuto. El aviso de la ejecución lo dice: `This window holds more records than one poll can read; the next poll reads a {n} minute window from the same starting point.`
 2. **Volver a crecer.** Cuando una ventana se lee entera, la siguiente vuelve a ser el doble de larga, hasta 24 horas.
@@ -201,7 +201,7 @@ Lee **Findings available to import** en el informe de la prueba. `0` en los últ
 :::
 
 :::details Un hallazgo de la consola de Security Hub nunca llegó
-Compara su `CreatedAt` con su `ProcessedAt`, cuando Security Hub lo recibió. Un hallazgo que llegó más de 30 minutos después de su `CreatedAt` puede quedar detrás del cursor: importa su `CreatedAt` con **Importar este intervalo de tiempo**.
+Compara su `CreatedAt` con su `ProcessedAt`, cuando Security Hub lo recibió. Un hallazgo que llegó más de 2 horas después de su `CreatedAt` puede quedar detrás del cursor: importa su `CreatedAt` con **Importar este intervalo de tiempo**.
 :::
 
 ## Qué obtienes

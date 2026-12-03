@@ -164,6 +164,8 @@ Las demás acciones masivas se describen donde corresponden: **Definir plantilla
 
 Cada sondeo de un dispositivo sondeado por una sonda es un ping. Cuando el dispositivo tiene credenciales SNMP utilizables, la sonda también ejecuta un recorrido SNMP completo. Los dos se ejecutan a la vez y el recorrido nunca espera al ping, así que el equipo SNMP detrás de una ACL que descarta ICMP sigue informando **Activo**.
 
+La sonda hace ping a los dispositivos IPv4 cuyos sondeos empiezan a la vez desde un solo proceso de `fping`, con los dos ecos separados por un segundo que `ping` enviaría a cada uno. A un dispositivo que no responde a ninguno se le vuelve a hacer ping con el `ping` del sistema operativo, que indica el motivo. A los dispositivos indicados con un nombre de host o una dirección IPv6, y a todos los dispositivos de una sonda sin `fping`, se les hace ping con `ping`, lo que cuesta más CPU a la sonda.
+
 | Resultado | Dispositivo solo con ping | Dispositivo con credenciales SNMP |
 | --- | --- | --- |
 | Estado (Activo o Caído) | Del ping | Del ping o del recorrido: basta con que responda uno |

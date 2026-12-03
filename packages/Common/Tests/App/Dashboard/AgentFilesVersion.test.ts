@@ -90,6 +90,8 @@ const AGENT_FILES: Array<AgentFilesPin> = [
    * 0.165.3: each container's log looked at for new lines once a second,
    * not five times (#12455).
    * 0.165.4: the collector's container memory limit and GOMEMLIMIT (#12456).
+   * 0.165.5: each log line's level read with less CPU, the readers that
+   * search the whole line run once each (#12463).
    */
   {
     kind: AgentKind.DockerSwarmAgent,
@@ -99,8 +101,8 @@ const AGENT_FILES: Array<AgentFilesPin> = [
       "agents/DockerSwarmAgent/otel-collector-config.yaml",
       "agents/DockerSwarmAgent/inventory-snapshot.sh",
     ],
-    version: "0.165.4",
-    digest: "a3fef139b5036df391fc4dc3f0a720f2dd4047859bb8f601ec2c9b6ed171db8c",
+    version: "0.165.5",
+    digest: "3191d6bce4a378a705b5b76cbb07042d88620ab708fa109fda4dfc51ac0c7774",
   },
   /*
    * 0.165.1: the compose file hands the AI agent beside the collector its
@@ -506,15 +508,18 @@ describe("a pinned-collector agent's files report the version they shipped as", 
  * five times a second, so it must show a sign. Then the collector's
  * container memory limit and GOMEMLIMIT (0.165.4, #12456): a Swarm on
  * 0.165.3 runs its collector with nothing to bound it but the limiter.
+ * Then each log line's level read with less CPU (0.165.5, #12463): a Swarm
+ * on 0.165.4 runs the readers that search the whole line twice on a line
+ * they read, and all of them on a line none reads.
  */
 describe("the Docker Swarm agent after #5076's config change, the task labels and the swarm's state", () => {
-  test("its files report 0.165.4 and run collector 0.165.0", () => {
+  test("its files report 0.165.5 and run collector 0.165.0", () => {
     const compose: string = fs.readFileSync(
       path.join(REPO_ROOT, "agents", "DockerSwarmAgent", "docker-compose.yml"),
       "utf8",
     );
 
-    expect(DOCKER_SWARM_AGENT_VERSION).toBe("0.165.4");
+    expect(DOCKER_SWARM_AGENT_VERSION).toBe("0.165.5");
     expect(DOCKER_SWARM_AGENT_COLLECTOR_VERSION).toBe("0.165.0");
     expect(compose).toContain(
       `image: otel/opentelemetry-collector-contrib:${DOCKER_SWARM_AGENT_COLLECTOR_VERSION}`,
@@ -524,7 +529,7 @@ describe("the Docker Swarm agent after #5076's config change, the task labels an
     );
   });
 
-  test("a Swarm on any set of files of the 0.161 line - 0.161.0 to 0.161.4 - or on 0.165.0 to 0.165.3 is told to upgrade", () => {
+  test("a Swarm on any set of files of the 0.161 line - 0.161.0 to 0.161.4 - or on 0.165.0 to 0.165.4 is told to upgrade", () => {
     for (const agentVersion of [
       "0.161.0",
       "0.161.1",
@@ -535,6 +540,7 @@ describe("the Docker Swarm agent after #5076's config change, the task labels an
       "0.165.1",
       "0.165.2",
       "0.165.3",
+      "0.165.4",
     ]) {
       expect(
         getAgentVersionState({
@@ -544,7 +550,7 @@ describe("the Docker Swarm agent after #5076's config change, the task labels an
         }),
       ).toEqual({
         status: AgentVersionStatus.Outdated,
-        latestVersion: "0.165.4",
+        latestVersion: "0.165.5",
       });
     }
   });
@@ -554,7 +560,7 @@ describe("the Docker Swarm agent after #5076's config change, the task labels an
       expect(
         getAgentVersionState({
           kind: AgentKind.DockerSwarmAgent,
-          agentVersion: "0.165.4",
+          agentVersion: "0.165.5",
           serverVersion: serverVersion,
         }).status,
       ).toBe(AgentVersionStatus.UpToDate);

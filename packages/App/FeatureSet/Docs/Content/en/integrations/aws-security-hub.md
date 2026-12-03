@@ -5,7 +5,7 @@ Import [AWS Security Hub](https://aws.amazon.com/security-hub/) findings into On
 :::cards
 - [Set up the connection](#set-up-the-connection): An IAM policy, an access key, and the connection's form.
 - [What is imported](#what-is-imported): How each finding becomes a security event.
-- [How polling works](#how-polling-works): The window each poll reads, and why it overlaps by 30 minutes.
+- [How polling works](#how-polling-works): The window each poll reads, and why it overlaps by 10 minutes.
 - [Troubleshooting](#troubleshooting): What each error means, and what to change.
 :::
 
@@ -113,7 +113,7 @@ POST https://securityhub.{region}.amazonaws.com/findings
 
 - **Creation time is the cursor.** Findings are listed by `CreatedAt`, never by `FirstObservedAt`. GuardDuty creates a finding once it has seen enough activity, and a control check when Security Hub first checks the resource, hours or days after the activity began. A cursor over observation time would skip them.
 - **The first poll looks back 24 hours**, so a new connection shows its recent findings at once.
-- **Every later poll starts 30 minutes before the saved cursor.** `CreatedAt` is set by the service that found the issue, and the finding reaches Security Hub later: GuardDuty sends new findings within five minutes, and a failed delivery through EventBridge is retried for up to 24 hours. The overlap reads such findings on the next poll. One that arrives more than 30 minutes after its `CreatedAt` can fall behind the cursor: import its time range to recover it.
+- **Every later poll starts 10 minutes before the saved cursor.** `CreatedAt` is set by the service that found the issue, and the finding reaches Security Hub later: GuardDuty sends new findings within five minutes, and a failed delivery through EventBridge is retried for up to 24 hours. The overlap reads such findings on the next poll. Once an hour, one poll also reads the 3 hours before the cursor again, and its **Read late records** check says what it found, so a finding that reaches Security Hub up to 2 hours late is read within about an hour. One that arrives more than 2 hours after its `CreatedAt` can fall behind the cursor: import its time range to recover it.
 - **A poll reads at most 24 hours past the cursor.** A connection whose cursor fell behind catches up in a row of 24 hour windows, and its **Health** reads **Catching up**.
 - **Duplicates are dropped by the finding's `Id`** within the project, so the overlap, a retried window and an import never store a finding twice.
 
@@ -125,9 +125,9 @@ A poll sends at most 20 requests of 100 findings: 2,000 findings. When a window 
 Stopped after 20 findings requests (the per-run request limit) before the window was fully read. The last finding read was created at 2026-09-14T08:12:44.000Z.
 ```
 
-Findings are read oldest first, so OneUptime moves the cursor to the creation time of the last finding it read, and the next poll starts there, without the 30 minute overlap, with the same window length. A busy account catches up about 2,000 findings a poll, instead of reading the same ones again. The overlap comes back once the cursor has moved 30 minutes past that point.
+Findings are read oldest first, so OneUptime moves the cursor to the creation time of the last finding it read, and the next poll starts there, without the 10 minute overlap, with the same window length. A busy account catches up about 2,000 findings a poll, instead of reading the same ones again. The overlap comes back once the cursor has moved 10 minutes past that point.
 
-When a run cannot get past the saved cursor at all, for example because the 30 minutes of overlap alone hold more than 2,000 findings, OneUptime shortens the window instead:
+When a run cannot get past the saved cursor at all, for example because the 10 minutes of overlap alone hold more than 2,000 findings, OneUptime shortens the window instead:
 
 1. **Narrow.** The next poll reads a window half as long, from the same starting point, and halves again until a window reads completely, down to one minute. The run's warning says so: `This window holds more records than one poll can read; the next poll reads a {n} minute window from the same starting point.`
 2. **Grow back.** After a window reads completely, the next one is twice as long again, up to 24 hours.
@@ -201,7 +201,7 @@ Read **Findings available to import** in the test's report. `0` in the last 7 da
 :::
 
 :::details A finding in the Security Hub console never arrived
-Compare its `CreatedAt` with its `ProcessedAt`, when Security Hub received it. A finding that arrived more than 30 minutes after its `CreatedAt` can fall behind the cursor: import its `CreatedAt` with **Import this time range**.
+Compare its `CreatedAt` with its `ProcessedAt`, when Security Hub received it. A finding that arrived more than 2 hours after its `CreatedAt` can fall behind the cursor: import its `CreatedAt` with **Import this time range**.
 :::
 
 ## What you get

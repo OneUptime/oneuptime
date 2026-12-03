@@ -15,6 +15,10 @@ import Monitor from "Common/Models/DatabaseModels/Monitor";
 import MonitorStatus from "Common/Models/DatabaseModels/MonitorStatus";
 import Query from "Common/Types/BaseDatabase/Query";
 import {
+  CountByGroupRow,
+  CountByGroupValue,
+} from "Common/Types/Database/CountByGroup";
+import {
   Amber500,
   Emerald500,
   Gray500,
@@ -194,16 +198,35 @@ export function shouldShowMonitorStatusSummary(data: {
   return true;
 }
 
+/*
+ * The monitors the strip counts: the table's own scope, in the project,
+ * archived ones left out. Each tile is a part of them (below).
+ */
+export function getMonitorStatusSummaryQuery(data: {
+  baseQuery: Query<Monitor>;
+  projectId: ObjectID;
+}): Query<Monitor> {
+  return {
+    ...data.baseQuery,
+    projectId: data.projectId,
+    isArchived: false,
+  };
+}
+
+/*
+ * What one tile counts, as a count of its own would ask it. The strip asks
+ * them all in one grouped count (countMonitorStatusSummaryTiles, #12436);
+ * this says what each tile's number means.
+ */
 export function getMonitorStatusSummaryTileQuery(data: {
   tile: MonitorStatusSummaryTile;
   baseQuery: Query<Monitor>;
   projectId: ObjectID;
 }): Query<Monitor> {
-  const base: Query<Monitor> = {
-    ...data.baseQuery,
+  const base: Query<Monitor> = getMonitorStatusSummaryQuery({
+    baseQuery: data.baseQuery,
     projectId: data.projectId,
-    isArchived: false,
-  };
+  });
 
   switch (data.tile.key) {
     case MonitorStatusSummaryTileKey.Operational:
@@ -242,6 +265,155 @@ export function getMonitorStatusSummaryTileQuery(data: {
         disableActiveMonitoring: true,
       };
   }
+}
+
+/*
+ * THE STRIP'S FOUR NUMBERS IN ONE READ (#12436).
+ *
+ * Each tile asked a count of its own: four counts of the monitors with the
+ * same filters, and the project's statuses beside them, read again on every
+ * read of the table below - every 5 s while monitors changed. The strip
+ * asks one grouped count instead, of the monitors by their status and by
+ * whether monitoring is off, and works each tile's number out of the groups
+ * and the project's statuses (countMonitorStatusSummaryTiles).
+ */
+export const MONITOR_STATUS_SUMMARY_GROUP_BY: Array<
+  "currentMonitorStatusId" | "disableActiveMonitoring"
+> = ["currentMonitorStatusId", "disableActiveMonitoring"];
+
+/*
+ * How often the strip reads again while monitors change: at most once in
+ * this long, however many change (useLiveRefresh). The first change after
+ * a quiet spell shows at once.
+ */
+export const MONITOR_STATUS_SUMMARY_MIN_INTERVAL_IN_MS: number = 30 * 1000;
+
+export type MonitorStatusSummaryCounts = Record<
+  MonitorStatusSummaryTileKey,
+  number
+>;
+
+type SummaryStatus = Pick<
+  MonitorStatus,
+  "_id" | "id" | "isOperationalState" | "isOfflineState"
+>;
+
+const getStatusIdString: (status: SummaryStatus) => string = (
+  status: SummaryStatus,
+): string => {
+  return (status._id || status.id?.toString() || "").toString().toLowerCase();
+};
+
+/*
+ * The tile a status's monitors are counted in while monitoring is on, as
+ * the tile's own count reads the status's flags
+ * (getMonitorStatusSummaryTileQuery): Offline whatever else it says,
+ * Operational when operational and not offline, Degraded when neither.
+ */
+const getTileOfStatus: (
+  status: SummaryStatus,
+) => MonitorStatusSummaryTileKey | null = (
+  status: SummaryStatus,
+): MonitorStatusSummaryTileKey | null => {
+  if (status.isOfflineState === true) {
+    return MonitorStatusSummaryTileKey.Offline;
+  }
+
+  if (status.isOfflineState !== false) {
+    return null;
+  }
+
+  if (status.isOperationalState === true) {
+    return MonitorStatusSummaryTileKey.Operational;
+  }
+
+  if (status.isOperationalState === false) {
+    return MonitorStatusSummaryTileKey.Degraded;
+  }
+
+  return null;
+};
+
+/*
+ * Each tile's number, out of the monitors counted by status and by whether
+ * monitoring is off (MONITOR_STATUS_SUMMARY_GROUP_BY), as the tile's own
+ * count would count them: Paused is monitoring off, whatever the status;
+ * the other three are monitoring on, in a status of the project's with the
+ * tile's flags. A monitor in a status not among `statuses` is in none of
+ * them, as a count that reads its status in the project counts it in none.
+ */
+export function countMonitorStatusSummaryTiles(data: {
+  groups: ReadonlyArray<CountByGroupRow>;
+  statuses: ReadonlyArray<SummaryStatus>;
+}): MonitorStatusSummaryCounts {
+  const counts: MonitorStatusSummaryCounts = {
+    [MonitorStatusSummaryTileKey.Operational]: 0,
+    [MonitorStatusSummaryTileKey.Degraded]: 0,
+    [MonitorStatusSummaryTileKey.Offline]: 0,
+    [MonitorStatusSummaryTileKey.Paused]: 0,
+  };
+
+  const tileOfStatusId: Map<string, MonitorStatusSummaryTileKey> = new Map();
+
+  for (const status of data.statuses) {
+    const id: string = getStatusIdString(status);
+    const tile: MonitorStatusSummaryTileKey | null = getTileOfStatus(status);
+
+    if (id && tile) {
+      tileOfStatusId.set(id, tile);
+    }
+  }
+
+  for (const group of data.groups) {
+    const isPaused: CountByGroupValue | undefined =
+      group.values["disableActiveMonitoring"];
+
+    if (isPaused === true) {
+      counts[MonitorStatusSummaryTileKey.Paused] += group.count;
+      continue;
+    }
+
+    if (isPaused !== false) {
+      continue;
+    }
+
+    const statusId: CountByGroupValue | undefined =
+      group.values["currentMonitorStatusId"];
+    const tile: MonitorStatusSummaryTileKey | undefined =
+      typeof statusId === "string"
+        ? tileOfStatusId.get(statusId.toLowerCase())
+        : undefined;
+
+    if (tile) {
+      counts[tile] += group.count;
+    }
+  }
+
+  return counts;
+}
+
+/*
+ * The statuses the groups name that `statuses` does not hold: one made
+ * since they were read, that a monitor is in already. The strip reads the
+ * statuses again then, so the monitor is counted.
+ */
+export function getUnknownMonitorStatusIds(data: {
+  groups: ReadonlyArray<CountByGroupRow>;
+  statuses: ReadonlyArray<SummaryStatus>;
+}): Array<string> {
+  const known: Set<string> = new Set(data.statuses.map(getStatusIdString));
+  const unknown: Set<string> = new Set();
+
+  for (const group of data.groups) {
+    const statusId: CountByGroupValue | undefined =
+      group.values["currentMonitorStatusId"];
+
+    if (typeof statusId === "string" && !known.has(statusId.toLowerCase())) {
+      unknown.add(statusId.toLowerCase());
+    }
+  }
+
+  return Array.from(unknown);
 }
 
 export function getMonitorStatusSummaryTileSelections(data: {

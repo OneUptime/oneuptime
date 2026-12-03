@@ -449,7 +449,7 @@ export default class SecurityEventConnectionPoller {
            * After a forced advance the overlap must not reach back over the
            * minute that overflowed: every such poll would overflow on the
            * same records and force one more minute past, skipping up to the
-           * whole overlap (30 minutes for AWS Security Hub) instead of one.
+           * whole overlap (10 minutes for Cloudflare) instead of one.
            * A floor later than the cursor cannot come from this poller, so
            * it is ignored rather than allowed to skip ground.
            */
@@ -1138,8 +1138,8 @@ export default class SecurityEventConnectionPoller {
        * Resume exactly where this poll stopped, without the overlap. The
        * overlap exists for records delivered late while a connection is
        * caught up; during a backlog it only re-reads what this poll just
-       * read. With a 30 minute overlap (AWS Security Hub) and more than one
-       * run's worth of records inside those 30 minutes, every following poll
+       * read. With a 10 minute overlap (AWS Security Hub) and more than one
+       * run's worth of records inside those 10 minutes, every following poll
        * would re-read only duplicates, never pass the cursor, and end in a
        * forced advance past records nobody read. The floor is dropped once
        * the cursor has moved one overlap past it, which restores the overlap.

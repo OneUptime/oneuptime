@@ -10,6 +10,8 @@ import { act, renderHook } from "@testing-library/react";
 import type { SpyInstance } from "jest-mock";
 import MonitorListTelemetryApi from "../../../../App/FeatureSet/Dashboard/src/Components/Monitor/MonitorListTelemetryApi";
 import useMonitorListTelemetry, {
+  MONITOR_TELEMETRY_KEPT_FOR_IN_MS,
+  MonitorsFetchedRead,
   UseMonitorListTelemetryResult,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Monitor/useMonitorListTelemetry";
 import Monitor from "../../../Models/DatabaseModels/Monitor";
@@ -46,7 +48,12 @@ import ProjectUtil from "../../../UI/Utils/Project";
  *   - the hook: one request a read, for the probe-based monitors only;
  *     nothing for a reader who may not read probes; the cells show the
  *     answer; an answer to an older read never paints over a newer one; a
- *     failed read leaves the cells as they were.
+ *     failed read leaves the cells as they were;
+ *   - the list keeping itself current (#12436): its reads of the same
+ *     monitors - every 5 s while monitors change - keep the readings on
+ *     show for a minute and read them again after it, never shown loading;
+ *     a read the reader makes, or one that brings other monitors, reads at
+ *     once.
  */
 
 const PROJECT_ID: ObjectID = new ObjectID(
@@ -297,7 +304,7 @@ describe("useMonitorListTelemetry", () => {
     ]);
     expect(getListSpy).not.toHaveBeenCalled();
 
-    // A live update reads the list again: one more request.
+    // Another read of the list - a page, a search: one more request.
     act(() => {
       hook.current.onMonitorsFetched([website, ping]);
     });
@@ -452,5 +459,294 @@ describe("useMonitorListTelemetry", () => {
       lastCheckedAt: new Date("2026-12-03T10:00:00.000Z"),
       responseTimeInMs: 100,
     });
+  });
+});
+
+describe("the list keeping itself current reads the readings at most once a minute (#12436)", () => {
+  const NOW: Date = new Date("2026-12-03T10:00:00.000Z");
+  const SECOND: number = 1000;
+  // A read the list makes to keep itself current (useLiveRows).
+  const LIVE: MonitorsFetchedRead = { isBackground: true };
+
+  function mount(): { current: UseMonitorListTelemetryResult } {
+    return renderHook(() => {
+      return useMonitorListTelemetry();
+    }).result;
+  }
+
+  const wait: (ms: number) => void = (ms: number): void => {
+    act(() => {
+      jest.advanceTimersByTime(ms);
+    });
+  };
+
+  const idsOf: (monitors: Array<Monitor>) => Array<string> = (
+    monitors: Array<Monitor>,
+  ): Array<string> => {
+    return monitors
+      .map((monitor: Monitor): string => {
+        return monitor._id!.toString();
+      })
+      .sort();
+  };
+
+  beforeEach(() => {
+    jest.useFakeTimers({ now: NOW });
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  test("its reads of the same monitors keep the readings on show for a minute, and read them again after it - never shown loading", async () => {
+    expect(MONITOR_TELEMETRY_KEPT_FOR_IN_MS).toBe(60 * SECOND);
+
+    const website: Monitor = monitorOf(MonitorType.Website);
+    const ping: Monitor = monitorOf(MonitorType.Ping);
+    const manual: Monitor = monitorOf(MonitorType.Manual);
+
+    server.telemetry.set(
+      website._id!.toString(),
+      entryOf(website, "2026-12-03T10:00:00.000Z", 120),
+    );
+
+    const hook: { current: UseMonitorListTelemetryResult } = mount();
+
+    act(() => {
+      hook.current.onMonitorsFetched([website, ping, manual]);
+    });
+    await settle();
+
+    expect(server.asks).toHaveLength(1);
+
+    // Every 5 s for 55 s: the same monitors, in another order, or with one that has no readings.
+    for (let second: number = 5; second < 60; second += 5) {
+      wait(5 * SECOND);
+
+      act(() => {
+        hook.current.onMonitorsFetched(
+          second % 10 === 0 ? [ping, website] : [website, manual, ping],
+          LIVE,
+        );
+      });
+      await settle();
+    }
+
+    expect(server.asks).toHaveLength(1);
+    expect(hook.current.getTelemetryForMonitor(website)).toEqual({
+      lastCheckedAt: new Date("2026-12-03T10:00:00.000Z"),
+      responseTimeInMs: 120,
+    });
+
+    // A minute on, the next read asks again: the readings stay on show while it does.
+    server.telemetry.set(
+      website._id!.toString(),
+      entryOf(website, "2026-12-03T10:01:00.000Z", 90),
+    );
+    server.hold = true;
+    wait(5 * SECOND);
+
+    act(() => {
+      hook.current.onMonitorsFetched([website, ping, manual], LIVE);
+    });
+    await settle();
+
+    expect(server.asks).toHaveLength(2);
+    expect([...server.asks[1]!.monitorIds].sort()).toEqual(
+      idsOf([website, ping]),
+    );
+    expect(hook.current.isTelemetryLoadingForMonitor(website)).toBe(false);
+    expect(hook.current.getTelemetryForMonitor(website)).toEqual({
+      lastCheckedAt: new Date("2026-12-03T10:00:00.000Z"),
+      responseTimeInMs: 120,
+    });
+
+    await act(async () => {
+      server.held[0]!();
+    });
+    await settle();
+
+    expect(hook.current.getTelemetryForMonitor(website)).toEqual({
+      lastCheckedAt: new Date("2026-12-03T10:01:00.000Z"),
+      responseTimeInMs: 90,
+    });
+
+    // And the minute starts again from that read.
+    wait(30 * SECOND);
+    act(() => {
+      hook.current.onMonitorsFetched([website, ping], LIVE);
+    });
+    await settle();
+
+    expect(server.asks).toHaveLength(2);
+  });
+
+  test("a read that brings other monitors reads at once", async () => {
+    const website: Monitor = monitorOf(MonitorType.Website);
+    const ping: Monitor = monitorOf(MonitorType.Ping);
+    const api: Monitor = monitorOf(MonitorType.API);
+    const hook: { current: UseMonitorListTelemetryResult } = mount();
+
+    act(() => {
+      hook.current.onMonitorsFetched([website, ping]);
+    });
+    await settle();
+
+    // A monitor gone from the page.
+    wait(5 * SECOND);
+    act(() => {
+      hook.current.onMonitorsFetched([website], LIVE);
+    });
+    await settle();
+
+    // A monitor made.
+    wait(5 * SECOND);
+    act(() => {
+      hook.current.onMonitorsFetched([api, website], LIVE);
+    });
+    await settle();
+
+    // The same again: kept.
+    wait(5 * SECOND);
+    act(() => {
+      hook.current.onMonitorsFetched([website, api], LIVE);
+    });
+    await settle();
+
+    expect(
+      server.asks.map((ask: Ask): Array<string> => {
+        return [...ask.monitorIds].sort();
+      }),
+    ).toEqual([
+      idsOf([website, ping]),
+      idsOf([website]),
+      idsOf([website, api]),
+    ]);
+  });
+
+  test("a read the reader makes - a page, a search, Refresh - reads at once, and shows the readings loading", async () => {
+    const website: Monitor = monitorOf(MonitorType.Website);
+    const hook: { current: UseMonitorListTelemetryResult } = mount();
+
+    act(() => {
+      hook.current.onMonitorsFetched([website]);
+    });
+    await settle();
+
+    wait(5 * SECOND);
+    act(() => {
+      hook.current.onMonitorsFetched([website], { isBackground: false });
+    });
+
+    expect(hook.current.isTelemetryLoadingForMonitor(website)).toBe(true);
+
+    await settle();
+
+    expect(server.asks).toHaveLength(2);
+    expect(hook.current.isTelemetryLoadingForMonitor(website)).toBe(false);
+  });
+
+  test("a read that failed is asked again by the list's next read", async () => {
+    const website: Monitor = monitorOf(MonitorType.Website);
+    const hook: { current: UseMonitorListTelemetryResult } = mount();
+
+    server.telemetry.set(
+      website._id!.toString(),
+      entryOf(website, "2026-12-03T10:00:00.000Z", 100),
+    );
+    server.nextAnswer = () => {
+      return new HTTPErrorResponse(502, { message: "Bad gateway" }, {});
+    };
+
+    act(() => {
+      hook.current.onMonitorsFetched([website]);
+    });
+    await settle();
+
+    expect(hook.current.getTelemetryForMonitor(website)).toEqual({
+      lastCheckedAt: null,
+      responseTimeInMs: null,
+    });
+
+    wait(5 * SECOND);
+    act(() => {
+      hook.current.onMonitorsFetched([website], LIVE);
+    });
+    await settle();
+
+    expect(server.asks).toHaveLength(2);
+    expect(hook.current.getTelemetryForMonitor(website)).toEqual({
+      lastCheckedAt: new Date("2026-12-03T10:00:00.000Z"),
+      responseTimeInMs: 100,
+    });
+
+    // Read now: kept.
+    wait(5 * SECOND);
+    act(() => {
+      hook.current.onMonitorsFetched([website], LIVE);
+    });
+    await settle();
+
+    expect(server.asks).toHaveLength(2);
+  });
+
+  test("a read still on its way is not asked again by the list's reads", async () => {
+    const website: Monitor = monitorOf(MonitorType.Website);
+    const hook: { current: UseMonitorListTelemetryResult } = mount();
+
+    server.hold = true;
+    server.telemetry.set(
+      website._id!.toString(),
+      entryOf(website, "2026-12-03T10:00:00.000Z", 100),
+    );
+
+    act(() => {
+      hook.current.onMonitorsFetched([website]);
+    });
+    await settle();
+
+    for (let read: number = 0; read < 3; read++) {
+      wait(5 * SECOND);
+      act(() => {
+        hook.current.onMonitorsFetched([website], LIVE);
+      });
+      await settle();
+    }
+
+    expect(server.asks).toHaveLength(1);
+    expect(hook.current.isTelemetryLoadingForMonitor(website)).toBe(true);
+
+    await act(async () => {
+      server.held[0]!();
+    });
+    await settle();
+
+    expect(hook.current.isTelemetryLoadingForMonitor(website)).toBe(false);
+    expect(hook.current.getTelemetryForMonitor(website)).toEqual({
+      lastCheckedAt: new Date("2026-12-03T10:00:00.000Z"),
+      responseTimeInMs: 100,
+    });
+  });
+
+  test("the same monitors in another project are other readings: read at once", async () => {
+    const website: Monitor = monitorOf(MonitorType.Website);
+    const hook: { current: UseMonitorListTelemetryResult } = mount();
+
+    act(() => {
+      hook.current.onMonitorsFetched([website]);
+    });
+    await settle();
+
+    jest
+      .spyOn(ProjectUtil, "getCurrentProjectId")
+      .mockReturnValue(new ObjectID("12436000-0000-4000-8000-0000000000bb"));
+
+    wait(5 * SECOND);
+    act(() => {
+      hook.current.onMonitorsFetched([website], LIVE);
+    });
+    await settle();
+
+    expect(server.asks).toHaveLength(2);
   });
 });

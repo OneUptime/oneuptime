@@ -164,6 +164,8 @@ As demais ações em massa são tratadas onde fazem sentido: **Set OID Collectio
 
 Toda sondagem de um dispositivo consultado pela sonda é um ping. Quando o dispositivo tem credenciais SNMP utilizáveis, a sonda também executa um walk SNMP completo. Os dois correm lado a lado e o walk nunca espera o ping, então um equipamento SNMP atrás de uma ACL que descarta ICMP continua aparecendo como **Operacional**.
 
+A sonda faz o ping dos dispositivos IPv4 cujas sondagens começam juntas a partir de um único processo `fping`, com os dois ecos com um segundo de intervalo que o `ping` enviaria a cada um. Um dispositivo que não responde a nenhum recebe um novo ping do `ping` do sistema operacional, que informa o motivo. Os dispositivos indicados por um nome de host ou um endereço IPv6, e todos os dispositivos de uma sonda sem `fping`, recebem o ping do `ping`, o que custa mais CPU à sonda.
+
 | Resultado | Dispositivo só com ping | Dispositivo com credenciais SNMP |
 | --- | --- | --- |
 | Status (Up ou Down) | Do ping | Do ping ou do walk: basta um dos dois responder |

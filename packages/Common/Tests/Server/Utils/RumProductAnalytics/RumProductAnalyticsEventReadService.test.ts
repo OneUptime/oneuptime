@@ -5,9 +5,16 @@ import { PRODUCT_ANALYTICS_APPLICATION_CACHE_SECONDS } from "../../../../Server/
 import RumProductAnalyticsEventService from "../../../../Server/Services/RumProductAnalyticsEventService";
 import GlobalCache from "../../../../Server/Infrastructure/GlobalCache";
 import { Statement } from "../../../../Server/Utils/AnalyticsDatabase/Statement";
+import RumProductAnalyticsEvent from "../../../../Models/AnalyticsModels/RumProductAnalyticsEvent";
 import AnalyticsTableName from "../../../../Types/AnalyticsDatabase/AnalyticsTableName";
+import Projection from "../../../../Types/AnalyticsDatabase/Projection";
+import OneUptimeDate from "../../../../Types/Date";
 import { JSONObject } from "../../../../Types/JSON";
 import ObjectID from "../../../../Types/ObjectID";
+import {
+  PRODUCT_ANALYTICS_IDENTIFIED_PREFIX,
+  PRODUCT_ANALYTICS_VISITOR_PREFIX,
+} from "../../../../Types/Rum/ProductAnalytics";
 import { ProductAnalyticsEventKind } from "../../../../Types/Rum/ProductAnalyticsEvents";
 import {
   PRODUCT_ANALYTICS_EVENT_FIELDS,
@@ -15,8 +22,10 @@ import {
   ProductAnalyticsEventField,
   ProductAnalyticsEventTrendDto,
   ProductAnalyticsFieldRef,
+  ProductAnalyticsRetentionPeriod,
   isProductAnalyticsKeyedField,
 } from "../../../../Types/Rum/ProductAnalyticsEventReads";
+import { SESSION_REPLAY_MAX_SESSION_MS } from "../../../../Types/Rum/SessionReplay";
 import {
   afterEach,
   beforeEach,
@@ -33,6 +42,11 @@ import type { SpyInstance } from "jest-mock";
  * totals the WITH TOTALS row of the same pass, where each folded them twice
  * (rows, then totals). When the application's data started is the first
  * session start in the table's order, kept for the application.
+ *
+ * #12241: a fold reads the events it is about, which the table's key
+ * narrows the read to, and joins the user each session named from a read
+ * the events table's projection proj_session_user answers - where it read
+ * every row that names a user beside the events.
  *
  * What the statements COUNT is proved against a real ClickHouse in
  * App/Tests/Telemetry/RumProductAnalyticsEventsClickhouse.test.ts, under
@@ -90,6 +104,30 @@ function expectScopedAndLimited(statement: Statement): void {
   expect(statement.query).toContain("timeout_overflow_mode = 'throw'");
 }
 
+/*
+ * The read of the user each session named (#12241), joined to the folded
+ * sessions: written on what proj_session_user keeps, the application and
+ * the hour, so ClickHouse answers it from the projection. Its two groups
+ * are the parameters of the first and last hour it reads.
+ */
+const SESSION_USERS_SQL: string =
+  "\\(SELECT sessionId AS paUserSessionId, max\\(identifiedUserKey\\) AS paSessionUserKey FROM \\{p\\d+:Identifier\\} WHERE projectId = \\{p\\d+:String\\} AND rumApplicationId = \\{p\\d+:String\\} AND toStartOfHour\\(time\\) >= toStartOfHour\\(\\{(p\\d+):DateTime64\\(9\\)\\}\\) AND toStartOfHour\\(time\\) <= toStartOfHour\\(\\{(p\\d+):DateTime64\\(9\\)\\}\\) GROUP BY sessionId HAVING paSessionUserKey != ''\\) AS paSessionUserRows ON paSessionId = paUserSessionId";
+
+function sessionUsersReads(statement: Statement): Array<RegExpMatchArray> {
+  return Array.from(
+    statement.query.matchAll(new RegExp(SESSION_USERS_SQL, "g")),
+  );
+}
+
+/*
+ * The sessions are folded once (#12251): one GROUP BY sessionId over the
+ * events the read is about, and one over the users the sessions named.
+ */
+function expectFoldedOnce(statement: Statement): void {
+  expect(statement.query.match(/GROUP BY sessionId/g)).toHaveLength(2);
+  expect(sessionUsersReads(statement)).toHaveLength(1);
+}
+
 beforeEach(() => {
   statements = [];
   answer = (): RowsWithTotals => {
@@ -132,7 +170,7 @@ describe("getEventTrend", () => {
     const fold: Statement = tableReads()[0]!;
 
     expectScopedAndLimited(fold);
-    expect(fold.query.match(/GROUP BY sessionId/g)).toHaveLength(1);
+    expectFoldedOnce(fold);
     expect(fold.query).toContain(
       "ARRAY JOIN paS0 AS paTime, arrayEnumerate(paS0) AS paEventPosition GROUP BY paDayText WITH TOTALS",
     );
@@ -234,7 +272,7 @@ describe("getEventBreakdown", () => {
       const statement: Statement = statements[0]!;
 
       expectScopedAndLimited(statement);
-      expect(statement.query.match(/GROUP BY sessionId/g)).toHaveLength(1);
+      expectFoldedOnce(statement);
       expect(statement.query).toContain(
         " WITH TOTALS ORDER BY paEvents DESC, paUsers DESC, paValue ASC LIMIT ",
       );
@@ -299,6 +337,207 @@ describe("getEventBreakdown", () => {
     ]);
     expect(breakdown.totalEvents).toBe(2);
     expect(breakdown.totalUsers).toBe(1);
+  });
+});
+
+describe("the user a session named (#12241)", () => {
+  const PAID: { kind: ProductAnalyticsEventKind; name: string } = {
+    kind: ProductAnalyticsEventKind.Custom,
+    name: "Paid",
+  };
+  const FUNNEL_WINDOW_MS: number = 24 * 60 * 60 * 1000;
+
+  type ReadCase = {
+    name: string;
+    run: () => Promise<unknown>;
+    // The range whose events the read collects: a funnel's later steps run past its end.
+    collected: { startTime: Date; endTime: Date };
+  };
+
+  const READS: Array<ReadCase> = [
+    {
+      name: "the event trend",
+      run: () => {
+        return RumProductAnalyticsEventReadService.getEventTrend({
+          ...read,
+          timeZone: "UTC",
+        });
+      },
+      collected: read,
+    },
+    {
+      name: "the event breakdown",
+      run: () => {
+        return RumProductAnalyticsEventReadService.getEventBreakdown({
+          ...read,
+          breakdown: { field: ProductAnalyticsEventField.Country, key: "" },
+          limit: 20,
+        });
+      },
+      collected: read,
+    },
+    {
+      name: "a funnel",
+      run: () => {
+        return RumProductAnalyticsEventReadService.getFunnel({
+          ...read,
+          steps: [SIGNED_UP, PAID],
+          windowMs: FUNNEL_WINDOW_MS,
+          now: new Date("2026-04-01T00:00:00.000Z"),
+        });
+      },
+      collected: {
+        startTime: read.startTime,
+        endTime: new Date(read.endTime.getTime() + FUNNEL_WINDOW_MS),
+      },
+    },
+    {
+      name: "retention",
+      run: () => {
+        return RumProductAnalyticsEventReadService.getRetention({
+          ...read,
+          startEvent: SIGNED_UP,
+          returnEvent: PAID,
+          period: ProductAnalyticsRetentionPeriod.Day,
+          timeZone: "UTC",
+        });
+      },
+      collected: read,
+    },
+    {
+      name: "the names of one kind",
+      run: () => {
+        return RumProductAnalyticsEventReadService.listEventNames({
+          ...read,
+          kind: ProductAnalyticsEventKind.Page,
+        });
+      },
+      collected: read,
+    },
+    {
+      name: "every name",
+      run: () => {
+        return RumProductAnalyticsEventReadService.listEventNames(read);
+      },
+      collected: read,
+    },
+  ];
+
+  /* The read that folds the sessions: the one that joins their users. */
+  function foldOf(): Statement {
+    const folds: Array<Statement> = statements.filter(
+      (statement: Statement): boolean => {
+        return statement.query.includes("paUserSessionId");
+      },
+    );
+
+    expect(folds).toHaveLength(1);
+
+    return folds[0]!;
+  }
+
+  beforeEach(() => {
+    answer = (statement: Statement): RowsWithTotals => {
+      return statement.query.includes("paPeriods")
+        ? { data: [{ paPeriods: ["2026-03-01", "2026-03-02", "2026-03-03"] }] }
+        : { data: [] };
+    };
+  });
+
+  test.each(READS)(
+    "$name: the users come from the read proj_session_user answers, and nothing else reads identifiedUserKey",
+    async (readCase: ReadCase) => {
+      await readCase.run();
+
+      const fold: Statement = foldOf();
+      const users: Array<RegExpMatchArray> = sessionUsersReads(fold);
+
+      expectScopedAndLimited(fold);
+      expect(users).toHaveLength(1);
+
+      /*
+       * The events are read alone. The rows that name a user used to be
+       * read beside them - `identifiedUserKey != '' OR <event>` - which no
+       * key narrows: every event of the application in the window.
+       */
+      expect(fold.query.replace(users[0]![0], "")).not.toContain(
+        "identifiedUserKey",
+      );
+
+      /*
+       * The hours read are those of the scan window: the collected range
+       * padded by the longest a session lasts, so a session that crosses
+       * the range's edge has its user in every read.
+       */
+      expect(fold.query_params[users[0]![1]!]).toBe(
+        OneUptimeDate.toClickhouseDateTime64(
+          new Date(
+            readCase.collected.startTime.getTime() -
+              SESSION_REPLAY_MAX_SESSION_MS,
+          ),
+        ),
+      );
+      expect(fold.query_params[users[0]![2]!]).toBe(
+        OneUptimeDate.toClickhouseDateTime64(
+          new Date(
+            readCase.collected.endTime.getTime() +
+              SESSION_REPLAY_MAX_SESSION_MS,
+          ),
+        ),
+      );
+    },
+  );
+
+  test("the read of the users is the one proj_session_user keeps", () => {
+    /*
+     * The read filters on the projection's keys alone - the project, the
+     * application and the hour - groups by its session and reads its
+     * aggregate, max(identifiedUserKey): what lets ClickHouse answer it
+     * from the projection's rows (proved against a real ClickHouse in
+     * RumProductAnalyticsSessionUsersClickhouseIntegration).
+     */
+    const projections: Array<Projection> =
+      new RumProductAnalyticsEvent().projections.filter(
+        (projection: Projection): boolean => {
+          return projection.name === "proj_session_user";
+        },
+      );
+
+    expect(projections).toHaveLength(1);
+    expect(projections[0]!.query).toBe(
+      "SELECT projectId, rumApplicationId, toStartOfHour(time) AS userHour, sessionId, max(identifiedUserKey) GROUP BY projectId, rumApplicationId, userHour, sessionId",
+    );
+  });
+
+  test("a read of one kind's names reads that kind's events alone, as the table's key narrows them", async () => {
+    await RumProductAnalyticsEventReadService.listEventNames({
+      ...read,
+      kind: ProductAnalyticsEventKind.Custom,
+    });
+
+    const fold: Statement = foldOf();
+
+    expect(fold.query).toMatch(
+      / AND time >= \{p\d+:DateTime64\(9\)\} AND time <= \{p\d+:DateTime64\(9\)\} AND kind = \{p\d+:String\} GROUP BY sessionId, kind, paRowKey\) GROUP BY paSessionId HAVING notEmpty\(paItems\)\) AS paSessionRows ANY LEFT JOIN /,
+    );
+    expect(params(fold)).toContain(ProductAnalyticsEventKind.Custom);
+  });
+
+  test("a session that named no user is its visitor's: the join keeps it, with no user", async () => {
+    await RumProductAnalyticsEventReadService.getEventTrend({
+      ...read,
+      timeZone: "UTC",
+    });
+
+    const fold: Statement = foldOf();
+
+    expect(fold.query).toContain(
+      "SELECT paSessionId, ifNull(paSessionUserKey, '') AS paUserKey, paVisitorId, paS0 FROM (",
+    );
+    expect(fold.query).toContain(") AS paSessionRows ANY LEFT JOIN (");
+    expect(fold.query).toContain(
+      `if(paUserKey != '', concat('${PRODUCT_ANALYTICS_IDENTIFIED_PREFIX}', paUserKey), if(paVisitorId != '', concat('${PRODUCT_ANALYTICS_VISITOR_PREFIX}', paVisitorId), '')) AS paPersonKey`,
+    );
   });
 });
 

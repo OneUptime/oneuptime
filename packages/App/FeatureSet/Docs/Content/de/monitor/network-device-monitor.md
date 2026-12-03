@@ -164,6 +164,8 @@ Die übrigen Massenaktionen werden dort beschrieben, wo sie hingehören: **OID-S
 
 Jede Abfrage eines sondenabgefragten Geräts ist ein Ping. Wenn das Gerät brauchbare SNMP-Anmeldedaten hat, führt die Sonde zusätzlich einen vollständigen SNMP-Walk aus. Beide laufen nebeneinander, und der Walk wartet nie auf den Ping, sodass SNMP-Geräte hinter einer ACL, die ICMP verwirft, trotzdem **Up** melden.
 
+Die Sonde pingt die IPv4-Geräte, deren Abfragen gleichzeitig beginnen, aus einem einzigen `fping`-Prozess, mit den zwei Echos im Abstand von einer Sekunde, die `ping` jedem von ihnen schicken würde. Ein Gerät, das auf keines antwortet, wird noch einmal mit dem `ping` des Betriebssystems gepingt, das den Grund meldet. Geräte, die über einen Hostnamen oder eine IPv6-Adresse angegeben sind, und alle Geräte auf einer Sonde ohne `fping` werden mit `ping` gepingt, was die Sonde mehr CPU kostet.
+
 | Ergebnis | Nur angepingtes Gerät | Gerät mit SNMP-Anmeldedaten |
 | --- | --- | --- |
 | Status (Up oder Ausgefallen) | Aus dem Ping | Aus dem Ping oder dem Walk: Es genügt, wenn einer antwortet |

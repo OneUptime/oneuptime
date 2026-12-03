@@ -114,7 +114,7 @@ const DEFINITION: SecurityEventConnectorDefinition =
 const SECRET_VALUE: string = "ssws-token-9f8e7d6c5b4a";
 const MINUTE_MS: number = 60 * 1000;
 /*
- * Okta's catalog overlap (15 minutes) is deliberately not the default, so
+ * Okta's catalog overlap (5 minutes) is deliberately not the default, so
  * the window tests below prove the poller uses the provider's own value.
  */
 const OVERLAP_MINUTES: number = DEFINITION.cursorOverlapInMinutes;
@@ -1474,9 +1474,12 @@ describe("SecurityEventConnectionPoller.executeConnection - poll", () => {
     expect(atFloor.startTime.toISOString()).toBe(floor.toISOString());
     expect(atFloor.overlapFloor?.toISOString()).toBe(floor.toISOString());
 
-    // Part of the overlap past the floor is still re-read.
+    // A minute short of the overlap past the floor: part is still re-read.
     const inside: ReturnType<typeof SecurityEventConnectionPoller.getWindow> =
-      windowFor(new Date(floor.getTime() + 5 * MINUTE_MS), floor.toISOString());
+      windowFor(
+        new Date(floor.getTime() + (OVERLAP_MINUTES - 1) * MINUTE_MS),
+        floor.toISOString(),
+      );
     expect(inside.startTime.toISOString()).toBe(floor.toISOString());
     expect(inside.overlapFloor?.toISOString()).toBe(floor.toISOString());
 
@@ -3082,13 +3085,18 @@ describe("SecurityEventConnectionPoller - scheduled polls against a source large
     ["ascending", 0],
     ["newestFirst", 50],
   ])(
-    "a one-minute burst larger than one run (%s source, 30 minute overlap) forces exactly one advance, then newer records import",
+    "a one-minute burst larger than one run (%s source, 10 minute overlap) forces exactly one advance, then newer records import",
     async (order: "ascending" | "newestFirst", spacingInMs: number) => {
+      /*
+       * A long overlap and no late sweep, whose windows would reach back
+       * over the burst minute by design (#12570).
+       */
       const provider: SecurityEventConnectorProvider =
-        SecurityEventConnectorProvider.AwsSecurityHub;
-      expect(
-        getSecurityEventConnectorDefinition(provider)!.cursorOverlapInMinutes,
-      ).toBe(30);
+        SecurityEventConnectorProvider.Cloudflare;
+      const definition: SecurityEventConnectorDefinition =
+        getSecurityEventConnectorDefinition(provider)!;
+      expect(definition.cursorOverlapInMinutes).toBe(10);
+      expect(definition.lateSweep).toBeUndefined();
       const cursor: Date = new Date("2026-09-11T12:00:00.000Z");
       const burstMinute: Date = minutesAfter(cursor, 60);
       const state: SimulationState = startSimulation(NOW, cursor.toISOString());
@@ -3107,7 +3115,7 @@ describe("SecurityEventConnectionPoller - scheduled polls against a source large
 
       /*
        * Records created right after the burst minute sit inside the next
-       * polls' 30 minute overlap: without the overlap floor every one of
+       * polls' 10 minute overlap: without the overlap floor every one of
        * those polls would overflow on the burst again and skip them.
        */
       const after: Array<SourceRecord> = [];

@@ -12,7 +12,15 @@ import AggregateBy, {
   AggregateColumn,
   AggregateRow,
 } from "../Types/Database/AggregateBy";
+import AggregateResultUtil from "../Types/Database/AggregateResultUtil";
 import CountBy from "../Types/Database/CountBy";
+import {
+  COUNT_BY_GROUP_MAX_GROUPS,
+  CountByGroupResult,
+  CountByGroupRow,
+  CountByGroupValue,
+  parseCountByGroupColumns,
+} from "../../Types/Database/CountByGroup";
 import FindAllBy from "../Types/Database/FindAllBy";
 import CreateBy from "../Types/Database/CreateBy";
 import CreateLimit from "../Types/Database/CreateLimit";
@@ -10963,7 +10971,8 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
         await ModelPermission.checkReadQueryPermission(
           this.modelType,
           this.getRuleCriteriaEffectiveEnabledQuery(aggregateBy.query),
-          null,
+          // The columns it answers with, checked as a list's select is.
+          aggregateBy.readColumns || null,
           aggregateBy.props,
         );
 
@@ -11023,6 +11032,168 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
       await this.onCountError(error as Exception);
       throw this.getException(error as Exception);
     }
+  }
+
+  /*
+   * The kinds of column a grouped count may group on: an id, a flag, a
+   * number, a short text such as a status or a kind. Never a relation, a
+   * long text, a JSON document or a date, whose groups are as many as the
+   * rows.
+   */
+  private static readonly groupableColumnTypes: ReadonlyArray<TableColumnType> =
+    [
+      TableColumnType.ObjectID,
+      TableColumnType.Boolean,
+      TableColumnType.ShortText,
+      TableColumnType.MonitorType,
+      TableColumnType.WorkflowStatus,
+      TableColumnType.SmallNumber,
+      TableColumnType.Number,
+      TableColumnType.BigNumber,
+      TableColumnType.SmallPositiveNumber,
+      TableColumnType.PositiveNumber,
+      TableColumnType.BigPositiveNumber,
+    ];
+
+  /*
+   * Whether a grouped count (countByGroup) may count this service's
+   * records: only when it reads them as DatabaseService does. A service
+   * with a read hook of its own (onBeforeFind), or a find or a count of its
+   * own, may keep some records from some readers - a private incident kept
+   * to its owners - and a grouped count runs none of them (#12436).
+   */
+  public canCountByGroup(): boolean {
+    return (
+      this.onBeforeFind === DatabaseService.prototype.onBeforeFind &&
+      this.findBy === DatabaseService.prototype.findBy &&
+      this.countBy === DatabaseService.prototype.countBy &&
+      this.onCountSuccess === DatabaseService.prototype.onCountSuccess
+    );
+  }
+
+  /*
+   * A column a grouped count may group on, or why not: one the model has,
+   * of a kind with few values, that holds nothing secret, and is not the
+   * record's own id or a column unique to it - each would be a group a
+   * record.
+   */
+  private assertGroupableColumn(column: string): void {
+    const metadata: TableColumnMetadata | undefined =
+      this.model.getTableColumnMetadata(column);
+    const name: string = this.model.singularName || this.modelName;
+
+    if (!metadata) {
+      throw new BadDataException(
+        `Can't group by "${column}": ${name} has no such column.`,
+      );
+    }
+
+    if (
+      column === "_id" ||
+      metadata.unique ||
+      metadata.hashed ||
+      metadata.encrypted ||
+      metadata.secret ||
+      metadata.shownOnce ||
+      !DatabaseService.groupableColumnTypes.includes(metadata.type)
+    ) {
+      throw new BadDataException(
+        `Can't group by "${column}": group by a column with few values, such as a status, a kind, a flag or the id of another record.`,
+      );
+    }
+  }
+
+  /**
+   * How many of the records a query matches there are of each value of a
+   * few columns, in one read (#12436): what a strip of tiles over a list
+   * asks - its monitors by status and by whether they are paused - where
+   * it asked one COUNT a tile.
+   *
+   * Read as a count is, through aggregateBy: the reader's own records
+   * (checkReadQueryPermission, tenant scope and label rules), and only by
+   * columns the reader may read (its readColumns), as a list read
+   * selecting them would be refused. A service that keeps records from
+   * readers by hooks of its own is refused (canCountByGroup). The
+   * expressions are written here from the model's own columns, never from
+   * the request: a name it sends is only looked up.
+   *
+   * The largest COUNT_BY_GROUP_MAX_GROUPS groups are answered; hasMore says
+   * there were more.
+   */
+  @CaptureSpan()
+  public async countByGroup(data: {
+    query: Query<TBaseModel>;
+    groupBy: Array<string>;
+    props: DatabaseCommonInteractionProps;
+    useReadReplica?: boolean | undefined;
+  }): Promise<CountByGroupResult> {
+    if (!this.canCountByGroup()) {
+      throw new BadDataException(
+        `${this.model.pluralName || this.modelName} can't be counted by group. Count them with /count, one value at a time.`,
+      );
+    }
+
+    const columns: Array<string> = parseCountByGroupColumns(data.groupBy);
+    const readColumns: Select<TBaseModel> = {};
+    const groupBy: Array<AggregateColumn> = [];
+
+    columns.forEach((column: string, index: number): void => {
+      this.assertGroupableColumn(column);
+
+      (readColumns as Record<string, boolean>)[column] = true;
+      groupBy.push({
+        expression: `"${this.modelName}"."${column}"`,
+        alias: `group${index}`,
+      });
+    });
+
+    // A column the model no longer has, read as empty, as countBy reads it.
+    const retired: RetiredColumnsQuery<Query<TBaseModel>> =
+      RetiredColumns.readQuery(this.model, data.query);
+
+    if (retired.matchesNothing) {
+      return { groups: [], hasMore: false };
+    }
+
+    const rows: Array<AggregateRow> = await this.aggregateBy({
+      query: retired.query,
+      props: data.props,
+      select: [{ expression: "COUNT(*)", alias: "recordCount" }],
+      groupBy: groupBy,
+      // The largest groups first, by the count's alias.
+      orderBy: [
+        { expression: '"recordCount"', sortOrder: SortOrder.Descending },
+      ],
+      limit: COUNT_BY_GROUP_MAX_GROUPS + 1,
+      readColumns: readColumns,
+      useReadReplica: data.useReadReplica,
+    });
+
+    return {
+      groups: rows
+        .slice(0, COUNT_BY_GROUP_MAX_GROUPS)
+        .map((row: AggregateRow): CountByGroupRow => {
+          const values: Record<string, CountByGroupValue> = {};
+
+          columns.forEach((column: string, index: number): void => {
+            const value: AggregateRow[string] | undefined =
+              row[`group${index}`];
+
+            values[column] =
+              value instanceof Date
+                ? value.toISOString()
+                : value === undefined
+                  ? null
+                  : value;
+          });
+
+          return {
+            values: values,
+            count: AggregateResultUtil.toNumber(row, "recordCount"),
+          };
+        }),
+      hasMore: rows.length > COUNT_BY_GROUP_MAX_GROUPS,
+    };
   }
 
   /**

@@ -142,9 +142,9 @@ export const severityTextToNumber: Record<string, number> = {
 };
 
 /*
- * The readers of the DaemonSet collector's severity chain, in the order its
- * router tries them, as the collector's own RE2 source, character for
- * character. The first one that matches decides:
+ * The readers of the DaemonSet collector's severity chain, in the order it
+ * tries them, as the collector's own RE2 source, character for character.
+ * The first one that reads a level decides:
  *
  *   parse-klog-severity       klog and glog's first letter: I W E F.
  *   add-exception-severity    an exception's header (a traceback, an
@@ -165,12 +165,16 @@ export const severityTextToNumber: Record<string, number> = {
  *                             line, after nothing but preamble (punctuation,
  *                             digits, word tokens ending on a delimiter,
  *                             colour codes, a time at the start read with its
- *                             letters), or as the value of a level field.
+ *                             letters)...
+ *   parse-severity-field      ...or as the value of a level field.
  *   parse-slog-severity       Go's log/slog between its names, level=ERROR+4,
  *                             where the general read found no level.
  *
- * The chain's last route, its stdout fallback, is not here: this mode cannot
- * tell stdout from stderr (see deriveSeverity).
+ * Those last three search the whole line, so the chain runs each once (issue
+ * #12463): its pattern matches every line, and its severity_text group takes
+ * no part where it finds no level, which here is a match with no text, and
+ * the next reader is tried. The chain's stdout fallback is not here: this
+ * mode cannot tell stdout from stderr (see deriveSeverity).
  *
  * Kept verbatim, as the collector's RE2 source rather than JS regex literals,
  * because they MUST stay in step with the `severity-router` and its operators
@@ -178,8 +182,8 @@ export const severityTextToNumber: Record<string, number> = {
  * two log modes are meant to be behaviourally identical (see MIN_SEVERITY in
  * Config.ts), and a format one mode reads and the other does not is exactly
  * the kind of divergence a user would only see as their severities moving.
- * Tests/Severity.test.js reads the routes, their order, their patterns and the
- * levels back out of that template and fails on any difference.
+ * Tests/Severity.test.js reads the readers, their order, their patterns and
+ * the levels back out of that template and fails on any difference.
  */
 export type SeverityReader = {
   id: string;
@@ -258,11 +262,15 @@ export const SEVERITY_READERS: Array<SeverityReader> = [
   },
   {
     id: "parse-severity-from-body",
-    pattern: String.raw`(?i)(?:^(?:(?:\x1b\[[0-9;]*m)*(?:\[(?:\x1b\[[0-9;]*m)*)?(?:\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d(?:[.,]\d+)?)?(?:Z|[+-]\d\d(?::?\d\d)?)?(?:[ \t]+(?-i:UTC|GMT|CET|CEST|EET|EEST|WET|WEST|BST|IST|MSK|EST|EDT|CST|CDT|MST|MDT|PST|PDT|HST|AKST|AKDT|JST|KST|HKT|SGT|AEST|AEDT|ACST|ACDT|AWST|NZST|NZDT))?|(?-i:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (?-i:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) +\d\d? \d\d:\d\d:\d\d(?:\.\d+)? \d{4}|\d\d?:\d\d(?-i:AM|PM)))?(?:[^A-Za-z"\n\x1b]|\x1b\[[0-9;]*m|[A-Za-z][A-Za-z0-9_]*[ \t]*[.:=,/>|)}\]-])*?|(?:^|[\s,{\[])"?(?:@?(?:log[._]?level|severity_?text|severity|level_?name|level|lvl)|@l)"?[ \t]*[:=][ \t]*"?)(?P<severity_text>TRACE|TRCE|TRC|DEBUG|DBUG|DBG|VRB|INFORMATION|INFO|INF|NOTICE|NOTE|(?-i:LOG)|WARNING|WARN|WRN|EMERGENCY|EMERG|ALERT|CRITICAL|CRIT|ERROR|EROR|ERR|FAIL|SEVERE|DPANIC|FATAL|FTL|PANIC|PNC)(?:$|[\s\]:=,)"}|>\x1b]|/[A-Za-z][A-Za-z0-9_-]*\])`,
+    pattern: String.raw`(?i)^(?:(?:(?:\x1b\[[0-9;]*m)*(?:\[(?:\x1b\[[0-9;]*m)*)?(?:\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d(?:[.,]\d+)?)?(?:Z|[+-]\d\d(?::?\d\d)?)?(?:[ \t]+(?-i:UTC|GMT|CET|CEST|EET|EEST|WET|WEST|BST|IST|MSK|EST|EDT|CST|CDT|MST|MDT|PST|PDT|HST|AKST|AKDT|JST|KST|HKT|SGT|AEST|AEDT|ACST|ACDT|AWST|NZST|NZDT))?|(?-i:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (?-i:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) +\d\d? \d\d:\d\d:\d\d(?:\.\d+)? \d{4}|\d\d?:\d\d(?-i:AM|PM)))?(?:[^A-Za-z"\n\x1b]|\x1b\[[0-9;]*m|[A-Za-z][A-Za-z0-9_]*[ \t]*[.:=,/>|)}\]-])*?(?P<severity_text>TRACE|TRCE|TRC|DEBUG|DBUG|DBG|VRB|INFORMATION|INFO|INF|NOTICE|NOTE|(?-i:LOG)|WARNING|WARN|WRN|EMERGENCY|EMERG|ALERT|CRITICAL|CRIT|ERROR|EROR|ERR|FAIL|SEVERE|DPANIC|FATAL|FTL|PANIC|PNC)(?:$|[\s\]:=,)"}|>\x1b]|/[A-Za-z][A-Za-z0-9_-]*\]))?`,
+  },
+  {
+    id: "parse-severity-field",
+    pattern: String.raw`(?i)^(?:[\s\S]*?(?:^|[\s,{\[])"?(?:@?(?:log[._]?level|severity_?text|severity|level_?name|level|lvl)|@l)"?[ \t]*[:=][ \t]*"?(?P<severity_text>TRACE|TRCE|TRC|DEBUG|DBUG|DBG|VRB|INFORMATION|INFO|INF|NOTICE|NOTE|(?-i:LOG)|WARNING|WARN|WRN|EMERGENCY|EMERG|ALERT|CRITICAL|CRIT|ERROR|EROR|ERR|FAIL|SEVERE|DPANIC|FATAL|FTL|PANIC|PNC)(?:$|[\s\]:=,)"}|>\x1b]|/[A-Za-z][A-Za-z0-9_-]*\]))?`,
   },
   {
     id: "parse-slog-severity",
-    pattern: String.raw`(?:^|[\s{,])"?level"?[=:]"?(?P<severity_text>DEBUG-[1-4]|DEBUG\+[1-3]|INFO\+[1-3]|WARN\+[1-3]|ERROR\+[1-7])(?:$|[\s",}])`,
+    pattern: String.raw`^(?:[\s\S]*?(?:^|[\s{,])"?level"?[=:]"?(?P<severity_text>DEBUG-[1-4]|DEBUG\+[1-3]|INFO\+[1-3]|WARN\+[1-3]|ERROR\+[1-7])(?:$|[\s",}]))?`,
   },
 ];
 
@@ -310,7 +318,7 @@ export type LogEntry = {
   nodeName: string;
   serviceName: string;
   labels: Record<string, string>;
-  /* Cached once by OTLPBatcher.enqueue() so the 18 regexes never run twice. */
+  /* Cached once by OTLPBatcher.enqueue() so the 19 regexes never run twice. */
   severity?: DerivedSeverity | undefined;
 };
 
@@ -359,9 +367,9 @@ const kv: (key: string, value: string) => OtlpKeyValue = (
  * preserve — a bare error message, or an `npm ERR!`, on stderr carries no level
  * and would look like INFO.
  *
- * As in the collector chain, the first reader that matches decides, and a
- * stderr line no reader reads gets no severity at all, not the ERROR the chain
- * used to guess (issue #10972): stderr is where programs write their
+ * As in the collector chain, the first reader that reads a level decides, and
+ * a stderr line no reader reads gets no severity at all, not the ERROR the
+ * chain used to guess (issue #10972): stderr is where programs write their
  * diagnostics, every level of them. This mode never sees a stderr line, but it
  * reads one the way the chain does.
  */
@@ -374,16 +382,20 @@ export const deriveSeverity: (
 ): { text: string; number: number; parsed: boolean } => {
   for (const { reader, regex } of COMPILED_READERS) {
     const match: RegExpMatchArray | null = body.match(regex);
+    const text: string = (
+      reader.level ??
+      match?.groups?.["severity_text"] ??
+      ""
+    ).toUpperCase();
 
-    if (!match) {
+    /*
+     * No match, or a reader that searches the whole line and found no level
+     * there: its pattern matches every line, and its group takes no part.
+     */
+    if (!match || text === "") {
       continue;
     }
 
-    const text: string = (
-      reader.level ??
-      match.groups?.["severity_text"] ??
-      ""
-    ).toUpperCase();
     const num: number | undefined = severityTextToNumber[text];
 
     if (num !== undefined) {
@@ -391,7 +403,7 @@ export const deriveSeverity: (
     }
 
     /*
-     * The collector's router hands the line to this reader alone; a text it
+     * The collector hands the line to this reader's text alone; a text it
      * cannot number is a drift Tests/Severity.test.js fails on.
      */
     break;
@@ -584,7 +596,7 @@ class OTLPBatcher {
     /*
      * Drop below the severity floor before buffering, so filtered logs cost no
      * memory and no egress. Cache the derived severity directly on the entry so
-     * groupByResource reuses it instead of running all 18 regexes a second time.
+     * groupByResource reuses it instead of running all 19 regexes a second time.
      *
      * Only records whose severity we actually parsed are eligible to be
      * dropped. An assumed severity is not evidence, and keeping a line we could

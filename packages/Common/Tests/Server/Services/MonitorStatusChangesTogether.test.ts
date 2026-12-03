@@ -9,7 +9,9 @@ import MonitorService, {
 import MonitorStatusTimelineService, {
   MONITOR_STATUS_TIMELINE_LOCK_ERROR_MESSAGE,
 } from "../../../Server/Services/MonitorStatusTimelineService";
-import ScheduledMaintenanceStateTimelineService from "../../../Server/Services/ScheduledMaintenanceStateTimelineService";
+import ScheduledMaintenanceStateTimelineService, {
+  MONITORS_RELEASED_AT_ONCE,
+} from "../../../Server/Services/ScheduledMaintenanceStateTimelineService";
 import WorkspaceProjectAuthTokenService from "../../../Server/Services/WorkspaceProjectAuthTokenService";
 import CreateBy from "../../../Server/Types/Database/CreateBy";
 import MonitorIncidentPause from "../../../Server/Utils/Monitor/MonitorIncidentPause";
@@ -1065,5 +1067,139 @@ describe("The ends that give many monitors back", () => {
     expect(world.bridgeCalls).toHaveLength(1);
     expect(numbersOf(world.bridgeCalls[0]!.monitorIds)).toEqual(range(1, 8));
     expect(world.feedItems).toHaveLength(8);
+  });
+
+  describe("a maintenance event ending gives its monitors back a few at a time (#12190)", () => {
+    // The event that ends, over the monitors, nothing else holding them.
+    function endingEvent(ids: Array<ObjectID>): ScheduledMaintenance {
+      jest
+        .spyOn(
+          ScheduledMaintenanceStateTimelineService,
+          "isMonitorHeldInMaintenanceByAnyEvent",
+        )
+        .mockResolvedValue(false);
+      jest
+        .spyOn(MonitorService, "updateOneById")
+        .mockResolvedValue(undefined as never);
+      jest.spyOn(MonitorIncidentPause, "syncPause").mockResolvedValue(null);
+
+      const event: ScheduledMaintenance = new ScheduledMaintenance();
+      event._id = "12190000-0000-4000-8000-0000000000e1";
+      event.projectId = PROJECT_ID;
+      event.monitors = ids.map((id: ObjectID): Monitor => {
+        const monitor: Monitor = new Monitor();
+        monitor._id = id.toString();
+        return monitor;
+      });
+      return event;
+    }
+
+    test("never more than MONITORS_RELEASED_AT_ONCE at once; every monitor back in operational, each channel told once", async () => {
+      const ids: Array<ObjectID> = addOperationalMonitors(40);
+
+      for (const id of ids) {
+        world.putInStatus(id, UNDER_MAINTENANCE);
+      }
+
+      const event: ScheduledMaintenance = endingEvent(ids);
+
+      const create: typeof MonitorStatusTimelineService.create =
+        MonitorStatusTimelineService.create.bind(MonitorStatusTimelineService);
+      const counts: { running: number; mostAtOnce: number; made: number } = {
+        running: 0,
+        mostAtOnce: 0,
+        made: 0,
+      };
+
+      jest
+        .spyOn(MonitorStatusTimelineService, "create")
+        .mockImplementation(
+          async (
+            createBy: CreateBy<MonitorStatusTimeline>,
+          ): Promise<MonitorStatusTimeline> => {
+            counts.running++;
+            counts.made++;
+            counts.mostAtOnce = Math.max(counts.mostAtOnce, counts.running);
+
+            try {
+              await Sleep.sleep(2);
+              return await create(createBy);
+            } finally {
+              counts.running--;
+            }
+          },
+        );
+
+      await ScheduledMaintenanceStateTimelineService.enableActiveMonitoringForMonitors(
+        event,
+      );
+
+      expect(MONITORS_RELEASED_AT_ONCE).toBeGreaterThan(1);
+      expect(counts.mostAtOnce).toBe(MONITORS_RELEASED_AT_ONCE);
+      expect(counts.made).toBe(40);
+      expect(counts.running).toBe(0);
+
+      for (const id of ids) {
+        expect(world.currentStatusOf(id)).toBe(OPERATIONAL.toString());
+      }
+
+      expect(world.postsByChannel()).toEqual({ ops: 1 });
+      expect(world.bridgeCalls).toHaveLength(1);
+      expect(numbersOf(world.bridgeCalls[0]!.monitorIds)).toEqual(range(1, 40));
+      expect(world.feedItems).toHaveLength(40);
+    });
+
+    test("each channel reads them in the event's order, whichever is given back first", async () => {
+      const ids: Array<ObjectID> = addOperationalMonitors(5);
+
+      for (const id of ids) {
+        world.putInStatus(id, UNDER_MAINTENANCE);
+      }
+
+      const event: ScheduledMaintenance = endingEvent(ids);
+
+      // The first monitor's status change waits on a slow lock: made last.
+      const create: typeof MonitorStatusTimelineService.create =
+        MonitorStatusTimelineService.create.bind(MonitorStatusTimelineService);
+
+      jest
+        .spyOn(MonitorStatusTimelineService, "create")
+        .mockImplementation(
+          async (
+            createBy: CreateBy<MonitorStatusTimeline>,
+          ): Promise<MonitorStatusTimeline> => {
+            if (createBy.data.monitorId?.toString() === ids[0]!.toString()) {
+              await Sleep.sleep(20);
+            }
+
+            return await create(createBy);
+          },
+        );
+
+      await ScheduledMaintenanceStateTimelineService.enableActiveMonitoringForMonitors(
+        event,
+      );
+
+      // Made in another order: the first monitor's last.
+      expect(
+        world.events
+          .filter((worldEvent: string): boolean => {
+            return worldEvent.startsWith("create:");
+          })
+          .pop(),
+      ).toBe("create:1");
+
+      // Followed up in the event's order.
+      expect(numbersOf(world.bridgeCalls[0]!.monitorIds)).toEqual([
+        1, 2, 3, 4, 5,
+      ]);
+      expect(world.postsTo("ops")[0]!.text).toBe(
+        MonitorStatusChangeMessage.ofMany(
+          range(1, 5).map((n: number): MonitorStatusChangeText => {
+            return textOf(n, OPERATIONAL);
+          }),
+        ),
+      );
+    });
   });
 });

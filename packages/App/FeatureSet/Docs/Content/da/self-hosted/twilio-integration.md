@@ -295,6 +295,8 @@ Et nummer, der er bekræftet til SMS, er også bekræftet til opkald, uden en ny
 
 SMS'en med koden er på det sprog, personen bruger OneUptime på, ligesom opkaldet, med koden til sidst som almindelige cifre. Den fylder én SMS på alle sprog: en, der er skrevet med latinske bogstaver, sendes i GSM-7-alfabetet, så nogle få accenter, som spansks ó, udelades, og en på en anden skrift, som russisk eller japansk, i Unicode.
 
+En masteradministrator kan lade et tilkald nå et nummer til SMS eller opkald, som en **Projektejer** eller **Projektadministrator** har tilføjet for en kollega, før ejeren bekræfter det: slå **Tillad tilkald til administrator-tilføjede telefonnumre før bekræftelse** til i kortet **Bekræftelse af telefonnumre tilføjet af administrator** under **Yderligere indstillinger** på **Admin Dashboard > Indstillinger > Opkald og SMS**. Der sendes så ingen kode, når sådan et nummer tilføjes, og det kan uden at vente komme på et trin i personens Sådan når man mig, markeret som ikke bekræftet, indtil personen bekræfter det: se [En kollegas regler](/docs/notifications/on-call-rules#en-kollegas-regler). Kontakten starter slået fra, og mens den er slået fra, når et tilkald kun et nummer, når ejeren har bekræftet det. OneUptime Cloud tilbyder det ikke.
+
 ## Næste trin
 
 :::cards

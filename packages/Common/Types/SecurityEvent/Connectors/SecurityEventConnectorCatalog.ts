@@ -689,7 +689,22 @@ export const SecurityEventConnectorCatalog: Array<SecurityEventConnectorDefiniti
       defaultPollIntervalInMinutes: 5,
       supportsAlertingOnlyToggle: false,
       importedRecordName: "finding",
-      cursorOverlapInMinutes: 30,
+      /*
+       * A finding's CreatedAt is the time its service set, and the finding
+       * reaches Security Hub after it: AWS documents GuardDuty's new
+       * findings as sent within five minutes, and AWS Config's and AWS
+       * Health's as usually within five minutes, and a delivery through
+       * EventBridge that fails is retried for up to 24 hours
+       * (securityhub-internal-providers). So each poll re-reads the ten
+       * minutes before its cursor, twice the five most arrive within, and
+       * once an hour a poll re-reads the three hours before it for what is
+       * up to two hours late, a retried delivery among them; the id dedupe
+       * drops what was imported. The 30 minute overlap this replaces re-read
+       * seven times what a five minute poll imports, and nothing over half
+       * an hour late (#12570).
+       */
+      cursorOverlapInMinutes: 10,
+      lateSweep: { everyMinutes: 60, lookBackMinutes: 180 },
       configFields: [
         {
           key: "region",
@@ -748,7 +763,16 @@ export const SecurityEventConnectorCatalog: Array<SecurityEventConnectorDefiniti
       defaultPollIntervalInMinutes: 5,
       supportsAlertingOnlyToggle: false,
       importedRecordName: "log event",
-      cursorOverlapInMinutes: 15,
+      /*
+       * Okta warns that a bounded request (since and until) can leave out
+       * delayed events, which it calls rare (System Log query guide), and
+       * put the delay at up to ten seconds, with a 20 second buffer to
+       * allow (release 2018.20). So each poll re-reads the five minutes
+       * before its cursor, many times that buffer, and the uuid dedupe
+       * drops what was imported. The 15 minute overlap this replaces re-read
+       * four times what a five minute poll imports (#12570).
+       */
+      cursorOverlapInMinutes: 5,
       configFields: [
         {
           key: "orgUrl",
@@ -799,11 +823,21 @@ export const SecurityEventConnectorCatalog: Array<SecurityEventConnectorDefiniti
       supportsAlertingOnlyToggle: false,
       importedRecordName: "record",
       /*
-       * Microsoft documents sign-in and audit logs as arriving minutes after
-       * the activity, and later at busy times: each poll re-reads the half
-       * hour before its cursor, and the id dedupe drops what it has.
+       * Microsoft last published its sign-in and audit logs' latency as two
+       * minutes at the 95th percentile and five at the 99th, and documents
+       * Identity Protection's real-time risk detections as taking five to
+       * ten minutes to reach its reports; its engineers put the slowest
+       * records at up to two hours. So each poll re-reads the ten minutes
+       * before its cursor, and once an hour a poll re-reads the three hours
+       * before it for what is up to two hours late; the id dedupe drops what
+       * was imported. The Microsoft 365 audit log is listed by when each of
+       * its blobs became available, so the sweep leaves it out
+       * (MicrosoftEntraIdConnector). The 30 minute overlap this replaces
+       * re-read seven times what a five minute poll imports, and nothing
+       * over half an hour late (#12570).
        */
-      cursorOverlapInMinutes: 30,
+      cursorOverlapInMinutes: 10,
+      lateSweep: { everyMinutes: 60, lookBackMinutes: 180 },
       configFields: [
         {
           key: "tenantId",

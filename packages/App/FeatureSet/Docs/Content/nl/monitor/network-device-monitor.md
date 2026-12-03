@@ -164,6 +164,8 @@ De andere bulkacties komen aan bod waar ze thuishoren: **Set OID Collection Temp
 
 Elke poll van een door een sonde gepold apparaat is een ping. Als het apparaat bruikbare SNMP-inloggegevens heeft, voert de sonde ook een volledige SNMP-walk uit. De twee lopen naast elkaar en de walk wacht nooit op de ping, dus SNMP-apparatuur achter een ACL die ICMP laat vallen, meldt nog steeds **Online**.
 
+De sonde pingt de IPv4-apparaten waarvan de polls tegelijk beginnen vanuit één `fping`-proces, met de twee echo's met een seconde ertussen die `ping` elk zou sturen. Een apparaat dat op geen van beide antwoordt, wordt nog een keer gepingd met de `ping` van het besturingssysteem, die meldt waarom. Apparaten die met een hostnaam of een IPv6-adres zijn opgegeven, en alle apparaten op een sonde zonder `fping`, worden gepingd met `ping`, wat de sonde meer CPU kost.
+
 | Resultaat | Apparaat met alleen ping | Apparaat met SNMP-inloggegevens |
 | --- | --- | --- |
 | Status (Up of Down) | Uit de ping | Uit de ping of de walk: één van beide die antwoordt is genoeg |

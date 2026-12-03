@@ -16,6 +16,7 @@ import {
   createExpressApp,
 } from "../../../Server/Utils/Express";
 import mountVendorAssets, {
+  ARABIC_SCRIPT_FONT_FILE_PATTERN,
   BrandAssetsPath,
   IMMUTABLE_CACHE_CONTROL,
   INTER_SUBSET_FILE_PATTERN,
@@ -537,6 +538,11 @@ describe("vendored browser assets", () => {
       "fonts",
       "inter",
     );
+    const ARABIC_SCRIPT_FONT_DIRECTORY: string = path.join(
+      VendorAssetsPath,
+      "fonts",
+      "vazirmatn",
+    );
 
     test("serves each of Inter's subsets as a woff2, kept a year and never asked for again (#12399)", async () => {
       const subsets: Array<string> = fs.readdirSync(INTER_SUBSETS_DIRECTORY);
@@ -569,11 +575,32 @@ describe("vendored browser assets", () => {
       }
     });
 
+    test("serves Vazirmatn, Inter's Arabic-script face, from one file named for its content, kept a year and never asked for again (#12653)", async () => {
+      const files: Array<string> = fs.readdirSync(ARABIC_SCRIPT_FONT_DIRECTORY);
+
+      expect(files).toHaveLength(1);
+
+      const asset: AssetResponse = await getAsset(
+        `/oneuptime-assets/fonts/vazirmatn/${files[0]!}`,
+      );
+
+      expect({
+        status: asset.status,
+        contentType: asset.contentType,
+        cacheControl: asset.cacheControl,
+        sameFile: asset.body.equals(
+          fs.readFileSync(path.join(ARABIC_SCRIPT_FONT_DIRECTORY, files[0]!)),
+        ),
+      }).toEqual({
+        status: 200,
+        contentType: "font/woff2",
+        cacheControl: IMMUTABLE_CACHE_CONTROL,
+        sameFile: true,
+      });
+    });
+
     test("the fonts not named for their content are kept a year, as before, but asked for again after it", async () => {
-      for (const name of [
-        "InterVariable.woff2",
-        "VazirmatnArabicVariable.woff2",
-      ]) {
+      for (const name of ["InterVariable.woff2"]) {
         const asset: AssetResponse = await getAsset(
           `/oneuptime-assets/fonts/${name}`,
         );
@@ -587,13 +614,18 @@ describe("vendored browser assets", () => {
     });
 
     test("a subset the folder does not have is a 404, not a page", async () => {
-      const asset: AssetResponse = await getAsset(
+      for (const address of [
         "/oneuptime-assets/fonts/inter/inter-latin.0000000000.woff2",
-      );
+        "/oneuptime-assets/fonts/vazirmatn/vazirmatn-arabic.0000000000.woff2",
+        // Vazirmatn's address before it was named for its content.
+        "/oneuptime-assets/fonts/VazirmatnArabicVariable.woff2",
+      ]) {
+        const asset: AssetResponse = await getAsset(address);
 
-      expect(asset.status).toBe(404);
-      expect(asset.text).not.toBe(INDEX_PAGE);
-      expect(asset.cacheControl).not.toContain("immutable");
+        expect([address, asset.status]).toEqual([address, 404]);
+        expect(asset.text).not.toBe(INDEX_PAGE);
+        expect(asset.cacheControl).not.toContain("immutable");
+      }
     });
 
     test("only a subset's own name is made immutable", () => {
@@ -621,6 +653,12 @@ describe("vendored browser assets", () => {
           "inter-cyrillic-ext.7ef2c8dfb3.woff2",
         ),
         "C:\\OneUptime\\Vendor\\fonts\\inter\\inter-greek.9f8beeff07.woff2",
+        // Vazirmatn's one file (#12653).
+        path.join(
+          ARABIC_SCRIPT_FONT_DIRECTORY,
+          "vazirmatn-arabic.84a382e46c.woff2",
+        ),
+        "C:\\OneUptime\\Vendor\\fonts\\vazirmatn\\vazirmatn-arabic.84a382e46c.woff2",
       ]) {
         expect([filePath, immutableFor(filePath)]).toEqual([filePath, true]);
       }
@@ -635,12 +673,36 @@ describe("vendored browser assets", () => {
         path.join(INTER_SUBSETS_DIRECTORY, "inter-latin.EF869DE818.woff2"),
         path.join(INTER_SUBSETS_DIRECTORY, "inter-latin.ef869de818.woff2.map"),
         path.join(VendorAssetsPath, "fonts", "inter-latin.ef869de818.woff2"),
+        /*
+         * Names that are not Vazirmatn's: no hash, another case, another
+         * script, another folder.
+         */
+        path.join(ARABIC_SCRIPT_FONT_DIRECTORY, "vazirmatn-arabic.woff2"),
+        path.join(
+          ARABIC_SCRIPT_FONT_DIRECTORY,
+          "vazirmatn-arabic.84A382E46C.woff2",
+        ),
+        path.join(
+          ARABIC_SCRIPT_FONT_DIRECTORY,
+          "vazirmatn-latin.84a382e46c.woff2",
+        ),
+        path.join(INTER_SUBSETS_DIRECTORY, "vazirmatn-arabic.84a382e46c.woff2"),
+        path.join(
+          VendorAssetsPath,
+          "fonts",
+          "vazirmatn-arabic.84a382e46c.woff2",
+        ),
       ]) {
         expect([filePath, immutableFor(filePath)]).toEqual([filePath, false]);
       }
 
       expect(
         INTER_SUBSET_FILE_PATTERN.test("inter-latin.ef869de818.woff2"),
+      ).toBe(false);
+      expect(
+        ARABIC_SCRIPT_FONT_FILE_PATTERN.test(
+          "vazirmatn-arabic.84a382e46c.woff2",
+        ),
       ).toBe(false);
     });
 

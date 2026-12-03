@@ -51,7 +51,7 @@ De er atskilt med vilje. Å slå på alle kanaler i **Varslingsinnstillinger** t
 
 **Kom i gang** og **Varsler og varslinger** er åpne; de andre seksjonene starter sammenslått, og en seksjon åpner seg selv når du er på en av sidene dens. **Arbeidsområde** vises bare når prosjektet har koblet til Slack, Microsoft Teams eller Mattermost.
 
-Prosjekteiere og Prosjektadministratorer kan også se oppsettet ditt: Under **Brukere** åpner de raden din og seksjonen **Vakt** i den, med **Beredskap**, **Varslingsmetoder** og **Slik når man meg**. De kan legge til en metode for deg der, men koden går til selve metoden, så bare du kan verifisere den.
+Prosjekteiere og Prosjektadministratorer kan også se oppsettet ditt: Under **Brukere** åpner de raden din og seksjonen **Vakt** i den, med **Beredskap**, **Varslingsmetoder** og **Slik når man meg**. De kan legge til en metode for deg der, men koden går til selve metoden, så bare du kan verifisere den. På en selvdriftet server der administratoren tillater det, sendes det ingen kode til et nummer for SMS eller anrop som de legger til, og nummeret kan tilkalle deg før du verifiserer det, merket **Ikke bekreftet** i Slik når man meg: se [Reglene til en kollega](/docs/notifications/on-call-rules#reglene-til-en-kollega).
 
 ## Dette starter du med
 

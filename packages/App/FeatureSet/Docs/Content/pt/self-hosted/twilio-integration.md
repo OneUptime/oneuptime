@@ -295,6 +295,8 @@ Um número verificado para SMS também fica verificado para chamadas, sem um seg
 
 O SMS com o código fica no idioma em que a pessoa usa o OneUptime, como a chamada, com o código no final em dígitos simples. Ele cabe em um único SMS em todos os idiomas: um escrito em letras latinas sai no alfabeto GSM-7, então alguns acentos, como o ó do espanhol, são omitidos, e um em outra escrita, como russo ou japonês, em Unicode.
 
+Um administrador master pode deixar um acionamento chegar a um número de SMS ou de chamada que um **Proprietário do projeto** ou **Administrador do projeto** adicionou para um colega, antes que o dono o verifique: ative **Permitir acionar telefones adicionados por administradores antes da verificação** no cartão **Verificação de telefones adicionados por administradores** em **Mais configurações** de **Admin Dashboard > Configurações > Chamadas e SMS**. Nenhum código é enviado então quando um número assim é adicionado, e ele pode entrar sem esperar em uma etapa do Como me contatar da pessoa, marcado como não verificado até que ela o verifique: veja [As regras de um colega](/docs/notifications/on-call-rules#as-regras-de-um-colega). A chave começa desligada, e enquanto está desligada, um acionamento só chega a um número depois que o dono o verificou. O OneUptime Cloud não oferece isso.
+
 ## Próximos passos
 
 :::cards
