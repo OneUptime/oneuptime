@@ -70,9 +70,10 @@ import {
  * session's events are sent in batches as they happen, so the ones before
  * identify() carry no user and the ones after it do. Every read therefore
  * folds each session first (GROUP BY sessionId) and takes the session's
- * person from ALL its rows - which is what keeps a funnel whose first step
- * happened before sign-in and whose last happened after it in one piece.
- * The rows that only name the user are read from a window padded by the
+ * person from the user ANY of its rows named - which is what keeps a funnel
+ * whose first step happened before sign-in and whose last happened after
+ * it in one piece. That user is read from the events table's projection
+ * proj_session_user (sessionUsers, #12241), over a window padded by the
  * longest a session lasts (SESSION_REPLAY_MAX_SESSION_MS) on both sides,
  * so a session that crosses the range's edge gets the same person in every
  * read.
@@ -286,10 +287,93 @@ interface FoldSelector {
 }
 
 /*
+ * The user each session of the scan window named: one row per session that
+ * named one, paUserSessionId with paSessionUserKey, the greatest
+ * identifiedUserKey of the session's rows (issue #12241).
+ *
+ * Written as the events table's projection proj_session_user is - the
+ * greatest key per session and hour (RumProductAnalyticsEvent) - so
+ * ClickHouse answers it from the projection, a row per session and hour,
+ * not from every event that names a user. So it reads whole hours: from
+ * the one the scan window starts in to the one it ends in. That adds no
+ * row of a session the read is about: such a session has an event the
+ * read collects, it lasts at most SESSION_REPLAY_MAX_SESSION_MS, the pad
+ * on each side of what the read collects, and so all its rows are inside
+ * the scan window. A part the projection is not built for yet (an upgrade
+ * builds it in the background) is read row by row, to the same answer.
+ */
+function sessionUsers(data: {
+  scope: ProductAnalyticsScope;
+  scanStart: Date;
+  scanEnd: Date;
+}): Statement {
+  const statement: Statement = SQL`SELECT sessionId AS paUserSessionId, max(identifiedUserKey) AS paSessionUserKey FROM ${AnalyticsTableName.RumProductAnalyticsEvent} WHERE `;
+
+  statement.append(scopeClause(data.scope));
+  statement.append(
+    SQL` AND toStartOfHour(time) >= toStartOfHour(${{
+      type: TableColumnType.DateTime64,
+      value: data.scanStart,
+    }}) AND toStartOfHour(time) <= toStartOfHour(${{
+      type: TableColumnType.DateTime64,
+      value: data.scanEnd,
+    }}) GROUP BY sessionId HAVING paSessionUserKey != ''`,
+  );
+
+  return statement;
+}
+
+/*
+ * `sessions` - paSessionId and `columns`, a row per session - with
+ * paUserKey: the user the session named (sessionUsers), or '' for one
+ * that named nobody. The LEFT join keeps those, and ifNull reads their
+ * missing user as '' whether or not the server fills it with NULL
+ * (join_use_nulls). sessionUsers has a row per session, so ANY keeps one
+ * row of it per key.
+ */
+function withSessionUsers(data: {
+  sessions: Statement;
+  columns: Array<string>;
+  scope: ProductAnalyticsScope;
+  scanStart: Date;
+  scanEnd: Date;
+}): Statement {
+  const statement: Statement = SQL`SELECT paSessionId, ifNull(paSessionUserKey, '') AS paUserKey`;
+
+  for (const column of data.columns) {
+    statement.append(`, ${column}`);
+  }
+
+  statement.append(" FROM (");
+  statement.append(data.sessions);
+  statement.append(") AS paSessionRows ANY LEFT JOIN (");
+  statement.append(
+    sessionUsers({
+      scope: data.scope,
+      scanStart: data.scanStart,
+      scanEnd: data.scanEnd,
+    }),
+  );
+  statement.append(") AS paSessionUserRows ON paSessionId = paUserSessionId");
+
+  return statement;
+}
+
+/*
  * One row per session that has an event some selector matches: the
- * session's person parts (paUserKey, paVisitorId, read from every row of
- * the session in the scan window) and, for selector i, the array paS<i> of
- * what it collected. Sessions no selector matches are dropped.
+ * session's person parts (paUserKey, from withSessionUsers, and
+ * paVisitorId) and, for selector i, the array paS<i> of what it collected.
+ *
+ * Only the events the selectors match are read, which the table's key -
+ * (projectId, rumApplicationId, kind, name, time) - narrows the read to
+ * (issue #12241). The rows that name a user used to be read beside them,
+ * `AND (identifiedUserKey != '' OR <selector> ...)`, which no key can
+ * narrow: a read of one rare event went through every event of the
+ * application in the window, and folded every session that named a user.
+ *
+ * paVisitorId is the matched events' visitor. The person key reads it only
+ * for a session that named no user, which has no other rows to take it
+ * from, so the person is the same as before.
  */
 function foldSessions(data: {
   scope: ProductAnalyticsScope;
@@ -297,38 +381,43 @@ function foldSessions(data: {
   scanEnd: Date;
   selectors: Array<FoldSelector>;
 }): Statement {
-  const statement: Statement = SQL`SELECT sessionId AS paSessionId, max(identifiedUserKey) AS paUserKey, max(visitorId) AS paVisitorId`;
+  const matched: Statement = SQL`SELECT sessionId AS paSessionId, max(visitorId) AS paVisitorId`;
+  const columns: Array<string> = ["paVisitorId"];
 
   data.selectors.forEach((selector: FoldSelector, index: number): void => {
-    statement.append(", groupArrayIf(");
-    statement.append(selector.collect());
-    statement.append(", ");
-    statement.append(selector.condition());
-    statement.append(`) AS paS${index}`);
+    matched.append(", groupArrayIf(");
+    matched.append(selector.collect());
+    matched.append(", ");
+    matched.append(selector.condition());
+    matched.append(`) AS paS${index}`);
+    columns.push(`paS${index}`);
   });
 
-  statement.append(
+  matched.append(
     SQL` FROM ${AnalyticsTableName.RumProductAnalyticsEvent} WHERE `,
   );
-  statement.append(scopeClause(data.scope));
-  statement.append(timeWindow(data.scanStart, data.scanEnd));
-  statement.append(" AND (identifiedUserKey != ''");
+  matched.append(scopeClause(data.scope));
+  matched.append(timeWindow(data.scanStart, data.scanEnd));
+  matched.append(" AND (");
 
-  for (const selector of data.selectors) {
-    statement.append(" OR ");
-    statement.append(selector.condition());
-  }
+  data.selectors.forEach((selector: FoldSelector, index: number): void => {
+    if (index > 0) {
+      matched.append(" OR ");
+    }
 
-  statement.append(") GROUP BY sessionId HAVING ");
-  statement.append(
-    data.selectors
-      .map((_selector: FoldSelector, index: number): string => {
-        return `notEmpty(paS${index})`;
-      })
-      .join(" OR "),
-  );
+    matched.append(selector.condition());
+  });
 
-  return statement;
+  // Every row read is some selector's, so every session has a non-empty paS<i>.
+  matched.append(") GROUP BY sessionId");
+
+  return withSessionUsers({
+    sessions: matched,
+    columns: columns,
+    scope: data.scope,
+    scanStart: data.scanStart,
+    scanEnd: data.scanEnd,
+  });
 }
 
 /* The folded sessions with their person: paSessionId, paPersonKey and paS<i>. */
@@ -525,8 +614,10 @@ export default class RumProductAnalyticsEventReadService {
 
     /*
      * Per session and event: how many times it happened in the range and
-     * when last, beside the session's person parts. The rows of other
-     * events are read only for who the session's user is.
+     * when last, beside the session's visitor. Of one kind, only that
+     * kind's events are read, which the table's key narrows the read to
+     * (issue #12241); the user each session named comes from
+     * withSessionUsers.
      *
      * A page view is one event in every spelling of its page
      * (EVENT_NAME_KEY_SQL): grouped by that, it is named by the least of the
@@ -541,9 +632,7 @@ export default class RumProductAnalyticsEventReadService {
       ") AS paRowCount, toUnixTimestamp64Milli(maxIf(time, ",
     );
     perSessionEvent.append(inRange());
-    perSessionEvent.append(
-      ")) AS paRowLast, max(identifiedUserKey) AS paRowUserKey, max(visitorId) AS paRowVisitorId",
-    );
+    perSessionEvent.append(")) AS paRowLast, max(visitorId) AS paRowVisitorId");
     perSessionEvent.append(
       SQL` FROM ${AnalyticsTableName.RumProductAnalyticsEvent} WHERE `,
     );
@@ -552,36 +641,36 @@ export default class RumProductAnalyticsEventReadService {
 
     if (request.kind) {
       perSessionEvent.append(
-        SQL` AND (kind = ${{
-          type: TableColumnType.Text,
-          value: request.kind,
-        }} OR identifiedUserKey != '')`,
-      );
-    }
-
-    perSessionEvent.append(" GROUP BY sessionId, kind, paRowKey");
-
-    const itemCondition: Statement = SQL`paRowCount > 0`;
-
-    if (request.kind) {
-      itemCondition.append(
-        SQL` AND paRowKind = ${{
+        SQL` AND kind = ${{
           type: TableColumnType.Text,
           value: request.kind,
         }}`,
       );
     }
 
+    perSessionEvent.append(" GROUP BY sessionId, kind, paRowKey");
+
+    /* Per session that did an event in the range: its visitor and those events. */
+    const perSession: Statement = SQL`SELECT paSessionId, max(paRowVisitorId) AS paVisitorId, groupArrayIf((paRowKind, paRowKey, paRowName, paRowCount, paRowLast), paRowCount > 0) AS paItems FROM (`;
+    perSession.append(perSessionEvent);
+    perSession.append(") GROUP BY paSessionId HAVING notEmpty(paItems)");
+
     const statement: Statement = SQL`SELECT paKind, min(paName) AS paLabel, toFloat64(sum(paCount)) AS paEvents, toFloat64(uniqIf(paPersonKey, paPersonKey != '')) AS paUsers, toFloat64(max(paLast)) AS paLastSeenAt FROM (SELECT `;
     statement.append(`${PERSON_KEY_SQL} AS paPersonKey`);
     statement.append(
-      ", tupleElement(paItem, 1) AS paKind, tupleElement(paItem, 2) AS paKey, tupleElement(paItem, 3) AS paName, tupleElement(paItem, 4) AS paCount, tupleElement(paItem, 5) AS paLast FROM (SELECT paSessionId, max(paRowUserKey) AS paUserKey, max(paRowVisitorId) AS paVisitorId, groupArrayIf((paRowKind, paRowKey, paRowName, paRowCount, paRowLast), ",
+      ", tupleElement(paItem, 1) AS paKind, tupleElement(paItem, 2) AS paKey, tupleElement(paItem, 3) AS paName, tupleElement(paItem, 4) AS paCount, tupleElement(paItem, 5) AS paLast FROM (",
     );
-    statement.append(itemCondition);
-    statement.append(") AS paItems FROM (");
-    statement.append(perSessionEvent);
     statement.append(
-      ") GROUP BY paSessionId HAVING notEmpty(paItems)) ARRAY JOIN paItems AS paItem) GROUP BY paKind, paKey ORDER BY paEvents DESC, paKind ASC, paLabel ASC",
+      withSessionUsers({
+        sessions: perSession,
+        columns: ["paVisitorId", "paItems"],
+        scope: request,
+        scanStart: scan.scanStart,
+        scanEnd: scan.scanEnd,
+      }),
+    );
+    statement.append(
+      ") ARRAY JOIN paItems AS paItem) GROUP BY paKind, paKey ORDER BY paEvents DESC, paKind ASC, paLabel ASC",
     );
     statement.append(
       SQL` LIMIT ${{

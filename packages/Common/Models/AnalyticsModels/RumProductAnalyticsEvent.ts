@@ -270,7 +270,31 @@ export default class RumProductAnalyticsEvent extends AnalyticsBaseModel {
         propertiesColumn,
         userPropertiesColumn,
       ],
-      projections: [],
+      projections: [
+        {
+          /*
+           * The user each session named, by the hour (issue #12241): a row
+           * per application, hour and session, with the greatest
+           * identifiedUserKey of the session's events in that hour ('' when
+           * none named a user). RumProductAnalyticsEventReadService's
+           * sessionUsers reads it to find who a session's events belong to,
+           * so a read of one event reads that event's rows - which the key
+           * below narrows it to - and this, and not every event that names
+           * a user.
+           *
+           * Boot schema-sync (TableManegement.reconcileProjections) adds it
+           * to an existing table and builds it for the parts already on disk
+           * in the background. Until a part has it, that part is read row by
+           * row, to the same answer. An erasure or retention ALTER ... DELETE
+           * rebuilds it from the rows it keeps; a lightweight DELETE FROM
+           * would be refused (lightweight_mutation_projection_mode), and
+           * nothing runs one on this table.
+           */
+          name: "proj_session_user",
+          query:
+            "SELECT projectId, rumApplicationId, toStartOfHour(time) AS userHour, sessionId, max(identifiedUserKey) GROUP BY projectId, rumApplicationId, userHour, sessionId",
+        },
+      ],
       /*
        * Every read is one application's events of one or a few names over
        * a range of time - a trend, a breakdown, a funnel's steps, a
