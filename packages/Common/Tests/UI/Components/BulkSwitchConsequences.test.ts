@@ -411,6 +411,10 @@ describe("BulkSwitchConsequences: what the sentences claim", () => {
       "Common/Server/Utils/SecurityEvent/DetectionRuleEvaluator.ts",
     );
 
+    const reads: string = readSource(
+      "Common/Server/Utils/SecurityEvent/SecurityProjectReads.ts",
+    );
+
     /*
      * The cron's read, one statement since #12148: the projects with an
      * enabled rule on an interval that is due.
@@ -418,15 +422,21 @@ describe("BulkSwitchConsequences: what the sentences claim", () => {
     expect(evaluator).toContain(
       "const statement: SecurityProjectsStatement = buildDueRuleProjectsStatement(",
     );
-    expect(
-      readSource("Common/Server/Utils/SecurityEvent/SecurityProjectReads.ts"),
-    ).toContain(
-      'SELECT DISTINCT "projectId" FROM "DetectionRule"\nWHERE "isEnabled" = true AND "isRealTime" = false AND "deletedAt" IS NULL',
+    expect(reads).toContain(
+      'SELECT DISTINCT "projectId" FROM "DetectionRule"\nWHERE ${getDueRuleCondition()}',
     );
 
-    // A project's turn: its enabled rules on an interval.
+    // A project's turn: its enabled rules on an interval that are due, by the same condition (#12382).
     expect(evaluator).toContain(
-      "query: {\n        projectId,\n        isEnabled: true,\n        isRealTime: false,\n      },",
+      "buildDueRulesOfProjectStatement(projectId, now)",
+    );
+    expect(reads).toContain(
+      'WHERE "projectId" = $4 AND ${getDueRuleCondition()}',
+    );
+
+    // The condition both share: enabled, on an interval, not deleted.
+    expect(reads).toContain(
+      'return `"isEnabled" = true AND "isRealTime" = false AND "deletedAt" IS NULL',
     );
 
     // A real-time rule: the screen reads enabled ones only, and a job for one turned off since does nothing.

@@ -8,11 +8,13 @@ import {
   SecurityProjectWatermark,
   buildDueFeedProjectsStatement,
   buildDueRuleProjectsStatement,
+  buildDueRulesOfProjectStatement,
   buildForwardProjectsStatement,
   buildIntelMatchProjectsStatement,
   buildLogScanProjectsStatement,
   buildTelemetryScanProjectsStatement,
   projectsWithTurnsDue,
+  readDueRules,
   readProjectIds,
   readWatermarks,
 } from "../../../../Server/Utils/SecurityEvent/SecurityProjectReads";
@@ -148,6 +150,23 @@ describe("the statements", () => {
     ]);
     expect(statement.sql).not.toMatch(/\bLIMIT\b|\bOFFSET\b/i);
   });
+
+  test("a project's turn asks for its due rules alone, by the cron's own condition, and none of their YAML (#12382)", () => {
+    const cron: ReturnType<typeof buildDueRuleProjectsStatement> =
+      buildDueRuleProjectsStatement(NOW);
+    const turn: ReturnType<typeof buildDueRulesOfProjectStatement> =
+      buildDueRulesOfProjectStatement(new ObjectID(PROJECT_A), NOW);
+
+    expect(turn.sql).toMatch(
+      /^SELECT "_id", "evaluationIntervalInMinutes", "lastEvaluatedAt", "evaluatingUntil", "lastFailedAt" FROM "DetectionRule"\n/,
+    );
+    expect(turn.sql).toContain(
+      `WHERE "projectId" = $4 AND ${cron.sql.split("\nWHERE ")[1]!}\nORDER BY "_id"`,
+    );
+    expect(turn.sql).not.toMatch(/sigmaRuleYaml|description/);
+    expect(turn.params).toEqual([...cron.params, PROJECT_A]);
+    expect(turn.sql).not.toMatch(/\bLIMIT\b|\bOFFSET\b/i);
+  });
 });
 
 describe("what the rows are read as", () => {
@@ -205,6 +224,55 @@ describe("what the rows are read as", () => {
     ]);
     expect(readWatermarks(undefined)).toEqual([]);
     expect(readWatermarks({ rows: [] })).toEqual([]);
+  });
+
+  test("a due rule: its id, its interval and its three times, as a turn reads them - from a date or text, and nothing that cannot be read", () => {
+    const ruleA: string = "dddddddd-dddd-4ddd-8ddd-dddddddddd01";
+    const ruleB: string = "dddddddd-dddd-4ddd-8ddd-dddddddddd02";
+
+    expect(
+      readDueRules([
+        {
+          _id: ruleA,
+          evaluationIntervalInMinutes: 5,
+          lastEvaluatedAt: new Date("2026-12-03T09:50:00.000Z"),
+          evaluatingUntil: null,
+          lastFailedAt: "2026-12-03T09:40:00.000Z",
+        },
+        {
+          _id: ruleB,
+          evaluationIntervalInMinutes: "15",
+          lastEvaluatedAt: null,
+          evaluatingUntil: "not a time",
+        },
+        { _id: ruleA, evaluationIntervalInMinutes: null },
+        { _id: "not-a-rule", evaluationIntervalInMinutes: 5 },
+        { evaluationIntervalInMinutes: 5 },
+      ]),
+    ).toEqual([
+      {
+        id: ruleA,
+        evaluationIntervalInMinutes: 5,
+        lastEvaluatedAt: new Date("2026-12-03T09:50:00.000Z"),
+        evaluatingUntil: null,
+        lastFailedAt: new Date("2026-12-03T09:40:00.000Z"),
+      },
+      {
+        id: ruleB,
+        evaluationIntervalInMinutes: 15,
+        lastEvaluatedAt: null,
+        evaluatingUntil: null,
+        lastFailedAt: null,
+      },
+      {
+        id: ruleA,
+        evaluationIntervalInMinutes: null,
+        lastEvaluatedAt: null,
+        evaluatingUntil: null,
+        lastFailedAt: null,
+      },
+    ]);
+    expect(readDueRules(undefined)).toEqual([]);
   });
 
   test("project ids, in the order they came; anything else left out", () => {
