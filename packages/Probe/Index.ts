@@ -16,6 +16,7 @@ import {
   getInvertedMonitorBatchingWarning,
 } from "./Config";
 import AliveJob from "./Jobs/Alive";
+import PendingWorkRefresh from "./Jobs/PendingWorkRefresh";
 import FetchMonitorList from "./Jobs/Monitor/FetchList";
 import FetchMonitorTestList from "./Jobs/Monitor/FetchMonitorTest";
 import FetchDiscoveryScans from "./Jobs/Discovery/FetchScans";
@@ -185,6 +186,11 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
       logger.debug("Probe registered");
 
       AliveJob();
+      /*
+       * The pending-work hints between heartbeats, so work created from
+       * the dashboard is picked up in seconds (#12300).
+       */
+      PendingWorkRefresh();
       FetchMonitorList();
       FetchMonitorTestList();
       FetchDiscoveryScans();

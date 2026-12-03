@@ -3,6 +3,8 @@ import ProbePendingWorkUtil, {
   MAX_PROBE_PENDING_WORK_DUE_IN_MS,
   PROBE_PENDING_WORK_DUE_IN_FIELD,
   PROBE_PENDING_WORK_FIELD,
+  PROBE_PENDING_WORK_REFRESH_FIELD,
+  PROBE_PENDING_WORK_REFRESH_INTERVAL_MS,
   ProbePendingWorkDueIn,
   ProbePendingWorkFeature,
   ProbePendingWorkFlags,
@@ -23,16 +25,19 @@ import { JSONObject } from "../../../Types/JSON";
  * - `<feature>:dueAt`: when that empty poll found the probe's next work
  *   comes due - a device's next poll, a vCenter's next collection - or ""
  *   when it found none, or did not look.
+ * - `<feature>:markedAt`: until when work created for the probe - a Test
+ *   Monitor, a connection test, a device added - is waiting for a poll
+ *   (getMarkPendingFields). No poll writes it, so none can overwrite it.
  *
  * Times are milliseconds since the epoch, on the clock of the server that
  * answered the poll.
  *
  * The probe has work waiting when the flag says so, or when a poll found
- * work later than the last poll found none. Judged by when each poll
- * started, not by the order their writes land in: an empty poll's write
- * waits for its due-time read, so it can land after a later poll's "1",
- * and must not hide it. Either sign of work counts, so a write that lands
- * late can cost one more poll, never a missed one.
+ * work, or work was marked, later than the last poll found none. Judged by
+ * when each poll started, not by the order their writes land in: an empty
+ * poll's write waits for its due-time read, so it can land after a later
+ * poll's "1", and must not hide it. Either sign of work counts, so a write
+ * that lands late can cost one more poll, never a missed one.
  *
  * Only a feature with no work waiting has a due time.
  */
@@ -47,6 +52,18 @@ export interface ProbePendingWork {
 export const WORK_AT_FIELD_SUFFIX: string = ":workAt";
 export const EMPTY_AT_FIELD_SUFFIX: string = ":emptyAt";
 export const DUE_AT_FIELD_SUFFIX: string = ":dueAt";
+export const MARKED_AT_FIELD_SUFFIX: string = ":markedAt";
+
+/*
+ * How far past the moment work is marked its mark reaches. A poll that
+ * started before the work was saved finds none, and its "nothing" lands
+ * whenever it lands - after the mark, often: it must not clear the mark.
+ * Only a poll that started after the mark clears it, and that poll's claim
+ * saw the work. The margin is for the clocks of the servers that wrote the
+ * two, which need not agree to the millisecond; it costs at most one more
+ * poll, by a probe that polls every ten seconds anyway.
+ */
+export const MARK_PENDING_MARGIN_MS: number = 5 * 1000;
 
 function readMs(value: string | undefined): number | undefined {
   if (value === undefined || value === "") {
@@ -91,6 +108,23 @@ export default class ProbePendingWorkState {
     ];
   }
 
+  /*
+   * The fields that say work was created for the probe at `markedAtMs`:
+   * the flag, and the mark, MARK_PENDING_MARGIN_MS on - which only a poll
+   * that started after it clears.
+   */
+  public static getMarkPendingFields(data: {
+    feature: ProbePendingWorkFeature;
+    markedAtMs: number;
+  }): Array<string> {
+    return [
+      data.feature,
+      "1",
+      `${data.feature}${MARKED_AT_FIELD_SUFFIX}`,
+      String(Math.floor(data.markedAtMs) + MARK_PENDING_MARGIN_MS),
+    ];
+  }
+
   // What a probe's hash says, per feature it holds anything for.
   public static read(
     raw: Record<string, string> | null | undefined,
@@ -111,15 +145,30 @@ export default class ProbePendingWorkState {
       const emptyAt: number | undefined = readMs(
         raw[`${feature}${EMPTY_AT_FIELD_SUFFIX}`],
       );
+      const markedAt: number | undefined = readMs(
+        raw[`${feature}${MARKED_AT_FIELD_SUFFIX}`],
+      );
 
-      if (flag === undefined && workAt === undefined && emptyAt === undefined) {
+      if (
+        flag === undefined &&
+        workAt === undefined &&
+        emptyAt === undefined &&
+        markedAt === undefined
+      ) {
         continue;
       }
+
+      const isLaterThanEmpty: (at: number | undefined) => boolean = (
+        at: number | undefined,
+      ): boolean => {
+        return at !== undefined && (emptyAt === undefined || at > emptyAt);
+      };
 
       const hasWork: boolean =
         flag === "1" ||
         flag === "true" ||
-        (workAt !== undefined && (emptyAt === undefined || workAt > emptyAt));
+        isLaterThanEmpty(workAt) ||
+        isLaterThanEmpty(markedAt);
 
       flags[feature] = hasWork;
       count++;
@@ -170,8 +219,10 @@ export default class ProbePendingWorkState {
   }
 
   /*
-   * What a probe is told: the hints and, for the features with a due time,
-   * how long until it (PROBE_PENDING_WORK_DUE_IN_FIELD).
+   * What a probe is told: the hints, for the features with a due time how
+   * long until it (PROBE_PENDING_WORK_DUE_IN_FIELD), and how often it may
+   * ask for them again between heartbeats
+   * (PROBE_PENDING_WORK_REFRESH_FIELD).
    */
   public static toResponse(
     pendingWork: ProbePendingWork,
@@ -179,6 +230,8 @@ export default class ProbePendingWorkState {
   ): JSONObject {
     const response: JSONObject = {
       [PROBE_PENDING_WORK_FIELD]: { ...pendingWork.flags } as JSONObject,
+      [PROBE_PENDING_WORK_REFRESH_FIELD]:
+        PROBE_PENDING_WORK_REFRESH_INTERVAL_MS,
     };
 
     const dueIn: ProbePendingWorkDueIn | null =

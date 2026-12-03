@@ -5,6 +5,7 @@ import {
   ALL_PROBE_PENDING_WORK_FEATURES,
   ProbePendingWorkFeature,
 } from "Common/Types/Probe/ProbePendingWork";
+import MonitorTestService from "Common/Server/Services/MonitorTestService";
 import NetworkDeviceService from "Common/Server/Services/NetworkDeviceService";
 import NetworkDeviceDiscoveryScanService from "Common/Server/Services/NetworkDeviceDiscoveryScanService";
 import NetworkDeviceDiagnosticService from "Common/Server/Services/NetworkDeviceDiagnosticService";
@@ -123,6 +124,16 @@ jest.mock(
     };
   },
 );
+
+jest.mock("Common/Server/Services/MonitorTestService", () => {
+  return {
+    __esModule: true,
+    default: {
+      claimMonitorTestsForProbing: jest.fn(),
+      findBy: jest.fn(),
+    },
+  };
+});
 
 jest.mock("Common/Server/Services/NetworkDeviceService", () => {
   return {
@@ -331,11 +342,15 @@ jest.mock("Common/Server/Utils/Monitor/NetworkDeviceHydrationUtil", () => {
       resolveSnmpCredentials: jest.fn().mockResolvedValue({
         byDeviceId: new Map(),
       } as never),
+      hydrateNetworkDeviceMonitors: jest
+        .fn()
+        .mockResolvedValue(undefined as never),
     },
   };
 });
 
 // Load all 11 routers so their routes register on mockRouter.
+import "../../FeatureSet/Telemetry/API/ProbeIngest/Monitor";
 import "../../FeatureSet/Telemetry/API/ProbeIngest/NetworkDevicePoll";
 import "../../FeatureSet/Telemetry/API/ProbeIngest/DiscoveryScan";
 import "../../FeatureSet/Telemetry/API/ProbeIngest/NetworkDeviceDiagnostic";
@@ -507,6 +522,7 @@ describe("ProbePendingWorkHints wiring across all ProbeIngest endpoints (#12027)
       probeId,
       ProbePendingWorkFeature.DiscoveryScans,
       false,
+      { pollStartedAt: expect.any(Date) },
     );
 
     recordSpy.mockClear();
@@ -532,6 +548,7 @@ describe("ProbePendingWorkHints wiring across all ProbeIngest endpoints (#12027)
       probeId,
       ProbePendingWorkFeature.DiscoveryScans,
       true,
+      { pollStartedAt: expect.any(Date) },
     );
   });
 
@@ -544,6 +561,7 @@ describe("ProbePendingWorkHints wiring across all ProbeIngest endpoints (#12027)
       probeId,
       ProbePendingWorkFeature.NetworkDeviceDiagnostics,
       false,
+      { pollStartedAt: expect.any(Date) },
     );
 
     (
@@ -554,6 +572,7 @@ describe("ProbePendingWorkHints wiring across all ProbeIngest endpoints (#12027)
       probeId,
       ProbePendingWorkFeature.NetworkDeviceDiagnostics,
       true,
+      { pollStartedAt: expect.any(Date) },
     );
   });
 
@@ -566,6 +585,7 @@ describe("ProbePendingWorkHints wiring across all ProbeIngest endpoints (#12027)
       probeId,
       ProbePendingWorkFeature.PacketCaptures,
       false,
+      { pollStartedAt: expect.any(Date) },
     );
 
     (
@@ -582,6 +602,7 @@ describe("ProbePendingWorkHints wiring across all ProbeIngest endpoints (#12027)
       probeId,
       ProbePendingWorkFeature.PacketCaptures,
       true,
+      { pollStartedAt: expect.any(Date) },
     );
   });
 
@@ -957,6 +978,49 @@ describe("ProbePendingWorkHints wiring across all ProbeIngest endpoints (#12027)
       probeId,
       ProbePendingWorkFeature.DataObservability,
       true,
+    );
+  });
+
+  /*
+   * Work created from the dashboard is marked pending (#12300); a poll's
+   * outcome is stamped with when the poll started, before its claim read
+   * anything, so a poll whose claim ran before a Test Monitor was saved
+   * cannot clear the mark however late its "nothing" lands.
+   */
+  test("MonitorTests (/monitor-test/list) records false when empty and true when claimed, stamped with when the poll started", async () => {
+    const before: number = Date.now();
+
+    (
+      MonitorTestService.claimMonitorTestsForProbing as unknown as jest.Mock
+    ).mockResolvedValueOnce([] as never);
+    await invokeHandler("/monitor-test/list", probeId, { limit: 10 });
+    expect(recordSpy).toHaveBeenLastCalledWith(
+      probeId,
+      ProbePendingWorkFeature.MonitorTests,
+      false,
+      { pollStartedAt: expect.any(Date) },
+    );
+
+    const emptyPollStartedAt: Date = (
+      recordSpy.mock.calls[recordSpy.mock.calls.length - 1]![3] as {
+        pollStartedAt: Date;
+      }
+    ).pollStartedAt;
+    expect(emptyPollStartedAt.getTime()).toBeGreaterThanOrEqual(before);
+    expect(emptyPollStartedAt.getTime()).toBeLessThanOrEqual(Date.now());
+
+    (
+      MonitorTestService.claimMonitorTestsForProbing as unknown as jest.Mock
+    ).mockResolvedValueOnce([ObjectID.generate()] as never);
+    (MonitorTestService.findBy as unknown as jest.Mock).mockResolvedValueOnce(
+      [] as never,
+    );
+    await invokeHandler("/monitor-test/list", probeId, { limit: 10 });
+    expect(recordSpy).toHaveBeenLastCalledWith(
+      probeId,
+      ProbePendingWorkFeature.MonitorTests,
+      true,
+      { pollStartedAt: expect.any(Date) },
     );
   });
 });

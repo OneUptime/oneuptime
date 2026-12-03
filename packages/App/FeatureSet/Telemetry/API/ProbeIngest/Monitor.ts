@@ -508,6 +508,12 @@ router.post(
       );
 
       /*
+       * Before the claim reads anything: work marked pending since then is
+       * not cleared by what this poll does not find (#12300).
+       */
+      const pollStartedAt: Date = OneUptimeDate.getCurrentDate();
+
+      /*
        * Claim monitor tests in one statement, FOR NO KEY UPDATE SKIP LOCKED,
        * so concurrent probe replicas never run the same test
        * (MonitorTestService.claimMonitorTestsForProbing).
@@ -532,6 +538,7 @@ router.post(
           probeId,
           ProbePendingWorkFeature.MonitorTests,
           false,
+          { pollStartedAt },
         ).catch(() => {});
         return Response.sendEntityArrayResponse(
           req,
@@ -546,6 +553,7 @@ router.post(
         probeId,
         ProbePendingWorkFeature.MonitorTests,
         true,
+        { pollStartedAt },
       ).catch(() => {});
 
       const monitorTests: Array<MonitorTest> = await MonitorTestService.findBy({

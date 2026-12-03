@@ -123,7 +123,27 @@ export default class ProbePendingWorkHints {
         }
       | undefined,
   ): Promise<void> {
-    const probeIdStr: string = probeId.toString();
+    await ProbePendingWorkHints.writeFields({
+      probeId: probeId,
+      feature: feature,
+      fields: ProbePendingWorkState.getPollOutcomeFields({
+        feature: feature,
+        hasWork: hasWork,
+        pollStartedAtMs: (options?.pollStartedAt || new Date()).getTime(),
+        nextDueAtMs: options?.nextDueAt ? options.nextDueAt.getTime() : null,
+      }),
+      what: "recordPollOutcome",
+    });
+  }
+
+  // Writes a feature's fields to the probe's hash. Never throws.
+  private static async writeFields(data: {
+    probeId: ObjectID | string;
+    feature: ProbePendingWorkFeature;
+    fields: Array<string>;
+    what: string;
+  }): Promise<void> {
+    const probeIdStr: string = data.probeId.toString();
     const client: ClientType | null = Redis.getClient();
 
     if (!client || !Redis.isConnected()) {
@@ -132,16 +152,10 @@ export default class ProbePendingWorkHints {
 
     try {
       const redisKey: string = ProbePendingWorkHints.keyFor(probeIdStr);
-      const fields: Array<string> = ProbePendingWorkState.getPollOutcomeFields({
-        feature: feature,
-        hasWork: hasWork,
-        pollStartedAtMs: (options?.pollStartedAt || new Date()).getTime(),
-        nextDueAtMs: options?.nextDueAt ? options.nextDueAt.getTime() : null,
-      });
 
       await ProbePendingWorkHints.withTimeout(
         Promise.all([
-          client.hset(redisKey, ...fields),
+          client.hset(redisKey, ...data.fields),
           client.expire(redisKey, PROBE_PENDING_WORK_TTL_SECONDS),
         ]),
       );
@@ -150,7 +164,7 @@ export default class ProbePendingWorkHints {
       ProbePendingWorkHints.localCache.delete(probeIdStr);
     } catch (err) {
       logger.debug(
-        `ProbePendingWorkHints.recordPollOutcome failed for ${probeIdStr}/${feature}: ${err instanceof Error ? err.message : String(err)}`,
+        `ProbePendingWorkHints.${data.what} failed for ${probeIdStr}/${data.feature}: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
   }
@@ -189,11 +203,42 @@ export default class ProbePendingWorkHints {
     );
   }
 
+  /*
+   * Says work was just created for the probe - a Test Monitor, a ping, a
+   * connection test, a device added - so a probe that was told it had none
+   * polls for it at once (#12300). Call it once the work is saved: a poll
+   * that started before then cannot clear it, however late its "nothing"
+   * lands (ProbePendingWorkState.getMarkPendingFields). Never throws.
+   */
   public static async markPending(
     probeId: ObjectID | string,
     feature: ProbePendingWorkFeature,
   ): Promise<void> {
-    await ProbePendingWorkHints.recordPollOutcome(probeId, feature, true);
+    await ProbePendingWorkHints.writeFields({
+      probeId: probeId,
+      feature: feature,
+      fields: ProbePendingWorkState.getMarkPendingFields({
+        feature: feature,
+        markedAtMs: Date.now(),
+      }),
+      what: "markPending",
+    });
+  }
+
+  /*
+   * markPending for work just saved, when it names a probe, without waiting
+   * for Redis: the create's answer is not held up by it, and nothing it
+   * does can fail the create.
+   */
+  public static markPendingWithoutWaiting(
+    probeId: ObjectID | string | null | undefined,
+    feature: ProbePendingWorkFeature,
+  ): void {
+    if (!probeId) {
+      return;
+    }
+
+    ProbePendingWorkHints.markPending(probeId, feature).catch(() => {});
   }
 
   /*
@@ -213,9 +258,14 @@ export default class ProbePendingWorkHints {
    * What a probe's hints say: per feature, whether work is waiting and, for
    * one with none, when its next work comes due. Null when Redis is
    * unavailable or holds nothing for the probe (fail-open).
+   *
+   * `fresh` reads Redis, not this pod's few-second copy: the probe's own
+   * refresh between heartbeats, which is there to see work marked moments
+   * ago on any pod (POST /probe/pending-work).
    */
   public static async getPendingWorkForProbe(
     probeId: ObjectID | string,
+    options?: { fresh?: boolean | undefined } | undefined,
   ): Promise<ProbePendingWork | null> {
     const probeIdStr: string = probeId.toString();
     const nowMs: number = Date.now();
@@ -223,7 +273,7 @@ export default class ProbePendingWorkHints {
       ProbePendingWorkHints.localCache.get(probeIdStr);
 
     if (cached) {
-      if (nowMs < cached.expiresAtMs) {
+      if (nowMs < cached.expiresAtMs && !options?.fresh) {
         return copyPendingWork(cached.pendingWork);
       }
       ProbePendingWorkHints.localCache.delete(probeIdStr);

@@ -125,6 +125,12 @@ router.post(
         }
       }
 
+      /*
+       * Before the claim reads anything: work marked pending since then is
+       * not cleared by what this poll does not find (#12300).
+       */
+      const pollStartedAt: Date = OneUptimeDate.getCurrentDate();
+
       const scans: Array<NetworkDeviceDiscoveryScan> =
         await NetworkDeviceDiscoveryScanService.findBy({
           query: {
@@ -205,12 +211,14 @@ router.post(
           probeId,
           ProbePendingWorkFeature.DiscoveryScans,
           true,
+          { pollStartedAt },
         ).catch(() => {});
       } else if (excludedIds.length === 0) {
         ProbePendingWorkHints.recordPollOutcome(
           probeId,
           ProbePendingWorkFeature.DiscoveryScans,
           false,
+          { pollStartedAt },
         ).catch(() => {});
       }
 

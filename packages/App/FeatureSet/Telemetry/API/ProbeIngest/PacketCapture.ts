@@ -20,6 +20,7 @@ import { ProbePendingWorkFeature } from "Common/Types/Probe/ProbePendingWork";
 import BadDataException from "Common/Types/Exception/BadDataException";
 import { JSONArray, JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
+import OneUptimeDate from "Common/Types/Date";
 import PacketCaptureCapabilityUtil, {
   PacketCaptureCapability,
 } from "Common/Types/PacketCapture/PacketCaptureCapability";
@@ -275,6 +276,12 @@ router.post(
 
       const limit: number = resolveClaimLimit(body["limit"]);
 
+      /*
+       * Before the claim reads anything: work marked pending since then is
+       * not cleared by what this poll does not find (#12300).
+       */
+      const pollStartedAt: Date = OneUptimeDate.getCurrentDate();
+
       const claimed: Array<PacketCaptureJob> =
         limit > 0
           ? await PacketCaptureService.claimPendingForProbe({
@@ -288,6 +295,7 @@ router.post(
           probeId,
           ProbePendingWorkFeature.PacketCaptures,
           claimed.length > 0 || stopIds.length > 0,
+          { pollStartedAt },
         ).catch(() => {});
       }
 

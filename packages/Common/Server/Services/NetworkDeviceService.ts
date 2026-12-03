@@ -1,4 +1,6 @@
 import ProjectReferencesService from "./ProjectReferencesService";
+import ProbePendingWorkHints from "../Utils/Probe/ProbePendingWorkHints";
+import { ProbePendingWorkFeature } from "../../Types/Probe/ProbePendingWork";
 import MonitorService from "./MonitorService";
 import NetworkAlertPolicyEngineService, {
   MAX_INLINE_RECONCILE_DEVICES,
@@ -2184,6 +2186,15 @@ export class Service extends ProjectReferencesService<Model> {
           );
         });
     }
+    /*
+     * Once its columns are written: its probe polls for it within seconds,
+     * not at its next fallback poll (#12300).
+     */
+    ProbePendingWorkHints.markPendingWithoutWaiting(
+      createdItem.probeId,
+      ProbePendingWorkFeature.NetworkDevices,
+    );
+
     return createdItem;
   }
 

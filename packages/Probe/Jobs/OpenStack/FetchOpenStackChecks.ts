@@ -29,7 +29,7 @@ import OpenStackCollectionErrorCode from "Common/Types/OpenStack/OpenStackCollec
 import API from "Common/Utils/API";
 import { EVERY_TEN_SECONDS } from "Common/Utils/CronTime";
 import { IsBillingEnabled } from "Common/Server/EnvironmentConfig";
-import BasicCron from "Common/Server/Utils/BasicCron";
+import BasicCron, { runBasicCronJobNow } from "Common/Server/Utils/BasicCron";
 import logger from "Common/Server/Utils/Logger";
 
 /*
@@ -468,6 +468,17 @@ const InitJob: VoidFunction = (): void => {
       }
     },
   });
+
+  /*
+   * Run at once, not at the next tick, when the pending-work hints turn to
+   * "work" (#12300).
+   */
+  ProbePendingWorkGate.setWaker(
+    ProbePendingWorkFeature.OpenStackChecks,
+    (): void => {
+      runBasicCronJobNow("Probe:OpenStackChecks").catch(() => {});
+    },
+  );
 };
 
 export default InitJob;

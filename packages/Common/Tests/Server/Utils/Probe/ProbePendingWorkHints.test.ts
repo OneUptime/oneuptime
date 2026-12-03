@@ -2,7 +2,11 @@ import ProbePendingWorkHints, {
   PROBE_PENDING_WORK_KEY_PREFIX,
   PROBE_PENDING_WORK_TTL_SECONDS,
 } from "../../../../Server/Utils/Probe/ProbePendingWorkHints";
-import { ProbePendingWork } from "../../../../Server/Utils/Probe/ProbePendingWorkState";
+import {
+  MARKED_AT_FIELD_SUFFIX,
+  MARK_PENDING_MARGIN_MS,
+  ProbePendingWork,
+} from "../../../../Server/Utils/Probe/ProbePendingWorkState";
 import ProbePendingWorkUtil, {
   PROBE_PENDING_WORK_FIELD,
   ProbePendingWorkFeature,
@@ -269,6 +273,123 @@ describe("ProbePendingWorkHints", () => {
     );
     expect(await ProbePendingWorkHints.getHintsForProbe(probeId)).toEqual({
       [ProbePendingWorkFeature.VMware]: false,
+    });
+    expect(mockRedisState.hgetallCalls).toBe(2);
+  });
+
+  /*
+   * Work created for a probe - a Test Monitor, a connection test, a device
+   * added - marked pending from its create path (#12300).
+   */
+  test("work marked pending survives an empty poll that started before it, wherever that write lands", async () => {
+    const before: number = Date.now();
+
+    await ProbePendingWorkHints.markPending(
+      probeId,
+      ProbePendingWorkFeature.MonitorTests,
+    );
+
+    const redisKey: string = `${PROBE_PENDING_WORK_KEY_PREFIX}${probeId.toString()}`;
+    const markedAt: number = Number(
+      mockRedisState.hashes.get(redisKey)![
+        `${ProbePendingWorkFeature.MonitorTests}${MARKED_AT_FIELD_SUFFIX}`
+      ],
+    );
+    expect(markedAt).toBeGreaterThanOrEqual(before + MARK_PENDING_MARGIN_MS);
+    expect(markedAt).toBeLessThanOrEqual(Date.now() + MARK_PENDING_MARGIN_MS);
+    expect(mockRedisState.expiries.get(redisKey)).toBe(
+      PROBE_PENDING_WORK_TTL_SECONDS,
+    );
+
+    // A poll whose claim ran before the test was saved lands its "nothing" now.
+    await ProbePendingWorkHints.recordPollOutcome(
+      probeId,
+      ProbePendingWorkFeature.MonitorTests,
+      false,
+      { pollStartedAt: new Date(before - 1000) },
+    );
+    expect(await ProbePendingWorkHints.getHintsForProbe(probeId)).toEqual({
+      [ProbePendingWorkFeature.MonitorTests]: true,
+    });
+
+    // A poll that started after the mark saw the test: its "nothing" clears it.
+    await ProbePendingWorkHints.recordPollOutcome(
+      probeId,
+      ProbePendingWorkFeature.MonitorTests,
+      false,
+      { pollStartedAt: new Date(markedAt + 1) },
+    );
+    expect(await ProbePendingWorkHints.getHintsForProbe(probeId)).toEqual({
+      [ProbePendingWorkFeature.MonitorTests]: false,
+    });
+  });
+
+  test("marked without waiting: only work that names a probe, and a failed write is no failure", async () => {
+    const markSpy: jest.SpiedFunction<
+      typeof ProbePendingWorkHints.markPending
+    > = jest.spyOn(ProbePendingWorkHints, "markPending");
+
+    ProbePendingWorkHints.markPendingWithoutWaiting(
+      undefined,
+      ProbePendingWorkFeature.PacketCaptures,
+    );
+    ProbePendingWorkHints.markPendingWithoutWaiting(
+      null,
+      ProbePendingWorkFeature.PacketCaptures,
+    );
+    expect(markSpy).not.toHaveBeenCalled();
+
+    mockRedisState.failNext = true;
+    expect(() => {
+      ProbePendingWorkHints.markPendingWithoutWaiting(
+        probeId,
+        ProbePendingWorkFeature.PacketCaptures,
+      );
+    }).not.toThrow();
+    expect(markSpy).toHaveBeenCalledWith(
+      probeId,
+      ProbePendingWorkFeature.PacketCaptures,
+    );
+
+    // Let the failed write settle: nothing was recorded, nothing thrown.
+    await markSpy.mock.results[0]!.value;
+    expect(await ProbePendingWorkHints.getHintsForProbe(probeId)).toBeNull();
+  });
+
+  test("a fresh read goes to Redis, past this pod's copy: work marked on another pod is seen at once", async () => {
+    await ProbePendingWorkHints.recordPollOutcome(
+      probeId,
+      ProbePendingWorkFeature.VMware,
+      false,
+    );
+    expect(await ProbePendingWorkHints.getHintsForProbe(probeId)).toEqual({
+      [ProbePendingWorkFeature.VMware]: false,
+    });
+    expect(mockRedisState.hgetallCalls).toBe(1);
+
+    // Another pod marks a connection test: this pod's copy does not know.
+    const redisKey: string = `${PROBE_PENDING_WORK_KEY_PREFIX}${probeId.toString()}`;
+    mockRedisState.hashes.get(redisKey)![
+      `${ProbePendingWorkFeature.VMware}${MARKED_AT_FIELD_SUFFIX}`
+    ] = String(Date.now() + MARK_PENDING_MARGIN_MS);
+
+    expect(await ProbePendingWorkHints.getHintsForProbe(probeId)).toEqual({
+      [ProbePendingWorkFeature.VMware]: false,
+    });
+    expect(mockRedisState.hgetallCalls).toBe(1);
+
+    expect(
+      (
+        await ProbePendingWorkHints.getPendingWorkForProbe(probeId, {
+          fresh: true,
+        })
+      )?.flags,
+    ).toEqual({ [ProbePendingWorkFeature.VMware]: true });
+    expect(mockRedisState.hgetallCalls).toBe(2);
+
+    // And the copy is the fresh answer now.
+    expect(await ProbePendingWorkHints.getHintsForProbe(probeId)).toEqual({
+      [ProbePendingWorkFeature.VMware]: true,
     });
     expect(mockRedisState.hgetallCalls).toBe(2);
   });

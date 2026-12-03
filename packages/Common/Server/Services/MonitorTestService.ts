@@ -1,4 +1,7 @@
 import ProjectReferencesService from "./ProjectReferencesService";
+import ProbePendingWorkHints from "../Utils/Probe/ProbePendingWorkHints";
+import { ProbePendingWorkFeature } from "../../Types/Probe/ProbePendingWork";
+import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import CreateBy from "../Types/Database/CreateBy";
 import { OnCreate } from "../Types/Database/Hooks";
 import QueryHelper from "../Types/Database/QueryHelper";
@@ -76,6 +79,23 @@ export class Service extends ProjectReferencesService<MonitorTest> {
     await this.refuseTestPastProjectLimit(createBy);
 
     return { createBy: createBy, carryForward: undefined };
+  }
+
+  /*
+   * The probe hears of a Test Monitor within seconds, not at its next
+   * fallback poll: its pending-work hints say there is work (#12300).
+   */
+  @CaptureSpan()
+  protected override async onCreateSuccess(
+    onCreate: OnCreate<MonitorTest>,
+    createdItem: MonitorTest,
+  ): Promise<MonitorTest> {
+    ProbePendingWorkHints.markPendingWithoutWaiting(
+      createdItem.probeId,
+      ProbePendingWorkFeature.MonitorTests,
+    );
+
+    return await super.onCreateSuccess(onCreate, createdItem);
   }
 
   private async refuseTestPastProjectLimit(

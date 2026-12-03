@@ -21,6 +21,15 @@ import ProbePendingWorkUtil, {
  *
  * Backward compatible: if an older server omits `pendingWork` from `/alive`,
  * `shouldPoll` always returns `true`.
+ *
+ * FRESH HINTS BETWEEN HEARTBEATS (#12300). `/alive` comes once a minute, so
+ * work created from the dashboard - a Test Monitor, a ping, a connection
+ * test - waited for it, and then for the feature's fallback poll. A server
+ * that says how often (`pendingWorkRefreshInMs`) answers the same hints on
+ * POST /probe/pending-work, from Redis alone, and the probe asks that
+ * often (Jobs/PendingWorkRefresh): one request for every feature, not a
+ * poll of each. A feature whose hint turns from "nothing" to "work" in any
+ * answer has its job woken at once (setWaker), not at its next tick.
  */
 export const DEFAULT_PENDING_WORK_FALLBACK_INTERVAL_MS: number = 5 * 60 * 1000;
 export const INTERACTIVE_PENDING_WORK_FALLBACK_INTERVAL_MS: number = 60 * 1000;
@@ -56,6 +65,14 @@ export default class ProbePendingWorkGate {
   private static dueAtMs: Map<ProbePendingWorkFeature, number> = new Map();
   // The features that had local work at their last tick.
   private static hadLocalWork: Set<ProbePendingWorkFeature> = new Set();
+  /*
+   * How often to ask POST /probe/pending-work, as the last answer said; null
+   * when it said nothing - a server without the route.
+   */
+  private static refreshInMs: number | null = null;
+  private static lastRefreshAskedAtMs: number = 0;
+  // What runs a feature's job now, when its hint turns to "work".
+  private static wakers: Map<ProbePendingWorkFeature, () => void> = new Map();
 
   public static reset(): void {
     ProbePendingWorkGate.lastHints = null;
@@ -63,17 +80,28 @@ export default class ProbePendingWorkGate {
     ProbePendingWorkGate.lastPolledAtMs.clear();
     ProbePendingWorkGate.dueAtMs.clear();
     ProbePendingWorkGate.hadLocalWork.clear();
+    ProbePendingWorkGate.refreshInMs = null;
+    ProbePendingWorkGate.lastRefreshAskedAtMs = 0;
+    ProbePendingWorkGate.wakers.clear();
   }
 
+  /*
+   * The hints of an answer to POST /alive or POST /probe/pending-work: the
+   * two answer alike.
+   */
   public static updateFromAliveResponse(
     responseData: unknown,
     nowMs: number = Date.now(),
   ): ProbePendingWorkFlags | null {
     const hints: ProbePendingWorkFlags | null =
       ProbePendingWorkUtil.extractFromAliveResponse(responseData);
+    const previousHints: ProbePendingWorkFlags | null =
+      ProbePendingWorkGate.lastHints;
 
     // The latest answer says when each feature is due; none it leaves out is.
     ProbePendingWorkGate.dueAtMs.clear();
+    ProbePendingWorkGate.refreshInMs =
+      ProbePendingWorkUtil.extractRefreshInMsFromAliveResponse(responseData);
 
     if (hints === null) {
       /*
@@ -102,7 +130,85 @@ export default class ProbePendingWorkGate {
       }
     }
 
+    /*
+     * A feature the last answer said had nothing, and this one says has
+     * work: its job is skipping its ticks, so it is run now. One with no
+     * hint before polled at every tick anyway.
+     */
+    if (previousHints) {
+      for (const [feature, hasWork] of Object.entries(hints)) {
+        if (
+          hasWork === true &&
+          ProbePendingWorkUtil.isFeature(feature) &&
+          previousHints[feature] === false
+        ) {
+          ProbePendingWorkGate.wake(feature);
+        }
+      }
+    }
+
     return ProbePendingWorkGate.lastHints;
+  }
+
+  /*
+   * Runs `wake` when the feature's hint turns from "nothing" to "work": the
+   * feature's job registers it, to be run now rather than at its next tick.
+   */
+  public static setWaker(
+    feature: ProbePendingWorkFeature,
+    wake: () => void,
+  ): void {
+    ProbePendingWorkGate.wakers.set(feature, wake);
+  }
+
+  private static wake(feature: ProbePendingWorkFeature): void {
+    const wake: (() => void) | undefined =
+      ProbePendingWorkGate.wakers.get(feature);
+
+    if (!wake) {
+      return;
+    }
+
+    try {
+      wake();
+    } catch {
+      // A job that cannot be woken runs at its next tick.
+    }
+  }
+
+  // How often the server says to ask POST /probe/pending-work, if it does.
+  public static getRefreshInMs(): number | null {
+    return ProbePendingWorkGate.refreshInMs;
+  }
+
+  /*
+   * Whether to ask POST /probe/pending-work now: the server has the route,
+   * the probe holds hints - without them it polls every feature at every
+   * tick, and has nothing to refresh - and it last asked an interval ago.
+   */
+  public static shouldRefresh(nowMs: number = Date.now()): boolean {
+    const refreshInMs: number | null = ProbePendingWorkGate.refreshInMs;
+
+    if (refreshInMs === null || ProbePendingWorkGate.lastHints === null) {
+      return false;
+    }
+
+    const sinceAskedMs: number =
+      nowMs - ProbePendingWorkGate.lastRefreshAskedAtMs;
+
+    return (
+      sinceAskedMs < 0 ||
+      sinceAskedMs >= refreshInMs - PENDING_WORK_FALLBACK_TOLERANCE_MS
+    );
+  }
+
+  public static markRefreshAsked(nowMs: number = Date.now()): void {
+    ProbePendingWorkGate.lastRefreshAskedAtMs = nowMs;
+  }
+
+  // The server has no such route after all: ask again once /alive says so.
+  public static stopRefreshing(): void {
+    ProbePendingWorkGate.refreshInMs = null;
   }
 
   public static getDefaultFallbackIntervalMs(

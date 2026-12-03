@@ -1,4 +1,6 @@
 import BadDataException from "../../Types/Exception/BadDataException";
+import ProbePendingWorkHints from "../Utils/Probe/ProbePendingWorkHints";
+import { ProbePendingWorkFeature } from "../../Types/Probe/ProbePendingWork";
 import {
   OpenStackInstanceMetricsOptions,
   normalizeOpenStackInstanceMetricsOptions,
@@ -416,6 +418,15 @@ export class Service extends ProjectReferencesService<Model> {
         userId: onCreate.createBy.props.userId,
       });
     }
+
+    /*
+     * Once its columns are written: its probe polls for it within seconds,
+     * not at its next fallback poll (#12300).
+     */
+    ProbePendingWorkHints.markPendingWithoutWaiting(
+      createdItem.collectionProbeId,
+      ProbePendingWorkFeature.OpenStackWork,
+    );
 
     return createdItem;
   }

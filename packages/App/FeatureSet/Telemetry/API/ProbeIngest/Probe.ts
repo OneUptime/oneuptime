@@ -48,6 +48,7 @@ import {
   parseProbeReplicaDiagnostics,
 } from "Common/Types/Probe/ProbeReplicaDiagnostics";
 import ProbeReplicaDiagnosticsStore from "Common/Server/Utils/Probe/ProbeReplicaDiagnosticsStore";
+import { PROBE_PENDING_WORK_REFRESH_ROUTE } from "Common/Types/Probe/ProbePendingWork";
 
 const router: ExpressRouter = Express.getRouter();
 
@@ -228,6 +229,50 @@ router.post(
       );
       const pendingWork: ProbePendingWork | null = probeId
         ? await ProbePendingWorkHints.getPendingWorkForProbe(probeId)
+        : null;
+
+      if (pendingWork) {
+        return Response.sendJsonObjectResponse(
+          req,
+          res,
+          ProbePendingWorkState.toResponse(pendingWork, Date.now()),
+        );
+      }
+
+      return Response.sendEmptySuccessResponse(req, res);
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+/*
+ * The pending-work hints alone, between heartbeats (#12300): what /alive
+ * answers of them, for a probe /alive told how often to ask
+ * (PROBE_PENDING_WORK_REFRESH_FIELD) - one request for every feature, so
+ * work created from the dashboard reaches an idle probe in seconds. Read
+ * from Redis, not this pod's few-second copy, so work marked moments ago on
+ * any pod is seen; no Postgres work, and not held to the probe scheduling
+ * limit, which is for the claims this spares. Nothing recorded, or Redis
+ * unreachable: an empty answer, and the probe polls every feature, as
+ * after such an /alive.
+ */
+router.post(
+  PROBE_PENDING_WORK_REFRESH_ROUTE,
+  ProbeAuthorization.isAuthorizedServiceMiddleware,
+  async (
+    req: ExpressRequest,
+    res: ExpressResponse,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const probeId: ObjectID | null = ProbeRequest.getProbeId(
+        req as ProbeExpressRequest,
+      );
+      const pendingWork: ProbePendingWork | null = probeId
+        ? await ProbePendingWorkHints.getPendingWorkForProbe(probeId, {
+            fresh: true,
+          })
         : null;
 
       if (pendingWork) {

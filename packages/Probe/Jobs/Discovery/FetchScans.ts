@@ -49,7 +49,7 @@ import SnmpPrivProtocol, {
   SnmpPrivProtocolUtil,
 } from "Common/Types/Monitor/SnmpMonitor/SnmpPrivProtocol";
 import { EVERY_MINUTE } from "Common/Utils/CronTime";
-import BasicCron from "Common/Server/Utils/BasicCron";
+import BasicCron, { runBasicCronJobNow } from "Common/Server/Utils/BasicCron";
 import ProbeCronJitter, {
   PROBE_CRON_JITTER_1M_MAX_MS,
 } from "../../Utils/ProbeCronJitter";
@@ -1586,6 +1586,17 @@ const InitJob: VoidFunction = (): void => {
       }
     },
   });
+
+  /*
+   * Run at once, not at the next tick, when the pending-work hints turn to
+   * "work" - a scan added, or run again from the dashboard (#12300).
+   */
+  ProbePendingWorkGate.setWaker(
+    ProbePendingWorkFeature.DiscoveryScans,
+    (): void => {
+      runBasicCronJobNow("Probe:DiscoveryScanFetch").catch(() => {});
+    },
+  );
 };
 
 /*

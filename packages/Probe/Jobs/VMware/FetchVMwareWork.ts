@@ -27,7 +27,7 @@ import {
 import API from "Common/Utils/API";
 import { EVERY_TEN_SECONDS } from "Common/Utils/CronTime";
 import { IsBillingEnabled } from "Common/Server/EnvironmentConfig";
-import BasicCron from "Common/Server/Utils/BasicCron";
+import BasicCron, { runBasicCronJobNow } from "Common/Server/Utils/BasicCron";
 import logger from "Common/Server/Utils/Logger";
 import zlib from "zlib";
 
@@ -449,6 +449,14 @@ const InitJob: VoidFunction = (): void => {
         logger.error(err);
       }
     },
+  });
+
+  /*
+   * Run at once, not at the next tick, when the pending-work hints turn to
+   * "work" - a connection test, or a vCenter added (#12300).
+   */
+  ProbePendingWorkGate.setWaker(ProbePendingWorkFeature.VMware, (): void => {
+    runBasicCronJobNow("Probe:VMwareWork").catch(() => {});
   });
 };
 
