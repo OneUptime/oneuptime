@@ -79,6 +79,10 @@ const SERIES_QUERY_SETTINGS: string = getQuerySettings({
 
 export interface ServiceDependencyTimeseriesSqlParams {
   projectIdSql: string;
+  /*
+   * Read as assumeNotNull(primaryEntityType), so idx_service_type can skip
+   * other types' granules (#12641, PrimaryEntityTypeCondition).
+   */
   serviceTypeSql: string;
   callerIdSql: string;
   calleeIdSql: string;
@@ -99,7 +103,7 @@ export function buildServiceDependencyTimeseriesCountSql(
               AND startTime >= ${params.startSql}
               AND startTime < ${params.endSql}
               AND retentionDate >= now()
-              AND primaryEntityType = '${params.serviceTypeSql}'
+              AND assumeNotNull(primaryEntityType) = '${params.serviceTypeSql}'
               AND primaryEntityId IN ('${params.callerIdSql}', '${params.calleeIdSql}')
               AND kind != '${SpanKind.Internal}'
             ${QUERY_SETTINGS}
@@ -123,7 +127,7 @@ export function buildServiceDependencyTimeseriesSql(
                 AND startTime >= ${params.startSql}
                 AND startTime < ${params.endSql}
                 AND retentionDate >= now()
-                AND primaryEntityType = '${params.serviceTypeSql}'
+                AND assumeNotNull(primaryEntityType) = '${params.serviceTypeSql}'
                 AND primaryEntityId = '${params.callerIdSql}'
                 AND kind != '${SpanKind.Internal}'
               ORDER BY startTime DESC
@@ -137,7 +141,7 @@ export function buildServiceDependencyTimeseriesSql(
                 AND startTime >= ${params.startSql}
                 AND startTime < ${params.endSql}
                 AND retentionDate >= now()
-                AND primaryEntityType = '${params.serviceTypeSql}'
+                AND assumeNotNull(primaryEntityType) = '${params.serviceTypeSql}'
                 AND primaryEntityId = '${params.calleeIdSql}'
                 AND kind IN ${ENTRY_KINDS_SQL}
                 AND parentSpanId IS NOT NULL

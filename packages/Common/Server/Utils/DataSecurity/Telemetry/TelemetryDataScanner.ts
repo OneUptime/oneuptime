@@ -66,6 +66,10 @@ import { SQL, Statement } from "../../AnalyticsDatabase/Statement";
 import LlmConversationPrivacy from "../../LlmObservability/LlmConversationPrivacy";
 import logger from "../../Logger";
 import {
+  primaryEntityTypeIs,
+  primaryEntityTypeIsService,
+} from "../../Telemetry/PrimaryEntityTypeCondition";
+import {
   ContentScanOptions,
   ContentScanResult,
   DataStoreLocationKind,
@@ -635,21 +639,15 @@ export function appendWhere(
 function getOwnerConditions(source: SourceDefinition): Array<Statement> {
   const conditions: Array<Statement> = [];
 
+  /*
+   * Written so idx_service_type skips the granules of other owners'
+   * records (#12641).
+   */
   if (source.owner === "service") {
     // An empty type is a row from before the column existed: a Service's.
-    conditions.push(
-      SQL`(primaryEntityType = '' OR primaryEntityType = ${{
-        type: TableColumnType.Text,
-        value: ServiceType.OpenTelemetry,
-      }})`,
-    );
+    conditions.push(primaryEntityTypeIsService());
   } else if (source.owner === "rum") {
-    conditions.push(
-      SQL`primaryEntityType = ${{
-        type: TableColumnType.Text,
-        value: ServiceType.RealUserMonitor,
-      }}`,
-    );
+    conditions.push(primaryEntityTypeIs(ServiceType.RealUserMonitor));
   }
 
   if (source.llmSpans === true) {

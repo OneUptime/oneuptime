@@ -7639,7 +7639,7 @@ describe("Session replay playback API", () => {
       const instanceStatement: Statement = exceptionQuerySpy.mock
         .calls[0]![0] as Statement;
       expect(instanceStatement.query).toContain("AND primaryEntityId = ");
-      expect(instanceStatement.query).not.toContain("AND primaryEntityType = ");
+      expect(instanceStatement.query).not.toContain("primaryEntityType");
       expect(Object.values(instanceStatement.query_params)).toContain(
         applicationAId.toString(),
       );
@@ -7710,7 +7710,10 @@ describe("Session replay playback API", () => {
       const instanceStatement: Statement = exceptionQuerySpy.mock
         .calls[0]![0] as Statement;
       expect(instanceStatement.query).toContain("AND primaryEntityId = ");
-      expect(instanceStatement.query).toContain("AND primaryEntityType = ");
+      // Written so idx_service_type can skip (#12641).
+      expect(instanceStatement.query).toContain(
+        "AND assumeNotNull(primaryEntityType) = ",
+      );
       expect(Object.values(instanceStatement.query_params)).toContain(
         applicationAId.toString(),
       );

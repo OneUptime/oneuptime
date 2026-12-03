@@ -50,6 +50,10 @@ import {
 } from "../../../Types/Rum/SessionReplayApi";
 import BadDataException from "../../../Types/Exception/BadDataException";
 import CaptureSpan from "../Telemetry/CaptureSpan";
+import {
+  primaryEntityTypeIs,
+  primaryEntityTypeIsServiceOrUntyped,
+} from "../Telemetry/PrimaryEntityTypeCondition";
 import ServiceType from "../../../Types/Telemetry/ServiceType";
 import { toExceptionGroupFingerprints } from "../../../Types/Telemetry/ExceptionGroupFingerprints";
 import OldestKeyMap from "../../../Utils/OldestKeyMap";
@@ -4323,21 +4327,14 @@ export default class SessionReplayReadService {
       );
     }
 
+    // Written so idx_service_type skips the granules of other types (#12641).
     if (data.primaryEntityType === ServiceType.OpenTelemetry) {
       /* NULL/empty is the historical discriminator for an OTel service. */
-      statement.append(
-        SQL` AND (ifNull(primaryEntityType, '') = '' OR primaryEntityType = ${{
-          type: TableColumnType.Text,
-          value: ServiceType.OpenTelemetry as string,
-        }})`,
-      );
+      statement.append(" AND ");
+      statement.append(primaryEntityTypeIsServiceOrUntyped());
     } else if (data.primaryEntityType) {
-      statement.append(
-        SQL` AND primaryEntityType = ${{
-          type: TableColumnType.Text,
-          value: data.primaryEntityType as string,
-        }}`,
-      );
+      statement.append(" AND ");
+      statement.append(primaryEntityTypeIs(data.primaryEntityType));
     }
 
     /*
