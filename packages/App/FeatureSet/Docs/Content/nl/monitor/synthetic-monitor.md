@@ -281,6 +281,8 @@ Het script draait in een browser-worker, niet in Node.js, en kan geen eigen netw
 
 Wordt de geheugen- of opslaglimiet overschreden, dan wordt die uitvoering beëindigd en het tijdelijke profiel ervan verwijderd. De sonde-instellingen gelden voor zelfgehoste sondes; de Helm-chart zet dezelfde waarden per sonde (bijvoorbeeld `syntheticMonitorScriptTimeoutInMs`).
 
+Op een sonde met een geheugenlimiet, zoals die van een container, past de sonde het geheugen voor een uitvoering en de gelijktijdige uitvoeringen aan die limiet aan, elk wanneer de instelling ervan leeg is: hij houdt 384 MiB voor zichzelf, een uitvoering mag de rest gebruiken tot 1,5 GiB, en er lopen er zoveel tegelijk als er passen, tot 4. Een sonde met een limiet van 2 GiB doet één uitvoering tegelijk, en een met 7 GiB vier. Bij het starten logt de sonde wat hij koos, en waarschuwt hij wanneer een uitvoering minder dan 1 GiB krijgt, omdat een browser meestal 600 tot 900 MiB gebruikt, of wanneer de waarden die u instelde meer geheugen nodig hebben dan de limiet overlaat.
+
 De browsers zitten in het Docker-image van de sonde, dus een zelfgehoste sonde krijgt nieuwere browsers als u het image bijwerkt.
 
 ## Probleemoplossing

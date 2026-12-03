@@ -18,6 +18,10 @@ import {
   MAX_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS,
   SYNTHETIC_MONITOR_WORKER_STARTUP_ALLOWANCE_IN_MS,
 } from "./Utils/Monitors/SyntheticRuntime/Limits";
+import SyntheticMemoryBudgetFitter, {
+  SyntheticMemoryBudget,
+} from "./Utils/Monitors/SyntheticRuntime/SyntheticMemoryBudget";
+import MemoryUtil from "Common/Server/Utils/Memory";
 import {
   PacketCaptureSettings,
   readPacketCaptureSettings,
@@ -222,12 +226,22 @@ export const PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS: number =
     max: MAX_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS,
   });
 
-export const PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY: number =
-  NumberUtil.parseNumberWithDefault({
-    value: process.env["PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY"],
-    defaultValue: 4,
-    min: 1,
+/*
+ * How many synthetic checks run at once, and the most memory each may hold
+ * (PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES, below): as set, and
+ * where one is not set and the probe has a memory limit, fitted to the
+ * limit (#12132). Without a limit, 4 and 1.5 GiB. See SyntheticMemoryBudget.
+ */
+export const PROBE_SYNTHETIC_MONITOR_MEMORY_BUDGET: SyntheticMemoryBudget =
+  SyntheticMemoryBudgetFitter.fit({
+    memoryLimitBytes: MemoryUtil.getContainerMemoryLimitInBytes(),
+    concurrency: process.env["PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY"],
+    perCheckBytes:
+      process.env["PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES"],
   });
+
+export const PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY: number =
+  PROBE_SYNTHETIC_MONITOR_MEMORY_BUDGET.concurrency;
 
 /*
  * Bounded synthetic monitor waiter queue cap (#12027). Prevents a probe from
@@ -255,11 +269,7 @@ export const PROBE_MAX_CONCURRENT_TRACEROUTES: number =
   });
 
 export const PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES: number =
-  NumberUtil.parseNumberWithDefault({
-    value: process.env["PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES"],
-    defaultValue: 1536 * 1024 * 1024,
-    min: 64 * 1024 * 1024,
-  });
+  PROBE_SYNTHETIC_MONITOR_MEMORY_BUDGET.perCheckBytes;
 
 export const PROBE_SYNTHETIC_MONITOR_MAX_DISK_BYTES: number =
   NumberUtil.parseNumberWithDefault({

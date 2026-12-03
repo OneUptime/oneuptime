@@ -281,6 +281,8 @@ Lo script viene eseguito in un worker del browser, non in Node.js, e non può ap
 
 Superare il limite di memoria o di archiviazione termina quell'esecuzione e ne rimuove il profilo temporaneo. Le impostazioni della sonda valgono per le sonde self-hosted; il chart Helm imposta gli stessi valori per ogni sonda (per esempio `syntheticMonitorScriptTimeoutInMs`).
 
+Su una sonda con un limite di memoria, come quello di un container, la sonda adatta a quel limite la memoria di un'esecuzione e le esecuzioni contemporanee, ciascuna quando la sua impostazione è vuota: tiene 384 MiB per sé, un'esecuzione può usare il resto fino a 1,5 GiB, e ne girano insieme quante ne entrano, fino a 4. Una sonda con un limite di 2 GiB fa un'esecuzione alla volta, e una con 7 GiB ne fa quattro. All'avvio la sonda registra nel log cosa ha scelto, e avvisa quando un'esecuzione riceve meno di 1 GiB, perché un browser di solito usa da 600 a 900 MiB, o quando i valori impostati richiedono più memoria di quanta il limite ne lasci.
+
 I browser sono inclusi nell'immagine Docker della sonda, quindi una sonda self-hosted riceve browser più recenti quando ne aggiornate l'immagine.
 
 ## Risoluzione dei problemi

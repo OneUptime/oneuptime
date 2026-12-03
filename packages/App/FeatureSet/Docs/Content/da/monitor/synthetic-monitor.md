@@ -281,6 +281,8 @@ Scriptet kører i en browser-worker, ikke i Node.js, og kan ikke åbne sine egne
 
 Overskrides grænsen for hukommelse eller lager, afsluttes den kørsel, og dens midlertidige profil fjernes. Sondeindstillingerne gælder for selvhostede sonder; Helm-chartet sætter de samme værdier pr. sonde (for eksempel `syntheticMonitorScriptTimeoutInMs`).
 
+På en sonde med en hukommelsesgrænse, som en containers, tilpasser sonden hukommelsen til en kørsel og de samtidige kørsler til grænsen, hver når dens indstilling er tom: den beholder 384 MiB til sig selv, en kørsel må bruge resten op til 1,5 GiB, og der kører så mange ad gangen, som der er plads til, op til 4. En sonde med en grænse på 2 GiB kører én ad gangen, og en med 7 GiB kører fire. Sonden logger, hvad den valgte, når den starter, og advarer, når en kørsel får under 1 GiB, da en browser som regel bruger 600 til 900 MiB, eller når de værdier, du har sat, kræver mere hukommelse, end grænsen giver plads til.
+
 Browserne følger med i sondens Docker-image, så en selvhostet sonde får nyere browsere, når du opdaterer dens image.
 
 ## Fejlfinding

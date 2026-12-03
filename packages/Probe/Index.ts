@@ -9,6 +9,7 @@ import {
   PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY,
   PROBE_SYNTHETIC_MONITOR_MAX_DISK_BYTES,
   PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES,
+  PROBE_SYNTHETIC_MONITOR_MEMORY_BUDGET,
   PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS,
   PROBE_MONITOR_RETRY_LIMIT,
   PROBE_PRIVATE_NETWORK_MONITOR_POLICY,
@@ -107,6 +108,14 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
       ProcessTreeMemory.getStartupWarning();
     if (syntheticMemoryWarning) {
       logger.warn(syntheticMemoryWarning);
+    }
+    // How the two synthetic values above fit this probe's memory limit.
+    if (PROBE_SYNTHETIC_MONITOR_MEMORY_BUDGET.note) {
+      if (PROBE_SYNTHETIC_MONITOR_MEMORY_BUDGET.noteIsWarning) {
+        logger.warn(PROBE_SYNTHETIC_MONITOR_MEMORY_BUDGET.note);
+      } else {
+        logger.info(PROBE_SYNTHETIC_MONITOR_MEMORY_BUDGET.note);
+      }
     }
 
     /*

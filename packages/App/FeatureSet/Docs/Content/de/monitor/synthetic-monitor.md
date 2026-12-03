@@ -281,6 +281,8 @@ Das Skript läuft in einem Browser-Worker, nicht in Node.js, und kann keine eige
 
 Wird die Speicher- oder Datenträgergrenze überschritten, wird diese Ausführung beendet und ihr temporäres Profil entfernt. Die Sondeneinstellungen gelten für selbst gehostete Sonden; das Helm-Chart setzt dieselben Werte pro Sonde (zum Beispiel `syntheticMonitorScriptTimeoutInMs`).
 
+Bei einer Sonde mit Speichergrenze, etwa der eines Containers, passt die Sonde den Speicher für einen Lauf und die gleichzeitigen Läufe an diese Grenze an, jeweils wenn die Einstellung dafür leer ist: Sie behält 384 MiB für sich, ein Lauf darf den Rest bis zu 1,5 GiB nutzen, und es laufen so viele gleichzeitig, wie hineinpassen, höchstens 4. Eine Sonde mit einer Grenze von 2 GiB führt einen Lauf nach dem anderen aus, eine mit 7 GiB vier gleichzeitig. Beim Start protokolliert die Sonde, was sie gewählt hat, und warnt, wenn ein Lauf weniger als 1 GiB bekommt, da ein Browser meist 600 bis 900 MiB braucht, oder wenn die von Ihnen gesetzten Werte mehr Speicher brauchen, als die Grenze übrig lässt.
+
 Die Browser sind im Docker-Image der Sonde enthalten, eine selbst gehostete Sonde bekommt neuere Browser also, wenn Sie ihr Image aktualisieren.
 
 ## Fehlerbehebung

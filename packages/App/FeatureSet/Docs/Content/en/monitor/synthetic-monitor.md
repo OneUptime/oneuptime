@@ -281,6 +281,8 @@ The script runs in a browser worker, not in Node.js, and cannot open its own net
 
 Exceeding the memory or storage limit terminates that execution and removes its temporary profile. The probe settings apply to self-hosted probes; the Helm chart sets the same values per probe (for example `syntheticMonitorScriptTimeoutInMs`).
 
+On a probe with a memory limit, such as a container's, the probe fits the memory for a run and the runs at the same time to that limit, each when its setting is empty: it keeps 384 MiB for itself, a run may take the rest up to 1.5 GiB, and as many runs go at once as fit, up to 4. A probe with a 2 GiB limit runs one at a time, and one with 7 GiB runs four. The probe logs what it chose when it starts, and warns when a run gets less than 1 GiB, since a browser usually takes 600 to 900 MiB, or when the values you set need more memory than the limit leaves.
+
 The browsers ship inside the probe's Docker image, so a self-hosted probe gets newer browsers when you update its image.
 
 ## Troubleshooting

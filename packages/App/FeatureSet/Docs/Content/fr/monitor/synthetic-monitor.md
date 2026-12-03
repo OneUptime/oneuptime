@@ -281,6 +281,8 @@ Le script s'exécute dans un worker de navigateur, pas dans Node.js, et ne peut 
 
 Dépasser la limite de mémoire ou de stockage arrête cette exécution et supprime son profil temporaire. Les paramètres de sonde s'appliquent aux sondes auto-hébergées ; le chart Helm définit les mêmes valeurs par sonde (par exemple `syntheticMonitorScriptTimeoutInMs`).
 
+Sur une sonde avec une limite de mémoire, comme celle d'un conteneur, la sonde ajuste à cette limite la mémoire d'une exécution et les exécutions simultanées, chacune quand son paramètre est vide : elle garde 384 Mio pour elle-même, une exécution peut prendre le reste jusqu'à 1,5 Gio, et autant d'exécutions tournent en même temps qu'il en tient, jusqu'à 4. Une sonde limitée à 2 Gio fait une exécution à la fois, et une sonde à 7 Gio en fait quatre. Au démarrage, la sonde journalise ce qu'elle a choisi, et avertit quand une exécution reçoit moins de 1 Gio, car un navigateur prend généralement de 600 à 900 Mio, ou quand les valeurs que vous avez définies demandent plus de mémoire que la limite n'en laisse.
+
 Les navigateurs sont livrés dans l'image Docker de la sonde : une sonde auto-hébergée reçoit donc des navigateurs plus récents quand vous mettez son image à jour.
 
 ## Dépannage

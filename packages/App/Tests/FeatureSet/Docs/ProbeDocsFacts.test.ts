@@ -85,6 +85,9 @@ const PROBE_PRIVATE_NETWORK: string =
   "Probe/Utils/PrivateNetworkMonitorPolicy.ts";
 const PROBE_SYNTHETIC_LIMITS: string =
   "Probe/Utils/Monitors/SyntheticRuntime/Limits.ts";
+// The synthetic settings' defaults, which the probe fits to its memory limit.
+const PROBE_SYNTHETIC_MEMORY_BUDGET: string =
+  "Probe/Utils/Monitors/SyntheticRuntime/SyntheticMemoryBudget.ts";
 const PROBE_REVERSE_DNS: string = "Probe/Utils/Discovery/ReverseDnsResolver.ts";
 const PROBE_NETBIOS: string = "Probe/Utils/Discovery/NetbiosNameResolver.ts";
 const PROBE_MONITOR_TYPES_DIR: string = "Probe/Utils/Monitors/MonitorTypes";
@@ -118,6 +121,7 @@ const CONSTANT_SOURCES: Array<string> = [
   PROBE_CONFIG,
   PROBE_DIAGNOSTICS,
   PROBE_SYNTHETIC_LIMITS,
+  PROBE_SYNTHETIC_MEMORY_BUDGET,
   PROBE_REVERSE_DNS,
   PROBE_NETBIOS,
   "Common/Types/NetFlow/NetworkFlowCollectorPorts.ts",
@@ -586,8 +590,9 @@ describe("the Custom Probes page: every setting the probe reads", () => {
 
   it("bounds queued synthetic monitor runs and concurrent traceroutes", () => {
     const config: string = readSource(PROBE_CONFIG);
-    const concurrency: number = numberDefault(
-      "PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY",
+    // Without a memory limit; with one, the probe fits it (#12132).
+    const concurrency: number = numericConstant(
+      "DEFAULT_SYNTHETIC_MONITOR_MAX_CONCURRENCY",
     );
     const queueSetting: NumberSetting = numberSetting(
       "PROBE_SYNTHETIC_MONITOR_MAX_QUEUE_SIZE",

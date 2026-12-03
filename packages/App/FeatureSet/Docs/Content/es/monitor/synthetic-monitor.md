@@ -281,6 +281,8 @@ El script se ejecuta en un worker de navegador, no en Node.js, y no puede abrir 
 
 Superar el límite de memoria o de almacenamiento termina esa ejecución y elimina su perfil temporal. Los ajustes de la sonda se aplican a las sondas autoalojadas; el chart de Helm define los mismos valores por sonda (por ejemplo, `syntheticMonitorScriptTimeoutInMs`).
 
+En una sonda con un límite de memoria, como el de un contenedor, la sonda ajusta a ese límite la memoria de una ejecución y las ejecuciones simultáneas, cada una cuando su ajuste está vacío: reserva 384 MiB para sí misma, una ejecución puede usar el resto hasta 1,5 GiB y se ejecutan a la vez tantas como quepan, hasta 4. Una sonda con un límite de 2 GiB hace una ejecución cada vez, y una con 7 GiB hace cuatro. Al arrancar, la sonda registra lo que eligió y avisa cuando una ejecución recibe menos de 1 GiB, ya que un navegador suele usar de 600 a 900 MiB, o cuando los valores definidos necesitan más memoria de la que deja el límite.
+
 Los navegadores vienen dentro de la imagen Docker de la sonda, así que una sonda autoalojada recibe navegadores más nuevos cuando actualiza su imagen.
 
 ## Solución de problemas

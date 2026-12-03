@@ -52,6 +52,27 @@ import {
  * and every Website monitor is checked every minute.
  */
 
+/*
+ * The defaults of a probe without a memory limit. With one, the probe fits
+ * its synthetic lane to it (#12132), so the limit of whatever runs these
+ * tests must not decide the lane they see.
+ */
+interface MemoryModule {
+  default: { getContainerMemoryLimitInBytes: () => number | null };
+}
+
+jest.mock("Common/Server/Utils/Memory", () => {
+  const actual: MemoryModule = jest.requireActual(
+    "Common/Server/Utils/Memory",
+  ) as MemoryModule;
+
+  actual.default.getContainerMemoryLimitInBytes = (): number | null => {
+    return null;
+  };
+
+  return actual;
+});
+
 const MINUTES: number = 10;
 const SYNTHETIC_CHECKS_A_MINUTE: number = 8;
 
