@@ -32,7 +32,10 @@ import Protocol from "../../../Types/API/Protocol";
 import { getConfiguredOneUptimeUrl } from "../../../../App/FeatureSet/Dashboard/src/Components/SetupGuide/ConfiguredOneUptimeUrl";
 import { SETUP_GUIDE_URL_PLACEHOLDER } from "../../../../App/FeatureSet/Dashboard/src/Components/SetupGuide/SetupGuide";
 import AgentVersion from "../../../../App/FeatureSet/Dashboard/src/Components/AgentVersion/AgentVersion";
-import { AgentKind } from "../../../../App/FeatureSet/Dashboard/src/Components/AgentVersion/AgentKind";
+import {
+  AgentKind,
+  CEPH_AGENT_VERSION,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/AgentVersion/AgentKind";
 
 /*
  * The component reads the settings off the (mocked) module when it runs, so
@@ -88,7 +91,7 @@ describe("the upgrade dialog's commands", () => {
     render(<AgentVersion kind={AgentKind.CephAgent} version="0.154.0" />);
     fireEvent.click(
       screen.getByRole("button", {
-        name: "Agent 0.154.0 is outdated. A newer agent is available: 0.165.0. Show how to upgrade.",
+        name: `Agent 0.154.0 is outdated. A newer agent is available: ${CEPH_AGENT_VERSION}. Show how to upgrade.`,
       }),
     );
     return screen.findByRole("dialog");

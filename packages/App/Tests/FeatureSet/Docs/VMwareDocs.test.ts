@@ -226,8 +226,11 @@ function codeBlocks(
 
 /*
  * Environment variables the agent's docker-compose.yml passes to the
- * collector: its oneuptime-vmware-agent service only (the VMware AI agent
- * beside it reads the same .env, and is documented in its own section).
+ * collector from the .env: its oneuptime-vmware-agent service only (the
+ * VMware AI agent beside it reads the same .env, and is documented in its
+ * own section). A value without ${...} is fixed in the compose file, like
+ * GOMEMLIMIT (the memory limiter's limit, #12456), and is not the
+ * operator's to set.
  */
 function composeEnvironmentVariables(): Array<string> {
   const compose: string = fs.readFileSync(
@@ -250,7 +253,7 @@ function composeEnvironmentVariables(): Array<string> {
       ? line.match(COMPOSE_ENV_LINE)
       : null;
 
-    if (match) {
+    if (match && line.slice((match[0] as string).length).includes("${")) {
       names.push(match[1] as string);
     }
   }

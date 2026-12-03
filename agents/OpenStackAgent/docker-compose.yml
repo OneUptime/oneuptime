@@ -57,6 +57,12 @@ services:
       - OPENSTACK_DATABASE_EXPORTER_HOST_SUFFIX=${OPENSTACK_DATABASE_EXPORTER_HOST_SUFFIX:-}
       - OPENSTACK_WORKER_STATE_CLOUDS=${OPENSTACK_WORKER_STATE_CLOUDS:-[]}
       - OPENSTACK_WORKER_STATE_EXPORTER_ADDRESS=${OPENSTACK_WORKER_STATE_EXPORTER_ADDRESS:-openstack-worker-state-exporter:9180}
+      # The Go runtime's soft memory limit: the memory limiter's, which
+      # OPENSTACK_AGENT_MEMORY_LIMIT_MIB sets. There is no mem_limit here, as
+      # there is on the logs and traces collectors: it would have to rise with
+      # that setting, and the agent of a very large cloud that raised only the
+      # setting would be stopped by it (#12617).
+      - GOMEMLIMIT=${OPENSTACK_AGENT_MEMORY_LIMIT_MIB:-512}MiB
     restart: unless-stopped
     logging:
       driver: json-file

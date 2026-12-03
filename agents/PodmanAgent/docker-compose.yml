@@ -26,6 +26,12 @@ services:
     depends_on:
       oneuptime-podman-agent-config-check:
         condition: service_completed_successfully
+    # A quarter above the memory limiter's limit_mib (512) in the image's
+    # otel-collector-config.yaml, as the Kubernetes agent's chart sizes its
+    # collectors: the limiter sheds load first, and this stops a collector
+    # that cannot keep up before it takes the host's memory. The image sets
+    # GOMEMLIMIT to the limiter's (Dockerfile.tpl).
+    mem_limit: 640m
     restart: unless-stopped
     logging:
       driver: json-file
