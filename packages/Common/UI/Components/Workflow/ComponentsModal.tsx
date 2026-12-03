@@ -428,9 +428,14 @@ const ComponentsModal: FunctionComponent<ComponentProps> = (
     );
   };
 
+  // True once the user picks a step/trigger so SideOver yields focus to the new node.
+  const didPickComponentRef: React.MutableRefObject<boolean> =
+    useRef<boolean>(false);
+
   type PickFunction = (componentMetadata: ComponentMetadata) => void;
 
   const pick: PickFunction = (componentMetadata: ComponentMetadata): void => {
+    didPickComponentRef.current = true;
     props.onComponentClick(componentMetadata);
   };
 
@@ -999,6 +1004,9 @@ const ComponentsModal: FunctionComponent<ComponentProps> = (
           : "Click a component to add it to your workflow."
       }
       onClose={props.onCloseModal}
+      shouldRestoreFocusOnClose={(): boolean => {
+        return !didPickComponentRef.current;
+      }}
       leftFooterElement={
         <div className="max-md:hidden items-center gap-4 text-xs text-gray-500 md:flex">
           <span className="inline-flex items-center gap-1.5">
