@@ -2402,6 +2402,85 @@ export default class Monitor extends BaseModel {
   })
   public monitorSteps?: MonitorSteps = undefined;
 
+  /*
+   * THE STEPS A PROBE IS HANDED, KEPT READY (OneUptime issue #12302).
+   *
+   * A probe is handed each monitor it claims with its steps as a probe
+   * checks them: the criteria taken out (the server judges every result
+   * from Postgres; a probe never reads them) and the two flags a probe reads
+   * in their place worked out from them first - `useHeadRequest` for a
+   * Website, `checkDnssec` for DNS (ClaimedMonitor.stripCriteriaForProbe).
+   * The claim used to read every claimed monitor's whole steps for that, on
+   * every check: the criteria with their incident and alert templates,
+   * usually TOASTed, five to eight times what the probe is handed - read
+   * into classes only to be thrown away.
+   *
+   * These are those steps (ClaimedMonitor.deriveProbeMonitorSteps), and the
+   * claim reads them in their place (MonitorProbeService
+   * .attachMonitorStepsToClaimedRows). Only the claim writes them, from the
+   * steps it read, when it finds them missing or made by an older release,
+   * and only onto the version of the row it read them from. Postgres empties
+   * them on every insert and whenever a write changes the monitor's steps or
+   * type - through the service, hook-free, a data migration's, or a
+   * server's still running the previous release (the triggers of migration
+   * AddProbeMonitorSteps) - so they are never made from older steps than the
+   * monitor holds.
+   *
+   * Written as JSON, not through the steps' own transformer: that writes a
+   * step without what only travels to a probe (MonitorStep.toDatabaseJSON),
+   * the two flags among them.
+   *
+   * Nobody else reads or writes them: no role, no relation, no API document.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.JSON,
+    required: false,
+    title: "Probe Monitor Steps",
+    description:
+      "The monitor's steps as a probe is handed them: without their criteria, with the flags a probe reads in their place. Kept by OneUptime from Monitor Steps and emptied whenever those change. Never exposed via the API.",
+    canReadOnRelationQuery: false,
+    hideColumnInDocumentation: true,
+    serverOwned: ServerOwned.Always,
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public probeMonitorSteps?: JSONObject = undefined;
+
+  /*
+   * Which way of making Probe Monitor Steps made them
+   * (PROBE_MONITOR_STEPS_VERSION): a release that hands a probe something
+   * more, or less, counts up, and reads none made the older way - it makes
+   * them again, and a server still on the older release never writes over
+   * the newer ones.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.Number,
+    required: false,
+    title: "Probe Monitor Steps Version",
+    description:
+      "Which version of OneUptime's probe steps Probe Monitor Steps were made by. Kept by OneUptime. Never exposed via the API.",
+    canReadOnRelationQuery: false,
+    hideColumnInDocumentation: true,
+    serverOwned: ServerOwned.Always,
+  })
+  @Column({
+    type: ColumnType.Number,
+    nullable: true,
+  })
+  public probeMonitorStepsVersion?: number = undefined;
+
   @ColumnAccessControl({
     create: [
       Permission.ProjectOwner,

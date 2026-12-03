@@ -1933,6 +1933,9 @@ jobs:
           PROBE_DISPATCH_SCALE_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           PROBE_DISPATCH_SCALE_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           PROBE_DISPATCH_SCALE_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          PROBE_MONITOR_STEPS_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          PROBE_MONITOR_STEPS_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          PROBE_MONITOR_STEPS_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           PROBE_TABLE_HOT_UPDATE_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           PROBE_TABLE_HOT_UPDATE_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           PROBE_TABLE_HOT_UPDATE_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
@@ -1954,6 +1957,7 @@ jobs:
           RUN_POSTGRES_PROBE_CLAIM_NEXT_DUE_TESTS: "true"
           RUN_POSTGRES_PROBE_DISPATCH_PLAN_TESTS: "true"
           RUN_POSTGRES_PROBE_DISPATCH_SCALE_TESTS: "true"
+          RUN_POSTGRES_PROBE_MONITOR_STEPS_TESTS: "true"
           RUN_POSTGRES_PROBE_TABLE_HOT_UPDATE_TESTS: "true"
           RUN_POSTGRES_RESOURCE_AI_INVESTIGATION_TESTS: "true"
           RUN_POSTGRES_SCHEMA_MIGRATION_LOCK_TESTS: "true"
@@ -1981,6 +1985,7 @@ jobs:
           Tests/Server/Services/MonitorProbeClaimPostgres.test.ts
           Tests/Server/Services/MonitorProbeClaimOrderPostgres.test.ts
           Tests/Server/Services/ProbeClaimNextDuePostgres.test.ts
+          Tests/Server/Services/ProbeMonitorStepsPostgres.test.ts
           Tests/Server/Services/ProbeDispatchQueryPlansPostgres.test.ts
           Tests/Server/Services/ProbeDispatchTwoProbesAtScalePostgres.test.ts
           Tests/Server/Infrastructure/Postgres/ProbeTablesHotUpdatesPostgres.test.ts
