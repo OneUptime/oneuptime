@@ -1,12 +1,15 @@
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
 import {
+  CACHES_NOT_CLEARED_MESSAGE,
   clearCachesAfterRestore,
   isRestoreClearedCacheKey,
   RESTORE_CLEARED_CACHE_PREFIXES,
 } from "../../../Server/Backup/BackupCaches";
 import Redis, { ClientType } from "Common/Server/Infrastructure/Redis";
 import logger from "Common/Server/Utils/Logger";
-import UserPermissionUtil from "Common/Server/Utils/UserPermission/UserPermission";
+import UserPermissionUtil, {
+  PERMISSION_SET_TTL_SECONDS,
+} from "Common/Server/Utils/UserPermission/UserPermission";
 import ObjectID from "Common/Types/ObjectID";
 import Permission from "Common/Types/Permission";
 
@@ -180,15 +183,45 @@ describe("clearCachesAfterRestore", () => {
     expect(Array.from(valkey.keys)).toEqual(["bull:Workers:id"]);
   });
 
-  test("with Valkey not connected, clears nothing and says how the caches go", async () => {
+  test("with Valkey not connected, clears nothing, answers null rather than none cleared, and says what clears them", async () => {
     const warned: jest.SpiedFunction<typeof logger.warn> = jest.spyOn(
       logger,
       "warn",
     );
 
-    expect(await clearCachesAfterRestore(null)).toBe(0);
-    expect(String(warned.mock.calls[0]![0])).toContain(
-      "restart OneUptime to clear them now",
+    expect(await clearCachesAfterRestore(null)).toBeNull();
+    expect(String(warned.mock.calls[0]![0])).toBe(
+      `Backups: ${CACHES_NOT_CLEARED_MESSAGE}`,
+    );
+  });
+
+  /*
+   * What clears them however Valkey runs: their expiry, or deleting them. A
+   * restart is not it: with VALKEY_APPEND_ONLY=yes (compose's valkey,
+   * restarted, or recreated on its volume, as docker compose up recreates
+   * it), both sets came back with their expiry running, and only with no
+   * did a restart empty them.
+   */
+  test("what it says clears them: their expiry within a day, or deleting the keys it deletes, not a restart", () => {
+    const hoursASetIsKept: number =
+      (PERMISSION_SET_TTL_SECONDS * 1.25) / 60 / 60;
+
+    expect(hoursASetIsKept).toBeLessThan(24);
+    expect(CACHES_NOT_CLEARED_MESSAGE).toContain(
+      "They expire on their own within a day.",
+    );
+
+    // The keys it names are the ones a connected restore deletes.
+    expect(CACHES_NOT_CLEARED_MESSAGE).toContain(
+      `each key that starts with ${RESTORE_CLEARED_CACHE_PREFIXES[1]}, and each ${RESTORE_CLEARED_CACHE_PREFIXES[0]}<user id> key`,
+    );
+    expect(
+      isRestoreClearedCacheKey(`${RESTORE_CLEARED_CACHE_PREFIXES[0]}${USER_1}`),
+    ).toBe(true);
+
+    expect(CACHES_NOT_CLEARED_MESSAGE).not.toContain("restart OneUptime");
+    expect(CACHES_NOT_CLEARED_MESSAGE).toContain(
+      "Restarting Valkey clears them only when it keeps nothing on disk: with VALKEY_APPEND_ONLY=yes",
     );
   });
 });

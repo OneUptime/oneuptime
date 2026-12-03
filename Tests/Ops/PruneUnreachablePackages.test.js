@@ -2014,6 +2014,35 @@ describe("the App's entry loaders", () => {
       ),
     ).toBe(true);
   });
+
+  test("the dSYM upload thread starts its worker's file, and nothing else, beside the App", () => {
+    const thread =
+      "packages/App/FeatureSet/Telemetry/Utils/Dsym/DsymUploadThread.ts";
+    expect(computedIn(thread)).toEqual(["new Worker("]);
+    const source = fs.readFileSync(path.join(REPO_ROOT, thread), "utf8");
+    /*
+     * The worker's file beside it, unless a test hands the thread another
+     * (the image's walk reads the default).
+     */
+    expect(source).toContain('"DsymUploadWorker.cjs"');
+    expect(source).toContain(
+      "DsymUploadThread.options.workerPath || DSYM_UPLOAD_WORKER_PATH,",
+    );
+    expect(
+      fs.existsSync(
+        path.join(
+          REPO_ROOT,
+          "packages/App/FeatureSet/Telemetry/Utils/Dsym/DsymUploadWorker.cjs",
+        ),
+      ),
+    ).toBe(true);
+    // The worker requires its reader beside it by name, which the walk follows.
+    expect(
+      computedIn(
+        "packages/App/FeatureSet/Telemetry/Utils/Dsym/DsymUploadWorker.cjs",
+      ),
+    ).toEqual([]);
+  });
 });
 
 /*
@@ -2773,6 +2802,16 @@ const COMPATIBLE_WORKER = path.join(
   COMPATIBLE_DIRECTORY,
   "CompatibleTranslationWorker.cjs",
 );
+const DSYM_DIRECTORY = path.join(
+  REPO_ROOT,
+  "packages",
+  "App",
+  "FeatureSet",
+  "Telemetry",
+  "Utils",
+  "Dsym",
+);
+const DSYM_WORKER = path.join(DSYM_DIRECTORY, "DsymUploadWorker.cjs");
 const OPENAPI_SPEC_DIRECTORY = path.join(
   REPO_ROOT,
   "packages",
@@ -2789,6 +2828,7 @@ const APP_ENTRY_LOADERS = [
   path.join(CALENDAR_DIRECTORY, "ExternalCalendarExpansion.ts"),
   MODEL_THREAD,
   path.join(COMPATIBLE_DIRECTORY, "CompatibleTranslationPool.ts"),
+  path.join(DSYM_DIRECTORY, "DsymUploadThread.ts"),
   path.join(OPENAPI_SPEC_DIRECTORY, "OpenAPISpecThread.ts"),
 ];
 const APP_INSTALLED =
@@ -2808,6 +2848,7 @@ const APP_INSTALLED =
         CALENDAR_WORKER,
         MODEL_WORKER,
         COMPATIBLE_WORKER,
+        DSYM_WORKER,
         OPENAPI_SPEC_WORKER,
       ],
       esbuild,

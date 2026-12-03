@@ -51,8 +51,9 @@ import OktaClient, {
  * reports that `published` time as resumeAfter. And "Not all events for
  * the specified time range may be present. Some events may be delayed."
  * A delayed event lands behind a forward cursor, so the catalog gives
- * Okta a 15 minute cursor overlap: each poll re-reads the 15 minutes
- * before its cursor and the uuid dedupe drops what was already imported.
+ * Okta a 5 minute cursor overlap (#12570): each poll re-reads the 5
+ * minutes before its cursor and the uuid dedupe drops what was already
+ * imported.
  *
  * Settings come from the catalog's keys: config.orgUrl, config.filter
  * (optional; the default filter selects the security-relevant event

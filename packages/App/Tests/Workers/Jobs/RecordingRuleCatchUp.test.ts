@@ -30,8 +30,10 @@ import {
  *     fails;
  *   - the catch-up is bounded: at most LOG_RECORDING_RULE_MAX_MINUTES_PER_RUN
  *     minutes a run, nothing older than the catch-up bound, the loss logged;
- *   - a rule with no group-by reads an empty minute as a single minute's
- *     query always read it (0), and a grouped one writes nothing for it.
+ *   - a rule with no group-by binds 0 for an empty minute only when the
+ *     source sums or counts. An average of an empty minute has no value,
+ *     so nothing is written for it, as for any minute of a grouped rule,
+ *     and a value ClickHouse answers as null is no value either (#12648).
  *
  * The SQL itself runs against a real server in
  * RecordingRuleCatchUpClickhouse.test.ts.
@@ -152,6 +154,8 @@ interface RuleData {
   // Without a group-by: one series for the whole project.
   ungrouped?: boolean;
   expression?: string;
+  // Its sources average (a duration, for spans) rather than sum or count.
+  averaged?: boolean;
 }
 
 type AnyRule = MetricRecordingRule | TraceRecordingRule;
@@ -193,12 +197,16 @@ const KINDS: Array<Kind> = [
             {
               alias: "A",
               metricName: "http.server.errors",
-              aggregationType: AggregationType.Sum,
+              aggregationType: data.averaged
+                ? AggregationType.Avg
+                : AggregationType.Sum,
             },
             {
               alias: "B",
               metricName: "http.server.requests",
-              aggregationType: AggregationType.Sum,
+              aggregationType: data.averaged
+                ? AggregationType.Avg
+                : AggregationType.Sum,
             },
           ],
           expression: data.expression || "A / B * 100",
@@ -215,8 +223,9 @@ const KINDS: Array<Kind> = [
     timeColumn: "startTime",
     ruleIdAttribute: "oneuptime.derived.trace_rule_id",
     logPrefix: "Trace recording rule",
+    // Errors counted, or the errors only of an averaged rule.
     isErrorSource: (sql: string): boolean => {
-      return sql.includes("countIf(statusCode = 2)");
+      return sql.includes("statusCode = 2");
     },
     makeRule: (data: RuleData, computedUntil: Date | null): AnyRule => {
       return Object.assign(new TraceRecordingRule(), {
@@ -229,12 +238,17 @@ const KINDS: Array<Kind> = [
           sources: [
             {
               alias: "A",
-              aggregationType: TraceAggregationType.ErrorCount,
+              aggregationType: data.averaged
+                ? TraceAggregationType.AvgDurationSeconds
+                : TraceAggregationType.ErrorCount,
               spanNameRegex: "^POST /checkout",
+              ...(data.averaged ? { onlyErrors: true } : {}),
             },
             {
               alias: "B",
-              aggregationType: TraceAggregationType.Count,
+              aggregationType: data.averaged
+                ? TraceAggregationType.AvgDurationSeconds
+                : TraceAggregationType.Count,
               spanNameRegex: "^POST /checkout",
             },
           ],
@@ -798,7 +812,7 @@ describe.each(KINDS)("$title", (kind: Kind) => {
   });
 
   describe("minutes with no data", () => {
-    test("a rule with no group-by reads an empty minute as a single minute's query always did: its sum is 0", async () => {
+    test("a sum or a count with no group-by is 0 for an empty minute", async () => {
       new Watermarks(kind).add(
         { id: RULE_ID, ungrouped: true, expression: "A" },
         at("10:01"),
@@ -854,6 +868,80 @@ describe.each(KINDS)("$title", (kind: Kind) => {
           return [point.time, point.service, point.value];
         }),
       ).toEqual([[rowTime("10:03"), "checkout", 2]]);
+    });
+
+    test("an average with no group-by writes nothing for an empty minute, never a made-up 0 (#12648)", async () => {
+      new Watermarks(kind).add(
+        { id: RULE_ID, ungrouped: true, averaged: true, expression: "A" },
+        at("10:01"),
+      );
+      serveTraffic(kind, [
+        { minute: at("10:02"), service: "checkout", errors: 4, requests: 100 },
+      ]);
+
+      await runTick(kind);
+
+      // The window was computed - minutes 10:01 to 10:04 - and only 10:02 had data.
+      expect(sourceQueries()).toHaveLength(2);
+      expect(
+        written(kind).map((point: WrittenPoint) => {
+          return [point.time, point.service, point.value];
+        }),
+      ).toEqual([[rowTime("10:02"), undefined, 4]]);
+    });
+
+    test("an expression over averages has no value for an empty minute either", async () => {
+      new Watermarks(kind).add(
+        { id: RULE_ID, ungrouped: true, averaged: true, expression: "A + B" },
+        at("10:01"),
+      );
+      serveTraffic(kind, [
+        { minute: at("10:03"), service: "checkout", errors: 1, requests: 50 },
+      ]);
+
+      await runTick(kind);
+
+      expect(
+        written(kind).map((point: WrittenPoint) => {
+          return [point.time, point.value];
+        }),
+      ).toEqual([[rowTime("10:03"), 51]]);
+    });
+
+    test("a value ClickHouse answers as null is no value, never 0, even for a sum (#12648)", async () => {
+      new Watermarks(kind).add(
+        { id: RULE_ID, ungrouped: true, expression: "A" },
+        at("10:01"),
+      );
+      const bucketOf: (hourAndMinute: string) => number = (
+        hourAndMinute: string,
+      ): number => {
+        return at(hourAndMinute).getTime() / 1000;
+      };
+      // An aggregation over NaN, which ClickHouse's JSON writes as null, and a number.
+      executeQuery.mockResolvedValue({
+        json: async (): Promise<{ data: Array<JSONObject> }> => {
+          return {
+            data: [
+              { bucket: bucketOf("10:02"), groupKey: "", value: null },
+              { bucket: bucketOf("10:03"), groupKey: "", value: 5 },
+            ],
+          };
+        },
+      });
+
+      await runTick(kind);
+
+      // 10:02 answered null: no value. The minutes with no row sum to 0.
+      expect(
+        written(kind).map((point: WrittenPoint) => {
+          return [point.time, point.value];
+        }),
+      ).toEqual([
+        [rowTime("10:01"), 0],
+        [rowTime("10:03"), 5],
+        [rowTime("10:04"), 0],
+      ]);
     });
   });
 });

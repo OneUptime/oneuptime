@@ -1610,7 +1610,8 @@ export default class SessionReplayReadService {
    * window has counted every application in the project, and not in the
    * WHERE: filtering first would make an id shared with an application the
    * caller cannot see look unique, and resolve it. The WHERE stays
-   * (projectId, sessionId), which the idx_session_id bloom filter prunes.
+   * (projectId, sessionId), which the bloom filter of sessionId prunes
+   * (RUM_SESSION_ID_INDEX_NAME).
    */
   @CaptureSpan()
   public static async resolveSessions(
@@ -2004,8 +2005,8 @@ export default class SessionReplayReadService {
    * for every page and every 30-second refresh of an open list.
    *
    * So the page's sessions are found first, and the whole statement then
-   * groups only theirs (`AND sessionId IN (...)`, which idx_session_id
-   * prunes):
+   * groups only theirs (`AND sessionId IN (...)`, which the bloom filter
+   * of sessionId prunes, RUM_SESSION_ID_INDEX_NAME):
    *
    *  - The newest sessions of an unfiltered list (the list as it opens)
    *    come first in the sort key. findNewestSessions reads (startTime,

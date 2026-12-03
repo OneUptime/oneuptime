@@ -164,6 +164,8 @@ Las demás acciones masivas se describen donde corresponden: **Definir plantilla
 
 Cada sondeo de un dispositivo sondeado por una sonda es un ping. Cuando el dispositivo tiene credenciales SNMP utilizables, la sonda también ejecuta un recorrido SNMP completo. Los dos se ejecutan a la vez y el recorrido nunca espera al ping, así que el equipo SNMP detrás de una ACL que descarta ICMP sigue informando **Activo**.
 
+La sonda hace ping a los dispositivos IPv4 cuyos sondeos empiezan a la vez desde un solo proceso de `fping`, con los dos ecos separados por un segundo que `ping` enviaría a cada uno. A un dispositivo que no responde a ninguno se le vuelve a hacer ping con el `ping` del sistema operativo, que indica el motivo. A los dispositivos indicados con un nombre de host o una dirección IPv6, y a todos los dispositivos de una sonda sin `fping`, se les hace ping con `ping`, lo que cuesta más CPU a la sonda.
+
 | Resultado | Dispositivo solo con ping | Dispositivo con credenciales SNMP |
 | --- | --- | --- |
 | Estado (Activo o Caído) | Del ping | Del ping o del recorrido: basta con que responda uno |
@@ -200,7 +202,7 @@ Cada lugar que muestra un dispositivo — la lista de dispositivos, la página D
 
 | Calificativo | Aparece cuando | Qué hacer |
 | --- | --- | --- |
-| **Obsoleto** | No se ha intentado ningún sondeo desde hace bastante más que el intervalo del dispositivo. | Comprueba que la sonda del dispositivo está en línea y da abasto con su flota. |
+| **Obsoleto** | No se ha intentado ningún sondeo desde hace bastante más que el intervalo del dispositivo. | Comprueba que la sonda del dispositivo está en línea y da abasto con su flota. Mientras su sonda va con retraso, los monitores del dispositivo conservan su estado hasta que llega su sondeo. |
 | **Sin sonda** | El dispositivo se sondea por sonda pero no tiene ninguna, o su sondeo está desactivado. | Asigna una sonda que pueda alcanzarlo; nada lo sondea hasta entonces. |
 | **Sin monitor** | El dispositivo usa la [anulación con monitor vinculado](#la-anulación-con-monitor-vinculado) y no hay nada vinculado. | Vincula un monitor, o vuelve a ponerlo en sondeo por sonda. |
 | **SNMP fallando** | Activo por ping, pero el último recorrido SNMP falló. | Comprueba las credenciales, el agente SNMP o una ACL. |
@@ -299,7 +301,7 @@ El sondeo se configura en la página **Ajustes** del dispositivo, en la tarjeta 
 
 Todo lo que va de **Recorrer interfaces** hacia abajo necesita credenciales SNMP: en un dispositivo solo con ping, esos ajustes se guardan y no tienen ningún recorrido al que aplicarse.
 
-Una sonda sondea hasta `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` dispositivos a la vez, 25 de forma predeterminada, y pide más en cuanto tiene sitio, así que cada dispositivo se sondea en su intervalo por grande que sea la flota. El siguiente sondeo de un dispositivo se cuenta desde medio minuto antes del anterior, así que está pendiente cuando la sonda pregunta esos minutos después, en cualquier momento del minuto en que pregunte. Cuando hay más dispositivos pendientes de los que la sonda puede sondear, su **Estado** muestra **Con retraso** y su página muestra **Sondeos de dispositivos de red**: [Una sonda va con retraso](/docs/probe/custom-probe#una-sonda-va-con-retraso) explica cómo ponerla al día.
+Una sonda sondea hasta `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` dispositivos a la vez, 25 de forma predeterminada, y pide más en cuanto tiene sitio, así que cada dispositivo se sondea en su intervalo por grande que sea la flota. El siguiente sondeo de un dispositivo se cuenta desde medio minuto antes del anterior, así que está pendiente cuando la sonda pregunta esos minutos después, en cualquier momento del minuto en que pregunte. Cuando hay más dispositivos pendientes de los que la sonda puede sondear, su **Estado** muestra **Con retraso** y su página muestra **Sondeos de dispositivos de red**: [Una sonda va con retraso](/docs/probe/custom-probe#una-sonda-va-con-retraso) explica cómo ponerla al día. La sonda sondea primero los dispositivos que más tiempo llevan esperando, y un dispositivo que espera su turno no se da por desconectado: sus monitores conservan su estado hasta que llega su sondeo (consulta [Un dispositivo cada vez](#un-dispositivo-cada-vez)).
 
 ### Recorrido de interfaces
 

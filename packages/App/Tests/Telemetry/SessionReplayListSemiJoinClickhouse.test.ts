@@ -3,7 +3,9 @@ import OneUptimeDate from "Common/Types/Date";
 import { JSONObject } from "Common/Types/JSON";
 import AnalyticsBaseModel from "Common/Models/AnalyticsModels/AnalyticsBaseModel/AnalyticsBaseModel";
 import RumSessionChunk from "Common/Models/AnalyticsModels/RumSessionChunk";
-import RumSession from "Common/Models/AnalyticsModels/RumSession";
+import RumSession, {
+  RUM_SESSION_ID_INDEX_NAME,
+} from "Common/Models/AnalyticsModels/RumSession";
 import { ClickHouseClientConfigOptions } from "Common/Server/Infrastructure/ClickhouseConfig";
 import ClickhouseDatabase, {
   ClickhouseClient,
@@ -1254,7 +1256,7 @@ integration("the session list narrowed by a semi-join (#12240)", () => {
     }
   });
 
-  test("EXPLAIN shows idx_visitor_id dropping the subquery's granules, and idx_session_id the read's", async () => {
+  test("EXPLAIN shows idx_visitor_id dropping the subquery's granules, and the bloom filter of sessionId the read's", async () => {
     const statement: Statement = await listStatement(
       { visitorId: background.visitorId },
       false,
@@ -1304,7 +1306,7 @@ integration("the session list narrowed by a semi-join (#12240)", () => {
 
     const [sessionKept, sessionOf] = granulesOf(
       await explain(query),
-      "idx_session_id",
+      RUM_SESSION_ID_INDEX_NAME,
     );
 
     expect(sessionKept).toBeLessThan(sessionOf / 10);

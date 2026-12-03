@@ -1,4 +1,5 @@
 import { expect } from "@jest/globals";
+import zlib from "zlib";
 import { binaryToBase64Replacer } from "../../../FeatureSet/Telemetry/Utils/BinaryToBase64Replacer";
 
 /*
@@ -24,4 +25,42 @@ export function expectQueuedAsPlainJson(job: unknown): void {
 
   // A body with something in it: an empty one would prove nothing.
   expect(plain.length).toBeGreaterThan(40);
+}
+
+// A job as the queue was handed it by a producer that queues staged JSON.
+export interface StagedProfileJob {
+  // The body, as stored.
+  stored: Buffer;
+  // The JSON it decodes to.
+  json: string;
+  contentType: string | undefined;
+  contentEncoding: string | undefined;
+  // The size the ingestion budget, and the worker, count it at.
+  ingestBytes: number | undefined;
+}
+
+/*
+ * A job whose OTLP JSON a translation thread built and staged (#12286), as
+ * Pyroscope's profiles are queued: the very text the queue wrote for the
+ * object it was handed before (#12283) - a plain JSON.stringify, which is
+ * the replacer's text, with nothing in it to rewrite - zstd-coded, labelled
+ * as JSON, and counted at the JSON's size, as the queue counted it then.
+ */
+export function expectQueuedAsStagedJson(job: StagedProfileJob): void {
+  expect(job.contentType).toBe("application/json");
+  expect(job.contentEncoding).toBe("zstd");
+  expect(
+    zlib
+      .zstdDecompressSync(job.stored as unknown as Uint8Array)
+      .toString("utf8"),
+  ).toBe(job.json);
+
+  const parsed: unknown = JSON.parse(job.json);
+
+  expect(job.json).toBe(JSON.stringify(parsed));
+  expect(job.json).toBe(JSON.stringify(parsed, binaryToBase64Replacer));
+  expect(job.ingestBytes).toBe(Buffer.byteLength(job.json));
+
+  // A body with something in it: an empty one would prove nothing.
+  expect(job.json.length).toBeGreaterThan(40);
 }

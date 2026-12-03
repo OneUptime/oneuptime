@@ -164,6 +164,8 @@ De andere bulkacties komen aan bod waar ze thuishoren: **Set OID Collection Temp
 
 Elke poll van een door een sonde gepold apparaat is een ping. Als het apparaat bruikbare SNMP-inloggegevens heeft, voert de sonde ook een volledige SNMP-walk uit. De twee lopen naast elkaar en de walk wacht nooit op de ping, dus SNMP-apparatuur achter een ACL die ICMP laat vallen, meldt nog steeds **Online**.
 
+De sonde pingt de IPv4-apparaten waarvan de polls tegelijk beginnen vanuit één `fping`-proces, met de twee echo's met een seconde ertussen die `ping` elk zou sturen. Een apparaat dat op geen van beide antwoordt, wordt nog een keer gepingd met de `ping` van het besturingssysteem, die meldt waarom. Apparaten die met een hostnaam of een IPv6-adres zijn opgegeven, en alle apparaten op een sonde zonder `fping`, worden gepingd met `ping`, wat de sonde meer CPU kost.
+
 | Resultaat | Apparaat met alleen ping | Apparaat met SNMP-inloggegevens |
 | --- | --- | --- |
 | Status (Up of Down) | Uit de ping | Uit de ping of de walk: één van beide die antwoordt is genoeg |
@@ -200,7 +202,7 @@ Elke plek die een apparaat toont — de lijst Apparaten, de Apparaten-pagina van
 
 | Toevoeging | Verschijnt wanneer | Wat te doen |
 | --- | --- | --- |
-| **Verouderd** | Er is al ruim langer dan het interval van het apparaat geen poll geprobeerd. | Controleer of de sonde van het apparaat online is en haar vloot bijhoudt. |
+| **Verouderd** | Er is al ruim langer dan het interval van het apparaat geen poll geprobeerd. | Controleer of de sonde van het apparaat online is en haar vloot bijhoudt. Zolang zijn sonde achterloopt, houden de monitors van het apparaat hun status tot zijn poll komt. |
 | **Geen sonde** | Het apparaat wordt door een sonde gepolld maar heeft er geen, of het pollen staat uit. | Wijs een sonde toe die het kan bereiken; tot dan pollt niets het. |
 | **Geen monitor** | Het apparaat gebruikt de [override met gekoppelde monitor](#de-override-met-gekoppelde-monitor) en er is niets gekoppeld. | Koppel een monitor, of zet het terug op pollen door de sonde. |
 | **SNMP failing** | Bereikbaar via ping, maar de laatste SNMP-walk is mislukt. | Controleer de inloggegevens, de SNMP-agent of een ACL. |
@@ -299,7 +301,7 @@ Pollen staat op de pagina **Instellingen** van het apparaat, op de kaart **Polli
 
 Alles vanaf **Walk Interfaces** omlaag heeft SNMP-inloggegevens nodig: op een apparaat met alleen ping worden die instellingen bewaard en is er geen walk om ze op toe te passen.
 
-Een sonde bevraagt tot `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` apparaten tegelijk, standaard 25, en vraagt om meer zodra er ruimte is, zodat elk apparaat op zijn interval wordt bevraagd, hoe groot de vloot ook is. De volgende bevraging van een apparaat telt vanaf een halve minuut vóór de vorige, zodat het aan de beurt is als de sonde zoveel minuten later vraagt, op welk moment van de minuut ze ook vraagt. Als er meer apparaten aan de beurt zijn dan de sonde kan bevragen, toont haar **Status** **Loopt achter** en toont haar pagina **Bevragingen van netwerkapparaten**: [Een sonde loopt achter](/docs/probe/custom-probe#een-sonde-loopt-achter) zegt hoe ze de achterstand inhaalt.
+Een sonde bevraagt tot `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` apparaten tegelijk, standaard 25, en vraagt om meer zodra er ruimte is, zodat elk apparaat op zijn interval wordt bevraagd, hoe groot de vloot ook is. De volgende bevraging van een apparaat telt vanaf een halve minuut vóór de vorige, zodat het aan de beurt is als de sonde zoveel minuten later vraagt, op welk moment van de minuut ze ook vraagt. Als er meer apparaten aan de beurt zijn dan de sonde kan bevragen, toont haar **Status** **Loopt achter** en toont haar pagina **Bevragingen van netwerkapparaten**: [Een sonde loopt achter](/docs/probe/custom-probe#een-sonde-loopt-achter) zegt hoe ze de achterstand inhaalt. De sonde bevraagt eerst de apparaten die het langst hebben gewacht, en een apparaat dat op zijn beurt wacht, heet niet offline: zijn monitors houden hun status tot zijn poll komt (zie [Eén apparaat tegelijk](#eén-apparaat-tegelijk)).
 
 ### Interfaces walken
 

@@ -10,7 +10,7 @@ import path from "path";
 
 /*
  * How big the docs draw a diagram. Mermaid lays a diagram out at a size of
- * its own, and the docs' diagram script (Views/Partials/Head.ejs) used to
+ * its own, and the docs' diagram script (Static/js/diagrams.js) used to
  * stretch every diagram to the column's full width: the overhaul's narrow
  * top-to-bottom diagrams were drawn up to twice their size, a 263px one
  * 590px wide with 36px labels. The final pass of the overhaul (task 40)
@@ -24,8 +24,9 @@ import path from "path";
  * the rule rests on, and the stylesheet that places the drawing.
  */
 
-const HEAD: string = fs.readFileSync(
-  path.resolve(__dirname, "../../../FeatureSet/Docs/Views/Partials/Head.ejs"),
+// The diagram script, which every docs page links from its head (#12600).
+const DIAGRAM_SCRIPT: string = fs.readFileSync(
+  path.resolve(__dirname, "../../../FeatureSet/Docs/Static/js/diagrams.js"),
   "utf8",
 );
 
@@ -48,7 +49,9 @@ const MIN_SCALE_DECLARATION: RegExp =
   /const MIN_DIAGRAM_SCALE = (\d+) \/ (\d+);/;
 
 const smallestScale: () => number = (): number => {
-  const scale: RegExpMatchArray | null = HEAD.match(MIN_SCALE_DECLARATION);
+  const scale: RegExpMatchArray | null = DIAGRAM_SCRIPT.match(
+    MIN_SCALE_DECLARATION,
+  );
 
   expect(scale).not.toBeNull();
 
@@ -73,14 +76,16 @@ describe("a docs diagram's size", () => {
   });
 
   it("draws a diagram at its own width, at most the column's, and at least the smallest scale of it", () => {
-    expect(HEAD).toContain("svg.style.width = Math.ceil(naturalWidth) + 'px';");
-    expect(HEAD).toContain("svg.style.maxWidth = '100%';");
-    expect(HEAD).toContain(
+    expect(DIAGRAM_SCRIPT).toContain(
+      "svg.style.width = Math.ceil(naturalWidth) + 'px';",
+    );
+    expect(DIAGRAM_SCRIPT).toContain("svg.style.maxWidth = '100%';");
+    expect(DIAGRAM_SCRIPT).toContain(
       "svg.style.minWidth = Math.ceil(naturalWidth * MIN_DIAGRAM_SCALE) + 'px';",
     );
     // Never the column's full width whatever the diagram's own.
-    expect(HEAD).not.toContain("svg.style.width = '100%'");
-    expect(HEAD).not.toContain("svg.style.maxWidth = 'none'");
+    expect(DIAGRAM_SCRIPT).not.toContain("svg.style.width = '100%'");
+    expect(DIAGRAM_SCRIPT).not.toContain("svg.style.maxWidth = 'none'");
   });
 
   it("places the drawing in the middle of its box, its height following its width", () => {

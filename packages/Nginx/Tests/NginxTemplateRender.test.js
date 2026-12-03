@@ -195,6 +195,7 @@ function baseEnvironment(overrides = {}) {
     NGINX_LISTEN_ADDRESS: "",
     NGINX_LISTEN_OPTIONS: "",
     BACKEND_APP_TARGET: "$backend_app",
+    BACKEND_APP_REALTIME_TARGET: "$backend_app",
     BACKEND_APP_GRPC_TARGET: "$backend_app_grpc",
     BACKEND_INGEST_TARGET: "$backend_ingest",
     BACKEND_INGEST_GRPC_TARGET: "$backend_ingest_grpc",
@@ -203,6 +204,7 @@ function baseEnvironment(overrides = {}) {
     PROVISION_SSL_CERTIFICATE_DIRECTIVE: "",
     PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE: "",
     SERVER_APP_HOSTNAME: "app",
+    SERVER_APP_REALTIME_HOSTNAME: "app",
     SERVER_INGEST_HOSTNAME: "app",
     SERVER_HOME_HOSTNAME: "home",
   });

@@ -22,6 +22,9 @@ import Dictionary from "../../Types/Dictionary";
 import PartialEntity from "../../Types/Database/PartialEntity";
 import { ProbeVersionReport } from "../../Types/Probe/ProbeReportedVersion";
 import ProbeInterfaceAddressesUtil from "../../Types/Probe/ProbeInterfaceAddresses";
+import ProbeDevicePollCapacityUtil, {
+  ProbeDevicePollCapacity,
+} from "../../Types/Probe/ProbeDevicePollCapacity";
 import SnmpTrapReceiverUtil, {
   SnmpTrapReceiverReport,
 } from "../../Types/Probe/SnmpTrapReceiver";
@@ -130,6 +133,11 @@ export interface ProbeDevicePollsBehind {
   behindBy?: string | undefined;
   // How many of its devices have gone their whole window without a poll.
   waitingDeviceCount: number;
+  /*
+   * How many devices it polls a minute, how many it needs to, and what to
+   * set to keep up, when OneUptime can tell (ProbeDevicePollCapacity).
+   */
+  capacity?: ProbeDevicePollCapacity | undefined;
 }
 
 export class Service extends ProjectReferencesService<Model> {
@@ -1152,7 +1160,11 @@ export class Service extends ProjectReferencesService<Model> {
       ? ` by ${devicePollsBehind.behindBy}`
       : "";
 
-    return `${devices} gone longer than three polling intervals without a poll because the probe is behind${behindBy}. Their Network Device monitors keep the status of their last poll until the probe polls them, rather than saying the devices are offline, and a device that is down opens its incident when its poll comes. The probe's page says what lets it catch up.`;
+    const capacity: string = devicePollsBehind.capacity
+      ? ProbeDevicePollCapacityUtil.describe(devicePollsBehind.capacity)
+      : "";
+
+    return `${devices} gone longer than three polling intervals without a poll because the probe is behind${behindBy}. Their Network Device monitors keep the status of their last poll until the probe polls them, rather than saying the devices are offline, and a device that is down opens its incident when its poll comes.${capacity ? ` ${capacity}` : ""} The probe's page says what lets it catch up.`;
   }
 
   /*

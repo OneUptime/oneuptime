@@ -167,10 +167,13 @@ function upstreamBlocks(rendered) {
   return blocks;
 }
 
-// The proxy_pass and grpc_pass lines that send to the app, each once.
+/*
+ * The proxy_pass and grpc_pass lines that send to the app, each once:
+ * /realtime's included, which picks a pool by the request (#12595).
+ */
 function appTargets(rendered) {
   const lines = rendered.match(
-    /^\s*(proxy_pass|grpc_pass) (\$backend_(app|ingest)(_grpc)?|https?:\/\/backend_\S+|grpcs?:\/\/backend_\S+);$/gm,
+    /^\s*(proxy_pass|grpc_pass) (\$backend_(app|ingest)(_grpc)?|https?:\/\/(backend_\S+|\$realtime_backend)|grpcs?:\/\/backend_\S+);$/gm,
   );
 
   return [
@@ -198,7 +201,7 @@ test("config.example.env names both, at the defaults compose gives them", () => 
 
 for (const composeFile of COMPOSE_FILES) {
   test(
-    `${composeFile}: a stock install's ingress sends to the app through the three pools, each looking the app's name up again every 30 seconds`,
+    `${composeFile}: a stock install's ingress sends to the app through the four pools, each looking the app's name up again every 30 seconds`,
     { skip: scriptSkipReason },
     () => {
       const rendered = renderTemplate(installEnvironment(composeFile));
@@ -206,17 +209,24 @@ for (const composeFile of COMPOSE_FILES) {
 
       assert.deepEqual(Object.keys(blocks).sort(), [
         "backend_app",
+        "backend_app_realtime",
         "backend_ingest",
         "backend_ingest_grpc",
       ]);
 
-      for (const [name, port] of [
-        ["backend_app", 3002],
-        ["backend_ingest", 3002],
-        ["backend_ingest_grpc", 4317],
+      /*
+       * backend_app_realtime, a long-polling page's (#12595), is the app's
+       * own address too: compose names no headless Service, and runs one app.
+       * Its zone has room for every pod of a chart's app.
+       */
+      for (const [name, port, zone] of [
+        ["backend_app", 3002, "64k"],
+        ["backend_app_realtime", 3002, "1m"],
+        ["backend_ingest", 3002, "64k"],
+        ["backend_ingest_grpc", 4317, "64k"],
       ]) {
         for (const directive of [
-          `zone ${name} 64k;`,
+          `zone ${name} ${zone};`,
           "resolver 127.0.0.11 valid=30s;",
           `server app:${port} resolve;`,
           "keepalive 16;",
@@ -231,6 +241,7 @@ for (const composeFile of COMPOSE_FILES) {
       // Every location that proxies to the app goes through a pool.
       assert.deepEqual(appTargets(rendered), [
         "grpc_pass grpc://backend_ingest_grpc;",
+        "proxy_pass http://$realtime_backend;",
         "proxy_pass http://backend_app;",
         "proxy_pass http://backend_ingest;",
       ]);

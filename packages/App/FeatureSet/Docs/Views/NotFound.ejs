@@ -38,7 +38,7 @@
             </button>
         </div>
 
-        <%- include('./Partials/MobileNav.ejs', { nav: nav, category: null, link: null, t: t, lang: lang, supportedLanguages: typeof supportedLanguages !== 'undefined' ? supportedLanguages : null, currentPath: typeof currentPath !== 'undefined' ? currentPath : '' }) %>
+        <%- include('./Partials/MobileNav.ejs', { t: t, lang: lang, supportedLanguages: typeof supportedLanguages !== 'undefined' ? supportedLanguages : null, currentPath: typeof currentPath !== 'undefined' ? currentPath : '' }) %>
 
         <div class="relative z-0 mx-auto flex w-full max-w-8xl flex-auto justify-center sm:px-2 lg:px-8 xl:px-10">
             <!-- Desktop sidebar -->
@@ -88,7 +88,7 @@
     </div>
 
     <%- include('./Partials/SearchModal.ejs', { t: t, searchReport: typeof searchReport !== 'undefined' && searchReport }) %>
-    <%- include('./Partials/Scripts.ejs', { nav: nav, t: t, lang: lang }) %>
+    <%- include('./Partials/Scripts.ejs', { t: t, lang: lang }) %>
 </body>
 
 </html>

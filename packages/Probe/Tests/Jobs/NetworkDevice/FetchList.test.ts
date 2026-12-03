@@ -1037,12 +1037,13 @@ describe("fetchAndPollDevices — batching", () => {
 /*
  * The probe half of the fleet's poll cadence.
  *
- * A probe fetches once a minute and the server advances every claimed
- * device's nextPollAt at claim time, so a probe that cannot get through a
- * batch inside its cycle does not poll those devices late — it skips them.
- * At the old fixed concurrency of 5 that ceiling was low enough that a
- * large fleet fell minutes behind its configured intervals, which is the
- * throughput half of issue #3220.
+ * A probe asks for as many due devices as it has room to poll, and asks
+ * again while its batch comes back full (#9499), so how many it polls at
+ * once sets how fast it gets through its fleet; one that cannot keep up
+ * polls its devices late, each less often than set (#11880). At the old
+ * fixed concurrency of 5 that was low enough that a large fleet fell
+ * minutes behind its configured intervals, which is the throughput half of
+ * issue #3220.
  */
 describe("PROBE_NETWORK_DEVICE_POLL_CONCURRENCY", () => {
   test("defaults wide enough to keep a real fleet on cadence", () => {

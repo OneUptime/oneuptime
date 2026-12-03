@@ -16,6 +16,7 @@ import { Statement } from "../../../../Server/Utils/AnalyticsDatabase/Statement"
 import TableUsageDiscovery, {
   getTableUsageWindow,
   isEndpointsRun,
+  NOTE_READS_PAGE_SIZE,
   USAGE_RETENTION_IN_DAYS,
   USAGE_WRITE_BATCH_SIZE,
 } from "../../../../Server/Utils/DataObservability/TableUsageDiscovery";
@@ -33,7 +34,8 @@ import { DataSource, Logger } from "typeorm";
  * reads and which rows it sends; this runs the statement that writes them,
  * a batch at a time: the rows it inserts and updates, the statements
  * TypeORM hands Postgres, and the row versions (xmin) they leave. A usage
- * found again as it was gets no new version.
+ * found again as it was gets no new version. The tables the run saw read
+ * are noted a page a statement (#12578).
  *
  * Opt in with RUN_POSTGRES_TABLE_USAGE_WRITES_TESTS=true against a
  * Postgres migrated to the current head: the Postgres Schema Drift
@@ -58,6 +60,7 @@ const DASHES: RegExp = /-/g;
 const ROW_STATEMENT: RegExp = /^\s*(SELECT|INSERT|UPDATE|DELETE|WITH)\b/i;
 const USAGE_STATEMENT: RegExp = /"DataAssetUsage"/;
 const INSERT_STATEMENT: RegExp = /^\s*INSERT INTO "DataAssetUsage"/;
+const READ_NOTE_STATEMENT: RegExp = /^\s*UPDATE "DataAsset"/;
 // A run whose hour ends on the hour reads the endpoints; one a quarter later does not.
 const ENDPOINTS_RUN: Date = new Date("2026-11-03T12:08:54.000Z");
 const QUARTER_RUN: Date = new Date("2026-11-03T12:23:54.000Z");
@@ -103,6 +106,20 @@ class StatementLog implements Logger {
       return INSERT_STATEMENT.test(statement);
     });
   }
+
+  // The statements that note the tables' last reads.
+  public readNotes(): Array<string> {
+    return this.statements.filter((statement: string): boolean => {
+      return READ_NOTE_STATEMENT.test(statement);
+    });
+  }
+}
+
+// A table's last read as kept, and its row version.
+interface ReadRow {
+  lastReadAt: string | null;
+  unreadSince: string | null;
+  xmin: string;
 }
 
 // One span group, as ClickHouse hands it back: a service calling a table.
@@ -465,6 +482,94 @@ describePostgres(
         Math.ceil(20_000 / USAGE_WRITE_BATCH_SIZE),
       );
       expect(statementLog.usageStatements().length).toBeLessThanOrEqual(25);
+    });
+
+    test("the tables a run saw read are noted a page a statement, each as a write of its own noted it (#12578)", async () => {
+      await seed(2_000, 10);
+      calls = everyCall(2_000, 10);
+
+      // Read within the hour of the run's reads (11:40): kept as they are.
+      const keptAsTheyAre: Array<string> = tableIds.slice(1_000, 1_500);
+      await database.query(
+        `UPDATE "DataAsset" SET "lastReadAt" = $2, "unreadSince" = $2 WHERE "_id" = ANY($1::uuid[])`,
+        [keptAsTheyAre, "2026-11-03T11:10:00.000Z"],
+      );
+      // Read the day before, and unread since a month before that: moved up.
+      await database.query(
+        `UPDATE "DataAsset" SET "lastReadAt" = $2, "unreadSince" = $3 WHERE "_id" = ANY($1::uuid[])`,
+        [
+          tableIds.slice(1_500),
+          "2026-11-02T09:00:00.000Z",
+          "2026-10-01T00:00:00.000Z",
+        ],
+      );
+
+      const reads: () => Promise<Map<string, ReadRow>> = async (): Promise<
+        Map<string, ReadRow>
+      > => {
+        const rows: Array<{
+          _id: string;
+          lastReadAt: Date | null;
+          unreadSince: Date | null;
+          xmin: string;
+        }> = await database.query(
+          `SELECT "_id"::text AS "_id", "lastReadAt", "unreadSince", xmin::text AS xmin FROM "DataAsset"`,
+        );
+
+        return new Map(
+          rows.map(
+            (row: {
+              _id: string;
+              lastReadAt: Date | null;
+              unreadSince: Date | null;
+              xmin: string;
+            }): [string, ReadRow] => {
+              return [
+                row._id,
+                {
+                  lastReadAt: row.lastReadAt?.toISOString() || null,
+                  unreadSince: row.unreadSince?.toISOString() || null,
+                  xmin: row.xmin,
+                },
+              ];
+            },
+          ),
+        );
+      };
+
+      const before: Map<string, ReadRow> = await reads();
+
+      expect(await run(QUARTER_RUN)).toBe(20_000);
+
+      // 2,000 tables read 500 a page, each page's moved ones in one statement.
+      expect(statementLog.readNotes().length).toBeGreaterThan(0);
+      expect(statementLog.readNotes().length).toBeLessThanOrEqual(
+        Math.ceil(2_000 / NOTE_READS_PAGE_SIZE),
+      );
+
+      const after: Map<string, ReadRow> = await reads();
+
+      for (const id of tableIds) {
+        if (keptAsTheyAre.includes(id)) {
+          // Not written at all: the same row version.
+          expect(after.get(id)).toEqual(before.get(id));
+          continue;
+        }
+
+        expect({
+          lastReadAt: after.get(id)!.lastReadAt,
+          unreadSince: after.get(id)!.unreadSince,
+        }).toEqual({
+          lastReadAt: "2026-11-03T11:40:00.000Z",
+          unreadSince: "2026-11-03T11:40:00.000Z",
+        });
+      }
+
+      // Run again within the hour: no table's last read moves, and no statement notes one.
+      await run(QUARTER_RUN);
+
+      expect(statementLog.readNotes()).toEqual([]);
+      expect(await reads()).toEqual(after);
     });
 
     test("a run rewrites only the usages that changed, and keeps when each was first seen", async () => {

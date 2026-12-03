@@ -39,6 +39,7 @@ import Express, {
 } from "Common/Server/Utils/Express";
 import Response from "Common/Server/Utils/Response";
 import ProbePendingWorkHints from "Common/Server/Utils/Probe/ProbePendingWorkHints";
+import ProbeDevicePollRate from "Common/Server/Utils/Probe/ProbeDevicePollRate";
 import ProbeSchedulingLane from "Common/Server/Utils/Probe/ProbeSchedulingLane";
 import { ProbePendingWorkFeature } from "Common/Types/Probe/ProbePendingWork";
 import NumberUtil from "Common/Utils/Number";
@@ -325,6 +326,16 @@ router.post(
         true,
         { pollStartedAt: pollStartedAt },
       ).catch(() => {});
+
+      /*
+       * The devices it polls a minute, for a behind probe's page to say what
+       * to set (ProbeDevicePollRate, #11880). Never waited for.
+       */
+      ProbeDevicePollRate.recordClaimed({
+        probeId: probeId,
+        count: claimedDeviceIds.length,
+        at: pollStartedAt,
+      }).catch(() => {});
 
       const devices: Array<NetworkDevice> = await NetworkDeviceService.findBy({
         query: {

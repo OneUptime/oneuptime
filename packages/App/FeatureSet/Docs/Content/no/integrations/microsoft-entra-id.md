@@ -5,7 +5,7 @@ Importer påloggingene, katalogendringene og risikoregistreringene i [Microsoft 
 :::cards
 - [Sett opp tilkoblingen](#sett-opp-tilkoblingen): En appregistrering, tillatelsene dens og skjemaet for tilkoblingen.
 - [Hva som importeres](#hva-som-importeres): Hvilke oppføringer, og hvordan hver blir en sikkerhetshendelse.
-- [Slik fungerer polling](#slik-fungerer-polling): Vinduet hver poll leser, og hvorfor det overlapper det forrige med 30 minutter.
+- [Slik fungerer polling](#slik-fungerer-polling): Vinduet hver poll leser, og hvorfor det overlapper det forrige med 10 minutter.
 - [Feilsøking](#feilsøking): Hva hver feil betyr, og hva du skal endre.
 :::
 
@@ -105,7 +105,7 @@ De samme påloggingene, katalogendringene og risikoregistreringene kan også nå
 
 - **Oppføringer leses etter når Entra ID registrerte dem**, `activityDateTime` for en endring, `createdDateTime` for en pålogging og `detectedDateTime` for en risikoregistrering.
 - **Den første pollen ser 24 timer tilbake**, slik at en ny tilkobling viser de nylige oppføringene sine med en gang.
-- **Hver senere poll starter 30 minutter før den lagrede markøren.** Microsoft dokumenterer at begge loggene kommer minutter for sent, så overlappingen leser en forsinket oppføring ved neste poll, og duplikater forkastes etter oppførings-ID i prosjektet.
+- **Hver senere poll starter 10 minutter før den lagrede markøren.** Microsoft dokumenterer at begge loggene kommer minutter for sent, så overlappingen leser en forsinket oppføring ved neste poll, og duplikater forkastes etter oppførings-ID i prosjektet. En gang i timen leser én poll også de 3 timene før markøren på nytt, og sjekken **Read late records** sier hva den fant, så en oppføring som Microsoft gjør lesbar opptil 2 timer for sent, leses innen omtrent en time.
 - **En poll leser høyst 24 timer forbi markøren.** En tilkobling der markøren har kommet på etterskudd, tar igjen i en rekke vinduer på 24 timer.
 - **En leier uten Microsoft Entra ID P1 eller P2** importerer katalogendringene sine, og kontrollen **Read sign-ins** i hver kjøring advarer om at påloggingene ikke ble lest.
 - **En mislykket kjøring endrer ingenting.** Etter en nettverksfeil, eller en feilstatus fra Graph, forblir markøren og vinduslengden som de var, og den neste pollen leser det samme vinduet på nytt. Det eneste unntaket er en forespørsel som fikk tidsavbrudd: markøren blir, men det neste vinduet er halvparten så langt, fordi et vindu som er for tungt til å bli besvart i tide, ville fått tidsavbrudd ved hvert forsøk.

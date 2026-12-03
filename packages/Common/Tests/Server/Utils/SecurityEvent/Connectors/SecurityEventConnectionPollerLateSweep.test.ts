@@ -809,3 +809,283 @@ describe("a poll that sweeps", () => {
     expect(calls[0]!.options.purpose).toBe("backfill");
   });
 });
+
+/*
+ * WHAT EACH PROVIDER'S POLLS READ AGAIN (#12570): Okta, Microsoft Entra ID
+ * and AWS Security Hub re-read a short overlap on every poll, as long as
+ * their providers document most records as late, and the two whose records
+ * can be hours late sweep the stretch before it once an hour. Driven here
+ * through executeConnection, a day of five minute polls, against a source
+ * that answers each fetch with the records created in its window that are
+ * readable by then, a record a minute, each made readable as late as the
+ * provider says records can be.
+ */
+describe("what each provider's polls read again", () => {
+  interface SourceRecord {
+    uid: string;
+    createdAt: number;
+    readableAt: number;
+  }
+
+  interface ProviderCase {
+    provider: SecurityEventConnectorProvider;
+    overlapInMinutes: number;
+    lateSweep: SecurityEventConnectorLateSweep | undefined;
+    // How late the provider documents a record can become readable.
+    documentedLatenessInMinutes: number;
+    // What one steady poll reads, for each record it imports.
+    readsPerPollImport: number;
+  }
+
+  const CASES: Array<ProviderCase> = [
+    {
+      // Okta puts a delayed event at up to 10 seconds (release 2018.20).
+      provider: SecurityEventConnectorProvider.OktaSystemLog,
+      overlapInMinutes: 5,
+      lateSweep: undefined,
+      documentedLatenessInMinutes: 4,
+      readsPerPollImport: 2,
+    },
+    {
+      // Microsoft's slowest sign-in and audit records, up to two hours.
+      provider: SecurityEventConnectorProvider.MicrosoftEntraId,
+      overlapInMinutes: 10,
+      lateSweep: { everyMinutes: 60, lookBackMinutes: 180 },
+      documentedLatenessInMinutes: 120,
+      readsPerPollImport: 3,
+    },
+    {
+      // A finding's delivery, which EventBridge retries.
+      provider: SecurityEventConnectorProvider.AwsSecurityHub,
+      overlapInMinutes: 10,
+      lateSweep: { everyMinutes: 60, lookBackMinutes: 180 },
+      documentedLatenessInMinutes: 120,
+      readsPerPollImport: 3,
+    },
+  ];
+
+  const POLL_MINUTES: number = 5;
+  const START: number = new Date("2026-11-02T00:00:00.000Z").getTime();
+
+  // A record a minute from a day before the first poll, each as late as given.
+  function recordsOf(
+    latenessInMinutes: (minute: number) => number,
+  ): Array<SourceRecord> {
+    const records: Array<SourceRecord> = [];
+
+    for (let minute: number = -24 * 60; minute < 26 * 60; minute++) {
+      const createdAt: number = START + minute * MINUTE_IN_MS + 30 * 1000;
+
+      records.push({
+        uid: `record-${minute}`,
+        createdAt,
+        readableAt: createdAt + latenessInMinutes(minute) * MINUTE_IN_MS,
+      });
+    }
+
+    return records;
+  }
+
+  // A connector over the records: what each fetch's window holds that is readable now.
+  function sourceConnector(
+    provider: SecurityEventConnectorProvider,
+    records: Array<SourceRecord>,
+  ): { connector: SecurityEventConnector; calls: Array<FetchCall> } {
+    const calls: Array<FetchCall> = [];
+
+    return {
+      calls,
+      connector: {
+        provider,
+        validateSettings: (): void => {
+          return;
+        },
+        testConnection: (): Promise<Array<SecurityConnectorCheck>> => {
+          return Promise.resolve([]);
+        },
+        fetchEvents: (
+          _settings: SecurityConnectorSettings,
+          window: ConnectorFetchWindow,
+          options: ConnectorFetchOptions,
+        ): Promise<ConnectorFetchResult> => {
+          calls.push({ window, options });
+
+          return Promise.resolve(
+            fetchResult(
+              records
+                .filter((record: SourceRecord): boolean => {
+                  return (
+                    record.createdAt >= window.startTime.getTime() &&
+                    record.createdAt <= window.endTime.getTime() &&
+                    record.readableAt <= clock.getTime()
+                  );
+                })
+                .map((record: SourceRecord): NormalizedSecurityEvent => {
+                  return makeEvent(record.uid, new Date(record.createdAt));
+                }),
+            ),
+          );
+        },
+      },
+    };
+  }
+
+  // A day of scheduled polls, POLL_MINUTES apart, each from the cursor the last one saved.
+  async function pollADay(
+    provider: SecurityEventConnectorProvider,
+    records: Array<SourceRecord>,
+  ): Promise<{
+    calls: Array<FetchCall>;
+    results: Array<SecurityEventConnectionRunResult>;
+    importedAt: Map<string, number>;
+  }> {
+    const { connector, calls } = sourceConnector(provider, records);
+    const results: Array<SecurityEventConnectionRunResult> = [];
+    const importedAt: Map<string, number> = new Map();
+    const connection: SecurityEventConnection = makeConnection({
+      provider,
+      cursor: new Date(START).toISOString(),
+    });
+
+    for (
+      let now: number = START + POLL_MINUTES * MINUTE_IN_MS;
+      now <= START + 24 * HOUR_IN_MS;
+      now += POLL_MINUTES * MINUTE_IN_MS
+    ) {
+      clock = new Date(now);
+      written = [];
+
+      results.push(
+        await SecurityEventConnectionPoller.executeConnection(
+          connection,
+          { type: "poll" },
+          { connector, settings: { ...SETTINGS, provider } },
+        ),
+      );
+
+      expect(written).toHaveLength(1);
+      Object.assign(connection, written[0]);
+
+      for (const uid of importedUids()) {
+        if (!importedAt.has(uid)) {
+          importedAt.set(uid, now);
+        }
+      }
+    }
+
+    return { calls, results, importedAt };
+  }
+
+  function importedUids(): Array<string> {
+    return inserted.map((row: JSONObject): string => {
+      return row["eventUid"] as string;
+    });
+  }
+
+  test("the catalog's overlap and sweep are the ones the providers' lateness calls for", () => {
+    for (const entry of CASES) {
+      const definition: SecurityEventConnectorDefinition =
+        getSecurityEventConnectorDefinition(entry.provider)!;
+
+      expect({
+        provider: entry.provider,
+        overlapInMinutes: definition.cursorOverlapInMinutes,
+        lateSweep: definition.lateSweep,
+      }).toEqual({
+        provider: entry.provider,
+        overlapInMinutes: entry.overlapInMinutes,
+        lateSweep: entry.lateSweep,
+      });
+    }
+  });
+
+  test.each(CASES)(
+    "$provider: a steady poll reads its window $readsPerPollImport times over for what it imports, and a sweep at most once an hour",
+    async (entry: ProviderCase) => {
+      // Every record readable the moment it is made.
+      const { calls, results } = await pollADay(
+        entry.provider,
+        recordsOf((): number => {
+          return 0;
+        }),
+      );
+      const windows: Array<FetchCall> = calls.filter(
+        (call: FetchCall): boolean => {
+          return call.options.purpose === "poll";
+        },
+      );
+      const sweeps: Array<FetchCall> = calls.filter(
+        (call: FetchCall): boolean => {
+          return call.options.purpose === "lateSweep";
+        },
+      );
+
+      expect(windows).toHaveLength(24 * (60 / POLL_MINUTES));
+      expect(sweeps).toHaveLength(entry.lateSweep ? 24 : 0);
+
+      // Each poll after the first hour: what its window read, for what it imported.
+      for (const result of results.slice(60 / POLL_MINUTES)) {
+        const windowRead: number =
+          result.fetchedCount - (result.lateSweep?.fetchedCount || 0);
+        const windowImported: number =
+          result.ingestedCount - (result.lateSweep?.ingestedCount || 0);
+
+        expect(windowImported).toBe(POLL_MINUTES);
+        expect(windowRead / windowImported).toBe(entry.readsPerPollImport);
+        // A sweep finds nothing new when nothing is late.
+        expect(result.lateSweep?.ingestedCount || 0).toBe(0);
+      }
+
+      // Every record imported once.
+      expect(new Set(importedUids()).size).toBe(importedUids().length);
+    },
+  );
+
+  test.each(CASES)(
+    "$provider: a record readable as late as the provider documents is imported once, within an hour of becoming readable",
+    async (entry: ProviderCase) => {
+      // Lateness from none to the documented most, minute by minute.
+      const lateness: (minute: number) => number = (minute: number): number => {
+        return Math.abs(minute) % (entry.documentedLatenessInMinutes + 1);
+      };
+      const records: Array<SourceRecord> = recordsOf(lateness);
+      const { importedAt } = await pollADay(entry.provider, records);
+      const imported: Array<string> = importedUids();
+      const lastPoll: number = START + 24 * HOUR_IN_MS;
+
+      // Nothing twice.
+      expect(new Set(imported).size).toBe(imported.length);
+
+      /*
+       * Everything made after the first poll's cursor and readable an hour
+       * before the last poll: imported within the hour and the poll after
+       * it became readable - on the next poll, where the overlap reaches it.
+       */
+      const missed: Array<{ uid: string; lateInMinutes: number | null }> = [];
+
+      for (const record of records) {
+        if (
+          record.createdAt < START ||
+          record.readableAt > lastPoll - HOUR_IN_MS
+        ) {
+          continue;
+        }
+
+        const at: number | undefined = importedAt.get(record.uid);
+
+        if (
+          at === undefined ||
+          at - record.readableAt > HOUR_IN_MS + POLL_MINUTES * MINUTE_IN_MS
+        ) {
+          missed.push({
+            uid: record.uid,
+            lateInMinutes:
+              at === undefined ? null : (at - record.readableAt) / MINUTE_IN_MS,
+          });
+        }
+      }
+
+      expect(missed).toEqual([]);
+    },
+  );
+});

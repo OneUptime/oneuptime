@@ -164,6 +164,8 @@ Le altre azioni di massa sono descritte dove servono: **Set OID Collection Templ
 
 Ogni polling di un dispositivo interrogato dalla sonda è un ping. Quando il dispositivo ha credenziali SNMP utilizzabili, la sonda esegue anche un walk SNMP completo. I due procedono in parallelo e il walk non aspetta mai il ping, quindi un apparato SNMP dietro un'ACL che scarta l'ICMP risulta comunque **In servizio**.
 
+La sonda esegue il ping dei dispositivi IPv4 i cui polling iniziano insieme da un unico processo `fping`, con i due echo a un secondo di distanza che `ping` invierebbe a ciascuno. Un dispositivo che non risponde a nessuno dei due riceve un nuovo ping dal `ping` del sistema operativo, che ne indica il motivo. I dispositivi indicati con un nome host o un indirizzo IPv6, e tutti i dispositivi di una sonda senza `fping`, ricevono il ping da `ping`, che costa alla sonda più CPU.
+
 | Risultato | Dispositivo solo ping | Dispositivo con credenziali SNMP |
 | --- | --- | --- |
 | Stato (Up o Down) | Dal ping | Dal ping o dal walk: basta che uno dei due risponda |
@@ -200,7 +202,7 @@ Ogni punto che mostra un dispositivo — l'elenco Dispositivi, la pagina Disposi
 
 | Qualificatore | Compare quando | Cosa fare |
 | --- | --- | --- |
-| **Non aggiornato** | Nessun polling è stato tentato da ben più dell'intervallo del dispositivo. | Controlla che la sonda del dispositivo sia online e stia al passo con la sua flotta. |
+| **Non aggiornato** | Nessun polling è stato tentato da ben più dell'intervallo del dispositivo. | Controlla che la sonda del dispositivo sia online e stia al passo con la sua flotta. Finché la sua sonda è in ritardo, i monitor del dispositivo mantengono il loro stato fino all'arrivo del suo polling. |
 | **Nessuna sonda** | Il dispositivo è interrogato dalla sonda ma non ne ha una, o il suo polling è disattivato. | Assegna una sonda in grado di raggiungerlo; fino ad allora nulla lo interroga. |
 | **Nessun monitor** | Il dispositivo usa l'[override con monitor associato](#loverride-con-monitor-associato) e nulla è associato. | Associa un monitor, o riportalo al polling tramite sonda. |
 | **SNMP failing** | Attivo al ping, ma l'ultimo walk SNMP è fallito. | Controlla le credenziali, l'agente SNMP o un'ACL. |
@@ -299,7 +301,7 @@ Il polling si trova nella pagina **Impostazioni** del dispositivo, nella scheda 
 
 Tutto ciò che va da **Walk Interfaces** in giù richiede credenziali SNMP: su un dispositivo solo ping queste impostazioni vengono conservate e non hanno alcun walk a cui applicarsi.
 
-Una sonda interroga fino a `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` dispositivi alla volta, 25 per impostazione predefinita, e ne chiede altri appena ha spazio, così ogni dispositivo viene interrogato al suo intervallo, per quanto grande sia la flotta. La prossima interrogazione di un dispositivo si conta da mezzo minuto prima della precedente, così la sonda lo trova previsto quando chiede quei minuti dopo, in qualunque momento del minuto chieda. Quando sono previsti più dispositivi di quanti la sonda possa interrogarne, il suo **Stato** mostra **In ritardo** e la sua pagina mostra **Interrogazioni dei dispositivi di rete**: [Una sonda è in ritardo](/docs/probe/custom-probe#una-sonda-è-in-ritardo) spiega come farla rimettere in pari.
+Una sonda interroga fino a `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` dispositivi alla volta, 25 per impostazione predefinita, e ne chiede altri appena ha spazio, così ogni dispositivo viene interrogato al suo intervallo, per quanto grande sia la flotta. La prossima interrogazione di un dispositivo si conta da mezzo minuto prima della precedente, così la sonda lo trova previsto quando chiede quei minuti dopo, in qualunque momento del minuto chieda. Quando sono previsti più dispositivi di quanti la sonda possa interrogarne, il suo **Stato** mostra **In ritardo** e la sua pagina mostra **Interrogazioni dei dispositivi di rete**: [Una sonda è in ritardo](/docs/probe/custom-probe#una-sonda-è-in-ritardo) spiega come farla rimettere in pari. La sonda interroga per primi i dispositivi che attendono da più tempo, e un dispositivo che attende il suo turno non viene dato per offline: i suoi monitor mantengono il loro stato fino all'arrivo del suo polling (vedi [Un dispositivo alla volta](#un-dispositivo-alla-volta)).
 
 ### Walk delle interfacce
 

@@ -25,7 +25,10 @@ import {
 import OneUptimeDate from "Common/Types/Date";
 import { JSONObject, JSONValue } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
-import { clearCachesAfterRestore } from "./BackupCaches";
+import {
+  CACHES_NOT_CLEARED_MESSAGE,
+  clearCachesAfterRestore,
+} from "./BackupCaches";
 import BackupCatalogSync from "./BackupCatalogSync";
 import {
   getBackupClickhouseFolderKey,
@@ -160,7 +163,8 @@ export interface RestoreRunnerDependencies {
   migratePostgres?: (() => Promise<Array<string>>) | undefined;
   // Brings a restored ClickHouse's tables and views up to this release.
   reconcileClickhouse?: (() => Promise<void>) | undefined;
-  clearCaches?: (() => Promise<number>) | undefined;
+  // Clears the cached permissions: how many went, or null when Valkey is not connected.
+  clearCaches?: (() => Promise<number | null>) | undefined;
   now?: (() => Date) | undefined;
 }
 
@@ -170,7 +174,7 @@ export default class RestoreRunner {
   private readonly clickhouse: ClickhouseBackupEngine;
   private readonly migratePostgres: () => Promise<Array<string>>;
   private readonly reconcileClickhouse: () => Promise<void>;
-  private readonly clearCaches: () => Promise<number>;
+  private readonly clearCaches: () => Promise<number | null>;
   private readonly now: () => Date;
 
   public constructor(dependencies: RestoreRunnerDependencies = {}) {
@@ -198,7 +202,7 @@ export default class RestoreRunner {
       });
     this.clearCaches =
       dependencies.clearCaches ||
-      (async (): Promise<number> => {
+      (async (): Promise<number | null> => {
         return await clearCachesAfterRestore();
       });
     this.now =
@@ -615,9 +619,11 @@ export default class RestoreRunner {
               : `Applied ${applied.length} schema migration${applied.length === 1 ? "" : "s"} to PostgreSQL.`,
           );
 
-          const cleared: number = await this.clearCaches();
+          const cleared: number | null = await this.clearCaches();
           notes.push(
-            `Cleared ${cleared} cached permission${cleared === 1 ? "" : "s"}.`,
+            cleared === null
+              ? CACHES_NOT_CLEARED_MESSAGE
+              : `Cleared ${cleared} cached permission${cleared === 1 ? "" : "s"}.`,
           );
         }
 

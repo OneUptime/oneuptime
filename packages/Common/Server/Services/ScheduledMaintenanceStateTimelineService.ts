@@ -62,6 +62,7 @@ import MonitorIncidentPause, {
   MonitorHeldStatus,
   MonitorIncidentPauseState,
 } from "../Utils/Monitor/MonitorIncidentPause";
+import MonitorStatusChangeBatch from "../Utils/Monitor/MonitorStatusChangeBatch";
 import { PublicNoteApprovalEventType } from "../../Types/StatusPage/PublicNoteApproval";
 
 /*
@@ -90,6 +91,15 @@ const TIMELINE_REPLAY_BATCH_SIZE: number = 100;
  * of all but the largest events.
  */
 export const MONITORS_PAUSED_PER_WRITE: number = 1000;
+
+/*
+ * How many of an event's monitors its end gives back at once
+ * (releaseEachMonitor, #12190). Each monitor's own steps still run in order,
+ * under its own monitor's lock. As few as MONITOR_STATUS_CHANGES_AT_ONCE
+ * (MonitorService), for the same reason: the server's other work keeps most
+ * of its database connections.
+ */
+export const MONITORS_RELEASED_AT_ONCE: number = 8;
 
 export class Service extends ProjectReferencesService<ScheduledMaintenanceStateTimeline> {
   public constructor() {
@@ -1517,7 +1527,23 @@ export class Service extends ProjectReferencesService<ScheduledMaintenanceStateT
     return await releaseEachMonitor();
   }
 
-  // Each of the event's monitors released, one at a time (enableActiveMonitoringForMonitors).
+  /*
+   * Each of the event's monitors released (enableActiveMonitoringForMonitors),
+   * MONITORS_RELEASED_AT_ONCE at a time, in the event's order (#12190). They
+   * were released one after another, each a read, a full update, its pause
+   * worked out and a status row: an event over 1,000 monitors gave the last
+   * of them back minutes after the first.
+   *
+   * Whether another event still holds a monitor is asked one monitor at a
+   * time, in the event's order, as it was: each monitor's question waits for
+   * the answer to the one before. holdingByEventId so carries every event
+   * worked out to the monitors after it, and an event is replayed once a
+   * release, as before. Each monitor's flag is cleared straight after its
+   * own answer, as before.
+   *
+   * A monitor listed twice is released once: two at once would race each
+   * other's writes.
+   */
   private async releaseEachMonitor(
     scheduledMaintenanceEvent: ScheduledMaintenance,
   ): Promise<void> {
@@ -1578,116 +1604,165 @@ export class Service extends ProjectReferencesService<ScheduledMaintenanceStateT
      */
     const holdingByEventId: Map<string, boolean> = new Map<string, boolean>();
 
-    for (const monitor of scheduledMaintenanceEvent.monitors) {
-      /*
-       * Per-monitor isolation, as in
-       * IncidentService.markMonitorsActiveForMonitoring: one monitor
-       * failing here (the fail-closed status timeline lock, a "same as
-       * previous" rejection after a concurrent writer, a transient DB
-       * error) must not abort the loop and strand the REMAINING monitors
-       * with disableActiveMonitoringBecauseOfScheduledMaintenanceEvent
-       * still set. A monitor left that way is never probed again, and
-       * nothing else clears the flag once the event has let go of it.
-       */
-      try {
-        // check if the monitor is not in this status already.
+    const monitors: Array<Monitor> = [];
+    const listed: Set<string> = new Set<string>();
 
-        const dbMonitor: Monitor | null = await MonitorService.findOneById({
-          id: monitor.id!,
-          select: {
-            currentMonitorStatusId: true,
-          },
-          props: {
-            isRoot: true,
-          },
+    for (const monitor of scheduledMaintenanceEvent.monitors) {
+      const key: string | undefined = monitor.id?.toString().toLowerCase();
+
+      if (key) {
+        if (listed.has(key)) {
+          continue;
+        }
+
+        listed.add(key);
+      }
+
+      monitors.push(monitor);
+    }
+
+    // When the monitor started last has had its turn to ask.
+    let endOfLastTurn: Promise<void> = Promise.resolve();
+
+    await MonitorStatusChangeBatch.forEachInOrder({
+      items: monitors,
+      concurrency: MONITORS_RELEASED_AT_ONCE,
+      work: async (monitor: Monitor): Promise<void> => {
+        /*
+         * This monitor's turn to ask whether another event holds it: taken
+         * as it starts, so the turns follow the event's order, and come
+         * once the monitor before has had its own.
+         */
+        const endOfTurnBefore: Promise<void> = endOfLastTurn;
+        let endTurn: () => void = (): void => {};
+        endOfLastTurn = new Promise<void>((resolve: () => void): void => {
+          endTurn = resolve;
         });
 
-        const isHeldByAnotherEvent: boolean =
-          await this.isMonitorHeldInMaintenanceByAnyEvent(
-            monitor.id!,
-            holdingByEventId,
-          );
+        /*
+         * Per-monitor isolation, as in
+         * IncidentService.markMonitorsActiveForMonitoring: one monitor
+         * failing here (the fail-closed status timeline lock, a "same as
+         * previous" rejection after a concurrent writer, a transient DB
+         * error) must not abort the release and strand the REMAINING
+         * monitors with disableActiveMonitoringBecauseOfScheduledMaintenanceEvent
+         * still set. A monitor left that way is never probed again, and
+         * nothing else clears the flag once the event has let go of it.
+         */
+        try {
+          // check if the monitor is not in this status already.
 
-        // Another event still holding it keeps it paused.
-        if (!isHeldByAnotherEvent) {
-          await MonitorService.updateOneById({
+          const dbMonitor: Monitor | null = await MonitorService.findOneById({
             id: monitor.id!,
-            data: {
-              disableActiveMonitoringBecauseOfScheduledMaintenanceEvent: false, /// This will start active monitoring again.
+            select: {
+              currentMonitorStatusId: true,
             },
             props: {
               isRoot: true,
             },
           });
+
+          await endOfTurnBefore;
+
+          let isHeldByAnotherEvent: boolean;
+
+          try {
+            isHeldByAnotherEvent =
+              await this.isMonitorHeldInMaintenanceByAnyEvent(
+                monitor.id!,
+                holdingByEventId,
+              );
+          } finally {
+            endTurn();
+          }
+
+          // Another event still holding it keeps it paused.
+          if (!isHeldByAnotherEvent) {
+            await MonitorService.updateOneById({
+              id: monitor.id!,
+              data: {
+                disableActiveMonitoringBecauseOfScheduledMaintenanceEvent:
+                  false, /// This will start active monitoring again.
+              },
+              props: {
+                isRoot: true,
+              },
+            });
+          }
+
+          /*
+           * What still pauses it: incidents declared by hand, and the other
+           * events holding it.
+           */
+          const pause: MonitorIncidentPauseState | null =
+            await MonitorIncidentPause.syncPause({
+              projectId: projectId,
+              monitorId: monitor.id!,
+            });
+
+          /*
+           * Held in a status of theirs: the most severe of them, whichever
+           * let go (#11432). Held in none by another event, it keeps the
+           * status it holds, as before; held in none by an incident, or by
+           * nothing, it is given back as every end gives back: operational.
+           */
+          const heldStatus: MonitorHeldStatus | null = pause
+            ? await MonitorIncidentPause.putInHeldStatus({ state: pause })
+            : null;
+
+          const monitorStatusId: ObjectID | undefined =
+            heldStatus || isHeldByAnotherEvent
+              ? undefined
+              : resolvedMonitorState?.id || undefined;
+
+          if (
+            monitorStatusId &&
+            dbMonitor?.currentMonitorStatusId?.toString() !==
+              monitorStatusId.toString()
+          ) {
+            const monitorStatusTimeline: MonitorStatusTimeline =
+              new MonitorStatusTimeline();
+            monitorStatusTimeline.monitorId = monitor.id!;
+            monitorStatusTimeline.projectId = projectId;
+            monitorStatusTimeline.monitorStatusId = monitorStatusId;
+
+            await MonitorStatusTimelineService.create({
+              data: monitorStatusTimeline,
+              props: {
+                isRoot: true,
+              },
+            });
+          }
+
+          /*
+           * After the status: time this event left out counts again from
+           * the status written above, and is still left out while an
+           * incident that sets no status pauses the monitor.
+           */
+          if (pause) {
+            await MonitorIncidentPause.markUptime(pause);
+          }
+        } catch (err) {
+          /*
+           * A monitor that failed before its turn hands it on all the
+           * same, once the monitor before has had its own.
+           */
+          void endOfTurnBefore.then(endTurn);
+
+          const logAttributes: LogAttributes = {
+            projectId: projectId.toString(),
+            scheduledMaintenanceId: scheduledMaintenanceEvent.id?.toString(),
+            monitorId: monitor.id?.toString(),
+          } as LogAttributes;
+
+          logger.error(
+            `ScheduledMaintenanceStateTimelineService.enableActiveMonitoringForMonitors: failed for monitor ${monitor.id?.toString()}; continuing with the remaining monitors.`,
+            logAttributes,
+          );
+          logger.error(err, logAttributes);
         }
-
-        /*
-         * What still pauses it: incidents declared by hand, and the other
-         * events holding it.
-         */
-        const pause: MonitorIncidentPauseState | null =
-          await MonitorIncidentPause.syncPause({
-            projectId: projectId,
-            monitorId: monitor.id!,
-          });
-
-        /*
-         * Held in a status of theirs: the most severe of them, whichever
-         * let go (#11432). Held in none by another event, it keeps the
-         * status it holds, as before; held in none by an incident, or by
-         * nothing, it is given back as every end gives back: operational.
-         */
-        const heldStatus: MonitorHeldStatus | null = pause
-          ? await MonitorIncidentPause.putInHeldStatus({ state: pause })
-          : null;
-
-        const monitorStatusId: ObjectID | undefined =
-          heldStatus || isHeldByAnotherEvent
-            ? undefined
-            : resolvedMonitorState?.id || undefined;
-
-        if (
-          monitorStatusId &&
-          dbMonitor?.currentMonitorStatusId?.toString() !==
-            monitorStatusId.toString()
-        ) {
-          const monitorStatusTimeline: MonitorStatusTimeline =
-            new MonitorStatusTimeline();
-          monitorStatusTimeline.monitorId = monitor.id!;
-          monitorStatusTimeline.projectId = projectId;
-          monitorStatusTimeline.monitorStatusId = monitorStatusId;
-
-          await MonitorStatusTimelineService.create({
-            data: monitorStatusTimeline,
-            props: {
-              isRoot: true,
-            },
-          });
-        }
-
-        /*
-         * After the status: time this event left out counts again from the
-         * status written above, and is still left out while an incident
-         * that sets no status pauses the monitor.
-         */
-        if (pause) {
-          await MonitorIncidentPause.markUptime(pause);
-        }
-      } catch (err) {
-        const logAttributes: LogAttributes = {
-          projectId: projectId.toString(),
-          scheduledMaintenanceId: scheduledMaintenanceEvent.id?.toString(),
-          monitorId: monitor.id?.toString(),
-        } as LogAttributes;
-
-        logger.error(
-          `ScheduledMaintenanceStateTimelineService.enableActiveMonitoringForMonitors: failed for monitor ${monitor.id?.toString()}; continuing with the remaining monitors.`,
-          logAttributes,
-        );
-        logger.error(err, logAttributes);
-        continue;
-      }
-    }
+      },
+    });
   }
 
   /*

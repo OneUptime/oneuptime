@@ -265,6 +265,8 @@ El elemento del menú lateral lleva una insignia roja con un contador que usa la
 
 La consecuencia práctica: un estado personalizado que añadas por encima del estado resuelto mantiene los incidentes en esta lista —«Mitigated» no es «terminado»—, y uno que coloques después los saca de ella, como hace el estado resuelto. Las alertas y los episodios siguen la misma regla con sus propios estados, y los contadores del menú lateral, los recordatorios, las páginas de estado y la aplicación móvil la leen todos.
 
+**Todos los proyectos**, en la parte superior de esta lista cuando perteneces a más de un proyecto, la abre para todos los proyectos a los que perteneces a la vez, con el proyecto de cada incidente al lado. La campana de notificaciones y **Incidentes activos** en la paleta de comandos también la abren. Los incidentes de cada proyecto siguen sus propios estados, cada incidente se abre en su propio proyecto y ves lo que podrías ver en ese proyecto: nada de un proyecto donde tu rol no puede leer incidentes, o que exige el inicio de sesión único hasta que inicies sesión con él, y un incidente privado solo si es tuyo o de uno de tus equipos. **No reconocido** reduce la lista a los incidentes que siguen en el estado de creación de su proyecto. La campana cuenta esos, y abre la lista mostrándolos.
+
 ## Avisar a los suscriptores de la página de estado de un cambio de estado
 
 Un cambio de estado puede notificar a los suscriptores de tu página de estado, pero pasa por varias barreras. Entenderlas ahorra mucha depuración del tipo «¿por qué no se notificó a nadie?».

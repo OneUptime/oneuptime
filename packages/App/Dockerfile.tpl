@@ -411,6 +411,7 @@ RUN node /tmp/PruneUnreachablePackages.js \
         --entry /usr/src/Common/Server/Utils/ScheduledMaintenance/ExternalCalendar/ExternalCalendarExpansionWorker.cjs \
         --entry /usr/src/Common/Server/Utils/DataSecurity/Model/NameAddressModelWorker.cjs \
         --entry /usr/src/app/FeatureSet/Telemetry/Utils/Compatible/CompatibleTranslationWorker.cjs \
+        --entry /usr/src/app/FeatureSet/Telemetry/Utils/Dsym/DsymUploadWorker.cjs \
         --entry /usr/src/Common/Server/Utils/OpenAPISpecWorker.cjs \
         --entry /usr/src/Common/Server/Utils/TsNode/PrecompiledSourceMaps.js \
         --entry /usr/src/ee/Server/Index.ts \
@@ -418,6 +419,7 @@ RUN node /tmp/PruneUnreachablePackages.js \
         --entry-loader /usr/src/Common/Server/Utils/ScheduledMaintenance/ExternalCalendar/ExternalCalendarExpansion.ts \
         --entry-loader /usr/src/Common/Server/Utils/DataSecurity/Model/NameAddressModelThread.ts \
         --entry-loader /usr/src/app/FeatureSet/Telemetry/Utils/Compatible/CompatibleTranslationPool.ts \
+        --entry-loader /usr/src/app/FeatureSet/Telemetry/Utils/Dsym/DsymUploadThread.ts \
         --entry-loader /usr/src/Common/Server/Utils/OpenAPISpecThread.ts \
         --package /usr/src/Common \
     && npm prune --omit=dev --offline --no-audit --no-fund \
@@ -502,12 +504,14 @@ RUN node /tmp/PruneUnreachablePackages.js \
         --entry /usr/src/Common/Server/Utils/ScheduledMaintenance/ExternalCalendar/ExternalCalendarExpansionWorker.cjs \
         --entry /usr/src/Common/Server/Utils/DataSecurity/Model/NameAddressModelWorker.cjs \
         --entry /usr/src/app/FeatureSet/Telemetry/Utils/Compatible/CompatibleTranslationWorker.cjs \
+        --entry /usr/src/app/FeatureSet/Telemetry/Utils/Dsym/DsymUploadWorker.cjs \
         --entry /usr/src/Common/Server/Utils/OpenAPISpecWorker.cjs \
         --entry /usr/src/Common/Server/Utils/TsNode/PrecompiledSourceMaps.js \
         --entry-loader /usr/src/app/Utils/EnterpriseLoader.ts \
         --entry-loader /usr/src/Common/Server/Utils/ScheduledMaintenance/ExternalCalendar/ExternalCalendarExpansion.ts \
         --entry-loader /usr/src/Common/Server/Utils/DataSecurity/Model/NameAddressModelThread.ts \
         --entry-loader /usr/src/app/FeatureSet/Telemetry/Utils/Compatible/CompatibleTranslationPool.ts \
+        --entry-loader /usr/src/app/FeatureSet/Telemetry/Utils/Dsym/DsymUploadThread.ts \
         --entry-loader /usr/src/Common/Server/Utils/OpenAPISpecThread.ts \
         --package /usr/src/Common \
     && npm prune --omit=dev --offline --no-audit --no-fund \

@@ -719,7 +719,7 @@ describe("the other statements that select a column beside the filters on it", (
   });
 
   test.each([
-    "buildErrorPatternTracesStatement",
+    "buildErrorPatternOccurrencesStatement",
     "buildErrorPatternSamplesStatement",
   ])("%s names no alias after a log's column", (builder: string) => {
     const statement: Statement = (LogAggregationService as any)[builder](
@@ -734,15 +734,18 @@ describe("the other statements that select a column beside the filters on it", (
     expect(aliasProblems(builder, statement, LOG_COLUMNS)).toEqual([]);
   });
 
-  test("the error pattern's traces group by their own alias", () => {
+  test("the error pattern's occurrences group by their own aliases", () => {
     const sql: string = echoStatement(
-      (LogAggregationService as any).buildErrorPatternTracesStatement(
+      (LogAggregationService as any).buildErrorPatternOccurrencesStatement(
         errorPatternRequest(),
       ),
     );
 
-    expect(sql).toContain("ifNull(traceId, '') AS patternTraceId");
-    expect(sql).toContain(" GROUP BY patternTraceId ");
+    // The trace an occurrence carries is an entry of its own, never traceId.
+    expect(sql).toContain(
+      "if(ifNull(traceId, '') != '', [('trace', ifNull(traceId, ''), '', toString(primaryEntityId))], [])",
+    );
+    expect(sql).toContain(" GROUP BY entryKind, entryKey, entryValue)");
   });
 
   test("the profiles' service activity names no alias after a profile's column", () => {
@@ -762,17 +765,24 @@ describe("the other statements that select a column beside the filters on it", (
   test("an error pattern's traces are read back under their alias", async () => {
     stubLogQuery([
       {
-        patternTraceId: "trace-1",
+        entryKind: "trace",
+        entryKey: "trace-1",
+        entryValue: "",
+        entryAux: SERVICE_A,
         cnt: "3",
         lastSeen: "2026-11-30 10:10:00",
-        resourceId: SERVICE_A,
+        entryRank: "1",
       },
       // A trace id under the column's own name is not read.
       { traceId: "trace-2", cnt: "1" },
     ]);
 
-    const traces: Array<ErrorPatternTrace> =
-      await LogAggregationService.getErrorPatternTraces(errorPatternRequest());
+    const traces: Array<ErrorPatternTrace> = (
+      await LogAggregationService.getErrorPatternOccurrences({
+        ...errorPatternRequest(),
+        bucketSizeInMinutes: 60,
+      })
+    ).traces;
 
     expect(traces).toEqual([
       {

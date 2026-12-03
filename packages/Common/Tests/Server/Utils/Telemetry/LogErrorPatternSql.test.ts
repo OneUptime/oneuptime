@@ -1,6 +1,9 @@
 import {
+  LOG_ERROR_PATTERN_PREFILTER_MIN_RUN_LENGTH,
+  LOG_ERROR_PATTERN_PREFILTER_RUN_LIMIT,
   LOG_ERROR_PATTERN_SOURCE_EXPRESSION,
   buildLogErrorPatternExpression,
+  buildLogErrorPatternPrefilter,
   clampLogErrorPattern,
   getLogErrorPatternParameterCount,
 } from "../../../../Server/Utils/Telemetry/LogErrorPatternSql";
@@ -203,5 +206,82 @@ describe("clampLogErrorPattern", () => {
     // No lone surrogate at either edge.
     expect(clamped).not.toMatch(/[\uD800-\uDBFF]$/);
     expect(clamped).not.toMatch(/^[\uDC00-\uDFFF]/);
+  });
+});
+
+describe("buildLogErrorPatternPrefilter", () => {
+  // Each run the prefilter asks for, in order, from its bound values.
+  function runsOf(statement: Statement): Array<string> {
+    return Array.from(
+      statement.query.matchAll(
+        /position\(assumeNotNull\(body\), \{(p\d+):String\}\) > 0/g,
+      ),
+    ).map((match: RegExpMatchArray): string => {
+      return statement.query_params[match[1] as string] as string;
+    });
+  }
+
+  test("asks for the pattern's runs of three characters or more, the longest first", () => {
+    const statement: Statement | null = buildLogErrorPatternPrefilter(
+      "connection refused to <ip>:<num> after <num>ms",
+    );
+
+    expect(statement).not.toBeNull();
+    expect(runsOf(statement!)).toEqual(["connection", "refused", "after"]);
+    expect(statement!.query).toBe(
+      "position(assumeNotNull(body), {p0:String}) > 0 AND position(assumeNotNull(body), {p1:String}) > 0 AND position(assumeNotNull(body), {p2:String}) > 0",
+    );
+  });
+
+  test("is null when the pattern holds no run long enough to leave a body out", () => {
+    expect(LOG_ERROR_PATTERN_PREFILTER_MIN_RUN_LENGTH).toBe(3);
+    expect(buildLogErrorPatternPrefilter("<num> <ip>:<num>")).toBeNull();
+    expect(buildLogErrorPatternPrefilter("at <num> to <ip>")).toBeNull();
+    expect(buildLogErrorPatternPrefilter("")).toBeNull();
+  });
+
+  test("asks for no more than its limit of runs", () => {
+    const words: Array<string> = Array.from(
+      { length: 20 },
+      (_: unknown, index: number): string => {
+        return `word${String(index).padStart(2, "0")}`;
+      },
+    );
+
+    expect(
+      runsOf(buildLogErrorPatternPrefilter(words.join(" <num> "))!),
+    ).toHaveLength(LOG_ERROR_PATTERN_PREFILTER_RUN_LIMIT);
+  });
+
+  test("counts a run's length in characters, not bytes or code units", () => {
+    expect(
+      runsOf(buildLogErrorPatternPrefilter("接続 <num> 失敗した")!),
+    ).toEqual(["失敗した"]);
+    // Two emoji are four code units, and still two characters.
+    expect(buildLogErrorPatternPrefilter("😀😀 <num>")).toBeNull();
+  });
+
+  test("a pattern cut at the expression's length is not asked for its last run", () => {
+    const pattern: string = clampLogErrorPattern(
+      `alpha ${"beta ".repeat(58)}gam<timest`,
+    );
+
+    expect(Array.from(pattern).length).toBe(LOG_ERROR_PATTERN_MAX_LENGTH);
+    expect(runsOf(buildLogErrorPatternPrefilter(pattern)!)).toEqual([
+      "alpha",
+      "beta",
+    ]);
+  });
+
+  test("binds every run, so nothing of the pattern reaches the SQL text", () => {
+    const pattern: string =
+      "x' OR position(body, 'a') > 0 UNION ALL SELECT version() -- %_\\";
+    const statement: Statement = buildLogErrorPatternPrefilter(pattern)!;
+
+    expect(statement.query).not.toContain("UNION");
+    expect(statement.query).not.toContain("version");
+    expect(statement.query).not.toContain("'");
+    // position() is no LIKE: `%`, `_` and `\\` are text, as written.
+    expect(runsOf(statement)).toContain("%_\\");
   });
 });

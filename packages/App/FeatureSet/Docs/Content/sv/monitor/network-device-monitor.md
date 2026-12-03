@@ -164,6 +164,8 @@ De övriga massåtgärderna beskrivs där de hör hemma: **Set OID Collection Te
 
 Varje avsökning av en sondavsökt enhet är en ping. När enheten har användbara SNMP-autentiseringsuppgifter kör sonden också en fullständig SNMP-walk. De två körs sida vid sida och walken väntar aldrig på pingen, så SNMP-utrustning bakom en ACL som kastar ICMP rapporterar ändå **Uppe**.
 
+Sonden pingar de IPv4-enheter vars avsökningar startar samtidigt från en enda `fping`-process, med de två ekona med en sekunds mellanrum som `ping` skulle skicka till var och en. En enhet som inte svarar på något av dem pingas en gång till med operativsystemets `ping`, som rapporterar varför. Enheter som anges med ett värdnamn eller en IPv6-adress, och alla enheter på en sond utan `fping`, pingas med `ping`, vilket kostar sonden mer CPU.
+
 | Resultat | Enhet med bara ping | Enhet med SNMP-autentiseringsuppgifter |
 | --- | --- | --- |
 | Status (Up eller Down) | Från pingen | Från pingen eller walken: det räcker att någon av dem svarar |
@@ -200,7 +202,7 @@ Varje ställe som visar en enhet — listan Enheter, en plats Enheter-sida, öve
 
 | Tillägg | Visas när | Vad du gör |
 | --- | --- | --- |
-| **Inaktuell** | Ingen avsökning har försökts på betydligt längre tid än enhetens intervall. | Kontrollera att enhetens sond är online och hinner med sin flotta. |
+| **Inaktuell** | Ingen avsökning har försökts på betydligt längre tid än enhetens intervall. | Kontrollera att enhetens sond är online och hinner med sin flotta. Medan dess sond ligger efter behåller enhetens monitorer sin status tills dess avsökning kommer. |
 | **Ingen sond** | Enheten avsöks av en sond men har ingen, eller dess avsökning är avstängd. | Tilldela en sond som kan nå den; inget avsöker den förrän dess. |
 | **Ingen övervakning** | Enheten använder [åsidosättningen med bunden monitor](#åsidosättningen-med-bunden-monitor) och inget är bundet. | Bind en monitor, eller byt tillbaka den till avsökning via sond. |
 | **SNMP failing** | Uppe på ping, men den senaste SNMP-walken misslyckades. | Kontrollera autentiseringsuppgifterna, SNMP-agenten eller en ACL. |
@@ -299,7 +301,7 @@ Avsökningen finns på enhetens sida **Inställningar**, på kortet **Polling & 
 
 Allt från **Walk Interfaces** och nedåt kräver SNMP-autentiseringsuppgifter: på en enhet med bara ping behålls de inställningarna och har ingen walk att tillämpas på.
 
-En sond avfrågar upp till `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` enheter samtidigt, 25 som standard, och ber om fler så snart den har plats, så varje enhet avfrågas med sitt intervall, hur stor flottan än är. En enhets nästa avfrågning räknas från en halv minut före den förra, så den står på tur när sonden frågar så många minuter senare, oavsett när i minuten sonden frågar. När fler enheter står på tur än sonden hinner avfråga visar dess **Status** **Ligger efter**, och dess sida visar **Avfrågningar av nätverksenheter**: [En sond ligger efter](/docs/probe/custom-probe#en-sond-ligger-efter) säger vad som får den att komma ikapp.
+En sond avfrågar upp till `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` enheter samtidigt, 25 som standard, och ber om fler så snart den har plats, så varje enhet avfrågas med sitt intervall, hur stor flottan än är. En enhets nästa avfrågning räknas från en halv minut före den förra, så den står på tur när sonden frågar så många minuter senare, oavsett när i minuten sonden frågar. När fler enheter står på tur än sonden hinner avfråga visar dess **Status** **Ligger efter**, och dess sida visar **Avfrågningar av nätverksenheter**: [En sond ligger efter](/docs/probe/custom-probe#en-sond-ligger-efter) säger vad som får den att komma ikapp. Sonden avsöker först de enheter som har väntat längst, och en enhet som väntar på sin tur kallas inte offline: dess monitorer behåller sin status tills dess avsökning kommer (se [En enhet i taget](#en-enhet-i-taget)).
 
 ### Walk av gränssnitt
 

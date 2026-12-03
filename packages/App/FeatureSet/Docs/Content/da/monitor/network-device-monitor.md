@@ -164,6 +164,8 @@ De øvrige massehandlinger beskrives der, hvor de hører til: **Set OID Collecti
 
 Hver polling af en sonde-pollet enhed er et ping. Når enheden har brugbare SNMP-loginoplysninger, kører sonden også et fuldt SNMP-walk. De to kører side om side, og walket venter aldrig på pinget, så SNMP-udstyr bag en ACL, der smider ICMP væk, stadig rapporterer **Oppe**.
 
+Sonden pinger de IPv4-enheder, hvis pollinger starter samtidig, fra én `fping`-proces med de to ekkoer med et sekunds mellemrum, som `ping` ville sende hver af dem. En enhed, der ikke svarer på nogen af dem, pinges igen med operativsystemets `ping`, som rapporterer hvorfor. Enheder angivet med et værtsnavn eller en IPv6-adresse og alle enheder på en sonde uden `fping` pinges med `ping`, hvilket koster sonden mere CPU.
+
 | Resultat | Enhed kun med ping | Enhed med SNMP-loginoplysninger |
 | --- | --- | --- |
 | Status (Up eller Down) | Fra pinget | Fra pinget eller walket: det er nok, at én af dem svarer |
@@ -200,7 +202,7 @@ Hvert sted, der viser en enhed — listen Enheder, en lokations Enheder-side, ov
 
 | Tilføjelse | Vises når | Hvad du gør |
 | --- | --- | --- |
-| **Forældet** | Der er ikke forsøgt nogen polling i et godt stykke længere end enhedens interval. | Kontrollér, at enhedens sonde er online og følger med sin flåde. |
+| **Forældet** | Der er ikke forsøgt nogen polling i et godt stykke længere end enhedens interval. | Kontrollér, at enhedens sonde er online og følger med sin flåde. Mens dens sonde er bagud, beholder enhedens monitorer deres status, indtil dens polling kommer. |
 | **Ingen sonde** | Enheden polles af en sonde, men har ingen, eller dens polling er slået fra. | Tildel en sonde, der kan nå den; indtil da poller intet den. |
 | **Ingen monitor** | Enheden bruger [tilsidesættelsen med bundet monitor](#tilsidesættelsen-med-bundet-monitor), og intet er bundet. | Bind en monitor, eller skift den tilbage til polling med sonde. |
 | **SNMP failing** | Oppe på ping, men det seneste SNMP-walk fejlede. | Kontrollér loginoplysningerne, SNMP-agenten eller en ACL. |
@@ -299,7 +301,7 @@ Polling ligger på enhedens side **Indstillinger**, på kortet **Polling & Data 
 
 Alt fra **Walk Interfaces** og ned kræver SNMP-loginoplysninger: på en enhed kun med ping bevares de indstillinger og har intet walk at gælde for.
 
-En sonde poller op til `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` enheder ad gangen, 25 som standard, og beder om flere, så snart den har plads, så hver enhed polles med sit interval, uanset hvor stor flåden er. En enheds næste polling regnes fra et halvt minut før den forrige, så den står for tur, når sonden spørger det antal minutter senere, uanset hvornår i minuttet sonden spørger. Når flere enheder står for tur, end sonden kan polle, viser dens **Status** **Bagud**, og dens side viser **Polling af netværksenheder**: [En sonde er bagud](/docs/probe/custom-probe#en-sonde-er-bagud) fortæller, hvad der får den til at indhente det.
+En sonde poller op til `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` enheder ad gangen, 25 som standard, og beder om flere, så snart den har plads, så hver enhed polles med sit interval, uanset hvor stor flåden er. En enheds næste polling regnes fra et halvt minut før den forrige, så den står for tur, når sonden spørger det antal minutter senere, uanset hvornår i minuttet sonden spørger. Når flere enheder står for tur, end sonden kan polle, viser dens **Status** **Bagud**, og dens side viser **Polling af netværksenheder**: [En sonde er bagud](/docs/probe/custom-probe#en-sonde-er-bagud) fortæller, hvad der får den til at indhente det. Sonden poller de enheder, der har ventet længst, først, og en enhed, der venter på sin tur, kaldes ikke offline: dens monitorer beholder deres status, indtil dens polling kommer (se [Én enhed ad gangen](#én-enhed-ad-gangen)).
 
 ### Walk af interfaces
 

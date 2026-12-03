@@ -8,7 +8,13 @@ import NetworkDeviceProbeBehindNotice, {
   PROBE_BEHIND_NOTICE_TTL_SECONDS,
 } from "../../../../Server/Utils/Monitor/NetworkDeviceProbeBehindNotice";
 import { StalePollProbe } from "../../../../Server/Utils/Monitor/NetworkDeviceStalePoll";
+import ProbeDevicePollCapacityReader from "../../../../Server/Utils/Probe/ProbeDevicePollCapacityReader";
 import ObjectID from "../../../../Types/ObjectID";
+import {
+  ProbeDevicePollCapacity,
+  ProbeDevicePollCapacityVerdict,
+  UNKNOWN_DEVICE_POLL_CAPACITY,
+} from "../../../../Types/Probe/ProbeDevicePollCapacity";
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
 
 /*
@@ -87,6 +93,7 @@ let redis: FakeRedis;
 let told: Array<Told>;
 let notify: jest.SpyInstance;
 let loggedErrors: jest.SpyInstance;
+let readCapacity: jest.SpyInstance;
 
 beforeEach(() => {
   redis = new FakeRedis();
@@ -104,6 +111,10 @@ beforeEach(() => {
   loggedErrors = jest.spyOn(logger, "error").mockImplementation(() => {
     return undefined;
   });
+  // What it needs to keep up: not known, unless a test says.
+  readCapacity = jest
+    .spyOn(ProbeDevicePollCapacityReader, "read")
+    .mockResolvedValue(null);
   jest.spyOn(logger, "debug").mockImplementation(() => {
     return undefined;
   });
@@ -335,5 +346,87 @@ describe("telling a probe's owners its devices wait for it", () => {
     ).toBe(
       `network-device-probe-behind-told:${PROBE_ID.toString()}:${minutesAgo(30).toISOString()}`,
     );
+  });
+});
+
+/*
+ * #11880: the notice says what the probe needs to keep up when OneUptime
+ * can tell - how many devices it polls a minute, how many it needs to, and
+ * what to set on how many copies (ProbeDevicePollCapacityReader) - read
+ * only for a spell it tells of.
+ */
+describe("what the probe needs to keep up", () => {
+  const needsMore: ProbeDevicePollCapacity = {
+    verdict: ProbeDevicePollCapacityVerdict.NeedsMore,
+    deviceCount: 6000,
+    pollsDuePerMinute: 1200,
+    pollsPerMinute: 6000 / 31,
+    suggestedCopies: 5,
+    suggestedPollsAtOnceEach: 195,
+  };
+
+  test("is told with the spell, read for its probe", async () => {
+    readCapacity.mockResolvedValue(needsMore);
+    const probe: StalePollProbe = behindProbe();
+
+    await NetworkDeviceProbeBehindNotice.tellOnce({
+      probeId: PROBE_ID,
+      probe: probe,
+      waitingDeviceCount: 37,
+    });
+
+    expect(told[0]!.devicePollsBehind?.capacity).toEqual(needsMore);
+    expect(readCapacity).toHaveBeenCalledTimes(1);
+    expect(readCapacity.mock.calls[0]![0]).toEqual({
+      probeId: PROBE_ID,
+      probe: probe,
+      now: expect.any(Date),
+    });
+  });
+
+  test("a probe catching up is told so", async () => {
+    const catchingUp: ProbeDevicePollCapacity = {
+      ...needsMore,
+      verdict: ProbeDevicePollCapacityVerdict.CatchingUp,
+      pollsPerMinute: 1500,
+      suggestedCopies: null,
+      suggestedPollsAtOnceEach: null,
+    };
+    readCapacity.mockResolvedValue(catchingUp);
+
+    await NetworkDeviceProbeBehindNotice.tellOnce({
+      probeId: PROBE_ID,
+      probe: behindProbe(),
+      waitingDeviceCount: 3,
+    });
+
+    expect(told[0]!.devicePollsBehind?.capacity).toEqual(catchingUp);
+  });
+
+  test("nothing of it when OneUptime cannot tell", async () => {
+    readCapacity.mockResolvedValue({ ...UNKNOWN_DEVICE_POLL_CAPACITY });
+
+    await NetworkDeviceProbeBehindNotice.tellOnce({
+      probeId: PROBE_ID,
+      probe: behindProbe(),
+      waitingDeviceCount: 3,
+    });
+
+    expect(told[0]!.devicePollsBehind?.capacity).toBeUndefined();
+  });
+
+  test("read only for a spell it tells of: a run that tells nobody reads nothing", async () => {
+    readCapacity.mockResolvedValue(needsMore);
+
+    for (let run: number = 0; run < 4; run++) {
+      await NetworkDeviceProbeBehindNotice.tellOnce({
+        probeId: PROBE_ID,
+        probe: behindProbe(),
+        waitingDeviceCount: 3,
+      });
+    }
+
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(readCapacity).toHaveBeenCalledTimes(1);
   });
 });

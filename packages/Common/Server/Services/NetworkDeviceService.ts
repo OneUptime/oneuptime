@@ -4325,6 +4325,60 @@ export class Service extends ProjectReferencesService<Model> {
   }
 
   /*
+   * How many devices this probe polls, by claimDevicesForPolling's own rule
+   * (getPollableSql), and how many polls they ask for a minute, each polled
+   * on time: a device polled every 5 minutes asks for a fifth of one, by the
+   * claim's own reading of its interval (NULL and 0 are 5 minutes, anything
+   * under a minute is a minute). What a behind probe's page sizes it by
+   * (ProbeDevicePollCapacity, #11880). Reads; locks nothing.
+   */
+  @CaptureSpan()
+  public async getDevicePollDemand(data: {
+    probeId: ObjectID;
+  }): Promise<{ deviceCount: number; pollsDuePerMinute: number }> {
+    const demandQuery: string = `
+      SELECT
+        COUNT(*)::int AS "deviceCount",
+        COALESCE(
+          SUM(1.0 / GREATEST(COALESCE(NULLIF(nd."pollingIntervalInMinutes", 0), 5), 1)),
+          0
+        )::float8 AS "pollsDuePerMinute"
+      FROM "NetworkDevice" nd
+      INNER JOIN "Project" p ON nd."projectId" = p."_id"
+      INNER JOIN "Probe" pr ON nd."probeId" = pr."_id"
+      WHERE nd."probeId" = $1
+        AND ${Service.getPollableSql("$2")}
+    `;
+
+    const rows: unknown = await this.getRepository().manager.query(
+      demandQuery,
+      [
+        data.probeId.toString(),
+        SubscriptionStatusUtil.getActiveSubscriptionStatuses(),
+      ],
+    );
+
+    const row: { deviceCount?: unknown; pollsDuePerMinute?: unknown } =
+      (Array.isArray(rows)
+        ? (rows[0] as
+            | { deviceCount?: unknown; pollsDuePerMinute?: unknown }
+            | undefined)
+        : undefined) || {};
+
+    const deviceCount: number = Number(row.deviceCount);
+    const pollsDuePerMinute: number = Number(row.pollsDuePerMinute);
+
+    return {
+      deviceCount:
+        Number.isFinite(deviceCount) && deviceCount > 0 ? deviceCount : 0,
+      pollsDuePerMinute:
+        Number.isFinite(pollsDuePerMinute) && pollsDuePerMinute > 0
+          ? pollsDuePerMinute
+          : 0,
+    };
+  }
+
+  /*
    * When the first device this probe may poll comes due after `after`, by
    * claimDevicesForPolling's own rule (getPollableSql); null when none of
    * the next ones read may be (Utils/Probe/ClaimNextDue). Read after a

@@ -46,8 +46,16 @@ export const DOCS_STATIC_IMMUTABLE_CACHE_CONTROL: string =
 export const DOCS_STATIC_PICTURE_CACHE_CONTROL: string =
   "public, max-age=86400";
 
-// The folders whose files the pages link by their content.
-const VERSIONED_FOLDERS: ReadonlyArray<string> = ["css", "fonts", "images"];
+/*
+ * The folders whose files the pages link by their content: the page's
+ * scripts among them (js/, #12600).
+ */
+const VERSIONED_FOLDERS: ReadonlyArray<string> = [
+  "css",
+  "fonts",
+  "images",
+  "js",
+];
 
 // The folder of pictures kept a day at their plain address.
 const PICTURE_FOLDER: string = "images";

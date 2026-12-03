@@ -3,7 +3,12 @@ import ProbeService from "../../Services/ProbeService";
 import OneUptimeDate from "../../../Types/Date";
 import ObjectID from "../../../Types/ObjectID";
 import ProbeBehindUtil from "../../../Types/Probe/ProbeBehind";
+import {
+  ProbeDevicePollCapacity,
+  ProbeDevicePollCapacityVerdict,
+} from "../../../Types/Probe/ProbeDevicePollCapacity";
 import logger from "../Logger";
+import ProbeDevicePollCapacityReader from "../Probe/ProbeDevicePollCapacityReader";
 import NetworkDeviceStalePoll, {
   StalePollProbe,
 } from "./NetworkDeviceStalePoll";
@@ -23,9 +28,12 @@ import NetworkDeviceStalePoll, {
  * probe (NetworkDeviceMonitor:CheckStalePolls), the probe's owners - or the
  * project's owners when it has none - are told, under "Probe status
  * changed": "[Probe Behind] <probe>", how far behind it is, how many of its
- * devices wait, and that its page says what lets it catch up
- * (ProbeService.notifyOwnersOnStatusChange). A global probe's are not:
- * master admins are told of those (GlobalProbesBehind, ServerAlerts).
+ * devices wait, how many it polls a minute against how many it needs to and
+ * what to set to keep up, when OneUptime can tell
+ * (ProbeDevicePollCapacityReader, #11880), and that its page says what lets
+ * it catch up (ProbeService.notifyOwnersOnStatusChange). A global probe's
+ * are not: master admins are told of those (GlobalProbesBehind,
+ * ServerAlerts).
  *
  * A spell is named by when the probe fell behind
  * (ProbeBehindUtil.getDevicePollsBehindSince, which Probe:UpdateBehind keeps
@@ -100,6 +108,14 @@ export default class NetworkDeviceProbeBehindNotice {
       data.probe,
     );
 
+    // What it needs to keep up, when OneUptime can tell. Never throws.
+    const capacity: ProbeDevicePollCapacity | null =
+      await ProbeDevicePollCapacityReader.read({
+        probeId: data.probeId,
+        probe: data.probe,
+        now: OneUptimeDate.getCurrentDate(),
+      });
+
     try {
       await ProbeService.notifyOwnersOnStatusChange({
         probeId: data.probeId,
@@ -110,6 +126,11 @@ export default class NetworkDeviceProbeBehindNotice {
               ? undefined
               : NetworkDeviceStalePoll.describeBehindBy(behindByMs),
           waitingDeviceCount: data.waitingDeviceCount,
+          capacity:
+            capacity &&
+            capacity.verdict !== ProbeDevicePollCapacityVerdict.Unknown
+              ? capacity
+              : undefined,
         },
       });
     } catch (err) {

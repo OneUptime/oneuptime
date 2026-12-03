@@ -323,6 +323,54 @@ export function getUsageUpsertParameters(
   ];
 }
 
+// The most tables a run's read notes read, and write, in one statement (NOTE_READS_SQL).
+export const NOTE_READS_PAGE_SIZE: number = 500;
+
+// One table's last read as a run notes it: what noteObservedRead worked out.
+export interface NotedRead {
+  dataAssetId: string;
+  lastReadAt: Date | null;
+  unreadSince: Date | null;
+}
+
+/*
+ * The last reads a run saw of a page of tables, written in one statement
+ * (#12578). Each table's lastReadAt and unreadSince are as noteObservedRead
+ * worked them out, and only the tables whose values it changed are sent.
+ * One UPDATE a table made the run that noted 2,000 tables' reads, once an
+ * hour, 2,000 statements; this makes it four. As each table's write did
+ * (updateColumnsByIdWithoutHooks), updatedAt moves and version does not.
+ * The tables belong to the project; it is checked all the same.
+ */
+export const NOTE_READS_SQL: string = `UPDATE "DataAsset" AS "asset"
+SET "lastReadAt" = "noted"."lastReadAt",
+  "unreadSince" = "noted"."unreadSince",
+  "updatedAt" = CURRENT_TIMESTAMP
+FROM unnest($2::uuid[], $3::timestamptz[], $4::timestamptz[])
+  AS "noted"("dataAssetId", "lastReadAt", "unreadSince")
+WHERE "asset"."_id" = "noted"."dataAssetId"
+  AND "asset"."projectId" = $1
+  AND "asset"."deletedAt" IS NULL`;
+
+// NOTE_READS_SQL's parameters for these reads: the project, then a list a column.
+export function getNoteReadsParameters(
+  projectId: ObjectID,
+  reads: Array<NotedRead>,
+): Array<unknown> {
+  return [
+    projectId.toString(),
+    reads.map((read: NotedRead): string => {
+      return read.dataAssetId;
+    }),
+    reads.map((read: NotedRead): string | null => {
+      return read.lastReadAt ? read.lastReadAt.toISOString() : null;
+    }),
+    reads.map((read: NotedRead): string | null => {
+      return read.unreadSince ? read.unreadSince.toISOString() : null;
+    }),
+  ];
+}
+
 // Adds one span group's match to the drafts, one per table, service and way.
 export function addUsageMatch(data: {
   drafts: Map<string, UsageDraft>;
@@ -1064,6 +1112,8 @@ export default class TableUsageDiscovery {
   /*
    * A table a service was seen reading was read then: its last read moves
    * up, so a table only spans read is never called unused (DataAssetReads).
+   * A page of tables is read, and the ones whose last read moved are
+   * written, in one statement each (NOTE_READS_SQL).
    */
   private static async noteReads(
     projectId: ObjectID,
@@ -1085,17 +1135,23 @@ export default class TableUsageDiscovery {
 
     const ids: Array<string> = Array.from(lastReads.keys());
 
-    for (let start: number = 0; start < ids.length; start += 500) {
+    for (
+      let start: number = 0;
+      start < ids.length;
+      start += NOTE_READS_PAGE_SIZE
+    ) {
       const assets: Array<DataAsset> = await DataAssetService.findBy({
         query: {
           projectId,
-          _id: QueryHelper.any(ids.slice(start, start + 500)),
+          _id: QueryHelper.any(ids.slice(start, start + NOTE_READS_PAGE_SIZE)),
         },
         select: { _id: true, lastReadAt: true, unreadSince: true },
-        limit: 500,
+        limit: NOTE_READS_PAGE_SIZE,
         skip: 0,
         props: { isRoot: true },
       });
+
+      const noted: Array<NotedRead> = [];
 
       for (const asset of assets) {
         const tracking: DataAssetReadTracking = noteObservedRead(
@@ -1112,14 +1168,19 @@ export default class TableUsageDiscovery {
         );
 
         if (tracking.isChanged) {
-          await DataAssetService.updateColumnsByIdWithoutHooks({
-            id: asset.id!,
-            data: {
-              lastReadAt: tracking.state.lastReadAt,
-              unreadSince: tracking.state.unreadSince,
-            } as never,
+          noted.push({
+            dataAssetId: asset.id!.toString(),
+            lastReadAt: tracking.state.lastReadAt,
+            unreadSince: tracking.state.unreadSince,
           });
         }
+      }
+
+      if (noted.length > 0) {
+        await DataAssetService.getRepository().manager.query(
+          NOTE_READS_SQL,
+          getNoteReadsParameters(projectId, noted),
+        );
       }
     }
   }

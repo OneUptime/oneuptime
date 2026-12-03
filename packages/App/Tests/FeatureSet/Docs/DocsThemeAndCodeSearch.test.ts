@@ -17,9 +17,10 @@ const DOCS_HEAD_PATH: string = path.join(
   __dirname,
   "../../../FeatureSet/Docs/Views/Partials/Head.ejs",
 );
+// The page script every docs page links (#12600).
 const DOCS_SCRIPTS_PATH: string = path.join(
   __dirname,
-  "../../../FeatureSet/Docs/Views/Partials/Scripts.ejs",
+  "../../../FeatureSet/Docs/Static/js/docs.js",
 );
 
 /*

@@ -265,6 +265,8 @@ Der Eintrag im Seitenmenü trägt ein rotes Zähler-Badge mit derselben Abfrage,
 
 Die praktische Folge: Ein eigener Status, den Sie über dem behobenen Status anlegen, hält Vorfälle in dieser Liste – „Mitigated“ heißt nicht „erledigt“ –, und einer, den Sie danach platzieren, nimmt sie heraus, wie der behobene Status selbst. Warnungen und Episoden folgen derselben Regel mit ihren eigenen Status, und die Zähler im Seitenmenü, Erinnerungen, Statusseiten und die mobile App lesen sie alle.
 
+**Alle Projekte**, oben in dieser Liste, wenn Sie zu mehr als einem Projekt gehören, öffnet sie für alle Projekte, zu denen Sie gehören, auf einmal, mit dem Projekt jedes Vorfalls daneben. Die Benachrichtigungsglocke und **Aktive Vorfälle** in der Befehlspalette öffnen sie ebenfalls. Die Vorfälle jedes Projekts folgen dessen eigenen Status, jeder Vorfall öffnet sich in seinem eigenen Projekt, und Sie sehen, was Sie in diesem Projekt sehen könnten: nichts aus einem Projekt, in dem Ihre Rolle keine Vorfälle lesen darf oder das Single Sign-On verlangt, bis Sie sich damit anmelden, und einen privaten Vorfall nur, wenn er Ihnen oder einem Ihrer Teams gehört. **Nicht bestätigt** beschränkt die Liste auf die Vorfälle, die noch im Erstellungsstatus ihres Projekts sind. Genau diese zählt die Glocke, und sie öffnet die Liste mit dieser Ansicht.
+
 ## Statusseiten-Abonnenten über einen Statuswechsel informieren
 
 Ein Statuswechsel kann Ihre Statusseiten-Abonnenten benachrichtigen, durchläuft dabei aber mehrere Hürden. Wer sie versteht, erspart sich viel „Warum wurde niemand benachrichtigt?“-Fehlersuche.

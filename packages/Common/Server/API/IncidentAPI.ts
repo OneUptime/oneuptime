@@ -9,7 +9,10 @@ import IncidentService, {
 import UserMiddleware from "../Middleware/UserAuthorization";
 import Response from "../Utils/Response";
 import FileOwnership from "../Utils/File/FileOwnership";
-import BaseAPI from "./BaseAPI";
+import BaseAPI, { ListReadOptions } from "./BaseAPI";
+import ActiveIncidentsQuery from "../Utils/Incident/ActiveIncidentsQuery";
+import Query from "../Types/Database/Query";
+import BaseModel from "../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import {
   ExpressRequest,
   ExpressResponse,
@@ -45,6 +48,23 @@ import ServerProductRoutes from "../Utils/ServerProducts/ServerProductRoutes";
 import ProductKey from "../../Types/Product/ProductKey";
 import RecordAccessRoute from "./RecordAccessRoute";
 import { RecordAccessKind } from "../../Types/RecordAccess/RecordAccess";
+
+/*
+ * A read of the incidents that are not resolved yet (ActiveIncidentsQuery):
+ * the caller's own list or count, kept to the states each project counts
+ * as not resolved.
+ */
+export const ACTIVE_INCIDENTS_READ: ListReadOptions = {
+  narrowQuery: async (data: {
+    query: Query<BaseModel>;
+    props: DatabaseCommonInteractionProps;
+  }): Promise<Query<BaseModel>> => {
+    return (await ActiveIncidentsQuery.narrowToActive({
+      query: data.query as Query<Incident>,
+      props: data.props,
+    })) as Query<BaseModel>;
+  },
+};
 
 export default class IncidentAPI extends BaseAPI<
   Incident,
@@ -116,6 +136,41 @@ export default class IncidentAPI extends BaseAPI<
       async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
         try {
           await this.getSubscriberAudience(req, res);
+        } catch (err) {
+          next(err);
+        }
+      },
+    );
+
+    /*
+     * The incidents that are not resolved yet - in the project the request
+     * is for, or in every project the caller belongs to with the
+     * is-multi-tenant-query header - as a list and as a count: read exactly
+     * as get-list and count read, each project by the caller's own
+     * permissions there, and kept to the states each project counts as not
+     * resolved (ActiveIncidentsQuery). The Dashboard's Active Incidents
+     * across projects lists them (#12604).
+     */
+    this.router.post(
+      `${new this.entityType().getCrudApiPath()?.toString()}/active/get-list`,
+      UserMiddleware.getUserMiddleware,
+      UserMiddleware.requireUserAuthentication,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          await this.getList(req, res, ACTIVE_INCIDENTS_READ);
+        } catch (err) {
+          next(err);
+        }
+      },
+    );
+
+    this.router.post(
+      `${new this.entityType().getCrudApiPath()?.toString()}/active/count`,
+      UserMiddleware.getUserMiddleware,
+      UserMiddleware.requireUserAuthentication,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          await this.count(req, res, ACTIVE_INCIDENTS_READ);
         } catch (err) {
           next(err);
         }

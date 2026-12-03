@@ -164,6 +164,8 @@ Die übrigen Massenaktionen werden dort beschrieben, wo sie hingehören: **OID-S
 
 Jede Abfrage eines sondenabgefragten Geräts ist ein Ping. Wenn das Gerät brauchbare SNMP-Anmeldedaten hat, führt die Sonde zusätzlich einen vollständigen SNMP-Walk aus. Beide laufen nebeneinander, und der Walk wartet nie auf den Ping, sodass SNMP-Geräte hinter einer ACL, die ICMP verwirft, trotzdem **Up** melden.
 
+Die Sonde pingt die IPv4-Geräte, deren Abfragen gleichzeitig beginnen, aus einem einzigen `fping`-Prozess, mit den zwei Echos im Abstand von einer Sekunde, die `ping` jedem von ihnen schicken würde. Ein Gerät, das auf keines antwortet, wird noch einmal mit dem `ping` des Betriebssystems gepingt, das den Grund meldet. Geräte, die über einen Hostnamen oder eine IPv6-Adresse angegeben sind, und alle Geräte auf einer Sonde ohne `fping` werden mit `ping` gepingt, was die Sonde mehr CPU kostet.
+
 | Ergebnis | Nur angepingtes Gerät | Gerät mit SNMP-Anmeldedaten |
 | --- | --- | --- |
 | Status (Up oder Ausgefallen) | Aus dem Ping | Aus dem Ping oder dem Walk: Es genügt, wenn einer antwortet |
@@ -200,7 +202,7 @@ Jede Stelle, die ein Gerät zeigt — die Geräteliste, die Geräte-Seite eines 
 
 | Zusatz | Erscheint, wenn | Was zu tun ist |
 | --- | --- | --- |
-| **Veraltet** | Seit deutlich mehr als dem Intervall des Geräts keine Abfrage versucht wurde. | Prüfen Sie, ob die Sonde des Geräts online ist und mit ihrer Flotte Schritt hält. |
+| **Veraltet** | Seit deutlich mehr als dem Intervall des Geräts keine Abfrage versucht wurde. | Prüfen Sie, ob die Sonde des Geräts online ist und mit ihrer Flotte Schritt hält. Solange seine Sonde im Rückstand ist, behalten die Monitore des Geräts ihren Status, bis seine Abfrage kommt. |
 | **Keine Sonde** | Das Gerät wird von einer Sonde abgefragt, hat aber keine, oder seine Abfrage ist aus. | Weisen Sie eine Sonde zu, die es erreicht; bis dahin fragt nichts es ab. |
 | **Kein Monitor** | Das Gerät nutzt die [Überschreibung mit gebundenem Monitor](#die-überschreibung-mit-gebundenem-monitor), und nichts ist gebunden. | Binden Sie einen Monitor oder stellen Sie es wieder auf Sondenabfrage um. |
 | **SNMP schlägt fehl** | Per Ping erreichbar, aber der letzte SNMP-Walk ist fehlgeschlagen. | Prüfen Sie die Anmeldedaten, den SNMP-Agenten oder eine ACL. |
@@ -299,7 +301,7 @@ Die Abfrage befindet sich auf der **Einstellungen**-Seite des Geräts, in der Ka
 
 Alles ab **Schnittstellen abfragen** abwärts braucht SNMP-Anmeldedaten: Auf einem nur angepingten Gerät bleiben diese Einstellungen gespeichert und haben keinen Walk, auf den sie wirken.
 
-Eine Sonde fragt bis zu `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` Geräte gleichzeitig ab, standardmäßig 25, und fragt nach weiteren, sobald sie Platz hat, sodass jedes Gerät in seinem Intervall abgefragt wird, wie groß der Bestand auch ist. Die nächste Abfrage eines Geräts zählt ab einer halben Minute vor der letzten, sodass es fällig ist, wenn die Sonde so viele Minuten später fragt, zu welchem Zeitpunkt der Minute sie auch fragt. Wenn mehr Geräte fällig sind, als die Sonde abfragen kann, zeigt ihr **Status** **Im Rückstand**, und ihre Seite zeigt **Netzwerkgeräte-Abfragen**: [Eine Sonde ist im Rückstand](/docs/probe/custom-probe#eine-sonde-ist-im-rückstand) sagt, wie sie aufholt.
+Eine Sonde fragt bis zu `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` Geräte gleichzeitig ab, standardmäßig 25, und fragt nach weiteren, sobald sie Platz hat, sodass jedes Gerät in seinem Intervall abgefragt wird, wie groß der Bestand auch ist. Die nächste Abfrage eines Geräts zählt ab einer halben Minute vor der letzten, sodass es fällig ist, wenn die Sonde so viele Minuten später fragt, zu welchem Zeitpunkt der Minute sie auch fragt. Wenn mehr Geräte fällig sind, als die Sonde abfragen kann, zeigt ihr **Status** **Im Rückstand**, und ihre Seite zeigt **Netzwerkgeräte-Abfragen**: [Eine Sonde ist im Rückstand](/docs/probe/custom-probe#eine-sonde-ist-im-rückstand) sagt, wie sie aufholt. Die Sonde fragt die Geräte, die am längsten gewartet haben, zuerst ab, und ein Gerät, das auf seine Reihe wartet, gilt nicht als offline: Seine Monitore behalten ihren Status, bis seine Abfrage kommt (siehe [Ein Gerät nach dem anderen](#ein-gerät-nach-dem-anderen)).
 
 ### Schnittstellen abfragen
 

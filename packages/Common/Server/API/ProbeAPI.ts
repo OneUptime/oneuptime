@@ -33,6 +33,15 @@ import ProbeWorkRefusalsUtil, {
 } from "../../Types/Probe/ProbeWorkRefusals";
 import OneUptimeDate from "../../Types/Date";
 import ProbeSchedulingFleetMetrics from "../Utils/Probe/ProbeSchedulingFleetMetrics";
+import ProbeDevicePollCapacityReader from "../Utils/Probe/ProbeDevicePollCapacityReader";
+import ProbeDevicePollCapacityUtil, {
+  ProbeDevicePollCapacity,
+  UNKNOWN_DEVICE_POLL_CAPACITY,
+} from "../../Types/Probe/ProbeDevicePollCapacity";
+import NetworkDevice from "../../Models/DatabaseModels/NetworkDevice";
+import ObjectID from "../../Types/ObjectID";
+import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
+import CommonAPI from "./CommonAPI";
 
 // What a caller that asks for no fields in particular gets back.
 const DEFAULT_GLOBAL_PROBE_SELECT: Select<Probe> = {
@@ -86,6 +95,12 @@ const GLOBAL_PROBE_SELECT_ONLY_FIELDS: Array<string> = ["snmpTrapReceiver"];
 
 // Where a probe's page asks whether OneUptime hands the probes their work.
 export const PROBE_WORK_STATUS_ROUTE: string = "/work-status";
+
+/*
+ * Where a probe's page asks, after the probe's id, what the probe needs to
+ * keep up with its network devices.
+ */
+export const PROBE_DEVICE_POLL_CAPACITY_ROUTE: string = "/device-poll-capacity";
 
 export default class ProbeAPI extends BaseAPI<Probe, ProbeServiceType> {
   public constructor() {
@@ -208,6 +223,85 @@ export default class ProbeAPI extends BaseAPI<Probe, ProbeServiceType> {
             isKnown: status.isKnown,
             refusedSince: status.refusedSince,
           });
+        } catch (err) {
+          next(err);
+        }
+      },
+    );
+
+    /*
+     * What a probe behind on its network devices needs to keep up (#11880):
+     * how many devices it polls a minute, how many polls they ask for, and
+     * what to set PROBE_NETWORK_DEVICE_POLL_CONCURRENCY to on how many
+     * copies (ProbeDevicePollCapacityReader). For the members of the
+     * probe's own project who can read its probe and its devices; the probe
+     * is read as they would read it, so a global probe - no project's row -
+     * is not answered for. Unknown when there is nothing to say.
+     */
+    this.router.get(
+      `${new this.entityType().getCrudApiPath()?.toString()}/:id${PROBE_DEVICE_POLL_CAPACITY_ROUTE}`,
+      UserMiddleware.getUserMiddleware,
+      UserMiddleware.requireUserAuthentication,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          const props: DatabaseCommonInteractionProps =
+            await CommonAPI.getDatabaseCommonInteractionProps(req);
+          const projectId: ObjectID =
+            CommonAPI.assertAuthenticatedProjectMember(props);
+
+          CommonAPI.assertCanReadTable({
+            modelType: Probe,
+            props,
+            errorMessage:
+              "What a probe needs to keep up takes a role that can read probes.",
+          });
+
+          CommonAPI.assertCanReadTable({
+            modelType: NetworkDevice,
+            props,
+            errorMessage:
+              "What a probe needs to keep up takes a role that can read network devices.",
+          });
+
+          const idParam: string = String(req.params["id"] || "").trim();
+
+          if (!ObjectID.isValidUUID(idParam)) {
+            throw new BadDataException("Probe ID is not valid.");
+          }
+
+          const probeId: ObjectID = new ObjectID(idParam);
+
+          const probe: Probe | null = await ProbeService.findOneById({
+            id: probeId,
+            select: {
+              projectId: true,
+              connectionStatus: true,
+              devicePollsLateSince: true,
+              devicePollsLastLateAt: true,
+              devicePollsLastLateDueAt: true,
+            },
+            props,
+          });
+
+          CommonAPI.assertResourceBelongsToProject({
+            resourceProjectId: probe?.projectId,
+            projectId,
+          });
+
+          const capacity: ProbeDevicePollCapacity | null =
+            await ProbeDevicePollCapacityReader.read({
+              probeId,
+              probe: probe as Probe,
+              now: OneUptimeDate.getCurrentDate(),
+            });
+
+          return Response.sendJsonObjectResponse(
+            req,
+            res,
+            ProbeDevicePollCapacityUtil.toJSON(
+              capacity || UNKNOWN_DEVICE_POLL_CAPACITY,
+            ),
+          );
         } catch (err) {
           next(err);
         }

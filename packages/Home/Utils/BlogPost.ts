@@ -5,10 +5,16 @@ import { JSONArray, JSONObject } from "Common/Types/JSON";
 import JSONFunctions from "Common/Types/JSONFunctions";
 import Markdown, { MarkdownContentType } from "Common/Server/Types/Markdown";
 import BlogTag from "./BlogTag";
+import { getUpdatedDateAfterPublishing } from "./BlogPostUpdatedDate";
 import {
-  getUpdatedDateAfterPublishing,
-  getUpdatedDatesOfPosts,
-} from "./BlogPostUpdatedDate";
+  BlogHistoryCommit,
+  BlogPostHistory,
+  addCommitsToBlogPostHistory,
+  copyOfString,
+  createBlogPostHistory,
+  getContributorsOfPost,
+  getUpdatedDateOfPost,
+} from "./BlogPostHistory";
 import {
   RELATED_POSTS_LIMIT,
   RelatedPostsIndex,
@@ -125,20 +131,19 @@ export default class BlogPostUtil {
   // Cache fully rendered blog posts by fileName
   private static blogPostCache: Map<string, BlogPost> = new Map();
   /*
-   * Cache contributors (from git history) keyed by post folder name. Populated
-   * only by a successful background warm (see warmContributors) — never on the
-   * request path, which reads this best-effort and falls back to author-only.
+   * Each post's contributors and updated date, from the blog's git history
+   * (Utils/BlogPostHistory.ts). Read only by the background warm (see
+   * warmContributors), never on the request path, which reads this
+   * best-effort and falls back to the declared author and the publish date
+   * while it is null. A pull keeps it, and the next warm adds just the
+   * commits the pull brought.
    */
-  private static contributorsByPostCache: Map<
-    string,
-    BlogPostContributor[]
-  > | null = null;
+  private static gitHistory: BlogPostHistory<BlogPostContributor> | null = null;
   /*
-   * Each post's updated date (YYYY-MM-DD) by post folder name, from the same
-   * background git walk as the contributors and cached with them: null until
-   * that walk succeeds.
+   * How many times clearAllCaches has dropped gitHistory: a walk that started
+   * before it keeps nothing it read.
    */
-  private static updatedDateByPostCache: Map<string, string> | null = null;
+  private static gitHistoryResets: number = 0;
   // The related-posts index, and the post list it was built from (in it).
   private static relatedPostsIndexCache: RelatedPostsIndex<BlogPostHeader> | null =
     null;
@@ -149,21 +154,41 @@ export default class BlogPostUtil {
    */
   private static contributorsWarmInFlight: Promise<void> | null = null;
   /*
-   * Whether a warm has been kicked off this process (reset by clearAllCaches on
-   * the periodic repo pull). Stops the request path from re-launching the walk
+   * Whether a warm has been kicked off since the last pull (reset by
+   * clearCachesAfterPull). Stops the request path from re-launching the walk
    * over and over once an attempt has failed.
    */
   private static contributorsWarmAttempted: boolean = false;
   /*
    * Hard upper bound for the background `git log` walk. It runs off the request
-   * path so it can be generous (the full-history blog repo walk takes ~60s+),
-   * but is still bounded so a pathological repo can never pin a git process for
-   * the lifetime of the service.
+   * path so it can be generous, but is still bounded so a pathological repo can
+   * never pin a git process for the lifetime of the service. A walk of the
+   * whole history took 9 to 10 minutes in December 2026 (#12142), and the
+   * blog grows by 30 to 40 commits a day; the 4 minutes this was before
+   * stopped every walk, so no post showed a contributor from git or an
+   * updated date. The walk after a pull reads only what it brought.
    */
   private static readonly CONTRIBUTORS_WARM_TIMEOUT_IN_MS: number =
-    4 * 60 * 1000;
+    30 * 60 * 1000;
 
+  /*
+   * Drops everything read from the blog, its git history included, so the
+   * next warm reads the whole history again.
+   */
   public static clearAllCaches(): void {
+    this.clearCachesAfterPull();
+    this.gitHistory = null;
+    this.gitHistoryResets++;
+    this.contributorsWarmInFlight = null;
+  }
+
+  /*
+   * After a pull: drops everything read from the blog's files, and keeps its
+   * git history, which the next warm brings up to the pulled commit by
+   * reading only the commits the pull brought. Until then, posts keep the
+   * contributors and updated dates the history had before the pull.
+   */
+  public static clearCachesAfterPull(): void {
     this.blogsMetaCache = null;
     this.authorsMetaCache = null;
     this.blogPostListCache = null;
@@ -172,10 +197,7 @@ export default class BlogPostUtil {
     this.tagIndexCache = null;
     this.tagSlugCache.clear();
     this.blogPostCache.clear();
-    this.contributorsByPostCache = null;
-    this.updatedDateByPostCache = null;
     this.relatedPostsIndexCache = null;
-    this.contributorsWarmInFlight = null;
     this.contributorsWarmAttempted = false;
   }
   private static async getBlogsMeta(): Promise<Array<JSONObject>> {
@@ -287,7 +309,7 @@ export default class BlogPostUtil {
          * (cheap — no git, metadata is cached) until the warm completes, which
          * also clears this cache so the next call rebuilds with full contributors.
          */
-        if (this.contributorsByPostCache) {
+        if (this.gitHistory) {
           this.blogPostListWithContributorsCache = enriched;
         }
         list = enriched;
@@ -364,7 +386,7 @@ export default class BlogPostUtil {
     this.ensureContributorsWarmStarted();
 
     return getUpdatedDateAfterPublishing(
-      this.updatedDateByPostCache?.get(fileName),
+      this.gitHistory ? getUpdatedDateOfPost(this.gitHistory, fileName) : null,
       postDate,
     );
   }
@@ -444,7 +466,7 @@ export default class BlogPostUtil {
     try {
       const blogPost: BlogPost | null =
         await this.getBlogPostFromFile(fileName);
-      if (blogPost && this.contributorsByPostCache) {
+      if (blogPost && this.gitHistory) {
         /*
          * Only cache once the background warm has resolved contributors, so a
          * post rendered before the warm finishes isn't pinned with author-only
@@ -691,10 +713,11 @@ export default class BlogPostUtil {
      * degrades to the declared author only.
      */
     this.ensureContributorsWarmStarted();
-    const contributorsByPost: Map<string, BlogPostContributor[]> =
-      this.contributorsByPostCache ?? new Map<string, BlogPostContributor[]>();
+    const gitContributors: Array<BlogPostContributor> = this.gitHistory
+      ? getContributorsOfPost(this.gitHistory, fileName)
+      : [];
 
-    for (const contributor of contributorsByPost.get(fileName) || []) {
+    for (const contributor of gitContributors) {
       const username: string | null = normalize(contributor.username);
 
       /*
@@ -724,32 +747,29 @@ export default class BlogPostUtil {
   }
 
   /*
-   * Derive per-post contributors from git history in the background so the blog
-   * list/post pages never pay the cold-start `git log` cost on the request path
-   * (over the full-history blog repo that walk takes ~60s+ and previously risked
-   * 504s). Idempotent and concurrency-safe: a single walk is shared across
-   * callers, and once it succeeds the derived list/post caches are dropped so
-   * they rebuild with the full contributor lists. Triggered at boot / after each
-   * repo pull (see the UpdateBlog job) and lazily on first request as a fallback.
+   * Read the blog's git history in the background so the blog list/post pages
+   * never pay for a `git log` on the request path. The first walk reads the
+   * whole history, which takes minutes; a walk after a pull reads only the
+   * commits it brought (readGitHistory). Idempotent and concurrency-safe: a
+   * single walk is shared across callers, a call while one runs waits for it
+   * and then reads what a pull brought meanwhile, and once a walk changes
+   * what posts show, the derived list/post caches are dropped so they rebuild
+   * with it. Triggered at boot / after each repo pull (see the UpdateBlog
+   * job) and lazily on first request as a fallback.
    */
   public static async warmContributors(): Promise<void> {
-    // Already resolved — nothing to do.
-    if (this.contributorsByPostCache) {
-      return;
-    }
-    // A walk is already running — share it instead of launching another.
-    if (this.contributorsWarmInFlight) {
-      return this.contributorsWarmInFlight;
+    // A walk is already running: wait for it, as it may have read the checkout before a pull.
+    while (this.contributorsWarmInFlight) {
+      await this.contributorsWarmInFlight;
     }
 
     this.contributorsWarmAttempted = true;
     const warm: Promise<void> = (async (): Promise<void> => {
-      await this.getContributorsByPost(this.CONTRIBUTORS_WARM_TIMEOUT_IN_MS);
-      if (this.contributorsByPostCache) {
+      if (await this.readGitHistory(this.CONTRIBUTORS_WARM_TIMEOUT_IN_MS)) {
         /*
-         * Contributors are now available. Drop the derived caches (which may have
-         * been built author-only while the walk was running) so the blog
-         * list/post pages rebuild with the full contributor lists.
+         * What posts show from the history has changed. Drop the derived
+         * caches (which may have been built without it, or with what it
+         * said before the pull) so the blog list/post pages rebuild with it.
          */
         this.blogPostListWithContributorsCache = null;
         this.blogPostCache.clear();
@@ -760,7 +780,9 @@ export default class BlogPostUtil {
     try {
       await warm;
     } finally {
-      this.contributorsWarmInFlight = null;
+      if (this.contributorsWarmInFlight === warm) {
+        this.contributorsWarmInFlight = null;
+      }
     }
   }
 
@@ -769,7 +791,7 @@ export default class BlogPostUtil {
    * it). Fire-and-forget: the request path must never wait on the `git log`.
    */
   private static ensureContributorsWarmStarted(): void {
-    if (this.contributorsByPostCache || this.contributorsWarmAttempted) {
+    if (this.contributorsWarmAttempted) {
       return;
     }
     this.warmContributors().catch(() => {
@@ -778,119 +800,126 @@ export default class BlogPostUtil {
   }
 
   /*
-   * One `git log` pass over the cloned blog repo, bucketed into a map of
-   * post folder name -> contributors (ordered by commit count, most first).
-   * The same pass gives each post's updated date (Utils/BlogPostUpdatedDate.ts),
-   * cached with the contributors. Bounded by `timeoutInMS` (the child is
-   * killed on timeout). Only invoked by the background warm. Returns an empty
-   * map WITHOUT caching when the walk fails (timeout / shallow clone / not a
-   * repo / git missing) so a later warm can retry; callers fall back to the
-   * declared author only, and posts to their publish date.
+   * Brings the git history (Utils/BlogPostHistory.ts) up to the blog's
+   * checkout: nothing to read when it is there already; only the commits a
+   * pull brought when the checkout moved forward from it; the whole history
+   * otherwise, the first time or when the blog's history was rewritten.
+   * Bounded by `timeoutInMS` (the child is killed on timeout). Only invoked
+   * by the background warm. Keeps what it had when a walk fails (timeout /
+   * shallow clone / not a repo / git missing), so a later warm can retry;
+   * until a walk succeeds, posts show the declared author only and their
+   * publish date. True when what posts show changed.
    */
-  private static async getContributorsByPost(
-    timeoutInMS: number,
-  ): Promise<Map<string, BlogPostContributor[]>> {
-    if (this.contributorsByPostCache) {
-      return this.contributorsByPostCache;
-    }
-
-    // Per slug: map of contributor key -> { contributor, commit count }.
-    const countsByPost: Map<
-      string,
-      Map<string, { contributor: BlogPostContributor; count: number }>
-    > = new Map();
-    let updatedDates: Map<string, string> = new Map();
+  private static async readGitHistory(timeoutInMS: number): Promise<boolean> {
+    const resets: number = this.gitHistoryResets;
 
     try {
-      const commits: Array<{
-        authorName: string;
-        authorEmail: string;
-        committedAt: string;
-        files: Array<string>;
-      }> = await CodeRepositoryUtil.getCommitAuthorsWithFiles({
-        repoPath: BlogRootPath,
-        path: "posts",
-        timeoutInMS,
-      });
+      // git ends its answer with a newline, which no hash has.
+      const head: string = (
+        await CodeRepositoryUtil.getCurrentCommitHash({
+          repoPath: BlogRootPath,
+        })
+      ).trim();
+      const known: BlogPostHistory<BlogPostContributor> | null =
+        this.gitHistory;
 
-      for (const commit of commits) {
-        const resolved: {
-          key: string;
-          contributor: BlogPostContributor;
-        } | null = this.resolveContributor(
-          commit.authorName,
-          commit.authorEmail,
-        );
-
-        if (!resolved) {
-          continue;
-        }
-
-        // A commit may touch several posts; count it once per post folder.
-        const slugs: Set<string> = new Set<string>();
-        for (const file of commit.files) {
-          const parts: Array<string> = file.split("/");
-          if (parts[0] === "posts" && parts[1]) {
-            slugs.add(parts[1]);
-          }
-        }
-
-        for (const slug of slugs) {
-          let bySlug:
-            | Map<string, { contributor: BlogPostContributor; count: number }>
-            | undefined = countsByPost.get(slug);
-          if (!bySlug) {
-            bySlug = new Map();
-            countsByPost.set(slug, bySlug);
-          }
-
-          const existing:
-            | { contributor: BlogPostContributor; count: number }
-            | undefined = bySlug.get(resolved.key);
-          if (existing) {
-            existing.count++;
-          } else {
-            bySlug.set(resolved.key, {
-              contributor: resolved.contributor,
-              count: 1,
-            });
-          }
-        }
+      if (known && known.commit === head) {
+        return false;
       }
 
-      // Every commit, bots' too: a change to a post is a change whoever made it.
-      updatedDates = getUpdatedDatesOfPosts(commits);
+      const readFrom: string | null =
+        known && known.commit && (await this.isCommitBehind(known.commit, head))
+          ? known.commit
+          : null;
+
+      const commits: Array<BlogHistoryCommit> =
+        await CodeRepositoryUtil.getCommitAuthorsWithFiles({
+          repoPath: BlogRootPath,
+          path: "posts",
+          fromCommitHash: readFrom || undefined,
+          toCommitHash: head,
+          timeoutInMS,
+        });
+
+      // Everything was dropped while git read: what it read is not wanted.
+      if (resets !== this.gitHistoryResets) {
+        return false;
+      }
+
+      const history: BlogPostHistory<BlogPostContributor> =
+        known && readFrom ? known : createBlogPostHistory();
+      /*
+       * Each name and email resolved once, from copies that hold on to none
+       * of git's output, so the history keeps one contributor for all of a
+       * person's posts rather than one per post and person: 112,000 of them
+       * for 64,000 posts.
+       */
+      const authors: Map<
+        string,
+        { key: string; contributor: BlogPostContributor } | null
+      > = new Map();
+
+      addCommitsToBlogPostHistory({
+        history,
+        commits,
+        commit: head,
+        resolveAuthor: (
+          authorName: string,
+          authorEmail: string,
+        ): { key: string; contributor: BlogPostContributor } | null => {
+          const id: string = `${authorName}\x1f${authorEmail}`;
+
+          if (!authors.has(id)) {
+            authors.set(
+              id,
+              this.resolveContributor(
+                copyOfString(authorName),
+                copyOfString(authorEmail),
+              ),
+            );
+          }
+
+          return authors.get(id) || null;
+        },
+      });
+
+      this.gitHistory = history;
+
+      return history !== known || commits.length > 0;
     } catch (err) {
       /*
-       * Walk failed (timed out / shallow clone / not a repo / git missing). Do
-       * NOT cache: a later warm (e.g. after the next repo pull) can retry, and
-       * callers fall back to the declared author only in the meantime.
+       * Walk failed (timed out / shallow clone / not a repo / git missing).
+       * Keep what was read before: a later warm (e.g. after the next repo
+       * pull) can retry.
        */
-      logger.debug("BlogPost: unable to derive contributors from git history");
+      logger.debug("BlogPost: unable to read the blog's git history");
       logger.debug(err);
-      return new Map<string, BlogPostContributor[]>();
+      return false;
     }
+  }
 
-    const result: Map<string, BlogPostContributor[]> = new Map();
-    for (const [slug, bySlug] of countsByPost) {
-      const ordered: BlogPostContributor[] = [...bySlug.values()]
-        .sort(
-          (
-            a: { contributor: BlogPostContributor; count: number },
-            b: { contributor: BlogPostContributor; count: number },
-          ) => {
-            return b.count - a.count;
-          },
-        )
-        .map((entry: { contributor: BlogPostContributor; count: number }) => {
-          return entry.contributor;
-        });
-      result.set(slug, ordered);
+  /*
+   * Whether the checkout got to `head` by moving forward from `commit`, so
+   * only the commits between them are new. Not when git cannot say, as when
+   * a rewritten history no longer has `commit`.
+   */
+  private static async isCommitBehind(
+    commit: string,
+    head: string,
+  ): Promise<boolean> {
+    try {
+      return await CodeRepositoryUtil.isAncestorCommit({
+        repoPath: BlogRootPath,
+        ancestorCommitHash: commit,
+        commitHash: head,
+      });
+    } catch (err) {
+      logger.debug(
+        "BlogPost: could not tell how the blog's history moved; reading it all",
+      );
+      logger.debug(err);
+      return false;
     }
-
-    this.contributorsByPostCache = result;
-    this.updatedDateByPostCache = updatedDates;
-    return result;
   }
 
   /*

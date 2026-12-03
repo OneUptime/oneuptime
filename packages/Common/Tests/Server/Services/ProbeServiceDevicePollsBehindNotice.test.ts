@@ -26,6 +26,11 @@ import OneUptimeDate from "../../../Types/Date";
 import EmailTemplateType from "../../../Types/Email/EmailTemplateType";
 import NotificationSettingEventType from "../../../Types/NotificationSetting/NotificationSettingEventType";
 import ObjectID from "../../../Types/ObjectID";
+import {
+  ProbeDevicePollCapacity,
+  ProbeDevicePollCapacityVerdict,
+  UNKNOWN_DEVICE_POLL_CAPACITY,
+} from "../../../Types/Probe/ProbeDevicePollCapacity";
 import { getJestSpyOn } from "../../Spy";
 import { afterEach, beforeEach, describe, expect, it } from "@jest/globals";
 
@@ -232,5 +237,89 @@ describe("what a Behind notice says of the devices that wait", () => {
     ).toMatch(
       /^4 of its network devices have gone longer than three polling intervals without a poll because the probe is behind\. /,
     );
+  });
+});
+
+/*
+ * #11880: told only to raise PROBE_NETWORK_DEVICE_POLL_CONCURRENCY, the
+ * owners of five copies polling 25 devices at once each could not tell how
+ * far. The notice now says how many devices the probe polls a minute, how
+ * many it needs to, and what to set on how many copies, when OneUptime can
+ * tell (ProbeDevicePollCapacity) - before pointing at the probe's page.
+ */
+describe("what a Behind notice says the probe needs to keep up", () => {
+  const needsMore: ProbeDevicePollCapacity = {
+    verdict: ProbeDevicePollCapacityVerdict.NeedsMore,
+    deviceCount: 6000,
+    pollsDuePerMinute: 1200,
+    pollsPerMinute: 6000 / 31,
+    suggestedCopies: 5,
+    suggestedPollsAtOnceEach: 195,
+  };
+
+  it("how many it polls a minute, how many it needs to, and what to set on how many copies", () => {
+    const details: string = ProbeServiceClass.getDevicePollsBehindDetails({
+      behindSince: BEHIND_SINCE,
+      behindBy: "26 minutes",
+      waitingDeviceCount: 37,
+      capacity: needsMore,
+    });
+
+    expect(details).toContain(
+      "a device that is down opens its incident when its poll comes. It polls about 190 devices a minute; to poll each as often as set, it needs to poll about 1,200. To keep up, run 5 copies of the probe with PROBE_NETWORK_DEVICE_POLL_CONCURRENCY set to 195 on each. The probe's page says what lets it catch up.",
+    );
+  });
+
+  it("one copy is told to set it on the probe and restart it", () => {
+    expect(
+      ProbeServiceClass.getDevicePollsBehindDetails({
+        behindSince: BEHIND_SINCE,
+        waitingDeviceCount: 4,
+        capacity: {
+          ...needsMore,
+          pollsDuePerMinute: 180,
+          pollsPerMinute: 60,
+          suggestedCopies: 1,
+          suggestedPollsAtOnceEach: 95,
+        },
+      }),
+    ).toContain(
+      "To keep up, set PROBE_NETWORK_DEVICE_POLL_CONCURRENCY to 95 on the probe and restart it.",
+    );
+  });
+
+  it("a probe catching up is told so, and nothing to set", () => {
+    const details: string = ProbeServiceClass.getDevicePollsBehindDetails({
+      behindSince: BEHIND_SINCE,
+      waitingDeviceCount: 4,
+      capacity: {
+        ...needsMore,
+        verdict: ProbeDevicePollCapacityVerdict.CatchingUp,
+        pollsPerMinute: 1517,
+        suggestedCopies: null,
+        suggestedPollsAtOnceEach: null,
+      },
+    });
+
+    expect(details).toContain(
+      "It polls about 1,500 devices a minute, more than the 1,200 it needs to poll each as often as set, so it is catching up.",
+    );
+    expect(details).not.toContain("To keep up");
+  });
+
+  it("nothing more when OneUptime cannot tell", () => {
+    const without: string = ProbeServiceClass.getDevicePollsBehindDetails({
+      behindSince: BEHIND_SINCE,
+      waitingDeviceCount: 4,
+    });
+
+    expect(
+      ProbeServiceClass.getDevicePollsBehindDetails({
+        behindSince: BEHIND_SINCE,
+        waitingDeviceCount: 4,
+        capacity: { ...UNKNOWN_DEVICE_POLL_CAPACITY },
+      }),
+    ).toBe(without);
+    expect(without).not.toContain("It polls about");
   });
 });

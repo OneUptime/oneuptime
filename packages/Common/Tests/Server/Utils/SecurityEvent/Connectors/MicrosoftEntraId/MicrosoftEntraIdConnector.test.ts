@@ -1195,6 +1195,76 @@ describe("MicrosoftEntraIdConnector - fetchEvents, the Microsoft 365 audit log",
     expect(result.complete).toBe(false);
     expect(result.warnings.join(" ")).toContain("the per-run request limit");
   });
+
+  /*
+   * The hourly late sweep (the catalog's lateSweep, #12570) reads the Graph
+   * logs' last hours again for records Entra ID wrote late. The Microsoft 365
+   * audit log is listed by when each blob became available, so none of it is
+   * late, and downloading its blobs again would import nothing.
+   */
+  test("a late sweep reads the Graph logs again and leaves the Microsoft 365 audit log out", async () => {
+    const tenant: () => FakeEntraTenant = (): FakeEntraTenant => {
+      return {
+        signIns: signIns(2),
+        subscriptions: [
+          { contentType: "Audit.Exchange", status: "enabled" },
+          { contentType: "Audit.SharePoint", status: "enabled" },
+          { contentType: "Audit.General", status: "enabled" },
+        ],
+        contents: [
+          content("exchange-1", "Audit.Exchange", 20 * MINUTE_IN_MS, [
+            forwarding,
+          ]),
+        ],
+      };
+    };
+    const managementRequests: (api: FakeEntraApi) => number = (
+      api: FakeEntraApi,
+    ): number => {
+      return api.requests.filter((request: DataSourceHttpRequest): boolean => {
+        return new URL(request.url).host === "manage.office.com";
+      }).length;
+    };
+
+    // A poll of the same tenant reads the audit log: the sweep's is no empty one.
+    const polled: { api: FakeEntraApi; connector: MicrosoftEntraIdConnector } =
+      connectorFor(tenant());
+    const poll: ConnectorFetchResult = await polled.connector.fetchEvents(
+      withMicrosoft365(),
+      lastHour(),
+      fetchOptions({ purpose: "poll" }),
+    );
+
+    expect(managementRequests(polled.api)).toBeGreaterThan(0);
+    expect(poll.events).toHaveLength(3);
+    check(poll.checks!, "read-microsoft-365");
+
+    const swept: { api: FakeEntraApi; connector: MicrosoftEntraIdConnector } =
+      connectorFor(tenant());
+    const sweep: ConnectorFetchResult = await swept.connector.fetchEvents(
+      withMicrosoft365(),
+      lastHour(),
+      fetchOptions({ purpose: "lateSweep" }),
+    );
+
+    expect(managementRequests(swept.api)).toBe(0);
+    expect(graphRequests(swept.api, "/auditLogs/signIns").length).toBe(1);
+    expect(
+      sweep.events
+        .map((event: NormalizedSecurityEvent): string => {
+          return event.eventUid;
+        })
+        .sort(),
+    ).toEqual(["entra:signin:sign-in-0", "entra:signin:sign-in-1"]);
+    expect(sweep.complete).toBe(true);
+    expect(
+      sweep.checks!.map((sweepCheck: SecurityConnectorCheck): string => {
+        return sweepCheck.key;
+      }),
+    ).not.toContain("read-microsoft-365");
+    expect(sweep.details!["microsoft365"]).toBeUndefined();
+    expect(sweep.warnings.join(" ")).not.toContain("Microsoft 365");
+  });
 });
 
 describe("MicrosoftEntraIdConnector - fetchEvents, risk detections", () => {

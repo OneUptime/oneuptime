@@ -323,6 +323,7 @@ function renderModelled(host, listens, overrides = {}) {
     INGEST_PORT:
       overrides.INGEST_PORT || overrides.APP_PORT || containerEnv.APP_PORT,
     BACKEND_APP_TARGET: "$backend_app",
+    BACKEND_APP_REALTIME_TARGET: "$backend_app",
     BACKEND_APP_GRPC_TARGET: "$backend_app_grpc",
     BACKEND_INGEST_TARGET: "$backend_ingest",
     BACKEND_INGEST_GRPC_TARGET: "$backend_ingest_grpc",

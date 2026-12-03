@@ -2,8 +2,9 @@ import { beforeEach, describe, expect, test } from "@jest/globals";
 
 /*
  * The UpdateBlog job (Jobs/UpdateBlog.ts): every three hours it pulls the
- * blog, drops the caches built from it, warms the git history in the
- * background, and on oneuptime.com tells IndexNow which posts the pull
+ * blog, drops the caches built from its files, warms the git history in the
+ * background - keeping what it read before, so the warm reads only the
+ * commits the pull brought - and on oneuptime.com tells IndexNow which posts the pull
  * changed - the files under posts/ between the commit before the pull and
  * the one after (Utils/IndexNow.ts).
  *
@@ -50,9 +51,11 @@ const git: {
 };
 
 const blog: {
+  clearCachesAfterPull: jest.Mock<void, []>;
   clearAllCaches: jest.Mock<void, []>;
   warmContributors: jest.Mock<Promise<void>, []>;
 } = {
+  clearCachesAfterPull: jest.fn<void, []>(),
   clearAllCaches: jest.fn<void, []>(),
   warmContributors: jest.fn<Promise<void>, []>(),
 };
@@ -143,8 +146,11 @@ beforeEach(() => {
       ];
     },
   );
-  blog.clearAllCaches.mockImplementation((): void => {
+  blog.clearCachesAfterPull.mockImplementation((): void => {
     steps.push("clear caches");
+  });
+  blog.clearAllCaches.mockImplementation((): void => {
+    steps.push("clear caches and git history");
   });
   blog.warmContributors.mockImplementation(async (): Promise<void> => {
     steps.push("warm");
@@ -215,6 +221,17 @@ describe("the UpdateBlog job", () => {
     expect(notify).not.toHaveBeenCalled();
   });
 
+  /*
+   * Dropping the git history too would make every pull walk the whole of it
+   * again, which takes minutes (#12142).
+   */
+  test("keeps the git history read before the pull", async () => {
+    await loadJob("oneuptime.com").runFunction();
+
+    expect(blog.clearCachesAfterPull).toHaveBeenCalledTimes(1);
+    expect(blog.clearAllCaches).not.toHaveBeenCalled();
+  });
+
   test("a pull that brought nothing tells IndexNow nothing", async () => {
     pullMovesBlog("aaaa111", "aaaa111");
 
@@ -222,7 +239,7 @@ describe("the UpdateBlog job", () => {
 
     expect(git.getFilesChangedBetweenCommits).not.toHaveBeenCalled();
     expect(notify).not.toHaveBeenCalled();
-    expect(blog.clearAllCaches).toHaveBeenCalledTimes(1);
+    expect(blog.clearCachesAfterPull).toHaveBeenCalledTimes(1);
   });
 
   test("when the commit before the pull cannot be read, it still pulls, and tells IndexNow nothing", async () => {
@@ -235,7 +252,7 @@ describe("the UpdateBlog job", () => {
     ).resolves.toBeUndefined();
 
     expect(git.pullChanges).toHaveBeenCalledTimes(1);
-    expect(blog.clearAllCaches).toHaveBeenCalledTimes(1);
+    expect(blog.clearCachesAfterPull).toHaveBeenCalledTimes(1);
     expect(notify).not.toHaveBeenCalled();
   });
 
@@ -259,7 +276,7 @@ describe("the UpdateBlog job", () => {
       loadJob("oneuptime.com").runFunction(),
     ).resolves.toBeUndefined();
 
-    expect(blog.clearAllCaches).toHaveBeenCalledTimes(1);
+    expect(blog.clearCachesAfterPull).toHaveBeenCalledTimes(1);
     expect(notify).not.toHaveBeenCalled();
   });
 
@@ -270,7 +287,7 @@ describe("the UpdateBlog job", () => {
       loadJob("oneuptime.com").runFunction(),
     ).resolves.toBeUndefined();
 
-    expect(blog.clearAllCaches).toHaveBeenCalledTimes(1);
+    expect(blog.clearCachesAfterPull).toHaveBeenCalledTimes(1);
   });
 
   test("a warm that fails does not fail the pull, nor stop the notice", async () => {

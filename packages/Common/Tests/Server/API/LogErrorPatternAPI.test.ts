@@ -1,5 +1,7 @@
 import CommonAPI from "../../../Server/API/CommonAPI";
+import GlobalCache from "../../../Server/Infrastructure/GlobalCache";
 import LogAggregationService, {
+  ErrorPatternDetail,
   ErrorPatternTimelineRequest,
   TopErrorPatternsRequest,
 } from "../../../Server/Services/LogAggregationService";
@@ -36,8 +38,9 @@ import {
  * What is worth pinning at this layer, rather than in the aggregation
  * suite, is everything that happens between an untrusted request body and
  * the service call: the read guard, the window defaults, the shapes a
- * browser can send for each field, and the promise that a correlation panel
- * degrades section by section instead of failing whole.
+ * browser can send for each field, the promise that a correlation panel
+ * degrades section by section instead of failing whole, and what each
+ * answer is kept for, and for whom.
  */
 
 type RouterFunction = (
@@ -275,8 +278,9 @@ describe("Log error pattern API", () => {
    */
   interface AggregationSpy {
     mock: { calls: Array<Array<unknown>> };
-    mockResolvedValue: (value: Array<unknown>) => unknown;
+    mockResolvedValue: (value: unknown) => unknown;
     mockRejectedValue: (value: unknown) => unknown;
+    mockRestore: () => void;
   }
 
   function spyOnAggregation(
@@ -299,12 +303,22 @@ describe("Log error pattern API", () => {
 
   interface AggregationSpies {
     topErrors: AggregationSpy;
-    timeline: AggregationSpy;
-    coOccurrence: AggregationSpy;
-    attributes: AggregationSpy;
-    resources: AggregationSpy;
-    traces: AggregationSpy;
-    samples: AggregationSpy;
+    detail: AggregationSpy;
+  }
+
+  function emptyDetail(
+    overrides: Partial<ErrorPatternDetail> = {},
+  ): ErrorPatternDetail {
+    return {
+      timeline: [],
+      attributes: [],
+      resources: [],
+      traces: [],
+      coOccurringPatterns: [],
+      samples: [],
+      failedReads: [],
+      ...overrides,
+    };
   }
 
   let spies: AggregationSpies;
@@ -329,13 +343,9 @@ describe("Log error pattern API", () => {
 
     spies = {
       topErrors: spyOnAggregation("getTopErrorPatterns"),
-      timeline: spyOnAggregation("getErrorPatternTimeline"),
-      coOccurrence: spyOnAggregation("getErrorPatternCoOccurrences"),
-      attributes: spyOnAggregation("getErrorPatternAttributes"),
-      resources: spyOnAggregation("getErrorPatternResources"),
-      traces: spyOnAggregation("getErrorPatternTraces"),
-      samples: spyOnAggregation("getErrorPatternSamples"),
+      detail: spyOnAggregation("getErrorPatternDetail"),
     };
+    spies.detail.mockResolvedValue(emptyDetail());
   });
 
   afterEach(() => {
@@ -415,7 +425,7 @@ describe("Log error pattern API", () => {
         expect(result.reachedHandler).toBe(false);
         expect(result.deniedWith).toBeDefined();
         expect(spies.topErrors.mock.calls.length).toBe(0);
-        expect(spies.timeline.mock.calls.length).toBe(0);
+        expect(spies.detail.mock.calls.length).toBe(0);
       },
     );
 
@@ -622,6 +632,49 @@ describe("Log error pattern API", () => {
       expect(result.thrownToNext).toBeInstanceOf(Error);
       expect(result.jsonBody).toBeUndefined();
     });
+
+    test("a list is kept for the window's snapped minute, under the project", async () => {
+      jest.spyOn(GlobalCache, "getJSONObject").mockResolvedValue(null);
+      const kept: ReturnType<typeof jest.spyOn> = jest
+        .spyOn(GlobalCache, "setJSON")
+        .mockResolvedValue(undefined);
+
+      await callRoute({
+        uri: PATTERNS_ROUTE,
+        request: asViewer(),
+        body: {
+          startTime: "2026-08-01T00:00:00.000Z",
+          endTime: "2026-08-02T00:00:00.000Z",
+        },
+      });
+
+      expect(kept).toHaveBeenCalledTimes(1);
+      const [namespace, key, value, options] = kept.mock
+        .calls[0] as Array<unknown>;
+
+      expect(namespace).toBe("telemetry-logs-error-patterns");
+      expect(String(key).startsWith(`${projectId.toString()}:`)).toBe(true);
+      expect(value).toEqual({ patterns: [] });
+      // A day's window: its minute, for half of one.
+      expect(options).toEqual({ expiresInSeconds: 30 });
+    });
+
+    test("a kept list is answered without a read", async () => {
+      jest
+        .spyOn(GlobalCache, "getJSONObject")
+        .mockResolvedValue({ patterns: [{ pattern: "kept", count: 3 }] });
+
+      const result: CallResult = await callRoute({
+        uri: PATTERNS_ROUTE,
+        request: asViewer(),
+        body: {},
+      });
+
+      expect(spies.topErrors.mock.calls.length).toBe(0);
+      expect(result.jsonBody).toEqual({
+        patterns: [{ pattern: "kept", count: 3 }],
+      });
+    });
   });
 
   describe("POST /telemetry/logs/error-pattern-correlation", () => {
@@ -641,11 +694,11 @@ describe("Log error pattern API", () => {
         });
 
         expect(result.deniedWith?.message).toBe("pattern is required");
-        expect(spies.timeline.mock.calls.length).toBe(0);
+        expect(spies.detail.mock.calls.length).toBe(0);
       }
     });
 
-    test("runs all six correlation reads against one identical request", async () => {
+    test("reads the pattern's detail once, of the scoped request", async () => {
       const serviceId: ObjectID = ObjectID.generate();
 
       await callRoute({
@@ -659,37 +712,21 @@ describe("Log error pattern API", () => {
         },
       });
 
-      const detailSpies: Array<AggregationSpy> = [
-        spies.timeline,
-        spies.coOccurrence,
-        spies.attributes,
-        spies.resources,
-        spies.traces,
-        spies.samples,
-      ];
-
-      const requests: Array<ErrorPatternTimelineRequest> = detailSpies.map(
-        (spy: AggregationSpy): ErrorPatternTimelineRequest => {
-          expect(spy.mock.calls.length).toBe(1);
-          return firstRequest(spy) as unknown as ErrorPatternTimelineRequest;
-        },
-      );
-
       /*
-       * Every section must describe the same population. A drill-down that
-       * saw a different window or a different service scope than its
-       * siblings would draw correlations that do not exist.
+       * Every section must describe the same population: the three reads
+       * behind them take this one request (getErrorPatternDetail), so none
+       * can see a different window or service scope than its siblings.
        */
-      for (const request of requests) {
-        expect(request).toBe(requests[0]);
-      }
+      expect(spies.detail.mock.calls.length).toBe(1);
 
-      expect(requests[0]!.pattern).toBe("boom <num>");
-      expect(requests[0]!.startTime.toISOString()).toBe(
-        "2026-08-01T00:00:00.000Z",
-      );
+      const request: ErrorPatternTimelineRequest = firstRequest(
+        spies.detail,
+      ) as unknown as ErrorPatternTimelineRequest;
+
+      expect(request.pattern).toBe("boom <num>");
+      expect(request.startTime.toISOString()).toBe("2026-08-01T00:00:00.000Z");
       expect(
-        requests[0]!.serviceIds?.map((id: ObjectID): string => {
+        request.serviceIds?.map((id: ObjectID): string => {
           return id.toString();
         }),
       ).toEqual([serviceId.toString()]);
@@ -707,7 +744,7 @@ describe("Log error pattern API", () => {
       });
 
       const request: ErrorPatternTimelineRequest = firstRequest(
-        spies.timeline,
+        spies.detail,
       ) as unknown as ErrorPatternTimelineRequest;
 
       // One hour of window buckets by the minute, as the histogram does.
@@ -722,7 +759,7 @@ describe("Log error pattern API", () => {
       });
 
       expect(
-        (firstRequest(spies.timeline) as unknown as ErrorPatternTimelineRequest)
+        (firstRequest(spies.detail) as unknown as ErrorPatternTimelineRequest)
           .bucketSizeInMinutes,
       ).toBe(30);
 
@@ -739,19 +776,21 @@ describe("Log error pattern API", () => {
        * rejects — fall back to the window-derived size instead.
        */
       expect(
-        (firstRequest(spies.timeline) as unknown as ErrorPatternTimelineRequest)
+        (firstRequest(spies.detail) as unknown as ErrorPatternTimelineRequest)
           .bucketSizeInMinutes,
       ).toBeGreaterThan(0);
     });
 
     test("returns every section plus the pattern and bucket size it used", async () => {
-      spies.timeline.mockResolvedValue([{ time: "t", count: 3 }]);
-      spies.coOccurrence.mockResolvedValue([
-        { pattern: "other", sampleBody: "other", count: 2 },
-      ]);
-      spies.attributes.mockResolvedValue([
-        { key: "host.name", value: "web-3", count: 30 },
-      ]);
+      spies.detail.mockResolvedValue(
+        emptyDetail({
+          timeline: [{ time: "t", count: 3 }],
+          coOccurringPatterns: [
+            { pattern: "other", sampleBody: "other", count: 2 },
+          ],
+          attributes: [{ key: "host.name", value: "web-3", count: 30 }],
+        }),
+      );
 
       const result: CallResult = await callRoute({
         uri: CORRELATION_ROUTE,
@@ -759,24 +798,43 @@ describe("Log error pattern API", () => {
         body: { pattern: "boom", bucketSizeInMinutes: 15 },
       });
 
-      expect(result.jsonBody?.["pattern"]).toBe("boom");
-      expect(result.jsonBody?.["bucketSizeInMinutes"]).toBe(15);
-      expect(result.jsonBody?.["timeline"]).toHaveLength(1);
-      expect(result.jsonBody?.["coOccurringPatterns"]).toHaveLength(1);
-      expect(result.jsonBody?.["attributes"]).toHaveLength(1);
-      expect(result.jsonBody?.["resources"]).toEqual([]);
-      expect(result.jsonBody?.["traces"]).toEqual([]);
-      expect(result.jsonBody?.["samples"]).toEqual([]);
+      expect(result.jsonBody).toEqual({
+        pattern: "boom",
+        bucketSizeInMinutes: 15,
+        timeline: [{ time: "t", count: 3 }],
+        coOccurringPatterns: [
+          { pattern: "other", sampleBody: "other", count: 2 },
+        ],
+        attributes: [{ key: "host.name", value: "web-3", count: 30 }],
+        resources: [],
+        traces: [],
+        samples: [],
+      });
+      // Which reads failed is the server's to know, not the page's.
+      expect(result.jsonBody).not.toHaveProperty("failedReads");
     });
 
     test("one failing section degrades to empty without taking the panel down", async () => {
       /*
        * The correlation panel is supplementary information. A slow or
        * unlucky sub-query should cost the user that one section, not the
-       * whole drill-down.
+       * whole drill-down. Through the reads themselves, not the detail.
        */
-      spies.coOccurrence.mockRejectedValue(new Error("timed out"));
-      spies.timeline.mockResolvedValue([{ time: "t", count: 3 }]);
+      spies.detail.mockRestore();
+      jest
+        .spyOn(LogAggregationService, "getErrorPatternOccurrences")
+        .mockResolvedValue({
+          timeline: [{ time: "t", count: 3 }],
+          attributes: [],
+          resources: [],
+          traces: [],
+        });
+      jest
+        .spyOn(LogAggregationService, "getErrorPatternCoOccurrences")
+        .mockRejectedValue(new Error("timed out"));
+      jest
+        .spyOn(LogAggregationService, "getErrorPatternSamples")
+        .mockResolvedValue([]);
 
       const result: CallResult = await callRoute({
         uri: CORRELATION_ROUTE,
@@ -790,12 +848,16 @@ describe("Log error pattern API", () => {
     });
 
     test("every section failing still answers, with empty sections", async () => {
-      spies.timeline.mockRejectedValue(new Error("clickhouse is down"));
-      spies.coOccurrence.mockRejectedValue(new Error("clickhouse is down"));
-      spies.attributes.mockRejectedValue(new Error("clickhouse is down"));
-      spies.resources.mockRejectedValue(new Error("clickhouse is down"));
-      spies.traces.mockRejectedValue(new Error("clickhouse is down"));
-      spies.samples.mockRejectedValue(new Error("clickhouse is down"));
+      spies.detail.mockRestore();
+      for (const read of [
+        "getErrorPatternOccurrences",
+        "getErrorPatternCoOccurrences",
+        "getErrorPatternSamples",
+      ] as const) {
+        jest
+          .spyOn(LogAggregationService, read)
+          .mockRejectedValue(new Error("clickhouse is down"));
+      }
 
       const result: CallResult = await callRoute({
         uri: CORRELATION_ROUTE,
@@ -805,7 +867,126 @@ describe("Log error pattern API", () => {
 
       expect(result.thrownToNext).toBeUndefined();
       expect(result.jsonBody?.["timeline"]).toEqual([]);
+      expect(result.jsonBody?.["attributes"]).toEqual([]);
+      expect(result.jsonBody?.["coOccurringPatterns"]).toEqual([]);
       expect(result.jsonBody?.["samples"]).toEqual([]);
+    });
+
+    test("a complete answer is kept for the window's snapped minute, under the project", async () => {
+      jest.spyOn(GlobalCache, "getJSONObject").mockResolvedValue(null);
+      const kept: ReturnType<typeof jest.spyOn> = jest
+        .spyOn(GlobalCache, "setJSON")
+        .mockResolvedValue(undefined);
+
+      const result: CallResult = await callRoute({
+        uri: CORRELATION_ROUTE,
+        request: asViewer(),
+        body: {
+          pattern: "boom",
+          startTime: "2026-08-01T00:00:00.000Z",
+          endTime: "2026-08-02T00:00:00.000Z",
+        },
+      });
+
+      expect(kept).toHaveBeenCalledTimes(1);
+      const [namespace, key, value, options] = kept.mock
+        .calls[0] as Array<unknown>;
+
+      expect(namespace).toBe("telemetry-logs-error-pattern-detail");
+      expect(String(key).startsWith(`${projectId.toString()}:`)).toBe(true);
+      expect(value).toEqual(result.jsonBody);
+      expect(options).toEqual({ expiresInSeconds: 30 });
+    });
+
+    test("an answer a read failed in is not kept, so the next open reads again", async () => {
+      jest.spyOn(GlobalCache, "getJSONObject").mockResolvedValue(null);
+      const kept: ReturnType<typeof jest.spyOn> = jest
+        .spyOn(GlobalCache, "setJSON")
+        .mockResolvedValue(undefined);
+      spies.detail.mockResolvedValue(
+        emptyDetail({
+          timeline: [{ time: "t", count: 3 }],
+          failedReads: ["coOccurringPatterns"],
+        }),
+      );
+
+      const result: CallResult = await callRoute({
+        uri: CORRELATION_ROUTE,
+        request: asViewer(),
+        body: { pattern: "boom" },
+      });
+
+      expect(result.jsonBody?.["timeline"]).toHaveLength(1);
+      expect(kept).not.toHaveBeenCalled();
+    });
+
+    test("a kept answer is answered without a read", async () => {
+      const cached: JSONObject = {
+        pattern: "boom",
+        bucketSizeInMinutes: 60,
+        timeline: [{ time: "t", count: 9 }],
+        coOccurringPatterns: [],
+        attributes: [],
+        resources: [],
+        traces: [],
+        samples: [],
+      };
+      jest.spyOn(GlobalCache, "getJSONObject").mockResolvedValue(cached);
+
+      const result: CallResult = await callRoute({
+        uri: CORRELATION_ROUTE,
+        request: asViewer(),
+        body: { pattern: "boom" },
+      });
+
+      expect(spies.detail.mock.calls.length).toBe(0);
+      expect(result.jsonBody).toEqual(cached);
+    });
+
+    test("a different pattern, service scope or window is kept apart; the same one in the same minute is not", async () => {
+      jest.spyOn(GlobalCache, "getJSONObject").mockResolvedValue(null);
+      const kept: ReturnType<typeof jest.spyOn> = jest
+        .spyOn(GlobalCache, "setJSON")
+        .mockResolvedValue(undefined);
+
+      const window: JSONObject = {
+        startTime: "2026-08-01T00:00:00.000Z",
+        endTime: "2026-08-02T00:00:00.000Z",
+      };
+      const bodies: Array<JSONObject> = [
+        { ...window, pattern: "boom" },
+        // The same window, read a few seconds later: the same minute.
+        {
+          startTime: "2026-08-01T00:00:05.000Z",
+          endTime: "2026-08-02T00:00:05.000Z",
+          pattern: "boom",
+        },
+        { ...window, pattern: "bang" },
+        {
+          ...window,
+          pattern: "boom",
+          serviceIds: [ObjectID.generate().toString()],
+        },
+        {
+          startTime: "2026-08-01T01:00:00.000Z",
+          endTime: "2026-08-02T01:00:00.000Z",
+          pattern: "boom",
+        },
+      ];
+
+      for (const body of bodies) {
+        await callRoute({ uri: CORRELATION_ROUTE, request: asViewer(), body });
+      }
+
+      const keys: Array<string> = kept.mock.calls.map(
+        (call: Array<unknown>): string => {
+          return String(call[1]);
+        },
+      );
+
+      expect(keys).toHaveLength(5);
+      expect(keys[1]).toBe(keys[0]);
+      expect(new Set(keys).size).toBe(4);
     });
   });
 });

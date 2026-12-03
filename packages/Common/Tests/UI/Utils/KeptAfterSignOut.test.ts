@@ -83,12 +83,8 @@ describe("every key on the list is the key its page reads", () => {
 
   test("the docs' own theme switch", () => {
     const head: string = featureSet("Docs", "Views", "Partials", "Head.ejs");
-    const scripts: string = featureSet(
-      "Docs",
-      "Views",
-      "Partials",
-      "Scripts.ejs",
-    );
+    // The page script every docs page links (#12600).
+    const scripts: string = featureSet("Docs", "Static", "js", "docs.js");
     expect(head).toContain(`var STORAGE_KEY = '${THEME_STORAGE_KEY}';`);
     expect(head).toContain(`var LEGACY_KEY = '${DOCS_THEME_STORAGE_KEY}';`);
     expect(scripts).toContain(

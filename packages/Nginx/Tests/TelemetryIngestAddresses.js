@@ -756,7 +756,7 @@ const TELEMETRY_INGEST_ADDRESSES = [
           {
             file: "packages/App/FeatureSet/Docs/Content/en/rum/mobile-setup.md",
             contains:
-              'curl --fail -X POST "https://oneuptime.com/dsyms/v1/upload"',
+              'curl --fail --retry 5 -X POST "https://oneuptime.com/dsyms/v1/upload"',
           },
           {
             file: "packages/CLI/Commands/DsymCommands.ts",

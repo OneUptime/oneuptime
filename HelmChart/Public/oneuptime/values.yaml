@@ -414,6 +414,13 @@ nginx:
   # no nginx reload. Docker Compose turns this on too, with 16 connections
   # (NGINX_UPSTREAM_KEEPALIVE in config.env), and follows the app container to
   # a new IP the same way.
+  #
+  # The pools also keep a page's live updates over HTTP long-polling, its
+  # fallback on a network that blocks WebSockets, on one app pod (#12595):
+  # /realtime's pool reaches each app pod by the <release>-app-headless
+  # Service, and the oneuptime_realtime_route cookie names the pod a page's
+  # requests go to. With the pools off, long-polling works with one app
+  # replica only.
   upstreamKeepalive:
     enabled: true
     # Idle connections kept warm per worker process, per upstream pool.
@@ -2429,8 +2436,11 @@ probes:
     monitorRetryLimit: 3
     # How many network devices this probe polls at once. Unset uses the
     # probe's own default (25). The probe asks for more as soon as it has
-    # room, so this sets how fast a fleet can be polled: raise it when the
-    # probe's page says it is Behind on its network device polls.
+    # room, so this sets how fast a fleet can be polled. This probe is a
+    # global probe: raise it when OneUptime Health in the Admin Dashboard
+    # says the probe is behind on its network devices - it says what to set
+    # this and replicaCount to - and give the probe the CPU and memory to
+    # match. Its replicas share its devices, and each polls this many at once.
     networkDevicePollConcurrency:
     # How many SNMP OIDs this probe asks for in one GET. Unset uses the probe's
     # own default (20). Every configured OID used to go into a single UDP
@@ -3213,13 +3223,12 @@ app:
   # worker.enabled is false; otherwise worker.aiInvestigationConcurrency
   # applies.
   aiInvestigationConcurrency: 10
-  # How many NetworkDevice SNMP walks one probe is handed per fetch. A probe
-  # fetches once a minute, so this is the ceiling on how fast that probe's
-  # fleet can be polled, whatever the devices' configured intervals say.
-  # Unset uses the server default (250). Raise it together with the probe's
-  # probes.<name>.networkDevicePollConcurrency for fleets of many hundreds of
-  # devices; handing a probe more than it can walk in a cycle skips devices
-  # rather than polling them sooner.
+  # The most network devices one probe is handed in one ask. Unset uses the
+  # server default (250). A probe asks for only the room it has, and asks
+  # again while its batch comes back full, so how fast a probe gets through
+  # its fleet is set by its own probes.<name>.networkDevicePollConcurrency,
+  # not by this. Only an older probe, which asks once a minute, polls at
+  # most this many devices a minute: update it rather than raise this.
   networkDevicePollFetchLimit:
   # Fan-in telemetry writer (per pod). Batches all telemetry ClickHouse inserts
   # into a handful of large INSERTs so pods can scale horizontally without

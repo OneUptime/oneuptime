@@ -46,6 +46,11 @@ import PrometheusRemoteWrite, {
   PrometheusTranslation,
   PrometheusWriteRequest,
 } from "./PrometheusRemoteWrite";
+import PyroscopeProfiles, {
+  PyroscopeProfileError,
+  PyroscopeProfileTooLargeError,
+  PyroscopeUpload,
+} from "./PyroscopeProfiles";
 import SentryEnvelope, {
   ParsedSentryEnvelope,
   SentryEnvelopeError,
@@ -62,16 +67,18 @@ import SplunkHec, {
 /*
  * TRANSLATING A COMPATIBLE ENDPOINT'S REQUEST, OFF THE REQUEST THREAD.
  *
- * What Prometheus remote write, Loki, Datadog, Splunk HEC and Sentry send is
- * not OTLP: each request is decoded (snappy, gzip, protobuf, MessagePack,
- * JSON) and translated into OTLP export requests before it can be queued -
- * tens of milliseconds of synchronous CPU for an ordinary 2,000-sample remote
- * write, seconds for one near its 32 MiB ceiling. On the App's request
- * thread that held up every other request the pod served, the dashboard's
- * API among them (#12278). So the request thread only reads the body
- * (CompatibleIngestBody.readUndecoded) and hands it here, in a translation
- * thread (CompatibleTranslationPool, CompatibleTranslationWorker.cjs), which
- * does the rest:
+ * What Prometheus remote write, Loki, Datadog, Splunk HEC, Sentry and
+ * Pyroscope send is not OTLP: each request is decoded (snappy, gzip,
+ * protobuf, MessagePack, JSON, pprof) and translated into OTLP export
+ * requests before it can be queued - tens of milliseconds of synchronous CPU
+ * for an ordinary 2,000-sample remote write or a busy service's CPU profile,
+ * seconds for one near its ceiling. On the App's request thread that held up
+ * every other request the pod served, the dashboard's API among them
+ * (#12278; Pyroscope's profiles, #12286). So the request thread only reads
+ * the body (CompatibleIngestBody.readUndecoded; Pyroscope's route reads its
+ * own) and hands it here, in a translation thread
+ * (CompatibleTranslationPool, CompatibleTranslationWorker.cjs), which does
+ * the rest:
  *
  *   1. undoes the body's content coding (CompatibleBodyDecoding);
  *   2. decodes and translates it, with the endpoint's own translator - the
@@ -79,8 +86,8 @@ import SplunkHec, {
  *   3. serializes each signal's export request as the OTLP JSON its job is
  *      queued as, and compresses that with zstd (STAGING below).
  *
- * The request thread then queues what came back (CompatibleIngestService)
- * and answers. What an endpoint answers that depends on the body - remote
+ * The request thread then queues what came back (CompatibleIngestService;
+ * PyroscopeIngestService queues its own) and answers. What an endpoint answers that depends on the body - remote
  * write 2.0's written counts and both versions' partial-write 400s, HEC's
  * refusals, a Sentry event's id - comes back with it, so every answer is the
  * one the endpoint gave when it translated on the request thread, and a body
@@ -136,6 +143,8 @@ export enum CompatibleTranslationKind {
   SplunkHecRaw = "splunk-hec-raw",
   SentryEnvelope = "sentry-envelope",
   SentryStoreEvent = "sentry-store-event",
+  PyroscopeUpload = "pyroscope-upload",
+  PyroscopePush = "pyroscope-push",
 }
 
 interface TranslationTaskBase {
@@ -176,7 +185,9 @@ export type CompatibleTranslationRoute =
       defaults: SplunkHecDefaults;
     }
   | { kind: CompatibleTranslationKind.SentryEnvelope }
-  | { kind: CompatibleTranslationKind.SentryStoreEvent };
+  | { kind: CompatibleTranslationKind.SentryStoreEvent }
+  | ({ kind: CompatibleTranslationKind.PyroscopeUpload } & PyroscopeUpload)
+  | { kind: CompatibleTranslationKind.PyroscopePush };
 
 /*
  * What a request is to be translated as: its route, and its body's coding.
@@ -231,6 +242,8 @@ export interface CompatibleTranslationFailure {
   message: string;
   statusCode?: number | undefined;
   stack?: string | undefined;
+  // What the error says for the log beside its message (an error's `detail`).
+  detail?: string | undefined;
 }
 
 /*
@@ -239,7 +252,11 @@ export interface CompatibleTranslationFailure {
  */
 const ERROR_REVIVERS: Record<
   string,
-  (message: string, statusCode: number | undefined) => Error
+  (
+    message: string,
+    statusCode: number | undefined,
+    detail: string | undefined,
+  ) => Error
 > = {
   CompatibleBodyError: (message: string, statusCode?: number): Error => {
     return new CompatibleBodyError(statusCode ?? 400, message);
@@ -255,6 +272,16 @@ const ERROR_REVIVERS: Record<
   },
   SentryEnvelopeError: (message: string, statusCode?: number): Error => {
     return new SentryEnvelopeError(message, statusCode);
+  },
+  PyroscopeProfileError: (
+    message: string,
+    _statusCode?: number,
+    detail?: string,
+  ): Error => {
+    return new PyroscopeProfileError(message, detail);
+  },
+  PyroscopeProfileTooLargeError: (message: string): Error => {
+    return new PyroscopeProfileTooLargeError(message);
   },
 };
 
@@ -309,6 +336,14 @@ export default class CompatibleTranslation {
           task.encoding,
           task.serviceName,
           raw,
+        );
+      case CompatibleTranslationKind.PyroscopeUpload:
+        return CompatibleTranslation.pyroscope(
+          await PyroscopeProfiles.translateUpload(task, raw),
+        );
+      case CompatibleTranslationKind.PyroscopePush:
+        return CompatibleTranslation.pyroscope(
+          await PyroscopeProfiles.translatePush(raw),
         );
       default:
         return await CompatibleTranslation.datadog(task, raw);
@@ -401,12 +436,14 @@ export default class CompatibleTranslation {
     if (error instanceof Error) {
       const statusCode: unknown = (error as { statusCode?: unknown })
         .statusCode;
+      const detail: unknown = (error as { detail?: unknown }).detail;
 
       return {
         name: error.name,
         message: error.message,
         statusCode: typeof statusCode === "number" ? statusCode : undefined,
         stack: error.stack,
+        detail: typeof detail === "string" ? detail : undefined,
       };
     }
 
@@ -421,7 +458,11 @@ export default class CompatibleTranslation {
    */
   public static reviveError(failure: CompatibleTranslationFailure): Error {
     const revive:
-      | ((message: string, statusCode: number | undefined) => Error)
+      | ((
+          message: string,
+          statusCode: number | undefined,
+          detail: string | undefined,
+        ) => Error)
       | undefined = Object.prototype.hasOwnProperty.call(
       ERROR_REVIVERS,
       failure.name,
@@ -430,7 +471,7 @@ export default class CompatibleTranslation {
       : undefined;
 
     const error: Error = revive
-      ? revive(failure.message, failure.statusCode)
+      ? revive(failure.message, failure.statusCode, failure.detail)
       : new Error(failure.message);
 
     if (!revive) {
@@ -442,6 +483,24 @@ export default class CompatibleTranslation {
     }
 
     return error;
+  }
+
+  /*
+   * A Pyroscope profile or push (PyroscopeProfiles): one profiles export
+   * request, staged whatever it holds - as the queue stored every one the
+   * endpoint handed it - or nothing, for a push that held no profile. It is
+   * counted at its OTLP JSON (jsonBytes), as it was: there is no size of the
+   * request's to count it at.
+   */
+  private static pyroscope(
+    profiles: JSONObject | null,
+  ): CompatibleTranslationResult {
+    return {
+      signals: profiles
+        ? [CompatibleTranslation.stage("profiles", profiles)]
+        : [],
+      ingestBytes: {},
+    };
   }
 
   /*

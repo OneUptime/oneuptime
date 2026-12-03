@@ -2,6 +2,7 @@ import ProbeService from "../../Services/ProbeService";
 import Probe, {
   ProbeConnectionStatus,
 } from "../../../Models/DatabaseModels/Probe";
+import OneUptimeDate from "../../../Types/Date";
 import LIMIT_MAX from "../../../Types/Database/LimitMax";
 import { InstallationHealthProbeBehind } from "../../../Types/InstallationHealth/InstallationHealth";
 import ProbeBehindUtil, {
@@ -9,7 +10,12 @@ import ProbeBehindUtil, {
   ProbeBehindByUnit,
   ProbeBehindWork,
 } from "../../../Types/Probe/ProbeBehind";
+import {
+  ProbeDevicePollCapacity,
+  ProbeDevicePollCapacityVerdict,
+} from "../../../Types/Probe/ProbeDevicePollCapacity";
 import { ServerAlertChannel } from "../../../Types/ServerSending/ServerAlerts";
+import ProbeDevicePollCapacityReader from "./ProbeDevicePollCapacityReader";
 
 /*
  * A global probe behind for this long raises the alarm in the server log
@@ -66,7 +72,17 @@ const CHANNEL_WORDS: Record<ServerAlertChannel, string> = {
  * operator turns them on, told nobody. The alarm says whether they do.
  */
 export default class GlobalProbesBehind {
-  public static async read(): Promise<Array<InstallationHealthProbeBehind>> {
+  /*
+   * With `withDevicePollCapacity`, each entry for a probe behind on its
+   * network devices carries what it needs to keep up, when OneUptime can
+   * tell (ProbeDevicePollCapacityReader, #11880): for OneUptime Health, whose
+   * finding then says what to set - a self-hosted server's own probes are
+   * global, and their page is there. The master admins' notifications read
+   * without it, each time ServerAlerts looks.
+   */
+  public static async read(options?: {
+    withDevicePollCapacity?: boolean | undefined;
+  }): Promise<Array<InstallationHealthProbeBehind>> {
     const probes: Array<Probe> = await ProbeService.findBy({
       query: {
         isGlobalProbe: true,
@@ -75,6 +91,7 @@ export default class GlobalProbesBehind {
       select: {
         _id: true,
         name: true,
+        connectionStatus: true,
         checksLateSince: true,
         checksLastLateAt: true,
         checksLastLateDueAt: true,
@@ -87,7 +104,60 @@ export default class GlobalProbesBehind {
       props: { isRoot: true },
     });
 
-    return GlobalProbesBehind.fromProbes(probes);
+    const behind: Array<InstallationHealthProbeBehind> =
+      GlobalProbesBehind.fromProbes(probes);
+
+    if (!options?.withDevicePollCapacity) {
+      return behind;
+    }
+
+    return await GlobalProbesBehind.withDevicePollCapacity({
+      behind: behind,
+      probes: probes,
+      now: OneUptimeDate.getCurrentDate(),
+    });
+  }
+
+  /*
+   * Exported for tests: the entries, each for a probe behind on its network
+   * devices with what it needs to keep up when that is known. Global probes
+   * are few, so each is read in turn; the reader never throws.
+   */
+  public static async withDevicePollCapacity(data: {
+    behind: Array<InstallationHealthProbeBehind>;
+    probes: Array<Probe>;
+    now: Date;
+  }): Promise<Array<InstallationHealthProbeBehind>> {
+    const withCapacity: Array<InstallationHealthProbeBehind> = [];
+
+    for (const entry of data.behind) {
+      const probe: Probe | undefined =
+        entry.work === ProbeBehindWork.DevicePolls
+          ? data.probes.find((candidate: Probe): boolean => {
+              return candidate.id?.toString() === entry.id;
+            })
+          : undefined;
+
+      if (!probe || !probe.id) {
+        withCapacity.push(entry);
+        continue;
+      }
+
+      const capacity: ProbeDevicePollCapacity | null =
+        await ProbeDevicePollCapacityReader.read({
+          probeId: probe.id,
+          probe: probe,
+          now: data.now,
+        });
+
+      withCapacity.push(
+        capacity && capacity.verdict !== ProbeDevicePollCapacityVerdict.Unknown
+          ? { ...entry, capacity: capacity }
+          : entry,
+      );
+    }
+
+    return withCapacity;
   }
 
   // Exported for tests: the entries for probes already read.

@@ -36,17 +36,21 @@ import type { SpyInstance } from "jest-mock";
  * fake ClickHouse. What it cannot show is what ClickHouse makes of the
  * statement: that each point lands in its own minute - the last
  * millisecond of a minute included, the window's end left to the next
- * run - and that a minute with no data reads as the single-minute
- * statement read it: for a rule with no group-by a sum or a count of 0 and
- * an average of nothing as 0, for a grouped rule nothing at all. So this
- * suite loads five minutes of metrics and spans, two of them empty, into
- * tables built from the real models, and runs one tick of each real job as
- * it runs after four skipped ticks:
+ * run - and what a minute with no data writes. So this suite loads five
+ * minutes of metrics and spans, two of them empty, into tables built from
+ * the real models, and runs one tick of each real job as it runs after
+ * four skipped ticks:
  *
  *   - the tick writes the error rate of every minute since the watermark,
  *     and the next tick the minute after;
  *   - for every aggregation, with and without a group-by, the tick writes
- *     minute by minute what the statement the jobs ran before wrote.
+ *     what the statement the jobs ran before wrote for each minute with
+ *     data;
+ *   - for a minute with no data, it writes 0 only for a sum or a count with
+ *     no group-by. Any other aggregation of nothing has no value, so
+ *     nothing is written, where the statement before wrote 0 (#12648);
+ *   - an aggregation over NaN, which ClickHouse's JSON writes as null, has
+ *     no value either.
  *
  * Opt in locally by pointing TEST_CLICKHOUSE_URL at a disposable server:
  *
@@ -186,6 +190,19 @@ const LATENCY: string = "checkout.latency";
 const ERRORS: string = "http.server.errors";
 const REQUESTS: string = "http.server.requests";
 const CHECKOUT_SPANS: string = "^POST /checkout";
+
+// The window's minutes with no latency points and no checkout spans.
+const EMPTY_MINUTES: Array<number> = [2, 4];
+
+// An aggregation over no points or spans that is 0: a sum or a count (#12648).
+const METRIC_ZERO_OVER_NOTHING: Array<AggregationType> = [
+  AggregationType.Sum,
+  AggregationType.Count,
+];
+const TRACE_ZERO_OVER_NOTHING: Array<TraceAggregationType> = [
+  TraceAggregationType.Count,
+  TraceAggregationType.ErrorCount,
+];
 
 interface MetricFixture {
   name: string;
@@ -578,6 +595,22 @@ integration(
       );
     }
 
+    /*
+     * What the single-minute statement wrote, but for an empty minute: its
+     * 0 is kept only for a sum or a count with no group-by. An average or a
+     * percentile of nothing read as 0 there (ClickHouse answers nan, which
+     * its JSON writes as null), and a minimum or a maximum of nothing is 0
+     * outright: neither is a value (#12648).
+     */
+    function withoutMadeUpZeros(
+      points: Array<Point>,
+      zeroWhenEmpty: boolean,
+    ): Array<Point> {
+      return points.filter((point: Point): boolean => {
+        return zeroWhenEmpty || !EMPTY_MINUTES.includes(point[0]);
+      });
+    }
+
     beforeAll(async (): Promise<void> => {
       const url: URL = new URL(endpoint!);
 
@@ -840,7 +873,7 @@ integration(
         },
       ),
     )(
-      "a metric rule over $aggregationType (grouped: $grouped) writes minute by minute what the single-minute statement wrote",
+      "a metric rule over $aggregationType (grouped: $grouped) writes what the single-minute statement wrote for each minute with points, and 0 for an empty one only if it sums or counts with no group-by",
       async ({ aggregationType, grouped }: MetricCase) => {
         const outputMetricName: string = `catchup.metric.${aggregationType}.${grouped ? "grouped" : "all"}`;
         const rule: MetricRecordingRule = Object.assign(
@@ -867,17 +900,113 @@ integration(
         expect(statements).toHaveLength(1);
 
         const written: Array<Point> = await writtenBy(outputMetricName);
+        const zeroWhenEmpty: boolean =
+          !grouped && METRIC_ZERO_OVER_NOTHING.includes(aggregationType);
 
         expect(written).toEqual(
-          await writtenBefore(METRIC_KIND, statements[0]!),
+          withoutMadeUpZeros(
+            await writtenBefore(METRIC_KIND, statements[0]!),
+            zeroWhenEmpty,
+          ),
         );
 
-        // Grouped, the empty minutes have no series; otherwise every minute is written.
+        // An empty minute: 0 for a sum or a count with no group-by, nothing otherwise.
+        expect(
+          written.filter((point: Point): boolean => {
+            return EMPTY_MINUTES.includes(point[0]);
+          }),
+        ).toEqual(
+          zeroWhenEmpty
+            ? [
+                [2, "", 0],
+                [4, "", 0],
+              ]
+            : [],
+        );
         expect(minutesOf(written)).toEqual(
-          grouped ? [0, 1, 3] : [0, 1, 2, 3, 4],
+          zeroWhenEmpty ? [0, 1, 2, 3, 4] : [0, 1, 3],
         );
       },
     );
+
+    test("a minute whose points are all NaN has no value, whatever the aggregation: ClickHouse answers null, never read as 0 (#12648)", async () => {
+      const stale: string = "checkout.stale";
+
+      // Minute 1: two NaN points (stale markers, say). Minute 3: one of 42.
+      await client.insert({
+        table: `${database}.MetricItemV3`,
+        values: [
+          {
+            ...metricRow({
+              name: stale,
+              at: at(1, 5000),
+              value: 0,
+              service: "checkout",
+            }),
+            value: "nan",
+          },
+          {
+            ...metricRow({
+              name: stale,
+              at: at(1, 6000),
+              value: 0,
+              service: "checkout",
+            }),
+            value: "nan",
+          },
+          metricRow({
+            name: stale,
+            at: at(3, 5000),
+            value: 42,
+            service: "checkout",
+          }),
+        ],
+        format: "JSONEachRow",
+      });
+      await client.command({ query: `SYSTEM FLUSH ASYNC INSERT QUEUE` });
+
+      const writtenOver: (
+        aggregationType: AggregationType,
+      ) => Promise<Array<Point>> = async (
+        aggregationType: AggregationType,
+      ): Promise<Array<Point>> => {
+        const outputMetricName: string = `catchup.metric.stale.${aggregationType}`;
+        const rule: MetricRecordingRule = Object.assign(
+          new MetricRecordingRule(),
+          {
+            _id: nextRuleId().toString(),
+            projectId: projectId,
+            name: outputMetricName,
+            outputMetricName: outputMetricName,
+            computedUntil: FIRST_MINUTE,
+            definition: {
+              sources: [{ alias: "A", metricName: stale, aggregationType }],
+              expression: "A",
+            },
+          },
+        );
+
+        await runTick(METRIC_KIND, [rule], tickAfter(WINDOW_END));
+
+        return writtenBy(outputMetricName);
+      };
+
+      for (const aggregationType of [
+        AggregationType.Avg,
+        AggregationType.Max,
+        AggregationType.P99,
+      ]) {
+        expect(await writtenOver(aggregationType)).toEqual([[3, "", 42]]);
+      }
+
+      // A sum: minute 1 has no value; the minutes with no point at all are 0.
+      expect(await writtenOver(AggregationType.Sum)).toEqual([
+        [0, "", 0],
+        [2, "", 0],
+        [3, "", 42],
+        [4, "", 0],
+      ]);
+    });
 
     interface TraceCase {
       aggregationType: TraceAggregationType;
@@ -894,7 +1023,7 @@ integration(
         },
       ),
     )(
-      "a trace rule over $aggregationType (grouped: $grouped) writes minute by minute what the single-minute statement wrote",
+      "a trace rule over $aggregationType (grouped: $grouped) writes what the single-minute statement wrote for each minute with spans, and 0 for an empty one only if it counts with no group-by",
       async ({ aggregationType, grouped }: TraceCase) => {
         const outputMetricName: string = `catchup.trace.${aggregationType}.${grouped ? "grouped" : "all"}`;
         const rule: TraceRecordingRule = Object.assign(
@@ -923,13 +1052,30 @@ integration(
         expect(statements).toHaveLength(1);
 
         const written: Array<Point> = await writtenBy(outputMetricName);
+        const zeroWhenEmpty: boolean =
+          !grouped && TRACE_ZERO_OVER_NOTHING.includes(aggregationType);
 
         expect(written).toEqual(
-          await writtenBefore(TRACE_KIND, statements[0]!),
+          withoutMadeUpZeros(
+            await writtenBefore(TRACE_KIND, statements[0]!),
+            zeroWhenEmpty,
+          ),
         );
 
+        expect(
+          written.filter((point: Point): boolean => {
+            return EMPTY_MINUTES.includes(point[0]);
+          }),
+        ).toEqual(
+          zeroWhenEmpty
+            ? [
+                [2, "", 0],
+                [4, "", 0],
+              ]
+            : [],
+        );
         expect(minutesOf(written)).toEqual(
-          grouped ? [0, 1, 3] : [0, 1, 2, 3, 4],
+          zeroWhenEmpty ? [0, 1, 2, 3, 4] : [0, 1, 3],
         );
       },
     );

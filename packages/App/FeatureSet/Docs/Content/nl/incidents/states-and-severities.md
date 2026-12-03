@@ -265,6 +265,8 @@ Het item in het zijmenu draagt een rode badge met een teller die dezelfde query 
 
 Het praktische gevolg: een eigen status die je boven de opgeloste status toevoegt, houdt incidenten in deze lijst — "Mitigated" is niet "klaar" — en een status die je erna plaatst, haalt ze eruit, net als de opgeloste status. Waarschuwingen en episodes volgen dezelfde regel met hun eigen statussen, en de tellers in het zijmenu, de herinneringen, de statuspagina's en de mobiele app lezen hem allemaal.
 
+**Alle projecten**, boven aan deze lijst als je tot meer dan één project behoort, opent hem voor alle projecten waartoe je behoort tegelijk, met het project van elk incident ernaast. De meldingenbel en **Actieve incidenten** in het opdrachtpalet openen hem ook. De incidenten van elk project volgen de eigen statussen van dat project, elk incident opent in zijn eigen project en je ziet wat je in dat project zou kunnen zien: niets uit een project waar je rol geen incidenten mag lezen, of dat single sign-on vereist totdat je je daarmee aanmeldt, en een privé-incident alleen als het van jou of van een van je teams is. **Niet bevestigd** beperkt de lijst tot de incidenten die nog in de aanmaakstatus van hun project staan. Precies die telt de bel, en de bel opent de lijst daarop.
+
 ## Statuspagina-abonnees informeren over een statuswijziging
 
 Een statuswijziging kan je statuspagina-abonnees een melding sturen, maar gaat door verschillende poorten. Ze begrijpen bespaart veel speurwerk naar "waarom kreeg niemand een melding".

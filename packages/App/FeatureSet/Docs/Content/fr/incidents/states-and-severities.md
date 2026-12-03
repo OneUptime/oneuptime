@@ -265,6 +265,8 @@ L'entrée du menu latéral porte un badge rouge de compteur qui utilise la même
 
 La conséquence pratique : un état personnalisé que vous ajoutez au-dessus de l'état résolu garde les incidents dans cette liste — « Mitigated » ne veut pas dire « terminé » — et un état que vous placez après les en retire, comme le fait l'état résolu. Les alertes et les épisodes suivent la même règle avec leurs propres états, et les compteurs du menu latéral, les rappels, les pages de statut et l'application mobile la lisent tous.
 
+**Tous les projets**, en haut de cette liste lorsque vous appartenez à plus d'un projet, l'ouvre pour tous les projets auxquels vous appartenez à la fois, avec le projet de chaque incident à côté. La cloche de notifications et **Incidents actifs** dans la palette de commandes l'ouvrent aussi. Les incidents de chaque projet suivent ses propres états, chaque incident s'ouvre dans son propre projet, et vous voyez ce que vous pourriez voir dans ce projet : rien d'un projet où votre rôle ne peut pas lire les incidents, ou qui exige l'authentification unique tant que vous ne vous êtes pas connecté avec elle, et un incident privé seulement s'il vous appartient, à vous ou à l'une de vos équipes. **Non pris en compte** limite la liste aux incidents encore dans l'état de création de leur projet. Ce sont eux que la cloche compte, et elle ouvre la liste sur cette vue.
+
 ## Prévenir les abonnés de la page de statut d'un changement d'état
 
 Un changement d'état peut notifier les abonnés de votre page de statut, mais il passe par plusieurs barrières. Les comprendre évite bien des enquêtes du type « pourquoi personne n'a été notifié ».

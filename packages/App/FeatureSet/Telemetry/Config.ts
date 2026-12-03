@@ -418,10 +418,10 @@ export const GRPC_MAX_CONCURRENT_STREAMS: number = parseBatchSize(
 /*
  * HOW MANY THREADS TRANSLATE THE COMPATIBLE ENDPOINTS' REQUESTS (#12278).
  *
- * Prometheus remote write, Loki, Datadog, Splunk HEC and Sentry requests are
- * decoded and translated into OTLP in threads of their own
- * (CompatibleTranslationPool), so the pod's other requests - the
- * dashboard's API among them - never wait behind one. At most this many,
+ * Prometheus remote write, Loki, Datadog, Splunk HEC, Sentry and Pyroscope
+ * requests are decoded and translated into OTLP in threads of their own
+ * (CompatibleTranslationPool; Pyroscope's since #12286), so the pod's other
+ * requests - the dashboard's API among them - never wait behind one. At most this many,
  * each translating one request at a time; they start as requests come and
  * stop after a minute with nothing to do. The default is the CPUs this
  * process may use (its container's CPU limit counts), less one for the
