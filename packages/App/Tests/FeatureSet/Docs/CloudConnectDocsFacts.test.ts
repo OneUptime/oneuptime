@@ -2030,6 +2030,7 @@ describe("Cloud Costs and Savings", () => {
         projectedMonth: 1,
         last30Days: 1,
         topServices: [],
+        readAt: "",
       };
 
       return isConverted ? { ...figures, inUsd: { ...figures } } : figures;
