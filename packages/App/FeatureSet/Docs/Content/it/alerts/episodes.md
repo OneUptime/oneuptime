@@ -115,7 +115,7 @@ Senza un template, un episodio prende il nome dal monitor del suo primo avviso, 
 | `{{monitorName}}`      | Il nome del monitor del primo avviso.                                                          |
 | `{{alertCount}}`       | Quanti avvisi contiene l'episodio, riscritto quando gli avvisi entrano o escono.               |
 
-Una variabile per cui il primo avviso non ha un valore, o che non è in questo elenco, viene omessa. Quando il primo avviso è privato, `{{alertTitle}}` e `{{alertDescription}}` riportano «Private alert», perché l'episodio non è privato.
+Una variabile per cui il primo avviso non ha un valore, o che non è in questo elenco, viene omessa. Quando il primo avviso è privato, `{{alertTitle}}` e `{{alertDescription}}` riportano «Private alert», perché l'episodio non è privato. Una descrizione viene conservata per intero, qualunque sia la sua lunghezza, e un titolo di più di 500 caratteri viene accorciato per starci e termina con «…». Se una regola corrisponde a un avviso ma non riesce ad aprirgli un episodio, il feed dell'avviso mostra **Episodio non aperto** con il motivo, e potete aggiungere l'avviso a un episodio dall'elenco degli avvisi.
 
 ## Come si comporta un episodio
 

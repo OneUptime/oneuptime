@@ -735,14 +735,15 @@ describe("getErrorPatternResources", () => {
 
 describe("getErrorPatternTraces", () => {
   test("excludes logs with no trace instead of returning an empty trace id", async () => {
+    // The trace id comes back as patternTraceId, never as the column's name (#12543).
     const captured: Array<Statement> = stubAndCapture([
       {
-        traceId: "abc",
+        patternTraceId: "abc",
         cnt: 3,
         lastSeen: "2026-08-20 22:00:00.000000000",
         resourceId: "svc-1",
       },
-      { traceId: "", cnt: 99 },
+      { patternTraceId: "", cnt: 99 },
     ]);
 
     const rows: Array<ErrorPatternTrace> =
@@ -762,15 +763,16 @@ describe("getErrorPatternTraces", () => {
 
 describe("getErrorPatternSamples", () => {
   test("returns the newest raw lines with their correlation ids", async () => {
+    // Each column comes back under a name of its own, never its own (#12543).
     const captured: Array<Statement> = stubAndCapture([
       {
         _id: "log-1",
         time: "2026-08-20 22:00:00.000000000",
-        body: "connection refused to 10.0.0.4:5432",
-        severityText: "Error",
+        sampleBody: "connection refused to 10.0.0.4:5432",
+        sampleSeverity: "Error",
         resourceId: "svc-1",
-        traceId: "abc",
-        spanId: "def",
+        sampleTraceId: "abc",
+        sampleSpanId: "def",
       },
     ]);
 

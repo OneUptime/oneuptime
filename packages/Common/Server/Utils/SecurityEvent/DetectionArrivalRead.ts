@@ -73,6 +73,31 @@ export const DETECTION_RUN_LATE_EVENT_SECONDS: number =
 export type DetectionArrivalRead = DetectionWriteArrival | DetectionRunArrival;
 
 /*
+ * The settings of the reads of a rule that counts - a single rule's
+ * (SecurityEventService.findDetectionMatches) and a correlation's
+ * (CorrelationQueries) - for the IN of the security events table itself
+ * some of them keep to their groups with (#12528): a real-time read, kept
+ * to the groups the write names (`group IN (SELECT group FROM <table>
+ * WHERE <the write's events>)`), and a First seen rule's history, kept to
+ * its run's groups. A read with no such IN is as it was.
+ *
+ * Every install reads the table through a Distributed table
+ * (ClusterConfig). On a sharded install a read is sent to each shard, and
+ * each would read every shard again for the IN's set: ClickHouse refuses
+ * that on two shards or more (Code 288, distributed_product_mode =
+ * 'deny'), so every such rule failed there. 'global' has ClickHouse read
+ * the set once, where the read starts, and hand it to the shards - a
+ * GLOBAL IN - and only where there are shards to hand it to. On one shard,
+ * as every install that is not sharded runs, the read stays the IN it is:
+ * ClickHouse moves that IN into PREWHERE and reads a window's other
+ * columns only where its groups are. A GLOBAL IN written out is never
+ * moved there: a real-time read so written read 2.7 times the bytes.
+ */
+export const DETECTION_GROUP_SET_SETTINGS: Record<string, string> = {
+  distributed_product_mode: "global",
+};
+
+/*
  * How a read names the table's columns: as written (a service's own
  * statement), or through the statement generator's reference - a column of
  * the table under its alias, where a select's own alias of the same name

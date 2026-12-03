@@ -115,7 +115,7 @@ Without a template, an episode is named after the monitor of its first alert, or
 | `{{monitorName}}`      | The name of the first alert's monitor.                                 |
 | `{{alertCount}}`       | How many alerts the episode holds, written again as alerts join or leave. |
 
-A variable the first alert has no value for, or one that is not on this list, is left out. When the first alert is private, `{{alertTitle}}` and `{{alertDescription}}` read "Private alert", because the episode is not private.
+A variable the first alert has no value for, or one that is not on this list, is left out. When the first alert is private, `{{alertTitle}}` and `{{alertDescription}}` read "Private alert", because the episode is not private. A description is kept whole, however long it is, and a title longer than 500 characters is cut to fit, ending in "…". If a rule matches an alert but cannot open an episode for it, the alert's feed shows **Episode Not Opened** with the reason, and you can add the alert to an episode from the alerts list.
 
 ## How an episode behaves
 

@@ -67,27 +67,34 @@ describe("Probe process-memory helper image step", () => {
     expect(dockerfile).toContain(`chmod 0700 ${PROCESS_MEMORY_HELPER_PATH}`);
   });
 
-  test("checks the production image can still run it once the toolchain is gone", () => {
+  test("checks the production image, which never had the toolchain, can run it", () => {
     /*
-     * In the same RUN step as the toolchain purge, after it: the helper links
-     * only against libc, and this proves the purge left it so.
+     * The build stage compiles it; the image that ships copies it out and
+     * starts from the base stage, which has no compiler. Run there, in the
+     * image's last stage: the helper links only against libc, and this
+     * proves the base gives it that.
      */
-    const purgeIndex: number = dockerfile.indexOf(
-      "apt-get purge -y --auto-remove python3 make g++ unixodbc-dev",
-    );
+    const shippedStage: number = dockerfile.lastIndexOf("\nFROM base\n");
     const runCheck: string = `{ ${PROCESS_MEMORY_HELPER_PATH} 2>/dev/null; test $? -eq 2; }`;
     const runCheckIndex: number = dockerfile.indexOf(runCheck);
-    const purgeStep: string = dockerfile.slice(
-      purgeIndex,
+    const copyIndex: number = dockerfile.indexOf(
+      "COPY --from=build /usr/lib/oneuptime-probe /usr/lib/oneuptime-probe",
+    );
+    const runStep: string = dockerfile.slice(
+      dockerfile.lastIndexOf("\nRUN ", runCheckIndex) + 1,
       dockerfile.indexOf("\n", runCheckIndex),
     );
 
-    expect(purgeIndex).toBeGreaterThan(-1);
-    expect(runCheckIndex).toBeGreaterThan(purgeIndex);
-    // Every line between them continues the purge's RUN instruction.
-    for (const line of purgeStep.split("\n").slice(0, -1)) {
+    expect(shippedStage).toBeGreaterThan(
+      dockerfile.indexOf('{{ if eq .Env.ENVIRONMENT "development" }}'),
+    );
+    expect(copyIndex).toBeGreaterThan(shippedStage);
+    expect(runCheckIndex).toBeGreaterThan(copyIndex);
+    // One RUN instruction: every line of it but the last continues it.
+    for (const line of runStep.split("\n").slice(0, -1)) {
       expect(line.trimEnd().endsWith("\\")).toBe(true);
     }
+    expect(runStep.startsWith("RUN ")).toBe(true);
   });
 });
 

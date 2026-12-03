@@ -62,6 +62,7 @@ import DataStoreService from "../../Services/DataStoreService";
 import MetricService from "../../Services/MetricService";
 import logger from "../Logger";
 import CollectedLineage from "./CollectedLineage";
+import ProjectCatalogs from "./ProjectCatalogCache";
 import WatchedTableLimit from "./WatchedTableLimit";
 import DataWarehouseSpendIngest from "./DataWarehouseSpendIngest";
 import MonitorMetricUtil from "../Monitor/MonitorMetricUtil";
@@ -674,6 +675,8 @@ export default class TableHealthIngest {
       ? await WatchedTableLimit.getRoomForNewTables(store.projectId)
       : Number.POSITIVE_INFINITY;
     let tablesLeftOut: number = 0;
+    // A name a match reads was written, beside the tables made, dropped and restored.
+    let isCatalogChanged: boolean = false;
 
     for (const table of snapshot.tables) {
       const key: string = getDataTableKey(table.schema, table.name);
@@ -731,6 +734,11 @@ export default class TableHealthIngest {
           if (plan.needsWrite) {
             await this.updateAsset({ assetId, table, plan, collectedAt });
             result.updated++;
+
+            // A Dataverse table's entity set name is matched against too (#9696).
+            if (plan.entitySetName !== undefined) {
+              isCatalogChanged = true;
+            }
           }
 
           if (plan.isRestored) {
@@ -932,6 +940,19 @@ export default class TableHealthIngest {
         ),
       } as never,
     });
+
+    /*
+     * Tables came, went or came back - a store's first collection, the one
+     * that names its database too - or a name a match reads was written:
+     * the project's catalog that each server keeps is read again
+     * (ProjectCatalogCache). Numbers alone change no match.
+     */
+    if (
+      isCatalogChanged ||
+      result.created + result.dropped + result.restored > 0
+    ) {
+      await ProjectCatalogs.forgetProjects([store.projectId]);
+    }
 
     return result;
   }

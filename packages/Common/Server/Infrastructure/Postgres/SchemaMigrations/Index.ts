@@ -1270,6 +1270,8 @@ import { AddKubernetesClusterComplianceSummaryDueIndex1809188500000 } from "./18
 import { AddFullCheckRetention1809188510000 } from "./1809188510000-AddFullCheckRetention";
 import { AddAlertCreatedAtIndex1809188520000 } from "./1809188520000-AddAlertCreatedAtIndex";
 import { AddIncidentSlaOpenIndex1809188530000 } from "./1809188530000-AddIncidentSlaOpenIndex";
+import { AddTelemetryUsageBillingReportId1809188540000 } from "./1809188540000-AddTelemetryUsageBillingReportId";
+import { AddTwoFactorAndForeignKeyIndexes1809188550000 } from "./1809188550000-AddTwoFactorAndForeignKeyIndexes";
 
 export default [
   InitialMigration,
@@ -2544,4 +2546,6 @@ export default [
   AddFullCheckRetention1809188510000,
   AddAlertCreatedAtIndex1809188520000,
   AddIncidentSlaOpenIndex1809188530000,
+  AddTelemetryUsageBillingReportId1809188540000,
+  AddTwoFactorAndForeignKeyIndexes1809188550000,
 ];

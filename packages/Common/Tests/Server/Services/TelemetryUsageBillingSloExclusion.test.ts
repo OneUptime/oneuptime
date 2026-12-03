@@ -63,6 +63,7 @@ import TelemetryIngestionBudgetMetricType from "../../../Types/Telemetry/Telemet
 import TelemetryIngestionBudgetMetricTypeUtil from "../../../Utils/Telemetry/TelemetryIngestionBudgetMetricType";
 import TelemetryUsageMetricType from "../../../Types/Telemetry/TelemetryUsageMetricType";
 import TelemetryUsageMetricTypeUtil from "../../../Utils/Telemetry/TelemetryUsageMetricType";
+import { installUsageStagingFakes } from "./TelemetryUsageStagingFakes";
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
@@ -263,11 +264,21 @@ describe("stageTelemetryUsageForProject skips excluded entity types", () => {
     jest
       .spyOn(TelemetryUsageBillingService, "findBy")
       .mockResolvedValue([] as Array<TelemetryUsageBilling> as never);
-    jest
-      .spyOn(TelemetryUsageBillingService, "updateUsageBilling")
-      .mockImplementation(async (data: StagedUsage): Promise<void> => {
-        staged.push(data);
-      });
+    // The rows staging writes, together, under its lock (#12373).
+    installUsageStagingFakes({
+      stagedResourceIdsOf: (): Array<string> => {
+        return [];
+      },
+      addRows: (rows: Array<TelemetryUsageBilling>): void => {
+        for (const row of rows) {
+          staged.push({
+            primaryEntityId: row.primaryEntityId!,
+            primaryEntityType: row.primaryEntityType,
+            dataIngestedInGB: row.dataIngestedInGB!.value,
+          });
+        }
+      },
+    });
   });
 
   afterEach(() => {
@@ -340,8 +351,9 @@ describe("the staging loop uses the shared exclusion", () => {
       "if (isTelemetryBillingExcludedEntityType(usage.primaryEntityType)) { continue; }";
 
     expect(source).toContain(exclusionCheck);
+    expect(source.indexOf(exclusionCheck)).toBeGreaterThan(-1);
     expect(source.indexOf(exclusionCheck)).toBeLessThan(
-      source.indexOf("await this.updateUsageBilling({"),
+      source.indexOf("this.buildUsageBillingRow({"),
     );
     // No second, hand-maintained list that could drift from the constant.
     expect(source).not.toContain(
@@ -514,11 +526,21 @@ describe("stageTelemetryUsageForProject excludes the budget and product analytic
     jest
       .spyOn(TelemetryUsageBillingService, "findBy")
       .mockResolvedValue([] as Array<TelemetryUsageBilling> as never);
-    jest
-      .spyOn(TelemetryUsageBillingService, "updateUsageBilling")
-      .mockImplementation(async (data: StagedRumUsage): Promise<void> => {
-        staged.push(data);
-      });
+    // The rows staging writes, together, under its lock (#12373).
+    installUsageStagingFakes({
+      stagedResourceIdsOf: (): Array<string> => {
+        return [];
+      },
+      addRows: (rows: Array<TelemetryUsageBilling>): void => {
+        for (const row of rows) {
+          staged.push({
+            primaryEntityId: row.primaryEntityId!,
+            primaryEntityType: row.primaryEntityType,
+            dataIngestedInGB: row.dataIngestedInGB!.value,
+          });
+        }
+      },
+    });
   });
 
   afterEach(() => {

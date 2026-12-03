@@ -60,6 +60,13 @@ export interface MeteredUsageWriteOptions {
    */
   liveAuthorization?: LiveUsageAuthorization | undefined;
   beforeUsageWrite?: BeforeUsageWrite | undefined;
+  /*
+   * The usage record's idempotency key at the provider: the id of the
+   * report whose usage rows it charges (TelemetryUsageBilling
+   * .billingReportId). The provider counts a record sent again under the
+   * same key once, and the key names the rows a record charged.
+   */
+  idempotencyKey?: string | undefined;
 }
 
 /*

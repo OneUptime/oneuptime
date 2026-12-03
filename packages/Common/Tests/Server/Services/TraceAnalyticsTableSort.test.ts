@@ -115,6 +115,7 @@ describe("a trace table's order", () => {
   );
 
   test("by the group column: the group's own alias, top-level or attribute", async () => {
+    // dim_<position>_<key> for both, never the column's own name (#12543).
     expect(
       orderBy(
         await tableQuery(
@@ -127,7 +128,7 @@ describe("a trace table's order", () => {
           }),
         ),
       ),
-    ).toBe("name ASC, cnt DESC");
+    ).toBe("dim_0_name ASC, cnt DESC");
 
     expect(
       orderBy(
@@ -141,7 +142,7 @@ describe("a trace table's order", () => {
           }),
         ),
       ),
-    ).toBe("attr_0_http_route DESC, cnt DESC");
+    ).toBe("dim_0_http_route DESC, cnt DESC");
   });
 
   test("a sort the table cannot be ordered by is the busiest first", async () => {

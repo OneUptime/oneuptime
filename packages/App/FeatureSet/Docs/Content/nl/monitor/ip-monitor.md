@@ -11,7 +11,7 @@ Een IP-monitor controleert of een IPv4- of IPv6-adres op ping antwoordt (ICMP-ec
 
 ## Hoe het werkt
 
-Een IP-monitor voert dezelfde controle uit als een [pingmonitor](/docs/monitor/ping-monitor). Bij elke controle stuurt een sonde vijf echoverzoeken naar het adres. Komt er minstens één antwoord terug, dan is het adres online, en legt de sonde de gemiddelde roundtriptijd vast als reactietijd, samen met het pakketverlies, de jitter en het snelste en traagste antwoord. Komt er geen antwoord terug, dan probeert de sonde het opnieuw, tot het aantal nieuwe pogingen dat u toestaat. Daarna haalt OneUptime het resultaat door de criteria van de monitor.
+Een IP-monitor voert dezelfde controle uit als een [pingmonitor](/docs/monitor/ping-monitor). Bij elke controle stuurt een sonde vijf echoverzoeken naar het adres, met een vijfde seconde ertussen. Komt er minstens één antwoord terug, dan is het adres online, en legt de sonde de gemiddelde roundtriptijd vast als reactietijd, samen met het pakketverlies, de jitter en het snelste en traagste antwoord. Komt er geen antwoord terug, dan probeert de sonde het opnieuw, tot het aantal nieuwe pogingen dat u toestaat. Daarna haalt OneUptime het resultaat door de criteria van de monitor.
 
 ```mermaid title="Eén controle van een IP-adres"
 flowchart TB
@@ -75,7 +75,7 @@ Houd of wijzig de **Sondes** en het **Bewakingsinterval** (het begint bij **Elke
 | Veld | Standaard | Wat u invult |
 | --- | --- | --- |
 | **IP-adres** | Geen | Een IPv4-adres, zoals `192.168.1.1`, of een IPv6-adres, zoals `2001:db8::1`. Haken rond een IPv6-adres worden verwijderd. |
-| **Aanvraagtime-out (seconden)** (onder **Meer velden**) | `60` | Hoe lang er bij elke poging op een antwoord wordt gewacht. Het maximum is 60 seconden. |
+| **Aanvraagtime-out (seconden)** (onder **Meer velden**) | `5` | Hoe lang er bij elke poging na het laatste echoverzoek op een antwoord wordt gewacht. Het maximum is 60 seconden. |
 | **Nieuwe pogingen bij mislukking** (onder **Meer velden**) | Standaard van de sonde, meestal `3` | Hoe vaak een mislukte poging opnieuw wordt geprobeerd. Het maximum is 3. |
 
 **Nieuwe pogingen bij mislukking** telt de nieuwe pogingen _na_ de eerste poging, dus `0` voert de controle één keer uit en `2` tot drie keer. Leeg gelaten gebruikt het de standaard van de sonde: 3, tenzij `PROBE_MONITOR_RETRY_LIMIT` van de sonde iets anders zegt. Elke fout wordt opnieuw geprobeerd, time-outs inbegrepen, met een pauze van één seconde tussen pogingen. Ook een geslaagde controle waarvan de antwoorden langer dan 10 seconden duurden, wordt opnieuw gecontroleerd.

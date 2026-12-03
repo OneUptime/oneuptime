@@ -43,6 +43,7 @@ import {
   MAX_INVESTIGATION_PANEL_EVENTS,
   parseHeldInvestigation,
 } from "../../Types/AI/InvestigationPanelRead";
+import { parseInvestigationReport } from "../../Utils/AI/InvestigationReport";
 import ServiceService from "../Services/ServiceService";
 import FixFromIncidentTaskTrigger from "../Utils/AI/SRE/FixFromIncidentTaskTrigger";
 import {
@@ -470,6 +471,12 @@ async function sendLatestInvestigation(
     props: DatabaseCommonInteractionProps;
   },
 ): Promise<void> {
+  // What the page's header shows, and nothing else (#12512).
+  if (req.body["summaryOnly"] === true) {
+    await sendInvestigationSummary(req, res, runQuery, subject, viewer);
+    return;
+  }
+
   const runs: Array<AIRun> = await AIRunService.findBy({
     query: runQuery,
     select: {
@@ -767,6 +774,141 @@ async function sendLatestInvestigation(
           references: references as unknown as JSONArray,
         }),
     clusterAccess: clusterAccess as unknown as JSONArray,
+  });
+}
+
+/*
+ * What the incident or alert page's header shows of its AI investigation,
+ * read alone (#12512). The header leads with the run's status, the
+ * report's summary and a responder's verdict on it, and the page reads
+ * them through this until "Telemetry & AI" is opened, where the AI card
+ * reads the rest: so opening an incident or an alert reads none of the
+ * run's events, the report, its evidence or references, nor the clusters'
+ * access, for a tab most responders never open.
+ *
+ * The answer is the run's id, status and verdict; whether its report is
+ * out - or, for a run that completed minutes ago, still being written, as
+ * the card tells it from the run's events; the TL;DR next to a report; and
+ * the report's own Summary when it has no TL;DR, which the header shows
+ * instead. A reader that says it holds this run's report, in the status
+ * the run still has (`held`, as the card's), is not sent it again: the
+ * report is posted once.
+ */
+async function sendInvestigationSummary(
+  req: ExpressRequest,
+  res: ExpressResponse,
+  runQuery: Query<AIRun>,
+  subject: {
+    incidentId?: ObjectID | undefined;
+    alertId?: ObjectID | undefined;
+  },
+  viewer: {
+    projectId: ObjectID;
+  },
+): Promise<void> {
+  const runs: Array<AIRun> = await AIRunService.findBy({
+    query: runQuery,
+    select: {
+      _id: true,
+      status: true,
+      completedAt: true,
+      analysisTldr: true,
+      humanVerdict: true,
+    },
+    sort: { createdAt: SortOrder.Descending },
+    limit: 1,
+    skip: 0,
+    props: { isRoot: true },
+  });
+
+  const run: AIRun | undefined = runs[0];
+
+  if (!run) {
+    Response.sendJsonObjectResponse(req, res, {
+      isSummary: true,
+      run: null,
+      hasReport: false,
+      isAnalysisPending: false,
+      analysisTldr: null,
+      reportSummary: null,
+    });
+    return;
+  }
+
+  const held: HeldInvestigation | null = parseHeldInvestigation(
+    req.body["held"],
+  );
+  const holdsReport: boolean = Boolean(
+    held &&
+      held.hasReport === true &&
+      run.status === AIRunStatus.Completed &&
+      held.runId === run.id!.toString().toLowerCase() &&
+      held.runStatus === run.status,
+  );
+
+  // The report, as the card reads it (sendLatestInvestigation).
+  const analysisMarkdown: string =
+    run.status === AIRunStatus.Completed && run.completedAt && !holdsReport
+      ? (
+          (await PostedRootCause.getForInvestigation({
+            ...subject,
+            aiRunId: run.id!,
+            runCompletedAt: run.completedAt,
+          })) || ""
+        ).trim()
+      : "";
+  const hasReport: boolean = holdsReport || Boolean(analysisMarkdown);
+
+  /*
+   * Whether the report is still being written, which keeps the header
+   * looking quickly: only a completed run with none, in the minutes after it
+   * completed, can be - and then its events say whether its attempt has
+   * ended. Only their order and kinds are read.
+   */
+  let isAnalysisPending: boolean = false;
+
+  if (
+    !hasReport &&
+    isAnalysisPendingForRun({ run, events: [], analysisMarkdown: null })
+  ) {
+    const latest: LatestRunEvents =
+      await AIRunEventService.findLatestEventsOfRun({
+        aiRunId: run.id!,
+        projectId: viewer.projectId,
+        select: { _id: true, sequence: true, eventType: true },
+        limit: MAX_EVENTS,
+      });
+
+    isAnalysisPending = isAnalysisPendingForRun({
+      run,
+      events: latest.events,
+      analysisMarkdown: null,
+    });
+  }
+
+  // Only next to its report, as the card is sent it.
+  const analysisTldr: string | null = hasReport
+    ? (run.analysisTldr || "").trim() || null
+    : null;
+
+  Response.sendJsonObjectResponse(req, res, {
+    isSummary: true,
+    run: {
+      _id: run.id!.toString(),
+      status: run.status || null,
+      humanVerdict: run.humanVerdict || null,
+    },
+    hasReport,
+    isAnalysisPending,
+    analysisTldr,
+    ...(holdsReport
+      ? { isReportUnchanged: true }
+      : {
+          reportSummary:
+            analysisMarkdown && !analysisTldr
+              ? parseInvestigationReport(analysisMarkdown).summary || null
+              : null,
+        }),
   });
 }
 

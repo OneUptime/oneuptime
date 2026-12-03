@@ -71,6 +71,7 @@ import {
   test,
 } from "@jest/globals";
 import PrivateRecordPermission from "../../../../../Server/Types/Database/Permissions/PrivateRecordPermission";
+import readOwnedRecordsAsLists from "../../../TestingUtils/OwnedRecordsAsLists";
 
 /*
  * A write of an incident, an alert or an episode - or of a part of one - is
@@ -482,6 +483,7 @@ function ownsOnly(id: string): void {
   jest
     .spyOn(OwnedScopePermission as never, "getAllowedResourceIds")
     .mockResolvedValue([new ObjectID(id)] as never);
+  readOwnedRecordsAsLists();
 }
 
 beforeEach(() => {

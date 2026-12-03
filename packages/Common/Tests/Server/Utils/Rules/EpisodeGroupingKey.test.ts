@@ -1,5 +1,12 @@
 import { EncryptionSecret } from "../../../../Server/EnvironmentConfig";
-import EpisodeGroupingKey from "../../../../Server/Utils/Rules/EpisodeGroupingKey";
+import EpisodeGroupingKey, {
+  FITTED_KEY_PREFIX,
+} from "../../../../Server/Utils/Rules/EpisodeGroupingKey";
+import {
+  CONNECTED_SERVICES_KEY_PART,
+  NO_SERVICE_KEY_PART,
+} from "../../../../Server/Utils/Topology/ConnectedServices";
+import ColumnLength from "../../../../Types/Database/ColumnLength";
 import ObjectID from "../../../../Types/ObjectID";
 import { describe, expect, jest, test } from "@jest/globals";
 import crypto from "crypto";
@@ -212,5 +219,110 @@ describe("a grouping key with its title hashed", () => {
       `severity:${SEVERITY_ID}|${hashedTitlePart(title)}|alertLabels:${LABEL_IDS}`,
     );
     expect(hashed).not.toMatch(/checkout|northwind/i);
+  });
+});
+
+/*
+ * A GROUPING KEY FITTED TO ITS COLUMN (#12125).
+ *
+ * An episode's grouping key holds 500 characters, and a rule that groups by
+ * title builds one longer than that from a long title - "title:" and the
+ * title, with the monitor's and severity's ids - as one that groups by
+ * labels does from many labels. The episode was refused after its number
+ * was taken, and the rule opened none. fitToColumn keeps every key that
+ * fits as it is and stores a longer one as its SHA-256 hash, the same for
+ * every record of the group.
+ */
+describe("a grouping key fitted to its column", () => {
+  // Fourteen label ids: a key of more than 500 characters on their own.
+  const MANY_LABEL_IDS: string = Array.from(
+    { length: 14 },
+    (_value: unknown, index: number): string => {
+      return `0195d1e2-0000-4000-8000-0000000001${index.toString().padStart(2, "0")}`;
+    },
+  ).join(",");
+
+  const LONG_TITLE: string = `Checkout failing: ${"upstream connect error before headers - ".repeat(14)}`;
+
+  test.each([
+    ["the key of a rule that groups everything together", "default"],
+    [
+      "a key of a monitor, a severity and a title",
+      `monitor:${MONITOR_ID}|severity:${SEVERITY_ID}|${TITLE_PART}`,
+    ],
+    ["a key of two labels", `alertLabels:${LABEL_IDS}`],
+    ["a key exactly as long as the column", "k".repeat(ColumnLength.LongText)],
+  ])("keeps %s exactly as it is", (_label: string, groupingKey: string) => {
+    expect(EpisodeGroupingKey.fitToColumn(groupingKey)).toBe(groupingKey);
+  });
+
+  test.each([
+    [
+      "a title as long as a title holds",
+      `monitor:${MONITOR_ID}|severity:${SEVERITY_ID}|${EpisodeGroupingKey.getTitlePart(LONG_TITLE.substring(0, ColumnLength.LongText))}`,
+    ],
+    ["fourteen labels", `alertLabels:${MANY_LABEL_IDS}`],
+    ["one character over the column", "k".repeat(ColumnLength.LongText + 1)],
+  ])(
+    "REGRESSION (#12125): stores a key built from %s as its SHA-256 hash, which fits",
+    (_label: string, groupingKey: string) => {
+      expect(groupingKey.length).toBeGreaterThan(ColumnLength.LongText);
+
+      const fitted: string = EpisodeGroupingKey.fitToColumn(groupingKey);
+
+      expect(fitted).toBe(
+        `${FITTED_KEY_PREFIX}${crypto.createHash("sha256").update(groupingKey).digest("hex")}`,
+      );
+      expect(fitted).toMatch(/^sha256:[0-9a-f]{64}$/);
+      expect(fitted.length).toBeLessThanOrEqual(ColumnLength.LongText);
+    },
+  );
+
+  test("gives the records of one group one key, and two groups two", () => {
+    const keyOf: (title: string) => string = (title: string): string => {
+      return EpisodeGroupingKey.fitToColumn(
+        `severity:${SEVERITY_ID}|${EpisodeGroupingKey.getTitlePart(title)}`,
+      );
+    };
+
+    // Titles that group together: case and numbers count for nothing.
+    expect(keyOf(`${LONG_TITLE} 91% full`)).toBe(
+      keyOf(`${LONG_TITLE.toUpperCase()} 95% FULL`),
+    );
+    expect(keyOf(`${LONG_TITLE} on disk A`)).not.toBe(
+      keyOf(`${LONG_TITLE} on disk B`),
+    );
+  });
+
+  test("fits a private record's key, its title hashed, to the same column without the title in it", () => {
+    const groupingKey: string = `alertLabels:${MANY_LABEL_IDS}|${EpisodeGroupingKey.getTitlePart(TITLE)}`;
+
+    const fitted: string = EpisodeGroupingKey.fitToColumn(
+      EpisodeGroupingKey.hashTitle({
+        groupingKey: groupingKey,
+        projectId: PROJECT_ID,
+        title: TITLE,
+      }),
+    );
+
+    expect(fitted).toMatch(/^sha256:[0-9a-f]{64}$/);
+    expect(fitted).not.toBe(EpisodeGroupingKey.fitToColumn(groupingKey));
+  });
+
+  test("is never a key the engines build: none of their parts starts as a fitted key does", () => {
+    for (const part of [
+      "default",
+      `monitor:${MONITOR_ID}`,
+      `severity:${SEVERITY_ID}`,
+      TITLE_PART,
+      hashedTitlePart(TITLE),
+      `alertLabels:${LABEL_IDS}`,
+      `monitorLabels:${LABEL_IDS}`,
+      `incidentLabels:${LABEL_IDS}`,
+      CONNECTED_SERVICES_KEY_PART,
+      NO_SERVICE_KEY_PART,
+    ]) {
+      expect(part.startsWith(FITTED_KEY_PREFIX)).toBe(false);
+    }
   });
 });

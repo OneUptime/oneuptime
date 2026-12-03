@@ -115,7 +115,7 @@ Zonder sjabloon krijgt een episode de naam van de monitor van haar eerste waarsc
 | `{{monitorName}}`      | De naam van de monitor van de eerste waarschuwing.                                              |
 | `{{alertCount}}`       | Hoeveel waarschuwingen de episode bevat, opnieuw geschreven als waarschuwingen erbij komen of vertrekken. |
 
-Een variabele waarvoor de eerste waarschuwing geen waarde heeft, of een die niet in deze lijst staat, wordt weggelaten. Is de eerste waarschuwing privé, dan tonen `{{alertTitle}}` en `{{alertDescription}}` "Private alert", omdat de episode niet privé is.
+Een variabele waarvoor de eerste waarschuwing geen waarde heeft, of een die niet in deze lijst staat, wordt weggelaten. Is de eerste waarschuwing privé, dan tonen `{{alertTitle}}` en `{{alertDescription}}` "Private alert", omdat de episode niet privé is. Een beschrijving blijft volledig bewaard, hoe lang ook, en een titel van meer dan 500 tekens wordt ingekort zodat hij past en eindigt op "…". Past een regel bij een waarschuwing maar kan hij er geen episode voor openen, dan toont de feed van de waarschuwing **Episode niet geopend** met de reden, en kun je de waarschuwing vanuit de lijst met waarschuwingen aan een episode toevoegen.
 
 ## Hoe een episode zich gedraagt
 

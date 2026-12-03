@@ -413,14 +413,22 @@ export default class SecurityEventDedupe {
     vendorName: string;
     productName: string;
     read: SecurityEventDedupeRead;
+    // Each copy's time as well, to the millisecond (findExistingEventUids' storedAt).
+    withStoredAt?: boolean | undefined;
   }): Statement {
-    const statement: Statement = SQL`SELECT DISTINCT eventUid FROM clusterAllReplicas(
+    const statement: Statement = SQL`SELECT DISTINCT eventUid`;
+
+    if (data.withStoredAt) {
+      statement.append(", toUnixTimestamp64Milli(time) AS storedAtMs");
+    }
+
+    statement.append(SQL` FROM clusterAllReplicas(
         ${{ type: TableColumnType.Text, value: getClickhouseClusterName() }},
         ${{ type: TableColumnType.Text, value: getClickhouseDatabaseName() }},
         ${{ type: TableColumnType.Text, value: getStorageTableName(SecurityEventService.model.tableName) }}
       ) WHERE projectId = ${{ type: TableColumnType.ObjectID, value: data.projectId }}
         AND vendorName = ${{ type: TableColumnType.Text, value: data.vendorName }}
-        AND productName = ${{ type: TableColumnType.Text, value: data.productName }}`;
+        AND productName = ${{ type: TableColumnType.Text, value: data.productName }}`);
 
     if (data.read.timeRanges.length > 0) {
       statement.append(" AND (");
@@ -470,6 +478,12 @@ export default class SecurityEventDedupe {
      * long lookup cannot outlive it.
      */
     keepLock?: (() => Promise<void>) | undefined;
+    /*
+     * Filled, when given, with each time an id found was stored at: for a
+     * caller that holds an id several records shared to each record's own
+     * time (SecurityEventStoreOnce.isStoredAlready, #12484).
+     */
+    storedAt?: Map<string, Array<Date>> | undefined;
   }): Promise<Set<string>> {
     const existing: Set<string> = new Set();
     const startedMs: number = Date.now();
@@ -492,6 +506,7 @@ export default class SecurityEventDedupe {
         vendorName: data.vendorName,
         productName: data.productName,
         read: reads[index]!,
+        withStoredAt: Boolean(data.storedAt),
       });
 
       let result: ResponseJSON<JSONObject>;
@@ -509,8 +524,26 @@ export default class SecurityEventDedupe {
       }
 
       for (const row of result.data) {
-        if (typeof row["eventUid"] === "string") {
-          existing.add(row["eventUid"]);
+        if (typeof row["eventUid"] !== "string") {
+          continue;
+        }
+
+        existing.add(row["eventUid"]);
+
+        // An Int64, which ClickHouse's JSON quotes.
+        const storedAtMs: number =
+          typeof row["storedAtMs"] === "string" &&
+          row["storedAtMs"].trim() !== ""
+            ? Number(row["storedAtMs"])
+            : typeof row["storedAtMs"] === "number"
+              ? row["storedAtMs"]
+              : NaN;
+
+        if (data.storedAt && Number.isFinite(storedAtMs)) {
+          const times: Array<Date> = data.storedAt.get(row["eventUid"]) || [];
+
+          times.push(new Date(storedAtMs));
+          data.storedAt.set(row["eventUid"], times);
         }
       }
     }

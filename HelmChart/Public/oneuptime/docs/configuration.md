@@ -730,6 +730,13 @@ ingest workers can scale out without adding ClickHouse insert concurrency
 (which stays at `replicaCount × telemetryFanInMaxConcurrentInserts`). See
 [Sizing ClickHouse inserts](#sizing-clickhouse-inserts) below.
 
+The `medium`, `large` and `petabyte` scale profiles turn it on, since their
+workers autoscale. `small` leaves it off: its one worker, which does not
+autoscale, makes at most 4 inserts at once already, so the tier would bound
+nothing and only cost a pod and a round trip for every batch. Set
+`telemetryWriter.enabled: true` to run it with `small` too, for example once
+you autoscale the workers.
+
 | Parameter                                            | Description                                                                                          | Default |
 |------------------------------------------------------|------------------------------------------------------------------------------------------------------|---------|
 | `telemetryWriter.enabled`                            | Deploy the tier and route app/worker telemetry inserts through it.                                   | `false` |

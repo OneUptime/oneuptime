@@ -1147,7 +1147,7 @@ describePostgres(
         );
       });
 
-      test("a reader whose reach narrows costs one lookup of the related records, and the owners' for Owned", async () => {
+      test("a reader whose reach narrows costs one lookup of the related records, Owned included", async () => {
         const extra: Dictionary<number> = {};
 
         for (const name of [
@@ -1167,8 +1167,12 @@ describePostgres(
         expect(extra).toEqual({
           "Security Viewer on Payments": 1,
           "Security Viewer, blocked on Payments": 1,
-          // Who owns the stores - the reader's own and their team's - then the lookup.
-          "Security Viewer of what the team owns": 3,
+          /*
+           * Who owns the stores - the reader's own and their team's - is
+           * read in that lookup's own statement (#12191), no longer by two
+           * reads of the owner tables before it.
+           */
+          "Security Viewer of what the team owns": 1,
         });
       });
     });

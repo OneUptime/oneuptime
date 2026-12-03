@@ -162,6 +162,15 @@ const serverColumnAccess: {
 @Index(["expiresAt"], {
   where: `"state" = 'Active' AND "deletedAt" IS NULL`,
 })
+/*
+ * Deleting a playbook run clears it from the blocks it made (ON DELETE SET
+ * NULL). Without an index the database reads the whole table to find them,
+ * inside the delete (#12206). Partial, so a row that names none costs no
+ * entry.
+ */
+@Index(["securityPlaybookRunId"], {
+  where: '"securityPlaybookRunId" IS NOT NULL',
+})
 export default class SecurityBlock extends BaseModel {
   @ColumnAccessControl(createOnlyColumnAccess)
   @TableColumn({

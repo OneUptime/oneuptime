@@ -42,6 +42,11 @@ export enum AlertFeedEventType {
   OnCallNotification = "OnCallNotification",
   AddedToEpisode = "AddedToEpisode",
   RemovedFromEpisode = "RemovedFromEpisode",
+  /*
+   * A grouping rule matched the alert but could not open an episode for it,
+   * and why (GroupingRuleEpisodeNotOpened). Never posted to a chat channel.
+   */
+  EpisodeNotOpened = "EpisodeNotOpened",
   LinkedToIncident = "LinkedToIncident",
   UnlinkedFromIncident = "UnlinkedFromIncident",
   LabelRuleExecuted = "LabelRuleExecuted",

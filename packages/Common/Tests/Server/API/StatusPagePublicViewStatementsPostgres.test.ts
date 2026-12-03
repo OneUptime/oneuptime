@@ -101,6 +101,10 @@ import { DataSource, Logger } from "typeorm";
  * entry of Redis holds, and every pod built its own. A reader that does
  * not say false is sent the rows as before, read once per overview.
  *
+ * Since #12540 the uptime API, which no cache keeps, reads none of those
+ * rows either: 10 statements and 10,000 rows per request on the same page
+ * before, 9 and none after, with the same uptimes.
+ *
  * Opt in with RUN_POSTGRES_STATUS_PAGE_VIEW_STATEMENT_TESTS=true against a
  * database the registered migrations have been applied to, e.g.
  *
@@ -1649,6 +1653,150 @@ describePostgres(
       expect(
         sizeOf((rows.result.body as JSONObject)["monitorStatusTimelines"]).raw,
       ).toBeGreaterThan(StatusPageSharedReads.MAX_ENTRY_BYTES);
+    });
+
+    /*
+     * The uptime API (POST /uptime/:statusPageId): public, documented, and
+     * kept by no cache, so every request is read again. It read every
+     * timeline row of the page's monitors over the range - 10,000 of the
+     * flapping page's, with their statuses - and measured nothing from them
+     * (#12540): each resource's uptime comes from the day aggregate or its
+     * monitor group's merged downtime, summed by Postgres over every row.
+     */
+    const UPTIME_ROUTE: string = `${API_PATH}/uptime/:statusPageId`;
+
+    // Most a request of the uptime API may read: what it read when this was written.
+    const UPTIME_BUDGET: number = 9;
+
+    test("the uptime API reads none of a flapping page's timeline rows, and answers each monitor's uptime as before (#12540)", async () => {
+      const page: FlappingPage = await seedFlappingPage();
+
+      // The rows each read of them returned, as the endpoint asks for them.
+      const rowsRead: Array<number> = [];
+      const readRows: typeof StatusPageService.getMonitorStatusTimelineForStatusPage =
+        StatusPageService.getMonitorStatusTimelineForStatusPage.bind(
+          StatusPageService,
+        );
+      const rowRead: ReturnType<typeof jest.spyOn> = jest
+        .spyOn(StatusPageService, "getMonitorStatusTimelineForStatusPage")
+        .mockImplementation(
+          async (
+            data: Parameters<
+              typeof StatusPageService.getMonitorStatusTimelineForStatusPage
+            >[0],
+          ) => {
+            const rows: Awaited<
+              ReturnType<
+                typeof StatusPageService.getMonitorStatusTimelineForStatusPage
+              >
+            > = await readRows(data);
+            rowsRead.push(rows.length);
+            return rows;
+          },
+        ) as ReturnType<typeof jest.spyOn>;
+
+      async function askUptime(range: {
+        startDate: Date;
+        endDate: Date;
+      }): Promise<{
+        statements: Array<string>;
+        uptimes: Array<number | null>;
+        elapsedMs: number;
+      }> {
+        const startedAt: number = Date.now();
+        const asked: { statements: Array<string>; result: Answer } =
+          await count(() => {
+            return call({
+              method: "post",
+              route: UPTIME_ROUTE,
+              params: { statusPageId: page.statusPageId.toString() },
+              body: {
+                startDate: range.startDate.toISOString(),
+                endDate: range.endDate.toISOString(),
+              },
+              host: "localhost",
+            });
+          });
+        const elapsedMs: number = Date.now() - startedAt;
+
+        expectAnswered({
+          uptime: { answer: asked.result, statements: asked.statements },
+        });
+
+        const body: JSONObject = asked.result.body as JSONObject;
+
+        return {
+          statements: asked.statements,
+          uptimes: (body["statusPageResourceUptimes"] as Array<JSONObject>).map(
+            (resourceUptime: JSONObject): number | null => {
+              return resourceUptime["uptimePercent"] as number | null;
+            },
+          ),
+          elapsedMs: elapsedMs,
+        };
+      }
+
+      try {
+        // The longest range it answers - the 90 days that end today - as a dashboard asks for it.
+        const longest: {
+          statements: Array<string>;
+          uptimes: Array<number | null>;
+          elapsedMs: number;
+        } = await askUptime({
+          startDate: hoursAgo(24 * 89),
+          endDate: new Date(),
+        });
+
+        report("the uptime API, a page of fifty flapping monitors, 90 days", {
+          statements: longest.statements.length,
+          timelineRowStatements:
+            longest.statements.filter(readsTimelineRows).length,
+          timelineRowsRead: rowsRead.reduce((sum: number, rows: number) => {
+            return sum + rows;
+          }, 0),
+          elapsedMs: longest.elapsedMs,
+        });
+
+        /*
+         * Each of the fifty: Offline every other nine hours of the 82.5 days
+         * it was recorded, so 50% - from its days, whatever the rows say.
+         */
+        expect(longest.uptimes).toHaveLength(FLAPPING_MONITORS);
+        for (const uptime of longest.uptimes) {
+          expect(uptime).toBe(50);
+        }
+
+        expect(longest.statements.filter(readsTimelineRows)).toEqual([]);
+        expect(rowsRead).toEqual([]);
+        expect(longest.statements.length).toBeLessThanOrEqual(UPTIME_BUDGET);
+
+        /*
+         * A range with no time in it - one that ends where it starts, one
+         * wholly ahead: no day in the aggregate, and no row could count.
+         * 100% for each, as its rows measured it, and none of them read.
+         */
+        const aMonthAgo: Date = hoursAgo(24 * 30);
+
+        for (const range of [
+          { startDate: aMonthAgo, endDate: aMonthAgo },
+          { startDate: hoursFromNow(24), endDate: hoursFromNow(48) },
+        ]) {
+          const empty: {
+            statements: Array<string>;
+            uptimes: Array<number | null>;
+            elapsedMs: number;
+          } = await askUptime(range);
+
+          expect(empty.uptimes).toEqual(
+            new Array<number>(FLAPPING_MONITORS).fill(100),
+          );
+          expect(empty.statements.filter(readsTimelineRows)).toEqual([]);
+        }
+
+        expect(rowsRead).toEqual([]);
+      } finally {
+        rowRead.mockRestore();
+      }
     });
 
     test("each image a page serves reads Postgres the first time only, and answers 304 to a browser that has it", async () => {

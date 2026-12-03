@@ -141,6 +141,15 @@ import EnableWorkflow from "../../Types/Database/EnableWorkflow";
   tableDescription:
     "Each time an on-call policy runs: what started it, how far it got, and who it paged.",
 })
+/*
+ * Deleting a team clears it from the runs it acknowledged (ON DELETE SET
+ * NULL). Without an index the database reads the whole table to find them,
+ * inside the delete (#12206). Partial, so a row that names none costs no
+ * entry.
+ */
+@Index(["acknowledgedByTeamId"], {
+  where: '"acknowledgedByTeamId" IS NOT NULL',
+})
 export default class OnCallDutyPolicyExecutionLog extends BaseModel {
   @ColumnAccessControl({
     create: [

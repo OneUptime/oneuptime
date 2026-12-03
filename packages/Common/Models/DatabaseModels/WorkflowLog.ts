@@ -442,7 +442,9 @@ export default class WorkflowLog extends BaseModel {
    * The step trace is no substitute: it is cut short and has secrets taken out.
    * Text rather than jsonb, so the payload comes back as it was sent, its keys
    * in their order. A payload can hold anything, so it is encrypted at rest and
-   * read by nobody but the route that starts the new run.
+   * read by nobody but the route that starts the new run, and the runner of a
+   * run whose queue job was too large to carry it (App:
+   * Workflow/Utils/WorkflowRunArguments).
    */
   @ColumnAccessControl({
     create: [],

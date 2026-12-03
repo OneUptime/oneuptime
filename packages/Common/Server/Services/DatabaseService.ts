@@ -456,6 +456,12 @@ export interface CreateManyBy<TBaseModel extends BaseModel> {
    * models stay comfortably under Postgres's 65,535 bound-parameter ceiling.
    */
   chunkSize?: number | undefined;
+  /*
+   * The transaction to insert in, when the caller holds one: a check made
+   * under its lock (ProjectLimitLock) and the INSERT then commit together.
+   * Without it, each chunk is a statement of its own on the pool.
+   */
+  manager?: EntityManager | undefined;
 }
 
 export interface ForEachBatchByKeyset<TBaseModel extends BaseModel> {
@@ -8145,6 +8151,11 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
       createManyBy.chunkSize ?? DatabaseService.CREATE_MANY_DEFAULT_CHUNK_SIZE;
     const chunkSize: number = Math.max(1, Math.floor(requestedChunkSize));
 
+    // The caller's transaction, when it is in one (CreateManyBy.manager).
+    const repository: Repository<TBaseModel> = createManyBy.manager
+      ? createManyBy.manager.getRepository<TBaseModel>(this.modelType.name)
+      : this.getRepository();
+
     try {
       for (
         let start: number = 0;
@@ -8156,7 +8167,7 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
           start + chunkSize,
         );
 
-        await this.getRepository()
+        await repository
           .createQueryBuilder()
           .insert()
           .into(this.modelType)
