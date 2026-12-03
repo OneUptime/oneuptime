@@ -71306,5 +71306,9 @@
   "Hide comments": "댓글 숨기기",
   "Show comments": "댓글 보기",
   "Bold (text formatting)": "굵게",
-  "Only this check's summary is kept, as checks are kept in full for a limited time.": "검사 전체는 제한된 기간만 보관되므로 이 검사는 요약만 보관하고 있습니다."
+  "Only this check's summary is kept, as checks are kept in full for a limited time.": "검사 전체는 제한된 기간만 보관되므로 이 검사는 요약만 보관하고 있습니다.",
+  "Azure accepted the app registration, but it may not read the subscription's Azure OpenAI or Foundry resources.": "Azure가 앱 등록을 받아들였지만, 이 앱 등록으로는 구독의 Azure OpenAI 또는 Foundry 리소스를 읽을 수 없습니다.",
+  "No usage in this time range from the accounts that could be read.": "이 기간에는 읽을 수 있었던 계정의 사용량이 없습니다.",
+  "{{names}} could not be read, so their usage may be missing here.": "{{names}} 계정을 읽을 수 없어 여기에 사용량이 빠져 있을 수 있습니다.",
+  "{{names}} could not be read, so their usage may be missing here._one": "{{names}} 계정을 읽을 수 없어 여기에 사용량이 빠져 있을 수 있습니다."
 }

@@ -71306,5 +71306,9 @@
   "Hide comments": "コメントを非表示",
   "Show comments": "コメントを表示",
   "Bold (text formatting)": "太字",
-  "Only this check's summary is kept, as checks are kept in full for a limited time.": "チェックの全体は一定期間のみ保存されるため、このチェックは概要のみを保存しています。"
+  "Only this check's summary is kept, as checks are kept in full for a limited time.": "チェックの全体は一定期間のみ保存されるため、このチェックは概要のみを保存しています。",
+  "Azure accepted the app registration, but it may not read the subscription's Azure OpenAI or Foundry resources.": "Azure はアプリ登録を受け付けましたが、このアプリ登録にはサブスクリプションの Azure OpenAI または Foundry リソースを読み取る権限がありません。",
+  "No usage in this time range from the accounts that could be read.": "この期間に、読み取れたアカウントの使用量はありません。",
+  "{{names}} could not be read, so their usage may be missing here.": "{{names}} を読み取れなかったため、ここに使用量が表示されていない可能性があります。",
+  "{{names}} could not be read, so their usage may be missing here._one": "{{names}} を読み取れなかったため、ここに使用量が表示されていない可能性があります。"
 }

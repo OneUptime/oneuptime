@@ -71306,5 +71306,9 @@
   "Hide comments": "Masquer les commentaires",
   "Show comments": "Afficher les commentaires",
   "Bold (text formatting)": "Gras",
-  "Only this check's summary is kept, as checks are kept in full for a limited time.": "Seul le résumé de cette vérification est conservé, car les vérifications ne sont conservées en entier que pendant une durée limitée."
+  "Only this check's summary is kept, as checks are kept in full for a limited time.": "Seul le résumé de cette vérification est conservé, car les vérifications ne sont conservées en entier que pendant une durée limitée.",
+  "Azure accepted the app registration, but it may not read the subscription's Azure OpenAI or Foundry resources.": "Azure a accepté l'inscription d'application, mais elle ne peut pas lire les ressources Azure OpenAI ou Foundry de l'abonnement.",
+  "No usage in this time range from the accounts that could be read.": "Aucune utilisation des comptes qui ont pu être lus sur cette période.",
+  "{{names}} could not be read, so their usage may be missing here.": "{{names}} n'ont pas pu être lus, leur utilisation peut donc manquer ici.",
+  "{{names}} could not be read, so their usage may be missing here._one": "{{names}} n'a pas pu être lu, son utilisation peut donc manquer ici."
 }
