@@ -106,7 +106,7 @@ PostgreSQL 存储的是您的配置和运行状态，而不是遥测数据，因
 
 Chart 内置 **KEDA**，因此应用、worker、探测器和全局 Runner 可以按队列积压自动伸缩。请同时开启 `keda.enabled` 和每个服务自己的 `keda.enabled`（例如 `app.keda.enabled`）。使用 `scale` 配置档时，对于该配置档运行的 worker、遥测写入器和摄取层，只开启 `keda.enabled` 就够了：它们自己的 `keda.enabled` 默认不设置，设为 `false` 可让其中任何一个不使用 KEDA。在尚未安装 KEDA 的集群上，同一次安装会把 KEDA 一起装好：请参阅 Chart 的 [KEDA 指南](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Keda.md)。KEDA 不管理的服务可以改用基于 CPU 或内存的自动伸缩器（`autoscaling`）。
 
-应用的副本不需要粘性会话（sticky sessions）。页面通过一个 WebSocket 打开实时更新：只需一次请求，之后连接会一直留在应答它的应用 Pod 上。在屏蔽 WebSocket 的网络中，浏览器会改用 HTTP 长轮询，长轮询的所有请求都必须到达同一个应用 Pod，而入口网关会把每个请求发往任意一个 Pod：应用有多个副本时，这种网络中的实时更新会反复断开又重连。
+您不需要为应用的副本设置粘性会话（sticky sessions）。页面通过一个 WebSocket 打开实时更新：只需一次请求，之后连接会一直留在应答它的应用 Pod 上。在屏蔽 WebSocket 的网络中，浏览器会改用 HTTP 长轮询，长轮询的所有请求都必须到达同一个应用 Pod，而入口网关会把它们留在同一个 Pod 上：网关对第一个请求的应答会设置 `oneuptime_realtime_route` Cookie，指明应答的应用 Pod，此后页面的请求只要该 Pod 仍在运行，就会发往该 Pod。网关通过它到应用的连接池做到这一点：设置 `nginx.upstreamKeepalive.enabled: false` 时，网关会把每个请求发往任意一个应用 Pod，长轮询只在应用只有一个副本时可用。如果由您自己的 Ingress 控制器代替网关把请求发往应用（`nginx.enabled: false`），请在那里为 `/realtime` 配置基于 Cookie 的亲和性。
 
 ## 运行大量监视器
 

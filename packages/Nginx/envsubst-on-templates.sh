@@ -243,6 +243,12 @@ esac
 export SERVER_INGEST_HOSTNAME="${SERVER_INGEST_HOSTNAME:-${SERVER_APP_HOSTNAME}}"
 export INGEST_PORT="${INGEST_PORT:-${APP_PORT}}"
 
+# The app's pods, each by its own address (#12595): the Helm chart's
+# <release>-app-headless Service, by which the backend_app_realtime pool keeps
+# a page's long-polling requests on one pod. Unset, the app's own address:
+# Docker Compose runs one app.
+export SERVER_APP_REALTIME_HOSTNAME="${SERVER_APP_REALTIME_HOSTNAME:-${SERVER_APP_HOSTNAME}}"
+
 # Upstream connection pooling (keepalive), on in Docker Compose and the Helm
 # chart unless told otherwise (#12139). When enabled, proxy_pass targets the
 # named upstream{} pools (kept in the template above) with nginx 1.27.3+ native
@@ -254,17 +260,25 @@ export INGEST_PORT="${INGEST_PORT:-${APP_PORT}}"
 # $backend_ingest variables already baked into the template.
 if [ "${NGINX_UPSTREAM_KEEPALIVE}" = "true" ]; then
   export BACKEND_APP_TARGET="http://backend_app"
+  # backend_app or backend_app_realtime, by the request (#12595).
+  export BACKEND_APP_REALTIME_TARGET="http://\$realtime_backend"
   export BACKEND_APP_GRPC_TARGET="grpc://backend_app_grpc"
   export BACKEND_INGEST_TARGET="http://backend_ingest"
   export BACKEND_INGEST_GRPC_TARGET="grpc://backend_ingest_grpc"
   export NGINX_UPSTREAM_KEEPALIVE_CONNECTIONS="${NGINX_UPSTREAM_KEEPALIVE_CONNECTIONS:-64}"
   if [ "${NGINX_UPSTREAM_RESOLVE}" = "false" ] || [ "${NGINX_UPSTREAM_RESOLVE}" = "off" ]; then
     export NGINX_UPSTREAM_SERVER_PARAMS=""
+    # Without `resolve`, nginx looks each name up once, as it starts, and does
+    # not start while one does not resolve: it could not follow the app's pods
+    # as they come and go, so long-polling goes to the app's own address, as
+    # every other request does.
+    export SERVER_APP_REALTIME_HOSTNAME="${SERVER_APP_HOSTNAME}"
   else
     export NGINX_UPSTREAM_SERVER_PARAMS="resolve"
   fi
 else
   export BACKEND_APP_TARGET="\$backend_app"
+  export BACKEND_APP_REALTIME_TARGET="\$backend_app"
   export BACKEND_APP_GRPC_TARGET="\$backend_app_grpc"
   export BACKEND_INGEST_TARGET="\$backend_ingest"
   export BACKEND_INGEST_GRPC_TARGET="\$backend_ingest_grpc"
