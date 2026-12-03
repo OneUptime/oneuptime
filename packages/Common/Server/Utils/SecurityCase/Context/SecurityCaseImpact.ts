@@ -953,7 +953,8 @@ export default class SecurityCaseImpact {
           query: {
             projectId: data.projectId,
             time,
-            attributes: { [ChangeEventAttribute.ResourceId]: id },
+            // Its type is more than TypeScript will check (TS2589): the map's filter alone is cast.
+            attributes: { [ChangeEventAttribute.ResourceId]: id } as never,
           },
           select,
           sort: { time: SortOrder.Descending },
