@@ -38,8 +38,19 @@ import {
   LocaleStatus,
   readGlobalSameAsEnglish,
   readLocaleProgress,
+  serializeSameAsEnglish,
   writeLocaleProgress,
 } from "./LocaleStatus";
+import {
+  CODE_DIRECTORIES,
+  getEnglishValues,
+  getUnspelledReport,
+  NOT_SPELLED_WHOLE_FILE,
+  readNotSpelledWhole,
+  UnspelledReport,
+  UnspelledSentence,
+  withoutSentences,
+} from "./UnspelledSentences";
 import fs from "fs";
 import path from "path";
 
@@ -57,6 +68,9 @@ import path from "path";
  *   apply      write translations from such a JSON file into one locale.
  *   baseline   record each locale's progress so it can never go backwards.
  *   hardcoded  strings on screen that are not looked up at run time.
+ *   unspelled  the sentences of en.json no code spells whole, which load
+ *              with every language's core; --remove takes out those the
+ *              code no longer uses.
  */
 
 export interface I18nContext {
@@ -65,6 +79,11 @@ export interface I18nContext {
   // Holds SameAsEnglish.json and Progress/<code>.json.
   trackingDirectory: string;
   sourceRoots: ReadonlyArray<SourceRoot>;
+  /*
+   * Where the code that can hand a page a sentence lives, from
+   * repositoryRoot (i18n:unspelled). CODE_DIRECTORIES when left out.
+   */
+  codeDirectories?: ReadonlyArray<string> | undefined;
   // The locales besides English.
   locales: ReadonlyArray<string>;
   readStage?: StageReader | undefined;
@@ -929,6 +948,216 @@ export const runHardcoded: (
   return 0;
 };
 
+export interface UnspelledOptions {
+  // Take the sentences no code spells, and no list keeps, out of every locale.
+  remove?: boolean | undefined;
+  // Every such sentence, not the first LISTED_UNSPELLED_LIMIT.
+  list?: boolean | undefined;
+}
+
+export interface UnspelledSummary {
+  report: UnspelledReport;
+  // The sentences taken out of en.json and every locale.
+  removed: Array<string>;
+  // The list's sentences taken off it: code spells them now, or en.json no longer has them.
+  delisted: Array<string>;
+  exitCode: number;
+}
+
+// How many sentences the report names without --list.
+const LISTED_UNSPELLED_LIMIT: number = 50;
+
+/*
+ * npm run i18n:unspelled - the sentences of en.json no code spells whole
+ * (UnspelledSentences.ts), each with why a build cannot place it, and those
+ * i18n/NotSpelledWhole.json keeps on purpose. With --remove, the rest are
+ * taken out of en.json and every locale, each locale's baseline moved by
+ * exactly what they took with them, so no lost translation is read into
+ * it; and the list loses what code spells now. Exits 1 while a sentence is
+ * neither spelled nor listed, or a listed one is spelled again.
+ */
+export const runUnspelled: (
+  context: I18nContext,
+  options?: UnspelledOptions,
+) => UnspelledSummary = (
+  context: I18nContext,
+  options?: UnspelledOptions,
+): UnspelledSummary => {
+  const english: LocaleTree = readEnglish(context).tree;
+  const listed: Array<string> = readNotSpelledWhole(context.trackingDirectory);
+  const report: UnspelledReport = getUnspelledReport({
+    repositoryRoot: context.repositoryRoot,
+    english: english,
+    sourceRoots: context.sourceRoots,
+    codeDirectories: context.codeDirectories || CODE_DIRECTORIES,
+    listed: listed,
+  });
+  const unlisted: Array<UnspelledSentence> = report.unspelled.filter(
+    (entry: UnspelledSentence): boolean => {
+      return !entry.isListed;
+    },
+  );
+  const lines: Array<string> = [
+    `${formatCount(report.unspelled.length)} of en.json's ${formatCount(report.sentences)} sentences no code spells whole: a production build loads each with every language's core, before the first render. i18n/${NOT_SPELLED_WHOLE_FILE} keeps ${formatCount(report.unspelled.length - unlisted.length)} of them on purpose.`,
+  ];
+
+  for (const entry of options?.list
+    ? unlisted
+    : unlisted.slice(0, LISTED_UNSPELLED_LIMIT)) {
+    lines.push(
+      `  ${JSON.stringify(entry.sentence)}: ${
+        entry.spelledByTest
+          ? `only a test spells it (${entry.spelledByTest})`
+          : "no code spells it"
+      }`,
+    );
+  }
+
+  if (!options?.list && unlisted.length > LISTED_UNSPELLED_LIMIT) {
+    lines.push(
+      `  ... and ${formatCount(unlisted.length - LISTED_UNSPELLED_LIMIT)} more (--list names them all).`,
+    );
+  }
+
+  for (const sentence of report.staleListed) {
+    lines.push(
+      `  ${JSON.stringify(sentence)}: kept in i18n/${NOT_SPELLED_WHOLE_FILE}, but ${
+        Object.prototype.hasOwnProperty.call(english, sentence)
+          ? "code spells it now"
+          : "en.json no longer has it"
+      }`,
+    );
+  }
+
+  if (!options?.remove) {
+    if (unlisted.length > 0 || report.staleListed.length > 0) {
+      lines.push(
+        `Take the sentences the code no longer uses out of every locale with \`npm run i18n:unspelled -- --remove\`, which also takes the list's stale entries off it. A sentence the page puts together while it runs, or is sent: spell it whole where it is looked up, or add it to i18n/${NOT_SPELLED_WHOLE_FILE} (src/Locales/README.md).`,
+      );
+    }
+
+    context.write(`${lines.join("\n")}\n`);
+
+    return {
+      report: report,
+      removed: [],
+      delisted: [],
+      exitCode: unlisted.length > 0 || report.staleListed.length > 0 ? 1 : 0,
+    };
+  }
+
+  const removed: Array<string> = unlisted.map(
+    (entry: UnspelledSentence): string => {
+      return entry.sentence;
+    },
+  );
+
+  if (removed.length > 0) {
+    // Each locale's status before and after, to move its baseline by just what went.
+    const before: CheckResult = getCheckResult(context);
+    const trimmed: LocaleTree = withoutSentences(english, removed);
+
+    writeLocaleFile(ENGLISH, trimmed, context.localesDirectory);
+
+    for (const code of context.locales) {
+      const localeFile: ReadLocaleResult = readLocaleFile(code, {
+        directory: context.localesDirectory,
+        english: trimmed,
+        readStage: context.readStage,
+      });
+
+      writeLocaleFile(
+        code,
+        alignLocale(trimmed, localeFile.tree).tree,
+        context.localesDirectory,
+      );
+    }
+
+    /*
+     * A same-as-English list names only English en.json has
+     * (DashboardLocalesGuard), so the English the sentences took goes off
+     * every list. No entry that goes can excuse a key that stays.
+     */
+    const englishValues: Set<string> = getEnglishValues(trimmed);
+    const isStillEnglish: (value: string) => boolean = (
+      value: string,
+    ): boolean => {
+      return englishValues.has(value);
+    };
+    const globalSameAsEnglish: Array<string> = readSameAsEnglish(context);
+
+    if (!globalSameAsEnglish.every(isStillEnglish)) {
+      fs.writeFileSync(
+        path.join(context.trackingDirectory, "SameAsEnglish.json"),
+        serializeSameAsEnglish(globalSameAsEnglish.filter(isStillEnglish)),
+      );
+    }
+
+    const after: CheckResult = getCheckResult(context);
+    const progressDirectory: string = getProgressDirectory(context);
+
+    after.locales.forEach((locale: CheckLocaleResult, index: number): void => {
+      const code: string = locale.status.locale;
+      const previous: CheckLocaleResult | undefined = before.locales[index];
+      const progress: LocaleProgress | undefined = readLocaleProgress(
+        code,
+        progressDirectory,
+      );
+
+      if (!progress || !previous || previous.status.locale !== code) {
+        return;
+      }
+
+      writeLocaleProgress(
+        code,
+        {
+          baseline: {
+            keys:
+              progress.baseline.keys +
+              locale.status.keys -
+              previous.status.keys,
+            untranslated:
+              progress.baseline.untranslated +
+              locale.status.untranslated.length -
+              previous.status.untranslated.length,
+          },
+          sameAsEnglish: progress.sameAsEnglish.filter(isStillEnglish),
+        },
+        progressDirectory,
+      );
+    });
+
+    lines.push(
+      `Took ${formatCount(removed.length)} sentences no code spells out of en.json and ${formatCount(context.locales.length)} locales, and their English off the same-as-English lists, and moved each locale's baseline by what they took.`,
+    );
+  }
+
+  if (report.staleListed.length > 0) {
+    const stale: Set<string> = new Set<string>(report.staleListed);
+
+    fs.writeFileSync(
+      path.join(context.trackingDirectory, NOT_SPELLED_WHOLE_FILE),
+      serializeSameAsEnglish(
+        listed.filter((sentence: string): boolean => {
+          return !stale.has(sentence);
+        }),
+      ),
+    );
+    lines.push(
+      `Took ${formatCount(report.staleListed.length)} sentences off i18n/${NOT_SPELLED_WHOLE_FILE}.`,
+    );
+  }
+
+  context.write(`${lines.join("\n")}\n`);
+
+  return {
+    report: report,
+    removed: removed,
+    delisted: report.staleListed,
+    exitCode: 0,
+  };
+};
+
 interface ParsedArguments {
   command: string | undefined;
   flags: Map<string, Array<string>>;
@@ -975,6 +1204,7 @@ const USAGE: string = `Usage: npm run i18n:<command> -- [options]   (in packages
   i18n:apply      --locale <code> --file <file> [--same-as-english]
   i18n:baseline   [--locale <code>[,<code>]] [--force]
   i18n:hardcoded  [--dir <path>] [--summary]
+  i18n:unspelled  [--remove] [--list]
 
 See src/Locales/README.md.
 `;
@@ -1056,6 +1286,11 @@ export const main: (
         directory: flag("dir"),
         summary: isOn("summary"),
       });
+    case "unspelled":
+      return runUnspelled(activeContext, {
+        remove: isOn("remove"),
+        list: isOn("list"),
+      }).exitCode;
     default:
       activeContext.write(USAGE);
       return parsed.command === undefined || parsed.command === "help" ? 0 : 2;
