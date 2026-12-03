@@ -296,6 +296,7 @@ export default class DataBiConnection extends BaseModel {
 
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     title: "Last Read At",
@@ -309,6 +310,7 @@ export default class DataBiConnection extends BaseModel {
 
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.LongText,
     required: false,
     title: "Last Error",
@@ -323,6 +325,7 @@ export default class DataBiConnection extends BaseModel {
 
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     required: false,
     title: "Dashboards",
@@ -336,6 +339,7 @@ export default class DataBiConnection extends BaseModel {
 
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     required: false,
     title: "Tables Matched",
@@ -386,6 +390,7 @@ export default class DataBiConnection extends BaseModel {
 
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.VeryLongText,
     required: false,
     title: "Last Warning",

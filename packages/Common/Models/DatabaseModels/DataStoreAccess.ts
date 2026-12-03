@@ -334,6 +334,7 @@ export default class DataStoreAccess extends BaseModel {
 
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     computed: true,
@@ -384,6 +385,7 @@ export default class DataStoreAccess extends BaseModel {
   @ColumnAccessControl(serverWrittenColumnAccess)
   @Index()
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     computed: true,

@@ -389,6 +389,7 @@ export default class DatabaseServerEndpoint extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     title: "Last Matched At",

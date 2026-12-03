@@ -225,6 +225,7 @@ export default class InventoryItemRelationship extends DatabaseBaseModel {
     update: UPDATE_PERMS,
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     title: "Last Seen At",
@@ -248,6 +249,7 @@ export default class InventoryItemRelationship extends DatabaseBaseModel {
     update: UPDATE_PERMS,
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     required: false,
     title: "Call Count",
@@ -265,6 +267,7 @@ export default class InventoryItemRelationship extends DatabaseBaseModel {
     update: UPDATE_PERMS,
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     required: false,
     title: "Error Count",

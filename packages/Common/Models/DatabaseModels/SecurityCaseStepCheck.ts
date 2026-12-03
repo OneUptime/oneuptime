@@ -260,6 +260,7 @@ export default class SecurityCaseStepCheck extends BaseModel {
   @ColumnAccessControl(columnAccess)
   @Index()
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     title: "Next Check At",
     description:

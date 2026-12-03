@@ -363,6 +363,7 @@ export default class CloudAccount extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Number,
     canReadOnRelationQuery: true,
@@ -383,6 +384,7 @@ export default class CloudAccount extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Number,
     canReadOnRelationQuery: true,
@@ -469,6 +471,7 @@ export default class CloudAccount extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     canReadOnRelationQuery: true,
@@ -675,6 +678,7 @@ export default class CloudAccount extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     title: "AI Access Last Verified At",
@@ -693,6 +697,7 @@ export default class CloudAccount extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.LongText,
     title: "AI Access Last Error",

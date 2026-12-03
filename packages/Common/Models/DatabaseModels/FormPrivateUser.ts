@@ -347,6 +347,7 @@ export default class FormPrivateUser extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     title: "Last Signed In",
     description: "When this private user last signed in to the form.",

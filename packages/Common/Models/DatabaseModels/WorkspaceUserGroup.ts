@@ -489,6 +489,7 @@ export default class WorkspaceUserGroup extends BaseModel {
   })
   @Index()
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     title: "Next Sync At",

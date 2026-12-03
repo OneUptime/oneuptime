@@ -340,6 +340,7 @@ export default class SecurityEventConnection extends BaseModel {
 
   @ColumnAccessControl({ create: [], read: readPermissions, update: [] })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     title: "Last Successful Poll",
@@ -353,6 +354,7 @@ export default class SecurityEventConnection extends BaseModel {
 
   @ColumnAccessControl({ create: [], read: readPermissions, update: [] })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     title: "Last Event Imported",
@@ -366,6 +368,7 @@ export default class SecurityEventConnection extends BaseModel {
 
   @ColumnAccessControl({ create: [], read: readPermissions, update: [] })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.JSON,
     required: false,
     title: "Last Poll Result",
@@ -399,6 +402,7 @@ export default class SecurityEventConnection extends BaseModel {
    */
   @ColumnAccessControl({ create: [], read: readPermissions, update: [] })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.JSON,
     required: false,
     title: "Blocking Status",
@@ -414,6 +418,7 @@ export default class SecurityEventConnection extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     title: "Last Polled At",
     required: false,
     type: TableColumnType.Date,
@@ -455,6 +460,7 @@ export default class SecurityEventConnection extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     title: "Last Error",
     required: false,
     type: TableColumnType.VeryLongText,

@@ -376,6 +376,7 @@ export default class Host extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.ShortText,
     canReadOnRelationQuery: true,
@@ -447,6 +448,7 @@ export default class Host extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     canReadOnRelationQuery: true,
@@ -774,6 +776,7 @@ export default class Host extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Number,
     canReadOnRelationQuery: true,
@@ -1799,6 +1802,7 @@ export default class Host extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     title: "AI Access Last Verified At",
@@ -1826,6 +1830,7 @@ export default class Host extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.LongText,
     title: "AI Access Last Error",
@@ -1959,6 +1964,7 @@ export default class Host extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     title: "Collector Last Contact",
@@ -2236,6 +2242,7 @@ export default class Host extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.ShortText,
     allowedValues: Object.values(HostCollectorConfigStatus),
@@ -2265,6 +2272,7 @@ export default class Host extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.VeryLongText,
     title: "Collector Config Error",
@@ -2334,6 +2342,7 @@ export default class Host extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Boolean,
     title: "Collector Healthy",
@@ -2361,6 +2370,7 @@ export default class Host extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.VeryLongText,
     title: "Collector Health Error",
@@ -2433,6 +2443,7 @@ export default class Host extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Number,
     canReadOnRelationQuery: true,
@@ -2479,6 +2490,7 @@ export default class Host extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Number,
     canReadOnRelationQuery: true,
@@ -2525,6 +2537,7 @@ export default class Host extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Number,
     canReadOnRelationQuery: true,
@@ -2571,6 +2584,7 @@ export default class Host extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Number,
     canReadOnRelationQuery: true,
@@ -2647,6 +2661,7 @@ export default class Host extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Number,
     canReadOnRelationQuery: true,
@@ -2797,6 +2812,7 @@ export default class Host extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Number,
     canReadOnRelationQuery: true,

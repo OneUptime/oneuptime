@@ -713,6 +713,7 @@ export default class CloudCostReport extends BaseModel {
     update: updatePermissions,
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     title: "Next Send At",
     description: "When the report goes out next.",
@@ -731,6 +732,7 @@ export default class CloudCostReport extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     title: "Last Sent At",
     description: "When the report last went out to anyone.",
@@ -753,6 +755,7 @@ export default class CloudCostReport extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.JSON,
     title: "Last Send Result",
     description:

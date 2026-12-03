@@ -429,6 +429,7 @@ export default class LogDropFilter extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     title: "Dropped Count",
     required: false,
     type: TableColumnType.BigPositiveNumber,
@@ -467,6 +468,7 @@ export default class LogDropFilter extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     title: "Last Dropped At",
     required: false,
     type: TableColumnType.Date,

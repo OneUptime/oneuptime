@@ -545,6 +545,7 @@ export default class ServerlessFunction extends BaseModel {
    * lastSeenAt, is Waiting for data.
    */
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.ShortText,
     title: "OTel Collector Status",
@@ -600,6 +601,7 @@ export default class ServerlessFunction extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     canReadOnRelationQuery: true,

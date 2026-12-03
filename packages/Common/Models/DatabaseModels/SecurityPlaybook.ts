@@ -346,6 +346,7 @@ export default class SecurityPlaybook extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     computed: true,
     title: "Run Count",
@@ -366,6 +367,7 @@ export default class SecurityPlaybook extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     computed: true,
     canReadOnRelationQuery: true,

@@ -3282,6 +3282,7 @@ export default class StatusPage extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     title: "Send Next Report By",
     description:

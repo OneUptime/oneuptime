@@ -511,6 +511,7 @@ export default class IncidentSla extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     title: "Last Internal Note Reminder Sent At",
@@ -546,6 +547,7 @@ export default class IncidentSla extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     title: "Last Public Note Reminder Sent At",

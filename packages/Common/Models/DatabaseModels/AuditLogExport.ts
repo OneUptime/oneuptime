@@ -357,6 +357,7 @@ export default class AuditLogExport extends BaseModel {
 
   @ColumnAccessControl({ create: [], read: adminPermissions, update: [] })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     required: true,
     title: "Entries Exported",
@@ -369,6 +370,7 @@ export default class AuditLogExport extends BaseModel {
 
   @ColumnAccessControl({ create: [], read: adminPermissions, update: [] })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     title: "Last Exported At",
@@ -380,6 +382,7 @@ export default class AuditLogExport extends BaseModel {
 
   @ColumnAccessControl({ create: [], read: adminPermissions, update: [] })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     title: "Last Attempt At",
@@ -390,6 +393,7 @@ export default class AuditLogExport extends BaseModel {
 
   @ColumnAccessControl({ create: [], read: adminPermissions, update: [] })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.VeryLongText,
     required: false,
     title: "Last Error",
@@ -413,6 +417,7 @@ export default class AuditLogExport extends BaseModel {
 
   @ColumnAccessControl({ create: [], read: adminPermissions, update: [] })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     required: true,
     title: "Failures In A Row",
@@ -426,6 +431,7 @@ export default class AuditLogExport extends BaseModel {
 
   @ColumnAccessControl({ create: [], read: adminPermissions, update: [] })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     title: "Next Attempt At",

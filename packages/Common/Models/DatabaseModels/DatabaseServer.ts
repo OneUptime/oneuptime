@@ -936,6 +936,7 @@ export default class DatabaseServer extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     title: "Instance Count",
     description:
@@ -972,6 +973,7 @@ export default class DatabaseServer extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.ShortText,
     canReadOnRelationQuery: true,
@@ -1002,6 +1004,7 @@ export default class DatabaseServer extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     title: "Collector Last Seen At",
@@ -1155,6 +1158,7 @@ export default class DatabaseServer extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     canReadOnRelationQuery: true,
@@ -1293,6 +1297,7 @@ export default class DatabaseServer extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     title: "Workload Last Seen At",
@@ -1840,6 +1845,7 @@ export default class DatabaseServer extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     title: "AI Access Last Verified At",
@@ -1867,6 +1873,7 @@ export default class DatabaseServer extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.LongText,
     title: "AI Access Last Error",

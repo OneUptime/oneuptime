@@ -696,6 +696,7 @@ export default class ThreatIntelFeed extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     title: "Last Polled At",
     required: false,
     type: TableColumnType.Date,
@@ -736,6 +737,7 @@ export default class ThreatIntelFeed extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     title: "Next Page Token",
     required: false,
     /*
@@ -760,6 +762,7 @@ export default class ThreatIntelFeed extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     title: "Last Poll Summary",
     required: false,
     type: TableColumnType.LongText,
@@ -781,6 +784,7 @@ export default class ThreatIntelFeed extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     title: "Last Error",
     required: false,
     /*
@@ -813,6 +817,7 @@ export default class ThreatIntelFeed extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     title: "Last Evaluated At",
     required: false,
     type: TableColumnType.Date,
@@ -833,6 +838,7 @@ export default class ThreatIntelFeed extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     title: "Last Match At",
     required: false,
     type: TableColumnType.Date,
@@ -853,6 +859,7 @@ export default class ThreatIntelFeed extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     title: "Last Match Error",
     required: false,
     /*

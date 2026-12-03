@@ -166,6 +166,7 @@ export default class AIConversation extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     title: "Last Message At",

@@ -471,6 +471,7 @@ export default class ApiKey extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     title: "Last Used At",

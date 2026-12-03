@@ -636,6 +636,7 @@ export default class MessageQueue extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     canReadOnRelationQuery: true,
@@ -668,6 +669,7 @@ export default class MessageQueue extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     title: "Broker Metrics Last Seen At",

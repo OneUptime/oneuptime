@@ -456,6 +456,7 @@ export default class StatusPagePrivateUser extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     title: "Last Signed In",
     description: "When this private user last signed in to the status page.",

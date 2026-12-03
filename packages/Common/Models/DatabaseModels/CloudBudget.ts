@@ -981,6 +981,7 @@ export default class CloudBudget extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     title: "Last Checked At",

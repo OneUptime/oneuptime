@@ -507,6 +507,7 @@ export default class AIInsight extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: true,
     type: TableColumnType.Date,
     title: "Last Seen At",

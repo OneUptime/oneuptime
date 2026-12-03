@@ -582,6 +582,7 @@ export default class LlmCostBudget extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     title: "Spend Last Evaluated At",

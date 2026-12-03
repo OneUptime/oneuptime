@@ -710,6 +710,7 @@ export default class Runbook extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     title: "Next Scheduled Run At",
     description:
