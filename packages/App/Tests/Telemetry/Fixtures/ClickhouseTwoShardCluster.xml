@@ -1,8 +1,9 @@
 <?xml version="1.0"?>
 <!--
   Clusters of two shards on one ClickHouse server, for
-  Tests/Telemetry/PagedFindBoundClickhouse.test.ts (issue #4710) and
-  Tests/Telemetry/SessionReplayListSemiJoinClickhouse.test.ts (issue #12240).
+  Tests/Telemetry/PagedFindBoundClickhouse.test.ts (issue #4710),
+  Tests/Telemetry/SessionReplayListSemiJoinClickhouse.test.ts (issue #12240) and
+  Tests/Telemetry/SessionReplayListPageFirstClickhouse.test.ts (issue #12248).
 
   Each shard is a database of its own on the same server: a Distributed table
   created with an empty database name reads each shard's default_database, so
@@ -60,5 +61,25 @@
                 </replica>
             </shard>
         </session_replay_two_shards>
+        <session_replay_page_first_two_shards>
+            <shard>
+                <replica>
+                    <host>localhost</host>
+                    <port>9000</port>
+                    <user>default</user>
+                    <password>test</password>
+                    <default_database>session_replay_page_first_shard_1</default_database>
+                </replica>
+            </shard>
+            <shard>
+                <replica>
+                    <host>localhost</host>
+                    <port>9000</port>
+                    <user>default</user>
+                    <password>test</password>
+                    <default_database>session_replay_page_first_shard_2</default_database>
+                </replica>
+            </shard>
+        </session_replay_page_first_two_shards>
     </remote_servers>
 </clickhouse>

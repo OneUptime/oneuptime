@@ -1014,8 +1014,18 @@ integration("the session list narrowed by a semi-join (#12240)", () => {
           SessionReplayReadService.getListSemiJoinMatches(variant.filters)
             .length > 0;
 
+        /*
+         * Every read that judges the filters over the window carries the
+         * semi-join. The read narrowed to the page's sessions does not
+         * (#12248): its sessions were already found through it.
+         */
         for (const statement of narrowed.statements) {
-          expect(statement.includes("GLOBAL IN")).toBe(selective);
+          const isNarrowedToPage: boolean =
+            statement.includes("AND sessionId IN (");
+
+          expect(statement.includes("GLOBAL IN")).toBe(
+            selective && !isNarrowedToPage,
+          );
         }
 
         for (const statement of before.statements) {
@@ -1183,7 +1193,11 @@ integration("the session list narrowed by a semi-join (#12240)", () => {
     throw new Error(`No query_log entry for ${queryId}.`);
   }
 
-  // The list statement listSessions sends for these filters, with or without its semi-join.
+  /*
+   * The whole list statement listSessions sends for these filters, with or
+   * without its semi-join. readListPageFirst answers null, so the whole
+   * statement is the read: the one a page found first (#12248) narrows.
+   */
   async function listStatement(
     filters: SessionReplayListFilters,
     withoutSemiJoin: boolean,
@@ -1192,6 +1206,9 @@ integration("the session list narrowed by a semi-join (#12240)", () => {
       RumSessionService,
       "executeQuery",
     );
+    jest
+      .spyOn(SessionReplayReadService, "readListPageFirst")
+      .mockResolvedValue(null);
 
     if (withoutSemiJoin) {
       jest

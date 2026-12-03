@@ -1657,6 +1657,61 @@ describe("Session replay playback API", () => {
   });
 
   describe("list query", () => {
+    /*
+     * A list finds its page's sessions first (#12248), then reads only
+     * their headers. An unfiltered newest-first list finds them in the sort
+     * key (the key read); any other list asks its own statement for their
+     * ids. This answers every read as a table holding `rows`, one version
+     * a session, would.
+     */
+    function answerListReads(rows: Array<JSONObject>): void {
+      headerQuerySpy.mockImplementation((async (
+        statement: Statement,
+      ): Promise<unknown> => {
+        if (statement.query.includes("AS newestStartTime")) {
+          return fakeResultSet(
+            rows.map((row: JSONObject): JSONObject => {
+              return {
+                newestStartTime: row["aggStartTime"] ?? 0,
+                newestSessionId: row["sessionId"],
+              };
+            }),
+          );
+        }
+
+        if (statement.query.includes("AS pageSessionId")) {
+          return fakeResultSet(
+            rows.map((row: JSONObject): JSONObject => {
+              return { pageSessionId: row["sessionId"] };
+            }),
+          );
+        }
+
+        return fakeResultSet(rows);
+      }) as never);
+    }
+
+    function listReads(): Array<Statement> {
+      return (headerQuerySpy.mock.calls as Array<Array<unknown>>).map(
+        (call: Array<unknown>): Statement => {
+          return call[0] as Statement;
+        },
+      );
+    }
+
+    // The read of the page's headers: the list's statement, every column argMax'd.
+    function headersRead(): Statement {
+      const headers: Array<Statement> = listReads().filter(
+        (statement: Statement): boolean => {
+          return statement.query.includes("AS applicationId");
+        },
+      );
+
+      expect(headers).toHaveLength(1);
+
+      return headers[0]!;
+    }
+
     test("de-duplicates ReplacingMergeTree rows with argMax over the session identity", async () => {
       const principal: {
         request: JSONObject;
@@ -1669,6 +1724,7 @@ describe("Session replay playback API", () => {
 
       mockProps(principal.databaseProps);
       mockApplication({ id: applicationAId, labelIds: [] });
+      answerListReads([{ sessionId: "a", aggStartTime: 1700000000000 }]);
 
       await callRoute({
         uri: LIST_ROUTE,
@@ -1676,26 +1732,28 @@ describe("Session replay playback API", () => {
         body: { rumApplicationId: applicationAId.toString() },
       });
 
-      expect(headerQuerySpy).toHaveBeenCalledTimes(1);
+      // The page's sessions in the sort key, then only their headers.
+      expect(headerQuerySpy).toHaveBeenCalledTimes(2);
 
-      const statement: Statement = headerQuerySpy.mock
-        .calls[0]![0] as Statement;
-      const query: string = statement.query;
+      const query: string = headersRead().query;
 
       expect(query).toContain("argMax(");
       expect(query).toContain("argMax(startTime, version)");
       expect(query).toContain(
         "GROUP BY projectId, rumApplicationId, sessionId",
       );
-      // No FINAL support exists in this repo; it must never appear.
-      expect(query).not.toContain(" FINAL");
-      // A read must never resurrect rows past their retention date.
-      expect(query).toContain("retentionDate >= now()");
-      /*
-       * 'break' silently returns partial results; the whole point of not
-       * using BaseAnalyticsAPI is to avoid that.
-       */
-      expect(query).toContain("timeout_overflow_mode = 'throw'");
+
+      for (const read of listReads()) {
+        // No FINAL support exists in this repo; it must never appear.
+        expect(read.query).not.toContain(" FINAL");
+        // A read must never resurrect rows past their retention date.
+        expect(read.query).toContain("retentionDate >= now()");
+        /*
+         * 'break' silently returns partial results; the whole point of not
+         * using BaseAnalyticsAPI is to avoid that.
+         */
+        expect(read.query).toContain("timeout_overflow_mode = 'throw'");
+      }
     });
 
     /*
@@ -1825,6 +1883,7 @@ describe("Session replay playback API", () => {
 
       mockProps(principal.databaseProps);
       mockApplication({ id: applicationAId, labelIds: [] });
+      answerListReads([{ sessionId: "a", aggStartTime: 1700000000000 }]);
 
       await callRoute({
         uri: LIST_ROUTE,
@@ -1835,25 +1894,27 @@ describe("Session replay playback API", () => {
         },
       });
 
-      const statement: Statement = headerQuerySpy.mock
-        .calls[0]![0] as Statement;
-
       const expectedKey: string = SessionReplayIdentity.buildUserKey({
         projectId: projectId,
         userRef: "jane@example.com",
       });
 
-      /* Neither the reference nor its digest may reach the query. */
-      const bound: string = JSON.stringify(statement.query_params);
+      // Every read, the page's headers among them.
+      expect(headersRead().query).toContain("AS aggIdentifiedUserKey");
 
-      expect(bound).not.toContain("jane@example.com");
-      expect(bound).not.toContain(expectedKey);
+      for (const statement of listReads()) {
+        /* Neither the reference nor its digest may reach the query. */
+        const bound: string = JSON.stringify(statement.query_params);
 
-      /*
-       * aggIdentifiedUserKey is always a SELECT alias; what must be absent
-       * is the HAVING predicate over it.
-       */
-      expect(statement.query).not.toContain("aggIdentifiedUserKey =");
+        expect(bound).not.toContain("jane@example.com");
+        expect(bound).not.toContain(expectedKey);
+
+        /*
+         * aggIdentifiedUserKey is always a SELECT alias; what must be absent
+         * is the HAVING predicate over it.
+         */
+        expect(statement.query).not.toContain("aggIdentifiedUserKey =");
+      }
     });
 
     /*
@@ -1954,6 +2015,8 @@ describe("Session replay playback API", () => {
         databaseProps: DatabaseCommonInteractionProps;
       } = ownerPrincipal();
 
+      answerListReads([{ sessionId: "a", aggStartTime: 1700000000000 }]);
+
       const result: CallResult = await callRoute({
         uri: LIST_ROUTE,
         request: principal.request,
@@ -1965,9 +2028,13 @@ describe("Session replay playback API", () => {
 
       expect(result.deniedWith).toBeUndefined();
 
-      const statement: Statement = headerQuerySpy.mock
-        .calls[0]![0] as Statement;
-      expect(statement.query).not.toContain("aggVisitorId =");
+      // Read as the unfiltered list is: in the sort key, then the page's headers.
+      expect(listReads()[0]!.query).toContain("AS newestStartTime");
+      expect(headersRead().query).not.toContain("aggVisitorId =");
+
+      for (const read of listReads()) {
+        expect(read.query).not.toContain("visitorId =");
+      }
     });
 
     test("the list projects each session's digest and visitor id for every caller", async () => {
@@ -1983,17 +2050,15 @@ describe("Session replay playback API", () => {
       mockProps(principal.databaseProps);
       mockApplication({ id: applicationAId, labelIds: [] });
 
-      headerQuerySpy.mockResolvedValue(
-        fakeResultSet([
-          {
-            sessionId: "a",
-            applicationId: applicationAId.toString(),
-            aggIdentifiedUserKey: "hmac-1",
-            aggVisitorId: VISITOR_ID,
-          },
-          { sessionId: "b", applicationId: applicationAId.toString() },
-        ]) as never,
-      );
+      answerListReads([
+        {
+          sessionId: "a",
+          applicationId: applicationAId.toString(),
+          aggIdentifiedUserKey: "hmac-1",
+          aggVisitorId: VISITOR_ID,
+        },
+        { sessionId: "b", applicationId: applicationAId.toString() },
+      ]);
 
       const result: CallResult = await callRoute({
         uri: LIST_ROUTE,
@@ -2172,6 +2237,7 @@ describe("Session replay playback API", () => {
 
       mockProps(principal.databaseProps);
       mockApplication({ id: applicationAId, labelIds: [] });
+      answerListReads([{ sessionId: "a", aggStartTime: 1700000000000 }]);
 
       await callRoute({
         uri: LIST_ROUTE,
@@ -2179,10 +2245,11 @@ describe("Session replay playback API", () => {
         body: { rumApplicationId: applicationAId.toString() },
       });
 
-      const statement: Statement = headerQuerySpy.mock
-        .calls[0]![0] as Statement;
+      expect(headersRead().query).not.toContain("identifiedUserLabel");
 
-      expect(statement.query).not.toContain("identifiedUserLabel");
+      for (const read of listReads()) {
+        expect(read.query).not.toContain("identifiedUserLabel");
+      }
     });
 
     /*
@@ -2209,6 +2276,7 @@ describe("Session replay playback API", () => {
       mockProps(principal.databaseProps);
       /* Application B is outside the identity grant's label. */
       mockApplication({ id: applicationBId, labelIds: [labelBId] });
+      answerListReads([{ sessionId: "a", aggStartTime: 1700000000000 }]);
 
       await callRoute({
         uri: LIST_ROUTE,
@@ -2216,10 +2284,11 @@ describe("Session replay playback API", () => {
         body: { rumApplicationId: applicationBId.toString() },
       });
 
-      const statement: Statement = headerQuerySpy.mock
-        .calls[0]![0] as Statement;
+      expect(headersRead().query).not.toContain("identifiedUserLabel");
 
-      expect(statement.query).not.toContain("identifiedUserLabel");
+      for (const read of listReads()) {
+        expect(read.query).not.toContain("identifiedUserLabel");
+      }
     });
 
     test("selects identifiedUserLabel when the identity grant covers this application", async () => {
@@ -2237,6 +2306,7 @@ describe("Session replay playback API", () => {
 
       mockProps(principal.databaseProps);
       mockApplication({ id: applicationAId, labelIds: [labelAId] });
+      answerListReads([{ sessionId: "a", aggStartTime: 1700000000000 }]);
 
       await callRoute({
         uri: LIST_ROUTE,
@@ -2244,10 +2314,7 @@ describe("Session replay playback API", () => {
         body: { rumApplicationId: applicationAId.toString() },
       });
 
-      const statement: Statement = headerQuerySpy.mock
-        .calls[0]![0] as Statement;
-
-      expect(statement.query).toContain(
+      expect(headersRead().query).toContain(
         "argMax(identifiedUserLabel, version) AS aggIdentifiedUserLabel",
       );
     });
@@ -2287,6 +2354,7 @@ describe("Session replay playback API", () => {
 
       mockProps(principal.databaseProps);
       mockApplication({ id: applicationAId, labelIds: [] });
+      answerListReads([{ sessionId: "a", aggStartTime: 1700000000000 }]);
 
       await callRoute({
         uri: LIST_ROUTE,
@@ -2294,10 +2362,7 @@ describe("Session replay playback API", () => {
         body: { rumApplicationId: applicationAId.toString() },
       });
 
-      const statement: Statement = headerQuerySpy.mock
-        .calls[0]![0] as Statement;
-
-      expect(statement.query).toContain(
+      expect(headersRead().query).toContain(
         "argMax(identifiedUserLabel, version) AS aggIdentifiedUserLabel",
       );
     });
@@ -2375,6 +2440,7 @@ describe("Session replay playback API", () => {
       expect(Object.values(statement.query_params)).toContain("Payment failed");
 
       headerQuerySpy.mockClear();
+      answerListReads([{ sessionId: "a", aggStartTime: 1700000000000 }]);
 
       await callRoute({
         uri: LIST_ROUTE,
@@ -2385,9 +2451,13 @@ describe("Session replay playback API", () => {
         },
       });
 
-      const ignored: Statement = headerQuerySpy.mock.calls[0]![0] as Statement;
+      // Ignored: read as the unfiltered list is, and no read names it.
+      expect(listReads()[0]!.query).toContain("AS newestStartTime");
+      expect(headersRead().query).not.toContain("has(aggCustomSignalNames");
 
-      expect(ignored.query).not.toContain("has(aggCustomSignalNames");
+      for (const read of listReads()) {
+        expect(read.query).not.toContain("has(aggCustomSignalNames");
+      }
     });
 
     /*
@@ -2648,12 +2718,10 @@ describe("Session replay playback API", () => {
         databaseProps: DatabaseCommonInteractionProps;
       } = ownerPrincipal();
 
-      headerQuerySpy.mockResolvedValue(
-        fakeResultSet([
-          { sessionId: "a", aggErrorCount: 9, aggStartTime: 3 },
-          { sessionId: "b", aggErrorCount: 4, aggStartTime: 2 },
-        ]) as never,
-      );
+      answerListReads([
+        { sessionId: "a", aggErrorCount: 9, aggStartTime: 3 },
+        { sessionId: "b", aggErrorCount: 4, aggStartTime: 2 },
+      ]);
 
       const result: CallResult = await callRoute({
         uri: LIST_ROUTE,
@@ -2665,11 +2733,14 @@ describe("Session replay playback API", () => {
         },
       });
 
-      const statement: Statement = headerQuerySpy.mock
-        .calls[0]![0] as Statement;
-      expect(statement.query).toContain(
-        "ORDER BY aggErrorCount DESC, sessionId DESC",
-      );
+      // The page's ids by its own statement, then their headers: both in the sort's order.
+      expect(listReads()).toHaveLength(2);
+
+      for (const read of listReads()) {
+        expect(read.query).toContain(
+          "ORDER BY aggErrorCount DESC, sessionId DESC",
+        );
+      }
 
       expect((result.jsonBody as JSONObject)["nextCursor"]).toEqual({
         sortBy: "errorCount",
@@ -2684,12 +2755,10 @@ describe("Session replay playback API", () => {
         databaseProps: DatabaseCommonInteractionProps;
       } = ownerPrincipal();
 
-      headerQuerySpy.mockResolvedValue(
-        fakeResultSet([
-          { sessionId: "a", aggStartTime: 1700000002000 },
-          { sessionId: "b", aggStartTime: 1700000001000 },
-        ]) as never,
-      );
+      answerListReads([
+        { sessionId: "a", aggStartTime: 1700000002000 },
+        { sessionId: "b", aggStartTime: 1700000001000 },
+      ]);
 
       const firstPage: CallResult = await callRoute({
         uri: LIST_ROUTE,
@@ -2716,12 +2785,18 @@ describe("Session replay playback API", () => {
         },
       });
 
-      const statement: Statement = headerQuerySpy.mock
-        .calls[0]![0] as Statement;
+      const statement: Statement = headersRead();
       expect(statement.query).toMatch(
         /AND \(aggStartTime < \{p\d+:Double\} OR \(aggStartTime = \{p\d+:Double\} AND sessionId < \{p\d+:String\}\)\)/,
       );
       expect(Object.values(statement.query_params)).toContain("a");
+
+      // The key read starts after the cursor too.
+      const keyRead: Statement = listReads()[0]!;
+      expect(keyRead.query).toMatch(
+        /AND startTime <= \{p\d+:DateTime64\(9\)\} AND \(startTime < \{p\d+:DateTime64\(9\)\} OR sessionId < \{p\d+:String\}\)/,
+      );
+      expect(Object.values(keyRead.query_params)).toContain("a");
     });
 
     test("a cursor from another ordering, or a malformed one, is refused", async () => {
@@ -2869,26 +2944,24 @@ describe("Session replay playback API", () => {
         databaseProps: DatabaseCommonInteractionProps;
       } = ownerPrincipal();
 
-      headerQuerySpy.mockResolvedValue(
-        fakeResultSet([
-          {
-            sessionId: "a",
-            applicationId: applicationAId.toString(),
-            aggStartTime: 1700000000000,
-            aggEndTime: 1700000090000,
-            aggRoutes: ["/a", "/b"],
-            aggTraceCount: 2,
-            aggExceptionGroupCount: 1,
-            aggClickCount: 12,
-            aggActiveMs: 50000,
-            aggFirstErrorOffsetMs: 3000,
-            aggExpiresAt: 1700604800000,
-            aggTags: { env: "prod" },
-            aggIdentifiedUserLabel: "jane@example.com",
-            aggIdentifiedUserTraits: { plan: "pro" },
-          },
-        ]) as never,
-      );
+      answerListReads([
+        {
+          sessionId: "a",
+          applicationId: applicationAId.toString(),
+          aggStartTime: 1700000000000,
+          aggEndTime: 1700000090000,
+          aggRoutes: ["/a", "/b"],
+          aggTraceCount: 2,
+          aggExceptionGroupCount: 1,
+          aggClickCount: 12,
+          aggActiveMs: 50000,
+          aggFirstErrorOffsetMs: 3000,
+          aggExpiresAt: 1700604800000,
+          aggTags: { env: "prod" },
+          aggIdentifiedUserLabel: "jane@example.com",
+          aggIdentifiedUserTraits: { plan: "pro" },
+        },
+      ]);
 
       const result: CallResult = await callRoute({
         uri: LIST_ROUTE,

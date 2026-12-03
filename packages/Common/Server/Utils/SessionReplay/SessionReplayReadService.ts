@@ -129,6 +129,16 @@ export const DEFAULT_SESSION_REPLAY_LIST_LIMIT: number = 50;
 export const MAX_SESSION_REPLAY_LIST_LIMIT: number = 200;
 
 /*
+ * How many header rows findNewestSessions reads first per session of the
+ * page: a session is its provisional, finalized and pinned versions until a
+ * merge folds them. A read that ends before the page is known is repeated
+ * with this many times more rows, at most this many reads in all.
+ */
+export const NEWEST_SESSION_ROWS_PER_SESSION: number = 4;
+export const NEWEST_SESSION_READ_GROWTH: number = 4;
+export const NEWEST_SESSION_READS: number = 3;
+
+/*
  * Audit tables and replay links resolve the opaque session ids on one page
  * in a single ClickHouse read. Keep both the number of bound IN values and
  * each value's size bounded; session ids are browser-minted 32-character hex
@@ -363,6 +373,22 @@ export interface SessionReplayListItem {
 export interface SessionReplayListResult {
   sessions: Array<SessionReplayListItem>;
   nextCursor: SessionReplayListCursor | null;
+}
+
+// A header row of the newest-first key read: when its session started, and which.
+export interface NewestSessionRow {
+  startMs: number;
+  sessionId: string;
+}
+
+/*
+ * The newest sessions of an unfiltered list, newest first. Every other
+ * session has all its rows before boundaryStartMs (unix ms). It is null when
+ * they are every session the read could list.
+ */
+export interface NewestSessions {
+  sessionIds: Array<string>;
+  boundaryStartMs: number | null;
 }
 
 export interface SessionReplaySummariesRequest {
@@ -1778,136 +1804,11 @@ export default class SessionReplayReadService {
       );
     }
 
-    const selectList: string = toSelectList(HEADER_AGGREGATES);
-
-    const statement: Statement = SQL`
-      SELECT
-        sessionId,
-        toString(rumApplicationId) AS applicationId,
-    `;
-
-    statement.append(`    ${selectList}`);
-
-    if (request.includeIdentifiedUserLabel) {
-      statement.append(`,\n        ${toSelectList(IDENTITY_AGGREGATES)}`);
-    }
-
-    statement.append(SQL`
-      FROM ${AnalyticsTableName.RumSession}
-      WHERE projectId = ${{
-        type: TableColumnType.ObjectID,
-        value: request.projectId,
-      }}
-        AND rumApplicationId = ${{
-          type: TableColumnType.ObjectID,
-          value: request.rumApplicationId,
-        }}
-        AND startTime >= ${{
-          type: TableColumnType.DateTime64,
-          value: request.startTime,
-        }}
-        AND startTime <= ${{
-          type: TableColumnType.DateTime64,
-          value: request.endTime,
-        }}
-    `);
-
-    statement.append(RETENTION_FILTER);
-
-    /*
-     * Keyset cursor. The sort key is (projectId, rumApplicationId,
-     * startTime, sessionId) and the newest-first list is ordered by the
-     * same tuple descending, so the previous page's last startTime is a
-     * valid WHERE-level upper bound: it prunes granules instead of paging
-     * with OFFSET, which on a wide time window would re-read and
-     * re-aggregate everything already returned. The exact ties are
-     * removed by the HAVING tiebreak below - the WHERE bound is
-     * deliberately inclusive so a row sharing the boundary timestamp is
-     * not skipped.
-     *
-     * Only for the startTime sort: for any other key the cursor value is
-     * an aggregate, and a WHERE on startTime would drop sessions that
-     * belong on later pages.
-     */
-    const startTimeAtMost: Date | undefined =
-      request.cursor && sortBy === "startTime"
-        ? new Date(request.cursor.sortValue)
-        : undefined;
-
-    if (startTimeAtMost) {
-      statement.append(
-        SQL` AND startTime <= ${{
-          type: TableColumnType.DateTime64,
-          value: startTimeAtMost,
-        }}`,
-      );
-    }
-
-    /*
-     * The sessions a selective filter can match at all, read over the same
-     * rows - cursor bound included - so the HAVING below still decides.
-     */
-    appendSessionHeaderSemiJoin(
-      statement,
-      {
-        projectId: request.projectId,
-        rumApplicationId: request.rumApplicationId,
-        startTime: request.startTime,
-        endTime: request.endTime,
-        startTimeAtMost: startTimeAtMost,
-      },
-      SessionReplayReadService.getListSemiJoinMatches(request.filters),
+    const rows: Array<JSONObject> = await SessionReplayReadService.readListRows(
+      request,
+      sortBy,
+      limit + 1,
     );
-
-    statement.append(
-      " GROUP BY projectId, rumApplicationId, sessionId\n      HAVING 1 = 1",
-    );
-
-    SessionReplayReadService.appendListHavingFilters(
-      statement,
-      request.filters,
-      request.includeIdentifiedUserLabel,
-    );
-
-    const sortExpression: string =
-      SessionReplayReadService.getSortExpression(sortBy);
-
-    if (request.cursor) {
-      statement.append(` AND (${sortExpression} < `);
-      statement.append(
-        SQL`${{
-          type: TableColumnType.Decimal,
-          value: request.cursor.sortValue,
-        }}`,
-      );
-      statement.append(` OR (${sortExpression} = `);
-      statement.append(
-        SQL`${{
-          type: TableColumnType.Decimal,
-          value: request.cursor.sortValue,
-        }} AND sessionId < ${{
-          type: TableColumnType.Text,
-          value: request.cursor.sessionId,
-        }}))`,
-      );
-    }
-
-    statement.append(` ORDER BY ${sortExpression} DESC, sessionId DESC`);
-    statement.append(
-      SQL` LIMIT ${{
-        type: TableColumnType.Number,
-        value: limit + 1,
-      }}`,
-    );
-
-    statement.append(READ_QUERY_SETTINGS);
-
-    const dbResult: Results = await RumSessionService.executeQuery(statement);
-    const response: DbJSONResponse = await dbResult.json<{
-      data?: Array<JSONObject>;
-    }>();
-
-    const rows: Array<JSONObject> = response.data || [];
 
     /*
      * One row over the page size is fetched purely to learn whether a
@@ -2046,6 +1947,586 @@ export default class SessionReplayReadService {
             }
           : null,
     };
+  }
+
+  /*
+   * The list's rows: the page and one more, as buildListStatement's whole
+   * statement returns them. readListPageFirst answers nearly every list
+   * without aggregating every session in the window, and the whole
+   * statement is read when it cannot.
+   */
+  private static async readListRows(
+    request: SessionReplayListRequest,
+    sortBy: SessionReplaySortBy,
+    pageRows: number,
+  ): Promise<Array<JSONObject>> {
+    const page: Array<JSONObject> | null =
+      await SessionReplayReadService.readListPageFirst(
+        request,
+        sortBy,
+        pageRows,
+      );
+
+    if (page) {
+      return page;
+    }
+
+    const statement: Statement = SessionReplayReadService.buildListStatement(
+      request,
+      sortBy,
+      pageRows,
+    );
+
+    statement.append(READ_QUERY_SETTINGS);
+
+    return await SessionReplayReadService.executeListRows(statement);
+  }
+
+  /*
+   * THE PAGE'S SESSIONS FIRST, THEN ONLY THEIR HEADERS (#12248)
+   *
+   * The whole statement argMaxes every header column (routes, trace ids,
+   * tags and the rest, arrays and maps among them) for every session in the
+   * window, to return a page of them. A week of a busy application is over
+   * a million sessions: gigabytes of aggregate state and seconds of work,
+   * for every page and every 30-second refresh of an open list.
+   *
+   * So the page's sessions are found first, and the whole statement then
+   * groups only theirs (`AND sessionId IN (...)`, which idx_session_id
+   * prunes):
+   *
+   *  - The newest sessions of an unfiltered list (the list as it opens)
+   *    come first in the sort key. findNewestSessions reads (startTime,
+   *    sessionId) newest first and stops after a few granules of each part.
+   *  - Any other list reads its own statement selecting only the session
+   *    ids and the aggregates its filters and its sort name
+   *    (readListSessionIds).
+   *
+   * Either way, the page is the one the whole statement returns. If that
+   * cannot be shown, this returns null and the whole statement is read:
+   *
+   *  - The narrowed read groups every row of each session that the whole
+   *    statement groups, so it returns each session as the whole statement
+   *    does.
+   *  - Found by the list's own statement, the sessions are the page's. If
+   *    one leaves between the two reads (a version written in between), the
+   *    page is read whole.
+   *  - Found in the sort key, the sessions are the page's when each
+   *    session's versions share a start time. That holds while the ingest's
+   *    start memo is reachable. A version with another start moves its
+   *    session to where its newest version's start says, so the page is
+   *    checked.
+   *
+   *    Every session the key read did not reach has all its rows before the
+   *    millisecond the read stopped at (boundaryStartMs). Its newest version
+   *    therefore sorts below the page's last row whenever that row starts at
+   *    that millisecond or later. A page that cannot be shown so is found
+   *    the other way.
+   */
+  public static async readListPageFirst(
+    request: SessionReplayListRequest,
+    sortBy: SessionReplaySortBy,
+    pageRows: number,
+  ): Promise<Array<JSONObject> | null> {
+    if (
+      sortBy === "startTime" &&
+      !SessionReplayReadService.hasListFilters(request)
+    ) {
+      const newest: NewestSessions | null =
+        await SessionReplayReadService.findNewestSessions(request, pageRows);
+
+      if (newest && newest.sessionIds.length === 0) {
+        return [];
+      }
+
+      if (newest) {
+        const rows: Array<JSONObject> =
+          await SessionReplayReadService.readListRowsOf(
+            request,
+            sortBy,
+            pageRows,
+            newest.sessionIds,
+          );
+
+        // Every session the read could list was among them.
+        if (newest.boundaryStartMs === null) {
+          return rows;
+        }
+
+        const last: JSONObject | undefined = rows[pageRows - 1];
+
+        if (
+          last &&
+          readNumber(last, "aggStartTime") >= newest.boundaryStartMs
+        ) {
+          return rows;
+        }
+      }
+    }
+
+    const sessionIds: Array<string> =
+      await SessionReplayReadService.readListSessionIds(
+        request,
+        sortBy,
+        pageRows,
+      );
+
+    if (sessionIds.length === 0) {
+      return [];
+    }
+
+    const rows: Array<JSONObject> =
+      await SessionReplayReadService.readListRowsOf(
+        request,
+        sortBy,
+        pageRows,
+        sessionIds,
+      );
+
+    const pageSessionIds: Set<string> = new Set<string>(sessionIds);
+
+    const isSamePage: boolean =
+      rows.length === sessionIds.length &&
+      rows.every((row: JSONObject): boolean => {
+        return pageSessionIds.has(readString(row, "sessionId"));
+      });
+
+    return isSamePage ? rows : null;
+  }
+
+  /*
+   * The newest sessions of an unfiltered list, found in the sort key
+   * (buildNewestSessionsStatement). A session's versions can be several
+   * rows, so the first read takes a few rows per session of the page, and a
+   * read that ends before the page is known is repeated with more. Null
+   * when even the last read cannot tell, and the page is found the other
+   * way.
+   */
+  private static async findNewestSessions(
+    request: SessionReplayListRequest,
+    pageRows: number,
+  ): Promise<NewestSessions | null> {
+    let rowLimit: number = pageRows * NEWEST_SESSION_ROWS_PER_SESSION;
+
+    for (let read: number = 0; read < NEWEST_SESSION_READS; read++) {
+      const rows: Array<JSONObject> =
+        await SessionReplayReadService.executeListRows(
+          SessionReplayReadService.buildNewestSessionsStatement(
+            request,
+            rowLimit,
+          ),
+        );
+
+      const newest: NewestSessions | null =
+        SessionReplayReadService.pickNewestSessions({
+          rows: rows.map((row: JSONObject): NewestSessionRow => {
+            return {
+              startMs: readNumber(row, "newestStartTime"),
+              sessionId: readString(row, "newestSessionId"),
+            };
+          }),
+          pageRows: pageRows,
+          isEveryRow: rows.length < rowLimit,
+        });
+
+      if (newest) {
+        return newest;
+      }
+
+      rowLimit = rowLimit * NEWEST_SESSION_READ_GROWTH;
+    }
+
+    return null;
+  }
+
+  /*
+   * The newest sessions among header rows read newest first, by (startTime,
+   * sessionId) descending, where one session's versions may be several
+   * rows. They are the first pageRows sessions met, plus any other session
+   * first met in the same millisecond as the last of them.
+   *
+   * That millisecond is boundaryStartMs: every session not among them has
+   * all its rows before it. Null when the rows end before that is known and
+   * there are more rows to read.
+   */
+  public static pickNewestSessions(data: {
+    rows: Array<NewestSessionRow>;
+    pageRows: number;
+    // The read returned every row it could, not just as many as it asked for.
+    isEveryRow: boolean;
+  }): NewestSessions | null {
+    const sessionIds: Array<string> = [];
+    const seen: Set<string> = new Set<string>();
+    let boundaryStartMs: number | null = null;
+
+    for (const row of data.rows) {
+      if (boundaryStartMs !== null && row.startMs < boundaryStartMs) {
+        return { sessionIds: sessionIds, boundaryStartMs: boundaryStartMs };
+      }
+
+      if (!seen.has(row.sessionId)) {
+        seen.add(row.sessionId);
+        sessionIds.push(row.sessionId);
+      }
+
+      if (boundaryStartMs === null && sessionIds.length === data.pageRows) {
+        boundaryStartMs = row.startMs;
+      }
+    }
+
+    if (data.isEveryRow) {
+      // Every session the read could list is among them.
+      return { sessionIds: sessionIds, boundaryStartMs: null };
+    }
+
+    return null;
+  }
+
+  /*
+   * The newest header rows of an unfiltered list, newest first. The WHERE is
+   * the list's own: its window, retention and keyset cursor. Then
+   * ORDER BY startTime DESC, sessionId DESC with a LIMIT, which ClickHouse
+   * reads newest first and stops early.
+   *
+   * Not LIMIT 1 BY sessionId and not DISTINCT: either one keeps ClickHouse
+   * reading most of the window (2M of 2.8M rows on a week of 1.4M sessions,
+   * against 97k), so a session's repeated versions are dropped by
+   * pickNewestSessions instead.
+   *
+   * Past the cursor, a row can only put its session on this page if it
+   * comes after the cursor in the list's order: an earlier start, or the
+   * cursor's start and a lower id. The HAVING judges the newest version the
+   * same way.
+   */
+  public static buildNewestSessionsStatement(
+    request: SessionReplayListRequest,
+    rowLimit: number,
+  ): Statement {
+    const statement: Statement = SQL`
+      SELECT
+        toFloat64(toUnixTimestamp64Milli(startTime)) AS newestStartTime,
+        sessionId AS newestSessionId
+      FROM ${AnalyticsTableName.RumSession}
+      WHERE projectId = ${{
+        type: TableColumnType.ObjectID,
+        value: request.projectId,
+      }}
+        AND rumApplicationId = ${{
+          type: TableColumnType.ObjectID,
+          value: request.rumApplicationId,
+        }}
+        AND startTime >= ${{
+          type: TableColumnType.DateTime64,
+          value: request.startTime,
+        }}
+        AND startTime <= ${{
+          type: TableColumnType.DateTime64,
+          value: request.endTime,
+        }}
+    `;
+
+    statement.append(RETENTION_FILTER);
+
+    if (request.cursor) {
+      const cursorStart: Date = new Date(request.cursor.sortValue);
+
+      statement.append(
+        SQL` AND startTime <= ${{
+          type: TableColumnType.DateTime64,
+          value: cursorStart,
+        }} AND (startTime < ${{
+          type: TableColumnType.DateTime64,
+          value: cursorStart,
+        }} OR sessionId < ${{
+          type: TableColumnType.Text,
+          value: request.cursor.sessionId,
+        }})`,
+      );
+    }
+
+    statement.append(" ORDER BY startTime DESC, sessionId DESC");
+    statement.append(
+      SQL` LIMIT ${{
+        type: TableColumnType.Number,
+        value: rowLimit,
+      }}`,
+    );
+    statement.append(READ_QUERY_SETTINGS);
+
+    return statement;
+  }
+
+  /*
+   * The page's sessions of any list: its own statement, selecting the
+   * session ids and only the aggregates its HAVING and ORDER BY name. For
+   * most lists that is one or two of the forty. On a week of 1.4M sessions,
+   * sorted by errors or narrowed to finalized sessions, it read 350 MB
+   * instead of 1.7 GB, in 0.2 s instead of 9-10 s, and held 0.6-0.9 GB
+   * instead of 2.1-2.4 GB.
+   *
+   * It is written out rather than read as a subquery of the whole
+   * statement. ClickHouse would trim such a subquery the same way, but on
+   * the older analyzer (enable_analyzer = 0), through Distributed tables, a
+   * HAVING over an alias that the outer SELECT left out crashed the server
+   * (26.7: a segmentation fault in FilterTransform).
+   */
+  public static async readListSessionIds(
+    request: SessionReplayListRequest,
+    sortBy: SessionReplaySortBy,
+    pageRows: number,
+  ): Promise<Array<string>> {
+    const statement: Statement = SessionReplayReadService.buildListStatement(
+      request,
+      sortBy,
+      pageRows,
+      { isIdsOnly: true },
+    );
+
+    statement.append(READ_QUERY_SETTINGS);
+
+    const rows: Array<JSONObject> =
+      await SessionReplayReadService.executeListRows(statement);
+
+    return rows.map((row: JSONObject): string => {
+      return readString(row, "pageSessionId");
+    });
+  }
+
+  // The whole statement, narrowed to the sessions given.
+  private static async readListRowsOf(
+    request: SessionReplayListRequest,
+    sortBy: SessionReplaySortBy,
+    pageRows: number,
+    sessionIds: Array<string>,
+  ): Promise<Array<JSONObject>> {
+    const statement: Statement = SessionReplayReadService.buildListStatement(
+      request,
+      sortBy,
+      pageRows,
+      { sessionIds: sessionIds },
+    );
+
+    statement.append(READ_QUERY_SETTINGS);
+
+    return await SessionReplayReadService.executeListRows(statement);
+  }
+
+  private static async executeListRows(
+    statement: Statement,
+  ): Promise<Array<JSONObject>> {
+    const dbResult: Results = await RumSessionService.executeQuery(statement);
+    const response: DbJSONResponse = await dbResult.json<{
+      data?: Array<JSONObject>;
+    }>();
+
+    return response.data || [];
+  }
+
+  // Whether the list is narrowed by anything but its window and cursor.
+  private static hasListFilters(request: SessionReplayListRequest): boolean {
+    const having: Statement = new Statement();
+
+    SessionReplayReadService.appendListHavingFilters(
+      having,
+      request.filters,
+      request.includeIdentifiedUserLabel,
+    );
+
+    return (
+      having.query.length > 0 ||
+      SessionReplayReadService.getListSemiJoinMatches(request.filters).length >
+        0
+    );
+  }
+
+  /*
+   * The list's statement: one row per session that started in the window,
+   * every header column argMax'd over its versions, the filters judged in
+   * HAVING, sorted, and pageRows of them (the page and one more). It has no
+   * SETTINGS; the caller appends them.
+   *
+   * With sessionIds, only those sessions' rows are grouped. That is what a
+   * page whose sessions were found first reads (readListPageFirst).
+   *
+   * With isIdsOnly, it selects the session ids and only the aggregates its
+   * HAVING and ORDER BY name: the same sessions, without the routes, trace
+   * ids, tags and the rest (readListSessionIds).
+   */
+  public static buildListStatement(
+    request: SessionReplayListRequest,
+    sortBy: SessionReplaySortBy,
+    pageRows: number,
+    options: {
+      sessionIds?: Array<string> | undefined;
+      isIdsOnly?: boolean | undefined;
+    } = {},
+  ): Statement {
+    const sessionIds: Array<string> | undefined = options.sessionIds;
+
+    /*
+     * GROUP BY to LIMIT first: an ids-only statement selects only what
+     * these name.
+     *
+     * An ids-only statement groups by sessionId alone. The WHERE pins
+     * projectId and rumApplicationId, so the groups are the same, and a
+     * single string key holds a week of 1.4M sessions in 0.9 GB instead of
+     * 1.5 GB.
+     */
+    const grouped: Statement = new Statement();
+
+    grouped.append(
+      options.isIdsOnly
+        ? " GROUP BY sessionId\n      HAVING 1 = 1"
+        : " GROUP BY projectId, rumApplicationId, sessionId\n      HAVING 1 = 1",
+    );
+
+    SessionReplayReadService.appendListHavingFilters(
+      grouped,
+      request.filters,
+      request.includeIdentifiedUserLabel,
+    );
+
+    const sortExpression: string =
+      SessionReplayReadService.getSortExpression(sortBy);
+
+    if (request.cursor) {
+      grouped.append(` AND (${sortExpression} < `);
+      grouped.append(
+        SQL`${{
+          type: TableColumnType.Decimal,
+          value: request.cursor.sortValue,
+        }}`,
+      );
+      grouped.append(` OR (${sortExpression} = `);
+      grouped.append(
+        SQL`${{
+          type: TableColumnType.Decimal,
+          value: request.cursor.sortValue,
+        }} AND sessionId < ${{
+          type: TableColumnType.Text,
+          value: request.cursor.sessionId,
+        }}))`,
+      );
+    }
+
+    grouped.append(` ORDER BY ${sortExpression} DESC, sessionId DESC`);
+    grouped.append(
+      SQL` LIMIT ${{
+        type: TableColumnType.Number,
+        value: pageRows,
+      }}`,
+    );
+
+    const aggregates: Array<AggregatedColumn> = [
+      ...HEADER_AGGREGATES,
+      ...(request.includeIdentifiedUserLabel ? IDENTITY_AGGREGATES : []),
+    ];
+
+    const statement: Statement = options.isIdsOnly
+      ? SQL`
+      SELECT
+        sessionId AS pageSessionId`
+      : SQL`
+      SELECT
+        sessionId,
+        toString(rumApplicationId) AS applicationId`;
+
+    const groupedQuery: string = grouped.query;
+    const selected: Array<AggregatedColumn> = options.isIdsOnly
+      ? aggregates.filter((column: AggregatedColumn): boolean => {
+          return new RegExp(`\\b${column.alias}\\b`).test(groupedQuery);
+        })
+      : aggregates;
+
+    if (selected.length > 0) {
+      statement.append(`,\n        ${toSelectList(selected)}`);
+    }
+
+    statement.append(SQL`
+      FROM ${AnalyticsTableName.RumSession}
+      WHERE projectId = ${{
+        type: TableColumnType.ObjectID,
+        value: request.projectId,
+      }}
+        AND rumApplicationId = ${{
+          type: TableColumnType.ObjectID,
+          value: request.rumApplicationId,
+        }}
+        AND startTime >= ${{
+          type: TableColumnType.DateTime64,
+          value: request.startTime,
+        }}
+        AND startTime <= ${{
+          type: TableColumnType.DateTime64,
+          value: request.endTime,
+        }}
+    `);
+
+    statement.append(RETENTION_FILTER);
+
+    /*
+     * Keyset cursor. The sort key is (projectId, rumApplicationId,
+     * startTime, sessionId) and the newest-first list is ordered by the
+     * same tuple descending, so the previous page's last startTime is a
+     * valid WHERE-level upper bound: it prunes granules instead of paging
+     * with OFFSET, which on a wide time window would re-read and
+     * re-aggregate everything already returned. The exact ties are
+     * removed by the HAVING tiebreak below - the WHERE bound is
+     * deliberately inclusive so a row sharing the boundary timestamp is
+     * not skipped.
+     *
+     * Only for the startTime sort: for any other key the cursor value is
+     * an aggregate, and a WHERE on startTime would drop sessions that
+     * belong on later pages.
+     */
+    const startTimeAtMost: Date | undefined =
+      request.cursor && sortBy === "startTime"
+        ? new Date(request.cursor.sortValue)
+        : undefined;
+
+    if (startTimeAtMost) {
+      statement.append(
+        SQL` AND startTime <= ${{
+          type: TableColumnType.DateTime64,
+          value: startTimeAtMost,
+        }}`,
+      );
+    }
+
+    if (sessionIds) {
+      /*
+       * The page's sessions, found first (readListPageFirst): every row of
+       * each that the read groups, and no other session's. Their HAVING
+       * passed, so the semi-join below would keep them all.
+       */
+      statement.append(
+        SQL` AND sessionId IN (${{
+          type: TableColumnType.Text,
+          value: new Includes(sessionIds),
+        }})`,
+      );
+    } else {
+      /*
+       * The sessions a selective filter can match at all, read over the
+       * same rows - cursor bound included - so the HAVING below still
+       * decides.
+       */
+      appendSessionHeaderSemiJoin(
+        statement,
+        {
+          projectId: request.projectId,
+          rumApplicationId: request.rumApplicationId,
+          startTime: request.startTime,
+          endTime: request.endTime,
+          startTimeAtMost: startTimeAtMost,
+        },
+        SessionReplayReadService.getListSemiJoinMatches(request.filters),
+      );
+    }
+
+    statement.append(grouped);
+
+    return statement;
   }
 
   /*
