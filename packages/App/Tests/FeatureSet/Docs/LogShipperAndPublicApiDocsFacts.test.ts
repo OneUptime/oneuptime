@@ -3374,12 +3374,15 @@ describe("the Public API page", () => {
 
   it("lists every key of the overview response, and only those", () => {
     /*
-     * The overview is what every visitor shares (buildOverviewBase) and the
-     * uptime history cut in the visitor's zone (buildUptimeHistory).
+     * The overview is what every visitor shares (buildOverviewBase), the
+     * uptime history cut in the visitor's zone (buildUptimeHistory), and the
+     * timeline rows, unless the reader asks without them
+     * (buildMonitorStatusTimelines, #12393).
      */
     const keys: Array<string> = [
       ...responseKeysOf("buildOverviewBase"),
       ...responseKeysOf("buildUptimeHistory"),
+      ...responseKeysOf("buildMonitorStatusTimelines"),
     ];
 
     // The first "Key" table is the overview's; the uptime one comes later.

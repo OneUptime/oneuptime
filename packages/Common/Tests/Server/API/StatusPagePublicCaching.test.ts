@@ -2173,6 +2173,165 @@ describe("the overview, the lists and an item of each, as the app reads them: GE
   });
 });
 
+/*
+ * The app reads the overview without its timeline rows (#12393): another
+ * answer, at another address, kept by the same rules as the overview with
+ * them - for everyone's page only, and only after the page lets the
+ * visitor in.
+ */
+describe("the overview without its timeline rows, as the app reads it (#12393)", () => {
+  const AS_THE_APP_READS_IT: Dictionary<string> = {
+    timezone: "Europe/Berlin",
+    monitorStatusTimelines: "false",
+  };
+
+  // The rows a reader that asks is sent, read for it - counted.
+  function countRowReads(): void {
+    jest
+      .spyOn(StatusPageAPI.prototype, "buildMonitorStatusTimelines")
+      .mockImplementation(async (): Promise<JSONObject> => {
+        builds.push("timeline-rows");
+        return { monitorStatusTimelines: [{ _id: "a-row" }] };
+      });
+  }
+
+  async function readOverview(
+    target: PageState,
+    options?: {
+      query?: Dictionary<string>;
+      cookies?: Dictionary<string> | undefined;
+      headers?: Dictionary<string>;
+      method?: "get" | "post";
+    },
+  ): Promise<Answer> {
+    return await call({
+      route: ROUTES["overview"]!,
+      method: options?.method || "get",
+      params: page("overview", target.id.toString()),
+      host: target.domain,
+      cookies: options?.cookies,
+      headers: options?.headers,
+      query: options?.query || AS_THE_APP_READS_IT,
+    });
+  }
+
+  test("of a page for everyone: a public Cache-Control and an ETag of its own, apart from the overview with the rows", async () => {
+    countRowReads();
+    const acme: PageState = addPage({ incidents: ["Website is slow"] });
+
+    const lean: Answer = await readOverview(acme);
+    const full: Answer = await readOverview(acme, {
+      query: { timezone: "Europe/Berlin" },
+    });
+
+    for (const answer of [lean, full]) {
+      expect(answer.error).toBeUndefined();
+      expect(answer.status).toBe(200);
+      expect(answer.headers["cache-control"]).toBe(
+        PUBLIC_STATUS_PAGE_CACHE_CONTROL,
+      );
+      expect(answer.headers["etag"]).toMatch(/^"[0-9a-f]{32}"$/);
+    }
+
+    expect(lean.body).not.toHaveProperty("monitorStatusTimelines");
+    expect(full.body).toHaveProperty("monitorStatusTimelines");
+    expect(lean.headers["etag"]).not.toBe(full.headers["etag"]);
+
+    // One build of the page for both; the rows read for the reader that asked.
+    expect(count(builds, `overview:${acme.id.toString()}`)).toBe(1);
+    expect(count(builds, "timeline-rows")).toBe(1);
+
+    // 304 for a browser that has it - and only for its own answer's ETag.
+    expect(
+      (
+        await readOverview(acme, {
+          headers: { "if-none-match": lean.headers["etag"]! },
+        })
+      ).status,
+    ).toBe(304);
+    expect(
+      (
+        await readOverview(acme, {
+          query: { timezone: "Europe/Berlin" },
+          headers: { "if-none-match": lean.headers["etag"]! },
+        })
+      ).status,
+    ).toBe(200);
+  });
+
+  test("a tab still running the app from before asks with POST and no such word, and is sent the rows, kept by no cache", async () => {
+    countRowReads();
+    const acme: PageState = addPage();
+
+    const posted: Answer = await readOverview(acme, {
+      method: "post",
+      query: {},
+    });
+
+    expect(posted.error).toBeUndefined();
+    expect(posted.body).toHaveProperty("monitorStatusTimelines");
+    expect(posted.headers["cache-control"]).toBe(NO_STORE);
+    expect(posted.headers["etag"]).toBeUndefined();
+  });
+
+  test.each(PRIVATE_PAGES)(
+    "$name: an anonymous visitor's GET is refused, before any copy is asked for, and carries no public Cache-Control or ETag",
+    async ({ state, error }: { state: Partial<PageState>; error: string }) => {
+      countRowReads();
+      const restricted: PageState = addPage(state);
+
+      const answer: Answer = await readOverview(restricted);
+
+      expect((answer.error as Error).constructor.name).toBe(error);
+      expect(answer.body).toBeUndefined();
+      expect(answer.headers["cache-control"] || "").not.toContain("public");
+      expect(answer.headers["etag"]).toBeUndefined();
+      expect(builds).toEqual([]);
+    },
+  );
+
+  test.each([
+    [
+      "its master password",
+      {
+        isPublicStatusPage: false,
+        enableMasterPassword: true,
+        masterPassword: "a-password-hash",
+      },
+    ],
+    // The visitor is on it: let in, though the page is not open to everyone.
+    ["an IP allow list", { ipWhitelist: "203.0.113.0/24" }],
+  ])(
+    "a visitor a page lets in by %s is answered without the rows, never with a public Cache-Control or an ETag",
+    async (_name: string, state: Partial<PageState>) => {
+      countRowReads();
+      const restricted: PageState = addPage(state);
+      const cookies: Dictionary<string> | undefined =
+        restricted.enableMasterPassword
+          ? masterPasswordCookie(restricted)
+          : undefined;
+
+      const answer: Answer = await readOverview(restricted, { cookies });
+
+      expect(answer.error).toBeUndefined();
+      expect(answer.status).toBe(200);
+      expect(answer.body).not.toHaveProperty("monitorStatusTimelines");
+      expect(answer.headers["cache-control"]).toBe(NO_STORE);
+      expect(answer.headers["etag"]).toBeUndefined();
+      expect(count(builds, "timeline-rows")).toBe(0);
+
+      // A tag a browser sends is never answered 304 for such a page.
+      const tagged: Answer = await readOverview(restricted, {
+        cookies,
+        headers: { "if-none-match": "*" },
+      });
+
+      expect(tagged.status).toBe(200);
+      expect(tagged.body).toEqual(answer.body);
+    },
+  );
+});
+
 describe("images: kept in memory, with Cache-Control and an ETag", () => {
   test.each([
     ["favicon", ROUTES["favicon"]!],

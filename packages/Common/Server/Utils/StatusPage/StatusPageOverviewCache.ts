@@ -21,7 +21,9 @@ import zlib from "zlib";
  *
  * And one process builds it for all of them: an overview built anywhere is
  * kept in Redis for the rest of its TTL_MS, and so is each zone's uptime
- * history cut for it (StatusPageSharedReads), so a page is built once per
+ * history cut for it, and the timeline rows read for it when a reader asks
+ * for them (StatusPageOverviewTimelines; the status page does not) - all
+ * through StatusPageSharedReads - so a page is built once per
  * TTL_MS however many pods serve it - not once per pod. An overview read
  * from Redis is kept until the TTL_MS of its build runs out, never longer,
  * so a visitor sees one no older than before. While Redis cannot be
@@ -109,8 +111,9 @@ interface UptimeHistoryEntry {
 
 /*
  * What is kept on one overview: its histories by zone key, the whole
- * response by the zone each visitor asked for, and pre-serialized/pre-gzipped
- * wire buffers built lazily once per zone so hot hits spend zero CPU on
+ * response by the zone each visitor asked for and whether it carries the
+ * timeline rows (getResponseKey), and pre-serialized/pre-gzipped wire
+ * buffers built lazily once per response so hot hits spend zero CPU on
  * JSON.stringify() or gzip.
  */
 interface OverviewHistories {
@@ -118,6 +121,12 @@ interface OverviewHistories {
   responsesByTimezone: Map<string, Promise<JSONObject>>;
   encodedByTimezone: Map<string, Promise<PreEncodedJsonPayload>>;
   encodedSummary?: PreEncodedJsonPayload | undefined;
+  /*
+   * The overview's timeline rows (StatusPageOverviewTimelines), read the
+   * first time a reader asks for them, for every zone: the overview itself
+   * is built without them.
+   */
+  monitorStatusTimelines?: Promise<JSONObject> | undefined;
 }
 
 /*
@@ -608,7 +617,9 @@ export default class StatusPageOverviewCache {
   /**
    * A page's whole overview for a visitor in `timezone`: the overview every
    * visitor shares, with its uptime history cut in their zone
-   * (getOrBuildUptimeHistory). Kept on the overview per zone asked for, so
+   * (getOrBuildUptimeHistory), and its timeline rows when the reader asks
+   * for them (buildMonitorStatusTimelines, getOrBuildMonitorStatusTimelines).
+   * Kept on the overview per zone asked for, with the rows and without, so
    * a visitor who asks again within its life is handed the very same
    * object. Must not be changed.
    */
@@ -616,35 +627,157 @@ export default class StatusPageOverviewCache {
     overview: StatusPageOverviewBase;
     timezone: string;
     build: () => Promise<{ json: JSONObject; cutIn: string }>;
+    /*
+     * How the overview's timeline rows are read, for a reader that asks
+     * for them (StatusPageOverviewTimelines). Left out, the response is
+     * the overview without them, which is what the status page reads.
+     */
+    buildMonitorStatusTimelines?: (() => Promise<JSONObject>) | undefined;
   }): Promise<JSONObject> {
     const histories: OverviewHistories = this.getHistories(data.overview);
+    const buildMonitorStatusTimelines: (() => Promise<JSONObject>) | undefined =
+      data.buildMonitorStatusTimelines;
+    const responseKey: string = this.getResponseKey({
+      timezone: data.timezone,
+      withMonitorStatusTimelines: Boolean(buildMonitorStatusTimelines),
+    });
 
     let response: Promise<JSONObject> | undefined =
-      histories.responsesByTimezone.get(data.timezone);
+      histories.responsesByTimezone.get(responseKey);
 
     if (!response) {
-      const built: Promise<JSONObject> = this.getOrBuildUptimeHistory({
-        overview: data.overview,
-        timezone: data.timezone,
-        startDate: data.overview.uptimeHistory.startDate,
-        endDate: data.overview.uptimeHistory.endDate,
-        build: data.build,
-      }).then((history: JSONObject): JSONObject => {
-        return { ...data.overview.response, ...history };
-      });
+      /*
+       * The history and the rows are read side by side: both are reads of
+       * the page's monitors over the same window.
+       */
+      const built: Promise<JSONObject> = Promise.all([
+        this.getOrBuildUptimeHistory({
+          overview: data.overview,
+          timezone: data.timezone,
+          startDate: data.overview.uptimeHistory.startDate,
+          endDate: data.overview.uptimeHistory.endDate,
+          build: data.build,
+        }),
+        buildMonitorStatusTimelines
+          ? this.getOrBuildMonitorStatusTimelines({
+              overview: data.overview,
+              build: buildMonitorStatusTimelines,
+            })
+          : Promise.resolve({}),
+      ]).then(
+        ([history, monitorStatusTimelines]: [
+          JSONObject,
+          JSONObject,
+        ]): JSONObject => {
+          return {
+            ...data.overview.response,
+            ...monitorStatusTimelines,
+            ...history,
+          };
+        },
+      );
 
       response = built;
-      histories.responsesByTimezone.set(data.timezone, built);
+      histories.responsesByTimezone.set(responseKey, built);
 
       built.catch(() => {
         // A failed build is never kept; the next request builds again.
-        if (histories.responsesByTimezone.get(data.timezone) === built) {
-          histories.responsesByTimezone.delete(data.timezone);
+        if (histories.responsesByTimezone.get(responseKey) === built) {
+          histories.responsesByTimezone.delete(responseKey);
         }
       });
     }
 
     return await response;
+  }
+
+  /*
+   * What a whole response is kept by on its overview: the zone the visitor
+   * asked for, and whether it carries the timeline rows. The two are
+   * different responses with different ETags; neither is ever served for
+   * the other.
+   */
+  public static getResponseKey(data: {
+    timezone: string;
+    withMonitorStatusTimelines: boolean;
+  }): string {
+    return `${data.withMonitorStatusTimelines ? "with" : "without"}-monitor-status-timelines|${data.timezone}`;
+  }
+
+  /**
+   * An overview's timeline rows (StatusPageOverviewTimelines): the ones
+   * kept on `overview`, else read now by `build` - shared with any request
+   * for them that arrives meanwhile, and for an overview kept in Redis, read
+   * once for every process that serves it - and kept on it for every zone,
+   * as long as the overview is. A failed read is never kept. The JSON is
+   * shared between requests and must not be changed.
+   */
+  public static async getOrBuildMonitorStatusTimelines(data: {
+    overview: StatusPageOverviewBase;
+    build: () => Promise<JSONObject>;
+  }): Promise<JSONObject> {
+    const histories: OverviewHistories = this.getHistories(data.overview);
+
+    let monitorStatusTimelines: Promise<JSONObject> | undefined =
+      histories.monitorStatusTimelines;
+
+    if (!monitorStatusTimelines) {
+      const built: Promise<JSONObject> =
+        this.buildMonitorStatusTimelinesOnce(data);
+
+      monitorStatusTimelines = built;
+      histories.monitorStatusTimelines = built;
+
+      built.catch(() => {
+        // A failed read is never kept; the next request reads them again.
+        if (histories.monitorStatusTimelines === built) {
+          histories.monitorStatusTimelines = undefined;
+        }
+      });
+    }
+
+    return await monitorStatusTimelines;
+  }
+
+  /*
+   * An overview's timeline rows: read here, or - for an overview kept in
+   * Redis - read once for every process that serves it, and kept there until
+   * the overview runs out (StatusPageSharedReads), as its histories are.
+   */
+  private static async buildMonitorStatusTimelinesOnce(data: {
+    overview: StatusPageOverviewBase;
+    build: () => Promise<JSONObject>;
+  }): Promise<JSONObject> {
+    const shared: SharedOverview | undefined = this.sharedOverviews.get(
+      data.overview,
+    );
+
+    if (!shared || shared.expiresAt <= Date.now()) {
+      return await data.build();
+    }
+
+    return (
+      await StatusPageSharedReads.getOrBuild<JSONObject>({
+        key: `${shared.key}|monitor-status-timelines`,
+        ttlMs: this.TTL_MS,
+        expiresAt: shared.expiresAt,
+        build: data.build,
+        toJSON: (monitorStatusTimelines: JSONObject): unknown => {
+          return monitorStatusTimelines;
+        },
+        fromJSON: (json: unknown): JSONObject => {
+          const monitorStatusTimelines: JSONObject = (json || {}) as JSONObject;
+
+          if (
+            !Array.isArray(monitorStatusTimelines["monitorStatusTimelines"])
+          ) {
+            throw new Error("Not an overview's timeline rows");
+          }
+
+          return monitorStatusTimelines;
+        },
+      })
+    ).value;
   }
 
   public static encodeJsonPayload(item: JSONObject): PreEncodedJsonPayload {
@@ -666,18 +799,25 @@ export default class StatusPageOverviewCache {
 
   /**
    * Pre-serialized and pre-gzipped wire payload for a page's overview in
-   * `timezone`, built once per cached overview and timezone so hot hits serve
-   * straight from Buffer with zero JSON.stringify() or gzip CPU.
+   * `timezone`, with its timeline rows or without them
+   * (getOrBuildOverviewInZone), built once per cached overview and response
+   * so hot hits serve straight from Buffer with zero JSON.stringify() or
+   * gzip CPU.
    */
   public static async getOrBuildEncodedOverviewInZone(data: {
     overview: StatusPageOverviewBase;
     timezone: string;
     build: () => Promise<{ json: JSONObject; cutIn: string }>;
+    buildMonitorStatusTimelines?: (() => Promise<JSONObject>) | undefined;
   }): Promise<PreEncodedJsonPayload> {
     const histories: OverviewHistories = this.getHistories(data.overview);
+    const responseKey: string = this.getResponseKey({
+      timezone: data.timezone,
+      withMonitorStatusTimelines: Boolean(data.buildMonitorStatusTimelines),
+    });
 
     let encoded: Promise<PreEncodedJsonPayload> | undefined =
-      histories.encodedByTimezone.get(data.timezone);
+      histories.encodedByTimezone.get(responseKey);
 
     if (!encoded) {
       const built: Promise<PreEncodedJsonPayload> =
@@ -688,11 +828,11 @@ export default class StatusPageOverviewCache {
         );
 
       encoded = built;
-      histories.encodedByTimezone.set(data.timezone, built);
+      histories.encodedByTimezone.set(responseKey, built);
 
       built.catch(() => {
-        if (histories.encodedByTimezone.get(data.timezone) === built) {
-          histories.encodedByTimezone.delete(data.timezone);
+        if (histories.encodedByTimezone.get(responseKey) === built) {
+          histories.encodedByTimezone.delete(responseKey);
         }
       });
     }

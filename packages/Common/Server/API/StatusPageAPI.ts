@@ -43,6 +43,7 @@ import UptimeDailyAggregateUtil, {
 } from "../../Utils/StatusPage/UptimeDailyAggregateUtil";
 import MonitorGroupUptimeDailyAggregateUtil from "../../Utils/StatusPage/MonitorGroupUptimeDailyAggregateUtil";
 import StatusPageUptimeTimezone from "../../Utils/StatusPage/StatusPageUptimeTimezone";
+import StatusPageOverviewTimelines from "../../Utils/StatusPage/StatusPageOverviewTimelines";
 import MonitorGroupMergedDowntimeUtil from "../../Utils/StatusPage/MonitorGroupMergedDowntimeUtil";
 import StatusPageSsoService from "../Services/StatusPageSsoService";
 import StatusPageOidcService from "../Services/StatusPageOidcService";
@@ -2722,6 +2723,16 @@ export default class StatusPageAPI extends BaseAPI<
             timezone:
               (req.body as JSONObject | undefined)?.["timezone"] ??
               req.query?.["timezone"],
+            /*
+             * With its timeline rows, unless the reader says false, from the
+             * body of a POST or the query of a GET. The status page does: it
+             * draws nothing from them (StatusPageOverviewTimelines, #12393).
+             */
+            withMonitorStatusTimelines: StatusPageOverviewTimelines.areAskedFor(
+              (req.body as JSONObject | undefined)?.[
+                StatusPageOverviewTimelines.PARAMETER
+              ] ?? req.query?.[StatusPageOverviewTimelines.PARAMETER],
+            ),
           });
 
         const isPublicCacheable: boolean =
@@ -6322,6 +6333,13 @@ export default class StatusPageAPI extends BaseAPI<
      * whole-window total needs.
      */
     includeUptimeDailyAggregate?: boolean | undefined;
+    /*
+     * The overview reads its timeline rows apart, and only for a reader
+     * that asks for them (buildMonitorStatusTimelines,
+     * StatusPageOverviewTimelines), so it asks for none here: they come back
+     * empty, and Postgres is not asked. The uptime endpoint reads them.
+     */
+    includeMonitorStatusTimelines?: boolean | undefined;
   }): Promise<{
     statusPageResources: StatusPageResource[];
     monitorStatuses: MonitorStatus[];
@@ -6675,20 +6693,23 @@ export default class StatusPageAPI extends BaseAPI<
     }
 
     const monitorStatusTimelines: Array<MonitorStatusTimeline> =
-      await StatusPageService.getMonitorStatusTimelineForStatusPage({
-        monitorIds: monitorsOnStatusPageForTimeline,
-        startDate: startDateForMonitorTimeline,
-        endDate: endDateForMonitorTimeline,
-      });
+      data.includeMonitorStatusTimelines === false
+        ? []
+        : await StatusPageService.getMonitorStatusTimelineForStatusPage({
+            monitorIds: monitorsOnStatusPageForTimeline,
+            startDate: startDateForMonitorTimeline,
+            endDate: endDateForMonitorTimeline,
+          });
 
     /*
      * What the uptime bars are actually painted from.
      *
-     * `monitorStatusTimelines` above stays in the response - it is documented
-     * public API and the E2E helpers read it for current status - but it must
-     * NOT drive the bars. It is capped at LIMIT_MAX across every monitor on
-     * the page and sorted newest-first, so on a page with churny monitors it
-     * returns a few recent days and silently drops the rest.
+     * `monitorStatusTimelines` above stays in the overview for a reader that
+     * asks for it - it is documented public API and the E2E helpers read it
+     * for current status - but it must NOT drive the bars. It is capped at
+     * LIMIT_MAX across every monitor on the page and sorted newest-first, so
+     * on a page with churny monitors it returns a few recent days and
+     * silently drops the rest.
      */
     const uptimeDailyAggregate: UptimeDailyAggregate =
       data.includeUptimeDailyAggregate === false
@@ -6809,6 +6830,12 @@ export default class StatusPageAPI extends BaseAPI<
        * is kept beside it per clock.
        */
       timezone?: unknown;
+      /*
+       * Whether the response carries the timeline rows
+       * (StatusPageOverviewTimelines): it does unless this is false, as the
+       * overview always did. The status page asks without them.
+       */
+      withMonitorStatusTimelines?: boolean | undefined;
     },
   ): Promise<JSONObject> {
     const encoded: PreEncodedJsonPayload =
@@ -6821,6 +6848,7 @@ export default class StatusPageAPI extends BaseAPI<
     statusPageId: ObjectID,
     options?: {
       timezone?: unknown;
+      withMonitorStatusTimelines?: boolean | undefined;
     },
   ): Promise<PreEncodedJsonPayload> {
     const base: StatusPageOverviewBase =
@@ -6839,6 +6867,13 @@ export default class StatusPageAPI extends BaseAPI<
           timezone: timezone,
         });
       },
+      // Read for the first reader that asks for them, and kept on the overview.
+      buildMonitorStatusTimelines:
+        options?.withMonitorStatusTimelines === false
+          ? undefined
+          : async (): Promise<JSONObject> => {
+              return await this.buildMonitorStatusTimelines(base.uptimeHistory);
+            },
     });
   }
 
@@ -6943,6 +6978,8 @@ export default class StatusPageAPI extends BaseAPI<
     options?: {
       // the zone to cut the uptime history in; see getCachedOverviewResponse.
       timezone?: unknown;
+      // false leaves the timeline rows out; see getCachedOverviewResponse.
+      withMonitorStatusTimelines?: boolean | undefined;
     },
   ): Promise<JSONObject> {
     const base: StatusPageOverviewBase =
@@ -6954,13 +6991,54 @@ export default class StatusPageAPI extends BaseAPI<
         timezone: StatusPageUptimeTimezone.resolve(options?.timezone),
       });
 
-    return { ...base.response, ...history.json };
+    const monitorStatusTimelines: JSONObject =
+      options?.withMonitorStatusTimelines === false
+        ? {}
+        : await this.buildMonitorStatusTimelines(base.uptimeHistory);
+
+    return { ...base.response, ...monitorStatusTimelines, ...history.json };
+  }
+
+  /*
+   * The overview's timeline rows (StatusPageOverviewTimelines): every row
+   * of the monitors whose history or uptime the page shows, over the
+   * overview's window, newest first, at most LIMIT_MAX for the whole page
+   * (StatusPageService.getMonitorStatusTimelineForStatusPage). The same
+   * monitors and window as the uptime history, so a pure function of the
+   * overview it is read for.
+   *
+   * Read only for a reader that asks for them, once per overview
+   * (StatusPageOverviewCache.getOrBuildMonitorStatusTimelines): the status
+   * page draws nothing from them, and buildOverviewBase no longer reads
+   * them on every build.
+   */
+  @CaptureSpan()
+  public async buildMonitorStatusTimelines(
+    inputs: StatusPageUptimeHistoryInputs,
+  ): Promise<JSONObject> {
+    const monitorStatusTimelines: Array<MonitorStatusTimeline> =
+      await StatusPageService.getMonitorStatusTimelineForStatusPage({
+        monitorIds: inputs.monitorIds,
+        startDate: inputs.startDate,
+        endDate: inputs.endDate,
+      });
+
+    const response: JSONObject = {
+      monitorStatusTimelines: BaseModel.toJSONArray(
+        monitorStatusTimelines,
+        MonitorStatusTimeline,
+      ),
+    };
+
+    return response;
   }
 
   /*
    * Everything in the overview but its uptime history, which is cut in each
-   * visitor's zone (buildUptimeHistory), and what that history is built
-   * from. A pure function of the statusPageId, like the overview.
+   * visitor's zone (buildUptimeHistory), and its timeline rows, read only
+   * for a reader that asks for them (buildMonitorStatusTimelines); and what
+   * both are built from. A pure function of the statusPageId, like the
+   * overview.
    */
   @CaptureSpan()
   public async buildOverviewBase(
@@ -6982,7 +7060,6 @@ export default class StatusPageAPI extends BaseAPI<
       statusPage,
       monitorsOnStatusPage,
       monitorsOnStatusPageForTimeline,
-      monitorStatusTimelines,
       statusPageGroups,
       monitorsInGroup,
       startDateForMonitorTimeline: startDate,
@@ -6990,6 +7067,12 @@ export default class StatusPageAPI extends BaseAPI<
     } = await this.getStatusPageResourcesAndTimelines({
       statusPageId: statusPageId,
       includeUptimeDailyAggregate: false,
+      /*
+       * Nor its timeline rows: up to 10,000 of them, which the page draws
+       * nothing from. A reader that asks for them has them read apart
+       * (buildMonitorStatusTimelines), once per overview.
+       */
+      includeMonitorStatusTimelines: false,
     });
 
     // How the page lists its incidents and episodes (IncidentGrouping).
@@ -7859,10 +7942,6 @@ export default class StatusPageAPI extends BaseAPI<
         IncidentEpisodeStateTimeline,
       ),
 
-      monitorStatusTimelines: BaseModel.toJSONArray(
-        monitorStatusTimelines,
-        MonitorStatusTimeline,
-      ),
       monitorGroupMergedDowntime: MonitorGroupMergedDowntimeUtil.toJSON(
         mergedDowntimeByMonitorGroupId,
       ),

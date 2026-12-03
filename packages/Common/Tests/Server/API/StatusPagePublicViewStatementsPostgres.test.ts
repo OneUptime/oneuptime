@@ -16,6 +16,9 @@ import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import { mockRouter } from "./Helpers";
 import FakeGlobalCacheStrings from "../TestingUtils/Redis/FakeGlobalCacheStrings";
+import StatusPageOverviewTimelines from "../../../Utils/StatusPage/StatusPageOverviewTimelines";
+import StatusPageSharedReads from "../../../Server/Utils/StatusPage/StatusPageSharedReads";
+import { PreEncodedJsonPayload } from "../../../Server/Utils/Response";
 import StatusPageOverviewCache, {
   STATUS_PAGE_OVERVIEW_CACHE_NAMESPACE,
 } from "../../../Server/Utils/StatusPage/StatusPageOverviewCache";
@@ -80,6 +83,23 @@ import { DataSource, Logger } from "typeorm";
  * Cache-Control, so a browser or a cache in front of OneUptime keeps them.
  * POST answers the same, kept by no cache, for a tab running the app from
  * before.
+ *
+ * Since #12393 it reads the overview without its timeline rows - up to
+ * 10,000 of them, which it draws nothing from - and the overview every
+ * visitor shares is built without them: a statement fewer for every page,
+ * and far fewer bytes for a page whose monitors flap. Measured on
+ * 2026-12-03 for a page of fifty monitors with 11,000 rows in its ninety
+ * days:
+ *
+ *                                      before          after
+ *   the overview the app is sent       6.41 MB         1.35 MB
+ *     gzipped, as it is sent           364 KB          27 KB
+ *   statements to build it             16              15
+ *   statements in another pod          16              0
+ *
+ * In another pod, because an overview carrying the rows was more than an
+ * entry of Redis holds, and every pod built its own. A reader that does
+ * not say false is sent the rows as before, read once per overview.
  *
  * Opt in with RUN_POSTGRES_STATUS_PAGE_VIEW_STATEMENT_TESTS=true against a
  * database the registered migrations have been applied to, e.g.
@@ -215,6 +235,13 @@ const ROUTES: {
   episodes: `${API_PATH}/episodes/:statusPageIdOrDomain`,
   scheduledMaintenance: `${API_PATH}/scheduled-maintenance-events/:statusPageIdOrDomain`,
   announcements: `${API_PATH}/announcements/:statusPageIdOrDomain`,
+};
+
+// The overview's address as the app reads it: the visitor's zone, and no timeline rows (#12393).
+const AS_THE_APP_READS_THE_OVERVIEW: Dictionary<string> = {
+  timezone: "Europe/Berlin",
+  [StatusPageOverviewTimelines.PARAMETER]:
+    StatusPageOverviewTimelines.LEAVE_OUT,
 };
 
 // What a request answered, as a browser would see it.
@@ -752,7 +779,7 @@ describePostgres(
      * Another process of the install: nothing in this one's memory - its
      * caches, the domains and projects it resolved - and the same Redis.
      */
-    function becomeAnotherProcess(page: SeededPage): void {
+    function becomeAnotherProcess(page: { projectId: ObjectID }): void {
       StatusPageAPI.clearOverviewResponseCache();
       StatusPageService.clearStatusPageDomainToIdCache();
       StatusPageService.clearProjectIdOfStatusPageCache();
@@ -978,14 +1005,17 @@ describePostgres(
           },
         },
         {
-          // Read with GET and the visitor's zone, as the app reads it (#12391).
+          /*
+           * Read with GET and the visitor's zone (#12391), without the
+           * timeline rows (#12393), as the app reads it.
+           */
           name: "overview",
           request: () => {
             return call({
               method: "get",
               route: ROUTES.overview,
               params: { statusPageIdOrDomain: id },
-              query: { timezone: "Europe/Berlin" },
+              query: AS_THE_APP_READS_THE_OVERVIEW,
               host: host,
             });
           },
@@ -1055,8 +1085,9 @@ describePostgres(
     /*
      * What a first view may read, request by request, at most: what it read
      * when this was written. The overview is built once per TTL_MS per
-     * install (34 statements, 2 of them its uptime history in the visitor's
-     * zone); the rest read the page's settings, images and rules once.
+     * install (33 statements, 2 of them its uptime history in the visitor's
+     * zone, none of them its timeline rows since #12393); the rest read the
+     * page's settings, images and rules once.
      */
     const FIRST_VIEW_BUDGET: Dictionary<number> = {
       // The page's gate (its domain, project, whether that is blocked) and its row.
@@ -1070,8 +1101,12 @@ describePostgres(
        * sent with a public Cache-Control (#12390).
        */
       masterPage: 6,
-      // The once-per-process DataMigration latch (#11746) and the overview's build (the rules were read with the settings).
-      overview: 36,
+      /*
+       * The once-per-process DataMigration latch (#11746) and the overview's
+       * build (the rules were read with the settings), without the timeline
+       * rows the app does not ask for (#12393).
+       */
+      overview: 35,
       // The favicon (the rules were read with the settings).
       favicon: 1,
     };
@@ -1270,6 +1305,350 @@ describePostgres(
         first["overview"]!.answer.body,
       );
       expect(totals(elsewhere)["total"]).toBeLessThanOrEqual(11);
+    });
+
+    /*
+     * A page whose monitors flap (#12393): fifty of them, Offline and back
+     * every nine hours for most of the page's ninety days - 11,000 timeline
+     * rows, more than the 10,000 the overview reads at most.
+     */
+    const FLAPPING_MONITORS: number = 50;
+    const ROWS_PER_FLAPPING_MONITOR: number = 220;
+    const TIMELINE_ROWS_READ_AT_MOST: number = 10000;
+
+    interface FlappingPage {
+      projectId: ObjectID;
+      statusPageId: ObjectID;
+    }
+
+    async function seedFlappingPage(): Promise<FlappingPage> {
+      const projectId: ObjectID = ObjectID.generate();
+      const statusPageId: ObjectID = ObjectID.generate();
+
+      await insert("Project", {
+        _id: projectId,
+        name: "Flapping page",
+        slug: `flapping-${projectId.toString()}`,
+        version: 1,
+      });
+
+      const operational: ObjectID = ObjectID.generate();
+      const offline: ObjectID = ObjectID.generate();
+
+      for (const status of [
+        { id: operational, name: "Operational", priority: 1, ok: true },
+        { id: offline, name: "Offline", priority: 2, ok: false },
+      ]) {
+        await insert("MonitorStatus", {
+          _id: status.id,
+          projectId: projectId,
+          name: status.name,
+          slug: `${status.name.toLowerCase()}-${status.id.toString()}`,
+          color: status.ok ? "#00ff00" : "#ff0000",
+          priority: status.priority,
+          isOperationalState: status.ok,
+          isOfflineState: !status.ok,
+          version: 1,
+        });
+      }
+
+      await insert("StatusPage", {
+        _id: statusPageId,
+        projectId: projectId,
+        name: "Edge status",
+        pageTitle: "Edge status",
+        pageDescription: "How the edge is doing",
+        slug: `flapping-page-${statusPageId.toString()}`,
+        version: 1,
+        isPublicStatusPage: true,
+        showUptimeHistoryInDays: 90,
+      });
+
+      await insert("StatusPageDownMonitorStatus", {
+        statusPageId: statusPageId,
+        monitorStatusId: offline,
+      });
+
+      const monitorIds: Array<ObjectID> = [];
+
+      for (let index: number = 1; index <= FLAPPING_MONITORS; index++) {
+        const monitorId: ObjectID = ObjectID.generate();
+        monitorIds.push(monitorId);
+
+        await insert("Monitor", {
+          _id: monitorId,
+          projectId: projectId,
+          name: `Edge node ${index}`,
+          slug: `edge-node-${monitorId.toString()}`,
+          monitorType: "Manual",
+          currentMonitorStatusId: operational,
+          firstMeasuredAt: hoursAgo(24 * 100),
+          version: 1,
+        });
+
+        await insert("StatusPageResource", {
+          _id: ObjectID.generate(),
+          projectId: projectId,
+          statusPageId: statusPageId,
+          monitorId: monitorId,
+          displayName: `Edge node ${index}`,
+          order: index,
+          showStatusHistoryChart: true,
+          showUptimePercent: true,
+          showCurrentStatus: true,
+          version: 1,
+        });
+      }
+
+      // Nine hours each, newest first: Operational now, Offline before it, and so on back.
+      await database.query(
+        `INSERT INTO "${schema}"."MonitorStatusTimeline"
+           ("_id", "projectId", "monitorId", "monitorStatusId", "startsAt", "endsAt", "version")
+         SELECT gen_random_uuid(), $1::uuid, monitor."id",
+           CASE WHEN step."n" % 2 = 0 THEN $2::uuid ELSE $3::uuid END,
+           now() - (step."n" + 1) * interval '9 hours',
+           CASE WHEN step."n" = 0 THEN NULL ELSE now() - step."n" * interval '9 hours' END,
+           1
+         FROM unnest($4::uuid[]) AS monitor("id"),
+           generate_series(0, $5::int - 1) AS step("n")`,
+        [
+          projectId.toString(),
+          operational.toString(),
+          offline.toString(),
+          monitorIds.map((monitorId: ObjectID): string => {
+            return monitorId.toString();
+          }),
+          ROWS_PER_FLAPPING_MONITOR,
+        ],
+      );
+
+      return { projectId, statusPageId };
+    }
+
+    /*
+     * The overview's read of the timeline rows
+     * (StatusPageService.getMonitorStatusTimelineForStatusPage): TypeORM's
+     * select of the table under its own name. The day buckets read the same
+     * table in SQL of their own, under other names.
+     */
+    const TIMELINE_ROWS_READ: RegExp =
+      /"MonitorStatusTimeline" "MonitorStatusTimeline"/;
+
+    function readsTimelineRows(statement: string): boolean {
+      return TIMELINE_ROWS_READ.test(statement);
+    }
+
+    // A page's settings, then its overview, as the app reads them.
+    async function openFlappingPage(
+      page: FlappingPage,
+      overviewQuery: Dictionary<string>,
+    ): Promise<{ masterPage: CountedAnswer; overview: CountedAnswer }> {
+      const id: string = page.statusPageId.toString();
+      const opened: Dictionary<CountedAnswer> = {};
+
+      for (const step of [
+        {
+          name: "masterPage",
+          request: (): Promise<Answer> => {
+            return call({
+              method: "get",
+              route: ROUTES.masterPage,
+              params: { statusPageId: id },
+              host: "localhost",
+            });
+          },
+        },
+        {
+          name: "overview",
+          request: (): Promise<Answer> => {
+            return call({
+              method: "get",
+              route: ROUTES.overview,
+              params: { statusPageIdOrDomain: id },
+              query: overviewQuery,
+              host: "localhost",
+            });
+          },
+        },
+      ]) {
+        const result: { statements: Array<string>; result: Answer } =
+          await count(step.request);
+        opened[step.name] = {
+          answer: result.result,
+          statements: result.statements,
+        };
+      }
+
+      expectAnswered(opened);
+
+      return {
+        masterPage: opened["masterPage"]!,
+        overview: opened["overview"]!,
+      };
+    }
+
+    // Its size, and what a browser is sent: gzipped as the server pre-encodes it.
+    function sizeOf(body: unknown): { raw: number; gzip: number } {
+      const encoded: PreEncodedJsonPayload =
+        StatusPageOverviewCache.encodeJsonPayload(body as JSONObject);
+
+      return { raw: encoded.bytes, gzip: encoded.gzip.length };
+    }
+
+    test("a page whose fifty monitors flap: the app's overview reads none of their timeline rows and sends none; a reader that asks for them is sent them, read once", async () => {
+      const page: FlappingPage = await seedFlappingPage();
+
+      const seeded: Array<{ rows: number }> = await database.query(
+        `SELECT count(*)::int AS "rows" FROM "${schema}"."MonitorStatusTimeline" WHERE "projectId" = $1`,
+        [page.projectId.toString()],
+      );
+      expect(seeded[0]!.rows).toBe(
+        FLAPPING_MONITORS * ROWS_PER_FLAPPING_MONITOR,
+      );
+      expect(seeded[0]!.rows).toBeGreaterThan(TIMELINE_ROWS_READ_AT_MOST);
+
+      // The page, as the app opens it.
+      const asTheAppReadsIt: CountedAnswer = (
+        await openFlappingPage(page, AS_THE_APP_READS_THE_OVERVIEW)
+      ).overview;
+      const lean: JSONObject = asTheAppReadsIt.answer.body as JSONObject;
+
+      expect(lean).not.toHaveProperty("monitorStatusTimelines");
+      expect(asTheAppReadsIt.statements.filter(readsTimelineRows)).toEqual([]);
+
+      // Its bars: a day bucket for every day of the ninety, for each of the fifty.
+      const monitorsBucketed: Array<JSONObject> = (
+        lean["uptimeDailyAggregate"] as JSONObject
+      )["monitors"] as Array<JSONObject>;
+      expect(monitorsBucketed).toHaveLength(FLAPPING_MONITORS);
+      for (const monitor of monitorsBucketed) {
+        expect(
+          (monitor["buckets"] as Array<JSONObject>).length,
+        ).toBeGreaterThanOrEqual(90);
+      }
+
+      // A reader that does not say false - the documented overview - is sent the rows.
+      const asAReaderAsks: CountedAnswer = await count(() => {
+        return call({
+          method: "get",
+          route: ROUTES.overview,
+          params: { statusPageIdOrDomain: page.statusPageId.toString() },
+          query: { timezone: "Europe/Berlin" },
+          host: "localhost",
+        });
+      }).then(
+        (result: {
+          statements: Array<string>;
+          result: Answer;
+        }): CountedAnswer => {
+          return { answer: result.result, statements: result.statements };
+        },
+      );
+      expectAnswered({ asAReaderAsks });
+
+      const full: JSONObject = asAReaderAsks.answer.body as JSONObject;
+      expect(full["monitorStatusTimelines"] as Array<JSONObject>).toHaveLength(
+        TIMELINE_ROWS_READ_AT_MOST,
+      );
+
+      // Read for it alone: the overview and its history in the zone were kept.
+      expect(asAReaderAsks.statements.filter(readsTimelineRows)).toHaveLength(
+        1,
+      );
+      expect(
+        asAReaderAsks.statements.filter((statement: string): boolean => {
+          return !readsTimelineRows(statement);
+        }),
+      ).toEqual([]);
+
+      // The same overview, and the rows.
+      const withoutTheRows: JSONObject = { ...full };
+      delete withoutTheRows["monitorStatusTimelines"];
+      expect(withoutTheRows).toEqual(lean);
+
+      // Read once, for every reader that asks.
+      const again: { statements: Array<string>; result: Answer } = await count(
+        () => {
+          return call({
+            method: "get",
+            route: ROUTES.overview,
+            params: { statusPageIdOrDomain: page.statusPageId.toString() },
+            query: { timezone: "Europe/Berlin" },
+            host: "localhost",
+          });
+        },
+      );
+      expect(again.statements).toEqual([]);
+
+      const leanSize: { raw: number; gzip: number } = sizeOf(lean);
+      const fullSize: { raw: number; gzip: number } = sizeOf(full);
+      const rowsSize: { raw: number; gzip: number } = sizeOf(
+        full["monitorStatusTimelines"],
+      );
+
+      report("a page of fifty flapping monitors, the app's overview", {
+        statements: asTheAppReadsIt.statements.length,
+        rawBytes: leanSize.raw,
+        gzipBytes: leanSize.gzip,
+      });
+      report("a page of fifty flapping monitors, the overview with its rows", {
+        statementsOnceKept: asAReaderAsks.statements.length,
+        rawBytes: fullSize.raw,
+        gzipBytes: fullSize.gzip,
+        rowsRawBytes: rowsSize.raw,
+        rowsGzipBytes: rowsSize.gzip,
+      });
+
+      /*
+       * The rows were most of what the page was sent: 6.4 MB (364 KB
+       * gzipped) when this was written, now 1.35 MB of day buckets, which
+       * gzip to 27 KB.
+       */
+      expect(leanSize.raw).toBeLessThan(fullSize.raw / 4);
+      expect(leanSize.gzip).toBeLessThan(fullSize.gzip / 10);
+      expect(leanSize.gzip).toBeLessThan(100 * 1024);
+    });
+
+    test("a page whose monitors flap is built once for every pod again: its overview, without the rows, is small enough to share", async () => {
+      const page: FlappingPage = await seedFlappingPage();
+
+      const first: { masterPage: CountedAnswer; overview: CountedAnswer } =
+        await openFlappingPage(page, AS_THE_APP_READS_THE_OVERVIEW);
+
+      becomeAnotherProcess(page);
+
+      const elsewhere: { masterPage: CountedAnswer; overview: CountedAnswer } =
+        await openFlappingPage(page, AS_THE_APP_READS_THE_OVERVIEW);
+
+      report("a page of fifty flapping monitors, in another pod", {
+        masterPage: elsewhere.masterPage.statements.length,
+        overview: elsewhere.overview.statements.length,
+      });
+
+      // The overview and its history come from Redis: the overview reads nothing.
+      expect(elsewhere.overview.statements).toEqual([]);
+      expect(elsewhere.overview.answer.body).toEqual(
+        first.overview.answer.body,
+      );
+
+      /*
+       * With the rows in it, it was more than an entry of Redis holds, so
+       * every pod built it for itself (StatusPageSharedReads.MAX_ENTRY_BYTES).
+       */
+      const rows: { statements: Array<string>; result: Answer } = await count(
+        () => {
+          return call({
+            method: "get",
+            route: ROUTES.overview,
+            params: { statusPageIdOrDomain: page.statusPageId.toString() },
+            query: { timezone: "Europe/Berlin" },
+            host: "localhost",
+          });
+        },
+      );
+      expect(
+        sizeOf((rows.result.body as JSONObject)["monitorStatusTimelines"]).raw,
+      ).toBeGreaterThan(StatusPageSharedReads.MAX_ENTRY_BYTES);
     });
 
     test("each image a page serves reads Postgres the first time only, and answers 304 to a browser that has it", async () => {
