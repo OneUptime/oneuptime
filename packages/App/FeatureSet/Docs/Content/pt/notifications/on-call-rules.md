@@ -56,12 +56,12 @@ A chamada que verifica o seu número de telefone também é no seu idioma: ela d
 
 ## Uma só sequência para tudo
 
-**Configurações do usuário → Como me contatar** abre na sua sequência: etapas numeradas que cada chamada tenta, uma após a outra, para incidentes, alertas e episódios de qualquer gravidade. Cada etapa é um momento, por exemplo na hora ou após 5 minutos, com os métodos verificados que saem juntos nesse momento. Uma etapa seguinte só sai se ninguém tiver confirmado a chamada até lá.
+**Configurações do usuário → Como me contatar** abre na sua sequência: etapas numeradas que cada chamada tenta, uma após a outra, para incidentes, alertas e episódios de qualquer gravidade. Cada etapa é um momento, por exemplo na hora ou após 5 minutos, com os métodos que saem juntos nesse momento. Uma etapa seguinte só sai se ninguém tiver confirmado a chamada até lá.
 
 :::steps
 ### Adicionar uma forma de contatar você
 
-Clique em **Adicionar** em uma etapa para enviar um dos seus métodos verificados no momento dessa etapa, ou em **Adicionar etapa** para começar uma nova etapa depois da última. Um número ou endereço que ainda espera o código aparece em **Ainda não verificado**, com **Verificar**. Sem sair da página, **Adicionar seu telefone** abaixo das etapas envia um código para o seu número e, depois de verificado, o número aciona você por SMS e por chamada telefônica; **Usar este navegador** e **Baixar o app** adicionam push da mesma forma.
+Clique em **Adicionar** em uma etapa para enviar um dos seus métodos verificados no momento dessa etapa, ou em **Adicionar etapa** para começar uma nova etapa depois da última. Um número ou endereço que ainda espera o código aparece em **Ainda não verificado**, com **Verificar**. Um número de SMS ou de chamada telefônica que um administrador adicionou para você pode entrar em uma etapa antes de você verificá-lo, marcado **Não verificado**, se o seu servidor permitir: veja [As regras de um colega](#as-regras-de-um-colega). Sem sair da página, **Adicionar seu telefone** abaixo das etapas envia um código para o seu número e, depois de verificado, o número aciona você por SMS e por chamada telefônica; **Usar este navegador** e **Baixar o app** adicionam push da mesma forma.
 
 ### Escolher quando usar
 
@@ -117,9 +117,9 @@ Com uma sequência padrão, um método que você verifica recebe uma regra em ca
 
 Para dá-la a membros que já têm regras, um administrador usa **Aplicar sequência padrão** na página Prontidão: veja [Aplicar a sequência padrão](/docs/on-call/readiness#aplicar-a-sequência-padrão). Cada um deles recebe um e-mail.
 
-Para segui-la você mesmo, clique em **Começar pela sequência padrão**, ao lado de **Diferente para algumas gravidades**. As suas etapas passam a ser as da sequência, com os seus próprios métodos verificados: uma forma que você não verificou fica de fora e é nomeada, e você mantém as suas próprias etapas no lugar dela. Nada muda até você clicar em **Salvar alterações**.
+Para segui-la você mesmo, clique em **Começar pela sequência padrão**, ao lado de **Diferente para algumas gravidades**. As suas etapas passam a ser as da sequência, com os seus próprios métodos verificados, ou um número marcado **Não verificado** se o seu servidor permitir: uma forma que ainda não consegue chegar até você fica de fora e é nomeada, e você mantém as suas próprias etapas no lugar dela. Nada muda até você clicar em **Salvar alterações**.
 
-**Telefone para quem está de plantão**, ao lado, pede a todos de plantão um número verificado de SMS, chamada telefônica ou WhatsApp. Enquanto você não tiver nenhum, esta página diz isso acima de **Adicionar seu telefone**, e Prontidão e Saúde da configuração citam você. Ninguém fica bloqueado.
+**Telefone para quem está de plantão**, ao lado, pede a todos de plantão um número verificado de SMS, chamada telefônica ou WhatsApp, ou um número de SMS ou de chamada telefônica marcado **Não verificado** se o seu servidor permitir. Enquanto você não tiver nenhum, esta página diz isso acima de **Adicionar seu telefone**, e Prontidão e Saúde da configuração citam você. Ninguém fica bloqueado.
 
 ## Adicione uma regra
 
@@ -130,7 +130,7 @@ Vá até **Configurações do usuário → Como me contatar**, abra a aba do tip
 
 ### Escolha o método
 
-Clique em **Adicionar regra de notificação**. Em **Método de notificação**, escolha um dos seus métodos verificados; um método que você não verificou não é oferecido.
+Clique em **Adicionar regra de notificação**. Em **Método de notificação**, escolha um dos seus métodos verificados; um método que você não verificou não é oferecido, exceto um número de SMS ou de chamada telefônica que um administrador adicionou, se o seu servidor permitir, que mostra **Adicionado pelo administrador · Ativo (Não verificado)** abaixo do nome.
 
 ### Escolha como o push toca
 
@@ -177,6 +177,8 @@ Um Proprietário do projeto, ou alguém com **Manage Billing**, pode definir `di
 ## As regras de um colega
 
 Proprietários do projeto e Administradores do projeto podem ver e alterar a mesma página para qualquer pessoa do projeto: em **Usuários**, eles abrem a pessoa e depois **Como me contatar** na seção **Plantão**. **Prontidão**, ao lado, mostra se cada gravidade chega até ela. Quando outra pessoa adiciona, altera ou exclui as suas regras, você recebe um e-mail sobre isso, e cada mudança fica no log de auditoria do projeto.
+
+Eles também podem adicionar um número de SMS ou de chamada telefônica para alguém, em **Métodos de notificação**, ao lado. Só o dono pode verificá-lo, mas o administrador de um servidor auto-hospedado pode deixar uma chamada chegar até ele antes disso: veja [Verifique os números de telefone dos membros da equipe](/docs/self-hosted/twilio-integration#5-verifique-os-números-de-telefone-dos-membros-da-equipe). O número pode então entrar em uma etapa sem esperar, marcado **Não verificado** onde é escolhido e na sua etapa, e assim que o dono o verifica, a marcação some e as etapas que o citam ficam como estão. Com essa configuração desligada, como sempre está no OneUptime Cloud, uma chamada só chega a um número depois que ele é verificado, e uma etapa que ainda cita um número não verificado também fica marcada **Não verificado**, com o motivo de não ser enviada.
 
 ## Solução de problemas
 

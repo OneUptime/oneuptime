@@ -35,6 +35,8 @@ En lucka är en allvarlighetsgrad utan regel, på fliken för incidenter, incide
 
 När projektet ber alla i jour om en telefonmetod, under **Telefon för personer i jour**, markeras en mottagare utan ett verifierat nummer för SMS, telefonsamtal eller WhatsApp också med **Ingen telefonmetod**, oavsett status, och Inställningarnas hälsa nämner hen. Ingen blir utelåst: ett larm når hen fortfarande på de metoder hen har.
 
+Där en självhostad server skickar larm till ett nummer för SMS eller samtal som en administratör har lagt till innan det är verifierat, räknar Beredskap numret som en verifierad metod, och det gör även **Använd standardordning**: se [Verifiera teammedlemmarnas telefonnummer](/docs/self-hosted/twilio-integration#5-verifiera-teammedlemmarnas-telefonnummer).
+
 ## Sidan Beredskap
 
 Öppna **Jour → Beredskap**. Kortet **Jourberedskap** listar alla som någon jourpolicy i projektet kan nå, med de som behöver något först. Alla i projektet kan öppna den.

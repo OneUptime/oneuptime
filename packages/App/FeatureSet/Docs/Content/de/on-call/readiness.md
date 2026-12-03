@@ -35,6 +35,8 @@ Eine Lücke ist ein Schweregrad ohne Regel, auf dem Tab für Vorfälle, Vorfalle
 
 Verlangt das Projekt unter **Telefon für Personen im Bereitschaftsdienst** von allen im Bereitschaftsdienst eine Telefonmethode, wird ein Bearbeiter ohne verifizierte Nummer für SMS, Telefonanrufe oder WhatsApp außerdem mit **Keine Telefonmethode** markiert, unabhängig von seinem Status, und der Einrichtungsstatus nennt ihn. Niemand wird ausgesperrt: Ein Alarm erreicht ihn weiterhin über die Methoden, die er hat.
 
+Wo ein selbst gehosteter Server Alarme schon vor der Verifizierung an eine Nummer für SMS oder Anrufe sendet, die ein Administrator hinzugefügt hat, zählt die Einsatzbereitschaft diese Nummer als verifizierte Methode, und **Standardablauf anwenden** ebenso: siehe [Telefonnummern der Teammitglieder verifizieren](/docs/self-hosted/twilio-integration#5-telefonnummern-der-teammitglieder-verifizieren).
+
 ## Die Seite Einsatzbereitschaft
 
 Öffnen Sie **Bereitschaft → Einsatzbereitschaft**. Die Karte **Bereitschaftsfähigkeit** listet jede Person, die eine Bereitschaftsrichtlinie im Projekt erreichen kann, die Personen mit Handlungsbedarf zuerst. Jede Person im Projekt kann sie öffnen.

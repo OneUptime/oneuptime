@@ -295,6 +295,8 @@ Ett nummer som är verifierat för SMS är också verifierat för samtal, utan e
 
 SMS:et med koden är på det språk som personen använder OneUptime på, liksom samtalet, med koden i slutet som vanliga siffror. Det ryms i ett enda SMS på alla språk: ett som är skrivet med latinska bokstäver skickas i GSM-7-alfabetet, så några få accenter, som spanskans ó, utelämnas, och ett på en annan skrift, som ryska eller japanska, i Unicode.
 
+En huvudadministratör kan låta ett larm nå ett nummer för SMS eller samtal som en **Projektägare** eller **Projektadministratör** har lagt till åt en kollega, innan ägaren verifierar det: slå på **Tillåt sökning på administratörstillagda telefonnummer före verifiering** i kortet **Verifiering av administratörstillagda telefonnummer** under **Fler inställningar** på **Admin Dashboard > Inställningar > Samtal och SMS**. Ingen kod skickas då när ett sådant nummer läggs till, och det kan utan att vänta hamna i ett steg i personens Så når man mig, markerat som ej verifierat tills personen verifierar det: se [En kollegas regler](/docs/notifications/on-call-rules#en-kollegas-regler). Reglaget är avstängt från början, och så länge det är avstängt når ett larm ett nummer först när ägaren har verifierat det. OneUptime Cloud erbjuder inte det här.
+
 ## Nästa steg
 
 :::cards
