@@ -478,7 +478,7 @@ export class AccessTokenService extends BaseService {
        * returning: when the user's last membership has just been removed, it
        * still holds everything they could do as a member, and nothing else
        * ever overwrites it - the request middleware would keep serving it
-       * until it expired, 30 days later.
+       * until it expired (UserPermissionUtil's PERMISSION_SET_TTL_SECONDS).
        */
       if (options?.clearCacheIfNotMember !== false) {
         UserPermissionUtil.forgetCachedTenantPermission(userId, projectId);

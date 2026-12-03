@@ -2,12 +2,20 @@ import logger from "../Utils/Logger";
 import Telemetry from "../Utils/Telemetry";
 import AppMetrics from "../Utils/Telemetry/AppMetrics";
 import Redis, { ClientType } from "./Redis";
-import OneUptimeDate from "../../Types/Date";
 import BadDataException from "../../Types/Exception/BadDataException";
 import DatabaseNotConnectedException from "../../Types/Exception/DatabaseNotConnectedException";
 import { JSONArray, JSONObject } from "../../Types/JSON";
 import JSONFunctions from "../../Types/JSONFunctions";
 
+/*
+ * When a key written runs out. Every write says: there is no default
+ * (#12180). A write that left it out kept its key 30 days - every member's
+ * permission set in every project, a key for each member and project
+ * anyone had touched in a month; and each probe's last heartbeat time,
+ * which after an upgrade held the claim that replaced it for up to 30 days
+ * (ProbeService). How long a key is worth keeping is known where it is
+ * written, so it is said there.
+ */
 export type CacheSetOptions = {
   expiresInSeconds: number;
 };
@@ -15,6 +23,7 @@ export type CacheSetOptions = {
 export type CacheStringEntry = {
   key: string;
   value: string;
+  // This entry's own expiry; without one, the one the write was given.
   expiresInSeconds?: number | undefined;
 };
 
@@ -122,7 +131,7 @@ export default abstract class GlobalCache {
     namespace: string,
     key: string,
     value: string[],
-    options?: CacheSetOptions,
+    options: CacheSetOptions,
   ): Promise<void> {
     await this.setString(namespace, key, JSON.stringify(value), options);
   }
@@ -299,7 +308,7 @@ export default abstract class GlobalCache {
     namespace: string,
     key: string,
     value: JSONObject,
-    options?: CacheSetOptions,
+    options: CacheSetOptions,
   ): Promise<void> {
     await this.setString(
       namespace,
@@ -313,7 +322,7 @@ export default abstract class GlobalCache {
     namespace: string,
     key: string,
     value: string,
-    options?: CacheSetOptions,
+    options: CacheSetOptions,
   ): Promise<void> {
     const client: ClientType | null = Redis.getClient();
 
@@ -321,8 +330,7 @@ export default abstract class GlobalCache {
       throw new DatabaseNotConnectedException("Cache is not connected");
     }
 
-    const expiresInSeconds: number =
-      options?.expiresInSeconds ?? OneUptimeDate.getSecondsInDays(30);
+    const expiresInSeconds: number = options.expiresInSeconds;
 
     /*
      * Atomic SET ... EX — a separate SET followed by EXPIRE can crash
@@ -346,14 +354,13 @@ export default abstract class GlobalCache {
   public static async setStrings(
     namespace: string,
     entries: Array<CacheStringEntry>,
-    options?: CacheSetOptions,
+    options: CacheSetOptions,
   ): Promise<void> {
     if (entries.length === 0) {
       return;
     }
 
-    const defaultExpiresInSeconds: number =
-      options?.expiresInSeconds ?? OneUptimeDate.getSecondsInDays(30);
+    const defaultExpiresInSeconds: number = options.expiresInSeconds;
 
     if (entries.length === 1) {
       const only: CacheStringEntry = entries[0]!;
@@ -406,7 +413,7 @@ export default abstract class GlobalCache {
     namespace: string,
     key: string,
     value: string,
-    options?: CacheSetOptions,
+    options: CacheSetOptions,
   ): Promise<boolean> {
     const client: ClientType | null = Redis.getClient();
 
@@ -414,8 +421,7 @@ export default abstract class GlobalCache {
       throw new DatabaseNotConnectedException("Cache is not connected");
     }
 
-    const expiresInSeconds: number =
-      options?.expiresInSeconds ?? OneUptimeDate.getSecondsInDays(30);
+    const expiresInSeconds: number = options.expiresInSeconds;
 
     const result: string | null = await client.set(
       `${namespace}-${key}`,
@@ -452,7 +458,7 @@ export default abstract class GlobalCache {
     namespace: string,
     key: string,
     value: string,
-    options?: CacheSetOptions,
+    options: CacheSetOptions,
   ): Promise<boolean> {
     const client: ClientType | null = Redis.getClient();
 
@@ -460,8 +466,7 @@ export default abstract class GlobalCache {
       throw new DatabaseNotConnectedException("Cache is not connected");
     }
 
-    const expiresInSeconds: number =
-      options?.expiresInSeconds ?? OneUptimeDate.getSecondsInDays(30);
+    const expiresInSeconds: number = options.expiresInSeconds;
 
     const result: unknown = await client.eval(
       SET_STRING_IF_CHANGED_SCRIPT,
@@ -483,14 +488,13 @@ export default abstract class GlobalCache {
   public static async setStringsIfChanged(
     namespace: string,
     entries: Array<CacheStringEntry>,
-    options?: CacheSetOptions,
+    options: CacheSetOptions,
   ): Promise<Array<boolean>> {
     if (entries.length === 0) {
       return [];
     }
 
-    const defaultExpiresInSeconds: number =
-      options?.expiresInSeconds ?? OneUptimeDate.getSecondsInDays(30);
+    const defaultExpiresInSeconds: number = options.expiresInSeconds;
 
     if (entries.length === 1) {
       const only: CacheStringEntry = entries[0]!;
@@ -544,7 +548,7 @@ export default abstract class GlobalCache {
     namespace: string,
     key: string,
     value: string,
-    options?: CacheSetOptions,
+    options: CacheSetOptions,
   ): Promise<string | null> {
     const client: ClientType | null = Redis.getClient();
 
@@ -552,8 +556,7 @@ export default abstract class GlobalCache {
       throw new DatabaseNotConnectedException("Cache is not connected");
     }
 
-    const expiresInSeconds: number =
-      options?.expiresInSeconds ?? OneUptimeDate.getSecondsInDays(30);
+    const expiresInSeconds: number = options.expiresInSeconds;
 
     const result: unknown = await client.eval(
       "local previous = redis.call('GET', KEYS[1]) " +
@@ -586,7 +589,7 @@ export default abstract class GlobalCache {
     namespace: string,
     key: string,
     value: string,
-    options?: CacheSetOptions,
+    options: CacheSetOptions,
   ): Promise<boolean> {
     const client: ClientType | null = Redis.getClient();
 
@@ -594,8 +597,7 @@ export default abstract class GlobalCache {
       throw new DatabaseNotConnectedException("Cache is not connected");
     }
 
-    const expiresInSeconds: number =
-      options?.expiresInSeconds ?? OneUptimeDate.getSecondsInDays(30);
+    const expiresInSeconds: number = options.expiresInSeconds;
 
     const result: unknown = await client.eval(
       "if redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[2], 'NX') then return 1 end " +

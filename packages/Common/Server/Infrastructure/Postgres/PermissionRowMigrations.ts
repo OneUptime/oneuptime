@@ -3,7 +3,7 @@
  * SETS CACHED BEFORE THEM.
  *
  * A member's permission set in a project is built from their teams' rows
- * (TeamMember, TeamPermission) and kept in Redis for up to 30 days
+ * (TeamMember, TeamPermission) and kept in Redis for up to a day
  * (AccessTokenService, PermissionNamespace.ProjectPermission). The request
  * middleware serves it from there until a change to one of their teams,
  * their memberships or a sign-in rebuilds it. A migration changes rows in

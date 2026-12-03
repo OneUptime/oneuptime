@@ -270,6 +270,54 @@ describe("GlobalConfigService Telegram webhook secret", () => {
     expect(firstReplicaFind).toHaveBeenCalledTimes(2);
   });
 
+  /*
+   * A rotated generation was written with GlobalCache's default of 30 days
+   * (#12180). It only has to outlive the secret cached under the generation
+   * before it, so it is kept a day: once it runs out the generation reads
+   * as the initial one, whose secret ran out long before.
+   */
+  test("keeps a rotated generation a day, far longer than the secret cached under the one before", async () => {
+    const service: GlobalConfigServiceType = new GlobalConfigServiceType();
+    const hooks: GlobalConfigServiceWithUpdateHooks =
+      service as unknown as GlobalConfigServiceWithUpdateHooks;
+    jest.spyOn(service, "findOneBy").mockResolvedValue({
+      telegramWebhookSecretToken: "oneuptime_telegram_secret_11111111",
+    } as GlobalConfig);
+
+    await service.getTelegramWebhookSecretToken();
+
+    const onUpdate: OnUpdate<GlobalConfig> = await hooks.onBeforeUpdate(
+      makeUpdateBy({
+        telegramWebhookSecretToken: "oneuptime_telegram_secret_22222222",
+      }),
+    );
+    await hooks.onUpdateSuccess(onUpdate, [ObjectID.getZeroObjectID()]);
+
+    const expiriesOf: (isKey: (key: string) => boolean) => Array<number> = (
+      isKey: (key: string) => boolean,
+    ): Array<number> => {
+      return jest
+        .mocked(GlobalCache.setString)
+        .mock.calls.filter((call: Parameters<typeof GlobalCache.setString>) => {
+          return isKey(call[1]);
+        })
+        .map((call: Parameters<typeof GlobalCache.setString>): number => {
+          return call[3].expiresInSeconds;
+        });
+    };
+
+    const generations: Array<number> = expiriesOf((key: string): boolean => {
+      return key === "telegram-webhook-secret-generation";
+    });
+    const secrets: Array<number> = expiriesOf((key: string): boolean => {
+      return key.startsWith("telegram-webhook-secret:");
+    });
+
+    // Rotated before the write and again after it.
+    expect(generations).toEqual([24 * 60 * 60, 24 * 60 * 60]);
+    expect(secrets).toEqual([5]);
+  });
+
   test("caches a missing configuration with a non-secret sentinel", async () => {
     const service: GlobalConfigServiceType = new GlobalConfigServiceType();
     const find: ReturnType<typeof jest.spyOn> = jest

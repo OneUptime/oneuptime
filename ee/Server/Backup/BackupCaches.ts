@@ -5,7 +5,7 @@ import logger from "Common/Server/Utils/Logger";
 /*
  * What a restore must not leave behind in Valkey: the permissions OneUptime
  * keeps for every signed-in user (project-permissions-..., global-
- * permissions-...), for up to 30 days, built from the data before the
+ * permissions-...), for up to a day, built from the data before the
  * restore. Left there, someone added to a team after the backup would keep
  * access the restored data no longer gives them, and someone removed would
  * stay locked out. They are rebuilt from the restored data on the next
@@ -27,7 +27,7 @@ export async function clearCachesAfterRestore(
 ): Promise<number> {
   if (!client) {
     logger.warn(
-      "Backups: Valkey is not connected, so cached permissions were not cleared after the restore. They expire on their own within 30 days; restart OneUptime to clear them now.",
+      "Backups: Valkey is not connected, so cached permissions were not cleared after the restore. They expire on their own within a day; restart OneUptime to clear them now.",
     );
     return 0;
   }
