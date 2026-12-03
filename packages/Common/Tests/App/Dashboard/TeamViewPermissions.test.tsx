@@ -202,9 +202,11 @@ import PermissionScope from "../../../Types/Database/AccessControl/PermissionSco
 import ObjectID from "../../../Types/ObjectID";
 import Permission, {
   PermissionHelper,
-  PermissionProps,
   UserPermission,
 } from "../../../Types/Permission";
+import PermissionDescriptions, {
+  DescribedPermissionProps,
+} from "../../../Types/PermissionDescriptions";
 import { FormType } from "../../../UI/Components/Forms/ModelForm";
 import Navigation from "../../../UI/Utils/Navigation";
 import PermissionGate from "../../../UI/Utils/PermissionGate";
@@ -1057,11 +1059,12 @@ async function pickPermission(
   modal: HTMLElement,
   permission: Permission,
 ): Promise<void> {
-  const props: PermissionProps = PermissionHelper.getAllPermissionProps().find(
-    (candidate: PermissionProps): boolean => {
-      return candidate.permission === permission;
-    },
-  )!;
+  const props: DescribedPermissionProps =
+    PermissionDescriptions.getAllPermissionProps().find(
+      (candidate: DescribedPermissionProps): boolean => {
+        return candidate.permission === permission;
+      },
+    )!;
 
   fireEvent.change(
     within(modal).getByPlaceholderText("Search permissions..."),

@@ -88,7 +88,9 @@ import MonitorType, {
   MonitorTypeHelper,
 } from "Common/Types/Monitor/MonitorType";
 import ObjectID from "Common/Types/ObjectID";
-import { PermissionHelper, PermissionProps } from "Common/Types/Permission";
+import PermissionDescriptions, {
+  DescribedPermissionProps,
+} from "Common/Types/PermissionDescriptions";
 import {
   SecurityEventConnectorCatalog,
   SecurityEventConnectorDefinition,
@@ -536,10 +538,10 @@ function securityEventsStepOf(
   return step!.data!.securityEventsMonitor!;
 }
 
-function permissionTitled(title: string): PermissionProps {
-  const found: PermissionProps | undefined =
-    PermissionHelper.getAllPermissionProps().find(
-      (props: PermissionProps): boolean => {
+function permissionTitled(title: string): DescribedPermissionProps {
+  const found: DescribedPermissionProps | undefined =
+    PermissionDescriptions.getAllPermissionProps().find(
+      (props: DescribedPermissionProps): boolean => {
         return props.title === title;
       },
     );
@@ -549,7 +551,7 @@ function permissionTitled(title: string): PermissionProps {
     found: true,
   });
 
-  return found as PermissionProps;
+  return found as DescribedPermissionProps;
 }
 
 // A Sigma rule of one selection and that condition.

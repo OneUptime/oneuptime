@@ -31,6 +31,7 @@ import Permission, {
   PermissionProps,
   UserPermission,
 } from "../../../../../Types/Permission";
+import PermissionDescriptions from "../../../../../Types/PermissionDescriptions";
 import { describe, expect, test } from "@jest/globals";
 
 /*
@@ -887,7 +888,7 @@ describe("R4 - the new permissions are opt-in, catalogued, and never auto-grante
 
       expect(PermissionHelper.getTitle(permission).length).toBeGreaterThan(0);
       expect(
-        PermissionHelper.getDescription(permission).length,
+        PermissionDescriptions.getDescription(permission).length,
       ).toBeGreaterThan(0);
     },
   );

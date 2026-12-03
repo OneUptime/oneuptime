@@ -41,9 +41,11 @@ import IconProp from "../../../Types/Icon/IconProp";
 import ObjectID from "../../../Types/ObjectID";
 import Permission, {
   PermissionHelper,
-  PermissionProps,
   UserTenantAccessPermission,
 } from "../../../Types/Permission";
+import PermissionDescriptions, {
+  DescribedPermissionProps,
+} from "../../../Types/PermissionDescriptions";
 import ServiceType from "../../../Types/Telemetry/ServiceType";
 import {
   buildDatabaseServerIdentifier,
@@ -303,11 +305,11 @@ const DATABASE_SERVER_ROOT_ONLY_COLUMNS: Array<string> = [
   "engineHealth",
 ];
 
-const PERMISSION_PROPS: Array<PermissionProps> =
-  PermissionHelper.getAllPermissionProps();
+const PERMISSION_PROPS: Array<DescribedPermissionProps> =
+  PermissionDescriptions.getAllPermissionProps();
 
-const PERMISSION_PROPS_BY_NAME: Map<string, PermissionProps> = new Map(
-  PERMISSION_PROPS.map((props: PermissionProps) => {
+const PERMISSION_PROPS_BY_NAME: Map<string, DescribedPermissionProps> = new Map(
+  PERMISSION_PROPS.map((props: DescribedPermissionProps) => {
     return [props.permission.toString(), props];
   }),
 );
@@ -2160,7 +2162,7 @@ describe("Databases (DatabaseServer) models", () => {
         expect(enumValues.has(name)).toBe(true);
         expect(Permission[name as keyof typeof Permission]).toBe(name);
 
-        const props: PermissionProps | undefined =
+        const props: DescribedPermissionProps | undefined =
           PERMISSION_PROPS_BY_NAME.get(name);
 
         expect(props).toBeDefined();
@@ -2184,7 +2186,7 @@ describe("Databases (DatabaseServer) models", () => {
         expect(PermissionHelper.getTitle(name as Permission)).toBe(
           props!.title,
         );
-        expect(PermissionHelper.getDescription(name as Permission)).toBe(
+        expect(PermissionDescriptions.getDescription(name as Permission)).toBe(
           props!.description,
         );
       }
@@ -2202,9 +2204,11 @@ describe("Databases (DatabaseServer) models", () => {
     test("each permission appears exactly once in the props catalogue", () => {
       for (const name of DATABASE_SERVER_PERMISSIONS) {
         expect(
-          PERMISSION_PROPS.filter((props: PermissionProps): boolean => {
-            return props.permission.toString() === name;
-          }),
+          PERMISSION_PROPS.filter(
+            (props: DescribedPermissionProps): boolean => {
+              return props.permission.toString() === name;
+            },
+          ),
         ).toHaveLength(1);
       }
     });
@@ -2214,16 +2218,19 @@ describe("Databases (DatabaseServer) models", () => {
         const title: string = PERMISSION_PROPS_BY_NAME.get(name)!.title;
 
         expect(
-          PERMISSION_PROPS.filter((props: PermissionProps): boolean => {
-            return props.title === title;
-          }),
+          PERMISSION_PROPS.filter(
+            (props: DescribedPermissionProps): boolean => {
+              return props.title === title;
+            },
+          ),
         ).toHaveLength(1);
       }
     });
 
     test("database Delete/Edit/Read are label-scoped access-control permissions; nothing else is", () => {
       for (const name of DATABASE_SERVER_PERMISSIONS) {
-        const props: PermissionProps = PERMISSION_PROPS_BY_NAME.get(name)!;
+        const props: DescribedPermissionProps =
+          PERMISSION_PROPS_BY_NAME.get(name)!;
         const labelScoped: boolean = [
           "DeleteDatabaseServer",
           "EditDatabaseServer",
@@ -2282,8 +2289,8 @@ describe("Databases (DatabaseServer) models", () => {
          */
         const model: BaseModel = new spec.modelType();
         const roles: Set<string> = new Set(
-          PermissionHelper.getRolePermissionProps().map(
-            (props: PermissionProps): string => {
+          PermissionDescriptions.getRolePermissionProps().map(
+            (props: DescribedPermissionProps): string => {
               return props.permission.toString();
             },
           ),

@@ -27,11 +27,10 @@ import DatabaseCommonInteractionProps from "../../../../../Types/BaseDatabase/Da
 import PermissionScope from "../../../../../Types/Database/AccessControl/PermissionScope";
 import NotAuthorizedException from "../../../../../Types/Exception/NotAuthorizedException";
 import ObjectID from "../../../../../Types/ObjectID";
-import Permission, {
-  PermissionHelper,
-  PermissionProps,
-  UserPermission,
-} from "../../../../../Types/Permission";
+import Permission, { UserPermission } from "../../../../../Types/Permission";
+import PermissionDescriptions, {
+  DescribedPermissionProps,
+} from "../../../../../Types/PermissionDescriptions";
 
 /*
  * A custom role, down to the server: what someone may do in the OpenStack product follows from
@@ -161,9 +160,11 @@ describe("the feed", () => {
 });
 
 describe("what a custom role can be granted", () => {
-  const grantable: Map<Permission, PermissionProps> = new Map(
-    PermissionHelper.getTenantPermissionProps().map(
-      (props: PermissionProps): [Permission, PermissionProps] => {
+  const grantable: Map<Permission, DescribedPermissionProps> = new Map(
+    PermissionDescriptions.getTenantPermissionProps().map(
+      (
+        props: DescribedPermissionProps,
+      ): [Permission, DescribedPermissionProps] => {
         return [props.permission, props];
       },
     ),
@@ -179,7 +180,8 @@ describe("what a custom role can be granted", () => {
   )(
     "%s is offered, with a title and a line that say what it is",
     (permission: Permission) => {
-      const props: PermissionProps | undefined = grantable.get(permission);
+      const props: DescribedPermissionProps | undefined =
+        grantable.get(permission);
       expect(props).toBeDefined();
       expect(props?.isAssignableToTenant).toBe(true);
       expect(props?.title).toContain("OpenStack");
@@ -188,8 +190,8 @@ describe("what a custom role can be granted", () => {
   );
 
   test("Edit OpenStack Cloud Feed is not offered: a feed's entries are never edited, so it grants nothing (#8275)", () => {
-    const props: PermissionProps | undefined =
-      PermissionHelper.getAllPermissionPropsAsDictionary()[
+    const props: DescribedPermissionProps | undefined =
+      PermissionDescriptions.getAllPermissionPropsAsDictionary()[
         Permission.EditOpenStackCloudFeed
       ];
 

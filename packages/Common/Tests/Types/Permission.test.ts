@@ -4,6 +4,9 @@ import Permission, {
   PermissionProps,
   UserPermission,
 } from "../../Types/Permission";
+import PermissionDescriptions, {
+  DescribedPermissionProps,
+} from "../../Types/PermissionDescriptions";
 import PermissionScope from "../../Types/Database/AccessControl/PermissionScope";
 
 describe("Permission", () => {
@@ -78,10 +81,16 @@ describe("Permission catalogue integrity", () => {
      * those two disagree, and the dashboard and the API reference then show
      * different text for the same permission.
      */
+    const described: Record<string, DescribedPermissionProps> =
+      PermissionDescriptions.getAllPermissionPropsAsDictionary() as Record<
+        string,
+        DescribedPermissionProps
+      >;
+
     for (const props of PermissionHelper.getAllPermissionProps()) {
       expect(PermissionHelper.getTitle(props.permission)).toBe(props.title);
-      expect(PermissionHelper.getDescription(props.permission)).toBe(
-        props.description,
+      expect(PermissionDescriptions.getDescription(props.permission)).toBe(
+        described[props.permission]!.description,
       );
     }
   });
@@ -125,7 +134,7 @@ describe("Permission catalogue integrity", () => {
   test("every tenant-assignable permission has a non-empty title and description", () => {
     const bad: Array<string> = [];
 
-    for (const props of PermissionHelper.getTenantPermissionProps()) {
+    for (const props of PermissionDescriptions.getTenantPermissionProps()) {
       if (!props.title.trim() || !props.description.trim()) {
         bad.push(props.permission.toString());
       }

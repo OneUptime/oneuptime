@@ -3,6 +3,9 @@ import Permission, {
   PermissionHelper,
   PermissionProps,
 } from "Common/Types/Permission";
+import PermissionDescriptions, {
+  DescribedPermissionProps,
+} from "Common/Types/PermissionDescriptions";
 import {
   CardSelectOption,
   CardSelectOptionGroup,
@@ -21,9 +24,9 @@ import {
 
 /*
  * The roles a team or an API key can be given, as cards and list entries:
- * one per role (PermissionHelper.getRolePermissionProps), with its icon and
- * its one line, grouped as the role catalog arranges them (RoleCatalog) -
- * the whole project first, then one group per area.
+ * one per role (PermissionDescriptions.getRolePermissionProps), with its
+ * icon and its one line, grouped as the role catalog arranges them
+ * (RoleCatalog) - the whole project first, then one group per area.
  *
  * One list for every place that lists roles - the role picker of Add Role
  * (RolePicker), the roles a new custom role starts with, the Built-in Roles
@@ -62,11 +65,11 @@ export const getRoleIcon: (permission: Permission) => IconProp = (
 /*
  * WHAT EACH ROLE'S CARD SAYS: ONE LINE.
  *
- * A role's full description (Common/Types/Permission, held to what the
- * role can do by Common/Tests/Types/RoleDescriptionsMatchAbilities) is a
- * paragraph - Project Member's ran to twelve lines on its card - so the
- * Add Role picker was three screens of small print, with the Scope choice
- * below them. Each card now says in one line what the role is for, in the
+ * A role's full description (Common/Types/PermissionDescriptions, held to
+ * what the role can do by Common/Tests/Types/RoleDescriptionsMatchAbilities)
+ * is a paragraph - Project Member's ran to twelve lines on its card - so
+ * the Add Role picker was three screens of small print, with the Scope
+ * choice below them. Each card now says in one line what the role is for, in the
  * words Create Team's and Create API Key's Access cards already used for
  * the three project-wide roles. The full rules stay where they are read in
  * full: the Built-in Roles card on the Roles page (fullDescriptions), and
@@ -272,8 +275,8 @@ export const ROLE_NAMES: Partial<Record<Permission, string>> = {
 };
 
 // A role's line on its card: its summary, else its full description.
-export const getRoleCardSummary: (props: PermissionProps) => string = (
-  props: PermissionProps,
+export const getRoleCardSummary: (props: DescribedPermissionProps) => string = (
+  props: DescribedPermissionProps,
 ): string => {
   return ROLE_CARD_SUMMARIES[props.permission] || props.description;
 };
@@ -305,10 +308,10 @@ export interface RoleCardSelectOptionStyle {
 }
 
 export const getRoleCardSelectOption: (
-  props: PermissionProps,
+  props: DescribedPermissionProps,
   style?: RoleCardSelectOptionStyle,
 ) => CardSelectOption = (
-  props: PermissionProps,
+  props: DescribedPermissionProps,
   style?: RoleCardSelectOptionStyle,
 ): CardSelectOption => {
   return {
@@ -347,9 +350,9 @@ export const getRoleCardSelectOptions: (
 ) => Array<CardSelectOptionGroup> = (
   filter?: RoleCardSelectOptionsFilter,
 ): Array<CardSelectOptionGroup> => {
-  const offered: Array<PermissionProps> =
-    PermissionHelper.getRolePermissionProps().filter(
-      (props: PermissionProps): boolean => {
+  const offered: Array<DescribedPermissionProps> =
+    PermissionDescriptions.getRolePermissionProps().filter(
+      (props: DescribedPermissionProps): boolean => {
         return !filter?.excludeRoles?.includes(props.permission);
       },
     );
@@ -365,8 +368,8 @@ export const getRoleCardSelectOptions: (
     const options: Array<CardSelectOption> = [];
 
     for (const permission of permissions) {
-      const props: PermissionProps | undefined = offered.find(
-        (candidate: PermissionProps): boolean => {
+      const props: DescribedPermissionProps | undefined = offered.find(
+        (candidate: DescribedPermissionProps): boolean => {
           return candidate.permission === permission;
         },
       );
@@ -408,7 +411,7 @@ export const getRoleCardSelectOptions: (
     {
       label: translationKey("Other"),
       options: optionsOf(
-        offered.map((props: PermissionProps): Permission => {
+        offered.map((props: DescribedPermissionProps): Permission => {
           return props.permission;
         }),
       ),

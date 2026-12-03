@@ -14,6 +14,7 @@ import Permission, {
   PermissionHelper,
   PermissionProps,
 } from "../../../Types/Permission";
+import PermissionDescriptions from "../../../Types/PermissionDescriptions";
 import { describe, expect, it } from "@jest/globals";
 import { getMetadataArgsStorage } from "typeorm";
 import { RelationMetadataArgs } from "typeorm/metadata-args/RelationMetadataArgs";
@@ -109,7 +110,7 @@ describe("IncidentPostmortemStatus", () => {
       expect(props!.title).toMatch(/Postmortem Status$/);
       expect(props!.isAssignableToTenant).toBe(true);
       expect(props!.group).toBe(PermissionGroup.Incident);
-      expect(PermissionHelper.getDescription(permission)).toMatch(
+      expect(PermissionDescriptions.getDescription(permission)).toMatch(
         /postmortem statuses of this project\.$/,
       );
     }

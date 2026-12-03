@@ -3184,10 +3184,14 @@ describe("alert rules and settings", () => {
 
   it("names the roles and the permissions the rules take, as the permissions describe them", () => {
     const permissions: string = readCommonSource("Types/Permission.ts");
+    // What each permission lets its holder do, apart from its row (#12424).
+    const descriptions: string = readCommonSource(
+      "Types/PermissionDescriptions.ts",
+    );
     const who: string = section(page, "## Who can change these");
 
     expect(permissions).toContain('title: "Alert Admin",');
-    expect(permissions).toContain(
+    expect(descriptions).toContain(
       "Does everything Alert Member does, and also creates, changes and deletes alert severities and states. Alert rules, custom fields and measurements take Project Admin.",
     );
     expect(permissions).toContain('title: "Alert Member",');

@@ -1,5 +1,6 @@
 import { SUPPORTED_DOCS_LANGUAGE_CODES } from "../../../FeatureSet/Docs/Utils/I18n";
 import Permission, { PermissionHelper } from "Common/Types/Permission";
+import PermissionDescriptions from "Common/Types/PermissionDescriptions";
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
@@ -99,7 +100,9 @@ describe("Users, Teams & Permissions: what reading a record reads", () => {
    */
   test("the metric permission reads metrics", () => {
     expect(
-      PermissionHelper.getDescription(Permission.ReadTelemetryServiceMetrics),
+      PermissionDescriptions.getDescription(
+        Permission.ReadTelemetryServiceMetrics,
+      ),
     ).toContain("read the metrics of this project");
   });
 });

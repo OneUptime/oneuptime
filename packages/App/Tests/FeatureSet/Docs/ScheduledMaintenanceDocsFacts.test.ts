@@ -78,6 +78,7 @@ import DatabaseBaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/Da
 import BaseModelComponent from "Common/Types/Workflow/Components/BaseModel";
 import ComponentMetadata from "Common/Types/Workflow/Component";
 import Permission, { PermissionHelper } from "Common/Types/Permission";
+import PermissionDescriptions from "Common/Types/PermissionDescriptions";
 import { PlanType } from "Common/Types/Billing/SubscriptionPlan";
 import { EVERY_MINUTE } from "Common/Utils/CronTime";
 import NumberPrefixUtil, {
@@ -326,7 +327,7 @@ function permissionTitles(permissions: Array<Permission>): Array<string> {
 function rolesOf(permissions: Array<Permission>): Array<string> {
   return permissionTitles(
     permissions.filter((permission: Permission): boolean => {
-      return PermissionHelper.getAllPermissionProps().some(
+      return PermissionDescriptions.getAllPermissionProps().some(
         (props: { permission: Permission; isRolePermission?: boolean }) => {
           return props.permission === permission && props.isRolePermission;
         },
@@ -4740,7 +4741,7 @@ describe("who can change maintenance", () => {
       permission: Permission,
     ): string => {
       return (
-        PermissionHelper.getAllPermissionProps().find(
+        PermissionDescriptions.getAllPermissionProps().find(
           (props: { permission: Permission }): boolean => {
             return props.permission === permission;
           },

@@ -19,9 +19,11 @@ import UserOverrideTeamAccess, {
 import Permission, {
   PermissionGroup,
   PermissionHelper,
-  PermissionProps,
   UserPermission,
 } from "../../../Types/Permission";
+import PermissionDescriptions, {
+  DescribedPermissionProps,
+} from "../../../Types/PermissionDescriptions";
 import {
   PermissionHolder,
   getCustomRolePermissionProblem,
@@ -84,9 +86,9 @@ const ON_PAYMENTS: UserPermission = row(USER_OVERRIDE_TEAM_PERMISSION, {
 });
 
 describe("the permission, as the roles UI offers it", () => {
-  const props: PermissionProps | undefined =
-    PermissionHelper.getAllPermissionProps().find(
-      (candidate: PermissionProps): boolean => {
+  const props: DescribedPermissionProps | undefined =
+    PermissionDescriptions.getAllPermissionProps().find(
+      (candidate: DescribedPermissionProps): boolean => {
         return candidate.permission === USER_OVERRIDE_TEAM_PERMISSION;
       },
     );
@@ -109,8 +111,8 @@ describe("the permission, as the roles UI offers it", () => {
     ).toBe(true);
     expect(props!.isRolePermission).toBe(false);
     expect(
-      PermissionHelper.getRolePermissionProps().some(
-        (candidate: PermissionProps): boolean => {
+      PermissionDescriptions.getRolePermissionProps().some(
+        (candidate: DescribedPermissionProps): boolean => {
           return candidate.permission === USER_OVERRIDE_TEAM_PERMISSION;
         },
       ),

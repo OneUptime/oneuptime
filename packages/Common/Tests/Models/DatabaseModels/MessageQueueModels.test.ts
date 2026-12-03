@@ -42,9 +42,11 @@ import {
 import ObjectID from "../../../Types/ObjectID";
 import Permission, {
   PermissionHelper,
-  PermissionProps,
   UserTenantAccessPermission,
 } from "../../../Types/Permission";
+import PermissionDescriptions, {
+  DescribedPermissionProps,
+} from "../../../Types/PermissionDescriptions";
 import { describe, expect, test } from "@jest/globals";
 import { getMetadataArgsStorage } from "typeorm";
 import { ColumnMetadataArgs } from "typeorm/metadata-args/ColumnMetadataArgs";
@@ -220,11 +222,11 @@ const MESSAGE_QUEUE_ROOT_ONLY_COLUMNS: Array<string> = [
   "archivedByUserId",
 ];
 
-const PERMISSION_PROPS: Array<PermissionProps> =
-  PermissionHelper.getAllPermissionProps();
+const PERMISSION_PROPS: Array<DescribedPermissionProps> =
+  PermissionDescriptions.getAllPermissionProps();
 
-const PERMISSION_PROPS_BY_NAME: Map<string, PermissionProps> = new Map(
-  PERMISSION_PROPS.map((props: PermissionProps) => {
+const PERMISSION_PROPS_BY_NAME: Map<string, DescribedPermissionProps> = new Map(
+  PERMISSION_PROPS.map((props: DescribedPermissionProps) => {
     return [props.permission.toString(), props];
   }),
 );
@@ -1903,7 +1905,7 @@ describe("Queues (MessageQueue) models", () => {
         expect(enumValues.has(name)).toBe(true);
         expect(Permission[name as keyof typeof Permission]).toBe(name);
 
-        const props: PermissionProps | undefined =
+        const props: DescribedPermissionProps | undefined =
           PERMISSION_PROPS_BY_NAME.get(name);
 
         expect(props).toBeDefined();
@@ -1921,7 +1923,7 @@ describe("Queues (MessageQueue) models", () => {
         expect(PermissionHelper.getTitle(name as Permission)).toBe(
           props!.title,
         );
-        expect(PermissionHelper.getDescription(name as Permission)).toBe(
+        expect(PermissionDescriptions.getDescription(name as Permission)).toBe(
           props!.description,
         );
       }
@@ -1939,9 +1941,11 @@ describe("Queues (MessageQueue) models", () => {
     test("each permission appears exactly once in the props catalogue", () => {
       for (const name of MESSAGE_QUEUE_PERMISSIONS) {
         expect(
-          PERMISSION_PROPS.filter((props: PermissionProps): boolean => {
-            return props.permission.toString() === name;
-          }),
+          PERMISSION_PROPS.filter(
+            (props: DescribedPermissionProps): boolean => {
+              return props.permission.toString() === name;
+            },
+          ),
         ).toHaveLength(1);
       }
     });
@@ -1951,16 +1955,19 @@ describe("Queues (MessageQueue) models", () => {
         const title: string = PERMISSION_PROPS_BY_NAME.get(name)!.title;
 
         expect(
-          PERMISSION_PROPS.filter((props: PermissionProps): boolean => {
-            return props.title === title;
-          }),
+          PERMISSION_PROPS.filter(
+            (props: DescribedPermissionProps): boolean => {
+              return props.title === title;
+            },
+          ),
         ).toHaveLength(1);
       }
     });
 
     test("queue Delete/Edit/Read are label-scoped access-control permissions; nothing else is", () => {
       for (const name of MESSAGE_QUEUE_PERMISSIONS) {
-        const props: PermissionProps = PERMISSION_PROPS_BY_NAME.get(name)!;
+        const props: DescribedPermissionProps =
+          PERMISSION_PROPS_BY_NAME.get(name)!;
         const labelScoped: boolean = [
           "DeleteMessageQueue",
           "EditMessageQueue",
@@ -2023,8 +2030,8 @@ describe("Queues (MessageQueue) models", () => {
          */
         const model: BaseModel = new spec.modelType();
         const roles: Set<string> = new Set(
-          PermissionHelper.getRolePermissionProps().map(
-            (props: PermissionProps): string => {
+          PermissionDescriptions.getRolePermissionProps().map(
+            (props: DescribedPermissionProps): string => {
               return props.permission.toString();
             },
           ),

@@ -15,10 +15,10 @@ import StorageArrayOwnerUser from "../../../Models/DatabaseModels/StorageArrayOw
 import StorageArrayResource from "../../../Models/DatabaseModels/StorageArrayResource";
 import { TableColumnMetadata } from "../../../Types/Database/TableColumn";
 import TableColumnType from "../../../Types/Database/TableColumnType";
-import Permission, {
-  PermissionHelper,
-  PermissionProps,
-} from "../../../Types/Permission";
+import Permission from "../../../Types/Permission";
+import PermissionDescriptions, {
+  DescribedPermissionProps,
+} from "../../../Types/PermissionDescriptions";
 import { isProductLevelPermission } from "../../../Types/Product/ProductLevels";
 import { describe, expect, test } from "@jest/globals";
 import { getMetadataArgsStorage } from "typeorm";
@@ -207,11 +207,11 @@ const RESOURCE_DECIMAL_COLUMNS: Array<string> = [
   "replicationLagMs",
 ];
 
-const PERMISSION_PROPS: Array<PermissionProps> =
-  PermissionHelper.getAllPermissionProps();
+const PERMISSION_PROPS: Array<DescribedPermissionProps> =
+  PermissionDescriptions.getAllPermissionProps();
 
-const PERMISSION_PROPS_BY_NAME: Map<string, PermissionProps> = new Map(
-  PERMISSION_PROPS.map((props: PermissionProps) => {
+const PERMISSION_PROPS_BY_NAME: Map<string, DescribedPermissionProps> = new Map(
+  PERMISSION_PROPS.map((props: DescribedPermissionProps) => {
     return [props.permission.toString(), props];
   }),
 );
@@ -1019,7 +1019,7 @@ describe("Storage Array database models", () => {
         expect(enumValues.has(name)).toBe(true);
         expect(Permission[name as keyof typeof Permission]).toBe(name);
 
-        const props: PermissionProps | undefined =
+        const props: DescribedPermissionProps | undefined =
           PERMISSION_PROPS_BY_NAME.get(name);
 
         expect(props).toBeDefined();
@@ -1073,7 +1073,8 @@ describe("Storage Array database models", () => {
 
     test("array Delete/Edit/Read are label-scoped access-control permissions; everything else is not", () => {
       for (const name of STORAGE_ARRAY_PERMISSIONS) {
-        const props: PermissionProps = PERMISSION_PROPS_BY_NAME.get(name)!;
+        const props: DescribedPermissionProps =
+          PERMISSION_PROPS_BY_NAME.get(name)!;
         const labelScoped: boolean = [
           "DeleteStorageArray",
           "EditStorageArray",

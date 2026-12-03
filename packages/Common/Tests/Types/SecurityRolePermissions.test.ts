@@ -1,8 +1,10 @@
 import Permission, {
   PermissionGroup,
   PermissionHelper,
-  PermissionProps,
 } from "../../Types/Permission";
+import PermissionDescriptions, {
+  DescribedPermissionProps,
+} from "../../Types/PermissionDescriptions";
 import { describe, expect, test } from "@jest/globals";
 
 /*
@@ -30,13 +32,15 @@ const SECURITY_TIERS: Array<[TierName, Permission]> = [
   ["Viewer", Permission.SecurityViewer],
 ];
 
-type PropsForFunction = (permission: Permission) => PermissionProps | undefined;
+type PropsForFunction = (
+  permission: Permission,
+) => DescribedPermissionProps | undefined;
 
 const propsFor: PropsForFunction = (
   permission: Permission,
-): PermissionProps | undefined => {
-  return PermissionHelper.getAllPermissionProps().find(
-    (candidate: PermissionProps) => {
+): DescribedPermissionProps | undefined => {
+  return PermissionDescriptions.getAllPermissionProps().find(
+    (candidate: DescribedPermissionProps) => {
       return candidate.permission === permission;
     },
   );
@@ -53,7 +57,9 @@ describe("Security role family", () => {
   test.each(SECURITY_TIERS)(
     "Security%s is a role, not a granular permission",
     (_tier: TierName, permission: Permission) => {
-      const props: PermissionProps = propsFor(permission) as PermissionProps;
+      const props: DescribedPermissionProps = propsFor(
+        permission,
+      ) as DescribedPermissionProps;
 
       expect(props.isRolePermission).toBe(true);
       expect(props.isAccessControlPermission).toBe(false);
@@ -68,12 +74,14 @@ describe("Security role family", () => {
   test.each(SECURITY_TIERS)(
     "Security%s can actually be granted to a team",
     (_tier: TierName, permission: Permission) => {
-      const props: PermissionProps = propsFor(permission) as PermissionProps;
+      const props: DescribedPermissionProps = propsFor(
+        permission,
+      ) as DescribedPermissionProps;
 
       expect(props.isAssignableToTenant).toBe(true);
       expect(
-        PermissionHelper.getTenantPermissionProps().map(
-          (candidate: PermissionProps) => {
+        PermissionDescriptions.getTenantPermissionProps().map(
+          (candidate: DescribedPermissionProps) => {
             return candidate.permission;
           },
         ),
@@ -84,7 +92,7 @@ describe("Security role family", () => {
   test.each(SECURITY_TIERS)(
     "Security%s is filed under the Security group",
     (_tier: TierName, permission: Permission) => {
-      expect((propsFor(permission) as PermissionProps).group).toBe(
+      expect((propsFor(permission) as DescribedPermissionProps).group).toBe(
         PermissionGroup.Security,
       );
     },
@@ -97,21 +105,23 @@ describe("Security role family", () => {
   test.each(SECURITY_TIERS)(
     "Security%s reads as a role in the picker",
     (tier: TierName, permission: Permission) => {
-      const props: PermissionProps = propsFor(permission) as PermissionProps;
+      const props: DescribedPermissionProps = propsFor(
+        permission,
+      ) as DescribedPermissionProps;
 
       expect(props.title).toBe(`Security ${tier}`);
       expect(props.description.trim().length).toBeGreaterThan(0);
       expect(PermissionHelper.getTitle(permission)).toBe(`Security ${tier}`);
-      expect(PermissionHelper.getDescription(permission).trim().length).toBe(
-        props.description.trim().length,
-      );
+      expect(
+        PermissionDescriptions.getDescription(permission).trim().length,
+      ).toBe(props.description.trim().length);
     },
   );
 
   test("getRolePermissionProps offers all three tiers", () => {
     const roles: Array<Permission> =
-      PermissionHelper.getRolePermissionProps().map(
-        (props: PermissionProps) => {
+      PermissionDescriptions.getRolePermissionProps().map(
+        (props: DescribedPermissionProps) => {
           return props.permission;
         },
       );
@@ -129,8 +139,8 @@ describe("Security role family", () => {
    */
   test("Security is a complete three-tier family like every other domain", () => {
     const roleNames: Set<string> = new Set(
-      PermissionHelper.getRolePermissionProps().map(
-        (props: PermissionProps) => {
+      PermissionDescriptions.getRolePermissionProps().map(
+        (props: DescribedPermissionProps) => {
           return props.permission.toString();
         },
       ),

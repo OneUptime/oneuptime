@@ -52,9 +52,11 @@ import ObjectID from "../../../Types/ObjectID";
 import Permission, {
   PermissionGroup,
   PermissionHelper,
-  PermissionProps,
   UserTenantAccessPermission,
 } from "../../../Types/Permission";
+import PermissionDescriptions, {
+  DescribedPermissionProps,
+} from "../../../Types/PermissionDescriptions";
 import UserType from "../../../Types/UserType";
 import {
   ModelSchema,
@@ -90,8 +92,8 @@ import type { RelationMetadataArgs } from "typeorm/metadata-args/RelationMetadat
 type ModelType = { new (): BaseModel };
 
 const MODEL_TYPES: Array<ModelType> = Models as Array<ModelType>;
-const PERMISSION_PROPS: Array<PermissionProps> =
-  PermissionHelper.getAllPermissionProps();
+const PERMISSION_PROPS: Array<DescribedPermissionProps> =
+  PermissionDescriptions.getAllPermissionProps();
 
 const PROJECT_ID: ObjectID = new ObjectID(
   "0194d4ba-0000-4000-8000-00000000f001",
@@ -462,8 +464,8 @@ describe("the form permissions", () => {
   test.each(GRANULAR_PERMISSIONS)(
     "%s is a tenant-assignable Form permission titled %j",
     (permission: Permission, title: string) => {
-      const props: PermissionProps | undefined = PERMISSION_PROPS.find(
-        (candidate: PermissionProps): boolean => {
+      const props: DescribedPermissionProps | undefined = PERMISSION_PROPS.find(
+        (candidate: DescribedPermissionProps): boolean => {
           return candidate.permission === permission;
         },
       );
@@ -488,10 +490,10 @@ describe("the form permissions", () => {
 
     expect(PermissionGroup.Form).toBe("Form");
     expect(
-      PERMISSION_PROPS.filter((props: PermissionProps): boolean => {
+      PERMISSION_PROPS.filter((props: DescribedPermissionProps): boolean => {
         return props.group === PermissionGroup.Form;
       })
-        .map((props: PermissionProps): Permission => {
+        .map((props: DescribedPermissionProps): Permission => {
           return props.permission;
         })
         .sort(),
@@ -547,7 +549,7 @@ describe("the form permissions", () => {
         expect({
           permission,
           catalogued: PERMISSION_PROPS.some(
-            (candidate: PermissionProps): boolean => {
+            (candidate: DescribedPermissionProps): boolean => {
               return candidate.permission === permission;
             },
           ),

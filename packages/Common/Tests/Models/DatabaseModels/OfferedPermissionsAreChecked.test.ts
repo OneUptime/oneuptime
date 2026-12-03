@@ -8,6 +8,7 @@ import Permission, {
   PermissionHelper,
   PermissionProps,
 } from "../../../Types/Permission";
+import PermissionDescriptions from "../../../Types/PermissionDescriptions";
 import {
   getPermissionPropsAllowedInCustomRole,
   PERMISSIONS_NEVER_IN_A_CUSTOM_ROLE,
@@ -541,11 +542,11 @@ describe("the checks outside the models are real", () => {
 /*
  * The source the scan reads: the product's TypeScript - Common's (but its
  * tests), the App's feature sets, and the enterprise edition's - without
- * the catalogue itself and the migrations that remove the retired
- * permissions by name (RemoveServiceTelemetryLinkPermissions;
- * RemovePermissionsTeamsCannotBeGiven, which removes the four again with
- * every other permission no team may hold; and
- * RemovePermissionsThatGrantNothing, which removes the 28).
+ * the catalogue itself (its rows, and since #12424 its descriptions) and
+ * the migrations that remove the retired permissions by name
+ * (RemoveServiceTelemetryLinkPermissions; RemovePermissionsTeamsCannotBeGiven,
+ * which removes the four again with every other permission no team may
+ * hold; and RemovePermissionsThatGrantNothing, which removes the 28).
  */
 const SCANNED_DIRECTORIES: Array<string> = [
   "packages/Common/Server",
@@ -561,6 +562,7 @@ const SCANNED_DIRECTORIES: Array<string> = [
 
 const NOT_SCANNED: Array<string> = [
   "packages/Common/Types/Permission.ts",
+  "packages/Common/Types/PermissionDescriptions.ts",
   "packages/Common/Server/Infrastructure/Postgres/SchemaMigrations/1809176500000-RemoveServiceTelemetryLinkPermissions.ts",
   "packages/Common/Server/Infrastructure/Postgres/SchemaMigrations/1809178100000-RemovePermissionsTeamsCannotBeGiven.ts",
   "packages/Common/Server/Infrastructure/Postgres/SchemaMigrations/1809178600000-RemovePermissionsThatGrantNothing.ts",
@@ -765,7 +767,7 @@ describe("a stored Service Telemetry Link permission still reads", () => {
     expect(PermissionHelper.getTitle(permission)).toMatch(
       /^(Create|Read|Edit|Delete) Service Telemetry Link$/,
     );
-    expect(PermissionHelper.getDescription(permission)).toBe(
+    expect(PermissionDescriptions.getDescription(permission)).toBe(
       "Grants nothing: OneUptime no longer keeps links between services and their telemetry, so no record checks this permission.",
     );
 
@@ -847,9 +849,9 @@ describe("a stored permission that granted nothing still reads", () => {
       expect(props?.isAccessControlPermission).toBe(false);
       expect(PermissionHelper.isAssignableToTenant(permission)).toBe(false);
       // A sentence that says so, first.
-      expect(PermissionHelper.getDescription(permission as Permission)).toMatch(
-        /^Grants nothing: [^\n]+\.$/,
-      );
+      expect(
+        PermissionDescriptions.getDescription(permission as Permission),
+      ).toMatch(/^Grants nothing: [^\n]+\.$/);
     },
   );
 
@@ -858,7 +860,7 @@ describe("a stored permission that granted nothing still reads", () => {
       return [permission];
     }),
   )("%s says a feed's entries are never edited", (permission: Permission) => {
-    expect(PermissionHelper.getDescription(permission)).toMatch(
+    expect(PermissionDescriptions.getDescription(permission)).toMatch(
       /^Grants nothing: the feed of an? [^,]+ only records what happened, so no entry of it can be edited\.$/,
     );
   });
@@ -883,24 +885,28 @@ describe("a stored permission that granted nothing still reads", () => {
   ])(
     "%s names the permission that does what it says: %s",
     (retired: Permission, granting: Permission) => {
-      expect(PermissionHelper.getDescription(retired)).toContain(
+      expect(PermissionDescriptions.getDescription(retired)).toContain(
         PermissionHelper.getTitle(granting),
       );
       // And that one says it covers a layer's people.
-      expect(PermissionHelper.getDescription(granting)).toMatch(/people|who/);
+      expect(PermissionDescriptions.getDescription(granting)).toMatch(
+        /people|who/,
+      );
     },
   );
 
   test("Add Label to Resources names where labelling is granted", () => {
     expect(
-      PermissionHelper.getDescription(Permission.AddLabelsToProjectResources),
+      PermissionDescriptions.getDescription(
+        Permission.AddLabelsToProjectResources,
+      ),
     ).toContain(PermissionHelper.getTitle(Permission.EditProjectMonitor));
   });
 
   test.each([[Permission.CreateInvoices], [Permission.DeleteInvoices]])(
     "%s says invoices come from the payment provider",
     (permission: Permission) => {
-      expect(PermissionHelper.getDescription(permission)).toContain(
+      expect(PermissionDescriptions.getDescription(permission)).toContain(
         "invoices come from the payment provider",
       );
     },

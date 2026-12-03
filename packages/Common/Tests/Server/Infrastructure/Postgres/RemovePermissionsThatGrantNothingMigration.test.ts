@@ -26,6 +26,7 @@ import TeamPermission from "../../../../Models/DatabaseModels/TeamPermission";
 import { ColumnAccessControl } from "../../../../Types/BaseDatabase/AccessControl";
 import Dictionary from "../../../../Types/Dictionary";
 import Permission, { PermissionHelper } from "../../../../Types/Permission";
+import PermissionDescriptions from "../../../../Types/PermissionDescriptions";
 
 /*
  * The 28 permissions the pickers offered and nothing checks (#8275, #8276,
@@ -488,7 +489,7 @@ describe("nobody loses access when the 28 go", () => {
         permission,
         offered: PermissionHelper.isAssignableToTenant(permission),
       }).toEqual({ permission, offered: true });
-      expect(PermissionHelper.getDescription(permission)).toMatch(
+      expect(PermissionDescriptions.getDescription(permission)).toMatch(
         /people|who is in/,
       );
     }

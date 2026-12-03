@@ -22,10 +22,11 @@ import ObjectID from "../../../Types/ObjectID";
 import ReminderStopState from "../../../Types/Reminder/ReminderStopState";
 import Permission, {
   PermissionGroup,
-  PermissionHelper,
-  PermissionProps,
   UserTenantAccessPermission,
 } from "../../../Types/Permission";
+import PermissionDescriptions, {
+  DescribedPermissionProps,
+} from "../../../Types/PermissionDescriptions";
 import UserType from "../../../Types/UserType";
 import UserAttribution from "../../../Types/Database/UserAttribution";
 import { getFeedEventTypeLabel } from "../../../UI/Components/Feed/FeedOptions";
@@ -49,8 +50,8 @@ import type { RelationMetadataArgs } from "typeorm/metadata-args/RelationMetadat
 type ModelType = { new (): BaseModel };
 
 const MODEL_TYPES: Array<ModelType> = Models as Array<ModelType>;
-const PERMISSION_PROPS: Array<PermissionProps> =
-  PermissionHelper.getAllPermissionProps();
+const PERMISSION_PROPS: Array<DescribedPermissionProps> =
+  PermissionDescriptions.getAllPermissionProps();
 
 const PROJECT_ID: ObjectID = new ObjectID(
   "0194d4ba-0000-4000-8000-000000000001",
@@ -210,8 +211,8 @@ describe("IncidentAlert table permissions", () => {
   test.each(GRANULAR_PERMISSIONS)(
     "%s is a tenant-assignable Incident permission, not a label permission",
     (permission: Permission) => {
-      const props: PermissionProps | undefined = PERMISSION_PROPS.find(
-        (candidate: PermissionProps) => {
+      const props: DescribedPermissionProps | undefined = PERMISSION_PROPS.find(
+        (candidate: DescribedPermissionProps) => {
           return candidate.permission === permission;
         },
       );
@@ -248,9 +249,11 @@ describe("IncidentAlert table permissions", () => {
     for (const permission of named) {
       expect({
         permission,
-        catalogued: PERMISSION_PROPS.some((candidate: PermissionProps) => {
-          return candidate.permission === permission;
-        }),
+        catalogued: PERMISSION_PROPS.some(
+          (candidate: DescribedPermissionProps) => {
+            return candidate.permission === permission;
+          },
+        ),
       }).toEqual({ permission, catalogued: true });
     }
   });

@@ -1,8 +1,8 @@
 import IconProp from "Common/Types/Icon/IconProp";
-import Permission, {
-  PermissionHelper,
-  PermissionProps,
-} from "Common/Types/Permission";
+import Permission from "Common/Types/Permission";
+import PermissionDescriptions, {
+  DescribedPermissionProps,
+} from "Common/Types/PermissionDescriptions";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
 import { getRoleCardSummary, getRoleIcon } from "./RoleCardSelectOptions";
 import {
@@ -78,9 +78,9 @@ export const getRolePickerRoles: (
 ) => Array<RolePickerRole> = (
   excludeRoles?: ReadonlyArray<Permission> | undefined,
 ): Array<RolePickerRole> => {
-  const offered: Array<PermissionProps> =
-    PermissionHelper.getRolePermissionProps().filter(
-      (props: PermissionProps): boolean => {
+  const offered: Array<DescribedPermissionProps> =
+    PermissionDescriptions.getRolePermissionProps().filter(
+      (props: DescribedPermissionProps): boolean => {
         return !excludeRoles?.includes(props.permission);
       },
     );
@@ -105,7 +105,7 @@ export const getRolePickerRoles: (
   };
 
   return offered
-    .map((props: PermissionProps): RolePickerRole => {
+    .map((props: DescribedPermissionProps): RolePickerRole => {
       return {
         permission: props.permission,
         title: props.title,

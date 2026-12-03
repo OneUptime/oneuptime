@@ -5,10 +5,10 @@ import TEAM_OWNED_RULE_SERVICES from "../../../Server/Utils/Rules/TeamOwnedRuleS
 import { TableColumnMetadata } from "../../../Types/Database/TableColumn";
 import TableColumnType from "../../../Types/Database/TableColumnType";
 import { UniqueColumnsTogetherMetadata } from "../../../Types/Database/UniqueColumnsTogether";
-import Permission, {
-  PermissionHelper,
-  PermissionProps,
-} from "../../../Types/Permission";
+import Permission from "../../../Types/Permission";
+import PermissionDescriptions, {
+  DescribedPermissionProps,
+} from "../../../Types/PermissionDescriptions";
 import TeamOwnedRuleKinds, {
   ACTING_ON_EVERY_TEAM_OWNED_RULE,
   TEAM_OWNED_RULE_KINDS,
@@ -63,9 +63,11 @@ const KINDS: Array<[string, TeamOwnedRuleKind]> = TEAM_OWNED_RULE_KINDS.map(
   },
 );
 
-function permissionProps(permission: Permission): PermissionProps | undefined {
-  return PermissionHelper.getAllPermissionProps().find(
-    (props: PermissionProps): boolean => {
+function permissionProps(
+  permission: Permission,
+): DescribedPermissionProps | undefined {
+  return PermissionDescriptions.getAllPermissionProps().find(
+    (props: DescribedPermissionProps): boolean => {
       return props.permission === permission;
     },
   );
@@ -209,7 +211,7 @@ describe.each(KINDS)("%s", (_name: string, kind: TeamOwnedRuleKind) => {
   });
 
   test("has its four permissions, described, in its rule's group", () => {
-    const ruleRead: PermissionProps | undefined = permissionProps(
+    const ruleRead: DescribedPermissionProps | undefined = permissionProps(
       `Read${kind.tableName}` as Permission,
     );
 
@@ -221,7 +223,8 @@ describe.each(KINDS)("%s", (_name: string, kind: TeamOwnedRuleKind) => {
 
       expect(Object.values(Permission)).toContain(permission);
 
-      const props: PermissionProps | undefined = permissionProps(permission);
+      const props: DescribedPermissionProps | undefined =
+        permissionProps(permission);
 
       expect([permission, Boolean(props)]).toEqual([permission, true]);
       expect(props!.title.length).toBeGreaterThan(10);

@@ -14,10 +14,10 @@ import VMwareVCenterOwnerTeam from "../../../Models/DatabaseModels/VMwareVCenter
 import VMwareVCenterOwnerUser from "../../../Models/DatabaseModels/VMwareVCenterOwnerUser";
 import { TableColumnMetadata } from "../../../Types/Database/TableColumn";
 import TableColumnType from "../../../Types/Database/TableColumnType";
-import Permission, {
-  PermissionHelper,
-  PermissionProps,
-} from "../../../Types/Permission";
+import Permission from "../../../Types/Permission";
+import PermissionDescriptions, {
+  DescribedPermissionProps,
+} from "../../../Types/PermissionDescriptions";
 import { isProductLevelPermission } from "../../../Types/Product/ProductLevels";
 import { describe, expect, test } from "@jest/globals";
 import { getMetadataArgsStorage } from "typeorm";
@@ -156,11 +156,11 @@ const VMWARE_PERMISSIONS: Array<string> = [
   "ReadVMwareVCenterFeed",
 ];
 
-const PERMISSION_PROPS: Array<PermissionProps> =
-  PermissionHelper.getAllPermissionProps();
+const PERMISSION_PROPS: Array<DescribedPermissionProps> =
+  PermissionDescriptions.getAllPermissionProps();
 
-const PERMISSION_PROPS_BY_NAME: Map<string, PermissionProps> = new Map(
-  PERMISSION_PROPS.map((props: PermissionProps) => {
+const PERMISSION_PROPS_BY_NAME: Map<string, DescribedPermissionProps> = new Map(
+  PERMISSION_PROPS.map((props: DescribedPermissionProps) => {
     return [props.permission.toString(), props];
   }),
 );
@@ -1008,7 +1008,7 @@ describe("VMware database models", () => {
         expect(enumValues.has(name)).toBe(true);
         expect(Permission[name as keyof typeof Permission]).toBe(name);
 
-        const props: PermissionProps | undefined =
+        const props: DescribedPermissionProps | undefined =
           PERMISSION_PROPS_BY_NAME.get(name);
 
         expect(props).toBeDefined();
@@ -1055,7 +1055,8 @@ describe("VMware database models", () => {
 
     test("vCenter Delete/Edit/Read are label-scoped access-control permissions; everything else is not", () => {
       for (const name of VMWARE_PERMISSIONS) {
-        const props: PermissionProps = PERMISSION_PROPS_BY_NAME.get(name)!;
+        const props: DescribedPermissionProps =
+          PERMISSION_PROPS_BY_NAME.get(name)!;
         const labelScoped: boolean = [
           "DeleteVMwareVCenter",
           "EditVMwareVCenter",

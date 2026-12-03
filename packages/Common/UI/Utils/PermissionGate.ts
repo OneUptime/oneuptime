@@ -379,9 +379,10 @@ export interface PermissionGateOptions extends HeldPermissionsOptions {
 }
 
 /*
- * PermissionHelper.getAllPermissionProps() rebuilds a ~2000 entry array literal
- * on every call, and a gate runs once per action button per render of every
- * table. Build the lookup once per page load instead.
+ * The permissions' rows by permission, written out once per page load: a
+ * gate runs once per action button per render of every table, and
+ * PermissionHelper.getAllPermissionPropsAsDictionary() writes a new
+ * dictionary of its ~1,850 rows on each call.
  */
 let permissionPropsCache: Dictionary<PermissionProps> | null = null;
 

@@ -127,6 +127,7 @@ import MonitorType, {
 } from "Common/Types/Monitor/MonitorType";
 import ObjectID from "Common/Types/ObjectID";
 import Permission, { PermissionHelper } from "Common/Types/Permission";
+import PermissionDescriptions from "Common/Types/PermissionDescriptions";
 import IncidentPostmortemPublication, {
   PostmortemNotificationAction,
 } from "Common/Types/StatusPage/IncidentPostmortemPublication";
@@ -4838,7 +4839,9 @@ describe("commenting on a postmortem and mentioning people", () => {
       ),
     );
     expect(
-      PermissionHelper.getDescription(Permission.EditIncidentPostmortemComment),
+      PermissionDescriptions.getDescription(
+        Permission.EditIncidentPostmortemComment,
+      ),
     ).toContain("resolve and reopen anyone's");
     expect(rolesOf(comment.getReadPermissions())).toEqual(
       rolesOf(incident.getReadPermissions()),

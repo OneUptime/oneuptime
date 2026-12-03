@@ -10,7 +10,9 @@ import {
   RETIRED_NAMES,
   RetiredName,
 } from "Common/Types/Docs/RetiredNames";
-import { PermissionHelper, PermissionProps } from "Common/Types/Permission";
+import PermissionDescriptions, {
+  DescribedPermissionProps,
+} from "Common/Types/PermissionDescriptions";
 import { FoundText, PACKAGES_ROOT, productTexts } from "./ProductTextScan";
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
@@ -475,8 +477,8 @@ describe("the Dashboard never draws a retired name", () => {
 
   test("no permission's title or description in the custom role picker uses one", () => {
     const found: Array<Sighting> =
-      PermissionHelper.getAllPermissionProps().flatMap(
-        (props: PermissionProps): Array<Sighting> => {
+      PermissionDescriptions.getAllPermissionProps().flatMap(
+        (props: DescribedPermissionProps): Array<Sighting> => {
           return [
             ...sightings(`${props.permission} title`, props.title),
             ...sightings(`${props.permission} description`, props.description),

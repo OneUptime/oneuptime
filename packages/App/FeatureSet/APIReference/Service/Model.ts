@@ -24,10 +24,10 @@ import TableColumnType from "Common/Types/Database/TableColumnType";
 import { ModelSchema } from "Common/Utils/Schema/ModelSchema";
 import Dictionary from "Common/Types/Dictionary";
 import { JSONObject, JSONValue, ObjectType } from "Common/Types/JSON";
-import Permission, {
-  PermissionHelper,
-  PermissionProps,
-} from "Common/Types/Permission";
+import Permission from "Common/Types/Permission";
+import PermissionDescriptions, {
+  DescribedPermissionProps,
+} from "Common/Types/PermissionDescriptions";
 import { ExpressRequest, ExpressResponse } from "Common/Server/Utils/Express";
 import { GoogleTagManagerEnabled } from "Common/Server/EnvironmentConfig";
 import AnalyticsTableColumn from "Common/Types/AnalyticsDatabase/TableColumn";
@@ -625,8 +625,8 @@ const ResourceDictionary: Dictionary<ModelDocumentation> =
 const TypeToDocPath: Dictionary<string> = DataTypeUtil.getTypeToDocPathMap();
 
 // Get all permission props
-const PermissionDictionary: Dictionary<PermissionProps> =
-  PermissionHelper.getAllPermissionPropsAsDictionary();
+const PermissionDictionary: Dictionary<DescribedPermissionProps> =
+  PermissionDescriptions.getAllPermissionPropsAsDictionary();
 
 // A permission as a resource's page lists it.
 export interface DocumentedPermission {
@@ -647,7 +647,8 @@ export function getDocumentedPermissions(
   permissions: Array<Permission>,
 ): Array<DocumentedPermission> {
   return permissions.map((permission: Permission): DocumentedPermission => {
-    const props: PermissionProps | undefined = PermissionDictionary[permission];
+    const props: DescribedPermissionProps | undefined =
+      PermissionDictionary[permission];
 
     return {
       permission: permission,
