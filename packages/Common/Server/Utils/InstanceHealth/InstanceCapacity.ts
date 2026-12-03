@@ -1,0 +1,497 @@
+import Probe, {
+  ProbeConnectionStatus,
+} from "../../../Models/DatabaseModels/Probe";
+import PostgresAppInstance from "../../Infrastructure/PostgresDatabase";
+import Queue, { QueueName } from "../../Infrastructure/Queue";
+import Redis from "../../Infrastructure/Redis";
+import MonitorProbeService from "../../Services/MonitorProbeService";
+import ProbeService from "../../Services/ProbeService";
+import logger from "../Logger";
+import { readTelemetryIngestSheddingSettingsFromEnv } from "../Telemetry/TelemetryIngestShedding";
+import { getRecentShedCount } from "../Telemetry/TelemetryWriterShedMetrics";
+import {
+  getQueueRedisInfoSnapshot,
+  getRedisInfoSnapshot,
+  RedisInfoSnapshot,
+} from "./RedisHealth";
+import LIMIT_MAX from "../../../Types/Database/LimitMax";
+import {
+  INSTANCE_CAPACITY_QUEUES,
+  InstanceCapacityFacts,
+  InstanceCapacityPostgresReading,
+  InstanceCapacityProbeReading,
+  InstanceCapacityQueueReading,
+  InstanceCapacityValkey,
+  InstanceCapacityValkeyReading,
+  PROBE_MONITOR_LATE_AFTER_MS,
+} from "../../../Types/InstanceCapacity/InstanceCapacity";
+import ObjectID from "../../../Types/ObjectID";
+
+/*
+ * WHAT THE SERVER READS TO SAY WHAT IT IS ABOUT TO RUN OUT OF
+ * (Types/InstanceCapacity holds the rules and the words).
+ *
+ * Each reading is cheap and bounded, so the Workers' capacity job can take
+ * them every five minutes and OneUptime Health > Capacity on each look:
+ *
+ *   - Valkey: one INFO of each Valkey the server uses (RedisHealth);
+ *   - the queues: per queue, the id of its oldest waiting job - the tail of
+ *     BullMQ's wait list, where a worker takes its next job, and the head
+ *     of its prioritized set - and three fields of that job's hash, never
+ *     its data, which for telemetry is the whole batch;
+ *   - PostgreSQL: one aggregate over pg_stat_activity;
+ *   - the global probes: their rows, then one count a connected probe over
+ *     the claim's own index (MonitorProbeService.countMonitorProbesLate).
+ *
+ * Every read fails open: a datastore that does not answer, or not within
+ * READ_TIMEOUT_MS, is "could not be read" (null), never an empty answer
+ * and never a thrown error, so the checks say Unknown rather than raise a
+ * false alarm or clear a real one. BullMQ's connection retries a command
+ * for as long as Valkey is away (maxRetriesPerRequest: null), so the
+ * queues are read only while it is ready, and every read is raced against
+ * the timeout as well.
+ */
+
+export const READ_TIMEOUT_MS: number = 10 * 1000;
+
+// The fields of a waiting job's hash its wait is worked out from.
+export interface WaitingJobFields {
+  timestamp: string | null;
+  opts: string | null;
+  processedOn: string | null;
+}
+
+/*
+ * The slice of a BullMQ Queue a queue's oldest wait is read through: the
+ * ids at the ends of its waiting sets, and its connection for the job's
+ * hash. Its own type, so the tests can hand a queue of their own.
+ */
+export interface WaitingJobsQueue {
+  getRanges: (
+    types: Array<"waiting" | "prioritized">,
+    start?: number,
+    end?: number,
+    asc?: boolean,
+  ) => Promise<Array<string>>;
+  toKey: (type: string) => string;
+  client: Promise<{
+    hmget: (
+      key: string,
+      ...fields: Array<string>
+    ) => Promise<Array<string | null>>;
+  }>;
+}
+
+// `read`, or an error once it has taken `READ_TIMEOUT_MS`.
+export async function withReadTimeout<T>(
+  what: string,
+  read: () => Promise<T>,
+  timeoutMs: number = READ_TIMEOUT_MS,
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+
+  try {
+    return await Promise.race([
+      read(),
+      new Promise<T>(
+        (_resolve: (value: T) => void, reject: (error: Error) => void) => {
+          timer = setTimeout(() => {
+            reject(
+              new Error(`${what} did not answer within ${timeoutMs}\u00A0ms.`),
+            );
+          }, timeoutMs);
+          timer.unref?.();
+        },
+      ),
+    ]);
+  } finally {
+    if (timer) {
+      clearTimeout(timer);
+    }
+  }
+}
+
+/*
+ * When a waiting job could first have run, in milliseconds since the epoch,
+ * or null when its hash is gone. A job added with a delay, a cron's next
+ * run among them, waits from when its delay ran out: BullMQ zeroes the
+ * hash's own delay once it moves the job to the wait list, so it is read
+ * from the job's options, which keep it. A job back in the queue after a
+ * failed or stalled attempt waits from that attempt at the earliest.
+ */
+export function getWaitingSinceMs(fields: WaitingJobFields): number | null {
+  const timestamp: number = Number(fields.timestamp);
+
+  if (!fields.timestamp || !Number.isFinite(timestamp) || timestamp <= 0) {
+    return null;
+  }
+
+  let delay: number = 0;
+
+  if (fields.opts) {
+    try {
+      const opts: unknown = JSON.parse(fields.opts);
+      const optionDelay: number = Number(
+        opts && typeof opts === "object"
+          ? (opts as Record<string, unknown>)["delay"]
+          : 0,
+      );
+
+      delay = Number.isFinite(optionDelay) && optionDelay > 0 ? optionDelay : 0;
+    } catch {
+      delay = 0;
+    }
+  }
+
+  const processedOn: number = Number(fields.processedOn);
+
+  return Math.max(
+    timestamp + delay,
+    fields.processedOn && Number.isFinite(processedOn) ? processedOn : 0,
+  );
+}
+
+/*
+ * How long a queue's oldest waiting job has waited, in milliseconds: 0 when
+ * none waits. Null when its jobs left the queue between the two reads,
+ * twice: a queue that busy is read again on the next look, rather than
+ * said to have nothing waiting.
+ */
+export async function readOldestWaitingMs(
+  queue: WaitingJobsQueue,
+  nowMs: number,
+): Promise<number | null> {
+  for (let attempt: number = 0; attempt < 2; attempt++) {
+    // The tail of the wait list and the head of the prioritized set.
+    const jobIds: Array<string> = await queue.getRanges(
+      ["waiting", "prioritized"],
+      0,
+      0,
+      true,
+    );
+
+    if (jobIds.length === 0) {
+      return 0;
+    }
+
+    const client: Awaited<WaitingJobsQueue["client"]> = await queue.client;
+    let oldestSinceMs: number | null = null;
+
+    for (const jobId of jobIds) {
+      const [timestamp, opts, processedOn]: Array<string | null> =
+        await client.hmget(
+          queue.toKey(jobId),
+          "timestamp",
+          "opts",
+          "processedOn",
+        );
+      const sinceMs: number | null = getWaitingSinceMs({
+        timestamp: timestamp ?? null,
+        opts: opts ?? null,
+        processedOn: processedOn ?? null,
+      });
+
+      if (
+        sinceMs !== null &&
+        (oldestSinceMs === null || sinceMs < oldestSinceMs)
+      ) {
+        oldestSinceMs = sinceMs;
+      }
+    }
+
+    if (oldestSinceMs !== null) {
+      return Math.max(0, nowMs - oldestSinceMs);
+    }
+  }
+
+  return null;
+}
+
+// Whether the Valkey the queues live in answers now.
+const isQueueValkeyReady: () => boolean = (): boolean => {
+  if (!Redis.isQueueValkeySeparate()) {
+    return Redis.isConnected();
+  }
+
+  const client: ReturnType<typeof Redis.getBullMqClient> =
+    Redis.getBullMqClient();
+
+  return Boolean(client) && client?.status === "ready";
+};
+
+// The QueueName a capacity queue names, or null for one this build lacks.
+const toQueueName: (name: string) => QueueName | null = (
+  name: string,
+): QueueName | null => {
+  return (Object.values(QueueName) as Array<string>).includes(name)
+    ? (name as QueueName)
+    : null;
+};
+
+// How long the oldest job of each queue the workers drain has waited.
+export async function readQueueWaits(
+  nowMs: number = Date.now(),
+): Promise<Array<InstanceCapacityQueueReading>> {
+  const isReady: boolean = isQueueValkeyReady();
+
+  return await Promise.all(
+    INSTANCE_CAPACITY_QUEUES.map(
+      async (name: string): Promise<InstanceCapacityQueueReading> => {
+        const queueName: QueueName | null = toQueueName(name);
+
+        if (!isReady || !queueName) {
+          return { queue: name, oldestWaitingMs: null };
+        }
+
+        try {
+          return {
+            queue: name,
+            oldestWaitingMs: await withReadTimeout(
+              `The ${name} queue`,
+              (): Promise<number | null> => {
+                return readOldestWaitingMs(
+                  Queue.getQueue(queueName) as unknown as WaitingJobsQueue,
+                  nowMs,
+                );
+              },
+            ),
+          };
+        } catch (err) {
+          logger.warn(
+            `InstanceCapacity: could not read how long the ${name} queue's oldest job has waited.`,
+          );
+          logger.warn(err);
+          return { queue: name, oldestWaitingMs: null };
+        }
+      },
+    ),
+  );
+}
+
+const toValkeyReading: (
+  instance: InstanceCapacityValkey,
+  snapshot: RedisInfoSnapshot | null,
+) => InstanceCapacityValkeyReading = (
+  instance: InstanceCapacityValkey,
+  snapshot: RedisInfoSnapshot | null,
+): InstanceCapacityValkeyReading => {
+  return {
+    instance: instance,
+    usedBytes: snapshot ? snapshot.usedMemoryInBytes : null,
+    maxBytes: snapshot ? snapshot.maxMemoryInBytes : null,
+  };
+};
+
+const readValkeySnapshot: (
+  what: string,
+  read: () => Promise<RedisInfoSnapshot | null>,
+) => Promise<RedisInfoSnapshot | null> = async (
+  what: string,
+  read: () => Promise<RedisInfoSnapshot | null>,
+): Promise<RedisInfoSnapshot | null> => {
+  try {
+    return await withReadTimeout(what, read);
+  } catch (err) {
+    logger.warn(`InstanceCapacity: could not read ${what}'s memory.`);
+    logger.warn(err);
+    return null;
+  }
+};
+
+/*
+ * The memory of every Valkey the server uses: its own and, where the queues
+ * live apart (VALKEY_QUEUE_HOST), theirs. One that does not answer is read
+ * as such, so the check never calls the Valkey it could not see healthy.
+ */
+export async function readValkeyMemory(): Promise<
+  Array<InstanceCapacityValkeyReading>
+> {
+  const readings: Array<Promise<InstanceCapacityValkeyReading>> = [
+    readValkeySnapshot("Valkey", (): Promise<RedisInfoSnapshot | null> => {
+      return getRedisInfoSnapshot();
+    }).then((snapshot: RedisInfoSnapshot | null) => {
+      return toValkeyReading(InstanceCapacityValkey.Valkey, snapshot);
+    }),
+  ];
+
+  if (Redis.isQueueValkeySeparate()) {
+    readings.push(
+      readValkeySnapshot(
+        "Queue Valkey",
+        (): Promise<RedisInfoSnapshot | null> => {
+          return getQueueRedisInfoSnapshot();
+        },
+      ).then((snapshot: RedisInfoSnapshot | null) => {
+        return toValkeyReading(InstanceCapacityValkey.QueueValkey, snapshot);
+      }),
+    );
+  }
+
+  return await Promise.all(readings);
+}
+
+/*
+ * PostgreSQL's client connections against max_connections: the backends
+ * that count against it, as the doctor counts them (background workers,
+ * autovacuum and the WAL senders have limits of their own).
+ */
+export async function readPostgresConnections(): Promise<InstanceCapacityPostgresReading | null> {
+  try {
+    const dataSource: ReturnType<typeof PostgresAppInstance.getDataSource> =
+      PostgresAppInstance.getDataSource();
+
+    if (!dataSource || !dataSource.isInitialized) {
+      return null;
+    }
+
+    const rows: unknown = await withReadTimeout(
+      "PostgreSQL",
+      (): Promise<unknown> => {
+        return dataSource.query(`
+          SELECT
+            count(*) FILTER (WHERE backend_type = 'client backend')::int AS "inUse",
+            current_setting('max_connections')::int AS "max"
+          FROM pg_stat_activity
+        `);
+      },
+    );
+
+    const row: { inUse?: unknown; max?: unknown } | undefined = Array.isArray(
+      rows,
+    )
+      ? (rows[0] as { inUse?: unknown; max?: unknown } | undefined)
+      : undefined;
+    const inUse: number = Number(row?.inUse);
+    const max: number = Number(row?.max);
+
+    if (!Number.isFinite(inUse) || !Number.isFinite(max) || max <= 0) {
+      return null;
+    }
+
+    return { inUse: inUse, max: max };
+  } catch (err) {
+    logger.warn(
+      "InstanceCapacity: could not read PostgreSQL's connections in use.",
+    );
+    logger.warn(err);
+    return null;
+  }
+}
+
+/*
+ * Each connected global probe, with its monitors and how many of them are
+ * more than PROBE_MONITOR_LATE_AFTER_MS past due, and whether the server
+ * has a global probe at all. Global probes are few, so every one is read.
+ */
+export async function readGlobalProbeBacklog(
+  nowMs: number = Date.now(),
+): Promise<{
+  probes: Array<InstanceCapacityProbeReading> | null;
+  hasGlobalProbes: boolean | null;
+}> {
+  try {
+    return await withReadTimeout(
+      "The global probes",
+      async (): Promise<{
+        probes: Array<InstanceCapacityProbeReading>;
+        hasGlobalProbes: boolean;
+      }> => {
+        const probes: Array<Probe> = await ProbeService.findBy({
+          query: { isGlobalProbe: true },
+          select: { _id: true, name: true, connectionStatus: true },
+          skip: 0,
+          limit: LIMIT_MAX,
+          props: { isRoot: true },
+        });
+
+        const connected: Array<Probe> = probes.filter(
+          (probe: Probe): boolean => {
+            return (
+              Boolean(probe.id) &&
+              probe.connectionStatus === ProbeConnectionStatus.Connected
+            );
+          },
+        );
+
+        const counts: Map<string, { monitors: number; late: number }> =
+          connected.length > 0
+            ? await MonitorProbeService.countMonitorProbesLate({
+                probeIds: connected.map((probe: Probe): ObjectID => {
+                  return probe.id!;
+                }),
+                lateBefore: new Date(nowMs - PROBE_MONITOR_LATE_AFTER_MS),
+              })
+            : new Map<string, { monitors: number; late: number }>();
+
+        return {
+          hasGlobalProbes: probes.length > 0,
+          probes: connected.map(
+            (probe: Probe): InstanceCapacityProbeReading => {
+              const count: { monitors: number; late: number } = counts.get(
+                probe.id!.toString(),
+              ) || { monitors: 0, late: 0 };
+
+              return {
+                probeId: probe.id!.toString(),
+                probeName: (probe.name || "").trim(),
+                monitors: count.monitors,
+                late: count.late,
+              };
+            },
+          ),
+        };
+      },
+    );
+  } catch (err) {
+    logger.warn(
+      "InstanceCapacity: could not read how far behind the global probes are.",
+    );
+    logger.warn(err);
+    return { probes: null, hasGlobalProbes: null };
+  }
+}
+
+// Whether the telemetry writers turned inserts away in the last minutes.
+export async function readTelemetryWriterShedding(): Promise<boolean> {
+  try {
+    return (await getRecentShedCount()) > 0;
+  } catch {
+    return false;
+  }
+}
+
+/*
+ * Everything the capacity checks read, each part on its own: one that
+ * fails is read as could-not-be-read, and the others still are.
+ */
+export async function readInstanceCapacityFacts(
+  nowMs: number = Date.now(),
+): Promise<InstanceCapacityFacts> {
+  const [valkey, queues, postgres, probes, isTelemetryWriterShedding]: [
+    Array<InstanceCapacityValkeyReading>,
+    Array<InstanceCapacityQueueReading>,
+    InstanceCapacityPostgresReading | null,
+    {
+      probes: Array<InstanceCapacityProbeReading> | null;
+      hasGlobalProbes: boolean | null;
+    },
+    boolean,
+  ] = await Promise.all([
+    readValkeyMemory(),
+    readQueueWaits(nowMs),
+    readPostgresConnections(),
+    readGlobalProbeBacklog(nowMs),
+    readTelemetryWriterShedding(),
+  ]);
+
+  return {
+    valkey: valkey,
+    queues: queues,
+    postgres: postgres,
+    probes: probes.probes,
+    hasGlobalProbes: probes.hasGlobalProbes,
+    isTelemetryWriterShedding: isTelemetryWriterShedding,
+    valkeyRefusePercent:
+      readTelemetryIngestSheddingSettingsFromEnv().valkeyMemoryLimitPercent,
+  };
+}

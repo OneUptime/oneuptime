@@ -8,9 +8,11 @@ import {
   test,
 } from "@jest/globals";
 import Entities from "../../../../Models/DatabaseModels/Index";
+import CloudConnection from "../../../../Models/DatabaseModels/CloudConnection";
 import DataStore from "../../../../Models/DatabaseModels/DataStore";
 import PostgresAppInstance from "../../../../Server/Infrastructure/PostgresDatabase";
 import Queue from "../../../../Server/Infrastructure/Queue";
+import ChangeEventService from "../../../../Server/Services/ChangeEventService";
 import DataStoreAccessService from "../../../../Server/Services/DataStoreAccessService";
 import DataStoreService from "../../../../Server/Services/DataStoreService";
 import CreateBy from "../../../../Server/Types/Database/CreateBy";
@@ -25,8 +27,10 @@ import DataSecurityDiscovery, {
 import DataSecurityIssueAlerts from "../../../../Server/Utils/DataSecurity/DataSecurityIssueAlerts";
 import DataSecurityIssueReconciler from "../../../../Server/Utils/DataSecurity/DataSecurityIssueReconciler";
 import DataSecurityRunner, {
+  DATA_SECURITY_CONNECTIONS_PAGE_SIZE,
   DISCOVERY_PROJECTS_PAGE_SIZE,
 } from "../../../../Server/Utils/DataSecurity/DataSecurityRunner";
+import { DataSecurityScanKind } from "../../../../Server/Utils/DataSecurity/DataSecurityFindingWriter";
 import { DECLARED_STORE_DISCOVERED_FROM } from "../../../../Server/Utils/DataSecurity/DataStoreSources";
 import DeclaredDataStores from "../../../../Server/Utils/DataSecurity/DeclaredDataStores";
 import logger from "../../../../Server/Utils/Logger";
@@ -54,7 +58,8 @@ import { DataSource, Logger } from "typeorm";
  * page at a time, and the writes a whole sweep and a whole read make, by
  * the statements TypeORM hands Postgres and the row versions (xmin) they
  * leave. A row found again as it is gets no new version. It also runs the
- * lists of projects each schedule is queued for (#12346, #12149).
+ * lists of projects each schedule is queued for (#12346, #12149), and the
+ * cloud connections Data Security judges due (#12626).
  *
  * Opt in with RUN_POSTGRES_DATA_SECURITY_DISCOVERY_WRITES_TESTS=true
  * against a Postgres migrated to the current head: the Postgres Schema
@@ -89,6 +94,7 @@ const TABLES: Array<string> = [
   "Service",
   "RumApplication",
   "DataSecuritySetting",
+  "DataSecurityScan",
 ];
 
 const DASHES: RegExp = /-/g;
@@ -1434,6 +1440,171 @@ describePostgres(
         expect(statementLog.rowStatements()).toHaveLength(
           Math.ceil(20_005 / DISCOVERY_PROJECTS_PAGE_SIZE),
         );
+      });
+    });
+
+    describe("the cloud connections Data Security judges due (#12626)", () => {
+      const DAY_IN_MS: number = 24 * 60 * MINUTE_IN_MS;
+
+      // An enabled AWS connection of the project reading configuration, as `columns` change it.
+      async function insertConnection(
+        columns: JSONObject = {},
+      ): Promise<string> {
+        const id: string = ObjectID.generate().toString();
+        const all: JSONObject = {
+          projectId: projectId.toString(),
+          provider: CloudProvider.AWS,
+          isEnabled: true,
+          config: { dataSecurity: "configuration" },
+          ...columns,
+        };
+        const names: Array<string> = ["_id", ...Object.keys(all)];
+
+        await database.query(
+          `INSERT INTO "CloudConnection" (${names
+            .map((name: string): string => {
+              return `"${name}"`;
+            })
+            .join(", ")}) VALUES (${names
+            .map((_: string, index: number): string => {
+              return `$${index + 1}`;
+            })
+            .join(", ")})`,
+          [
+            id,
+            ...Object.values(all).map((value: unknown): unknown => {
+              return value &&
+                typeof value === "object" &&
+                !(value instanceof Date)
+                ? JSON.stringify(value)
+                : value;
+            }),
+          ],
+        );
+
+        return id;
+      }
+
+      function idsOf(connections: Array<CloudConnection>): Array<string> {
+        return connections
+          .map((connection: CloudConnection): string => {
+            return connection.id!.toString();
+          })
+          .sort();
+      }
+
+      async function dueIds(): Promise<Array<string>> {
+        return (await DataSecurityRunner.dueConnections())
+          .map((item: { cloudConnectionId: ObjectID }): string => {
+            return item.cloudConnectionId.toString();
+          })
+          .sort();
+      }
+
+      // The statements that read the connections.
+      function connectionReads(): Array<string> {
+        return statementLog.rowStatements().filter((statement: string) => {
+          return statement.includes('FROM "CloudConnection"');
+        });
+      }
+
+      beforeEach(() => {
+        // The change log holds no change: a connection is due when not read for a day.
+        jest.spyOn(ChangeEventService, "executeQuery").mockResolvedValue({
+          json: async () => {
+            return { data: [] };
+          },
+        } as never);
+      });
+
+      test("an enabled connection of a project Data Security is on for; never one off, unset, unknown, disabled, deleted or of no project", async () => {
+        const configuration: string = await insertConnection();
+        const content: string = await insertConnection({
+          projectId: otherProjectId.toString(),
+          provider: CloudProvider.Azure,
+          config: { dataSecurity: "content" },
+        });
+        const readSince: string = await insertConnection();
+        const left: Array<string> = [
+          await insertConnection({ config: { dataSecurity: "off" } }),
+          await insertConnection({ config: {} }),
+          await insertConnection({ config: null }),
+          await insertConnection({ config: { dataSecurity: "Content" } }),
+          await insertConnection({ config: { dataSecurity: true } }),
+          await insertConnection({ config: { dataSecurity: ["content"] } }),
+          await insertConnection({ isEnabled: false }),
+          await insertConnection({ deletedAt: T0 }),
+          await insertConnection({ projectId: null }),
+        ];
+
+        // Read an hour ago: not due again until a day after.
+        await database.query(
+          `INSERT INTO "DataSecurityScan" ("_id", "projectId", "cloudConnectionId", "kind", "startedAt")
+           VALUES ($1, $2, $3, $4, $5)`,
+          [
+            ObjectID.generate().toString(),
+            projectId.toString(),
+            readSince,
+            DataSecurityScanKind.Configuration,
+            new Date(T0.getTime() - 60 * MINUTE_IN_MS),
+          ],
+        );
+
+        const listed: Array<CloudConnection> =
+          await DataSecurityRunner.listDataSecurityConnections();
+
+        expect(idsOf(listed)).toEqual(
+          [configuration, content, readSince].sort(),
+        );
+
+        const azure: CloudConnection = listed.find(
+          (connection: CloudConnection): boolean => {
+            return connection.id!.toString() === content;
+          },
+        )!;
+
+        expect(azure.projectId!.toString()).toBe(otherProjectId.toString());
+        expect(azure.provider).toBe(CloudProvider.Azure);
+
+        // The same connections a page of two at a time: two statements.
+        statementLog.statements = [];
+        expect(
+          idsOf(await DataSecurityRunner.listDataSecurityConnections(2)),
+        ).toEqual([configuration, content, readSince].sort());
+        expect(connectionReads()).toHaveLength(2);
+
+        const due: Array<string> = await dueIds();
+
+        expect(due).toEqual([configuration, content].sort());
+
+        for (const id of [readSince, ...left]) {
+          expect(due).not.toContain(id);
+        }
+      });
+
+      test("past 5,000: 5,000 newer connections with Data Security off never hide the 5,003 it is on for; every one is due, a page at a time", async () => {
+        // The connections Data Security reads, a day older than as many it does not.
+        await database.query(
+          `INSERT INTO "CloudConnection" ("_id", "projectId", "provider", "isEnabled", "config", "createdAt")
+           SELECT gen_random_uuid(), $1, 'aws', true, '{"dataSecurity":"configuration"}'::jsonb, $2
+           FROM generate_series(1, 5003)`,
+          [projectId.toString(), new Date(T0.getTime() - DAY_IN_MS)],
+        );
+        await database.query(
+          `INSERT INTO "CloudConnection" ("_id", "projectId", "provider", "isEnabled", "config", "createdAt")
+           SELECT gen_random_uuid(), $1, 'aws', true, '{"dataSecurity":"off"}'::jsonb, $2
+           FROM generate_series(1, 5000)`,
+          [projectId.toString(), T0],
+        );
+        statementLog.statements = [];
+
+        const due: Array<string> = await dueIds();
+
+        expect(due).toHaveLength(5_003);
+        expect(new Set(due).size).toBe(5_003);
+        // Five full pages of the connections it is on for and a short one: none off.
+        expect(DATA_SECURITY_CONNECTIONS_PAGE_SIZE).toBe(1_000);
+        expect(connectionReads()).toHaveLength(6);
       });
     });
   },

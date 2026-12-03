@@ -104,7 +104,6 @@ export default class ManagedDevice extends BaseModel {
   public project?: Project = undefined;
 
   @ColumnAccessControl({ create: [], read: READ_PERMISSIONS, update: [] })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -142,7 +141,6 @@ export default class ManagedDevice extends BaseModel {
   public connection?: DeviceManagementConnection = undefined;
 
   @ColumnAccessControl({ create: [], read: READ_PERMISSIONS, update: [] })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

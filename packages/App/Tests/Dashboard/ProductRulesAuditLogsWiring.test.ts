@@ -654,10 +654,20 @@ describe.each(PAGES)(
     test("is routed to its page", () => {
       const routes: string = readDense(page.routes);
       const relativePage: string = page.page.replace(/\.tsx$/, "");
+      const specifier: string = `"../${relativePage}"`;
 
-      expect(routes).toContain(
-        `import ${page.component} from "../${relativePage}";`,
-      );
+      /*
+       * Imported, or loaded when it is opened, as the monitors' routes load
+       * their pages (#12616).
+       */
+      expect(
+        [
+          `import ${page.component} from ${specifier};`,
+          `const ${page.component}: React.LazyExoticComponent< typeof import(${specifier}).default > = lazy(() => { return import(${specifier}); });`,
+        ].filter((line: string): boolean => {
+          return routes.includes(line);
+        }),
+      ).toHaveLength(1);
       expect(routes).toMatch(
         new RegExp(
           `<PageRoute path=\\{ ?\\w+RoutePath\\[ ?PageMap\\.${page.key} ?\\] \\|\\| "" ?\\} element=\\{ <${page.component} \\{\\.\\.\\.props\\} pageRoute=\\{ ?RouteMap\\[ ?PageMap\\.${page.key} ?\\] as Route ?\\} /> \\} />`,

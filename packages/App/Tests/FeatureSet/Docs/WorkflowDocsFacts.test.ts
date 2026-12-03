@@ -1507,6 +1507,26 @@ describe("the configuration and safety page", () => {
   });
 
   /*
+   * A schedule's firing asks the plan, as every other run does, before its
+   * row is written (#12521): refused, it is recorded with the refusal and
+   * does not run, and nothing takes its schedule off the queue
+   * (ScheduledFiringPlanLimit, WorkflowRunQuotaValkey).
+   */
+  it("says a scheduled workflow keeps its schedule at the limit, and runs again once it may", () => {
+    const runner: string = readSource(
+      "App/FeatureSet/Workflow/Services/RunWorkflow.ts",
+    );
+
+    expect(runner).toContain("await QueueWorkflow.checkPlan(");
+    expect(runner).toContain(
+      "runLog.workflowStatus = WorkflowStatus.WorkflowCountExceeded;",
+    );
+    expect(section(CONFIGURATION, "## Plan limits")).toContain(
+      "A scheduled workflow keeps its schedule: each run that comes due is recorded the same way, and it runs again once the project is back under its limit or its subscription is paid.",
+    );
+  });
+
+  /*
    * A plan that runs no workflows (Free) is said on the Builder and the
    * Workflows page (WorkflowPlanNotice), and someone who may not change a
    * workflow sees the Builder as a view (WorkflowViewOnly).

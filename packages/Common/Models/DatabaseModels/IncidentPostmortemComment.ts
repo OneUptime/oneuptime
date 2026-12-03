@@ -195,7 +195,6 @@ export default class IncidentPostmortemComment extends BaseModel {
   public incident?: Incident = undefined;
 
   @ColumnAccessControl(createOnlyColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

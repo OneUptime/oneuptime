@@ -3,6 +3,7 @@ import OnCallDutyPolicyExecutionLogTimeline from "../../../Models/DatabaseModels
 import User from "../../../Models/DatabaseModels/User";
 import OnCallDutyPolicyEscalationRuleScheduleService from "../../../Server/Services/OnCallDutyPolicyEscalationRuleScheduleService";
 import OnCallDutyPolicyEscalationRuleService, {
+  AwayOverride,
   NOT_A_PROJECT_MEMBER_TIMELINE_MESSAGE,
 } from "../../../Server/Services/OnCallDutyPolicyEscalationRuleService";
 import OnCallDutyPolicyEscalationRuleTeamService from "../../../Server/Services/OnCallDutyPolicyEscalationRuleTeamService";
@@ -227,15 +228,22 @@ describe("an escalation rule pages project members only", () => {
       .mockImplementation(async (scheduleId: ObjectID) => {
         return onCallBySchedule.get(scheduleId.toString()) || null;
       });
+    // Everybody's overrides, read at once (#12333).
     jest
-      .spyOn(OnCallDutyPolicyEscalationRuleService, "getAwayOverride")
-      .mockImplementation(async (data: { userId: ObjectID }) => {
-        return data.userId.toString() === OVERRIDDEN_MEMBER.toString()
-          ? {
+      .spyOn(OnCallDutyPolicyEscalationRuleService, "getAwayOverrides")
+      .mockImplementation(async (data: { userIds: Array<ObjectID> }) => {
+        const away: Map<string, AwayOverride> = new Map<string, AwayOverride>();
+
+        for (const userId of data.userIds) {
+          if (userId.toString() === OVERRIDDEN_MEMBER.toString()) {
+            away.set(userId.toString().toLowerCase(), {
               coverUserId: SUBSTITUTE_LEAVER,
               endsAt: new Date("2026-03-10T12:00:00.000Z"),
-            }
-          : null;
+            });
+          }
+        }
+
+        return away;
       });
 
     jest
@@ -603,19 +611,21 @@ describe("an escalation rule pages project members only", () => {
 
       // Asked for the rule's own users only, never for the schedule's.
       const routeLookup: SpyInstance<
-        typeof OnCallDutyPolicyEscalationRuleService.getAwayOverride
+        typeof OnCallDutyPolicyEscalationRuleService.getAwayOverrides
       > =
-        OnCallDutyPolicyEscalationRuleService.getAwayOverride as unknown as SpyInstance<
-          typeof OnCallDutyPolicyEscalationRuleService.getAwayOverride
+        OnCallDutyPolicyEscalationRuleService.getAwayOverrides as unknown as SpyInstance<
+          typeof OnCallDutyPolicyEscalationRuleService.getAwayOverrides
         >;
 
-      const askedFor: Array<string> = routeLookup.mock.calls.map(
+      const askedFor: Array<string> = routeLookup.mock.calls.flatMap(
         (
           call: Parameters<
-            typeof OnCallDutyPolicyEscalationRuleService.getAwayOverride
+            typeof OnCallDutyPolicyEscalationRuleService.getAwayOverrides
           >,
-        ): string => {
-          return call[0].userId.toString();
+        ): Array<string> => {
+          return call[0].userIds.map((userId: ObjectID): string => {
+            return userId.toString();
+          });
         },
       );
 

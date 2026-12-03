@@ -5,27 +5,15 @@
  * may. Common's Tests/Server/Utils/LibuvThreadpool.test.ts keeps it first.
  */
 import ThreadpoolSizing from "Common/Server/Utils/SizeLibuvThreadpool";
-import APIReferenceRoutes from "./FeatureSet/APIReference/Index";
-import BaseAPIRoutes from "./FeatureSet/BaseAPI/Index";
-import DocsRoutes from "./FeatureSet/Docs/Index";
-import DocsFeedbackStore from "./FeatureSet/Docs/Utils/DocsFeedbackStore";
+/*
+ * No feature set is imported here: each is imported where init() starts it,
+ * so a process loads only the feature sets its role starts (#12136).
+ */
 import DocsSiteLinks from "Common/Server/Utils/HelpAndSupport/DocsSiteLinks";
 import DocsSiteLinksStore from "Common/Server/Utils/HelpAndSupport/DocsSiteLinksStore";
 import ProductFeedbackService from "Common/Server/Services/ProductFeedbackService";
-import InstallRoutes from "./FeatureSet/Install/Index";
-import FrontendRoutes from "./FeatureSet/Frontend/Index";
-// import FeatureSets.
-import IdentityRoutes from "./FeatureSet/Identity/Index";
-import MCPRoutes from "./FeatureSet/MCP/Index";
-import NotificationRoutes from "./FeatureSet/Notification/Index";
-import NotificationProcessHooks from "./FeatureSet/Notification/ProcessHooks";
-import DocsAIReader from "./FeatureSet/Docs/Utils/AIDocsReader";
 import AIDocsLibrary from "Common/Server/Utils/AI/Docs/AIDocsLibrary";
 import AppRole, { AppRoleSettings } from "./Utils/AppRole";
-import WorkersRoutes from "./FeatureSet/Workers/Index";
-import TelemetryRoutes from "./FeatureSet/Telemetry/Index";
-import WorkflowRoutes from "./FeatureSet/Workflow/Index";
-import RunbookRoutes from "./FeatureSet/Runbook/Index";
 import AppMetricsAPI from "./API/Metrics";
 import AdminHealthAPI from "./API/AdminHealth";
 import EnterpriseLoader from "./Utils/EnterpriseLoader";
@@ -92,8 +80,26 @@ import OpenAPIUtil from "Common/Server/Utils/OpenAPI";
  * listener must be present in the api role too, not only in the worker.
  */
 import "Common/Server/Utils/OnCall/OnCallShiftReminderListener";
+import TelemetryFanInWriter from "Common/Server/Utils/Telemetry/TelemetryFanInWriter";
+import {
+  createTelemetryWriterTransport,
+  isTelemetryWriterForwardingEnabled,
+} from "Common/Server/Utils/Telemetry/TelemetryWriterClient";
 
 const APP_NAME: string = "api";
+
+/*
+ * Where TELEMETRY_WRITER_URL is set, every ClickHouse insert of telemetry
+ * goes to the telemetry writer tier (TelemetryFanInWriter). Installed as
+ * this module loads, before init() connects anything, so no insert of any
+ * role - a queue consumer's, a job's, a route's - can go to ClickHouse
+ * first. The Telemetry feature set installed it as it loaded, when every
+ * process loaded every feature set; a worker no longer loads that one,
+ * though its telemetry consumers insert (#12136).
+ */
+if (isTelemetryWriterForwardingEnabled()) {
+  TelemetryFanInWriter.setInsertTransport(createTelemetryWriterTransport());
+}
 
 /*
  * Which feature sets this process starts: its APP_ROLE (all, ingest,
@@ -459,11 +465,25 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
      */
     expressApp.use("/api/admin/health", AdminHealthAPI);
 
-    // Initialize feature sets (scoped by APP_ROLE / ENABLED_FEATURES when set)
+    /*
+     * Start the feature sets this process's role starts (APP_ROLE /
+     * ENABLED_FEATURES), each imported only here, as it starts (#12136).
+     * They were imported with the rest of this file, so every process
+     * loaded all twelve before it read its role: an ingest pod loaded the
+     * API, the docs, MCP's tools and every worker job too. Each import is
+     * written out, so the image's prune walk and Tests/Ops'
+     * AppRoleModuleGraph follow it.
+     */
     if (isFeatureSetEnabled("identity")) {
+      const { default: IdentityRoutes } = await import(
+        "./FeatureSet/Identity/Index"
+      );
       await IdentityRoutes.init();
     }
     if (isFeatureSetEnabled("notification")) {
+      const { default: NotificationRoutes } = await import(
+        "./FeatureSet/Notification/Index"
+      );
       await NotificationRoutes.init();
     } else if (AppRole.needsNotificationHooks(APP_ROLE_SETTINGS)) {
       /*
@@ -472,18 +492,32 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
        * through these hooks, which that feature set's init would start
        * (Notification/ProcessHooks.ts).
        */
+      const { default: NotificationProcessHooks } = await import(
+        "./FeatureSet/Notification/ProcessHooks"
+      );
       NotificationProcessHooks.start();
     }
     if (isFeatureSetEnabled("base-api")) {
+      const { default: BaseAPIRoutes } = await import(
+        "./FeatureSet/BaseAPI/Index"
+      );
       await BaseAPIRoutes.init();
     }
     if (isFeatureSetEnabled("mcp")) {
+      const { default: MCPRoutes } = await import("./FeatureSet/MCP/Index");
       await MCPRoutes.init();
     }
     if (isFeatureSetEnabled("frontend")) {
+      const { default: FrontendRoutes } = await import(
+        "./FeatureSet/Frontend/Index"
+      );
       await FrontendRoutes.init();
     }
     if (isFeatureSetEnabled("docs")) {
+      const { default: DocsRoutes } = await import("./FeatureSet/Docs/Index");
+      const { default: DocsFeedbackStore } = await import(
+        "./FeatureSet/Docs/Utils/DocsFeedbackStore"
+      );
       /*
        * "Was this page helpful?" kept for this server's admins, once a master
        * admin switches that on (#7209): the docs keep answers through this,
@@ -507,25 +541,62 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
        * docs through this reader, which the Docs feature set's init would
        * give it.
        */
+      const { default: DocsAIReader } = await import(
+        "./FeatureSet/Docs/Utils/AIDocsReader"
+      );
       AIDocsLibrary.setReader(new DocsAIReader());
     }
     if (isFeatureSetEnabled("install")) {
       // The agents' install scripts, at /install/<agent>.
+      const { default: InstallRoutes } = await import(
+        "./FeatureSet/Install/Index"
+      );
       await InstallRoutes.init();
     }
     if (isFeatureSetEnabled("api-reference")) {
+      const { default: APIReferenceRoutes } = await import(
+        "./FeatureSet/APIReference/Index"
+      );
       await APIReferenceRoutes.init();
     }
     if (isFeatureSetEnabled("workers")) {
+      const { default: WorkersRoutes } = await import(
+        "./FeatureSet/Workers/Index"
+      );
       await WorkersRoutes.init();
     }
     if (isFeatureSetEnabled("telemetry")) {
+      const { default: TelemetryRoutes } = await import(
+        "./FeatureSet/Telemetry/Index"
+      );
       await TelemetryRoutes.init();
     }
+    if (DisableQueueWorkers) {
+      logger.info(
+        "DISABLE_QUEUE_WORKERS=true — telemetry queue consumers not registered (api role).",
+      );
+    } else {
+      /*
+       * The telemetry queues' consumers (telemetry, monitor ingest, telemetry
+       * monitor evaluation, session replay) run wherever queue workers do,
+       * whichever feature sets this process starts: a worker consumes them
+       * without the Telemetry feature set's routes. Like every consumer, they
+       * take jobs from QueueWorker.startProcessingJobs() below.
+       */
+      await import(
+        "./FeatureSet/Telemetry/Jobs/TelemetryIngest/ProcessTelemetry"
+      );
+    }
     if (isFeatureSetEnabled("workflow")) {
+      const { default: WorkflowRoutes } = await import(
+        "./FeatureSet/Workflow/Index"
+      );
       await WorkflowRoutes.init();
     }
     if (isFeatureSetEnabled("runbook")) {
+      const { default: RunbookRoutes } = await import(
+        "./FeatureSet/Runbook/Index"
+      );
       await RunbookRoutes.init();
     }
 

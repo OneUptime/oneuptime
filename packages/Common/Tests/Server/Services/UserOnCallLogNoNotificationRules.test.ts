@@ -1,5 +1,7 @@
 import UserOnCallLogService, {
   NOT_A_PROJECT_MEMBER_STATUS_MESSAGE,
+  isImmediateRule,
+  isSamePagingRuleCell,
 } from "../../../Server/Services/UserOnCallLogService";
 import ProjectMembership from "../../../Server/Utils/TeamMember/ProjectMembership";
 import logger from "../../../Server/Utils/Logger";
@@ -214,10 +216,15 @@ function makeCreatedLog(overrides: Record<string, unknown> = {}): Model {
   } as unknown as Model;
 }
 
-function makeRule(id: ObjectID): UserNotificationRule {
+// A rule of the person's, read with how long it waits: by default, nothing.
+function makeRule(
+  id: ObjectID,
+  notifyAfterMinutes: number = 0,
+): UserNotificationRule {
   return {
     id: id,
     _id: id.toString(),
+    notifyAfterMinutes: notifyAfterMinutes,
   } as unknown as UserNotificationRule;
 }
 
@@ -323,7 +330,11 @@ beforeEach(() => {
     .spyOn(ProjectMembership, "isMember")
     .mockResolvedValue(true as never);
 
-  // Zero rules is the default for this file - it is the branch under test.
+  /*
+   * Zero rules is the default for this file - it is the branch under test.
+   * The person's rules are read once (#12333): whether there are any, and
+   * which send now. They are never counted apart any more.
+   */
   countBySpy = jest
     .spyOn(UserNotificationRuleService, "countBy")
     .mockResolvedValue(new PositiveNumber(0) as never);
@@ -452,7 +463,6 @@ describe("UserOnCallLogService.onCreateSuccess - somebody who is not a member of
   });
 
   test("somebody with rules is not asked about: the rule reads carry the condition themselves", async () => {
-    countBySpy.mockResolvedValue(new PositiveNumber(1) as never);
     ruleFindBySpy.mockResolvedValue([makeRule(RULE_A_ID)] as never);
 
     await callOnCreateSuccess(makeCreatedLog(INCIDENT_LOG));
@@ -463,7 +473,7 @@ describe("UserOnCallLogService.onCreateSuccess - somebody who is not a member of
       ruleFindBySpy.mock.calls[0]![0] as { query: Record<string, unknown> }
     ).query;
 
-    // The immediate rules are this person's, and only while they are a member.
+    // The rules are this person's, and only while they are a member.
     expectUserIdWhileMember(query["userId"], {
       userId: USER_ID,
       projectId: PROJECT_ID,
@@ -694,16 +704,22 @@ describe("UserOnCallLogService.onCreateSuccess - zero matching notification rule
     expect(executeRuleSpy).not.toHaveBeenCalled();
   });
 
-  test("the immediate-rule lookup is never even attempted (early return)", async () => {
+  test("the rules are read once, and nothing more is read of them (early return)", async () => {
     await callOnCreateSuccess(makeCreatedLog(INCIDENT_LOG));
 
     /*
-     * countBy answered zero, so the hook returns before the notifyAfterMinutes
-     * findBy. The fallback lives between those two points, and reaches for the
-     * opt-out row with findOneBy rather than widening this count.
+     * One read of the person's rules - every one of them, whenever it sends
+     * - came back empty, so the hook returns before anything else reads
+     * them (#12333: a count and a second read of the immediate ones were
+     * two). The fallback reaches for the opt-out row with findOneBy rather
+     * than widening this read.
      */
-    expect(countBySpy).toHaveBeenCalledTimes(1);
-    expect(ruleFindBySpy).not.toHaveBeenCalled();
+    expect(countBySpy).not.toHaveBeenCalled();
+    expect(ruleFindBySpy).toHaveBeenCalledTimes(1);
+
+    const call: RuleQueryCall = ruleFindBySpy.mock
+      .calls[0]![0] as RuleQueryCall;
+    expect(call.query).not.toHaveProperty("notifyAfterMinutes");
   });
 
   test("the hook returns the created item unchanged", async () => {
@@ -790,8 +806,10 @@ describe("UserOnCallLogService.onCreateSuccess - severity threading per trigger 
     ): Promise<void> => {
       await callOnCreateSuccess(makeCreatedLog(overrides));
 
-      expect(countBySpy).toHaveBeenCalledTimes(1);
-      const call: RuleQueryCall = countBySpy.mock.calls[0]![0] as RuleQueryCall;
+      expect(countBySpy).not.toHaveBeenCalled();
+      expect(ruleFindBySpy).toHaveBeenCalledTimes(1);
+      const call: RuleQueryCall = ruleFindBySpy.mock
+        .calls[0]![0] as RuleQueryCall;
 
       // This person's rules, and only while they are a member of the project.
       expectUserIdWhileMember(call.query.userId, {
@@ -826,10 +844,11 @@ describe("UserOnCallLogService.onCreateSuccess - severity threading per trigger 
     },
   );
 
-  test("the count query carries only the severity key for its own trigger kind", async () => {
+  test("the rules read carries only the severity key for its own trigger kind", async () => {
     await callOnCreateSuccess(makeCreatedLog(ALERT_LOG));
 
-    const call: RuleQueryCall = countBySpy.mock.calls[0]![0] as RuleQueryCall;
+    const call: RuleQueryCall = ruleFindBySpy.mock
+      .calls[0]![0] as RuleQueryCall;
 
     /*
      * An alert-triggered log queries alertSeverityId ONLY - incidentSeverityId
@@ -868,7 +887,8 @@ describe("UserOnCallLogService.onCreateSuccess - severity threading per trigger 
 
     await callOnCreateSuccess(makeCreatedLog(INCIDENT_LOG));
 
-    const call: RuleQueryCall = countBySpy.mock.calls[0]![0] as RuleQueryCall;
+    const call: RuleQueryCall = ruleFindBySpy.mock
+      .calls[0]![0] as RuleQueryCall;
     expect(call.query.incidentSeverityId).toBeUndefined();
 
     const updates: Array<StatusUpdateCall> = statusUpdates();
@@ -890,6 +910,7 @@ describe("UserOnCallLogService.onCreateSuccess - severity threading per trigger 
     await callOnCreateSuccess(makeCreatedLog());
 
     expect(countBySpy).not.toHaveBeenCalled();
+    expect(ruleFindBySpy).not.toHaveBeenCalled();
     const updates: Array<StatusUpdateCall> = statusUpdates();
     expect(updates[updates.length - 1]!.data.status).toBe(
       UserNotificationExecutionStatus.Executing,
@@ -901,7 +922,6 @@ describe("UserOnCallLogService.onCreateSuccess - severity threading per trigger 
 
 describe("UserOnCallLogService.onCreateSuccess - at least one matching rule", () => {
   beforeEach(() => {
-    countBySpy.mockResolvedValue(new PositiveNumber(1) as never);
     ruleFindBySpy.mockResolvedValue([makeRule(RULE_A_ID)] as never);
   });
 
@@ -1036,41 +1056,65 @@ describe("UserOnCallLogService.onCreateSuccess - at least one matching rule", ()
     expect(options.userNotificationLogId.toString()).toBe(LOG_ID.toString());
   });
 
-  test("the immediate-rule query pins notifyAfterMinutes 0 and both severity keys", async () => {
+  test("the rules are read once, with how long each waits: the immediate ones are those that wait for nothing", async () => {
+    ruleFindBySpy.mockResolvedValue([
+      makeRule(RULE_A_ID, 0),
+      makeRule(RULE_B_ID, 5),
+    ] as never);
+
     await callOnCreateSuccess(makeCreatedLog(INCIDENT_LOG));
 
+    // One read, where a count and a read of the immediate rules were two (#12333).
+    expect(countBySpy).not.toHaveBeenCalled();
     expect(ruleFindBySpy).toHaveBeenCalledTimes(1);
     const call: RuleQueryCall = ruleFindBySpy.mock
       .calls[0]![0] as RuleQueryCall;
 
-    expect(call.query.notifyAfterMinutes).toBe(0);
     expect(call.query.ruleType).toBe(
       NotificationRuleType.ON_CALL_EXECUTED_INCIDENT,
     );
     expect(call.query.incidentSeverityId!.toString()).toBe(
       INCIDENT_SEVERITY_ID.toString(),
     );
-    /*
-     * Unlike the countBy query, the findBy query always carries BOTH severity
-     * keys; the one that does not apply is present with an undefined value.
-     */
+    // Every rule of the cell, whenever it sends: no notifyAfterMinutes condition.
     expect(Object.keys(call.query).sort()).toEqual([
-      "alertSeverityId",
       "incidentSeverityId",
       "isOptOut",
-      "notifyAfterMinutes",
       "projectId",
       "ruleType",
       "userId",
     ]);
-    expect(call.query.alertSeverityId).toBeUndefined();
+    expect(
+      (call as unknown as { select: Record<string, unknown> }).select,
+    ).toEqual({ _id: true, notifyAfterMinutes: true });
     expect(call.limit).toBe(LIMIT_PER_PROJECT);
     expect(call.props.isRoot).toBe(true);
+
+    // The rule that waits 5 minutes is the worker's, later.
+    expect(executeRuleSpy).toHaveBeenCalledTimes(1);
+    expect((executeRuleSpy.mock.calls[0]![0] as ObjectID).toString()).toBe(
+      RULE_A_ID.toString(),
+    );
+  });
+
+  test("a rule read without how long it waits is not taken for one that sends now", async () => {
+    ruleFindBySpy.mockResolvedValue([
+      {
+        id: RULE_A_ID,
+        _id: RULE_A_ID.toString(),
+      },
+    ] as never);
+
+    await callOnCreateSuccess(makeCreatedLog(INCIDENT_LOG));
+
+    expect(executeRuleSpy).not.toHaveBeenCalled();
   });
 
   test("an alert-episode log resolves alertSeverityId from the episode", async () => {
     await callOnCreateSuccess(makeCreatedLog(ALERT_EPISODE_LOG));
 
+    // One read: the episode's severity is the cell the rules are read in.
+    expect(ruleFindBySpy).toHaveBeenCalledTimes(1);
     const call: RuleQueryCall = ruleFindBySpy.mock
       .calls[0]![0] as RuleQueryCall;
 
@@ -1088,10 +1132,23 @@ describe("UserOnCallLogService.onCreateSuccess - at least one matching rule", ()
 
     await callOnCreateSuccess(created);
 
-    const call: RuleQueryCall = ruleFindBySpy.mock
-      .calls[0]![0] as RuleQueryCall;
+    /*
+     * Its rules are read as they were counted - by the episode, read last -
+     * and the immediate ones apart, as before, by the alert's severity:
+     * `alert && alert.alertSeverityId ? ... : alertEpisode ...` - alert first.
+     */
+    expect(ruleFindBySpy).toHaveBeenCalledTimes(2);
 
-    // `alert && alert.alertSeverityId ? ... : alertEpisode ...` - alert first.
+    const counted: RuleQueryCall = ruleFindBySpy.mock
+      .calls[0]![0] as RuleQueryCall;
+    expect(counted.query.alertSeverityId!.toString()).toBe(
+      EPISODE_ALERT_SEVERITY_ID.toString(),
+    );
+
+    const call: RuleQueryCall = ruleFindBySpy.mock
+      .calls[1]![0] as RuleQueryCall;
+
+    expect(call.query.notifyAfterMinutes).toBe(0);
     expect(call.query.alertSeverityId!.toString()).toBe(
       ALERT_SEVERITY_ID.toString(),
     );
@@ -1105,21 +1162,73 @@ describe("UserOnCallLogService.onCreateSuccess - at least one matching rule", ()
 
     await callOnCreateSuccess(created);
 
-    const call: RuleQueryCall = ruleFindBySpy.mock
-      .calls[0]![0] as RuleQueryCall;
+    // Counted by the episode, read last; the immediate ones by the incident.
+    expect(ruleFindBySpy).toHaveBeenCalledTimes(2);
 
+    const call: RuleQueryCall = ruleFindBySpy.mock
+      .calls[1]![0] as RuleQueryCall;
+
+    expect(call.query.notifyAfterMinutes).toBe(0);
     expect(call.query.incidentSeverityId!.toString()).toBe(
       INCIDENT_SEVERITY_ID.toString(),
     );
   });
 
+  test("an episode with no severity: its rules are read with none, as they were counted, and the immediate ones apart across every severity, as before", async () => {
+    jest.spyOn(IncidentEpisodeService, "findOneById").mockResolvedValue({
+      incidentSeverityId: null,
+    } as never);
+
+    await callOnCreateSuccess(makeCreatedLog(INCIDENT_EPISODE_LOG));
+
+    expect(ruleFindBySpy).toHaveBeenCalledTimes(2);
+
+    const counted: RuleQueryCall = ruleFindBySpy.mock
+      .calls[0]![0] as RuleQueryCall;
+    expect(counted.query.incidentSeverityId).toBeNull();
+    expect(counted.query).not.toHaveProperty("notifyAfterMinutes");
+
+    const immediate: RuleQueryCall = ruleFindBySpy.mock
+      .calls[1]![0] as RuleQueryCall;
+    expect(immediate.query.notifyAfterMinutes).toBe(0);
+    expect(immediate.query.incidentSeverityId).toBeUndefined();
+    expect(immediate.query.alertSeverityId).toBeUndefined();
+    expect(executeRuleSpy).toHaveBeenCalledTimes(1);
+  });
+
+  test("a person with more rules in the cell than one read holds has the immediate ones read apart, as before", async () => {
+    const full: Array<UserNotificationRule> = [];
+
+    for (let i: number = 0; i < LIMIT_PER_PROJECT; i++) {
+      full.push(makeRule(RULE_B_ID, 5));
+    }
+
+    ruleFindBySpy
+      .mockResolvedValueOnce(full as never)
+      .mockResolvedValueOnce([makeRule(RULE_A_ID)] as never);
+
+    await callOnCreateSuccess(makeCreatedLog(INCIDENT_LOG));
+
+    expect(ruleFindBySpy).toHaveBeenCalledTimes(2);
+    const immediate: RuleQueryCall = ruleFindBySpy.mock
+      .calls[1]![0] as RuleQueryCall;
+    expect(immediate.query.notifyAfterMinutes).toBe(0);
+    expect(immediate.query.incidentSeverityId!.toString()).toBe(
+      INCIDENT_SEVERITY_ID.toString(),
+    );
+    expect(executeRuleSpy).toHaveBeenCalledTimes(1);
+    expect((executeRuleSpy.mock.calls[0]![0] as ObjectID).toString()).toBe(
+      RULE_A_ID.toString(),
+    );
+  });
+
   test("rules exist but none are immediate: nothing is sent, yet the log still says Executing", async () => {
     /*
-     * The rule count includes DELAYED rules, so a user whose only rule is
+     * The rules read includes DELAYED rules, so a user whose only rule is
      * "call me after 5 minutes" passes the zero-rule guard, sends nothing now,
      * and is left Executing for the worker to pick up on a later tick.
      */
-    ruleFindBySpy.mockResolvedValue([] as never);
+    ruleFindBySpy.mockResolvedValue([makeRule(RULE_A_ID, 5)] as never);
 
     await callOnCreateSuccess(makeCreatedLog(INCIDENT_LOG));
 
@@ -1744,5 +1853,79 @@ describe("UserOnCallLogService.onBeforeCreate - status is always Scheduled", () 
     expect(create.data.projectId).toBe(PROJECT_ID);
     expect(create.data.userId).toBe(USER_ID);
     expect(create.data.statusMessage).toBe("set by caller");
+  });
+});
+
+/*
+ * ------------------------------------------------------------------------- *
+ * The one rules read's helpers (#12333): when the rules read are the cell
+ * the immediate ones used to be read in, and which of them send now.
+ * -------------------------------------------------------------------------
+ */
+
+describe("isSamePagingRuleCell and isImmediateRule", () => {
+  test("two severities read the same rules when each key is alike - in any case", () => {
+    expect(
+      isSamePagingRuleCell(
+        { incidentSeverityId: INCIDENT_SEVERITY_ID },
+        {
+          incidentSeverityId: new ObjectID(
+            INCIDENT_SEVERITY_ID.toString().toUpperCase(),
+          ),
+          alertSeverityId: undefined,
+        },
+      ),
+    ).toBe(true);
+    expect(
+      isSamePagingRuleCell(
+        { alertSeverityId: ALERT_SEVERITY_ID },
+        { alertSeverityId: EPISODE_ALERT_SEVERITY_ID },
+      ),
+    ).toBe(false);
+    expect(
+      isSamePagingRuleCell(
+        { incidentSeverityId: INCIDENT_SEVERITY_ID },
+        { alertSeverityId: INCIDENT_SEVERITY_ID },
+      ),
+    ).toBe(false);
+  });
+
+  test("no severity (null) is like nothing but itself - not every severity (undefined)", () => {
+    const none: ObjectID = null as unknown as ObjectID;
+
+    expect(
+      isSamePagingRuleCell(
+        { incidentSeverityId: none },
+        { incidentSeverityId: undefined },
+      ),
+    ).toBe(false);
+    expect(
+      isSamePagingRuleCell(
+        { incidentSeverityId: none },
+        { incidentSeverityId: none },
+      ),
+    ).toBe(true);
+    expect(
+      isSamePagingRuleCell(
+        { incidentSeverityId: none },
+        { incidentSeverityId: INCIDENT_SEVERITY_ID },
+      ),
+    ).toBe(false);
+  });
+
+  test("a log that names no record reads no rules: like nothing but another", () => {
+    expect(isSamePagingRuleCell(null, {})).toBe(false);
+    expect(isSamePagingRuleCell({}, null)).toBe(false);
+    expect(isSamePagingRuleCell(null, null)).toBe(true);
+  });
+
+  test("a rule sends now when it waits for nothing; one read without its wait does not", () => {
+    expect(isImmediateRule({ notifyAfterMinutes: 0 })).toBe(true);
+    expect(isImmediateRule({ notifyAfterMinutes: 5 })).toBe(false);
+    expect(isImmediateRule({ notifyAfterMinutes: undefined } as never)).toBe(
+      false,
+    );
+    expect(isImmediateRule({ notifyAfterMinutes: null } as never)).toBe(false);
+    expect(isImmediateRule({ notifyAfterMinutes: "0" } as never)).toBe(true);
   });
 });

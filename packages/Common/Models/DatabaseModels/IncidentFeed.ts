@@ -268,7 +268,6 @@ export default class IncidentFeed extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

@@ -914,6 +914,37 @@ describe("the pages' ceilings", () => {
     ).toHaveLength(Budgets.PAGES.length);
   });
 
+  test("the monitors' says beside it what loading each page but the list when it is opened took off it, its ceiling lowered with it, and home's what that cost (#12616)", () => {
+    const monitors: Page | undefined = Budgets.PAGES.find(
+      (page: Page): boolean => {
+        return (
+          page.page === "a project's monitors (/dashboard/:projectId/monitors)"
+        );
+      },
+    );
+    const note: RegExpMatchArray | null = source.match(
+      /\/\/ 2026-12-03: ([\d,]+) bytes \([\d.]+ KiB\) in [\d,]+ files, loading each page but the list when it is first opened \(#12616\): ([\d,]+) bytes and [\d,]+ files less; plain http's gzip counts [\d,]+, [\d,]+ less\. The ceiling lowered to about 2% above it\./,
+    );
+    const bytes: (written: string) => number = (written: string): number => {
+      return Number(written.replace(/,/g, ""));
+    };
+
+    expect(note).not.toBeNull();
+    // At least the 1 MB the issue asked for.
+    expect(bytes(note![2]!)).toBeGreaterThan(1024 * 1024);
+    // About 2% above what it measured, in whole KiB.
+    expect(monitors?.ceiling).toBe(
+      Math.ceil((bytes(note![1]!) * 1.02) / 1024) * 1024,
+    );
+    /*
+     * Home loads the same modules as before, but the ones it shares with
+     * the monitors' pages are split by which of them reaches each.
+     */
+    expect(source).toMatch(
+      /\/\/ 2026-12-03: [\d,]+ bytes \([\d.]+ KiB\) in [\d,]+ files, the monitors' pages loading when they are first opened \(#12616\): the same [\d,]+ modules, but the ones those pages share with it are cut into [\d,]+ more files, [\d,]+ bytes more; plain http's gzip counts [\d,]+, [\d,]+ more\. The ceiling kept, [\d.]+ KiB above it\./,
+    );
+  });
+
   test("a page its entry draws has no route, and one a route draws names it", () => {
     const routes: Record<string, string | undefined> = {};
 

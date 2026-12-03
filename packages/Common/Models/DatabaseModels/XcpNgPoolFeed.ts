@@ -236,7 +236,6 @@ export default class XcpNgPoolFeed extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

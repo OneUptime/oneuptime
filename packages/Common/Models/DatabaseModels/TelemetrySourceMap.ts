@@ -137,7 +137,6 @@ export default class TelemetrySourceMap extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

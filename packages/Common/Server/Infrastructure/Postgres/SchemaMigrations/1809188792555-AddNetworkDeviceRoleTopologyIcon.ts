@@ -14,10 +14,10 @@ import { MigrationInterface, QueryRunner } from "typeorm";
  * then gives the roles that already exist the icon their name or built-in
  * key suggests. Adding a nullable column with no default rewrites nothing.
  */
-export class AddNetworkDeviceRoleTopologyIcon1809188752555
+export class AddNetworkDeviceRoleTopologyIcon1809188792555
   implements MigrationInterface
 {
-  public name: string = "AddNetworkDeviceRoleTopologyIcon1809188752555";
+  public name: string = "AddNetworkDeviceRoleTopologyIcon1809188792555";
 
   public async up(queryRunner: QueryRunner): Promise<void> {
     await queryRunner.query(

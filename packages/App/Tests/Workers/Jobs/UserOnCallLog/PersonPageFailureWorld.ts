@@ -203,6 +203,8 @@ export default class PersonPageFailureWorld {
   }> = [];
   // The process stopped this tick: nothing it writes lands.
   public stopped: boolean = false;
+  // A log is starting (startLog): its reads are the start's, not the worker's.
+  public starting: boolean = false;
   // Each step's calls, counted.
   public calls: Map<PersonPageStep, number> = new Map();
 
@@ -347,6 +349,7 @@ export default class PersonPageFailureWorld {
    */
   public async startLog(log: UserOnCallLog): Promise<void> {
     log.status = UserNotificationExecutionStatus.Scheduled;
+    this.starting = true;
 
     try {
       await (
@@ -355,6 +358,7 @@ export default class PersonPageFailureWorld {
         }
       ).onCreateSuccess({}, Object.assign(new UserOnCallLog(), log));
     } finally {
+      this.starting = false;
       this.stopped = false;
     }
   }
@@ -704,7 +708,11 @@ export default class PersonPageFailureWorld {
   }
 
   private installRules(): void {
-    // The person's rules: the worker's read, and the start's read of its "notify at once" ones.
+    /*
+     * The person's rules: the worker's read, and the start's - every rule
+     * of the page's, of which it sends the "notify at once" ones (#12333) -
+     * or its read of only those.
+     */
     jest
       .spyOn(UserNotificationRuleService, "findBy")
       .mockImplementation((async (args: { query: Record<string, unknown> }) => {
@@ -712,7 +720,7 @@ export default class PersonPageFailureWorld {
 
         const immediateOnly: boolean = args.query["notifyAfterMinutes"] === 0;
 
-        if (!immediateOnly) {
+        if (!immediateOnly && !this.starting) {
           this.hit(PersonPageStep.ReadRules, [args]);
         }
 

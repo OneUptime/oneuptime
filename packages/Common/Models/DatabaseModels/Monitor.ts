@@ -2407,9 +2407,11 @@ export default class Monitor extends BaseModel {
    *
    * A probe is handed each monitor it claims with its steps as a probe
    * checks them: the criteria taken out (the server judges every result
-   * from Postgres; a probe never reads them) and the two flags a probe reads
-   * in their place worked out from them first - `useHeadRequest` for a
-   * Website, `checkDnssec` for DNS (ClaimedMonitor.stripCriteriaForProbe).
+   * from Postgres; a probe never reads them) and the flags a probe reads in
+   * their place worked out from them first - `useHeadRequest` for a
+   * Website, `checkDnssec` for DNS, and the retry hints for a Website or an
+   * API (`healthyErrorStatusCodes`, `retrySlowResponses`, #12305)
+   * (ClaimedMonitor.stripCriteriaForProbe).
    * The claim used to read every claimed monitor's whole steps for that, on
    * every check: the criteria with their incident and alert templates,
    * usually TOASTed, five to eight times what the probe is handed - read

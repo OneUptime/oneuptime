@@ -410,6 +410,12 @@ const SINGLE_ACTION_CONTRACTS: Array<
     "View on Dashboard",
     "incidentViewLink",
   ],
+  [
+    "InstanceCapacityWarning",
+    "healthPageLink",
+    "Inspect database health & capacity",
+    null,
+  ],
   ["MagicLink", "tokenVerifyUrl", "Sign In", "tokenVerifyUrl"],
   [
     "ManageExistingStatusPageSubscriberSubscription",
@@ -956,6 +962,7 @@ describe("the grouped probe email labels its action for the direction", () => {
 describe("optional administrator actions do not become dead controls", () => {
   test.each([
     ["ClickhouseCapacityWarning", "capacityPageLink"],
+    ["InstanceCapacityWarning", "healthPageLink"],
     ["PostgresHealthWarning", "healthPageLink"],
     ["RedisHealthWarning", "healthPageLink"],
     ["SecurityAdvisoryAffectsInstallation", "upgradeGuideLink"],

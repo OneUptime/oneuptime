@@ -243,7 +243,6 @@ export default class ServiceLevelObjectiveFeed extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

@@ -67,7 +67,6 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
 });
 
 const getCurrentProjectIdMock: MockFunction = getJestMockFunction();
-const fetchUsageMock: MockFunction = getJestMockFunction();
 
 jest.mock("../../../UI/Utils/Project", () => {
   return {
@@ -80,18 +79,6 @@ jest.mock("../../../UI/Utils/Project", () => {
   };
 });
 
-jest.mock(
-  "../../../../App/FeatureSet/Dashboard/src/Components/AI/LlmObservabilityReads",
-  () => {
-    return {
-      __esModule: true,
-      fetchLlmUsage: (...args: Array<unknown>) => {
-        return fetchUsageMock(...args);
-      },
-    };
-  },
-);
-
 import LlmCallsTable from "../../../../App/FeatureSet/Dashboard/src/Components/AI/LlmCallsTable";
 import {
   getFailedLlmCallsRoute,
@@ -99,7 +86,10 @@ import {
   LLM_CALLS_TABLE_ID,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/AI/LlmCallsRoute";
 import LlmUsageTotalsTiles, {
+  EMPTY_LLM_USAGE_TOTALS,
+  LlmUsageTotals,
   SHOW_FAILED_AI_CALLS,
+  getLlmUsageTotals,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/AI/LlmUsageTotals";
 import Span, { SpanStatus } from "../../../Models/AnalyticsModels/Span";
 import Route from "../../../Types/API/Route";
@@ -149,17 +139,21 @@ function filterStateOf(link: string): JSONObject {
   ) as JSONObject;
 }
 
-function serve(totals: Partial<LlmUsageFigures> | Error): void {
-  fetchUsageMock.mockImplementation(() => {
-    if (totals instanceof Error) {
-      return Promise.reject(totals);
-    }
+/*
+ * The totals the Usage tab's breakdown hands its tiles (#12276): its read's,
+ * or a read that failed.
+ */
+let served: LlmUsageTotals = EMPTY_LLM_USAGE_TOTALS;
 
-    return Promise.resolve({
-      ...emptyLlmUsageResponse(),
-      totals: { ...emptyLlmUsageFigures(), ...totals },
-    });
-  });
+function serve(totals: Partial<LlmUsageFigures> | Error): void {
+  served = getLlmUsageTotals(
+    totals instanceof Error
+      ? null
+      : {
+          ...emptyLlmUsageResponse(),
+          totals: { ...emptyLlmUsageFigures(), ...totals },
+        },
+  );
 }
 
 async function renderCallsTable(): Promise<void> {
@@ -189,8 +183,8 @@ function failedSpan(message: string | undefined, status: SpanStatus): Span {
 
 beforeEach(() => {
   capturedTableProps = null;
+  served = EMPTY_LLM_USAGE_TOTALS;
   getCurrentProjectIdMock.mockReset();
-  fetchUsageMock.mockReset();
   getCurrentProjectIdMock.mockReturnValue(PROJECT_ID);
 });
 
@@ -373,7 +367,9 @@ describe("Calls", () => {
 describe("LLM Usage's AI calls tile", () => {
   async function renderTiles(): Promise<void> {
     await act(async () => {
-      render(<LlmUsageTotalsTiles range={RANGE} />);
+      render(
+        <LlmUsageTotalsTiles range={RANGE} totals={served} isLoading={false} />,
+      );
     });
   }
 

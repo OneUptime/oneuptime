@@ -3442,14 +3442,19 @@ describe("the Public API page", () => {
     expect(LIMIT_MAX).toBe(10000);
     expect(page).toContain("newest first, at most 10,000 of them");
 
-    // the status page asks without them.
+    // the status page asks without them (its overview page and its read-ahead, #12396).
     expect(
       oneLine(
-        readSource("App/FeatureSet/StatusPage/src/Pages/Overview/Overview.tsx"),
+        readSource("App/FeatureSet/StatusPage/src/Utils/OverviewRead.ts"),
       ),
     ).toContain(
       "[StatusPageOverviewTimelines.PARAMETER]: StatusPageOverviewTimelines.LEAVE_OUT,",
     );
+    expect(
+      oneLine(
+        readSource("App/FeatureSet/StatusPage/src/Pages/Overview/Overview.tsx"),
+      ),
+    ).toContain("readAhead || (await readOverview(id));");
     expect(page).toContain(
       "The status page draws nothing from them and asks for the overview without them",
     );

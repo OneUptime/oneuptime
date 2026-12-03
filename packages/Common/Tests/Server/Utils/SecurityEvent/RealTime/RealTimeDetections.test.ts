@@ -1,5 +1,7 @@
 import DetectionRule from "../../../../../Models/DatabaseModels/DetectionRule";
-import Queue from "../../../../../Server/Infrastructure/Queue";
+import Queue, {
+  QueueBulkJobInput,
+} from "../../../../../Server/Infrastructure/Queue";
 import DetectionRuleService from "../../../../../Server/Services/DetectionRuleService";
 import { TelemetryServiceMetadata } from "../../../../../Server/Services/OpenTelemetryIngestService";
 import DetectionRuleEvaluator from "../../../../../Server/Utils/SecurityEvent/DetectionRuleEvaluator";
@@ -47,6 +49,7 @@ import NormalizedSecurityEvent from "../../../../../Types/SecurityEvent/Normaliz
 import OcsfSeverity from "../../../../../Types/SecurityEvent/OcsfSeverity";
 import ServiceType from "../../../../../Types/Telemetry/ServiceType";
 import { getJestSpyOn } from "../../../../Spy";
+import StoredJobsQueueInMemory from "../../../TestingUtils/StoredJobsQueueInMemory";
 import {
   afterEach,
   beforeEach,
@@ -177,7 +180,10 @@ function storedRule(id: string, sigmaRuleYaml: string): DetectionRule {
 }
 
 let findBy: Spy;
+// A handover's add, on its own.
 let addJob: Spy;
+// Every confirming job's: a write's jobs together, or a job's next.
+let addJobs: Spy;
 
 beforeEach(() => {
   RealTimeDetections.clearCache();
@@ -186,6 +192,7 @@ beforeEach(() => {
     storedRule(OTHER_RULE_ID, ROOT_SIGN_IN),
   ] as never);
   addJob = getJestSpyOn(Queue, "addJob").mockResolvedValue(undefined as never);
+  addJobs = getJestSpyOn(Queue, "addJobs").mockResolvedValue([] as never);
 });
 
 afterEach(() => {
@@ -193,9 +200,18 @@ afterEach(() => {
   RealTimeDetections.clearCache();
 });
 
+// Every confirming job queued, in order, as the queue was handed it.
+function queuedJobs(): Array<QueueBulkJobInput> {
+  return addJobs.mock.calls.flatMap(
+    (call: Array<unknown>): Array<QueueBulkJobInput> => {
+      return call[1] as Array<QueueBulkJobInput>;
+    },
+  );
+}
+
 function jobs(): Array<RealTimeJobData> {
-  return addJob.mock.calls.map((call: Array<unknown>): RealTimeJobData => {
-    return call[3] as RealTimeJobData;
+  return queuedJobs().map((job: QueueBulkJobInput): RealTimeJobData => {
+    return job.data as unknown as RealTimeJobData;
   });
 }
 
@@ -272,16 +288,16 @@ describe("RealTimeDetections.screen: a write's half", () => {
       },
     ]);
 
-    const options: { delayInMs: number; attempts: number } = addJob.mock
-      .calls[0]![4] as { delayInMs: number; attempts: number };
+    const options: { delayInMs: number; attempts: number } = queuedJobs()[0]!
+      .options as { delayInMs: number; attempts: number };
 
-    expect(addJob.mock.calls[0]![2]).toBe(REAL_TIME_DETECTION_JOB);
+    expect(queuedJobs()[0]!.jobName).toBe(REAL_TIME_DETECTION_JOB);
     expect(options).toEqual({
       delayInMs: REAL_TIME_FIRST_DELAY_MS,
       attempts: 1,
     });
     // A job id of its own: the first event, the attempt, and how far it went on.
-    expect(addJob.mock.calls[0]![1]).toBe(
+    expect(queuedJobs()[0]!.jobId).toBe(
       `real-time-detection-${String(cleared["_id"])}-1-0`,
     );
   });
@@ -343,7 +359,7 @@ describe("RealTimeDetections.screen: a write's half", () => {
         rows: [event({}), event({ principalUser: "bob" })],
       }),
     ).resolves.toBe(0);
-    expect(addJob).not.toHaveBeenCalled();
+    expect(addJobs).not.toHaveBeenCalled();
   });
 
   test("hands a rule's candidates over in jobs of at most 500 events", async () => {
@@ -362,6 +378,9 @@ describe("RealTimeDetections.screen: a write's half", () => {
     ).toEqual([REAL_TIME_EVENTS_PER_JOB, 3]);
     // Each job names the rule's events by their places in its own events.
     expect(jobs()[1]!.rules).toEqual([{ ruleId: RULE_ID, events: [0, 1, 2] }]);
+    // Both in one call to the queue, none on its own (#12586).
+    expect(addJobs).toHaveBeenCalledTimes(1);
+    expect(addJob).not.toHaveBeenCalled();
   });
 
   test("a write's chunks hold every rule's events where the write did", async () => {
@@ -441,7 +460,7 @@ describe("RealTimeDetections.screen: a write's half", () => {
     }
 
     expect(findBy).toHaveBeenCalledTimes(1);
-    expect(addJob).not.toHaveBeenCalled();
+    expect(addJobs).not.toHaveBeenCalled();
   });
 
   test("writes that arrive together read the project's rules once", async () => {
@@ -469,7 +488,7 @@ describe("RealTimeDetections.screen: a write's half", () => {
       }),
     ).resolves.toBe(0);
 
-    expect(addJob).not.toHaveBeenCalled();
+    expect(addJobs).not.toHaveBeenCalled();
     expect(String(error.mock.calls[0]![0])).toContain(
       `rule ${RULE_ID} could not be read`,
     );
@@ -553,7 +572,7 @@ detection:
       },
     ]);
     // It reads what every write before its own brought: a job of rules that count waits longer.
-    expect((addJob.mock.calls[0]![4] as { delayInMs: number }).delayInMs).toBe(
+    expect(queuedJobs()[0]!.options!.delayInMs).toBe(
       REAL_TIME_WINDOWED_FIRST_DELAY_MS,
     );
   });
@@ -633,9 +652,7 @@ detection:
       ["45454545-4545-4454-8454-454545454545", false],
     ]);
     // The rule that fires on each event is confirmed first; the job goes on for the ones that count.
-    expect((addJob.mock.calls[0]![4] as { delayInMs: number }).delayInMs).toBe(
-      REAL_TIME_FIRST_DELAY_MS,
-    );
+    expect(queuedJobs()[0]!.options!.delayInMs).toBe(REAL_TIME_FIRST_DELAY_MS);
   });
 
   test("a correlation that names the project's other rules reads them, without itself, and is screened against them", async () => {
@@ -724,7 +741,7 @@ correlation:
       }),
     ).resolves.toBe(0);
 
-    expect(addJob).not.toHaveBeenCalled();
+    expect(addJobs).not.toHaveBeenCalled();
     expect(String(error.mock.calls[0]![0])).toContain(
       `rule ${RULE_ID} could not be read`,
     );
@@ -741,7 +758,7 @@ correlation:
 
     RealTimeDetections.clearCache();
     findBy.mockResolvedValue([storedRule(RULE_ID, AUDIT_CLEARED)] as never);
-    addJob.mockRejectedValue(new Error("Redis is down") as never);
+    addJobs.mockRejectedValue(new Error("Redis is down") as never);
 
     await expect(
       RealTimeDetections.screen({
@@ -1025,7 +1042,7 @@ describe("RealTimeDetectionJob: the worker's half", () => {
       "row-1",
     ]);
     expect(evaluateRealTime).toHaveBeenCalledTimes(1);
-    expect(addJob).not.toHaveBeenCalled();
+    expect(addJobs).not.toHaveBeenCalled();
   });
 
   test("events not readable yet are waited for again, twice as long each time", async () => {
@@ -1034,9 +1051,8 @@ describe("RealTimeDetectionJob: the worker's half", () => {
     await RealTimeDetectionJob.evaluate({ ...JOB, attempt: 2 });
 
     expect(evaluateRealTime).not.toHaveBeenCalled();
-    expect(addJob).toHaveBeenCalledTimes(1);
-    expect(addJob.mock.calls[0]![3]).toEqual({ ...JOB, attempt: 3 });
-    expect((addJob.mock.calls[0]![4] as { delayInMs: number }).delayInMs).toBe(
+    expect(jobs()).toEqual([{ ...JOB, attempt: 3 }]);
+    expect(queuedJobs()[0]!.options!.delayInMs).toBe(
       REAL_TIME_FIRST_DELAY_MS * 4,
     );
   });
@@ -1051,8 +1067,8 @@ describe("RealTimeDetectionJob: the worker's half", () => {
 
     await RealTimeDetectionJob.evaluate(counting);
 
-    expect(addJob.mock.calls[0]![3]).toEqual({ ...counting, attempt: 3 });
-    expect((addJob.mock.calls[0]![4] as { delayInMs: number }).delayInMs).toBe(
+    expect(jobs()).toEqual([{ ...counting, attempt: 3 }]);
+    expect(queuedJobs()[0]!.options!.delayInMs).toBe(
       REAL_TIME_WINDOWED_FIRST_DELAY_MS * 4,
     );
     expect(
@@ -1081,7 +1097,7 @@ describe("RealTimeDetectionJob: the worker's half", () => {
     });
 
     expect(evaluateRealTime).toHaveBeenCalledTimes(1);
-    expect(addJob).not.toHaveBeenCalled();
+    expect(addJobs).not.toHaveBeenCalled();
 
     countReadable.mockResolvedValueOnce(0 as never);
     await RealTimeDetectionJob.evaluate({
@@ -1119,10 +1135,9 @@ describe("RealTimeDetectionJob: the worker's half", () => {
         return (call[0] as DetectionRule).id!.toString();
       }),
     ).toEqual([RULE_ID]);
-    expect(addJob).toHaveBeenCalledTimes(1);
+    expect(jobs()).toHaveLength(1);
 
-    const continuation: RealTimeJobData = addJob.mock
-      .calls[0]![3] as RealTimeJobData;
+    const continuation: RealTimeJobData = jobs()[0]!;
 
     expect(continuation).toEqual({
       projectId: PROJECT_ID.toString(),
@@ -1132,8 +1147,8 @@ describe("RealTimeDetectionJob: the worker's half", () => {
       arrival: ARRIVAL,
       continued: 1,
     });
-    expect(addJob.mock.calls[0]![1]).toBe("real-time-detection-row-2-1-1");
-    expect((addJob.mock.calls[0]![4] as { delayInMs: number }).delayInMs).toBe(
+    expect(queuedJobs()[0]!.jobId).toBe("real-time-detection-row-2-1-1");
+    expect(queuedJobs()[0]!.options!.delayInMs).toBe(
       REAL_TIME_WINDOWED_FIRST_DELAY_MS - REAL_TIME_FIRST_DELAY_MS,
     );
 
@@ -1214,20 +1229,19 @@ describe("RealTimeDetectionJob: the worker's half", () => {
     }
 
     // The rest goes on, a dozen windows a job, until every window is read once.
-    expect(addJob).toHaveBeenCalledTimes(2);
+    expect(jobs()).toHaveLength(2);
 
-    let continuation: RealTimeJobData = addJob.mock
-      .calls[1]![3] as RealTimeJobData;
+    let continuation: RealTimeJobData = jobs()[1]!;
 
     expect(continuation.events).toHaveLength(
       REAL_TIME_EVENTS_PER_JOB - DETECTION_MAX_WINDOWS_PER_RUN,
     );
     expect(continuation.continued).toBe(1);
 
-    // The write's job and the ones it queued: addJob's first call is the write's.
+    // The write's job and the ones it queued: the first job queued is the write's.
     let jobsRun: number = 1;
 
-    while (addJob.mock.calls.length === jobsRun + 1) {
+    while (jobs().length === jobsRun + 1) {
       const reads: number = evaluateRule.mock.calls.length;
 
       await RealTimeDetectionJob.evaluate(readRealTimeJobData(continuation)!);
@@ -1237,8 +1251,8 @@ describe("RealTimeDetectionJob: the worker's half", () => {
         DETECTION_MAX_WINDOWS_PER_RUN,
       );
 
-      if (addJob.mock.calls.length === jobsRun + 1) {
-        continuation = addJob.mock.calls[jobsRun]![3] as RealTimeJobData;
+      if (jobs().length === jobsRun + 1) {
+        continuation = jobs()[jobsRun]!;
       }
     }
 
@@ -1643,5 +1657,84 @@ describe("RealTimeDetections.screen hands the event loop back by the work done",
     });
 
     expect(handBacksAt).toEqual([]);
+  });
+});
+
+describe("the confirmations, on the queue as BullMQ keeps them (#12586)", () => {
+  let queue: StoredJobsQueueInMemory;
+
+  // Queue's own adds, on a queue that keeps its jobs by id.
+  beforeEach(() => {
+    addJob.mockRestore();
+    addJobs.mockRestore();
+    queue = new StoredJobsQueueInMemory();
+    getJestSpyOn(Queue, "getQueue").mockReturnValue(queue as never);
+    findBy.mockResolvedValue([storedRule(RULE_ID, AUDIT_CLEARED)] as never);
+  });
+
+  // A write the rule may match every event of: a job's worth and three more.
+  function writeOfTwoJobs(): Array<JSONObject> {
+    const rows: Array<JSONObject> = [];
+
+    for (let index: number = 0; index < REAL_TIME_EVENTS_PER_JOB + 3; index++) {
+      rows.push(event({ activityName: "log cleared" }));
+    }
+
+    return rows;
+  }
+
+  test("a write's jobs go in one pipeline, with no look for a stored job, and one running for the same work stops none of them", async () => {
+    const rows: Array<JSONObject> = writeOfTwoJobs();
+    const firstId: string = `real-time-detection-${String(rows[0]!["_id"])}-1-0`;
+    const secondId: string = `real-time-detection-${String(rows[REAL_TIME_EVENTS_PER_JOB]!["_id"])}-1-0`;
+
+    // The same work, already held by a worker.
+    queue.store({
+      id: firstId,
+      name: REAL_TIME_DETECTION_JOB,
+      data: { running: true },
+      state: "active",
+    });
+
+    await expect(
+      RealTimeDetections.screen({ projectId: PROJECT_ID, rows }),
+    ).resolves.toBe(2);
+
+    expect(queue.pipelines).toEqual([[firstId, secondId]]);
+    expect(queue.looks).toEqual([]);
+    expect(queue.adds).toEqual([]);
+    expect(queue.jobs.get(firstId)).toMatchObject({
+      state: "active",
+      data: { running: true },
+    });
+    expect(queue.jobs.get(secondId)!.state).toBe("delayed");
+  });
+
+  test("a job's next attempt, queued again for the same work, keeps the job stored and never throws", async () => {
+    const next: RealTimeJobData = {
+      projectId: PROJECT_ID.toString(),
+      events: [{ id: "row-1", time: "2026-10-30T09:00:01.000Z" }],
+      rules: [{ ruleId: RULE_ID, events: [0] }],
+      attempt: 2,
+    };
+
+    for (const state of ["active", "completed"] as const) {
+      queue = new StoredJobsQueueInMemory();
+      getJestSpyOn(Queue, "getQueue").mockReturnValue(queue as never);
+      queue.store({
+        id: "real-time-detection-row-1-2-0",
+        name: REAL_TIME_DETECTION_JOB,
+        data: { stored: true },
+        state,
+      });
+
+      await expect(RealTimeDetections.enqueue(next)).resolves.toBeUndefined();
+
+      expect(queue.looks).toEqual([]);
+      expect(queue.jobs.get("real-time-detection-row-1-2-0")).toMatchObject({
+        state,
+        data: { stored: true },
+      });
+    }
   });
 });

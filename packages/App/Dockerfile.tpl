@@ -219,17 +219,11 @@ ENV GIT_SHA=${GIT_SHA}
 ENV APP_VERSION=${APP_VERSION}
 LABEL org.opencontainers.image.revision="${GIT_SHA}"
 LABEL org.opencontainers.image.version="${APP_VERSION}"
-# Copy app source. --chown sets node (UID 1000) ownership at copy time so we
-# avoid a slow recursive `chown -R` over node_modules; deps stay root-owned and
-# world-readable, which the node user can still read.
+# Copy app source, the frontends' with it. --chown sets node (UID 1000)
+# ownership at copy time so we avoid a slow recursive `chown -R` over
+# node_modules; deps stay root-owned and world-readable, which the node user
+# can still read.
 COPY --chown=1000:1000 ./packages/App /usr/src/app
-# Copy frontend sources
-COPY --chown=1000:1000 ./packages/App/FeatureSet/Accounts /usr/src/app/FeatureSet/Accounts
-COPY --chown=1000:1000 ./packages/App/FeatureSet/Dashboard /usr/src/app/FeatureSet/Dashboard
-COPY --chown=1000:1000 ./packages/App/FeatureSet/AdminDashboard /usr/src/app/FeatureSet/AdminDashboard
-COPY --chown=1000:1000 ./packages/App/FeatureSet/StatusPage /usr/src/app/FeatureSet/StatusPage
-COPY --chown=1000:1000 ./packages/App/FeatureSet/PublicDashboard /usr/src/app/FeatureSet/PublicDashboard
-COPY --chown=1000:1000 ./packages/App/FeatureSet/BrowserRecorder /usr/src/app/FeatureSet/BrowserRecorder
 # Bundle frontend source. There is no ee/ in this stage, so the Dashboard and
 # Admin Dashboard bundle their Community stubs (Common/UI/esbuild-enterprise.js).
 RUN npm run build-frontends:prod
@@ -380,6 +374,15 @@ EXPOSE 3002
 # the image runs the JavaScript compiled above, and the check after the
 # prune holds it to that), the frontends their installs (their bundles are
 # built), and Common and the App their tests and the type-check's output.
+#
+# Each frontend keeps only what the App serves of it once it is built: its
+# bundle and static files (public/) and its page (views/index.ejs), the
+# paths FeatureSet/Frontend/Index.ts reads. Its sources, translations and
+# build configuration went into the bundle, and nothing reads them again:
+# 292 MiB of the image, the Dashboard's src/ with its locales nearly all of
+# it (#12137). The browser recorder keeps its bundle and the Manifest the
+# App reads it through; the React Native recorder, which the App never
+# serves, goes whole.
 # ---------------------------------------------------------------------------
 FROM enterprise-build AS enterprise-pruned
 # Compile the App's TypeScript, Common's and ee/'s to JavaScript, each file
@@ -413,7 +416,9 @@ RUN node /tmp/PruneUnreachablePackages.js \
         --package /usr/src/Common \
     && npm prune --omit=dev --offline --no-audit --no-fund \
     && node -e "for (const name of ['ts-node', 'typescript']) for (const from of ['/usr/src/app', '/usr/src/Common']) { let found = ''; try { found = require.resolve(name, { paths: [from] }); } catch {} if (found) throw new Error(found + ' is still installed, and the image runs JavaScript'); }" \
-    && rm -rf /tmp/PruneUnreachablePackages.js /usr/src/Common/Tests /usr/src/app/build /usr/src/app/Tests /usr/src/app/FeatureSet/BrowserRecorder/Tests /usr/src/app/FeatureSet/MCP/Tests /usr/src/app/FeatureSet/MobileRecorder/Tests /usr/src/app/FeatureSet/*/node_modules
+    && rm -rf /tmp/PruneUnreachablePackages.js /usr/src/Common/Tests /usr/src/app/build /usr/src/app/Tests /usr/src/app/FeatureSet/BrowserRecorder/Tests /usr/src/app/FeatureSet/MCP/Tests /usr/src/app/FeatureSet/MobileRecorder /usr/src/app/FeatureSet/*/node_modules \
+    && for frontend in Accounts Dashboard AdminDashboard StatusPage PublicDashboard; do find /usr/src/app/FeatureSet/$frontend -mindepth 1 -maxdepth 1 ! -name public ! -name views -exec rm -rf {} +; done \
+    && find /usr/src/app/FeatureSet/BrowserRecorder -mindepth 1 -maxdepth 1 ! -name public ! -name 'Manifest.*' -exec rm -rf {} +
 
 # ---------------------------------------------------------------------------
 # enterprise: the Enterprise Edition image (--target enterprise).
@@ -498,7 +503,9 @@ RUN node /tmp/PruneUnreachablePackages.js \
         --package /usr/src/Common \
     && npm prune --omit=dev --offline --no-audit --no-fund \
     && node -e "for (const name of ['ts-node', 'typescript']) for (const from of ['/usr/src/app', '/usr/src/Common']) { let found = ''; try { found = require.resolve(name, { paths: [from] }); } catch {} if (found) throw new Error(found + ' is still installed, and the image runs JavaScript'); }" \
-    && rm -rf /tmp/PruneUnreachablePackages.js /usr/src/Common/Tests /usr/src/app/build /usr/src/app/Tests /usr/src/app/FeatureSet/BrowserRecorder/Tests /usr/src/app/FeatureSet/MCP/Tests /usr/src/app/FeatureSet/MobileRecorder/Tests /usr/src/app/FeatureSet/*/node_modules
+    && rm -rf /tmp/PruneUnreachablePackages.js /usr/src/Common/Tests /usr/src/app/build /usr/src/app/Tests /usr/src/app/FeatureSet/BrowserRecorder/Tests /usr/src/app/FeatureSet/MCP/Tests /usr/src/app/FeatureSet/MobileRecorder /usr/src/app/FeatureSet/*/node_modules \
+    && for frontend in Accounts Dashboard AdminDashboard StatusPage PublicDashboard; do find /usr/src/app/FeatureSet/$frontend -mindepth 1 -maxdepth 1 ! -name public ! -name views -exec rm -rf {} +; done \
+    && find /usr/src/app/FeatureSet/BrowserRecorder -mindepth 1 -maxdepth 1 ! -name public ! -name 'Manifest.*' -exec rm -rf {} +
 
 # ---------------------------------------------------------------------------
 # community: the Community Edition image (--target community, and the default

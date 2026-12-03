@@ -14,7 +14,7 @@ Un monitor de sitio web comprueba que una página web responde. En cada comproba
 
 ## Cómo funciona
 
-En cada comprobación, una sonda solicita la URL, sigue las redirecciones y registra lo que volvió: el código de estado, el tiempo de respuesta, los encabezados y, cuando un criterio lo necesita, el cuerpo. Una solicitud que falla, agota el tiempo de espera, responde con un estado `4xx` o `5xx`, o tarda más de 10 segundos se vuelve a intentar, hasta el número de reintentos que permita. Después, OneUptime pasa el resultado por los criterios del monitor.
+En cada comprobación, una sonda solicita la URL, sigue las redirecciones y registra lo que volvió: el código de estado, el tiempo de respuesta, los encabezados y, cuando un criterio lo necesita, el cuerpo. Una solicitud que falla, agota el tiempo de espera, responde con un estado `4xx` o `5xx`, o tarda más de 10 segundos se vuelve a intentar, hasta el número de reintentos que permita. No ocurre si los criterios del monitor aceptan esa respuesta tal como es. Después, OneUptime pasa el resultado por los criterios del monitor.
 
 ```mermaid title="Una comprobación de un sitio web"
 flowchart TB
@@ -28,7 +28,7 @@ flowchart TB
     criteria -->|"2xx o 3xx"| up["Operativo"]
 ```
 
-Cuando ninguno de los criterios del monitor lee el cuerpo de la respuesta (un filtro **Cuerpo de la respuesta** o **Expresión de JavaScript**), la sonda envía una solicitud `HEAD` en lugar de un `GET`, y la repite como `GET` si el servidor rechaza `HEAD`. Los registros de acceso de su servidor pueden mostrar cualquiera de las dos.
+Cuando ninguno de los criterios del monitor lee el cuerpo de la respuesta (un filtro **Cuerpo de la respuesta** o **Expresión de JavaScript**), la sonda envía una solicitud `HEAD` en lugar de un `GET`, y la repite como `GET` si el servidor rechaza `HEAD`. Los registros de acceso de su servidor pueden mostrar cualquiera de las dos. Cuando un servidor responde a `HEAD` con `405` o `501`, ese monitor envía `GET` directamente durante la hora siguiente. Un monitor cuyos criterios solo cuentan como en línea un estado de error, como el `401` de una página tras un inicio de sesión, envía siempre `GET`.
 
 La sonda comprueba el certificado del sitio como lo hace un navegador, incluido si su emisor lo ha revocado. Un certificado revocado hace fallar la comprobación igual que uno caducado: el monitor pasa a sin conexión y la causa del fallo indica que el certificado fue revocado. **Permitir certificados autofirmados** desactiva estas comprobaciones para el nombre de host del propio monitor.
 
@@ -139,7 +139,7 @@ El certificado de cliente solo se presenta mientras la solicitud se mantiene en 
 
 **Reintentos en caso de fallo** cuenta los reintentos _después_ del primer intento, así que `0` ejecuta la comprobación una vez y `2` hasta tres veces. Si se deja en blanco, usa el valor predeterminado de la sonda: 3, a menos que `PROBE_MONITOR_RETRY_LIMIT` de la sonda indique otra cosa. La sonda espera un segundo entre intentos. Una comprobación debe caber en el 90 % del intervalo de monitoreo: cada intento recibe el **Tiempo de espera de la solicitud (segundos)** completo, o el tiempo que queda cuando es menor, y un intento fallido solo se reintenta cuando queda tiempo para otro igual de largo. Un monitor que se comprueba cada minuto, con el valor predeterminado de 60 segundos, recibe un solo intento de 54 segundos cuando nada responde.
 
-Estos fallos se reintentan: errores de conexión, tiempos de espera agotados, respuestas `4xx` y `5xx`, y respuestas más lentas que 10 segundos. Estos no, porque reintentar no los cambia: una URL no válida o bloqueada, más de 10 redirecciones y una respuesta de más de 512 KiB.
+Estos fallos se reintentan: errores de conexión, tiempos de espera agotados, respuestas `4xx` y `5xx`, y respuestas más lentas que 10 segundos. Estos no, porque reintentar no los cambia: una URL no válida o bloqueada, más de 10 redirecciones y una respuesta de más de 512 KiB. Tampoco un estado `4xx` o `5xx` que sus criterios cuentan como en línea, como el `401` de una página tras un inicio de sesión o el `404` de una dirección que debe seguir sin existir. Una respuesta más lenta que 10 segundos solo se reintenta cuando un criterio lee el tiempo de respuesta.
 
 ## Criterios de monitoreo
 

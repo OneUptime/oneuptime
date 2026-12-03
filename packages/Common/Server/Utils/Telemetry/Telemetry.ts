@@ -463,9 +463,11 @@ export default class TelemetryUtil {
     );
 
     try {
+      // Each entry carries its own jittered TTL; this one is never used.
       const changed: Array<boolean> = await GlobalCache.setStringsIfChanged(
         METRIC_TYPE_FENCE_NAMESPACE,
         entries,
+        { expiresInSeconds: METRIC_TYPE_FENCE_TTL_SECONDS },
       );
 
       for (let index: number = 0; index < candidates.length; index++) {

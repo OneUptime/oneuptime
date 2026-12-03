@@ -20,9 +20,14 @@ import {
 } from "../../Utils/StatusPageCustomizations";
 import StatusPageSubscriberUnsubscribe from "Common/Types/StatusPage/StatusPageSubscriberUnsubscribe";
 import {
-  getBootstrappedStatusPageId,
+  BootstrappedStatusPage,
+  getBootstrappedStatusPage,
   STATUS_PAGE_BOOTSTRAP_GLOBAL,
 } from "Common/Types/StatusPage/StatusPageBootstrap";
+import {
+  isOverviewAddress,
+  startOverviewReadAhead,
+} from "../../Utils/OverviewRead";
 import {
   AddressNotSetUpError,
   AddressNotSetUpFacts,
@@ -287,6 +292,21 @@ const DashboardMasterPage: FunctionComponent<ComponentProps> = (
     };
   }, [canRenderCustomizations, customCss]);
 
+  /*
+   * The page this address is, as the server that rendered the page's HTML
+   * found it a moment before (StatusPageBootstrap, #12396), and whether
+   * anyone may read it. Only at the address it was found by.
+   */
+  const getBootstrappedPage: () => BootstrappedStatusPage | null =
+    (): BootstrappedStatusPage | null => {
+      return getBootstrappedStatusPage({
+        bootstrap: (window as unknown as Record<string, unknown>)[
+          STATUS_PAGE_BOOTSTRAP_GLOBAL
+        ],
+        hostname: Navigation.getHostname().toString(),
+      });
+    };
+
   type GetIdFunction = () => Promise<ObjectID>;
 
   const getId: GetIdFunction = async (): Promise<ObjectID> => {
@@ -301,20 +321,15 @@ const DashboardMasterPage: FunctionComponent<ComponentProps> = (
     }
 
     /*
-     * The page this address is, as the server that rendered the page's HTML
-     * found it a moment before (StatusPageBootstrap, #12396): the page's
-     * settings are asked for at once, with no round trip to the API first.
-     * Only at the address it was found by; anywhere else the API is asked.
+     * The page this address is, as its HTML names it: the page's settings
+     * are asked for at once, with no round trip to the API first. Anywhere
+     * but the address it was found by, the API is asked.
      */
-    const bootstrappedId: string | null = getBootstrappedStatusPageId({
-      bootstrap: (window as unknown as Record<string, unknown>)[
-        STATUS_PAGE_BOOTSTRAP_GLOBAL
-      ],
-      hostname: Navigation.getHostname().toString(),
-    });
+    const bootstrappedPage: BootstrappedStatusPage | null =
+      getBootstrappedPage();
 
-    if (bootstrappedId) {
-      return new ObjectID(bootstrappedId);
+    if (bootstrappedPage) {
+      return new ObjectID(bootstrappedPage.statusPageId);
     }
 
     // get status page id by hostname.
@@ -354,6 +369,27 @@ const DashboardMasterPage: FunctionComponent<ComponentProps> = (
       setStatusPageId(id);
 
       StatusPageUtil.setStatusPageId(id);
+
+      /*
+       * The overview, asked for now, beside the page's settings, rather than
+       * once they have answered and the router has drawn the page
+       * (Utils/OverviewRead, #12396): where the page's HTML says anyone may
+       * read it, the page was opened at its overview, and no sign-in code
+       * waits to be exchanged first. Any other page reads it as before,
+       * once the page knows whether the visitor must sign in.
+       */
+      const bootstrappedPage: BootstrappedStatusPage | null =
+        getBootstrappedPage();
+
+      if (
+        bootstrappedPage?.isOpenToEveryone &&
+        bootstrappedPage.statusPageId === id.toString() &&
+        !props.isPreview &&
+        !loginCode &&
+        isOverviewAddress(Navigation.getCurrentRoute().toString())
+      ) {
+        startOverviewReadAhead(id);
+      }
 
       /*
        * The page's settings, read with GET (#12390). They name the page's

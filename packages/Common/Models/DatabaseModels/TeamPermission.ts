@@ -234,7 +234,6 @@ export default class TeamPermission extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     // Every permission is a team's: TeamPermissionService refuses one without.

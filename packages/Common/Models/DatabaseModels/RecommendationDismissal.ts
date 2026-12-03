@@ -147,7 +147,6 @@ export default class RecommendationDismissal extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

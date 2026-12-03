@@ -74,7 +74,10 @@ import {
   automaticResponseTrialMarkdown,
   describeSignedInUserNames,
 } from "../../../Utils/SecurityAutomaticResponse/SecurityAutomaticResponseMarkdown";
-import Queue, { QueueName } from "../../Infrastructure/Queue";
+import Queue, {
+  QueueBulkJobInput,
+  QueueName,
+} from "../../Infrastructure/Queue";
 import Semaphore, { SemaphoreMutex } from "../../Infrastructure/Semaphore";
 import QueryHelper from "../../Types/Database/QueryHelper";
 import SecurityAutomaticResponseActionService from "../../Services/SecurityAutomaticResponseActionService";
@@ -396,9 +399,10 @@ export default class SecurityAutomaticResponse {
   /*
    * As detections are recorded: each that a policy in its trial run or on
    * may act on gets a decision job. Cheap - what the policy matches, on the
-   * facts the detection was recorded with; the job reads the rest. Returns
-   * how many jobs were queued. Never throws: a detection is recorded
-   * whatever a policy makes of it.
+   * facts the detection was recorded with; the job reads the rest. The
+   * batch's jobs are queued together, once every detection is screened
+   * (enqueue). Returns how many jobs were queued. Never throws: a detection
+   * is recorded whatever a policy makes of it.
    */
   @CaptureSpan()
   public static async screen(data: {
@@ -429,7 +433,7 @@ export default class SecurityAutomaticResponse {
         return 0;
       }
 
-      let queued: number = 0;
+      const jobs: Array<SecurityAutomaticResponseJobData> = [];
 
       for (const detection of detections) {
         for (const policy of policies) {
@@ -460,18 +464,17 @@ export default class SecurityAutomaticResponse {
             continue;
           }
 
-          await this.enqueue({
+          jobs.push({
             projectId: data.projectId.toString(),
             securityAutomaticResponsePolicyId: policy.id.toString(),
             securityCaseId: detection.securityCaseId.toString(),
             securityDetectionId: detection.securityDetectionId.toString(),
             address: screened.address,
           });
-          queued++;
         }
       }
 
-      return queued;
+      return await this.enqueue(jobs);
     } catch (error) {
       logger.error(
         `SecurityAutomaticResponse: detections of project ${data.projectId.toString()} could not be screened:`,
@@ -482,23 +485,45 @@ export default class SecurityAutomaticResponse {
   }
 
   /*
-   * A decision job, at once: one per policy and address a minute, however
-   * many detections of the address arrive in it.
+   * Decision jobs, at once and together: one per policy and address a
+   * minute, however many detections of the address arrive in it - the
+   * first's. They go to the queue in one call (Queue.addJobs), which looks
+   * for no stored job: an id that is still stored - the minute's decision
+   * for the address, waiting, running, done or failed - is left to BullMQ,
+   * which keeps that job and adds nothing. So a decision that is running
+   * never stops the rest of a batch, and one that is done is not run again
+   * in its minute. Returns how many jobs it handed to the queue.
    */
   public static async enqueue(
-    job: SecurityAutomaticResponseJobData,
-  ): Promise<void> {
+    jobs: Array<SecurityAutomaticResponseJobData>,
+  ): Promise<number> {
     const minute: number = Math.floor(
       OneUptimeDate.getCurrentDate().getTime() / 60000,
     );
+    const byId: Map<string, QueueBulkJobInput> = new Map();
 
-    await Queue.addJob(
-      QueueName.Worker,
-      `security-automatic-response-${job.securityAutomaticResponsePolicyId}-${job.address}-${minute}`,
-      SECURITY_AUTOMATIC_RESPONSE_DECIDE_JOB,
-      job as unknown as JSONObject,
-      { attempts: 1 },
-    );
+    for (const job of jobs) {
+      const jobId: string = `security-automatic-response-${job.securityAutomaticResponsePolicyId}-${job.address}-${minute}`;
+
+      if (byId.has(jobId)) {
+        continue;
+      }
+
+      byId.set(jobId, {
+        jobId,
+        jobName: SECURITY_AUTOMATIC_RESPONSE_DECIDE_JOB,
+        data: job as unknown as JSONObject,
+        options: { attempts: 1 },
+      });
+    }
+
+    if (byId.size === 0) {
+      return 0;
+    }
+
+    await Queue.addJobs(QueueName.Worker, Array.from(byId.values()));
+
+    return byId.size;
   }
 
   /*

@@ -87,31 +87,66 @@ jest.mock("../../../UI/Utils/Project", () => {
 });
 
 /*
- * The totals above the table read the same route on their own
- * (LlmUsageTotals.test.tsx pins them). Stubbed here so every read this
- * suite counts is the breakdown's own.
+ * The totals above the table are the totals of the table's own read
+ * (#12276); how they are drawn, LlmUsageTotals.test.tsx pins. Stubbed here
+ * to see what the breakdown hands them.
  */
+type TilesProps = {
+  range: InBetween<Date>;
+  totals: LlmUsageTotals;
+  isLoading: boolean;
+};
+
+let tilesProps: TilesProps | null = null;
+
 jest.mock(
   "../../../../App/FeatureSet/Dashboard/src/Components/AI/LlmUsageTotals",
   () => {
     return {
+      ...(jest.requireActual(
+        "../../../../App/FeatureSet/Dashboard/src/Components/AI/LlmUsageTotals",
+      ) as Record<string, unknown>),
       __esModule: true,
-      default: () => {
+      default: (props: TilesProps) => {
+        tilesProps = props;
         return null;
       },
     };
   },
 );
 
+// The range control, stubbed so a test can pick another range.
+let pickRange: ((value: InBetween<Date> | null) => void) | null = null;
+
+jest.mock("../../../UI/Components/Date/StartAndEndDate", () => {
+  return {
+    ...(jest.requireActual(
+      "../../../UI/Components/Date/StartAndEndDate",
+    ) as Record<string, unknown>),
+    __esModule: true,
+    default: (props: {
+      onValueChanged: (value: InBetween<Date> | null) => void;
+    }) => {
+      pickRange = props.onValueChanged;
+      return null;
+    },
+  };
+});
+
 import LlmUsageBreakdown, {
   toLlmUsageState,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/AI/LlmUsageBreakdown";
+import {
+  EMPTY_LLM_USAGE_TOTALS,
+  LlmUsageTotals,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/AI/LlmUsageTotals";
 import Service from "../../../Models/DatabaseModels/Service";
 import ObjectID from "../../../Types/ObjectID";
 import InBetween from "../../../Types/BaseDatabase/InBetween";
 import {
   LLM_USAGE_HIDDEN_GROUP_KEY,
   LlmUsageDimension,
+  LlmUsageFigures,
   LlmUsageGroup,
   LlmUsageResponse,
   LlmUsageService,
@@ -189,6 +224,8 @@ async function pick(dimension: string): Promise<void> {
 }
 
 beforeEach(() => {
+  tilesProps = null;
+  pickRange = null;
   getListMock.mockReset();
   getCurrentProjectIdMock.mockReset();
   fetchUsageMock.mockReset();
@@ -989,21 +1026,301 @@ describe("LlmUsageBreakdown - degradation", () => {
   });
 });
 
+/*
+ * THE REGRESSION (#12276): the tiles above the table read the same route on
+ * their own, with no dimension - a second scan of every AI call and usage
+ * metric of the range, for totals the table's read already holds (a read's
+ * totals add up every service, whatever its rows are grouped by:
+ * LlmUsageCountingClickhouse.test.ts pins that).
+ */
+describe("LlmUsageBreakdown - the totals above the table (#12276)", () => {
+  const TOTALS: LlmUsageFigures = {
+    ...emptyLlmUsageFigures(),
+    calls: 44,
+    erroredCalls: 2,
+    inputTokens: 100,
+    outputTokens: 25,
+    totalTokens: 125,
+    costUsd: 10,
+    tokenSource: LlmUsageSource.Calls,
+    costSource: LlmUsageSource.Calls,
+  };
+
+  const NARROWER: InBetween<Date> = new InBetween<Date>(
+    new Date("2026-10-09T00:00:00.000Z"),
+    new Date("2026-10-10T00:00:00.000Z"),
+  );
+
+  const FAILED: LlmUsageTotals = { figures: null, failed: true };
+
+  interface HeldRead {
+    answer: (response: Partial<LlmUsageResponse> | Error) => Promise<void>;
+  }
+
+  // The next read, held until the test answers it.
+  function holdNextRead(): HeldRead {
+    let settle: (value: unknown) => void = () => {};
+    let fail: (reason: Error) => void = () => {};
+
+    fetchUsageMock.mockImplementationOnce((): Promise<unknown> => {
+      return new Promise<unknown>(
+        (
+          resolve: (value: unknown) => void,
+          reject: (reason: Error) => void,
+        ) => {
+          settle = resolve;
+          fail = reject;
+        },
+      );
+    });
+
+    return {
+      answer: async (
+        response: Partial<LlmUsageResponse> | Error,
+      ): Promise<void> => {
+        await act(async () => {
+          if (response instanceof Error) {
+            fail(response);
+            return;
+          }
+
+          settle({ ...emptyLlmUsageResponse(), ...response });
+        });
+      },
+    };
+  }
+
+  async function changeRange(range: InBetween<Date>): Promise<void> {
+    expect(pickRange).not.toBeNull();
+
+    await act(async () => {
+      pickRange!(range);
+    });
+  }
+
+  function readRange(call: number): InBetween<Date> {
+    return (fetchUsageMock.mock.calls[call]![0] as { range: InBetween<Date> })
+      .range;
+  }
+
+  test("the tiles show the totals of the table's own read: one read for both", async () => {
+    serve({ totals: TOTALS });
+
+    await renderBreakdown();
+
+    expect(fetchUsageMock).toHaveBeenCalledTimes(1);
+    expect(tilesProps?.totals).toEqual({ figures: TOTALS, failed: false });
+    expect(tilesProps?.isLoading).toBe(false);
+    // The range the table read, which the error rate's link opens.
+    expect(tilesProps?.range).toBe(readRange(0));
+  });
+
+  test("while the first read is out, the tiles load", async () => {
+    const read: HeldRead = holdNextRead();
+
+    await renderBreakdown();
+
+    expect(tilesProps?.isLoading).toBe(true);
+    expect(tilesProps?.totals).toEqual(EMPTY_LLM_USAGE_TOTALS);
+
+    await read.answer({ totals: TOTALS });
+
+    expect(tilesProps?.isLoading).toBe(false);
+    expect(tilesProps?.totals).toEqual({ figures: TOTALS, failed: false });
+  });
+
+  test("another dimension of the range: the tiles keep its totals while the table reads", async () => {
+    serve({ totals: TOTALS });
+
+    await renderBreakdown();
+
+    const read: HeldRead = holdNextRead();
+
+    await pick("Model");
+
+    expect(fetchUsageMock).toHaveBeenCalledTimes(2);
+    expect(
+      (fetchUsageMock.mock.calls[1]![0] as { dimension: LlmUsageDimension })
+        .dimension,
+    ).toBe(LlmUsageDimension.Model);
+    // The table loads; the tiles never blink to a skeleton and back.
+    expect(tilesProps?.isLoading).toBe(false);
+    expect(tilesProps?.totals).toEqual({ figures: TOTALS, failed: false });
+
+    await read.answer({ totals: { ...TOTALS, calls: 45 } });
+
+    expect(tilesProps?.totals.figures?.calls).toBe(45);
+    expect(tilesProps?.isLoading).toBe(false);
+  });
+
+  test("another dimension whose read fails: the table is the error state, the tiles keep the range's totals", async () => {
+    serve({ totals: TOTALS });
+
+    await renderBreakdown();
+
+    fetchUsageMock.mockRejectedValueOnce(
+      new Error("Timeout exceeded") as never,
+    );
+
+    await pick("Model");
+
+    expect(
+      screen.getByText(
+        "Usage could not be loaded for this time range. Try a narrower range or refresh the page.",
+      ),
+    ).toBeInTheDocument();
+    expect(tilesProps?.totals).toEqual({ figures: TOTALS, failed: false });
+    expect(tilesProps?.isLoading).toBe(false);
+  });
+
+  test("a read that failed: the tiles say they could not be loaded", async () => {
+    fetchUsageMock.mockRejectedValue(new Error("Timeout exceeded") as never);
+
+    await renderBreakdown();
+
+    expect(tilesProps?.totals).toEqual(FAILED);
+    expect(tilesProps?.isLoading).toBe(false);
+  });
+
+  test("a failed read, then another dimension: the tiles load again, then show its totals", async () => {
+    fetchUsageMock.mockRejectedValueOnce(
+      new Error("Timeout exceeded") as never,
+    );
+
+    await renderBreakdown();
+
+    expect(tilesProps?.totals).toEqual(FAILED);
+
+    const read: HeldRead = holdNextRead();
+
+    await pick("Model");
+
+    expect(tilesProps?.isLoading).toBe(true);
+
+    await read.answer({ totals: TOTALS });
+
+    expect(tilesProps?.totals).toEqual({ figures: TOTALS, failed: false });
+    expect(tilesProps?.isLoading).toBe(false);
+  });
+
+  test("another range: the tiles load until its read lands, never showing the old range's totals", async () => {
+    serve({ totals: TOTALS });
+
+    await renderBreakdown();
+
+    const read: HeldRead = holdNextRead();
+
+    await changeRange(NARROWER);
+
+    expect(fetchUsageMock).toHaveBeenCalledTimes(2);
+    expect(readRange(1)).toBe(NARROWER);
+    expect(tilesProps?.range).toBe(NARROWER);
+    expect(tilesProps?.isLoading).toBe(true);
+    expect(tilesProps?.totals).toEqual(EMPTY_LLM_USAGE_TOTALS);
+
+    await read.answer({ totals: { ...TOTALS, calls: 3 } });
+
+    expect(tilesProps?.isLoading).toBe(false);
+    expect(tilesProps?.totals.figures?.calls).toBe(3);
+  });
+
+  test("another range whose read fails: the tiles say so, never the old range's totals", async () => {
+    serve({ totals: TOTALS });
+
+    await renderBreakdown();
+
+    fetchUsageMock.mockRejectedValueOnce(
+      new Error("Timeout exceeded") as never,
+    );
+
+    await changeRange(NARROWER);
+
+    expect(tilesProps?.totals).toEqual(FAILED);
+    expect(tilesProps?.isLoading).toBe(false);
+  });
+
+  test("an older range's read that lands late is never shown", async () => {
+    const first: HeldRead = holdNextRead();
+
+    await renderBreakdown();
+
+    serve({ totals: { ...TOTALS, calls: 3 } });
+
+    await changeRange(NARROWER);
+    await first.answer({ totals: TOTALS });
+
+    expect(tilesProps?.range).toBe(NARROWER);
+    expect(tilesProps?.totals.figures?.calls).toBe(3);
+  });
+
+  test("no project: nothing is read, and the tiles do not load", async () => {
+    getCurrentProjectIdMock.mockReturnValue(null);
+
+    await renderBreakdown();
+
+    expect(fetchUsageMock).not.toHaveBeenCalled();
+    expect(tilesProps?.totals).toEqual(EMPTY_LLM_USAGE_TOTALS);
+    expect(tilesProps?.isLoading).toBe(false);
+  });
+});
+
 describe("toLlmUsageState", () => {
+  const RANGE: InBetween<Date> = new InBetween<Date>(
+    new Date("2026-10-03T00:00:00.000Z"),
+    new Date("2026-10-10T00:00:00.000Z"),
+  );
+
   test("the services counted, in part or in whole, from usage metrics", () => {
     expect(
-      toLlmUsageState({
-        ...emptyLlmUsageResponse(),
-        services: [
-          service({ serviceId: "a", costSource: LlmUsageSource.Metrics }),
-          service({ serviceId: "b", tokenSource: LlmUsageSource.Metrics }),
-          service({
-            serviceId: "c",
-            tokenSource: LlmUsageSource.Calls,
-            costSource: LlmUsageSource.Calls,
-          }),
-        ],
-      }).metricServiceIds,
+      toLlmUsageState(
+        {
+          ...emptyLlmUsageResponse(),
+          services: [
+            service({ serviceId: "a", costSource: LlmUsageSource.Metrics }),
+            service({ serviceId: "b", tokenSource: LlmUsageSource.Metrics }),
+            service({
+              serviceId: "c",
+              tokenSource: LlmUsageSource.Calls,
+              costSource: LlmUsageSource.Calls,
+            }),
+          ],
+        },
+        RANGE,
+      ).metricServiceIds,
     ).toEqual(["a", "b"]);
+  });
+
+  test("the read's totals, for the tiles, and the range they are of", () => {
+    const totals: LlmUsageFigures = {
+      ...emptyLlmUsageFigures(),
+      calls: 7,
+      costUsd: 2.5,
+      costSource: LlmUsageSource.Calls,
+    };
+    const state: ReturnType<typeof toLlmUsageState> = toLlmUsageState(
+      { ...emptyLlmUsageResponse(), totals },
+      RANGE,
+    );
+
+    expect(state.totals).toEqual({ figures: totals, failed: false });
+    expect(state.totalCost).toBe(2.5);
+    expect(state.totalsRangeKey).toBe(
+      toLlmUsageState(
+        emptyLlmUsageResponse(),
+        new InBetween<Date>(
+          new Date("2026-10-03T00:00:00.000Z"),
+          new Date("2026-10-10T00:00:00.000Z"),
+        ),
+      ).totalsRangeKey,
+    );
+    expect(state.totalsRangeKey).not.toBe(
+      toLlmUsageState(
+        emptyLlmUsageResponse(),
+        new InBetween<Date>(
+          new Date("2026-10-03T00:00:00.000Z"),
+          new Date("2026-10-10T00:00:01.000Z"),
+        ),
+      ).totalsRangeKey,
+    );
   });
 });

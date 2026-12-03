@@ -11,6 +11,10 @@ import ClickhouseDatabase, {
   ClickhouseClient,
 } from "Common/Server/Infrastructure/ClickhouseDatabase";
 import AnalyticsDatabaseService from "Common/Server/Services/AnalyticsDatabaseService";
+import {
+  getContentEncoding,
+  readInsertBodyCompression,
+} from "Common/Server/Utils/AnalyticsDatabase/InsertBodyCompression";
 import { Statement } from "Common/Server/Utils/AnalyticsDatabase/Statement";
 import StatementGenerator from "Common/Server/Utils/AnalyticsDatabase/StatementGenerator";
 import Route from "Common/Types/API/Route";
@@ -58,7 +62,10 @@ import {
  *   - a Nullable column with a DEFAULT, where a null would be stored as
  *     NULL. Rows that leave it out go as JSONEachRow, and keep the DEFAULT;
  *   - keys the table does not have, which ClickHouse skips either way;
- *   - CLICKHOUSE_INSERT_JSON_COMPACT=false, which sends JSONEachRow.
+ *   - CLICKHOUSE_INSERT_JSON_COMPACT=false, which sends JSONEachRow;
+ *   - each way the body can be compressed (#12228): zstd, the default,
+ *     which every other insert here uses; gzip at level 1; and none, as
+ *     the compose files send it.
  *
  * Opt in locally by pointing TEST_CLICKHOUSE_URL at a disposable server:
  *
@@ -265,6 +272,24 @@ function insertFormats(spy: ExecSpy): Array<string> {
 }
 
 /*
+ * The client insertJsonRows sends its body through: the pool's insert body
+ * client for the compression this environment asks for (#12228).
+ */
+function insertBodyClientOf(connection: Connection): ClickhouseClient {
+  const client: ClickhouseClient | null =
+    connection.clickhouse.getInsertBodyClient(
+      connection.client,
+      getContentEncoding(readInsertBodyCompression()),
+    );
+
+  if (!client) {
+    throw new Error("The pool gave no insert body client for its own client");
+  }
+
+  return client;
+}
+
+/*
  * The rows through insertJsonRows into `table`, and through client.insert()
  * as JSONEachRow into its twin, `${table}_byClient`, both waiting for the
  * flush so a refused row fails here. Returns the formats insertJsonRows
@@ -276,7 +301,7 @@ async function insertBothWays(data: {
   table: string;
   rows: Array<JSONObject>;
 }): Promise<Array<string>> {
-  const spy: ExecSpy = jest.spyOn(data.connection.client, "exec");
+  const spy: ExecSpy = jest.spyOn(insertBodyClientOf(data.connection), "exec");
   let formats: Array<string>;
 
   try {
@@ -602,6 +627,178 @@ integration(
         }),
       ).toEqual(["JSONEachRow"]);
       await expectStoredAlike(connection, table, rows.length);
+    });
+  },
+);
+
+/*
+ * The same rows, whichever way insertJsonRows compresses the body (#12228):
+ * zstd, the default (every insert above goes so); gzip at level 1; none,
+ * through a client that leaves the body as it is; and none again where
+ * request compression is off, as the compose files have it. Each goes
+ * through the pool's insert body client for its encoding. A body ClickHouse
+ * could not read - compressed one way and named another, or named zstd and
+ * sent as it is - fails the insert, and ClickHouse stores what client.insert()
+ * stored.
+ */
+const CODECS: Array<{
+  name: string;
+  env: Record<string, string>;
+  encoding: string | null;
+}> = [
+  { name: "zstd", env: {}, encoding: "zstd" },
+  {
+    name: "gzip",
+    env: { CLICKHOUSE_INSERT_COMPRESSION: "gzip" },
+    encoding: "gzip",
+  },
+  {
+    name: "none",
+    env: { CLICKHOUSE_INSERT_COMPRESSION: "none" },
+    encoding: null,
+  },
+  {
+    name: "request compression off",
+    env: { CLICKHOUSE_COMPRESSION_REQUEST: "false" },
+    encoding: null,
+  },
+];
+
+const COMPRESSION_VARIABLES: Array<string> = [
+  "CLICKHOUSE_INSERT_COMPRESSION",
+  "CLICKHOUSE_COMPRESSION_REQUEST",
+];
+
+integration(
+  "insertJsonRows stores the same rows whichever way it compresses the body",
+  () => {
+    const codecDatabase: string = `${database}_codecs`;
+    let connection: Connection;
+
+    const saved: Record<string, string | undefined> = {};
+
+    function useEnvironment(env: Record<string, string>): void {
+      for (const key of COMPRESSION_VARIABLES) {
+        delete process.env[key];
+      }
+      Object.assign(process.env, env);
+    }
+
+    beforeAll(async (): Promise<void> => {
+      for (const key of COMPRESSION_VARIABLES) {
+        saved[key] = process.env[key];
+      }
+      connection = await connect(codecDatabase);
+    });
+
+    afterEach(() => {
+      for (const key of COMPRESSION_VARIABLES) {
+        if (saved[key] === undefined) {
+          delete process.env[key];
+        } else {
+          process.env[key] = saved[key];
+        }
+      }
+    });
+
+    afterAll(async (): Promise<void> => {
+      if (connection) {
+        await connection.client.command({
+          query: `DROP DATABASE IF EXISTS ${codecDatabase}`,
+        });
+        await connection.clickhouse.disconnect();
+      }
+    });
+
+    test.each(
+      CODECS.map((codec: (typeof CODECS)[number]) => {
+        return [codec.name, codec] as [string, (typeof CODECS)[number]];
+      }),
+    )(
+      "%s: the rows ingest builds, as an async insert and as a synchronous one",
+      async (name: string, codec: (typeof CODECS)[number]): Promise<void> => {
+        useEnvironment(codec.env);
+
+        expect(getContentEncoding(readInsertBodyCompression())).toBe(
+          codec.encoding,
+        );
+
+        const table: string = `SpanItemV3_${name.replace(/\W+/g, "_")}`;
+        await createTable(connection, Span, table);
+        await createTable(connection, Span, `${table}_byClient`);
+
+        const service: AnalyticsDatabaseService<AnalyticsBaseModel> =
+          serviceFor(connection, Span);
+        (service.model as unknown as { tableName: string }).tableName = table;
+
+        /*
+         * One of each _id: the rows go in two inserts here, and what each
+         * table holds is read back by _id, so rows sharing one (the golden
+         * files' scrubbed twins) could come back in either order.
+         */
+        const seen: Set<string> = new Set();
+        const rows: Array<JSONObject> = goldenRows()
+          .get("SpanItemV3")!
+          .filter((row: JSONObject): boolean => {
+            const id: string = String(row["_id"]);
+            if (seen.has(id)) {
+              return false;
+            }
+            seen.add(id);
+            return true;
+          });
+        const half: number = Math.floor(rows.length / 2);
+
+        expect(half).toBeGreaterThan(5);
+
+        // Async, as the fan-in writer sends it: through this encoding's client.
+        expect(
+          await insertBothWays({
+            connection: connection,
+            service: service,
+            table: table,
+            rows: rows.slice(0, half),
+          }),
+        ).toEqual([COMPACT]);
+
+        // Synchronous, as an insert with a dedup token goes.
+        const exec: ExecSpy = jest.spyOn(
+          insertBodyClientOf(connection),
+          "exec",
+        );
+
+        try {
+          await service.insertJsonRows(rows.slice(half), {
+            dedupToken: `codec-${name}`,
+          });
+          expect(insertFormats(exec)).toEqual([COMPACT]);
+        } finally {
+          exec.mockRestore();
+        }
+
+        await connection.client.insert({
+          table: `${table}_byClient`,
+          values: rows.slice(half),
+          format: "JSONEachRow",
+        });
+
+        await expectStoredAlike(connection, table, rows.length);
+      },
+    );
+
+    test("each encoding has its own client, and none of them is the pool's own, which gzips", () => {
+      const own: ClickhouseClient = connection.client;
+      const clients: Array<ClickhouseClient | null> = [
+        connection.clickhouse.getInsertBodyClient(own, "zstd"),
+        connection.clickhouse.getInsertBodyClient(own, "gzip"),
+        connection.clickhouse.getInsertBodyClient(own, null),
+      ];
+
+      for (const client of clients) {
+        expect(client).toBeTruthy();
+        expect(client).not.toBe(own);
+      }
+      expect(new Set(clients).size).toBe(3);
     });
   },
 );

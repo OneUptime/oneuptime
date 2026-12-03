@@ -14,7 +14,7 @@ En API-monitor anropar en HTTP-slutpunkt enligt ett schema, med den metod, de hu
 
 ## Så fungerar det
 
-Vid varje kontroll skickar en sond begäran, följer omdirigeringar och registrerar statuskoden, svarstiden, huvudena och kroppen. En begäran som misslyckas, når tidsgränsen, svarar med status `4xx` eller `5xx` eller tar längre än 10 sekunder görs om, upp till det antal återförsök du tillåter. Sedan kör OneUptime resultatet genom monitorns kriterier.
+Vid varje kontroll skickar en sond begäran, följer omdirigeringar och registrerar statuskoden, svarstiden, huvudena och kroppen. En begäran som misslyckas, når tidsgränsen, svarar med status `4xx` eller `5xx` eller tar längre än 10 sekunder görs om, upp till det antal återförsök du tillåter. Det sker inte när monitorns kriterier godtar svaret som det är. Sedan kör OneUptime resultatet genom monitorns kriterier.
 
 ```mermaid title="En kontroll av ett API"
 sequenceDiagram
@@ -98,7 +98,7 @@ Använd `{{random}}` på samma sätt: `https://api.example.com/health?nocache={{
 
 ### API-begärantyp
 
-HTTP-metoden som skickas. **GET** är standard; de andra är **POST**, **PUT**, **PATCH**, **DELETE** och **HEAD**. Om en begäran **HEAD** får svar med status `4xx` eller `5xx` upprepar sonden den som `GET`.
+HTTP-metoden som skickas. **GET** är standard; de andra är **POST**, **PUT**, **PATCH**, **DELETE** och **HEAD**. Om en begäran **HEAD** får svar med status `4xx` eller `5xx` upprepar sonden den som `GET`. När en server har svarat `HEAD` med `405` eller `501` skickar den monitorn `GET` direkt under den närmaste timmen.
 
 ### Fler fält
 
@@ -152,7 +152,7 @@ Klientcertifikatet visas bara upp så länge begäran stannar på URL:ens urspru
 
 **Återförsök vid misslyckande** räknar återförsök _efter_ det första försöket, så `0` kör kontrollen en gång och `2` upp till tre gånger. Lämnas fältet tomt används sondens standard: 3, om inte sondens `PROBE_MONITOR_RETRY_LIMIT` säger något annat. Sonden väntar en sekund mellan försöken. En kontroll måste rymmas i 90 % av övervakningsintervallet: varje försök får hela **Begärandetimeout (sekunder)**, eller den tid som är kvar när den är kortare, och ett misslyckat försök görs om bara när det finns tid kvar för ett lika långt. En monitor som kontrolleras varje minut får med standardvärdet 60 sekunder ett enda försök på 54 sekunder när ingenting svarar.
 
-Dessa fel görs om: anslutningsfel, tidsgränser, svar `4xx` och `5xx` och svar som är långsammare än 10 sekunder. Dessa görs inte om, eftersom ett nytt försök inte kan ändra dem: en ogiltig eller blockerad URL, fler än 10 omdirigeringar och ett svar större än 512 KiB.
+Dessa fel görs om: anslutningsfel, tidsgränser, svar `4xx` och `5xx` och svar som är långsammare än 10 sekunder. Dessa görs inte om, eftersom ett nytt försök inte kan ändra dem: en ogiltig eller blockerad URL, fler än 10 omdirigeringar och ett svar större än 512 KiB. Det görs inte heller för en status `4xx` eller `5xx` som dina kriterier räknar som online, som `401` från en sida bakom en inloggning eller `404` från en adress som ska förbli borta. Ett svar som är långsammare än 10 sekunder görs om bara när ett kriterium läser svarstiden.
 
 ## Övervakningskriterier
 

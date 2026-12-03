@@ -306,7 +306,6 @@ export default class DockerSwarmClusterOwnerUser extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

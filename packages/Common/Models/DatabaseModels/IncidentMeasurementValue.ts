@@ -177,7 +177,6 @@ export default class IncidentMeasurementValue extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

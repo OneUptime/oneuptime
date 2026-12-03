@@ -468,7 +468,6 @@ export default class Incident extends BaseModel {
   })
   public firstPagedAt?: Date = undefined;
 
-  @Index()
   @ColumnAccessControl({
     create: [],
     read: [

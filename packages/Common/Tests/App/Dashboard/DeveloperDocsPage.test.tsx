@@ -1250,9 +1250,16 @@ describe("a table two products show", () => {
 
     expect(routes.length).toBeGreaterThan(0);
     for (const route of routes) {
-      const page: React.ReactElement = (
+      const element: React.ReactElement = (
         route.props as { element: React.ReactElement }
       ).element;
+
+      // The page loads when it is opened, under a boundary of its own (#12616).
+      expect(element.type).toBe(React.Suspense);
+
+      const page: React.ReactElement = (
+        element.props as { children: React.ReactElement }
+      ).children;
       const pageProps: {
         listQuery: JSONObject;
         resource: DeveloperDocsResource;

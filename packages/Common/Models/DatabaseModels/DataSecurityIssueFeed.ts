@@ -215,7 +215,6 @@ export default class DataSecurityIssueFeed extends BaseModel {
   public dataSecurityIssue?: DataSecurityIssue = undefined;
 
   @ColumnAccessControl(columnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

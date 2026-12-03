@@ -150,7 +150,6 @@ export default class ScheduledMaintenanceState extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

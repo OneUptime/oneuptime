@@ -135,7 +135,6 @@ export default class NetworkSiteType extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

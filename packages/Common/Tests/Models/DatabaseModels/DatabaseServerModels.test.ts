@@ -850,17 +850,27 @@ describe("Databases (DatabaseServer) models", () => {
       expect(engine?.unique).not.toBe(true);
     });
 
-    test("indexes projectId, databaseIdentifier and kubernetesClusterId on their own", () => {
-      for (const column of [
-        "projectId",
-        "databaseIdentifier",
-        "kubernetesClusterId",
-      ]) {
+    test("indexes databaseIdentifier and kubernetesClusterId on their own, and projectId first of its unique key", () => {
+      for (const column of ["databaseIdentifier", "kubernetesClusterId"]) {
         expect({
           column,
           indexed: Boolean(propertyIndex(DatabaseServer, column)),
         }).toEqual({ column, indexed: true });
       }
+
+      /*
+       * A project's servers, and the delete of a project, are read by
+       * ("projectId", "databaseIdentifier"), which leads with the project:
+       * ("projectId") alone repeated it and went (#12209).
+       */
+      const key: IndexMetadataArgs | undefined = indexOnColumns(
+        DatabaseServer,
+        ["projectId", "databaseIdentifier"],
+      );
+
+      expect(key?.columns).toEqual(["projectId", "databaseIdentifier"]);
+      expect(key?.where).toBeUndefined();
+      expect(propertyIndex(DatabaseServer, "projectId")).toBeUndefined();
     });
 
     test("carries every column of the SPEC schema", () => {

@@ -190,7 +190,6 @@ export default class OpenStackProjectNoticeDelivery extends BaseModel {
     read: readPermissions,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -367,7 +366,6 @@ export default class OpenStackProjectNoticeDelivery extends BaseModel {
     read: readPermissions,
     update: [],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,

@@ -81,6 +81,7 @@ import Includes from "../../../Types/BaseDatabase/Includes";
 import Search from "../../../Types/BaseDatabase/Search";
 import StartsWith from "../../../Types/BaseDatabase/StartsWith";
 import EndsWith from "../../../Types/BaseDatabase/EndsWith";
+import Wildcard from "../../../Types/BaseDatabase/Wildcard";
 import { LIMIT_PER_PROJECT } from "../../../Types/Database/LimitMax";
 import MetricsAggregationType from "../../../Types/Metrics/MetricsAggregationType";
 import ObjectID from "../../../Types/ObjectID";
@@ -374,5 +375,167 @@ describe("an entity's Metrics tab reads its rows' sparklines together (#12432)",
     expect(request.query).not.toHaveProperty("entityKeys");
     expect(request.query).not.toHaveProperty("entityScope");
     expect(request.query).not.toHaveProperty("attributes");
+  });
+});
+
+/*
+ * #12599: THE PROJECT-WIDE LIST'S SPARKLINES READ THE FILTERS ITS NAMES WERE
+ * MATCHED ON.
+ *
+ * The list matches its names on the reader's filters as they are
+ * (MetricsViewer's name match). Its rows' sparklines were read through
+ * sanitizeAttributeFilters, which tidies the chart's filter form, unless the
+ * list was pinned to an entity: two operators on one key (`@k:a* @k:*b`, an
+ * array) and a value typed as `""` were dropped, so a row listed for the pods
+ * matching both globs drew its name's series across the whole project. Every
+ * list now sends the reader's filters as they are, on every request.
+ */
+describe("every list reads its rows' sparklines under the filters its names were matched on (#12599)", () => {
+  // `@k8s.pod.name:web-* @k8s.pod.name:*-eu`, as the search bar parses it.
+  const BOTH_GLOBS: Record<string, unknown> = {
+    "k8s.pod.name": [new Wildcard(["web-*"]), new Wildcard(["*-eu"])],
+  };
+
+  // `@deployment.environment:""`, as the search bar parses it.
+  const TYPED_EMPTY: Record<string, unknown> = {
+    "deployment.environment": "",
+  };
+
+  const READER_FILTERS: Record<string, unknown> = {
+    ...BOTH_GLOBS,
+    ...TYPED_EMPTY,
+    "process.owner": new Search("svc"),
+    "service.version": "1.4.2",
+  };
+
+  function readProjectWide(
+    filters: Record<string, unknown>,
+    names: Array<string> = PAGE_OF_NAMES.slice(0, 3),
+  ): Promise<Map<string, AggregatedResult>> {
+    return MetricUtil.fetchSparklineAggregates({
+      metricNames: names,
+      attributes: filters as Dictionary<DictionaryEntryValue>,
+      startAndEndDate: nextWindow(),
+    });
+  }
+
+  test("two operators on one key go on the request, both, where they were dropped", async () => {
+    await readProjectWide(BOTH_GLOBS);
+
+    expect(aggregateMock).toHaveBeenCalledTimes(1);
+    const request: SentAggregate = sent()[0]!;
+    expect(request.query["attributes"]).toStrictEqual({
+      "k8s.pod.name": [new Wildcard(["web-*"]), new Wildcard(["*-eu"])],
+    });
+    // Still the project-wide list: no entity on the request.
+    expect(request.query).not.toHaveProperty("entityKeys");
+    expect(request.query).not.toHaveProperty("entityScope");
+  });
+
+  test("a value typed as empty goes on the request as it is, where it was dropped", async () => {
+    await readProjectWide(TYPED_EMPTY);
+
+    const request: SentAggregate = sent()[0]!;
+    expect(request.query["attributes"]).toStrictEqual({
+      "deployment.environment": "",
+    });
+  });
+
+  test("the reader's filters go whole, beside one another", async () => {
+    await readProjectWide(READER_FILTERS);
+
+    expect(sent()[0]!.query["attributes"]).toStrictEqual(READER_FILTERS);
+  });
+
+  test("a pinned list and the project-wide list send the reader's filters alike", async () => {
+    await readProjectWide(READER_FILTERS);
+    await MetricUtil.fetchSparklineAggregates({
+      metricNames: PAGE_OF_NAMES.slice(0, 3),
+      attributes: READER_FILTERS as Dictionary<DictionaryEntryValue>,
+      startAndEndDate: nextWindow(),
+      entityScope: HOST_SCOPE,
+    });
+
+    expect(aggregateMock).toHaveBeenCalledTimes(2);
+    const [projectWide, pinned] = sent() as [SentAggregate, SentAggregate];
+    expect(projectWide.query["attributes"]).toStrictEqual(
+      pinned.query["attributes"],
+    );
+    expect(pinned.query["entityScope"]).toEqual(HOST_SCOPE);
+  });
+
+  test("every request of the page carries them: one an aggregation, and a lone row's", async () => {
+    const summed: Array<string> = PAGE_OF_NAMES.slice(0, 1);
+
+    await MetricUtil.fetchSparklineAggregates({
+      metricNames: PAGE_OF_NAMES,
+      attributes: READER_FILTERS as Dictionary<DictionaryEntryValue>,
+      startAndEndDate: nextWindow(),
+      getAggregationType: (name: string): MetricsAggregationType => {
+        return summed.includes(name)
+          ? MetricsAggregationType.Sum
+          : MetricsAggregationType.Avg;
+      },
+    });
+
+    // The lone summed row is read by its name; the other 49 together.
+    expect(aggregateMock).toHaveBeenCalledTimes(2);
+    const byAggregation: Map<MetricsAggregationType, SentAggregate> = new Map(
+      sent().map((request: SentAggregate) => {
+        return [request.aggregationType, request];
+      }),
+    );
+    expect(byAggregation.get(MetricsAggregationType.Sum)!.query["name"]).toBe(
+      summed[0],
+    );
+    expect(namesOf(byAggregation.get(MetricsAggregationType.Avg)!)).toEqual(
+      PAGE_OF_NAMES.slice(1),
+    );
+    for (const request of sent()) {
+      expect(request.query["attributes"]).toStrictEqual(READER_FILTERS);
+    }
+  });
+
+  test("with no filters, none go on the request, pinned or not", async () => {
+    await readProjectWide({});
+    await MetricUtil.fetchSparklineAggregates({
+      metricNames: PAGE_OF_NAMES.slice(0, 3),
+      attributes: {},
+      startAndEndDate: nextWindow(),
+      entityScope: HOST_SCOPE,
+    });
+
+    expect(aggregateMock).toHaveBeenCalledTimes(2);
+    for (const request of sent()) {
+      expect(request.query).not.toHaveProperty("attributes");
+    }
+  });
+
+  test("the cache tells two filters on one key apart: each is read once", async () => {
+    const window: InBetween<Date> = nextWindow();
+    const read: (filters: Record<string, unknown>) => Promise<unknown> = (
+      filters: Record<string, unknown>,
+    ): Promise<unknown> => {
+      return MetricUtil.fetchSparklineAggregates({
+        metricNames: PAGE_OF_NAMES.slice(0, 3),
+        attributes: filters as Dictionary<DictionaryEntryValue>,
+        startAndEndDate: window,
+      });
+    };
+
+    await read(BOTH_GLOBS);
+    // The same filters drawn again: from the cache.
+    await read({
+      "k8s.pod.name": [new Wildcard(["web-*"]), new Wildcard(["*-eu"])],
+    });
+    expect(aggregateMock).toHaveBeenCalledTimes(1);
+
+    // The globs swapped round to a prefix the other way: its own read.
+    await read({
+      "k8s.pod.name": [new Wildcard(["*-web"]), new Wildcard(["eu-*"])],
+    });
+    // One glob of the two: its own read.
+    await read({ "k8s.pod.name": new Wildcard(["web-*"]) });
+    expect(aggregateMock).toHaveBeenCalledTimes(3);
   });
 });

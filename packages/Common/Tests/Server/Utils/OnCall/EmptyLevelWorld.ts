@@ -1,4 +1,5 @@
 import { jest } from "@jest/globals";
+import { FindOperator } from "typeorm";
 import OnCallDutyPolicyEscalationRule from "../../../../Models/DatabaseModels/OnCallDutyPolicyEscalationRule";
 import OnCallDutyPolicyExecutionLog from "../../../../Models/DatabaseModels/OnCallDutyPolicyExecutionLog";
 import OnCallDutyPolicyExecutionLogTimeline from "../../../../Models/DatabaseModels/OnCallDutyPolicyExecutionLogTimeline";
@@ -172,24 +173,44 @@ export default class EmptyLevelWorld extends PassOnWorld {
       }) as never);
   }
 
-  // Away with nobody named to cover: a user override that skips them.
+  /*
+   * Away with nobody named to cover: a user override that skips them. Read
+   * for one person, or for everybody a level names at once (#12333).
+   */
   private installAway(): void {
     jest
       .spyOn(OnCallDutyPolicyUserOverrideService, "findBy")
       .mockImplementation((async (data: { query: Record<string, unknown> }) => {
-        const userId: string = String(data.query["overrideUserId"] || "");
-        const until: Date | undefined = this.away[userId];
+        const condition: unknown = data.query["overrideUserId"];
+        const userIds: Array<string> =
+          condition instanceof FindOperator
+            ? Object.values(
+                (condition.objectLiteralParameters as Record<
+                  string,
+                  unknown
+                >) || {},
+              ).flatMap((value: unknown): Array<string> => {
+                return Array.isArray(value) ? value.map(String) : [];
+              })
+            : [String(condition || "")];
 
-        if (!until) {
-          return [];
-        }
+        return userIds.flatMap(
+          (userId: string): Array<OnCallDutyPolicyUserOverride> => {
+            const until: Date | undefined = this.away[userId];
 
-        const override: OnCallDutyPolicyUserOverride =
-          new OnCallDutyPolicyUserOverride();
-        override.startsAt = new Date(this.clock.getTime() - 60 * 60 * 1000);
-        override.endsAt = until;
+            if (!until) {
+              return [];
+            }
 
-        return [override];
+            const override: OnCallDutyPolicyUserOverride =
+              new OnCallDutyPolicyUserOverride();
+            override.overrideUserId = new ObjectID(userId);
+            override.startsAt = new Date(this.clock.getTime() - 60 * 60 * 1000);
+            override.endsAt = until;
+
+            return [override];
+          },
+        );
       }) as never);
   }
 

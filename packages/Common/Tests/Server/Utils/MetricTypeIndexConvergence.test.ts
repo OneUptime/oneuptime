@@ -124,6 +124,7 @@ beforeEach(() => {
       async (
         namespace: string,
         entries: Array<{ key: string; value: string }>,
+        options: { expiresInSeconds: number },
       ) => {
         if (entries.length === 1) {
           const only: { key: string; value: string } = entries[0]!;
@@ -132,6 +133,7 @@ beforeEach(() => {
               namespace,
               only.key,
               only.value,
+              options,
             ),
           ];
         }

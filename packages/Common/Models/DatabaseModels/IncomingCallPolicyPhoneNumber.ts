@@ -127,7 +127,6 @@ export default class IncomingCallPolicyPhoneNumber extends BaseModel {
   public incomingCallPolicy?: IncomingCallPolicy = undefined;
 
   @ColumnAccessControl({ create: [], read: readPermissions, update: [] })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

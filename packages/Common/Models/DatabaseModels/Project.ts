@@ -204,7 +204,6 @@ export default class Project extends TenantModel {
   })
   public name?: string = undefined;
 
-  @Index()
   @ColumnAccessControl({
     create: [Permission.User],
     read: [

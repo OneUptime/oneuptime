@@ -152,7 +152,6 @@ export default class SecurityPlaybook extends BaseModel {
     read: readPermissions,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

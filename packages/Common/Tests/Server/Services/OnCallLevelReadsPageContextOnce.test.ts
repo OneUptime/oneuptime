@@ -23,6 +23,7 @@ import OnCallDutyPolicyEscalationRuleTeamService from "../../../Server/Services/
 import OnCallDutyPolicyEscalationRuleUserService from "../../../Server/Services/OnCallDutyPolicyEscalationRuleUserService";
 import OnCallDutyPolicyExecutionLogService from "../../../Server/Services/OnCallDutyPolicyExecutionLogService";
 import OnCallDutyPolicyExecutionLogTimelineService from "../../../Server/Services/OnCallDutyPolicyExecutionLogTimelineService";
+import OnCallDutyPolicyUserOverrideService from "../../../Server/Services/OnCallDutyPolicyUserOverrideService";
 import ProjectCallSMSConfigService from "../../../Server/Services/ProjectCallSMSConfigService";
 import ShortLinkService from "../../../Server/Services/ShortLinkService";
 import SmsService from "../../../Server/Services/SmsService";
@@ -30,6 +31,7 @@ import UserNotificationRuleService from "../../../Server/Services/UserNotificati
 import UserOnCallLogService from "../../../Server/Services/UserOnCallLogService";
 import UserOnCallLogTimelineService from "../../../Server/Services/UserOnCallLogTimelineService";
 import UserService from "../../../Server/Services/UserService";
+import WorkspaceNotificationRuleService from "../../../Server/Services/WorkspaceNotificationRuleService";
 import LinkedAffectedResources from "../../../Server/Utils/AffectedResources/LinkedAffectedResources";
 import logger from "../../../Server/Utils/Logger";
 import OnCallPageLinkToken from "../../../Server/Utils/OnCall/OnCallPageLinkToken";
@@ -46,6 +48,8 @@ import Phone from "../../../Types/Phone";
 import PositiveNumber from "../../../Types/PositiveNumber";
 import SMS from "../../../Types/SMS/SMS";
 import UserNotificationEventType from "../../../Types/UserNotification/UserNotificationEventType";
+import NotificationRuleEventType from "../../../Types/Workspace/NotificationRules/EventType";
+import WorkspaceType from "../../../Types/Workspace/WorkspaceType";
 import { TwilioMessageKind } from "../../../Utils/Project/TwilioAccount";
 import {
   afterEach,
@@ -70,6 +74,14 @@ import type { SpyInstance } from "jest-mock";
  * its people in one pass that shares its reads (SharedReads): each is read
  * once, the Twilio settings only for a rule that texts or calls, and each
  * person's language once for all of their rules.
+ *
+ * So are the level's own reads (the second part of #12333): the user
+ * overrides of everybody it names, once for all of them where each person
+ * was a query of their own; its run, once for the merge of its pages
+ * (OnCallPageMerge) and every message; each person's rules, once for
+ * whether they have any and which send now, where a count and a second
+ * read were two; and the project's rules for the record's channels, once
+ * for everybody the level invites to them.
  *
  * The paging is real - the level (startRuleExecution), each person's page
  * (startUserNotificationRulesExecution), its start (UserOnCallLogService
@@ -208,12 +220,35 @@ type RunRead = { select?: Record<string, unknown> | undefined };
 
 /*
  * Whether a read of the run is one its pages' messages make (readRunOfAPage):
- * the one select that names who paged. A level reads its run once more as it
- * starts, to merge pages (OnCallPageMerge.findCovers), with a select of its
- * own - once a level, as it always did.
+ * the one select that names who paged. The level merges its pages by the
+ * same read as it starts (OnCallPageMerge.findCovers, OnCallRunOfAPage).
  */
 function isMessagesRead(read: RunRead | undefined): boolean {
   return Boolean(read?.select?.["triggeredByUser"]);
+}
+
+// The ids a read of everybody's overrides names (QueryHelper.any).
+function idsOf(condition: unknown): Array<string> {
+  const parameters: Record<string, unknown> =
+    (condition as { _objectLiteralParameters?: Record<string, unknown> })
+      ?._objectLiteralParameters || {};
+
+  return Object.values(parameters).flatMap((value: unknown): Array<string> => {
+    return Array.isArray(value)
+      ? value.map((id: unknown): string => {
+          return String(id);
+        })
+      : [];
+  });
+}
+
+// Lets what each page started and does not wait for - the invites - run.
+async function settle(): Promise<void> {
+  for (let turn: number = 0; turn < 20; turn++) {
+    await new Promise<void>((resolve: () => void) => {
+      setTimeout(resolve, 0);
+    });
+  }
 }
 
 describe("an on-call level reads what its pages say alike once", () => {
@@ -226,6 +261,11 @@ describe("an on-call level reads what its pages say alike once", () => {
   let alertReads: ReadSpy;
   let twilioReads: ReadSpy;
   let languageReads: ReadSpy;
+  let overrideReads: ReadSpy;
+  let ruleCounts: ReadSpy;
+  let ruleReads: ReadSpy;
+  // How long each of a person's rules waits, by its place: all send now.
+  let waitOfRule: (place: number) => number;
 
   // The reads of the run its pages' messages made, as they made them.
   function messagesReadsOfTheRun(): Array<RunRead> {
@@ -258,6 +298,9 @@ describe("an on-call level reads what its pages say alike once", () => {
 
   beforeEach(() => {
     methodsOfEachPerson = ["email", "email", "email"];
+    waitOfRule = (): number => {
+      return 0;
+    };
     emails = [];
     texts = [];
     timeline = [];
@@ -322,9 +365,10 @@ describe("an on-call level reads what its pages say alike once", () => {
     jest
       .spyOn(OnCallDutyPolicyEscalationRuleScheduleService, "findBy")
       .mockResolvedValue([] as never);
-    jest
-      .spyOn(OnCallDutyPolicyEscalationRuleService, "getAwayOverride")
-      .mockResolvedValue(null);
+    // Nobody is away: the overrides in force, as the database answers them.
+    overrideReads = jest
+      .spyOn(OnCallDutyPolicyUserOverrideService, "findBy")
+      .mockResolvedValue([] as never) as unknown as ReadSpy;
     jest.spyOn(ProjectMembership, "getMemberUserIds").mockResolvedValue(
       new Set<string>(
         PEOPLE.map((userId: ObjectID): string => {
@@ -363,16 +407,20 @@ describe("an on-call level reads what its pages say alike once", () => {
     jest
       .spyOn(UserOnCallLogService, "updateOneById")
       .mockResolvedValue(undefined as never);
-    jest
+    ruleCounts = jest
       .spyOn(UserNotificationRuleService, "countBy")
-      .mockResolvedValue(new PositiveNumber(3) as never);
-    jest
+      .mockResolvedValue(new PositiveNumber(3) as never) as unknown as ReadSpy;
+    ruleReads = jest
       .spyOn(UserNotificationRuleService, "findBy")
       .mockImplementation((async () => {
         return rulesOf(pagedNow).map((ruleId: ObjectID) => {
-          return { _id: ruleId.toString(), id: ruleId };
+          return {
+            _id: ruleId.toString(),
+            id: ruleId,
+            notifyAfterMinutes: waitOfRule(placeOf(ruleId)),
+          };
         });
-      }) as never);
+      }) as never) as unknown as ReadSpy;
 
     // Each rule: the person's email, or their phone for a text.
     jest
@@ -542,12 +590,255 @@ describe("an on-call level reads what its pages say alike once", () => {
 
     // The run: once for every page's messages, where each read it 3 times a rule and once a person.
     expect(messagesReadsOfTheRun()).toHaveLength(1);
-    // And once as the level starts, to merge pages, as it always was.
-    expect(runReads).toHaveBeenCalledTimes(2);
+    // And the level merges its pages by the same read: no read of its own.
+    expect(runReads).toHaveBeenCalledTimes(1);
     expect(incidentReads).toHaveBeenCalledTimes(1);
     expect(languageReads).toHaveBeenCalledTimes(10);
     expect(twilioReads).not.toHaveBeenCalled();
     expect(SharedReads.isSharing()).toBe(false);
+  });
+
+  test("the level's own reads: everybody's overrides once, each person's rules once, never counted apart", async () => {
+    await pageTheLevel("incident");
+
+    expect(emails).toHaveLength(30);
+
+    // The ten people's overrides in force: one read, naming them all.
+    expect(overrideReads).toHaveBeenCalledTimes(1);
+
+    const overrideQuery: Record<string, unknown> = (
+      overrideReads.mock.calls[0]![0] as unknown as {
+        query: Record<string, unknown>;
+      }
+    ).query;
+
+    expect(idsOf(overrideQuery["overrideUserId"]).sort()).toEqual(
+      PEOPLE.map((userId: ObjectID): string => {
+        return userId.toString();
+      }).sort(),
+    );
+    expect(overrideQuery["projectId"]).toBe(PROJECT_ID);
+
+    // Each person's rules: one read each, with when each sends - no count.
+    expect(ruleCounts).not.toHaveBeenCalled();
+    expect(ruleReads).toHaveBeenCalledTimes(10);
+
+    for (const call of ruleReads.mock.calls) {
+      const read: {
+        query: Record<string, unknown>;
+        select: Record<string, unknown>;
+      } = call[0] as unknown as {
+        query: Record<string, unknown>;
+        select: Record<string, unknown>;
+      };
+
+      expect(read.select).toEqual({ _id: true, notifyAfterMinutes: true });
+      expect(read.query).not.toHaveProperty("notifyAfterMinutes");
+      expect(read.query["incidentSeverityId"]).toEqual(
+        incident().incidentSeverityId,
+      );
+    }
+  });
+
+  test("a rule that waits is read with the rest, and is not sent with the page", async () => {
+    // Each person's first rule waits 5 minutes; the other two send now.
+    waitOfRule = (place: number): number => {
+      return place === 0 ? 5 : 0;
+    };
+
+    await pageTheLevel("incident");
+
+    // Two emails each: the rule that waits is the worker's, later.
+    expect(emails).toHaveLength(20);
+
+    for (let person: number = 0; person < 10; person++) {
+      expect(
+        emails.filter((email: Sent): boolean => {
+          return email.to === emailOf(person);
+        }),
+      ).toHaveLength(2);
+    }
+  });
+
+  test("the people paged join the record's channels: the project's rules read once, each person's channels once, each invited on their own", async () => {
+    const SLACK_RULE_ID: ObjectID = new ObjectID(
+      "12333000-0000-4000-8000-0000000000a1",
+    );
+
+    const channels: Array<Record<string, unknown>> = [
+      {
+        id: "C12333",
+        name: "incident-7",
+        workspaceType: WorkspaceType.Slack,
+        notificationRuleId: SLACK_RULE_ID.toString(),
+      },
+    ];
+
+    (
+      UserNotificationRuleService.runWorkspaceRulesForOnCallNotification as unknown as ReadSpy
+    ).mockRestore();
+
+    const channelReads: ReadSpy = jest
+      .spyOn(IncidentService, "getWorkspaceChannelForIncident")
+      .mockResolvedValue(channels as never) as unknown as ReadSpy;
+
+    const workspaceRuleReads: ReadSpy = jest
+      .spyOn(WorkspaceNotificationRuleService, "findBy")
+      .mockImplementation((async (data: {
+        query: { workspaceType?: WorkspaceType };
+      }) => {
+        return data.query.workspaceType === WorkspaceType.Slack
+          ? [
+              {
+                _id: SLACK_RULE_ID.toString(),
+                id: SLACK_RULE_ID,
+                workspaceType: WorkspaceType.Slack,
+                eventType: NotificationRuleEventType.Incident,
+                notificationRule: {
+                  shouldCreateNewChannel: true,
+                  shouldAutomaticallyInviteOnCallUsersToNewChannel: true,
+                },
+              },
+            ]
+          : [];
+      }) as never) as unknown as ReadSpy;
+
+    const invites: ReadSpy = jest
+      .spyOn(
+        WorkspaceNotificationRuleService,
+        "inviteUsersBasedOnRulesAndWorkspaceChannels",
+      )
+      .mockResolvedValue(undefined as never) as unknown as ReadSpy;
+
+    await pageTheLevel("incident");
+    await settle();
+
+    expect(emails).toHaveLength(30);
+
+    // The project's Slack rules: one read for the level, where each person read them.
+    expect(workspaceRuleReads).toHaveBeenCalledTimes(1);
+
+    // The record's channels: once for each person, never kept for the level.
+    expect(channelReads).toHaveBeenCalledTimes(10);
+
+    for (const call of channelReads.mock.calls) {
+      expect(call[0]).toEqual({ incidentId: RECORD_ID });
+    }
+
+    // Each person invited on their own, to the rule's channel.
+    expect(invites).toHaveBeenCalledTimes(10);
+
+    const invited: Array<string> = invites.mock.calls.map(
+      (call: Array<never>): string => {
+        const invite: {
+          userIds: Array<ObjectID>;
+          workspaceChannels: Array<unknown>;
+          notificationRules: Array<{ id?: ObjectID }>;
+        } = call[0] as unknown as {
+          userIds: Array<ObjectID>;
+          workspaceChannels: Array<unknown>;
+          notificationRules: Array<{ id?: ObjectID }>;
+        };
+
+        expect(invite.userIds).toHaveLength(1);
+        expect(invite.workspaceChannels).toBe(channels);
+        expect(
+          invite.notificationRules.map(
+            (rule: { id?: ObjectID }): string | undefined => {
+              return rule.id?.toString();
+            },
+          ),
+        ).toEqual([SLACK_RULE_ID.toString()]);
+
+        return invite.userIds[0]!.toString();
+      },
+    );
+
+    expect(invited.sort()).toEqual(
+      PEOPLE.map((userId: ObjectID): string => {
+        return userId.toString();
+      }).sort(),
+    );
+  });
+
+  test("a record with no channel: nobody is invited, and no workspace rule is read", async () => {
+    (
+      UserNotificationRuleService.runWorkspaceRulesForOnCallNotification as unknown as ReadSpy
+    ).mockRestore();
+
+    const channelReads: ReadSpy = jest
+      .spyOn(IncidentService, "getWorkspaceChannelForIncident")
+      .mockResolvedValue([] as never) as unknown as ReadSpy;
+    const workspaceRuleReads: ReadSpy = jest
+      .spyOn(WorkspaceNotificationRuleService, "findBy")
+      .mockResolvedValue([] as never) as unknown as ReadSpy;
+    const invites: ReadSpy = jest
+      .spyOn(
+        WorkspaceNotificationRuleService,
+        "inviteUsersBasedOnRulesAndWorkspaceChannels",
+      )
+      .mockResolvedValue(undefined as never) as unknown as ReadSpy;
+
+    await pageTheLevel("incident");
+    await settle();
+
+    expect(emails).toHaveLength(30);
+    expect(channelReads).toHaveBeenCalledTimes(10);
+    expect(workspaceRuleReads).not.toHaveBeenCalled();
+    expect(invites).not.toHaveBeenCalled();
+  });
+
+  test("somebody away with a cover: the cover is paged in their place, from the one read", async () => {
+    const COVER_ID: ObjectID = new ObjectID(
+      "12333000-0000-4000-8000-0000000003c1",
+    );
+
+    overrideReads.mockResolvedValue([
+      {
+        _id: "12333000-0000-4000-8000-0000000003a1",
+        overrideUserId: PEOPLE[4]!,
+        routeAlertsToUserId: COVER_ID,
+        onCallDutyPolicyId: null,
+        startsAt: new Date(Date.now() - 60 * 60 * 1000),
+        endsAt: new Date(Date.now() + 60 * 60 * 1000),
+        createdAt: new Date(Date.now() - 2 * 60 * 60 * 1000),
+      },
+    ] as never);
+
+    const pagedPeople: Array<string> = [];
+
+    (UserOnCallLogService.create as unknown as ReadSpy).mockImplementation(
+      (async (createBy: { data: UserOnCallLog }) => {
+        pagedPeople.push(createBy.data.userId!.toString());
+        createBy.data.id = ObjectID.generate();
+        return createBy.data;
+      }) as never,
+    );
+
+    jest.spyOn(ProjectMembership, "getMemberUserIds").mockResolvedValue(
+      new Set<string>(
+        [...PEOPLE, COVER_ID].map((userId: ObjectID): string => {
+          return userId.toString();
+        }),
+      ) as never,
+    );
+
+    await pageTheLevel("incident");
+
+    expect(overrideReads).toHaveBeenCalledTimes(1);
+    expect(pagedPeople).toHaveLength(10);
+    expect(pagedPeople).toContain(COVER_ID.toString());
+    expect(pagedPeople).not.toContain(PEOPLE[4]!.toString());
+
+    // The timeline says whom the cover was paged for.
+    const coverLine: OnCallDutyPolicyExecutionLogTimeline | undefined =
+      timeline.find((line: OnCallDutyPolicyExecutionLogTimeline): boolean => {
+        return line.alertSentToUserId?.toString() === COVER_ID.toString();
+      });
+
+    expect(coverLine?.overridedByUserId?.toString()).toBe(
+      PEOPLE[4]!.toString(),
+    );
   });
 
   test("about an alert: the run once, the alert once", async () => {

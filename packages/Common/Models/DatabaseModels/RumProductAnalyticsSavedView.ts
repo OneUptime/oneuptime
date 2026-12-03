@@ -108,7 +108,6 @@ export default class RumProductAnalyticsSavedView extends BaseModel {
     read: ACCESS_PERMISSIONS,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

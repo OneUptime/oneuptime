@@ -140,7 +140,6 @@ export default class NetworkSiteAssignmentRule extends RuleBaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

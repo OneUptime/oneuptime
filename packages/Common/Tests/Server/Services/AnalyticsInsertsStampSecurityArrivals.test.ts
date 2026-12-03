@@ -43,10 +43,8 @@ const ROOT: DatabaseCommonInteractionProps = { isRoot: true };
 const PROJECT_A: string = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const PROJECT_B: string = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 
-type InsertJsonEachRow = (
-  rowCount: number,
-  getBody: () => Array<Buffer>,
-) => Promise<void>;
+// The request insertJsonRows sends a body with (#12225), as both formats go.
+type InsertBody = (rowCount: number, getBody: () => unknown) => Promise<void>;
 
 // What happened, in order: "insert" when ClickHouse took the rows, "stamp" at each stamp.
 let happened: Array<string>;
@@ -55,10 +53,7 @@ let recordProjects: SpyInstance<typeof SecurityDataArrivals.recordProjects>;
 
 function stubInsert(service: unknown, refusal?: Error): void {
   jest
-    .spyOn(
-      service as { insertJsonEachRow: InsertJsonEachRow },
-      "insertJsonEachRow",
-    )
+    .spyOn(service as { insertBody: InsertBody }, "insertBody")
     .mockImplementation(async (): Promise<void> => {
       if (refusal) {
         throw refusal;

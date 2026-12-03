@@ -50,7 +50,13 @@ import ServerMonitorAPI from "./API/ServerMonitorIngest/ServerMonitor";
 // IncomingRequestIngest routes
 import IncomingRequestAPI from "./API/IncomingRequestIngest/IncomingRequest";
 
-import "./Jobs/TelemetryIngest/ProcessTelemetry";
+/*
+ * The telemetry queues' consumers (Jobs/TelemetryIngest/ProcessTelemetry)
+ * are not imported here: App/Index.ts imports them wherever queue workers
+ * run, whether or not this feature set starts (#12136). An ingest pod, which
+ * runs no queue workers, no longer loads them, nor the monitor evaluation
+ * they import from the Workers feature set.
+ */
 import {
   MONITOR_INGEST_CONCURRENCY,
   SESSION_REPLAY_WORKER_CONCURRENCY,
@@ -66,9 +72,7 @@ import FeatureSet from "Common/Server/Types/FeatureSet";
 import Express, { ExpressApplication } from "Common/Server/Utils/Express";
 import logger from "Common/Server/Utils/Logger";
 import TelemetryIngestionDisabled from "Common/Server/Middleware/TelemetryIngestionDisabled";
-import TelemetryFanInWriter from "Common/Server/Utils/Telemetry/TelemetryFanInWriter";
 import {
-  createTelemetryWriterTransport,
   getTelemetryWriterUrl,
   isTelemetryWriterForwardingEnabled,
 } from "Common/Server/Utils/Telemetry/TelemetryWriterClient";
@@ -76,16 +80,10 @@ import {
 const app: ExpressApplication = Express.getExpressApp();
 
 /*
- * Install the remote insert transport at MODULE SCOPE, not in init():
- * ProcessTelemetry registers its BullMQ consumer at module load, so jobs can
- * start processing (and inserting) before the feature-set init() runs. The
- * synchronous module graph finishes evaluating before the event loop can
- * deliver any job, so installing here guarantees no insert ever bypasses the
- * writer tier on a forwarding pod.
+ * The writer tier's insert transport is installed by App/Index.ts as it
+ * loads, before anything can insert (#12136): a worker's telemetry
+ * consumers insert without this feature set.
  */
-if (isTelemetryWriterForwardingEnabled()) {
-  TelemetryFanInWriter.setInsertTransport(createTelemetryWriterTransport());
-}
 
 const TELEMETRY_PREFIXES: Array<string> = ["/telemetry", "/"];
 const PROBE_INGEST_PREFIXES: Array<string> = [
@@ -181,7 +179,7 @@ const TelemetryFeatureSet: FeatureSet = {
        */
       app.use("/", TelemetryWriterAPI);
 
-      // Transport itself is installed at module scope above (boot-race note there).
+      // App/Index.ts installs the transport itself as it loads (boot-race note there).
       if (isTelemetryWriterForwardingEnabled()) {
         logger.info(
           `Telemetry ingest - forwarding ClickHouse inserts to telemetry-writer tier at ${getTelemetryWriterUrl()}`,

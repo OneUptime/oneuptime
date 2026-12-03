@@ -200,7 +200,6 @@ export default class DataSecurityIssuePullRequest extends BaseModel {
   public dataSecurityIssue?: DataSecurityIssue = undefined;
 
   @ColumnAccessControl(linkColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

@@ -212,7 +212,6 @@ export default class DataCheck extends BaseModel {
   public dataAsset?: DataAsset = undefined;
 
   @ColumnAccessControl(createOnlyColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

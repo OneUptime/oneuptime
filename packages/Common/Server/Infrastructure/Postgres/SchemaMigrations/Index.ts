@@ -1292,7 +1292,10 @@ import { AddKubernetesInventoryResourceVersions1809188710000 } from "./180918871
 import { AddSecurityEventConnectionRunInFlightIndex1809188720000 } from "./1809188720000-AddSecurityEventConnectionRunInFlightIndex";
 import { AddDataSecurityScanRequestsMade1809188730000 } from "./1809188730000-AddDataSecurityScanRequestsMade";
 import { AddCloudResourceLowerIdentifierAndNameIndexes1809188740000 } from "./1809188740000-AddCloudResourceLowerIdentifierAndNameIndexes";
-import { AddNetworkDeviceRoleTopologyIcon1809188752555 } from "./1809188752555-AddNetworkDeviceRoleTopologyIcon";
+import { DropIndexesRepeatingAUniqueKey1809188760000 } from "./1809188760000-DropIndexesRepeatingAUniqueKey";
+import { DropRedundantTimelineAndFeedIndexes1809188770000 } from "./1809188770000-DropRedundantTimelineAndFeedIndexes";
+import { DropIndexesLeadingAnotherIndex1809188780000 } from "./1809188780000-DropIndexesLeadingAnotherIndex";
+import { AddNetworkDeviceRoleTopologyIcon1809188792555 } from "./1809188792555-AddNetworkDeviceRoleTopologyIcon";
 
 export default [
   InitialMigration,
@@ -2589,5 +2592,8 @@ export default [
   AddSecurityEventConnectionRunInFlightIndex1809188720000,
   AddDataSecurityScanRequestsMade1809188730000,
   AddCloudResourceLowerIdentifierAndNameIndexes1809188740000,
-  AddNetworkDeviceRoleTopologyIcon1809188752555,
+  DropIndexesRepeatingAUniqueKey1809188760000,
+  DropRedundantTimelineAndFeedIndexes1809188770000,
+  DropIndexesLeadingAnotherIndex1809188780000,
+  AddNetworkDeviceRoleTopologyIcon1809188792555,
 ];

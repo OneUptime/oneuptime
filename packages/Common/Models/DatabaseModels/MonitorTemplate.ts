@@ -276,7 +276,6 @@ export default class MonitorTemplate extends BaseModel {
   })
   public templateDescription?: string = undefined;
 
-  @Index()
   @ColumnAccessControl({
     create: [],
     read: [

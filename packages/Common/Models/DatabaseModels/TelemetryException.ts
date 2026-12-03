@@ -197,7 +197,6 @@ export default class TelemetryException extends DatabaseBaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

@@ -180,7 +180,6 @@ export default class KubernetesCluster extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

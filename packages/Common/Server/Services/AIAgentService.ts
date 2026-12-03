@@ -40,6 +40,22 @@ import ProjectDefaultRow from "../Utils/Database/ProjectDefaultRow";
 import RelationIdUtil from "../Utils/Database/RelationIdUtil";
 import ComponentKeyWrite from "../Utils/ComponentKeyWrite";
 
+/*
+ * A heartbeat writes lastAlive to the database at most this often: the
+ * time of the last write is kept in the cache, and one within this many
+ * seconds skips the database.
+ */
+const AI_AGENT_LAST_ALIVE_THROTTLE_SECONDS: number = 30;
+
+/*
+ * How long that time is kept. Only shouldSaveLastAlive reads it, and only
+ * to ask whether the throttle has passed, so any expiry longer than the
+ * throttle behaves the same: a time that has run out was older than the
+ * throttle anyway. Five minutes, not the 30 days a write that named no
+ * expiry got (#12180), so an agent that is gone leaves nothing behind.
+ */
+export const AI_AGENT_LAST_ALIVE_CACHE_TTL_SECONDS: number = 5 * 60;
+
 export class Service extends ProjectReferencesService<Model> {
   public constructor() {
     super(Model);
@@ -58,6 +74,7 @@ export class Service extends ProjectReferencesService<Model> {
         "ai-agent-last-alive",
         aiAgentId.toString(),
         OneUptimeDate.toString(lastAlive),
+        { expiresInSeconds: AI_AGENT_LAST_ALIVE_CACHE_TTL_SECONDS },
       );
     } catch (err) {
       logger.error("Error in saving last alive in cache", {
@@ -86,14 +103,14 @@ export class Service extends ProjectReferencesService<Model> {
         previousLastAliveCheck,
       );
 
-      // if this date is within 30 seconds of current date, then we will not update the last alive.
+      // A write within the throttle: the database already has it.
       if (previousLastAliveCheckDate) {
         const diff: number = OneUptimeDate.getDifferenceInSeconds(
           now,
           previousLastAliveCheckDate,
         );
 
-        if (diff < 30) {
+        if (diff < AI_AGENT_LAST_ALIVE_THROTTLE_SECONDS) {
           return false;
         }
       }

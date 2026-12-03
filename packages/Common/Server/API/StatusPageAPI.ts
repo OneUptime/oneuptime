@@ -762,6 +762,12 @@ export default class StatusPageAPI extends BaseAPI<
         statusPageId: ObjectID;
         // Whether the page has custom code of its own (StatusPageSeoEntry).
         hasCustomCode?: boolean | undefined;
+        /*
+         * Whether anyone may read the page (StatusPageSeoEntry): its HTML
+         * says so, and the app asks for its overview alongside its
+         * settings (StatusPageBootstrap, #12396).
+         */
+        isOpenToEveryone?: boolean | undefined;
       }
     | { status: "not_found" }
   > {
@@ -799,6 +805,7 @@ export default class StatusPageAPI extends BaseAPI<
       data: seoEntry.seo,
       statusPageId: statusPageId,
       hasCustomCode: seoEntry.hasCustomCode === true,
+      isOpenToEveryone: seoEntry.isOpenToEveryone === true,
     };
   }
 

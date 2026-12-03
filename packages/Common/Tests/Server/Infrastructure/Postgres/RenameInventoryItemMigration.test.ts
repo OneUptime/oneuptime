@@ -212,6 +212,31 @@ function getIndexesCreatedAfterTheRename(): Set<string> {
 
 const INDEXES_ADDED_LATER: Set<string> = getIndexesCreatedAfterTheRename();
 
+/*
+ * Indexes a LATER migration drops, in its up() (its down() builds them
+ * again): the rename renamed them - they existed when it ran - but the
+ * models no longer declare them, as #12209 dropped InventoryItem's and
+ * InventoryItemRelationship's indexes that a longer one leads with.
+ */
+function getIndexesDroppedAfterTheRename(): Set<string> {
+  const dropped: Set<string> = new Set<string>();
+  const pattern: RegExp =
+    /DROP INDEX (?:CONCURRENTLY )?(?:IF EXISTS )?(?:"public"\.)?"(IDX_[a-f0-9]+)"/g;
+
+  for (const source of MIGRATIONS_AFTER_THE_RENAME) {
+    const down: number = source.indexOf("public async down(");
+    const up: string = down === -1 ? source : source.slice(0, down);
+
+    for (const match of up.matchAll(pattern)) {
+      dropped.add(match[1]!);
+    }
+  }
+
+  return dropped;
+}
+
+const INDEXES_DROPPED_LATER: Set<string> = getIndexesDroppedAfterTheRename();
+
 type PinnedIndexCreatedFunction = (indexName: string) => boolean;
 
 /*
@@ -362,6 +387,13 @@ describe("index names match TypeORM's naming strategy", () => {
         expected.add(
           namingStrategy.indexName(table.oldTable, index.columns, index.where),
         );
+      }
+    }
+
+    // Renamed, then dropped by a later migration: it existed when the rename ran.
+    for (const [oldName, newName] of pairsWithPrefix("IDX_")) {
+      if (INDEXES_DROPPED_LATER.has(newName)) {
+        expected.add(oldName);
       }
     }
 

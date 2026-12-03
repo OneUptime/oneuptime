@@ -10,7 +10,9 @@ import SecurityBlock from "../../../../Models/DatabaseModels/SecurityBlock";
 import SecurityBlockEnforcement from "../../../../Models/DatabaseModels/SecurityBlockEnforcement";
 import SecurityDetection from "../../../../Models/DatabaseModels/SecurityDetection";
 import SecurityPlaybookRun from "../../../../Models/DatabaseModels/SecurityPlaybookRun";
-import Queue from "../../../../Server/Infrastructure/Queue";
+import Queue, {
+  QueueBulkJobInput,
+} from "../../../../Server/Infrastructure/Queue";
 import Semaphore, {
   SemaphoreMutex,
 } from "../../../../Server/Infrastructure/Semaphore";
@@ -343,6 +345,21 @@ beforeEach(() => {
     options?: { delayInMs?: number },
   ) => {
     queued.push({ name, data, delayInMs: options?.delayInMs || 0 });
+  }) as never);
+  // A screen's jobs, together (#12586).
+  jest.spyOn(Queue, "addJobs").mockImplementation((async (
+    _queue: unknown,
+    jobs: Array<QueueBulkJobInput>,
+  ) => {
+    for (const job of jobs) {
+      queued.push({
+        name: job.jobName,
+        data: job.data,
+        delayInMs: job.options?.delayInMs || 0,
+      });
+    }
+
+    return [];
   }) as never);
 
   // The project's rules: the one real-time rule, on.

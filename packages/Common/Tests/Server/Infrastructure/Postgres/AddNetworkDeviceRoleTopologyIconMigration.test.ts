@@ -1,5 +1,5 @@
 import NetworkDeviceRole from "../../../../Models/DatabaseModels/NetworkDeviceRole";
-import { AddNetworkDeviceRoleTopologyIcon1809188752555 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809188752555-AddNetworkDeviceRoleTopologyIcon";
+import { AddNetworkDeviceRoleTopologyIcon1809188792555 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809188792555-AddNetworkDeviceRoleTopologyIcon";
 import SchemaMigrations from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/Index";
 import ColumnLength from "../../../../Types/Database/ColumnLength";
 import ColumnType from "../../../../Types/Database/ColumnType";
@@ -33,11 +33,11 @@ async function statementsOf(
   return statements;
 }
 
-describe("AddNetworkDeviceRoleTopologyIcon1809188752555", () => {
+describe("AddNetworkDeviceRoleTopologyIcon1809188792555", () => {
   test("adds the column, nullable short text with no default, and nothing else", async () => {
     expect(
       await statementsOf((runner: QueryRunner) => {
-        return new AddNetworkDeviceRoleTopologyIcon1809188752555().up(runner);
+        return new AddNetworkDeviceRoleTopologyIcon1809188792555().up(runner);
       }),
     ).toEqual([
       `ALTER TABLE "NetworkDeviceRole" ADD "topologyIcon" character varying(100)`,
@@ -47,7 +47,7 @@ describe("AddNetworkDeviceRoleTopologyIcon1809188752555", () => {
   test("down() takes it away", async () => {
     expect(
       await statementsOf((runner: QueryRunner) => {
-        return new AddNetworkDeviceRoleTopologyIcon1809188752555().down(runner);
+        return new AddNetworkDeviceRoleTopologyIcon1809188792555().down(runner);
       }),
     ).toEqual([`ALTER TABLE "NetworkDeviceRole" DROP COLUMN "topologyIcon"`]);
   });
@@ -60,19 +60,19 @@ describe("AddNetworkDeviceRoleTopologyIcon1809188752555", () => {
 
     expect(
       registered.filter((candidate: unknown): boolean => {
-        return candidate === AddNetworkDeviceRoleTopologyIcon1809188752555;
+        return candidate === AddNetworkDeviceRoleTopologyIcon1809188792555;
       }),
     ).toHaveLength(1);
     expect(
-      names.indexOf("AddCloudResourceLowerIdentifierAndNameIndexes1809188740000"),
+      names.indexOf("DropIndexesLeadingAnotherIndex1809188780000"),
     ).toBeGreaterThan(-1);
     expect(
-      names.indexOf("AddNetworkDeviceRoleTopologyIcon1809188752555"),
+      names.indexOf("AddNetworkDeviceRoleTopologyIcon1809188792555"),
     ).toBeGreaterThan(
-      names.indexOf("AddCloudResourceLowerIdentifierAndNameIndexes1809188740000"),
+      names.indexOf("DropIndexesLeadingAnotherIndex1809188780000"),
     );
-    expect(new AddNetworkDeviceRoleTopologyIcon1809188752555().name).toBe(
-      "AddNetworkDeviceRoleTopologyIcon1809188752555",
+    expect(new AddNetworkDeviceRoleTopologyIcon1809188792555().name).toBe(
+      "AddNetworkDeviceRoleTopologyIcon1809188792555",
     );
   });
 });

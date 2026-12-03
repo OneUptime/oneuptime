@@ -122,6 +122,7 @@ import Includes from "../../../Types/BaseDatabase/Includes";
 import LIMIT_MAX from "../../../Types/Database/LimitMax";
 import { CloudProvider } from "../../../Types/Cloud/CloudPlatform";
 import {
+  CLOUD_CONNECTION_DATA_SECURITY_LEVELS,
   CloudConnectionDataSecurityLevel,
   DATA_SECURITY_FIELD_KEY,
   getCloudConnectionDataSecurityLevel,
@@ -399,8 +400,53 @@ interface ScanSetup {
  */
 export const DISCOVERY_PROJECTS_PAGE_SIZE: number = 1000;
 
-// Before every project id: where a schedule's project list starts.
+// Before every id: where a schedule's project list, and the due read's connections, start.
 const FIRST_PROJECT_ID: string = "00000000-0000-0000-0000-000000000000";
+
+/*
+ * The most cloud connections one statement of the due read returns
+ * (#12626).
+ */
+export const DATA_SECURITY_CONNECTIONS_PAGE_SIZE: number = 1000;
+
+// The levels a connection reads data stores at: every one but off.
+const DATA_SECURITY_ON_LEVELS: Array<string> =
+  CLOUD_CONNECTION_DATA_SECURITY_LEVELS.filter(
+    (level: CloudConnectionDataSecurityLevel): boolean => {
+      return level !== "off";
+    },
+  );
+
+/*
+ * The enabled cloud connections Data Security is on for, after
+ * `afterConnectionId`, in id order (#12626). Their level is read in the
+ * statement, as getConnectionDataSecurityLevel reads it - the `dataSecurity`
+ * key of their config, off unless it is one of the levels - so one with
+ * Data Security off, which is every connection nobody opted in, takes no
+ * place in a page, and no connection's config is loaded to tell.
+ */
+export function buildDataSecurityConnectionsStatement(data: {
+  afterConnectionId: string;
+  limit: number;
+}): { sql: string; params: Array<unknown> } {
+  return {
+    sql: `SELECT c."_id"::text AS "cloudConnectionId", c."projectId"::text AS "projectId", c."provider" AS "provider"
+FROM "CloudConnection" c
+WHERE c."deletedAt" IS NULL
+  AND c."isEnabled" = true
+  AND c."projectId" IS NOT NULL
+  AND c."config" ->> $3 = ANY($4::text[])
+  AND c."_id" > $1::uuid
+ORDER BY c."_id" ASC
+LIMIT $2`,
+    params: [
+      data.afterConnectionId,
+      Math.max(1, Math.floor(data.limit)),
+      DATA_SECURITY_FIELD_KEY,
+      DATA_SECURITY_ON_LEVELS,
+    ],
+  };
+}
 
 // The cloud inventory types discovery reads as stores.
 const DISCOVERY_CLOUD_RESOURCE_TYPES: Array<string> = DATA_STORE_KINDS.map(
@@ -831,26 +877,15 @@ export default class DataSecurityRunner {
    * connection reads is every data-security connection's of its project
    * and cloud, as every change of a project was before. When the change
    * log cannot be read, connections are judged by their last read alone.
+   * Every connection Data Security is on for is judged, however many
+   * (listDataSecurityConnections, #12626).
    */
   public static async dueConnections(): Promise<
     Array<{ projectId: ObjectID; cloudConnectionId: ObjectID }>
   > {
     const now: Date = OneUptimeDate.getCurrentDate();
-    const connections: Array<CloudConnection> = (
-      await CloudConnectionService.findBy({
-        query: { isEnabled: true },
-        select: { _id: true, projectId: true, provider: true, config: true },
-        skip: 0,
-        limit: 5000,
-        props: { isRoot: true },
-      })
-    ).filter((connection: CloudConnection): boolean => {
-      return Boolean(
-        connection.id &&
-          connection.projectId &&
-          getConnectionDataSecurityLevel(connection.config) !== "off",
-      );
-    });
+    const connections: Array<CloudConnection> =
+      await this.listDataSecurityConnections();
 
     if (connections.length === 0) {
       return [];
@@ -890,6 +925,69 @@ export default class DataSecurityRunner {
     }
 
     return due;
+  }
+
+  /*
+   * Every enabled cloud connection Data Security is on for, its project and
+   * cloud, a page of `pageSize` at a time
+   * (buildDataSecurityConnectionsStatement, #12626). The due read took the
+   * 5,000 newest enabled connections, Data Security on or off, and never
+   * judged the rest: their stores were never read.
+   */
+  public static async listDataSecurityConnections(
+    pageSize: number = DATA_SECURITY_CONNECTIONS_PAGE_SIZE,
+  ): Promise<Array<CloudConnection>> {
+    const limit: number = Math.max(1, Math.floor(pageSize));
+    const connections: Array<CloudConnection> = [];
+    const listed: Set<string> = new Set();
+    let afterConnectionId: string = FIRST_PROJECT_ID;
+
+    while (true) {
+      const statement: { sql: string; params: Array<unknown> } =
+        buildDataSecurityConnectionsStatement({ afterConnectionId, limit });
+      const rows: unknown =
+        await CloudConnectionService.getRepository().manager.query(
+          statement.sql,
+          statement.params,
+        );
+      const page: Array<{
+        cloudConnectionId?: unknown;
+        projectId?: unknown;
+        provider?: unknown;
+      }> = Array.isArray(rows) ? rows : [];
+      let last: string = "";
+
+      for (const row of page) {
+        const id: string = String(row?.cloudConnectionId || "");
+        const projectId: string = String(row?.projectId || "");
+
+        if (!ObjectID.isValidUUID(id)) {
+          continue;
+        }
+
+        last = id;
+
+        if (listed.has(id) || !ObjectID.isValidUUID(projectId)) {
+          continue;
+        }
+
+        listed.add(id);
+
+        const connection: CloudConnection = new CloudConnection(
+          new ObjectID(id),
+        );
+        connection.projectId = new ObjectID(projectId);
+        connection.provider = String(row.provider || "") as CloudProvider;
+        connections.push(connection);
+      }
+
+      // A short page is the last; one that moves on to no later id never loops.
+      if (page.length < limit || !last || last <= afterConnectionId) {
+        return connections;
+      }
+
+      afterConnectionId = last;
+    }
   }
 
   // When each connection's last configuration read since `since` started, in one statement.

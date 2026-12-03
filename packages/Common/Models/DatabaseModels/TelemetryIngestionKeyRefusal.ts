@@ -126,7 +126,6 @@ export default class TelemetryIngestionKeyRefusal extends BaseModel {
   public telemetryIngestionKey?: TelemetryIngestionKey = undefined;
 
   @ColumnAccessControl({ create: [], read: READ_PERMISSIONS, update: [] })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

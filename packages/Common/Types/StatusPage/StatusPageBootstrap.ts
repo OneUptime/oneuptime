@@ -24,6 +24,16 @@ import { toInlineScriptJson } from "../../Utils/InlineScriptJson";
  * The id is no secret: the API answers it for any address, and a preview
  * link carries it.
  *
+ * With it comes whether anyone may read the page: public, with no allow
+ * list, single sign-on or master password (StatusPageAccessRulesUtil.
+ * isOpenToEveryone). Such a page needs no sign-in before its overview, so
+ * the app asks for the overview alongside the page's settings rather than
+ * after them (StatusPage/src/Utils/OverviewRead.ts). That is no secret
+ * either: the page's settings say it to anyone, and its overview answers
+ * anyone or no one. For any other page - and when the server did not say -
+ * the app reads the overview as it always did, once the page has decided
+ * whether the visitor must sign in.
+ *
  * React-free: the server that renders the HTML, the template's tests and
  * the status page app all read it.
  */
@@ -39,6 +49,14 @@ export interface StatusPageBootstrap {
   statusPageId: string;
   // The address the page was looked up by, as normalizeStatusPageHost has it.
   host: string;
+  // Whether anyone may read the page; false when the server did not say.
+  isOpenToEveryone: boolean;
+}
+
+// The page the HTML names, as the app takes it: only at its address.
+export interface BootstrappedStatusPage {
+  statusPageId: string;
+  isOpenToEveryone: boolean;
 }
 
 // A host name: letters, digits, hyphens and dots, as a browser shows one.
@@ -73,9 +91,11 @@ export const normalizeStatusPageHost: (host: unknown) => string | null = (
 export const getStatusPageBootstrap: (data: {
   statusPageId: string;
   host: string;
+  isOpenToEveryone?: boolean | undefined;
 }) => StatusPageBootstrap | null = (data: {
   statusPageId: string;
   host: string;
+  isOpenToEveryone?: boolean | undefined;
 }): StatusPageBootstrap | null => {
   const statusPageId: string = String(data.statusPageId || "");
   const host: string | null = normalizeStatusPageHost(data.host);
@@ -84,7 +104,11 @@ export const getStatusPageBootstrap: (data: {
     return null;
   }
 
-  return { statusPageId: statusPageId, host: host };
+  return {
+    statusPageId: statusPageId,
+    host: host,
+    isOpenToEveryone: data.isOpenToEveryone === true,
+  };
 };
 
 /*
@@ -98,20 +122,22 @@ export const getStatusPageBootstrapScriptJson: (
   return toInlineScriptJson({
     statusPageId: bootstrap.statusPageId,
     host: bootstrap.host,
+    isOpenToEveryone: bootstrap.isOpenToEveryone === true,
   });
 };
 
 /*
- * The id of the page the HTML was rendered for, when it was rendered for
- * the address the tab is at; null otherwise, and the app asks the API.
+ * The page the HTML was rendered for, when it was rendered for the address
+ * the tab is at; null otherwise, and the app asks the API. Open to everyone
+ * only when the HTML says exactly that.
  */
-export const getBootstrappedStatusPageId: (data: {
+export const getBootstrappedStatusPage: (data: {
   bootstrap: unknown;
   hostname: string;
-}) => string | null = (data: {
+}) => BootstrappedStatusPage | null = (data: {
   bootstrap: unknown;
   hostname: string;
-}): string | null => {
+}): BootstrappedStatusPage | null => {
   const bootstrap: unknown = data.bootstrap;
 
   if (!bootstrap || typeof bootstrap !== "object" || Array.isArray(bootstrap)) {
@@ -135,5 +161,20 @@ export const getBootstrappedStatusPageId: (data: {
     return null;
   }
 
-  return statusPageId;
+  return {
+    statusPageId: statusPageId,
+    isOpenToEveryone:
+      (bootstrap as Record<string, unknown>)["isOpenToEveryone"] === true,
+  };
+};
+
+// The id of that page, or null.
+export const getBootstrappedStatusPageId: (data: {
+  bootstrap: unknown;
+  hostname: string;
+}) => string | null = (data: {
+  bootstrap: unknown;
+  hostname: string;
+}): string | null => {
+  return getBootstrappedStatusPage(data)?.statusPageId || null;
 };

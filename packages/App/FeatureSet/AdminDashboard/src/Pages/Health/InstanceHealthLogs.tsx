@@ -120,6 +120,19 @@ const EVENT_TYPE_NAMES: Record<string, string> = {
   PostgresReplicationSlotNotification: translationKey(
     "PostgreSQL Replication Slot Notification",
   ),
+  // What the server is about to run out of (OneUptime Health > Capacity).
+  ValkeyCapacityNotification: translationKey(
+    "Valkey Memory Capacity Notification",
+  ),
+  QueueBacklogNotification: translationKey(
+    "Background Jobs Capacity Notification",
+  ),
+  PostgresConnectionCapacityNotification: translationKey(
+    "PostgreSQL Connections Capacity Notification",
+  ),
+  ProbeBacklogNotification: translationKey(
+    "Global Probes Capacity Notification",
+  ),
 };
 
 const STATUS_NAMES: Record<string, string> = {

@@ -263,6 +263,7 @@ describe("a status page on its own domain, whose HTML names it", () => {
     const bootstrap: StatusPageBootstrap = {
       statusPageId: PAGE_ID,
       host: window.location.hostname,
+      isOpenToEveryone: false,
     };
     htmlNames(bootstrap);
 

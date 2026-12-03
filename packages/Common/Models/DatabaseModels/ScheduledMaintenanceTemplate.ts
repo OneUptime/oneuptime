@@ -387,7 +387,6 @@ export default class ScheduledMaintenanceTemplate extends BaseModel {
   })
   public description?: string = undefined;
 
-  @Index()
   @ColumnAccessControl({
     create: [],
     read: [

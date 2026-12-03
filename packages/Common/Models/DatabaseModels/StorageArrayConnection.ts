@@ -137,7 +137,6 @@ export default class StorageArrayConnection extends BaseModel {
     read: CONNECTION_READERS,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

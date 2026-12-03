@@ -92,7 +92,6 @@ export default class WorkspaceHomeChoice extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

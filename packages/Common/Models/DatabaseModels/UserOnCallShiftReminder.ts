@@ -101,7 +101,6 @@ export default class UserOnCallShiftReminder extends BaseModel {
     read: [Permission.CurrentUser],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

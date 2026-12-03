@@ -58,6 +58,15 @@ function readJson(relativePath) {
   return JSON.parse(read(relativePath));
 }
 
+// The App's web frontends: each is bundled in the build, and served from its bundle.
+const WEB_FRONTENDS = [
+  "Accounts",
+  "Dashboard",
+  "AdminDashboard",
+  "StatusPage",
+  "PublicDashboard",
+];
+
 const TEMPLATES = findTemplates(REPO_ROOT);
 const ENVIRONMENTS = ["production", "development"];
 
@@ -1719,6 +1728,14 @@ describe("App", () => {
     const COMPATIBLE = "/usr/src/app/FeatureSet/Telemetry/Utils/Compatible";
     // The worker thread the OpenAPI spec is built in, off the event loop (#12168).
     const UTILS = "/usr/src/Common/Server/Utils";
+    /*
+     * Each frontend keeps only what the App serves of it once it is built,
+     * its bundle (public/) and its page (views/), and the browser recorder its
+     * bundle and the Manifest the App reads it through (#12137).
+     */
+    const FRONTENDS_REMOVAL = `for frontend in ${WEB_FRONTENDS.join(" ")}; do find /usr/src/app/FeatureSet/$frontend -mindepth 1 -maxdepth 1 ! -name public ! -name views -exec rm -rf {} +; done`;
+    const BROWSER_RECORDER_REMOVAL =
+      "find /usr/src/app/FeatureSet/BrowserRecorder -mindepth 1 -maxdepth 1 ! -name public ! -name 'Manifest.*' -exec rm -rf {} +";
     const pruneLine = (extraEntries) => {
       return [
         "RUN node /tmp/PruneUnreachablePackages.js",
@@ -1740,7 +1757,9 @@ describe("App", () => {
         "--package /usr/src/Common",
         "&& npm prune --omit=dev --offline --no-audit --no-fund",
         "&& node -e \"for (const name of ['ts-node', 'typescript']) for (const from of ['/usr/src/app', '/usr/src/Common']) { let found = ''; try { found = require.resolve(name, { paths: [from] }); } catch {} if (found) throw new Error(found + ' is still installed, and the image runs JavaScript'); }\"",
-        "&& rm -rf /tmp/PruneUnreachablePackages.js /usr/src/Common/Tests /usr/src/app/build /usr/src/app/Tests /usr/src/app/FeatureSet/BrowserRecorder/Tests /usr/src/app/FeatureSet/MCP/Tests /usr/src/app/FeatureSet/MobileRecorder/Tests /usr/src/app/FeatureSet/*/node_modules",
+        "&& rm -rf /tmp/PruneUnreachablePackages.js /usr/src/Common/Tests /usr/src/app/build /usr/src/app/Tests /usr/src/app/FeatureSet/BrowserRecorder/Tests /usr/src/app/FeatureSet/MCP/Tests /usr/src/app/FeatureSet/MobileRecorder /usr/src/app/FeatureSet/*/node_modules",
+        `&& ${FRONTENDS_REMOVAL}`,
+        `&& ${BROWSER_RECORDER_REMOVAL}`,
       ].join(" ");
     };
 
@@ -1853,6 +1872,7 @@ describe("App", () => {
     test("the build's other files under /usr/src stay: the licence files, the agents, the mermaid build and the features whose tests go", () => {
       const removed = byName("community-pruned")
         .instructions[2].split("rm -rf ")[1]
+        .split(" && ")[0]
         .split(" ");
       expect(removed).toEqual([
         "/tmp/PruneUnreachablePackages.js",
@@ -1861,7 +1881,7 @@ describe("App", () => {
         "/usr/src/app/Tests",
         "/usr/src/app/FeatureSet/BrowserRecorder/Tests",
         "/usr/src/app/FeatureSet/MCP/Tests",
-        "/usr/src/app/FeatureSet/MobileRecorder/Tests",
+        "/usr/src/app/FeatureSet/MobileRecorder",
         "/usr/src/app/FeatureSet/*/node_modules",
       ]);
       for (const kept of [
@@ -1871,7 +1891,6 @@ describe("App", () => {
         "/usr/src/app/FeatureSet/Dashboard/public",
         "/usr/src/app/FeatureSet/BrowserRecorder",
         "/usr/src/app/FeatureSet/MCP",
-        "/usr/src/app/FeatureSet/MobileRecorder",
       ]) {
         expect(
           removed.some((removedPath) => {
@@ -1879,6 +1898,152 @@ describe("App", () => {
           }),
         ).toBe(false);
       }
+    });
+
+    /*
+     * The frontends were shipped whole: every image carried their sources,
+     * translations and build configuration, 292 MiB that only the bundler
+     * read - the Dashboard's src/ alone 273 MiB, its locales most of that.
+     * Now each frontend keeps what the App serves of it (#12137).
+     */
+    describe("each frontend keeps only what the App serves of it", () => {
+      const FEATURE_SET = "packages/App/FeatureSet";
+
+      test.each(["community-pruned", "enterprise-pruned"])(
+        "%s removes each web frontend's all but its bundle and page, the browser recorder's all but its bundle and Manifest, and the React Native recorder",
+        (stageName) => {
+          const prune = byName(stageName).instructions[2];
+
+          expect(prune).toContain(` && ${FRONTENDS_REMOVAL}`);
+          expect(prune).toContain(` && ${BROWSER_RECORDER_REMOVAL}`);
+          expect(prune.split("rm -rf ")[1].split(" ")).toContain(
+            "/usr/src/app/FeatureSet/MobileRecorder",
+          );
+          // After the prune: nothing reads a frontend's sources after that.
+          expect(prune.indexOf(FRONTENDS_REMOVAL)).toBeGreaterThan(
+            prune.indexOf("npm prune"),
+          );
+        },
+      );
+
+      test("the web frontends whose sources go are the ones the build bundles", () => {
+        const check = byName("community-build").instructions.find((line) => {
+          return line.startsWith(
+            "RUN node /usr/src/Common/UI/esbuild-precompress.js --check",
+          );
+        });
+
+        expect(check).toBeDefined();
+        expect(
+          [...check.matchAll(/FeatureSet\/(\w+)\/public\/dist/g)].map(
+            (match) => {
+              return match[1];
+            },
+          ),
+        ).toEqual(WEB_FRONTENDS);
+        // And every frontend folder with a page is one of them.
+        expect(
+          fs
+            .readdirSync(path.join(REPO_ROOT, FEATURE_SET))
+            .filter((name) => {
+              return fs.existsSync(
+                path.join(REPO_ROOT, FEATURE_SET, name, "views", "index.ejs"),
+              );
+            })
+            .sort(),
+        ).toEqual([...WEB_FRONTENDS].sort());
+      });
+
+      test("every file the App serves of a web frontend is in its bundle or its page", () => {
+        const frontendIndex = read(`${FEATURE_SET}/Frontend/Index.ts`);
+        const served = [
+          ...frontendIndex.matchAll(
+            /"\/usr\/src\/app\/FeatureSet\/(\w+)\/([^"]*)"/g,
+          ),
+        ].map((match) => {
+          return { frontend: match[1], path: match[2] };
+        });
+
+        expect(
+          [
+            ...new Set(
+              served.map((file) => {
+                return file.frontend;
+              }),
+            ),
+          ].sort(),
+        ).toEqual([...WEB_FRONTENDS].sort());
+        for (const file of served) {
+          expect({
+            ...file,
+            kept:
+              file.path === "public" ||
+              file.path.startsWith("public/") ||
+              file.path.startsWith("views/"),
+          }).toEqual({ ...file, kept: true });
+        }
+      });
+
+      test("the server imports nothing from a frontend's folder but the browser recorder's Manifest, which reads the bundle it keeps", () => {
+        const frontends = [
+          ...WEB_FRONTENDS,
+          "BrowserRecorder",
+          "MobileRecorder",
+        ];
+        const roots = [
+          path.join(REPO_ROOT, "packages", "App"),
+          path.join(REPO_ROOT, "packages", "Common", "Server"),
+        ];
+        const skipped = new Set(["node_modules", "build", "Tests"]);
+        const IMPORTED =
+          /(?:\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|^\s*import\s+)["']([^"']+)["']/gm;
+        const reached = new Set();
+        const files = [];
+        const walk = (directory) => {
+          for (const entry of fs.readdirSync(directory, {
+            withFileTypes: true,
+          })) {
+            const full = path.join(directory, entry.name);
+            if (entry.isDirectory()) {
+              const inFrontend =
+                path.dirname(full) === path.join(REPO_ROOT, FEATURE_SET) &&
+                frontends.includes(entry.name);
+              if (!skipped.has(entry.name) && !inFrontend) {
+                walk(full);
+              }
+            } else if (/\.(ts|js|cjs)$/.test(entry.name)) {
+              files.push(full);
+            }
+          }
+        };
+        roots.forEach(walk);
+
+        for (const file of files) {
+          for (const match of fs
+            .readFileSync(file, "utf8")
+            .matchAll(IMPORTED)) {
+            if (!match[1].startsWith(".")) {
+              continue;
+            }
+            const target = path
+              .relative(
+                path.join(REPO_ROOT, FEATURE_SET),
+                path.resolve(path.dirname(file), match[1]),
+              )
+              .split(path.sep);
+            if (frontends.includes(target[0])) {
+              reached.add(target.join("/"));
+            }
+          }
+        }
+
+        // Read in enough files that a broken walk could not pass.
+        expect(files.length).toBeGreaterThan(1000);
+        expect([...reached].sort()).toEqual(["BrowserRecorder/Manifest"]);
+        expect(read(`${FEATURE_SET}/BrowserRecorder/Manifest.ts`)).toContain(
+          'nodePath.join(__dirname, "public", "dist")',
+        );
+      });
     });
   });
 });

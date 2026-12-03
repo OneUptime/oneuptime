@@ -145,7 +145,6 @@ export default class TelemetryDsym extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

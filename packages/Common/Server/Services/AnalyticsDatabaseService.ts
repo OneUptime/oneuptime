@@ -72,6 +72,12 @@ import JsonCompactEachRowBody, {
   JsonCompactEachRowLines,
   isJsonCompactInsertEnabled,
 } from "../Utils/AnalyticsDatabase/JsonCompactEachRowBody";
+import {
+  InsertBodyCompression,
+  compressInsertBody,
+  getContentEncoding,
+  readInsertBodyCompression,
+} from "../Utils/AnalyticsDatabase/InsertBodyCompression";
 import BaseService from "./BaseService";
 import {
   ClickHouseSettings,
@@ -584,12 +590,44 @@ export default class AnalyticsDatabaseService<
     );
   }
 
+  /*
+   * The client an insert's body goes through, and how the body is
+   * compressed for it (#12228). Normally that is the ingest pool's insert
+   * body client, with the compression InsertBodyCompression reads from the
+   * environment: zstd by default, and none wherever request compression is
+   * off. A client that is not the pool's own, such as a stand-in a test
+   * wires in, gets the body as it is and sends it the way it is set up to.
+   */
+  private getInsertBodyTarget(): {
+    client: ClickhouseClient;
+    compression: InsertBodyCompression;
+  } {
+    const ingestClient: ClickhouseClient = this.getIngestClient();
+
+    if (typeof this.ingestDatabase?.getInsertBodyClient !== "function") {
+      return { client: ingestClient, compression: "none" };
+    }
+
+    const compression: InsertBodyCompression = readInsertBodyCompression();
+    const insertBodyClient: ClickhouseClient | null =
+      this.ingestDatabase.getInsertBodyClient(
+        ingestClient,
+        getContentEncoding(compression),
+      );
+
+    if (!insertBodyClient) {
+      return { client: ingestClient, compression: "none" };
+    }
+
+    return { client: insertBodyClient, compression: compression };
+  }
+
   private async insertBody(
     rowCount: number,
     getBody: () => InsertBody,
     options?: InsertJsonRowsOptions,
   ): Promise<void> {
-    const client: ClickhouseClient = this.getIngestClient();
+    const { client, compression } = this.getInsertBodyTarget();
 
     const tableName: string = this.model.tableName;
 
@@ -617,11 +655,15 @@ export default class AnalyticsDatabaseService<
         "db.collection.name": tableName,
         "db.clickhouse.rows": rowCount,
         "db.clickhouse.bytes": encodedBytes,
+        "db.clickhouse.body_compression": compression,
       });
 
       const result: ExecResult<Stream> = (await client.exec({
         query: `INSERT INTO ${tableName} FORMAT ${body.format}`,
-        values: JsonEachRowBody.toStream(body.chunks),
+        values: compressInsertBody(
+          JsonEachRowBody.toStream(body.chunks),
+          compression,
+        ),
         clickhouse_settings:
           body.format === JSON_COMPACT_EACH_ROW_WITH_NAMES
             ? {

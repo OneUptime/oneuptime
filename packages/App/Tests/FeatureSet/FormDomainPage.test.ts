@@ -39,7 +39,13 @@ import DashboardDomainService from "Common/Server/Services/DashboardDomainServic
 import FormDomainService from "Common/Server/Services/FormDomainService";
 import FormService from "Common/Server/Services/FormService";
 import { ExpressRequest } from "Common/Server/Utils/Express";
+import {
+  FRONTEND_ENVIRONMENT_CACHE_CONTROL,
+  FRONTEND_ENVIRONMENT_VIEW_VARIABLE,
+} from "Common/Server/Utils/FrontendEnvironment";
+import HelpAndSupportServerSettings from "Common/Server/Utils/HelpAndSupport/HelpAndSupportServerSettings";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
+import { getDefaultHelpAndSupportSettings } from "Common/Types/HelpAndSupport/HelpAndSupport";
 import {
   FORM_DOMAIN_NOT_A_PAGE_PREFIXES,
   FORM_DOMAIN_PAGE_HEADERS,
@@ -175,6 +181,11 @@ describe("a visit to a form's own domain, in the combined App container", () => 
         return formName;
       });
 
+    // What the page's environment says of help: OneUptime's own (#12396).
+    jest
+      .spyOn(HelpAndSupportServerSettings, "getSettings")
+      .mockResolvedValue(getDefaultHelpAndSupportSettings());
+
     jest
       .spyOn(DashboardDomainService, "findOneBy")
       .mockImplementation((async (call: { query: { fullDomain?: string } }) => {
@@ -234,12 +245,20 @@ describe("a visit to a form's own domain, in the combined App container", () => 
     expect(res.rendered?.variables["isFormDomainPage"]).toBe(true);
   });
 
-  it("goes out with the link page's headers", async () => {
+  it("goes out with the link page's headers, and carrying the sign-in app's environment, under env.js's cache policy", async () => {
     const res: FakeResponse = await visit({ host: FORM_DOMAIN, path: "/" });
 
+    /*
+     * Never stored: the link page's no-store, as env.js's own policy says
+     * it, for the page carries what env.js carried (#12396).
+     */
+    expect(
+      String(res.rendered?.variables[FRONTEND_ENVIRONMENT_VIEW_VARIABLE]),
+    ).toContain("window.process.env = {");
     expect(res.headers["cache-control"]).toBe(
-      "no-cache, no-store, must-revalidate",
+      FRONTEND_ENVIRONMENT_CACHE_CONTROL,
     );
+    expect(res.headers["cache-control"]).toContain("no-store");
     expect(res.headers["x-content-type-options"]).toBe("nosniff");
     expect(res.headers["x-frame-options"]).toBe("DENY");
   });

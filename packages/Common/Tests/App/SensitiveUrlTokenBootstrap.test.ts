@@ -1,3 +1,4 @@
+import { getInlineFrontendEnvironmentScript } from "../../Server/Utils/FrontendEnvironment";
 import { describe, expect, it } from "@jest/globals";
 import ejs from "ejs";
 import fs from "fs";
@@ -51,7 +52,12 @@ const CLIENT_UTIL_PATH: string = path.join(
 interface Origin {
   label: string;
   viewPath: string;
-  // The first external script tag on the page; the bootstrap must precede it.
+  // The frontend whose environment the page carries, as its route names it.
+  frontend: string;
+  /*
+   * The first external script tag on the page; the bootstrap must precede
+   * it. Its env.js, where the server writes no environment into the page.
+   */
   firstExternalScript: string;
   /*
    * The Google tag this origin loads once measurement is allowed, or null for
@@ -76,6 +82,7 @@ const ORIGINS: Array<Origin> = [
       "views",
       "index.ejs",
     ),
+    frontend: "/accounts",
     firstExternalScript: '<script src="/accounts/env.js">',
     // Google Analytics alone: no Tag Manager container on sign-up.
     googleTag: "https://www.googletagmanager.com/gtag/js?id=G-76XZF1WF3Z",
@@ -94,6 +101,7 @@ const ORIGINS: Array<Origin> = [
       "views",
       "index.ejs",
     ),
+    frontend: "/status-page",
     firstExternalScript: '<script src="/status-page/env.js">',
     // A customer's page: OneUptime measures nothing on it.
     googleTag: null,
@@ -106,12 +114,28 @@ const ORIGINS: Array<Origin> = [
 
 const TOKEN: string = "1522e9be-84cd-44b7-8fc9-606545bfa732";
 
-function render(origin: Origin, enableGoogleTagManager: boolean): string {
+function render(
+  origin: Origin,
+  enableGoogleTagManager: boolean,
+  variables: Record<string, unknown> = {},
+): string {
   return ejs.render(
     fs.readFileSync(origin.viewPath, "utf8"),
-    { title: "Acme Status", enableGoogleTagManager },
+    { title: "Acme Status", enableGoogleTagManager, ...variables },
     { filename: origin.viewPath },
   );
+}
+
+/*
+ * The page as the combined App server renders it: its environment written
+ * into it rather than loaded as env.js (#12396).
+ */
+function renderWithEnvironment(origin: Origin): string {
+  return render(origin, true, {
+    frontendEnvironmentScript: getInlineFrontendEnvironmentScript({
+      frontend: origin.frontend,
+    }),
+  });
 }
 
 /*
@@ -226,6 +250,36 @@ for (const origin of ORIGINS) {
 
       // Never the container, on either origin.
       expect(html).not.toContain("googletagmanager.com/gtm.js");
+    });
+
+    it("runs the bootstrap before the environment the server writes into the page, and before any external script (#12396)", () => {
+      const html: string = renderWithEnvironment(origin);
+      const bootstrap: number = html.indexOf(
+        `var STORAGE_KEY = "${STORAGE_KEY}"`,
+      );
+
+      expect(bootstrap).toBeGreaterThan(-1);
+      // No env.js: the page carries its environment.
+      expect(html).not.toContain(origin.firstExternalScript);
+      expect(html.indexOf("window.process.env =")).toBeGreaterThan(bootstrap);
+      expect(html.search(/<script\b[^>]*\bsrc=/)).toBeGreaterThan(bootstrap);
+    });
+
+    it("moves the token out of the address bar before page scripts run, with the environment in the page", () => {
+      const page: JSDOM = new JSDOM(renderWithEnvironment(origin), {
+        url: origin.tokenUrl,
+        runScripts: "dangerously",
+        beforeParse: (pageWindow: JSDOM["window"]): void => {
+          (pageWindow as any).tailwind = { config: {} };
+          allowMeasurement(pageWindow);
+        },
+      });
+
+      expect(page.window.location.pathname).toBe(origin.cleanedPath);
+      expect(page.window.location.href).not.toContain(TOKEN);
+      expect(page.window.sessionStorage.getItem(STORAGE_KEY)).toBe(TOKEN);
+
+      page.window.close();
     });
 
     it("moves the token out of the address bar before page scripts run", () => {
