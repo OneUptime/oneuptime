@@ -1271,27 +1271,49 @@ export class Service extends ProjectReferencesService<Model> {
   /*
    * The projects whose blocklist has something to keep: an active block, or
    * a block's enforcement row not yet removed (an ended block a destination
-   * may still hold). One read of each table, by their indexes.
+   * may still hold). A page of them in id order - the first `limit` after
+   * `after` - and, for the reconciler's sweep, only the ids from `from` and
+   * before `to` (#12379): read page after page, none is left out. One read
+   * of each table, by their indexes.
    */
   @CaptureSpan()
   public async findProjectIdsWithWork(data: {
     limit: number;
+    after?: ObjectID | null | undefined;
+    // An id to start at, inclusive.
+    from?: string | null | undefined;
+    // An id to stop before.
+    to?: string | null | undefined;
   }): Promise<Array<ObjectID>> {
+    const parameters: Array<unknown> = [
+      SecurityBlockState.Active,
+      SecurityBlockEnforcementState.Removed,
+      data.limit,
+    ];
+    let bounds: string = "";
+
+    for (const [operator, value] of [
+      [">", data.after ? data.after.toString() : null],
+      [">=", data.from || null],
+      ["<", data.to || null],
+    ] as Array<[string, string | null]>) {
+      if (value) {
+        parameters.push(value);
+        bounds += ` AND "projectId" ${operator} $${parameters.length}`;
+      }
+    }
+
     const rows: unknown = await this.getRepository().manager.query(
       `SELECT "projectId" FROM (
           SELECT DISTINCT "projectId" FROM "SecurityBlock"
-            WHERE "state" = $1 AND "deletedAt" IS NULL
+            WHERE "state" = $1 AND "deletedAt" IS NULL${bounds}
           UNION
           SELECT DISTINCT "projectId" FROM "SecurityBlockEnforcement"
-            WHERE "state" <> $2 AND "deletedAt" IS NULL
+            WHERE "state" <> $2 AND "deletedAt" IS NULL${bounds}
         ) AS "projects"
         ORDER BY "projectId"
         LIMIT $3`,
-      [
-        SecurityBlockState.Active,
-        SecurityBlockEnforcementState.Removed,
-        data.limit,
-      ],
+      parameters,
     );
 
     return (Array.isArray(rows) ? rows : [])

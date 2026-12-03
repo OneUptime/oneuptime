@@ -2,7 +2,13 @@ import SecurityBlock from "../../../../Models/DatabaseModels/SecurityBlock";
 import SecurityBlockEnforcement from "../../../../Models/DatabaseModels/SecurityBlockEnforcement";
 import SecurityCase from "../../../../Models/DatabaseModels/SecurityCase";
 import { SecurityCaseFeedEventType } from "../../../../Models/DatabaseModels/SecurityCaseFeed";
-import Queue, { QueueName } from "../../../../Server/Infrastructure/Queue";
+import GlobalCache, {
+  CacheStringEntry,
+} from "../../../../Server/Infrastructure/GlobalCache";
+import Queue, {
+  QueueBulkJobInput,
+  QueueName,
+} from "../../../../Server/Infrastructure/Queue";
 import SecurityBlockEnforcementService from "../../../../Server/Services/SecurityBlockEnforcementService";
 import SecurityBlockService from "../../../../Server/Services/SecurityBlockService";
 import SecurityCaseFeedService from "../../../../Server/Services/SecurityCaseFeedService";
@@ -19,21 +25,30 @@ import SecurityBlockDestinations, {
 } from "../../../../Server/Utils/SecurityBlocklist/SecurityBlockDestinations";
 import SecurityBlocklistJobs, {
   SECURITY_BLOCKLIST_RECONCILE_JOB,
+  SECURITY_BLOCKLIST_WHOLE_PASS_NAMESPACE,
+  SECURITY_BLOCKLIST_WHOLE_PASS_REQUEST_TTL_IN_SECONDS,
 } from "../../../../Server/Utils/SecurityBlocklist/SecurityBlocklistJobs";
 import SecurityBlocklistReconciler, {
   SECURITY_BLOCKLIST_CONFIRMATION_REFRESH_IN_MS,
+  SECURITY_BLOCKLIST_FEED_CONFIRMATION_LAG_IN_MS,
   SECURITY_BLOCKLIST_FIRST_RETRY_IN_MS,
+  SECURITY_BLOCKLIST_LOCKED_RETRY_IN_MS,
   SECURITY_BLOCKLIST_LONGEST_RETRY_IN_MS,
-  SECURITY_BLOCKLIST_MAX_PROJECTS_PER_PASS,
+  SECURITY_BLOCKLIST_PENDING_WATCH_IN_MS,
+  SECURITY_BLOCKLIST_PROJECTS_PAGE_SIZE,
+  SECURITY_BLOCKLIST_READ_BACK_INTERVAL_IN_MS,
+  SECURITY_BLOCKLIST_SWEEP_MINUTES,
   SecurityBlockHeldBack,
   SecurityBlocklistDestinationPlan,
   SecurityBlocklistPassResult,
+  SecurityBlocklistSweepRange,
   describeSecurityBlockHeldBack,
   findSecurityBlocksHeldBack,
   getSecurityBlockHeldBackReason,
   getHeldItemKey,
   getSecurityBlockEntryComment,
   getSecurityBlocklistRetryDelayInMs,
+  getSecurityBlocklistSweepRange,
   planSecurityBlocklistDestination,
   toSecurityBlockProtectionEntries,
 } from "../../../../Server/Utils/SecurityBlocklist/SecurityBlocklistReconciler";
@@ -71,10 +86,16 @@ import {
 } from "../../../../Types/SecurityBlocklist/SecurityBlock";
 import SecurityCaseStepChecks from "../../../../Server/Utils/SecurityCase/StepChecks/SecurityCaseStepChecks";
 import {
+  SECURITY_BLOCK_CONFIRMATION_MAX_AGE_IN_MS,
   SecurityBlockDestinationProvider,
   SecurityBlockEnforcementState,
+  isSecurityBlockEnforcementHolding,
 } from "../../../../Types/SecurityBlocklist/SecurityBlockEnforcement";
 import InMemoryLocks from "../../TestingUtils/InMemoryLocks";
+import {
+  SecurityBlockConfirmationWrite,
+  confirmSecurityBlockRowsInMemory,
+} from "../../TestingUtils/SecurityBlockConfirmationsInMemory";
 import CrowdSecBlockDestination, {
   CROWDSEC_CANNOT_CHALLENGE,
   CROWDSEC_RENEW_WHEN_LEFT_IN_MS,
@@ -161,9 +182,15 @@ let blocks: Map<string, SecurityBlock>;
 let rows: Map<string, SecurityBlockEnforcement>;
 let rowsCreated: number;
 let rowWrites: Array<{ id: string; data: JSONObject }>;
+// The confirmations written many rows at a time (#12366): one entry a statement.
+let confirmWrites: Array<SecurityBlockConfirmationWrite>;
 let feedItems: Array<JSONObject>;
 let checkRequests: Array<JSONObject>;
 let locks: InMemoryLocks;
+// The reconciles queued, as the worker queue was handed them.
+let queuedJobs: Array<QueueBulkJobInput>;
+// The projects whose next pass is asked to be whole, as Valkey holds them.
+let wholePassRequests: Set<string>;
 
 function copyOfBlock(block: SecurityBlock): SecurityBlock {
   const copy: SecurityBlock = new SecurityBlock();
@@ -283,6 +310,7 @@ function enforceAt(...destinations: Array<SecurityBlockDestination>): void {
   ]);
 }
 
+// A whole pass, as a change asks for: every destination not waiting for its retry is read back.
 async function pass(
   minutes: number,
   projectId: ObjectID = PROJECT_ID,
@@ -291,6 +319,23 @@ async function pass(
     projectId,
     now: at(minutes),
   });
+}
+
+// A pass of what is due, as the every-minute pass asks for (#12162).
+async function duePass(
+  minutes: number,
+  projectId: ObjectID = PROJECT_ID,
+): Promise<SecurityBlocklistPassResult> {
+  return await SecurityBlocklistReconciler.reconcileProject({
+    projectId,
+    now: at(minutes),
+    onlyDue: true,
+  });
+}
+
+// What a destination was asked, by call: what a provider would be charged for.
+function providerCalls(destination: TestSecurityBlockDestination): number {
+  return destination.calls.length;
 }
 
 // The lines a case's timeline was given, by what they say.
@@ -311,10 +356,41 @@ beforeEach(() => {
   rows = new Map();
   rowsCreated = 0;
   rowWrites = [];
+  confirmWrites = [];
   feedItems = [];
+  queuedJobs = [];
+  wholePassRequests = new Set();
 
   locks = new InMemoryLocks();
   locks.install();
+
+  // The worker queue and Valkey, as the reconciles queued and the whole passes asked for see them.
+  jest.spyOn(Queue, "addJobs").mockImplementation((async (
+    _queueName: QueueName,
+    jobs: Array<QueueBulkJobInput>,
+  ): Promise<Array<unknown>> => {
+    queuedJobs.push(...jobs);
+    return [];
+  }) as never);
+
+  jest.spyOn(GlobalCache, "setStrings").mockImplementation((async (
+    _namespace: string,
+    entries: Array<CacheStringEntry>,
+  ): Promise<void> => {
+    for (const entry of entries) {
+      wholePassRequests.add(entry.key);
+    }
+  }) as never);
+
+  jest.spyOn(GlobalCache, "getAndDeleteString").mockImplementation((async (
+    _namespace: string,
+    key: string,
+  ): Promise<string | null> => {
+    return wholePassRequests.delete(key) ? "1" : null;
+  }) as never);
+
+  // A confirmation written many rows at once (#12366): only a row still Applied, never back in time.
+  confirmWrites = confirmSecurityBlockRowsInMemory(rows);
 
   jest.spyOn(SecurityBlockService, "findBy").mockImplementation((async (
     args: unknown,
@@ -1287,6 +1363,75 @@ describe("a destination another pass holds", () => {
     expect(rows.size).toBe(0);
   });
 
+  /*
+   * #12162: nothing else may come for it - a block made while another
+   * project's pass held a shared lock has no row the every-minute pass
+   * would find - so the project's pass is queued again, a minute later, as
+   * the same kind of pass.
+   */
+  test("is tried again a minute later, by a whole pass when the pass was whole", async () => {
+    const destination: TestSecurityBlockDestination =
+      new TestSecurityBlockDestination({ key: "Test:busy" });
+    enforceAt(destination);
+    addBlock({ index: 1, value: "35.205.11.131" });
+    locks.busy.add("Test:busy");
+
+    await pass(5);
+
+    expect(queuedJobs).toHaveLength(1);
+    expect(queuedJobs[0]!.data).toEqual({ projectId: PROJECT_ID.toString() });
+    expect(queuedJobs[0]!.options?.delayInMs).toBe(
+      SECURITY_BLOCKLIST_LOCKED_RETRY_IN_MS,
+    );
+    expect(SECURITY_BLOCKLIST_LOCKED_RETRY_IN_MS).toBe(MINUTE);
+    expect(Array.from(wholePassRequests)).toEqual([PROJECT_ID.toString()]);
+
+    // The lock given back, the pass queued runs whole and applies the block.
+    locks.busy.delete("Test:busy");
+    queuedJobs = [];
+    await pass(6);
+
+    expect(stateOf(1, destination)).toBe(SecurityBlockEnforcementState.Applied);
+    expect(queuedJobs).toEqual([]);
+  });
+
+  test("is tried again a minute later, by a pass of what is due when the pass was one", async () => {
+    const destination: TestSecurityBlockDestination =
+      new TestSecurityBlockDestination({ key: "Test:busy" });
+    enforceAt(destination);
+    addBlock({ index: 1, value: "35.205.11.131" });
+    locks.busy.add("Test:busy");
+
+    const result: SecurityBlocklistPassResult = await duePass(5);
+
+    expect(result.skipped).toBe(1);
+    expect(queuedJobs).toHaveLength(1);
+    expect(queuedJobs[0]!.data).toEqual({
+      projectId: PROJECT_ID.toString(),
+      onlyDue: true,
+    });
+    expect(queuedJobs[0]!.options?.delayInMs).toBe(
+      SECURITY_BLOCKLIST_LOCKED_RETRY_IN_MS,
+    );
+    expect(wholePassRequests.size).toBe(0);
+  });
+
+  test("a destination with nothing due is not a reason to come back", async () => {
+    const destination: TestSecurityBlockDestination =
+      new TestSecurityBlockDestination({ key: "Test:busy" });
+    enforceAt(destination);
+    addBlock({ index: 1, value: "35.205.11.131" });
+    await pass(2);
+
+    // Confirmed a minute ago: a pass of what is due does not ask for its lock.
+    locks.busy.add("Test:busy");
+    const result: SecurityBlocklistPassResult = await duePass(3);
+
+    expect(result.skipped).toBe(1);
+    expect(locks.eventsOf("lock")).toHaveLength(1);
+    expect(queuedJobs).toEqual([]);
+  });
+
   test("is locked by its lock key, shared by destinations of one account, and given back after the pass", async () => {
     const zoneA: TestSecurityBlockDestination =
       new TestSecurityBlockDestination({
@@ -1389,30 +1534,73 @@ describe("what a read-back says", () => {
 });
 
 describe("a pass that changes nothing", () => {
-  test("writes nothing, and a confirmation is written again only once it is a few minutes old", async () => {
+  test("writes nothing of a row but its confirmation, renewed with the destination's other rows in one statement once it moved", async () => {
     const destination: TestSecurityBlockDestination =
       new TestSecurityBlockDestination();
     enforceAt(destination);
     addBlock({ index: 1, value: "35.205.11.131" });
+    addBlock({ index: 2, value: "35.205.11.132" });
 
     await pass(10);
     const writesAfterFirst: number = rowWrites.length;
 
-    await pass(11);
-    await pass(12);
+    // The same minute again: the confirmation has not moved far enough to be written.
+    await pass(10.5);
 
     expect(rowWrites).toHaveLength(writesAfterFirst);
+    expect(confirmWrites).toEqual([]);
     expect(rowOf(1, destination)!.lastConfirmedAt).toEqual(at(10));
 
     const refreshAt: number =
       10 + SECURITY_BLOCKLIST_CONFIRMATION_REFRESH_IN_MS / MINUTE;
     await pass(refreshAt);
 
-    expect(rowWrites).toHaveLength(writesAfterFirst + 1);
-    expect(rowWrites[rowWrites.length - 1]!.data).toEqual({
-      lastConfirmedAt: at(refreshAt),
-    });
+    // Not a write per row (#12366): one statement for both, and no row written on its own.
+    expect(rowWrites).toHaveLength(writesAfterFirst);
+    expect(confirmWrites).toEqual([
+      {
+        ids: [rowOf(1, destination)!.id!, rowOf(2, destination)!.id!].map(
+          (id: ObjectID): string => {
+            return id.toString();
+          },
+        ),
+        confirmedAt: at(refreshAt),
+      },
+    ]);
     expect(rowOf(1, destination)!.lastConfirmedAt).toEqual(at(refreshAt));
+    expect(rowOf(2, destination)!.lastConfirmedAt).toEqual(at(refreshAt));
+  });
+
+  test("a row that changed besides its confirmation is written on its own, with it", async () => {
+    const destination: TestSecurityBlockDestination =
+      new TestSecurityBlockDestination();
+    enforceAt(destination);
+    addBlock({ index: 1, value: "35.205.11.131" });
+    addBlock({ index: 2, value: "35.205.11.132" });
+
+    destination.setPropagating("35.205.11.132", true);
+    await pass(10);
+    expect(stateOf(2, destination)).toBe(SecurityBlockEnforcementState.Pending);
+
+    destination.setPropagating("35.205.11.132", false);
+    rowWrites = [];
+    await pass(15);
+
+    expect(rowWrites).toEqual([
+      {
+        id: rowOf(2, destination)!.id!.toString(),
+        data: expect.objectContaining({
+          state: SecurityBlockEnforcementState.Applied,
+          lastConfirmedAt: at(15),
+        }) as unknown as JSONObject,
+      },
+    ]);
+    expect(confirmWrites).toEqual([
+      {
+        ids: [rowOf(1, destination)!.id!.toString()],
+        confirmedAt: at(15),
+      },
+    ]);
   });
 
   test("with no destination at all, reads blocks and writes nothing", async () => {
@@ -1427,117 +1615,842 @@ describe("a pass that changes nothing", () => {
   });
 });
 
+/*
+ * THE EVERY-MINUTE PASS (#12162, #12379): it reads, page after page to the
+ * end, the projects the sweep reaches this minute, the projects with a row
+ * due, and the projects whose destinations have work of their own, and
+ * queues each once. The pages are served here in the order Postgres keeps
+ * uuids, which is the order of their lowercase text.
+ */
 describe("the every-minute pass", () => {
-  let projectLookups: Array<JSONObject>;
   let projectsWithWork: Array<ObjectID>;
-  let jobs: Array<Array<unknown>>;
-  let failingJobs: number;
+  let projectsDue: Array<ObjectID>;
+  let projectsWithOwnWork: Array<ObjectID>;
+  let sweepReads: Array<JSONObject>;
+  let dueReads: Array<JSONObject>;
+  let ownWorkReads: Array<JSONObject>;
+
+  interface PageRead {
+    after?: ObjectID | null | undefined;
+    limit: number;
+    from?: string | null | undefined;
+    to?: string | null | undefined;
+  }
+
+  // A page of ids as Postgres reads it: in uuid order, within the range, the first `limit` after `after`.
+  function pageOf(ids: Array<ObjectID>, read: PageRead): Array<ObjectID> {
+    const after: string | null = read.after
+      ? read.after.toString().toLowerCase()
+      : null;
+
+    return ids
+      .map((id: ObjectID): string => {
+        return id.toString().toLowerCase();
+      })
+      .filter((id: string): boolean => {
+        return (
+          (after === null || id > after) &&
+          (!read.from || id >= read.from) &&
+          (!read.to || id < read.to)
+        );
+      })
+      .sort()
+      .slice(0, read.limit)
+      .map((id: string): ObjectID => {
+        return new ObjectID(id);
+      });
+  }
+
+  // As many project ids as asked, spread evenly over the uuid space, as random ids are.
+  function manyProjectIds(count: number): Array<ObjectID> {
+    const ids: Array<ObjectID> = [];
+
+    for (let index: number = 0; index < count; index++) {
+      const prefix: string = ((index * 2654435761) % 0x100000000)
+        .toString(16)
+        .padStart(8, "0");
+
+      ids.push(
+        new ObjectID(
+          `${prefix}-0000-4000-8000-${String(index).padStart(12, "0")}`,
+        ),
+      );
+    }
+
+    return ids;
+  }
+
+  function sortedIds(ids: Array<ObjectID>): Array<string> {
+    return ids
+      .map((id: ObjectID): string => {
+        return id.toString().toLowerCase();
+      })
+      .sort();
+  }
+
+  function isInRange(
+    id: ObjectID,
+    range: SecurityBlocklistSweepRange,
+  ): boolean {
+    const text: string = id.toString().toLowerCase();
+
+    return (
+      (!range.from || text >= range.from) && (!range.to || text < range.to)
+    );
+  }
+
+  // The minute, from NOW, whose sweep reaches the project.
+  function sweepMinuteOf(projectId: ObjectID): number {
+    for (
+      let minute: number = 0;
+      minute < SECURITY_BLOCKLIST_SWEEP_MINUTES;
+      minute++
+    ) {
+      if (isInRange(projectId, getSecurityBlocklistSweepRange(at(minute)))) {
+        return minute;
+      }
+    }
+
+    throw new Error(`No minute sweeps ${projectId.toString()}`);
+  }
+
+  // A minute, from NOW, whose sweep reaches none of the projects.
+  function minuteSweepingNoneOf(projectIds: Array<ObjectID>): number {
+    for (
+      let minute: number = 0;
+      minute < SECURITY_BLOCKLIST_SWEEP_MINUTES;
+      minute++
+    ) {
+      const range: SecurityBlocklistSweepRange = getSecurityBlocklistSweepRange(
+        at(minute),
+      );
+
+      if (
+        projectIds.every((projectId: ObjectID): boolean => {
+          return !isInRange(projectId, range);
+        })
+      ) {
+        return minute;
+      }
+    }
+
+    throw new Error("Every minute sweeps one of them");
+  }
+
+  function queuedProjectIds(): Array<string> {
+    return queuedJobs.map((job: QueueBulkJobInput): string => {
+      return String(job.data["projectId"]);
+    });
+  }
+
+  // A kind of destination, with the projects whose destinations have work of their own.
+  function withSources(): void {
+    SecurityBlockDestinations.setSourcesForTests([
+      {
+        provider: SecurityBlockDestinationProvider.Test,
+        findForProject: async (): Promise<Array<SecurityBlockDestination>> => {
+          return [];
+        },
+        findProjectIdsWithWork: async (data: {
+          after: ObjectID | null;
+          limit: number;
+          now: Date;
+        }): Promise<Array<ObjectID>> => {
+          ownWorkReads.push({
+            after: data.after ? data.after.toString() : null,
+            limit: data.limit,
+            now: data.now.toISOString(),
+          });
+
+          return pageOf(projectsWithOwnWork, data);
+        },
+      },
+    ]);
+  }
 
   beforeEach(() => {
-    projectLookups = [];
     projectsWithWork = [];
-    jobs = [];
-    failingJobs = 0;
+    projectsDue = [];
+    projectsWithOwnWork = [];
+    sweepReads = [];
+    dueReads = [];
+    ownWorkReads = [];
 
     jest
       .spyOn(SecurityBlockService, "findProjectIdsWithWork")
       .mockImplementation((async (args: unknown): Promise<Array<ObjectID>> => {
-        projectLookups.push(args as JSONObject);
-        return projectsWithWork;
+        const read: PageRead = args as PageRead;
+
+        sweepReads.push({
+          from: read.from ?? null,
+          to: read.to ?? null,
+          after: read.after ? read.after.toString() : null,
+          limit: read.limit,
+        });
+
+        return pageOf(projectsWithWork, read);
       }) as never);
 
-    jest.spyOn(Queue, "addJob").mockImplementation((async (
-      ...args: Array<unknown>
-    ): Promise<void> => {
-      jobs.push(args);
+    jest
+      .spyOn(SecurityBlockEnforcementService, "findProjectIdsDue")
+      .mockImplementation((async (args: unknown): Promise<Array<ObjectID>> => {
+        const read: PageRead & {
+          now: Date;
+          readBackBefore: Date;
+          pendingSince: Date;
+          feedConfirmationLagInMs: number;
+        } = args as PageRead & {
+          now: Date;
+          readBackBefore: Date;
+          pendingSince: Date;
+          feedConfirmationLagInMs: number;
+        };
 
-      if (failingJobs > 0) {
-        failingJobs--;
-        throw new Error("Redis client is not connected");
-      }
-    }) as never);
+        dueReads.push({
+          now: read.now.toISOString(),
+          readBackBefore: read.readBackBefore.toISOString(),
+          pendingSince: read.pendingSince.toISOString(),
+          feedConfirmationLagInMs: read.feedConfirmationLagInMs,
+          after: read.after ? read.after.toString() : null,
+          limit: read.limit,
+        });
+
+        return pageOf(projectsDue, read);
+      }) as never);
   });
 
   test("queues nothing, and reads nothing, while no kind of destination exists", async () => {
     // Every server has AWS WAF and the feeds (#10344, #10345), so a server with no kind of destination is one a test makes.
     SecurityBlockDestinations.setSourcesForTests([]);
     projectsWithWork = [PROJECT_ID];
+    projectsDue = [PROJECT_ID];
 
     expect(SecurityBlockDestinations.hasSources()).toBe(false);
-    expect(await SecurityBlocklistReconciler.queueDueProjects()).toBe(0);
-    expect(projectLookups).toEqual([]);
-    expect(jobs).toEqual([]);
+    expect(await SecurityBlocklistReconciler.queueDueProjects(at(0))).toBe(0);
+    expect(sweepReads).toEqual([]);
+    expect(dueReads).toEqual([]);
+    expect(queuedJobs).toEqual([]);
 
     // Nor does a change to a block: there is nothing to apply it at.
     await SecurityBlocklistJobs.queueReconcile(PROJECT_ID);
-    expect(jobs).toEqual([]);
+    expect(queuedJobs).toEqual([]);
+    expect(wholePassRequests.size).toBe(0);
   });
 
-  test("queues one reconcile per project with something to keep, deduplicated per project", async () => {
-    enforceAt(new TestSecurityBlockDestination());
-    projectsWithWork = [PROJECT_ID, OTHER_PROJECT_ID];
+  /*
+   * #12379: the pass read the first thousand projects with something to
+   * keep and stopped, so a project past them was never reconciled - its
+   * retries never ran and its blocks went unconfirmed. Every page is read
+   * now, each after the last id of the one before.
+   */
+  test("queues every project with a row due, however many: 2,500 of them, a page at a time (#12379)", async () => {
+    withSources();
+    projectsDue = manyProjectIds(2500);
+    const sorted: Array<string> = sortedIds(projectsDue);
 
-    expect(await SecurityBlocklistReconciler.queueDueProjects()).toBe(2);
-    expect(projectLookups).toEqual([
-      { limit: SECURITY_BLOCKLIST_MAX_PROJECTS_PER_PASS },
+    expect(
+      await SecurityBlocklistReconciler.queueDueProjects(
+        at(minuteSweepingNoneOf([])),
+      ),
+    ).toBe(2500);
+
+    expect(new Set(queuedProjectIds()).size).toBe(2500);
+    expect(
+      queuedJobs.every((job: QueueBulkJobInput): boolean => {
+        return job.data["onlyDue"] === true;
+      }),
+    ).toBe(true);
+    expect(
+      dueReads.map((read: JSONObject) => {
+        return read["after"];
+      }),
+    ).toEqual([
+      null,
+      sorted[SECURITY_BLOCKLIST_PROJECTS_PAGE_SIZE - 1],
+      sorted[2 * SECURITY_BLOCKLIST_PROJECTS_PAGE_SIZE - 1],
     ]);
-    expect(jobs).toHaveLength(2);
+
+    // One round trip to the queue a page, not one a project.
+    expect(Queue.addJobs).toHaveBeenCalledTimes(3);
+
+    // A pass of what is due needs no request for a whole one.
+    expect(wholePassRequests.size).toBe(0);
+  });
+
+  test("asks for the rows due as of now: confirmed five minutes ago, changed in the last fifteen, a feed fetched three minutes after", async () => {
+    withSources();
+
+    await SecurityBlocklistReconciler.queueDueProjects(at(0));
+
+    expect(dueReads).toEqual([
+      {
+        now: at(0).toISOString(),
+        readBackBefore: at(
+          -SECURITY_BLOCKLIST_READ_BACK_INTERVAL_IN_MS / MINUTE,
+        ).toISOString(),
+        pendingSince: at(
+          -SECURITY_BLOCKLIST_PENDING_WATCH_IN_MS / MINUTE,
+        ).toISOString(),
+        feedConfirmationLagInMs: SECURITY_BLOCKLIST_FEED_CONFIRMATION_LAG_IN_MS,
+        after: null,
+        limit: SECURITY_BLOCKLIST_PROJECTS_PAGE_SIZE,
+      },
+    ]);
+
+    // Half of how long a confirmation holds: a block stays confirmed through a failed read and its retry.
+    expect(SECURITY_BLOCKLIST_READ_BACK_INTERVAL_IN_MS).toBe(5 * MINUTE);
+    expect(SECURITY_BLOCKLIST_READ_BACK_INTERVAL_IN_MS * 2).toBe(
+      SECURITY_BLOCK_CONFIRMATION_MAX_AGE_IN_MS,
+    );
+    expect(SECURITY_BLOCKLIST_FEED_CONFIRMATION_LAG_IN_MS).toBeLessThan(
+      SECURITY_BLOCKLIST_READ_BACK_INTERVAL_IN_MS,
+    );
+  });
+
+  /*
+   * #12379 again, for the sweep: each minute a tenth of the projects with
+   * something to keep, by id, gets a whole pass - so every one of them is
+   * reconciled whole once every ten minutes, however many there are, where
+   * the first thousand were before and the rest never.
+   */
+  test("the sweep gives every project with something to keep a whole pass once in ten minutes: 2,000 of them, a tenth a minute (#12379)", async () => {
+    withSources();
+    projectsWithWork = manyProjectIds(2000);
+    const sweeps: Map<string, number> = new Map();
+
+    for (
+      let minute: number = 0;
+      minute < SECURITY_BLOCKLIST_SWEEP_MINUTES;
+      minute++
+    ) {
+      queuedJobs = [];
+
+      const queued: number = await SecurityBlocklistReconciler.queueDueProjects(
+        at(minute),
+      );
+
+      // About a tenth: project ids are random, so each tenth of them holds about as many.
+      expect(queued).toBeGreaterThan(180);
+      expect(queued).toBeLessThan(220);
+
+      for (const job of queuedJobs) {
+        // A whole pass: what nothing else asks about is read too.
+        expect(job.data["onlyDue"]).toBeUndefined();
+
+        const projectId: string = String(job.data["projectId"]);
+        sweeps.set(projectId, (sweeps.get(projectId) || 0) + 1);
+      }
+    }
+
+    expect(sweeps.size).toBe(2000);
+    expect(
+      Array.from(sweeps.values()).every((times: number): boolean => {
+        return times === 1;
+      }),
+    ).toBe(true);
+    expect(wholePassRequests.size).toBe(2000);
+  });
+
+  test("the destinations' own work is read to its end too: 1,500 projects with blocking turned on and no block yet (#12379)", async () => {
+    withSources();
+    projectsWithOwnWork = manyProjectIds(1500);
+    const sorted: Array<string> = sortedIds(projectsWithOwnWork);
+
+    expect(await SecurityBlocklistReconciler.queueDueProjects(at(0))).toBe(
+      1500,
+    );
+    expect(ownWorkReads).toEqual([
+      {
+        after: null,
+        limit: SECURITY_BLOCKLIST_PROJECTS_PAGE_SIZE,
+        now: at(0).toISOString(),
+      },
+      {
+        after: sorted[SECURITY_BLOCKLIST_PROJECTS_PAGE_SIZE - 1],
+        limit: SECURITY_BLOCKLIST_PROJECTS_PAGE_SIZE,
+        now: at(0).toISOString(),
+      },
+    ]);
+    expect(
+      queuedJobs.every((job: QueueBulkJobInput): boolean => {
+        return job.data["onlyDue"] === true;
+      }),
+    ).toBe(true);
+  });
+
+  test("a project several sources find is queued once: as a whole pass when the sweep reaches it", async () => {
+    withSources();
+    const minute: number = sweepMinuteOf(PROJECT_ID);
+    expect(sweepMinuteOf(OTHER_PROJECT_ID)).not.toBe(minute);
+
+    projectsWithWork = [PROJECT_ID, OTHER_PROJECT_ID];
+    projectsDue = [PROJECT_ID, OTHER_PROJECT_ID];
+    projectsWithOwnWork = [OTHER_PROJECT_ID];
+
+    expect(await SecurityBlocklistReconciler.queueDueProjects(at(minute))).toBe(
+      2,
+    );
+    expect(
+      queuedJobs.map((job: QueueBulkJobInput): JSONObject => {
+        return job.data;
+      }),
+    ).toEqual([
+      { projectId: PROJECT_ID.toString() },
+      { projectId: OTHER_PROJECT_ID.toString(), onlyDue: true },
+    ]);
+    expect(Array.from(wholePassRequests)).toEqual([PROJECT_ID.toString()]);
+  });
+
+  test("a project in none of them is not queued: its blocks hold where they were confirmed", async () => {
+    withSources();
+    projectsWithWork = [PROJECT_ID];
+
+    await SecurityBlocklistReconciler.queueDueProjects(
+      at(minuteSweepingNoneOf([PROJECT_ID])),
+    );
+
+    expect(queuedJobs).toEqual([]);
+  });
+
+  test("each reconcile is its project's own job, deduplicated per project: one runs and one waits", async () => {
+    withSources();
+
+    expect(
+      await SecurityBlocklistJobs.queueReconciles(
+        [PROJECT_ID, OTHER_PROJECT_ID],
+        { onlyDue: true },
+      ),
+    ).toBe(2);
+
+    expect(Queue.addJobs).toHaveBeenCalledWith(
+      QueueName.Worker,
+      expect.any(Array),
+    );
 
     [PROJECT_ID, OTHER_PROJECT_ID].forEach(
       (projectId: ObjectID, index: number): void => {
-        const [queueName, jobId, jobName, data, options] = jobs[index] as [
-          QueueName,
-          string,
-          string,
-          JSONObject,
-          JSONObject,
-        ];
+        const job: QueueBulkJobInput = queuedJobs[index]!;
 
-        expect(queueName).toBe(QueueName.Worker);
         expect(
-          jobId.startsWith(
+          job.jobId.startsWith(
             `security-blocklist-reconcile-${projectId.toString()}-`,
           ),
         ).toBe(true);
-        expect(jobName).toBe(SECURITY_BLOCKLIST_RECONCILE_JOB);
-        expect(data).toEqual({ projectId: projectId.toString() });
+        expect(job.jobName).toBe(SECURITY_BLOCKLIST_RECONCILE_JOB);
+        expect(job.data).toEqual({
+          projectId: projectId.toString(),
+          onlyDue: true,
+        });
 
         // One runs and one waits, whatever the number of changes: a burst of blocks is one pass.
-        expect(options).toEqual({
+        expect(job.options).toEqual({
           deduplication: {
             id: `security-blocklist-reconcile-${projectId.toString()}`,
             keepLastIfActive: true,
           },
           removeWhenDone: true,
-          skipExistenceCheck: true,
         });
       },
     );
 
     // Each job its own id, so a finished one never stands in for the next.
-    expect(jobs[0]![1]).not.toBe(jobs[1]![1]);
+    expect(queuedJobs[0]!.jobId).not.toBe(queuedJobs[1]!.jobId);
   });
 
-  test("a project whose reconcile cannot be queued is left to the next pass, and the others are queued", async () => {
-    enforceAt(new TestSecurityBlockDestination());
-    projectsWithWork = [PROJECT_ID, OTHER_PROJECT_ID];
-    failingJobs = 1;
+  /*
+   * #12162: a change asks for a whole pass - a block extended is moved at a
+   * destination whose rows are fresh, a WAF put back has its blocks tried
+   * again. The queue folds a change's job into one already waiting, which
+   * may be a pass of what is due, so the request is kept in Valkey too, and
+   * the project's next pass takes it, whichever job runs it.
+   */
+  test("a change asks for a whole pass, and the request outlives the queue folding its job into a pass of what is due", async () => {
+    withSources();
 
-    expect(await SecurityBlocklistReconciler.queueDueProjects()).toBe(2);
-    expect(jobs).toHaveLength(2);
-    expect((jobs[1]![3] as JSONObject)["projectId"]).toBe(
-      OTHER_PROJECT_ID.toString(),
+    await SecurityBlocklistJobs.queueReconciles([PROJECT_ID], {
+      onlyDue: true,
+    });
+    expect(wholePassRequests.size).toBe(0);
+
+    await SecurityBlocklistJobs.queueReconcile(PROJECT_ID);
+
+    expect(queuedJobs[1]!.data).toEqual({ projectId: PROJECT_ID.toString() });
+    expect(GlobalCache.setStrings).toHaveBeenCalledWith(
+      SECURITY_BLOCKLIST_WHOLE_PASS_NAMESPACE,
+      [{ key: PROJECT_ID.toString(), value: "1" }],
+      {
+        expiresInSeconds: SECURITY_BLOCKLIST_WHOLE_PASS_REQUEST_TTL_IN_SECONDS,
+      },
+    );
+
+    // The project's next pass takes it, and the one after is of what is due again.
+    expect(await SecurityBlocklistJobs.takeWholePassRequest(PROJECT_ID)).toBe(
+      true,
+    );
+    expect(await SecurityBlocklistJobs.takeWholePassRequest(PROJECT_ID)).toBe(
+      false,
+    );
+    expect(GlobalCache.getAndDeleteString).toHaveBeenCalledWith(
+      SECURITY_BLOCKLIST_WHOLE_PASS_NAMESPACE,
+      PROJECT_ID.toString(),
     );
   });
 
-  test("a reconcile that cannot be queued is never thrown: the block stands, and the next pass reconciles it", async () => {
-    enforceAt(new TestSecurityBlockDestination());
-    failingJobs = 1;
+  test("a whole pass when Valkey cannot say whether one was asked for: never wrong, only slower", async () => {
+    jest
+      .spyOn(GlobalCache, "getAndDeleteString")
+      .mockRejectedValueOnce(new Error("Valkey is down") as never);
+
+    expect(await SecurityBlocklistJobs.takeWholePassRequest(PROJECT_ID)).toBe(
+      true,
+    );
+  });
+
+  test("a request for a whole pass that cannot be kept is not thrown: the change's own job still asks for one", async () => {
+    withSources();
+    jest
+      .spyOn(GlobalCache, "setStrings")
+      .mockRejectedValueOnce(new Error("Valkey is down") as never);
 
     await expect(
       SecurityBlocklistJobs.queueReconcile(PROJECT_ID),
     ).resolves.toBeUndefined();
-    expect(jobs).toHaveLength(1);
+    expect(
+      queuedJobs.map((job: QueueBulkJobInput) => {
+        return job.data;
+      }),
+    ).toEqual([{ projectId: PROJECT_ID.toString() }]);
+  });
+
+  test("a page whose reconciles cannot be queued is left to the next minute, and the other sources are still queued", async () => {
+    withSources();
+    projectsDue = [PROJECT_ID];
+    projectsWithOwnWork = [OTHER_PROJECT_ID];
+    jest
+      .spyOn(Queue, "addJobs")
+      .mockRejectedValueOnce(
+        new Error("Redis client is not connected") as never,
+      );
+
+    expect(
+      await SecurityBlocklistReconciler.queueDueProjects(
+        at(minuteSweepingNoneOf([])),
+      ),
+    ).toBe(1);
+    expect(queuedProjectIds()).toEqual([OTHER_PROJECT_ID.toString()]);
+  });
+
+  test("a source that cannot be read is left to the next minute, and the other sources are still read", async () => {
+    withSources();
+    projectsDue = [PROJECT_ID];
+    projectsWithOwnWork = [OTHER_PROJECT_ID];
+    jest
+      .spyOn(SecurityBlockEnforcementService, "findProjectIdsDue")
+      .mockRejectedValueOnce(new Error("Postgres is down") as never);
+
+    expect(await SecurityBlocklistReconciler.queueDueProjects(at(0))).toBe(1);
+    expect(queuedProjectIds()).toEqual([OTHER_PROJECT_ID.toString()]);
+  });
+
+  test("a reconcile that cannot be queued is never thrown: the block stands, and the sweep reaches it", async () => {
+    withSources();
+    jest
+      .spyOn(Queue, "addJobs")
+      .mockRejectedValueOnce(
+        new Error("Redis client is not connected") as never,
+      );
+
+    await expect(
+      SecurityBlocklistJobs.queueReconcile(PROJECT_ID),
+    ).resolves.toBeUndefined();
+    expect(
+      await SecurityBlocklistJobs.queueReconciles([PROJECT_ID], {
+        onlyDue: true,
+      }),
+    ).toBe(1);
+  });
+
+  test("the sweep's ten ranges cover every project id once, in the order Postgres keeps uuids", () => {
+    const ranges: Array<SecurityBlocklistSweepRange> = [];
+
+    for (
+      let minute: number = 0;
+      minute < SECURITY_BLOCKLIST_SWEEP_MINUTES;
+      minute++
+    ) {
+      ranges.push(getSecurityBlocklistSweepRange(at(minute)));
+    }
+
+    ranges.sort(
+      (
+        left: SecurityBlocklistSweepRange,
+        right: SecurityBlocklistSweepRange,
+      ): number => {
+        return (left.from || "") < (right.from || "") ? -1 : 1;
+      },
+    );
+
+    expect(ranges[0]!.from).toBeNull();
+    expect(ranges[ranges.length - 1]!.to).toBeNull();
+
+    for (let index: number = 0; index < ranges.length - 1; index++) {
+      expect(ranges[index]!.to).toBe(ranges[index + 1]!.from);
+      expect(ranges[index]!.to).not.toBeNull();
+    }
+
+    expect(ranges[1]!.from).toBe("19999999-0000-0000-0000-000000000000");
+    expect(ranges[9]!.from).toBe("e6666666-0000-0000-0000-000000000000");
+
+    // Ten minutes on, the same tenth again.
+    expect(getSecurityBlocklistSweepRange(at(10))).toEqual(
+      getSecurityBlocklistSweepRange(at(0)),
+    );
+
+    // The first and last ids there are, and one on a boundary, each in exactly one range.
+    for (const id of [
+      "00000000-0000-4000-8000-000000000000",
+      "19999999-0000-0000-0000-000000000000",
+      "ffffffff-ffff-4fff-bfff-ffffffffffff",
+    ]) {
+      expect(
+        ranges.filter((range: SecurityBlocklistSweepRange): boolean => {
+          return isInRange(new ObjectID(id), range);
+        }),
+      ).toHaveLength(1);
+    }
+  });
+});
+
+/*
+ * A PASS OF WHAT IS DUE (#12162): what the every-minute pass and a feed's
+ * fetch ask for. A destination is read only when something of it is due -
+ * a block it has no row for, an ended block it may hold, a retry, a row
+ * waiting on its provider, a block held back or no longer, a confirmation
+ * five minutes old - so a provider is asked every five minutes while
+ * nothing changes, not every minute, and its blocks stay confirmed.
+ */
+describe("a pass of what is due", () => {
+  // A destination read from what OneUptime recorded, as a feed is: reading it costs no provider a call.
+  class OneUptimeReadDestination extends TestSecurityBlockDestination {
+    public readonly readsBackFromOneUptime: boolean = true;
+  }
+
+  function isHolding(
+    index: number,
+    destination: SecurityBlockDestination,
+    minutes: number,
+  ): boolean {
+    return isSecurityBlockEnforcementHolding(
+      rowOf(index, destination)!,
+      at(minutes),
+    );
+  }
+
+  test("leaves alone a destination confirmed in the last five minutes: no call to the provider", async () => {
+    const destination: TestSecurityBlockDestination =
+      new TestSecurityBlockDestination();
+    enforceAt(destination);
+    addBlock({ index: 1, value: "35.205.11.131" });
+    await pass(2);
+    const callsAfterApply: number = providerCalls(destination);
+
+    for (let minute: number = 3; minute < 7; minute++) {
+      expect(await duePass(minute)).toEqual({
+        destinations: 1,
+        skipped: 1,
+        failed: 0,
+      });
+    }
+
+    expect(providerCalls(destination)).toBe(callsAfterApply);
+
+    // Five minutes after its confirmation: read back, and confirmed again.
+    expect(await duePass(7)).toEqual({
+      destinations: 1,
+      skipped: 0,
+      failed: 0,
+    });
+    expect(destination.countCalls("readBack")).toBeGreaterThan(0);
+    expect(providerCalls(destination)).toBeGreaterThan(callsAfterApply);
+    expect(rowOf(1, destination)!.lastConfirmedAt).toEqual(at(7));
+  });
+
+  /*
+   * #12162: a destination was read back every minute whether or not
+   * anything changed - 1,440 reads a day of every provider for every
+   * project. Reconciled every minute now, it is read every five, and its
+   * blocks never go unconfirmed while it answers.
+   */
+  test("reconciled every minute for half an hour, a destination is read back every five minutes, not every minute, and stays confirmed (#12162)", async () => {
+    const destination: TestSecurityBlockDestination =
+      new TestSecurityBlockDestination();
+    enforceAt(destination);
+    addBlock({ index: 1, value: "35.205.11.131" });
+    await pass(2);
+    const readsAfterApply: number = destination.countCalls("readBack");
+
+    for (let minute: number = 3; minute <= 32; minute++) {
+      await duePass(minute);
+      expect(isHolding(1, destination, minute)).toBe(true);
+    }
+
+    // At 7, 12, 17, 22, 27 and 32: six reads in thirty minutes, where a read every minute made thirty.
+    expect(destination.countCalls("readBack") - readsAfterApply).toBe(6);
+    expect(destination.countCalls("apply")).toBe(1);
+  });
+
+  test("a destination that stops answering keeps its blocks confirmed through a failed read and its retries, and not past ten minutes from the last read that answered", async () => {
+    const destination: TestSecurityBlockDestination =
+      new TestSecurityBlockDestination();
+    enforceAt(destination);
+    addBlock({ index: 1, value: "35.205.11.131" });
+    await pass(2);
+    const readsAfterApply: number = destination.countCalls("readBack");
+    destination.failNextCalls("readBack", 100);
+
+    for (let minute: number = 3; minute <= 12; minute++) {
+      await duePass(minute);
+      expect(isHolding(1, destination, minute)).toBe(true);
+    }
+
+    // Read at 7 and failed, tried again at 8 and at 10, and next at 14.
+    expect(destination.countCalls("readBack") - readsAfterApply).toBe(3);
+    expect(retryAtOf(1, destination)).toEqual(at(14));
+    expect(errorOf(1, destination)).toContain("Could not read");
+
+    await duePass(13);
+    expect(isHolding(1, destination, 13)).toBe(false);
+    expect(stateOf(1, destination)).toBe(SecurityBlockEnforcementState.Applied);
+
+    // It answers again: confirmed at its retry.
+    destination.failNextCalls("readBack", 0);
+    await duePass(14);
+    expect(isHolding(1, destination, 14)).toBe(true);
+    expect(errorOf(1, destination)).toBeNull();
+    expect(retryAtOf(1, destination)).toBeNull();
+  });
+
+  test("a block made, or ended, is due at once, however recently its destination was confirmed", async () => {
+    const destination: TestSecurityBlockDestination =
+      new TestSecurityBlockDestination();
+    enforceAt(destination);
+    addBlock({ index: 1, value: "35.205.11.131" });
+    await pass(2);
+
+    addBlock({ index: 3, value: "35.205.11.133", createdAt: at(2) });
+    await duePass(3);
+    expect(stateOf(3, destination)).toBe(SecurityBlockEnforcementState.Applied);
+
+    setState(1, SecurityBlockState.Lifted);
+    await duePass(4);
+    expect(stateOf(1, destination)).toBe(SecurityBlockEnforcementState.Removed);
+    expect(destination.getOneUptimeValues()).toEqual(["35.205.11.133"]);
+  });
+
+  test("a row waiting on its provider is read every minute until it holds", async () => {
+    const destination: TestSecurityBlockDestination =
+      new TestSecurityBlockDestination();
+    enforceAt(destination);
+    addBlock({ index: 1, value: "35.205.11.131" });
+    destination.setPropagating("35.205.11.131", true);
+    await pass(2);
+    expect(stateOf(1, destination)).toBe(SecurityBlockEnforcementState.Pending);
+
+    const reads: number = destination.countCalls("readBack");
+    await duePass(3);
+    expect(destination.countCalls("readBack")).toBe(reads + 1);
+    expect(stateOf(1, destination)).toBe(SecurityBlockEnforcementState.Pending);
+
+    destination.setPropagating("35.205.11.131", false);
+    await duePass(4);
+    expect(stateOf(1, destination)).toBe(SecurityBlockEnforcementState.Applied);
+  });
+
+  test("a row failed for good is left to a change or the sweep: no pass of what is due reads its destination for it", async () => {
+    const destination: TestSecurityBlockDestination =
+      new TestSecurityBlockDestination({ ipv4Only: true });
+    enforceAt(destination);
+    addBlock({ index: 1, value: "2001:db8::7" });
+    await pass(2);
+    expect(stateOf(1, destination)).toBe(SecurityBlockEnforcementState.Failed);
+    expect(retryAtOf(1, destination)).toBeNull();
+
+    const calls: number = providerCalls(destination);
+
+    for (let minute: number = 3; minute <= 20; minute++) {
+      await duePass(minute);
+    }
+
+    expect(providerCalls(destination)).toBe(calls);
+
+    // The sweep's whole pass reads it.
+    await pass(21);
+    expect(providerCalls(destination)).toBeGreaterThan(calls);
+  });
+
+  test("a destination read from what OneUptime recorded - a feed - is read at every pass of what is due", async () => {
+    const feed: OneUptimeReadDestination = new OneUptimeReadDestination({
+      key: "Test:feed",
+      name: "Office firewall",
+    });
+    enforceAt(feed);
+    addBlock({ index: 1, value: "35.205.11.131" });
+    await pass(2);
+
+    const reads: number = feed.countCalls("readBack");
+    await duePass(3);
+    await duePass(4);
+
+    expect(feed.countCalls("readBack")).toBe(reads + 2);
+  });
+
+  /*
+   * #12366: a pass that confirms blocks it did not change wrote each row on
+   * its own - 15,000 statements for 5,000 blocks at three destinations,
+   * every few minutes. Now one statement a destination.
+   */
+  test("5,000 blocks at three destinations are confirmed again in one statement a destination, not one a row (#12366)", async () => {
+    const destinations: Array<TestSecurityBlockDestination> = [1, 2, 3].map(
+      (number: number): TestSecurityBlockDestination => {
+        return new TestSecurityBlockDestination({
+          key: `Test:destination-${number}`,
+          name: `Destination ${number}`,
+        });
+      },
+    );
+    enforceAt(...destinations);
+
+    for (let index: number = 1; index <= 5000; index++) {
+      addBlock({
+        index,
+        value: `35.205.${Math.floor(index / 250)}.${(index % 250) + 1}`,
+        createdAt: at(1),
+      });
+    }
+
+    await pass(2);
+    expect(rows.size).toBe(15000);
+
+    rowWrites = [];
+    // Emptied in place: the in-memory confirmations write to this array.
+    confirmWrites.splice(0);
+    await duePass(7);
+
+    expect(rowWrites).toEqual([]);
+    expect(confirmWrites).toHaveLength(3);
+
+    for (const write of confirmWrites) {
+      expect(write.ids).toHaveLength(5000);
+      expect(write.confirmedAt).toEqual(at(7));
+    }
+
+    expect(
+      Array.from(rows.values()).every(
+        (row: SecurityBlockEnforcement): boolean => {
+          return isSecurityBlockEnforcementHolding(row, at(7));
+        },
+      ),
+    ).toBe(true);
   });
 });
 
@@ -2438,6 +3351,51 @@ describe("a block whose address became protected after it was made (#10640)", ()
     expect(edge.getOneUptimeValues()).toEqual(["35.205.11.131"]);
     expect(stateOf(1, edge)).toBe(SecurityBlockEnforcementState.Applied);
     expect(errorOf(1, edge)).toBeNull();
+  });
+
+  // #12162: a pass of what is due reads a destination at once when a block's row no longer says what holds.
+  test("a pass of what is due takes it off as soon as it is protected, and puts it back as soon as it is not, its destination confirmed a minute before", async () => {
+    const edge: TestSecurityBlockDestination = new TestSecurityBlockDestination(
+      { key: "Test:edge", name: "Cloudflare" },
+    );
+    enforceAt(edge);
+    addBlock({ index: 1, value: "35.205.11.131" });
+    await pass(2);
+    expect(edge.getOneUptimeValues()).toEqual(["35.205.11.131"]);
+
+    withheld = ["35.205.11.131"];
+    await duePass(3);
+
+    expect(edge.getOneUptimeValues()).toEqual([]);
+    expect(errorOf(1, edge)).toContain("Held back: ");
+
+    // Held back, and saying so: nothing is due.
+    const calls: number = edge.calls.length;
+    await duePass(4);
+    expect(edge.calls.length).toBe(calls);
+
+    withheld = [];
+    await duePass(5);
+
+    expect(edge.getOneUptimeValues()).toEqual(["35.205.11.131"]);
+    expect(stateOf(1, edge)).toBe(SecurityBlockEnforcementState.Applied);
+  });
+
+  test("while what the project protects cannot be read, a pass of what is due does not read a destination for it", async () => {
+    const edge: TestSecurityBlockDestination = new TestSecurityBlockDestination(
+      { key: "Test:edge", name: "Cloudflare" },
+    );
+    enforceAt(edge);
+    addBlock({ index: 1, value: "35.205.11.131" });
+    withheld = ["35.205.11.131"];
+    await pass(2);
+    expect(errorOf(1, edge)).toContain("Held back: ");
+
+    isReadable = false;
+    const calls: number = edge.calls.length;
+    await duePass(3);
+
+    expect(edge.calls.length).toBe(calls);
   });
 
   test("names the block by id, one active block a value", () => {

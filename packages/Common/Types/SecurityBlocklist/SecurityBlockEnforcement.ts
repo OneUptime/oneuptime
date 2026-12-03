@@ -68,8 +68,9 @@ export enum SecurityBlockDestinationProvider {
 /*
  * How long a confirmation holds: a destination read back within the last
  * ten minutes is known to hold the block. The reconciler reads every
- * destination every minute, so only a destination that stopped answering
- * goes this long; past it, the block is not known to be enforced there.
+ * destination back every five or six minutes (#12162), so only a
+ * destination that stopped answering goes this long; past it, the block is
+ * not known to be enforced there.
  */
 export const SECURITY_BLOCK_CONFIRMATION_MAX_AGE_IN_MS: number = 10 * 60 * 1000;
 

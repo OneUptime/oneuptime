@@ -940,6 +940,7 @@ jobs:
           RUN_POSTGRES_PENDING_INVITEE_ORDER_TESTS: "true"
           RUN_POSTGRES_PROBE_COLLECTION_SET_ASIDE_TESTS: "true"
           RUN_POSTGRES_PROJECT_MEMBER_SEARCH_TESTS: "true"
+          RUN_POSTGRES_SECURITY_BLOCKLIST_RECONCILE_TESTS: "true"
           RUN_POSTGRES_SECURITY_CONNECTIONS_TESTS: "true"
           RUN_POSTGRES_SERVER_EMAIL_LOG_TESTS: "true"
           RUN_POSTGRES_SHIPPED_KEY_UPGRADE_TESTS: "true"
@@ -948,6 +949,9 @@ jobs:
           RUN_POSTGRES_USED_BY_TESTS: "true"
           RUN_POSTGRES_WHO_WAS_TOLD_TESTS: "true"
           RUN_POSTGRES_WORKSPACE_CREATE_FORM_TESTS: "true"
+          SECURITY_BLOCKLIST_RECONCILE_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          SECURITY_BLOCKLIST_RECONCILE_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          SECURITY_BLOCKLIST_RECONCILE_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           SECURITY_CONNECTIONS_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           SECURITY_CONNECTIONS_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           SECURITY_CONNECTIONS_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
@@ -986,6 +990,7 @@ jobs:
           Tests/Server/Utils/OnCall/OnCallPageMergePostgres.test.ts
           Tests/Server/Services/UserOnCallLogClaimsPostgres.test.ts
           Tests/Server/Services/SecurityConnectionsPostgres.test.ts
+          Tests/Server/Services/SecurityBlocklistReconcilePostgres.test.ts
           Tests/Server/Services/ProbeCollectionClaimSetAsidePostgres.test.ts
           Tests/Server/Infrastructure/Postgres/MonitorNetworkDevicePostgres.test.ts
           Tests/Server/Services/OnDemandProbeJobClaimsPostgres.test.ts

@@ -51,6 +51,7 @@ import {
   SecurityProtectedAddressSource,
 } from "../../../../Types/SecurityBlocklist/SecurityProtectedAddress";
 import InMemoryLocks from "../../TestingUtils/InMemoryLocks";
+import { confirmSecurityBlockRowsInMemory } from "../../TestingUtils/SecurityBlockConfirmationsInMemory";
 import {
   afterEach,
   beforeEach,
@@ -312,6 +313,9 @@ beforeEach(() => {
       };
       Object.assign(rows.get(data.id.toString())!, data.data);
     }) as never);
+
+  // A pass's confirmations, written many rows at once (#12366).
+  confirmSecurityBlockRowsInMemory(rows);
 
   jest
     .spyOn(SecurityCaseFeedService, "createSecurityCaseFeedItem")

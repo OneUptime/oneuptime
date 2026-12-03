@@ -623,20 +623,53 @@ export default class CloudflareBlockDestinations {
   }
 
   /*
-   * The projects with a Cloudflare connection whose blocking is on, or was
-   * turned off with its removal not done yet: one read, by the provider's
-   * index. Each such project is reconciled every minute, which costs a read
-   * of its rows when it has nothing to do.
+   * The projects with a Cloudflare connection that has work now: blocking
+   * on and never checked, due its check (CLOUDFLARE_BLOCKING_CHECK_INTERVAL_IN_MS)
+   * or with a setup asked for and not done; or blocking turned off with its
+   * removal not done yet. One read, by the provider's index, a page of them
+   * after `after` (#12379). A connection checked a minute ago is not
+   * reconciled again until its check is due (#12162) - what hasWorkOfItsOwn
+   * and settle() ask for, and a little more: a setup that failed is read
+   * again before its retry, which they then leave alone. Times are compared
+   * as the ISO text they are written as (toISOString).
    */
-  public static async findProjectIdsWithWork(
-    limit: number,
-  ): Promise<Array<ObjectID>> {
+  public static async findProjectIdsWithWork(data: {
+    after: ObjectID | null;
+    limit: number;
+    now: Date;
+  }): Promise<Array<ObjectID>> {
+    const parameters: Array<unknown> = [
+      SecurityEventConnectorProvider.Cloudflare,
+      new Date(
+        data.now.getTime() - CLOUDFLARE_BLOCKING_CHECK_INTERVAL_IN_MS,
+      ).toISOString(),
+      data.limit,
+    ];
+
+    if (data.after) {
+      parameters.push(data.after.toString());
+    }
+
     const rows: unknown =
       await SecurityEventConnectionService.getRepository().manager.query(
         `SELECT DISTINCT "projectId" FROM "SecurityEventConnection"
           WHERE "provider" = $1 AND "deletedAt" IS NULL
+            ${data.after ? `AND "projectId" > $4` : ""}
             AND (
-              "blockingSettings"->>'isEnabled' = 'true'
+              (
+                "blockingSettings"->>'isEnabled' = 'true'
+                AND (
+                  "blockingStatus"->>'checkedAt' IS NULL
+                  OR "blockingStatus"->>'checkedAt' <= $2
+                  OR (
+                    "blockingSettings"->>'setupRequestedAt' IS NOT NULL
+                    AND (
+                      "blockingStatus"->>'setupDoneFor' IS NULL
+                      OR "blockingStatus"->>'setupDoneFor' < "blockingSettings"->>'setupRequestedAt'
+                    )
+                  )
+                )
+              )
               OR (
                 "blockingSettings"->>'removalRequestedAt' IS NOT NULL
                 AND (
@@ -646,8 +679,8 @@ export default class CloudflareBlockDestinations {
               )
             )
           ORDER BY "projectId"
-          LIMIT $2`,
-        [SecurityEventConnectorProvider.Cloudflare, limit],
+          LIMIT $3`,
+        parameters,
       );
 
     return (Array.isArray(rows) ? rows : [])
@@ -796,8 +829,12 @@ export const CLOUDFLARE_BLOCK_DESTINATION_SOURCE: SecurityBlockDestinationSource
     ): Promise<Array<SecurityBlockDestination>> => {
       return CloudflareBlockDestinations.findForProject(projectId);
     },
-    findProjectIdsWithWork: (limit: number): Promise<Array<ObjectID>> => {
-      return CloudflareBlockDestinations.findProjectIdsWithWork(limit);
+    findProjectIdsWithWork: (data: {
+      after: ObjectID | null;
+      limit: number;
+      now: Date;
+    }): Promise<Array<ObjectID>> => {
+      return CloudflareBlockDestinations.findProjectIdsWithWork(data);
     },
     settle: (projectId: ObjectID, now: Date): Promise<void> => {
       return CloudflareBlockDestinations.settle(projectId, now);

@@ -72,6 +72,12 @@ export default class SecurityBlocklistFeedDestination
    */
   public readonly canChallenge: boolean = false;
 
+  /*
+   * Its read-back is the feed's row - what the firewall fetched last - and
+   * asks nobody (#12162): read whenever its project is reconciled.
+   */
+  public readonly readsBackFromOneUptime: boolean = true;
+
   private readonly feedId: ObjectID;
   private readonly family: SecurityBlocklistFeedFamily;
 
