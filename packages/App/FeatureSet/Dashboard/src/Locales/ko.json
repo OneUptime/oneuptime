@@ -71427,5 +71427,8 @@
   "Send them with an OpenTelemetry SDK, or stream the App Service app's own logs from Azure.": "OpenTelemetry SDK로 보내거나, App Service 앱 자체의 로그를 Azure에서 스트리밍하세요.",
   "The connection could not be read.": "연결을 읽을 수 없습니다.",
   "The first read starts within a minute; resources appear under All Resources as it finds them.": "첫 번째 읽기는 1분 안에 시작되며, 찾은 리소스는 모든 리소스에 차례로 표시됩니다.",
-  "The last log came {{time}}.": "마지막 로그는 {{time}}에 도착했습니다."
+  "The last log came {{time}}.": "마지막 로그는 {{time}}에 도착했습니다.",
+  "Refresh Interval (Minutes)": "새로 고침 간격(분)",
+  "Resource Version": "리소스 버전",
+  "Snapshot Written At": "스냅샷 기록 시각"
 }

@@ -1098,7 +1098,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 
 - `collectionInterval`（默认 `30s`）驱动节点、Pod 和容器指标（`kubeletstats`）以及集群状态指标（`k8s_cluster`）：指标数据量的大部分都来自这里。
 - `hostMetrics.collectionInterval` 和 `cadvisor.scrapeInterval` 涵盖节点的操作系统指标以及限流和 OOM 计数器，二者默认关闭。
-- `resourceSpecs.interval`（默认 `300s`）设置读取完整资源规格（标签、注解、状态）的频率：如果规格变化不需要很快显示，就调大它。
+- `resourceSpecs.interval`（默认 `300s`）设置读取完整资源规格（标签、注解、状态）的频率：如果规格变化不需要很快显示，就调大它。自上次读取以来没有变化的对象，最多每小时保存一次日志记录，因此调大间隔节省的主要是代理的工作量和出站流量，而不是日志存储。OpenShift 的 ClusterOperator 和 ClusterVersion 会在每次读取时保存，供其警报使用。
 - 可选的抓取器有各自的间隔：`kubeStateMetrics.scrapeInterval`、`serviceMesh.*.scrapeInterval`、`coreDns.scrapeInterval`、`csi.scrapeInterval`。
 
 ### 控制指标基数

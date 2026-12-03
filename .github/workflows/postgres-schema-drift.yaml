@@ -1097,6 +1097,9 @@ jobs:
           EPISODE_AUTO_RESOLVE_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           EPISODE_AUTO_RESOLVE_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           EPISODE_AUTO_RESOLVE_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          KUBERNETES_OBJECTS_INGEST_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          KUBERNETES_OBJECTS_INGEST_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          KUBERNETES_OBJECTS_INGEST_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           LATEST_INCOMING_REQUEST_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           LATEST_INCOMING_REQUEST_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           LATEST_INCOMING_REQUEST_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
@@ -1126,6 +1129,7 @@ jobs:
           PROBE_SHIPPED_KEY_UPGRADE_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           RUN_POSTGRES_DOCKER_HOST_REREGISTER_TESTS: "true"
           RUN_POSTGRES_EPISODE_AUTO_RESOLVE_TESTS: "true"
+          RUN_POSTGRES_KUBERNETES_OBJECTS_INGEST_TESTS: "true"
           RUN_POSTGRES_LATEST_INCOMING_REQUEST_TESTS: "true"
           RUN_POSTGRES_LAYER_RESTRICTION_REPAIR_TESTS: "true"
           RUN_POSTGRES_LLM_LOG_REDACTION_TESTS: "true"
@@ -1182,6 +1186,7 @@ jobs:
           Tests/Telemetry/ProbeDispatchLaterReplicasPostgres.test.ts
           Tests/Telemetry/DockerHostReRegisterPostgres.test.ts
           Tests/Telemetry/VMwareIngestPostgres.test.ts
+          Tests/Telemetry/KubernetesObjectsIngestPostgres.test.ts
           Tests/Workers/Utils/EpisodeAutoResolvePostgres.test.ts
           Tests/Workers/Utils/EpisodeInactivityResolvePostgres.test.ts
           Tests/Workers/Jobs/Measurement/BackfillMeasurementsPostgres.test.ts

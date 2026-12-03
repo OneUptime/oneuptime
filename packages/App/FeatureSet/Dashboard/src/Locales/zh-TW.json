@@ -71427,5 +71427,8 @@
   "Send them with an OpenTelemetry SDK, or stream the App Service app's own logs from Azure.": "使用 OpenTelemetry SDK 傳送它們，或從 Azure 串流 App Service 應用程式自身的日誌。",
   "The connection could not be read.": "無法讀取該連線。",
   "The first read starts within a minute; resources appear under All Resources as it finds them.": "第一次讀取會在一分鐘內開始；找到的資源會陸續顯示在「所有資源」中。",
-  "The last log came {{time}}.": "最近一筆日誌於 {{time}} 抵達。"
+  "The last log came {{time}}.": "最近一筆日誌於 {{time}} 抵達。",
+  "Refresh Interval (Minutes)": "重新整理間隔（分鐘）",
+  "Resource Version": "資源版本",
+  "Snapshot Written At": "快照寫入時間"
 }

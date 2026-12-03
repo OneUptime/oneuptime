@@ -1098,7 +1098,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 
 - `collectionInterval` (standard `30s`) styrer node-, pod- og containermålingene (`kubeletstats`) og klyngetilstandsmålingene (`k8s_cluster`): det meste av målingsvolumet.
 - `hostMetrics.collectionInterval` og `cadvisor.scrapeInterval` dekker nodenes OS-målinger og tellerne for struping og OOM, som er av som standard.
-- `resourceSpecs.interval` (standard `300s`) setter hvor ofte fullstendige ressursspesifikasjoner (etiketter, annotasjoner, status) leses: øk den hvis spesifikasjonsendringer ikke trenger å vises raskt.
+- `resourceSpecs.interval` (standard `300s`) setter hvor ofte fullstendige ressursspesifikasjoner (etiketter, annotasjoner, status) leses: øk den hvis spesifikasjonsendringer ikke trenger å vises raskt. Et objekt som ikke er endret siden forrige lesing, lagres høyst én gang i timen som en loggpost, så et lengre intervall sparer mer av agentens arbeid og utgående trafikk enn av logglagringen. OpenShifts ClusterOperators og ClusterVersion lagres ved hver lesing, for varslene deres.
 - De valgfrie scraperne har sine egne: `kubeStateMetrics.scrapeInterval`, `serviceMesh.*.scrapeInterval`, `coreDns.scrapeInterval`, `csi.scrapeInterval`.
 
 ### Hold målingskardinaliteten avgrenset

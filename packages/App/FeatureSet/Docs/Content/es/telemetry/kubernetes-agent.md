@@ -1098,7 +1098,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 
 - `collectionInterval` (predeterminado `30s`) controla las métricas de nodos, pods y contenedores (`kubeletstats`) y las métricas de estado del clúster (`k8s_cluster`): la mayor parte del volumen de métricas.
 - `hostMetrics.collectionInterval` y `cadvisor.scrapeInterval` cubren las métricas del SO de los nodos y los contadores de throttling y OOM, que están desactivados por defecto.
-- `resourceSpecs.interval` (predeterminado `300s`) establece cada cuánto se leen las especificaciones completas de los recursos (etiquetas, anotaciones, estado): auméntalo si los cambios de especificación no necesitan verse rápido.
+- `resourceSpecs.interval` (predeterminado `300s`) establece cada cuánto se leen las especificaciones completas de los recursos (etiquetas, anotaciones, estado): auméntalo si los cambios de especificación no necesitan verse rápido. Un objeto que no ha cambiado desde la última lectura se guarda como registro de log como mucho una vez por hora, así que un intervalo más largo ahorra más trabajo del agente y tráfico de salida que almacenamiento de logs. Los ClusterOperators y la ClusterVersion de OpenShift se guardan en cada lectura, para sus alertas.
 - Los scrapers opcionales tienen los suyos: `kubeStateMetrics.scrapeInterval`, `serviceMesh.*.scrapeInterval`, `coreDns.scrapeInterval`, `csi.scrapeInterval`.
 
 ### Mantén acotada la cardinalidad de las métricas

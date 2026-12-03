@@ -1288,6 +1288,7 @@ import { AddGitHubRunsAwaitingReportIndex1809188680000 } from "./1809188680000-A
 import { AddDataStoreWatchedTables1809188692552 } from "./1809188692552-AddDataStoreWatchedTables";
 import { AddRunbookExecutionStuckAfter1809188701570 } from "./1809188701570-AddRunbookExecutionStuckAfter";
 import { AddRunbookExecutionStuckAfterIndex1809188701571 } from "./1809188701571-AddRunbookExecutionStuckAfterIndex";
+import { AddKubernetesInventoryResourceVersions1809188710000 } from "./1809188710000-AddKubernetesInventoryResourceVersions";
 
 export default [
   InitialMigration,
@@ -2580,4 +2581,5 @@ export default [
   AddDataStoreWatchedTables1809188692552,
   AddRunbookExecutionStuckAfter1809188701570,
   AddRunbookExecutionStuckAfterIndex1809188701571,
+  AddKubernetesInventoryResourceVersions1809188710000,
 ];

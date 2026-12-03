@@ -5,12 +5,14 @@ import KubernetesContainerService, {
 } from "Common/Server/Services/KubernetesContainerService";
 import KubernetesResourceService, {
   KubernetesInventoryObjectRef,
+  getKubernetesInventoryKey,
 } from "Common/Server/Services/KubernetesResourceService";
 import logger from "Common/Server/Utils/Logger";
 import {
   ExtractedInventoryRecord,
   ParsedKubernetesResource,
 } from "Common/Types/Kubernetes/KubernetesInventoryExtractor";
+import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import {
   afterEach,
@@ -36,7 +38,11 @@ import {
  *     theirs;
  *   - containers are written after their pods, from each pod's latest
  *     record, on the cluster the pods were written to;
- *   - a failure is logged and never thrown, and the rest is still written.
+ *   - a failure is logged and never thrown, and the rest is still written;
+ *   - the Log row of a live object's record with a version waits for the
+ *     batch to ask which objects are unchanged since their rows were last
+ *     written in full: theirs go, and they are not written again; every
+ *     other row is given back to be stored, and its object written.
  */
 
 const PROJECT_ID: ObjectID = ObjectID.generate();
@@ -111,6 +117,10 @@ function deletion(
 
 interface Calls {
   order: Array<string>;
+  touched: Array<{
+    clusterId: string;
+    resources: Array<ParsedKubernetesResource>;
+  }>;
   upserted: Array<{
     clusterId: string;
     resources: Array<ParsedKubernetesResource>;
@@ -134,16 +144,20 @@ let gone:
     ) => Array<KubernetesInventoryObjectRef>)
   | null;
 let loggedErrors: Array<string>;
+// What the stood-in touchUnchanged finds unchanged: nothing, unless told.
+let unchanged: ((resource: ParsedKubernetesResource) => boolean) | null;
 
 beforeEach(() => {
   calls = {
     order: [],
+    touched: [],
     upserted: [],
     deleted: [],
     podsDeleted: [],
     containers: [],
   };
   gone = null;
+  unchanged = null;
   loggedErrors = [];
   jest.spyOn(logger, "error").mockImplementation((message: unknown) => {
     loggedErrors.push(String(message));
@@ -161,6 +175,29 @@ beforeEach(() => {
           clusterId: data.kubernetesClusterId.toString(),
           resources: data.resources,
         });
+      },
+    );
+  jest
+    .spyOn(KubernetesResourceService, "touchUnchanged")
+    .mockImplementation(
+      async (data: {
+        kubernetesClusterId: ObjectID;
+        resources: Array<ParsedKubernetesResource>;
+      }) => {
+        calls.order.push(`touch:${data.kubernetesClusterId.toString()}`);
+        calls.touched.push({
+          clusterId: data.kubernetesClusterId.toString(),
+          resources: data.resources,
+        });
+        return new Set(
+          data.resources
+            .filter((resource: ParsedKubernetesResource): boolean => {
+              return unchanged ? unchanged(resource) : false;
+            })
+            .map((resource: ParsedKubernetesResource): string => {
+              return getKubernetesInventoryKey(resource);
+            }),
+        );
       },
     );
   jest
@@ -537,5 +574,379 @@ describe("KubernetesInventoryBatch", () => {
     expect(logged).toContain(
       `Error deleting KubernetesResource inventory for cluster ${CLUSTER_ID.toString()}: connection reset`,
     );
+  });
+});
+
+// A record's Log row as the ingest walk built it: only its body is read here.
+function logRow(body: string): JSONObject {
+  return { body: body };
+}
+
+function bodiesOf(rows: Array<JSONObject>): Array<string> {
+  return rows
+    .map((row: JSONObject): string => {
+      return row["body"] as string;
+    })
+    .sort();
+}
+
+// Add a record to the batch, holding its Log row when it may be held, as ingest does.
+function addAndHold(
+  batch: KubernetesInventoryBatch,
+  clusterId: ObjectID,
+  record: ExtractedInventoryRecord,
+  body: string,
+  stored: Array<JSONObject>,
+): void {
+  batch.add({ kubernetesClusterId: clusterId, record: record });
+  if (KubernetesInventoryBatch.canHoldLogRow(record)) {
+    batch.holdLogRow({
+      kubernetesClusterId: clusterId,
+      record: record,
+      row: logRow(body),
+    });
+  } else {
+    stored.push(logRow(body));
+  }
+}
+
+function upsertedNames(): Array<string> {
+  return calls.upserted
+    .flatMap((u: { resources: Array<ParsedKubernetesResource> }) => {
+      return u.resources;
+    })
+    .map((r: ParsedKubernetesResource): string => {
+      return r.name;
+    })
+    .sort();
+}
+
+function all(): boolean {
+  return true;
+}
+
+describe("KubernetesInventoryBatch: the Log rows of unchanged objects (#12488)", () => {
+  test("a live object's record with a version may wait; a deletion, or a record with no version, never does", () => {
+    expect(
+      KubernetesInventoryBatch.canHoldLogRow(
+        podRecord("web-0", "web:1", { resourceVersion: "41" }),
+      ),
+    ).toBe(true);
+    expect(
+      KubernetesInventoryBatch.canHoldLogRow(podRecord("web-0", "web:1")),
+    ).toBe(false);
+    expect(
+      KubernetesInventoryBatch.canHoldLogRow(
+        podRecord("web-0", "web:1", { resourceVersion: "" }),
+      ),
+    ).toBe(false);
+    expect(
+      KubernetesInventoryBatch.canHoldLogRow(
+        podRecord("web-0", "web:1", { resourceVersion: null }),
+      ),
+    ).toBe(false);
+    const deleted: ExtractedInventoryRecord = deletion(
+      "Pod",
+      "web-0",
+      "web-0-uid",
+    );
+    deleted.resource.resourceVersion = "42";
+    expect(KubernetesInventoryBatch.canHoldLogRow(deleted)).toBe(false);
+  });
+
+  test("a steady pull: every unchanged object is only touched, keeps no Log row and is not written again; its pod's containers are", async () => {
+    unchanged = all;
+    const batch: KubernetesInventoryBatch = new KubernetesInventoryBatch();
+    const stored: Array<JSONObject> = [];
+    for (let index: number = 0; index < 50; index++) {
+      addAndHold(
+        batch,
+        CLUSTER_ID,
+        podRecord(`web-${index}`, "web:1", { resourceVersion: `${index}` }),
+        `web-${index}`,
+        stored,
+      );
+    }
+
+    const released: Array<JSONObject> = await batch.releaseLogRows({
+      projectId: PROJECT_ID,
+    });
+    await flush(batch);
+
+    expect(stored).toEqual([]);
+    expect(released).toEqual([]);
+    expect(calls.touched).toHaveLength(1);
+    expect(calls.touched[0]!.resources).toHaveLength(50);
+    expect(calls.upserted).toEqual([]);
+    expect(calls.containers).toHaveLength(1);
+    expect(calls.containers[0]!.containers).toHaveLength(50);
+    expect(calls.order).toEqual([
+      `touch:${CLUSTER_ID.toString()}`,
+      `containers:${CLUSTER_ID.toString()}`,
+    ]);
+  });
+
+  test("the objects that changed keep their Log rows and are written in full; the rest are only touched", async () => {
+    unchanged = (resource: ParsedKubernetesResource): boolean => {
+      return resource.name !== "web-3" && resource.name !== "web-7";
+    };
+    const batch: KubernetesInventoryBatch = new KubernetesInventoryBatch();
+    const stored: Array<JSONObject> = [];
+    for (let index: number = 0; index < 10; index++) {
+      addAndHold(
+        batch,
+        CLUSTER_ID,
+        podRecord(`web-${index}`, "web:1", { resourceVersion: `${index}` }),
+        `web-${index}`,
+        stored,
+      );
+    }
+
+    const released: Array<JSONObject> = await batch.releaseLogRows({
+      projectId: PROJECT_ID,
+    });
+    await flush(batch);
+
+    expect(bodiesOf(released)).toEqual(["web-3", "web-7"]);
+    expect(upsertedNames()).toEqual(["web-3", "web-7"]);
+    expect(calls.containers[0]!.containers).toHaveLength(10);
+    expect(calls.order).toEqual([
+      `touch:${CLUSTER_ID.toString()}`,
+      `upsert:${CLUSTER_ID.toString()}`,
+      `containers:${CLUSTER_ID.toString()}`,
+    ]);
+  });
+
+  test("only the live objects with a version are asked about; a deletion and a record without one are stored and written as they come", async () => {
+    unchanged = all;
+    const batch: KubernetesInventoryBatch = new KubernetesInventoryBatch();
+    const stored: Array<JSONObject> = [];
+    addAndHold(
+      batch,
+      CLUSTER_ID,
+      podRecord("web-0", "web:1", { resourceVersion: "10" }),
+      "web-0",
+      stored,
+    );
+    addAndHold(
+      batch,
+      CLUSTER_ID,
+      podRecord("legacy-0", "legacy:1"),
+      "legacy-0",
+      stored,
+    );
+    addAndHold(
+      batch,
+      CLUSTER_ID,
+      deletion("Role", "pod-reader", "role-uid"),
+      "pod-reader deleted",
+      stored,
+    );
+
+    const released: Array<JSONObject> = await batch.releaseLogRows({
+      projectId: PROJECT_ID,
+    });
+    await flush(batch);
+
+    expect(
+      calls.touched[0]!.resources.map((r: ParsedKubernetesResource) => {
+        return r.name;
+      }),
+    ).toEqual(["web-0"]);
+    expect(bodiesOf(stored)).toEqual(["legacy-0", "pod-reader deleted"]);
+    expect(released).toEqual([]);
+    expect(upsertedNames()).toEqual(["legacy-0"]);
+    expect(calls.deleted[0]!.objects[0]!.name).toBe("pod-reader");
+  });
+
+  test("an object sent twice in a batch: only the rows of the version its row holds go; the other version's is stored", async () => {
+    unchanged = (resource: ParsedKubernetesResource): boolean => {
+      return resource.resourceVersion === "21";
+    };
+    const batch: KubernetesInventoryBatch = new KubernetesInventoryBatch();
+    const stored: Array<JSONObject> = [];
+    addAndHold(
+      batch,
+      CLUSTER_ID,
+      podRecord("web-0", "web:1", { resourceVersion: "20" }),
+      "web-0 at 20",
+      stored,
+    );
+    addAndHold(
+      batch,
+      CLUSTER_ID,
+      podRecord("web-0", "web:1", { resourceVersion: "21" }),
+      "web-0 at 21",
+      stored,
+    );
+    addAndHold(
+      batch,
+      CLUSTER_ID,
+      podRecord("web-0", "web:1", { resourceVersion: "21" }),
+      "web-0 at 21 again",
+      stored,
+    );
+
+    const released: Array<JSONObject> = await batch.releaseLogRows({
+      projectId: PROJECT_ID,
+    });
+
+    // The latest record, once.
+    expect(
+      calls.touched[0]!.resources.map((r: ParsedKubernetesResource) => {
+        return r.resourceVersion;
+      }),
+    ).toEqual(["21"]);
+    expect(bodiesOf(released)).toEqual(["web-0 at 20"]);
+  });
+
+  test("a record of another object of the name, at the same version, keeps its row", async () => {
+    unchanged = all;
+    const batch: KubernetesInventoryBatch = new KubernetesInventoryBatch();
+    const stored: Array<JSONObject> = [];
+    addAndHold(
+      batch,
+      CLUSTER_ID,
+      podRecord("web-0", "web:1", { resourceVersion: "5", uid: "old-uid" }),
+      "old web-0",
+      stored,
+    );
+    addAndHold(
+      batch,
+      CLUSTER_ID,
+      podRecord("web-0", "web:1", { resourceVersion: "5", uid: "new-uid" }),
+      "new web-0",
+      stored,
+    );
+
+    expect(
+      bodiesOf(await batch.releaseLogRows({ projectId: PROJECT_ID })),
+    ).toEqual(["old web-0"]);
+  });
+
+  test("an object that changed and was then deleted in one batch: every row is stored, and it is deleted", async () => {
+    unchanged = all;
+    const batch: KubernetesInventoryBatch = new KubernetesInventoryBatch();
+    const stored: Array<JSONObject> = [];
+    addAndHold(
+      batch,
+      CLUSTER_ID,
+      podRecord("job-a", "job:1", { resourceVersion: "30" }),
+      "job-a at 30",
+      stored,
+    );
+    addAndHold(
+      batch,
+      CLUSTER_ID,
+      deletion("Pod", "job-a", "job-a-uid"),
+      "job-a deleted",
+      stored,
+    );
+
+    const released: Array<JSONObject> = await batch.releaseLogRows({
+      projectId: PROJECT_ID,
+    });
+    await flush(batch);
+
+    // The deletion is the latest record: nothing is asked about.
+    expect(calls.touched).toEqual([]);
+    expect(bodiesOf([...stored, ...released])).toEqual([
+      "job-a at 30",
+      "job-a deleted",
+    ]);
+    expect(calls.upserted).toEqual([]);
+    expect(calls.deleted[0]!.objects[0]!.name).toBe("job-a");
+  });
+
+  test("each cluster is asked about on its own", async () => {
+    unchanged = (resource: ParsedKubernetesResource): boolean => {
+      return resource.name === "web-0";
+    };
+    const batch: KubernetesInventoryBatch = new KubernetesInventoryBatch();
+    const stored: Array<JSONObject> = [];
+    addAndHold(
+      batch,
+      CLUSTER_ID,
+      podRecord("web-0", "web:1", { resourceVersion: "1" }),
+      "web-0 of one",
+      stored,
+    );
+    addAndHold(
+      batch,
+      OTHER_CLUSTER_ID,
+      podRecord("web-1", "web:1", { resourceVersion: "1" }),
+      "web-1 of the other",
+      stored,
+    );
+
+    const released: Array<JSONObject> = await batch.releaseLogRows({
+      projectId: PROJECT_ID,
+    });
+
+    expect(
+      calls.touched.map((t: { clusterId: string }) => {
+        return t.clusterId;
+      }),
+    ).toEqual([CLUSTER_ID.toString(), OTHER_CLUSTER_ID.toString()]);
+    expect(bodiesOf(released)).toEqual(["web-1 of the other"]);
+  });
+
+  test("a touch that fails is logged, and the batch is stored and written as it was before #12488", async () => {
+    jest
+      .spyOn(KubernetesResourceService, "touchUnchanged")
+      .mockRejectedValue(new Error("canceling statement due to lock timeout"));
+    const batch: KubernetesInventoryBatch = new KubernetesInventoryBatch();
+    const stored: Array<JSONObject> = [];
+    for (let index: number = 0; index < 3; index++) {
+      addAndHold(
+        batch,
+        CLUSTER_ID,
+        podRecord(`web-${index}`, "web:1", { resourceVersion: `${index}` }),
+        `web-${index}`,
+        stored,
+      );
+    }
+
+    const released: Array<JSONObject> = await batch.releaseLogRows({
+      projectId: PROJECT_ID,
+    });
+    await flush(batch);
+
+    expect(bodiesOf(released)).toEqual(["web-0", "web-1", "web-2"]);
+    expect(upsertedNames()).toEqual(["web-0", "web-1", "web-2"]);
+    expect(loggedErrors.join("\n")).toContain(
+      `Error writing unchanged KubernetesResource inventory for cluster ${CLUSTER_ID.toString()}: canceling statement due to lock timeout`,
+    );
+  });
+
+  test("a batch flushed without being asked about writes every object in full", async () => {
+    unchanged = all;
+    const batch: KubernetesInventoryBatch = new KubernetesInventoryBatch();
+    batch.add({
+      kubernetesClusterId: CLUSTER_ID,
+      record: podRecord("web-0", "web:1", { resourceVersion: "1" }),
+    });
+
+    await flush(batch);
+
+    expect(calls.touched).toEqual([]);
+    expect(upsertedNames()).toEqual(["web-0"]);
+  });
+
+  test("a batch gives its held rows back once: a second release gives none", async () => {
+    const batch: KubernetesInventoryBatch = new KubernetesInventoryBatch();
+    const stored: Array<JSONObject> = [];
+    addAndHold(
+      batch,
+      CLUSTER_ID,
+      podRecord("web-0", "web:1", { resourceVersion: "1" }),
+      "web-0",
+      stored,
+    );
+
+    expect(
+      bodiesOf(await batch.releaseLogRows({ projectId: PROJECT_ID })),
+    ).toEqual(["web-0"]);
+    expect(await batch.releaseLogRows({ projectId: PROJECT_ID })).toEqual([]);
   });
 });

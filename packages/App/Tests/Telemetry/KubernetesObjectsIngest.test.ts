@@ -22,8 +22,10 @@ import KubernetesContainerService, {
 } from "Common/Server/Services/KubernetesContainerService";
 import KubernetesResourceService, {
   KubernetesInventoryObjectRef,
+  getKubernetesInventoryKey,
 } from "Common/Server/Services/KubernetesResourceService";
 import { TelemetryRequest } from "Common/Server/Middleware/TelemetryIngest";
+import logger from "Common/Server/Utils/Logger";
 import ObjectID from "Common/Types/ObjectID";
 import ServiceType from "Common/Types/Telemetry/ServiceType";
 import { JSONObject } from "Common/Types/JSON";
@@ -48,7 +50,13 @@ import { afterEach, describe, expect, test } from "@jest/globals";
  *   - an object a watch sends twice in one batch is written once, as its
  *     latest record says, so the batch's upsert never meets a row twice;
  *   - an agent that pulls every object (every chart released so far) is
- *     written as before.
+ *     written as before;
+ *   - an object whose row already holds the version a record says, written
+ *     in full less than about an hour ago, is only touched, and its record
+ *     keeps no Log row - but a ClusterOperator's or ClusterVersion's, which
+ *     the OpenShift alert templates count, always does;
+ *   - a watched kind's record says how often its agent sends it, which its
+ *     row keeps for the stale sweep; any other kind's is ignored.
  */
 
 const PROJECT_ID: ObjectID = ObjectID.generate();
@@ -79,7 +87,11 @@ function stringAttribute(key: string, value: string): OtlpAttribute {
   return { key: key, value: { stringValue: value } };
 }
 
-function record(resourceName: string, body: PlainValue): JSONObject {
+function record(
+  resourceName: string,
+  body: PlainValue,
+  attributes: Array<OtlpAttribute> = [],
+): JSONObject {
   return {
     observedTimeUnixNano: OBSERVED_TIME_NANO,
     severityNumber: 9,
@@ -87,6 +99,7 @@ function record(resourceName: string, body: PlainValue): JSONObject {
     attributes: [
       stringAttribute("event.domain", "k8s"),
       stringAttribute("k8s.resource.name", resourceName),
+      ...attributes,
     ],
     body: toOtlpAnyValue(body),
   };
@@ -135,15 +148,23 @@ function agentRequest(records: Array<JSONObject>): TelemetryRequest {
 
 interface Captured {
   rows: Array<JSONObject>;
+  touched: Array<ParsedKubernetesResource>;
   upserted: Array<ParsedKubernetesResource>;
   deleted: Array<KubernetesInventoryObjectRef>;
   containers: Array<ParsedKubernetesContainer>;
   podsDeleted: Array<KubernetesPodRef>;
 }
 
-function setupIngestMocks(): Captured {
+/*
+ * unchanged: which objects the stood-in touchUnchanged finds as their rows
+ * hold them; none when absent, so every object is written in full.
+ */
+function setupIngestMocks(
+  unchanged?: (resource: ParsedKubernetesResource) => boolean,
+): Captured {
   const captured: Captured = {
     rows: [],
+    touched: [],
     upserted: [],
     deleted: [],
     containers: [],
@@ -206,6 +227,26 @@ function setupIngestMocks(): Captured {
       };
       captured.upserted.push(...input.resources);
     });
+  jest
+    .spyOn(KubernetesResourceService, "touchUnchanged")
+    .mockImplementation(
+      async (...args: Array<unknown>): Promise<Set<string>> => {
+        const input: { resources: Array<ParsedKubernetesResource> } =
+          args[0] as {
+            resources: Array<ParsedKubernetesResource>;
+          };
+        captured.touched.push(...input.resources);
+        return new Set(
+          input.resources
+            .filter((resource: ParsedKubernetesResource): boolean => {
+              return unchanged ? unchanged(resource) : false;
+            })
+            .map((resource: ParsedKubernetesResource): string => {
+              return getKubernetesInventoryKey(resource);
+            }),
+        );
+      },
+    );
   jest
     .spyOn(KubernetesResourceService, "deleteObjects")
     .mockImplementation(
@@ -452,5 +493,211 @@ describe("an agent that pulls every object (every chart released so far)", () =>
       "pods",
       "roles",
     ]);
+  });
+});
+
+function clusterOperator(resourceVersion: string): {
+  [key: string]: PlainValue;
+} {
+  return {
+    apiVersion: "config.openshift.io/v1",
+    kind: "ClusterOperator",
+    metadata: {
+      name: "authentication",
+      uid: "co-uid-1",
+      resourceVersion: resourceVersion,
+    },
+    status: {
+      conditions: [
+        { type: "Available", status: "True" },
+        { type: "Degraded", status: "False" },
+      ],
+    },
+  };
+}
+
+function everyObject(): boolean {
+  return true;
+}
+
+function namesOf(resources: Array<ParsedKubernetesResource>): Array<string> {
+  return resources
+    .map((r: ParsedKubernetesResource): string => {
+      return `${r.kind}/${r.name}`;
+    })
+    .sort();
+}
+
+describe("an object that did not change since its row was last written in full (#12488)", () => {
+  test("a steady pull: each unchanged object is only touched, keeps no Log row and is not written again; its containers are", async () => {
+    const captured: Captured = setupIngestMocks(everyObject);
+
+    await OtelLogsIngestService.processLogsFromQueue(
+      agentRequest([
+        pulled("pods", pod("checkout-0")),
+        pulled("pods", pod("checkout-1")),
+        pulled("roles", role("pod-reader", "77")),
+      ]),
+    );
+
+    expect(namesOf(captured.touched)).toEqual([
+      "Pod/checkout-0",
+      "Pod/checkout-1",
+      "Role/pod-reader",
+    ]);
+    expect(captured.rows).toEqual([]);
+    expect(captured.upserted).toEqual([]);
+    expect(captured.containers).toHaveLength(2);
+  });
+
+  test("the objects that changed keep their Log rows and are written in full; the others do not", async () => {
+    const captured: Captured = setupIngestMocks(
+      (resource: ParsedKubernetesResource): boolean => {
+        return resource.name !== "checkout-1";
+      },
+    );
+
+    await OtelLogsIngestService.processLogsFromQueue(
+      agentRequest([
+        pulled("pods", pod("checkout-0")),
+        pulled("pods", pod("checkout-1", { resourceVersion: "1001" })),
+        pulled("roles", role("pod-reader", "77")),
+      ]),
+    );
+
+    expect(captured.rows).toHaveLength(1);
+    expect(String(captured.rows[0]!["body"])).toContain("checkout-1");
+    expect(namesOf(captured.upserted)).toEqual(["Pod/checkout-1"]);
+  });
+
+  test("a ClusterOperator's record keeps its Log row though its object did not change: the OpenShift alert templates count them", async () => {
+    const captured: Captured = setupIngestMocks(everyObject);
+
+    await OtelLogsIngestService.processLogsFromQueue(
+      agentRequest([
+        pulled("clusteroperators", clusterOperator("501")),
+        pulled("pods", pod("checkout-0")),
+      ]),
+    );
+
+    expect(resourceNamesOf(captured.rows)).toEqual(["clusteroperators"]);
+    // Its row is only touched, as any other unchanged object's.
+    expect(namesOf(captured.touched)).toEqual([
+      "ClusterOperator/authentication",
+      "Pod/checkout-0",
+    ]);
+    expect(captured.upserted).toEqual([]);
+  });
+
+  test("a record with no version is stored and written as it comes", async () => {
+    const captured: Captured = setupIngestMocks(everyObject);
+    const versionless: { [key: string]: PlainValue } = role("pod-reader", "1");
+    delete (versionless["metadata"] as { [key: string]: PlainValue })[
+      "resourceVersion"
+    ];
+
+    await OtelLogsIngestService.processLogsFromQueue(
+      agentRequest([pulled("roles", versionless)]),
+    );
+
+    expect(captured.touched).toEqual([]);
+    expect(resourceNamesOf(captured.rows)).toEqual(["roles"]);
+    expect(namesOf(captured.upserted)).toEqual(["Role/pod-reader"]);
+  });
+
+  test("a touch that fails is logged, and the batch is stored and written as before", async () => {
+    const captured: Captured = setupIngestMocks(everyObject);
+    jest
+      .spyOn(KubernetesResourceService, "touchUnchanged")
+      .mockRejectedValue(new Error("connection terminated unexpectedly"));
+    const loggedErrors: Array<string> = [];
+    jest.spyOn(logger, "error").mockImplementation((message: unknown) => {
+      loggedErrors.push(String(message));
+      return undefined as never;
+    });
+
+    await OtelLogsIngestService.processLogsFromQueue(
+      agentRequest([
+        pulled("pods", pod("checkout-0")),
+        pulled("roles", role("pod-reader", "77")),
+      ]),
+    );
+
+    expect(resourceNamesOf(captured.rows).sort()).toEqual(["pods", "roles"]);
+    expect(namesOf(captured.upserted)).toEqual([
+      "Pod/checkout-0",
+      "Role/pod-reader",
+    ]);
+    expect(loggedErrors.join("\n")).toContain(
+      `Error writing unchanged KubernetesResource inventory for cluster ${CLUSTER_ID.toString()}: connection terminated unexpectedly`,
+    );
+  });
+
+  test("the Log rows of the objects that changed are stored with the batch's other logs, in one final write", async () => {
+    const captured: Captured = setupIngestMocks();
+
+    await OtelLogsIngestService.processLogsFromQueue(
+      agentRequest([
+        pulled("pods", pod("checkout-0")),
+        watched("roles", "DELETED", role("pod-reader", "78")),
+      ]),
+    );
+
+    expect(resourceNamesOf(captured.rows).sort()).toEqual(["pods", "roles"]);
+  });
+});
+
+describe("how often the agent says it sends a watched kind (#12488)", () => {
+  test("a Role's record that says an hour has its row kept for its hourly resync; a pod's is pulled every interval whatever it says", async () => {
+    const captured: Captured = setupIngestMocks();
+    const hourly: Array<OtlpAttribute> = [
+      stringAttribute("oneuptime.k8s.object.refresh_interval", "1h"),
+    ];
+
+    await OtelLogsIngestService.processLogsFromQueue(
+      agentRequest([
+        record("roles", role("pod-reader", "77"), hourly),
+        record("pods", pod("checkout-0"), hourly),
+        pulled("rolebindings", {
+          apiVersion: "rbac.authorization.k8s.io/v1",
+          kind: "RoleBinding",
+          metadata: {
+            name: "read-pods",
+            namespace: "payments",
+            uid: "rb-uid",
+            resourceVersion: "80",
+          },
+          roleRef: { kind: "Role", name: "pod-reader" },
+        }),
+      ]),
+    );
+
+    const byName: Map<string, ParsedKubernetesResource> = new Map();
+    for (const resource of captured.upserted) {
+      byName.set(`${resource.kind}/${resource.name}`, resource);
+    }
+    expect(byName.get("Role/pod-reader")!.refreshIntervalMinutes).toBe(60);
+    expect(byName.get("Pod/checkout-0")!.refreshIntervalMinutes).toBeNull();
+    expect(
+      byName.get("RoleBinding/read-pods")!.refreshIntervalMinutes,
+    ).toBeNull();
+  });
+
+  test("said once for the agent's whole watch, on its resource, it is read the same", async () => {
+    const captured: Captured = setupIngestMocks();
+    const request: TelemetryRequest = agentRequest([
+      watched("roles", "MODIFIED", role("pod-reader", "79")),
+    ]);
+    (
+      ((request.body as JSONObject)["resourceLogs"] as Array<JSONObject>)[0]![
+        "resource"
+      ] as { attributes: Array<OtlpAttribute> }
+    ).attributes.push(
+      stringAttribute("oneuptime.k8s.object.refresh_interval", "3600"),
+    );
+
+    await OtelLogsIngestService.processLogsFromQueue(request);
+
+    expect(captured.upserted[0]!.refreshIntervalMinutes).toBe(60);
   });
 });

@@ -71427,5 +71427,8 @@
   "Send them with an OpenTelemetry SDK, or stream the App Service app's own logs from Azure.": "Verstuur ze met een OpenTelemetry-SDK, of stream de eigen logboeken van de App Service-app vanuit Azure.",
   "The connection could not be read.": "De koppeling kon niet worden gelezen.",
   "The first read starts within a minute; resources appear under All Resources as it finds them.": "De eerste leesactie start binnen een minuut; resources verschijnen onder Alle resources zodra ze worden gevonden.",
-  "The last log came {{time}}.": "Het laatste logboek kwam {{time}}."
+  "The last log came {{time}}.": "Het laatste logboek kwam {{time}}.",
+  "Refresh Interval (Minutes)": "Vernieuwingsinterval (minuten)",
+  "Resource Version": "Resourceversie",
+  "Snapshot Written At": "Momentopname geschreven op"
 }

@@ -1098,7 +1098,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 
 - `collectionInterval` (Standard `30s`) steuert die Knoten-, Pod- und Container-Metriken (`kubeletstats`) und die Clusterzustandsmetriken (`k8s_cluster`): den Großteil der Metrikmenge.
 - `hostMetrics.collectionInterval` und `cadvisor.scrapeInterval` decken die Betriebssystemmetriken der Knoten und die Drosselungs- und OOM-Zähler ab, die standardmäßig aus sind.
-- `resourceSpecs.interval` (Standard `300s`) legt fest, wie oft vollständige Ressourcenspezifikationen (Labels, Annotationen, Status) gelesen werden: Erhöhen Sie es, wenn Spezifikationsänderungen nicht schnell sichtbar sein müssen.
+- `resourceSpecs.interval` (Standard `300s`) legt fest, wie oft vollständige Ressourcenspezifikationen (Labels, Annotationen, Status) gelesen werden: Erhöhen Sie es, wenn Spezifikationsänderungen nicht schnell sichtbar sein müssen. Ein Objekt, das sich seit dem letzten Lesen nicht geändert hat, wird höchstens einmal pro Stunde als Log-Datensatz gespeichert, daher spart ein längeres Intervall eher Arbeit des Agents und ausgehenden Datenverkehr als Log-Speicher. Die ClusterOperators und die ClusterVersion von OpenShift werden für ihre Warnungen bei jedem Lesen gespeichert.
 - Die optionalen Scraper haben eigene: `kubeStateMetrics.scrapeInterval`, `serviceMesh.*.scrapeInterval`, `coreDns.scrapeInterval`, `csi.scrapeInterval`.
 
 ### Metrik-Kardinalität begrenzt halten
