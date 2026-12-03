@@ -1276,6 +1276,7 @@ import { AddCoveredAlertsToInvestigations1809188560000 } from "./1809188560000-A
 import { AddIncidentPostmortemDocumentEditLog1809188570000 } from "./1809188570000-AddIncidentPostmortemDocumentEditLog";
 import { MakeSparseLogKeyIndexesPartial1809188580000 } from "./1809188580000-MakeSparseLogKeyIndexesPartial";
 import { AddOnCallPoliciesStartedAt1809188590000 } from "./1809188590000-AddOnCallPoliciesStartedAt";
+import { DropMonitorProbeMonitorProjectIndex1809188600000 } from "./1809188600000-DropMonitorProbeMonitorProjectIndex";
 
 export default [
   InitialMigration,
@@ -2556,4 +2557,5 @@ export default [
   AddIncidentPostmortemDocumentEditLog1809188570000,
   MakeSparseLogKeyIndexesPartial1809188580000,
   AddOnCallPoliciesStartedAt1809188590000,
+  DropMonitorProbeMonitorProjectIndex1809188600000,
 ];

@@ -147,7 +147,8 @@ describe("the MonitorProbe model says the same", () => {
       });
   }
 
-  test("its indexes: the project, the two monitor composites and the claim's", () => {
+  // ("monitorId", "projectId") went later, too (#12208).
+  test("its indexes: the project, the monitor's composite and the claim's", () => {
     expect(
       declared()
         .map((columns: Array<string>): string => {
@@ -156,7 +157,6 @@ describe("the MonitorProbe model says the same", () => {
         .sort(),
     ).toEqual([
       "monitorId, probeId",
-      "monitorId, projectId",
       "probeId, isEnabled, nextPingAt, lastPingAt",
       "projectId",
     ]);
