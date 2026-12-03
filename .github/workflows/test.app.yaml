@@ -82,6 +82,9 @@ jobs:
       # The cluster of two shards the step below gives that server, so
       # Tests/Telemetry/PagedFindBoundClickhouse also pages through a
       # Distributed table over two shards, as a sharded install reads one.
+      # The same file gives Tests/Telemetry/SessionReplayListSemiJoinClickhouse
+      # a cluster of its own (session_replay_two_shards); for it this variable
+      # says the file is installed.
       TEST_CLICKHOUSE_TWO_SHARD_CLUSTER: paged_find_bound_two_shards
     services:
       clickhouse:

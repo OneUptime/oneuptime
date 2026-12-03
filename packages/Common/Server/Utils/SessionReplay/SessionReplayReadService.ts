@@ -53,6 +53,10 @@ import CaptureSpan from "../Telemetry/CaptureSpan";
 import ServiceType from "../../../Types/Telemetry/ServiceType";
 import { toExceptionGroupFingerprints } from "../../../Types/Telemetry/ExceptionGroupFingerprints";
 import OldestKeyMap from "../../../Utils/OldestKeyMap";
+import {
+  appendSessionHeaderSemiJoin,
+  SessionHeaderMatch,
+} from "./SessionHeaderSemiJoin";
 
 /*
  * Bespoke ClickHouse reads for session-replay playback.
@@ -1730,17 +1734,22 @@ export default class SessionReplayReadService {
    * are the first three elements of the sort key AND they are part of the
    * ReplacingMergeTree replace key, so they are byte-identical on every
    * duplicate row of a session. Filtering on them before the GROUP BY is
-   * therefore both index-friendly and safe. Nothing else is ever added to
-   * the WHERE: any other predicate would have to run over raw rows and
-   * would either match a superseded header version or force a scan that
-   * the (projectId, rumApplicationId, startTime) prefix cannot prune.
+   * therefore both index-friendly and safe.
    *
-   * Everything else is filtered in HAVING against the argMax'd value.
-   * That is not a style choice: a provisional header (written on chunk 0,
-   * before anything is known) reports hasError = false and errorCount = 0
-   * for a session the finalizer later marks as errored. A WHERE on those
-   * columns would match the stale row and the argMax would then report
-   * the truth - or, worse, would drop the group entirely.
+   * Every filter is judged in HAVING against the argMax'd value. That is
+   * not a style choice: a provisional header (written on chunk 0, before
+   * anything is known) reports hasError = false and errorCount = 0 for a
+   * session the finalizer later marks as errored. A WHERE on those columns
+   * alone would match the stale row and the argMax would then report the
+   * truth - or, worse, would drop the group entirely.
+   *
+   * The selective filters - a visitor, a user, a route, one of the
+   * application's own signals, "has an error" - ALSO narrow the WHERE to the
+   * sessions of which some version matches (getListSemiJoinMatches,
+   * SessionHeaderSemiJoin), found by a read their skip indexes prune. That
+   * keeps whole sessions and leaves the HAVING to decide, so the list is
+   * the same; only the sessions that could never pass are no longer read
+   * and aggregated.
    */
   @CaptureSpan()
   public static async listSessions(
@@ -1820,14 +1829,35 @@ export default class SessionReplayReadService {
      * an aggregate, and a WHERE on startTime would drop sessions that
      * belong on later pages.
      */
-    if (request.cursor && sortBy === "startTime") {
+    const startTimeAtMost: Date | undefined =
+      request.cursor && sortBy === "startTime"
+        ? new Date(request.cursor.sortValue)
+        : undefined;
+
+    if (startTimeAtMost) {
       statement.append(
         SQL` AND startTime <= ${{
           type: TableColumnType.DateTime64,
-          value: new Date(request.cursor.sortValue),
+          value: startTimeAtMost,
         }}`,
       );
     }
+
+    /*
+     * The sessions a selective filter can match at all, read over the same
+     * rows - cursor bound included - so the HAVING below still decides.
+     */
+    appendSessionHeaderSemiJoin(
+      statement,
+      {
+        projectId: request.projectId,
+        rumApplicationId: request.rumApplicationId,
+        startTime: request.startTime,
+        endTime: request.endTime,
+        startTimeAtMost: startTimeAtMost,
+      },
+      SessionReplayReadService.getListSemiJoinMatches(request.filters),
+    );
 
     statement.append(
       " GROUP BY projectId, rumApplicationId, sessionId\n      HAVING 1 = 1",
@@ -4052,6 +4082,58 @@ export default class SessionReplayReadService {
       default:
         return item.startTime.getTime();
     }
+  }
+
+  /*
+   * The list filters that also narrow the WHERE to the sessions some
+   * version of which matches (SessionHeaderSemiJoin), each in its raw form
+   * over one version. appendListHavingFilters keeps every one of them, over
+   * the newest version, and decides.
+   *
+   * Only the selective ones whose skip index or column makes that read
+   * cheap. hasError only when true: every provisional header says false,
+   * so "no error" matches nearly every session. The rest - the IN lists
+   * over low-cardinality columns, durations, tags, URL prefixes and the
+   * free-text search - are left to the HAVING alone.
+   */
+  public static getListSemiJoinMatches(
+    filters: SessionReplayListFilters,
+  ): Array<SessionHeaderMatch> {
+    const matches: Array<SessionHeaderMatch> = [];
+
+    if (filters.visitorId) {
+      matches.push({
+        kind: "equals",
+        column: "visitorId",
+        value: filters.visitorId,
+      });
+    }
+
+    if (filters.identifiedUserKey) {
+      matches.push({
+        kind: "equals",
+        column: "identifiedUserKey",
+        value: filters.identifiedUserKey,
+      });
+    }
+
+    if (filters.route) {
+      matches.push({ kind: "has", column: "routes", value: filters.route });
+    }
+
+    if (filters.customSignalName) {
+      matches.push({
+        kind: "has",
+        column: "customSignalNames",
+        value: filters.customSignalName,
+      });
+    }
+
+    if (filters.hasError === true) {
+      matches.push({ kind: "hasError" });
+    }
+
+    return matches;
   }
 
   /*

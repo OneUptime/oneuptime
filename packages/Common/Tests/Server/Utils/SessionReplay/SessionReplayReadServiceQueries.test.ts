@@ -97,6 +97,50 @@ function whereSection(query: string): string {
   return query.substring(start, end > 0 ? end : undefined);
 }
 
+/*
+ * The semi-join a selective filter adds to the list's WHERE (issue
+ * #12240): `AND sessionId GLOBAL IN ( ... )` up to the parenthesis that
+ * closes it, or "" when the statement has none.
+ */
+const SEMI_JOIN_START: string = "AND sessionId GLOBAL IN (";
+
+function semiJoinSection(query: string): string {
+  const start: number = query.indexOf(SEMI_JOIN_START);
+
+  if (start < 0) {
+    return "";
+  }
+
+  let depth: number = 0;
+
+  for (
+    let index: number = start + SEMI_JOIN_START.length - 1;
+    index < query.length;
+    index++
+  ) {
+    if (query[index] === "(") {
+      depth++;
+    }
+
+    if (query[index] === ")") {
+      depth--;
+
+      if (depth === 0) {
+        return query.substring(start, index + 1);
+      }
+    }
+  }
+
+  throw new Error("The semi-join is never closed");
+}
+
+/* The WHERE without its semi-join: what the read's own rows are filtered by. */
+function outerWhereSection(query: string): string {
+  const semiJoin: string = semiJoinSection(query);
+
+  return whereSection(semiJoin ? query.replace(semiJoin, "") : query);
+}
+
 describe("SessionReplayReadService statements", () => {
   const projectId: ObjectID = ObjectID.generate();
   const rumApplicationId: ObjectID = ObjectID.generate();
@@ -667,10 +711,11 @@ describe("SessionReplayReadService statements", () => {
     /*
      * "Every session from this browser". The recorder-minted visitor id is
      * argMax'd like every other header column, so the predicate runs over
-     * the alias in HAVING - a WHERE on the raw column would match a
+     * the alias in HAVING - a WHERE on the raw column alone would match a
      * superseded header version, and a provisional header written before
      * the recorder's first meta chunk carries no id at all - and the id is
-     * bound, never interpolated.
+     * bound, never interpolated. The raw column is named only inside the
+     * semi-join that keeps whole sessions (issue #12240).
      */
     test("visitorId is a HAVING predicate over the visitor alias with the id bound", async () => {
       const visitorId: string = "0123456789abcdef0123456789abcdef";
@@ -679,7 +724,8 @@ describe("SessionReplayReadService statements", () => {
       expect(havingSection(query)).toMatch(
         /AND aggVisitorId = \{p\d+:String\}/,
       );
-      expect(whereSection(query)).not.toContain("visitorId");
+      expect(outerWhereSection(query)).not.toContain("visitorId");
+      expect(semiJoinSection(query)).toMatch(/AND visitorId = \{p\d+:String\}/);
       expect(query).toContain("argMax(visitorId, version) AS aggVisitorId");
       expect(query).not.toContain(`'${visitorId}'`);
       expect(boundValues(statementOf(headerQuerySpy))).toContain(visitorId);
@@ -894,7 +940,7 @@ describe("SessionReplayReadService statements", () => {
       expect(searchAt).toBeGreaterThan(having.indexOf("aggIsFinalized = 0"));
     });
 
-    test("the WHERE stays the sort-key prefix whatever filters are set", async () => {
+    test("outside its semi-join the WHERE stays the sort-key prefix whatever filters are set", async () => {
       const query: string = await listQuery({
         search: "acme",
         urlPrefix: "/x",
@@ -906,7 +952,7 @@ describe("SessionReplayReadService statements", () => {
         browserNames: ["Chrome"],
         visitorId: "0123456789abcdef0123456789abcdef",
       });
-      const where: string = whereSection(query);
+      const where: string = outerWhereSection(query);
 
       expect(where).toContain("projectId = ");
       expect(where).toContain("rumApplicationId = ");
@@ -925,6 +971,27 @@ describe("SessionReplayReadService statements", () => {
         "sealedReason",
       ]) {
         expect(where).not.toContain(forbidden);
+      }
+
+      /*
+       * The semi-join names the selective filters' raw columns and nothing
+       * else: the rest are judged by the HAVING alone.
+       */
+      const semiJoin: string = semiJoinSection(query);
+
+      expect(semiJoin).toMatch(/AND visitorId = \{p\d+:String\}/);
+      expect(semiJoin).toMatch(/AND has\(routes, \{p\d+:String\}\)/);
+
+      for (const forbidden of [
+        "tags",
+        "traceIds",
+        "entryUrl",
+        "browserName",
+        "identifiedUserKey",
+        "sealedReason",
+        "isFinalized",
+      ]) {
+        expect(semiJoin).not.toContain(forbidden);
       }
     });
 
@@ -951,7 +1018,10 @@ describe("SessionReplayReadService statements", () => {
         "argMax(customSignalNames, version) AS aggCustomSignalNames",
       );
       expect(query).not.toContain("Payment failed");
-      expect(whereSection(query)).not.toContain("customSignalNames");
+      expect(outerWhereSection(query)).not.toContain("customSignalNames");
+      expect(semiJoinSection(query)).toMatch(
+        /AND has\(customSignalNames, \{p\d+:String\}\)/,
+      );
     });
 
     test("frustration counts the application's own frustration signals, never the marker-only ones", async () => {
@@ -970,6 +1040,282 @@ describe("SessionReplayReadService statements", () => {
       expect(havingSection(calm)).toContain(
         "(aggRageClickCount + aggDeadClickCount + aggErrorClickCount + aggRefreshRageCount + aggCustomSignalFrustrationCount) = 0",
       );
+    });
+  });
+
+  /*
+   * Issue #12240: a HAVING alone read and aggregated every session in the
+   * window to find one visitor's few. The selective filters also keep the
+   * WHERE to the sessions some version of which matches - a read their
+   * skip indexes prune - and the HAVING still decides, so the list is the
+   * one it was. App/Tests/Telemetry/SessionReplayListSemiJoinClickhouse
+   * proves that against a server; these pin the shape.
+   */
+  describe("selective filters also narrow the WHERE through a semi-join", () => {
+    const SELECTIVE: Array<{
+      name: string;
+      filters: SessionReplayListFilters;
+      raw: RegExp;
+      having: RegExp;
+    }> = [
+      {
+        name: "visitorId",
+        filters: { visitorId: "0123456789abcdef0123456789abcdef" },
+        raw: /AND visitorId = \{p\d+:String\}/,
+        having: /AND aggVisitorId = \{p\d+:String\}/,
+      },
+      {
+        name: "identifiedUserKey",
+        filters: { identifiedUserKey: "k".repeat(64) },
+        raw: /AND identifiedUserKey = \{p\d+:String\}/,
+        having: /AND aggIdentifiedUserKey = \{p\d+:String\}/,
+      },
+      {
+        name: "route",
+        filters: { route: "https://shop.example.com/checkout" },
+        raw: /AND has\(routes, \{p\d+:String\}\)/,
+        having: /AND has\(aggRoutes, \{p\d+:String\}\)/,
+      },
+      {
+        name: "customSignalName",
+        filters: { customSignalName: "Payment failed" },
+        raw: /AND has\(customSignalNames, \{p\d+:String\}\)/,
+        having: /AND has\(aggCustomSignalNames, \{p\d+:String\}\)/,
+      },
+      {
+        name: "hasError: true",
+        filters: { hasError: true },
+        raw: /AND hasError = true/,
+        having: /AND aggHasError = \{p\d+:Bool\}/,
+      },
+    ];
+
+    test.each(SELECTIVE)(
+      "$name adds one GLOBAL IN by sessionId over its raw column, and keeps its HAVING",
+      async ({
+        filters,
+        raw,
+        having,
+      }: {
+        filters: SessionReplayListFilters;
+        raw: RegExp;
+        having: RegExp;
+      }) => {
+        const query: string = await listQuery(filters);
+        const semiJoin: string = semiJoinSection(query);
+
+        expect(query.match(/GLOBAL IN/g)).toHaveLength(1);
+        expect(semiJoin).toMatch(raw);
+        expect(semiJoin).toMatch(
+          /^AND sessionId GLOBAL IN \(\s*SELECT sessionId\s+FROM \{p\d+:Identifier\}\s+WHERE projectId = /,
+        );
+        /* In the WHERE, before the GROUP BY: rows, not groups. */
+        expect(query.indexOf(semiJoin)).toBeLessThan(query.indexOf("GROUP BY"));
+        /* And the newest version still decides. */
+        expect(havingSection(query)).toMatch(having);
+        /* Never a plain IN over the Distributed table, never a start-time tuple. */
+        expect(query).not.toMatch(/sessionId IN \(/);
+        expect(query).not.toContain("(startTime, sessionId)");
+      },
+    );
+
+    test.each([
+      ["hasError: false", { hasError: false }],
+      ["hasFrustration", { hasFrustration: true }],
+      ["isFinalized", { isFinalized: false }],
+      ["hasIdentifiedUser", { hasIdentifiedUser: true }],
+      ["isPlayable", { isPlayable: true }],
+      ["hasTraces", { hasTraces: true }],
+      ["triggerReasons", { triggerReasons: ["error"] }],
+      ["browserNames", { browserNames: ["Chrome"] }],
+      ["osNames", { osNames: ["iOS"] }],
+      ["deviceTypes", { deviceTypes: ["mobile"] }],
+      ["countryCodes", { countryCodes: ["NZ"] }],
+      ["minDurationMs", { minDurationMs: 60000 }],
+      ["tags", { tags: { build: "1.2.3" } }],
+      ["urlPrefix", { urlPrefix: "/checkout" }],
+      ["search", { search: "acme" }],
+      ["an empty visitorId", { visitorId: "" }],
+      ["an empty route", { route: "" }],
+      ["no filter at all", {}],
+    ] as Array<[string, SessionReplayListFilters]>)(
+      "%s is left to the HAVING alone",
+      async (_name: string, filters: SessionReplayListFilters) => {
+        const query: string = await listQuery(filters);
+
+        expect(semiJoinSection(query)).toBe("");
+        expect(query).not.toContain("GLOBAL IN");
+      },
+    );
+
+    test("several selective filters are one subquery: a version that matches them all", async () => {
+      const query: string = await listQuery({
+        visitorId: "0123456789abcdef0123456789abcdef",
+        route: "https://shop.example.com/checkout",
+        hasError: true,
+        browserNames: ["Chrome"],
+      });
+      const semiJoin: string = semiJoinSection(query);
+
+      expect(query.match(/GLOBAL IN/g)).toHaveLength(1);
+      expect(semiJoin).toMatch(
+        /AND retentionDate >= now\(\)\s+AND visitorId = \{p\d+:String\}\s+AND has\(routes, \{p\d+:String\}\)\s+AND hasError = true\s+\)$/,
+      );
+      expect(semiJoin).not.toContain("browserName");
+      expect(havingSection(query)).toMatch(/AND aggBrowserName IN/);
+    });
+
+    test("the subquery reads the very rows the list groups: the same tenant, application, window and retention", async () => {
+      const query: string = await listQuery({
+        visitorId: "0123456789abcdef0123456789abcdef",
+      });
+      const statement: Statement = statementOf(headerQuerySpy);
+      const semiJoin: string = semiJoinSection(query);
+      const valueOf: (placeholder: string) => unknown = (
+        placeholder: string,
+      ): unknown => {
+        return statement.query_params[placeholder.split(":")[0]!];
+      };
+      // The bound value each of `column op {pN:...}` names, in order.
+      const bound: (section: string, column: string) => Array<unknown> = (
+        section: string,
+        column: string,
+      ): Array<unknown> => {
+        return [
+          ...section.matchAll(
+            new RegExp(`${column} \\{(p\\d+:[A-Za-z0-9()]+)\\}`, "g"),
+          ),
+        ].map((match: RegExpMatchArray): unknown => {
+          return valueOf(match[1]!);
+        });
+      };
+      const outer: string = outerWhereSection(query);
+
+      for (const column of [
+        "projectId =",
+        "rumApplicationId =",
+        "startTime >=",
+        "startTime <=",
+      ]) {
+        expect(bound(semiJoin, column)).toEqual(bound(outer, column));
+        expect(bound(semiJoin, column)).toHaveLength(1);
+      }
+
+      expect(bound(semiJoin, "projectId =")).toEqual([projectId.toString()]);
+      expect(bound(semiJoin, "rumApplicationId =")).toEqual([
+        rumApplicationId.toString(),
+      ]);
+      expect(semiJoin).toContain("retentionDate >= now()");
+      expect(Object.values(statement.query_params)).toContain(
+        AnalyticsTableName.RumSession,
+      );
+    });
+
+    test("a newest-first cursor bounds the subquery as it bounds the read", async () => {
+      const query: string = await listQuery(
+        { visitorId: "0123456789abcdef0123456789abcdef" },
+        {
+          cursor: {
+            sortBy: "startTime",
+            sortValue: 1700000000000,
+            sessionId: "s-9",
+          },
+        },
+      );
+      const statement: Statement = statementOf(headerQuerySpy);
+      const cursorBounds: (section: string) => Array<unknown> = (
+        section: string,
+      ): Array<unknown> => {
+        return [
+          ...section.matchAll(/startTime <= \{(p\d+):DateTime64\(9\)\}/g),
+        ].map((match: RegExpMatchArray): unknown => {
+          return statement.query_params[match[1]!];
+        });
+      };
+
+      /* The window's upper bound and the cursor's, in both. */
+      expect(cursorBounds(outerWhereSection(query))).toEqual([
+        "2026-08-08 00:00:00.000000000",
+        "2023-11-14 22:13:20.000000000",
+      ]);
+      expect(cursorBounds(semiJoinSection(query))).toEqual([
+        "2026-08-08 00:00:00.000000000",
+        "2023-11-14 22:13:20.000000000",
+      ]);
+    });
+
+    test("a cursor on any other sort bounds neither the read nor the subquery", async () => {
+      const query: string = await listQuery(
+        { visitorId: "0123456789abcdef0123456789abcdef" },
+        {
+          sortBy: "errorCount",
+          cursor: { sortBy: "errorCount", sortValue: 4, sessionId: "s-9" },
+        },
+      );
+
+      expect(outerWhereSection(query).match(/startTime <= /g)).toHaveLength(1);
+      expect(semiJoinSection(query).match(/startTime <= /g)).toHaveLength(1);
+    });
+
+    test("the filter values are bound in both places, never interpolated", async () => {
+      const visitorId: string = "0123456789abcdef0123456789abcdef";
+      const route: string = "https://shop.example.com/it's";
+      const query: string = await listQuery({
+        visitorId: visitorId,
+        route: route,
+      });
+      const values: Array<unknown> = boundValues(statementOf(headerQuerySpy));
+
+      expect(query).not.toContain(visitorId);
+      expect(query).not.toContain(route);
+      /* Once in the subquery, once in the HAVING. */
+      expect(
+        values.filter((value: unknown): boolean => {
+          return value === visitorId;
+        }),
+      ).toHaveLength(2);
+      expect(
+        values.filter((value: unknown): boolean => {
+          return value === route;
+        }),
+      ).toHaveLength(2);
+    });
+
+    test("getListSemiJoinMatches picks the selective filters, in a fixed order", () => {
+      expect(
+        SessionReplayReadService.getListSemiJoinMatches({
+          hasError: true,
+          customSignalName: "Payment failed",
+          route: "/checkout",
+          identifiedUserKey: "k",
+          visitorId: "v",
+          hasFrustration: true,
+          tags: { a: "b" },
+        }),
+      ).toEqual([
+        { kind: "equals", column: "visitorId", value: "v" },
+        { kind: "equals", column: "identifiedUserKey", value: "k" },
+        { kind: "has", column: "routes", value: "/checkout" },
+        { kind: "has", column: "customSignalNames", value: "Payment failed" },
+        { kind: "hasError" },
+      ]);
+      expect(
+        SessionReplayReadService.getListSemiJoinMatches({ hasError: false }),
+      ).toEqual([]);
+      expect(SessionReplayReadService.getListSemiJoinMatches({})).toEqual([]);
+    });
+
+    test("the per-user rollup takes no filter, so it reads as it did", async () => {
+      await SessionReplayReadService.listUsers({
+        projectId: projectId,
+        rumApplicationId: rumApplicationId,
+        startTime: new Date("2026-08-01T00:00:00.000Z"),
+        endTime: new Date("2026-08-08T00:00:00.000Z"),
+        limit: 20,
+        includeIdentifiedUserLabel: false,
+      });
+
+      expect(statementOf(headerQuerySpy).query).not.toContain("GLOBAL IN");
     });
   });
 

@@ -206,7 +206,19 @@ describe("narrowed statements", () => {
     }
   });
 
-  test("a person is judged on the newest header, never in the WHERE", () => {
+  /*
+   * The person's semi-join (issue #12240): the sessions some header
+   * version of which names them, by sessionId, over the window's rows.
+   */
+  const SEMI_JOIN: RegExp =
+    /sessionId GLOBAL IN \( SELECT sessionId FROM \{p\d+:Identifier\} WHERE projectId = \{p\d+:String\} AND rumApplicationId = \{p\d+:String\} AND startTime >= \{p\d+:DateTime64\(9\)\} AND startTime <= \{p\d+:DateTime64\(9\)\} AND retentionDate >= now\(\) AND (identifiedUserKey|visitorId) = \{p\d+:String\} \)/g;
+
+  // The statement with its person's semi-join taken out.
+  function withoutSemiJoin(query: string): string {
+    return query.replace(SEMI_JOIN, "");
+  }
+
+  test("a person is judged on the newest header, and the WHERE names them only in the semi-join", () => {
     for (const statement of statementsFor({
       ...REQUEST,
       scope: { kind: "user", identifiedUserKey: "k".repeat(64) },
@@ -214,7 +226,12 @@ describe("narrowed statements", () => {
       const query: string = squash(statement.query);
 
       expect(query).toContain("HAVING argMax(identifiedUserKey, version) = ");
-      expect(query).not.toMatch(/WHERE[^)]*\bidentifiedUserKey\s*=/);
+      expect(query.match(SEMI_JOIN)).toHaveLength(1);
+      expect(query.match(SEMI_JOIN)![0]).toContain("AND identifiedUserKey = ");
+      expect(withoutSemiJoin(query)).not.toMatch(
+        /WHERE[^)]*\bidentifiedUserKey\s*=/,
+      );
+      expect(withoutSemiJoin(query)).not.toMatch(/\bidentifiedUserKey\s*=/);
     }
 
     for (const statement of statementsFor({
@@ -224,8 +241,99 @@ describe("narrowed statements", () => {
       const query: string = squash(statement.query);
 
       expect(query).toContain("HAVING argMax(visitorId, version) = ");
-      expect(query).not.toMatch(/WHERE[^)]*\bvisitorId\s*=/);
+      expect(query.match(SEMI_JOIN)).toHaveLength(1);
+      expect(query.match(SEMI_JOIN)![0]).toContain("AND visitorId = ");
+      expect(withoutSemiJoin(query)).not.toMatch(/\bvisitorId\s*=/);
     }
+  });
+
+  test("the semi-join sits in the header window, before the GROUP BY its HAVING follows", () => {
+    for (const scope of SCOPES.slice(0, 2)) {
+      const query: string = squash(
+        SessionReplayUserFlowReadService.buildHeaderStatement(
+          { ...REQUEST, scope: scope },
+          10,
+        ).query,
+      );
+      const semiJoinAt: number = query.search(SEMI_JOIN);
+
+      expect(semiJoinAt).toBeGreaterThan(query.indexOf("retentionDate"));
+      expect(semiJoinAt).toBeLessThan(query.indexOf("GROUP BY sessionId"));
+      expect(query.indexOf("GROUP BY sessionId")).toBeLessThan(
+        query.indexOf("HAVING"),
+      );
+    }
+  });
+
+  test("the semi-join reads the window the statement groups, the person bound in both places", () => {
+    const key: string = "k".repeat(64);
+
+    for (const statement of statementsFor({
+      ...REQUEST,
+      scope: { kind: "user", identifiedUserKey: key },
+    })) {
+      const values: Array<unknown> = boundValues(statement);
+
+      // Once in the semi-join, once in the HAVING.
+      expect(
+        values.filter((value: unknown): boolean => {
+          return value === key;
+        }),
+      ).toHaveLength(2);
+      expect(statement.query).not.toContain(key);
+      // The tenant, the application and both edges: once in the window, once in the semi-join.
+      for (const edge of [
+        REQUEST.projectId.toString(),
+        REQUEST.rumApplicationId.toString(),
+        "2026-09-20 00:00:00.000000000",
+        "2026-09-21 00:00:00.000000000",
+      ]) {
+        expect(
+          values.filter((value: unknown): boolean => {
+            return value === edge;
+          }).length,
+        ).toBeGreaterThanOrEqual(2);
+      }
+    }
+  });
+
+  test("a session scope and a read over everyone take no semi-join", () => {
+    for (const request of [
+      { ...REQUEST, scope: SCOPES[2]! },
+      REQUEST,
+      { ...REQUEST, includeIdentifiedUserLabel: true },
+    ]) {
+      for (const statement of statementsFor(request)) {
+        expect(squash(statement.query)).not.toMatch(SEMI_JOIN);
+        expect(statement.query).not.toMatch(
+          /GLOBAL IN \(\s*SELECT sessionId\s+FROM \{p\d+:Identifier\}\s+WHERE/,
+        );
+      }
+    }
+  });
+
+  test("getScopeSemiJoinMatches names the person in their raw column, and nobody else", () => {
+    expect(
+      SessionReplayUserFlowReadService.getScopeSemiJoinMatches({
+        kind: "user",
+        identifiedUserKey: "k",
+      }),
+    ).toEqual([{ kind: "equals", column: "identifiedUserKey", value: "k" }]);
+    expect(
+      SessionReplayUserFlowReadService.getScopeSemiJoinMatches({
+        kind: "visitor",
+        visitorId: "v",
+      }),
+    ).toEqual([{ kind: "equals", column: "visitorId", value: "v" }]);
+    expect(
+      SessionReplayUserFlowReadService.getScopeSemiJoinMatches({
+        kind: "session",
+        sessionId: "s",
+      }),
+    ).toEqual([]);
+    expect(
+      SessionReplayUserFlowReadService.getScopeSemiJoinMatches(undefined),
+    ).toEqual([]);
   });
 
   test("a session id goes in the WHERE, which the sort key can prune on", () => {

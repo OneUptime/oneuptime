@@ -20,6 +20,10 @@ import {
   UserFlowSessionDto,
 } from "../../../Types/Rum/UserFlow";
 import CaptureSpan from "../Telemetry/CaptureSpan";
+import {
+  appendSessionHeaderSemiJoin,
+  SessionHeaderMatch,
+} from "./SessionHeaderSemiJoin";
 
 /*
  * The read behind the User Flows page: the ordered page journey of every
@@ -224,7 +228,11 @@ export default class SessionReplayUserFlowReadService {
    * three can never disagree about which sessions are in the window.
    *
    * A session id never changes between header versions, so it is safe here,
-   * and it is the end of the sort key. A person is not: see appendScopeHaving.
+   * and it is the end of the sort key. A person is not: see appendScopeHaving,
+   * which decides. A read narrowed to a person also keeps only the sessions
+   * some version of which names them (SessionHeaderSemiJoin): their bloom
+   * filter index finds those granules, where the HAVING alone read and
+   * aggregated every session in the window to find one person's few.
    */
   private static appendHeaderWindow(
     statement: Statement,
@@ -260,6 +268,43 @@ export default class SessionReplayUserFlowReadService {
     }
 
     statement.append(RETENTION_FILTER);
+
+    appendSessionHeaderSemiJoin(
+      statement,
+      {
+        projectId: request.projectId,
+        rumApplicationId: request.rumApplicationId,
+        startTime: request.startTime,
+        endTime: request.endTime,
+      },
+      SessionReplayUserFlowReadService.getScopeSemiJoinMatches(request.scope),
+    );
+  }
+
+  /*
+   * The person a narrowed read is about, in its raw form over one header
+   * version: what the semi-join pre-filters by. appendScopeHaving keeps the
+   * same test over the newest version. A session scope is already one
+   * session id in the WHERE, and a read over everyone has nothing to match.
+   */
+  public static getScopeSemiJoinMatches(
+    scope: UserFlowJourneysScope | undefined,
+  ): Array<SessionHeaderMatch> {
+    if (scope?.kind === "user") {
+      return [
+        {
+          kind: "equals",
+          column: "identifiedUserKey",
+          value: scope.identifiedUserKey,
+        },
+      ];
+    }
+
+    if (scope?.kind === "visitor") {
+      return [{ kind: "equals", column: "visitorId", value: scope.visitorId }];
+    }
+
+    return [];
   }
 
   /*
