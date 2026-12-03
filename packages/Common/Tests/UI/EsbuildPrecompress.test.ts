@@ -657,3 +657,115 @@ describe("the App image's check (--check)", () => {
     );
   });
 });
+
+// `node esbuild-precompress.js --write <directories>`, as the images run it.
+function runWrite(...directories: Array<string>): CheckRun {
+  const result: childProcess.SpawnSyncReturns<string> = childProcess.spawnSync(
+    process.execPath,
+    [path.join(COMMON_UI, "esbuild-precompress.js"), "--write", ...directories],
+    { encoding: "utf8" },
+  );
+
+  return {
+    status: result.status ?? -1,
+    output: `${result.stdout}${result.stderr}`,
+  };
+}
+
+/*
+ * The files an image copies rather than builds - the vendor assets, mermaid's
+ * build, the docs' own files, the sites' Tailwind stylesheets - compressed
+ * once by the image (#12519).
+ */
+describe("an image's copied files (--write)", () => {
+  test("gets the encodings of every file that compresses, in each folder, which --check then passes", () => {
+    const root: string = makeTemporaryDirectory();
+    const vendor: string = path.join(root, "Vendor");
+    const mermaid: string = path.join(root, "mermaid-browser");
+    const compressible: Array<string> = [
+      write(vendor, "highlight/highlight.min.js", script("highlight", 600)),
+      write(
+        vendor,
+        "highlight/styles/github-dark.min.css",
+        ".hljs{color:red}".repeat(100),
+      ),
+      write(vendor, "brand/logo.svg", `<svg>${"<g/>".repeat(400)}</svg>`),
+      write(mermaid, "mermaid.mjs", script("entry", 400)),
+      write(mermaid, "chunks/flowDiagram-ABCDEFGH.mjs", script("flow", 900)),
+    ];
+    // A font is compressed already, and a file this small would grow.
+    const asTheyAre: Array<string> = [
+      write(
+        vendor,
+        "fonts/inter-latin.0123456789.woff2",
+        Buffer.alloc(4096, 7),
+      ),
+      write(vendor, "highlight/languages/tiny.min.js", "hljs.tiny = 1;\n"),
+    ];
+
+    const run: CheckRun = runWrite(vendor, mermaid);
+
+    expect(run.status).toBe(0);
+    expect(run.output).toContain(`✅ ${vendor}: compressed 3 files once`);
+    expect(run.output).toContain(`✅ ${mermaid}: compressed 2 files once`);
+
+    for (const file of compressible) {
+      for (const suffix of [".br", ".gz"]) {
+        expect([file, suffix, fs.existsSync(`${file}${suffix}`)]).toEqual([
+          file,
+          suffix,
+          true,
+        ]);
+      }
+    }
+
+    const entry: string = compressible[3] as string;
+
+    expect(
+      zlib
+        .brotliDecompressSync(fs.readFileSync(`${entry}.br`))
+        .equals(fs.readFileSync(entry)),
+    ).toBe(true);
+
+    for (const file of asTheyAre) {
+      expect([file, fs.existsSync(`${file}.br`)]).toEqual([file, false]);
+      expect([file, fs.existsSync(`${file}.gz`)]).toEqual([file, false]);
+    }
+
+    // mermaid's .mjs modules are checked as scripts are.
+    const check: CheckRun = runCheck(vendor, mermaid);
+
+    expect(check.status).toBe(0);
+    expect(check.output).toContain(
+      `${mermaid}: each of 2 scripts and stylesheets has its brotli and its gzip.`,
+    );
+  });
+
+  test("fails a folder that is not there, or holds nothing to compress, naming it", () => {
+    const root: string = makeTemporaryDirectory();
+    const fonts: string = path.join(root, "fonts");
+    const absent: string = path.join(root, "absent");
+    const docs: string = path.join(root, "Docs", "Static");
+
+    write(fonts, "inter-latin.0123456789.woff2", Buffer.alloc(4096, 7));
+    write(docs, "css/style.css", ".docs{color:red}".repeat(200));
+
+    const run: CheckRun = runWrite(fonts, absent, docs);
+
+    expect(run.status).toBe(1);
+    expect(run.output).toContain(`❌ ${fonts} holds nothing to compress.`);
+    expect(run.output).toContain(`❌ ${absent} is not there.`);
+    // The folders that are right are still compressed.
+    expect(run.output).toContain(`✅ ${docs}: compressed 1 files once`);
+    expect(fs.existsSync(path.join(docs, "css", "style.css.br"))).toBe(true);
+  });
+
+  test("says how to run it when it is given no folder", () => {
+    const run: CheckRun = runWrite();
+
+    expect(run.status).toBe(2);
+    expect(run.output).toContain(
+      "Usage: node esbuild-precompress.js --write <directory>...",
+    );
+  });
+});

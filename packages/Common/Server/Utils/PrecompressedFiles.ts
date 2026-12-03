@@ -27,9 +27,29 @@ import path from "path";
  *
  * An encoding older than its file is not used: a frontend rebuilt in watch
  * mode, which writes none, leaves its last production build's behind.
+ *
+ * sendFile does the same for one file a server names itself rather than
+ * finds by a request's path: a site's Tailwind stylesheet, the session
+ * recorder (#12519).
  */
 
 export type PrecompressedEncoding = "br" | "gzip";
+
+export type SetFileHeaders = (res: ExpressResponse, filePath: string) => void;
+
+export interface PrecompressedFileToSend {
+  req: ExpressRequest;
+  res: ExpressResponse;
+  // The file as it is: its encodings are beside it.
+  filePath: string;
+  // As PrecompressedFilesOptions' setHeaders.
+  setHeaders: SetFileHeaders;
+  /*
+   * Sends the file as it is: where it has no encoding the request takes, or
+   * the one chosen is gone by the time it is read.
+   */
+  sendAsItIs: () => void;
+}
 
 export interface PrecompressedFilesOptions {
   // The folder the files are in.
@@ -38,7 +58,7 @@ export interface PrecompressedFilesOptions {
    * Sets an answer's headers - its Cache-Control above all - for the file it
    * is: called with the path of the file, never of its .br or .gz.
    */
-  setHeaders: (res: ExpressResponse, filePath: string) => void;
+  setHeaders: SetFileHeaders;
 }
 
 // A folder's address, which the file server does not answer with a file.
@@ -254,39 +274,26 @@ export default class PrecompressedFiles {
     return { filePath, relativePath: segments.join("/") };
   }
 
-  private static async answer(data: {
-    req: ExpressRequest;
-    res: ExpressResponse;
-    next: NextFunction;
-    root: string;
-    setHeaders: (res: ExpressResponse, filePath: string) => void;
-  }): Promise<void> {
-    const { req, res, next, root } = data;
-
-    if (req.method !== "GET" && req.method !== "HEAD") {
-      return next();
-    }
-
-    const requested: RequestedFile | null = PrecompressedFiles.getRequestedFile(
-      root,
-      req.path,
-    );
-
-    if (!requested) {
-      return next();
-    }
+  /*
+   * Sends `filePath` as the .br or .gz beside it that the request's
+   * Accept-Encoding takes, with the file's own Content-Type and the headers
+   * `setHeaders` gives the file, and Vary: Accept-Encoding where it has
+   * either. `sendAsItIs` sends it otherwise.
+   */
+  public static async sendFile(data: PrecompressedFileToSend): Promise<void> {
+    const { req, res, filePath, sendAsItIs } = data;
 
     const [file, ...encodedFiles] = await Promise.all(
       [
-        requested.filePath,
+        filePath,
         ...PrecompressedFiles.ENCODINGS.map((encoding: Encoding): string => {
-          return `${requested.filePath}${encoding.suffix}`;
+          return `${filePath}${encoding.suffix}`;
         }),
       ].map(PrecompressedFiles.statOrNull),
     );
 
     if (!file || !file.isFile()) {
-      return next();
+      return sendAsItIs();
     }
 
     const available: Array<Encoding> = PrecompressedFiles.ENCODINGS.filter(
@@ -300,7 +307,7 @@ export default class PrecompressedFiles {
     );
 
     if (available.length === 0) {
-      return next();
+      return sendAsItIs();
     }
 
     // Which is sent depends on the request's Accept-Encoding.
@@ -319,16 +326,17 @@ export default class PrecompressedFiles {
       });
 
     if (!chosen) {
-      return next();
+      return sendAsItIs();
     }
 
     res.setHeader("Content-Encoding", chosen.encoding);
-    res.type(path.extname(requested.filePath));
-    data.setHeaders(res, requested.filePath);
+    res.type(path.extname(filePath));
+    data.setHeaders(res, filePath);
 
+    // From its own folder, so no folder above it is read as a dotfile's.
     res.sendFile(
-      `${requested.relativePath}${chosen.suffix}`,
-      { root, cacheControl: false },
+      `${path.basename(filePath)}${chosen.suffix}`,
+      { root: path.dirname(filePath), cacheControl: false },
       (error?: NodeJS.ErrnoException): void => {
         if (!error || res.headersSent || error.code === "ECONNABORTED") {
           return;
@@ -337,9 +345,42 @@ export default class PrecompressedFiles {
         // Gone since it was looked at (a deploy replacing it): the file as it is.
         res.removeHeader("Content-Encoding");
         res.removeHeader("Content-Type");
-        next();
+        sendAsItIs();
       },
     );
+  }
+
+  private static async answer(data: {
+    req: ExpressRequest;
+    res: ExpressResponse;
+    next: NextFunction;
+    root: string;
+    setHeaders: SetFileHeaders;
+  }): Promise<void> {
+    const { req, res, next, root } = data;
+
+    if (req.method !== "GET" && req.method !== "HEAD") {
+      return next();
+    }
+
+    const requested: RequestedFile | null = PrecompressedFiles.getRequestedFile(
+      root,
+      req.path,
+    );
+
+    if (!requested) {
+      return next();
+    }
+
+    return PrecompressedFiles.sendFile({
+      req,
+      res,
+      filePath: requested.filePath,
+      setHeaders: data.setHeaders,
+      sendAsItIs: (): void => {
+        next();
+      },
+    });
   }
 
   private static async statOrNull(filePath: string): Promise<fs.Stats | null> {

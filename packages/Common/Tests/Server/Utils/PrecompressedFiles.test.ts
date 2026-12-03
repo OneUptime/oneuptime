@@ -1,4 +1,8 @@
-import { ExpressResponse, RequestHandler } from "../../../Server/Utils/Express";
+import {
+  ExpressRequest,
+  ExpressResponse,
+  RequestHandler,
+} from "../../../Server/Utils/Express";
 import PrecompressedFiles, {
   PrecompressedEncoding,
 } from "../../../Server/Utils/PrecompressedFiles";
@@ -90,6 +94,9 @@ beforeAll(async () => {
   root = path.join(directory, "public");
 
   const compressed: Array<string> = [
+    // Files a server names itself (sendFile), in a folder under a dotfolder.
+    write(".named/recorder.js", script("recorder", 2000)),
+    write(".named/stale.js", script("stale", 600)),
     write("public/dist/chunk-ABCDEFGH.js", script("chunk", 2000)),
     write("public/dist/Index.js", script("entry", 600)),
     write("public/dist/tailwind-0123456789AB.css", ".a{color:red}".repeat(300)),
@@ -104,6 +111,7 @@ beforeAll(async () => {
     await EsbuildPrecompress.precompressFile(filePath);
   }
 
+  write(".named/plain.js", script("plain", 600));
   write("public/dist/small.js", "export const a = 1;\n");
   write("public/assets/img/logo.png", Buffer.alloc(4096, 7));
 
@@ -111,6 +119,16 @@ beforeAll(async () => {
   const earlier: Date = new Date(Date.now() - 60_000);
   fs.utimesSync(path.join(root, "dist", "stale.js.br"), earlier, earlier);
   fs.utimesSync(path.join(root, "dist", "stale.js.gz"), earlier, earlier);
+  fs.utimesSync(
+    path.join(directory, ".named", "stale.js.br"),
+    earlier,
+    earlier,
+  );
+  fs.utimesSync(
+    path.join(directory, ".named", "stale.js.gz"),
+    earlier,
+    earlier,
+  );
 
   const app: express.Express = express();
 
@@ -128,6 +146,28 @@ beforeAll(async () => {
   });
 
   app.use("/status-page", handler as unknown as express.RequestHandler);
+
+  // The file each address names, whatever else the request says (sendFile).
+  app.get("/named/:name", (req: express.Request, res: express.Response) => {
+    const filePath: string = path.join(
+      directory,
+      ".named",
+      path.basename(String(req.params["name"])),
+    );
+
+    void PrecompressedFiles.sendFile({
+      req: req as unknown as ExpressRequest,
+      res: res as unknown as ExpressResponse,
+      filePath: filePath,
+      setHeaders: (response: ExpressResponse): void => {
+        response.setHeader("Cache-Control", "no-store");
+      },
+      sendAsItIs: (): void => {
+        res.setHeader("X-Sent", "as-it-is");
+        res.sendFile(filePath, { dotfiles: "allow" });
+      },
+    });
+  });
   app.use((_req: express.Request, res: express.Response) => {
     res.status(404).type("text/plain").send("Not found");
   });
@@ -397,6 +437,69 @@ describe("a file the build compressed", () => {
     expect(other.status).toBe(200);
     expect(other.headers["content-encoding"]).toBe("gzip");
     expect(other.body.equals(file("dist/chunk-ABCDEFGH.js.gz"))).toBe(true);
+  });
+});
+
+describe("a file a server names itself (sendFile)", () => {
+  const named: (name: string) => Buffer = (name: string): Buffer => {
+    return fs.readFileSync(path.join(directory, ".named", name));
+  };
+
+  test("goes to a browser that takes brotli as its .br, with the file's type and the server's headers", async () => {
+    const reply: Reply = await request("/named/recorder.js", {
+      "accept-encoding": "gzip, deflate, br",
+    });
+
+    expect(reply.status).toBe(200);
+    expect(reply.headers["content-encoding"]).toBe("br");
+    expect(reply.headers["x-sent"]).toBeUndefined();
+    expect(reply.body.equals(named("recorder.js.br"))).toBe(true);
+    expect(
+      zlib.brotliDecompressSync(reply.body).equals(named("recorder.js")),
+    ).toBe(true);
+    expect(reply.headers["content-type"]).toMatch(/^application\/javascript/);
+    expect(reply.headers["cache-control"]).toBe("no-store");
+    expect(varies(reply)).toContain("accept-encoding");
+  });
+
+  test("goes to a browser that takes only gzip as its .gz", async () => {
+    const reply: Reply = await request("/named/recorder.js", {
+      "accept-encoding": "gzip",
+    });
+
+    expect(reply.status).toBe(200);
+    expect(reply.headers["content-encoding"]).toBe("gzip");
+    expect(reply.body.equals(named("recorder.js.gz"))).toBe(true);
+    expect(reply.headers["cache-control"]).toBe("no-store");
+  });
+
+  test("is left to the server to send as it is where the browser takes neither, the file has none, or its are older", async () => {
+    for (const [address, headers, varying] of [
+      ["/named/recorder.js", { "accept-encoding": "identity" }, true],
+      ["/named/plain.js", { "accept-encoding": "br, gzip" }, false],
+      ["/named/stale.js", { "accept-encoding": "br, gzip" }, false],
+    ] as Array<[string, http.OutgoingHttpHeaders, boolean]>) {
+      const reply: Reply = await request(address, headers);
+      const name: string = path.basename(address);
+
+      expect([address, reply.status]).toEqual([address, 200]);
+      expect(reply.headers["x-sent"]).toBe("as-it-is");
+      expect(reply.headers["content-encoding"]).toBeUndefined();
+      expect(reply.body.equals(named(name))).toBe(true);
+      expect([address, varies(reply).includes("accept-encoding")]).toEqual([
+        address,
+        varying,
+      ]);
+    }
+  });
+
+  test("is left to the server where the file is not there", async () => {
+    const reply: Reply = await request("/named/missing.js", {
+      "accept-encoding": "br, gzip",
+    });
+
+    expect(reply.status).toBe(404);
+    expect(reply.headers["x-sent"]).toBe("as-it-is");
   });
 });
 

@@ -48,10 +48,10 @@ import Express, {
   ExpressRequest,
   ExpressJson,
   ExpressResponse,
-  ExpressStatic,
   NextFunction,
   RequestHandler,
 } from "Common/Server/Utils/Express";
+import PrecompressedFiles from "Common/Server/Utils/PrecompressedFiles";
 import RequestBodyParser from "Common/Server/Middleware/RequestBodyParser";
 import { DOCS_REPORT_REQUEST_BODY_LIMIT } from "Common/Server/Utils/RequestBodyLimit";
 import DocsPlaceholders from "./Utils/Placeholders";
@@ -1210,11 +1210,14 @@ const DocsFeatureSet: FeatureSet = {
      * The docs' own files. A file a page links by its content is kept a
      * year, a picture a day, and the rest - the installers under
      * /docs/static/scripts among them, which are served as text - as they
-     * always were (Utils/DocsStaticAssets.ts, #12398).
+     * always were (Utils/DocsStaticAssets.ts, #12398). Each script,
+     * stylesheet and drawing goes as the image compressed it, to a browser
+     * that takes it (#12519).
      */
     app.use(
       "/docs/static",
-      ExpressStatic(StaticPath, {
+      PrecompressedFiles.getStaticFilesHandler({
+        root: StaticPath,
         setHeaders: setDocsStaticHeaders,
       }),
     );

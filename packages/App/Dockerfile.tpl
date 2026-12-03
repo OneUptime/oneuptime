@@ -136,6 +136,14 @@ COPY ./packages/Common /usr/src/Common
 # above so that it replaces any Common/build/mermaid-browser the build
 # context brought along (a build made on a developer's machine).
 RUN node /usr/src/Common/Scripts/build-mermaid-browser.js
+# The shared vendor assets, the brand images and mermaid's build, each script,
+# stylesheet and drawing with the brotli and the gzip the App sends in its
+# place, as it sends the frontends' (Common/UI/esbuild-precompress.js, #12519).
+# --write fails where a folder is not there or holds nothing to compress.
+RUN node /usr/src/Common/UI/esbuild-precompress.js --write \
+    /usr/src/Common/Server/Static/Vendor \
+    /usr/src/Common/Server/Static/Brand \
+    /usr/src/Common/build/mermaid-browser
 
 ENV PRODUCTION=true
 
@@ -243,6 +251,13 @@ RUN node /usr/src/Common/UI/esbuild-precompress.js --check \
 # Written into FeatureSet/Docs/build and FeatureSet/APIReference/build, which
 # the pruned stages keep (they remove /usr/src/app/build, the type-check's).
 RUN npm run build-docs-css
+# The docs' own files and the two stylesheets just built, compressed once as
+# the vendor assets are, rather than by the ingress for every first visit
+# (#12519).
+RUN node /usr/src/Common/UI/esbuild-precompress.js --write \
+    FeatureSet/Docs/Static \
+    FeatureSet/Docs/build/tailwind \
+    FeatureSet/APIReference/build/tailwind
 # Type-check app server source (not packages/App/Tests, which the pruned stages
 # delete and the Compile workflow type-checks separately via `npm run compile`).
 # The JavaScript the image runs is compiled in the pruned stages below, after
