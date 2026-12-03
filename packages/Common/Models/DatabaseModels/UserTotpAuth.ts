@@ -160,9 +160,8 @@ class UserTotpAuth extends BaseModel {
   @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
-    title: "Deleted by User ID",
-    description:
-      "User ID who deleted this object (if this object was deleted by a User)",
+    title: "User ID",
+    description: "User ID who owns this TOTP authentication",
   })
   @Column({
     type: ColumnType.ObjectID,
