@@ -1887,6 +1887,9 @@ jobs:
           NETWORK_SITE_PURGE_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           NETWORK_SITE_PURGE_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           NETWORK_SITE_PURGE_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          PROBE_CLAIM_NEXT_DUE_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          PROBE_CLAIM_NEXT_DUE_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          PROBE_CLAIM_NEXT_DUE_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           PROBE_DISPATCH_PLAN_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           PROBE_DISPATCH_PLAN_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           PROBE_DISPATCH_PLAN_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
@@ -1910,6 +1913,7 @@ jobs:
           RUN_POSTGRES_MONITOR_PROBE_CLAIM_TESTS: "true"
           RUN_POSTGRES_MONITOR_RESULT_PATH_TESTS: "true"
           RUN_POSTGRES_NETWORK_SITE_PURGE_TESTS: "true"
+          RUN_POSTGRES_PROBE_CLAIM_NEXT_DUE_TESTS: "true"
           RUN_POSTGRES_PROBE_DISPATCH_PLAN_TESTS: "true"
           RUN_POSTGRES_PROBE_DISPATCH_SCALE_TESTS: "true"
           RUN_POSTGRES_PROBE_TABLE_HOT_UPDATE_TESTS: "true"
@@ -1938,6 +1942,7 @@ jobs:
           node --max-old-space-size=6144 node_modules/.bin/jest --runInBand --runTestsByPath
           Tests/Server/Services/MonitorProbeClaimPostgres.test.ts
           Tests/Server/Services/MonitorProbeClaimOrderPostgres.test.ts
+          Tests/Server/Services/ProbeClaimNextDuePostgres.test.ts
           Tests/Server/Services/ProbeDispatchQueryPlansPostgres.test.ts
           Tests/Server/Services/ProbeDispatchTwoProbesAtScalePostgres.test.ts
           Tests/Server/Infrastructure/Postgres/ProbeTablesHotUpdatesPostgres.test.ts
