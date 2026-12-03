@@ -181,8 +181,17 @@ type RouteStep = (
   next: NextFunction,
 ) => void | Promise<void>;
 
-async function post(body: JSONObject): Promise<void> {
-  const req: JSONObject = { body: body, probe: new Probe(PROBE_ID) };
+// What a replica posts: its receiver, and which replica it is (none from an older probe).
+interface ReceiverBody {
+  probeInstanceId?: string;
+  snmpTrapReceiver: SnmpTrapReceiverReport;
+}
+
+async function post(body: ReceiverBody): Promise<void> {
+  const req: JSONObject = {
+    body: body as unknown as JSONObject,
+    probe: new Probe(PROBE_ID),
+  };
   const route: { handlerFunction: RouteStep } = mockRouter.match("post", URI);
   const next: Mock = jest.fn();
 
