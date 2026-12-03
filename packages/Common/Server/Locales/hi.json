@@ -245,6 +245,7 @@
   "If you did not expect this, contact the team that runs {{statusPage}}.": "यदि आपको इसकी उम्मीद नहीं थी, तो {{statusPage}} चलाने वाली टीम से संपर्क करें।",
   "If you did not expect this, contact your organization's admin.": "यदि आपको इसकी उम्मीद नहीं थी, तो अपने संगठन के एडमिन से संपर्क करें।",
   "If you did not expect this, contact your server's admin.": "यदि आपको इसकी उम्मीद नहीं थी, तो अपने सर्वर एडमिन से संपर्क करें।",
+  "In US dollars, as their cloud converted their costs: {{accounts}}.": "अमेरिकी डॉलर में, जैसा उनके क्लाउड ने उनकी लागत बदली: {{accounts}}।",
   "Incident": "घटना",
   "Incident - {{title}}": "घटना - {{title}}",
   "Incident Episode": "घटना एपिसोड",

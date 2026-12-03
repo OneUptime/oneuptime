@@ -16,6 +16,7 @@ import {
   CloudCostAnomaly,
   CloudCostState,
   addUtcDays,
+  isCloudAccountCostSummaryConverted,
   readCloudAccountCostSummary,
   readCloudAccountSavingsSummary,
   startOfUtcMonth,
@@ -256,6 +257,8 @@ export class CloudCostReportBuilder {
       toCloudCostReportDays(previous);
     const otherCurrencies: Array<{ name: string; currency: string }> =
       this.getOtherCurrencies(inScope, currency);
+    const convertedCurrencies: Array<{ name: string; currency: string }> =
+      this.getConvertedCurrencies(inScope, currency);
 
     const scopeOfCosts: CloudCostScope = {
       projectId: request.projectId,
@@ -427,6 +430,7 @@ export class CloudCostReportBuilder {
       basis,
       section,
       otherCurrencies,
+      convertedCurrencies,
       costsUrl: this.getCostsUrl({
         dashboardUrl: request.dashboardUrl,
         projectId: request.projectId,
@@ -460,8 +464,10 @@ export class CloudCostReportBuilder {
   }
 
   /*
-   * The currency the figures are in: the one most of the accounts are
-   * billed in, as Costs totals them - an account's own for one account.
+   * The currency the figures are in, as Costs totals the accounts
+   * (getCloudCostTotalsCurrency): the one most of them are billed in, or
+   * US dollars where their clouds convert enough of them - an account's
+   * own for one account.
    */
   public static getCurrency(
     accounts: Array<CloudAccount>,
@@ -470,12 +476,38 @@ export class CloudCostReportBuilder {
     return getCloudCostAccountsCurrency(accounts);
   }
 
-  // The accounts left out of the figures, billed in another currency.
+  /*
+   * The accounts left out of the figures: billed in another currency, and
+   * - for figures in US dollars - not converted to them by their cloud.
+   */
   public static getOtherCurrencies(
     accounts: Array<CloudAccount>,
     currency: string,
   ): Array<{ name: string; currency: string }> {
-    const others: Array<{ name: string; currency: string }> = [];
+    return this.getAccountsInOtherCurrencies(accounts, currency).leftOut;
+  }
+
+  /*
+   * The accounts billed in another currency that are in the figures, in US
+   * dollars as their cloud converted their costs (#12585).
+   */
+  public static getConvertedCurrencies(
+    accounts: Array<CloudAccount>,
+    currency: string,
+  ): Array<{ name: string; currency: string }> {
+    return this.getAccountsInOtherCurrencies(accounts, currency).converted;
+  }
+
+  // The accounts read in another currency: converted, or left out.
+  private static getAccountsInOtherCurrencies(
+    accounts: Array<CloudAccount>,
+    currency: string,
+  ): {
+    leftOut: Array<{ name: string; currency: string }>;
+    converted: Array<{ name: string; currency: string }>;
+  } {
+    const leftOut: Array<{ name: string; currency: string }> = [];
+    const converted: Array<{ name: string; currency: string }> = [];
 
     for (const account of accounts) {
       const summary: CloudAccountCostSummary | null =
@@ -486,14 +518,17 @@ export class CloudCostReportBuilder {
         summary.state === CloudCostState.Reading &&
         summary.currency.toUpperCase() !== currency.toUpperCase()
       ) {
-        others.push({
+        (isCloudAccountCostSummaryConverted(summary, currency)
+          ? converted
+          : leftOut
+        ).push({
           name: account.name || account.accountId || "",
           currency: summary.currency.toUpperCase(),
         });
       }
     }
 
-    return others;
+    return { leftOut, converted };
   }
 
   // What the scope's spend came to over some days, on a basis.

@@ -245,6 +245,7 @@
   "If you did not expect this, contact the team that runs {{statusPage}}.": "예상하지 못한 일이라면 {{statusPage}} 운영팀에 문의하세요.",
   "If you did not expect this, contact your organization's admin.": "예상하지 못한 일이라면 조직 관리자에게 문의하세요.",
   "If you did not expect this, contact your server's admin.": "예상하지 못한 일이라면 서버 관리자에게 문의하세요.",
+  "In US dollars, as their cloud converted their costs: {{accounts}}.": "클라우드가 환산한 미국 달러로 계산됨: {{accounts}}.",
   "Incident": "사고",
   "Incident - {{title}}": "사고 - {{title}}",
   "Incident Episode": "인시던트 에피소드",

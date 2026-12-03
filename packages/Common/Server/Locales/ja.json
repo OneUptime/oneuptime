@@ -245,6 +245,7 @@
   "If you did not expect this, contact the team that runs {{statusPage}}.": "心当たりがない場合は、{{statusPage}} を運営するチームにお問い合わせください。",
   "If you did not expect this, contact your organization's admin.": "心当たりがない場合は、組織の管理者にお問い合わせください。",
   "If you did not expect this, contact your server's admin.": "心当たりがない場合は、サーバー管理者にお問い合わせください。",
+  "In US dollars, as their cloud converted their costs: {{accounts}}.": "クラウドが換算した米ドルで計上: {{accounts}}。",
   "Incident": "インシデント",
   "Incident - {{title}}": "インシデント - {{title}}",
   "Incident Episode": "インシデントエピソード",
