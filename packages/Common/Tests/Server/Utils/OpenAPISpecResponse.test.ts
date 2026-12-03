@@ -54,7 +54,7 @@ function niceOfEachThread(): Map<number, number> {
   return nice;
 }
 
-const onLinux: typeof test = fs.existsSync("/proc/thread-self")
+const onLinux: typeof test.skip = fs.existsSync("/proc/thread-self")
   ? test
   : test.skip;
 
