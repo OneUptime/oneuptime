@@ -1120,6 +1120,37 @@ describe("the pages' ceilings", () => {
     }
   });
 
+  test("each page with a table says beside it what loading Import JSON's dialog when it is opened took off it, its ceiling lowered with it (#12634)", () => {
+    const notes: Array<RegExpMatchArray> = Array.from(
+      source.matchAll(
+        /\/\/ 2026-12-03: ([\d,]+) bytes \([\d.]+ KiB\) in [\d,]+ files, Import JSON's dialog loaded when it is opened, not with every table, [^\n]*\(#12634\): ([\d,]+) bytes (?:and [\d,]+ files )?less[^\n]*; plain http's gzip counts [\d,]+, [\d,]+ less\. The ceiling lowered to about 2% above it\.\n((?:\s*\/\/ [^\n]*\n)*)\s*ceiling: (\d+) \* KIB,/g,
+      ),
+    );
+    const bytes: (written: string) => number = (written: string): number => {
+      return Number(written.replace(/,/g, ""));
+    };
+
+    // A project's monitors and the Admin Dashboard draw tables; a project's home draws none first.
+    expect(notes).toHaveLength(2);
+
+    for (const note of notes) {
+      const twoPercentAbove: number = Math.ceil(
+        (bytes(note[1]!) * 1.02) / 1024,
+      );
+      const ceiling: number = Number(note[4]);
+      // A later change's note between it and the ceiling, which took more off.
+      const isLoweredSince: boolean = note[3]!.trim().length > 0;
+
+      // The dialog, the code editor and js-yaml: some 24 KB of each as a browser is sent it.
+      expect(bytes(note[2]!)).toBeGreaterThan(20 * 1024);
+      // About 2% above what it measured, in whole KiB, or lower since.
+      expect(ceiling).toBeLessThanOrEqual(twoPercentAbove);
+      if (!isLoweredSince) {
+        expect(ceiling).toBe(twoPercentAbove);
+      }
+    }
+  });
+
   test("a page its entry draws has no route, and one a route draws names it", () => {
     const routes: Record<string, string | undefined> = {};
 
