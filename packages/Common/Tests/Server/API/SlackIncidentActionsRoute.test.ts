@@ -1990,25 +1990,30 @@ describe("acting on an incident from Slack: its message's menu, and /oneuptime i
         );
         expect(textOf([blocks[2]])).toBe("👤 Incident Commander: *Ana Ruiz*\n");
 
-        // Its four buttons, then its menu of five.
+        /*
+         * Incident 42 is already in an acknowledged state (Identified), so
+         * Acknowledge Incident is hidden and Resolve Incident is promoted as
+         * the primary button, followed by the menu of five.
+         */
         const actions: JSONObject = blocks.find((block: JSONObject) => {
           return block["type"] === "actions";
         })!;
+        const elements: Array<JSONObject> = actions[
+          "elements"
+        ] as Array<JSONObject>;
         expect(
-          (actions["elements"] as Array<JSONObject>).map(
-            (element: JSONObject): string => {
-              return element["type"] === "overflow"
-                ? "⋯"
-                : String((element["text"] as JSONObject)["text"]);
-            },
-          ),
+          elements.map((element: JSONObject): string => {
+            return element["type"] === "overflow"
+              ? "⋯"
+              : String((element["text"] as JSONObject)["text"]);
+          }),
         ).toEqual([
-          "👀 Acknowledge Incident",
           "✅ Resolve Incident",
           "📄 Add Note",
           "🔗 View Incident",
           "⋯",
         ]);
+        expect(elements[0]!["style"]).toBe("primary");
         expect(optionTexts(overflowOf(blocks)!["options"])).toEqual([
           "⚠️ Change Severity",
           "➡️ Change Incident State",
@@ -2024,6 +2029,45 @@ describe("acting on an incident from Slack: its message's menu, and /oneuptime i
         });
       },
     );
+
+    test("/oneuptime incident 42 while still unacknowledged: offers Acknowledge Incident as the primary button ahead of Resolve", async () => {
+      jest.spyOn(WorkspaceMemberActions, "getStanding").mockResolvedValue({
+        isAcknowledged: false,
+        isResolved: false,
+        hasStarted: true,
+        isComplete: false,
+      });
+
+      const answer: RouteAnswer = await command("incident 42");
+      expect(answer.status).toBe(200);
+
+      const said: SlackCall = await onlyAnswer();
+      const blocks: Array<JSONObject> = said.data[
+        "blocks"
+      ] as Array<JSONObject>;
+      const actions: JSONObject = blocks.find((block: JSONObject) => {
+        return block["type"] === "actions";
+      })!;
+      const elements: Array<JSONObject> = actions[
+        "elements"
+      ] as Array<JSONObject>;
+
+      expect(
+        elements.map((element: JSONObject): string => {
+          return element["type"] === "overflow"
+            ? "⋯"
+            : String((element["text"] as JSONObject)["text"]);
+        }),
+      ).toEqual([
+        "👀 Acknowledge Incident",
+        "✅ Resolve Incident",
+        "📄 Add Note",
+        "🔗 View Incident",
+        "⋯",
+      ]);
+      expect(elements[0]!["style"]).toBe("primary");
+      expect(elements[1]!["style"]).toBeUndefined();
+    });
 
     test("a number no incident has, or one Simon may not read: said so, and how to declare one", async () => {
       await command("incident 99");
