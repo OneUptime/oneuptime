@@ -1,4 +1,5 @@
 import ProbeAuthorization from "../../Middleware/ProbeAuthorization";
+import { readProbeBatchBody } from "../../Middleware/ProbeBatchBody";
 import { ProbeExpressRequest } from "../../Types/Request";
 import ProbeRequest from "../../Utils/ProbeRequest";
 import Email from "Common/Types/Email";
@@ -600,6 +601,7 @@ router.post(
  */
 router.post(
   "/probe/response/ingest-batch",
+  readProbeBatchBody,
   ProbeAuthorization.isAuthorizedServiceMiddleware,
   async (
     req: ProbeExpressRequest,

@@ -546,6 +546,8 @@ Superposez `docker-compose.low-ram.yml` pour plafonner la mémoire des conteneur
 COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml npm start
 ```
 
+La surcharge limite `ingress` à 512 Mio et son nginx à deux workers au lieu d'un par cœur : il ne lui faut donc pas plus de mémoire sur un serveur avec plus de cœurs. Pour un autre nombre, définissez `NGINX_WORKER_PROCESSES` dans `config.env` et relancez la commande ci-dessus : chaque worker prend environ 7 Mio, et avec quatre, `ingress` a utilisé 359 Mio sur la version 18.3.0.
+
 ### Surcharge montée en charge et profils optionnels (serveurs 16+ Go)
 
 Superposez `docker-compose.scale.yml` pour relever les limites mémoire de PostgreSQL, ClickHouse et Valkey et isoler en option des niveaux dédiés `worker`, `telemetry-writer` et `pgbouncer` avec les profils Docker Compose :

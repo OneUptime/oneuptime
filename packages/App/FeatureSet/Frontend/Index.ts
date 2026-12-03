@@ -44,6 +44,12 @@ import {
   StatusPageLanguageHead,
 } from "Common/Types/StatusPage/StatusPageLanguage";
 import {
+  getStatusPageBootstrap,
+  getStatusPageBootstrapScriptJson,
+  STATUS_PAGE_BOOTSTRAP_VIEW_VARIABLE,
+  StatusPageBootstrap,
+} from "Common/Types/StatusPage/StatusPageBootstrap";
+import {
   getPublicDashboardData,
   handlePublicDashboardLlmsTxt,
   PublicDashboardData,
@@ -68,7 +74,12 @@ import {
   shouldSkipStatusPageDomainFallbackRoute,
 } from "./RouteReservations";
 import { getFrontendStaticFilesHandler } from "./FrontendStaticFiles";
-import { sendFrontendEnvironmentResponse } from "Common/Server/Utils/FrontendEnvironment";
+import {
+  FRONTEND_ENVIRONMENT_VIEW_VARIABLE,
+  getInlineFrontendEnvironmentScript,
+  sendFrontendEnvironmentResponse,
+  setFrontendEnvironmentCacheHeaders,
+} from "Common/Server/Utils/FrontendEnvironment";
 import HelpAndSupportServerSettings from "Common/Server/Utils/HelpAndSupport/HelpAndSupportServerSettings";
 import {
   HelpAndSupportSettings,
@@ -87,6 +98,10 @@ import {
   FrontendTailwindStylesheet,
   FrontendTailwindStylesheetLocator,
 } from "./FrontendTailwindStylesheet";
+import {
+  createFrontendEntryScriptLocator,
+  FrontendEntryScriptLocator,
+} from "Common/Server/Utils/FrontendEntryScript";
 
 const app: ExpressApplication = Express.getExpressApp();
 
@@ -127,6 +142,14 @@ interface FrontendConfig {
    * host.
    */
   staticFilesOnEveryHost?: boolean;
+  /*
+   * Its env.js written into its page (#12396), which then waits on no
+   * request to the App before its scripts run. The page is sent under
+   * env.js's own cache policy - kept by no browser or cache, as env.js
+   * never is (setFrontendEnvironmentCacheHeaders) - and its template still
+   * loads env.js where nothing was written.
+   */
+  writesEnvironmentIntoPage?: boolean;
   getVariablesToRenderIndexPage?: (
     req: ExpressRequest,
     res: ExpressResponse,
@@ -172,10 +195,44 @@ const getTailwindStylesheetHref: (frontend: {
   return stylesheet ? stylesheet.href : null;
 };
 
+/*
+ * Each frontend's entry script (FrontendEntryScript.ts): the address its
+ * index.ejs loads as entryScriptSrc - the Index-<HASH>.js a production
+ * build named for its content, which a browser keeps for a year, or
+ * Index.js where its build.json names none.
+ */
+const entryScripts: Map<string, FrontendEntryScriptLocator> = new Map<
+  string,
+  FrontendEntryScriptLocator
+>();
+
+const getEntryScriptSrc: (frontend: {
+  routePrefix: string;
+  publicPath: string;
+}) => string = (frontend: {
+  routePrefix: string;
+  publicPath: string;
+}): string => {
+  let locate: FrontendEntryScriptLocator | undefined = entryScripts.get(
+    frontend.publicPath,
+  );
+
+  if (!locate) {
+    locate = createFrontendEntryScriptLocator({
+      distDirectory: `${frontend.publicPath}/dist`,
+      srcPrefix: `${frontend.routePrefix}/dist/`,
+    });
+    entryScripts.set(frontend.publicPath, locate);
+  }
+
+  return locate();
+};
+
 const StatusPageFrontendConfig: FrontendConfig = {
   routePrefix: "/status-page",
   publicPath: StatusPagePublicPath,
   indexViewPath: StatusPageViewPath,
+  writesEnvironmentIntoPage: true,
   getVariablesToRenderIndexPage: async (
     req: ExpressRequest,
     res: ExpressResponse,
@@ -239,6 +296,19 @@ const StatusPageFrontendConfig: FrontendConfig = {
         statusPageData.defaultLanguage,
       );
 
+      /*
+       * Which page this address is, for the app to start from rather than
+       * ask the API (StatusPageBootstrap, #12396): on the page's own domain,
+       * with the address it was found by. A preview link names its page.
+       */
+      const bootstrap: StatusPageBootstrap | null =
+        !isPreviewPage && statusPageData.host
+          ? getStatusPageBootstrap({
+              statusPageId: statusPageData.id,
+              host: statusPageData.host,
+            })
+          : null;
+
       return {
         ...tailwindRuntimeVariables,
         title: statusPageData.title,
@@ -254,6 +324,9 @@ const StatusPageFrontendConfig: FrontendConfig = {
         statusPageStyle: getStatusPageStyleHeadSetting(
           statusPageData.visualTheme,
         ),
+        [STATUS_PAGE_BOOTSTRAP_VIEW_VARIABLE]: bootstrap
+          ? getStatusPageBootstrapScriptJson(bootstrap)
+          : null,
       };
     }
 
@@ -307,6 +380,7 @@ const PublicDashboardFrontendConfig: FrontendConfig = {
   routePrefix: "/public-dashboard",
   publicPath: PublicDashboardPublicPath,
   indexViewPath: PublicDashboardViewPath,
+  writesEnvironmentIntoPage: true,
   getVariablesToRenderIndexPage: async (
     req: ExpressRequest,
     res: ExpressResponse,
@@ -471,7 +545,17 @@ const renderFrontendIndexPage: (
       ...getProductBrandingViewVariables(),
       // The stylesheet its build wrote; a frontend's own variables may say none.
       tailwindStylesheetHref: getTailwindStylesheetHref(frontendConfig),
+      // The entry script its build named.
+      entryScriptSrc: getEntryScriptSrc(frontendConfig),
     };
+
+    if (frontendConfig.writesEnvironmentIntoPage) {
+      variables[FRONTEND_ENVIRONMENT_VIEW_VARIABLE] =
+        getInlineFrontendEnvironmentScript({
+          frontend: frontendConfig.routePrefix,
+        });
+      setFrontendEnvironmentCacheHeaders(res);
+    }
 
     if (frontendConfig.getVariablesToRenderIndexPage) {
       try {
@@ -664,6 +748,11 @@ const serveFormDomainPage: (data: {
       ...getProductBrandingViewVariables(),
       // The sign-in app's stylesheet: its files are served on the form's domain too.
       tailwindStylesheetHref: getTailwindStylesheetHref({
+        routePrefix: AccountsRoutePrefix,
+        publicPath: AccountsPublicPath,
+      }),
+      // And the sign-in app's entry, which draws the form.
+      entryScriptSrc: getEntryScriptSrc({
         routePrefix: AccountsRoutePrefix,
         publicPath: AccountsPublicPath,
       }),

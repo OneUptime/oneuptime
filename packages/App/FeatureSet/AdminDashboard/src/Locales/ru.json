@@ -5003,5 +5003,7 @@
   "Incidents, alerts and monitor status changes keep the check behind them: in full for the length below, then as a summary.": "Инциденты, оповещения и изменения статуса мониторов хранят проверку, которая их вызвала: полностью в течение срока ниже, а затем в виде сводки.",
   "Edit Check Retention": "Изменить хранение проверок",
   "Full Checks": "Полные проверки",
-  "How long a check is kept whole. Then it keeps its status code, response time and matched criteria, not its response body.": "Как долго проверка хранится полностью. Затем у неё остаются код состояния, время ответа и сработавшие критерии, но не тело ответа."
+  "How long a check is kept whole. Then it keeps its status code, response time and matched criteria, not its response body.": "Как долго проверка хранится полностью. Затем у неё остаются код состояния, время ответа и сработавшие критерии, но не тело ответа.",
+  "A smaller, cheaper model of this provider for OneUptime AI's short calls, such as classifying an investigation or titling a conversation. Leave empty to use the Model Name.": "Меньшая и более дешёвая модель этого провайдера для коротких вызовов OneUptime AI, например чтобы классифицировать расследование или дать название беседе. Оставьте пустым, чтобы использовать имя модели.",
+  "Fast Model Name": "Имя быстрой модели"
 }

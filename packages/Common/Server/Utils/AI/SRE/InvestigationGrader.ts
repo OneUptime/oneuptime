@@ -384,6 +384,8 @@ export default class InvestigationGrader {
         llmProviderId: llmProviderChoice.llmProviderId,
         // Grades are stored on the run; no need to persist prompt previews.
         storeContentPreviews: false,
+        // One grade out: the provider's fast model, when it has one (#12383).
+        useFastModel: true,
         temperature: 0,
         maxTokens: GRADING_MAX_TOKENS,
         messages: this.getGradingMessages({ rootCause, analysisMarkdown }),

@@ -39,15 +39,38 @@ const POSTGRES_ONLY: CheckOptions = {
   checkClickhouseStatus: false,
 };
 
+const LEVELS: ReadonlyArray<"debug" | "info" | "warn" | "error"> = [
+  "debug",
+  "info",
+  "warn",
+  "error",
+];
+
+type Level = (typeof LEVELS)[number];
+
 describe("InfrastructureStatus.checkStatusWithRetry", () => {
   let postgres: SpyInstance<() => Promise<boolean>>;
   let redis: SpyInstance<() => Promise<boolean>>;
   let clickhouse: SpyInstance<() => Promise<boolean>>;
   let sleep: SpyInstance<(ms: number) => Promise<void>>;
+  let logs: Record<Level, SpyInstance<typeof logger.info>>;
+
+  // What was logged at a level, first argument of each call, in order.
+  const linesAt: (level: Level) => Array<unknown> = (
+    level: Level,
+  ): Array<unknown> => {
+    return logs[level].mock.calls.map(
+      (call: Parameters<typeof logger.info>): unknown => {
+        return call[0];
+      },
+    );
+  };
 
   beforeEach(() => {
-    for (const level of ["debug", "info", "warn", "error"] as const) {
-      jest.spyOn(logger, level).mockImplementation(() => {
+    logs = {} as Record<Level, SpyInstance<typeof logger.info>>;
+
+    for (const level of LEVELS) {
+      logs[level] = jest.spyOn(logger, level).mockImplementation(() => {
         return undefined as never;
       });
     }
@@ -233,6 +256,204 @@ describe("InfrastructureStatus.checkStatusWithRetry", () => {
 
       expect(redis).toHaveBeenCalledTimes(1);
       expect(postgres).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  /*
+   * The kubelet probes readiness every ten seconds on every pod and
+   * StatusAPI keeps a result for five, so every probe runs this check. A
+   * healthy one wrote five lines at info a probe, about 43,000 a day on each
+   * pod (#12176). What it says as it goes is at debug now; a datastore that
+   * does not answer is still an error, at every attempt.
+   */
+  describe("what a check logs (#12176)", () => {
+    const NOTHING_ABOVE_DEBUG: { info: []; warn: []; error: [] } = {
+      info: [],
+      warn: [],
+      error: [],
+    };
+
+    const linesAboveDebug: () => {
+      info: Array<unknown>;
+      warn: Array<unknown>;
+      error: Array<unknown>;
+    } = () => {
+      return {
+        info: linesAt("info"),
+        warn: linesAt("warn"),
+        error: linesAt("error"),
+      };
+    };
+
+    // An error logged as itself: its kind and its message.
+    const asText: (line: unknown) => unknown = (line: unknown): unknown => {
+      return line instanceof DatabaseNotConnectedException
+        ? `DatabaseNotConnectedException: ${line.message}`
+        : line;
+    };
+
+    test("a healthy check of every datastore writes nothing at info, warn or error, and says each step at debug", async () => {
+      await expect(
+        InfrastructureStatus.checkStatusWithRetry({
+          retryCount: 3,
+          checkRedisStatus: true,
+          checkPostgresStatus: true,
+          checkClickhouseStatus: true,
+        }),
+      ).resolves.toBeUndefined();
+
+      expect(linesAboveDebug()).toEqual(NOTHING_ABOVE_DEBUG);
+      expect(linesAt("debug")).toEqual([
+        "Checking infrastructure status",
+        "Checking Valkey status",
+        "Valkey is connected",
+        "Checking Postgres status",
+        "Postgres is connected",
+        "Checking Clickhouse status",
+        "Clickhouse is connected",
+      ]);
+    });
+
+    test.each([
+      [
+        "the App's readiness: Postgres and Valkey",
+        {
+          checkRedisStatus: true,
+          checkPostgresStatus: true,
+          checkClickhouseStatus: false,
+        },
+      ],
+      [
+        "Home's liveness and readiness: no datastore",
+        {
+          checkRedisStatus: false,
+          checkPostgresStatus: false,
+          checkClickhouseStatus: false,
+        },
+      ],
+      [
+        "the App's /status/global-cache: Valkey",
+        {
+          checkRedisStatus: true,
+          checkPostgresStatus: false,
+          checkClickhouseStatus: false,
+        },
+      ],
+      [
+        "the App's /status/analytics-database: ClickHouse",
+        {
+          checkRedisStatus: false,
+          checkPostgresStatus: false,
+          checkClickhouseStatus: true,
+        },
+      ],
+    ])(
+      "%s, healthy, writes nothing at info, warn or error",
+      async (_check: string, datastores: Omit<CheckOptions, "retryCount">) => {
+        await expect(
+          InfrastructureStatus.checkStatusWithRetry({
+            ...datastores,
+            retryCount: 3,
+          }),
+        ).resolves.toBeUndefined();
+
+        expect(linesAboveDebug()).toEqual(NOTHING_ABOVE_DEBUG);
+        expect(linesAt("debug")).toContain("Checking infrastructure status");
+      },
+    );
+
+    test("checkReady, healthy, writes nothing at info, warn or error", async () => {
+      await expect(
+        InfrastructureStatus.checkReady({
+          checkRedisStatus: true,
+          checkPostgresStatus: true,
+          checkClickhouseStatus: false,
+        }),
+      ).resolves.toBeUndefined();
+
+      expect(linesAboveDebug()).toEqual(NOTHING_ABOVE_DEBUG);
+    });
+
+    test("a datastore that does not answer is logged at error at every attempt, by its name", async () => {
+      postgres.mockResolvedValue(false);
+
+      await expect(
+        InfrastructureStatus.checkStatusWithRetry(POSTGRES_ONLY),
+      ).rejects.toThrow("Postgres is not connected");
+
+      expect(linesAt("error").map(asText)).toEqual([
+        "Error checking infrastructure status (attempt 1 of 3)",
+        "DatabaseNotConnectedException: Postgres is not connected",
+        "Error checking infrastructure status (attempt 2 of 3)",
+        "DatabaseNotConnectedException: Postgres is not connected",
+        "Error checking infrastructure status (attempt 3 of 3)",
+        "DatabaseNotConnectedException: Postgres is not connected",
+      ]);
+      // The error says it; no line at info says it again first.
+      expect(linesAt("info")).toEqual([]);
+      expect(linesAt("warn")).toEqual([]);
+    });
+
+    test.each(["Valkey", "Clickhouse"])(
+      "%s not answering is logged at error by its name too",
+      async (datastore: string) => {
+        (datastore === "Valkey" ? redis : clickhouse).mockResolvedValue(false);
+
+        await expect(
+          InfrastructureStatus.checkStatusWithRetry({
+            retryCount: 1,
+            checkRedisStatus: datastore === "Valkey",
+            checkPostgresStatus: false,
+            checkClickhouseStatus: datastore === "Clickhouse",
+          }),
+        ).rejects.toThrow(`${datastore} is not connected`);
+
+        expect(linesAt("error").map(asText)).toEqual([
+          "Error checking infrastructure status (attempt 1 of 1)",
+          `DatabaseNotConnectedException: ${datastore} is not connected`,
+        ]);
+        expect(linesAt("info")).toEqual([]);
+      },
+    );
+
+    test("an attempt that fails before one that answers is the only error", async () => {
+      redis.mockResolvedValueOnce(false);
+
+      await expect(
+        InfrastructureStatus.checkStatusWithRetry({
+          ...POSTGRES_ONLY,
+          checkRedisStatus: true,
+        }),
+      ).resolves.toBeUndefined();
+
+      expect(linesAt("error").map(asText)).toEqual([
+        "Error checking infrastructure status (attempt 1 of 3)",
+        "DatabaseNotConnectedException: Valkey is not connected",
+      ]);
+      expect(linesAt("info")).toEqual([]);
+      expect(linesAt("warn")).toEqual([]);
+    });
+
+    test("a datastore that hangs is logged at error with its name and the timeout", async () => {
+      postgres.mockImplementation(() => {
+        return new Promise<boolean>(() => {
+          // A blackholed connection: no answer, ever.
+        });
+      });
+
+      await expect(
+        InfrastructureStatus.checkStatusWithRetry({
+          ...POSTGRES_ONLY,
+          retryCount: 1,
+          checkTimeoutMs: 20,
+        }),
+      ).rejects.toThrow("Postgres status check timed out.");
+
+      expect(linesAt("error").map(asText)).toEqual([
+        "Error checking infrastructure status (attempt 1 of 1)",
+        "DatabaseNotConnectedException: Postgres status check timed out.",
+      ]);
+      expect(linesAt("info")).toEqual([]);
     });
   });
 });

@@ -894,7 +894,8 @@ kubeStateMetrics:
 # on (oneuptime.kubernetes.cost.*, written by OneUptime from what the cost
 # agent sends, so they cost nothing extra to ingest).
 #
-# **On by default** (`auto`). The chart bundles the open-source OpenCost
+# **Off by default.** Turn it on with `--set cost.enabled=auto` (or
+# `--set profile=full`). The chart then bundles the open-source OpenCost
 # engine (Apache-2.0, CNCF) and the small Prometheus it needs for usage
 # history, and the cost agent below ships what they work out: three small
 # pods, about 150m CPU and 450Mi of memory requested between them. OpenCost
@@ -908,8 +909,7 @@ kubeStateMetrics:
 #           would add to the bill they measure, and OpenCost prices nodes,
 #           which is not how either platform charges.
 #   true  - on, whatever the preset.
-#   false - off. The one line that turns it off:
-#             --set cost.enabled=false
+#   false - off, the default. With profile=full, the same as auto.
 #
 # On an air-gapped cluster, mirror the three images (cost.opencost.image,
 # cost.prometheus.image, cost.agent.image) as you do the others, or turn

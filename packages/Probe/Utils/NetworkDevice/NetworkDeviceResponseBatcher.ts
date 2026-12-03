@@ -5,6 +5,7 @@ import {
   PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE,
 } from "../../Config";
 import ProbeAPIRequest from "../ProbeAPIRequest";
+import ProbeUploadBody from "../ProbeUploadBody";
 import HTTPMethod from "Common/Types/API/HTTPMethod";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
@@ -635,11 +636,11 @@ export default class NetworkDeviceResponseBatcher {
 
     for (let attempt: number = 0; attempt <= this.maxRetries; attempt++) {
       try {
+        // gzip-compressed from 8 KB, off the event loop (ProbeUploadBody).
         const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
-          await API.fetch<JSONObject>({
-            method: HTTPMethod.POST,
+          await ProbeUploadBody.post({
             url: batchUrl,
-            data: {
+            body: {
               ...ProbeAPIRequest.getDefaultRequestBody(),
               responses: batch.map(
                 (item: QueuedNetworkDevicePoll): NetworkDevicePollReport => {
@@ -647,8 +648,8 @@ export default class NetworkDeviceResponseBatcher {
                 },
               ) as unknown as JSONObject,
             },
-            headers: {},
             options: ProbeAPIRequest.getDefaultRequestOptions(batchUrl),
+            holds: "network device polls",
           });
 
         if (!isErrorHttpResponse(response)) {

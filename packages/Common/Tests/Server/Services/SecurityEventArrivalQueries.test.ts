@@ -404,12 +404,77 @@ describe("LogService.findSecurityLogCandidates", () => {
     expect(query).toContain("AND createdAt > {p3:DateTime}");
     expect(query).toContain("AND createdAt <= {p4:DateTime}");
     expect(query).toContain("multiSearchAnyCaseInsensitive(body,");
-    expect(query).toContain("ORDER BY createdAt ASC, _id ASC");
+    expect(query).toContain("ORDER BY createdAt ASC, _id ASC LIMIT {");
+    // A window's first page: from its start, nothing passed over.
+    expect(query).not.toContain("OFFSET");
+    expect(query).not.toContain("createdAt >=");
     expect(boundValues(statement)[0]).toBe(SECURITY_LOG_SCAN_MAX_BODY_LENGTH);
     expect(boundValues(statement)[1]).toBe(PROJECT_ID.toString());
     // Not one of the words is written into the SQL.
     expect(query).not.toContain("failed password");
     expect(query).not.toContain("audit.k8s.io");
+  });
+
+  /*
+   * #12358: the next page of a window goes on from the line the page
+   * before ended at - the second it arrived in and its id - never from an
+   * offset into the window, which made ClickHouse read and sort the
+   * window up to it again. The bound from below is what the table's index
+   * of arrival seconds reads.
+   */
+  test("a page after the first goes on from the line after the page before's last, by its arrival second and id", async () => {
+    const spy: Spy = stubExecuteQuery(LogService, []);
+    const lastArrived: Date = new Date("2026-10-19T10:02:17.000Z");
+
+    await LogService.findSecurityLogCandidates({
+      projectId: PROJECT_ID,
+      arrivedAfter: AFTER,
+      arrivedUntil: UNTIL,
+      happenedAfter: HAPPENED_AFTER,
+      limit: 1000,
+      after: {
+        createdAt: lastArrived,
+        keys: ["0192f1a0-0000-7000-8000-000000000999"],
+      },
+    });
+
+    const statement: Statement = spy.mock.calls[0]![0] as Statement;
+    const query: string = statement.query;
+
+    expect(query).toMatch(
+      /AND createdAt <= \{p4:DateTime\} AND createdAt >= \{p5:DateTime\} AND \(createdAt > \{p6:DateTime\} OR \(_id > \{p7:String\}\)\) AND /,
+    );
+    expect(boundValues(statement).slice(4, 8)).toEqual([
+      "2026-10-19 10:05:00",
+      "2026-10-19 10:02:17",
+      "2026-10-19 10:02:17",
+      "0192f1a0-0000-7000-8000-000000000999",
+    ]);
+    expect(query).toContain("ORDER BY createdAt ASC, _id ASC LIMIT {");
+    expect(query).not.toContain("OFFSET");
+    // Balanced, so the prefilter after it still ANDs as one condition.
+    expect(query.split("(").length).toBe(query.split(")").length);
+  });
+
+  test("a window a scan from before #12358 stopped in, by a count of lines, passes over them once", async () => {
+    const spy: Spy = stubExecuteQuery(LogService, []);
+
+    await LogService.findSecurityLogCandidates({
+      projectId: PROJECT_ID,
+      arrivedAfter: AFTER,
+      arrivedUntil: UNTIL,
+      happenedAfter: HAPPENED_AFTER,
+      limit: 1000,
+      offset: 4000,
+    });
+
+    const statement: Statement = spy.mock.calls[0]![0] as Statement;
+
+    expect(statement.query).toMatch(
+      /ORDER BY createdAt ASC, _id ASC LIMIT \{p\d+:Int32\} OFFSET \{p\d+:Int32\}/,
+    );
+    expect(boundValues(statement)).toContain(4000);
+    expect(statement.query).not.toContain("createdAt >=");
   });
 
   test("the prefilter binds every word of the shared prefilter, group by group", () => {

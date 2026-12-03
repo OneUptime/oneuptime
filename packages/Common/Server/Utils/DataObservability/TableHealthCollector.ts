@@ -76,6 +76,7 @@ import DataverseApi, {
   selectDataverseTables,
 } from "./DataverseApi";
 import SkippedTableMemory, { fingerprintOf } from "./SkippedTableMemory";
+import { readWatchedDataverseTables } from "../../../Types/DataObservability/DataverseWatchedTables";
 import DataCheckRestarts, {
   DataCheckRun,
   describeCheckFailure,
@@ -191,6 +192,8 @@ export const MAX_IDENTIFIER_LENGTH: number = 240;
 export const MAX_COLUMNS_PER_COLLECTION: number = 200_000;
 // Most warnings one collection keeps.
 export const MAX_COLLECTION_WARNINGS: number = 20;
+// Most tables one collection says the database has and it does not watch: more than any Dataverse environment holds.
+export const MAX_UNWATCHED_TABLES_PER_COLLECTION: number = 10_000;
 
 // What a read replica cannot say, as its database's warning.
 const READ_REPLICA_WARNING: string =
@@ -363,6 +366,21 @@ export interface TableHealthSnapshot {
    * other than Dataverse, an older probe), so the store keeps what it had.
    */
   skippedTables?: SkippedTables | null | undefined;
+  /*
+   * The tables the database still has that this collection leaves out by
+   * choice - neither watched by default nor named (Dataverse's): a table of
+   * one of them that was watched before is forgotten, never called dropped
+   * (#12552). Unset when the collection cannot say (an engine that watches
+   * every table, a table list read in parts, an older probe), and then no
+   * table is forgotten.
+   */
+  unwatchedTables?: Array<UnwatchedTable> | undefined;
+}
+
+// A table the database still has that a collection does not watch.
+export interface UnwatchedTable {
+  schema: string;
+  name: string;
 }
 
 export interface TableHealthCollectOptions {
@@ -387,6 +405,12 @@ export interface TableHealthCollectOptions {
    * this one skips until their next try. Only Dataverse keeps them.
    */
   skippedTables?: SkippedTables | null | undefined;
+  /*
+   * The tables named on the store to watch beside the default ones
+   * (DataStore's watchedTables, #12552): logical names, watched with those
+   * the connection names. Only Dataverse reads them.
+   */
+  watchedTables?: Array<string> | undefined;
 }
 
 export const DEFAULT_COLLECT_OPTIONS: TableHealthCollectOptions = {
@@ -434,6 +458,8 @@ interface CatalogRead {
   isTableListPartial?: boolean | undefined;
   // The tables the database refused, skipped until their next try (SkippedTables); unset for an engine that keeps none.
   skippedTables?: SkippedTables | null | undefined;
+  // The tables the database has that are not watched: see TableHealthSnapshot.
+  unwatchedTables?: Array<UnwatchedTable> | undefined;
 }
 
 interface LineageRead {
@@ -5415,14 +5441,15 @@ class DataverseCatalog implements CatalogSession {
   /*
    * Every table's definition, from the one list Dataverse gives. When it
    * fails that list (a 5xx or a timeout, after its tries), the core tables
-   * and the tables the connection names are read twenty at a time - one at
-   * a time where a group fails - and the custom tables on their own, so a
+   * and the tables named to watch are read twenty at a time - one at a
+   * time where a group fails - and the custom tables on their own, so a
    * table Dataverse cannot describe leaves out only itself. Such a list is
    * partial: a table missing from it is not taken for dropped. When it
    * holds no table at all, the list's own failure fails the collection.
    */
   private async listDefinitions(
     warnings: Array<string>,
+    namedTables: Array<string>,
   ): Promise<DataverseDefinitionList> {
     try {
       return {
@@ -5435,10 +5462,7 @@ class DataverseCatalog implements CatalogSession {
         throw error;
       }
 
-      const wanted: Array<string> = [
-        ...DATAVERSE_CORE_TABLES,
-        ...this.api.namedTables,
-      ];
+      const wanted: Array<string> = [...DATAVERSE_CORE_TABLES, ...namedTables];
       const named: DataverseTablesRead<Array<JSONObject>> =
         await this.api.readTableDefinitions(wanted);
       const definitions: Array<JSONObject> = [...named.result];
@@ -5505,15 +5529,18 @@ class DataverseCatalog implements CatalogSession {
 
   /*
    * The environment's fingerprint, as the skipped tables remember it: its
-   * host, the app reading it, the tables the connection names, and every
-   * table the list holds. Another fingerprint starts every skipped table
-   * over (#9541).
+   * host, the app reading it, the tables named to watch, and every table
+   * the list holds. Another fingerprint starts every skipped table over
+   * (#9541).
    */
-  private fingerprintOf(definitions: Array<JSONObject>): string {
+  private fingerprintOf(
+    definitions: Array<JSONObject>,
+    named: Array<string>,
+  ): string {
     return fingerprintOf([
       this.api.host,
       this.api.clientId,
-      ...[...this.api.namedTables].sort(),
+      ...[...named].sort(),
       ...definitions
         .map((definition: JSONObject): string => {
           return `${String(definition["LogicalName"] || "").toLowerCase()}:${String(definition["EntitySetName"] || "")}`;
@@ -5852,18 +5879,27 @@ class DataverseCatalog implements CatalogSession {
     const now: Date = new Date();
     const warnings: Array<string> = [];
     const excluded: Set<string> = readExclusions(options.exclusions);
-    const listed: DataverseDefinitionList =
-      await this.listDefinitions(warnings);
+    // The tables named to watch: in the connection's "tables", and on the database's Settings page (#12552).
+    const named: Array<string> = Array.from(
+      new Set([
+        ...this.api.namedTables,
+        ...readWatchedDataverseTables(options.watchedTables),
+      ]),
+    );
+    const listed: DataverseDefinitionList = await this.listDefinitions(
+      warnings,
+      named,
+    );
     // What Dataverse refused at earlier collections; a list read in smaller requests changes nothing of it.
     const memory: SkippedTableMemory = new SkippedTableMemory({
       previous: options.skippedTables,
       fingerprint: listed.isPartial
         ? null
-        : this.fingerprintOf(listed.definitions),
+        : this.fingerprintOf(listed.definitions, named),
       now,
     });
     const selection: ReturnType<typeof selectDataverseTables> =
-      selectDataverseTables(listed.definitions, this.api.namedTables);
+      selectDataverseTables(listed.definitions, named);
     // A named table Dataverse could not describe this time is unread, not missing.
     const unknownNames: Array<string> = selection.unknownNames.filter(
       (name: string): boolean => {
@@ -5873,7 +5909,7 @@ class DataverseCatalog implements CatalogSession {
 
     if (unknownNames.length > 0) {
       warnings.push(
-        `The connection names tables this environment does not have, or that cannot be watched: ${unknownNames.slice(0, 20).join(", ")}${unknownNames.length > 20 ? ", ..." : ""}.`,
+        `Tables named to watch that this environment does not have, or that cannot be watched: ${unknownNames.slice(0, 20).join(", ")}${unknownNames.length > 20 ? ", ..." : ""}.`,
       );
     }
 
@@ -5949,6 +5985,21 @@ class DataverseCatalog implements CatalogSession {
       columnsUnknown,
       isTableListPartial: listed.isPartial,
       skippedTables: memory.toSkippedTables(),
+      /*
+       * The environment's other tables, said only when the whole list was
+       * read: a table it once watched that is among them - one of the
+       * Microsoft tables once taken for the environment's own, or a table
+       * no longer named - is forgotten, never called dropped (#12552).
+       */
+      ...(listed.isPartial
+        ? {}
+        : {
+            unwatchedTables: selection.unwatchedNames.map(
+              (name: string): UnwatchedTable => {
+                return { schema: DATAVERSE_SCHEMA, name };
+              },
+            ),
+          }),
     };
   }
 
@@ -6198,6 +6249,14 @@ export function assembleSnapshot(data: {
     secondsSinceStatsReset: data.read.secondsSinceStatsReset,
     ...(data.read.skippedTables !== undefined
       ? { skippedTables: data.read.skippedTables }
+      : {}),
+    ...(data.read.unwatchedTables
+      ? {
+          unwatchedTables: data.read.unwatchedTables.slice(
+            0,
+            MAX_UNWATCHED_TABLES_PER_COLLECTION,
+          ),
+        }
       : {}),
   };
 

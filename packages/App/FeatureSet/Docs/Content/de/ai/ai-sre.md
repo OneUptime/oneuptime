@@ -126,11 +126,11 @@ Die Seite jedes Clusters hat in ihrem Seitenmenü einen Bereich **KI**:
 
 Die **Übersicht** des Clusters endet mit einer Karte **KI-Agent**, die die Seite des KI-Agenten zusammenfasst: ob der Agent verbunden ist, ob **Mit kubectl untersuchen** an ist, wie Korrekturen laufen (**Aus**, **Genehmigung anfordern**, **Automatisch** oder **Genehmigung umgehen**) und was Aufmerksamkeit braucht, mit einem Link zur Seite des KI-Agenten, wo sie geändert werden.
 
-### Der Kubernetes-KI-Agent – standardmäßig an, nur lesend
+### Der Kubernetes-KI-Agent – standardmäßig aus, nur lesend
 
-Das Chart des [OneUptime-Kubernetes-Agenten](/docs/telemetry/kubernetes-agent) führt den Kubernetes-KI-Agenten standardmäßig aus: einen kleinen Pod (`component=ai-agent`, Image `oneuptime/kubernetes-ai-agent`) mit einem **nur lesenden** ServiceAccount. Er verbindet sich mit dem API-Schlüssel, den das Chart bereits verwendet, daher gibt es im Dashboard nichts einzurichten: Innerhalb einer Minute zeigt die Seite des KI-Agenten des Clusters ihn als **Verbunden**, und **Mit kubectl untersuchen** ist an – es sei denn, jemand hat dort bereits KI-Einstellungen für den Cluster gewählt, die so bleiben, wie sie sind.
+Das Chart des [OneUptime-Kubernetes-Agenten](/docs/telemetry/kubernetes-agent) führt den Kubernetes-KI-Agenten aus, wenn `aiAgent.enabled` true ist, wie es jeder Installationsbefehl in dieser Dokumentation und im Dashboard setzt, oder mit `profile=full`: einen kleinen Pod (`component=ai-agent`, Image `oneuptime/kubernetes-ai-agent`) mit einem **nur lesenden** ServiceAccount. Er verbindet sich mit dem API-Schlüssel, den das Chart bereits verwendet, daher gibt es im Dashboard nichts einzurichten: Innerhalb einer Minute zeigt die Seite des KI-Agenten des Clusters ihn als **Verbunden**, und **Mit kubectl untersuchen** ist an – es sei denn, jemand hat dort bereits KI-Einstellungen für den Cluster gewählt, die so bleiben, wie sie sind.
 
-Bei einem Agenten, der installiert wurde, bevor es den Kubernetes-KI-Agenten gab, aktualisieren Sie zuerst Ihren Chart-Index und führen dann das Upgrade aus:
+Bei einem Agenten, der ohne ihn installiert wurde oder bevor es den Kubernetes-KI-Agenten gab, aktualisieren Sie zuerst Ihren Chart-Index und führen dann das Upgrade aus:
 
 ```bash
 helm repo update

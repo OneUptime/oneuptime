@@ -21,8 +21,10 @@
     none of them.
 
     Include it right after <div id="root"></div>, before the entry script:
-    the module script whose address ends in /dist/Index.js, which a
-    failure to load it or a file it imports names. Locals, all optional:
+    the module script whose address ends in /dist/Index.js - or, from a
+    production build, which names it for its content, /dist/Index-<HASH>.js
+    (Common/Server/Utils/FrontendEntryScript.ts) - which a failure to load
+    it or a file it imports names. Locals, all optional:
 
       languageStorageKey  where the frontend keeps the reader's language
                           (oneuptimeLang for the Dashboard, the Admin
@@ -132,8 +134,8 @@ html.dark .oneuptime-error-boundary { --oueb-surface: var(--ou-surface-primary, 
   };
 <%# Languages written from right to left (Common/Types/ReadingDirection). -%>
   var RIGHT_TO_LEFT = { fa: true, ar: true };
-<%# The frontend's entry bundle, whose failure this is about. -%>
-  var ENTRY_PATH_END = "/dist/Index.js";
+<%# The frontend's entry bundle, whose failure this is about: Index.js, or a production build's Index-<HASH>.js. -%>
+  var ENTRY_PATH = /\/dist\/Index(?:-[A-Z0-9]{8,})?\.js$/;
 <%#
   When it last reloaded for this, kept where TabMemory keeps what a tab
   remembers across its reloads: sessionStorage, else window.name.
@@ -450,7 +452,7 @@ html.dark .oneuptime-error-boundary { --oueb-surface: var(--ou-surface-primary, 
       return false;
     }
     var path = String(target.src).split("#")[0].split("?")[0];
-    return path.slice(-ENTRY_PATH_END.length) === ENTRY_PATH_END;
+    return ENTRY_PATH.test(path);
   };
 
 <%#

@@ -392,8 +392,29 @@ describe("KubernetesResourceService.bulkUpsert", () => {
       "specFingerprint",
       "statusFingerprint",
     ];
+    /*
+     * Which version of the object the row holds, when it was written in
+     * full and the refresh interval its agent says (#12488) are the
+     * server's own bookkeeping, which no one reads: written on every
+     * snapshot, as lastSeenAt is, and never a reason to move updatedAt.
+     */
+    const bookkeeping: Array<string> = [
+      "resourceVersion",
+      "snapshotWrittenAt",
+      "refreshIntervalMinutes",
+    ];
+    for (const column of bookkeeping) {
+      expect(sql).toContain(`"${column}" = EXCLUDED."${column}"`);
+      expect(sql).not.toContain(
+        `EXCLUDED."${column}" IS DISTINCT FROM "KubernetesResource"."${column}"`,
+      );
+    }
     for (const column of insertColumns(rawSql)) {
-      if (IDENTITY_AND_SEEN.includes(column) || hashed.includes(column)) {
+      if (
+        IDENTITY_AND_SEEN.includes(column) ||
+        hashed.includes(column) ||
+        bookkeeping.includes(column)
+      ) {
         continue;
       }
       expect(sql).toContain(

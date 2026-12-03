@@ -42,7 +42,9 @@ import ProbeSchedulingMetrics, {
 } from "../Utils/Probe/ProbeSchedulingMetrics";
 import ClaimedMonitor, {
   ClaimedMonitorRow,
+  PROBE_MONITOR_STEPS_VERSION,
 } from "../Utils/Probe/ClaimedMonitor";
+import ProbeMonitorStepsPace from "../Utils/Probe/ProbeMonitorStepsPace";
 
 /*
  * The most monitor probes one claim hands out (claimMonitorProbesForProbing),
@@ -76,6 +78,34 @@ interface ClaimedMonitorProbeRow extends ClaimedMonitorRow {
   scheduled?: boolean | null;
   // Whether the read stepped over a due row nothing may probe.
   steppedOver?: boolean | null;
+}
+
+/*
+ * What the read of the claimed monitors' steps answers for each
+ * (attachMonitorStepsToClaimedRows): its steps as a probe is handed them,
+ * where it has them made this release's way; otherwise its own steps, its
+ * type, the version of the row they were read from (xmin) and the version
+ * of the probe steps it has, if any.
+ */
+interface ClaimedMonitorStepsRow {
+  monitorId?: string | null;
+  probeMonitorSteps?: unknown;
+  monitorSteps?: unknown;
+  monitorType?: string | null;
+  rowVersion?: string | null;
+  probeMonitorStepsVersion?: number | null;
+}
+
+/*
+ * A monitor's steps as a probe is handed them, made by a claim from the
+ * steps it read (ClaimedMonitor.deriveProbeMonitorSteps), to keep on the
+ * monitor (keepProbeMonitorSteps).
+ */
+export interface ProbeMonitorStepsToKeep {
+  monitorId: string;
+  // The row's xmin when its steps were read: they are kept on that version only.
+  rowVersion: string;
+  probeMonitorSteps: JSONObject;
 }
 
 /*
@@ -121,6 +151,14 @@ export class Service extends ProjectReferencesService<MonitorProbe> {
       return Service.resolveNextPingAt(data);
     },
   );
+
+  /*
+   * How many monitors' probe steps this process makes and keeps a second
+   * (#12302): every monitor's first keep is a write of its row, and they
+   * all come at once with the release that brings them.
+   */
+  private readonly probeStepsPace: ProbeMonitorStepsPace =
+    new ProbeMonitorStepsPace();
 
   public constructor() {
     super(MonitorProbe);
@@ -405,6 +443,9 @@ export class Service extends ProjectReferencesService<MonitorProbe> {
    * primary key after the claim: a second round trip for every request,
    * holding the request's probe scheduling slot. With every statement 50 ms
    * slower, as on a busy database, that read was 52 of a request's 124 ms.
+   * The steps are the one column read after it, without its locks, and as
+   * the probe is handed them: without their criteria (OneUptime issue
+   * #12302, attachMonitorStepsToClaimedRows).
    *
    * A probe whose synthetic lane has room for fewer synthetic monitors than
    * it asks for sends that room as `syntheticLimit` (OneUptime issue
@@ -552,9 +593,10 @@ export class Service extends ProjectReferencesService<MonitorProbe> {
     );
 
     /*
-     * Fetch TOASTed m."monitorSteps" in a separate lock-free read after the
-     * claim UPDATE has committed and released FOR NO KEY UPDATE locks on
-     * MonitorProbe (#11746).
+     * The steps, in a separate lock-free read after the claim UPDATE has
+     * committed and released FOR NO KEY UPDATE locks on MonitorProbe
+     * (#11746): each monitor's as a probe is handed them, kept on the
+     * monitor and made there when they are not (#12302).
      */
     await this.attachMonitorStepsToClaimedRows(claimed);
 
@@ -608,8 +650,34 @@ export class Service extends ProjectReferencesService<MonitorProbe> {
   }
 
   /*
-   * Lock-free batched fetch of TOASTed m."monitorSteps" for claimed monitors
-   * after the FOR NO KEY UPDATE claim statement has already committed (#11746).
+   * The steps of the monitors a claim took, read in one statement after the
+   * claim's has committed and let go of its locks, so none is held while
+   * TOASTed steps are read (#11746) - and read as a probe is handed them
+   * (#12302).
+   *
+   * Each monitor keeps its steps as a probe is handed them beside its own
+   * (Monitor.probeMonitorSteps): the criteria out - the server judges every
+   * result, a probe never reads them - and the flags a probe reads in their
+   * place worked out from them. The read takes those where they are ready,
+   * made this release's way (PROBE_MONITOR_STEPS_VERSION), and the monitor's
+   * own steps only where they are not: each CASE leaves out the column that
+   * is not needed, so a monitor whose probe steps are ready has none of its
+   * own TOASTed steps read. The claim used to read every claimed monitor's
+   * whole steps on every check - criteria, incident and alert templates and
+   * all, five to eight times what a probe is handed - for the route to take
+   * most of it out again.
+   *
+   * Where they are not ready - steps changed since (Postgres empties them,
+   * migration AddProbeMonitorSteps), never made, or made the older way - it
+   * makes them from the steps it read (ClaimedMonitor
+   * .deriveProbeMonitorSteps), hands those out, and keeps them for the next
+   * claim (keepProbeMonitorSteps), as many as this process keeps a second
+   * (ProbeMonitorStepsPace: once a release brings them, every monitor's
+   * first keep would land at its first check). Those past the pace, steps
+   * that cannot be made so, and a monitor whose probe steps a newer release
+   * made (it leaves those for that release), are handed out whole, as they
+   * always were: the route strips them (ClaimedMonitor
+   * .stripCriteriaForProbe).
    */
   private async attachMonitorStepsToClaimedRows(
     claimed: Array<ClaimedMonitorProbeRow>,
@@ -630,9 +698,18 @@ export class Service extends ProjectReferencesService<MonitorProbe> {
       return;
     }
 
+    const ready: string = `(m."probeMonitorSteps" IS NOT NULL AND m."probeMonitorStepsVersion" = $2)`;
+
     const answer: unknown = await this.getRepository().manager.query(
-      `SELECT m."_id" AS "monitorId", m."monitorSteps" FROM "Monitor" m WHERE m."_id" = ANY($1::uuid[])`,
-      [monitorIdsNeedingSteps],
+      `SELECT m."_id" AS "monitorId",
+         CASE WHEN ${ready} THEN m."probeMonitorSteps" END AS "probeMonitorSteps",
+         CASE WHEN ${ready} THEN NULL ELSE m."monitorSteps" END AS "monitorSteps",
+         CASE WHEN ${ready} THEN NULL ELSE m."monitorType" END AS "monitorType",
+         CASE WHEN ${ready} THEN NULL ELSE m.xmin::text END AS "rowVersion",
+         CASE WHEN ${ready} THEN NULL ELSE m."probeMonitorStepsVersion" END AS "probeMonitorStepsVersion"
+       FROM "Monitor" m
+       WHERE m."_id" = ANY($1::uuid[])`,
+      [monitorIdsNeedingSteps, PROBE_MONITOR_STEPS_VERSION],
     );
 
     if (!Array.isArray(answer)) {
@@ -640,16 +717,71 @@ export class Service extends ProjectReferencesService<MonitorProbe> {
     }
 
     const stepsByMonitorId: Map<string, unknown> = new Map<string, unknown>();
+    // Monitors whose probe steps this release can make and keep.
+    const toMake: Array<{
+      monitorId: string;
+      rowVersion: string;
+      monitorSteps: unknown;
+      monitorType: string | null | undefined;
+    }> = [];
 
-    for (const row of answer as Array<{
-      monitorId?: string | null;
-      monitorSteps?: unknown;
-    }>) {
-      if (row.monitorId) {
-        stepsByMonitorId.set(
-          String(row.monitorId).toLowerCase(),
-          row.monitorSteps,
-        );
+    for (const row of answer as Array<ClaimedMonitorStepsRow>) {
+      if (!row.monitorId) {
+        continue;
+      }
+
+      const monitorId: string = String(row.monitorId).toLowerCase();
+
+      if (
+        row.probeMonitorSteps !== null &&
+        row.probeMonitorSteps !== undefined
+      ) {
+        stepsByMonitorId.set(monitorId, row.probeMonitorSteps);
+        continue;
+      }
+
+      // Until they are made, the whole steps, as before.
+      stepsByMonitorId.set(monitorId, row.monitorSteps);
+
+      const madeByNewerRelease: boolean =
+        typeof row.probeMonitorStepsVersion === "number" &&
+        row.probeMonitorStepsVersion > PROBE_MONITOR_STEPS_VERSION;
+
+      if (
+        !madeByNewerRelease &&
+        row.rowVersion &&
+        row.monitorSteps !== null &&
+        row.monitorSteps !== undefined
+      ) {
+        toMake.push({
+          monitorId: monitorId,
+          rowVersion: row.rowVersion,
+          monitorSteps: row.monitorSteps,
+          monitorType: row.monitorType,
+        });
+      }
+    }
+
+    // As many as this process keeps now (ProbeMonitorStepsPace): the rest at a later claim.
+    const toKeep: Array<ProbeMonitorStepsToKeep> = [];
+
+    for (const row of toMake.slice(
+      0,
+      this.probeStepsPace.take(toMake.length),
+    )) {
+      const probeMonitorSteps: JSONObject | null =
+        ClaimedMonitor.deriveProbeMonitorSteps({
+          monitorSteps: row.monitorSteps,
+          monitorType: row.monitorType,
+        });
+
+      if (probeMonitorSteps) {
+        stepsByMonitorId.set(row.monitorId, probeMonitorSteps);
+        toKeep.push({
+          monitorId: row.monitorId,
+          rowVersion: row.rowVersion,
+          probeMonitorSteps: probeMonitorSteps,
+        });
       }
     }
 
@@ -663,6 +795,93 @@ export class Service extends ProjectReferencesService<MonitorProbe> {
           row.monitorSteps = steps;
         }
       }
+    }
+
+    await this.keepProbeMonitorStepsSafely(toKeep);
+  }
+
+  /*
+   * Keeps probe steps a claim made (attachMonitorStepsToClaimedRows) on
+   * their monitors, in one statement, and returns how many it kept.
+   *
+   * Each is kept only on the version of the monitor's row its steps were
+   * read from (xmin), under the row's lock: a write that changed the row
+   * since - its steps, or anything else - wins, and the next claim makes
+   * them again. Only where the monitor has none made this release's way or
+   * a newer one: another claim that kept them first wins too, and a server
+   * on an older release never writes over a newer release's. A row another
+   * transaction holds is passed over (SKIP LOCKED), never waited for, so a
+   * probe's request never waits on a monitor being saved.
+   *
+   * It writes only these two columns - never the monitor's steps or type -
+   * so the triggers that empty them do not fire, nor any other trigger on a
+   * monitor's steps (the network devices it names, migration
+   * AddMonitorNetworkDevice).
+   */
+  public async keepProbeMonitorSteps(
+    toKeep: Array<ProbeMonitorStepsToKeep>,
+  ): Promise<number> {
+    if (toKeep.length === 0) {
+      return 0;
+    }
+
+    const answer: unknown = await this.getRepository().manager.query(
+      `WITH "candidate" AS (
+         SELECT * FROM unnest($1::uuid[], $2::text[], $3::text[])
+           AS c("monitorId", "rowVersion", "probeMonitorSteps")
+       ),
+       "locked" AS (
+         SELECT m."_id", c."probeMonitorSteps"
+         FROM "candidate" c
+         JOIN "Monitor" m ON m."_id" = c."monitorId"
+         WHERE m.xmin::text = c."rowVersion"
+           AND (
+             m."probeMonitorSteps" IS NULL
+             OR m."probeMonitorStepsVersion" IS NULL
+             OR m."probeMonitorStepsVersion" < $4
+           )
+         FOR NO KEY UPDATE OF m SKIP LOCKED
+       )
+       UPDATE "Monitor" AS m
+       SET "probeMonitorSteps" = l."probeMonitorSteps"::jsonb,
+         "probeMonitorStepsVersion" = $4
+       FROM "locked" l
+       WHERE m."_id" = l."_id"`,
+      [
+        toKeep.map((kept: ProbeMonitorStepsToKeep): string => {
+          return kept.monitorId;
+        }),
+        toKeep.map((kept: ProbeMonitorStepsToKeep): string => {
+          return kept.rowVersion;
+        }),
+        toKeep.map((kept: ProbeMonitorStepsToKeep): string => {
+          return JSON.stringify(kept.probeMonitorSteps);
+        }),
+        PROBE_MONITOR_STEPS_VERSION,
+      ],
+    );
+
+    // An UPDATE comes back from TypeORM as [rows, rowCount].
+    const kept: unknown = Array.isArray(answer) ? answer[1] : undefined;
+
+    return typeof kept === "number" ? kept : 0;
+  }
+
+  /*
+   * keepProbeMonitorSteps, never failing the claim: the probe is handed its
+   * monitors either way, and a monitor whose probe steps were not kept has
+   * them made again by its next claim.
+   */
+  private async keepProbeMonitorStepsSafely(
+    toKeep: Array<ProbeMonitorStepsToKeep>,
+  ): Promise<void> {
+    try {
+      await this.keepProbeMonitorSteps(toKeep);
+    } catch (err) {
+      logger.error(
+        `claimMonitorProbesForProbing: could not keep the probe steps made for ${toKeep.length} claimed monitor(s); the next claim of each makes them again.`,
+      );
+      logger.error(err);
     }
   }
 

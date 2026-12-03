@@ -546,6 +546,8 @@ Schichten Sie `docker-compose.low-ram.yml` darüber, um den Container-Speicher z
 COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml npm start
 ```
 
+Das Overlay begrenzt `ingress` auf 512 MiB und nginx darin auf zwei Worker statt einem pro Kern, sodass es auf einem Server mit mehr Kernen nicht mehr Speicher braucht. Für eine andere Anzahl setzen Sie `NGINX_WORKER_PROCESSES` in `config.env` und führen den Befehl oben erneut aus: Jeder Worker braucht etwa 7 MiB, und mit vier Workern brauchte `ingress` unter Release 18.3.0 insgesamt 359 MiB.
+
 ### Scale-Overlay und optionale Profile (Server mit 16+ GB)
 
 Schichten Sie `docker-compose.scale.yml` darüber, um die Speicherlimits für PostgreSQL, ClickHouse und Valkey anzuheben und optional eigene `worker`-, `telemetry-writer`- und `pgbouncer`-Schichten über Docker-Compose-Profile abzutrennen:

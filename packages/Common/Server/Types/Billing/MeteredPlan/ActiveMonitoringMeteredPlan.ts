@@ -6,6 +6,7 @@ import ProductType from "../../../../Types/MeteredPlan/ProductType";
 import ObjectID from "../../../../Types/ObjectID";
 import Project from "../../../../Models/DatabaseModels/Project";
 import CaptureSpan from "../../../Utils/Telemetry/CaptureSpan";
+import logger from "../../../Utils/Logger";
 import PayAsYouGoBillingService, {
   LiveUsageAuthorization,
 } from "../../../Services/PayAsYouGoBillingService";
@@ -76,6 +77,26 @@ export default class ActiveMonitoringMeteredPlan extends ServerMeteredPlan {
           beforeUsageWrite: options?.beforeUsageWrite,
         },
       );
+
+      /*
+       * What the payment provider now holds, kept on the project: the daily
+       * usage report visits a project it may still bill monitors for. If
+       * this fails, the write still stands and the kept count is one write
+       * behind: the report visits the project once more than it needed to.
+       * It misses one only if a later write of 0 fails as well; the
+       * project's next monitor change writes its count again.
+       */
+      try {
+        await ActiveMonitorLimit.keepReportedCount({
+          projectId: projectId,
+          count: count,
+        });
+      } catch (err) {
+        logger.warn(
+          `The active monitor count of project ${projectId.toString()} was written to the payment provider, but could not be kept on the project.`,
+        );
+        logger.warn(err);
+      }
     }
   }
 }

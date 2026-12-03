@@ -38,6 +38,11 @@ import { MemoryRouter } from "react-router-dom";
  *     Google Cloud one - and Stop streaming once it streams, asked first,
  *     in its cloud's words, with the command that deletes what streams -
  *     each greyed, with why, without the right to change connections;
+ *   - what each collects, under its status: its metrics and how often,
+ *     and its logs - which come only through a stream set up in the
+ *     cloud - with Set up logs beside logs not collected, which opens its
+ *     streaming dialog on its logs, locked with why for a reader who may
+ *     not change connections (#12549);
  *   - a connection that streams says how streaming is doing under how it
  *     is read, in its cloud's words;
  *   - Read now queues a read, and the row says it is reading - Read now
@@ -536,6 +541,73 @@ describe("a row", () => {
     ).toHaveTextContent("Every 10 minutes");
   });
 
+  /*
+   * #12549: a connection that worked said "Working" and nothing of its
+   * logs, which come only through a stream set up in the cloud - so an
+   * account looked fully collected until someone looked for its logs.
+   */
+  test("what it collects: its metrics and how often, and its logs - not collected yet, with Set up logs beside them", () => {
+    renderTable();
+
+    const cell: HTMLElement = drawCell(
+      "Status",
+      connection({
+        lastPulledAt: READ_AT,
+        lastSuccessfulPullAt: READ_AT,
+      }),
+    );
+    const collection: HTMLElement = within(cell).getByTestId(
+      "cloud-connection-collection",
+    );
+
+    expect(collection).toHaveTextContent("Metrics");
+    expect(
+      within(collection).getByTestId("cloud-connection-read-interval"),
+    ).toHaveTextContent("Every 10 minutes");
+    expect(collection).toHaveTextContent("Logs");
+    expect(
+      within(collection).getByTestId("cloud-connection-logs"),
+    ).toHaveTextContent("Not collected");
+    expect(
+      within(collection).getByTestId("cloud-connection-set-up-logs"),
+    ).toBeEnabled();
+    // Under how it is doing and when it was last read.
+    expect(
+      within(cell)
+        .getByTestId("cloud-connection-last-read")
+        .compareDocumentPosition(collection) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  test("a connection whose stream brings its logs says they come, and offers nothing to set up", () => {
+    renderTable();
+
+    const cell: HTMLElement = drawCell(
+      "Status",
+      connection({
+        lastSuccessfulPullAt: READ_AT,
+        streamKeyCreatedAt: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000),
+        streamSummary: {
+          logSources: [
+            {
+              accountId: "123456789012",
+              region: "us-east-1",
+              logGroups: ["/aws/lambda/checkout"],
+              lastAt: new Date(Date.now() - 10 * 60 * 1000).toISOString(),
+            },
+          ],
+        },
+      }),
+    );
+
+    expect(within(cell).getByTestId("cloud-connection-logs")).toHaveTextContent(
+      "Receiving",
+    );
+    expect(
+      within(cell).queryByTestId("cloud-connection-set-up-logs"),
+    ).not.toBeInTheDocument();
+  });
+
   test("never read: waiting says so alone; a first read that failed says it was never read", () => {
     renderTable();
 
@@ -576,6 +648,10 @@ describe("a row", () => {
     expect(cell).toHaveTextContent("Last read");
     expect(
       within(cell).queryByTestId("cloud-connection-read-interval"),
+    ).not.toBeInTheDocument();
+    // Nothing is collected while it is off: no word of metrics or logs.
+    expect(
+      within(cell).queryByTestId("cloud-connection-collection"),
     ).not.toBeInTheDocument();
     expect(cell).not.toHaveTextContent("Every 10 minutes");
   });
@@ -1382,6 +1458,68 @@ describe("streaming an AWS connection's metrics and logs", () => {
     expect(tableProps()["refreshToggle"]).not.toBe(toggleBefore);
   });
 
+  test("Set up logs, beside logs not collected, opens the dialog on logs; closing it reads the list again (#12549)", async () => {
+    renderTable();
+
+    const toggleBefore: unknown = tableProps()["refreshToggle"];
+    const cell: HTMLElement = drawCell("Status", connection());
+
+    await act(async () => {
+      fireEvent.click(within(cell).getByTestId("cloud-connection-set-up-logs"));
+    });
+
+    expect(screen.getByTestId("cloud-stream")).toBeInTheDocument();
+    expect(screen.getByTestId("setup-guide-option-logs")).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
+
+    await act(async () => {
+      within(screen.getByTestId("modal-footer"))
+        .getByRole("button", { name: "Close" })
+        .click();
+    });
+
+    expect(screen.queryByTestId("cloud-stream")).not.toBeInTheDocument();
+    expect(tableProps()["refreshToggle"]).not.toBe(toggleBefore);
+  });
+
+  test("the row's Stream metrics and logs opens it where a stream that streams nothing starts: on metrics", async () => {
+    renderTable();
+
+    await act(async () => {
+      await action("Stream metrics and logs").onClick(
+        connection(),
+        getJestMockFunction(),
+      );
+    });
+
+    expect(screen.getByTestId("setup-guide-option-metrics")).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
+  });
+
+  test("without the right to change connections, Set up logs is locked and says why", async () => {
+    renderTable({ isAllowed: false, disabledReason: "Read only." });
+
+    const cell: HTMLElement = drawCell("Status", connection());
+    const setUp: HTMLElement = within(cell).getByTestId(
+      "cloud-connection-set-up-logs",
+    );
+
+    expect(setUp).toBeDisabled();
+    expect(
+      within(cell).getByTestId("cloud-connection-set-up-logs-disabled-wrapper"),
+    ).toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.click(setUp);
+    });
+
+    expect(screen.queryByTestId("cloud-stream")).not.toBeInTheDocument();
+  });
+
   test("Stop streaming asks first, says what stays, and hands over the command that deletes the stacks", () => {
     renderTable();
 
@@ -1758,6 +1896,45 @@ describe("streaming an Azure subscription and a Google Cloud project", () => {
 
     await act(async () => {
       await action("Stream logs").onClick(gcp(), getJestMockFunction());
+    });
+
+    expect(screen.getByTestId("cloud-stream")).toHaveAttribute(
+      "data-provider",
+      "gcp",
+    );
+    expect(screen.getByRole("dialog")).toHaveTextContent("Stream logs");
+  });
+
+  test("Set up logs opens Azure's dialog on logs, and Google Cloud's (#12549)", async () => {
+    renderTable();
+
+    const azureCell: HTMLElement = drawCell("Status", azure());
+
+    await act(async () => {
+      fireEvent.click(
+        within(azureCell).getByTestId("cloud-connection-set-up-logs"),
+      );
+    });
+
+    expect(screen.getByTestId("cloud-stream")).toHaveAttribute(
+      "data-provider",
+      "azure",
+    );
+    expect(screen.getByTestId("setup-guide-option-logs")).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
+
+    cleanup();
+    mockCapturedTableProps.length = 0;
+    renderTable();
+
+    const gcpCell: HTMLElement = drawCell("Status", gcp());
+
+    await act(async () => {
+      fireEvent.click(
+        within(gcpCell).getByTestId("cloud-connection-set-up-logs"),
+      );
     });
 
     expect(screen.getByTestId("cloud-stream")).toHaveAttribute(

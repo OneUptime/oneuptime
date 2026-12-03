@@ -28,7 +28,11 @@ import DashboardDomainService from "../../../../Server/Services/DashboardDomainS
 import FormDomainService from "../../../../Server/Services/FormDomainService";
 import LocalFile from "../../../../Server/Utils/LocalFile";
 import QueryHelper from "../../../../Server/Types/Database/QueryHelper";
-import AcmeWriteCertificatesJob from "../../../../../Nginx/Jobs/AcmeWriteCertificates";
+import SortOrder from "../../../../Types/BaseDatabase/SortOrder";
+import AcmeWriteCertificatesJob, {
+  ACME_CERTIFICATES_PER_BATCH,
+} from "../../../../../Nginx/Jobs/AcmeWriteCertificates";
+import { FindOperator } from "typeorm";
 
 type CronProps = {
   jobName: string;
@@ -58,10 +62,41 @@ type FindAllByCall = {
   props: Record<string, unknown>;
 };
 
+type CertificateRead = FindAllByCall & {
+  sort: Record<string, unknown>;
+  skip: number;
+  limit: number;
+};
+
 type Harness = {
   files: Map<string, string>;
   uploadQueries: Array<FindAllByCall>;
+  certificateReads: Array<CertificateRead>;
 };
+
+// The n-th certificate's id: the ids sort as the certificates are numbered.
+function idOf(index: number): string {
+  return `00000000-0000-4000-8000-${index.toString().padStart(12, "0")}`;
+}
+
+// The id a keyset read starts past: the value of its condition on `_id`.
+function pastIdOf(read: CertificateRead): string | undefined {
+  const condition: FindOperator<unknown> | undefined = read.query["_id"] as
+    | FindOperator<unknown>
+    | undefined;
+
+  if (!condition) {
+    return undefined;
+  }
+
+  const parameters: Array<unknown> = Object.values(
+    condition.objectLiteralParameters || {},
+  );
+
+  expect(parameters).toHaveLength(1);
+
+  return String(parameters[0]);
+}
 
 function letsEncrypt(domain: string): {
   domain: string;
@@ -85,15 +120,30 @@ function setUp(data: {
   const harness: Harness = {
     files: new Map<string, string>(),
     uploadQueries: [],
+    certificateReads: [],
   };
 
   jest.spyOn(QueryHelper, "notNull").mockReturnValue(NOT_NULL as never);
 
-  jest.spyOn(AcmeCertificateService, "findAllBy").mockResolvedValue(
-    data.acmeDomains.map((domain: string) => {
-      return letsEncrypt(domain);
-    }) as never,
-  );
+  // The table: read past the id a read names, in the order of the ids.
+  const certificates: Array<{ _id: string; domain: string }> =
+    data.acmeDomains.map((domain: string, index: number) => {
+      return { _id: idOf(index), ...letsEncrypt(domain) };
+    });
+
+  jest.spyOn(AcmeCertificateService, "findBy").mockImplementation((async (
+    read: CertificateRead,
+  ): Promise<Array<{ _id: string; domain: string }>> => {
+    harness.certificateReads.push(read);
+
+    const pastId: string | undefined = pastIdOf(read);
+
+    return certificates
+      .filter((certificate: { _id: string }) => {
+        return pastId === undefined || certificate._id > pastId;
+      })
+      .slice(read.skip, read.skip + read.limit);
+  }) as never);
 
   const answer: (
     uploads: Array<string> | Error,
@@ -239,6 +289,84 @@ describe("nginx AcmeWriteCertificates", () => {
       expect(query.select).toEqual({ fullDomain: true });
       expect(query.props).toEqual({ isRoot: true });
     }
+  });
+
+  /*
+   * Each row is a certificate chain and its key: the job holds one batch of
+   * them at a time, read past the last id of the batch before (#12192).
+   */
+  test("reads the certificates a batch at a time, past the last id, and writes every one", async () => {
+    const domains: Array<string> = Array.from(
+      { length: ACME_CERTIFICATES_PER_BATCH * 2 + 7 },
+      (_value: unknown, index: number) => {
+        return `domain-${index}.acme.com`;
+      },
+    );
+
+    const harness: Harness = setUp({
+      acmeDomains: domains,
+      statusPageUploads: ["domain-3.acme.com"],
+      dashboardUploads: [],
+    });
+
+    await runJob();
+
+    expect(writtenDomains(harness)).toEqual(
+      domains
+        .filter((domain: string) => {
+          return domain !== "domain-3.acme.com";
+        })
+        .sort(),
+    );
+
+    expect(
+      harness.certificateReads.map((read: CertificateRead) => {
+        return pastIdOf(read);
+      }),
+    ).toEqual([
+      undefined,
+      idOf(ACME_CERTIFICATES_PER_BATCH - 1),
+      idOf(ACME_CERTIFICATES_PER_BATCH * 2 - 1),
+    ]);
+
+    for (const read of harness.certificateReads) {
+      expect(read.limit).toBe(ACME_CERTIFICATES_PER_BATCH);
+      expect(read.skip).toBe(0);
+      expect(read.sort).toEqual({ _id: SortOrder.Ascending });
+      expect(read.select).toEqual({
+        domain: true,
+        certificate: true,
+        certificateKey: true,
+        _id: true,
+      });
+      expect(read.props).toEqual({ isRoot: true });
+    }
+  });
+
+  test("reads no further than the last batch when the certificates fill whole batches", async () => {
+    const domains: Array<string> = Array.from(
+      { length: ACME_CERTIFICATES_PER_BATCH },
+      (_value: unknown, index: number) => {
+        return `domain-${index}.acme.com`;
+      },
+    );
+
+    const harness: Harness = setUp({
+      acmeDomains: domains,
+      statusPageUploads: [],
+      dashboardUploads: [],
+    });
+
+    await runJob();
+
+    expect(writtenDomains(harness)).toHaveLength(ACME_CERTIFICATES_PER_BATCH);
+
+    // The second read finds nothing past the last id, and the job stops.
+    expect(
+      harness.certificateReads.map((read: CertificateRead) => {
+        return pastIdOf(read);
+      }),
+    ).toEqual([undefined, idOf(ACME_CERTIFICATES_PER_BATCH - 1)]);
   });
 
   /*

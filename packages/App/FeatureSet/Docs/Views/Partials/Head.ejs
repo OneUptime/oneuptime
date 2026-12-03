@@ -1,3 +1,11 @@
+<%
+    /*
+     * The address of one of the docs' own files, named by its content where
+     * the server says how (Utils/DocsStaticAssets.ts, #12398): a browser
+     * keeps it a year. A page rendered without it links the plain address.
+     */
+    var docsStatic = typeof docsStaticUrl === 'function' ? docsStaticUrl : function (assetPath) { return '/docs/static' + assetPath; };
+%>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <script>
@@ -83,30 +91,30 @@
 <meta name="theme-color" content="#09090b" media="(prefers-color-scheme: dark)">
 <!-- Shown above a diagram the page could not draw; read by the diagram script below. -->
 <meta name="oneuptime-docs-diagram-not-drawn" content="<%= t('ui.diagramNotDrawn') %>">
-<link rel="preload" href="/docs/static/fonts/InterVariable.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="preload" href="/docs/static/fonts/JetBrainsMono-Regular.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="<%= docsStatic('/fonts/InterVariable.woff2') %>" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="<%= docsStatic('/fonts/JetBrainsMono-Regular.woff2') %>" as="font" type="font/woff2" crossorigin>
 <style>
   @font-face {
     font-family: 'Inter';
     font-style: normal;
     font-weight: 100 900;
     font-display: swap;
-    src: url('/docs/static/fonts/InterVariable.woff2') format('woff2') tech('variations'),
-         url('/docs/static/fonts/InterVariable.woff2') format('woff2-variations');
+    src: url('<%= docsStatic('/fonts/InterVariable.woff2') %>') format('woff2') tech('variations'),
+         url('<%= docsStatic('/fonts/InterVariable.woff2') %>') format('woff2-variations');
   }
   @font-face {
     font-family: 'JetBrains Mono';
     font-style: normal;
     font-weight: 400;
     font-display: swap;
-    src: url('/docs/static/fonts/JetBrainsMono-Regular.woff2') format('woff2');
+    src: url('<%= docsStatic('/fonts/JetBrainsMono-Regular.woff2') %>') format('woff2');
   }
   @font-face {
     font-family: 'JetBrains Mono';
     font-style: normal;
     font-weight: 500;
     font-display: swap;
-    src: url('/docs/static/fonts/JetBrainsMono-Medium.woff2') format('woff2');
+    src: url('<%= docsStatic('/fonts/JetBrainsMono-Medium.woff2') %>') format('woff2');
   }
 </style>
 <style>
@@ -176,7 +184,7 @@ var builtTailwindStylesheet = typeof tailwindStylesheetHref !== 'undefined' && t
 </script>
 <% } -%>
 <!-- Compiled CSS: Tailwind build plus the hand-written docs design layer -->
-<link rel="stylesheet" href="/docs/static/css/style.css" crossorigin data-precedence="next">
+<link rel="stylesheet" href="<%= docsStatic('/css/style.css') %>" crossorigin data-precedence="next">
 <%
 /*
  * A page's own description - its first paragraph (Utils/SearchIndex.ts) -

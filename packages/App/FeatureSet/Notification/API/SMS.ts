@@ -57,41 +57,49 @@ import SmsLog from "Common/Models/DatabaseModels/SmsLog";
 
 const router: ExpressRouter = Express.getRouter();
 
+/*
+ * What /send does with the SMS it is posted. Where this process serves the
+ * route, Common's SmsService hands it here without a request
+ * (InProcessNotificationApi, served from Notification/Index.ts, #12335).
+ */
+export const sendSmsOfRequestBody: (
+  requestBody: JSONObject,
+) => Promise<void> = async (requestBody: JSONObject): Promise<void> => {
+  const body: JSONObject = JSONFunctions.deserialize(requestBody);
+
+  await SmsService.sendSms(body["to"] as Phone, body["message"] as string, {
+    projectId: body["projectId"] as ObjectID,
+    isSensitive: (body["isSensitive"] as boolean) || false,
+    userOnCallLogTimelineId:
+      (body["userOnCallLogTimelineId"] as ObjectID) || undefined,
+    // Read back with its numbers as lists (TwilioConfigJSON).
+    customTwilioConfig: TwilioConfigJSON.fromJSON(body["customTwilioConfig"]),
+    incidentId: (body["incidentId"] as ObjectID) || undefined,
+    alertId: (body["alertId"] as ObjectID) || undefined,
+    scheduledMaintenanceId:
+      (body["scheduledMaintenanceId"] as ObjectID) || undefined,
+    statusPageId: (body["statusPageId"] as ObjectID) || undefined,
+    statusPageAnnouncementId:
+      (body["statusPageAnnouncementId"] as ObjectID) || undefined,
+    userId: (body["userId"] as ObjectID) || undefined,
+    onCallPolicyId: (body["onCallPolicyId"] as ObjectID) || undefined,
+    onCallPolicyEscalationRuleId:
+      (body["onCallPolicyEscalationRuleId"] as ObjectID) || undefined,
+    onCallDutyPolicyExecutionLogTimelineId:
+      (body["onCallDutyPolicyExecutionLogTimelineId"] as ObjectID) || undefined,
+    onCallScheduleId: (body["onCallScheduleId"] as ObjectID) || undefined,
+    teamId: (body["teamId"] as ObjectID) || undefined,
+    // Only a real yes: an SMS not sent then answers with an error.
+    failIfNotSent: body["failIfNotSent"] === true,
+  });
+};
+
 router.post(
   "/send",
   ClusterKeyAuthorization.isAuthorizedServiceMiddleware,
   async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
     try {
-      const body: JSONObject = JSONFunctions.deserialize(req.body);
-
-      await SmsService.sendSms(body["to"] as Phone, body["message"] as string, {
-        projectId: body["projectId"] as ObjectID,
-        isSensitive: (body["isSensitive"] as boolean) || false,
-        userOnCallLogTimelineId:
-          (body["userOnCallLogTimelineId"] as ObjectID) || undefined,
-        // Read back with its numbers as lists (TwilioConfigJSON).
-        customTwilioConfig: TwilioConfigJSON.fromJSON(
-          body["customTwilioConfig"],
-        ),
-        incidentId: (body["incidentId"] as ObjectID) || undefined,
-        alertId: (body["alertId"] as ObjectID) || undefined,
-        scheduledMaintenanceId:
-          (body["scheduledMaintenanceId"] as ObjectID) || undefined,
-        statusPageId: (body["statusPageId"] as ObjectID) || undefined,
-        statusPageAnnouncementId:
-          (body["statusPageAnnouncementId"] as ObjectID) || undefined,
-        userId: (body["userId"] as ObjectID) || undefined,
-        onCallPolicyId: (body["onCallPolicyId"] as ObjectID) || undefined,
-        onCallPolicyEscalationRuleId:
-          (body["onCallPolicyEscalationRuleId"] as ObjectID) || undefined,
-        onCallDutyPolicyExecutionLogTimelineId:
-          (body["onCallDutyPolicyExecutionLogTimelineId"] as ObjectID) ||
-          undefined,
-        onCallScheduleId: (body["onCallScheduleId"] as ObjectID) || undefined,
-        teamId: (body["teamId"] as ObjectID) || undefined,
-        // Only a real yes: an SMS not sent then answers with an error.
-        failIfNotSent: body["failIfNotSent"] === true,
-      });
+      await sendSmsOfRequestBody(req.body);
 
       return Response.sendEmptySuccessResponse(req, res);
     } catch (err) {

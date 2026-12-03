@@ -21,6 +21,7 @@ import {
   OnCallPageCallInput,
   buildOnCallPageCallData,
 } from "../../../Utils/Call/OnCallPageCall";
+import { CALL_MESSAGE_MAX_LENGTH } from "../../../Utils/Call/OnCallPageCallMessage";
 import { describe, expect, test } from "@jest/globals";
 
 /*
@@ -118,6 +119,94 @@ describe("a page's call, in every language a call is spoken in", () => {
 
     expect(characters).toBeLessThanOrEqual(CALL_VOICE_CHARACTERS_IN_A_PAGE);
     expect(characters).toBeGreaterThan(CALL_VOICE_CHARACTERS_IN_A_PAGE - 100);
+  });
+});
+
+/*
+ * A project's own call message (#12547) is said where the title was, as
+ * the project wrote it in every language, and says up to
+ * CALL_MESSAGE_MAX_LENGTH characters: the longest one a call can say, with
+ * every value as long as a call says one.
+ */
+function longestPagesWithMessage(): Array<OnCallPageCallInput> {
+  return longestPages().map(
+    (page: OnCallPageCallInput): OnCallPageCallInput => {
+      return {
+        ...page,
+        record: {
+          ...page.record,
+          // Words, so the message is cut as late as a cut after a word can be.
+          title: "abcd ".repeat(30),
+          description: "efgh ".repeat(100),
+          resourcesAffected: "ijkl ".repeat(100),
+        },
+        messageTemplate:
+          "{{title}}. {{description}}. {{resourcesAffected}}. {{severity}}.",
+      };
+    },
+  );
+}
+
+describe("a page's call with the longest call message a project can write", () => {
+  test("says its message at the most a message is said", () => {
+    for (const page of longestPagesWithMessage()) {
+      const message: Say | undefined = (
+        buildOnCallPageCallData(page) as Array<Say>
+      ).find((item: Say): boolean => {
+        return Boolean(item.afterPrompt);
+      });
+
+      expect(message?.sayMessage.length).toBeLessThanOrEqual(
+        CALL_MESSAGE_MAX_LENGTH,
+      );
+      expect(message?.sayMessage.length).toBeGreaterThan(
+        CALL_MESSAGE_MAX_LENGTH - 6,
+      );
+    }
+  });
+
+  test.each(
+    ["en", ...CALL_VOICE_READER_LANGUAGES].map((code: string): [string] => {
+      return [code];
+    }),
+  )("%s says no more than the most a call is priced for", (code: string) => {
+    const most: number = Math.max(
+      ...longestPagesWithMessage().map((page: OnCallPageCallInput): number => {
+        return charactersSaid(
+          buildOnCallPageCallData(page, getCallTranslator(code)),
+        );
+      }),
+    );
+
+    expect([code, most, most <= CALL_VOICE_MOST_CHARACTERS_IN_A_PAGE]).toEqual([
+      code,
+      most,
+      true,
+    ]);
+  });
+
+  test("in English, at most 100 characters more than with a title - 50 more, said twice - and under 3 US cents, as the picker says", () => {
+    const withTitle: number = Math.max(
+      ...longestPages().map((page: OnCallPageCallInput): number => {
+        return charactersSaid(buildOnCallPageCallData(page));
+      }),
+    );
+    const withMessage: number = Math.max(
+      ...longestPagesWithMessage().map((page: OnCallPageCallInput): number => {
+        return charactersSaid(buildOnCallPageCallData(page));
+      }),
+    );
+
+    expect(withMessage).toBeGreaterThan(withTitle);
+    expect(withMessage - withTitle).toBeLessThanOrEqual(
+      2 * (CALL_MESSAGE_MAX_LENGTH - CALL_TITLE_MAX_LENGTH),
+    );
+
+    for (const voice of CALL_VOICES) {
+      expect(getCallVoiceCostOfAPageInUsd(voice, withMessage)).toBeLessThan(
+        0.03,
+      );
+    }
   });
 });
 

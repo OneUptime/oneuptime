@@ -137,6 +137,13 @@ export enum SetupHealthCheck {
   SecurityEventConnectionFailed = "security_event_connection_failed",
   DataConnectionFailed = "data_connection_failed",
   AgentOutdated = "agent_outdated",
+  /*
+   * A host, Kubernetes cluster or Docker host that reports to OneUptime, and
+   * that no monitor alerts on (#12553): when it breaks, nobody is told.
+   */
+  HostNotWatched = "host_not_watched",
+  KubernetesClusterNotWatched = "kubernetes_cluster_not_watched",
+  DockerHostNotWatched = "docker_host_not_watched",
 }
 
 /*
@@ -176,6 +183,10 @@ export const SETUP_HEALTH_CHECK_ORDER: ReadonlyArray<SetupHealthCheck> = [
   SetupHealthCheck.ProbeOutdated,
   SetupHealthCheck.RunnerOutdated,
   SetupHealthCheck.AgentOutdated,
+  // What no monitor alerts on: each host, cluster and Docker host, then the telemetry.
+  SetupHealthCheck.HostNotWatched,
+  SetupHealthCheck.KubernetesClusterNotWatched,
+  SetupHealthCheck.DockerHostNotWatched,
   SetupHealthCheck.TelemetryNotWatched,
   SetupHealthCheck.IngestionKeyNeverUsed,
   SetupHealthCheck.WorkspaceNotUsed,
@@ -259,6 +270,13 @@ export enum SetupHealthFix {
   SecurityEventConnections = "SecurityEventConnections",
   DataBiConnections = "DataBiConnections",
   Fleet = "Fleet",
+  /*
+   * A host's, a cluster's or a Docker host's recommended monitors (#12553),
+   * each a click away, for it alone or for every one of its kind.
+   */
+  HostRecommendations = "HostRecommendations",
+  KubernetesClusterRecommendations = "KubernetesClusterRecommendations",
+  DockerHostRecommendations = "DockerHostRecommendations",
 }
 
 // Why a responder can't be paged (ResponderCannotBePaged's reasons), worst first.
@@ -428,6 +446,9 @@ export const SETUP_HEALTH_WORDS: Readonly<{
   securityEventConnectionFailed: string;
   dataConnectionFailed: string;
   agentOutdated: string;
+  hostNotWatched: string;
+  kubernetesClusterNotWatched: string;
+  dockerHostNotWatched: string;
 }> = {
   monitorTellsNobody: translationKey(
     "{{monitor}} tells nobody when it goes down: none of its criteria changes its status or opens an incident or an alert.",
@@ -606,6 +627,15 @@ export const SETUP_HEALTH_WORDS: Readonly<{
   agentOutdated: translationKey(
     "Agent on {{resource}} runs version {{current}}, behind {{latest}}.",
   ),
+  hostNotWatched: translationKey(
+    "Host {{host}} reports to OneUptime, but no monitor alerts on it.",
+  ),
+  kubernetesClusterNotWatched: translationKey(
+    "Kubernetes cluster {{cluster}} reports to OneUptime, but no monitor alerts on it.",
+  ),
+  dockerHostNotWatched: translationKey(
+    "Docker host {{host}} reports to OneUptime, but no monitor alerts on it.",
+  ),
 };
 
 /*
@@ -726,6 +756,24 @@ export interface SetupHealthCollectorResourceFact {
   kind: SetupHealthCollectorRecordKind;
   isDisconnected: boolean;
   agentVersion?: string | null | undefined;
+  /*
+   * The value a monitor's step names it by (InfrastructureResourceBinding):
+   * a host's or a Docker host's host name, a cluster's identifier. Null or
+   * left out when not read: then only a step bound to its id names it.
+   */
+  identifier?: string | null | undefined;
+}
+
+/*
+ * WHAT ONE STEP OF A HOST, KUBERNETES OR DOCKER MONITOR WATCHES (#12553):
+ * the kind of resource, and the resource as the step names it - by the id
+ * it is bound to, and by its value. A step that names none (no id, no
+ * value) watches every resource of its kind: a fleet monitor (#11672).
+ */
+export interface SetupHealthMonitorWatch {
+  kind: SetupHealthCollectorRecordKind;
+  resourceId: string;
+  identifier: string;
 }
 
 export type SetupHealthConnectionRecordKind =
@@ -794,6 +842,12 @@ export interface SetupHealthMonitorFact {
   areAllProbesDisconnected: boolean;
   // A Logs, Metrics, Traces or Exceptions monitor (MonitorTypeHelper.isTelemetryMonitor).
   isTelemetryMonitor: boolean;
+  /*
+   * The hosts, clusters or Docker hosts a Host, Kubernetes or Docker
+   * monitor watches, a step at a time (#12553). Empty or left out for any
+   * other monitor.
+   */
+  watches?: Array<SetupHealthMonitorWatch> | undefined;
 }
 
 export interface SetupHealthStatusPageFact {
@@ -2435,6 +2489,150 @@ export function getFleetFindings(
   return findings;
 }
 
+/*
+ * A step's value and a resource's, as InfrastructureResourceBinding matches
+ * them: the spaces around it and its case aside. Host names are stored
+ * trimmed and lowercased; a cluster's identifier is bound case aside too.
+ */
+function isSameResourceValue(
+  stepValue: string | null | undefined,
+  resourceValue: string | null | undefined,
+): boolean {
+  const step: string = (stepValue || "").trim().toLowerCase();
+
+  return step.length > 0 && step === (resourceValue || "").trim().toLowerCase();
+}
+
+/*
+ * Whether one step of a monitor watches a resource: a step of its kind that
+ * names no resource watches every one (a fleet monitor, #11672), else the
+ * one it is bound to by id, or the one its value names. Any of them is
+ * enough: a resource is never said to be unwatched by mistake.
+ */
+export function doesSetupHealthWatchCover(data: {
+  watch: SetupHealthMonitorWatch;
+  resource: SetupHealthCollectorResourceFact;
+}): boolean {
+  const { watch, resource } = data;
+
+  if (watch.kind !== resource.kind) {
+    return false;
+  }
+
+  if (!watch.resourceId && !(watch.identifier || "").trim()) {
+    return true;
+  }
+
+  if (watch.resourceId && watch.resourceId === resource.id) {
+    return true;
+  }
+
+  return isSameResourceValue(watch.identifier, resource.identifier);
+}
+
+// Each kind's check, fix, words, and the name its words set in.
+const NOT_WATCHED: Readonly<
+  Record<
+    SetupHealthCollectorRecordKind,
+    {
+      check: SetupHealthCheck;
+      fix: SetupHealthFix;
+      words: string;
+      value: string;
+    }
+  >
+> = {
+  [SetupHealthRecordKind.Host]: {
+    check: SetupHealthCheck.HostNotWatched,
+    fix: SetupHealthFix.HostRecommendations,
+    words: SETUP_HEALTH_WORDS.hostNotWatched,
+    value: "host",
+  },
+  [SetupHealthRecordKind.KubernetesCluster]: {
+    check: SetupHealthCheck.KubernetesClusterNotWatched,
+    fix: SetupHealthFix.KubernetesClusterRecommendations,
+    words: SETUP_HEALTH_WORDS.kubernetesClusterNotWatched,
+    value: "cluster",
+  },
+  [SetupHealthRecordKind.DockerHost]: {
+    check: SetupHealthCheck.DockerHostNotWatched,
+    fix: SetupHealthFix.DockerHostRecommendations,
+    words: SETUP_HEALTH_WORDS.dockerHostNotWatched,
+    value: "host",
+  },
+};
+
+/*
+ * WHAT NO MONITOR ALERTS ON (#12553): each host, Kubernetes cluster and
+ * Docker host that reports to OneUptime while no monitor that is on
+ * watches it. When it breaks, nobody is told. Every resource's
+ * Recommendations page says what to watch it with; this is the one list of
+ * the resources that have nothing at all, across the project.
+ *
+ * A suggestion, as TelemetryNotWatched is: a resource read for its charts
+ * alone is often fine as it is, and a team that watches it some other way
+ * dismisses it with a reason. One that stopped reporting is the
+ * Disconnected checks' finding, not this one; a monitor turned off watches
+ * nothing. The fix opens its Recommendations page, where its recommended
+ * monitors are made for it alone, or for every one of its kind.
+ */
+export function getResourceNotWatchedFindings(
+  facts: SetupHealthFacts,
+): Array<SetupHealthFinding> {
+  const resources: Array<SetupHealthCollectorResourceFact> =
+    facts.fleet?.resources || [];
+
+  if (resources.length === 0) {
+    return [];
+  }
+
+  const watches: Array<SetupHealthMonitorWatch> = facts.monitors
+    .filter((monitor: SetupHealthMonitorFact): boolean => {
+      return !monitor.isTurnedOff;
+    })
+    .flatMap(
+      (monitor: SetupHealthMonitorFact): Array<SetupHealthMonitorWatch> => {
+        return monitor.watches || [];
+      },
+    );
+
+  const findings: Array<SetupHealthFinding> = [];
+
+  for (const resource of resources) {
+    if (!resource.id || resource.isDisconnected) {
+      continue;
+    }
+
+    const isWatched: boolean = watches.some(
+      (watch: SetupHealthMonitorWatch): boolean => {
+        return doesSetupHealthWatchCover({ watch, resource });
+      },
+    );
+
+    if (isWatched) {
+      continue;
+    }
+
+    const kind: (typeof NOT_WATCHED)[SetupHealthCollectorRecordKind] =
+      NOT_WATCHED[resource.kind];
+    const name: string = resource.name || resource.identifier || "";
+
+    findings.push(
+      makeSetupHealthFinding({
+        check: kind.check,
+        level: SetupHealthLevel.Suggestion,
+        record: { kind: resource.kind, id: resource.id, name: name },
+        fix: kind.fix,
+        fixRecordId: resource.id,
+        words: kind.words,
+        values: { [kind.value]: name },
+      }),
+    );
+  }
+
+  return findings;
+}
+
 // The rules, each a function of the facts.
 export const SETUP_HEALTH_RULES: ReadonlyArray<
   (facts: SetupHealthFacts) => Array<SetupHealthFinding>
@@ -2463,6 +2661,7 @@ export const SETUP_HEALTH_RULES: ReadonlyArray<
   getTelemetryFindings,
   getIngestionKeyFindings,
   getFleetFindings,
+  getResourceNotWatchedFindings,
 ];
 
 function addRelated(

@@ -292,7 +292,16 @@ test(
   { skip: envsubstSkipReason },
   () => {
     const defaultRendered = renderWithRealScript();
-    assert.ok(!defaultRendered.includes("proxy_cache_path"));
+    // No micro-cache unless asked; the pages' own files are kept either way (#12395).
+    assert.ok(
+      !defaultRendered.includes(
+        "proxy_cache_path /var/cache/nginx/status-page",
+      ),
+    );
+    assert.ok(!defaultRendered.includes("status_page_cache"));
+    assert.ok(
+      defaultRendered.includes("proxy_cache_path /var/cache/nginx/static "),
+    );
     assert.ok(!defaultRendered.includes("limit_req_zone"));
     assert.ok(!defaultRendered.includes("upstream backend_app"));
 

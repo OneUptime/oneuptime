@@ -34,6 +34,7 @@ import { PROJECT_ID, goTo } from "./SideMenuHarness";
 import CloudConnectPage from "../../../../App/FeatureSet/Dashboard/src/Pages/Cloud/Connect";
 import { LinkedConnectionState } from "../../../../App/FeatureSet/Dashboard/src/Components/Connections/LinkedConnection";
 import PageComponentProps from "../../../../App/FeatureSet/Dashboard/src/Pages/PageComponentProps";
+import { CloudConnectionSaved } from "../../../../App/FeatureSet/Dashboard/src/Components/Cloud/Connect/CloudConnectionFormModal";
 
 /*
  * CLOUD > CONNECT, the page itself, with the network stubbed and the
@@ -48,11 +49,17 @@ import PageComponentProps from "../../../../App/FeatureSet/Dashboard/src/Pages/P
  *   - a tile, or an address naming a cloud, opens that cloud's form, with
  *     what this OneUptime can offer for an AWS role (asked once; a failed
  *     ask is "no role");
- *   - saving says what happens next and reads everything again;
+ *   - connecting an account ends on what it collects: its metrics, read
+ *     from then on, and its logs, one more step - with Set up logs, which
+ *     reads the connection and opens its streaming dialog on its logs,
+ *     from the account and Regions its test found; an edit says it is
+ *     read again; either reads everything again (#12549);
  *   - without the right to connect, the tiles are disabled and say why,
  *     and nothing is asked about roles;
  *   - an address naming a connection opens its form to edit, for someone
- *     who may (#11039);
+ *     who may (#11039); one naming a connection's logs opens its streaming
+ *     dialog on them, or for someone who may only see connections, the
+ *     list on it (#12549);
  *   - a plan without telemetry says so and reads nothing.
  */
 
@@ -69,11 +76,26 @@ type FormProps = {
   connection?: CloudConnection | undefined;
   awsRoleSetup?: CloudConnectionAwsRoleSetup | undefined;
   onClose: () => void;
-  onSaved: (saved: { name: string; isNew: boolean }) => void;
+  onSaved: (saved: CloudConnectionSaved) => void;
+};
+
+type StreamDialogProps = {
+  connection: CloudConnection;
+  forLogs?: boolean | undefined;
+  onClose: () => void;
+  onChanged: () => void;
 };
 
 // How many rows the list marker reports it found; undefined: still loading.
 let listedForTest: number | undefined = undefined;
+
+const NEW_CONNECTION_ID: string = "7a1b2c3d-0000-4000-8000-0000000000a1";
+
+// What the form marker tells the page it saved, isNew aside.
+let savedForTest: Omit<CloudConnectionSaved, "isNew"> = {
+  name: "Saved",
+  readIntervalInMinutes: 10,
+};
 
 jest.mock(
   "../../../../App/FeatureSet/Dashboard/src/Components/Cloud/Connect/CloudConnectionsTable",
@@ -168,7 +190,7 @@ jest.mock(
               type: "button",
               onClick: () => {
                 props.onSaved({
-                  name: "Saved",
+                  ...savedForTest,
                   isNew: !props.connection,
                 });
               },
@@ -179,6 +201,45 @@ jest.mock(
             "button",
             { type: "button", onClick: props.onClose },
             "Close the form",
+          ),
+        );
+      },
+    };
+  },
+);
+
+// The streaming dialog, as a marker of what the page opened it on.
+jest.mock(
+  "../../../../App/FeatureSet/Dashboard/src/Components/Cloud/Connect/CloudStreamSetupDialog",
+  () => {
+    return {
+      __esModule: true,
+      default: (props: StreamDialogProps): React.ReactElement => {
+        const ReactActual: typeof React = jest.requireActual(
+          "react",
+        ) as typeof React;
+
+        return ReactActual.createElement(
+          "div",
+          {
+            "data-testid": "stream-setup-dialog",
+            "data-connection-id": props.connection.id?.toString() || "",
+            "data-provider": props.connection.provider || "",
+            "data-for-logs": String(Boolean(props.forLogs)),
+            // Where the dialog starts: the account and Regions it is handed.
+            "data-reach": JSON.stringify(
+              props.connection.lastPullResult || null,
+            ),
+          },
+          ReactActual.createElement(
+            "button",
+            { type: "button", onClick: props.onClose },
+            "Close the streaming dialog",
+          ),
+          ReactActual.createElement(
+            "button",
+            { type: "button", onClick: props.onChanged },
+            "Make a stream key",
           ),
         );
       },
@@ -221,6 +282,18 @@ beforeEach(() => {
   };
   createGate = { isAllowed: true };
   updateGate = { isAllowed: true };
+  savedForTest = {
+    name: "Saved",
+    readIntervalInMinutes: 10,
+    connectionId: NEW_CONNECTION_ID,
+    reach: {
+      accounts: ["123456789012"],
+      regions: [
+        { region: "eu-west-1", count: 3 },
+        { region: "us-east-1", count: 1 },
+      ],
+    },
+  };
 
   getListSpy = getJestSpyOn(ModelAPI, "getList").mockImplementation(
     async (): Promise<unknown> => {
@@ -457,7 +530,21 @@ describe("opening a form", () => {
 });
 
 describe("saving", () => {
-  test("a new connection: what happens next is said, and everything is read again", async () => {
+  // The page, with a connection just made in the given cloud's form.
+  async function connect(tile: string = "azure"): Promise<void> {
+    await act(async () => {
+      fireEvent.click(screen.getByTestId(`cloud-connection-tile-${tile}`));
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByText("Save the connection"));
+    });
+  }
+
+  function connected(): HTMLElement {
+    return screen.getByTestId("cloud-connected");
+  }
+
+  test("a new connection: the form closes on what it collects - its metrics from now on, its logs not yet - and everything is read again", async () => {
     await openPage();
 
     const before: string = screen
@@ -465,17 +552,25 @@ describe("saving", () => {
       .getAttribute("data-refresh")!;
     const readsBefore: number = getListSpy.mock.calls.length;
 
-    await act(async () => {
-      fireEvent.click(screen.getByTestId("cloud-connection-tile-azure"));
-    });
-    await act(async () => {
-      fireEvent.click(screen.getByText("Save the connection"));
-    });
+    await connect();
 
     expect(screen.queryByTestId("connection-form")).not.toBeInTheDocument();
-    expect(screen.getByTestId("cloud-connect-saved")).toHaveTextContent(
-      "Connected. The first read starts within a minute; resources appear under All Resources as it finds them.",
+    expect(screen.getByTestId("modal-title")).toHaveTextContent(
+      "Saved is connected",
     );
+    expect(
+      screen.getByTestId("cloud-connected-metrics-value"),
+    ).toHaveTextContent("Every 10 minutes");
+    expect(connected()).toHaveTextContent(
+      "The first read starts within a minute; resources appear under All Resources as it finds them.",
+    );
+    expect(screen.getByTestId("cloud-connected-logs-value")).toHaveTextContent(
+      "Not collected",
+    );
+    // No banner that goes with the next click.
+    expect(screen.queryByTestId("cloud-connect-saved")).not.toBeInTheDocument();
+    // Nothing is set up without asking.
+    expect(screen.queryByTestId("stream-setup-dialog")).not.toBeInTheDocument();
     expect(
       screen.getByTestId("connections-table").getAttribute("data-refresh"),
     ).not.toBe(before);
@@ -484,32 +579,221 @@ describe("saving", () => {
     });
   });
 
-  test("a new connection hears how its cloud streams: AWS and Azure their metrics and logs, Google Cloud its logs", async () => {
+  test("each cloud says what its logs take: AWS's stack, Azure's event hubs, Google Cloud's log sink - and who bills them", async () => {
     await openPage();
 
     for (const [tile, said] of [
       [
         "aws",
-        "Connected. The first read starts within a minute; resources appear under All Resources as it finds them. For metrics within minutes, and CloudWatch Logs, choose Stream metrics and logs in its row.",
+        "Logs take one more step in AWS: a CloudFormation stack in each Region that sends CloudWatch Logs to OneUptime through Amazon Data Firehose. AWS bills what Firehose delivers.",
       ],
       [
         "azure",
-        "Connected. The first read starts within a minute; resources appear under All Resources as it finds them. For metrics within minutes, and resource logs, choose Stream metrics and logs in its row.",
+        "Logs take one more step in Azure: event hubs that Azure Monitor sends resource logs to, for OneUptime to read. Azure bills the event hubs.",
       ],
       [
         "gcp",
-        "Connected. The first read starts within a minute; resources appear under All Resources as it finds them. For its logs as they are written, choose Stream logs in its row.",
+        "Logs take one more step in Google Cloud: a log sink that sends logs to a Pub/Sub topic, which pushes them to OneUptime. Google bills Pub/Sub for the logs it delivers.",
       ],
     ] as Array<[string, string]>) {
+      await connect(tile);
+
+      expect(connected()).toHaveAttribute("data-provider", tile);
+      expect(connected()).toHaveTextContent(said);
+
       await act(async () => {
-        fireEvent.click(screen.getByTestId(`cloud-connection-tile-${tile}`));
-      });
-      await act(async () => {
-        fireEvent.click(screen.getByText("Save the connection"));
+        fireEvent.click(screen.getByTestId("modal-footer-close-button"));
       });
 
-      expect(screen.getByTestId("cloud-connect-saved")).toHaveTextContent(said);
+      expect(screen.queryByTestId("cloud-connected")).not.toBeInTheDocument();
     }
+  });
+
+  test("Set up logs reads the new connection and opens its streaming dialog on its logs, from the account and Regions its test found", async () => {
+    const made: CloudConnection = connection(CloudProvider.AWS);
+    made.id = new ObjectID(NEW_CONNECTION_ID);
+    made.name = "Saved";
+    const getItemSpy: jest.SpyInstance<any, any> = getJestSpyOn(
+      ModelAPI,
+      "getItem",
+    ).mockResolvedValue(made);
+
+    await openPage();
+    await connect("aws");
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("modal-footer-submit-button"));
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("stream-setup-dialog")).toBeInTheDocument();
+    });
+    // One dialog at a time.
+    expect(screen.queryByTestId("cloud-connected")).not.toBeInTheDocument();
+
+    const dialog: HTMLElement = screen.getByTestId("stream-setup-dialog");
+
+    expect(dialog).toHaveAttribute("data-connection-id", NEW_CONNECTION_ID);
+    expect(dialog).toHaveAttribute("data-provider", "aws");
+    expect(dialog).toHaveAttribute("data-for-logs", "true");
+    // Not read yet: it starts where the test found the account.
+    expect(JSON.parse(dialog.getAttribute("data-reach")!)).toEqual({
+      accounts: ["123456789012"],
+      regions: [
+        { region: "eu-west-1", count: 3 },
+        { region: "us-east-1", count: 1 },
+      ],
+    });
+
+    expect(getItemSpy).toHaveBeenCalledTimes(1);
+
+    const asked: { modelType: unknown; id: ObjectID; select: JSONObject } =
+      getItemSpy.mock.calls[0]![0];
+
+    expect(asked.modelType).toBe(CloudConnection);
+    expect(asked.id.toString()).toBe(NEW_CONNECTION_ID);
+    expect(asked.select).toMatchObject({
+      streamKeyCreatedAt: true,
+      streamSummary: true,
+      lastPullResult: true,
+    });
+    expect(asked.select).not.toHaveProperty("secrets");
+
+    // A key made there is in the list too, and so is what arrived once it closes.
+    const before: string = screen
+      .getByTestId("connections-table")
+      .getAttribute("data-refresh")!;
+
+    await act(async () => {
+      fireEvent.click(screen.getByText("Make a stream key"));
+    });
+
+    const afterKey: string = screen
+      .getByTestId("connections-table")
+      .getAttribute("data-refresh")!;
+
+    expect(afterKey).not.toBe(before);
+
+    await act(async () => {
+      fireEvent.click(screen.getByText("Close the streaming dialog"));
+    });
+
+    expect(screen.queryByTestId("stream-setup-dialog")).not.toBeInTheDocument();
+    expect(
+      screen.getByTestId("connections-table").getAttribute("data-refresh"),
+    ).not.toBe(afterKey);
+  });
+
+  test("a connection read once already starts from its read, not its test", async () => {
+    const made: CloudConnection = connection(CloudProvider.Azure);
+    made.id = new ObjectID(NEW_CONNECTION_ID);
+    made.lastPullResult = {
+      status: "success",
+      accounts: ["sub-read"],
+      regions: [{ region: "westeurope", count: 7 }],
+    };
+    getJestSpyOn(ModelAPI, "getItem").mockResolvedValue(made);
+
+    await openPage();
+    await connect("azure");
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("modal-footer-submit-button"));
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("stream-setup-dialog")).toBeInTheDocument();
+    });
+    expect(
+      JSON.parse(
+        screen.getByTestId("stream-setup-dialog").getAttribute("data-reach")!,
+      ),
+    ).toEqual({
+      status: "success",
+      accounts: ["sub-read"],
+      regions: [{ region: "westeurope", count: 7 }],
+    });
+  });
+
+  test("a connection that could not be read says so in the dialog, which stays open; nothing else opens", async () => {
+    const getItemSpy: jest.SpyInstance<any, any> = getJestSpyOn(
+      ModelAPI,
+      "getItem",
+    ).mockResolvedValue(null);
+
+    await openPage();
+    await connect("gcp");
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("modal-footer-submit-button"));
+    });
+
+    await waitFor(() => {
+      expect(getItemSpy).toHaveBeenCalledTimes(1);
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("modal")).toHaveTextContent(
+        "The connection could not be read.",
+      );
+    });
+    expect(connected()).toBeInTheDocument();
+    expect(screen.queryByTestId("stream-setup-dialog")).not.toBeInTheDocument();
+  });
+
+  test("Not now leaves logs for later: nothing is read, nothing opens", async () => {
+    const getItemSpy: jest.SpyInstance<any, any> = getJestSpyOn(
+      ModelAPI,
+      "getItem",
+    );
+
+    await openPage();
+    await connect("aws");
+
+    expect(screen.getByTestId("modal-footer-close-button")).toHaveTextContent(
+      "Not now",
+    );
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("modal-footer-close-button"));
+    });
+
+    expect(screen.queryByTestId("cloud-connected")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("stream-setup-dialog")).not.toBeInTheDocument();
+    expect(getItemSpy).not.toHaveBeenCalled();
+  });
+
+  test("someone who may connect accounts but not change them is told why logs are not theirs to set up", async () => {
+    updateGate = {
+      isAllowed: false,
+      disabledReason: "Ask a Project Admin to change cloud connections.",
+    };
+
+    await openPage();
+    await connect("aws");
+
+    expect(
+      screen.queryByTestId("modal-footer-submit-button"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId("cloud-connected-locked")).toHaveTextContent(
+      "Ask a Project Admin to change cloud connections.",
+    );
+  });
+
+  test("a form that could not say the new connection's id offers no Set up logs: the list's own is the way", async () => {
+    savedForTest = { name: "Saved", readIntervalInMinutes: 60 };
+
+    await openPage();
+    await connect("azure");
+
+    expect(
+      screen.getByTestId("cloud-connected-metrics-value"),
+    ).toHaveTextContent("Every hour");
+    expect(
+      screen.queryByTestId("modal-footer-submit-button"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId("modal-footer-close-button")).toHaveTextContent(
+      "Close",
+    );
   });
 
   test("an edit from the list: the form is the connection's, and saving says it is read again", async () => {
@@ -534,6 +818,8 @@ describe("saving", () => {
     expect(screen.getByTestId("cloud-connect-saved")).toHaveTextContent(
       "Saved. The connection is read again within a minute.",
     );
+    // An edit is no new account: nothing to say of what it collects.
+    expect(screen.queryByTestId("cloud-connected")).not.toBeInTheDocument();
   });
 });
 
@@ -859,6 +1145,217 @@ describe("a link naming a connection (#11039)", () => {
       await openPage({ ...pageProps, currentProject: project });
 
       expect(getItemSpy).not.toHaveBeenCalled();
+      cleanup();
+    }
+  });
+});
+
+/*
+ * A LINK TO A CONNECTION'S LOGS (#12549): an App Service app's Logs row
+ * and a cloud resource's empty Logs tab link to ?logs=<id>. For someone
+ * who may change the connection, the page reads it - what its streaming
+ * dialog needs, never its credentials - and opens that dialog on its logs;
+ * anyone else sees the list on that connection, whose Logs line says what
+ * it takes.
+ */
+describe("a link to a connection's logs (#12549)", () => {
+  const LINKED_ID: string = "5d0c2a7e-0000-4000-8000-00000000c0de";
+  let getItemSpy: jest.SpyInstance<any, any>;
+  let linkedForTest: CloudConnection | null | Error = null;
+
+  beforeEach(() => {
+    const linked: CloudConnection = connection(CloudProvider.Azure);
+    linked.id = new ObjectID(LINKED_ID);
+    linked.name = "Contoso production";
+    linked.lastPullResult = {
+      status: "success",
+      accounts: ["sub-a"],
+      regions: [{ region: "westeurope", count: 2 }],
+    };
+    linkedForTest = linked;
+
+    getItemSpy = getJestSpyOn(ModelAPI, "getItem").mockImplementation(
+      async (): Promise<unknown> => {
+        if (linkedForTest instanceof Error) {
+          throw linkedForTest;
+        }
+
+        return linkedForTest;
+      },
+    );
+  });
+
+  test("opens its streaming dialog on its logs, read with what the dialog needs - never its credentials", async () => {
+    goTo(`/dashboard/${PROJECT_ID}/cloud/connect?logs=${LINKED_ID}`);
+
+    await openPage();
+
+    await waitFor(() => {
+      expect(screen.getByTestId("stream-setup-dialog")).toBeInTheDocument();
+    });
+
+    const dialog: HTMLElement = screen.getByTestId("stream-setup-dialog");
+
+    expect(dialog).toHaveAttribute("data-connection-id", LINKED_ID);
+    expect(dialog).toHaveAttribute("data-provider", "azure");
+    expect(dialog).toHaveAttribute("data-for-logs", "true");
+    expect(JSON.parse(dialog.getAttribute("data-reach")!)).toEqual({
+      status: "success",
+      accounts: ["sub-a"],
+      regions: [{ region: "westeurope", count: 2 }],
+    });
+    expect(screen.queryByTestId("connection-form")).not.toBeInTheDocument();
+    // Someone who may change it sees every connection behind it.
+    expect(screen.getByTestId("connections-table")).toHaveAttribute(
+      "data-filter-id",
+      "",
+    );
+    expect(getItemSpy).toHaveBeenCalledTimes(1);
+
+    const asked: { modelType: unknown; id: ObjectID; select: JSONObject } =
+      getItemSpy.mock.calls[0]![0];
+
+    expect(asked.modelType).toBe(CloudConnection);
+    expect(asked.id.toString()).toBe(LINKED_ID);
+    expect(Object.keys(asked.select).sort()).toEqual([
+      "_id",
+      "config",
+      "isEnabled",
+      "lastPullResult",
+      "name",
+      "provider",
+      "streamKeyCreatedAt",
+      "streamState",
+      "streamSummary",
+    ]);
+  });
+
+  test("closing it forgets the link, so a refresh opens nothing, and reads the list again", async () => {
+    goTo(`/dashboard/${PROJECT_ID}/cloud/connect?logs=${LINKED_ID}`);
+
+    await openPage();
+
+    await waitFor(() => {
+      expect(screen.getByTestId("stream-setup-dialog")).toBeInTheDocument();
+    });
+
+    const before: string = screen
+      .getByTestId("connections-table")
+      .getAttribute("data-refresh")!;
+
+    await act(async () => {
+      fireEvent.click(screen.getByText("Close the streaming dialog"));
+    });
+
+    expect(screen.queryByTestId("stream-setup-dialog")).not.toBeInTheDocument();
+    expect(window.location.search).toBe("");
+    expect(
+      screen.getByTestId("connections-table").getAttribute("data-refresh"),
+    ).not.toBe(before);
+  });
+
+  test("for someone who may only see connections, the list opens on it, named, and no dialog opens", async () => {
+    updateGate = { isAllowed: false, disabledReason: "Read only." };
+    goTo(`/dashboard/${PROJECT_ID}/cloud/connect?logs=${LINKED_ID}`);
+
+    await openPage();
+
+    await waitFor(() => {
+      expect(screen.getByTestId("connections-table")).toHaveAttribute(
+        "data-linked-name",
+        "Contoso production",
+      );
+    });
+    expect(screen.getByTestId("connections-table")).toHaveAttribute(
+      "data-filter-id",
+      LINKED_ID,
+    );
+    expect(screen.queryByTestId("stream-setup-dialog")).not.toBeInTheDocument();
+    expect(getItemSpy).toHaveBeenCalledTimes(1);
+    // Its name and cloud alone.
+    expect(getItemSpy.mock.calls[0]![0].select).toEqual({
+      _id: true,
+      name: true,
+      provider: true,
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByText("Show all connections"));
+    });
+
+    expect(screen.getByTestId("connections-table")).toHaveAttribute(
+      "data-filter-id",
+      "",
+    );
+    expect(window.location.search).toBe("");
+  });
+
+  test("a connection gone since, that cannot be read, or of no cloud OneUptime streams from opens nothing", async () => {
+    const notACloud: CloudConnection = connection(CloudProvider.AWS);
+    notACloud.id = new ObjectID(LINKED_ID);
+    notACloud.provider = "not-a-cloud" as unknown as CloudProvider;
+    const asked: jest.SpyInstance<any, any> = getItemSpy;
+
+    for (const linked of [null, new Error("Not found"), notACloud]) {
+      linkedForTest = linked;
+      asked.mockClear();
+      goTo(`/dashboard/${PROJECT_ID}/cloud/connect?logs=${LINKED_ID}`);
+
+      await openPage();
+
+      await waitFor(() => {
+        expect(asked).toHaveBeenCalledTimes(1);
+      });
+      expect(
+        screen.queryByTestId("stream-setup-dialog"),
+      ).not.toBeInTheDocument();
+      cleanup();
+    }
+  });
+
+  test("an id that is no connection's opens nothing, and asks for nothing", async () => {
+    goTo(`/dashboard/${PROJECT_ID}/cloud/connect?logs=not-an-id`);
+
+    await openPage();
+
+    expect(getItemSpy).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("stream-setup-dialog")).not.toBeInTheDocument();
+  });
+
+  test("a link that names the connection's form as well opens the form, and no streaming dialog over it", async () => {
+    goTo(
+      `/dashboard/${PROJECT_ID}/cloud/connect?connection=${LINKED_ID}&logs=${LINKED_ID}`,
+    );
+
+    await openPage();
+
+    await waitFor(() => {
+      expect(screen.getByTestId("connection-form")).toHaveAttribute(
+        "data-editing",
+        "true",
+      );
+    });
+    expect(screen.queryByTestId("stream-setup-dialog")).not.toBeInTheDocument();
+    expect(getItemSpy).toHaveBeenCalledTimes(1);
+  });
+
+  test("a plan without telemetry reads no connection, whoever follows the link", async () => {
+    const project: Project = new Project();
+    project.reseller = { enableTelemetryFeatures: false } as never;
+
+    for (const gate of [
+      { isAllowed: true },
+      { isAllowed: false, disabledReason: "Read only." },
+    ]) {
+      updateGate = gate;
+      goTo(`/dashboard/${PROJECT_ID}/cloud/connect?logs=${LINKED_ID}`);
+
+      await openPage({ ...pageProps, currentProject: project });
+
+      expect(getItemSpy).not.toHaveBeenCalled();
+      expect(
+        screen.queryByTestId("stream-setup-dialog"),
+      ).not.toBeInTheDocument();
       cleanup();
     }
   });

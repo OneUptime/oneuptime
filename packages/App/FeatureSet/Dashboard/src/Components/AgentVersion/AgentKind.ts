@@ -171,11 +171,13 @@ export const DOCKER_SWARM_AGENT_COLLECTOR_VERSION: string = "0.165.0";
  * level stored as OneUptime's ingest stores its word, the levels of more
  * programs read, and log operators of your own, checked before the agent
  * starts (#11228, #11226, #11225); 0.165.2, memory_limiter check_interval
- * 1s, send_batch_max_size 4096, and bounded exporter compression/retry/queue.
+ * 1s, send_batch_max_size 4096, and bounded exporter compression/retry/queue;
+ * 0.165.3, each container's log looked at for new lines once a second, not
+ * five times (#12455).
  * AgentKind.test.ts and AgentFilesVersion.test.ts fail when the agent's
  * files move on without this.
  */
-export const DOCKER_SWARM_AGENT_VERSION: string = "0.165.2";
+export const DOCKER_SWARM_AGENT_VERSION: string = "0.165.3";
 
 /*
  * The version the Database agent reports: the oneuptime.agent.version every
@@ -227,8 +229,12 @@ export const PROXMOX_AGENT_COLLECTOR_VERSION: string = "0.165.0";
  * and Gnocchi read where a cloud runs them; 0.161.3, what says Open vSwitch and
  * ovn-controller are running, each RabbitMQ queue, and Geneve's interfaces and no others -
  * so an agent still running the old files reports what it reported and is told to upgrade.
+ * Then collector 0.165.0 started it again at the collector's, and the files changed on it
+ * once more - 0.165.1, memory_limiter check_interval 1s, send_batch_max_size 4096, and
+ * bounded exporter compression/retry/queue; 0.165.2, each Kolla service's log looked at
+ * for new lines once a second, not five times (#12455).
  */
-export const OPENSTACK_AGENT_VERSION: string = "0.165.1";
+export const OPENSTACK_AGENT_VERSION: string = "0.165.2";
 // The collector the OpenStack agent runs: the image its docker-compose.yml pins.
 export const OPENSTACK_AGENT_COLLECTOR_VERSION: string = "0.165.0";
 export const CEPH_AGENT_VERSION: string = "0.165.0";

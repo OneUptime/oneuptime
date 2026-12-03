@@ -55,7 +55,9 @@ import {
   SECURITY_LOG_RESOURCE_TYPE_ATTRIBUTE,
 } from "../../../../../Types/SecurityCase/SecurityConnection";
 import NormalizedSecurityEvent from "../../../../../Types/SecurityEvent/NormalizedSecurityEvent";
-import SecurityLogFormat from "../../../../../Types/SecurityEvent/SecurityLogFormat";
+import SecurityLogFormat, {
+  SECURITY_LOG_ID_ATTRIBUTE,
+} from "../../../../../Types/SecurityEvent/SecurityLogFormat";
 import ServiceType from "../../../../../Types/Telemetry/ServiceType";
 import {
   SSH_LINES,
@@ -126,6 +128,47 @@ function toClickhouse(date: Date): string {
   return date.toISOString().replace("T", " ").replace("Z", "");
 }
 
+// The second a line arrived in: what its createdAt, a DateTime, holds.
+function arrivalSecond(log: StoredLog): number {
+  return Math.floor(log.arrivedAt.getTime() / 1000);
+}
+
+// Where a read started: the window's start, or after a line, by its arrival second and id.
+function readStart(read: FindSecurityLogCandidatesData): string {
+  if (read.after) {
+    return `after ${read.after.createdAt.toISOString()} ${read.after.keys.join(" ")}`;
+  }
+
+  return read.offset ? `${read.offset} lines in` : "the window's start";
+}
+
+function placeOf(log: StoredLog): string {
+  return `after ${new Date(arrivalSecond(log) * 1000).toISOString()} ${log.id}`;
+}
+
+// The line each stored event came from, in the order they were stored.
+function insertedLogIds(installed: Installed): Array<string> {
+  return installed.inserted.map((row: JSONObject): string => {
+    return String((row["attributes"] as JSONObject)[SECURITY_LOG_ID_ATTRIBUTE]);
+  });
+}
+
+// The order the scan's read returns lines in: by arrival second, then id.
+function compareLines(
+  first: { second: number; id: string },
+  second: { second: number; id: string },
+): number {
+  if (first.second !== second.second) {
+    return first.second - second.second;
+  }
+
+  if (first.id === second.id) {
+    return 0;
+  }
+
+  return first.id < second.id ? -1 : 1;
+}
+
 function logs(
   count: number,
   startAt: Date,
@@ -149,6 +192,8 @@ function logs(
 
 interface Installed {
   reads: Array<FindSecurityLogCandidatesData>;
+  // The id of every line a read returned, in the order returned.
+  readIds: Array<string>;
   inserted: Array<JSONObject>;
   updates: Array<JSONObject>;
   enriched: Array<Array<NormalizedSecurityEvent>>;
@@ -159,6 +204,7 @@ interface Installed {
 function install(stored: Array<StoredLog>): Installed {
   const installed: Installed = {
     reads: [],
+    readIds: [],
     inserted: [],
     updates: [],
     enriched: [],
@@ -177,10 +223,12 @@ function install(stored: Array<StoredLog>): Installed {
 
         const after: number = Math.floor(data.arrivedAfter.getTime() / 1000);
         const until: number = Math.floor(data.arrivedUntil.getTime() / 1000);
+        const offset: number = data.offset || 0;
 
+        // As ClickHouse reads them: by arrival second, then id, after the page before's last line.
         return stored
           .filter((log: StoredLog): boolean => {
-            const arrived: number = Math.floor(log.arrivedAt.getTime() / 1000);
+            const arrived: number = arrivalSecond(log);
 
             return (
               data.projectId.toString() === PROJECT_ID.toString() &&
@@ -188,12 +236,38 @@ function install(stored: Array<StoredLog>): Installed {
               arrived <= until
             );
           })
-          .slice(data.offset, data.offset + data.limit)
+          .sort((first: StoredLog, second: StoredLog): number => {
+            return compareLines(
+              { second: arrivalSecond(first), id: first.id },
+              { second: arrivalSecond(second), id: second.id },
+            );
+          })
+          .filter((log: StoredLog): boolean => {
+            if (!data.after) {
+              return true;
+            }
+
+            return (
+              compareLines(
+                { second: arrivalSecond(log), id: log.id },
+                {
+                  second: Math.floor(data.after.createdAt.getTime() / 1000),
+                  id: data.after.keys[0]!,
+                },
+              ) > 0
+            );
+          })
+          .slice(offset, offset + data.limit)
           .map((log: StoredLog): JSONObject => {
+            installed.readIds.push(log.id);
+
             return {
               _id: log.id,
               time: toClickhouse(log.arrivedAt),
-              createdAt: toClickhouse(log.arrivedAt),
+              // A DateTime: whole seconds, as ClickHouse answers it.
+              createdAt: toClickhouse(
+                new Date(arrivalSecond(log) * 1000),
+              ).slice(0, 19),
               attributes: log.attributes || { "host.name": "web-03" },
               body: log.body,
               primaryEntityId: log.primaryEntityId,
@@ -458,16 +532,16 @@ describe("SecurityLogScanner.scanSource", () => {
     expect(installed.updates[0]!["cursor"]).toBe(UNTIL.toISOString());
   });
 
-  test("a busy window is read to its end, a page at a time", async () => {
+  test("a busy window is read to its end, a page at a time, each page from the line after the last one read", async () => {
     const startAt: Date = OneUptimeDate.addRemoveMinutes(NOW, -3);
-    const installed: Installed = install(
-      logs(
-        LOG_SCAN_PAGE_SIZE * 2 + 500,
-        OneUptimeDate.addRemoveSeconds(startAt, 1),
-        0.01,
-        SSH_LINES.failedPasswordRoot,
-      ),
+    // A hundred lines a second from half past one: pages end part way through a second.
+    const stored: Array<StoredLog> = logs(
+      LOG_SCAN_PAGE_SIZE * 2 + 500,
+      new Date(startAt.getTime() + 1500),
+      0.01,
+      SSH_LINES.failedPasswordRoot,
     );
+    const installed: Installed = install(stored);
 
     const result: SecurityLogScanResult = await SecurityLogScanner.scanSource(
       source(startAt.toISOString()),
@@ -477,11 +551,27 @@ describe("SecurityLogScanner.scanSource", () => {
     expect(result.logsRead).toBe(LOG_SCAN_PAGE_SIZE * 2 + 500);
     expect(result.eventsFound).toBe(LOG_SCAN_PAGE_SIZE * 2 + 500);
     expect(installed.inserted).toHaveLength(LOG_SCAN_PAGE_SIZE * 2 + 500);
+
+    /*
+     * #12358: each page starts after the last line of the page before -
+     * its arrival second and id - never at an offset into the window,
+     * which read the window up to it again.
+     */
+    expect(installed.reads.map(readStart)).toEqual([
+      "the window's start",
+      placeOf(stored[LOG_SCAN_PAGE_SIZE - 1]!),
+      placeOf(stored[LOG_SCAN_PAGE_SIZE * 2 - 1]!),
+    ]);
     expect(
-      installed.reads.map((read: FindSecurityLogCandidatesData): number => {
-        return read.offset;
+      Math.floor(stored[LOG_SCAN_PAGE_SIZE - 1]!.arrivedAt.getTime() / 1000),
+    ).toBe(Math.floor(stored[LOG_SCAN_PAGE_SIZE]!.arrivedAt.getTime() / 1000));
+
+    // Every line read once, in the read's order: none skipped at a page's end, none twice.
+    expect(insertedLogIds(installed)).toEqual(
+      stored.map((log: StoredLog): string => {
+        return log.id;
       }),
-    ).toEqual([0, LOG_SCAN_PAGE_SIZE, LOG_SCAN_PAGE_SIZE * 2]);
+    );
     expect(result.partialWindowStart).toBe("");
     expect(installed.updates[0]!["cursor"]).toBe(UNTIL.toISOString());
   });
@@ -489,14 +579,14 @@ describe("SecurityLogScanner.scanSource", () => {
   test("a scan that reaches its line budget stops part way through a window, and the next goes on from the line after", async () => {
     const startAt: Date = OneUptimeDate.addRemoveMinutes(NOW, -3);
     const total: number = LOG_SCAN_MAX_LINES_PER_RUN + 1500;
-    const installed: Installed = install(
-      logs(
-        total,
-        OneUptimeDate.addRemoveSeconds(startAt, 1),
-        0.001,
-        "invalid user but no address",
-      ),
+    const stored: Array<StoredLog> = logs(
+      total,
+      OneUptimeDate.addRemoveSeconds(startAt, 1),
+      0.001,
+      "invalid user but no address",
     );
+    const installed: Installed = install(stored);
+    const last: StoredLog = stored[LOG_SCAN_MAX_LINES_PER_RUN - 1]!;
 
     const first: SecurityLogScanResult = await SecurityLogScanner.scanSource(
       source(startAt.toISOString()),
@@ -506,6 +596,11 @@ describe("SecurityLogScanner.scanSource", () => {
     expect(first.windows).toBe(0);
     expect(first.partialWindowStart).toBe(startAt.toISOString());
     expect(first.partialWindowProcessed).toBe(LOG_SCAN_MAX_LINES_PER_RUN);
+    // The last line it read, by when it arrived and its id: where the next goes on from (#12358).
+    expect(first.partialWindowLastArrivedAt).toBe(
+      new Date(arrivalSecond(last) * 1000).toISOString(),
+    );
+    expect(first.partialWindowLastKeys).toEqual([last.id]);
     // The cursor stays at the window it stopped in.
     expect(installed.updates[0]!["cursor"]).toBe(startAt.toISOString());
 
@@ -518,24 +613,29 @@ describe("SecurityLogScanner.scanSource", () => {
       ),
     );
 
-    // Every line read once across the two scans: none skipped, none twice.
-    expect(installed.reads[0]!.offset).toBe(LOG_SCAN_MAX_LINES_PER_RUN);
+    expect(readStart(installed.reads[0]!)).toBe(placeOf(last));
     expect(second.logsRead).toBe(1500);
-    expect(first.logsRead + second.logsRead).toBe(total);
+    // Every line read once across the two scans: none skipped, none twice.
+    expect(installed.readIds).toEqual(
+      stored.map((log: StoredLog): string => {
+        return log.id;
+      }),
+    );
     expect(second.partialWindowStart).toBe("");
+    expect(second.partialWindowLastArrivedAt).toBe("");
+    expect(second.partialWindowLastKeys).toEqual([]);
     expect(installed.updates[1]!["cursor"]).toBe(UNTIL.toISOString());
   });
 
   test("a scan that runs out of time stops at a page, and the next goes on from there", async () => {
     const startAt: Date = OneUptimeDate.addRemoveMinutes(NOW, -3);
-    const installed: Installed = install(
-      logs(
-        LOG_SCAN_PAGE_SIZE * 3,
-        OneUptimeDate.addRemoveSeconds(startAt, 1),
-        0.01,
-        SSH_LINES.failedPasswordRoot,
-      ),
+    const stored: Array<StoredLog> = logs(
+      LOG_SCAN_PAGE_SIZE * 3,
+      OneUptimeDate.addRemoveSeconds(startAt, 1),
+      0.01,
+      SSH_LINES.failedPasswordRoot,
     );
+    const installed: Installed = install(stored);
 
     const result: SecurityLogScanResult = await SecurityLogScanner.scanSource(
       source(startAt.toISOString()),
@@ -547,19 +647,21 @@ describe("SecurityLogScanner.scanSource", () => {
     expect(installed.inserted).toHaveLength(LOG_SCAN_PAGE_SIZE * 2);
     expect(result.partialWindowStart).toBe(startAt.toISOString());
     expect(result.partialWindowProcessed).toBe(LOG_SCAN_PAGE_SIZE * 2);
+    expect(result.partialWindowLastKeys).toEqual([
+      stored[LOG_SCAN_PAGE_SIZE * 2 - 1]!.id,
+    ]);
     expect(installed.updates[0]!["cursor"]).toBe(startAt.toISOString());
   });
 
   test("a scan that loses its project's lease stops after the page in hand", async () => {
     const startAt: Date = OneUptimeDate.addRemoveMinutes(NOW, -3);
-    const installed: Installed = install(
-      logs(
-        LOG_SCAN_PAGE_SIZE * 3,
-        OneUptimeDate.addRemoveSeconds(startAt, 1),
-        0.01,
-        "invalid user but no address",
-      ),
+    const stored: Array<StoredLog> = logs(
+      LOG_SCAN_PAGE_SIZE * 3,
+      OneUptimeDate.addRemoveSeconds(startAt, 1),
+      0.01,
+      "invalid user but no address",
     );
+    const installed: Installed = install(stored);
 
     const result: SecurityLogScanResult = await SecurityLogScanner.scanSource(
       source(startAt.toISOString()),
@@ -576,6 +678,9 @@ describe("SecurityLogScanner.scanSource", () => {
     expect(installed.reads).toHaveLength(1);
     expect(result.partialWindowStart).toBe(startAt.toISOString());
     expect(result.partialWindowProcessed).toBe(LOG_SCAN_PAGE_SIZE);
+    expect(result.partialWindowLastKeys).toEqual([
+      stored[LOG_SCAN_PAGE_SIZE - 1]!.id,
+    ]);
   });
 
   test("a stopping point from another cursor is not resumed", async () => {
@@ -589,10 +694,79 @@ describe("SecurityLogScanner.scanSource", () => {
           -5,
         ).toISOString(),
         partialWindowProcessed: 4000,
+        partialWindowLastArrivedAt: startAt.toISOString(),
+        partialWindowLastKeys: ["0192f1a0-0000-7000-8000-000000004000"],
       }),
     );
 
-    expect(installed.reads[0]!.offset).toBe(0);
+    expect(readStart(installed.reads[0]!)).toBe("the window's start");
+  });
+
+  test("a stopping point a scan from before #12358 kept as a count is gone on from once, by passing over the lines it counted", async () => {
+    const startAt: Date = OneUptimeDate.addRemoveMinutes(NOW, -3);
+    const stored: Array<StoredLog> = logs(
+      LOG_SCAN_PAGE_SIZE * 2 + 500,
+      new Date(startAt.getTime() + 1500),
+      0.01,
+      SSH_LINES.failedPasswordRoot,
+    );
+    const installed: Installed = install(stored);
+
+    const result: SecurityLogScanResult = await SecurityLogScanner.scanSource(
+      source(startAt.toISOString(), {
+        partialWindowStart: startAt.toISOString(),
+        partialWindowProcessed: 1500,
+      }),
+    );
+
+    // The window's first page passes over them; the next starts after its last line.
+    expect(installed.reads.map(readStart)).toEqual([
+      "1500 lines in",
+      placeOf(stored[2499]!),
+    ]);
+    expect(installed.readIds).toEqual(
+      stored.slice(1500).map((log: StoredLog): string => {
+        return log.id;
+      }),
+    );
+    expect(result.logsRead).toBe(1000);
+    expect(result.partialWindowStart).toBe("");
+  });
+
+  test("a scan stopped twice in one window goes on from the line after each time, and counts every line of the window", async () => {
+    const startAt: Date = OneUptimeDate.addRemoveMinutes(NOW, -3);
+    const stored: Array<StoredLog> = logs(
+      LOG_SCAN_PAGE_SIZE * 3 + 10,
+      new Date(startAt.getTime() + 1500),
+      0.01,
+      SSH_LINES.failedPasswordRoot,
+    );
+    const installed: Installed = install(stored);
+
+    const first: SecurityLogScanResult = await SecurityLogScanner.scanSource(
+      source(startAt.toISOString()),
+      leaseFor(1),
+    );
+    const second: SecurityLogScanResult = await SecurityLogScanner.scanSource(
+      source(startAt.toISOString(), first as unknown as JSONObject),
+      leaseFor(1),
+    );
+    const third: SecurityLogScanResult = await SecurityLogScanner.scanSource(
+      source(startAt.toISOString(), second as unknown as JSONObject),
+    );
+
+    expect(first.partialWindowProcessed).toBe(LOG_SCAN_PAGE_SIZE);
+    expect(second.partialWindowProcessed).toBe(LOG_SCAN_PAGE_SIZE * 2);
+    expect(second.partialWindowLastKeys).toEqual([
+      stored[LOG_SCAN_PAGE_SIZE * 2 - 1]!.id,
+    ]);
+    expect(third.logsRead).toBe(LOG_SCAN_PAGE_SIZE + 10);
+    expect(third.partialWindowStart).toBe("");
+    expect(installed.readIds).toEqual(
+      stored.map((log: StoredLog): string => {
+        return log.id;
+      }),
+    );
   });
 
   test("an event keeps the time its log line was written and names the record it came from", async () => {

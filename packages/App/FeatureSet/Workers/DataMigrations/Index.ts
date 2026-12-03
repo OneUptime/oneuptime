@@ -244,6 +244,7 @@ import UnpinDayPartitionsFromLongestRetention from "./UnpinDayPartitionsFromLong
 import UnpinMonthPartitionsFromLongestRetention from "./UnpinMonthPartitionsFromLongestRetention";
 import DropReplacedHistogramProjections from "./DropReplacedHistogramProjections";
 import RoundTtlToDayOnNetworkTrafficTables from "./RoundTtlToDayOnNetworkTrafficTables";
+import MaterializeSecurityScanArrivalIndexes from "./MaterializeSecurityScanArrivalIndexes";
 
 // This is the order in which the migrations will be run. Add new migrations to the end of the array.
 
@@ -1928,6 +1929,14 @@ const DataMigrations: Array<DataMigrationBase> = [
    * only, cluster-aware, idempotent; before the two slots kept last.
    */
   new RoundTtlToDayOnNetworkTrafficTables(),
+  /*
+   * Builds the indexes of when rows arrived that the security scans read
+   * by (#12358) - idx_created_at on the logs and spans tables,
+   * idx_ingested_at on network flows - for the parts of the days the scans
+   * read, in the background. ClickHouse only, cluster-aware, idempotent;
+   * before the two slots kept last.
+   */
+  new MaterializeSecurityScanArrivalIndexes(),
   /*
    * Names the account whose sign-in read each incident call transcript an
    * earlier release read from Zoom, Google Meet or Microsoft Teams

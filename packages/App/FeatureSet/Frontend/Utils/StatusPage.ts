@@ -70,6 +70,12 @@ export interface StatusPageData {
    * (StatusPage/Serve.ts) does not ask, and its pages load the runtime.
    */
   hasCustomCode?: boolean | undefined;
+  /*
+   * The address the page was found by, on a domain of its own; not set on a
+   * preview link, which names the page by its id. The page's HTML tells the
+   * app which page it is at this address (StatusPageBootstrap, #12396).
+   */
+  host?: string | undefined;
 }
 
 /*
@@ -201,6 +207,7 @@ export const getStatusPageData: (
       ),
       defaultLanguage: (seoData?.["defaultLanguage"] as string | null) || null,
       hasCustomCode: hasCustomCode,
+      host: isPreview ? undefined : statusPageIdOrDomain,
     };
   } catch (err) {
     logger.error("Error getting status page data:", { service: "frontend" });

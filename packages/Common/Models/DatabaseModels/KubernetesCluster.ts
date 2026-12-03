@@ -1374,6 +1374,8 @@ export default class KubernetesCluster extends BaseModel {
     update: [],
   })
   @TableColumn({
+    // OneUptime rescores the cluster as it runs: no configuration holds it.
+    volatile: true,
     required: false,
     type: TableColumnType.JSON,
     title: "Compliance Summary",
@@ -1402,6 +1404,8 @@ export default class KubernetesCluster extends BaseModel {
     update: [],
   })
   @TableColumn({
+    // Moved by every scoring, as the summary is.
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     title: "Compliance Summary Refreshed At",

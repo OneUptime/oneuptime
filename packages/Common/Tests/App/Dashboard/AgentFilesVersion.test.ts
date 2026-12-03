@@ -86,6 +86,10 @@ interface AgentFilesPin {
  * to flag them as outdated for.
  */
 const AGENT_FILES: Array<AgentFilesPin> = [
+  /*
+   * 0.165.3: each container's log looked at for new lines once a second,
+   * not five times (#12455).
+   */
   {
     kind: AgentKind.DockerSwarmAgent,
     directory: "DockerSwarmAgent",
@@ -94,8 +98,8 @@ const AGENT_FILES: Array<AgentFilesPin> = [
       "agents/DockerSwarmAgent/otel-collector-config.yaml",
       "agents/DockerSwarmAgent/inventory-snapshot.sh",
     ],
-    version: "0.165.2",
-    digest: "082e4c920f779f8fe27abc294249115a3b810b7f6fa8815fb6fb181e20e397fa",
+    version: "0.165.3",
+    digest: "0bae3699c6085dbd5948757118435f469f047005f18c288f81194b6cd604ed9f",
   },
   /*
    * 0.165.1: the compose file hands the AI agent beside the collector its
@@ -138,6 +142,8 @@ const AGENT_FILES: Array<AgentFilesPin> = [
    * the controllers, compute nodes and traced machines, joined the pin on
    * 0.165.0 itself: they are as 0.165.0 shipped them, each stamps it, and
    * the pin had named only the main collector's two files.
+   * 0.165.2: each Kolla service's log looked at for new lines once a
+   * second, not five times (#12455).
    */
   {
     kind: AgentKind.OpenStackAgent,
@@ -151,8 +157,8 @@ const AGENT_FILES: Array<AgentFilesPin> = [
       "agents/OpenStackAgent/docker-compose.traces.yml",
       "agents/OpenStackAgent/otel-collector-traces.yaml",
     ],
-    version: "0.165.1",
-    digest: "9991ea8044b1d6eb12d315e88d0184fd6c2b0bf03ffec21a6d78b85633db5c04",
+    version: "0.165.2",
+    digest: "a0eddd84bd10c606947a1e3a81660ffb42e5991f79f3f5aaa66c4d087fbd1f29",
   },
   {
     kind: AgentKind.CephAgent,
@@ -480,14 +486,20 @@ describe("a pinned-collector agent's files report the version they shipped as", 
  * Swarm on 0.165.0 still calls its INFO and WARN lines Errors and reads
  * none of those programs' levels, so it must show a sign.
  */
+/*
+ * Then the memory limiter's, batches' and exporter's limits (0.165.2), and
+ * each container's log looked at for new lines once a second, not five
+ * times (0.165.3, #12455): a Swarm on 0.165.2 opens every container's log
+ * five times a second, so it must show a sign.
+ */
 describe("the Docker Swarm agent after #5076's config change, the task labels and the swarm's state", () => {
-  test("its files report 0.165.2 and run collector 0.165.0", () => {
+  test("its files report 0.165.3 and run collector 0.165.0", () => {
     const compose: string = fs.readFileSync(
       path.join(REPO_ROOT, "agents", "DockerSwarmAgent", "docker-compose.yml"),
       "utf8",
     );
 
-    expect(DOCKER_SWARM_AGENT_VERSION).toBe("0.165.2");
+    expect(DOCKER_SWARM_AGENT_VERSION).toBe("0.165.3");
     expect(DOCKER_SWARM_AGENT_COLLECTOR_VERSION).toBe("0.165.0");
     expect(compose).toContain(
       `image: otel/opentelemetry-collector-contrib:${DOCKER_SWARM_AGENT_COLLECTOR_VERSION}`,
@@ -497,7 +509,7 @@ describe("the Docker Swarm agent after #5076's config change, the task labels an
     );
   });
 
-  test("a Swarm on any set of files of the 0.161 line - 0.161.0 to 0.161.4 - or on 0.165.0/0.165.1 is told to upgrade", () => {
+  test("a Swarm on any set of files of the 0.161 line - 0.161.0 to 0.161.4 - or on 0.165.0 to 0.165.2 is told to upgrade", () => {
     for (const agentVersion of [
       "0.161.0",
       "0.161.1",
@@ -506,6 +518,7 @@ describe("the Docker Swarm agent after #5076's config change, the task labels an
       "0.161.4",
       "0.165.0",
       "0.165.1",
+      "0.165.2",
     ]) {
       expect(
         getAgentVersionState({
@@ -515,7 +528,7 @@ describe("the Docker Swarm agent after #5076's config change, the task labels an
         }),
       ).toEqual({
         status: AgentVersionStatus.Outdated,
-        latestVersion: "0.165.2",
+        latestVersion: "0.165.3",
       });
     }
   });
@@ -525,7 +538,7 @@ describe("the Docker Swarm agent after #5076's config change, the task labels an
       expect(
         getAgentVersionState({
           kind: AgentKind.DockerSwarmAgent,
-          agentVersion: "0.165.2",
+          agentVersion: "0.165.3",
           serverVersion: serverVersion,
         }).status,
       ).toBe(AgentVersionStatus.UpToDate);

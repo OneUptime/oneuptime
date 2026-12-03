@@ -220,6 +220,9 @@ const PRODUCT_ROUTE_FILES: Record<string, ProductRouteFile> = {
       // The monitor list's Last checked and Response time (#12427).
       "`${new this.entityType().getCrudApiPath()?.toString()}${MONITOR_LIST_TELEMETRY_PATH}`":
         READ,
+      // The Logs monitors that alert on a cluster's warning events (#12433).
+      "`${new this.entityType().getCrudApiPath()?.toString()}${KUBERNETES_WARNING_EVENTS_MONITORS_PATH}`":
+        READ,
     },
   },
   "packages/Common/Server/API/MonitorGroupAPI.ts": {

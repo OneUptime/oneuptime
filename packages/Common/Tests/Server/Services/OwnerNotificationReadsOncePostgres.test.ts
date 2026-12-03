@@ -1,0 +1,853 @@
+import CustomNotificationChannel from "../../../Models/DatabaseModels/CustomNotificationChannel";
+import DatabaseBaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
+import Entities from "../../../Models/DatabaseModels/Index";
+import TeamMember from "../../../Models/DatabaseModels/TeamMember";
+import User from "../../../Models/DatabaseModels/User";
+import UserCall from "../../../Models/DatabaseModels/UserCall";
+import UserEmail from "../../../Models/DatabaseModels/UserEmail";
+import UserMattermost from "../../../Models/DatabaseModels/UserMattermost";
+import UserMicrosoftTeams from "../../../Models/DatabaseModels/UserMicrosoftTeams";
+import UserNotificationEmailRollupItem from "../../../Models/DatabaseModels/UserNotificationEmailRollupItem";
+import UserNotificationEmailRollupSetting from "../../../Models/DatabaseModels/UserNotificationEmailRollupSetting";
+import UserNotificationSetting from "../../../Models/DatabaseModels/UserNotificationSetting";
+import UserPush from "../../../Models/DatabaseModels/UserPush";
+import UserSMS from "../../../Models/DatabaseModels/UserSMS";
+import UserSlack from "../../../Models/DatabaseModels/UserSlack";
+import UserTelegram from "../../../Models/DatabaseModels/UserTelegram";
+import UserWebhook from "../../../Models/DatabaseModels/UserWebhook";
+import UserWhatsApp from "../../../Models/DatabaseModels/UserWhatsApp";
+import PostgresAppInstance from "../../../Server/Infrastructure/PostgresDatabase";
+import CallService from "../../../Server/Services/CallService";
+import CustomNotificationChannelService from "../../../Server/Services/CustomNotificationChannelService";
+import GlobalConfigService from "../../../Server/Services/GlobalConfigService";
+import MailService from "../../../Server/Services/MailService";
+import ProjectCallSMSConfigService from "../../../Server/Services/ProjectCallSMSConfigService";
+import PushNotificationService from "../../../Server/Services/PushNotificationService";
+import SmsService from "../../../Server/Services/SmsService";
+import TelegramService from "../../../Server/Services/TelegramService";
+import UserNotificationSettingService from "../../../Server/Services/UserNotificationSettingService";
+import WebhookService from "../../../Server/Services/WebhookService";
+import WhatsAppService from "../../../Server/Services/WhatsAppService";
+import WorkspaceUserNotificationService from "../../../Server/Services/WorkspaceUserNotificationService";
+import logger from "../../../Server/Utils/Logger";
+import { OwnerNotificationDelivery } from "../../../Server/Utils/Notification/OwnerNotificationDeliveries";
+import { CallRequestMessage } from "../../../Types/Call/CallRequest";
+import TwilioConfig from "../../../Types/CallAndSMS/TwilioConfig";
+import OneUptimeDate from "../../../Types/Date";
+import { EmailEnvelope } from "../../../Types/Email/EmailMessage";
+import EmailTemplateType from "../../../Types/Email/EmailTemplateType";
+import { OwnerNotificationKind } from "../../../Types/Notification/OwnerNotificationDelivery";
+import RollupCategory from "../../../Types/NotificationSetting/NotificationEmailRollupCategory";
+import NotificationSettingEventType from "../../../Types/NotificationSetting/NotificationSettingEventType";
+import ObjectID from "../../../Types/ObjectID";
+import PushNotificationMessage from "../../../Types/PushNotification/PushNotificationMessage";
+import { SMSMessage } from "../../../Types/SMS/SMS";
+import { WhatsAppMessagePayload } from "../../../Types/WhatsApp/WhatsAppMessage";
+import { TwilioMessageKind } from "../../../Utils/Project/TwilioAccount";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  jest,
+  test,
+} from "@jest/globals";
+import { DataSource, EntityMetadata, QueryRunner, Table } from "typeorm";
+
+/*
+ * A NOTIFICATION'S OWNERS READ WHAT IS THEIRS ONCE, ON POSTGRES (#12334).
+ *
+ * Each owner of a record is told through OwnerNotificationDelivery.tell,
+ * and each owner's sendUserNotification read their setting for the event
+ * and, for each channel it turns on, their verified methods: a statement
+ * per owner and channel. tell() now sends inside one pass that names every
+ * owner, and each of those reads is one statement for all of them.
+ *
+ * Only a database shows that the statements for everybody say what each
+ * owner's own said:
+ *
+ *   - the setting read once for 30 owners finds each member's row - the
+ *     membership condition riding on it holds for every one of them, so an
+ *     invitee who has not accepted, a member whose membership was deleted
+ *     and another project's member are found as their own reads find them:
+ *     not at all;
+ *   - each table of methods is read once - a SELECT naming it - for 30
+ *     owners as for 3, where each owner reading their own read it 30 times;
+ *   - every owner is sent exactly what they were sent when each read their
+ *     own, to the same verified addresses, numbers and accounts;
+ *   - the burst rollup's grouped count counts what each address's own count
+ *     counts - this category, inside the window - so it holds back exactly
+ *     the same emails, and writes the same rows.
+ *
+ * Opt in with RUN_POSTGRES_OWNER_NOTIFICATION_READS_TESTS=true. Any
+ * Postgres serves: the suite makes a schema of its own, builds the tables
+ * the notification reads as their models make them (no foreign keys), and
+ * drops it. Credentials from DATABASE_USERNAME / DATABASE_PASSWORD,
+ * database from DATABASE_NAME, endpoint from
+ * OWNER_NOTIFICATION_READS_TEST_DATABASE_HOST / _PORT (default
+ * localhost:5400).
+ */
+const describePostgres: typeof describe.skip =
+  process.env["RUN_POSTGRES_OWNER_NOTIFICATION_READS_TESTS"] === "true"
+    ? describe
+    : describe.skip;
+
+type ModelType = new () => DatabaseBaseModel;
+
+// The tables a notification reads, and those its rows are checked against.
+const MODELS: Array<ModelType> = [
+  TeamMember,
+  UserNotificationSetting,
+  UserEmail,
+  UserSMS,
+  UserCall,
+  UserWhatsApp,
+  UserTelegram,
+  UserSlack,
+  UserMicrosoftTeams,
+  UserMattermost,
+  UserWebhook,
+  UserPush,
+  UserNotificationEmailRollupItem,
+  UserNotificationEmailRollupSetting,
+];
+
+// Each table of a person's methods, by the column a message names.
+const METHOD_TABLES: Array<{ table: string; columns: string }> = [
+  { table: "UserEmail", columns: "email" },
+  { table: "UserSMS", columns: "phone" },
+  { table: "UserCall", columns: "phone" },
+  { table: "UserWhatsApp", columns: "phone" },
+  { table: "UserTelegram", columns: "telegramChatId" },
+  { table: "UserSlack", columns: "slackUserId" },
+  { table: "UserMicrosoftTeams", columns: "microsoftTeamsUserId" },
+  { table: "UserMattermost", columns: "mattermostUserId" },
+  { table: "UserPush", columns: "deviceToken" },
+];
+
+const EVENT_TYPE: NotificationSettingEventType =
+  NotificationSettingEventType.SEND_INCIDENT_CREATED_OWNER_NOTIFICATION;
+
+const TWILIO_FOR_SMS: TwilioConfig = {
+  accountSid: "AC-sms",
+} as unknown as TwilioConfig;
+const TWILIO_FOR_CALLS: TwilioConfig = {
+  accountSid: "AC-calls",
+} as unknown as TwilioConfig;
+
+interface Sent {
+  channel: string;
+  what: unknown;
+}
+
+describePostgres(
+  "a notification's owners read what is theirs once, on Postgres (#12334)",
+  () => {
+    const schema: string = `owner_reads_${ObjectID.generate()
+      .toString()
+      .replace(/-/g, "")}`;
+    const projectId: ObjectID = ObjectID.generate();
+    const otherProjectId: ObjectID = ObjectID.generate();
+    const incidentId: ObjectID = ObjectID.generate();
+    let database: DataSource;
+
+    const madeTables: Array<string> = [];
+    // The SELECTs sent while recording.
+    let selects: Array<string> = [];
+    let isRecording: boolean = false;
+    let sent: Array<Sent> = [];
+
+    function record(
+      channel: string,
+    ): (...args: Array<unknown>) => Promise<never> {
+      return async (...args: Array<unknown>): Promise<never> => {
+        const what: Array<Record<string, unknown>> = JSON.parse(
+          JSON.stringify(args),
+        );
+
+        /*
+         * A webhook's timestamp is the moment it went out: named apart from
+         * what it says, once it is seen to be a time.
+         */
+        if (channel === "webhook") {
+          const payload: Record<string, unknown> = what[0]![
+            "payload"
+          ] as Record<string, unknown>;
+          expect(Number.isNaN(Date.parse(String(payload["timestamp"])))).toBe(
+            false,
+          );
+          what[0] = { ...what[0], payload: { ...payload, timestamp: "now" } };
+        }
+
+        sent.push({ channel: channel, what: what });
+        return undefined as never;
+      };
+    }
+
+    // The address an email went to.
+    function emailAddressOf(one: Sent): string {
+      return (one.what as Array<{ toEmail: { value: string } }>)[0]!.toEmail
+        .value;
+    }
+
+    /*
+     * Lets the sends a notification does not wait for - a push reads the
+     * person's devices first - go out: until nothing more is read or sent
+     * for a while.
+     */
+    async function settle(): Promise<void> {
+      let quietTurns: number = 0;
+      let seen: number = -1;
+
+      for (let turn: number = 0; turn < 200 && quietTurns < 5; turn++) {
+        await new Promise<void>((resolve: () => void): void => {
+          setTimeout(resolve, 50);
+        });
+
+        const now: number = sent.length + selects.length;
+        quietTurns = now === seen ? quietTurns + 1 : 0;
+        seen = now;
+      }
+    }
+
+    // The SELECTs reading `table`, wherever the schema is named.
+    function selectsFrom(table: string): number {
+      const reading: RegExp = new RegExp(`FROM\\s+("[^"]+"\\.)?"${table}"`);
+
+      return selects.filter((statement: string): boolean => {
+        return reading.test(statement);
+      }).length;
+    }
+
+    function sentInOrder(): Array<string> {
+      return sent
+        .map((one: Sent): string => {
+          return JSON.stringify(one);
+        })
+        .sort();
+    }
+
+    beforeAll(async () => {
+      database = new DataSource({
+        type: "postgres",
+        host:
+          process.env["OWNER_NOTIFICATION_READS_TEST_DATABASE_HOST"] ||
+          "localhost",
+        port: Number(
+          process.env["OWNER_NOTIFICATION_READS_TEST_DATABASE_PORT"] || "5400",
+        ),
+        username: process.env["DATABASE_USERNAME"] || "postgres",
+        password: process.env["DATABASE_PASSWORD"] || "password",
+        database: process.env["DATABASE_NAME"] || "oneuptimedb",
+        entities: Entities,
+        schema,
+        synchronize: false,
+        extra: { options: `-c search_path=${schema},public` },
+        logger: {
+          logQuery: (query: string): void => {
+            if (isRecording && query.trimStart().startsWith("SELECT")) {
+              selects.push(query);
+            }
+          },
+          logQueryError: (): void => {},
+          logQuerySlow: (): void => {},
+          logSchemaBuild: (): void => {},
+          logMigration: (): void => {},
+          log: (): void => {},
+        },
+      });
+      await database.initialize();
+      await database.query(`CREATE SCHEMA "${schema}"`);
+
+      const runner: QueryRunner = database.createQueryRunner();
+
+      try {
+        for (const model of MODELS) {
+          const metadata: EntityMetadata = database.getMetadata(model);
+          const table: Table = Table.create(metadata, database.driver);
+
+          table.foreignKeys = [];
+          await runner.createTable(table, false, false, true);
+          madeTables.push(metadata.tableName);
+        }
+      } finally {
+        await runner.release();
+      }
+
+      // A fixture names only what the reads touch.
+      for (const table of madeTables) {
+        const columns: Array<{ column_name: string }> = await database.query(
+          `SELECT column_name FROM information_schema.columns
+         WHERE table_schema = $1 AND table_name = $2 AND is_nullable = 'NO'
+           AND column_name <> '_id'`,
+          [schema, table],
+        );
+
+        for (const column of columns) {
+          await database.query(
+            `ALTER TABLE "${schema}"."${table}" ALTER COLUMN "${column.column_name}" DROP NOT NULL`,
+          );
+        }
+      }
+    }, 180_000);
+
+    afterAll(async () => {
+      if (database?.isInitialized) {
+        await database.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+        await database.destroy();
+      }
+    });
+
+    beforeEach(async () => {
+      for (const level of ["debug", "info", "warn", "error"] as const) {
+        jest.spyOn(logger, level).mockImplementation((() => {
+          return undefined;
+        }) as never);
+      }
+      jest.spyOn(PostgresAppInstance, "isConnected").mockReturnValue(true);
+      jest
+        .spyOn(PostgresAppInstance, "getDataSource")
+        .mockReturnValue(database);
+
+      jest
+        .spyOn(ProjectCallSMSConfigService, "getProjectDefaultTwilioConfig")
+        .mockImplementation(
+          async (
+            _projectId: ObjectID | undefined,
+            kind: TwilioMessageKind,
+          ): Promise<TwilioConfig | undefined> => {
+            return kind === TwilioMessageKind.SMS
+              ? TWILIO_FOR_SMS
+              : TWILIO_FOR_CALLS;
+          },
+        );
+      jest
+        .spyOn(CustomNotificationChannelService, "getChannelsThatAreOn")
+        .mockResolvedValue([] as Array<CustomNotificationChannel>);
+      jest
+        .spyOn(GlobalConfigService, "getPushNotificationsTurnedOff")
+        .mockResolvedValue(false);
+
+      sent = [];
+      jest.spyOn(MailService, "sendMail").mockImplementation(record("email"));
+      jest.spyOn(SmsService, "sendSms").mockImplementation(record("sms"));
+      jest.spyOn(CallService, "makeCall").mockImplementation(record("call"));
+      jest
+        .spyOn(WhatsAppService, "sendWhatsAppMessage")
+        .mockImplementation(record("whatsApp"));
+      jest
+        .spyOn(TelegramService, "sendTelegramMessage")
+        .mockImplementation(record("telegram"));
+      jest
+        .spyOn(WorkspaceUserNotificationService, "sendDirectMessageToUser")
+        .mockImplementation(record("chat"));
+      jest
+        .spyOn(PushNotificationService, "sendPushNotification")
+        .mockImplementation(record("push"));
+      jest
+        .spyOn(WebhookService, "sendWebhook")
+        .mockImplementation(record("webhook"));
+
+      await empty();
+    });
+
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    async function empty(): Promise<void> {
+      await database.query(
+        madeTables
+          .map((table: string): string => {
+            return `DELETE FROM "${schema}"."${table}";`;
+          })
+          .join(" "),
+      );
+    }
+
+    async function insert(
+      table: string,
+      values: Record<string, unknown>,
+    ): Promise<void> {
+      const columns: Array<string> = ["_id", ...Object.keys(values)];
+      const parameters: Array<unknown> = [
+        ObjectID.generate().toString(),
+        ...Object.values(values),
+      ];
+
+      await database.query(
+        `INSERT INTO "${schema}"."${table}" (${columns
+          .map((column: string): string => {
+            return `"${column}"`;
+          })
+          .join(", ")}) VALUES (${parameters
+          .map((_value: unknown, index: number): string => {
+            return `$${index + 1}`;
+          })
+          .join(", ")})`,
+        parameters,
+      );
+    }
+
+    // How a person stands in the project, and what they have set up.
+    type Standing = "member" | "invited" | "membershipDeleted" | "otherProject";
+
+    async function addPerson(
+      index: number,
+      standing: Standing = "member",
+    ): Promise<User> {
+      const userId: ObjectID = new ObjectID(
+        `10000000-0000-4000-8000-${index.toString().padStart(12, "0")}`,
+      );
+      const user: User = new User();
+      user.id = userId;
+
+      await insert("TeamMember", {
+        projectId: (standing === "otherProject"
+          ? otherProjectId
+          : projectId
+        ).toString(),
+        userId: userId.toString(),
+        hasAcceptedInvitation: standing !== "invited",
+        ...(standing === "membershipDeleted" ? { deletedAt: new Date() } : {}),
+      });
+
+      await insert("UserNotificationSetting", {
+        projectId: projectId.toString(),
+        userId: userId.toString(),
+        eventType: EVENT_TYPE,
+        alertByEmail: true,
+        alertBySMS: true,
+        alertByCall: true,
+        alertByPush: true,
+        alertByWhatsApp: true,
+        alertByTelegram: true,
+        alertBySlack: true,
+        alertByMicrosoftTeams: true,
+        alertByMattermost: true,
+        alertByWebhook: true,
+        alertByCustomChannel: false,
+      });
+
+      // Another event's setting, and another project's: never read for this one.
+      await insert("UserNotificationSetting", {
+        projectId: projectId.toString(),
+        userId: userId.toString(),
+        eventType:
+          NotificationSettingEventType.SEND_INCIDENT_NOTE_POSTED_OWNER_NOTIFICATION,
+        alertByEmail: true,
+      });
+
+      const number: string = `+1555${index.toString().padStart(7, "0")}`;
+
+      for (const isVerified of [true, false]) {
+        const prefix: string = isVerified ? "" : "unverified-";
+
+        await insert("UserEmail", {
+          projectId: projectId.toString(),
+          userId: userId.toString(),
+          email: `${prefix}owner${index}@example.com`,
+          isVerified: isVerified,
+        });
+
+        for (const table of ["UserSMS", "UserCall", "UserWhatsApp"]) {
+          await insert(table, {
+            projectId: projectId.toString(),
+            userId: userId.toString(),
+            phone: isVerified
+              ? number
+              : `+1666${index.toString().padStart(7, "0")}`,
+            isVerified: isVerified,
+          });
+        }
+
+        await insert("UserTelegram", {
+          projectId: projectId.toString(),
+          userId: userId.toString(),
+          telegramChatId: `${prefix}chat-${index}`,
+          isVerified: isVerified,
+        });
+        await insert("UserSlack", {
+          projectId: projectId.toString(),
+          userId: userId.toString(),
+          slackUserId: `${prefix}U${index}`,
+          isVerified: isVerified,
+        });
+        await insert("UserMicrosoftTeams", {
+          projectId: projectId.toString(),
+          userId: userId.toString(),
+          microsoftTeamsUserId: `${prefix}teams-${index}`,
+          isVerified: isVerified,
+        });
+        await insert("UserMattermost", {
+          projectId: projectId.toString(),
+          userId: userId.toString(),
+          mattermostUserId: `${prefix}mattermost-${index}`,
+          isVerified: isVerified,
+        });
+        await insert("UserPush", {
+          projectId: projectId.toString(),
+          userId: userId.toString(),
+          deviceToken: `${prefix}token-${index}`,
+          deviceType: "web",
+          deviceName: `Laptop ${index}`,
+          isVerified: isVerified,
+        });
+      }
+
+      // Another project's email: never theirs in this one.
+      await insert("UserEmail", {
+        projectId: otherProjectId.toString(),
+        userId: userId.toString(),
+        email: `elsewhere${index}@example.com`,
+        isVerified: true,
+      });
+
+      await insert("UserWebhook", {
+        projectId: projectId.toString(),
+        userId: userId.toString(),
+        webhookUrl: `https://hooks.example.com/${index}`,
+        secret: `secret-${index}`,
+        name: `Hook ${index}`,
+      });
+
+      return user;
+    }
+
+    // Rollup items already in the window - and some that are not - for owner `index`.
+    async function addRollupItems(data: {
+      index: number;
+      inTheWindow: number;
+      beforeTheWindow?: number | undefined;
+      ofAnotherCategory?: number | undefined;
+    }): Promise<void> {
+      const userId: string = `10000000-0000-4000-8000-${data.index
+        .toString()
+        .padStart(12, "0")}`;
+      const rows: Array<{ createdAt: Date; rollupCategory: RollupCategory }> =
+        [];
+
+      for (let item: number = 0; item < data.inTheWindow; item++) {
+        rows.push({
+          createdAt: OneUptimeDate.addRemoveMinutes(
+            OneUptimeDate.getCurrentDate(),
+            -5,
+          ),
+          rollupCategory: RollupCategory.Incidents,
+        });
+      }
+
+      for (let item: number = 0; item < (data.beforeTheWindow || 0); item++) {
+        rows.push({
+          createdAt: OneUptimeDate.addRemoveMinutes(
+            OneUptimeDate.getCurrentDate(),
+            -45,
+          ),
+          rollupCategory: RollupCategory.Incidents,
+        });
+      }
+
+      for (let item: number = 0; item < (data.ofAnotherCategory || 0); item++) {
+        rows.push({
+          createdAt: OneUptimeDate.getCurrentDate(),
+          rollupCategory: RollupCategory.Alerts,
+        });
+      }
+
+      for (const row of rows) {
+        await insert("UserNotificationEmailRollupItem", {
+          projectId: projectId.toString(),
+          userId: userId,
+          toEmail: `owner${data.index}@example.com`,
+          eventType: EVENT_TYPE,
+          rollupCategory: row.rollupCategory,
+          subject: "Earlier",
+          createdAt: row.createdAt,
+          sentAt: row.createdAt,
+        });
+      }
+    }
+
+    function notificationFor(
+      user: User,
+    ): Parameters<
+      typeof UserNotificationSettingService.sendUserNotification
+    >[0] {
+      return {
+        userId: user.id!,
+        projectId: projectId,
+        eventType: EVENT_TYPE,
+        emailEnvelope: {
+          subject: "[New Incident #7] - Checkout is down",
+          templateType: EmailTemplateType.IncidentOwnerResourceCreated,
+          vars: { incidentTitle: "Checkout is down" },
+        } as unknown as EmailEnvelope,
+        smsMessage: {
+          message: "New incident created: #7 (Checkout is down).",
+        } as SMSMessage,
+        callRequestMessage: {
+          data: [{ sayMessage: "New incident created: Checkout is down." }],
+        } as unknown as CallRequestMessage,
+        pushNotificationMessage: {
+          title: "New incident",
+          body: "Checkout is down",
+        } as PushNotificationMessage,
+        whatsAppMessage: {
+          templateKey: "oneuptime_incident_created_owner_notification",
+          templateVariables: { incident_title: "Checkout is down" },
+        } as unknown as WhatsAppMessagePayload,
+        incidentId: incidentId,
+      };
+    }
+
+    async function tellEachOnTheirOwn(people: Array<User>): Promise<void> {
+      selects = [];
+      isRecording = true;
+
+      try {
+        for (const person of people) {
+          await UserNotificationSettingService.sendUserNotification(
+            notificationFor(person),
+          );
+        }
+
+        await settle();
+      } finally {
+        isRecording = false;
+      }
+    }
+
+    async function tellThroughADelivery(people: Array<User>): Promise<void> {
+      const delivery: OwnerNotificationDelivery = new OwnerNotificationDelivery(
+        {
+          notification: {
+            kind: OwnerNotificationKind.IncidentCreated,
+            projectId: projectId,
+            resourceId: incidentId,
+            eventId: incidentId,
+            occurrence: 1,
+          },
+          isProjectOwners: false,
+          owners: people.map((user: User): { user: User; rowId: null } => {
+            return { user: user, rowId: null };
+          }),
+          toldEarlier: [],
+        },
+      );
+
+      selects = [];
+      isRecording = true;
+
+      try {
+        for (const person of people) {
+          expect(
+            await delivery.tell(person, async (): Promise<void> => {
+              await UserNotificationSettingService.sendUserNotification(
+                notificationFor(person),
+              );
+            }),
+          ).toBe(true);
+        }
+
+        await settle();
+      } finally {
+        isRecording = false;
+      }
+    }
+
+    async function addOwners(
+      count: number,
+      from: number = 1,
+    ): Promise<Array<User>> {
+      const people: Array<User> = [];
+
+      for (let index: number = from; index < from + count; index++) {
+        people.push(await addPerson(index));
+      }
+
+      return people;
+    }
+
+    async function rollupRowsWritten(): Promise<Array<string>> {
+      const rows: Array<{ userId: string; toEmail: string; sent: boolean }> =
+        await database.query(
+          `SELECT "userId"::text AS "userId", "toEmail", "sentAt" IS NOT NULL AS sent
+           FROM "${schema}"."UserNotificationEmailRollupItem"
+          WHERE "subject" <> 'Earlier'`,
+        );
+
+      return rows
+        .map(
+          (row: { userId: string; toEmail: string; sent: boolean }): string => {
+            return `${row.userId} ${row.toEmail} ${row.sent ? "sent" : "held"}`;
+          },
+        )
+        .sort();
+    }
+
+    test("30 owners read each table in one SELECT, as 3 do; each on their own, 30", async () => {
+      const thirty: Array<User> = await addOwners(30);
+
+      await tellEachOnTheirOwn(thirty);
+
+      expect(selectsFrom("UserNotificationSetting")).toBe(30);
+      for (const method of METHOD_TABLES) {
+        expect({
+          table: method.table,
+          selects: selectsFrom(method.table),
+        }).toEqual({ table: method.table, selects: 30 });
+      }
+      expect(selectsFrom("UserNotificationEmailRollupItem")).toBe(30);
+
+      await empty();
+      sent = [];
+      const again: Array<User> = await addOwners(30);
+
+      await tellThroughADelivery(again);
+
+      const readsForThirty: Record<string, number> = {};
+
+      for (const table of [
+        "UserNotificationSetting",
+        "UserWebhook",
+        "UserNotificationEmailRollupItem",
+        ...METHOD_TABLES.map((method: { table: string }): string => {
+          return method.table;
+        }),
+      ]) {
+        readsForThirty[table] = selectsFrom(table);
+        expect({ table: table, selects: selectsFrom(table) }).toEqual({
+          table: table,
+          selects: 1,
+        });
+      }
+
+      // Everybody reached on every channel, once each.
+      expect(
+        sent.filter((one: Sent): boolean => {
+          return one.channel === "email";
+        }),
+      ).toHaveLength(30);
+
+      // 3 owners read as much as 30.
+      await empty();
+      const three: Array<User> = await addOwners(3, 100);
+
+      await tellThroughADelivery(three);
+
+      for (const table of Object.keys(readsForThirty)) {
+        expect({ table: table, selects: selectsFrom(table) }).toEqual({
+          table: table,
+          selects: readsForThirty[table],
+        });
+      }
+    }, 120_000);
+
+    test("every owner is sent what their own reads sent them; nobody who is not a member is sent anything", async () => {
+      const build: () => Promise<Array<User>> = async (): Promise<
+        Array<User>
+      > => {
+        await empty();
+        const people: Array<User> = await addOwners(6);
+
+        people.push(await addPerson(7, "invited"));
+        people.push(await addPerson(8, "membershipDeleted"));
+        people.push(await addPerson(9, "otherProject"));
+
+        return people;
+      };
+
+      await tellEachOnTheirOwn(await build());
+      const eachOnTheirOwn: Array<string> = sentInOrder();
+
+      sent = [];
+      await tellThroughADelivery(await build());
+
+      expect(sentInOrder()).toEqual(eachOnTheirOwn);
+
+      // Only the members were reached, each to their verified addresses only.
+      expect(
+        sent
+          .filter((one: Sent): boolean => {
+            return one.channel === "email";
+          })
+          .map((one: Sent): string => {
+            return emailAddressOf(one);
+          })
+          .sort(),
+      ).toEqual([
+        "owner1@example.com",
+        "owner2@example.com",
+        "owner3@example.com",
+        "owner4@example.com",
+        "owner5@example.com",
+        "owner6@example.com",
+      ]);
+      expect(
+        sent.filter((one: Sent): boolean => {
+          return one.channel === "chat";
+        }),
+      ).toHaveLength(18);
+    }, 120_000);
+
+    test("the grouped rollup count counts what each address's own count counts, and holds back the same emails", async () => {
+      const build: () => Promise<Array<User>> = async (): Promise<
+        Array<User>
+      > => {
+        await empty();
+        const people: Array<User> = await addOwners(5);
+
+        // Under the threshold, counting only this category inside the window.
+        await addRollupItems({
+          index: 1,
+          inTheWindow: 3,
+          beforeTheWindow: 5,
+          ofAnotherCategory: 5,
+        });
+        // At it.
+        await addRollupItems({ index: 2, inTheWindow: 4 });
+        // At it, and opted out of rollup.
+        await addRollupItems({ index: 3, inTheWindow: 6 });
+        await insert("UserNotificationEmailRollupSetting", {
+          projectId: projectId.toString(),
+          userId: "10000000-0000-4000-8000-000000000003",
+          isEnabled: false,
+        });
+        // Owner 4 just under, owner 5 nothing.
+        await addRollupItems({ index: 4, inTheWindow: 3 });
+
+        return people;
+      };
+
+      await tellEachOnTheirOwn(await build());
+      const emailsEachOnTheirOwn: Array<string> = sentInOrder().filter(
+        (one: string): boolean => {
+          return one.startsWith('{"channel":"email"');
+        },
+      );
+      const rowsEachOnTheirOwn: Array<string> = await rollupRowsWritten();
+
+      expect(rowsEachOnTheirOwn).toEqual([
+        "10000000-0000-4000-8000-000000000001 owner1@example.com sent",
+        "10000000-0000-4000-8000-000000000002 owner2@example.com held",
+        "10000000-0000-4000-8000-000000000003 owner3@example.com sent",
+        "10000000-0000-4000-8000-000000000004 owner4@example.com sent",
+        "10000000-0000-4000-8000-000000000005 owner5@example.com sent",
+      ]);
+
+      sent = [];
+      await tellThroughADelivery(await build());
+
+      expect(
+        sentInOrder().filter((one: string): boolean => {
+          return one.startsWith('{"channel":"email"');
+        }),
+      ).toEqual(emailsEachOnTheirOwn);
+      expect(await rollupRowsWritten()).toEqual(rowsEachOnTheirOwn);
+      expect(selectsFrom("UserNotificationEmailRollupItem")).toBe(1);
+      expect(selectsFrom("UserNotificationEmailRollupSetting")).toBe(1);
+    }, 120_000);
+  },
+);

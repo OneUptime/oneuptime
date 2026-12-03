@@ -8637,6 +8637,52 @@ const readProductAnalyticsRequest: ReadProductAnalyticsRequestFunction = async (
 };
 
 /*
+ * A product analytics read, kept in the snapped-window cache the log, trace
+ * and metric charts use (runWithTelemetryWindowCache, #12251): a reload of
+ * the same page, or a second viewer of it, within the window's TTL reads
+ * nothing from ClickHouse.
+ *
+ * Called only after readProductAnalyticsRequest has checked who may read
+ * the application, and after every body value is checked, so a refusal is
+ * never answered from the cache. The key holds everything the answer
+ * depends on: the read, the project and application, the range (snapped to
+ * the window's bucket) and the read's own values. None of these reads names
+ * a person, so its answer is the same for everyone allowed to read the
+ * application. People and person, which name signed-in users for some
+ * readers only, are not kept.
+ */
+type KeepProductAnalyticsReadFunction = (data: {
+  read: string;
+  request: ProductAnalyticsRequest;
+  range: { startTime: Date; endTime: Date };
+  keyPayload: Record<string, unknown>;
+  work: () => Promise<JSONObject>;
+}) => Promise<JSONObject>;
+
+const keepProductAnalyticsRead: KeepProductAnalyticsReadFunction =
+  async (data: {
+    read: string;
+    request: ProductAnalyticsRequest;
+    range: { startTime: Date; endTime: Date };
+    keyPayload: Record<string, unknown>;
+    work: () => Promise<JSONObject>;
+  }): Promise<JSONObject> => {
+    return await runWithTelemetryWindowCache({
+      namespace: `rum-product-analytics-${data.read}`,
+      projectId: data.request.projectId,
+      startTime: data.range.startTime,
+      endTime: data.range.endTime,
+      keyPayload: {
+        rumApplicationId: data.request.rumApplicationId.toString(),
+        startTime: data.range.startTime,
+        endTime: data.range.endTime,
+        ...data.keyPayload,
+      },
+      work: data.work,
+    });
+  };
+
+/*
  * The range: the last 7 days by default, never inverted, and no longer than
  * the application keeps - PRODUCT_ANALYTICS_MAX_RANGE_DAYS, or the days of
  * its retention when it keeps longer (getProductAnalyticsMaxRangeDays, issue
@@ -8761,17 +8807,29 @@ router.post(
 
       const range: { startTime: Date; endTime: Date } =
         readProductAnalyticsRange(request.body, request.application);
+      const dormantAfterDays: number = readDormantAfterDays(request.body);
 
-      const summary: ProductAnalyticsSummaryDto =
-        await RumProductAnalyticsReadService.getSummary({
-          projectId: request.projectId,
-          rumApplicationId: request.rumApplicationId,
-          startTime: range.startTime,
-          endTime: range.endTime,
-          dormantAfterDays: readDormantAfterDays(request.body),
-          now: OneUptimeDate.getCurrentDate(),
-        });
+      const summary: JSONObject = await keepProductAnalyticsRead({
+        read: "summary",
+        request: request,
+        range: range,
+        keyPayload: { dormantAfterDays: dormantAfterDays },
+        work: async (): Promise<JSONObject> => {
+          const read: ProductAnalyticsSummaryDto =
+            await RumProductAnalyticsReadService.getSummary({
+              projectId: request.projectId,
+              rumApplicationId: request.rumApplicationId,
+              startTime: range.startTime,
+              endTime: range.endTime,
+              dormantAfterDays: dormantAfterDays,
+              now: OneUptimeDate.getCurrentDate(),
+            });
 
+          return read as unknown as JSONObject;
+        },
+      });
+
+      /* The application's setting as it is now, never a kept one. */
       return Response.sendJsonObjectResponse(req, res, {
         ...summary,
         retentionMonths: readProductAnalyticsRetentionMonths(
@@ -8812,20 +8870,26 @@ router.post(
         );
       }
 
-      const trend: ProductAnalyticsTrendDto =
-        await RumProductAnalyticsReadService.getTrend({
-          projectId: request.projectId,
-          rumApplicationId: request.rumApplicationId,
-          startTime: range.startTime,
-          endTime: range.endTime,
-          timeZone: timeZone,
-        });
+      const trend: JSONObject = await keepProductAnalyticsRead({
+        read: "trend",
+        request: request,
+        range: range,
+        keyPayload: { timeZone: timeZone },
+        work: async (): Promise<JSONObject> => {
+          const read: ProductAnalyticsTrendDto =
+            await RumProductAnalyticsReadService.getTrend({
+              projectId: request.projectId,
+              rumApplicationId: request.rumApplicationId,
+              startTime: range.startTime,
+              endTime: range.endTime,
+              timeZone: timeZone,
+            });
 
-      return Response.sendJsonObjectResponse(
-        req,
-        res,
-        trend as unknown as JSONObject,
-      );
+          return read as unknown as JSONObject;
+        },
+      });
+
+      return Response.sendJsonObjectResponse(req, res, trend);
     } catch (err: unknown) {
       next(err);
     }
@@ -8860,20 +8924,26 @@ router.post(
       const range: { startTime: Date; endTime: Date } =
         readProductAnalyticsRange(request.body, request.application);
 
-      const breakdown: ProductAnalyticsBreakdownDto =
-        await RumProductAnalyticsReadService.getBreakdown({
-          projectId: request.projectId,
-          rumApplicationId: request.rumApplicationId,
-          startTime: range.startTime,
-          endTime: range.endTime,
-          dimension: dimension as ProductAnalyticsDimension,
-        });
+      const breakdown: JSONObject = await keepProductAnalyticsRead({
+        read: "breakdown",
+        request: request,
+        range: range,
+        keyPayload: { dimension: dimension },
+        work: async (): Promise<JSONObject> => {
+          const read: ProductAnalyticsBreakdownDto =
+            await RumProductAnalyticsReadService.getBreakdown({
+              projectId: request.projectId,
+              rumApplicationId: request.rumApplicationId,
+              startTime: range.startTime,
+              endTime: range.endTime,
+              dimension: dimension as ProductAnalyticsDimension,
+            });
 
-      return Response.sendJsonObjectResponse(
-        req,
-        res,
-        breakdown as unknown as JSONObject,
-      );
+          return read as unknown as JSONObject;
+        },
+      });
+
+      return Response.sendJsonObjectResponse(req, res, breakdown);
     } catch (err: unknown) {
       next(err);
     }
@@ -9161,24 +9231,31 @@ router.post(
 
       const range: { startTime: Date; endTime: Date } =
         readProductAnalyticsRange(request.body, request.application);
+      const kind: ProductAnalyticsEventKind | undefined =
+        rawKind === undefined || rawKind === null
+          ? undefined
+          : (rawKind as ProductAnalyticsEventKind);
 
-      const names: ProductAnalyticsEventNamesDto =
-        await RumProductAnalyticsEventReadService.listEventNames({
-          projectId: request.projectId,
-          rumApplicationId: request.rumApplicationId,
-          startTime: range.startTime,
-          endTime: range.endTime,
-          kind:
-            rawKind === undefined || rawKind === null
-              ? undefined
-              : (rawKind as ProductAnalyticsEventKind),
-        });
+      const names: JSONObject = await keepProductAnalyticsRead({
+        read: "event-names",
+        request: request,
+        range: range,
+        keyPayload: { kind: kind || null },
+        work: async (): Promise<JSONObject> => {
+          const read: ProductAnalyticsEventNamesDto =
+            await RumProductAnalyticsEventReadService.listEventNames({
+              projectId: request.projectId,
+              rumApplicationId: request.rumApplicationId,
+              startTime: range.startTime,
+              endTime: range.endTime,
+              kind: kind,
+            });
 
-      return Response.sendJsonObjectResponse(
-        req,
-        res,
-        names as unknown as JSONObject,
-      );
+          return read as unknown as JSONObject;
+        },
+      });
+
+      return Response.sendJsonObjectResponse(req, res, names);
     } catch (err: unknown) {
       next(err);
     }
@@ -9208,22 +9285,28 @@ router.post(
       const range: { startTime: Date; endTime: Date } =
         readProductAnalyticsRange(request.body, request.application);
 
-      const trend: ProductAnalyticsEventTrendDto =
-        await RumProductAnalyticsEventReadService.getEventTrend({
-          projectId: request.projectId,
-          rumApplicationId: request.rumApplicationId,
-          startTime: range.startTime,
-          endTime: range.endTime,
-          event: event,
-          filters: filters,
-          timeZone: timeZone,
-        });
+      const trend: JSONObject = await keepProductAnalyticsRead({
+        read: "event-trend",
+        request: request,
+        range: range,
+        keyPayload: { event: event, filters: filters, timeZone: timeZone },
+        work: async (): Promise<JSONObject> => {
+          const read: ProductAnalyticsEventTrendDto =
+            await RumProductAnalyticsEventReadService.getEventTrend({
+              projectId: request.projectId,
+              rumApplicationId: request.rumApplicationId,
+              startTime: range.startTime,
+              endTime: range.endTime,
+              event: event,
+              filters: filters,
+              timeZone: timeZone,
+            });
 
-      return Response.sendJsonObjectResponse(
-        req,
-        res,
-        trend as unknown as JSONObject,
-      );
+          return read as unknown as JSONObject;
+        },
+      });
+
+      return Response.sendJsonObjectResponse(req, res, trend);
     } catch (err: unknown) {
       next(err);
     }
@@ -9266,23 +9349,34 @@ router.post(
       const range: { startTime: Date; endTime: Date } =
         readProductAnalyticsRange(request.body, request.application);
 
-      const result: ProductAnalyticsEventBreakdownDto =
-        await RumProductAnalyticsEventReadService.getEventBreakdown({
-          projectId: request.projectId,
-          rumApplicationId: request.rumApplicationId,
-          startTime: range.startTime,
-          endTime: range.endTime,
+      const result: JSONObject = await keepProductAnalyticsRead({
+        read: "event-breakdown",
+        request: request,
+        range: range,
+        keyPayload: {
           event: event,
           filters: filters,
           breakdown: breakdown,
           limit: limit,
-        });
+        },
+        work: async (): Promise<JSONObject> => {
+          const read: ProductAnalyticsEventBreakdownDto =
+            await RumProductAnalyticsEventReadService.getEventBreakdown({
+              projectId: request.projectId,
+              rumApplicationId: request.rumApplicationId,
+              startTime: range.startTime,
+              endTime: range.endTime,
+              event: event,
+              filters: filters,
+              breakdown: breakdown,
+              limit: limit,
+            });
 
-      return Response.sendJsonObjectResponse(
-        req,
-        res,
-        result as unknown as JSONObject,
-      );
+          return read as unknown as JSONObject;
+        },
+      });
+
+      return Response.sendJsonObjectResponse(req, res, result);
     } catch (err: unknown) {
       next(err);
     }
@@ -9309,20 +9403,26 @@ router.post(
       const range: { startTime: Date; endTime: Date } =
         readProductAnalyticsRange(request.body, request.application);
 
-      const properties: ProductAnalyticsEventPropertiesDto =
-        await RumProductAnalyticsEventReadService.getEventProperties({
-          projectId: request.projectId,
-          rumApplicationId: request.rumApplicationId,
-          startTime: range.startTime,
-          endTime: range.endTime,
-          event: event,
-        });
+      const properties: JSONObject = await keepProductAnalyticsRead({
+        read: "event-properties",
+        request: request,
+        range: range,
+        keyPayload: { event: event },
+        work: async (): Promise<JSONObject> => {
+          const read: ProductAnalyticsEventPropertiesDto =
+            await RumProductAnalyticsEventReadService.getEventProperties({
+              projectId: request.projectId,
+              rumApplicationId: request.rumApplicationId,
+              startTime: range.startTime,
+              endTime: range.endTime,
+              event: event,
+            });
 
-      return Response.sendJsonObjectResponse(
-        req,
-        res,
-        properties as unknown as JSONObject,
-      );
+          return read as unknown as JSONObject;
+        },
+      });
+
+      return Response.sendJsonObjectResponse(req, res, properties);
     } catch (err: unknown) {
       next(err);
     }
@@ -9389,23 +9489,29 @@ router.post(
       const range: { startTime: Date; endTime: Date } =
         readProductAnalyticsRange(request.body, request.application);
 
-      const funnel: ProductAnalyticsFunnelDto =
-        await RumProductAnalyticsEventReadService.getFunnel({
-          projectId: request.projectId,
-          rumApplicationId: request.rumApplicationId,
-          startTime: range.startTime,
-          endTime: range.endTime,
-          steps: steps,
-          filters: filters,
-          windowMs: windowMs,
-          now: OneUptimeDate.getCurrentDate(),
-        });
+      const funnel: JSONObject = await keepProductAnalyticsRead({
+        read: "funnel",
+        request: request,
+        range: range,
+        keyPayload: { steps: steps, filters: filters, windowMs: windowMs },
+        work: async (): Promise<JSONObject> => {
+          const read: ProductAnalyticsFunnelDto =
+            await RumProductAnalyticsEventReadService.getFunnel({
+              projectId: request.projectId,
+              rumApplicationId: request.rumApplicationId,
+              startTime: range.startTime,
+              endTime: range.endTime,
+              steps: steps,
+              filters: filters,
+              windowMs: windowMs,
+              now: OneUptimeDate.getCurrentDate(),
+            });
 
-      return Response.sendJsonObjectResponse(
-        req,
-        res,
-        funnel as unknown as JSONObject,
-      );
+          return read as unknown as JSONObject;
+        },
+      });
+
+      return Response.sendJsonObjectResponse(req, res, funnel);
     } catch (err: unknown) {
       next(err);
     }
@@ -9452,24 +9558,36 @@ router.post(
       const range: { startTime: Date; endTime: Date } =
         readProductAnalyticsRange(request.body, request.application);
 
-      const retention: ProductAnalyticsRetentionDto =
-        await RumProductAnalyticsEventReadService.getRetention({
-          projectId: request.projectId,
-          rumApplicationId: request.rumApplicationId,
-          startTime: range.startTime,
-          endTime: range.endTime,
+      const retention: JSONObject = await keepProductAnalyticsRead({
+        read: "retention",
+        request: request,
+        range: range,
+        keyPayload: {
           startEvent: startEvent,
           returnEvent: returnEvent,
           filters: filters,
           period: period,
           timeZone: timeZone,
-        });
+        },
+        work: async (): Promise<JSONObject> => {
+          const read: ProductAnalyticsRetentionDto =
+            await RumProductAnalyticsEventReadService.getRetention({
+              projectId: request.projectId,
+              rumApplicationId: request.rumApplicationId,
+              startTime: range.startTime,
+              endTime: range.endTime,
+              startEvent: startEvent,
+              returnEvent: returnEvent,
+              filters: filters,
+              period: period,
+              timeZone: timeZone,
+            });
 
-      return Response.sendJsonObjectResponse(
-        req,
-        res,
-        retention as unknown as JSONObject,
-      );
+          return read as unknown as JSONObject;
+        },
+      });
+
+      return Response.sendJsonObjectResponse(req, res, retention);
     } catch (err: unknown) {
       next(err);
     }

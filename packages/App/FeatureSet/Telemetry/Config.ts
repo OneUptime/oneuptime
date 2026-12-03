@@ -111,6 +111,16 @@ export const INCOMING_REQUEST_INGEST_COALESCE_ENABLED: boolean =
   process.env["INCOMING_REQUEST_INGEST_COALESCE_ENABLED"] !== "false";
 
 /*
+ * Whether the queue zstd-codes an OTel body that came uncompressed - every
+ * OTLP/gRPC export, and the OTLP JSON its other producers build - before
+ * it stores it in Valkey (codeBodyForStore, #12285). On by default; set
+ * TELEMETRY_BODY_STORE_COMPRESS=false to store such bodies as they came,
+ * without a code change.
+ */
+export const TELEMETRY_BODY_STORE_COMPRESS: boolean =
+  process.env["TELEMETRY_BODY_STORE_COMPRESS"] !== "false";
+
+/*
  * A WHOLE NUMBER AN OPERATOR MAY SET, WITHIN BOUNDS (#10652).
  *
  * Its default suits OneUptime Cloud and a typical self-hosted install, and

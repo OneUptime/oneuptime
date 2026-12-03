@@ -90,6 +90,17 @@ export default class QueueJobConnections {
     return queueOfCurrentJob.run(queueName, work);
   }
 
+  /*
+   * Runs `work` as no queue job's, even inside one: the connections it
+   * borrows - through its awaits, and the promises it starts - count against
+   * no cap, as a request's do. For work a job hands to code that ran as a
+   * request until it was called in process (InProcessNotificationApi,
+   * #12335): it keeps drawing on the pool as that request did.
+   */
+  public static runOutsideQueueJob<T>(work: () => T): T {
+    return queueOfCurrentJob.exit(work);
+  }
+
   // The queue of the job running now, or undefined outside every job.
   public static currentQueue(): string | undefined {
     return queueOfCurrentJob.getStore();

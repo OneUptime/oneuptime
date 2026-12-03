@@ -83,11 +83,12 @@ export const IS_ZSTD_DECOMPRESSION_AVAILABLE: boolean =
  * OtelRequestMiddleware at MAX_OTLP_REQUEST_BYTES without nginx in front),
  * and gzip on OTLP protobuf runs about 5-15x, so a legitimate batch fits
  * under this. A hostile one reaches four figures of amplification and would
- * otherwise take the pod out. OTLP/gRPC exports never reach this inflate:
- * grpc-js decompresses any transport-level grpc-encoding frame itself,
- * bounded by the server's 50 MB `grpc.max_receive_message_length`, and
- * TelemetryQueueService stores the raw protobuf bytes with `bodyEncoding:
- * "none"`.
+ * otherwise take the pod out. An OTLP/gRPC export reaches this inflate
+ * only as the queue coded it: grpc-js decompresses any transport-level
+ * grpc-encoding frame itself, bounded by the server's 50 MB
+ * `grpc.max_receive_message_length`, and TelemetryQueueService zstd-codes
+ * the protobuf bytes it hands over before it stores them (codeBodyForStore,
+ * #12285) - never a body past this ceiling, which it stores as it came.
  *
  * The same ceiling bounds the OUTPUT of every content coding the decoder
  * accepts (gzip, deflate, zstd). `maxOutputLength` is honoured because these

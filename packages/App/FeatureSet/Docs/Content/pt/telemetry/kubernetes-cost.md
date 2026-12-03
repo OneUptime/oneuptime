@@ -1,9 +1,9 @@
 # Observabilidade de custos do Kubernetes
 
-Veja quanto custa cada carga de trabalho do Kubernetes — gastos por namespace, carga de trabalho e pod, capacidade ociosa e quanto de cada request é usado — ao lado das métricas, dos logs e dos traces que o [agente Kubernetes](/docs/telemetry/kubernetes-agent) já coleta. Isso vem ativado por padrão, sem credenciais de nuvem: a visão geral do cluster diz quanto ele custa, a página **Custos** dele diz quais requests reduzir, e as métricas de custo podem ser exibidas em gráficos e usadas em alertas como quaisquer outras.
+Veja quanto custa cada carga de trabalho do Kubernetes — gastos por namespace, carga de trabalho e pod, capacidade ociosa e quanto de cada request é usado — ao lado das métricas, dos logs e dos traces que o [agente Kubernetes](/docs/telemetry/kubernetes-agent) já coleta. Um único `helm upgrade` ativa isso, sem credenciais de nuvem: a visão geral do cluster diz quanto ele custa, a página **Custos** dele diz quais requests reduzir, e as métricas de custo podem ser exibidas em gráficos e usadas em alertas como quaisquer outras.
 
 :::cards
-- [Ative](#ative-a-observabilidade-de-custos): Ativado por padrão; um único `helm upgrade` onde não estiver.
+- [Ative](#ative-a-observabilidade-de-custos): Desativado por padrão; um único `helm upgrade` o ativa.
 - [Alertas sobre custos](#alertas-sobre-custos): Custo por cluster, namespace e carga de trabalho, como métricas.
 - [O seu próprio motor](#já-usa-o-kubecost-ou-o-opencost): O Kubecost ou o OpenCost que você já usa é detectado e lido.
 - [Right-sizing](#right-sizing): Recomendações de requests, e como elas são feitas.
@@ -12,7 +12,7 @@ Veja quanto custa cada carga de trabalho do Kubernetes — gastos por namespace,
 
 ## Como funciona
 
-Com o monitoramento de custos ativado, como vem por padrão (`cost.enabled: auto`), o chart executa quatro coisas ao lado do agente:
+Com o monitoramento de custos ativado (`cost.enabled: true`, ou `auto`), o chart executa quatro coisas ao lado do agente:
 
 ```mermaid title="De onde vêm os números de custo"
 flowchart TB
@@ -32,11 +32,11 @@ flowchart TB
 
 O OpenCost precifica os nós a partir dos preços de tabela públicos do seu provedor de nuvem (AWS, Google Cloud, Azure), sem credenciais. Em outros ambientes, ele usa as tarifas padrão dele, que você pode substituir por uma [tabela de preços](#preços-on-premises-e-bare-metal) própria.
 
-Juntos, os três pods solicitam cerca de 150m de CPU e 450Mi de memória. O monitoramento de custos vem desativado por padrão nos presets `gke-autopilot` e `eks-fargate`: essas plataformas cobram cada pod pelos requests dele, então os pods de custos aumentariam a própria conta que medem, e o OpenCost precifica nós, enquanto nenhuma das duas plataformas cobra por nó.
+Juntos, os três pods solicitam cerca de 150m de CPU e 450Mi de memória. `cost.enabled: auto` e `profile=full` deixam o monitoramento de custos desativado nos presets `gke-autopilot` e `eks-fargate`: essas plataformas cobram cada pod pelos requests dele, então os pods de custos aumentariam a própria conta que medem, e o OpenCost precifica nós, enquanto nenhuma das duas plataformas cobra por nó.
 
 ## Ative a observabilidade de custos
 
-Uma instalação nova não precisa de nada: o monitoramento de custos vem ativado por padrão. Atualize um agente instalado antes disso, ou ative-o com o preset `gke-autopilot` ou `eks-fargate`:
+O monitoramento de custos vem desativado por padrão. Ative-o com um único upgrade, em qualquer preset:
 
 :::steps
 ### Atualize o agente
@@ -112,7 +112,7 @@ Todas opcionais; o `values.yaml` do chart tem a lista completa:
 
 ```yaml title="values.yaml"
 cost:
-  enabled: auto           # on, except with the gke-autopilot and eks-fargate presets
+  enabled: true           # default false; auto: on, except with the gke-autopilot and eks-fargate presets
   agent:
     windowSeconds: 3600   # allocation window length (hourly = native)
     includeIdle: true     # ship the engine's __idle__ allocation
@@ -183,7 +183,7 @@ As linhas de custo são armazenadas no ClickHouse, uma por cluster, janela, name
 ## Solução de problemas
 
 :::details As páginas de custos estão vazias
-Nos presets `gke-autopilot` e `eks-fargate`, o monitoramento de custos vem desativado por padrão: ative-o com `--set cost.enabled=true`. Caso contrário, leia os logs do coletor de custos: `kubectl logs -n oneuptime-agent deploy/kubernetes-agent-cost`. (O deployment é `<release>-kubernetes-agent-cost` quando o nome da release não contém `kubernetes-agent`; `kubectl get deploy -n oneuptime-agent` os lista.) `HTTP 401` significa que o OneUptime recusou a chave de ingestão. `did not answer any known allocation path` significa que o motor ainda não está no ar (o OpenCost incluído precisa de alguns minutos para precificar as primeiras horas) ou que `cost.engine.url` está errada.
+O monitoramento de custos vem desativado por padrão: ative-o com `--set cost.enabled=true` (nos presets `gke-autopilot` e `eks-fargate`, `auto` e `profile=full` o deixam desativado). Caso contrário, leia os logs do coletor de custos: `kubectl logs -n oneuptime-agent deploy/kubernetes-agent-cost`. (O deployment é `<release>-kubernetes-agent-cost` quando o nome da release não contém `kubernetes-agent`; `kubectl get deploy -n oneuptime-agent` os lista.) `HTTP 401` significa que o OneUptime recusou a chave de ingestão. `did not answer any known allocation path` significa que o motor ainda não está no ar (o OpenCost incluído precisa de alguns minutos para precificar as primeiras horas) ou que `cost.engine.url` está errada.
 :::
 
 :::details O OpenCost incluído não está pronto

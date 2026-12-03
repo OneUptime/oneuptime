@@ -1,7 +1,8 @@
 {{- /*
 Kubernetes AI agent: one small pod that runs kubectl on behalf of OneUptime
 AI, read-only unless aiAgent.fixes is a level other than off (or, on a
-release that does not set it, aiAgent.remediation.enabled). On by default.
+release that does not set it, aiAgent.remediation.enabled). Off unless
+aiAgent.enabled is set (or profile=full).
 It is not a
 OneUptime Runner: it registers through the server's
 /kubernetes-ai-agent-ingest API and shows on the cluster's AI → Agent page,

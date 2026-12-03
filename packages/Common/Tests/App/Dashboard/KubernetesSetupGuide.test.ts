@@ -6,6 +6,8 @@ import {
   DEFAULT_KUBERNETES_PLATFORM,
   KUBERNETES_AGENT_HELM_NAMESPACE,
   KUBERNETES_AGENT_HELM_RELEASE,
+  KUBERNETES_AGENT_OPENSHIFT_EBPF_SCC,
+  KUBERNETES_AGENT_OPENSHIFT_NODE_COLLECTOR_SCC,
   KUBERNETES_AGENT_OPENSHIFT_SCCS,
   KUBERNETES_EXAMPLE_CLUSTER_NAME,
   KUBERNETES_EXAMPLE_CONTROLLER_MANAGER_ENDPOINT,
@@ -284,9 +286,9 @@ describe.each(PLATFORM_KEYS)("the %s guide", (platform: KubernetesPlatform) => {
     const verify: string =
       stepTitled(guide, "Verify the installation").markdown || "";
     expect(verify).toContain(`${KUBERNETES_AGENT_HELM_RELEASE}-ai-agent-`);
-    expect(verify).toContain(
-      "**Kubernetes AI agent (on by default, read-only).**",
-    );
+    expect(verify).toContain("**Kubernetes AI agent (read-only).**");
+    // The install command turns it on: the chart leaves it off (#12576).
+    expect(verify).not.toContain("on by default");
     expect(verify).toContain(`\`${KUBERNETES_AGENT_HELM_RELEASE}-ai-agent\``);
     expect(verify).toContain("read-only kubectl");
     expect(verify).toContain("can change nothing");
@@ -535,7 +537,11 @@ describe("the pods each preset runs", () => {
 
   const release: string = KUBERNETES_AGENT_HELM_RELEASE;
 
-  test("standard clusters run a log collector and an eBPF pod on every node", () => {
+  /*
+   * eBPF is off until it is turned on (the chart's ebpf.enabled: false,
+   * #11688), so the install the guide gives runs no -ebpf pod (#12576).
+   */
+  test("standard clusters run a log collector on every node, and no eBPF pod", () => {
     for (const platform of [
       "standard",
       "eks",
@@ -546,7 +552,6 @@ describe("the pods each preset runs", () => {
       expect(podNames(platform)).toEqual([
         `${release}-xxxxxxxxxx-xxxxx`,
         `${release}-ai-agent-xxxxxxxxxx-xxxxx`,
-        `${release}-ebpf-xxxxx`,
         `${release}-logs-xxxxx`,
       ]);
     }
@@ -577,9 +582,19 @@ describe("the pods each preset runs", () => {
     }
   });
 
-  test("no preset that turns eBPF off lists an eBPF pod", () => {
-    for (const platform of RESTRICTED) {
+  test("no platform lists an eBPF pod, or says there is one", () => {
+    const values: { ebpf: { enabled: unknown } } = yaml.load(
+      fs.readFileSync(path.join(CHART_DIR, "values.yaml"), "utf8"),
+    ) as { ebpf: { enabled: unknown } };
+
+    expect(values.ebpf.enabled).toBe(false);
+    for (const platform of PLATFORM_KEYS) {
+      const verify: string =
+        stepTitled(guideFor(platform), "Verify the installation").markdown ||
+        "";
+
       expect(listing(platform)).not.toContain("-ebpf-");
+      expect(verify).not.toContain("`-ebpf`");
     }
   });
 
@@ -678,6 +693,84 @@ describe("configuration changes", () => {
       expect(topic?.markdown).not.toContain("ebpf.enabled");
       expect(topic?.markdown).toContain("OpenTelemetry SDK");
       expect(topic?.markdown).not.toContain("ebpf.features");
+    }
+  });
+
+  /*
+   * eBPF is off by default (ebpf.enabled: false, #11688): the topic says so,
+   * and gives the upgrade that turns it on, not the one that turns it off.
+   */
+  test("the eBPF topic says eBPF is off by default, and turns it on", () => {
+    for (const platform of PLATFORM_KEYS) {
+      if (RESTRICTED.includes(platform)) {
+        continue;
+      }
+      const topic: SetupGuideTopic | undefined = guideFor(
+        platform,
+      ).advanced?.find((candidate: SetupGuideTopic): boolean => {
+        return candidate.title === "Application traces (eBPF)";
+      });
+
+      expect(topic?.summary).toContain("Off by default.");
+      expect(topic?.markdown).toContain("With eBPF on, the agent runs");
+      expect(topic?.markdown).toContain("**Turn it on** unless");
+      expect(topic?.markdown).toContain(
+        getKubernetesAgentUpgradeCommand(["--set ebpf.enabled=true"]),
+      );
+      expect(topic?.markdown).not.toContain("ebpf.enabled=false");
+    }
+  });
+
+  /*
+   * Cost monitoring is off by default (cost.enabled: false, #11688) on every
+   * platform: the topic gives the one upgrade that turns it on, and says
+   * why it is best left off where each pod is billed by what it requests.
+   */
+  test("the cost topic says cost monitoring is off by default, and turns it on", () => {
+    const values: { cost: { enabled: unknown } } = yaml.load(
+      fs.readFileSync(path.join(CHART_DIR, "values.yaml"), "utf8"),
+    ) as { cost: { enabled: unknown } };
+
+    expect(values.cost.enabled).toBe(false);
+    for (const platform of PLATFORM_KEYS) {
+      const topic: SetupGuideTopic | undefined = guideFor(
+        platform,
+      ).advanced?.find((candidate: SetupGuideTopic): boolean => {
+        return candidate.title === "Track what workloads cost";
+      });
+
+      expect(topic?.markdown).toContain(
+        RESTRICTED.includes(platform)
+          ? "Cost monitoring is off by default on this platform:"
+          : "Cost monitoring is off by default. Turn it on with one upgrade:",
+      );
+      expect(topic?.markdown).toContain(
+        getKubernetesAgentUpgradeCommand(["--set cost.enabled=true"]),
+      );
+      expect(topic?.markdown).toContain("That alone is a complete install");
+      expect(topic?.markdown).not.toContain("on by default");
+      expect(topic?.summary).not.toContain("On by default");
+    }
+  });
+
+  test("what the agent collects calls eBPF and costs opt-in, with the value that turns each on", () => {
+    for (const platform of PLATFORM_KEYS) {
+      const collected: string =
+        guideFor(platform).advanced?.find(
+          (candidate: SetupGuideTopic): boolean => {
+            return candidate.title === "What the agent collects";
+          },
+        )?.markdown || "";
+
+      expect(collected).toContain(
+        "| **Workload costs** *(opt-in, `cost.enabled=true`)* |",
+      );
+      expect(collected).not.toContain("on by default");
+      if (!RESTRICTED.includes(platform)) {
+        expect(collected).toContain(
+          "| **Application traces** *(opt-in, `ebpf.enabled=true`)* |",
+        );
+      }
     }
   });
 
@@ -930,8 +1023,8 @@ describe("the control plane topic", () => {
 /*
  * OpenShift admits a pod only under a security context constraint (SCC) its
  * service account may use. The chart's openshift preset creates one for the
- * node collector and one for the eBPF pods, and lets OpenShift pick every
- * other pod's user ID. The guide says what the preset does, names the SCCs
+ * node collector, and one for the eBPF pods once eBPF (off by default) is
+ * on, and lets OpenShift pick every other pod's user ID. The guide says what the preset does, names the SCCs
  * it creates - the chart's own names for this release - and says what to do
  * when a pod is refused, since the release installs either way.
  */
@@ -981,6 +1074,14 @@ describe("the OpenShift guide", () => {
         return `${KUBERNETES_AGENT_HELM_RELEASE}${suffix}`;
       }),
     );
+    expect(KUBERNETES_AGENT_OPENSHIFT_SCCS).toEqual([
+      KUBERNETES_AGENT_OPENSHIFT_NODE_COLLECTOR_SCC,
+      KUBERNETES_AGENT_OPENSHIFT_EBPF_SCC,
+    ]);
+    // The eBPF pods' SCC comes only with the eBPF (or profiling) pods.
+    expect(template).toMatch(
+      /\{\{- if eq \(include "kubernetes-agent\.ebpfPodsEnabled" \.\) "true" \}\}\n---\napiVersion: security\.openshift\.io\/v1\nkind: SecurityContextConstraints\nmetadata:\n {2}name: \{\{ \$fullname \}\}-ebpf\n/,
+    );
   });
 
   test("the install step says what the preset creates and runs where", () => {
@@ -988,7 +1089,7 @@ describe("the OpenShift guide", () => {
       stepTitled(guide, "Install the agent").markdown || "";
 
     expect(install).toContain(
-      "`preset=openshift` creates two security context constraints (SCCs), one for the node collector and one for the eBPF pods, each used only by its own service account.",
+      "`preset=openshift` creates a security context constraint (SCC) for the node collector, and one for the eBPF pods once eBPF is on, each used only by its own service account.",
     );
     expect(install).toContain(
       "Every other pod runs under OpenShift's default `restricted-v2`, with the user ID OpenShift assigns.",
@@ -998,14 +1099,16 @@ describe("the OpenShift guide", () => {
     expect(install).not.toContain("leaves out eBPF");
   });
 
-  test("the verify step names both SCCs, with the command that lists them", () => {
+  test("the verify step names the node collector's SCC, with the command that lists it", () => {
     const verify: string =
       stepTitled(guide, "Verify the installation").markdown || "";
 
     expect(verify).toContain(
-      `\`kubectl get scc ${KUBERNETES_AGENT_OPENSHIFT_SCCS.join(" ")}\` lists both.`,
+      `\`kubectl get scc ${KUBERNETES_AGENT_OPENSHIFT_NODE_COLLECTOR_SCC}\` lists it.`,
     );
-    expect(verify).toContain(`${KUBERNETES_AGENT_HELM_RELEASE}-ebpf-xxxxx`);
+    // eBPF is off: no eBPF pods, so no SCC of theirs to list.
+    expect(verify).not.toContain(KUBERNETES_AGENT_OPENSHIFT_EBPF_SCC);
+    expect(verify).not.toContain(`${KUBERNETES_AGENT_HELM_RELEASE}-ebpf-xxxxx`);
   });
 
   test("the other platforms' verify steps say nothing of SCCs", () => {
@@ -1020,21 +1123,23 @@ describe("the OpenShift guide", () => {
     }
   });
 
-  test("keeps eBPF on, with its full topic and its rows in what the agent collects", () => {
+  test("keeps the full eBPF topic, off by default as elsewhere, and its rows in what the agent collects", () => {
     const ebpf: SetupGuideTopic | undefined = (guide.advanced || []).find(
       (candidate: SetupGuideTopic): boolean => {
         return candidate.title === "Application traces (eBPF)";
       },
     );
 
-    expect(ebpf?.summary).toContain("On by default.");
+    expect(ebpf?.summary).toContain("Off by default.");
 
     const collected: string =
       (guide.advanced || []).find((candidate: SetupGuideTopic): boolean => {
         return candidate.title === "What the agent collects";
       })?.markdown || "";
 
-    expect(collected).toContain("**Application traces** *(eBPF)*");
+    expect(collected).toContain(
+      "**Application traces** *(opt-in, `ebpf.enabled=true`)*",
+    );
     expect(collected).toContain("read from each node");
     expect(collected).toContain("**Node metrics**");
   });
@@ -1071,7 +1176,10 @@ describe("the OpenShift guide", () => {
     ).markdown;
 
     expect(markdown).toContain(
-      `\`kubectl get scc ${KUBERNETES_AGENT_OPENSHIFT_SCCS.join(" ")}\``,
+      `check with \`kubectl get scc ${KUBERNETES_AGENT_OPENSHIFT_NODE_COLLECTOR_SCC}\`, and \`kubectl get scc ${KUBERNETES_AGENT_OPENSHIFT_EBPF_SCC}\` once eBPF is on.`,
+    );
+    expect(markdown).not.toContain(
+      `kubectl get scc ${KUBERNETES_AGENT_OPENSHIFT_SCCS.join(" ")}`,
     );
     expect(markdown).toContain("Creating them takes cluster-admin rights");
   });

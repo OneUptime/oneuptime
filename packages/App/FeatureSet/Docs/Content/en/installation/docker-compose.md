@@ -546,6 +546,8 @@ Layer `docker-compose.low-ram.yml` to cap container memory, tune PostgreSQL (`sh
 COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml npm start
 ```
 
+The overlay holds `ingress` to 512 MiB, and nginx in it to two workers instead of one per core, so it needs no more memory on a server with more cores. For another number, set `NGINX_WORKER_PROCESSES` in `config.env` and run the command above again: each worker takes about 7 MiB, and with four, `ingress` used 359 MiB on release 18.3.0.
+
 ### Scale overlay and opt-in profiles (16+ GB servers)
 
 Layer `docker-compose.scale.yml` to raise PostgreSQL, ClickHouse, and Valkey memory limits and optionally isolate dedicated `worker`, `telemetry-writer`, and `pgbouncer` tiers using Docker Compose profiles:

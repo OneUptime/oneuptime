@@ -1206,11 +1206,11 @@
     },
     "aiAgent": {
       "type": "object",
-      "description": "Kubernetes AI agent: one small pod that lets OneUptime AI run read-only kubectl on this cluster while it investigates incidents and alerts and, with fixes, policy-checked kubectl fixes. On by default.",
+      "description": "Kubernetes AI agent: one small pod that lets OneUptime AI run read-only kubectl on this cluster while it investigates incidents and alerts and, with fixes, policy-checked kubectl fixes. Off by default: aiAgent.enabled=true or profile full turns it on.",
       "properties": {
         "enabled": {
           "type": "boolean",
-          "description": "Deploy the Kubernetes AI agent (default true) with read-only RBAC (get/list/watch, pod logs and the access reviews kubectl auth can-i needs), bound cluster-wide. It connects with oneuptime.apiKey (a key with a Pinned Service Name cannot register it) and clusterName, and needs a OneUptime server of this chart's version or newer. Set false to turn it off; the deprecated aiAccess.enabled is not read."
+          "description": "Deploy the Kubernetes AI agent (default false; profile full turns it on too) with read-only RBAC (get/list/watch, pod logs and the access reviews kubectl auth can-i needs), bound cluster-wide. It connects with oneuptime.apiKey (a key with a Pinned Service Name cannot register it) and clusterName, and needs a OneUptime server of this chart's version or newer. Set false to turn it off; the deprecated aiAccess.enabled is not read."
         },
         "investigation": {
           "type": "boolean",
@@ -1335,7 +1335,7 @@
       "properties": {
         "enabled": {
           "type": "boolean",
-          "description": "Deprecated and ignored: the Kubernetes AI agent is on by default; turn it off with aiAgent.enabled=false. Carries aiAccess.remediation.enabled over only when both are true."
+          "description": "Deprecated and ignored: aiAgent.enabled turns the Kubernetes AI agent on or off. Carries aiAccess.remediation.enabled over only when both are true."
         },
         "remediation": {
           "type": "object",

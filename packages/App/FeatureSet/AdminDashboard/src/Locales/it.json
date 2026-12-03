@@ -5003,5 +5003,7 @@
   "Incidents, alerts and monitor status changes keep the check behind them: in full for the length below, then as a summary.": "Incidenti, avvisi e cambi di stato dei monitor conservano il controllo che li ha causati: per intero per la durata indicata sotto, poi come riepilogo.",
   "Edit Check Retention": "Modifica la conservazione dei controlli",
   "Full Checks": "Controlli completi",
-  "How long a check is kept whole. Then it keeps its status code, response time and matched criteria, not its response body.": "Per quanto tempo un controllo viene conservato per intero. Poi ne restano il codice di stato, il tempo di risposta e i criteri soddisfatti, ma non il corpo della risposta."
+  "How long a check is kept whole. Then it keeps its status code, response time and matched criteria, not its response body.": "Per quanto tempo un controllo viene conservato per intero. Poi ne restano il codice di stato, il tempo di risposta e i criteri soddisfatti, ma non il corpo della risposta.",
+  "A smaller, cheaper model of this provider for OneUptime AI's short calls, such as classifying an investigation or titling a conversation. Leave empty to use the Model Name.": "Un modello più piccolo ed economico di questo provider per le chiamate brevi di OneUptime AI, come classificare un'indagine o dare un titolo a una conversazione. Lascia vuoto per usare il nome del modello.",
+  "Fast Model Name": "Nome modello rapido"
 }

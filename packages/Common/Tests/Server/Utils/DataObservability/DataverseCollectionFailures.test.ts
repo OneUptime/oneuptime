@@ -786,7 +786,7 @@ describe("one table that fails leaves out only itself", () => {
     ];
   }
 
-  test("the counts: a group Dataverse fails is halved until the table it cannot count is found", async () => {
+  test("the counts: a group Dataverse fails, naming the table it cannot count, is asked again without it", async () => {
     const fake: FakeDataverse = new FakeDataverse().answer(
       (request: FakeRequest) => {
         if (!isCount(request)) {
@@ -812,6 +812,41 @@ describe("one table that fails leaves out only itself", () => {
       {
         logicalNames: [BAD],
         reason: `Dataverse answered 400 (0x80040217): The entity with a name = '${BAD}' was not found in the MetadataCache.`,
+      },
+    ]);
+    expect(read.throttle).toBe(null);
+    // The group, then the group without the table its answer named (#12552): never halved.
+    expect(fake.requests).toHaveLength(2);
+    expect(namesCounted(fake.requests[1]!)).toEqual(fiftyWith(BAD).slice(1));
+  });
+
+  test("the counts: a group Dataverse fails without naming a table of it is halved until the table it cannot count is found", async () => {
+    const fake: FakeDataverse = new FakeDataverse().answer(
+      (request: FakeRequest) => {
+        if (!isCount(request)) {
+          return null;
+        }
+
+        return namesCounted(request).includes(BAD)
+          ? fakeError(
+              400,
+              "0x80040217",
+              "The entity was not found in the MetadataCache.",
+            )
+          : countAll(request);
+      },
+    );
+    const read: DataverseTablesRead<Map<string, number>> = await client(
+      fake,
+    ).countRows(fiftyWith(BAD));
+
+    expect(read.result.size).toBe(49);
+    expect(read.result.has(BAD)).toBe(false);
+    expect(read.skipped).toEqual([
+      {
+        logicalNames: [BAD],
+        reason:
+          "Dataverse answered 400 (0x80040217): The entity was not found in the MetadataCache.",
       },
     ]);
     expect(read.throttle).toBe(null);
@@ -1365,7 +1400,7 @@ describe("a collection goes on when part of it fails", () => {
     expect(snapshot.warnings).toEqual([
       LIST_FAILED,
       "The definitions of 1 table could not be read (cr123_broken): Dataverse answered 400 (0x80040216): The entity's definition is broken.",
-      "The connection names tables this environment does not have, or that cannot be watched: cr123_gone.",
+      "Tables named to watch that this environment does not have, or that cannot be watched: cr123_gone.",
     ]);
   });
 

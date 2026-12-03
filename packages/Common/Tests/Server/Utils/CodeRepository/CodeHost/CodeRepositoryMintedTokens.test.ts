@@ -16,6 +16,9 @@ import CodeHostAccess from "../../../../../Server/Utils/CodeRepository/CodeHost/
 import { Service as CodeRepositoryConnectionServiceClass } from "../../../../../Server/Services/CodeRepositoryConnectionService";
 import AIRunService from "../../../../../Server/Services/AIRunService";
 import CodeRepositoryMintedTokenService from "../../../../../Server/Services/CodeRepositoryMintedTokenService";
+import { type FindOperator } from "../../../../../Server/Types/Database/QueryHelper";
+import CodeRepositoryMintedToken from "../../../../../Models/DatabaseModels/CodeRepositoryMintedToken";
+import SortOrder from "../../../../../Types/BaseDatabase/SortOrder";
 import AIRun from "../../../../../Models/DatabaseModels/AIRun";
 import CodeRepository from "../../../../../Models/DatabaseModels/CodeRepository";
 import CodeRepositoryConnection from "../../../../../Models/DatabaseModels/CodeRepositoryConnection";
@@ -516,5 +519,95 @@ describe("clearing a repository's refusal", () => {
         store.repositoryBulkWrites[0]!.query["codeRepositoryConnectionId"],
       ),
     ).toBe(CONNECTION_ID.toString());
+  });
+});
+
+describe("the sweep reads only the tokens it may ask about now, the oldest first (#12157)", () => {
+  test("it asks Postgres for the tokens not revoked and not asked about in the last few minutes, oldest first", async () => {
+    await CodeRepositoryMintedTokens.revokeEnded({ now: NOW });
+
+    const read: {
+      query: Record<string, unknown>;
+      sort: Record<string, SortOrder>;
+      limit: number;
+    } = (
+      CodeRepositoryMintedTokenService.findBy as unknown as {
+        mock: { calls: Array<Array<unknown>> };
+      }
+    ).mock.calls[0]![0] as {
+      query: Record<string, unknown>;
+      sort: Record<string, SortOrder>;
+      limit: number;
+    };
+    const retry: FindOperator<Date> = read.query[
+      "revocationAttemptedAt"
+    ] as FindOperator<Date>;
+
+    expect(retry.getSql!("column")).toMatch(
+      /^\(column <= :[A-Za-z0-9_]+ or column IS NULL\)$/,
+    );
+    expect(Object.values(retry.objectLiteralParameters || {})).toEqual([
+      new Date(
+        NOW.getTime() - MINTED_TOKEN_REVOCATION_RETRY_IN_MINUTES * 60 * 1000,
+      ),
+    ]);
+    expect(read.sort).toEqual({ createdAt: SortOrder.Ascending });
+    expect(read.limit).toBe(100);
+  });
+
+  test("with 100 tokens GitLab failed to revoke a minute ago, made before one whose run ended, the run revokes the one", async () => {
+    const gitLab: FakeGitLab = fakeGitLab({
+      ...ON_THE_SUITES_CLOCK,
+      connectionToken: CONNECTION_TOKEN,
+    });
+
+    for (let index: number = 0; index < 100; index++) {
+      const runId: ObjectID = ObjectID.generate();
+
+      await mint({ gitLab, runId });
+      setRun({ id: runId, status: AIRunStatus.Completed, workerId: WORKER_ID });
+    }
+
+    // GitLab down: each of the 100 asked about once, and kept to be asked again later.
+    CodeRepositoryMintedTokens.setRevokerForTests(
+      async (): Promise<boolean> => {
+        throw new Error("GitLab kept failing (HTTP 500). Try again later.");
+      },
+    );
+    await CodeRepositoryMintedTokens.revokeEnded({ now: NOW });
+
+    expect(
+      store.rows.filter((row: CodeRepositoryMintedToken): boolean => {
+        return Boolean(row.revocationAttemptedAt);
+      }),
+    ).toHaveLength(100);
+
+    // A fix that ended since; GitLab answers again.
+    const lastRunId: ObjectID = ObjectID.generate();
+    await mint({ gitLab, runId: lastRunId });
+
+    setRun({
+      id: lastRunId,
+      status: AIRunStatus.Completed,
+      workerId: WORKER_ID,
+    });
+
+    const asked: Array<string> = [];
+
+    CodeRepositoryMintedTokens.setRevokerForTests(
+      async (data: { token: CodeRepositoryMintedToken }): Promise<boolean> => {
+        asked.push(data.token.id!.toString());
+        return true;
+      },
+    );
+
+    expect(
+      await CodeRepositoryMintedTokens.revokeEnded({
+        transport: gitLab.transport,
+        now: new Date(NOW.getTime() + 60 * 1000),
+      }),
+    ).toBe(1);
+    expect(asked).toEqual([store.rows[100]!.id!.toString()]);
+    expect(store.rows[100]!.revokedAt).toBeTruthy();
   });
 });

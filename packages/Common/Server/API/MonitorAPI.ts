@@ -30,6 +30,16 @@ import CloudEndpointSuggestions from "../Utils/CloudConnection/CloudEndpointSugg
 import MonitorLatestArrivals from "../Utils/Monitor/MonitorLatestArrivals";
 import MonitorListTelemetryQuery from "../Utils/Monitor/MonitorListTelemetryQuery";
 import MonitorRecommendationCoverageQuery from "../Utils/Monitor/MonitorRecommendationCoverageQuery";
+import KubernetesWarningEventsMonitorsQuery, {
+  KubernetesWarningEventsMonitor,
+} from "../Utils/Monitor/KubernetesWarningEventsMonitorsQuery";
+import {
+  KUBERNETES_WARNING_EVENTS_MONITORS_PATH,
+  KubernetesWarningEventsMonitorJSON,
+  KubernetesWarningEventsMonitorsAnswerJSON,
+  KubernetesWarningEventsMonitorsRequest,
+  readKubernetesWarningEventsMonitorsRequest,
+} from "../../Types/Monitor/KubernetesWarningEventsMonitors";
 import MonitorProbe from "../../Models/DatabaseModels/MonitorProbe";
 import {
   MONITOR_LIST_TELEMETRY_PATH,
@@ -168,6 +178,70 @@ export default class MonitorAPI extends BaseAPI<Monitor, MonitorServiceType> {
           }
 
           // A monitor made or deleted a moment later changes the answer.
+          Response.setNoCacheHeaders(res);
+
+          return Response.sendJsonObjectResponse(
+            req,
+            res,
+            answer as unknown as JSONObject,
+          );
+        } catch (e) {
+          next(e);
+        }
+      },
+    );
+
+    /*
+     * POST /monitor/kubernetes-warning-events-monitors
+     *
+     * The Logs monitors that raise alerts on a cluster's Warning events, by
+     * name (#12433): the cluster's k8s.cluster.name in, each monitor's id
+     * and name out (KubernetesWarningEventsMonitorsQuery). A cluster's
+     * Events page read every Logs monitor of the project, with all of its
+     * steps, to find them.
+     *
+     * For a member of the project who may read its monitors; only the
+     * monitors they may read are weighed, as their list was.
+     */
+    this.router.post(
+      `${new this.entityType().getCrudApiPath()?.toString()}${KUBERNETES_WARNING_EVENTS_MONITORS_PATH}`,
+      UserMiddleware.getUserMiddleware,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          const props: DatabaseCommonInteractionProps =
+            await CommonAPI.getDatabaseCommonInteractionProps(req);
+
+          const projectId: ObjectID =
+            CommonAPI.assertAuthenticatedProjectMember(props);
+
+          CommonAPI.assertCanReadTable({
+            modelType: Monitor,
+            props,
+            errorMessage:
+              "You do not have permission to read this project's monitors.",
+          });
+
+          const request: KubernetesWarningEventsMonitorsRequest =
+            readKubernetesWarningEventsMonitorsRequest(req.body);
+
+          const monitors: Array<KubernetesWarningEventsMonitor> =
+            await KubernetesWarningEventsMonitorsQuery.findMonitors({
+              projectId,
+              props,
+              clusterIdentifier: request.clusterIdentifier,
+            });
+
+          const answer: KubernetesWarningEventsMonitorsAnswerJSON = {
+            monitors: monitors.map(
+              (
+                monitor: KubernetesWarningEventsMonitor,
+              ): KubernetesWarningEventsMonitorJSON => {
+                return { _id: monitor.id.toString(), name: monitor.name };
+              },
+            ),
+          };
+
+          // A monitor made, changed or deleted a moment later changes the answer.
           Response.setNoCacheHeaders(res);
 
           return Response.sendJsonObjectResponse(

@@ -1436,6 +1436,25 @@ describe("Cloud Costs and Savings", () => {
     }
   });
 
+  /*
+   * A change for a saving waits for an owner under Waiting for Approval,
+   * and the Cloud side menu counts what waits beside Savings (#12553), in
+   * amber, as Data Security's AI counts its proposals.
+   */
+  it("says the side menu counts the changes waiting for approval beside Savings, as the Cloud menu counts them", () => {
+    const sideMenu: string = source("sideMenu").replace(/\s+/g, " ");
+
+    expect(sideMenu).toContain("modelType: CloudSavingsAction,");
+    expect(sideMenu).toContain("status: CloudSavingsActionStatus.Proposed,");
+    expect(sideMenu).toContain("badgeType: BadgeType.WARNING,");
+    expect(sideMenu).toContain("...(getSavingsWaitingCount() || {}),");
+    // The Savings page lists them under the same words.
+    expect(source("savingsPage")).toContain("CloudSavingsWaitingCard");
+    expect(costsSection("Act on savings")).toContain(
+      "Otherwise it waits under **Waiting for Approval** for an owner to **Approve** it, or to **Dismiss** it with a reason. While it waits, the side menu counts it beside **Savings**, with every other change waiting for approval.",
+    );
+  });
+
   it("names the AWS actions costs and recommendations are read with, as the access gets them", () => {
     const aws: string = costsSection("Amazon Web Services");
 

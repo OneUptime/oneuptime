@@ -5,7 +5,10 @@ import {
   ONEUPTIME_AGENT_COMPONENT_WORDS,
   OneUptimeAgentComponent,
   OneUptimeAgentComponentWords,
+  OneUptimeAgentNodeRead,
+  getNodeCollectorReads,
   getOneUptimeAgentComponent,
+  getOneUptimeAgentWords,
   hasOneUptimeAgentReason,
 } from "../../../../Types/Kubernetes/Compliance/KubernetesAgentWorkloads";
 import { KubernetesComplianceFramework } from "../../../../Types/Kubernetes/Compliance/KubernetesComplianceCatalog";
@@ -47,7 +50,10 @@ function chartLabels(component: string): Record<string, string> {
   };
 }
 
-// The pod specs of the agent's default install, as kind ran them.
+/*
+ * The pod specs of the agent's default install, as kind ran them; the node
+ * collector's with host metrics on, as the chart had them before #12452.
+ */
 const NODE_COLLECTOR_SPEC: JSONObject = {
   containers: [{ name: "otel-collector" }],
   volumes: [
@@ -598,5 +604,252 @@ describe("a finding on the agent's own workload says whose it is", () => {
       );
 
     expect(noHostPathFindings).toEqual([]);
+  });
+});
+
+/*
+ * WHAT THE NODE COLLECTOR READS FROM ITS NODE (#12522). The chart has left
+ * host metrics off since #12452, so a default install's node collector
+ * mounts /var/log/pods alone: no /, /proc or /sys. Its finding says what
+ * its pods mount, and the page names only that, and offers only the values
+ * that remove it.
+ */
+describe("the node collector says what its pods read from the node", () => {
+  const PodLogs: OneUptimeAgentNodeRead = OneUptimeAgentNodeRead.PodLogs;
+  const HostMetrics: OneUptimeAgentNodeRead =
+    OneUptimeAgentNodeRead.HostMetrics;
+  const NodeCollector: OneUptimeAgentComponent =
+    OneUptimeAgentComponent.NodeCollector;
+  // The node collector as the chart's defaults run it since #12452.
+  const DEFAULT_NODE_COLLECTOR_SPEC: JSONObject = {
+    containers: [{ name: "otel-collector" }],
+    volumes: [{ name: "varlogpods", hostPath: { path: "/var/log/pods" } }],
+  };
+  const LOGS_DAEMONSET: { kind: string; name: string } = {
+    kind: "DaemonSet",
+    name: "kb-agent-kubernetes-agent-logs",
+  };
+
+  function settingsOf(
+    words: OneUptimeAgentComponentWords | undefined,
+  ): Array<string | undefined> {
+    return [words?.setting, words?.secondSetting].filter(Boolean);
+  }
+
+  function nodeCollectorFinding(
+    result: KubernetesComplianceFrameworkResult,
+  ): KubernetesComplianceFinding | undefined {
+    return findingsOf(result, PodSecurityControl.HostPathVolumes).find(
+      (finding: KubernetesComplianceFinding): boolean => {
+        return finding.object.name === LOGS_DAEMONSET.name;
+      },
+    );
+  }
+
+  test("by the paths its pods mount from the node", () => {
+    expect(getNodeCollectorReads(["/var/log/pods"])).toEqual([PodLogs]);
+    expect(
+      getNodeCollectorReads(["/var/log/pods", "/proc", "/sys", "/"]),
+    ).toEqual([PodLogs, HostMetrics]);
+    // logs.mode=api with hostMetrics.enabled.
+    expect(getNodeCollectorReads(["/proc", "/sys", "/"])).toEqual([
+      HostMetrics,
+    ]);
+    // Any one of the three is host metrics, however its path is spelled.
+    expect(getNodeCollectorReads(["/proc/"])).toEqual([HostMetrics]);
+    expect(getNodeCollectorReads(["/sys"])).toEqual([HostMetrics]);
+    expect(getNodeCollectorReads(["/"])).toEqual([HostMetrics]);
+    // The audit logs' directory, another log directory, or nothing is neither.
+    expect(getNodeCollectorReads(["/var/log/kubernetes"])).toEqual([]);
+    expect(getNodeCollectorReads(["/var/log"])).toEqual([]);
+    expect(getNodeCollectorReads([])).toEqual([]);
+    expect(getNodeCollectorReads([null, undefined, ""])).toEqual([]);
+  });
+
+  test("a node collector mounting only /var/log/pods names pod logs alone, and offers only logs.mode=api", () => {
+    const words: OneUptimeAgentComponentWords | undefined =
+      getOneUptimeAgentWords({
+        component: NodeCollector,
+        nodeReads: [PodLogs],
+      });
+
+    expect(words?.why).toBe(
+      "The OneUptime Kubernetes agent's node collector reads pod logs from each node's /var/log/pods through a read-only hostPath mount, which takes root where those node files belong to root.",
+    );
+    expect(words?.why).not.toMatch(/\/proc|\/sys|host metrics/);
+    expect(settingsOf(words)).toEqual(["--set logs.mode=api"]);
+    expect(words?.turnOff).toBe(
+      "{{setting}} reads pod logs through the Kubernetes API instead.",
+    );
+  });
+
+  test("one with the host-root, host-proc and host-sys mounts reads as it did", () => {
+    const both: OneUptimeAgentComponentWords | undefined =
+      ONEUPTIME_AGENT_COMPONENT_WORDS[NodeCollector];
+
+    expect(
+      getOneUptimeAgentWords({
+        component: NodeCollector,
+        nodeReads: [PodLogs, HostMetrics],
+      }),
+    ).toEqual(both);
+    expect(both?.why).toBe(
+      "The OneUptime Kubernetes agent's node collector reads pod logs from each node's /var/log/pods, and host metrics from its /proc and /sys, through read-only hostPath mounts, which takes root where those node files belong to root.",
+    );
+    expect(settingsOf(both)).toEqual([
+      "--set logs.mode=api",
+      "--set hostMetrics.enabled=false",
+    ]);
+    // So does one from a server before #12522, which says nothing of what it reads.
+    expect(getOneUptimeAgentWords({ component: NodeCollector })).toEqual(both);
+  });
+
+  test("one reading host metrics alone names them alone, and offers only hostMetrics.enabled=false", () => {
+    const words: OneUptimeAgentComponentWords | undefined =
+      getOneUptimeAgentWords({
+        component: NodeCollector,
+        nodeReads: [HostMetrics],
+      });
+
+    expect(words?.why).toBe(
+      "The OneUptime Kubernetes agent's node collector reads host metrics from each node's /proc and /sys through read-only hostPath mounts, which takes root where those node files belong to root.",
+    );
+    expect(settingsOf(words)).toEqual(["--set hostMetrics.enabled=false"]);
+    expect(words?.turnOff).toBe("{{setting}} leaves out /proc and /sys.");
+  });
+
+  test("one reading neither needs nothing a control fails for it, and says only that it is the agent's own", () => {
+    expect(
+      getOneUptimeAgentWords({ component: NodeCollector, nodeReads: [] }),
+    ).toBeUndefined();
+  });
+
+  test("the other components' words do not depend on it", () => {
+    for (const component of [
+      OneUptimeAgentComponent.Ebpf,
+      OneUptimeAgentComponent.Profiler,
+      OneUptimeAgentComponent.NodeBenchmark,
+      OneUptimeAgentComponent.Other,
+    ]) {
+      expect(getOneUptimeAgentWords({ component, nodeReads: [] })).toBe(
+        ONEUPTIME_AGENT_COMPONENT_WORDS[component],
+      );
+    }
+    expect(getOneUptimeAgentWords({ component: null })).toBeUndefined();
+  });
+
+  test("the scoring says what a default install's node collector mounts, on its finding of every control", () => {
+    const result: KubernetesComplianceFrameworkResult =
+      scoreKubernetesFramework(
+        KubernetesComplianceFramework.PssRestricted,
+        {
+          ...agentCluster(),
+          pods: [
+            agentPod(
+              "kb-agent-kubernetes-agent-logs-x1",
+              LOGS_DAEMONSET,
+              DEFAULT_NODE_COLLECTOR_SPEC,
+              NodeCollector,
+            ),
+          ],
+          templates: [],
+        },
+        [],
+      );
+    const findings: Array<KubernetesComplianceFinding> =
+      result.requirements.flatMap(
+        (row: KubernetesComplianceRequirementResult) => {
+          return row.findings;
+        },
+      );
+
+    // HostPath Volumes, Volume Types, Running as Non-root, and more.
+    expect(findings.length).toBeGreaterThan(1);
+    for (const finding of findings) {
+      expect(finding.oneUptimeAgent).toEqual({
+        nodesProxyReasons: [],
+        component: NodeCollector,
+        nodeReads: [PodLogs],
+      });
+    }
+  });
+
+  test("one collecting host metrics says both, and the agent's other workloads say nothing of it", () => {
+    const result: KubernetesComplianceFrameworkResult =
+      scoreKubernetesFramework(
+        KubernetesComplianceFramework.PssBaseline,
+        agentCluster(),
+        [],
+      );
+
+    expect(nodeCollectorFinding(result)?.oneUptimeAgent?.nodeReads).toEqual([
+      PodLogs,
+      HostMetrics,
+    ]);
+    expect(
+      findingsOf(result, PodSecurityControl.HostPathVolumes).find(
+        (finding: KubernetesComplianceFinding): boolean => {
+          return finding.object.name === "kb-agent-kubernetes-agent-ebpf";
+        },
+      )?.oneUptimeAgent,
+    ).toEqual({
+      nodesProxyReasons: [],
+      component: OneUptimeAgentComponent.Ebpf,
+    });
+  });
+
+  test("a node collector on no node says what its pod template mounts", () => {
+    const result: KubernetesComplianceFrameworkResult =
+      scoreKubernetesFramework(
+        KubernetesComplianceFramework.PssBaseline,
+        {
+          ...agentCluster(),
+          pods: [],
+          templates: [
+            {
+              workload: { ...LOGS_DAEMONSET, namespace: "oneuptime-agent" },
+              security: readPodSecurity(DEFAULT_NODE_COLLECTOR_SPEC),
+              agentComponent: NodeCollector,
+            },
+          ],
+        },
+        [],
+      );
+    const finding: KubernetesComplianceFinding | undefined =
+      nodeCollectorFinding(result);
+
+    expect(finding?.isFromTemplate).toBe(true);
+    expect(finding?.oneUptimeAgent?.nodeReads).toEqual([PodLogs]);
+  });
+
+  test("a workload whose pods mount different paths, as during a rollout, says what any of them reads", () => {
+    const result: KubernetesComplianceFrameworkResult =
+      scoreKubernetesFramework(
+        KubernetesComplianceFramework.PssBaseline,
+        {
+          ...agentCluster(),
+          pods: [
+            agentPod(
+              "kb-agent-kubernetes-agent-logs-old",
+              LOGS_DAEMONSET,
+              NODE_COLLECTOR_SPEC,
+              NodeCollector,
+            ),
+            agentPod(
+              "kb-agent-kubernetes-agent-logs-new",
+              LOGS_DAEMONSET,
+              DEFAULT_NODE_COLLECTOR_SPEC,
+              NodeCollector,
+            ),
+          ],
+        },
+        [],
+      );
+
+    expect(nodeCollectorFinding(result)?.podCount).toBe(2);
+    expect(nodeCollectorFinding(result)?.oneUptimeAgent?.nodeReads).toEqual([
+      PodLogs,
+      HostMetrics,
+    ]);
   });
 });
