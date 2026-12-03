@@ -183,21 +183,28 @@ data:
                 enabled: false
           load:
           memory:
+          # Not loop devices, RAM disks or zram, which are no disks: as
+          # OneUptime's host collector leaves them out
+          # (HOST_COLLECTOR_EXCLUDED_DISK_DEVICES).
           disk:
+            exclude:
+              devices: ["^(loop|ram|zram)[0-9]+$"]
+              match_type: regexp
           filesystem:
             include_fs_types:
               fs_types: [ext4, ext3, ext2, xfs, btrfs, zfs]
               match_type: strict
+          # Not loopback, nor the pods' interfaces (one a pod: Calico,
+          # Cilium and GKE Dataplane V2, the AWS VPC CNI, Azure CNI, GKE's
+          # kubenet, OVN-Kubernetes) and the bridges, tunnels and overlays
+          # they hang off: renamed with every new pod, and carrying traffic
+          # the node's own interfaces count again. As OneUptime's host
+          # collector leaves them out (HOST_COLLECTOR_EXCLUDED_INTERFACES).
           network:
             exclude:
               interfaces:
-                - "^veth.*"
-                - "^docker.*"
-                - "^br-.*"
-                - "^cali.*"
-                - "^flannel.*"
-                - "^cni.*"
-                - "^lo$"
+                - "^(lo[0-9]*|cbr0|[0-9a-f]{15})$"
+                - "^(veth|docker|br-|podman|cni|cali|tunl|vxlan|flannel|eni|azv|gke|lxc|cilium_|genev_sys|ovs-|ovn-|kube-ipvs|kube-bridge|weave|virbr|vnet|tap)"
               match_type: regexp
           paging:
           processes:

@@ -88,6 +88,117 @@ export const HOST_COLLECTOR_FILESYSTEM_EXCLUSION: string = `        # Leave out 
           match_type: strict`;
 
 /*
+ * THE INTERFACES A HOST'S NETWORK METRICS LEAVE OUT (#12453): loopback, and
+ * the interfaces the host gives its containers, pods and VMs, and the
+ * bridges, tunnels and overlays they hang off. A Docker host with 100
+ * containers carries 100 veths, a Kubernetes node one a pod, each renamed
+ * when its container restarts: 8 data points a scrape each, new series at
+ * every restart, and traffic the host's own interface counts again, so the
+ * host's summed network throughput counted it twice or more.
+ *
+ * Whole names:
+ *   - lo, and lo0 on macOS and the BSDs;
+ *   - cbr0, kubenet's bridge;
+ *   - 15 hex digits, OVN-Kubernetes' pod veths (OpenShift's default), named
+ *     after the pod's sandbox.
+ * Starts of names:
+ *   - veth: the veths of Docker, Podman, containerd and the bridge CNIs;
+ *   - docker, br-, podman, cni: Docker's bridges (docker0, br-<network>),
+ *     Podman's (podman0, cni-podman0) and the bridge CNI's (cni0);
+ *   - cali, tunl, vxlan, flannel: Calico's pod veths, IP-in-IP and VXLAN
+ *     tunnels, and flannel's;
+ *   - eni, azv, gke: the pod veths of the AWS VPC CNI (EKS), Azure CNI (AKS)
+ *     and GKE's kubenet;
+ *   - lxc, cilium_: Cilium's pod veths and its own devices (GKE Dataplane V2
+ *     too), and LXC's containers;
+ *   - genev_sys, ovs-, ovn-: Geneve tunnels, Open vSwitch and OVN-Kubernetes;
+ *   - kube-ipvs, kube-bridge, weave: kube-proxy's IPVS device, kube-router's
+ *     bridge, Weave Net's;
+ *   - virbr, vnet, tap: libvirt's bridges and the taps of its and KVM's VMs.
+ *
+ * The InfrastructureAgent leaves out the same interfaces
+ * (agents/InfrastructureAgent/utils/network.go), and so does the Kubernetes
+ * agent's node collector (templates/configmap-daemonset.yaml); the tests
+ * hold all three to this list.
+ */
+const VIRTUAL_INTERFACE_NAMES: ReadonlyArray<string> = [
+  "lo[0-9]*",
+  "cbr0",
+  "[0-9a-f]{15}",
+];
+
+const VIRTUAL_INTERFACE_PREFIXES: ReadonlyArray<string> = [
+  "veth",
+  "docker",
+  "br-",
+  "podman",
+  "cni",
+  "cali",
+  "tunl",
+  "vxlan",
+  "flannel",
+  "eni",
+  "azv",
+  "gke",
+  "lxc",
+  "cilium_",
+  "genev_sys",
+  "ovs-",
+  "ovn-",
+  "kube-ipvs",
+  "kube-bridge",
+  "weave",
+  "virbr",
+  "vnet",
+  "tap",
+];
+
+// The network scraper's `exclude.interfaces`, as regular expressions (RE2, as Go reads them).
+export const HOST_COLLECTOR_EXCLUDED_INTERFACES: ReadonlyArray<string> = [
+  `^(${VIRTUAL_INTERFACE_NAMES.join("|")})$`,
+  `^(${VIRTUAL_INTERFACE_PREFIXES.join("|")})`,
+];
+
+/*
+ * The network scraper's exclusion as every host collector config OneUptime
+ * writes or hands out carries it, indented to sit under `network:` in
+ * `scrapers:`.
+ */
+export const HOST_COLLECTOR_NETWORK_EXCLUSION: string = `        # Leave out loopback and the interfaces of containers, pods and VMs:
+        # one each, renamed when it restarts, carrying traffic the host's own
+        # interfaces count again.
+        exclude:
+          interfaces:
+${HOST_COLLECTOR_EXCLUDED_INTERFACES.map((pattern: string): string => {
+  return `            - "${pattern}"`;
+}).join("\n")}
+          match_type: regexp`;
+
+/*
+ * The disks the disk scraper leaves out: loop devices (on Ubuntu, one for
+ * each snap package, 5 to 20 a host), RAM disks and zram, swap compressed in
+ * memory. None is a disk; each would be 11 data points a scrape.
+ */
+export const HOST_COLLECTOR_EXCLUDED_DISK_DEVICES: ReadonlyArray<string> = [
+  "^(loop|ram|zram)[0-9]+$",
+];
+
+/*
+ * The disk scraper's exclusion as every host collector config OneUptime
+ * writes or hands out carries it, indented to sit under `disk:` in
+ * `scrapers:`.
+ */
+export const HOST_COLLECTOR_DISK_EXCLUSION: string = `        # Leave out loop devices (a snap package each), RAM disks and zram:
+        # none of them is a disk.
+        exclude:
+          devices: [${HOST_COLLECTOR_EXCLUDED_DISK_DEVICES.map(
+            (pattern: string): string => {
+              return `"${pattern}"`;
+            },
+          ).join(", ")}]
+          match_type: regexp`;
+
+/*
  * WHAT IS SENT OF EACH PROCESS (#12447), as every host collector config
  * OneUptime writes or hands out sets it, indented to sit under `process:` in
  * `scrapers:` (the Hosts guide's config.yaml and the docs' configs too).
@@ -140,6 +251,7 @@ const HOST_METRICS_RECEIVER: string = `  host_metrics:
           system.memory.utilization:
             enabled: true
       disk:
+${HOST_COLLECTOR_DISK_EXCLUSION}
       filesystem:
 ${HOST_COLLECTOR_FILESYSTEM_EXCLUSION}
         metrics:
@@ -147,6 +259,7 @@ ${HOST_COLLECTOR_FILESYSTEM_EXCLUSION}
             enabled: true
       load:
       network:
+${HOST_COLLECTOR_NETWORK_EXCLUSION}
       paging:
       # How long the host has been up (system.uptime): when it last started.
       system:

@@ -1,7 +1,11 @@
 import {
   ALL_HOST_FEATURES,
+  HOST_COLLECTOR_DISK_EXCLUSION,
+  HOST_COLLECTOR_EXCLUDED_DISK_DEVICES,
   HOST_COLLECTOR_EXCLUDED_FILESYSTEM_TYPES,
+  HOST_COLLECTOR_EXCLUDED_INTERFACES,
   HOST_COLLECTOR_FILESYSTEM_EXCLUSION,
+  HOST_COLLECTOR_NETWORK_EXCLUSION,
   HOST_COLLECTOR_MEMORY_LIMIT_MIB,
   HOST_COLLECTOR_MEMORY_SPIKE_LIMIT_MIB,
   HOST_COLLECTOR_PIPELINE_PROCESSORS,
@@ -511,6 +515,193 @@ describe("the file systems every default leaves out", () => {
         },
       },
     });
+  });
+});
+
+/*
+ * THE INTERFACES AND DISKS EVERY DEFAULT LEAVES OUT (#12453).
+ *
+ * The host gives each container, pod and VM an interface of its own,
+ * renamed when it restarts: 8 data points a scrape each, and traffic the
+ * host's own interface counts again. Every snap package on Ubuntu is a loop
+ * device, 11 data points a scrape each. The patterns are matched as the
+ * collector matches them (Go's RE2): these use nothing JavaScript reads
+ * differently.
+ */
+describe("the interfaces and disks every default leaves out", () => {
+  function excluded(patterns: ReadonlyArray<string>, name: string): boolean {
+    return patterns.some((pattern: string): boolean => {
+      return new RegExp(pattern).test(name);
+    });
+  }
+
+  test.each([
+    ["loopback", "lo"],
+    ["loopback on macOS", "lo0"],
+    ["a Docker container's veth", "veth3f2a1b9"],
+    ["Docker's bridge", "docker0"],
+    ["Docker Swarm's bridge", "docker_gwbridge"],
+    ["a Docker network's bridge", "br-4c9d2e1f0a7b"],
+    ["Podman's bridge", "podman0"],
+    ["Podman 3's bridge", "cni-podman0"],
+    ["the bridge CNI's bridge", "cni0"],
+    ["kubenet's bridge", "cbr0"],
+    ["a Calico pod's veth", "cali8e0b2d9f3a1"],
+    ["Calico's IP-in-IP tunnel", "tunl0"],
+    ["Calico's VXLAN tunnel", "vxlan.calico"],
+    ["flannel's VXLAN device", "flannel.1"],
+    ["an EKS pod's veth (AWS VPC CNI)", "eni5a1c3e7b9d2"],
+    ["an AKS pod's veth (Azure CNI)", "azv0f9e8d7c6b5"],
+    ["a GKE kubenet pod's veth", "gke2c4e6a8b0d1"],
+    ["a Cilium pod's veth (GKE Dataplane V2 too)", "lxc9d8e7f6a5b4"],
+    ["Cilium's own devices", "cilium_host"],
+    ["an OVN-Kubernetes pod's veth (OpenShift)", "3f2a1b9c8d7e6f5"],
+    ["OVN-Kubernetes' management port", "ovn-k8s-mp0"],
+    ["Open vSwitch's datapath", "ovs-system"],
+    ["a Geneve tunnel", "genev_sys_6081"],
+    ["kube-proxy's IPVS device", "kube-ipvs0"],
+    ["kube-router's bridge", "kube-bridge"],
+    ["Weave Net's bridge", "weave"],
+    ["libvirt's bridge", "virbr0"],
+    ["a libvirt VM's tap", "vnet3"],
+    ["a KVM VM's tap (Proxmox)", "tap100i0"],
+  ])("leaves out %s (%s)", (_what: string, name: string) => {
+    expect(excluded(HOST_COLLECTOR_EXCLUDED_INTERFACES, name)).toBe(true);
+  });
+
+  test.each([
+    ["eth0"],
+    ["ens5"],
+    ["enp0s31f6"],
+    ["eno1"],
+    ["enX0"],
+    ["en0"],
+    ["wlan0"],
+    ["wlp2s0"],
+    ["bond0"],
+    ["eth0.100"],
+    ["ib0"],
+    ["tun0"],
+    ["wg0"],
+    ["tailscale0"],
+    ["vmbr0"],
+    ["Ethernet"],
+    ["Wi-Fi"],
+    ["vEthernet (External)"],
+    ["Loopback Pseudo-Interface 1"],
+    // Hex, but not an OVN-Kubernetes veth's 15 digits.
+    ["3f2a1b9c8d7e6f"],
+    ["3f2a1b9c8d7e6f5a"],
+    // Starts like lo, but is not loopback.
+    ["lowpan0"],
+  ])("measures %s", (name: string) => {
+    expect(excluded(HOST_COLLECTOR_EXCLUDED_INTERFACES, name)).toBe(false);
+  });
+
+  test.each([["loop0"], ["loop17"], ["ram0"], ["zram0"]])(
+    "leaves out the disk %s",
+    (device: string) => {
+      expect(excluded(HOST_COLLECTOR_EXCLUDED_DISK_DEVICES, device)).toBe(true);
+    },
+  );
+
+  test.each([
+    ["sda"],
+    ["sda1"],
+    ["nvme0n1"],
+    ["nvme0n1p2"],
+    ["vda"],
+    ["xvda"],
+    ["dm-0"],
+    ["md0"],
+    ["disk0"],
+    ["C:"],
+    ["loopback"],
+  ])("measures the disk %s", (device: string) => {
+    expect(excluded(HOST_COLLECTOR_EXCLUDED_DISK_DEVICES, device)).toBe(false);
+  });
+
+  test.each(everyDefault())(
+    "%s leaves them out of the network and disk scrapers",
+    (_label: string, text: string) => {
+      const scrapers: Record<string, Record<string, unknown>> = (
+        parse(text).receivers["host_metrics"] as Record<string, unknown>
+      )["scrapers"] as Record<string, Record<string, unknown>>;
+
+      expect(scrapers["network"]).toEqual({
+        exclude: {
+          interfaces: [...HOST_COLLECTOR_EXCLUDED_INTERFACES],
+          match_type: "regexp",
+        },
+      });
+      expect(scrapers["disk"]).toEqual({
+        exclude: {
+          devices: [...HOST_COLLECTOR_EXCLUDED_DISK_DEVICES],
+          match_type: "regexp",
+        },
+      });
+      // As the Hosts guide and the docs hand them out, comments and all.
+      expect(text).toContain(
+        `      network:\n${HOST_COLLECTOR_NETWORK_EXCLUSION}\n`,
+      );
+      expect(text).toContain(`      disk:\n${HOST_COLLECTOR_DISK_EXCLUSION}\n`);
+    },
+  );
+
+  /*
+   * The InfrastructureAgent leaves out the same interfaces. It is Go, so it
+   * holds the two patterns as constants of its own; this holds them equal.
+   */
+  test("the InfrastructureAgent leaves out the same interfaces", () => {
+    const source: string = fs.readFileSync(
+      path.join(
+        __dirname,
+        "../../../../../agents/InfrastructureAgent/utils/network.go",
+      ),
+      "utf8",
+    );
+    const patterns: Array<string> = Array.from(
+      source.matchAll(/^\s*virtualInterface\w+\s*=\s*`([^`]+)`$/gm),
+    ).map((match: RegExpMatchArray): string => {
+      return match[1] as string;
+    });
+
+    expect(patterns).toEqual([...HOST_COLLECTOR_EXCLUDED_INTERFACES]);
+  });
+
+  // So does the Kubernetes agent's node collector, when its hostmetrics is on.
+  test("the Kubernetes agent's node collector leaves out the same interfaces and disks", () => {
+    const template: string = fs.readFileSync(
+      path.join(
+        __dirname,
+        "../../../../../HelmChart/Public/kubernetes-agent/templates/configmap-daemonset.yaml",
+      ),
+      "utf8",
+    );
+
+    expect(template).toContain(
+      [
+        "          network:",
+        "            exclude:",
+        "              interfaces:",
+        ...HOST_COLLECTOR_EXCLUDED_INTERFACES.map((pattern: string): string => {
+          return `                - "${pattern}"`;
+        }),
+        "              match_type: regexp",
+      ].join("\n"),
+    );
+    expect(template).toContain(
+      [
+        "          disk:",
+        "            exclude:",
+        `              devices: [${HOST_COLLECTOR_EXCLUDED_DISK_DEVICES.map(
+          (pattern: string): string => {
+            return `"${pattern}"`;
+          },
+        ).join(", ")}]`,
+        "              match_type: regexp",
+      ].join("\n"),
+    );
   });
 });
 

@@ -36,7 +36,11 @@ import {
 } from "../../../FeatureSet/Dashboard/src/Pages/Kubernetes/Utils/DocumentationMarkdown";
 import { HOST_COLLECTOR_VERSION } from "../../../FeatureSet/Dashboard/src/Components/AgentVersion/AgentKind";
 import {
+  HOST_COLLECTOR_DISK_EXCLUSION,
+  HOST_COLLECTOR_EXCLUDED_DISK_DEVICES,
   HOST_COLLECTOR_EXCLUDED_FILESYSTEM_TYPES,
+  HOST_COLLECTOR_EXCLUDED_INTERFACES,
+  HOST_COLLECTOR_NETWORK_EXCLUSION,
   HOST_COLLECTOR_PROCESS_SERIES,
   JOURNALD_SYSTEMD_EXIT_CODE_ATTRIBUTE,
   JOURNALD_SYSTEMD_EXIT_STATUS_ATTRIBUTE,
@@ -1447,6 +1451,65 @@ describe("the host collector page, against the setup guide", () => {
           match_type: "strict",
         });
       }
+    });
+
+    /*
+     * Loopback and the interfaces of containers, pods and VMs (#12453): one
+     * each, renamed when it restarts, and the host's own interfaces count
+     * its traffic again, which the Host page's network chart would add up.
+     * Loop devices, RAM disks and zram are no disks. Every hostmetrics
+     * receiver the page hands out leaves them out as OneUptime's default
+     * does, comments and all.
+     */
+    it("leaves virtual interfaces and loop devices out, as OneUptime's default does", () => {
+      const codes: Array<string> = fencesOf(HOST_PAGE)
+        .filter((fence: DocsFence): boolean => {
+          return fence.lang === "yaml";
+        })
+        .map((fence: DocsFence): string => {
+          return fence.code;
+        })
+        .filter((code: string): boolean => {
+          const scrapers: YamlNode | undefined = at(
+            yamlOf(code),
+            "receivers.hostmetrics.scrapers",
+          ) as YamlNode | undefined;
+          return Boolean(scrapers) && "network" in scrapers!;
+        });
+
+      // The four configs and the narrowed process scraper.
+      expect(codes).toHaveLength(5);
+      for (const code of codes) {
+        const scrapers: YamlNode = at(
+          yamlOf(code),
+          "receivers.hostmetrics.scrapers",
+        ) as YamlNode;
+        expect(scrapers["network"]).toEqual({
+          exclude: {
+            interfaces: [...HOST_COLLECTOR_EXCLUDED_INTERFACES],
+            match_type: "regexp",
+          },
+        });
+        expect(scrapers["disk"]).toEqual({
+          exclude: {
+            devices: [...HOST_COLLECTOR_EXCLUDED_DISK_DEVICES],
+            match_type: "regexp",
+          },
+        });
+        expect(code).toContain(
+          `      network:\n${HOST_COLLECTOR_NETWORK_EXCLUSION}\n`,
+        );
+        expect(code).toContain(
+          `      disk:\n${HOST_COLLECTOR_DISK_EXCLUSION}\n`,
+        );
+      }
+      lineWith(
+        HOST_PAGE,
+        "They also leave out of the `network` scraper loopback and the interfaces of containers, pods and VMs",
+        "`exclude.interfaces`",
+        "would count it more than once",
+        "`exclude.devices`",
+      );
     });
 
     it("stamps every attribute the inventory table says resourcedetection sets", () => {
