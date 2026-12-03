@@ -50,6 +50,11 @@ import StateChangeRootCause from "../Utils/StateChangeRootCause";
 import InvestigationGrader from "../Utils/AI/SRE/InvestigationGrader";
 import Alert from "../../Models/DatabaseModels/Alert";
 import StateChangeFeedEmoji from "../Utils/StateChangeFeedEmoji";
+import RecordStateChangeFollowUp from "../Utils/RecordCreatedFollowUp/RecordStateChangeFollowUp";
+import StateChangePostJSON, {
+  StateChangePost,
+} from "../Utils/RecordCreatedFollowUp/StateChangePost";
+import { CreatedRecordType } from "../Utils/RecordCreatedFollowUp/RecordCreatedFollowUp";
 import FeedMarkdown, { mdText } from "../../Utils/Markdown/FeedMarkdown";
 import StateMoveCheck from "../Utils/StateMoveCheck";
 import { StateMoveRecord, StateMoveState } from "../../Utils/StateMove";
@@ -563,13 +568,27 @@ export class Service extends ProjectReferencesService<AlertStateTimeline> {
     const projectId: ObjectID = createdItem.projectId!;
     const alertId: ObjectID = createdItem.alertId!;
 
-    await AlertFeedService.createAlertFeedItem({
-      alertId: createdItem.alertId!,
-      projectId: createdItem.projectId!,
-      alertFeedEventType: AlertFeedEventType.AlertStateChanged,
-      displayColor: alertState?.color,
+    const alertNumberDisplay: string =
+      alertNumberResult.numberWithPrefix || "#" + alertNumberResult.number;
+    const alertLink: string = (
+      await AlertService.getAlertLinkInDashboard(projectId, alertId)
+    ).toString();
+
+    // The alert's last state archives its channels.
+    const isLastAlertState: boolean = await this.isLastAlertState({
+      projectId: projectId,
+      alertStateId: createdItem.alertStateId,
+    });
+
+    /*
+     * What the change posts (StateChangePost): its feed entry, which the
+     * project's rules post to Slack, Microsoft Teams and Mattermost, and -
+     * for the alert's last state - the message its channels get before
+     * they are archived.
+     */
+    const stateChangePost: StateChangePost = {
       feedInfoInMarkdown:
-        mdText`${stateEmoji} Changed **[Alert ${alertNumberResult.numberWithPrefix || "#" + alertNumberResult.number}](${(await AlertService.getAlertLinkInDashboard(projectId!, alertId!)).toString()}) State** to **${stateName}**`.toString(),
+        mdText`${stateEmoji} Changed **[Alert ${alertNumberDisplay}](${alertLink}) State** to **${stateName}**`.toString(),
       /*
        * The cause, when one was given. Without one the entry has no details:
        * a "Cause:" with nothing after it opened an empty box in the feed.
@@ -578,33 +597,64 @@ export class Service extends ProjectReferencesService<AlertStateTimeline> {
         ? mdText`**Cause:**
 ${FeedMarkdown.asMarkdown(createdItem.rootCause)}`.toString()
         : undefined,
+      displayColor: alertState?.color,
       userId: createdItem.createdByUserId || onCreate.createBy.props.userId,
-      workspaceNotification: {
-        /*
-         * Not posted to Slack and Microsoft Teams for the record's first
-         * state: the message that announced the record names it already
-         * (WorkspaceStateChangePosting). The feed keeps the entry.
-         */
-        sendWorkspaceNotification: WorkspaceStateChangePosting.postsToWorkspace(
-          {
-            stateBeforeThis:
-              onCreate.carryForward.statusTimelineBeforeThisStatus,
-            stateAfterThis: onCreate.carryForward.statusTimelineAfterThisStatus,
-          },
-        ),
-        leadWithAuthor: true,
-        /*
-         * Resolving it, or reopening it, is an update of its own for the
-         * rules that choose their updates: a quiet channel hears of it.
-         */
-        updateKinds: [
-          NotificationRuleUpdates.getStateChangeKind({
-            isResolved: isResolvedState,
-            wasResolved: wasResolved,
-          }),
-        ],
-      },
-    });
+      postedAt: OneUptimeDate.getCurrentDate(),
+      /*
+       * Not posted to Slack and Microsoft Teams for the record's first
+       * state: the message that announced the record names it already
+       * (WorkspaceStateChangePosting). The feed keeps the entry.
+       */
+      sendWorkspaceNotification: WorkspaceStateChangePosting.postsToWorkspace({
+        stateBeforeThis: onCreate.carryForward.statusTimelineBeforeThisStatus,
+        stateAfterThis: onCreate.carryForward.statusTimelineAfterThisStatus,
+      }),
+      /*
+       * Resolving it, or reopening it, is an update of its own for the
+       * rules that choose their updates: a quiet channel hears of it.
+       */
+      updateKinds: [
+        NotificationRuleUpdates.getStateChangeKind({
+          isResolved: isResolvedState,
+          wasResolved: wasResolved,
+        }),
+      ],
+      archiveMessageInMarkdown: isLastAlertState
+        ? mdText`**[Alert ${alertNumberDisplay}](${alertLink})** is resolved. Archiving channel.`.toString()
+        : undefined,
+    };
+
+    /*
+     * Made while a monitor's result is evaluated, the monitor's evaluation
+     * lock is still held: what the change posts waits in the alert's line
+     * for its follow-up job (RecordStateChangeFollowUp), so the monitor's
+     * next result need not wait for Slack or Teams (#12321). So does a
+     * change made elsewhere while that line has some waiting, to stay in
+     * order behind them. Otherwise - or when Valkey or the queue cannot
+     * take it - it is posted here, as it always was.
+     */
+    const isPostQueued: boolean = createdItem.id
+      ? await RecordStateChangeFollowUp.queue({
+          recordType: CreatedRecordType.Alert,
+          recordId: alertId,
+          projectId: projectId,
+          stateChangeId: createdItem.id,
+          startsAt: createdItem.startsAt,
+          postsToWorkspace: stateChangePost.sendWorkspaceNotification,
+          post: StateChangePostJSON.toJSON(stateChangePost),
+        })
+      : false;
+
+    if (!isPostQueued) {
+      await AlertFeedService.createAlertFeedItem(
+        this.getStateChangeFeedItem({
+          alertId: alertId,
+          projectId: projectId,
+          post: stateChangePost,
+          isPostedLater: false,
+        }),
+      );
+    }
 
     if (
       !createdItem.endsAt &&
@@ -756,39 +806,130 @@ ${FeedMarkdown.asMarkdown(createdItem.rootCause)}`.toString()
       });
     }
 
-    const isLastAlertState: boolean = await this.isLastAlertState({
-      projectId: createdItem.projectId!,
-      alertStateId: createdItem.alertStateId,
-    });
-
-    if (isLastAlertState) {
-      WorkspaceNotificationRuleService.archiveWorkspaceChannels({
-        projectId: createdItem.projectId!,
-        notificationFor: {
-          alertId: createdItem.alertId,
-        },
-        sendMessageBeforeArchiving: {
-          _type: "WorkspacePayloadMarkdown",
-          text: mdText`**[Alert ${alertNumberResult.numberWithPrefix || "#" + alertNumberResult.number}](${(
-            await AlertService.getAlertLinkInDashboard(
-              createdItem.projectId!,
-              createdItem.alertId!,
-            )
-          ).toString()})** is resolved. Archiving channel.`.toString(),
-        },
-      }).catch((error: Error) => {
-        logger.error(`Error while archiving workspace channels:`, {
-          projectId: createdItem.projectId?.toString(),
-          alertId: createdItem.alertId?.toString(),
-        } as LogAttributes);
-        logger.error(error, {
-          projectId: createdItem.projectId?.toString(),
-          alertId: createdItem.alertId?.toString(),
-        } as LogAttributes);
+    /*
+     * The alert's last state archives its channels, once the change was
+     * posted in them: here, or by the alert's follow-up job right after it
+     * posts the change, when the post waits in its line
+     * (postWaitingStateChange).
+     */
+    if (stateChangePost.archiveMessageInMarkdown && !isPostQueued) {
+      void this.archiveChannels({
+        projectId: projectId,
+        alertId: alertId,
+        messageInMarkdown: stateChangePost.archiveMessageInMarkdown,
       });
     }
 
     return createdItem;
+  }
+
+  /*
+   * Posts a state change that waited in its alert's line
+   * (RecordStateChangeFollowUp, #12321) as it would have been posted where
+   * it was made: its feed entry, filed when the change was made, then - for
+   * the alert's last state - the message its channels get, and their
+   * archive. The alert's follow-up job calls it, one state change at a
+   * time, earliest first.
+   */
+  @CaptureSpan()
+  public async postWaitingStateChange(data: {
+    alertId: ObjectID;
+    projectId: ObjectID;
+    post: JSONObject;
+  }): Promise<void> {
+    const post: StateChangePost | null = StateChangePostJSON.fromJSON(
+      data.post,
+    );
+
+    if (!post) {
+      logger.error(
+        `Alert ${data.alertId.toString()}: a state change waiting to be posted does not say what to post, so it is not posted.`,
+        {
+          projectId: data.projectId.toString(),
+          alertId: data.alertId.toString(),
+        } as LogAttributes,
+      );
+      return;
+    }
+
+    await AlertFeedService.createAlertFeedItem(
+      this.getStateChangeFeedItem({
+        alertId: data.alertId,
+        projectId: data.projectId,
+        post: post,
+        isPostedLater: true,
+      }),
+    );
+
+    if (post.archiveMessageInMarkdown) {
+      await this.archiveChannels({
+        projectId: data.projectId,
+        alertId: data.alertId,
+        messageInMarkdown: post.archiveMessageInMarkdown,
+      });
+    }
+  }
+
+  /*
+   * The feed entry a state change posts. Posted later by the alert's
+   * follow-up job, it is filed when the change was made.
+   */
+  private getStateChangeFeedItem(data: {
+    alertId: ObjectID;
+    projectId: ObjectID;
+    post: StateChangePost;
+    isPostedLater: boolean;
+  }): Parameters<typeof AlertFeedService.createAlertFeedItem>[0] {
+    return {
+      alertId: data.alertId,
+      projectId: data.projectId,
+      alertFeedEventType: AlertFeedEventType.AlertStateChanged,
+      displayColor: data.post.displayColor,
+      feedInfoInMarkdown: data.post.feedInfoInMarkdown,
+      moreInformationInMarkdown: data.post.moreInformationInMarkdown,
+      userId: data.post.userId,
+      ...(data.isPostedLater ? { postedAt: data.post.postedAt } : {}),
+      workspaceNotification: {
+        sendWorkspaceNotification: data.post.sendWorkspaceNotification,
+        leadWithAuthor: true,
+        updateKinds: data.post.updateKinds,
+      },
+    };
+  }
+
+  /*
+   * Archives the alert's channels, posting `messageInMarkdown` in them
+   * first. Never throws: a failure is logged.
+   */
+  private async archiveChannels(data: {
+    projectId: ObjectID;
+    alertId: ObjectID;
+    messageInMarkdown: string;
+  }): Promise<void> {
+    try {
+      await WorkspaceNotificationRuleService.archiveWorkspaceChannels({
+        projectId: data.projectId,
+        notificationFor: {
+          alertId: data.alertId,
+        },
+        sendMessageBeforeArchiving: {
+          _type: "WorkspacePayloadMarkdown",
+          text: data.messageInMarkdown,
+        },
+      });
+    } catch (error) {
+      logger.error(`Error while archiving workspace channels:`, {
+        projectId: data.projectId.toString(),
+        alertId: data.alertId.toString(),
+      } as LogAttributes);
+      logger.error(
+        error as Error,
+        {
+          projectId: data.projectId.toString(),
+          alertId: data.alertId.toString(),
+        } as LogAttributes,
+      );
+    }
   }
 
   /*

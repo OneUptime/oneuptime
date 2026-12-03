@@ -4,6 +4,10 @@
  * step when that server stopped first and the job's lease ran out. A run
  * that fails is run again by BullMQ, from the first step not done; its last
  * lets go of the messages held behind the record's "Created" message.
+ *
+ * The same worker runs a record's state-change job (RecordStateChangeFollowUp,
+ * #12321): the state changes a monitor's evaluation made, posted in order by
+ * the record's state timeline service.
  */
 
 jest.mock("../../../../Server/Utils/Logger", () => {
@@ -21,13 +25,19 @@ jest.mock("../../../../Server/Utils/Logger", () => {
 
 import { QueueJob } from "../../../../Server/Infrastructure/Queue";
 import AlertService from "../../../../Server/Services/AlertService";
+import AlertStateTimelineService from "../../../../Server/Services/AlertStateTimelineService";
 import IncidentService from "../../../../Server/Services/IncidentService";
+import IncidentStateTimelineService from "../../../../Server/Services/IncidentStateTimelineService";
 import CreatedFollowUpSteps from "../../../../Server/Utils/RecordCreatedFollowUp/CreatedFollowUpSteps";
 import {
   CreatedRecordType,
   RecordCreatedFollowUpStage,
 } from "../../../../Server/Utils/RecordCreatedFollowUp/RecordCreatedFollowUp";
 import RecordCreatedFollowUpRun from "../../../../Server/Utils/RecordCreatedFollowUp/RecordCreatedFollowUpRun";
+import RecordStateChangeFollowUp, {
+  PostWaitingStateChange,
+  RECORD_STATE_CHANGE_FOLLOW_UP_JOB,
+} from "../../../../Server/Utils/RecordCreatedFollowUp/RecordStateChangeFollowUp";
 import WorkspaceCreatedMessageFirst from "../../../../Server/Utils/Workspace/WorkspaceCreatedMessageFirst";
 import ObjectID from "../../../../Types/ObjectID";
 import {
@@ -216,6 +226,199 @@ describe("RecordCreatedFollowUpRun.run", () => {
       expect(alertRun).not.toHaveBeenCalled();
     },
   );
+});
+
+describe("RecordCreatedFollowUpRun.run - a record's state-change job (#12321)", () => {
+  const PROJECT_ID: ObjectID = ObjectID.generate();
+
+  interface PostWaitingArgs {
+    recordType: CreatedRecordType;
+    recordId: ObjectID;
+    isFinalAttempt: boolean;
+    post: PostWaitingStateChange;
+  }
+
+  let postWaiting: Mock;
+  let queueJob: Mock;
+  let incidentPost: Mock;
+  let alertPost: Mock;
+
+  function stateChangeJob(data: {
+    recordType: CreatedRecordType;
+    recordId: ObjectID;
+    attemptsMade?: number;
+  }): QueueJob {
+    return {
+      name: RECORD_STATE_CHANGE_FOLLOW_UP_JOB,
+      data: {
+        recordType: data.recordType,
+        recordId: data.recordId.toString(),
+        projectId: PROJECT_ID.toString(),
+      },
+      attemptsMade: data.attemptsMade ?? 0,
+      opts: { attempts: RecordStateChangeFollowUp.JOB_ATTEMPTS },
+    } as unknown as QueueJob;
+  }
+
+  beforeEach(() => {
+    postWaiting = jest.fn(async () => {
+      return { posted: 1, unreadable: 0, leftOut: 0, isMoreWaiting: false };
+    });
+    queueJob = jest.fn(async () => {});
+    incidentPost = jest.fn(async () => {});
+    alertPost = jest.fn(async () => {});
+
+    jest
+      .spyOn(RecordStateChangeFollowUp, "postWaiting")
+      .mockImplementation(postWaiting as never);
+    jest
+      .spyOn(RecordStateChangeFollowUp, "queueJob")
+      .mockImplementation(queueJob as never);
+    jest
+      .spyOn(IncidentStateTimelineService, "postWaitingStateChange")
+      .mockImplementation(incidentPost as never);
+    jest
+      .spyOn(AlertStateTimelineService, "postWaitingStateChange")
+      .mockImplementation(alertPost as never);
+  });
+
+  test("an incident's: posts the state changes waiting in its line, each through the incident's state timeline - no step of its create runs", async () => {
+    const incidentId: ObjectID = ObjectID.generate();
+
+    await RecordCreatedFollowUpRun.run(
+      stateChangeJob({
+        recordType: CreatedRecordType.Incident,
+        recordId: incidentId,
+      }),
+    );
+
+    expect(incidentRun).not.toHaveBeenCalled();
+    expect(alertRun).not.toHaveBeenCalled();
+    expect(postWaiting).toHaveBeenCalledTimes(1);
+
+    const args: PostWaitingArgs = postWaiting.mock
+      .calls[0]![0] as PostWaitingArgs;
+    expect(args.recordType).toBe(CreatedRecordType.Incident);
+    expect(args.recordId.toString()).toBe(incidentId.toString());
+    expect(args.isFinalAttempt).toBe(false);
+
+    await args.post({
+      projectId: PROJECT_ID,
+      post: { feedInfoInMarkdown: "x" },
+    });
+    expect(alertPost).not.toHaveBeenCalled();
+    expect(incidentPost).toHaveBeenCalledWith({
+      incidentId: incidentId,
+      projectId: PROJECT_ID,
+      post: { feedInfoInMarkdown: "x" },
+    });
+  });
+
+  test("an alert's: each through the alert's state timeline", async () => {
+    const alertId: ObjectID = ObjectID.generate();
+
+    await RecordCreatedFollowUpRun.run(
+      stateChangeJob({
+        recordType: CreatedRecordType.Alert,
+        recordId: alertId,
+      }),
+    );
+
+    const args: PostWaitingArgs = postWaiting.mock
+      .calls[0]![0] as PostWaitingArgs;
+    expect(args.recordType).toBe(CreatedRecordType.Alert);
+
+    await args.post({
+      projectId: PROJECT_ID,
+      post: { feedInfoInMarkdown: "x" },
+    });
+    expect(incidentPost).not.toHaveBeenCalled();
+    expect(alertPost).toHaveBeenCalledWith({
+      alertId: alertId,
+      projectId: PROJECT_ID,
+      post: { feedInfoInMarkdown: "x" },
+    });
+  });
+
+  test("tells the line whether this is the job's last attempt", async () => {
+    await RecordCreatedFollowUpRun.run(
+      stateChangeJob({
+        recordType: CreatedRecordType.Incident,
+        recordId: ObjectID.generate(),
+        attemptsMade: RecordStateChangeFollowUp.JOB_ATTEMPTS - 1,
+      }),
+    );
+
+    expect(
+      (postWaiting.mock.calls[0]![0] as PostWaitingArgs).isFinalAttempt,
+    ).toBe(true);
+  });
+
+  test("a run that fails is thrown to BullMQ, which runs it again - and queues no other job, nor lets go of any held message", async () => {
+    postWaiting.mockImplementation(async () => {
+      throw new Error("Valkey is not connected");
+    });
+
+    await expect(
+      RecordCreatedFollowUpRun.run(
+        stateChangeJob({
+          recordType: CreatedRecordType.Incident,
+          recordId: ObjectID.generate(),
+        }),
+      ),
+    ).rejects.toThrow("Valkey is not connected");
+
+    expect(queueJob).not.toHaveBeenCalled();
+    expect(postHeld).not.toHaveBeenCalled();
+  });
+
+  test("its last run that fails first queues the record's next job, a while later, so what still waits is never left without one - then fails", async () => {
+    const alertId: ObjectID = ObjectID.generate();
+    postWaiting.mockImplementation(async () => {
+      throw new Error("Valkey is not connected");
+    });
+
+    await expect(
+      RecordCreatedFollowUpRun.run(
+        stateChangeJob({
+          recordType: CreatedRecordType.Alert,
+          recordId: alertId,
+          attemptsMade: RecordStateChangeFollowUp.JOB_ATTEMPTS - 1,
+        }),
+      ),
+    ).rejects.toThrow("Valkey is not connected");
+
+    expect(queueJob).toHaveBeenCalledTimes(1);
+    const queued: {
+      recordType: CreatedRecordType;
+      recordId: ObjectID;
+      projectId: ObjectID;
+      delayInMs: number;
+    } = queueJob.mock.calls[0]![0] as never;
+    expect(queued.recordType).toBe(CreatedRecordType.Alert);
+    expect(queued.recordId.toString()).toBe(alertId.toString());
+    expect(queued.projectId.toString()).toBe(PROJECT_ID.toString());
+    expect(queued.delayInMs).toBe(RecordStateChangeFollowUp.RETRY_LATER_MS);
+  });
+
+  test("its last run still fails with its own error when even the next job cannot be queued", async () => {
+    postWaiting.mockImplementation(async () => {
+      throw new Error("Valkey is not connected");
+    });
+    queueJob.mockImplementation(async () => {
+      throw new Error("queue unavailable");
+    });
+
+    await expect(
+      RecordCreatedFollowUpRun.run(
+        stateChangeJob({
+          recordType: CreatedRecordType.Incident,
+          recordId: ObjectID.generate(),
+          attemptsMade: RecordStateChangeFollowUp.JOB_ATTEMPTS - 1,
+        }),
+      ),
+    ).rejects.toThrow("Valkey is not connected");
+  });
 });
 
 describe("RecordCreatedFollowUpRun.isFinalAttempt", () => {
