@@ -79,7 +79,7 @@ const BOUNDED_DEFAULT_LISTS: Record<string, boolean> = {
   MetricItemAggMV1mByK8sCluster: false,
   MetricItemAggMV1mByService: false,
   MetricItemV3: true,
-  MonitorLogV3: true,
+  MonitorLogV4: true,
   MutableMetricItem: false,
   NetworkFlowV1: true,
   // Meraki's usage windows: sorted by project, kind and window, with an _id.

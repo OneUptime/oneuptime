@@ -642,7 +642,7 @@ const SHARED_LIFETIME_TABLES: Record<string, string> = {
    * One retention for every row: GlobalConfig.monitorLogRetentionInDays,
    * stamped at the time the row is written, which is also its `time`.
    */
-  MonitorLogV3: "one install-wide retention",
+  MonitorLogV4: "one install-wide retention",
 };
 
 describe("No table keeps a partition for its longest-lived row", () => {
@@ -667,7 +667,7 @@ describe("No table keeps a partition for its longest-lived row", () => {
       "SpanItemV3",
       "LogItemV3",
       "MetricItemV3",
-      "MonitorLogV3",
+      "MonitorLogV4",
       "AuditLogV2",
       "RumSessionChunkV1",
       "CloudCostV1",

@@ -56,7 +56,12 @@ enum AnalyticsTableName {
   Metric = "MetricItemV3",
   ExceptionInstance = "ExceptionItemV3",
   Span = "SpanItemV3",
-  MonitorLog = "MonitorLogV3",
+  /*
+   * Sorted by (projectId, monitorId, time), the way it is read: one
+   * monitor's logs, newest first (#12229). Its rows were in
+   * FORMER_MONITOR_LOG_TABLE_NAME before.
+   */
+  MonitorLog = "MonitorLogV4",
   NetworkFlow = "NetworkFlowV1",
   /*
    * Traffic a network's controller reported (the Meraki dashboard API):
@@ -170,6 +175,16 @@ enum AnalyticsTableName {
  * and boot recreate them empty from their models
  * (AnalyticsTableManagement.createTables).
  */
+/*
+ * Where monitor logs were kept until #12229 moved them to MonitorLogV4:
+ * sorted by (projectId, time, monitorId), so a read of one monitor's logs
+ * went through the project's. Nothing makes it on a new install, and
+ * nothing writes it once MonitorLogV4 is there. Its rows leave as they
+ * always did, when the monitor log retention ends; until then reads take
+ * them as well (MonitorLogService).
+ */
+export const FORMER_MONITOR_LOG_TABLE_NAME: string = "MonitorLogV3";
+
 export const CLICKHOUSE_TABLES_EXCLUDED_FROM_BACKUP: ReadonlyArray<string> = [
   "SecurityAddressVaultV1Local",
   "SecurityAddressVaultV1",

@@ -224,7 +224,7 @@ describe("a usage scan by an exception source", () => {
         attributeFilter: getBilledExceptionsFilter(ProductType.Logs),
       }),
     ).rejects.toThrow(
-      "An attribute filter needs a table with a required attributes map, and MonitorLogV3 has none.",
+      "An attribute filter needs a table with a required attributes map, and MonitorLogV4 has none.",
     );
     expect(captured.query).toBeNull();
   });
