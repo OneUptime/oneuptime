@@ -490,6 +490,8 @@ describe.each(PAGES)("%s overview layout", (_name: string, page: EventPage) => {
       'name="Affected Resources"',
       page.affectedResourcesElement,
       'name: "Telemetry & AI"',
+      // The header's own read of the AI status, then the AI card (#12512).
+      "<InvestigationHeaderReader",
       "<InvestigationPanel",
       // The logs, traces or exceptions card (a metrics one comes just before).
       "<TelemetrySnapshotPanel",
@@ -510,13 +512,17 @@ describe.each(PAGES)("%s overview layout", (_name: string, page: EventPage) => {
   });
 
   /*
-   * #12429: the hidden tabs' cards that only their reader needs wait for
-   * their tab; the AI investigation, which the header's status comes from,
-   * mounts with the page.
+   * #12429, #12512: the hidden tabs' cards that only their reader needs wait
+   * for their tab - the AI card too. The header's own read of the AI
+   * status, which the header shows on every tab, mounts with the page.
    */
-  test("the telemetry, the monitor's summary and the runbooks wait for their tab; the AI investigation does not", () => {
+  test("the AI card, the telemetry, the monitor's summary and the runbooks wait for their tab; the header's read of the AI status does not", () => {
     const view: string = page.view;
     const telemetryTab: number = indexOfOrFail(view, 'name: "Telemetry & AI"');
+    const headerReader: number = indexOfOrFail(
+      view,
+      "<InvestigationHeaderReader",
+    );
     const investigation: number = indexOfOrFail(view, "<InvestigationPanel");
     const waits: number = view.indexOf("<MountWhenTabOpened>", telemetryTab);
     const runbooksTab: number = indexOfOrFail(view, 'name: "Runbooks"');
@@ -524,7 +530,23 @@ describe.each(PAGES)("%s overview layout", (_name: string, page: EventPage) => {
     const summary: number = indexOfOrFail(view, "<MonitorSummarySnapshotCard");
     const waitsUntil: number = view.indexOf("</MountWhenTabOpened>", waits);
 
-    expect(waits).toBeGreaterThan(investigation);
+    expect(headerReader).toBeGreaterThan(telemetryTab);
+    expect(waits).toBeGreaterThan(headerReader);
+    // The AI card is the first to wait.
+    expect(investigation).toBeGreaterThan(waits);
+    expect(investigation).toBeLessThan(waitsUntil);
+    expect(
+      view.slice(waits + "<MountWhenTabOpened>".length, investigation).trim(),
+    ).toBe("");
+    // Handed the header's callbacks, as the reader is.
+    for (const callback of [
+      "onStatusChange={onAIInvestigationStatusChange}",
+      "onReportSummaryChange={onAIInvestigationReportSummaryChange}",
+      "onVerdictChange={onAIInvestigationVerdictChange}",
+      "onAnalysisAvailable={refreshFeedAfterAnalysisAvailable}",
+    ]) {
+      expect(countOccurrences(tight(view), tight(callback))).toBe(2);
+    }
     expect(waits).toBeLessThan(
       indexOfOrFail(view, "<EventMetricInvestigationPanel"),
     );
