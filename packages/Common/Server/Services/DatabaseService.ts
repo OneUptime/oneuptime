@@ -52,7 +52,10 @@ import RelatedRecordReach, {
 } from "../Types/Database/Permissions/RelatedRecordReach";
 import SortValidator from "../Types/Database/Permissions/SortValidator";
 import RuleOwningTeams from "../Utils/Rules/RuleOwningTeams";
-import RuleSetCache, { RULE_SET_MODELS } from "../Utils/Rules/RuleSetCache";
+import RuleSetCache, {
+  RULE_SET_MODELS,
+  RulesChangedByDelete,
+} from "../Utils/Rules/RuleSetCache";
 import RuleEmptiedLimits, {
   EmptiedLimitsOfDelete,
 } from "../Utils/Rules/RuleEmptiedLimits";
@@ -2104,6 +2107,28 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
     await RuleEmptiedLimits.afterDelete(emptiedLimits);
 
     return deleted;
+  }
+
+  /*
+   * Whose rules the DELETE of `items` (read with their project) changes:
+   * read while the rules' lists and columns still name them, so the delete
+   * starts a new generation of those projects' rules alone, not of every
+   * project's (RuleSetCache.beforeDelete, #12188). Null for a table no rule
+   * names. Never throws.
+   */
+  private async readRulesChangedByDelete(
+    items: Array<TBaseModel>,
+  ): Promise<RulesChangedByDelete | null> {
+    return await RuleSetCache.beforeDelete({
+      tableName: this.model.tableName,
+      rows: items,
+      query: async (
+        sql: string,
+        parameters: Array<unknown>,
+      ): Promise<unknown> => {
+        return await this.getRepository().manager.query(sql, parameters);
+      },
+    });
   }
 
   /*
@@ -11087,6 +11112,8 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
 
     // The rows the delete removes, once read (see RuleSetCache below).
     let rowsOfDelete: Array<TBaseModel> = [];
+    // Whose rules the DELETE changes, read before it (see RuleSetCache below).
+    let rulesChangedByDelete: RulesChangedByDelete | null = null;
 
     // A hook's read of the rows it removes reads rows deleted before too.
     hardDeletes.add(deleteBy);
@@ -11237,6 +11264,9 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
           Set<string>
         > = await this.readAttachedFilesOfRowsDeleted(items);
 
+        // Whose rules the DELETE changes, while they still name the rows.
+        rulesChangedByDelete = await this.readRulesChangedByDelete(items);
+
         /*
          * The DELETE itself, committed on its own - a rule limited to these
          * rows alone switched off first, a retention purge included. See
@@ -11329,12 +11359,14 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
     } finally {
       /*
        * A rule deleted, or a record a rule names (the database takes it out
-       * of the rule's lists): every process reads the rules again
-       * (RuleSetCache) - last, and also when the delete failed part way.
+       * of the rule's lists): every process reads those projects' rules
+       * again (RuleSetCache) - last, and also when the delete failed part
+       * way.
        */
       await RuleSetCache.afterDelete({
         tableName: this.model.tableName,
         rows: rowsOfDelete,
+        changed: rulesChangedByDelete,
       });
 
       // Marked again once it is done, in its rows' projects too.
@@ -11656,6 +11688,8 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
 
     // The rows the delete removes, once read (see RuleSetCache below).
     let rowsOfDelete: Array<TBaseModel> = [];
+    // Whose rules the DELETE changes, read before it (see RuleSetCache below).
+    let rulesChangedByDelete: RulesChangedByDelete | null = null;
 
     try {
       this.setTelemetryContextFromProps(deleteBy.props);
@@ -11809,6 +11843,9 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
           string,
           Set<string>
         > = await this.readAttachedFilesOfRowsDeleted(items);
+
+        // Whose rules the DELETE changes, while they still name the rows.
+        rulesChangedByDelete = await this.readRulesChangedByDelete(items);
 
         /*
          * The DELETE itself, committed on its own - a rule limited to these
@@ -11965,10 +12002,11 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
       );
       throw this.getException(error as Exception);
     } finally {
-      // As in hardDeleteBy: every process reads the rules again (RuleSetCache).
+      // As in hardDeleteBy: every process reads those rules again (RuleSetCache).
       await RuleSetCache.afterDelete({
         tableName: this.model.tableName,
         rows: rowsOfDelete,
+        changed: rulesChangedByDelete,
       });
 
       // Marked again once it is done, in its rows' projects too.
