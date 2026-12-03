@@ -71308,5 +71308,9 @@
   "Hide comments": "Skjul kommentarer",
   "Show comments": "Vis kommentarer",
   "Bold (text formatting)": "Fed",
-  "Only this check's summary is kept, as checks are kept in full for a limited time.": "Kun resuméet af dette tjek er gemt, da tjek kun gemmes i deres helhed i en begrænset periode."
+  "Only this check's summary is kept, as checks are kept in full for a limited time.": "Kun resuméet af dette tjek er gemt, da tjek kun gemmes i deres helhed i en begrænset periode.",
+  "Azure accepted the app registration, but it may not read the subscription's Azure OpenAI or Foundry resources.": "Azure godtog app-registreringen, men den må ikke læse abonnementets Azure OpenAI- eller Foundry-ressourcer.",
+  "No usage in this time range from the accounts that could be read.": "Intet forbrug i dette tidsrum fra de konti, der kunne læses.",
+  "{{names}} could not be read, so their usage may be missing here.": "{{names}} kunne ikke læses, så deres forbrug mangler måske her.",
+  "{{names}} could not be read, so their usage may be missing here._one": "{{names}} kunne ikke læses, så dens forbrug mangler måske her."
 }

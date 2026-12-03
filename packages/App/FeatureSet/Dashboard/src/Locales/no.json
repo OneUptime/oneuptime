@@ -71308,5 +71308,9 @@
   "Hide comments": "Skjul kommentarer",
   "Show comments": "Vis kommentarer",
   "Bold (text formatting)": "Fet",
-  "Only this check's summary is kept, as checks are kept in full for a limited time.": "Bare sammendraget av denne kontrollen er lagret, siden kontroller bare lagres i sin helhet en begrenset tid."
+  "Only this check's summary is kept, as checks are kept in full for a limited time.": "Bare sammendraget av denne kontrollen er lagret, siden kontroller bare lagres i sin helhet en begrenset tid.",
+  "Azure accepted the app registration, but it may not read the subscription's Azure OpenAI or Foundry resources.": "Azure godtok app-registreringen, men den har ikke tilgang til å lese abonnementets Azure OpenAI- eller Foundry-ressurser.",
+  "No usage in this time range from the accounts that could be read.": "Ingen bruk i denne perioden fra kontoene som kunne leses.",
+  "{{names}} could not be read, so their usage may be missing here.": "{{names}} kunne ikke leses, så bruken deres kan mangle her.",
+  "{{names}} could not be read, so their usage may be missing here._one": "{{names}} kunne ikke leses, så bruken kan mangle her."
 }

@@ -71308,5 +71308,9 @@
   "Hide comments": "隱藏評論",
   "Show comments": "顯示評論",
   "Bold (text formatting)": "粗體",
-  "Only this check's summary is kept, as checks are kept in full for a limited time.": "檢查只在有限時間內完整保存，因此此檢查僅保存了摘要。"
+  "Only this check's summary is kept, as checks are kept in full for a limited time.": "檢查只在有限時間內完整保存，因此此檢查僅保存了摘要。",
+  "Azure accepted the app registration, but it may not read the subscription's Azure OpenAI or Foundry resources.": "Azure 接受了該應用程式註冊，但它無權讀取訂用帳戶中的 Azure OpenAI 或 Foundry 資源。",
+  "No usage in this time range from the accounts that could be read.": "此時間範圍內，能夠讀取的帳戶沒有使用量。",
+  "{{names}} could not be read, so their usage may be missing here.": "無法讀取 {{names}}，因此此處可能缺少其使用量。",
+  "{{names}} could not be read, so their usage may be missing here._one": "無法讀取 {{names}}，因此此處可能缺少其使用量。"
 }

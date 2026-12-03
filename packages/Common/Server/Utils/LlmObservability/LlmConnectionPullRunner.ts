@@ -325,6 +325,61 @@ export default class LlmConnectionPullRunner {
     };
   }
 
+  /*
+   * What a failed read keeps of the result before it: what the account's
+   * reads have covered (the newest day with usage, the first day read) and
+   * its people's counts. A failed read reads nothing, so it changes none of
+   * them. Dropped, the next read that worked started them again from its
+   * own few days, and an account read for a month said "No usage since"
+   * the day before yesterday (#12551).
+   */
+  public static getKeptAfterFailure(
+    previous: JSONObject | undefined | null,
+  ): JSONObject {
+    const kept: JSONObject = {};
+
+    if (!previous || typeof previous !== "object") {
+      return kept;
+    }
+
+    for (const key of ["newestUsageDay", "readSince"]) {
+      const value: unknown = previous[key];
+
+      if (typeof value === "string" && Number.isFinite(Date.parse(value))) {
+        kept[key] = value;
+      }
+    }
+
+    for (const key of ["members", "activeMembers"]) {
+      const value: unknown = previous[key];
+
+      if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
+        kept[key] = value;
+      }
+    }
+
+    return kept;
+  }
+
+  /*
+   * Whether a connection's reads start over: its last read found no
+   * resource to read (an Azure subscription whose resources the app
+   * registration may not read). Releases before #12551 took that read for
+   * a quiet account and moved the reads on past days nobody read. A read
+   * that finds no resource fails now, so only those releases stored one:
+   * started over, the first read that finds the resources brings in the
+   * account's first window (its last 30 days), as a new connection's does.
+   */
+  public static readsStartOver(
+    previous: JSONObject | undefined | null,
+  ): boolean {
+    return (
+      typeof previous === "object" &&
+      previous !== null &&
+      previous["resources"] === 0
+    );
+  }
+
   public static getUsageMembers(data: {
     previous: JSONObject | undefined | null;
     fetched: LlmUsageFetchResult;
@@ -483,6 +538,17 @@ export default class LlmConnectionPullRunner {
 
     let settings: LlmConnectionSettings | null = null;
 
+    /*
+     * Reads that start over (readsStartOver) read as a new connection's
+     * first: from no cursor, with nothing kept of what the reads covered.
+     */
+    const startsOver: boolean = LlmConnectionPullRunner.readsStartOver(
+      connection.lastPullResult,
+    );
+    const previous: JSONObject | undefined = startsOver
+      ? undefined
+      : connection.lastPullResult;
+
     try {
       const service: { serviceId: ObjectID; serviceName: string } =
         await LlmObservabilityConnectionService.ensureTelemetryService(
@@ -501,7 +567,9 @@ export default class LlmConnectionPullRunner {
         dependencies.transport ||
         DataSourceHttpFetch.fetch.bind(DataSourceHttpFetch);
       const state: LlmConnectionPullState =
-        LlmConnectionPullRunner.readPullState(connection.pullState);
+        LlmConnectionPullRunner.readPullState(
+          startsOver ? undefined : connection.pullState,
+        );
 
       let outcome: LlmConnectionPullOutcome;
       let nextState: LlmConnectionPullState;
@@ -579,7 +647,7 @@ export default class LlmConnectionPullRunner {
 
         const coverage: LlmUsageCoverage =
           LlmConnectionPullRunner.getUsageCoverage({
-            previous: connection.lastPullResult,
+            previous,
             window: covered,
             records: fetched.records,
           });
@@ -605,7 +673,7 @@ export default class LlmConnectionPullRunner {
 
         const people: LlmUsageMembers = LlmConnectionPullRunner.getUsageMembers(
           {
-            previous: connection.lastPullResult,
+            previous,
             fetched,
           },
         );
@@ -724,6 +792,7 @@ export default class LlmConnectionPullRunner {
       });
 
       const result: JSONObject = {
+        ...LlmConnectionPullRunner.getKeptAfterFailure(previous),
         status: "failed",
         failureKind: failure.kind,
         durationMs: Date.now() - startedAt,
@@ -734,6 +803,11 @@ export default class LlmConnectionPullRunner {
         lastPulledAt: now,
         lastError: failure.message,
         lastPullResult: result,
+        /*
+         * A failed read leaves the cursor where it was - unless the reads
+         * start over, which the next read must then do too.
+         */
+        ...(startsOver ? { pullState: null } : {}),
         nextPullAt: LlmConnectionPullRunner.nextPullAt({
           now,
           intervalInMinutes: definition.pullIntervalInMinutes,
@@ -831,7 +905,8 @@ export default class LlmConnectionPullRunner {
       lastSuccessfulPullAt?: Date | undefined;
       lastError?: string | null | undefined;
       lastPullResult?: JSONObject | undefined;
-      pullState?: JSONObject | undefined;
+      // null: no cursor, so the next read is a first read.
+      pullState?: JSONObject | null | undefined;
       nextPullAt?: Date | undefined;
     },
   ): Promise<void> {

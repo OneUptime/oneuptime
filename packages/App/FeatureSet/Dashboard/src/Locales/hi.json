@@ -71308,5 +71308,9 @@
   "Hide comments": "टिप्पणियाँ छिपाएँ",
   "Show comments": "टिप्पणियाँ दिखाएँ",
   "Bold (text formatting)": "बोल्ड",
-  "Only this check's summary is kept, as checks are kept in full for a limited time.": "जाँचें केवल सीमित समय तक पूरी रखी जाती हैं, इसलिए इस जाँच का केवल सारांश रखा गया है।"
+  "Only this check's summary is kept, as checks are kept in full for a limited time.": "जाँचें केवल सीमित समय तक पूरी रखी जाती हैं, इसलिए इस जाँच का केवल सारांश रखा गया है।",
+  "Azure accepted the app registration, but it may not read the subscription's Azure OpenAI or Foundry resources.": "Azure ने ऐप रजिस्ट्रेशन स्वीकार कर लिया, लेकिन इसे सब्सक्रिप्शन के Azure OpenAI या Foundry रिसोर्स पढ़ने की अनुमति नहीं है।",
+  "No usage in this time range from the accounts that could be read.": "इस समय सीमा में उन खातों का कोई उपयोग नहीं है जिन्हें पढ़ा जा सका।",
+  "{{names}} could not be read, so their usage may be missing here.": "{{names}} को पढ़ा नहीं जा सका, इसलिए उनका उपयोग शायद यहाँ नहीं दिख रहा है।",
+  "{{names}} could not be read, so their usage may be missing here._one": "{{names}} को पढ़ा नहीं जा सका, इसलिए इसका उपयोग शायद यहाँ नहीं दिख रहा है।"
 }
