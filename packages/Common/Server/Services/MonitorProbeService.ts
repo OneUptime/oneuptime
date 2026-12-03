@@ -1396,6 +1396,101 @@ export class Service extends ProjectReferencesService<MonitorProbe> {
   }
 
   /*
+   * For each probe, how many monitor probes the claim would hand it
+   * (getProbeableSql) and how many of them were due at or before
+   * `lateBefore`: what OneUptime Health > Capacity reads to say a global
+   * probe is falling behind its monitors (Types/InstanceCapacity), every
+   * five minutes and on each look at the page.
+   *
+   * One pass of the probe's range of the (probeId, isEnabled, nextPingAt)
+   * index a probe, both counts at once; the monitors' half of the rule is
+   * read from the Monitor model's partial index, as the pending count's
+   * is. PROBES_PER_LATE_CHECK_READ probes a statement.
+   */
+  public async countMonitorProbesLate(data: {
+    probeIds: Array<ObjectID>;
+    lateBefore: Date;
+  }): Promise<Map<string, { monitors: number; late: number }>> {
+    const counts: Map<string, { monitors: number; late: number }> = new Map<
+      string,
+      { monitors: number; late: number }
+    >();
+    const probeIds: Array<string> = Array.from(
+      new Set(
+        data.probeIds
+          .map((id: ObjectID): string => {
+            return id.toString();
+          })
+          .filter((id: string): boolean => {
+            return ObjectID.isValidUUID(id);
+          }),
+      ),
+    );
+
+    for (
+      let start: number = 0;
+      start < probeIds.length;
+      start += PROBES_PER_LATE_CHECK_READ
+    ) {
+      const chunk: Array<string> = probeIds.slice(
+        start,
+        start + PROBES_PER_LATE_CHECK_READ,
+      );
+
+      const rows: unknown = await this.getRepository().manager.query(
+        `
+          SELECT pr."probeId"::text AS "probeId",
+            c."monitors",
+            c."late"
+          FROM unnest($1::uuid[]) AS pr("probeId")
+          CROSS JOIN LATERAL (
+            SELECT COUNT(*)::int AS "monitors",
+              (COUNT(*) FILTER (WHERE mp."nextPingAt" <= $2))::int AS "late"
+            FROM "MonitorProbe" mp
+            INNER JOIN "Monitor" m ON mp."monitorId" = m."_id"
+            INNER JOIN "Project" p ON mp."projectId" = p."_id"
+            WHERE mp."probeId" = pr."probeId"
+              AND mp."isEnabled" = true
+              AND ${Service.getProbeableSql("$3")}
+          ) AS c
+        `,
+        [
+          chunk,
+          data.lateBefore,
+          SubscriptionStatusUtil.getActiveSubscriptionStatuses(),
+        ],
+      );
+
+      for (const row of Array.isArray(rows) ? rows : []) {
+        const probeRow: {
+          probeId?: string;
+          monitors?: number | string | null;
+          late?: number | string | null;
+        } = row as {
+          probeId?: string;
+          monitors?: number | string | null;
+          late?: number | string | null;
+        };
+
+        if (probeRow.probeId) {
+          counts.set(probeRow.probeId, {
+            monitors: Number(probeRow.monitors) || 0,
+            late: Number(probeRow.late) || 0,
+          });
+        }
+      }
+    }
+
+    for (const probeId of probeIds) {
+      if (!counts.has(probeId)) {
+        counts.set(probeId, { monitors: 0, late: 0 });
+      }
+    }
+
+    return counts;
+  }
+
+  /*
    * Makes every probe of these monitors due now, unless it is due already.
    * For a monitor that may be probed again - turned back on, unarchived,
    * out of its maintenance window, its manual incident resolved - whose

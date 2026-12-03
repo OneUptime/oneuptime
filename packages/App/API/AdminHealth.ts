@@ -49,6 +49,8 @@ import Probe, {
   ProbeConnectionStatus,
 } from "Common/Models/DatabaseModels/Probe";
 import DataMigrationsList from "../FeatureSet/Workers/DataMigrations/Index";
+import { getInstanceCapacityAnswer } from "../FeatureSet/Workers/Jobs/InstanceHealth/InstanceCapacityNotification";
+import { InstanceCapacityAnswer } from "Common/Types/InstanceCapacity/InstanceCapacity";
 import MasterAdminAuthorization from "Common/Server/Middleware/MasterAdminAuthorization";
 import Express, {
   ExpressRequest,
@@ -871,9 +873,10 @@ async function getSupportBundleLicense(): Promise<JSONObject | null> {
  * Editions
  *
  * The routes below that do real work answer on every edition:
- * /clickhouse-capacity and /instance-health-logs (ClickHouse capacity alerts
- * and automatic pruning are Community features, and the instance log is their
- * audit trail), /migrations and /support-bundle.
+ * /clickhouse-capacity, /capacity and /instance-health-logs (ClickHouse
+ * capacity alerts, automatic pruning and the capacity checks are Community
+ * features, and the instance log is their audit trail), /migrations and
+ * /support-bundle.
  *
  * The live OneUptime Health dashboards and the query console are part of the
  * OneUptime Enterprise Edition and live in the enterprise module
@@ -902,6 +905,41 @@ router.get(
         req,
         res,
         await getClickhouseStats(),
+      );
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+/*
+ * What this server is about to run out of (Common/Types/InstanceCapacity):
+ * Valkey memory, the background jobs, PostgreSQL connections and the global
+ * probes, each against its limit, with the setting that gives it more room -
+ * evaluated now, with the hysteresis the Workers' capacity job emails the
+ * master admins by, so OneUptime Health > Capacity and the email agree.
+ * Every edition: a server running out of room stops whatever it runs.
+ *
+ * A master admin's session only, as /visitor-addresses: the routes the
+ * master API key opens are each documented in the API reference
+ * (APIReference/Service/MasterAdminApis), and the page is this route's
+ * reader.
+ */
+router.get(
+  "/capacity",
+  MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+  async (
+    req: ExpressRequest,
+    res: ExpressResponse,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const answer: InstanceCapacityAnswer = await getInstanceCapacityAnswer();
+
+      return Response.sendJsonObjectResponse(
+        req,
+        res,
+        JSON.parse(JSON.stringify(answer)) as JSONObject,
       );
     } catch (err) {
       return next(err);

@@ -364,11 +364,15 @@ import "./Jobs/SecurityAutomaticResponse/DecideAutomaticResponse";
 import "./Jobs/SecurityAutomaticResponse/AutomaticResponseSweeps";
 
 /*
- * Instance capacity management (Community Edition). The Postgres and Redis
- * health evaluations are Enterprise jobs: the enterprise module registers them
- * through EnterpriseLoader.registerWorkerJobs() in init() below.
+ * Instance capacity management (Community Edition): ClickHouse's disks, and
+ * what else the server is about to run out of - Valkey memory, background
+ * jobs, PostgreSQL connections and the global probes (OneUptime Health >
+ * Capacity). The Postgres and Redis health evaluations are Enterprise jobs:
+ * the enterprise module registers them through
+ * EnterpriseLoader.registerWorkerJobs() in init() below.
  */
 import "./Jobs/InstanceHealth/EvaluateClickhouseCapacity";
+import "./Jobs/InstanceHealth/EvaluateInstanceCapacity";
 
 // Derived / recording-rule metrics.
 import "./Jobs/Metrics/ComputeRecordingRules";

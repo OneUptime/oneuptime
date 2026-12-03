@@ -22,6 +22,15 @@ const HealthSideMenu: () => JSX.Element = (): ReactElement => {
         />
         <SideMenuItem
           link={{
+            title: "Capacity",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.HEALTH_CAPACITY] as Route,
+            ),
+          }}
+          icon={IconProp.ChartPie}
+        />
+        <SideMenuItem
+          link={{
             title: "Background Queues",
             to: RouteUtil.populateRouteParams(
               RouteMap[PageMap.HEALTH_QUEUES] as Route,

@@ -21,6 +21,16 @@ export enum InstanceHealthLogEventType {
   PostgresConnectionSaturationNotification = "PostgresConnectionSaturationNotification",
   PostgresWraparoundNotification = "PostgresWraparoundNotification",
   PostgresReplicationSlotNotification = "PostgresReplicationSlotNotification",
+  /*
+   * What this server is about to run out of, on every edition
+   * (Types/InstanceCapacity, Workers' EvaluateInstanceCapacity): always on,
+   * nothing to configure. The column is a varchar, so a new kind needs no
+   * migration.
+   */
+  ValkeyCapacityNotification = "ValkeyCapacityNotification",
+  QueueBacklogNotification = "QueueBacklogNotification",
+  PostgresConnectionCapacityNotification = "PostgresConnectionCapacityNotification",
+  ProbeBacklogNotification = "ProbeBacklogNotification",
 }
 
 export enum InstanceHealthLogStatus {
