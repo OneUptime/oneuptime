@@ -118,6 +118,13 @@ const CATALOG: Array<Instrument> = [
     unit: "ms",
   },
   {
+    getter: "getProbeCertificateRevocationCacheCounter",
+    factory: "getCounter",
+    kind: "counter",
+    name: "probe.certificate_revocation.cache.lookup.count",
+    unit: "1",
+  },
+  {
     getter: "getNotificationCounter",
     factory: "getCounter",
     kind: "counter",
@@ -1256,5 +1263,76 @@ describe("the daily metered usage report's pass", () => {
     options.callback(result);
 
     expect(observed).toEqual([1234, 0]);
+  });
+});
+
+describe("the probe's certificate revocation caches", () => {
+  /*
+   * How full the probe's CRL cache is (#12306): how many CRLs it keeps and
+   * the memory they take, which PROBE_CRL_CACHE_MAX_MB bounds.
+   */
+  test("its CRL cache gauges are registered once, and observe what the probe keeps now", async () => {
+    const { Telemetry, AppMetrics } = await loadFresh();
+
+    const register: (read: () => { entries: number; bytes: number }) => void = (
+      AppMetrics as unknown as {
+        registerProbeCrlCacheGauges: (
+          read: () => { entries: number; bytes: number },
+        ) => void;
+      }
+    ).registerProbeCrlCacheGauges.bind(AppMetrics);
+    const getObservableGauge: jest.Mock = (
+      Telemetry as unknown as { getObservableGauge: jest.Mock }
+    ).getObservableGauge;
+
+    getObservableGauge.mockClear();
+
+    let kept: { entries: number; bytes: number } = { entries: 0, bytes: 0 };
+    const read: () => { entries: number; bytes: number } = (): {
+      entries: number;
+      bytes: number;
+    } => {
+      return kept;
+    };
+
+    register(read);
+    register(read);
+
+    expect(getObservableGauge).toHaveBeenCalledTimes(2);
+
+    const gauges: Array<{
+      name: string;
+      unit: string;
+      callback: (result: { observe: (value: number) => void }) => void;
+    }> = getObservableGauge.mock.calls.map((call: Array<unknown>) => {
+      return call[0] as {
+        name: string;
+        unit: string;
+        callback: (result: { observe: (value: number) => void }) => void;
+      };
+    });
+
+    expect(
+      gauges.map((gauge: { name: string; unit: string }): Array<string> => {
+        return [gauge.name, gauge.unit];
+      }),
+    ).toEqual([
+      ["probe.certificate_revocation.crl_cache.size", "1"],
+      ["probe.certificate_revocation.crl_cache.bytes", "By"],
+    ]);
+
+    kept = { entries: 300, bytes: 55 * 1024 * 1024 };
+
+    const observed: Array<number> = [];
+
+    for (const gauge of gauges) {
+      gauge.callback({
+        observe: (value: number): void => {
+          observed.push(value);
+        },
+      });
+    }
+
+    expect(observed).toEqual([300, 55 * 1024 * 1024]);
   });
 });

@@ -353,6 +353,7 @@ Docker Engine 27 及更新版本會為該網路選擇一個 IPv6 子網路，並
 | `PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | Custom Code 監測器指令碼的逾時時間，單位為毫秒。 |
 | `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS` | `false` | 設為 `true` 後，此探測器上的 Website、API、外部狀態頁面 和 Custom Code 監測器可以連到私有位址。請參閱 [私有網路存取](/docs/self-hosted/private-network-access)。 |
 | `PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED` | `true` | 此探測器上的 SSL 憑證、Website 和 API 監測器會像瀏覽器一樣，詢問憑證的簽發者是否已撤銷該憑證。設為 `false` 可停止詢問，例如在無法存取網際網路的探測器上。探測器無法連到的簽發者永遠不會被當作撤銷：對於每個無法連到的回應程式，探測器大約每 5 分鐘會等待幾秒。請參閱 [SSL 憑證監控](/docs/monitor/ssl-certificate-monitor)。 |
+| `PROBE_CRL_CACHE_MAX_MB` | `64` | 此探測器保存憑證撤銷清單（CRL）所用的記憶體，單位為 MB，最小值為 1。每個 CRL 會保存到其簽發者的下一次更新，最長 1 小時，之後只有在它有變更時才會重新下載。如果你的監測器使用的 CRL 放不下，探測器會提前重新下載其中一些，並且每小時最多記錄一次警告日誌。 |
 | `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` | `25` | 探測器同時輪詢的網路裝置數量。輪詢裝置很多的探測器可以調高它。 |
 | `PROBE_MAX_CONCURRENT_TRACEROUTES` | `8` | 探測器在網路監測器檢查失敗後同時執行路由追蹤的最大數量，範圍為 1 到 64。 |
 

@@ -353,6 +353,7 @@ Docker Engine 27 以降は、ネットワーク用の IPv6 サブネットを選
 | `PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | Custom Code モニターのスクリプトのタイムアウト (ミリ秒)。 |
 | `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS` | `false` | `true` にすると、このプローブの Website、API、外部ステータスページ、Custom Code のモニターがプライベートアドレスに届けるようになります。 [プライベートネットワークへのアクセス](/docs/self-hosted/private-network-access) を参照してください。 |
 | `PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED` | `true` | このプローブの SSL 証明書、Website、API のモニターは、ブラウザーと同じように、証明書の発行者にその証明書を失効させたかどうかを問い合わせます。`false` にすると問い合わせをやめます。インターネットにアクセスできないプローブなどで使います。プローブが到達できない発行者が失効と見なされることはありません。プローブは到達できないレスポンダーごとに数秒待ちますが、それはおよそ 5 分に 1 回です。[SSL 証明書モニター](/docs/monitor/ssl-certificate-monitor) を参照してください。 |
+| `PROBE_CRL_CACHE_MAX_MB` | `64` | このプローブが証明書失効リスト（CRL）を保持するメモリ（メガバイト）。最小値は 1。各 CRL は発行者の次回更新まで（最長 1 時間）保持され、その後は変更されている場合にのみ再ダウンロードされます。モニターが使う CRL が収まらない場合、プローブは一部を期限前にダウンロードし、1 時間に 1 回まで警告をログに記録します。 |
 | `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` | `25` | プローブが同時にポーリングするネットワークデバイスの数。多くのデバイスをポーリングするプローブでは値を上げてください。 |
 | `PROBE_MAX_CONCURRENT_TRACEROUTES` | `8` | ネットワークモニターのチェック失敗後にプローブが同時に実行するトレースルートの最大数、1 から 64 まで。 |
 

@@ -40,6 +40,7 @@ jest.mock("Common/Server/Utils/Logger", () => {
 import { SpyInstance } from "jest-mock";
 import CertificateRevocationChecker from "../../../../Utils/Monitors/CertificateRevocation/CertificateRevocationChecker";
 import RevocationHttpClient, {
+  RevocationDownload,
   RevocationFetchError,
   RevocationFetchOptions,
 } from "../../../../Utils/Monitors/CertificateRevocation/RevocationHttpClient";
@@ -168,8 +169,9 @@ async function startHttpsServer(data: {
 }
 
 let fetchSpy: SpyInstance<typeof RevocationHttpClient.fetch>;
+let downloadSpy: SpyInstance<typeof RevocationHttpClient.download>;
 
-// The issuer's responder and CRL, reachable or not.
+// The issuer's responder (fetch) and CRL (download), reachable or not.
 function issuerServices(reachable: boolean): void {
   fetchSpy.mockImplementation(
     async (options: RevocationFetchOptions): Promise<Buffer> => {
@@ -183,8 +185,19 @@ function issuerServices(reachable: boolean): void {
         return pki.answerOcspRequest(options.body as Buffer);
       }
 
+      throw new Error(`Unexpected URL ${options.url}`);
+    },
+  );
+  downloadSpy.mockImplementation(
+    async (options: RevocationFetchOptions): Promise<RevocationDownload> => {
+      if (!reachable) {
+        throw new RevocationFetchError(
+          "could not be reached (Cannot Find Host.)",
+        );
+      }
+
       if (options.url === CRL_URL) {
-        return pki.crlDer;
+        return { isUnchanged: false, body: pki.crlDer, validators: {} };
       }
 
       throw new Error(`Unexpected URL ${options.url}`);
@@ -240,6 +253,7 @@ beforeEach(() => {
     });
 
   fetchSpy = jest.spyOn(RevocationHttpClient, "fetch");
+  downloadSpy = jest.spyOn(RevocationHttpClient, "download");
   issuerServices(true);
 });
 
@@ -286,6 +300,7 @@ describe("Website monitor", () => {
     expect(response.requestFailedDetails?.errorCode).toBe("CERT_REVOKED");
     // The stapled answer was enough: nobody else was asked.
     expect(fetchSpy).not.toHaveBeenCalled();
+    expect(downloadSpy).not.toHaveBeenCalled();
   });
 
   test("a revoked certificate with no staple fails the check, from the issuer's responder", async () => {
@@ -349,6 +364,7 @@ describe("Website monitor", () => {
 
     expect(response.isOnline).toBe(true);
     expect(fetchSpy).not.toHaveBeenCalled();
+    expect(downloadSpy).not.toHaveBeenCalled();
   });
 
   test("a probe with the check turned off does not check", async () => {
@@ -582,6 +598,7 @@ describe("SSL Certificate monitor", () => {
     expect(response.certificateValidationErrorCode).not.toBe("CERT_REVOKED");
     expect(response.revocationStatus).toBeUndefined();
     expect(fetchSpy).not.toHaveBeenCalled();
+    expect(downloadSpy).not.toHaveBeenCalled();
   });
 
   test("ping() treats a revoked certificate as a failed check and retries it", async () => {

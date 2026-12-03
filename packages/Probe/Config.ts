@@ -351,6 +351,23 @@ export const PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED: boolean =
   process.env["PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED"] !== "false";
 
 /*
+ * The memory, in megabytes, the certificate revocation check keeps CRLs in
+ * (#12306). Each is kept until its issuer's next update, an hour at most,
+ * and is then downloaded again only if it has changed. A CRL takes about 34
+ * bytes for each certificate it lists: Let's Encrypt CRLs of 3,343 and 7,527
+ * certificates (150 and 310 KB downloaded) take 115 and 257 KB, so the
+ * default keeps 260 to 580 of their sizes. A probe whose monitors use more downloads
+ * some of them before they are due, and logs a warning at most once an hour.
+ */
+export const PROBE_CRL_CACHE_MAX_MB: number = NumberUtil.parseNumberWithDefault(
+  {
+    value: process.env["PROBE_CRL_CACHE_MAX_MB"],
+    defaultValue: 64,
+    min: 1,
+  },
+);
+
+/*
  * Whether this process is a GLOBAL probe — one registered with the
  * server-issued REGISTER_PROBE_KEY rather than deployed by a customer inside
  * their own network.

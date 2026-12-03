@@ -281,6 +281,65 @@ export default class AppMetrics {
     });
   }
 
+  // -- Probe certificate revocation caches (#12306) ----------------------
+
+  private static probeCertificateRevocationCacheCounter: TelemetryCounter | null =
+    null;
+  private static probeCrlCacheGaugesRegistered: boolean = false;
+
+  /*
+   * How each lookup of the probe's certificate revocation caches went, by
+   * `cache` (ocsp, crl) and `result`: hit (answered from the cache), miss
+   * (asked the issuer), not_modified (a CRL past its time that its server
+   * said had not changed, kept without downloading it again) and joined
+   * (waited for a lookup already under way). CRL misses that keep pace
+   * with checks rather than with the CRLs the monitors use mean the CRLs do
+   * not fit in PROBE_CRL_CACHE_MAX_MB.
+   */
+  public static getProbeCertificateRevocationCacheCounter(): TelemetryCounter {
+    if (!this.probeCertificateRevocationCacheCounter) {
+      this.probeCertificateRevocationCacheCounter = Telemetry.getCounter({
+        name: "probe.certificate_revocation.cache.lookup.count",
+        description:
+          "Lookups of the probe's certificate revocation caches, partitioned by cache (ocsp, crl) and result (hit, miss, not_modified, joined).",
+        unit: "1",
+      });
+    }
+
+    return this.probeCertificateRevocationCacheCounter;
+  }
+
+  // The CRLs the probe keeps now, and the memory they take of PROBE_CRL_CACHE_MAX_MB.
+  public static registerProbeCrlCacheGauges(
+    read: () => { entries: number; bytes: number },
+  ): void {
+    if (this.probeCrlCacheGaugesRegistered || !Telemetry.isMetricsEnabled()) {
+      return;
+    }
+
+    this.probeCrlCacheGaugesRegistered = true;
+
+    Telemetry.getObservableGauge({
+      name: "probe.certificate_revocation.crl_cache.size",
+      description:
+        "Number of certificate revocation lists the probe keeps now, current or past their time.",
+      unit: "1",
+      callback: (result: TelemetryObservableResult): void => {
+        result.observe(read().entries);
+      },
+    });
+
+    Telemetry.getObservableGauge({
+      name: "probe.certificate_revocation.crl_cache.bytes",
+      description:
+        "Memory the certificate revocation lists the probe keeps now take, counted against PROBE_CRL_CACHE_MAX_MB.",
+      unit: "By",
+      callback: (result: TelemetryObservableResult): void => {
+        result.observe(read().bytes);
+      },
+    });
+  }
+
   // -- Notification delivery --------------------------------------------
 
   /*
