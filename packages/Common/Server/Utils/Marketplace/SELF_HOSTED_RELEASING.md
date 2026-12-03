@@ -1328,12 +1328,18 @@ hour on your cloud bill for each person with a OneUptime login. Status page
 subscribers are not billed. No license key: your marketplace subscription
 licenses the Enterprise features. Your cloud provider bills the cluster as
 usual. For annual pricing and volume discounts, ask us for a private offer:
-https://oneuptime.com/enterprise/demo.
+https://oneuptime.com/enterprise/demo
 
 OneUptime runs its own PostgreSQL, ClickHouse and Valkey in the cluster. It
 needs at least 3 nodes of 2 vCPUs and 8 GiB (4 vCPUs and 16 GiB recommended),
 a default StorageClass and load balancer support.
 ```
+
+No full stop straight after a link: AWS's listing put the one after
+`https://oneuptime.com/enterprise/demo` on a line of its own, and a link
+checker that keeps it gets a 404 (`/enterprise/demo.`). AWS's description is
+this copy with "your AWS bill", "AWS bills the cluster" and the EKS cluster
+spelled out.
 
 **Usage instructions (AWS delivery option):**
 
@@ -1876,6 +1882,7 @@ rejection, go-live and price change.
 | 2026-12-03 | AWS         | Case 00966062: the placeholder is no link; one of 18.0.0's commit links answers 502                 | AWS        |
 | 2026-12-03 | AWS         | 18.0.0's notes keep their words and link only the release (1ahd63p3of7zbjb4xfsd79tun)               | Agent      |
 | 2026-12-03 | AWS         | The workflow gives every version such notes: GitHub's commit pages answer 502 now and then          | Agent      |
+| 2026-12-03 | AWS         | No full stop after the description's demo link: /demo. is a 404 (91seydvyf4src3bcp7fbbumns)         | Agent      |
 
 ## Notes for agents driving the browser
 
