@@ -51,9 +51,11 @@ type HookCaller = {
 const service: HookCaller = DetectionRuleService as unknown as HookCaller;
 
 /*
- * An update that could stop a real-time rule from running so - a threshold
- * above 1, a distinct count field - reads the rows it writes to see whether
- * they run in real time (DetectionRuleServiceRealTime): here, a scheduled one.
+ * An update that names Run in Real Time or Enabled - as every save of the
+ * Edit form does - or carries YAML that could stop a real-time rule from
+ * running so, reads the rows it writes to see whether they run in real time
+ * (DetectionRuleServiceRealTime): here, a scheduled one. A threshold or a
+ * distinct count field alone reads none, since a real-time rule may count.
  */
 function givenScheduledRows(): void {
   const row: DetectionRule = new DetectionRule();
