@@ -1,0 +1,625 @@
+import Probe, {
+  ProbeConnectionStatus,
+} from "../../../../Models/DatabaseModels/Probe";
+import PostgresAppInstance from "../../../../Server/Infrastructure/PostgresDatabase";
+import Queue, { QueueName } from "../../../../Server/Infrastructure/Queue";
+import Redis from "../../../../Server/Infrastructure/Redis";
+import MonitorProbeService from "../../../../Server/Services/MonitorProbeService";
+import ProbeService from "../../../../Server/Services/ProbeService";
+import logger from "../../../../Server/Utils/Logger";
+import {
+  getWaitingSinceMs,
+  readGlobalProbeBacklog,
+  readInstanceCapacityFacts,
+  readOldestWaitingMs,
+  readPostgresConnections,
+  readQueueWaits,
+  readTelemetryWriterShedding,
+  readValkeyMemory,
+  WaitingJobsQueue,
+  withReadTimeout,
+} from "../../../../Server/Utils/InstanceHealth/InstanceCapacity";
+import {
+  INSTANCE_CAPACITY_QUEUES,
+  InstanceCapacityFacts,
+  InstanceCapacityQueueReading,
+  InstanceCapacityValkey,
+  InstanceCapacityValkeyReading,
+  PROBE_MONITOR_LATE_AFTER_MS,
+} from "../../../../Types/InstanceCapacity/InstanceCapacity";
+import ObjectID from "../../../../Types/ObjectID";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  jest,
+  test,
+} from "@jest/globals";
+import type { Mock, SpyInstance } from "jest-mock";
+
+/*
+ * What the capacity checks read (Server/Utils/InstanceHealth/
+ * InstanceCapacity): each reading cheap and bounded, and each one failing
+ * open - a datastore that does not answer is "could not be read", never an
+ * empty answer and never a thrown error.
+ */
+
+const NOW: number = Date.parse("2026-12-03T12:00:00.000Z");
+const MINUTE: number = 60 * 1000;
+
+type Hash = Record<string, string | null>;
+
+// HMGET as the fake Valkey answers it: a hash's fields, null where one is not.
+type HashFieldsRead = (
+  key: unknown,
+  ...fields: Array<unknown>
+) => Promise<Array<string | null>>;
+
+// A queue of BullMQ's shape: the ids at the ends of its sets, and job hashes.
+const fakeQueue: (data: {
+  ids: Array<Array<string>>;
+  hashes: Record<string, Hash>;
+}) => WaitingJobsQueue & {
+  getRanges: Mock<WaitingJobsQueue["getRanges"]>;
+  hmget: Mock<HashFieldsRead>;
+} = (data: {
+  ids: Array<Array<string>>;
+  hashes: Record<string, Hash>;
+}): WaitingJobsQueue & {
+  getRanges: Mock<WaitingJobsQueue["getRanges"]>;
+  hmget: Mock<HashFieldsRead>;
+} => {
+  let read: number = 0;
+  const hmget: Mock<HashFieldsRead> = jest.fn<HashFieldsRead>(
+    async (
+      key: unknown,
+      ...fields: Array<unknown>
+    ): Promise<Array<string | null>> => {
+      const hash: Hash = data.hashes[String(key)] || {};
+
+      return fields.map((field: unknown): string | null => {
+        return hash[String(field)] ?? null;
+      });
+    },
+  );
+
+  return {
+    getRanges: jest.fn<WaitingJobsQueue["getRanges"]>(
+      async (): Promise<Array<string>> => {
+        const ids: Array<string> =
+          data.ids[Math.min(read, data.ids.length - 1)] || [];
+        read++;
+        return ids;
+      },
+    ),
+    toKey: (type: string): string => {
+      return `bull:Test:${type}`;
+    },
+    client: Promise.resolve({ hmget: hmget as never }),
+    hmget,
+  };
+};
+
+beforeEach(() => {
+  // A read that fails says so in the log; the tests read what it returned.
+  jest.spyOn(logger, "warn").mockImplementation((): void => {});
+});
+
+afterEach(() => {
+  jest.restoreAllMocks();
+});
+
+describe("when a waiting job could first have run", () => {
+  test("from when it was added", () => {
+    expect(
+      getWaitingSinceMs({
+        timestamp: String(NOW - 5 * MINUTE),
+        opts: "{}",
+        processedOn: null,
+      }),
+    ).toBe(NOW - 5 * MINUTE);
+  });
+
+  test("a delayed job - a cron's next run - from when its delay ran out, read from its options", () => {
+    // BullMQ zeroes the hash's own delay once it moves the job to wait.
+    expect(
+      getWaitingSinceMs({
+        timestamp: String(NOW - 60 * MINUTE),
+        opts: JSON.stringify({ delay: 55 * MINUTE, attempts: 1 }),
+        processedOn: null,
+      }),
+    ).toBe(NOW - 5 * MINUTE);
+  });
+
+  test("a job back after a failed or stalled attempt, from that attempt at the earliest", () => {
+    expect(
+      getWaitingSinceMs({
+        timestamp: String(NOW - 30 * MINUTE),
+        opts: "{}",
+        processedOn: String(NOW - MINUTE),
+      }),
+    ).toBe(NOW - MINUTE);
+  });
+
+  test("a hash that is gone, or garbled options, is read as well as it can be", () => {
+    expect(
+      getWaitingSinceMs({ timestamp: null, opts: null, processedOn: null }),
+    ).toBeNull();
+    expect(
+      getWaitingSinceMs({ timestamp: "soon", opts: null, processedOn: null }),
+    ).toBeNull();
+    expect(
+      getWaitingSinceMs({
+        timestamp: String(NOW - MINUTE),
+        opts: "{not json",
+        processedOn: "never",
+      }),
+    ).toBe(NOW - MINUTE);
+    expect(
+      getWaitingSinceMs({
+        timestamp: String(NOW - MINUTE),
+        opts: JSON.stringify({ delay: -500 }),
+        processedOn: null,
+      }),
+    ).toBe(NOW - MINUTE);
+  });
+});
+
+describe("how long a queue's oldest job has waited", () => {
+  test("nothing waiting is 0", async () => {
+    const queue: ReturnType<typeof fakeQueue> = fakeQueue({
+      ids: [[]],
+      hashes: {},
+    });
+
+    expect(await readOldestWaitingMs(queue, NOW)).toBe(0);
+    expect(queue.hmget).not.toHaveBeenCalled();
+  });
+
+  test("reads the wait list's tail and the prioritized set's head, and only three fields of each job", async () => {
+    const queue: ReturnType<typeof fakeQueue> = fakeQueue({
+      ids: [["tail", "prioritized-head"]],
+      hashes: {
+        "bull:Test:tail": { timestamp: String(NOW - 3 * MINUTE), opts: "{}" },
+        "bull:Test:prioritized-head": {
+          timestamp: String(NOW - 12 * MINUTE),
+          opts: "{}",
+        },
+      },
+    });
+
+    expect(await readOldestWaitingMs(queue, NOW)).toBe(12 * MINUTE);
+    expect(queue.getRanges).toHaveBeenCalledWith(
+      ["waiting", "prioritized"],
+      0,
+      0,
+      true,
+    );
+
+    for (const call of queue.hmget.mock.calls) {
+      // Never the job's data: a telemetry job's is its whole batch.
+      expect(call.slice(1)).toEqual(["timestamp", "opts", "processedOn"]);
+    }
+  });
+
+  test("a job that left between the two reads is read again; twice, and the queue could not be read", async () => {
+    const recovered: ReturnType<typeof fakeQueue> = fakeQueue({
+      ids: [["gone"], ["next"]],
+      hashes: {
+        "bull:Test:next": { timestamp: String(NOW - 4 * MINUTE), opts: "{}" },
+      },
+    });
+
+    expect(await readOldestWaitingMs(recovered, NOW)).toBe(4 * MINUTE);
+
+    const busy: ReturnType<typeof fakeQueue> = fakeQueue({
+      ids: [["gone"], ["gone-too"]],
+      hashes: {},
+    });
+
+    expect(await readOldestWaitingMs(busy, NOW)).toBeNull();
+  });
+
+  test("a job from the future waited no time at all", async () => {
+    const queue: ReturnType<typeof fakeQueue> = fakeQueue({
+      ids: [["early"]],
+      hashes: {
+        "bull:Test:early": { timestamp: String(NOW + MINUTE), opts: "{}" },
+      },
+    });
+
+    expect(await readOldestWaitingMs(queue, NOW)).toBe(0);
+  });
+});
+
+describe("a read that does not answer", () => {
+  test("is given up on after its timeout", async () => {
+    await expect(
+      withReadTimeout(
+        "Valkey",
+        (): Promise<never> => {
+          return new Promise<never>(() => {
+            // Never answers.
+          });
+        },
+        20,
+      ),
+    ).rejects.toThrow("Valkey did not answer within 20\u00A0ms.");
+  });
+
+  test("answers as it answered, and its error as it failed", async () => {
+    await expect(
+      withReadTimeout("Valkey", async (): Promise<number> => {
+        return 42;
+      }),
+    ).resolves.toBe(42);
+    await expect(
+      withReadTimeout("Valkey", async (): Promise<number> => {
+        throw new Error("refused");
+      }),
+    ).rejects.toThrow("refused");
+  });
+});
+
+describe("the queues", () => {
+  const useQueues: (
+    queues: Partial<Record<string, WaitingJobsQueue | Error>>,
+  ) => SpyInstance<typeof Queue.getQueue> = (
+    queues: Partial<Record<string, WaitingJobsQueue | Error>>,
+  ): SpyInstance<typeof Queue.getQueue> => {
+    jest.spyOn(Redis, "isQueueValkeySeparate").mockReturnValue(false);
+    jest.spyOn(Redis, "isConnected").mockReturnValue(true);
+
+    return jest
+      .spyOn(Queue, "getQueue")
+      .mockImplementation((name: QueueName): never => {
+        const queue: WaitingJobsQueue | Error | undefined = queues[name];
+
+        if (queue instanceof Error) {
+          throw queue;
+        }
+
+        return (queue ||
+          fakeQueue({ ids: [[]], hashes: {} })) as unknown as never;
+      });
+  };
+
+  test("are the workers' queues, each a QueueName", () => {
+    for (const name of INSTANCE_CAPACITY_QUEUES) {
+      expect(Object.values(QueueName)).toContain(name);
+    }
+  });
+
+  test("each queue's oldest job, and a queue that fails is the only one not read", async () => {
+    const getQueue: SpyInstance<typeof Queue.getQueue> = useQueues({
+      [QueueName.Telemetry]: fakeQueue({
+        ids: [["t"]],
+        hashes: {
+          "bull:Test:t": { timestamp: String(NOW - 11 * MINUTE), opts: "{}" },
+        },
+      }),
+      [QueueName.Worker]: new Error("connection reset"),
+    });
+
+    const readings: Array<InstanceCapacityQueueReading> =
+      await readQueueWaits(NOW);
+
+    expect(readings).toEqual([
+      { queue: "Telemetry", oldestWaitingMs: 11 * MINUTE },
+      { queue: "MonitorIngest", oldestWaitingMs: 0 },
+      { queue: "Worker", oldestWaitingMs: null },
+      { queue: "WorkerCritical", oldestWaitingMs: 0 },
+      { queue: "WorkerNotifications", oldestWaitingMs: 0 },
+    ]);
+    expect(getQueue).toHaveBeenCalledTimes(INSTANCE_CAPACITY_QUEUES.length);
+  });
+
+  test("are not read at all while the queues' Valkey is away, so no read waits on its reconnect", async () => {
+    const getQueue: SpyInstance<typeof Queue.getQueue> = useQueues({});
+
+    jest.spyOn(Redis, "isConnected").mockReturnValue(false);
+
+    expect(
+      (await readQueueWaits(NOW)).map(
+        (reading: InstanceCapacityQueueReading) => {
+          return reading.oldestWaitingMs;
+        },
+      ),
+    ).toEqual([null, null, null, null, null]);
+    expect(getQueue).not.toHaveBeenCalled();
+  });
+
+  test("a separate queue Valkey must itself be ready", async () => {
+    const getQueue: SpyInstance<typeof Queue.getQueue> = useQueues({});
+
+    jest.spyOn(Redis, "isQueueValkeySeparate").mockReturnValue(true);
+    jest
+      .spyOn(Redis, "getBullMqClient")
+      .mockReturnValue({ status: "reconnecting" } as never);
+
+    expect(
+      (await readQueueWaits(NOW)).every(
+        (reading: InstanceCapacityQueueReading) => {
+          return reading.oldestWaitingMs === null;
+        },
+      ),
+    ).toBe(true);
+    expect(getQueue).not.toHaveBeenCalled();
+  });
+});
+
+const INFO: (used: number, max: number) => string = (
+  used: number,
+  max: number,
+): string => {
+  return [
+    "# Memory",
+    `used_memory:${used}`,
+    `maxmemory:${max}`,
+    "maxmemory_policy:noeviction",
+  ].join("\r\n");
+};
+
+describe("Valkey's memory", () => {
+  test("of its own Valkey", async () => {
+    jest.spyOn(Redis, "isConnected").mockReturnValue(true);
+    jest.spyOn(Redis, "isQueueValkeySeparate").mockReturnValue(false);
+    jest.spyOn(Redis, "getClient").mockReturnValue({
+      info: jest.fn(async () => {
+        return INFO(700, 1000);
+      }),
+      call: jest.fn(async () => {
+        return ["maxclients", "10000"];
+      }),
+    } as never);
+
+    expect(await readValkeyMemory()).toEqual([
+      {
+        instance: InstanceCapacityValkey.Valkey,
+        usedBytes: 700,
+        maxBytes: 1000,
+      },
+    ]);
+  });
+
+  test("and of the queues' Valkey when it is apart; one that does not answer is read as such", async () => {
+    jest.spyOn(Redis, "isConnected").mockReturnValue(true);
+    jest.spyOn(Redis, "isQueueValkeySeparate").mockReturnValue(true);
+    jest.spyOn(Redis, "getClient").mockReturnValue({
+      info: jest.fn(async () => {
+        throw new Error("LOADING");
+      }),
+      call: jest.fn(),
+    } as never);
+    jest.spyOn(Redis, "getBullMqClient").mockReturnValue({
+      status: "ready",
+      info: jest.fn(async () => {
+        return INFO(5, 0);
+      }),
+      call: jest.fn(async () => {
+        return ["maxclients", "10000"];
+      }),
+    } as never);
+
+    const readings: Array<InstanceCapacityValkeyReading> =
+      await readValkeyMemory();
+
+    expect(readings).toEqual([
+      {
+        instance: InstanceCapacityValkey.Valkey,
+        usedBytes: null,
+        maxBytes: null,
+      },
+      // No maxmemory: 0, which the check reads as a Valkey with no limit.
+      {
+        instance: InstanceCapacityValkey.QueueValkey,
+        usedBytes: 5,
+        maxBytes: 0,
+      },
+    ]);
+  });
+
+  test("a Valkey that is not connected is not asked", async () => {
+    jest.spyOn(Redis, "isConnected").mockReturnValue(false);
+    jest.spyOn(Redis, "isQueueValkeySeparate").mockReturnValue(false);
+
+    expect(await readValkeyMemory()).toEqual([
+      {
+        instance: InstanceCapacityValkey.Valkey,
+        usedBytes: null,
+        maxBytes: null,
+      },
+    ]);
+  });
+});
+
+describe("PostgreSQL's connections", () => {
+  // The data source's query: one statement, answered with its rows.
+  type Query = (sql: string) => Promise<unknown>;
+
+  const useDataSource: (query: Mock<Query> | null) => void = (
+    query: Mock<Query> | null,
+  ): void => {
+    jest
+      .spyOn(PostgresAppInstance, "getDataSource")
+      .mockReturnValue(
+        (query ? { isInitialized: true, query } : null) as never,
+      );
+  };
+
+  test("client backends against max_connections", async () => {
+    const query: Mock<Query> = jest.fn<Query>(async () => {
+      return [{ inUse: 41, max: 100 }];
+    });
+
+    useDataSource(query);
+
+    expect(await readPostgresConnections()).toEqual({ inUse: 41, max: 100 });
+    expect(String(query.mock.calls[0]![0])).toContain(
+      "backend_type = 'client backend'",
+    );
+    expect(String(query.mock.calls[0]![0])).toContain(
+      "current_setting('max_connections')",
+    );
+  });
+
+  test("no database, a failed query or an answer that is not one is null", async () => {
+    useDataSource(null);
+    expect(await readPostgresConnections()).toBeNull();
+
+    useDataSource(
+      jest.fn<Query>(async () => {
+        throw new Error("too many clients already");
+      }),
+    );
+    expect(await readPostgresConnections()).toBeNull();
+
+    useDataSource(
+      jest.fn<Query>(async () => {
+        return [{ inUse: "x", max: 0 }];
+      }),
+    );
+    expect(await readPostgresConnections()).toBeNull();
+  });
+});
+
+describe("the global probes", () => {
+  const probe: (
+    id: string,
+    name: string,
+    status: ProbeConnectionStatus,
+  ) => Probe = (
+    id: string,
+    name: string,
+    status: ProbeConnectionStatus,
+  ): Probe => {
+    const value: Probe = new Probe();
+    value.id = new ObjectID(id);
+    value.name = name;
+    value.connectionStatus = status;
+    return value;
+  };
+
+  const EU: string = "5d3e1c3a-3c6f-4c4b-9b1d-2f9f8b0e0a01";
+  const US: string = "5d3e1c3a-3c6f-4c4b-9b1d-2f9f8b0e0a02";
+
+  test("each connected one, with its monitors and how many are more than five minutes late", async () => {
+    jest
+      .spyOn(ProbeService, "findBy")
+      .mockResolvedValue([
+        probe(EU, " Probe EU ", ProbeConnectionStatus.Connected),
+        probe(US, "Probe US", ProbeConnectionStatus.Disconnected),
+      ] as never);
+    const count: SpyInstance<
+      typeof MonitorProbeService.countMonitorProbesLate
+    > = jest
+      .spyOn(MonitorProbeService, "countMonitorProbesLate")
+      .mockResolvedValue(new Map([[EU, { monitors: 120, late: 15 }]]));
+
+    expect(await readGlobalProbeBacklog(NOW)).toEqual({
+      hasGlobalProbes: true,
+      probes: [{ probeId: EU, probeName: "Probe EU", monitors: 120, late: 15 }],
+    });
+    expect(count).toHaveBeenCalledTimes(1);
+    expect(
+      count.mock.calls[0]![0].probeIds.map((id: ObjectID) => {
+        return id.toString();
+      }),
+    ).toEqual([EU]);
+    expect(count.mock.calls[0]![0].lateBefore.getTime()).toBe(
+      NOW - PROBE_MONITOR_LATE_AFTER_MS,
+    );
+  });
+
+  test("none connected reads nothing more; none at all says so", async () => {
+    const count: SpyInstance<
+      typeof MonitorProbeService.countMonitorProbesLate
+    > = jest.spyOn(MonitorProbeService, "countMonitorProbesLate");
+
+    jest
+      .spyOn(ProbeService, "findBy")
+      .mockResolvedValueOnce([
+        probe(US, "Probe US", ProbeConnectionStatus.Disconnected),
+      ] as never)
+      .mockResolvedValueOnce([] as never);
+
+    expect(await readGlobalProbeBacklog(NOW)).toEqual({
+      hasGlobalProbes: true,
+      probes: [],
+    });
+    expect(await readGlobalProbeBacklog(NOW)).toEqual({
+      hasGlobalProbes: false,
+      probes: [],
+    });
+    expect(count).not.toHaveBeenCalled();
+  });
+
+  test("a read that fails is unknown, not none", async () => {
+    jest
+      .spyOn(ProbeService, "findBy")
+      .mockRejectedValue(new Error("connection terminated"));
+
+    expect(await readGlobalProbeBacklog(NOW)).toEqual({
+      hasGlobalProbes: null,
+      probes: null,
+    });
+  });
+});
+
+describe("the telemetry writers", () => {
+  test("shed when the last minutes' counter says so, and not when it cannot be read", async () => {
+    jest.spyOn(Redis, "getClient").mockReturnValue({
+      get: jest.fn(async () => {
+        return "3";
+      }),
+    } as never);
+    expect(await readTelemetryWriterShedding()).toBe(true);
+
+    jest.spyOn(Redis, "getClient").mockReturnValue({
+      get: jest.fn(async () => {
+        return null;
+      }),
+    } as never);
+    expect(await readTelemetryWriterShedding()).toBe(false);
+
+    jest.spyOn(Redis, "getClient").mockReturnValue(null);
+    expect(await readTelemetryWriterShedding()).toBe(false);
+  });
+});
+
+describe("everything the checks read", () => {
+  test("each part on its own: one that fails leaves the others read", async () => {
+    // Valkey away: its memory, the queues and the shed counter are not read.
+    jest.spyOn(Redis, "isConnected").mockReturnValue(false);
+    jest.spyOn(Redis, "isQueueValkeySeparate").mockReturnValue(false);
+    jest.spyOn(Redis, "getClient").mockReturnValue(null);
+    jest.spyOn(PostgresAppInstance, "getDataSource").mockReturnValue({
+      isInitialized: true,
+      query: jest.fn(async () => {
+        return [{ inUse: 10, max: 100 }];
+      }),
+    } as never);
+    jest.spyOn(ProbeService, "findBy").mockResolvedValue([] as never);
+
+    const facts: InstanceCapacityFacts = await readInstanceCapacityFacts(NOW);
+
+    expect(facts).toEqual({
+      valkey: [
+        {
+          instance: InstanceCapacityValkey.Valkey,
+          usedBytes: null,
+          maxBytes: null,
+        },
+      ],
+      queues: INSTANCE_CAPACITY_QUEUES.map((queue: string) => {
+        return { queue, oldestWaitingMs: null };
+      }),
+      postgres: { inUse: 10, max: 100 },
+      probes: [],
+      hasGlobalProbes: false,
+      isTelemetryWriterShedding: false,
+      valkeyRefusePercent: 85,
+    });
+  });
+});

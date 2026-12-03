@@ -67,6 +67,7 @@ const TEMPLATES_THAT_NAME_THE_PRODUCT: ReadonlyArray<string> = [
   "ClickhouseCapacityWarning",
   "CompleteRegistration",
   "ConfirmProjectSsoSignIn",
+  "InstanceCapacityWarning",
   "InviteMember",
   "MonitorsAffectedByProbeStatus",
   "PostgresHealthWarning",

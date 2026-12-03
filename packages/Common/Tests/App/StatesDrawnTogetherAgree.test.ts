@@ -227,6 +227,19 @@ export const STATE_SETS: Array<StateSet> = [
       `${DASHBOARD_SOURCE}/Components/DeviceManagement/DeviceManagementWords.ts`,
     ],
   },
+  {
+    /*
+     * One pill per limit on OneUptime Health > Capacity: Valkey memory, the
+     * background jobs, PostgreSQL connections and the global probes, each
+     * Healthy, Near the limit or Unknown (INSTANCE_CAPACITY_STATES). Near
+     * the limit is a phrase of its own in every language.
+     */
+    thing: "a capacity limit's state, on OneUptime Health > Capacity",
+    app: "AdminDashboard",
+    keys: ["Healthy", "Unknown"],
+    phrases: ["Near the limit"],
+    drawnIn: ["packages/Common/Types/InstanceCapacity/InstanceCapacity.ts"],
+  },
 ];
 
 export const GENDERED_LANGUAGES: Array<string> = [
