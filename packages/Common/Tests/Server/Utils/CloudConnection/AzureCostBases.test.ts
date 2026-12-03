@@ -308,9 +308,11 @@ describe("a subscription's reads, day by day", () => {
       amortizedAmount: 0,
       netAmount: 0,
     });
-    expect(state.azureActualCostsReadAt).toEqual({
+    // Handed back for the lane to keep once the costs are written.
+    expect(read.progress?.azureActualCostsReadAt).toEqual({
       [SUB]: NOW.toISOString(),
     });
+    expect(state.azureActualCostsReadAt).toBeUndefined();
   });
 
   test("twelve hours on: amortized cost alone over the last week, and the billed figures kept as they are", async () => {
@@ -341,7 +343,7 @@ describe("a subscription's reads, day by day", () => {
       amortizedAmount: 7.5,
     });
     // Its actual cost still read when it was.
-    expect(state.azureActualCostsReadAt).toEqual({
+    expect(read.progress?.azureActualCostsReadAt).toEqual({
       [SUB]: NOW.toISOString(),
     });
   });
@@ -366,7 +368,7 @@ describe("a subscription's reads, day by day", () => {
     expect(read.accounts).toEqual([
       { accountId: SUB, state: CloudCostState.Reading },
     ]);
-    expect(state.azureActualCostsReadAt).toEqual({
+    expect(read.progress?.azureActualCostsReadAt).toEqual({
       [SUB]: later.toISOString(),
     });
   });
@@ -420,6 +422,8 @@ describe("a subscription's reads, day by day", () => {
       }),
     ]);
     expect(read.complete).toBe(false);
-    expect(state.azureActualCostsReadAt).toEqual({});
+    expect(read.progress?.azureActualCostsReadAt).toEqual({});
+    // Nothing begun: its next read starts afresh, whole or put off whole.
+    expect(read.progress?.azureCostReads).toEqual({});
   });
 });
