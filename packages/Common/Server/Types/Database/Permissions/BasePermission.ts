@@ -35,7 +35,6 @@ import HeldPermissionsUtil, {
   HeldPermissions,
 } from "../../../../Types/HeldPermissions";
 import ArrayUtil from "../../../../Utils/Array";
-import CaptureSpan from "../../../Utils/Telemetry/CaptureSpan";
 import { combineWithPrivacyClause } from "../../../Utils/PrivacyFilterUtil";
 
 export interface CheckPermissionBaseInterface<TBaseModel extends BaseModel> {
@@ -79,7 +78,6 @@ export default class BasePermission {
    * `options` says how a read's record rule treats its select
    * (RecordScopeOptions).
    */
-  @CaptureSpan()
   public static async checkPermissions<TBaseModel extends BaseModel>(
     modelType: { new (): TBaseModel },
     query: Query<TBaseModel>,
@@ -270,7 +268,6 @@ export default class BasePermission {
    *
    * Root and master admin callers are left alone, as is a create.
    */
-  @CaptureSpan()
   public static async addRecordScopeToQuery<TBaseModel extends BaseModel>(
     modelType: { new (): TBaseModel },
     query: Query<TBaseModel>,

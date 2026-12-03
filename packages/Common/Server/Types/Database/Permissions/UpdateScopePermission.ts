@@ -24,7 +24,6 @@ import {
 import RelationNames, {
   RelationName,
 } from "../../../Utils/Database/RelationNames";
-import CaptureSpan from "../../../Utils/Telemetry/CaptureSpan";
 
 /*
  * A CHANGE LEAVES A RECORD WITHIN ITS EDITOR'S PERMISSION TO CHANGE IT.
@@ -264,7 +263,6 @@ export default class UpdateScopePermission {
    * row names, as OneUptime, in the project; `findLabelNames` names the
    * labels in a refusal.
    */
-  @CaptureSpan()
   public static async checkUpdateScope<TBaseModel extends BaseModel>(data: {
     modelType: { new (): TBaseModel };
     // What the update writes.

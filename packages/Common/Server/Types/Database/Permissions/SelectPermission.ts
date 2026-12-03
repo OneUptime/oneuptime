@@ -11,10 +11,8 @@ import Columns from "../../../../Types/Database/Columns";
 import { getTableColumnNames } from "../../../../Types/Database/TableColumn";
 import BadDataException from "../../../../Types/Exception/BadDataException";
 import NotAuthorizedException from "../../../../Types/Exception/NotAuthorizedException";
-import CaptureSpan from "../../../Utils/Telemetry/CaptureSpan";
 
 export default class SelectPermission {
-  @CaptureSpan()
   public static checkSelectPermission<TBaseModel extends BaseModel>(
     modelType: DatabaseBaseModelType,
     select: Select<TBaseModel>,

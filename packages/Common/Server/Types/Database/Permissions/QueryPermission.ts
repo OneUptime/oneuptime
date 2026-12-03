@@ -35,7 +35,6 @@ import { TableColumnMetadata } from "../../../../Types/Database/TableColumn";
 import TableColumnType from "../../../../Types/Database/TableColumnType";
 import BadDataException from "../../../../Types/Exception/BadDataException";
 import NotAuthorizedException from "../../../../Types/Exception/NotAuthorizedException";
-import CaptureSpan from "../../../Utils/Telemetry/CaptureSpan";
 import { JSONObject } from "../../../../Types/JSON";
 import Permission from "../../../../Types/Permission";
 import HeldPermissionsUtil, {
@@ -76,7 +75,6 @@ export default class QueryPermission {
    * refused such a column for a caller who reads it on some of the related
    * records only, rather than handed it on all of them.
    */
-  @CaptureSpan()
   public static checkRelationQueryPermission<TBaseModel extends BaseModel>(
     modelType: DatabaseBaseModelType,
     query: Query<TBaseModel>,
@@ -459,7 +457,6 @@ export default class QueryPermission {
     });
   }
 
-  @CaptureSpan()
   public static checkQueryPermission<TBaseModel extends BaseModel>(
     modelType: DatabaseBaseModelType,
     query: Query<TBaseModel>,

@@ -11,7 +11,6 @@ import DatabaseCommonInteractionPropsUtil, {
   PermissionType,
 } from "../../../../Types/BaseDatabase/DatabaseCommonInteractionPropsUtil";
 import NotAuthorizedException from "../../../../Types/Exception/NotAuthorizedException";
-import CaptureSpan from "../../../Utils/Telemetry/CaptureSpan";
 import WorkflowPrincipal from "../../../Utils/Workflow/WorkflowPrincipal";
 import Permission, {
   PermissionHelper,
@@ -22,7 +21,6 @@ import HeldPermissionsUtil, {
 } from "../../../../Types/HeldPermissions";
 
 export default class TablePermission {
-  @CaptureSpan()
   public static getTablePermission(
     modelType: DatabaseBaseModelType,
     type: DatabaseRequestType,
@@ -55,7 +53,6 @@ export default class TablePermission {
    * allowed, and only the data shows whether it does (BillingPermission).
    * Without it, such an update is refused.
    */
-  @CaptureSpan()
   public static checkTableLevelPermissions(
     modelType: DatabaseBaseModelType,
     props: DatabaseCommonInteractionProps,
@@ -217,7 +214,6 @@ export default class TablePermission {
    * them again - does it only for a caller the read would let through.
    * OneUptime itself and a master admin read every table.
    */
-  @CaptureSpan()
   public static assertCallerMayReadTable(
     modelType: DatabaseBaseModelType,
     props: DatabaseCommonInteractionProps,
@@ -248,7 +244,6 @@ export default class TablePermission {
    * (HeldPermissionsUtil.getReadForWriteRefusal - the analytics models
    * refuse with the same rule and words).
    */
-  @CaptureSpan()
   public static checkTableLevelReadForWrite(
     modelType: DatabaseBaseModelType,
     props: DatabaseCommonInteractionProps,
@@ -278,7 +273,6 @@ export default class TablePermission {
     }
   }
 
-  @CaptureSpan()
   public static checkTableLevelBlockPermissions(
     modelType: DatabaseBaseModelType,
     props: DatabaseCommonInteractionProps,

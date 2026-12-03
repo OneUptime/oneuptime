@@ -18,7 +18,6 @@ import SubscriptionPlan, {
 } from "../../../../Types/Billing/SubscriptionPlan";
 import PaymentRequiredException from "../../../../Types/Exception/PaymentRequiredException";
 import { getPlanRequiredMessage } from "../../../../Types/Billing/PlanRequiredRefusal";
-import CaptureSpan from "../../../Utils/Telemetry/CaptureSpan";
 import CallerPlan from "../../../Utils/Billing/CallerPlan";
 import PlanGates from "./PlanGates";
 
@@ -44,7 +43,6 @@ export default class BillingPermissions {
    * have it pass it; without it, an update below the plan is refused (fail
    * closed).
    */
-  @CaptureSpan()
   public static checkBillingPermissions(
     modelType: DatabaseBaseModelType,
     props: DatabaseCommonInteractionProps,
@@ -66,7 +64,6 @@ export default class BillingPermissions {
    * nothing is asked where billing is off, and a caller whose plan is not
    * known is refused, as in the check above.
    */
-  @CaptureSpan()
   public static checkFeatureIsOnPlan(
     modelType: DatabaseBaseModelType,
     props: DatabaseCommonInteractionProps,

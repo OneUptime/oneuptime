@@ -46,7 +46,6 @@ import LabelAccess, {
 import AllModelTypes from "../../../../Models/DatabaseModels/Index";
 import { combineWithPrivacyClause } from "../../../Utils/PrivacyFilterUtil";
 import logger from "../../../Utils/Logger";
-import CaptureSpan from "../../../Utils/Telemetry/CaptureSpan";
 
 /*
  * A column kept to the owners (OwnedScopePermission.getColumnsKeptToOwners),
@@ -162,7 +161,6 @@ const NO_OWNED_RECORDS: OwnedRecords = {
  * keep to the scope like every other kind's.
  */
 export default class OwnedScopePermission {
-  @CaptureSpan()
   public static async addOwnedScopeToQuery<TBaseModel extends BaseModel>(
     modelType: { new (): TBaseModel },
     query: Query<TBaseModel>,

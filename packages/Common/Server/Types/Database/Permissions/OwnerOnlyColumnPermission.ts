@@ -12,7 +12,6 @@ import { TableColumnMetadata } from "../../../../Types/Database/TableColumn";
 import TableColumnType from "../../../../Types/Database/TableColumnType";
 import NotAuthorizedException from "../../../../Types/Exception/NotAuthorizedException";
 import ObjectID from "../../../../Types/ObjectID";
-import CaptureSpan from "../../../Utils/Telemetry/CaptureSpan";
 
 /*
  * THE RULE, IN ONE SENTENCE.
@@ -69,7 +68,6 @@ export default class OwnerOnlyColumnPermission {
    * Route 1 - a marked column named directly in the select of the model that
    * owns it.
    */
-  @CaptureSpan()
   public static checkSelectPermission<TBaseModel extends BaseModel>(
     modelType: DatabaseBaseModelType,
     query: Query<TBaseModel>,
@@ -112,7 +110,6 @@ export default class OwnerOnlyColumnPermission {
    * caller owns", and that is answered by the outer model's own ownership
    * column.
    */
-  @CaptureSpan()
   public static checkRelationSelect(data: {
     modelType: DatabaseBaseModelType;
     relationColumnName: string;
@@ -159,7 +156,6 @@ export default class OwnerOnlyColumnPermission {
    * is the one that decides, as for a select through a relation: only it says
    * whose rows the joins drag in.
    */
-  @CaptureSpan()
   public static checkQueryPermission<TBaseModel extends BaseModel>(
     modelType: DatabaseBaseModelType,
     query: Query<TBaseModel>,

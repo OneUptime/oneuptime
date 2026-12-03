@@ -4,11 +4,9 @@ import { DatabaseBaseModelType } from "../../../../Models/DatabaseModels/Databas
 import DatabaseCommonInteractionProps from "../../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import DatabaseCommonInteractionPropsUtil from "../../../../Types/BaseDatabase/DatabaseCommonInteractionPropsUtil";
 import NotAuthenticatedException from "../../../../Types/Exception/NotAuthenticatedException";
-import CaptureSpan from "../../../Utils/Telemetry/CaptureSpan";
 import Permission from "../../../../Types/Permission";
 
 export default class PublicPermission {
-  @CaptureSpan()
   public static isPublicPermissionAllowed(
     modelType: DatabaseBaseModelType,
     type: DatabaseRequestType,
@@ -21,7 +19,6 @@ export default class PublicPermission {
     return isPublicAllowed;
   }
 
-  @CaptureSpan()
   public static checkIfUserIsLoggedIn(
     modelType: DatabaseBaseModelType,
     props: DatabaseCommonInteractionProps,
