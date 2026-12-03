@@ -276,6 +276,27 @@ nginx:
   # Quoted deliberately: unquoted `on` and `off` are YAML booleans, and this is
   # passed straight through to nginx as a string.
   ingestAccessLog: "on"
+  # The status page micro-cache. The gateway keeps what the app answers about
+  # a status page that is open to everyone - its overview, summary, settings,
+  # badge and lists - for the seconds the app's Cache-Control allows, answers
+  # the next visitors itself, and keeps serving it while the app restarts or
+  # fails. Nothing of a page that is not open to everyone (private, behind a
+  # password or single sign-on, or with an IP allowlist) is kept but its
+  # embedded status badge, which anyone with the badge's link may see. It has
+  # an emptyDir of its own (512Mi; nginx keeps the cache under 256 MB), apart
+  # from the request bodies the gateway writes. false turns it off.
+  statusPageProxyCache:
+    enabled: true
+  # Rate limiting of the public status page and dashboard APIs at the gateway:
+  # requestsPerSecond per visitor address, and up to burst more at once, then
+  # 429. Off by default: nginx counts by the address the gateway accepted the
+  # connection from, and unless visitors keep theirs on the way in (see
+  # service.externalTrafficPolicy below), everyone who comes through one node
+  # shares one limit.
+  edgeRateLimit:
+    enabled: false
+    requestsPerSecond: 60
+    burst: 120
   serverNamesHash:
     bucketSize: ""
     maxSize: ""

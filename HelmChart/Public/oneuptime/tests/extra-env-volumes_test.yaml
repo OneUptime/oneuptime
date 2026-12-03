@@ -204,6 +204,7 @@ tests:
               medium: Memory
               sizeLimit: 512Mi
 
+  # Seven: the status page micro-cache's disk among them (#12394).
   - it: leaves nginx's own volumes alone when nothing is set
     templates:
       - templates/nginx.yaml
@@ -213,10 +214,10 @@ tests:
     asserts:
       - lengthEqual:
           path: spec.template.spec.volumes
-          count: 6
+          count: 7
       - lengthEqual:
           path: spec.template.spec.containers[0].volumeMounts
-          count: 6
+          count: 7
 
   - it: leaves pgbouncer's own volumes alone when nothing is set
     templates:
@@ -457,7 +458,7 @@ tests:
             name: synthetic-runtime-tmp
             mountPath: /tmp
 
-  - it: keeps all six of nginx's own volumes alongside the extra
+  - it: keeps all seven of nginx's own volumes alongside the extra
     templates:
       - templates/nginx.yaml
     documentSelector:
@@ -467,10 +468,10 @@ tests:
     asserts:
       - lengthEqual:
           path: spec.template.spec.volumes
-          count: 7
+          count: 8
       - lengthEqual:
           path: spec.template.spec.containers[0].volumeMounts
-          count: 7
+          count: 8
       - contains:
           path: spec.template.spec.containers[0].volumeMounts
           content:

@@ -68,6 +68,11 @@ const nginxSkipReason = (() => {
 
 // The real envsubst-on-templates.sh over the template, as the container runs it.
 function renderTemplate(environment) {
+  return renderTemplateWithOutput(environment).rendered;
+}
+
+// The same, with what the script said on its way: its warnings go to stderr.
+function renderTemplateWithOutput(environment) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "oneuptime-nginx-"));
 
   try {
@@ -93,7 +98,14 @@ function renderTemplate(environment) {
 
     assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
 
-    return fs.readFileSync(path.join(outputDirectory, "default.conf"), "utf8");
+    return {
+      rendered: fs.readFileSync(
+        path.join(outputDirectory, "default.conf"),
+        "utf8",
+      ),
+      stdout: result.stdout,
+      stderr: result.stderr,
+    };
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }
@@ -249,6 +261,7 @@ module.exports = {
   nginxSkipReason,
   MINIMUM_NGINX_VERSION,
   renderTemplate,
+  renderTemplateWithOutput,
   mainConfIn,
   startNginx,
   wait,

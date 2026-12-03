@@ -169,7 +169,37 @@ globalRunner:
 | `nginx.listenAddress`        | The one address the gateway listens on inside its pod, such as `0.0.0.0:` (IPv4 only). Empty: every IPv4 and IPv6 address it has. | `""` |
 | `nginx.listenOptions`        | Options of the gateway's listening socket, such as `backlog=4096`.  | `""`           |
 | `nginx.http2`                | HTTP/2 for `host` on the gateway's HTTPS port, which it serves itself only with `ssl.provision: true`. `false` turns it off there: OTLP over gRPC to `host` stops, and OTLP over HTTP and browsers keep working over HTTP/1.1. For an nginx vulnerability in HTTP/2 that you cannot upgrade past yet; upgrading is the fix. See [Turn HTTP/2 off until you can upgrade](https://oneuptime.com/docs/self-hosted/hardening#turn-http2-off-until-you-can-upgrade). | `true` |
+| `nginx.statusPageProxyCache.enabled` | The status page micro-cache: the gateway keeps what the app answers about a status page that is open to everyone, answers the next visitors itself, and serves what it kept while the app restarts or fails. See [Status page micro-cache](#status-page-micro-cache). | `true` |
+| `nginx.edgeRateLimit.enabled` | Rate limits the public status page and dashboard APIs at the gateway, per visitor address, and answers `429` past the limit. Turn it on only where the gateway sees each visitor's own address: see [Visitor addresses](#visitor-addresses). | `false` |
+| `nginx.edgeRateLimit.requestsPerSecond` | Requests a second each visitor address may send, from 1 to 999999. | `60` |
+| `nginx.edgeRateLimit.burst` | Requests each visitor address may send at once above that, from 0 to 999999. | `120` |
 | `statusPage.cnameRecord`     | CNAME record for the status page. See [Custom domains](custom-domains.md). | `nil`    |
+
+## Status page micro-cache
+
+A status page draws its biggest crowd while something is down, when the app
+is busiest. The gateway answers the crowd itself: what the app answers about
+a page that is open to everyone - its overview, summary, settings, badge and
+the lists of its tabs - carries a public `Cache-Control`, and the gateway
+keeps it for the time that allows: 15 seconds for most answers, a minute for
+a badge. Each custom domain, each URL and each time zone a visitor asks for
+is kept apart. When the app restarts or fails, the gateway keeps serving
+what it kept, so the page stays up; an answer nobody reads for five minutes
+is dropped. The cache has a disk of its own, a 512Mi `emptyDir` apart from the
+request bodies the gateway writes, and nginx keeps it under 256 MB.
+
+Nothing of a page that is not open to everyone is kept: a private page, one
+behind a password or single sign-on, and one with an IP allowlist are
+answered `no-store`. A request with an `Authorization` header is never
+answered from the cache, nor kept. A page made private stops being served
+from the cache within 30 seconds. The one exception is a page's embedded
+status badge, which anyone with its link may see, whatever the page: the
+gateway keeps it for whoever asks with that link, so a badge turned off, or
+whose token was regenerated, still shows at its old link for up to 3 minutes.
+
+`X-Cache-Status` says where each answer came from: `HIT`, `STALE` and
+`UPDATING` from the cache; `MISS`, `EXPIRED` and `BYPASS` from the app.
+`nginx.statusPageProxyCache.enabled: false` turns the cache off.
 
 ## Images
 

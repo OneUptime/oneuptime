@@ -1098,6 +1098,12 @@ services:
       # never heard of this knob keeps every ingest log line. Set it to off /
       # false / 0 / no in config.env to opt out; anything else keeps logging.
       NGINX_INGEST_ACCESS_LOG: ${NGINX_INGEST_ACCESS_LOG:-on}
+      # The status page micro-cache, on unless config.env says false, and the
+      # edge rate limit, off unless it says true (see config.example.env).
+      NGINX_STATUS_PAGE_PROXY_CACHE: ${NGINX_STATUS_PAGE_PROXY_CACHE:-true}
+      NGINX_EDGE_RATE_LIMIT: ${NGINX_EDGE_RATE_LIMIT:-false}
+      NGINX_EDGE_RATE_LIMIT_REQUESTS_PER_SECOND: ${NGINX_EDGE_RATE_LIMIT_REQUESTS_PER_SECOND:-60}
+      NGINX_EDGE_RATE_LIMIT_BURST: ${NGINX_EDGE_RATE_LIMIT_BURST:-120}
       DISABLE_TELEMETRY: ${DISABLE_TELEMETRY_FOR_INGRESS}
       # The App applies the schema migrations at boot. The ingress's Node
       # sidecar connects to Postgres too, and applied them as well: on a first

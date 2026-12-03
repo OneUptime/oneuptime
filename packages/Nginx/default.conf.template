@@ -44,9 +44,10 @@ upstream backend_ingest_grpc {
 }
 # END upstream-keepalive
 
-## Opt-in edge micro-cache for truly public GET status-page endpoints
+## Edge micro-cache for truly public GET status-page endpoints
 ## (NGINX_STATUS_PAGE_PROXY_CACHE=true). Stripped by envsubst-on-templates.sh
-## unless enabled. Honors upstream Cache-Control so private or restricted
+## unless enabled; Docker Compose and the Helm chart enable it unless told
+## otherwise (#12394). Honors upstream Cache-Control so private or restricted
 ## status pages (which send no-store) are never cached.
 ##
 ## What the status page app reads of a page: its overview (one copy per
@@ -67,10 +68,12 @@ proxy_cache_path /var/cache/nginx/status-page levels=1:2 keys_zone=status_page_c
 # END status-page-proxy-cache
 
 ## Opt-in edge rate limiting for public status-page and dashboard API routes
-## (NGINX_EDGE_RATE_LIMIT=true). Stripped by envsubst-on-templates.sh unless
-## enabled.
+## (NGINX_EDGE_RATE_LIMIT=true), per address the connection came from.
+## Stripped by envsubst-on-templates.sh unless enabled. Its rate and burst
+## are NGINX_EDGE_RATE_LIMIT_REQUESTS_PER_SECOND and
+## NGINX_EDGE_RATE_LIMIT_BURST, which the script checks (60 and 120 unset).
 # BEGIN edge-rate-limit
-limit_req_zone $binary_remote_addr zone=edge_public_limit:20m rate=60r/s;
+limit_req_zone $binary_remote_addr zone=edge_public_limit:20m rate=${NGINX_EDGE_RATE_LIMIT_REQUESTS_PER_SECOND}r/s;
 # END edge-rate-limit
 
 ## Ingest access logging switch.
@@ -500,7 +503,7 @@ ${NGINX_IPV6_LISTEN_DEFAULT_DIRECTIVE}
         proxy_set_header Connection "";
 
         # BEGIN edge-rate-limit
-        limit_req zone=edge_public_limit burst=120 nodelay;
+        limit_req zone=edge_public_limit burst=${NGINX_EDGE_RATE_LIMIT_BURST} nodelay;
         limit_req_status 429;
         # END edge-rate-limit
 
@@ -535,7 +538,7 @@ ${NGINX_IPV6_LISTEN_DEFAULT_DIRECTIVE}
         proxy_set_header Connection $connection_upgrade;
 
         # BEGIN edge-rate-limit
-        limit_req zone=edge_public_limit burst=120 nodelay;
+        limit_req zone=edge_public_limit burst=${NGINX_EDGE_RATE_LIMIT_BURST} nodelay;
         limit_req_status 429;
         # END edge-rate-limit
 
@@ -608,7 +611,7 @@ ${NGINX_IPV6_LISTEN_DEFAULT_DIRECTIVE}
         proxy_set_header Connection $connection_upgrade;
 
         # BEGIN edge-rate-limit
-        limit_req zone=edge_public_limit burst=120 nodelay;
+        limit_req zone=edge_public_limit burst=${NGINX_EDGE_RATE_LIMIT_BURST} nodelay;
         limit_req_status 429;
         # END edge-rate-limit
 
@@ -983,7 +986,7 @@ ${NGINX_IPV6_LISTEN_SSL_DEFAULT_DIRECTIVE}
         proxy_set_header Connection "";
 
         # BEGIN edge-rate-limit
-        limit_req zone=edge_public_limit burst=120 nodelay;
+        limit_req zone=edge_public_limit burst=${NGINX_EDGE_RATE_LIMIT_BURST} nodelay;
         limit_req_status 429;
         # END edge-rate-limit
 
@@ -1018,7 +1021,7 @@ ${NGINX_IPV6_LISTEN_SSL_DEFAULT_DIRECTIVE}
         proxy_set_header Connection $connection_upgrade;
 
         # BEGIN edge-rate-limit
-        limit_req zone=edge_public_limit burst=120 nodelay;
+        limit_req zone=edge_public_limit burst=${NGINX_EDGE_RATE_LIMIT_BURST} nodelay;
         limit_req_status 429;
         # END edge-rate-limit
 
@@ -1091,7 +1094,7 @@ ${NGINX_IPV6_LISTEN_SSL_DEFAULT_DIRECTIVE}
         proxy_set_header Connection $connection_upgrade;
 
         # BEGIN edge-rate-limit
-        limit_req zone=edge_public_limit burst=120 nodelay;
+        limit_req zone=edge_public_limit burst=${NGINX_EDGE_RATE_LIMIT_BURST} nodelay;
         limit_req_status 429;
         # END edge-rate-limit
 
@@ -1359,7 +1362,7 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         proxy_set_header Connection "";
 
         # BEGIN edge-rate-limit
-        limit_req zone=edge_public_limit burst=120 nodelay;
+        limit_req zone=edge_public_limit burst=${NGINX_EDGE_RATE_LIMIT_BURST} nodelay;
         limit_req_status 429;
         # END edge-rate-limit
 
@@ -1394,7 +1397,7 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         proxy_set_header Connection $connection_upgrade;
 
         # BEGIN edge-rate-limit
-        limit_req zone=edge_public_limit burst=120 nodelay;
+        limit_req zone=edge_public_limit burst=${NGINX_EDGE_RATE_LIMIT_BURST} nodelay;
         limit_req_status 429;
         # END edge-rate-limit
 
@@ -1467,7 +1470,7 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         proxy_set_header Connection $connection_upgrade;
 
         # BEGIN edge-rate-limit
-        limit_req zone=edge_public_limit burst=120 nodelay;
+        limit_req zone=edge_public_limit burst=${NGINX_EDGE_RATE_LIMIT_BURST} nodelay;
         limit_req_status 429;
         # END edge-rate-limit
 
