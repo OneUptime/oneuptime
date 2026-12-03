@@ -1,6 +1,7 @@
 import { buildNotificationSms } from "Common/Utils/Sms/NotificationSms";
 import RunCron from "../../Utils/Cron";
-import { tellOwnersAdded } from "../../Utils/OwnersAdded";
+import OwnerNotificationJobs from "../../Utils/OwnerNotificationJobs";
+import { tellOwnersAdded, ownersAddedWork } from "../../Utils/OwnersAdded";
 import JobDeadline from "Common/Server/Utils/JobDeadline";
 import { CallRequestMessage } from "Common/Types/Call/CallRequest";
 import Dictionary from "Common/Types/Dictionary";
@@ -52,7 +53,18 @@ const INCIDENT_SELECT: Select<Incident> = {
 
 RunCron(
   "IncidentOwner:SendOwnerAddedEmail",
-  { schedule: EVERY_MINUTE, runOnStartup: false },
+  {
+    schedule: EVERY_MINUTE,
+    runOnStartup: false,
+    // Run in a minute only when a new owner row is there (OwnerNotificationJobs).
+    dispatchedBy: OwnerNotificationJobs.whenThereIsWork(
+      ownersAddedWork({
+        kind: OwnerNotificationKind.IncidentOwnerAdded,
+        teamService: IncidentOwnerTeamService,
+        userService: IncidentOwnerUserService,
+      }),
+    ),
+  },
   async (deadline: JobDeadline = JobDeadline.none()): Promise<void> => {
     /*
      * The owners a run that stopped part way left untold - a worker killed

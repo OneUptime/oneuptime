@@ -816,7 +816,10 @@ export class AccessTokenService extends BaseService {
     UserPermissionUtil.forgetCachedTenantPermission(userId, projectId);
 
     await Promise.all([
-      GlobalCache.deleteKey("user", userId.toString()),
+      GlobalCache.deleteKey(
+        PermissionNamespace.GlobalPermission,
+        userId.toString(),
+      ),
       GlobalCache.deleteKey(
         PermissionNamespace.ProjectPermission,
         UserPermissionUtil.buildTenantPermissionCacheKey(userId, projectId),

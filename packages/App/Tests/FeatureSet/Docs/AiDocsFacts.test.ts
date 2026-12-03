@@ -192,6 +192,10 @@ describe("Ask AI", () => {
   it("opens from the header's Ask AI button and Ctrl/Cmd + I, but leaves the keys to a text box being typed in", () => {
     const header: string = dashboardSource("Components/Header/AskAI.tsx");
     const dialog: string = dashboardSource("Components/AIChat/AskAiPanel.tsx");
+    // The keys the panel and what stands in for it read (#12412).
+    const shortcut: string = dashboardSource(
+      "Components/AIChat/AskAiShortcut.ts",
+    );
     const anyPage: string = rowStartingWith(open, "Any page").join(" | ");
 
     // The button's name is the docs' "Ask AI", in the reader's language.
@@ -200,9 +204,10 @@ describe("Ask AI", () => {
     );
     expect(header).toContain("name={label}");
     expect(header).toContain('shortcut={[KeyboardKey.Mod, "I"]}');
-    expect(dialog).toContain('event.key.toLowerCase() !== "i"');
-    expect(dialog).toContain('target.tagName === "TEXTAREA"');
-    expect(dialog).toContain("target.isContentEditable");
+    expect(dialog).toContain("isAskAiShortcut(event)");
+    expect(shortcut).toContain('event.key.toLowerCase() !== "i"');
+    expect(shortcut).toContain('target.tagName === "TEXTAREA"');
+    expect(shortcut).toContain("target.isContentEditable");
     expect(anyPage).toContain(`Click ${bold("Ask AI")} in the header`);
     expect(anyPage).toContain("`Ctrl` + `I` (`Cmd` + `I` on a Mac)");
     expect(anyPage).toContain(

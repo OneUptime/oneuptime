@@ -4,6 +4,11 @@ import IconProp from "Common/Types/Icon/IconProp";
 import Icon from "Common/UI/Components/Icon/Icon";
 import Link from "Common/UI/Components/Link/Link";
 import GlobalEvents from "Common/UI/Utils/GlobalEvents";
+import {
+  findOpenAskAiPanel,
+  hasOpenDialogOtherThan,
+  isAskAiShortcut,
+} from "./AskAiShortcut";
 import { movePageDock, usePageDock } from "Common/UI/Utils/PageDock";
 import { usePageInert } from "Common/UI/Utils/PageInert";
 import { usePageScrollLock } from "Common/UI/Utils/PageScrollLock";
@@ -108,8 +113,6 @@ const ICON_BUTTON_CLASS_NAME: string =
 const FOCUSABLE_SELECTOR: string =
   'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])';
 
-const PANEL_SELECTOR: string = '[data-testid="ask-ai-panel"]';
-
 const COMPOSER_TEXT_BOX_SELECTOR: string =
   '[data-testid="ai-chat-composer"] textarea';
 
@@ -186,19 +189,6 @@ function getFocusableElements(panel: HTMLElement): Array<HTMLElement> {
       element.getAttribute("aria-hidden") !== "true" &&
       isRendered
     );
-  });
-}
-
-function findOpenPanel(): HTMLElement | null {
-  return document.querySelector<HTMLElement>(PANEL_SELECTOR);
-}
-
-// Whether a modal dialog is up, Ask AI's own sheet aside.
-function hasOpenDialogOtherThan(panel: HTMLElement | null): boolean {
-  return Array.from(
-    document.querySelectorAll('[role="dialog"][aria-modal="true"]'),
-  ).some((dialog: Element): boolean => {
-    return dialog !== panel;
   });
 }
 
@@ -906,7 +896,7 @@ const AskAiPanel: FunctionComponent = (): ReactElement => {
        * does not focus itself again: asked from a button on the page, this is
        * where the person goes next, to read what is there and send it.
        */
-      findOpenPanel()
+      findOpenAskAiPanel()
         ?.querySelector<HTMLElement>(COMPOSER_TEXT_BOX_SELECTOR)
         ?.focus({ preventScroll: true });
 
@@ -941,7 +931,7 @@ const AskAiPanel: FunctionComponent = (): ReactElement => {
     shouldGiveFocusBackRef.current =
       !active ||
       active === document.body ||
-      Boolean(findOpenPanel()?.contains(active));
+      Boolean(findOpenAskAiPanel()?.contains(active));
     isForwardingRef.current = false;
     setIsOpen(false);
     setIsHistoryOpen(false);
@@ -995,36 +985,12 @@ const AskAiPanel: FunctionComponent = (): ReactElement => {
     const onKeyDown: (event: KeyboardEvent) => void = (
       event: KeyboardEvent,
     ): void => {
-      if (
-        !(event.metaKey || event.ctrlKey) ||
-        event.shiftKey ||
-        event.altKey ||
-        event.key.toLowerCase() !== "i" ||
-        event.defaultPrevented
-      ) {
+      // Not while typing in a text box but Ask AI's own (AskAiShortcut).
+      if (!isAskAiShortcut(event)) {
         return;
       }
 
-      /*
-       * Cmd/Ctrl+I is also the universal italics shortcut: while the user is
-       * typing in any input, textarea, or rich-text editor, leave the event
-       * alone so note/postmortem editors keep their formatting shortcut.
-       * Ask AI's own composer has no italics: there, the keys close it.
-       */
-      const target: HTMLElement | null = event.target as HTMLElement | null;
-      const isInAskAi: boolean = Boolean(target?.closest?.(PANEL_SELECTOR));
-
-      if (
-        target &&
-        !isInAskAi &&
-        (target.tagName === "INPUT" ||
-          target.tagName === "TEXTAREA" ||
-          target.isContentEditable)
-      ) {
-        return;
-      }
-
-      const panel: HTMLElement | null = findOpenPanel();
+      const panel: HTMLElement | null = findOpenAskAiPanel();
 
       // A dialog over the page keeps the focus it is holding, and these keys.
       if (hasOpenDialogOtherThan(panel)) {

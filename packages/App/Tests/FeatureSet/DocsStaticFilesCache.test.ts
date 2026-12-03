@@ -60,10 +60,13 @@ const DOCS_STATIC: string = path.resolve(
 
 const PAGE: string = "/docs/en/introduction/getting-started";
 
-// The files every docs page loads, as they sit under Static/.
+/*
+ * The files every docs page loads, as they sit under Static/. Inter is not
+ * one of them: every page of the product draws it from the same files,
+ * Common's /oneuptime-assets/fonts/inter (#12399).
+ */
 const PAGE_FILES: Array<string> = [
   "/css/style.css",
-  "/fonts/InterVariable.woff2",
   "/fonts/JetBrainsMono-Regular.woff2",
   "/fonts/JetBrainsMono-Medium.woff2",
   "/images/logo-light.svg",
@@ -180,10 +183,15 @@ describe("a docs page", () => {
       },
     );
 
-    expect(preloaded).toEqual([
-      `/docs/static/fonts/InterVariable.woff2?v=${versionOf("/fonts/InterVariable.woff2")}`,
+    expect(preloaded).toHaveLength(2);
+    // Inter's latin letters, named for their content, where every page names them.
+    expect(preloaded[0]).toMatch(
+      /^\/oneuptime-assets\/fonts\/inter\/inter-latin\.[0-9a-f]{10}\.woff2$/,
+    );
+    expect(preloaded[1]).toBe(
       `/docs/static/fonts/JetBrainsMono-Regular.woff2?v=${versionOf("/fonts/JetBrainsMono-Regular.woff2")}`,
-    ]);
+    );
+    expect(html).not.toContain("InterVariable");
 
     for (const address of preloaded) {
       expect(html).toContain(`url('${address}')`);
@@ -288,8 +296,8 @@ describe("the installers", () => {
 
 describe("the API reference's files", () => {
   it.each([
-    "/reference/fonts/InterVariable.woff2",
     "/reference/fonts/JetBrainsMono-Regular.woff2",
+    "/reference/fonts/JetBrainsMono-Medium.woff2",
     "/reference/favicon.ico",
   ])("%s is kept 30 days, as it was meant to be", async (address: string) => {
     expect(await ask(address)).toMatchObject({

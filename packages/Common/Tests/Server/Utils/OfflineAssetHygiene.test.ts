@@ -485,18 +485,19 @@ describe("every /oneuptime-assets URL a view uses resolves to a real file", () =
         ),
         /*
          * The single sign-on pages draw their words in Inter, as the
-         * sign-in pages they are reached from do.
+         * sign-in pages they are reached from do: its latin subset, named
+         * for its content (InterFontFaces.ejs, #12399).
          */
         [
           "/oneuptime-assets/tailwind/tailwind-3.4.5.js",
-          "/oneuptime-assets/fonts/InterVariable.woff2",
+          "/oneuptime-assets/fonts/inter/inter-latin.",
         ],
       ],
       [
         path.join("Common", "Server", "Views", "Partials", "Head.ejs"),
         [
           "/oneuptime-assets/tailwind/tailwind-3.4.5.js",
-          "/oneuptime-assets/fonts/InterVariable.woff2",
+          "/oneuptime-assets/fonts/inter/inter-latin.",
         ],
       ],
       /*

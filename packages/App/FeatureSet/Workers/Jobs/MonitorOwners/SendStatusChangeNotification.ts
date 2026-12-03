@@ -1,5 +1,9 @@
 import { buildNotificationSms } from "Common/Utils/Sms/NotificationSms";
 import RunCron from "../../Utils/Cron";
+import OwnerNotificationJobs, {
+  OwnerNotificationRows,
+  rowsOf,
+} from "../../Utils/OwnerNotificationJobs";
 import PreviousTimelineEntries, {
   TimelineOf,
 } from "../../Utils/PreviousTimelineEntries";
@@ -91,7 +95,19 @@ const TIMELINE: TimelineOf<MonitorStatusTimeline> = {
 
 RunCron(
   "MonitorOwner:SendStatusChangeEmail",
-  { schedule: EVERY_MINUTE, runOnStartup: false },
+  {
+    schedule: EVERY_MINUTE,
+    runOnStartup: false,
+    // Run in a minute only when a status change is there (OwnerNotificationJobs).
+    dispatchedBy: OwnerNotificationJobs.whenThereIsWork({
+      kinds: [OwnerNotificationKind.MonitorStatusChanged],
+      rows: (): Array<OwnerNotificationRows> => {
+        return [
+          rowsOf(MonitorStatusTimelineService, { isOwnerNotified: false }),
+        ];
+      },
+    }),
+  },
   async (deadline: JobDeadline = JobDeadline.none()): Promise<void> => {
     /*
      * The owners a run that stopped part way left untold - a worker killed

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
-import zlib from "zlib";
+import { fontNames } from "../../Woff2Font";
 
 /*
  * ARABIC SCRIPT IN ONEUPTIME'S OWN FONT.
@@ -17,6 +17,19 @@ import zlib from "zlib";
 
 const PACKAGES: string = path.resolve(__dirname, "..", "..", "..", "..");
 const FONT_NAME: string = "VazirmatnArabicVariable.woff2";
+
+// Inter's own faces, which every page includes (#12399).
+const INTER_FACES_PARTIAL: string = path.join(
+  PACKAGES,
+  "Common",
+  "Server",
+  "Views",
+  "Partials",
+  "InterFontFaces.ejs",
+);
+const INTER_SUBSETS_URL: string = "/oneuptime-assets/fonts/inter/";
+const INTER_SOURCE: string =
+  "Common/Server/Static/Vendor/fonts/InterVariable.woff2";
 
 type Page = {
   file: string;
@@ -75,6 +88,22 @@ const RIGHT_TO_LEFT_LOCALES: Array<string> = ["ar", "fa"];
 
 const read: (relative: string) => string = (relative: string): string => {
   return fs.readFileSync(path.join(PACKAGES, relative), "utf8");
+};
+
+// A page's source with Inter's faces in it, where it includes their partial.
+const withInterFaces: (relative: string) => string = (
+  relative: string,
+): string => {
+  const directory: string = path.dirname(path.join(PACKAGES, relative));
+
+  return read(relative).replace(
+    /<%-\s*include\('([^']+)'\)\s*-?%>/g,
+    (include: string, target: string): string => {
+      return path.resolve(directory, `${target}.ejs`) === INTER_FACES_PARTIAL
+        ? fs.readFileSync(INTER_FACES_PARTIAL, "utf8")
+        : include;
+    },
+  );
 };
 
 // Every @font-face block of a page, as its body text.
@@ -152,118 +181,6 @@ const leaves: (tree: unknown) => Array<string> = (
 const ARABIC_SCRIPT: RegExp =
   /[\u0600-\u06FF\u0750-\u077F\u0870-\u089F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/u;
 
-/*
- * The strings of a WOFF2 font's name table, by name ID: 0 is its copyright
- * notice, 1 its family, 14 the address of its licence. WOFF2 keeps every
- * table in one Brotli stream, in the order of its table directory.
- */
-const WOFF2_HEADER_LENGTH: number = 48;
-const WOFF2_NAME_TABLE: number = 5;
-const WOFF2_GLYF_TABLE: number = 10;
-const WOFF2_LOCA_TABLE: number = 11;
-const WOFF2_OWN_TAG: number = 0x3f;
-
-type FontTable = {
-  isName: boolean;
-  length: number;
-};
-
-const fontNames: (font: Buffer) => Map<number, Array<string>> = (
-  font: Buffer,
-): Map<number, Array<string>> => {
-  const tableCount: number = font.readUInt16BE(12);
-  const compressedLength: number = font.readUInt32BE(20);
-  let offset: number = WOFF2_HEADER_LENGTH;
-
-  const readBase128: () => number = (): number => {
-    let value: number = 0;
-
-    for (let index: number = 0; index < 5; index++) {
-      const byte: number = font[offset++]!;
-
-      value = value * 128 + (byte & 0x7f);
-
-      if ((byte & 0x80) === 0) {
-        return value;
-      }
-    }
-
-    throw new Error("Not a WOFF2 UIntBase128 number");
-  };
-
-  const tables: Array<FontTable> = [];
-
-  for (let table: number = 0; table < tableCount; table++) {
-    const flags: number = font[offset++]!;
-    const known: number = flags & WOFF2_OWN_TAG;
-
-    if (known === WOFF2_OWN_TAG) {
-      offset += 4;
-    }
-
-    const transformVersion: number = flags >> 6;
-    const originalLength: number = readBase128();
-    // glyf and loca are transformed at version 0, every other table above it.
-    const isTransformed: boolean =
-      known === WOFF2_GLYF_TABLE || known === WOFF2_LOCA_TABLE
-        ? transformVersion === 0
-        : transformVersion !== 0;
-
-    tables.push({
-      isName: known === WOFF2_NAME_TABLE,
-      length: isTransformed ? readBase128() : originalLength,
-    });
-  }
-
-  const stream: Buffer = zlib.brotliDecompressSync(
-    font.subarray(offset, offset + compressedLength),
-  );
-  let start: number = 0;
-  let nameTable: Buffer | undefined = undefined;
-
-  for (const table of tables) {
-    if (table.isName) {
-      nameTable = stream.subarray(start, start + table.length);
-    }
-
-    start += table.length;
-  }
-
-  const names: Map<number, Array<string>> = new Map<number, Array<string>>();
-
-  if (!nameTable) {
-    return names;
-  }
-
-  const recordCount: number = nameTable.readUInt16BE(2);
-  const stringsStart: number = nameTable.readUInt16BE(4);
-
-  for (let record: number = 0; record < recordCount; record++) {
-    const at: number = 6 + record * 12;
-    const platform: number = nameTable.readUInt16BE(at);
-    const nameId: number = nameTable.readUInt16BE(at + 6);
-    const length: number = nameTable.readUInt16BE(at + 8);
-    const textStart: number = stringsStart + nameTable.readUInt16BE(at + 10);
-    const bytes: Buffer = Buffer.from(
-      nameTable.subarray(textStart, textStart + length),
-    );
-    // Windows and Unicode names are UTF-16 big-endian, Mac names one byte each.
-    const text: string =
-      platform === 0 || platform === 3
-        ? bytes.swap16().toString("utf16le")
-        : bytes.toString("latin1");
-    const known: Array<string> = names.get(nameId) || [];
-
-    if (!known.includes(text)) {
-      known.push(text);
-    }
-
-    names.set(nameId, known);
-  }
-
-  return names;
-};
-
 describe("Arabic script in OneUptime's own font", () => {
   const ranges: Array<CodePointRange> = parseUnicodeRange(
     arabicFace(read(PAGES[0]!.file)) || "",
@@ -272,18 +189,22 @@ describe("Arabic script in OneUptime's own font", () => {
   test.each(PAGES)(
     "$file declares Vazirmatn as an Arabic-script face of Inter, after Inter's own",
     (page: Page) => {
-      const source: string = read(page.file);
-      const faces: Array<string> = fontFaces(source);
-      const interIndex: number = faces.findIndex((face: string): boolean => {
-        return face.includes("InterVariable.woff2");
-      });
+      const faces: Array<string> = fontFaces(withInterFaces(page.file));
+      const interIndexes: Array<number> = faces
+        .map((face: string, index: number): number => {
+          return face.includes(INTER_SUBSETS_URL) ? index : -1;
+        })
+        .filter((index: number): boolean => {
+          return index >= 0;
+        });
       const arabicIndex: number = faces.findIndex((face: string): boolean => {
         return face.includes(FONT_NAME);
       });
 
-      expect(interIndex).toBeGreaterThanOrEqual(0);
-      // Later faces are tried first for a letter both could draw.
-      expect(arabicIndex).toBeGreaterThan(interIndex);
+      // Inter split by script, one face a subset.
+      expect(interIndexes.length).toBeGreaterThan(5);
+      // Later faces are tried first for a letter two could draw.
+      expect(arabicIndex).toBeGreaterThan(Math.max(...interIndexes));
 
       const face: string = faces[arabicIndex]!;
 
@@ -298,8 +219,19 @@ describe("Arabic script in OneUptime's own font", () => {
       );
       // The same letters on every page.
       expect(parseUnicodeRange(face)).toEqual(ranges);
-      // Inter's own face draws every other letter: it has no range.
-      expect(faces[interIndex]).not.toContain("unicode-range");
+
+      // Inter's faces leave them to it: none holds a character of its range.
+      for (const index of interIndexes) {
+        const overlapping: Array<CodePointRange> = parseUnicodeRange(
+          faces[index]!,
+        ).filter((interRange: CodePointRange): boolean => {
+          return ranges.some((range: CodePointRange): boolean => {
+            return interRange[0] <= range[1] && range[0] <= interRange[1];
+          });
+        });
+
+        expect(overlapping).toEqual([]);
+      }
     },
   );
 
@@ -422,9 +354,7 @@ describe("Arabic script in OneUptime's own font", () => {
 
   test("the name reader reads Inter's own notice too, so a font without one would fail", () => {
     const names: Map<number, Array<string>> = fontNames(
-      fs.readFileSync(
-        path.join(PACKAGES, PAGES[0]!.fontDirectory, "InterVariable.woff2"),
-      ),
+      fs.readFileSync(path.join(PACKAGES, INTER_SOURCE)),
     );
 
     expect(names.get(0)).toContain("Copyright 2016 The Inter Project Authors");

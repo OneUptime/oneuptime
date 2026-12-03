@@ -203,7 +203,7 @@ En hendelses **Oversikt** har et kort, **Hvem fikk beskjed**. Det viser hvem One
 - De første ordene teller personene og kanalene som fikk beskjed, sier hvem som bekreftet hendelsen og hvor lenge etter den første tilkallingen, og hvor mange varslinger som mislyktes.
 - Hver person får én linje: hvordan tilkallingen nådde dem (vaktpolicyen, nivået, teamet eller vaktplanen), hvordan, og hvor de står: **Bekreftet**, **Varslet**, **Sender**, **Mislyktes** eller **Ikke kalt opp**. **Vis detaljer** viser hver tilkalling og hver varsling i tidsrekkefølge, med hvorfor en mislyktes, eller hvorfor noen ikke ble kalt opp.
 - Et team eller en vaktplan som ikke nådde noen, en policy som ikke har kalt opp ennå (for eksempel en som venter på arbeidstiden), kanalene det ble skrevet i og statussidens abonnenter får også én linje hver. En travel hendelse viser de første personene, og resten er ett klikk unna.
-- Så lenge hendelsen er åpen, leser kortet på nytt med noen sekunders mellomrom.
+- Så lenge hendelsen er åpen, leser kortet på nytt med noen sekunders mellomrom i hendelsens første fem minutter, og deretter én gang i minuttet.
 - Det viser bare det du allerede kan lese: kortet til en privat hendelse er for dem som kan åpne hendelsen, og varslinger eller kjøringer av vaktpolicyer du ikke kan åpne, telles under listen og nevnes aldri. **Varslingslogger** har hver melding i sin helhet.
 
 ## Slik passer hendelser inn i resten av OneUptime

@@ -1,7 +1,6 @@
 import DeviceManagementConnection from "../../../Models/DatabaseModels/DeviceManagementConnection";
 import ManagedDevice from "../../../Models/DatabaseModels/ManagedDevice";
 import ManagedDeviceApp from "../../../Models/DatabaseModels/ManagedDeviceApp";
-import SortOrder from "../../../Types/BaseDatabase/SortOrder";
 import { MANAGED_DEVICE_APPS_READ_INTERVAL_IN_HOURS } from "../../../Types/DeviceManagement/DeviceManagementConnectionSettings";
 import {
   DeviceManagementReadStatus,
@@ -9,9 +8,7 @@ import {
   MAX_DEVICE_MANAGEMENT_READ_WARNINGS,
   readDeviceManagementReadSummary,
 } from "../../../Types/DeviceManagement/DeviceManagementReadSummary";
-import DeviceManagementProvider, {
-  getDeviceManagementProviderTitle,
-} from "../../../Types/DeviceManagement/DeviceManagementProvider";
+import { getDeviceManagementProviderTitle } from "../../../Types/DeviceManagement/DeviceManagementProvider";
 import {
   ManagedDevicePlatform,
   readManagedDevicePlatform,
@@ -31,6 +28,7 @@ import ManagedDeviceService, {
   ManagedDeviceColumnsWrite,
 } from "../../Services/ManagedDeviceService";
 import QueryHelper from "../../Types/Database/QueryHelper";
+import Select from "../../Types/Database/Select";
 import DataSourceHttpFetch from "../DataSource/HttpFetch";
 import LlmConnectionPullRunner from "../LlmObservability/LlmConnectionPullRunner";
 import LlmProviderError from "../LlmObservability/LlmProviderError";
@@ -51,9 +49,12 @@ import {
   readDeviceManagementPullState,
 } from "./DeviceManagementTypes";
 import ManagedDeviceInventory, {
+  MANAGED_DEVICE_INVENTORY_SELECT,
   ManagedDeviceInventoryOutcome,
+  ManagedDeviceInventoryRecordInput,
 } from "./ManagedDeviceInventory";
 import ManagedDeviceCheckInMetrics, {
+  MANAGED_DEVICE_CHECK_IN_SELECT,
   ManagedDeviceCheckInOutcome,
   ManagedDeviceCheckInRecordInput,
 } from "./ManagedDeviceCheckInMetrics";
@@ -91,7 +92,9 @@ import {
  *   3. writes what changed (ManagedDeviceSync): new devices, changed ones,
  *      devices that left the list (marked removed, never from a list cut
  *      short), devices back on it, and devices gone 30 days (deleted, after
- *      their hosts are let go);
+ *      their hosts are let go). The stored devices are read once, a page at
+ *      a time along the connection's index, and the stages after read them
+ *      as written, never the database (#12378);
  *   4. reads the installed apps of the devices that are due - every
  *      MANAGED_DEVICE_APPS_READ_INTERVAL_IN_HOURS, oldest first, at most
  *      MAX_APP_DEVICES_PER_READ a read (fewer for a service whose API has a
@@ -148,6 +151,49 @@ const RETRY_AFTER_PLAN_MS: number = 24 * 60 * 60 * 1000;
 // Devices read from the database per page.
 const DEVICE_PAGE_SIZE: number = 1000;
 
+/*
+ * What a read reads of each device of its connection, once (#12378): what
+ * its plan compares and its apps read, with what its Inventory and
+ * check-in stages read, since it hands them the same devices.
+ */
+const FLEET_DEVICE_SELECT: Select<ManagedDevice> = {
+  ...MANAGED_DEVICE_INVENTORY_SELECT,
+  ...MANAGED_DEVICE_CHECK_IN_SELECT,
+  _id: true,
+  projectId: true,
+  connectionId: true,
+  providerDeviceId: true,
+  platform: true,
+  deviceName: true,
+  alias: true,
+  serialNumber: true,
+  imei: true,
+  manufacturer: true,
+  brand: true,
+  model: true,
+  osVersion: true,
+  buildNumber: true,
+  securityPatchLevel: true,
+  agentVersion: true,
+  providerState: true,
+  lastCheckInAt: true,
+  groupId: true,
+  groupName: true,
+  groupPath: true,
+  isKioskMode: true,
+  batteryLevel: true,
+  ipAddresses: true,
+  macAddress: true,
+  details: true,
+  provisionedAt: true,
+  removedAt: true,
+  appsReadAt: true,
+  inventoryItemId: true,
+  inventoryMatch: true,
+  inventoryAttributes: true,
+  isInventoryItemArchivedOnRemoval: true,
+};
+
 export const INVENTORY_NOT_RECORDED_WARNING: string =
   "The devices' hosts in Inventory could not be updated this time: the next read tries again.";
 export const APPS_NOT_READ_WARNING: string =
@@ -184,12 +230,9 @@ export interface DeviceManagementReadDependencies {
   isTelemetryAllowed?: ((projectId: ObjectID) => Promise<boolean>) | undefined;
   // Test seam for the hosts in Inventory.
   recordInventory?:
-    | ((data: {
-        projectId: ObjectID;
-        connectionId: ObjectID;
-        provider: DeviceManagementProvider;
-        now: Date;
-      }) => Promise<ManagedDeviceInventoryOutcome>)
+    | ((
+        data: ManagedDeviceInventoryRecordInput,
+      ) => Promise<ManagedDeviceInventoryOutcome>)
     | undefined;
   // Test seam for the devices' check-in readings.
   recordCheckIns?:
@@ -633,13 +676,18 @@ export default class DeviceManagementReadRunner {
         now,
       });
 
-      await DeviceManagementReadRunner.applyDevicePlan({
-        projectId,
-        connectionId: connection.id!,
-        plan,
-        stored,
-        now,
-      });
+      /*
+       * The connection's devices as the plan left them, which the stages
+       * after it read instead of the database (#12378).
+       */
+      const devices: Array<ManagedDevice> =
+        await DeviceManagementReadRunner.applyDevicePlan({
+          projectId,
+          connectionId: connection.id!,
+          plan,
+          stored,
+          now,
+        });
 
       // The installed apps of the devices that are due.
       const apps: AppsReadOutcome = await DeviceManagementReadRunner.readApps({
@@ -647,6 +695,7 @@ export default class DeviceManagementReadRunner {
         connectionId: connection.id!,
         session,
         enterpriseId: fleet.enterpriseId,
+        devices,
         now,
       });
 
@@ -673,12 +722,9 @@ export default class DeviceManagementReadRunner {
       try {
         inventory = await (
           dependencies.recordInventory ||
-          ((data: {
-            projectId: ObjectID;
-            connectionId: ObjectID;
-            provider: DeviceManagementProvider;
-            now: Date;
-          }): Promise<ManagedDeviceInventoryOutcome> => {
+          ((
+            data: ManagedDeviceInventoryRecordInput,
+          ): Promise<ManagedDeviceInventoryOutcome> => {
             return ManagedDeviceInventory.record(data);
           })
         )({
@@ -686,6 +732,10 @@ export default class DeviceManagementReadRunner {
           connectionId: connection.id!,
           provider: settings.provider,
           now,
+          devices,
+          isConnectionThere: (): Promise<boolean> => {
+            return DeviceManagementReadRunner.isConnectionThere(connection.id!);
+          },
         });
       } catch (error) {
         logger.error(
@@ -719,6 +769,7 @@ export default class DeviceManagementReadRunner {
             connectionId: connection.id!,
             provider: settings.provider,
             asOf: fleet.checkInWindowEnd,
+            devices,
           });
         } catch (error) {
           logger.error(
@@ -960,68 +1011,57 @@ export default class DeviceManagementReadRunner {
     }
   }
 
-  // Every device of a connection, removed ones too, in pages.
+  /*
+   * Every device of a connection, removed ones too, read once a read
+   * (#12378) - a page at a time along the connection's index - and put in
+   * _id order, the order each stage after the plan has always read them in.
+   */
   private static async loadDevices(data: {
     projectId: ObjectID;
     connectionId: ObjectID;
   }): Promise<Array<ManagedDevice>> {
     const devices: Array<ManagedDevice> = [];
-    let skip: number = 0;
 
-    for (;;) {
-      const page: Array<ManagedDevice> = await ManagedDeviceService.findBy({
-        query: { projectId: data.projectId, connectionId: data.connectionId },
-        select: {
-          _id: true,
-          projectId: true,
-          connectionId: true,
-          providerDeviceId: true,
-          platform: true,
-          deviceName: true,
-          alias: true,
-          serialNumber: true,
-          imei: true,
-          manufacturer: true,
-          brand: true,
-          model: true,
-          osVersion: true,
-          buildNumber: true,
-          securityPatchLevel: true,
-          agentVersion: true,
-          providerState: true,
-          lastCheckInAt: true,
-          groupId: true,
-          groupName: true,
-          groupPath: true,
-          isKioskMode: true,
-          batteryLevel: true,
-          ipAddresses: true,
-          macAddress: true,
-          details: true,
-          provisionedAt: true,
-          removedAt: true,
-          appsReadAt: true,
-          inventoryItemId: true,
-          inventoryMatch: true,
-          inventoryAttributes: true,
-          isInventoryItemArchivedOnRemoval: true,
-        },
-        sort: { _id: SortOrder.Ascending },
-        skip: skip,
-        limit: DEVICE_PAGE_SIZE,
+    await ManagedDeviceService.forEachDeviceOfConnection({
+      projectId: data.projectId,
+      connectionId: data.connectionId,
+      select: FLEET_DEVICE_SELECT,
+      pageSize: DEVICE_PAGE_SIZE,
+      onPage: (page: Array<ManagedDevice>): void => {
+        devices.push(...page);
+      },
+    });
+
+    return DeviceManagementReadRunner.inIdOrder(devices);
+  }
+
+  // Devices in _id order, as Postgres orders the IDs: as their text compares.
+  private static inIdOrder(
+    devices: Array<ManagedDevice>,
+  ): Array<ManagedDevice> {
+    return devices.sort((left: ManagedDevice, right: ManagedDevice): number => {
+      const leftId: string = String(left._id);
+      const rightId: string = String(right._id);
+
+      return leftId < rightId ? -1 : leftId > rightId ? 1 : 0;
+    });
+  }
+
+  /*
+   * Whether a connection is still there: one deleted while it is read has
+   * let its devices' hosts go, and its devices go with it.
+   */
+  private static async isConnectionThere(
+    connectionId: ObjectID,
+  ): Promise<boolean> {
+    const connection: DeviceManagementConnection | null =
+      await DeviceManagementConnectionService.findOneById({
+        id: connectionId,
+        select: { _id: true },
         props: { isRoot: true },
       });
 
-      devices.push(...page);
-
-      if (page.length < DEVICE_PAGE_SIZE) {
-        break;
-      }
-
-      skip += DEVICE_PAGE_SIZE;
-    }
-
-    return devices;
+    return Boolean(connection);
   }
 
   /*
@@ -1031,6 +1071,9 @@ export default class DeviceManagementReadRunner {
    * each given only what changed on it (#12359): a fleet whose every
    * device checked in since the last read is ceil(n / 500) statements, not
    * a read of each row and its UPDATE, one device after another.
+   *
+   * Answers the connection's devices as written (getDevicesAsWritten), for
+   * the stages after it, which read them instead of the database (#12378).
    */
   private static async applyDevicePlan(data: {
     projectId: ObjectID;
@@ -1038,9 +1081,11 @@ export default class DeviceManagementReadRunner {
     plan: ManagedDeviceSyncPlan;
     stored: Array<ManagedDevice>;
     now: Date;
-  }): Promise<void> {
+  }): Promise<Array<ManagedDevice>> {
+    let created: Array<ManagedDevice> = [];
+
     if (data.plan.creates.length > 0) {
-      await ManagedDeviceService.createMany({
+      created = await ManagedDeviceService.createMany({
         items: data.plan.creates.map(
           (create: ManagedDeviceCreate): ManagedDevice => {
             return DeviceManagementReadRunner.toNewDevice({
@@ -1104,14 +1149,87 @@ export default class DeviceManagementReadRunner {
         props: { isRoot: true },
       });
     }
+
+    return DeviceManagementReadRunner.getDevicesAsWritten({
+      stored: data.stored,
+      created,
+      plan: data.plan,
+      now: data.now,
+    });
+  }
+
+  /*
+   * The connection's devices as a plan's writes left them: what a read of
+   * them after applyDevicePlan answers, without that read (#12378). The
+   * stored ones brought up to date in place - each change as its column
+   * stores it (toStoredDeviceColumns), the removed ones marked as the
+   * write marks them, the purged ones gone - and the new ones as they were
+   * inserted, every column they were not given null. In _id order, the
+   * order each stage after the plan has always read them in.
+   */
+  private static getDevicesAsWritten(data: {
+    stored: Array<ManagedDevice>;
+    created: Array<ManagedDevice>;
+    plan: ManagedDeviceSyncPlan;
+    now: Date;
+  }): Array<ManagedDevice> {
+    const purged: Set<string> = new Set<string>(data.plan.purges);
+    const removed: Set<string> = new Set<string>(data.plan.removals);
+    const changes: Map<string, Record<string, unknown>> = new Map<
+      string,
+      Record<string, unknown>
+    >();
+
+    for (const update of data.plan.updates) {
+      changes.set(update.id, {
+        ...(changes.get(update.id) || {}),
+        ...ManagedDeviceService.toStoredDeviceColumns(
+          DeviceManagementReadRunner.toColumns(update.changes),
+        ),
+      });
+    }
+
+    const devices: Array<ManagedDevice> = [];
+
+    for (const device of data.stored) {
+      const id: string = device._id!.toString();
+
+      if (purged.has(id)) {
+        continue;
+      }
+
+      Object.assign(device, changes.get(id) || {});
+
+      if (removed.has(id)) {
+        device.removedAt = data.now;
+      }
+
+      devices.push(device);
+    }
+
+    for (const device of data.created) {
+      for (const column of Object.keys(FLEET_DEVICE_SELECT)) {
+        if (
+          (device as unknown as Record<string, unknown>)[column] === undefined
+        ) {
+          (device as unknown as Record<string, unknown>)[column] = null;
+        }
+      }
+
+      devices.push(device);
+    }
+
+    return DeviceManagementReadRunner.inIdOrder(devices);
   }
 
   /*
    * A device new to OneUptime, as its row is inserted: its connection, the
-   * service's ID for it, what the service says of it and its check-in.
-   * Each text is cut to its column's width, so one device's long name
-   * never fails the devices inserted beside it. Created by OneUptime, as
-   * the service's own create stamps a root write (#10290).
+   * service's ID for it, what the service says of it and its check-in -
+   * each as its column stores it (toStoredDeviceColumns), so the row
+   * inserted is the row the read hands on. Each text is cut to its
+   * column's width, so one device's long name never fails the devices
+   * inserted beside it. Created by OneUptime, as the service's own create
+   * stamps a root write (#10290).
    */
   private static toNewDevice(data: {
     projectId: ObjectID;
@@ -1122,15 +1240,25 @@ export default class DeviceManagementReadRunner {
     device.projectId = data.projectId;
     device.connectionId = data.connectionId;
     device.providerDeviceId = data.create.providerDeviceId;
-    DeviceManagementReadRunner.assignFields(
-      device,
-      data.create.fields as unknown as Record<string, unknown>,
-    );
 
-    if (data.create.lastCheckInAt) {
-      device.lastCheckInAt = data.create.lastCheckInAt;
+    const columns: Record<string, unknown> =
+      ManagedDeviceService.toStoredDeviceColumns({
+        ...DeviceManagementReadRunner.toColumns(
+          data.create.fields as unknown as Record<string, unknown>,
+        ),
+        ...(data.create.lastCheckInAt
+          ? { lastCheckInAt: data.create.lastCheckInAt }
+          : {}),
+      });
+
+    for (const [key, value] of Object.entries(columns)) {
+      if (value !== null) {
+        (device as unknown as Record<string, unknown>)[key] = value;
+      }
     }
 
+    // As the column's default has it, so the device handed on says so too.
+    device.isInventoryItemArchivedOnRemoval = false;
     device.createdByActorType = RecordActorType.System;
 
     ManagedDeviceService.truncateStringColumnsToMaxLength(
@@ -1151,19 +1279,6 @@ export default class DeviceManagementReadRunner {
     return columns;
   }
 
-  private static assignFields(
-    device: ManagedDevice,
-    fields: Record<string, unknown>,
-  ): void {
-    const columns: JSONObject = DeviceManagementReadRunner.toColumns(fields);
-
-    for (const [key, value] of Object.entries(columns)) {
-      if (value !== null && value !== undefined) {
-        (device as unknown as JSONObject)[key] = value;
-      }
-    }
-  }
-
   /*
    * The installed apps of the devices that are due, while the budget
    * lasts, and at most as many devices as the read reads apps of
@@ -1176,24 +1291,16 @@ export default class DeviceManagementReadRunner {
     connectionId: ObjectID;
     session: DeviceManagementSession;
     enterpriseId: string;
+    // The connection's devices as the read wrote them (#12378).
+    devices: ReadonlyArray<ManagedDevice>;
     now: Date;
   }): Promise<AppsReadOutcome> {
-    const devices: Array<ManagedDevice> = await ManagedDeviceService.findBy({
-      query: {
-        projectId: data.projectId,
-        connectionId: data.connectionId,
-        removedAt: QueryHelper.isNull(),
+    // The devices the service still lists.
+    const devices: Array<ManagedDevice> = data.devices.filter(
+      (device: ManagedDevice): boolean => {
+        return !device.removedAt;
       },
-      select: {
-        _id: true,
-        providerDeviceId: true,
-        appsReadAt: true,
-        platform: true,
-      },
-      skip: 0,
-      limit: 100000,
-      props: { isRoot: true },
-    });
+    );
 
     const due: Array<{
       id: string;

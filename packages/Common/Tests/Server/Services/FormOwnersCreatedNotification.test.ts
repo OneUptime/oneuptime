@@ -666,7 +666,9 @@ describe("the Incident Created notification of an incident reported through a fo
   /*
    * What the hold relies on: the job takes the incidents not marked - a
    * minute after their create - and the holds that ran out, nothing else
-   * (IncidentService.findCreatedNotificationsDue), each only as it read it
+   * (IncidentService.findCreatedNotificationsDue, reading the two queries
+   * getCreatedNotificationsDueQueries gives - which the owner notification
+   * jobs' dispatcher also looks for, #12153), each only as it read it
    * (takeCreatedNotification).
    */
   test("the job takes every incident not marked as notified, and the holds that ran out, each as it read it", () => {
@@ -689,11 +691,68 @@ describe("the Incident Created notification of an incident reported through a fo
     );
     expect(job).not.toContain("IncidentService.findAllBy(");
     expect(service).toContain(
-      "query: { isOwnerNotifiedOfResourceCreation: false, createdAt: QueryHelper.lessThanEqualTo(due.createdBefore), },",
+      "const [letGoQuery, heldTooLongQuery]: [Query<Model>, Query<Model>] = this.getCreatedNotificationsDueQueries(data.now); const letGo: Array<Model> = await this.findAllBy({ query: letGoQuery,",
     );
     expect(service).toContain(
-      "query: { createdNotificationHeldAt: QueryHelper.lessThanEqualTo(due.heldBefore), },",
+      "const heldTooLong: Array<Model> = await this.findAllBy({ query: heldTooLongQuery,",
     );
+    expect(service).toContain(
+      "const due: CreatedNotificationsDue = CreatedNotificationHold.getDue(now); return [ { isOwnerNotifiedOfResourceCreation: false, createdAt: QueryHelper.lessThanEqualTo(due.createdBefore), }, { createdNotificationHeldAt: QueryHelper.lessThanEqualTo(due.heldBefore), }, ];",
+    );
+  });
+
+  test("the two queries are the incidents not marked a minute after their create, and the holds that ran out - nothing else", () => {
+    const now: Date = new Date("2026-03-01T12:00:00.000Z");
+    const due: { createdBefore: Date; heldBefore: Date } =
+      CreatedNotificationHold.getDue(now);
+
+    // The one date a QueryHelper.lessThanEqualTo compares with, and how.
+    const comparison: (operator: unknown) => {
+      sql: string;
+      value: unknown;
+    } = (operator: unknown): { sql: string; value: unknown } => {
+      const raw: {
+        getSql: (alias: string) => string;
+        objectLiteralParameters: Record<string, unknown>;
+      } = operator as {
+        getSql: (alias: string) => string;
+        objectLiteralParameters: Record<string, unknown>;
+      };
+      const parameters: Array<[string, unknown]> = Object.entries(
+        raw.objectLiteralParameters,
+      );
+
+      expect(parameters).toHaveLength(1);
+
+      const [name, value]: [string, unknown] = parameters[0]!;
+
+      return {
+        sql: raw.getSql("column").replace(`:${name}`, ":value"),
+        value: value,
+      };
+    };
+
+    const [letGo, heldTooLong]: [JSONObject, JSONObject] =
+      IncidentService.getCreatedNotificationsDueQueries(now) as unknown as [
+        JSONObject,
+        JSONObject,
+      ];
+
+    expect(Object.keys(letGo).sort()).toEqual([
+      "createdAt",
+      "isOwnerNotifiedOfResourceCreation",
+    ]);
+    expect(letGo["isOwnerNotifiedOfResourceCreation"]).toBe(false);
+    expect(comparison(letGo["createdAt"])).toEqual({
+      sql: "(column <= :value)",
+      value: due.createdBefore,
+    });
+
+    expect(Object.keys(heldTooLong)).toEqual(["createdNotificationHeldAt"]);
+    expect(comparison(heldTooLong["createdNotificationHeldAt"])).toEqual({
+      sql: "(column <= :value)",
+      value: due.heldBefore,
+    });
   });
 });
 

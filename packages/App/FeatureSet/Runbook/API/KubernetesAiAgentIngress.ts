@@ -45,8 +45,10 @@ import Response from "Common/Server/Utils/Response";
  * is a KubernetesAiAgent row, and it is only ever served AI kubectl jobs of
  * its own cluster, never a credential.
  *
- * Every route is a POST with a JSON body and a JSON answer; the wire shapes
- * are the contract with agents/KubernetesAIAgent and must not drift:
+ * Every route is a POST with a JSON body and a JSON answer - a body may be
+ * gzipped (Content-Encoding: gzip), as the agent sends a job's result over
+ * 1 KB (#12466, InflatedJsonBody); the wire shapes are the contract with
+ * agents/KubernetesAIAgent and must not drift:
  *
  *   /register              { agentId, agentKey, clusterId }
  *                          | 403 { message, reason, retryAfterSeconds? }

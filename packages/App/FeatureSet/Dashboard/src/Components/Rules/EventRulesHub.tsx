@@ -1,3 +1,5 @@
+import Label from "Common/Models/DatabaseModels/Label";
+import Monitor from "Common/Models/DatabaseModels/Monitor";
 import Route from "Common/Types/API/Route";
 import IconProp from "Common/Types/Icon/IconProp";
 import Button, {
@@ -10,6 +12,8 @@ import Dropdown, {
   DropdownOption,
   DropdownValue,
 } from "Common/UI/Components/Dropdown/Dropdown";
+import { DropdownChange } from "Common/UI/Components/Dropdown/DropdownChange";
+import EntityDropdown from "Common/UI/Components/EntityDropdown/EntityDropdown";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import Icon from "Common/UI/Components/Icon/Icon";
 import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
@@ -23,10 +27,17 @@ import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, {
   FunctionComponent,
+  MutableRefObject,
   ReactElement,
+  useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
+import {
+  readRuleSimulatorMonitor,
+  RulesHubMonitorOption,
+} from "./RuleSimulatorMonitor";
 import {
   getRuleStages,
   SimulatedEventInput,
@@ -40,13 +51,6 @@ import {
   simulateEventRules,
   SimulationResult,
 } from "../../Utils/Rules/EventRuleSimulator";
-
-export interface RulesHubMonitorOption {
-  id: string;
-  name: string;
-  description?: string | undefined;
-  labelIds: Array<string>;
-}
 
 export interface RulesHubSimpleOption {
   id: string;
@@ -71,10 +75,35 @@ export interface ComponentProps {
   >;
   stageRoutes: Partial<Record<SimulatedRuleStageKey, Route>>;
   auditLogsRoute: Route;
-  severities: Array<RulesHubSimpleOption>;
-  monitors: Array<RulesHubMonitorOption>;
-  labels: Array<RulesHubSimpleOption>;
+  /*
+   * The kind's severities, for the simulator's Severity picker: asked for
+   * the first time the simulator is opened, never with the hub (#12434).
+   * Its Monitor and Labels pickers search the server as they are opened.
+   */
+  loadSimulatorSeverities: () => Promise<Array<RulesHubSimpleOption>>;
   suppression?: AlertSuppressionCounts | undefined;
+}
+
+// The tab whose first opening reads the simulator's severities.
+const SIMULATOR_TAB_NAME: string = "Rule Simulator";
+
+// A pick's ids, as the entity dropdown hands them.
+function readPickedIds(
+  value: DropdownValue | Array<DropdownValue> | null,
+): Array<string> {
+  const values: Array<DropdownValue> = Array.isArray(value)
+    ? value
+    : value === null
+      ? []
+      : [value];
+
+  return values
+    .map((item: DropdownValue): string => {
+      return String(item);
+    })
+    .filter((id: string): boolean => {
+      return id.length > 0;
+    });
 }
 
 function getRuleStatusBadge(status: SimulatedRuleStatus): {
@@ -113,28 +142,94 @@ const EventRulesHub: FunctionComponent<ComponentProps> = (
   const [sampleMonitorId, setSampleMonitorId] = useState<string | undefined>(
     undefined,
   );
+  // The picked monitor as its picker drew it, and as read for the rules.
+  const [sampleMonitorOption, setSampleMonitorOption] = useState<
+    DropdownOption | undefined
+  >(undefined);
+  const [selectedMonitor, setSelectedMonitor] = useState<
+    RulesHubMonitorOption | undefined
+  >(undefined);
+  const [isReadingMonitor, setIsReadingMonitor] = useState<boolean>(false);
+  const monitorPickRef: MutableRefObject<string | undefined> = useRef<
+    string | undefined
+  >(undefined);
   const [sampleLabelIds, setSampleLabelIds] = useState<Array<string>>([]);
+  const [sampleLabelOptions, setSampleLabelOptions] = useState<
+    Array<DropdownOption>
+  >([]);
   const [hasSimulated, setHasSimulated] = useState<boolean>(false);
+  const [hasOpenedSimulator, setHasOpenedSimulator] = useState<boolean>(false);
+  const [severities, setSeverities] = useState<Array<RulesHubSimpleOption>>([]);
 
-  const selectedMonitor: RulesHubMonitorOption | undefined = useMemo(() => {
-    if (!sampleMonitorId) {
-      return undefined;
+  /*
+   * The severities, once the simulator is first opened. A read that fails
+   * leaves the picker empty, as the hub's read of them did.
+   */
+  useEffect(() => {
+    if (!hasOpenedSimulator) {
+      return;
     }
 
-    return props.monitors.find((monitor: RulesHubMonitorOption): boolean => {
-      return monitor.id === sampleMonitorId;
-    });
-  }, [props.monitors, sampleMonitorId]);
+    let isCurrent: boolean = true;
+
+    props
+      .loadSimulatorSeverities()
+      .then((loaded: Array<RulesHubSimpleOption>) => {
+        if (isCurrent) {
+          setSeverities(loaded);
+        }
+      })
+      .catch(() => {
+        // The picker stays empty; the rest of the simulator works.
+      });
+
+    return () => {
+      isCurrent = false;
+    };
+  }, [hasOpenedSimulator]);
+
+  // The picked monitor, read with what the rules match on (its labels too).
+  const pickMonitor: (
+    id: string | undefined,
+    option?: DropdownOption,
+  ) => void = (id: string | undefined, option?: DropdownOption): void => {
+    monitorPickRef.current = id;
+    setSampleMonitorId(id);
+    setSampleMonitorOption(option);
+    setSelectedMonitor(undefined);
+
+    if (!id) {
+      setIsReadingMonitor(false);
+      return;
+    }
+
+    setIsReadingMonitor(true);
+
+    readRuleSimulatorMonitor(id)
+      .then((monitor: RulesHubMonitorOption | null) => {
+        if (monitorPickRef.current === id) {
+          setSelectedMonitor(monitor || undefined);
+        }
+      })
+      .catch(() => {
+        // Simulated by its id and name alone, as picked.
+      })
+      .finally(() => {
+        if (monitorPickRef.current === id) {
+          setIsReadingMonitor(false);
+        }
+      });
+  };
 
   const selectedSeverity: RulesHubSimpleOption | undefined = useMemo(() => {
     if (!sampleSeverityId) {
       return undefined;
     }
 
-    return props.severities.find((severity: RulesHubSimpleOption): boolean => {
+    return severities.find((severity: RulesHubSimpleOption): boolean => {
       return severity.id === sampleSeverityId;
     });
-  }, [props.severities, sampleSeverityId]);
+  }, [severities, sampleSeverityId]);
 
   const simulatedInput: SimulatedEventInput = useMemo(() => {
     return {
@@ -143,7 +238,7 @@ const EventRulesHub: FunctionComponent<ComponentProps> = (
       severityId: sampleSeverityId,
       severityName: selectedSeverity?.name,
       monitorId: sampleMonitorId,
-      monitorName: selectedMonitor?.name,
+      monitorName: selectedMonitor?.name ?? sampleMonitorOption?.label,
       monitorDescription: selectedMonitor?.description,
       monitorLabelIds: selectedMonitor?.labelIds || [],
       labelIds: sampleLabelIds,
@@ -154,6 +249,7 @@ const EventRulesHub: FunctionComponent<ComponentProps> = (
     sampleSeverityId,
     selectedSeverity?.name,
     sampleMonitorId,
+    sampleMonitorOption,
     selectedMonitor,
     sampleLabelIds,
   ]);
@@ -196,38 +292,14 @@ const EventRulesHub: FunctionComponent<ComponentProps> = (
   }, [stages, props.rulesByStage]);
 
   const severityOptions: Array<DropdownOption> = useMemo(() => {
-    return props.severities.map(
-      (severity: RulesHubSimpleOption): DropdownOption => {
-        return {
-          value: severity.id,
-          label: severity.name,
-          isUserContent: true,
-        };
-      },
-    );
-  }, [props.severities]);
-
-  const monitorOptions: Array<DropdownOption> = useMemo(() => {
-    return props.monitors.map(
-      (monitor: RulesHubMonitorOption): DropdownOption => {
-        return {
-          value: monitor.id,
-          label: monitor.name,
-          isUserContent: true,
-        };
-      },
-    );
-  }, [props.monitors]);
-
-  const labelOptions: Array<DropdownOption> = useMemo(() => {
-    return props.labels.map((label: RulesHubSimpleOption): DropdownOption => {
+    return severities.map((severity: RulesHubSimpleOption): DropdownOption => {
       return {
-        value: label.id,
-        label: label.name,
+        value: severity.id,
+        label: severity.name,
         isUserContent: true,
       };
     });
-  }, [props.labels]);
+  }, [severities]);
 
   if (props.isLoading) {
     return <CardListSkeleton count={4} lines={2} />;
@@ -456,25 +528,42 @@ const EventRulesHub: FunctionComponent<ComponentProps> = (
             />
           </div>
 
+          {/*
+           * The monitor and the labels are searched on the server as their
+           * pickers open (#12434): a project's every monitor is never read
+           * for them, and one past the first 10,000 is found as any other.
+           */}
           <div>
             <label
-              htmlFor="rule-sim-monitor"
+              id="rule-sim-monitor-label"
               className="mb-1 block text-sm font-medium text-gray-700"
             >
               {tx("Monitor")}
             </label>
-            <Dropdown
+            <EntityDropdown
               id="rule-sim-monitor"
+              dataTestId="rule-sim-monitor"
+              ariaLabelledby="rule-sim-monitor-label"
+              modelType={Monitor}
+              labelField="name"
+              valueField="_id"
               placeholder="Select Monitor"
-              options={monitorOptions}
-              value={monitorOptions.find((opt: DropdownOption): boolean => {
-                return opt.value === sampleMonitorId;
-              })}
+              value={sampleMonitorOption}
               onChange={(
                 value: DropdownValue | Array<DropdownValue> | null,
+                change: DropdownChange,
               ) => {
-                setSampleMonitorId(
-                  typeof value === "string" ? value : undefined,
+                const id: string | undefined = readPickedIds(value)[0];
+
+                pickMonitor(
+                  id,
+                  id
+                    ? {
+                        value: id,
+                        label: change.selectedOptions[0]?.label || id,
+                        isUserContent: true,
+                      }
+                    : undefined,
                 );
               }}
             />
@@ -482,31 +571,28 @@ const EventRulesHub: FunctionComponent<ComponentProps> = (
 
           <div>
             <label
-              htmlFor="rule-sim-labels"
+              id="rule-sim-labels-label"
               className="mb-1 block text-sm font-medium text-gray-700"
             >
               {tx("Labels")}
             </label>
-            <Dropdown
+            <EntityDropdown
               id="rule-sim-labels"
-              placeholder="Select labels"
+              dataTestId="rule-sim-labels"
+              ariaLabelledby="rule-sim-labels-label"
+              modelType={Label}
+              labelField="name"
+              valueField="_id"
               isMultiSelect={true}
-              options={labelOptions}
-              value={labelOptions.filter((opt: DropdownOption): boolean => {
-                return sampleLabelIds.includes(String(opt.value));
-              })}
+              enableLabelsTab={false}
+              placeholder="Select labels"
+              value={sampleLabelOptions}
               onChange={(
                 value: DropdownValue | Array<DropdownValue> | null,
+                change: DropdownChange,
               ) => {
-                if (Array.isArray(value)) {
-                  setSampleLabelIds(
-                    value.map((item: DropdownValue): string => {
-                      return String(item);
-                    }),
-                  );
-                } else {
-                  setSampleLabelIds([]);
-                }
+                setSampleLabelIds(readPickedIds(value));
+                setSampleLabelOptions(change.selectedOptions);
               }}
             />
           </div>
@@ -536,6 +622,8 @@ const EventRulesHub: FunctionComponent<ComponentProps> = (
             dataTestId="run-rule-simulation-btn"
             icon={IconProp.Play}
             buttonStyle={ButtonStyleType.PRIMARY}
+            // Until the picked monitor's labels are read, which rules match on.
+            isLoading={isReadingMonitor}
             onClick={() => {
               setHasSimulated(true);
             }}
@@ -549,8 +637,9 @@ const EventRulesHub: FunctionComponent<ComponentProps> = (
                 setSampleTitle("");
                 setSampleDescription("");
                 setSampleSeverityId(undefined);
-                setSampleMonitorId(undefined);
+                pickMonitor(undefined);
                 setSampleLabelIds([]);
+                setSampleLabelOptions([]);
                 setHasSimulated(false);
               }}
             />
@@ -750,7 +839,7 @@ const EventRulesHub: FunctionComponent<ComponentProps> = (
       children: executionOrderContent,
     },
     {
-      name: "Rule Simulator",
+      name: SIMULATOR_TAB_NAME,
       children: simulatorContent,
     },
   ];
@@ -899,8 +988,15 @@ const EventRulesHub: FunctionComponent<ComponentProps> = (
         label={isIncident ? "Incident rules hub" : "Alert rules hub"}
         variant={TabsVariant.Underline}
         tabs={tabs}
-        onTabChange={() => {
-          // Tab state is managed by Tabs and synced to ?tab=.
+        onTabChange={(tab: Tab) => {
+          /*
+           * Tab state is managed by Tabs and synced to ?tab=. The simulator's
+           * first opening - a click, or a link to its tab - reads what its
+           * pickers offer.
+           */
+          if (tab.name === SIMULATOR_TAB_NAME) {
+            setHasOpenedSimulator(true);
+          }
         }}
       />
     </Card>

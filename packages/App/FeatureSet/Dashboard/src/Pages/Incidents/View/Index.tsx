@@ -369,6 +369,14 @@ const IncidentView: FunctionComponent<
     undefined,
   );
   /*
+   * When the incident was created, which its declared time need not be:
+   * its paging starts then, and Who Was Told reads often for its first
+   * minutes (#12435).
+   */
+  const [incidentCreatedAt, setIncidentCreatedAt] = useState<Date | undefined>(
+    undefined,
+  );
+  /*
    * What happened and why, for the What happened card that leads the page,
    * and when customer impact began, when somebody recorded it: read with
    * the incident's own row, so the card costs no request of its own.
@@ -786,6 +794,8 @@ const IncidentView: FunctionComponent<
             shouldStatusPageSubscribersBeNotifiedOnIncidentCreated: true,
             title: true,
             declaredAt: true,
+            // Who Was Told's pace (#12435).
+            createdAt: true,
             // "Acknowledged in" also says how long after paging.
             firstPagedAt: true,
             // The Declared tile: how long impact had gone on, and by whom.
@@ -880,6 +890,7 @@ const IncidentView: FunctionComponent<
 
       setIncidentTitle(incident?.title || undefined);
       setIncidentStartedAt(incident?.declaredAt || undefined);
+      setIncidentCreatedAt(incident?.createdAt || undefined);
       setIncidentFirstPagedAt(incident?.firstPagedAt || undefined);
       setIncidentDescription(incident?.description || undefined);
       setIncidentRootCause(incident?.rootCause || undefined);
@@ -1877,6 +1888,7 @@ const IncidentView: FunctionComponent<
                     recordKind={OnCallTestPageRecordKind.Incident}
                     recordId={modelId}
                     isLive={standing !== EventStanding.Resolved}
+                    recordCreatedAt={incidentCreatedAt}
                     refreshToken={feedRefreshToken}
                   />
 

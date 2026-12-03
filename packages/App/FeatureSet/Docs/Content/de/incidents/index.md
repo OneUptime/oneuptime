@@ -203,7 +203,7 @@ Die **Übersicht** eines Vorfalls hat eine Karte **Wer benachrichtigt wurde**. S
 - Ihre ersten Worte zählen die benachrichtigten Personen und Kanäle, nennen, wer den Vorfall bestätigt hat und wie lange nach der ersten Alarmierung, und wie viele Benachrichtigungen fehlgeschlagen sind.
 - Jede Person bekommt eine Zeile: wie die Alarmierung sie erreicht hat (die Bereitschaftsrichtlinie, die Stufe, das Team oder der Dienstplan), auf welchem Weg und wo sie steht: **Bestätigt**, **Benachrichtigt**, **Wird gesendet**, **Fehlgeschlagen** oder **Nicht alarmiert**. **Details anzeigen** listet jede Alarmierung und jede Benachrichtigung in zeitlicher Reihenfolge auf, mit dem Grund, warum eine fehlgeschlagen ist oder warum jemand nicht alarmiert wurde.
 - Ein Team oder Dienstplan, der niemanden erreicht hat, eine Richtlinie, die noch nicht alarmiert hat (etwa eine, die auf die Arbeitszeit wartet), die Kanäle, in die gepostet wurde, und die Abonnenten der Statusseite bekommen ebenfalls je eine Zeile. Ein großer Vorfall listet seine ersten Personen auf, die übrigen einen Klick entfernt.
-- Solange der Vorfall offen ist, liest die Karte alle paar Sekunden neu.
+- Solange der Vorfall offen ist, liest die Karte in den ersten fünf Minuten des Vorfalls alle paar Sekunden neu, danach einmal pro Minute.
 - Sie zeigt nur, was Sie ohnehin lesen können: Die Karte eines privaten Vorfalls ist für diejenigen, die den Vorfall öffnen können, und Benachrichtigungen oder Ausführungen von Bereitschaftsrichtlinien, die Sie nicht öffnen können, werden unter der Liste gezählt, nie genannt. Die **Benachrichtigungsprotokolle** enthalten jede Nachricht vollständig.
 
 ## Wie Vorfälle mit dem Rest von OneUptime zusammenspielen

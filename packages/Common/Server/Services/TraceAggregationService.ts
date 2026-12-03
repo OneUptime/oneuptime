@@ -742,12 +742,18 @@ export class TraceAggregationService {
      * Defense in depth: the sample query is sort-key aligned and should
      * return in well under a second, but cap runtime below nginx's 60s
      * proxy_read_timeout regardless.
+     *
+     * No row cap (#12263, stopsAtLimit): ClickHouse checks one against every
+     * row of the window, and refused this sample of a 7-day window holding
+     * more than the tier's 500 million spans though it reads a few granules.
+     * The refusal was caught, so the sidebar showed no facets at all.
      */
     statement.append(
       getQuerySettings({
         ...INTERACTIVE_READ_TIME_LIMIT,
         tier: "interactive",
         boundScanMemory: true,
+        stopsAtLimit: true,
       }),
     );
 

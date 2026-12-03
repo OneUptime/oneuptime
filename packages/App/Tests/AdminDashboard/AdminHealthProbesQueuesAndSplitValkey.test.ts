@@ -25,7 +25,7 @@ import {
   SUPPORT_CONFIG_ALLOW_LIST,
 } from "../../API/AdminHealth";
 
-describe("AdminHealthProbes — all 12 BullMQ queues & split Queue Valkey (#12024)", () => {
+describe("AdminHealthProbes — all 13 BullMQ queues & split Queue Valkey (#12024)", () => {
   beforeEach(() => {
     jest.spyOn(logger, "error").mockImplementation((): void => {
       return undefined;
@@ -36,14 +36,14 @@ describe("AdminHealthProbes — all 12 BullMQ queues & split Queue Valkey (#1202
     jest.restoreAllMocks();
   });
 
-  test("SUPPORT_QUEUE_NAMES monitors every QueueName enum member (all 12 queues)", () => {
-    expect(SUPPORT_QUEUE_NAMES).toHaveLength(12);
+  test("SUPPORT_QUEUE_NAMES monitors every QueueName enum member (all 13 queues)", () => {
+    expect(SUPPORT_QUEUE_NAMES).toHaveLength(13);
     expect([...SUPPORT_QUEUE_NAMES].sort()).toEqual(
       Object.values(QueueName).sort(),
     );
   });
 
-  test("getQueueStats reports all 12 queues including repeatable scheduler counts", async () => {
+  test("getQueueStats reports all 13 queues including repeatable scheduler counts", async () => {
     jest
       .spyOn(Queue, "getQueueStats")
       .mockImplementation(async (queueName: QueueName): Promise<QueueStats> => {
@@ -66,7 +66,7 @@ describe("AdminHealthProbes — all 12 BullMQ queues & split Queue Valkey (#1202
 
     const stats: JSONArray = await getQueueStats();
 
-    expect(stats).toHaveLength(12);
+    expect(stats).toHaveLength(13);
     expect(
       stats.map((row: unknown) => {
         return (row as JSONObject)["name"];
@@ -94,7 +94,7 @@ describe("AdminHealthProbes — all 12 BullMQ queues & split Queue Valkey (#1202
     expect(criticalRow?.["repeatable"]).toBe(12);
   });
 
-  test("getQueueDiagnostics reports all 12 queues including repeatable counts", async () => {
+  test("getQueueDiagnostics reports all 13 queues including repeatable counts", async () => {
     jest.spyOn(Queue, "getQueueStats").mockResolvedValue({
       waiting: 1,
       active: 0,
@@ -108,7 +108,7 @@ describe("AdminHealthProbes — all 12 BullMQ queues & split Queue Valkey (#1202
 
     const diagnostics: JSONArray = await getQueueDiagnostics();
 
-    expect(diagnostics).toHaveLength(12);
+    expect(diagnostics).toHaveLength(13);
     expect(
       diagnostics.every((row: unknown) => {
         return (row as JSONObject)["repeatable"] === 14;

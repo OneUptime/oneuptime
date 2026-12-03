@@ -14,6 +14,7 @@ import AnalyticsDatabaseService, {
   MigrationExecuteOptions,
 } from "Common/Server/Services/AnalyticsDatabaseService";
 import * as ClusterConfig from "Common/Server/Utils/AnalyticsDatabase/ClusterConfig";
+import StatementGenerator from "Common/Server/Utils/AnalyticsDatabase/StatementGenerator";
 import logger from "Common/Server/Utils/Logger";
 import Route from "Common/Types/API/Route";
 import AnalyticsTableEngine from "Common/Types/AnalyticsDatabase/AnalyticsTableEngine";
@@ -67,6 +68,269 @@ class ProjectionTestModel extends AnalyticsBaseModel {
   }
 }
 
+/*
+ * SpanProjectionTest as a later release declares it: a column, the skip
+ * index on it, a projection and a materialized view more than
+ * ProjectionTestModel.
+ */
+class GrownProjectionTestModel extends AnalyticsBaseModel {
+  public constructor() {
+    super({
+      tableName: "SpanProjectionTest",
+      singularName: "SpanProjectionTest",
+      pluralName: "SpanProjectionTests",
+      tableColumns: [
+        new AnalyticsTableColumn({
+          key: "projectId",
+          title: "Project",
+          description: "Project",
+          required: true,
+          type: TableColumnType.ObjectID,
+        }),
+        new AnalyticsTableColumn({
+          key: "traceId",
+          title: "Trace",
+          description: "Trace",
+          required: true,
+          type: TableColumnType.Text,
+          skipIndex: {
+            name: "idx_trace_id",
+            type: SkipIndexType.BloomFilter,
+            params: [0.01],
+            granularity: 1,
+          },
+        }),
+        new AnalyticsTableColumn({
+          key: "serviceId",
+          title: "Service",
+          description: "Service",
+          required: true,
+          type: TableColumnType.ObjectID,
+          skipIndex: {
+            name: "idx_service_id",
+            type: SkipIndexType.BloomFilter,
+            params: [0.01],
+            granularity: 1,
+          },
+        }),
+      ],
+      crudApiPath: new Route("span-projection-test"),
+      primaryKeys: ["projectId"],
+      sortKeys: ["projectId"],
+      partitionKey: "toYYYYMMDD(createdAt)",
+      tableEngine: AnalyticsTableEngine.MergeTree,
+      projections: [
+        {
+          name: "prj_by_trace_id",
+          query: "SELECT * ORDER BY projectId, traceId",
+        },
+        {
+          name: "prj_by_service_id",
+          query: "SELECT * ORDER BY projectId, serviceId",
+        },
+      ],
+      materializedViews: [
+        {
+          name: "SpanProjectionTestFromSource_mv",
+          query:
+            "CREATE MATERIALIZED VIEW SpanProjectionTestFromSource_mv TO SpanProjectionTest AS SELECT projectId, traceId, serviceId FROM SpanProjectionTestSource",
+        },
+      ],
+    });
+  }
+}
+
+/*
+ * What a ClickHouse cluster holds of SpanProjectionTest, as boot reads it -
+ * system.clusters, system.tables, system.columns, system.data_skipping_indices
+ * and system.projections - changed by the statements boot sends, which
+ * reach every host (they are all ON CLUSTER). The columns have the types
+ * GrownProjectionTestModel gives them, the widest model here.
+ */
+class FakeClusterSchema {
+  public hosts: number = 1;
+  public isLocal: boolean = true;
+  // A host that cannot be reached: reading every host's tables fails.
+  public unreachableHost: boolean = false;
+  // The tables every host has.
+  public readonly tablesOnEveryHost: Set<string> = new Set<string>();
+  private localColumns: Array<JSONObject> = [];
+  private distributedColumns: Array<JSONObject> = [];
+  private readonly skipIndexes: Set<string> = new Set<string>();
+  private readonly projections: Set<string> = new Set<string>();
+  private readonly views: Map<string, string> = new Map<string, string>();
+  private readonly widest: GrownProjectionTestModel =
+    new GrownProjectionTestModel();
+  private readonly generator: StatementGenerator<GrownProjectionTestModel> =
+    new StatementGenerator<GrownProjectionTestModel>({
+      modelType: GrownProjectionTestModel,
+      database: {} as unknown as ClickhouseDatabase,
+    });
+
+  // The schema boot makes from a model on a fresh install.
+  public static madeFrom(model: AnalyticsBaseModel): FakeClusterSchema {
+    const schema: FakeClusterSchema = new FakeClusterSchema();
+
+    schema.makeLocalTable(model);
+    schema.distributedColumns = [...schema.localColumns];
+    schema.tablesOnEveryHost.add("SpanProjectionTest");
+
+    for (const view of model.materializedViews || []) {
+      schema.views.set(
+        view.name,
+        ClusterConfig.applyClusterToMaterializedViewQuery(view.query),
+      );
+    }
+
+    return schema;
+  }
+
+  public answer(query: string): Array<JSONObject> {
+    if (query.startsWith("SELECT uniqExact(host_name, port) AS hosts")) {
+      return [{ hosts: String(this.hosts), isLocal: this.isLocal ? 1 : 0 }];
+    }
+
+    if (
+      query === "SELECT name FROM system.tables WHERE database = 'oneuptime'" ||
+      query.startsWith("SELECT name FROM clusterAllReplicas(")
+    ) {
+      if (this.unreachableHost) {
+        throw new Error(
+          "Code: 279. DB::NetException: All connection tries failed.",
+        );
+      }
+
+      return FakeClusterSchema.named(this.tablesOnEveryHost);
+    }
+
+    const view: RegExpMatchArray | null = query.match(
+      /AND name = '(\w+)' AND engine = 'MaterializedView'/,
+    );
+
+    if (view) {
+      const stored: string | undefined = this.views.get(view[1]!);
+
+      if (!stored) {
+        return [];
+      }
+
+      return query.startsWith("SELECT create_table_query")
+        ? [{ create_table_query: stored }]
+        : [{ name: view[1]! }];
+    }
+
+    if (query.startsWith("SELECT name, type, compression_codec")) {
+      return this.localColumns;
+    }
+
+    if (query.startsWith("SELECT name, type FROM system.columns")) {
+      return (
+        query.endsWith("table = 'SpanProjectionTestLocal'")
+          ? this.localColumns
+          : this.distributedColumns
+      ).map((column: JSONObject): JSONObject => {
+        return { name: column["name"], type: column["type"] };
+      });
+    }
+
+    if (query.includes("system.data_skipping_indices")) {
+      return FakeClusterSchema.named(this.skipIndexes);
+    }
+
+    if (query.includes("system.projections")) {
+      return FakeClusterSchema.named(this.projections);
+    }
+
+    if (
+      query.startsWith("SELECT engine") &&
+      query.includes("name = 'SpanProjectionTest'") &&
+      this.distributedColumns.length > 0
+    ) {
+      return query.startsWith("SELECT engine_full")
+        ? [
+            {
+              engine_full:
+                "Distributed('oneuptime', 'oneuptime', 'SpanProjectionTestLocal', cityHash64(projectId))",
+            },
+          ]
+        : [{ engine: "Distributed" }];
+    }
+
+    return [];
+  }
+
+  // A CREATE TABLE makes the local table GrownProjectionTestModel declares.
+  public apply(command: string): void {
+    const added: RegExpMatchArray | null = command.match(
+      /ADD (COLUMN|INDEX|PROJECTION) IF NOT EXISTS `?(\w+)`?/,
+    );
+    const view: RegExpMatchArray | null = command.match(
+      /CREATE MATERIALIZED VIEW (\w+)/,
+    );
+
+    if (command.includes("CREATE TABLE IF NOT EXISTS")) {
+      if (this.localColumns.length === 0) {
+        this.makeLocalTable(this.widest);
+      }
+      this.tablesOnEveryHost.add("SpanProjectionTestLocal");
+    } else if (added?.[1] === "COLUMN") {
+      this.localColumns.push(this.columnOf(added[2]!));
+    } else if (added?.[1] === "INDEX") {
+      this.skipIndexes.add(added[2]!);
+    } else if (added?.[1] === "PROJECTION") {
+      this.projections.add(added[2]!);
+    } else if (command.includes("CREATE OR REPLACE TABLE")) {
+      this.distributedColumns = [...this.localColumns];
+      this.tablesOnEveryHost.add("SpanProjectionTest");
+    } else if (view) {
+      this.views.set(view[1]!, command);
+    }
+  }
+
+  // The local table, as CREATE TABLE IF NOT EXISTS makes it from a model.
+  private makeLocalTable(model: AnalyticsBaseModel): void {
+    this.localColumns = model.tableColumns.map(
+      (column: AnalyticsTableColumn): JSONObject => {
+        return this.columnOf(column.key);
+      },
+    );
+
+    for (const column of model.tableColumns) {
+      if (column.skipIndex) {
+        this.skipIndexes.add(column.skipIndex.name);
+      }
+    }
+
+    for (const projection of model.projections || []) {
+      this.projections.add(projection.name);
+    }
+
+    this.tablesOnEveryHost.add("SpanProjectionTestLocal");
+  }
+
+  private columnOf(key: string): JSONObject {
+    const column: AnalyticsTableColumn = this.widest.tableColumns.find(
+      (candidate: AnalyticsTableColumn): boolean => {
+        return candidate.key === key;
+      },
+    )!;
+
+    return {
+      name: key,
+      type: this.generator.toFullColumnType(column).query.trim(),
+      compression_codec: column.codec
+        ? `CODEC(${StatementGenerator.buildCodecString(column.codec)})`
+        : "",
+    };
+  }
+
+  private static named(names: Iterable<string>): Array<JSONObject> {
+    return Array.from(names).map((name: string): JSONObject => {
+      return { name };
+    });
+  }
+}
+
 interface QueryMockParams {
   query: string;
 }
@@ -81,12 +345,32 @@ function makeResultSet(rows: Array<JSONObject>): {
   };
 }
 
-function createSplitReplicaService(data: {
+// A statement as ClickHouse runs it: each {name:Type} placeholder replaced by its value.
+function withParameters(
+  query: string,
+  parameters?: Record<string, unknown> | undefined,
+): string {
+  return query.replace(
+    /\{(\w+):[^{}]+\}/g,
+    (placeholder: string, name: string): string => {
+      return parameters && name in parameters
+        ? String(parameters[name])
+        : placeholder;
+    },
+  );
+}
+
+function createSplitReplicaService<
+  TModel extends AnalyticsBaseModel = ProjectionTestModel,
+>(data: {
   migrationConnected: boolean;
+  modelType?: { new (): TModel } | undefined;
   onPrimaryQuery?: (query: string) => Array<JSONObject>;
   onReplicaQuery?: (query: string) => Array<JSONObject>;
+  // Each statement sent to the primary, as ClickHouse runs it.
+  onPrimaryCommand?: (command: string) => void;
 }): {
-  service: AnalyticsDatabaseService<ProjectionTestModel>;
+  service: AnalyticsDatabaseService<TModel>;
   replicaQueries: Array<string>;
   primaryQueries: Array<string>;
   primaryCommands: Array<string>;
@@ -116,10 +400,21 @@ function createSplitReplicaService(data: {
         : [];
       return makeResultSet(rows);
     }),
-    command: jest.fn(async (params: QueryMockParams) => {
-      primaryCommands.push(params.query);
-      return { query_id: "primary-cmd" };
-    }),
+    command: jest.fn(
+      async (
+        params: QueryMockParams & {
+          query_params?: Record<string, unknown> | undefined;
+        },
+      ) => {
+        const command: string = withParameters(
+          params.query,
+          params.query_params,
+        );
+        primaryCommands.push(command);
+        data.onPrimaryCommand?.(command);
+        return { query_id: "primary-cmd" };
+      },
+    ),
   } as unknown as ClickhouseClient;
 
   const replicaDb: ClickhouseDatabase = {
@@ -152,9 +447,11 @@ function createSplitReplicaService(data: {
     }),
   } as unknown as ClickhouseDatabase;
 
-  const service: AnalyticsDatabaseService<ProjectionTestModel> =
-    new AnalyticsDatabaseService<ProjectionTestModel>({
-      modelType: ProjectionTestModel,
+  const service: AnalyticsDatabaseService<TModel> =
+    new AnalyticsDatabaseService<TModel>({
+      modelType:
+        data.modelType ||
+        (ProjectionTestModel as unknown as { new (): TModel }),
       database: replicaDb,
       ingestDatabase: primaryMigrationDb,
     });
@@ -590,6 +887,281 @@ describe("AnalyticsTableManagement", () => {
       expect(exists).toBe(true);
       expect(primaryQueries).toHaveLength(0);
       expect(replicaQueries).toHaveLength(1);
+    });
+  });
+
+  /*
+   * Boot sent CREATE TABLE IF NOT EXISTS ... ON CLUSTER for every analytics
+   * table on every start, though once a table exists it does nothing on any
+   * host: each still went through the Keeper DDL queue and waited for every
+   * host's DDLWorker. On a compose install of 18.3.0 the 34 of them took 5.5
+   * of the 6.9 seconds the schema sync added to every restart (#12138).
+   * Boot now reads once which tables every host of the cluster has, and
+   * sends the CREATE only for a table some host lacks. The rest of the sync
+   * reads as before and adds what a model added since, so a boot of an
+   * unchanged schema sends no DDL at all.
+   */
+  describe("a boot of a schema that has not changed (#12138)", () => {
+    const HOSTS_QUERY: string =
+      "SELECT uniqExact(host_name, port) AS hosts, max(is_local) AS isLocal FROM system.clusters WHERE cluster = 'oneuptime'";
+    const TABLES_OF_THIS_HOST_QUERY: string =
+      "SELECT name FROM system.tables WHERE database = 'oneuptime'";
+    const TABLES_ON_EVERY_ONE_OF_TWO_HOSTS_QUERY: string =
+      "SELECT name FROM clusterAllReplicas('oneuptime', system.tables) WHERE database = 'oneuptime' GROUP BY name HAVING count() >= 2";
+    const CREATE_LOCAL_TABLE: string =
+      "CREATE TABLE IF NOT EXISTS oneuptime.SpanProjectionTestLocal";
+
+    // The service boot syncs, against a cluster that holds schema.
+    function serviceOn(schema: FakeClusterSchema): {
+      service: AnalyticsDatabaseService<AnalyticsBaseModel>;
+      primaryQueries: Array<string>;
+      primaryCommands: Array<string>;
+    } {
+      const { service, primaryQueries, primaryCommands } =
+        createSplitReplicaService<GrownProjectionTestModel>({
+          migrationConnected: true,
+          modelType: GrownProjectionTestModel,
+          onPrimaryQuery: (query: string): Array<JSONObject> => {
+            return schema.answer(query);
+          },
+          onPrimaryCommand: (command: string): void => {
+            schema.apply(command);
+          },
+        });
+
+      return {
+        service:
+          service as unknown as AnalyticsDatabaseService<AnalyticsBaseModel>,
+        primaryQueries,
+        primaryCommands,
+      };
+    }
+
+    async function boot(
+      services: Array<AnalyticsDatabaseService<AnalyticsBaseModel>>,
+    ): Promise<void> {
+      await AnalyticsTableManagement.createTables(services);
+      await AnalyticsTableManagement.createMaterializedViews(services);
+    }
+
+    // Each statement, as what it does and to what.
+    function statements(commands: Array<string>): Array<string> {
+      return commands.map((command: string): string => {
+        const text: string = command.replace(/\s+/g, " ").trim();
+        const what: RegExpMatchArray | null = text.match(
+          /(CREATE TABLE IF NOT EXISTS \S+|CREATE OR REPLACE TABLE \S+|CREATE MATERIALIZED VIEW \S+|ADD (?:COLUMN|INDEX|PROJECTION) IF NOT EXISTS `?\w+|MATERIALIZE PROJECTION `?\w+)/,
+        );
+
+        return what ? what[1]!.replace(/`/g, "") : text;
+      });
+    }
+
+    function logged(level: "warn" | "error"): Array<string> {
+      return jest
+        .mocked(logger[level])
+        .mock.calls.map((call: Array<unknown>): string => {
+          const entry: unknown = call[0];
+
+          return typeof entry === "string"
+            ? entry
+            : String((entry as { message?: unknown })?.message);
+        });
+    }
+
+    test("an unchanged schema on a cluster of one host: no DDL at all, its tables read once from this host, and nothing to report", async () => {
+      const schema: FakeClusterSchema = FakeClusterSchema.madeFrom(
+        new GrownProjectionTestModel(),
+      );
+      const { service, primaryQueries, primaryCommands } = serviceOn(schema);
+
+      await boot([service]);
+
+      expect(primaryCommands).toEqual([]);
+      expect(primaryQueries.slice(0, 2)).toEqual([
+        HOSTS_QUERY,
+        TABLES_OF_THIS_HOST_QUERY,
+      ]);
+      expect(
+        primaryQueries.filter((query: string): boolean => {
+          return query === HOSTS_QUERY || query === TABLES_OF_THIS_HOST_QUERY;
+        }),
+      ).toHaveLength(2);
+      expect(logged("warn")).toEqual([]);
+      expect(logged("error")).toEqual([]);
+    });
+
+    test("an unchanged schema on a cluster of two hosts: no DDL, every host's tables read through clusterAllReplicas, a table counting once per host that has it", async () => {
+      const schema: FakeClusterSchema = FakeClusterSchema.madeFrom(
+        new GrownProjectionTestModel(),
+      );
+      schema.hosts = 2;
+      const { service, primaryQueries, primaryCommands } = serviceOn(schema);
+
+      await boot([service]);
+
+      expect(primaryCommands).toEqual([]);
+      expect(primaryQueries.slice(0, 2)).toEqual([
+        HOSTS_QUERY,
+        TABLES_ON_EVERY_ONE_OF_TWO_HOSTS_QUERY,
+      ]);
+      expect(logged("warn")).toEqual([]);
+    });
+
+    test("a model change reconciles on the next boot: the column, skip index, projection and materialized view it added go out ON CLUSTER, the Distributed table is re-made to show the column, the table is not created again, and the boot after sends nothing", async () => {
+      // Made by the release before: no serviceId, its index, its projection or the view.
+      const schema: FakeClusterSchema = FakeClusterSchema.madeFrom(
+        new ProjectionTestModel(),
+      );
+      const { service, primaryCommands } = serviceOn(schema);
+
+      await boot([service]);
+
+      expect(statements(primaryCommands)).toEqual([
+        "ADD COLUMN IF NOT EXISTS serviceId",
+        "ADD INDEX IF NOT EXISTS idx_service_id",
+        "ADD PROJECTION IF NOT EXISTS prj_by_service_id",
+        "MATERIALIZE PROJECTION prj_by_service_id",
+        "CREATE OR REPLACE TABLE oneuptime.SpanProjectionTest",
+        "CREATE MATERIALIZED VIEW SpanProjectionTestFromSource_mv",
+      ]);
+      for (const command of primaryCommands) {
+        expect(command).toContain(" ON CLUSTER 'oneuptime'");
+      }
+
+      primaryCommands.length = 0;
+      await boot([service]);
+
+      expect(primaryCommands).toEqual([]);
+    });
+
+    test("a table some host lacks, as a host new to the cluster does: its CREATE TABLE IF NOT EXISTS goes out ON CLUSTER, and nothing else", async () => {
+      const schema: FakeClusterSchema = FakeClusterSchema.madeFrom(
+        new GrownProjectionTestModel(),
+      );
+      schema.hosts = 2;
+      schema.tablesOnEveryHost.delete("SpanProjectionTestLocal");
+      const { service, primaryCommands } = serviceOn(schema);
+
+      await boot([service]);
+
+      expect(statements(primaryCommands)).toEqual([CREATE_LOCAL_TABLE]);
+      expect(primaryCommands[0]).toContain(" ON CLUSTER 'oneuptime'");
+    });
+
+    test("a fresh install creates the table, the Distributed table in front of it and the view, as before", async () => {
+      const { service, primaryQueries, primaryCommands } = serviceOn(
+        new FakeClusterSchema(),
+      );
+
+      await boot([service]);
+
+      expect(primaryQueries.slice(0, 2)).toEqual([
+        HOSTS_QUERY,
+        TABLES_OF_THIS_HOST_QUERY,
+      ]);
+      expect(statements(primaryCommands)).toEqual([
+        CREATE_LOCAL_TABLE,
+        "CREATE OR REPLACE TABLE oneuptime.SpanProjectionTest",
+        "CREATE MATERIALIZED VIEW SpanProjectionTestFromSource_mv",
+      ]);
+    });
+
+    test("when every host's tables cannot be read - a host that cannot be reached - the CREATE goes out for every table, as before, and a warning says why", async () => {
+      const schema: FakeClusterSchema = FakeClusterSchema.madeFrom(
+        new GrownProjectionTestModel(),
+      );
+      schema.hosts = 2;
+      schema.unreachableHost = true;
+      const { service, primaryCommands } = serviceOn(schema);
+
+      await boot([service]);
+
+      expect(statements(primaryCommands)).toEqual([CREATE_LOCAL_TABLE]);
+      expect(logged("warn")).toEqual([
+        "Could not read which tables every host of ClickHouse cluster oneuptime has - issuing CREATE TABLE IF NOT EXISTS ... ON CLUSTER for every analytics table, as on a first start.",
+      ]);
+    });
+
+    test("a cluster this server does not define: the CREATE goes out for every table, to report it as before", async () => {
+      const schema: FakeClusterSchema = FakeClusterSchema.madeFrom(
+        new GrownProjectionTestModel(),
+      );
+      schema.hosts = 0;
+      schema.isLocal = false;
+      const { service, primaryQueries, primaryCommands } = serviceOn(schema);
+
+      await boot([service]);
+
+      expect(primaryQueries[0]).toBe(HOSTS_QUERY);
+      expect(primaryQueries).not.toContain(TABLES_OF_THIS_HOST_QUERY);
+      expect(statements(primaryCommands)).toEqual([CREATE_LOCAL_TABLE]);
+      expect(logged("warn")).toEqual([]);
+    });
+
+    test("a cluster of one host that is not this server: its tables are read from it, not from this server's own", async () => {
+      const schema: FakeClusterSchema = FakeClusterSchema.madeFrom(
+        new GrownProjectionTestModel(),
+      );
+      schema.isLocal = false;
+      const { service, primaryQueries, primaryCommands } = serviceOn(schema);
+
+      await boot([service]);
+
+      expect(primaryQueries.slice(0, 2)).toEqual([
+        HOSTS_QUERY,
+        "SELECT name FROM clusterAllReplicas('oneuptime', system.tables) WHERE database = 'oneuptime' GROUP BY name HAVING count() >= 1",
+      ]);
+      expect(primaryCommands).toEqual([]);
+    });
+
+    test("reads which tables every host has once a boot, whatever the number of tables", async () => {
+      const schema: FakeClusterSchema = FakeClusterSchema.madeFrom(
+        new GrownProjectionTestModel(),
+      );
+      const first: ReturnType<typeof serviceOn> = serviceOn(schema);
+      const second: ReturnType<typeof serviceOn> = serviceOn(schema);
+
+      await AnalyticsTableManagement.createTables([
+        first.service,
+        second.service,
+      ]);
+
+      const reads: Array<string> = [
+        ...first.primaryQueries,
+        ...second.primaryQueries,
+      ];
+      expect(
+        reads.filter((query: string): boolean => {
+          return query === HOSTS_QUERY;
+        }),
+      ).toHaveLength(1);
+      expect(
+        reads.filter((query: string): boolean => {
+          return query === TABLES_OF_THIS_HOST_QUERY;
+        }),
+      ).toHaveLength(1);
+      expect([...first.primaryCommands, ...second.primaryCommands]).toEqual([]);
+    });
+
+    test("the cluster's name and the database are quoted as strings in both reads", async () => {
+      process.env["CLICKHOUSE_CLUSTER_NAME"] = "it's";
+      const { service, primaryQueries } = createSplitReplicaService({
+        migrationConnected: true,
+        onPrimaryQuery: (query: string): Array<JSONObject> => {
+          return query.startsWith("SELECT uniqExact(host_name, port) AS hosts")
+            ? [{ hosts: "3", isLocal: 1 }]
+            : [];
+        },
+      });
+
+      await AnalyticsTableManagement.getTablesOnEveryHost(
+        service as unknown as AnalyticsDatabaseService<AnalyticsBaseModel>,
+      );
+
+      expect(primaryQueries).toEqual([
+        "SELECT uniqExact(host_name, port) AS hosts, max(is_local) AS isLocal FROM system.clusters WHERE cluster = 'it''s'",
+        "SELECT name FROM clusterAllReplicas('it''s', system.tables) WHERE database = 'oneuptime' GROUP BY name HAVING count() >= 3",
+      ]);
     });
   });
 });

@@ -785,3 +785,146 @@ describe("unreachable servers", () => {
     assert.match(response.message, /ECONNREFUSED/);
   });
 });
+
+/*
+ * A job's result over 1 KB goes gzipped (#12466): a command's JSON, up to a
+ * megabyte a job, is a tenth of that or less on the wire. A OneUptime from
+ * before reads a gzipped body as no body - a 401 for the id and key it
+ * cannot find - and then gets the result again as it was.
+ */
+describe("a job's result, gzipped", () => {
+  let server: FakeOneUptime;
+  let client: IngestClient;
+
+  // About a megabyte of a cloud CLI's JSON.
+  const KUBECTL_JSON: string = JSON.stringify({
+    apiVersion: "v1",
+    kind: "List",
+    items: Array.from(
+      { length: 4000 },
+      (_unused: unknown, index: number): Record<string, unknown> => {
+        return {
+          metadata: {
+            name: `checkout-${index}`,
+            namespace: "production",
+            labels: { app: "checkout", tier: "web" },
+          },
+          status: {
+            phase: "Running",
+            podIP: `10.0.${index % 250}.${index % 200}`,
+          },
+        };
+      },
+    ),
+  });
+
+  before(async (): Promise<void> => {
+    server = new FakeOneUptime();
+    await server.start();
+    client = new IngestClient({ oneuptimeUrl: server.url, apiKey: "ingest" });
+  });
+
+  after(async (): Promise<void> => {
+    await server.stop();
+  });
+
+  afterEach((): void => {
+    server.reset();
+  });
+
+  test("a result over 1 KB is sent gzipped, a fraction of its size, and OneUptime reads it as it was", async () => {
+    assert.ok(KUBECTL_JSON.length > 500_000);
+
+    const response: IngestResponse = await client.submitJobResult(
+      CREDENTIALS,
+      "job-1",
+      { success: true, output: KUBECTL_JSON, exitCode: 0 },
+    );
+
+    assert.strictEqual(response.kind, "ok");
+    const [request] = server.requestsTo("/job/:id/result");
+    assert.strictEqual(request!.headers["content-encoding"], "gzip");
+    assert.ok(
+      Number(request!.headers["content-length"]) < KUBECTL_JSON.length / 10,
+    );
+    assert.deepStrictEqual(request!.body, {
+      agentId: "agent-1",
+      agentKey: "key-1",
+      success: true,
+      output: KUBECTL_JSON,
+      exitCode: 0,
+    });
+  });
+
+  test("a result of 1 KB or less is sent as it is", async () => {
+    await client.submitJobResult(CREDENTIALS, "job-1", {
+      success: true,
+      output: "pod/checkout-1 restarted",
+    });
+
+    const [request] = server.requestsTo("/job/:id/result");
+    assert.strictEqual(request!.headers["content-encoding"], undefined);
+    assert.strictEqual(request!.body["output"], "pod/checkout-1 restarted");
+  });
+
+  test("a OneUptime that cannot read it (401: no id and key found) gets it again as it was", async () => {
+    server.script("/job/:id/result", {
+      status: 401,
+      json: { message: "agentId and agentKey are required." },
+    });
+
+    const response: IngestResponse = await client.submitJobResult(
+      CREDENTIALS,
+      "job-1",
+      { success: true, output: KUBECTL_JSON },
+    );
+
+    assert.strictEqual(response.kind, "ok");
+    const requests: Array<RecordedRequest> =
+      server.requestsTo("/job/:id/result");
+    assert.deepStrictEqual(
+      requests.map((request: RecordedRequest): string | undefined => {
+        return request.headers["content-encoding"];
+      }),
+      ["gzip", undefined],
+    );
+    assert.strictEqual(requests[1]!.body["output"], KUBECTL_JSON);
+    // Never in headers: an older OneUptime would take them, and an empty result.
+    assert.strictEqual(requests[0]!.headers["x-agent-id"], undefined);
+  });
+
+  test("a 400 or a 415 to it sends it again as it was too", async () => {
+    for (const status of [400, 415]) {
+      server.reset();
+      server.script("/job/:id/result", {
+        status,
+        json: { message: "Unsupported body." },
+      });
+
+      const response: IngestResponse = await client.submitJobResult(
+        CREDENTIALS,
+        "job-1",
+        { success: true, output: KUBECTL_JSON },
+      );
+
+      assert.strictEqual(response.kind, "ok");
+      assert.strictEqual(server.requestsTo("/job/:id/result").length, 2);
+    }
+  });
+
+  test("a refusal of a result sent as it was is the answer: it is not sent again", async () => {
+    server.script("/job/:id/result", {
+      status: 401,
+      json: { message: "This resource AI agent's id or key is not valid." },
+    });
+
+    const response: IngestResponse = await client.submitJobResult(
+      CREDENTIALS,
+      "job-1",
+      { success: true, output: "ok" },
+    );
+
+    assert.strictEqual(response.kind, "auth");
+    assert.strictEqual(server.requestsTo("/job/:id/result").length, 1);
+  });
+});

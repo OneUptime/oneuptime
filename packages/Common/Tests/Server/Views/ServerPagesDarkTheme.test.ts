@@ -216,10 +216,13 @@ describe("the single sign-on pages", () => {
     for (const head of HEADS) {
       const source: string = fs.readFileSync(head, "utf8");
 
-      expect(source).toContain(
-        '<link rel="preload" href="/oneuptime-assets/fonts/InterVariable.woff2" as="font" type="font/woff2" crossorigin>',
+      // The faces and the preload every page shares (#12399).
+      expect(source).toMatch(
+        /<%- include\('[./]*(?:Common\/Server\/Views\/Partials\/)?InterFontPreload'\) -%>/,
       );
-      expect(source).toContain("font-family: 'Inter';");
+      expect(source).toMatch(
+        /<%- include\('[./]*(?:Common\/Server\/Views\/Partials\/)?InterFontFaces'\) -%>/,
+      );
       expect(source).toContain("font-family: Inter, ui-sans-serif,");
     }
   });

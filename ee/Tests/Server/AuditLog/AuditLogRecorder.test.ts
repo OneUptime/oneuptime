@@ -14,6 +14,7 @@ import FakeEnterpriseModule, {
   uninstallEnterpriseModule,
 } from "Common/Tests/Server/Enterprise/FakeEnterpriseModule";
 import EnterpriseFeature from "Common/Server/Enterprise/EnterpriseFeature";
+import AuditLogWriteQueue from "Common/Server/Utils/AuditLog/AuditLogWriteQueue";
 import logger from "Common/Server/Utils/Logger";
 import { setTestBillingEnabled } from "Common/Tests/Server/Enterprise/TestBillingFlag";
 import FindBy from "Common/Server/Types/Database/FindBy";
@@ -35,6 +36,7 @@ import DatabaseCommonInteractionProps from "Common/Types/BaseDatabase/DatabaseCo
 import { PlanType } from "Common/Types/Billing/SubscriptionPlan";
 import OneUptimeDate from "Common/Types/Date";
 import Email from "Common/Types/Email";
+import BadDataException from "Common/Types/Exception/BadDataException";
 import { JSONObject } from "Common/Types/JSON";
 import Name from "Common/Types/Name";
 import ObjectID from "Common/Types/ObjectID";
@@ -979,6 +981,107 @@ describe("where entries are written", () => {
     expect(createBy.data).toBeInstanceOf(AuditLog);
     expect(createBy.data.resourceType).toBe(SLO_RESOURCE_TYPE);
     expect(createBy.props).toEqual({ isRoot: true });
+  });
+
+  /*
+   * The default recorder hands its entries to the AuditLogWrite queue, and a
+   * worker stores them (#12230): the change does not wait for ClickHouse.
+   * What the queue does with them is Common's AuditLogWriteQueue suites'.
+   */
+  describe("through the AuditLogWrite queue (#12230)", () => {
+    let coreCreate: jest.SpyInstance;
+
+    beforeEach(() => {
+      coreCreate = jest
+        .spyOn(CoreAuditLogService, "create")
+        .mockImplementation(((createBy: { data: AuditLog }) => {
+          return Promise.resolve(createBy.data);
+        }) as never);
+    });
+
+    test("an entry the queue takes is left to a worker: the recorder writes nothing itself", async () => {
+      const add: jest.SpyInstance = jest
+        .spyOn(AuditLogWriteQueue, "add")
+        .mockResolvedValue([]);
+
+      await new AuditLogRecorder().recordCreate({
+        model: new ServiceLevelObjective(),
+        createdItem: makeSlo(),
+        props: USER_PROPS,
+      });
+
+      expect(add).toHaveBeenCalledTimes(1);
+
+      const queued: Array<AuditLog> = add.mock.calls[0]![0] as Array<AuditLog>;
+
+      expect(queued).toHaveLength(1);
+      expect(queued[0]).toBeInstanceOf(AuditLog);
+      expect(queued[0]!.resourceType).toBe(SLO_RESOURCE_TYPE);
+      expect(queued[0]!.action).toBe(AuditLogAction.Create);
+      expect(coreCreate).not.toHaveBeenCalled();
+    });
+
+    test("an entry the queue does not take is written now, through core's service, as root", async () => {
+      const add: jest.SpyInstance = jest
+        .spyOn(AuditLogWriteQueue, "add")
+        .mockImplementation((async (entries: Array<AuditLog>) => {
+          return entries;
+        }) as never);
+
+      await new AuditLogRecorder().recordCreate({
+        model: new ServiceLevelObjective(),
+        createdItem: makeSlo(),
+        props: USER_PROPS,
+      });
+
+      const queued: Array<AuditLog> = add.mock.calls[0]![0] as Array<AuditLog>;
+
+      expect(coreCreate).toHaveBeenCalledTimes(1);
+      expect(coreCreate).toHaveBeenCalledWith({
+        data: queued[0],
+        props: { isRoot: true },
+      });
+    });
+
+    test("an entry the queue refuses as one that cannot be stored is not written, and the change goes on", async () => {
+      jest
+        .spyOn(AuditLogWriteQueue, "add")
+        .mockRejectedValue(
+          new BadDataException("action is required.") as never,
+        );
+      const warn: jest.SpyInstance = jest
+        .spyOn(logger, "warn")
+        .mockImplementation((): void => {
+          return undefined;
+        });
+
+      await expect(
+        new AuditLogRecorder().recordCreate({
+          model: new ServiceLevelObjective(),
+          createdItem: makeSlo(),
+          props: USER_PROPS,
+        }),
+      ).resolves.toBeUndefined();
+
+      expect(coreCreate).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledWith(
+        "AuditLog: failed to record create event",
+      );
+    });
+
+    test("a recorder given a store writes every entry to it, and never queues", async () => {
+      const add: jest.SpyInstance = jest.spyOn(AuditLogWriteQueue, "add");
+
+      await harness.recorder.recordCreate({
+        model: new ServiceLevelObjective(),
+        createdItem: makeSlo(),
+        props: USER_PROPS,
+      });
+
+      expect(add).not.toHaveBeenCalled();
+      expect(harness.inserted).toHaveLength(1);
+      expect(coreCreate).not.toHaveBeenCalled();
+    });
   });
 
   test("each recorder keeps its own settings cache", async () => {

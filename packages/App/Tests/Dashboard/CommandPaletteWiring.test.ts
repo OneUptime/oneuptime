@@ -68,6 +68,22 @@ const PALETTE_HOST: string = readAppCode(
 );
 
 /*
+ * The keys, read in one place for the palette and for what stands in for
+ * it until it is loaded (LazyDashboardCommandPalette, #12412).
+ */
+const PALETTE_SHORTCUT: string = readAppCode(
+  "Components",
+  "CommandPalette",
+  "CommandPaletteShortcut.ts",
+);
+
+const PALETTE_STAND_IN: string = readAppCode(
+  "Components",
+  "CommandPalette",
+  "LazyDashboardCommandPalette.tsx",
+);
+
+/*
  * What the NavBar reads the catalog through since #6814: the catalog,
  * fitted to the project's products and the person's pins.
  */
@@ -229,13 +245,33 @@ describe("command palette wiring", () => {
     );
 
     expect(shortcutEffect).toBeDefined();
-    expectExactCommandKRecognition(shortcutEffect || "");
-    // Bails when another handler already took the chord...
-    expect(shortcutEffect).toMatch(/defaultPrevented/);
-    // ...and prevents the browser default once it decides to act.
+    // The keys are the shared shortcut's...
+    expect(shortcutEffect).toMatch(
+      /if\s*\(\s*!isCommandPaletteShortcut\(\s*event\s*\)\s*\)/,
+    );
+    expectExactCommandKRecognition(PALETTE_SHORTCUT);
+    // ...which bails when another handler already took the chord...
+    expect(PALETTE_SHORTCUT).toMatch(/!event\.defaultPrevented/);
+    // ...and the palette prevents the browser default once it decides to act.
     expect(shortcutEffect).toMatch(/preventDefault\s*\(\s*\)/);
     expect(shortcutEffect).toMatch(/setIsOpen\s*\(\s*\([^)]*\)\s*=>/);
     expect(shortcutEffect).toMatch(/return\s+!open/);
+  });
+
+  test("until the palette is loaded, what stands in for it claims the same keys on document", () => {
+    const shortcutEffect: string | undefined = findEffectContaining(
+      PALETTE_STAND_IN,
+      /document\.addEventListener\(\s*["']keydown["']/,
+    );
+
+    expect(shortcutEffect).toBeDefined();
+    expect(shortcutEffect).toMatch(
+      /if\s*\(\s*!isCommandPaletteShortcut\(\s*event\s*\)\s*\)/,
+    );
+    expect(shortcutEffect).toMatch(/preventDefault\s*\(\s*\)/);
+    expect(shortcutEffect).toMatch(
+      /document\.removeEventListener\(\s*["']keydown["']/,
+    );
   });
 
   test("the palette host subscribes to the global toggle event and unsubscribes symmetrically", () => {

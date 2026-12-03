@@ -2126,9 +2126,10 @@ export const DisableMcpOAuthClientIdMetadataDocuments: boolean =
  *     rejected with a 400 that names the limit. It is no longer the
  *     resolver's read limit, so raising it can never turn stored maps into
  *     maps that store fine and then silently never resolve.
- *   - SourceMapMaxBytesPerResolve is what bounds the READ path. Resolution
- *     loads whole maps into memory, so a byte budget -- not a row count -- is
- *     the invariant that actually protects the process.
+ *   - SourceMapMaxBytesPerResolve is what bounds the READ path: the maps one
+ *     resolve may read, by their bytes, not by a row count. The memory
+ *     resolution holds is bounded apart from it: maps are read one at a
+ *     time, and kept parsed up to a bound of their own (SourceMapCache).
  */
 
 /*
@@ -2190,14 +2191,17 @@ export const SourceMapMaxFilesPerRequest: number = parseClampedIntegerFromEnv(
 );
 
 /*
- * Total map bytes one resolve request may pull into memory.
+ * Total map bytes one resolve request may read.
  *
  * This is the bound that used to be implied by the per-release count, and it
- * is a much tighter one: resolution materialises whole maps, each up to
- * SourceMapMaxFileSizeInBytes, and the set it loads is chosen by a
+ * is a much tighter one: resolution reads whole maps, each up to
+ * SourceMapMaxFileSizeInBytes, and the set it reads is chosen by a
  * caller-supplied frames array. Maps that do not fit the budget are skipped
  * in match-quality order and REPORTED on the response, so a skip is visible
- * rather than looking like "no map was uploaded".
+ * rather than looking like "no map was uploaded". The maps are read one at
+ * a time, and kept parsed for the resolves after within a bound of their
+ * own (SourceMapCache, #12288), so this bounds the reading a resolve may
+ * do, not the memory it holds.
  *
  * 512 MiB is roughly ten maps at the per-file ceiling, or every map of a
  * realistically sized release many times over.

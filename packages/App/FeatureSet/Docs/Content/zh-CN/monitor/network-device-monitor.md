@@ -778,7 +778,7 @@ Windows 和 Samba 主机通常没有 SNMP 代理，因此没有这个功能时�
 
 运行之前需要了解两点：
 
-- 探测器需要允许 ICMP 的运行时。扫描运行操作系统的 `ping`，所以探测器容器需要 `NET_RAW` 能力和该二进制文件。OneUptime 自己的部署两者都有：`docker-compose.base.yml` 和 Helm 图表的 `probeContainerSecurityContext` 添加了 `NET_RAW`，探测器镜像安装了 `iputils-ping`。这里失败通常意味着加固过的 Kubernetes `securityContext` 去掉了 `NET_RAW`，或自定义探测器镜像漏掉了 `ping`。这时 ICMP 扫描没有其他可以尝试的方式，因此会失败并给出说明这一点的消息，而不是报告一个空范围。如果 Ping 在中途停止工作，扫描会保留已经确认的主机，并说明该范围没有完全检查。
+- 探测器需要允许 ICMP 的运行时。扫描用 `fping` 发送 ping，一个进程处理数千个地址，并像 `ping` 一样给每个地址发送间隔一秒的两个回显请求。当 `fping` 缺失或失败时，扫描改为对每个地址运行一次操作系统的 `ping`，这会占用探测器更多的 CPU。无论哪种方式，探测器容器都需要 `NET_RAW` 能力。OneUptime 自己的部署具备这一能力：`docker-compose.base.yml` 和 Helm 图表的 `probeContainerSecurityContext` 添加了 `NET_RAW`，探测器镜像安装了 `fping` 和 `iputils-ping`。这里失败通常意味着加固过的 Kubernetes `securityContext` 去掉了 `NET_RAW`，或自定义探测器镜像同时漏掉了 `fping` 和 `ping`。这时 ICMP 扫描没有其他可以尝试的方式，因此会失败并给出说明这一点的消息，而不是报告一个空范围。如果 Ping 在中途停止工作，扫描会保留已经确认的主机，并说明该范围没有完全检查。
 - 它找到的所有内容都会作为不带凭据、由探测器轮询的设备导入，从首次轮询起由扫描的探测器 Ping。只要你有了凭据，就可以在设备上、或作为设备或其站点上的配置文件添加，探测器也会开始遍历该设备。
 
 ICMP 扫描只能找到响应 ICMP 回显的主机。丢弃 Ping 的主机（默认设置下的 Windows 主机，以及常见的管理 VLAN）即使响应 SNMP，对它来说也是不可见的。SNMP 扫描涵盖这种情况：当其 Ping 阶段完全没有找到 SNMP 响应者时，它会回头通过 SNMP 询问那些没有响应的地址。所以如果你预期某个范围中有受管设备，而 ICMP 扫描返回为空，请将其**扫描方式**改为 **SNMP**。

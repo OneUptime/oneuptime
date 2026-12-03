@@ -42,11 +42,23 @@ import { MutableRefObject, useEffect, useMemo, useRef } from "react";
  *
  * A side menu's count (UseLiveCount) and Home's overview (UseHomeOverview)
  * read again this way. A kind the server announces nothing for is not heard.
+ *
+ * A part that shows one record hears that record alone (modelId, #12435):
+ * its own room, where the server announces every change of it and of no
+ * other. An incident's Who Was Told reads again when the incident changes,
+ * not when any incident of the project does - which, in an incident storm,
+ * is every few seconds.
  */
 
 export interface UseLiveRefreshOptions {
   // The kinds of record whose changes are heard. None, nothing is heard.
   modelTypes: ReadonlyArray<{ new (): BaseModel }>;
+  /*
+   * The one record whose changes are heard - created, changed or deleted -
+   * and no other of its kind. Absent, every record of the kinds in the
+   * project is heard.
+   */
+  modelId?: ObjectID | undefined;
   // False hears nothing: there is nothing to read again yet.
   isEnabled: boolean;
   /*
@@ -140,10 +152,12 @@ const useLiveRefresh: (options: UseLiveRefreshOptions) => void = (
   const tenantId: string =
     announced.length > 0 ? options.getTenantId()?.toString() || "" : "";
 
+  const recordId: string = options.modelId?.toString() || "";
+
   // What the subscriptions are for: they start over only when this changes.
   const subscriptionKey: string =
     announced.length > 0 && tenantId
-      ? `${tenantId}|${announced
+      ? `${tenantId}|${recordId}|${announced
           .map((table: AnnouncedTable): string => {
             return `${table.tableName}:${table.eventTypes.join(",")}`;
           })
@@ -196,6 +210,30 @@ const useLiveRefresh: (options: UseLiveRefreshOptions) => void = (
     const stopListening: Array<() => void> = [];
 
     for (const table of announced) {
+      if (recordId) {
+        /*
+         * The record's own room hears every change of it, whatever kind is
+         * asked for: one subscription for the table, asked as a change.
+         */
+        stopListening.push(
+          realtime.listenToModelEvent<BaseModel>(
+            {
+              modelType: table.modelType,
+              eventType: table.eventTypes.includes(ModelEventType.Update)
+                ? ModelEventType.Update
+                : table.eventTypes[0]!,
+              tenantId: new ObjectID(tenantId),
+              modelId: new ObjectID(recordId),
+            },
+            (): void => {
+              onChange();
+            },
+          ),
+        );
+
+        continue;
+      }
+
       for (const eventType of table.eventTypes) {
         stopListening.push(
           realtime.listenToModelEvent<BaseModel>(

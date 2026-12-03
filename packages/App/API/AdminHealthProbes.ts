@@ -414,7 +414,7 @@ export async function getQueueStats(): Promise<JSONArray> {
 }
 
 /*
- * All 12 BullMQ work queues this instance runs. Kept in one place so the
+ * All 13 BullMQ work queues this instance runs. Kept in one place so the
  * stats, diagnostics, doctor and failed-job endpoints all report on the same set.
  */
 export const SUPPORT_QUEUE_NAMES: Array<QueueName> = [
@@ -430,6 +430,7 @@ export const SUPPORT_QUEUE_NAMES: Array<QueueName> = [
   QueueName.MarketingEvent,
   QueueName.AIInvestigation,
   QueueName.RecordCreatedFollowUp,
+  QueueName.AuditLogWrite,
 ];
 
 /*

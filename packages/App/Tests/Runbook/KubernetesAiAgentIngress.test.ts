@@ -1474,6 +1474,65 @@ describe("POST /job/:jobId/result", () => {
     expect(wire.thrownToNext).toBeInstanceOf(BadDataException);
     expect(submitResult).not.toHaveBeenCalled();
   });
+
+  /*
+   * The agent sends a result over 1 KB gzipped (#12466): StartServer
+   * inflates it into its bytes on req.body, and the id and key are read
+   * from them, before anything is authenticated (InflatedJsonBody).
+   */
+  test("a gzipped result, inflated to its bytes, is read whole: its id and key, and every field", async () => {
+    const output: string = JSON.stringify({
+      kind: "List",
+      items: Array.from({ length: 200 }, (_unused: unknown, index: number) => {
+        return { metadata: { name: `web-${index}` } };
+      }),
+    });
+
+    const wire: WireResponse = await call("/job/:jobId/result", {
+      params: { jobId: JOB_ID.toString() },
+      body: Buffer.from(
+        JSON.stringify({
+          agentId: AGENT_ID.toString(),
+          agentKey: AGENT_KEY,
+          success: true,
+          output,
+          exitCode: 0,
+        }),
+        "utf8",
+      ) as unknown as JSONObject,
+    });
+
+    expect(wire.statusCode).toBe(200);
+    expect(wire.body).toEqual({ accepted: true });
+    expect(authenticate).toHaveBeenCalledWith({
+      agentId: AGENT_ID.toString(),
+      agentKey: AGENT_KEY,
+    });
+    expect(submitResult).toHaveBeenCalledWith({
+      jobId: JOB_ID,
+      agentId: AGENT_ID,
+      success: true,
+      output,
+      exitCode: 0,
+    });
+  });
+
+  test("an inflated body that is not a JSON object is a 400, and nothing is authenticated", async () => {
+    for (const bytes of ["{not-json", "[1,2,3]"]) {
+      const wire: WireResponse = await call("/job/:jobId/result", {
+        params: { jobId: JOB_ID.toString() },
+        body: Buffer.from(bytes, "utf8") as unknown as JSONObject,
+      });
+
+      expect({ bytes, status: wire.statusCode }).toEqual({
+        bytes,
+        status: 400,
+      });
+    }
+
+    expect(authenticate).not.toHaveBeenCalled();
+    expect(submitResult).not.toHaveBeenCalled();
+  });
 });
 
 describe("POST /disconnect", () => {

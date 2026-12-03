@@ -1,16 +1,22 @@
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
 import {
   clearCachesAfterRestore,
+  isRestoreClearedCacheKey,
   RESTORE_CLEARED_CACHE_PREFIXES,
 } from "../../../Server/Backup/BackupCaches";
-import { ClientType } from "Common/Server/Infrastructure/Redis";
+import Redis, { ClientType } from "Common/Server/Infrastructure/Redis";
 import logger from "Common/Server/Utils/Logger";
+import UserPermissionUtil from "Common/Server/Utils/UserPermission/UserPermission";
+import ObjectID from "Common/Types/ObjectID";
+import Permission from "Common/Types/Permission";
 
 /*
  * After a restore, the permissions OneUptime keeps in Valkey for every
- * signed-in user were built from the data before it: they go, and are
- * rebuilt from the restored data on the next request. Nothing else in
- * Valkey goes - the job queues, sessions and locks stay.
+ * signed-in user were built from the data before it: each user's global
+ * set (the projects they belong to) and their set in each project. They
+ * go, and are rebuilt from the restored data on the next request. Nothing
+ * else in Valkey goes - the job queues, sessions and locks stay, and so do
+ * the other keys that start with "user-".
  */
 
 class FakeValkey {
@@ -25,6 +31,12 @@ class FakeValkey {
 
   public constructor(keys: Array<string>) {
     this.keys = new Set<string>(keys);
+  }
+
+  // SET key value EX seconds: how GlobalCache writes a permission set.
+  public async set(key: string): Promise<"OK"> {
+    this.keys.add(key);
+    return "OK";
   }
 
   // SCAN cursor MATCH pattern COUNT n: two keys a page.
@@ -73,6 +85,11 @@ class FakeValkey {
   }
 }
 
+const USER_1: string = "8f14e45f-ceea-467a-9575-0d2b6f5c1e01";
+const USER_2: string = "c9f0f895-fb98-4b91-8f5c-2a3d4e5f6a02";
+const USER_3: string = "45c48cce-2e2d-4fbd-9a1b-7c8d9e0f1a03";
+const PROJECT_1: string = "d3d94468-02a4-4b8a-9c1d-3e4f5a6b7c04";
+
 describe("clearCachesAfterRestore", () => {
   beforeEach(() => {
     jest.spyOn(logger, "warn").mockImplementation((): void => {
@@ -86,11 +103,14 @@ describe("clearCachesAfterRestore", () => {
 
   test("clears the cached global and project permissions, every page of them, and nothing else", async () => {
     const valkey: FakeValkey = new FakeValkey([
-      "global-permissions-u1",
-      "global-permissions-u2",
-      "global-permissions-u3",
-      "project-permissions-u1-p1",
-      "project-permissions-u2-p1",
+      `user-${USER_1}`,
+      `user-${USER_2}`,
+      `user-${USER_3}`,
+      `project-permissions-${USER_1}:${PROJECT_1}`,
+      `project-permissions-${USER_2}:${PROJECT_1}`,
+      `user-last-active-${USER_1}`,
+      "user-override-times-limit",
+      "user-",
       "bull:Workers:id",
       "session-abc",
       "semaphore-backups-runner",
@@ -103,14 +123,61 @@ describe("clearCachesAfterRestore", () => {
       "bull:Workers:id",
       "semaphore-backups-runner",
       "session-abc",
+      "user-",
+      `user-last-active-${USER_1}`,
+      "user-override-times-limit",
     ]);
   });
 
-  test("names exactly the permission caches", () => {
+  test("names exactly the permission caches: of the keys that start with user-, only a user's id after it", () => {
     expect([...RESTORE_CLEARED_CACHE_PREFIXES].sort()).toEqual([
-      "global-permissions-",
       "project-permissions-",
+      "user-",
     ]);
+
+    expect(isRestoreClearedCacheKey(`user-${USER_1}`)).toBe(true);
+    expect(isRestoreClearedCacheKey(`user-${USER_1.toUpperCase()}`)).toBe(true);
+    expect(
+      isRestoreClearedCacheKey(`project-permissions-${USER_1}:${PROJECT_1}`),
+    ).toBe(true);
+
+    expect(isRestoreClearedCacheKey(`user-last-active-${USER_1}`)).toBe(false);
+    expect(isRestoreClearedCacheKey(`user-${USER_1}-extra`)).toBe(false);
+    expect(isRestoreClearedCacheKey("user-")).toBe(false);
+    expect(isRestoreClearedCacheKey(`session-${USER_1}`)).toBe(false);
+  });
+
+  test("a user's global set and project set, as UserPermissionUtil caches them, are both gone after a restore", async () => {
+    const valkey: FakeValkey = new FakeValkey(["bull:Workers:id"]);
+
+    jest
+      .spyOn(Redis, "getClient")
+      .mockReturnValue(valkey as unknown as ClientType);
+    jest.spyOn(Redis, "isConnected").mockReturnValue(true);
+
+    const userId: ObjectID = new ObjectID(USER_1);
+    const projectId: ObjectID = new ObjectID(PROJECT_1);
+
+    await UserPermissionUtil.cacheUserGlobalAccessPermission(userId, {
+      projectIds: [projectId],
+      globalPermissions: [Permission.CurrentUser],
+      _type: "UserGlobalAccessPermission",
+    });
+    await UserPermissionUtil.cacheUserTenantAccessPermission(
+      userId,
+      projectId,
+      {
+        projectId: projectId,
+        permissions: [],
+        _type: "UserTenantAccessPermission",
+      },
+    );
+
+    // Both sets were written to Valkey, beside the queue's key.
+    expect(valkey.keys.size).toBe(3);
+
+    expect(await clearCachesAfterRestore()).toBe(2);
+    expect(Array.from(valkey.keys)).toEqual(["bull:Workers:id"]);
   });
 
   test("with Valkey not connected, clears nothing and says how the caches go", async () => {

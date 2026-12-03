@@ -891,13 +891,20 @@ function findImmutableLocation(serverBlock) {
   });
 }
 
-test("all three server blocks serve far-future immutable caching for hashed chunks and versioned assets", () => {
+// Inter, split by script and named for its content, the same on every host (#12399).
+const INTER_SUBSETS_ADDRESS = "/oneuptime-assets/fonts/inter/";
+
+function isInterSubsetsLocation(location) {
+  return location.spec.includes(INTER_SUBSETS_ADDRESS);
+}
+
+test("all three server blocks serve far-future immutable caching for hashed chunks, versioned assets and Inter's subsets", () => {
   const immutableLocations = serverBlocks.flatMap(findImmutableLocations);
 
   assert.equal(
     immutableLocations.length,
-    6,
-    "expected hashed-chunk and versioned-asset immutable locations in all three server blocks",
+    9,
+    "expected hashed-chunk, versioned-asset and Inter immutable locations in all three server blocks",
   );
 
   for (const serverBlock of serverBlocks) {
@@ -905,8 +912,8 @@ test("all three server blocks serve far-future immutable caching for hashed chun
 
     assert.equal(
       locations.length,
-      2,
-      "each server block must carry immutable locations for hashed chunks and versioned assets",
+      3,
+      "each server block must carry immutable locations for hashed chunks, versioned assets and Inter's subsets",
     );
     assert.ok(
       locations.some((location) => {
@@ -919,6 +926,10 @@ test("all three server blocks serve far-future immutable caching for hashed chun
         return location.spec.includes("/assets/");
       }),
       "missing versioned-asset immutable location",
+    );
+    assert.ok(
+      locations.some(isInterSubsetsLocation),
+      "missing Inter's subsets' immutable location",
     );
   }
 });
@@ -986,8 +997,8 @@ test("any location pinning an immutable Cache-Control hides the upstream one", (
 
   assert.equal(
     checked,
-    6,
-    "expected all six immutable locations (chunks + versioned assets across all three server blocks) to be checked",
+    9,
+    "expected all nine immutable locations (chunks, versioned assets and Inter's subsets across all three server blocks) to be checked",
   );
 });
 
@@ -999,7 +1010,9 @@ test("every immutable location keeps its files at the ingress, as long as the Ap
    * the App restarts. nginx keeps only what the App's own Cache-Control lets
    * anyone keep: no proxy_cache_valid of its own, and the App's headers
    * never ignored, so a missing chunk's no-store 404 is never kept. Keyed by
-   * host, as on a custom domain the App picks the frontend by host.
+   * host, as on a custom domain the App picks the frontend by host - but
+   * Inter's subsets by address alone: the vendored-asset mount answers every
+   * host with the same file, so every host shares one copy (#12399).
    */
   let checked = 0;
 
@@ -1014,7 +1027,11 @@ test("every immutable location keeps its files at the ingress, as long as the Ap
       );
       assert.deepEqual(
         getDirectives(location.body, "proxy_cache_key"),
-        ['proxy_cache_key "$host$uri";'],
+        [
+          isInterSubsetsLocation(location)
+            ? 'proxy_cache_key "$uri";'
+            : 'proxy_cache_key "$host$uri";',
+        ],
         location.spec,
       );
       assert.deepEqual(
@@ -1048,7 +1065,7 @@ test("every immutable location keeps its files at the ingress, as long as the Ap
     }
   }
 
-  assert.equal(checked, 6);
+  assert.equal(checked, 9);
 
   // The cache itself, in the http context and kept in every rendering.
   assert.match(
@@ -1228,6 +1245,116 @@ test("the immutable location repeats every security header of the block it pre-e
   }
 });
 
+test("Inter's subsets: on every host, only a subset's own name, from the App, with the headers of the server it is in (#12399)", () => {
+  const subsets = fs.readdirSync(
+    path.join(
+      NGINX_DIRECTORY,
+      "..",
+      "Common",
+      "Server",
+      "Static",
+      "Vendor",
+      "fonts",
+      "inter",
+    ),
+  );
+  const partial = fs.readFileSync(
+    path.join(
+      NGINX_DIRECTORY,
+      "..",
+      "Common",
+      "Server",
+      "Views",
+      "Partials",
+      "InterFontFaces.ejs",
+    ),
+    "utf8",
+  );
+  const named = [
+    ...partial.matchAll(/url\('(\/oneuptime-assets\/fonts\/inter\/[^']+)'\)/g),
+  ].map((match) => {
+    return match[1];
+  });
+
+  assert.ok(subsets.length > 5, subsets.join(", "));
+  assert.ok(named.length > 5, "the faces partial names the subsets");
+
+  for (const serverBlock of serverBlocks) {
+    const location = getLocationBlocks(serverBlock.body).find(
+      isInterSubsetsLocation,
+    );
+
+    assert.ok(location, "every server block keeps Inter's subsets");
+
+    const pattern = new RegExp(locationRegexSource(location.spec));
+
+    for (const address of [
+      ...named,
+      ...subsets.map((name) => {
+        return `${INTER_SUBSETS_ADDRESS}${name}`;
+      }),
+    ]) {
+      assert.ok(pattern.test(address), `should match ${address}`);
+      // Nothing earlier in the server takes it first.
+      assert.equal(
+        resolveLocation(getLocationBlocks(serverBlock.body), address).spec,
+        location.spec,
+        address,
+      );
+    }
+
+    for (const address of [
+      // The source, which no page names, and the other fonts.
+      "/oneuptime-assets/fonts/InterVariable.woff2",
+      "/oneuptime-assets/fonts/VazirmatnArabicVariable.woff2",
+      // Names that are not a subset's: no hash, another case, another file.
+      "/oneuptime-assets/fonts/inter/inter-latin.woff2",
+      "/oneuptime-assets/fonts/inter/inter-latin.EF869DE818.woff2",
+      "/oneuptime-assets/fonts/inter/inter-latin.ef869de818.woff2.map",
+      "/oneuptime-assets/fonts/inter/",
+      "/oneuptime-assets/fonts/inter/nested/inter-latin.ef869de818.woff2",
+      // Not at the root.
+      "/status-page/oneuptime-assets/fonts/inter/inter-latin.ef869de818.woff2",
+    ]) {
+      assert.ok(!pattern.test(address), `should NOT match ${address}`);
+    }
+
+    // The App serves them, as it serves the rest of /oneuptime-assets.
+    assert.deepEqual(getDirectives(location.body, "proxy_pass"), [
+      "proxy_pass ${BACKEND_APP_TARGET};",
+    ]);
+
+    // The headers every immutable location of its server adds.
+    const securityHeaders = (candidate) => {
+      return getDirectives(candidate.body, "add_header").filter((directive) => {
+        return /X-(Content-Type-Options|Frame-Options|XSS-Protection)/.test(
+          directive,
+        );
+      });
+    };
+
+    for (const other of findImmutableLocations(serverBlock)) {
+      assert.deepEqual(
+        securityHeaders(location),
+        securityHeaders(other),
+        other.spec,
+      );
+    }
+  }
+
+  // On the plain-HTTP status-page server, the same redirect to https as its other files.
+  const [plainHttp] = serverBlocks;
+  const plainHttpLocation = getLocationBlocks(plainHttp.body).find(
+    isInterSubsetsLocation,
+  );
+
+  assert.ok(
+    plainHttpLocation.body.includes(
+      "if ($billing_enabled = true) {\n            return 301 https://$host$request_uri;",
+    ),
+  );
+});
+
 test("the immutable regex matches content-hashed chunks only", () => {
   const location = findImmutableLocation(primaryServerBlock);
 
@@ -1268,7 +1395,7 @@ test("the immutable regex matches content-hashed chunks only", () => {
     "/status-page/index.html",
     // Not under /dist/.
     "/dashboard/assets/js/tailwind-3.4.5.js",
-    "/dashboard/assets/fonts/InterVariable.woff2",
+    "/dashboard/assets/fonts/VazirmatnArabicVariable.woff2",
     // Lowercase is not esbuild's hash alphabet, so a hand-written name with a
     // dash in it cannot be mistaken for a content hash.
     "/dashboard/dist/mermaid-wrapper.js",
@@ -1608,7 +1735,7 @@ test("the custom-domain server blocks also carry immutable caching for chunks an
 
   for (const block of otherBlocks) {
     const immutableLocations = findImmutableLocations(block);
-    assert.equal(immutableLocations.length, 2);
+    assert.equal(immutableLocations.length, 3);
 
     for (const location of immutableLocations) {
       assert.ok(location.body.includes(IMMUTABLE_CACHE_CONTROL));
