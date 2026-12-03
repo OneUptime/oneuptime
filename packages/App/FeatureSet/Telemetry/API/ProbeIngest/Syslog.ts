@@ -3,6 +3,7 @@ import {
   getUnreadableProbeReport,
 } from "Common/Types/Probe/ProbeConnectionRefusals";
 import ProbeAuthorization from "../../Middleware/ProbeAuthorization";
+import { readProbeBatchBody } from "../../Middleware/ProbeBatchBody";
 import { ProbeExpressRequest } from "../../Types/Request";
 import ProbeRequest from "../../Utils/ProbeRequest";
 import ProbeSyslogIngestService from "../../Services/ProbeSyslogIngestService";
@@ -59,6 +60,7 @@ router.post(
   "/probe/syslog",
   TelemetryIngestionDisabled.middleware,
   ingestMetricsMiddleware("logs", "probe-syslog"),
+  readProbeBatchBody,
   ProbeAuthorization.isAuthorizedServiceMiddleware,
   async (
     req: ProbeExpressRequest,
