@@ -13,6 +13,7 @@ import WebhookMessage from "../../Types/Webhook/WebhookMessage";
 import API from "../../Utils/API";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import BlockedProjectNotifications from "../Utils/Notification/BlockedProjectNotifications";
+import { getNotificationServiceRetryOptions } from "../Utils/Notification/NotificationServiceRetry";
 import { NotificationDeliveryChannel } from "../Utils/Telemetry/NotificationDeliveryMetrics";
 
 export class WebhookService extends BaseService {
@@ -146,6 +147,8 @@ export class WebhookService extends BaseService {
         ...ClusterKeyAuthorization.getClusterKeyHeaders(),
       },
       options: {
+        // Sent again only when nothing can have been sent (NotificationServiceRetry).
+        ...getNotificationServiceRetryOptions(),
         timeout: 45_000,
         sameServerRedirectsOnly: true,
       },

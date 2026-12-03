@@ -15,6 +15,7 @@ import SMS from "../../Types/SMS/SMS";
 import API from "../../Utils/API";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import BlockedProjectNotifications from "../Utils/Notification/BlockedProjectNotifications";
+import { getNotificationServiceRetryOptions } from "../Utils/Notification/NotificationServiceRetry";
 import { NotificationDeliveryChannel } from "../Utils/Telemetry/NotificationDeliveryMetrics";
 
 export class SmsService extends BaseService {
@@ -108,6 +109,8 @@ export class SmsService extends BaseService {
         ...ClusterKeyAuthorization.getClusterKeyHeaders(),
       },
       options: {
+        // Sent again only when nothing can have been sent (NotificationServiceRetry).
+        ...getNotificationServiceRetryOptions(),
         timeout: 30_000,
         sameServerRedirectsOnly: true,
       },

@@ -15,6 +15,7 @@ import HTTPErrorResponse from "../../Types/API/HTTPErrorResponse";
 import API from "../../Utils/API";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import BlockedProjectNotifications from "../Utils/Notification/BlockedProjectNotifications";
+import { getNotificationServiceRetryOptions } from "../Utils/Notification/NotificationServiceRetry";
 import { NotificationDeliveryChannel } from "../Utils/Telemetry/NotificationDeliveryMetrics";
 
 export class CallService extends BaseService {
@@ -97,6 +98,8 @@ export class CallService extends BaseService {
         ...ClusterKeyAuthorization.getClusterKeyHeaders(),
       },
       options: {
+        // Sent again only when nothing can have been sent (NotificationServiceRetry).
+        ...getNotificationServiceRetryOptions(),
         timeout: 30_000,
         sameServerRedirectsOnly: true,
       },
