@@ -1,4 +1,11 @@
-import { describe, expect, test } from "@jest/globals";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  jest,
+  test,
+} from "@jest/globals";
 import {
   HOLIDAYS_READ_BACK_IN_DAYS,
   HolidayCalendarChoice,
@@ -232,18 +239,25 @@ describe("a layer's Holidays menu", () => {
 });
 
 /*
- * A 24/7 layer that started a month ago and hands over every day, with one
- * person in it: whoever reads the preview, someone is on call at every
- * moment - but on the layer's holidays.
+ * The moment the previews are drawn at: a Wednesday morning, hours away from
+ * the layer's hand-off and from either midnight, so no check below lands on
+ * the moment one turn ends and the next begins.
+ */
+const PREVIEW_NOW: Date = new Date("2026-12-02T10:30:00.000Z");
+
+/*
+ * A 24/7 layer that started a month before PREVIEW_NOW and hands over at
+ * 06:00 UTC every day, with one person in it: someone is on call at every
+ * moment - but on the layer's holidays. Its dates are fixed, so two copies
+ * of it are the same layer.
  */
 function aroundTheClockLayer(holidayCalendarId?: string): OnCallDutyPolicyScheduleLayer {
   const layer: OnCallDutyPolicyScheduleLayer = new OnCallDutyPolicyScheduleLayer();
-  const now: Date = OneUptimeDate.getCurrentDate();
 
   layer.id = new ObjectID("6a1e0000-0000-4000-8000-0000000000c1");
   layer.name = "Weekdays";
-  layer.startsAt = OneUptimeDate.addRemoveDays(now, -30);
-  layer.handOffTime = OneUptimeDate.addRemoveDays(now, -30);
+  layer.startsAt = new Date("2026-11-02T06:00:00.000Z");
+  layer.handOffTime = new Date("2026-11-02T06:00:00.000Z");
   layer.rotation = Recurring.fromJSON({
     _type: "Recurring",
     value: {
@@ -288,9 +302,23 @@ function covers(events: Array<CalendarEvent>, moment: Date): boolean {
 }
 
 describe("a layer's preview, off on its calendar's holidays", () => {
+  // The preview reads the clock itself: it is PREVIEW_NOW here.
+  beforeEach(() => {
+    jest.useFakeTimers({
+      now: PREVIEW_NOW,
+      doNotFake: ["nextTick", "setImmediate"],
+    });
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
   test("nobody in it is on call on a holiday, from the start of the day to its end, and on the days around it as before", () => {
     const now: Date = OneUptimeDate.getCurrentDate();
     const today: string = HolidayCalendarUtil.getDateAt(now, "UTC");
+
+    expect(now.toISOString()).toBe(PREVIEW_NOW.toISOString());
     const todayAsHoliday: HolidayDates = { startsOn: today, endsOn: today };
 
     const usual: LayerPreviewResult = getLayerPreviewEvents({
@@ -346,12 +374,11 @@ describe("the Layers page's draft", () => {
   }
 
   test("a copy keeps the layer's calendar", () => {
-    const copy: OnCallDutyPolicyScheduleLayer = cloneScheduleLayer(
-      savedLayer(DENMARK),
-    );
+    const saved: OnCallDutyPolicyScheduleLayer = savedLayer(DENMARK);
+    const copy: OnCallDutyPolicyScheduleLayer = cloneScheduleLayer(saved);
 
     expect(copy.holidayCalendarId?.toString()).toBe(DENMARK);
-    expect(hasLayerConfigChanged(savedLayer(DENMARK), copy)).toBe(false);
+    expect(hasLayerConfigChanged(saved, copy)).toBe(false);
     expect(cloneScheduleLayer(savedLayer()).holidayCalendarId).toBeUndefined();
   });
 
