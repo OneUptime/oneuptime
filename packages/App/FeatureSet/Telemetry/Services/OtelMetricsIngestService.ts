@@ -5627,59 +5627,89 @@ export default class OtelMetricsIngestService extends OtelIngestBaseService {
         data.vcenterBuffer.get(vcenterIdStr);
 
       if (entries.length > 0) {
+        const getEntityKey: (e: VMwareResourceBufferEntry) => string = (
+          e: VMwareResourceBufferEntry,
+        ): string => {
+          return `${vcenterIdStr}:${e.kind}:${e.externalId}`;
+        };
+        const getFingerprint: (e: VMwareResourceBufferEntry) => string = (
+          e: VMwareResourceBufferEntry,
+        ): string => {
+          return IngestSnapshotThrottle.computeFingerprint([
+            e.name,
+            e.datacenterName,
+            e.clusterName,
+            e.hostName,
+            e.resourcePoolName,
+            e.resourcePoolPath,
+            e.virtualAppName,
+            e.vmInstanceUuid,
+            e.isTemplate,
+            computeVMwareIsPoweredOn(e),
+          ]);
+        };
         const selection: SnapshotThrottleSelection<VMwareResourceBufferEntry> =
           await IngestSnapshotThrottle.filterDueItems({
             namespace: "vmware-resource",
             items: entries,
-            getEntityKey: (e: VMwareResourceBufferEntry): string => {
-              return `${vcenterIdStr}:${e.kind}:${e.externalId}`;
-            },
-            getFingerprint: (e: VMwareResourceBufferEntry): string => {
-              return IngestSnapshotThrottle.computeFingerprint([
-                e.name,
-                e.datacenterName,
-                e.clusterName,
-                e.hostName,
-                e.resourcePoolName,
-                e.resourcePoolPath,
-                e.virtualAppName,
-                e.vmInstanceUuid,
-                e.isTemplate,
-                computeVMwareIsPoweredOn(e),
-              ]);
-            },
+            getEntityKey,
+            getFingerprint,
           });
         if (selection.dueItems.length > 0) {
-          try {
-            const resources: Array<ParsedVMwareResource> =
-              selection.dueItems.map((e: VMwareResourceBufferEntry) => {
-                return {
-                  kind: e.kind,
-                  externalId: e.externalId,
-                  name: e.name,
-                  datacenterName: e.datacenterName,
-                  clusterName: e.clusterName,
-                  hostName: e.hostName,
-                  resourcePoolName: e.resourcePoolName,
-                  resourcePoolPath: e.resourcePoolPath,
-                  virtualAppName: e.virtualAppName,
-                  vmInstanceUuid: e.vmInstanceUuid,
-                  isTemplate: e.isTemplate,
-                  isPoweredOn: computeVMwareIsPoweredOn(e),
-                  lastSeenAt: e.observedAt,
-                };
-              });
-            liveIdStr = await this.writeForDiscoveredResource({
-              kind: DiscoveredResourceKinds.VMwareVCenter,
-              id: liveIdStr,
-              write: async (vmwareVCenterId: ObjectID): Promise<void> => {
-                await VMwareResourceService.bulkUpsert({
-                  projectId: data.projectId,
-                  vmwareVCenterId,
-                  resources,
-                });
-              },
+          /*
+           * The inventory rows (names, place, power state, lastSeenAt) are
+           * upserted once in a third of the stale-row threshold while
+           * nothing in them changes, 5 minutes by default, and at once when
+           * something does, such as a power state. A collection comes every
+           * 2 minutes, and the row was upserted on every one (#12361). The
+           * latest-metric mirror below still takes every collection: the
+           * pages judge a part Reporting by its metricsUpdatedAt, and the
+           * swap rates it works out feed alerts that look 5 minutes back.
+           * A collection that upserts nothing writes against the id the
+           * batch resolved; a replaced vCenter is found by the next upsert.
+           */
+          const inventory: SnapshotThrottleSelection<VMwareResourceBufferEntry> =
+            await IngestSnapshotThrottle.filterDueItems({
+              namespace: "vmware-resource-inventory",
+              windowMs: IngestSnapshotThrottle.getWindowForStaleThresholdMs(
+                VMwareResourceService.getStaleThresholdMinutes(),
+              ),
+              items: selection.dueItems,
+              getEntityKey,
+              getFingerprint,
             });
+          try {
+            if (inventory.dueItems.length > 0) {
+              const resources: Array<ParsedVMwareResource> =
+                inventory.dueItems.map((e: VMwareResourceBufferEntry) => {
+                  return {
+                    kind: e.kind,
+                    externalId: e.externalId,
+                    name: e.name,
+                    datacenterName: e.datacenterName,
+                    clusterName: e.clusterName,
+                    hostName: e.hostName,
+                    resourcePoolName: e.resourcePoolName,
+                    resourcePoolPath: e.resourcePoolPath,
+                    virtualAppName: e.virtualAppName,
+                    vmInstanceUuid: e.vmInstanceUuid,
+                    isTemplate: e.isTemplate,
+                    isPoweredOn: computeVMwareIsPoweredOn(e),
+                    lastSeenAt: e.observedAt,
+                  };
+                });
+              liveIdStr = await this.writeForDiscoveredResource({
+                kind: DiscoveredResourceKinds.VMwareVCenter,
+                id: liveIdStr,
+                write: async (vmwareVCenterId: ObjectID): Promise<void> => {
+                  await VMwareResourceService.bulkUpsert({
+                    projectId: data.projectId,
+                    vmwareVCenterId,
+                    resources,
+                  });
+                },
+              });
+            }
 
             const metrics: Array<VMwareResourceLatestMetric> =
               selection.dueItems.map((e: VMwareResourceBufferEntry) => {
@@ -5698,8 +5728,10 @@ export default class OtelMetricsIngestService extends OtelIngestBaseService {
               readings: swapRates,
               contexts: data.swapRateContexts?.get(vcenterIdStr),
             });
+            inventory.commit();
             selection.commit();
           } catch (err) {
+            await inventory.release();
             await selection.release();
             logger.warn(
               `VMware snapshot writeback (inventory) failed for vCenter ${vcenterIdStr}: ${err instanceof Error ? err.message : String(err)}`,
