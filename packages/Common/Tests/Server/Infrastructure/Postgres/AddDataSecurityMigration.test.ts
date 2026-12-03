@@ -15,6 +15,7 @@ import { AddRuleEmptiedLimits1809182490000 } from "../../../../Server/Infrastruc
 import { AddTableHealthAttemptedAt1809184570000 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809184570000-AddTableHealthAttemptedAt";
 import { AddTableHealthSkippedTables1809184919541 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809184919541-AddTableHealthSkippedTables";
 import { AddDataStoreDataObservabilityRemovalAndAgent1809187741147 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809187741147-AddDataStoreDataObservabilityRemovalAndAgent";
+import { AddDataStoreWatchedTables1809188692552 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809188692552-AddDataStoreWatchedTables";
 import { AddDataStoreFindingSampleRecords1809184700000 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809184700000-AddDataStoreFindingSampleRecords";
 import { AddDataSecurityIssueAiAnalysis1809187436369 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809187436369-AddDataSecurityIssueAiAnalysis";
 import { AddDataSecurityIssueGroups1809187470370 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809187470370-AddDataSecurityIssueGroups";
@@ -188,6 +189,8 @@ const ADDED_LATER: ReadonlyArray<[string, string, MigrationClass]> = [
     "tableHealthSkippedTables",
     AddTableHealthSkippedTables1809184919541,
   ],
+  // The tables a Dataverse environment is watched for beyond the default ones (#12552, #12608).
+  ["DataStore", "watchedTables", AddDataStoreWatchedTables1809188692552],
   /*
    * When someone removed the database from Data Observability (#11147), and
    * the database server whose Database Agent reads it, with which of its
