@@ -5,11 +5,13 @@
  * before a public page can draw, held to a ceiling per page (issue #5608).
  *
  * A Lighthouse performance score on a pull request moves with the speed of
- * the runner, so the public frontends are held to bytes instead: the gzip
- * size of the frontend's entry, the page's own chunk and everything they
- * import statically. The script builds each frontend and measures it; these
- * tests feed its functions metafiles shaped like esbuild's, and hold the
- * Compile workflow to running it where the frontends are installed.
+ * the runner, so the public frontends are held to bytes instead: what a
+ * browser is sent over https for the frontend's entry, the page's own chunk
+ * and everything they import statically - the brotli the build wrote beside
+ * each (#12520), where the ingress used to gzip them at level 5. The script
+ * builds each frontend and measures it; these tests feed its functions
+ * metafiles shaped like esbuild's, and hold the Compile workflow to running
+ * it where the frontends are installed.
  */
 
 const crypto = require("crypto");
@@ -20,7 +22,8 @@ const yaml = require("js-yaml");
 
 const {
   FRONTENDS,
-  GZIP_LEVEL,
+  INGRESS_GZIP_LEVEL,
+  INGRESS_GZIP_MIN_BYTES,
   PAGES,
   WARNING_HEADROOM_SHARE,
   describe: describeResult,
@@ -31,6 +34,7 @@ const {
   measurePage,
   outputFor,
   report,
+  sentBytes,
   singleCopies,
   warnNearCeiling,
   weightKey,
@@ -46,6 +50,12 @@ const COMPILE_WORKFLOW = path.join(
   "compile.yml",
 );
 const SCRIPT = "packages/Common/Scripts/first-load-budgets.js";
+const NGINX_CONFIG = path.join(
+  REPO_ROOT,
+  "packages",
+  "Nginx",
+  "default.conf.template",
+);
 
 function output(data) {
   return {
@@ -140,8 +150,27 @@ function contentsOf(file) {
   return Buffer.from(`${file}\n`.repeat(METAFILE.outputs[file].bytes));
 }
 
-function gzipped(file) {
-  return zlib.gzipSync(contentsOf(file), { level: GZIP_LEVEL }).length;
+/*
+ * What the build writes beside an output it compresses
+ * (Common/UI/esbuild-precompress.js, #12392): its brotli, and its gzip at
+ * level 9.
+ */
+function writtenBeside(contents) {
+  const encoded = {
+    br: zlib.brotliCompressSync(contents).length,
+    gzip: zlib.gzipSync(contents, { level: 9 }).length,
+  };
+
+  return (encoding) => {
+    return encoded[encoding];
+  };
+}
+
+// An output as a browser is sent it (sentBytes), from what the build wrote beside it.
+function sentOf(file) {
+  const contents = contentsOf(file);
+
+  return sentBytes(contents, writtenBeside(contents));
 }
 
 /*
@@ -188,6 +217,27 @@ describe("the outputs a page loads first", () => {
     expect(loaded).not.toContain("public/dist/MarkdownViewer-CCCC.js");
   });
 
+  test("are the entry and what it imports statically for a page with no route, which its entry draws (#12415)", () => {
+    const result = measurePage(
+      METAFILE,
+      {
+        frontend: "AdminDashboard",
+        page: "any page (/admin)",
+        ceiling: 1024 * 1024,
+      },
+      sentOf,
+    );
+
+    expect(result.outputs).toEqual([
+      "public/dist/Index.js",
+      "public/dist/chunk-SHARED.js",
+    ]);
+    expect(result.bytes).toBe(
+      sentOf("public/dist/Index.js").brotli +
+        sentOf("public/dist/chunk-SHARED.js").brotli,
+    );
+  });
+
   test("are found from a page's source file, and a page that moved says what to do", () => {
     expect(outputFor(METAFILE, "src/Pages/Register.tsx")).toBe(
       "public/dist/Register-BBBB.js",
@@ -213,42 +263,107 @@ describe("a page's measure", () => {
     "public/dist/chunk-SHARED.js",
   ];
   const bytes = loaded.reduce((sum, file) => {
-    return sum + gzipped(file);
+    return sum + sentOf(file).brotli;
+  }, 0);
+  const gzipBytes = loaded.reduce((sum, file) => {
+    return sum + sentOf(file).gzip;
   }, 0);
 
-  test("is the gzip size of every file it loads first, as Nginx compresses them", () => {
-    const result = measurePage(
-      METAFILE,
-      { ...page, ceiling: bytes },
-      contentsOf,
-    );
+  test("is what a browser is sent over https for every file it loads first, the build's brotli, with the gzip sent over plain http beside it", () => {
+    const result = measurePage(METAFILE, { ...page, ceiling: bytes }, sentOf);
 
-    expect(GZIP_LEVEL).toBe(5);
     expect(result).toEqual({
       ...page,
       ceiling: bytes,
       outputs: loaded,
+      // Its entry, told apart (#12415): the file every page of its frontend waits for.
+      entry: {
+        name: "Index.js",
+        bytes: sentOf("public/dist/Index.js").brotli,
+        gzipBytes: sentOf("public/dist/Index.js").gzip,
+      },
       // Measured without its <head> (headAssets, #12407): its scripts alone.
       head: { assets: [], inPlaceOf: null },
       scriptBytes: bytes,
       headBytes: 0,
       bytes,
+      gzipBytes,
       over: false,
       headroom: 0,
       nearCeiling: true,
       heaviest: [],
     });
+    // The ceiling holds the brotli, which is less (#12520).
+    expect(bytes).toBeLessThan(gzipBytes);
+  });
+
+  test("counts a file as the App sends it: its brotli over https, else its gzip; over plain http its gzip", () => {
+    const contents = contentsOf("public/dist/Index.js");
+
+    expect(
+      sentBytes(contents, (encoding) => {
+        return encoding === "br" ? 300 : 400;
+      }),
+    ).toEqual({ brotli: 300, gzip: 400 });
+
+    // A gzip alone goes to a browser that takes brotli too.
+    expect(
+      sentBytes(contents, (encoding) => {
+        return encoding === "gzip" ? 400 : null;
+      }),
+    ).toEqual({ brotli: 400, gzip: 400 });
+  });
+
+  test("counts a file the build wrote no encoding for as the ingress sends it: gzipped at level 5 from 1,000 bytes on, as it is under that", () => {
+    const short = Buffer.from("const a = 1;\n".repeat(77)).subarray(0, 999);
+    const long = Buffer.from("const a = 1;\n".repeat(77)).subarray(0, 1000);
+    const asTheIngressGzipsIt = zlib.gzipSync(long, { level: 5 }).length;
+
+    expect(sentBytes(short)).toEqual({ brotli: 999, gzip: 999 });
+    expect(sentBytes(long)).toEqual({
+      brotli: asTheIngressGzipsIt,
+      gzip: asTheIngressGzipsIt,
+    });
+    expect(asTheIngressGzipsIt).toBeLessThan(1000);
+  });
+
+  test("counts the ingress as nginx is configured: every server's gzip level and least length", () => {
+    const config = fs.readFileSync(NGINX_CONFIG, "utf8");
+    const values = (directive) => {
+      return Array.from(
+        config.matchAll(new RegExp(`^\\s*${directive}\\s+(\\d+);`, "gm")),
+      ).map((match) => {
+        return Number(match[1]);
+      });
+    };
+
+    expect(values("gzip_comp_level").length).toBeGreaterThan(0);
+    expect(new Set(values("gzip_comp_level"))).toEqual(
+      new Set([INGRESS_GZIP_LEVEL]),
+    );
+    expect(values("gzip_min_length")).toHaveLength(
+      values("gzip_comp_level").length,
+    );
+    expect(new Set(values("gzip_min_length"))).toEqual(
+      new Set([INGRESS_GZIP_MIN_BYTES]),
+    );
   });
 
   test("adds what its <head> loads before it can draw to its scripts, held to the ceiling together", () => {
     const head = {
-      assets: [{ name: "tailwind-0123456789AB.css", bytes: 300 }],
-      inPlaceOf: { name: "Tailwind's runtime", bytes: 135919 },
+      assets: [
+        { name: "tailwind-0123456789AB.css", bytes: 300, gzipBytes: 350 },
+      ],
+      inPlaceOf: {
+        name: "Tailwind's runtime",
+        bytes: 105218,
+        gzipBytes: 131806,
+      },
     };
     const result = measurePage(
       METAFILE,
       { ...page, ceiling: bytes + 299 },
-      contentsOf,
+      sentOf,
       head,
     );
 
@@ -257,6 +372,7 @@ describe("a page's measure", () => {
     expect(result.scriptBytes).toBe(bytes);
     expect(result.headBytes).toBe(300);
     expect(result.bytes).toBe(bytes + 300);
+    expect(result.gzipBytes).toBe(gzipBytes + 350);
     expect(result.over).toBe(true);
     expect(result.headroom).toBe(-1);
   });
@@ -265,7 +381,9 @@ describe("a page's measure", () => {
     expect(WARNING_HEADROOM_SHARE).toBe(0.01);
 
     const at = (ceiling) => {
-      return measurePage(METAFILE, { ...page, ceiling }, largeContentsOf);
+      return measurePage(METAFILE, { ...page, ceiling }, (file) => {
+        return sentBytes(largeContentsOf(file));
+      });
     };
     const large = at(1).bytes;
 
@@ -301,7 +419,7 @@ describe("a page's measure", () => {
     const result = measurePage(
       METAFILE,
       { ...page, ceiling: bytes - 1 },
-      contentsOf,
+      sentOf,
     );
 
     expect(result.over).toBe(true);
@@ -319,28 +437,37 @@ describe("a page's measure", () => {
     const under = measurePage(
       METAFILE,
       { ...page, ceiling: 10 * 1024 },
-      contentsOf,
+      sentOf,
     );
 
     expect(
       describeResult({
         ...under,
         bytes: 2048,
+        gzipBytes: 2560,
         headroom: 8 * 1024,
         outputs: loaded,
+        entry: { name: "Index-0123ABCD.js", bytes: 512, gzipBytes: 640 },
       }),
     ).toBe(
-      "Accounts sign-in (/accounts/login): 2.0 KiB gzipped in 4 files, ceiling 10.0 KiB, 8.0 KiB under it",
+      "Accounts sign-in (/accounts/login): 2.0 KiB as brotli over https (2.5 KiB as gzip over plain http) in 4 files (the entry, Index-0123ABCD.js, 0.5 KiB of it), ceiling 10.0 KiB, 8.0 KiB under it",
     );
 
     // Over a ceiling of one byte, read as 1.5 KiB against 1 KiB.
-    const over = measurePage(METAFILE, { ...page, ceiling: 1 }, contentsOf);
-    const lines = describeResult({ ...over, bytes: 1536, ceiling: 1024 }).split(
-      "\n",
-    );
+    const over = measurePage(METAFILE, { ...page, ceiling: 1 }, sentOf);
+    const lines = describeResult({
+      ...over,
+      bytes: 1536,
+      gzipBytes: 2048,
+      ceiling: 1024,
+      entry: { name: "Index-0123ABCD.js", bytes: 1024, gzipBytes: 1280 },
+    }).split("\n");
 
     expect(lines[0]).toBe(
-      "Accounts sign-in (/accounts/login): 1.5 KiB gzipped in 4 files, ceiling 1.0 KiB - OVER by 0.5 KiB.",
+      "Accounts sign-in (/accounts/login): 1.5 KiB as brotli over https (2.0 KiB as gzip over plain http) in 4 files (the entry, Index-0123ABCD.js, 1.0 KiB of it), ceiling 1.0 KiB - OVER by 0.5 KiB.",
+    );
+    expect(lines[1]).toBe(
+      "  The heaviest packages and folders in it (before compression):",
     );
     expect(lines[2]).toBe("         8.8 KiB  moment-timezone");
     expect(lines[lines.length - 1]).toMatch(
@@ -365,6 +492,7 @@ describe("a page close to its ceiling", () => {
 
   const near = result({
     bytes: 768 * 1024,
+    gzipBytes: 930 * 1024,
     headroom: 2 * 1024,
     over: false,
     nearCeiling: true,
@@ -372,6 +500,7 @@ describe("a page close to its ceiling", () => {
   const roomy = result({
     page: "sign-in (/accounts/login)",
     bytes: 700 * 1024,
+    gzipBytes: 800 * 1024,
     headroom: 70 * 1024,
     over: false,
     nearCeiling: false,
@@ -380,6 +509,7 @@ describe("a page close to its ceiling", () => {
     frontend: "StatusPage",
     page: "a status page",
     bytes: 771 * 1024,
+    gzipBytes: 940 * 1024,
     headroom: -1024,
     over: true,
     nearCeiling: false,
@@ -428,7 +558,7 @@ describe("a page close to its ceiling", () => {
       failed: false,
     });
     expect(describeResult(roomy)).toBe(
-      "Accounts sign-in (/accounts/login): 700.0 KiB gzipped in 1 files, ceiling 770.0 KiB, 70.0 KiB under it",
+      "Accounts sign-in (/accounts/login): 700.0 KiB as brotli over https (800.0 KiB as gzip over plain http) in 1 files, ceiling 770.0 KiB, 70.0 KiB under it",
     );
   });
 });
@@ -714,25 +844,57 @@ describe("the frontends the run checks for their copies", () => {
 });
 
 describe("the pages the budget holds", () => {
-  test("are the public frontends' sign-in and sign-up, a status page and a public dashboard", () => {
+  test("are the public frontends' sign-in and sign-up, a status page and a public dashboard, a project's home and monitors, and the Admin Dashboard (#12415)", () => {
     expect(
       PAGES.map((page) => {
-        return `${page.frontend} ${page.route}`;
+        return `${page.frontend} ${page.route || "(its entry)"}`;
       }),
     ).toEqual([
       "Accounts src/Pages/Login.tsx",
       "Accounts src/Pages/Register.tsx",
       "StatusPage src/Pages/Overview/Overview.tsx",
       "PublicDashboard src/Pages/AllPages.tsx",
+      "Dashboard (its entry)",
+      "Dashboard src/Routes/MonitorsRoutes.tsx",
+      "AdminDashboard (its entry)",
     ]);
   });
 
+  /*
+   * A page measured as its entry alone is drawn by it: were Home loaded
+   * lazily, the Dashboard's line would hold no page, and the Admin
+   * Dashboard's would miss the pages a route loads.
+   */
+  test("the Dashboard's entry draws a project's home: src/App.tsx imports Home statically", () => {
+    const app = fs.readFileSync(
+      path.join(FEATURE_SETS, "Dashboard", "src", "App.tsx"),
+      "utf8",
+    );
+
+    expect(app).toMatch(/^import Home from "\.\/Pages\/Home\/Home";$/m);
+    expect(app).toMatch(
+      /^const MonitorsRoutes: LazyRoutes = lazy\(\(\) => \{\n\s+return withLocaleArea\("\.\/Routes\/MonitorsRoutes", \(\) => \{\n\s+return import\("\.\/Routes\/MonitorsRoutes"\);/m,
+    );
+  });
+
+  test("the Admin Dashboard's entry draws every page: src/App.tsx loads none lazily", () => {
+    const app = fs.readFileSync(
+      path.join(FEATURE_SETS, "AdminDashboard", "src", "App.tsx"),
+      "utf8",
+    );
+
+    expect(app).not.toMatch(/\blazy\(/);
+    expect(app).not.toMatch(/\bimport\(/);
+  });
+
   test.each(PAGES.map((page) => [`${page.frontend} ${page.page}`, page]))(
-    "%s: its route is a file in its frontend, which builds with the shared config",
+    "%s: its route, where it has one, is a file in its frontend, which builds with the shared config",
     (_name, page) => {
       const folder = path.join(FEATURE_SETS, page.frontend);
 
-      expect(fs.existsSync(path.join(folder, page.route))).toBe(true);
+      if (page.route) {
+        expect(fs.existsSync(path.join(folder, page.route))).toBe(true);
+      }
       expect(fs.existsSync(path.join(folder, "src", "Index.tsx"))).toBe(true);
       expect(
         fs.readFileSync(path.join(folder, "esbuild.config.js"), "utf8"),

@@ -137,7 +137,7 @@ O certificado de cliente só é apresentado enquanto a requisição permanece na
 
 #### Novas tentativas e tempos limite
 
-**Tentativas em caso de falha** conta as novas tentativas _depois_ da primeira, então `0` executa a verificação uma vez e `2` até três vezes. Em branco, usa o padrão da sonda: 3, a menos que `PROBE_MONITOR_RETRY_LIMIT` da sonda diga outra coisa. A sonda espera um segundo entre as tentativas, e cada tentativa recebe o **Tempo Limite da Requisição (segundos)** inteiro.
+**Tentativas em caso de falha** conta as novas tentativas _depois_ da primeira, então `0` executa a verificação uma vez e `2` até três vezes. Em branco, usa o padrão da sonda: 3, a menos que `PROBE_MONITOR_RETRY_LIMIT` da sonda diga outra coisa. A sonda espera um segundo entre as tentativas. Uma verificação precisa caber em 90% do intervalo de monitoramento: cada tentativa recebe o **Tempo Limite da Requisição (segundos)** inteiro, ou o tempo que sobra quando é menor, e uma tentativa que falhou só é repetida quando sobra tempo para outra tão longa. Um monitor verificado a cada minuto, com o padrão de 60 segundos, recebe uma única tentativa de 54 segundos quando nada responde.
 
 Estas falhas são repetidas: erros de conexão, tempos limite excedidos, respostas `4xx` e `5xx` e respostas mais lentas que 10 segundos. Estas não, porque tentar de novo não muda nada: uma URL inválida ou bloqueada, mais de 10 redirecionamentos e uma resposta maior que 512 KiB.
 

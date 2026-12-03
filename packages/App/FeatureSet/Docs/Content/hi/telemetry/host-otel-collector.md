@@ -74,6 +74,11 @@ receivers:
           system.memory.utilization:
             enabled: true
       disk:
+        # Leave out loop devices (a snap package each), RAM disks and zram:
+        # none of them is a disk.
+        exclude:
+          devices: ["^(loop|ram|zram)[0-9]+$"]
+          match_type: regexp
       filesystem:
         # Leave out file systems that are full by design (snap packages and
         # other read-only images, CDs and DVDs, macOS's /dev) or hold no data
@@ -86,6 +91,14 @@ receivers:
             enabled: true
       load:
       network:
+        # Leave out loopback and the interfaces of containers, pods and VMs:
+        # one each, renamed when it restarts, carrying traffic the host's own
+        # interfaces count again.
+        exclude:
+          interfaces:
+            - "^(lo[0-9]*|cbr0|[0-9a-f]{15})$"
+            - "^(veth|docker|br-|podman|cni|cali|tunl|vxlan|flannel|eni|azv|gke|lxc|cilium_|genev_sys|ovs-|ovn-|kube-ipvs|kube-bridge|weave|virbr|vnet|tap)"
+          match_type: regexp
       paging:
       # How long the host has been up (system.uptime): when it last started.
       system:
@@ -263,6 +276,11 @@ receivers:
           system.memory.utilization:
             enabled: true
       disk:
+        # Leave out loop devices (a snap package each), RAM disks and zram:
+        # none of them is a disk.
+        exclude:
+          devices: ["^(loop|ram|zram)[0-9]+$"]
+          match_type: regexp
       filesystem:
         # Leave out file systems that are full by design (snap packages and
         # other read-only images, CDs and DVDs, macOS's /dev) or hold no data
@@ -275,6 +293,14 @@ receivers:
             enabled: true
       load:
       network:
+        # Leave out loopback and the interfaces of containers, pods and VMs:
+        # one each, renamed when it restarts, carrying traffic the host's own
+        # interfaces count again.
+        exclude:
+          interfaces:
+            - "^(lo[0-9]*|cbr0|[0-9a-f]{15})$"
+            - "^(veth|docker|br-|podman|cni|cali|tunl|vxlan|flannel|eni|azv|gke|lxc|cilium_|genev_sys|ovs-|ovn-|kube-ipvs|kube-bridge|weave|virbr|vnet|tap)"
+          match_type: regexp
       paging:
       # How long the host has been up (system.uptime): when it last started.
       system:
@@ -386,6 +412,11 @@ receivers:
           system.memory.utilization:
             enabled: true
       disk:
+        # Leave out loop devices (a snap package each), RAM disks and zram:
+        # none of them is a disk.
+        exclude:
+          devices: ["^(loop|ram|zram)[0-9]+$"]
+          match_type: regexp
       filesystem:
         # Leave out file systems that are full by design (snap packages and
         # other read-only images, CDs and DVDs, macOS's /dev) or hold no data
@@ -398,6 +429,14 @@ receivers:
             enabled: true
       load:
       network:
+        # Leave out loopback and the interfaces of containers, pods and VMs:
+        # one each, renamed when it restarts, carrying traffic the host's own
+        # interfaces count again.
+        exclude:
+          interfaces:
+            - "^(lo[0-9]*|cbr0|[0-9a-f]{15})$"
+            - "^(veth|docker|br-|podman|cni|cali|tunl|vxlan|flannel|eni|azv|gke|lxc|cilium_|genev_sys|ovs-|ovn-|kube-ipvs|kube-bridge|weave|virbr|vnet|tap)"
+          match_type: regexp
       paging:
       # How long the host has been up (system.uptime): when it last started.
       system:
@@ -429,7 +468,21 @@ receivers:
     start_at: end
 
   windowseventlog/security:
-    channel: Security
+    # Not the whole Security log: only the events Security Events reads.
+    # To read every event, put "channel: Security" in place of the query:
+    # the receiver takes one or the other, never both.
+    query: |
+      <QueryList>
+        <Query Id="0" Path="Security">
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and EventID=4624] and EventData[Data[@Name='LogonType']='2' or Data[@Name='LogonType']='8' or Data[@Name='LogonType']='9' or Data[@Name='LogonType']='10']]</Select>
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and EventID=4624] and EventData[Data[@Name='LogonType']='11' or Data[@Name='LogonType']='12' or Data[@Name='LogonType']='13']]</Select>
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and (EventID=4625 or EventID=4648 or EventID=4688 or EventID=4697 or EventID=4698 or EventID=4699 or EventID=4700 or EventID=4701)]]</Select>
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and (EventID=4702 or EventID=4719 or EventID=4720 or EventID=4722 or EventID=4723 or EventID=4724 or EventID=4725 or EventID=4726)]]</Select>
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and (EventID=4728 or EventID=4729 or EventID=4732 or EventID=4733 or EventID=4740 or EventID=4756 or EventID=4757 or EventID=4767)]]</Select>
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and (EventID=4771 or EventID=4781)]]</Select>
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Eventlog'] and (EventID=1102)]]</Select>
+        </Query>
+      </QueryList>
     start_at: end
 
   # Powers the Services tab (otelcol-contrib v0.155.0+).
@@ -654,6 +707,8 @@ Linux पर कलेक्टर `/proc` और `/sys` पढ़ता है�
 
 ऊपर के कॉन्फ़िगरेशन `filesystem` स्क्रैपर से वे फ़ाइल सिस्टम बाहर रखते हैं जो डिज़ाइन से ही भरे होते हैं या जिनमें कोई डेटा नहीं होता (`exclude_fs_types`): snap पैकेज (`squashfs`) और दूसरी केवल-पढ़ने वाली इमेज, CD और DVD, macOS का `/dev` (`devfs`) और ऑटोमाउंटर के मैप (`autofs`)। भरे हुए फ़ाइल सिस्टम जब तक माउंट रहते हैं, 100% उपयोग में दिखते हैं, इसलिए High Filesystem Usage टेम्पलेट उन पर ट्रिगर होता और कभी ठीक नहीं होता: अपने कॉन्फ़िगरेशन में भी यह बहिष्करण रखें। साधारण फ़ाइल सिस्टम वाली केवल-पढ़ने वाली इमेज, जैसे माउंट की गई `.dmg`, भी भरी दिखती है; उसका माउंट पॉइंट `exclude_mount_points` से बाहर रखें।
 
+वे `network` स्क्रैपर से loopback और कंटेनरों, पॉड और VM के इंटरफ़ेस को, उन ब्रिज, टनल और ओवरले के साथ जिनसे वे जुड़े होते हैं, बाहर रखते हैं (`exclude.interfaces`): हर कंटेनर का एक इंटरफ़ेस होता है, जिसका नाम उसके हर रीस्टार्ट पर बदल जाता है, और मशीन के अपने इंटरफ़ेस उसका ट्रैफ़िक फिर से गिनते हैं, इसलिए होस्ट के नेटवर्क टोटल उसे एक से अधिक बार गिनते। और वे `disk` स्क्रैपर से loop डिवाइस (Ubuntu पर हर snap पैकेज का एक), RAM डिस्क और zram को बाहर रखते हैं, जो डिस्क नहीं हैं (`exclude.devices`)।
+
 ### फ़ाइल लॉग
 
 डिस्क पर किसी भी लॉग फ़ाइल को `filelog` रिसीवर से फ़ॉलो करें, और उसे `logs` पाइपलाइन में जोड़ें:
@@ -766,13 +821,12 @@ receivers:
 
 ### Windows इवेंट लॉग
 
-ऊपर का Windows कॉन्फ़िगरेशन `System`, `Application` और `Security` चैनलों की सदस्यता लेता है। ज़्यादा वॉल्यूम वाले `Security` चैनल को कुछ इवेंट ID तक सीमित करने के लिए:
+ऊपर का Windows कॉन्फ़िगरेशन `System` और `Application` चैनलों की सदस्यता लेता है। `Security` चैनल से वह एक `query` के साथ केवल वे इवेंट पढ़ता है जिन्हें [सुरक्षा इवेंट](/docs/telemetry/security-events) पढ़ता है: साइन-इन, शुरू हुई प्रोसेस, खातों, समूहों, सेवाओं, शेड्यूल किए गए कार्यों और ऑडिट नीति में बदलाव, और लॉग का साफ़ होना। इससे नेटवर्क और सेवा लॉगऑन, लॉगऑफ़ और Kerberos टिकट बाहर रहते हैं, जो किसी डोमेन कंट्रोलर या फ़ाइल सर्वर के लॉग का अधिकांश हिस्सा होते हैं। पूरा चैनल पढ़ने के लिए `channel: Security` को `query` की जगह रखें: रिसीवर इनमें से एक लेता है, दोनों नहीं।
 
 ```yaml
 windowseventlog/security:
   channel: Security
   start_at: end
-  query: "*[System[(EventID=4625 or EventID=4740)]]"
 ```
 
 कोई दूसरा चैनल पढ़ने के लिए (*Event Viewer → Applications and Services Logs* के अंतर्गत कुछ भी), उसका सटीक नाम उपयोग करें:
@@ -1096,6 +1150,11 @@ receivers:
       cpu:
       memory:
       disk:
+        # Leave out loop devices (a snap package each), RAM disks and zram:
+        # none of them is a disk.
+        exclude:
+          devices: ["^(loop|ram|zram)[0-9]+$"]
+          match_type: regexp
       filesystem:
         # Leave out file systems that are full by design (snap packages and
         # other read-only images, CDs and DVDs, macOS's /dev) or hold no data
@@ -1104,6 +1163,14 @@ receivers:
           fs_types: [autofs, cd9660, CDFS, devfs, erofs, iso9660, squashfs, udf, UDF]
           match_type: strict
       network:
+        # Leave out loopback and the interfaces of containers, pods and VMs:
+        # one each, renamed when it restarts, carrying traffic the host's own
+        # interfaces count again.
+        exclude:
+          interfaces:
+            - "^(lo[0-9]*|cbr0|[0-9a-f]{15})$"
+            - "^(veth|docker|br-|podman|cni|cali|tunl|vxlan|flannel|eni|azv|gke|lxc|cilium_|genev_sys|ovs-|ovn-|kube-ipvs|kube-bridge|weave|virbr|vnet|tap)"
+          match_type: regexp
       load:
       paging:
       # How long the host has been up (system.uptime): when it last started.
@@ -1249,6 +1316,11 @@ receivers:
           system.memory.utilization:
             enabled: true
       disk:
+        # Leave out loop devices (a snap package each), RAM disks and zram:
+        # none of them is a disk.
+        exclude:
+          devices: ["^(loop|ram|zram)[0-9]+$"]
+          match_type: regexp
       filesystem:
         # Leave out file systems that are full by design (snap packages and
         # other read-only images, CDs and DVDs, macOS's /dev) or hold no data
@@ -1261,6 +1333,14 @@ receivers:
             enabled: true
       load:
       network:
+        # Leave out loopback and the interfaces of containers, pods and VMs:
+        # one each, renamed when it restarts, carrying traffic the host's own
+        # interfaces count again.
+        exclude:
+          interfaces:
+            - "^(lo[0-9]*|cbr0|[0-9a-f]{15})$"
+            - "^(veth|docker|br-|podman|cni|cali|tunl|vxlan|flannel|eni|azv|gke|lxc|cilium_|genev_sys|ovs-|ovn-|kube-ipvs|kube-bridge|weave|virbr|vnet|tap)"
+          match_type: regexp
       paging:
       # How long the host has been up (system.uptime): when it last started.
       system:

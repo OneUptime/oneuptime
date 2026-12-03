@@ -132,6 +132,9 @@ jobs:
         if: matrix.shard == 1
         working-directory: packages/Common
         env:
+          AGED_STORED_CHECKS_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          AGED_STORED_CHECKS_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          AGED_STORED_CHECKS_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           AI_CREDITS_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           AI_CREDITS_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           AI_CREDITS_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
@@ -201,6 +204,7 @@ jobs:
           RESOLVED_RECORD_RETENTION_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           RESOLVED_RECORD_RETENTION_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           RESOLVED_RECORD_RETENTION_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          RUN_POSTGRES_AGED_STORED_CHECKS_TESTS: "true"
           RUN_POSTGRES_AI_CREDITS_TESTS: "true"
           RUN_POSTGRES_CASCADE_RUNS_AND_FIXES_TESTS: "true"
           RUN_POSTGRES_CODE_TASK_TESTS: "true"
@@ -265,6 +269,7 @@ jobs:
           Tests/Server/Utils/Retention/ResolvedRecordRetentionPostgres.test.ts
           Tests/Server/Utils/Retention/StoredLogScreenshotsPostgres.test.ts
           Tests/Server/Utils/Retention/OversizedStoredChecksPostgres.test.ts
+          Tests/Server/Utils/Retention/AgedStoredChecksPostgres.test.ts
           Tests/Server/Utils/Retention/SoftDeletedRowsPurgePostgres.test.ts
           Tests/Server/Services/DashboardPrivateUserSessionsPostgres.test.ts
           Tests/Server/Services/FormPrivateUserSessionsPostgres.test.ts
@@ -566,6 +571,7 @@ jobs:
           Tests/Server/Infrastructure/Postgres/BackfillSsoProviderDomainsPostgres.test.ts
           Tests/Server/Infrastructure/Postgres/AddDomainVerifiedNameIndexPostgres.test.ts
           Tests/Server/API/OwnedScopePerTeamPostgres.test.ts
+          Tests/Server/Services/OwnedRecordsInOneStatementPostgres.test.ts
           Tests/Server/API/TeamOwnedRulesPostgres.test.ts
           Tests/Server/Services/WorkspaceUserAuthTokenLinksPostgres.test.ts
           Tests/Server/Utils/OnCall/OnCallStuckNotificationsPostgres.test.ts
@@ -629,6 +635,9 @@ jobs:
           GLOBAL_RUNNER_CLAIM_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           GLOBAL_RUNNER_CLAIM_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           GLOBAL_RUNNER_CLAIM_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          GROUPING_EPISODE_LONG_VALUES_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          GROUPING_EPISODE_LONG_VALUES_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          GROUPING_EPISODE_LONG_VALUES_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           GROUPING_WAIT_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           GROUPING_WAIT_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           GROUPING_WAIT_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
@@ -666,6 +675,7 @@ jobs:
           RUN_POSTGRES_EPISODE_GROUPING_KEY_TESTS: "true"
           RUN_POSTGRES_EPISODE_MEMBER_DELETE_TESTS: "true"
           RUN_POSTGRES_GLOBAL_RUNNER_CLAIM_TESTS: "true"
+          RUN_POSTGRES_GROUPING_EPISODE_LONG_VALUES_TESTS: "true"
           RUN_POSTGRES_GROUPING_WAIT_TESTS: "true"
           RUN_POSTGRES_INVENTORY_MIRROR_TESTS: "true"
           RUN_POSTGRES_NETWORK_ADDRESS_NAMES_TESTS: "true"
@@ -716,6 +726,7 @@ jobs:
           Tests/Server/Services/WhoIsToldOwnersPostgres.test.ts
           Tests/Server/Services/EpisodeGroupingKeyPostgres.test.ts
           Tests/Server/Services/GroupingWaitPostgres.test.ts
+          Tests/Server/Services/GroupingEpisodeLongValuesPostgres.test.ts
           Tests/Server/Services/DatabaseServerSqlPostgres.test.ts
           Tests/Types/DatabaseServer/DatabaseContainerCommandPostgres.test.ts
           Tests/Server/Services/ContainerSnapshotUpsertPostgres.test.ts
@@ -943,6 +954,7 @@ jobs:
           RUN_POSTGRES_PROJECT_MEMBER_SEARCH_TESTS: "true"
           RUN_POSTGRES_SECURITY_BLOCKLIST_RECONCILE_TESTS: "true"
           RUN_POSTGRES_SECURITY_CONNECTIONS_TESTS: "true"
+          RUN_POSTGRES_SECURITY_EVENT_CONNECTION_RUNS_TESTS: "true"
           RUN_POSTGRES_SERVER_EMAIL_LOG_TESTS: "true"
           RUN_POSTGRES_SHIPPED_KEY_UPGRADE_TESTS: "true"
           RUN_POSTGRES_SHOWN_IMAGES_MISSED_TESTS: "true"
@@ -956,6 +968,9 @@ jobs:
           SECURITY_CONNECTIONS_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           SECURITY_CONNECTIONS_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           SECURITY_CONNECTIONS_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          SECURITY_EVENT_CONNECTION_RUNS_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          SECURITY_EVENT_CONNECTION_RUNS_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          SECURITY_EVENT_CONNECTION_RUNS_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           SERVER_EMAIL_LOG_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           SERVER_EMAIL_LOG_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           SERVER_EMAIL_LOG_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
@@ -992,6 +1007,7 @@ jobs:
           Tests/Server/Services/UserOnCallLogClaimsPostgres.test.ts
           Tests/Server/Services/SecurityConnectionsPostgres.test.ts
           Tests/Server/Services/SecurityBlocklistReconcilePostgres.test.ts
+          Tests/Server/Services/SecurityEventConnectionRunsPostgres.test.ts
           Tests/Server/Services/ProbeCollectionClaimSetAsidePostgres.test.ts
           Tests/Server/Infrastructure/Postgres/MonitorNetworkDevicePostgres.test.ts
           Tests/Server/Services/OnDemandProbeJobClaimsPostgres.test.ts
@@ -1051,9 +1067,18 @@ jobs:
         if: matrix.shard == 3
         working-directory: packages/Common
         env:
+          INCIDENT_SLA_DUE_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          INCIDENT_SLA_DUE_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          LINKED_AFFECTED_RESOURCES_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          LINKED_AFFECTED_RESOURCES_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           NEWEST_FIRST_PAGES_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           NEWEST_FIRST_PAGES_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          OWNER_NOTIFICATION_READS_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          OWNER_NOTIFICATION_READS_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          RUN_POSTGRES_INCIDENT_SLA_DUE_TESTS: "true"
+          RUN_POSTGRES_LINKED_AFFECTED_RESOURCES_TESTS: "true"
           RUN_POSTGRES_NEWEST_FIRST_PAGES_TESTS: "true"
+          RUN_POSTGRES_OWNER_NOTIFICATION_READS_TESTS: "true"
           RUN_POSTGRES_SERVER_ALERTS_TESTS: "true"
           SERVER_ALERTS_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           SERVER_ALERTS_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
@@ -1062,6 +1087,9 @@ jobs:
           node --max-old-space-size=6144 node_modules/.bin/jest --runInBand --runTestsByPath
           Tests/Server/Infrastructure/Postgres/AddServerAlertsPostgres.test.ts
           Tests/Server/Utils/Database/NewestFirstPagesPostgres.test.ts
+          Tests/Server/Services/IncidentSlaDuePostgres.test.ts
+          Tests/Server/Utils/AffectedResources/LinkedAffectedResourcesPostgres.test.ts
+          Tests/Server/Services/OwnerNotificationReadsOncePostgres.test.ts
           --forceExit
 
       - name: Run shard 3 App Postgres suites (batch 1/2)
@@ -1074,6 +1102,9 @@ jobs:
           EPISODE_AUTO_RESOLVE_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           EPISODE_AUTO_RESOLVE_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           EPISODE_AUTO_RESOLVE_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          KUBERNETES_OBJECTS_INGEST_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          KUBERNETES_OBJECTS_INGEST_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          KUBERNETES_OBJECTS_INGEST_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           LATEST_INCOMING_REQUEST_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           LATEST_INCOMING_REQUEST_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           LATEST_INCOMING_REQUEST_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
@@ -1103,6 +1134,7 @@ jobs:
           PROBE_SHIPPED_KEY_UPGRADE_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           RUN_POSTGRES_DOCKER_HOST_REREGISTER_TESTS: "true"
           RUN_POSTGRES_EPISODE_AUTO_RESOLVE_TESTS: "true"
+          RUN_POSTGRES_KUBERNETES_OBJECTS_INGEST_TESTS: "true"
           RUN_POSTGRES_LATEST_INCOMING_REQUEST_TESTS: "true"
           RUN_POSTGRES_LAYER_RESTRICTION_REPAIR_TESTS: "true"
           RUN_POSTGRES_LLM_LOG_REDACTION_TESTS: "true"
@@ -1159,6 +1191,7 @@ jobs:
           Tests/Telemetry/ProbeDispatchLaterReplicasPostgres.test.ts
           Tests/Telemetry/DockerHostReRegisterPostgres.test.ts
           Tests/Telemetry/VMwareIngestPostgres.test.ts
+          Tests/Telemetry/KubernetesObjectsIngestPostgres.test.ts
           Tests/Workers/Utils/EpisodeAutoResolvePostgres.test.ts
           Tests/Workers/Utils/EpisodeInactivityResolvePostgres.test.ts
           Tests/Workers/Jobs/Measurement/BackfillMeasurementsPostgres.test.ts
@@ -1227,6 +1260,7 @@ jobs:
           RUN_POSTGRES_PROJECT_API_KEY_TESTS: "true"
           RUN_POSTGRES_PROJECT_CREDENTIALS_TESTS: "true"
           RUN_POSTGRES_SENSITIVE_FILE_SERVED_ROLLOUT_TESTS: "true"
+          RUN_POSTGRES_STUCK_ROW_SWEEPS_TESTS: "true"
           RUN_POSTGRES_TEAMS_CHAT_IDS_TESTS: "true"
           RUN_POSTGRES_TEMPLATE_DASHBOARD_SCOPES_TESTS: "true"
           RUN_POSTGRES_WEBHOOK_SNMP_CREDENTIALS_TESTS: "true"
@@ -1234,6 +1268,9 @@ jobs:
           SENSITIVE_FILE_SERVED_ROLLOUT_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           SENSITIVE_FILE_SERVED_ROLLOUT_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           SENSITIVE_FILE_SERVED_ROLLOUT_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          STUCK_ROW_SWEEPS_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          STUCK_ROW_SWEEPS_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          STUCK_ROW_SWEEPS_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           TEAMS_CHAT_IDS_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           TEAMS_CHAT_IDS_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           TEAMS_CHAT_IDS_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
@@ -1269,6 +1306,7 @@ jobs:
           Tests/Workers/DataMigrations/GroupHostsDashboardChartsByHostPostgres.test.ts
           Tests/Workers/DataMigrations/AddSensitiveFileServedToRecommendedRulesPostgres.test.ts
           Tests/FeatureSet/Workflow/WorkflowRunQuotaPostgres.test.ts
+          Tests/Workers/StuckRowSweepsPostgres.test.ts
           --forceExit
 
       - name: Run shard 3 Enterprise Postgres suites
@@ -1280,8 +1318,12 @@ jobs:
           AUDIT_LOG_EXPORT_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           BACKUP_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           BACKUP_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          METERED_REPORT_VISITS_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          METERED_REPORT_VISITS_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          METERED_REPORT_VISITS_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           RUN_POSTGRES_AUDIT_LOG_EXPORT_TESTS: "true"
           RUN_POSTGRES_BACKUP_TESTS: "true"
+          RUN_POSTGRES_METERED_REPORT_VISITS_TESTS: "true"
           RUN_POSTGRES_SCIM_TOKEN_AT_REST_TESTS: "true"
           RUN_POSTGRES_TEAM_COMPLIANCE_TESTS: "true"
           SCIM_TOKEN_AT_REST_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
@@ -1296,6 +1338,7 @@ jobs:
           Tests/Server/Identity/SCIMBearerTokensAtRestPostgres.test.ts
           Tests/Server/AuditLogExport/AuditLogExporterPostgres.test.ts
           Tests/Server/Backup/PostgresBackupEnginePostgres.test.ts
+          Tests/Server/Billing/MeteredReportVisitsPostgres.test.ts
           --forceExit
 
       # ─── Shard 4 ────────────────────────────────────────────────────────
@@ -1328,6 +1371,9 @@ jobs:
           ESCALATION_RULE_RESPONDER_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           ESCALATION_RULE_RESPONDER_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           ESCALATION_RULE_RESPONDER_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          FOREIGN_KEY_INDEX_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          FOREIGN_KEY_INDEX_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          FOREIGN_KEY_INDEX_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           INCIDENT_ALERT_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           INCIDENT_ALERT_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           INCIDENT_ALERT_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
@@ -1351,12 +1397,14 @@ jobs:
           RUN_POSTGRES_ATTACHED_FILES_TESTS: "true"
           RUN_POSTGRES_CUSTOM_ROLE_TESTS: "true"
           RUN_POSTGRES_ESCALATION_RULE_RESPONDER_TESTS: "true"
+          RUN_POSTGRES_FOREIGN_KEY_INDEX_TESTS: "true"
           RUN_POSTGRES_INCIDENT_ALERT_TESTS: "true"
           RUN_POSTGRES_MONITOR_INDEX_TESTS: "true"
           RUN_POSTGRES_NETWORK_DEVICE_POLL_CLAIM_TESTS: "true"
           RUN_POSTGRES_OPENSTACK_INVENTORY_TESTS: "true"
           RUN_POSTGRES_PLAN_LIMIT_TESTS: "true"
           RUN_POSTGRES_RUN_RECORD_SEARCH_TESTS: "true"
+          RUN_POSTGRES_SPARSE_LOG_INDEX_TESTS: "true"
           RUN_POSTGRES_SSO_FILTER_WRITES_TESTS: "true"
           RUN_POSTGRES_TOOL_IMPORT_TESTS: "true"
           RUN_POSTGRES_TOPOLOGY_TESTS: "true"
@@ -1364,6 +1412,9 @@ jobs:
           RUN_RECORD_SEARCH_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           RUN_RECORD_SEARCH_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           RUN_RECORD_SEARCH_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          SPARSE_LOG_INDEX_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          SPARSE_LOG_INDEX_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          SPARSE_LOG_INDEX_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           SSO_FILTER_WRITES_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           SSO_FILTER_WRITES_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           SSO_FILTER_WRITES_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
@@ -1379,12 +1430,17 @@ jobs:
         run: >-
           node --max-old-space-size=6144 node_modules/.bin/jest --runInBand --runTestsByPath
           Tests/Server/Services/AIInvestigationDecisionPostgres.test.ts
+          Tests/Server/Services/AIRunCoverAlertPostgres.test.ts
+          Tests/Server/Services/AIRunRecordingPostgres.test.ts
+          Tests/Server/Utils/CodeRepository/GitHubRunsAwaitingReportPostgres.test.ts
           Tests/Server/Services/VMwareResourceSwapRatesPostgres.test.ts
           Tests/Server/Utils/AI/AiAffectedResourceLinksPostgres.test.ts
           Tests/Server/Utils/File/AttachedFilesPostgres.test.ts
           Tests/Server/Services/AiRunOutputReadPostgres.test.ts
           Tests/Server/Services/NetworkDevicePollClaimPostgres.test.ts
           Tests/Server/Infrastructure/Postgres/MonitorIndexesPostgres.test.ts
+          Tests/Server/Infrastructure/Postgres/AddTwoFactorAndForeignKeyIndexesPostgres.test.ts
+          Tests/Server/Infrastructure/Postgres/MakeSparseLogKeyIndexesPartialPostgres.test.ts
           Tests/Server/Utils/Workflow/RunRecordSearchPostgres.test.ts
           Tests/Server/Services/IncidentAlertPostgres.test.ts
           Tests/Server/Utils/Topology/TopologyQueriesPostgres.test.ts
@@ -1729,6 +1785,9 @@ jobs:
           Tests/Server/API/FixWithAiRepositorySearchPostgres.test.ts
           Tests/Server/API/AffectedResourceFilterPostgres.test.ts
           Tests/Server/API/MonitorRecommendationCoveragePostgres.test.ts
+          Tests/Server/API/KubernetesWarningEventsMonitorsPostgres.test.ts
+          Tests/Server/API/SecurityWatchlistReadersPostgres.test.ts
+          Tests/Server/API/HostServiceMonitorsPostgres.test.ts
           Tests/Server/API/ListFiltersPastTheCapPostgres.test.ts
           Tests/Server/API/CloudAccountRecommendationsPostgres.test.ts
           Tests/Server/Utils/SecurityEvent/TurnOnRecommendedPostgres.test.ts
@@ -1881,18 +1940,27 @@ jobs:
           MONITOR_PROBE_CLAIM_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           MONITOR_PROBE_CLAIM_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           MONITOR_PROBE_CLAIM_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          MONITOR_PROBE_INDEX_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          MONITOR_PROBE_INDEX_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          MONITOR_PROBE_INDEX_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           MONITOR_RESULT_PATH_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           MONITOR_RESULT_PATH_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           MONITOR_RESULT_PATH_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           NETWORK_SITE_PURGE_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           NETWORK_SITE_PURGE_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           NETWORK_SITE_PURGE_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          PROBE_CLAIM_NEXT_DUE_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          PROBE_CLAIM_NEXT_DUE_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          PROBE_CLAIM_NEXT_DUE_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           PROBE_DISPATCH_PLAN_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           PROBE_DISPATCH_PLAN_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           PROBE_DISPATCH_PLAN_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           PROBE_DISPATCH_SCALE_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           PROBE_DISPATCH_SCALE_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           PROBE_DISPATCH_SCALE_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          PROBE_MONITOR_STEPS_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          PROBE_MONITOR_STEPS_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          PROBE_MONITOR_STEPS_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           PROBE_TABLE_HOT_UPDATE_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           PROBE_TABLE_HOT_UPDATE_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           PROBE_TABLE_HOT_UPDATE_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
@@ -1908,10 +1976,13 @@ jobs:
           RUN_POSTGRES_MCP_OAUTH_TESTS: "true"
           RUN_POSTGRES_MONITOR_PROBE_CLAIM_ORDER_TESTS: "true"
           RUN_POSTGRES_MONITOR_PROBE_CLAIM_TESTS: "true"
+          RUN_POSTGRES_MONITOR_PROBE_INDEX_TESTS: "true"
           RUN_POSTGRES_MONITOR_RESULT_PATH_TESTS: "true"
           RUN_POSTGRES_NETWORK_SITE_PURGE_TESTS: "true"
+          RUN_POSTGRES_PROBE_CLAIM_NEXT_DUE_TESTS: "true"
           RUN_POSTGRES_PROBE_DISPATCH_PLAN_TESTS: "true"
           RUN_POSTGRES_PROBE_DISPATCH_SCALE_TESTS: "true"
+          RUN_POSTGRES_PROBE_MONITOR_STEPS_TESTS: "true"
           RUN_POSTGRES_PROBE_TABLE_HOT_UPDATE_TESTS: "true"
           RUN_POSTGRES_RESOURCE_AI_INVESTIGATION_TESTS: "true"
           RUN_POSTGRES_SCHEMA_MIGRATION_LOCK_TESTS: "true"
@@ -1938,9 +2009,12 @@ jobs:
           node --max-old-space-size=6144 node_modules/.bin/jest --runInBand --runTestsByPath
           Tests/Server/Services/MonitorProbeClaimPostgres.test.ts
           Tests/Server/Services/MonitorProbeClaimOrderPostgres.test.ts
+          Tests/Server/Services/ProbeClaimNextDuePostgres.test.ts
+          Tests/Server/Services/ProbeMonitorStepsPostgres.test.ts
           Tests/Server/Services/ProbeDispatchQueryPlansPostgres.test.ts
           Tests/Server/Services/ProbeDispatchTwoProbesAtScalePostgres.test.ts
           Tests/Server/Infrastructure/Postgres/ProbeTablesHotUpdatesPostgres.test.ts
+          Tests/Server/Infrastructure/Postgres/DropMonitorProbeMonitorProjectIndexPostgres.test.ts
           Tests/Server/Utils/Monitor/MonitorProbeLastResultsPostgres.test.ts
           Tests/Server/Utils/Monitor/MonitorResultStatementsPostgres.test.ts
           Tests/Server/Services/McpOAuthPostgres.test.ts
@@ -1992,9 +2066,21 @@ jobs:
           DATA_SECURITY_DISCOVERY_WRITES_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           DATA_SECURITY_DISCOVERY_WRITES_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           DATA_SECURITY_DISCOVERY_WRITES_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          DELETE_WORKFLOW_EVENTS_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          DELETE_WORKFLOW_EVENTS_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          DELETE_WORKFLOW_EVENTS_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          FIND_ALL_BY_KEYSET_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          FIND_ALL_BY_KEYSET_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          FIND_ALL_BY_KEYSET_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           MONITOR_LIST_TELEMETRY_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           MONITOR_LIST_TELEMETRY_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           MONITOR_LIST_TELEMETRY_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          ON_CALL_POLICIES_START_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          ON_CALL_POLICIES_START_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          ON_CALL_POLICIES_START_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          PARALLEL_LIST_COUNT_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          PARALLEL_LIST_COUNT_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          PARALLEL_LIST_COUNT_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           PICKER_SEARCH_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           PICKER_SEARCH_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           PICKER_SEARCH_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
@@ -2005,18 +2091,36 @@ jobs:
           RELATED_IDS_READ_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           RELATED_IDS_READ_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           RUN_POSTGRES_DATA_SECURITY_DISCOVERY_WRITES_TESTS: "true"
+          RUN_POSTGRES_DELETE_WORKFLOW_EVENTS_TESTS: "true"
+          RUN_POSTGRES_FIND_ALL_BY_KEYSET_TESTS: "true"
           RUN_POSTGRES_MONITOR_LIST_TELEMETRY_TESTS: "true"
+          RUN_POSTGRES_ON_CALL_POLICIES_START_TESTS: "true"
+          RUN_POSTGRES_PARALLEL_LIST_COUNT_TESTS: "true"
           RUN_POSTGRES_PICKER_SEARCH_TESTS: "true"
           RUN_POSTGRES_READ_REPLICA_ROUTING_TESTS: "true"
           RUN_POSTGRES_RELATED_IDS_READ_TESTS: "true"
+          RUN_POSTGRES_TABLE_USAGE_WRITES_TESTS: "true"
+          RUN_POSTGRES_TELEMETRY_USAGE_CLAIM_TESTS: "true"
+          TABLE_USAGE_WRITES_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          TABLE_USAGE_WRITES_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          TABLE_USAGE_WRITES_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          TELEMETRY_USAGE_CLAIM_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          TELEMETRY_USAGE_CLAIM_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          TELEMETRY_USAGE_CLAIM_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
         run: >-
           node --max-old-space-size=6144 node_modules/.bin/jest --runInBand --runTestsByPath
           Tests/Server/API/MonitorListTelemetryPostgres.test.ts
+          Tests/Server/API/ParallelListCountPostgres.test.ts
           Tests/Server/API/SelectedColumnsEveryReaderReadsPostgres.test.ts
           Tests/Server/API/SsoAwaitedProjectReadsPostgres.test.ts
           Tests/Server/Utils/DataSecurity/DataSecurityDiscoveryWritesPostgres.test.ts
+          Tests/Server/Utils/DataObservability/TableUsageWritesPostgres.test.ts
           Tests/Server/Infrastructure/Postgres/ReadReplicaRoutingPostgres.test.ts
           Tests/Server/Infrastructure/Postgres/RelatedIdsReadPostgres.test.ts
+          Tests/Server/Services/DeleteWorkflowEventsPostgres.test.ts
+          Tests/Server/Services/FindAllByKeysetPostgres.test.ts
+          Tests/Server/Services/TelemetryUsageClaimPostgres.test.ts
+          Tests/Server/Services/OnCallPoliciesStartPostgres.test.ts
           --forceExit
 
       - name: Test that a probe whose round passes the next minute brings its moment earlier, and misses no minute after

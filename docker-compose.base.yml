@@ -120,6 +120,7 @@ x-common-runtime-variables: &common-runtime-variables
   GLOBAL_LLM_PROVIDER_TYPE: ${GLOBAL_LLM_PROVIDER_TYPE}
   GLOBAL_LLM_PROVIDER_BASE_URL: ${GLOBAL_LLM_PROVIDER_BASE_URL}
   GLOBAL_LLM_PROVIDER_MODEL_NAME: ${GLOBAL_LLM_PROVIDER_MODEL_NAME}
+  GLOBAL_LLM_PROVIDER_FAST_MODEL_NAME: ${GLOBAL_LLM_PROVIDER_FAST_MODEL_NAME:-}
   GLOBAL_LLM_PROVIDER_API_KEY: ${GLOBAL_LLM_PROVIDER_API_KEY}
 
   VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY}
@@ -541,8 +542,10 @@ services:
       # System-log retention drop-in: ClickHouse's own query_log/trace_log/… ship
       # with their TTL commented out, so without this they grow forever and eat the
       # clickhouse volume (processors_profile_log alone reached 536 GiB on the
-      # hosted deployment). Caps six system logs at 6h from event_time and removes
-      # processors_profile_log, mirroring the Helm path (values.yaml ->
+      # hosted deployment). Caps the system logs OneUptime reads at 6h from
+      # event_time, removes processors_profile_log and the ones nothing reads
+      # (trace_log, metric_log, asynchronous_metric_log, error_log) and turns the
+      # server-wide profilers off, mirroring the Helm path (values.yaml ->
       # clickhouse.configuration); Tests/Ops fails the build if the two drift.
       # The TTL keys off event_time (DateTime), NOT event_date (Date): adding
       # hours to a Date pins the expiry to 06:00 on the row's own day, which
@@ -715,6 +718,14 @@ services:
       # AI investigations this container runs at once — see config.example.env.
       # Empty falls back to the code default (10).
       AI_INVESTIGATION_CONCURRENCY: ${AI_INVESTIGATION_CONCURRENCY:-}
+      # New incidents' and alerts' follow-up jobs this container runs at
+      # once, and whether they are used at all — see config.example.env.
+      # Empty falls back to the code defaults (20, used).
+      RECORD_CREATED_FOLLOW_UP_CONCURRENCY: ${RECORD_CREATED_FOLLOW_UP_CONCURRENCY:-}
+      RECORD_CREATED_FOLLOW_UP_IN_QUEUE: ${RECORD_CREATED_FOLLOW_UP_IN_QUEUE:-}
+      # Percent of AI investigations that keep a recording for a replay — see
+      # config.example.env. Empty falls back to the code default (0: none).
+      AI_INVESTIGATION_RECORDING_SAMPLE_PERCENT: ${AI_INVESTIGATION_RECORDING_SAMPLE_PERCENT:-}
       # Telemetry ingestion settings (merged from telemetry service)
       TELEMETRY_CONCURRENCY: ${TELEMETRY_CONCURRENCY}
       # What a grouped Incoming Request monitor keeps waiting to be
@@ -1080,6 +1091,10 @@ services:
       # The Node.js sidecar's heap, in MB, as NODE_MAX_HEAP_MB is for the app.
       # nginx itself runs beside it, outside this heap.
       NODE_MAX_HEAP_MB: ${INGRESS_NODE_MAX_HEAP_MB:-}
+      # nginx's worker processes, a number or auto. Empty: one for each CPU
+      # core the ingress may use, about 7 MiB each (run.sh).
+      # docker-compose.low-ram.yml holds it to 2.
+      NGINX_WORKER_PROCESSES: ${NGINX_WORKER_PROCESSES:-}
       NGINX_LISTEN_ADDRESS: ${NGINX_LISTEN_ADDRESS}
       NGINX_LISTEN_OPTIONS: ${NGINX_LISTEN_OPTIONS}
       # HTTP/2 for HOST on the HTTPS port, which the ingress serves itself only
@@ -1093,6 +1108,12 @@ services:
       # never heard of this knob keeps every ingest log line. Set it to off /
       # false / 0 / no in config.env to opt out; anything else keeps logging.
       NGINX_INGEST_ACCESS_LOG: ${NGINX_INGEST_ACCESS_LOG:-on}
+      # The status page micro-cache, on unless config.env says false, and the
+      # edge rate limit, off unless it says true (see config.example.env).
+      NGINX_STATUS_PAGE_PROXY_CACHE: ${NGINX_STATUS_PAGE_PROXY_CACHE:-true}
+      NGINX_EDGE_RATE_LIMIT: ${NGINX_EDGE_RATE_LIMIT:-false}
+      NGINX_EDGE_RATE_LIMIT_REQUESTS_PER_SECOND: ${NGINX_EDGE_RATE_LIMIT_REQUESTS_PER_SECOND:-60}
+      NGINX_EDGE_RATE_LIMIT_BURST: ${NGINX_EDGE_RATE_LIMIT_BURST:-120}
       DISABLE_TELEMETRY: ${DISABLE_TELEMETRY_FOR_INGRESS}
       # The App applies the schema migrations at boot. The ingress's Node
       # sidecar connects to Postgres too, and applied them as well: on a first

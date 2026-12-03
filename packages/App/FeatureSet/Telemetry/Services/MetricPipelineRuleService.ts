@@ -3,7 +3,8 @@ import DatabaseService from "Common/Server/Services/DatabaseService";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import LIMIT_MAX from "Common/Types/Database/LimitMax";
 import ObjectID from "Common/Types/ObjectID";
-import InMemoryTTLCache from "Common/Server/Infrastructure/InMemoryTTLCache";
+import ConfiguredProjects from "../Utils/ConfiguredProjects";
+import PipelineCache from "../Utils/PipelineCache";
 import MetricPipelineEngine, {
   MutableMetricRow,
 } from "Common/Server/Utils/Telemetry/MetricPipelineEngine";
@@ -17,21 +18,42 @@ export interface MetricRulesForProject {
 const CACHE_TTL_MS: number = 60 * 1000; // 60 seconds
 const MAX_CACHED_PROJECTS: number = 10_000;
 
-const ruleCache: InMemoryTTLCache<MetricRulesForProject> =
-  new InMemoryTTLCache<MetricRulesForProject>(MAX_CACHED_PROJECTS);
+/*
+ * A project's, kept a minute: loads that overlap share one read
+ * (PipelineCache). Only a project with an enabled row is read at all
+ * (ConfiguredProjects, #12281): any other has none. A read again that
+ * fails answers what the last one found (#12532).
+ */
+const ruleCache: PipelineCache<MetricRulesForProject> =
+  new PipelineCache<MetricRulesForProject>(
+    MAX_CACHED_PROJECTS,
+    CACHE_TTL_MS,
+    "metric pipeline rules",
+  );
+
+const configuredProjects: ConfiguredProjects = new ConfiguredProjects({
+  modelType: MetricPipelineRule,
+  what: "metric pipeline rules",
+});
 
 export default class MetricPipelineRuleService {
   public static async loadRules(
     projectId: ObjectID,
   ): Promise<MetricRulesForProject> {
-    const cacheKey: string = projectId.toString();
-    const cached: MetricRulesForProject | undefined = ruleCache.get(cacheKey);
-
-    // The object is truthy even with zero rules — negative caching preserved.
-    if (cached) {
-      return cached;
+    if (!(await configuredProjects.mayHave(projectId))) {
+      // Its last read is not answered once it has some again (#12532).
+      ruleCache.forget(projectId.toString());
+      return { projectRules: [], rulesByServiceId: new Map() };
     }
 
+    return ruleCache.getOrLoad(projectId.toString(), () => {
+      return MetricPipelineRuleService.loadRulesFromDatabase(projectId);
+    });
+  }
+
+  private static async loadRulesFromDatabase(
+    projectId: ObjectID,
+  ): Promise<MetricRulesForProject> {
     const service: DatabaseService<MetricPipelineRule> =
       new DatabaseService<MetricPipelineRule>(MetricPipelineRule);
 
@@ -78,7 +100,6 @@ export default class MetricPipelineRuleService {
     }
 
     const result: MetricRulesForProject = { projectRules, rulesByServiceId };
-    ruleCache.set(cacheKey, result, CACHE_TTL_MS);
     return result;
   }
 
@@ -110,6 +131,8 @@ export default class MetricPipelineRuleService {
   // Testing helper — clears the in-memory caches.
   public static clearCache(): void {
     ruleCache.clear();
+    // Which projects have rules too, so the next load reads them again.
+    configuredProjects.clear();
     MetricPipelineEngine.clearWarnedPatterns();
     // The compiled patterns too, so a pattern is compiled again.
     clearLinearRegExpCache();

@@ -64,6 +64,7 @@ import ObservabilityAssistant, {
 import InvestigationRecorder from "../Eval/InvestigationRecorder";
 import LlmType from "../../../../Types/LLM/LlmType";
 import AIRunRecordingService from "../../../Services/AIRunRecordingService";
+import InvestigationRecordingSample from "./InvestigationRecordingSample";
 import { InvestigationRecordingInputs } from "../../../../Types/AI/InvestigationRecording";
 import logger from "../../Logger";
 import LLMService from "../../LLM/LLMService";
@@ -446,13 +447,15 @@ export interface InvestigationRequest {
   runLimits?: AIAgentRunLimits | undefined;
   maxOutputTokens?: number | undefined;
   /*
-   * Incident and alert RCA runs opt into keeping what they saw (issue
-   * #6800): the starting context and every tool call with the text the
-   * model was handed back, as an AIRunRecording, so the run can be replayed
-   * on the same data after a prompt or model change
-   * (Eval/ReplayInvestigation). Written once the attempt has completed the
-   * run; best-effort, like the TL;DR. Engine users that are not
-   * investigations (triage, remediation) omit it.
+   * Incident and alert RCA runs may keep what they saw (issue #6800): the
+   * starting context and every tool call with the text the model was handed
+   * back, as an AIRunRecording, so the run can be replayed on the same data
+   * after a prompt or model change (Eval/ReplayInvestigation). Only a run
+   * the operator's sample takes keeps one (InvestigationRecordingSample,
+   * #12381): none, unless AI_INVESTIGATION_RECORDING_SAMPLE_PERCENT is set.
+   * Written once the attempt has completed the run; best-effort, like the
+   * TL;DR. Engine users that are not investigations (triage, remediation)
+   * omit it.
    */
   recordForReplay?: boolean | undefined;
   /*
@@ -979,11 +982,16 @@ export default class AIInvestigationEngine {
 
     /*
      * What this attempt is shown, tool call by tool call, for a run that
-     * keeps it (recordForReplay). In memory until the attempt completes the
-     * run: an attempt that loses its run keeps nothing.
+     * keeps it: one that asks (recordForReplay) and that the operator's
+     * sample takes, by its id, so every attempt of the run decides alike
+     * (#12381). In memory until the attempt completes the run: an attempt
+     * that loses its run keeps nothing.
      */
     const recorder: InvestigationRecorder | null =
-      request.recordForReplay === true ? new InvestigationRecorder() : null;
+      request.recordForReplay === true &&
+      InvestigationRecordingSample.isRunRecorded(aiRunId)
+        ? new InvestigationRecorder()
+        : null;
 
     // Alive between steps too: one slow model call can outlast the sweep.
     const heartbeatTimer: ReturnType<typeof setInterval> = setInterval(() => {

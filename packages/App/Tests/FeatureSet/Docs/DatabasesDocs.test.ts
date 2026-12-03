@@ -350,15 +350,23 @@ function composeEnvironment(
   return variables;
 }
 
-/* Environment variable names one compose service gets (the collector's by default). */
+/*
+ * Environment variable names one compose service reads from the .env (the
+ * collector's by default). A value without ${...} is fixed in the compose
+ * file, like the collector's GOMEMLIMIT (the memory limiter's limit,
+ * #12456) and the AI agent's resource type, and is not the operator's to
+ * set.
+ */
 function composeEnvironmentVariables(
   service: string = COLLECTOR_SERVICE,
 ): Array<string> {
-  return composeEnvironment(service).map(
-    (variable: { name: string; value: string }): string => {
+  return composeEnvironment(service)
+    .filter((variable: { name: string; value: string }): boolean => {
+      return variable.value.includes("${");
+    })
+    .map((variable: { name: string; value: string }): string => {
       return variable.name;
-    },
-  );
+    });
 }
 
 /*

@@ -287,6 +287,10 @@ export interface KubernetesNodeBenchmarkPodRow {
   nodeBenchmark: unknown;
 }
 
+// A pod as one read of its spec gives it: its scoring and kube-bench's block.
+type KubernetesCompliancePodScanRow = KubernetesCompliancePodRow &
+  KubernetesNodeBenchmarkPodRow;
+
 /*
  * kube-bench's runs (#9873), from the pods the chart's CronJobs ran: each
  * one's node and what it found, as the pod's stored block holds it. Pods
@@ -717,14 +721,29 @@ export default class KubernetesClusterCompliance {
       data.projectId.toString(),
       data.cluster.id.toString(),
     ];
-    const podRows: Array<KubernetesCompliancePodRow> = await this.query(
+    /*
+     * Each pod's spec is read once (#12345). Its security block, service
+     * account and images, and the block and node kube-bench's pods carry
+     * (#9873), all come from one copy of it, made in the subquery: each `->`
+     * on the stored column would fetch the whole spec from its TOAST table
+     * and decompress it again, five times a pod. Concatenated with nothing,
+     * it reaches the outer query read once; OFFSET 0 keeps the planner from
+     * folding the subquery back in. The spec is gone before the sort, which
+     * holds what the outer query picked of it.
+     */
+    const podRows: Array<KubernetesCompliancePodScanRow> = await this.query(
       `SELECT "namespaceKey", "name", "labels", "ownerReferences",
               "spec"->'security' AS "security",
               "spec"->>'serviceAccountName' AS "serviceAccountName",
-              jsonb_path_query_array(COALESCE("spec", '{}'::jsonb), '$.containers[*].image') AS "images"
-         FROM "KubernetesResource"
-        WHERE "projectId" = $1 AND "kubernetesClusterId" = $2
-          AND "kind" = 'Pod' AND "deletedAt" IS NULL
+              jsonb_path_query_array("spec", '$.containers[*].image') AS "images",
+              "spec"->>'nodeName' AS "nodeName",
+              "spec"->'nodeBenchmark' AS "nodeBenchmark"
+         FROM (SELECT "namespaceKey", "name", "labels", "ownerReferences",
+                      COALESCE("spec", '{}'::jsonb) || '{}'::jsonb AS "spec"
+                 FROM "KubernetesResource"
+                WHERE "projectId" = $1 AND "kubernetesClusterId" = $2
+                  AND "kind" = 'Pod' AND "deletedAt" IS NULL
+               OFFSET 0) AS "pod"
         ORDER BY "namespaceKey", "name"
         LIMIT $3`,
       [...scope, MAX_COMPLIANCE_PODS + 1],
@@ -767,20 +786,30 @@ export default class KubernetesClusterCompliance {
     );
     /*
      * kube-bench's runs (#9873): the pods whose stored spec holds what it
-     * found on their node, the chart's kube-bench pods alone.
+     * found on their node, the chart's kube-bench pods alone - read with
+     * the pods above, or, on a cluster with more pods than one answer
+     * scores, by a query of their own, so none past the cap is missed.
      */
     const nodeBenchmarkRows: Array<KubernetesNodeBenchmarkPodRow> =
-      await this.query(
-        `SELECT "namespaceKey", "name",
-                "spec"->>'nodeName' AS "nodeName",
-                "spec"->'nodeBenchmark' AS "nodeBenchmark"
-           FROM "KubernetesResource"
-          WHERE "projectId" = $1 AND "kubernetesClusterId" = $2
-            AND "kind" = 'Pod' AND "deletedAt" IS NULL
-            AND "spec"->'nodeBenchmark' IS NOT NULL
-          LIMIT $3`,
-        [...scope, MAX_POLICY_OBJECTS],
-      );
+      podRows.length > MAX_COMPLIANCE_PODS
+        ? await this.query(
+            `SELECT "namespaceKey", "name",
+                    "spec"->>'nodeName' AS "nodeName",
+                    "spec"->'nodeBenchmark' AS "nodeBenchmark"
+               FROM "KubernetesResource"
+              WHERE "projectId" = $1 AND "kubernetesClusterId" = $2
+                AND "kind" = 'Pod' AND "deletedAt" IS NULL
+                AND "spec"->'nodeBenchmark' IS NOT NULL
+              LIMIT $3`,
+            [...scope, MAX_POLICY_OBJECTS],
+          )
+        : podRows
+            .filter((row: KubernetesCompliancePodScanRow): boolean => {
+              return (
+                row.nodeBenchmark !== null && row.nodeBenchmark !== undefined
+              );
+            })
+            .slice(0, MAX_POLICY_OBJECTS);
     const policyRows: Array<KubernetesComplianceObjectRow> = await this.query(
       `SELECT "kind", "namespaceKey", "name", "labels", "spec"
          FROM "KubernetesResource"

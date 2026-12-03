@@ -11,6 +11,7 @@ import RealtimeReaders, { RealtimeReaderIdentity } from "./RealtimeReaders";
 import {
   PostmortemDocumentAccess,
   PostmortemDocumentDelivery,
+  PostmortemDocumentKnownState,
   PostmortemDocumentMembership,
   PostmortemDocumentOpening,
   PostmortemDocumentOutgoingEvent,
@@ -29,11 +30,13 @@ import Query from "../../Types/Database/Query";
 import IncidentService from "../../Services/IncidentService";
 import IncidentPostmortemDocumentService, {
   ClosedPostmortemEditingSession,
+  KeptPostmortemEdit,
   OpenedPostmortemDocument,
   POSTMORTEM_EDITING_SESSION_IDLE_MS,
   POSTMORTEM_WRITE_BACK_MAX_WAIT_MS,
   POSTMORTEM_WRITE_BACK_QUIET_MS,
   PostmortemWriteBack,
+  readKnownDocumentState,
 } from "../../Services/IncidentPostmortemDocumentService";
 import UserService from "../../Services/UserService";
 import IncidentPostmortemVersionService from "../../Services/IncidentPostmortemVersionService";
@@ -81,16 +84,34 @@ import * as Y from "yjs";
  *     awareness update it sends.
  *   - What leaves: edits and cursors are held for DELIVERY_DELAY_MS, merged,
  *     then handed to Realtime.deliverPostmortemDocumentEvents, which sends
- *     them to the room's sockets whose person may read the incident now.
- *   - What is kept: each edit at once (IncidentPostmortemDocumentService),
- *     the incident's note written back once the edits settle, and the
- *     editing session closed once nobody has edited for a while - here, by
- *     a timer on the App server that heard the edits, and by the Workers'
- *     sweep for an App server that stopped (settle).
+ *     them to the room's sockets whose person may read the incident now -
+ *     one delivery at a time per room, with what arrives while one is on
+ *     its way leaving, merged, as soon as it is done (#12169).
+ *   - What is kept: each edit at once, added to the document's edit log
+ *     (IncidentPostmortemDocumentService, #12174), the incident's note
+ *     written back once the edits settle, and the editing session closed
+ *     once nobody has edited for a while - here, by a timer on the App
+ *     server that heard the edits, and by the Workers' sweep for an App
+ *     server that stopped (settle). What a page sends back as it joins is
+ *     no edit when the document holds all of it: told from what the page
+ *     was given, without reading the stored document, unless edits of
+ *     others reached the page as it joined. The log is folded into the
+ *     document as it is written back, or at once when it grows long
+ *     (foldEditLog).
  */
 
-interface PendingDelivery extends PostmortemDocumentDelivery {
-  timer: ReturnType<typeof setTimeout>;
+/*
+ * What a room has to send (#12169): the events it holds, the wait before
+ * they leave, and the delivery on its way, if one is. A delivery asks the
+ * other App servers who listens and reads who may hear, so it can take as
+ * long as the slowest server's answer: the events held meanwhile go in the
+ * next, once it is done, never in one of their own beside it.
+ */
+interface RoomDeliveries extends PostmortemDocumentDelivery {
+  // The wait before the held events leave (DELIVERY_DELAY_MS), while it runs.
+  timer: ReturnType<typeof setTimeout> | null;
+  // The deliveries on their way: until the room holds nothing more.
+  sending: Promise<void> | null;
 }
 
 interface WriteBackTimer {
@@ -125,9 +146,9 @@ export default class PostmortemCollaboration {
     Map<number, string>
   >();
 
-  private static pendingDeliveries: Map<string, PendingDelivery> = new Map<
+  private static roomDeliveries: Map<string, RoomDeliveries> = new Map<
     string,
-    PendingDelivery
+    RoomDeliveries
   >();
 
   private static writeBackTimers: Map<string, WriteBackTimer> = new Map<
@@ -137,6 +158,9 @@ export default class PostmortemCollaboration {
 
   private static sessionTimers: Map<string, ReturnType<typeof setTimeout>> =
     new Map<string, ReturnType<typeof setTimeout>>();
+
+  // The incidents whose edit log this server is folding now.
+  private static folding: Set<string> = new Set<string>();
 
   // ---- who may join and edit ---------------------------------------------------
 
@@ -352,8 +376,10 @@ export default class PostmortemCollaboration {
 
   /*
    * The incident's postmortem document for a page that holds `stateVector`
-   * of it: what it is missing, and what the server holds. Null when the
-   * incident is gone.
+   * of it: what it is missing, and what the server holds - kept with the
+   * page's place in the room, so what it sends back as it joins is told
+   * from no edit without reading the stored document (#12174). Null when
+   * the incident is gone.
    */
   @CaptureSpan()
   public static async openForPage(data: {
@@ -380,10 +406,15 @@ export default class PostmortemCollaboration {
       }
     }
 
+    const known: PostmortemDocumentKnownState = readKnownDocumentState(
+      opened.state,
+    );
+
     return {
       update: update,
-      stateVector: Y.encodeStateVectorFromUpdate(opened.state),
+      stateVector: known.stateVector,
       mergedUpdate: opened.mergedUpdate,
+      known: known,
     };
   }
 
@@ -399,16 +430,24 @@ export default class PostmortemCollaboration {
     update: Uint8Array;
     userId: string;
   }): Promise<void> {
-    const isChanged: boolean =
+    const kept: KeptPostmortemEdit =
       await IncidentPostmortemDocumentService.applyUpdate({
         incidentId: new ObjectID(data.membership.incidentId),
         update: data.update,
         userId: new ObjectID(data.userId),
+        known: data.membership.known,
       });
 
+    // The page's first edit since it joined is done with: the rest it made.
+    data.membership.known = undefined;
+
     // Nothing new: nothing to hand the others, nothing to write back.
-    if (!isChanged) {
+    if (!kept.isChanged) {
       return;
+    }
+
+    if (kept.isFoldDue) {
+      this.foldEditLog(data.membership.incidentId);
     }
 
     this.queueEvent({
@@ -570,7 +609,8 @@ export default class PostmortemCollaboration {
   /*
    * Holds an event for its room for DELIVERY_DELAY_MS, with the others that
    * arrive meanwhile: edits from one page merged into one, a page's cursor
-   * only as it last was.
+   * only as it last was. While a delivery of the room's is on its way, the
+   * event waits for it instead, and leaves with the next.
    */
   public static queueEvent(data: {
     tenantId: string;
@@ -582,60 +622,145 @@ export default class PostmortemCollaboration {
       data.incidentId,
     );
 
-    let pending: PendingDelivery | undefined =
-      this.pendingDeliveries.get(roomId);
+    let room: RoomDeliveries | undefined = this.roomDeliveries.get(roomId);
 
-    if (!pending) {
-      pending = {
+    if (!room) {
+      room = {
         tenantId: normalizeRealtimeId(data.tenantId),
         incidentId: normalizeRealtimeId(data.incidentId),
         roomId: roomId,
         events: [],
-        timer: setTimeout((): void => {
-          this.flush(roomId).catch((error: unknown): void => {
-            logger.error(error, {
-              projectId: data.tenantId,
-            } as LogAttributes);
-          });
-        }, this.DELIVERY_DELAY_MS),
+        timer: null,
+        sending: null,
       };
 
-      this.unrefTimer(pending.timer);
-      this.pendingDeliveries.set(roomId, pending);
+      this.roomDeliveries.set(roomId, room);
     }
 
-    pending.events = mergeOutgoingEvent(pending.events, data.event);
-  }
+    room.events = mergeOutgoingEvent(room.events, data.event);
 
-  // Sends what a room is holding now.
-  public static async flush(roomId: string): Promise<void> {
-    const pending: PendingDelivery | undefined =
-      this.pendingDeliveries.get(roomId);
-
-    if (!pending) {
+    if (room.timer || room.sending) {
       return;
     }
 
-    clearTimeout(pending.timer);
-    this.pendingDeliveries.delete(roomId);
+    const held: RoomDeliveries = room;
 
-    await Realtime.deliverPostmortemDocumentEvents({
-      tenantId: pending.tenantId,
-      incidentId: pending.incidentId,
-      roomId: pending.roomId,
-      events: pending.events,
-    });
+    held.timer = setTimeout((): void => {
+      held.timer = null;
+      this.flush(roomId).catch((error: unknown): void => {
+        logger.error(error, {
+          projectId: held.tenantId,
+        } as LogAttributes);
+      });
+    }, this.DELIVERY_DELAY_MS);
+
+    this.unrefTimer(held.timer);
+  }
+
+  /*
+   * Sends what a room is holding now - after the delivery on its way, if
+   * one is - and what it is handed until it holds nothing more: one
+   * delivery at a time per room (#12169). A delivery that fails is logged,
+   * and the next one goes.
+   */
+  public static async flush(roomId: string): Promise<void> {
+    const room: RoomDeliveries | undefined = this.roomDeliveries.get(roomId);
+
+    if (!room) {
+      return;
+    }
+
+    if (room.timer) {
+      clearTimeout(room.timer);
+      room.timer = null;
+    }
+
+    if (!room.sending) {
+      if (room.events.length === 0) {
+        this.forgetRoomIfIdle(room);
+        return;
+      }
+
+      room.sending = this.sendHeldEvents(room);
+    }
+
+    await room.sending;
   }
 
   // Sends what every room is holding: for the tests, and a server stopping.
   public static async flushAll(): Promise<void> {
     await Promise.all(
-      Array.from(this.pendingDeliveries.keys()).map(
+      Array.from(this.roomDeliveries.keys()).map(
         (roomId: string): Promise<void> => {
           return this.flush(roomId);
         },
       ),
     );
+  }
+
+  /*
+   * The room's deliveries, one after another, each with everything held
+   * when it leaves. Started only with events held, so it is on its way
+   * before it can end.
+   */
+  private static async sendHeldEvents(room: RoomDeliveries): Promise<void> {
+    try {
+      while (room.events.length > 0) {
+        const events: Array<PostmortemDocumentOutgoingEvent> = room.events;
+        room.events = [];
+
+        try {
+          await Realtime.deliverPostmortemDocumentEvents({
+            tenantId: room.tenantId,
+            incidentId: room.incidentId,
+            roomId: room.roomId,
+            events: events,
+          });
+        } catch (error) {
+          logger.error(error, { projectId: room.tenantId } as LogAttributes);
+        }
+      }
+    } finally {
+      room.sending = null;
+      this.forgetRoomIfIdle(room);
+    }
+  }
+
+  // A room with nothing held, waiting or on its way is forgotten.
+  private static forgetRoomIfIdle(room: RoomDeliveries): void {
+    if (
+      room.events.length === 0 &&
+      !room.timer &&
+      !room.sending &&
+      this.roomDeliveries.get(room.roomId) === room
+    ) {
+      this.roomDeliveries.delete(room.roomId);
+    }
+  }
+
+  /*
+   * Folds the document's edit log into its state, now and once at a time
+   * per incident on this server, without holding up the edit that found
+   * the log long (#12174).
+   */
+  public static foldEditLog(incidentId: string): void {
+    const key: string = normalizeRealtimeId(incidentId);
+
+    if (this.folding.has(key)) {
+      return;
+    }
+
+    this.folding.add(key);
+
+    IncidentPostmortemDocumentService.compact({
+      incidentId: new ObjectID(key),
+    })
+      .catch((error: unknown): void => {
+        logger.error(error);
+      })
+      .finally((): void => {
+        this.folding.delete(key);
+      });
   }
 
   // ---- settling ---------------------------------------------------------------------
@@ -825,8 +950,10 @@ export default class PostmortemCollaboration {
 
   // Forgets every timer and held event: for the tests.
   public static resetForTests(): void {
-    for (const pending of this.pendingDeliveries.values()) {
-      clearTimeout(pending.timer);
+    for (const room of this.roomDeliveries.values()) {
+      if (room.timer) {
+        clearTimeout(room.timer);
+      }
     }
 
     for (const writeBack of this.writeBackTimers.values()) {
@@ -837,9 +964,10 @@ export default class PostmortemCollaboration {
       clearTimeout(timer);
     }
 
-    this.pendingDeliveries.clear();
+    this.roomDeliveries.clear();
     this.writeBackTimers.clear();
     this.sessionTimers.clear();
+    this.folding.clear();
     this.awarenessSpeakers.clear();
     this.memberships = new WeakMap<
       PostmortemDocumentSocket,

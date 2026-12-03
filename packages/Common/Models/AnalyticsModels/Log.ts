@@ -4,10 +4,12 @@ import AnalyticsTableEngine from "../../Types/AnalyticsDatabase/AnalyticsTableEn
 import AnalyticsTableName from "../../Types/AnalyticsDatabase/AnalyticsTableName";
 import { RETENTION_TTL_ROUNDED_UP_TO_EVENT_DAY } from "../../Types/AnalyticsDatabase/RetentionTtl";
 import { attributeValuesSkipIndex } from "../../Types/AnalyticsDatabase/AttributeValueIndex";
+import { arrivalSecondsSkipIndex } from "../../Types/AnalyticsDatabase/ArrivalIndex";
 import AnalyticsTableColumn, {
   SkipIndexType,
 } from "../../Types/AnalyticsDatabase/TableColumn";
 import TableColumnType from "../../Types/AnalyticsDatabase/TableColumnType";
+import { mapKeysDefaultExpression } from "../../Types/AnalyticsDatabase/MapKeysColumn";
 import OperationalResource from "../../Types/Database/AccessControl/OperationalResource";
 import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import { JSONObject } from "../../Types/JSON";
@@ -392,6 +394,7 @@ export default class Log extends AnalyticsBaseModel {
       description: "Attribute keys extracted from attributes",
       required: true,
       defaultValue: [],
+      defaultExpression: mapKeysDefaultExpression("attributes"),
       type: TableColumnType.ArrayText,
       skipIndex: {
         name: "idx_attribute_keys",
@@ -808,6 +811,12 @@ export default class Log extends AnalyticsBaseModel {
        */
       ttlExpression: RETENTION_TTL_ROUNDED_UP_TO_EVENT_DAY,
       defaultSortColumn: "time",
+      /*
+       * The seconds each granule's lines arrived in (ArrivalIndex): the
+       * security scan of "Your logs" reads, every minute, the lines that
+       * arrived since its last turn, whenever they were written (#12358).
+       */
+      createdAtSkipIndex: arrivalSecondsSkipIndex(),
     });
   }
 

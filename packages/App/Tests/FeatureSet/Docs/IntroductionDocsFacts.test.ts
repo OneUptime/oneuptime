@@ -88,7 +88,10 @@ import {
   isWelcomeStepDone,
 } from "Common/Types/WelcomeChecklist/WelcomeChecklist";
 import ProjectGoal from "Common/Types/WelcomeChecklist/ProjectGoal";
-import { SetupHealthCheck } from "Common/Types/SetupHealth/SetupHealth";
+import {
+  SETUP_HEALTH_WORDS,
+  SetupHealthCheck,
+} from "Common/Types/SetupHealth/SetupHealth";
 import ActivationMilestone from "Common/Types/Analytics/ActivationMilestone";
 import { describe, expect, it } from "@jest/globals";
 import fs from "fs";
@@ -1157,9 +1160,29 @@ describe("Quickstart", () => {
     expect(payAsYouGo).toContain(
       'if (plan.getName() !== PlanType.Free) { return "paid-plan"; }',
     );
+    /*
+     * The card is read from the payment provider, or taken from the answer
+     * the project keeps of its last read (#12353): either way, only a card
+     * on file answers "payment-method".
+     */
     expect(payAsYouGo).toContain(
-      'if ( await BillingService.hasPaymentMethods(project.paymentProviderCustomerId) ) { return "payment-method"; }',
+      "const hasPaymentMethod: boolean = await BillingService.hasPaymentMethods( project.paymentProviderCustomerId, );",
     );
+    expect(payAsYouGo).toContain(
+      'return hasPaymentMethod ? "payment-method" : null;',
+    );
+    expect(payAsYouGo).toContain(
+      'if (keptAnswer !== undefined) { return keptAnswer ? "payment-method" : null; }',
+    );
+    /*
+     * A monitor's create asks without allowStaleDenial, so it never takes a
+     * kept "no card": it reads the provider again, and a card added a
+     * moment ago lets the website setup check at once.
+     */
+    expect(payAsYouGo).toContain(
+      'keptPaymentMethod: options.allowStaleDenial ? "either" : "card-on-file",',
+    );
+    expect(payAsYouGo).toContain('if (use !== "either") { return undefined; }');
     expect(payAsYouGo).toContain(
       '"Add a payment method in Project Settings > Billing and Invoices > Billing before using paid monitoring or telemetry. These features have usage charges even on the Free plan.',
     );
@@ -3538,6 +3561,102 @@ describe("Home Page & Shortcuts", () => {
     );
     expect(section).toContain(
       "Each owner the card says no Created email reaches is a finding too, worth fixing, with the same page to put it right.",
+    );
+  });
+
+  /*
+   * What no monitor alerts on (#12553): a host, Kubernetes cluster or
+   * Docker host that reports while no monitor watches it is a suggestion of
+   * its own, whose Add Monitors opens its Recommendations page.
+   */
+  it("says a host, cluster or Docker host no monitor alerts on is a suggestion, whose Add Monitors opens its Recommendations", () => {
+    const section: string = sectionOf(HOME, "### Setup health");
+    const pageWords: string = oneLine(
+      dashboard("Components/SetupHealth/SetupHealthWords.ts"),
+    );
+
+    expect([
+      SETUP_HEALTH_WORDS.hostNotWatched,
+      SETUP_HEALTH_WORDS.kubernetesClusterNotWatched,
+      SETUP_HEALTH_WORDS.dockerHostNotWatched,
+    ]).toEqual([
+      "Host {{host}} reports to OneUptime, but no monitor alerts on it.",
+      "Kubernetes cluster {{cluster}} reports to OneUptime, but no monitor alerts on it.",
+      "Docker host {{host}} reports to OneUptime, but no monitor alerts on it.",
+    ]);
+    expect(Object.values(SetupHealthCheck)).toEqual(
+      expect.arrayContaining([
+        SetupHealthCheck.HostNotWatched,
+        SetupHealthCheck.KubernetesClusterNotWatched,
+        SetupHealthCheck.DockerHostNotWatched,
+      ]),
+    );
+
+    // The button's words, and the page it opens: the resource's own Recommendations.
+    for (const [fix, page] of [
+      ["HostRecommendations", "HOST_VIEW_RECOMMENDATIONS"],
+      [
+        "KubernetesClusterRecommendations",
+        "KUBERNETES_CLUSTER_VIEW_RECOMMENDATIONS",
+      ],
+      ["DockerHostRecommendations", "DOCKER_HOST_VIEW_RECOMMENDATIONS"],
+    ] as Array<[string, string]>) {
+      expect(pageWords).toContain(
+        `[SetupHealthFix.${fix}]: translationKey("Add Monitors"),`,
+      );
+      expect(pageWords).toContain(`[SetupHealthFix.${fix}]: PageMap.${page},`);
+    }
+
+    expect(section).toContain(
+      "A host, Kubernetes cluster or Docker host that reports to OneUptime while no monitor alerts on it is a suggestion of its own: **Add Monitors** opens its **Recommendations**, where its recommended monitors are made for it, or for every one of its kind at once.",
+    );
+  });
+
+  /*
+   * Needs attention and the bell list the open work of the products a
+   * project uses, as well as incidents and alerts (#11668): the place a
+   * person looks for everything that waits on them.
+   */
+  it("says Needs attention and the bell also list the open work of the products a project uses", () => {
+    const section: string = sectionOf(HOME, "### Needs attention");
+    const productGroups: string = oneLine(
+      blockFrom(
+        ATTENTION_SOURCE,
+        "const productSignalGroups: Array<AttentionGroup>",
+        "];",
+      ),
+    );
+
+    for (const title of [
+      "Open security cases",
+      "Pending playbook approvals",
+      "Open data security issues",
+      "Data observability issues",
+      "Unresolved exceptions",
+      "New AI insights",
+    ]) {
+      expect(productGroups).toContain(`title: translationKey("${title}"),`);
+    }
+    expect(section).toContain(
+      "For the products your project uses, it also lists the open security cases, the playbook runs waiting for approval, the open data security and data observability issues, the unresolved exceptions and the new AI insights.",
+    );
+
+    const bellProducts: string = oneLine(
+      dashboard("Components/Header/BellItemsOnServer.ts"),
+    );
+
+    for (const item of [
+      "securityCases: ProductKey.SecurityEvents,",
+      "securityApprovals: ProductKey.SecurityEvents,",
+      "dataSecurityIssues: ProductKey.DataSecurity,",
+      "dataObservabilityIssues: ProductKey.DataObservability,",
+      "unresolvedExceptions: ProductKey.Exceptions,",
+      "aiInsights: ProductKey.AIInsights,",
+    ]) {
+      expect(bellProducts).toContain(item);
+    }
+    expect(sectionOf(HOME, "### The bars at the top")).toContain(
+      "the notification bell with what needs you now (active incidents and alerts, the on-call policies you are on duty for, pending invitations, and the open work of the products you use)",
     );
   });
 

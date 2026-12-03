@@ -546,6 +546,8 @@ MQTT_INGEST_ENABLED=false
 COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml npm start
 ```
 
+این هم‌پوشان `ingress` را به ۵۱۲ MiB و nginx درون آن را به دو worker محدود می‌کند، به جای یک worker برای هر هسته، پس روی سروری با هسته‌های بیشتر حافظهٔ بیشتری لازم ندارد. برای تعداد دیگری، `NGINX_WORKER_PROCESSES` را در `config.env` تنظیم کنید و فرمان بالا را دوباره اجرا کنید: هر worker حدود ۷ MiB مصرف می‌کند و با چهار worker، مصرف `ingress` روی نسخهٔ 18.3.0 برابر ۳۵۹ MiB بود.
+
 ### هم‌پوشان مقیاس و پروفایل‌های اختیاری (سرورهای ۱۶+ GB)
 
 فایل `docker-compose.scale.yml` را لایه‌گذاری کنید تا سقف حافظهٔ PostgreSQL، ClickHouse و Valkey بالاتر برود و در صورت نیاز لایه‌های اختصاصی `worker`، `telemetry-writer` و `pgbouncer` را با پروفایل‌های Docker Compose جدا کنید:
@@ -561,6 +563,8 @@ sh ./Scripts/Install/WithConfig.sh docker compose \
 | `worker` | پردازشگرهای اختصاصی صف BullMQ (`WORKER_REPLICAS`، پیش‌فرض `2`). | `DISABLE_QUEUE_WORKERS=true` را بگذارید تا `app` فقط API/UI/دریافت را پاسخ دهد. |
 | `telemetry-writer` | لایهٔ نویسندهٔ fan-in با اندازهٔ ثابت برای ClickHouse (`TELEMETRY_WRITER_REPLICAS`، پیش‌فرض `2`). | `TELEMETRY_WRITER_URL=http://telemetry-writer:3002` را بگذارید. |
 | `pgbouncer` | استخر اتصال تراکنشی PgBouncer روی پورت داخلی `6432`. | `DATABASE_HOST=pgbouncer` و `DATABASE_PORT=6432` را بگذارید. |
+
+کانتینرهای `worker` فقط پردازشگرهای صف را راه‌اندازی می‌کنند (`APP_ROLE=worker`) و کانتینرهای `telemetry-writer` فقط endpointهای تله‌متری را (`APP_ROLE=telemetry-writer`): هیچ‌کدام API، رابط کاربری یا مستندات را ارائه نمی‌دهند و به OTLP روی gRPC یا MQTT گوش نمی‌دهند. برای اینکه یکی از آن‌ها API، رابط کاربری و مستندات را هم راه‌اندازی کند، `WORKER_APP_ROLE=all` یا `TELEMETRY_WRITER_APP_ROLE=all` را در `config.env` بگذارید.
 
 همچنین می‌توانید محدودیت‌های انبارهای داده را مستقیماً در `config.env` از طریق `POSTGRES_SHARED_BUFFERS`, `POSTGRES_EFFECTIVE_CACHE_SIZE`, `POSTGRES_MAX_CONNECTIONS`, `POSTGRES_WORK_MEM`, `POSTGRES_MAINTENANCE_WORK_MEM`, `POSTGRES_AUTOVACUUM_WORK_MEM`, `POSTGRES_AUTOVACUUM_MAX_WORKERS`, `CLICKHOUSE_MAX_CONCURRENT_QUERIES`, `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO`, `CLICKHOUSE_MARK_CACHE_SIZE`, `CLICKHOUSE_INDEX_MARK_CACHE_SIZE` و `VALKEY_MAX_MEMORY` تنظیم دقیق کنید.
 

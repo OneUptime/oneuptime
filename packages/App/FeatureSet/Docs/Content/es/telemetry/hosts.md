@@ -76,7 +76,7 @@ Cada instancia de OneUptime sirve sus propios instaladores, así que una instanc
 
 ### Espera al host
 
-El último paso del diálogo indica cuándo se conecta el host, con un enlace a él. En la lista aparece como **Iniciando** hasta que llegan sus primeras métricas, normalmente en menos de un minuto, y después con su salud, **En buen estado** cuando nada en él necesita revisión, y su recolector **En ejecución**. La página **Topología** del host dibuja en un solo mapa lo que se ejecuta en él, lo que lo llama y lo que llama: consulte [Topología](/docs/telemetry/topology#abrir-el-mapa-propio-de-un-recurso).
+El último paso del diálogo sigue al host: indica cuándo se conecta el host y cuándo llegan sus primeros datos, normalmente en menos de un minuto, con un enlace al host. Si el recolector del host informa de un problema, como una configuración que no arrancó, el paso dice cuál es, con un enlace a la página **Recolector** del host. Si al cabo de unos minutos el host no se ha conectado o no ha enviado datos, el paso indica qué revisar, con el comando que lee el log del recolector en el host. En la lista aparece como **Iniciando** hasta que llegan sus primeras métricas, y después con su salud, **En buen estado** cuando nada en él necesita revisión, y su recolector **En ejecución**. La página **Topología** del host dibuja en un solo mapa lo que se ejecuta en él, lo que lo llama y lo que llama: consulte [Topología](/docs/telemetry/topology#abrir-el-mapa-propio-de-un-recurso).
 :::
 
 ## Qué cuenta como host
@@ -148,6 +148,8 @@ Cada cambio guardado es una versión nueva, y los hosts a los que se aplica la r
 :::
 
 Un host ejecuta la primera configuración de la lista que se le aplica: arrastra las filas en **Configuraciones del recolector** para cambiar el orden. Pon primero las configuraciones más específicas, como una para los servidores web con `env:production`, y las generales, como una para todos los hosts Linux, después. Cada fila indica cuántos hosts ejecutan la configuración y en cuántos falló. La tarjeta **Configuraciones predeterminadas de OneUptime** bajo la lista muestra lo que ejecuta un host cuando no se le aplica ninguna configuración, y cuántos hosts lo ejecutan. Para cambiarlo en un sistema, selecciona **Ver configuración** en su predeterminada y luego **Crear una configuración a partir de esta**.
+
+La predeterminada de OneUptime para Windows lee del registro de eventos Security solo los eventos que lee [Eventos de seguridad](/docs/telemetry/security-events): inicios de sesión, procesos iniciados, cambios en cuentas, grupos, servicios, tareas programadas y la directiva de auditoría, y el registro borrado. Los inicios de sesión de red y de servicio, los cierres de sesión y los tickets de Kerberos, la mayor parte del registro de un controlador de dominio o de un servidor de archivos, se quedan en el host. Para enviar el registro completo, crea una configuración a partir de la predeterminada de Windows y, en su receptor `windows_event_log/security`, pon `channel: Security` en lugar de la `query`: el receptor acepta uno u otro, no ambos.
 
 ### Versiones y restauración
 
@@ -253,6 +255,10 @@ HTTP `404`: la dirección en la que el recolector pide su configuración, tu URL
 
 :::details El host no aparece
 Comprueba que el host puede llegar a tu URL de OneUptime por HTTPS y lee después el log del recolector con el comando de su sistema en [Revisar el recolector de un host](#revisar-el-recolector-de-un-host).
+:::
+
+:::details El host se conecta, pero no llegan datos
+El recolector se conecta en tu URL de OneUptime seguida de `/telemetry/opamp/v1`, pero envía sus datos a tu URL de OneUptime seguida de `/otlp`. Si entre el host y OneUptime hay un proxy, un firewall o un balanceador de carga, haz que deje pasar también `/otlp`. El log del recolector dice qué no pudo enviar: consulta [Revisar el recolector de un host](#revisar-el-recolector-de-un-host).
 :::
 
 :::details El host dice que su configuración falló

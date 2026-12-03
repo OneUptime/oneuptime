@@ -103,6 +103,7 @@ import ComponentCode, {
 import Components from "Common/Server/Types/Workflow/Components/Index";
 import QueueWorkflow from "./QueueWorkflow";
 import { RunProps } from "Common/Server/Types/Workflow/Workflow";
+import WorkflowRunArguments from "../Utils/WorkflowRunArguments";
 import logger, { LogAttributes } from "Common/Server/Utils/Logger";
 import Telemetry, { Span, SpanStatusCode } from "Common/Server/Utils/Telemetry";
 import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
@@ -1071,6 +1072,19 @@ export default class RunWorkflow {
       ) {
         await this.stopRunOfBlockedProject(runProps);
         return "cancelled";
+      }
+
+      /*
+       * What the run started with, when its job was too large to carry it
+       * (#12155): read back from where QueueWorkflow kept it, before
+       * anything uses it. A run whose values are gone stops here, before
+       * its first step, and its log says why.
+       */
+      if (runProps.argumentsKeptOn && !runProps.isResume) {
+        runProps.arguments = await WorkflowRunArguments.read({
+          workflowLogId: runProps.workflowLogId,
+          keptOn: runProps.argumentsKeptOn,
+        });
       }
 
       let createdRunLogNow: boolean = false;

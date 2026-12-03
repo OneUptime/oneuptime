@@ -66,6 +66,7 @@ jest.mock("Common/Server/Services/IncidentSlaService", () => {
   return {
     __esModule: true,
     default: {
+      findIdsDueForBreachCheck: jest.fn(),
       getSlasNeedingBreachCheck: jest.fn(),
       updateOneById: jest.fn(),
     },
@@ -132,8 +133,13 @@ interface SentNotification {
   forceImmediate?: boolean;
 }
 
-const slaService: { getSlasNeedingBreachCheck: jest.Mock } =
-  IncidentSlaService as unknown as { getSlasNeedingBreachCheck: jest.Mock };
+const slaService: {
+  findIdsDueForBreachCheck: jest.Mock;
+  getSlasNeedingBreachCheck: jest.Mock;
+} = IncidentSlaService as unknown as {
+  findIdsDueForBreachCheck: jest.Mock;
+  getSlasNeedingBreachCheck: jest.Mock;
+};
 const incidentService: {
   findOneById: jest.Mock;
   findOwners: jest.Mock;
@@ -216,6 +222,8 @@ beforeEach(() => {
   deadline = OneUptimeDate.addRemoveHours(OneUptimeDate.getCurrentDate(), -1);
   callOrder = [];
 
+  // The one SLA due: the job reads its page of ids, then the SLA.
+  slaService.findIdsDueForBreachCheck.mockResolvedValue([SLA_ID]);
   slaService.getSlasNeedingBreachCheck.mockResolvedValue([breachedSla()]);
   incidentService.findOneById.mockResolvedValue(incident());
   incidentService.findOwners.mockResolvedValue([new User(OWNER_ID)]);

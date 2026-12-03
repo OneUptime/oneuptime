@@ -546,6 +546,8 @@ Docker의 메모리가 16 GB 미만인 서버에서는 `npm start`가 각 서비
 COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml npm start
 ```
 
+이 오버레이는 `ingress`를 512 MiB로, 그 안의 nginx를 코어마다 하나가 아닌 worker 2개로 제한하므로 코어가 더 많은 서버에서도 메모리가 더 필요하지 않습니다. 다른 개수를 쓰려면 `config.env`에 `NGINX_WORKER_PROCESSES`를 설정하고 위 명령을 다시 실행하세요. worker 하나는 약 7 MiB를 쓰며, 4개일 때 릴리스 18.3.0에서 `ingress`는 359 MiB를 사용했습니다.
+
 ### 확장 오버레이 및 선택 프로필 (16+ GB 서버)
 
 `docker-compose.scale.yml`을 함께 적용하면 PostgreSQL, ClickHouse, Valkey 메모리 한도를 높이고 필요에 따라 Docker Compose 프로필로 전용 `worker`, `telemetry-writer`, `pgbouncer` 계층을 분리할 수 있습니다.
@@ -561,6 +563,8 @@ sh ./Scripts/Install/WithConfig.sh docker compose \
 | `worker` | 전용 BullMQ 큐 워커(`WORKER_REPLICAS`, 기본값 `2`). | `app`이 API/UI/수집만 처리하도록 `DISABLE_QUEUE_WORKERS=true`를 설정합니다. |
 | `telemetry-writer` | 고정 크기 ClickHouse 팬인 쓰기 계층(`TELEMETRY_WRITER_REPLICAS`, 기본값 `2`). | `TELEMETRY_WRITER_URL=http://telemetry-writer:3002`를 설정합니다. |
 | `pgbouncer` | 내부 포트 `6432`의 PgBouncer 트랜잭션 커넥션 풀러. | `DATABASE_HOST=pgbouncer`와 `DATABASE_PORT=6432`를 설정합니다. |
+
+`worker` 컨테이너는 큐 워커만 시작하고(`APP_ROLE=worker`), `telemetry-writer` 컨테이너는 텔레메트리 엔드포인트만 시작합니다(`APP_ROLE=telemetry-writer`). 둘 다 API, UI, 문서를 제공하지 않으며 gRPC를 통한 OTLP나 MQTT도 수신하지 않습니다. 둘 중 하나가 API, UI, 문서도 시작하게 하려면 `config.env`에 `WORKER_APP_ROLE=all` 또는 `TELEMETRY_WRITER_APP_ROLE=all`을 설정하세요.
 
 또한 `POSTGRES_SHARED_BUFFERS`, `POSTGRES_EFFECTIVE_CACHE_SIZE`, `POSTGRES_MAX_CONNECTIONS`, `POSTGRES_WORK_MEM`, `POSTGRES_MAINTENANCE_WORK_MEM`, `POSTGRES_AUTOVACUUM_WORK_MEM`, `POSTGRES_AUTOVACUUM_MAX_WORKERS`, `CLICKHOUSE_MAX_CONCURRENT_QUERIES`, `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO`, `CLICKHOUSE_MARK_CACHE_SIZE`, `CLICKHOUSE_INDEX_MARK_CACHE_SIZE` 및 `VALKEY_MAX_MEMORY`를 통해 `config.env`에서 데이터 저장소 한도를 직접 세밀하게 조정할 수 있습니다.
 

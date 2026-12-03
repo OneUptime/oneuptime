@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
 import DeviceManagementConnection from "../../../../Models/DatabaseModels/DeviceManagementConnection";
 import Queue, {
   QueueBulkJobInput,
+  QueueName,
 } from "../../../../Server/Infrastructure/Queue";
 import DeviceManagementConnectionService from "../../../../Server/Services/DeviceManagementConnectionService";
 import { DeviceManagementConnectionReadRecord } from "../../../../Server/Utils/DeviceManagement/DeviceManagementConnectionReadMetrics";
@@ -310,6 +311,36 @@ describe("DeviceManagementScheduler.enqueueDueConnections", () => {
 
     expect(await tick()).toBe(0);
     expect(written).toEqual([]);
+  });
+});
+
+describe("DeviceManagementScheduler.enqueue (Read now)", () => {
+  test("queues the job the sweep does, and replaces this minute's read if it is stored still", async () => {
+    const addJob: jest.SpiedFunction<typeof Queue.addJob> = jest
+      .spyOn(Queue, "addJob")
+      .mockResolvedValue(undefined as never);
+
+    await DeviceManagementScheduler.enqueue(DUE, NOW);
+
+    const sweepsJob: QueueBulkJobInput = DeviceManagementScheduler.jobOf(
+      DUE,
+      NOW,
+    );
+
+    expect(addJob.mock.calls[0]).toEqual([
+      QueueName.Worker,
+      sweepsJob.jobId,
+      DEVICE_MANAGEMENT_READ_JOB,
+      { connectionId: DUE.toString() },
+      {
+        attempts: 1,
+        deduplication: { id: `device-management-read-${DUE.toString()}` },
+        replaceExisting: true,
+      },
+    ]);
+    expect(sweepsJob.jobId).toBe(
+      `device-management-read-${DUE.toString()}-${Math.floor(NOW.getTime() / MINUTE)}`,
+    );
   });
 });
 

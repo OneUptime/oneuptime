@@ -124,6 +124,10 @@ import {
   NOTIFICATION_LOG_RETENTION,
   RUN_LOG_RETENTION,
 } from "Common/Types/Retention/LogRetention";
+import {
+  CLOUD_FULL_CHECK_RETENTION_IN_DAYS,
+  FULL_CHECK_RETENTION,
+} from "Common/Types/Retention/StoredCheckRetention";
 import { LLM_LOG_CLOUD_RETENTION_IN_DAYS } from "Common/Server/Services/LlmLogService";
 import TelemetryIngestSurface, {
   BROWSER_ALLOWED_INGEST_SURFACES,
@@ -1676,6 +1680,10 @@ describe("Data Retention (telemetry/data-retention)", () => {
     const logs: string = readPackageFile(
       "App/FeatureSet/AdminDashboard/src/Pages/Settings/DataRetention/LogRetentionCopy.ts",
     );
+    // How long the server keeps the check behind a change whole (#12203).
+    const fullChecks: string = readPackageFile(
+      "App/FeatureSet/AdminDashboard/src/Pages/Settings/DataRetention/FullCheckRetentionCopy.ts",
+    );
 
     for (const label of ADMIN_DASHBOARD_LABELS[DATA_RETENTION] || []) {
       expect({
@@ -1683,7 +1691,8 @@ describe("Data Retention (telemetry/data-retention)", () => {
         isDrawn:
           admin.includes(`title: "${label}",`) ||
           limits.includes(`translationKey("${label}")`) ||
-          logs.includes(`translationKey("${label}")`),
+          logs.includes(`translationKey("${label}")`) ||
+          fullChecks.includes(`translationKey("${label}")`),
       }).toEqual({ label, isDrawn: true });
       expect(adminDashboardLabel("en", label)).toBe(label);
     }
@@ -1733,7 +1742,52 @@ describe("Data Retention (telemetry/data-retention)", () => {
       "Until the project picks a length",
       `${NOTIFICATION_LOG_RETENTION.defaultInDays} days unless changed; 3 days on OneUptime Cloud`,
       `${RUN_LOG_RETENTION.defaultInDays} days unless changed; on OneUptime Cloud, ${LLM_LOG_CLOUD_RETENTION_IN_DAYS} days, and 90 for data pipeline runs`,
+      `In full for ${FULL_CHECK_RETENTION.defaultInDays} days unless changed, ${CLOUD_FULL_CHECK_RETENTION_IN_DAYS} days on OneUptime Cloud; then only its summary: status code, response time and the criteria it matched`,
     ]);
+  });
+
+  /*
+   * The check behind each incident, alert and monitor status change (#12203):
+   * kept whole for a length, then as its summary, by the hourly
+   * Monitor:TrimAgedStoredChecks. The row says what the server does.
+   */
+  it("says how long the check behind a change is kept whole, and where a self-hosted server changes it", () => {
+    const row: Array<string> | undefined = tableRows(page, "Data").find(
+      (cells: Array<string>): boolean => {
+        return (cells[0] || "").includes("monitor status change");
+      },
+    );
+    const copy: string = readPackageFile(
+      "App/FeatureSet/AdminDashboard/src/Pages/Settings/DataRetention/FullCheckRetentionCopy.ts",
+    );
+    const card: string = readPackageFile(
+      "App/FeatureSet/AdminDashboard/src/Pages/Settings/DataRetention/FullCheckRetentionCard.tsx",
+    );
+
+    expect(row).toEqual([
+      "The check behind each incident, alert and monitor status change, as **View Logs** shows it",
+      `In full for ${FULL_CHECK_RETENTION.defaultInDays} days unless changed, ${CLOUD_FULL_CHECK_RETENTION_IN_DAYS} days on OneUptime Cloud; then only its summary: status code, response time and the criteria it matched`,
+      "On a self-hosted installation, **Full Checks** in the Admin Dashboard",
+    ]);
+
+    // 90 days unless changed, on a server and on OneUptime Cloud alike.
+    expect(FULL_CHECK_RETENTION.defaultInDays).toBe(90);
+    expect(CLOUD_FULL_CHECK_RETENTION_IN_DAYS).toBe(90);
+
+    // The field the row names, on a card OneUptime Cloud does not draw.
+    expect(copy).toContain('fullChecksTitle: translationKey("Full Checks"),');
+    expect(copy).toContain(
+      "Then it keeps its status code, response time and matched criteria, not its response body.",
+    );
+    expect(card).toContain("if (BILLING_ENABLED) {");
+    expect(card).toContain("FullCheckRetentionCopy.fullChecksTitle");
+
+    // What View Logs shows of a check kept as its summary (TrimmedLogNote).
+    expect(
+      readCommonSource("UI/Components/SimpleLogViewer/TrimmedLogNote.tsx"),
+    ).toContain(
+      "Only this check's summary is kept, as checks are kept in full for a limited time.",
+    );
   });
 
   it("bills telemetry on OneUptime Cloud by the GB and the days it is kept, 15 days included", () => {

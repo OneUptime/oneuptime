@@ -299,11 +299,11 @@ Pollingen ligger på enhetens side **Innstillinger**, på kortet **Polling & Dat
 
 Alt fra **Walk Interfaces** og nedover krever SNMP-påloggingsinformasjon: på en enhet med bare ping beholdes de innstillingene og har ikke noe walk å gjelde for.
 
-En sonde poller opptil `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` enheter samtidig, 25 som standard, og ber om flere så snart den har plass, så hver enhet polles med intervallet sitt, uansett hvor stor flåten er. Neste polling av en enhet regnes fra det hele minuttet som ligger nærmest den forrige. Når flere enheter står for tur enn sonden kan polle, viser **Status** **På etterskudd**, og siden til sonden viser **Polling av nettverksenheter**: [En sonde er på etterskudd](/docs/probe/custom-probe#en-sonde-er-på-etterskudd) sier hva som får den til å ta igjen etterslepet.
+En sonde poller opptil `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` enheter samtidig, 25 som standard, og ber om flere så snart den har plass, så hver enhet polles med intervallet sitt, uansett hvor stor flåten er. Neste polling av en enhet regnes fra et halvt minutt før den forrige, så den står for tur når sonden spør så mange minutter senere, uansett når i minuttet sonden spør. Når flere enheter står for tur enn sonden kan polle, viser **Status** **På etterskudd**, og siden til sonden viser **Polling av nettverksenheter**: [En sonde er på etterskudd](/docs/probe/custom-probe#en-sonde-er-på-etterskudd) sier hva som får den til å ta igjen etterslepet.
 
 ### Walk av grensesnitt
 
-Med **Walk Interfaces** slått på og påloggingsinformasjon funnet følger hver polling hvert grensesnitts drifts- og administrative status, bits inn og ut, utnyttelse og feil. Det samme walket samler inn LLDP- og CDP-naboene for kartet.
+Med **Walk Interfaces** slått på og påloggingsinformasjon funnet følger hver polling hvert grensesnitts drifts- og administrative status, bits inn og ut, utnyttelse og feil. Det samme walket samler inn LLDP- og CDP-naboene for kartet. Naboene, og modellen, serienummeret og fastvaren som leses fra ENTITY-MIB, endres bare når noen flytter en kabel eller bytter maskinvare, så sonden leser dem ved en enhets første polling, deretter én gang i timen, og på nytt ved den første pollingen etter at enheten har startet på nytt eller svarer med et annet systemnavn, en annen beskrivelse eller en annen `sysObjectID`; pollingene imellom beholder det den sist leste. En enhet med **Collect Connected Endpoints** slått på leser naboene sine ved hver polling.
 
 Demp et grensesnitt på enhetens side **Grensesnitt**, for en labport eller en lenke som er koblet fra med vilje, så blir det i inventaret, men forlater varsler og målinger. Et mislykket walk tømmer aldri halvparten av det innsamlede: det siste øyeblikksbildet av grensesnittene blir stående, og enheten merkes med **SNMP failing** så ingen tar det for et aktuelt.
 
@@ -1182,7 +1182,7 @@ Et klikk på en administrert enhet på kartet åpner skuffen dens, og skuffens s
 
 Begge kjører fra enhetens tildelte sonde, ikke fra OneUptime-serveren, så svaret er utsikten fra der enheten faktisk overvåkes. Sonden henter forespørselen innen omtrent ti sekunder, og resultatet vises så snart den rapporterer tilbake. Hvis sonden ikke har svart innen to minutter, sier skuffen det og foreslår å kontrollere at sonden er online og kjører en versjon som støtter diagnostikk. En enhet uten sonde viser en merknad som peker på siden **Innstillinger** i stedet for knappene. Å kjøre en diagnostikk krever tillatelsen **Create Network Device Diagnostic**, som Prosjektmedlemmer har; uten den er knappene skjult, men svartidsdiagrammet vises fortsatt.
 
-Resultatene beholdes i to dager og slettes deretter. De samme verktøyene finnes på enhetens oversikt, på kortet **Connectivity tools**, for når du kommer til enheten i stedet for til kartet.
+Resultatene beholdes i to dager og slettes deretter. De samme verktøyene finnes på enhetens oversikt, på kortet **Tilkobling** rett under statusen og de åpne hendelsene og varslene, for når du kommer til enheten i stedet for til kartet. **Ping** og **Traceroute** står i kortets overskrift, og ved siden av svartidsdiagrammet viser **Siste sjekk** enhetens siste ping eller traceroute den siste timen, din eller en kollegas: hvor lenge siden den kjørte, hvem som kjørte den og hva den fant. En sjekk som fortsatt venter på sonden sin, plukkes opp når siden åpnes, og resultatet vises så snart sonden rapporterer tilbake. Uten tillatelsen er knappene skjult, men den siste sjekken vises fortsatt.
 
 ### Enheter med bare ping og svitsjporten deres
 

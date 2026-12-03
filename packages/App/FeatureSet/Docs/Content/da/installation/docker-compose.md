@@ -546,6 +546,8 @@ Tilføj `docker-compose.low-ram.yml` for at begrænse containerhukommelse, tilpa
 COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml npm start
 ```
 
+Overlayet holder `ingress` på 512 MiB og nginx i den på to workers i stedet for én pr. kerne, så den ikke bruger mere hukommelse på en server med flere kerner. Vil du have et andet antal, så sæt `NGINX_WORKER_PROCESSES` i `config.env` og kør kommandoen ovenfor igen: hver worker bruger omkring 7 MiB, og med fire brugte `ingress` 359 MiB på version 18.3.0.
+
 ### Skalerings-overlay og tilvalgsprofiler (servere med 16+ GB)
 
 Tilføj `docker-compose.scale.yml` for at hæve hukommelsesgrænserne for PostgreSQL, ClickHouse og Valkey og eventuelt isolere dedikerede `worker`-, `telemetry-writer`- og `pgbouncer`-lag med Docker Compose-profiler:
@@ -561,6 +563,8 @@ sh ./Scripts/Install/WithConfig.sh docker compose \
 | `worker` | Dedikerede BullMQ-kø-workers (`WORKER_REPLICAS`, standard `2`). | Sæt `DISABLE_QUEUE_WORKERS=true`, så `app` kun håndterer API/UI/indlæsning. |
 | `telemetry-writer` | ClickHouse fan-in-skriverlag med fast størrelse (`TELEMETRY_WRITER_REPLICAS`, standard `2`). | Sæt `TELEMETRY_WRITER_URL=http://telemetry-writer:3002`. |
 | `pgbouncer` | PgBouncer-transaktionsforbindelsespool på intern port `6432`. | Sæt `DATABASE_HOST=pgbouncer` og `DATABASE_PORT=6432`. |
+
+`worker`-containerne starter kun kø-workers (`APP_ROLE=worker`), og `telemetry-writer`-containerne kun telemetri-endpoints (`APP_ROLE=telemetry-writer`): ingen af dem betjener API'et, UI'et eller dokumentationen eller lytter efter OTLP over gRPC eller MQTT. Skal en af dem også starte API'et, UI'et og dokumentationen, så sæt `WORKER_APP_ROLE=all` eller `TELEMETRY_WRITER_APP_ROLE=all` i `config.env`.
 
 Du kan også finjustere grænserne for datalagre direkte i `config.env` via `POSTGRES_SHARED_BUFFERS`, `POSTGRES_EFFECTIVE_CACHE_SIZE`, `POSTGRES_MAX_CONNECTIONS`, `POSTGRES_WORK_MEM`, `POSTGRES_MAINTENANCE_WORK_MEM`, `POSTGRES_AUTOVACUUM_WORK_MEM`, `POSTGRES_AUTOVACUUM_MAX_WORKERS`, `CLICKHOUSE_MAX_CONCURRENT_QUERIES`, `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO`, `CLICKHOUSE_MARK_CACHE_SIZE`, `CLICKHOUSE_INDEX_MARK_CACHE_SIZE` og `VALKEY_MAX_MEMORY`.
 

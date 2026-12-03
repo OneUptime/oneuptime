@@ -99,6 +99,7 @@ Serviços, hosts, clusters Kubernetes, hosts Docker e Podman, clusters Docker Sw
 | Incidentes e alertas resolvidos, com suas linhas do tempo, notas e arquivos | Até o projeto escolher um período | **Incidentes → Configurações → Retenção de dados** e **Alertas → Configurações → Retenção de dados**: veja [Retenção de dados](/docs/incidents/settings#retenção-de-dados). Em uma instalação de hospedagem própria, **Manter por no máximo** no Admin Dashboard sujeita todos os projetos a um limite |
 | Logs de notificação: e-mails, SMS, chamadas, notificações push, webhooks e mensagens de WhatsApp, Telegram e do espaço de trabalho | 30 dias, salvo alteração; 3 dias no OneUptime Cloud | Em uma instalação de hospedagem própria, **Logs de notificação** no Admin Dashboard |
 | Logs de execução: execuções de fluxos de trabalho, execuções de políticas de plantão e os chamados que enviaram, execuções de pipelines de dados e registros de IA | 90 dias, salvo alteração; no OneUptime Cloud, 30 dias, e 90 para execuções de pipelines de dados | Em uma instalação de hospedagem própria, **Logs de execução** no Admin Dashboard |
+| A verificação por trás de cada incidente, alerta e mudança de status de um monitor, como **Ver registros** a mostra | Na íntegra por 90 dias, salvo alteração, 90 dias no OneUptime Cloud; depois, apenas seu resumo: código de status, tempo de resposta e os critérios que atendeu | Em uma instalação de hospedagem própria, **Verificações completas** no Admin Dashboard |
 
 ## Quanto custa a retenção
 

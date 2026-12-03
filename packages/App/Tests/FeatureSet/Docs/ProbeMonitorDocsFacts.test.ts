@@ -24,6 +24,7 @@ import MonitorCriteria from "Common/Types/Monitor/MonitorCriteria";
 import MonitorCriteriaInstance from "Common/Types/Monitor/MonitorCriteriaInstance";
 import MonitorStep, {
   DEFAULT_MONITOR_REQUEST_TIMEOUT_IN_MS,
+  DEFAULT_PING_REQUEST_TIMEOUT_IN_MS,
   MAX_MONITOR_REQUEST_TIMEOUT_IN_MS,
   MAX_MONITOR_RETRY_COUNT,
 } from "Common/Types/Monitor/MonitorStep";
@@ -68,6 +69,8 @@ const PACKAGES_DIR: string = path.resolve(__dirname, "../../../..");
 const PROBE_CONFIG_FILE: string = "Probe/Config.ts";
 const PROBE_MONITOR_FILE: string = "Probe/Utils/Monitors/Monitor.ts";
 const PROBE_RETRY_FILE: string = "Probe/Utils/Monitors/MonitorRetry.ts";
+const PROBE_CHECK_BUDGET_FILE: string =
+  "Probe/Utils/Monitors/MonitorCheckBudget.ts";
 const PROBE_HTTP_REQUEST_FILE: string =
   "Probe/Utils/Monitors/HttpMonitorRequest.ts";
 const PROBE_WEBSITE_FILE: string =
@@ -407,10 +410,13 @@ describe.each(PROBE_PAGES)("$page", (probePage: ProbePage) => {
       "Request Timeout (seconds)",
     );
 
+    // Ping and IP wait 5 seconds by default (#12301), the others 60.
+    const defaultInMs: number = ICMP_PAGES.includes(probePage)
+      ? DEFAULT_PING_REQUEST_TIMEOUT_IN_MS
+      : DEFAULT_MONITOR_REQUEST_TIMEOUT_IN_MS;
+
     expect(timeout).toBeDefined();
-    expect(timeout![1]).toBe(
-      `\`${DEFAULT_MONITOR_REQUEST_TIMEOUT_IN_MS / 1000}\``,
-    );
+    expect(timeout![1]).toBe(`\`${defaultInMs / 1000}\``);
     expect(timeout![2]).toContain(
       `The maximum is ${MAX_MONITOR_REQUEST_TIMEOUT_IN_MS / 1000} seconds.`,
     );
@@ -783,8 +789,51 @@ describe("the probe's retry rules, as every probe check page quotes them", () =>
 
   it("a retry value counts retries after the first attempt", () => {
     expect(readRepoFile(PROBE_RETRY_FILE)).toContain(
-      "return attemptNumber <= MonitorRetry.resolveRetries(data);",
+      "attemptNumber <= MonitorRetry.resolveRetries(data) &&",
     );
+  });
+
+  /*
+   * A check fits in a share of its monitor's interval (#12298): an attempt
+   * gets what is left of it when its timeout is longer, and a retry runs
+   * only when another as long still fits.
+   */
+  it("the probe's share of the interval for a check is the one the pages quote", () => {
+    const budget: string = readRepoFile(PROBE_CHECK_BUDGET_FILE);
+    const share: RegExpMatchArray | null = budget.match(
+      /MONITOR_CHECK_BUDGET_SHARE_OF_INTERVAL: number = (0\.\d+);/,
+    );
+
+    expect(share).not.toBeNull();
+
+    const percent: number = Math.round(Number(share![1]) * 100);
+    const minuteBudgetInSeconds: number = Math.round(60 * Number(share![1]));
+
+    expect(readRepoFile(PROBE_RETRY_FILE)).toContain(
+      "MonitorCheckBudget.hasTimeForRetry()",
+    );
+    expect(readPage("en", "monitor/create-monitor")).toContain(
+      `A probe gives each check ${percent}% of the interval: a failed attempt is retried only when there is time left for another as long`,
+    );
+
+    /*
+     * The pages' example - one attempt for a silent target on a 1-minute
+     * monitor - holds while the default timeout fills the minute's budget.
+     */
+    expect(DEFAULT_MONITOR_REQUEST_TIMEOUT_IN_MS / 1000).toBeGreaterThanOrEqual(
+      minuteBudgetInSeconds,
+    );
+
+    for (const probePage of HTTP_PAGES) {
+      const page: string = englishPage(probePage);
+
+      expect(page).toContain(
+        `A check fits in ${percent}% of the monitoring interval: every attempt gets the full **Request Timeout (seconds)**, or what is left of that time when it is less`,
+      );
+      expect(page).toContain(
+        `A monitor checked every minute, with the ${DEFAULT_MONITOR_REQUEST_TIMEOUT_IN_MS / 1000}-second default, gets one attempt of ${minuteBudgetInSeconds} seconds when nothing answers.`,
+      );
+    }
   });
 
   it("a step left blank takes the probe's PROBE_MONITOR_RETRY_LIMIT", () => {
@@ -1200,6 +1249,43 @@ describe("ping and IP checks", () => {
       );
     },
   );
+
+  it.each(ICMP_PAGES)(
+    "$page says its echo requests go a fifth of a second apart, and the wait starts after the last (#12301)",
+    (probePage: ProbePage) => {
+      const page: string = englishPage(probePage);
+      const timeout: Array<string> | undefined = rowFor(
+        tableRows(section(page, "## Configuration options")),
+        "Request Timeout (seconds)",
+      );
+
+      expect(numericConstant(ping, "PING_PACKET_SPACING_IN_MS")).toBe(200);
+      expect(page).toContain(
+        "sends five echo requests to the " +
+          (probePage === PING ? "host" : "address") +
+          ", a fifth of a second apart.",
+      );
+      expect(ping).toContain(
+        'config.extra = ["-i", String(PING_PACKET_SPACING_IN_MS / 1000)];',
+      );
+      expect(timeout![2]).toContain(
+        "How long to wait for a reply on each attempt, after its last echo request.",
+      );
+    },
+  );
+
+  it("the probe waits the documented default when a Ping or IP step sets no timeout", () => {
+    const pingAndIp: string = sourceBetween(
+      readRepoFile(PROBE_MONITOR_FILE),
+      "if (monitorType === MonitorType.Ping || monitorType === MonitorType.IP) {",
+      "if (ProbeCapabilityCheck.isIcmpFallbackActive()) {",
+    );
+
+    expect(pingAndIp).toContain(
+      "defaultTimeoutInMs: DEFAULT_PING_REQUEST_TIMEOUT_IN_MS,",
+    );
+    expect(DEFAULT_PING_REQUEST_TIMEOUT_IN_MS).toBe(5000);
+  });
 
   it.each(ICMP_PAGES)(
     "$page says a probe that cannot ping checks TCP port 80 instead",

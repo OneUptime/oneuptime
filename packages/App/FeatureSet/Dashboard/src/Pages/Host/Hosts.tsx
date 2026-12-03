@@ -802,6 +802,12 @@ const Hosts: FunctionComponent<PageComponentProps> = (): ReactElement => {
               return count + 1;
             });
           }}
+          onHostReporting={() => {
+            // Its first data is in: the table reads its health and readings.
+            setConnectedCount((count: number): number => {
+              return count + 1;
+            });
+          }}
         />
       )}
       {labelBulkActionModals}

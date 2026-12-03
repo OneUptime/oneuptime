@@ -339,6 +339,7 @@ describePostgres("PagedFind against TypeORM's own pages, on Postgres", () => {
       "Label",
       "MonitorLabel",
       "MonitorDependency",
+      "MonitorDependencySuppressionStatus",
       "IncidentState",
       "IncidentSeverity",
       "Incident",
@@ -1302,6 +1303,54 @@ describePostgres("PagedFind against TypeORM's own pages, on Postgres", () => {
 
     // The monitors that carry a label that is not deleted, and are not deleted.
     expect(found).toBeGreaterThan(5);
+  });
+
+  /*
+   * The read a monitor's result makes (MonitorResource), its three lists
+   * selected: one statement with them joined, as TypeORM's own read - not
+   * the record, a probe of its lists and a read of each (#12185), which
+   * would cost every result a statement or more.
+   */
+  test("a monitor read by its id with three lists: one query, TypeORM's record", async () => {
+    const repository: Repository<Monitor> = database.getRepository(Monitor);
+    let withLists: number = 0;
+
+    for (const monitorId of [...monitorIds, ObjectID.generate().toString()]) {
+      const options: FindManyOptions<Monitor> = {
+        where: { _id: monitorId } as never,
+        select: {
+          _id: true,
+          name: true,
+          labels: { _id: true, name: true },
+          dependsOnMonitors: { _id: true },
+          suppressAlertsWhenParentMonitorStatuses: { _id: true },
+        } as never,
+        relations: {
+          labels: true,
+          dependsOnMonitors: true,
+          suppressAlertsWhenParentMonitorStatuses: true,
+        } as never,
+        skip: 0,
+        take: 1,
+      };
+
+      let paged: Array<Monitor> = [];
+      const queries: Array<string> = await recordQueries(async () => {
+        paged = await PagedFind.find(repository, options);
+      });
+
+      expect(normalized(paged)).toBe(
+        normalized(await repository.find(options)),
+      );
+      expect(queries).toHaveLength(1);
+
+      if ((paged[0]?.labels || []).length > 0) {
+        withLists++;
+      }
+    }
+
+    // Monitors whose labels the one statement read.
+    expect(withLists).toBeGreaterThan(0);
   });
 
   test("a list ordered through a to-many relation: TypeORM's two queries, and its pages", async () => {

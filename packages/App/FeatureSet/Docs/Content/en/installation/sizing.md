@@ -3,7 +3,7 @@
 Plan the CPU, memory and disk for a self-hosted OneUptime on Kubernetes with the [Helm chart](https://artifacthub.io/packages/helm/oneuptime/oneuptime). Size the three datastores — **ClickHouse**, **PostgreSQL** and **Valkey** — and the application separately, start from one of the tiers below, and adjust once you have real numbers.
 
 > [!IMPORTANT]
-> The chart's defaults are not production sizing. Except for Valkey, the services it runs by default set **no CPU or memory requests or limits**, and PostgreSQL and ClickHouse get small **25 Gi** volumes, so that the chart installs on any cluster. For anything beyond a trial, set resources and storage yourself, using the numbers on this page.
+> The chart's defaults are not production sizing. Without a `scale` profile, the services it runs request **little CPU and memory**, about 2 CPUs and 4 GiB in all, and PostgreSQL and ClickHouse get no memory limit and small **25 Gi** volumes, so that the chart installs on any cluster. For anything beyond a trial, set resources and storage yourself, using the numbers on this page.
 
 Running the single-server Docker Compose install instead? Its sizing is simpler: see the [requirements](/docs/installation/docker-compose#requirements) (16 GB of memory, 8 cores and 400 GB of disk recommended).
 
@@ -92,7 +92,7 @@ The cache tier runs [Valkey](https://valkey.io), the BSD-licensed fork of Redis 
 
 ## Application compute
 
-Beyond the datastores, size the stateless workloads. Each runs with **no resource requests or limits** until you set them, and with one replica, except the telemetry writer, which runs two.
+Beyond the datastores, size the stateless workloads. Until you set their `resources`, each runs with **small requests and a memory limit**: 4 Gi for the app and each probe, 3 Gi for the workers and the telemetry writer, and 2 Gi for the ingress gateway, with no CPU limit. Anything you set in a workload's `resources` replaces all of these, so set its requests and its limit together. Each runs with one replica, except the telemetry writer, which runs two.
 
 | Workload | Values key | Grows with |
 | --- | --- | --- |
@@ -105,6 +105,8 @@ Beyond the datastores, size the stateless workloads. Each runs with **no resourc
 Each runs Node.js, which sizes its heap to the memory limit of its container (`resources.limits.memory`): 75% of the limit, at least 256 MB and at most 8096 MB. Without a limit, the heap can grow to 8096 MB. The rest of the limit is for the memory Node.js uses outside its heap. To choose the heap yourself, set `NODE_OPTIONS` to `--max-old-space-size=` followed by a size in MB, in the service's `extraEnv` (with Docker Compose, in the service's `environment`, in an override file). It takes precedence over the size the limit gives.
 
 The chart bundles **KEDA**, so the app, workers, probes and the global Runner can scale on their queue backlog. Turn on `keda.enabled` together with each service's own `keda.enabled` (`app.keda.enabled`, for example). On a cluster that has no KEDA yet, the first install takes an extra pass: see the chart's [KEDA guide](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Keda.md). Services that KEDA does not manage can use a CPU or memory autoscaler instead (`autoscaling`).
+
+The app's replicas need no sticky sessions. A page opens its live updates as one WebSocket: a single request, after which the connection stays with the app pod that answered it. On a network that blocks WebSockets, the browser falls back to HTTP long-polling, whose requests all have to reach the same app pod, while the ingress gateway sends each request to any of them: with more than one app replica, live updates on such a network keep dropping and reconnecting.
 
 ## Running many monitors
 

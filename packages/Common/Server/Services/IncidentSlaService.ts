@@ -25,12 +25,19 @@ import IncidentStateTimelineService from "./IncidentStateTimelineService";
 import SortOrder from "../../Types/BaseDatabase/SortOrder";
 import ServerSetColumns from "../Utils/Database/ServerSetColumns";
 import RelationIdUtil from "../Utils/Database/RelationIdUtil";
+import IncidentSlaDue, {
+  IncidentSlaDueStatement,
+  IncidentSlaNoteKind,
+} from "../Utils/Incident/IncidentSlaDue";
 import IncidentSlaStartUtil, {
   IncidentSlaStart,
   IncidentSlaTimelineRow,
 } from "../../Utils/Incident/IncidentSlaStart";
 
 export class Service extends ProjectReferencesService<Model> {
+  // countBy rewrites the query as onBeforeFind does: list and count run at once.
+  public override supportsParallelListCount: boolean = true;
+
   public constructor() {
     super(Model);
     if (IsBillingEnabled) {
@@ -585,20 +592,73 @@ export class Service extends ProjectReferencesService<Model> {
     }
   }
 
+  /*
+   * THE OPEN SLAs WITH SOMETHING DUE, A PAGE AT A TIME (#12331).
+   *
+   * The SLA jobs read, every minute, a page of the ids of the open SLAs
+   * with something due (findIdsDueForBreachCheck, findIdsDueForNoteReminder:
+   * Postgres works them out, IncidentSlaDue), in _id order, each page after
+   * the last id of the one before. Then they read the SLAs of a page
+   * (getSlasNeedingBreachCheck, getIncidentsNeedingInternalNoteReminder,
+   * getIncidentsNeedingPublicNoteReminder) and decide each one as they
+   * always did. Nothing is read when nothing is due, and every SLA due is
+   * reached, however many are open.
+   */
+
+  // A page of the ids of the open SLAs a breach check is due for, after `afterId`.
   @CaptureSpan()
-  public async getIncidentsNeedingInternalNoteReminder(): Promise<
-    Array<Model>
-  > {
-    /*
-     * Find SLAs where:
-     * - Not resolved
-     * - Has internal note reminder interval configured
-     * - Last reminder was sent more than interval ago OR never sent
-     */
-    const now: Date = OneUptimeDate.getCurrentDate();
+  public async findIdsDueForBreachCheck(data: {
+    now: Date;
+    afterId: ObjectID | null;
+    limit: number;
+  }): Promise<Array<ObjectID>> {
+    return await this.findIdsDue(IncidentSlaDue.getBreachCheckStatement(data));
+  }
+
+  // A page of the ids of the open SLAs a note reminder of `kind` is due for, after `afterId`.
+  @CaptureSpan()
+  public async findIdsDueForNoteReminder(data: {
+    kind: IncidentSlaNoteKind;
+    now: Date;
+    afterId: ObjectID | null;
+    limit: number;
+  }): Promise<Array<ObjectID>> {
+    return await this.findIdsDue(IncidentSlaDue.getNoteReminderStatement(data));
+  }
+
+  private async findIdsDue(
+    statement: IncidentSlaDueStatement,
+  ): Promise<Array<ObjectID>> {
+    const rows: Array<{ _id?: unknown }> =
+      (await this.getRepository().manager.query(
+        statement.sql,
+        statement.parameters,
+      )) as Array<{ _id?: unknown }>;
+
+    const ids: Array<ObjectID> = [];
+
+    for (const row of rows) {
+      if (row._id) {
+        ids.push(new ObjectID(String(row._id)));
+      }
+    }
+
+    return ids;
+  }
+
+  // The SLAs of a page that are still open, with what an internal note reminder reads: those it is due for at `now`.
+  @CaptureSpan()
+  public async getIncidentsNeedingInternalNoteReminder(data: {
+    ids: Array<ObjectID>;
+    now: Date;
+  }): Promise<Array<Model>> {
+    if (data.ids.length === 0) {
+      return [];
+    }
 
     const slaRecords: Array<Model> = await this.findBy({
       query: {
+        _id: QueryHelper.anyOfIds(data.ids),
         resolvedAt: QueryHelper.isNull(),
       },
       select: {
@@ -616,7 +676,10 @@ export class Service extends ProjectReferencesService<Model> {
         status: true,
         lastInternalNoteReminderSentAt: true,
       },
-      limit: LIMIT_PER_PROJECT,
+      sort: {
+        _id: SortOrder.Ascending,
+      },
+      limit: data.ids.length,
       skip: 0,
       props: {
         isRoot: true,
@@ -624,41 +687,30 @@ export class Service extends ProjectReferencesService<Model> {
     });
 
     // Filter to only those needing reminders
-    const needingReminder: Array<Model> = slaRecords.filter((sla: Model) => {
-      const interval: number | undefined =
-        sla.incidentSlaRule?.internalNoteReminderIntervalInMinutes;
-
-      if (!interval) {
-        return false;
-      }
-
-      if (!sla.lastInternalNoteReminderSentAt) {
-        // Never sent, check if enough time has passed since SLA started
-        const timeSinceStart: number = OneUptimeDate.getDifferenceInMinutes(
-          now,
-          sla.slaStartedAt!,
-        );
-        return timeSinceStart >= interval;
-      }
-
-      const timeSinceLastReminder: number =
-        OneUptimeDate.getDifferenceInMinutes(
-          now,
-          sla.lastInternalNoteReminderSentAt,
-        );
-
-      return timeSinceLastReminder >= interval;
+    return slaRecords.filter((sla: Model): boolean => {
+      return IncidentSlaDue.isNoteReminderDue({
+        intervalInMinutes:
+          sla.incidentSlaRule?.internalNoteReminderIntervalInMinutes,
+        lastSentAt: sla.lastInternalNoteReminderSentAt,
+        slaStartedAt: sla.slaStartedAt,
+        now: data.now,
+      });
     });
-
-    return needingReminder;
   }
 
+  // The SLAs of a page that are still open, with what a public note reminder reads: those it is due for at `now`.
   @CaptureSpan()
-  public async getIncidentsNeedingPublicNoteReminder(): Promise<Array<Model>> {
-    const now: Date = OneUptimeDate.getCurrentDate();
+  public async getIncidentsNeedingPublicNoteReminder(data: {
+    ids: Array<ObjectID>;
+    now: Date;
+  }): Promise<Array<Model>> {
+    if (data.ids.length === 0) {
+      return [];
+    }
 
     const slaRecords: Array<Model> = await this.findBy({
       query: {
+        _id: QueryHelper.anyOfIds(data.ids),
         resolvedAt: QueryHelper.isNull(),
       },
       select: {
@@ -676,7 +728,10 @@ export class Service extends ProjectReferencesService<Model> {
         status: true,
         lastPublicNoteReminderSentAt: true,
       },
-      limit: LIMIT_PER_PROJECT,
+      sort: {
+        _id: SortOrder.Ascending,
+      },
+      limit: data.ids.length,
       skip: 0,
       props: {
         isRoot: true,
@@ -684,40 +739,29 @@ export class Service extends ProjectReferencesService<Model> {
     });
 
     // Filter to only those needing reminders
-    const needingReminder: Array<Model> = slaRecords.filter((sla: Model) => {
-      const interval: number | undefined =
-        sla.incidentSlaRule?.publicNoteReminderIntervalInMinutes;
-
-      if (!interval) {
-        return false;
-      }
-
-      if (!sla.lastPublicNoteReminderSentAt) {
-        // Never sent, check if enough time has passed since SLA started
-        const timeSinceStart: number = OneUptimeDate.getDifferenceInMinutes(
-          now,
-          sla.slaStartedAt!,
-        );
-        return timeSinceStart >= interval;
-      }
-
-      const timeSinceLastReminder: number =
-        OneUptimeDate.getDifferenceInMinutes(
-          now,
-          sla.lastPublicNoteReminderSentAt,
-        );
-
-      return timeSinceLastReminder >= interval;
+    return slaRecords.filter((sla: Model): boolean => {
+      return IncidentSlaDue.isNoteReminderDue({
+        intervalInMinutes:
+          sla.incidentSlaRule?.publicNoteReminderIntervalInMinutes,
+        lastSentAt: sla.lastPublicNoteReminderSentAt,
+        slaStartedAt: sla.slaStartedAt,
+        now: data.now,
+      });
     });
-
-    return needingReminder;
   }
 
+  // The SLAs of a page that are still open and On Track or At Risk, with what a breach check reads.
   @CaptureSpan()
-  public async getSlasNeedingBreachCheck(): Promise<Array<Model>> {
-    // Find SLAs where status is OnTrack or AtRisk and not resolved
+  public async getSlasNeedingBreachCheck(data: {
+    ids: Array<ObjectID>;
+  }): Promise<Array<Model>> {
+    if (data.ids.length === 0) {
+      return [];
+    }
+
     return await this.findBy({
       query: {
+        _id: QueryHelper.anyOfIds(data.ids),
         resolvedAt: QueryHelper.isNull(),
         status: QueryHelper.any([
           IncidentSlaStatus.OnTrack,
@@ -740,7 +784,10 @@ export class Service extends ProjectReferencesService<Model> {
         status: true,
         breachNotificationSentAt: true,
       },
-      limit: LIMIT_PER_PROJECT,
+      sort: {
+        _id: SortOrder.Ascending,
+      },
+      limit: data.ids.length,
       skip: 0,
       props: {
         isRoot: true,

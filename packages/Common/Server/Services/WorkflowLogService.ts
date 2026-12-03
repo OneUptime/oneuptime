@@ -1,6 +1,6 @@
 import { IsBillingEnabled } from "../EnvironmentConfig";
 import { LogRetentionKind } from "../../Types/Retention/LogRetention";
-import DatabaseService from "./DatabaseService";
+import DatabaseService, { ServerLogRetentionOfTable } from "./DatabaseService";
 import Model from "../../Models/DatabaseModels/WorkflowLog";
 import ObjectID from "../../Types/ObjectID";
 import WorkflowStatus from "../../Types/Workflow/WorkflowStatus";
@@ -26,21 +26,23 @@ export class Service extends DatabaseService<Model> {
     if (IsBillingEnabled) {
       this.hardDeleteItemsOlderThanInDays("createdAt", 30);
     }
+  }
 
-    // A self-hosted server keeps them as long as its admin sets for run logs (#12202).
-    this.hardDeleteItemsOlderThanServerLogRetention(
-      LogRetentionKind.RunLogs,
-      "createdAt",
-    );
+  // A self-hosted server keeps them as long as its admin sets for run logs (#12202).
+  public override get serverLogRetention(): ServerLogRetentionOfTable {
+    return {
+      kind: LogRetentionKind.RunLogs,
+      columnName: "createdAt",
+    };
+  }
 
-    // A run still in flight stays, however old (WORKFLOW_RUN_IN_FLIGHT_STATUSES).
-    this.onlyPurgeByAgeRowsWhere((): Query<Model> => {
-      return {
-        workflowStatus: QueryHelper.notInOrNull([
-          ...WORKFLOW_RUN_IN_FLIGHT_STATUSES,
-        ]),
-      };
-    });
+  // A run still in flight stays, however old (WORKFLOW_RUN_IN_FLIGHT_STATUSES).
+  public override getRowsPurgedByAge(): Query<Model> {
+    return {
+      workflowStatus: QueryHelper.notInOrNull([
+        ...WORKFLOW_RUN_IN_FLIGHT_STATUSES,
+      ]),
+    };
   }
 
   /*

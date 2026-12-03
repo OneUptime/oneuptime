@@ -16,7 +16,8 @@ import {
   DropFilterSignal,
   recordDroppedRecord,
 } from "../Utils/DropFilterDropRecorder";
-import InMemoryTTLCache from "Common/Server/Infrastructure/InMemoryTTLCache";
+import ConfiguredProjects from "../Utils/ConfiguredProjects";
+import PipelineCache from "../Utils/PipelineCache";
 import { isOpenStackDefaultDropFilter } from "Common/Server/Utils/OpenStack/OpenStackLogDefaults";
 import SecurityEventsReadTelemetry from "Common/Server/Utils/SecurityEvent/SecurityEventsReadTelemetry";
 import { matchesSecurityLogPrefilter } from "Common/Utils/SecurityEvent/LogParsers/SecurityLogParser";
@@ -48,22 +49,42 @@ export interface LoadedLogDropFilter {
 const CACHE_TTL_MS: number = 60 * 1000; // 60 seconds
 const MAX_CACHED_PROJECTS: number = 10_000;
 
-const dropFilterCache: InMemoryTTLCache<Array<LoadedLogDropFilter>> =
-  new InMemoryTTLCache<Array<LoadedLogDropFilter>>(MAX_CACHED_PROJECTS);
+/*
+ * A project's, kept a minute: loads that overlap share one read
+ * (PipelineCache). Only a project with an enabled row is read at all
+ * (ConfiguredProjects, #12281): any other has none. A read again that
+ * fails answers what the last one found (#12532).
+ */
+const dropFilterCache: PipelineCache<Array<LoadedLogDropFilter>> =
+  new PipelineCache<Array<LoadedLogDropFilter>>(
+    MAX_CACHED_PROJECTS,
+    CACHE_TTL_MS,
+    "log drop filters",
+  );
+
+const configuredProjects: ConfiguredProjects = new ConfiguredProjects({
+  modelType: LogDropFilter,
+  what: "log drop filters",
+});
 
 export class LogDropFilterService {
   public static async loadDropFilters(
     projectId: ObjectID,
   ): Promise<Array<LoadedLogDropFilter>> {
-    const cacheKey: string = projectId.toString();
-    const cached: Array<LoadedLogDropFilter> | undefined =
-      dropFilterCache.get(cacheKey);
-
-    // Empty arrays are truthy — zero-filter projects stay negatively cached.
-    if (cached) {
-      return cached;
+    if (!(await configuredProjects.mayHave(projectId))) {
+      // Its last read is not answered once it has some again (#12532).
+      dropFilterCache.forget(projectId.toString());
+      return [];
     }
 
+    return dropFilterCache.getOrLoad(projectId.toString(), () => {
+      return LogDropFilterService.loadDropFiltersFromDatabase(projectId);
+    });
+  }
+
+  private static async loadDropFiltersFromDatabase(
+    projectId: ObjectID,
+  ): Promise<Array<LoadedLogDropFilter>> {
     const service: DatabaseService<LogDropFilter> =
       new DatabaseService<LogDropFilter>(LogDropFilter);
 
@@ -137,7 +158,6 @@ export class LogDropFilterService {
       },
     );
 
-    dropFilterCache.set(cacheKey, loaded, CACHE_TTL_MS);
     return loaded;
   }
 

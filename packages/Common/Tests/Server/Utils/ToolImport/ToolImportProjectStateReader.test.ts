@@ -51,6 +51,7 @@ import ToolImportResourceKind, {
 import { ImportedMonitor } from "../../../../Types/ToolImport/ToolImportSnapshot";
 import ToolImportSource from "../../../../Types/ToolImport/ToolImportSource";
 import {
+  idReadPast,
   idsNamedBy,
   readAsTheDatabaseWould,
   TableRead,
@@ -226,10 +227,13 @@ describe("ToolImportProjectStateReader.readState, past the most rows one read re
   // Two imports of the page's subscribers, each bringing as many as it reads.
   const IMPORTED: number = 2 * TOOL_IMPORT_MAX_RECORDS_PER_KIND;
 
-  // Every page of a read of every row: a page at a time, in the order of their ids.
+  /*
+   * Every page of a read of every row: a page at a time, in the order of
+   * their ids, the second read past the last id of the first (#12192).
+   */
   const EVERY_PAGE: Array<unknown> = [
-    [0, LIMIT_MAX, { _id: SortOrder.Ascending }],
-    [LIMIT_MAX, LIMIT_MAX, { _id: SortOrder.Ascending }],
+    [0, LIMIT_MAX, { _id: SortOrder.Ascending }, false],
+    [0, LIMIT_MAX, { _id: SortOrder.Ascending }, true],
   ];
 
   interface StatuspageProject {
@@ -345,10 +349,13 @@ describe("ToolImportProjectStateReader.readState, past the most rows one read re
     }
   }
 
-  // Where each read started, how many rows it asked for, and in what order.
+  /*
+   * Where each read started, how many rows it asked for, in what order,
+   * and whether it was read past an id.
+   */
   function pagesOf(reads: Array<TableRead>): Array<unknown> {
     return reads.map((read: TableRead): unknown => {
-      return [read.skip, read.limit, read.sort];
+      return [read.skip, read.limit, read.sort, idReadPast(read) !== null];
     });
   }
 

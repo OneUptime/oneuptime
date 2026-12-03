@@ -59,6 +59,7 @@ import {
   tracedDatabaseDataStoreKey,
 } from "../../../Types/DataSecurity/DataStoreKey";
 import { DataStorePostureFacts } from "../../../Types/DataSecurity/DataStorePosture";
+import { SWEEP_STORE_SOURCES } from "./DataStoreSources";
 
 /*
  * FINDING EVERY DATA STORE A PROJECT HAS, WITHOUT ANYONE ADDING ONE.
@@ -118,13 +119,6 @@ export const ACCESS_REVOKE_BATCH_SIZE: number = 1000;
 
 // The most stores one statement looks up by key.
 const STORE_KEYS_PER_LOOKUP: number = 1000;
-
-// Where a store discovery sweeps for comes from: gone from there, it is archived.
-const SWEEP_SOURCES: ReadonlyArray<string> = [
-  "Cloud inventory",
-  "Database product",
-  "Service map",
-];
 
 // How a store a cloud read found first says so.
 const CLOUD_READ_SOURCE: string = "Cloud read";
@@ -828,7 +822,8 @@ export default class DataSecurityDiscovery {
     covered: Set<string>,
   ): Promise<void> {
     for (const [storeKey, store] of existing) {
-      const discoveredBySweep: boolean = SWEEP_SOURCES.includes(
+      // Where a store a sweep found comes from: gone from there, it is archived.
+      const discoveredBySweep: boolean = SWEEP_STORE_SOURCES.includes(
         store.discoveredFrom || "",
       );
 

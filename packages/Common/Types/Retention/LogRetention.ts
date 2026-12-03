@@ -31,8 +31,10 @@
  * HardDelete:HardDeleteOlderItemsInDatabase deletes the logs older than that
  * (OlderRowsPurge), where billing is off; Cloud keeps its own windows. A
  * workflow run that is still waiting and an on-call run that is still paging
- * stay however old they are (DatabaseService.onlyPurgeByAgeRowsWhere).
+ * stay however old they are (DatabaseService.getRowsPurgedByAge).
  */
+
+import { NO_BREAK_SPACE } from "../NoBreakSpaces";
 
 // The two kinds of log a server's master admin keeps for a length of their own.
 export enum LogRetentionKind {
@@ -45,17 +47,25 @@ export type LogRetentionColumn =
   | "notificationLogRetentionInDays"
   | "runLogRetentionInDays";
 
-export interface LogRetentionPolicy {
-  kind: LogRetentionKind;
-  column: LogRetentionColumn;
+/*
+ * A length a master admin picks from a list, as the helpers below judge and
+ * read it: the log kinds here, and how long a check is kept in full
+ * (StoredCheckRetention, #12203).
+ */
+export interface RetentionLengthChoices {
   // Where a server starts, an upgraded one too.
   defaultInDays: number;
   // The lengths a master admin picks from, shortest first.
   choicesInDays: ReadonlyArray<number>;
-  // The tables of the kind: each one's service says so (DatabaseService.hardDeleteItemsOlderThanServerLogRetention).
-  tables: ReadonlyArray<string>;
-  // What the kind is called in a sentence: "notification logs".
+  // What the length keeps, in a sentence: "notification logs".
   noun: string;
+}
+
+export interface LogRetentionPolicy extends RetentionLengthChoices {
+  kind: LogRetentionKind;
+  column: LogRetentionColumn;
+  // The tables of the kind: each one's service says so (DatabaseService.serverLogRetention).
+  tables: ReadonlyArray<string>;
 }
 
 // The value of a length for "keep every log": what GlobalConfig stores as empty (null).
@@ -156,7 +166,7 @@ function isEmpty(value: unknown): boolean {
  * around GlobalConfigService - deletes no more than the shortest choice.
  */
 export function readLogRetentionInDays(
-  policy: LogRetentionPolicy,
+  policy: RetentionLengthChoices,
   value: unknown,
 ): number {
   const days: number | null = toNumber(value);
@@ -174,7 +184,7 @@ export function isLogRetentionOn(days: number): boolean {
 }
 
 // "7, 14, 30, 60, 90, 180 or 365": the choices as a sentence says them.
-function getChoicesText(policy: LogRetentionPolicy): string {
+function getChoicesText(policy: RetentionLengthChoices): string {
   const choices: ReadonlyArray<number> = policy.choicesInDays;
 
   return `${choices.slice(0, -1).join(", ")} or ${choices[choices.length - 1]}`;
@@ -187,7 +197,7 @@ function getChoicesText(policy: LogRetentionPolicy): string {
  * delete more than was meant.
  */
 export function getLogRetentionProblem(
-  policy: LogRetentionPolicy,
+  policy: RetentionLengthChoices,
   value: unknown,
 ): string | null {
   if (isEmpty(value)) {
@@ -200,7 +210,8 @@ export function getLogRetentionProblem(
     return null;
   }
 
-  return `Pick how long ${policy.noun} are kept: ${getChoicesText(policy)} days, or leave it empty to keep every one.`;
+  // The last choice and its unit stay on one line (Docs/ux/README.md#numbers-dates-and-plurals).
+  return `Pick how long ${policy.noun} are kept: ${getChoicesText(policy)}${NO_BREAK_SPACE}days, or leave it empty to keep every one.`;
 }
 
 /*

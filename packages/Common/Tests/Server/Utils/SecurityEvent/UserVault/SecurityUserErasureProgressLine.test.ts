@@ -50,6 +50,8 @@ function progress(
 ): SecurityUserErasureProgress {
   return {
     toldAt: "2026-11-27T09:58:00.000Z",
+    checkedAt: null,
+    check: null,
     namedEvents: 3,
     cleanSince: null,
     unnamedFindings: 0,

@@ -64,6 +64,14 @@ import {
   splitDetectionGroups,
 } from "../../../../Utils/SecurityEvent/DetectionOverflow";
 import Select from "../../../Types/Database/Select";
+import {
+  SecurityProjectWatermark,
+  SecurityProjectsStatement,
+  buildIntelMatchProjectsStatement,
+  projectsWithTurnsDue,
+  readWatermarks,
+} from "../SecurityProjectReads";
+import AnalyticsTableName from "../../../../Types/AnalyticsDatabase/AnalyticsTableName";
 import SecurityProjectWork, {
   SecurityProjectWorkDefinition,
   SecurityProjectWorkLease,
@@ -158,34 +166,36 @@ const THREAT_INTEL_FINDING_INSERT_BATCH_SIZE: number = 1000;
 
 export default class ThreatIntelMatcher {
   /*
-   * The cron's half: every enabled feed in the instance, page by page, and
-   * one turn queued for each project that has one. Returns how many
-   * projects were queued.
+   * The cron's half: the projects with an enabled feed, in one read, and
+   * those with security events that arrived after their feeds' last check
+   * put in line (#12148) - or whose last check is a few minutes old. A check
+   * reads the events from the last one on, however late it comes, so the
+   * events of a minute with no turn are read by the next. Returns how many
+   * projects were put in line.
    */
   @CaptureSpan()
-  public static async enqueueProjectsWithEnabledFeeds(): Promise<number> {
-    const feeds: Array<ThreatIntelFeed> =
-      await ThreatIntelFeedService.findAllBy({
-        query: {
-          isEnabled: true,
-        },
-        select: {
-          _id: true,
-          projectId: true,
-        },
-        sort: {
-          _id: SortOrder.Ascending,
-        },
-        props: {
-          isRoot: true,
-        },
-      });
+  public static async enqueueProjectsWithEnabledFeeds(
+    now: Date = OneUptimeDate.getCurrentDate(),
+  ): Promise<number> {
+    const statement: SecurityProjectsStatement =
+      buildIntelMatchProjectsStatement();
+    const watermarks: Array<SecurityProjectWatermark> = readWatermarks(
+      await ThreatIntelFeedService.getRepository().manager.query(
+        statement.sql,
+        statement.params,
+      ),
+    );
 
     return SecurityProjectWork.enqueueProjects(
       THREAT_INTEL_MATCH_PROJECT_WORK,
-      feeds.map((feed: ThreatIntelFeed): ObjectID | undefined => {
-        return feed.projectId;
+      await projectsWithTurnsDue({
+        watermarks,
+        tableOf: (): string => {
+          return AnalyticsTableName.SecurityEvent;
+        },
+        now,
       }),
+      now,
     );
   }
 

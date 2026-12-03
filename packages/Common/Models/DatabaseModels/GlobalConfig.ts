@@ -2423,6 +2423,34 @@ export default class GlobalConfig extends GlobalConfigModel {
   })
   public runLogRetentionInDays?: number = undefined;
 
+  /*
+   * How long a self-hosted server's incidents, alerts and monitor status
+   * changes keep their check in full (issue #12203, Admin Dashboard >
+   * Settings > Data Retention; Types/Retention/StoredCheckRetention): one of
+   * the choices, or empty to keep every check in full. A server starts at 90
+   * days, an upgraded one too (the column's default). After it, a check keeps
+   * only its summary (AgedStoredChecks), where billing is off. Written only by
+   * master admins, checked by GlobalConfigService.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.Number,
+    title: "Full Check Retention (Days)",
+    description:
+      "How long this self-hosted server's incidents, alerts and monitor status changes keep the check behind them in full: 30, 90, 180, 365 or 730 days. Then each keeps the check's summary only. Empty keeps every check in full. Default is 90 days.",
+    example: 90,
+  })
+  @Column({
+    type: ColumnType.Number,
+    nullable: true,
+    default: 90,
+  })
+  public fullCheckRetentionInDays?: number = undefined;
+
   @ColumnAccessControl({
     create: [],
     read: [],

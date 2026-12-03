@@ -1,4 +1,10 @@
-import PasswordHash, { ScryptParams } from "../../../Server/Utils/PasswordHash";
+import PasswordHash, {
+  getScryptDerivationsAtOnce,
+  MAX_SCRYPT_DERIVATIONS_AT_ONCE,
+  SCRYPT_DERIVATIONS_AT_ONCE,
+  ScryptParams,
+} from "../../../Server/Utils/PasswordHash";
+import { getThreadpoolSize } from "../../../Server/Utils/LibuvThreadpool";
 import { EncryptionSecret } from "../../../Server/EnvironmentConfig";
 import ColumnLength from "../../../Types/Database/ColumnLength";
 import HashedString from "../../../Types/HashedString";
@@ -719,4 +725,288 @@ describe("PasswordHash - every check costs one scrypt derivation (#9745)", () =>
       }
     },
   );
+});
+
+/*
+ * A burst of sign-ins takes a few of libuv's threads, never all of them
+ * (#12172). A derivation holds a thread and 16 MiB for its 50 ms, and 100
+ * sign-ins at once used to hold every thread of the pool for a second, with
+ * every gzip body, static file and DNS lookup of the server waiting behind
+ * them. Now at most half the pool derives at once, and never more than
+ * four: what the default pool of four allowed before, in memory.
+ */
+describe("PasswordHash - a few derivations at once, the rest in turn (#12172)", () => {
+  type ScryptCallback = (error: Error | null, derivedKey: Buffer) => void;
+
+  // A crypto.scrypt that finishes only when told to, and counts what runs.
+  interface HeldScrypt {
+    running: () => number;
+    mostAtOnce: () => number;
+    started: () => number;
+    finishNext: (error?: Error) => void;
+  }
+
+  const holdScrypt: () => HeldScrypt = (): HeldScrypt => {
+    const callbacks: Array<ScryptCallback> = [];
+    let running: number = 0;
+    let mostAtOnce: number = 0;
+    let started: number = 0;
+
+    jest.spyOn(crypto, "scrypt").mockImplementation(((
+      ...args: Array<unknown>
+    ): void => {
+      running++;
+      started++;
+      mostAtOnce = Math.max(mostAtOnce, running);
+      callbacks.push(args[args.length - 1] as ScryptCallback);
+    }) as unknown as typeof crypto.scrypt);
+
+    return {
+      running: (): number => {
+        return running;
+      },
+      mostAtOnce: (): number => {
+        return mostAtOnce;
+      },
+      started: (): number => {
+        return started;
+      },
+      finishNext: (error?: Error): void => {
+        const callback: ScryptCallback | undefined = callbacks.shift();
+
+        if (!callback) {
+          throw new Error("No derivation is running.");
+        }
+
+        running--;
+        callback(error || null, Buffer.alloc(32, 7));
+      },
+    };
+  };
+
+  // Lets promises that were handed a turn run up to their next wait.
+  const settle: () => Promise<void> = async (): Promise<void> => {
+    for (let i: number = 0; i < 10; i++) {
+      await Promise.resolve();
+    }
+  };
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test.each([
+    [1, 1],
+    [2, 1],
+    [3, 1],
+    [4, 2],
+    [5, 2],
+    [6, 3],
+    [8, 4],
+    [16, 4],
+    [64, 4],
+    [1024, 4],
+  ])(
+    "a pool of %i threads: %i at once",
+    (threadpoolSize: number, atOnce: number) => {
+      expect(getScryptDerivationsAtOnce(threadpoolSize)).toBe(atOnce);
+    },
+  );
+
+  test("this process's: half of the pool it runs, at most four", () => {
+    expect(SCRYPT_DERIVATIONS_AT_ONCE).toBe(
+      getScryptDerivationsAtOnce(getThreadpoolSize()),
+    );
+    expect(SCRYPT_DERIVATIONS_AT_ONCE).toBeLessThanOrEqual(
+      MAX_SCRYPT_DERIVATIONS_AT_ONCE,
+    );
+  });
+
+  test("a burst of sign-ins runs SCRYPT_DERIVATIONS_AT_ONCE at a time, and every one is answered", async () => {
+    const held: HeldScrypt = holdScrypt();
+    const burst: number = SCRYPT_DERIVATIONS_AT_ONCE * 3 + 1;
+
+    const hashes: Array<Promise<string>> = [];
+
+    for (let i: number = 0; i < burst; i++) {
+      hashes.push(
+        PasswordHash.hash({ plainValue: `password ${i}`, salt: SALT }),
+      );
+    }
+
+    await settle();
+    expect(held.running()).toBe(SCRYPT_DERIVATIONS_AT_ONCE);
+
+    for (let finished: number = 0; finished < burst; finished++) {
+      held.finishNext();
+      await settle();
+      expect(held.running()).toBe(
+        Math.min(SCRYPT_DERIVATIONS_AT_ONCE, burst - finished - 1),
+      );
+    }
+
+    const stored: Array<string> = await Promise.all(hashes);
+
+    expect(stored).toHaveLength(burst);
+    expect(held.started()).toBe(burst);
+    expect(held.mostAtOnce()).toBe(SCRYPT_DERIVATIONS_AT_ONCE);
+  });
+
+  test("checks and the time spent for an unknown address wait in the same line, in the order they came", async () => {
+    const held: HeldScrypt = holdScrypt();
+    const count: number = SCRYPT_DERIVATIONS_AT_ONCE + 2;
+    const order: Array<string> = [];
+    const answers: Array<Promise<void>> = [];
+
+    for (let i: number = 0; i < count; i++) {
+      const name: string = i % 2 === 0 ? `verify ${i}` : `unknown ${i}`;
+
+      const answer: Promise<unknown> =
+        i % 2 === 0
+          ? PasswordHash.verify({
+              plainValue: "a guess",
+              storedValue: `scrypt$N=16384,r=8,p=1$${"a".repeat(64)}`,
+              salt: SALT,
+            })
+          : PasswordHash.spendVerificationTime("a guess");
+
+      answers.push(
+        answer.then((): void => {
+          order.push(name);
+        }),
+      );
+    }
+
+    await settle();
+    expect(held.running()).toBe(SCRYPT_DERIVATIONS_AT_ONCE);
+
+    for (let i: number = 0; i < count; i++) {
+      held.finishNext();
+      await settle();
+    }
+
+    await Promise.all(answers);
+
+    expect(order).toEqual(
+      Array.from({ length: count }, (_value: unknown, i: number): string => {
+        return i % 2 === 0 ? `verify ${i}` : `unknown ${i}`;
+      }),
+    );
+  });
+
+  test("a sign-in that comes while others wait its turn waits behind them", async () => {
+    const held: HeldScrypt = holdScrypt();
+    const first: Array<Promise<string>> = [];
+
+    for (let i: number = 0; i < SCRYPT_DERIVATIONS_AT_ONCE + 1; i++) {
+      first.push(PasswordHash.hash({ plainValue: `first ${i}`, salt: SALT }));
+    }
+
+    await settle();
+
+    // One ends: its turn goes to the one waiting, not back to the pool.
+    held.finishNext();
+    await settle();
+    expect(held.running()).toBe(SCRYPT_DERIVATIONS_AT_ONCE);
+    expect(held.started()).toBe(SCRYPT_DERIVATIONS_AT_ONCE + 1);
+
+    const late: Promise<string> = PasswordHash.hash({
+      plainValue: "late",
+      salt: SALT,
+    });
+
+    await settle();
+    expect(held.running()).toBe(SCRYPT_DERIVATIONS_AT_ONCE);
+    expect(held.started()).toBe(SCRYPT_DERIVATIONS_AT_ONCE + 1);
+
+    for (let i: number = 0; i < SCRYPT_DERIVATIONS_AT_ONCE + 1; i++) {
+      held.finishNext();
+      await settle();
+    }
+
+    await expect(Promise.all([...first, late])).resolves.toHaveLength(
+      SCRYPT_DERIVATIONS_AT_ONCE + 2,
+    );
+    expect(held.mostAtOnce()).toBe(SCRYPT_DERIVATIONS_AT_ONCE);
+    expect(held.running()).toBe(0);
+  });
+
+  test("a derivation that fails hands its turn on", async () => {
+    const held: HeldScrypt = holdScrypt();
+    const burst: number = SCRYPT_DERIVATIONS_AT_ONCE + 1;
+
+    const hashes: Array<Promise<string>> = [];
+
+    for (let i: number = 0; i < burst; i++) {
+      hashes.push(
+        PasswordHash.hash({ plainValue: `password ${i}`, salt: SALT }),
+      );
+    }
+
+    await settle();
+    expect(held.running()).toBe(SCRYPT_DERIVATIONS_AT_ONCE);
+
+    held.finishNext(new Error("Invalid scrypt params"));
+    await settle();
+
+    // The one waiting started in its place.
+    expect(held.running()).toBe(SCRYPT_DERIVATIONS_AT_ONCE);
+    expect(held.started()).toBe(burst);
+
+    await expect(hashes[0]).rejects.toThrow("Invalid scrypt params");
+
+    for (let i: number = 1; i < burst; i++) {
+      held.finishNext();
+      await settle();
+    }
+
+    await expect(Promise.all(hashes.slice(1))).resolves.toHaveLength(burst - 1);
+    expect(held.running()).toBe(0);
+  });
+
+  test("a derivation that throws before it starts hands its turn on", async () => {
+    // Node checks its arguments before it queues anything (#12172 keeps that).
+    const scrypt: jest.SpyInstance = jest
+      .spyOn(crypto, "scrypt")
+      .mockImplementationOnce((): void => {
+        throw new RangeError("Invalid scrypt params");
+      });
+
+    await expect(
+      PasswordHash.hash({ plainValue: "password", salt: SALT }),
+    ).rejects.toThrow("Invalid scrypt params");
+
+    scrypt.mockRestore();
+
+    const stored: Array<string> = await Promise.all(
+      Array.from(
+        { length: SCRYPT_DERIVATIONS_AT_ONCE + 1 },
+        (): Promise<string> => {
+          return PasswordHash.hash({ plainValue: "password", salt: SALT });
+        },
+      ),
+    );
+
+    expect(stored).toHaveLength(SCRYPT_DERIVATIONS_AT_ONCE + 1);
+  });
+
+  test("real derivations in turn still give the same key", async () => {
+    const stored: Array<string> = await Promise.all(
+      Array.from(
+        { length: SCRYPT_DERIVATIONS_AT_ONCE + 2 },
+        (): Promise<string> => {
+          return PasswordHash.hash({ plainValue: "password", salt: SALT });
+        },
+      ),
+    );
+
+    expect(new Set(stored).size).toBe(1);
+    await expect(
+      PasswordHash.verify({
+        plainValue: "password",
+        storedValue: stored[0]!,
+        salt: SALT,
+      }),
+    ).resolves.toBe(true);
+  });
 });

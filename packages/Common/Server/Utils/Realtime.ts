@@ -84,6 +84,13 @@ import {
  */
 const POSTMORTEM_DOCUMENT_ROOM_TABLE: string = "IncidentPostmortemDocument";
 
+/*
+ * The name each listener's answer to "may they read this incident" is kept
+ * under with their reader, between a postmortem room's deliveries (#12169).
+ */
+export const POSTMORTEM_DOCUMENT_READ_REMEMBERED_AS: string =
+  "postmortem-document-read";
+
 // Calls a socket.io acknowledgement, when the page asked for one.
 const answerWith: <T>(answer: unknown, reply: T) => T = <T>(
   answer: unknown,
@@ -417,6 +424,26 @@ export default abstract class Realtime {
           );
         });
 
+        /*
+         * Nothing on the page listens to the room any more (#12410): the
+         * socket leaves it, so the room's events no longer ask who may read
+         * them for this socket's person. Left as each arrives, nothing
+         * awaited first.
+         */
+        socket.on(
+          EventName.StopListenToModelEvent,
+          (data: JSONObject): void => {
+            Realtime.handleStopListenToModelEventRequest(socket, data);
+          },
+        );
+
+        socket.on(
+          EventName.StopListenToProjectUsage,
+          (data: JSONObject): void => {
+            Realtime.handleStopListenToProjectUsageRequest(socket, data);
+          },
+        );
+
         // Writing an incident's postmortem together (#12071).
         socket.on(
           EventName.JoinPostmortemDocument,
@@ -539,6 +566,68 @@ export default abstract class Realtime {
       RealtimeMetrics.recordJoin(ListenToModelEventOutcome.Failed);
       return ListenToModelEventOutcome.Failed;
     }
+  }
+
+  /*
+   * One StopListenToModelEvent from a client (#12410): the socket leaves
+   * the room its request names, as the join named it (getRoomIdOfRequest).
+   * A leave grants nothing, so nothing is asked of the session: a socket
+   * leaves only a room it is in, and only one a join of a model's events
+   * makes - a kind of change the server knows, of the project the request
+   * names - never its postmortems' or its project's usage room. Returns
+   * whether the socket left a room. Synchronous, and never throws.
+   */
+  public static handleStopListenToModelEventRequest(
+    socket: Socket,
+    data: JSONObject,
+  ): boolean {
+    let request: ListenToModelEventJSON;
+
+    try {
+      // Logged as the join's is when it is not one.
+      request = Realtime.parseListenToModelEventRequest(data);
+    } catch {
+      return false;
+    }
+
+    if (
+      !Object.values(ModelEventType).includes(
+        request.eventType as ModelEventType,
+      )
+    ) {
+      logger.error("StopListenToModelEvent eventType is not a kind of change", {
+        ...EXTERNAL_FAULT,
+        projectId: request.tenantId,
+      } as LogAttributes);
+      return false;
+    }
+
+    return Realtime.stopListeningToModelEvent(socket, request);
+  }
+
+  /*
+   * One StopListenToProjectUsage from a client (#12410): the socket leaves
+   * its project's usage room. Synchronous, and never throws.
+   */
+  public static handleStopListenToProjectUsageRequest(
+    socket: Socket,
+    data: JSONObject,
+  ): boolean {
+    const tenantId: unknown =
+      data && typeof data === "object" ? data["tenantId"] : undefined;
+
+    if (typeof tenantId !== "string" || !ObjectID.isValidUUID(tenantId)) {
+      logger.error(
+        "StopListenToProjectUsage tenantId is not an id",
+        EXTERNAL_FAULT,
+      );
+      return false;
+    }
+
+    return Realtime.leaveRoom(
+      socket,
+      RealtimeUtil.getProjectUsageRoomId(tenantId),
+    );
   }
 
   private static parseListenToModelEventRequest(
@@ -690,17 +779,7 @@ export default abstract class Realtime {
     return await this.admitToRoom(socket, {
       decision: decision,
       refused: data,
-      /*
-       * A record's own room when the page asked for one record, else the
-       * model's room for that kind of change.
-       */
-      roomId: data.modelId
-        ? RealtimeUtil.getRecordRoomId(
-            data.tenantId,
-            data.modelName,
-            data.modelId,
-          )
-        : RealtimeUtil.getRoomId(data.tenantId, data.modelName, data.eventType),
+      roomId: this.getRoomIdOfRequest(data),
       /*
        * The model's own read: a server admin's reads pass it; anyone else
        * needs read access to that kind of record in the project.
@@ -879,41 +958,52 @@ export default abstract class Realtime {
     return ListenToModelEventOutcome.Joined;
   }
 
-  @CaptureSpan()
-  public static async stopListeningToModelEvent(
+  /*
+   * The socket stops listening to the room it joined with `data`
+   * (#12410). Returns whether it was in it.
+   */
+  public static stopListeningToModelEvent(
     socket: Socket,
     data: ListenToModelEventJSON,
-  ): Promise<void> {
-    const stopLogAttributes: LogAttributes = {
-      projectId: data.tenantId?.toString(),
-    };
+  ): boolean {
+    return this.leaveRoom(socket, this.getRoomIdOfRequest(data));
+  }
 
-    logger.debug(
-      "Stopping listening to model event with data:",
-      stopLogAttributes,
-    );
-    logger.debug(data, stopLogAttributes);
-
-    if (!this.socketServer) {
-      logger.debug(
-        "Socket server not initialized, initializing now",
-        stopLogAttributes,
-      );
-      await this.init();
-    }
-
-    // The room the join took: a record's own, or the model's for the kind.
-    const roomId: string = data.modelId
+  /*
+   * The room a ListenToModelEvent names: a record's own when the page asked
+   * for one record, else the model's room for that kind of change. Its join
+   * and its leave name it alike.
+   */
+  private static getRoomIdOfRequest(data: ListenToModelEventJSON): string {
+    return data.modelId
       ? RealtimeUtil.getRecordRoomId(
           data.tenantId,
           data.modelName,
           data.modelId,
         )
       : RealtimeUtil.getRoomId(data.tenantId, data.modelName, data.eventType);
+  }
 
-    logger.debug(`Leaving room with ID: ${roomId}`, stopLogAttributes);
-    // leave this room.
-    await socket.leave(roomId);
+  /*
+   * The socket leaves a room it is in, at once: nothing is awaited before
+   * the adapter lets it go, so a join that arrives after the leave - decided
+   * after an await of its own - is never undone by it. Returns whether it
+   * was in the room.
+   */
+  private static leaveRoom(socket: Socket, roomId: string): boolean {
+    if (!socket.rooms || !socket.rooms.has(roomId)) {
+      return false;
+    }
+
+    try {
+      void Promise.resolve(socket.leave(roomId)).catch((err: unknown) => {
+        logger.error(err);
+      });
+    } catch (err) {
+      logger.error(err);
+    }
+
+    return true;
   }
 
   /*
@@ -1761,27 +1851,10 @@ export default abstract class Realtime {
         return refuse(PostmortemDocumentRefusal.NotAuthorized);
       }
 
-      const opening: PostmortemDocumentOpening | null =
-        await documents.openForPage({
-          incidentId: request.incidentId,
-          stateVector: base64ToBytes(request.stateVector),
-        });
-
-      if (!opening) {
-        return refuse(PostmortemDocumentRefusal.NotAuthorized);
-      }
-
-      const membership: PostmortemDocumentMembership = {
-        tenantId: request.tenantId,
-        incidentId: request.incidentId,
-        roomId: RealtimeUtil.getPostmortemDocumentRoomId(
-          request.tenantId,
-          request.incidentId,
-        ),
-        canEdit: access.canEdit,
-        person: await documents.describePerson(session.userId),
-        awarenessClients: new Map<number, number>(),
-      };
+      const roomId: string = RealtimeUtil.getPostmortemDocumentRoomId(
+        request.tenantId,
+        request.incidentId,
+      );
 
       // Ended while the join was decided: as admitToRoom, never kept.
       if (
@@ -1795,13 +1868,70 @@ export default abstract class Realtime {
         return refuse(PostmortemDocumentRefusal.AuthenticationRequired);
       }
 
-      RealtimeSessions.begin(socket, session);
-      await socket.join(membership.roomId);
-      await this.waitForActiveRoomPresence(membership.roomId);
+      /*
+       * In the room - and known to the other App servers as listening
+       * there - before the document is read (#12169): an edit kept after
+       * the read reaches the page as it is delivered, and one kept before
+       * is in what it reads. Read first, an edit kept in between reached
+       * the page neither way, and the edits after it, which build on it,
+       * did not show there until the page joined again. An edit that
+       * reaches the page before this answer waits in its document for
+       * what the answer brings.
+       */
+      const wasInRoom: boolean = Boolean(socket.rooms?.has(roomId));
 
+      /*
+       * A join that is not kept leaves the room as it found it - before it
+       * is answered - and one whose session ended leaves it whatever it was
+       * there for.
+       */
+      const leaveUnlessKept: () => Promise<void> = async (): Promise<void> => {
+        if (!wasInRoom || RealtimeSessions.hasEnded(socket)) {
+          await socket.leave(roomId);
+        }
+      };
+
+      RealtimeSessions.begin(socket, session);
+      await socket.join(roomId);
+
+      let opening: PostmortemDocumentOpening | null = null;
+      let membership: PostmortemDocumentMembership | null = null;
+
+      try {
+        await this.waitForActiveRoomPresence(roomId);
+
+        if (!RealtimeSessions.hasEnded(socket)) {
+          opening = await documents.openForPage({
+            incidentId: request.incidentId,
+            stateVector: base64ToBytes(request.stateVector),
+          });
+        }
+
+        if (opening) {
+          membership = {
+            tenantId: request.tenantId,
+            incidentId: request.incidentId,
+            roomId: roomId,
+            canEdit: access.canEdit,
+            person: await documents.describePerson(session.userId),
+            awarenessClients: new Map<number, number>(),
+            known: opening.known,
+          };
+        }
+      } catch (err) {
+        await leaveUnlessKept();
+        throw err;
+      }
+
+      // Ended as the page joined, or while the document was read: never kept.
       if (RealtimeSessions.hasEnded(socket)) {
-        await socket.leave(membership.roomId);
+        await leaveUnlessKept();
         return refuse(PostmortemDocumentRefusal.AuthenticationRequired);
+      }
+
+      if (!opening || !membership) {
+        await leaveUnlessKept();
+        return refuse(PostmortemDocumentRefusal.NotAuthorized);
       }
 
       documents.addMembership(socket, membership);
@@ -2007,6 +2137,12 @@ export default abstract class Realtime {
    * may read the incident now - worked out as a model event's listeners are
    * (RealtimeAudience, with the incident's own read access) - and only while
    * their session lasts. A page does not hear back what it sent itself.
+   *
+   * A room delivers up to 25 times a second while people type, so each
+   * person's answer is kept with their reader (#12169): read once per 30
+   * seconds, and again at once when their permissions change. The sockets
+   * in the room are looked for at every delivery: a page that just joined,
+   * here or on another App server, hears the next one.
    */
   @CaptureSpan()
   public static async deliverPostmortemDocumentEvents(
@@ -2073,6 +2209,7 @@ export default abstract class Realtime {
       ),
       modelIds: [delivery.incidentId],
       deadlineMs: Date.now() + this.DELIVERY_DECISION_TIMEOUT_IN_MS,
+      rememberAs: POSTMORTEM_DOCUMENT_READ_REMEMBERED_AS,
     });
 
     const incidentId: string = normalizeRealtimeId(delivery.incidentId);

@@ -167,7 +167,7 @@ Sie einzutragen braucht die Berechtigung, die Warnung zu bearbeiten, getrennt vo
 Die Seite **Zustands-Zeitachse** einer Warnung ist das Protokoll jedes Status, in dem sie war. Ihre Karte zeichnet sie als Zeitachse: ein Band mit jedem Status so lang, wie er dauerte, und darunter jeder Wechsel, die neuesten zuerst. **Tabelle** im Kopf der Karte listet sie stattdessen als Zeilen, mit **Warnungsstatus**, **Beginnt am**, **Endet am** und **Dauer**.
 
 - **Ursache anzeigen** zeigt die Grundursache, die mit diesem Wechsel festgehalten wurde.
-- **Protokolle anzeigen** zeigt, was OneUptime beim Wechsel der Warnung festgehalten hat, etwa die Monitorprüfung, die ihn auslöste.
+- **Protokolle anzeigen** zeigt, was OneUptime beim Wechsel der Warnung festgehalten hat, etwa die Monitorprüfung, die ihn auslöste. Ist die Änderung älter als 90 Tage, zeigt die Ansicht nur die Zusammenfassung dieser Prüfung, sofern ein selbst gehosteter Server Prüfungen nicht länger vollständig aufbewahrt: siehe [Datenaufbewahrung](/docs/telemetry/data-retention).
 
 Zeilen lassen sich hinzufügen und löschen, aber nicht bearbeiten, und eine Warnung behält immer mindestens eine. Das Löschen der neuesten Zeile setzt die Warnung in den Status der Zeile davor zurück.
 

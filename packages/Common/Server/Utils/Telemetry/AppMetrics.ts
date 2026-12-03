@@ -157,6 +157,7 @@ export default class AppMetrics {
   // -- Probe monitor checks ---------------------------------------------
 
   private static probeCheckCounter: TelemetryCounter | null = null;
+  private static probeCheckOverlapCounter: TelemetryCounter | null = null;
   private static probeCheckDuration: TelemetryHistogram | null = null;
   private static probeNetworkDevicePollCounter: TelemetryCounter | null = null;
   private static probeNetworkDevicePollDuration: TelemetryHistogram | null =
@@ -177,6 +178,25 @@ export default class AppMetrics {
     }
 
     return this.probeCheckCounter;
+  }
+
+  /*
+   * Monitors handed out to the probe while a check of them was still
+   * running (#12298), by monitor type and outcome: "deferred" - it waited
+   * for that check to end - and "superseded" - a newer hand-out of it came
+   * while it waited, and ran in its place.
+   */
+  public static getProbeCheckOverlapCounter(): TelemetryCounter {
+    if (!this.probeCheckOverlapCounter) {
+      this.probeCheckOverlapCounter = Telemetry.getCounter({
+        name: "probe.monitor.check.overlap.count",
+        description:
+          "Number of monitors handed out to the probe while a check of them was still running, partitioned by monitor type and outcome (deferred, superseded).",
+        unit: "1",
+      });
+    }
+
+    return this.probeCheckOverlapCounter;
   }
 
   public static getProbeCheckDuration(): TelemetryHistogram {
@@ -1165,7 +1185,7 @@ export default class AppMetrics {
       this.telemetryBodyStoreBytesCounter = Telemetry.getCounter({
         name: "oneuptime.telemetry.body_store.bytes",
         description:
-          "Total payload bytes stored in or read from TelemetryBodyStore, partitioned by operation.",
+          "Total payload bytes stored in or read from TelemetryBodyStore, partitioned by operation (store, read). compress_in and compress_out are an uncompressed body's bytes before and after the queue zstd-codes it for the store.",
         unit: "By",
       });
     }
@@ -1641,6 +1661,7 @@ export default class AppMetrics {
   private static redisConnectionGaugeRegistered: boolean = false;
   private static cacheRequestCounter: TelemetryCounter | null = null;
   private static cacheEvictionCounter: TelemetryCounter | null = null;
+  private static ruleSetCacheGenerationCounter: TelemetryCounter | null = null;
 
   public static getRedisReconnectCounter(): TelemetryCounter {
     if (!this.redisReconnectCounter) {
@@ -1701,6 +1722,27 @@ export default class AppMetrics {
     }
 
     return this.cacheEvictionCounter;
+  }
+
+  /*
+   * New generations of the projects' rules kept between creates
+   * (RuleSetCache, #12188): after each, the rules are read from Postgres
+   * again. `scope` is `project` (some projects' rules) or `every_project`
+   * (every process reads every project's rules again); `cause` is `rule` (a
+   * rule written), `named_record_deleted` or `named_record_written` (a
+   * record the rules name), or `unknown` (a hook that could not tell).
+   */
+  public static getRuleSetCacheGenerationCounter(): TelemetryCounter {
+    if (!this.ruleSetCacheGenerationCounter) {
+      this.ruleSetCacheGenerationCounter = Telemetry.getCounter({
+        name: "oneuptime.cache.rule_set.generation.count",
+        description:
+          "Number of new generations of the projects' kept rules, partitioned by scope (project, every_project) and cause (rule, named_record_deleted, named_record_written, unknown). An every_project generation makes every process read every project's rules again.",
+        unit: "1",
+      });
+    }
+
+    return this.ruleSetCacheGenerationCounter;
   }
 
   // -- BullMQ queue enqueue & worker health -----------------------------

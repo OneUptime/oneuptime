@@ -3,6 +3,8 @@ import AlertSeverity from "../../../../Models/DatabaseModels/AlertSeverity";
 import AlertStateTimeline from "../../../../Models/DatabaseModels/AlertStateTimeline";
 import CloudAccount from "../../../../Models/DatabaseModels/CloudAccount";
 import CloudBudget from "../../../../Models/DatabaseModels/CloudBudget";
+import CloudCostGroup from "../../../../Models/DatabaseModels/CloudCostGroup";
+import CloudCostSetting from "../../../../Models/DatabaseModels/CloudCostSetting";
 import OnCallDutyPolicy from "../../../../Models/DatabaseModels/OnCallDutyPolicy";
 import AlertService from "../../../../Server/Services/AlertService";
 import AlertSeverityService from "../../../../Server/Services/AlertSeverityService";
@@ -10,11 +12,13 @@ import AlertStateService from "../../../../Server/Services/AlertStateService";
 import AlertStateTimelineService from "../../../../Server/Services/AlertStateTimelineService";
 import CloudAccountService from "../../../../Server/Services/CloudAccountService";
 import CloudBudgetService from "../../../../Server/Services/CloudBudgetService";
+import CloudCostGroupService from "../../../../Server/Services/CloudCostGroupService";
 import CloudCostSettingService from "../../../../Server/Services/CloudCostSettingService";
 import CloudBudgetEvaluator, {
   CloudBudgetAlertState,
   CloudBudgetAnomalyDay,
   CloudBudgetDecision,
+  CloudBudgetProjectChanges,
   CloudBudgetSpend,
   formatCloudBudgetAlertDay,
   formatCloudBudgetAmount,
@@ -22,6 +26,19 @@ import CloudBudgetEvaluator, {
   getCloudBudgetOldestAnomalyDay,
   readCloudBudgetAlertState,
 } from "../../../../Server/Utils/CloudConnection/CloudBudgetEvaluator";
+import CloudBudgetFigures, {
+  CloudBudgetFiguresRead,
+} from "../../../../Server/Utils/CloudCost/CloudBudgetFigures";
+import CloudBudgetNotices from "../../../../Server/Utils/CloudCost/CloudBudgetNotices";
+import CloudBudgetSpendReader from "../../../../Server/Utils/CloudCost/CloudBudgetSpendReader";
+import CloudCostViewSync from "../../../../Server/Utils/CloudCost/CloudCostViewSync";
+import logger from "../../../../Server/Utils/Logger";
+import {
+  CloudBudgetPeriod,
+  CloudBudgetScope,
+  CloudBudgetUnusualDayUnit,
+  CloudBudgetWindowSpend,
+} from "../../../../Types/Cloud/CloudBudget";
 import {
   CloudAccountCostSummary,
   CloudCostAnomaly,
@@ -1316,5 +1333,560 @@ describe("a budget's check", () => {
       CloudBudgetEvaluator.evaluateBudgetById(BUDGET_ID),
     ).resolves.toBeUndefined();
     expect(updates).toHaveLength(0);
+  });
+});
+
+/*
+ * THE HOURLY RUN LEAVES A BUDGET NOTHING CHANGED FOR (#12271).
+ *
+ * A budget checked from the costs of every account or one reads ClickHouse
+ * each time it is checked, and the hourly run checked every budget every
+ * hour - while a project's costs are read twice a day, and such a budget's
+ * figures move only with them, the UTC day, the budget and its basis. The
+ * run now leaves a budget checked earlier today that none of those changed
+ * for since. A read of the costs and a save still check it at once.
+ */
+describe("the hourly run, with nothing changed since a budget's check (#12271)", () => {
+  const MINUTE_MS: number = 60 * 1000;
+  // Checked at 11:00 on 20 November; the run is at noon (NOW).
+  const CHECKED_AT: Date = new Date("2026-11-20T11:00:00.000Z");
+  const OTHER_PROJECT: ObjectID = new ObjectID(
+    "10000000-0000-4000-8000-0000000000a2",
+  );
+  const ACCOUNT_ID: ObjectID = new ObjectID(
+    "10000000-0000-4000-8000-0000000000b1",
+  );
+
+  function minutesBefore(minutes: number): Date {
+    return new Date(CHECKED_AT.getTime() - minutes * MINUTE_MS);
+  }
+
+  /*
+   * What a test changes in the budget. A column may be set to nothing, as a
+   * budget never checked, or never changed by a person, has it.
+   */
+  type BudgetOverrides = {
+    [K in keyof CloudBudget]?: CloudBudget[K] | undefined;
+  };
+
+  // A yearly budget for every account, checked from its costs at 11:00.
+  function checkedBudget(overrides: BudgetOverrides = {}): CloudBudget {
+    const value: CloudBudget = new CloudBudget();
+    value.id = ObjectID.generate();
+    value.projectId = PROJECT;
+    value.name = "Every account this year";
+    value.isEnabled = true;
+    value.scope = CloudBudgetScope.AllAccounts;
+    value.period = CloudBudgetPeriod.Year;
+    value.fiscalYearStartMonth = 1;
+    value.monthlyAmount = 120000;
+    value.currency = "USD";
+    value.alertThresholds = "80,100";
+    value.alertOnProjection = true;
+    value.lastCheckedAt = CHECKED_AT;
+    // Last changed by a person the day before.
+    value.lastModifiedAt = new Date("2026-11-19T09:00:00.000Z");
+    Object.assign(value, overrides);
+    return value;
+  }
+
+  // The project's costs read at six, its settings written in October.
+  const QUIET: CloudBudgetProjectChanges = {
+    costsReadAt: new Date("2026-11-20T06:00:00.000Z"),
+    costSettingsWrittenAt: new Date("2026-10-01T00:00:00.000Z"),
+  };
+
+  describe("which budget is left as its last check left it", () => {
+    test("a yearly budget for every account, checked an hour ago, its costs read at six and nothing changed since", () => {
+      expect(
+        CloudBudgetEvaluator.isLeftAsChecked({
+          budget: checkedBudget(),
+          now: NOW,
+          changes: QUIET,
+        }),
+      ).toBe(true);
+    });
+
+    test.each<[string, BudgetOverrides, CloudBudgetProjectChanges]>([
+      [
+        "a quarterly budget for one account",
+        {
+          scope: CloudBudgetScope.Account,
+          cloudAccountId: ACCOUNT_ID,
+          period: CloudBudgetPeriod.Quarter,
+        },
+        QUIET,
+      ],
+      [
+        "a monthly budget for every account with an unusual-day rule of its own",
+        {
+          period: CloudBudgetPeriod.Month,
+          unusualDayThreshold: 50,
+          unusualDayThresholdUnit: CloudBudgetUnusualDayUnit.Percent,
+        },
+        QUIET,
+      ],
+      [
+        "a budget on a basis of its own, in a project with no cost settings",
+        { costBasis: CloudCostBasis.Amortized },
+        { costsReadAt: QUIET.costsReadAt },
+      ],
+      [
+        "a project whose costs were never read",
+        {},
+        { costSettingsWrittenAt: QUIET.costSettingsWrittenAt },
+      ],
+      ["a budget no person ever changed", { lastModifiedAt: undefined }, QUIET],
+      [
+        "changed by a person 61 minutes before its check",
+        { lastModifiedAt: minutesBefore(61) },
+        QUIET,
+      ],
+      [
+        "a read of its costs that began 31 minutes before its check",
+        {},
+        { ...QUIET, costsReadAt: minutesBefore(31) },
+      ],
+      [
+        "its project's settings written 61 minutes before its check",
+        {},
+        { ...QUIET, costSettingsWrittenAt: minutesBefore(61) },
+      ],
+    ])(
+      "left: %s",
+      (
+        _name: string,
+        overrides: BudgetOverrides,
+        changes: CloudBudgetProjectChanges,
+      ) => {
+        expect(
+          CloudBudgetEvaluator.isLeftAsChecked({
+            budget: checkedBudget(overrides),
+            now: NOW,
+            changes,
+          }),
+        ).toBe(true);
+      },
+    );
+
+    test("checked: checked at 23:59, the run just after midnight", () => {
+      expect(
+        CloudBudgetEvaluator.isLeftAsChecked({
+          budget: checkedBudget({
+            lastCheckedAt: new Date("2026-11-20T23:59:00.000Z"),
+          }),
+          now: new Date("2026-11-21T00:01:00.000Z"),
+          changes: QUIET,
+        }),
+      ).toBe(false);
+    });
+
+    /*
+     * Each row names three things, as many as the test takes: a fourth
+     * parameter would be read by jest as a test's done callback.
+     */
+    test.each<[string, BudgetOverrides, CloudBudgetProjectChanges]>([
+      ["never checked", { lastCheckedAt: undefined }, QUIET],
+      [
+        "checked yesterday at 23:30: a new UTC day",
+        { lastCheckedAt: new Date("2026-11-19T23:30:00.000Z") },
+        { ...QUIET, costsReadAt: new Date("2026-11-19T06:00:00.000Z") },
+      ],
+      [
+        "checked after now, by a server whose clock is ahead",
+        { lastCheckedAt: new Date(NOW.getTime() + MINUTE_MS) },
+        QUIET,
+      ],
+      [
+        "changed by a person after its check",
+        { lastModifiedAt: new Date(CHECKED_AT.getTime() + 10 * MINUTE_MS) },
+        QUIET,
+      ],
+      [
+        "changed by a person 50 minutes before its check: a run that read it before the change may have checked it since",
+        { lastModifiedAt: minutesBefore(50) },
+        QUIET,
+      ],
+      [
+        "its project's costs read since its check",
+        {},
+        { ...QUIET, costsReadAt: new Date("2026-11-20T11:30:00.000Z") },
+      ],
+      [
+        "a read of its costs that began 20 minutes before its check: its rows may still have been landing",
+        {},
+        { ...QUIET, costsReadAt: minutesBefore(20) },
+      ],
+      [
+        "on its project's basis, whose settings were written 30 minutes before its check",
+        {},
+        { ...QUIET, costSettingsWrittenAt: minutesBefore(30) },
+      ],
+      [
+        "on its project's basis, in a project with no cost settings: they may have just been deleted",
+        {},
+        { costsReadAt: QUIET.costsReadAt },
+      ],
+      [
+        "a cost group's budget: its rules, line items and shared groups say nothing of when they changed",
+        {
+          scope: CloudBudgetScope.CostGroup,
+          cloudCostGroupId: ObjectID.generate(),
+        },
+        QUIET,
+      ],
+      [
+        "a filter's budget: the labels and owner teams it reads say nothing of when they changed",
+        { scope: CloudBudgetScope.Filter, filterRules: [] },
+        QUIET,
+      ],
+      [
+        "a monthly budget for every account: checked from its accounts' summaries, as every hour",
+        { period: CloudBudgetPeriod.Month },
+        QUIET,
+      ],
+    ])(
+      "checked: %s",
+      (
+        _name: string,
+        overrides: BudgetOverrides,
+        changes: CloudBudgetProjectChanges,
+      ) => {
+        expect(
+          CloudBudgetEvaluator.isLeftAsChecked({
+            budget: checkedBudget(overrides),
+            now: NOW,
+            changes,
+          }),
+        ).toBe(false);
+      },
+    );
+  });
+
+  describe("the run", () => {
+    let budgets: Array<CloudBudget>;
+    let updatedIds: Array<string>;
+    let figureReads: number;
+    let costsReadAt: Map<string, Date>;
+    let settings: Array<CloudCostSetting>;
+    let costsReadAtReads: Array<Array<string>>;
+    let settingsReads: number;
+
+    function setting(projectId: ObjectID, writtenAt: Date): CloudCostSetting {
+      const value: CloudCostSetting = new CloudCostSetting();
+      value.id = ObjectID.generate();
+      value.projectId = projectId;
+      value.createdAt = new Date("2026-01-01T00:00:00.000Z");
+      value.updatedAt = writtenAt;
+      return value;
+    }
+
+    function windowSpend(spent: number): CloudBudgetWindowSpend {
+      return {
+        spent,
+        projected: spent * 2,
+        monthSpent: spent / 10,
+        monthProjected: spent / 5,
+        dailyPace: 10,
+        latestDay: "2026-11-19",
+      };
+    }
+
+    function idsOf(list: Array<CloudBudget>): Array<string> {
+      return list.map((value: CloudBudget): string => {
+        return value.id!.toString();
+      });
+    }
+
+    beforeEach(() => {
+      budgets = [];
+      updatedIds = [];
+      figureReads = 0;
+      costsReadAt = new Map([
+        [PROJECT.toString(), QUIET.costsReadAt!],
+        [OTHER_PROJECT.toString(), QUIET.costsReadAt!],
+      ]);
+      settings = [
+        setting(PROJECT, QUIET.costSettingsWrittenAt!),
+        setting(OTHER_PROJECT, QUIET.costSettingsWrittenAt!),
+      ];
+      costsReadAtReads = [];
+      settingsReads = 0;
+
+      jest.spyOn(OneUptimeDate, "getCurrentDate").mockReturnValue(NOW);
+      jest.spyOn(logger, "error").mockImplementation(() => {
+        return undefined;
+      });
+      jest
+        .spyOn(CloudBudgetNotices, "resume")
+        .mockImplementation((async (): Promise<void> => {}) as never);
+      jest
+        .spyOn(CloudBudgetService, "findBy")
+        .mockImplementation(async (): Promise<Array<CloudBudget>> => {
+          return budgets;
+        });
+      jest
+        .spyOn(CloudCostViewSync, "readCostsReadAt")
+        .mockImplementation(
+          async (projectIds: Array<ObjectID>): Promise<Map<string, Date>> => {
+            costsReadAtReads.push(
+              projectIds.map((id: ObjectID): string => {
+                return id.toString();
+              }),
+            );
+            return costsReadAt;
+          },
+        );
+      jest
+        .spyOn(CloudCostSettingService, "findBy")
+        .mockImplementation(async (): Promise<Array<CloudCostSetting>> => {
+          settingsReads++;
+          return settings;
+        });
+      jest
+        .spyOn(CloudCostSettingService, "getCostBasisOfProject")
+        .mockResolvedValue(CloudCostBasis.Billed);
+      jest
+        .spyOn(CloudBudgetFigures, "read")
+        .mockImplementation(async (): Promise<CloudBudgetFiguresRead> => {
+          figureReads++;
+          return {
+            dailyTotals: new Map([["2026-11-19", 10]]),
+            pastMonths: new Map(),
+            month: { monthToDate: 190, projectedMonth: 300, dailyPace: 10 },
+            period: windowSpend(1900),
+            window: windowSpend(1900),
+            hasData: true,
+          };
+        });
+      jest
+        .spyOn(CloudBudgetSpendReader, "readDaysByService")
+        .mockResolvedValue(new Map());
+      jest
+        .spyOn(CloudAccountService, "findOneBy")
+        .mockImplementation(async (): Promise<CloudAccount> => {
+          const account: CloudAccount = new CloudAccount();
+          account.id = ACCOUNT_ID;
+          account.name = "web";
+          account.provider = "aws" as never;
+          account.accountId = "123456789012";
+          return account;
+        });
+      jest
+        .spyOn(CloudAccountService, "findBy")
+        .mockResolvedValue([] as Array<CloudAccount>);
+      jest
+        .spyOn(CloudCostGroupService, "findOneBy")
+        .mockImplementation(async (): Promise<CloudCostGroup> => {
+          const group: CloudCostGroup = new CloudCostGroup();
+          group.id = ObjectID.generate();
+          group.name = "Payments";
+          return group;
+        });
+      jest
+        .spyOn(CloudBudgetService, "updateOneById")
+        .mockImplementation(
+          async (input: { id: ObjectID }): Promise<number> => {
+            updatedIds.push(input.id.toString());
+            return 1;
+          },
+        );
+    });
+
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    test("reads no costs for a budget nothing changed for and writes nothing to it, and checks every other budget as before", async () => {
+      const left: Array<CloudBudget> = [
+        checkedBudget({ name: "Every account this year" }),
+        checkedBudget({
+          name: "Production this quarter",
+          scope: CloudBudgetScope.Account,
+          cloudAccountId: ACCOUNT_ID,
+          period: CloudBudgetPeriod.Quarter,
+          unusualDayThreshold: 500,
+        }),
+        checkedBudget({ projectId: OTHER_PROJECT, name: "Another project's" }),
+      ];
+      const checked: Array<CloudBudget> = [
+        checkedBudget({
+          name: "Payments this quarter",
+          scope: CloudBudgetScope.CostGroup,
+          cloudCostGroupId: ObjectID.generate(),
+          period: CloudBudgetPeriod.Quarter,
+        }),
+        checkedBudget({
+          name: "Edge compute",
+          scope: CloudBudgetScope.Filter,
+          filterRules: [],
+        }),
+        checkedBudget({ name: "Changed", lastModifiedAt: minutesBefore(20) }),
+        checkedBudget({ name: "Never checked", lastCheckedAt: undefined }),
+      ];
+      const fromSummaries: CloudBudget = checkedBudget({
+        name: "Every account this month",
+        period: CloudBudgetPeriod.Month,
+      });
+      budgets = [...left, ...checked, fromSummaries];
+
+      const reached: number = await CloudBudgetEvaluator.evaluateAll();
+
+      // Every budget is reached: those left as they are as well.
+      expect(reached).toBe(budgets.length);
+      expect(updatedIds).toEqual([
+        ...idsOf(checked),
+        ...idsOf([fromSummaries]),
+      ]);
+      // Only the budgets checked from their costs read them.
+      expect(figureReads).toBe(checked.length);
+    });
+
+    test("reads what changed once a run, for the projects with a budget it may leave", async () => {
+      budgets = [
+        checkedBudget(),
+        checkedBudget({ name: "Another" }),
+        checkedBudget({ projectId: OTHER_PROJECT }),
+        // Neither is one the run may leave: no read for their project.
+        checkedBudget({
+          projectId: new ObjectID("10000000-0000-4000-8000-0000000000a3"),
+          lastCheckedAt: undefined,
+        }),
+        checkedBudget({
+          projectId: new ObjectID("10000000-0000-4000-8000-0000000000a4"),
+          scope: CloudBudgetScope.Filter,
+          filterRules: [],
+        }),
+      ];
+
+      await CloudBudgetEvaluator.evaluateAll();
+
+      expect(costsReadAtReads).toEqual([
+        [PROJECT.toString(), OTHER_PROJECT.toString()],
+      ]);
+      expect(settingsReads).toBe(1);
+      expect(CloudCostSettingService.findBy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          select: {
+            projectId: true,
+            createdAt: true,
+            updatedAt: true,
+            lastModifiedAt: true,
+          },
+          props: { isRoot: true },
+        }),
+      );
+      expect(figureReads).toBe(2);
+    });
+
+    test("a run with no budget it may leave reads neither", async () => {
+      budgets = [
+        checkedBudget({ lastCheckedAt: undefined }),
+        checkedBudget({ period: CloudBudgetPeriod.Month }),
+      ];
+
+      await CloudBudgetEvaluator.evaluateAll();
+
+      expect(costsReadAtReads).toEqual([]);
+      expect(settingsReads).toBe(0);
+      expect(updatedIds).toEqual(idsOf(budgets));
+    });
+
+    test("when the projects' costs reads cannot be read, every budget is checked, as before", async () => {
+      budgets = [checkedBudget(), checkedBudget({ name: "Another" })];
+      jest
+        .spyOn(CloudCostViewSync, "readCostsReadAt")
+        .mockRejectedValue(new Error("database down"));
+
+      await CloudBudgetEvaluator.evaluateAll();
+
+      expect(updatedIds).toEqual(idsOf(budgets));
+      expect(figureReads).toBe(2);
+      expect(logger.error).toHaveBeenCalled();
+    });
+
+    test("when the projects' cost settings cannot be read, every budget is checked, as before", async () => {
+      budgets = [checkedBudget(), checkedBudget({ name: "Another" })];
+      jest
+        .spyOn(CloudCostSettingService, "findBy")
+        .mockRejectedValue(new Error("database down"));
+
+      await CloudBudgetEvaluator.evaluateAll();
+
+      expect(updatedIds).toEqual(idsOf(budgets));
+      expect(figureReads).toBe(2);
+    });
+
+    test.each<[string, () => void]>([
+      [
+        "a read of the project's costs since its check",
+        (): void => {
+          costsReadAt.set(
+            PROJECT.toString(),
+            new Date("2026-11-20T11:20:00.000Z"),
+          );
+        },
+      ],
+      [
+        "a new UTC day",
+        (): void => {
+          jest
+            .spyOn(OneUptimeDate, "getCurrentDate")
+            .mockReturnValue(new Date("2026-11-21T00:05:00.000Z"));
+        },
+      ],
+      [
+        "a change to the budget",
+        (): void => {
+          budgets[0]!.lastModifiedAt = new Date("2026-11-20T11:01:00.000Z");
+        },
+      ],
+      [
+        "its project's cost settings written",
+        (): void => {
+          settings = [setting(PROJECT, new Date("2026-11-20T11:30:00.000Z"))];
+        },
+      ],
+      [
+        "its project's cost settings deleted",
+        (): void => {
+          settings = [];
+        },
+      ],
+    ])(
+      "checks it again after %s",
+      async (_name: string, change: () => void) => {
+        budgets = [checkedBudget()];
+
+        await CloudBudgetEvaluator.evaluateAll();
+        expect(updatedIds).toEqual([]);
+
+        change();
+        await CloudBudgetEvaluator.evaluateAll();
+
+        expect(updatedIds).toEqual(idsOf(budgets));
+        expect(figureReads).toBe(1);
+      },
+    );
+
+    test("after a read of its project's costs, and after it is saved, a budget is checked whatever changed", async () => {
+      const unchanged: CloudBudget = checkedBudget();
+      budgets = [unchanged];
+      jest
+        .spyOn(CloudBudgetService, "findOneById")
+        .mockResolvedValue(unchanged);
+
+      await CloudBudgetEvaluator.evaluateProject(PROJECT);
+      await CloudBudgetEvaluator.evaluateBudgetById(unchanged.id!);
+
+      expect(updatedIds).toEqual([
+        unchanged.id!.toString(),
+        unchanged.id!.toString(),
+      ]);
+      expect(figureReads).toBe(2);
+      // Neither asks what changed.
+      expect(costsReadAtReads).toEqual([]);
+      expect(settingsReads).toBe(0);
+    });
   });
 });

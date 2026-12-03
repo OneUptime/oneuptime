@@ -136,8 +136,12 @@ const APIReferenceFeatureSet: FeatureSet = {
 
     const app: ExpressApplication = Express.getExpressApp();
 
-    // Serve static files for the API reference with a cache max age of 30 days
-    app.use("/reference", ExpressStatic(StaticPath, { maxAge: 2592000 }));
+    /*
+     * The API reference's fonts, images and favicon, kept 30 days. A number
+     * is milliseconds to serve-static: the 2592000 this said was 43 minutes
+     * (#12398).
+     */
+    app.use("/reference", ExpressStatic(StaticPath, { maxAge: "30d" }));
 
     /*
      * Root /reference — redirect to the best language's introduction page.

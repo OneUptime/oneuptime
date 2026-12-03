@@ -96,7 +96,10 @@ import TypeOrmPatchVersion from "./TypeOrmPatchVersion";
  * relation's list to the rows the filter matched, which only the join
  * gives - that sets nothing but the options the id page knows and selects
  * the records' primary key, so a list can be matched to its record. Every
- * other read is read as above.
+ * other read is read as above. So is a read of one record by its primary
+ * key that selects at most three lists (MOST_LISTS_JOINED_FOR_ONE_RECORD):
+ * the hottest read there is, a monitor's for each of its results, is one,
+ * and its one statement would otherwise be two or more.
  *
  * A read may also hand an adjuster (FindBuilderAdjuster): it is given every
  * builder the read makes from its options - the read's own, its id page's
@@ -149,6 +152,18 @@ export default class PagedFind {
       "relations",
       "loadEagerRelations",
     ]);
+
+  /*
+   * The most lists a read of one record by its primary key keeps joined
+   * (planToManyReadApart). Three lists are six joined tables, which
+   * Postgres still orders in full (join_collapse_limit is 8). The rows
+   * they make are one record's lists multiplied, not a page's. So one
+   * statement costs less than reading them apart: the record, then which
+   * lists have entries, then each list that has. A monitor's result reads
+   * its monitor so, with its three lists, which are empty for nearly
+   * every monitor (MonitorResultStatementsPostgres).
+   */
+  public static readonly MOST_LISTS_JOINED_FOR_ONE_RECORD: number = 3;
 
   /*
    * What repository.find(options) returns, through the query builder
@@ -457,6 +472,9 @@ export default class PagedFind {
    *
    *  - it selects fewer than two to-many relations: one such join already
    *    adds its rows up, there is nothing to multiply;
+   *  - it reads one record by its primary key, from the first row, with
+   *    at most MOST_LISTS_JOINED_FOR_ONE_RECORD to-many relations: one
+   *    statement costs less than the two or more it would be apart;
    *  - none of them can be read apart (canReadApart);
    *  - its filter or its order goes through a to-many relation: that join
    *    decides which records are on the page, and the rows a relation it
@@ -555,6 +573,15 @@ export default class PagedFind {
     }
 
     if (toManyRelations < 2 || readApart.length === 0) {
+      return null;
+    }
+
+    // One record by its primary key, with a few lists: one statement.
+    if (
+      toManyRelations <= PagedFind.MOST_LISTS_JOINED_FOR_ONE_RECORD &&
+      !options.skip &&
+      PagedFind.namesOneRecordByPrimaryKey(metadata, options)
+    ) {
       return null;
     }
 

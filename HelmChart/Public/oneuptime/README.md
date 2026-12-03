@@ -67,14 +67,16 @@ helm upgrade --install my-oneuptime oneuptime/oneuptime \
 
 | Profile | Target Footprint | What it turns on automatically |
 |---|---|---|
-| `small` | ~4-6 vCPU / 8-12 GiB RAM | Dedicated `worker` + `telemetryWriter`, Burstable resource requests/limits on every workload, auto-tuned PostgreSQL memory. |
-| `medium` | ~16+ vCPU / 32+ GiB RAM | HA replicas (`2` each), PodDisruptionBudgets, HPA (`minReplicas: 2`), PgBouncer with pool math divided across replicas, 2 GiB ClickHouse mark cache, Valkey I/O threads. |
+| `small` | ~4-6 vCPU / 8-12 GiB RAM | Dedicated `worker`, Burstable resource requests/limits on every workload, auto-tuned PostgreSQL memory. No `telemetryWriter`: one worker that does not autoscale keeps ClickHouse's inserts bounded already (set `telemetryWriter.enabled: true` to run it anyway). |
+| `medium` | ~16+ vCPU / 32+ GiB RAM | The `telemetryWriter` tier, which keeps ClickHouse's inserts at a fixed count as the workers autoscale, HA replicas (`2` each), PodDisruptionBudgets, HPA (`minReplicas: 2`), PgBouncer with pool math divided across replicas, 2 GiB ClickHouse mark cache, Valkey I/O threads. |
 | `large` | ~64+ vCPU / 128+ GiB RAM | Dedicated stateless `ingest` tier (`APP_ROLE=ingest`), `3-4` replicas per tier, `max_connections=1000`, 3x PgBouncer, 5 GiB ClickHouse mark cache, 1 TiB ClickHouse storage. |
 | `petabyte` | ~160+ vCPU / 512+ GiB RAM | `4-8` replicas per tier, 16 GiB app/worker pods with lifted `NODE_MAX_HEAP_MB`, 64 GiB Postgres/ClickHouse sizing, 10 GiB ClickHouse mark cache (pair with Altinity ClickHouse + S3 cold tiering + CloudNativePG HA). |
 
 Every explicit value in your `values.yaml` or `--set` flags always overrides the
 profile. Leave `scale` empty (`""`, the default) for the stock single-replica
-defaults.
+defaults: each service requests a little CPU and memory, and each Node.js
+service gets a memory limit (see
+[Resources](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#resources)).
 
 ## Documentation
 

@@ -55,7 +55,11 @@ import WelcomeChecklistService, {
   MAX_POLICIES_CHECKED_FOR_RESPONDERS,
   WelcomeChecklistCaller,
 } from "../../../Server/Services/WelcomeChecklistService";
+import AlertEpisodeOnCallRuleService from "../../../Server/Services/AlertEpisodeOnCallRuleService";
+import AlertGroupingRuleService from "../../../Server/Services/AlertGroupingRuleService";
 import AlertOnCallRuleService from "../../../Server/Services/AlertOnCallRuleService";
+import IncidentEpisodeOnCallRuleService from "../../../Server/Services/IncidentEpisodeOnCallRuleService";
+import IncidentGroupingRuleService from "../../../Server/Services/IncidentGroupingRuleService";
 import IncidentOnCallRuleService from "../../../Server/Services/IncidentOnCallRuleService";
 import MonitorService from "../../../Server/Services/MonitorService";
 import OnCallDutyPolicyService from "../../../Server/Services/OnCallDutyPolicyService";
@@ -134,6 +138,11 @@ let row: ProjectRow;
 let milestones: Array<ActivationMilestone>;
 let incidentRulePolicies: Array<Array<string>>;
 let alertRulePolicies: Array<Array<string>>;
+// The policies episodes are paged through: their on-call rules', and their grouping rules' (#12124).
+let alertEpisodeRulePolicies: Array<Array<string>>;
+let incidentEpisodeRulePolicies: Array<Array<string>>;
+let alertGroupingRulePolicies: Array<Array<string>>;
+let incidentGroupingRulePolicies: Array<Array<string>>;
 let reachableByPolicy: Record<string, number>;
 let finishedImports: number;
 let legacyCounts: {
@@ -332,6 +341,10 @@ beforeEach(() => {
   milestones = [];
   incidentRulePolicies = [];
   alertRulePolicies = [];
+  alertEpisodeRulePolicies = [];
+  incidentEpisodeRulePolicies = [];
+  alertGroupingRulePolicies = [];
+  incidentGroupingRulePolicies = [];
   reachableByPolicy = {};
   finishedImports = 0;
   legacyCounts = {
@@ -394,8 +407,9 @@ beforeEach(() => {
     return policies.map((ids: Array<string>) => {
       return {
         _id: ObjectID.generate(),
+        // As a read model hands them over: its id beside its _id.
         onCallDutyPolicies: ids.map((id: string) => {
-          return { _id: new ObjectID(id) };
+          return { _id: new ObjectID(id), id: new ObjectID(id) };
         }),
       } as unknown as JSONObject;
     });
@@ -410,6 +424,26 @@ beforeEach(() => {
     .spyOn(AlertOnCallRuleService, "findBy")
     .mockImplementation((async (): Promise<unknown> => {
       return rulesOf(alertRulePolicies);
+    }) as never);
+  jest
+    .spyOn(AlertEpisodeOnCallRuleService, "findBy")
+    .mockImplementation((async (): Promise<unknown> => {
+      return rulesOf(alertEpisodeRulePolicies);
+    }) as never);
+  jest
+    .spyOn(IncidentEpisodeOnCallRuleService, "findBy")
+    .mockImplementation((async (): Promise<unknown> => {
+      return rulesOf(incidentEpisodeRulePolicies);
+    }) as never);
+  jest
+    .spyOn(AlertGroupingRuleService, "findBy")
+    .mockImplementation((async (): Promise<unknown> => {
+      return rulesOf(alertGroupingRulePolicies);
+    }) as never);
+  jest
+    .spyOn(IncidentGroupingRuleService, "findBy")
+    .mockImplementation((async (): Promise<unknown> => {
+      return rulesOf(incidentGroupingRulePolicies);
     }) as never);
 
   readinessSpy = jest
@@ -685,6 +719,50 @@ describe("steps tick on outcomes", () => {
     expect(stepsOf(await WelcomeChecklistService.getAnswer(OWNER()))[1]).toBe(
       "on_call:done",
     );
+  });
+
+  /*
+   * #12124: a project whose alerts page only through the episodes a
+   * grouping rule opens tells somebody too - as Setup health counts it.
+   */
+  test("a policy only an alert episode on-call rule runs, with someone reachable, ticks it", async () => {
+    alertEpisodeRulePolicies = [[POLICY_A]];
+    reachableByPolicy = { [POLICY_A]: 1 };
+
+    expect(stepsOf(await WelcomeChecklistService.getAnswer(OWNER()))[1]).toBe(
+      "on_call:done",
+    );
+  });
+
+  test("so does one only an incident episode on-call rule runs", async () => {
+    incidentEpisodeRulePolicies = [[POLICY_B]];
+    reachableByPolicy = { [POLICY_B]: 1 };
+
+    expect(stepsOf(await WelcomeChecklistService.getAnswer(OWNER()))[1]).toBe(
+      "on_call:done",
+    );
+  });
+
+  test("and one only a grouping rule runs, for each episode it opens", async () => {
+    incidentGroupingRulePolicies = [[POLICY_B]];
+    alertGroupingRulePolicies = [[POLICY_A]];
+    reachableByPolicy = { [POLICY_B]: 0, [POLICY_A]: 1 };
+
+    expect(stepsOf(await WelcomeChecklistService.getAnswer(OWNER()))[1]).toBe(
+      "on_call:done",
+    );
+    // Both grouping rules' policies were read: the incidents' reaches nobody, the alerts' somebody.
+    expect(readinessSpy).toHaveBeenCalledTimes(2);
+  });
+
+  test("an episode's policy that reaches nobody does not tick it", async () => {
+    alertEpisodeRulePolicies = [[POLICY_A]];
+    reachableByPolicy = { [POLICY_A]: 0 };
+
+    expect(stepsOf(await WelcomeChecklistService.getAnswer(OWNER()))[1]).toBe(
+      "on_call:open",
+    );
+    expect(readinessSpy).toHaveBeenCalledTimes(1);
   });
 
   test("a page that reached someone ticks it without reading rules at all", async () => {

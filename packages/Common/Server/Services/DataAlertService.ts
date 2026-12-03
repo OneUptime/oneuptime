@@ -20,6 +20,9 @@ import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
  * deletes one.
  */
 export class Service extends ProjectReferencesService<DataAlert> {
+  // countBy rewrites the query as onBeforeFind does: list and count run at once.
+  public override supportsParallelListCount: boolean = true;
+
   public constructor() {
     super(DataAlert);
   }

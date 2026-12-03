@@ -11,7 +11,7 @@ En ping-monitor kontrollerar att en värd svarar på ping (ICMP-ekobegäranden) 
 
 ## Så fungerar det
 
-Vid varje kontroll skickar en sond fem ekobegäranden till värden. Om minst ett svar kommer tillbaka är värden online, och sonden registrerar den genomsnittliga tur och retur-tiden som svarstid, tillsammans med paketförlusten, jittret och det snabbaste och långsammaste svaret. Om inget svar kommer tillbaka försöker sonden igen, upp till det antal återförsök du tillåter. Sedan kör OneUptime resultatet genom monitorns kriterier.
+Vid varje kontroll skickar en sond fem ekobegäranden till värden, med en femtedels sekund mellan dem. Om minst ett svar kommer tillbaka är värden online, och sonden registrerar den genomsnittliga tur och retur-tiden som svarstid, tillsammans med paketförlusten, jittret och det snabbaste och långsammaste svaret. Om inget svar kommer tillbaka försöker sonden igen, upp till det antal återförsök du tillåter. Sedan kör OneUptime resultatet genom monitorns kriterier.
 
 ```mermaid title="En kontroll av en värd"
 flowchart TB
@@ -68,7 +68,7 @@ Behåll eller ändra **Sonder** och **Övervakningsintervall** (det börjar på 
 | Fält | Standard | Vad du anger |
 | --- | --- | --- |
 | **Värdnamn eller IP-adress** | Ingen | Värden som ska pingas, som `example.com`, `192.168.1.1` eller `2001:db8::1`. Ett värdnamn slås upp vid varje kontroll, så monitorn följer DNS-ändringar. |
-| **Begärandetimeout (sekunder)** (under **Fler fält**) | `60` | Hur länge det väntas på ett svar vid varje försök. Maxvärdet är 60 sekunder. |
+| **Begärandetimeout (sekunder)** (under **Fler fält**) | `5` | Hur länge det väntas på ett svar vid varje försök, efter dess sista ekobegäran. Maxvärdet är 60 sekunder. |
 | **Återförsök vid misslyckande** (under **Fler fält**) | Sondens standard, oftast `3` | Hur många gånger ett misslyckat försök görs om. Maxvärdet är 3. |
 
 **Återförsök vid misslyckande** räknar återförsök _efter_ det första försöket, så `0` kör kontrollen en gång och `2` upp till tre gånger. Lämnas fältet tomt används sondens standard: 3, om inte sondens `PROBE_MONITOR_RETRY_LIMIT` säger något annat. Varje fel görs om, tidsgränser inräknade, med en paus på en sekund mellan försöken. En lyckad kontroll vars svar tog längre än 10 sekunder kontrolleras också igen.

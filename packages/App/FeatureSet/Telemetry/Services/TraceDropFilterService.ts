@@ -16,7 +16,8 @@ import {
   DropFilterSignal,
   recordDroppedRecord,
 } from "../Utils/DropFilterDropRecorder";
-import InMemoryTTLCache from "Common/Server/Infrastructure/InMemoryTTLCache";
+import ConfiguredProjects from "../Utils/ConfiguredProjects";
+import PipelineCache from "../Utils/PipelineCache";
 
 export interface LoadedTraceDropFilter {
   filter: TraceDropFilter;
@@ -37,22 +38,42 @@ export interface LoadedTraceDropFilter {
 const CACHE_TTL_MS: number = 60 * 1000; // 60 seconds
 const MAX_CACHED_PROJECTS: number = 10_000;
 
-const dropFilterCache: InMemoryTTLCache<Array<LoadedTraceDropFilter>> =
-  new InMemoryTTLCache<Array<LoadedTraceDropFilter>>(MAX_CACHED_PROJECTS);
+/*
+ * A project's, kept a minute: loads that overlap share one read
+ * (PipelineCache). Only a project with an enabled row is read at all
+ * (ConfiguredProjects, #12281): any other has none. A read again that
+ * fails answers what the last one found (#12532).
+ */
+const dropFilterCache: PipelineCache<Array<LoadedTraceDropFilter>> =
+  new PipelineCache<Array<LoadedTraceDropFilter>>(
+    MAX_CACHED_PROJECTS,
+    CACHE_TTL_MS,
+    "trace drop filters",
+  );
+
+const configuredProjects: ConfiguredProjects = new ConfiguredProjects({
+  modelType: TraceDropFilter,
+  what: "trace drop filters",
+});
 
 export class TraceDropFilterService {
   public static async loadDropFilters(
     projectId: ObjectID,
   ): Promise<Array<LoadedTraceDropFilter>> {
-    const cacheKey: string = projectId.toString();
-    const cached: Array<LoadedTraceDropFilter> | undefined =
-      dropFilterCache.get(cacheKey);
-
-    // Empty arrays are truthy — zero-filter projects stay negatively cached.
-    if (cached) {
-      return cached;
+    if (!(await configuredProjects.mayHave(projectId))) {
+      // Its last read is not answered once it has some again (#12532).
+      dropFilterCache.forget(projectId.toString());
+      return [];
     }
 
+    return dropFilterCache.getOrLoad(projectId.toString(), () => {
+      return TraceDropFilterService.loadDropFiltersFromDatabase(projectId);
+    });
+  }
+
+  private static async loadDropFiltersFromDatabase(
+    projectId: ObjectID,
+  ): Promise<Array<LoadedTraceDropFilter>> {
     const service: DatabaseService<TraceDropFilter> =
       new DatabaseService<TraceDropFilter>(TraceDropFilter);
 
@@ -100,7 +121,6 @@ export class TraceDropFilterService {
       },
     );
 
-    dropFilterCache.set(cacheKey, loaded, CACHE_TTL_MS);
     return loaded;
   }
 

@@ -284,7 +284,11 @@ export default class UserMiddleware {
     }
   }
 
-  // A refusal from decodeSsoSignIn is logged the first time only.
+  /*
+   * A refusal from decodeSsoSignIn, logged the first time only, and at
+   * debug (#12175): an SSO sign-in that has expired or does not verify is
+   * the client's, and JSONWebToken has said why it refused it.
+   */
   private static logSsoSignInRefusal(
     req: ExpressRequest,
     error: unknown,
@@ -293,7 +297,7 @@ export default class UserMiddleware {
       return;
     }
 
-    logger.error(error, getLogAttributesFromRequest(req as OneUptimeRequest));
+    logger.debug(error, getLogAttributesFromRequest(req as OneUptimeRequest));
   }
 
   /*
@@ -586,7 +590,8 @@ export default class UserMiddleware {
           }
         }
       } catch (err) {
-        logger.error(err, getLogAttributesFromRequest(req as OneUptimeRequest));
+        // A header that is not JSON is the client's, and holds no SSO sign-in (#12175).
+        logger.debug(err, getLogAttributesFromRequest(req as OneUptimeRequest));
       }
     }
 
@@ -1198,11 +1203,20 @@ export default class UserMiddleware {
         return next();
       }
 
-      // if the token is invalid or expired, return 401 so clients can refresh the token.
-      logger.error(
-        requestSession.error,
-        getLogAttributesFromRequest(oneuptimeRequest),
-      );
+      /*
+       * A token that does not verify or has expired, or whose session has
+       * ended: a 401, so the client renews it. The answer is counted by
+       * route (ClientRefusalLog), and a token's refusal is not logged
+       * again here (#12175): JSONWebToken said why, once, at debug. A
+       * session that has ended is said here, at debug too.
+       */
+      if (requestSession.error instanceof NotAuthenticatedException) {
+        logger.debug(
+          requestSession.error,
+          getLogAttributesFromRequest(oneuptimeRequest),
+        );
+      }
+
       return Response.sendErrorResponse(
         req,
         res,

@@ -416,6 +416,12 @@ describe("EntryLoadFailure: an app that starts", () => {
     ],
     ["another module", "/dashboard/dist/Worker.js"],
     ["an entry of another name", "/dashboard/dist/Index.js.map"],
+    ["a chunk named for its content", "/dashboard/dist/chunk-VBWK6RSS.js"],
+    [
+      "an entry hashed in no build's alphabet",
+      "/dashboard/dist/Index-vbwk6rss.js",
+    ],
+    ["an entry outside the bundle", "/dashboard/Index-VBWK6RSS.js"],
   ])(
     "%s failing is not the app failing",
     async (_label: string, src: string) => {
@@ -461,6 +467,19 @@ describe("EntryLoadFailure: the entry does not load", () => {
 
     expect(Date.now() - reloadedAt).toBeLessThan(60 * 1000);
     expect(card(page)).toBeNull();
+  });
+
+  test("the entry a production build named for its content is the entry too (#12411)", async () => {
+    const entry: string = "/dashboard/dist/Index-VBWK6RSS.js";
+    const page: OpenedPage = open({ entry: entry });
+
+    page.failEntry();
+    await page.settle();
+
+    // It asks for the entry the page named, and reloads into the page that names the server's.
+    expect(page.requests.length).toBe(1);
+    expect(new URL(page.requests[0]!.url).pathname).toBe(entry);
+    expect(page.reloads()).toBe(1);
   });
 
   test("a query or a hash on the entry's address is still the entry", async () => {

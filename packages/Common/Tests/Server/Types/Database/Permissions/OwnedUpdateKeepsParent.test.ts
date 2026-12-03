@@ -20,6 +20,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import readOwnedRecordsAsLists from "../../../TestingUtils/OwnedRecordsAsLists";
 
 /*
  * AN UPDATE LIMITED TO OWNED RECORDS KEEPS A RECORD UNDER WHAT ITS EDITOR
@@ -124,6 +125,7 @@ beforeEach(() => {
       );
       return ownedBy(teamIds);
     }) as never);
+  readOwnedRecordsAsLists();
 });
 
 afterEach(() => {

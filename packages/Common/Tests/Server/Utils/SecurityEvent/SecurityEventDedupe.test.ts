@@ -479,6 +479,38 @@ describe("SecurityEventDedupe.buildReadStatement", () => {
     expect(values).toContain("Product");
   });
 
+  test("a read asked when each copy was stored selects its time too, to the millisecond; one not asked reads as before", () => {
+    const read: { ids: Array<string>; timeRanges: Array<StartAndEndTime> } = {
+      ids: ["a"],
+      timeRanges: [range(-HOUR_MS, -30 * MINUTE_MS)],
+    };
+    const asked: Statement = SecurityEventDedupe.buildReadStatement({
+      projectId: PROJECT_ID,
+      vendorName: "Vendor",
+      productName: "Product",
+      read,
+      withStoredAt: true,
+    });
+    const notAsked: Statement = SecurityEventDedupe.buildReadStatement({
+      projectId: PROJECT_ID,
+      vendorName: "Vendor",
+      productName: "Product",
+      read,
+    });
+
+    expect(asked.query).toMatch(
+      /^SELECT DISTINCT eventUid, toUnixTimestamp64Milli\(time\) AS storedAtMs FROM clusterAllReplicas\(/,
+    );
+    expect(notAsked.query).toMatch(
+      /^SELECT DISTINCT eventUid FROM clusterAllReplicas\(/,
+    );
+    // The rest of the read is the same, bound alike.
+    expect(
+      asked.query.replace(", toUnixTimestamp64Milli(time) AS storedAtMs", ""),
+    ).toBe(notAsked.query);
+    expect(asked.query_params).toEqual(notAsked.query_params);
+  });
+
   test("a read across everything names no time", () => {
     const statement: Statement = SecurityEventDedupe.buildReadStatement({
       projectId: PROJECT_ID,
@@ -623,6 +655,75 @@ describe("SecurityEventDedupe.findExistingEventUids", () => {
     expect(found.has("t-1197")).toBe(true);
     expect(found.has("t-1")).toBe(false);
     expect(found.size).toBe(121);
+  });
+
+  /*
+   * #12484: an id several records shared - every change of a risky user's
+   * risk was stored under the user's id - is held to each record's own
+   * time by the caller, which asks when each copy found was stored.
+   */
+  test("a caller that asks is told each time an id found was stored at; one that does not, only the ids", async () => {
+    answer = (statement: Statement): Array<JSONObject> => {
+      return [
+        { eventUid: "entra:risk:u1", storedAtMs: "1761818400000" },
+        // Another copy, stored at another time.
+        { eventUid: "entra:risk:u1", storedAtMs: "1761822000000" },
+        { eventUid: "entra:risk:u2", storedAtMs: 1761818400000 },
+        { eventUid: "entra:risk:u3" },
+        { eventUid: "entra:risk:u4", storedAtMs: "" },
+      ].filter((row: JSONObject): boolean => {
+        return idsOf(statement).includes(row["eventUid"] as string);
+      });
+    };
+
+    const storedAt: Map<string, Array<Date>> = new Map();
+    const found: Set<string> = await SecurityEventDedupe.findExistingEventUids({
+      projectId: PROJECT_ID,
+      vendorName: "Vendor",
+      productName: "Product",
+      ...SecurityEventDedupe.lookupOf(
+        [
+          event("entra:risk:u1", NOW),
+          event("entra:risk:u2", NOW),
+          event("entra:risk:u3", NOW),
+          event("entra:risk:u4", NOW),
+        ],
+        { now: NOW },
+      ),
+      storedAt,
+    });
+
+    expect(found).toEqual(
+      new Set([
+        "entra:risk:u1",
+        "entra:risk:u2",
+        "entra:risk:u3",
+        "entra:risk:u4",
+      ]),
+    );
+    expect(statements[0]!.query).toContain(
+      "toUnixTimestamp64Milli(time) AS storedAtMs",
+    );
+    expect(storedAt).toEqual(
+      new Map([
+        ["entra:risk:u1", [new Date(1761818400000), new Date(1761822000000)]],
+        ["entra:risk:u2", [new Date(1761818400000)]],
+      ]),
+    );
+
+    statements = [];
+
+    expect(
+      await SecurityEventDedupe.findExistingEventUids({
+        projectId: PROJECT_ID,
+        vendorName: "Vendor",
+        productName: "Product",
+        ...SecurityEventDedupe.lookupOf([event("entra:risk:u1", NOW)], {
+          now: NOW,
+        }),
+      }),
+    ).toEqual(new Set(["entra:risk:u1"]));
+    expect(statements[0]!.query).not.toContain("storedAtMs");
   });
 
   test("nothing to look up reads nothing", async () => {

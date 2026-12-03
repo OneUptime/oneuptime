@@ -1196,6 +1196,33 @@ describe("recordFailedScan", () => {
     );
     expect(writtenScan().dataStoreId).toBeUndefined();
     expect(storeUpdateSpy).not.toHaveBeenCalled();
+    // Nothing said how many requests it sent: nothing is kept (#12357).
+    expect(writtenScan().requestsMade).toBeUndefined();
+  });
+
+  test("a failed read keeps how many requests it sent the cloud before it failed, none included", async () => {
+    await DataSecurityFindingWriter.recordFailedScan({
+      projectId: PROJECT_ID,
+      cloudConnectionId: ObjectID.generate(),
+      kind: DataSecurityScanKind.Configuration,
+      startedAt: STARTED_AT,
+      errorMessage: "The read ran out of time.",
+      requestsMade: 4812,
+    });
+
+    expect(writtenScan().requestsMade).toBe(4812);
+
+    scanSpy.mockClear();
+    await DataSecurityFindingWriter.recordFailedScan({
+      projectId: PROJECT_ID,
+      cloudConnectionId: ObjectID.generate(),
+      kind: DataSecurityScanKind.Configuration,
+      startedAt: STARTED_AT,
+      errorMessage: "The connection's secret has expired.",
+      requestsMade: 0,
+    });
+
+    expect(writtenScan().requestsMade).toBe(0);
   });
 
   test("a failure to record it is logged, never thrown", async () => {

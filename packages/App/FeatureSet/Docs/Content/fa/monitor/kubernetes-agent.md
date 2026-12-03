@@ -213,15 +213,15 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 
 ## ترِیس‌های برنامه با eBPF
 
-چارت [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) را روی هر گره اجرا می‌کند. OBI برنامه‌های eBPF را در هسته Linux بارگذاری می‌کند و ترافیک شبکه هر پاد را زیر نظر می‌گیرد، پس می‌تواند فراخوانی‌های HTTP و HTTPS، gRPC، و SQL و Redis را بدون هیچ تغییری در برنامه‌هایتان بازسازی کند: نه SDK، نه sidecar. آن‌ها را به‌صورت ترِیس و متریک درخواست به OneUptime می‌فرستد.
+با `--set ebpf.enabled=true` (یا `--set profile=full`)، چارت [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) را روی هر گره اجرا می‌کند. OBI برنامه‌های eBPF را در هسته Linux بارگذاری می‌کند و ترافیک شبکه هر پاد را زیر نظر می‌گیرد، پس می‌تواند فراخوانی‌های HTTP و HTTPS، gRPC، و SQL و Redis را بدون هیچ تغییری در برنامه‌هایتان بازسازی کند: نه SDK، نه sidecar. آن‌ها را به‌صورت ترِیس و متریک درخواست به OneUptime می‌فرستد.
 
 سرویس‌های شما در یکی دو دقیقه زیر **محصولات ← ترِیس‌ها** و روی نقشه سرویس پدیدار می‌شوند، با `k8s.cluster.name` برابر نام خوشه، پس می‌توانید بر پایه خوشه فیلتر کنید.
 
-### چه وقت eBPF را خاموش کنید
+### روشن کردن eBPF
 
-eBPF به‌طور پیش‌فرض روشن است. در این حالت‌ها آن را با `--set ebpf.enabled=false` خاموش کنید:
+eBPF به‌طور پیش‌فرض خاموش است. آن را با `--set ebpf.enabled=true` روشن کنید، مگر در این حالت‌ها:
 
-- خوشه **GKE Autopilot** یا **EKS Fargate** است. پیش‌تنظیم‌های آن‌ها این کار را برایتان می‌کنند: این دو پادهای privileged را رد می‌کنند، و OBI برای بارگذاری برنامه‌هایش باید privileged باشد.
+- خوشه **GKE Autopilot** یا **EKS Fargate** است. پیش‌تنظیم‌های آن‌ها eBPF را خاموش نگه می‌دارند، هر چه `ebpf.enabled` بگوید: این دو پادهای privileged را رد می‌کنند، و OBI برای بارگذاری برنامه‌هایش باید privileged باشد.
 - گره‌ها هسته‌ای قدیمی‌تر از **Linux 5.8** بدون BTF اجرا می‌کنند. Debian 11، Ubuntu 20.10، Fedora 34، RHEL 9 و نسخه‌های بعدی مشکلی ندارند.
 - برنامه‌هایتان از پیش با یک SDK از OpenTelemetry ترِیس می‌فرستند، و نمی‌خواهید آن‌ها دو بار برسند.
 

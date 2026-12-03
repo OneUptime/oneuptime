@@ -7,6 +7,7 @@ process.env["PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE"] = "20";
 process.env["PROBE_ID"] = "11111111-2222-3333-4444-555555555555";
 
 import SyslogReceiver from "../../Services/SyslogReceiver";
+import sentBody from "../TestingUtils/SentBody";
 import {
   PROBE_INGEST_URL,
   PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE,
@@ -1058,8 +1059,9 @@ describe("forwarding", () => {
 
     expect(
       fetchSpy.mock.calls.map((call: Array<unknown>) => {
+        // A hundred messages are 8 KB and more: sent gzip-compressed.
         return (
-          (call[0] as Record<string, Record<string, unknown>>)["data"]![
+          sentBody((call[0] as Record<string, unknown>)["data"])[
             "syslogMessages"
           ] as Array<unknown>
         ).length;
@@ -1298,7 +1300,7 @@ describe("a forward OneUptime does not store", () => {
     expect(
       fetchSpy.mock.calls.map((call: Array<unknown>) => {
         return (
-          ((call[0] as FetchRequest).data as JSONObject)[
+          sentBody((call[0] as FetchRequest).data)[
             "syslogMessages"
           ] as Array<unknown>
         ).length;

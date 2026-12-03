@@ -546,7 +546,38 @@ describe("a team's or a label's budget", () => {
 
       expect({ type, found: at > 0 }).toEqual({ type, found: true });
 
-      return PROCESS_TELEMETRY.slice(at, next);
+      const block: string = PROCESS_TELEMETRY.slice(at, next);
+
+      /*
+       * A syslog or Fluent case hands its batch - staged, or carried in
+       * the job by an earlier release (#12279) - to process<Kind>Batch.
+       */
+      const handedTo: Array<string> = Array.from(
+        new Set(
+          Array.from(
+            block.matchAll(/await (process\w+Batch)\(/g),
+            (match: RegExpMatchArray): string => {
+              return match[1]!;
+            },
+          ),
+        ),
+      );
+
+      return [
+        block,
+        ...handedTo.map((name: string): string => {
+          const start: number = PROCESS_TELEMETRY.indexOf(
+            `async function ${name}(`,
+          );
+
+          expect({ name, found: start > 0 }).toEqual({ name, found: true });
+
+          return PROCESS_TELEMETRY.slice(
+            start,
+            PROCESS_TELEMETRY.indexOf("\n}\n", start),
+          );
+        }),
+      ].join("\n");
     };
 
     // The worker attributes the OTLP jobs, and Fluent's and syslog's (#10102).

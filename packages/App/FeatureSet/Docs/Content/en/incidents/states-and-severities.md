@@ -248,7 +248,7 @@ The incident's **State Timeline** page in the incident side menu is the audit tr
 Each change has two actions:
 
 - **View Cause** — opens a **Root Cause** modal rendering the markdown recorded with that state change.
-- **View Logs** — opens a modal explaining why the status changed, with an **Incident State Log** viewer.
+- **View Logs** — opens a modal explaining why the status changed, with an **Incident State Log** viewer. Once the change is more than 90 days old, the viewer shows only the summary of the check behind it, unless a self-hosted server keeps checks whole longer: see [Data Retention](/docs/telemetry/data-retention).
 
 **Timeline** and **Table**, in the card's header, switch between the timeline and the table the page used to be: a row per change with **Starts At**, **Ends At** and **Duration**, filters, saved views and bulk actions. Your choice is kept in your browser, for every status timeline. Alerts, episodes and maintenance events draw their state timelines the same way. A monitor's and a network site's **Status Timeline** open on the past month instead, picked as any other time range is, with the period before and after it a click away.
 

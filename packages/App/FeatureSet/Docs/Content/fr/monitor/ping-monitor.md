@@ -11,7 +11,7 @@ Un moniteur ping vérifie qu'un hôte répond au ping (requêtes d'écho ICMP), 
 
 ## Fonctionnement
 
-À chaque vérification, une sonde envoie cinq requêtes d'écho à l'hôte. Si au moins une réponse revient, l'hôte est en ligne, et la sonde enregistre le temps aller-retour moyen comme temps de réponse, avec la perte de paquets, la gigue et les réponses la plus rapide et la plus lente. Si aucune réponse ne revient, la sonde réessaie, jusqu'au nombre de nouvelles tentatives que vous autorisez. OneUptime passe ensuite le résultat dans les critères du moniteur.
+À chaque vérification, une sonde envoie cinq requêtes d'écho à l'hôte, à un cinquième de seconde d'intervalle. Si au moins une réponse revient, l'hôte est en ligne, et la sonde enregistre le temps aller-retour moyen comme temps de réponse, avec la perte de paquets, la gigue et les réponses la plus rapide et la plus lente. Si aucune réponse ne revient, la sonde réessaie, jusqu'au nombre de nouvelles tentatives que vous autorisez. OneUptime passe ensuite le résultat dans les critères du moniteur.
 
 ```mermaid title="Une vérification d'un hôte"
 flowchart TB
@@ -68,7 +68,7 @@ Gardez ou changez les **Sondes** et l'**Intervalle de surveillance** (il commenc
 | Champ | Par défaut | Ce qu'il faut saisir |
 | --- | --- | --- |
 | **Nom d'hôte ou adresse IP** | Aucun | L'hôte à pinger, comme `example.com`, `192.168.1.1` ou `2001:db8::1`. Un nom d'hôte est résolu à chaque vérification, donc le moniteur suit les changements DNS. |
-| **Délai d'expiration de la requête (secondes)** (sous **Plus de champs**) | `60` | Combien de temps attendre une réponse à chaque tentative. Le maximum est de 60 secondes. |
+| **Délai d'expiration de la requête (secondes)** (sous **Plus de champs**) | `5` | Combien de temps attendre une réponse à chaque tentative, après sa dernière requête d'écho. Le maximum est de 60 secondes. |
 | **Tentatives en cas d'échec** (sous **Plus de champs**) | Valeur par défaut de la sonde, généralement `3` | Combien de fois retenter une tentative échouée. Le maximum est 3. |
 
 **Tentatives en cas d'échec** compte les nouvelles tentatives _après_ la première, donc `0` exécute la vérification une fois et `2` jusqu'à trois fois. Laissé vide, il utilise la valeur par défaut de la sonde : 3, sauf si `PROBE_MONITOR_RETRY_LIMIT` de la sonde indique autre chose. Chaque échec est retenté, expirations comprises, avec une pause d'une seconde entre les tentatives. Une vérification réussie dont les réponses ont pris plus de 10 secondes est aussi vérifiée à nouveau.

@@ -213,15 +213,15 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 
 ## eBPF로 수집하는 애플리케이션 트레이스
 
-차트는 모든 노드에서 [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/)를 실행합니다. OBI는 eBPF 프로그램을 Linux 커널에 로드하고 각 파드의 네트워크 트래픽을 지켜보므로, 앱을 전혀 바꾸지 않고도(SDK도 사이드카도 없이) HTTP와 HTTPS, gRPC, SQL과 Redis 호출을 재구성할 수 있습니다. 이를 트레이스와 요청 메트릭으로 OneUptime에 보냅니다.
+`--set ebpf.enabled=true`(또는 `--set profile=full`)이면 차트는 모든 노드에서 [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/)를 실행합니다. OBI는 eBPF 프로그램을 Linux 커널에 로드하고 각 파드의 네트워크 트래픽을 지켜보므로, 앱을 전혀 바꾸지 않고도(SDK도 사이드카도 없이) HTTP와 HTTPS, gRPC, SQL과 Redis 호출을 재구성할 수 있습니다. 이를 트레이스와 요청 메트릭으로 OneUptime에 보냅니다.
 
 1~2분 안에 서비스가 **제품 → 트레이스** 와 서비스 맵에 나타나며, `k8s.cluster.name` 이 클러스터 이름으로 설정되어 클러스터별로 필터링할 수 있습니다.
 
-### eBPF를 꺼야 할 때
+### eBPF 켜기
 
-eBPF는 기본적으로 켜져 있습니다. 다음 경우에는 `--set ebpf.enabled=false` 로 끄세요.
+eBPF는 기본적으로 꺼져 있습니다. 다음 경우를 제외하고 `--set ebpf.enabled=true` 로 켜세요.
 
-- 클러스터가 **GKE Autopilot** 또는 **EKS Fargate** 인 경우. 이는 각 프리셋이 대신 해 줍니다. 이들은 특권 파드를 거부하는데, OBI는 프로그램을 로드하려면 특권이 필요합니다.
+- 클러스터가 **GKE Autopilot** 또는 **EKS Fargate** 인 경우. 각 프리셋은 `ebpf.enabled` 값과 관계없이 eBPF를 꺼 둡니다. 이들은 특권 파드를 거부하는데, OBI는 프로그램을 로드하려면 특권이 필요합니다.
 - 노드가 BTF 없이 **Linux 5.8** 보다 오래된 커널을 실행하는 경우. Debian 11, Ubuntu 20.10, Fedora 34, RHEL 9 이상은 괜찮습니다.
 - 앱이 이미 OpenTelemetry SDK로 트레이스를 보내고 있어 중복을 원하지 않는 경우.
 

@@ -362,8 +362,9 @@ describe("every route is actually mounted", () => {
         element: "<DatabaseRoutes {...commonPageProps} />",
       },
     ]);
+    // Loaded lazily, with its words in the reader's language (#12408).
     expect(dense(readSource("App.tsx"))).toContain(
-      'lazy(()=>{returnimport("./Routes/DatabaseRoutes");})',
+      'lazy(()=>{returnwithLocaleArea("./Routes/DatabaseRoutes",()=>{returnimport("./Routes/DatabaseRoutes");});})',
     );
   });
 });

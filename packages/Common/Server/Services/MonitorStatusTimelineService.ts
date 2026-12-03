@@ -14,6 +14,7 @@ import logger, { LogAttributes } from "../Utils/Logger";
 import ProjectScopedReferenceValidator from "../Utils/Database/ProjectScopedReferenceValidator";
 import RelationIdUtil from "../Utils/Database/RelationIdUtil";
 import ProjectReferencesService from "./ProjectReferencesService";
+import { WorkflowEventOfRow } from "./DatabaseService";
 import MonitorService from "./MonitorService";
 import NetworkSiteService from "./NetworkSiteService";
 import UserService from "./UserService";
@@ -2099,10 +2100,13 @@ export class Service extends ProjectReferencesService<MonitorStatusTimeline> {
      * of that has completed by this point.
      *
      * The network-site bridge goes first: it stamps the devices bound to this
-     * monitor and recomputes their site rollups (which can open alerts and post
-     * their own workspace notifications), and a device stamp must not wait on
-     * the feed item's Slack/Teams round trip below. It is deliberately NOT run
-     * from onCreateSuccess, which executes under the lock - see bridgeIfCurrent.
+     * monitor and marks their sites' rollups due, and a device stamp must not
+     * wait on the feed item's Slack/Teams round trip below. The project's
+     * rollup job rolls the sites up, which can open alerts and post their own
+     * workspace notifications, once for a burst of status changes
+     * (NetworkSiteRollupQueue); without Valkey the bridge rolls them up itself.
+     * It is deliberately NOT run from onCreateSuccess, which executes under
+     * the lock - see bridgeIfCurrent.
      */
     await this.bridgeIfCurrent(
       createdItem,
@@ -2463,6 +2467,7 @@ export class Service extends ProjectReferencesService<MonitorStatusTimeline> {
     projectId: ObjectID,
     triggerType: DatabaseTriggerType,
     miscData?: JSONObject | undefined,
+    options?: Partial<WorkflowEventOfRow> | undefined,
   ): Promise<void> {
     if (
       triggerType === "on-create" &&
@@ -2471,7 +2476,13 @@ export class Service extends ProjectReferencesService<MonitorStatusTimeline> {
       return;
     }
 
-    return await super.onTriggerWorkflow(id, projectId, triggerType, miscData);
+    return await super.onTriggerWorkflow(
+      id,
+      projectId,
+      triggerType,
+      miscData,
+      options,
+    );
   }
 
   @CaptureSpan()
@@ -3145,7 +3156,8 @@ export class Service extends ProjectReferencesService<MonitorStatusTimeline> {
   /*
    * Stamps the NetworkDevices that this monitor reports on (a Network Device
    * monitor's step devices, and any device bound through its monitorId) and
-   * refreshes their sites' rollups, via NetworkSiteService.
+   * marks their sites' rollups due for the project's rollup job (without
+   * Valkey, rolls them up), via NetworkSiteService.
    *
    * Resilient by contract: onMonitorStatusChanged catches internally and never
    * throws, and this wraps it once more, because it is called from create()

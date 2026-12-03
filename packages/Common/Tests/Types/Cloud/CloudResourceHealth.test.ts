@@ -59,6 +59,7 @@ import {
   getCloudHeadlineReadingKeys,
   getCloudHeadlineReadingOf,
   getCloudHeadlineReadings,
+  getCloudHealthPropertyPaths,
   getCloudHealthSeverity,
   getCloudReadingKey,
   getCloudReadingKeysForType,
@@ -624,6 +625,33 @@ describe("CloudResourceHealth", () => {
       expect(unknown.severity).toBe(null);
       // It was read, so the database counts as checked.
       expect(unknown.state).toBe("healthy");
+    });
+
+    test("only a database's rules read an inventory property, and say which: a read loads no other type's properties (#12356)", () => {
+      const reading: Set<string> = new Set<string>();
+
+      for (const entry of CLOUD_HEALTH_RULES) {
+        for (const type of entry.types) {
+          if (getCloudHealthPropertyPaths(entry.provider, type).length > 0) {
+            reading.add(`${entry.provider}|${type}`);
+          }
+        }
+      }
+
+      expect(Array.from(reading)).toEqual([`${CloudProvider.AWS}|${RDS}`]);
+      expect(getCloudHealthPropertyPaths(CloudProvider.AWS, RDS)).toEqual([
+        "AllocatedStorage",
+      ]);
+      // Its type and provider as any lookup reads them, case aside.
+      expect(getCloudHealthPropertyPaths("AWS", RDS.toLowerCase())).toEqual([
+        "AllocatedStorage",
+      ]);
+      expect(
+        getCloudHealthPropertyPaths(CloudProvider.AWS, "AWS::EC2::Instance"),
+      ).toEqual([]);
+      expect(
+        getCloudHealthPropertyPaths(CloudProvider.AWS, "AWS::S3::Bucket"),
+      ).toEqual([]);
     });
 
     test("a function's failed invocations and its throttling", () => {

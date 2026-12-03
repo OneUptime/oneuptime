@@ -19,6 +19,7 @@ import SpanUtil from "../Utils/Telemetry/SpanUtil";
 import TelemetryUsageIngestTracker, {
   TelemetryUsageRowSummary,
 } from "../Utils/TelemetryUsage/TelemetryUsageIngestTracker";
+import SecurityDataArrivals from "../Utils/SecurityEvent/SecurityDataArrivals";
 import { EventLoopBudget } from "../Utils/EventLoop";
 import {
   DatabaseTriggerType,
@@ -65,6 +66,12 @@ import StreamUtil from "../Utils/Stream";
 import JsonEachRowBody, {
   JsonEachRowLines,
 } from "../Utils/AnalyticsDatabase/JsonEachRowBody";
+import JsonCompactEachRowBody, {
+  JSON_COMPACT_EACH_ROW_INSERT_SETTINGS,
+  JSON_COMPACT_EACH_ROW_WITH_NAMES,
+  JsonCompactEachRowLines,
+  isJsonCompactInsertEnabled,
+} from "../Utils/AnalyticsDatabase/JsonCompactEachRowBody";
 import BaseService from "./BaseService";
 import {
   ClickHouseSettings,
@@ -236,6 +243,12 @@ export interface InsertJsonRowsOptions {
   dedupToken?: string | undefined;
   /** Extra per-insert ClickHouse settings, merged last. */
   clickhouseSettings?: ClickHouseSettings | undefined;
+}
+
+// An insert's body, in pieces, and the format ClickHouse is to read it as.
+interface InsertBody {
+  format: string;
+  chunks: Array<Buffer>;
 }
 
 /*
@@ -426,26 +439,104 @@ export default class AnalyticsDatabaseService<
     }
 
     /*
-     * What client.insert({ table, values: rows, format: "JSONEachRow" })
-     * sends - the statement, the settings, the same body bytes - but with
-     * the body written in pieces rather than as one string of every row
-     * (JsonEachRowBody). Rows that cannot be written throw before a request
-     * is made, as they did in the client's encoder.
+     * The rows as JSONCompactEachRowWithNames: the columns named once, on
+     * the body's first line, and each row an array of its values. That is a
+     * quarter to a half fewer bytes to write, gzip and parse, and ClickHouse
+     * stores the same rows (#12225, JsonCompactEachRowBody). Rows that
+     * cannot go that way, and every insert while
+     * CLICKHOUSE_INSERT_JSON_COMPACT=false, go as JSONEachRow, as before:
+     * what client.insert({ table, values: rows, format: "JSONEachRow" })
+     * sends. Either way the body is written in pieces rather than as one
+     * string of every row, and a row that cannot be written throws before
+     * a request is made, as it did in the client's encoder.
      */
-    await this.insertJsonEachRow(
+    await this.insertBody(
       rows.length,
-      (): Array<Buffer> => {
-        return JsonEachRowBody.encode(rows);
+      (): InsertBody => {
+        const compact: Array<Buffer> | null = isJsonCompactInsertEnabled()
+          ? JsonCompactEachRowBody.encode(rows, (column: string): boolean => {
+              return this.isNullSameAsLeftOut(column);
+            })
+          : null;
+
+        if (compact) {
+          return { format: JSON_COMPACT_EACH_ROW_WITH_NAMES, chunks: compact };
+        }
+
+        return { format: "JSONEachRow", chunks: JsonEachRowBody.encode(rows) };
       },
       options,
+    );
+
+    // Stored: the security pipeline's crons line their projects up (#12148).
+    SecurityDataArrivals.recordRows(this.model.tableName, rows);
+  }
+
+  /*
+   * Whether a row may write null in `column` where it has no value, in an
+   * insert that names its columns once (StatementGenerator
+   * .isNullSameAsLeftOut). Only the model's own columns count: a key the
+   * model does not declare could be a column the table has, with a DEFAULT.
+   */
+  private nullSameAsLeftOutColumns: Set<string> | null = null;
+
+  private isNullSameAsLeftOut(column: string): boolean {
+    if (!this.nullSameAsLeftOutColumns) {
+      const columns: Set<string> = new Set();
+
+      for (const tableColumn of this.model.tableColumns) {
+        if (StatementGenerator.isNullSameAsLeftOut(tableColumn)) {
+          columns.add(tableColumn.key);
+        }
+      }
+
+      this.nullSameAsLeftOutColumns = columns;
+    }
+
+    return this.nullSameAsLeftOutColumns.has(column);
+  }
+
+  // Every column of the model, in the model's order.
+  private modelColumnKeys: Array<string> | null = null;
+
+  /*
+   * The rows as a worker posts them to the telemetry-writer tier, with their
+   * columns named once (#12225). The names line lists every column of the
+   * model, in the model's order, whichever keys the rows write. So the
+   * batches of every worker on this release get the same line, and the
+   * writer inserts them together. Returns null when the rows go as
+   * JSONEachRow lines: a row writes a key the model does not declare, or
+   * CLICKHOUSE_INSERT_JSON_COMPACT=false.
+   */
+  public encodeJsonCompactLines(
+    rows: ReadonlyArray<JSONObject>,
+  ): JsonCompactEachRowLines | null {
+    if (!isJsonCompactInsertEnabled()) {
+      return null;
+    }
+
+    if (!this.modelColumnKeys) {
+      this.modelColumnKeys = this.model.tableColumns.map(
+        (column: AnalyticsTableColumn): string => {
+          return column.key;
+        },
+      );
+    }
+
+    return JsonCompactEachRowBody.encodeUnderNames(
+      rows,
+      this.modelColumnKeys,
+      (column: string): boolean => {
+        return this.isNullSameAsLeftOut(column);
+      },
     );
   }
 
   /*
    * Rows already written as JSONEachRow lines - a worker's, posted to the
-   * telemetry-writer tier as NDJSON (#12220) - inserted as they are: the same
-   * request insertJsonRows sends for the rows they were written from, with no
-   * row parsed or written again.
+   * telemetry-writer tier as NDJSON (#12220) - inserted as they are: the
+   * request insertJsonRows sends for the rows they were written from as
+   * JSONEachRow, with no row parsed or written again.
    */
   @CaptureSpan()
   public async insertJsonEachRowLines(
@@ -456,18 +547,46 @@ export default class AnalyticsDatabaseService<
       return;
     }
 
-    await this.insertJsonEachRow(
+    await this.insertBody(
       lines.rowCount,
-      (): Array<Buffer> => {
-        return lines.chunks;
+      (): InsertBody => {
+        return { format: "JSONEachRow", chunks: lines.chunks };
       },
       options,
     );
   }
 
-  private async insertJsonEachRow(
+  /*
+   * Rows already written as JSONCompactEachRowWithNames lines, inserted as
+   * they are, under the names line they came with (#12225). These are the
+   * rows of workers' compact posts to the telemetry-writer tier. No row is
+   * parsed or written again, and ClickHouse reads them with the settings
+   * insertJsonRows sends for its own compact inserts.
+   */
+  @CaptureSpan()
+  public async insertJsonCompactLines(
+    lines: JsonCompactEachRowLines,
+    options?: InsertJsonRowsOptions,
+  ): Promise<void> {
+    if (!lines || lines.rowCount === 0) {
+      return;
+    }
+
+    await this.insertBody(
+      lines.rowCount,
+      (): InsertBody => {
+        return {
+          format: JSON_COMPACT_EACH_ROW_WITH_NAMES,
+          chunks: [lines.names, ...lines.chunks],
+        };
+      },
+      options,
+    );
+  }
+
+  private async insertBody(
     rowCount: number,
-    getBody: () => Array<Buffer>,
+    getBody: () => InsertBody,
     options?: InsertJsonRowsOptions,
   ): Promise<void> {
     const client: ClickhouseClient = this.getIngestClient();
@@ -488,9 +607,9 @@ export default class AnalyticsDatabaseService<
     });
 
     try {
-      const body: Array<Buffer> = getBody();
+      const body: InsertBody = getBody();
       let encodedBytes: number = 0;
-      for (const chunk of body) {
+      for (const chunk of body.chunks) {
         encodedBytes += chunk.byteLength;
       }
 
@@ -501,9 +620,15 @@ export default class AnalyticsDatabaseService<
       });
 
       const result: ExecResult<Stream> = (await client.exec({
-        query: `INSERT INTO ${tableName} FORMAT JSONEachRow`,
-        values: JsonEachRowBody.toStream(body),
-        clickhouse_settings: clickhouseSettings,
+        query: `INSERT INTO ${tableName} FORMAT ${body.format}`,
+        values: JsonEachRowBody.toStream(body.chunks),
+        clickhouse_settings:
+          body.format === JSON_COMPACT_EACH_ROW_WITH_NAMES
+            ? {
+                ...clickhouseSettings,
+                ...JSON_COMPACT_EACH_ROW_INSERT_SETTINGS,
+              }
+            : clickhouseSettings,
       })) as ExecResult<Stream>;
 
       // Read to its end, so the connection goes back to the pool.
@@ -1503,6 +1628,118 @@ export default class AnalyticsDatabaseService<
     }
 
     return days;
+  }
+
+  /**
+   * Which of `projectIds` have at least one row in this table in a window,
+   * as their ids in lower case. The daily usage report asks it which of a
+   * page of projects have telemetry it has yet to stage, so that a project
+   * with none is not visited at all (MeteredReportVisits, #12340).
+   *
+   * One read for all of the projects: the project ids of the granules the
+   * primary key keeps for them in the window, every granule read once
+   * however many of the projects it holds. Cheap for projects with little
+   * or no telemetry, and the report hands it only those with no usage
+   * staged in the window. A project with telemetry every day has its usage
+   * staged, and is never read here: for one with a lot of it, this read
+   * would cost what staging its whole window costs.
+   */
+  @CaptureSpan()
+  public async getProjectIdsWithRows(data: {
+    projectIds: Array<ObjectID>;
+    timestampColumnName: keyof TBaseModel | string;
+    startDate: Date;
+    endDate: Date;
+    // Rows never billed, left out as getDaysWithRows leaves them out.
+    excludeNames?: Array<string> | undefined;
+  }): Promise<Set<string>> {
+    const timestampColumnName: string = data.timestampColumnName.toString();
+
+    if (!this.model.getTableColumn(timestampColumnName)) {
+      throw new BadDataException(
+        `${this.model.tableName} has no column ${timestampColumnName} to tell when a row was written, so which projects have rows cannot be read by it.`,
+      );
+    }
+
+    const excludeNames: Array<string> = data.excludeNames || [];
+
+    // Same refusal, for the same reason, as getDaysWithRows.
+    if (
+      excludeNames.length > 0 &&
+      !this.model.getTableColumn("name")?.required
+    ) {
+      throw new BadDataException(
+        `${this.model.tableName} has no required name column, so rows cannot be left out by their names.`,
+      );
+    }
+
+    const projectIds: Array<string> = Array.from(
+      new Set(
+        data.projectIds.map((projectId: ObjectID): string => {
+          return projectId.toString().toLowerCase();
+        }),
+      ),
+    );
+
+    if (projectIds.length === 0) {
+      return new Set<string>();
+    }
+
+    if (!this.database) {
+      this.useDefaultDatabase();
+    }
+    const databaseName: string =
+      this.database!.getDatasourceOptions().database!;
+
+    const statement: Statement = SQL`SELECT DISTINCT projectId AS projectId FROM ${databaseName}.${this.model.tableName} WHERE projectId IN ${{
+      type: TableColumnType.ArrayText,
+      value: projectIds,
+    }} AND ${timestampColumnName} >= ${{
+      type: TableColumnType.DateTime64,
+      value: data.startDate,
+    }} AND ${timestampColumnName} <= ${{
+      type: TableColumnType.DateTime64,
+      value: data.endDate,
+    }}`;
+
+    if (excludeNames.length > 0) {
+      statement.append(
+        SQL` AND name NOT IN ${{
+          type: TableColumnType.ArrayText,
+          value: excludeNames,
+        }}`,
+      );
+    }
+
+    /*
+     * No timeout_overflow_mode='break', as on getDaysWithRows: a partial
+     * answer would pass over a project with usage still to bill.
+     */
+    statement.append(getQuerySettings({ maxExecutionTimeInSeconds: 120 }));
+
+    const dbResult: ResultSet<"JSON"> = await this.executeQuery(statement);
+    const responseJSON: ResponseJSON<JSONObject> =
+      await dbResult.json<JSONObject>();
+    const items: Array<JSONObject> = responseJSON.data ? responseJSON.data : [];
+
+    const asked: Set<string> = new Set(projectIds);
+    const found: Set<string> = new Set<string>();
+
+    for (const item of items) {
+      const projectId: unknown = item["projectId"];
+
+      if (typeof projectId !== "string") {
+        continue;
+      }
+
+      const lowerCased: string = projectId.toLowerCase();
+
+      if (asked.has(lowerCased)) {
+        found.add(lowerCased);
+      }
+    }
+
+    return found;
   }
 
   /*
@@ -3955,6 +4192,19 @@ export default class AnalyticsDatabaseService<
       );
 
       await this.execute(insertStatement);
+
+      // Stored: the security pipeline's crons line their projects up (#12148).
+      const tenantColumn: string | undefined =
+        this.getModel().getTenantColumn()?.key;
+
+      if (tenantColumn && SecurityDataArrivals.isStamped(this.model.tableName)) {
+        SecurityDataArrivals.recordProjects(
+          this.model.tableName,
+          items.map((item: TBaseModel): string | undefined => {
+            return item?.getColumnValue<ObjectID>(tenantColumn)?.toString();
+          }),
+        );
+      }
 
       logger.debug(`${this.model.tableName} Create Statement executed`, {
         tableName: this.model.tableName,

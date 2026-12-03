@@ -42,6 +42,7 @@ const {
   RATE_TYPED_AS_COUNTER,
 } = require("./Fixtures/XcpNg/XenOrchestraScrape");
 const { entryForAgentDirectory } = require("./Utils/InstallScriptsCatalog");
+const { agentKindVersion } = require("./Utils/AgentKindVersion");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const AGENT_DIR = "agents/XcpNgAgent";
@@ -315,7 +316,7 @@ describe("agents/XcpNgAgent/otel-collector-config.yaml", () => {
         { key: "pool_name", action: "delete" },
         {
           key: "oneuptime.agent.version",
-          value: composePin(),
+          value: agentKindVersion("XCP_NG_AGENT_VERSION"),
           action: "upsert",
         },
         { key: "service.name", action: "delete" },
@@ -324,7 +325,7 @@ describe("agents/XcpNgAgent/otel-collector-config.yaml", () => {
     });
     // Quoted, so YAML keeps it the version string the page compares.
     expect(configText()).toContain(
-      `      - key: oneuptime.agent.version\n        value: "${composePin()}"\n        action: upsert\n`,
+      `      - key: oneuptime.agent.version\n        value: "${agentKindVersion("XCP_NG_AGENT_VERSION")}"\n        action: upsert\n`,
     );
     // The Xen Orchestra's name, from inside an OTTL string (the next test).
     expect(config().processors["transform/xen-orchestra"]).toEqual({
@@ -431,17 +432,34 @@ describe("agents/XcpNgAgent/otel-collector-config.yaml", () => {
         exporters: ["otlp_http"],
       },
     });
-    // By its type, not the otlphttp alias collector 0.165.0 warns about.
+    /*
+     * By its type, not the otlphttp alias collector 0.165.0 warns about.
+     * Bounded as #11752 bounds the other agents' exporters, with a queue of
+     * 64 requests: each is a whole scrape (#12456).
+     */
     expect(parsed.exporters).toEqual({
       otlp_http: {
         endpoint: "${env:ONEUPTIME_URL}/otlp",
+        compression: "gzip",
+        timeout: "30s",
+        retry_on_failure: {
+          enabled: true,
+          initial_interval: "5s",
+          max_interval: "30s",
+          max_elapsed_time: "120s",
+        },
+        sending_queue: {
+          enabled: true,
+          num_consumers: 4,
+          queue_size: 64,
+        },
         headers: {
           "x-oneuptime-token": "${env:ONEUPTIME_INGESTION_KEY}",
         },
       },
     });
     expect(parsed.processors.memory_limiter).toEqual({
-      check_interval: "5s",
+      check_interval: "1s",
       limit_mib: 512,
       spike_limit_mib: 128,
     });
@@ -531,6 +549,8 @@ describe("agents/XcpNgAgent/docker-compose.yml", () => {
       "XO_OPENMETRICS_SECRET=${XO_OPENMETRICS_SECRET}",
       "XO_NAME=${XO_NAME:-${XO_ADDRESS:-}}",
       "XO_TLS_SERVER_NAME=${XO_TLS_SERVER_NAME:-}",
+      // The Go runtime's, fixed at the memory limiter's limit (#12456).
+      "GOMEMLIMIT=512MiB",
     ]);
   });
 });

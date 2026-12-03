@@ -76,7 +76,7 @@ Ogni istanza di OneUptime serve i propri programmi di installazione, quindi un'i
 
 ### Attendi l'host
 
-L'ultimo passaggio della finestra di dialogo indica quando l'host si connette, con un link all'host. Nell'elenco appare come **In avvio** finché non arrivano le sue prime metriche, di solito entro un minuto, poi con la sua integrità, **Integro** quando nulla va controllato, e il collector **In esecuzione**. La pagina **Topologia** dell'host disegna su un'unica mappa ciò che gira su di esso, ciò che lo chiama e ciò che chiama: vedi [Topologia](/docs/telemetry/topology#aprire-la-mappa-di-una-risorsa).
+L'ultimo passaggio della finestra di dialogo segue l'host: indica quando l'host si connette e quando arrivano i suoi primi dati, di solito entro un minuto, con un link all'host. Se il collector dell'host segnala un problema, come una configurazione che non si è avviata, il passaggio dice qual è, con un link alla pagina **Collector** dell'host. Se dopo qualche minuto l'host non si è connesso o non ha inviato dati, il passaggio indica cosa controllare, con il comando che legge il log del collector sull'host. Nell'elenco appare come **In avvio** finché non arrivano le sue prime metriche, poi con la sua integrità, **Integro** quando nulla va controllato, e il collector **In esecuzione**. La pagina **Topologia** dell'host disegna su un'unica mappa ciò che gira su di esso, ciò che lo chiama e ciò che chiama: vedi [Topologia](/docs/telemetry/topology#aprire-la-mappa-di-una-risorsa).
 :::
 
 ## Cosa conta come host
@@ -148,6 +148,8 @@ Ogni modifica salvata è una nuova versione, e gli host a cui si applica la rice
 :::
 
 Un host esegue la prima configurazione dell'elenco che si applica a lui: trascina le righe in **Configurazioni del collector** per cambiare l'ordine. Metti prima le configurazioni più mirate, come una per i server web con `env:production`, e dopo quelle generali, come una per ogni host Linux. Ogni riga dice quanti host eseguono la configurazione e su quanti non è riuscita. La scheda **Configurazioni predefinite di OneUptime** sotto l'elenco mostra cosa esegue un host quando nessuna configurazione si applica, e quanti host la eseguono. Per cambiarlo per un sistema, seleziona **Visualizza configurazione** sulla sua predefinita, poi **Crea una configurazione da questa**.
+
+La predefinita di OneUptime per Windows legge dal log eventi Security solo gli eventi che legge [Eventi di sicurezza](/docs/telemetry/security-events): accessi, processi avviati, modifiche ad account, gruppi, servizi, attività pianificate e criteri di controllo, e la cancellazione del log. Gli accessi di rete e di servizio, le disconnessioni e i ticket Kerberos, la maggior parte del log di un controller di dominio o di un file server, restano sull'host. Per inviare l'intero log, crea una configurazione dalla predefinita di Windows e, nel suo ricevitore `windows_event_log/security`, metti `channel: Security` al posto della `query`: il ricevitore accetta l'uno o l'altra, non entrambi.
 
 ### Versioni e ripristino
 
@@ -253,6 +255,10 @@ HTTP `404`: l'indirizzo a cui il collector chiede la sua configurazione, il tuo 
 
 :::details L'host non compare
 Controlla che l'host raggiunga il tuo URL di OneUptime tramite HTTPS, poi leggi il log del collector con il comando per il suo sistema in [Controllare il collector di un host](#controllare-il-collector-di-un-host).
+:::
+
+:::details L'host si connette, ma non arrivano dati
+Il collector si connette al tuo URL di OneUptime seguito da `/telemetry/opamp/v1`, ma invia i suoi dati al tuo URL di OneUptime seguito da `/otlp`. Se tra l'host e OneUptime c'è un proxy, un firewall o un load balancer, deve lasciar passare anche `/otlp`. Il log del collector dice cosa non è riuscito a inviare: vedi [Controllare il collector di un host](#controllare-il-collector-di-un-host).
 :::
 
 :::details L'host dice che la sua configurazione non è riuscita

@@ -220,6 +220,12 @@ const PRODUCT_ROUTE_FILES: Record<string, ProductRouteFile> = {
       // The monitor list's Last checked and Response time (#12427).
       "`${new this.entityType().getCrudApiPath()?.toString()}${MONITOR_LIST_TELEMETRY_PATH}`":
         READ,
+      // The Logs monitors that alert on a cluster's warning events (#12433).
+      "`${new this.entityType().getCrudApiPath()?.toString()}${KUBERNETES_WARNING_EVENTS_MONITORS_PATH}`":
+        READ,
+      // The monitors that watch a service on a host (#12433).
+      "`${new this.entityType().getCrudApiPath()?.toString()}${HOST_SERVICE_MONITORS_PATH}`":
+        READ,
     },
   },
   "packages/Common/Server/API/MonitorGroupAPI.ts": {
@@ -1587,7 +1593,7 @@ const CORE_FILES_DECIDED_WHOLE: Record<string, WholeFileDecision> =
     ...decided(
       "Telemetry's queries, as POSTs for their bodies - attributes, histograms, facets, analytics, session counts, an export, a flame graph, a replay's manifest and chunks, and which addresses a log, trace or exception search matched by the token an IP Address rule hashed them to (#10418), which reads the project's scrub rules and no record: they only read. A replay's heartbeat is the audit of a person watching it, which a read keeps, as the server.",
       {
-        "packages/Common/Server/API/TelemetryAPI.ts": 76,
+        "packages/Common/Server/API/TelemetryAPI.ts": 77,
       },
     ),
     ...decided(

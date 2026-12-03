@@ -76,7 +76,7 @@ Chaque instance de OneUptime sert ses propres programmes d'installation, si bien
 
 ### Attendre l'hôte
 
-La dernière étape de la boîte de dialogue indique quand l'hôte se connecte, avec un lien vers lui. Dans la liste, il apparaît en **Démarrage** jusqu'à l'arrivée de ses premières métriques, en général dans la minute, puis avec sa santé, **Sain** quand rien sur lui ne mérite un coup d'œil, et son collecteur **En cours d'exécution**. La page **Topologie** de l'hôte dessine sur une seule carte ce qui tourne dessus, ce qui l'appelle et ce qu'il appelle : voir [Topologie](/docs/telemetry/topology#ouvrir-la-carte-propre-à-une-ressource).
+La dernière étape de la boîte de dialogue suit l'hôte : elle indique quand l'hôte se connecte et quand ses premières données arrivent, en général dans la minute, avec un lien vers l'hôte. Si le collecteur de l'hôte signale un problème, comme une configuration qui n'a pas démarré, l'étape dit lequel, avec un lien vers la page **Collecteur** de l'hôte. Si l'hôte ne s'est pas connecté ou n'a pas envoyé de données au bout de quelques minutes, l'étape indique quoi vérifier, avec la commande qui lit le log du collecteur sur l'hôte. Dans la liste, il apparaît en **Démarrage** jusqu'à l'arrivée de ses premières métriques, puis avec sa santé, **Sain** quand rien sur lui ne mérite un coup d'œil, et son collecteur **En cours d'exécution**. La page **Topologie** de l'hôte dessine sur une seule carte ce qui tourne dessus, ce qui l'appelle et ce qu'il appelle : voir [Topologie](/docs/telemetry/topology#ouvrir-la-carte-propre-à-une-ressource).
 :::
 
 ## Ce qui compte comme hôte
@@ -148,6 +148,8 @@ Chaque modification enregistrée est une nouvelle version, et les hôtes auxquel
 :::
 
 Un hôte exécute la première configuration de la liste qui s'applique à lui : faites glisser les lignes dans **Configurations du collecteur** pour changer l'ordre. Placez en premier les configurations les plus ciblées, comme une pour les serveurs web en `env:production`, et les plus larges, comme une pour tous les hôtes Linux, après elles. Chaque ligne indique combien d'hôtes exécutent la configuration, et sur combien elle a échoué. La carte **Configurations par défaut de OneUptime** sous la liste montre ce qu'exécute un hôte quand aucune configuration ne s'applique, et combien d'hôtes l'exécutent. Pour le changer pour un système, sélectionnez **Voir la configuration** sur sa configuration par défaut, puis **Créer une configuration à partir de celle-ci**.
+
+La configuration par défaut de OneUptime pour Windows ne lit du journal d'événements Security que les événements que lit [Événements de sécurité](/docs/telemetry/security-events) : les connexions, les processus lancés, les modifications des comptes, des groupes, des services, des tâches planifiées et de la stratégie d'audit, et l'effacement du journal. Les ouvertures de session réseau et de service, les fermetures de session et les tickets Kerberos, l'essentiel du journal d'un contrôleur de domaine ou d'un serveur de fichiers, restent sur l'hôte. Pour envoyer tout le journal, créez une configuration à partir de celle par défaut pour Windows et, dans son récepteur `windows_event_log/security`, mettez `channel: Security` à la place de la `query` : le récepteur accepte l'un ou l'autre, pas les deux.
 
 ### Versions et retour en arrière
 
@@ -253,6 +255,10 @@ HTTP `404` : l'adresse à laquelle le collecteur demande sa configuration, votre
 
 :::details L'hôte n'apparaît pas
 Vérifiez que l'hôte peut joindre votre URL OneUptime en HTTPS, puis lisez le log du collecteur avec la commande de son système dans [Vérifier le collecteur d'un hôte](#vérifier-le-collecteur-dun-hôte).
+:::
+
+:::details L'hôte se connecte, mais aucune donnée n'arrive
+Le collecteur se connecte à votre URL OneUptime suivie de `/telemetry/opamp/v1`, mais envoie ses données à votre URL OneUptime suivie de `/otlp`. Si un proxy, un pare-feu ou un répartiteur de charge se trouve entre l'hôte et OneUptime, il doit aussi laisser passer `/otlp`. Le log du collecteur indique ce qu'il n'a pas pu envoyer : voir [Vérifier le collecteur d'un hôte](#vérifier-le-collecteur-dun-hôte).
 :::
 
 :::details L'hôte indique que sa configuration a échoué

@@ -256,3 +256,45 @@ describe("how it writes memory", () => {
     expect(SyntheticMemoryBudgetFitter.memoryForChecks(4)).toBe(7 * GIB);
   });
 });
+
+/*
+ * What the probe says to do when its synthetic lane is full (#12515). Under
+ * a memory limit, a higher PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY gives
+ * each check less memory, so most fail at it: the advice there is memory or
+ * replicas, never the setting.
+ */
+describe("what it says to do when the synthetic lane is full", () => {
+  test.each([
+    [1536 * MIB, "1.5 GiB"],
+    [2 * GIB, "2 GiB"],
+    [768 * MIB, "768 MiB"],
+  ])(
+    "with a memory limit of %d bytes: more memory than its %s, or more replicas",
+    (limit: number, written: string) => {
+      const advice: string = SyntheticMemoryBudgetFitter.laneFullAdvice(limit);
+
+      expect(advice).toBe(
+        `Give the probe more memory than its limit of ${written}, or scale probe replicas: under a memory limit, more checks at once would each have less memory.`,
+      );
+      expect(advice).not.toContain("PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY");
+      expect(advice).not.toContain("PROBE_SYNTHETIC_MONITOR_MAX_QUEUE_SIZE");
+    },
+  );
+
+  test("without one, as it always said: more replicas, or more at once and more waiting", () => {
+    expect(SyntheticMemoryBudgetFitter.laneFullAdvice(null)).toBe(
+      "Scale probe replicas or raise PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY / PROBE_SYNTHETIC_MONITOR_MAX_QUEUE_SIZE.",
+    );
+  });
+
+  test("follows the fitted budget: a probe the fit found a limit for gets the memory advice", () => {
+    expect(
+      SyntheticMemoryBudgetFitter.laneFullAdvice(
+        fit(1536 * MIB).memoryLimitBytes,
+      ),
+    ).toContain("more memory than its limit of 1.5 GiB");
+    expect(
+      SyntheticMemoryBudgetFitter.laneFullAdvice(fit(null).memoryLimitBytes),
+    ).toContain("raise PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY");
+  });
+});

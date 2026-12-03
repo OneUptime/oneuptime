@@ -18,7 +18,8 @@ export default class AppQueueService {
       telemetrySize,
       runbookSize,
       aiInvestigationSize,
-    ]: [number, number, number, number, number, number, number] =
+      recordCreatedFollowUpSize,
+    ]: [number, number, number, number, number, number, number, number] =
       await Promise.all([
         Queue.getQueueBacklogSize(QueueName.Worker),
         Queue.getQueueBacklogSize(QueueName.WorkerCritical),
@@ -31,6 +32,8 @@ export default class AppQueueService {
         TelemetryInsertBackpressure.getTelemetryBacklogForScaling(),
         Queue.getQueueBacklogSize(QueueName.Runbook),
         Queue.getQueueBacklogSize(QueueName.AIInvestigation),
+        // New incidents' and alerts' follow-up jobs (RecordCreatedFollowUp).
+        Queue.getQueueBacklogSize(QueueName.RecordCreatedFollowUp),
       ]);
     return (
       workerSize +
@@ -39,7 +42,8 @@ export default class AppQueueService {
       workflowSize +
       telemetrySize +
       runbookSize +
-      aiInvestigationSize
+      aiInvestigationSize +
+      recordCreatedFollowUpSize
     );
   }
 }

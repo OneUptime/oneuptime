@@ -24,7 +24,7 @@ flowchart TB
 
 - 集群中运行着 OneUptime Kubernetes 代理。参见 [Kubernetes 代理(Helm 安装)](/docs/monitor/kubernetes-agent)；安装后几分钟，集群就会出现在 **Kubernetes** 下。
 - 对于控制平面模板（**etcd No Leader**、**API Server Request Saturation**、**Scheduler Backlog**）：需要代理的控制平面抓取，即 `controlPlane.enabled`，它开箱即可读取 API 服务器；etcd 和调度器还需要列出它们的端点（参见 [启用控制平面监控](/docs/telemetry/kubernetes-agent#启用控制平面监控)）。托管集群（EKS、GKE、AKS）不公开这些端点，因此在那里这些监视器永远收不到数据。
-- 对于成本模板（**Cluster Daily Cost Over Budget**、**Namespace Daily Cost Over Budget**、**High Idle Spend**）：需要代理的成本监控，它默认开启，但 `gke-autopilot` 和 `eks-fargate` 预设除外（参见 [Kubernetes 成本可观测性](/docs/telemetry/kubernetes-cost)）。
+- 对于成本模板（**Cluster Daily Cost Over Budget**、**Namespace Daily Cost Over Budget**、**High Idle Spend**）：需要代理的成本监控，它在你用 `--set cost.enabled=true` 开启之前一直关闭（参见 [Kubernetes 成本可观测性](/docs/telemetry/kubernetes-cost)）。
 
 ## 创建 Kubernetes 监视器
 

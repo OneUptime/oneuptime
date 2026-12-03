@@ -10,9 +10,9 @@ import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
  * a pass over every project that the job's hourly runs carry on until it is
  * done (MeteredReportPass, #12340). These tests run the job as registered,
  * with Stripe, Postgres and Valkey faked, and pin how it is wired: its
- * schedule and time limit, its own lock, which projects it reads, each plan
- * reported on its own, a run made to stop carried on by the next, and the
- * pacing of its writes to Stripe.
+ * schedule and time limit, its own lock, which projects it reads and which
+ * of them it visits, each plan reported on its own, a run made to stop
+ * carried on by the next, and the pacing of its writes to Stripe.
  */
 
 type CronRunFunction = (deadline?: JobDeadline) => Promise<void>;
@@ -274,6 +274,44 @@ jest.mock("Common/Server/Services/TelemetryUsageBillingService", () => {
   };
 });
 
+/*
+ * Which projects of a page have something to report (MeteredReportVisits,
+ * tested on its own): every one, unless a test says otherwise.
+ */
+const mockVisits: {
+  toVisit: Set<string> | null;
+  fail: Error | null;
+  pages: Array<Array<string>>;
+} = { toVisit: null, fail: null, pages: [] };
+
+jest.mock("../../../../Server/Billing/MeteredReportVisits", () => {
+  return {
+    __esModule: true,
+    default: {
+      readProjectsToVisit: async (
+        page: Array<{ toString: () => string }>,
+      ): Promise<Set<string>> => {
+        const ids: Array<string> = page.map(
+          (projectId: { toString: () => string }): string => {
+            return projectId.toString();
+          },
+        );
+        mockVisits.pages.push(ids);
+
+        if (mockVisits.fail) {
+          throw mockVisits.fail;
+        }
+
+        return new Set(
+          ids.filter((id: string): boolean => {
+            return mockVisits.toVisit === null || mockVisits.toVisit.has(id);
+          }),
+        );
+      },
+    },
+  };
+});
+
 const mockLoggerError: jest.Mock = jest.fn();
 
 jest.mock("Common/Server/Utils/Logger", () => {
@@ -342,6 +380,9 @@ describe("MeteredPlan:ReportTelemetryMeteredPlan", () => {
     mockLocks.release.mockClear();
     mockProjects.ids = [PROJECT_B, PROJECT_A];
     mockProjects.failRead = null;
+    mockVisits.toVisit = null;
+    mockVisits.fail = null;
+    mockVisits.pages = [];
     delete process.env["BILLING_STRIPE_MIN_INTERVAL_MS"];
 
     for (const plan of Object.values(mockPlans)) {
@@ -435,6 +476,53 @@ describe("MeteredPlan:ReportTelemetryMeteredPlan", () => {
       "paymentProviderSubscriptionStatus",
     ]);
     expect(mockGetCurrentPlan).not.toHaveBeenCalled();
+  });
+
+  describe("the projects it visits (#12340)", () => {
+    test("asks which projects of each page have something to report, with the page's projects in id order", async () => {
+      await runJob();
+
+      expect(mockVisits.pages).toEqual([[PROJECT_A, PROJECT_B]]);
+    });
+
+    test("visits only those: a project with nothing to report has no plan reported, and the pass still finishes", async () => {
+      mockVisits.toVisit = new Set([PROJECT_B]);
+
+      await runJob();
+
+      expect(mockReported).toEqual(reportsOf(PROJECT_B));
+
+      // Done, past both: the next run the same pass day reads nothing.
+      mockVisits.pages = [];
+      await runJob();
+
+      expect(mockReported).toEqual(reportsOf(PROJECT_B));
+      expect(mockVisits.pages).toEqual([]);
+    });
+
+    test("no payment check for a project passed over", async () => {
+      const canUse: jest.SpyInstance = jest.spyOn(
+        PayAsYouGoBillingService,
+        "canUsePayAsYouGo",
+      );
+      mockVisits.toVisit = new Set([PROJECT_A]);
+
+      await runJob();
+
+      expect(canUse).toHaveBeenCalledTimes(1);
+      expect((canUse.mock.calls[0]![0] as ObjectID).toString()).toBe(PROJECT_A);
+    });
+
+    test("when it cannot tell, every project of the page is visited", async () => {
+      mockVisits.fail = new Error("Connection terminated");
+
+      await runJob();
+
+      expect(mockReported).toEqual([
+        ...reportsOf(PROJECT_A),
+        ...reportsOf(PROJECT_B),
+      ]);
+    });
   });
 
   test("a plan that fails does not stop the project's later plans", async () => {

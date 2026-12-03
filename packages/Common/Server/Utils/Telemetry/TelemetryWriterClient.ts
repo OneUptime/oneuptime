@@ -7,7 +7,12 @@ import API from "../../../Utils/API";
 import JsonEachRowBody, {
   JsonEachRowLines,
 } from "../AnalyticsDatabase/JsonEachRowBody";
+import {
+  JSON_COMPACT_EACH_ROW_WITH_NAMES,
+  JsonCompactEachRowLines,
+} from "../AnalyticsDatabase/JsonCompactEachRowBody";
 import logger from "../Logger";
+import SecurityDataArrivals from "../SecurityEvent/SecurityDataArrivals";
 import {
   FanInInsertTarget,
   FanInInsertTransport,
@@ -116,6 +121,24 @@ export function isTelemetryWriterCompressionEnabled(): boolean {
  * as the envelope, and every group as the envelope for
  * TELEMETRY_WRITER_NDJSON_RETRY_AFTER_MS, before it tries NDJSON again - so
  * through a rolling upgrade a mix of writers takes every worker's rows.
+ *
+ * WITH THE COLUMNS NAMED ONCE (#12225). Where the target writes them so
+ * (encodeJsonCompactLines), the first line also says
+ * `"format":"JSONCompactEachRowWithNames"`. A line naming every column of
+ * the table's model follows, then each row as an array of its values in
+ * that order. On the rows ingest builds, that is a quarter to almost a third
+ * fewer bytes for the worker to write and gzip, for the writer to hold and
+ * pass on, and for ClickHouse to read.
+ * Every batch of a table names the same columns, so the writer still
+ * inserts many workers' posts as one.
+ *
+ * A writer older than this reads the names line as a row that is no JSON
+ * object and refuses the post with 400. The worker then posts the same rows
+ * as JSONEachRow lines, and every group so for the same pause; if that is
+ * refused too, it posts the envelope, as above. CLICKHOUSE_INSERT_JSON_COMPACT
+ * =false on a worker makes it post JSONEachRow lines. On a writer, it makes
+ * the writer refuse compact posts, and the workers then post JSONEachRow
+ * lines.
  */
 export const TELEMETRY_WRITER_NDJSON_CONTENT_TYPE: string =
   "application/x-ndjson";
@@ -132,18 +155,23 @@ export function isTelemetryWriterNdjsonEnabled(): boolean {
   return raw !== "false" && raw !== "0";
 }
 
-// An NDJSON post's first line: what the JSON envelope says besides its rows.
+/*
+ * An NDJSON post's first line: what the JSON envelope says besides its rows,
+ * and, for rows with their columns named once, their format (#12225).
+ */
 export function encodeWriterNdjsonHeader(data: {
   tableName: string;
   dedupToken: string;
   rowCount: number;
   clickhouseSettings: ClickHouseSettings | undefined;
+  format?: string | undefined;
 }): Buffer {
   return Buffer.from(
     JSON.stringify({
       tableName: data.tableName,
       dedupToken: data.dedupToken,
       rowCount: data.rowCount,
+      ...(data.format ? { format: data.format } : {}),
       ...(data.clickhouseSettings
         ? { clickhouseSettings: data.clickhouseSettings as JSONObject }
         : {}),
@@ -400,6 +428,11 @@ export function createTelemetryWriterTransport(
 
   // When a writer last refused NDJSON: an older one, mid-upgrade.
   let ndjsonRefusedAtMs: number | null = null;
+  /*
+   * When a writer last refused rows with their columns named once (#12225):
+   * one older than those, mid-upgrade, or one with them switched off.
+   */
+  let compactRefusedAtMs: number | null = null;
 
   const mayPostNdjson: () => boolean = (): boolean => {
     // A post function of the envelope's (tests) is handed the envelope.
@@ -413,8 +446,16 @@ export function createTelemetryWriterTransport(
     );
   };
 
+  const mayPostCompact: () => boolean = (): boolean => {
+    return (
+      mayPostNdjson() &&
+      (compactRefusedAtMs === null ||
+        now() - compactRefusedAtMs >= TELEMETRY_WRITER_NDJSON_RETRY_AFTER_MS)
+    );
+  };
+
   const postBatch: (
-    tableName: string,
+    target: FanInInsertTarget,
     rows: Array<JSONObject>,
     dedupToken: string,
     clickhouseSettings: ClickHouseSettings | undefined,
@@ -422,7 +463,7 @@ export function createTelemetryWriterTransport(
     maxBodyBytes: number,
     submissionRowCounts: Array<number> | undefined,
   ) => Promise<void> = async (
-    tableName: string,
+    target: FanInInsertTarget,
     rows: Array<JSONObject>,
     dedupToken: string,
     clickhouseSettings: ClickHouseSettings | undefined,
@@ -430,6 +471,7 @@ export function createTelemetryWriterTransport(
     maxBodyBytes: number,
     submissionRowCounts: Array<number> | undefined,
   ): Promise<void> => {
+    const tableName: string = target.model.tableName;
     const requestUrl: string = `${baseUrl}${TELEMETRY_WRITER_INSERT_ROUTE}`;
     const timeoutMs: number = getTelemetryWriterRequestTimeoutMs();
 
@@ -636,104 +678,259 @@ export function createTelemetryWriterTransport(
     }
 
     /*
-     * The rows as NDJSON: written once, as the lines ClickHouse will get, and
-     * sliced by bytes where a post must be split - its rows, its submissions
-     * whole, as the envelope is split.
+     * The rows as JSONEachRow lines: written once, as the lines ClickHouse
+     * will get, and sliced by bytes where a post must be split - its rows,
+     * its submissions whole, as the envelope is split. Built on first use:
+     * rows posted with their columns named once need it only if a writer
+     * refuses them.
      */
-    const lines: JsonEachRowLines = JsonEachRowBody.toLines(rows);
-    const objectLineEnds: Array<number> | null = JsonEachRowBody.objectLineEnds(
-      lines.chunks,
-    );
+    const createEachRowSlicePoster: () => SlicePoster = (): SlicePoster => {
+      const lines: JsonEachRowLines = JsonEachRowBody.toLines(rows);
+      const objectLineEnds: Array<number> | null =
+        JsonEachRowBody.objectLineEnds(lines.chunks);
 
-    /*
-     * A row JSON.stringify did not write as an object (a toJSON's string, an
-     * array): the writer would refuse its line, and the worker take that for
-     * an older writer's refusal. The envelope carries it, as ever, for the
-     * writer to answer as it always has.
-     */
-    if (!objectLineEnds || objectLineEnds.length !== rows.length) {
-      await postJsonSlice(0, rows.length, dedupToken, submissionRowCounts);
-      return;
-    }
+      /*
+       * A row JSON.stringify did not write as an object (a toJSON's string,
+       * an array): the writer would refuse its line, and the worker take
+       * that for an older writer's refusal. The envelope carries it, as
+       * ever, for the writer to answer as it always has.
+       */
+      if (!objectLineEnds || objectLineEnds.length !== rows.length) {
+        return postJsonSlice;
+      }
 
-    const lineEnds: Array<number> = objectLineEnds;
+      const lineEnds: Array<number> = objectLineEnds;
 
-    const postNdjsonSlice: SlicePoster = async (
+      const postNdjsonSlice: SlicePoster = async (
+        start: number,
+        end: number,
+        sliceToken: string,
+        sliceSubmissionRowCounts: Array<number> | undefined,
+      ): Promise<void> => {
+        /*
+         * A writer refused NDJSON since these rows were written as lines -
+         * the group's other half, or another group's: the envelope, as for
+         * those.
+         */
+        if (!mayPostNdjson()) {
+          await postJsonSlice(start, end, sliceToken, sliceSubmissionRowCounts);
+          return;
+        }
+
+        const sliceLength: number = end - start;
+        const startByte: number = start === 0 ? 0 : lineEnds[start - 1]!;
+        const endByte: number = lineEnds[end - 1]!;
+        const header: Buffer = encodeWriterNdjsonHeader({
+          tableName: tableName,
+          dedupToken: sliceToken,
+          rowCount: sliceLength,
+          clickhouseSettings: clickhouseSettings,
+        });
+
+        if (
+          sliceLength > 1 &&
+          header.byteLength + (endByte - startByte) > maxBodyBytes
+        ) {
+          countSplit();
+          const split: GroupSplit = getGroupSplit({
+            rowCount: sliceLength,
+            submissionRowCounts: sliceSubmissionRowCounts,
+          });
+          await postNdjsonSlice(
+            start,
+            start + split.index,
+            `${sliceToken}#0`,
+            split.firstRowCounts,
+          );
+          await postNdjsonSlice(
+            start + split.index,
+            end,
+            `${sliceToken}#1`,
+            split.secondRowCounts,
+          );
+          return;
+        }
+
+        const result: WriterPostResult = await send({
+          url: requestUrl,
+          tableName: tableName,
+          contentType: TELEMETRY_WRITER_NDJSON_CONTENT_TYPE,
+          body: Buffer.concat([
+            header,
+            ...JsonEachRowBody.slice(lines.chunks, startByte, endByte),
+          ] as Array<Uint8Array>),
+          timeoutMs: timeoutMs,
+        });
+
+        if (NDJSON_REFUSED_STATUSES.has(result.statusCode)) {
+          ndjsonRefusedAtMs = now();
+          logger.warn(
+            `TelemetryWriterClient: the telemetry writer refused ${sliceLength} rows for ${tableName} posted as NDJSON (status ${result.statusCode}${result.errorMessage ? `: ${result.errorMessage}` : ""}): an older writer, mid-upgrade. Posting them as JSON, and every group for the next ${Math.round(
+              TELEMETRY_WRITER_NDJSON_RETRY_AFTER_MS / 60_000,
+            )} minutes.`,
+            { tableName, rows: sliceLength },
+          );
+          await postJsonSlice(start, end, sliceToken, sliceSubmissionRowCounts);
+          return;
+        }
+
+        throwUnlessAccepted(result, sliceLength);
+      };
+
+      return postNdjsonSlice;
+    };
+
+    let eachRowSlicePoster: SlicePoster | null = null;
+
+    const postEachRowSlice: SlicePoster = (
       start: number,
       end: number,
       sliceToken: string,
       sliceSubmissionRowCounts: Array<number> | undefined,
     ): Promise<void> => {
-      /*
-       * A writer refused NDJSON since these rows were written as lines - the
-       * group's other half, or another group's: the envelope, as for those.
-       */
-      if (!mayPostNdjson()) {
-        await postJsonSlice(start, end, sliceToken, sliceSubmissionRowCounts);
-        return;
+      if (!eachRowSlicePoster) {
+        eachRowSlicePoster = createEachRowSlicePoster();
       }
 
-      const sliceLength: number = end - start;
-      const startByte: number = start === 0 ? 0 : lineEnds[start - 1]!;
-      const endByte: number = lineEnds[end - 1]!;
-      const header: Buffer = encodeWriterNdjsonHeader({
-        tableName: tableName,
-        dedupToken: sliceToken,
-        rowCount: sliceLength,
-        clickhouseSettings: clickhouseSettings,
-      });
-
-      if (
-        sliceLength > 1 &&
-        header.byteLength + (endByte - startByte) > maxBodyBytes
-      ) {
-        countSplit();
-        const split: GroupSplit = getGroupSplit({
-          rowCount: sliceLength,
-          submissionRowCounts: sliceSubmissionRowCounts,
-        });
-        await postNdjsonSlice(
-          start,
-          start + split.index,
-          `${sliceToken}#0`,
-          split.firstRowCounts,
-        );
-        await postNdjsonSlice(
-          start + split.index,
-          end,
-          `${sliceToken}#1`,
-          split.secondRowCounts,
-        );
-        return;
-      }
-
-      const result: WriterPostResult = await send({
-        url: requestUrl,
-        tableName: tableName,
-        contentType: TELEMETRY_WRITER_NDJSON_CONTENT_TYPE,
-        body: Buffer.concat([
-          header,
-          ...JsonEachRowBody.slice(lines.chunks, startByte, endByte),
-        ] as Array<Uint8Array>),
-        timeoutMs: timeoutMs,
-      });
-
-      if (NDJSON_REFUSED_STATUSES.has(result.statusCode)) {
-        ndjsonRefusedAtMs = now();
-        logger.warn(
-          `TelemetryWriterClient: the telemetry writer refused ${sliceLength} rows for ${tableName} posted as NDJSON (status ${result.statusCode}${result.errorMessage ? `: ${result.errorMessage}` : ""}): an older writer, mid-upgrade. Posting them as JSON, and every group for the next ${Math.round(
-            TELEMETRY_WRITER_NDJSON_RETRY_AFTER_MS / 60_000,
-          )} minutes.`,
-          { tableName, rows: sliceLength },
-        );
-        await postJsonSlice(start, end, sliceToken, sliceSubmissionRowCounts);
-        return;
-      }
-
-      throwUnlessAccepted(result, sliceLength);
+      return eachRowSlicePoster(
+        start,
+        end,
+        sliceToken,
+        sliceSubmissionRowCounts,
+      );
     };
 
-    await postNdjsonSlice(0, rows.length, dedupToken, submissionRowCounts);
+    /*
+     * The rows with their columns named once (#12225), sliced as the
+     * JSONEachRow lines are, each post carrying the names line before its
+     * rows. Null when the target does not write them so, or they go as
+     * JSONEachRow lines (encodeJsonCompactLines).
+     */
+    const createCompactSlicePoster: () => SlicePoster | null =
+      (): SlicePoster | null => {
+        if (typeof target.encodeJsonCompactLines !== "function") {
+          return null;
+        }
+
+        const compact: JsonCompactEachRowLines | null =
+          target.encodeJsonCompactLines(rows);
+
+        if (!compact || compact.rowCount !== rows.length) {
+          return null;
+        }
+
+        const arrayLineEnds: Array<number> | null =
+          JsonEachRowBody.arrayLineEnds(compact.chunks);
+
+        if (!arrayLineEnds || arrayLineEnds.length !== rows.length) {
+          return null;
+        }
+
+        const lineEnds: Array<number> = arrayLineEnds;
+
+        const postCompactSlice: SlicePoster = async (
+          start: number,
+          end: number,
+          sliceToken: string,
+          sliceSubmissionRowCounts: Array<number> | undefined,
+        ): Promise<void> => {
+          /*
+           * A writer refused these since they were written - the group's
+           * other half, or another group's: JSONEachRow lines, as for those.
+           */
+          if (!mayPostCompact()) {
+            await postEachRowSlice(
+              start,
+              end,
+              sliceToken,
+              sliceSubmissionRowCounts,
+            );
+            return;
+          }
+
+          const sliceLength: number = end - start;
+          const startByte: number = start === 0 ? 0 : lineEnds[start - 1]!;
+          const endByte: number = lineEnds[end - 1]!;
+          const header: Buffer = encodeWriterNdjsonHeader({
+            tableName: tableName,
+            dedupToken: sliceToken,
+            rowCount: sliceLength,
+            clickhouseSettings: clickhouseSettings,
+            format: JSON_COMPACT_EACH_ROW_WITH_NAMES,
+          });
+
+          if (
+            sliceLength > 1 &&
+            header.byteLength +
+              compact.names.byteLength +
+              (endByte - startByte) >
+              maxBodyBytes
+          ) {
+            countSplit();
+            const split: GroupSplit = getGroupSplit({
+              rowCount: sliceLength,
+              submissionRowCounts: sliceSubmissionRowCounts,
+            });
+            await postCompactSlice(
+              start,
+              start + split.index,
+              `${sliceToken}#0`,
+              split.firstRowCounts,
+            );
+            await postCompactSlice(
+              start + split.index,
+              end,
+              `${sliceToken}#1`,
+              split.secondRowCounts,
+            );
+            return;
+          }
+
+          const result: WriterPostResult = await send({
+            url: requestUrl,
+            tableName: tableName,
+            contentType: TELEMETRY_WRITER_NDJSON_CONTENT_TYPE,
+            body: Buffer.concat([
+              header,
+              compact.names,
+              ...JsonEachRowBody.slice(compact.chunks, startByte, endByte),
+            ] as Array<Uint8Array>),
+            timeoutMs: timeoutMs,
+          });
+
+          if (NDJSON_REFUSED_STATUSES.has(result.statusCode)) {
+            compactRefusedAtMs = now();
+            logger.warn(
+              `TelemetryWriterClient: the telemetry writer refused ${sliceLength} rows for ${tableName} posted in ${JSON_COMPACT_EACH_ROW_WITH_NAMES} (status ${result.statusCode}${result.errorMessage ? `: ${result.errorMessage}` : ""}): an older writer, mid-upgrade, or one with CLICKHOUSE_INSERT_JSON_COMPACT=false. Posting them as JSONEachRow lines, and every group for the next ${Math.round(
+                TELEMETRY_WRITER_NDJSON_RETRY_AFTER_MS / 60_000,
+              )} minutes.`,
+              { tableName, rows: sliceLength },
+            );
+            await postEachRowSlice(
+              start,
+              end,
+              sliceToken,
+              sliceSubmissionRowCounts,
+            );
+            return;
+          }
+
+          throwUnlessAccepted(result, sliceLength);
+        };
+
+        return postCompactSlice;
+      };
+
+    const postCompactSlice: SlicePoster | null = mayPostCompact()
+      ? createCompactSlicePoster()
+      : null;
+
+    await (postCompactSlice ?? postEachRowSlice)(
+      0,
+      rows.length,
+      dedupToken,
+      submissionRowCounts,
+    );
   };
 
   return async (
@@ -758,7 +955,7 @@ export function createTelemetryWriterTransport(
     }
 
     await postBatch(
-      target.model.tableName,
+      target,
       rows,
       options.dedupToken,
       options.clickhouseSettings,
@@ -766,6 +963,12 @@ export function createTelemetryWriterTransport(
       getTelemetryWriterMaxBodyBytes(),
       options.submissionRowCounts,
     );
+
+    /*
+     * The writer tier stored them, from lines it does not read: their
+     * projects are stamped here, for the security pipeline's crons (#12148).
+     */
+    SecurityDataArrivals.recordRows(target.model.tableName, rows);
   };
 }
 

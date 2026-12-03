@@ -15,6 +15,7 @@ import IconProp from "Common/Types/Icon/IconProp";
 import MonitorType from "Common/Types/Monitor/MonitorType";
 import ObjectID from "Common/Types/ObjectID";
 import ServiceType from "Common/Types/Telemetry/ServiceType";
+import { PROFILE_SERVICE_HOT_SPOTS_MAX_SERVICES } from "Common/Types/Telemetry/ProfileServiceHotSpotsApi";
 import RangeStartAndEndDateTime, {
   RangeStartAndEndDateTimeUtil,
 } from "Common/Types/Time/RangeStartAndEndDateTime";
@@ -88,7 +89,6 @@ import {
   getProfileHeadlineFacts,
   getProfileKindChoices,
   getProfileOrigin,
-  getProfileServiceHotSpot,
   getProfilesComparison,
   ProfileServiceHotSpot,
   getProfilesWindow,
@@ -131,6 +131,7 @@ import {
   fetchProfileTypes,
   fetchProfiledEntities,
   fetchRecentChanges,
+  fetchServiceHotSpots,
   fetchSourceLinks,
 } from "./ProfilesApi";
 import useProfileRequest, { ProfileRequestState } from "./UseProfileRequest";
@@ -189,8 +190,11 @@ const EVER_DAYS: number = 30;
 // How many functions are read for the list and the headline.
 const FUNCTION_READ_LIMIT: number = 200;
 
-// How many of the busiest services the services card says a hot spot for.
-const SERVICE_HOT_SPOTS: number = 6;
+/*
+ * How many of the busiest services the services card says a hot spot for:
+ * as many as one read answers.
+ */
+const SERVICE_HOT_SPOTS: number = PROFILE_SERVICE_HOT_SPOTS_MAX_SERVICES;
 
 // How many of the shown functions' files are looked up in repositories.
 const SOURCE_LINK_FRAMES: number = 25;
@@ -487,9 +491,9 @@ const ProfilesOverview: FunctionComponent<ComponentProps> = (
 
   /*
    * 6b. With several services and none picked, the services come first,
-   * each with where its own time goes: one read of its busiest functions
-   * per service, for the busiest few. A read that fails leaves that line
-   * out - the service is still there to pick.
+   * each with where its own time goes: one read of the busiest few
+   * services' busiest functions, each service's own (#12259). A read that
+   * fails leaves the lines out - the services are still there to pick.
    */
   /*
    * Read once the services are named: a kernel thread is known by its name,
@@ -524,37 +528,21 @@ const ProfilesOverview: FunctionComponent<ComponentProps> = (
       ? `hot|${hotSpotServiceIds.join(",")}|${windowKey}|${kindKey}`
       : null,
     async (): Promise<Record<string, ProfileServiceHotSpot | null>> => {
-      const entries: Array<[string, ProfileServiceHotSpot | null]> =
-        await Promise.all(
+      try {
+        return await fetchServiceHotSpots({
+          window: shownWindow,
+          serviceIds: hotSpotServiceIds,
+          profileTypes: kind.queryTypes,
+        });
+      } catch {
+        return Object.fromEntries(
           hotSpotServiceIds.map(
-            async (
-              id: string,
-            ): Promise<[string, ProfileServiceHotSpot | null]> => {
-              try {
-                const answer: ProfileFunctionListAnswer =
-                  await fetchFunctionList({
-                    window: shownWindow,
-                    serviceIds: [id],
-                    profileTypes: kind.queryTypes,
-                    sortBy: "selfValue",
-                    limit: 1,
-                  });
-
-                return [
-                  id,
-                  getProfileServiceHotSpot(
-                    answer.functions,
-                    answer.windowTotal,
-                  ),
-                ];
-              } catch {
-                return [id, null];
-              }
+            (id: string): [string, ProfileServiceHotSpot | null] => {
+              return [id, null];
             },
           ),
         );
-
-      return Object.fromEntries(entries);
+      }
     },
   );
 

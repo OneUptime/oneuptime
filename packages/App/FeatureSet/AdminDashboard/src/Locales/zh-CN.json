@@ -4998,5 +4998,12 @@
   "What projects sent: emails, SMS, calls, push notifications, webhooks, and WhatsApp, Telegram and workspace messages.": "项目发送的内容：电子邮件、短信、电话、推送通知、Webhook，以及 WhatsApp、Telegram 和工作区消息。",
   "Run Logs": "运行日志",
   "Workflow runs, on-call policy runs and the pages they sent, data pipeline runs and AI Logs.": "工作流运行、值班策略运行及其发出的呼叫、数据管道运行和 AI 日志。",
-  "Forever": "永久"
+  "Forever": "永久",
+  "Checks Kept with Incidents and Alerts": "随事件和警报保存的检查",
+  "Incidents, alerts and monitor status changes keep the check behind them: in full for the length below, then as a summary.": "事件、警报和监控状态变更会保存引发它们的检查：在下方设定的时长内完整保留，之后仅保留摘要。",
+  "Edit Check Retention": "编辑检查保留",
+  "Full Checks": "完整检查",
+  "How long a check is kept whole. Then it keeps its status code, response time and matched criteria, not its response body.": "检查完整保留的时长。之后只保留状态码、响应时间和匹配的条件，不保留响应正文。",
+  "A smaller, cheaper model of this provider for OneUptime AI's short calls, such as classifying an investigation or titling a conversation. Leave empty to use the Model Name.": "此提供商更小、更便宜的模型，用于 OneUptime AI 的简短调用，例如为调查分类或为对话起标题。留空则使用模型名称。",
+  "Fast Model Name": "快速模型名称"
 }

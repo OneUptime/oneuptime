@@ -9,6 +9,7 @@ import DataAssetUsage from "../../../Models/DatabaseModels/DataAssetUsage";
 import DataPipeline from "../../../Models/DatabaseModels/DataPipeline";
 import DataPipelineRun from "../../../Models/DatabaseModels/DataPipelineRun";
 import InBetween from "../../../Types/BaseDatabase/InBetween";
+import Includes from "../../../Types/BaseDatabase/Includes";
 import SortOrder from "../../../Types/BaseDatabase/SortOrder";
 import OneUptimeDate from "../../../Types/Date";
 import { DataAssetAccessKind } from "../../../Types/DataObservability/DataAssetUsage";
@@ -614,27 +615,33 @@ export default class DataAlertContext {
       .filter((id: ObjectID | undefined): id is ObjectID => {
         return Boolean(id);
       });
-    const changes: Array<ChangeEvent> =
+    /*
+     * Null when they could not be read, which is never told as "no deploy":
+     * an investigation told that rules a deploy out. ClickHouse's operator
+     * for the ids - Postgres's QueryHelper builds TypeORM's, which a
+     * ClickHouse read cannot send (#12542).
+     */
+    const changes: Array<ChangeEvent> | null =
       serviceIds.length > 0
-        ? await orNothing(
+        ? await orNothing<Array<ChangeEvent> | null>(
             ChangeEventService.findBy({
               query: {
                 projectId: data.projectId,
                 time: new InBetween(data.windowStart, data.windowEnd),
-                primaryEntityId: QueryHelper.any(serviceIds),
-              } as never,
+                primaryEntityId: new Includes(serviceIds),
+              },
               select: {
                 time: true,
                 eventType: true,
                 title: true,
                 primaryEntityId: true,
-              } as never,
-              sort: { time: SortOrder.Descending } as never,
+              },
+              sort: { time: SortOrder.Descending },
               limit: MAX_CHANGES,
               skip: 0,
               props: { isRoot: true },
             }),
-            [] as Array<ChangeEvent>,
+            null,
           )
         : [];
     const nameOf: Map<string, string> = new Map(
@@ -643,7 +650,11 @@ export default class DataAlertContext {
       }),
     );
 
-    if (changes.length > 0) {
+    if (changes === null) {
+      lines.push(
+        "- The deploys and other changes of those services could not be read, so whether one changed from the day before the alert to the hour after is not known.",
+      );
+    } else if (changes.length > 0) {
       lines.push(
         "- Deploys and other changes of those services from the day before the alert to the hour after, newest first:",
       );

@@ -1,3 +1,4 @@
+import { MigrationExecuteOptions } from "Common/Server/Services/AnalyticsDatabaseService";
 import MetricService from "Common/Server/Services/MetricService";
 
 export interface ClickHouseJsonResult {
@@ -31,6 +32,27 @@ export default class ClickHouseMigrationUtil {
     const result: { json: () => Promise<unknown> } =
       await MetricService.executeQuery(
         `SELECT name FROM system.columns WHERE database = currentDatabase() AND table = '${table}' ORDER BY position`,
+      );
+    const json: ClickHouseJsonResult =
+      (await result.json()) as ClickHouseJsonResult;
+    return (json.data ?? []).map((r: Record<string, unknown>) => {
+      return String(r["name"]);
+    });
+  }
+
+  /**
+   * Names of the projections `table` has, sorted; none if it has none or
+   * does not exist. Read through the migration connection, from the server
+   * the migration's DDL goes to, never a read replica that may lag it.
+   */
+  public static async getProjectionNames(
+    table: string,
+  ): Promise<Array<string>> {
+    const escapedTable: string = table.replace(/'/g, "''");
+    const result: { json: () => Promise<unknown> } =
+      await MetricService.executeQuery(
+        `SELECT name FROM system.projections WHERE database = currentDatabase() AND table = '${escapedTable}' ORDER BY name`,
+        MigrationExecuteOptions,
       );
     const json: ClickHouseJsonResult =
       (await result.json()) as ClickHouseJsonResult;

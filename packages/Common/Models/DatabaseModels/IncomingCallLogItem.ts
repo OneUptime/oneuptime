@@ -59,6 +59,15 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   tableDescription:
     "Child log for each escalation attempt / user ring within a call.",
 })
+/*
+ * Deleting an escalation rule clears it from the calls it rang (ON DELETE
+ * SET NULL). Without an index the database reads the whole table to find
+ * them, inside the delete (#12206). Partial, so a row that names none costs
+ * no entry.
+ */
+@Index(["incomingCallPolicyEscalationRuleId"], {
+  where: '"incomingCallPolicyEscalationRuleId" IS NOT NULL',
+})
 export default class IncomingCallLogItem extends BaseModel {
   @ColumnAccessControl({
     create: [Permission.ProjectOwner, Permission.ProjectAdmin],

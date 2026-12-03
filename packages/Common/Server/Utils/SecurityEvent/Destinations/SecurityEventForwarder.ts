@@ -24,6 +24,14 @@ import Semaphore, { SemaphoreMutex } from "../../../Infrastructure/Semaphore";
 import logger from "../../Logger";
 import CaptureSpan from "../../Telemetry/CaptureSpan";
 import ConnectorErrorMessage from "../ConnectorErrorMessage";
+import {
+  SecurityProjectWatermark,
+  SecurityProjectsStatement,
+  buildForwardProjectsStatement,
+  projectsWithTurnsDue,
+  readWatermarks,
+} from "../SecurityProjectReads";
+import AnalyticsTableName from "../../../../Types/AnalyticsDatabase/AnalyticsTableName";
 import SecurityProjectWork, {
   SecurityProjectWorkDefinition,
   SecurityProjectWorkLease,
@@ -195,30 +203,35 @@ function findPageEndAfter(
 
 export default class SecurityEventForwarder {
   /*
-   * The cron's half: every enabled destination in the instance, page by
-   * page, and one turn queued for each project that has one. Returns how
-   * many projects were queued.
+   * The cron's half: the projects with an enabled destination, in one read,
+   * and those with security events that arrived after what their sends
+   * read through put in line (#12148) - a send that failed or stopped part
+   * way has not read them, so it is tried again - or whose last send is a
+   * few minutes old. Returns how many projects were put in line.
    */
   @CaptureSpan()
-  public static async enqueueProjectsWithEnabledDestinations(): Promise<number> {
-    const destinations: Array<SecurityEventDestination> =
-      await SecurityEventDestinationService.findAllBy({
-        query: { isEnabled: true },
-        select: {
-          _id: true,
-          projectId: true,
-        },
-        sort: { _id: SortOrder.Ascending },
-        props: { isRoot: true },
-      });
+  public static async enqueueProjectsWithEnabledDestinations(
+    now: Date = OneUptimeDate.getCurrentDate(),
+  ): Promise<number> {
+    const statement: SecurityProjectsStatement =
+      buildForwardProjectsStatement();
+    const watermarks: Array<SecurityProjectWatermark> = readWatermarks(
+      await SecurityEventDestinationService.getRepository().manager.query(
+        statement.sql,
+        statement.params,
+      ),
+    );
 
     return SecurityProjectWork.enqueueProjects(
       SECURITY_EVENT_FORWARD_PROJECT_WORK,
-      destinations.map(
-        (destination: SecurityEventDestination): ObjectID | undefined => {
-          return destination.projectId;
+      await projectsWithTurnsDue({
+        watermarks,
+        tableOf: (): string => {
+          return AnalyticsTableName.SecurityEvent;
         },
-      ),
+        now,
+      }),
+      now,
     );
   }
 

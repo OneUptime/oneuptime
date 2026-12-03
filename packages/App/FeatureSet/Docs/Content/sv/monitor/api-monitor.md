@@ -150,7 +150,7 @@ Klientcertifikatet visas bara upp så länge begäran stannar på URL:ens urspru
 
 #### Återförsök och tidsgränser
 
-**Återförsök vid misslyckande** räknar återförsök _efter_ det första försöket, så `0` kör kontrollen en gång och `2` upp till tre gånger. Lämnas fältet tomt används sondens standard: 3, om inte sondens `PROBE_MONITOR_RETRY_LIMIT` säger något annat. Sonden väntar en sekund mellan försöken, och varje försök får hela **Begärandetimeout (sekunder)**.
+**Återförsök vid misslyckande** räknar återförsök _efter_ det första försöket, så `0` kör kontrollen en gång och `2` upp till tre gånger. Lämnas fältet tomt används sondens standard: 3, om inte sondens `PROBE_MONITOR_RETRY_LIMIT` säger något annat. Sonden väntar en sekund mellan försöken. En kontroll måste rymmas i 90 % av övervakningsintervallet: varje försök får hela **Begärandetimeout (sekunder)**, eller den tid som är kvar när den är kortare, och ett misslyckat försök görs om bara när det finns tid kvar för ett lika långt. En monitor som kontrolleras varje minut får med standardvärdet 60 sekunder ett enda försök på 54 sekunder när ingenting svarar.
 
 Dessa fel görs om: anslutningsfel, tidsgränser, svar `4xx` och `5xx` och svar som är långsammare än 10 sekunder. Dessa görs inte om, eftersom ett nytt försök inte kan ändra dem: en ogiltig eller blockerad URL, fler än 10 omdirigeringar och ett svar större än 512 KiB.
 

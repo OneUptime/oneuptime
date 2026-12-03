@@ -139,6 +139,15 @@ export interface TransceiverWalkInput {
    * than walked twice; walked here when absent.
    */
   entityRows?: SnmpTableRows | undefined;
+  /*
+   * The poll keeps the device's inventory between polls (#12307,
+   * SnmpInventoryCache), so most of its polls walk no entPhysicalTable.
+   * Without entityRows, the two columns that tell an optic was swapped -
+   * class and serial - are then read here, and only by a source that found
+   * optics; with them, the rest of each row's identity is kept with the
+   * static part for the polls that walk none.
+   */
+  inventoryKept?: boolean | undefined;
   access: TransceiverSnmpAccess;
   // The device, for the static cache. No key, no caching.
   cacheKey?: string | undefined;
@@ -478,6 +487,20 @@ const ENTITY_IDENTITY_COLUMNS: Array<number> = [
   ENT_PHYSICAL_COLUMNS.entPhysicalModelName,
 ];
 
+/*
+ * Of those, the two that tell an optic was inserted, removed or swapped,
+ * read by each poll that keeps its inventory (#12307), and the rest of
+ * them, kept with the static part.
+ */
+const ENTITY_SIGNATURE_COLUMNS: Array<number> = [
+  ENT_PHYSICAL_COLUMNS.entPhysicalClass,
+  ENT_PHYSICAL_COLUMNS.entPhysicalSerialNum,
+];
+const ENTITY_KEPT_IDENTITY_COLUMNS: Array<number> =
+  ENTITY_IDENTITY_COLUMNS.filter((column: number): boolean => {
+    return !ENTITY_SIGNATURE_COLUMNS.includes(column);
+  });
+
 const TIMEOUT_TEXT_REGEX: RegExp = /time(d)?\s?out|time budget|deadline/i;
 
 export function mergeTableRows(
@@ -492,6 +515,31 @@ export function mergeTableRows(
   }
 
   return merged;
+}
+
+// Only these columns of each row; a row with none of them is left out.
+function pickColumns(
+  rows: SnmpTableRows,
+  columns: Array<number>,
+): SnmpTableRows {
+  const picked: SnmpTableRows = {};
+
+  for (const rowIndex of Object.keys(rows)) {
+    const row: Record<string, unknown> = rows[rowIndex] || {};
+    const kept: Record<string, unknown> = {};
+
+    for (const column of columns) {
+      if (column.toString() in row) {
+        kept[column.toString()] = row[column.toString()];
+      }
+    }
+
+    if (Object.keys(kept).length > 0) {
+      picked[rowIndex] = kept;
+    }
+  }
+
+  return picked;
 }
 
 function rowCount(rows: SnmpTableRows): number {
@@ -672,14 +720,27 @@ export default class TransceiverWalker {
       return [];
     }
 
+    /*
+     * The entity rows that tell an optic was swapped: the poll's own, or -
+     * on a poll that keeps its inventory and walked none - their class and
+     * serial, read here.
+     */
+    const entityRows: SnmpTableRows | undefined =
+      data.input.entityRows ??
+      (data.input.inventoryKept === true
+        ? await TransceiverWalker.walkEntityColumns(
+            access,
+            ENTITY_SIGNATURE_COLUMNS,
+          )
+        : undefined);
+
     const signature: string = fingerprint([
       data.flavor,
       ...domIndexes,
-      ...Object.keys(data.input.entityRows || {})
+      ...Object.keys(entityRows || {})
         .sort()
         .map((rowIndex: string) => {
-          const row: Record<string, unknown> =
-            data.input.entityRows![rowIndex] || {};
+          const row: Record<string, unknown> = entityRows![rowIndex] || {};
           return `${rowIndex}:${textOf(
             row[ENT_PHYSICAL_COLUMNS.entPhysicalClass.toString()],
           )}:${textOf(row[ENT_PHYSICAL_COLUMNS.entPhysicalSerialNum.toString()])}`;
@@ -702,7 +763,8 @@ export default class TransceiverWalker {
         flavor: data.flavor,
         sensorTableOid: sensorTableOid,
         domIndexes: domIndexes,
-        hasEntityRows: Boolean(data.input.entityRows),
+        pollEntityRows: data.input.entityRows,
+        inventoryKept: data.input.inventoryKept === true,
       });
 
       TransceiverWalker.cache.set({
@@ -724,9 +786,10 @@ export default class TransceiverWalker {
     return parseEntitySensorTransceivers({
       flavor: data.flavor,
       sensorRows: mergeTableRows(typeRows, statics["sensorStatics"], valueRows),
+      // What was kept first, so what this poll read wins.
       entityRows: mergeTableRows(
-        data.input.entityRows,
         statics["entityIdentity"],
+        entityRows,
         statics["entityTree"],
       ),
       aliasRows: statics["aliases"],
@@ -735,36 +798,61 @@ export default class TransceiverWalker {
     });
   }
 
+  // Columns of every row of entPhysicalTable; past the row cap, a throw.
+  private static async walkEntityColumns(
+    access: TransceiverSnmpAccess,
+    columns: Array<number>,
+  ): Promise<SnmpTableRows> {
+    const rows: SnmpTableRows = await access.walkColumns(
+      ENT_PHYSICAL_TABLE_OID,
+      columns,
+      MAX_ENTITY_ROWS,
+    );
+    TransceiverWalker.assertUnderCap(
+      rows,
+      MAX_ENTITY_ROWS,
+      ENT_PHYSICAL_TABLE_OID,
+    );
+
+    return rows;
+  }
+
   private static async readEntitySensorStatics(data: {
     access: TransceiverSnmpAccess;
     flavor: EntitySensorFlavor;
     sensorTableOid: string;
     domIndexes: Array<string>;
-    hasEntityRows: boolean;
+    // The entPhysicalTable rows the poll walked itself, if it did.
+    pollEntityRows: SnmpTableRows | undefined;
+    inventoryKept: boolean;
   }): Promise<Record<string, SnmpTableRows>> {
-    const entityTree: SnmpTableRows = await data.access.walkColumns(
-      ENT_PHYSICAL_TABLE_OID,
+    const entityTree: SnmpTableRows = await TransceiverWalker.walkEntityColumns(
+      data.access,
       ENTITY_TREE_COLUMNS,
-      MAX_ENTITY_ROWS,
-    );
-    TransceiverWalker.assertUnderCap(
-      entityTree,
-      MAX_ENTITY_ROWS,
-      ENT_PHYSICAL_TABLE_OID,
     );
 
+    /*
+     * The rest of each row's identity. A poll that walked the table has
+     * it, and one that keeps its inventory keeps it here for the polls
+     * that walk none (they read class and serial themselves). Otherwise it
+     * is read: all of it, or the rest, where class and serial were just
+     * read.
+     */
     let entityIdentity: SnmpTableRows = {};
 
-    if (!data.hasEntityRows) {
-      entityIdentity = await data.access.walkColumns(
-        ENT_PHYSICAL_TABLE_OID,
-        ENTITY_IDENTITY_COLUMNS,
-        MAX_ENTITY_ROWS,
-      );
-      TransceiverWalker.assertUnderCap(
-        entityIdentity,
-        MAX_ENTITY_ROWS,
-        ENT_PHYSICAL_TABLE_OID,
+    if (data.pollEntityRows) {
+      if (data.inventoryKept) {
+        entityIdentity = pickColumns(
+          data.pollEntityRows,
+          ENTITY_KEPT_IDENTITY_COLUMNS,
+        );
+      }
+    } else {
+      entityIdentity = await TransceiverWalker.walkEntityColumns(
+        data.access,
+        data.inventoryKept
+          ? ENTITY_KEPT_IDENTITY_COLUMNS
+          : ENTITY_IDENTITY_COLUMNS,
       );
     }
 

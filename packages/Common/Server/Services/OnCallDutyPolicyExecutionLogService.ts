@@ -49,6 +49,10 @@ import OnCallDutyPolicyEscalationRule from "../../Models/DatabaseModels/OnCallDu
 import Model from "../../Models/DatabaseModels/OnCallDutyPolicyExecutionLog";
 import { IsBillingEnabled } from "../EnvironmentConfig";
 import { LogRetentionKind } from "../../Types/Retention/LogRetention";
+import {
+  ServerLogRetentionOfTable,
+  WorkflowEventOfRow,
+} from "./DatabaseService";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import IncidentFeedService from "./IncidentFeedService";
 import { IncidentFeedEventType } from "../../Models/DatabaseModels/IncidentFeed";
@@ -172,26 +176,31 @@ export const ON_CALL_POLICY_RUN_IN_FLIGHT_STATUSES: ReadonlyArray<OnCallDutyPoli
   ];
 
 export class Service extends ProjectReferencesService<Model> {
+  // countBy rewrites the query as onBeforeFind does: list and count run at once.
+  public override supportsParallelListCount: boolean = true;
+
   public constructor() {
     super(Model);
     if (IsBillingEnabled) {
       this.hardDeleteItemsOlderThanInDays("createdAt", 30);
     }
+  }
 
-    // A self-hosted server keeps them as long as its admin sets for run logs (#12202).
-    this.hardDeleteItemsOlderThanServerLogRetention(
-      LogRetentionKind.RunLogs,
-      "createdAt",
-    );
+  // A self-hosted server keeps them as long as its admin sets for run logs (#12202).
+  public override get serverLogRetention(): ServerLogRetentionOfTable {
+    return {
+      kind: LogRetentionKind.RunLogs,
+      columnName: "createdAt",
+    };
+  }
 
-    // A run still paging stays, however old (ON_CALL_POLICY_RUN_IN_FLIGHT_STATUSES).
-    this.onlyPurgeByAgeRowsWhere((): Query<Model> => {
-      return {
-        status: QueryHelper.notInOrNull([
-          ...ON_CALL_POLICY_RUN_IN_FLIGHT_STATUSES,
-        ]),
-      };
-    });
+  // A run still paging stays, however old (ON_CALL_POLICY_RUN_IN_FLIGHT_STATUSES).
+  public override getRowsPurgedByAge(): Query<Model> {
+    return {
+      status: QueryHelper.notInOrNull([
+        ...ON_CALL_POLICY_RUN_IN_FLIGHT_STATUSES,
+      ]),
+    };
   }
 
   /*
@@ -1052,12 +1061,23 @@ export class Service extends ProjectReferencesService<Model> {
     projectId: ObjectID,
     triggerType: DatabaseTriggerType,
     miscData?: JSONObject | undefined,
+    options?: Partial<WorkflowEventOfRow> | undefined,
   ): Promise<void> {
-    if (await this.isTestPageRun(id)) {
+    /*
+     * A run deleted is not there to read, so its On Delete is not held back
+     * for being a test's, and no read is made for it (#12195).
+     */
+    if (triggerType !== "on-delete" && (await this.isTestPageRun(id))) {
       return;
     }
 
-    return await super.onTriggerWorkflow(id, projectId, triggerType, miscData);
+    return await super.onTriggerWorkflow(
+      id,
+      projectId,
+      triggerType,
+      miscData,
+      options,
+    );
   }
 
   // Whether a run is a test page, read by its id as OneUptime.

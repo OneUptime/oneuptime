@@ -11,6 +11,8 @@ import TableColumnType from "../../Types/AnalyticsDatabase/TableColumnType";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import { NETWORK_FLOW_RETENTION_IN_DAYS } from "../../Types/NetFlow/NetworkFlowRetention";
+import { fixedRetentionTtlRoundedUpToDay } from "../../Types/AnalyticsDatabase/RetentionTtl";
+import { ingestedAtSkipIndex } from "../../Types/AnalyticsDatabase/ArrivalIndex";
 
 /*
  * One network flow a device reported - in NetFlow v5, NetFlow v9, IPFIX or
@@ -301,6 +303,12 @@ export default class NetworkFlow extends AnalyticsBaseModel {
       description: "When the server ingested this flow record",
       required: true,
       type: TableColumnType.DateTime64,
+      /*
+       * Each granule's earliest and latest (ArrivalIndex): the flow scan of
+       * "Your OneUptime data" reads the flows ingested in each window,
+       * whenever they started (#12358).
+       */
+      skipIndex: ingestedAtSkipIndex(),
       accessControl: {
         read: readPermissions,
         create: createPermissions,
@@ -481,6 +489,23 @@ export default class NetworkFlow extends AnalyticsBaseModel {
        * the phase-2 follow-up. Keyed on server-assigned ingestedAt so a
        * device with a wrong clock cannot make rows expire early.
        *
+       * Rounded up to the first midnight after that (#12224;
+       * fixedRetentionTtlRoundedUpToDay has the expression): kept to the
+       * second, a day's flows expired across a whole day, and ClickHouse
+       * rewrote each day's partition six times while they did, writing it
+       * three times over. Now the flows a day received expire together, and
+       * a part of them is dropped whole; a part that also holds flows that
+       * arrived after midnight costs one merge, which writes only those.
+       * A flow is kept 30 to 31 days after it arrived.
+       *
+       * Not ttl_only_drop_parts: a part would then stay until its
+       * last-arriving flow expired. The flows of a device whose clock is
+       * days behind land in the partitions of days long past, and each of
+       * those, every other device's flows of that day included, would stay
+       * on disk as many days past its 30 as the clock is behind - and the
+       * partition of a clock stuck at one date for as long as the device
+       * sends: past the days the record of processing declares.
+       *
        * toDateTime() is NOT redundant: ingestedAt is DateTime64(9), so
        * `ingestedAt + INTERVAL 30 DAY` stays DateTime64(9), and a TTL
        * expression must evaluate to Date or DateTime. ClickHouse only began
@@ -493,9 +518,15 @@ export default class NetworkFlow extends AnalyticsBaseModel {
        * lossless for a 30-day retention window.
        *
        * The number is NETWORK_FLOW_RETENTION_IN_DAYS, which the record of
-       * processing says too (#10398).
+       * processing says too (#10398). Boot schema-sync never changes the
+       * TTL of a table that exists: RoundTtlToDayOnNetworkTrafficTables
+       * gives this one to an install created before it.
        */
-      ttlExpression: `toDateTime(ingestedAt) + INTERVAL ${NETWORK_FLOW_RETENTION_IN_DAYS} DAY DELETE`,
+      ttlExpression: fixedRetentionTtlRoundedUpToDay({
+        keptFrom: "ingestedAt",
+        days: NETWORK_FLOW_RETENTION_IN_DAYS,
+        partitionedOn: "flowStartAt",
+      }),
       defaultSortColumn: "flowStartAt",
     });
   }

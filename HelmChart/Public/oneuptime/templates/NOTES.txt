@@ -230,6 +230,24 @@ cluster gives pods default requests itself, such as a LimitRange or GKE
 Autopilot, autoscaling already works and you can ignore this.
 {{- end }}
 {{- /*
+  A Node.js service without a memory limit sizes its heap to 8096 MB, and
+  has no ceiling before its node runs short of memory. The stock defaults
+  give each one a limit (oneuptime.stockResources, #12133), so this lists
+  only services whose resources were set without one
+  (oneuptime.unlimitedNodeServiceWarnings, tests/stock-resources_test.yaml).
+*/}}
+{{- $unlimitedNodeServices := include "oneuptime.unlimitedNodeServiceWarnings" . }}
+{{- if $unlimitedNodeServices }}
+
+WARNING: some Node.js services run without a memory limit:
+{{ $unlimitedNodeServices }}
+
+Each sizes its Node.js heap to three quarters of its memory limit, and to
+8096 MB without one, whatever its node has: it can grow until the node runs
+short of memory, and the kubelet then evicts pods to make room. Set the limits
+listed, at least twice what the service uses, and run helm upgrade.
+{{- end }}
+{{- /*
   Utilization is measured against a pod's CPU request, and a Node.js process
   uses at most one CPU, so a pod that requests 2 CPUs shows at most 50%: a
   target above 100 / requests.cpu is never reached, the service never scales,

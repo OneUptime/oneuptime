@@ -468,6 +468,13 @@ const CATALOG: Array<Instrument> = [
     unit: "1",
   },
   {
+    getter: "getRuleSetCacheGenerationCounter",
+    factory: "getCounter",
+    kind: "counter",
+    name: "oneuptime.cache.rule_set.generation.count",
+    unit: "1",
+  },
+  {
     getter: "getQueueEnqueueCounter",
     factory: "getCounter",
     kind: "counter",

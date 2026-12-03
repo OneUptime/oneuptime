@@ -84,6 +84,19 @@ import LlmType from "../../Types/LLM/LlmType";
 @Index(["projectId", "completedAt"], {
   where: '"ruleWaitMinutes" IS NOT NULL AND "deletedAt" IS NULL',
 })
+/*
+ * The GitHub runs still owed their answer, by when they finished:
+ * AIAgent:ReportGitHubRunOutcomes reads them every minute, the longest
+ * waiting first (#12369, GitHubRunReply.findRunsAwaitingReport, whose
+ * conditions hold this one word for word). Partial: a run leaves it when its
+ * thread is answered, so it holds the runs in flight and the few not yet
+ * answered. A new GitHub task type needs the index built again, by a new
+ * migration: AddGitHubRunsAwaitingReportIndexMigration.test.ts fails until
+ * then.
+ */
+@Index(["completedAt"], {
+  where: `"codeFixTaskType" IN ('GitHubIssueFix', 'GitHubPullRequestRevision', 'GitHubPullRequestReview') AND ("taskContext" -> 'github') IS NOT NULL AND ("taskContext" #>> '{github,reportedToGitHubAt}') IS NULL AND "deletedAt" IS NULL`,
+})
 export default class AIRun extends BaseModel {
   @ColumnAccessControl({
     create: [],
@@ -1383,6 +1396,37 @@ export default class AIRun extends BaseModel {
     nullable: true,
   })
   public carriedAlertIds?: Array<string> = undefined;
+
+  /*
+   * The alerts an alert's investigation covers (#12350): alerts of the
+   * same signal as its own - the same monitor, criteria and series -
+   * created while it was queued or running, which joined it instead of
+   * starting an investigation each (Server/Utils/AI/SRE/
+   * InvestigationCoverage). Its report is posted on each of their
+   * timelines, and each is handed to auto remediation when it settles.
+   * Ids, added one at a time by a conditional UPDATE that holds only while
+   * the run is Queued or Running (AIRunService.coverAlert): the run's
+   * terminal transitions are conditional UPDATEs of the same row, so
+   * whoever settles the run reads every alert that joined it. Written and
+   * read by OneUptime only.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.JSON,
+    required: false,
+    title: "Covered Alert IDs",
+    description:
+      "Internal: the alerts of the same signal that joined this alert investigation while it was queued or running, instead of starting one each.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public coveredAlertIds?: Array<string> = undefined;
 
   /*
    * A request's title: the first line of what the person asked (CodeTask

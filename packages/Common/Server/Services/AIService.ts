@@ -850,6 +850,34 @@ export interface AILogRequest {
    * code that must survive the round trip.
    */
   keepEmbeddedData?: boolean | undefined;
+  /*
+   * A short, bounded call - a verdict, a grade, a pick from a list, a
+   * title, a name - that a smaller model answers as well as the provider's
+   * main one (#12383). It runs on the provider's Fast Model Name when one
+   * is set, and on its Model Name otherwise. Set only where the call is
+   * made; the calls that set it are listed in AIServiceFastModel.test.ts.
+   * A feature label is no allowlist here: a postmortem's template pick
+   * shares "Incident Postmortem" with the draft itself.
+   */
+  useFastModel?: boolean | undefined;
+}
+
+/*
+ * The model a call runs on (#12383): the provider's Fast Model Name for a
+ * call that asks for it and a provider that has one, else its Model Name -
+ * which, left empty, leaves the model to the provider's type.
+ */
+export function getModelNameForCall(data: {
+  provider: Pick<LlmProvider, "modelName" | "fastModelName">;
+  useFastModel?: boolean | undefined;
+}): string | undefined {
+  const fastModelName: string = (data.provider.fastModelName || "").trim();
+
+  if (data.useFastModel && fastModelName) {
+    return fastModelName;
+  }
+
+  return data.provider.modelName || undefined;
 }
 
 export interface AILogResponse {
@@ -1610,6 +1638,12 @@ export class Service extends BaseService {
       );
     }
 
+    // The provider's fast model, for a short call that asks for it (#12383).
+    const modelName: string | undefined = getModelNameForCall({
+      provider: llmProvider,
+      useFastModel: request.useFastModel,
+    });
+
     /*
      * What the model reads (issue #4587). An image embedded in a prompt - a
      * synthetic monitor's screenshot in an incident's description is
@@ -1653,8 +1687,8 @@ export class Service extends BaseService {
     if (llmProvider.llmType) {
       logEntry.llmType = llmProvider.llmType;
     }
-    if (llmProvider.modelName) {
-      logEntry.modelName = llmProvider.modelName;
+    if (modelName) {
+      logEntry.modelName = modelName;
     }
     if (request.userId) {
       logEntry.userId = request.userId;
@@ -1731,7 +1765,7 @@ export class Service extends BaseService {
 
         this.recordGenAiMetrics({
           provider: String(llmProvider.llmType),
-          model: llmProvider.modelName,
+          model: modelName,
           outcome: "insufficient_balance",
           durationMs: logEntry.durationMs || 0,
         });
@@ -1783,7 +1817,7 @@ export class Service extends BaseService {
 
       this.recordGenAiMetrics({
         provider: String(llmProvider.llmType),
-        model: llmProvider.modelName,
+        model: modelName,
         outcome: "budget_exceeded",
         durationMs: logEntry.durationMs || 0,
       });
@@ -1833,7 +1867,7 @@ export class Service extends BaseService {
 
         this.recordGenAiMetrics({
           provider: String(llmProvider.llmType),
-          model: llmProvider.modelName,
+          model: modelName,
           outcome: "budget_exceeded",
           durationMs: logEntry.durationMs || 0,
         });
@@ -1856,8 +1890,8 @@ export class Service extends BaseService {
         llmConfig.baseUrl = llmProvider.baseUrl.toString();
       }
 
-      if (llmProvider.modelName) {
-        llmConfig.modelName = llmProvider.modelName;
+      if (modelName) {
+        llmConfig.modelName = modelName;
       }
 
       // How long a slow or self-hosted model is given to answer.
@@ -2103,7 +2137,7 @@ export class Service extends BaseService {
 
       this.recordGenAiMetrics({
         provider: String(llmProvider.llmType),
-        model: llmProvider.modelName,
+        model: modelName,
         outcome: "error",
         durationMs: logEntry.durationMs || 0,
       });

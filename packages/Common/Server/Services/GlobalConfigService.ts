@@ -102,9 +102,11 @@ import {
 } from "../../Types/Retention/ResolvedRecordRetention";
 import {
   LOG_RETENTION_POLICIES,
+  RetentionLengthChoices,
   getLogRetentionProblem,
   toLogRetentionServerValue,
 } from "../../Types/Retention/LogRetention";
+import { FULL_CHECK_RETENTION } from "../../Types/Retention/StoredCheckRetention";
 import HashedString from "../../Types/HashedString";
 import { MasterApiKeyState } from "../../Types/MasterApiKey/MasterApiKeyAnswer";
 import MasterApiKey from "../Utils/MasterApiKey";
@@ -706,13 +708,18 @@ export class Service extends DatabaseService<Model> {
 
   /*
    * How long a self-hosted server keeps its notification logs and its run
-   * logs (issue #12202, Types/Retention/LogRetention): each one of its kind's
-   * choices, or empty (null, "" or 0) to keep every log of the kind, stored
-   * as null. Any other number is refused: a typo must never delete more than
-   * was meant. A write that names neither is not judged on them.
+   * logs (issue #12202, Types/Retention/LogRetention), and its checks in full
+   * (issue #12203, Types/Retention/StoredCheckRetention): each one of its
+   * choices, or empty (null, "" or 0) to keep every log of the kind, or every
+   * check in full, stored as null. Any other number is refused: a typo must
+   * never delete or trim more than was meant. A write that names none of
+   * them is not judged on them.
    */
   public static applyLogRetentionRules(data: Record<string, unknown>): void {
-    for (const policy of LOG_RETENTION_POLICIES) {
+    const lengths: ReadonlyArray<RetentionLengthChoices & { column: string }> =
+      [...LOG_RETENTION_POLICIES, FULL_CHECK_RETENTION];
+
+    for (const policy of lengths) {
       if (data[policy.column] === undefined) {
         continue;
       }

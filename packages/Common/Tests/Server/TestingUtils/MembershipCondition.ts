@@ -70,3 +70,64 @@ export function expectUserIdWhileMember(
     projectId: expected.projectId.toString(),
   });
 }
+
+/*
+ * The user condition ProjectMembership.userIdAmongMembers builds for a read
+ * of everybody a notification is told to at once: their rows, each only
+ * while that person is a member of the project (#12334).
+ */
+export interface UserIdAmongMembers {
+  userIds: Array<string>;
+  projectId: string;
+}
+
+/*
+ * The people and project the condition was built for, or null when `value`
+ * is not that condition.
+ */
+export function readUserIdAmongMembers(
+  value: unknown,
+): UserIdAmongMembers | null {
+  if (
+    !(value instanceof FindOperator) ||
+    value.type !== "raw" ||
+    typeof value.getSql !== "function"
+  ) {
+    return null;
+  }
+
+  const parameters: Record<string, unknown> =
+    (value.objectLiteralParameters as Record<string, unknown> | undefined) ||
+    {};
+  const sql: string = (value.getSql as (alias: string) => string)(ALIAS);
+
+  for (const [usersKey, userIds] of Object.entries(parameters)) {
+    if (!Array.isArray(userIds)) {
+      continue;
+    }
+
+    for (const [projectKey, projectId] of Object.entries(parameters)) {
+      if (usersKey === projectKey) {
+        continue;
+      }
+
+      const expected: string = `(${ALIAS} IN (:...${usersKey}) AND ${ProjectMembership.getMembershipExistsSql(
+        {
+          projectIdSql: `:${projectKey}`,
+          userIdSql: ALIAS,
+        },
+      )})`;
+
+      if (sql === expected) {
+        return {
+          userIds: userIds.map((userId: unknown): string => {
+            return String(userId);
+          }),
+          projectId: String(projectId),
+        };
+      }
+    }
+  }
+
+  return null;
+}

@@ -36,8 +36,14 @@ import {
 } from "../../../FeatureSet/Dashboard/src/Pages/Kubernetes/Utils/DocumentationMarkdown";
 import { HOST_COLLECTOR_VERSION } from "../../../FeatureSet/Dashboard/src/Components/AgentVersion/AgentKind";
 import {
+  HOST_COLLECTOR_DISK_EXCLUSION,
+  HOST_COLLECTOR_EXCLUDED_DISK_DEVICES,
   HOST_COLLECTOR_EXCLUDED_FILESYSTEM_TYPES,
+  HOST_COLLECTOR_EXCLUDED_INTERFACES,
+  HOST_COLLECTOR_NETWORK_EXCLUSION,
   HOST_COLLECTOR_PROCESS_SERIES,
+  WINDOWS_SECURITY_LOG_QUERY,
+  WINDOWS_SECURITY_LOG_RECEIVER_SETTINGS,
   JOURNALD_SYSTEMD_EXIT_CODE_ATTRIBUTE,
   JOURNALD_SYSTEMD_EXIT_STATUS_ATTRIBUTE,
   JOURNALD_SYSTEMD_RESULT_ATTRIBUTE,
@@ -1446,6 +1452,136 @@ describe("the host collector page, against the setup guide", () => {
           fs_types: [...HOST_COLLECTOR_EXCLUDED_FILESYSTEM_TYPES],
           match_type: "strict",
         });
+      }
+    });
+
+    /*
+     * Loopback and the interfaces of containers, pods and VMs (#12453): one
+     * each, renamed when it restarts, and the host's own interfaces count
+     * its traffic again, which the Host page's network chart would add up.
+     * Loop devices, RAM disks and zram are no disks. Every hostmetrics
+     * receiver the page hands out leaves them out as OneUptime's default
+     * does, comments and all.
+     */
+    it("leaves virtual interfaces and loop devices out, as OneUptime's default does", () => {
+      const codes: Array<string> = fencesOf(HOST_PAGE)
+        .filter((fence: DocsFence): boolean => {
+          return fence.lang === "yaml";
+        })
+        .map((fence: DocsFence): string => {
+          return fence.code;
+        })
+        .filter((code: string): boolean => {
+          const scrapers: YamlNode | undefined = at(
+            yamlOf(code),
+            "receivers.hostmetrics.scrapers",
+          ) as YamlNode | undefined;
+          return Boolean(scrapers) && "network" in scrapers!;
+        });
+
+      // The four configs and the narrowed process scraper.
+      expect(codes).toHaveLength(5);
+      for (const code of codes) {
+        const scrapers: YamlNode = at(
+          yamlOf(code),
+          "receivers.hostmetrics.scrapers",
+        ) as YamlNode;
+        expect(scrapers["network"]).toEqual({
+          exclude: {
+            interfaces: [...HOST_COLLECTOR_EXCLUDED_INTERFACES],
+            match_type: "regexp",
+          },
+        });
+        expect(scrapers["disk"]).toEqual({
+          exclude: {
+            devices: [...HOST_COLLECTOR_EXCLUDED_DISK_DEVICES],
+            match_type: "regexp",
+          },
+        });
+        expect(code).toContain(
+          `      network:\n${HOST_COLLECTOR_NETWORK_EXCLUSION}\n`,
+        );
+        expect(code).toContain(
+          `      disk:\n${HOST_COLLECTOR_DISK_EXCLUSION}\n`,
+        );
+      }
+      lineWith(
+        HOST_PAGE,
+        "They also leave out of the `network` scraper loopback and the interfaces of containers, pods and VMs",
+        "`exclude.interfaces`",
+        "would count it more than once",
+        "`exclude.devices`",
+      );
+    });
+
+    /*
+     * Of the Security log, the Windows config reads what Security Events
+     * reads, with OneUptime's default's own query (#12454): on a domain
+     * controller or a file server the rest is most of the log, and nothing
+     * in OneUptime reads it.
+     */
+    it("reads of the Security log what OneUptime's default does", () => {
+      const codes: Array<string> = fencesOf(HOST_PAGE)
+        .filter((fence: DocsFence): boolean => {
+          return (
+            fence.info === 'yaml title="config.yaml"' &&
+            fence.code.includes("windowseventlog/security:")
+          );
+        })
+        .map((fence: DocsFence): string => {
+          return fence.code;
+        });
+
+      // The Windows config.
+      expect(codes).toHaveLength(1);
+      expect(
+        at(yamlOf(codes[0]!), "receivers.windowseventlog/security"),
+      ).toEqual({
+        query: `${WINDOWS_SECURITY_LOG_QUERY}\n`,
+        start_at: "end",
+      });
+      expect(codes[0]).toContain(
+        `  windowseventlog/security:\n${WINDOWS_SECURITY_LOG_RECEIVER_SETTINGS}\n`,
+      );
+      lineWith(
+        HOST_PAGE,
+        "Of the `Security` channel it reads, with a `query`, only the events [Security Events](/docs/telemetry/security-events) reads",
+        "put `channel: Security` in place of the `query`",
+      );
+    });
+
+    /*
+     * The receiver takes a channel or a query, and refuses both: a snippet
+     * with both stops the collector it is pasted into.
+     */
+    it("gives every Windows event log receiver on the page a channel or a query, never both", () => {
+      const EVENT_LOG_RECEIVER: RegExp =
+        /^(windowseventlog|windows_event_log)(\/|$)/;
+      const receivers: Array<[string, YamlNode]> = fencesOf(HOST_PAGE)
+        .filter((fence: DocsFence): boolean => {
+          return fence.lang === "yaml";
+        })
+        .flatMap((fence: DocsFence): Array<[string, YamlNode]> => {
+          const document: YamlNode = yamlOf(fence.code);
+          const listed: YamlNode =
+            (at(document, "receivers") as YamlNode | undefined) || document;
+
+          return Object.keys(listed)
+            .filter((name: string): boolean => {
+              return EVENT_LOG_RECEIVER.test(name);
+            })
+            .map((name: string): [string, YamlNode] => {
+              return [name, listed[name] as YamlNode];
+            });
+        });
+
+      // The Windows config's three, and the two snippets.
+      expect(receivers).toHaveLength(5);
+      for (const [name, receiver] of receivers) {
+        expect([name, "channel" in receiver !== "query" in receiver]).toEqual([
+          name,
+          true,
+        ]);
       }
     });
 

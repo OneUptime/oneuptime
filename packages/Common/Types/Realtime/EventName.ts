@@ -2,6 +2,18 @@ enum EventName {
   ListenToModalEvent = "ListenToModelEvent",
 
   /*
+   * Client -> server. Nothing on the page listens to a model's room any
+   * more (#12410): the payload is the ListenToModelEventJSON the room was
+   * joined with, and the socket leaves the room it names, as the join named
+   * it - a record's own, or the model's for the kind. Nothing is sent back.
+   * The page asks it ROOM_LEAVE_DELAY_IN_MS after the room's last listener
+   * stopped (UI/Utils/Realtime), so a page that goes and comes back keeps
+   * its room. Left as soon as it arrives: a join asked after it is decided
+   * after it, and is never undone by it.
+   */
+  StopListenToModelEvent = "StopListenToModelEvent",
+
+  /*
    * Client -> server. The page wants to hear that what a project uses
    * changed (#8626): a product's first record, its last one deleted, a
    * telemetry product's first data - made anywhere, by anyone. The payload
@@ -12,6 +24,13 @@ enum EventName {
    * is answered as a model's is, with the refused { tenantId }.
    */
   ListenToProjectUsage = "ListenToProjectUsage",
+
+  /*
+   * Client -> server. Nothing on the page listens to a project's usage room
+   * any more (#12410): the payload is { tenantId }, and the socket leaves
+   * the room, as StopListenToModelEvent leaves a model's.
+   */
+  StopListenToProjectUsage = "StopListenToProjectUsage",
 
   /*
    * Server -> client. The socket's session cannot be used for live updates,

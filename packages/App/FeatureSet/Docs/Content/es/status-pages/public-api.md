@@ -78,6 +78,8 @@ La vista general es una sola solicitud para toda la página. Son los mismos dato
 
 Los días de las barras de disponibilidad son días UTC salvo que indique una zona horaria: añada `?timezone=Asia/Shanghai` a un `GET`, o envíe `{"timezone": "Asia/Shanghai"}` como cuerpo de un `POST`, y `uptimeDailyAggregate` y `monitorGroupUptimeDailyAggregate` se dividen en los días de esa zona, como pide la página de estado para cada visitante. Una zona que el servidor no conoce es UTC, y ambos dicen en su `timezone` en qué zona se dividieron.
 
+`monitorStatusTimelines` contiene los cambios de estado de los monitores de la página en el periodo de las barras de disponibilidad, los más recientes primero, 10.000 como mucho: en una página cuyos monitores fluctúan, la mayor parte de la respuesta. La página de estado no dibuja nada a partir de ellos y pide la vista general sin ellos, y usted también puede: añada `?monitorStatusTimelines=false` a un `GET`, o envíe `{"monitorStatusTimelines": false}` como cuerpo de un `POST`. Las barras y los porcentajes de disponibilidad se leen de `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate` y `monitorGroupMergedDowntime`, que el servidor mide a partir de cada cambio de estado.
+
 :::tabs
 @tab curl
 ```bash
@@ -139,7 +141,8 @@ El estado global es el peor estado actual de los monitores y grupos de monitores
 | `monitorGroupCurrentStatuses`, `monitorsInGroup` | El estado actual de cada grupo de monitores de la página y los monitores que contiene. |
 | `notMonitoredResourceIds` | Los ID de los recursos que la página muestra como **No monitoreado**: un monitor con el monitoreo desactivado, o un grupo de monitores cuyos monitores lo tienen todos desactivado. También incluye los recursos de `notMonitoredYetResourceIds`. No deciden ningún estado, y un grupo así no tiene entrada en `monitorGroupCurrentStatuses`. |
 | `notMonitoredYetResourceIds` | Los ID de los recursos que la página muestra como **Aún no monitoreado**: un monitor que nada ha comprobado todavía, aún en el estado operativo en el que empieza todo monitor, o un grupo de monitores en el que todavía no se ha comprobado ningún monitor. |
-| `monitorStatusTimelines`, `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | A partir de qué se dibujan las barras de disponibilidad, y las reglas de color de las barras de la página. |
+| `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | A partir de qué se dibujan las barras de disponibilidad, y las reglas de color de las barras de la página. |
+| `monitorStatusTimelines` | Los cambios de estado de los monitores de la página en el periodo de las barras de disponibilidad, los más recientes primero, 10.000 como mucho. Se omiten cuando pide la vista general sin ellos. |
 | `activeIncidents`, `incidentPublicNotes`, `incidentStateTimelines`, `incidentStates` | Los incidentes sin resolver que muestra la página, sus notas públicas y cambios de estado, y los estados de incidente del proyecto. |
 | `timelineIncidents` | Los incidentes dentro de la ventana de las barras de disponibilidad, incluidos los resueltos, para las descripciones emergentes de las barras. |
 | `timelineEpisodes` | En una página que muestra episodios pero no incidentes, lo que listan en su lugar las descripciones emergentes de las barras de disponibilidad y el diálogo de cada día: cada episodio detrás de un incidente dentro de la ventana de las barras y, de cada uno de sus incidentes que la página mostraría por separado, solo su `declaredAt` y los `monitors` de la página. Vacío en cualquier otra página. |

@@ -1,6 +1,7 @@
 import { EncryptionSecret } from "../EnvironmentConfig";
 import BadDataException from "../../Types/Exception/BadDataException";
 import HashedString from "../../Types/HashedString";
+import { getThreadpoolSize } from "./LibuvThreadpool";
 import crypto from "crypto";
 
 /*
@@ -51,8 +52,9 @@ import crypto from "crypto";
  * below cost 16 MiB and roughly 50ms per hash on current server hardware.
  *
  * That is a deliberate middle: enough to make offline guessing expensive,
- * cheap enough that a burst of logins does not exhaust the libuv thread pool
- * or the box's memory. Raising N is a one-line change — bump it here, and
+ * cheap enough that a burst of logins, a few at a time
+ * (SCRYPT_DERIVATIONS_AT_ONCE), does not exhaust the libuv thread pool or
+ * the box's memory. Raising N is a one-line change — bump it here, and
  * every user is migrated to the new cost as they log in.
  */
 const CURRENT_PARAMS: ScryptParams = {
@@ -75,6 +77,44 @@ const MAX_N: number = 1048576; // 2^20
 const MAX_R: number = 32;
 const MAX_P: number = 16;
 
+/*
+ * At most four derivations run at once in a process, and at most half of
+ * libuv's threadpool, the rest waiting their turn in order (#12172).
+ *
+ * A derivation holds a thread of libuv's threadpool and its 16 MiB for its
+ * whole 50 ms, and a burst of sign-ins used to take every thread there was.
+ * With the pool's default four threads, 100 sign-ins at once held all four
+ * for a second. Every gzip request body the API inflates, every static file
+ * it reads and every name it looks up waited behind them: an inflate waited
+ * 0.6 s at the median and 1 s at p99 with 4 or 8 CPUs, and 2 s to 4.3 s at
+ * p99 with one or two.
+ *
+ *   - Half the pool, so the other half always serves the rest of the
+ *     server. A pod sized for its CPUs (LibuvThreadpool) has at least 8
+ *     threads from 4 CPUs on: 4 derivations, as the four threads allowed
+ *     before. With 1 or 2 CPUs the pool stays at 4: 2 derivations.
+ *   - At most four, whatever the pool, so a pool sized for many CPUs does
+ *     not hold more of scrypt's 16 MiB at once than the default pool did
+ *     (64 MiB). A pool of 16 with no cap let 16 run: the burst's memory
+ *     peak went from 150-180 MB to 250 MB, and an inflate still waited
+ *     0.55 s at p99 behind it.
+ *
+ * Measured in containers limited to 1, 2, 4 and 8 CPUs, 100 sign-ins at
+ * once next to an inflate every 2.5 ms: p99 of an inflate from 1-4.3 s to
+ * 7-71 ms, and the burst of sign-ins took 8% to 15% longer to clear.
+ */
+export const MAX_SCRYPT_DERIVATIONS_AT_ONCE: number = 4;
+
+export function getScryptDerivationsAtOnce(threadpoolSize: number): number {
+  return Math.max(
+    1,
+    Math.min(MAX_SCRYPT_DERIVATIONS_AT_ONCE, Math.floor(threadpoolSize / 2)),
+  );
+}
+
+export const SCRYPT_DERIVATIONS_AT_ONCE: number =
+  getScryptDerivationsAtOnce(getThreadpoolSize());
+
 export interface ScryptParams {
   N: number;
   r: number;
@@ -87,6 +127,10 @@ interface ParsedPasswordHash {
 }
 
 export default class PasswordHash {
+  // Derivations running now, and those waiting their turn, in arrival order.
+  private static derivationsRunning: number = 0;
+  private static readonly derivationsWaiting: Array<() => void> = [];
+
   /**
    * A fresh, cryptographically random salt: 32 bytes as 64 hex characters.
    *
@@ -167,7 +211,46 @@ export default class PasswordHash {
       .digest();
   }
 
-  private static derive(data: {
+  // One derivation, in its turn (SCRYPT_DERIVATIONS_AT_ONCE).
+  private static async derive(data: {
+    plainValue: string;
+    salt: string;
+    params: ScryptParams;
+  }): Promise<string> {
+    await PasswordHash.takeDerivationTurn();
+
+    try {
+      return await PasswordHash.scrypt(data);
+    } finally {
+      PasswordHash.handBackDerivationTurn();
+    }
+  }
+
+  private static async takeDerivationTurn(): Promise<void> {
+    if (PasswordHash.derivationsRunning < SCRYPT_DERIVATIONS_AT_ONCE) {
+      PasswordHash.derivationsRunning++;
+      return;
+    }
+
+    // Handed over by a derivation that ends (handBackDerivationTurn).
+    await new Promise<void>((resolve: () => void): void => {
+      PasswordHash.derivationsWaiting.push(resolve);
+    });
+  }
+
+  private static handBackDerivationTurn(): void {
+    const next: (() => void) | undefined =
+      PasswordHash.derivationsWaiting.shift();
+
+    if (next) {
+      next();
+      return;
+    }
+
+    PasswordHash.derivationsRunning--;
+  }
+
+  private static scrypt(data: {
     plainValue: string;
     salt: string;
     params: ScryptParams;

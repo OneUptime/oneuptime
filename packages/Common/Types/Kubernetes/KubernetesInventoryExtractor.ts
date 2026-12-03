@@ -32,7 +32,9 @@ import {
   parseHPAObject,
   parseVPAObject,
   parseServiceObject,
-  extractObjectFromLogBody,
+  extractObjectRecordFromLogBody,
+  KubernetesObjectLogRecord,
+  KubernetesWatchEventType,
 } from "./KubernetesObjectParser";
 import {
   AnyOpenShiftObject,
@@ -51,6 +53,7 @@ import {
   POLICY_RESOURCE_TYPES,
   parsePolicyObjectByResourceType,
 } from "./KubernetesPolicyObjects";
+import { getKubernetesObjectRefreshIntervalMinutes } from "./KubernetesObjectRefresh";
 
 /*
  * ------------------------------------------------------------------
@@ -140,6 +143,20 @@ export interface ParsedKubernetesResource {
    * it is stored as needing none.
    */
   healthSeverity?: KubernetesHealthSeverity | null | undefined;
+  /*
+   * Which version of the object the snapshot is (metadata.resourceVersion):
+   * a row that holds this version of the same object holds it as it is now,
+   * so ingest only writes that it was seen (#12488). Null when the record
+   * carried none: such an object is always written in full.
+   */
+  resourceVersion?: string | null | undefined;
+  /*
+   * How often, in minutes, the agent sends the object when it does not
+   * change, when its record says so: a watched kind's hourly resync
+   * (KubernetesObjectRefresh). The stale sweep keeps its row that long.
+   * Null: every pull.
+   */
+  refreshIntervalMinutes?: number | null | undefined;
 }
 
 /**
@@ -453,14 +470,14 @@ function parseByResourceType(
 export interface ExtractedInventoryRecord {
   resource: ParsedKubernetesResource;
   containers: Array<ParsedKubernetesContainerRow>;
+  /*
+   * The record is a watch's DELETED event: the object is gone, and
+   * `resource` is how it was last. Never stored as a live object; the
+   * inventory deletes its row instead. No containers.
+   */
+  deleted: boolean;
 }
 
-/**
- * Parse a single OTLP log body string + its k8s.resource.name into a
- * ParsedKubernetesResource (and, for Pod records, child container
- * rows) ready for upsert. Returns null when the record is malformed,
- * unsupported, or missing required identity fields.
- */
 /*
  * kubectl's copy of the manifest it last applied, as JSON, on every object
  * `kubectl apply` (or a tool that applies the way it does) wrote: the whole
@@ -509,24 +526,36 @@ export function getStoredKubernetesAnnotations(
   return Object.keys(stored).length > 0 ? stored : null;
 }
 
+/**
+ * Parse a single OTLP log body string + its k8s.resource.name into a
+ * ParsedKubernetesResource (and, for Pod records, child container
+ * rows) ready for upsert. Returns null when the record is malformed,
+ * unsupported, or missing required identity fields. refreshInterval is the
+ * record's KUBERNETES_OBJECT_REFRESH_INTERVAL_ATTRIBUTE, as it came.
+ */
 export function extractInventoryResource(data: {
   resourceType: string;
   logBody: string;
   lastSeenAt: Date;
+  refreshInterval?: unknown;
 }): ExtractedInventoryRecord | null {
   const kind: string | null = kindFromResourceType(data.resourceType);
   if (!kind) {
     return null;
   }
 
-  const kvList: JSONObject | null = extractObjectFromLogBody(data.logBody);
-  if (!kvList) {
+  const record: KubernetesObjectLogRecord | null =
+    extractObjectRecordFromLogBody(data.logBody);
+  if (!record) {
     return null;
   }
 
+  const deleted: boolean =
+    record.watchEventType?.toUpperCase() === KubernetesWatchEventType.Deleted;
+
   const parsed: AnyKubernetesObject | null = parseByResourceType(
     data.resourceType,
-    kvList,
+    record.object,
   );
   if (!parsed) {
     return null;
@@ -619,6 +648,11 @@ export function extractInventoryResource(data: {
       metadata.creationTimestamp,
     ),
     healthSeverity: null,
+    resourceVersion: metadata.resourceVersion || null,
+    refreshIntervalMinutes: getKubernetesObjectRefreshIntervalMinutes({
+      kind: kind,
+      value: data.refreshInterval,
+    }),
   };
 
   /*
@@ -628,12 +662,12 @@ export function extractInventoryResource(data: {
   resource.healthSeverity = getKubernetesHealthSeverity(resource);
 
   let containers: Array<ParsedKubernetesContainerRow> = [];
-  if (kind === "Pod") {
+  if (kind === "Pod" && !deleted) {
     containers = extractContainersFromPod({
       parsedPod: parsed as KubernetesPodObject,
       lastSeenAt: data.lastSeenAt,
     });
   }
 
-  return { resource, containers };
+  return { resource, containers, deleted };
 }

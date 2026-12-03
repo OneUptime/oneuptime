@@ -9,10 +9,14 @@ import getJestMockFunction, { MockFunction } from "../../MockType";
  * Follow-up of #5201: the last line of a cluster's Events page says whether
  * its warnings raise alerts - and, when nothing alerts on them, offers the
  * cluster's Warning Events recommendation, selected, on its
- * Recommendations page. Rendered for real over a fake monitor list.
+ * Recommendations page. Rendered for real over a fake monitor list, which
+ * the server's stand-in matches as the server does (#12433: the page asks
+ * POST /monitor/kubernetes-warning-events-monitors, and reads no monitor's
+ * steps itself).
  */
 
 const getListMock: MockFunction = getJestMockFunction();
+const postMock: MockFunction = getJestMockFunction();
 
 jest.mock("react-i18next", () => {
   return {
@@ -32,6 +36,20 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
     default: {
       getList: (...args: Array<unknown>): unknown => {
         return getListMock(...args);
+      },
+      getCommonHeaders: (): Record<string, string> => {
+        return {};
+      },
+    },
+  };
+});
+
+jest.mock("../../../UI/Utils/API/API", () => {
+  return {
+    __esModule: true,
+    default: {
+      post: (...args: Array<unknown>): unknown => {
+        return postMock(...args);
       },
     },
   };
@@ -57,7 +75,14 @@ import KubernetesWarningEventsAlertLine, {
   KUBERNETES_WARNING_ALERTS_TEST_ID,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Kubernetes/KubernetesWarningEventsAlertLine";
 import Monitor from "../../../Models/DatabaseModels/Monitor";
+import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
+import HTTPResponse from "../../../Types/API/HTTPResponse";
+import { JSONObject } from "../../../Types/JSON";
 import { buildKubernetesWarningEventsLogMonitor } from "../../../Types/Monitor/KubernetesEventAlertTemplates";
+import {
+  KUBERNETES_WARNING_EVENTS_MONITORS_PATH,
+  findKubernetesWarningEventsMonitors,
+} from "../../../Types/Monitor/KubernetesWarningEventsMonitors";
 import MonitorStepLogMonitor from "../../../Types/Monitor/MonitorStepLogMonitor";
 import MonitorSteps from "../../../Types/Monitor/MonitorSteps";
 import MonitorStep from "../../../Types/Monitor/MonitorStep";
@@ -94,14 +119,36 @@ function logsMonitor(data: {
   return monitor;
 }
 
+// What the page sends, as API.post is handed it.
+interface PostedRequest {
+  url: { toString: () => string };
+  data: JSONObject;
+}
+
+/*
+ * The project's monitors, as the server's stand-in reads them: it matches
+ * them as the server does (the shared matcher) and answers each match's id
+ * and name, by name.
+ */
 function arrange(monitors: Array<Monitor>): void {
-  getListMock.mockImplementation(async () => {
-    return {
-      data: monitors,
-      count: monitors.length,
-      skip: 0,
-      limit: 10000,
-    };
+  postMock.mockImplementation(async (...args: Array<unknown>) => {
+    const request: PostedRequest = args[0] as PostedRequest;
+    const matched: Array<Monitor> = findKubernetesWarningEventsMonitors(
+      monitors,
+      String(request.data["clusterIdentifier"]),
+    ).sort((a: Monitor, b: Monitor): number => {
+      return (a.name || "").localeCompare(b.name || "");
+    });
+
+    return new HTTPResponse(
+      200,
+      {
+        monitors: matched.map((monitor: Monitor): JSONObject => {
+          return { _id: monitor._id!.toString(), name: monitor.name || "" };
+        }),
+      },
+      {},
+    );
   });
 }
 
@@ -201,7 +248,7 @@ describe("a monitor alerts on the cluster's warnings", () => {
     ).not.toBeInTheDocument();
   });
 
-  test("several: names the first and counts the rest", async () => {
+  test("several: names the first by name and counts the rest", async () => {
     arrange([
       logsMonitor({
         id: "dddddddd-0000-4000-8000-000000000011",
@@ -222,50 +269,78 @@ describe("a monitor alerts on the cluster's warnings", () => {
     ]);
     renderLine();
 
+    // The server answers them by name, as the page's own read sorted them.
     expect(
       await screen.findByTestId(KUBERNETES_WARNING_ALERTS_TEST_ID),
     ).toHaveTextContent(
-      "Warnings raise alerts through OOM kills and 1 other monitor.",
+      "Warnings raise alerts through All warnings and 1 other monitor.",
     );
   });
 });
 
 describe("what it reads, and when it says nothing", () => {
-  test("reads the project's Logs monitors once, with their steps", async () => {
+  test("asks the server once, with the cluster's identifier, and reads no monitor's steps (#12433)", async () => {
     arrange([]);
     renderLine();
 
     await screen.findByTestId(KUBERNETES_WARNING_ALERTS_TEST_ID);
 
-    expect(getListMock).toHaveBeenCalledTimes(1);
-    const options: {
-      modelType: unknown;
-      query: Record<string, unknown>;
-      select: Record<string, unknown>;
-    } = getListMock.mock.calls[0]![0] as {
-      modelType: unknown;
-      query: Record<string, unknown>;
-      select: Record<string, unknown>;
-    };
-    expect(options.modelType).toBe(Monitor);
-    expect(options.query).toEqual({ monitorType: MonitorType.Logs });
-    expect(options.select).toEqual(
-      expect.objectContaining({
-        name: true,
-        monitorSteps: true,
-        disableActiveMonitoring: true,
-      }),
+    expect(postMock).toHaveBeenCalledTimes(1);
+    const request: PostedRequest = postMock.mock.calls[0]![0] as PostedRequest;
+    expect(request.url.toString()).toMatch(
+      new RegExp(`/monitor${KUBERNETES_WARNING_EVENTS_MONITORS_PATH}$`),
     );
+    expect(request.data).toEqual({ clusterIdentifier: CLUSTER });
+    // The monitors and their steps stay on the server.
+    expect(getListMock).not.toHaveBeenCalled();
+  });
+
+  test("a monitor the server names is linked by its id and named by its name, whatever else it holds", async () => {
+    postMock.mockImplementation(async () => {
+      return new HTTPResponse(
+        200,
+        {
+          monitors: [
+            {
+              _id: "dddddddd-0000-4000-8000-000000000020",
+              name: "Night shift",
+            },
+            { _id: "not-an-id", name: "Dropped" },
+          ],
+        },
+        {},
+      );
+    });
+    renderLine();
+
+    const link: HTMLElement = await screen.findByTestId(
+      `${KUBERNETES_WARNING_ALERTS_TEST_ID}-monitor`,
+    );
+    expect(link).toHaveTextContent("Night shift");
+    expect(
+      new URL(link.getAttribute("href") || "", "https://oneuptime.example.com")
+        .pathname,
+    ).toContain("/monitors/dddddddd-0000-4000-8000-000000000020");
+    // An entry that is not a monitor is not counted as another.
+    expect(
+      screen.getByTestId(KUBERNETES_WARNING_ALERTS_TEST_ID),
+    ).toHaveTextContent("Warnings raise alerts through Night shift.");
   });
 
   test("a read that fails - no permission, no network - draws nothing", async () => {
-    getListMock.mockImplementation(async () => {
-      throw new Error("You do not have permission to read monitors.");
+    postMock.mockImplementation(async () => {
+      return new HTTPErrorResponse(
+        403,
+        {
+          error: "You do not have permission to read this project's monitors.",
+        },
+        {},
+      );
     });
     renderLine();
 
     await waitFor(() => {
-      expect(getListMock).toHaveBeenCalledTimes(1);
+      expect(postMock).toHaveBeenCalledTimes(1);
     });
     await new Promise((resolve: (value: unknown) => void) => {
       setTimeout(resolve, 0);
@@ -284,6 +359,7 @@ describe("what it reads, and when it says nothing", () => {
       setTimeout(resolve, 0);
     });
 
+    expect(postMock).not.toHaveBeenCalled();
     expect(getListMock).not.toHaveBeenCalled();
     expect(
       screen.queryByTestId(KUBERNETES_WARNING_ALERTS_TEST_ID),

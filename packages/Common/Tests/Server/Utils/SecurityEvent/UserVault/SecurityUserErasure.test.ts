@@ -1,27 +1,42 @@
 import SecurityUserErasureRequest from "../../../../../Models/DatabaseModels/SecurityUserErasureRequest";
+import { ClickhouseExecuteOptions } from "../../../../../Server/Services/AnalyticsDatabaseService";
 import ProjectService from "../../../../../Server/Services/ProjectService";
+import SecurityEventService from "../../../../../Server/Services/SecurityEventService";
 import SecurityUserErasureRequestService, {
   SecurityUserErasureCounts,
+  readErasureRequestProgress,
   toStoredErasureNames,
 } from "../../../../../Server/Services/SecurityUserErasureRequestService";
 import JobDeadline, {
   JOB_DEADLINE_GRACE_MS,
 } from "../../../../../Server/Utils/JobDeadline";
 import SecurityUserVaultService from "../../../../../Server/Services/SecurityUserVaultService";
+import { getStorageTableName } from "../../../../../Server/Utils/AnalyticsDatabase/ClusterConfig";
 import { SECURITY_PROJECT_WORK_JOB_TIMEOUT_IN_MS } from "../../../../../Server/Utils/SecurityEvent/SecurityProjectWork";
 import SecurityUserErasure, {
   DETECTION_TURN_SETTLE_MS,
+  ERASURE_CHECK_EVENTS_PER_READ,
+  ERASURE_CHECK_EXECUTE_OPTIONS,
+  ERASURE_CHECK_READ_TIME_LIMIT_IN_SECONDS,
+  ERASURE_CHECK_ROOM_MS,
+  ERASURE_RUN_TIME_LIMIT_MS,
+  ErasureCheck,
   MAX_ERASURE_ATTEMPTS,
   RESUBMIT_AFTER_MS,
   RETRY_BACKOFF_MS,
   SUPPRESSION_SETTLE_MS,
 } from "../../../../../Server/Utils/SecurityEvent/UserVault/SecurityUserErasure";
-import SecurityUserErasureEvents from "../../../../../Server/Utils/SecurityEvent/UserVault/SecurityUserErasureEvents";
+import SecurityUserErasureEvents, {
+  SecurityEventsByHour,
+  SecurityEventsHour,
+  SecurityEventsStretch,
+} from "../../../../../Server/Utils/SecurityEvent/UserVault/SecurityUserErasureEvents";
 import SecurityUserErasureFindings, {
   FindingsCursor,
   FindingsScanProgress,
   FindingsScanStep,
 } from "../../../../../Server/Utils/SecurityEvent/UserVault/SecurityUserErasureFindings";
+import SecurityUserErasureMutations from "../../../../../Server/Utils/SecurityEvent/UserVault/SecurityUserErasureMutations";
 import {
   SecurityUserErasureProgress,
   readErasureProgress,
@@ -30,6 +45,7 @@ import {
 import SecurityUserErasureRecords from "../../../../../Server/Utils/SecurityEvent/UserVault/SecurityUserErasureRecords";
 import SecurityUserErasureThreatStamps from "../../../../../Server/Utils/SecurityEvent/UserVault/SecurityUserErasureThreatStamps";
 import ScrubHashToken from "../../../../../Server/Utils/Telemetry/ScrubHashToken";
+import QueryTimeoutException from "../../../../../Types/Exception/QueryTimeoutException";
 import ObjectID from "../../../../../Types/ObjectID";
 import { SecurityUserErasureRequestStatus } from "../../../../../Types/SecurityEvent/SecurityUserErasure";
 import { ErasedName } from "../../../../../Utils/SecurityEvent/SecurityUserErasureUnnaming";
@@ -68,6 +84,17 @@ jest.mock("../../../../../Server/Utils/Logger", () => {
  * the request reads Erased only once a pass that started after nothing
  * else named the person, for as long as a detection could still be writing
  * about them, found nothing left to change.
+ *
+ * And #12246's: while ClickHouse applies what a request told it, a run reads
+ * nothing about the request; once it has, the vault and the events are
+ * read once, read again only when it is time to tell ClickHouse again, and
+ * once more as the request completes - each read held to a time limit.
+ *
+ * And #12590's: a check reads the events a stretch at a time, by when they
+ * happened, so a project with more events than one read gets through is
+ * checked over as many reads, and runs, as it takes - each run going on
+ * from where the last one stopped, never reading a stretch twice, and
+ * never clean while one names the person.
  */
 
 const PROJECT_ID: ObjectID = new ObjectID(
@@ -117,6 +144,43 @@ interface World {
   correlationValues: Array<ErasedName>;
   scanError: Error | null;
   emailed: number;
+  // Whether ClickHouse is still applying a change a request queued (#12246).
+  pending: boolean;
+  pendingReads: Array<{
+    tables: Array<string>;
+    tokens: ReadonlyArray<string>;
+    maxAgeInSeconds: number;
+  }>;
+  // How each read of the named events, and of the stamps, was sent.
+  namedEventReads: Array<ClickhouseExecuteOptions | undefined>;
+  stampReads: Array<ClickhouseExecuteOptions | undefined>;
+  /*
+   * The hours the project's events happened in, as a check reads them
+   * (#12590): none, and a check reads one stretch of every event.
+   */
+  eventHours: Array<SecurityEventsHour>;
+  // Where each read of how many events happened in each hour started.
+  hourReads: Array<number | null>;
+  // The stretch each read of the named events, and of the stamps, was of: none for every event.
+  namedEventStretches: Array<SecurityEventsStretch | undefined>;
+  stampStretches: Array<SecurityEventsStretch | undefined>;
+  /*
+   * When each event naming the person happened, for a check that reads the
+   * events a stretch at a time; null: `namedEvents` in every read.
+   */
+  namedEventTimes: Array<number> | null;
+}
+
+// Whether a time is in a stretch of the events.
+function isInStretch(
+  time: number,
+  stretch: SecurityEventsStretch | undefined,
+): boolean {
+  return (
+    !stretch ||
+    ((stretch.fromMs === null || time >= stretch.fromMs) &&
+      (stretch.toMs === null || time < stretch.toMs))
+  );
 }
 
 let world: World;
@@ -219,7 +283,29 @@ beforeEach(() => {
     correlationValues: [],
     scanError: null,
     emailed: 0,
+    pending: false,
+    pendingReads: [],
+    namedEventReads: [],
+    stampReads: [],
+    eventHours: [],
+    hourReads: [],
+    namedEventStretches: [],
+    stampStretches: [],
+    namedEventTimes: null,
   };
+
+  jest
+    .spyOn(SecurityUserErasureMutations, "isAnyPending")
+    .mockImplementation(
+      async (data: {
+        tables: Array<string>;
+        tokens: ReadonlyArray<string>;
+        maxAgeInSeconds: number;
+      }): Promise<boolean> => {
+        world.pendingReads.push(data);
+        return world.pending;
+      },
+    );
 
   jest
     .spyOn(SecurityUserErasureFindings, "scanFindings")
@@ -399,9 +485,39 @@ beforeEach(() => {
     });
   jest
     .spyOn(SecurityUserErasureEvents, "countNamedEvents")
-    .mockImplementation(async (): Promise<number> => {
-      return world.namedEvents;
-    });
+    .mockImplementation(
+      async (data: {
+        stretch?: SecurityEventsStretch | undefined;
+        executeOptions?: ClickhouseExecuteOptions | undefined;
+      }): Promise<number> => {
+        world.namedEventReads.push(data.executeOptions);
+        world.namedEventStretches.push(data.stretch);
+
+        return world.namedEventTimes
+          ? world.namedEventTimes.filter((time: number): boolean => {
+              return isInStretch(time, data.stretch);
+            }).length
+          : world.namedEvents;
+      },
+    );
+  jest
+    .spyOn(SecurityUserErasureEvents, "countEventsByHour")
+    .mockImplementation(
+      async (data: {
+        fromMs: number | null;
+      }): Promise<SecurityEventsByHour> => {
+        world.hourReads.push(data.fromMs);
+
+        return {
+          hours: world.eventHours.filter(
+            (hour: SecurityEventsHour): boolean => {
+              return data.fromMs === null || hour.startMs >= data.fromMs;
+            },
+          ),
+          isComplete: true,
+        };
+      },
+    );
   jest
     .spyOn(SecurityUserErasureEvents, "unnameEvents")
     .mockImplementation(async (): Promise<void> => {
@@ -419,8 +535,14 @@ beforeEach(() => {
   jest
     .spyOn(SecurityUserErasureThreatStamps, "hasStampsLeft")
     .mockImplementation(
-      async (data: { names: ReadonlyArray<ErasedName> }): Promise<boolean> => {
+      async (data: {
+        names: ReadonlyArray<ErasedName>;
+        stretch?: SecurityEventsStretch | undefined;
+        executeOptions?: ClickhouseExecuteOptions | undefined;
+      }): Promise<boolean> => {
         world.stampNames.push([...data.names]);
+        world.stampReads.push(data.executeOptions);
+        world.stampStretches.push(data.stretch);
         return world.stamps > 0;
       },
     );
@@ -476,12 +598,48 @@ async function runAt(
   });
 }
 
+// A check read to its end now, as a run with all the time it needs reads it.
+async function checkWhole(
+  model: SecurityUserErasureRequest,
+): Promise<ErasureCheck> {
+  return await SecurityUserErasure.checkNow({
+    request: model,
+    progress: readErasureRequestProgress(model),
+    toldAt: FILED_AT.getTime(),
+    now: at(STARTED_AT),
+    deadline: JobDeadline.none(),
+  });
+}
+
 describe("how long a final check waits", () => {
   test("as long as a detection turn that read the name may still be writing", () => {
     expect(DETECTION_TURN_SETTLE_MS).toBe(
       SECURITY_PROJECT_WORK_JOB_TIMEOUT_IN_MS + JOB_DEADLINE_GRACE_MS,
     );
     expect(DETECTION_TURN_SETTLE_MS).toBeLessThan(RESUBMIT_AFTER_MS);
+  });
+});
+
+describe("how long a check may take (#12246)", () => {
+  test("each read a couple of minutes, of a stretch of the events; a stretch's reads well inside a run (#12590)", () => {
+    expect(ERASURE_CHECK_READ_TIME_LIMIT_IN_SECONDS).toBe(2 * 60);
+    expect(ERASURE_CHECK_EVENTS_PER_READ).toBe(10 * 1000 * 1000);
+    // When the events happened, then the named events and the stamps in the stretch.
+    expect(ERASURE_CHECK_ROOM_MS).toBe(
+      3 * ERASURE_CHECK_READ_TIME_LIMIT_IN_SECONDS * 1000,
+    );
+    expect(ERASURE_CHECK_ROOM_MS).toBeLessThan(ERASURE_RUN_TIME_LIMIT_MS);
+  });
+
+  test("its reads go on the migration pool, as the erasure's always have, stopped at their time limit", () => {
+    expect(ERASURE_CHECK_EXECUTE_OPTIONS).toMatchObject({
+      useMigrationConnection: true,
+      clickhouseSettings: {
+        send_progress_in_http_headers: 1,
+        max_execution_time: ERASURE_CHECK_READ_TIME_LIMIT_IN_SECONDS,
+        timeout_overflow_mode: "throw",
+      },
+    });
   });
 });
 
@@ -533,6 +691,9 @@ describe("a Pending request", () => {
     expect(world.eventsUnnamed).toBe(3);
     expect(world.progress).toEqual({
       toldAt: at(STARTED_AT).toISOString(),
+      // A tell reads nothing to check: ClickHouse has applied none of it yet.
+      checkedAt: null,
+      check: null,
       namedEvents: 2,
       cleanSince: null,
       unnamedFindings: 1,
@@ -1053,6 +1214,540 @@ describe("an InProgress request", () => {
   });
 });
 
+describe("while ClickHouse applies what a request told it (#12246)", () => {
+  test("a run reads nothing about the request: no check, no finding, no tell - however long", async () => {
+    world.findings = findingsWorld(2000, 7);
+    world.findings.perRun = 300;
+
+    const model: SecurityUserErasureRequest = request();
+
+    await SecurityUserErasure.processRequest({
+      request: model,
+      now: at(STARTED_AT),
+    });
+
+    const checks: ReturnType<typeof jest.spyOn> = jest.spyOn(
+      SecurityUserErasure,
+      "isVaultClean",
+    );
+    const reads: number = world.findings.reads.length;
+
+    world.calls = [];
+    world.pending = true;
+
+    // Past the time it would be told again, too.
+    for (let minute: number = 1; minute <= 45; minute++) {
+      await runAt(model, STARTED_AT + minute * MINUTE);
+    }
+
+    expect(checks).not.toHaveBeenCalled();
+    expect(world.findings.reads).toHaveLength(reads);
+    expect(world.calls).toEqual([]);
+    expect(world.pendingReads).toHaveLength(45);
+  });
+
+  test("it is asked by the request's tokens, for the tables an erasure changes, queued no longer ago than a request waits to be told again", async () => {
+    await runAt(request(), STARTED_AT + MINUTE, { tokens: [tokenOf(ALICE)] });
+
+    expect(world.pendingReads).toEqual([
+      {
+        tables: [
+          getStorageTableName(SecurityEventService.model.tableName),
+          getStorageTableName(SecurityUserVaultService.model.tableName),
+        ],
+        tokens: [tokenOf(ALICE)],
+        maxAgeInSeconds: RESUBMIT_AFTER_MS / 1000,
+      },
+    ]);
+  });
+
+  test("once applied, the vault and the events are read once; clean, they are read once more as the request completes, never in between", async () => {
+    const model: SecurityUserErasureRequest = request();
+
+    await SecurityUserErasure.processRequest({
+      request: model,
+      now: at(STARTED_AT),
+    });
+
+    world.pending = true;
+    await runAt(model, STARTED_AT + MINUTE);
+    await runAt(model, STARTED_AT + 2 * MINUTE);
+
+    // Applied.
+    world.pending = false;
+    world.vaultRows = 0;
+    world.namedEvents = 0;
+
+    const checks: ReturnType<typeof jest.spyOn> = jest.spyOn(
+      SecurityUserErasure,
+      "isVaultClean",
+    );
+    const appliedAt: number = STARTED_AT + 3 * MINUTE;
+
+    await runAt(model, appliedAt);
+    expect(checks).toHaveBeenCalledTimes(1);
+    expect(world.progress?.cleanSince).toBe(at(appliedAt).toISOString());
+    expect(world.progress?.checkedAt).toBe(at(appliedAt).toISOString());
+
+    // The settle, run by run: nothing read.
+    let minute: number = 1;
+
+    for (
+      ;
+      appliedAt + minute * MINUTE < appliedAt + DETECTION_TURN_SETTLE_MS;
+      minute++
+    ) {
+      await runAt(model, appliedAt + minute * MINUTE);
+    }
+
+    expect(checks).toHaveBeenCalledTimes(1);
+
+    // The final pass reads every finding and changes none: read once more, then Erased.
+    await runAt(model, appliedAt + minute * MINUTE);
+
+    expect(checks).toHaveBeenCalledTimes(2);
+    expect(world.calls[world.calls.length - 1]).toMatch(/^completed /);
+  });
+
+  test("still named once applied: read again only when it is time to tell ClickHouse again, and told again then", async () => {
+    const model: SecurityUserErasureRequest = request();
+
+    await SecurityUserErasure.processRequest({
+      request: model,
+      now: at(STARTED_AT),
+    });
+
+    const checks: ReturnType<typeof jest.spyOn> = jest.spyOn(
+      SecurityUserErasure,
+      "isVaultClean",
+    );
+
+    world.calls = [];
+
+    for (
+      let minute: number = 1;
+      minute * MINUTE < RESUBMIT_AFTER_MS;
+      minute++
+    ) {
+      await runAt(model, STARTED_AT + minute * MINUTE);
+    }
+
+    expect(checks).toHaveBeenCalledTimes(1);
+    expect(world.calls).not.toContain("unnameEvents");
+
+    await runAt(model, STARTED_AT + RESUBMIT_AFTER_MS);
+
+    expect(checks).toHaveBeenCalledTimes(2);
+    expect(world.calls).toContain("unnameEvents");
+    expect(world.progress?.toldAt).toBe(
+      at(STARTED_AT + RESUBMIT_AFTER_MS).toISOString(),
+    );
+
+    // Told again: read once more as soon as that is applied.
+    await runAt(model, STARTED_AT + RESUBMIT_AFTER_MS + MINUTE);
+    expect(checks).toHaveBeenCalledTimes(3);
+  });
+
+  test("a scan that named the person before every process refused the tokens, writing since: the completing read finds it, and the request is not Erased", async () => {
+    world.findings = findingsWorld(3, 0);
+
+    const model: SecurityUserErasureRequest = request();
+
+    await SecurityUserErasure.processRequest({
+      request: model,
+      now: at(STARTED_AT),
+    });
+
+    world.vaultRows = 0;
+    world.namedEvents = 0;
+
+    await runAt(model, STARTED_AT + MINUTE);
+    expect(world.progress?.cleanSince).toBe(
+      at(STARTED_AT + MINUTE).toISOString(),
+    );
+
+    world.namedEvents = 1;
+    await runAt(model, STARTED_AT + MINUTE + DETECTION_TURN_SETTLE_MS);
+
+    expect(
+      world.calls.some((call: string): boolean => {
+        return call.startsWith("completed");
+      }),
+    ).toBe(false);
+    expect(world.progress?.cleanSince).toBeNull();
+
+    // Told again when its time comes.
+    world.calls = [];
+    await runAt(model, STARTED_AT + RESUBMIT_AFTER_MS);
+    expect(world.calls).toContain("unnameEvents");
+  });
+
+  test("a tell's reads have no time limit; a check's each have theirs", async () => {
+    const model: SecurityUserErasureRequest = request();
+
+    await SecurityUserErasure.processRequest({
+      request: model,
+      now: at(STARTED_AT),
+    });
+
+    expect(world.namedEventReads).toEqual([undefined]);
+
+    world.vaultRows = 0;
+    world.namedEvents = 0;
+    await runAt(model, STARTED_AT + MINUTE);
+
+    expect(world.namedEventReads).toEqual([
+      undefined,
+      ERASURE_CHECK_EXECUTE_OPTIONS,
+    ]);
+    expect(world.stampReads).toEqual([ERASURE_CHECK_EXECUTE_OPTIONS]);
+  });
+
+  test("a check that runs out of its time is the request's failure, counted even when the run's own time ran out with it", async () => {
+    const model: SecurityUserErasureRequest = request();
+
+    await SecurityUserErasure.processRequest({
+      request: model,
+      now: at(STARTED_AT),
+    });
+
+    world.vaultRows = 0;
+
+    for (const timeout of [
+      new QueryTimeoutException("The read was stopped at its time limit."),
+      // As ClickHouse says it, when the stop comes before anything is read.
+      Object.assign(new Error("Timeout exceeded"), {
+        code: "159",
+        type: "TIMEOUT_EXCEEDED",
+      }),
+    ]) {
+      const deadline: JobDeadline = new JobDeadline();
+
+      world.calls = [];
+      jest
+        .spyOn(SecurityUserErasureEvents, "countNamedEvents")
+        .mockImplementationOnce(async (): Promise<number> => {
+          deadline.end();
+          throw timeout;
+        });
+
+      await SecurityUserErasure.processRequest({
+        request: kept(model),
+        now: at(STARTED_AT + MINUTE),
+        deadline,
+      });
+
+      expect(world.calls).toEqual([
+        "attemptFailed 1 InProgress The check that nothing in Security Events still names the person ran out of its time limit before it read a stretch of the project's events.",
+      ]);
+    }
+  });
+
+  test("a run without the time a check takes leaves it to a later run, and reads on through the findings meanwhile", async () => {
+    world.findings = findingsWorld(2000, 7);
+    world.findings.perRun = 300;
+
+    const model: SecurityUserErasureRequest = request();
+
+    await SecurityUserErasure.processRequest({
+      request: model,
+      now: at(STARTED_AT),
+    });
+
+    const checks: ReturnType<typeof jest.spyOn> = jest.spyOn(
+      SecurityUserErasure,
+      "isVaultClean",
+    );
+
+    await SecurityUserErasure.processRequest({
+      request: kept(model),
+      now: at(STARTED_AT + MINUTE),
+      deadline: new JobDeadline({
+        endsAt: new Date(Date.now() + ERASURE_CHECK_ROOM_MS - MINUTE),
+      }),
+    });
+
+    expect(checks).not.toHaveBeenCalled();
+    expect(world.findings.reads.map(indexOf)).toEqual([0, 300]);
+    expect(world.progress?.checkedAt).toBeNull();
+    expect(
+      world.calls.some((call: string): boolean => {
+        return call.startsWith("attemptFailed");
+      }),
+    ).toBe(false);
+
+    // A run with the time reads it.
+    await runAt(model, STARTED_AT + 2 * MINUTE);
+
+    expect(checks).toHaveBeenCalledTimes(1);
+    expect(world.progress?.checkedAt).toBe(
+      at(STARTED_AT + 2 * MINUTE).toISOString(),
+    );
+  });
+});
+
+/*
+ * #12590: a project whose events one read of a check cannot get through in
+ * its time limit. The check reads them a stretch at a time, by the hours
+ * they happened in - here five hours, each holding more than half of what
+ * one read takes, so a stretch each - and keeps where it got to.
+ */
+describe("a project with more events than one read of a check gets through (#12590)", () => {
+  const HOUR: number = 60 * 60 * 1000;
+  const FIRST_HOUR: number = Date.parse("2026-11-20T00:00:00.000Z");
+
+  function hourAt(index: number): number {
+    return FIRST_HOUR + index * HOUR;
+  }
+
+  const STRETCHES: Array<SecurityEventsStretch> = [
+    { fromMs: null, toMs: hourAt(1) },
+    { fromMs: hourAt(1), toMs: hourAt(2) },
+    { fromMs: hourAt(2), toMs: hourAt(3) },
+    { fromMs: hourAt(3), toMs: hourAt(4) },
+    { fromMs: hourAt(4), toMs: null },
+  ];
+
+  beforeEach(() => {
+    world.eventHours = [0, 1, 2, 3, 4].map(
+      (index: number): SecurityEventsHour => {
+        return {
+          startMs: hourAt(index),
+          events: Math.ceil(ERASURE_CHECK_EVENTS_PER_READ * 0.6),
+        };
+      },
+    );
+  });
+
+  // A request told, with all ClickHouse was told applied: what its checks read from here on.
+  async function told(): Promise<SecurityUserErasureRequest> {
+    const model: SecurityUserErasureRequest = request();
+
+    await SecurityUserErasure.processRequest({
+      request: model,
+      now: at(STARTED_AT),
+    });
+
+    world.vaultRows = 0;
+    world.namedEventTimes = [];
+    world.namedEventReads = [];
+    world.namedEventStretches = [];
+    world.stampStretches = [];
+    world.hourReads = [];
+
+    return model;
+  }
+
+  // Each run from here has the time for this many stretches of a check.
+  function roomFor(stretches: number): void {
+    let left: number = stretches;
+
+    jest
+      .spyOn(SecurityUserErasure, "hasRoomToCheck")
+      .mockImplementation((): boolean => {
+        left--;
+        return left >= 0;
+      });
+  }
+
+  function completed(): boolean {
+    return world.calls.some((call: string): boolean => {
+      return call.startsWith("completed");
+    });
+  }
+
+  test("is checked a stretch at a time, each read of one stretch and held to its time limit - never the whole project in one read", async () => {
+    const model: SecurityUserErasureRequest = await told();
+
+    await runAt(model, STARTED_AT + MINUTE);
+
+    expect(world.namedEventStretches).toEqual(STRETCHES);
+    expect(world.stampStretches).toEqual(STRETCHES);
+    expect(world.namedEventReads).toEqual(
+      STRETCHES.map((): ClickhouseExecuteOptions => {
+        return ERASURE_CHECK_EXECUTE_OPTIONS;
+      }),
+    );
+    // How many events happened in each hour: read once in the run, held to the same limit.
+    expect(world.hourReads).toEqual([null]);
+    expect(SecurityUserErasureEvents.countEventsByHour).toHaveBeenCalledWith(
+      expect.objectContaining({
+        executeOptions: ERASURE_CHECK_EXECUTE_OPTIONS,
+      }),
+    );
+    expect(world.progress?.check).toBeNull();
+    expect(world.progress?.checkedAt).toBe(
+      at(STARTED_AT + MINUTE).toISOString(),
+    );
+    expect(world.progress?.cleanSince).toBe(
+      at(STARTED_AT + MINUTE).toISOString(),
+    );
+  });
+
+  test("a run with the time for part of it keeps where it got to, and the next goes on from there: no stretch read twice, the vault read once", async () => {
+    const model: SecurityUserErasureRequest = await told();
+    const vaultReads: ReturnType<typeof jest.spyOn> = jest.spyOn(
+      SecurityUserErasure,
+      "isVaultClean",
+    );
+
+    roomFor(2);
+    await runAt(model, STARTED_AT + MINUTE);
+
+    expect(world.namedEventStretches).toEqual(STRETCHES.slice(0, 2));
+    expect(world.progress?.check).toEqual({
+      startedAt: at(STARTED_AT + MINUTE).toISOString(),
+      readFrom: new Date(hourAt(2)).toISOString(),
+    });
+    // Not done: neither checked nor clean yet, and no failure.
+    expect(world.progress?.checkedAt).toBeNull();
+    expect(world.progress?.cleanSince).toBeNull();
+    expect(
+      world.calls.some((call: string): boolean => {
+        return call.startsWith("attemptFailed");
+      }),
+    ).toBe(false);
+
+    roomFor(2);
+    await runAt(model, STARTED_AT + 2 * MINUTE);
+
+    expect(world.namedEventStretches).toEqual(STRETCHES.slice(0, 4));
+    expect(world.hourReads).toEqual([null, hourAt(2)]);
+
+    roomFor(2);
+    await runAt(model, STARTED_AT + 3 * MINUTE);
+
+    expect(world.namedEventStretches).toEqual(STRETCHES);
+    expect(world.stampStretches).toEqual(STRETCHES);
+    expect(vaultReads).toHaveBeenCalledTimes(1);
+    expect(world.progress?.check).toBeNull();
+    expect(world.progress?.checkedAt).toBe(
+      at(STARTED_AT + 3 * MINUTE).toISOString(),
+    );
+    expect(world.progress?.cleanSince).toBe(
+      at(STARTED_AT + 3 * MINUTE).toISOString(),
+    );
+  });
+
+  test("an event naming the person in any stretch stops the check there: not clean, told again when it is time, and the next check starts from the first event", async () => {
+    const model: SecurityUserErasureRequest = await told();
+
+    world.namedEventTimes = [hourAt(2) + 30 * MINUTE];
+    await runAt(model, STARTED_AT + MINUTE);
+
+    expect(world.namedEventStretches).toEqual(STRETCHES.slice(0, 3));
+    expect(world.progress?.check).toBeNull();
+    expect(world.progress?.cleanSince).toBeNull();
+    expect(world.progress?.checkedAt).toBe(
+      at(STARTED_AT + MINUTE).toISOString(),
+    );
+
+    // Not checked again before it is time to tell ClickHouse again.
+    world.calls = [];
+    world.namedEventStretches = [];
+    await runAt(model, STARTED_AT + 2 * MINUTE);
+    expect(world.namedEventStretches).toEqual([]);
+
+    await runAt(model, STARTED_AT + RESUBMIT_AFTER_MS);
+
+    // Checked from the first event, then told again - the tell counts every event.
+    expect(world.namedEventStretches).toEqual([
+      ...STRETCHES.slice(0, 3),
+      undefined,
+    ]);
+    expect(world.calls).toContain("unnameEvents");
+    expect(completed()).toBe(false);
+  });
+
+  test("a tell while a check is part read drops it: the next check starts from the first event", async () => {
+    const model: SecurityUserErasureRequest = await told();
+
+    roomFor(2);
+    await runAt(model, STARTED_AT + MINUTE);
+    expect(world.progress?.check?.readFrom).toBe(
+      new Date(hourAt(2)).toISOString(),
+    );
+
+    /*
+     * Its last run failed: run again once its backoff is over, which tells
+     * ClickHouse again - about an event, in a stretch the check had not
+     * read yet, that still names the person.
+     */
+    world.calls = [];
+    world.namedEventTimes = [hourAt(3) + MINUTE];
+    await runAt(model, STARTED_AT + MINUTE + RETRY_BACKOFF_MS, {
+      attempts: 1,
+      failureReason: "ClickHouse is away",
+      updatedAt: at(STARTED_AT + MINUTE),
+    });
+
+    expect(world.calls).toContain("unnameEvents");
+    expect(world.progress?.check).toBeNull();
+    expect(world.progress?.cleanSince).toBeNull();
+
+    // Applied.
+    world.namedEventTimes = [];
+    world.namedEventStretches = [];
+    roomFor(1);
+    await runAt(model, STARTED_AT + 2 * MINUTE + RETRY_BACKOFF_MS);
+
+    expect(world.namedEventStretches).toEqual([STRETCHES[0]]);
+  });
+
+  test("the check as the request completes goes on over as many runs as it takes, and the request completes only once it has read every stretch", async () => {
+    world.findings = findingsWorld(3, 0);
+
+    const model: SecurityUserErasureRequest = await told();
+
+    await runAt(model, STARTED_AT + MINUTE);
+    expect(world.progress?.cleanSince).toBe(
+      at(STARTED_AT + MINUTE).toISOString(),
+    );
+
+    world.namedEventStretches = [];
+
+    // The final pass reads every finding and changes none: then the completing check, two stretches a run.
+    roomFor(2);
+    await runAt(model, STARTED_AT + MINUTE + DETECTION_TURN_SETTLE_MS);
+
+    expect(world.progress?.findings?.isFinal).toBe(true);
+    expect(world.namedEventStretches).toEqual(STRETCHES.slice(0, 2));
+    expect(world.progress?.check?.readFrom).toBe(
+      new Date(hourAt(2)).toISOString(),
+    );
+    expect(completed()).toBe(false);
+
+    roomFor(2);
+    await runAt(model, STARTED_AT + 2 * MINUTE + DETECTION_TURN_SETTLE_MS);
+
+    expect(world.namedEventStretches).toEqual(STRETCHES.slice(0, 4));
+    expect(completed()).toBe(false);
+
+    roomFor(2);
+    await runAt(model, STARTED_AT + 3 * MINUTE + DETECTION_TURN_SETTLE_MS);
+
+    expect(world.namedEventStretches).toEqual(STRETCHES);
+    expect(world.calls[world.calls.length - 1]).toMatch(/^completed /);
+  });
+
+  test("the completing check finding an event written into a stretch the first check read keeps the request from completing", async () => {
+    world.findings = findingsWorld(3, 0);
+
+    const model: SecurityUserErasureRequest = await told();
+
+    await runAt(model, STARTED_AT + MINUTE);
+    expect(world.progress?.cleanSince).not.toBeNull();
+
+    // A scan that named the person before every process refused the tokens wrote it since, in the first hour.
+    world.namedEventTimes = [hourAt(0) + 5 * MINUTE];
+    await runAt(model, STARTED_AT + MINUTE + DETECTION_TURN_SETTLE_MS);
+
+    expect(completed()).toBe(false);
+    expect(world.progress?.cleanSince).toBeNull();
+    expect(world.progress?.check).toBeNull();
+  });
+});
+
 describe("a run that fails", () => {
   test("is retried while attempts remain, why it failed kept on the request", async () => {
     world.scanError = new Error("ClickHouse is away");
@@ -1265,11 +1960,10 @@ describe("what the worker leaves alone", () => {
   });
 
   test("a request with no token of today's form has nothing left in the vault or the events", async () => {
-    expect(
-      await SecurityUserErasure.isVaultAndEventsClean(
-        request({ tokens: ["alice"] }),
-      ),
-    ).toBe(true);
+    expect(await checkWhole(request({ tokens: ["alice"] }))).toBe(
+      ErasureCheck.Clean,
+    );
+    expect(world.namedEventReads).toEqual([]);
   });
 
   test("processes every open request a run reads, oldest first", async () => {
@@ -1363,7 +2057,10 @@ describe("the threat intel stamps on the person's events (#11230)", () => {
     ).toBe(false);
     expect(world.progress?.cleanSince).toBeNull();
 
-    // Applied: clean from the next run on, and Erased after the final check.
+    /*
+     * Applied: found at the next check, when it is time to tell ClickHouse
+     * again (#12246), and Erased after the final check.
+     */
     world.stamps = 0;
 
     for (let minute: number = 41; minute <= 80; minute++) {
@@ -1383,32 +2080,30 @@ describe("the threat intel stamps on the person's events (#11230)", () => {
     ];
 
     expect(
-      await SecurityUserErasure.isVaultAndEventsClean(
+      await checkWhole(
         request({
           status: SecurityUserErasureRequestStatus.InProgress,
           userToErase: undefined,
           namesToErase: toStoredErasureNames(names),
         }),
       ),
-    ).toBe(false);
+    ).toBe(ErasureCheck.NotClean);
     expect(describeNames(world.stampNames[0]!)).toEqual(describeNames(names));
 
     world.stamps = 0;
 
     expect(
-      await SecurityUserErasure.isVaultAndEventsClean(
+      await checkWhole(
         request({ status: SecurityUserErasureRequestStatus.InProgress }),
       ),
-    ).toBe(true);
+    ).toBe(ErasureCheck.Clean);
   });
 
   test("the vault or the events still naming the person are found first, and no stamp is read for it", async () => {
     world.stamps = 1;
     world.stampNames = [];
 
-    expect(await SecurityUserErasure.isVaultAndEventsClean(request())).toBe(
-      false,
-    );
+    expect(await checkWhole(request())).toBe(ErasureCheck.NotClean);
     expect(world.stampNames).toHaveLength(0);
   });
 });

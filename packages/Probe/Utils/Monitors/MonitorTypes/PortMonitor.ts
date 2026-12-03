@@ -1,5 +1,6 @@
 import OnlineCheck from "../../OnlineCheck";
 import MonitorRetry from "../MonitorRetry";
+import MonitorCheckBudget from "../MonitorCheckBudget";
 import Hostname from "Common/Types/API/Hostname";
 import URL from "Common/Types/API/URL";
 import BadDataException from "Common/Types/Exception/BadDataException";
@@ -367,7 +368,13 @@ export default class PortMonitor {
     }
 
     const portNumber: number = port.toNumber();
-    const timeout: number = pingOptions.timeout?.toNumber() || 5000;
+    /*
+     * The attempt's timeout, or what is left of its check's time budget when
+     * that is less (MonitorCheckBudget, #12298).
+     */
+    const timeout: number = MonitorCheckBudget.capAttemptTimeoutInMs(
+      pingOptions.timeout?.toNumber() || 5000,
+    );
     const destinationIsIpAddress: boolean = net.isIP(hostAddress) !== 0;
 
     /*

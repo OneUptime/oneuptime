@@ -244,6 +244,9 @@ const RESOLVED_OR_ARCHIVED_REDIS_NAMESPACE: string =
   "exception-excluded-fingerprints";
 
 export class Service extends ProjectReferencesService<Model> {
+  // countBy rewrites the query as onBeforeFind does: list and count run at once.
+  public override supportsParallelListCount: boolean = true;
+
   /*
    * The fingerprints merged into each exception, by project, generation
    * and exception (getGroupFingerprints). An exception nothing was merged

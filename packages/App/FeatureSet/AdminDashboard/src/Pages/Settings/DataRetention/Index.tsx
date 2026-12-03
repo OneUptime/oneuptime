@@ -1,6 +1,7 @@
 import PageMap from "../../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 import DashboardSideMenu from "../SideMenu";
+import FullCheckRetentionCard from "./FullCheckRetentionCard";
 import LogRetentionCard from "./LogRetentionCard";
 import ResolvedRecordRetentionLimitsCard from "./ResolvedRecordRetentionLimitsCard";
 import {
@@ -72,6 +73,13 @@ const Settings: FunctionComponent = (): ReactElement => {
        * records, as the other half of what grows it. Not on OneUptime Cloud.
        */}
       <LogRetentionCard />
+
+      {/*
+       * How long incidents, alerts and monitor status changes keep the
+       * check behind them in full (issue #12203): beside the logs, as the
+       * bulk of what a resolved record keeps. Not on OneUptime Cloud.
+       */}
+      <FullCheckRetentionCard />
 
       <CardModelDetail<GlobalConfig>
         name="Telemetry Data Retention Limits"

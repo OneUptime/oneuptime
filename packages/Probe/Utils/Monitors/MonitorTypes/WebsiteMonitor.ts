@@ -1,6 +1,7 @@
 import OnlineCheck from "../../OnlineCheck";
 import MonitorLogUrl from "../MonitorLogUrl";
 import MonitorRetry from "../MonitorRetry";
+import MonitorCheckBudget from "../MonitorCheckBudget";
 import HTTPMethod from "Common/Types/API/HTTPMethod";
 import Headers from "Common/Types/API/Headers";
 import Protocol from "Common/Types/API/Protocol";
@@ -89,8 +90,14 @@ export default class WebsiteMonitor {
 
     const ownsExecutionContext: boolean = !options.executionContext;
     if (!options.executionContext) {
+      /*
+       * The attempt's timeout, or what is left of its check's time budget
+       * when that is less (MonitorCheckBudget, #12298).
+       */
       options.executionContext = new HttpMonitorExecutionContext(
-        options.timeout?.toNumber() || 5000,
+        MonitorCheckBudget.capAttemptTimeoutInMs(
+          options.timeout?.toNumber() || 5000,
+        ),
       );
     }
     const executionContext: HttpMonitorExecutionContext =

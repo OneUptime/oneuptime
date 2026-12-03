@@ -196,8 +196,13 @@ const DATABASES_NOT_CONNECTED_TEXT: PluralTemplate = {
   other:
     "{{count}} databases your dashboards read are not connected to OneUptime. Connect them below: their tables are matched at the first read after they are collected.",
 };
+/*
+ * A Dataverse environment watches its core and own custom tables only, so a
+ * dashboard on a Dynamics 365 table (msdyn_workorder) lands here until the
+ * table is named on the environment's Settings page (#12552).
+ */
 const TABLES_NOT_WATCHED_TEXT: string = translationKey(
-  "These tables are in databases OneUptime watches, but are not watched: {{tables}}. They may be left out of the database's scan, or not collected yet.",
+  "These tables are in databases OneUptime watches, but are not watched: {{tables}}. They may be left out of the database's scan, or not collected yet. A Dataverse table is watched once it is named on its database's Settings.",
 );
 const ENTITY_SETS_UNKNOWN_TEXT: PluralTemplate = {
   one: "Power BI names {{count}} Dataverse table by its entity set ({{tables}}), and the environment it is in keeps no entity set names yet. Each collection of an environment keeps them, and the next read matches the table. If a probe collects the environment, update the probe: an older one does not send them.",

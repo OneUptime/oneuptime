@@ -3,7 +3,7 @@
 Plan de CPU, het geheugen en de schijf voor een zelf gehoste OneUptime op Kubernetes met de [Helm-chart](https://artifacthub.io/packages/helm/oneuptime/oneuptime). Dimensioneer de drie gegevensopslagen – **ClickHouse**, **PostgreSQL** en **Valkey** – en de applicatie apart, begin bij een van de niveaus hieronder en stel bij zodra u echte cijfers hebt.
 
 > [!IMPORTANT]
-> De standaardwaarden van de chart zijn geen productiedimensionering. Op Valkey na stellen de diensten die hij standaard draait **geen CPU- of geheugenrequests of -limieten** in, en PostgreSQL en ClickHouse krijgen kleine volumes van **25 Gi**, zodat de chart op elk cluster te installeren is. Stel voor alles wat verder gaat dan een proef zelf resources en opslag in, met de cijfers op deze pagina.
+> De standaardwaarden van de chart zijn geen productiedimensionering. Zonder `scale`-profiel vragen de diensten die hij draait **weinig CPU en geheugen**, samen ongeveer 2 CPU's en 4 GiB, en PostgreSQL en ClickHouse krijgen geen geheugenlimiet en kleine volumes van **25 Gi**, zodat de chart op elk cluster te installeren is. Stel voor alles wat verder gaat dan een proef zelf resources en opslag in, met de cijfers op deze pagina.
 
 Gebruikt u in plaats daarvan de Docker Compose-installatie op één server? Die is eenvoudiger te dimensioneren: zie de [vereisten](/docs/installation/docker-compose#vereisten) (aanbevolen: 16 GB geheugen, 8 cores en 400 GB schijf).
 
@@ -92,7 +92,7 @@ De cachelaag draait [Valkey](https://valkey.io), de BSD-gelicentieerde fork van 
 
 ## Rekenkracht van de applicatie
 
-Dimensioneer naast de gegevensopslagen ook de stateless workloads. Elk draait **zonder resourcerequests of -limieten** totdat u die instelt, en met één replica, behalve de telemetry writer, die er twee heeft.
+Dimensioneer naast de gegevensopslagen ook de stateless workloads. Totdat u hun `resources` instelt, draait elk met **kleine requests en een geheugenlimiet**: 4 Gi voor de app en elke sonde, 3 Gi voor de workers en de telemetry writer, en 2 Gi voor de ingress-gateway, zonder CPU-limiet. Wat u in de `resources` van een workload instelt, vervangt dit allemaal, dus stel de requests en de limiet samen in. Elk draait met één replica, behalve de telemetry writer, die er twee heeft.
 
 | Workload | Values-sleutel | Groeit met |
 | --- | --- | --- |
@@ -105,6 +105,8 @@ Dimensioneer naast de gegevensopslagen ook de stateless workloads. Elk draait **
 Elk daarvan draait op Node.js, dat zijn heap afstemt op de geheugenlimiet van zijn container (`resources.limits.memory`): 75% van de limiet, minstens 256 MB en hoogstens 8096 MB. Zonder limiet kan de heap groeien tot 8096 MB. De rest van de limiet is voor het geheugen dat Node.js buiten zijn heap gebruikt. Wilt u de heap zelf kiezen, zet `NODE_OPTIONS` dan op `--max-old-space-size=` gevolgd door een grootte in MB, in de `extraEnv` van de service (met Docker Compose in de `environment` van de service, in een override-bestand). Dat gaat voor op de grootte die de limiet geeft.
 
 De chart levert **KEDA** mee, zodat de app, workers, sondes en de globale Runner kunnen schalen op hun wachtrijachterstand. Zet `keda.enabled` aan samen met de eigen `keda.enabled` van elke dienst (bijvoorbeeld `app.keda.enabled`). Op een cluster zonder KEDA heeft de eerste installatie een extra ronde nodig: zie de [KEDA-handleiding](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Keda.md) van de chart. Diensten die KEDA niet beheert, kunnen in plaats daarvan een autoscaler op CPU of geheugen gebruiken (`autoscaling`).
+
+De replica's van de app hebben geen sticky sessions nodig. Een pagina opent haar live-updates als één WebSocket: één verzoek, waarna de verbinding bij de app-pod blijft die het beantwoordde. Op een netwerk dat WebSockets blokkeert, valt de browser terug op HTTP long-polling, waarvan alle verzoeken dezelfde app-pod moeten bereiken, terwijl de ingress-gateway elk verzoek naar een willekeurige van hen stuurt: met meer dan één app-replica vallen live-updates op zo'n netwerk steeds weg en maken ze steeds opnieuw verbinding.
 
 ## Veel monitors draaien
 

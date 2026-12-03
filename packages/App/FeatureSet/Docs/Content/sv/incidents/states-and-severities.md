@@ -248,7 +248,7 @@ Incidentens sida **Tillståndstidslinje** i incidentens sidomeny är gransknings
 Varje ändring har två åtgärder:
 
 - **Visa orsak** — öppnar en dialog **Rotorsak** som visar den Markdown som registrerades med tillståndsändringen.
-- **Visa loggar** — öppnar en dialog som förklarar varför statusen ändrades, med en vy **Incidenttillståndslogg**.
+- **Visa loggar** — öppnar en dialog som förklarar varför statusen ändrades, med en vy **Incidenttillståndslogg**. När ändringen är mer än 90 dagar gammal visar vyn bara sammanfattningen av kontrollen bakom den, om inte en server i egen drift behåller kontroller i sin helhet längre: se [Datalagring](/docs/telemetry/data-retention).
 
 **Tidslinje** och **Tabell** i kortets rubrik växlar mellan tidslinjen och tabellen som sidan var tidigare: en rad per ändring med **Börjar den**, **Slutar den** och **Varaktighet**, filter, sparade vyer och massåtgärder. Ditt val sparas i webbläsaren, för alla statustidslinjer. Larm, episoder och underhållshändelser ritar sina tillståndstidslinjer på samma sätt. En monitors och en nätverksplats **Statustidslinje** öppnas i stället på den senaste månaden, vald som vilket annat tidsintervall som helst, med perioden före och efter ett klick bort.
 

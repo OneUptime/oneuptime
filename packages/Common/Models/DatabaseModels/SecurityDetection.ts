@@ -96,6 +96,18 @@ const columnAccess: {
 })
 @Index(["projectId", "fingerprint"])
 @Index(["securityCaseId", "lastSeenAt"])
+/*
+ * Deleting a threat intelligence feed or a security event connection clears
+ * it from the detections it raised (ON DELETE SET NULL). Without an index
+ * the database reads the whole table to find them, inside the delete
+ * (#12206). Partial, so a row that names neither costs no entry.
+ */
+@Index(["threatIntelFeedId"], {
+  where: '"threatIntelFeedId" IS NOT NULL',
+})
+@Index(["securityEventConnectionId"], {
+  where: '"securityEventConnectionId" IS NOT NULL',
+})
 export default class SecurityDetection extends BaseModel {
   @ColumnAccessControl(columnAccess)
   @TableColumn({

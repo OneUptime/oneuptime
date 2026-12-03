@@ -474,10 +474,19 @@ export default class TelemetryUtil {
           fingerprint: string;
           ttlSeconds: number;
         } = candidates[index]!;
+        /*
+         * One TTL for the memo, the shortest a fence is given (withJitter
+         * only lengthens it), not each fence's own. The jitter keeps the
+         * fences every worker shares from expiring together, which a memo
+         * in one process does not need; and entries written with one TTL
+         * expire in the order they are written, so the memo's sweep stops
+         * at the first one still live instead of reading all of up to
+         * 50,000 every second (InMemoryTTLCache, #12179).
+         */
         metricTypeFenceL1Cache.set(
           candidate.fenceKey,
           candidate.fingerprint,
-          candidate.ttlSeconds * 1000,
+          METRIC_TYPE_FENCE_TTL_SECONDS * 1000,
         );
       }
 

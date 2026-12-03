@@ -40,6 +40,7 @@ export default class SeedGlobalLlmProviderFromEnv extends StartupMigrationBase {
         description: true,
         llmType: true,
         modelName: true,
+        fastModelName: true,
         baseUrl: true,
         apiKey: true,
       },
@@ -86,6 +87,13 @@ export default class SeedGlobalLlmProviderFromEnv extends StartupMigrationBase {
     const baseUrl: string = process.env["GLOBAL_LLM_PROVIDER_BASE_URL"] || "";
     const modelName: string =
       process.env["GLOBAL_LLM_PROVIDER_MODEL_NAME"] || "";
+    /*
+     * A smaller model of the same provider for the short calls (#12383,
+     * AILogRequest.useFastModel). Unset, they use the model above.
+     */
+    const fastModelName: string = (
+      process.env["GLOBAL_LLM_PROVIDER_FAST_MODEL_NAME"] || ""
+    ).trim();
     const apiKey: string = process.env["GLOBAL_LLM_PROVIDER_API_KEY"] || "";
 
     /*
@@ -141,6 +149,7 @@ export default class SeedGlobalLlmProviderFromEnv extends StartupMigrationBase {
         (existing.description || "") === description &&
         existing.llmType === llmType &&
         (existing.modelName || "") === modelName &&
+        (existing.fastModelName || "") === fastModelName &&
         (existing.baseUrl || "") === baseUrl &&
         (existing.apiKey || "") === apiKey;
 
@@ -159,6 +168,7 @@ export default class SeedGlobalLlmProviderFromEnv extends StartupMigrationBase {
           description: description,
           llmType: llmType,
           modelName: modelName,
+          fastModelName: fastModelName,
           baseUrl: baseUrl,
           apiKey: apiKey,
           isGlobalLlm: true,
@@ -189,6 +199,9 @@ export default class SeedGlobalLlmProviderFromEnv extends StartupMigrationBase {
     }
     if (modelName) {
       provider.modelName = modelName;
+    }
+    if (fastModelName) {
+      provider.fastModelName = fastModelName;
     }
     if (baseUrl) {
       provider.baseUrl = baseUrl;

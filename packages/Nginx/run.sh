@@ -154,7 +154,8 @@ detect_worker_processes() {
 mkdir -p /var/log/nginx
 touch /var/log/nginx/access.log /var/log/nginx/error.log
 
-# Prepare the opt-in status-page micro-cache directory when enabled.
+# Prepare the status-page micro-cache directory when enabled (Docker Compose
+# and the Helm chart enable it unless told otherwise).
 if [ "${NGINX_STATUS_PAGE_PROXY_CACHE:-}" = "true" ]; then
   mkdir -p /var/cache/nginx/status-page
   chown -R nginx:nginx /var/cache/nginx/status-page 2>/dev/null || true

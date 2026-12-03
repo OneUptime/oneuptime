@@ -14,15 +14,11 @@ import ServerAwsIdentityAPI from "./API/ServerAwsIdentity";
 import PhoneNumberAPI from "./API/PhoneNumber";
 import IncomingCallAPI from "./API/IncomingCall";
 import SubscriberNotificationPreviewAPI from "./API/SubscriberNotificationPreview";
-import MailService from "./Services/MailService";
+import NotificationRoutesInProcess from "./Utils/NotificationRoutesInProcess";
+import NotificationProcessHooks from "./ProcessHooks";
 import "./Utils/Handlebars";
 import FeatureSet from "Common/Server/Types/FeatureSet";
 import Express, { ExpressApplication } from "Common/Server/Utils/Express";
-import { CarriedLogo } from "Common/Server/Utils/Mail/EmailCarriedLogos";
-import StatusPageCarriedLogo from "Common/Server/Utils/StatusPage/StatusPageCarriedLogo";
-import HelpAndSupportServerSettings from "Common/Server/Utils/HelpAndSupport/HelpAndSupportServerSettings";
-import ServerSendingStatus from "Common/Server/Utils/ServerSending/ServerSendingStatus";
-import ServerEmailLogWriter from "Common/Server/Utils/ServerSending/ServerEmailLogWriter";
 import SubscriberNotificationPreview from "Common/Types/StatusPage/SubscriberNotificationPreview";
 import { SERVER_TEST_SEND_ROUTE } from "Common/Types/ServerSetup/ServerTestSend";
 import { SERVER_AWS_IDENTITY_ROUTE } from "Common/Types/Email/ServerAwsIdentity";
@@ -34,38 +30,12 @@ const NotificationFeatureSet: FeatureSet = {
     const app: ExpressApplication = Express.getExpressApp();
 
     /*
-     * A status page's logo goes inside the emails that show it, read from
-     * the database (StatusPageCarriedLogo), rather than load from its
-     * address when the email is opened.
+     * Before any route: the status page logos the emails carry, the
+     * server's support address they name, and the records of how the
+     * server's own sending went (ProcessHooks.ts says what each is). A
+     * worker process without this feature set starts them too (Index.ts).
      */
-    MailService.carryStatusPageLogosWith(
-      (address: string): Promise<CarriedLogo | null> => {
-        return StatusPageCarriedLogo.readAddress(address);
-      },
-    );
-
-    /*
-     * An account email names the server's own support address, where its
-     * admins set one (Admin Dashboard > Settings > Help and Support,
-     * #10941), read from the copy every page is served from.
-     */
-    MailService.nameServerSupportAddressWith((): Promise<string | null> => {
-      return HelpAndSupportServerSettings.getOwnSupportEmail();
-    });
-
-    /*
-     * How the server's own emails, SMS and calls go is written down
-     * (ServerSendingStatus), so the server can say whether it can send -
-     * to its admins in the product, and on the sign-in pages.
-     */
-    ServerSendingStatus.startRecordingOutcomes();
-
-    /*
-     * The server's own email log (#6878): the emails it sends through its
-     * own settings that belong to no project, and the ones it failed to
-     * send, for its master admins - never the message itself.
-     */
-    ServerEmailLogWriter.startWriting();
+    NotificationProcessHooks.start();
 
     app.use([`/${APP_NAME}/email`, "/email"], MailAPI);
     app.use([`/${APP_NAME}/sms`, "/sms"], SmsAPI);
@@ -115,6 +85,15 @@ const NotificationFeatureSet: FeatureSet = {
       BroadcastEmailAPI,
     );
     app.use(["/api/admin/email"], BroadcastEmailAPI);
+
+    /*
+     * Every email, SMS, call, WhatsApp and Telegram message and outgoing
+     * webhook this process's own workers send is handed to the route above
+     * that sends it, without a request: an HTTP request per message only
+     * came back into this same code (NotificationRoutesInProcess, #12335).
+     * A process that does not serve this API posts to it, as before.
+     */
+    NotificationRoutesInProcess.serve();
   },
 };
 

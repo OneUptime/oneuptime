@@ -90,6 +90,7 @@ export default class AzureEventHubsIngestService {
               productType: ProductType.Metrics,
               path: AZURE_EVENT_HUBS_PATH,
               url: AZURE_EVENT_HUBS_PATH,
+              bodyIsPlainJson: true,
             };
 
             await MetricsQueueService.addMetricIngestJob(
@@ -108,6 +109,7 @@ export default class AzureEventHubsIngestService {
               productType: ProductType.Logs,
               path: AZURE_EVENT_HUBS_PATH,
               url: AZURE_EVENT_HUBS_PATH,
+              bodyIsPlainJson: true,
             };
 
             await LogsQueueService.addLogIngestJob(job as TelemetryRequest);

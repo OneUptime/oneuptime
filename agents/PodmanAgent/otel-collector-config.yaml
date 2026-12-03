@@ -93,6 +93,10 @@ receivers:
     exclude:
       - /var/lib/containers/storage/overlay-containers/${env:HOSTNAME}*/userdata/ctr.log
     start_at: end
+    # Look for new lines once a second, not every 200ms (the receiver's
+    # default): each look opens and fingerprints every container's log file,
+    # and the batch below holds lines for up to 10s anyway.
+    poll_interval: 1s
     include_file_path: true
     include_file_name: false
     operators:

@@ -248,7 +248,7 @@ De pagina **Statustijdlijn** in het zijmenu van het incident is het auditspoor v
 Elke wijziging heeft twee acties:
 
 - **Oorzaak bekijken** — opent een dialoogvenster **Hoofdoorzaak** dat de Markdown toont die met die statuswijziging is vastgelegd.
-- **Logboeken bekijken** — opent een dialoogvenster dat uitlegt waarom de status veranderde, met een weergave **Incidentstatuslogboek**.
+- **Logboeken bekijken** — opent een dialoogvenster dat uitlegt waarom de status veranderde, met een weergave **Incidentstatuslogboek**. Is de wijziging ouder dan 90 dagen, dan toont de weergave alleen de samenvatting van de controle erachter, tenzij een zelfgehoste server controles langer volledig bewaart: zie [Gegevensbewaring](/docs/telemetry/data-retention).
 
 **Tijdlijn** en **Tabel**, in de kop van de kaart, wisselen tussen de tijdlijn en de tabel die de pagina vroeger was: een rij per wijziging met **Begint op**, **Eindigt op** en **Duur**, filters, opgeslagen weergaven en bulkacties. Je keuze wordt in je browser bewaard, voor elke statustijdlijn. Waarschuwingen, episodes en onderhoudsgebeurtenissen tekenen hun statustijdlijn op dezelfde manier. De **Statustijdlijn** van een monitor en van een netwerklocatie opent in plaats daarvan op de afgelopen maand, gekozen zoals elk ander tijdsbereik, met de periode ervoor en erna één klik verder.
 

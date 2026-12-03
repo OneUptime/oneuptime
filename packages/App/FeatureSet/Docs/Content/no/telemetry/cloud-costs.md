@@ -70,7 +70,7 @@ az role assignment create --assignee <APP_ID> --role "Cost Management Reader" --
 
 Cost Management svarer for hvert abonnement, med ressursen hver kostnad gjelder, og det koster ingenting å lese. Når den ikke kan svare for et abonnement, sier kontoens **Kostnader** hvorfor.
 
-Cost Management begrenser hvor raskt kostnadene til en leietaker leses, likt for alle som leser dem: hver spørring koster en spørringsbehandlingsenhet (QPU) for hver måned med data den leser, og en leietaker har 12 QPU hvert 10. sekund, 60 i minuttet og 600 i timen. OneUptime leser abonnementene til en leietaker ett om gangen innenfor to tredjedeler av hver kvote, venter så lenge Cost Management ber om når den avviser en spørring, og fortsetter ved neste lesing der den slapp. Et abonnement som ikke er lest ennå, sier **I kø** og når det leses; et som har beløp, beholder dem i mellomtiden. De amortiserte kostnadene leses ved hver lesing og de faktiske kostnadene én gang om dagen, så den første lesingen av et abonnement spør Cost Management to ganger og bruker dobbelt så mange spørringsenheter: de første beløpene til en stor leietaker tar noen få lesinger til.
+Cost Management begrenser hvor raskt kostnadene til en leietaker leses, likt for alle som leser dem: hver spørring koster en spørringsbehandlingsenhet (QPU) for hver måned med data den leser, og en leietaker har 12 QPU hvert 10. sekund, 60 i minuttet og 600 i timen. OneUptime leser abonnementene til en leietaker ett om gangen innenfor to tredjedeler av hver kvote, venter så lenge Cost Management ber om når den avviser en spørring, og fortsetter ved neste lesing der den slapp. Et abonnement som ikke er lest ennå, sier **I kø** og når det leses; et som har beløp, beholder dem i mellomtiden. Et abonnement som er for stort for én lesing, leses noen få dager om gangen, de nyeste først, og hver lesing fortsetter der den forrige slapp, til alle dager er lest. De amortiserte kostnadene leses ved hver lesing og de faktiske kostnadene én gang om dagen, så den første lesingen av et abonnement spør Cost Management to ganger og bruker dobbelt så mange spørringsenheter: de første beløpene til en stor leietaker tar noen få lesinger til.
 
 Reservasjonene og spareplanene til leietakeren leses med **Reservations Reader** og **Savings plan Reader**, som Azure gir på leietakerens eget nivå, der bare en global administrator med utvidet tilgang kan tildele dem. Oppsettkommandoen prøver, og sier fra når den ikke får lov. For å tildele dem senere, som global administrator med utvidet tilgang:
 
@@ -191,7 +191,7 @@ Under **Sky → Forbruk → Besparelser** velger du **Bruk** ved en besparelse. 
 
 ### En eier godkjenner den
 
-En person som er angitt som eier av ressursen, eller et medlem av et team som eier den, og som også kan redigere den, godkjenner endringen. En ressurs uten eier godkjennes av en Prosjekteier eller Prosjektadministrator. Når du selv kan godkjenne den, gjennomfører **Bruk** den med en gang, som deg. Ellers venter den under **Venter på godkjenning** til en eier velger **Godkjenn**, eller **Skjul** med en årsak.
+En person som er angitt som eier av ressursen, eller et medlem av et team som eier den, og som også kan redigere den, godkjenner endringen. En ressurs uten eier godkjennes av en Prosjekteier eller Prosjektadministrator. Når du selv kan godkjenne den, gjennomfører **Bruk** den med en gang, som deg. Ellers venter den under **Venter på godkjenning** til en eier velger **Godkjenn**, eller **Skjul** med en årsak. Mens den venter, teller sidemenyen den ved siden av **Besparelser**, sammen med alle andre endringer som venter på godkjenning.
 
 ### OneUptime gjennomfører den
 
@@ -453,7 +453,7 @@ Skyen har ingen kostnader å gi ennå. På AWS slår du på Cost Explorer; på G
 :::
 
 :::details En konto sier I kø
-Kostnadene venter på tur: Azure Cost Management begrenser hvor raskt kostnadene til en leietaker leses. Kontoen sier når de leses, ved tilkoblingens første lesing fra da av, og ingenting må gjøres. En konto som allerede har beløp, beholder dem i mellomtiden.
+Kostnadene venter på tur: Azure Cost Management begrenser hvor raskt kostnadene til en leietaker leses. Kontoen sier når de leses, ved tilkoblingens første lesing fra da av, og ingenting må gjøres. En konto som allerede har beløp, beholder dem i mellomtiden. Et stort abonnement leses noen få dager om gangen over noen få lesinger, som hver fortsetter der den forrige slapp.
 :::
 
 :::details Kostnader per ressurs sier Ikke satt opp

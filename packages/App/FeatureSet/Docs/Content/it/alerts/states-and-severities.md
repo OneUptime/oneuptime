@@ -167,7 +167,7 @@ Scriverla richiede il permesso di modificare l'avviso, oltre a quello di cambiar
 La pagina **Cronologia stato** dell'avviso è il registro di ogni stato in cui è stato. La sua scheda li disegna come una cronologia: una banda con ogni stato lungo quanto è durato e, sotto, ogni cambio, dal più recente. **Tabella**, nell'intestazione della scheda, li elenca invece in righe, con **Stato dell'avviso**, **Inizia il**, **Termina il** e **Durata**.
 
 - **Visualizza causa** mostra la causa principale registrata con quel cambio.
-- **Visualizza log** mostra che cosa ha registrato OneUptime quando l'avviso è cambiato, come il controllo del monitor che lo ha provocato.
+- **Visualizza log** mostra che cosa ha registrato OneUptime quando l'avviso è cambiato, come il controllo del monitor che lo ha provocato. Quando il cambiamento ha più di 90 giorni, mostra solo il riepilogo di quel controllo, a meno che un server self-hosted non conservi i controlli completi più a lungo: vedete [Conservazione dei dati](/docs/telemetry/data-retention).
 
 Le righe possono essere aggiunte ed eliminate, ma non modificate, e un avviso ne conserva sempre almeno una. Eliminare la riga più recente riporta l'avviso allo stato della riga precedente.
 

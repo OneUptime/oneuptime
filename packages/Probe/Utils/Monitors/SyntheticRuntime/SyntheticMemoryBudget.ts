@@ -212,6 +212,21 @@ export default class SyntheticMemoryBudgetFitter {
     );
   }
 
+  /*
+   * What the probe says to do when its synthetic lane is full (#12515).
+   * Under a memory limit, more checks at once would each have less memory,
+   * and most would fail at it: the probe needs more memory, or more
+   * replicas. Without a limit it can also run more at once, and keep more
+   * waiting.
+   */
+  public static laneFullAdvice(memoryLimitBytes: number | null): string {
+    if (memoryLimitBytes !== null) {
+      return `Give the probe more memory than its limit of ${this.format(memoryLimitBytes)}, or scale probe replicas: under a memory limit, more checks at once would each have less memory.`;
+    }
+
+    return `Scale probe replicas or raise ${CONCURRENCY_SETTING} / PROBE_SYNTHETIC_MONITOR_MAX_QUEUE_SIZE.`;
+  }
+
   // "1.5 GiB", "2 GiB", "384 MiB".
   public static format(bytes: number): string {
     if (bytes >= GIBIBYTE) {

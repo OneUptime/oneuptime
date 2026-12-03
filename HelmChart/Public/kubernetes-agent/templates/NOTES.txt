@@ -249,14 +249,14 @@ To turn eBPF auto-instrumentation off:
 Your cluster should appear in OneUptime within a few minutes at:
   {{ .Values.oneuptime.url }}/dashboard/<project-id>/kubernetes
 {{- /*
-Cost monitoring is on by default (cost.enabled: auto), so say so after an
-install or an upgrade turned it on, how the figures are priced, and the one
-line that turns it off. On the presets auto leaves it off on, say why and how
-to turn it on. A cost.enabled=false someone set needs no word.
+Cost monitoring is off unless cost.enabled is true or auto, or profile=full
+(#12577). Once it is on, say so, how the figures are priced, and the one line
+that turns it off. On the presets auto leaves it off on, say why and how to
+turn it on. A cost.enabled=false someone set needs no word.
 */}}
 {{- if eq (include "kubernetes-agent.costEnabled" .) "true" }}
 
-Kubernetes cost: on{{ if eq (include "kubernetes-agent.costAuto" .) "true" }}, as it is by default{{ end }}.
+Kubernetes cost: on.
 {{- if eq (include "kubernetes-agent.costEngineBundled" .) "true" }}
 The bundled OpenCost prices your nodes and volumes: at your cloud's public
 list prices on AWS, Azure and Google Cloud, and at OpenCost's default rates

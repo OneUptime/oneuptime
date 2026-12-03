@@ -27,9 +27,8 @@ import DataSecurityIssueReconciler from "../../../../Server/Utils/DataSecurity/D
 import DataSecurityRunner, {
   DISCOVERY_PROJECTS_PAGE_SIZE,
 } from "../../../../Server/Utils/DataSecurity/DataSecurityRunner";
-import DeclaredDataStores, {
-  DECLARED_STORE_DISCOVERED_FROM,
-} from "../../../../Server/Utils/DataSecurity/DeclaredDataStores";
+import { DECLARED_STORE_DISCOVERED_FROM } from "../../../../Server/Utils/DataSecurity/DataStoreSources";
+import DeclaredDataStores from "../../../../Server/Utils/DataSecurity/DeclaredDataStores";
 import logger from "../../../../Server/Utils/Logger";
 import { CloudProvider } from "../../../../Types/Cloud/CloudPlatform";
 import {
@@ -54,7 +53,8 @@ import { DataSource, Logger } from "typeorm";
  * bulk ones in DataStoreService and DataStoreAccessService, the reads a
  * page at a time, and the writes a whole sweep and a whole read make, by
  * the statements TypeORM hands Postgres and the row versions (xmin) they
- * leave. A row found again as it is gets no new version.
+ * leave. A row found again as it is gets no new version. It also runs the
+ * lists of projects each schedule is queued for (#12346, #12149).
  *
  * Opt in with RUN_POSTGRES_DATA_SECURITY_DISCOVERY_WRITES_TESTS=true
  * against a Postgres migrated to the current head: the Postgres Schema
@@ -86,6 +86,9 @@ const TABLES: Array<string> = [
   "NetworkDevice",
   "DataStore",
   "DataStoreAccess",
+  "Service",
+  "RumApplication",
+  "DataSecuritySetting",
 ];
 
 const DASHES: RegExp = /-/g;
@@ -1173,6 +1176,264 @@ describePostgres(
         expect(ids).toHaveLength(DISCOVERY_PROJECTS_PAGE_SIZE * 2 + 5);
         expect(new Set(ids.map(String)).size).toBe(ids.length);
         expect(statementLog.rowStatements()).toHaveLength(3);
+      });
+    });
+
+    describe("the projects the other schedules are queued for (#12149)", () => {
+      async function insertProject(columns: JSONObject = {}): Promise<string> {
+        const id: string = ObjectID.generate().toString();
+        const all: JSONObject = {
+          isBlocked: false,
+          enableAutomaticDataSecurityAi: false,
+          ...columns,
+        };
+        const names: Array<string> = ["_id", ...Object.keys(all)];
+
+        await database.query(
+          `INSERT INTO "Project" (${names
+            .map((name: string): string => {
+              return `"${name}"`;
+            })
+            .join(", ")}) VALUES (${names
+            .map((_: string, index: number): string => {
+              return `$${index + 1}`;
+            })
+            .join(", ")})`,
+          [id, ...Object.values(all)],
+        );
+
+        return id;
+      }
+
+      async function insertRow(
+        table: string,
+        project: string,
+        columns: JSONObject = {},
+      ): Promise<void> {
+        const names: Array<string> = [
+          "_id",
+          "projectId",
+          ...Object.keys(columns),
+        ];
+
+        await database.query(
+          `INSERT INTO "${table}" (${names
+            .map((name: string): string => {
+              return `"${name}"`;
+            })
+            .join(", ")}) VALUES (${names
+            .map((_: string, index: number): string => {
+              return `$${index + 1}`;
+            })
+            .join(", ")})`,
+          [ObjectID.generate().toString(), project, ...Object.values(columns)],
+        );
+      }
+
+      // `minutes` before the suite's clock, which the lists read as now.
+      function seenAgo(minutes: number): Date {
+        return new Date(clock.getTime() - minutes * MINUTE_IN_MS);
+      }
+
+      async function expectListed(
+        list: () => Promise<Array<ObjectID>>,
+        listed: Array<string>,
+        left: Array<string>,
+      ): Promise<void> {
+        const ids: Array<string> = (await list()).map(String);
+
+        expect(ids).toEqual([...listed].sort());
+
+        for (const project of left) {
+          expect(ids).not.toContain(project);
+        }
+      }
+
+      test("the telemetry scan's: a served project scanning telemetry, with a service or a RUM application seen in the hour it reads", async () => {
+        const listed: Array<string> = [];
+        const left: Array<string> = [];
+
+        const withService: string = await insertProject();
+        await insertRow("Service", withService, { lastSeenAt: seenAgo(5) });
+        listed.push(withService);
+
+        const withApplication: string = await insertProject();
+        await insertRow("RumApplication", withApplication, {
+          lastSeenAt: seenAgo(30),
+        });
+        listed.push(withApplication);
+
+        // Seen as the scan's hour began: its telemetry is in the hour read.
+        const seenAnHourAgo: string = await insertProject({
+          paymentProviderSubscriptionStatus: "active",
+        });
+        await insertRow("Service", seenAnHourAgo, { lastSeenAt: seenAgo(65) });
+        listed.push(seenAnHourAgo);
+
+        const scanOn: string = await insertProject();
+        await insertRow("DataSecuritySetting", scanOn, {
+          isTelemetryScanEnabled: true,
+        });
+        await insertRow("Service", scanOn, { lastSeenAt: seenAgo(1) });
+        listed.push(scanOn);
+
+        const seenYesterday: string = await insertProject();
+        await insertRow("Service", seenYesterday, { lastSeenAt: seenAgo(120) });
+        left.push(seenYesterday);
+
+        const neverSeen: string = await insertProject();
+        await insertRow("Service", neverSeen, { lastSeenAt: null });
+        left.push(neverSeen);
+
+        const deletedService: string = await insertProject();
+        await insertRow("Service", deletedService, {
+          lastSeenAt: seenAgo(5),
+          deletedAt: seenAgo(1),
+        });
+        left.push(deletedService);
+
+        const scanOff: string = await insertProject();
+        await insertRow("DataSecuritySetting", scanOff, {
+          isTelemetryScanEnabled: false,
+        });
+        await insertRow("Service", scanOff, { lastSeenAt: seenAgo(5) });
+        left.push(scanOff);
+
+        const blocked: string = await insertProject({ isBlocked: true });
+        await insertRow("Service", blocked, { lastSeenAt: seenAgo(5) });
+        left.push(blocked);
+
+        const unpaid: string = await insertProject({
+          paymentProviderSubscriptionStatus: "unpaid",
+        });
+        await insertRow("Service", unpaid, { lastSeenAt: seenAgo(5) });
+        left.push(unpaid);
+
+        const deletedProject: string = await insertProject({
+          deletedAt: seenAgo(1),
+        });
+        await insertRow("Service", deletedProject, { lastSeenAt: seenAgo(5) });
+        left.push(deletedProject);
+
+        // Something Data Security watches, but no telemetry: nothing to scan.
+        const storesOnly: string = await insertProject();
+        await insertRow("DataStore", storesOnly, { isArchived: false });
+        left.push(storesOnly);
+
+        await expectListed(
+          () => {
+            return DataSecurityRunner.listTelemetryScanProjectIds();
+          },
+          listed,
+          left,
+        );
+      });
+
+      test("the evaluation's: a project with a store it evaluates, checks on", async () => {
+        const listed: Array<string> = [];
+        const left: Array<string> = [];
+
+        const withStore: string = await insertProject();
+        await insertRow("DataStore", withStore, { isArchived: false });
+        listed.push(withStore);
+
+        const checksOn: string = await insertProject();
+        await insertRow("DataSecuritySetting", checksOn, {
+          isConfigurationScanEnabled: true,
+        });
+        await insertRow("DataStore", checksOn, {
+          kind: DataStoreKind.TelemetryLogs,
+          isArchived: false,
+        });
+        listed.push(checksOn);
+
+        const archivedOnly: string = await insertProject();
+        await insertRow("DataStore", archivedOnly, { isArchived: true });
+        left.push(archivedOnly);
+
+        const deletedOnly: string = await insertProject();
+        await insertRow("DataStore", deletedOnly, {
+          isArchived: false,
+          deletedAt: seenAgo(1),
+        });
+        left.push(deletedOnly);
+
+        const checksOff: string = await insertProject();
+        await insertRow("DataSecuritySetting", checksOff, {
+          isConfigurationScanEnabled: false,
+        });
+        await insertRow("DataStore", checksOff, { isArchived: false });
+        left.push(checksOff);
+
+        const deletedProject: string = await insertProject({
+          deletedAt: seenAgo(1),
+        });
+        await insertRow("DataStore", deletedProject, { isArchived: false });
+        left.push(deletedProject);
+
+        // A source of stores, but no store yet: discovery's, not the evaluation's.
+        const connectionOnly: string = await insertProject();
+        await insertRow("CloudConnection", connectionOnly);
+        left.push(connectionOnly);
+
+        await expectListed(
+          () => {
+            return DataSecurityRunner.listEvaluationProjectIds();
+          },
+          listed,
+          left,
+        );
+      });
+
+      test("OneUptime AI's runs': a project with OneUptime AI not turned off and automatic Data Security AI on", async () => {
+        const on: string = await insertProject({
+          enableAutomaticDataSecurityAi: true,
+        });
+        const aiOn: string = await insertProject({
+          enableAi: true,
+          enableAutomaticDataSecurityAi: true,
+        });
+        const off: string = await insertProject();
+        const unset: string = await insertProject({
+          enableAutomaticDataSecurityAi: null,
+        });
+        const aiOff: string = await insertProject({
+          enableAi: false,
+          enableAutomaticDataSecurityAi: true,
+        });
+        const deleted: string = await insertProject({
+          enableAutomaticDataSecurityAi: true,
+          deletedAt: seenAgo(1),
+        });
+        // Watched by Data Security, but OneUptime AI was never asked to act.
+        const watchedOnly: string = await insertProject();
+        await insertRow("DataStore", watchedOnly, { isArchived: false });
+
+        await expectListed(
+          () => {
+            return DataSecurityRunner.listAutomaticAiProjectIds();
+          },
+          [on, aiOn],
+          [off, unset, aiOff, deleted, watchedOnly],
+        );
+      });
+
+      test("past 20,000 projects: every one of 20,005, a page at a time", async () => {
+        await database.query(
+          `INSERT INTO "Project" ("_id", "isBlocked", "enableAutomaticDataSecurityAi")
+           SELECT gen_random_uuid(), false, true FROM generate_series(1, $1)`,
+          [20_005],
+        );
+        statementLog.statements = [];
+
+        const ids: Array<ObjectID> =
+          await DataSecurityRunner.listAutomaticAiProjectIds();
+
+        expect(ids).toHaveLength(20_005);
+        expect(new Set(ids.map(String)).size).toBe(20_005);
+        expect(statementLog.rowStatements()).toHaveLength(
+          Math.ceil(20_005 / DISCOVERY_PROJECTS_PAGE_SIZE),
+        );
       });
     });
   },

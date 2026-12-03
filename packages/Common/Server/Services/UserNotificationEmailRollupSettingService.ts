@@ -3,6 +3,8 @@ import CreateBy from "../Types/Database/CreateBy";
 import { OnCreate } from "../Types/Database/Hooks";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import Model from "../../Models/DatabaseModels/UserNotificationEmailRollupSetting";
+import QueryHelper from "../Types/Database/QueryHelper";
+import { LIMIT_PER_PROJECT } from "../../Types/Database/LimitMax";
 import BadDataException from "../../Types/Exception/BadDataException";
 import ObjectID from "../../Types/ObjectID";
 
@@ -17,6 +19,10 @@ import ObjectID from "../../Types/ObjectID";
  * row on a table with at most one row per project member, on a path that
  * already runs a dozen queries, and the write path only reaches it when it is
  * about to DEFER - never on the common below-the-threshold send.
+ *
+ * A notification told to many owners at once reads them all in one go
+ * (isRollupEnabledForUsers, #12334), kept only while it tells them - the
+ * seconds that takes - never across notifications.
  */
 export class Service extends DatabaseService<Model> {
   public constructor() {
@@ -64,6 +70,52 @@ export class Service extends DatabaseService<Model> {
      * change that needs to have been asked for.
      */
     return setting.isEnabled !== false;
+  }
+
+  /*
+   * isRollupEnabledForUser for a batch of people in one project, in one
+   * read: by lower-cased id, for each person with a row - each person's
+   * first, by id, as their own read finds it. A person with none has rollup
+   * on. Undefined when the rows run up to the read's limit, so each reads
+   * their own (SharedReads.forPerson).
+   */
+  @CaptureSpan()
+  public async isRollupEnabledForUsers(data: {
+    userIds: Array<string>;
+    projectId: ObjectID;
+  }): Promise<Map<string, boolean> | undefined> {
+    const settings: Array<Model> = await this.findBy({
+      query: {
+        userId: QueryHelper.any(data.userIds),
+        projectId: data.projectId,
+      },
+      select: {
+        isEnabled: true,
+        userId: true,
+      },
+      limit: LIMIT_PER_PROJECT,
+      skip: 0,
+      props: {
+        isRoot: true,
+      },
+    });
+
+    if (settings.length >= LIMIT_PER_PROJECT) {
+      return undefined;
+    }
+
+    const isEnabledOf: Map<string, boolean> = new Map<string, boolean>();
+
+    for (const setting of settings) {
+      const person: string = setting.userId?.toString().toLowerCase() || "";
+
+      if (person && !isEnabledOf.has(person)) {
+        // Only an explicit false opts out, as for one person's read.
+        isEnabledOf.set(person, setting.isEnabled !== false);
+      }
+    }
+
+    return isEnabledOf;
   }
 
   @CaptureSpan()

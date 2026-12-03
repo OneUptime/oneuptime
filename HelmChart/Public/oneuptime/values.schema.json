@@ -558,6 +558,34 @@
                 "ingestAccessLog": {
                     "type": "string"
                 },
+                "statusPageProxyCache": {
+                    "type": "object",
+                    "properties": {
+                        "enabled": {
+                            "type": "boolean"
+                        }
+                    },
+                    "additionalProperties": false
+                },
+                "edgeRateLimit": {
+                    "type": "object",
+                    "properties": {
+                        "enabled": {
+                            "type": "boolean"
+                        },
+                        "requestsPerSecond": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 999999
+                        },
+                        "burst": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 999999
+                        }
+                    },
+                    "additionalProperties": false
+                },
                 "serverNamesHash": {
                     "type": "object",
                     "properties": {
@@ -1689,6 +1717,18 @@
                         "object",
                         "null"
                     ]
+                },
+                "configInit": {
+                    "type": "object",
+                    "properties": {
+                        "resources": {
+                            "type": [
+                                "object",
+                                "null"
+                            ]
+                        }
+                    },
+                    "additionalProperties": false
                 },
                 "startupProbe": {
                     "type": "object"
@@ -7080,6 +7120,7 @@
                         "ingest",
                         "telemetry-writer",
                         "status-page",
+                        "worker",
                         null
                     ]
                 },
@@ -7144,6 +7185,27 @@
                 },
                 "replicaCount": {
                     "type": "integer"
+                },
+                "role": {
+                    "type": [
+                        "string",
+                        "null"
+                    ],
+                    "enum": [
+                        "",
+                        "all",
+                        "ingest",
+                        "telemetry-writer",
+                        "status-page",
+                        "worker",
+                        null
+                    ]
+                },
+                "enabledFeatures": {
+                    "type": [
+                        "string",
+                        "null"
+                    ]
                 },
                 "databaseMaxOpenConnections": {
                     "type": [
@@ -7629,6 +7691,27 @@
                 "replicaCount": {
                     "type": "integer",
                     "minimum": 1
+                },
+                "role": {
+                    "type": [
+                        "string",
+                        "null"
+                    ],
+                    "enum": [
+                        "",
+                        "all",
+                        "ingest",
+                        "telemetry-writer",
+                        "status-page",
+                        "worker",
+                        null
+                    ]
+                },
+                "enabledFeatures": {
+                    "type": [
+                        "string",
+                        "null"
+                    ]
                 },
                 "databaseMaxOpenConnections": {
                     "type": [
@@ -9775,6 +9858,7 @@
                         "ingest",
                         "telemetry-writer",
                         "status-page",
+                        "worker",
                         null
                     ]
                 },

@@ -1,5 +1,9 @@
 import dns from "dns";
 import OldestKeyMap from "../../../Utils/OldestKeyMap";
+import { getThreadpoolSize } from "../LibuvThreadpool";
+
+// libuv's threadpool, as this process runs it (LibuvThreadpool).
+export { getThreadpoolSize };
 
 /*
  * Small positive/negative DNS cache for correlating datagram source IPs
@@ -31,7 +35,8 @@ import OldestKeyMap from "../../../Utils/OldestKeyMap";
  *
  *   - Lookups of one name at once share one lookup.
  *   - A cache may let at most `maxLookupsAtOnce` lookups run at once (trap
- *     matching's lets half the threadpool: MAX_SYSTEM_DNS_LOOKUPS_AT_ONCE);
+ *     matching's lets half the threadpool, at most two:
+ *     MAX_SYSTEM_DNS_LOOKUPS_AT_ONCE);
  *     the rest wait their turn. A lookup holds its turn until the resolver
  *     itself returns, past its timeout too, so a resolver that never
  *     answers holds that many threads and no more - for at most
@@ -99,28 +104,17 @@ export const DEFAULT_DNS_LOOKUP_TIMEOUT_MS: number = 2000;
  */
 export const MAX_DNS_LOOKUP_HOLD_MS: number = 30 * 1000;
 
-// libuv's threadpool, as this process runs it.
-export function getThreadpoolSize(
-  value: string | undefined = process.env["UV_THREADPOOL_SIZE"],
-): number {
-  const size: number = parseInt((value || "").trim(), 10);
-
-  // libuv's own bounds: 1 to 1024, and 4 when unset or unreadable.
-  if (!Number.isInteger(size) || size < 1) {
-    return 4;
-  }
-
-  return Math.min(size, 1024);
-}
-
 /*
  * How many system lookups a cache that guards the threadpool lets run at
  * once: half the pool, at least one - two of the default four, so the
- * server's file, crypto and own lookups always have threads left.
+ * server's file, crypto and own lookups always have threads left. And at
+ * most two, on the bigger pool an App process sizes for its CPUs
+ * (LibuvThreadpool, #12172): the names are a probe's handful, each kept
+ * five minutes, and the Network Devices page says two at a time.
  */
 export const MAX_SYSTEM_DNS_LOOKUPS_AT_ONCE: number = Math.max(
   1,
-  Math.floor(getThreadpoolSize() / 2),
+  Math.min(2, Math.floor(getThreadpoolSize() / 2)),
 );
 
 const systemResolver: ResolveHostnameFunction = async (

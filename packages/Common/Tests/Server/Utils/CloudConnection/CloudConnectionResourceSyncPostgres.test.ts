@@ -69,7 +69,11 @@ import { ColumnMetadata } from "typeorm/metadata/ColumnMetadata";
  *   - a row the connection archived, found again, is held: never created,
  *     and a listing that says the same only marks it listed - its last
  *     seen moves past its archiving, and the sweep brings it back;
- *   - 1,200 new resources are added in three reads, 500 at a time.
+ *   - 1,200 new resources are added in three reads, 500 at a time;
+ *   - what a connection holds is counted by the database, in one
+ *     statement (#12360): its live rows of the project, a row per type and
+ *     Region - not an archived, deleted, environment, other project's or
+ *     other connection's row - and a read's rows come without their tags.
  *
  * Needs only a bare Postgres: CI's Common test job sets the flag for the
  * one test-setup.sh starts. The CloudResource table is made from the
@@ -153,6 +157,10 @@ interface ResourceRow {
   lastSeenAt?: Date | undefined;
   autoArchivedAt?: Date | undefined;
   fingerprint?: string | undefined;
+  projectId?: ObjectID | undefined;
+  kind?: CloudResourceKind | undefined;
+  deletedAt?: Date | undefined;
+  tags?: Record<string, string> | undefined;
 }
 
 describePostgres(
@@ -191,6 +199,8 @@ describePostgres(
         "archivedAt",
         "autoArchivedAt",
         "cloudInventoryFingerprint",
+        "deletedAt",
+        "cloudTags",
       ];
       const ids: Array<string> = [];
 
@@ -204,12 +214,12 @@ describePostgres(
 
             const cells: Array<unknown> = [
               id,
-              PROJECT.toString(),
+              (row.projectId || PROJECT).toString(),
               row.resource.name,
               buildCloudMonitoredResourceIdentifier(row.resource),
               row.resource.providerResourceId,
               row.resource.resourceType,
-              CloudResourceKind.Resource,
+              row.kind || CloudResourceKind.Resource,
               row.resource.region,
               row.resource.accountId,
               row.resource.resourceGroup,
@@ -222,6 +232,8 @@ describePostgres(
               row.autoArchivedAt ? row.autoArchivedAt.toISOString() : null,
               row.autoArchivedAt ? row.autoArchivedAt.toISOString() : null,
               row.fingerprint ?? null,
+              row.deletedAt ? row.deletedAt.toISOString() : null,
+              row.tags ? JSON.stringify(row.tags) : null,
             ];
 
             return `(${cells
@@ -267,9 +279,10 @@ describePostgres(
       result: CloudConnectionSyncResult;
       statements: Array<string>;
     }> {
+      // As the pull runner reads them: without the tags an inventory compares.
       const linked: Awaited<
-        ReturnType<typeof CloudConnectionResourceSync.loadLinked>
-      > = await CloudConnectionResourceSync.loadLinked({
+        ReturnType<typeof CloudConnectionResourceSync.loadHeld>
+      > = await CloudConnectionResourceSync.loadHeld({
         projectId: PROJECT,
         connectionId: connection,
       });
@@ -488,12 +501,12 @@ describePostgres(
 
       const loaded: {
         result: Awaited<
-          ReturnType<typeof CloudConnectionResourceSync.loadLinked>
+          ReturnType<typeof CloudConnectionResourceSync.loadHeld>
         >;
         statements: Array<string>;
       } = await statementsSentBy(
-        (): ReturnType<typeof CloudConnectionResourceSync.loadLinked> => {
-          return CloudConnectionResourceSync.loadLinked({
+        (): ReturnType<typeof CloudConnectionResourceSync.loadHeld> => {
+          return CloudConnectionResourceSync.loadHeld({
             projectId: PROJECT,
             connectionId: CONNECTION,
           });
@@ -523,8 +536,9 @@ describePostgres(
       });
 
       expect(findOrCreate).not.toHaveBeenCalled();
-      // Nothing looked up, linked or archived: the count's six pages only.
-      expect(run.statements).toHaveLength(6);
+      // Nothing looked up, linked or archived: the count only, in one statement (#12360).
+      expect(run.statements).toHaveLength(1);
+      expect(run.statements[0]).toContain("GROUP BY");
       expect(writes(run.statements)).toEqual([]);
       expect(run.result.newResources).toBe(0);
       expect(run.result.resourceCount).toBe(10000);
@@ -683,6 +697,149 @@ describePostgres(
       expect(findOrCreate).toHaveBeenCalledTimes(1200);
       expect(fourth.result.newResources).toBe(0);
       expect(fourth.result.hasMore).toBe(false);
+    }, 120_000);
+
+    test("what a connection holds is counted by the database in one statement: its live rows of the project, by type and Region, and nothing else (#12360)", async () => {
+      const otherProject: ObjectID = ObjectID.generate();
+      const inEu: (
+        resource: CloudMonitoredResource,
+      ) => CloudMonitoredResource = (
+        resource: CloudMonitoredResource,
+      ): CloudMonitoredResource => {
+        return { ...resource, region: "eu-west-1" };
+      };
+      const bucket: (name: string) => CloudMonitoredResource = (
+        name: string,
+      ): CloudMonitoredResource => {
+        return {
+          ...queue(name),
+          resourceType: "AWS::S3::Bucket",
+          providerResourceId: `arn:aws:s3:::${name}`,
+          identityKey: `arn:aws:s3:::${name}`,
+          region: "",
+        };
+      };
+
+      await insert([
+        // Counted: 3 queues in us-east-1, 2 in eu-west-1, a bucket without a Region.
+        ...queues("east", 3).map((resource: CloudMonitoredResource) => {
+          return { resource, holder: CONNECTION, tags: { team: "web" } };
+        }),
+        ...queues("west", 2).map((resource: CloudMonitoredResource) => {
+          return { resource: inEu(resource), holder: CONNECTION };
+        }),
+        { resource: bucket("logs"), holder: CONNECTION },
+        // Not counted: archived, deleted, an environment, another connection's, another project's.
+        { resource: queue("archived"), holder: CONNECTION, isArchived: true },
+        {
+          resource: queue("deleted"),
+          holder: CONNECTION,
+          deletedAt: new Date(NOW.getTime() - DAY),
+        },
+        {
+          resource: queue("environment"),
+          holder: CONNECTION,
+          kind: CloudResourceKind.Environment,
+        },
+        { resource: queue("theirs"), holder: OTHER_CONNECTION },
+        {
+          resource: queue("elsewhere"),
+          holder: CONNECTION,
+          projectId: otherProject,
+        },
+        { resource: queue("unheld"), holder: null },
+      ]);
+
+      const linked: Awaited<
+        ReturnType<typeof CloudConnectionResourceSync.loadHeld>
+      > = await CloudConnectionResourceSync.loadHeld({
+        projectId: PROJECT,
+        connectionId: CONNECTION,
+      });
+      const run: {
+        result: CloudConnectionSyncResult;
+        statements: Array<string>;
+      } = await statementsSentBy((): Promise<CloudConnectionSyncResult> => {
+        return CloudConnectionResourceSync.sync({
+          projectId: PROJECT,
+          connectionId: CONNECTION,
+          linked,
+          discovered: [],
+          // No account listed whole, so nothing is swept: the read only counts.
+          completelyListedAccounts: [],
+        });
+      });
+
+      // The count is the read's one statement: no row read back.
+      expect(run.statements).toHaveLength(1);
+      expect(run.statements[0]).toContain("GROUP BY");
+      expect(run.result.resourceCount).toBe(6);
+      expect(run.result.resourceTypes).toEqual([
+        { type: "AWS::SQS::Queue", count: 5 },
+        { type: "AWS::S3::Bucket", count: 1 },
+      ]);
+      expect(run.result.regions).toEqual([
+        { region: "us-east-1", count: 3 },
+        { region: "eu-west-1", count: 2 },
+      ]);
+
+      // As the inventory counts it too.
+      const listed: {
+        result: CloudConnectionSyncResult;
+        statements: Array<string>;
+      } = await list(CONNECTION, []);
+
+      expect(listed.result.resourceCount).toBe(6);
+      expect(listed.result.resourceTypes).toEqual(run.result.resourceTypes);
+      expect(listed.result.regions).toEqual(run.result.regions);
+    }, 120_000);
+
+    test("a read loads what it compares, not the tags or the listing's hash; an inventory loads both", async () => {
+      await insert(
+        queues("tagged", 3).map((resource: CloudMonitoredResource) => {
+          return {
+            resource,
+            holder: CONNECTION,
+            tags: { team: "web", "cost-center": "1234" },
+            fingerprint: getInventoryFingerprint(itemOf(resource)),
+          };
+        }),
+      );
+
+      const held: {
+        result: Awaited<
+          ReturnType<typeof CloudConnectionResourceSync.loadHeld>
+        >;
+        statements: Array<string>;
+      } = await statementsSentBy(
+        (): ReturnType<typeof CloudConnectionResourceSync.loadHeld> => {
+          return CloudConnectionResourceSync.loadHeld({
+            projectId: PROJECT,
+            connectionId: CONNECTION,
+          });
+        },
+      );
+
+      expect(held.result).toHaveLength(3);
+      for (const statement of held.statements) {
+        expect(statement).not.toContain("cloudTags");
+        expect(statement).not.toContain("cloudInventoryFingerprint");
+      }
+      expect(held.result[0]).not.toHaveProperty("cloudTags");
+
+      const linked: Awaited<
+        ReturnType<typeof CloudConnectionResourceSync.loadLinked>
+      > = await CloudConnectionResourceSync.loadLinked({
+        projectId: PROJECT,
+        connectionId: CONNECTION,
+      });
+
+      expect(linked).toHaveLength(3);
+      expect(linked[0]!.cloudTags).toEqual({
+        team: "web",
+        "cost-center": "1234",
+      });
+      expect(linked[0]!.cloudInventoryFingerprint).toMatch(/^[0-9a-f]{64}$/);
     }, 120_000);
   },
 );

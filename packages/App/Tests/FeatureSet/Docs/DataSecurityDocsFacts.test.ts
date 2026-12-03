@@ -648,6 +648,16 @@ describe("Data Security overview", () => {
         "CONFIGURATION_READ_INTERVAL_IN_HOURS",
       ),
     ).toBe(24);
+    // A change makes a read due once the last one is this old (#12357).
+    expect(
+      constant(
+        `${SERVER}/DataSecurityRunner.ts`,
+        "POSTURE_CHANGE_READ_INTERVAL_IN_HOURS",
+      ),
+    ).toBe(3);
+    expect(schedule).toContain(
+      "| Read a cloud connection's configuration | Once a day, and within the hour after CloudTrail records a change to the access, encryption, backups or sharing of a store in one of its AWS accounts, but at least 3 hours after its last read |",
+    );
     expect(settingDefault("Scan Every (Hours)")).toBe("24");
     expect(schedule).toContain("| Sample a store's content | Every 24 hours,");
     expect(source("Common/Server/API/DataSecurityAPI.ts")).toContain(
@@ -3292,8 +3302,14 @@ describe("Data Security Compliance", () => {
     expect(stores[0]?.[2]).toBe(
       "Your project's [telemetry retention](/docs/telemetry/data-retention), read whenever the record is, so a change shows at once",
     );
-    expect(flows).toMatch(
-      /toDateTime\(ingestedAt\) \+ INTERVAL \$\{NETWORK_FLOW_RETENTION_IN_DAYS\} DAY DELETE/,
+    /*
+     * The flow table's TTL counts those days from when a flow arrived, then
+     * deletes it at the first midnight after (#12224).
+     */
+    expect(new NetworkFlow().ttlExpression).toMatch(
+      new RegExp(
+        `^toStartOfDay\\(toDateTime\\(ingestedAt\\) \\+ INTERVAL ${NETWORK_FLOW_RETENTION_IN_DAYS} DAY \\+ .*\\) \\+ INTERVAL 1 DAY DELETE$`,
+      ),
     );
     expect(stores[1]?.[2]).toBe(
       `${NETWORK_FLOW_RETENTION_IN_DAYS} days after a flow arrives`,

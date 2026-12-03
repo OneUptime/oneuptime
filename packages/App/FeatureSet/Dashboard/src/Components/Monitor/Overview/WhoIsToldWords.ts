@@ -34,6 +34,7 @@ import {
   WhoIsToldWorkflowTrigger,
   WhoIsToldWorkspaceRule,
   getReachablePeople,
+  getWhoIsToldEpisodePolicies,
   getWhoIsToldHeadline,
   getWhoIsToldPagingState,
 } from "Common/Types/Monitor/WhoIsTold";
@@ -186,6 +187,53 @@ const PAGING_UNREACHABLE_SENTENCE: string = translationKey(
 );
 
 const NOBODY_PAGED_SENTENCE: string = translationKey("Nobody is paged.");
+
+/*
+ * WHOM THE EPISODE OF WHAT OPENS PAGES (#12124). The episode a grouping
+ * rule opens runs on-call policies of its own - the rule's, and those of
+ * the episode on-call rules that match it - so an incident or an alert
+ * that pages nobody itself may still page through it. Said after its own
+ * paging, the grouping rule by name; one the reader can't see as such.
+ * A rule that waits for more matching records opens the episode only once
+ * that many are ongoing, and the card says so.
+ */
+export const EPISODE_WORDS: Readonly<{
+  pagesPeople: string;
+  pagesMany: PluralTemplate;
+  pagingHidden: string;
+  pagingUnreachable: string;
+  hiddenRule: string;
+  noPolicyOfItsOwn: string;
+  opensOnceAlerts: PluralTemplate;
+  opensOnceIncidents: PluralTemplate;
+}> = {
+  pagesPeople: translationKey(
+    "It's grouped into an episode by {{rule}}, which pages {{people}} through {{policies}}.",
+  ),
+  pagesMany: {
+    one: "It's grouped into an episode by {{rule}}, which pages {{count}} person through {{policies}}.",
+    other:
+      "It's grouped into an episode by {{rule}}, which pages {{count}} people through {{policies}}.",
+  },
+  pagingHidden: translationKey(
+    "It's grouped into an episode by {{rule}}, which pages the people on call through an on-call policy you can't see.",
+  ),
+  pagingUnreachable: translationKey(
+    "It's grouped into an episode by {{rule}}, whose on-call policies reach nobody who can be paged right now.",
+  ),
+  hiddenRule: translationKey("a grouping rule you can't see"),
+  // The chain's On-call policy row of a record its episode pages for.
+  noPolicyOfItsOwn: translationKey("None of its own: its episode pages"),
+  opensOnceAlerts: {
+    one: "The episode opens only once {{count}} matching alert is ongoing.",
+    other: "The episode opens only once {{count}} matching alerts are ongoing.",
+  },
+  opensOnceIncidents: {
+    one: "The episode opens only once {{count}} matching incident is ongoing.",
+    other:
+      "The episode opens only once {{count}} matching incidents are ongoing.",
+  },
+};
 
 const STATUS_ONLY_SENTENCE: string = translationKey(
   "OneUptime marks it {{status}}. It opens no incident or alert, so nobody is paged.",
@@ -833,6 +881,131 @@ function getPagingSentence(
 }
 
 /*
+ * How many matching records the grouping rule waits for before it opens
+ * the episode (#12124): null when the first one opens it.
+ */
+export function getEpisodeOpensSentence(
+  rule: WhoIsToldGroupingRule,
+  translator: Translator,
+): string | null {
+  const count: number = rule.episode?.recordsToOpen || 0;
+
+  if (count <= 1) {
+    return null;
+  }
+
+  return translator.translatePlural(
+    rule.kind === OnCallTestPageRecordKind.Alert
+      ? EPISODE_WORDS.opensOnceAlerts
+      : EPISODE_WORDS.opensOnceIncidents,
+    count,
+  );
+}
+
+/*
+ * WHOM THE EPISODE OF WHAT OPENS PAGES (#12124), as getPagingSentence says
+ * whom it pages itself: the grouping rule by name, and the people its
+ * policies reach - then how many matching records it waits for. Empty when
+ * no grouping rule groups it, or its episode pages no policy.
+ */
+function getEpisodeSentences(
+  event: WhoIsToldEvent,
+  translator: Translator,
+): Array<string> {
+  const rule: WhoIsToldGroupingRule | undefined = event.groupingRule;
+  const policies: Array<WhoIsToldPolicy> = getWhoIsToldEpisodePolicies(event);
+
+  if (!rule || policies.length === 0) {
+    return [];
+  }
+
+  const ruleValue: TemplateValue = rule.name
+    ? rule.name
+    : composedValue((sentence: Translator): string => {
+        return (
+          sentence.translateText(EPISODE_WORDS.hiddenRule) ||
+          EPISODE_WORDS.hiddenRule
+        );
+      });
+
+  const state: WhoIsToldPagingState = getWhoIsToldPagingState({
+    policies: policies,
+  });
+
+  let paging: string;
+
+  if (state === WhoIsToldPagingState.Hidden) {
+    paging = translator.translateTemplate(
+      EPISODE_WORDS.pagingHidden,
+      { rule: ruleValue },
+      { setsValuesApart: true },
+    );
+  } else if (state === WhoIsToldPagingState.Unreachable) {
+    paging = translator.translateTemplate(
+      EPISODE_WORDS.pagingUnreachable,
+      { rule: ruleValue },
+      { setsValuesApart: true },
+    );
+  } else {
+    const people: Array<WhoIsToldPerson> = getReachablePeople(policies);
+    const names: Array<string> = policyNames(policies);
+    const policiesValue: TemplateValue = composedValue(
+      (sentence: Translator): string => {
+        return nameList(names, sentence);
+      },
+    );
+
+    paging =
+      people.length > WHO_IS_TOLD_MAX_NAMED_PEOPLE
+        ? translator.translatePlural(
+            EPISODE_WORDS.pagesMany,
+            people.length,
+            { rule: ruleValue, policies: policiesValue },
+            { setsValuesApart: true },
+          )
+        : translator.translateTemplate(
+            EPISODE_WORDS.pagesPeople,
+            {
+              rule: ruleValue,
+              people: composedValue((sentence: Translator): string => {
+                return nameList(
+                  people.map((person: WhoIsToldPerson): string => {
+                    return nameOr(person.name, sentence);
+                  }),
+                  sentence,
+                );
+              }),
+              policies: policiesValue,
+            },
+            { setsValuesApart: true },
+          );
+  }
+
+  const opens: string | null = getEpisodeOpensSentence(rule, translator);
+
+  return opens ? [paging, opens] : [paging];
+}
+
+/*
+ * Who what opens pages: itself, then through its episode (#12124). Its own
+ * "Nobody is paged." is left out when its episode pages, and when
+ * `saysNobody` is off.
+ */
+function getPagingSentences(
+  event: WhoIsToldEvent,
+  translator: Translator,
+  saysNobody: boolean,
+): Array<string> {
+  const episode: Array<string> = getEpisodeSentences(event, translator);
+  const pagesItself: boolean =
+    getWhoIsToldPagingState(event) !== WhoIsToldPagingState.Nobody;
+
+  return pagesItself || (saysNobody && episode.length === 0)
+    ? [getPagingSentence(event, translator), ...episode]
+    : episode;
+}
+
+/*
  * The sentence of the incident an alert incident rule declares from an
  * alert (#7216): the rule, how long the alert must stay open first, and
  * the incident's severity.
@@ -872,9 +1045,10 @@ export function getDeclaresSentence(
 
 /*
  * Who what opens tells, after what opens is said: its owners and who it
- * pages - or, for a private record the reader can't see, only that it is
- * private (#7213). An alert an incident rule turns into an incident says
- * that next, and who the incident pages (#7216); its own "Nobody is
+ * pages, itself and through the episode a grouping rule opens for it
+ * (#12124) - or, for a private record the reader can't see, only that it
+ * is private (#7213). An alert an incident rule turns into an incident
+ * says that next, and who the incident pages (#7216); its own "Nobody is
  * paged." is left out then, as nothing stops the incident's page.
  */
 function getToldSentences(
@@ -888,21 +1062,20 @@ function getToldSentences(
   const sentences: Array<string> = getOwnersSentences(event.owners, translator);
 
   if (!event.declares) {
-    return [...sentences, getPagingSentence(event, translator)];
+    return [...sentences, ...getPagingSentences(event, translator, true)];
   }
 
-  if (getWhoIsToldPagingState(event) !== WhoIsToldPagingState.Nobody) {
-    sentences.push(getPagingSentence(event, translator));
-  }
+  sentences.push(...getPagingSentences(event, translator, false));
 
   const incident: WhoIsToldEvent = event.declares.incident;
 
   sentences.push(getDeclaresSentence(event.declares, translator));
-  sentences.push(
-    incident.isHidden
-      ? translator.translateTemplate(PRIVATE_WORDS.hiddenSentence)
-      : getPagingSentence(incident, translator),
-  );
+
+  if (incident.isHidden) {
+    sentences.push(translator.translateTemplate(PRIVATE_WORDS.hiddenSentence));
+  } else {
+    sentences.push(...getPagingSentences(incident, translator, true));
+  }
 
   return sentences;
 }

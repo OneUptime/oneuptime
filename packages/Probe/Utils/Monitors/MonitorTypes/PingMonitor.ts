@@ -1,5 +1,6 @@
 import OnlineCheck from "../../OnlineCheck";
 import MonitorRetry from "../MonitorRetry";
+import MonitorCheckBudget from "../MonitorCheckBudget";
 import Hostname from "Common/Types/API/Hostname";
 import URL from "Common/Types/API/URL";
 import BadDataException from "Common/Types/Exception/BadDataException";
@@ -9,6 +10,7 @@ import IPv4 from "Common/Types/IP/IPv4";
 import IPv6 from "Common/Types/IP/IPv6";
 import ObjectID from "Common/Types/ObjectID";
 import PingMonitorResponse from "Common/Types/Monitor/PingMonitor/PingMonitorResponse";
+import { DEFAULT_PING_REQUEST_TIMEOUT_IN_MS } from "Common/Types/Monitor/MonitorStep";
 import {
   NETWORK_DEVICE_DIAGNOSTIC_PING_PACKET_COUNT,
   NETWORK_DEVICE_DIAGNOSTIC_PING_TIMEOUT_IN_MS,
@@ -45,6 +47,24 @@ export type PingProbeConfig = Omit<ping.PingConfig, "timeout"> & {
  * into a measurement: packet loss %, jitter, and min/avg/max RTT.
  */
 export const PING_PACKET_COUNT: number = 5;
+
+/*
+ * The time between a monitor check's echo requests, where the probe sets it
+ * (#12301): a fifth of a second, which every iputils on Linux and ping on
+ * macOS allow a user who is not root. Five echo requests take 0.8 s,
+ * where ping's own second between them held every check, a healthy one too,
+ * for 4 s. Loss and jitter are still measured over five packets, within
+ * 0.8 s rather than 4 s. An attempt's packets take (PING_PACKET_COUNT - 1)
+ * spacings on top of the wait for the last reply, which is what a check's
+ * time budget keeps for them (getReplyWaitInSeconds).
+ */
+export const PING_PACKET_SPACING_IN_MS: number = 200;
+
+/*
+ * ping's own time between echo requests, a second, where the probe leaves
+ * it to ping: see getPacketSpacingInMs.
+ */
+export const PING_DEFAULT_PACKET_SPACING_IN_MS: number = 1000;
 
 /*
  * Echo requests per device-reachability check (checkReachability below).
@@ -434,6 +454,65 @@ export default class PingMonitor {
   }
 
   /*
+   * The time between the echo requests of a monitor's attempt: a fifth of a
+   * second where ping lets a user who is not root ask for it - iputils on
+   * Linux, and ping on macOS (#12301) - and ping's own second everywhere
+   * else. Windows ping has no such flag, FreeBSD's refuses less than a
+   * second to a user who is not root, and an IPv6 target on macOS keeps the
+   * ping6 special case in getPingConfig.
+   */
+  public static getPacketSpacingInMs(data: {
+    platform: NodeJS.Platform;
+    isIPv6Target: boolean;
+  }): number {
+    if (data.platform === "linux") {
+      return PING_PACKET_SPACING_IN_MS;
+    }
+
+    if (data.platform === "darwin" && !data.isIPv6Target) {
+      return PING_PACKET_SPACING_IN_MS;
+    }
+
+    return PING_DEFAULT_PACKET_SPACING_IN_MS;
+  }
+
+  /*
+   * The wait for each reply of an attempt: its timeout, or less when its
+   * check's time budget has less left (MonitorCheckBudget, #12298). An
+   * attempt at a host that does not answer sends its packets a spacing
+   * apart (getPacketSpacingInMs) and waits for the last reply - on
+   * Windows, waits for each reply in turn - so the budget keeps time for
+   * the packets, and the wait is rounded down to whole seconds once the
+   * budget has cut it. Uncut, the timeout rounded up, as it always was.
+   */
+  public static getReplyWaitInSeconds(data: {
+    timeoutInMs: number;
+    platform: NodeJS.Platform;
+    isIPv6Target: boolean;
+    nowMs?: number | undefined;
+  }): number {
+    const replyWaitInMs: number =
+      data.platform === "win32"
+        ? Math.floor(
+            MonitorCheckBudget.capAttemptTimeoutInMs(
+              data.timeoutInMs * PING_PACKET_COUNT,
+              { nowMs: data.nowMs },
+            ) / PING_PACKET_COUNT,
+          )
+        : MonitorCheckBudget.capAttemptTimeoutInMs(data.timeoutInMs, {
+            reserveMs:
+              (PING_PACKET_COUNT - 1) * PingMonitor.getPacketSpacingInMs(data),
+            nowMs: data.nowMs,
+          });
+
+    if (replyWaitInMs >= data.timeoutInMs) {
+      return Math.ceil(data.timeoutInMs / 1000);
+    }
+
+    return Math.max(1, Math.floor(replyWaitInMs / 1000));
+  }
+
+  /*
    * The `ping` library config for one probe, with every platform quirk in one
    * place. Exposed (rather than inlined) so those quirks can be pinned in
    * tests for every platform, not just the one the tests happen to run on.
@@ -442,8 +521,14 @@ export default class PingMonitor {
    * (packetCount - 1) seconds and may be held for the per-reply wait, so that
    * bound plus a second of slack is when a silent host stops costing time.
    * The device-reachability poll wants that bound because it runs across a
-   * fleet; the Ping MONITOR path does not set it, so that a monitor's IPv4
-   * argv is exactly what it has always been.
+   * fleet.
+   *
+   * The Ping MONITOR path sets no deadline and spaces its echo requests
+   * instead (`spacePackets`, #12301): with a deadline, iputils keeps sending
+   * until it has its replies or reaches the deadline, so loss would no
+   * longer be counted over five packets, and a silent host would get five
+   * echo requests a second. Without one, an attempt ends once its packets
+   * are answered, or once the wait after the last of them is up.
    */
   public static getPingConfig(data: {
     isIPv6Target: boolean;
@@ -451,6 +536,7 @@ export default class PingMonitor {
     timeoutInSeconds: number;
     platform: NodeJS.Platform;
     useDeadline: boolean;
+    spacePackets: boolean;
   }): PingProbeConfig {
     const config: PingProbeConfig = {
       min_reply: data.packetCount, // maps to -c on Linux/macOS and -n on Windows
@@ -490,6 +576,15 @@ export default class PingMonitor {
       config.deadline = data.timeoutInSeconds + data.packetCount;
     }
 
+    // Never with a deadline: see above.
+    if (
+      data.spacePackets &&
+      !data.useDeadline &&
+      PingMonitor.getPacketSpacingInMs(data) === PING_PACKET_SPACING_IN_MS
+    ) {
+      config.extra = ["-i", String(PING_PACKET_SPACING_IN_MS / 1000)];
+    }
+
     return config;
   }
 
@@ -503,7 +598,11 @@ export default class PingMonitor {
     timeoutInSeconds: number;
     platform: NodeJS.Platform;
   }): PingProbeConfig {
-    return PingMonitor.getPingConfig({ ...data, useDeadline: true });
+    return PingMonitor.getPingConfig({
+      ...data,
+      useDeadline: true,
+      spacePackets: false,
+    });
   }
 
   /*
@@ -849,15 +948,17 @@ export default class PingMonitor {
       const config: PingProbeConfig = this.getPingConfig({
         isIPv6Target: target.isIPv6Target,
         packetCount: PING_PACKET_COUNT, // maps to -c on Linux/macOS and -n on Windows
-        timeoutInSeconds: Math.ceil(
-          (pingOptions?.timeout?.toNumber() || 5000) / 1000,
-        ),
+        timeoutInSeconds: PingMonitor.getReplyWaitInSeconds({
+          timeoutInMs:
+            pingOptions?.timeout?.toNumber() ||
+            DEFAULT_PING_REQUEST_TIMEOUT_IN_MS,
+          platform: process.platform,
+          isIPv6Target: target.isIPv6Target,
+        }),
         platform: process.platform,
-        /*
-         * No deadline: the monitor path has never set one, and the IPv4 argv
-         * has to stay exactly what it has always been.
-         */
+        // Echo requests a fifth of a second apart, and no deadline (#12301).
         useDeadline: false,
+        spacePackets: true,
       });
 
       // A fresh copy: the library fills its defaults into the object it is handed.

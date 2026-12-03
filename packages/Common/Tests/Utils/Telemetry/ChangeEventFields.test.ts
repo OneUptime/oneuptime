@@ -95,6 +95,7 @@ describe("change event wire values", () => {
       ChangeEventAttribute.CloudActor,
       ChangeEventAttribute.CloudEventId,
       ChangeEventAttribute.CloudGrantsAccess,
+      ChangeEventAttribute.CloudChangesPosture,
       ChangeEventAttribute.CloudAccountRecordId,
       ChangeEventAttribute.MadeBy,
     ];

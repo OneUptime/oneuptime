@@ -81,6 +81,7 @@ import ObjectID from "../../Types/ObjectID";
 import Phone from "../../Types/Phone";
 import RelationIdUtil from "../Utils/Database/RelationIdUtil";
 import ProjectCountLimit from "../Utils/Database/ProjectCountLimit";
+import TeamMemberSeatSyncJob from "../Utils/Billing/TeamMemberSeatSyncJob";
 import PositiveNumber from "../../Types/PositiveNumber";
 import Permission from "../../Types/Permission";
 import Project from "../../Models/DatabaseModels/Project";
@@ -2059,24 +2060,32 @@ export class TeamMemberService extends ProjectReferencesService<TeamMember> {
         );
 
       if (ownedGrantTeamIds !== null) {
-        const allowedTeamIds: Set<string> = new Set<string>(
-          (
-            await OwnedScopePermission.getOwnedIds(
-              TeamMember,
-              updateBy.props,
-              ownedGrantTeamIds,
-            )
-          ).map((id: ObjectID): string => {
-            return id.toString().toLowerCase();
-          }),
-        );
-
         const targetMemberships: Array<TeamMember> =
           await this.findRowsAndHoldUpdateToThem(updateBy, {
             _id: true,
             teamId: true,
             projectId: true,
           });
+
+        // Who owns the memberships' teams: those teams' owner rows alone (#12191).
+        const allowedTeamIds: Set<string> = new Set<string>(
+          (
+            await OwnedScopePermission.getOwnedIds(
+              TeamMember,
+              updateBy.props,
+              ownedGrantTeamIds,
+              targetMemberships
+                .map((membership: TeamMember): string => {
+                  return membership.teamId?.toString() || "";
+                })
+                .filter((teamId: string): boolean => {
+                  return teamId.length > 0;
+                }),
+            )
+          ).map((id: ObjectID): string => {
+            return id.toString().toLowerCase();
+          }),
+        );
 
         if (
           targetMemberships.some((membership: TeamMember): boolean => {
@@ -3613,8 +3622,16 @@ export class TeamMemberService extends ProjectReferencesService<TeamMember> {
       }
     }
 
+    // One seat sync for each project, however many of its memberships went.
+    const projectsSeatsSynced: Set<string> = new Set<string>();
+
     for (const item of onDelete.carryForward as Array<TeamMember>) {
-      await this.syncSubscriptionSeatsAfterMembershipChange(item.projectId!);
+      const seatsProjectId: string | undefined = item.projectId?.toString();
+
+      if (seatsProjectId && !projectsSeatsSynced.has(seatsProjectId)) {
+        projectsSeatsSynced.add(seatsProjectId);
+        await this.syncSubscriptionSeatsAfterMembershipChange(item.projectId!);
+      }
 
       /*
        * Their on-call assignments, then their roles on open incidents and
@@ -4435,33 +4452,23 @@ export class TeamMemberService extends ProjectReferencesService<TeamMember> {
     return result;
   }
 
+  /*
+   * How many people the project has: the distinct users with any membership
+   * in it, a pending invitation included - what its seats are billed for
+   * and its people limits count. One aggregate (PEOPLE_IN_PROJECT_STATEMENT,
+   * the seat limit's own count) however many memberships it has. It used to
+   * read up to 10,000 of them to count the people among them, so a project
+   * with more was counted short (#12354).
+   */
   @CaptureSpan()
   public async getUniqueTeamMemberCountInProject(
     projectId: ObjectID,
   ): Promise<number> {
-    const members: Array<TeamMember> = await this.findBy({
-      query: {
-        projectId: projectId!,
-      },
-      props: {
-        isRoot: true,
-      },
-      select: {
-        userId: true,
-      },
-      skip: 0,
-      limit: LIMIT_MAX,
+    return await ProjectCountLimit.count({
+      manager: this.getRepository().manager,
+      statement: PEOPLE_IN_PROJECT_STATEMENT,
+      parameters: [projectId.toString()],
     });
-
-    const memberIds: Array<string | undefined> = members
-      .map((member: TeamMember) => {
-        return member.userId?.toString();
-      })
-      .filter((memberId: string | undefined) => {
-        return Boolean(memberId);
-      });
-
-    return [...new Set(memberIds)].length; //get unique member ids.
   }
 
   /*
@@ -4614,6 +4621,12 @@ export class TeamMemberService extends ProjectReferencesService<TeamMember> {
   }
 
   /**
+   * After a membership change, the project's seats are synced a little later
+   * by its seat sync job (TeamMemberSeatSyncJob, #12354), so a burst of
+   * changes - a SCIM push, a bulk invite, a team import - makes one update
+   * of the payment provider and one invoice, not one for each person. They
+   * are synced now when the job cannot be queued.
+   *
    * The membership write has already committed. A payment-provider outage
    * must not report a failed invite or prevent removal cleanup. The scheduled
    * seat reconciliation retries projects whose acknowledged count is stale.
@@ -4622,6 +4635,14 @@ export class TeamMemberService extends ProjectReferencesService<TeamMember> {
   private async syncSubscriptionSeatsAfterMembershipChange(
     projectId: ObjectID,
   ): Promise<void> {
+    if (!IsBillingEnabled) {
+      return;
+    }
+
+    if (await TeamMemberSeatSyncJob.queue({ projectId: projectId })) {
+      return;
+    }
+
     try {
       await this.updateSubscriptionSeatsByUniqueTeamMembersInProject(projectId);
     } catch (err) {

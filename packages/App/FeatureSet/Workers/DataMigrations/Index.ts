@@ -242,6 +242,10 @@ import ClearServiceOnProviderLlmCostBudgets from "./ClearServiceOnProviderLlmCos
 import SwitchNextOnCallTo24HourShiftReminder from "./SwitchNextOnCallTo24HourShiftReminder";
 import UnpinDayPartitionsFromLongestRetention from "./UnpinDayPartitionsFromLongestRetention";
 import UnpinMonthPartitionsFromLongestRetention from "./UnpinMonthPartitionsFromLongestRetention";
+import DropReplacedHistogramProjections from "./DropReplacedHistogramProjections";
+import RoundTtlToDayOnNetworkTrafficTables from "./RoundTtlToDayOnNetworkTrafficTables";
+import MaterializeSecurityScanArrivalIndexes from "./MaterializeSecurityScanArrivalIndexes";
+import DefaultAttributeKeysToMapKeys from "./DefaultAttributeKeysToMapKeys";
 
 // This is the order in which the migrations will be run. Add new migrations to the end of the array.
 
@@ -1908,6 +1912,42 @@ const DataMigrations: Array<DataMigrationBase> = [
    * before the two slots kept last.
    */
   new UnpinMonthPartitionsFromLongestRetention(),
+  /*
+   * Drops the log and span minute histogram projections that the _v2 ones
+   * replaced (#12223): boot added the _v2 ones beside them, so an install
+   * created before 4e6e3e60e6a built both on every insert and merge of its
+   * two largest tables. Only where the old one is there and its replacement
+   * too; returns without waiting for the mutation that takes its files out
+   * of each part (hard links, no data rewritten). ClickHouse only,
+   * cluster-aware, idempotent; before the two slots kept last.
+   */
+  new DropReplacedHistogramProjections(),
+  /*
+   * Rounds the fixed TTL of the network flow table and of the traffic
+   * controllers report up to the first midnight after (#12224), so a day of
+   * them is dropped whole instead of being rewritten six times while it
+   * expires. Metadata only (materialize_ttl_after_modify = 0); ClickHouse
+   * only, cluster-aware, idempotent; before the two slots kept last.
+   */
+  new RoundTtlToDayOnNetworkTrafficTables(),
+  /*
+   * Builds the indexes of when rows arrived that the security scans read
+   * by (#12358) - idx_created_at on the logs and spans tables,
+   * idx_ingested_at on network flows - for the parts of the days the scans
+   * read, in the background. ClickHouse only, cluster-aware, idempotent;
+   * before the two slots kept last.
+   */
+  new MaterializeSecurityScanArrivalIndexes(),
+  /*
+   * Lets ClickHouse fill attributeKeys (labelKeys on the Kubernetes cost
+   * allocations) from the map it keeps the keys of, when a row leaves it
+   * out (#12226): DEFAULT mapKeys(<map>) on the local table and its
+   * Distributed wrapper, for every table with such a column, so writers can
+   * stop sending every key twice. Metadata only: no part rewritten, the
+   * codec, skip index and stored values kept. ClickHouse only,
+   * cluster-aware, idempotent; before the two slots kept last.
+   */
+  new DefaultAttributeKeysToMapKeys(),
   /*
    * Names the account whose sign-in read each incident call transcript an
    * earlier release read from Zoom, Google Meet or Microsoft Teams

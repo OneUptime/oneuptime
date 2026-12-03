@@ -22,6 +22,7 @@ import {
   KUBERNETES_VOLUME_FILL_MAX_WINDOW_MS,
   KubernetesStorageRow,
 } from "../../Types/Kubernetes/KubernetesStorageHealth";
+import { KUBERNETES_COMPLIANCE_SUMMARY_REFRESH_MINUTES } from "../../Types/Kubernetes/Compliance/KubernetesComplianceSummary";
 import {
   truncateLongText,
   truncateShortText,
@@ -348,6 +349,51 @@ export const NEEDS_ATTENTION_CLAIM_POD_LIMIT: number = 2000;
 const STALE_DELETE_WARN_THRESHOLD: number = 100;
 
 /*
+ * An object that did not change is still written in full - its Log row
+ * and every column of its row - once an hour (#12488), so what a new
+ * release reads of an object reaches every row within the hour. Each
+ * object's hour starts at a second of its own, so a cluster's objects are
+ * written in full a few at each pull rather than all in the same one.
+ */
+export const KUBERNETES_FULL_SNAPSHOT_INTERVAL_MINUTES: number = 60;
+
+/*
+ * When an object's hour starts, in milliseconds past each whole hour (UTC):
+ * by its row's key (FNV-1a), the same on every server.
+ */
+export function getKubernetesFullSnapshotOffsetMs(key: string): number {
+  let hash: number = 0x811c9dc5;
+  for (let index: number = 0; index < key.length; index++) {
+    hash ^= key.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (
+    ((hash >>> 0) % (KUBERNETES_FULL_SNAPSHOT_INTERVAL_MINUTES * 60)) * 1000
+  );
+}
+
+/*
+ * The start of the object's hour that holds this time. A row last written
+ * in full before it is written in full again: once an hour, on the first
+ * snapshot of each of the object's hours.
+ */
+export function getKubernetesFullSnapshotDueAfter(key: string, at: Date): Date {
+  const intervalMs: number =
+    KUBERNETES_FULL_SNAPSHOT_INTERVAL_MINUTES * 60 * 1000;
+  const offsetMs: number = getKubernetesFullSnapshotOffsetMs(key);
+  return new Date(
+    Math.floor((at.getTime() - offsetMs) / intervalMs) * intervalMs + offsetMs,
+  );
+}
+
+/*
+ * How many of its refresh intervals a row whose agent says one (a watched
+ * kind's hourly resync, KubernetesObjectRefresh) is kept unseen before the
+ * stale sweep deletes it: three, as the others are kept three pulls.
+ */
+export const KUBERNETES_REFRESH_INTERVALS_KEPT: number = 3;
+
+/*
  * Column order used by both bulkUpsert() and its generated parameter tuples.
  * Keep this and the INSERT column list in perfect sync.
  */
@@ -374,6 +420,9 @@ const UPSERT_COLUMNS: Array<keyof ParsedKubernetesResource | string> = [
   "healthSeverity",
   "specFingerprint",
   "statusFingerprint",
+  "resourceVersion",
+  "snapshotWrittenAt",
+  "refreshIntervalMinutes",
   "version",
 ];
 
@@ -499,6 +548,38 @@ export function getKubernetesInventoryJson(
   };
 }
 
+// An object of a cluster's inventory: its row's key, and which object of that name it is.
+export interface KubernetesInventoryObjectRef {
+  kind: string;
+  namespaceKey: string;
+  name: string;
+  uid: string | null;
+}
+
+/*
+ * An object's row key, its values clamped as the upsert clamps them: two
+ * snapshots with the same key write the same row.
+ */
+export function getKubernetesInventoryKey(object: {
+  kind: string;
+  namespaceKey: string;
+  name: string;
+}): string {
+  return [
+    truncateShortText(object.kind),
+    truncateShortText(object.namespaceKey || ""),
+    truncateLongText(object.name),
+  ].join("\u0000");
+}
+
+// The rows an UPDATE or DELETE ... RETURNING sent back ([rows, count]), or an INSERT's.
+function returnedRows<T>(result: unknown): Array<T> {
+  if (Array.isArray(result) && Array.isArray(result[0])) {
+    return result[0] as Array<T>;
+  }
+  return Array.isArray(result) ? (result as Array<T>) : [];
+}
+
 /*
  * KubernetesResource's text columns are bounded varchars — name and
  * controllerDeploymentName at 500 chars, kind / namespaceKey / uid /
@@ -518,6 +599,7 @@ function sanitizeResource(
     name: truncateLongText(r.name),
     uid: truncateShortText(r.uid),
     phase: truncateShortText(r.phase),
+    resourceVersion: truncateShortText(r.resourceVersion ?? null),
     healthSeverity: truncateShortText(r.healthSeverity ?? null) as
       | ParsedKubernetesResource["healthSeverity"]
       | null,
@@ -539,7 +621,8 @@ export class Service extends DatabaseService<Model> {
    * discovery read it - but the JSON columns are written only when their
    * hash changed, and updatedAt only when anything did (#12344). When an
    * object appeared or what one declares changed, the cluster's
-   * inventoryChangedAt moves too.
+   * inventoryChangedAt moves too. The row keeps which version of the object
+   * it holds and when it was written in full (#12488), for touchUnchanged.
    */
   @CaptureSpan()
   public async bulkUpsert(data: {
@@ -614,6 +697,9 @@ export class Service extends DatabaseService<Model> {
           r.healthSeverity ?? null,
           json.specFingerprint,
           json.statusFingerprint,
+          r.resourceVersion ?? null,
+          r.lastSeenAt, // snapshotWrittenAt: this snapshot is written in full
+          r.refreshIntervalMinutes ?? null,
           0, // version (BaseModel @VersionColumn)
         );
       }
@@ -633,7 +719,9 @@ export class Service extends DatabaseService<Model> {
           "hasMemoryPressure", "hasDiskPressure", "hasPidPressure",
           "labels", "annotations", "ownerReferences", "spec", "containerCount", "status",
           "lastSeenAt", "resourceCreationTimestamp", "healthSeverity",
-          "specFingerprint", "statusFingerprint", "version"
+          "specFingerprint", "statusFingerprint",
+          "resourceVersion", "snapshotWrittenAt", "refreshIntervalMinutes",
+          "version"
         )
         VALUES ${valueFragments.join(", ")}
         ON CONFLICT ("projectId", "kubernetesClusterId", "kind", "namespaceKey", "name")
@@ -649,6 +737,9 @@ export class Service extends DatabaseService<Model> {
           "statusFingerprint" = EXCLUDED."statusFingerprint",
           "specChangedAt" = CASE WHEN ${SPEC_CHANGED_SQL} THEN now() ELSE "KubernetesResource"."specChangedAt" END,
           "lastSeenAt" = EXCLUDED."lastSeenAt",
+          "resourceVersion" = EXCLUDED."resourceVersion",
+          "snapshotWrittenAt" = EXCLUDED."snapshotWrittenAt",
+          "refreshIntervalMinutes" = EXCLUDED."refreshIntervalMinutes",
           ${KUBERNETES_DISK_COLUMNS.map((column: string): string => {
             return `"${column}" = CASE WHEN ${UID_CHANGED_SQL} THEN NULL ELSE "KubernetesResource"."${column}" END`;
           }).join(",\n          ")},
@@ -677,13 +768,7 @@ export class Service extends DatabaseService<Model> {
 
   // Whether a row the upsert returned says the inventory changed.
   private static anyInventoryChanged(result: unknown): boolean {
-    const rows: Array<unknown> =
-      Array.isArray(result) && Array.isArray(result[0])
-        ? (result[0] as Array<unknown>)
-        : Array.isArray(result)
-          ? result
-          : [];
-    return rows.some((row: unknown): boolean => {
+    return returnedRows<unknown>(result).some((row: unknown): boolean => {
       return (
         (row as { inventoryChanged?: unknown } | null)?.inventoryChanged ===
         true
@@ -693,14 +778,29 @@ export class Service extends DatabaseService<Model> {
 
   /*
    * The cluster's inventory changed: an object appeared or went, or what
-   * one declares changed (KubernetesCluster.inventoryChangedAt).
+   * one declares changed (KubernetesCluster.inventoryChangedAt). So its
+   * compliance is due again (#12345): no sooner than
+   * KUBERNETES_COMPLIANCE_SUMMARY_REFRESH_MINUTES after its last scoring,
+   * and never later than it was due already.
    */
   private async markInventoryChanged(
     kubernetesClusterId: ObjectID,
   ): Promise<void> {
     await this.getRepository().manager.query(
-      `UPDATE "KubernetesCluster" SET "inventoryChangedAt" = now() WHERE "_id" = $1`,
-      [kubernetesClusterId.toString()],
+      `UPDATE "KubernetesCluster"
+          SET "inventoryChangedAt" = now(),
+              "complianceSummaryDueAt" = LEAST(
+                "complianceSummaryDueAt",
+                GREATEST(
+                  now(),
+                  "complianceSummaryRefreshedAt" + make_interval(mins => $2::int)
+                )
+              )
+        WHERE "_id" = $1`,
+      [
+        kubernetesClusterId.toString(),
+        KUBERNETES_COMPLIANCE_SUMMARY_REFRESH_MINUTES,
+      ],
     );
   }
 
@@ -1217,9 +1317,117 @@ export class Service extends DatabaseService<Model> {
       );
   }
 
+  /*
+   * Write that these objects were seen, and their verdicts then, to the
+   * rows that already hold them as they are now (#12488): the same version
+   * (metadata.resourceVersion) of the same object (uid), written in full
+   * since the start of the object's hour (getKubernetesFullSnapshotDueAfter),
+   * and seen no later. Only lastSeenAt, healthSeverity - worked out at that
+   * time, a claim's and a node's with the disk its row holds - and the
+   * refresh interval the agent says are written; updatedAt only when the
+   * verdict changed. Returns the keys (getKubernetesInventoryKey) of the
+   * objects written so: the caller writes no Log row for them, and writes
+   * every other one in full (bulkUpsert). An object without a version is
+   * never one of them.
+   */
+  @CaptureSpan()
+  public async touchUnchanged(data: {
+    projectId: ObjectID;
+    kubernetesClusterId: ObjectID;
+    resources: Array<ParsedKubernetesResource>;
+  }): Promise<Set<string>> {
+    const touched: Set<string> = new Set();
+    const resources: Array<ParsedKubernetesResource> = data.resources
+      .filter((resource: ParsedKubernetesResource): boolean => {
+        return Boolean(resource.resourceVersion);
+      })
+      .map(sanitizeResource);
+    if (resources.length === 0) {
+      return touched;
+    }
+
+    await this.withStoredDiskVerdicts({
+      projectId: data.projectId,
+      kubernetesClusterId: data.kubernetesClusterId,
+      resources: resources,
+    });
+
+    for (let i: number = 0; i < resources.length; i += UPSERT_BATCH_SIZE) {
+      const chunk: Array<ParsedKubernetesResource> = resources.slice(
+        i,
+        i + UPSERT_BATCH_SIZE,
+      );
+      const params: Array<unknown> = [
+        data.projectId.toString(),
+        data.kubernetesClusterId.toString(),
+      ];
+      const valueFragments: Array<string> = chunk.map(
+        (resource: ParsedKubernetesResource): string => {
+          const writtenAfter: Date = getKubernetesFullSnapshotDueAfter(
+            getKubernetesInventoryKey(resource),
+            resource.lastSeenAt,
+          );
+          const first: number = params.length + 1;
+          params.push(
+            resource.kind,
+            resource.namespaceKey,
+            resource.name,
+            resource.uid,
+            resource.resourceVersion,
+            resource.lastSeenAt,
+            resource.healthSeverity ?? null,
+            resource.refreshIntervalMinutes ?? null,
+            writtenAfter,
+          );
+          return `($${first}::text, $${first + 1}::text, $${first + 2}::text, $${first + 3}::text, $${first + 4}::text, $${first + 5}::timestamptz, $${first + 6}::text, $${first + 7}::int, $${first + 8}::timestamptz)`;
+        },
+      );
+
+      const rows: Array<{ kind: string; namespaceKey: string; name: string }> =
+        returnedRows<{ kind: string; namespaceKey: string; name: string }>(
+          await this.getRepository().manager.query(
+            `UPDATE "KubernetesResource" AS r
+                SET "lastSeenAt" = v."lastSeenAt",
+                    "healthSeverity" = v."healthSeverity",
+                    "refreshIntervalMinutes" = v."refreshIntervalMinutes",
+                    "updatedAt" = CASE
+                      WHEN r."healthSeverity" IS DISTINCT FROM v."healthSeverity"
+                      THEN now() ELSE r."updatedAt" END
+               FROM (VALUES ${valueFragments.join(", ")})
+                 AS v("kind", "namespaceKey", "name", "uid", "resourceVersion",
+                      "lastSeenAt", "healthSeverity", "refreshIntervalMinutes",
+                      "writtenAfter")
+              WHERE r."projectId" = $1
+                AND r."kubernetesClusterId" = $2
+                AND r."kind" = v."kind"
+                AND r."namespaceKey" = v."namespaceKey"
+                AND r."name" = v."name"
+                AND r."resourceVersion" = v."resourceVersion"
+                AND r."uid" IS NOT DISTINCT FROM v."uid"
+                AND r."snapshotWrittenAt" >= v."writtenAfter"
+                AND r."lastSeenAt" <= v."lastSeenAt"
+            RETURNING r."kind", r."namespaceKey", r."name"`,
+            params,
+          ),
+        );
+      for (const row of rows) {
+        touched.add(getKubernetesInventoryKey(row));
+      }
+    }
+
+    return touched;
+  }
+
   /**
    * Hard-delete all resources in a cluster whose last snapshot is
    * older than olderThan. Returns the number of deleted rows.
+   *
+   * A row whose agent says it sends the object less often - a watched
+   * kind's hourly resync (refreshIntervalMinutes, #12488) - is kept
+   * KUBERNETES_REFRESH_INTERVALS_KEPT of its intervals, when that is
+   * longer: olderThan is the stale threshold before the time it is
+   * measured from, so that row goes when its lastSeenAt is older than
+   * olderThan less the difference.
    */
   @CaptureSpan()
   public async deleteStaleForCluster(data: {
@@ -1228,8 +1436,21 @@ export class Service extends DatabaseService<Model> {
   }): Promise<number> {
     const result: Array<{ affected?: number }> | { affected?: number } =
       await this.getRepository().manager.query(
-        `DELETE FROM "KubernetesResource" WHERE "kubernetesClusterId" = $1 AND "lastSeenAt" < $2`,
-        [data.kubernetesClusterId.toString(), data.olderThan],
+        `DELETE FROM "KubernetesResource"
+          WHERE "kubernetesClusterId" = $1
+            AND "lastSeenAt" < $2
+            AND (
+              "refreshIntervalMinutes" IS NULL
+              OR "lastSeenAt" < $2::timestamptz - make_interval(
+                mins => GREATEST(0, $3::int * "refreshIntervalMinutes" - $4::int)
+              )
+            )`,
+        [
+          data.kubernetesClusterId.toString(),
+          data.olderThan,
+          KUBERNETES_REFRESH_INTERVALS_KEPT,
+          this.getStaleThresholdMinutes(),
+        ],
       );
 
     // Postgres driver returns [rows, affected] for DELETE — normalize.
@@ -1253,6 +1474,70 @@ export class Service extends DatabaseService<Model> {
     }
 
     return affected;
+  }
+
+  /*
+   * Delete the rows of objects a watch said were deleted (#12488), and
+   * return the ones that went. A row goes only while it holds the object
+   * that was deleted: one whose uid is another's - an object of the same
+   * name made since, sent before the deletion was - stays. A row or a
+   * deletion with no uid cannot tell, and goes.
+   */
+  @CaptureSpan()
+  public async deleteObjects(data: {
+    projectId: ObjectID;
+    kubernetesClusterId: ObjectID;
+    objects: Array<KubernetesInventoryObjectRef>;
+  }): Promise<Array<KubernetesInventoryObjectRef>> {
+    const deleted: Array<KubernetesInventoryObjectRef> = [];
+
+    for (let i: number = 0; i < data.objects.length; i += UPSERT_BATCH_SIZE) {
+      const chunk: Array<KubernetesInventoryObjectRef> = data.objects.slice(
+        i,
+        i + UPSERT_BATCH_SIZE,
+      );
+      const params: Array<unknown> = [
+        data.projectId.toString(),
+        data.kubernetesClusterId.toString(),
+      ];
+      const valueFragments: Array<string> = chunk.map(
+        (object: KubernetesInventoryObjectRef): string => {
+          params.push(
+            truncateShortText(object.kind),
+            truncateShortText(object.namespaceKey || ""),
+            truncateLongText(object.name),
+            truncateShortText(object.uid || null),
+          );
+          const at: number = params.length;
+          return `($${at - 3}::text, $${at - 2}::text, $${at - 1}::text, $${at}::text)`;
+        },
+      );
+
+      deleted.push(
+        ...returnedRows<KubernetesInventoryObjectRef>(
+          await this.getRepository().manager.query(
+            `DELETE FROM "KubernetesResource" AS r
+              USING (VALUES ${valueFragments.join(", ")})
+                AS v("kind", "namespaceKey", "name", "uid")
+              WHERE r."projectId" = $1
+                AND r."kubernetesClusterId" = $2
+                AND r."kind" = v."kind"
+                AND r."namespaceKey" = v."namespaceKey"
+                AND r."name" = v."name"
+                AND (v."uid" IS NULL OR r."uid" IS NULL OR r."uid" = v."uid")
+            RETURNING r."kind", r."namespaceKey", r."name", r."uid"`,
+            params,
+          ),
+        ),
+      );
+    }
+
+    // Objects went: the cluster's inventory changed.
+    if (deleted.length > 0) {
+      await this.markInventoryChanged(data.kubernetesClusterId);
+    }
+
+    return deleted;
   }
 
   /**

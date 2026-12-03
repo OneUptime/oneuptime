@@ -47,6 +47,14 @@ const adapters: Array<Adapter> = [
   },
 ];
 
+// The ids a QueryHelper.any() operator asks for.
+function inValues(operator: unknown): Array<string> {
+  return Object.values(
+    (operator as { _objectLiteralParameters: Record<string, Array<string>> })
+      ._objectLiteralParameters,
+  )[0]!;
+}
+
 function pipeline(name: string): {
   _id: string;
   name: string;
@@ -69,7 +77,7 @@ describe.each(adapters)(
       jest.restoreAllMocks();
     });
 
-    test("1,000 concurrent ingests load 20 pipelines only once and share compiled filters", async () => {
+    test("1,000 concurrent ingests load 20 pipelines and their processors with two queries, and share compiled filters", async () => {
       const project: ObjectID = ObjectID.generate();
       const rows: Array<ReturnType<typeof pipeline>> = Array.from(
         { length: 20 },
@@ -77,8 +85,13 @@ describe.each(adapters)(
           return pipeline(`pipeline-${index}`);
         },
       );
-      const processors: Array<{ _id: string; configuration: string }> = [
-        { _id: "processor", configuration: "{}" },
+      // The first pipeline's processor: the others have none.
+      const processors: Array<Record<string, string>> = [
+        {
+          _id: "processor",
+          configuration: "{}",
+          [adapter.foreignKey]: rows[0]!._id,
+        },
       ];
       mockFindBy.mockResolvedValue(processors).mockResolvedValueOnce(rows);
       const compile: jest.SpyInstance = jest.spyOn(
@@ -90,7 +103,7 @@ describe.each(adapters)(
           return adapter.load(new ObjectID(project.toString()));
         }),
       );
-      expect(mockFindBy).toHaveBeenCalledTimes(21);
+      expect(mockFindBy).toHaveBeenCalledTimes(2);
       expect(compile).toHaveBeenCalledTimes(20);
       const first: Pipelines = results[0]!;
       expect(
@@ -104,10 +117,12 @@ describe.each(adapters)(
       );
       for (const result of results) {
         expect(result).toBe(first);
-        expect(result[0]!.processors).toBe(processors);
+        expect(result[0]!.processors).toHaveLength(1);
+        expect(result[0]!.processors[0]).toBe(processors[0]);
+        expect(result[1]!.processors).toEqual([]);
       }
       expect(await adapter.load(project)).toBe(first);
-      expect(mockFindBy).toHaveBeenCalledTimes(21);
+      expect(mockFindBy).toHaveBeenCalledTimes(2);
     });
 
     test("preserves project scope, enabled filters, limits and database ordering", async () => {
@@ -124,8 +139,18 @@ describe.each(adapters)(
         select: { _id: true, name: true, filterQuery: true, sortOrder: true },
         props: { isRoot: true },
       });
-      expect(mockFindBy).toHaveBeenNthCalledWith(2, {
-        query: { [adapter.foreignKey]: row._id, isEnabled: true },
+      // Every pipeline's processors in one query, each tagged with its pipeline.
+      const processorQuery: {
+        query: Record<string, unknown>;
+      } = mockFindBy.mock.calls[1]![0] as { query: Record<string, unknown> };
+      expect(inValues(processorQuery.query[adapter.foreignKey])).toEqual([
+        row._id,
+      ]);
+      expect(processorQuery).toEqual({
+        query: {
+          [adapter.foreignKey]: processorQuery.query[adapter.foreignKey],
+          isEnabled: true,
+        },
         skip: 0,
         limit: LIMIT_MAX,
         sort: { sortOrder: SortOrder.Ascending },
@@ -135,6 +160,7 @@ describe.each(adapters)(
           processorType: true,
           configuration: true,
           sortOrder: true,
+          [adapter.foreignKey]: true,
         },
         props: { isRoot: true },
       });
@@ -216,14 +242,13 @@ describe.each(adapters)(
       },
     );
 
-    test("partially loaded pipelines are never exposed when a later query fails", async () => {
+    test("pipelines are never exposed without their processors when that query fails", async () => {
       const project: ObjectID = ObjectID.generate();
       const first: ReturnType<typeof pipeline> = pipeline("first");
       const second: ReturnType<typeof pipeline> = pipeline("second");
       mockFindBy
         .mockResolvedValueOnce([first, second])
-        .mockResolvedValueOnce([])
-        .mockRejectedValueOnce(new Error("second failed"));
+        .mockRejectedValueOnce(new Error("processors failed"));
       const results: Array<PromiseSettledResult<Pipelines>> =
         await Promise.allSettled([
           adapter.load(project),
@@ -239,7 +264,7 @@ describe.each(adapters)(
         .mockResolvedValueOnce([first, second])
         .mockResolvedValue([]);
       expect(await adapter.load(project)).toHaveLength(2);
-      expect(mockFindBy).toHaveBeenCalledTimes(3);
+      expect(mockFindBy).toHaveBeenCalledTimes(2);
     });
 
     test("coalesces refresh after expiry and exposes edited configuration", async () => {
@@ -268,7 +293,7 @@ describe.each(adapters)(
       }
     });
 
-    test("does not resolve any waiter until the final processor query completes", async () => {
+    test("does not resolve any waiter until the processor query completes", async () => {
       const project: ObjectID = ObjectID.generate();
       let finish!: (value: Array<unknown>) => void;
       const processors: Promise<Array<unknown>> = new Promise(
@@ -278,7 +303,6 @@ describe.each(adapters)(
       );
       mockFindBy
         .mockResolvedValueOnce([pipeline("first"), pipeline("second")])
-        .mockResolvedValueOnce([])
         .mockReturnValueOnce(processors);
       const complete: jest.Mock = jest.fn();
       const first: Promise<Pipelines> = adapter
@@ -291,7 +315,7 @@ describe.each(adapters)(
         await Promise.resolve();
       }
       const second: Promise<Pipelines> = adapter.load(project);
-      expect(mockFindBy).toHaveBeenCalledTimes(3);
+      expect(mockFindBy).toHaveBeenCalledTimes(2);
       expect(complete).not.toHaveBeenCalled();
       finish([]);
       const results: Array<Pipelines> = await Promise.all([first, second]);

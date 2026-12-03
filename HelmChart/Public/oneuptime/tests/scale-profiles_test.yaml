@@ -6,7 +6,10 @@ tests:
   # ---------------------------------------------------------------------------
   # 1. scale: small
   # ---------------------------------------------------------------------------
-  - it: enables worker and telemetryWriter, disables app queue workers, and sizes Postgres under scale=small
+  # The telemetry writer keeps ClickHouse's inserts at a fixed count however
+  # far the workers scale; small's one worker does not autoscale, so the tier
+  # would bound nothing and only cost a pod and a round trip (#12141).
+  - it: enables the worker but not the telemetry writer, disables app queue workers, and sizes Postgres under scale=small
     templates:
       - templates/app.yaml
       - templates/worker.yaml
@@ -31,11 +34,20 @@ tests:
         documentSelector:
           path: kind
           value: Deployment
-        contains:
+        notContains:
           path: spec.template.spec.containers[0].env
           content:
             name: TELEMETRY_WRITER_URL
-            value: http://ou-telemetry-writer.oneuptime.svc.cluster.local:3002
+          any: true
+      - template: templates/worker.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TELEMETRY_WRITER_URL
+          any: true
       - template: templates/app.yaml
         documentSelector:
           path: kind
@@ -50,13 +62,20 @@ tests:
         equal:
           path: spec.replicas
           value: 1
-      - template: templates/telemetry-writer.yaml
+      # The queues' consumers alone (#12135).
+      - template: templates/worker.yaml
         documentSelector:
           path: kind
           value: Deployment
-        equal:
-          path: spec.replicas
-          value: 1
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: APP_ROLE
+            value: worker
+      # No Deployment, Service or anything else of the tier.
+      - template: templates/telemetry-writer.yaml
+        hasDocuments:
+          count: 0
       - template: templates/ingest.yaml
         hasDocuments:
           count: 0
@@ -78,6 +97,153 @@ tests:
         equal:
           path: spec.template.spec.containers[0].resources.limits.memory
           value: 1Gi
+
+  - it: still turns the telemetry writer on under scale=small with telemetryWriter.enabled, at small's size, and points the app and the worker at it
+    templates:
+      - templates/app.yaml
+      - templates/worker.yaml
+      - templates/telemetry-writer.yaml
+    set:
+      scale: small
+      telemetryWriter.enabled: true
+    asserts:
+      - template: templates/telemetry-writer.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.replicas
+          value: 1
+      - template: templates/telemetry-writer.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.spec.containers[0].resources
+          value:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: "1"
+              memory: 1536Mi
+      - template: templates/telemetry-writer.yaml
+        documentSelector:
+          path: kind
+          value: Service
+        equal:
+          path: metadata.name
+          value: ou-telemetry-writer
+      # The Telemetry feature set alone, which mounts the insert endpoint
+      # (#12135).
+      - template: templates/telemetry-writer.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: APP_ROLE
+            value: telemetry-writer
+      - template: templates/worker.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TELEMETRY_WRITER_URL
+            value: http://ou-telemetry-writer.oneuptime.svc.cluster.local:3002
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TELEMETRY_WRITER_URL
+            value: http://ou-telemetry-writer.oneuptime.svc.cluster.local:3002
+
+  # Where the workers autoscale, the tier keeps ClickHouse's inserts fixed,
+  # and the profiles run it as before.
+  - it: runs the telemetry writer under scale=medium, and points the worker at it
+    templates:
+      - templates/worker.yaml
+      - templates/telemetry-writer.yaml
+    set:
+      scale: medium
+    asserts:
+      - template: templates/telemetry-writer.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.replicas
+          value: 2
+      - template: templates/telemetry-writer.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.spec.containers[0].resources.requests.memory
+          value: 1Gi
+      - template: templates/worker.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TELEMETRY_WRITER_URL
+            value: http://ou-telemetry-writer.oneuptime.svc.cluster.local:3002
+
+  - it: runs the telemetry writer under scale=large, and points the worker at it
+    templates:
+      - templates/worker.yaml
+      - templates/telemetry-writer.yaml
+    set:
+      scale: large
+    asserts:
+      - template: templates/telemetry-writer.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.replicas
+          value: 4
+      - template: templates/worker.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TELEMETRY_WRITER_URL
+            value: http://ou-telemetry-writer.oneuptime.svc.cluster.local:3002
+
+  - it: runs the telemetry writer under scale=petabyte, and points the worker at it
+    templates:
+      - templates/worker.yaml
+      - templates/telemetry-writer.yaml
+    set:
+      scale: petabyte
+    asserts:
+      - template: templates/telemetry-writer.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.replicas
+          value: 8
+      - template: templates/worker.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TELEMETRY_WRITER_URL
+            value: http://ou-telemetry-writer.oneuptime.svc.cluster.local:3002
 
   # ---------------------------------------------------------------------------
   # 2. scale: medium (production HA)
@@ -532,7 +698,7 @@ tests:
   # ---------------------------------------------------------------------------
   # 5. Fixed shipped profiles/small.yaml & profiles/production.yaml
   # ---------------------------------------------------------------------------
-  - it: profiles/small.yaml actually enables worker and telemetryWriter and omits Valkey CPU limit
+  - it: profiles/small.yaml actually enables the worker, not the telemetry writer, and omits Valkey CPU limit
     values:
       - ../profiles/small.yaml
     templates:
@@ -547,13 +713,18 @@ tests:
         equal:
           path: spec.replicas
           value: 1
-      - template: templates/telemetry-writer.yaml
+      - template: templates/worker.yaml
         documentSelector:
           path: kind
           value: Deployment
-        equal:
-          path: spec.replicas
-          value: 1
+        notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TELEMETRY_WRITER_URL
+          any: true
+      - template: templates/telemetry-writer.yaml
+        hasDocuments:
+          count: 0
       - template: templates/valkey-statefulset.yaml
         notExists:
           path: spec.template.spec.containers[0].resources.limits.cpu

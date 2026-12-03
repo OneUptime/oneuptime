@@ -8,6 +8,7 @@ import SavedChatMessage, {
 } from "../../Types/Workspace/SavedChatMessage";
 import PositiveNumber from "../../Types/PositiveNumber";
 import { IsBillingEnabled } from "../EnvironmentConfig";
+import FeedPostLater from "../Utils/Feed/FeedPostLater";
 import logger, { LogAttributes } from "../Utils/Logger";
 import CountBy from "../Types/Database/CountBy";
 import DeleteBy from "../Types/Database/DeleteBy";
@@ -31,6 +32,9 @@ import { applyAlertEpisodeRelatedRecordPrivacyFilter } from "../Utils/AlertEpiso
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 
 export class Service extends ProjectReferencesService<Model> {
+  // countBy rewrites the query as onBeforeFind does: list and count run at once.
+  public override supportsParallelListCount: boolean = true;
+
   public constructor() {
     super(Model);
 
@@ -114,6 +118,11 @@ export class Service extends ProjectReferencesService<Model> {
     savedFromChatMessage?: SavedChatMessage | undefined;
     // Posted to Slack and Microsoft Teams too (FeedWorkspaceNotification).
     workspaceNotification?: FeedWorkspaceNotification | undefined;
+    /*
+     * Hands the entry's post over, to send once the caller is ready
+     * (FeedPostLater), instead of sending it before this returns.
+     */
+    postWorkspaceNotificationLater?: FeedPostLater | undefined;
   }): Promise<void> {
     try {
       if (!data.alertEpisodeId) {
@@ -174,38 +183,48 @@ export class Service extends ProjectReferencesService<Model> {
         },
       });
 
-      try {
-        if (
-          data.workspaceNotification &&
-          data.workspaceNotification?.sendWorkspaceNotification
-        ) {
-          await this.sendWorkspaceNotification({
-            projectId: data.projectId,
-            alertEpisodeId: data.alertEpisodeId,
-            feedInfoInMarkdown: data.feedInfoInMarkdown,
-            workspaceNotification: data.workspaceNotification,
-            // Which updates it is: posted where a rule wants one of them.
-            updateKinds: FeedUpdateKinds.resolve({
-              named: data.workspaceNotification.updateKinds,
-              ofType:
-                ALERT_EPISODE_FEED_UPDATE_KINDS[data.alertEpisodeFeedEventType],
-            }),
-            author: FeedWorkspaceNotificationUtil.getAuthor({
+      const post: () => Promise<void> = async (): Promise<void> => {
+        try {
+          if (
+            data.workspaceNotification &&
+            data.workspaceNotification?.sendWorkspaceNotification
+          ) {
+            await this.sendWorkspaceNotification({
+              projectId: data.projectId,
+              alertEpisodeId: data.alertEpisodeId,
+              feedInfoInMarkdown: data.feedInfoInMarkdown,
               workspaceNotification: data.workspaceNotification,
-              userId: data.userId,
-              savedFromChatMessage: data.savedFromChatMessage,
-            }),
-          });
+              // Which updates it is: posted where a rule wants one of them.
+              updateKinds: FeedUpdateKinds.resolve({
+                named: data.workspaceNotification.updateKinds,
+                ofType:
+                  ALERT_EPISODE_FEED_UPDATE_KINDS[
+                    data.alertEpisodeFeedEventType
+                  ],
+              }),
+              author: FeedWorkspaceNotificationUtil.getAuthor({
+                workspaceNotification: data.workspaceNotification,
+                userId: data.userId,
+                savedFromChatMessage: data.savedFromChatMessage,
+              }),
+            });
+          }
+        } catch (e) {
+          logger.error("Error in sending notification to slack and teams", {
+            projectId: data.projectId?.toString(),
+            alertEpisodeId: data.alertEpisodeId?.toString(),
+          } as LogAttributes);
+          logger.error(e, {
+            projectId: data.projectId?.toString(),
+            alertEpisodeId: data.alertEpisodeId?.toString(),
+          } as LogAttributes);
         }
-      } catch (e) {
-        logger.error("Error in sending notification to slack and teams", {
-          projectId: data.projectId?.toString(),
-          alertEpisodeId: data.alertEpisodeId?.toString(),
-        } as LogAttributes);
-        logger.error(e, {
-          projectId: data.projectId?.toString(),
-          alertEpisodeId: data.alertEpisodeId?.toString(),
-        } as LogAttributes);
+      };
+
+      if (data.postWorkspaceNotificationLater) {
+        data.postWorkspaceNotificationLater(post);
+      } else {
+        await post();
       }
     } catch (error) {
       logger.error("AlertEpisodeFeedService.createAlertEpisodeFeedItem", {

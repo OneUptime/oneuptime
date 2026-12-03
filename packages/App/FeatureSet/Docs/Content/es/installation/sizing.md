@@ -3,7 +3,7 @@
 Planifica la CPU, la memoria y el disco de un OneUptime autoalojado en Kubernetes con el [chart de Helm](https://artifacthub.io/packages/helm/oneuptime/oneuptime). Dimensiona por separado los tres almacenes de datos – **ClickHouse**, **PostgreSQL** y **Valkey** – y la aplicación, parte de uno de los niveles de abajo y ajusta cuando tengas cifras reales.
 
 > [!IMPORTANT]
-> Los valores predeterminados del chart no son un dimensionamiento de producción. Salvo Valkey, los servicios que ejecuta de forma predeterminada no fijan **ninguna solicitud ni límite de CPU o memoria**, y PostgreSQL y ClickHouse reciben volúmenes pequeños de **25 Gi**, para que el chart se instale en cualquier clúster. Para algo más que una prueba, define tú mismo los recursos y el almacenamiento con las cifras de esta página.
+> Los valores predeterminados del chart no son un dimensionamiento de producción. Sin un perfil `scale`, los servicios que ejecuta solicitan **poca CPU y memoria**, unas 2 CPU y 4 GiB en total, y PostgreSQL y ClickHouse no reciben límite de memoria y sí volúmenes pequeños de **25 Gi**, para que el chart se instale en cualquier clúster. Para algo más que una prueba, define tú mismo los recursos y el almacenamiento con las cifras de esta página.
 
 ¿Usas en cambio la instalación con Docker Compose en un solo servidor? Su dimensionamiento es más sencillo: consulta los [requisitos](/docs/installation/docker-compose#requisitos) (se recomiendan 16 GB de memoria, 8 núcleos y 400 GB de disco).
 
@@ -92,7 +92,7 @@ La capa de caché ejecuta [Valkey](https://valkey.io), el fork de Redis 7.2 con 
 
 ## Cómputo de la aplicación
 
-Además de los almacenes de datos, dimensiona las cargas de trabajo sin estado. Cada una se ejecuta **sin solicitudes ni límites de recursos** hasta que los fijes, y con una réplica, salvo el telemetry writer, que tiene dos.
+Además de los almacenes de datos, dimensiona las cargas de trabajo sin estado. Hasta que fijes sus `resources`, cada una se ejecuta con **solicitudes pequeñas y un límite de memoria**: 4 Gi para la app y cada sonda, 3 Gi para los workers y el telemetry writer, y 2 Gi para la pasarela de entrada, sin límite de CPU. Lo que fijes en los `resources` de una carga de trabajo sustituye todo esto, así que fija sus solicitudes y su límite juntos. Cada una se ejecuta con una réplica, salvo el telemetry writer, que tiene dos.
 
 | Carga de trabajo | Clave de valores | Crece con |
 | --- | --- | --- |
@@ -105,6 +105,8 @@ Además de los almacenes de datos, dimensiona las cargas de trabajo sin estado. 
 Cada una ejecuta Node.js, que ajusta su heap al límite de memoria de su contenedor (`resources.limits.memory`): el 75 % del límite, como mínimo 256 MB y como máximo 8096 MB. Sin límite, el heap puede crecer hasta 8096 MB. El resto del límite queda para la memoria que Node.js usa fuera de su heap. Para elegir el heap usted mismo, defina `NODE_OPTIONS` como `--max-old-space-size=` seguido de un tamaño en MB, en el `extraEnv` del servicio (con Docker Compose, en el `environment` del servicio, en un archivo de override). Tiene prioridad sobre el tamaño que da el límite.
 
 El chart incluye **KEDA**, para que la app, los workers, las sondas y el Runner global escalen según su cola de trabajo pendiente. Activa `keda.enabled` junto con el `keda.enabled` propio de cada servicio (por ejemplo, `app.keda.enabled`). En un clúster que todavía no tiene KEDA, la primera instalación necesita una pasada adicional: consulta la [guía de KEDA](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Keda.md) del chart. Los servicios que KEDA no gestiona pueden usar en su lugar un escalador automático por CPU o memoria (`autoscaling`).
+
+Las réplicas de la app no necesitan sesiones persistentes (sticky sessions). Una página abre sus actualizaciones en vivo como un único WebSocket: una sola solicitud, tras la cual la conexión se queda con el pod de la app que la respondió. En una red que bloquea los WebSockets, el navegador recurre a HTTP long-polling, cuyas solicitudes deben llegar todas al mismo pod de la app, mientras que la pasarela de entrada envía cada solicitud a cualquiera de ellos: con más de una réplica de la app, las actualizaciones en vivo en una red así se cortan y se reconectan una y otra vez.
 
 ## Ejecutar muchos monitores
 

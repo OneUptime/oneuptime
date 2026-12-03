@@ -248,7 +248,7 @@ describe("CloudConnectionScheduler", () => {
     expect(findBy).not.toHaveBeenCalled();
   });
 
-  test("Read now queues the same job the sweep does", async () => {
+  test("Read now queues the same job the sweep does, and replaces this minute's read if it is stored still", async () => {
     const addJob: jest.SpiedFunction<typeof Queue.addJob> = jest
       .spyOn(Queue, "addJob")
       .mockResolvedValue(undefined as never);
@@ -263,6 +263,7 @@ describe("CloudConnectionScheduler", () => {
       {
         attempts: 1,
         deduplication: { id: `cloud-connection-read-${AWS.toString()}` },
+        replaceExisting: true,
       },
     ]);
   });

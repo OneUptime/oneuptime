@@ -289,6 +289,17 @@ export function buildCloudChangeEntry(data: {
       : "false";
   }
 
+  /*
+   * Whether a DynamoDB UpdateTable changed what Data Security reads of the
+   * table: a yes or no, never the settings, so the throughput auto scaling
+   * moves all day makes no read of the account due (#12357).
+   */
+  if (change.kind === "change" && change.changesPosture !== undefined) {
+    attributes[ChangeEventAttribute.CloudChangesPosture] = change.changesPosture
+      ? "true"
+      : "false";
+  }
+
   if (resource) {
     attributes[ChangeEventAttribute.ResourceType] = "CloudResource";
     attributes[ChangeEventAttribute.ResourceId] = resource.id.toString();

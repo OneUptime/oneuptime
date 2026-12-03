@@ -1,4 +1,5 @@
 import { normalizeWatchedPaths } from "../../Types/DataObservability/StoragePaths";
+import { normalizeWatchedDataverseTables } from "../../Types/DataObservability/DataverseWatchedTables";
 import ProjectReferencesService from "./ProjectReferencesService";
 import Model from "../../Models/DatabaseModels/DataStore";
 import DataStoreFeedService from "./DataStoreFeedService";
@@ -51,6 +52,7 @@ import {
   getDataStoreExposure,
 } from "../../Types/DataSecurity/DataStorePosture";
 import { DATA_OBSERVABILITY_KINDS } from "../Utils/DataObservability/DataObservabilityEngines";
+import ProjectCatalogs from "../Utils/DataObservability/ProjectCatalogCache";
 import {
   readSearchConnection,
   SEARCH_CONNECTION_EXAMPLE,
@@ -302,6 +304,14 @@ export class Service extends ProjectReferencesService<Model> {
       createBy.data.exposure = getDataStoreExposure(
         createBy.data.posture as DataStorePostureFacts | undefined,
         createBy.data.kind,
+      );
+    }
+
+    // A Dataverse environment's tables named to watch (#12552): logical names, each once, or none.
+    if (createBy.data.watchedTables !== undefined) {
+      createBy.data.setColumnValue(
+        "watchedTables",
+        normalizeWatchedDataverseTables(createBy.data.watchedTables),
       );
     }
 
@@ -687,6 +697,12 @@ export class Service extends ProjectReferencesService<Model> {
       data["watchedPaths"] = normalizeWatchedPaths(data["watchedPaths"]);
     }
 
+    if (data["watchedTables"] !== undefined) {
+      data["watchedTables"] = normalizeWatchedDataverseTables(
+        data["watchedTables"],
+      );
+    }
+
     if (data["name"] !== undefined) {
       const name: string =
         typeof data["name"] === "string" ? data["name"].trim() : "";
@@ -762,16 +778,27 @@ export class Service extends ProjectReferencesService<Model> {
     const carried: DeletedStores | undefined = onDelete.carryForward as
       | DeletedStores
       | undefined;
+    const deletedStores: Array<Model> = Service.getRowsDeleted<Model>({
+      rows: carried?.stores || [],
+      deletedIds: deletedIds,
+    });
+
+    /*
+     * Their tables went with them: no server matches an event against them
+     * again (ProjectCatalogCache).
+     */
+    await ProjectCatalogs.forgetProjects(
+      deletedStores.map((store: Model): ObjectID | undefined => {
+        return store.projectId;
+      }),
+    );
 
     if (!carried || carried.openIssues.length === 0) {
       return onDelete;
     }
 
     const deletedStoreIds: Set<string> = new Set(
-      Service.getRowsDeleted<Model>({
-        rows: carried.stores,
-        deletedIds: deletedIds,
-      }).map((store: Model): string => {
+      deletedStores.map((store: Model): string => {
         return store.id!.toString().toLowerCase();
       }),
     );

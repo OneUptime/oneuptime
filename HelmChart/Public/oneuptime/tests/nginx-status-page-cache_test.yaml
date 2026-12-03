@@ -1,0 +1,216 @@
+# The status page micro-cache and the edge rate limit (issue #12394).
+#
+# The gateway's envsubst-on-templates.sh keeps each in the rendered config
+# only when its variable is the literal "true": NGINX_STATUS_PAGE_PROXY_CACHE
+# for the micro-cache, NGINX_EDGE_RATE_LIMIT for the rate limit, whose rate
+# and burst are NGINX_EDGE_RATE_LIMIT_REQUESTS_PER_SECOND and
+# NGINX_EDGE_RATE_LIMIT_BURST (packages/Nginx/Tests/EdgeProtectionDefaults
+# .test.js renders them). The chart set none of them, so no install ran the
+# micro-cache that keeps a status page up while the app is down, short of an
+# undocumented variable in nginx.extraEnv.
+#
+# nginx.statusPageProxyCache.enabled turns the micro-cache on, by default,
+# on a disk of its own, apart from the request bodies nginx writes under
+# /var/cache/nginx. nginx.edgeRateLimit.enabled turns the rate limit on; it
+# stays off by default, because nginx limits by the address the gateway
+# accepted the connection from, and behind kube-proxy's Cluster policy that is
+# the node's, for everyone who came through it.
+suite: nginx status page micro-cache and edge rate limit
+release:
+  name: oneuptime
+  namespace: oneuptime
+templates:
+  - templates/nginx.yaml
+tests:
+  - it: runs the micro-cache by default, on a disk of its own, and says so once
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NGINX_STATUS_PAGE_PROXY_CACHE
+            value: "true"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NGINX_STATUS_PAGE_PROXY_CACHE
+          any: true
+          count: 1
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: status-page-cache
+            emptyDir:
+              sizeLimit: 512Mi
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: status-page-cache
+            mountPath: /var/cache/nginx/status-page
+      # The request bodies nginx writes keep their own disk.
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: cache
+            mountPath: /var/cache/nginx
+
+  - it: turns the micro-cache off with nginx.statusPageProxyCache.enabled false, and mounts no disk for it
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      nginx.statusPageProxyCache.enabled: false
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NGINX_STATUS_PAGE_PROXY_CACHE
+            value: "false"
+      - notContains:
+          path: spec.template.spec.volumes
+          content:
+            name: status-page-cache
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: status-page-cache
+          any: true
+
+  - it: keeps the micro-cache on for values without the key, as an older values file has none
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      nginx.statusPageProxyCache: null
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NGINX_STATUS_PAGE_PROXY_CACHE
+            value: "true"
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: status-page-cache
+            emptyDir:
+              sizeLimit: 512Mi
+
+  - it: leaves the edge rate limit off by default, at 60 requests a second in bursts of 120, and says each once
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NGINX_EDGE_RATE_LIMIT
+            value: "false"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NGINX_EDGE_RATE_LIMIT_REQUESTS_PER_SECOND
+            value: "60"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NGINX_EDGE_RATE_LIMIT_BURST
+            value: "120"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NGINX_EDGE_RATE_LIMIT
+          any: true
+          count: 1
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NGINX_EDGE_RATE_LIMIT_REQUESTS_PER_SECOND
+          any: true
+          count: 1
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NGINX_EDGE_RATE_LIMIT_BURST
+          any: true
+          count: 1
+
+  - it: turns the edge rate limit on with nginx.edgeRateLimit.enabled true, at the rate and burst it names
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      nginx.edgeRateLimit.enabled: true
+      nginx.edgeRateLimit.requestsPerSecond: 250
+      nginx.edgeRateLimit.burst: 1000
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NGINX_EDGE_RATE_LIMIT
+            value: "true"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NGINX_EDGE_RATE_LIMIT_REQUESTS_PER_SECOND
+            value: "250"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NGINX_EDGE_RATE_LIMIT_BURST
+            value: "1000"
+
+  # `--set nginx.statusPageProxyCache.enabled=false` is the boolean; a quoted
+  # "false" is a string, which would otherwise read as on.
+  - it: refuses the string "false" for the micro-cache, rather than reading it as on
+    set:
+      nginx.statusPageProxyCache.enabled: "false"
+    asserts:
+      - failedTemplate:
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            oneuptime:
+            - at '/nginx/statusPageProxyCache/enabled': got string, want boolean
+
+  - it: refuses the string "true" for the rate limit, rather than reading it as off
+    set:
+      nginx.edgeRateLimit.enabled: "true"
+    asserts:
+      - failedTemplate:
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            oneuptime:
+            - at '/nginx/edgeRateLimit/enabled': got string, want boolean
+
+  - it: refuses a rate of 0, which nginx cannot run
+    set:
+      nginx.edgeRateLimit.requestsPerSecond: 0
+    asserts:
+      - failedTemplate:
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            oneuptime:
+            - at '/nginx/edgeRateLimit/requestsPerSecond': minimum: got 0, want 1
+
+  - it: refuses a negative burst
+    set:
+      nginx.edgeRateLimit.burst: -1
+    asserts:
+      - failedTemplate:
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            oneuptime:
+            - at '/nginx/edgeRateLimit/burst': minimum: got -1, want 0
+
+  # The validator writes a million as 1×10⁰⁶.
+  - it: refuses a rate past what the gateway's script takes
+    set:
+      nginx.edgeRateLimit.requestsPerSecond: 1000000
+    asserts:
+      - failedTemplate:
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            oneuptime:
+            - at '/nginx/edgeRateLimit/requestsPerSecond': maximum: got 1×10⁰⁶, want 999,999

@@ -1,3 +1,5 @@
+import MonitorCheckBudget from "./MonitorCheckBudget";
+
 /*
  * One rule for "should this failed attempt be retried?", shared by every
  * probe monitor type.
@@ -11,6 +13,15 @@
  * value with `<`, which quietly made it a total-attempt count (0 and 1 both ran
  * once, 3 ran three times), and several read it with `||`, which turned an
  * explicit 0 into three or five attempts.
+ *
+ * Within a check of a monitor, a retry also has to fit in the check's time
+ * budget (MonitorCheckBudget, #12298): there must be time left, after the
+ * pause, for an attempt as long as the one that failed. Outside one - a Test
+ * Monitor, the probe's own checks - only the count decides.
+ *
+ * A yes starts the retry's clock - the next answer weighs that retry alone -
+ * so a caller asks last, once nothing else in its condition can still say
+ * no, and retries when told yes.
  */
 export default class MonitorRetry {
   public static canRetry(data: {
@@ -33,7 +44,10 @@ export default class MonitorRetry {
       ? Math.max(1, Math.floor(data.attemptNumber))
       : 1;
 
-    return attemptNumber <= MonitorRetry.resolveRetries(data);
+    return (
+      attemptNumber <= MonitorRetry.resolveRetries(data) &&
+      MonitorCheckBudget.hasTimeForRetry()
+    );
   }
 
   public static resolveRetries(data: {

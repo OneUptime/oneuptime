@@ -10,7 +10,7 @@ import JsonElementCounter, {
   JsonElementCountOutcome,
   JsonValueBudget,
 } from "Common/Utils/JsonElementCount";
-import { binaryToBase64Replacer } from "../BinaryToBase64Replacer";
+import { BINARY_JSON, binaryToBase64Replacer } from "../BinaryToBase64Replacer";
 import { MAX_DECOMPRESSED_OTLP_BODY_BYTES } from "../OtelPayloadDecompression";
 import CompatibleBodyDecoding, {
   CompatibleBodyEncoding,
@@ -257,13 +257,6 @@ const ERROR_REVIVERS: Record<
     return new SentryEnvelopeError(message, statusCode);
   },
 };
-
-/*
- * What serialized JSON looks like when a Buffer (its toJSON) or a plain
- * Uint8Array (an index map) went in. Inside a string, a quote is escaped,
- * so neither can match a value's text.
- */
-const BINARY_JSON: RegExp = /\{"(?:type":"Buffer","data":\[|0":)/;
 
 const IS_ZSTD_COMPRESSION_AVAILABLE: boolean =
   typeof zlib.zstdCompressSync === "function";

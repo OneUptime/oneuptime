@@ -100,7 +100,9 @@ describe("statements", () => {
       AnalyticsTableName.RumSessionChunk,
     );
     expect(boundValues(statement)).toContain(AnalyticsTableName.RumSession);
-    expect(query).toContain("AND sessionId IN ( SELECT sessionId FROM (");
+    expect(query).toContain(
+      "AND sessionId GLOBAL IN ( SELECT sessionId FROM (",
+    );
     expect(query).toContain(
       "ORDER BY flowNewestStart DESC, sessionId DESC LIMIT",
     );
@@ -203,6 +205,44 @@ describe("narrowed statements", () => {
       for (const statement of statementsFor({ ...REQUEST, scope: scope })) {
         expect(boundValues(statement)).toContain(value);
       }
+    }
+  });
+
+  /*
+   * On a sharded install both tables are Distributed, and a plain IN whose
+   * subquery reads one is refused (Code 288), which fails the whole request
+   * (#12485). The real-ClickHouse proof is the two-shard block of
+   * App/Tests/Telemetry/SessionReplayListSemiJoinClickhouse.test.ts.
+   */
+  test("every IN over a subquery is GLOBAL, so a sharded install can run it", () => {
+    const requests: Array<UserFlowJourneysRequest> = [
+      REQUEST,
+      ...SCOPES.map((scope: UserFlowJourneysScope): UserFlowJourneysRequest => {
+        return { ...REQUEST, scope: scope };
+      }),
+    ];
+
+    for (const request of requests) {
+      const [header, chunk, count] = statementsFor(request).map(
+        (statement: Statement): string => {
+          return squash(statement.query);
+        },
+      );
+
+      for (const query of [header!, chunk!, count!]) {
+        const subqueryIns: Array<string> =
+          query.match(/\b\w+ (?:NOT )?IN \( SELECT\b/g) || [];
+
+        expect([request.scope, subqueryIns]).toEqual([
+          request.scope,
+          subqueryIns.map((found: string): string => {
+            return found.replace(/^\w+/, "GLOBAL");
+          }),
+        ]);
+      }
+
+      // Not vacuous: the chunk read is keyed by a subquery, whatever the scope.
+      expect(chunk).toMatch(/AND sessionId GLOBAL IN \( SELECT sessionId\b/);
     }
   });
 

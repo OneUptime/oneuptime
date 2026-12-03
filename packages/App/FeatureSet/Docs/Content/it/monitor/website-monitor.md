@@ -137,7 +137,7 @@ Il certificato client viene presentato solo finché la richiesta resta sull'orig
 
 #### Nuovi tentativi e timeout
 
-**Tentativi in caso di errore** conta i nuovi tentativi _dopo_ il primo, quindi `0` esegue il controllo una volta e `2` fino a tre volte. Se lasciato vuoto, usa il predefinito della sonda: 3, a meno che `PROBE_MONITOR_RETRY_LIMIT` della sonda non dica altro. La sonda attende un secondo tra un tentativo e l'altro, e ogni tentativo ha a disposizione l'intero **Timeout della richiesta (secondi)**.
+**Tentativi in caso di errore** conta i nuovi tentativi _dopo_ il primo, quindi `0` esegue il controllo una volta e `2` fino a tre volte. Se lasciato vuoto, usa il predefinito della sonda: 3, a meno che `PROBE_MONITOR_RETRY_LIMIT` della sonda non dica altro. La sonda attende un secondo tra un tentativo e l'altro. Un controllo deve stare nel 90% dell'intervallo di monitoraggio: ogni tentativo ha a disposizione l'intero **Timeout della richiesta (secondi)**, o il tempo rimasto quando è minore, e un tentativo fallito viene ripetuto solo se resta il tempo per un altro altrettanto lungo. Un monitor controllato ogni minuto, con il valore predefinito di 60 secondi, riceve un solo tentativo di 54 secondi quando nulla risponde.
 
 Questi errori vengono ritentati: errori di connessione, timeout, risposte `4xx` e `5xx`, e risposte più lente di 10 secondi. Questi no, perché ritentare non li cambia: un URL non valido o bloccato, più di 10 reindirizzamenti e una risposta più grande di 512 KiB.
 

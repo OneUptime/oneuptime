@@ -347,6 +347,13 @@ jest.mock(
     return stubModule("InvestigationPanel");
   },
 );
+// The header's own read of the AI status (#12512).
+jest.mock(
+  "../../../../App/FeatureSet/Dashboard/src/Components/AI/InvestigationHeaderReader",
+  () => {
+    return stubModule("InvestigationHeaderReader");
+  },
+);
 jest.mock(
   "../../../../App/FeatureSet/Dashboard/src/Components/Incident/IncidentFeed",
   () => {
@@ -1255,8 +1262,10 @@ describe.each(CASES)(
       });
       await screen.findByRole("tab", { name: "Telemetry & AI" });
 
-      // The page has loaded, the hidden tab's AI investigation with it.
-      expect(screen.getByTestId("stub-InvestigationPanel")).not.toBeVisible();
+      // The page has loaded, the hidden tab's own read of the AI status with it.
+      expect(
+        screen.getByTestId("stub-InvestigationHeaderReader"),
+      ).not.toBeVisible();
 
       // Whatever the page reads on its own, it has had the time to.
       await act(async () => {

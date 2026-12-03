@@ -150,7 +150,7 @@ The client certificate is only presented while the request stays on the URL's or
 
 #### Retries and timeouts
 
-**Retries on Failure** counts retries _after_ the first attempt, so `0` runs the check once and `2` runs it up to three times. Left blank, it uses the probe's default: 3, unless the probe's `PROBE_MONITOR_RETRY_LIMIT` says otherwise. The probe waits one second between attempts, and every attempt gets the full **Request Timeout (seconds)**.
+**Retries on Failure** counts retries _after_ the first attempt, so `0` runs the check once and `2` runs it up to three times. Left blank, it uses the probe's default: 3, unless the probe's `PROBE_MONITOR_RETRY_LIMIT` says otherwise. The probe waits one second between attempts. A check fits in 90% of the monitoring interval: every attempt gets the full **Request Timeout (seconds)**, or what is left of that time when it is less, and a failed attempt is retried only when there is time left for another as long. A monitor checked every minute, with the 60-second default, gets one attempt of 54 seconds when nothing answers.
 
 These failures are retried: connection errors, timeouts, `4xx` and `5xx` responses, and responses slower than 10 seconds. These are not, because trying again cannot change them: an invalid or blocked URL, more than 10 redirects, and a response larger than 512 KiB.
 

@@ -1,7 +1,11 @@
 import {
   ALL_HOST_FEATURES,
+  HOST_COLLECTOR_DISK_EXCLUSION,
+  HOST_COLLECTOR_EXCLUDED_DISK_DEVICES,
   HOST_COLLECTOR_EXCLUDED_FILESYSTEM_TYPES,
+  HOST_COLLECTOR_EXCLUDED_INTERFACES,
   HOST_COLLECTOR_FILESYSTEM_EXCLUSION,
+  HOST_COLLECTOR_NETWORK_EXCLUSION,
   HOST_COLLECTOR_MEMORY_LIMIT_MIB,
   HOST_COLLECTOR_MEMORY_SPIKE_LIMIT_MIB,
   HOST_COLLECTOR_PIPELINE_PROCESSORS,
@@ -13,13 +17,33 @@ import {
   JOURNALD_SYSTEMD_UNIT_ATTRIBUTE,
   HostCollectorHostFeatures,
   UNKNOWN_HOST_FEATURES,
+  WINDOWS_SECURITY_LOG_EVENT_IDS,
+  WINDOWS_SECURITY_LOG_QUERY,
+  WINDOWS_SECURITY_LOG_RECEIVER_SETTINGS,
+  WINDOWS_SECURITY_LOG_SIGN_IN_LOGON_TYPES,
   WINDOWS_SECURITY_TOOL_CHANNELS,
   getHostCollectorDefaultConfig,
   hostCollectorHostFeaturesFromText,
   hostCollectorHostFeaturesToText,
   readHostCollectorHostFeatures,
 } from "../../../Utils/HostCollector/HostCollectorDefaultConfig";
-import { WINDOWS_PROVIDERS } from "../../../Utils/SecurityEvent/LogParsers/WindowsEventLogParser";
+import WindowsEventLogParser, {
+  KEPT_LOGON_TYPES,
+  NOISY_LOGON_TYPES,
+  WINDOWS_PROVIDERS,
+  getWindowsEventIds,
+} from "../../../Utils/SecurityEvent/LogParsers/WindowsEventLogParser";
+import {
+  WindowsEventSpec,
+  collectorOtlpBody,
+  failedSignIn,
+  processCreated,
+  successfulSignIn,
+  windowsEvent,
+  xmlBody,
+} from "../SecurityEvent/LogParsers/WindowsEventFixtures";
+import { logLine } from "../SecurityEvent/LogParsers/LogParserFixtures";
+import { JSDOM } from "jsdom";
 import {
   HostMetricDefinition,
   getAllHostMetrics,
@@ -515,6 +539,193 @@ describe("the file systems every default leaves out", () => {
 });
 
 /*
+ * THE INTERFACES AND DISKS EVERY DEFAULT LEAVES OUT (#12453).
+ *
+ * The host gives each container, pod and VM an interface of its own,
+ * renamed when it restarts: 8 data points a scrape each, and traffic the
+ * host's own interface counts again. Every snap package on Ubuntu is a loop
+ * device, 11 data points a scrape each. The patterns are matched as the
+ * collector matches them (Go's RE2): these use nothing JavaScript reads
+ * differently.
+ */
+describe("the interfaces and disks every default leaves out", () => {
+  function excluded(patterns: ReadonlyArray<string>, name: string): boolean {
+    return patterns.some((pattern: string): boolean => {
+      return new RegExp(pattern).test(name);
+    });
+  }
+
+  test.each([
+    ["loopback", "lo"],
+    ["loopback on macOS", "lo0"],
+    ["a Docker container's veth", "veth3f2a1b9"],
+    ["Docker's bridge", "docker0"],
+    ["Docker Swarm's bridge", "docker_gwbridge"],
+    ["a Docker network's bridge", "br-4c9d2e1f0a7b"],
+    ["Podman's bridge", "podman0"],
+    ["Podman 3's bridge", "cni-podman0"],
+    ["the bridge CNI's bridge", "cni0"],
+    ["kubenet's bridge", "cbr0"],
+    ["a Calico pod's veth", "cali8e0b2d9f3a1"],
+    ["Calico's IP-in-IP tunnel", "tunl0"],
+    ["Calico's VXLAN tunnel", "vxlan.calico"],
+    ["flannel's VXLAN device", "flannel.1"],
+    ["an EKS pod's veth (AWS VPC CNI)", "eni5a1c3e7b9d2"],
+    ["an AKS pod's veth (Azure CNI)", "azv0f9e8d7c6b5"],
+    ["a GKE kubenet pod's veth", "gke2c4e6a8b0d1"],
+    ["a Cilium pod's veth (GKE Dataplane V2 too)", "lxc9d8e7f6a5b4"],
+    ["Cilium's own devices", "cilium_host"],
+    ["an OVN-Kubernetes pod's veth (OpenShift)", "3f2a1b9c8d7e6f5"],
+    ["OVN-Kubernetes' management port", "ovn-k8s-mp0"],
+    ["Open vSwitch's datapath", "ovs-system"],
+    ["a Geneve tunnel", "genev_sys_6081"],
+    ["kube-proxy's IPVS device", "kube-ipvs0"],
+    ["kube-router's bridge", "kube-bridge"],
+    ["Weave Net's bridge", "weave"],
+    ["libvirt's bridge", "virbr0"],
+    ["a libvirt VM's tap", "vnet3"],
+    ["a KVM VM's tap (Proxmox)", "tap100i0"],
+  ])("leaves out %s (%s)", (_what: string, name: string) => {
+    expect(excluded(HOST_COLLECTOR_EXCLUDED_INTERFACES, name)).toBe(true);
+  });
+
+  test.each([
+    ["eth0"],
+    ["ens5"],
+    ["enp0s31f6"],
+    ["eno1"],
+    ["enX0"],
+    ["en0"],
+    ["wlan0"],
+    ["wlp2s0"],
+    ["bond0"],
+    ["eth0.100"],
+    ["ib0"],
+    ["tun0"],
+    ["wg0"],
+    ["tailscale0"],
+    ["vmbr0"],
+    ["Ethernet"],
+    ["Wi-Fi"],
+    ["vEthernet (External)"],
+    ["Loopback Pseudo-Interface 1"],
+    // Hex, but not an OVN-Kubernetes veth's 15 digits.
+    ["3f2a1b9c8d7e6f"],
+    ["3f2a1b9c8d7e6f5a"],
+    // Starts like lo, but is not loopback.
+    ["lowpan0"],
+  ])("measures %s", (name: string) => {
+    expect(excluded(HOST_COLLECTOR_EXCLUDED_INTERFACES, name)).toBe(false);
+  });
+
+  test.each([["loop0"], ["loop17"], ["ram0"], ["zram0"]])(
+    "leaves out the disk %s",
+    (device: string) => {
+      expect(excluded(HOST_COLLECTOR_EXCLUDED_DISK_DEVICES, device)).toBe(true);
+    },
+  );
+
+  test.each([
+    ["sda"],
+    ["sda1"],
+    ["nvme0n1"],
+    ["nvme0n1p2"],
+    ["vda"],
+    ["xvda"],
+    ["dm-0"],
+    ["md0"],
+    ["disk0"],
+    ["C:"],
+    ["loopback"],
+  ])("measures the disk %s", (device: string) => {
+    expect(excluded(HOST_COLLECTOR_EXCLUDED_DISK_DEVICES, device)).toBe(false);
+  });
+
+  test.each(everyDefault())(
+    "%s leaves them out of the network and disk scrapers",
+    (_label: string, text: string) => {
+      const scrapers: Record<string, Record<string, unknown>> = (
+        parse(text).receivers["host_metrics"] as Record<string, unknown>
+      )["scrapers"] as Record<string, Record<string, unknown>>;
+
+      expect(scrapers["network"]).toEqual({
+        exclude: {
+          interfaces: [...HOST_COLLECTOR_EXCLUDED_INTERFACES],
+          match_type: "regexp",
+        },
+      });
+      expect(scrapers["disk"]).toEqual({
+        exclude: {
+          devices: [...HOST_COLLECTOR_EXCLUDED_DISK_DEVICES],
+          match_type: "regexp",
+        },
+      });
+      // As the Hosts guide and the docs hand them out, comments and all.
+      expect(text).toContain(
+        `      network:\n${HOST_COLLECTOR_NETWORK_EXCLUSION}\n`,
+      );
+      expect(text).toContain(`      disk:\n${HOST_COLLECTOR_DISK_EXCLUSION}\n`);
+    },
+  );
+
+  /*
+   * The InfrastructureAgent leaves out the same interfaces. It is Go, so it
+   * holds the two patterns as constants of its own; this holds them equal.
+   */
+  test("the InfrastructureAgent leaves out the same interfaces", () => {
+    const source: string = fs.readFileSync(
+      path.join(
+        __dirname,
+        "../../../../../agents/InfrastructureAgent/utils/network.go",
+      ),
+      "utf8",
+    );
+    const patterns: Array<string> = Array.from(
+      source.matchAll(/^\s*virtualInterface\w+\s*=\s*`([^`]+)`$/gm),
+    ).map((match: RegExpMatchArray): string => {
+      return match[1] as string;
+    });
+
+    expect(patterns).toEqual([...HOST_COLLECTOR_EXCLUDED_INTERFACES]);
+  });
+
+  // So does the Kubernetes agent's node collector, when its hostmetrics is on.
+  test("the Kubernetes agent's node collector leaves out the same interfaces and disks", () => {
+    const template: string = fs.readFileSync(
+      path.join(
+        __dirname,
+        "../../../../../HelmChart/Public/kubernetes-agent/templates/configmap-daemonset.yaml",
+      ),
+      "utf8",
+    );
+
+    expect(template).toContain(
+      [
+        "          network:",
+        "            exclude:",
+        "              interfaces:",
+        ...HOST_COLLECTOR_EXCLUDED_INTERFACES.map((pattern: string): string => {
+          return `                - "${pattern}"`;
+        }),
+        "              match_type: regexp",
+      ].join("\n"),
+    );
+    expect(template).toContain(
+      [
+        "          disk:",
+        "            exclude:",
+        `              devices: [${HOST_COLLECTOR_EXCLUDED_DISK_DEVICES.map(
+          (pattern: string): string => {
+            return `"${pattern}"`;
+          },
+        ).join(", ")}]`,
+        "              match_type: regexp",
+      ].join("\n"),
+    );
+  });
+});
+
+/*
  * THE JOURNAL, FILED UNDER ITS UNITS (#9748).
  *
  * journalctl hands each entry over as a map of its fields, and the journal
@@ -872,6 +1083,422 @@ describe("Windows and macOS", () => {
         parse(getHostCollectorDefaultConfig(HostCollectorOsType.Any)).receivers,
       ),
     ).toEqual(["host_metrics"]);
+  });
+});
+
+/*
+ * Of the Security log, a Windows host sends only what Security Events reads
+ * (#12454): on a domain controller or a file server the rest - network and
+ * service logons, logoffs, special privileges, Kerberos tickets, object
+ * access - is most of the log, tens to hundreds of events a second that
+ * nothing in OneUptime reads. The query's ids are written out beside the
+ * default, and these tests hold them to the parser's tables: the same ids,
+ * and an event the parser keeps is one the query selects, read the way
+ * Windows reads it, an XPath per Select over the event's own XML.
+ */
+describe("of the Security log, a Windows host sends what Security Events reads", () => {
+  /*
+   * The parser's events that Windows writes to the Security log: all of
+   * Security-Auditing's, and the event log service's but 104, the System
+   * log cleared, which is written to the System log.
+   */
+  const SECURITY_LOG_PROVIDERS: Array<string> = [
+    WINDOWS_PROVIDERS.securityAuditing,
+    WINDOWS_PROVIDERS.eventLog,
+  ];
+
+  function securityLogIdsOf(provider: string): Array<string> {
+    return getWindowsEventIds(provider).filter((eventId: string): boolean => {
+      return !(provider === WINDOWS_PROVIDERS.eventLog && eventId === "104");
+    });
+  }
+
+  const xmlWindow: JSDOM["window"] = new JSDOM("").window;
+
+  function readXml(xml: string): Document {
+    return new xmlWindow.DOMParser().parseFromString(xml, "text/xml");
+  }
+
+  function selectsOf(query: string): Array<string> {
+    return Array.from(readXml(query).getElementsByTagName("Select")).map(
+      (select: Element): string => {
+        return select.textContent || "";
+      },
+    );
+  }
+
+  /*
+   * Whether the query selects an event: any of its Selects, evaluated over
+   * the event's XML as Windows renders it. Windows reads names without
+   * their namespace, and jsdom's XPath matches an attribute's name only in
+   * lowercase, so the event is read without its namespace and with its
+   * attributes' names lowercased; the query's own names are held to
+   * Windows' spelling apart.
+   */
+  function querySelects(spec: WindowsEventSpec): boolean {
+    const event: Document = readXml(
+      xmlBody(spec)
+        .replace(
+          " xmlns='http://schemas.microsoft.com/win/2004/08/events/event'",
+          "",
+        )
+        .replace(/ ([A-Za-z]+)='/g, (_match: string, name: string): string => {
+          return ` ${name.toLowerCase()}='`;
+        }),
+    );
+
+    return selectsOf(WINDOWS_SECURITY_LOG_QUERY).some(
+      (select: string): boolean => {
+        return event.evaluate(
+          select,
+          event,
+          null,
+          xmlWindow.XPathResult.BOOLEAN_TYPE,
+          null,
+        ).booleanValue;
+      },
+    );
+  }
+
+  // Whether Security Events makes a security event of it, sent as the collector sends it.
+  function parserKeeps(spec: WindowsEventSpec): boolean {
+    return (
+      WindowsEventLogParser.parse(
+        logLine(collectorOtlpBody(spec), { "host.name": "win-01" }),
+      ).length > 0
+    );
+  }
+
+  function securityLogEvent(
+    eventId: string,
+    provider: string,
+  ): WindowsEventSpec {
+    if (eventId === "4624") {
+      return successfulSignIn();
+    }
+    if (eventId === "4625") {
+      return failedSignIn();
+    }
+    if (eventId === "4688") {
+      return processCreated();
+    }
+    if (provider === WINDOWS_PROVIDERS.eventLog) {
+      return windowsEvent(Number(eventId), provider, "Security", [], {
+        userData: {
+          name: "LogFileCleared",
+          fields: [
+            ["SubjectUserSid", "S-1-5-21-1-2-3-500"],
+            ["SubjectUserName", "admin"],
+            ["SubjectDomainName", "CORP"],
+            ["SubjectLogonId", "0x8dcdc"],
+          ],
+        },
+      });
+    }
+
+    return windowsEvent(Number(eventId), provider, "Security", [
+      ["SubjectUserSid", "S-1-5-21-1-2-3-500"],
+      ["SubjectUserName", "admin"],
+      ["SubjectDomainName", "CORP"],
+      ["SubjectLogonId", "0x8dcdc"],
+      ["TargetUserSid", "S-1-5-21-1-2-3-1104"],
+      ["TargetUserName", "alice"],
+      ["TargetDomainName", "CORP"],
+      ["MemberName", "CN=alice,OU=Staff,DC=corp,DC=example"],
+      ["ServiceName", "updater"],
+      ["ServiceFileName", "C:\\ProgramData\\updater.exe"],
+      ["TaskName", "\\Updater"],
+    ]);
+  }
+
+  test("the receiver reads the query, and never a channel beside it, which the receiver refuses", () => {
+    const config: ParsedConfig = parse(
+      getHostCollectorDefaultConfig(HostCollectorOsType.Windows),
+    );
+
+    expect(config.receivers["windows_event_log/security"]).toEqual({
+      query: `${WINDOWS_SECURITY_LOG_QUERY}\n`,
+      start_at: "end",
+    });
+    expect(
+      getHostCollectorDefaultConfig(HostCollectorOsType.Windows),
+    ).toContain(
+      `  windows_event_log/security:\n${WINDOWS_SECURITY_LOG_RECEIVER_SETTINGS}\n`,
+    );
+
+    // Every other log is read whole, by its channel.
+    for (const name of Object.keys(config.receivers)) {
+      if (!name.startsWith("windows_event_log/")) {
+        continue;
+      }
+      const receiver: Record<string, unknown> = config.receivers[
+        name
+      ] as Record<string, unknown>;
+      expect([name, "channel" in receiver && "query" in receiver]).toEqual([
+        name,
+        false,
+      ]);
+      expect([name, "channel" in receiver || "query" in receiver]).toEqual([
+        name,
+        true,
+      ]);
+    }
+  });
+
+  test("the query is Event Viewer's form: one query of the Security log, a few event ids to a Select, in Windows' own names", () => {
+    const query: Document = readXml(WINDOWS_SECURITY_LOG_QUERY);
+
+    expect(query.getElementsByTagName("parsererror")).toHaveLength(0);
+    expect(query.documentElement.tagName).toBe("QueryList");
+
+    const queries: Array<Element> = Array.from(
+      query.getElementsByTagName("Query"),
+    );
+    expect(queries).toHaveLength(1);
+    expect(queries[0]!.getAttribute("Id")).toBe("0");
+    expect(queries[0]!.getAttribute("Path")).toBe("Security");
+
+    const selects: Array<Element> = Array.from(
+      query.getElementsByTagName("Select"),
+    );
+    expect(selects.length).toBeGreaterThan(1);
+
+    for (const select of selects) {
+      const xpath: string = select.textContent || "";
+
+      expect(select.getAttribute("Path")).toBe("Security");
+      // Windows refuses an expression past a certain complexity.
+      expect([xpath, (xpath.match(/[=]/g) || []).length <= 10]).toEqual([
+        xpath,
+        true,
+      ]);
+      // Every name in it is Windows' own, spelled as Windows spells it.
+      expect(
+        new Set(xpath.replace(/'[^']*'/g, "").match(/[A-Za-z]+/g)),
+      ).toEqual(
+        new Set(
+          xpath.includes("EventData")
+            ? [
+                "System",
+                "Provider",
+                "Name",
+                "and",
+                "EventID",
+                "EventData",
+                "Data",
+                "or",
+              ]
+            : xpath.includes(" or ")
+              ? ["System", "Provider", "Name", "and", "EventID", "or"]
+              : ["System", "Provider", "Name", "and", "EventID"],
+        ),
+      );
+    }
+  });
+
+  test("it asks for the events the parser reads of the Security log, by provider, and no others", () => {
+    // Each Select's provider and event ids, as Windows reads them.
+    const PROVIDER: RegExp = /Provider\[@Name='([^']+)'\]/;
+    const asked: Array<string> = selectsOf(WINDOWS_SECURITY_LOG_QUERY).flatMap(
+      (select: string): Array<string> => {
+        const provider: string = PROVIDER.exec(select)?.[1] || "";
+
+        return Array.from(select.matchAll(/EventID=(\d+)/g)).map(
+          (match: RegExpMatchArray): string => {
+            return `${provider} ${match[1]}`;
+          },
+        );
+      },
+    );
+    const parsed: Array<string> = SECURITY_LOG_PROVIDERS.flatMap(
+      (provider: string): Array<string> => {
+        return securityLogIdsOf(provider).map((eventId: string): string => {
+          return `${provider} ${eventId}`;
+        });
+      },
+    );
+
+    expect(new Set(asked)).toEqual(new Set(parsed));
+    // 4624 once to a Select of its logon types, every other id once.
+    expect(
+      asked.filter((id: string): boolean => {
+        return !id.endsWith(" 4624");
+      }),
+    ).toHaveLength(parsed.length - 1);
+    // Sign-ins, processes, accounts, groups, services, tasks, the audit policy, the log cleared.
+    expect(parsed).toEqual(
+      expect.arrayContaining(
+        [
+          "4624",
+          "4625",
+          "4688",
+          "4720",
+          "4732",
+          "4740",
+          "4697",
+          "4698",
+          "4719",
+        ].map((eventId: string): string => {
+          return `${WINDOWS_PROVIDERS.securityAuditing} ${eventId}`;
+        }),
+      ),
+    );
+    expect(parsed).toContain(`${WINDOWS_PROVIDERS.eventLog} 1102`);
+
+    // The tables the query is written from, in the parser's names.
+    expect(
+      WINDOWS_SECURITY_LOG_EVENT_IDS.map(
+        (provider: { provider: string }): string => {
+          return provider.provider;
+        },
+      ),
+    ).toEqual(SECURITY_LOG_PROVIDERS);
+    expect(WINDOWS_SECURITY_LOG_SIGN_IN_LOGON_TYPES.map(String)).toEqual(
+      Array.from(KEPT_LOGON_TYPES.keys()).sort(
+        (a: string, b: string): number => {
+          return Number(a) - Number(b);
+        },
+      ),
+    );
+  });
+
+  test("it selects each of those events as Windows renders it", () => {
+    for (const provider of SECURITY_LOG_PROVIDERS) {
+      for (const eventId of securityLogIdsOf(provider)) {
+        expect([
+          provider,
+          eventId,
+          querySelects(securityLogEvent(eventId, provider)),
+        ]).toEqual([provider, eventId, true]);
+      }
+    }
+  });
+
+  test("the System log cleared, the parser's other cleared log, comes in with the System log, read whole", () => {
+    const systemLogCleared: WindowsEventSpec = windowsEvent(
+      104,
+      WINDOWS_PROVIDERS.eventLog,
+      "System",
+      [],
+      {
+        userData: {
+          name: "LogFileCleared",
+          fields: [
+            ["SubjectUserName", "admin"],
+            ["SubjectDomainName", "CORP"],
+            ["Channel", "System"],
+          ],
+        },
+      },
+    );
+
+    expect(getWindowsEventIds(WINDOWS_PROVIDERS.eventLog)).toContain("104");
+    expect(parserKeeps(systemLogCleared)).toBe(true);
+    expect(
+      parse(getHostCollectorDefaultConfig(HostCollectorOsType.Windows))
+        .receivers["windows_event_log/system"],
+    ).toEqual({ channel: "System", start_at: "end" });
+  });
+
+  test("an event Security Events keeps is one the query selects", () => {
+    for (const provider of SECURITY_LOG_PROVIDERS) {
+      for (const eventId of securityLogIdsOf(provider)) {
+        const event: WindowsEventSpec = securityLogEvent(eventId, provider);
+
+        if (parserKeeps(event)) {
+          expect([eventId, querySelects(event)]).toEqual([eventId, true]);
+        }
+      }
+    }
+
+    // The events the tests above build are ones it keeps, most of them.
+    expect(parserKeeps(failedSignIn())).toBe(true);
+    expect(parserKeeps(successfulSignIn())).toBe(true);
+    expect(parserKeeps(processCreated())).toBe(true);
+    expect(
+      parserKeeps(securityLogEvent("1102", WINDOWS_PROVIDERS.eventLog)),
+    ).toBe(true);
+  });
+
+  test("of the successful sign-ins, the logon types a person made, as the parser keeps them, and no others", () => {
+    for (let logonType: number = 0; logonType <= 13; logonType++) {
+      const signIn: WindowsEventSpec = successfulSignIn({
+        LogonType: String(logonType),
+      });
+      const kept: boolean = KEPT_LOGON_TYPES.has(String(logonType));
+
+      expect([logonType, querySelects(signIn), parserKeeps(signIn)]).toEqual([
+        logonType,
+        kept,
+        kept,
+      ]);
+    }
+
+    // Network, batch, service and unlock logons: most of a domain controller's log.
+    for (const noisy of NOISY_LOGON_TYPES) {
+      expect(querySelects(successfulSignIn({ LogonType: noisy }))).toBe(false);
+    }
+  });
+
+  test("the events nothing in OneUptime reads stay on the host", () => {
+    for (const eventId of [
+      // Logoffs, special privileges, Kerberos and NTLM, object access, the firewall.
+      "4634",
+      "4647",
+      "4672",
+      "4768",
+      "4769",
+      "4770",
+      "4776",
+      "4656",
+      "4658",
+      "4662",
+      "4663",
+      "4690",
+      "4703",
+      "4798",
+      "4799",
+      "5140",
+      "5145",
+      "5156",
+      "5158",
+    ]) {
+      const event: WindowsEventSpec = securityLogEvent(
+        eventId,
+        WINDOWS_PROVIDERS.securityAuditing,
+      );
+
+      expect([eventId, querySelects(event), parserKeeps(event)]).toEqual([
+        eventId,
+        false,
+        false,
+      ]);
+    }
+
+    // An id the parser reads, from a provider that is not the one it reads it of.
+    expect(
+      querySelects({
+        ...failedSignIn(),
+        provider: "Microsoft-Windows-Some-Other-Provider",
+      }),
+    ).toBe(false);
+  });
+
+  /*
+   * The Dashboard shows the defaults, and loads this module to: the parser
+   * would bring the date and query libraries it reads events with (about
+   * 1.2 MB minified, against the module's 12 KB) into every Host page.
+   */
+  test("the default's module holds the ids itself, and does not load the parser", () => {
+    const source: string = fs.readFileSync(
+      path.join(
+        __dirname,
+        "../../../Utils/HostCollector/HostCollectorDefaultConfig.ts",
+      ),
+      "utf8",
+    );
+
+    expect(source).not.toMatch(/from "[^"]*SecurityEvent\//);
   });
 });
 

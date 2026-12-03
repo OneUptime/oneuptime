@@ -38,13 +38,15 @@ import { describeAwsHealthEventType } from "../../../../Utils/Telemetry/CloudCha
  *   CloudTrailEvent only the error code, the Region and who called
  *   (userIdentity.arn) are read - and, when the caller could be
  *   OneUptime's own session, the key it signed with and where its session
- *   came from (OneUptimeAwsSessions), and for a change of who may restore a
- *   snapshot, whether it added anyone (readSnapshotSharingGrant): a yes or
- *   no, never which accounts. Its request parameters can carry anything,
- *   and are never kept - unless the project's Security Events read the
- *   account's audit log (Cloud audit logs, keepAuditRecords): then each
- *   event's CloudTrailEvent is handed back whole, sign-ins too, for the
- *   CloudTrail parser to judge.
+ *   came from (OneUptimeAwsSessions), for a change of who may restore a
+ *   snapshot, whether it added anyone (readSnapshotSharingGrant), and for a
+ *   DynamoDB UpdateTable, whether it changed the table's key, deletion
+ *   protection, replicas or stream (readTableUpdatePosture): each a yes or
+ *   no, never which accounts or settings. Its request parameters can carry
+ *   anything, and are never kept - unless the project's Security Events
+ *   read the account's audit log (Cloud audit logs, keepAuditRecords): then
+ *   each event's CloudTrailEvent is handed back whole, sign-ins too, for
+ *   the CloudTrail parser to judge.
  *
  *   AWS Health DescribeEvents (AWS JSON 1.1, target
  *   AWSHealth_20160804.DescribeEvents, in the partition's home Region), and
@@ -205,6 +207,60 @@ export function readSnapshotSharingGrant(data: {
   return (removed || 0) > 0 ? false : undefined;
 }
 
+// The DynamoDB call that changes a table, whatever of it it changes.
+export const AWS_TABLE_UPDATE_EVENT: string = "UpdateTable";
+
+/*
+ * The parameters of an UpdateTable that change what Data Security reads of
+ * the table: whose key encrypts it, its deletion protection and the Regions
+ * it is copied to - and its stream, which hands every write to whoever
+ * reads it.
+ */
+export const AWS_TABLE_POSTURE_PARAMETERS: ReadonlyArray<string> = [
+  "SSESpecification",
+  "DeletionProtectionEnabled",
+  "ReplicaUpdates",
+  "StreamSpecification",
+];
+
+/*
+ * WHETHER AN UPDATETABLE CHANGED A TABLE'S POSTURE (#12357). DynamoDB auto
+ * scaling calls UpdateTable all day to move a table's or an index's
+ * provisioned throughput, and a pipeline calls it to change a billing mode
+ * or an index: none of which Data Security reads, though each made every
+ * data-security connection of the project due for a read of the whole
+ * connection. Read from the request: true when it names any of
+ * AWS_TABLE_POSTURE_PARAMETERS (CloudTrail writes them with a lower-case
+ * first letter, sSESpecification), false when it names none of them,
+ * undefined when the record has no parameters to say - and a change that
+ * does not say is read as one that may have. A yes or no: the settings
+ * themselves are never kept.
+ */
+export function readTableUpdatePosture(data: {
+  eventSource: string;
+  eventName: string;
+  trail: JSONObject;
+}): boolean | undefined {
+  if (
+    data.eventSource.toLowerCase() !== "dynamodb.amazonaws.com" ||
+    data.eventName !== AWS_TABLE_UPDATE_EVENT
+  ) {
+    return undefined;
+  }
+
+  const parameters: JSONObject = readObject(data.trail["requestParameters"]);
+
+  if (Object.keys(parameters).length === 0) {
+    return undefined;
+  }
+
+  return AWS_TABLE_POSTURE_PARAMETERS.some((name: string): boolean => {
+    const value: unknown = parameterOf(parameters, name);
+
+    return value !== undefined && value !== null;
+  });
+}
+
 // One CloudTrail event as a change, or null for machinery.
 export function readAwsTrailEvent(data: {
   event: JSONObject;
@@ -237,6 +293,11 @@ export function readAwsTrailEvent(data: {
     eventName,
     trail,
   });
+  const changesPosture: boolean | undefined = readTableUpdatePosture({
+    eventSource,
+    eventName,
+    trail,
+  });
 
   return {
     kind: "change",
@@ -251,6 +312,7 @@ export function readAwsTrailEvent(data: {
       readText(readObject(trail["userIdentity"])["arn"]) || undefined,
     ...(couldBeOneUptimeAwsSession(session) ? { actorSession: session } : {}),
     ...(grantsAccess !== undefined ? { grantsAccess } : {}),
+    ...(changesPosture !== undefined ? { changesPosture } : {}),
     resources: readArray(data.event["Resources"])
       .map((raw: unknown) => {
         const resource: JSONObject = readObject(raw);

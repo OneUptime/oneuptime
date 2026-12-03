@@ -63,6 +63,50 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   tableDescription:
     "Logs of all the Telegram messages sent out to all users and subscribers for this project.",
 })
+/*
+ * A row names the records it was sent about, and holds NULL in each other
+ * key. Every read by one of these keys asks for a value - the database's
+ * own when the record a key names is deleted, the logs of one record -
+ * never NULL. So each index holds only the rows that set its key (WHERE ...
+ * IS NOT NULL), and a row costs an entry in the indexes of the keys it sets
+ * alone, where it cost one in each (#12207).
+ *
+ * No index of their own, either, for:
+ *   - "telegramCostInUSDCents": nothing reads the log by its cost.
+ */
+@Index(["incidentId"], {
+  where: '"incidentId" IS NOT NULL',
+})
+@Index(["alertId"], {
+  where: '"alertId" IS NOT NULL',
+})
+@Index(["monitorId"], {
+  where: '"monitorId" IS NOT NULL',
+})
+@Index(["scheduledMaintenanceId"], {
+  where: '"scheduledMaintenanceId" IS NOT NULL',
+})
+@Index(["statusPageId"], {
+  where: '"statusPageId" IS NOT NULL',
+})
+@Index(["statusPageAnnouncementId"], {
+  where: '"statusPageAnnouncementId" IS NOT NULL',
+})
+@Index(["userId"], {
+  where: '"userId" IS NOT NULL',
+})
+@Index(["teamId"], {
+  where: '"teamId" IS NOT NULL',
+})
+@Index(["onCallDutyPolicyId"], {
+  where: '"onCallDutyPolicyId" IS NOT NULL',
+})
+@Index(["onCallDutyPolicyEscalationRuleId"], {
+  where: '"onCallDutyPolicyEscalationRuleId" IS NOT NULL',
+})
+@Index(["onCallDutyPolicyScheduleId"], {
+  where: '"onCallDutyPolicyScheduleId" IS NOT NULL',
+})
 export default class TelegramLog extends BaseModel {
   @ColumnAccessControl({
     create: [],
@@ -285,7 +329,6 @@ export default class TelegramLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.Number,
@@ -345,7 +388,6 @@ export default class TelegramLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -403,7 +445,6 @@ export default class TelegramLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -461,7 +502,6 @@ export default class TelegramLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -519,7 +559,6 @@ export default class TelegramLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -577,7 +616,6 @@ export default class TelegramLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -636,7 +674,6 @@ export default class TelegramLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -695,7 +732,6 @@ export default class TelegramLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -758,7 +794,6 @@ export default class TelegramLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -816,7 +851,6 @@ export default class TelegramLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -880,7 +914,6 @@ export default class TelegramLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -943,7 +976,6 @@ export default class TelegramLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,

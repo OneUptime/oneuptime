@@ -39,6 +39,7 @@ import TraceScrubRuleService from "../../Services/TraceScrubRuleService";
 import SecurityEventRetention from "../SecurityEvent/SecurityEventRetention";
 import SecurityEventsReadTelemetry from "../SecurityEvent/SecurityEventsReadTelemetry";
 import logger from "../Logger";
+import { DECLARED_STORE_DISCOVERED_FROM } from "./DataStoreSources";
 
 /*
  * THE STORES ONEUPTIME KEEPS FOR A PROJECT'S SECURITY, DECLARED (#10398).
@@ -81,10 +82,10 @@ import logger from "../Logger";
  * Discovery declares them every quarter of an hour; the record of
  * processing does too, at most once a minute a project, so the record an
  * auditor exports is never missing a store the project holds.
+ *
+ * A declared store says OneUptime found it (DECLARED_STORE_DISCOVERED_FROM,
+ * in DataStoreSources).
  */
-
-// How a declared store says it was found: OneUptime declares it.
-export const DECLARED_STORE_DISCOVERED_FROM: string = "OneUptime";
 
 // How long after the vault was last written its store is kept: its 30 days, and a day for the schedule.
 export const ADDRESS_VAULT_STORE_GRACE_IN_DAYS: number = 1;

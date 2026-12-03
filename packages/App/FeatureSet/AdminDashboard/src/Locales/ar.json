@@ -4998,5 +4998,12 @@
   "What projects sent: emails, SMS, calls, push notifications, webhooks, and WhatsApp, Telegram and workspace messages.": "ما أرسلته المشاريع: رسائل البريد الإلكتروني والرسائل النصية والمكالمات والإشعارات الفورية وخطافات الويب ورسائل WhatsApp وTelegram ومساحات العمل.",
   "Run Logs": "سجلات التشغيل",
   "Workflow runs, on-call policy runs and the pages they sent, data pipeline runs and AI Logs.": "عمليات تشغيل سير العمل وعمليات تشغيل سياسات المناوبة والاستدعاءات التي أرسلتها وعمليات تشغيل مسارات البيانات وسجلات الذكاء الاصطناعي.",
-  "Forever": "إلى الأبد"
+  "Forever": "إلى الأبد",
+  "Checks Kept with Incidents and Alerts": "الفحوص المحفوظة مع الحوادث والتنبيهات",
+  "Incidents, alerts and monitor status changes keep the check behind them: in full for the length below, then as a summary.": "تحتفظ الحوادث والتنبيهات وتغييرات حالة المراقبات بالفحص الذي تسبب فيها: كاملًا خلال المدة أدناه، ثم ملخصًا.",
+  "Edit Check Retention": "تعديل مدة الاحتفاظ بالفحوص",
+  "Full Checks": "الفحوص الكاملة",
+  "How long a check is kept whole. Then it keeps its status code, response time and matched criteria, not its response body.": "المدة التي يُحفظ فيها الفحص كاملًا. بعدها يبقى رمز الحالة وزمن الاستجابة والمعايير المطابقة، دون نص الاستجابة.",
+  "A smaller, cheaper model of this provider for OneUptime AI's short calls, such as classifying an investigation or titling a conversation. Leave empty to use the Model Name.": "نموذج أصغر وأرخص من هذا المزوّد لاستدعاءات OneUptime AI القصيرة، مثل تصنيف تحقيق أو وضع عنوان لمحادثة. اتركه فارغًا لاستخدام اسم النموذج.",
+  "Fast Model Name": "اسم النموذج السريع"
 }

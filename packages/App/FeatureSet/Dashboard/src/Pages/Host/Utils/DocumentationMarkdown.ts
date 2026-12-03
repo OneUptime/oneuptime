@@ -10,7 +10,9 @@ import {
 import { getKubernetesSetupGuide } from "../../Kubernetes/Utils/DocumentationMarkdown";
 import { HOST_COLLECTOR_VERSION } from "../../../Components/AgentVersion/AgentKind";
 import {
+  HOST_COLLECTOR_DISK_EXCLUSION,
   HOST_COLLECTOR_FILESYSTEM_EXCLUSION,
+  HOST_COLLECTOR_NETWORK_EXCLUSION,
   HOST_COLLECTOR_PROCESS_SERIES,
   getHostCollectorCloudDetection,
 } from "Common/Utils/HostCollector/HostCollectorDefaultConfig";
@@ -206,6 +208,7 @@ export function getHostCollectorConfig(data: {
           system.memory.utilization:
             enabled: true
       disk:
+${HOST_COLLECTOR_DISK_EXCLUSION}
       filesystem:
 ${HOST_COLLECTOR_FILESYSTEM_EXCLUSION}
         metrics:
@@ -213,6 +216,7 @@ ${HOST_COLLECTOR_FILESYSTEM_EXCLUSION}
             enabled: true
       load:
       network:
+${HOST_COLLECTOR_NETWORK_EXCLUSION}
       processes:
       paging:
       # How long the host has been up (system.uptime): when it last started.

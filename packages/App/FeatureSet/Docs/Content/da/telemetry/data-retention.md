@@ -99,6 +99,7 @@ Tjenester, værter, Kubernetes-klynger, Docker- og Podman-værter, Docker Swarm-
 | Løste hændelser og advarsler, med deres tidslinjer, noter og filer | Indtil projektet vælger en periode | **Hændelser → Indstillinger → Dataopbevaring** og **Advarsler → Indstillinger → Dataopbevaring**: se [Dataopbevaring](/docs/incidents/settings#dataopbevaring). På en selvhostet installation holder **Behold i højst** i Admin Dashboard alle projekter til en grænse |
 | Notifikationslogs: e-mails, SMS, opkald, push-notifikationer, webhooks samt WhatsApp-, Telegram- og workspace-beskeder | 30 dage, medmindre det ændres; 3 dage på OneUptime Cloud | På en selvhostet installation, **Notifikationslogs** i Admin Dashboard |
 | Kørselslogs: arbejdsgangskørsler, kørsler af vagtpolitikker og de kald, de sendte, datapipelinekørsler og AI-logs | 90 dage, medmindre det ændres; på OneUptime Cloud 30 dage og 90 for datapipelinekørsler | På en selvhostet installation, **Kørselslogs** i Admin Dashboard |
+| Det tjek, der ligger bag hver hændelse, advarsel og statusændring for en monitor, som **Vis logge** viser det | I sin helhed i 90 dage, medmindre det ændres, 90 dage på OneUptime Cloud; derefter kun dets resumé: statuskode, svartid og de kriterier, det opfyldte | På en selvhostet installation, **Fulde tjek** i Admin Dashboard |
 
 ## Hvad opbevaring koster
 

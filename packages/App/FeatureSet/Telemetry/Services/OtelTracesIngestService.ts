@@ -102,6 +102,8 @@ import TracePipelineService, {
   LoadedTracePipeline,
 } from "./TracePipelineService";
 import LlmModelPriceService from "./LlmModelPriceService";
+import { loadProjectConfigOrNone } from "../Utils/ProjectConfigLoad";
+import { isScrubRulesUnreadable } from "../Utils/ScrubRulesUnreadable";
 import { LlmModelPrice } from "Common/Types/Telemetry/LlmCostCatalog";
 import TraceScrubRule from "Common/Models/DatabaseModels/TraceScrubRule";
 import { ScrubRegExp } from "Common/Types/Telemetry/ScrubRule";
@@ -501,30 +503,57 @@ export default class OtelTracesIngestService extends OtelIngestBaseService {
       const openStackTraceEntityKeys: OpenStackTraceEntityKeyResolver =
         new OpenStackTraceEntityKeyResolver(projectId);
 
-      // Load trace pipeline artifacts once per batch (60s cached inside services).
-      let dropFilters: Array<LoadedTraceDropFilter> = [];
-      let scrubRules: Array<CompiledTraceScrubRule> = [];
-      let pipelines: Array<LoadedTracePipeline> = [];
-      let modelPriceOverrides: Array<LlmModelPrice> = [];
-      try {
-        [dropFilters, scrubRules, pipelines, modelPriceOverrides] =
-          await Promise.all([
-            TraceDropFilterService.loadDropFilters(projectId),
-            TraceScrubRuleService.loadScrubRules(projectId),
-            TracePipelineService.loadPipelines(projectId),
-            LlmModelPriceService.loadModelPrices(projectId),
-          ]);
-      } catch (err) {
-        logger.warn(
-          `Failed to load trace pipeline rules for project ${projectId.toString()}; skipping: ${
-            err instanceof Error ? err.message : String(err)
-          }`,
-        );
-        dropFilters = [];
-        scrubRules = [];
-        pipelines = [];
-        modelPriceOverrides = [];
-      }
+      /*
+       * Load trace pipeline artifacts once per batch (60s cached inside
+       * services), each on its own: one that cannot be read is skipped,
+       * and never costs the batch the others - its scrub rules (#12281).
+       * Scrub rules the project is known to have, never read on this
+       * server and unreadable now, fail the batch instead: it is not
+       * stored without them, and is tried again (#12550).
+       */
+      const [dropFilters, scrubRules, pipelines, modelPriceOverrides]: [
+        Array<LoadedTraceDropFilter>,
+        Array<CompiledTraceScrubRule>,
+        Array<LoadedTracePipeline>,
+        Array<LlmModelPrice>,
+      ] = await Promise.all([
+        loadProjectConfigOrNone({
+          surface: "OTLP traces",
+          what: "trace drop filters",
+          projectId: projectId,
+          load: (): Promise<Array<LoadedTraceDropFilter>> => {
+            return TraceDropFilterService.loadDropFilters(projectId);
+          },
+          none: [],
+        }),
+        loadProjectConfigOrNone({
+          surface: "OTLP traces",
+          what: "trace scrub rules",
+          projectId: projectId,
+          load: (): Promise<Array<CompiledTraceScrubRule>> => {
+            return TraceScrubRuleService.loadScrubRules(projectId);
+          },
+          none: [],
+        }),
+        loadProjectConfigOrNone({
+          surface: "OTLP traces",
+          what: "trace pipelines",
+          projectId: projectId,
+          load: (): Promise<Array<LoadedTracePipeline>> => {
+            return TracePipelineService.loadPipelines(projectId);
+          },
+          none: [],
+        }),
+        loadProjectConfigOrNone({
+          surface: "OTLP traces",
+          what: "LLM model prices",
+          projectId: projectId,
+          load: (): Promise<Array<LlmModelPrice>> => {
+            return LlmModelPriceService.loadModelPrices(projectId);
+          },
+          none: [],
+        }),
+      ]);
 
       /*
        * The addresses and users this batch's Hash rules hide, kept for
@@ -1452,11 +1481,14 @@ export default class OtelTracesIngestService extends OtelIngestBaseService {
        */
       await Promise.allSettled(pendingAcks);
 
-      logger.error(
-        "Critical error in processTracesAsync:",
-        getLogAttributesFromRequest(req as RequestLike),
-      );
-      logger.error(error, getLogAttributesFromRequest(req as RequestLike));
+      // Logged where its scrub rules failed to load, once a minute (#12550).
+      if (!isScrubRulesUnreadable(error)) {
+        logger.error(
+          "Critical error in processTracesAsync:",
+          getLogAttributesFromRequest(req as RequestLike),
+        );
+        logger.error(error, getLogAttributesFromRequest(req as RequestLike));
+      }
       throw error;
     }
   }

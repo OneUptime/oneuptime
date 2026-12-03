@@ -232,3 +232,432 @@ describe.each(["DockerAgent", "PodmanAgent"])(
     });
   },
 );
+
+/*
+ * How often a file log receiver looks for new lines (#12455). Each look
+ * globs the receiver's paths, opens every file they match and reads its
+ * fingerprint, idle or not, and the receiver's own default is a look every
+ * 200ms: a host running 50 containers opened their 50 log files five times
+ * a second, while the batch held what they read for up to 10s anyway. The
+ * receivers that tail a container's or a service's logs look once a second;
+ * Swarm's inventory receivers, less often still.
+ */
+const LOG_FILE_CONFIGS = [
+  "agents/DockerAgent/otel-collector-config.yaml",
+  "agents/PodmanAgent/otel-collector-config.yaml",
+  "agents/DockerSwarmAgent/otel-collector-config.yaml",
+  "agents/OpenStackAgent/otel-collector-logs-files.yaml",
+];
+
+const DURATION_UNITS_IN_MS = {
+  ms: 1,
+  s: 1000,
+  m: 60 * 1000,
+  h: 60 * 60 * 1000,
+};
+
+// A collector duration ("1s", "500ms") in milliseconds; NaN for anything else.
+function durationInMs(duration) {
+  const match = /^(\d+(?:\.\d+)?)(ms|s|m|h)$/.exec(String(duration));
+
+  return match ? Number(match[1]) * DURATION_UNITS_IN_MS[match[2]] : NaN;
+}
+
+describe.each(LOG_FILE_CONFIGS)(
+  "%s: the file log receivers look for new lines once a second",
+  (file) => {
+    const receivers = yaml.load(readRepoFile(file)).receivers;
+    const fileLogs = Object.keys(receivers).filter((name) => {
+      return /^(filelog|file_log)(\/|$)/.test(name);
+    });
+
+    test("the receiver of the logs looks once a second", () => {
+      expect(receivers.filelog.poll_interval).toBe("1s");
+    });
+
+    test("no file log receiver looks more often, as the receiver's 200ms default would", () => {
+      expect(fileLogs.length).toBeGreaterThan(0);
+
+      for (const name of fileLogs) {
+        expect({
+          name,
+          atLeastASecond: durationInMs(receivers[name].poll_interval) >= 1000,
+        }).toEqual({ name, atLeastASecond: true });
+      }
+    });
+  },
+);
+
+test("a collector duration reads in milliseconds", () => {
+  expect(durationInMs("1s")).toBe(1000);
+  expect(durationInMs("200ms")).toBe(200);
+  expect(durationInMs("1.5m")).toBe(90 * 1000);
+  expect(durationInMs(undefined)).toBeNaN();
+  expect(durationInMs("often")).toBeNaN();
+});
+
+/*
+ * EVERY AGENT'S COLLECTOR, BOUNDED (#12456), as #11752 bounded the Database,
+ * Docker, Swarm, Podman, VMware and OpenStack ones. The memory limiter looks
+ * once a second: a scrape-sized spike that lands between two looks 5s apart
+ * overshoots limit_mib before the limiter reacts. The exporter compresses,
+ * gives a request 30s, retries it for 2 minutes at most and queues a bounded
+ * number of requests: with its defaults - 1,000 requests and 5 minutes of
+ * retries - an XCP-ng or storage array collector, whose every request is a
+ * whole 8,192-point scrape, held up to 5 minutes of scrapes while OneUptime
+ * could not be reached, the OOM #11752 fixed elsewhere. Every collector
+ * config under agents/ is found by what it is, so a new one is held to the
+ * same.
+ */
+function agentCollectorConfigs() {
+  const files = [];
+  const walk = (directory) => {
+    for (const entry of fs.readdirSync(path.join(REPO_ROOT, directory), {
+      withFileTypes: true,
+    })) {
+      const file = path.posix.join(directory, entry.name);
+
+      if (entry.isDirectory()) {
+        if (entry.name !== "node_modules") {
+          walk(file);
+        }
+      } else if (
+        /\.ya?ml$/.test(entry.name) &&
+        !entry.name.startsWith("docker-compose")
+      ) {
+        const document = yaml.load(readRepoFile(file));
+
+        if (
+          document &&
+          document.receivers &&
+          document.exporters &&
+          document.service
+        ) {
+          files.push(file);
+        }
+      }
+    }
+  };
+
+  walk("agents");
+  return files.sort();
+}
+
+const AGENT_COLLECTOR_CONFIGS = agentCollectorConfigs();
+
+// The exporters that send to OneUptime: OTLP over HTTP, by either name.
+function otlpExporters(config) {
+  return Object.entries(config.exporters).filter(([name]) => {
+    return ["otlphttp", "otlp_http"].includes(name.split("/")[0]);
+  });
+}
+
+test("every agent's collector config is found, the ones #11752 left out among them", () => {
+  expect(AGENT_COLLECTOR_CONFIGS).toEqual(
+    expect.arrayContaining([
+      "agents/CephAgent/otel-collector-config.yaml",
+      "agents/ProxmoxAgent/otel-collector-config.yaml",
+      "agents/XcpNgAgent/otel-collector-config.yaml",
+      "agents/StorageArrayAgent/otel-collector-config.yaml",
+      "agents/StorageArrayAgent/otel-collector-config.flasharray-exporter.yaml",
+      "agents/StorageArrayAgent/otel-collector-config.flashblade.yaml",
+      "agents/StorageArrayAgent/otel-collector-config.netapp-ontap.yaml",
+      "agents/StorageArrayAgent/otel-collector-config.powerscale.yaml",
+      "agents/StorageArrayAgent/otel-collector-config.powerstore.yaml",
+      "agents/StorageArrayAgent/powerstore-syslog.yaml",
+      "agents/DatabaseAgent/configs/postgresql.yaml",
+      "agents/DockerAgent/otel-collector-config.yaml",
+      "agents/OpenStackAgent/otel-collector-traces.yaml",
+      "agents/VMwareAgent/otel-collector-config.yaml",
+    ]),
+  );
+});
+
+describe.each(AGENT_COLLECTOR_CONFIGS)(
+  "%s: bounded as #11752 bounded the agents' collectors",
+  (file) => {
+    const config = yaml.load(readRepoFile(file));
+
+    test("the memory limiter looks once a second, first in every pipeline", () => {
+      expect(config.processors.memory_limiter.check_interval).toBe("1s");
+
+      for (const [name, pipeline] of Object.entries(config.service.pipelines)) {
+        expect({ name, first: pipeline.processors[0] }).toEqual({
+          name,
+          first: "memory_limiter",
+        });
+      }
+    });
+
+    test("the exporter compresses, gives a request 30s, retries it for 2 minutes at most, and queues a bounded number of requests", () => {
+      const exporters = otlpExporters(config);
+      expect(exporters.length).toBeGreaterThan(0);
+
+      for (const [name, exporter] of exporters) {
+        expect({ name, compression: exporter.compression }).toEqual({
+          name,
+          compression: "gzip",
+        });
+        expect({ name, timeout: exporter.timeout }).toEqual({
+          name,
+          timeout: "30s",
+        });
+        expect({ name, retry: exporter.retry_on_failure }).toEqual({
+          name,
+          retry: {
+            enabled: true,
+            initial_interval: "5s",
+            max_interval: "30s",
+            max_elapsed_time: "120s",
+          },
+        });
+        expect({
+          name,
+          enabled: exporter.sending_queue.enabled,
+          consumers: exporter.sending_queue.num_consumers,
+        }).toEqual({ name, enabled: true, consumers: 4 });
+        expect(exporter.sending_queue.queue_size).toBeGreaterThan(0);
+        expect(exporter.sending_queue.queue_size).toBeLessThanOrEqual(512);
+      }
+    });
+
+    /*
+     * A batch with no send_batch_max_size is never split, so each request
+     * is a whole scrape (8,192 points and more, on purpose: OneUptime reads
+     * an inventory from one whole scrape), and the queue holds fewer.
+     */
+    test("a config that sends whole scrapes queues at most 256 of them", () => {
+      if (config.processors.batch.send_batch_max_size !== undefined) {
+        return;
+      }
+
+      for (const [name, exporter] of otlpExporters(config)) {
+        expect({
+          name,
+          queue: exporter.sending_queue.queue_size <= 256,
+        }).toEqual({ name, queue: true });
+      }
+    });
+  },
+);
+
+/*
+ * Each compose file's collector, given a container memory limit and
+ * GOMEMLIMIT (#12456), as the Kubernetes agent's chart gives its collectors
+ * (kubernetes-agent.memoryLimiter and kubernetes-agent.gomemlimit): the
+ * limiter's limit_mib is 80% of the container's memory, and GOMEMLIMIT is
+ * the limiter's, so the Go runtime collects garbage harder as the limiter
+ * starts shedding load, and the container's limit is only the backstop
+ * that keeps a collector that cannot keep up from taking the host's
+ * memory. Without either, nothing bounded the collector on the customer's
+ * appliance host if the limiter fell behind.
+ */
+const COLLECTOR_IMAGE =
+  /^(otel\/opentelemetry-collector-contrib:|oneuptime\/(docker|podman)-agent:)/;
+const CONFIG_TARGET = "/etc/otelcol-contrib/config.yaml";
+
+function composeFiles() {
+  return fs
+    .readdirSync(path.join(REPO_ROOT, "agents"))
+    .flatMap((agent) => {
+      return fs
+        .readdirSync(path.join(REPO_ROOT, "agents", agent))
+        .filter((name) => {
+          return /^docker-compose.*\.yml$/.test(name);
+        })
+        .map((name) => {
+          return `agents/${agent}/${name}`;
+        });
+    })
+    .sort();
+}
+
+// Every service that runs a collector: not the one-shot `validate` checks.
+function collectorServices() {
+  return composeFiles().flatMap((file) => {
+    const services = yaml.load(readRepoFile(file)).services || {};
+
+    return Object.entries(services)
+      .filter(([, service]) => {
+        return (
+          COLLECTOR_IMAGE.test(service.image || "") &&
+          !(service.command || []).includes("validate")
+        );
+      })
+      .map(([name, service]) => {
+        return [file, name, service];
+      });
+  });
+}
+
+// The collector configs a service may run: the one mounted, or the image's own.
+function configsOf(file, service) {
+  const directory = path.posix.dirname(file);
+  const mount = (service.volumes || [])
+    .map((volume) => {
+      return typeof volume === "string"
+        ? volume.split(":")
+        : [volume.source, volume.target];
+    })
+    .find(([, target]) => {
+      return target === CONFIG_TARGET;
+    });
+
+  if (!mount) {
+    // The Docker and Podman agents' images copy their config in.
+    return [`${directory}/otel-collector-config.yaml`];
+  }
+
+  const source = mount[0].replace(/^\.\//, "");
+  const chosen = /^\$\{([A-Z_]+):-([^}]+)\}$/.exec(source);
+
+  if (chosen) {
+    // Chosen in .env (the Storage Array agent's, by array): any shipped config.
+    return fs
+      .readdirSync(path.join(REPO_ROOT, directory))
+      .filter((name) => {
+        return /^otel-collector-config.*\.yaml$/.test(name);
+      })
+      .map((name) => {
+        return `${directory}/${name}`;
+      });
+  }
+
+  if (!fs.existsSync(path.join(REPO_ROOT, directory, source))) {
+    // install.sh downloads it from configs/ (the Database agent's, by receiver).
+    return fs
+      .readdirSync(path.join(REPO_ROOT, directory, "configs"))
+      .map((name) => {
+        return `${directory}/configs/${name}`;
+      });
+  }
+
+  return [`${directory}/${source}`];
+}
+
+function environmentOf(service) {
+  const environment = service.environment || [];
+
+  return Array.isArray(environment)
+    ? environment
+    : Object.entries(environment).map(([name, value]) => {
+        return `${name}=${value}`;
+      });
+}
+
+const COLLECTOR_SERVICES = collectorServices();
+
+test("every agent's collector service is found", () => {
+  expect(
+    COLLECTOR_SERVICES.map(([file, name]) => {
+      return `${file} ${name}`;
+    }),
+  ).toEqual(
+    expect.arrayContaining([
+      "agents/CephAgent/docker-compose.yml oneuptime-ceph-agent",
+      "agents/DatabaseAgent/docker-compose.yml oneuptime-database-agent",
+      "agents/DockerAgent/docker-compose.yml oneuptime-docker-agent",
+      "agents/DockerSwarmAgent/docker-compose.yml oneuptime-docker-swarm-agent",
+      "agents/OpenStackAgent/docker-compose.yml oneuptime-openstack-agent",
+      "agents/OpenStackAgent/docker-compose.logs.yml oneuptime-openstack-logs",
+      "agents/OpenStackAgent/docker-compose.traces.yml oneuptime-openstack-traces",
+      "agents/PodmanAgent/docker-compose.yml oneuptime-podman-agent",
+      "agents/ProxmoxAgent/docker-compose.yml oneuptime-proxmox-agent",
+      "agents/StorageArrayAgent/docker-compose.yml oneuptime-storage-array-agent",
+      "agents/StorageArrayAgent/docker-compose.yml powerstore-syslog",
+      "agents/VMwareAgent/docker-compose.yml oneuptime-vmware-agent",
+      "agents/XcpNgAgent/docker-compose.yml oneuptime-xcp-ng-agent",
+    ]),
+  );
+});
+
+describe.each(COLLECTOR_SERVICES)("%s %s", (file, name, service) => {
+  const limits = [
+    ...new Set(
+      configsOf(file, service).map((config) => {
+        return String(
+          yaml.load(readRepoFile(config)).processors.memory_limiter.limit_mib,
+        );
+      }),
+    ),
+  ];
+
+  test("every config it may run has the one memory limiter limit", () => {
+    expect(limits).toHaveLength(1);
+  });
+
+  /*
+   * The OpenStack agent's limiter is OPENSTACK_AGENT_MEMORY_LIMIT_MIB, which
+   * a very large cloud raises: GOMEMLIMIT follows it, and no fixed container
+   * limit is set, as one would stop the collector of a cloud that raised
+   * the setting alone. Compose cannot work out a quarter above it (#12617).
+   */
+  const fromSetting = /^\$\{env:([A-Z_]+)\}$/.exec(limits[0]);
+
+  /*
+   * The Docker and Podman agents' images set GOMEMLIMIT themselves, so
+   * every way of running them has it, and their compose files and guides
+   * list only what the operator sets.
+   */
+  const ownImage = /^oneuptime\/(docker|podman)-agent:/.test(service.image);
+
+  test("GOMEMLIMIT is the memory limiter's limit", () => {
+    if (ownImage) {
+      expect(
+        readRepoFile(`${path.posix.dirname(file)}/Dockerfile.tpl`).split("\n"),
+      ).toContain(`ENV GOMEMLIMIT=${limits[0]}MiB`);
+      return;
+    }
+
+    if (fromSetting) {
+      const setting = environmentOf(service).find((entry) => {
+        return entry.startsWith(`${fromSetting[1]}=`);
+      });
+      const fallback = /:-(\d+)\}$/.exec(setting)[1];
+
+      expect(environmentOf(service)).toContain(
+        `GOMEMLIMIT=\${${fromSetting[1]}:-${fallback}}MiB`,
+      );
+      return;
+    }
+
+    expect(environmentOf(service)).toContain(`GOMEMLIMIT=${limits[0]}MiB`);
+  });
+
+  test("its container may take a quarter more than the limiter's limit, and no more", () => {
+    if (fromSetting) {
+      expect(service.mem_limit).toBeUndefined();
+      return;
+    }
+
+    expect(service.mem_limit).toBe(`${(Number(limits[0]) * 5) / 4}m`);
+  });
+});
+
+/*
+ * The Docker and Podman agents' installers run the image without Compose:
+ * the image sets GOMEMLIMIT, so every way of running it has it, and the
+ * installer gives the container its limit.
+ */
+describe.each(["DockerAgent", "PodmanAgent"])(
+  "%s: the image and the installer bound the collector as the compose file does",
+  (agent) => {
+    const limit = readConfig(agent).processors.memory_limiter.limit_mib;
+
+    test("the image sets GOMEMLIMIT to the memory limiter's limit", () => {
+      expect(
+        readRepoFile(`agents/${agent}/Dockerfile.tpl`).split("\n"),
+      ).toContain(`ENV GOMEMLIMIT=${limit}MiB`);
+    });
+
+    test("install.sh starts the collector with the compose file's memory limit", () => {
+      const install = readRepoFile(`agents/${agent}/install.sh`);
+      const run = install.slice(
+        install.indexOf("--name oneuptime-"),
+        install.indexOf('"$IMAGE"', install.indexOf("--name oneuptime-")),
+      );
+
+      expect(run).toContain(`--memory ${(limit * 5) / 4}m`);
+    });
+  },
+);

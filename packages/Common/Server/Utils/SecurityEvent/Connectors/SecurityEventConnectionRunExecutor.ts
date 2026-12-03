@@ -9,8 +9,10 @@ import BadDataException from "../../../../Types/Exception/BadDataException";
 import { JSONObject } from "../../../../Types/JSON";
 import ObjectID from "../../../../Types/ObjectID";
 import {
+  SECURITY_EVENT_CONNECTION_RUN_ACTIVE_STATUSES,
   SecurityEventConnectionRunOptions,
   SecurityEventConnectionRunResult,
+  isSecurityEventConnectionRunActive,
 } from "../../../../Types/SecurityEvent/Connectors/SecurityEventConnectionDiagnostics";
 import {
   PUSHED_ALERTS_NOTHING_TO_POLL,
@@ -35,7 +37,6 @@ export const SECURITY_EVENT_CONNECTION_RUN_JOB: string =
 export const SECURITY_EVENT_CONNECTION_RUN_TIMEOUT_MS: number = 10 * 60 * 1000;
 const STALE_RUN_MS: number = 20 * 60 * 1000;
 const MAX_RANGE_MS: number = 7 * 24 * 60 * 60 * 1000;
-const ACTIVE_STATUSES: Array<string> = ["queued", "running"];
 
 export interface EnqueueSecurityEventConnectionRun {
   projectId: ObjectID;
@@ -169,7 +170,9 @@ export default class SecurityEventConnectionRunExecutor {
           query: {
             projectId: data.projectId,
             securityEventConnectionId: data.connectionId,
-            status: new Includes(ACTIVE_STATUSES),
+            status: new Includes([
+              ...SECURITY_EVENT_CONNECTION_RUN_ACTIVE_STATUSES,
+            ]),
           },
           select: { _id: true, createdAt: true, updatedAt: true },
           props: { isRoot: true },
@@ -248,7 +251,7 @@ export default class SecurityEventConnectionRunExecutor {
           props: { isRoot: true },
         });
 
-      if (!run || !ACTIVE_STATUSES.includes(run.status || "")) {
+      if (!run || !isSecurityEventConnectionRunActive(run.status)) {
         return;
       }
 
@@ -431,7 +434,9 @@ export default class SecurityEventConnectionRunExecutor {
         await SecurityEventConnectionRunService.updateOneBy({
           query: {
             _id: run.id.toString(),
-            status: new Includes(ACTIVE_STATUSES),
+            status: new Includes([
+              ...SECURITY_EVENT_CONNECTION_RUN_ACTIVE_STATUSES,
+            ]),
             updatedAt: new LessThan(new Date(Date.now() - STALE_RUN_MS)),
           },
           data: {
@@ -454,7 +459,7 @@ export default class SecurityEventConnectionRunExecutor {
           props: { isRoot: true },
         });
 
-      return !current || !ACTIVE_STATUSES.includes(current.status || "");
+      return !current || !isSecurityEventConnectionRunActive(current.status);
     } finally {
       await this.release(lock);
     }
@@ -465,7 +470,9 @@ export default class SecurityEventConnectionRunExecutor {
     const staleRuns: Array<SecurityEventConnectionRun> =
       await SecurityEventConnectionRunService.findAllBy({
         query: {
-          status: new Includes(ACTIVE_STATUSES),
+          status: new Includes([
+            ...SECURITY_EVENT_CONNECTION_RUN_ACTIVE_STATUSES,
+          ]),
           updatedAt: new LessThan(new Date(Date.now() - STALE_RUN_MS)),
         },
         select: { _id: true, createdAt: true, updatedAt: true },

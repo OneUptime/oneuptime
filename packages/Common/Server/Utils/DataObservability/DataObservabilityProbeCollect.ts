@@ -28,10 +28,13 @@ import {
   MAX_QUERY_HISTORY_LOOKBACK_IN_SECONDS,
   MAX_SEEN_BY_LENGTH,
   MAX_TABLES_PER_COLLECTION,
+  MAX_UNWATCHED_TABLES_PER_COLLECTION,
   readCount,
   TableHealthCollectOptions,
   TableHealthSnapshot,
+  UnwatchedTable,
 } from "./TableHealthCollector";
+import { readWatchedDataverseTables } from "../../../Types/DataObservability/DataverseWatchedTables";
 import { readTableHealthTarget } from "./TableHealthTarget";
 import {
   DataCheckRunResult,
@@ -128,6 +131,8 @@ export interface DataObservabilityProbeStoreWork {
   queryHistoryLookbackInSeconds?: number | undefined;
   // The tables the database refused at earlier collections, skipped until their next try (#9541).
   skippedTables?: SkippedTables | undefined;
+  // A Dataverse environment's tables named on the store to watch beside the default ones (#12552).
+  watchedTables?: Array<string> | undefined;
 }
 
 // The most checks one work item carries, and one report records.
@@ -435,7 +440,19 @@ export function readProbeCollectWork(
       MAX_QUERY_HISTORY_LOOKBACK_IN_SECONDS,
     ),
     ...readSkippedTablesOf(item["skippedTables"]),
+    ...readWatchedTablesOf(item["watchedTables"]),
   };
+}
+
+// The tables a work item names to watch, read strictly; none from an older server.
+function readWatchedTablesOf(
+  value: unknown,
+): Pick<DataObservabilityProbeStoreWork, "watchedTables"> {
+  const watchedTables: Array<string> = readWatchedDataverseTables(
+    Array.isArray(value) ? value : [],
+  );
+
+  return watchedTables.length > 0 ? { watchedTables } : {};
 }
 
 // The skipped tables a work item hands the probe, read strictly; none from an older server.
@@ -462,6 +479,7 @@ export function buildProbeCollectOptions(
     ...(work.waitWhenBusy ? { waitWhenBusy: true } : {}),
     queryHistoryLookbackInSeconds: work.queryHistoryLookbackInSeconds || 0,
     ...(work.skippedTables ? { skippedTables: work.skippedTables } : {}),
+    ...(work.watchedTables ? { watchedTables: work.watchedTables } : {}),
   };
 }
 
@@ -685,7 +703,35 @@ export function readTableHealthSnapshot(
     ...(item["skippedTables"] !== undefined
       ? { skippedTables: readSkippedTables(item["skippedTables"], now) }
       : {}),
+    /*
+     * The tables the database still has that the probe does not watch
+     * (#12552): unset when it says nothing (an older probe), and then no
+     * table is forgotten.
+     */
+    ...(Array.isArray(item["unwatchedTables"])
+      ? { unwatchedTables: readUnwatchedTables(item["unwatchedTables"]) }
+      : {}),
   };
+}
+
+// The tables a probe says the database has and it does not watch: names bounded as a table's are.
+function readUnwatchedTables(value: Array<unknown>): Array<UnwatchedTable> {
+  const tables: Array<UnwatchedTable> = [];
+
+  for (const raw of value.slice(0, MAX_UNWATCHED_TABLES_PER_COLLECTION)) {
+    if (!raw || typeof raw !== "object") {
+      continue;
+    }
+
+    const schema: string | null = readName((raw as JSONObject)["schema"]);
+    const name: string | null = readName((raw as JSONObject)["name"]);
+
+    if (schema !== null && name) {
+      tables.push({ schema, name });
+    }
+  }
+
+  return tables;
 }
 
 export function readProbeCollectError(value: unknown): string | null {

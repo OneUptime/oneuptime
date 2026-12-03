@@ -65,6 +65,7 @@ import MessagingEntityKeyResolver from "./MessagingEntityKeys";
 import CloudMonitoredResourceCollector from "./CloudMonitoredResources";
 import ServiceType from "Common/Types/Telemetry/ServiceType";
 import { TELEMETRY_METRIC_FLUSH_BATCH_SIZE } from "../Config";
+import { loadProjectConfigOrNone } from "../Utils/ProjectConfigLoad";
 import MetricPipelineRuleService, {
   MetricRulesForProject,
 } from "./MetricPipelineRuleService";
@@ -1367,18 +1368,22 @@ export default class OtelMetricsIngestService extends OtelIngestBaseService {
       const iotFleetSnapshotBuffer: Map<string, IoTFleetSnapshotBufferEntry> =
         new Map();
 
-      // Load project + service-scoped pipeline rules once per batch (60s cached).
-      let pipelineRules: MetricRulesForProject | null = null;
-      try {
-        pipelineRules = await MetricPipelineRuleService.loadRules(projectId);
-      } catch (err) {
-        logger.warn(
-          `Failed to load metric pipeline rules for project ${projectId.toString()}; skipping: ${
-            err instanceof Error ? err.message : String(err)
-          }`,
-        );
-        pipelineRules = null;
-      }
+      /*
+       * Project + service-scoped pipeline rules, once per batch (kept a
+       * minute). A read that fails answers the last one's (#12532); a
+       * project never read on this server goes on without them, logged
+       * once a minute, not for each batch.
+       */
+      const pipelineRules: MetricRulesForProject | null =
+        await loadProjectConfigOrNone<MetricRulesForProject | null>({
+          surface: "OTLP metrics",
+          what: "metric pipeline rules",
+          projectId: projectId,
+          load: (): Promise<MetricRulesForProject | null> => {
+            return MetricPipelineRuleService.loadRules(projectId);
+          },
+          none: null,
+        });
 
       /*
        * Single-pass host enrichment across the entire batch.
@@ -5106,6 +5111,7 @@ export default class OtelMetricsIngestService extends OtelIngestBaseService {
         body: { resourceMetrics: resourceMetrics },
         headers: {},
         productType: ProductType.Metrics,
+        bodyIsPlainJson: true,
       } as unknown as TelemetryRequest);
     }
   }

@@ -3,7 +3,7 @@
 为使用 [Helm Chart](https://artifacthub.io/packages/helm/oneuptime/oneuptime) 在 Kubernetes 上自托管的 OneUptime 规划 CPU、内存和磁盘。分别为三个数据存储（**ClickHouse**、**PostgreSQL** 和 **Valkey**）以及应用确定规模，从下面的某个档位开始，拿到真实数据后再调整。
 
 > [!IMPORTANT]
-> Chart 的默认值不是生产规模。除 Valkey 外，它默认运行的服务 **没有设置任何 CPU 或内存的请求与限制**，PostgreSQL 和 ClickHouse 只有 **25 Gi** 的小卷，这样 Chart 才能安装到任何集群上。只要不是试用，就请按照本页的数字自行设置资源和存储。
+> Chart 的默认值不是生产规模。没有 `scale` 配置档时，它运行的服务只 **请求少量 CPU 和内存**，总共约 2 个 CPU 和 4 GiB，PostgreSQL 和 ClickHouse 没有内存限制，只有 **25 Gi** 的小卷，这样 Chart 才能安装到任何集群上。只要不是试用，就请按照本页的数字自行设置资源和存储。
 
 如果您改用单台服务器上的 Docker Compose 安装，确定规模会更简单：请参阅[要求](/docs/installation/docker-compose#要求)（推荐 16 GB 内存、8 核和 400 GB 磁盘）。
 
@@ -92,7 +92,7 @@ PostgreSQL 存储的是您的配置和运行状态，而不是遥测数据，因
 
 ## 应用的计算资源
 
-除了数据存储，还要为无状态工作负载确定规模。在您设置之前，每个工作负载都 **没有资源请求或限制**，且只有一个副本，只有遥测写入器有两个。
+除了数据存储，还要为无状态工作负载确定规模。在您设置它们的 `resources` 之前，每个工作负载都以 **少量请求和一个内存限制** 运行：应用和每个探测器 4 Gi，Worker 和遥测写入器 3 Gi，入口网关 2 Gi，没有 CPU 限制。您在工作负载的 `resources` 中设置的内容会替换这一切，所以请同时设置它的请求和限制。每个工作负载只有一个副本，只有遥测写入器有两个。
 
 | 工作负载 | values 键 | 随什么增长 |
 | --- | --- | --- |
@@ -105,6 +105,8 @@ PostgreSQL 存储的是您的配置和运行状态，而不是遥测数据，因
 它们都运行 Node.js，Node.js 按容器的内存上限（`resources.limits.memory`）确定堆的大小：上限的 75%，最少 256 MB，最多 8096 MB。没有上限时，堆最多可增长到 8096 MB。上限的其余部分留给 Node.js 在堆之外使用的内存。要自己选择堆的大小，请将 `NODE_OPTIONS` 设为 `--max-old-space-size=` 加上以 MB 为单位的大小，写在服务的 `extraEnv` 中（使用 Docker Compose 时，写在覆盖文件里服务的 `environment` 中）。它优先于由上限得出的大小。
 
 Chart 内置 **KEDA**，因此应用、worker、探测器和全局 Runner 可以按队列积压自动伸缩。请同时开启 `keda.enabled` 和每个服务自己的 `keda.enabled`（例如 `app.keda.enabled`）。在尚未安装 KEDA 的集群上，第一次安装需要额外执行一轮：请参阅 Chart 的 [KEDA 指南](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Keda.md)。KEDA 不管理的服务可以改用基于 CPU 或内存的自动伸缩器（`autoscaling`）。
+
+应用的副本不需要粘性会话（sticky sessions）。页面通过一个 WebSocket 打开实时更新：只需一次请求，之后连接会一直留在应答它的应用 Pod 上。在屏蔽 WebSocket 的网络中，浏览器会改用 HTTP 长轮询，长轮询的所有请求都必须到达同一个应用 Pod，而入口网关会把每个请求发往任意一个 Pod：应用有多个副本时，这种网络中的实时更新会反复断开又重连。
 
 ## 运行大量监视器
 

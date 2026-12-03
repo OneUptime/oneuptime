@@ -13,8 +13,6 @@ import {
   PORT_SCAN_MIN_PORTS,
   PortScanRow,
   buildLargeTransferEvent,
-  buildNetworkSweepEvent,
-  buildPortScanEvent,
   buildThreatIntelTrafficEvent,
   selectThreatIntelCandidates,
 } from "../../../../Utils/SecurityEvent/TelemetryScan/FlowSignals";
@@ -27,20 +25,18 @@ import ThreatIntelIndicatorService, {
 import { Statement } from "../../AnalyticsDatabase/Statement";
 import logger from "../../Logger";
 import CaptureSpan from "../../Telemetry/CaptureSpan";
-import { OneUptimeProbe } from "../../Probe/OneUptimeProbeAddresses";
 import ProbeOwnTraffic, {
-  ProbeFlowExamination,
+  ProbeFlowExaminations,
   ProbeFlowSources,
-  ProbeJobCache,
 } from "./ProbeOwnTraffic";
 import {
-  FlowSourceFilter,
+  FlowPairSignal,
+  FlowProbeSources,
   TelemetryScanWindow,
   buildFlowAddressesStatement,
+  buildFlowPairsStatement,
   buildFlowsOfAddressesStatement,
-  buildLargeTransferStatement,
-  buildNetworkSweepStatement,
-  buildPortScanStatement,
+  buildNetworkSweepsStatement,
 } from "./TelemetryScanStatements";
 import {
   readRowDate,
@@ -63,8 +59,11 @@ import { TelemetryWindowRead } from "./TelemetryScanTypes";
  * probe is set to do (ProbeOwnTraffic, #10429): what is exactly its work is
  * set aside as OneUptime's own, and what is beyond it is reported.
  *
- * A window is read whole, in a few summing queries that each return at most
- * MAX_FLOW_ROWS_PER_SIGNAL rows. The threat-intel check asks about the
+ * A window is read whole, in two summing queries (#12245) - one of its
+ * pairs, for port scans and large transfers, and one of its sweeps - that
+ * return at most MAX_FLOW_ROWS_PER_SIGNAL rows of each kind, and one read
+ * of the destinations of the probes' scans and sweeps, however many there
+ * are (ProbeOwnTraffic). The threat-intel check asks about the
  * window's MAX_THREAT_INTEL_ADDRESSES busiest public addresses, then reads
  * the traffic of the ones a feed knows. A threat-intel lookup that fails is
  * logged and the window's other findings are still stored.
@@ -150,7 +149,7 @@ export default class FlowSecurityScan {
     const events: Array<NormalizedSecurityEvent> = [];
 
     /*
-     * OneUptime's own probes' scans and sweeps are read apart from
+     * OneUptime's own probes' scans and sweeps are kept apart from
      * everyone's, and held to what each probe is set to do (#10429;
      * ProbeOwnTraffic): set aside as its own work, or reported for what is
      * beyond it.
@@ -159,113 +158,62 @@ export default class FlowSecurityScan {
       projectId: window.projectId,
       window: flowWindow,
     });
-    const everyoneElse: FlowSourceFilter | undefined = probes.getFilter(false);
-    const probesOnly: FlowSourceFilter | undefined = probes.getFilter(true);
+    const sources: FlowProbeSources | undefined = probes.getReadSources();
 
-    const [portScans, sweeps, transfers, probePortScans, probeSweeps] =
+    const [pairs, sweeps]: [Array<JSONObject>, Array<JSONObject>] =
       await Promise.all([
         readRows(
-          buildPortScanStatement({
+          buildFlowPairsStatement({
             ...window,
             minPorts: PORT_SCAN_MIN_PORTS,
+            minBytes: LARGE_TRANSFER_MIN_BYTES,
             limit: MAX_FLOW_ROWS_PER_SIGNAL,
-            sources: everyoneElse,
+            probes: sources,
           }),
         ),
         readRows(
-          buildNetworkSweepStatement({
+          buildNetworkSweepsStatement({
             ...window,
             minHosts: NETWORK_SWEEP_MIN_HOSTS,
             limit: MAX_FLOW_ROWS_PER_SIGNAL,
-            sources: everyoneElse,
+            probes: sources,
           }),
         ),
-        readRows(
-          buildLargeTransferStatement({
-            ...window,
-            minBytes: LARGE_TRANSFER_MIN_BYTES,
-            limit: MAX_FLOW_ROWS_PER_SIGNAL,
-          }),
-        ),
-        probesOnly
-          ? readRows(
-              buildPortScanStatement({
-                ...window,
-                minPorts: PORT_SCAN_MIN_PORTS,
-                limit: MAX_FLOW_ROWS_PER_SIGNAL,
-                sources: probesOnly,
-              }),
-            )
-          : Promise.resolve([]),
-        probesOnly
-          ? readRows(
-              buildNetworkSweepStatement({
-                ...window,
-                minHosts: NETWORK_SWEEP_MIN_HOSTS,
-                limit: MAX_FLOW_ROWS_PER_SIGNAL,
-                sources: probesOnly,
-              }),
-            )
-          : Promise.resolve([]),
       ]);
 
-    const jobs: ProbeJobCache = new ProbeJobCache({
-      projectId: window.projectId,
+    const pairsOf: (signal: FlowPairSignal) => Array<JSONObject> = (
+      signal: FlowPairSignal,
+    ): Array<JSONObject> => {
+      return pairs.filter((row: JSONObject): boolean => {
+        return readRowText(row["signal"]) === signal;
+      });
+    };
+    const isProbeSweep: (row: JSONObject) => boolean = (
+      row: JSONObject,
+    ): boolean => {
+      return readRowNumber(row["isProbe"]) === 1;
+    };
+
+    // Everyone's rows, then the probes': the order the window's events are stored in.
+    const examined: ProbeFlowExaminations = await ProbeOwnTraffic.examine({
+      window,
+      flowWindow,
       sources: probes,
-      window: flowWindow,
+      scans: [
+        ...pairsOf(FlowPairSignal.PortScan),
+        ...pairsOf(FlowPairSignal.ProbePortScan),
+      ].map(toPortScanRow),
+      sweeps: [
+        ...sweeps.filter((row: JSONObject): boolean => {
+          return !isProbeSweep(row);
+        }),
+        ...sweeps.filter(isProbeSweep),
+      ].map(toNetworkSweepRow),
     });
-    let probeRowsRead: number = 0;
 
-    /*
-     * A row of everyone's may still be from one of OneUptime Cloud's
-     * ranges, which the reads cannot hold apart: it is matched here.
-     */
-    for (const row of [...portScans, ...probePortScans]) {
-      const scan: PortScanRow = toPortScanRow(row);
-      const sentBy: Array<OneUptimeProbe> = probes.findProbes(scan.srcIp);
+    events.push(...examined.events);
 
-      if (sentBy.length === 0) {
-        pushEvent(events, buildPortScanEvent(scan, flowWindow));
-        continue;
-      }
-
-      const examined: ProbeFlowExamination =
-        await ProbeOwnTraffic.examinePortScan({
-          window,
-          flowWindow,
-          row: scan,
-          probes: sentBy,
-          jobs,
-        });
-
-      probeRowsRead += examined.rows;
-      pushEvent(events, examined.event);
-    }
-
-    for (const row of [...sweeps, ...probeSweeps]) {
-      const sweep: NetworkSweepRow = toNetworkSweepRow(row);
-      const sentBy: Array<OneUptimeProbe> = probes.findProbes(sweep.srcIp);
-
-      if (sentBy.length === 0) {
-        pushEvent(events, buildNetworkSweepEvent(sweep, flowWindow));
-        continue;
-      }
-
-      const examined: ProbeFlowExamination = await ProbeOwnTraffic.examineSweep(
-        {
-          window,
-          flowWindow,
-          row: sweep,
-          probes: sentBy,
-          jobs,
-        },
-      );
-
-      probeRowsRead += examined.rows;
-      pushEvent(events, examined.event);
-    }
-
-    for (const row of transfers) {
+    for (const row of pairsOf(FlowPairSignal.LargeTransfer)) {
       pushEvent(
         events,
         buildLargeTransferEvent(toFlowPairRow(row), flowWindow),
@@ -286,15 +234,10 @@ export default class FlowSecurityScan {
     return {
       events,
       recordsRead:
-        portScans.length +
-        sweeps.length +
-        transfers.length +
-        probePortScans.length +
-        probeSweeps.length +
-        probeRowsRead +
-        threatIntel.rows,
+        pairs.length + sweeps.length + examined.rows + threatIntel.rows,
       pageRows: 0,
       hasMore: false,
+      last: null,
     };
   }
 

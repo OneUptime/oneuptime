@@ -137,7 +137,7 @@ Het clientcertificaat wordt alleen aangeboden zolang de aanvraag op de oorsprong
 
 #### Nieuwe pogingen en time-outs
 
-**Nieuwe pogingen bij mislukking** telt de nieuwe pogingen _na_ de eerste poging, dus `0` voert de controle één keer uit en `2` tot drie keer. Leeg gelaten gebruikt het de standaard van de sonde: 3, tenzij `PROBE_MONITOR_RETRY_LIMIT` van de sonde iets anders zegt. De sonde wacht één seconde tussen pogingen, en elke poging krijgt de volledige **Aanvraagtime-out (seconden)**.
+**Nieuwe pogingen bij mislukking** telt de nieuwe pogingen _na_ de eerste poging, dus `0` voert de controle één keer uit en `2` tot drie keer. Leeg gelaten gebruikt het de standaard van de sonde: 3, tenzij `PROBE_MONITOR_RETRY_LIMIT` van de sonde iets anders zegt. De sonde wacht één seconde tussen pogingen. Een controle moet passen in 90% van het bewakingsinterval: elke poging krijgt de volledige **Aanvraagtime-out (seconden)**, of de resterende tijd als die korter is, en een mislukte poging wordt alleen herhaald als er nog tijd is voor een even lange. Een monitor die elke minuut wordt gecontroleerd, krijgt met de standaard van 60 seconden één poging van 54 seconden als er niets antwoordt.
 
 Deze fouten worden opnieuw geprobeerd: verbindingsfouten, time-outs, antwoorden `4xx` en `5xx`, en antwoorden die trager zijn dan 10 seconden. Deze niet, omdat opnieuw proberen er niets aan verandert: een ongeldige of geblokkeerde URL, meer dan 10 omleidingen en een antwoord groter dan 512 KiB.
 

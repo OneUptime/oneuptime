@@ -1269,7 +1269,7 @@ describe("UserNotificationRuleService - the deliverNotificationForRule extractio
    */
 
   describe("the project Twilio config", () => {
-    test("is resolved exactly once per kind of message per delivery, from options.projectId", async () => {
+    test("a rule that texts resolves the default for SMS once per delivery, from options.projectId - never the one for calls", async () => {
       const options: ExecuteOptions = executeOptions();
       spies.findRule.mockResolvedValue(
         loadedRule({
@@ -1282,7 +1282,11 @@ describe("UserNotificationRuleService - the deliverNotificationForRule extractio
         options,
       );
 
-      expect(spies.twilio).toHaveBeenCalledTimes(2);
+      /*
+       * Only the kind the rule sends is read (#12333): the default for calls
+       * goes with nothing a text sends.
+       */
+      expect(spies.twilio).toHaveBeenCalledTimes(1);
       /*
        * Identity against the caller's own projectId. The channel blocks below
        * pass the TRIGGER entity's projectId to the senders, so reading the
@@ -1291,8 +1295,23 @@ describe("UserNotificationRuleService - the deliverNotificationForRule extractio
        */
       expect(spies.twilio.mock.calls[0]![0]).toBe(options.projectId);
       expect(spies.twilio.mock.calls[0]![1]).toBe(TwilioMessageKind.SMS);
-      expect(spies.twilio.mock.calls[1]![0]).toBe(options.projectId);
-      expect(spies.twilio.mock.calls[1]![1]).toBe(TwilioMessageKind.Call);
+    });
+
+    test("a rule that emails resolves no Twilio config at all (#12333)", async () => {
+      spies.findRule.mockResolvedValue(
+        loadedRule({
+          userEmail: verifiedUserEmail(),
+        } as unknown as JSONObject) as never,
+      );
+
+      await UserNotificationRuleService.executeNotificationRuleItem(
+        RULE_ID,
+        executeOptions(),
+      );
+
+      // The email still goes out; no project's Twilio settings were read for it.
+      expect(spies.mail).toHaveBeenCalledTimes(1);
+      expect(spies.twilio).not.toHaveBeenCalled();
     });
 
     /*
@@ -1408,19 +1427,20 @@ describe("UserNotificationRuleService - the deliverNotificationForRule extractio
        * zero-cost method, so when it does reach SMS the project's own Twilio
        * account is the one that must be charged.
        */
-      expect(spies.twilio).toHaveBeenCalledTimes(2);
+      expect(spies.twilio).toHaveBeenCalledTimes(1);
       expect(spies.twilio.mock.calls[0]![0]).toBe(options.projectId);
-      expect(spies.twilio.mock.calls[1]![0]).toBe(options.projectId);
+      expect(spies.twilio.mock.calls[0]![1]).toBe(TwilioMessageKind.SMS);
       expect(sentSmsOptions().customTwilioConfig).toBe(twilioConfig);
     });
 
-    test("it is hoisted above the channel blocks - two channels, still one lookup of each kind", async () => {
+    test("it is hoisted above the channel blocks - an email and a text, one lookup: the text's", async () => {
       /*
        * A rule with two methods is not something the product creates (a rule
        * carries exactly one), and the fallback deliberately never builds one -
        * see the distinct-instances test above for why. It is used HERE only to
        * prove the config reads sit above the channel blocks rather than inside
-       * them: were they per-block, this would be more reads.
+       * them: were they per-block, this would be more reads. The email reads
+       * none (#12333).
        */
       spies.findRule.mockResolvedValue(
         loadedRule({
@@ -1436,7 +1456,8 @@ describe("UserNotificationRuleService - the deliverNotificationForRule extractio
 
       expect(spies.mail).toHaveBeenCalledTimes(1);
       expect(spies.sms).toHaveBeenCalledTimes(1);
-      expect(spies.twilio).toHaveBeenCalledTimes(2);
+      expect(spies.twilio).toHaveBeenCalledTimes(1);
+      expect(spies.twilio.mock.calls[0]![1]).toBe(TwilioMessageKind.SMS);
     });
 
     test("a Twilio config read that rejects takes the whole delivery down", async () => {
@@ -1453,8 +1474,8 @@ describe("UserNotificationRuleService - the deliverNotificationForRule extractio
        * Pinned as current behaviour: the lookup is the first awaited statement
        * of the delivery half and is not guarded, so a failing project-config
        * read stops the page rather than falling back to the global config.
-       * Loud, and the log ends up Error - but it is a real single point of
-       * failure for channels that do not need Twilio at all.
+       * Loud, and the log ends up Error. Only for a rule that texts or calls:
+       * a rule on a channel that needs no Twilio reads none (#12333).
        */
       await expect(
         UserNotificationRuleService.executeNotificationRuleItem(

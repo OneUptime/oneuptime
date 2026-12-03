@@ -399,6 +399,8 @@ export class AzureCostReader {
   public readonly pacer: AzureCostPacer;
   private readonly deadlineMs: number;
   private readonly random: () => number;
+  // Pages Cost Management answered this read, every query's.
+  private answeredPages: number = 0;
 
   public constructor(options: AzureCostReaderOptions) {
     this.arm = options.arm;
@@ -423,6 +425,14 @@ export class AzureCostReader {
   // When the read's time is up, on its clock.
   public getDeadlineMs(): number {
     return this.deadlineMs;
+  }
+
+  /*
+   * The pages Cost Management has answered this read: how far a query got
+   * before its limits put it off, and how many pages one took.
+   */
+  public getAnsweredPages(): number {
+    return this.answeredPages;
   }
 
   /*
@@ -468,6 +478,7 @@ export class AzureCostReader {
       });
       const properties: JSONObject = readObject(answer["properties"]);
 
+      this.answeredPages++;
       data.onPage(properties);
 
       const next: string = readText(properties["nextLink"]);

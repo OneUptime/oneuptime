@@ -38,6 +38,7 @@ import SensitiveFileSiteMemoryStore from "../SensitiveFileSiteMemoryStore";
 import SecurityAddressVaultLookup from "../AddressVault/SecurityAddressVaultLookup";
 import SecurityUserVaultLookup from "../UserVault/SecurityUserVaultLookup";
 import {
+  TRACE_SCAN_ORDER_COLUMNS,
   TelemetryScanWindow,
   buildTraceCandidatesStatement,
 } from "./TelemetryScanStatements";
@@ -48,7 +49,11 @@ import {
   readRowNumber,
   readRowText,
 } from "./TelemetryScanRows";
-import { TelemetryWindowRead } from "./TelemetryScanTypes";
+import {
+  TelemetryPageRequest,
+  TelemetryWindowRead,
+} from "./TelemetryScanTypes";
+import { readPageEnd } from "../ArrivalPaging";
 
 /*
  * "Your OneUptime data" - traces: a window of arrived spans read for the
@@ -170,15 +175,14 @@ function timeRangeOf(
 
 export default class TraceSecurityScan {
   @CaptureSpan()
-  public static async readWindow(data: {
-    window: TelemetryScanWindow;
-    offset: number;
-    pageSize: number;
-  }): Promise<TelemetryWindowRead> {
+  public static async readWindow(
+    data: TelemetryPageRequest & { window: TelemetryScanWindow },
+  ): Promise<TelemetryWindowRead> {
     const result: Results = await SpanService.executeQuery(
       buildTraceCandidatesStatement({
         ...data.window,
         limit: data.pageSize,
+        after: data.after,
         offset: data.offset,
       }),
     );
@@ -203,11 +207,17 @@ export default class TraceSecurityScan {
       );
     }
 
+    const hasMore: boolean = rows.length >= data.pageSize;
+
     return {
       events,
       recordsRead: rows.length,
       pageRows: rows.length,
-      hasMore: rows.length >= data.pageSize,
+      hasMore,
+      // Where the next page starts (#12358): only a full page has one.
+      last: hasMore
+        ? readPageEnd(rows, TRACE_SCAN_ORDER_COLUMNS, "span")
+        : null,
     };
   }
 

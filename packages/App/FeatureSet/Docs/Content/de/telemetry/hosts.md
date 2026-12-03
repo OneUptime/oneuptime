@@ -76,7 +76,7 @@ Jede OneUptime-Instanz stellt ihre eigenen Installer bereit, sodass eine selbst 
 
 ### Auf den Host warten
 
-Der letzte Schritt des Dialogs zeigt an, wann sich der Host verbindet, mit einem Link zu ihm. In der Liste erscheint er als **Wird gestartet**, bis seine ersten Metriken eintreffen, meist innerhalb einer Minute, danach mit seiner Integrität, **Fehlerfrei**, wenn nichts an ihm geprüft werden muss, und dem Collector im Zustand **Wird ausgeführt**. Die Seite **Topologie** des Hosts zeichnet als eine Karte, was auf ihm läuft, was ihn aufruft und was er aufruft: siehe [Topologie](/docs/telemetry/topology#die-eigene-karte-einer-ressource-öffnen).
+Der letzte Schritt des Dialogs verfolgt den Host: Er zeigt an, wann sich der Host verbindet und wann seine ersten Daten eintreffen, meist innerhalb einer Minute, mit einem Link zum Host. Meldet der Collector des Hosts ein Problem, etwa eine Konfiguration, die nicht gestartet ist, nennt der Schritt es, mit einem Link zur Seite **Collector** des Hosts. Hat sich der Host nach ein paar Minuten nicht verbunden oder keine Daten gesendet, sagt der Schritt, was zu prüfen ist, mit dem Befehl, der das Log des Collectors auf dem Host liest. In der Liste erscheint er als **Wird gestartet**, bis seine ersten Metriken eintreffen, danach mit seiner Integrität, **Fehlerfrei**, wenn nichts an ihm geprüft werden muss, und dem Collector im Zustand **Wird ausgeführt**. Die Seite **Topologie** des Hosts zeichnet als eine Karte, was auf ihm läuft, was ihn aufruft und was er aufruft: siehe [Topologie](/docs/telemetry/topology#die-eigene-karte-einer-ressource-öffnen).
 :::
 
 ## Was als Host zählt
@@ -148,6 +148,8 @@ Jede gespeicherte Änderung ist eine neue Version, und die Hosts, für die sie g
 :::
 
 Ein Host führt die erste Konfiguration der Liste aus, die für ihn gilt: Ziehen Sie die Zeilen unter **Collector-Konfigurationen**, um die Reihenfolge zu ändern. Setzen Sie die engsten Konfigurationen nach oben, etwa eine für Webserver mit `env:production`, und breite, etwa eine für jeden Linux-Host, darunter. Jede Zeile zeigt, wie viele Hosts die Konfiguration ausführen und auf wie vielen sie fehlgeschlagen ist. Die Karte **OneUptime-Standards** unter der Liste zeigt, was ein Host ausführt, wenn keine Konfiguration gilt, und wie viele Hosts das tun. Um das für ein System zu ändern, wählen Sie bei seinem Standard **Konfiguration anzeigen** und dann **Konfiguration daraus erstellen**.
+
+Der OneUptime-Standard für Windows liest aus dem Ereignisprotokoll Security nur die Ereignisse, die OneUptimes [Sicherheitsereignisse](/docs/telemetry/security-events) lesen: Anmeldungen, gestartete Prozesse, Änderungen an Konten, Gruppen, Diensten, geplanten Aufgaben und der Überwachungsrichtlinie sowie das Löschen des Protokolls. Netzwerk- und Dienstanmeldungen, Abmeldungen und Kerberos-Tickets, der Großteil des Protokolls eines Domänencontrollers oder Dateiservers, bleiben auf dem Host. Um das ganze Protokoll zu senden, erstellen Sie eine Konfiguration aus dem Windows-Standard und setzen in deren Receiver `windows_event_log/security` den Eintrag `channel: Security` an die Stelle der `query`: Der Receiver nimmt das eine oder das andere, nicht beides.
 
 ### Versionen und Wiederherstellen
 
@@ -253,6 +255,10 @@ HTTP `404`: Die Adresse, unter der der Collector nach seiner Konfiguration fragt
 
 :::details Der Host erscheint nicht
 Prüfen Sie, ob der Host Ihre OneUptime-URL über HTTPS erreicht, und lesen Sie dann das Log des Collectors mit dem Befehl für sein System unter [Den Collector eines Hosts prüfen](#den-collector-eines-hosts-prüfen).
+:::
+
+:::details Der Host verbindet sich, aber es kommen keine Daten an
+Der Collector verbindet sich unter Ihrer OneUptime-URL gefolgt von `/telemetry/opamp/v1`, sendet seine Daten aber an Ihre OneUptime-URL gefolgt von `/otlp`. Steht ein Proxy, eine Firewall oder ein Load Balancer zwischen dem Host und OneUptime, muss dort auch `/otlp` durchgelassen werden. Das Log des Collectors zeigt, was er nicht senden konnte: siehe [Den Collector eines Hosts prüfen](#den-collector-eines-hosts-prüfen).
 :::
 
 :::details Der Host meldet, dass seine Konfiguration fehlgeschlagen ist

@@ -41,7 +41,9 @@ import {
   writeOwnValue,
 } from "Common/Utils/LookupTable";
 import PatternWorkScope from "Common/Server/Utils/PatternWorkScope";
+import ConfiguredProjects from "../Utils/ConfiguredProjects";
 import PipelineCache from "../Utils/PipelineCache";
+import QueryHelper from "Common/Server/Types/Database/QueryHelper";
 import getPipelineProcessorConfig from "../Utils/PipelineProcessorConfig";
 
 export interface LoadedPipeline {
@@ -88,14 +90,30 @@ const loggedInvalidGrokPatterns: Set<string> = new Set<string>();
 const MAX_LOGGED_INVALID_KEY_VALUE_CONFIGS: number = 1000;
 const loggedInvalidKeyValueConfigs: Set<string> = new Set<string>();
 
+/*
+ * A project's, kept a minute: loads that overlap share one read.
+ * A read again that fails answers what the last one found (#12532).
+ */
 const pipelineCache: PipelineCache<Array<LoadedPipeline>> = new PipelineCache<
   Array<LoadedPipeline>
->(MAX_CACHED_PROJECTS, CACHE_TTL_MS);
+>(MAX_CACHED_PROJECTS, CACHE_TTL_MS, "log pipelines");
+
+// Only a project with an enabled pipeline is read at all (#12281).
+const configuredProjects: ConfiguredProjects = new ConfiguredProjects({
+  modelType: LogPipeline,
+  what: "log pipelines",
+});
 
 export class LogPipelineService {
   public static async loadPipelines(
     projectId: ObjectID,
   ): Promise<Array<LoadedPipeline>> {
+    if (!(await configuredProjects.mayHave(projectId))) {
+      // Its last read is not answered once it has some again (#12532).
+      pipelineCache.forget(projectId.toString());
+      return [];
+    }
+
     return pipelineCache.getOrLoad(projectId.toString(), () => {
       return LogPipelineService.loadPipelinesFromDatabase(projectId);
     });
@@ -128,13 +146,85 @@ export class LogPipelineService {
       },
     });
 
+    const processorsByPipeline: Map<
+      string,
+      Array<LogPipelineProcessor>
+    > = await LogPipelineService.loadProcessors(pipelines);
+
+    return pipelines.map((pipeline: LogPipeline): LoadedPipeline => {
+      return {
+        pipeline,
+        compiledFilter: compileFilter((pipeline.filterQuery as string) || ""),
+        processors: processorsByPipeline.get(String(pipeline._id)) || [],
+      };
+    });
+  }
+
+  /*
+   * The enabled processors of each pipeline, in their order, by the
+   * pipeline's id: one query for all of a project's pipelines, not one
+   * a pipeline (#12281). Should a project ever have as many as one
+   * query returns, each pipeline's are read on its own, as before.
+   */
+  private static async loadProcessors(
+    pipelines: Array<LogPipeline>,
+  ): Promise<Map<string, Array<LogPipelineProcessor>>> {
+    const processorsByPipeline: Map<
+      string,
+      Array<LogPipelineProcessor>
+    > = new Map();
+
+    if (pipelines.length === 0) {
+      return processorsByPipeline;
+    }
+
     const processorService: DatabaseService<LogPipelineProcessor> =
       new DatabaseService<LogPipelineProcessor>(LogPipelineProcessor);
 
-    const loaded: Array<LoadedPipeline> = [];
+    const processors: Array<LogPipelineProcessor> =
+      await processorService.findBy({
+        query: {
+          logPipelineId: QueryHelper.any(
+            pipelines.map((pipeline: LogPipeline): string => {
+              return String(pipeline._id);
+            }),
+          ),
+          isEnabled: true,
+        },
+        skip: 0,
+        limit: LIMIT_MAX,
+        sort: {
+          sortOrder: SortOrder.Ascending,
+        },
+        select: {
+          _id: true,
+          name: true,
+          processorType: true,
+          configuration: true,
+          sortOrder: true,
+          logPipelineId: true,
+        },
+        props: {
+          isRoot: true,
+        },
+      });
+
+    if (processors.length < LIMIT_MAX) {
+      for (const processor of processors) {
+        const pipelineId: string = String(processor.logPipelineId);
+        const ofPipeline: Array<LogPipelineProcessor> =
+          processorsByPipeline.get(pipelineId) || [];
+
+        ofPipeline.push(processor);
+        processorsByPipeline.set(pipelineId, ofPipeline);
+      }
+
+      return processorsByPipeline;
+    }
 
     for (const pipeline of pipelines) {
-      const processors: Array<LogPipelineProcessor> =
+      processorsByPipeline.set(
+        String(pipeline._id),
         await processorService.findBy({
           query: {
             logPipelineId: pipeline._id,
@@ -155,16 +245,11 @@ export class LogPipelineService {
           props: {
             isRoot: true,
           },
-        });
-
-      loaded.push({
-        pipeline,
-        compiledFilter: compileFilter((pipeline.filterQuery as string) || ""),
-        processors,
-      });
+        }),
+      );
     }
 
-    return loaded;
+    return processorsByPipeline;
   }
 
   public static processLog(

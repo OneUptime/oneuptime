@@ -14,6 +14,8 @@ import MetricItemAggMV1mByContainer from "../../../Models/AnalyticsModels/Metric
 import MetricItemAggMV1mByHostV2 from "../../../Models/AnalyticsModels/MetricItemAggMV1mByHostV2";
 import MetricItemAggMV1mByK8sCluster from "../../../Models/AnalyticsModels/MetricItemAggMV1mByK8sCluster";
 import MetricItemAggMV1mByService from "../../../Models/AnalyticsModels/MetricItemAggMV1mByService";
+import NetworkFlow from "../../../Models/AnalyticsModels/NetworkFlow";
+import NetworkTrafficUsage from "../../../Models/AnalyticsModels/NetworkTrafficUsage";
 import Profile from "../../../Models/AnalyticsModels/Profile";
 import ProfileSample from "../../../Models/AnalyticsModels/ProfileSample";
 import RumSession from "../../../Models/AnalyticsModels/RumSession";
@@ -22,8 +24,10 @@ import Span from "../../../Models/AnalyticsModels/Span";
 import {
   RETENTION_TTL_ROUNDED_UP_TO_DAY,
   RETENTION_TTL_ROUNDED_UP_TO_EVENT_DAY,
+  fixedRetentionTtlRoundedUpToDay,
   retentionTtlRoundedUpToEventDay,
 } from "../../../Types/AnalyticsDatabase/RetentionTtl";
+import { NETWORK_FLOW_RETENTION_IN_DAYS } from "../../../Types/NetFlow/NetworkFlowRetention";
 import fs from "fs";
 import path from "path";
 
@@ -437,6 +441,145 @@ describe("The rounded retention TTL", () => {
       expect(model.getTableColumn(partitionColumn)).toBeTruthy();
       expect(model.getTableColumn("retentionDate")).toBeTruthy();
       expect(model.ttlExpression).toBe(RETENTION_TTL_ROUNDED_UP_TO_DAY);
+    },
+  );
+});
+
+/*
+ * The network tables keep every row a fixed number of days, which they used
+ * to count to the second: a day's rows expired across a whole day, and
+ * ClickHouse rewrote the day's partition six times while they did (#12224).
+ * Rounded up to the first midnight after, a day of them goes as one part
+ * drop. RoundTtlToDayOnNetworkTrafficTables (tested with App) gives the
+ * same TTL to the tables an existing install already has.
+ */
+describe("The network tables' fixed TTL, rounded up to the day", () => {
+  const FLOW_TTL: string =
+    "toStartOfDay(toDateTime(ingestedAt) + INTERVAL 30 DAY + toIntervalSecond(least(greatest(dateDiff('second', ingestedAt, flowStartAt), 0), 86400))) + INTERVAL 1 DAY DELETE";
+
+  const USAGE_TTL: string =
+    "toStartOfDay(toDateTime(windowStartAt) + INTERVAL 31 DAY) + INTERVAL 1 DAY DELETE";
+
+  test("counts a flow's days from when it arrived, and lines one stamped ahead of that up with the day it is partitioned on", () => {
+    expect(
+      fixedRetentionTtlRoundedUpToDay({
+        keptFrom: "ingestedAt",
+        days: 30,
+        partitionedOn: "flowStartAt",
+      }),
+    ).toBe(FLOW_TTL);
+  });
+
+  test("rounds alone where rows are kept from the time they are partitioned on", () => {
+    expect(
+      fixedRetentionTtlRoundedUpToDay({
+        keptFrom: "windowStartAt",
+        days: 31,
+        partitionedOn: "windowStartAt",
+      }),
+    ).toBe(USAGE_TTL);
+  });
+
+  test.each([
+    "",
+    "ingested at",
+    "ingestedAt)",
+    "ingestedAt) + INTERVAL 1 DAY DELETE; DROP TABLE NetworkFlowV1 --",
+    "1ingestedAt",
+  ])("takes nothing but column names: %j", (column: string) => {
+    expect(() => {
+      return fixedRetentionTtlRoundedUpToDay({
+        keptFrom: column,
+        days: 30,
+        partitionedOn: "flowStartAt",
+      });
+    }).toThrow(/is not a column name/);
+
+    expect(() => {
+      return fixedRetentionTtlRoundedUpToDay({
+        keptFrom: "ingestedAt",
+        days: 30,
+        partitionedOn: column,
+      });
+    }).toThrow(/is not a column name/);
+  });
+
+  test.each([0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY])(
+    "takes nothing but a whole number of days: %p",
+    (days: number) => {
+      expect(() => {
+        return fixedRetentionTtlRoundedUpToDay({
+          keptFrom: "ingestedAt",
+          days: days,
+          partitionedOn: "flowStartAt",
+        });
+      }).toThrow(/is not a whole number of days/);
+    },
+  );
+
+  test("the flow table keeps a flow NETWORK_FLOW_RETENTION_IN_DAYS from when it arrived, rounded up, and is partitioned on when it started", () => {
+    const model: NetworkFlow = new NetworkFlow();
+
+    expect(model.tableName).toBe("NetworkFlowV1");
+    expect(NETWORK_FLOW_RETENTION_IN_DAYS).toBe(30);
+    expect(model.ttlExpression).toBe(
+      fixedRetentionTtlRoundedUpToDay({
+        keptFrom: "ingestedAt",
+        days: NETWORK_FLOW_RETENTION_IN_DAYS,
+        partitionedOn: "flowStartAt",
+      }),
+    );
+    expect(model.ttlExpression).toBe(FLOW_TTL);
+    expect(model.partitionKey).toBe("toYYYYMMDD(flowStartAt)");
+    expect(model.getTableColumn("ingestedAt")).toBeTruthy();
+    expect(model.getTableColumn("flowStartAt")).toBeTruthy();
+  });
+
+  test("the traffic controllers report is kept 31 days from its window's start, rounded up, and is partitioned on it", () => {
+    const model: NetworkTrafficUsage = new NetworkTrafficUsage();
+
+    expect(model.tableName).toBe("NetworkTrafficUsageV1");
+    expect(model.ttlExpression).toBe(USAGE_TTL);
+    expect(model.partitionKey).toBe("toYYYYMMDD(windowStartAt)");
+    expect(model.getTableColumn("windowStartAt")).toBeTruthy();
+  });
+
+  test("neither drops only whole parts: a flow part would wait for its last-arriving flow, and a usage partition expires at one instant anyway", () => {
+    expect(new NetworkFlow().tableSettings).not.toContain(
+      "ttl_only_drop_parts",
+    );
+    expect(new NetworkTrafficUsage().tableSettings || "").not.toContain(
+      "ttl_only_drop_parts",
+    );
+  });
+
+  test("the flow table keeps its insert dedup window", () => {
+    expect(new NetworkFlow().tableSettings).toBe(
+      "non_replicated_deduplication_window = 10000",
+    );
+  });
+
+  test.each([
+    { label: "the flow table", modelType: NetworkFlow, ttl: FLOW_TTL },
+    {
+      label: "the traffic controllers report",
+      modelType: NetworkTrafficUsage,
+      ttl: USAGE_TTL,
+    },
+  ])(
+    "$label is created with the rounded TTL",
+    ({
+      modelType,
+      ttl,
+    }: {
+      label: string;
+      modelType: ModelType;
+      ttl: string;
+    }) => {
+      const createStatement: string = createStatementFor(modelType);
+
+      expect(createStatement).toContain(`\nTTL ${ttl}`);
+      expect(createStatement).not.toContain("ttl_only_drop_parts");
     },
   );
 });

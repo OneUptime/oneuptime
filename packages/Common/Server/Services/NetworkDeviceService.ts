@@ -8,7 +8,7 @@ import NetworkAlertPolicyEngineService, {
 import NetworkDeviceLabelRuleEngineService from "./NetworkDeviceLabelRuleEngineService";
 import NetworkDeviceOwnerRuleEngineService from "./NetworkDeviceOwnerRuleEngineService";
 import NetworkSiteAssignmentRuleService from "./NetworkSiteAssignmentRuleService";
-import NetworkSiteService from "./NetworkSiteService";
+import NetworkSiteService, { SiteOfProject } from "./NetworkSiteService";
 import ProbeService from "./ProbeService";
 import Model from "../../Models/DatabaseModels/NetworkDevice";
 import Monitor from "../../Models/DatabaseModels/Monitor";
@@ -2136,9 +2136,9 @@ export class Service extends ProjectReferencesService<Model> {
             createdItem.siteId || createdItem.site?.id || null;
 
           if (createdSiteId) {
-            await NetworkSiteService.recomputeRollupForSiteAndAncestors(
-              createdSiteId,
-            );
+            await NetworkSiteService.requestRollupsForSitesAndAncestors([
+              { projectId: createdItem.projectId!, siteId: createdSiteId },
+            ]);
           } else {
             await this.applySiteAssignmentRulesToDevice(createdItem.id!);
           }
@@ -2806,9 +2806,9 @@ export class Service extends ProjectReferencesService<Model> {
       });
 
       if (device.siteId) {
-        await NetworkSiteService.recomputeRollupForSiteAndAncestors(
-          device.siteId,
-        );
+        await NetworkSiteService.requestRollupsForSitesAndAncestors([
+          { projectId: device.projectId, siteId: device.siteId },
+        ]);
       }
 
       return;
@@ -2877,9 +2877,9 @@ export class Service extends ProjectReferencesService<Model> {
     });
 
     if (device.siteId) {
-      await NetworkSiteService.recomputeRollupForSiteAndAncestors(
-        device.siteId,
-      );
+      await NetworkSiteService.requestRollupsForSitesAndAncestors([
+        { projectId: device.projectId, siteId: device.siteId },
+      ]);
     }
   }
 
@@ -3128,8 +3128,14 @@ export class Service extends ProjectReferencesService<Model> {
       const dataKeys: Array<string> = Object.keys(onUpdate.updateBy.data || {});
 
       if (isSiteWrite(dataKeys)) {
-        // Manual or rule-driven site change: refresh old + new site chains.
-        const affectedSiteIds: Map<string, ObjectID> = new Map();
+        /*
+         * Manual or rule-driven site change: the old and the new site
+         * chains are rolled up again, by the device's project's rollup job.
+         * A device can only join a site of its own project
+         * (ProjectReferencesService refuses another project's), so the new
+         * site is in the device's.
+         */
+        const sitesToRollUp: Array<SiteOfProject> = [];
 
         const previousDevices: Array<Model> =
           (onUpdate.carryForward?.previousDevices as Array<Model>) || [];
@@ -3145,31 +3151,38 @@ export class Service extends ProjectReferencesService<Model> {
           }),
         );
 
+        const newSiteId: ObjectID | null = readSiteIdFromData(
+          onUpdate.updateBy.data as unknown as Record<string, unknown>,
+        );
+
         for (const previousDevice of previousDevices) {
           if (
             !previousDevice.id ||
+            !previousDevice.projectId ||
             !updatedIds.has(previousDevice.id.toString())
           ) {
             continue;
           }
 
           if (previousDevice.siteId) {
-            affectedSiteIds.set(
-              previousDevice.siteId.toString(),
-              previousDevice.siteId,
-            );
+            sitesToRollUp.push({
+              projectId: previousDevice.projectId,
+              siteId: previousDevice.siteId,
+            });
+          }
+
+          if (newSiteId) {
+            sitesToRollUp.push({
+              projectId: previousDevice.projectId,
+              siteId: newSiteId,
+            });
           }
         }
 
-        const newSiteId: ObjectID | null = readSiteIdFromData(
-          onUpdate.updateBy.data as unknown as Record<string, unknown>,
-        );
-        if (newSiteId && updatedItemIds.length > 0) {
-          affectedSiteIds.set(newSiteId.toString(), newSiteId);
-        }
-
-        for (const siteId of affectedSiteIds.values()) {
-          await NetworkSiteService.recomputeRollupForSiteAndAncestors(siteId);
+        if (sitesToRollUp.length > 0) {
+          await NetworkSiteService.requestRollupsForSitesAndAncestors(
+            sitesToRollUp,
+          );
         }
       } else if (
         SITE_RULE_IDENTITY_COLUMNS.some((column: string) => {

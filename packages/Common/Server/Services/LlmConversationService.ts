@@ -920,9 +920,19 @@ export default class LlmConversationService {
        * A request is the calls of one trace that report no conversation id.
        * A call in the same trace that does report one belongs to that
        * conversation instead, exactly as the list grouped it.
+       *
+       * The trace id is compared as stored, so that idx_trace_id can skip
+       * the granules without it (#12261). lower(traceId) could not use
+       * the index, and read the column in every AI-call granule of the
+       * window. Both read the same calls:
+       * - the key's value is 32 lower-case hex characters, as decode
+       *   admits no other;
+       * - trace ingest stores a hex id lower-cased, and a base64 one as
+       *   lower-case hex (Text.convertOtlpIdToHex). It has done so
+       *   since before it marked any span as an AI call.
        */
       statement.append(
-        SQL` AND lower(traceId) = ${{
+        SQL` AND traceId = ${{
           type: TableColumnType.Text,
           value: query.key.value,
         }} AND llmConversationId = ''`,

@@ -3,7 +3,7 @@
 Planlæg CPU, hukommelse og disk til en selvhostet OneUptime på Kubernetes med [Helm-chartet](https://artifacthub.io/packages/helm/oneuptime/oneuptime). Dimensionér de tre datalagre – **ClickHouse**, **PostgreSQL** og **Valkey** – og applikationen hver for sig, start fra et af niveauerne nedenfor, og justér, når du har rigtige tal.
 
 > [!IMPORTANT]
-> Chartets standardværdier er ikke en produktionsdimensionering. Bortset fra Valkey sætter de tjenester, det kører som standard, **ingen CPU- eller hukommelses-requests eller -grænser**, og PostgreSQL og ClickHouse får små volumener på **25 Gi**, så chartet kan installeres på ethvert cluster. Til alt ud over en prøve sætter du selv ressourcer og lager med tallene på denne side.
+> Chartets standardværdier er ikke en produktionsdimensionering. Uden en `scale`-profil beder de tjenester, det kører, om **lidt CPU og hukommelse**, omkring 2 CPU'er og 4 GiB i alt, og PostgreSQL og ClickHouse får ingen hukommelsesgrænse og små volumener på **25 Gi**, så chartet kan installeres på ethvert cluster. Til alt ud over en prøve sætter du selv ressourcer og lager med tallene på denne side.
 
 Kører du i stedet Docker Compose-installationen på en enkelt server? Den er enklere at dimensionere: Se [kravene](/docs/installation/docker-compose#krav) (16 GB hukommelse, 8 kerner og 400 GB disk anbefales).
 
@@ -92,7 +92,7 @@ Cachelaget kører [Valkey](https://valkey.io), det BSD-licenserede fork af Redis
 
 ## Applikationens regnekraft
 
-Ud over datalagrene dimensionerer du de tilstandsløse workloads. Hver kører **uden ressource-requests eller -grænser**, indtil du sætter dem, og med én replika, undtagen telemetry writeren, der kører med to.
+Ud over datalagrene dimensionerer du de tilstandsløse workloads. Indtil du sætter deres `resources`, kører hver med **små requests og en hukommelsesgrænse**: 4 Gi til appen og hver sonde, 3 Gi til workerne og telemetry writeren og 2 Gi til ingress-gatewayen, uden CPU-grænse. Det, du sætter i en workloads `resources`, erstatter alt dette, så sæt dens requests og dens grænse sammen. Hver kører med én replika, undtagen telemetry writeren, der kører med to.
 
 | Workload | Values-nøgle | Vokser med |
 | --- | --- | --- |
@@ -105,6 +105,8 @@ Ud over datalagrene dimensionerer du de tilstandsløse workloads. Hver kører **
 Hver af dem kører Node.js, som afpasser sin heap efter containerens hukommelsesgrænse (`resources.limits.memory`): 75 % af grænsen, mindst 256 MB og højst 8096 MB. Uden en grænse kan heapen vokse til 8096 MB. Resten af grænsen er til den hukommelse, Node.js bruger uden for sin heap. Vil du selv vælge heapen, så sæt `NODE_OPTIONS` til `--max-old-space-size=` efterfulgt af en størrelse i MB i tjenestens `extraEnv` (med Docker Compose i tjenestens `environment` i en override-fil). Det går forud for den størrelse, grænsen giver.
 
 Chartet indeholder **KEDA**, så appen, workers, sonder og den globale Runner kan skalere efter deres køefterslæb. Slå `keda.enabled` til sammen med hver tjenestes egen `keda.enabled` (for eksempel `app.keda.enabled`). På et cluster, der endnu ikke har KEDA, kræver den første installation en ekstra omgang: Se chartets [KEDA-vejledning](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Keda.md). Tjenester, som KEDA ikke styrer, kan i stedet bruge en autoscaler baseret på CPU eller hukommelse (`autoscaling`).
+
+Appens replikaer behøver ingen sticky sessions. En side åbner sine liveopdateringer som én WebSocket: en enkelt forespørgsel, hvorefter forbindelsen bliver hos den app-pod, der svarede. På et netværk, der blokerer WebSockets, falder browseren tilbage til HTTP long-polling, hvis forespørgsler alle skal nå den samme app-pod, mens ingress-gatewayen sender hver forespørgsel til en vilkårlig af dem: med mere end én app-replika bliver liveopdateringer på sådan et netværk ved med at falde ud og forbinde igen.
 
 ## Kør mange monitorer
 

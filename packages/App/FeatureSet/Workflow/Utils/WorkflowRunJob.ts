@@ -1,6 +1,9 @@
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
-import { RunProps } from "Common/Server/Types/Workflow/Workflow";
+import {
+  RunArgumentsKeptOn,
+  RunProps,
+} from "Common/Server/Types/Workflow/Workflow";
 
 /*
  * What a run carries through the Workflow queue: written by QueueWorkflow when
@@ -31,6 +34,11 @@ export interface WorkflowRunJob {
   isDryRun?: boolean | undefined;
   pinnedStepOutputs?: JSONObject | undefined;
   failOnUnresolvedReferences?: boolean | undefined;
+  /*
+   * Where the run's values are when they were too large for the job to
+   * carry: returnValues is then empty (Utils/WorkflowRunArguments, #12155).
+   */
+  argumentsKeptOn?: RunArgumentsKeptOn | undefined;
 }
 
 export type BuildWorkflowRunJobDataFunction = (
@@ -69,6 +77,11 @@ export const buildWorkflowRunJobData: BuildWorkflowRunJobDataFunction = (
     data["failOnUnresolvedReferences"] = true;
   }
 
+  // Only a run whose values were kept out of it carries the key.
+  if (job.argumentsKeptOn) {
+    data["argumentsKeptOn"] = job.argumentsKeptOn;
+  }
+
   return data;
 };
 
@@ -83,6 +96,7 @@ export const getRunPropsFromJobData: GetRunPropsFromJobDataFunction = (
 ): RunProps => {
   const testRunStartedBy: unknown = data["testRunStartedBy"];
   const pinnedStepOutputs: unknown = data["pinnedStepOutputs"];
+  const argumentsKeptOn: unknown = data["argumentsKeptOn"];
 
   return {
     workflowId: new ObjectID(data["workflowId"] as string),
@@ -109,6 +123,11 @@ export const getRunPropsFromJobData: GetRunPropsFromJobDataFunction = (
       : {}),
     ...(data["failOnUnresolvedReferences"] === true
       ? { failOnUnresolvedReferences: true }
+      : {}),
+    ...(Object.values(RunArgumentsKeptOn).includes(
+      argumentsKeptOn as RunArgumentsKeptOn,
+    )
+      ? { argumentsKeptOn: argumentsKeptOn as RunArgumentsKeptOn }
       : {}),
   };
 };

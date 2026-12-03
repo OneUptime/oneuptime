@@ -42,17 +42,18 @@ interface EsbuildPrecompressModule {
   LARGE_FILE_BYTES: number;
   LARGE_FILE_BROTLI_QUALITY: number;
   ENCODINGS: Array<{ encoding: string; suffix: string }>;
-  brotliQualityFor: (byteLength: number) => number;
+  brotliQualityFor: (byteLength: number, isLargeFilePart?: boolean) => number;
   listFiles: (directory: string) => Array<string>;
   precompressFile: (filePath: string) => Promise<Compressed>;
   precompressFiles: (
     filePaths: Array<string>,
-    options?: { concurrency?: number },
+    options?: { concurrency?: number; largeFileParts?: Array<string> },
   ) => Promise<Array<Compressed>>;
   precompressBuild: (options: {
     outdir: string;
     alsoFiles?: Array<string>;
     concurrency?: number;
+    largeFileParts?: Array<string>;
   }) => Promise<PrecompressedBuild>;
 }
 
@@ -360,6 +361,47 @@ describe("how hard brotli works", () => {
     expect(brotliOf(large).equals(fs.readFileSync(large))).toBe(true);
     expect(gunzipOf(large).equals(fs.readFileSync(large))).toBe(true);
   });
+
+  test("at 9 on each part of something large the build names, whatever its size: a language's shards (#12408)", async () => {
+    const outdir: string = path.join(makeTemporaryDirectory(), "dist");
+    const contents: Buffer = Buffer.from(script("words", 4000));
+    const part: string = write(outdir, "de.LogsRoutes-ABCDEFGH.js", contents);
+    const page: string = write(outdir, "Index-ABCDEFGH.js", contents);
+    const atQuality: (quality: number) => Buffer = (
+      quality: number,
+    ): Buffer => {
+      return zlib.brotliCompressSync(contents, {
+        params: {
+          [zlib.constants.BROTLI_PARAM_QUALITY]: quality,
+          [zlib.constants.BROTLI_PARAM_MODE]: zlib.constants.BROTLI_MODE_TEXT,
+          [zlib.constants.BROTLI_PARAM_SIZE_HINT]: contents.length,
+        },
+      });
+    };
+
+    expect(contents.length).toBeLessThan(EsbuildPrecompress.LARGE_FILE_BYTES);
+    expect(EsbuildPrecompress.brotliQualityFor(contents.length, true)).toBe(9);
+    expect(EsbuildPrecompress.brotliQualityFor(contents.length, false)).toBe(
+      11,
+    );
+    // Two qualities this text tells apart.
+    expect(atQuality(9).equals(atQuality(11))).toBe(false);
+
+    // Named as a metafile names it, from the working directory.
+    await EsbuildPrecompress.precompressBuild({
+      outdir,
+      largeFileParts: [path.relative(process.cwd(), part)],
+    });
+
+    expect(fs.readFileSync(`${part}.br`).equals(atQuality(9))).toBe(true);
+    expect(fs.readFileSync(`${page}.br`).equals(atQuality(11))).toBe(true);
+    expect(brotliOf(part).equals(contents)).toBe(true);
+    expect(gunzipOf(part).equals(contents)).toBe(true);
+    // Its gzip is the gzip any file gets.
+    expect(
+      fs.readFileSync(`${part}.gz`).equals(fs.readFileSync(`${page}.gz`)),
+    ).toBe(true);
+  });
 });
 
 describe("the build and the server", () => {
@@ -458,11 +500,22 @@ describe("build()", () => {
     ]);
     expect(run.output).toMatch(/StatusPage compressed 3 files once: /);
 
-    // build.json is written last, after the files it names, and is not worth compressing.
+    /*
+     * The entry, named for its content (#12411), as build.json names it;
+     * build.json is written last, after the files it names, and is not
+     * worth compressing.
+     */
+    const entry: unknown = (
+      JSON.parse(
+        fs.readFileSync(path.join(run.outdir, "build.json"), "utf8"),
+      ) as Record<string, unknown>
+    )["entry"];
+
+    expect(entry).toMatch(/^Index-[A-Z0-9]{8,}\.js$/);
     expect(run.dist).toEqual([
-      "Index.js",
-      "Index.js.br",
-      "Index.js.gz",
+      entry,
+      `${entry}.br`,
+      `${entry}.gz`,
       "build.json",
     ]);
     expect(run.assets).toEqual([
@@ -475,7 +528,7 @@ describe("build()", () => {
     ]);
 
     for (const file of [
-      path.join(run.outdir, "Index.js"),
+      path.join(run.outdir, entry as string),
       path.join(run.assetsDirectory, "tailwind-3.4.5.js"),
       path.join(run.assetsDirectory, "tailwind-reading-direction.js"),
     ]) {
@@ -492,6 +545,7 @@ describe("build()", () => {
       true,
     ]);
     expect(run.output).not.toMatch(/compressed .* files once/);
+    // Its entry keeps its name, Index.js, which is asked for again on every load.
     expect(run.dist).toEqual(["Index.js", "build.json"]);
     expect(run.assets).toEqual([
       "tailwind-3.4.5.js",

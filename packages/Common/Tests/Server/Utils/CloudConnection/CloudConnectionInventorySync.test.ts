@@ -20,6 +20,7 @@ import {
   CloudMonitoringSource,
   buildCloudMonitoredResourceIdentifier,
 } from "../../../../Types/Cloud/CloudMonitoredResource";
+import { JSONObject } from "../../../../Types/JSON";
 import ObjectID from "../../../../Types/ObjectID";
 
 /*
@@ -304,7 +305,30 @@ beforeEach(() => {
         });
       },
     );
-  query = jest.fn(async (_sql: string, parameters: Array<unknown>) => {
+  query = jest.fn(async (sql: string, parameters: Array<unknown>) => {
+    // The count of what the connection holds: its live rows, a row per type and Region.
+    if (sql.includes("GROUP BY")) {
+      const counts: Map<string, JSONObject> = new Map();
+
+      for (const row of holding) {
+        if (row.isArchived) {
+          continue;
+        }
+
+        const key: string = `${row.resource.resourceType}\n${row.resource.region}`;
+        const entry: JSONObject = counts.get(key) || {
+          cloudResourceType: row.resource.resourceType,
+          cloudRegion: row.resource.region,
+          count: 0,
+        };
+
+        entry["count"] = (entry["count"] as number) + 1;
+        counts.set(key, entry);
+      }
+
+      return Array.from(counts.values());
+    }
+
     const ids: Array<string> = (parameters.find(Array.isArray) ||
       []) as Array<string>;
     return [
@@ -926,7 +950,7 @@ describe("what a listing says of a resource, hashed", () => {
 });
 
 describe("what it reports", () => {
-  test("counts what the connection holds from the rows, by type and region", async () => {
+  test("counts what the connection holds by type and region, in one statement (#12360)", async () => {
     holding = [
       held(resourceOf("AWS::EC2::Instance", "i-1")),
       held(resourceOf("AWS::EC2::Instance", "i-2")),
@@ -944,5 +968,10 @@ describe("what it reports", () => {
       { type: "AWS::SQS::Queue", count: 1 },
     ]);
     expect(result.regions).toEqual([{ region: "us-east-1", count: 3 }]);
+    expect(
+      query.mock.calls.filter((call: Array<unknown>): boolean => {
+        return String(call[0]).includes("GROUP BY");
+      }),
+    ).toHaveLength(1);
   });
 });

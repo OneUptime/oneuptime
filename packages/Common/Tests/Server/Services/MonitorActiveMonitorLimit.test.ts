@@ -10,6 +10,7 @@ import CreateLimit from "../../../Server/Types/Database/CreateLimit";
 import { OnDelete } from "../../../Server/Types/Database/Hooks";
 import UpdateBy from "../../../Server/Types/Database/UpdateBy";
 import ActiveMonitorLimit from "../../../Server/Utils/Billing/ActiveMonitorLimit";
+import ActiveMonitorUsageReportJob from "../../../Server/Utils/Billing/ActiveMonitorUsageReportJob";
 import MonitorStepsProjectValidator from "../../../Server/Utils/Monitor/MonitorStepsProjectValidator";
 import Monitor from "../../../Models/DatabaseModels/Monitor";
 import MonitorStatus from "../../../Models/DatabaseModels/MonitorStatus";
@@ -27,6 +28,8 @@ import {
   test,
 } from "@jest/globals";
 import { SpyInstance } from "jest-mock";
+import fs from "fs";
+import path from "path";
 
 jest.mock("../../../Server/EnvironmentConfig", () => {
   const billingFlag: typeof import("../Enterprise/TestBillingFlag") =
@@ -425,6 +428,21 @@ describe("updating monitors in a project at its limit", () => {
   });
 });
 
+function deleted(
+  monitors: Array<Monitor>,
+  tenantId?: ObjectID,
+): OnDelete<Monitor> {
+  return {
+    deleteBy: {
+      query: {},
+      limit: 10,
+      skip: 0,
+      props: tenantId ? { isRoot: true, tenantId } : { isRoot: true },
+    },
+    carryForward: { monitors: monitors, networkDeviceIdsToRefresh: [] },
+  };
+}
+
 describe("deleting monitors counts their projects again", () => {
   let report: SpyInstance<
     typeof ActiveMonitoringMeteredPlan.reportQuantityToBillingProvider
@@ -434,22 +452,10 @@ describe("deleting monitors counts their projects again", () => {
     report = jest
       .spyOn(ActiveMonitoringMeteredPlan, "reportQuantityToBillingProvider")
       .mockResolvedValue(undefined);
-  });
 
-  function deleted(
-    monitors: Array<Monitor>,
-    tenantId?: ObjectID,
-  ): OnDelete<Monitor> {
-    return {
-      deleteBy: {
-        query: {},
-        limit: 10,
-        skip: 0,
-        props: tenantId ? { isRoot: true, tenantId } : { isRoot: true },
-      },
-      carryForward: { monitors: monitors, networkDeviceIdsToRefresh: [] },
-    };
-  }
+    // Without Valkey: each project's count is reported at once, as before.
+    jest.spyOn(ActiveMonitorUsageReportJob, "queue").mockResolvedValue(false);
+  });
 
   test("every project the deleted monitors were in, once each - with no project on the delete", async () => {
     await hooks.onDeleteSuccess(
@@ -499,5 +505,102 @@ describe("deleting monitors counts their projects again", () => {
     );
 
     expect(report).not.toHaveBeenCalled();
+  });
+});
+
+/*
+ * A burst of monitors created or deleted - a Terraform apply, an import,
+ * an auto-import rule - is counted and reported to the payment provider
+ * once, a little later, with the count it ends at (#12372): each create
+ * and delete queues the project's usage report (ActiveMonitorUsageReportJob)
+ * instead of counting under the limit's lock and writing a usage record
+ * there and then. That the jobs coalesce so is ActiveMonitorUsageReportValkey
+ * (BullMQ) and ee's ActiveMonitorUsageCoalescing (the payment provider).
+ */
+describe("with Valkey, a monitor create or delete queues its project's usage report", () => {
+  let report: SpyInstance<
+    typeof ActiveMonitoringMeteredPlan.reportQuantityToBillingProvider
+  >;
+  let queue: SpyInstance<typeof ActiveMonitorUsageReportJob.queue>;
+
+  beforeEach(() => {
+    report = jest
+      .spyOn(ActiveMonitoringMeteredPlan, "reportQuantityToBillingProvider")
+      .mockResolvedValue(undefined);
+    queue = jest
+      .spyOn(ActiveMonitorUsageReportJob, "queue")
+      .mockResolvedValue(true);
+  });
+
+  function queuedProjects(): Array<string> {
+    return queue.mock.calls.map((call: Array<unknown>): string => {
+      return (call[0] as { projectId: ObjectID }).projectId.toString();
+    });
+  }
+
+  test("the report is queued, and nothing is counted or reported now", async () => {
+    await MonitorService.reportActiveMonitorsOf(PROJECT_ID);
+
+    expect(queuedProjects()).toEqual([PROJECT_ID.toString()]);
+    expect(report).not.toHaveBeenCalled();
+  });
+
+  test("where the job cannot be queued, the count is reported now, as before", async () => {
+    queue.mockResolvedValue(false);
+
+    await MonitorService.reportActiveMonitorsOf(PROJECT_ID);
+
+    expect(queue).toHaveBeenCalledTimes(1);
+    expect(report).toHaveBeenCalledTimes(1);
+    expect(report.mock.calls[0]![0].toString()).toBe(PROJECT_ID.toString());
+  });
+
+  test("a delete queues the report of every project the deleted monitors were in, once each, and reports none now", async () => {
+    await hooks.onDeleteSuccess(
+      deleted([
+        storedMonitor(PROJECT_ID, MonitorType.Website),
+        storedMonitor(PROJECT_ID, MonitorType.API),
+        storedMonitor(OTHER_PROJECT_ID, MonitorType.Ping),
+      ]),
+      [],
+    );
+
+    expect(queuedProjects()).toEqual([
+      PROJECT_ID.toString(),
+      OTHER_PROJECT_ID.toString(),
+    ]);
+    expect(report).not.toHaveBeenCalled();
+  });
+
+  test("a delete on an install without billing queues nothing", async () => {
+    setTestBillingEnabled(false);
+
+    await hooks.onDeleteSuccess(
+      deleted([storedMonitor(PROJECT_ID, MonitorType.Website)], PROJECT_ID),
+      [],
+    );
+
+    expect(queue).not.toHaveBeenCalled();
+    expect(report).not.toHaveBeenCalled();
+  });
+
+  test("a create and a delete both report through it: nothing else in MonitorService reports the count on its own", () => {
+    const source: string = fs.readFileSync(
+      path.join(__dirname, "../../../Server/Services/MonitorService.ts"),
+      "utf8",
+    );
+
+    function occurrences(text: string): number {
+      return source.split(text).length - 1;
+    }
+
+    // Only reportActiveMonitorsOf reports at once, where it cannot queue.
+    expect(
+      occurrences(
+        "ActiveMonitoringMeteredPlan.reportQuantityToBillingProvider(",
+      ),
+    ).toBe(1);
+    // The create's billing step and the delete's.
+    expect(occurrences("await this.reportActiveMonitorsOf(")).toBe(2);
   });
 });

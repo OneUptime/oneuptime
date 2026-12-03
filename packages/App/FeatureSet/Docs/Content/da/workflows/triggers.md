@@ -53,7 +53,7 @@ Tider er i UTC, så regn om fra din egen tidszone, når du vælger timen. De fem
 | `0 9 * * 1-5` | Hver hverdag kl. 9:00 UTC.             |
 | `0 9 * * 1`   | Hver mandag kl. 9:00 UTC.              |
 
-Intet planlægges, mens arbejdsgangen er slået fra. En tidsplan med **Variabel** læser en arbejdsgangs eller global variabel, som `{{local.variables.schedule}}`. Bliver den ikke til et gyldigt cron-udtryk, planlægges arbejdsgangen ikke, og en mislykket kørsel i dens liste over kørsler siger hvorfor.
+Intet planlægges, mens arbejdsgangen er slået fra. En tidsplan med **Variabel** læser en arbejdsgangs eller global variabel, som `{{local.variables.schedule}}`. En ny værdi, der gemmes i variablen, ændrer tidsplanen med det samme, uden at arbejdsgangen gemmes. Bliver den ikke til et gyldigt cron-udtryk, beholder arbejdsgangen den tidsplan, den havde, og en række **Ikke planlagt** i dens liste over kørsler siger hvorfor. En slettet variabel lader tidsplanen være, som den er.
 
 For at teste arbejdsgangen uden at vente på tidsplanen klikker du på **Kør arbejdsgang** i **Bygger**: det starter en kørsel med det samme.
 

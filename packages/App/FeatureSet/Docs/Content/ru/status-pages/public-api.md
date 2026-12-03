@@ -78,6 +78,8 @@ flowchart TB
 
 Дни полос времени работы — это дни по UTC, если вы не укажете часовой пояс: добавьте `?timezone=Asia/Shanghai` к `GET` или отправьте `{"timezone": "Asia/Shanghai"}` в теле `POST`, и `uptimeDailyAggregate` и `monitorGroupUptimeDailyAggregate` будут разбиты на дни этого пояса, как страница статуса запрашивает для каждого посетителя. Неизвестный серверу пояс считается UTC, и оба в своём `timezone` сообщают, в каком поясе они разбиты.
 
+`monitorStatusTimelines` содержит смены статуса мониторов страницы за период полос времени работы, сначала самые новые, не больше 10 000: на странице, чьи мониторы то и дело меняют статус, это большая часть ответа. Страница статуса ничего по ним не рисует и запрашивает обзор без них, и вы тоже можете: добавьте `?monitorStatusTimelines=false` к `GET` или отправьте `{"monitorStatusTimelines": false}` в теле `POST`. Полосы и проценты времени работы читаются из `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate` и `monitorGroupMergedDowntime`, которые сервер измеряет по каждой смене статуса.
+
 :::tabs
 @tab curl
 ```bash
@@ -139,7 +141,8 @@ print((overview.get("overallStatus") or {}).get("name"))  # Operational
 | `monitorGroupCurrentStatuses`, `monitorsInGroup` | Текущий статус каждой группы мониторов на странице и мониторы в ней. |
 | `notMonitoredResourceIds` | ID ресурсов, которые страница показывает как **Не отслеживается**: монитор с выключенным мониторингом или группа мониторов, у всех мониторов которой он выключен. В этот список входят и ресурсы из `notMonitoredYetResourceIds`. Они не определяют никакой статус, а у такой группы нет записи в `monitorGroupCurrentStatuses`. |
 | `notMonitoredYetResourceIds` | ID ресурсов, которые страница показывает как **Ещё не отслеживается**: монитор, который ещё ничто не проверило и который всё ещё в рабочем статусе, с которого начинает каждый монитор, или группа мониторов, ни один монитор которой ещё не был проверен. |
-| `monitorStatusTimelines`, `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | Данные, по которым рисуются полосы времени работы, и правила цвета полос на странице. |
+| `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | Данные, по которым рисуются полосы времени работы, и правила цвета полос на странице. |
+| `monitorStatusTimelines` | Смены статуса мониторов страницы за период полос времени работы, сначала самые новые, не больше 10 000. Не входят в обзор, запрошенный без них. |
 | `activeIncidents`, `incidentPublicNotes`, `incidentStateTimelines`, `incidentStates` | Нерешённые инциденты, которые показывает страница, их публичные заметки и смены состояний, а также состояния инцидентов проекта. |
 | `timelineIncidents` | Инциденты в окне полос времени работы, включая решённые, — для всплывающих подсказок полос. |
 | `timelineEpisodes` | На странице, которая показывает эпизоды, но не инциденты, — то, что вместо этого перечисляют всплывающие подсказки полос и диалоговое окно каждого дня: каждый эпизод, к которому относится инцидент в окне полос времени работы, только с `declaredAt` и `monitors` страницы для каждого его инцидента, который страница показала бы и по отдельности. На всех остальных страницах пуст. |

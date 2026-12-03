@@ -69,6 +69,7 @@ jest.mock("../../../Server/Services/DatabaseService", () => {
       }),
       hardDeleteItemsOlderThanInDays: jest.fn(),
       keepRowsOnDeleteByQuery: jest.fn(),
+      setDoNotAllowDelete: jest.fn(),
     };
   });
 });

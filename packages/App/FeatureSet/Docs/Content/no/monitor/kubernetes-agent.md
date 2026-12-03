@@ -213,15 +213,15 @@ Logg-taileren kjører da ved siden av node-collectorene, bare for podene på Win
 
 ## Applikasjonsspor med eBPF
 
-Chartet kjører [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) på hver node. OBI laster eBPF-programmer inn i Linux-kjernen og følger med på nettverkstrafikken til hver pod, så det kan gjenskape HTTP- og HTTPS-, gRPC- og SQL- og Redis-kall uten noen endring i appene dine: ingen SDK, ingen sidecar. Det sender dem til OneUptime som spor og forespørselsmålinger.
+Med `--set ebpf.enabled=true` (eller `--set profile=full`) kjører chartet [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) på hver node. OBI laster eBPF-programmer inn i Linux-kjernen og følger med på nettverkstrafikken til hver pod, så det kan gjenskape HTTP- og HTTPS-, gRPC- og SQL- og Redis-kall uten noen endring i appene dine: ingen SDK, ingen sidecar. Det sender dem til OneUptime som spor og forespørselsmålinger.
 
 Tjenestene dine vises under **Produkter → Spor** og på tjenestekartet innen et minutt eller to, med `k8s.cluster.name` satt til clusterets navn, så du kan filtrere etter cluster.
 
-### Når du skal slå av eBPF
+### Slå på eBPF
 
-eBPF er slått på som standard. Slå det av med `--set ebpf.enabled=false` når:
+eBPF er slått av som standard. Slå det på med `--set ebpf.enabled=true`, unntatt når:
 
-- Clusteret er **GKE Autopilot** eller **EKS Fargate**. Presetene deres gjør det for deg: de plattformene avviser privilegerte pods, og OBI må være privilegert for å laste programmene sine.
+- Clusteret er **GKE Autopilot** eller **EKS Fargate**. Presetene deres lar eBPF være av, uansett hva `ebpf.enabled` sier: de plattformene avviser privilegerte pods, og OBI må være privilegert for å laste programmene sine.
 - Nodene kjører en kjerne som er eldre enn **Linux 5.8**, uten BTF. Debian 11, Ubuntu 20.10, Fedora 34, RHEL 9 og nyere er greit.
 - Appene dine allerede sender spor med en OpenTelemetry-SDK, og du ikke vil ha dem dobbelt.
 

@@ -1,7 +1,7 @@
 import SecurityTelemetrySource from "../../../../Models/DatabaseModels/SecurityTelemetrySource";
 import SortOrder from "../../../../Types/BaseDatabase/SortOrder";
 import OneUptimeDate from "../../../../Types/Date";
-import { JSONObject, JSONValue } from "../../../../Types/JSON";
+import { JSONObject } from "../../../../Types/JSON";
 import ObjectID from "../../../../Types/ObjectID";
 import NormalizedSecurityEvent from "../../../../Types/SecurityEvent/NormalizedSecurityEvent";
 import StartAndEndTime from "../../../../Types/Time/StartAndEndTime";
@@ -36,9 +36,26 @@ import AuditLogSecurityScan from "./AuditLogSecurityScan";
 import FlowSecurityScan from "./FlowSecurityScan";
 import RumSecurityScan from "./RumSecurityScan";
 import { TelemetryScanWindow } from "./TelemetryScanStatements";
-import { TelemetryWindowRead } from "./TelemetryScanTypes";
+import {
+  TelemetryPageRequest,
+  TelemetryWindowRead,
+} from "./TelemetryScanTypes";
 import TraceSecurityScan from "./TraceSecurityScan";
 import RefusedTelemetryReader from "../RefusedTelemetryReader";
+import {
+  ArrivalPlace,
+  PartialWindowPlace,
+  keepPartialWindowPlace,
+  readPartialWindowPlace,
+} from "../ArrivalPaging";
+import {
+  SecurityProjectWatermark,
+  SecurityProjectsStatement,
+  buildTelemetryScanProjectsStatement,
+  projectsWithTurnsDue,
+  readWatermarks,
+} from "../SecurityProjectReads";
+import AnalyticsTableName from "../../../../Types/AnalyticsDatabase/AnalyticsTableName";
 import SensitiveFileSiteMemoryStore, {
   SensitiveFileMemoryScan,
 } from "../SensitiveFileSiteMemoryStore";
@@ -64,10 +81,13 @@ import {
  *     landed, and is read in a fixed order, so the same window reads the
  *     same way again.
  *   - The kinds that read rows (traces, the audit log) read a window a page
- *     at a time; a scan that runs out of its budget part way keeps its
- *     place - the window and the rows of it read - and the next goes on from
- *     there. The kinds that sum (network flows, session replays) read only
- *     whole windows, so a threshold always counts a whole window.
+ *     at a time, each page from the row after the last one the page before
+ *     read - never from an offset into the window, which read the window up
+ *     to it again (#12358); a scan that runs out of its budget part way
+ *     keeps its place - the window, the rows of it read and the last of
+ *     them - and the next goes on from there. The kinds that sum (network
+ *     flows, session replays) read only whole windows, so a threshold
+ *     always counts a whole window.
  *   - A source that fell more than TELEMETRY_SCAN_MAX_BACKLOG_IN_HOURS
  *     behind starts again from there, and its result says what it skipped.
  *   - An event is stored once: its id says what it is about, and an id the
@@ -145,6 +165,21 @@ export const TELEMETRY_SCAN_PLANS: Record<
   },
 };
 
+/*
+ * The table each kind's scan reads by arrival: its inserts' stamps say when
+ * a project's telemetry of the kind last arrived (SecurityDataArrivals,
+ * #12148).
+ */
+export const TELEMETRY_SCAN_ARRIVAL_TABLES: Record<
+  SecurityTelemetryScannedKind,
+  AnalyticsTableName
+> = {
+  [SecurityTelemetrySourceKind.Traces]: AnalyticsTableName.Span,
+  [SecurityTelemetrySourceKind.NetworkFlows]: AnalyticsTableName.NetworkFlow,
+  [SecurityTelemetrySourceKind.AuditLog]: AnalyticsTableName.AuditLog,
+  [SecurityTelemetrySourceKind.RumSessions]: AnalyticsTableName.RumSession,
+};
+
 // Rows one paged read returns.
 export const TELEMETRY_SCAN_PAGE_SIZE: number = 1000;
 
@@ -213,7 +248,13 @@ export function getTelemetryStoredTimeRange(data: {
   }
 }
 
-export interface SecurityTelemetryScanResult {
+/*
+ * Where a scan that ran out of its budget part way through a paged
+ * window stopped (PartialWindowPlace): the window, how many of its rows
+ * were read, and the last of them, after which the next scan goes on.
+ * Empty when the scan reached the present.
+ */
+export interface SecurityTelemetryScanResult extends PartialWindowPlace {
   recordsRead: number;
   eventsFound: number;
   // Events found, by signal (SecurityTelemetrySignal).
@@ -232,13 +273,6 @@ export interface SecurityTelemetryScanResult {
   skippedBacklog: boolean;
   skippedFrom: string;
   skippedTo: string;
-  /*
-   * The window the scan stopped in, and how many of its rows it had read:
-   * the next scan goes on from the row after. Empty when the scan reached
-   * the present.
-   */
-  partialWindowStart: string;
-  partialWindowProcessed: number;
   scannedFrom: string;
   scannedTo: string;
   /*
@@ -262,44 +296,45 @@ function readCursor(value: string | undefined): Date | null {
   return Number.isNaN(date.getTime()) ? null : date;
 }
 
-function readNumber(value: JSONValue | undefined): number {
-  const number: number = typeof value === "number" ? value : Number(value);
-
-  return Number.isFinite(number) && number > 0 ? Math.trunc(number) : 0;
-}
-
 function addSeconds(date: Date, seconds: number): Date {
   return OneUptimeDate.addRemoveSeconds(date, seconds);
 }
 
 export default class SecurityTelemetryScanner {
   /*
-   * The cron's half: every enabled source in the instance, and one turn
-   * queued for each project that has one. Returns how many were queued.
+   * The cron's half: the projects with an enabled source of a kind this scan
+   * reads, by kind, in one read, and those with telemetry of a kind that
+   * arrived after what its scan read through put in line (#12148) - or
+   * whose last scan is a few minutes old. Cloud audit logs are read with
+   * each cloud account's own read. Returns how many were put in line.
    */
   @CaptureSpan()
-  public static async enqueueProjectsWithEnabledSources(): Promise<number> {
-    const sources: Array<SecurityTelemetrySource> =
-      await SecurityTelemetrySourceService.findAllBy({
-        query: { isEnabled: true },
-        select: {
-          _id: true,
-          projectId: true,
-          kind: true,
-        },
-        sort: { _id: SortOrder.Ascending },
-        props: { isRoot: true },
-      });
+  public static async enqueueProjectsWithEnabledSources(
+    now: Date = OneUptimeDate.getCurrentDate(),
+  ): Promise<number> {
+    const statement: SecurityProjectsStatement =
+      buildTelemetryScanProjectsStatement(
+        Object.keys(TELEMETRY_SCAN_ARRIVAL_TABLES),
+      );
+    const watermarks: Array<SecurityProjectWatermark> = readWatermarks(
+      await SecurityTelemetrySourceService.getRepository().manager.query(
+        statement.sql,
+        statement.params,
+      ),
+    );
 
     return SecurityProjectWork.enqueueProjects(
       SECURITY_TELEMETRY_SCAN_PROJECT_WORK,
-      sources
-        .filter((source: SecurityTelemetrySource): boolean => {
-          return isSecurityTelemetryScannedKind(source.kind);
-        })
-        .map((source: SecurityTelemetrySource): ObjectID | undefined => {
-          return source.projectId;
-        }),
+      await projectsWithTurnsDue({
+        watermarks,
+        tableOf: (kind: string | null): string | null => {
+          return isSecurityTelemetryScannedKind(kind)
+            ? TELEMETRY_SCAN_ARRIVAL_TABLES[kind]
+            : null;
+        },
+        now,
+      }),
+      now,
     );
   }
 
@@ -381,12 +416,12 @@ export default class SecurityTelemetryScanner {
   }
 
   // One window's read of a kind: a page of it, or the whole of it.
-  public static async readWindow(data: {
-    kind: SecurityTelemetryScannedKind;
-    window: TelemetryScanWindow;
-    offset: number;
-    pageSize: number;
-  }): Promise<TelemetryWindowRead> {
+  public static async readWindow(
+    data: TelemetryPageRequest & {
+      kind: SecurityTelemetryScannedKind;
+      window: TelemetryScanWindow;
+    },
+  ): Promise<TelemetryWindowRead> {
     switch (data.kind) {
       case SecurityTelemetrySourceKind.Traces:
         return TraceSecurityScan.readWindow(data);
@@ -426,13 +461,11 @@ export default class SecurityTelemetryScanner {
 
     /*
      * A scan that stopped part way through a window goes on from the row
-     * after the last one it read.
+     * after the last one it read (#12358).
      */
     const previous: JSONObject = source.lastScanResult || {};
-    let skipInWindow: number =
-      previous["partialWindowStart"] === cursor.toISOString()
-        ? readNumber(previous["partialWindowProcessed"])
-        : 0;
+    let resumeAt: { after: ArrivalPlace | null; processed: number } =
+      readPartialWindowPlace(previous, cursor);
 
     let skippedFrom: string = "";
     let skippedTo: string = "";
@@ -441,7 +474,7 @@ export default class SecurityTelemetryScanner {
       skippedFrom = cursor.toISOString();
       skippedTo = oldestAllowed.toISOString();
       cursor = oldestAllowed;
-      skipInWindow = 0;
+      resumeAt = { after: null, processed: 0 };
     }
 
     const result: SecurityTelemetryScanResult = {
@@ -455,6 +488,8 @@ export default class SecurityTelemetryScanner {
       skippedTo,
       partialWindowStart: "",
       partialWindowProcessed: 0,
+      partialWindowLastArrivedAt: "",
+      partialWindowLastKeys: [],
       scannedFrom: cursor.toISOString(),
       scannedTo: cursor.toISOString(),
     };
@@ -505,7 +540,14 @@ export default class SecurityTelemetryScanner {
         ? fullEnd
         : until;
 
-      let offset: number = skipInWindow;
+      // The last of the window's rows read, and how many were.
+      let after: ArrivalPlace | null = resumeAt.after;
+      let processed: number = resumeAt.processed;
+      /*
+       * A place a scan from before #12358 kept as a count alone: the
+       * window's first page passes over that many rows, once.
+       */
+      let offset: number = after ? 0 : processed;
 
       for (;;) {
         if (
@@ -513,8 +555,11 @@ export default class SecurityTelemetryScanner {
           !lease.hasTimeLeft()
         ) {
           // Out of this scan's budget: the next goes on from this row.
-          result.partialWindowStart = cursor.toISOString();
-          result.partialWindowProcessed = offset;
+          keepPartialWindowPlace(result, {
+            windowStart: cursor,
+            processed,
+            after,
+          });
           stopped = true;
           break;
         }
@@ -531,6 +576,7 @@ export default class SecurityTelemetryScanner {
         const read: TelemetryWindowRead = await this.readWindow({
           kind,
           window: scanWindow,
+          after,
           offset,
           pageSize: TELEMETRY_SCAN_PAGE_SIZE,
         });
@@ -582,17 +628,30 @@ export default class SecurityTelemetryScanner {
           }
         }
 
-        offset += read.pageRows;
+        processed += read.pageRows;
+        offset = 0;
 
         if (!read.hasMore) {
           // The window is read to its end.
           break;
         }
 
+        if (!read.last) {
+          // A full page always ends at a row; without it the next would read this one again.
+          throw new Error(
+            `The ${kind} read of the window from ${cursor.toISOString()} came back full but did not say where it ended.`,
+          );
+        }
+
+        after = read.last;
+
         if (!(await lease.keep())) {
           // Another scan may have the project now: stop at this row.
-          result.partialWindowStart = cursor.toISOString();
-          result.partialWindowProcessed = offset;
+          keepPartialWindowPlace(result, {
+            windowStart: cursor,
+            processed,
+            after,
+          });
           stopped = true;
           break;
         }
@@ -603,7 +662,7 @@ export default class SecurityTelemetryScanner {
       }
 
       cursor = windowEnd;
-      skipInWindow = 0;
+      resumeAt = { after: null, processed: 0 };
       result.windows += 1;
       result.scannedTo = cursor.toISOString();
     }

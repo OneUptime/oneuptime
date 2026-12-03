@@ -1193,20 +1193,22 @@ export default class AnalyticsTableManagement {
    * EXISTS` — idempotent and race-safe across replicas), then MATERIALIZE it
    * over existing parts asynchronously (mutations_sync=0) so it also covers
    * historical rows without blocking boot. A fresh table already has the
-   * projection inline, so doesProjectionExist short-circuits there.
+   * projection inline, so it is found there and left alone. The table's
+   * projections are read once, in one query, whatever the model declares.
    *
    * Purely additive, like reconcileColumns: a projection REMOVED from a model
    * is left in place (dropping is destructive and owned by a DataMigration).
-   * One failing projection is logged and skipped, never aborting startup.
+   * It is reported, though, on every table, one the model declares no
+   * projection on included: ClickHouse builds a projection on every insert
+   * and merge for as long as it is there, so one that a release renamed and
+   * no migration dropped costs every insert from then on (#12223, where the
+   * _v2 histograms left the old ones beside them). One failing projection is
+   * logged and skipped, never aborting startup.
    */
   private static async reconcileProjections(
     service: AnalyticsDatabaseService<AnalyticsBaseModel>,
   ): Promise<void> {
     const projections: Array<Projection> = service.model.projections || [];
-
-    if (projections.length === 0) {
-      return;
-    }
 
     const databaseName: string | undefined =
       service.database.getDatasourceOptions().database;
@@ -1215,6 +1217,21 @@ export default class AnalyticsTableManagement {
       logger.warn(
         `Cannot reconcile projections on ${service.model.tableName} because database name is undefined`,
       );
+      return;
+    }
+
+    let existingProjectionNames: Set<string>;
+
+    try {
+      existingProjectionNames = await this.getExistingProjectionNames(
+        service,
+        databaseName,
+      );
+    } catch (error) {
+      logger.error({
+        message: `Failed to read the projections of ${service.model.tableName} - skipping projection reconciliation.`,
+        error: (error as Error).message,
+      });
       return;
     }
 
@@ -1228,19 +1245,7 @@ export default class AnalyticsTableManagement {
     );
 
     for (const projection of projections) {
-      let exists: boolean;
-
-      try {
-        exists = await this.doesProjectionExist(service, projection.name);
-      } catch (error) {
-        logger.error({
-          message: `Failed to check projection ${projection.name} on ${service.model.tableName} - skipping it.`,
-          error: (error as Error).message,
-        });
-        continue;
-      }
-
-      if (exists) {
+      if (existingProjectionNames.has(projection.name)) {
         continue;
       }
 
@@ -1274,6 +1279,73 @@ export default class AnalyticsTableManagement {
         });
       }
     }
+
+    this.reportUndeclaredProjections({
+      service,
+      existingProjectionNames,
+      dropTarget: `${escapedDatabase}.${escapedTable}${onClusterClause()}`,
+    });
+  }
+
+  /*
+   * Warns about each projection the table has that its model does not
+   * declare, at every boot until it is gone, with the statement that drops
+   * it. On the first boot of an upgrade it can name one a data migration of
+   * that same run is about to drop: boot reconciles the schema first.
+   */
+  private static reportUndeclaredProjections(data: {
+    service: AnalyticsDatabaseService<AnalyticsBaseModel>;
+    existingProjectionNames: Set<string>;
+    // The escaped `<database>.<table>`, with its ON CLUSTER clause.
+    dropTarget: string;
+  }): void {
+    const declared: Set<string> = new Set<string>(
+      (data.service.model.projections || []).map(
+        (projection: Projection): string => {
+          return projection.name;
+        },
+      ),
+    );
+
+    const undeclared: Array<string> = Array.from(data.existingProjectionNames)
+      .filter((name: string): boolean => {
+        return !declared.has(name);
+      })
+      .sort();
+
+    for (const name of undeclared) {
+      logger.warn(
+        `Projection ${name} on ${getStorageTableName(data.service.model.tableName)} is not declared by the model of ${data.service.model.tableName}, yet ClickHouse still builds it on every insert and merge. If no data migration drops it, drop it with: ALTER TABLE ${data.dropTarget} DROP PROJECTION ${this.escapeIdentifier(name)}`,
+      );
+    }
+  }
+
+  // The names of the projections the model's storage table has.
+  private static async getExistingProjectionNames(
+    service: AnalyticsDatabaseService<AnalyticsBaseModel>,
+    databaseName: string,
+  ): Promise<Set<string>> {
+    const escapedDatabaseName: string = this.escapeForQuery(databaseName);
+    const escapedTableName: string = this.escapeForQuery(
+      getStorageTableName(service.model.tableName),
+    );
+
+    const result: Results = await service.executeQuery(
+      `SELECT name FROM system.projections WHERE database = '${escapedDatabaseName}' AND table = '${escapedTableName}'`,
+      this.getSchemaMetadataQueryOptions(service),
+    );
+
+    const response: DbJSONResponse = await result.json<{
+      data?: Array<JSONObject>;
+    }>();
+
+    const names: Set<string> = new Set<string>();
+
+    for (const row of response.data || []) {
+      names.add(String((row as JSONObject)["name"]));
+    }
+
+    return names;
   }
 
   public static async doesProjectionExist(
@@ -1287,20 +1359,9 @@ export default class AnalyticsTableManagement {
       return false;
     }
 
-    const escapedDatabaseName: string = this.escapeForQuery(databaseName);
-    const escapedTableName: string = this.escapeForQuery(
-      getStorageTableName(service.model.tableName),
-    );
-    const escapedProjectionName: string = this.escapeForQuery(projectionName);
-
-    const statement: string = `SELECT name FROM system.projections WHERE database = '${escapedDatabaseName}' AND table = '${escapedTableName}' AND name = '${escapedProjectionName}' LIMIT 1`;
-
-    let result: Results;
-
     try {
-      result = await service.executeQuery(
-        statement,
-        this.getSchemaMetadataQueryOptions(service),
+      return (await this.getExistingProjectionNames(service, databaseName)).has(
+        projectionName,
       );
     } catch (error) {
       logger.error({
@@ -1309,12 +1370,6 @@ export default class AnalyticsTableManagement {
       });
       throw error;
     }
-
-    const response: DbJSONResponse = await result.json<{
-      data?: Array<JSONObject>;
-    }>();
-
-    return Boolean(response.data && response.data.length > 0);
   }
 
   public static async materializeProjection(

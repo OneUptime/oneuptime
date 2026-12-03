@@ -72,7 +72,7 @@ Kortet **Dine logs**, øverst på **Forbindelser**, kræver ingen installation. 
 | Fortinet FortiGate | IPS- og antivirusfund, afvist trafik, VPN- og administratorlogins samt konfigurationsændringer fra FortiGates egen syslog |
 | Cisco ASA | Afviste forbindelser, fund fra trusselsregistrering og IPS, VPN- og administratorlogins samt kommandoer fra Cisco ASA og Firepower Threat Defense |
 | Kubernetes-auditlogs | Ændringer i klyngen, shells åbnet i pods, læste secrets og afviste anmodninger |
-| Webangreb | Anmodninger i en webservers adgangslog, der forsøger SQL-injektion, path traversal eller Log4Shell, anmodninger om følsomme filer såsom `/.env` eller `/.git/config`, som dit websted afviste eller ikke har, og en fil med hemmeligheder, som dit websted leverede |
+| Webangreb | Anmodninger i en webservers eller HAProxys adgangslog, der forsøger SQL-injektion, path traversal eller Log4Shell, anmodninger om følsomme filer såsom `/.env` eller `/.git/config`, som dit websted afviste eller ikke har, og en fil med hemmeligheder, som dit websted leverede |
 
 Dine logs forbliver, som de er. Kun de linjer, der betyder noget for sikkerheden, bliver til hændelser: aldrig hver side, en webserver har leveret, eller hver læsning af et API.
 

@@ -34,8 +34,12 @@ import {
 } from "../../../../App/FeatureSet/Dashboard/src/Components/SetupGuide/SetupGuide";
 import ExceptionCode from "../../../Types/Exception/ExceptionCode";
 import {
+  HOST_COLLECTOR_DISK_EXCLUSION,
+  HOST_COLLECTOR_EXCLUDED_DISK_DEVICES,
   HOST_COLLECTOR_EXCLUDED_FILESYSTEM_TYPES,
+  HOST_COLLECTOR_EXCLUDED_INTERFACES,
   HOST_COLLECTOR_FILESYSTEM_EXCLUSION,
+  HOST_COLLECTOR_NETWORK_EXCLUSION,
   HOST_COLLECTOR_PROCESS_SERIES,
   getHostCollectorDefaultConfig,
 } from "../../../Utils/HostCollector/HostCollectorDefaultConfig";
@@ -558,6 +562,38 @@ describe("the shared collector config", () => {
     expect(
       filesystem["metrics"]["system.filesystem.utilization"]["enabled"],
     ).toBe(true);
+  });
+
+  /*
+   * Loopback and the interfaces of containers, pods and VMs (#12453): one
+   * each, renamed when it restarts, carrying traffic the host's own
+   * interfaces count again; and loop devices, RAM disks and zram, which are
+   * no disks. The guide leaves them out as OneUptime's default does, word
+   * for word.
+   */
+  test("leaves virtual interfaces and loop devices out, as OneUptime's default does", () => {
+    const scrapers: YamlMap = config["receivers"]["hostmetrics"]["scrapers"];
+    const guide: string = getHostCollectorConfig({
+      oneuptimeUrl: URL,
+      apiKey: KEY,
+    });
+
+    expect(scrapers["network"]).toEqual({
+      exclude: {
+        interfaces: [...HOST_COLLECTOR_EXCLUDED_INTERFACES],
+        match_type: "regexp",
+      },
+    });
+    expect(scrapers["disk"]).toEqual({
+      exclude: {
+        devices: [...HOST_COLLECTOR_EXCLUDED_DISK_DEVICES],
+        match_type: "regexp",
+      },
+    });
+    expect(guide).toContain(
+      `      network:\n${HOST_COLLECTOR_NETWORK_EXCLUSION}\n`,
+    );
+    expect(guide).toContain(`      disk:\n${HOST_COLLECTOR_DISK_EXCLUSION}\n`);
   });
 
   /*

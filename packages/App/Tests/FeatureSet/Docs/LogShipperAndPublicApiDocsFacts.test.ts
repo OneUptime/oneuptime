@@ -39,6 +39,8 @@ import Monitor from "Common/Models/DatabaseModels/Monitor";
 import MonitorStatus from "Common/Models/DatabaseModels/MonitorStatus";
 import StatusPage from "Common/Models/DatabaseModels/StatusPage";
 import { getStatusPageHistoryInDays } from "Common/Utils/StatusPage/HistoryWindow";
+import StatusPageOverviewTimelines from "Common/Utils/StatusPage/StatusPageOverviewTimelines";
+import LIMIT_MAX from "Common/Types/Database/LimitMax";
 import StatusPageResource from "Common/Models/DatabaseModels/StatusPageResource";
 import TelemetryIngestionKey from "Common/Models/DatabaseModels/TelemetryIngestionKey";
 import Color from "Common/Types/Color";
@@ -2089,9 +2091,19 @@ describe("the Fluentd page", () => {
   });
 
   it("puts Fluentd logs through the log pipelines, drop filters and scrub rules", () => {
+    // Each batch loads all three, at once, each on its own (#12281).
     expect(FLUENT_SERVICE_SOURCE).toContain(
-      "loadedPipelines = await LogPipelineService.loadPipelines(projectId); loadedDropFilters = await LogDropFilterService.loadDropFilters(projectId); loadedScrubRules = await LogScrubRuleService.loadScrubRules(projectId);",
+      "const [loadedPipelines, loadedDropFilters, loadedScrubRules]",
     );
+
+    for (const load of [
+      "return LogPipelineService.loadPipelines(projectId);",
+      "return LogDropFilterService.loadDropFilters(projectId);",
+      "return LogScrubRuleService.loadScrubRules(projectId);",
+    ]) {
+      expect(FLUENT_SERVICE_SOURCE).toContain(load);
+    }
+
     expect(FLUENT_SERVICE_SOURCE).toContain(
       "LogDropFilterService.shouldDropLog(logRow, loadedDropFilters)",
     );
@@ -2689,8 +2701,12 @@ describe("the Syslog page", () => {
   });
 
   it("puts syslog through the log pipelines, so a Key=Value Parser can read key=value messages", () => {
+    // Loaded for each batch with its drop filters and scrub rules (#12281).
     expect(SYSLOG_SERVICE_SOURCE).toContain(
-      "loadedPipelines = await LogPipelineService.loadPipelines(projectId);",
+      "const [loadedPipelines, loadedDropFilters, loadedScrubRules]",
+    );
+    expect(SYSLOG_SERVICE_SOURCE).toContain(
+      "return LogPipelineService.loadPipelines(projectId);",
     );
     expect(SYSLOG_SERVICE_SOURCE).toContain(
       "logRow = LogPipelineService.processLog(logRow, loadedPipelines);",
@@ -3360,12 +3376,15 @@ describe("the Public API page", () => {
 
   it("lists every key of the overview response, and only those", () => {
     /*
-     * The overview is what every visitor shares (buildOverviewBase) and the
-     * uptime history cut in the visitor's zone (buildUptimeHistory).
+     * The overview is what every visitor shares (buildOverviewBase), the
+     * uptime history cut in the visitor's zone (buildUptimeHistory), and the
+     * timeline rows, unless the reader asks without them
+     * (buildMonitorStatusTimelines, #12393).
      */
     const keys: Array<string> = [
       ...responseKeysOf("buildOverviewBase"),
       ...responseKeysOf("buildUptimeHistory"),
+      ...responseKeysOf("buildMonitorStatusTimelines"),
     ];
 
     // The first "Key" table is the overview's; the uptime one comes later.
@@ -3392,6 +3411,47 @@ describe("the Public API page", () => {
     expect(page).toContain('`{"timezone": "Asia/Shanghai"}`');
     expect(page).toContain(
       "A zone the server does not know is UTC, and both say which zone they were cut in, in their `timezone`.",
+    );
+  });
+
+  it("says how to ask for the overview without its timeline rows, as the status page does", () => {
+    const page: string = englishPage(PUBLIC_API);
+
+    // the handler reads it from the body of a POST or the query of a GET.
+    expect(oneLine(STATUS_PAGE_API_SOURCE)).toContain(
+      "withMonitorStatusTimelines: StatusPageOverviewTimelines.areAskedFor( (req.body as JSONObject | undefined)?.[ StatusPageOverviewTimelines.PARAMETER ] ?? req.query?.[StatusPageOverviewTimelines.PARAMETER], ),",
+    );
+    expect(StatusPageOverviewTimelines.PARAMETER).toBe(
+      "monitorStatusTimelines",
+    );
+
+    // what the page says leaves them out does, as a GET's query and as a POST's body.
+    expect(page).toContain("`?monitorStatusTimelines=false`");
+    expect(page).toContain('`{"monitorStatusTimelines": false}`');
+    expect(StatusPageOverviewTimelines.areAskedFor("false")).toBe(false);
+    expect(
+      StatusPageOverviewTimelines.areAskedFor(
+        (JSON.parse('{"monitorStatusTimelines": false}') as JSONObject)[
+          StatusPageOverviewTimelines.PARAMETER
+        ],
+      ),
+    ).toBe(false);
+
+    // and without it, a reader is sent them, as many as the overview reads.
+    expect(StatusPageOverviewTimelines.areAskedFor(undefined)).toBe(true);
+    expect(LIMIT_MAX).toBe(10000);
+    expect(page).toContain("newest first, at most 10,000 of them");
+
+    // the status page asks without them.
+    expect(
+      oneLine(
+        readSource("App/FeatureSet/StatusPage/src/Pages/Overview/Overview.tsx"),
+      ),
+    ).toContain(
+      "[StatusPageOverviewTimelines.PARAMETER]: StatusPageOverviewTimelines.LEAVE_OUT,",
+    );
+    expect(page).toContain(
+      "The status page draws nothing from them and asks for the overview without them",
     );
   });
 

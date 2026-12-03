@@ -9,6 +9,7 @@ import {
 import ObjectID from "../../../Types/ObjectID";
 import OneUptimeDate from "../../../Types/Date";
 import MonitorListTelemetryUtil from "../../../Utils/Monitor/MonitorListTelemetryUtil";
+import { SeededRandom, seededRandom } from "../../Helpers/SeededRandom";
 import { describe, expect, test } from "@jest/globals";
 
 /*
@@ -199,22 +200,13 @@ function websiteCheck(data: {
   return check;
 }
 
-// A small, seeded generator: the same rows on every run.
-function seededRandom(seed: number): () => number {
-  let state: number = seed;
-
-  return (): number => {
-    state = (state * 1103515245 + 12345) % 2147483648;
-    return state / 2147483648;
-  };
-}
-
-function pick<T>(random: () => number, values: ReadonlyArray<T>): T {
-  return values[Math.floor(random() * values.length)] as T;
+// The rows are drawn from the suites' seeded generator: the same on every run.
+function pick<T>(random: SeededRandom, values: ReadonlyArray<T>): T {
+  return values[random(values.length)] as T;
 }
 
 // Rows of every shape the column has held, ties included.
-function randomRows(random: () => number): Array<MonitorProbeTelemetryRow> {
+function randomRows(random: SeededRandom): Array<MonitorProbeTelemetryRow> {
   const moments: Array<unknown> = [
     at(0).toISOString(),
     at(30).toISOString(),
@@ -238,12 +230,12 @@ function randomRows(random: () => number): Array<MonitorProbeTelemetryRow> {
     null,
     undefined,
   ];
-  const rowCount: number = 1 + Math.floor(random() * 3);
+  const rowCount: number = 1 + random(3);
   const rows: Array<MonitorProbeTelemetryRow> = [];
 
   for (let i: number = 0; i < rowCount; i++) {
     const log: JSONObject = {};
-    const stepCount: number = 1 + Math.floor(random() * 3);
+    const stepCount: number = 1 + random(3);
 
     for (let s: number = 0; s < stepCount; s++) {
       const stepId: string = pick(random, [
@@ -445,7 +437,7 @@ describe("MonitorListTelemetryUtil.getProbeTelemetry", () => {
   });
 
   test("gives what the list's own reading gave, on 3,000 sets of rows of every shape", () => {
-    const random: () => number = seededRandom(12427);
+    const random: SeededRandom = seededRandom(12427);
     let withResponseTime: number = 0;
     let withCheckTime: number = 0;
 
@@ -468,7 +460,7 @@ describe("MonitorListTelemetryUtil.getProbeTelemetry", () => {
   });
 
   test("each check cut down to its monitoredAt and responseTimeInMs - and a check that is not an object left out - gives the same values as the whole check", () => {
-    const random: () => number = seededRandom(20261203);
+    const random: SeededRandom = seededRandom(20261203);
 
     for (let i: number = 0; i < 3000; i++) {
       const rows: Array<MonitorProbeTelemetryRow> = randomRows(random);

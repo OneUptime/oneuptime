@@ -23,6 +23,7 @@ import {
   JavaScriptStepConfig,
   RunbookStep,
 } from "./RunbookStep";
+import RunbookExecutionStatus from "./RunbookExecutionStatus";
 import { RunbookStepExecutionState } from "./RunbookStepExecution";
 import RunbookStepExecutionStatus from "./RunbookStepExecutionStatus";
 import RunbookStepType from "./RunbookStepType";
@@ -126,4 +127,48 @@ export function getRunningExecutionDeadline(data: {
       getStepMaxRuntimeInMs(runningStep.step) +
       STUCK_EXECUTION_GRACE_IN_MS,
   );
+}
+
+/*
+ * When the stuck-execution sweep fails a Running execution last written at
+ * executionUpdatedAt (#12157): past its deadline (above), and never in the
+ * grace period after a write. The second is what the sweep asked Postgres
+ * before executions kept this time (updatedAt older than the grace period),
+ * so it fails no execution it would not have failed then - a run picked up
+ * again with a step still marked Running from before gets the time to mark
+ * it again.
+ */
+export function getRunningExecutionStuckAfter(data: {
+  stepExecutions: Array<RunbookStepExecutionState>;
+  executionUpdatedAt: Date;
+}): Date {
+  return new Date(
+    Math.max(
+      getRunningExecutionDeadline(data).getTime(),
+      data.executionUpdatedAt.getTime() + STUCK_EXECUTION_GRACE_IN_MS,
+    ),
+  );
+}
+
+/*
+ * What an execution written now with these steps and this status keeps as
+ * RunbookExecution.stuckAfter (#12157): the time above while it is Running,
+ * with the write as its updatedAt, and none otherwise - a run waiting on a
+ * person, or ended, is never failed as stuck. Every write that leaves an
+ * execution Running writes it, so the sweep reads only the executions whose
+ * time has come.
+ */
+export function getStuckAfter(data: {
+  status: RunbookExecutionStatus;
+  stepExecutions: Array<RunbookStepExecutionState>;
+  writtenAt: Date;
+}): Date | null {
+  if (data.status !== RunbookExecutionStatus.Running) {
+    return null;
+  }
+
+  return getRunningExecutionStuckAfter({
+    stepExecutions: data.stepExecutions,
+    executionUpdatedAt: data.writtenAt,
+  });
 }

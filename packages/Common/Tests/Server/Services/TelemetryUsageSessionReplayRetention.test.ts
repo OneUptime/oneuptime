@@ -41,6 +41,7 @@ import {
 import ProductType from "../../../Types/MeteredPlan/ProductType";
 import ObjectID from "../../../Types/ObjectID";
 import ServiceType from "../../../Types/Telemetry/ServiceType";
+import { installUsageStagingFakes } from "./TelemetryUsageStagingFakes";
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
 
 /*
@@ -155,11 +156,22 @@ describe("stageTelemetryUsageForProject bills session replay at the replay reten
     jest
       .spyOn(TelemetryUsageBillingService, "findBy")
       .mockResolvedValue([] as Array<TelemetryUsageBilling> as never);
-    jest
-      .spyOn(TelemetryUsageBillingService, "updateUsageBilling")
-      .mockImplementation(async (data: StagedUsage): Promise<void> => {
-        staged.push(data);
-      });
+    // The rows staging writes, together, under its lock (#12373).
+    installUsageStagingFakes({
+      stagedResourceIdsOf: (): Array<string> => {
+        return [];
+      },
+      addRows: (rows: Array<TelemetryUsageBilling>): void => {
+        for (const row of rows) {
+          staged.push({
+            primaryEntityId: row.primaryEntityId!,
+            primaryEntityType: row.primaryEntityType,
+            dataIngestedInGB: row.dataIngestedInGB!.value,
+            retentionInDays: row.retainTelemetryDataForDays!,
+          });
+        }
+      },
+    });
   });
 
   afterEach(() => {

@@ -37,6 +37,12 @@ export enum TelemetryIngestLossReason {
    * an empty replica (TelemetryQueueLossWatch, #11820).
    */
   QueueLost = "queue-lost",
+  /*
+   * The batch's project has scrub rules that no try of its job could read,
+   * and it is never stored without them (#12550). Counted where its job
+   * settles (ProcessTelemetry).
+   */
+  ScrubRulesUnreadable = "scrub-rules-unreadable",
 }
 
 export const FLUSH_INTERVAL_MS: number = 5_000;

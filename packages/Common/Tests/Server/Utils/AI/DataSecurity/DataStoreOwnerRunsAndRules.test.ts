@@ -86,7 +86,8 @@ import type { SpyInstance } from "jest-mock";
  *     stores found in the last day that are not sensitive - each through
  *     the real planner, input builder, one call and proposals - skipping a
  *     store that has owners, or a proposal already. A connection read for
- *     the first time has its stores proposed for, whatever their age.
+ *     the first time has its stores proposed for, whatever their age. Who
+ *     changed the stores is read 500 stores at a time (#12269).
  *   - Then the rule run: three or more stores whose proposed owners rest on
  *     the same tag get one owner rule proposed, with what the rule engine
  *     says it would do, once, and not where the project has that rule.
@@ -516,6 +517,50 @@ describe("the daily owners run", () => {
     expect(completion).not.toHaveBeenCalled();
     expect(proposals.rows).toEqual([]);
     expect(queued(DATA_SECURITY_PROPOSE_OWNER_RULES_JOB)).toEqual([]);
+  });
+
+  /*
+   * #12269: the run read who changed each store it planned for with a read
+   * of its own - 2,000 reads of the project's last 90 days of changes here,
+   * though not one store came to anything. Now one read for every 500.
+   */
+  test("2,000 new stores nothing points to: who changed them takes four reads of the change log, not one each", async () => {
+    useWorld({
+      stores: Array.from({ length: 2000 }, (_: unknown, index: number) => {
+        return store(0, {
+          _id: `10374000-0000-4000-8001-${String(index).padStart(12, "0")}`,
+          name: `logs-bucket-${index}`,
+          providerResourceId: `arn:aws:s3:::logs-bucket-${index}`,
+          cloudTags: {},
+        });
+      }),
+    });
+
+    const outcome: DataStoreOwnerRunOutcome = await runOwners();
+
+    expect(outcome.storesProposed).toBe(0);
+    expect(completion).not.toHaveBeenCalled();
+
+    const reads: Array<Array<unknown>> = (
+      ChangeEventService.executeQuery as unknown as jest.Mock
+    ).mock.calls;
+
+    expect(reads).toHaveLength(4);
+
+    // Each read asks about 500 stores: each one's ARN, and the name it ends in.
+    expect(
+      reads.map((call: Array<unknown>): number => {
+        const params: Record<string, unknown> = (
+          call[0] as { query_params: Record<string, unknown> }
+        ).query_params;
+
+        return (
+          Object.values(params).find((value: unknown): boolean => {
+            return Array.isArray(value) && String(value[0]).startsWith("arn:");
+          }) as Array<string>
+        ).length;
+      }),
+    ).toEqual([1000, 1000, 1000, 1000]);
   });
 
   test.each([

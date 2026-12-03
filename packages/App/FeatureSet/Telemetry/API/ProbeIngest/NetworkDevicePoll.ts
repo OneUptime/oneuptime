@@ -3,6 +3,7 @@ import {
   getUnreadableProbeReport,
 } from "Common/Types/Probe/ProbeConnectionRefusals";
 import ProbeAuthorization from "../../Middleware/ProbeAuthorization";
+import { readProbeBatchBody } from "../../Middleware/ProbeBatchBody";
 import ProbeSchedulingMiddleware from "../../Middleware/ProbeScheduling";
 import { ProbeExpressRequest } from "../../Types/Request";
 import TelemetryQueueService from "../../Services/Queue/TelemetryQueueService";
@@ -816,6 +817,7 @@ router.post(
  */
 router.post(
   "/probe/network-device/response/ingest-batch",
+  readProbeBatchBody,
   ProbeAuthorization.isAuthorizedServiceMiddleware,
   async (
     req: ProbeExpressRequest,

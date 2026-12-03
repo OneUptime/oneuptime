@@ -169,7 +169,44 @@ globalRunner:
 | `nginx.listenAddress`        | The one address the gateway listens on inside its pod, such as `0.0.0.0:` (IPv4 only). Empty: every IPv4 and IPv6 address it has. | `""` |
 | `nginx.listenOptions`        | Options of the gateway's listening socket, such as `backlog=4096`.  | `""`           |
 | `nginx.http2`                | HTTP/2 for `host` on the gateway's HTTPS port, which it serves itself only with `ssl.provision: true`. `false` turns it off there: OTLP over gRPC to `host` stops, and OTLP over HTTP and browsers keep working over HTTP/1.1. For an nginx vulnerability in HTTP/2 that you cannot upgrade past yet; upgrading is the fix. See [Turn HTTP/2 off until you can upgrade](https://oneuptime.com/docs/self-hosted/hardening#turn-http2-off-until-you-can-upgrade). | `true` |
+| `nginx.statusPageProxyCache.enabled` | The status page micro-cache: the gateway keeps what the app answers about a status page that is open to everyone, answers the next visitors itself, and serves what it kept while the app restarts or fails. See [Status page micro-cache](#status-page-micro-cache). | `true` |
+| `nginx.edgeRateLimit.enabled` | Rate limits the public status page and dashboard APIs at the gateway, per visitor address, and answers `429` past the limit. Turn it on only where the gateway sees each visitor's own address: see [Visitor addresses](#visitor-addresses). | `false` |
+| `nginx.edgeRateLimit.requestsPerSecond` | Requests a second each visitor address may send, from 1 to 999999. | `60` |
+| `nginx.edgeRateLimit.burst` | Requests each visitor address may send at once above that, from 0 to 999999. | `120` |
 | `statusPage.cnameRecord`     | CNAME record for the status page. See [Custom domains](custom-domains.md). | `nil`    |
+
+## Status page micro-cache
+
+A status page draws its biggest crowd while something is down, when the app
+is busiest. The gateway answers the crowd itself: what the app answers about
+a page that is open to everyone - its overview, summary, settings, badge and
+the lists of its tabs - carries a public `Cache-Control`, and the gateway
+keeps it for the time that allows: 15 seconds for most answers, a minute for
+a badge. Each custom domain, each URL and each time zone a visitor asks for
+is kept apart. When the app restarts or fails, the gateway keeps serving
+what it kept, so the page stays up; an answer nobody reads for five minutes
+is dropped. The cache has a disk of its own, a 512Mi `emptyDir` apart from the
+request bodies the gateway writes, and nginx keeps it under 256 MB.
+
+Nothing of a page that is not open to everyone is kept: a private page, one
+behind a password or single sign-on, and one with an IP allowlist are
+answered `no-store`. A request with an `Authorization` header is never
+answered from the cache, nor kept. A page made private stops being served
+from the cache within 30 seconds. The one exception is a page's embedded
+status badge, which anyone with its link may see, whatever the page: the
+gateway keeps it for whoever asks with that link, so a badge turned off, or
+whose token was regenerated, still shows at its old link for up to 3 minutes.
+
+`X-Cache-Status` says where each answer came from: `HIT`, `STALE` and
+`UPDATING` from the cache; `MISS`, `EXPIRED` and `BYPASS` from the app.
+`nginx.statusPageProxyCache.enabled: false` turns the cache off.
+
+The gateway also keeps the pages' own files whose names change with their
+content - the scripts and stylesheets of each build, the Tailwind runtime
+and the fonts - which the app lets anyone keep for a year. A crowd's first
+visits load them from the gateway, also while the app restarts. They have a
+1Gi `emptyDir` of their own (`static-asset-cache`), and nginx keeps them under
+512 MB; a file nobody reads for a week is dropped.
 
 ## Images
 
@@ -191,7 +228,7 @@ globalRunner:
 | `deployment.replicaCount`                       | Number of replicas.                                                                            | `1`     |
 | `keda.enabled`                                  | Render the chart's KEDA `ScaledObject`s, so the opted-in tiers scale on queue backlog instead of a plain HorizontalPodAutoscaler. Opt a tier in with `<service>.keda.enabled`. | `false` |
 | `keda.install`                                  | Install the bundled KEDA operator. Unset by default, which makes it follow `keda.enabled`; set it to `false` to use a KEDA your platform team already runs. See [KEDA Ops](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Keda.md). | unset |
-| `autoscaling.enabled`                           | Enable autoscaling. Each HorizontalPodAutoscaler measures CPU and memory utilization against its pods' requests, so set `<service>.resources.requests` for every service it scales (a `scale` profile does this for you). After install and upgrade, the chart warns about any that are missing. | `false` |
+| `autoscaling.enabled`                           | Enable autoscaling. Each HorizontalPodAutoscaler measures CPU and memory utilization against its pods' requests, which each OneUptime service has by default (see [Resources](#resources)). When you set a service's `resources`, include the requests it scales on: after install and upgrade, the chart warns about any that are missing. | `false` |
 | `autoscaling.minReplicas`                       | Minimum number of replicas.                                                                    | `1`     |
 | `autoscaling.maxReplicas`                       | Maximum number of replicas.                                                                    | `100`   |
 | `autoscaling.targetCPUUtilizationPercentage`    | Target CPU utilization percentage.                                                            | `80`    |
@@ -201,6 +238,73 @@ globalRunner:
 | `podDisruptionBudget.maxUnavailable`            | Maximum pods that may be unavailable during a voluntary disruption. Integer or percentage.    | `1`     |
 | `<service>.podDisruptionBudget`                 | Per-service override of the global block. Omitted keys inherit the global value. `<service>` = app/worker/nginx/home/probes.&lt;key&gt;/pgbouncer. | `{}` (inherit) |
 | `deployment.spreadReplicasAcrossNodes`          | Give each stateless service a soft rule that puts its replicas on different nodes, so one node drain or node failure cannot take every replica down. Never blocks scheduling. Any `topologySpreadConstraints` you set replace it. See [Spreading replicas across nodes](#spreading-replicas-across-nodes). | `true` |
+
+## Resources
+
+Without a `scale` profile, each service whose `resources` you leave empty
+requests the CPU and memory below, and each Node.js service gets a memory
+limit. So every pod is Burstable: the scheduler reserves room for it, the
+kubelet does not evict it first when a node runs short of memory, and the
+cluster autoscaler adds a node when one is full. Nothing gets a CPU limit,
+which would throttle the one thread that serves each Node.js process. A
+`scale` profile sets its own resources instead.
+
+| Service | Values key | Requests: CPU, memory | Memory limit |
+|---|---|---|---|
+| App | `app.resources` | 500m, 1Gi | 4Gi |
+| Ingress gateway (nginx) | `nginx.resources` | 100m, 128Mi | 2Gi |
+| Each probe | `probes.<key>.resources` | 100m, 256Mi | 4Gi |
+| Global Runner | `globalRunner.resources` | 100m, 256Mi | 1Gi |
+| Migration Job | `migrate.resources` | 250m, 512Mi | 2Gi |
+| Worker, when turned on | `worker.resources` | 250m, 512Mi | 3Gi |
+| Telemetry writer, when turned on | `telemetryWriter.resources` | 250m, 512Mi | 3Gi |
+| Ingest, when turned on | `ingest.resources` | 250m, 512Mi | 3Gi |
+| PgBouncer, when turned on | `pgbouncer.resources` | 100m, 128Mi | 512Mi |
+| PostgreSQL | `postgresql.primary.resources` | 250m, 512Mi | none |
+| ClickHouse | `clickhouse.resources` | 500m, 1Gi | none |
+| Valkey | `valkey.master.resources` | 250m, 512Mi | 4Gi |
+
+Each Node.js service sizes its heap to three quarters of its memory limit
+([Example: the Node.js heap](#example-the-nodejs-heap)). The app's 4Gi is
+about five times what it was measured to use with 100 monitors, and a probe's
+4Gi holds two synthetic checks at once. nginx starts a worker per core of its
+node, about 510 MiB in all on 32 cores, so its 2Gi holds a node of about 240
+cores.
+
+PostgreSQL and ClickHouse get no memory limit, so an upgrade never stops a
+database that uses more than a new limit would allow. ClickHouse then caps
+itself at 80% of its node's memory, and PostgreSQL keeps `shared_buffers` at
+256MB. Set their `limits.memory` to bound them: ClickHouse then caps itself at
+80% of it, and PostgreSQL derives `shared_buffers` and `effective_cache_size`
+from it.
+
+Anything you set in a service's `resources` replaces all of its defaults: a
+request alone leaves the pod with no memory limit. So set the requests and the
+limit together:
+
+```yaml
+app:
+  resources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      memory: 6Gi
+```
+
+`requests: {}` renders no resources at all, as the chart did before. The init
+containers that wait for PostgreSQL, in the migration Job and in the app,
+nginx, worker, telemetry writer and ingest pods, take
+`migrate.waitForPostgres.resources` (50m and 64Mi requested, a 128Mi limit),
+and ClickHouse's config init container `clickhouse.configInit.resources` (the
+same, with no CPU limit). After install and upgrade, the chart warns about
+each Node.js service whose `resources` you set without a memory limit.
+
+To see what each container gets before you upgrade:
+
+```console
+helm template my-oneuptime oneuptime/oneuptime -f values.yaml | grep -B2 -A6 "resources:"
+```
 
 ## Probes
 
@@ -218,7 +322,7 @@ Configured per probe under `probes.<key>`.
 | `probes.<key>.automountServiceAccountToken`       | Mount a Kubernetes service-account token into Probe pods. Disabled by default because Probes do not require Kubernetes API credentials. | `false` |
 | `probes.<key>.allowPrivateNetworkMonitors`        | Let API, Website, External Status Page, Custom JavaScript Code and Synthetic monitors on this probe reach private network addresses (RFC-1918, CGNAT, IPv6 unique-local). Chart probes register as global probes, so this opens those targets to monitors from **every project** on the instance. Loopback, link-local and cloud metadata addresses stay blocked either way. Ignored, with a startup warning, when `billing.enabled` is `true`; deploy a private probe there instead. | `false` |
 | `probes.<key>.syntheticMonitorScriptTimeoutInMs`  | Timeout for synthetic monitor scripts in milliseconds (`1`–`2147363647`). The upper bound reserves 120 seconds for browser and worker startup within Node.js's safe timer range. | `60000` |
-| `probes.<key>.syntheticMonitorMaxConcurrency`     | Maximum isolated synthetic browser processes per Probe; extra executions queue FIFO. Unset, the Probe runs as many at once as fit its memory limit after 384 MiB for itself, at up to `syntheticMonitorMaxProcessTreeRssBytes` each, up to 4: one at a time in 2Gi (the `small` profile's), two in 4Gi (`medium`), four from 7Gi. With no memory limit, 4. The Probe logs what it chose when it starts, and warns when values you set need more memory than its limit leaves. | `nil` (fitted) |
+| `probes.<key>.syntheticMonitorMaxConcurrency`     | Maximum isolated synthetic browser processes per Probe; extra executions queue FIFO. Unset, the Probe runs as many at once as fit its memory limit after 384 MiB for itself, at up to `syntheticMonitorMaxProcessTreeRssBytes` each, up to 4: one at a time in 2Gi (the `small` profile's), two in 4Gi (`medium`'s, and a probe's with no profile and nothing set in its `resources`), four from 7Gi. With no memory limit, 4. The Probe logs what it chose when it starts, and warns when values you set need more memory than its limit leaves. | `nil` (fitted) |
 | `probes.<key>.syntheticMonitorMaxProcessTreeRssBytes` | Memory ceiling for each isolated worker and all browser descendants together, measured as their proportional set size (pages the browser's processes share count once). Unset, 1610612736 (1.5 GiB), or less where the Probe's memory limit leaves less for the checks that run at once; the Probe warns when that is under 1 GiB, as a browser usually takes 600 to 900 MiB. | `nil` (fitted) |
 | `probes.<key>.syntheticMonitorMaxDiskBytes` | Writable disk ceiling for each isolated execution, including browser profiles, caches, IndexedDB, and OPFS. | `268435456` |
 | `probes.<key>.syntheticMonitorTempStorageSizeLimit` | Pod-level `emptyDir` ceiling for `/tmp`, providing a backstop across all concurrent synthetic executions. Increase this when raising concurrency or the per-run disk ceiling. | `2Gi` |
@@ -228,7 +332,7 @@ Configured per probe under `probes.<key>`.
 | `probes.<key>.proxy.httpsProxyUrl`                | HTTPS proxy URL for HTTPS requests made by the probe (optional).      | `nil`   |
 | `probes.<key>.proxy.noProxy`                      | Comma-separated hosts that bypass the proxy (optional).               | `nil`   |
 | `probes.<key>.additionalContainers`              | Additional containers to add to the probe pod.                        | `nil`   |
-| `probes.<key>.resources`                          | Pod resources (limits, requests).                                     | `nil`   |
+| `probes.<key>.resources`                          | Pod resources (limits, requests). Empty: requests 100m CPU and 256Mi memory and a 4Gi memory limit; see [Resources](#resources). | `nil`   |
 | `probes.<key>.dnsConfig`                          | Per-probe [`dnsConfig`](https://kubernetes.io/docs/concepts/services-networking/dns-pod-service/#pod-dns-config) override. Unset by default — the probe inherits the chart-wide `dnsConfig` (see below). A per-probe value fully replaces the chart-wide default (not merged). | `nil` (inherits chart-wide) |
 | `probes.<key>.dnsPolicy`                          | Per-probe `dnsPolicy` override. Unset by default — inherits the chart-wide `dnsPolicy`. | `nil` (inherits chart-wide) |
 
@@ -299,7 +403,7 @@ every boot.
 | `globalRunner.key`                     | The global Runner's key. Leave empty to have the chart generate one.        | `nil`   |
 | `globalRunner.existingSecret.name`     | Read the key from a Secret you manage instead. See [Probe and Runner identity keys](#probe-and-runner-identity-keys). | `nil` |
 | `globalRunner.existingSecret.passwordKey` | Key inside that Secret.                                                  | `nil`   |
-| `globalRunner.resources`               | Pod resources (limits, requests).                                           | `nil`   |
+| `globalRunner.resources`               | Pod resources (limits, requests). Empty: requests 100m CPU and 256Mi memory and a 1Gi memory limit; see [Resources](#resources). | `nil`   |
 | `globalRunner.extraEnv`, `globalRunner.extraVolumes`, `globalRunner.extraVolumeMounts` | Extra environment variables and volumes for the global Runner alone, for example `HTTPS_PROXY` when it reaches the internet through a proxy. | `[]` |
 | `globalRunner.keda.enabled`            | Scale the global Runner with KEDA on the AI code-fix tasks waiting for a Runner (`oneuptime_ai_agent_queue_size`, read from its own `/metrics/queue-size`). Needs `keda.enabled` too. | `false` |
 | `globalRunner.keda.minReplicas`, `globalRunner.keda.maxReplicas` | The fewest and the most global Runners KEDA runs.  | `1`, `100` |
@@ -522,7 +626,8 @@ its heap to its container's memory limit when it starts: three quarters of
 `<service>.resources.limits.memory`, at least 256 MB and at most 8096 MB, and
 8096 MB when the container has no limit. The quarter left is for the memory
 Node.js uses outside its heap. So to give a service more heap, raise its memory
-limit, and the heap follows.
+limit, and the heap follows. Without a `scale` profile, each but home and
+test-server has a limit by default: see [Resources](#resources).
 
 To choose the heap yourself, set `--max-old-space-size` (in MB) in the
 service's `NODE_OPTIONS`. It comes after the one the service derives from its
@@ -542,6 +647,39 @@ The probe and Runner images set `NODE_OPTIONS=--use-openssl-ca` themselves (so
 Node.js trusts the system's certificate store), and a `NODE_OPTIONS` you set
 replaces it: keep it in your value for them, as in
 `--use-openssl-ca --max-old-space-size=2048`.
+
+### Example: libuv's threadpool
+
+Node.js does part of a server's work on libuv's threadpool, off its event loop:
+it inflates gzip and deflate request bodies (telemetry ingest), derives the
+scrypt key of every password sign-in, reads files and looks up DNS names. The
+services the App image runs (app, worker, ingest and telemetry-writer) size
+that pool when they start: twice the CPUs the container may use, at least 4 and
+at most 64 threads. The CPUs it may use are those of its CPU limit
+(`<service>.resources.limits.cpu`), and the node's when it has no limit. Each
+pod logs the size it chose:
+
+```text
+libuv threadpool: 16 threads for the 8 CPUs this process may use (UV_THREADPOOL_SIZE overrides it).
+```
+
+However big the pool, a pod derives at most four sign-ins' keys at once, and
+at most half the pool, so a burst of sign-ins leaves threads for everything
+else.
+
+To choose the size yourself, set `UV_THREADPOOL_SIZE` in the service's
+`extraEnv`:
+
+```yaml
+app:
+  extraEnv:
+    - name: UV_THREADPOOL_SIZE
+      value: "32"
+```
+
+A value that is not a number of threads (`0`, `abc`) is replaced with the
+size for the CPUs, and the pod's log says so. The probe and Runner images keep
+Node.js's 4 threads.
 
 ## Migration Job annotations
 
@@ -620,6 +758,20 @@ features. See the full [Local AI with vLLM](ai-vllm.md) guide.
 | `vllm.resources`                                       | Pod resources. Defaults request one `nvidia.com/gpu`.                                            | see `values.yaml` |
 | `vllm.nodeSelector` / `vllm.tolerations`               | Schedule vLLM onto your GPU nodes.                                                               | `{}` / `[]` |
 
+## Worker tier
+
+Optional deployment that runs the queues' consumers (telemetry processing, the
+background and cron jobs, workflows and runbooks), so the `app` pods only serve
+requests. The `small`, `medium`, `large` and `petabyte` scale profiles turn it
+on. Its pods start the queues' consumers alone: no API, UI, docs or MCP routes,
+and no OTLP gRPC or MQTT listener, none of which anything reaches on them.
+
+| Parameter                 | Description                                                                                                                   | Default  |
+|---------------------------|-------------------------------------------------------------------------------------------------------------------------------|----------|
+| `worker.enabled`          | Deploy the tier. The `app` pods then stop consuming the queues (`DISABLE_QUEUE_WORKERS=true`).                                | `false`, or the scale profile's |
+| `worker.role`             | The App role of its pods (`APP_ROLE`). `worker` starts the queues' consumers alone; `all` starts every feature set, as worker pods did up to 18.3.0. | `worker` |
+| `worker.enabledFeatures`  | Comma-separated feature sets to start instead of the role's, such as `workers,workflow,runbook`.                               | `""`     |
+
 ## Telemetry writer tier
 
 Optional fixed-size deployment that owns all telemetry ClickHouse inserts.
@@ -629,10 +781,19 @@ ingest workers can scale out without adding ClickHouse insert concurrency
 (which stays at `replicaCount × telemetryFanInMaxConcurrentInserts`). See
 [Sizing ClickHouse inserts](#sizing-clickhouse-inserts) below.
 
+The `medium`, `large` and `petabyte` scale profiles turn it on, since their
+workers autoscale. `small` leaves it off: its one worker, which does not
+autoscale, makes at most 4 inserts at once already, so the tier would bound
+nothing and only cost a pod and a round trip for every batch. Set
+`telemetryWriter.enabled: true` to run it with `small` too, for example once
+you autoscale the workers.
+
 | Parameter                                            | Description                                                                                          | Default |
 |------------------------------------------------------|------------------------------------------------------------------------------------------------------|---------|
 | `telemetryWriter.enabled`                            | Deploy the tier and route app/worker telemetry inserts through it.                                   | `false` |
 | `telemetryWriter.replicaCount`                       | Fixed pod count — a ClickHouse capacity decision, not a demand one. Never autoscaled on queue depth. | `2` |
+| `telemetryWriter.role`                               | The App role of its pods (`APP_ROLE`). `telemetry-writer` starts the Telemetry feature set alone, which mounts the insert endpoint; `all` starts every feature set, as these pods did up to 18.3.0. | `telemetry-writer` |
+| `telemetryWriter.enabledFeatures`                    | Comma-separated feature sets to start instead of the role's.                                         | `""` |
 | `telemetryWriter.autoscaling.enabled`                | Opt-in CPU/memory HPA (explicit enable only — the global `autoscaling` block never applies here). Requires `resources.requests`. | `false` |
 | `telemetryWriter.keda.enabled`                       | Opt-in KEDA scaling on the tier-wide shed rate (429s over ~2 min, Valkey-backed); optional CPU/memory triggers compose. | `false` |
 | `telemetryWriter.keda.shedCountThreshold`            | Sheds in the last ~2 minutes per replica before scaling up.                                          | `100` |

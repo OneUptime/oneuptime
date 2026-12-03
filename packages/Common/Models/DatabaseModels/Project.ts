@@ -1025,6 +1025,34 @@ export default class Project extends TenantModel {
   })
   public currentActiveMonitorsCount?: number = undefined;
 
+  /*
+   * The active monitor count last written to the project's payment provider
+   * (ActiveMonitoringMeteredPlan), kept when it changed. The daily usage
+   * report visits a project the provider may still bill monitors for: one
+   * whose last monitor went is visited to write 0, if the write made as it
+   * went failed (ee MeteredReportVisits, #12340). Null until the first write.
+   * Internal: no one reads or writes it through the API.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    hideColumnInDocumentation: true,
+    type: TableColumnType.Number,
+    title: "Payment Provider Active Monitors Count",
+    description:
+      "Internal: the active monitor count last written to the project's payment provider.",
+  })
+  @Column({
+    type: ColumnType.Number,
+    nullable: true,
+    unique: false,
+  })
+  public paymentProviderActiveMonitorsCount?: number = undefined;
+
   @ColumnAccessControl({
     create: [],
     read: [],
@@ -2076,6 +2104,47 @@ export default class Project extends TenantModel {
     unique: false,
   })
   public callVoice?: string = undefined;
+
+  /*
+   * THE PROJECT'S OWN CALL MESSAGE (#12547, Utils/Call/OnCallPageCallMessage):
+   * what every on-call page's call says about its incident, alert or
+   * episode where it said the title - after the keys, and again with them -
+   * filled in from the record: {{title}}, {{severity}},
+   * {{resourcesAffected}}, {{state}}, {{number}} and {{description}}. Who
+   * calls, the headline, the keys and every answer stay OneUptime's, so a
+   * message never moves the keys. Empty, as every project starts, a call
+   * says the title. ProjectService refuses a variable no call can say and a
+   * message longer than CALL_MESSAGE_TEMPLATE_MAX_LENGTH, and stores a
+   * blank one as none.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadProject,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
+    ],
+    update: [Permission.ProjectOwner, Permission.ProjectAdmin],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.LongText,
+    title: "Call Message",
+    description:
+      "What on-call calls say about the incident or alert after the keys, in place of its title, with its title, severity, resources affected, state, number and description filled in. Leave it empty to say the title.",
+    example: "{{severity}} on {{resourcesAffected}}. {{title}}.",
+  })
+  @Column({
+    type: ColumnType.LongText,
+    length: ColumnLength.LongText,
+    nullable: true,
+    unique: false,
+  })
+  public callMessageTemplate?: string = undefined;
 
   /*
    * Throttle flag for the owner notification sent when the fallback above is used or

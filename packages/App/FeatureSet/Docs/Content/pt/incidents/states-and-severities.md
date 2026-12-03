@@ -248,7 +248,7 @@ A página **Linha do tempo de estado** no menu lateral do incidente é a trilha 
 Cada alteração tem duas ações:
 
 - **Ver causa** — abre uma caixa de diálogo **Causa raiz** que mostra o Markdown registrado com aquela mudança de estado.
-- **Ver registros** — abre uma caixa de diálogo explicando por que o status mudou, com um visualizador **Registro de Estado do Incidente**.
+- **Ver registros** — abre uma caixa de diálogo explicando por que o status mudou, com um visualizador **Registro de Estado do Incidente**. Quando a mudança tem mais de 90 dias, o visualizador mostra apenas o resumo da verificação por trás dela, a menos que um servidor auto-hospedado mantenha as verificações completas por mais tempo: veja [Retenção de dados](/docs/telemetry/data-retention).
 
 **Linha do tempo** e **Tabela**, no cabeçalho do cartão, alternam entre a linha do tempo e a tabela que a página era antes: uma linha por alteração com **Começa em**, **Termina em** e **Duração**, filtros, visualizações salvas e ações em massa. A sua escolha fica guardada no navegador, para todas as linhas do tempo de status. Alertas, episódios e eventos de manutenção desenham as suas linhas do tempo de estado da mesma forma. A **Linha do tempo de status** de um monitor e de um local de rede abre, em vez disso, no último mês, escolhido como qualquer outro intervalo de tempo, com o período anterior e o seguinte a um clique.
 

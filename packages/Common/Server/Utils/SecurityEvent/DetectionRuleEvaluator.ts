@@ -114,6 +114,11 @@ import SecurityProjectWork, {
   SecurityProjectWorkLease,
   UNLIMITED_SECURITY_PROJECT_WORK_LEASE,
 } from "./SecurityProjectWork";
+import {
+  SecurityProjectsStatement,
+  buildDueRuleProjectsStatement,
+  readProjectIds,
+} from "./SecurityProjectReads";
 import SecurityCaseIngest, {
   SecurityCaseIngestResult,
   SecurityDetectionSignal,
@@ -254,7 +259,8 @@ export function getDetectionRetryAt(rule: {
  * last run (0 for a rule that never ran) - and, while its last run failed,
  * no sooner than its retry (getDetectionRetryAt), which is said on the
  * wall clock its failure was: a failing rule backs off instead of being
- * tried every minute (#10490).
+ * tried every minute (#10490). The cron asks the same in SQL
+ * (buildDueRuleProjectsStatement): change both together.
  */
 export function getDetectionRuleDueTime(rule: {
   lastEvaluatedAt?: Date | null | undefined;
@@ -832,44 +838,25 @@ export default class DetectionRuleEvaluator {
   }
 
   /*
-   * The cron's half: every enabled rule in the instance, page by page, and
-   * one turn queued for each project with a rule due. Returns how many
-   * projects were queued.
+   * The cron's half: the projects with an enabled scheduled rule due, the
+   * due check in the one read (#12148) - a real-time rule checks events as
+   * they arrive, on no interval - put in line. Returns how many projects
+   * were put in line.
    */
   @CaptureSpan()
   public static async enqueueProjectsWithDueRules(): Promise<number> {
-    const rules: Array<DetectionRule> = await DetectionRuleService.findAllBy({
-      query: {
-        isEnabled: true,
-        // A real-time rule checks events as they arrive, on no interval.
-        isRealTime: false,
-      },
-      select: {
-        _id: true,
-        projectId: true,
-        evaluationIntervalInMinutes: true,
-        lastEvaluatedAt: true,
-        lastFailedAt: true,
-      },
-      sort: {
-        _id: SortOrder.Ascending,
-      },
-      props: {
-        isRoot: true,
-      },
-    });
-
-    const now: Date = this.evaluationClock();
+    const statement: SecurityProjectsStatement = buildDueRuleProjectsStatement(
+      this.evaluationClock(),
+    );
 
     return SecurityProjectWork.enqueueProjects(
       DETECTION_RULES_PROJECT_WORK,
-      rules
-        .filter((rule: DetectionRule): boolean => {
-          return this.isDue(rule, now);
-        })
-        .map((rule: DetectionRule): ObjectID | undefined => {
-          return rule.projectId;
-        }),
+      readProjectIds(
+        await DetectionRuleService.getRepository().manager.query(
+          statement.sql,
+          statement.params,
+        ),
+      ),
     );
   }
 

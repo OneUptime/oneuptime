@@ -248,7 +248,7 @@ La page **Chronologie d'état** du menu latéral de l'incident est la piste d'au
 Chaque changement a deux actions :
 
 - **Voir la cause** — ouvre une boîte de dialogue **Cause racine** qui affiche le Markdown enregistré avec ce changement d'état.
-- **Voir les journaux** — ouvre une boîte de dialogue qui explique pourquoi le statut a changé, avec une visionneuse **Journal des états de l'incident**.
+- **Voir les journaux** — ouvre une boîte de dialogue qui explique pourquoi le statut a changé, avec une visionneuse **Journal des états de l'incident**. Une fois le changement vieux de plus de 90 jours, la visionneuse n'affiche plus que le résumé de la vérification qui l'a provoqué, sauf si un serveur auto-hébergé conserve les vérifications complètes plus longtemps : voir [Rétention des données](/docs/telemetry/data-retention).
 
 **Chronologie** et **Tableau**, dans l'en-tête de la carte, passent de la chronologie au tableau qu'était la page auparavant, et inversement : une ligne par changement avec **Commence le**, **Se termine le** et **Durée**, des filtres, des vues enregistrées et des actions groupées. Votre choix est conservé dans votre navigateur, pour chaque chronologie de statut. Les alertes, les épisodes et les événements de maintenance dessinent leur chronologie d'état de la même façon. La **Chronologie de statut** d'un moniteur et d'un site réseau s'ouvre plutôt sur le dernier mois, choisi comme n'importe quelle autre plage temporelle, avec la période précédente et la suivante à un clic.
 

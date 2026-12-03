@@ -3,7 +3,7 @@
 為使用 [Helm Chart](https://artifacthub.io/packages/helm/oneuptime/oneuptime) 在 Kubernetes 上自行託管的 OneUptime 規劃 CPU、記憶體和磁碟。分別為三個資料儲存（**ClickHouse**、**PostgreSQL** 和 **Valkey**）以及應用程式決定規模，從下面的某個級別開始，取得真實數據後再調整。
 
 > [!IMPORTANT]
-> Chart 的預設值不是正式環境的規模。除 Valkey 外，它預設執行的服務 **沒有設定任何 CPU 或記憶體的要求與限制**，PostgreSQL 和 ClickHouse 只有 **25 Gi** 的小磁碟區，這樣 Chart 才能安裝到任何叢集上。只要不是試用，就請依照本頁的數字自行設定資源和儲存空間。
+> Chart 的預設值不是正式環境的規模。沒有 `scale` 設定檔時，它執行的服務只 **要求少量 CPU 和記憶體**，總共約 2 個 CPU 和 4 GiB，PostgreSQL 和 ClickHouse 沒有記憶體限制，只有 **25 Gi** 的小磁碟區，這樣 Chart 才能安裝到任何叢集上。只要不是試用，就請依照本頁的數字自行設定資源和儲存空間。
 
 如果您改用單台伺服器上的 Docker Compose 安裝，決定規模會更簡單：請參閱[需求](/docs/installation/docker-compose#需求)（建議 16 GB 記憶體、8 核心和 400 GB 磁碟）。
 
@@ -92,7 +92,7 @@ PostgreSQL 儲存的是您的設定和運作狀態，而不是遙測資料，因
 
 ## 應用程式的運算資源
 
-除了資料儲存，還要為無狀態工作負載決定規模。在您設定之前，每個工作負載都 **沒有資源要求或限制**，且只有一個複本，只有遙測寫入器有兩個。
+除了資料儲存，還要為無狀態工作負載決定規模。在您設定它們的 `resources` 之前，每個工作負載都以 **少量要求和一個記憶體限制** 執行：應用程式和每個探測器 4 Gi，Worker 和遙測寫入器 3 Gi，輸入閘道 2 Gi，沒有 CPU 限制。您在工作負載的 `resources` 中設定的內容會取代這一切，所以請同時設定它的要求和限制。每個工作負載只有一個複本，只有遙測寫入器有兩個。
 
 | 工作負載 | values 鍵 | 隨什麼成長 |
 | --- | --- | --- |
@@ -105,6 +105,8 @@ PostgreSQL 儲存的是您的設定和運作狀態，而不是遙測資料，因
 它們都執行 Node.js，Node.js 依容器的記憶體上限（`resources.limits.memory`）決定堆積的大小：上限的 75%，最少 256 MB，最多 8096 MB。沒有上限時，堆積最多可成長到 8096 MB。上限的其餘部分留給 Node.js 在堆積之外使用的記憶體。若要自行選擇堆積的大小，請將 `NODE_OPTIONS` 設為 `--max-old-space-size=` 加上以 MB 為單位的大小，寫在服務的 `extraEnv` 中（使用 Docker Compose 時，寫在覆寫檔案裡服務的 `environment` 中）。它優先於由上限得出的大小。
 
 Chart 內建 **KEDA**，因此應用程式、worker、探測器和全域 Runner 可以依佇列積壓自動調整規模。請同時開啟 `keda.enabled` 和每個服務自己的 `keda.enabled`（例如 `app.keda.enabled`）。在尚未安裝 KEDA 的叢集上，第一次安裝需要額外執行一輪：請參閱 Chart 的 [KEDA 指南](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Keda.md)。KEDA 不管理的服務可以改用以 CPU 或記憶體為依據的自動調整器（`autoscaling`）。
+
+應用程式的複本不需要黏性工作階段（sticky sessions）。頁面透過一個 WebSocket 開啟即時更新：只需要一次請求，之後連線會一直留在回應它的應用程式 Pod 上。在封鎖 WebSocket 的網路中，瀏覽器會改用 HTTP 長輪詢，長輪詢的所有請求都必須到達同一個應用程式 Pod，而輸入閘道會把每個請求送往任意一個 Pod：應用程式有多個複本時，這種網路中的即時更新會反覆中斷又重新連線。
 
 ## 執行大量監控
 

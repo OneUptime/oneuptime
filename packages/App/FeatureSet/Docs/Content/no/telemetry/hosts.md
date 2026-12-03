@@ -76,7 +76,7 @@ Hver OneUptime leverer sine egne installasjonsprogrammer, så en selvdriftet One
 
 ### Vent på verten
 
-Det siste trinnet i dialogen viser når verten kobler til, med en lenke til den. I listen vises den som **Starter** til de første målingene kommer, vanligvis innen et minutt, og deretter med tilstanden sin, **Feilfri** når ingenting på den bør sjekkes, og innsamleren **Kjører**. Vertens side **Topologi** tegner på ett kart hva som kjører på den, hva som kaller den og hva den kaller: se [Topologi](/docs/telemetry/topology#åpne-en-ressurs-sitt-eget-kart).
+Det siste trinnet i dialogen følger verten: det viser når verten kobler til og når de første dataene kommer, vanligvis innen et minutt, med en lenke til verten. Hvis innsamleren på verten melder om et problem, for eksempel en konfigurasjon som ikke startet, sier trinnet hva det er, med en lenke til vertens side **Innsamler**. Hvis verten ikke har koblet til eller sendt data etter noen minutter, sier trinnet hva du bør sjekke, med kommandoen som leser innsamlerens logg på verten. I listen vises den som **Starter** til de første målingene kommer, og deretter med tilstanden sin, **Feilfri** når ingenting på den bør sjekkes, og innsamleren **Kjører**. Vertens side **Topologi** tegner på ett kart hva som kjører på den, hva som kaller den og hva den kaller: se [Topologi](/docs/telemetry/topology#åpne-en-ressurs-sitt-eget-kart).
 :::
 
 ## Hva som teller som en vert
@@ -148,6 +148,8 @@ Hver lagrede endring er en ny versjon, og vertene den gjelder for, får den inne
 :::
 
 En vert kjører den første konfigurasjonen i listen som gjelder for den: Dra radene under **Innsamlerkonfigurasjoner** for å endre rekkefølgen. Legg de smaleste konfigurasjonene først, for eksempel en for webservere med `env:production`, og de brede, for eksempel en for alle Linux-verter, etter dem. Hver rad viser hvor mange verter som kjører konfigurasjonen, og på hvor mange den mislyktes. Kortet **OneUptime-standarder** under listen viser hva en vert kjører når ingen konfigurasjon gjelder, og hvor mange verter som kjører det. For å endre det for et system velger du **Vis konfigurasjon** på standarden og deretter **Opprett en konfigurasjon fra den**.
+
+OneUptimes standard for Windows leser bare de hendelsene fra hendelsesloggen Security som [Sikkerhetshendelser](/docs/telemetry/security-events) leser: pålogginger, startede prosesser, endringer i kontoer, grupper, tjenester, planlagte oppgaver og overvåkingspolicyen, og tømming av loggen. Nettverks- og tjenestepålogginger, avlogginger og Kerberos-billetter, det meste av loggen til en domenekontroller eller en filserver, blir værende på verten. For å sende hele loggen, lag en konfigurasjon fra Windows-standarden, og i mottakeren `windows_event_log/security` setter du `channel: Security` i stedet for `query`: mottakeren tar det ene eller det andre, ikke begge.
 
 ### Versjoner og gjenoppretting
 
@@ -253,6 +255,10 @@ HTTP `404`: Adressen der innsamleren ber om konfigurasjonen sin, OneUptime-URL-e
 
 :::details Verten dukker ikke opp
 Sjekk at verten når OneUptime-URL-en din over HTTPS, og les deretter innsamlerens logg med kommandoen for systemet under [Sjekk innsamleren til en vert](#sjekk-innsamleren-til-en-vert).
+:::
+
+:::details Verten kobler til, men ingen data kommer
+Innsamleren kobler til på OneUptime-URL-en din etterfulgt av `/telemetry/opamp/v1`, men sender dataene sine til OneUptime-URL-en din etterfulgt av `/otlp`. Hvis en proxy, brannmur eller lastbalanserer står mellom verten og OneUptime, må den også slippe gjennom `/otlp`. Innsamlerens logg sier hva den ikke kunne sende: se [Sjekk innsamleren til en vert](#sjekk-innsamleren-til-en-vert).
 :::
 
 :::details Verten sier at konfigurasjonen mislyktes

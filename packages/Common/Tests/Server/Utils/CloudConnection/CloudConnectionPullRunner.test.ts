@@ -183,7 +183,7 @@ beforeEach(() => {
   jest
     .spyOn(LlmConnectionPullRunner, "isTelemetryAllowed")
     .mockResolvedValue(true);
-  jest.spyOn(CloudConnectionResourceSync, "loadLinked").mockResolvedValue([
+  jest.spyOn(CloudConnectionResourceSync, "loadHeld").mockResolvedValue([
     {
       id: new ObjectID("44444444-4444-4444-8444-444444444444"),
       resourceIdentifier: "aws:abc",
@@ -194,8 +194,6 @@ beforeEach(() => {
       cloudAccountId: "123456789012",
       cloudResourceGroup: "",
       isArchived: false,
-      cloudTags: {},
-      cloudInventoryFingerprint: "",
     },
   ]);
   jest.spyOn(CloudConnectionResourceSync, "sync").mockImplementation((async (
@@ -864,7 +862,12 @@ describe("each resource's readings", () => {
       .mockImplementation((async (data: JSONObject) => {
         order.push("readings");
         written.push(data);
-        return { written: 1, needingAttention: 0, cleared: 0 };
+        return {
+          written: 1,
+          unchanged: 0,
+          needingAttention: 0,
+          cleared: 0,
+        };
       }) as never);
 
     const payloads: Array<JSONObject> = [
@@ -934,7 +937,12 @@ describe("what the accounts cost, and how to spend less", () => {
       .spyOn(CloudResourceReadingsWriter, "writeFromPayloads")
       .mockImplementation((async () => {
         order.push("readings");
-        return { written: 0, needingAttention: 0, cleared: 0 };
+        return {
+          written: 0,
+          unchanged: 0,
+          needingAttention: 0,
+          cleared: 0,
+        };
       }) as never);
 
     const outcome: CloudConnectionPullOutcome = await run();
@@ -1027,7 +1035,12 @@ describe("the namespaces the connection's streams deliver", () => {
       .spyOn(CloudResourceReadingsWriter, "writeFromPayloads")
       .mockImplementation((async (data: JSONObject) => {
         written.push(data);
-        return { written: 1, needingAttention: 0, cleared: 0 };
+        return {
+          written: 1,
+          unchanged: 0,
+          needingAttention: 0,
+          cleared: 0,
+        };
       }) as never);
 
     connection.streamKeyCreatedAt = new Date(NOW.getTime() - 60 * MINUTE);
@@ -1337,7 +1350,12 @@ describe("the queues and topics a collector reads", () => {
       .spyOn(CloudResourceReadingsWriter, "writeFromPayloads")
       .mockImplementation((async (data: JSONObject) => {
         readingsWritten.push(data);
-        return { written: 1, needingAttention: 0, cleared: 0 };
+        return {
+          written: 1,
+          unchanged: 0,
+          needingAttention: 0,
+          cleared: 0,
+        };
       }) as never);
     readResult = async () => {
       return result({ payloads: [PAYLOAD], pointsWritten: 4 });
@@ -1789,7 +1807,12 @@ describe("an Azure read while its event hubs deliver", () => {
   beforeEach(() => {
     jest
       .spyOn(CloudResourceReadingsWriter, "writeFromPayloads")
-      .mockResolvedValue({ written: 1, needingAttention: 0, cleared: 0 });
+      .mockResolvedValue({
+        written: 1,
+        unchanged: 0,
+        needingAttention: 0,
+        cleared: 0,
+      });
     connection.streamKeyCreatedAt = new Date(NOW.getTime() - 60 * MINUTE);
     connection.streamSummary = {
       lastDeliveryAt: new Date(NOW.getTime() - 2 * MINUTE).toISOString(),
@@ -1927,7 +1950,12 @@ describe("a streaming account's readings, from its streams", () => {
       .spyOn(CloudResourceReadingsWriter, "writeFromPayloads")
       .mockImplementation((async (data: JSONObject) => {
         written.push(data);
-        return { written: 1, needingAttention: 0, cleared: 0 };
+        return {
+          written: 1,
+          unchanged: 0,
+          needingAttention: 0,
+          cleared: 0,
+        };
       }) as never);
 
     await run();
@@ -1948,7 +1976,12 @@ describe("a streaming account's readings, from its streams", () => {
       .spyOn(CloudResourceReadingsWriter, "writeFromPayloads")
       .mockImplementation((async (data: JSONObject) => {
         written.push(data);
-        return { written: 1, needingAttention: 0, cleared: 0 };
+        return {
+          written: 1,
+          unchanged: 0,
+          needingAttention: 0,
+          cleared: 0,
+        };
       }) as never);
 
     await run();
@@ -1965,7 +1998,12 @@ describe("a streaming account's readings, from its streams", () => {
       jest.spyOn(CloudStreamReadings, "load");
     jest
       .spyOn(CloudResourceReadingsWriter, "writeFromPayloads")
-      .mockResolvedValue({ written: 1, needingAttention: 0, cleared: 0 });
+      .mockResolvedValue({
+        written: 1,
+        unchanged: 0,
+        needingAttention: 0,
+        cleared: 0,
+      });
 
     await run();
 
@@ -1984,7 +2022,12 @@ describe("a streaming account's readings, from its streams", () => {
       .spyOn(CloudResourceReadingsWriter, "writeFromPayloads")
       .mockImplementation((async (data: JSONObject) => {
         written.push(data);
-        return { written: 1, needingAttention: 0, cleared: 0 };
+        return {
+          written: 1,
+          unchanged: 0,
+          needingAttention: 0,
+          cleared: 0,
+        };
       }) as never);
 
     await run();
@@ -2012,7 +2055,12 @@ describe("a read ties the project's apps to the cloud resources they run as", ()
       .spyOn(CloudResourceReadingsWriter, "writeFromPayloads")
       .mockImplementation((async () => {
         order.push("readings");
-        return { written: 0, needingAttention: 0, cleared: 0 };
+        return {
+          written: 0,
+          unchanged: 0,
+          needingAttention: 0,
+          cleared: 0,
+        };
       }) as never);
 
     return await CloudConnectionPullRunner.run(CONNECTION, {

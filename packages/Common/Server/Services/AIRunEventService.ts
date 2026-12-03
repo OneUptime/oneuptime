@@ -9,6 +9,7 @@ import {
 } from "../../Types/AI/AIChatTypes";
 import CountBy from "../Types/Database/CountBy";
 import FindBy from "../Types/Database/FindBy";
+import QueryHelper from "../Types/Database/QueryHelper";
 import Select from "../Types/Database/Select";
 import { OnFind } from "../Types/Database/Hooks";
 import DatabaseService from "./DatabaseService";
@@ -26,7 +27,16 @@ export interface LatestRunEvents {
   hasEarlierEvents: boolean;
 }
 
+// A run's events after a given one, oldest first, and whether more came.
+export interface RunEventsAfterSequence {
+  events: Array<Model>;
+  hasMoreEvents: boolean;
+}
+
 export class Service extends DatabaseService<Model> {
+  // countBy rewrites the query as onBeforeFind does: list and count run at once.
+  public override supportsParallelListCount: boolean = true;
+
   public constructor() {
     super(Model);
   }
@@ -100,6 +110,43 @@ export class Service extends DatabaseService<Model> {
     return {
       events: newestFirst.slice(0, limit).reverse(),
       hasEarlierEvents: newestFirst.length > limit,
+    };
+  }
+
+  /*
+   * A run's events after the one numbered `afterSequence`, in the order
+   * they happened: what a reader that holds a run's activity up to that
+   * event reads on its next look, instead of the run's latest again
+   * (#12430). Up to `limit` of them, and whether more came - the reader
+   * then reads the run's latest instead. One read, as findLatestEventsOfRun
+   * is, and as root: the caller has checked who may see the run's subject.
+   */
+  @CaptureSpan()
+  public async findEventsOfRunAfterSequence(data: {
+    aiRunId: ObjectID;
+    // The run's project, when the caller holds it: the read is pinned to it.
+    projectId?: ObjectID | undefined;
+    afterSequence: number;
+    select: Select<Model>;
+    limit: number;
+  }): Promise<RunEventsAfterSequence> {
+    const limit: number = Math.max(1, Math.floor(data.limit));
+    const oldestFirst: Array<Model> = await this.findBy({
+      query: {
+        aiRunId: data.aiRunId,
+        ...(data.projectId ? { projectId: data.projectId } : {}),
+        sequence: QueryHelper.greaterThan(data.afterSequence),
+      },
+      select: data.select,
+      sort: { sequence: SortOrder.Ascending },
+      limit: limit + 1,
+      skip: 0,
+      props: { isRoot: true },
+    });
+
+    return {
+      events: oldestFirst.slice(0, limit),
+      hasMoreEvents: oldestFirst.length > limit,
     };
   }
 

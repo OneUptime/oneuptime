@@ -113,39 +113,47 @@ function recordCallEnd(data: {
   });
 }
 
+/*
+ * What /make-call does with the call it is posted. Where this process serves
+ * the route, Common's CallService hands it here without a request
+ * (InProcessNotificationApi, served from Notification/Index.ts, #12335).
+ */
+export const makeCallOfRequestBody: (
+  requestBody: JSONObject,
+) => Promise<void> = async (requestBody: JSONObject): Promise<void> => {
+  const body: JSONObject = JSONFunctions.deserialize(requestBody);
+
+  await CallService.makeCall(body["callRequest"] as CallRequest, {
+    projectId: body["projectId"] as ObjectID,
+    isSensitive: (body["isSensitive"] as boolean) || false,
+    userOnCallLogTimelineId:
+      (body["userOnCallLogTimelineId"] as ObjectID) || undefined,
+    // Read back with its numbers as lists (TwilioConfigJSON).
+    customTwilioConfig: TwilioConfigJSON.fromJSON(body["customTwilioConfig"]),
+    incidentId: (body["incidentId"] as ObjectID) || undefined,
+    alertId: (body["alertId"] as ObjectID) || undefined,
+    scheduledMaintenanceId:
+      (body["scheduledMaintenanceId"] as ObjectID) || undefined,
+    statusPageId: (body["statusPageId"] as ObjectID) || undefined,
+    statusPageAnnouncementId:
+      (body["statusPageAnnouncementId"] as ObjectID) || undefined,
+    userId: (body["userId"] as ObjectID) || undefined,
+    onCallPolicyId: (body["onCallPolicyId"] as ObjectID) || undefined,
+    onCallPolicyEscalationRuleId:
+      (body["onCallPolicyEscalationRuleId"] as ObjectID) || undefined,
+    onCallDutyPolicyExecutionLogTimelineId:
+      (body["onCallDutyPolicyExecutionLogTimelineId"] as ObjectID) || undefined,
+    onCallScheduleId: (body["onCallScheduleId"] as ObjectID) || undefined,
+    teamId: (body["teamId"] as ObjectID) || undefined,
+  });
+};
+
 router.post(
   "/make-call",
   ClusterKeyAuthorization.isAuthorizedServiceMiddleware,
   async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
     try {
-      const body: JSONObject = JSONFunctions.deserialize(req.body);
-
-      await CallService.makeCall(body["callRequest"] as CallRequest, {
-        projectId: body["projectId"] as ObjectID,
-        isSensitive: (body["isSensitive"] as boolean) || false,
-        userOnCallLogTimelineId:
-          (body["userOnCallLogTimelineId"] as ObjectID) || undefined,
-        // Read back with its numbers as lists (TwilioConfigJSON).
-        customTwilioConfig: TwilioConfigJSON.fromJSON(
-          body["customTwilioConfig"],
-        ),
-        incidentId: (body["incidentId"] as ObjectID) || undefined,
-        alertId: (body["alertId"] as ObjectID) || undefined,
-        scheduledMaintenanceId:
-          (body["scheduledMaintenanceId"] as ObjectID) || undefined,
-        statusPageId: (body["statusPageId"] as ObjectID) || undefined,
-        statusPageAnnouncementId:
-          (body["statusPageAnnouncementId"] as ObjectID) || undefined,
-        userId: (body["userId"] as ObjectID) || undefined,
-        onCallPolicyId: (body["onCallPolicyId"] as ObjectID) || undefined,
-        onCallPolicyEscalationRuleId:
-          (body["onCallPolicyEscalationRuleId"] as ObjectID) || undefined,
-        onCallDutyPolicyExecutionLogTimelineId:
-          (body["onCallDutyPolicyExecutionLogTimelineId"] as ObjectID) ||
-          undefined,
-        onCallScheduleId: (body["onCallScheduleId"] as ObjectID) || undefined,
-        teamId: (body["teamId"] as ObjectID) || undefined,
-      });
+      await makeCallOfRequestBody(req.body);
 
       return Response.sendEmptySuccessResponse(req, res);
     } catch (err) {

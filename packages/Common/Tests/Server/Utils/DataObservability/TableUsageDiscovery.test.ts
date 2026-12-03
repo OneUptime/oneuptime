@@ -32,6 +32,7 @@ import TableUsageDiscovery, {
   getUsageKey,
   isEndpointsRun,
   MAX_KEPT_SLICE_LENGTH,
+  MAX_USAGES_PER_PROJECT,
   readClickhouseDate,
   readKeptTableUsageSlice,
   readSpanTableUsageRow,
@@ -41,6 +42,8 @@ import TableUsageDiscovery, {
   TABLE_USAGE_WINDOW_IN_MINUTES,
   TableUsageSlice,
   TableUsageWindow,
+  USAGE_UPSERT_SQL,
+  USAGE_WRITE_BATCH_SIZE,
   UsageDraft,
 } from "../../../../Server/Utils/DataObservability/TableUsageDiscovery";
 import {
@@ -70,6 +73,44 @@ function row(overrides: Partial<SpanTableUsageRow> = {}): SpanTableUsageRow {
     lastSeenAt: new Date("2026-11-03T12:00:00.000Z"),
     ...overrides,
   };
+}
+
+// The usage rows a write statement sends, read back from its parameters (#12364).
+function usagesSent(
+  sql: string,
+  parameters: Array<unknown>,
+): Array<DataAssetUsage> {
+  if (sql !== USAGE_UPSERT_SQL) {
+    return [];
+  }
+
+  function column(index: number): Array<unknown> {
+    return parameters[index] as Array<unknown>;
+  }
+
+  return column(1).map((dataAssetId: unknown, row: number): DataAssetUsage => {
+    const usage: DataAssetUsage = new DataAssetUsage();
+    const endpoints: unknown = column(12)[row];
+
+    usage.projectId = new ObjectID(String(parameters[0]));
+    usage.dataAssetId = new ObjectID(String(dataAssetId));
+    usage.dataStoreId = new ObjectID(String(column(2)[row]));
+    usage.serviceId = new ObjectID(String(column(3)[row]));
+    usage.serviceName = String(column(4)[row]);
+    usage.accessKind = column(5)[row] as DataAssetAccessKind;
+    usage.usageKey = String(column(6)[row]);
+    usage.operations = JSON.parse(String(column(7)[row])) as Array<string>;
+    usage.callCount = column(8)[row] as number;
+    usage.errorCount = column(9)[row] as number;
+    usage.lastSeenAt = new Date(String(column(10)[row]));
+    usage.isAiApp = column(11)[row] as boolean;
+
+    if (typeof endpoints === "string") {
+      usage.endpoints = JSON.parse(endpoints) as Array<string>;
+    }
+
+    return usage;
+  });
 }
 
 function match(overrides: Partial<TableUsageMatch> = {}): TableUsageMatch {
@@ -622,13 +663,15 @@ describe("discoverProject: the hour, a quarter at a time", () => {
       .mockImplementation((async () => {
         return [];
       }) as never);
-    jest
-      .spyOn(DataAssetUsageService, "create")
-      .mockImplementation((async (data: { data: DataAssetUsage }) => {
-        made.push(data.data);
+    jest.spyOn(DataAssetUsageService, "getRepository").mockReturnValue({
+      manager: {
+        query: async (sql: string, parameters: Array<unknown>) => {
+          made.push(...usagesSent(sql, parameters));
 
-        return data.data;
-      }) as never);
+          return [];
+        },
+      },
+    } as never);
     jest
       .spyOn(DataAssetUsageService, "deleteBy")
       .mockImplementation((async () => {
@@ -920,5 +963,463 @@ describe("discoverProject: the hour, a quarter at a time", () => {
         return read.kind;
       }),
     ).toEqual(["usage", "ai", "endpoints"]);
+  });
+});
+
+describe("discoverProject: a run's usages, a batch a statement (#12364)", () => {
+  const PROJECT_ID: ObjectID = ObjectID.generate();
+  const STORE_ID: ObjectID = ObjectID.generate();
+  // A run whose hour ends on the hour reads the endpoints; one a quarter later does not.
+  const ENDPOINTS_RUN: Date = new Date("2026-11-03T12:08:54.000Z");
+  const QUARTER_RUN: Date = new Date("2026-11-03T12:23:54.000Z");
+
+  interface Sent {
+    sql: string;
+    usages: Array<DataAssetUsage>;
+  }
+
+  let tableIds: Array<string>;
+  let serviceIds: Array<string>;
+  // The services that still exist.
+  let services: Array<string>;
+  // What the hour's span reads hand back.
+  let groups: Array<JSONObject>;
+  let endpointGroups: Array<JSONObject>;
+  let modelCallers: Array<string>;
+  // The usages the project keeps.
+  let keptUsages: Array<DataAssetUsage>;
+  // Every statement the write sent, and the usages of those Postgres took.
+  let sent: Array<Sent>;
+  let written: Array<DataAssetUsage>;
+  let refuses: (usages: Array<DataAssetUsage>) => boolean;
+  let errors: Array<string>;
+  let reads: { usages: number; services: number };
+  let deletes: number;
+  let quartersRead: number;
+
+  function project(tables: number, serviceCount: number): void {
+    tableIds = Array.from({ length: tables }, (): string => {
+      return ObjectID.generate().toString();
+    });
+    serviceIds = Array.from({ length: serviceCount }, (): string => {
+      return ObjectID.generate().toString();
+    });
+    services = [...serviceIds];
+  }
+
+  // A service calling a table, as ClickHouse groups it.
+  function call(
+    table: number,
+    service: number,
+    overrides: JSONObject = {},
+  ): JSONObject {
+    return {
+      serviceId: serviceIds[service]!,
+      dbSystem: "postgresql",
+      dbNamespace: "shop",
+      serverAddress: "db",
+      collection: `table_${table}`,
+      operation: "SELECT",
+      callCount: "5",
+      errorCount: "1",
+      lastSeenAt: "2026-11-03 11:40:00",
+      ...overrides,
+    };
+  }
+
+  function everyCall(): Array<JSONObject> {
+    return tableIds.flatMap((_id: string, table: number): Array<JSONObject> => {
+      return serviceIds.map((_service: string, service: number): JSONObject => {
+        return call(table, service);
+      });
+    });
+  }
+
+  function keptUsage(table: string, service: string): DataAssetUsage {
+    const usage: DataAssetUsage = new DataAssetUsage(ObjectID.generate());
+    usage.dataAssetId = new ObjectID(table);
+    usage.usageKey = getUsageKey({
+      serviceId: service,
+      accessKind: DataAssetAccessKind.Read,
+    });
+
+    return usage;
+  }
+
+  // Each usage written: its table, its service, its endpoints and whether it calls a model.
+  function writtenUsages(): Array<
+    [string, string, Array<string> | null, boolean]
+  > {
+    return written.map(
+      (
+        usage: DataAssetUsage,
+      ): [string, string, Array<string> | null, boolean] => {
+        return [
+          usage.dataAssetId!.toString(),
+          usage.serviceId!.toString(),
+          usage.endpoints ?? null,
+          Boolean(usage.isAiApp),
+        ];
+      },
+    );
+  }
+
+  beforeEach(() => {
+    project(3, 2);
+    groups = [];
+    endpointGroups = [];
+    modelCallers = [];
+    keptUsages = [];
+    sent = [];
+    written = [];
+    refuses = (): boolean => {
+      return false;
+    };
+    errors = [];
+    reads = { usages: 0, services: 0 };
+    deletes = 0;
+    quartersRead = 0;
+
+    jest.spyOn(logger, "debug").mockImplementation(() => {
+      return undefined;
+    });
+    jest.spyOn(logger, "error").mockImplementation((message: unknown) => {
+      errors.push(String(message));
+
+      return undefined;
+    });
+    jest.spyOn(DataStoreService, "findBy").mockImplementation((async () => {
+      const store: DataStore = new DataStore(STORE_ID);
+      store.kind = DataStoreKind.PostgreSql;
+      store.tableHealthTarget = { databaseName: "shop", host: "db" };
+
+      return [store];
+    }) as never);
+    jest.spyOn(DataAssetService, "findBy").mockImplementation((async (data: {
+      query: JSONObject;
+    }) => {
+      // A read noted on the table (noteReads) is not what is tested here.
+      if (data.query["_id"]) {
+        return [];
+      }
+
+      return tableIds.map((id: string, table: number): DataAsset => {
+        const asset: DataAsset = new DataAsset(new ObjectID(id));
+        asset.dataStoreId = STORE_ID;
+        asset.schemaName = "public";
+        asset.name = `table_${table}`;
+
+        return asset;
+      });
+    }) as never);
+    jest.spyOn(ServiceService, "findBy").mockImplementation((async () => {
+      reads.services++;
+
+      return services.map((id: string): Service => {
+        const service: Service = new Service(new ObjectID(id));
+        service.name = `service-${serviceIds.indexOf(id)}`;
+
+        return service;
+      });
+    }) as never);
+    jest
+      .spyOn(DataAssetUsageService, "findBy")
+      .mockImplementation((async () => {
+        reads.usages++;
+
+        return keptUsages;
+      }) as never);
+    jest
+      .spyOn(DataAssetUsageService, "deleteBy")
+      .mockImplementation((async () => {
+        deletes++;
+
+        return 0;
+      }) as never);
+    jest.spyOn(DataAssetUsageService, "getRepository").mockReturnValue({
+      manager: {
+        query: async (sql: string, parameters: Array<unknown>) => {
+          const usages: Array<DataAssetUsage> = usagesSent(sql, parameters);
+
+          sent.push({ sql, usages });
+
+          if (refuses(usages)) {
+            throw new Error(
+              'insert or update on table "DataAssetUsage" violates foreign key constraint',
+            );
+          }
+
+          written.push(...usages);
+
+          return [];
+        },
+      },
+    } as never);
+    jest.spyOn(SpanService, "executeQuery").mockImplementation((async (
+      statement: Statement,
+    ) => {
+      let data: Array<JSONObject> = [];
+
+      if (statement.query.includes("isLlmSpan")) {
+        data = modelCallers.map((serviceId: string): JSONObject => {
+          return { serviceId };
+        });
+      } else if (statement.query.includes("ANY INNER JOIN")) {
+        data = endpointGroups;
+      } else {
+        // The hour's first quarter has the calls; the others none.
+        quartersRead++;
+        data = quartersRead === 1 ? groups : [];
+      }
+
+      return {
+        json: async () => {
+          return { data };
+        },
+      };
+    }) as never);
+    jest
+      .spyOn(GlobalCache, "getStrings")
+      .mockImplementation(async (_namespace: string, keys: Array<string>) => {
+        return keys.map((): null => {
+          return null;
+        });
+      });
+    jest.spyOn(GlobalCache, "setString").mockResolvedValue(undefined);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  async function run(now: Date = QUARTER_RUN): Promise<number> {
+    quartersRead = 0;
+    sent = [];
+    written = [];
+
+    return await TableUsageDiscovery.discoverProject({
+      projectId: PROJECT_ID,
+      now,
+    });
+  }
+
+  test("the runs pick their hours as these tests need", () => {
+    expect(isEndpointsRun(getTableUsageWindow(ENDPOINTS_RUN))).toBe(true);
+    expect(isEndpointsRun(getTableUsageWindow(QUARTER_RUN))).toBe(false);
+  });
+
+  test("20,000 usages are written in ten statements, and the usage write makes 13 calls in all, where it made one a usage", async () => {
+    project(2_000, 10);
+    groups = everyCall();
+
+    expect(await run()).toBe(20_000);
+
+    expect(sent).toHaveLength(Math.ceil(20_000 / USAGE_WRITE_BATCH_SIZE));
+    expect(
+      sent.map((statement: Sent): [boolean, number] => {
+        return [statement.sql === USAGE_UPSERT_SQL, statement.usages.length];
+      }),
+    ).toEqual(
+      Array.from({ length: 10 }, (): [boolean, number] => {
+        return [true, USAGE_WRITE_BATCH_SIZE];
+      }),
+    );
+    expect(
+      new Set(
+        written.map((usage: DataAssetUsage): string => {
+          return `${usage.dataAssetId!.toString()}:${usage.usageKey}`;
+        }),
+      ).size,
+    ).toBe(20_000);
+
+    // The usages kept, the services' names, the batches and the expiry.
+    expect(reads.usages + reads.services + sent.length + deletes).toBe(13);
+  });
+
+  test("each usage is sent as its row: the service's name, the way, the operations, the hour's calls and when it last ran", async () => {
+    groups = [
+      call(1, 0, { callCount: "7", errorCount: "2" }),
+      call(1, 0, {
+        operation: "INSERT",
+        callCount: "3",
+        errorCount: "0",
+        lastSeenAt: "2026-11-03 11:50:00",
+      }),
+      call(1, 0, { operation: "UPDATE", callCount: "4", errorCount: "1" }),
+    ];
+
+    await run();
+
+    expect(
+      written.map((usage: DataAssetUsage): JSONObject => {
+        return {
+          projectId: usage.projectId!.toString(),
+          dataAssetId: usage.dataAssetId!.toString(),
+          dataStoreId: usage.dataStoreId!.toString(),
+          serviceId: usage.serviceId!.toString(),
+          serviceName: usage.serviceName!,
+          accessKind: usage.accessKind!,
+          usageKey: usage.usageKey!,
+          operations: usage.operations!,
+          callCount: usage.callCount!,
+          errorCount: usage.errorCount!,
+          lastSeenAt: usage.lastSeenAt!.toISOString(),
+          isAiApp: usage.isAiApp!,
+          endpoints: usage.endpoints ?? null,
+        };
+      }),
+    ).toEqual([
+      {
+        projectId: PROJECT_ID.toString(),
+        dataAssetId: tableIds[1]!,
+        dataStoreId: STORE_ID.toString(),
+        serviceId: serviceIds[0]!,
+        serviceName: "service-0",
+        accessKind: DataAssetAccessKind.Read,
+        usageKey: `${serviceIds[0]}:${DataAssetAccessKind.Read}`,
+        operations: ["SELECT"],
+        callCount: 7,
+        errorCount: 2,
+        lastSeenAt: "2026-11-03T11:40:00.000Z",
+        isAiApp: false,
+        endpoints: null,
+      },
+      {
+        projectId: PROJECT_ID.toString(),
+        dataAssetId: tableIds[1]!,
+        dataStoreId: STORE_ID.toString(),
+        serviceId: serviceIds[0]!,
+        serviceName: "service-0",
+        accessKind: DataAssetAccessKind.Write,
+        usageKey: `${serviceIds[0]}:${DataAssetAccessKind.Write}`,
+        operations: ["INSERT", "UPDATE"],
+        callCount: 7,
+        errorCount: 1,
+        lastSeenAt: "2026-11-03T11:50:00.000Z",
+        isAiApp: false,
+        endpoints: null,
+      },
+    ]);
+  });
+
+  test("a usage the project keeps goes in with the new ones, and new ones stop at the project's cap", async () => {
+    project(3, 1);
+    groups = everyCall();
+    // The second table's usage, and as many others as leave room for one more.
+    keptUsages = [
+      keptUsage(tableIds[1]!, serviceIds[0]!),
+      ...Array.from(
+        { length: MAX_USAGES_PER_PROJECT - 2 },
+        (): DataAssetUsage => {
+          return keptUsage(ObjectID.generate().toString(), serviceIds[0]!);
+        },
+      ),
+    ];
+
+    await run();
+
+    expect(sent).toHaveLength(1);
+    expect(
+      written.map((usage: DataAssetUsage): string => {
+        return usage.dataAssetId!.toString();
+      }),
+    ).toEqual([tableIds[0], tableIds[1]]);
+  });
+
+  test("a service that no longer exists makes no row", async () => {
+    groups = everyCall();
+    services = [serviceIds[1]!];
+
+    await run();
+
+    expect(
+      written.map((usage: DataAssetUsage): string => {
+        return usage.serviceId!.toString();
+      }),
+    ).toEqual([serviceIds[1], serviceIds[1], serviceIds[1]]);
+  });
+
+  test("the run that read the endpoints sends them, and a service seen calling a model; a run that did not sends neither, and the row keeps its own", async () => {
+    groups = [call(0, 0), call(0, 1), call(1, 1)];
+    endpointGroups = [
+      { ...call(0, 0), route: "/orders" },
+      { ...call(1, 1), route: "/reports" },
+      { ...call(1, 1, { callCount: "50" }), route: "/export" },
+    ];
+    modelCallers = [serviceIds[1]!];
+
+    await run(ENDPOINTS_RUN);
+
+    expect(writtenUsages()).toEqual([
+      [tableIds[0], serviceIds[0], ["/orders"], false],
+      [tableIds[0], serviceIds[1], null, true],
+      [tableIds[1], serviceIds[1], ["/export", "/reports"], true],
+    ]);
+
+    await run(QUARTER_RUN);
+
+    expect(writtenUsages()).toEqual([
+      [tableIds[0], serviceIds[0], null, false],
+      [tableIds[0], serviceIds[1], null, false],
+      [tableIds[1], serviceIds[1], null, false],
+    ]);
+    expect(USAGE_UPSERT_SQL).toContain(
+      '"endpoints" = COALESCE(excluded."endpoints", "usage"."endpoints")',
+    );
+    expect(USAGE_UPSERT_SQL).toContain(
+      '"isAiApp" = "usage"."isAiApp" OR excluded."isAiApp"',
+    );
+  });
+
+  test("a kept usage is written again only when what it shows changed", () => {
+    expect(USAGE_UPSERT_SQL).toContain(
+      'ON CONFLICT ("dataAssetId", "usageKey") DO UPDATE SET',
+    );
+    expect(USAGE_UPSERT_SQL.slice(USAGE_UPSERT_SQL.indexOf("WHERE"))).toContain(
+      "IS DISTINCT FROM",
+    );
+  });
+
+  test("a batch Postgres refuses is written again a usage at a time: only the usage it cannot take is lost, and said", async () => {
+    project(3, 1);
+    groups = everyCall();
+    refuses = (usages: Array<DataAssetUsage>): boolean => {
+      return usages.some((usage: DataAssetUsage): boolean => {
+        return usage.dataAssetId!.toString() === tableIds[1];
+      });
+    };
+
+    await run();
+
+    expect(
+      sent.map((statement: Sent): number => {
+        return statement.usages.length;
+      }),
+    ).toEqual([3, 1, 1, 1]);
+    expect(
+      written.map((usage: DataAssetUsage): string => {
+        return usage.dataAssetId!.toString();
+      }),
+    ).toEqual([tableIds[0], tableIds[2]]);
+    expect(
+      errors.filter((message: string): boolean => {
+        return message.startsWith("Data Observability:");
+      }),
+    ).toEqual([
+      `Data Observability: could not write 3 table usage(s) of project ${PROJECT_ID.toString()} at once; writing them one at a time.`,
+      `Data Observability: could not record a table usage in project ${PROJECT_ID.toString()}`,
+    ]);
+  });
+
+  test("a write Postgres refuses outright still lets the run expire old usages", async () => {
+    groups = everyCall();
+    refuses = (): boolean => {
+      return true;
+    };
+
+    expect(await run()).toBe(6);
+
+    expect(written).toEqual([]);
+    expect(deletes).toBe(1);
   });
 });

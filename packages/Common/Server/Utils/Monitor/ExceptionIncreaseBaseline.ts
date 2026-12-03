@@ -9,7 +9,9 @@ import ObjectID from "../../../Types/ObjectID";
 import PositiveNumber from "../../../Types/PositiveNumber";
 import GlobalCache from "../../Infrastructure/GlobalCache";
 import Redis from "../../Infrastructure/Redis";
-import { WindowCount } from "../../Services/AnalyticsDatabaseService";
+import AnalyticsDatabaseService, {
+  WindowCount,
+} from "../../Services/AnalyticsDatabaseService";
 import ExceptionInstanceService from "../../Services/ExceptionInstanceService";
 import AnalyticsQuery from "../../Types/AnalyticsDatabase/Query";
 import logger from "../Logger";
@@ -408,7 +410,15 @@ export default class ExceptionIncreaseBaseline {
     } as JSONObject;
   }
 
-  // The window's own query over [from, to), as the day was always read.
+  /*
+   * The window's own query over [from, to), as the day was always read, but
+   * exact. The usual count is a denominator, and a usual count of 0 is taken
+   * as 1 (getExceptionIncreasePercent). A count that the time limit stopped
+   * must therefore fail rather than read as 0, which the default count does
+   * for a threshold. Otherwise a slow ClickHouse would make any window look
+   * like a steep increase (#12513). The check then fails without judging, as
+   * the crash-rate reads do.
+   */
   private static async countLive(data: {
     countQuery: AnalyticsQuery<ExceptionInstance>;
     from: Date;
@@ -426,6 +436,7 @@ export default class ExceptionIncreaseBaseline {
       // As the window's own count is read (MonitorTelemetryMonitor).
       skip: 0,
       limit: LIMIT_PER_PROJECT,
+      exact: true,
       props: { isRoot: true },
     });
 
@@ -436,6 +447,10 @@ export default class ExceptionIncreaseBaseline {
    * A run's buckets, each counted, to keep. A read that fails keeps nothing:
    * the run is counted live, as one stretch of the day, and its number is
    * what comes back.
+   *
+   * A read that the time limit stopped is not counted again: a count of the
+   * same stretch would take as long, and the check fails without judging
+   * either way (#12513).
    */
   private static async countRun(data: {
     countQuery: AnalyticsQuery<ExceptionInstance>;
@@ -444,6 +459,10 @@ export default class ExceptionIncreaseBaseline {
     try {
       return await ExceptionIncreaseBaseline.readRun(data);
     } catch (err) {
+      if (AnalyticsDatabaseService.isQueryTimeoutError(err)) {
+        throw err;
+      }
+
       logger.warn(
         "Could not count the day before an Exceptions monitor's window in buckets; counting it as one stretch instead.",
       );

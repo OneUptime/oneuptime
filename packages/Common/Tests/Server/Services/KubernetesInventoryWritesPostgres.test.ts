@@ -3,9 +3,14 @@ import PostgresAppInstance from "../../../Server/Infrastructure/PostgresDatabase
 import KubernetesContainerService, {
   ParsedKubernetesContainer,
 } from "../../../Server/Services/KubernetesContainerService";
-import KubernetesResourceService from "../../../Server/Services/KubernetesResourceService";
+import KubernetesResourceService, {
+  KubernetesInventoryObjectRef,
+  getKubernetesFullSnapshotDueAfter,
+  getKubernetesInventoryKey,
+} from "../../../Server/Services/KubernetesResourceService";
 import logger from "../../../Server/Utils/Logger";
 import { ParsedKubernetesResource } from "../../../Types/Kubernetes/KubernetesInventoryExtractor";
+import { KubernetesHealthSeverity } from "../../../Types/Kubernetes/KubernetesHealth";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import {
@@ -967,6 +972,642 @@ describePostgres("What a Kubernetes inventory pull writes on Postgres", () => {
     expect(now.updatedAt.getTime()).toBeGreaterThan(was.updatedAt.getTime());
     // What it declares is what the old one declared.
     expect(now.specChangedAt).toEqual(was.specChangedAt);
+  });
+
+  describe("a watch's DELETED record (#12488)", () => {
+    // Pulled before any test here: the cluster's inventory is seen to change only after.
+    async function pulledAndSettled(): Promise<Date | null> {
+      await pull(T0);
+      await database.query(
+        `UPDATE "${schema}"."KubernetesCluster" SET "inventoryChangedAt" = NULL`,
+      );
+      return inventoryChangedAt();
+    }
+
+    test("deletes the object's row, and a pod's containers with it; the cluster's inventory changed", async () => {
+      expect(await pulledAndSettled()).toBeNull();
+
+      const gone: Array<KubernetesInventoryObjectRef> =
+        await KubernetesResourceService.deleteObjects({
+          projectId: PROJECT_ID,
+          kubernetesClusterId: CLUSTER_ID,
+          objects: [
+            {
+              kind: "Pod",
+              namespaceKey: "payments",
+              name: podName(3),
+              uid: "pod-uid-3",
+            },
+            {
+              kind: "HorizontalPodAutoscaler",
+              namespaceKey: "payments",
+              name: "checkout",
+              uid: "hpa-uid-1",
+            },
+          ],
+        });
+      expect(
+        gone
+          .map((object: KubernetesInventoryObjectRef): string => {
+            return `${object.kind}/${object.name}`;
+          })
+          .sort(),
+      ).toEqual([`HorizontalPodAutoscaler/checkout`, `Pod/${podName(3)}`]);
+      expect(await inventoryChangedAt()).not.toBeNull();
+
+      expect(
+        await KubernetesContainerService.deleteForPods({
+          projectId: PROJECT_ID,
+          kubernetesClusterId: CLUSTER_ID,
+          pods: [{ podNamespaceKey: "payments", podName: podName(3) }],
+        }),
+      ).toBe(1);
+
+      const stored: Map<string, StoredRow> = await rows();
+      expect(stored.size).toBe(PODS);
+      expect(stored.has(`Pod/${podName(3)}`)).toBe(false);
+      expect(stored.has("HorizontalPodAutoscaler/checkout")).toBe(false);
+      expect(stored.has("Node/node-1")).toBe(true);
+      const storedContainers: Map<string, StoredContainer> = await containers();
+      expect(storedContainers.size).toBe(PODS - 1);
+      expect(storedContainers.has(podName(3))).toBe(false);
+    });
+
+    test("leaves the row of an object of the same name made since, under another uid", async () => {
+      await pull(T0, {
+        pods: (index: number): PodState => {
+          return index === 4 ? { uid: "pod-uid-4-made-again" } : {};
+        },
+      });
+      await database.query(
+        `UPDATE "${schema}"."KubernetesCluster" SET "inventoryChangedAt" = NULL`,
+      );
+
+      const gone: Array<KubernetesInventoryObjectRef> =
+        await KubernetesResourceService.deleteObjects({
+          projectId: PROJECT_ID,
+          kubernetesClusterId: CLUSTER_ID,
+          objects: [
+            {
+              kind: "Pod",
+              namespaceKey: "payments",
+              name: podName(4),
+              uid: "pod-uid-4",
+            },
+          ],
+        });
+
+      expect(gone).toEqual([]);
+      expect((await rows()).get(`Pod/${podName(4)}`)!.uid).toBe(
+        "pod-uid-4-made-again",
+      );
+      // Nothing went: the inventory did not change.
+      expect(await inventoryChangedAt()).toBeNull();
+    });
+
+    test("deletes when it cannot tell: a deletion with no uid, or a row with none", async () => {
+      await pulledAndSettled();
+      await database.query(
+        `UPDATE "${schema}"."KubernetesResource" SET "uid" = NULL WHERE "name" = $1`,
+        [podName(6)],
+      );
+
+      const gone: Array<KubernetesInventoryObjectRef> =
+        await KubernetesResourceService.deleteObjects({
+          projectId: PROJECT_ID,
+          kubernetesClusterId: CLUSTER_ID,
+          objects: [
+            {
+              kind: "Pod",
+              namespaceKey: "payments",
+              name: podName(6),
+              uid: "pod-uid-6",
+            },
+            { kind: "Node", namespaceKey: "", name: "node-1", uid: null },
+          ],
+        });
+
+      expect(
+        gone
+          .map((object: KubernetesInventoryObjectRef): string => {
+            return `${object.kind}/${object.name}`;
+          })
+          .sort(),
+      ).toEqual(["Node/node-1", `Pod/${podName(6)}`]);
+    });
+
+    test("deletes only in its own cluster and project", async () => {
+      await pulledAndSettled();
+      const otherCluster: ObjectID = ObjectID.generate();
+
+      expect(
+        await KubernetesResourceService.deleteObjects({
+          projectId: PROJECT_ID,
+          kubernetesClusterId: otherCluster,
+          objects: [
+            { kind: "Node", namespaceKey: "", name: "node-1", uid: null },
+          ],
+        }),
+      ).toEqual([]);
+      expect(
+        await KubernetesResourceService.deleteObjects({
+          projectId: ObjectID.generate(),
+          kubernetesClusterId: CLUSTER_ID,
+          objects: [
+            { kind: "Node", namespaceKey: "", name: "node-1", uid: null },
+          ],
+        }),
+      ).toEqual([]);
+      expect(
+        await KubernetesContainerService.deleteForPods({
+          projectId: PROJECT_ID,
+          kubernetesClusterId: otherCluster,
+          pods: [{ podNamespaceKey: "payments", podName: podName(0) }],
+        }),
+      ).toBe(0);
+      expect((await rows()).size).toBe(PODS + 2);
+      expect((await containers()).size).toBe(PODS);
+      expect(await inventoryChangedAt()).toBeNull();
+    });
+
+    test("finds an object whose name is longer than its column, as the upsert clamped it", async () => {
+      const longName: string = `checkout-${"x".repeat(600)}`;
+      await KubernetesResourceService.bulkUpsert({
+        projectId: PROJECT_ID,
+        kubernetesClusterId: CLUSTER_ID,
+        resources: [{ ...pod(0, T0), name: longName, uid: "long-uid" }],
+      });
+      await KubernetesContainerService.bulkUpsert({
+        projectId: PROJECT_ID,
+        kubernetesClusterId: CLUSTER_ID,
+        containers: [{ ...container(0, T0), podName: longName }],
+      });
+
+      expect(
+        (
+          await KubernetesResourceService.deleteObjects({
+            projectId: PROJECT_ID,
+            kubernetesClusterId: CLUSTER_ID,
+            objects: [
+              {
+                kind: "Pod",
+                namespaceKey: "payments",
+                name: longName,
+                uid: "long-uid",
+              },
+            ],
+          })
+        ).map((object: KubernetesInventoryObjectRef): number => {
+          return object.name.length;
+        }),
+      ).toEqual([500]);
+      expect(
+        await KubernetesContainerService.deleteForPods({
+          projectId: PROJECT_ID,
+          kubernetesClusterId: CLUSTER_ID,
+          pods: [{ podNamespaceKey: "payments", podName: longName }],
+        }),
+      ).toBe(1);
+    });
+
+    test("of many objects at once, in statements of 500, deletes every one", async () => {
+      const many: number = 1200;
+      const resources: Array<ParsedKubernetesResource> = [];
+      for (let index: number = 0; index < many; index++) {
+        resources.push({
+          ...pod(index, T0),
+          name: `burst-${index}`,
+          uid: `burst-uid-${index}`,
+        });
+      }
+      await KubernetesResourceService.bulkUpsert({
+        projectId: PROJECT_ID,
+        kubernetesClusterId: CLUSTER_ID,
+        resources,
+      });
+
+      const gone: Array<KubernetesInventoryObjectRef> =
+        await KubernetesResourceService.deleteObjects({
+          projectId: PROJECT_ID,
+          kubernetesClusterId: CLUSTER_ID,
+          objects: resources.map(
+            (
+              resource: ParsedKubernetesResource,
+            ): KubernetesInventoryObjectRef => {
+              return {
+                kind: resource.kind,
+                namespaceKey: resource.namespaceKey,
+                name: resource.name,
+                uid: resource.uid,
+              };
+            },
+          ),
+        });
+
+      expect(gone).toHaveLength(many);
+      expect((await rows()).size).toBe(0);
+    });
+  });
+
+  describe("an object that did not change (#12488)", () => {
+    interface SeenRow {
+      name: string;
+      resourceVersion: string | null;
+      snapshotWrittenAt: Date | null;
+      refreshIntervalMinutes: number | null;
+      healthSeverity: string | null;
+      lastSeenAt: Date;
+      updatedAt: Date;
+      specFingerprint: string | null;
+      spec: JSONObject | null;
+    }
+
+    // A pod as a pull at that time sends it: its version, and its verdict then.
+    function seenPod(
+      index: number,
+      seenAt: Date,
+      overrides: Partial<ParsedKubernetesResource> = {},
+    ): ParsedKubernetesResource {
+      return {
+        ...pod(index, seenAt),
+        resourceVersion: `${1000 + index}`,
+        ...overrides,
+      };
+    }
+
+    function seenPods(
+      seenAt: Date,
+      overrides: (index: number) => Partial<ParsedKubernetesResource> = () => {
+        return {};
+      },
+    ): Array<ParsedKubernetesResource> {
+      const pods: Array<ParsedKubernetesResource> = [];
+      for (let index: number = 0; index < PODS; index++) {
+        pods.push(seenPod(index, seenAt, overrides(index)));
+      }
+      return pods;
+    }
+
+    function role(
+      seenAt: Date,
+      refreshIntervalMinutes: number | null,
+    ): ParsedKubernetesResource {
+      return {
+        kind: "Role",
+        namespaceKey: "payments",
+        name: "pod-reader",
+        uid: "role-uid-1",
+        phase: null,
+        isReady: null,
+        hasMemoryPressure: null,
+        hasDiskPressure: null,
+        hasPidPressure: null,
+        labels: null,
+        annotations: null,
+        ownerReferences: null,
+        spec: {
+          rules: [{ apiGroups: [""], resources: ["pods"], verbs: ["get"] }],
+        } as unknown as JSONObject,
+        containerCount: null,
+        status: null,
+        lastSeenAt: seenAt,
+        resourceCreationTimestamp: new Date("2026-11-01T00:00:00.000Z"),
+        healthSeverity: null,
+        resourceVersion: "77",
+        refreshIntervalMinutes: refreshIntervalMinutes,
+      };
+    }
+
+    async function writeInFull(
+      resources: Array<ParsedKubernetesResource>,
+    ): Promise<void> {
+      await KubernetesResourceService.bulkUpsert({
+        projectId: PROJECT_ID,
+        kubernetesClusterId: CLUSTER_ID,
+        resources,
+      });
+    }
+
+    async function touch(
+      resources: Array<ParsedKubernetesResource>,
+    ): Promise<Set<string>> {
+      return KubernetesResourceService.touchUnchanged({
+        projectId: PROJECT_ID,
+        kubernetesClusterId: CLUSTER_ID,
+        resources,
+      });
+    }
+
+    async function seenRows(): Promise<Map<string, SeenRow>> {
+      const stored: Array<SeenRow> = await database.query(
+        `SELECT "name", "resourceVersion", "snapshotWrittenAt",
+                "refreshIntervalMinutes", "healthSeverity", "lastSeenAt",
+                "updatedAt", "specFingerprint", "spec"
+           FROM "${schema}"."KubernetesResource"
+          WHERE "kubernetesClusterId" = $1`,
+        [CLUSTER_ID.toString()],
+      );
+      const byName: Map<string, SeenRow> = new Map();
+      for (const row of stored) {
+        byName.set(row.name, row);
+      }
+      return byName;
+    }
+
+    function keyOf(resource: ParsedKubernetesResource): string {
+      return getKubernetesInventoryKey(resource);
+    }
+
+    /*
+     * Whether the object's hour began after its row was written in full
+     * and by this snapshot: it is written in full again then, not touched.
+     * An object's hour begins in a given five minutes one time in twelve.
+     */
+    function dueBetween(
+      resource: ParsedKubernetesResource,
+      writtenAt: Date,
+      at: Date,
+    ): boolean {
+      return getKubernetesFullSnapshotDueAfter(keyOf(resource), at) > writtenAt;
+    }
+
+    // The pods whose hour does not begin after T0 and by that time, by index.
+    function steadyPodsUntil(at: Date): Array<number> {
+      const steady: Array<number> = [];
+      for (let index: number = 0; index < PODS; index++) {
+        if (!dueBetween(seenPod(index, at), T0, at)) {
+          steady.push(index);
+        }
+      }
+      return steady;
+    }
+
+    test("a full write keeps which version it wrote, and when", async () => {
+      await writeInFull([...seenPods(T0), role(T0, 60)]);
+
+      const stored: Map<string, SeenRow> = await seenRows();
+      expect(stored.get(podName(4))!.resourceVersion).toBe("1004");
+      expect(stored.get(podName(4))!.snapshotWrittenAt).toEqual(T0);
+      expect(stored.get(podName(4))!.refreshIntervalMinutes).toBeNull();
+      expect(stored.get("pod-reader")!.refreshIntervalMinutes).toBe(60);
+    });
+
+    test("the same version again writes only that it was seen: no JSON, no updatedAt, no full write", async () => {
+      await writeInFull(seenPods(T0));
+      const before: Map<string, SeenRow> = await seenRows();
+      const later: Date = minutesAfterT0(5);
+      const steady: Array<number> = steadyPodsUntil(later);
+      expect(steady.length).toBeGreaterThan(PODS / 2);
+      expect(steady.length).toBeLessThan(PODS);
+
+      let unchanged: Set<string> = new Set();
+      const writes: Writes = await writesOf(async () => {
+        unchanged = await touch(seenPods(later));
+      });
+
+      expect(unchanged).toEqual(
+        new Set(
+          steady.map((index: number): string => {
+            return keyOf(seenPod(index, later));
+          }),
+        ),
+      );
+      expect(writes.resource.toastInserted).toBe(0);
+      expect(writes.resource.updated).toBe(steady.length);
+      const after: Map<string, SeenRow> = await seenRows();
+      for (let index: number = 0; index < PODS; index++) {
+        const row: SeenRow = after.get(podName(index))!;
+        const was: SeenRow = before.get(podName(index))!;
+        // Touched; or, its hour begun, left for the full write ingest makes.
+        expect(row.lastSeenAt).toEqual(steady.includes(index) ? later : T0);
+        expect(row.snapshotWrittenAt).toEqual(T0);
+        expect(row.updatedAt).toEqual(was.updatedAt);
+        expect(row.specFingerprint).toBe(was.specFingerprint);
+        expect(row.spec).toEqual(was.spec);
+      }
+    });
+
+    test("a verdict that time changed is written, and updatedAt with it: a pod pending too long turns Warning", async () => {
+      await writeInFull(seenPods(T0));
+      const before: Map<string, SeenRow> = await seenRows();
+      const [pending, running] = steadyPodsUntil(minutesAfterT0(10)) as [
+        number,
+        number,
+      ];
+
+      await touch(
+        seenPods(minutesAfterT0(5), (index: number) => {
+          return index === pending
+            ? { healthSeverity: KubernetesHealthSeverity.Warning }
+            : {};
+        }),
+      );
+
+      const stored: Map<string, SeenRow> = await seenRows();
+      expect(stored.get(podName(pending))!.healthSeverity).toBe("warning");
+      expect(stored.get(podName(pending))!.updatedAt.getTime()).toBeGreaterThan(
+        before.get(podName(pending))!.updatedAt.getTime(),
+      );
+      expect(stored.get(podName(running))!.healthSeverity).toBeNull();
+      expect(stored.get(podName(running))!.updatedAt).toEqual(
+        before.get(podName(running))!.updatedAt,
+      );
+
+      // And back, when it is no longer pending.
+      await touch(seenPods(minutesAfterT0(10)));
+      expect(
+        (await seenRows()).get(podName(pending))!.healthSeverity,
+      ).toBeNull();
+    });
+
+    test("a new version, another object of the name, a row written before #12488 or a snapshot older than the row is no unchanged object", async () => {
+      await writeInFull(seenPods(T0));
+      await database.query(
+        `UPDATE "${schema}"."KubernetesResource"
+            SET "resourceVersion" = NULL, "snapshotWrittenAt" = NULL
+          WHERE "name" = $1`,
+        [podName(9)],
+      );
+      const steady: number = steadyPodsUntil(minutesAfterT0(5)).find(
+        (index: number): boolean => {
+          return ![1, 2, 9].includes(index);
+        },
+      )!;
+
+      const unchanged: Set<string> = await touch([
+        seenPod(1, minutesAfterT0(5), { resourceVersion: "2001" }),
+        seenPod(2, minutesAfterT0(5), { uid: "pod-uid-2-again" }),
+        seenPod(9, minutesAfterT0(5)),
+        seenPod(steady, minutesAfterT0(5)),
+      ]);
+      expect(unchanged).toEqual(
+        new Set([keyOf(seenPod(steady, minutesAfterT0(5)))]),
+      );
+
+      const stored: Map<string, SeenRow> = await seenRows();
+      for (const index of [1, 2, 9]) {
+        expect(stored.get(podName(index))!.lastSeenAt).toEqual(T0);
+      }
+
+      // Seen at T0+5 already: a snapshot of T0+3 is no newer.
+      expect(await touch([seenPod(steady, minutesAfterT0(3))])).toEqual(
+        new Set(),
+      );
+      expect((await seenRows()).get(podName(steady))!.lastSeenAt).toEqual(
+        minutesAfterT0(5),
+      );
+    });
+
+    test("pulled every five minutes for two hours, each object is written in full once an hour, at its own pull: a few at each, never all at once", async () => {
+      await writeInFull(seenPods(T0));
+
+      // As ingest does: what is not found unchanged is written in full.
+      const writtenInFull: Map<string, Array<number>> = new Map();
+      const perPull: Array<number> = [];
+      for (let minutes: number = 5; minutes <= 120; minutes += 5) {
+        const pods: Array<ParsedKubernetesResource> = seenPods(
+          minutesAfterT0(minutes),
+        );
+        const unchanged: Set<string> = await touch(pods);
+        const changed: Array<ParsedKubernetesResource> = pods.filter(
+          (resource: ParsedKubernetesResource): boolean => {
+            return !unchanged.has(keyOf(resource));
+          },
+        );
+        if (changed.length > 0) {
+          await writeInFull(changed);
+        }
+        perPull.push(changed.length);
+        for (const resource of changed) {
+          writtenInFull.set(resource.name, [
+            ...(writtenInFull.get(resource.name) || []),
+            minutes,
+          ]);
+        }
+
+        // Each one, written in full or not, was seen by this pull.
+        for (const row of (await seenRows()).values()) {
+          expect(row.lastSeenAt).toEqual(minutesAfterT0(minutes));
+        }
+      }
+
+      // Once in each hour, an hour apart, at the pull its hour began by.
+      expect(writtenInFull.size).toBe(PODS);
+      for (const resource of seenPods(T0)) {
+        const pulls: Array<number> = writtenInFull.get(resource.name)!;
+        expect(pulls).toHaveLength(2);
+        expect(pulls[1]! - pulls[0]!).toBe(60);
+        const hourStart: Date = getKubernetesFullSnapshotDueAfter(
+          keyOf(resource),
+          minutesAfterT0(pulls[0]!),
+        );
+        expect(hourStart.getTime()).toBeGreaterThan(
+          minutesAfterT0(pulls[0]! - 5).getTime(),
+        );
+      }
+      // Spread: no pull writes more than a third of them.
+      expect(Math.max(...perPull)).toBeLessThan(PODS / 3);
+      expect(
+        perPull.reduce((total: number, count: number): number => {
+          return total + count;
+        }, 0),
+      ).toBe(2 * PODS);
+    });
+
+    test("a claim's verdict is worked out with the disk its row holds", async () => {
+      const claim: ParsedKubernetesResource = {
+        kind: "PersistentVolumeClaim",
+        namespaceKey: "payments",
+        name: "data-checkout-0",
+        uid: "pvc-uid-1",
+        phase: "Bound",
+        isReady: null,
+        hasMemoryPressure: null,
+        hasDiskPressure: null,
+        hasPidPressure: null,
+        labels: null,
+        annotations: null,
+        ownerReferences: null,
+        spec: { volumeName: "pv-1" } as unknown as JSONObject,
+        containerCount: null,
+        status: { phase: "Bound" } as unknown as JSONObject,
+        lastSeenAt: T0,
+        resourceCreationTimestamp: new Date("2026-11-01T00:00:00.000Z"),
+        healthSeverity: null,
+        resourceVersion: "500",
+      };
+      // Written in full as its hour begins, so the next pulls are in it.
+      const writtenAt: Date = getKubernetesFullSnapshotDueAfter(
+        keyOf(claim),
+        T0,
+      );
+      const after: (minutes: number) => Date = (minutes: number): Date => {
+        return new Date(writtenAt.getTime() + minutes * MINUTE_MS);
+      };
+      await writeInFull([{ ...claim, lastSeenAt: writtenAt }]);
+      // Its disk 95% used, read a minute ago.
+      await database.query(
+        `UPDATE "${schema}"."KubernetesResource"
+            SET "latestVolumeCapacityBytes" = 100000000000,
+                "latestVolumeAvailableBytes" = 5000000000,
+                "latestVolumeMeasuredAt" = $2,
+                "metricsUpdatedAt" = $2
+          WHERE "name" = $1`,
+        [claim.name, after(4)],
+      );
+
+      expect((await touch([{ ...claim, lastSeenAt: after(5) }])).size).toBe(1);
+      expect((await seenRows()).get(claim.name)!.healthSeverity).toBe(
+        "critical",
+      );
+    });
+
+    test("a watched kind's row outlives the stale sweep three refresh intervals; any other row, its own threshold", async () => {
+      await writeInFull([...seenPods(T0), role(T0, 60)]);
+
+      const sweep: (at: Date) => Promise<number> = async (
+        at: Date,
+      ): Promise<number> => {
+        return KubernetesResourceService.deleteStaleForCluster({
+          kubernetesClusterId: CLUSTER_ID,
+          olderThan: KubernetesResourceService.getStaleThresholdDate(at),
+        });
+      };
+
+      // Not seen since T0: the pods go at 15 minutes, as they always did.
+      expect(await sweep(minutesAfterT0(14))).toBe(0);
+      expect(await sweep(minutesAfterT0(16))).toBe(PODS);
+      // The Role, resynced hourly, is kept three hours.
+      expect(await sweep(minutesAfterT0(61))).toBe(0);
+      expect(await sweep(minutesAfterT0(179))).toBe(0);
+      expect((await seenRows()).has("pod-reader")).toBe(true);
+      expect(await sweep(minutesAfterT0(181))).toBe(1);
+      expect((await seenRows()).has("pod-reader")).toBe(false);
+    });
+
+    test("a row whose agent stops saying a refresh interval is swept at the threshold again, after a touch as after a full write", async () => {
+      // Written in full as its hour begins, so the next pull is in it.
+      const writtenAt: Date = getKubernetesFullSnapshotDueAfter(
+        keyOf(role(T0, 60)),
+        T0,
+      );
+      const after: (minutes: number) => Date = (minutes: number): Date => {
+        return new Date(writtenAt.getTime() + minutes * MINUTE_MS);
+      };
+      await writeInFull([role(writtenAt, 60)]);
+
+      // The next pull says none: the agent pulls the kind again.
+      expect((await touch([role(after(5), null)])).size).toBe(1);
+      expect(
+        (await seenRows()).get("pod-reader")!.refreshIntervalMinutes,
+      ).toBeNull();
+      expect(
+        await KubernetesResourceService.deleteStaleForCluster({
+          kubernetesClusterId: CLUSTER_ID,
+          olderThan: KubernetesResourceService.getStaleThresholdDate(after(21)),
+        }),
+      ).toBe(1);
+    });
   });
 
   test("with the migrated room on each page, an hour of identical pulls are HOT updates once the tables have settled", async () => {

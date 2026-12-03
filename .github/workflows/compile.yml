@@ -340,14 +340,15 @@ jobs:
           timeout_minutes: 30
           max_attempts: 3
           command: cd packages/App/FeatureSet/Accounts && npm run compile && npm run dep-check
-      # What a visitor downloads before a public page can draw - the sign-in
-      # and sign-up pages, a status page and a public dashboard - held to a
-      # ceiling per page (packages/Common/Scripts/first-load-budgets.js,
-      # issue #5608), and one copy of each package a frontend's code imports
-      # in each of the five frontends' bundles (issue #9335). It builds the
-      # five for production, a few seconds each, and needs every one
-      # installed above.
-      - name: Check the public pages' first-load budgets and the frontends' single copies
+      # What a visitor downloads before a page can draw - the sign-in and
+      # sign-up pages, a status page, a public dashboard (issue #5608), and
+      # a project's home and monitors in the Dashboard and any page of the
+      # Admin Dashboard (issue #12415) - held to a ceiling per page
+      # (packages/Common/Scripts/first-load-budgets.js), and one copy of each
+      # package a frontend's code imports in each of the five frontends'
+      # bundles (issue #9335). It builds the five for production, a few
+      # seconds each, and needs every one installed above.
+      - name: Check the pages' first-load budgets and the frontends' single copies
         if: ${{ !cancelled() }}
         timeout-minutes: 10
         run: node packages/Common/Scripts/first-load-budgets.js

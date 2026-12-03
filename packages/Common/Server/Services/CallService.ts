@@ -17,6 +17,12 @@ import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import BlockedProjectNotifications from "../Utils/Notification/BlockedProjectNotifications";
 import { getNotificationServiceRetryOptions } from "../Utils/Notification/NotificationServiceRetry";
 import { NotificationDeliveryChannel } from "../Utils/Telemetry/NotificationDeliveryMetrics";
+import InProcessNotificationApi, {
+  NotificationApiAnswer,
+} from "../Utils/Notification/InProcessNotificationApi";
+
+// How long the notification service has to take one.
+const CALL_SEND_TIMEOUT_IN_MS: number = 30_000;
 
 export class CallService extends BaseService {
   public constructor() {
@@ -87,6 +93,21 @@ export class CallService extends BaseService {
       onCallScheduleId: options.onCallScheduleId?.toString(),
     };
 
+    /*
+     * Handed to the route without a request where this process serves it
+     * (InProcessNotificationApi, #12335); posted to it everywhere else.
+     */
+    const answeredInProcess: NotificationApiAnswer | null =
+      await InProcessNotificationApi.post({
+        route: "/api/notification/call/make-call",
+        body: body,
+        timeoutInMs: CALL_SEND_TIMEOUT_IN_MS,
+      });
+
+    if (answeredInProcess) {
+      return answeredInProcess;
+    }
+
     return await API.post<EmptyResponseData>({
       url: new URL(
         Protocol.HTTP,
@@ -100,7 +121,7 @@ export class CallService extends BaseService {
       options: {
         // Sent again only when nothing can have been sent (NotificationServiceRetry).
         ...getNotificationServiceRetryOptions(),
-        timeout: 30_000,
+        timeout: CALL_SEND_TIMEOUT_IN_MS,
         sameServerRedirectsOnly: true,
       },
     });

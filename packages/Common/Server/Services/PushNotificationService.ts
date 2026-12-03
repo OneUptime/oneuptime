@@ -72,6 +72,8 @@ import {
   TRUNCATED_TEXT_NOTE,
 } from "../../Utils/MessageFit";
 import BlockedProjectNotifications from "../Utils/Notification/BlockedProjectNotifications";
+import SharedReads from "../Utils/SharedReads";
+import QueryHelper from "../Types/Database/QueryHelper";
 import NotificationDeliveryMetrics, {
   NotificationDeliveryChannel,
   NotificationDeliveryProvider,
@@ -2527,24 +2529,69 @@ export default class PushNotificationService {
       return;
     }
 
-    // Get all verified push devices for the user
-    const userPushDevices: UserPush[] = await UserPushService.findBy({
-      query: {
-        userId: userId,
-        projectId: projectId,
-        isVerified: true,
+    /*
+     * Get all verified push devices for the user: read once for everybody a
+     * pass names - the owners a notification is told to (#12334) - and on
+     * their own elsewhere.
+     */
+    const userPushDevices: UserPush[] = await SharedReads.forPerson<
+      Array<UserPush>
+    >({
+      key: `PushNotificationService:devices:${projectId.toString()}`,
+      userId: userId,
+      readForPeople: async (
+        userIds: Array<string>,
+      ): Promise<Map<string, Array<UserPush>> | undefined> => {
+        const devices: Array<UserPush> = await UserPushService.findBy({
+          query: {
+            userId: QueryHelper.any(userIds),
+            projectId: projectId,
+            isVerified: true,
+          },
+          select: {
+            deviceToken: true,
+            deviceType: true,
+            deviceName: true,
+            _id: true,
+            userId: true,
+          },
+          limit: LIMIT_PER_PROJECT,
+          skip: 0,
+          props: {
+            isRoot: true,
+          },
+        });
+
+        // Every device of theirs, or each reads their own.
+        if (devices.length >= LIMIT_PER_PROJECT) {
+          return undefined;
+        }
+
+        return SharedReads.byPerson(devices, (device: UserPush): unknown => {
+          return device.userId;
+        });
       },
-      select: {
-        deviceToken: true,
-        deviceType: true,
-        deviceName: true,
-        _id: true,
+      readForOne: (): Promise<Array<UserPush>> => {
+        return UserPushService.findBy({
+          query: {
+            userId: userId,
+            projectId: projectId,
+            isVerified: true,
+          },
+          select: {
+            deviceToken: true,
+            deviceType: true,
+            deviceName: true,
+            _id: true,
+          },
+          limit: LIMIT_PER_PROJECT,
+          skip: 0,
+          props: {
+            isRoot: true,
+          },
+        });
       },
-      limit: LIMIT_PER_PROJECT,
-      skip: 0,
-      props: {
-        isRoot: true,
-      },
+      nobody: [],
     });
 
     if (userPushDevices.length === 0) {

@@ -9,6 +9,11 @@ import ThreatIntelFeedPoller, {
 import SecurityProjectWork, {
   SecurityProjectWorkLease,
 } from "../../../../../Server/Utils/SecurityEvent/SecurityProjectWork";
+import { buildDueFeedProjectsStatement } from "../../../../../Server/Utils/SecurityEvent/SecurityProjectReads";
+import {
+  AnsweredProjectReads,
+  answerProjectReads,
+} from "../../../TestingUtils/SecurityProjectReads";
 import SortOrder from "../../../../../Types/BaseDatabase/SortOrder";
 import TaxiiClient, {
   TaxiiObjectsPage,
@@ -19,7 +24,10 @@ import ThreatIntelFeedService from "../../../../../Server/Services/ThreatIntelFe
 import ThreatIntelIndicatorService from "../../../../../Server/Services/ThreatIntelIndicatorService";
 import { MAX_CONNECTOR_ERROR_MESSAGE_LENGTH } from "../../../../../Server/Utils/SecurityEvent/ConnectorErrorMessage";
 import logger from "../../../../../Server/Utils/Logger";
-import { ThreatIntelIndicatorType } from "../../../../../Types/SecurityEvent/ThreatIntelConstants";
+import {
+  THREAT_INTEL_DEFAULT_POLL_INTERVAL_IN_MINUTES,
+  ThreatIntelIndicatorType,
+} from "../../../../../Types/SecurityEvent/ThreatIntelConstants";
 import ObjectID from "../../../../../Types/ObjectID";
 import OneUptimeDate from "../../../../../Types/Date";
 import { JSONObject } from "../../../../../Types/JSON";
@@ -958,27 +966,19 @@ describe("ThreatIntelFeedPoller.pollDueFeedsForProject", () => {
 });
 
 describe("ThreatIntelFeedPoller.enqueueProjectsWithDueFeeds", () => {
-  test("queues each project with a feed due, read page by page, and polls none itself", async () => {
-    const otherProject: ObjectID = new ObjectID(
-      "77777777-7777-4777-8777-777777777777",
-    );
-    const waitingProject: ObjectID = new ObjectID(
-      "88888888-8888-4888-8888-888888888888",
-    );
-
-    const due: ThreatIntelFeed = buildFeed();
-    const dueElsewhere: ThreatIntelFeed = buildFeed();
-    dueElsewhere.projectId = otherProject;
-    const waiting: ThreatIntelFeed = buildFeed({
-      lastPolledAt: OneUptimeDate.getCurrentDate(),
-      pollIntervalInMinutes: 60,
-    });
-    waiting.projectId = waitingProject;
-
-    const findAll: Spy = getJestSpyOn(
+  test("puts in line the projects one statement says have a feed due - the due check in SQL (#12148) - and polls none itself", async () => {
+    const now: Date = new Date("2026-12-03T10:00:00.000Z");
+    const dueProject: string = "77777777-7777-4777-8777-777777777777";
+    const otherDueProject: string = "88888888-8888-4888-8888-888888888888";
+    const reads: AnsweredProjectReads = answerProjectReads(
       ThreatIntelFeedService,
-      "findAllBy",
-    ).mockResolvedValue([due, dueElsewhere, waiting] as never);
+      [
+        { projectId: dueProject },
+        { projectId: otherDueProject },
+        // Not a project id: left out.
+        { projectId: "" },
+      ],
+    );
     const enqueue: Spy = getJestSpyOn(
       SecurityProjectWork,
       "enqueueProjects",
@@ -986,29 +986,24 @@ describe("ThreatIntelFeedPoller.enqueueProjectsWithDueFeeds", () => {
     const pollSpy: Spy = getJestSpyOn(ThreatIntelFeedPoller, "pollFeed");
 
     await expect(
-      ThreatIntelFeedPoller.enqueueProjectsWithDueFeeds(),
+      ThreatIntelFeedPoller.enqueueProjectsWithDueFeeds(now),
     ).resolves.toBe(2);
 
+    // The due check is the statement's: SecurityProjectReadsPostgres.test.ts runs it.
+    expect(reads.statements).toEqual([buildDueFeedProjectsStatement(now)]);
+    expect(reads.statements[0]!.params).toEqual([
+      now.toISOString(),
+      THREAT_INTEL_DEFAULT_POLL_INTERVAL_IN_MINUTES,
+    ]);
     expect(enqueue.mock.calls[0]![0]).toBe(THREAT_INTEL_POLL_PROJECT_WORK);
     expect(
-      (enqueue.mock.calls[0]![1] as Array<ObjectID>)
-        .map((projectId: ObjectID): string => {
+      (enqueue.mock.calls[0]![1] as Array<ObjectID>).map(
+        (projectId: ObjectID): string => {
           return projectId.toString();
-        })
-        .sort(),
-    ).toEqual([PROJECT_ID.toString(), otherProject.toString()].sort());
+        },
+      ),
+    ).toEqual([dueProject, otherDueProject]);
+    expect(enqueue.mock.calls[0]![2]).toBe(now);
     expect(pollSpy).not.toHaveBeenCalled();
-
-    expect(findAll).toHaveBeenCalledWith({
-      query: { isEnabled: true },
-      select: {
-        _id: true,
-        projectId: true,
-        pollIntervalInMinutes: true,
-        lastPolledAt: true,
-      },
-      sort: { _id: SortOrder.Ascending },
-      props: { isRoot: true },
-    });
   });
 });

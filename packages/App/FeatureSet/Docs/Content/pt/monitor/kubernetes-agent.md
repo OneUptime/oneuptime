@@ -213,15 +213,15 @@ O leitor de logs passa então a rodar ao lado dos coletores de nó, só para os 
 
 ## Traces de aplicações com eBPF
 
-O chart executa o [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) em cada nó. O OBI carrega programas eBPF no kernel Linux e observa o tráfego de rede de cada pod, para conseguir reconstruir chamadas HTTP e HTTPS, gRPC, e SQL e Redis sem nenhuma mudança nas suas aplicações: sem SDK, sem sidecar. Ele as envia ao OneUptime como traces e métricas de requisições.
+Com `--set ebpf.enabled=true` (ou `--set profile=full`), o chart executa o [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) em cada nó. O OBI carrega programas eBPF no kernel Linux e observa o tráfego de rede de cada pod, para conseguir reconstruir chamadas HTTP e HTTPS, gRPC, e SQL e Redis sem nenhuma mudança nas suas aplicações: sem SDK, sem sidecar. Ele as envia ao OneUptime como traces e métricas de requisições.
 
 Os seus serviços aparecem em **Produtos → Traços** e no mapa de serviços em um ou dois minutos, com `k8s.cluster.name` definido como o nome do cluster, para que você possa filtrar por cluster.
 
-### Quando desativar o eBPF
+### Ativar o eBPF
 
-O eBPF vem ativado por padrão. Desative-o com `--set ebpf.enabled=false` quando:
+O eBPF vem desativado por padrão. Ative-o com `--set ebpf.enabled=true`, exceto quando:
 
-- O cluster for **GKE Autopilot** ou **EKS Fargate**. Os presets deles fazem isso por você: essas plataformas recusam pods privilegiados, e o OBI precisa ser privilegiado para carregar os seus programas.
+- O cluster for **GKE Autopilot** ou **EKS Fargate**. Os presets deles deixam o eBPF desativado, seja o que for que `ebpf.enabled` diga: essas plataformas recusam pods privilegiados, e o OBI precisa ser privilegiado para carregar os seus programas.
 - Os nós rodarem um kernel anterior ao **Linux 5.8** sem BTF. Debian 11, Ubuntu 20.10, Fedora 34, RHEL 9 e posteriores servem.
 - As suas aplicações já enviarem traces com um SDK do OpenTelemetry, e você não os quiser em dobro.
 

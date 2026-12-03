@@ -1445,12 +1445,23 @@ describe("the runs page", () => {
       'if (IsBillingEnabled) {\n      this.hardDeleteItemsOlderThanInDays("createdAt", 30);',
     );
 
-    for (const list of [
-      "Pages/Workflow/Logs.tsx",
-      "Pages/Workflow/View/Logs.tsx",
-    ]) {
-      expect(readDashboard(list)).toContain("from the last 30 days.");
-    }
+    // Both lists take their words from one place, by whether billing is on (#12500).
+    const listCopy: string = readDashboard(
+      "Pages/Workflow/WorkflowRunListCopy.ts",
+    );
+
+    expect(listCopy).toContain(
+      '"Every run of every workflow in this project, from the last 30 days."',
+    );
+    expect(listCopy).toContain(
+      '"Every run of this workflow, from the last 30 days."',
+    );
+    expect(readDashboard("Pages/Workflow/Logs.tsx")).toContain(
+      "getProjectWorkflowRunListCopy(BILLING_ENABLED)",
+    );
+    expect(readDashboard("Pages/Workflow/View/Logs.tsx")).toContain(
+      "getWorkflowRunListCopy(BILLING_ENABLED)",
+    );
 
     expect(section(RUNS, "## How long are runs kept?")).toContain(
       "On OneUptime Cloud, runs are kept for **30 days** and then deleted",
@@ -1459,7 +1470,7 @@ describe("the runs page", () => {
 
   it("keeps runs on a self-hosted server as long as it keeps run logs, and never deletes a run in flight (#12202)", () => {
     expect(WORKFLOW_LOG_SERVICE).toContain(
-      "this.hardDeleteItemsOlderThanServerLogRetention(\n      LogRetentionKind.RunLogs,",
+      "public override get serverLogRetention(): ServerLogRetentionOfTable {\n    return {\n      kind: LogRetentionKind.RunLogs,",
     );
     expect(RUN_LOG_RETENTION.defaultInDays).toBe(90);
 
@@ -1468,7 +1479,7 @@ describe("the runs page", () => {
       "export const WORKFLOW_RUN_IN_FLIGHT_STATUSES: ReadonlyArray<WorkflowStatus> = [\n  WorkflowStatus.Scheduled,\n  WorkflowStatus.Running,\n  WorkflowStatus.Waiting,\n];",
     );
     expect(WORKFLOW_LOG_SERVICE).toContain(
-      "QueryHelper.notInOrNull([\n          ...WORKFLOW_RUN_IN_FLIGHT_STATUSES,\n        ])",
+      "public override getRowsPurgedByAge(): Query<Model> {\n    return {\n      workflowStatus: QueryHelper.notInOrNull([\n        ...WORKFLOW_RUN_IN_FLIGHT_STATUSES,\n      ]),",
     );
 
     const kept: string = section(RUNS, "## How long are runs kept?");

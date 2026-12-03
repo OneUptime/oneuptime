@@ -31,6 +31,7 @@ import APIException from "Common/Types/Exception/ApiException";
 import BadDataException from "Common/Types/Exception/BadDataException";
 import Exception from "Common/Types/Exception/Exception";
 import ServiceUnavailableException from "Common/Types/Exception/ServiceUnavailableException";
+import UsageWriteOutcomeUnknownException from "Common/Types/Exception/UsageWriteOutcomeUnknownException";
 import ObjectID from "Common/Types/ObjectID";
 import Sleep from "Common/Types/Sleep";
 import RetryAfter from "Common/Utils/RetryAfter";
@@ -794,11 +795,10 @@ export class StripeBillingProvider implements BillingProvider {
       await options?.beforeUsageWrite?.();
 
       // use stripe usage based api to update the quantity.
-      await this.stripe.subscriptionItems.createUsageRecord(
+      await this.createUsageRecord(
         subscriptionItemId,
-        {
-          quantity: quantity,
-        },
+        quantity,
+        options?.idempotencyKey,
       );
     } else {
       // add the pricing.
@@ -811,15 +811,103 @@ export class StripeBillingProvider implements BillingProvider {
 
       // use stripe usage based api to update the quantity.
       await options?.beforeUsageWrite?.();
-      await this.stripe.subscriptionItems.createUsageRecord(
+      await this.createUsageRecord(
         subscriptionItem.id,
-        {
-          quantity: quantity,
-        },
+        quantity,
+        options?.idempotencyKey,
       );
     }
 
     // complete.
+  }
+
+  /*
+   * Writes a usage record, under the idempotency key it is handed: Stripe
+   * counts a record sent again under the same key once (for 24 hours).
+   * Without one, stripe-node makes a key for the call, which its own
+   * retries share.
+   *
+   * A failure whose outcome is not known - no answer came back, Stripe
+   * answered with a 5xx, or a request under the same key was still being
+   * worked on (409) - is thrown as UsageWriteOutcomeUnknownException: Stripe
+   * may have counted the record, so its usage must not be charged again.
+   * Any other answer - a 4xx, a rate limit (429) included - is a refusal,
+   * and nothing was counted.
+   */
+  private async createUsageRecord(
+    subscriptionItemId: string,
+    quantity: number,
+    idempotencyKey: string | undefined,
+  ): Promise<void> {
+    const params: Stripe.UsageRecordCreateParams = {
+      quantity: quantity,
+    };
+
+    try {
+      if (idempotencyKey) {
+        await this.stripe.subscriptionItems.createUsageRecord(
+          subscriptionItemId,
+          params,
+          { idempotencyKey: idempotencyKey },
+        );
+      } else {
+        await this.stripe.subscriptionItems.createUsageRecord(
+          subscriptionItemId,
+          params,
+        );
+      }
+    } catch (err) {
+      if (!StripeBillingProvider.isUsageWriteOutcomeUnknown(err)) {
+        throw err;
+      }
+
+      logger.error(err);
+
+      throw new UsageWriteOutcomeUnknownException(
+        `Stripe may or may not have counted the usage record of ${quantity} for subscription item ${subscriptionItemId}${
+          idempotencyKey ? ` (idempotency key ${idempotencyKey})` : ""
+        }. Look the record up at Stripe before writing it again under another key. ${(err as Error)?.message || String(err)}`,
+      );
+    }
+  }
+
+  /*
+   * Whether a failed usage write may have been counted by Stripe. With an
+   * answer: unless it is a 4xx other than 409 - a 5xx can come after the
+   * write, and a 409 says a request under the same key is still being
+   * worked on. Without one: when the connection failed or the answer could
+   * not be read (a reset, a timeout), the request may have reached Stripe;
+   * a failure with no answer that names no transport is a programming error
+   * before the request left, and counted nothing.
+   *
+   * Matched by shape, not class: a StripeError can come from a copy of the
+   * module other than the one imported here (see isResourceMissingError).
+   */
+  public static isUsageWriteOutcomeUnknown(err: unknown): boolean {
+    const providerError: {
+      statusCode?: unknown;
+      type?: unknown;
+      code?: unknown;
+    } = (err ?? {}) as {
+      statusCode?: unknown;
+      type?: unknown;
+      code?: unknown;
+    };
+
+    if (typeof providerError.statusCode === "number") {
+      return (
+        providerError.statusCode === 409 ||
+        providerError.statusCode < 400 ||
+        providerError.statusCode >= 500
+      );
+    }
+
+    return (
+      providerError.type === "StripeConnectionError" ||
+      providerError.type === "StripeAPIError" ||
+      (typeof providerError.code === "string" &&
+        RETRYABLE_CONNECTION_ERROR_CODES.includes(providerError.code))
+    );
   }
 
   @CaptureSpan()

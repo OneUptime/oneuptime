@@ -3,6 +3,11 @@ import JsonEachRowBody, {
   JsonEachRowLines,
 } from "../AnalyticsDatabase/JsonEachRowBody";
 import {
+  InsertLines,
+  JSON_COMPACT_EACH_ROW_WITH_NAMES,
+  isJsonCompactInsertEnabled,
+} from "../AnalyticsDatabase/JsonCompactEachRowBody";
+import {
   FanInInsertError,
   FanInInsertTarget,
   FanInSubmitResult,
@@ -28,7 +33,10 @@ export { readWriterWaitForAsyncInsertFromEnv } from "./TelemetryFanInWriter";
  *   TELEMETRY_WAIT_FOR_ASYNC_INSERT=false on the writer pods.
  * - 400: malformed request — never retried; but a worker whose NDJSON is
  *   refused posts the same rows again as the JSON envelope, as an older
- *   writer that reads no NDJSON refuses it with 400 (#12220).
+ *   writer that reads no NDJSON refuses it with 400 (#12220). A worker
+ *   whose rows with their columns named once are refused posts them again
+ *   as JSONEachRow lines, as a writer older than those refuses them with
+ *   400 (#12225).
  * - 429: this pod is at its inflight request or byte cap — retry (load
  *   shedding runs BEFORE body reading/JSON parsing so saturated writer pods
  *   reject in O(1) without allocating up to 50 MB per rejected request).
@@ -67,16 +75,53 @@ export interface TelemetryWriterInsertRequest {
  * JSON.parse of up to 30 MB a request into objects three to six times its
  * size, held until the insert, then JSON.stringify of every row again; and
  * the bytes ClickHouse got were the same.
+ *
+ * WITH THE COLUMNS NAMED ONCE (#12225). When the first line also says
+ * `"format":"JSONCompactEachRowWithNames"`, the next line names the
+ * columns and each row after it is a JSON array of its values in that
+ * order (JsonCompactEachRowLines). The rows' count does not count the
+ * names line. The writer reads the names line too, and inserts the rows
+ * under it. A writer older than this reads the names line as a row that is
+ * no JSON object and answers 400, and the worker posts the rows again as
+ * JSONEachRow lines.
  */
 export interface TelemetryWriterLinesInsertRequest {
   tableName: string;
-  lines: JsonEachRowLines;
+  lines: InsertLines;
   dedupToken: string;
   clickhouseSettings: ClickHouseSettings | undefined;
 }
 
-// The most an NDJSON insert's first line may be: a table, a token, settings.
+/*
+ * The most an NDJSON insert's first line may be (a table, a token,
+ * settings), and the most its names line may be.
+ */
 export const MAX_WRITER_NDJSON_HEADER_BYTES: number = 64 * 1024;
+
+// The formats an NDJSON insert's first line may name (#12225).
+export const WRITER_NDJSON_FORMATS: ReadonlyArray<string> = [
+  "JSONEachRow",
+  JSON_COMPACT_EACH_ROW_WITH_NAMES,
+];
+
+// A names line, parsed: column names, each a non-empty string, none twice.
+function isColumnNames(value: unknown): value is Array<string> {
+  if (!Array.isArray(value) || value.length === 0) {
+    return false;
+  }
+
+  const seen: Set<string> = new Set();
+
+  for (const name of value) {
+    if (typeof name !== "string" || name === "" || seen.has(name)) {
+      return false;
+    }
+
+    seen.add(name);
+  }
+
+  return true;
+}
 
 export interface WriterInsertOutcome {
   statusCode: number;
@@ -307,9 +352,19 @@ export function parseWriterInsertRequest(
  * (JsonEachRowBody.readLines). Checked before the rows join a batch: a
  * request ClickHouse could not read would have it refuse every other
  * worker's rows merged with it. JSON.parse reads the first line alone.
+ *
+ * Rows with their columns named once (#12225) need a names line after the
+ * first line: a JSON array of distinct, non-empty column names, which
+ * JSON.parse reads too. That many rows follow, each a JSON array on its
+ * own line. A writer with CLICKHOUSE_INSERT_JSON_COMPACT=false refuses them
+ * (400), and the worker posts them as JSONEachRow lines.
  */
 export function parseWriterNdjsonInsertRequest(
   bytes: Uint8Array,
+  options?: {
+    // Whether rows with their columns named once are taken (tests).
+    acceptsCompact?: boolean | undefined;
+  },
 ): TelemetryWriterLinesInsertRequest | { error: string } {
   const body: Buffer = Buffer.isBuffer(bytes)
     ? bytes
@@ -368,18 +423,81 @@ export function parseWriterNdjsonInsertRequest(
     return { error: "clickhouseSettings must be an object when present." };
   }
 
-  const lines: JsonEachRowLines | { error: string } = JsonEachRowBody.readLines(
-    body.subarray(headerEnd + 1),
+  const format: unknown = json["format"];
+  if (
+    format !== undefined &&
+    (typeof format !== "string" || !WRITER_NDJSON_FORMATS.includes(format))
+  ) {
+    return {
+      error: `format must be one of ${WRITER_NDJSON_FORMATS.join(", ")} when present.`,
+    };
+  }
+
+  const rest: Buffer = body.subarray(headerEnd + 1);
+
+  if (format !== JSON_COMPACT_EACH_ROW_WITH_NAMES) {
+    const lines: JsonEachRowLines | { error: string } =
+      JsonEachRowBody.readLines(rest, rowCount);
+
+    if ("error" in lines) {
+      return { error: lines.error };
+    }
+
+    return {
+      tableName: tableName,
+      lines: lines,
+      dedupToken: dedupToken,
+      clickhouseSettings: clickhouseSettings as ClickHouseSettings | undefined,
+    };
+  }
+
+  if (!(options?.acceptsCompact ?? isJsonCompactInsertEnabled())) {
+    return {
+      error: `This writer takes no rows in ${JSON_COMPACT_EACH_ROW_WITH_NAMES} (CLICKHOUSE_INSERT_JSON_COMPACT is false): post them as JSONEachRow lines.`,
+    };
+  }
+
+  const namesEnd: number = rest.indexOf(0x0a);
+
+  if (namesEnd === -1 || namesEnd > MAX_WRITER_NDJSON_HEADER_BYTES) {
+    return {
+      error: `Rows in ${JSON_COMPACT_EACH_ROW_WITH_NAMES} follow a line naming their columns.`,
+    };
+  }
+
+  let names: unknown;
+
+  try {
+    names = JSON.parse(rest.toString("utf8", 0, namesEnd));
+  } catch {
+    names = null;
+  }
+
+  if (!isColumnNames(names)) {
+    return {
+      error:
+        "The line naming the columns must be a JSON array of distinct, non-empty strings.",
+    };
+  }
+
+  const rows: JsonEachRowLines | { error: string } = JsonEachRowBody.readLines(
+    rest.subarray(namesEnd + 1),
     rowCount,
+    "array",
   );
 
-  if ("error" in lines) {
-    return { error: lines.error };
+  if ("error" in rows) {
+    return { error: rows.error };
   }
 
   return {
     tableName: tableName,
-    lines: lines,
+    lines: {
+      names: rest.subarray(0, namesEnd + 1),
+      chunks: rows.chunks,
+      rowCount: rows.rowCount,
+      byteLength: rows.byteLength,
+    },
     dedupToken: dedupToken,
     clickhouseSettings: clickhouseSettings as ClickHouseSettings | undefined,
   };
@@ -400,10 +518,13 @@ export interface WriterInsertDeps {
     rows: Array<JSONObject>,
     options: WriterSubmitOptions,
   ) => Promise<FanInSubmitResult>;
-  // An NDJSON insert's rows, as they came (TelemetryFanInWriter.submitLines).
+  /*
+   * An NDJSON insert's rows, as they came (TelemetryFanInWriter.submitLines):
+   * JSONEachRow lines, or compact lines under their names line (#12225).
+   */
   submitLines: (
     target: FanInInsertTarget,
-    lines: JsonEachRowLines,
+    lines: InsertLines,
     options: WriterSubmitOptions,
   ) => Promise<FanInSubmitResult>;
   /*

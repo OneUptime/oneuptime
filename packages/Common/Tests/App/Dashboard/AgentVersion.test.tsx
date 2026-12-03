@@ -62,11 +62,13 @@ import {
 } from "../../../../App/FeatureSet/Dashboard/src/Components/AgentVersion/AgentUpgradeModal";
 import {
   AgentKind,
+  CEPH_AGENT_VERSION,
   DATABASE_AGENT_VERSION,
   DOCKER_SWARM_AGENT_VERSION,
   PROXMOX_AGENT_VERSION,
   STORAGE_ARRAY_AGENT_VERSION,
   VMWARE_AGENT_VERSION,
+  XCP_NG_AGENT_VERSION,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/AgentVersion/AgentKind";
 import {
   getKubernetesAgentChartUpgradeCommand,
@@ -732,11 +734,12 @@ describe("the hero chip", () => {
  * the release their files pin, so an older one gets the sign, compared with
  * the pin whatever the server's own version is, and the dialog shows that
  * agent's own upgrade, taken from its setup guide. The pin is the collector's
- * release, except Proxmox's and the Storage Array agent's: their files
- * changed on the same collector (#5428; NetApp ONTAP, Dell PowerStore and
- * Dell PowerScale, #11189, #11227, #11233), so they report a release of
- * their own, as the Docker Swarm agent's do - AgentFilesVersion tells an
- * agent on the older files to upgrade.
+ * release for hosts. The agents' files changed on the same collector
+ * (Proxmox's #5428; NetApp ONTAP, Dell PowerStore and Dell PowerScale,
+ * #11189, #11227, #11233; the memory limits of Proxmox's, Ceph's, VMware's,
+ * the Storage Array agent's and XCP-ng's, #12456), so they report a
+ * release of their own, as the Docker Swarm agent's do - AgentFilesVersion
+ * tells an agent on the older files to upgrade.
  */
 describe("the agents that report the collector they pin", () => {
   // The collector every agent runs since #9828.
@@ -751,10 +754,10 @@ describe("the agents that report the collector they pin", () => {
   const PINS: Array<[AgentKind, string]> = [
     [AgentKind.HostCollector, COLLECTOR_RELEASE],
     [AgentKind.ProxmoxAgent, PROXMOX_AGENT_VERSION],
-    [AgentKind.CephAgent, COLLECTOR_RELEASE],
+    [AgentKind.CephAgent, CEPH_AGENT_VERSION],
     [AgentKind.VMwareAgent, VMWARE_AGENT_VERSION],
     [AgentKind.StorageArrayAgent, STORAGE_ARRAY_AGENT_VERSION],
-    [AgentKind.XcpNgAgent, COLLECTOR_RELEASE],
+    [AgentKind.XcpNgAgent, XCP_NG_AGENT_VERSION],
   ];
 
   test.each(PINS)(
@@ -824,7 +827,7 @@ describe("the agents that report the collector they pin", () => {
     ],
     [
       AgentKind.CephAgent,
-      COLLECTOR_RELEASE,
+      CEPH_AGENT_VERSION,
       "Upgrade the OneUptime Ceph Agent",
       getCephAgentUpgradeCommand(READER_URL),
       getCephAgentDownloadCommand(READER_URL),
@@ -832,7 +835,7 @@ describe("the agents that report the collector they pin", () => {
     ],
     [
       AgentKind.XcpNgAgent,
-      COLLECTOR_RELEASE,
+      XCP_NG_AGENT_VERSION,
       "Upgrade the OneUptime XCP-ng Agent",
       getXcpNgAgentUpgradeCommand(READER_URL),
       getXcpNgAgentDownloadCommand(READER_URL),

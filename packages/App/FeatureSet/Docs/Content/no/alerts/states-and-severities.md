@@ -167,7 +167,7 @@ Når toppen av varselet løser det, med **Løs** eller med **Endre tilstand til*
 Varselets side **Tilstandstidslinje** er en oversikt over hver tilstand det har vært i. Kortet tegner dem som en tidslinje: et bånd med hver tilstand så lang som den varte, og under det hver endring med den nyeste først. **Tabell** i kortets topptekst viser dem i stedet som rader, med **Varselstatus**, **Begynner den**, **Slutter den** og **Varighet**.
 
 - **Vis årsak** viser rotårsaken som ble registrert med den endringen.
-- **Vis logger** viser hva OneUptime registrerte da varselet endret seg, for eksempel monitorsjekken som forårsaket det.
+- **Vis logger** viser hva OneUptime registrerte da varselet endret seg, for eksempel monitorsjekken som forårsaket det. Når endringen er mer enn 90 dager gammel, viser den bare sammendraget av den sjekken, med mindre en selvhostet server beholder sjekker i sin helhet lenger: se [Dataoppbevaring](/docs/telemetry/data-retention).
 
 Rader kan legges til og slettes, men ikke redigeres, og et varsel beholder alltid minst én. Sletter du den nyeste raden, settes varselet tilbake i tilstanden fra raden før.
 

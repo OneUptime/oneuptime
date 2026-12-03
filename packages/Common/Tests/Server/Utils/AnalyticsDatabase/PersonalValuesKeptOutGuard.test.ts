@@ -86,6 +86,12 @@ const ACCEPTED: ReadonlyArray<AcceptedParameter> = [
     reason: KEYED_TOKEN_ALONE,
   },
   {
+    file: "packages/Common/Server/Utils/SecurityEvent/UserVault/SecurityUserErasureMutations.ts",
+    value: "new Includes(data.tokens)",
+    reason:
+      "An erasure's own keyed tokens, looked for in the commands of the mutations it queued (system.mutations), which ClickHouse keeps with the same tokens filled in: pseudonymous, and nothing ClickHouse does not hold already.",
+  },
+  {
     file: "packages/Common/Server/Utils/AnalyticsDatabase/StatementGenerator.ts",
     value: "scope.observables",
     reason:

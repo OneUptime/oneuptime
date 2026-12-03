@@ -478,6 +478,11 @@ export class Service extends DatabaseService<Model> {
             id: ADD_CUSTOM_CHANNEL_TO_EVERYONES_RULES_JOB_NAME,
             keepLastIfActive: true,
           },
+          /*
+           * The channel's id is added again each time it is saved to page
+           * everyone, while its last run may still be stored: it runs again.
+           */
+          replaceExisting: true,
         },
       );
     } catch (err) {

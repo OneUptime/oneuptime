@@ -3,6 +3,8 @@ import Team from "../../../Models/DatabaseModels/Team";
 import TeamMember from "../../../Models/DatabaseModels/TeamMember";
 import User from "../../../Models/DatabaseModels/User";
 import * as EnvironmentConfig from "../../../Server/EnvironmentConfig";
+import Queue, { QueueName } from "../../../Server/Infrastructure/Queue";
+import Redis, { ClientType } from "../../../Server/Infrastructure/Redis";
 import Semaphore, {
   SemaphoreMutex,
 } from "../../../Server/Infrastructure/Semaphore";
@@ -24,6 +26,9 @@ import UserService from "../../../Server/Services/UserService";
 import CreateBy from "../../../Server/Types/Database/CreateBy";
 import { OnCreate, OnDelete } from "../../../Server/Types/Database/Hooks";
 import ModelPermission from "../../../Server/Types/Database/Permissions/Index";
+import TeamMemberSeatSyncJob, {
+  TEAM_MEMBER_SEAT_SYNC_JOB,
+} from "../../../Server/Utils/Billing/TeamMemberSeatSyncJob";
 import Errors from "../../../Server/Utils/Errors";
 import logger from "../../../Server/Utils/Logger";
 import ProductAnalytics from "../../../Server/Utils/ProductAnalytics";
@@ -582,31 +587,44 @@ describe("TeamMemberService billing seat reconciliation", () => {
     expect(releaseSpy).toHaveBeenCalledTimes(2);
   });
 
-  test("the real member count includes pending invitations and deduplicates people across teams", async () => {
+  test("the real member count is one aggregate of the project's people, the one the seat limit counts with", async () => {
+    /*
+     * The distinct users with any membership in the project, a pending
+     * invitation included (PEOPLE_IN_PROJECT_STATEMENT): one statement
+     * however many memberships the project has. It used to read up to
+     * 10,000 of them and count the people among them, so a project with
+     * more was counted short (#12354). That the statement counts what it
+     * says is shown against Postgres (ProjectMembershipPostgres).
+     */
     memberCountSpy.mockRestore();
-    const accepted: TeamMember = member();
-    accepted.hasAcceptedInvitation = true;
-    const secondTeam: TeamMember = member();
-    secondTeam.teamId = ObjectID.generate();
-    const pending: TeamMember = member();
-    pending.userId = ObjectID.generate();
-    const missingUser: TeamMember = member();
-    delete missingUser.userId;
+    const query: jest.Mock = jest.fn(
+      async (): Promise<Array<{ count: number }>> => {
+        return [{ count: 10_500 }];
+      },
+    );
     jest
-      .spyOn(TeamMemberService, "findBy")
-      .mockResolvedValue([accepted, secondTeam, pending, missingUser]);
+      .spyOn(TeamMemberService, "getRepository")
+      .mockReturnValue({ manager: { query } } as never);
+    const findBy: jest.SpyInstance = jest.spyOn(TeamMemberService, "findBy");
 
     await TeamMemberService.updateSubscriptionSeatsByUniqueTeamMembersInProject(
       PROJECT_ID,
     );
 
-    expect(billingSpy).toHaveBeenCalledWith(SUBSCRIPTION_ID, 2, PLAN_ID);
-    expect(TeamMemberService.findBy).toHaveBeenCalledWith(
-      expect.objectContaining({
-        query: { projectId: PROJECT_ID },
-        props: { isRoot: true },
-      }),
+    expect(billingSpy).toHaveBeenCalledWith(SUBSCRIPTION_ID, 10_500, PLAN_ID);
+    expect(project.paymentProviderSubscriptionSeats).toBe(10_500);
+    expect(query).toHaveBeenCalledTimes(1);
+    expect(query).toHaveBeenCalledWith(PEOPLE_IN_PROJECT_STATEMENT, [
+      PROJECT_ID.toString(),
+    ]);
+    expect(findBy).not.toHaveBeenCalled();
+  });
+
+  test("the people statement counts each person once, a pending invitation included, and no deleted membership", () => {
+    expect(PEOPLE_IN_PROJECT_STATEMENT).toBe(
+      'SELECT COUNT(DISTINCT "userId")::int AS "count" FROM "TeamMember" WHERE "projectId" = $1 AND "deletedAt" IS NULL',
     );
+    expect(PEOPLE_IN_PROJECT_STATEMENT).not.toContain("hasAcceptedInvitation");
   });
 });
 
@@ -930,5 +948,200 @@ describe("completed membership writes during a billing outage", () => {
       createBy,
       carryForward: nothingToSend(),
     });
+  });
+});
+
+/*
+ * A MEMBERSHIP CHANGE QUEUES THE PROJECT'S SEAT SYNC (#12354).
+ *
+ * With Valkey there, a membership created or deleted queues the project's
+ * seat sync on the Worker queue (TeamMemberSeatSyncJob) instead of syncing
+ * the seats with the payment provider there and then, so a burst of changes
+ * - a SCIM push, a bulk invite, a team import - is synced once, to the count
+ * it ends at. The seats are synced there and then only when the job cannot
+ * be queued. The suites above run without Valkey, so their changes are
+ * synced at once, as before. The burst itself, end to end, is ee's
+ * TeamMemberSeatSyncCoalescing.test.ts; on a real BullMQ,
+ * TeamMemberSeatSyncValkey.test.ts.
+ */
+describe("a membership change queues the project's seat sync", () => {
+  const OTHER_PROJECT_ID: ObjectID = new ObjectID(
+    "55555555-5555-4555-8555-555555555555",
+  );
+
+  let addJob: jest.SpyInstance;
+  let warnSpy: jest.SpyInstance;
+
+  // The project of each seat sync queued, in order.
+  function seatSyncsQueued(): Array<string> {
+    return addJob.mock.calls
+      .filter((call: Array<unknown>): boolean => {
+        return call[2] === TEAM_MEMBER_SEAT_SYNC_JOB;
+      })
+      .map((call: Array<unknown>): string => {
+        return String((call[3] as { projectId: string }).projectId);
+      });
+  }
+
+  async function invite(): Promise<TeamMember> {
+    const saved: TeamMember = member();
+
+    await expect(
+      callHook(
+        "onCreateSuccess",
+        { createBy: invitation(), carryForward: null },
+        saved,
+      ),
+    ).resolves.toBe(saved);
+
+    return saved;
+  }
+
+  beforeEach(() => {
+    jest.spyOn(Redis, "getClient").mockReturnValue({} as ClientType);
+    jest.spyOn(Redis, "isConnected").mockReturnValue(true);
+    addJob = jest.spyOn(Queue, "addJob").mockResolvedValue({} as never);
+    warnSpy = jest.spyOn(logger, "warn").mockImplementation(() => {});
+
+    jest.spyOn(TeamMemberService, "refreshTokens").mockResolvedValue(undefined);
+    jest.spyOn(ProductAnalytics, "captureForUser").mockImplementation(() => {});
+    jest.spyOn(TeamMemberService, "findOneBy").mockResolvedValue(null);
+    jest
+      .spyOn(TeamMemberService, "countBy")
+      .mockResolvedValue(new PositiveNumber(0));
+    jest
+      .spyOn(TeamMemberService, "cleanupOnCallAssignmentsIfUserLeftProject")
+      .mockResolvedValue(null);
+    jest
+      .spyOn(TeamMemberService, "cleanupResourceAssignmentsIfUserLeftProject")
+      .mockResolvedValue(null);
+    jest
+      .spyOn(
+        UserNotificationSettingService,
+        "removeDefaultNotificationSettingsForUser",
+      )
+      .mockResolvedValue(undefined);
+  });
+
+  test("a membership created queues its project's seat sync, a little later, and nothing reaches the provider", async () => {
+    await invite();
+
+    expect(seatSyncsQueued()).toEqual([PROJECT_ID.toString()]);
+    expect(addJob).toHaveBeenCalledWith(
+      QueueName.Worker,
+      expect.stringMatching(
+        new RegExp(`^team-member-seat-sync-${PROJECT_ID.toString()}-`),
+      ),
+      TEAM_MEMBER_SEAT_SYNC_JOB,
+      { projectId: PROJECT_ID.toString() },
+      expect.objectContaining({
+        delayInMs: TeamMemberSeatSyncJob.DELAY_MS,
+        deduplication: {
+          id: TeamMemberSeatSyncJob.getDeduplicationId(PROJECT_ID),
+          keepLastIfActive: true,
+        },
+      }),
+    );
+    expect(lockSpy).not.toHaveBeenCalled();
+    expect(memberCountSpy).not.toHaveBeenCalled();
+    expect(billingSpy).not.toHaveBeenCalled();
+    expect(projectWriteSpy).not.toHaveBeenCalled();
+  });
+
+  test("each of a burst of memberships queues the same project's sync: BullMQ keeps one", async () => {
+    for (let person: number = 0; person < 25; person++) {
+      await invite();
+    }
+
+    expect(seatSyncsQueued()).toHaveLength(25);
+    expect(
+      new Set(
+        addJob.mock.calls.map((call: Array<unknown>): string => {
+          return (call[4] as { deduplication: { id: string } }).deduplication
+            .id;
+        }),
+      ),
+    ).toEqual(new Set([TeamMemberSeatSyncJob.getDeduplicationId(PROJECT_ID)]));
+    expect(billingSpy).not.toHaveBeenCalled();
+  });
+
+  test("a delete of several memberships queues one seat sync for each project they were of", async () => {
+    const secondTeam: TeamMember = member();
+    secondTeam.id = ObjectID.generate();
+    secondTeam.teamId = ObjectID.generate();
+    const colleague: TeamMember = member();
+    colleague.id = ObjectID.generate();
+    colleague.userId = ObjectID.generate();
+    const elsewhere: TeamMember = member();
+    elsewhere.id = ObjectID.generate();
+    elsewhere.projectId = OTHER_PROJECT_ID;
+    const onDelete: OnDelete<TeamMember> = {
+      deleteBy: {
+        query: { userId: USER_ID },
+        props: { isRoot: true },
+        limit: 10,
+        skip: 0,
+      },
+      carryForward: [member(), secondTeam, colleague, elsewhere],
+    };
+
+    await expect(callHook("onDeleteSuccess", onDelete)).resolves.toBe(onDelete);
+
+    expect(seatSyncsQueued()).toEqual([
+      PROJECT_ID.toString(),
+      OTHER_PROJECT_ID.toString(),
+    ]);
+    expect(billingSpy).not.toHaveBeenCalled();
+
+    // The leave cleanups still ran for each person.
+    expect(
+      UserNotificationSettingService.removeDefaultNotificationSettingsForUser,
+    ).toHaveBeenCalledTimes(4);
+  });
+
+  test("a job that cannot be queued is warned of, and the seats are synced there and then, as before", async () => {
+    addJob.mockRejectedValue(new Error("Connection is closed."));
+
+    await invite();
+
+    expect(warnSpy).toHaveBeenCalledWith(
+      `Could not queue the seat sync of project ${PROJECT_ID.toString()}; its seats are synced now instead.`,
+      { projectId: PROJECT_ID.toString() },
+    );
+    expect(billingSpy).toHaveBeenCalledWith(SUBSCRIPTION_ID, 4, PLAN_ID);
+    expect(project.paymentProviderSubscriptionSeats).toBe(4);
+  });
+
+  test("with Valkey not connected, nothing is queued and the seats are synced there and then", async () => {
+    jest.spyOn(Redis, "isConnected").mockReturnValue(false);
+
+    await invite();
+
+    expect(addJob).not.toHaveBeenCalled();
+    expect(billingSpy).toHaveBeenCalledWith(SUBSCRIPTION_ID, 4, PLAN_ID);
+    expect(project.paymentProviderSubscriptionSeats).toBe(4);
+  });
+
+  test("a sync there and then that fails still leaves the membership made", async () => {
+    jest.spyOn(Redis, "isConnected").mockReturnValue(false);
+    billingSpy.mockRejectedValue(rateLimitError());
+
+    await invite();
+
+    expect(addJob).not.toHaveBeenCalled();
+    expect(project.paymentProviderSubscriptionSeats).toBeNull();
+    expect(errorSpy).toHaveBeenCalled();
+  });
+
+  test("a self-hosted installation queues nothing and syncs nothing", async () => {
+    jest
+      .spyOn(EnvironmentConfig, "IsBillingEnabled", "get")
+      .mockReturnValue(false);
+
+    await invite();
+
+    expect(addJob).not.toHaveBeenCalled();
+    expect(lockSpy).not.toHaveBeenCalled();
+    expect(billingSpy).not.toHaveBeenCalled();
   });
 });

@@ -4998,5 +4998,12 @@
   "What projects sent: emails, SMS, calls, push notifications, webhooks, and WhatsApp, Telegram and workspace messages.": "آنچه پروژه‌ها فرستاده‌اند: ایمیل‌ها، پیامک‌ها، تماس‌ها، اعلان‌های فوری، وب‌هوک‌ها و پیام‌های WhatsApp، Telegram و فضای کاری.",
   "Run Logs": "گزارش‌های اجرا",
   "Workflow runs, on-call policy runs and the pages they sent, data pipeline runs and AI Logs.": "اجراهای گردش کاری، اجراهای سیاست‌های آماده‌به‌کار و فراخوان‌هایی که فرستادند، اجراهای خط لوله داده و گزارش‌های هوش مصنوعی.",
-  "Forever": "برای همیشه"
+  "Forever": "برای همیشه",
+  "Checks Kept with Incidents and Alerts": "بررسی‌های نگه‌داشته‌شده با حوادث و هشدارها",
+  "Incidents, alerts and monitor status changes keep the check behind them: in full for the length below, then as a summary.": "حوادث، هشدارها و تغییرات وضعیت مانیتورها بررسی‌ای را که باعثشان شده نگه می‌دارند: به‌طور کامل در مدت زیر و پس از آن به‌صورت خلاصه.",
+  "Edit Check Retention": "ویرایش نگهداری بررسی‌ها",
+  "Full Checks": "بررسی‌های کامل",
+  "How long a check is kept whole. Then it keeps its status code, response time and matched criteria, not its response body.": "مدتی که یک بررسی به‌طور کامل نگه داشته می‌شود. پس از آن، کد وضعیت، زمان پاسخ و معیارهای منطبق آن می‌ماند، اما بدنهٔ پاسخ نه.",
+  "A smaller, cheaper model of this provider for OneUptime AI's short calls, such as classifying an investigation or titling a conversation. Leave empty to use the Model Name.": "مدلی کوچک‌تر و ارزان‌تر از همین ارائه‌دهنده برای فراخوانی‌های کوتاه OneUptime AI، مانند دسته‌بندی یک بررسی یا انتخاب عنوان برای یک گفتگو. برای استفاده از نام مدل خالی بگذارید.",
+  "Fast Model Name": "نام مدل سریع"
 }

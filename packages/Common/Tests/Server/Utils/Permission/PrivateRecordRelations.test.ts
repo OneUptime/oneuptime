@@ -185,6 +185,8 @@ const HELD_RELATIONS: Record<string, Array<string>> = {
   IncidentPostmortemComment: ["thread -> IncidentPostmortemComment"],
   // Internal live postmortem document, read and written only by OneUptime (#12071).
   IncidentPostmortemDocument: ["incident -> Incident"],
+  // Its edits, kept until they are folded into it (#12174).
+  IncidentPostmortemDocumentEdit: ["incident -> Incident"],
   OnCallDutyPolicyExecutionLogTimeline: [
     "onCallDutyPolicyExecutionLog -> OnCallDutyPolicyExecutionLog",
   ],

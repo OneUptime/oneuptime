@@ -4998,5 +4998,12 @@
   "What projects sent: emails, SMS, calls, push notifications, webhooks, and WhatsApp, Telegram and workspace messages.": "Lo que enviaron los proyectos: correos electrónicos, SMS, llamadas, notificaciones push, webhooks y mensajes de WhatsApp, Telegram y del espacio de trabajo.",
   "Run Logs": "Registros de ejecución",
   "Workflow runs, on-call policy runs and the pages they sent, data pipeline runs and AI Logs.": "Ejecuciones de flujos de trabajo, ejecuciones de políticas de guardia y los avisos que enviaron, ejecuciones de canalizaciones de datos y registros de IA.",
-  "Forever": "Para siempre"
+  "Forever": "Para siempre",
+  "Checks Kept with Incidents and Alerts": "Comprobaciones guardadas con incidentes y alertas",
+  "Incidents, alerts and monitor status changes keep the check behind them: in full for the length below, then as a summary.": "Los incidentes, las alertas y los cambios de estado de los monitores guardan la comprobación que los originó: completa durante el tiempo indicado abajo y después como resumen.",
+  "Edit Check Retention": "Editar la retención de comprobaciones",
+  "Full Checks": "Comprobaciones completas",
+  "How long a check is kept whole. Then it keeps its status code, response time and matched criteria, not its response body.": "Cuánto tiempo se guarda completa una comprobación. Después conserva su código de estado, su tiempo de respuesta y los criterios cumplidos, pero no el cuerpo de la respuesta.",
+  "A smaller, cheaper model of this provider for OneUptime AI's short calls, such as classifying an investigation or titling a conversation. Leave empty to use the Model Name.": "Un modelo más pequeño y barato de este proveedor para las llamadas cortas de OneUptime AI, como clasificar una investigación o poner título a una conversación. Déjelo vacío para usar el nombre del modelo.",
+  "Fast Model Name": "Nombre del modelo rápido"
 }

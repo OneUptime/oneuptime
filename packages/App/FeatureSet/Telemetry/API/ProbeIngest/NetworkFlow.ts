@@ -3,6 +3,7 @@ import {
   getUnreadableProbeReport,
 } from "Common/Types/Probe/ProbeConnectionRefusals";
 import ProbeAuthorization from "../../Middleware/ProbeAuthorization";
+import { readProbeBatchBody } from "../../Middleware/ProbeBatchBody";
 import { ProbeExpressRequest } from "../../Types/Request";
 import ProbeRequest from "../../Utils/ProbeRequest";
 import { ingestMetricsMiddleware } from "../../Middleware/IngestRequestMetrics";
@@ -66,6 +67,7 @@ router.post(
   "/probe/network-flow",
   TelemetryIngestionDisabled.middleware,
   ingestMetricsMiddleware("probe", "probe-network-flow"),
+  readProbeBatchBody,
   ProbeAuthorization.isAuthorizedServiceMiddleware,
   async (
     req: ProbeExpressRequest,

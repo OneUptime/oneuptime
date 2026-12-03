@@ -30,18 +30,13 @@ import { readEventAddress } from "./ScrubbedAddress";
  */
 export interface SecurityRecordReading {
   time: Date | null;
-  /*
-   * True when `time` is one the source moves as the record changes (a
-   * risky user's riskLastUpdatedDateTime): a copy of the record stored
-   * before can have another (NormalizedSecurityEvent.storedTimeRange).
-   */
-  timeMoves?: boolean | undefined;
   // The source's own id for the record; "" when it has none.
   eventUid: string;
   /*
    * Ids the same record may have been stored under before (an Azure
-   * Activity Log record's eventDataId, #10032): looked up beside its id so
-   * it is stored once (SecurityEventStoreOnce), never stored themselves.
+   * Activity Log record's eventDataId, #10032; a risky user's id, #12484):
+   * looked up beside its id so it is stored once (SecurityEventStoreOnce),
+   * never stored themselves.
    */
   eventUidAliases?: Array<string> | undefined;
   classUid: number;
@@ -143,7 +138,7 @@ export function toNormalizedSecurityEvent(data: {
   );
 
   return {
-    ...sourceTimeOrNow(reading.time, { moves: reading.timeMoves }),
+    ...sourceTimeOrNow(reading.time),
     eventUid: reading.eventUid || contentHashEventUid(data.raw),
     categoryUid: category.categoryUid,
     categoryName: category.categoryName,

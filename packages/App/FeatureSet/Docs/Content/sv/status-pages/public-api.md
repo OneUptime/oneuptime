@@ -78,6 +78,8 @@ Endpoints följer sidans egna inställningar, i kortet **Vad din statussida visa
 
 Dagarna i drifttidsstaplarna är UTC-dagar om du inte anger en tidszon: lägg till `?timezone=Asia/Shanghai` i en `GET`, eller skicka `{"timezone": "Asia/Shanghai"}` som body i en `POST`, så delas `uptimeDailyAggregate` och `monitorGroupUptimeDailyAggregate` upp i den zonens dagar, så som statussidan ber om för varje besökare. En zon som servern inte känner till är UTC, och båda anger i sin `timezone` vilken zon de delades upp i.
 
+`monitorStatusTimelines` innehåller statusändringarna för sidans monitorer under drifttidsstaplarnas period, de senaste först, högst 10 000: på en sida vars monitorer fladdrar största delen av svaret. Statussidan ritar ingenting utifrån dem och ber om översikten utan dem, och det kan du också: lägg till `?monitorStatusTimelines=false` i en `GET`, eller skicka `{"monitorStatusTimelines": false}` som body i en `POST`. Staplarna och drifttidsprocenten läses från `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate` och `monitorGroupMergedDowntime`, som servern mäter utifrån varje statusändring.
+
 :::tabs
 @tab curl
 ```bash
@@ -139,7 +141,8 @@ Den samlade statusen är den sämsta aktuella statusen bland monitorerna och mon
 | `monitorGroupCurrentStatuses`, `monitorsInGroup` | Aktuell status för varje monitorgrupp på sidan, och monitorerna i den. |
 | `notMonitoredResourceIds` | ID:na för de resurser som sidan visar som **Inte övervakad**: en monitor vars övervakning är avstängd, eller en monitorgrupp där alla monitorer har den avstängd. Listan tar också med resurserna i `notMonitoredYetResourceIds`. De avgör ingen status, och en sådan grupp har ingen post i `monitorGroupCurrentStatuses`. |
 | `notMonitoredYetResourceIds` | ID:na för de resurser som sidan visar som **Inte övervakad än**: en monitor som ingenting har kontrollerat än, fortfarande med den status i drift som varje monitor börjar med, eller en monitorgrupp där ingen av monitorerna har kontrollerats än. |
-| `monitorStatusTimelines`, `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | Det som drifttidsstaplarna ritas utifrån, och sidans färgregler för staplarna. |
+| `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | Det som drifttidsstaplarna ritas utifrån, och sidans färgregler för staplarna. |
+| `monitorStatusTimelines` | Statusändringarna för sidans monitorer under drifttidsstaplarnas period, de senaste först, högst 10 000. Utelämnas när du ber om översikten utan dem. |
 | `activeIncidents`, `incidentPublicNotes`, `incidentStateTimelines`, `incidentStates` | De olösta incidenter som sidan visar, deras offentliga anteckningar och tillståndsändringar, och projektets incidenttillstånd. |
 | `timelineIncidents` | Incidenterna i drifttidsstaplarnas tidsfönster, lösta inräknade, för staplarnas verktygstips. |
 | `timelineEpisodes` | På en sida som visar episoder men inte incidenter: det som staplarnas verktygstips och varje dags dialog listar i stället, alltså varje episod bakom en incident i drifttidsstaplarnas tidsfönster, med bara `declaredAt` och sidans `monitors` för var och en av dess incidenter som sidan skulle visa var för sig. Tom på alla andra sidor. |

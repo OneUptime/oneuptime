@@ -1,7 +1,7 @@
 import { getRetentionLengthText } from "./ResolvedRecordRetentionLimitsCopy";
 import {
   KEEP_EVERY_LOG,
-  LogRetentionPolicy,
+  RetentionLengthChoices,
   isLogRetentionOn,
   readLogRetentionInDays,
 } from "Common/Types/Retention/LogRetention";
@@ -70,10 +70,10 @@ const getForeverText: (translator: Translator) => string = (
  * stores as empty. An empty field still reads Forever, its placeholder.
  */
 export const getLogRetentionOptions: (
-  policy: LogRetentionPolicy,
+  policy: RetentionLengthChoices,
   translator: Translator,
 ) => Array<DropdownOption> = (
-  policy: LogRetentionPolicy,
+  policy: RetentionLengthChoices,
   translator: Translator,
 ): Array<DropdownOption> => {
   return [
@@ -97,11 +97,11 @@ export const getLogRetentionOptions: (
 
 // What a kind's length shows: "30 days", "1 year", or Forever for an empty one.
 export const getLogRetentionText: (
-  policy: LogRetentionPolicy,
+  policy: RetentionLengthChoices,
   value: unknown,
   translator: Translator,
 ) => string = (
-  policy: LogRetentionPolicy,
+  policy: RetentionLengthChoices,
   value: unknown,
   translator: Translator,
 ): string => {

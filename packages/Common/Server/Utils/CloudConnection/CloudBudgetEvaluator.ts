@@ -4,6 +4,7 @@ import AlertStateTimeline from "../../../Models/DatabaseModels/AlertStateTimelin
 import CloudAccount from "../../../Models/DatabaseModels/CloudAccount";
 import CloudBudget from "../../../Models/DatabaseModels/CloudBudget";
 import CloudCostGroup from "../../../Models/DatabaseModels/CloudCostGroup";
+import CloudCostSetting from "../../../Models/DatabaseModels/CloudCostSetting";
 import OnCallDutyPolicy from "../../../Models/DatabaseModels/OnCallDutyPolicy";
 import Project from "../../../Models/DatabaseModels/Project";
 import Team from "../../../Models/DatabaseModels/Team";
@@ -83,7 +84,11 @@ import CloudBudgetSpendReader, {
   CloudBudgetDailyServiceTotals,
   CloudBudgetScopeRead,
 } from "../CloudCost/CloudBudgetSpendReader";
+import CloudCostViewSync, {
+  CLOUD_COST_READ_SETTLE_MS,
+} from "../CloudCost/CloudCostViewSync";
 import logger from "../Logger";
+import JobRotation, { JobRotationResult, JobRun } from "../JobRotation";
 import { OwnerNotificationDelivery } from "../Notification/OwnerNotificationDeliveries";
 import CaptureSpan from "../Telemetry/CaptureSpan";
 
@@ -139,7 +144,11 @@ import CaptureSpan from "../Telemetry/CaptureSpan";
  *
  * Runs after a connection reads its costs (the project's budgets), every
  * hour (every budget: a window's end comes without a read) and after a
- * budget is saved (that budget).
+ * budget is saved (that budget). The hourly run leaves a budget that is
+ * checked from its costs as its check earlier the same UTC day left it,
+ * while nothing it is checked against has changed since (isLeftAsChecked,
+ * #12271): its costs are read twice a day, so most hourly checks read the
+ * same costs to the same figures.
  */
 
 export interface CloudBudgetAlertState {
@@ -381,6 +390,47 @@ function amountPhrase(
   }
 
   return `the ${amount} budget`;
+}
+
+/*
+ * How long before a budget's last check a change to the budget, or to its
+ * project's cost settings, still has the hourly run check it again
+ * (#12271). A run reads its budgets, and each project's basis, once, then
+ * checks them one at a time: the hourly run for up to ten minutes (its time
+ * limit), and a project's check after a read of its costs through every
+ * budget the project has. So a run that read a budget before a person
+ * changed it can check it after the check its save made
+ * (CloudBudgetService.evaluateSoon), from what it read before the change,
+ * and stamp it later. An hour is well over either run.
+ */
+export const CLOUD_BUDGET_CHANGE_SETTLE_MS: number = 60 * 60 * 1000;
+
+/*
+ * What the hourly run knows of a project to tell that nothing a budget is
+ * checked against changed since its last check (#12271).
+ */
+export interface CloudBudgetProjectChanges {
+  /*
+   * When the newest read of the project's costs began
+   * (CloudCostViewSync.readCostsReadAt): none when they were never read.
+   */
+  costsReadAt?: Date | undefined;
+  /*
+   * When the project's cost settings, which hold its basis, were last
+   * written: none when it has none.
+   */
+  costSettingsWrittenAt?: Date | undefined;
+}
+
+// A stored time in milliseconds: null for none, or for what is not a time.
+function toTime(value: Date | string | null | undefined): number | null {
+  if (!value) {
+    return null;
+  }
+
+  const time: number = new Date(value).getTime();
+
+  return Number.isFinite(time) ? time : null;
 }
 
 // What a budget's per-check reads share, across a run over many budgets.
@@ -1016,9 +1066,18 @@ export default class CloudBudgetEvaluator {
   /*
    * Every enabled budget of every project: the hourly worker. The people a
    * stopped run left untold of a threshold are told first.
+   *
+   * A budget at a time, from the one after the budget the job's last run
+   * started last, until the run's deadline passes (JobRotation): the next
+   * run starts with the budgets this one did not reach (#12154). A budget
+   * that nothing it is checked against changed for since its check earlier
+   * today is left as that check left it (isLeftAsChecked, #12271). How
+   * many budgets were started, checked or left.
    */
   @CaptureSpan()
-  public static async evaluateAll(): Promise<number> {
+  public static async evaluateAll(
+    jobRun?: JobRun | undefined,
+  ): Promise<number> {
     const run: EvaluationRun = {
       projectNames: new Map(),
       projectBases: new Map(),
@@ -1040,12 +1099,243 @@ export default class CloudBudgetEvaluator {
       limit: LIMIT_MAX,
       props: { isRoot: true },
     });
+    // What changed in each project with a budget the run may leave.
+    const changes: Map<string, CloudBudgetProjectChanges> | null =
+      await CloudBudgetEvaluator.readProjectChanges(
+        budgets,
+        OneUptimeDate.getCurrentDate(),
+      );
+    let left: number = 0;
 
-    for (const budget of budgets) {
-      await CloudBudgetEvaluator.evaluate(budget, run);
+    // evaluate never throws: one budget's trouble is its own.
+    const rotation: JobRotationResult = await JobRotation.forEach({
+      jobName: jobRun?.jobName || "CloudBudgetEvaluator",
+      keepPlace: Boolean(jobRun),
+      deadline: jobRun?.deadline,
+      items: budgets,
+      getKey: (budget: CloudBudget): string | undefined => {
+        return budget.id?.toString();
+      },
+      work: async (budget: CloudBudget): Promise<void> => {
+        const projectChanges: CloudBudgetProjectChanges | undefined =
+          budget.projectId
+            ? changes?.get(budget.projectId.toString().toLowerCase())
+            : undefined;
+
+        if (
+          projectChanges &&
+          CloudBudgetEvaluator.isLeftAsChecked({
+            budget,
+            now: OneUptimeDate.getCurrentDate(),
+            changes: projectChanges,
+          })
+        ) {
+          left++;
+          return;
+        }
+
+        await CloudBudgetEvaluator.evaluate(budget, run);
+      },
+    });
+
+    if (left > 0) {
+      logger.debug(
+        `Cloud budgets: ${left} left as their last check left them, since nothing they are checked against changed.`,
+      );
     }
 
-    return budgets.length;
+    return rotation.started;
+  }
+
+  /*
+   * Whether a budget is one the hourly run may leave as its last check left
+   * it, by its own columns alone (#12271):
+   *
+   *   - checked from the costs of every account or one account. Not a
+   *     monthly budget read from its accounts' summaries, which reads no
+   *     costs; not a cost group's budget, whose spend is its rules', line
+   *     items' and shared groups'; not a filter's, which reads the labels
+   *     and owner teams discovery writes. None of those say when they
+   *     changed;
+   *   - checked earlier the same UTC day: a new day is a new window, a new
+   *     pace and new unusual days. Not "later" than now either, by a server
+   *     whose clock is ahead;
+   *   - not changed by a person, an API key, a workflow or an MCP client
+   *     since CLOUD_BUDGET_CHANGE_SETTLE_MS before that check.
+   */
+  public static mayBeLeftAsChecked(budget: CloudBudget, now: Date): boolean {
+    if (CloudBudgetEvaluator.isSummaryBudget(budget)) {
+      return false;
+    }
+
+    const scope: CloudBudgetScope = readCloudBudgetScope({
+      scope: budget.scope,
+      cloudAccountId: budget.cloudAccountId,
+    });
+
+    if (
+      scope !== CloudBudgetScope.AllAccounts &&
+      scope !== CloudBudgetScope.Account
+    ) {
+      return false;
+    }
+
+    const checkedAt: number | null = toTime(budget.lastCheckedAt);
+
+    if (
+      checkedAt === null ||
+      checkedAt > now.getTime() ||
+      startOfUtcDay(new Date(checkedAt)).getTime() !==
+        startOfUtcDay(now).getTime()
+    ) {
+      return false;
+    }
+
+    const modifiedAt: number | null = toTime(budget.lastModifiedAt);
+
+    return (
+      modifiedAt === null ||
+      modifiedAt <= checkedAt - CLOUD_BUDGET_CHANGE_SETTLE_MS
+    );
+  }
+
+  /*
+   * Whether the hourly run leaves a budget as its last check left it
+   * (#12271): one it may leave by its own columns (mayBeLeftAsChecked),
+   * whose project's costs were not read since that check, and whose basis
+   * cannot have changed since.
+   *
+   * A read of the costs is stamped as it begins and its rows land after
+   * it, so a read that began up to CLOUD_COST_READ_SETTLE_MS before the
+   * check may hold rows the check missed: the budget is checked again.
+   *
+   * The basis is the budget's own, or else its project's cost settings',
+   * written CLOUD_BUDGET_CHANGE_SETTLE_MS before the check or earlier. A
+   * project with no cost settings may have just had them deleted, so a
+   * budget on its project's basis there is checked.
+   *
+   * Checked again, such a budget would read the same costs for the same
+   * scope, window and basis, so it would come to the same figures. Its
+   * alert state already holds every threshold, warning and unusual day
+   * those figures alert, so it would raise nothing and write what it holds.
+   */
+  public static isLeftAsChecked(data: {
+    budget: CloudBudget;
+    now: Date;
+    changes: CloudBudgetProjectChanges;
+  }): boolean {
+    if (!CloudBudgetEvaluator.mayBeLeftAsChecked(data.budget, data.now)) {
+      return false;
+    }
+
+    const checkedAt: number = toTime(data.budget.lastCheckedAt)!;
+    const costsReadAt: number | null = toTime(data.changes.costsReadAt);
+
+    if (
+      costsReadAt !== null &&
+      costsReadAt > checkedAt - CLOUD_COST_READ_SETTLE_MS
+    ) {
+      return false;
+    }
+
+    if (isCloudCostBasis(data.budget.costBasis)) {
+      return true;
+    }
+
+    const settingsWrittenAt: number | null = toTime(
+      data.changes.costSettingsWrittenAt,
+    );
+
+    return (
+      settingsWrittenAt !== null &&
+      settingsWrittenAt <= checkedAt - CLOUD_BUDGET_CHANGE_SETTLE_MS
+    );
+  }
+
+  /*
+   * What changed in each project with a budget the hourly run may leave
+   * (#12271): when its costs were last read, and when its cost settings
+   * were last written. One read of each covers every such project, and
+   * each gets an entry. Null when there is no such budget, or when either
+   * could not be read: every budget is then checked, as before.
+   */
+  public static async readProjectChanges(
+    budgets: ReadonlyArray<CloudBudget>,
+    now: Date,
+  ): Promise<Map<string, CloudBudgetProjectChanges> | null> {
+    const projectIds: Map<string, ObjectID> = new Map();
+
+    for (const budget of budgets) {
+      if (
+        budget.projectId &&
+        CloudBudgetEvaluator.mayBeLeftAsChecked(budget, now)
+      ) {
+        projectIds.set(
+          budget.projectId.toString().toLowerCase(),
+          budget.projectId,
+        );
+      }
+    }
+
+    if (projectIds.size === 0) {
+      return null;
+    }
+
+    try {
+      const ids: Array<ObjectID> = Array.from(projectIds.values());
+      const [costsReadAt, settings]: [
+        Map<string, Date>,
+        Array<CloudCostSetting>,
+      ] = await Promise.all([
+        CloudCostViewSync.readCostsReadAt(ids),
+        CloudCostSettingService.findBy({
+          query: { projectId: new Includes(ids) },
+          select: {
+            projectId: true,
+            createdAt: true,
+            updatedAt: true,
+            lastModifiedAt: true,
+          },
+          skip: 0,
+          limit: LIMIT_MAX,
+          props: { isRoot: true },
+        }),
+      ]);
+      const changes: Map<string, CloudBudgetProjectChanges> = new Map();
+
+      for (const key of projectIds.keys()) {
+        changes.set(key, { costsReadAt: costsReadAt.get(key) });
+      }
+
+      for (const setting of settings) {
+        const entry: CloudBudgetProjectChanges | undefined = setting.projectId
+          ? changes.get(setting.projectId.toString().toLowerCase())
+          : undefined;
+        const times: Array<number> = [
+          setting.createdAt,
+          setting.updatedAt,
+          setting.lastModifiedAt,
+          entry?.costSettingsWrittenAt,
+        ]
+          .map(toTime)
+          .filter((time: number | null): time is number => {
+            return time !== null;
+          });
+
+        if (entry && times.length > 0) {
+          entry.costSettingsWrittenAt = new Date(Math.max(...times));
+        }
+      }
+
+      return changes;
+    } catch (error) {
+      logger.error(
+        `What changed since the cloud budgets were last checked could not be read, so every budget is checked: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+      return null;
+    }
   }
 
   /*
@@ -1101,6 +1391,8 @@ export default class CloudBudgetEvaluator {
     projectedThisMonth: true;
     spentThisPeriod: true;
     projectedThisPeriod: true;
+    lastCheckedAt: true;
+    lastModifiedAt: true;
     onCallDutyPolicies: { _id: true };
     notifyUsers: { _id: true };
     notifyTeams: { _id: true };
@@ -1132,6 +1424,9 @@ export default class CloudBudgetEvaluator {
     projectedThisMonth: true,
     spentThisPeriod: true,
     projectedThisPeriod: true,
+    // When it was checked, and changed: what the hourly run leaves it by.
+    lastCheckedAt: true,
+    lastModifiedAt: true,
     onCallDutyPolicies: { _id: true },
     notifyUsers: { _id: true },
     notifyTeams: { _id: true },

@@ -99,10 +99,16 @@ const COUNTERS_NOT_KEYED_ON_A_CLIENT: Record<string, string> = {
     "on-call test pages sent per project and hour",
   "packages/Common/Server/Utils/Workspace/WorkspaceCreatedMessageLine.ts":
     "the tickets of a new record's line, where its workspace messages wait for its Created message, per record (#11198): a place in a queue, never who sent anything",
+  "packages/Common/Server/Utils/RecordCreatedFollowUp/RecordCreatedFollowUp.ts":
+    "the follow-up jobs a project queued for its new incidents and alerts, kept ten minutes after its last, so each job waits in its project's place (#12323): what a project created, never who sent anything",
   "packages/App/FeatureSet/Workflow/Services/QueueWorkflow.ts":
     "rolling 30-day workflow run count per project for plan quota caching",
   "packages/Common/Server/Services/RunnerJobService.ts":
     "pending job sequence counter per runner or project scope for idle-poll wakeup hints",
+  "packages/Common/Server/Utils/AI/AiDailyUsageCounter.ts":
+    "a project's AI tokens and billed cents per UTC day, and its incident and alert lanes' tokens, for its daily AI limits (#12384): what its AI used, never who asked",
+  "packages/Common/Server/Services/PayAsYouGoBillingService.ts":
+    "the generation of a project's shared answer to whether it may incur usage charges, moved on when its payment setup changes: a project's, never a client's",
   "packages/Common/Server/Utils/Telemetry/ProbeReadAgentData.ts":
     "datapoints left out per probe-read resource and day when reporting partial reads",
   "packages/Common/Server/Utils/TelemetryUsage/TelemetryUsageIngestTracker.ts":

@@ -141,6 +141,14 @@ import NotificationRuleWorkspaceChannel from "../../Types/Workspace/Notification
  */
 @Index(["projectId", "createdAt"])
 /*
+ * Every project's alerts by age, oldest first: how the Workers job
+ * Monitor:TrimAgedStoredChecks finds the alerts whose check has been kept in
+ * full long enough (AgedStoredChecks, #12203), from where its last run
+ * stopped, without reading the whole table. The index above serves one
+ * project's alerts only.
+ */
+@Index(["createdAt"])
+/*
  * The alerts an investigation rule makes OneUptime AI wait on: a handful at
  * any moment, so the index holds only them, and the rule-wait job's "wait
  * ended" read (aiInvestigationWaitUntil <= now) implies its predicate.
@@ -2264,6 +2272,30 @@ export default class Alert extends BaseModel {
   })
   @Column({ type: ColumnType.Date, nullable: true })
   public createdNotificationHeldAt?: Date = undefined;
+
+  /*
+   * When the alert's create started its on-call policies (#12323): set
+   * once, by the step that pages them, in the write that claims them, before
+   * any of them runs. A later run of its create's steps - the follow-up job
+   * taking over from a server that stopped part-way (RecordCreatedFollowUp)
+   * - finds it set, and pages only the policies no execution log for the
+   * alert names yet: none runs twice for it. Null until then, for alerts
+   * with no on-call policy to run, and for every alert from before it.
+   * Written by that step and nobody else - computed: no caller's create is
+   * refused for it.
+   */
+  @ColumnAccessControl({ create: [], read: [], update: [] })
+  @TableColumn({
+    required: false,
+    computed: true,
+    hideColumnInDocumentation: true,
+    type: TableColumnType.Date,
+    title: "On-Call Policies Started At",
+    description:
+      "Internal: when the alert's create started its on-call policies, so that no later run of its create's steps runs one of them again.",
+  })
+  @Column({ type: ColumnType.Date, nullable: true })
+  public onCallPoliciesStartedAt?: Date = undefined;
 
   @ColumnAccessControl({
     create: [

@@ -1,9 +1,9 @@
 # Kubernetes 비용 옵저버빌리티
 
-모든 Kubernetes 워크로드의 비용(네임스페이스, 워크로드, Pod별 지출, 유휴 용량, 각 request 중 실제로 사용되는 양)을 [Kubernetes 에이전트](/docs/telemetry/kubernetes-agent)가 이미 수집하는 메트릭, 로그, 트레이스 옆에서 확인하세요. 기본적으로 켜져 있으며 클라우드 자격 증명이 필요 없습니다. 클러스터의 개요는 클러스터에 드는 비용을 알려 주고, **비용** 페이지는 줄여야 할 request를 알려 주며, 비용 메트릭은 다른 메트릭처럼 차트로 그리고 경고를 설정할 수 있습니다.
+모든 Kubernetes 워크로드의 비용(네임스페이스, 워크로드, Pod별 지출, 유휴 용량, 각 request 중 실제로 사용되는 양)을 [Kubernetes 에이전트](/docs/telemetry/kubernetes-agent)가 이미 수집하는 메트릭, 로그, 트레이스 옆에서 확인하세요. `helm upgrade` 한 번으로 켜지며 클라우드 자격 증명이 필요 없습니다. 클러스터의 개요는 클러스터에 드는 비용을 알려 주고, **비용** 페이지는 줄여야 할 request를 알려 주며, 비용 메트릭은 다른 메트릭처럼 차트로 그리고 경고를 설정할 수 있습니다.
 
 :::cards
-- [켜기](#비용-옵저버빌리티-켜기): 기본적으로 켜져 있으며, 그렇지 않은 곳에서는 `helm upgrade` 한 번.
+- [켜기](#비용-옵저버빌리티-켜기): 기본적으로 꺼져 있으며, `helm upgrade` 한 번으로 켜집니다.
 - [비용에 대한 경고](#비용에-대한-경고): 클러스터, 네임스페이스, 워크로드별 비용을 메트릭으로.
 - [자체 엔진](#이미-kubecost나-opencost를-실행하고-있나요): 이미 실행 중인 Kubecost나 OpenCost를 찾아서 읽습니다.
 - [적정 크기 조정](#적정-크기-조정): request 권장값과 그 산출 방식.
@@ -12,7 +12,7 @@
 
 ## 작동 방식
 
-비용 모니터링이 기본값대로 켜져 있으면(`cost.enabled: auto`) 차트는 에이전트 옆에서 네 가지를 실행합니다:
+비용 모니터링이 켜져 있으면(`cost.enabled: true` 또는 `auto`) 차트는 에이전트 옆에서 네 가지를 실행합니다:
 
 ```mermaid title="비용 수치의 출처"
 flowchart TB
@@ -32,11 +32,11 @@ flowchart TB
 
 OpenCost는 자격 증명 없이 클라우드 제공업체의 공개 정가(AWS, Google Cloud, Azure)로 노드의 가격을 매깁니다. 그 밖의 환경에서는 OpenCost의 기본 요율을 사용하며, 직접 설정한 [요금표](#온프레미스-및-베어메탈-가격-책정)가 이를 대체합니다.
 
-세 Pod가 요청하는 리소스는 모두 합쳐 CPU 약 150m, 메모리 약 450Mi입니다. `gke-autopilot`과 `eks-fargate` 프리셋에서는 비용 모니터링이 기본적으로 꺼져 있습니다. 이 플랫폼들은 모든 Pod에 그 request만큼 요금을 매기므로 비용 Pod가 자신이 측정하는 청구액을 늘리게 되고, OpenCost는 노드의 가격을 매기는데 두 플랫폼 모두 그런 방식으로 요금을 매기지 않기 때문입니다.
+세 Pod가 요청하는 리소스는 모두 합쳐 CPU 약 150m, 메모리 약 450Mi입니다. `gke-autopilot`과 `eks-fargate` 프리셋에서는 `cost.enabled: auto`와 `profile=full`이 비용 모니터링을 꺼 둡니다. 이 플랫폼들은 모든 Pod에 그 request만큼 요금을 매기므로 비용 Pod가 자신이 측정하는 청구액을 늘리게 되고, OpenCost는 노드의 가격을 매기는데 두 플랫폼 모두 그런 방식으로 요금을 매기지 않기 때문입니다.
 
 ## 비용 옵저버빌리티 켜기
 
-새로 설치할 때는 아무것도 할 필요가 없습니다. 비용 모니터링은 기본적으로 켜져 있습니다. 기본으로 켜지기 전에 설치한 에이전트를 업그레이드하거나, `gke-autopilot` 또는 `eks-fargate` 프리셋에서 켜려면 다음과 같이 하세요:
+비용 모니터링은 기본적으로 꺼져 있습니다. 어떤 프리셋에서든 업그레이드 한 번으로 켜세요:
 
 :::steps
 ### 에이전트 업그레이드
@@ -112,7 +112,7 @@ cost:
 
 ```yaml title="values.yaml"
 cost:
-  enabled: auto           # on, except with the gke-autopilot and eks-fargate presets
+  enabled: true           # default false; auto: on, except with the gke-autopilot and eks-fargate presets
   agent:
     windowSeconds: 3600   # allocation window length (hourly = native)
     includeIdle: true     # ship the engine's __idle__ allocation
@@ -183,7 +183,7 @@ Kubernetes 모니터에는 이 메트릭을 위한 템플릿이 세 개 있습�
 ## 문제 해결
 
 :::details Costs 페이지가 비어 있음
-`gke-autopilot`과 `eks-fargate` 프리셋에서는 비용 모니터링이 기본적으로 꺼져 있습니다. `--set cost.enabled=true`로 켜세요. 그 밖의 경우에는 비용 폴러의 로그를 확인하세요: `kubectl logs -n oneuptime-agent deploy/kubernetes-agent-cost`. (릴리스 이름에 `kubernetes-agent`가 없으면 Deployment 이름은 `<release>-kubernetes-agent-cost`입니다. `kubectl get deploy -n oneuptime-agent`로 나열할 수 있습니다.) `HTTP 401`은 OneUptime이 수집 키를 거부했다는 뜻입니다. `did not answer any known allocation path`는 엔진이 아직 준비되지 않았거나(번들 OpenCost는 첫 몇 시간의 가격을 매기는 데 몇 분이 걸립니다) `cost.engine.url`이 잘못되었다는 뜻입니다.
+비용 모니터링은 기본적으로 꺼져 있습니다. `--set cost.enabled=true`로 켜세요(`gke-autopilot`과 `eks-fargate` 프리셋에서는 `auto`와 `profile=full`이 꺼 둡니다). 그 밖의 경우에는 비용 폴러의 로그를 확인하세요: `kubectl logs -n oneuptime-agent deploy/kubernetes-agent-cost`. (릴리스 이름에 `kubernetes-agent`가 없으면 Deployment 이름은 `<release>-kubernetes-agent-cost`입니다. `kubectl get deploy -n oneuptime-agent`로 나열할 수 있습니다.) `HTTP 401`은 OneUptime이 수집 키를 거부했다는 뜻입니다. `did not answer any known allocation path`는 엔진이 아직 준비되지 않았거나(번들 OpenCost는 첫 몇 시간의 가격을 매기는 데 몇 분이 걸립니다) `cost.engine.url`이 잘못되었다는 뜻입니다.
 :::
 
 :::details 번들 OpenCost가 준비되지 않음

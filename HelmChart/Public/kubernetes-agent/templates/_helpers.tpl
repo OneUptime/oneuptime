@@ -1529,6 +1529,19 @@ false
 {{- end -}}
 
 {{/*
+How often the node collector's file log receivers (pod logs and the audit log)
+look for new lines: logs.pollInterval, 1s by default (#12455). Each look opens
+and fingerprints every file the receiver matches, and the collector's own
+default is 200ms: on a node with ~100 pods, 1,250-2,000 files opened a second.
+The default is also 1s for a release whose values predate logs.pollInterval
+(helm upgrade --reuse-values).
+Usage: poll_interval: {{ include "kubernetes-agent.logPollInterval" . }}
+*/}}
+{{- define "kubernetes-agent.logPollInterval" -}}
+{{- (.Values.logs).pollInterval | default "1s" -}}
+{{- end -}}
+
+{{/*
 logs.extraOperators (issue #11225): collector operators of your own, for a
 log format the agent does not read, which run in the DaemonSet collector's pod
 log receiver after a line is put back together and its pod and stream are
@@ -2231,7 +2244,7 @@ true
 false
 {{- end -}}
 {{- else -}}
-{{- fail (printf "cost.enabled is %q. Set it to true, false or auto (the default: on, except on the gke-autopilot and eks-fargate presets)." (toString $enabled)) -}}
+{{- fail (printf "cost.enabled is %q. Set it to true, false (the default) or auto (on, except on the gke-autopilot and eks-fargate presets)." (toString $enabled)) -}}
 {{- end -}}
 {{- end -}}
 

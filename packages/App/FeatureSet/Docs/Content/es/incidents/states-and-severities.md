@@ -248,7 +248,7 @@ La página **Cronología de estados** del menú lateral del incidente es el regi
 Cada cambio tiene dos acciones:
 
 - **Ver causa** — abre un diálogo **Causa raíz** que muestra el Markdown registrado con ese cambio de estado.
-- **Ver registros** — abre un diálogo que explica por qué cambió el estado, con un visor **Registro de estados del incidente**.
+- **Ver registros** — abre un diálogo que explica por qué cambió el estado, con un visor **Registro de estados del incidente**. Cuando el cambio tiene más de 90 días, el visor muestra solo el resumen de la comprobación que hay detrás, salvo que un servidor autoalojado conserve las comprobaciones completas más tiempo: consulte [Retención de datos](/docs/telemetry/data-retention).
 
 **Cronología** y **Tabla**, en la cabecera de la tarjeta, cambian entre la cronología y la tabla que era antes la página: una fila por cambio con **Comienza en**, **Termina en** y **Duración**, filtros, vistas guardadas y acciones masivas. Tu elección se guarda en tu navegador, para todas las cronologías de estado. Las alertas, los episodios y los eventos de mantenimiento dibujan sus cronologías de estados de la misma forma. La **Cronología de estados** de un monitor y de un sitio de red se abre en cambio en el último mes, elegido como cualquier otro intervalo de tiempo, con el periodo anterior y el siguiente a un clic.
 

@@ -608,7 +608,8 @@ const cases: Array<LabelEngineCase> = [
     patternField: "episodeTitlePattern",
     labelMatchField: "episodeLabels",
     matchesHandedResource: true,
-    syncsInMemoryLabels: false,
+    // Its on-call rules are matched on the same episode next (#12124).
+    syncsInMemoryLabels: true,
     severity: {
       ruleField: "alertSeverities",
       resourceField: "alertSeverityId",
@@ -653,7 +654,8 @@ const cases: Array<LabelEngineCase> = [
     patternField: "episodeTitlePattern",
     labelMatchField: "episodeLabels",
     matchesHandedResource: true,
-    syncsInMemoryLabels: false,
+    // Its on-call rules are matched on the same episode next (#12124).
+    syncsInMemoryLabels: true,
     severity: {
       ruleField: "incidentSeverities",
       resourceField: "incidentSeverityId",
@@ -941,6 +943,39 @@ describe("label rule engines (group B) - applying a rule to existing resources",
         LABEL_A_ID.toString(),
         LABEL_B_ID.toString(),
       ]);
+    });
+
+    /*
+     * What the next engine of the create hook matches on: an engine that
+     * keeps the object it was handed in step leaves the labels it has now
+     * on it - an episode's on-call rules, matched on that episode next,
+     * see the labels its label rules added (#12124).
+     */
+    it("leaves the resource's labels as they are now on the object it was handed", async () => {
+      arrange(c, { existingLabels: [EXISTING_LABEL_ID] });
+      const resource: BaseModel = handedResource(c, {
+        labels: [EXISTING_LABEL_ID],
+      });
+
+      const result: RuleApplicationResult = await run(
+        c,
+        [fakeRule(c, { pattern: MATCHING_PATTERN, labelsToAdd: [LABEL_A_ID] })],
+        resource,
+      );
+
+      expect(result).toEqual(RuleApplicationResultUtil.updated(1));
+
+      const labels: Array<string> = labelIdsOf(
+        (resource as unknown as { labels?: unknown }).labels,
+      ).sort();
+
+      if (c.syncsInMemoryLabels) {
+        expect(labels).toEqual(
+          [EXISTING_LABEL_ID.toString(), LABEL_A_ID.toString()].sort(),
+        );
+      } else {
+        expect(labels).not.toContain(LABEL_A_ID.toString());
+      }
     });
 
     it("adds only the labels the resource is missing", async () => {

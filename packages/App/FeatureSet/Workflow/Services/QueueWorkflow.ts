@@ -47,6 +47,9 @@ import {
   redactSecretsFromString,
 } from "../Utils/SecretRedaction";
 import { buildWorkflowRunJobData } from "../Utils/WorkflowRunJob";
+import WorkflowRunArguments, {
+  RunArgumentsForJob,
+} from "../Utils/WorkflowRunArguments";
 
 /*
  * What a project's plan says about one more workflow run now: `refusal` is
@@ -415,12 +418,15 @@ export default class QueueWorkflow {
 
     // Add Workflow Run Log.
     let workflowLog: WorkflowLog | null = null;
+    // What the run's log row kept of its values, so it can be run again.
+    let keptOnRunLog: string | undefined = undefined;
     if (!scheduleAt) {
       // if the workflow is to be run immediately.
       const runLog: WorkflowLog = newRunLog([
         `Workflow ${workflowId.toString()} Scheduled.`,
       ]);
       runLog.workflowStatus = WorkflowStatus.Scheduled;
+      keptOnRunLog = runLog.triggerValues;
 
       workflowLog = await WorkflowLogService.create({
         data: runLog,
@@ -436,33 +442,64 @@ export default class QueueWorkflow {
       }
     }
 
-    const job: any = await Queue.addJob(
-      QueueName.Workflow,
-      workflowLog
-        ? (workflowLog._id?.toString() as string)
-        : (workflow._id?.toString() as string),
-      workflowLog
-        ? (workflowLog._id?.toString() as string)
-        : (workflow._id?.toString() as string),
-      buildWorkflowRunJobData({
-        workflowId: workflowId,
-        workflowLogId: workflowLog?._id?.toString() || null,
-        returnValues: executeWorkflow.returnValues,
-        callChain: executeWorkflow.callChain,
-        runOnlyComponentId: executeWorkflow.runOnlyComponentId,
-        isTestRun: isTestRun,
-        testRunStartedBy: testRunStartedBy,
-        isDryRun: executeWorkflow.isDryRun,
-        pinnedStepOutputs: executeWorkflow.pinnedStepOutputs,
-        failOnUnresolvedReferences: executeWorkflow.failOnUnresolvedReferences,
-      }),
-      {
-        scheduleAt: resolvedScheduleAt,
-        repeatableKey: workflow.repeatableJobKey || undefined,
-        // One-off runs use a freshly minted WorkflowLog UUID as jobId, so a pre-add getJob existence lookup is redundant.
-        ...(resolvedScheduleAt ? {} : { skipExistenceCheck: true }),
-      },
-    );
+    /*
+     * A run's job carries its values up to 256 KB; above that it says where
+     * they are (Utils/WorkflowRunArguments, #12155). A schedule's job is
+     * the same at every firing, has no run log yet, and carries what it
+     * always carried.
+     */
+    const runLogId: ObjectID | null = workflowLog?._id
+      ? new ObjectID(workflowLog._id.toString())
+      : null;
+
+    const runArguments: RunArgumentsForJob = runLogId
+      ? await WorkflowRunArguments.keepForJob({
+          workflowLogId: runLogId,
+          returnValues: executeWorkflow.returnValues,
+          keptOnRunLog: keptOnRunLog,
+        })
+      : { returnValues: executeWorkflow.returnValues };
+
+    let job: any;
+
+    try {
+      job = await Queue.addJob(
+        QueueName.Workflow,
+        workflowLog
+          ? (workflowLog._id?.toString() as string)
+          : (workflow._id?.toString() as string),
+        workflowLog
+          ? (workflowLog._id?.toString() as string)
+          : (workflow._id?.toString() as string),
+        buildWorkflowRunJobData({
+          workflowId: workflowId,
+          workflowLogId: workflowLog?._id?.toString() || null,
+          returnValues: runArguments.returnValues,
+          argumentsKeptOn: runArguments.keptOn,
+          callChain: executeWorkflow.callChain,
+          runOnlyComponentId: executeWorkflow.runOnlyComponentId,
+          isTestRun: isTestRun,
+          testRunStartedBy: testRunStartedBy,
+          isDryRun: executeWorkflow.isDryRun,
+          pinnedStepOutputs: executeWorkflow.pinnedStepOutputs,
+          failOnUnresolvedReferences:
+            executeWorkflow.failOnUnresolvedReferences,
+        }),
+        {
+          scheduleAt: resolvedScheduleAt,
+          repeatableKey: workflow.repeatableJobKey || undefined,
+          // One-off runs use a freshly minted WorkflowLog UUID as jobId, so a pre-add getJob existence lookup is redundant.
+          ...(resolvedScheduleAt ? {} : { skipExistenceCheck: true }),
+        },
+      );
+    } catch (err) {
+      // No run will read the values kept for it.
+      await WorkflowRunArguments.forget({
+        workflowLogId: runLogId,
+        argumentsKeptOn: runArguments.keptOn,
+      });
+      throw err;
+    }
 
     // update workflow with repeatable key.
 

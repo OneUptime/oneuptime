@@ -159,6 +159,8 @@ const READING: SecurityUserErasureRequest = request({
   status: SecurityUserErasureRequestStatus.InProgress,
   progress: toStoredErasureProgress({
     toldAt: "2026-11-27T09:58:00.000Z",
+    checkedAt: null,
+    check: null,
     namedEvents: 3,
     cleanSince: null,
     unnamedFindings: 0,
@@ -279,6 +281,8 @@ describe("POST /security-user-erasure-request/progress", () => {
       status: SecurityUserErasureRequestStatus.InProgress,
       progress: toStoredErasureProgress({
         toldAt: "2026-11-27T09:58:00.000Z",
+        checkedAt: CLEAN_SINCE.toISOString(),
+        check: null,
         namedEvents: 3,
         cleanSince: CLEAN_SINCE.toISOString(),
         unnamedFindings: 4,

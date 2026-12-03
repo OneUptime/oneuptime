@@ -312,6 +312,7 @@ router.post(
             body: { resourceMetrics: payload.resourceMetrics },
             headers: {},
             productType: ProductType.Metrics,
+            bodyIsPlainJson: true,
           } as unknown as TelemetryRequest);
 
           queuedResourceCount = payload.resourceCount;
@@ -340,6 +341,7 @@ router.post(
                 body: { resourceLogs: data.resourceLogs },
                 headers: {},
                 productType: ProductType.Logs,
+                bodyIsPlainJson: true,
               } as unknown as TelemetryRequest);
             },
             queueMetrics: async (data: {
@@ -351,6 +353,7 @@ router.post(
                 body: { resourceMetrics: data.resourceMetrics },
                 headers: {},
                 productType: ProductType.Metrics,
+                bodyIsPlainJson: true,
               } as unknown as TelemetryRequest);
             },
           },
@@ -400,6 +403,7 @@ router.post(
             body: { resourceMetrics: staleMarkers.resourceMetrics },
             headers: {},
             productType: ProductType.Metrics,
+            bodyIsPlainJson: true,
           } as unknown as TelemetryRequest);
 
           queuedResourceCount = staleMarkers.resourceCount;

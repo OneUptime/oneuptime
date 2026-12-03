@@ -1,4 +1,4 @@
-import DatabaseService from "./DatabaseService";
+import DatabaseService, { ServerLogRetentionOfTable } from "./DatabaseService";
 import Model from "../../Models/DatabaseModels/LlmLog";
 import { IsBillingEnabled } from "../EnvironmentConfig";
 import { LogRetentionKind } from "../../Types/Retention/LogRetention";
@@ -105,6 +105,9 @@ export interface TokensUsedQuery {
 export const LLM_LOG_CLOUD_RETENTION_IN_DAYS: number = 30;
 
 export class Service extends DatabaseService<Model> {
+  // countBy rewrites the query as onBeforeFind does: list and count run at once.
+  public override supportsParallelListCount: boolean = true;
+
   public constructor() {
     super(Model);
     if (IsBillingEnabled) {
@@ -113,12 +116,14 @@ export class Service extends DatabaseService<Model> {
         LLM_LOG_CLOUD_RETENTION_IN_DAYS,
       );
     }
+  }
 
-    // A self-hosted server keeps them as long as its admin sets for run logs (#12202).
-    this.hardDeleteItemsOlderThanServerLogRetention(
-      LogRetentionKind.RunLogs,
-      "createdAt",
-    );
+  // A self-hosted server keeps them as long as its admin sets for run logs (#12202).
+  public override get serverLogRetention(): ServerLogRetentionOfTable {
+    return {
+      kind: LogRetentionKind.RunLogs,
+      columnName: "createdAt",
+    };
   }
 
   /*

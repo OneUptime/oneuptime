@@ -139,6 +139,7 @@ import {
   ResourceCommandPolicyResult,
 } from "Common/Utils/AiRemediation/Resource/ResourceCommandPolicyCore";
 import { MORE_FIELDS_SECTION_TITLE } from "Common/UI/Components/Forms/Utils/AdvancedFormSection";
+import { toLatinDigits } from "./DocsTranslationChecks";
 import { describe, expect, it } from "@jest/globals";
 import fs from "fs";
 import path from "path";
@@ -3607,6 +3608,63 @@ describe("Infrastructure AI Agents docs", (): void => {
       ).toContain(
         `--user-assigned ${variables(CloudProvider.Azure, "azure")[RESOURCE_AI_AZURE_WRITE_IDENTITY_ENV]}`,
       );
+    });
+
+    /*
+     * #12448: the agent waits for its work, up to 25 seconds a request,
+     * where it asked every 3 seconds. Every language says so on the English
+     * page's lines: the diagram no longer draws a poll every 3 seconds, and
+     * the paragraph gives the wait, and the 3 seconds only behind a proxy
+     * that closes requests sooner.
+     */
+    it("says in every language that the agent waits for its work up to 25 seconds, on the English lines", (): void => {
+      const englishLines: Array<string> = page.split("\n");
+      const diagram: number = englishLines.findIndex(
+        (line: string): boolean => {
+          return line.includes(
+            'G["The agent, waiting<br/>for work, takes it"]',
+          );
+        },
+      );
+      const paragraph: number = englishLines.findIndex(
+        (line: string): boolean => {
+          return line.includes(
+            "asks for work and waits for it (OneUptime holds each request up to 25 seconds",
+          );
+        },
+      );
+      const languages: Array<string> = fs
+        .readdirSync(CONTENT_DIR)
+        .filter((language: string): boolean => {
+          return fs.existsSync(pageFile(PAGE, language));
+        });
+
+      expect(diagram).toBeGreaterThan(-1);
+      expect(paragraph).toBeGreaterThan(-1);
+      expect(languages).toHaveLength(17);
+
+      const anyNumber: RegExp = /\d/;
+      const waitOf25Seconds: RegExp = /(^|\D)25(\D|$)/;
+      const pollOf3Seconds: RegExp = /(^|\D)3(\D|$)/;
+
+      for (const language of languages) {
+        const lines: Array<string> = readPage(PAGE, language).split("\n");
+        const label: string = toLatinDigits(lines[diagram] || "");
+        const said: string = toLatinDigits(lines[paragraph] || "");
+
+        // The same node of the same diagram, with no poll in it.
+        expect({
+          language,
+          node: label.startsWith('    Q --> G["'),
+          poll: anyNumber.test(label),
+        }).toEqual({ language, node: true, poll: false });
+        // The wait, and the poll a proxy can still bring back.
+        expect({
+          language,
+          wait: waitOf25Seconds.test(said),
+          poll: pollOf3Seconds.test(said),
+        }).toEqual({ language, wait: true, poll: true });
+      }
     });
 
     it("lists what running the agent somewhere else needs on the English lines in every language, a cloud a line, each with its names", (): void => {

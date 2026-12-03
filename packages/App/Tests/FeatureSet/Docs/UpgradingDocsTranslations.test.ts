@@ -483,6 +483,7 @@ const PROSE_LEADS: Array<string> = [
   "The background check of Incoming Request monitors reads only the request as it came.",
   // Other changes in 18.
   "A self-hosted server deletes notification logs after 30 days and run logs after 90 days, unless its admin keeps them longer.",
+  "Incidents, alerts and monitor status changes keep the whole check behind them for 90 days, then its summary, unless a self-hosted server's admin keeps it longer.",
   "A synthetic monitor's browser reaches a private address only on a probe that allows it, and never loopback, link-local or cloud metadata addresses.",
   "Creating a runbook with steps that run takes the permission to change a runbook's steps.",
   "OpenID Connect sign-in refuses an email address the identity provider says it has not verified.",

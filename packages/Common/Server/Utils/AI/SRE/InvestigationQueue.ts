@@ -873,6 +873,7 @@ export default class AIInvestigationQueue {
        */
       if (expiredCount > 0) {
         await this.handOffSettledInvestigationToRemediation({
+          id: expired.id || undefined,
           runType: expired.runType,
           projectId: expired.projectId,
           triggeredByIncidentId: expired.triggeredByIncidentId,
@@ -1456,6 +1457,7 @@ export default class AIInvestigationQueue {
    * rules ran when it was created, since nothing was queued then.
    */
   private static async handOffSettledInvestigationToRemediation(run: {
+    id?: ObjectID | undefined;
     runType?: AIRunType | undefined;
     projectId?: ObjectID | undefined;
     triggeredByIncidentId?: ObjectID | undefined;
@@ -1465,6 +1467,28 @@ export default class AIInvestigationQueue {
   }): Promise<void> {
     if (run.runType !== AIRunType.Investigation) {
       return;
+    }
+
+    /*
+     * The alerts an alert's investigation covers (InvestigationCoverage,
+     * #12350) waited for it, whatever its own alert did: released first,
+     * a rule's wait or not. Lazy require, as RemediationHandoff below.
+     */
+    if (run.id && run.projectId && run.triggeredByAlertId) {
+      try {
+        const investigationCoverage: typeof import("./InvestigationCoverage").default =
+          // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
+          require("./InvestigationCoverage").default;
+
+        await investigationCoverage.handOffCoveredAlerts({
+          projectId: run.projectId,
+          runId: run.id,
+        });
+      } catch (error) {
+        logger.error(
+          `AI: remediation hand-off of the alerts a settled investigation covers failed: ${error}`,
+        );
+      }
     }
 
     if (run.followUpForAlertId) {

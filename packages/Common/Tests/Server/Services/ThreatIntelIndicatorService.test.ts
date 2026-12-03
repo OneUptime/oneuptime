@@ -22,6 +22,7 @@ import ThreatIntelIndicatorService, {
 import AnalyticsDatabaseService, {
   Results,
 } from "../../../Server/Services/AnalyticsDatabaseService";
+import CacheGenerations from "../../../Server/Infrastructure/CacheGenerations";
 import GlobalCache from "../../../Server/Infrastructure/GlobalCache";
 import OneUptimeDate from "../../../Types/Date";
 import { Statement } from "../../../Server/Utils/AnalyticsDatabase/Statement";
@@ -1269,6 +1270,148 @@ describe("ThreatIntelIndicatorService.insertJsonRows and the checks' range lengt
   });
 });
 
+/*
+ * #12504: the enricher's lookups of a batch's addresses keep a project's
+ * range lengths under the generation the checks keep a feed's under. Every
+ * process reads them once each time a range is written, here or in another
+ * process, rather than once a minute however rarely a range is written.
+ */
+describe("the lookups of a batch's addresses and the project's range lengths (#12504)", () => {
+  const RANGE_INDICATOR: JSONObject = {
+    projectId: PROJECT_ID.toString(),
+    feedId: FEED_ID.toString(),
+    indicatorType: "ipv4-addr",
+    indicatorValue: "203.0.113.0/24",
+  };
+
+  const VALUE_INDICATOR: JSONObject = {
+    projectId: PROJECT_ID.toString(),
+    feedId: FEED_ID.toString(),
+    indicatorType: "domain-name",
+    indicatorValue: "evil.example",
+  };
+
+  let clockMs: number = NOW.getTime();
+
+  beforeEach(() => {
+    clockMs = NOW.getTime();
+
+    // The clock the remembered lengths, and Redis's last answer, are kept by.
+    getJestSpyOn(Date, "now").mockImplementation((() => {
+      return clockMs;
+    }) as never);
+    getJestSpyOn(
+      AnalyticsDatabaseService.prototype,
+      "insertJsonRows",
+    ).mockResolvedValue(undefined as never);
+  });
+
+  // A batch of events naming an address: its lookup needs the project's range lengths.
+  async function lookUp(): Promise<void> {
+    await ThreatIntelIndicatorService.findActiveIndicatorsByValues({
+      projectId: PROJECT_ID,
+      values: ["198.51.100.7"],
+      now: NOW,
+    });
+  }
+
+  // A check of the feed, whose window names the same address: it needs the feed's.
+  async function check(): Promise<void> {
+    await ThreatIntelIndicatorService.findIndicatorMatches({
+      projectId: PROJECT_ID,
+      feedId: FEED_ID,
+      startTime: new Date("2026-08-27T11:00:00.000Z"),
+      endTime: NOW,
+      maxGroups: 100,
+    });
+  }
+
+  // The reads of the project's range lengths: a check's name its feed.
+  function projectLengthsReads(spy: Spy): number {
+    return capturedQueryTexts(spy).filter((query: string): boolean => {
+      return isRangeLengthsRead(query) && !query.includes(" AND feedId = ");
+    }).length;
+  }
+
+  test("a process reads them once for each range written, not once a minute", async () => {
+    const spy: Spy = stubFeed({ window: [], lengths: LENGTH_ROWS });
+
+    await lookUp();
+    // Past the minute they were kept for, and past Redis's last answer.
+    clockMs += 61 * 1000;
+    await lookUp();
+    clockMs += 5 * 60 * 1000;
+    await lookUp();
+
+    expect(projectLengthsReads(spy)).toBe(1);
+
+    // A batch with no range in it changes no lengths.
+    await ThreatIntelIndicatorService.insertJsonRows([VALUE_INDICATOR]);
+    await lookUp();
+
+    expect(projectLengthsReads(spy)).toBe(1);
+
+    await ThreatIntelIndicatorService.insertJsonRows([
+      VALUE_INDICATOR,
+      RANGE_INDICATOR,
+    ]);
+    await lookUp();
+    await lookUp();
+
+    expect(projectLengthsReads(spy)).toBe(2);
+  });
+
+  test("a range written in another process is used by the next batch", async () => {
+    const spy: Spy = stubFeed({ window: [], lengths: LENGTH_ROWS });
+
+    await lookUp();
+
+    // Another process wrote a range: Redis holds the project's new generation...
+    getJestSpyOn(GlobalCache, "getString").mockResolvedValue(
+      "written-elsewhere" as never,
+    );
+    /*
+     * ...which this process asks for again once its last answer is old:
+     * within the minute the lengths were once kept for.
+     */
+    clockMs += CacheGenerations.PUBSUB_SHARED_READ_TTL_MS + 1000;
+    await lookUp();
+
+    expect(projectLengthsReads(spy)).toBe(2);
+  });
+
+  test("the lookups and the checks share one generation: a range written sets one key in Redis, and both read their lengths again", async () => {
+    const setString: Spy = getJestSpyOn(
+      GlobalCache,
+      "setString",
+    ).mockResolvedValue(undefined as never);
+    const spy: Spy = stubFeed({
+      window: windowRows(["198.51.100.7"], { addresses: ["198.51.100.7"] }),
+      lengths: LENGTH_ROWS,
+    });
+
+    await lookUp();
+    await check();
+    await lookUp();
+    await check();
+
+    // The project's, and the feed's.
+    expect(capturedQueryTexts(spy).filter(isRangeLengthsRead)).toHaveLength(2);
+
+    await ThreatIntelIndicatorService.insertJsonRows([RANGE_INDICATOR]);
+    await lookUp();
+    await check();
+
+    expect(capturedQueryTexts(spy).filter(isRangeLengthsRead)).toHaveLength(4);
+    expect(projectLengthsReads(spy)).toBe(2);
+    expect(setString).toHaveBeenCalledTimes(1);
+    expect(setString.mock.calls[0]!.slice(0, 2)).toEqual([
+      "threat-intel-range-lengths-generation",
+      PROJECT_ID.toString().toLowerCase(),
+    ]);
+  });
+});
+
 describe("ThreatIntelIndicatorService.findLatestVersionsByStixIds", () => {
   test("returns [] for an empty id list without touching the database", async () => {
     const spy: Spy = stubExecuteQuery([]);
@@ -1632,7 +1775,7 @@ describe("ThreatIntelIndicatorService and address ranges", () => {
     expect(capturedQueryTexts(spy)).toHaveLength(2);
   });
 
-  test("a project's lengths are remembered, and read again once the poller writes its indicators", async () => {
+  test("a project's lengths are remembered between lookups", async () => {
     const spy: Spy = stubQueries([[], [], [], [], []]);
 
     for (let index: number = 0; index < 2; index++) {
@@ -1645,16 +1788,6 @@ describe("ThreatIntelIndicatorService and address ranges", () => {
 
     // The values twice, the lengths once.
     expect(capturedQueryTexts(spy).filter(isRangeLengthsRead)).toHaveLength(1);
-
-    ThreatIntelIndicatorService.forgetRangePrefixLengths(PROJECT_ID);
-
-    await ThreatIntelIndicatorService.findActiveIndicatorsByValues({
-      projectId: PROJECT_ID,
-      values: ["198.51.100.7"],
-      now: NOW,
-    });
-
-    expect(capturedQueryTexts(spy).filter(isRangeLengthsRead)).toHaveLength(2);
   });
 
   test("many addresses' ranges are asked in lookups of at most a thousand", async () => {

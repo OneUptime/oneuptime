@@ -112,6 +112,12 @@ export default class RumSecurityScan {
       }
     }
 
-    return { events, recordsRead: rows.length, pageRows: 0, hasMore: false };
+    return {
+      events,
+      recordsRead: rows.length,
+      pageRows: 0,
+      hasMore: false,
+      last: null,
+    };
   }
 }

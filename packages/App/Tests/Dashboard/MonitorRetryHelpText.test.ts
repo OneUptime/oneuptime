@@ -7,6 +7,7 @@ import {
   NETWORK_RETRIES_ON_FAILURE_DESCRIPTION,
   NTP_REQUEST_TIMEOUT_DESCRIPTION,
   NTP_RETRIES_ON_FAILURE_DESCRIPTION,
+  PING_REQUEST_TIMEOUT_DESCRIPTION,
   PROBE_DEFAULT_RETRY_COUNT_LABEL,
   REQUEST_TIMEOUT_DESCRIPTION,
   REQUEST_TIMEOUT_SHORT_DESCRIPTION,
@@ -17,6 +18,7 @@ import {
   getRetriesOnFailureField,
 } from "../../FeatureSet/Dashboard/src/Utils/MonitorRetryHelpText";
 import { DEFAULT_NTP_REQUEST_TIMEOUT_IN_MS } from "Common/Types/Monitor/NtpMonitor/NtpMonitorUtil";
+import { DEFAULT_PING_REQUEST_TIMEOUT_IN_MS } from "Common/Types/Monitor/MonitorStep";
 import { DASHBOARD_LANGUAGES } from "Common/Tests/Helpers/TranslatedLanguages";
 
 /*
@@ -98,6 +100,7 @@ const TRANSLATED_TEXT: Array<string> = [
   PROBE_DEFAULT_RETRY_COUNT_LABEL,
   REQUEST_TIMEOUT_DESCRIPTION,
   NTP_REQUEST_TIMEOUT_DESCRIPTION,
+  PING_REQUEST_TIMEOUT_DESCRIPTION,
   RETRIES_ON_FAILURE_DESCRIPTION,
   REQUEST_TIMEOUT_SHORT_DESCRIPTION,
 ];
@@ -180,7 +183,7 @@ describe("one line under the field, the rule in its (i)", () => {
     },
   );
 
-  test("the timeout field says the line and keeps its rule, NTP's included, in the (i)", () => {
+  test("the timeout field says the line and keeps its rule, NTP's and Ping's included, in the (i)", () => {
     expect(getRequestTimeoutField(MonitorType.Website)).toEqual({
       description: REQUEST_TIMEOUT_SHORT_DESCRIPTION,
       tooltip: REQUEST_TIMEOUT_DESCRIPTION,
@@ -191,10 +194,20 @@ describe("one line under the field, the rule in its (i)", () => {
       tooltip: NTP_REQUEST_TIMEOUT_DESCRIPTION,
       defaultSeconds: DEFAULT_NTP_REQUEST_TIMEOUT_IN_MS / 1000,
     });
+    expect(getRequestTimeoutField(MonitorType.Ping)).toEqual({
+      description: REQUEST_TIMEOUT_SHORT_DESCRIPTION,
+      tooltip: PING_REQUEST_TIMEOUT_DESCRIPTION,
+      defaultSeconds: DEFAULT_PING_REQUEST_TIMEOUT_IN_MS / 1000,
+    });
   });
 
   test("the line never repeats the rule it stands for", () => {
-    for (const rule of [...DESCRIPTIONS, REQUEST_TIMEOUT_DESCRIPTION]) {
+    for (const rule of [
+      ...DESCRIPTIONS,
+      REQUEST_TIMEOUT_DESCRIPTION,
+      NTP_REQUEST_TIMEOUT_DESCRIPTION,
+      PING_REQUEST_TIMEOUT_DESCRIPTION,
+    ]) {
       for (const description of SHORT_DESCRIPTIONS) {
         expect(rule).not.toBe(description);
       }
@@ -330,11 +343,39 @@ describe("Request timeout description", () => {
     );
   });
 
+  /*
+   * Ping and IP wait 5 seconds when the step sets no timeout (#12301):
+   * their wait starts after an attempt's last echo request, and the probe
+   * resolves their timeout with DEFAULT_PING_REQUEST_TIMEOUT_IN_MS
+   * (Probe/Utils/Monitors/Monitor.ts, PingRequestTimeoutDefault.test.ts).
+   */
+  test.each([MonitorType.Ping, MonitorType.IP])(
+    "%s says, and starts the field on, the 5 seconds the probe really waits",
+    (monitorType: MonitorType) => {
+      expect(getRequestTimeoutField(monitorType)).toEqual({
+        description: REQUEST_TIMEOUT_SHORT_DESCRIPTION,
+        tooltip: PING_REQUEST_TIMEOUT_DESCRIPTION,
+        defaultSeconds: DEFAULT_PING_REQUEST_TIMEOUT_IN_MS / 1000,
+      });
+      expect(DEFAULT_PING_REQUEST_TIMEOUT_IN_MS).toBe(5000);
+      expect(PING_REQUEST_TIMEOUT_DESCRIPTION).toContain(
+        "after its last echo request",
+      );
+      expect(PING_REQUEST_TIMEOUT_DESCRIPTION).toContain(
+        "Defaults to 5 seconds",
+      );
+      expect(PING_REQUEST_TIMEOUT_DESCRIPTION).toContain(
+        "Maximum is 60 seconds",
+      );
+      expect(PING_REQUEST_TIMEOUT_DESCRIPTION).toContain(
+        "Each retry gets a new timeout",
+      );
+    },
+  );
+
   test.each([
     MonitorType.Website,
     MonitorType.API,
-    MonitorType.Ping,
-    MonitorType.IP,
     MonitorType.Port,
     MonitorType.SSLCertificate,
   ])("%s keeps the 60-second timeout field", (monitorType: MonitorType) => {
@@ -372,6 +413,7 @@ describe("Monitor step form", () => {
     expect(source).toContain("requestTimeoutField.defaultSeconds.toString()");
     expect(source).not.toContain(REQUEST_TIMEOUT_DESCRIPTION);
     expect(source).not.toContain(NTP_REQUEST_TIMEOUT_DESCRIPTION);
+    expect(source).not.toContain(PING_REQUEST_TIMEOUT_DESCRIPTION);
   });
 
   test("no description is inlined in the form", () => {

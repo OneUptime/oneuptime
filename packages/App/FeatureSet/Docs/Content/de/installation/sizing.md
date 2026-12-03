@@ -3,7 +3,7 @@
 Planen Sie CPU, Arbeitsspeicher und Festplatte für ein selbst gehostetes OneUptime auf Kubernetes mit dem [Helm-Chart](https://artifacthub.io/packages/helm/oneuptime/oneuptime). Dimensionieren Sie die drei Datenspeicher – **ClickHouse**, **PostgreSQL** und **Valkey** – und die Anwendung getrennt, beginnen Sie mit einer der Stufen unten und passen Sie an, sobald Sie echte Zahlen haben.
 
 > [!IMPORTANT]
-> Die Standardwerte des Charts sind keine Produktionsdimensionierung. Bis auf Valkey setzen die Dienste, die es standardmäßig ausführt, **keine CPU- oder Speicher-Requests oder -Limits**, und PostgreSQL und ClickHouse erhalten kleine Volumes von **25 Gi**, damit sich das Chart auf jedem Cluster installieren lässt. Für alles, was über einen Test hinausgeht, legen Sie Ressourcen und Speicher selbst fest, mit den Zahlen auf dieser Seite.
+> Die Standardwerte des Charts sind keine Produktionsdimensionierung. Ohne `scale`-Profil fordern die Dienste, die es ausführt, **wenig CPU und Speicher** an, insgesamt etwa 2 CPUs und 4 GiB, und PostgreSQL und ClickHouse erhalten kein Speicherlimit und kleine Volumes von **25 Gi**, damit sich das Chart auf jedem Cluster installieren lässt. Für alles, was über einen Test hinausgeht, legen Sie Ressourcen und Speicher selbst fest, mit den Zahlen auf dieser Seite.
 
 Sie nutzen stattdessen die Docker-Compose-Installation auf einem einzelnen Server? Deren Dimensionierung ist einfacher: Siehe die [Anforderungen](/docs/installation/docker-compose#anforderungen) (empfohlen sind 16 GB Arbeitsspeicher, 8 Kerne und 400 GB Festplatte).
 
@@ -92,7 +92,7 @@ Die Cache-Schicht führt [Valkey](https://valkey.io) aus, den BSD-lizenzierten F
 
 ## Rechenleistung der Anwendung
 
-Neben den Datenspeichern dimensionieren Sie die zustandslosen Workloads. Jeder läuft **ohne Ressourcen-Requests oder -Limits**, bis Sie sie festlegen, und mit einem Replikat, außer dem Telemetry Writer, der zwei hat.
+Neben den Datenspeichern dimensionieren Sie die zustandslosen Workloads. Bis Sie ihre `resources` festlegen, läuft jeder mit **kleinen Requests und einem Speicherlimit**: 4 Gi für die App und jede Sonde, 3 Gi für die Worker und den Telemetry Writer und 2 Gi für das Ingress-Gateway, ohne CPU-Limit. Was Sie in den `resources` eines Workloads festlegen, ersetzt all das, legen Sie also seine Requests und sein Limit zusammen fest. Jeder läuft mit einem Replikat, außer dem Telemetry Writer, der zwei hat.
 
 | Workload | Values-Schlüssel | Wächst mit |
 | --- | --- | --- |
@@ -105,6 +105,8 @@ Neben den Datenspeichern dimensionieren Sie die zustandslosen Workloads. Jeder l
 Jeder davon läuft mit Node.js, das seinen Heap nach dem Speicherlimit seines Containers bemisst (`resources.limits.memory`): 75 % des Limits, mindestens 256 MB und höchstens 8096 MB. Ohne Limit kann der Heap auf 8096 MB wachsen. Der Rest des Limits bleibt für den Speicher, den Node.js außerhalb seines Heaps nutzt. Um den Heap selbst festzulegen, setzen Sie `NODE_OPTIONS` auf `--max-old-space-size=`, gefolgt von einer Größe in MB, im `extraEnv` des Dienstes (mit Docker Compose im `environment` des Dienstes, in einer Override-Datei). Das hat Vorrang vor der Größe, die sich aus dem Limit ergibt.
 
 Das Chart bringt **KEDA** mit, sodass App, Worker, Sonden und der globale Runner nach ihrem Warteschlangenrückstand skalieren können. Schalten Sie `keda.enabled` zusammen mit dem eigenen `keda.enabled` jedes Dienstes ein (zum Beispiel `app.keda.enabled`). Auf einem Cluster ohne KEDA braucht die erste Installation einen zusätzlichen Durchlauf: Siehe die [KEDA-Anleitung](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Keda.md) des Charts. Dienste, die KEDA nicht verwaltet, können stattdessen einen CPU- oder Speicher-Autoscaler nutzen (`autoscaling`).
+
+Die Replikate der App brauchen keine Sticky Sessions. Eine Seite öffnet ihre Live-Updates als eine einzige WebSocket-Verbindung: eine Anfrage, nach der die Verbindung bei dem App-Pod bleibt, der sie beantwortet hat. In einem Netzwerk, das WebSockets blockiert, weicht der Browser auf HTTP-Long-Polling aus, dessen Anfragen alle denselben App-Pod erreichen müssen, während das Ingress-Gateway jede Anfrage an irgendeinen von ihnen schickt: Mit mehr als einem App-Replikat brechen die Live-Updates in einem solchen Netzwerk immer wieder ab und verbinden sich neu.
 
 ## Viele Monitore betreiben
 

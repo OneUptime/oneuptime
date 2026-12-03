@@ -1,4 +1,12 @@
 import {
+  HOST_SERVICE_HOST_NAME_ATTRIBUTE,
+  HOST_SERVICE_STATES,
+  HostServiceKind,
+  HostServiceStateDefinition,
+  SYSTEMD_UNIT_ACTIVE_STATES,
+  SYSTEMD_UNIT_ACTIVE_STATE_ATTRIBUTE,
+} from "../../Types/Monitor/HostServiceMonitors";
+import {
   PROMQL_METRIC_NAME_LABEL,
   PromQLAggregateOperator,
   PromQLBinaryOperator,
@@ -7,11 +15,8 @@ import {
   PromQLMatchType,
   PromQLNodeKind,
   PromQLVectorSelector,
-} from "Common/Utils/PromQL/PromQLAst";
-import {
-  PromQLLabels,
-  matchesPromQLMatchers,
-} from "Common/Utils/PromQL/PromQLLabels";
+} from "../PromQL/PromQLAst";
+import { PromQLLabels, matchesPromQLMatchers } from "../PromQL/PromQLLabels";
 import {
   PromQLMetricRequest,
   PromQLSeriesKind,
@@ -20,19 +25,9 @@ import {
   canonicalPromQLNamesOf,
   resolvePromQLMetricName,
   toPromQLLabelName,
-} from "Common/Utils/PromQL/PromQLMetricNames";
-import { parsePromQL } from "Common/Utils/PromQL/PromQLParser";
-import { canonicalizeEntityValue } from "Common/Utils/Telemetry/EntityKey";
-import {
-  HOST_NAME_ATTR,
-  SYSTEMD_ACTIVE_STATES,
-  SYSTEMD_UNIT_ACTIVE_STATE_ATTR,
-} from "../Pages/Host/Utils/SystemdUnits";
-import {
-  HOST_SERVICE_STATES,
-  HostServiceKind,
-  HostServiceStateDefinition,
-} from "./HostServiceMonitorPrefill";
+} from "../PromQL/PromQLMetricNames";
+import { parsePromQL } from "../PromQL/PromQLParser";
+import { canonicalizeEntityValue } from "../Telemetry/EntityKey";
 
 /*
  * WHETHER A PROMQL EXPRESSION WATCHES A SERVICE ON A HOST (#10452).
@@ -77,7 +72,8 @@ import {
  * service. An expression that does not parse watches nothing: the worker
  * cannot run it.
  *
- * Pure: the card reads monitors with it, and its tests read it alone.
+ * Pure: the server matches a service page's monitors with it
+ * (HostServiceMonitorMatch, #12433), and its tests read it alone.
  */
 
 export interface HostServicePromQLSubject {
@@ -219,17 +215,19 @@ class ServiceSeries {
     const attributes: Record<string, unknown> = {
       [this.state.nameAttribute]: subject.serviceName,
       // Ingest stores a host name trimmed and in lower case.
-      [HOST_NAME_ATTR]: canonicalizeEntityValue(subject.hostIdentifier),
+      [HOST_SERVICE_HOST_NAME_ATTRIBUTE]: canonicalizeEntityValue(
+        subject.hostIdentifier,
+      ),
     };
 
     // A unit's state is a state set: one series for each active state.
     const attributeSets: Array<Record<string, unknown>> =
       subject.kind === HostServiceKind.SystemdUnit
-        ? SYSTEMD_ACTIVE_STATES.map(
+        ? SYSTEMD_UNIT_ACTIVE_STATES.map(
             (activeState: string): Record<string, unknown> => {
               return {
                 ...attributes,
-                [SYSTEMD_UNIT_ACTIVE_STATE_ATTR]: activeState,
+                [SYSTEMD_UNIT_ACTIVE_STATE_ATTRIBUTE]: activeState,
               };
             },
           )

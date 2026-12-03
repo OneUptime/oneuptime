@@ -68,7 +68,11 @@ export default class LlmConnectionScheduler {
       job.jobId,
       job.jobName,
       job.data,
-      job.options,
+      /*
+       * This minute's read may be stored still, done or failed: "Read now"
+       * replaces it, so the connection is read again.
+       */
+      { ...job.options, replaceExisting: true },
     );
   }
 

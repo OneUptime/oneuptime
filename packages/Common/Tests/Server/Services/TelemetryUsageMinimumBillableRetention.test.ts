@@ -45,6 +45,7 @@ import Decimal from "../../../Types/Decimal";
 import ProductType from "../../../Types/MeteredPlan/ProductType";
 import ObjectID from "../../../Types/ObjectID";
 import ServiceType from "../../../Types/Telemetry/ServiceType";
+import { installUsageStagingFakes } from "./TelemetryUsageStagingFakes";
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
 
 /*
@@ -123,6 +124,15 @@ function stubDatabase(): void {
       updated.push(args as UpdatedRow);
       return 1;
     });
+  // Staging writes a day's rows together, under its lock (#12373).
+  installUsageStagingFakes({
+    stagedResourceIdsOf: (): Array<string> => {
+      return [];
+    },
+    addRows: (rows: Array<TelemetryUsageBilling>): void => {
+      created.push(...rows);
+    },
+  });
 }
 
 function createdRowFor(entityId: string): TelemetryUsageBilling | undefined {

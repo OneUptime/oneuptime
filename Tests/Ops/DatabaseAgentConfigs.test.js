@@ -99,6 +99,23 @@ function composeEnvironment() {
 }
 
 /*
+ * The variables the collector reads from the .env (`NAME=${NAME...}`),
+ * leaving out the one the compose file fixes itself: GOMEMLIMIT, the
+ * memory limiter's limit (#12456).
+ */
+function collectorEnvironmentFromDotenv() {
+  const compose = yaml.load(read(`${AGENT_DIR}/docker-compose.yml`));
+  return compose.services["oneuptime-database-agent"].environment
+    .filter((entry) => {
+      const [name, value] = entry.split(/=(.*)/s);
+      return value.startsWith(`\${${name}`);
+    })
+    .map((entry) => {
+      return entry.split("=")[0];
+    });
+}
+
+/*
  * The variables the OneUptime AI agent service reads from the same .env
  * (`NAME=${NAME...}`), leaving out the ones the compose file fixes itself
  * (its resource type).
@@ -551,7 +568,10 @@ describe("the Database Agent install", () => {
       })
       .sort();
     const passed = [
-      ...new Set([...composeEnvironment(), ...aiAgentEnvironmentFromDotenv()]),
+      ...new Set([
+        ...collectorEnvironmentFromDotenv(),
+        ...aiAgentEnvironmentFromDotenv(),
+      ]),
     ].sort();
 
     expect(reused).toEqual(passed);
@@ -823,7 +843,10 @@ describe("the mysql config's readings of Galera", () => {
   test("run in the metrics pipeline only, behind the same identity stamp", () => {
     const pipelines = config("mysql").service.pipelines;
 
-    expect(pipelines.metrics.receivers).toEqual(["mysql", "sqlquery/oneuptime"]);
+    expect(pipelines.metrics.receivers).toEqual([
+      "mysql",
+      "sqlquery/oneuptime",
+    ]);
     expect(pipelines.logs.receivers).not.toContain("sqlquery/oneuptime");
   });
 });

@@ -23,8 +23,11 @@ import LinkedAffectedResources, {
   LinkedAffectedResourceRelation,
   LinkedAffectedResourceType,
 } from "../../../../Server/Utils/AffectedResources/LinkedAffectedResources";
+import SharedReads from "../../../../Server/Utils/SharedReads";
 import Alert from "../../../../Models/DatabaseModels/Alert";
+import DatabaseBaseModel from "../../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import Incident from "../../../../Models/DatabaseModels/Incident";
+import Monitor from "../../../../Models/DatabaseModels/Monitor";
 import ScheduledMaintenance from "../../../../Models/DatabaseModels/ScheduledMaintenance";
 import URL from "../../../../Types/API/URL";
 import { JSONObject } from "../../../../Types/JSON";
@@ -624,9 +627,8 @@ describe("collect", () => {
 
 describe("reading a record's relations", () => {
   /*
-   * Answers each per-relation read from `fixture`, the way the database
-   * would: one row per matching record, carrying only the relation that was
-   * selected.
+   * Answers a read from `fixture` the way the database would: one row per
+   * matching record, carrying each relation the read selected.
    */
   function answerFrom(
     service: { findAllBy: unknown },
@@ -637,23 +639,38 @@ describe("reading a record's relations", () => {
       .mockImplementation((async (findAllBy: {
         select: JSONObject;
       }): Promise<Array<JSONObject>> => {
-        const column: string = Object.keys(findAllBy.select).find(
-          (key: string): boolean => {
-            return key !== "_id" && key !== "projectId";
-          },
-        )!;
-
         return fixture.map((record: JSONObject): JSONObject => {
-          return {
+          const answer: JSONObject = {
             _id: record["_id"],
             projectId: record["projectId"],
-            [column]: record[column],
           };
+
+          for (const column of Object.keys(findAllBy.select)) {
+            if (column !== "_id" && column !== "projectId") {
+              answer[column] = record[column] ?? null;
+            }
+          }
+
+          return answer;
         });
       }) as never);
   }
 
-  test("reads each relation separately, as root, scoped to the record's project", async () => {
+  function relationsSelected(select: JSONObject): Array<string> {
+    return Object.keys(select).filter((key: string): boolean => {
+      return key !== "_id" && key !== "projectId";
+    });
+  }
+
+  function columnsOf(model: DatabaseBaseModel): Array<string> {
+    return LinkedAffectedResources.getRelations(model).map(
+      (relation: LinkedAffectedResourceRelation): string => {
+        return relation.column;
+      },
+    );
+  }
+
+  test("reads every relation in one read, as root, scoped to the record's project", async () => {
     const findAllBy: jest.SpyInstance = answerFrom(IncidentService, [
       {
         _id: RECORD_ID.toString(),
@@ -681,40 +698,161 @@ describe("reading a record's relations", () => {
       ),
     ]);
 
-    expect(findAllBy).toHaveBeenCalledTimes(
-      LinkedAffectedResources.getRelations(new Incident()).length,
-    );
+    /*
+     * One read, where there was one per relation - eighteen for an
+     * incident, all at once, each on a connection of its own (#12332).
+     */
+    expect(findAllBy).toHaveBeenCalledTimes(1);
 
-    for (const call of findAllBy.mock.calls) {
-      const args: {
-        query: JSONObject;
-        select: JSONObject;
-        props: JSONObject;
-      } = call[0];
+    const args: {
+      query: JSONObject;
+      select: JSONObject;
+      props: JSONObject;
+    } = findAllBy.mock.calls[0]![0];
 
-      expect(args.props).toEqual({ isRoot: true });
-      expect(args.query["projectId"]).toBe(PROJECT_ID);
-      expect(JSON.stringify(args.query["_id"])).toContain(RECORD_ID.toString());
+    expect(args.props).toEqual({ isRoot: true });
+    expect(args.query["projectId"]).toBe(PROJECT_ID);
+    expect(JSON.stringify(args.query["_id"])).toContain(RECORD_ID.toString());
+    expect(args.select["_id"]).toBe(true);
+    expect(args.select["projectId"]).toBe(true);
 
-      // One relation per read, with the related row's project to check it against.
-      const relationKeys: Array<string> = Object.keys(args.select).filter(
-        (key: string): boolean => {
-          return key !== "_id" && key !== "projectId";
-        },
-      );
+    // Every relation the incident carries, in display order...
+    expect(relationsSelected(args.select)).toEqual(columnsOf(new Incident()));
 
-      expect(relationKeys).toHaveLength(1);
+    // ...each with the related row's project to check it against.
+    for (const column of relationsSelected(args.select)) {
       /*
        * A cloud row's kind is read too: an App Platforms environment and a
        * Cloud resource are named and linked by their own products.
        */
-      expect(args.select[relationKeys[0]!]).toEqual(
-        relationKeys[0] === "cloudResources"
+      expect(args.select[column]).toEqual(
+        column === "cloudResources"
           ? { _id: true, name: true, projectId: true, cloudResourceKind: true }
           : { _id: true, name: true, projectId: true },
       );
-      expect(args.select["projectId"]).toBe(true);
     }
+  });
+
+  // A type, not an interface: test.each's table rows are Record<string, unknown>.
+  type RecordKindRead = {
+    kind: string;
+    model: DatabaseBaseModel;
+    service: { findAllBy: unknown };
+    read: () => Promise<Array<LinkedAffectedResource>>;
+  };
+
+  const RECORD_KIND_READS: Array<RecordKindRead> = [
+    {
+      kind: "an incident",
+      model: new Incident(),
+      service: IncidentService,
+      read: (): Promise<Array<LinkedAffectedResource>> => {
+        return LinkedAffectedResources.readForIncident({
+          service: IncidentService,
+          projectId: PROJECT_ID,
+          incidentId: RECORD_ID,
+        });
+      },
+    },
+    {
+      kind: "an episode's incidents",
+      model: new Incident(),
+      service: IncidentService,
+      read: (): Promise<Array<LinkedAffectedResource>> => {
+        return LinkedAffectedResources.readForIncidents({
+          service: IncidentService,
+          projectId: PROJECT_ID,
+          incidentIds: [RECORD_ID, OTHER_RECORD_ID],
+        });
+      },
+    },
+    {
+      kind: "an alert",
+      model: new Alert(),
+      service: AlertService,
+      read: (): Promise<Array<LinkedAffectedResource>> => {
+        return LinkedAffectedResources.readForAlert({
+          service: AlertService,
+          projectId: PROJECT_ID,
+          alertId: RECORD_ID,
+        });
+      },
+    },
+    {
+      kind: "an episode's alerts",
+      model: new Alert(),
+      service: AlertService,
+      read: (): Promise<Array<LinkedAffectedResource>> => {
+        return LinkedAffectedResources.readForAlerts({
+          service: AlertService,
+          projectId: PROJECT_ID,
+          alertIds: [RECORD_ID, OTHER_RECORD_ID],
+        });
+      },
+    },
+    {
+      kind: "a scheduled maintenance event",
+      model: new ScheduledMaintenance(),
+      service: ScheduledMaintenanceService,
+      read: (): Promise<Array<LinkedAffectedResource>> => {
+        return LinkedAffectedResources.readForScheduledMaintenance({
+          service: ScheduledMaintenanceService,
+          projectId: PROJECT_ID,
+          scheduledMaintenanceId: RECORD_ID,
+        });
+      },
+    },
+    {
+      kind: "a monitor's linked resources",
+      model: new Monitor(),
+      service: MonitorService,
+      read: (): Promise<Array<LinkedAffectedResource>> => {
+        return LinkedAffectedResources.readForMonitors({
+          service: MonitorService,
+          projectId: PROJECT_ID,
+          monitorIds: [RECORD_ID],
+        });
+      },
+    },
+  ];
+
+  test.each(RECORD_KIND_READS)(
+    "$kind: one read, whatever number of relations it carries",
+    async (each: RecordKindRead) => {
+      const findAllBy: jest.SpyInstance = answerFrom(each.service, [
+        {
+          _id: RECORD_ID.toString(),
+          projectId: PROJECT_ID as unknown as JSONObject,
+          hosts: [row(HOST_ID, "web-01")],
+        },
+      ]);
+
+      expect(await each.read()).toEqual([
+        resource(LinkedAffectedResourceType.Host, HOST_ID, "web-01"),
+      ]);
+
+      // A dozen relations and more, each once a read.
+      expect(columnsOf(each.model).length).toBeGreaterThan(10);
+      expect(findAllBy).toHaveBeenCalledTimes(1);
+      expect(relationsSelected(findAllBy.mock.calls[0]![0].select)).toEqual(
+        columnsOf(each.model),
+      );
+    },
+  );
+
+  test("getSelect is the select of the read", () => {
+    const select: JSONObject = LinkedAffectedResources.getSelect(
+      new Alert(),
+    ) as unknown as JSONObject;
+
+    expect(select["_id"]).toBe(true);
+    expect(select["projectId"]).toBe(true);
+    expect(select["monitor"]).toEqual({
+      _id: true,
+      name: true,
+      projectId: true,
+    });
+    expect(relationsSelected(select)).toEqual(columnsOf(new Alert()));
   });
 
   test("a cloud row carries the kind it was read with", async () => {
@@ -848,6 +986,181 @@ describe("reading a record's relations", () => {
       }),
     ).toEqual([]);
     expect(findAllBy).not.toHaveBeenCalled();
+  });
+
+  /*
+   * The people one on-call level pages each get an email naming these: the
+   * level shares its reads (SharedReads), so the incident is read once for
+   * all of them (#12332).
+   */
+  describe("inside a pass that shares its reads", () => {
+    const INCIDENT_ROW: JSONObject = {
+      _id: RECORD_ID.toString(),
+      projectId: PROJECT_ID as unknown as JSONObject,
+      monitors: [row(MONITOR_ID, "checkout-web")],
+      hosts: [row(HOST_ID, "web-01")],
+    };
+
+    function readIncident(
+      incidentId: ObjectID = RECORD_ID,
+      projectId: ObjectID = PROJECT_ID,
+    ): Promise<Array<LinkedAffectedResource>> {
+      return LinkedAffectedResources.readForIncident({
+        service: IncidentService,
+        projectId: projectId,
+        incidentId: incidentId,
+      });
+    }
+
+    test("a record is read once for the pass, and each reader gets the list as the first did", async () => {
+      const findAllBy: jest.SpyInstance = answerFrom(IncidentService, [
+        INCIDENT_ROW,
+      ]);
+
+      const lists: Array<Array<LinkedAffectedResource>> =
+        await SharedReads.share(
+          async (): Promise<Array<Array<LinkedAffectedResource>>> => {
+            const read: Array<Array<LinkedAffectedResource>> = [];
+
+            for (let person: number = 0; person < 10; person++) {
+              read.push(await readIncident());
+            }
+
+            return read;
+          },
+        );
+
+      expect(findAllBy).toHaveBeenCalledTimes(1);
+      expect(lists).toHaveLength(10);
+
+      for (const list of lists) {
+        expect(list).toEqual([
+          resource(
+            LinkedAffectedResourceType.Monitor,
+            MONITOR_ID,
+            "checkout-web",
+          ),
+          resource(LinkedAffectedResourceType.Host, HOST_ID, "web-01"),
+        ]);
+      }
+    });
+
+    test("each reader's list is its own: changing one changes no other", async () => {
+      answerFrom(IncidentService, [INCIDENT_ROW]);
+
+      await SharedReads.share(async (): Promise<void> => {
+        const first: Array<LinkedAffectedResource> = await readIncident();
+        first[0]!.name = "renamed by the first reader";
+        first.pop();
+        first.push(resource(LinkedAffectedResourceType.Host, "x", "changed"));
+
+        expect(await readIncident()).toEqual([
+          resource(
+            LinkedAffectedResourceType.Monitor,
+            MONITOR_ID,
+            "checkout-web",
+          ),
+          resource(LinkedAffectedResourceType.Host, HOST_ID, "web-01"),
+        ]);
+      });
+    });
+
+    test("readers at the same moment wait for the one read", async () => {
+      const findAllBy: jest.SpyInstance = answerFrom(IncidentService, [
+        INCIDENT_ROW,
+      ]);
+
+      const lists: Array<Array<LinkedAffectedResource>> =
+        await SharedReads.share(
+          (): Promise<Array<Array<LinkedAffectedResource>>> => {
+            return Promise.all([
+              readIncident(),
+              readIncident(),
+              readIncident(),
+            ]);
+          },
+        );
+
+      expect(findAllBy).toHaveBeenCalledTimes(1);
+      expect(lists[1]).toEqual(lists[0]);
+      expect(lists[2]).toEqual(lists[0]);
+    });
+
+    test("the same records named in another order, or twice, are the same read", async () => {
+      const findAllBy: jest.SpyInstance = answerFrom(IncidentService, []);
+
+      await SharedReads.share(async (): Promise<void> => {
+        await LinkedAffectedResources.readForIncidents({
+          service: IncidentService,
+          projectId: PROJECT_ID,
+          incidentIds: [RECORD_ID, OTHER_RECORD_ID],
+        });
+        await LinkedAffectedResources.readForIncidents({
+          service: IncidentService,
+          projectId: PROJECT_ID,
+          incidentIds: [OTHER_RECORD_ID, RECORD_ID, OTHER_RECORD_ID],
+        });
+      });
+
+      expect(findAllBy).toHaveBeenCalledTimes(1);
+    });
+
+    test("another record, another project or another kind of record is a read of its own", async () => {
+      const incidentReads: jest.SpyInstance = answerFrom(IncidentService, []);
+      const alertReads: jest.SpyInstance = answerFrom(AlertService, []);
+
+      await SharedReads.share(async (): Promise<void> => {
+        await readIncident(RECORD_ID);
+        await readIncident(OTHER_RECORD_ID);
+        await readIncident(RECORD_ID, OTHER_PROJECT_ID);
+        await LinkedAffectedResources.readForIncidents({
+          service: IncidentService,
+          projectId: PROJECT_ID,
+          incidentIds: [RECORD_ID, OTHER_RECORD_ID],
+        });
+        await LinkedAffectedResources.readForAlert({
+          service: AlertService,
+          projectId: PROJECT_ID,
+          alertId: RECORD_ID,
+        });
+      });
+
+      expect(incidentReads).toHaveBeenCalledTimes(4);
+      expect(alertReads).toHaveBeenCalledTimes(1);
+    });
+
+    test("a read that fails is not kept: the next reader reads again", async () => {
+      const findAllBy: jest.SpyInstance = answerFrom(IncidentService, [
+        INCIDENT_ROW,
+      ]);
+      findAllBy.mockRejectedValueOnce(new Error("connection reset"));
+
+      await SharedReads.share(async (): Promise<void> => {
+        await expect(readIncident()).rejects.toThrow("connection reset");
+        expect(await readIncident()).toHaveLength(2);
+        expect(await readIncident()).toHaveLength(2);
+      });
+
+      expect(findAllBy).toHaveBeenCalledTimes(2);
+    });
+
+    test("outside a pass, and in the next pass, every read reads", async () => {
+      const findAllBy: jest.SpyInstance = answerFrom(IncidentService, [
+        INCIDENT_ROW,
+      ]);
+
+      await readIncident();
+      await readIncident();
+      expect(findAllBy).toHaveBeenCalledTimes(2);
+
+      await SharedReads.share(async (): Promise<void> => {
+        await readIncident();
+      });
+      await SharedReads.share(async (): Promise<void> => {
+        await readIncident();
+      });
+      expect(findAllBy).toHaveBeenCalledTimes(4);
+    });
   });
 });
 

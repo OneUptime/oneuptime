@@ -3,7 +3,7 @@
 Planifiez le CPU, la mémoire et le disque d'un OneUptime auto-hébergé sur Kubernetes avec le [chart Helm](https://artifacthub.io/packages/helm/oneuptime/oneuptime). Dimensionnez séparément les trois bases de données – **ClickHouse**, **PostgreSQL** et **Valkey** – et l'application, partez de l'un des paliers ci-dessous, puis ajustez dès que vous avez de vrais chiffres.
 
 > [!IMPORTANT]
-> Les valeurs par défaut du chart ne sont pas un dimensionnement de production. À part Valkey, les services qu'il exécute par défaut ne définissent **aucune requête ni limite de CPU ou de mémoire**, et PostgreSQL et ClickHouse reçoivent de petits volumes de **25 Gi**, pour que le chart s'installe sur n'importe quel cluster. Au-delà d'un essai, définissez vous-même les ressources et le stockage, avec les chiffres de cette page.
+> Les valeurs par défaut du chart ne sont pas un dimensionnement de production. Sans profil `scale`, les services qu'il exécute demandent **peu de CPU et de mémoire**, environ 2 CPU et 4 GiB en tout, et PostgreSQL et ClickHouse ne reçoivent aucune limite de mémoire et de petits volumes de **25 Gi**, pour que le chart s'installe sur n'importe quel cluster. Au-delà d'un essai, définissez vous-même les ressources et le stockage, avec les chiffres de cette page.
 
 Vous utilisez plutôt l'installation Docker Compose sur un seul serveur ? Son dimensionnement est plus simple : voir les [exigences](/docs/installation/docker-compose#prérequis) (16 Go de mémoire, 8 cœurs et 400 Go de disque recommandés).
 
@@ -92,7 +92,7 @@ La couche de cache exécute [Valkey](https://valkey.io), le fork de Redis 7.2 so
 
 ## Calcul de l'application
 
-Au-delà des bases de données, dimensionnez les charges de travail sans état. Chacune s'exécute **sans requêtes ni limites de ressources** tant que vous ne les définissez pas, et avec un réplica, sauf le telemetry writer, qui en a deux.
+Au-delà des bases de données, dimensionnez les charges de travail sans état. Tant que vous ne définissez pas leurs `resources`, chacune s'exécute avec **de petites requêtes et une limite de mémoire** : 4 Gi pour l'app et chaque sonde, 3 Gi pour les workers et le telemetry writer, et 2 Gi pour la passerelle d'entrée, sans limite de CPU. Ce que vous définissez dans les `resources` d'une charge de travail remplace tout cela : définissez donc ses requêtes et sa limite ensemble. Chacune s'exécute avec un réplica, sauf le telemetry writer, qui en a deux.
 
 | Charge de travail | Clé des valeurs | Croît avec |
 | --- | --- | --- |
@@ -105,6 +105,8 @@ Au-delà des bases de données, dimensionnez les charges de travail sans état. 
 Chacune exécute Node.js, qui dimensionne son tas d'après la limite de mémoire de son conteneur (`resources.limits.memory`) : 75 % de la limite, au moins 256 Mo et au plus 8096 Mo. Sans limite, le tas peut grandir jusqu'à 8096 Mo. Le reste de la limite est pour la mémoire que Node.js utilise hors de son tas. Pour choisir vous-même la taille du tas, définissez `NODE_OPTIONS` à `--max-old-space-size=` suivi d'une taille en Mo, dans l'`extraEnv` du service (avec Docker Compose, dans l'`environment` du service, dans un fichier d'override). Elle l'emporte sur la taille que donne la limite.
 
 Le chart intègre **KEDA**, pour que l'app, les workers, les sondes et le Runner global puissent s'adapter à leur file d'attente. Activez `keda.enabled` en même temps que le `keda.enabled` propre à chaque service (par exemple `app.keda.enabled`). Sur un cluster qui n'a pas encore KEDA, la première installation demande un passage supplémentaire : voir le [guide KEDA](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Keda.md) du chart. Les services que KEDA ne gère pas peuvent utiliser à la place un autoscaler fondé sur le CPU ou la mémoire (`autoscaling`).
+
+Les réplicas de l'app n'ont pas besoin de sessions persistantes (sticky sessions). Une page ouvre ses mises à jour en direct sous la forme d'un seul WebSocket : une seule requête, après laquelle la connexion reste sur le pod de l'app qui y a répondu. Sur un réseau qui bloque les WebSockets, le navigateur se replie sur le long polling HTTP, dont toutes les requêtes doivent atteindre le même pod de l'app, alors que la passerelle d'entrée envoie chaque requête à n'importe lequel d'entre eux : avec plus d'un réplica de l'app, les mises à jour en direct sur un tel réseau ne cessent de se couper et de se reconnecter.
 
 ## Faire tourner de nombreux moniteurs
 

@@ -19,7 +19,7 @@ import { FormType as FormTypeFromModelForm } from "../../../UI/Components/Forms/
 
 /*
  * Regression guards for the first-load bundle splits keeping public pages
- * under their gzip budgets (packages/Common/Scripts/first-load-budgets.js):
+ * under their budgets (packages/Common/Scripts/first-load-budgets.js):
  *
  *   - Login.tsx loads OtpCodeInput and AuthenticatorAppSetupCode lazily so
  *     first-time /accounts/login visitors do not download 2FA controls before

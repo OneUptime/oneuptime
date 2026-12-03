@@ -1087,6 +1087,20 @@ export default class DataStore extends BaseModel {
 
   @ColumnAccessControl(editableColumnAccess)
   @TableColumn({
+    type: TableColumnType.JSON,
+    required: false,
+    title: "Watched Tables",
+    description:
+      "The tables of a Microsoft Dataverse environment Data Observability watches beside its core business tables and its own custom tables: logical names, such as msdyn_workorder.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public watchedTables?: Array<string> = undefined;
+
+  @ColumnAccessControl(editableColumnAccess)
+  @TableColumn({
     type: TableColumnType.LongText,
     required: false,
     canReadOnRelationQuery: true,

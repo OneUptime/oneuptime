@@ -1,6 +1,7 @@
 import { JSONObject } from "Common/Types/JSON";
 import Sleep from "Common/Types/Sleep";
 import ProbeApiDiagnostics from "../../Utils/ProbeApiDiagnostics";
+import sentBody from "./SentBody";
 
 /*
  * OneUptime's ingest endpoints, as the probe's real request path meets them.
@@ -34,6 +35,11 @@ export interface SimulatedAttempt {
   startedAfterMs: number;
   timeoutInMs: number | undefined;
   data: unknown;
+  /*
+   * The JSON the attempt carried: its data, inflated when the sender
+   * gzip-compressed it (ProbeUploadBody, from 8 KB).
+   */
+  body: unknown;
 }
 
 // What API.fetch hands axios for one attempt, as far as this reads it.
@@ -118,6 +124,7 @@ export default class SimulatedIngest {
       startedAfterMs: this.elapsedMs,
       timeoutInMs: config.timeout,
       data: config.data,
+      body: sentBody(config.data),
     });
 
     if (answer.kind === "stored") {

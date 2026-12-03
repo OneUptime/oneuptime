@@ -3075,6 +3075,8 @@ export default class ChatAgentRunner {
         conversationId: request.conversationId,
         llmProviderId: request.llmProviderId,
         feature: CHAT_TITLE_FEATURE,
+        // A few words out: the provider's fast model, when it has one (#12383).
+        useFastModel: true,
         messages: [
           {
             role: "system",

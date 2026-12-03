@@ -47,6 +47,7 @@ import ModelAPI, { ListResult } from "../../../UI/Utils/ModelAPI/ModelAPI";
 import PermissionGate from "../../../UI/Utils/PermissionGate";
 import ProjectUtil from "../../../UI/Utils/Project";
 import MonitorListTelemetryUtil from "../../../Utils/Monitor/MonitorListTelemetryUtil";
+import { SeededRandom, seededRandom } from "../../Helpers/SeededRandom";
 import { getJestSpyOn } from "../../Spy";
 import DashboardRequestsOverHttp, {
   SentRequest,
@@ -150,17 +151,8 @@ function at(offsetSeconds: number): Date {
   return new Date(T0 + offsetSeconds * 1000);
 }
 
-// A small, seeded generator: the same page on every run.
-function seededRandom(seed: number): () => number {
-  let state: number = seed;
-
-  return (): number => {
-    state = (state * 1103515245 + 12345) % 2147483648;
-    return state / 2147483648;
-  };
-}
-
-const random: () => number = seededRandom(12427);
+// The suites' seeded generator: the same page on every run.
+const random: SeededRandom = seededRandom(12427);
 
 // Text that does not compress to nothing, as a real page does not.
 function bodyText(bytes: number): string {
@@ -168,7 +160,7 @@ function bodyText(bytes: number): string {
   let length: number = 0;
 
   while (length < bytes) {
-    const word: string = Math.floor(random() * 2147483647).toString(36);
+    const word: string = random(2147483647).toString(36);
     words.push(word);
     length += word.length + 1;
   }

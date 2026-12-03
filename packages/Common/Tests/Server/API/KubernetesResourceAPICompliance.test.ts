@@ -71,6 +71,9 @@ jest.mock("../../../Server/Utils/Response", () => {
 
 const ROUTE: string = "/kubernetes-resource/compliance/:clusterId";
 
+// When the cluster was due and its inventory changed, as it was read (#12345).
+const CHANGE_MARK: string = "2026-11-19T11:40:00.123456|-";
+
 interface RouteCall {
   thrown: unknown;
   nextCallCount: number;
@@ -85,6 +88,7 @@ describe("KubernetesResourceAPI compliance", () => {
   let findOneById: jest.SpyInstance;
   let readCompliance: jest.SpyInstance;
   let storeSummary: jest.SpyInstance;
+  let readChangeMark: jest.SpyInstance;
   let answer: KubernetesComplianceResponse;
 
   beforeAll(() => {
@@ -127,6 +131,9 @@ describe("KubernetesResourceAPI compliance", () => {
     storeSummary = jest
       .spyOn(KubernetesClusterComplianceSummary, "storeQuietly")
       .mockResolvedValue(undefined);
+    readChangeMark = jest
+      .spyOn(KubernetesClusterComplianceSummary, "readChangeMark")
+      .mockResolvedValue(CHANGE_MARK);
 
     mockResponse = {
       cookie: jest.fn(),
@@ -339,11 +346,24 @@ describe("KubernetesResourceAPI compliance", () => {
       clusterId: ObjectID;
       compliance: KubernetesComplianceResponse;
       refreshedAt: Date;
+      changeMark: string | null;
     } = storeSummary.mock.calls[0]![0] as never;
 
     expect(stored.clusterId.toString()).toBe(clusterId.toString());
     expect(stored.compliance).toBe(answer);
     expect(stored.refreshedAt.getTime()).toBeGreaterThanOrEqual(before);
+    /*
+     * #12345: with the cluster's change mark, read before the answer was
+     * worked out, so a change made meanwhile keeps the cluster due.
+     */
+    expect(stored.changeMark).toBe(CHANGE_MARK);
+    expect(readChangeMark).toHaveBeenCalledTimes(1);
+    expect((readChangeMark.mock.calls[0]![0] as ObjectID).toString()).toBe(
+      clusterId.toString(),
+    );
+    expect(readChangeMark.mock.invocationCallOrder[0]!).toBeLessThan(
+      readCompliance.mock.invocationCallOrder[0]!,
+    );
     expect(
       (Response.sendJsonObjectResponse as jest.Mock).mock.calls[0]![2],
     ).toEqual(answer);
