@@ -115,6 +115,13 @@ jest.mock("Common/Server/Services/MonitorProbeService", () => {
     default: {
       claimMonitorProbesForProbing: jest.fn(),
       countMonitorProbesDueForProbing: jest.fn(),
+      // What the answer says of the monitors the claim left (#12311): nothing here.
+      getMonitorsDueAfterClaim: jest.fn(() => {
+        return Promise.resolve({
+          handedOutEverythingDue: false,
+          nextDueAt: undefined,
+        });
+      }),
       findBy: jest.fn(),
     },
   };

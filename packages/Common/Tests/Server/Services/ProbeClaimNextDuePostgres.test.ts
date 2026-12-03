@@ -10,6 +10,7 @@ import {
 } from "@jest/globals";
 import Entities from "../../../Models/DatabaseModels/Index";
 import PostgresAppInstance from "../../../Server/Infrastructure/PostgresDatabase";
+import MonitorProbeService from "../../../Server/Services/MonitorProbeService";
 import NetworkDeviceService from "../../../Server/Services/NetworkDeviceService";
 import OpenStackCloudCheckService from "../../../Server/Services/OpenStackCloudCheckService";
 import OpenStackCloudService from "../../../Server/Services/OpenStackCloudService";
@@ -30,7 +31,8 @@ import ObjectID from "../../../Types/ObjectID";
 import OpenStackCollectionMethod from "../../../Types/OpenStack/OpenStackCollectionMethod";
 import VMwareCollectionMethod from "../../../Types/VMware/VMwareCollectionMethod";
 import XcpNgConnectionType from "../../../Types/XcpNg/XcpNgConnectionType";
-import { DataSource } from "typeorm";
+import { DataSource, QueryRunner } from "typeorm";
+import type { SpyInstance } from "jest-mock";
 
 /*
  * WHEN A PROBE'S NEXT ROW COMES DUE, ON POSTGRES (OneUptime issue #12300).
@@ -44,6 +46,10 @@ import { DataSource } from "typeorm";
  * at NEXT_DUE_ROWS_READ rows, answering the last one read when none of
  * them is claimable; EXPLAIN ANALYZE shows it read through the claim's
  * (probe, due) index, stopping at the first claimable row.
+ *
+ * A probe's monitors too (#12311): after a claim that handed out every
+ * monitor that was due, /monitor/list reads when the probe's next one comes
+ * due, by the claim's own rule, and the answer tells the probe.
  *
  * Opt in with RUN_POSTGRES_PROBE_CLAIM_NEXT_DUE_TESTS=true against a
  * Postgres migrated to the current head. The tables' STRUCTURE, indexes
@@ -62,6 +68,8 @@ const describePostgres: typeof describe.skip =
 const TABLES: Array<string> = [
   "Project",
   "Probe",
+  "Monitor",
+  "MonitorProbe",
   "NetworkDevice",
   "VMwareVCenter",
   "XcpNgConnection",
@@ -393,6 +401,70 @@ describePostgres(
       return id;
     }
 
+    /*
+     * A monitor, and its row for a probe (#12311). Not claimable: the row
+     * switched off or deleted, or its monitor paused or archived.
+     */
+    async function insertMonitorProbe(data: {
+      due: Date;
+      probe?: ObjectID;
+      project?: ObjectID;
+      isEnabled?: boolean;
+      monitorPaused?: boolean;
+      monitorArchived?: boolean;
+      deleted?: boolean;
+    }): Promise<ObjectID> {
+      const monitorId: ObjectID = ObjectID.generate();
+      const id: ObjectID = ObjectID.generate();
+      const project: ObjectID = data.project || projectId;
+      count++;
+
+      await database.query(
+        `INSERT INTO "${schema}"."Monitor"
+          ("_id", "projectId", "name", "monitorType", "monitoringInterval",
+           "isArchived", "disableActiveMonitoring",
+           "disableActiveMonitoringBecauseOfManualIncident",
+           "disableActiveMonitoringBecauseOfScheduledMaintenanceEvent",
+           "createdAt", "updatedAt", "version")
+         VALUES ($1, $2, $3, 'Website', '*/5 * * * *', $4, $5, false, false,
+           now(), now(), 1)`,
+        [
+          monitorId.toString(),
+          project.toString(),
+          `Monitor ${count}`,
+          data.monitorArchived === true,
+          data.monitorPaused === true,
+        ],
+      );
+
+      await database.query(
+        `INSERT INTO "${schema}"."MonitorProbe"
+          ("_id", "projectId", "probeId", "monitorId", "isEnabled", "nextPingAt",
+           "deletedAt", "createdAt", "updatedAt", "version")
+         VALUES ($1, $2, $3, $4, $5, $6, $7, now(), now(), 1)`,
+        [
+          id.toString(),
+          project.toString(),
+          (data.probe || probeId).toString(),
+          monitorId.toString(),
+          data.isEnabled !== false,
+          data.due,
+          data.deleted === true ? NOW : null,
+        ],
+      );
+
+      return id;
+    }
+
+    async function nextMonitorDue(
+      probe: ObjectID = probeId,
+    ): Promise<Date | null> {
+      return await MonitorProbeService.getNextProbeDueAt({
+        probeId: probe,
+        after: NOW,
+      });
+    }
+
     async function nextDeviceDue(
       probe: ObjectID = probeId,
     ): Promise<Date | null> {
@@ -479,6 +551,202 @@ describePostgres(
       expect((await nextDeviceDue())?.toISOString()).toBe(
         behindThem.toISOString(),
       );
+    });
+
+    test("monitors: the earliest upcoming monitor probe the claim would hand out (#12311)", async () => {
+      // Due already, or at the poll's start: the claim saw them.
+      await insertMonitorProbe({ due: minutesFromNow(-3) });
+      await insertMonitorProbe({ due: NOW });
+      // Not claimable: switched off, paused, archived, deleted, a blocked project's.
+      await insertMonitorProbe({ due: minutesFromNow(1), isEnabled: false });
+      await insertMonitorProbe({
+        due: minutesFromNow(1.5),
+        monitorPaused: true,
+      });
+      await insertMonitorProbe({
+        due: minutesFromNow(2),
+        monitorArchived: true,
+      });
+      await insertMonitorProbe({ due: minutesFromNow(2.5), deleted: true });
+      await insertMonitorProbe({
+        due: minutesFromNow(3),
+        project: blockedProjectId,
+      });
+      // Another probe's.
+      await insertMonitorProbe({
+        due: minutesFromNow(0.5),
+        probe: otherProbeId,
+        project: otherProjectId,
+      });
+      await insertMonitorProbe({ due: minutesFromNow(10) });
+      await insertMonitorProbe({ due: minutesFromNow(4) });
+
+      expect((await nextMonitorDue())?.toISOString()).toBe(
+        minutesFromNow(4).toISOString(),
+      );
+      expect((await nextMonitorDue(otherProbeId))?.toISOString()).toBe(
+        minutesFromNow(0.5).toISOString(),
+      );
+    });
+
+    test("monitors: none when no upcoming monitor probe may be handed out (#12311)", async () => {
+      expect(await nextMonitorDue()).toBeNull();
+
+      await insertMonitorProbe({ due: minutesFromNow(-1) });
+      await insertMonitorProbe({ due: minutesFromNow(5), monitorPaused: true });
+      await insertMonitorProbe({ due: minutesFromNow(6), isEnabled: false });
+      await insertMonitorProbe({
+        due: minutesFromNow(7),
+        project: blockedProjectId,
+      });
+
+      expect(await nextMonitorDue()).toBeNull();
+    });
+
+    test("monitors: past NEXT_DUE_ROWS_READ paused monitors, the last one read is when to look again, and the read goes on from there (#12311)", async () => {
+      const passedOver: Array<Date> = [];
+
+      for (let i: number = 0; i < NEXT_DUE_ROWS_READ + 5; i++) {
+        const due: Date = new Date(minutesFromNow(1).getTime() + i * 1000);
+        passedOver.push(due);
+        await insertMonitorProbe({ due, monitorPaused: true });
+      }
+
+      const behindThem: Date = minutesFromNow(30);
+      await insertMonitorProbe({ due: behindThem });
+
+      const lookAgainAt: Date | null = await nextMonitorDue();
+      expect(lookAgainAt?.toISOString()).toBe(
+        passedOver[NEXT_DUE_ROWS_READ - 1]!.toISOString(),
+      );
+      expect(
+        (
+          await MonitorProbeService.getNextProbeDueAt({
+            probeId,
+            after: lookAgainAt!,
+          })
+        )?.toISOString(),
+      ).toBe(behindThem.toISOString());
+    });
+
+    test("monitors, EXPLAIN ANALYZE: the statement the service runs reads one row of the claim's index, and each join by primary key (#12311)", async () => {
+      // 20 probes of 20 projects, 300 upcoming monitor probes each.
+      const owners: Array<{ probe: ObjectID; project: ObjectID }> = [
+        { probe: probeId, project: projectId },
+      ];
+
+      for (let i: number = 0; i < 19; i++) {
+        const project: ObjectID = ObjectID.generate();
+        const probe: ObjectID = ObjectID.generate();
+        await insertProject(project, false);
+        await insertProbe(probe, project);
+        owners.push({ probe, project });
+      }
+
+      for (const owner of owners) {
+        await database.query(
+          `INSERT INTO "${schema}"."Monitor"
+            ("_id", "projectId", "name", "monitorType", "monitoringInterval",
+             "isArchived", "disableActiveMonitoring",
+             "disableActiveMonitoringBecauseOfManualIncident",
+             "disableActiveMonitoringBecauseOfScheduledMaintenanceEvent",
+             "createdAt", "updatedAt", "version")
+           SELECT gen_random_uuid(), $1, 'seed ' || n, 'Website', '*/5 * * * *',
+                  false, false, false, false, now(), now(), 1
+           FROM generate_series(1, 300) AS n`,
+          [owner.project.toString()],
+        );
+        await database.query(
+          `INSERT INTO "${schema}"."MonitorProbe"
+            ("_id", "projectId", "probeId", "monitorId", "isEnabled", "nextPingAt",
+             "createdAt", "updatedAt", "version")
+           SELECT gen_random_uuid(), m."projectId", $2, m."_id", true,
+                  $3::timestamptz
+                    + ((row_number() OVER (ORDER BY m."_id")) || ' seconds')::interval,
+                  now(), now(), 1
+           FROM "${schema}"."Monitor" m
+           WHERE m."projectId" = $1`,
+          [owner.project.toString(), owner.probe.toString(), minutesFromNow(1)],
+        );
+      }
+
+      for (const table of TABLES) {
+        await database.query(`ANALYZE "${schema}"."${table}"`);
+      }
+
+      // The statement and parameters the service's own read sends.
+      const querySpy: SpyInstance<
+        (
+          query: string,
+          parameters?: Array<any>,
+          queryRunner?: QueryRunner,
+        ) => Promise<unknown>
+      > = jest.spyOn(database, "query");
+      const nextDueAt: Date | null = await nextMonitorDue();
+      expect(querySpy).toHaveBeenCalledTimes(1);
+      const statement: string = querySpy.mock.calls[0]![0];
+      const parameters: Array<unknown> | undefined = querySpy.mock.calls[0]![1];
+      querySpy.mockRestore();
+
+      expect(nextDueAt?.toISOString()).toBe(
+        new Date(minutesFromNow(1).getTime() + 1000).toISOString(),
+      );
+
+      const plans: Array<{ "QUERY PLAN": Array<{ Plan: PlanNode }> }> =
+        await database.query(
+          `EXPLAIN (ANALYZE, FORMAT JSON) ${statement}`,
+          parameters,
+        );
+
+      const nodes: Array<PlanNode> = nodesOf(plans[0]!["QUERY PLAN"][0]!.Plan);
+      const monitorProbeScans: Array<PlanNode> = nodes.filter(
+        (node: PlanNode) => {
+          return node["Relation Name"] === "MonitorProbe";
+        },
+      );
+      const claimIndex: string = (
+        await database.query(
+          `SELECT indexname FROM pg_indexes WHERE schemaname = $1 AND tablename = 'MonitorProbe'
+           AND indexdef LIKE '%("probeId", "isEnabled", "nextPingAt", "lastPingAt")%'`,
+          [schema],
+        )
+      )[0].indexname;
+
+      // The judged read and the read of the NEXT_DUE_ROWS_READ-th row.
+      expect(monitorProbeScans.length).toBe(2);
+      for (const scan of monitorProbeScans) {
+        expect(scan["Node Type"]).toBe("Index Scan");
+        expect(scan["Index Name"]).toBe(claimIndex);
+      }
+
+      const ran: Array<PlanNode> = monitorProbeScans.filter(
+        (node: PlanNode) => {
+          return (node["Actual Loops"] || 0) > 0;
+        },
+      );
+
+      /*
+       * One row read, not 300: the first upcoming monitor probe is
+       * claimable, and the second read never runs.
+       */
+      expect(ran.length).toBe(1);
+      expect(ran[0]!["Actual Rows"]).toBe(1);
+      expect(
+        nodes.some((node: PlanNode) => {
+          return node["Node Type"] === "Sort";
+        }),
+      ).toBe(false);
+
+      // Its monitor read by primary key, never all 6,000 of them.
+      const monitorScans: Array<PlanNode> = nodes.filter((node: PlanNode) => {
+        return (
+          node["Relation Name"] === "Monitor" && (node["Actual Loops"] || 0) > 0
+        );
+      });
+
+      expect(monitorScans.length).toBe(1);
+      expect(monitorScans[0]!["Node Type"]).not.toBe("Seq Scan");
+      expect(monitorScans[0]!["Actual Rows"]).toBe(1);
     });
 
     test("vCenters: the earliest upcoming vCenter the claim would collect", async () => {

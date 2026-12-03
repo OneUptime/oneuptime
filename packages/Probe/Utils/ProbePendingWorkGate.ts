@@ -30,6 +30,19 @@ import ProbePendingWorkUtil, {
  * often (Jobs/PendingWorkRefresh): one request for every feature, not a
  * poll of each. A feature whose hint turns from "nothing" to "work" in any
  * answer has its job woken at once (setWaker), not at its next tick.
+ *
+ * A FEATURE WHOSE OWN ANSWERS SAY WHAT THEY LEFT (#12311). The answer to a
+ * probe's ask for monitors says, when the claim handed out every monitor
+ * that was due, when the next one comes due (Types/Probe/ProbeMonitorsDue),
+ * and noteAnswer keeps it: while the hint says no monitor is waiting, the
+ * probe's workers ask when it comes, or at the fallback poll, and the
+ * workers whose moments come before it do not ask. An answer that does not
+ * say - a full batch, a failed or busy ask, an older server - keeps every
+ * worker asking, as without hints. A due time is kept until a poll at or
+ * after it is made, and of two kept at once, the sooner: the answers to
+ * asks made at the same moment - two workers, two replicas - can each miss
+ * the next runs of the monitors the other's claim was moving, which the
+ * other answer has.
  */
 export const DEFAULT_PENDING_WORK_FALLBACK_INTERVAL_MS: number = 5 * 60 * 1000;
 export const INTERACTIVE_PENDING_WORK_FALLBACK_INTERVAL_MS: number = 60 * 1000;
@@ -73,6 +86,15 @@ export default class ProbePendingWorkGate {
   private static lastRefreshAskedAtMs: number = 0;
   // What runs a feature's job now, when its hint turns to "work".
   private static wakers: Map<ProbePendingWorkFeature, () => void> = new Map();
+  /*
+   * Per feature whose answers say what they left (noteAnswer): whether the
+   * last one left work waiting, and the soonest due time its answers gave
+   * that no poll has been made at or after yet, on this probe's clock.
+   */
+  private static answerLeftWork: Map<ProbePendingWorkFeature, boolean> =
+    new Map();
+  private static answerDueAtMs: Map<ProbePendingWorkFeature, number> =
+    new Map();
 
   public static reset(): void {
     ProbePendingWorkGate.lastHints = null;
@@ -83,6 +105,58 @@ export default class ProbePendingWorkGate {
     ProbePendingWorkGate.refreshInMs = null;
     ProbePendingWorkGate.lastRefreshAskedAtMs = 0;
     ProbePendingWorkGate.wakers.clear();
+    ProbePendingWorkGate.answerLeftWork.clear();
+    ProbePendingWorkGate.answerDueAtMs.clear();
+  }
+
+  /*
+   * What the answer to one of the feature's own polls said of the work it
+   * left (#12311), for a poll sent at `askedAtMs`:
+   *
+   *   - `dueInMs` undefined: it did not say it handed out everything that
+   *     was due - a full batch, a failed or busy ask, an older server - so
+   *     work may be waiting, and the feature polls at every tick;
+   *   - null: it handed out everything due, and nothing comes due;
+   *   - a number: it handed out everything due, and the next work comes due
+   *     that many milliseconds on. Counted from when the poll was sent, not
+   *     from when its answer came, so the due time is never later than the
+   *     server meant: at most early by the time the ask took to reach it.
+   *
+   * A due time an earlier answer gave that no poll has been made at or
+   * after since is kept if it is the sooner: the claim behind an answer can
+   * miss the monitors another claim of the probe was moving at that moment,
+   * and the answer to that claim has them.
+   */
+  public static noteAnswer(
+    feature: ProbePendingWorkFeature,
+    data: { askedAtMs: number; dueInMs: number | null | undefined },
+  ): void {
+    if (data.dueInMs === undefined) {
+      ProbePendingWorkGate.answerLeftWork.set(feature, true);
+      return;
+    }
+
+    ProbePendingWorkGate.answerLeftWork.set(feature, false);
+
+    if (data.dueInMs === null || !Number.isFinite(data.dueInMs)) {
+      return;
+    }
+
+    const dueAtMs: number = data.askedAtMs + Math.max(0, data.dueInMs);
+    const keptDueAtMs: number | undefined =
+      ProbePendingWorkGate.answerDueAtMs.get(feature);
+
+    ProbePendingWorkGate.answerDueAtMs.set(
+      feature,
+      keptDueAtMs === undefined ? dueAtMs : Math.min(keptDueAtMs, dueAtMs),
+    );
+  }
+
+  // When the feature's answers say its next work comes due, if they do.
+  public static getAnswerDueAtMs(
+    feature: ProbePendingWorkFeature,
+  ): number | undefined {
+    return ProbePendingWorkGate.answerDueAtMs.get(feature);
   }
 
   /*
@@ -272,6 +346,11 @@ export default class ProbePendingWorkGate {
       return true;
     }
 
+    // The last answer to a poll of its own did not say it left nothing.
+    if (ProbePendingWorkGate.answerLeftWork.get(feature) === true) {
+      return true;
+    }
+
     const lastPolledAt: number | undefined =
       ProbePendingWorkGate.lastPolledAtMs.get(feature);
 
@@ -286,6 +365,14 @@ export default class ProbePendingWorkGate {
     const dueAt: number | undefined = ProbePendingWorkGate.dueAtMs.get(feature);
 
     if (dueAt !== undefined && dueAt <= nowMs && lastPolledAt < dueAt) {
+      return true;
+    }
+
+    // The due time an answer of its own gave has come (markPolled clears it).
+    const answerDueAt: number | undefined =
+      ProbePendingWorkGate.answerDueAtMs.get(feature);
+
+    if (answerDueAt !== undefined && answerDueAt <= nowMs) {
       return true;
     }
 
@@ -304,5 +391,16 @@ export default class ProbePendingWorkGate {
     nowMs: number = Date.now(),
   ): void {
     ProbePendingWorkGate.lastPolledAtMs.set(feature, nowMs);
+
+    /*
+     * A due time an answer gave is this poll's to claim once it has come:
+     * the poll's own answer says when the next work comes due.
+     */
+    const answerDueAt: number | undefined =
+      ProbePendingWorkGate.answerDueAtMs.get(feature);
+
+    if (answerDueAt !== undefined && answerDueAt <= nowMs) {
+      ProbePendingWorkGate.answerDueAtMs.delete(feature);
+    }
   }
 }

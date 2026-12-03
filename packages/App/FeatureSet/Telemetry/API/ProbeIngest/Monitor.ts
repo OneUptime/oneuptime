@@ -17,9 +17,11 @@ import { ProbePendingWorkFeature } from "Common/Types/Probe/ProbePendingWork";
 import ProbeSyntheticClaimLimit, {
   PROBE_SYNTHETIC_LIMIT_FIELD,
 } from "Common/Types/Probe/ProbeSyntheticClaimLimit";
+import ProbeMonitorsDue from "Common/Types/Probe/ProbeMonitorsDue";
 import ProbePendingWorkHints from "Common/Server/Utils/Probe/ProbePendingWorkHints";
 import MonitorProbeService, {
   ClaimedMonitorProbe,
+  MonitorsDueAfterClaim,
 } from "Common/Server/Services/MonitorProbeService";
 import QueryHelper from "Common/Server/Types/Database/QueryHelper";
 import Express, {
@@ -242,6 +244,12 @@ router.post(
           data[PROBE_SYNTHETIC_LIMIT_FIELD],
         );
 
+      /*
+       * Before the claim reads anything: monitors marked pending since then
+       * are not cleared by what this poll does not find (#12300, #12311).
+       */
+      const pollStartedAt: Date = OneUptimeDate.getCurrentDate();
+
       const claimed: Array<ClaimedMonitorProbe> =
         await MonitorProbeService.claimMonitorProbesForProbing({
           probeId: probeId,
@@ -256,6 +264,56 @@ router.post(
           res.setHeader(name, value);
         }
       }
+
+      /*
+       * A claim that handed out every monitor that was due says when the
+       * probe's next one comes due, so its workers ask then and not at
+       * every moment of every minute (#12311); and the probe's hints say
+       * whether monitors may be waiting, which is how one made due early -
+       * added, switched back on, its interval changed - reaches a probe
+       * that is waiting (MonitorProbeService.markProbesPending). A full
+       * batch says nothing, and the probe asks on as it always did.
+       *
+       * Whatever this does, the claimed monitors go out: the claim has
+       * moved each one on to its next check already, so an answer lost
+       * here would be a check missed. It does not throw; should it, the
+       * answer says nothing, as a full batch's does.
+       */
+      let monitorsDue: MonitorsDueAfterClaim = {
+        handedOutEverythingDue: false,
+        nextDueAt: undefined,
+      };
+
+      try {
+        monitorsDue = await MonitorProbeService.getMonitorsDueAfterClaim({
+          probeId: probeId,
+          pollStartedAt: pollStartedAt,
+          claimed: claimed,
+          limit: limit,
+          syntheticLimit: syntheticLimit,
+        });
+      } catch (err) {
+        logger.debug(
+          `Could not say when the next monitor of probe ${probeId.toString()} comes due: ${err instanceof Error ? err.message : String(err)}`,
+          getLogAttributesFromRequest(req as any),
+        );
+      }
+
+      for (const [name, value] of Object.entries(
+        ProbeMonitorsDue.buildHeader({
+          nextDueAt: monitorsDue.nextDueAt,
+          now: OneUptimeDate.getCurrentDate(),
+        }),
+      )) {
+        res.setHeader(name, value);
+      }
+
+      ProbePendingWorkHints.recordPollOutcome(
+        probeId,
+        ProbePendingWorkFeature.Monitors,
+        !monitorsDue.handedOutEverythingDue,
+        { pollStartedAt },
+      ).catch(() => {});
 
       logger.debug(
         `Claimed ${claimed.length} monitor probes for probing`,

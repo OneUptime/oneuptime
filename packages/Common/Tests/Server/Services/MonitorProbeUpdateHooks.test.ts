@@ -5,8 +5,10 @@ import ProbeService from "../../../Server/Services/ProbeService";
 import UpdateBy from "../../../Server/Types/Database/UpdateBy";
 import { OnUpdate } from "../../../Server/Types/Database/Hooks";
 import MonitorTieOnProbeChange from "../../../Server/Utils/NetworkDevice/MonitorTieOnProbeChange";
+import ProbePendingWorkHints from "../../../Server/Utils/Probe/ProbePendingWorkHints";
 import BadDataException from "../../../Types/Exception/BadDataException";
 import ObjectID from "../../../Types/ObjectID";
+import { ProbePendingWorkFeature } from "../../../Types/Probe/ProbePendingWork";
 import {
   afterEach,
   beforeEach,
@@ -81,6 +83,7 @@ describe("MonitorProbeService update hooks for probe reassignment", () => {
   let updateOneByIdSpy: ReturnType<typeof getJestSpyOn>;
   let refreshStatusSpy: ReturnType<typeof getJestSpyOn>;
   let tieFollowSpy: ReturnType<typeof getJestSpyOn>;
+  let markPendingSpy: ReturnType<typeof getJestSpyOn>;
 
   beforeEach(() => {
     stubProjectDirectory({});
@@ -108,6 +111,10 @@ describe("MonitorProbeService update hooks for probe reassignment", () => {
       MonitorTieOnProbeChange,
       "followProbesOf",
     ).mockResolvedValue(undefined);
+    markPendingSpy = getJestSpyOn(
+      ProbePendingWorkHints,
+      "markPendingWithoutWaiting",
+    ).mockImplementation(() => {});
   });
 
   afterEach(() => {
@@ -127,6 +134,7 @@ describe("MonitorProbeService update hooks for probe reassignment", () => {
     expect(result.carryForward).toEqual({
       probeChangedRowIds: [ROW_ID],
       probeChangedMonitorIds: [MONITOR_ID],
+      probeChangedTo: NEW_PROBE_ID,
     });
   });
 
@@ -189,5 +197,24 @@ describe("MonitorProbeService update hooks for probe reassignment", () => {
     );
     expect(refreshStatusSpy).toHaveBeenCalledWith(MONITOR_ID);
     expect(tieFollowSpy).toHaveBeenCalledWith([MONITOR_ID]);
+
+    // Due now on the new probe, which hears of it within seconds (#12311).
+    expect(markPendingSpy).toHaveBeenCalledTimes(1);
+    expect(String(markPendingSpy.mock.calls[0]![0])).toBe(
+      NEW_PROBE_ID.toString(),
+    );
+    expect(markPendingSpy.mock.calls[0]![1]).toBe(
+      ProbePendingWorkFeature.Monitors,
+    );
+  });
+
+  it("a swap none of whose rows was saved marks no probe pending (#12311)", async () => {
+    const onUpdate: OnUpdate<MonitorProbe> = await callOnBeforeUpdate(
+      makeUpdateBy({ probeId: NEW_PROBE_ID }),
+    );
+
+    await callOnUpdateSuccess(onUpdate, []);
+
+    expect(markPendingSpy).not.toHaveBeenCalled();
   });
 });

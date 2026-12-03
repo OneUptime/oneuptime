@@ -12,6 +12,10 @@
  * that: nothing of the claimed rows is read again, and the monitors go out
  * in the claim's order, oldest due first. MonitorProbeClaimedMonitorsPostgres
  * holds what the claim hands back to what the read used to.
+ *
+ * The answer to a claim that handed out every monitor that was due says
+ * when the probe's next one comes due, and the probe asks then rather than
+ * at every moment of every minute (#12311).
  */
 import {
   ExpressApplication,
@@ -22,9 +26,11 @@ import Monitor from "Common/Models/DatabaseModels/Monitor";
 import MonitorSecret from "Common/Models/DatabaseModels/MonitorSecret";
 import MonitorProbeService, {
   ClaimedMonitorProbe,
+  MonitorsDueAfterClaim,
 } from "Common/Server/Services/MonitorProbeService";
 import MonitorSecretService from "Common/Server/Services/MonitorSecretService";
 import NetworkDeviceHydrationUtil from "Common/Server/Utils/Monitor/NetworkDeviceHydrationUtil";
+import ProbePendingWorkHints from "Common/Server/Utils/Probe/ProbePendingWorkHints";
 import ProbeSchedulingLimiterInstance from "Common/Server/Utils/Probe/ProbeSchedulingLimiter";
 import { JSONArray, JSONObject } from "Common/Types/JSON";
 import MonitorSecretType from "Common/Types/Monitor/MonitorSecretType";
@@ -33,6 +39,11 @@ import MonitorSteps from "Common/Types/Monitor/MonitorSteps";
 import MonitorType from "Common/Types/Monitor/MonitorType";
 import ObjectID from "Common/Types/ObjectID";
 import ProbeCapability from "Common/Types/Probe/ProbeCapability";
+import ProbeMonitorsDue, {
+  NO_MONITOR_DUE,
+  PROBE_MONITORS_DUE_IN_HEADER,
+} from "Common/Types/Probe/ProbeMonitorsDue";
+import { ProbePendingWorkFeature } from "Common/Types/Probe/ProbePendingWork";
 import ProbeSyntheticClaimLimit, {
   PROBE_SYNTHETIC_LIMIT_APPLIED_HEADER,
 } from "Common/Types/Probe/ProbeSyntheticClaimLimit";
@@ -46,7 +57,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
-import { Mock } from "jest-mock";
+import { Mock, SpyInstance } from "jest-mock";
 import http from "http";
 import { AddressInfo } from "net";
 
@@ -126,6 +137,7 @@ jest.mock("Common/Server/Services/MonitorProbeService", () => {
     default: {
       claimMonitorProbesForProbing: jest.fn(),
       countMonitorProbesDueForProbing: jest.fn(),
+      getMonitorsDueAfterClaim: jest.fn(),
       findBy: jest.fn(),
       findOneBy: jest.fn(),
       findOneById: jest.fn(),
@@ -188,11 +200,13 @@ type AnyMock = Mock<(...args: Array<any>) => any>;
 
 const monitorProbeService: {
   claimMonitorProbesForProbing: AnyMock;
+  getMonitorsDueAfterClaim: AnyMock;
   findBy: AnyMock;
   findOneBy: AnyMock;
   findOneById: AnyMock;
 } = MonitorProbeService as unknown as {
   claimMonitorProbesForProbing: AnyMock;
+  getMonitorsDueAfterClaim: AnyMock;
   findBy: AnyMock;
   findOneBy: AnyMock;
   findOneById: AnyMock;
@@ -334,6 +348,10 @@ interface ListAnswer {
   count: number | null;
   // The synthetic limit the answer says the claim was held to (#12299).
   syntheticLimitApplied: string | null;
+  // When the probe's next monitor comes due, as the answer says it (#12311).
+  monitorsDueIn: string | null;
+  // What the probe reads from it (FetchList).
+  dueInMs: number | null | undefined;
 }
 
 // What a probe's HTTP client reads from /monitor/list.
@@ -371,6 +389,10 @@ async function fetchList(
     syntheticLimitApplied: response.headers.get(
       PROBE_SYNTHETIC_LIMIT_APPLIED_HEADER,
     ),
+    monitorsDueIn: response.headers.get(PROBE_MONITORS_DUE_IN_HEADER),
+    dueInMs: ProbeMonitorsDue.readDueInMs(
+      Object.fromEntries(response.headers.entries()),
+    ),
   };
 }
 
@@ -394,6 +416,7 @@ describe("a probe's monitors are handed out from the claim alone", () => {
   let running: RunningServer | null = null;
   // The probe's due monitors in this test, as the claim reads them.
   let due: Array<ClaimedSpec> = [];
+  let recordSpy: SpyInstance<typeof ProbePendingWorkHints.recordPollOutcome>;
 
   beforeAll(async () => {
     const app: ExpressApplication = createExpressApp();
@@ -442,6 +465,16 @@ describe("a probe's monitors are handed out from the claim alone", () => {
     hydration.hydrateNetworkDeviceMonitors.mockResolvedValue(
       undefined as never,
     );
+    // Everything due handed out, and the next monitor due in a minute (#12311).
+    monitorProbeService.getMonitorsDueAfterClaim.mockImplementation((() => {
+      return Promise.resolve({
+        handedOutEverythingDue: true,
+        nextDueAt: new Date(Date.now() + 60 * 1000),
+      });
+    }) as never);
+    recordSpy = jest
+      .spyOn(ProbePendingWorkHints, "recordPollOutcome")
+      .mockResolvedValue(undefined);
   });
 
   test("hands out the claimed monitors as the claim read them, in its order: oldest due first", async () => {
@@ -698,5 +731,180 @@ describe("a probe's monitors are handed out from the claim alone", () => {
     expect((calls[1]![0] as { syntheticLimit?: number }).syntheticLimit).toBe(
       0,
     );
+  });
+
+  /*
+   * WHEN THE PROBE'S NEXT MONITOR COMES DUE (#12311). Each of a probe's
+   * workers asked at its moment of every minute, almost always for
+   * nothing. The answer to a claim that handed out every monitor that was
+   * due now says when the next one comes due, in milliseconds, and the
+   * probe asks then; one that may have left some due says nothing, and the
+   * probe asks on, as it does against a server from before this.
+   */
+  describe("the answer says when the probe's next monitor comes due (#12311)", () => {
+    function answerWith(monitorsDue: MonitorsDueAfterClaim): void {
+      monitorProbeService.getMonitorsDueAfterClaim.mockResolvedValue(
+        monitorsDue as never,
+      );
+    }
+
+    test("everything due handed out: in how many milliseconds the next one comes due, and the hints say no monitor waits", async () => {
+      answerWith({
+        handedOutEverythingDue: true,
+        nextDueAt: new Date(Date.now() + 45 * 1000),
+      });
+
+      const answer: ListAnswer = await fetchList(running!.origin, {
+        limit: 10,
+      });
+
+      expect(answer.status).toBe(200);
+      expect(answer.count).toBe(3);
+      expect(answer.dueInMs).toBeGreaterThan(40 * 1000);
+      expect(answer.dueInMs).toBeLessThanOrEqual(45 * 1000);
+
+      expect(recordSpy).toHaveBeenCalledTimes(1);
+      expect(recordSpy).toHaveBeenCalledWith(
+        expect.anything(),
+        ProbePendingWorkFeature.Monitors,
+        false,
+        { pollStartedAt: expect.any(Date) },
+      );
+      expect(String(recordSpy.mock.calls[0]![0])).toBe(PROBE_ID);
+    });
+
+    test('nothing upcoming the probe may be handed: "none", and the probe keeps only its fallback ask', async () => {
+      monitorProbeService.claimMonitorProbesForProbing.mockResolvedValue(
+        [] as never,
+      );
+      answerWith({ handedOutEverythingDue: true, nextDueAt: null });
+
+      const answer: ListAnswer = await fetchList(running!.origin, {
+        limit: 10,
+      });
+
+      expect(answer.status).toBe(200);
+      expect(answer.list).toEqual([]);
+      expect(answer.monitorsDueIn).toBe(NO_MONITOR_DUE);
+      expect(answer.dueInMs).toBeNull();
+      expect(recordSpy).toHaveBeenCalledWith(
+        expect.anything(),
+        ProbePendingWorkFeature.Monitors,
+        false,
+        { pollStartedAt: expect.any(Date) },
+      );
+    });
+
+    test("a next monitor due already - made due while the claim ran - is due in 0 ms", async () => {
+      answerWith({
+        handedOutEverythingDue: true,
+        nextDueAt: new Date(Date.now() - 500),
+      });
+
+      const answer: ListAnswer = await fetchList(running!.origin, {
+        limit: 10,
+      });
+
+      expect(answer.monitorsDueIn).toBe("0");
+      expect(answer.dueInMs).toBe(0);
+    });
+
+    test("a claim that may have left some due - a full batch, a full synthetic room - says nothing, and the hints say monitors may wait", async () => {
+      answerWith({ handedOutEverythingDue: false, nextDueAt: undefined });
+
+      const answer: ListAnswer = await fetchList(running!.origin, {
+        limit: 3,
+      });
+
+      expect(answer.status).toBe(200);
+      expect(answer.count).toBe(3);
+      expect(answer.monitorsDueIn).toBeNull();
+      expect(answer.dueInMs).toBeUndefined();
+      expect(recordSpy).toHaveBeenCalledWith(
+        expect.anything(),
+        ProbePendingWorkFeature.Monitors,
+        true,
+        { pollStartedAt: expect.any(Date) },
+      );
+    });
+
+    test("asks with the claim's own arguments, what it handed out, and when the poll started - before the claim read anything", async () => {
+      let claimedAt: number = 0;
+      let handedOut: Array<ClaimedMonitorProbe> = [];
+
+      monitorProbeService.claimMonitorProbesForProbing.mockImplementation(
+        (() => {
+          claimedAt = Date.now();
+          handedOut = due.map(claimedOf);
+          return Promise.resolve(handedOut);
+        }) as never,
+      );
+
+      const before: number = Date.now();
+
+      await fetchList(running!.origin, { limit: 7, syntheticLimit: 2 });
+
+      expect(
+        monitorProbeService.getMonitorsDueAfterClaim,
+      ).toHaveBeenCalledTimes(1);
+
+      const asked: {
+        probeId: ObjectID;
+        pollStartedAt: Date;
+        claimed: Array<ClaimedMonitorProbe>;
+        limit: number;
+        syntheticLimit?: number;
+      } = monitorProbeService.getMonitorsDueAfterClaim.mock.calls[0]![0] as {
+        probeId: ObjectID;
+        pollStartedAt: Date;
+        claimed: Array<ClaimedMonitorProbe>;
+        limit: number;
+        syntheticLimit?: number;
+      };
+
+      expect(asked.probeId.toString()).toBe(PROBE_ID);
+      expect(asked.claimed).toBe(handedOut);
+      expect(asked.limit).toBe(7);
+      expect(asked.syntheticLimit).toBe(2);
+      expect(asked.pollStartedAt.getTime()).toBeGreaterThanOrEqual(before);
+      expect(asked.pollStartedAt.getTime()).toBeLessThanOrEqual(claimedAt);
+
+      // The hints are stamped with the same moment.
+      expect(
+        (recordSpy.mock.calls[0]![3] as { pollStartedAt: Date }).pollStartedAt,
+      ).toBe(asked.pollStartedAt);
+    });
+
+    test("whatever the read of the next due time does, the claimed monitors go out: it saying nothing, the probe asks on", async () => {
+      monitorProbeService.getMonitorsDueAfterClaim.mockRejectedValue(
+        new Error("the database went away") as never,
+      );
+
+      const answer: ListAnswer = await fetchList(running!.origin, {
+        limit: 10,
+      });
+
+      expect(answer.status).toBe(200);
+      expect(answer.count).toBe(3);
+      expect(answer.monitorsDueIn).toBeNull();
+      expect(recordSpy).toHaveBeenCalledWith(
+        expect.anything(),
+        ProbePendingWorkFeature.Monitors,
+        true,
+        { pollStartedAt: expect.any(Date) },
+      );
+    });
+
+    test("hints that cannot be written hold nothing up: the answer goes out", async () => {
+      recordSpy.mockReturnValue(new Promise<void>(() => {}));
+
+      const answer: ListAnswer = await fetchList(running!.origin, {
+        limit: 10,
+      });
+
+      expect(answer.status).toBe(200);
+      expect(answer.count).toBe(3);
+      expect(answer.dueInMs).toBeGreaterThan(0);
+    });
   });
 });
