@@ -71312,5 +71312,15 @@
   "Azure accepted the app registration, but it may not read the subscription's Azure OpenAI or Foundry resources.": "Azure godtog appregistreringen, men den får inte läsa prenumerationens Azure OpenAI- eller Foundry-resurser.",
   "No usage in this time range from the accounts that could be read.": "Ingen användning under den här perioden från de konton som kunde läsas.",
   "{{names}} could not be read, so their usage may be missing here.": "{{names}} kunde inte läsas, så deras användning kan saknas här.",
-  "{{names}} could not be read, so their usage may be missing here._one": "{{names}} kunde inte läsas, så dess användning kan saknas här."
+  "{{names}} could not be read, so their usage may be missing here._one": "{{names}} kunde inte läsas, så dess användning kan saknas här.",
+  "Covered Alert IDs": "ID:n för täckta larm",
+  "Covered by the investigation of another alert": "Täckt av utredningen av ett annat larm",
+  "Covered by the investigation of another incident": "Täckt av utredningen av en annan incident",
+  "OneUptime AI was already investigating alert {{recordNumber}} of the same monitor, criteria and series, so this alert joined that investigation. Its report is posted on this alert's timeline too.": "OneUptime AI utredde redan larm {{recordNumber}} från samma monitor, kriterium och serie, så det här larmet anslöt till den utredningen. Dess rapport publiceras även på det här larmets tidslinje.",
+  "OneUptime AI was already investigating another alert of the same monitor, criteria and series, so this alert joined that investigation. Its report is posted on this alert's timeline too.": "OneUptime AI utredde redan ett annat larm från samma monitor, kriterium och serie, så det här larmet anslöt till den utredningen. Dess rapport publiceras även på det här larmets tidslinje.",
+  "OneUptime AI was already investigating another incident of the same monitor, criteria and series, so this incident joined that investigation. Its report is posted on this incident's timeline too.": "OneUptime AI utredde redan en annan incident från samma monitor, kriterium och serie, så den här incidenten anslöt till den utredningen. Dess rapport publiceras även på den här incidentens tidslinje.",
+  "OneUptime AI was already investigating incident {{recordNumber}} of the same monitor, criteria and series, so this incident joined that investigation. Its report is posted on this incident's timeline too.": "OneUptime AI utredde redan incident {{recordNumber}} från samma monitor, kriterium och serie, så den här incidenten anslöt till den utredningen. Dess rapport publiceras även på den här incidentens tidslinje.",
+  "They joined an investigation of the same monitor, criteria and series already under way, whose report was posted on them too.": "De anslöt till en redan pågående utredning från samma monitor, kriterium och serie, vars rapport även publicerades på dem.",
+  "To look into this alert on its own, ask OneUptime AI below.": "Om du vill granska det här larmet för sig kan du fråga OneUptime AI nedan.",
+  "To look into this incident on its own, ask OneUptime AI below.": "Om du vill granska den här incidenten för sig kan du fråga OneUptime AI nedan."
 }

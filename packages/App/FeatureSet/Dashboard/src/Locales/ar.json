@@ -71312,5 +71312,15 @@
   "Azure accepted the app registration, but it may not read the subscription's Azure OpenAI or Foundry resources.": "قبل Azure تسجيل التطبيق، لكن قد لا يحق له قراءة موارد Azure OpenAI أو Foundry في الاشتراك.",
   "No usage in this time range from the accounts that could be read.": "لا يوجد استخدام في هذا النطاق الزمني من الحسابات التي أمكن قراءتها.",
   "{{names}} could not be read, so their usage may be missing here.": "تعذّرت قراءة {{names}}، لذا قد يكون استخدامها غير ظاهر هنا.",
-  "{{names}} could not be read, so their usage may be missing here._one": "تعذّرت قراءة {{names}}، لذا قد يكون استخدامه غير ظاهر هنا."
+  "{{names}} could not be read, so their usage may be missing here._one": "تعذّرت قراءة {{names}}، لذا قد يكون استخدامه غير ظاهر هنا.",
+  "Covered Alert IDs": "معرّفات التنبيهات المشمولة",
+  "Covered by the investigation of another alert": "مشمول بتحقيق تنبيه آخر",
+  "Covered by the investigation of another incident": "مشمولة بتحقيق حادثة أخرى",
+  "OneUptime AI was already investigating alert {{recordNumber}} of the same monitor, criteria and series, so this alert joined that investigation. Its report is posted on this alert's timeline too.": "كان OneUptime AI يحقق بالفعل في التنبيه {{recordNumber}} من المراقبة والمعيار والسلسلة نفسها، لذا انضم هذا التنبيه إلى ذلك التحقيق. ويُنشر تقريره في المخطط الزمني لهذا التنبيه أيضًا.",
+  "OneUptime AI was already investigating another alert of the same monitor, criteria and series, so this alert joined that investigation. Its report is posted on this alert's timeline too.": "كان OneUptime AI يحقق بالفعل في تنبيه آخر من المراقبة والمعيار والسلسلة نفسها، لذا انضم هذا التنبيه إلى ذلك التحقيق. ويُنشر تقريره في المخطط الزمني لهذا التنبيه أيضًا.",
+  "OneUptime AI was already investigating another incident of the same monitor, criteria and series, so this incident joined that investigation. Its report is posted on this incident's timeline too.": "كان OneUptime AI يحقق بالفعل في حادثة أخرى من المراقبة والمعيار والسلسلة نفسها، لذا انضمت هذه الحادثة إلى ذلك التحقيق. ويُنشر تقريره في المخطط الزمني لهذه الحادثة أيضًا.",
+  "OneUptime AI was already investigating incident {{recordNumber}} of the same monitor, criteria and series, so this incident joined that investigation. Its report is posted on this incident's timeline too.": "كان OneUptime AI يحقق بالفعل في الحادثة {{recordNumber}} من المراقبة والمعيار والسلسلة نفسها، لذا انضمت هذه الحادثة إلى ذلك التحقيق. ويُنشر تقريره في المخطط الزمني لهذه الحادثة أيضًا.",
+  "They joined an investigation of the same monitor, criteria and series already under way, whose report was posted on them too.": "انضمت إلى تحقيق جارٍ بالفعل من المراقبة والمعيار والسلسلة نفسها، ونُشر تقريره عليها أيضًا.",
+  "To look into this alert on its own, ask OneUptime AI below.": "لفحص هذا التنبيه وحده، اسأل OneUptime AI أدناه.",
+  "To look into this incident on its own, ask OneUptime AI below.": "لفحص هذه الحادثة وحدها، اسأل OneUptime AI أدناه."
 }

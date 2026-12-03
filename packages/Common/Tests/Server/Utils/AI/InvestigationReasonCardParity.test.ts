@@ -238,7 +238,8 @@ describe("the cases cover every code, kind and source", () => {
       }),
     );
 
-    expect(WORDED_NOT_STARTED_CODES.length).toBe(15);
+    // 16 since #12350: covered_by_investigation.
+    expect(WORDED_NOT_STARTED_CODES.length).toBe(16);
 
     for (const code of WORDED_NOT_STARTED_CODES) {
       for (const kind of KINDS) {
@@ -652,4 +653,59 @@ describe("the other messages about a missing provider name the LLM Providers set
       expect(message).not.toMatch(AI_PROVIDER);
     }
   });
+});
+
+/*
+ * An alert that joined the investigation of another alert of its signal
+ * (#12350): the server's English and the card both name that alert by its
+ * number, and say another alert's when the number is not known.
+ */
+describe("a record covered by another record's investigation", () => {
+  test.each(KINDS)(
+    "names the covering %s by its number on both sides",
+    (kind: InvestigationReasonKind) => {
+      const reason: InvestigationNotStartedReason =
+        InvestigationEligibility.reason(
+          "covered_by_investigation",
+          subjectOf(kind),
+          undefined,
+          { coveringAlertNumber: "ALT-42" },
+        );
+      const words: InvestigationNotStartedWords | null =
+        getInvestigationNotStartedWords({
+          reason,
+          subjectType: kind,
+          translator: ENGLISH,
+        });
+
+      expect(reason.facts?.coveringAlertNumber).toBe("ALT-42");
+      expect(reason.description).toContain(`${kind} ALT-42`);
+      expect(withoutIsolateMarks(words!.description)).toContain(
+        `${kind} ALT-42`,
+      );
+    },
+  );
+
+  test.each(KINDS)(
+    "says another %s's when the number is not known",
+    (kind: InvestigationReasonKind) => {
+      const reason: InvestigationNotStartedReason =
+        InvestigationEligibility.reason(
+          "covered_by_investigation",
+          subjectOf(kind),
+        );
+
+      expect(reason.facts?.coveringAlertNumber).toBeUndefined();
+      expect(reason.description).toContain(`another ${kind}`);
+      expect(
+        withoutIsolateMarks(
+          getInvestigationNotStartedWords({
+            reason,
+            subjectType: kind,
+            translator: ENGLISH,
+          })!.description,
+        ),
+      ).toContain(`another ${kind}`);
+    },
+  );
 });

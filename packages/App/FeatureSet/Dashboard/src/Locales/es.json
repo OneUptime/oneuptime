@@ -71312,5 +71312,15 @@
   "Azure accepted the app registration, but it may not read the subscription's Azure OpenAI or Foundry resources.": "Azure aceptó el registro de aplicación, pero no puede leer los recursos de Azure OpenAI o Foundry de la suscripción.",
   "No usage in this time range from the accounts that could be read.": "No hay uso de las cuentas que se pudieron leer en este intervalo de tiempo.",
   "{{names}} could not be read, so their usage may be missing here.": "No se pudieron leer {{names}}, así que su uso puede faltar aquí.",
-  "{{names}} could not be read, so their usage may be missing here._one": "No se pudo leer {{names}}, así que su uso puede faltar aquí."
+  "{{names}} could not be read, so their usage may be missing here._one": "No se pudo leer {{names}}, así que su uso puede faltar aquí.",
+  "Covered Alert IDs": "ID de alertas cubiertas",
+  "Covered by the investigation of another alert": "Cubierta por la investigación de otra alerta",
+  "Covered by the investigation of another incident": "Cubierto por la investigación de otro incidente",
+  "OneUptime AI was already investigating alert {{recordNumber}} of the same monitor, criteria and series, so this alert joined that investigation. Its report is posted on this alert's timeline too.": "OneUptime AI ya estaba investigando la alerta {{recordNumber}} del mismo monitor, criterio y serie, así que esta alerta se unió a esa investigación. Su informe también se publica en la cronología de esta alerta.",
+  "OneUptime AI was already investigating another alert of the same monitor, criteria and series, so this alert joined that investigation. Its report is posted on this alert's timeline too.": "OneUptime AI ya estaba investigando otra alerta del mismo monitor, criterio y serie, así que esta alerta se unió a esa investigación. Su informe también se publica en la cronología de esta alerta.",
+  "OneUptime AI was already investigating another incident of the same monitor, criteria and series, so this incident joined that investigation. Its report is posted on this incident's timeline too.": "OneUptime AI ya estaba investigando otro incidente del mismo monitor, criterio y serie, así que este incidente se unió a esa investigación. Su informe también se publica en la cronología de este incidente.",
+  "OneUptime AI was already investigating incident {{recordNumber}} of the same monitor, criteria and series, so this incident joined that investigation. Its report is posted on this incident's timeline too.": "OneUptime AI ya estaba investigando el incidente {{recordNumber}} del mismo monitor, criterio y serie, así que este incidente se unió a esa investigación. Su informe también se publica en la cronología de este incidente.",
+  "They joined an investigation of the same monitor, criteria and series already under way, whose report was posted on them too.": "Se unieron a una investigación ya en curso del mismo monitor, criterio y serie, cuyo informe también se publicó en ellos.",
+  "To look into this alert on its own, ask OneUptime AI below.": "Para examinar esta alerta por separado, pregúntale a OneUptime AI abajo.",
+  "To look into this incident on its own, ask OneUptime AI below.": "Para examinar este incidente por separado, pregúntale a OneUptime AI abajo."
 }
