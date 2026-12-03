@@ -3,6 +3,8 @@ import InsightStore, {
   UpsertCandidatesResult,
 } from "../../../../../Server/Utils/AI/SRE/Insights/InsightStore";
 import InsightDetectors from "../../../../../Server/Utils/AI/SRE/Insights/Detectors/Index";
+import MetricDriftDetector from "../../../../../Server/Utils/AI/SRE/Insights/Detectors/MetricDriftDetector";
+import MetricBaselineService from "../../../../../Server/Services/MetricBaselineService";
 import InsightFixRouting from "../../../../../Server/Utils/AI/SRE/Insights/FixRouting";
 import InsightTriage from "../../../../../Server/Utils/AI/SRE/Insights/Triage";
 import {
@@ -141,8 +143,33 @@ describe("InsightScanner.scanAllProjects — flag gating and isolation", () => {
       }),
     );
     expect(scanProject).toHaveBeenCalledTimes(2);
-    expect(scanProject).toHaveBeenCalledWith(projectA);
-    expect(scanProject).toHaveBeenCalledWith(projectB);
+    expect(scanProject).toHaveBeenCalledWith(projectA, expect.any(Date));
+    expect(scanProject).toHaveBeenCalledWith(projectB, expect.any(Date));
+  });
+
+  test("every project of one sweep gets the sweep's start, taken before the first scan", async () => {
+    const projectA: Project = fakeProject({ id: ObjectID.generate() });
+    const projectB: Project = fakeProject({ id: ObjectID.generate() });
+    jest
+      .spyOn(ProjectService, "findBy")
+      .mockResolvedValue([projectA, projectB]);
+    const scanStartedAt: Array<number> = [];
+    const scanProject: jest.SpyInstance = jest
+      .spyOn(InsightScanner, "scanProjectForInsights")
+      .mockImplementation((): Promise<void> => {
+        scanStartedAt.push(Date.now());
+        return Promise.resolve();
+      });
+
+    await InsightScanner.scanAllProjects();
+
+    expect(scanProject).toHaveBeenCalledTimes(2);
+    const tickA: Date = scanProject.mock.calls[0][1] as Date;
+    const tickB: Date = scanProject.mock.calls[1][1] as Date;
+    expect(tickA).toBeInstanceOf(Date);
+    // One clock for the whole sweep, however long it takes to reach B.
+    expect(tickB).toBe(tickA);
+    expect(tickA.getTime()).toBeLessThanOrEqual(scanStartedAt[0]!);
   });
 
   test("no opted-in projects → no scans", async () => {
@@ -170,7 +197,7 @@ describe("InsightScanner.scanAllProjects — flag gating and isolation", () => {
     await expect(InsightScanner.scanAllProjects()).resolves.toBeUndefined();
 
     expect(scanProject).toHaveBeenCalledTimes(2);
-    expect(scanProject).toHaveBeenCalledWith(projectB);
+    expect(scanProject).toHaveBeenCalledWith(projectB, expect.any(Date));
   });
 
   test("never throws into the cron caller — even the project listing failing resolves quietly", async () => {
@@ -184,6 +211,82 @@ describe("InsightScanner.scanAllProjects — flag gating and isolation", () => {
     await expect(InsightScanner.scanAllProjects()).resolves.toBeUndefined();
 
     expect(scanProject).not.toHaveBeenCalled();
+  });
+});
+
+/*
+ * A once-a-day detector (MetricDrift) looks on the scanner's first tick of
+ * its hour, judged by when the sweep began: a sweep that takes longer than
+ * the hour's first fifteen minutes to reach a project still gives it the
+ * look, and a sweep that began on another tick gives none.
+ */
+describe("InsightScanner — a once-a-day detector in a sweep that outlasts its tick", () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  async function sweep(data: {
+    sweepStart: Date;
+    reachedAt: Date;
+  }): Promise<{ projects: Array<Project>; drift: jest.SpyInstance }> {
+    let clock: Date = data.sweepStart;
+    jest.spyOn(OneUptimeDate, "getCurrentDate").mockImplementation(() => {
+      return clock;
+    });
+
+    const projects: Array<Project> = [
+      fakeProject({ id: ObjectID.generate() }),
+      fakeProject({ id: ObjectID.generate() }),
+    ];
+    jest.spyOn(ProjectService, "findBy").mockImplementation(() => {
+      // Listed: the projects' scans come later in the sweep.
+      clock = data.reachedAt;
+      return Promise.resolve(projects);
+    });
+    // Nothing stranded: the self-heal sweep is a no-op.
+    jest.spyOn(AIInsightService, "findBy").mockResolvedValue([]);
+    jest
+      .spyOn(InsightDetectors, "getAllDetectors")
+      .mockReturnValue([new MetricDriftDetector()]);
+    const drift: jest.SpyInstance = jest
+      .spyOn(MetricBaselineService, "getWeekOverWeekDrift")
+      .mockResolvedValue([]);
+
+    await InsightScanner.scanAllProjects();
+
+    return { projects, drift };
+  }
+
+  test("every project gets MetricDrift's daily look, even those reached after the hour's first fifteen minutes", async () => {
+    const { projects, drift } = await sweep({
+      sweepStart: new Date("2026-12-03T05:05:59.000Z"),
+      reachedAt: new Date("2026-12-03T05:31:00.000Z"),
+    });
+
+    expect(drift).toHaveBeenCalledTimes(2);
+    for (const project of projects) {
+      expect(drift).toHaveBeenCalledWith(
+        expect.objectContaining({ projectId: project.id }),
+      );
+    }
+  });
+
+  test("a sweep that began on the hour's second tick gives no project the look", async () => {
+    const { drift } = await sweep({
+      sweepStart: new Date("2026-12-03T05:20:59.000Z"),
+      reachedAt: new Date("2026-12-03T05:21:30.000Z"),
+    });
+
+    expect(drift).not.toHaveBeenCalled();
+  });
+
+  test("a sweep that began just before the hour gives no project the look, though it reaches them inside the window", async () => {
+    const { drift } = await sweep({
+      sweepStart: new Date("2026-12-03T04:50:59.000Z"),
+      reachedAt: new Date("2026-12-03T05:02:00.000Z"),
+    });
+
+    expect(drift).not.toHaveBeenCalled();
   });
 });
 
@@ -262,6 +365,38 @@ describe("InsightScanner.scanProjectForInsights — detectors and the store", ()
     expect(seenContexts[0]?.now).toBeInstanceOf(Date);
     // Same clock for every detector — windows must line up across sensors.
     expect(seenContexts[1]?.now).toBe(seenContexts[0]?.now);
+    // Scanned on its own, the project's clock is the tick's too.
+    expect(seenContexts[0]?.tickStartedAt).toBe(seenContexts[0]?.now);
+  });
+
+  test("every detector gets the sweep's start beside the project's own clock", async () => {
+    const seenContexts: Array<InsightScanContext> = [];
+    const sweepStart: Date = new Date("2026-12-03T05:05:59.000Z");
+
+    jest.spyOn(InsightDetectors, "getAllDetectors").mockReturnValue([
+      {
+        insightType: AIInsightType.MetricDrift,
+        detect: (
+          context: InsightScanContext,
+        ): Promise<Array<InsightCandidate>> => {
+          seenContexts.push(context);
+          return Promise.resolve([]);
+        },
+      },
+    ]);
+    jest
+      .spyOn(InsightStore, "upsertCandidates")
+      .mockResolvedValue(emptyUpsertResult());
+
+    await InsightScanner.scanProjectForInsights(fakeProject(), sweepStart);
+
+    expect(seenContexts).toHaveLength(1);
+    expect(seenContexts[0]?.tickStartedAt).toBe(sweepStart);
+    // The windows still end at the project's own clock.
+    expect(seenContexts[0]?.now).not.toBe(sweepStart);
+    expect(seenContexts[0]!.now.getTime()).toBeGreaterThan(
+      sweepStart.getTime(),
+    );
   });
 
   test("no candidates → the store is never touched", async () => {

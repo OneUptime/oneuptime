@@ -72,6 +72,13 @@ export default class InsightScanner {
       return;
     }
 
+    /*
+     * The sweep's start: a detector that looks once a day judges every
+     * project of this sweep by it, however long the sweep takes to reach
+     * the project (ScanTick).
+     */
+    const tickStartedAt: Date = OneUptimeDate.getCurrentDate();
+
     let projects: Array<Project> = [];
 
     try {
@@ -85,7 +92,7 @@ export default class InsightScanner {
 
     for (const project of projects) {
       try {
-        await this.scanProjectForInsights(project);
+        await this.scanProjectForInsights(project, tickStartedAt);
       } catch (error) {
         logger.error(
           `AI Insights: scan failed for project ${project.id?.toString()}: ${error}`,
@@ -180,10 +187,14 @@ export default class InsightScanner {
    * run every registered detector (isolated — one failing sensor must not
    * blind the others), dedupe/upsert the candidates through InsightStore,
    * then route each NEWLY created insight to ActionRequired and enqueue its
-   * triage (which, on a code-fault verdict, routes the fix).
+   * triage (which, on a code-fault verdict, routes the fix). tickStartedAt
+   * is when the sweep this scan belongs to began (now, when left out).
    */
   @CaptureSpan()
-  public static async scanProjectForInsights(project: Project): Promise<void> {
+  public static async scanProjectForInsights(
+    project: Project,
+    tickStartedAt?: Date | undefined,
+  ): Promise<void> {
     const projectId: ObjectID | undefined = project.id || undefined;
 
     if (!projectId) {
@@ -206,6 +217,7 @@ export default class InsightScanner {
     const context: InsightScanContext = {
       projectId: projectId,
       now: now,
+      tickStartedAt: tickStartedAt || now,
     };
 
     const candidates: Array<InsightCandidate> = [];

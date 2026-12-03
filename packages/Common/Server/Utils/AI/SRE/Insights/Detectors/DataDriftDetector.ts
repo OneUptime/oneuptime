@@ -27,6 +27,7 @@ import {
   InsightDetector,
   InsightScanContext,
 } from "../Types";
+import { isDailyInsightScanTick } from "../ScanTick";
 
 /*
  * DataDrift — a table's rows, or a data check's value, moving slowly enough
@@ -54,8 +55,7 @@ const WEEK_IN_DAYS: number = 7;
 const MAX_ROWS: number = 5000;
 
 // When in the day it runs, UTC: the scan runs far more often than this needs to.
-const SCAN_HOUR: number = 6;
-const SCAN_TICK_IN_MINUTES: number = 15;
+export const DATA_DRIFT_SCAN_HOUR_IN_UTC: number = 6;
 
 export interface DataDriftRow {
   name: string;
@@ -232,10 +232,7 @@ export default class DataDriftDetector implements InsightDetector {
     context: InsightScanContext,
   ): Promise<Array<InsightCandidate>> {
     // The scan ticks every fifteen minutes, and this one read is a day's worth.
-    if (
-      context.now.getUTCHours() !== SCAN_HOUR ||
-      context.now.getUTCMinutes() >= SCAN_TICK_IN_MINUTES
-    ) {
+    if (!isDailyInsightScanTick(context, DATA_DRIFT_SCAN_HOUR_IN_UTC)) {
       return [];
     }
 

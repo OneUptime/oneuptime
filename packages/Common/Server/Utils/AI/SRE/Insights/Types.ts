@@ -19,6 +19,12 @@ export interface InsightScanContext {
   projectId: ObjectID;
   // The scan tick's single clock — all windows are computed from this.
   now: Date;
+  /*
+   * When the tick's sweep over every project began. A detector that looks on
+   * some ticks only (once a day) decides by this, not by `now`: a long sweep
+   * reaches its last projects minutes later (ScanTick). Unset, `now` stands in.
+   */
+  tickStartedAt?: Date | undefined;
 }
 
 /*
