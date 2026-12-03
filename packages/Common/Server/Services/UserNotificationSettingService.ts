@@ -1992,12 +1992,7 @@ export class Service extends DatabaseService<UserNotificationSetting> {
 
     item.alertByEmail = true;
 
-    await this.create({
-      data: item,
-      props: {
-        isRoot: true,
-      },
-    });
+    await this.createDefaultSetting(item);
   }
 
   /*
@@ -2060,12 +2055,7 @@ export class Service extends DatabaseService<UserNotificationSetting> {
 
     item.alertByEmail = true;
 
-    await this.create({
-      data: item,
-      props: {
-        isRoot: true,
-      },
-    });
+    await this.createDefaultSetting(item);
   }
 
   private async addMonitorNotificationSettings(
@@ -2271,25 +2261,38 @@ export class Service extends DatabaseService<UserNotificationSetting> {
         item.alertByPush = true;
       }
 
-      try {
-        await this.create({
-          data: item,
-          props: {
-            isRoot: true,
-          },
-        });
-      } finally {
-        /*
-         * Made as a notification tells them, in a pass that may have read
-         * the settings of everybody it tells before this one existed (and
-         * a create that failed may have lost to another server's): their
-         * notification reads their own setting, and finds it. Read with
-         * everybody's, it was missed - of owners added together, none of
-         * them with a setting for the event yet, only the first was told.
-         */
+      await this.createDefaultSetting(item);
+    }
+  }
+
+  /*
+   * Makes a person's default setting for an event: what every add...
+   * NotificationSettings method above makes for one who has none. Each of
+   * them makes it through here, never with create() of its own.
+   *
+   * It is made as a notification tells them, in a pass that may have read
+   * the settings of everybody it tells before this one existed - and a
+   * create that failed may have lost to another server's. So their
+   * notification reads their own setting, and finds it (forgetPerson). Read
+   * with everybody's, it was missed: of the people a notification told
+   * together, none of them with a setting for its event yet, only the first
+   * was told (#12664). Outside a pass, nothing to forget.
+   */
+  private async createDefaultSetting(
+    setting: UserNotificationSetting,
+  ): Promise<void> {
+    try {
+      await this.create({
+        data: setting,
+        props: {
+          isRoot: true,
+        },
+      });
+    } finally {
+      if (setting.userId && setting.projectId && setting.eventType) {
         SharedReads.forgetPerson({
-          key: settingReadKey(projectId, eventType),
-          userId: userId,
+          key: settingReadKey(setting.projectId, setting.eventType),
+          userId: setting.userId,
         });
       }
     }
