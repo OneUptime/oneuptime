@@ -1,10 +1,16 @@
 import { QueueJob } from "../../Infrastructure/Queue";
+import AlertEpisodeMemberService from "../../Services/AlertEpisodeMemberService";
 import AlertService from "../../Services/AlertService";
 import AlertStateTimelineService from "../../Services/AlertStateTimelineService";
+import IncidentEpisodeMemberService from "../../Services/IncidentEpisodeMemberService";
 import IncidentService from "../../Services/IncidentService";
 import IncidentStateTimelineService from "../../Services/IncidentStateTimelineService";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
+import EpisodeMembersAddedPost, {
+  EPISODE_MEMBERS_ADDED_POST_JOB,
+  WaitingMembers,
+} from "../Episode/EpisodeMembersAddedPost";
 import logger, { LogAttributes } from "../Logger";
 import WorkspaceCreatedMessageFirst from "../Workspace/WorkspaceCreatedMessageFirst";
 import CreatedFollowUpSteps, {
@@ -31,11 +37,20 @@ import RecordStateChangeFollowUp, {
  *
  * The same queue runs a record's state-change follow-up job
  * (RecordStateChangeFollowUp, #12321): what the record's state changes
- * made while a monitor's result was evaluated post, in order.
+ * made while a monitor's result was evaluated post, in order. And an
+ * episode's "added" job (EpisodeMembersAddedPost, #12325): one entry naming
+ * the records a grouping rule added to it in a window.
  */
 export default class RecordCreatedFollowUpRun {
   public static async run(job: QueueJob): Promise<void> {
     const data: JSONObject = (job.data || {}) as JSONObject;
+
+    // Names an episode, not a record.
+    if (job.name === EPISODE_MEMBERS_ADDED_POST_JOB) {
+      await this.postWaitingMembersAdded({ job: job, data: data });
+      return;
+    }
+
     const recordType: unknown = data["recordType"];
     const recordIdText: unknown = data["recordId"];
 
@@ -187,6 +202,101 @@ export default class RecordCreatedFollowUpRun {
         } catch (queueError) {
           logger.error(
             `${RECORD_STATE_CHANGE_FOLLOW_UP_JOB}: could not queue the next state-change follow-up job of ${data.recordType.toLowerCase()} ${recordId.toString()}; its waiting state changes are posted after its next state change: ${queueError}`,
+            logAttributes,
+          );
+        }
+      }
+
+      throw err;
+    }
+  }
+
+  /*
+   * An episode's "added" job (EpisodeMembersAddedPost, #12325): writes one
+   * entry naming the records a grouping rule added to the episode and
+   * waiting in its line, filed when the first of them was added, and posts
+   * it once to the episode's Slack and Microsoft Teams channels. A run that
+   * fails is tried again by BullMQ, after a backoff. Should its last attempt
+   * fail, it first queues the episode's next job, a while later, so the
+   * records still waiting are never left without one.
+   */
+  private static async postWaitingMembersAdded(data: {
+    job: QueueJob;
+    data: JSONObject;
+  }): Promise<void> {
+    const memberType: unknown = data.data["memberType"];
+    const episodeIdText: unknown = data.data["episodeId"];
+    const projectIdText: unknown = data.data["projectId"];
+
+    if (
+      (memberType !== CreatedRecordType.Incident &&
+        memberType !== CreatedRecordType.Alert) ||
+      typeof episodeIdText !== "string" ||
+      !episodeIdText ||
+      typeof projectIdText !== "string" ||
+      !projectIdText
+    ) {
+      logger.warn(
+        `${EPISODE_MEMBERS_ADDED_POST_JOB}: a job that does not say which episode it is for was dropped.`,
+      );
+      return;
+    }
+
+    const episodeId: ObjectID = new ObjectID(episodeIdText);
+    const projectId: ObjectID = new ObjectID(projectIdText);
+    const isFinalAttempt: boolean = this.isFinalAttempt(data.job);
+    const logAttributes: LogAttributes = {
+      projectId: projectIdText,
+      [memberType === CreatedRecordType.Incident
+        ? "incidentEpisodeId"
+        : "alertEpisodeId"]: episodeIdText,
+    };
+
+    try {
+      await EpisodeMembersAddedPost.postWaiting({
+        memberType: memberType,
+        projectId: projectId,
+        episodeId: episodeId,
+        post: async (waiting: WaitingMembers): Promise<void> => {
+          // Added by the episode's grouping rule: no person to lead with.
+          if (memberType === CreatedRecordType.Incident) {
+            await IncidentEpisodeMemberService.createIncidentsAddedFeedItem({
+              projectId: projectId,
+              incidentEpisodeId: episodeId,
+              incidentIds: waiting.recordIds,
+              addedByUserId: undefined,
+              postedAt: waiting.firstAddedAt,
+            });
+            return;
+          }
+
+          await AlertEpisodeMemberService.createAlertsAddedFeedItem({
+            projectId: projectId,
+            alertEpisodeId: episodeId,
+            alertIds: waiting.recordIds,
+            addedByUserId: undefined,
+            postedAt: waiting.firstAddedAt,
+          });
+        },
+      });
+    } catch (err) {
+      logger.error(
+        `${EPISODE_MEMBERS_ADDED_POST_JOB}: a run of ${memberType.toLowerCase()} episode ${episodeIdText}'s "added" job failed${isFinalAttempt ? ", for the last time" : ", and is run again later"}: ${err}`,
+        logAttributes,
+      );
+
+      if (isFinalAttempt) {
+        // Best effort: should even this fail, the episode's next add queues its job.
+        try {
+          await EpisodeMembersAddedPost.queueJob({
+            memberType: memberType,
+            projectId: projectId,
+            episodeId: episodeId,
+            delayInMs: EpisodeMembersAddedPost.RETRY_LATER_MS,
+          });
+        } catch (queueError) {
+          logger.error(
+            `${EPISODE_MEMBERS_ADDED_POST_JOB}: could not queue ${memberType.toLowerCase()} episode ${episodeIdText}'s next "added" job; the records waiting are named after its next add: ${queueError}`,
             logAttributes,
           );
         }

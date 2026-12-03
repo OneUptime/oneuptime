@@ -3,10 +3,12 @@
  * status follow-up line uses (MonitorStatusChangeFollowUp): EXISTS, ZADD,
  * ZRANGE, ZREM, EXPIRE, MULTI ... EXEC, and a pipeline of EXISTS - which
  * lines of many records have something waiting (RecordStateChangeFollowUp
- * .findRecordsWithWaiting). With Redis's own semantics where
- * the line depends on them: members ordered by score and then by member, a
- * sorted set left empty is deleted, and EXEC answers each command as
- * [error, result], in order.
+ * .findRecordsWithWaiting). And ZADD NX and ZRANGE WITHSCORES, which an
+ * episode's "added" line uses (EpisodeMembersAddedPost). With Redis's own
+ * semantics where the line depends on them: members ordered by score and
+ * then by member, ZADD NX leaving a member's score as it was, a sorted set
+ * left empty is deleted, and EXEC answers each command as [error, result],
+ * in order.
  *
  * `failing` makes a command fail: inside a MULTI, EXEC then answers that
  * command with an error, as Valkey does for a command that fails as it
@@ -23,14 +25,17 @@ export type FakeLineCommand =
   | "expire"
   | "exec";
 
+// ZADD's score and member, or NX - add it only if it is not there - then them.
+export type ZaddArguments = [number, string] | ["NX", number, string];
+
 export class FakeLineTransaction {
   private readonly commands: Array<() => Promise<unknown>> = [];
 
   public constructor(private readonly redis: FakeFollowUpLineRedis) {}
 
-  public zadd(key: string, score: number, member: string): this {
+  public zadd(key: string, ...args: ZaddArguments): this {
     this.commands.push(() => {
-      return this.redis.zadd(key, score, member);
+      return this.redis.zadd(key, ...args);
     });
     return this;
   }
@@ -115,34 +120,47 @@ export default class FakeFollowUpLineRedis {
     return this.sortedSets.has(key) ? 1 : 0;
   }
 
-  public async zadd(
-    key: string,
-    score: number,
-    member: string,
-  ): Promise<number> {
+  public async zadd(key: string, ...args: ZaddArguments): Promise<number> {
     this.record("zadd");
+
+    const isOnlyNew: boolean = args[0] === "NX";
+    const [score, member]: [number, string] = (
+      isOnlyNew ? args.slice(1) : args
+    ) as [number, string];
 
     const set: Map<string, number> =
       this.sortedSets.get(key) || new Map<string, number>();
     const isNew: boolean = !set.has(member);
 
-    set.set(member, Number(score));
+    if (isNew || !isOnlyNew) {
+      set.set(member, Number(score));
+    }
+
     this.sortedSets.set(key, set);
 
     return isNew ? 1 : 0;
   }
 
+  // WITHSCORES: each member, then its score as text, as Valkey answers.
   public async zrange(
     key: string,
     start: number,
     stop: number,
+    withScores?: "WITHSCORES",
   ): Promise<Array<string>> {
     this.record("zrange");
 
     const ordered: Array<string> = this.members(key);
     const last: number = stop < 0 ? ordered.length + stop : stop;
+    const range: Array<string> = ordered.slice(start, last + 1);
 
-    return ordered.slice(start, last + 1);
+    if (withScores !== "WITHSCORES") {
+      return range;
+    }
+
+    return range.flatMap((member: string): Array<string> => {
+      return [member, String(this.sortedSets.get(key)?.get(member))];
+    });
   }
 
   public async zrem(key: string, ...members: Array<string>): Promise<number> {

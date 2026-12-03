@@ -26,6 +26,9 @@ import AlertOwnerTeamService from "./AlertOwnerTeamService";
 import AlertOwnerUserService from "./AlertOwnerUserService";
 import AlertStateService from "./AlertStateService";
 import AlertStateTimelineService from "./AlertStateTimelineService";
+import AlertEpisodeService from "./AlertEpisodeService";
+import AlertEpisodeMemberService from "./AlertEpisodeMemberService";
+import AlertEpisodeMember from "../../Models/DatabaseModels/AlertEpisodeMember";
 import OnCallDutyPolicyService from "./OnCallDutyPolicyService";
 import TeamMemberService from "./TeamMemberService";
 import URL from "../../Types/API/URL";
@@ -4018,6 +4021,7 @@ ${alertSeverity.name}
       {
         _id: true,
         projectId: true,
+        alertEpisodeId: true,
         monitor: {
           _id: true,
         },
@@ -4028,8 +4032,57 @@ ${alertSeverity.name}
       deleteBy,
       carryForward: {
         alerts: alerts,
+        episodeIds: await this.findEpisodesOfAlerts(alerts),
       },
     };
+  }
+
+  /*
+   * The episodes the alerts are members of. The database takes the alerts
+   * out of them as it deletes them, so each is counted again once they are
+   * gone (onDeleteSuccess): an episode's count only goes up as members are
+   * added (AlertEpisodeService.countAlertsAdded, #12325). Read only for
+   * alerts in an episode - an alert names its latest one.
+   */
+  private async findEpisodesOfAlerts(
+    alerts: Array<Model>,
+  ): Promise<Array<ObjectID>> {
+    const alertIdsInEpisodes: Array<ObjectID> = alerts
+      .filter((alert: Model): boolean => {
+        return Boolean(alert.id && alert.alertEpisodeId);
+      })
+      .map((alert: Model): ObjectID => {
+        return alert.id!;
+      });
+
+    if (alertIdsInEpisodes.length === 0) {
+      return [];
+    }
+
+    const members: Array<AlertEpisodeMember> =
+      await AlertEpisodeMemberService.findBy({
+        query: {
+          alertId: QueryHelper.any(alertIdsInEpisodes),
+        },
+        select: {
+          alertEpisodeId: true,
+        },
+        limit: LIMIT_PER_PROJECT,
+        skip: 0,
+        props: {
+          isRoot: true,
+        },
+      });
+
+    const episodeIds: Map<string, ObjectID> = new Map();
+
+    for (const member of members) {
+      if (member.alertEpisodeId) {
+        episodeIds.set(member.alertEpisodeId.toString(), member.alertEpisodeId);
+      }
+    }
+
+    return Array.from(episodeIds.values());
   }
 
   @CaptureSpan()
@@ -4089,6 +4142,23 @@ ${alertSeverity.name}
               logger.error(error);
             });
           }
+        }
+      }
+    }
+
+    // Their episodes, counted again without them (findEpisodesOfAlerts).
+    if (deletedIds.length > 0) {
+      for (const episodeId of (onDelete.carryForward?.episodeIds ||
+        []) as Array<ObjectID>) {
+        try {
+          await AlertEpisodeService.updateAlertCount(episodeId);
+        } catch (error) {
+          logger.error(
+            `Counting the alerts of episode ${episodeId.toString()} again, after alerts in it were deleted, failed: ${error}`,
+            {
+              alertEpisodeId: episodeId.toString(),
+            } as LogAttributes,
+          );
         }
       }
     }

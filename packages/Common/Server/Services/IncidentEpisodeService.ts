@@ -2072,6 +2072,12 @@ export class Service extends ProjectReferencesService<Model> {
     }
   }
 
+  /*
+   * The episode's count as its members now are - a count of them - and a
+   * title or description written from it: where members go (a member
+   * removed, an incident deleted, retention), which also puts right a count
+   * left behind. Members added count up instead (countIncidentsAdded).
+   */
   @CaptureSpan()
   public async updateIncidentCount(episodeId: ObjectID): Promise<void> {
     const count: PositiveNumber = await IncidentEpisodeMemberService.countBy({
@@ -2099,23 +2105,134 @@ export class Service extends ProjectReferencesService<Model> {
       },
     });
 
-    const updateData: {
-      incidentCount: number;
-      title?: string;
-      description?: string;
-    } = {
-      incidentCount: incidentCount,
-    };
+    await this.updateOneById({
+      id: episodeId,
+      data: {
+        incidentCount: incidentCount,
+        ...this.getTextsForCount(episode, incidentCount),
+      },
+      props: {
+        isRoot: true,
+      },
+    });
+  }
+
+  /*
+   * Incidents added to the episode (#12325): its count goes up by as many,
+   * in one statement that also writes its last-added time - so adds made at
+   * the same moment each count once, and none recounts the episode's
+   * members on the way in. A title or description written from a template
+   * then follows the count, written only while the count is still the one
+   * this add left (compare-and-set): when adds cross, the last one's title
+   * stands. Members going recount instead (updateIncidentCount): a member
+   * removed, an incident deleted, retention. Throws when the count cannot
+   * be written.
+   */
+  @CaptureSpan()
+  public async countIncidentsAdded(data: {
+    episodeId: ObjectID;
+    added: number;
+  }): Promise<void> {
+    if (data.added <= 0) {
+      return;
+    }
+
+    const counted: Partial<Record<keyof Model, number>> | null =
+      await this.atomicAddToColumnsByIdAndGetValuesWithoutHooks({
+        id: data.episodeId,
+        add: {
+          incidentCount: data.added,
+        },
+        set: {
+          lastIncidentAddedAt: OneUptimeDate.getCurrentDate(),
+        },
+      });
+
+    // Deleted meanwhile: nothing left to count.
+    if (!counted || counted.incidentCount === undefined) {
+      return;
+    }
+
+    const incidentCount: number = counted.incidentCount;
+
+    const episode: Model | null = await this.findOneById({
+      id: data.episodeId,
+      select: {
+        titleTemplate: true,
+        descriptionTemplate: true,
+        title: true,
+        description: true,
+      },
+      props: {
+        isRoot: true,
+      },
+    });
+
+    if (!episode) {
+      return;
+    }
+
+    // Only what the count changes: a title without one stays as it is.
+    const texts: { title?: string; description?: string } = {};
+
+    for (const [column, text] of Object.entries(
+      this.getTextsForCount(episode, incidentCount),
+    ) as Array<["title" | "description", string]>) {
+      if (episode[column] !== text) {
+        texts[column] = text;
+      }
+    }
+
+    if (Object.keys(texts).length === 0) {
+      return;
+    }
+
+    const isWritten: boolean = await this.compareAndSetColumnsByIdWithoutHooks({
+      id: data.episodeId,
+      data: texts,
+      expectedData: {
+        incidentCount: incidentCount,
+      },
+    });
+
+    // Another add moved the count on: its own write carries its title.
+    if (!isWritten) {
+      return;
+    }
 
     /*
-     * Update title with dynamic variables if template exists - named as the
-     * grouping engine names an episode whose title template comes out empty,
-     * and held to the length a title holds, as the engine holds it
-     * (fitEpisodeTitle): the template was filled in with the first
-     * record's values, which can come to more.
+     * The episode on-call rules read its title and description, as an
+     * update of them starts its waiting runs (onUpdateSuccess). Starting a
+     * page must not fail the add.
      */
+    try {
+      await WaitingRunsOnRecordChange.startForIncidentEpisode(data.episodeId);
+    } catch (waitingRunsError) {
+      logger.error(
+        `Starting waiting on-call runs failed in IncidentEpisodeService.countIncidentsAdded: ${waitingRunsError}`,
+        {
+          episodeId: data.episodeId.toString(),
+        } as LogAttributes,
+      );
+    }
+  }
+
+  /*
+   * The title and description an episode written from a template has at a
+   * count of its incidents - the title named as the grouping engine names
+   * an episode whose title template comes out empty, and held to the length
+   * a title holds, as the engine holds it (fitEpisodeTitle): the template
+   * was filled in with the first record's values, which can come to more.
+   * Only those it has a template for.
+   */
+  private getTextsForCount(
+    episode: Model | null,
+    incidentCount: number,
+  ): { title?: string; description?: string } {
+    const texts: { title?: string; description?: string } = {};
+
     if (episode?.titleTemplate) {
-      updateData.title = fitEpisodeTitle(
+      texts.title = fitEpisodeTitle(
         this.renderTemplateWithDynamicValues(
           episode.titleTemplate,
           incidentCount,
@@ -2123,21 +2240,14 @@ export class Service extends ProjectReferencesService<Model> {
       );
     }
 
-    // Update description with dynamic variables if template exists
     if (episode?.descriptionTemplate) {
-      updateData.description = this.renderTemplateWithDynamicValues(
+      texts.description = this.renderTemplateWithDynamicValues(
         episode.descriptionTemplate,
         incidentCount,
       );
     }
 
-    await this.updateOneById({
-      id: episodeId,
-      data: updateData,
-      props: {
-        isRoot: true,
-      },
-    });
+    return texts;
   }
 
   private renderTemplateWithDynamicValues(
@@ -2160,19 +2270,6 @@ export class Service extends ProjectReferencesService<Model> {
     result = clearPlaceholders(result);
 
     return result;
-  }
-
-  @CaptureSpan()
-  public async updateLastIncidentAddedAt(episodeId: ObjectID): Promise<void> {
-    await this.updateOneById({
-      id: episodeId,
-      data: {
-        lastIncidentAddedAt: OneUptimeDate.getCurrentDate(),
-      },
-      props: {
-        isRoot: true,
-      },
-    });
   }
 
   @CaptureSpan()

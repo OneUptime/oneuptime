@@ -1,3 +1,5 @@
+import Queue, { QueueJob } from "../../../Server/Infrastructure/Queue";
+import Redis, { ClientType } from "../../../Server/Infrastructure/Redis";
 import Semaphore from "../../../Server/Infrastructure/Semaphore";
 import AlertEpisodeFeedService from "../../../Server/Services/AlertEpisodeFeedService";
 import AlertEpisodeMemberService from "../../../Server/Services/AlertEpisodeMemberService";
@@ -12,8 +14,15 @@ import IncidentEpisodeService from "../../../Server/Services/IncidentEpisodeServ
 import IncidentGroupingEngineService from "../../../Server/Services/IncidentGroupingEngineService";
 import IncidentService from "../../../Server/Services/IncidentService";
 import WorkspaceNotificationRuleService from "../../../Server/Services/WorkspaceNotificationRuleService";
+import EpisodeMembersAddedPost, {
+  EPISODE_MEMBERS_ADDED_POST_JOB,
+} from "../../../Server/Utils/Episode/EpisodeMembersAddedPost";
 import EpisodeMembersBatch from "../../../Server/Utils/Episode/EpisodeMembersBatch";
 import logger from "../../../Server/Utils/Logger";
+import RecordCreatedFollowUp, {
+  CreatedRecordType,
+} from "../../../Server/Utils/RecordCreatedFollowUp/RecordCreatedFollowUp";
+import RecordCreatedFollowUpRun from "../../../Server/Utils/RecordCreatedFollowUp/RecordCreatedFollowUpRun";
 import RuleSetCache from "../../../Server/Utils/Rules/RuleSetCache";
 import Alert from "../../../Models/DatabaseModels/Alert";
 import { AlertEpisodeFeedEventType } from "../../../Models/DatabaseModels/AlertEpisodeFeed";
@@ -23,6 +32,7 @@ import { IncidentEpisodeFeedEventType } from "../../../Models/DatabaseModels/Inc
 import IncidentGroupingRule from "../../../Models/DatabaseModels/IncidentGroupingRule";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
+import FakeFollowUpLineRedis from "../TestingUtils/Redis/FakeFollowUpLineRedis";
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
 import type { Mock } from "jest-mock";
 
@@ -43,10 +53,17 @@ jest.mock("../../../Server/Utils/Logger");
  * its post is sent once the lock is given back (FeedPostLater). The lock is
  * asked for every 100 ms.
  *
+ * And a storm's records are posted once (AC 3): each record a rule adds
+ * waits in its episode's line, in Valkey, and the episode's job writes one
+ * entry naming every record of the window, and posts it once
+ * (EpisodeMembersAddedPost). Without the line - no Valkey, as most of these
+ * tests run - each is written and posted as above.
+ *
  * The engines run as written, down to the feed service's write and the
  * workspace sender. The reads and writes around them are stubbed, and the
  * lock is an in-process one: like Valkey's, it lets one holder in at a time
- * and gives up on a waiter after its acquire timeout.
+ * and gives up on a waiter after its acquire timeout. The line is an
+ * in-memory Valkey (FakeFollowUpLineRedis), and the queue a spy.
  */
 
 type AnyFunction = (...args: Array<unknown>) => unknown;
@@ -68,8 +85,10 @@ interface Kind {
   episodeService: Record<string, AnyFunction>;
   recordService: Record<string, AnyFunction>;
   feedService: Record<string, AnyFunction>;
+  // The episode's count, up by those added, with its last-added time.
   countMethod: string;
-  lastAddedMethod: string;
+  // Its episode's "added" line's kind (EpisodeMembersAddedPost).
+  memberType: CreatedRecordType;
   namespace: string;
   newRecord: (withSeverity: boolean) => GroupedRecord;
   newRule: (waitsFor: number) => AlertGroupingRule | IncidentGroupingRule;
@@ -104,8 +123,8 @@ const KINDS: Array<Kind> = [
       string,
       AnyFunction
     >,
-    countMethod: "updateAlertCount",
-    lastAddedMethod: "updateLastAlertAddedAt",
+    countMethod: "countAlertsAdded",
+    memberType: CreatedRecordType.Alert,
     namespace: "AlertGroupingEngine.groupAlertWithRule",
     newRecord: (withSeverity: boolean): Alert => {
       const alert: Alert = new Alert();
@@ -170,8 +189,8 @@ const KINDS: Array<Kind> = [
       string,
       AnyFunction
     >,
-    countMethod: "updateIncidentCount",
-    lastAddedMethod: "updateLastIncidentAddedAt",
+    countMethod: "countIncidentsAdded",
+    memberType: CreatedRecordType.Incident,
     namespace: "IncidentGroupingEngine.groupIncidentWithRule",
     newRecord: (withSeverity: boolean): Incident => {
       const incident: Incident = new Incident();
@@ -270,12 +289,22 @@ class GroupLock {
   }
 }
 
+// A job queued on the follow-up queue: its name and data.
+interface QueuedJob {
+  name: string;
+  data: JSONObject;
+  options: JSONObject;
+}
+
 interface Run {
   events: Array<string>;
   lock: GroupLock;
   lockOptions: Array<JSONObject>;
   creates: Array<{ miscDataProps?: JSONObject | undefined }>;
   postsAtOnce: { now: number; most: number };
+  // What each entry written says.
+  entries: Array<string>;
+  jobs: Array<QueuedJob>;
 }
 
 function stub(
@@ -286,6 +315,8 @@ function stub(
     waitsFor?: number | undefined;
     waiting?: Array<GroupedRecord> | undefined;
     acquireTimeoutMs?: number | undefined;
+    // The episodes' "added" lines, in Valkey; none - no Valkey - when not given.
+    line?: FakeFollowUpLineRedis | undefined;
   },
 ): Run {
   const run: Run = {
@@ -294,7 +325,27 @@ function stub(
     lockOptions: [],
     creates: [],
     postsAtOnce: { now: 0, most: 0 },
+    entries: [],
+    jobs: [],
   };
+
+  jest.spyOn(Redis, "getClient").mockImplementation((): ClientType | null => {
+    return (options.line || null) as unknown as ClientType | null;
+  });
+  jest.spyOn(Redis, "isConnected").mockImplementation((): boolean => {
+    return Boolean(options.line);
+  });
+  jest.spyOn(RecordCreatedFollowUp, "getPriority").mockResolvedValue(1);
+  jest.spyOn(Queue, "addJob").mockImplementation((async (
+    _queueName: string,
+    _jobId: string,
+    name: string,
+    data: JSONObject,
+    jobOptions: JSONObject,
+  ) => {
+    run.jobs.push({ name: name, data: data, options: jobOptions });
+    return {};
+  }) as never);
   const recordsById: Map<string, GroupedRecord> = new Map();
 
   for (const record of [...options.records, ...(options.waiting || [])]) {
@@ -357,11 +408,6 @@ function stub(
       run.events.push("count");
     }) as never);
   jest
-    .spyOn(kind.episodeService, kind.lastAddedMethod)
-    .mockImplementation((async () => {
-      run.events.push("last added");
-    }) as never);
-  jest
     .spyOn(kind.episodeService, "updateEpisodeSeverity")
     .mockImplementation((async () => {
       run.events.push("severity");
@@ -396,6 +442,7 @@ function stub(
     data: { feedInfoInMarkdown?: string };
   }) => {
     run.events.push("entry");
+    run.entries.push(createBy.data.feedInfoInMarkdown || "");
     return createBy.data;
   }) as never);
 
@@ -479,7 +526,6 @@ describe.each(KINDS)("the $name grouping lock (#12325)", (kind: Kind) => {
       "lock",
       "member",
       "count",
-      "last added",
       "entry",
       "severity",
       "release",
@@ -522,7 +568,6 @@ describe.each(KINDS)("the $name grouping lock (#12325)", (kind: Kind) => {
       "lock",
       "member",
       "count",
-      "last added",
       "entry",
       "release",
       "post",
@@ -616,13 +661,198 @@ describe.each(KINDS)("the $name grouping lock (#12325)", (kind: Kind) => {
       "member",
       "member",
       "count",
-      "last added",
       "entry",
       "release",
       "post",
     ]);
   });
 });
+
+/*
+ * The episode's job, as the follow-up queue's worker runs it: the last one
+ * asked for, which is the one BullMQ keeps - one per episode.
+ */
+async function runEpisodeJob(run: Run): Promise<void> {
+  const job: QueuedJob | undefined = run.jobs[run.jobs.length - 1];
+
+  expect(job?.name).toBe(EPISODE_MEMBERS_ADDED_POST_JOB);
+
+  await RecordCreatedFollowUpRun.run({
+    name: job!.name,
+    data: job!.data,
+    opts: { attempts: EpisodeMembersAddedPost.JOB_ATTEMPTS },
+    attemptsMade: 0,
+  } as unknown as QueueJob);
+}
+
+function entriesAndPosts(run: Run): Array<string> {
+  return run.events.filter((event: string): boolean => {
+    return event === "entry" || event === "post";
+  });
+}
+
+describe.each(KINDS)(
+  'the $name episode\'s "added" line: one message an episode a window (#12325, AC 3)',
+  (kind: Kind) => {
+    function lineOf(line: FakeFollowUpLineRedis): Array<string> {
+      return line.members(
+        EpisodeMembersAddedPost.getLineKey(kind.memberType, EPISODE_ID),
+      );
+    }
+
+    test(`joining an open episode: the ${kind.name} waits in the episode's line - no entry is written or posted, under the lock or after it - and the episode's job is asked for`, async () => {
+      const line: FakeFollowUpLineRedis = new FakeFollowUpLineRedis();
+      const record: GroupedRecord = kind.newRecord(true);
+      const run: Run = stub(kind, {
+        records: [record],
+        sender: answersAfter(0),
+        line: line,
+      });
+
+      expect((await kind.group(record)).grouped).toBe(true);
+
+      expect(run.events).toEqual([
+        "lock",
+        "member",
+        "count",
+        "severity",
+        "release",
+      ]);
+      expect(lineOf(line)).toEqual([record.id!.toString()]);
+      expect(run.jobs).toHaveLength(1);
+      expect(run.jobs[0]!.name).toBe(EPISODE_MEMBERS_ADDED_POST_JOB);
+      expect(run.jobs[0]!.options["deduplication"]).toEqual({
+        id: EpisodeMembersAddedPost.getDeduplicationId(
+          kind.memberType,
+          EPISODE_ID,
+        ),
+        keepLastIfActive: true,
+      });
+
+      // Its job writes the entry, filed when it was added, and posts it.
+      await runEpisodeJob(run);
+      expect(entriesAndPosts(run)).toEqual(["entry", "post"]);
+      expect(lineOf(line)).toEqual([]);
+    });
+
+    test(`REGRESSION (AC 3): 1,000 ${kind.plural} of one group are one message - one entry naming them all, posted once - not one each`, async () => {
+      const line: FakeFollowUpLineRedis = new FakeFollowUpLineRedis();
+      const records: Array<GroupedRecord> = [];
+
+      for (let i: number = 0; i < 1000; i++) {
+        records.push(kind.newRecord(true));
+      }
+
+      const run: Run = stub(kind, {
+        records: records,
+        sender: answersAfter(0),
+        line: line,
+      });
+
+      const results: Array<GroupingResult> = await Promise.all(
+        records.map((record: GroupedRecord) => {
+          return kind.group(record);
+        }),
+      );
+
+      expect(
+        results.filter((result: GroupingResult) => {
+          return result.grouped;
+        }),
+      ).toHaveLength(1000);
+
+      // Nothing written or posted as they were grouped: they wait in the line.
+      expect(entriesAndPosts(run)).toEqual([]);
+      expect(lineOf(line)).toHaveLength(1000);
+
+      // Each asked for the episode's one job: BullMQ keeps one per episode.
+      expect(
+        new Set(
+          run.jobs.map((job: QueuedJob): string => {
+            return JSON.stringify(job.options["deduplication"]);
+          }),
+        ),
+      ).toEqual(
+        new Set([
+          JSON.stringify({
+            id: EpisodeMembersAddedPost.getDeduplicationId(
+              kind.memberType,
+              EPISODE_ID,
+            ),
+            keepLastIfActive: true,
+          }),
+        ]),
+      );
+
+      await runEpisodeJob(run);
+
+      expect(entriesAndPosts(run)).toEqual(["entry", "post"]);
+      expect(run.entries).toHaveLength(1);
+      expect(run.entries[0]).toContain(
+        `**1000 ${kind.plural}** added to episode`,
+      );
+      expect(lineOf(line)).toEqual([]);
+    }, 30_000);
+
+    test(`the ${kind.plural} that waited for an episode, added together as it opens, wait in its line too: one entry for them and those that follow`, async () => {
+      const line: FakeFollowUpLineRedis = new FakeFollowUpLineRedis();
+      const waiting: GroupedRecord = kind.newRecord(false);
+      const record: GroupedRecord = kind.newRecord(false);
+      const run: Run = stub(kind, {
+        records: [record],
+        waiting: [waiting],
+        waitsFor: 2,
+        sender: answersAfter(0),
+        line: line,
+      });
+
+      expect(await kind.group(record)).toEqual({
+        grouped: true,
+        episodeId: EPISODE_ID,
+        isNewEpisode: true,
+      });
+      expect(run.events).toEqual([
+        "lock",
+        "member",
+        "member",
+        "count",
+        "release",
+      ]);
+      expect([...lineOf(line)].sort()).toEqual(
+        [waiting.id!.toString(), record.id!.toString()].sort(),
+      );
+
+      await runEpisodeJob(run);
+      expect(entriesAndPosts(run)).toEqual(["entry", "post"]);
+      expect(run.entries[0]).toContain(`**2 ${kind.plural}** added to episode`);
+    });
+
+    test(`the follow-up queue turned off (RECORD_CREATED_FOLLOW_UP_IN_QUEUE=false): each ${kind.name} is written and posted as it is added, as before`, async () => {
+      const line: FakeFollowUpLineRedis = new FakeFollowUpLineRedis();
+      const record: GroupedRecord = kind.newRecord(true);
+      const run: Run = stub(kind, {
+        records: [record],
+        sender: answersAfter(0),
+        line: line,
+      });
+      jest.spyOn(RecordCreatedFollowUp, "isEnabled").mockReturnValue(false);
+
+      expect((await kind.group(record)).grouped).toBe(true);
+
+      expect(run.events).toEqual([
+        "lock",
+        "member",
+        "count",
+        "entry",
+        "severity",
+        "release",
+        "post",
+      ]);
+      expect(line.calls).toEqual([]);
+      expect(run.jobs).toEqual([]);
+    });
+  },
+);
 
 describe.each(KINDS)("an $name episode's feed entry (#12325)", (kind: Kind) => {
   test("handed its post over is written at once, and posts only when the post is called - as it would have posted", async () => {

@@ -28,6 +28,8 @@ import IncidentService from "./IncidentService";
 import IncidentEpisodeService from "./IncidentEpisodeService";
 import IncidentEpisodeMemberService from "./IncidentEpisodeMemberService";
 import EpisodeMembersBatch from "../Utils/Episode/EpisodeMembersBatch";
+import EpisodeMembersAddedPost from "../Utils/Episode/EpisodeMembersAddedPost";
+import { CreatedRecordType } from "../Utils/RecordCreatedFollowUp/RecordCreatedFollowUp";
 import FeedPostLater from "../Utils/Feed/FeedPostLater";
 import IncidentEpisodeOwnerUserService from "./IncidentEpisodeOwnerUserService";
 import IncidentEpisodeOwnerTeamService from "./IncidentEpisodeOwnerTeamService";
@@ -2073,9 +2075,9 @@ class IncidentGroupingEngineServiceClass {
   ): string {
     /*
      * The template as the episode stores it, with the count filled in - just
-     * as IncidentEpisodeService.updateIncidentCount writes the title and
-     * description again as incidents join or leave. So they only ever change
-     * by their count.
+     * as IncidentEpisodeService writes the title and description again as
+     * incidents join (countIncidentsAdded) or leave (updateIncidentCount). So
+     * they only ever change by their count.
      */
     let result: string = this.preprocessTemplate(values, template);
 
@@ -2210,11 +2212,25 @@ class IncidentGroupingEngineServiceClass {
     }
 
     /*
+     * Its "incident added" entry waits in the episode's line, with the
+     * others the rule adds this window: one entry names them all, posted
+     * once (EpisodeMembersAddedPost, #12325). Filed when the first of them
+     * was added, so the feed still reads "added", then the severity it
+     * raised. False when it is to be written here instead.
+     */
+    const isNamedLater: boolean = await EpisodeMembersAddedPost.queue({
+      memberType: CreatedRecordType.Incident,
+      projectId: incident.projectId!,
+      episodeId: episodeId,
+      recordIds: [incident.id!],
+    });
+
+    /*
      * The episode's side, as the member's hook wrote it for one incident
-     * added alone: its count, its last-added time and its "incident added"
-     * entry, in that order - the entry's Slack and Microsoft Teams post
-     * handed to the caller, which sends it once the group's lock is given
-     * back (FeedPostLater, #12325). Never throws.
+     * added alone: its count, its last-added time and - when it is not
+     * named later - its "incident added" entry, in that order, the entry's
+     * Slack and Microsoft Teams post handed to the caller, which sends it
+     * once the group's lock is given back (FeedPostLater). Never throws.
      */
     await IncidentEpisodeMemberService.updateEpisodeAfterAddingTogether({
       projectId: incident.projectId!,
@@ -2222,7 +2238,7 @@ class IncidentGroupingEngineServiceClass {
       addedIncidentIds: [incident.id!],
       addedByUserId: undefined,
       raiseSeverity: false,
-      writeFeedItem: true,
+      writeFeedItem: !isNamedLater,
       postWorkspaceNotificationLater: postWorkspaceNotificationLater,
     });
   }

@@ -156,6 +156,9 @@ jobs:
           DASHBOARD_PRIVATE_USER_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           DASHBOARD_PRIVATE_USER_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           DASHBOARD_PRIVATE_USER_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          EPISODE_COUNT_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          EPISODE_COUNT_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          EPISODE_COUNT_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           EPISODE_MEMBERS_BULK_ADD_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           EPISODE_MEMBERS_BULK_ADD_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           EPISODE_MEMBERS_BULK_ADD_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
@@ -215,6 +218,7 @@ jobs:
           RUN_POSTGRES_COLLABORATIVE_POSTMORTEM_TESTS: "true"
           RUN_POSTGRES_CREATED_NOTIFICATION_HOLD_TESTS: "true"
           RUN_POSTGRES_DASHBOARD_PRIVATE_USER_TESTS: "true"
+          RUN_POSTGRES_EPISODE_COUNT_TESTS: "true"
           RUN_POSTGRES_EPISODE_MEMBERS_BULK_ADD_TESTS: "true"
           RUN_POSTGRES_EPISODE_MEMBER_PRIVACY_TESTS: "true"
           RUN_POSTGRES_EPISODE_MEMBER_PRIVATE_ENDS_TESTS: "true"
@@ -283,6 +287,7 @@ jobs:
           Tests/Server/Infrastructure/Postgres/CascadeRunsAndFixesWithTheirRecordPostgres.test.ts
           Tests/Server/Services/EpisodeMembersBulkAddPostgres.test.ts
           Tests/Server/Services/EpisodeStateCascadePostgres.test.ts
+          Tests/Server/Services/EpisodeCountByIncrementPostgres.test.ts
           Tests/Server/Services/OnCallHistoryKeptPostgres.test.ts
           Tests/Server/Utils/Database/ContiguousOrderMovePostgres.test.ts
           Tests/Server/Services/EpisodeMemberPrivacyPostgres.test.ts

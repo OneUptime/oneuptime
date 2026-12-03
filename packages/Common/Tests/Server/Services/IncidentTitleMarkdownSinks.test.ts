@@ -253,7 +253,7 @@ describe("episode feed items", () => {
       .spyOn(IncidentEpisodeService, "updateIncidentCount")
       .mockResolvedValue(undefined as never);
     jest
-      .spyOn(IncidentEpisodeService, "updateLastIncidentAddedAt")
+      .spyOn(IncidentEpisodeService, "countIncidentsAdded")
       .mockResolvedValue(undefined as never);
     // Removed from its only episode.
     jest

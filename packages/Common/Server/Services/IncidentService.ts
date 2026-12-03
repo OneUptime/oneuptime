@@ -42,6 +42,9 @@ import IncidentOwnerUserService from "./IncidentOwnerUserService";
 import IncidentStateService from "./IncidentStateService";
 import IncidentPostmortemStatusService from "./IncidentPostmortemStatusService";
 import IncidentStateTimelineService from "./IncidentStateTimelineService";
+import IncidentEpisodeService from "./IncidentEpisodeService";
+import IncidentEpisodeMemberService from "./IncidentEpisodeMemberService";
+import IncidentEpisodeMember from "../../Models/DatabaseModels/IncidentEpisodeMember";
 import IncidentMeasurementValueService from "./IncidentMeasurementValueService";
 import MonitorService from "./MonitorService";
 import MonitorStatusService from "./MonitorStatusService";
@@ -8493,6 +8496,7 @@ ${incidentSeverity.name}
       {
         _id: true,
         projectId: true,
+        incidentEpisodeId: true,
         monitors: {
           _id: true,
         },
@@ -8504,6 +8508,7 @@ ${incidentSeverity.name}
       deleteBy,
       carryForward: {
         incidents: incidents,
+        episodeIds: await this.findEpisodesOfIncidents(incidents),
         /*
          * The chat copies of the approval messages of their public notes,
          * which the database deletes with them: replaced once they are gone.
@@ -8514,6 +8519,58 @@ ${incidentSeverity.name}
         }),
       },
     };
+  }
+
+  /*
+   * The episodes the incidents are members of. The database takes the
+   * incidents out of them as it deletes them, so each is counted again once
+   * they are gone (onDeleteSuccess): an episode's count only goes up as
+   * members are added (IncidentEpisodeService.countIncidentsAdded, #12325).
+   * Read only for incidents in an episode - an incident names its latest
+   * one.
+   */
+  private async findEpisodesOfIncidents(
+    incidents: Array<Model>,
+  ): Promise<Array<ObjectID>> {
+    const incidentIdsInEpisodes: Array<ObjectID> = incidents
+      .filter((incident: Model): boolean => {
+        return Boolean(incident.id && incident.incidentEpisodeId);
+      })
+      .map((incident: Model): ObjectID => {
+        return incident.id!;
+      });
+
+    if (incidentIdsInEpisodes.length === 0) {
+      return [];
+    }
+
+    const members: Array<IncidentEpisodeMember> =
+      await IncidentEpisodeMemberService.findBy({
+        query: {
+          incidentId: QueryHelper.any(incidentIdsInEpisodes),
+        },
+        select: {
+          incidentEpisodeId: true,
+        },
+        limit: LIMIT_PER_PROJECT,
+        skip: 0,
+        props: {
+          isRoot: true,
+        },
+      });
+
+    const episodeIds: Map<string, ObjectID> = new Map();
+
+    for (const member of members) {
+      if (member.incidentEpisodeId) {
+        episodeIds.set(
+          member.incidentEpisodeId.toString(),
+          member.incidentEpisodeId,
+        );
+      }
+    }
+
+    return Array.from(episodeIds.values());
   }
 
   @CaptureSpan()
@@ -8587,6 +8644,23 @@ ${incidentSeverity.name}
             primaryEntityType: ServiceType.Incident,
             allMeasurementMetricNames: measurementMetricNames,
           });
+        }
+      }
+    }
+
+    // Their episodes, counted again without them (findEpisodesOfIncidents).
+    if (deletedIds.length > 0) {
+      for (const episodeId of (onDelete.carryForward?.episodeIds ||
+        []) as Array<ObjectID>) {
+        try {
+          await IncidentEpisodeService.updateIncidentCount(episodeId);
+        } catch (error) {
+          logger.error(
+            `Counting the incidents of episode ${episodeId.toString()} again, after incidents in it were deleted, failed: ${error}`,
+            {
+              incidentEpisodeId: episodeId.toString(),
+            } as LogAttributes,
+          );
         }
       }
     }
