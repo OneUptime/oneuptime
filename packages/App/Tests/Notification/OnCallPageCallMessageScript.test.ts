@@ -35,6 +35,7 @@ import {
   Element as XmlElement,
   Node as XmlNode,
 } from "@xmldom/xmldom";
+import type { SpyInstance } from "jest-mock";
 
 /*
  * A PAGE'S CALL WITH THE PROJECT'S OWN CALL MESSAGE, END TO END (#12547).
@@ -173,7 +174,7 @@ function scriptOf(callRequest: CallRequestMessage): Script {
 
 const service: typeof UserNotificationRuleService = UserNotificationRuleService;
 
-let readForIncident: jest.SpiedFunction<
+let readForIncident: SpyInstance<
   typeof LinkedAffectedResources.readForIncident
 >;
 
