@@ -10,6 +10,9 @@ import IncidentAlertService, {
 import IncidentService from "../../../Server/Services/IncidentService";
 import IncidentStateService from "../../../Server/Services/IncidentStateService";
 import ProjectService from "../../../Server/Services/ProjectService";
+import AlertStatesChange, {
+  AlertStatesChangeResult,
+} from "../../../Server/Utils/Alert/AlertStatesChange";
 import logger from "../../../Server/Utils/Logger";
 import Alert from "../../../Models/DatabaseModels/Alert";
 import AlertState from "../../../Models/DatabaseModels/AlertState";
@@ -18,7 +21,6 @@ import IncidentAlert from "../../../Models/DatabaseModels/IncidentAlert";
 import IncidentState from "../../../Models/DatabaseModels/IncidentState";
 import Project from "../../../Models/DatabaseModels/Project";
 import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
-import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
 import { FindOperator } from "typeorm";
@@ -31,7 +33,12 @@ import { FindOperator } from "typeorm";
  * resolving it resolves them - except an alert another open incident is still
  * tracking. States are compared by order, custom states between Acknowledged
  * and Resolved included; an alert is never moved backwards, never moved to
- * where it already is, and one alert failing never stops the rest.
+ * where it already is, and one set of alerts failing never stops the rest.
+ *
+ * The alerts that go into one state are moved together (AlertStatesChange,
+ * #12329), as OneUptime, with a cause that names the incident: each move a
+ * row of the alert's timeline and an entry in its feed, posted nowhere - the
+ * incident's own change is what its channels hear.
  *
  * The database is replaced by small in-memory tables. Every read the cascade
  * makes is answered from them, and every state change it asks for is recorded
@@ -138,15 +145,15 @@ let tables: Tables;
 interface StateChange {
   alertId: string;
   alertStateId: string;
-  rootCause: string | undefined;
-  notifyOwners: boolean;
-  stateChangeLog: JSONObject | undefined;
-  props: DatabaseCommonInteractionProps | undefined;
+  rootCause: string;
   projectId: string;
 }
 
 let changes: Array<StateChange>;
+// AlertStatesChange.change: one call for each set of alerts moved together.
 let changeAlertState: jest.SpyInstance;
+// An alert moved on its own, as a person's change moves one.
+let changeOneAlertState: jest.SpyInstance;
 let incidentStateLookup: jest.SpyInstance;
 let alertStateLookup: jest.SpyInstance;
 let linkLookup: jest.SpyInstance;
@@ -189,7 +196,7 @@ function link(alertId: string, incidentId: ObjectID = INCIDENT_ID): void {
 }
 
 // The ids a QueryHelper.any(...) filter matches, or the one plain value.
-function idsIn(value: unknown): Array<string> | null {
+function idsIn(value: unknown): Set<string> | null {
   if (value === undefined) {
     return null;
   }
@@ -198,16 +205,18 @@ function idsIn(value: unknown): Array<string> | null {
     const parameters: Array<unknown> = Object.values(
       value.objectLiteralParameters || {},
     );
-    return ((parameters[0] as Array<string>) || []).map((id: string) => {
-      return id.toLowerCase();
-    });
+    return new Set<string>(
+      ((parameters[0] as Array<string>) || []).map((id: string) => {
+        return id.toLowerCase();
+      }),
+    );
   }
 
-  return [String(value).toLowerCase()];
+  return new Set<string>([String(value).toLowerCase()]);
 }
 
-function matches(value: string, filter: Array<string> | null): boolean {
-  return filter === null || filter.includes(value.toLowerCase());
+function matches(value: string, filter: Set<string> | null): boolean {
+  return filter === null || filter.has(value.toLowerCase());
 }
 
 function incidentStateModel(row: StateRow): IncidentState {
@@ -292,8 +301,8 @@ beforeEach(() => {
       expect(args.props).toEqual({ isRoot: true });
       expect(String(args.query.projectId)).toBe(PROJECT_ID.toString());
 
-      const incidentFilter: Array<string> | null = idsIn(args.query.incidentId);
-      const alertFilter: Array<string> | null = idsIn(args.query.alertId);
+      const incidentFilter: Set<string> | null = idsIn(args.query.incidentId);
+      const alertFilter: Set<string> | null = idsIn(args.query.alertId);
 
       return tables.links
         .filter((row: { incidentId: string; alertId: string }) => {
@@ -318,7 +327,7 @@ beforeEach(() => {
       props: DatabaseCommonInteractionProps;
     }): Promise<Array<Alert>> => {
       expect(args.props).toEqual({ isRoot: true });
-      const filter: Array<string> | null = idsIn(args.query._id);
+      const filter: Set<string> | null = idsIn(args.query._id);
 
       return Array.from(tables.alerts.entries())
         .filter(([id]: [string, string]) => {
@@ -335,7 +344,7 @@ beforeEach(() => {
   jest.spyOn(IncidentService, "findBy").mockImplementation((async (args: {
     query: { _id?: unknown };
   }): Promise<Array<Incident>> => {
-    const filter: Array<string> | null = idsIn(args.query._id);
+    const filter: Set<string> | null = idsIn(args.query._id);
 
     return Array.from(tables.incidents.keys())
       .filter((id: string) => {
@@ -353,26 +362,33 @@ beforeEach(() => {
   }) as never);
 
   changeAlertState = jest
-    .spyOn(AlertService, "changeAlertState")
+    .spyOn(AlertStatesChange, "change")
     .mockImplementation((async (data: {
       projectId: ObjectID;
-      alertId: ObjectID;
       alertStateId: ObjectID;
-      notifyOwners: boolean;
-      rootCause: string | undefined;
-      stateChangeLog: JSONObject | undefined;
-      props: DatabaseCommonInteractionProps | undefined;
-    }): Promise<void> => {
-      changes.push({
-        alertId: data.alertId.toString(),
-        alertStateId: data.alertStateId.toString(),
-        rootCause: data.rootCause,
-        notifyOwners: data.notifyOwners,
-        stateChangeLog: data.stateChangeLog,
-        props: data.props,
-        projectId: data.projectId.toString(),
-      });
+      alertIds: Array<ObjectID>;
+      rootCause: string;
+    }): Promise<AlertStatesChangeResult> => {
+      for (const alertId of data.alertIds) {
+        changes.push({
+          alertId: alertId.toString(),
+          alertStateId: data.alertStateId.toString(),
+          rootCause: data.rootCause,
+          projectId: data.projectId.toString(),
+        });
+      }
+
+      return {
+        movedAlertIds: data.alertIds,
+        movedAloneAlertIds: [],
+        failedAlertIds: [],
+        followUp: Promise.resolve(),
+      };
     }) as never);
+
+  changeOneAlertState = jest
+    .spyOn(AlertService, "changeAlertState")
+    .mockResolvedValue(undefined as never);
 
   errorLog = jest.spyOn(logger, "error").mockImplementation((() => {
     // quiet
@@ -781,7 +797,7 @@ describe("an alert linked to more than one incident", () => {
 });
 
 describe("how each alert is moved", () => {
-  test("as root, without notifying owners, with a cause that names the incident", async () => {
+  test("together, as OneUptime, with a cause that names the incident", async () => {
     setSwitches(true, true);
     link(CREATED_ALERT);
 
@@ -792,11 +808,53 @@ describe("how each alert is moved", () => {
         alertId: CREATED_ALERT,
         alertStateId: ALERT_RESOLVED.id,
         rootCause: "Resolved because linked Incident INC-42 was resolved.",
-        notifyOwners: false,
-        stateChangeLog: undefined,
-        props: { isRoot: true },
         projectId: PROJECT_ID.toString(),
       },
+    ]);
+    // Moved together, not each on its own as a person's change moves one.
+    expect(changeOneAlertState).not.toHaveBeenCalled();
+  });
+
+  test("the alerts going into one state are moved in one call, each state's with its own cause", async () => {
+    setSwitches(true, true);
+    link(CREATED_ALERT);
+    link(SECOND_CREATED_ALERT);
+    link(ACKNOWLEDGED_ALERT);
+    // Held open by another incident: only acknowledged.
+    link(SECOND_CREATED_ALERT, OPEN_INCIDENT_ID);
+
+    await cascade(INCIDENT_RESOLVED);
+
+    expect(changeAlertState).toHaveBeenCalledTimes(2);
+    expect(
+      changeAlertState.mock.calls.map(
+        (
+          call: Array<{
+            alertStateId: ObjectID;
+            alertIds: Array<ObjectID>;
+            rootCause: string;
+          }>,
+        ) => {
+          return [
+            call[0]!.alertStateId.toString(),
+            call[0]!.alertIds.map((alertId: ObjectID): string => {
+              return alertId.toString();
+            }),
+            call[0]!.rootCause,
+          ];
+        },
+      ),
+    ).toEqual([
+      [
+        ALERT_RESOLVED.id,
+        [CREATED_ALERT, ACKNOWLEDGED_ALERT],
+        "Resolved because linked Incident INC-42 was resolved.",
+      ],
+      [
+        ALERT_ACKNOWLEDGED.id,
+        [SECOND_CREATED_ALERT],
+        "Acknowledged because linked Incident INC-42 was resolved.",
+      ],
     ]);
   });
 
@@ -818,29 +876,102 @@ describe("how each alert is moved", () => {
     );
   });
 
-  test("one alert failing does not stop the others", async () => {
-    setSwitches(true, false);
+  test("one set of alerts failing does not stop the other", async () => {
+    setSwitches(true, true);
     link(CREATED_ALERT);
     link(SECOND_CREATED_ALERT);
+    // Held open by another incident: acknowledged, in a set of its own.
+    link(SECOND_CREATED_ALERT, OPEN_INCIDENT_ID);
 
-    const record: jest.SpyInstance = changeAlertState;
-    const recordChange: (data: never) => Promise<void> =
-      record.getMockImplementation() as (data: never) => Promise<void>;
+    const recordChange: (data: never) => Promise<AlertStatesChangeResult> =
+      changeAlertState.getMockImplementation() as (
+        data: never,
+      ) => Promise<AlertStatesChangeResult>;
 
     changeAlertState.mockImplementation((async (data: {
-      alertId: ObjectID;
-    }): Promise<void> => {
-      if (data.alertId.toString() === CREATED_ALERT) {
-        throw new Error("Alert state cannot be same as previous state.");
+      alertStateId: ObjectID;
+    }): Promise<AlertStatesChangeResult> => {
+      if (data.alertStateId.toString() === ALERT_RESOLVED.id) {
+        throw new Error("The database went away.");
       }
       return recordChange(data as never);
     }) as never);
 
-    await expect(cascade(INCIDENT_ACKNOWLEDGED)).resolves.toBeUndefined();
+    await expect(cascade(INCIDENT_RESOLVED)).resolves.toBeUndefined();
 
     expect(changeAlertState).toHaveBeenCalledTimes(2);
     expect(moved()).toEqual([[SECOND_CREATED_ALERT, "Acknowledged"]]);
     expect(errorLog).toHaveBeenCalled();
+  });
+
+  test("every linked alert is moved, a page of links at a time: not the first 10,000 only", async () => {
+    setSwitches(true, true);
+    tables.alerts = new Map<string, string>();
+
+    for (let index: number = 0; index < 10_001; index++) {
+      const alertId: string = ObjectID.generate().toString();
+      tables.alerts.set(alertId, ALERT_CREATED.id);
+      link(alertId);
+    }
+
+    /*
+     * The links as the database reads them a page at a time: in the order of
+     * their ids (each link's id is its alert's here), past the last one read.
+     */
+    const linkRows: Array<{ incidentId: string; alertId: string }> = [
+      ...tables.links,
+    ].sort((a: { alertId: string }, b: { alertId: string }) => {
+      return a.alertId.localeCompare(b.alertId);
+    });
+
+    linkLookup.mockImplementation((async (args: {
+      query: { _id?: unknown; incidentId?: unknown; alertId?: unknown };
+      limit?: number;
+    }): Promise<Array<IncidentAlert>> => {
+      const incidentFilter: Set<string> | null = idsIn(args.query.incidentId);
+      const alertFilter: Set<string> | null = idsIn(args.query.alertId);
+      const past: unknown = args.query._id;
+      const after: string | null =
+        past instanceof FindOperator
+          ? String(
+              Object.values(past.objectLiteralParameters || {})[0],
+            ).toLowerCase()
+          : null;
+
+      return linkRows
+        .filter((row: { incidentId: string; alertId: string }) => {
+          return (
+            matches(row.incidentId, incidentFilter) &&
+            matches(row.alertId, alertFilter) &&
+            (after === null || row.alertId > after)
+          );
+        })
+        .slice(0, args.limit ?? linkRows.length)
+        .map((row: { incidentId: string; alertId: string }) => {
+          const model: IncidentAlert = new IncidentAlert();
+          model._id = row.alertId;
+          model.incidentId = new ObjectID(row.incidentId);
+          model.alertId = new ObjectID(row.alertId);
+          model.projectId = PROJECT_ID;
+          return model;
+        });
+    }) as never);
+
+    await cascade(INCIDENT_RESOLVED);
+
+    expect(changes).toHaveLength(10_001);
+    expect(
+      changeAlertState.mock.calls.map(
+        (call: Array<{ alertIds: Array<ObjectID> }>) => {
+          return call[0]!.alertIds.length;
+        },
+      ),
+    ).toEqual([
+      ...Array.from({ length: 10 }, () => {
+        return 1000;
+      }),
+      1,
+    ]);
   });
 
   test("an alert whose current state is unknown is skipped and logged", async () => {
@@ -960,8 +1091,8 @@ describe("link-time sync: linking an alert to an incident that has moved on", ()
     expect(changes[0]!.rootCause).toBe(
       "Acknowledged because linked Incident INC-42 was acknowledged.",
     );
-    expect(changes[0]!.notifyOwners).toBe(false);
-    expect(changes[0]!.props).toEqual({ isRoot: true });
+    // As the incident's own cascade moves them: together, as OneUptime.
+    expect(changeOneAlertState).not.toHaveBeenCalled();
   });
 
   test("an alert linked to a resolved incident is resolved", async () => {

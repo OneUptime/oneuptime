@@ -1,7 +1,9 @@
 /*
  * An in-memory stand-in for the ioredis client, for the commands a monitor's
  * status follow-up line uses (MonitorStatusChangeFollowUp): EXISTS, ZADD,
- * ZRANGE, ZREM, EXPIRE, and MULTI ... EXEC. With Redis's own semantics where
+ * ZRANGE, ZREM, EXPIRE, MULTI ... EXEC, and a pipeline of EXISTS - which
+ * lines of many records have something waiting (RecordStateChangeFollowUp
+ * .findRecordsWithWaiting). With Redis's own semantics where
  * the line depends on them: members ordered by score and then by member, a
  * sorted set left empty is deleted, and EXEC answers each command as
  * [error, result], in order.
@@ -43,6 +45,37 @@ export class FakeLineTransaction {
   public async exec(): Promise<Array<[Error | null, unknown]>> {
     this.redis.record("exec");
 
+    const results: Array<[Error | null, unknown]> = [];
+
+    for (const command of this.commands) {
+      try {
+        results.push([null, await command()]);
+      } catch (error) {
+        results.push([error as Error, null]);
+      }
+    }
+
+    return results;
+  }
+}
+
+/*
+ * A pipeline: its commands sent together and each answered as [error,
+ * result], in order. No MULTI, so no EXEC: only its commands are recorded.
+ */
+export class FakeLinePipeline {
+  private readonly commands: Array<() => Promise<unknown>> = [];
+
+  public constructor(private readonly redis: FakeFollowUpLineRedis) {}
+
+  public exists(key: string): this {
+    this.commands.push(() => {
+      return this.redis.exists(key);
+    });
+    return this;
+  }
+
+  public async exec(): Promise<Array<[Error | null, unknown]>> {
     const results: Array<[Error | null, unknown]> = [];
 
     for (const command of this.commands) {
@@ -150,6 +183,10 @@ export default class FakeFollowUpLineRedis {
 
   public multi(): FakeLineTransaction {
     return new FakeLineTransaction(this);
+  }
+
+  public pipeline(): FakeLinePipeline {
+    return new FakeLinePipeline(this);
   }
 
   // The members of a sorted set, ordered by score and then by member.

@@ -750,3 +750,103 @@ describe("RecordStateChangeFollowUp.postWaiting - the record's follow-up job", (
     expect(addJob).not.toHaveBeenCalled();
   });
 });
+
+/*
+ * WHICH OF MANY RECORDS HAVE STATE CHANGES WAITING IN THEIR LINES
+ * (findRecordsWithWaiting, #12329): the alerts OneUptime moves together are
+ * each moved on their own when theirs has some, so their changes still
+ * join their line. One round trip to Valkey for them all, and never a throw.
+ */
+describe("RecordStateChangeFollowUp.findRecordsWithWaiting", () => {
+  const OTHER_ALERT_ID: ObjectID = new ObjectID(
+    "77777777-7777-4777-8777-777777777777",
+  );
+
+  it("names the records with changes waiting, by their ids in lower case, with one EXISTS each in one pipeline", async () => {
+    await valkey.zadd(ALERT_LINE_KEY, EARLIER.getTime(), "waiting");
+    valkey.calls.length = 0;
+
+    const withWaiting: Set<string> =
+      await RecordStateChangeFollowUp.findRecordsWithWaiting(
+        CreatedRecordType.Alert,
+        [ALERT_ID, OTHER_ALERT_ID],
+      );
+
+    expect(Array.from(withWaiting)).toEqual([
+      ALERT_ID.toString().toLowerCase(),
+    ]);
+    // Asked together, as one pipeline: no MULTI, no other command.
+    expect(valkey.calls).toEqual(["exists", "exists"]);
+  });
+
+  it("an incident's line is not an alert's", async () => {
+    await valkey.zadd(
+      RecordStateChangeFollowUp.getLineKey(
+        CreatedRecordType.Incident,
+        ALERT_ID,
+      ),
+      EARLIER.getTime(),
+      "waiting",
+    );
+
+    expect(
+      await RecordStateChangeFollowUp.findRecordsWithWaiting(
+        CreatedRecordType.Alert,
+        [ALERT_ID],
+      ),
+    ).toEqual(new Set<string>());
+  });
+
+  it("no records named: nothing is asked", async () => {
+    expect(
+      await RecordStateChangeFollowUp.findRecordsWithWaiting(
+        CreatedRecordType.Alert,
+        [],
+      ),
+    ).toEqual(new Set<string>());
+    expect(valkey.calls).toEqual([]);
+  });
+
+  it("the follow-up queue turned off: none, and Valkey is not asked - every change is posted where it is made", async () => {
+    await valkey.zadd(ALERT_LINE_KEY, EARLIER.getTime(), "waiting");
+    valkey.calls.length = 0;
+    process.env["RECORD_CREATED_FOLLOW_UP_IN_QUEUE"] = "false";
+
+    try {
+      expect(
+        await RecordStateChangeFollowUp.findRecordsWithWaiting(
+          CreatedRecordType.Alert,
+          [ALERT_ID],
+        ),
+      ).toEqual(new Set<string>());
+      expect(valkey.calls).toEqual([]);
+    } finally {
+      delete process.env["RECORD_CREATED_FOLLOW_UP_IN_QUEUE"];
+    }
+  });
+
+  it("Valkey not connected: none", async () => {
+    await valkey.zadd(ALERT_LINE_KEY, EARLIER.getTime(), "waiting");
+    isConnected = false;
+
+    expect(
+      await RecordStateChangeFollowUp.findRecordsWithWaiting(
+        CreatedRecordType.Alert,
+        [ALERT_ID],
+      ),
+    ).toEqual(new Set<string>());
+  });
+
+  it("a read that fails: none, logged as a warning, never thrown", async () => {
+    await valkey.zadd(ALERT_LINE_KEY, EARLIER.getTime(), "waiting");
+    valkey.failing.add("exists");
+
+    expect(
+      await RecordStateChangeFollowUp.findRecordsWithWaiting(
+        CreatedRecordType.Alert,
+        [ALERT_ID, OTHER_ALERT_ID],
+      ),
+    ).toEqual(new Set<string>());
+    expect(logger.warn).toHaveBeenCalled();
+  });
+});

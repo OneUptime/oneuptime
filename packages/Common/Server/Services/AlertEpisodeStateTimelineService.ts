@@ -481,16 +481,16 @@ export class Service extends ProjectReferencesService<AlertEpisodeStateTimeline>
         props: StateChangeFollowOn.getEventWriteProps(onCreate.createBy.props),
       });
 
-      // Cascade state change to all member alerts
+      /*
+       * Its alerts move with it, together, as OneUptime
+       * (AlertStatesChange, #12329).
+       */
       if (createdItem.projectId) {
         try {
           await AlertEpisodeService.cascadeStateToMemberAlerts({
             projectId: createdItem.projectId,
             episodeId: createdItem.alertEpisodeId,
             alertStateId: createdItem.alertStateId,
-            props: {
-              isRoot: true,
-            },
           });
         } catch (error) {
           logger.error(

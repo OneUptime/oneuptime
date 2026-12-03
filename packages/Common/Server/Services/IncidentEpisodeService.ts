@@ -1527,7 +1527,6 @@ export class Service extends ProjectReferencesService<Model> {
     notifyOwners: boolean;
     rootCause: string | undefined;
     props: DatabaseCommonInteractionProps;
-    cascadeToIncidents?: boolean;
     /*
      * The episode's first state, written when it is created. It is part of
      * the episode's created notification - which tells subscribers about the
@@ -1552,7 +1551,6 @@ export class Service extends ProjectReferencesService<Model> {
       notifyOwners,
       rootCause,
       props,
-      cascadeToIncidents,
       isFirstState,
       isGroupingRuleReopen,
     } = data;
@@ -1619,18 +1617,10 @@ export class Service extends ProjectReferencesService<Model> {
 
     /*
      * Note: resolvedAt is updated by IncidentEpisodeStateTimelineService.onCreateSuccess()
-     * to avoid duplicate updates.
+     * to avoid duplicate updates. So is the move of the episode's incidents
+     * (cascadeStateToMemberIncidents), for every change that is its latest:
+     * moving them a second time here found them all moved already (#12329).
      */
-
-    // Cascade state change to all member incidents if requested
-    if (cascadeToIncidents) {
-      await this.cascadeStateToMemberIncidents({
-        projectId,
-        episodeId,
-        incidentStateId,
-        props,
-      });
-    }
   }
 
   /*
@@ -1640,7 +1630,8 @@ export class Service extends ProjectReferencesService<Model> {
    * in the project's list of incident states - one resolved on its own, or
    * a resolved incident of an episode its grouping rule reopened - is left
    * where it is, rather than sent a move its timeline would refuse. An
-   * episode never reopens its incidents. Each move that is made is a row of
+   * episode never reopens its incidents. Its members are read a page at a
+   * time, every one of them (#12329). Each move that is made is a row of
    * the incident's timeline, written with `props`; one that still fails is
    * logged, and the others go on.
    */
@@ -1651,68 +1642,83 @@ export class Service extends ProjectReferencesService<Model> {
     incidentStateId: ObjectID;
     props: DatabaseCommonInteractionProps;
   }): Promise<void> {
+    const { projectId, episodeId } = data;
+
+    // The project's list the incidents walk down, read once.
+    let incidentStates: Array<IncidentState> | null = null;
+
+    await IncidentEpisodeMemberService.forEachBatchByKeyset({
+      query: {
+        incidentEpisodeId: episodeId,
+        projectId: projectId,
+      },
+      select: {
+        incidentId: true,
+      },
+      props: {
+        isRoot: true,
+      },
+      onBatch: async (members: Array<IncidentEpisodeMember>): Promise<void> => {
+        const memberIncidentIds: Array<ObjectID> = [];
+
+        for (const member of members) {
+          if (member.incidentId) {
+            memberIncidentIds.push(member.incidentId);
+          }
+        }
+
+        if (memberIncidentIds.length === 0) {
+          return;
+        }
+
+        incidentStates =
+          incidentStates ||
+          (await IncidentStateService.getAllIncidentStates({
+            projectId: projectId,
+            props: {
+              isRoot: true,
+            },
+          }));
+
+        await this.moveMemberIncidents({
+          ...data,
+          incidentIds: memberIncidentIds,
+          incidentStates: incidentStates,
+        });
+      },
+    });
+  }
+
+  // A page of the episode's incidents moved into its state (cascadeStateToMemberIncidents).
+  private async moveMemberIncidents(data: {
+    projectId: ObjectID;
+    episodeId: ObjectID;
+    incidentStateId: ObjectID;
+    props: DatabaseCommonInteractionProps;
+    incidentIds: Array<ObjectID>;
+    incidentStates: Array<IncidentState>;
+  }): Promise<void> {
     const { projectId, episodeId, incidentStateId, props } = data;
 
-    // Get all member incidents for this episode
-    const members: Array<IncidentEpisodeMember> =
-      await IncidentEpisodeMemberService.findBy({
-        query: {
-          incidentEpisodeId: episodeId,
-          projectId: projectId,
-        },
-        select: {
-          incidentId: true,
-        },
-        props: {
-          isRoot: true,
-        },
-        limit: LIMIT_PER_PROJECT,
-        skip: 0,
-      });
-
-    if (members.length === 0) {
-      return;
-    }
-
-    const memberIncidentIds: Array<ObjectID> = members
-      .map((member: IncidentEpisodeMember): ObjectID | undefined => {
-        return member.incidentId;
-      })
-      .filter((incidentId: ObjectID | undefined): incidentId is ObjectID => {
-        return Boolean(incidentId);
-      });
-
-    if (memberIncidentIds.length === 0) {
-      return;
-    }
-
-    // Where each incident is now, and the project's list it walks down.
-    const [memberIncidents, incidentStates] = await Promise.all([
-      IncidentService.findBy({
-        query: {
-          _id: QueryHelper.any(memberIncidentIds),
-          projectId: projectId,
-        },
-        select: {
-          _id: true,
-          currentIncidentStateId: true,
-        },
-        props: {
-          isRoot: true,
-        },
-        limit: LIMIT_PER_PROJECT,
-        skip: 0,
-      }),
-      IncidentStateService.getAllIncidentStates({
+    // Where each incident is now.
+    const memberIncidents: Array<Incident> = await IncidentService.findBy({
+      query: {
+        _id: QueryHelper.any(data.incidentIds),
         projectId: projectId,
-        props: {
-          isRoot: true,
-        },
-      }),
-    ]);
+      },
+      select: {
+        _id: true,
+        currentIncidentStateId: true,
+      },
+      props: {
+        isRoot: true,
+      },
+      limit: LIMIT_PER_PROJECT,
+      skip: 0,
+    });
 
     // Update state for each member incident its own rule lets move there.
-    for (const memberIncident of memberIncidents as Array<Incident>) {
+    for (const memberIncident of memberIncidents) {
       if (!memberIncident.id) {
         continue;
       }
@@ -1720,7 +1726,7 @@ export class Service extends ProjectReferencesService<Model> {
       if (
         !StateMoveUtil.isMoveAllowed({
           list: StateMoveUtil.getList(StateMoveRecord.Incident),
-          states: incidentStates,
+          states: data.incidentStates,
           fromStateId: memberIncident.currentIncidentStateId,
           toStateId: incidentStateId,
         })
@@ -1777,7 +1783,13 @@ export class Service extends ProjectReferencesService<Model> {
   public async acknowledgeEpisode(
     episodeId: ObjectID,
     acknowledgedByUserId?: ObjectID,
-    cascadeToIncidents: boolean = true,
+    /*
+     * Kept for its callers. The episode's incidents move with it whatever
+     * this says: its timeline moves them for every change that is its
+     * latest (IncidentEpisodeStateTimelineService), which is all this ever
+     * asked for (#12329).
+     */
+    _cascadeToIncidents: boolean = true,
   ): Promise<void> {
     const episode: Model | null = await this.findOneById({
       id: episodeId,
@@ -1837,7 +1849,6 @@ export class Service extends ProjectReferencesService<Model> {
         isRoot: true,
         userId: acknowledgedByUserId,
       },
-      cascadeToIncidents: cascadeToIncidents,
     });
   }
 
@@ -1850,7 +1861,13 @@ export class Service extends ProjectReferencesService<Model> {
   public async resolveEpisode(
     episodeId: ObjectID,
     resolvedByUserId?: ObjectID,
-    cascadeToIncidents: boolean = true,
+    /*
+     * Kept for its callers. The episode's incidents move with it whatever
+     * this says: its timeline moves them for every change that is its
+     * latest (IncidentEpisodeStateTimelineService), which is all this ever
+     * asked for (#12329).
+     */
+    _cascadeToIncidents: boolean = true,
     rootCause?: string | undefined,
   ): Promise<void> {
     const episode: Model | null = await this.findOneById({
@@ -1896,7 +1913,6 @@ export class Service extends ProjectReferencesService<Model> {
         isRoot: true,
         userId: resolvedByUserId,
       },
-      cascadeToIncidents: cascadeToIncidents,
     });
   }
 
@@ -1908,7 +1924,13 @@ export class Service extends ProjectReferencesService<Model> {
   public async reopenEpisode(
     episodeId: ObjectID,
     reopenedByUserId?: ObjectID,
-    cascadeToIncidents: boolean = true,
+    /*
+     * Kept for its callers. The episode's incidents move with it whatever
+     * this says: its timeline moves them for every change that is its
+     * latest (IncidentEpisodeStateTimelineService), which is all this ever
+     * asked for (#12329).
+     */
+    _cascadeToIncidents: boolean = true,
     rootCause?: string | undefined,
   ): Promise<void> {
     const episode: Model | null = await this.findOneById({
@@ -1943,7 +1965,6 @@ export class Service extends ProjectReferencesService<Model> {
         isRoot: true,
         userId: reopenedByUserId,
       },
-      cascadeToIncidents: cascadeToIncidents,
       isGroupingRuleReopen: true,
     });
 

@@ -109,6 +109,7 @@ import Select from "../Types/Database/Select";
 import Alert from "../../Models/DatabaseModels/Alert";
 import StateMoveCheck from "../Utils/StateMoveCheck";
 import StateMoveUtil, { StateMoveRecord } from "../../Utils/StateMove";
+import AlertStatesChange from "../Utils/Alert/AlertStatesChange";
 import {
   STATE_CHANGED_BY_EPISODE,
   STATE_CHANGED_WITH_EPISODE,
@@ -1278,7 +1279,6 @@ export class Service extends ProjectReferencesService<Model> {
     notifyOwners: boolean;
     rootCause: string | undefined;
     props: DatabaseCommonInteractionProps;
-    cascadeToAlerts?: boolean;
     /*
      * OneUptime's reopen of a recently resolved episode for its grouping
      * rule's reopen window (reopenEpisode): the one move back up the list of
@@ -1294,7 +1294,6 @@ export class Service extends ProjectReferencesService<Model> {
       notifyOwners,
       rootCause,
       props,
-      cascadeToAlerts,
       isGroupingRuleReopen,
     } = data;
 
@@ -1352,18 +1351,10 @@ export class Service extends ProjectReferencesService<Model> {
 
     /*
      * Note: resolvedAt is updated by AlertEpisodeStateTimelineService.onCreateSuccess()
-     * to avoid duplicate updates.
+     * to avoid duplicate updates. So is the move of the episode's alerts
+     * (cascadeStateToMemberAlerts), for every change that is its latest:
+     * moving them a second time here found them all moved already (#12329).
      */
-
-    // Cascade state change to all member alerts if requested
-    if (cascadeToAlerts) {
-      await this.cascadeStateToMemberAlerts({
-        projectId,
-        episodeId,
-        alertStateId,
-        props,
-      });
-    }
   }
 
   /*
@@ -1373,56 +1364,85 @@ export class Service extends ProjectReferencesService<Model> {
    * alert states - one resolved on its own, or a resolved alert of an
    * episode its grouping rule reopened - is left where it is, rather than
    * sent a move its timeline would refuse. An episode never reopens its
-   * alerts. Each move that is made is a row of the alert's timeline, written
-   * with `props`; one that still fails is logged, and the others go on.
+   * alerts.
+   *
+   * Its members are read a page at a time, every one of them, and the
+   * alerts of each page that move are moved together, as OneUptime
+   * (AlertStatesChange, #12329): a few statements for a few hundred alerts,
+   * each with a row of its timeline and an entry in its feed, posted
+   * nowhere - the episode's own change is posted, once. An alert, or a page
+   * of them, that cannot be moved is logged, and the others go on.
    */
   @CaptureSpan()
   public async cascadeStateToMemberAlerts(data: {
     projectId: ObjectID;
     episodeId: ObjectID;
     alertStateId: ObjectID;
-    props: DatabaseCommonInteractionProps;
   }): Promise<void> {
-    const { projectId, episodeId, alertStateId, props } = data;
+    const { projectId, episodeId, alertStateId } = data;
 
-    // Get all member alerts for this episode
-    const members: Array<AlertEpisodeMember> =
-      await AlertEpisodeMemberService.findBy({
-        query: {
-          alertEpisodeId: episodeId,
+    // The project's list the alerts walk down, read once.
+    let alertStates: Array<AlertState> | null = null;
+
+    await AlertEpisodeMemberService.forEachBatchByKeyset({
+      query: {
+        alertEpisodeId: episodeId,
+        projectId: projectId,
+      },
+      select: {
+        alertId: true,
+      },
+      props: {
+        isRoot: true,
+      },
+      onBatch: async (members: Array<AlertEpisodeMember>): Promise<void> => {
+        const memberAlertIds: Array<ObjectID> = [];
+
+        for (const member of members) {
+          if (member.alertId) {
+            memberAlertIds.push(member.alertId);
+          }
+        }
+
+        if (memberAlertIds.length === 0) {
+          return;
+        }
+
+        alertStates =
+          alertStates ||
+          (await AlertStateService.getAllAlertStates({
+            projectId: projectId,
+            props: {
+              isRoot: true,
+            },
+          }));
+
+        await this.moveMemberAlerts({
           projectId: projectId,
-        },
-        select: {
-          alertId: true,
-        },
-        props: {
-          isRoot: true,
-        },
-        limit: LIMIT_PER_PROJECT,
-        skip: 0,
-      });
+          episodeId: episodeId,
+          alertStateId: alertStateId,
+          alertIds: memberAlertIds,
+          alertStates: alertStates,
+        });
+      },
+    });
+  }
 
-    if (members.length === 0) {
-      return;
-    }
+  // A page of the episode's alerts moved into its state (cascadeStateToMemberAlerts).
+  private async moveMemberAlerts(data: {
+    projectId: ObjectID;
+    episodeId: ObjectID;
+    alertStateId: ObjectID;
+    alertIds: Array<ObjectID>;
+    alertStates: Array<AlertState>;
+  }): Promise<void> {
+    const { projectId, episodeId, alertStateId } = data;
 
-    const memberAlertIds: Array<ObjectID> = members
-      .map((member: AlertEpisodeMember): ObjectID | undefined => {
-        return member.alertId;
-      })
-      .filter((alertId: ObjectID | undefined): alertId is ObjectID => {
-        return Boolean(alertId);
-      });
-
-    if (memberAlertIds.length === 0) {
-      return;
-    }
-
-    // Where each alert is now, and the project's list it walks down.
-    const [memberAlerts, alertStates] = await Promise.all([
-      AlertService.findBy({
+    try {
+      // Where each alert is now.
+      const memberAlerts: Array<Alert> = await AlertService.findBy({
         query: {
-          _id: QueryHelper.any(memberAlertIds),
+          _id: QueryHelper.any(data.alertIds),
           projectId: projectId,
         },
         select: {
@@ -1434,64 +1454,60 @@ export class Service extends ProjectReferencesService<Model> {
         },
         limit: LIMIT_PER_PROJECT,
         skip: 0,
-      }),
-      AlertStateService.getAllAlertStates({
+      });
+
+      // Each member alert its own rule lets move there.
+      const toMove: Array<ObjectID> = [];
+
+      for (const memberAlert of memberAlerts) {
+        if (!memberAlert.id) {
+          continue;
+        }
+
+        if (
+          !StateMoveUtil.isMoveAllowed({
+            list: StateMoveUtil.getList(StateMoveRecord.Alert),
+            states: data.alertStates,
+            fromStateId: memberAlert.currentAlertStateId,
+            toStateId: alertStateId,
+          })
+        ) {
+          logger.debug(
+            `Alert ${memberAlert.id.toString()} of episode ${episodeId.toString()} is in that state or past it already, so the episode leaves it where it is.`,
+            {
+              projectId: projectId.toString(),
+              alertEpisodeId: episodeId.toString(),
+              alertId: memberAlert.id.toString(),
+            } as LogAttributes,
+          );
+          continue;
+        }
+
+        toMove.push(memberAlert.id);
+      }
+
+      if (toMove.length === 0) {
+        return;
+      }
+
+      /*
+       * Held to the rule again under each alert's lock, against its own
+       * timeline. What follows each move - metrics, cards - runs on its own.
+       */
+      await AlertStatesChange.change({
         projectId: projectId,
-        props: {
-          isRoot: true,
-        },
-      }),
-    ]);
-
-    // Update state for each member alert its own rule lets move there.
-    for (const memberAlert of memberAlerts as Array<Alert>) {
-      if (!memberAlert.id) {
-        continue;
-      }
-
-      if (
-        !StateMoveUtil.isMoveAllowed({
-          list: StateMoveUtil.getList(StateMoveRecord.Alert),
-          states: alertStates,
-          fromStateId: memberAlert.currentAlertStateId,
-          toStateId: alertStateId,
-        })
-      ) {
-        logger.debug(
-          `Alert ${memberAlert.id.toString()} of episode ${episodeId.toString()} is in that state or past it already, so the episode leaves it where it is.`,
-          {
-            projectId: projectId.toString(),
-            alertEpisodeId: episodeId.toString(),
-            alertId: memberAlert.id.toString(),
-          } as LogAttributes,
-        );
-        continue;
-      }
-
-      const member: { alertId: ObjectID } = {
-        alertId: memberAlert.id,
-      };
-
-      try {
-        await AlertService.changeAlertState({
-          projectId: projectId,
-          alertId: member.alertId,
-          alertStateId: alertStateId,
-          notifyOwners: false, // Don't send notifications for cascaded state changes
-          rootCause: STATE_CHANGED_BY_EPISODE,
-          stateChangeLog: undefined,
-          props: props,
-        });
-      } catch (error) {
-        logger.error(
-          `Failed to cascade state change to alert ${member.alertId.toString()}: ${error}`,
-          {
-            projectId: projectId.toString(),
-            alertEpisodeId: episodeId.toString(),
-            alertId: member.alertId.toString(),
-          } as LogAttributes,
-        );
-      }
+        alertStateId: alertStateId,
+        alertIds: toMove,
+        rootCause: STATE_CHANGED_BY_EPISODE,
+      });
+    } catch (error) {
+      logger.error(
+        `Failed to cascade the state change of episode ${episodeId.toString()} to ${data.alertIds.length} of its alerts: ${error}`,
+        {
+          projectId: projectId.toString(),
+          alertEpisodeId: episodeId.toString(),
+        } as LogAttributes,
+      );
     }
   }
 
@@ -1565,7 +1581,6 @@ export class Service extends ProjectReferencesService<Model> {
         isRoot: true,
         userId: acknowledgedByUserId,
       },
-      cascadeToAlerts: cascadeToAlerts,
     });
 
     // Create feed for episode acknowledged
@@ -1633,7 +1648,6 @@ export class Service extends ProjectReferencesService<Model> {
         isRoot: true,
         userId: resolvedByUserId,
       },
-      cascadeToAlerts: cascadeToAlerts,
     });
 
     // Create feed for episode resolved

@@ -290,8 +290,9 @@ export class Service extends DatabaseService<AlertState> {
    * one created a moment ago, in another process - before saying it is not
    * the project's. A list read for this answer is the database as it is now
    * (statesAsOneUptime.isKept), and is not read again to find the same.
+   * Moving many alerts at once (AlertStatesChange) reads the list this way.
    */
-  private async getAllAlertStatesHaving(data: {
+  public async getAllAlertStatesHaving(data: {
     projectId: ObjectID;
     stateId: ObjectID;
   }): Promise<Array<AlertState>> {

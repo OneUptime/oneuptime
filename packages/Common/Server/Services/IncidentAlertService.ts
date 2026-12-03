@@ -18,6 +18,7 @@ import AlertFeedService from "./AlertFeedService";
 import AlertOwnerTeamService from "./AlertOwnerTeamService";
 import AlertOwnerUserService from "./AlertOwnerUserService";
 import AlertService from "./AlertService";
+import AlertStatesChange from "../Utils/Alert/AlertStatesChange";
 import AlertStateService from "./AlertStateService";
 import IncidentFeedService from "./IncidentFeedService";
 import IncidentService from "./IncidentService";
@@ -375,6 +376,13 @@ interface LinkedAlertStatePlan {
   resolvedIncidentStateOrder: number | undefined;
   alertStateOrderById: Map<string, number>;
   incidentStateOrderById: Map<string, number>;
+}
+
+// The linked alerts one target state takes, moved together (AlertStatesChange).
+interface LinkedAlertsMove {
+  alertStateId: ObjectID;
+  rootCause: string;
+  alertIds: Array<ObjectID>;
 }
 
 // A link row as the delete hooks carry it from before to after the delete.
@@ -2059,7 +2067,13 @@ export class Service extends ProjectReferencesService<Model> {
         return;
       }
 
-      const links: Array<Model> = await this.findBy({
+      const linkedAlertPlan: LinkedAlertStatePlan = plan;
+
+      // The incident's number, read with its first linked alerts.
+      let incidentNumber: string | null = null;
+
+      // Its links a page at a time, every one of them (#12329).
+      await this.forEachBatchByKeyset({
         query: {
           incidentId: data.incidentId,
           projectId: data.projectId,
@@ -2067,49 +2081,58 @@ export class Service extends ProjectReferencesService<Model> {
         select: {
           alertId: true,
         },
-        limit: LIMIT_PER_PROJECT,
-        skip: 0,
         props: {
           isRoot: true,
         },
-      });
+        onBatch: async (links: Array<Model>): Promise<boolean> => {
+          const alertIds: Array<ObjectID> = [];
 
-      const alertIds: Array<ObjectID> = [];
+          for (const link of links) {
+            if (link.alertId) {
+              alertIds.push(link.alertId);
+            }
+          }
 
-      for (const link of links) {
-        if (link.alertId) {
-          alertIds.push(link.alertId);
-        }
-      }
+          if (alertIds.length === 0) {
+            return true;
+          }
 
-      if (alertIds.length === 0) {
-        return;
-      }
+          if (incidentNumber === null) {
+            const incident: Incident | null = await IncidentService.findOneById(
+              {
+                id: data.incidentId,
+                select: {
+                  incidentNumber: true,
+                  incidentNumberWithPrefix: true,
+                },
+                props: {
+                  isRoot: true,
+                },
+              },
+            );
 
-      const incident: Incident | null = await IncidentService.findOneById({
-        id: data.incidentId,
-        select: {
-          incidentNumber: true,
-          incidentNumberWithPrefix: true,
+            if (!incident) {
+              return false;
+            }
+
+            incidentNumber = formatNumber(
+              incident.incidentNumberWithPrefix,
+              incident.incidentNumber,
+            );
+          }
+
+          const numberOfIncident: string = incidentNumber;
+
+          await this.applyLinkedAlertStatePlan({
+            plan: linkedAlertPlan,
+            projectId: data.projectId,
+            incidentId: data.incidentId,
+            incidentNumber: numberOfIncident,
+            alertIds: alertIds,
+          });
+
+          return true;
         },
-        props: {
-          isRoot: true,
-        },
-      });
-
-      if (!incident) {
-        return;
-      }
-
-      await this.applyLinkedAlertStatePlan({
-        plan: plan,
-        projectId: data.projectId,
-        incidentId: data.incidentId,
-        incidentNumber: formatNumber(
-          incident.incidentNumberWithPrefix,
-          incident.incidentNumber,
-        ),
-        alertIds: alertIds,
       });
     } catch (error) {
       logger.error(
@@ -2381,6 +2404,12 @@ export class Service extends ProjectReferencesService<Model> {
 
     const incidentLabel: string = withNumber("Incident", data.incidentNumber);
 
+    // The alerts each target state takes, with the cause each is given.
+    const moves: Map<string, LinkedAlertsMove> = new Map<
+      string,
+      LinkedAlertsMove
+    >();
+
     for (const alert of alerts) {
       const alertId: string = alert._id?.toString() || "";
 
@@ -2411,33 +2440,49 @@ export class Service extends ProjectReferencesService<Model> {
         continue;
       }
 
-      const isResolving: boolean = target === plan.resolvedAlertState;
+      const targetKey: string = normalizeId(target._id);
+      let move: LinkedAlertsMove | undefined = moves.get(targetKey);
 
-      const rootCause: string = isResolving
-        ? mdText`Resolved because linked ${incidentLabel} was resolved.`.toString()
-        : mdText`Acknowledged because linked ${incidentLabel} was ${
-            plan.incidentReachedResolved ? "resolved" : "acknowledged"
-          }.`.toString();
+      if (!move) {
+        const isResolving: boolean = target === plan.resolvedAlertState;
 
-      try {
-        await AlertService.changeAlertState({
-          projectId: projectId,
-          alertId: new ObjectID(alertId),
+        const rootCause: string = isResolving
+          ? mdText`Resolved because linked ${incidentLabel} was resolved.`.toString()
+          : mdText`Acknowledged because linked ${incidentLabel} was ${
+              plan.incidentReachedResolved ? "resolved" : "acknowledged"
+            }.`.toString();
+
+        move = {
           alertStateId: new ObjectID(target._id.toString()),
-          notifyOwners: false,
           rootCause: rootCause,
-          stateChangeLog: undefined,
-          props: {
-            isRoot: true,
-          },
+          alertIds: [],
+        };
+        moves.set(targetKey, move);
+      }
+
+      move.alertIds.push(new ObjectID(alertId));
+    }
+
+    /*
+     * Moved together, as OneUptime - credited to nobody, telling no owner -
+     * each with a row of its timeline and an entry in its feed, posted
+     * nowhere: the incident's own change is posted (AlertStatesChange,
+     * #12329). A set that cannot be moved is logged, and the other goes on.
+     */
+    for (const move of moves.values()) {
+      try {
+        await AlertStatesChange.change({
+          projectId: projectId,
+          alertStateId: move.alertStateId,
+          alertIds: move.alertIds,
+          rootCause: move.rootCause,
         });
       } catch (error) {
         logger.error(
-          `IncidentAlertService could not change the state of linked alert ${alertId}: ${error}`,
+          `IncidentAlertService could not change the state of ${move.alertIds.length} linked alerts: ${error}`,
           {
             projectId: projectId.toString(),
             incidentId: incidentId.toString(),
-            alertId: alertId,
           } as LogAttributes,
         );
       }
