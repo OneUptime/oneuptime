@@ -21,6 +21,10 @@ import ProbeWorkRefusalsUtil, {
   ProbeWorkRefusal,
   ProbeWorkRefusals,
 } from "../Probe/ProbeWorkRefusals";
+import ProbeDevicePollCapacityUtil, {
+  ProbeDevicePollCapacity,
+  ProbeDevicePollCapacityVerdict,
+} from "../Probe/ProbeDevicePollCapacity";
 import {
   ProbeFleetDiagnosticsSummary,
   ProbeFleetProbeDiagnostics,
@@ -50,7 +54,8 @@ import ServerSetupChecklistUtil, {
  *   - the background queues are moving;
  *   - the global probes keep up: none is behind, its monitors checked or
  *     its network devices polled later than their interval (#9488, #9499,
- *     Types/Probe/ProbeBehind), with how far behind (#11543);
+ *     Types/Probe/ProbeBehind), with how far behind (#11543) - and, for one
+ *     behind on its devices, what to set to keep up (#11880);
  *   - the App replicas hand the probes their work: none answers most probe
  *     requests for it busy (#11323, Types/Probe/ProbeWorkRefusals). While
  *     one does, a probe that is behind is not told to be resized;
@@ -624,6 +629,44 @@ export const INSTALLATION_HEALTH_PROBE_WORK_REFUSED_FIX: string =
     "Nothing on the probe needs to change: the App replicas are not handing it its work (see Probe scheduling above), and it catches up once they do.",
   );
 
+// How many devices a global probe polls a minute, or needs to: "about 190 devices".
+export const INSTALLATION_HEALTH_ABOUT_DEVICES: InstallationHealthPluralWords =
+  {
+    one: translationKey("about {{count}} device"),
+    other: translationKey("about {{count}} devices"),
+  };
+
+/*
+ * A global probe behind on its network devices, when OneUptime can tell
+ * what it needs to keep up (#11880): its fix says how many devices it polls
+ * a minute against how many it needs to, and what to set - on its one copy,
+ * or on the replicas the Helm chart runs (probes.<name>.replicaCount) -
+ * rather than to raise the setting, never by how much. Or that it is
+ * catching up, and nothing needs to change.
+ */
+export const INSTALLATION_HEALTH_PROBE_DEVICE_POLL_FIX: Readonly<{
+  oneCopy: string;
+  copies: string;
+  catchingUp: string;
+}> = {
+  oneCopy: translationKey(
+    "It polls {{polls}} a minute, and needs to poll {{due}} a minute to poll each as often as set. To keep up, set GLOBAL_PROBE_1_NETWORK_DEVICE_POLL_CONCURRENCY in config.env, or the probe's networkDevicePollConcurrency in the Helm values, to {{value}}, and give it the CPU to match.",
+  ),
+  copies: translationKey(
+    "It polls {{polls}} a minute, and needs to poll {{due}} a minute to poll each as often as set. To keep up, set the probe's replicaCount to {{copies}} and its networkDevicePollConcurrency to {{value}} in the Helm values, and give it the CPU to match.",
+  ),
+  catchingUp: translationKey(
+    "It polls {{polls}} a minute and needs to poll only {{due}} a minute to poll each as often as set, so it is catching up: nothing on it needs to change.",
+  ),
+};
+
+// A behind global probe's fix that says what to set, and what fills it in.
+export interface InstallationHealthDevicePollFix {
+  fix: string;
+  values: Record<string, string>;
+  plurals: Record<string, InstallationHealthPlural>;
+}
+
 // What the Admin Dashboard says when there is nothing to list.
 export const INSTALLATION_HEALTH_ALL_RIGHT: string = translationKey(
   "Everything looks right.",
@@ -717,6 +760,13 @@ export interface InstallationHealthProbeBehind {
    * kept yet, and by a reader from before it was kept.
    */
   behindByMs?: number | undefined;
+  /*
+   * For network device polls: how many devices it polls a minute, how many
+   * it needs to, and what to set to keep up (ProbeDevicePollCapacity,
+   * #11880), when OneUptime can tell. Left out otherwise, and by a reader
+   * that does not read it.
+   */
+  capacity?: ProbeDevicePollCapacity | undefined;
 }
 
 // Valkey INFO snapshot evaluated by the doctor (primary or dedicated queue instance).
@@ -2142,7 +2192,9 @@ export default class InstallationHealthUtil {
    * clock. While App replicas refuse the probes their work, its fix is not
    * the probe's settings - on 27 November 2026 it sent master admins to
    * resize global probes OneUptime was handing nothing to - but that
-   * nothing on the probe needs to change (#11322).
+   * nothing on the probe needs to change (#11322). Otherwise one behind on
+   * its network devices says what to set to keep up, when OneUptime can
+   * tell (getDevicePollFix, #11880).
    */
   public static probeFindings(
     facts: InstallationHealthFacts,
@@ -2178,6 +2230,21 @@ export default class InstallationHealthUtil {
             ? ProbeBehindUtil.getBehindByAmount(probe.behindByMs)
             : null;
         const hasTime: boolean = !Number.isNaN(Date.parse(probe.since));
+        const sizedFix: InstallationHealthDevicePollFix | null =
+          work === ProbeBehindWork.DevicePolls && !isWorkRefused
+            ? InstallationHealthUtil.getDevicePollFix(probe.capacity)
+            : null;
+        const plurals: Record<string, InstallationHealthPlural> = {
+          ...(behindBy
+            ? {
+                behindBy: {
+                  count: behindBy.count,
+                  ...INSTALLATION_HEALTH_BEHIND_BY[behindBy.unit],
+                },
+              }
+            : {}),
+          ...(sizedFix ? sizedFix.plurals : {}),
+        };
 
         return InstallationHealthUtil.finding({
           id: `${findingId}-${probe.id}`,
@@ -2188,27 +2255,84 @@ export default class InstallationHealthUtil {
             : words.words,
           fix: isWorkRefused
             ? INSTALLATION_HEALTH_PROBE_WORK_REFUSED_FIX
-            : words.fix,
-          values: hasTime
-            ? { probe: probe.name }
-            : {
-                probe: probe.name,
-                time: InstallationHealthUtil.formatTime(probe.since),
-              },
-          plurals: behindBy
-            ? {
-                behindBy: {
-                  count: behindBy.count,
-                  ...INSTALLATION_HEALTH_BEHIND_BY[behindBy.unit],
-                },
-              }
-            : undefined,
+            : sizedFix
+              ? sizedFix.fix
+              : words.fix,
+          values: {
+            probe: probe.name,
+            ...(hasTime
+              ? {}
+              : { time: InstallationHealthUtil.formatTime(probe.since) }),
+            ...(sizedFix ? sizedFix.values : {}),
+          },
+          plurals: Object.keys(plurals).length > 0 ? plurals : undefined,
           times: hasTime ? { time: probe.since } : undefined,
           adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.probes,
           guidePath: INSTALLATION_HEALTH_GUIDES.probeBehind,
         });
       },
     );
+  }
+
+  /*
+   * A global probe behind on its network devices, in its fix (#11880): how
+   * many devices it polls a minute against how many it needs to, and what
+   * to set, the value as it is typed. Null when OneUptime cannot tell, and
+   * when its copies did not say how many they may poll at once (before
+   * 18.3.0): its fix then says to raise the setting, as before.
+   */
+  public static getDevicePollFix(
+    capacity: ProbeDevicePollCapacity | undefined,
+  ): InstallationHealthDevicePollFix | null {
+    if (!capacity) {
+      return null;
+    }
+
+    const plurals: Record<string, InstallationHealthPlural> = {
+      polls: {
+        count: ProbeDevicePollCapacityUtil.roughly(capacity.pollsPerMinute),
+        ...INSTALLATION_HEALTH_ABOUT_DEVICES,
+      },
+      due: {
+        count: ProbeDevicePollCapacityUtil.roughly(capacity.pollsDuePerMinute),
+        ...INSTALLATION_HEALTH_ABOUT_DEVICES,
+      },
+    };
+
+    if (capacity.verdict === ProbeDevicePollCapacityVerdict.CatchingUp) {
+      return {
+        fix: INSTALLATION_HEALTH_PROBE_DEVICE_POLL_FIX.catchingUp,
+        values: {},
+        plurals: plurals,
+      };
+    }
+
+    if (
+      capacity.verdict !== ProbeDevicePollCapacityVerdict.NeedsMore ||
+      capacity.suggestedCopies === null ||
+      capacity.suggestedPollsAtOnceEach === null
+    ) {
+      return null;
+    }
+
+    const value: string = capacity.suggestedPollsAtOnceEach.toString();
+
+    if (capacity.suggestedCopies === 1) {
+      return {
+        fix: INSTALLATION_HEALTH_PROBE_DEVICE_POLL_FIX.oneCopy,
+        values: { value: value },
+        plurals: plurals,
+      };
+    }
+
+    return {
+      fix: INSTALLATION_HEALTH_PROBE_DEVICE_POLL_FIX.copies,
+      values: {
+        copies: capacity.suggestedCopies.toString(),
+        value: value,
+      },
+      plurals: plurals,
+    };
   }
 
   /*

@@ -18,7 +18,9 @@ import ProbeSchedulingFleetMetrics from "./ProbeSchedulingFleetMetrics";
 
 /*
  * WHAT A PROBE BEHIND ON ITS NETWORK DEVICES NEEDS TO KEEP UP (#11880), for
- * its page and for the notice its owners get (NetworkDeviceProbeBehindNotice).
+ * its page, for the notice its owners get (NetworkDeviceProbeBehindNotice),
+ * and - for a global probe, which has no page in a project - for OneUptime
+ * Health in the Admin Dashboard (GlobalProbesBehind).
  *
  * Reads what ProbeDevicePollCapacity sizes it by: how many polls its devices
  * ask for a minute (NetworkDeviceService.getDevicePollDemand), how many it

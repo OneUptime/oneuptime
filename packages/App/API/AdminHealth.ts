@@ -1363,11 +1363,13 @@ async function getRedactedPostgresReadReplicaDiagnostics(): Promise<JSONObject> 
  * their network devices polled, later than their interval (#9488, #9499) -
  * by what Probe:UpdateBehind keeps on each (Types/Probe/ProbeBehind). The
  * master admins' notifications read the same (Common's GlobalProbesBehind).
+ * One behind on its network devices comes with what it needs to keep up,
+ * when OneUptime can tell, so its finding says what to set (#11880).
  */
 export async function readGlobalProbesBehind(): Promise<
   Array<InstallationHealthProbeBehind>
 > {
-  return await GlobalProbesBehind.read();
+  return await GlobalProbesBehind.read({ withDevicePollCapacity: true });
 }
 
 /*
