@@ -231,7 +231,8 @@ const PAGES = [
     // 2026-12-03: 1,923,558 bytes (1878.5 KiB), OneUptime's wordmark and mark image files of their own, not base64 inside a script (#12421): 10,026 bytes less; plain http's gzip counts 2,223,468, 11,922 less. The header loads the one it draws beside them, the wordmark's 4,893 bytes or the mark's 1,788, which a browser keeps across deploys, and no ceiling counts an image. The ceiling lowered to about 2% above it.
     // 2026-12-03: 1,906,446 bytes (1861.8 KiB), its scripts written in ES2020 as the source is, not rewritten for ES2017 (#12418): 17,426 bytes less; plain http's gzip counts 2,202,996, 20,610 less. The ceiling lowered to about 2% above it.
     // 2026-12-03: 1,881,274 bytes (1837.2 KiB) in 605 files, Import JSON's dialog loaded when it is opened, not with every table, and with it its code editor and the YAML reader the editor checks with (#12634): 24,829 bytes and 3 files less; plain http's gzip counts 2,175,000, 28,114 less. The ceiling lowered to about 2% above it.
-    ceiling: 1874 * KIB,
+    // 2026-12-03: 1,852,857 bytes (1809.4 KiB) in 604 files, highlight.js and the grammars a code block colours code with loaded the first time one shows code, not with every table, list and record's card, which draw their fields through Detail (#12635): 28,417 bytes and 1 file less; plain http's gzip counts 2,142,781, 32,219 less. The ceiling lowered to about 2% above it.
+    ceiling: 1846 * KIB,
   },
   {
     frontend: "AdminDashboard",
@@ -244,7 +245,8 @@ const PAGES = [
     // 2026-12-03: 1,263,675 bytes (1234.1 KiB), OneUptime's wordmark an image file of its own, not base64 inside a script (#12421): 7,715 bytes less; plain http's gzip counts 1,497,540, 9,868 less. The page loads the file beside them, 4,893 bytes a browser keeps across deploys, and no ceiling counts an image. The ceiling lowered to about 2% above it.
     // 2026-12-03: 1,249,448 bytes (1220.2 KiB), its scripts written in ES2020 as the source is, not rewritten for ES2017 (#12418): 14,248 bytes less; plain http's gzip counts 1,480,146, 17,455 less. The ceiling lowered to about 2% above it.
     // 2026-12-03: 1,225,192 bytes (1196.5 KiB) in 136 files, Import JSON's dialog loaded when it is opened, not with every table, and with it its code editor and the YAML reader the editor checks with (#12634): 24,432 bytes less, in 4 files more, the modules the dialog shares with the page cut into files of their own; plain http's gzip counts 1,452,408, 27,810 less. The ceiling lowered to about 2% above it.
-    ceiling: 1221 * KIB,
+    // 2026-12-03: 1,196,160 bytes (1168.1 KiB) in 135 files, highlight.js and the grammars a code block colours code with loaded the first time one shows code, not with every table, list and record's card, which draw their fields through Detail (#12635): 29,032 bytes and 1 file less; plain http's gzip counts 1,420,296, 32,112 less. The ceiling lowered to about 2% above it.
+    ceiling: 1192 * KIB,
   },
 ];
 

@@ -18,13 +18,23 @@ import CodeBlock, {
   CODE_BLOCK_TOKEN_FONT_CLASS_NAME,
   CODE_BLOCK_WRAP_CLASS_NAME,
   getCodeBlockLineStyle,
+  loadCodeBlockHighlighter,
 } from "../../../UI/Components/CodeBlock/CodeBlock";
 import "@testing-library/jest-dom";
 import { cleanup, render, RenderResult } from "@testing-library/react";
 import React from "react";
-import { afterEach, describe, expect, test } from "@jest/globals";
+import { afterEach, beforeAll, describe, expect, test } from "@jest/globals";
 
 const LONG_LINE: string = `<img src="https://oneuptime.example.com/api/status-page/badge/3a000000-0000-4000-8000-0000000000a1?token=f3c1b2a4d5e6f3c1b2a4d5e6" alt="Status Badge" />`;
+
+/*
+ * The highlighter loads the first time a code block shows code (#12635):
+ * loaded first, as a page has it once it has shown code, so each block is
+ * in colour from its first frame.
+ */
+beforeAll(async () => {
+  await loadCodeBlockHighlighter();
+});
 
 function codeOf(result: RenderResult): HTMLElement {
   const code: HTMLElement | null = result.container.querySelector("pre code");
