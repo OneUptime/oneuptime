@@ -315,7 +315,7 @@ describe("the certificate jobs report their first copy", () => {
       .spyOn(DashboardDomainService, "findAllBy")
       .mockResolvedValue([] as never);
     jest.spyOn(FormDomainService, "findAllBy").mockResolvedValue([] as never);
-    jest.spyOn(AcmeCertificateService, "findAllBy").mockResolvedValue([
+    jest.spyOn(AcmeCertificateService, "findBy").mockResolvedValue([
       {
         domain: "broken.acme.com",
         certificate: "BROKEN-CERT",
@@ -362,7 +362,7 @@ describe("the certificate jobs report their first copy", () => {
       .mockResolvedValue([] as never);
     jest.spyOn(FormDomainService, "findAllBy").mockResolvedValue([] as never);
     jest
-      .spyOn(AcmeCertificateService, "findAllBy")
+      .spyOn(AcmeCertificateService, "findBy")
       .mockRejectedValue(new Error("password authentication failed"));
 
     AcmeWriteCertificatesJob.init();
