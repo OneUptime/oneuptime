@@ -414,6 +414,13 @@ nginx:
   # no nginx reload. Docker Compose turns this on too, with 16 connections
   # (NGINX_UPSTREAM_KEEPALIVE in config.env), and follows the app container to
   # a new IP the same way.
+  #
+  # The pools also keep a page's live updates over HTTP long-polling, its
+  # fallback on a network that blocks WebSockets, on one app pod (#12595):
+  # /realtime's pool reaches each app pod by the <release>-app-headless
+  # Service, and the oneuptime_realtime_route cookie names the pod a page's
+  # requests go to. With the pools off, long-polling works with one app
+  # replica only.
   upstreamKeepalive:
     enabled: true
     # Idle connections kept warm per worker process, per upstream pool.

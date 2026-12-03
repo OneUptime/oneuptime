@@ -254,6 +254,11 @@ spec:
               value: {{ (and $.Values.nginx.upstreamKeepalive $.Values.nginx.upstreamKeepalive.enabled) | default false | quote }}
             - name: NGINX_UPSTREAM_KEEPALIVE_CONNECTIONS
               value: {{ (default 64 (and $.Values.nginx.upstreamKeepalive $.Values.nginx.upstreamKeepalive.connections)) | quote }}
+            # The app's pods, each by its own address (the app-headless
+            # Service): the pools keep a page's live updates over HTTP
+            # long-polling on one of them, by a cookie (#12595).
+            - name: SERVER_APP_REALTIME_HOSTNAME
+              value: {{ $.Release.Name }}-app-headless.{{ $.Release.Namespace }}.svc.{{ $.Values.global.clusterDomain }}
             {{- if $.Values.nginx.serverNamesHash.bucketSize }}
             - name: SERVER_NAMES_HASH_BUCKET_SIZE
               value: {{ $.Values.nginx.serverNamesHash.bucketSize | quote }}
