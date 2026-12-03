@@ -1,12 +1,15 @@
 import Entities from "../../../Models/DatabaseModels/Index";
 import NetworkSite from "../../../Models/DatabaseModels/NetworkSite";
 import PostgresAppInstance from "../../../Server/Infrastructure/PostgresDatabase";
+import AuditLogService from "../../../Server/Services/AuditLogService";
 import DatabaseService from "../../../Server/Services/DatabaseService";
+import MonitorStatusService from "../../../Server/Services/MonitorStatusService";
 import NetworkDeviceService from "../../../Server/Services/NetworkDeviceService";
 import NetworkSiteService, {
   SiteOfProject,
 } from "../../../Server/Services/NetworkSiteService";
 import NetworkSiteStatusTimelineService from "../../../Server/Services/NetworkSiteStatusTimelineService";
+import ContiguousOrder from "../../../Server/Utils/Database/ContiguousOrder";
 import logger from "../../../Server/Utils/Logger";
 import { DeviceHealthGroup } from "../../../Server/Utils/NetworkDevice/DeviceHealthAggregation";
 import NetworkSiteMaintenanceSuppression from "../../../Server/Utils/NetworkSite/NetworkSiteMaintenanceSuppression";
@@ -14,6 +17,7 @@ import {
   NETWORK_SITE_ROLLUP_SAFETY_NET_IN_HOURS,
   nextSafetyNetAt,
 } from "../../../Server/Utils/NetworkSite/NetworkSiteRollupDue";
+import Color from "../../../Types/Color";
 import OneUptimeDate from "../../../Types/Date";
 import NetworkDeviceMonitoringMethod from "../../../Types/NetworkDevice/NetworkDeviceMonitoringMethod";
 import ObjectID from "../../../Types/ObjectID";
@@ -60,7 +64,11 @@ import { DataSource, Logger as QueryLogger } from "typeorm";
  *     never the 500 the sweep could take;
  *   - a site whose rollup failed is due at once;
  *   - a probe's verdict marks its device's site due exactly when it changes
- *     the device's reachability, read from the row as it was before.
+ *     the device's reachability, read from the row as it was before;
+ *   - a status of the project given another priority, by a write or a drag,
+ *     makes every site of the project due, and the next sweep rolls a site
+ *     up to the status it now rolls up to; a new name or color makes none
+ *     due (#12649).
  *
  * The clock is OneUptimeDate's, held by the suite. Maintenance windows read
  * as none, and a status change's realtime and workflow notices are stubbed;
@@ -225,6 +233,40 @@ describePostgres(
       return id;
     };
 
+    // A status of the project.
+    const addStatus: (data: {
+      projectId: string;
+      name: string;
+      priority: number;
+      operational?: boolean | undefined;
+      offline?: boolean | undefined;
+    }) => Promise<string> = async (data: {
+      projectId: string;
+      name: string;
+      priority: number;
+      operational?: boolean | undefined;
+      offline?: boolean | undefined;
+    }): Promise<string> => {
+      const id: string = ObjectID.generate().toString();
+
+      await query(
+        `INSERT INTO "${schema}"."MonitorStatus"
+           ("_id", "projectId", "name", "slug", "color", "priority", "isOperationalState", "isOfflineState", "version")
+         VALUES ($1, $2, $3, $4, '#000000', $5, $6, $7, 1)`,
+        [
+          id,
+          data.projectId,
+          data.name,
+          `${data.name.toLowerCase().replace(/\s+/g, "-")}-${id}`,
+          data.priority,
+          Boolean(data.operational),
+          Boolean(data.offline),
+        ],
+      );
+
+      return id;
+    };
+
     // The project's status ladder: operational, one between, offline.
     const addLadder: (projectId: string) => Promise<Ladder> = async (
       projectId: string,
@@ -238,24 +280,13 @@ describePostgres(
         priority: number,
         flags: { operational: boolean; offline: boolean },
       ): Promise<string> => {
-        const id: string = ObjectID.generate().toString();
-
-        await query(
-          `INSERT INTO "${schema}"."MonitorStatus"
-             ("_id", "projectId", "name", "slug", "color", "priority", "isOperationalState", "isOfflineState", "version")
-           VALUES ($1, $2, $3, $4, '#000000', $5, $6, $7, 1)`,
-          [
-            id,
-            projectId,
-            name,
-            `${name.toLowerCase()}-${id}`,
-            priority,
-            flags.operational,
-            flags.offline,
-          ],
-        );
-
-        return id;
+        return await addStatus({
+          projectId,
+          name,
+          priority,
+          operational: flags.operational,
+          offline: flags.offline,
+        });
       };
 
       return {
@@ -1321,6 +1352,258 @@ describePostgres(
           [deviceId],
         );
         expect(rows[0]!.isReachable).toBe(false);
+      });
+    });
+
+    describe("an edit to the project's monitor statuses (#12649)", () => {
+      const STORE_ID: string = "12649000-0000-4000-8000-0000000000c1";
+      const SIBLING_ID: string = "12649000-0000-4000-8000-0000000000c2";
+      const ELSEWHERE_ID: string = "12649000-0000-4000-8000-0000000000c3";
+      const DELETED_ID: string = "12649000-0000-4000-8000-0000000000c4";
+
+      interface Estate {
+        projectId: string;
+        degraded: string;
+        partialOutage: string;
+        store: AddedSite;
+        sibling: AddedSite;
+        elsewhere: AddedSite;
+        deleted: AddedSite;
+      }
+
+      beforeEach(() => {
+        // The status edit's audit entry and realtime notice; the edit itself is written.
+        getJestSpyOn(AuditLogService, "recordUpdate").mockResolvedValue(
+          undefined,
+        );
+        getJestSpyOn(
+          MonitorStatusService,
+          "onTriggerRealtime",
+        ).mockResolvedValue(undefined);
+      });
+
+      /*
+       * A project whose statuses are Operational (1), Degraded (2), Partial
+       * Outage (3) and Offline (4). Its store has two monitor-backed devices,
+       * one Degraded and one in Partial Outage, and a sibling beside it has
+       * none; one of its sites is deleted. Another project has a site of
+       * its own. The sweep at T0 rolls each up: the store to Partial Outage,
+       * the worse of its devices' statuses.
+       */
+      const addEstate: () => Promise<Estate> = async (): Promise<Estate> => {
+        for (const siteId of [STORE_ID, SIBLING_ID, ELSEWHERE_ID]) {
+          expectSafetyNetClearOfTheFirstHour(siteId);
+        }
+
+        const projectId: string = await addProject();
+        await addStatus({
+          projectId,
+          name: "Operational",
+          priority: 1,
+          operational: true,
+        });
+        const degraded: string = await addStatus({
+          projectId,
+          name: "Degraded",
+          priority: 2,
+        });
+        const partialOutage: string = await addStatus({
+          projectId,
+          name: "Partial Outage",
+          priority: 3,
+        });
+        await addStatus({
+          projectId,
+          name: "Offline",
+          priority: 4,
+          offline: true,
+        });
+
+        const store: AddedSite = await addSite({ projectId, id: STORE_ID });
+        const sibling: AddedSite = await addSite({ projectId, id: SIBLING_ID });
+        const deleted: AddedSite = await addSite({
+          projectId,
+          id: DELETED_ID,
+          nextRollupDueAt: at(6 * 60 * MINUTE),
+          deletedAt: at(-MINUTE),
+        });
+
+        for (const status of [degraded, partialOutage]) {
+          await addDevice(projectId, {
+            siteId: store.id,
+            monitoringMethod: NetworkDeviceMonitoringMethod.Monitor,
+            currentMonitorStatusId: status,
+          });
+        }
+
+        const otherProjectId: string = await addProject();
+        await addLadder(otherProjectId);
+        const elsewhere: AddedSite = await addSite({
+          projectId: otherProjectId,
+          id: ELSEWHERE_ID,
+        });
+
+        setClock(T0);
+        expect([...(await sweep())].sort()).toEqual(
+          [store.id, sibling.id, elsewhere.id].sort(),
+        );
+        expect((await siteRow(store.id)).currentMonitorStatusId).toBe(
+          partialOutage,
+        );
+
+        return {
+          projectId,
+          degraded,
+          partialOutage,
+          store,
+          sibling,
+          elsewhere,
+          deleted,
+        };
+      };
+
+      const priorityOf: (statusId: string) => Promise<number> = async (
+        statusId: string,
+      ): Promise<number> => {
+        const rows: Array<{ priority: number }> = await query(
+          `SELECT "priority" FROM "${schema}"."MonitorStatus" WHERE "_id" = $1`,
+          [statusId],
+        );
+
+        return rows[0]!.priority;
+      };
+
+      test("a status given another priority makes every site of its project due, and the next sweep rolls the store up to the status it now rolls up to", async () => {
+        const estate: Estate = await addEstate();
+
+        // The sibling came due a minute after T0, before the edit; nothing has rolled it up since.
+        await query(
+          `UPDATE "${schema}"."NetworkSite" SET "nextRollupDueAt" = $2 WHERE "_id" = $1`,
+          [estate.sibling.id, at(MINUTE)],
+        );
+        const elsewhereDueAt: number = (
+          await siteRow(estate.elsewhere.id)
+        ).nextRollupDueAt.getTime();
+
+        // T0 + 3 minutes: Degraded and Partial Outage swap places, as Terraform writes them: each changed number.
+        setClock(at(3 * MINUTE));
+        await MonitorStatusService.updateOneById({
+          id: new ObjectID(estate.degraded),
+          data: { priority: 3 },
+          props: { isRoot: true },
+        });
+        await MonitorStatusService.updateOneById({
+          id: new ObjectID(estate.partialOutage),
+          data: { priority: 2 },
+          props: { isRoot: true },
+        });
+        expect(await priorityOf(estate.degraded)).toBe(3);
+        expect(await priorityOf(estate.partialOutage)).toBe(2);
+
+        // The store is due at the edit. The sibling keeps the earlier moment, and its place before the store.
+        expect((await siteRow(estate.store.id)).nextRollupDueAt.getTime()).toBe(
+          at(3 * MINUTE).getTime(),
+        );
+        expect(
+          (await siteRow(estate.sibling.id)).nextRollupDueAt.getTime(),
+        ).toBe(at(MINUTE).getTime());
+        // No site of another project, and no deleted site.
+        expect(
+          (await siteRow(estate.elsewhere.id)).nextRollupDueAt.getTime(),
+        ).toBe(elsewhereDueAt);
+        expect(
+          (await siteRow(estate.deleted.id)).nextRollupDueAt.getTime(),
+        ).toBe(at(6 * 60 * MINUTE).getTime());
+
+        // The next sweep takes the two, the longest due first: the store is Degraded now, the worse of its devices' statuses.
+        setClock(at(5 * MINUTE));
+        expect(await sweep()).toEqual([estate.sibling.id, estate.store.id]);
+        expect((await siteRow(estate.store.id)).currentMonitorStatusId).toBe(
+          estate.degraded,
+        );
+        expect(await timelineOf(estate.store.id)).toEqual([
+          {
+            monitorStatusId: estate.partialOutage,
+            startsAt: T0,
+            endsAt: at(5 * MINUTE),
+          },
+          {
+            monitorStatusId: estate.degraded,
+            startsAt: at(5 * MINUTE),
+            endsAt: null,
+          },
+        ]);
+
+        // And nothing after it, until a safety net.
+        setClock(at(10 * MINUTE));
+        expect(await sweep()).toEqual([]);
+      });
+
+      test("a status dragged to another place in its list makes them due as well", async () => {
+        const estate: Estate = await addEstate();
+
+        // The move's audit entries, which read who made each row: the suite has no users.
+        getJestSpyOn(ContiguousOrder, "recordInAuditLog").mockResolvedValue(
+          undefined,
+        );
+
+        setClock(at(3 * MINUTE));
+        await MonitorStatusService.moveInList({
+          id: new ObjectID(estate.degraded),
+          placeOfId: new ObjectID(estate.partialOutage),
+          props: { isRoot: true, tenantId: new ObjectID(estate.projectId) },
+        });
+        expect(await priorityOf(estate.degraded)).toBe(3);
+        expect(await priorityOf(estate.partialOutage)).toBe(2);
+
+        for (const site of [estate.store, estate.sibling]) {
+          expect((await siteRow(site.id)).nextRollupDueAt.getTime()).toBe(
+            at(3 * MINUTE).getTime(),
+          );
+        }
+
+        setClock(at(5 * MINUTE));
+        expect([...(await sweep())].sort()).toEqual(
+          [estate.store.id, estate.sibling.id].sort(),
+        );
+        expect((await siteRow(estate.store.id)).currentMonitorStatusId).toBe(
+          estate.degraded,
+        );
+      });
+
+      test("a new name or color, or a write of the values a status already has, makes no site due", async () => {
+        const estate: Estate = await addEstate();
+        const storeDueAt: number = (
+          await siteRow(estate.store.id)
+        ).nextRollupDueAt.getTime();
+
+        setClock(at(3 * MINUTE));
+        await MonitorStatusService.updateOneById({
+          id: new ObjectID(estate.degraded),
+          data: { name: "Impaired", color: new Color("#ff8800") },
+          props: { isRoot: true },
+        });
+        // As Terraform and the settings form send every value on a save.
+        await MonitorStatusService.updateOneById({
+          id: new ObjectID(estate.partialOutage),
+          data: {
+            name: "Partial Outage",
+            priority: 3,
+            isOperationalState: false,
+            isOfflineState: false,
+          },
+          props: { isRoot: true },
+        });
+
+        expect((await siteRow(estate.store.id)).nextRollupDueAt.getTime()).toBe(
+          storeDueAt,
+        );
+
+        setClock(at(5 * MINUTE));
+        expect(await sweep()).toEqual([]);
+        expect((await siteRow(estate.store.id)).currentMonitorStatusId).toBe(
+          estate.partialOutage,
+        );
       });
     });
   },
