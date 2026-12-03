@@ -83,11 +83,12 @@ export const IS_ZSTD_DECOMPRESSION_AVAILABLE: boolean =
  * OtelRequestMiddleware at MAX_OTLP_REQUEST_BYTES without nginx in front),
  * and gzip on OTLP protobuf runs about 5-15x, so a legitimate batch fits
  * under this. A hostile one reaches four figures of amplification and would
- * otherwise take the pod out. OTLP/gRPC exports never reach this inflate:
- * grpc-js decompresses any transport-level grpc-encoding frame itself,
- * bounded by the server's 50 MB `grpc.max_receive_message_length`, and
- * TelemetryQueueService stores the raw protobuf bytes with `bodyEncoding:
- * "none"`.
+ * otherwise take the pod out. An OTLP/gRPC export reaches this inflate
+ * only as the queue coded it: grpc-js decompresses any transport-level
+ * grpc-encoding frame itself, bounded by the server's 50 MB
+ * `grpc.max_receive_message_length`, and TelemetryQueueService zstd-codes
+ * the protobuf bytes it hands over before it stores them (codeBodyForStore,
+ * #12285) - never a body past this ceiling, which it stores as it came.
  *
  * The same ceiling bounds the OUTPUT of every content coding the decoder
  * accepts (gzip, deflate, zstd). `maxOutputLength` is honoured because these
@@ -150,6 +151,28 @@ function isZlibWrapped(raw: Buffer): boolean {
 }
 
 /*
+ * A body that inflated past the size it declared (#12284). The worker
+ * reserves a coded body's decode bytes from the size its own header gives
+ * (gzip's ISIZE, a zstd frame's content size) and inflates it no further
+ * than that. A body this is thrown for is not what it said: a gzip body of
+ * several members declares only its last, a zstd body of several frames
+ * only its first, and a hostile one whatever it likes. The worker reads it
+ * again under the ceiling a body with no size of its own reserves
+ * (ProcessTelemetry), so it decodes, or fails, exactly as it did before.
+ */
+export class TelemetryBodyLargerThanDeclaredError extends Error {
+  public readonly declaredBytes: number;
+
+  public constructor(declaredBytes: number) {
+    super(
+      `The queued telemetry body inflates past the ${declaredBytes} bytes it declared.`,
+    );
+    this.name = "TelemetryBodyLargerThanDeclaredError";
+    this.declaredBytes = declaredBytes;
+  }
+}
+
+/*
  * Undo the body's content coding. Output is capped at
  * MAX_DECOMPRESSED_OTLP_BODY_BYTES whatever the coding, and zstd's window
  * at MAX_ZSTD_WINDOW_LOG. An encoding this build does not know throws
@@ -157,41 +180,70 @@ function isZlibWrapped(raw: Buffer): boolean {
  * protobuf or JSON can only fail later with a less useful error, and
  * silently treating an unknown coding as identity is how GH#3978's zstd
  * batches were lost.
+ *
+ * With `maxDecodedBytes` under the ceiling - the size the body declared -
+ * the output is capped there instead, and a body that would pass it throws
+ * TelemetryBodyLargerThanDeclaredError rather than inflating on (#12284).
  */
 export async function decompressOtelPayload(
   raw: Buffer,
   encoding: OtelPayloadEncoding,
+  maxDecodedBytes?: number | undefined,
 ): Promise<Buffer> {
-  switch (encoding) {
-    case "none":
-      return raw;
-    case "gzip":
-      return await gunzipAsync(raw, {
-        maxOutputLength: MAX_DECOMPRESSED_OTLP_BODY_BYTES,
-      });
-    case "deflate":
-      return isZlibWrapped(raw)
-        ? await inflateAsync(raw, {
-            maxOutputLength: MAX_DECOMPRESSED_OTLP_BODY_BYTES,
-          })
-        : await inflateRawAsync(raw, {
-            maxOutputLength: MAX_DECOMPRESSED_OTLP_BODY_BYTES,
-          });
-    case "zstd":
-      if (!zstdDecompressAsync) {
+  /*
+   * zlib takes no cap under 1 byte, and an empty body declares 0: its
+   * inflate gives nothing, so 1 lets it through and stops anything more.
+   */
+  const declaredLimit: number | undefined =
+    typeof maxDecodedBytes === "number" &&
+    Number.isFinite(maxDecodedBytes) &&
+    maxDecodedBytes < MAX_DECOMPRESSED_OTLP_BODY_BYTES
+      ? Math.max(1, Math.floor(maxDecodedBytes))
+      : undefined;
+  const maxOutputLength: number =
+    declaredLimit ?? MAX_DECOMPRESSED_OTLP_BODY_BYTES;
+
+  try {
+    switch (encoding) {
+      case "none":
+        return raw;
+      case "gzip":
+        return await gunzipAsync(raw, {
+          maxOutputLength: maxOutputLength,
+        });
+      case "deflate":
+        return isZlibWrapped(raw)
+          ? await inflateAsync(raw, {
+              maxOutputLength: maxOutputLength,
+            })
+          : await inflateRawAsync(raw, {
+              maxOutputLength: maxOutputLength,
+            });
+      case "zstd":
+        if (!zstdDecompressAsync) {
+          throw new Error(
+            "OtelPayloadDecoder: zstd body, but this Node runtime has no zlib.zstdDecompress",
+          );
+        }
+        return await zstdDecompressAsync(raw, {
+          maxOutputLength: maxOutputLength,
+          params: {
+            [zlib.constants.ZSTD_d_windowLogMax]: MAX_ZSTD_WINDOW_LOG,
+          },
+        });
+      default:
         throw new Error(
-          "OtelPayloadDecoder: zstd body, but this Node runtime has no zlib.zstdDecompress",
+          `OtelPayloadDecoder: unknown body encoding "${String(encoding)}"`,
         );
-      }
-      return await zstdDecompressAsync(raw, {
-        maxOutputLength: MAX_DECOMPRESSED_OTLP_BODY_BYTES,
-        params: {
-          [zlib.constants.ZSTD_d_windowLogMax]: MAX_ZSTD_WINDOW_LOG,
-        },
-      });
-    default:
-      throw new Error(
-        `OtelPayloadDecoder: unknown body encoding "${String(encoding)}"`,
-      );
+    }
+  } catch (error) {
+    if (
+      declaredLimit !== undefined &&
+      (error as { code?: unknown } | null)?.code === "ERR_BUFFER_TOO_LARGE"
+    ) {
+      throw new TelemetryBodyLargerThanDeclaredError(declaredLimit);
+    }
+
+    throw error;
   }
 }

@@ -15,6 +15,7 @@ const {
   describeLocaleAreaPlan,
 } = require("./esbuild-locale-areas");
 const { createSingleCopyPlugin } = require("./esbuild-single-copy");
+const { createTimezoneDataPlugin } = require("./esbuild-timezone-data");
 const {
   buildTailwindStylesheet,
   createTailwindWatchPlugin,
@@ -401,7 +402,14 @@ function applyBuildIdentity(config, buildId) {
   return config;
 }
 
-function writeBuildManifest(outdir, buildId, environment) {
+/*
+ * build.json: the build's id, its version and commit, and - where build()
+ * wrote it - the name of its entry file (`entry`, getEntryFileName), which
+ * the server reads to name the entry in the frontend's pages
+ * (Common/Server/Utils/FrontendEntryScript.ts). watch() names none: it
+ * writes this before its first build, and its entry is Index.js.
+ */
+function writeBuildManifest(outdir, buildId, environment, entry) {
   const env = environment || process.env;
 
   fs.mkdirSync(outdir, { recursive: true });
@@ -412,11 +420,62 @@ function writeBuildManifest(outdir, buildId, environment) {
         buildId: buildId,
         version: env.APP_VERSION || "",
         gitSha: env.GIT_SHA || "",
+        ...(entry ? { entry: entry } : {}),
       },
       null,
       2,
     )}\n`,
   );
+}
+
+/*
+ * A production build names its entry for its content, as esbuild names every
+ * chunk: Index-<HASH>.js (#12411). Index.js, the same name in every build,
+ * could never be kept - a browser kept running the build it had - so the
+ * ingress sent it with no-store, and every page load downloaded it in full:
+ * 174 KiB of brotli for the Dashboard and 316 KiB for the Admin Dashboard.
+ * Named for its content, it is kept for a year like every chunk, by the App
+ * (IMMUTABLE_DIST_CHUNK_PATTERN, App/FeatureSet/Frontend/
+ * FrontendStaticFiles.ts), by Nginx and by the Dashboard's service worker.
+ * The page that loads it is never kept, and names the entry build.json
+ * names (writeBuildManifest), so a deploy's pages load its new entry.
+ *
+ * A development build keeps Index.js, which is asked for again on every
+ * load: watch() rewrites it on every save, in a folder it never empties.
+ */
+const CONTENT_HASHED_ENTRY_NAMES = "[dir]/[name]-[hash]";
+
+/*
+ * The name of the file esbuild wrote for the build's one entry point, from
+ * its metafile, or null. Every chunk a page loads lazily has an entry point
+ * of its own there too, so it is told by the entry point's path, as the
+ * metafile writes it: relative to the build's working directory.
+ */
+function getEntryFileName(metafile, config) {
+  const entryPoints = Array.isArray(config.entryPoints)
+    ? config.entryPoints
+    : [];
+
+  if (
+    !metafile ||
+    entryPoints.length !== 1 ||
+    typeof entryPoints[0] !== "string"
+  ) {
+    return null;
+  }
+
+  const workingDirectory = config.absWorkingDir || process.cwd();
+  const entryPoint = path
+    .relative(workingDirectory, path.resolve(workingDirectory, entryPoints[0]))
+    .split(path.sep)
+    .join("/");
+  const output = Object.keys(metafile.outputs).find((name) => {
+    return (
+      metafile.outputs[name].entryPoint === entryPoint && name.endsWith(".js")
+    );
+  });
+
+  return output ? path.basename(output) : null;
 }
 
 // Read environment variables from .env file
@@ -616,6 +675,14 @@ function createConfig(options) {
       createMermaidSourcePlugin(),
       createRefractorCompatibilityPlugin(),
       /*
+       * moment-timezone's time zone database from 1970 on, not its whole
+       * history (see esbuild-timezone-data.js, #12417). Before the
+       * single-copy plugin, which would otherwise answer a frontend's own
+       * import of the package first; the install it picks is the one this
+       * plugin loads the core and the data from.
+       */
+      createTimezoneDataPlugin(),
+      /*
        * One copy of each package Common installs: a frontend's own import of
        * one (recharts, reactflow, ...) takes Common's copy when it can stand
        * in, rather than bundling a second (see esbuild-single-copy.js).
@@ -683,9 +750,13 @@ async function build(config, serviceName, options) {
     console.log(`🧹 Cleaned output directory: ${config.outdir}`);
   }
 
-  if (tailwind) {
-    config.metafile = true;
+  // A production build's entry, named for its content (CONTENT_HASHED_ENTRY_NAMES).
+  if (process.env.NODE_ENV === "production" && !config.entryNames) {
+    config.entryNames = CONTENT_HASHED_ENTRY_NAMES;
   }
+
+  // Which file the entry went to, for build.json, and what the stylesheet is compiled from.
+  config.metafile = true;
 
   try {
     /*
@@ -743,8 +814,12 @@ async function build(config, serviceName, options) {
     }
 
     // Last, so a server never names a build whose files are not all there.
-    writeBuildManifest(config.outdir, buildId);
-    console.log(`🏷️  ${serviceName} build ${buildId}`);
+    const entry = getEntryFileName(result.metafile, config);
+
+    writeBuildManifest(config.outdir, buildId, undefined, entry);
+    console.log(
+      `🏷️  ${serviceName} build ${buildId}${entry ? `, entry ${entry}` : ""}`,
+    );
 
     if (isAnalyze && result.metafile) {
       const analyzeText = await esbuild.analyzeMetafile(result.metafile);
@@ -830,4 +905,6 @@ module.exports = {
   BUILD_MANIFEST_FILENAME,
   BUILD_ID_DEFINE,
   BUILD_MANIFEST_URL_DEFINE,
+  CONTENT_HASHED_ENTRY_NAMES,
+  getEntryFileName,
 };

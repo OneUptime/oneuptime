@@ -45,6 +45,18 @@ const readPermissions: Array<Permission> = [
 @CrudApiEndpoint(new Route("/security-event-connection-run"))
 @Entity({ name: "SecurityEventConnectionRun" })
 @Index(["projectId", "securityEventConnectionId", "createdAt"])
+/*
+ * The runs still in flight (SECURITY_EVENT_CONNECTION_RUN_ACTIVE_STATUSES),
+ * by connection, then by when each was last written (#12204). Every minute
+ * the stale-run sweep reads every project's runs in flight last written
+ * over 20 minutes ago, and every enqueue, and every connection test's
+ * schedule check, reads its connection's run in flight. Partial: a run
+ * leaves it when it ends, so the reads cost a few rows however many runs
+ * the table keeps.
+ */
+@Index(["securityEventConnectionId", "updatedAt"], {
+  where: `"status" IN ('queued', 'running') AND "deletedAt" IS NULL`,
+})
 @TableMetadata({
   tableName: "SecurityEventConnectionRun",
   singularName: "Security Event Connection Run",

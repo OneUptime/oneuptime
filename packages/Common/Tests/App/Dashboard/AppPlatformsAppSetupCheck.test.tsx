@@ -215,6 +215,7 @@ import {
   CLOUD_APP_REVISION_HINT,
   CLOUD_APP_ROW_NOT_CHECKED,
   CLOUD_APP_SERVICE_LOGS_HINT,
+  CLOUD_APP_SERVICE_STREAM_LOGS_HINT,
   CLOUD_APP_SET_UP_TELEMETRY,
   CLOUD_APP_SETUP_TITLE,
   CLOUD_APP_TRACES_HINT,
@@ -672,6 +673,36 @@ describe("the Setup check, for each set of signals an App Service app sends", ()
         statusLabel: "Connected",
         text: `The connection Azure production reads ${SITE} in subscription ${SUBSCRIPTION}.`,
       }),
+    );
+  });
+
+  /*
+   * #12549: the Logs row said in a sentence where to go to stream the
+   * site's logs, and its link went to the OpenTelemetry steps.
+   */
+  test("its site found and no log from it: the Logs row's Set up logs opens the connection's streaming, on its logs", async () => {
+    mockReads.sites = [siteRow()];
+
+    await renderTab({
+      app: metricsOnlyApp(),
+      onSetUpTelemetry: (): void => {},
+    });
+
+    expect(rowOf("logs").hint).toBe(CLOUD_APP_SERVICE_STREAM_LOGS_HINT);
+
+    const setUp: HTMLElement = screen.getByTestId(
+      "cloud-app-setup-logs-action",
+    );
+
+    expect(setUp).toHaveTextContent("Set up logs");
+    // A link to the connection's streaming, not the OpenTelemetry steps' button.
+    expect(setUp.tagName).toBe("A");
+    expect(setUp.getAttribute("href")).toMatch(
+      new RegExp(`/cloud/connect\\?logs=${CONNECTION_ID}$`),
+    );
+    // Traces still lead to their steps.
+    expect(screen.getByTestId("cloud-app-setup-traces-action").tagName).toBe(
+      "BUTTON",
     );
   });
 

@@ -443,6 +443,9 @@ export const PRIVATE_ALERTS_TO_LINK_MESSAGE: string =
   "Some of the alerts are private, and none of the teams of yours that own them may link them to an incident.";
 
 export class Service extends ProjectReferencesService<Model> {
+  // countBy rewrites the query as onBeforeFind does: list and count run at once.
+  public override supportsParallelListCount: boolean = true;
+
   public constructor() {
     super(Model);
     if (IsBillingEnabled) {

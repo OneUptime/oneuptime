@@ -90,6 +90,11 @@ beforeAll(async () => {
     path.join(publicDirectory, "dist", "StatusPageRoutes-NEWHASH2.js"),
     script("routes", 2000),
   );
+  // A production build's entry, named for its content (#12411).
+  fs.writeFileSync(
+    path.join(publicDirectory, "dist", "Index-NEWHASH3.js"),
+    `import './chunk-NEWHASH1.js';\n${script("hashedEntry", 400)}`,
+  );
   fs.writeFileSync(
     path.join(publicDirectory, "assets", "js", "tailwind-3.4.5.js"),
     script("tailwind", 900),
@@ -98,6 +103,7 @@ beforeAll(async () => {
   for (const compressed of [
     path.join(publicDirectory, "dist", "Index.js"),
     path.join(publicDirectory, "dist", "StatusPageRoutes-NEWHASH2.js"),
+    path.join(publicDirectory, "dist", "Index-NEWHASH3.js"),
     path.join(publicDirectory, "assets", "js", "tailwind-3.4.5.js"),
   ]) {
     await EsbuildPrecompress.precompressFile(compressed);
@@ -349,7 +355,7 @@ describe("a frontend's built files, as its build compressed them", () => {
     expect(reply.vary.toLowerCase()).toContain("accept-encoding");
   });
 
-  test("the build's entry, compressed, is still asked for again", async () => {
+  test("a development build's entry, Index.js, compressed, is still asked for again", async () => {
     const reply: Reply = await request(app(), "/status-page/dist/Index.js", {
       "accept-encoding": "br",
     });
@@ -357,6 +363,30 @@ describe("a frontend's built files, as its build compressed them", () => {
     expect(reply.contentEncoding).toBe("br");
     expect(reply.bytes.equals(built("dist/Index.js.br"))).toBe(true);
     expect(reply.cacheControl).toBe(REVALIDATED_CACHE_CONTROL);
+  });
+
+  test("a production build's entry, named for its content, goes as its .br and is kept a year, as every chunk is (#12411)", async () => {
+    const reply: Reply = await request(
+      app(),
+      "/status-page/dist/Index-NEWHASH3.js",
+      { "accept-encoding": "gzip, deflate, br, zstd" },
+    );
+
+    expect(reply.status).toBe(200);
+    expect(reply.contentEncoding).toBe("br");
+    expect(reply.bytes.equals(built("dist/Index-NEWHASH3.js.br"))).toBe(true);
+    expect(reply.contentType).toContain("javascript");
+    expect(reply.cacheControl).toBe(IMMUTABLE_CACHE_CONTROL);
+  });
+
+  test("the entry a deploy removed is a 404 that is never kept, so the page reloads into the server's", async () => {
+    const reply: Reply = await request(
+      app(),
+      "/status-page/dist/Index-OLDHASH9.js",
+    );
+
+    expect(reply.status).toBe(404);
+    expect(reply.cacheControl).toBe("no-store");
   });
 
   test("Tailwind's runtime, compressed, is kept a year", async () => {

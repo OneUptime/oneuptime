@@ -85,6 +85,9 @@ const TAKEN_CALL_COLUMNS: Array<string> = [
  * the caller may see, as every incident child table does.
  */
 export class Service extends ProjectReferencesService<Model> {
+  // countBy rewrites the query as onBeforeFind does: list and count run at once.
+  public override supportsParallelListCount: boolean = true;
+
   public constructor() {
     super(Model);
   }

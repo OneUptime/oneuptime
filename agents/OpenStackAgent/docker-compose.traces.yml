@@ -6,7 +6,8 @@ services:
   oneuptime-openstack-traces:
     # Upstream collector, pinned, the same as docker-compose.yml. There is no image of
     # our own: the profile is entirely defined by otel-collector-traces.yaml, and that
-    # config reports this pin as the agent's version. Bump them together;
+    # config reports the agent's version: this pin, its last number raised each time the
+    # agent's files change on it, as docker-compose.yml's does.
     # Tests/Ops/validate-collector-configs.sh validates the config against this version.
     image: otel/opentelemetry-collector-contrib:0.165.0
     # Its name, from .env: another one on the same machine, in a directory of its own, has a
@@ -36,6 +37,15 @@ services:
       - OPENSTACK_NODE_NAME=${OPENSTACK_NODE_NAME}
       # Inside the container. The ports above are what decide who can reach it.
       - OPENSTACK_TRACES_LISTEN_ADDRESS=0.0.0.0:4318
+      # The Go runtime's soft memory limit, the memory limiter's limit_mib:
+      # the collector collects garbage harder as it nears it (mem_limit).
+      - GOMEMLIMIT=256MiB
+    # A quarter above the memory limiter's limit_mib (256) in
+    # otel-collector-traces.yaml, as the Kubernetes agent's chart sizes its
+    # collectors: the limiter sheds load first, and this stops a collector
+    # that cannot keep up before it takes the host's memory. GOMEMLIMIT is the
+    # limiter's. Raise the three together.
+    mem_limit: 320m
     restart: unless-stopped
     logging:
       driver: json-file

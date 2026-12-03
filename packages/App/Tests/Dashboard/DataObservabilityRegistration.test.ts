@@ -140,8 +140,9 @@ describe("Data Observability registry wiring", () => {
       "App/FeatureSet/Workers/Jobs/DataObservability/DataObservabilityJobs.ts",
     );
 
+    // One job a project, queued together (#12156).
     expect(jobs).toContain(
-      "for (const projectId of await TableUsageDiscovery.getProjectIds())",
+      "await queueTableUsageDiscoveryForEach( await TableUsageDiscovery.getProjectIds(), );",
     );
     expect(jobs).toContain(
       "JobDictionary.setJobFunction( DATA_OBSERVABILITY_DISCOVER_TABLE_USAGE_JOB,",

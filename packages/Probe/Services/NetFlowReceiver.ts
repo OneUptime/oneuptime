@@ -17,14 +17,13 @@ import FlowDatagramDecoder, {
   FlowDatagramResult,
 } from "../Utils/NetFlow/FlowDatagramDecoder";
 import ProbeAPIRequest from "../Utils/ProbeAPIRequest";
+import ProbeUploadBody from "../Utils/ProbeUploadBody";
 import URL from "Common/Types/API/URL";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
-import HTTPMethod from "Common/Types/API/HTTPMethod";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import { JSONObject } from "Common/Types/JSON";
 import { NetworkFlowCollectorPortsUtil } from "Common/Types/NetFlow/NetworkFlowCollectorPorts";
 import NetworkFlowRecord from "Common/Types/NetFlow/NetworkFlowRecord";
-import API from "Common/Utils/API";
 import logger from "Common/Server/Utils/Logger";
 import dgram from "dgram";
 
@@ -455,17 +454,18 @@ export default class NetFlowReceiver {
             PROBE_INGEST_URL.toString(),
           ).addRoute("/probe/network-flow");
 
+          // gzip-compressed from 8 KB, off the event loop (ProbeUploadBody).
           const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
-            await API.fetch<JSONObject>({
-              method: HTTPMethod.POST,
+            await ProbeUploadBody.post({
               url: ingestUrl,
-              data: {
+              body: {
                 ...ProbeAPIRequest.getDefaultRequestBody(),
                 flowRecords: batch as unknown as Array<JSONObject>,
                 ...(Object.keys(addressNames).length > 0
                   ? { addressNames: addressNames }
                   : {}),
               },
+              holds: "flow records",
               options: {
                 ...ProbeAPIRequest.getDefaultRequestOptions(ingestUrl, {
                   timeout: FLUSH_REQUEST_TIMEOUT_MS,

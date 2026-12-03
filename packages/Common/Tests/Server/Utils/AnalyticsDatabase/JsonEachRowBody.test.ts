@@ -2,6 +2,7 @@ import JsonEachRowBody, {
   JSON_EACH_ROW_CHUNK_CHARS,
   JsonEachRowLines,
 } from "../../../../Server/Utils/AnalyticsDatabase/JsonEachRowBody";
+import JsonCompactEachRowBody from "../../../../Server/Utils/AnalyticsDatabase/JsonCompactEachRowBody";
 import { JSONObject } from "../../../../Types/JSON";
 import { NodeValuesEncoder } from "@clickhouse/client/dist/utils/encoder";
 import { Readable } from "stream";
@@ -491,6 +492,108 @@ describe("JsonEachRowBody lines: what a worker posts, and the writer hands on", 
         error: "Row 2 is not a JSON object on a line of its own.",
       });
     }
+  });
+
+  /*
+   * A JSONCompactEachRowWithNames body's lines are each one JSON array: the
+   * line naming the columns, then each row's values (#12225). A worker cuts
+   * its compact rows where JSONEachRow rows are cut, and the writer reads
+   * their framing the same way, by brackets instead of braces.
+   */
+  test("arrayLineEnds finds every line of a compact body, wherever the pieces are cut, and no line of another kind", () => {
+    const rows: Array<JSONObject> = [...awkwardRows(), ...randomRows(7, 300)];
+    const compact: Array<Buffer> | null = JsonCompactEachRowBody.encode(
+      rows,
+      () => {
+        return true;
+      },
+      4096,
+    );
+
+    expect(compact).not.toBeNull();
+
+    const body: Buffer = Buffer.concat(compact!);
+    const expected: Array<number> = expectedLineEnds(body);
+
+    // The names line, then a line a row.
+    expect(expected).toHaveLength(rows.length + 1);
+    expect(JsonEachRowBody.arrayLineEnds(compact!)).toEqual(expected);
+
+    for (const seed of [1, 2, 3, 4, 5]) {
+      expect(JsonEachRowBody.arrayLineEnds(recut(body, seed))).toEqual(
+        expected,
+      );
+    }
+
+    // Each kind of body is only its own kind.
+    expect(JsonEachRowBody.objectLineEnds(compact!)).toBeNull();
+    expect(
+      JsonEachRowBody.arrayLineEnds(JsonEachRowBody.encode(rows)),
+    ).toBeNull();
+
+    for (const pieces of [
+      ['{"a":1}\n'],
+      ["[1]\n", "{}\n"],
+      ["[1]"],
+      ["[1]\n\n"],
+      ["[1] \n"],
+      [" [1]\n"],
+      ["[1", "\n"],
+      ["[1]\r\n"],
+    ]) {
+      expect(
+        JsonEachRowBody.arrayLineEnds(
+          pieces.map((piece: string) => {
+            return Buffer.from(piece);
+          }),
+        ),
+      ).toBeNull();
+    }
+
+    expect(
+      JsonEachRowBody.arrayLineEnds([
+        Buffer.from('["a"'),
+        Buffer.from("]"),
+        Buffer.from("\n["),
+        Buffer.from("1]\n"),
+      ]),
+    ).toEqual([6, 10]);
+  });
+
+  test("readLines reads a compact body's rows as arrays, and refuses what is not one there", () => {
+    const rows: Array<JSONObject> = randomRows(8, 200);
+    const compact: Buffer = Buffer.concat(
+      JsonCompactEachRowBody.encode(rows, () => {
+        return true;
+      })!,
+    );
+    const namesEnd: number = compact.indexOf(0x0a) + 1;
+    const body: Buffer = compact.subarray(namesEnd);
+
+    const lines: JsonEachRowLines | { error: string } =
+      JsonEachRowBody.readLines(body, rows.length, "array");
+
+    if ("error" in lines) {
+      throw new Error(lines.error);
+    }
+
+    expect(lines.rowCount).toBe(rows.length);
+    expect(lines.byteLength).toBe(body.byteLength);
+    expect(lines.chunks[0]!.buffer).toBe(compact.buffer);
+
+    // A JSONEachRow line is no compact row, and a compact row no JSONEachRow line.
+    expect(
+      JsonEachRowBody.readLines(Buffer.from('[1]\n{"b":2}\n'), 2, "array"),
+    ).toEqual({ error: "Row 2 is not a JSON array on a line of its own." });
+    expect(JsonEachRowBody.readLines(Buffer.from("[1]\n[2]\n"), 2)).toEqual({
+      error: "Row 1 is not a JSON object on a line of its own.",
+    });
+    expect(
+      JsonEachRowBody.readLines(Buffer.from("[1]\n[2]\n"), 3, "array"),
+    ).toEqual({ error: "The body holds 2 rows; its header counts 3." });
+    expect(
+      JsonEachRowBody.readLines(Buffer.from("[1]\n[2]"), 2, "array"),
+    ).toEqual({ error: "Row 2 does not end in a line feed." });
   });
 
   test("decode gives the rows back, as the writer would have parsed them", () => {

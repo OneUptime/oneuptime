@@ -15,6 +15,7 @@ import ProductType from "Common/Types/MeteredPlan/ProductType";
 import TelemetryIngestionKeyPolicy from "Common/Types/Telemetry/TelemetryIngestionKeyPolicy";
 import TelemetryIngestionKeyType from "Common/Types/Telemetry/TelemetryIngestionKeyType";
 import OtelPayloadDecoder, {
+  MAX_DECOMPRESSED_OTLP_BODY_BYTES,
   OtelPayloadEncoding,
   OtelPayloadFormat,
 } from "../../Utils/OtelPayloadDecoder";
@@ -26,6 +27,7 @@ import {
 } from "../../Utils/BinaryToBase64Replacer";
 import TelemetryJsonStaging, {
   StagedJsonBody,
+  zstdCodeAtFastestLevel,
 } from "../../Utils/TelemetryJsonStaging";
 import SessionReplayChunkStore from "../../Utils/SessionReplayChunkStore";
 import IncomingRequestPendingStore, {
@@ -33,7 +35,11 @@ import IncomingRequestPendingStore, {
 } from "../../Utils/IncomingRequestPendingStore";
 import NetworkDevicePollLatestStore from "../../Utils/NetworkDevicePollLatestStore";
 import SnmpTrapPendingStore from "../../Utils/SnmpTrapPendingStore";
-import { INCOMING_REQUEST_INGEST_COALESCE_ENABLED } from "../../Config";
+import {
+  INCOMING_REQUEST_INGEST_COALESCE_ENABLED,
+  TELEMETRY_BODY_STORE_COMPRESS,
+} from "../../Config";
+import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
 import TelemetryIngestAttributionSettings from "Common/Server/Utils/Telemetry/TelemetryIngestAttributionSettings";
 import TelemetryIngestionBudget, {
   TelemetryIngestionBudgetAdmission,
@@ -44,6 +50,8 @@ import TelemetryIngestionBudget, {
 import {
   measureParsedTelemetryIngestBody,
   measureRawTelemetryIngestBody,
+  readGzipDeclaredSize,
+  readZstdDeclaredSize,
   TelemetryIngestBodySize,
 } from "Common/Server/Utils/Telemetry/TelemetryIngestBodySize";
 import {
@@ -550,6 +558,18 @@ export interface TelemetryIngestJobData {
    * job to it before the body is read.
    */
   stagedBodyBytes?: number;
+  /*
+   * The size an OTel job's body says it decodes to, read off it here
+   * without decompressing anything (readDecodeSizeHint, #12284): its own
+   * length when it is not coded, gzip's ISIZE, or a zstd frame's content
+   * size. Absent when the body declares none (deflate, a zstd frame
+   * without one). The worker reserves its decode bytes from it, in place of
+   * the 64 MiB ceiling, and inflates the body no further. Not a promise: a
+   * gzip body of several members declares only its last, and a hostile one
+   * whatever it likes, so the worker reads a body that inflates past it
+   * again under the ceiling. Not the size a budget counts (ingestBytes).
+   */
+  decodeSizeHint?: number;
   productType?: ProductType;
   requestHeaders?: Record<string, string>;
   /*
@@ -619,6 +639,14 @@ export interface TelemetryIngestJobData {
    * uses none of the job's attempts, so attemptsMade cannot say so.
    */
   wasHandedBack?: boolean;
+  /*
+   * Set when an attempt failed before it counted the batch against its
+   * resources' teams, labels and usage (TelemetryIngestAttribution): its
+   * project's scrub rules could not be read (#12550). The attempt that
+   * counts it - by its attemptsMade - is then this one, not the first, so a
+   * retry that stores the batch counts it once.
+   */
+  attributionCountsOnAttempt?: number;
   // ProbeIngest-specific
   probeIngest?: ProbeIngestJobData;
   // ServerMonitorIngest-specific
@@ -935,6 +963,104 @@ export function pickWorkerConsumedRequestHeaders(
  * here as it always was.
  */
 export { binaryToBase64Replacer };
+
+/*
+ * The size a raw OTel body declares it decodes to, read without
+ * decompressing anything (#12284): its own length when it is not coded,
+ * gzip's ISIZE (its last four bytes), or the content size a zstd frame's
+ * header gives. null when it declares none - deflate never does, nor does
+ * a zstd frame a streaming encoder wrote - or the bytes are not what their
+ * coding says. The worker holds the job to it (decodeSizeHint).
+ */
+export function readDecodeSizeHint(
+  body: Buffer,
+  encoding: OtelPayloadEncoding,
+): number | null {
+  switch (encoding) {
+    case "none":
+      return body.length;
+    case "gzip":
+      return readGzipDeclaredSize(body);
+    case "zstd":
+      return readZstdDeclaredSize(body);
+    default:
+      return null;
+  }
+}
+
+/*
+ * AN UNCOMPRESSED OTEL BODY IS ZSTD-CODED BEFORE IT IS STORED (#12285).
+ *
+ * An OTLP/HTTP export is stored as it was sent, and the Collector's
+ * otlphttp exporter gzips it. But grpc-js undoes an OTLP/gRPC export's
+ * grpc-encoding before the handler sees its bytes, an SDK may send OTLP/HTTP
+ * uncompressed, and the OTLP JSON that MQTT, the cloud streams, Pyroscope
+ * and the probe collections hand the queue is built here. Stored as they
+ * came, those bodies sat in Valkey at five to ten times the size of the same
+ * batch gzipped - for up to six hours while ClickHouse refuses inserts - and
+ * Valkey's memory is what the ingest sheds load on (TelemetryIngestShedding).
+ *
+ * So a body of 64 KiB or more is coded with zstd's fastest level, in
+ * libuv's thread pool rather than on the thread that takes the traffic
+ * (zstdCodeAtFastestLevel), and the worker undoes it as it undoes a zstd
+ * export: a 5 MiB OTLP/gRPC traces export is stored at about a ninth of
+ * that. A smaller body saves too little to be worth the trip to the pool.
+ * A body past the worker's ceiling is stored as it came, because the worker
+ * inflates nothing past it, and so is one zstd cannot shrink. On a runtime
+ * without zstd, or with TELEMETRY_BODY_STORE_COMPRESS=false, nothing is
+ * coded.
+ */
+export const BODY_STORE_COMPRESS_MIN_BYTES: number = 64 * 1024;
+
+let isBodyCodingFailureLogged: boolean = false;
+
+/*
+ * The body zstd-coded for the store, or null to store it as it came: under
+ * 64 KiB, past the worker's ceiling, no smaller once coded, or coding off.
+ * What it saved goes on the body store's bytes counter (compress_in and
+ * compress_out), so the ratio can be read off a dashboard.
+ */
+export async function codeBodyForStore(body: Buffer): Promise<Buffer | null> {
+  if (
+    !TELEMETRY_BODY_STORE_COMPRESS ||
+    body.length < BODY_STORE_COMPRESS_MIN_BYTES ||
+    body.length > MAX_DECOMPRESSED_OTLP_BODY_BYTES
+  ) {
+    return null;
+  }
+
+  let coded: Buffer | null;
+
+  try {
+    coded = await zstdCodeAtFastestLevel(body);
+  } catch (error) {
+    // Stored as it came: no batch is refused for a coding the store can do without.
+    if (!isBodyCodingFailureLogged) {
+      isBodyCodingFailureLogged = true;
+      logger.warn(
+        `TelemetryQueueService: could not zstd-code a telemetry body for the store, so it is stored as it came: ${(error as Error)?.message || String(error)}`,
+      );
+    }
+
+    return null;
+  }
+
+  if (!coded || coded.length >= body.length) {
+    return null;
+  }
+
+  try {
+    const counter: ReturnType<
+      typeof AppMetrics.getTelemetryBodyStoreBytesCounter
+    > = AppMetrics.getTelemetryBodyStoreBytesCounter();
+    counter.add(body.length, { operation: "compress_in" });
+    counter.add(coded.length, { operation: "compress_out" });
+  } catch {
+    // Ignore metric errors.
+  }
+
+  return coded;
+}
 
 // A decoded body as JSON, and whether a Buffer or a Uint8Array in it was written as base64.
 interface DecodedBodyJson {
@@ -1269,11 +1395,41 @@ export default class TelemetryQueueService {
          * The body SET completes before the BullMQ enqueue so a
          * worker can never pick up a job whose body hasn't landed.
          */
-        jobData.bodyKey = await TelemetryBodyStore.storeBody(buffer);
+        const sentEncoding: OtelPayloadEncoding = bodyEncoding ?? "none";
+
+        /*
+         * An OTel body that came uncompressed - every OTLP/gRPC export,
+         * whose grpc-encoding grpc-js undid - is zstd-coded before it is
+         * stored (codeBodyForStore, #12285). One that came compressed is
+         * stored exactly as it was sent.
+         */
+        const coded: Buffer | null =
+          isOtelType && sentEncoding === "none"
+            ? await codeBodyForStore(buffer)
+            : null;
+
+        jobData.bodyKey = await TelemetryBodyStore.storeBody(coded ?? buffer);
         jobData.bodyFormat = isProtobuf
           ? OtelPayloadFormat.Protobuf
           : OtelPayloadFormat.Json;
-        jobData.bodyEncoding = bodyEncoding ?? "none";
+        jobData.bodyEncoding = coded ? "zstd" : sentEncoding;
+
+        /*
+         * The size the body declares it decodes to (#12284): the worker
+         * reserves its decode bytes from it instead of the 64 MiB ceiling
+         * every gzipped export used to hold while it was read. Read off the
+         * body as it was sent: one coded here declares its own length.
+         */
+        if (isOtelType) {
+          const decodeSizeHint: number | null = readDecodeSizeHint(
+            buffer,
+            sentEncoding,
+          );
+
+          if (decodeSizeHint !== null) {
+            jobData.decodeSizeHint = decodeSizeHint;
+          }
+        }
         jobData.productType =
           req.productType ?? PRODUCT_TYPE_BY_TELEMETRY_TYPE[type];
       } else if (isOtelType) {
@@ -1311,9 +1467,14 @@ export default class TelemetryQueueService {
           return;
         }
 
-        jobData.bodyKey = await TelemetryBodyStore.storeBody(buffer);
+        // zstd-coded once it is 64 KiB or more (codeBodyForStore, #12285).
+        const coded: Buffer | null = await codeBodyForStore(buffer);
+
+        jobData.bodyKey = await TelemetryBodyStore.storeBody(coded ?? buffer);
         jobData.bodyFormat = OtelPayloadFormat.Json;
-        jobData.bodyEncoding = "none";
+        jobData.bodyEncoding = coded ? "zstd" : "none";
+        // The JSON's length: what the worker reserves for it (#12284).
+        jobData.decodeSizeHint = buffer.length;
         jobData.productType =
           req.productType ?? PRODUCT_TYPE_BY_TELEMETRY_TYPE[type];
       } else {

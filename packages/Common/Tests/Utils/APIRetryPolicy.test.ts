@@ -799,6 +799,165 @@ describe("retryOnlyOnRetryableErrors", () => {
   });
 });
 
+/*
+ * A caller that must not send a request twice names which failures are safe
+ * to send again (a request to the Notification service:
+ * NotificationServiceRetry). The rule can only take retries away.
+ */
+describe("retryOnlyWhen", () => {
+  function isServiceUnavailable(error: unknown): boolean {
+    return (error as AxiosError).response?.status === 503;
+  }
+
+  test("retries a failure the rule says is safe to send again", async () => {
+    mockedAxios
+      .mockRejectedValueOnce(createAxiosError({ status: 503 }))
+      .mockResolvedValueOnce(createAxiosSuccess({ answer: "sent" }));
+
+    const response: HTTPResponse<JSONObject> | HTTPErrorResponse = await post({
+      retries: 9,
+      exponentialBackoff: true,
+      retryOnlyWhen: isServiceUnavailable,
+    });
+
+    expect(mockedAxios).toHaveBeenCalledTimes(2);
+    expect((response as HTTPResponse<JSONObject>).data).toEqual({
+      answer: "sent",
+    });
+  });
+
+  test("spends nothing on an answer the rule says no to, however retryable in general", async () => {
+    // isRetryableError would repeat a 500; this caller must not.
+    alwaysFailWith(createAxiosError({ status: 500 }));
+
+    const response: HTTPResponse<JSONObject> | HTTPErrorResponse = await post({
+      retries: 9,
+      exponentialBackoff: true,
+      retryOnlyWhen: isServiceUnavailable,
+    });
+
+    expect(mockedAxios).toHaveBeenCalledTimes(1);
+    expect(sleptForInMs).toEqual([]);
+    expect((response as HTTPErrorResponse).statusCode).toBe(500);
+  });
+
+  test("spends nothing on a timeout the rule says no to: the request may have gone out", async () => {
+    alwaysFailWith(
+      createAxiosError({
+        code: "ECONNABORTED",
+        message: "timeout of 30000ms exceeded",
+      }),
+    );
+
+    await expect(
+      post({
+        retries: 9,
+        exponentialBackoff: true,
+        retryOnlyWhen: isServiceUnavailable,
+      }),
+    ).rejects.toThrow(APIException);
+
+    expect(mockedAxios).toHaveBeenCalledTimes(1);
+    expect(sleptForInMs).toEqual([]);
+  });
+
+  test("is handed what each failed attempt threw", async () => {
+    const refused: AxiosError = createAxiosError({ code: "ECONNREFUSED" });
+    const unavailable: AxiosError = createAxiosError({ status: 503 });
+    const handed: Array<unknown> = [];
+
+    mockedAxios
+      .mockRejectedValueOnce(refused)
+      .mockRejectedValueOnce(unavailable)
+      .mockResolvedValueOnce(createAxiosSuccess());
+
+    await post({
+      retries: 9,
+      retryOnlyWhen: (error: unknown): boolean => {
+        handed.push(error);
+        return true;
+      },
+    });
+
+    expect(mockedAxios).toHaveBeenCalledTimes(3);
+    expect(handed).toHaveLength(2);
+    expect(handed[0]).toBe(refused);
+    expect(handed[1]).toBe(unavailable);
+  });
+
+  test("a rule that throws never sends the request again", async () => {
+    alwaysFailWith(createAxiosError({ status: 503 }));
+
+    const response: HTTPResponse<JSONObject> | HTTPErrorResponse = await post({
+      retries: 9,
+      retryOnlyWhen: (): boolean => {
+        throw new Error("The rule broke.");
+      },
+    });
+
+    expect(mockedAxios).toHaveBeenCalledTimes(1);
+    expect((response as HTTPErrorResponse).statusCode).toBe(503);
+  });
+
+  test("a rule that answers anything but true never sends the request again", async () => {
+    alwaysFailWith(createAxiosError({ status: 503 }));
+
+    await post({
+      retries: 9,
+      retryOnlyWhen: ((): unknown => {
+        return "yes";
+      }) as unknown as (error: unknown) => boolean,
+    });
+
+    expect(mockedAxios).toHaveBeenCalledTimes(1);
+  });
+
+  test("with retryOnlyOnRetryableErrors, a failure isRetryableError refuses is not retried, whatever the rule says", async () => {
+    alwaysFailWith(createAxiosError({ status: 400 }));
+
+    await post({
+      retries: 9,
+      retryOnlyOnRetryableErrors: true,
+      retryOnlyWhen: (): boolean => {
+        return true;
+      },
+    });
+
+    expect(mockedAxios).toHaveBeenCalledTimes(1);
+  });
+
+  test("with retryOnlyOnRetryableErrors, a failure the rule refuses is not retried, however retryable", async () => {
+    alwaysFailWith(createAxiosError({ status: 502 }));
+
+    await post({
+      retries: 9,
+      retryOnlyOnRetryableErrors: true,
+      retryOnlyWhen: isServiceUnavailable,
+    });
+
+    expect(mockedAxios).toHaveBeenCalledTimes(1);
+  });
+
+  test("still stops at the budget", async () => {
+    alwaysFailWith(createAxiosError({ status: 503 }), 10);
+
+    await post({
+      retries: 9,
+      exponentialBackoff: true,
+      maxBackoffInMs: 8000,
+      totalTimeoutInMs: 5000,
+      retryOnlyWhen: isServiceUnavailable,
+    });
+
+    /*
+     * Tries start at 0, 1.51 s and 4.52 s; the next would start at 10.53 s,
+     * past the 5-second budget.
+     */
+    expect(mockedAxios).toHaveBeenCalledTimes(3);
+    expect(sleptForInMs).toEqual([1500, 3000]);
+  });
+});
+
 describe("totalTimeoutInMs", () => {
   test("stops starting attempts once the budget is spent", async () => {
     const startedAtInMs: number = nowInMs;

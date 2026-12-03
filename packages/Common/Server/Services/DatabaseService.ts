@@ -561,6 +561,17 @@ export interface ServerLogRetentionOfTable {
   columnName: string;
 }
 
+/*
+ * What an update or a delete asked once for all its rows about one row's
+ * workflow event (DatabaseService.getWorkflowEventsOfRows, #12195): whether
+ * a workflow of its project listens and, when one does, whether the row is a
+ * private record or part of one - or why that could not be read.
+ */
+export interface WorkflowEventOfRow {
+  isListenedTo: boolean;
+  precomputedPrivacy?: { isPrivate: boolean } | { error: unknown } | undefined;
+}
+
 // What an update names that checkUpdateNamedRecords asks about.
 interface UpdateNamedRecords {
   // The parent it names, when it names one (CreatePermission.getCreateParent).
@@ -755,6 +766,9 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
    * `onBeforeFind`, and `false` when it overrides `onBeforeFind` unless the
    * service explicitly opts in with `public override supportsParallelListCount = true`
    * after ensuring `countBy` applies identical query/privacy filters.
+   * ParallelListCountReadHooksGuard keeps the two in step (#12193): a
+   * service whose `onBeforeFind` and `countBy` rewrite the query alike opts
+   * in, and one that opts in beside a read hook of its own rewrites alike.
    */
   public supportsParallelListCount: boolean;
 
@@ -7441,12 +7455,8 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
     projectId: ObjectID,
     triggerType: DatabaseTriggerType,
     miscData?: JSONObject | undefined, // miscData is used for passing data to workflow.
-    options?: {
-      precomputedPrivacy?:
-        | { isPrivate: boolean }
-        | { error: unknown }
-        | undefined;
-    },
+    // What an update or a delete asked once for all its rows (getWorkflowEventsOfRows).
+    options?: Partial<WorkflowEventOfRow> | undefined,
   ): Promise<void> {
     if (this.getModel().enableWorkflowOn) {
       /*
@@ -7456,16 +7466,19 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
        * handler reads them: most projects have no workflow on most models,
        * and each post cost the workflow service a request and a read of the
        * project's workflows. Posted whenever that cannot be told (#8861,
-       * WorkflowListeners).
+       * WorkflowListeners). An update or a delete has asked once for all
+       * its rows (getWorkflowEventsOfRows).
        */
-      const isListenedTo: boolean = await WorkflowListeners.isAnyListening({
-        projectId: projectId,
-        triggerIds: WorkflowListeners.triggerIdsOf({
-          tableName: this.getModel().tableName!,
-          triggerType: triggerType,
-          enableWorkflowOn: this.getModel().enableWorkflowOn,
-        }),
-      });
+      const isListenedTo: boolean =
+        options?.isListenedTo ??
+        (await WorkflowListeners.isAnyListening({
+          projectId: projectId,
+          triggerIds: WorkflowListeners.triggerIdsOf({
+            tableName: this.getModel().tableName!,
+            triggerType: triggerType,
+            enableWorkflowOn: this.getModel().enableWorkflowOn,
+          }),
+        }));
 
       if (!isListenedTo) {
         return;
@@ -7574,10 +7587,8 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
     projectId: ObjectID;
     triggerType: DatabaseTriggerType;
     getMiscData?: (() => JSONObject) | undefined;
-    precomputedPrivacy?:
-      | { isPrivate: boolean }
-      | { error: unknown }
-      | undefined;
+    // What the write asked once for all its rows (getWorkflowEventsOfRows).
+    event?: WorkflowEventOfRow | undefined;
   }): Promise<void> {
     try {
       await this.onTriggerWorkflow(
@@ -7585,9 +7596,7 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
         data.projectId,
         data.triggerType,
         data.getMiscData?.(),
-        data.precomputedPrivacy
-          ? { precomputedPrivacy: data.precomputedPrivacy }
-          : undefined,
+        data.event,
       );
     } catch (err) {
       logger.error(
@@ -7597,6 +7606,85 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
         } as LogAttributes,
       );
     }
+  }
+
+  /*
+   * THE WORKFLOW EVENTS OF AN UPDATE OR A DELETE, ASKED ONCE FOR ALL ITS
+   * ROWS (#12195): whether a workflow of each row's project listens - one
+   * lookup of the project's listeners (WorkflowListeners), not one a row -
+   * and, of the rows one listens to, which are private records or part of
+   * one - one read (getPrivateRecordIds), not one a row. onTriggerWorkflow,
+   * handed a row's, asks nothing more of it. A delete asks before its
+   * DELETE, while its rows are there to read: read once they are gone, a
+   * private incident or a note of one said nothing of whose it was, and its
+   * On Delete went to the project's workflows. An update asks once its rows
+   * are written: what they are now decides. A privacy read that fails keeps
+   * the rows it was about from workflows, and onTriggerWorkflow logs why,
+   * row by row (#9209); the lookup of listeners does not fail (an event is
+   * posted whenever it cannot tell).
+   */
+  protected async getWorkflowEventsOfRows(data: {
+    rows: Array<{ id: ObjectID; projectId: ObjectID }>;
+    triggerType: DatabaseTriggerType;
+  }): Promise<Map<string, WorkflowEventOfRow>> {
+    const events: Map<string, WorkflowEventOfRow> = new Map<
+      string,
+      WorkflowEventOfRow
+    >();
+    const triggerIds: Array<string> = WorkflowListeners.triggerIdsOf({
+      tableName: this.getModel().tableName!,
+      triggerType: data.triggerType,
+      enableWorkflowOn: this.getModel().enableWorkflowOn,
+    });
+    const listeningByProject: Map<string, boolean> = new Map<string, boolean>();
+    const listenedTo: Array<ObjectID> = [];
+
+    for (const row of data.rows) {
+      const project: string = row.projectId.toString().toLowerCase();
+      let isListenedTo: boolean | undefined = listeningByProject.get(project);
+
+      if (isListenedTo === undefined) {
+        isListenedTo = await WorkflowListeners.isAnyListening({
+          projectId: row.projectId,
+          triggerIds: triggerIds,
+        });
+        listeningByProject.set(project, isListenedTo);
+      }
+
+      events.set(row.id.toString().toLowerCase(), {
+        isListenedTo: isListenedTo,
+      });
+
+      if (isListenedTo) {
+        listenedTo.push(row.id);
+      }
+    }
+
+    if (listenedTo.length === 0) {
+      return events;
+    }
+
+    let privacy: { privateIds: Set<string> } | { error: unknown };
+
+    try {
+      privacy = { privateIds: await this.getPrivateRecordIds(listenedTo) };
+    } catch (error) {
+      privacy = { error: error };
+    }
+
+    for (const id of listenedTo) {
+      const key: string = id.toString().toLowerCase();
+
+      events.set(key, {
+        isListenedTo: true,
+        precomputedPrivacy:
+          "error" in privacy
+            ? { error: privacy.error }
+            : { isPrivate: privacy.privateIds.has(key) },
+      });
+    }
+
+    return events;
   }
 
   /*
@@ -11821,6 +11909,14 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
         RealtimeReadAccess
       >();
 
+      // The rows whose On Delete is posted, each to its project, and what was asked of them.
+      const workflowRowsOfDelete: Array<{ id: ObjectID; projectId: ObjectID }> =
+        [];
+      let workflowEventsOfDelete: Map<string, WorkflowEventOfRow> = new Map<
+        string,
+        WorkflowEventOfRow
+      >();
+
       if (items.length > 0) {
         const query: Query<TBaseModel> = {
           _id: QueryHelper.any(
@@ -11851,6 +11947,35 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
 
         // Whose rules the DELETE changes, while they still name the rows.
         rulesChangedByDelete = await this.readRulesChangedByDelete(items);
+
+        /*
+         * Whether a workflow hears each row go, and which are private
+         * records or part of one, while the rows are there to read: asked
+         * once for all of them. See getWorkflowEventsOfRows.
+         */
+        if (
+          this.getModel().enableWorkflowOn?.delete &&
+          (deleteBy.props.tenantId || this.getModel().getTenantColumn())
+        ) {
+          for (const item of items) {
+            let tenantId: ObjectID | undefined = deleteBy.props.tenantId;
+
+            if (!tenantId && this.getModel().getTenantColumn()) {
+              tenantId = item.getValue<ObjectID>(
+                this.getModel().getTenantColumn()!,
+              );
+            }
+
+            if (tenantId) {
+              workflowRowsOfDelete.push({ id: item.id!, projectId: tenantId });
+            }
+          }
+
+          workflowEventsOfDelete = await this.getWorkflowEventsOfRows({
+            rows: workflowRowsOfDelete,
+            triggerType: "on-delete",
+          });
+        }
 
         /*
          * The DELETE itself, committed on its own - a rule limited to these
@@ -11926,29 +12051,15 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
         );
       }
 
-      // hit workflow.
-      if (
-        this.getModel().enableWorkflowOn?.delete &&
-        (deleteBy.props.tenantId || this.getModel().getTenantColumn())
-      ) {
-        for (const item of items) {
-          let tenantId: ObjectID | undefined = deleteBy.props.tenantId;
-
-          if (!tenantId && this.getModel().getTenantColumn()) {
-            tenantId = item.getValue<ObjectID>(
-              this.getModel().getTenantColumn()!,
-            );
-          }
-
-          if (tenantId) {
-            // Never failing the delete, whose rows are gone. See the helper.
-            await this.triggerWorkflowAfterWrite({
-              id: item.id!,
-              projectId: tenantId,
-              triggerType: "on-delete",
-            });
-          }
-        }
+      // hit workflow, as asked before the DELETE (above).
+      for (const row of workflowRowsOfDelete) {
+        // Never failing the delete, whose rows are gone. See the helper.
+        await this.triggerWorkflowAfterWrite({
+          id: row.id,
+          projectId: row.projectId,
+          triggerType: "on-delete",
+          event: workflowEventsOfDelete.get(row.id.toString().toLowerCase()),
+        });
       }
 
       /*
@@ -12155,6 +12266,22 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
     }
   }
 
+  /*
+   * Every row `findAllBy` matches, read LIMIT_MAX at a time, in the order
+   * it asks for.
+   *
+   * A read in the order of the primary key alone (`sort: { _id }`) reads
+   * each page after the first past the last id of the one before - keyset
+   * paging, an index range scan of the primary key - so N rows cost N row
+   * visits (#12192). Any other order goes on by OFFSET, as before: each
+   * page reads again, and drops, every row before it, so N rows past
+   * LIMIT_MAX cost N^2 / (2 * LIMIT_MAX). A keyset for those would need the
+   * order's own columns, at the precision Postgres keeps (createdAt is to
+   * the microsecond, a JavaScript Date to the millisecond), and the order
+   * a service reads in may not be the one asked for (getReadSort). A scan
+   * whose order does not matter sorts by `_id`; one that need not hold
+   * every row at once streams them (forEachBatchByKeyset).
+   */
   @CaptureSpan()
   public async findAllBy(
     findAllBy: FindAllBy<TBaseModel>,
@@ -12162,7 +12289,11 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
     const { limit, skip, ...rest } = findAllBy;
 
     let remaining: number | undefined = this.normalizePositiveNumber(limit);
-    let currentSkip: number = this.normalizePositiveNumber(skip) || 0;
+    const firstSkip: number = this.normalizePositiveNumber(skip) || 0;
+
+    // The order of the primary key, while the pages read are in it.
+    let idOrder: SortOrder | null = this.getPrimaryKeyOrder(rest.sort);
+    let lastId: string | null = null;
 
     const results: Array<TBaseModel> = [];
 
@@ -12176,9 +12307,14 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
         break;
       }
 
+      const isPastLastId: boolean = idOrder !== null && lastId !== null;
+
       const page: Array<TBaseModel> = await this.findBy({
         ...rest,
-        skip: currentSkip,
+        query: isPastLastId
+          ? this.getQueryPastId(rest.query, lastId!, idOrder!)
+          : rest.query,
+        skip: isPastLastId ? 0 : firstSkip + results.length,
         limit: currentBatchSize,
       });
 
@@ -12186,9 +12322,25 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
         break;
       }
 
-      results.push(...page);
+      /*
+       * A page out of the key's order - a read the service orders its own
+       * way - goes on by OFFSET from here, as any other order does. A page
+       * read past the last id is read again by OFFSET first: past an id is
+       * not where the next page starts in another order.
+       */
+      if (idOrder !== null) {
+        lastId = this.getLastIdInOrder(page, idOrder, lastId);
 
-      currentSkip += page.length;
+        if (lastId === null) {
+          idOrder = null;
+
+          if (isPastLastId) {
+            continue;
+          }
+        }
+      }
+
+      results.push(...page);
 
       if (remaining !== undefined) {
         remaining -= page.length;
@@ -12207,10 +12359,125 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
   }
 
   /*
+   * The direction of `sort` when it orders by the primary key alone, as
+   * this service reads it (getReadSort); null for any other order, and for
+   * none.
+   */
+  private getPrimaryKeyOrder(
+    sort: Sort<TBaseModel> | undefined,
+  ): SortOrder | null {
+    if (!sort) {
+      return null;
+    }
+
+    const entries: Array<[string, unknown]> = Object.entries(
+      this.getReadSort(sort) || {},
+    ).filter((entry: [string, unknown]): boolean => {
+      return entry[1] !== undefined && entry[1] !== null;
+    });
+
+    if (entries.length !== 1 || entries[0]![0] !== "_id") {
+      return null;
+    }
+
+    const order: unknown = entries[0]![1];
+
+    return order === SortOrder.Ascending || order === SortOrder.Descending
+      ? order
+      : null;
+  }
+
+  /*
+   * `query`, kept to the rows past `lastId` in `order` (keyset paging):
+   * beside its own condition on `_id`, if it has one.
+   */
+  private getQueryPastId(
+    query: Query<TBaseModel>,
+    lastId: string,
+    order: SortOrder,
+  ): Query<TBaseModel> {
+    const pastLastId: FindOperator<unknown> = (order === SortOrder.Ascending
+      ? QueryHelper.greaterThan(new ObjectID(lastId))
+      : QueryHelper.lessThan(
+          new ObjectID(lastId),
+        )) as unknown as FindOperator<unknown>;
+
+    const idCondition: unknown = (query as Dictionary<unknown>)["_id"];
+
+    if (idCondition === undefined) {
+      return { ...query, _id: pastLastId } as Query<TBaseModel>;
+    }
+
+    /*
+     * The query's own condition as a read runs it (QueryUtil.serializeQuery):
+     * a list of ids (Includes) or one ObjectID is no FindOperator until
+     * then, and AND-ed as it is would compare the id with the object.
+     */
+    const ownCondition: unknown = (
+      QueryUtil.serializeQuery(this.modelType, {
+        _id: idCondition,
+      } as Query<TBaseModel>) as Dictionary<unknown>
+    )["_id"];
+
+    return {
+      ...query,
+      _id: And(
+        ownCondition instanceof FindOperator
+          ? ownCondition
+          : Equal(
+              ownCondition instanceof ObjectID
+                ? ownCondition.toString()
+                : ownCondition,
+            ),
+        pastLastId,
+      ),
+    } as Query<TBaseModel>;
+  }
+
+  /*
+   * The id of the last row of `page`, read past `lastId` in `order`, when
+   * every row of it has an id and comes in that order; null when one does
+   * not.
+   */
+  private getLastIdInOrder(
+    page: Array<TBaseModel>,
+    order: SortOrder,
+    lastId: string | null,
+  ): string | null {
+    let previous: string | null = lastId;
+
+    for (const row of page) {
+      const id: string | undefined = (row._id || row.id)
+        ?.toString()
+        .toLowerCase();
+
+      if (!id) {
+        return null;
+      }
+
+      /*
+       * Postgres orders uuids by their bytes: as their lower-case text
+       * compares.
+       */
+      if (
+        previous !== null &&
+        (order === SortOrder.Ascending ? id <= previous : id >= previous)
+      ) {
+        return null;
+      }
+
+      previous = id;
+    }
+
+    return previous;
+  }
+
+  /*
    * Streams matching rows in bounded batches using keyset pagination
    * (`_id > lastId ORDER BY _id ASC LIMIT batchSize`, `skip: 0`): O(N) total
-   * database work and O(batchSize) memory, unlike `findAllBy`'s O(N^2) OFFSET
-   * scan that accumulates the whole table in Node RAM.
+   * database work and O(batchSize) memory, unlike `findAllBy`, which holds
+   * every row in Node RAM (and, in any order but the primary key's, pages
+   * by OFFSET: O(N^2)).
    *
    * Returns the total number of rows yielded across all batches.
    */
@@ -12235,35 +12502,14 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
         } as Select<TBaseModel>)
       : undefined;
 
-    const existingIdCondition: unknown = (options.query as Dictionary<unknown>)[
-      "_id"
-    ];
-
     let lastId: string | null = null;
     let totalProcessed: number = 0;
 
     while (true) {
-      const batchQuery: Query<TBaseModel> = { ...options.query };
-
-      if (lastId !== null) {
-        const greaterThanCursor: FindOperator<unknown> =
-          QueryHelper.greaterThan(
-            new ObjectID(lastId),
-          ) as unknown as FindOperator<unknown>;
-
-        if (existingIdCondition !== undefined) {
-          const baseOperator: FindOperator<unknown> =
-            existingIdCondition instanceof FindOperator
-              ? existingIdCondition
-              : Equal(existingIdCondition);
-          (batchQuery as Dictionary<unknown>)["_id"] = And(
-            baseOperator,
-            greaterThanCursor,
-          );
-        } else {
-          (batchQuery as Dictionary<unknown>)["_id"] = greaterThanCursor;
-        }
-      }
+      const batchQuery: Query<TBaseModel> =
+        lastId === null
+          ? { ...options.query }
+          : this.getQueryPastId(options.query, lastId, SortOrder.Ascending);
 
       const batch: Array<TBaseModel> = await this.findBy({
         query: batchQuery,
@@ -15226,67 +15472,27 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
       }
 
       /*
-       * Batch private-record checks across all changed rows whose project has
-       * a listening on-update workflow (one IN (...) query instead of N+1
-       * sequential isAboutPrivateRecord SELECTs).
+       * Whether a workflow hears each changed row, and which are private
+       * records or part of one - what the rows are now they are written -
+       * asked once for all of them. See getWorkflowEventsOfRows.
        */
-      let precomputedPrivateIds: Set<string> | null = null;
-      let hasPrecomputedPrivacyError: boolean = false;
-      let precomputedPrivacyError: unknown = undefined;
-      const batchedPrivacyRowIds: Set<string> = new Set<string>();
-
-      if (
-        workflowEnabledOnUpdate &&
-        postWriteContexts.length > 1 &&
-        this.getPrivateRecordColumns().length > 0
-      ) {
-        const triggerIds: Array<string> = WorkflowListeners.triggerIdsOf({
-          tableName: this.getModel().tableName!,
-          triggerType: "on-update",
-          enableWorkflowOn: this.getModel().enableWorkflowOn,
-        });
-        const listeningByProject: Map<string, boolean> = new Map<
-          string,
-          boolean
-        >();
-        const idsToCheck: Array<ObjectID> = [];
-
-        for (const ctx of postWriteContexts) {
-          if (!ctx.isRowChanged || !ctx.tenantId || !ctx.rowWrite.item.id) {
-            continue;
-          }
-
-          const projectKey: string = ctx.tenantId.toString().toLowerCase();
-          let isListening: boolean | undefined =
-            listeningByProject.get(projectKey);
-
-          if (isListening === undefined) {
-            isListening = await WorkflowListeners.isAnyListening({
-              projectId: ctx.tenantId,
-              triggerIds,
-            });
-            listeningByProject.set(projectKey, isListening);
-          }
-
-          if (isListening) {
-            idsToCheck.push(ctx.rowWrite.item.id);
-            batchedPrivacyRowIds.add(
-              ctx.rowWrite.item.id.toString().toLowerCase(),
-            );
-          }
-        }
-
-        if (idsToCheck.length > 1) {
-          try {
-            precomputedPrivateIds = await this.getPrivateRecordIds(idsToCheck);
-          } catch (err) {
-            hasPrecomputedPrivacyError = true;
-            precomputedPrivacyError = err;
-          }
-        } else {
-          batchedPrivacyRowIds.clear();
-        }
-      }
+      const workflowEventsOfUpdate: Map<string, WorkflowEventOfRow> =
+        workflowEnabledOnUpdate
+          ? await this.getWorkflowEventsOfRows({
+              rows: postWriteContexts.flatMap(
+                (
+                  ctx: PostWriteRowContext,
+                ): Array<{ id: ObjectID; projectId: ObjectID }> => {
+                  return ctx.isRowChanged &&
+                    ctx.tenantId &&
+                    ctx.rowWrite.item.id
+                    ? [{ id: ctx.rowWrite.item.id, projectId: ctx.tenantId }]
+                    : [];
+                },
+              ),
+              triggerType: "on-update",
+            })
+          : new Map<string, WorkflowEventOfRow>();
 
       for (const ctx of postWriteContexts) {
         const { rowWrite, changedColumns, isRowChanged, tenantId } = ctx;
@@ -15295,19 +15501,6 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
 
         // hit workflow.
         if (workflowEnabledOnUpdate && isRowChanged && tenantId) {
-          const itemIdKey: string | undefined = item.id
-            ?.toString()
-            .toLowerCase();
-          const precomputedPrivacy:
-            | { isPrivate: boolean }
-            | { error: unknown }
-            | undefined =
-            itemIdKey && batchedPrivacyRowIds.has(itemIdKey)
-              ? hasPrecomputedPrivacyError
-                ? { error: precomputedPrivacyError }
-                : { isPrivate: precomputedPrivateIds!.has(itemIdKey) }
-              : undefined;
-
           /*
            * The fields the update changed, not every field it sent: a
            * workflow's Fields to watch hear a field that changed, never
@@ -15325,7 +15518,9 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
                 ...this.getChangedCustomFields(rowWrite, changedColumns),
               };
             },
-            precomputedPrivacy,
+            event: item.id
+              ? workflowEventsOfUpdate.get(item.id.toString().toLowerCase())
+              : undefined,
           });
 
           await this.onTriggerRealtime(

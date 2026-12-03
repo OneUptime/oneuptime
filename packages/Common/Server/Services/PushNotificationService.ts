@@ -72,6 +72,8 @@ import {
   TRUNCATED_TEXT_NOTE,
 } from "../../Utils/MessageFit";
 import BlockedProjectNotifications from "../Utils/Notification/BlockedProjectNotifications";
+import SharedReads from "../Utils/SharedReads";
+import QueryHelper from "../Types/Database/QueryHelper";
 import NotificationDeliveryMetrics, {
   NotificationDeliveryChannel,
   NotificationDeliveryProvider,
@@ -336,6 +338,24 @@ export const MAX_EXPO_PUSH_RECEIPT_IDS_PER_REQUEST: number =
  * request that hangs (its job's timeout would not stop it).
  */
 export const EXPO_PUSH_RECEIPTS_REQUEST_TIMEOUT_MS: number = 30 * 1000;
+
+/*
+ * How long a push may take to be handed to Expo - by this server, or by the
+ * push relay for another. Expo's client takes no timeout, so a request that
+ * hangs is given up here, and the push fails as the server's, instead of a
+ * page's notification staying Sending until the stuck check settles it.
+ */
+export const EXPO_PUSH_SEND_TIMEOUT_MS: number = 30 * 1000;
+
+export const EXPO_PUSH_SEND_TIMEOUT_MESSAGE: string = `Expo did not answer the push within ${EXPO_PUSH_SEND_TIMEOUT_MS / 1000} seconds.`;
+
+/*
+ * How long a push may take to be handed to the push relay: a little longer
+ * than the relay's own wait for Expo, so a relay that gave up on Expo is
+ * heard saying so.
+ */
+export const PUSH_RELAY_SEND_TIMEOUT_MS: number =
+  EXPO_PUSH_SEND_TIMEOUT_MS + 5 * 1000;
 
 export default class PushNotificationService {
   public static isWebPushInitialized = false;
@@ -1746,6 +1766,35 @@ export default class PushNotificationService {
   }
 
   /*
+   * What a request to Expo answers, or a failure that says timeoutMessage
+   * once timeoutInMs has passed without an answer: Expo's client takes no
+   * timeout of its own. The request itself is not stopped - the client has
+   * no way to - but nothing waits on it any longer.
+   */
+  private static async withinTimeout<T>(data: {
+    answer: Promise<T>;
+    timeoutInMs: number;
+    timeoutMessage: string;
+  }): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined = undefined;
+
+    return await Promise.race([
+      data.answer,
+      new Promise<never>(
+        (_resolve: (value: never) => void, reject: (error: Error) => void) => {
+          timer = setTimeout(() => {
+            reject(new Error(data.timeoutMessage));
+          }, data.timeoutInMs);
+        },
+      ),
+    ]).finally(() => {
+      if (timer) {
+        clearTimeout(timer);
+      }
+    });
+  }
+
+  /*
    * Batches direct Expo push sends with expoClient.chunkPushNotifications
    * (up to 100 tokens per HTTP call instead of 1 HTTP call per device),
    * while preserving per-device metrics, ticket-to-device index mapping,
@@ -1824,7 +1873,11 @@ export default class PushNotificationService {
       for (const chunk of chunks) {
         const chunkPromise: Promise<
           { tickets: Array<ExpoPushTicket> } | { error: unknown }
-        > = this.expoClient.sendPushNotificationsAsync(chunk).then(
+        > = PushNotificationService.withinTimeout({
+          answer: this.expoClient.sendPushNotificationsAsync(chunk),
+          timeoutInMs: EXPO_PUSH_SEND_TIMEOUT_MS,
+          timeoutMessage: EXPO_PUSH_SEND_TIMEOUT_MESSAGE,
+        }).then(
           (tickets: Array<ExpoPushTicket>) => {
             return { tickets: tickets };
           },
@@ -1962,7 +2015,11 @@ export default class PushNotificationService {
       };
 
       const tickets: ExpoPushTicket[] =
-        await this.expoClient.sendPushNotificationsAsync([expoPushMessage]);
+        await PushNotificationService.withinTimeout({
+          answer: this.expoClient.sendPushNotificationsAsync([expoPushMessage]),
+          timeoutInMs: EXPO_PUSH_SEND_TIMEOUT_MS,
+          timeoutMessage: EXPO_PUSH_SEND_TIMEOUT_MESSAGE,
+        });
 
       return await this.processExpoTicket({
         ticket: tickets[0],
@@ -2031,6 +2088,13 @@ export default class PushNotificationService {
              * field out, and the page arrives without its buttons.
              */
             ...(delivery.categoryId ? { categoryId: delivery.categoryId } : {}),
+          },
+          options: {
+            /*
+             * A relay that takes the request and never answers fails the
+             * push as the server's, below, instead of holding it Sending.
+             */
+            timeout: PUSH_RELAY_SEND_TIMEOUT_MS,
           },
         });
 
@@ -2204,7 +2268,11 @@ export default class PushNotificationService {
     };
 
     const tickets: ExpoPushTicket[] =
-      await this.expoClient.sendPushNotificationsAsync([expoPushMessage]);
+      await PushNotificationService.withinTimeout({
+        answer: this.expoClient.sendPushNotificationsAsync([expoPushMessage]),
+        timeoutInMs: EXPO_PUSH_SEND_TIMEOUT_MS,
+        timeoutMessage: EXPO_PUSH_SEND_TIMEOUT_MESSAGE,
+      });
 
     const ticket: ExpoPushTicket | undefined = tickets[0];
 
@@ -2277,26 +2345,12 @@ export default class PushNotificationService {
      * (EXPO_PUSH_RECEIPTS_REQUEST_TIMEOUT_MS), and its receipts are looked
      * for again later.
      */
-    let timer: ReturnType<typeof setTimeout> | undefined = undefined;
-
-    const answer: { [id: string]: ExpoPushReceipt } = await Promise.race([
-      this.expoClient.getPushNotificationReceiptsAsync(receiptIds),
-      new Promise<never>(
-        (_resolve: (value: never) => void, reject: (error: Error) => void) => {
-          timer = setTimeout(() => {
-            reject(
-              new Error(
-                `Expo did not answer for ${receiptIds.length} receipt(s) within ${timeoutInMs / 1000} seconds.`,
-              ),
-            );
-          }, timeoutInMs);
-        },
-      ),
-    ]).finally(() => {
-      if (timer) {
-        clearTimeout(timer);
-      }
-    });
+    const answer: { [id: string]: ExpoPushReceipt } =
+      await PushNotificationService.withinTimeout({
+        answer: this.expoClient.getPushNotificationReceiptsAsync(receiptIds),
+        timeoutInMs: timeoutInMs,
+        timeoutMessage: `Expo did not answer for ${receiptIds.length} receipt(s) within ${timeoutInMs / 1000} seconds.`,
+      });
 
     for (const receiptId of receiptIds) {
       if (!Object.prototype.hasOwnProperty.call(answer, receiptId)) {
@@ -2475,24 +2529,69 @@ export default class PushNotificationService {
       return;
     }
 
-    // Get all verified push devices for the user
-    const userPushDevices: UserPush[] = await UserPushService.findBy({
-      query: {
-        userId: userId,
-        projectId: projectId,
-        isVerified: true,
+    /*
+     * Get all verified push devices for the user: read once for everybody a
+     * pass names - the owners a notification is told to (#12334) - and on
+     * their own elsewhere.
+     */
+    const userPushDevices: UserPush[] = await SharedReads.forPerson<
+      Array<UserPush>
+    >({
+      key: `PushNotificationService:devices:${projectId.toString()}`,
+      userId: userId,
+      readForPeople: async (
+        userIds: Array<string>,
+      ): Promise<Map<string, Array<UserPush>> | undefined> => {
+        const devices: Array<UserPush> = await UserPushService.findBy({
+          query: {
+            userId: QueryHelper.any(userIds),
+            projectId: projectId,
+            isVerified: true,
+          },
+          select: {
+            deviceToken: true,
+            deviceType: true,
+            deviceName: true,
+            _id: true,
+            userId: true,
+          },
+          limit: LIMIT_PER_PROJECT,
+          skip: 0,
+          props: {
+            isRoot: true,
+          },
+        });
+
+        // Every device of theirs, or each reads their own.
+        if (devices.length >= LIMIT_PER_PROJECT) {
+          return undefined;
+        }
+
+        return SharedReads.byPerson(devices, (device: UserPush): unknown => {
+          return device.userId;
+        });
       },
-      select: {
-        deviceToken: true,
-        deviceType: true,
-        deviceName: true,
-        _id: true,
+      readForOne: (): Promise<Array<UserPush>> => {
+        return UserPushService.findBy({
+          query: {
+            userId: userId,
+            projectId: projectId,
+            isVerified: true,
+          },
+          select: {
+            deviceToken: true,
+            deviceType: true,
+            deviceName: true,
+            _id: true,
+          },
+          limit: LIMIT_PER_PROJECT,
+          skip: 0,
+          props: {
+            isRoot: true,
+          },
+        });
       },
-      limit: LIMIT_PER_PROJECT,
-      skip: 0,
-      props: {
-        isRoot: true,
-      },
+      nobody: [],
     });
 
     if (userPushDevices.length === 0) {

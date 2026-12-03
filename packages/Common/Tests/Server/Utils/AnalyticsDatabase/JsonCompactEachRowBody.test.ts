@@ -1,6 +1,8 @@
 import JsonCompactEachRowBody, {
   JSON_COMPACT_EACH_ROW_INSERT_SETTINGS,
   JSON_COMPACT_EACH_ROW_WITH_NAMES,
+  JsonCompactEachRowLines,
+  isJsonCompactEachRowLines,
   isJsonCompactInsertEnabled,
 } from "../../../../Server/Utils/AnalyticsDatabase/JsonCompactEachRowBody";
 import JsonEachRowBody, {
@@ -807,6 +809,480 @@ describe("JsonCompactEachRowBody: the format, its settings and its switch", () =
     for (const off of ["false", "0", "no", " FALSE ", "No"]) {
       process.env["CLICKHOUSE_INSERT_JSON_COMPACT"] = off;
       expect(isJsonCompactInsertEnabled()).toBe(false);
+    }
+  });
+});
+
+/*
+ * ---------------------------------------------------------------------------
+ * ROWS UNDER THE NAMES GIVEN: ONE NAMES LINE FOR EVERY BATCH (#12225).
+ *
+ * This is what a worker posts to the telemetry-writer tier. Its rows go
+ * under a names line of every column of the table's model, in the model's
+ * order, whatever keys they write. So the writer can insert the posts of
+ * many workers, whose builders write other keys in other orders, as one.
+ * Each row must read back as JSONEachRow sends it, with a null in each
+ * column it does not write.
+ * ---------------------------------------------------------------------------
+ */
+
+// Every key builderRow writes and two more, in another order: a model's columns.
+const MODEL_COLUMNS: Array<string> = [
+  "projectId",
+  "_id",
+  "time",
+  "timeUnixNano",
+  "severityNumber",
+  "body",
+  "attributes",
+  "attributeKeys",
+  "isRoot",
+  "traceId",
+  "when",
+  "notANumber",
+  "spanId",
+  "observedTimeUnixNano",
+];
+
+const MODEL_NAMES_LINE: string = JSON.stringify(MODEL_COLUMNS) + "\n";
+
+function readUnderNames(lines: JsonCompactEachRowLines): ReadBack {
+  return readBack([lines.names, ...lines.chunks]);
+}
+
+function underModelNames(rows: Array<JSONObject>): JsonCompactEachRowLines {
+  const lines: JsonCompactEachRowLines | null =
+    JsonCompactEachRowBody.encodeUnderNames(
+      rows,
+      MODEL_COLUMNS,
+      everyColumnMayBeNull,
+    );
+
+  if (!lines) {
+    throw new Error("the rows did not go under the names");
+  }
+
+  return lines;
+}
+
+function expectSentAsJsonEachRow(rows: Array<JSONObject>): void {
+  const lines: JsonCompactEachRowLines = underModelNames(rows);
+  const read: ReadBack = readUnderNames(lines);
+
+  expect(lines.names.toString("utf-8")).toBe(MODEL_NAMES_LINE);
+  expect(lines.rowCount).toBe(rows.length);
+  expect(read.columns).toEqual(MODEL_COLUMNS);
+  expect(read.rows).toEqual(
+    rows.map((row: JSONObject) => {
+      return sentAsJsonEachRow(row, MODEL_COLUMNS);
+    }),
+  );
+}
+
+// Another builder's rows: fewer keys, in another order, and one more.
+function otherBuilderRows(seed: number, count: number): Array<JSONObject> {
+  return builderRows(seed, count).map((row: JSONObject): JSONObject => {
+    const kept: Array<[string, JSONValue]> = Object.entries(row)
+      .filter(([key]: [string, JSONValue]) => {
+        return key !== "attributes" && key !== "isRoot";
+      })
+      .reverse();
+
+    return {
+      ...Object.fromEntries(kept),
+      spanId: "7f92a5b8cbdef104",
+    } as JSONObject;
+  });
+}
+
+describe("JsonCompactEachRowBody.encodeUnderNames: every batch under the same names line", () => {
+  test("rows of one builder: the names given, in their order, and a null in each column the rows leave out", () => {
+    expectSentAsJsonEachRow(builderRows(21, 300));
+  });
+
+  test("rows of builders that write other keys in other orders get the same names line, alone or mixed", () => {
+    const one: Array<JSONObject> = builderRows(22, 100);
+    const other: Array<JSONObject> = otherBuilderRows(23, 100);
+    const alternating: Array<JSONObject> = [];
+
+    for (let i: number = 0; i < 100; i++) {
+      alternating.push(one[i]!, other[i]!);
+    }
+
+    for (const rows of [
+      one,
+      other,
+      [...one, ...other],
+      [...other, ...one],
+      alternating,
+      shuffled([...one, ...other], seededRandom(24)),
+    ]) {
+      expectSentAsJsonEachRow(rows);
+    }
+  });
+
+  test("rows that write any of the columns, in any order, some left unwritten: each reads back as JSONEachRow sends it", () => {
+    for (const seed of [1, 2, 3, 4, 5]) {
+      const random: SeededRandom = seededRandom(1225 + seed);
+      const source: Array<JSONObject> = builderRows(seed, 600);
+      const rows: Array<JSONObject> = [];
+      let previous: Array<string> = [];
+
+      for (const row of source) {
+        /*
+         * Runs of rows that write the same keys in the same order, as one
+         * builder's do, broken by rows that write others.
+         */
+        const keys: Array<string> =
+          previous.length > 0 && random() < 0.6
+            ? previous
+            : shuffled(
+                MODEL_COLUMNS.filter(() => {
+                  return random() < 0.7;
+                }),
+                random,
+              );
+        const written: JSONObject = {};
+
+        for (const key of keys) {
+          const roll: number = random();
+
+          written[key] =
+            roll < 0.05
+              ? (undefined as unknown as JSONValue)
+              : roll < 0.08
+                ? ((() => {
+                    return "a function";
+                  }) as unknown as JSONValue)
+                : row[key] ?? `value of ${key}`;
+        }
+
+        previous = keys;
+        rows.push(written);
+      }
+
+      expectSentAsJsonEachRow(rows);
+    }
+  });
+
+  test("a row that writes a key the names do not list: null, so the rows go as JSONEachRow", () => {
+    for (const at of [0, 17, 99]) {
+      const rows: Array<JSONObject> = builderRows(25, 100);
+      rows[at] = { ...rows[at]!, notAColumn: "extra" };
+
+      expect(
+        JsonCompactEachRowBody.encodeUnderNames(
+          rows,
+          MODEL_COLUMNS,
+          everyColumnMayBeNull,
+        ),
+      ).toBeNull();
+    }
+
+    // Unless JSON.stringify does not write it either.
+    const rows: Array<JSONObject> = builderRows(26, 10);
+    rows[4] = {
+      ...rows[4]!,
+      notAColumn: undefined as unknown as JSONValue,
+    };
+    expectSentAsJsonEachRow(rows);
+  });
+
+  test("a column a row leaves out where a null is not the same: null; a row that writes it, even as a null, is taken", () => {
+    const traceIdNotNull: (column: string) => boolean = (
+      column: string,
+    ): boolean => {
+      return column !== "traceId";
+    };
+    const encodeRows: (
+      rows: Array<JSONObject>,
+    ) => JsonCompactEachRowLines | null = (
+      rows: Array<JSONObject>,
+    ): JsonCompactEachRowLines | null => {
+      return JsonCompactEachRowBody.encodeUnderNames(
+        rows,
+        MODEL_COLUMNS,
+        traceIdNotNull,
+      );
+    };
+
+    // Every row writes traceId, a null or an id.
+    const rows: Array<JSONObject> = builderRows(27, 50);
+    expect(
+      rows.some((row: JSONObject) => {
+        return row["traceId"] === null;
+      }),
+    ).toBe(true);
+    expect(readUnderNames(encodeRows(rows)!).rows).toEqual(
+      rows.map((row: JSONObject) => {
+        return sentAsJsonEachRow(row, MODEL_COLUMNS);
+      }),
+    );
+
+    // One row leaves it out, or writes nothing JSON.stringify writes.
+    for (const at of [0, 25, 49]) {
+      const leftOut: Array<JSONObject> = builderRows(27, 50);
+      const withoutTraceId: JSONObject = { ...leftOut[at]! };
+      delete withoutTraceId["traceId"];
+      leftOut[at] = withoutTraceId;
+      expect(encodeRows(leftOut)).toBeNull();
+
+      const unwritten: Array<JSONObject> = builderRows(27, 50);
+      unwritten[at] = {
+        ...unwritten[at]!,
+        traceId: undefined as unknown as JSONValue,
+      };
+      expect(encodeRows(unwritten)).toBeNull();
+    }
+  });
+
+  test("a row JSON.stringify writes some other way: null", () => {
+    for (const odd of [
+      {
+        toJSON: (): JSONObject => {
+          return { _id: "by toJSON" };
+        },
+      },
+      ["an", "array"],
+      null,
+      "text",
+      5,
+    ]) {
+      const rows: Array<JSONObject> = builderRows(28, 5);
+      rows[2] = odd as unknown as JSONObject;
+
+      expect(
+        JsonCompactEachRowBody.encodeUnderNames(
+          rows,
+          MODEL_COLUMNS,
+          everyColumnMayBeNull,
+        ),
+      ).toBeNull();
+    }
+  });
+
+  test("names listed twice are no names line ClickHouse reads: null", () => {
+    expect(
+      JsonCompactEachRowBody.encodeUnderNames(
+        builderRows(29, 3),
+        [...MODEL_COLUMNS, "body"],
+        everyColumnMayBeNull,
+      ),
+    ).toBeNull();
+  });
+
+  test("rows of a class, with no prototype, or with a key added to Object.prototype: their own enumerable keys", () => {
+    class Row {
+      public body: string;
+      public severityNumber: number;
+
+      public constructor(index: number) {
+        this.body = `row ${index}`;
+        this.severityNumber = index;
+      }
+    }
+
+    (Row.prototype as unknown as JSONObject)["projectId"] = "inherited";
+
+    const bare: JSONObject = Object.create(null) as JSONObject;
+    bare["severityNumber"] = 3;
+    bare["body"] = "bare";
+
+    const batches: Array<Array<JSONObject>> = [
+      [new Row(1), new Row(2)] as unknown as Array<JSONObject>,
+      [bare, { body: "plain", severityNumber: 4 }, bare],
+      [
+        { severityNumber: 5, body: "plain" },
+        new Row(6) as unknown as JSONObject,
+        bare,
+      ],
+    ];
+
+    for (const rows of batches) {
+      expectSentAsJsonEachRow(rows);
+    }
+
+    const plain: Array<JSONObject> = builderRows(30, 40);
+    const unpolluted: Buffer = Buffer.concat(underModelNames(plain).chunks);
+
+    Object.defineProperty(Object.prototype, "polluted", {
+      value: "from the prototype",
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+
+    try {
+      expect(
+        Buffer.concat(underModelNames(plain).chunks).equals(unpolluted),
+      ).toBe(true);
+    } finally {
+      delete (Object.prototype as unknown as JSONObject)["polluted"];
+    }
+  });
+
+  test("a key named __proto__ is a column when the names list it", () => {
+    const withProtoKey: JSONObject = { body: "x" };
+    Object.defineProperty(withProtoKey, "__proto__", {
+      value: "kept",
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+
+    expect(
+      JsonCompactEachRowBody.encodeUnderNames(
+        [withProtoKey],
+        MODEL_COLUMNS,
+        everyColumnMayBeNull,
+      ),
+    ).toBeNull();
+
+    const lines: JsonCompactEachRowLines =
+      JsonCompactEachRowBody.encodeUnderNames(
+        [withProtoKey, { body: "y" }],
+        ["__proto__", "body"],
+        everyColumnMayBeNull,
+      )!;
+    const read: ReadBack = readUnderNames(lines);
+
+    expect(read.columns).toEqual(["__proto__", "body"]);
+    expect(
+      read.rows.map((row: JSONObject) => {
+        return Object.getOwnPropertyDescriptor(row, "__proto__")?.value;
+      }),
+    ).toEqual(["kept", null]);
+  });
+
+  test("pieces end where a row ends, are cut once they reach the size, and are counted", () => {
+    const rows: Array<JSONObject> = [
+      ...builderRows(31, 300),
+      ...otherBuilderRows(32, 300),
+    ];
+    const lines: JsonCompactEachRowLines =
+      JsonCompactEachRowBody.encodeUnderNames(
+        rows,
+        MODEL_COLUMNS,
+        everyColumnMayBeNull,
+        1024,
+      )!;
+
+    expect(lines.chunks.length).toBeGreaterThan(10);
+    expect(lines.byteLength).toBe(
+      lines.chunks.reduce((total: number, chunk: Buffer) => {
+        return total + chunk.byteLength;
+      }, 0),
+    );
+
+    for (const chunk of lines.chunks) {
+      expect(chunk[chunk.byteLength - 1]).toBe(0x0a);
+    }
+
+    expect(JsonEachRowBody.arrayLineEnds(lines.chunks)).toHaveLength(
+      rows.length,
+    );
+    expect(JsonEachRowBody.arrayLineEnds([lines.names])).toHaveLength(1);
+  });
+
+  test("no rows: the names line alone; a row JSON.stringify cannot write throws", () => {
+    const empty: JsonCompactEachRowLines =
+      JsonCompactEachRowBody.encodeUnderNames(
+        [],
+        MODEL_COLUMNS,
+        everyColumnMayBeNull,
+      )!;
+
+    expect(empty.names.toString("utf-8")).toBe(MODEL_NAMES_LINE);
+    expect(empty.chunks).toEqual([]);
+    expect(empty.rowCount).toBe(0);
+    expect(empty.byteLength).toBe(0);
+
+    expect(() => {
+      JsonCompactEachRowBody.encodeUnderNames(
+        [{ body: BigInt(1) as unknown as number }],
+        MODEL_COLUMNS,
+        everyColumnMayBeNull,
+      );
+    }).toThrow(TypeError);
+  });
+
+  test("compact lines are told from JSONEachRow lines by their names line", () => {
+    expect(isJsonCompactEachRowLines(underModelNames(builderRows(33, 2)))).toBe(
+      true,
+    );
+    expect(
+      isJsonCompactEachRowLines(JsonEachRowBody.toLines(builderRows(33, 2))),
+    ).toBe(false);
+  });
+});
+
+describe("JsonCompactEachRowBody.decode: compact lines back into rows", () => {
+  // The body cut into pieces of random sizes: lines across piece boundaries.
+  function recut(body: Buffer, seed: number): Array<Buffer> {
+    const random: SeededRandom = seededRandom(seed);
+    const pieces: Array<Buffer> = [];
+    let start: number = 0;
+
+    while (start < body.byteLength) {
+      const size: number = 1 + random(300);
+      pieces.push(body.subarray(start, start + size));
+      start += size;
+    }
+
+    return pieces;
+  }
+
+  test("the rows read back, a null in each column a row left out, wherever the pieces are cut", () => {
+    const rows: Array<JSONObject> = [
+      ...builderRows(34, 200),
+      ...otherBuilderRows(35, 200),
+    ];
+    const encoded: JsonCompactEachRowLines = underModelNames(rows);
+    const expected: Array<JSONObject> = readUnderNames(encoded).rows;
+
+    for (const seed of [1, 2, 3]) {
+      const decoded: Array<JSONObject> = JsonCompactEachRowBody.decode({
+        ...encoded,
+        chunks: recut(Buffer.concat(encoded.chunks), seed),
+      });
+
+      expect(decoded).toEqual(expected);
+      expect(decoded).toEqual(
+        rows.map((row: JSONObject) => {
+          return sentAsJsonEachRow(row, MODEL_COLUMNS);
+        }),
+      );
+    }
+
+    expect(
+      JsonCompactEachRowBody.decode({ ...encoded, chunks: [], rowCount: 0 }),
+    ).toEqual([]);
+  });
+
+  test("a column named __proto__ comes back as a key of the row", () => {
+    const decoded: Array<JSONObject> = JsonCompactEachRowBody.decode({
+      names: Buffer.from('["__proto__","a"]\n'),
+      chunks: [Buffer.from('["kept",1]\n')],
+      rowCount: 1,
+      byteLength: 11,
+    });
+
+    expect(Object.getPrototypeOf(decoded[0]!)).toBe(Object.prototype);
+    expect(
+      Object.getOwnPropertyDescriptor(decoded[0]!, "__proto__")?.value,
+    ).toBe("kept");
+  });
+
+  test("a row with more or fewer values than the names line has columns throws", () => {
+    for (const row of ["[1]\n", "[1,2,3]\n", '{"a":1}\n']) {
+      expect(() => {
+        JsonCompactEachRowBody.decode({
+          names: Buffer.from('["a","b"]\n'),
+          chunks: [Buffer.from("[1,2]\n" + row)],
+          rowCount: 2,
+          byteLength: 6 + row.length,
+        });
+      }).toThrow("Row 2 does not hold one value for each of the 2 columns");
     }
   });
 });

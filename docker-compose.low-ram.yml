@@ -19,6 +19,8 @@
 #     NetFlow listeners.
 #   - Applies explicit memory ceilings across every container so a burst
 #     cannot OOM-kill the host.
+#   - Holds nginx in the ingress to two workers, so the ingress's memory does
+#     not grow with the server's CPU cores.
 
 services:
   postgres:
@@ -124,4 +126,17 @@ services:
       - full-stack
 
   ingress:
-    mem_limit: 256m
+    # nginx and the Node.js sidecar beside it. The 256m this had was less than
+    # the ingress needs to start: measured on 18.3.0, the kernel killed it
+    # within seconds, on 4 cores and on 32, so every request to OneUptime
+    # failed while it restarted (#12494). nginx starts a worker per CPU core,
+    # about 7 MiB each, and the sidecar's heap is three quarters of this limit
+    # (384 MB). Held to two workers, the ingress started, and stayed up, even
+    # under 384m; under this limit it used 348 MiB at rest. On 32 cores, with
+    # a worker per core, it was killed under 512m too, and used 570 MiB under
+    # 768m. Two workers hold 16384 connections each, more than the one app
+    # behind them answers on a server this size. NGINX_WORKER_PROCESSES in
+    # config.env sets another count: with four, the ingress used 359 MiB.
+    mem_limit: 512m
+    environment:
+      NGINX_WORKER_PROCESSES: "${NGINX_WORKER_PROCESSES:-2}"

@@ -17,7 +17,10 @@ import { JSONObject } from "../../../../Types/JSON";
  *  - EntityDefinitions answers a $select, a $filter on the tables' logical
  *    names (LogicalName eq '...' or ...) or on IsCustomEntity, and an
  *    $expand of their Attributes, in one unpaged answer;
- *  - RetrieveTotalRecordCount(EntityNames=@p1) reads @p1 as a JSON array;
+ *  - RetrieveTotalRecordCount(EntityNames=@p1) reads @p1 as a JSON array,
+ *    and fails the whole call for the first table in it that Dataverse
+ *    will not count, naming it: 400 0x80040203 "Entity aiinsightcard is
+ *    not valid for read.", as one customer's environment did (#12552);
  *  - an entity set answers its newest row by $orderby and $top, and a
  *    table that keeps no modifiedon answers 400 when asked for it.
  *
@@ -172,7 +175,46 @@ export interface FakeTable {
   changedSecondsAgo?: number | null | undefined;
   // False for a table that keeps createdon only.
   hasModifiedOn?: boolean | undefined;
+  // True for a table Dataverse will not count: a count that names it fails, naming it.
+  isNotValidForRead?: boolean | undefined;
 }
+
+// What Dataverse answers a count that names a table it will not count (#12552).
+export function notValidForRead(logicalName: string): DataSourceHttpResponse {
+  return fakeError(
+    400,
+    "0x80040203",
+    `Entity ${logicalName} is not valid for read.`,
+  );
+}
+
+/*
+ * Tables Microsoft's own solutions add to an environment as custom tables
+ * with no publisher's prefix, by the names one customer's collection showed
+ * (#12552): its collection took them for the environment's own and watched
+ * them all, and Dataverse would not count aiinsightcard.
+ */
+export const MICROSOFT_SOLUTION_TABLES: ReadonlyArray<FakeTable> = [
+  "activityfileattachment",
+  "activitymonitor",
+  "adminsettingsentity",
+  "agentactivity",
+  "agentfeeditem",
+  "aiinsightcard",
+  "componentchangesetpayload",
+  "delegatedauthorization",
+  "fabricaiskill",
+  "flowlog",
+  "governanceconfiguration",
+].map((logicalName: string, index: number): FakeTable => {
+  return {
+    logicalName,
+    isCustomEntity: true,
+    rows: index,
+    changedSecondsAgo: 60 * (index + 1),
+    ...(logicalName === "aiinsightcard" ? { isNotValidForRead: true } : {}),
+  };
+});
 
 // The tables an environment holds unless a test says otherwise.
 export const FAKE_TABLES: ReadonlyArray<FakeTable> = [
@@ -391,6 +433,16 @@ export default class FakeDataverse {
       const names: Array<string> = JSON.parse(
         request.query.get("@p1") || "[]",
       ) as Array<string>;
+      const refused: string | undefined = names.find(
+        (name: string): boolean => {
+          return this.tableOf(name)?.isNotValidForRead === true;
+        },
+      );
+
+      if (refused) {
+        return notValidForRead(refused);
+      }
+
       const counted: Array<FakeTable> = names
         .map((name: string): FakeTable | undefined => {
           return this.tableOf(name);

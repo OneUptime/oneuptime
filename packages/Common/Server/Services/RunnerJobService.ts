@@ -604,6 +604,9 @@ interface RunnerWriteScopeSettings {
 }
 
 export class Service extends DatabaseService<Model> {
+  // countBy rewrites the query as onBeforeFind does: list and count run at once.
+  public override supportsParallelListCount: boolean = true;
+
   private static terminalSubscriber: ClientType | null = null;
   private static terminalSubscriberReady: Promise<boolean> | null = null;
   private static readonly terminalWaiters: Map<string, Set<() => void>> =

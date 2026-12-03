@@ -90,7 +90,7 @@ async function startApp() {
       cacheControl: PUBLIC_CACHE_CONTROL,
     };
 
-    response.writeHead(200, {
+    response.writeHead(answer.status || 200, {
       "Content-Type": "application/json",
       "Cache-Control": answer.cacheControl,
     });
@@ -107,9 +107,13 @@ async function startApp() {
     reached: (url) => {
       return reached.get(url) || 0;
     },
+    // Stopped as a container is: every connection refused from now on.
     close: () => {
       return new Promise((resolve) => {
-        server.close(resolve);
+        server.close(() => {
+          resolve();
+        });
+        server.closeAllConnections();
       });
     },
   };
@@ -161,9 +165,13 @@ function read(port, host, address, headers = {}, method = "GET") {
           body += chunk;
         });
         response.on("end", () => {
+          const isTheApps = String(response.headers["content-type"]).startsWith(
+            "application/json",
+          );
+
           resolve({
             status: response.statusCode,
-            answer: body ? JSON.parse(body).answer : undefined,
+            answer: body && isTheApps ? JSON.parse(body).answer : undefined,
             cacheStatus: response.headers["x-cache-status"],
           });
         });
@@ -470,5 +478,104 @@ test(
       (await read(nginx.port, CUSTOM_DOMAIN, address)).cacheStatus,
       "MISS",
     );
+  },
+);
+
+/*
+ * The app fails, or stops, while nginx keeps a page's answer (#12394): its
+ * locations serve the kept answer stale on an error, a timeout and a 5xx
+ * (proxy_cache_use_stale), for as long as nginx keeps it - while visitors
+ * read it, and up to five minutes after the last one (inactive=5m) - rather
+ * than pass the failure on. Here past the answer's stale-while-revalidate,
+ * where only the failure lets nginx serve it.
+ */
+const PAST_STALE_WHILE_REVALIDATE_MS =
+  (PUBLIC_SECONDS.sMaxAge + PUBLIC_SECONDS.staleWhileRevalidate) * 1000 + 1000;
+
+test(
+  "the app fails (a 503 while it restarts or drowns): visitors are served the kept summary, not the failure",
+  { skip: nginxSkipReason, timeout: 30000 },
+  async () => {
+    const address = "/status-page-api/summary/app-failing";
+
+    const first = await read(nginx.port, CUSTOM_DOMAIN, address);
+
+    assert.equal(first.cacheStatus, "MISS");
+    assert.equal(
+      (await read(nginx.port, CUSTOM_DOMAIN, address)).cacheStatus,
+      "HIT",
+    );
+
+    app.answers.set(appPathOf(address), {
+      status: 503,
+      body: "the app is failing",
+      cacheControl: NO_STORE,
+    });
+    await wait(PAST_STALE_WHILE_REVALIDATE_MS);
+
+    for (let visit = 0; visit < 3; visit++) {
+      const visitor = await read(nginx.port, CUSTOM_DOMAIN, address);
+
+      assert.deepEqual(
+        {
+          status: visitor.status,
+          cacheStatus: visitor.cacheStatus,
+          answer: visitor.answer,
+        },
+        { status: 200, cacheStatus: "STALE", answer: first.answer },
+      );
+    }
+
+    // nginx asked the app each time, and served the kept answer when it failed.
+    assert.equal(app.reached(appPathOf(address)), 4);
+  },
+);
+
+test(
+  "the app is stopped: visitors are served the kept summary while it is down; a page nginx never kept is the 502 it was",
+  { skip: nginxSkipReason, timeout: 30000 },
+  async () => {
+    // An app and an nginx of this test's own, as it stops the app.
+    const ownApp = await startApp();
+    const ownNginx = await startNginx(ownApp);
+
+    try {
+      const address = "/status-page-api/summary/app-stopped";
+
+      const first = await read(ownNginx.port, CUSTOM_DOMAIN, address);
+
+      assert.equal(first.cacheStatus, "MISS");
+      assert.equal(
+        (await read(ownNginx.port, CUSTOM_DOMAIN, address)).cacheStatus,
+        "HIT",
+      );
+
+      await ownApp.close();
+      await wait(PAST_STALE_WHILE_REVALIDATE_MS);
+
+      for (let visit = 0; visit < 3; visit++) {
+        const visitor = await read(ownNginx.port, CUSTOM_DOMAIN, address);
+
+        assert.deepEqual(
+          {
+            status: visitor.status,
+            cacheStatus: visitor.cacheStatus,
+            answer: visitor.answer,
+          },
+          { status: 200, cacheStatus: "STALE", answer: first.answer },
+        );
+      }
+
+      const neverKept = await read(
+        ownNginx.port,
+        CUSTOM_DOMAIN,
+        "/status-page-api/summary/never-kept",
+      );
+
+      assert.equal(neverKept.status, 502);
+    } finally {
+      await ownNginx.stop();
+      await ownApp.close();
+    }
   },
 );

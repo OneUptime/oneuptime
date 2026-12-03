@@ -24,7 +24,9 @@ import { describe, expect, test } from "@jest/globals";
  *   - no permission creates, reads, updates or deletes a row, on the table
  *     or on any column;
  *   - a recording belongs to its run and its project, and goes with either;
- *   - what it holds is required: the run, the project, the recording.
+ *   - what it holds is required: the run and the project, and the
+ *     recording, kept compressed (#12381) - or as jsonb, by the rows
+ *     written before - so neither column of it is required on its own.
  */
 
 type ModelType = { new (): BaseModel };
@@ -131,8 +133,8 @@ describe("AIRunRecording", () => {
     }
   });
 
-  test("holds the run, the project and the recording, each required", () => {
-    for (const column of ["projectId", "aiRunId", "recording"]) {
+  test("holds the run and the project, each required", () => {
+    for (const column of ["projectId", "aiRunId"]) {
       expect({
         column,
         required: model.getTableColumnMetadata(column).required,
@@ -143,15 +145,37 @@ describe("AIRunRecording", () => {
       }).toEqual({ column, nullable: false });
     }
 
-    expect(model.getTableColumnMetadata("recording").type).toBe(
-      TableColumnType.JSON,
-    );
     expect(model.getTableColumnMetadata("projectId").type).toBe(
       TableColumnType.ObjectID,
     );
     expect(model.getTableColumnMetadata("aiRunId").type).toBe(
       TableColumnType.ObjectID,
     );
+  });
+
+  test("holds the recording compressed, as bytes, or as jsonb on the rows written before: each column may be empty", () => {
+    expect({
+      required: model.getTableColumnMetadata("compressedRecording").required,
+      type: model.getTableColumnMetadata("compressedRecording").type,
+      stored: storedColumn("compressedRecording").options.type,
+      nullable: storedColumn("compressedRecording").options.nullable,
+    }).toEqual({
+      required: false,
+      type: TableColumnType.File,
+      stored: "bytea",
+      nullable: true,
+    });
+    expect({
+      required: model.getTableColumnMetadata("recording").required,
+      type: model.getTableColumnMetadata("recording").type,
+      stored: storedColumn("recording").options.type,
+      nullable: storedColumn("recording").options.nullable,
+    }).toEqual({
+      required: false,
+      type: TableColumnType.JSON,
+      stored: "jsonb",
+      nullable: true,
+    });
   });
 
   test("belongs to its run and its project, and is deleted with either", () => {

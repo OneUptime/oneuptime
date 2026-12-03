@@ -387,6 +387,8 @@ export default class AIConfidenceSignal {
           alertId: data.alertId,
           // The verdict drives control flow; no prompt previews in LlmLog.
           storeContentPreviews: false,
+          // One word out: the provider's fast model, when it has one (#12383).
+          useFastModel: true,
           temperature: 0,
           maxTokens: CONFIDENCE_CLASSIFICATION_MAX_TOKENS,
           requestTimeoutInMs: CONFIDENCE_CLASSIFICATION_TIMEOUT_MS,

@@ -1,4 +1,5 @@
-import Redis, { ClientType } from "Common/Server/Infrastructure/Redis";
+import { ClientType } from "Common/Server/Infrastructure/Redis";
+import JobDataRedis from "Common/Server/Infrastructure/JobDataRedis";
 import logger from "Common/Server/Utils/Logger";
 import OneUptimeDate from "Common/Types/Date";
 import { ProbeIngestJobData } from "../Services/Queue/TelemetryQueueService";
@@ -30,6 +31,10 @@ import { ProbeIngestJobData } from "../Services/Queue/TelemetryQueueService";
  * one leaves it for the next job. One that fails stays at the head of its
  * sender's list for the job's retry, counted, so a trap that can never be
  * processed is given up on instead of holding up its sender for good.
+ *
+ * The list lives with its sender's job: on the queue Valkey when that is
+ * separate (JobDataRedis). The queue hand-over (QueueHandover) moves what
+ * was kept on the cache Valkey before the split.
  */
 
 export interface PendingSnmpTrap {
@@ -83,6 +88,9 @@ const REPLACE_HEAD_IF_SCRIPT: string =
 
 export default class SnmpTrapPendingStore {
   public static readonly TTL_SECONDS: number = TTL_SECONDS;
+
+  // What the queue hand-over (QueueHandover) moves to the queue Valkey.
+  public static readonly KEY_PREFIXES: ReadonlyArray<string> = [KEY_PREFIX];
 
   public static getKey(probeId: string, sourceIpAddress: string): string {
     return `${KEY_PREFIX}${probeId}:${sourceIpAddress}`;
@@ -224,9 +232,9 @@ export default class SnmpTrapPendingStore {
   }
 
   private static getConnectedClient(): ClientType {
-    const client: ClientType | null = Redis.getClient();
+    const client: ClientType | null = JobDataRedis.getClient();
 
-    if (!client || !Redis.isConnected()) {
+    if (!client || !JobDataRedis.isConnected()) {
       throw new Error(
         "Redis is not connected, so waiting SNMP traps cannot be stored or read.",
       );

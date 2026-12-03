@@ -1633,6 +1633,87 @@ integration(
           ),
         ).toEqual(["172.16.0.0/12 (ipv4-addr, 75) in 1 event"]);
       });
+
+      /*
+       * The enricher's lookup of a batch's addresses keeps the project's
+       * lengths under the generation a write of a range starts (#12504):
+       * read once, remembered batch after batch, and read again for the
+       * batch after a range is written.
+       */
+      test("a batch's address inside a range of a length the project never had is found from the batch after the range is written, the project's lengths read once each write", async () => {
+        // A project and a feed of their own: the fixture's stay as they are.
+        const rangeProjectId: ObjectID = ObjectID.generate();
+        const rangeFeedId: ObjectID = ObjectID.generate();
+
+        const lookUp: () => Promise<
+          CheckReading<Array<ActiveIndicator>>
+        > = async (): Promise<CheckReading<Array<ActiveIndicator>>> => {
+          return await readingOf(client, () => {
+            return ThreatIntelIndicatorService.findActiveIndicatorsByValues({
+              projectId: rangeProjectId,
+              values: ["172.20.1.1"],
+              now: OneUptimeDate.getCurrentDate(),
+            });
+          });
+        };
+
+        const lengthsReads: (reading: CheckReading<unknown>) => number = (
+          reading: CheckReading<unknown>,
+        ): number => {
+          return reading.statements.filter((statement: string): boolean => {
+            return statement.includes(
+              "SELECT DISTINCT indicatorType AS rangeType",
+            );
+          }).length;
+        };
+
+        const found: (
+          reading: CheckReading<Array<ActiveIndicator>>,
+        ) => Array<string> = (
+          reading: CheckReading<Array<ActiveIndicator>>,
+        ): Array<string> => {
+          return reading.result.map((indicator: ActiveIndicator): string => {
+            return `${String(indicator.matchedValue ?? indicator.indicatorValue)} in ${indicator.indicatorValue}`;
+          });
+        };
+
+        await ThreatIntelIndicatorService.insertJsonRows([
+          indicatorRow({
+            projectId: rangeProjectId,
+            feedId: rangeFeedId,
+            type: "ipv4-addr",
+            value: "203.0.113.0/24",
+            confidence: 80,
+          }),
+        ]);
+
+        // The project's lengths are /24 alone: read by the first batch, and remembered.
+        const first: CheckReading<Array<ActiveIndicator>> = await lookUp();
+        const second: CheckReading<Array<ActiveIndicator>> = await lookUp();
+
+        expect(found(first)).toEqual([]);
+        expect(found(second)).toEqual([]);
+        expect(lengthsReads(first)).toBe(1);
+        expect(lengthsReads(second)).toBe(0);
+
+        await ThreatIntelIndicatorService.insertJsonRows([
+          indicatorRow({
+            projectId: rangeProjectId,
+            feedId: rangeFeedId,
+            type: "ipv4-addr",
+            value: "172.16.0.0/12",
+            confidence: 75,
+          }),
+        ]);
+
+        const third: CheckReading<Array<ActiveIndicator>> = await lookUp();
+        const fourth: CheckReading<Array<ActiveIndicator>> = await lookUp();
+
+        expect(found(third)).toEqual(["172.20.1.1 in 172.16.0.0/12"]);
+        expect(found(fourth)).toEqual(["172.20.1.1 in 172.16.0.0/12"]);
+        expect(lengthsReads(third)).toBe(1);
+        expect(lengthsReads(fourth)).toBe(0);
+      });
     });
   },
 );

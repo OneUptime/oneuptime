@@ -28,9 +28,12 @@ import SnmpMonitor from "../../../Utils/Monitors/MonitorTypes/SnmpMonitor";
 import {
   DevicePollConfig,
   fetchAndPollDevices,
+  getInventoryCacheKey,
   pollDevice,
   pollDevices,
 } from "../../../Jobs/NetworkDevice/FetchList";
+import MonitorStepSnmpMonitor from "Common/Types/Monitor/MonitorStepSnmpMonitor";
+import SnmpVersion from "Common/Types/Monitor/SnmpMonitor/SnmpVersion";
 import { PROBE_NETWORK_DEVICE_POLL_CONCURRENCY } from "../../../Config";
 import { PROBE_CAPABILITIES } from "../../../Utils/ProbeAPIRequest";
 import NetworkDeviceResponseBatcher from "../../../Utils/NetworkDevice/NetworkDeviceResponseBatcher";
@@ -806,6 +809,44 @@ describe("pollDevice — a successful poll's report", () => {
   });
 
   /*
+   * What the device is and what it is cabled to is kept on the probe
+   * between its polls (#12307), under the device at its address, port and
+   * SNMPv3 context: a device moved to another agent is read in full again.
+   */
+  test("every device's walk keeps its inventory under the device, its address and port", async () => {
+    await pollDevice(makeDevice({}));
+
+    expect(
+      (querySpy.mock.calls[0]![1] as JSONObject)["inventoryCacheKey"],
+    ).toBe("device-1@10.0.0.5:161");
+  });
+
+  test("the inventory's key names the SNMPv3 context polled in, and port 161 when none is set", () => {
+    expect(
+      getInventoryCacheKey("device-1", {
+        snmpVersion: SnmpVersion.V3,
+        hostname: "10.0.0.5",
+        port: 1161,
+        oids: [],
+        timeout: 5000,
+        snmpV3Auth: { contextName: " vlan-20 " },
+      } as unknown as MonitorStepSnmpMonitor),
+    ).toBe("device-1@10.0.0.5:1161/vlan-20");
+
+    expect(
+      getInventoryCacheKey("device-1", {
+        snmpVersion: SnmpVersion.V2c,
+        hostname: "core-1.example.com",
+        port: 0,
+        oids: [],
+        timeout: 5000,
+        // SNMPv1 and v2c have no context, whatever is stored.
+        snmpV3Auth: { contextName: "vlan-20" },
+      } as unknown as MonitorStepSnmpMonitor),
+    ).toBe("device-1@core-1.example.com:161");
+  });
+
+  /*
    * A device's poll is where its SNMP engine ID is kept, whatever version it
    * is polled with (#11405): every walk of a device asks for it.
    */
@@ -912,6 +953,34 @@ describe("pollDevice — failures are reported, never swallowed", () => {
     await expect(pollDevice(makeDevice())).resolves.toBeUndefined();
 
     expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining("device-1"));
+  });
+
+  /*
+   * What a poll read of the device's inventory travels in its report: one
+   * that never reached OneUptime takes it with it, so the next poll reads
+   * the inventory again rather than trusting what the probe kept (#12307).
+   */
+  test("a poll whose report never reached OneUptime lets go of the device's kept inventory", async () => {
+    jest.spyOn(logger, "error").mockImplementation(() => {
+      // Keep test output clean.
+    });
+    // eslint-disable-next-line @typescript-eslint/typedef
+    const forgetSpy = jest.spyOn(SnmpMonitor.inventoryCache, "forget");
+    fetchSpy.mockRejectedValue(new Error("ingest unreachable") as never);
+
+    await pollDevice(makeDevice());
+
+    expect(forgetSpy).toHaveBeenCalledWith("device-1@10.0.0.5:161");
+  });
+
+  test("a report that reached OneUptime keeps it", async () => {
+    // eslint-disable-next-line @typescript-eslint/typedef
+    const forgetSpy = jest.spyOn(SnmpMonitor.inventoryCache, "forget");
+
+    await pollDevice(makeDevice());
+
+    expect(ingestCalls()).toHaveLength(1);
+    expect(forgetSpy).not.toHaveBeenCalled();
   });
 });
 

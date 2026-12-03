@@ -73,6 +73,9 @@ export const STEP_NOTIFICATION_CHANNEL_COLUMNS: ReadonlyArray<string> = [
 ];
 
 export class Service extends DatabaseService<Model> {
+  // countBy rewrites the query as onBeforeFind does: list and count run at once.
+  public override supportsParallelListCount: boolean = true;
+
   public constructor() {
     super(Model);
   }

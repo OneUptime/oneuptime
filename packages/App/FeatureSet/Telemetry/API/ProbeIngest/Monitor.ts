@@ -397,6 +397,9 @@ router.post(
       /*
        * Strip monitorCriteria (which probes never evaluate) while preserving
        * compact precomputed `useHeadRequest` / `checkDnssec` flags (#11745).
+       * The claim hands most monitors' steps out stripped already - kept so
+       * on the monitor (#12302) - and those pass through unchanged; this
+       * strips the steps it hands out whole.
        */
       for (const monitor of monitorsWithSecretPopulated) {
         ClaimedMonitor.stripCriteriaForProbe(monitor);

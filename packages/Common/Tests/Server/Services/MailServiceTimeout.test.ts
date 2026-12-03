@@ -1,6 +1,7 @@
 import MailService, {
   DEFAULT_MAIL_SERVICE_HTTP_TIMEOUT_MS,
 } from "../../../Server/Services/MailService";
+import { getNotificationServiceRetryOptions } from "../../../Server/Utils/Notification/NotificationServiceRetry";
 import EmptyResponseData from "../../../Types/API/EmptyResponse";
 import HTTPResponse from "../../../Types/API/HTTPResponse";
 import Email from "../../../Types/Email";
@@ -15,7 +16,8 @@ import { afterEach, describe, expect, test } from "@jest/globals";
  * request is bounded by DEFAULT_MAIL_SERVICE_HTTP_TIMEOUT_MS by default so a
  * hung mail service never wedges a worker; a caller that needs a different
  * bound (such as ProjectService.sendEmailToOwnersAndWait) overrides it with
- * timeoutInMs.
+ * timeoutInMs. Either way it is sent again only when nothing can have been
+ * sent (NotificationServiceRetry).
  */
 describe("MailService.sendMail's timeout", () => {
   const mail: Record<string, unknown> = {
@@ -61,6 +63,7 @@ describe("MailService.sendMail's timeout", () => {
      * its own server (#5021), timeout or not.
      */
     expect(request.options).toEqual({
+      ...getNotificationServiceRetryOptions(),
       timeout: 1234,
       sameServerRedirectsOnly: true,
     });
@@ -88,6 +91,7 @@ describe("MailService.sendMail's timeout", () => {
     };
 
     expect(request.options).toEqual({
+      ...getNotificationServiceRetryOptions(),
       timeout: DEFAULT_MAIL_SERVICE_HTTP_TIMEOUT_MS,
       sameServerRedirectsOnly: true,
     });

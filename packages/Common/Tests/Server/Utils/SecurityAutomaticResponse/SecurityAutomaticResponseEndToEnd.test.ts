@@ -560,7 +560,16 @@ describe("a scanner, from its requests to the case's line", () => {
       runNext(REAL_TIME_DETECTION_JOB).data,
     )!;
 
-    expect(ruleJob.ruleId).toBe(RULE_ID.toString());
+    expect(ruleJob.rules).toEqual([
+      {
+        ruleId: RULE_ID.toString(),
+        events: PROBES.map((_probe: string, index: number): number => {
+          return index;
+        }),
+        // A rule that counts: its job, of it alone, waits for the window from the start.
+        countsInWindows: true,
+      },
+    ]);
     expect(ruleJob.events).toHaveLength(PROBES.length);
 
     await RealTimeDetectionJob.evaluate(ruleJob);

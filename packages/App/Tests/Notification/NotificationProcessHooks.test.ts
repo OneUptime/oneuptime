@@ -1,0 +1,171 @@
+import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
+import NotificationProcessHooks from "../../FeatureSet/Notification/ProcessHooks";
+import MailService from "../../FeatureSet/Notification/Services/MailService";
+import { CarriedLogo } from "Common/Server/Utils/Mail/EmailCarriedLogos";
+import StatusPageCarriedLogo from "Common/Server/Utils/StatusPage/StatusPageCarriedLogo";
+import HelpAndSupportServerSettings from "Common/Server/Utils/HelpAndSupport/HelpAndSupportServerSettings";
+import ServerSendingStatus from "Common/Server/Utils/ServerSending/ServerSendingStatus";
+import ServerSendingOutcomes, {
+  ServerSendingOutcome,
+} from "Common/Server/Utils/ServerSending/ServerSendingOutcomes";
+import ServerEmailLogRecorder from "Common/Server/Utils/ServerSending/ServerEmailLogRecorder";
+import ServerEmailLogWriter from "Common/Server/Utils/ServerSending/ServerEmailLogWriter";
+import { ServerSendingChannel } from "Common/Types/ServerSending/ServerSendingStatus";
+
+/*
+ * WHAT THE NOTIFICATION SERVICE INSTALLS IN ITS PROCESS BESIDES ITS ROUTES
+ * (Notification/ProcessHooks, #12135).
+ *
+ * Its feature set's init starts them, and so does a worker, which runs the
+ * background jobs without that feature set (APP_ROLE=worker): its jobs send
+ * push notifications in its own process (PushNotificationService), and how
+ * they went reaches ServerSendingStatus - which the Admin Dashboard and the
+ * sign-in pages read - only through the recorder a hook registers. Without
+ * the hooks, a worker's pushes would be sent and never written down.
+ */
+
+// MailService's readers, which it keeps to itself.
+type MailServiceReaders = {
+  statusPageLogoReader:
+    | ((address: string) => Promise<CarriedLogo | null>)
+    | null;
+  serverSupportEmailReader: (() => Promise<string | null>) | null;
+};
+
+function mailServiceReaders(): MailServiceReaders {
+  return MailService as unknown as MailServiceReaders;
+}
+
+function forgetEveryHook(): void {
+  MailService.carryStatusPageLogosWith(null);
+  MailService.nameServerSupportAddressWith(null);
+  ServerSendingOutcomes.register(null);
+  ServerEmailLogRecorder.register(null);
+}
+
+beforeEach(() => {
+  forgetEveryHook();
+});
+
+afterEach(() => {
+  forgetEveryHook();
+  jest.restoreAllMocks();
+});
+
+describe("NotificationProcessHooks.start", () => {
+  test("before it, a process records nothing of how its sends went", () => {
+    expect(ServerSendingOutcomes.isRegistered()).toBe(false);
+    expect(ServerEmailLogRecorder.isRegistered()).toBe(false);
+    expect(mailServiceReaders().statusPageLogoReader).toBeNull();
+    expect(mailServiceReaders().serverSupportEmailReader).toBeNull();
+  });
+
+  test("a push sent in the process, as a worker's job sends it, reaches ServerSendingStatus", async () => {
+    const recordOutcome: jest.SpiedFunction<
+      typeof ServerSendingStatus.recordOutcome
+    > = jest
+      .spyOn(ServerSendingStatus, "recordOutcome")
+      .mockResolvedValue(undefined);
+
+    NotificationProcessHooks.start();
+
+    expect(ServerSendingOutcomes.isRegistered()).toBe(true);
+
+    // What PushNotificationService says after a push went out, and after one failed.
+    await ServerSendingOutcomes.recordSucceeded(ServerSendingChannel.Push);
+    await ServerSendingOutcomes.recordFailed(
+      ServerSendingChannel.Push,
+      "The push relay cannot be reached.",
+    );
+
+    expect(
+      recordOutcome.mock.calls.map(
+        (call: [ServerSendingOutcome]): ServerSendingOutcome => {
+          return call[0];
+        },
+      ),
+    ).toEqual([
+      { channel: ServerSendingChannel.Push, succeeded: true },
+      {
+        channel: ServerSendingChannel.Push,
+        succeeded: false,
+        reason: "The push relay cannot be reached.",
+      },
+    ]);
+  });
+
+  test("an outcome it cannot write down never fails the send", async () => {
+    jest
+      .spyOn(ServerSendingStatus, "recordOutcome")
+      .mockRejectedValue(new Error("Postgres is away"));
+
+    NotificationProcessHooks.start();
+
+    await expect(
+      ServerSendingOutcomes.recordSucceeded(ServerSendingChannel.Push),
+    ).resolves.toBeUndefined();
+  });
+
+  test("the server's own email log keeps its emails' rows", () => {
+    const write: jest.SpiedFunction<typeof ServerEmailLogWriter.write> = jest
+      .spyOn(ServerEmailLogWriter, "write")
+      .mockResolvedValue(undefined);
+
+    NotificationProcessHooks.start();
+
+    expect(ServerEmailLogRecorder.isRegistered()).toBe(true);
+    expect(
+      (ServerEmailLogRecorder as unknown as { writer: unknown }).writer,
+    ).toBe(write);
+  });
+
+  test("MailService reads a status page's logo from the database, by its address", async () => {
+    const logo: CarriedLogo = {} as CarriedLogo;
+    const readAddress: jest.SpiedFunction<
+      typeof StatusPageCarriedLogo.readAddress
+    > = jest
+      .spyOn(StatusPageCarriedLogo, "readAddress")
+      .mockResolvedValue(logo);
+
+    NotificationProcessHooks.start();
+
+    const reader: MailServiceReaders["statusPageLogoReader"] =
+      mailServiceReaders().statusPageLogoReader;
+
+    expect(reader).not.toBeNull();
+    await expect(reader!("https://status.example.com/logo")).resolves.toBe(
+      logo,
+    );
+    expect(readAddress).toHaveBeenCalledWith("https://status.example.com/logo");
+  });
+
+  test("MailService names the server's own support address", async () => {
+    jest
+      .spyOn(HelpAndSupportServerSettings, "getOwnSupportEmail")
+      .mockResolvedValue("help@example.com");
+
+    NotificationProcessHooks.start();
+
+    const reader: MailServiceReaders["serverSupportEmailReader"] =
+      mailServiceReaders().serverSupportEmailReader;
+
+    expect(reader).not.toBeNull();
+    await expect(reader!()).resolves.toBe("help@example.com");
+  });
+
+  test("started twice, as a process with both the feature set and the worker could, it changes nothing", async () => {
+    const recordOutcome: jest.SpiedFunction<
+      typeof ServerSendingStatus.recordOutcome
+    > = jest
+      .spyOn(ServerSendingStatus, "recordOutcome")
+      .mockResolvedValue(undefined);
+
+    NotificationProcessHooks.start();
+    NotificationProcessHooks.start();
+
+    await ServerSendingOutcomes.recordSucceeded(ServerSendingChannel.Push);
+
+    // One recorder, so one row for one push.
+    expect(recordOutcome).toHaveBeenCalledTimes(1);
+  });
+});

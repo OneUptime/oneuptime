@@ -60,6 +60,7 @@ import EpisodeMembersAdd, {
 import EpisodeMembersBatch, {
   EpisodeMemberFeedMention,
 } from "../Utils/Episode/EpisodeMembersBatch";
+import FeedPostLater from "../Utils/Feed/FeedPostLater";
 import EpisodeSingleMembership, {
   INCIDENT_IN_ANOTHER_EPISODE_REASON,
   INCIDENT_SINGLE_MEMBERSHIP,
@@ -195,6 +196,9 @@ const isSameId: IsSameIdFunction = (
 };
 
 export class Service extends ProjectReferencesService<Model> {
+  // countBy rewrites the query as onBeforeFind does: list and count run at once.
+  public override supportsParallelListCount: boolean = true;
+
   public constructor() {
     super(Model);
     if (IsBillingEnabled) {
@@ -1521,6 +1525,8 @@ export class Service extends ProjectReferencesService<Model> {
     incidentEpisodeId: ObjectID;
     incidentIds: Array<ObjectID>;
     matchedRuleId: ObjectID;
+    // The feed entry's post sent by the caller, later (FeedPostLater).
+    postWorkspaceNotificationLater?: FeedPostLater | undefined;
   }): Promise<Array<ObjectID>> {
     const addedIncidentIds: Array<ObjectID> = [];
 
@@ -1578,6 +1584,7 @@ export class Service extends ProjectReferencesService<Model> {
       addedByUserId: undefined,
       raiseSeverity: true,
       writeFeedItem: true,
+      postWorkspaceNotificationLater: data.postWorkspaceNotificationLater,
     });
 
     return addedIncidentIds;
@@ -1596,6 +1603,8 @@ export class Service extends ProjectReferencesService<Model> {
     incidentEpisodeId: ObjectID;
     incidentIds: Array<ObjectID>;
     addedByUserId: ObjectID | undefined;
+    // Its post sent by the caller, later (FeedPostLater).
+    postWorkspaceNotificationLater?: FeedPostLater | undefined;
   }): Promise<void> {
     if (data.incidentIds.length === 0) {
       return;
@@ -1662,6 +1671,7 @@ export class Service extends ProjectReferencesService<Model> {
           sendWorkspaceNotification: true,
           leadWithAuthor: true,
         },
+        postWorkspaceNotificationLater: data.postWorkspaceNotificationLater,
       });
     } catch (error) {
       logger.error(
@@ -1901,13 +1911,16 @@ export class Service extends ProjectReferencesService<Model> {
    * episode's feed then says so). Nothing when none was added. Never
    * throws: each step is logged if it fails.
    */
-  private async updateEpisodeAfterAddingTogether(data: {
+  @CaptureSpan()
+  public async updateEpisodeAfterAddingTogether(data: {
     projectId: ObjectID;
     incidentEpisodeId: ObjectID;
     addedIncidentIds: Array<ObjectID>;
     addedByUserId: ObjectID | undefined;
     raiseSeverity: boolean;
     writeFeedItem: boolean;
+    // The feed entry's post sent by the caller, later (FeedPostLater).
+    postWorkspaceNotificationLater?: FeedPostLater | undefined;
   }): Promise<void> {
     if (data.addedIncidentIds.length === 0) {
       return;
@@ -1940,6 +1953,7 @@ export class Service extends ProjectReferencesService<Model> {
         incidentEpisodeId: data.incidentEpisodeId,
         incidentIds: data.addedIncidentIds,
         addedByUserId: data.addedByUserId,
+        postWorkspaceNotificationLater: data.postWorkspaceNotificationLater,
       });
     }
 

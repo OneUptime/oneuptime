@@ -417,27 +417,29 @@ export default class CodeRepositoryMintedTokens {
     const now: Date = data?.now || new Date();
 
     try {
-      const rows: Array<CodeRepositoryMintedToken> =
+      /*
+       * The tokens it may ask the host about now, oldest first: never asked,
+       * or not in the last few minutes (#12157). The second was judged after
+       * the read, so tokens the host had just failed to revoke took the
+       * sweep's hundred and kept the ones after them from being read.
+       */
+      const due: Array<CodeRepositoryMintedToken> =
         await CodeRepositoryMintedTokenService.findBy({
-          query: { revokedAt: QueryHelper.isNull() },
+          query: {
+            revokedAt: QueryHelper.isNull(),
+            revocationAttemptedAt: QueryHelper.lessThanEqualToOrNull(
+              new Date(
+                now.getTime() -
+                  MINTED_TOKEN_REVOCATION_RETRY_IN_MINUTES * 60 * 1000,
+              ),
+            ),
+          },
           select: MINTED_TOKEN_SELECT,
           limit: MAX_TOKENS_PER_SWEEP,
           skip: 0,
           sort: { createdAt: SortOrder.Ascending },
           props: { isRoot: true },
         });
-
-      const retryBefore: number =
-        now.getTime() - MINTED_TOKEN_REVOCATION_RETRY_IN_MINUTES * 60 * 1000;
-
-      const due: Array<CodeRepositoryMintedToken> = rows.filter(
-        (row: CodeRepositoryMintedToken): boolean => {
-          return (
-            !row.revocationAttemptedAt ||
-            new Date(row.revocationAttemptedAt).getTime() <= retryBefore
-          );
-        },
-      );
 
       if (due.length === 0) {
         return 0;

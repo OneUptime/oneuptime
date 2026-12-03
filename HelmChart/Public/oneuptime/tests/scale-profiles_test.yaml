@@ -62,6 +62,16 @@ tests:
         equal:
           path: spec.replicas
           value: 1
+      # The queues' consumers alone (#12135).
+      - template: templates/worker.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: APP_ROLE
+            value: worker
       # No Deployment, Service or anything else of the tier.
       - template: templates/telemetry-writer.yaml
         hasDocuments:
@@ -124,6 +134,17 @@ tests:
         equal:
           path: metadata.name
           value: ou-telemetry-writer
+      # The Telemetry feature set alone, which mounts the insert endpoint
+      # (#12135).
+      - template: templates/telemetry-writer.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: APP_ROLE
+            value: telemetry-writer
       - template: templates/worker.yaml
         documentSelector:
           path: kind

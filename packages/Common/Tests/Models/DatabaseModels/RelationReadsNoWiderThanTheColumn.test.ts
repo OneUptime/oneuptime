@@ -1242,7 +1242,12 @@ describe("a Security record's details are no relation's label (#10310)", () => {
       labels: ["isEnabled", "name", "provider"],
       heldCount: 8,
     },
-    { model: new DataSecurityScan(), labels: ["kind"], heldCount: 13 },
+    {
+      model: new DataSecurityScan(),
+      labels: ["kind"],
+      // With the requests a configuration read sent the cloud (#12357).
+      heldCount: 14,
+    },
     {
       model: new SecurityCase(),
       labels: ["caseNumber", "caseNumberWithPrefix"],
@@ -1321,7 +1326,7 @@ describe("a Security record's details are no relation's label (#10310)", () => {
   test("as 17.1.0 shipped them, the guard names each detail through each relation that read it wider, and who read it", () => {
     const held: Array<TableColumnMetadata> = RECORDS.flatMap(heldOf);
 
-    expect(held).toHaveLength(74);
+    expect(held).toHaveLength(75);
 
     // The column metadata is the models' own: planted off, and put back.
     for (const metadata of held) {
@@ -1364,7 +1369,7 @@ describe("a Security record's details are no relation's label (#10310)", () => {
        * through four (a store's, a scan's, a cloud resource's and a cloud
        * WAF's, #10344).
        */
-      expect(unrecorded).toHaveLength(19 + 8 + 13 + 21 * 3 + 7 * 4 + 6);
+      expect(unrecorded).toHaveLength(19 + 8 + 14 + 21 * 3 + 7 * 4 + 6);
     } finally {
       for (const metadata of held) {
         metadata.relationReaders = RelationReaders.ColumnReaders;

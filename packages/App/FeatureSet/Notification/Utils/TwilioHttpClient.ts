@@ -52,6 +52,19 @@ const TWILIO_OWN_PROXY_VARIABLE: string = "HTTP_PROXY";
 // The default port of an https URL, which its http twin names (getProxyFor).
 const HTTPS_DEFAULT_PORT: string = "443";
 
+/*
+ * Twilio answers 429 when an account sends more requests at once than it
+ * may: the request is turned away before anything is sent, so Twilio's
+ * client sends it again (autoRetry) - at most this many times, each after a
+ * wait that doubles from 200 ms with full jitter, up to
+ * TWILIO_MAX_RETRY_DELAY_IN_MS: 6 seconds of waiting at most, well inside
+ * the 30 seconds a worker waits for the Notification service to answer.
+ * Twilio's client retries nothing else - no other answer, no request that
+ * failed - so no SMS or call can go out twice.
+ */
+export const TWILIO_MAX_RETRIES_ON_TOO_MANY_REQUESTS: number = 5;
+export const TWILIO_MAX_RETRY_DELAY_IN_MS: number = 3 * 1000;
+
 export default class TwilioHttpClient {
   // Whether the HTTP_PROXY fallback was logged: once a process.
   private static fallbackLogged: boolean = false;
@@ -129,9 +142,11 @@ export default class TwilioHttpClient {
   /*
    * The http client a Twilio client is handed:
    * Twilio(accountSid, authToken, { httpClient: TwilioHttpClient.create() }).
-   * Its requests are Twilio's own - the same authentication, form encoding,
-   * timeout and retries - each on the route decided for its URL, sharing
-   * pooled keep-alive agents across requests.
+   * Its requests are Twilio's own - the same authentication, form encoding
+   * and timeout - each on the route decided for its URL, sharing pooled
+   * keep-alive agents across requests, and sent again when Twilio answers
+   * 429 (TWILIO_MAX_RETRIES_ON_TOO_MANY_REQUESTS); a request sent again goes
+   * through the same route.
    */
   public static create(): RequestClient {
     const caBundlePath: string | undefined = process.env["TWILIO_CA_BUNDLE"];
@@ -140,6 +155,9 @@ export default class TwilioHttpClient {
     // Pass cached CA into RequestClient so Twilio's constructor skips fs.readFileSync.
     const client: RequestClient = new RequestClient({
       keepAlive: true,
+      autoRetry: true,
+      maxRetries: TWILIO_MAX_RETRIES_ON_TOO_MANY_REQUESTS,
+      maxRetryDelay: TWILIO_MAX_RETRY_DELAY_IN_MS,
       ...(cachedCa !== undefined ? { ca: cachedCa } : {}),
     });
     const agentOptions: https.AgentOptions = {

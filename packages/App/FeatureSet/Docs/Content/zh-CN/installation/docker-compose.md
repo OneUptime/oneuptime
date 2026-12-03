@@ -546,6 +546,8 @@ MQTT_INGEST_ENABLED=false
 COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml npm start
 ```
 
+该覆盖配置把 `ingress` 限制在 512 MiB，并把其中的 nginx 限制为两个 worker，而不是每个核心一个，因此在核心更多的服务器上也不需要更多内存。如需其他数量，请在 `config.env` 中设置 `NGINX_WORKER_PROCESSES`，然后再次运行上面的命令：每个 worker 约占 7 MiB，在 18.3.0 版本上使用四个 worker 时，`ingress` 用了 359 MiB。
+
 ### 扩展覆盖配置与可选配置档（16+ GB 服务器）
 
 叠加 `docker-compose.scale.yml` 可提高 PostgreSQL、ClickHouse 和 Valkey 的内存上限，并可按需使用 Docker Compose 配置档隔离独立的 `worker`、`telemetry-writer` 和 `pgbouncer` 层：
@@ -561,6 +563,8 @@ sh ./Scripts/Install/WithConfig.sh docker compose \
 | `worker` | 专用 BullMQ 队列工作进程（`WORKER_REPLICAS`，默认为 `2`）。 | 设置 `DISABLE_QUEUE_WORKERS=true`，让 `app` 仅处理 API、界面与数据采集。 |
 | `telemetry-writer` | 固定规模的 ClickHouse 汇聚写入层（`TELEMETRY_WRITER_REPLICAS`，默认为 `2`）。 | 设置 `TELEMETRY_WRITER_URL=http://telemetry-writer:3002`。 |
 | `pgbouncer` | 监听内部端口 `6432` 的 PgBouncer 事务级连接池。 | 设置 `DATABASE_HOST=pgbouncer` 与 `DATABASE_PORT=6432`。 |
+
+`worker` 容器只启动队列工作进程（`APP_ROLE=worker`），`telemetry-writer` 容器只启动遥测端点（`APP_ROLE=telemetry-writer`）：两者都不提供 API、界面或文档，也不监听基于 gRPC 的 OTLP 或 MQTT。如需让其中之一同时启动 API、界面和文档，请在 `config.env` 中设置 `WORKER_APP_ROLE=all` 或 `TELEMETRY_WRITER_APP_ROLE=all`。
 
 你也可以通过 `POSTGRES_SHARED_BUFFERS`, `POSTGRES_EFFECTIVE_CACHE_SIZE`, `POSTGRES_MAX_CONNECTIONS`, `POSTGRES_WORK_MEM`, `POSTGRES_MAINTENANCE_WORK_MEM`, `POSTGRES_AUTOVACUUM_WORK_MEM`, `POSTGRES_AUTOVACUUM_MAX_WORKERS`, `CLICKHOUSE_MAX_CONCURRENT_QUERIES`, `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO`, `CLICKHOUSE_MARK_CACHE_SIZE`, `CLICKHOUSE_INDEX_MARK_CACHE_SIZE` 和 `VALKEY_MAX_MEMORY` 在 `config.env` 中直接微调数据存储限制。
 

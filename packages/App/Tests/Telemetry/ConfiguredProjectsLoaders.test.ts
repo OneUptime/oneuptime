@@ -76,6 +76,10 @@ import ConfiguredProjects, {
   CONFIGURED_PROJECTS_TTL_MS,
   ConfigModelType,
 } from "../../FeatureSet/Telemetry/Utils/ConfiguredProjects";
+import {
+  ScrubRulesUnreadableError,
+  isScrubRulesUnreadable,
+} from "../../FeatureSet/Telemetry/Utils/ScrubRulesUnreadable";
 import LlmModelPrice from "Common/Models/DatabaseModels/LlmModelPrice";
 import LogDropFilter from "Common/Models/DatabaseModels/LogDropFilter";
 import LogPipeline from "Common/Models/DatabaseModels/LogPipeline";
@@ -691,6 +695,37 @@ describe("a set that cannot be read", () => {
     expect(queriesOf(LogScrubRule)).toBe(2);
   });
 
+  test("says whether a project has some only once it was read: null before, then true or false (#12550)", async () => {
+    const listed: ObjectID = ObjectID.generate();
+    const unlisted: ObjectID = ObjectID.generate();
+    const scrubRules: ConfiguredProjects = new ConfiguredProjects({
+      modelType: LogScrubRule,
+      what: "log scrub rules",
+    });
+    jest.spyOn(logger, "warn").mockImplementation((): void => {});
+
+    setReadFails = true;
+    expect(await scrubRules.has(listed)).toBeNull();
+    expect(await scrubRules.mayHave(listed)).toBe(true);
+    expect(await scrubRules.mayHave(unlisted)).toBe(true);
+
+    setReadFails = false;
+    configure(LogScrubRule, listed);
+    now = T0 + CONFIGURED_PROJECTS_TTL_MS;
+
+    expect(await scrubRules.has(listed)).toBe(true);
+    expect(await scrubRules.has(listed.toString().toUpperCase())).toBe(true);
+    expect(await scrubRules.has(unlisted)).toBe(false);
+    expect(await scrubRules.mayHave(unlisted)).toBe(false);
+
+    // A read that fails after keeps what was read last.
+    setReadFails = true;
+    now += CONFIGURED_PROJECTS_TTL_MS + CONFIGURED_PROJECTS_MAX_STALE_MS + 1;
+
+    expect(await scrubRules.has(listed)).toBe(true);
+    expect(await scrubRules.has(unlisted)).toBe(false);
+  });
+
   test("with Postgres not connected, each project is read on its own and nothing is logged", async () => {
     (
       ConfiguredProjects.readProjectIds as unknown as {
@@ -816,6 +851,60 @@ describe("a project's configuration that cannot be read again (#12532)", () => {
     }
 
     expect(findByCalls.length).toBe(2 * LOADERS.length);
+  });
+
+  test("a project the set lists, never read on this server: its scrub rules' read that fails rejects as ScrubRulesUnreadableError, so its batch is not stored without them (#12550); every other kind's rejects as before", async () => {
+    const project: ObjectID = ObjectID.generate();
+    configureEveryKind(project);
+    rowsOf = (): Array<unknown> => {
+      throw new Error(POSTGRES_DOWN);
+    };
+
+    for (const loader of LOADERS) {
+      let thrown: unknown = null;
+
+      try {
+        await loader.load(project);
+      } catch (err) {
+        thrown = err;
+      }
+
+      const isScrubRules: boolean =
+        loader.kind === "log scrub rules" ||
+        loader.kind === "trace scrub rules";
+
+      expect([loader.kind, isScrubRulesUnreadable(thrown)]).toEqual([
+        loader.kind,
+        isScrubRules,
+      ]);
+      expect((thrown as Error).message).toContain(POSTGRES_DOWN);
+
+      if (isScrubRules) {
+        expect((thrown as ScrubRulesUnreadableError).what).toBe(loader.kind);
+        expect((thrown as ScrubRulesUnreadableError).projectId).toBe(
+          project.toString(),
+        );
+      }
+    }
+  });
+
+  test("the set never read either: a scrub rules' read that fails rejects with its own error - not known to have any, the batch goes without them", async () => {
+    const project: ObjectID = ObjectID.generate();
+    jest.spyOn(logger, "warn").mockImplementation((): void => {});
+    failPostgres();
+
+    for (const service of [LogScrubRuleService, TraceScrubRuleService]) {
+      let thrown: unknown = null;
+
+      try {
+        await service.loadScrubRules(project);
+      } catch (err) {
+        thrown = err;
+      }
+
+      expect(isScrubRulesUnreadable(thrown)).toBe(false);
+      expect((thrown as Error).message).toBe(POSTGRES_DOWN);
+    }
   });
 
   test("a project that has none of a kind any more lets what it read go: once it has some again, a read that fails rejects, never answering what it had", async () => {

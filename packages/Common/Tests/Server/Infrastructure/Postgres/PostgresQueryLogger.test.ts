@@ -71,6 +71,22 @@ describe("PostgresQueryLogger", () => {
     expect(printed).toEqual([]);
   });
 
+  /*
+   * With DATABASE_SLOW_QUERY_LOG_THRESHOLD_MS at 0 TypeORM never calls
+   * logQuerySlow, so ticks would serve nothing: none run (#12178).
+   */
+  test("does not watch the event loop when the slow-query log is off", () => {
+    const off: PostgresQueryLogger = new PostgresQueryLogger({
+      slowQueryThresholdMs: 0,
+    });
+
+    off.logQuery(SELECT_BY_ID, ["id"]);
+    off.logQuery(SELECT_BY_ID, ["id"]);
+
+    expect(EventLoopStalls.isStarted()).toBe(false);
+    expect(printed).toEqual([]);
+  });
+
   test("a statement Postgres was slow to answer, the loop free, is slow as before", () => {
     jest.spyOn(EventLoopStalls, "getBlockedStretchBefore").mockReturnValue(0);
 
@@ -152,6 +168,49 @@ describe("PostgresQueryLogger", () => {
     expect(time).toBeGreaterThan(100);
     expect(printedText()).toContain("query waited for the event loop");
     expect(printedText()).not.toContain("query is slow");
+  });
+
+  /*
+   * As the issue measured, at the default threshold, with the watch ticking
+   * ten times a second rather than a hundred (#12178).
+   */
+  test("timed as TypeORM times it, at the default threshold, a statement that waited 2 s on a really blocked loop reads so", async () => {
+    const queryLogger: PostgresQueryLogger = new PostgresQueryLogger({
+      slowQueryThresholdMs: 1_000,
+    });
+    queryLogger.logQuery(SELECT_BY_ID, ["id"]);
+
+    await new Promise<void>((resolve: () => void) => {
+      setTimeout(resolve, 50);
+    });
+
+    // Postgres answers in 5 ms; the loop is held for 2 s meanwhile.
+    const startedAt: number = Date.now();
+    const answer: Promise<void> = new Promise<void>((resolve: () => void) => {
+      setTimeout(resolve, 5);
+    });
+
+    const blockedFrom: number = Date.now();
+    while (Date.now() - blockedFrom < 2_000) {
+      // The evaluation holding the loop.
+    }
+
+    await answer;
+    const time: number = Date.now() - startedAt;
+
+    queryLogger.logQuerySlow(time, SELECT_BY_ID, ["id"]);
+
+    const text: string = printedText();
+    // Over the threshold: TypeORM logs it.
+    expect(time).toBeGreaterThan(1_000);
+    expect(text).toContain("query waited for the event loop");
+    expect(text).not.toContain("query is slow");
+
+    // All of it but a few ms the loop's.
+    const blockedFor: RegExp = /blocked for up to (\d+) ms/;
+    const blockedMs: number = Number(blockedFor.exec(text)?.[1]);
+    expect(blockedMs).toBeGreaterThanOrEqual(1_990);
+    expect(blockedMs).toBeLessThanOrEqual(time);
   });
 
   test("timed as TypeORM times it, a statement Postgres was slow to answer reads slow", async () => {

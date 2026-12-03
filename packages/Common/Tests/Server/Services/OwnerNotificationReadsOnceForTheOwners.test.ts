@@ -1,0 +1,1441 @@
+import CustomNotificationChannel from "../../../Models/DatabaseModels/CustomNotificationChannel";
+import DatabaseBaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
+import Project from "../../../Models/DatabaseModels/Project";
+import User from "../../../Models/DatabaseModels/User";
+import UserCall from "../../../Models/DatabaseModels/UserCall";
+import UserEmail from "../../../Models/DatabaseModels/UserEmail";
+import UserMattermost from "../../../Models/DatabaseModels/UserMattermost";
+import UserMicrosoftTeams from "../../../Models/DatabaseModels/UserMicrosoftTeams";
+import UserNotificationEmailRollupItem from "../../../Models/DatabaseModels/UserNotificationEmailRollupItem";
+import UserNotificationEmailRollupSetting from "../../../Models/DatabaseModels/UserNotificationEmailRollupSetting";
+import UserNotificationSetting from "../../../Models/DatabaseModels/UserNotificationSetting";
+import UserPush from "../../../Models/DatabaseModels/UserPush";
+import UserSMS from "../../../Models/DatabaseModels/UserSMS";
+import UserSlack from "../../../Models/DatabaseModels/UserSlack";
+import UserTelegram from "../../../Models/DatabaseModels/UserTelegram";
+import UserWebhook from "../../../Models/DatabaseModels/UserWebhook";
+import UserWhatsApp from "../../../Models/DatabaseModels/UserWhatsApp";
+import WorkspaceProjectAuthToken from "../../../Models/DatabaseModels/WorkspaceProjectAuthToken";
+import CallService from "../../../Server/Services/CallService";
+import CustomNotificationChannelDeliveryService from "../../../Server/Services/CustomNotificationChannelDeliveryService";
+import CustomNotificationChannelService from "../../../Server/Services/CustomNotificationChannelService";
+import DatabaseService from "../../../Server/Services/DatabaseService";
+import GlobalConfigService from "../../../Server/Services/GlobalConfigService";
+import MailService from "../../../Server/Services/MailService";
+import ProjectCallSMSConfigService from "../../../Server/Services/ProjectCallSMSConfigService";
+import ProjectService from "../../../Server/Services/ProjectService";
+import PushNotificationService from "../../../Server/Services/PushNotificationService";
+import SmsService from "../../../Server/Services/SmsService";
+import TelegramService from "../../../Server/Services/TelegramService";
+import UserCallService from "../../../Server/Services/UserCallService";
+import UserEmailService from "../../../Server/Services/UserEmailService";
+import UserMattermostService from "../../../Server/Services/UserMattermostService";
+import UserMicrosoftTeamsService from "../../../Server/Services/UserMicrosoftTeamsService";
+import UserNotificationEmailRollupItemService from "../../../Server/Services/UserNotificationEmailRollupItemService";
+import UserNotificationEmailRollupSettingService from "../../../Server/Services/UserNotificationEmailRollupSettingService";
+import UserNotificationSettingService from "../../../Server/Services/UserNotificationSettingService";
+import UserPushService from "../../../Server/Services/UserPushService";
+import UserService from "../../../Server/Services/UserService";
+import UserSlackService from "../../../Server/Services/UserSlackService";
+import UserSmsService from "../../../Server/Services/UserSmsService";
+import UserTelegramService from "../../../Server/Services/UserTelegramService";
+import UserWebhookService from "../../../Server/Services/UserWebhookService";
+import UserWhatsAppService from "../../../Server/Services/UserWhatsAppService";
+import WebhookService from "../../../Server/Services/WebhookService";
+import WhatsAppService from "../../../Server/Services/WhatsAppService";
+import WorkspaceNotificationLogService from "../../../Server/Services/WorkspaceNotificationLogService";
+import WorkspaceProjectAuthTokenService from "../../../Server/Services/WorkspaceProjectAuthTokenService";
+import WorkspaceUserNotificationService from "../../../Server/Services/WorkspaceUserNotificationService";
+import { OwnerNotificationDelivery } from "../../../Server/Utils/Notification/OwnerNotificationDeliveries";
+import logger from "../../../Server/Utils/Logger";
+import SharedReads from "../../../Server/Utils/SharedReads";
+import SlackUtil from "../../../Server/Utils/Workspace/Slack/Slack";
+import { AggregateRow } from "../../../Server/Types/Database/AggregateBy";
+import { CallRequestMessage } from "../../../Types/Call/CallRequest";
+import TwilioConfig from "../../../Types/CallAndSMS/TwilioConfig";
+import Email from "../../../Types/Email";
+import { EmailEnvelope } from "../../../Types/Email/EmailMessage";
+import EmailTemplateType from "../../../Types/Email/EmailTemplateType";
+import { OwnerNotificationKind } from "../../../Types/Notification/OwnerNotificationDelivery";
+import NotificationSettingEventType from "../../../Types/NotificationSetting/NotificationSettingEventType";
+import ObjectID from "../../../Types/ObjectID";
+import Phone from "../../../Types/Phone";
+import PositiveNumber from "../../../Types/PositiveNumber";
+import PushNotificationMessage from "../../../Types/PushNotification/PushNotificationMessage";
+import { SMSMessage } from "../../../Types/SMS/SMS";
+import { WhatsAppMessagePayload } from "../../../Types/WhatsApp/WhatsAppMessage";
+import { WorkspacePayloadMarkdown } from "../../../Types/Workspace/WorkspaceMessagePayload";
+import WorkspaceType from "../../../Types/Workspace/WorkspaceType";
+import RollupCategory from "../../../Types/NotificationSetting/NotificationEmailRollupCategory";
+import { TwilioMessageKind } from "../../../Utils/Project/TwilioAccount";
+import {
+  readUserIdAmongMembers,
+  readUserIdWhileMember,
+  UserIdAmongMembers,
+  UserIdWhileMember,
+} from "../TestingUtils/MembershipCondition";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  jest,
+  test,
+} from "@jest/globals";
+import type { SpyInstance } from "jest-mock";
+import { FindOperator } from "typeorm";
+
+/*
+ * A NOTIFICATION'S OWNERS READ WHAT IS THEIRS ONCE, NOT ONCE EACH (#12334).
+ *
+ * An owner notification job tells each owner through
+ * OwnerNotificationDelivery.tell, and each owner's sendUserNotification read
+ * their setting for the event, then each channel the setting turns on read
+ * their verified methods - emails, numbers, chat accounts, devices,
+ * webhooks - and the project's Twilio settings and custom channels, owner by
+ * owner: 30 owners with every channel on read about 30 times what one did.
+ *
+ * tell() now sends each owner's notification inside one pass that names
+ * every owner it is to tell, and each of those reads is made once for all
+ * of them. Here, against tables held in memory that answer one person's read
+ * and everybody's alike:
+ *
+ *   - 30 owners read each table once, as 3 do: what a notification reads no
+ *     longer grows with its owners;
+ *   - every owner is sent exactly what they were sent when each read their
+ *     own - the same messages, to the same addresses, numbers and accounts -
+ *     somebody who has left the project nothing, as before;
+ *   - the burst rollup holds back exactly the emails it held back, its count
+ *     read once and the pass's own rows counted as it writes them;
+ *   - a read for everybody that fails, or that cannot hold everybody's rows,
+ *     leaves each owner to read their own, and nobody goes untold;
+ *   - outside a pass - every other sender - each reads their own, as before.
+ */
+
+const PROJECT_ID: ObjectID = new ObjectID(
+  "a0000000-0000-4000-8000-00000000000a",
+);
+const INCIDENT_ID: ObjectID = new ObjectID(
+  "b0000000-0000-4000-8000-00000000000b",
+);
+const CHANNEL_ID: ObjectID = new ObjectID(
+  "c0000000-0000-4000-8000-00000000000c",
+);
+const EVENT_TYPE: NotificationSettingEventType =
+  NotificationSettingEventType.SEND_INCIDENT_CREATED_OWNER_NOTIFICATION;
+
+const TWILIO_FOR_SMS: TwilioConfig = {
+  accountSid: "AC-sms",
+} as unknown as TwilioConfig;
+const TWILIO_FOR_CALLS: TwilioConfig = {
+  accountSid: "AC-calls",
+} as unknown as TwilioConfig;
+
+// A row of one of the tables, as stored: every column by its name.
+type Row = Record<string, unknown> & {
+  _id: string;
+  userId: string;
+  projectId: string;
+};
+
+interface Tables {
+  members: Set<string>;
+  settings: Array<Row>;
+  emails: Array<Row>;
+  smses: Array<Row>;
+  calls: Array<Row>;
+  whatsApps: Array<Row>;
+  telegrams: Array<Row>;
+  slacks: Array<Row>;
+  teams: Array<Row>;
+  mattermosts: Array<Row>;
+  webhooks: Array<Row>;
+  pushes: Array<Row>;
+  rollupItems: Array<Row>;
+  rollupSettings: Array<Row>;
+}
+
+// One read of a table: for one person, or for everybody named at once.
+interface ReadMade {
+  table: string;
+  isForEverybody: boolean;
+  people: number;
+}
+
+// One message handed to a sender, by its channel.
+interface Sent {
+  channel: string;
+  what: unknown;
+}
+
+// The people a read's user condition names, and whether only members count.
+interface Whose {
+  userIds: Set<string>;
+  isMembersOnly: boolean;
+  isForEverybody: boolean;
+}
+
+// A read's other conditions, as these tables answer them.
+type Conditions = Record<string, unknown>;
+
+const ALIAS: string = '"row"."userId"';
+
+let nextRowNumber: number = 0;
+
+function rowId(): string {
+  nextRowNumber++;
+  return `f0000000-0000-4000-8000-${nextRowNumber.toString().padStart(12, "0")}`;
+}
+
+function ownerId(index: number): ObjectID {
+  return new ObjectID(
+    `10000000-0000-4000-8000-${index.toString().padStart(12, "0")}`,
+  );
+}
+
+function ownerName(index: number): string {
+  return `Owner ${index}`;
+}
+
+// The ids QueryHelper.any names, or null when `value` is not its condition.
+function readIdsIn(value: unknown): Array<string> | null {
+  if (
+    !(value instanceof FindOperator) ||
+    value.type !== "raw" ||
+    typeof value.getSql !== "function"
+  ) {
+    return null;
+  }
+
+  const parameters: Array<[string, unknown]> = Object.entries(
+    (value.objectLiteralParameters as Record<string, unknown> | undefined) ||
+      {},
+  );
+
+  if (parameters.length !== 1 || !Array.isArray(parameters[0]![1])) {
+    return null;
+  }
+
+  const key: string = parameters[0]![0];
+  const ids: Array<unknown> = parameters[0]![1] as Array<unknown>;
+
+  if (
+    (value.getSql as (alias: string) => string)(ALIAS) !==
+    `(${ALIAS} IN (:...${key}))`
+  ) {
+    return null;
+  }
+
+  return ids.map((id: unknown): string => {
+    return String(id);
+  });
+}
+
+function whose(value: unknown): Whose {
+  if (value instanceof ObjectID || typeof value === "string") {
+    return {
+      userIds: new Set<string>([value.toString().toLowerCase()]),
+      isMembersOnly: false,
+      isForEverybody: false,
+    };
+  }
+
+  const among: UserIdAmongMembers | null = readUserIdAmongMembers(value);
+
+  if (among) {
+    expect(among.projectId).toBe(PROJECT_ID.toString());
+
+    return {
+      userIds: new Set<string>(
+        among.userIds.map((userId: string): string => {
+          return userId.toLowerCase();
+        }),
+      ),
+      isMembersOnly: true,
+      isForEverybody: true,
+    };
+  }
+
+  const whileMember: UserIdWhileMember | null = readUserIdWhileMember(value);
+
+  if (whileMember) {
+    expect(whileMember.projectId).toBe(PROJECT_ID.toString());
+
+    return {
+      userIds: new Set<string>([whileMember.userId.toLowerCase()]),
+      isMembersOnly: true,
+      isForEverybody: false,
+    };
+  }
+
+  const ids: Array<string> | null = readIdsIn(value);
+
+  if (ids) {
+    return {
+      userIds: new Set<string>(
+        ids.map((id: string): string => {
+          return id.toLowerCase();
+        }),
+      ),
+      isMembersOnly: false,
+      isForEverybody: true,
+    };
+  }
+
+  throw new Error("A read of people these tables do not know how to answer.");
+}
+
+function isMatching(row: Row, conditions: Conditions): boolean {
+  for (const [column, value] of Object.entries(conditions)) {
+    if (column === "userId") {
+      continue;
+    }
+
+    const wanted: unknown =
+      value instanceof ObjectID || value instanceof Email
+        ? value.toString()
+        : value;
+
+    if (row[column] !== wanted) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+/*
+ * Answers `service`'s findBy from `rows`, as Postgres would: the rows of the
+ * people the user condition names (members only, when it says so), meeting
+ * the other conditions, by id, up to the limit, holding the columns
+ * selected.
+ */
+function answerReads<TModel extends DatabaseBaseModel>(data: {
+  table: string;
+  service: DatabaseService<TModel>;
+  model: new () => TModel;
+  rows: () => Array<Row>;
+  members: () => Set<string>;
+  reads: Array<ReadMade>;
+  method?: "findBy" | "findOneBy" | undefined;
+}): void {
+  const read: (findBy: {
+    query: Conditions;
+    select: Record<string, unknown>;
+    limit?: unknown;
+  }) => Array<TModel> = (findBy: {
+    query: Conditions;
+    select: Record<string, unknown>;
+    limit?: unknown;
+  }): Array<TModel> => {
+    const people: Whose = whose(findBy.query["userId"]);
+
+    data.reads.push({
+      table: data.table,
+      isForEverybody: people.isForEverybody,
+      people: people.userIds.size,
+    });
+
+    const limit: number =
+      typeof findBy.limit === "number"
+        ? findBy.limit
+        : findBy.limit instanceof PositiveNumber
+          ? findBy.limit.toNumber()
+          : Number.MAX_SAFE_INTEGER;
+
+    return data
+      .rows()
+      .filter((row: Row): boolean => {
+        return (
+          people.userIds.has(row.userId) &&
+          (!people.isMembersOnly || data.members().has(row.userId)) &&
+          isMatching(row, findBy.query)
+        );
+      })
+      .sort((a: Row, b: Row): number => {
+        return a._id.localeCompare(b._id);
+      })
+      .slice(0, limit)
+      .map((row: Row): TModel => {
+        const model: TModel = new data.model();
+
+        for (const column of Object.keys(findBy.select)) {
+          if (column === "userId") {
+            (model as unknown as Record<string, unknown>)[column] =
+              new ObjectID(row.userId);
+          } else if (row[column] !== undefined) {
+            (model as unknown as Record<string, unknown>)[column] = row[column];
+          }
+        }
+
+        return model;
+      });
+  };
+
+  jest.spyOn(data.service, "findBy").mockImplementation((async (
+    findBy: never,
+  ): Promise<Array<TModel>> => {
+    return read(findBy);
+  }) as never);
+
+  if (data.method === "findOneBy") {
+    jest.spyOn(data.service, "findOneBy").mockImplementation((async (
+      findOneBy: never,
+    ): Promise<TModel | null> => {
+      return (
+        read({
+          ...(findOneBy as unknown as {
+            query: Conditions;
+            select: Record<string, unknown>;
+          }),
+          limit: 1,
+        })[0] || null
+      );
+    }) as never);
+  }
+}
+
+// An owner with every method: verified, and one of each not verified.
+function addOwner(
+  tables: Tables,
+  index: number,
+  options: {
+    isMember?: boolean | undefined;
+    hasSetting?: boolean | undefined;
+    channels?: Partial<Record<string, boolean>> | undefined;
+    emails?: Array<string> | undefined;
+  } = {},
+): User {
+  const id: ObjectID = ownerId(index);
+  const userId: string = id.toString();
+  const projectId: string = PROJECT_ID.toString();
+  const base: () => Row = (): Row => {
+    return { _id: rowId(), userId: userId, projectId: projectId };
+  };
+
+  if (options.isMember !== false) {
+    tables.members.add(userId);
+  }
+
+  if (options.hasSetting !== false) {
+    tables.settings.push({
+      ...base(),
+      eventType: EVENT_TYPE,
+      alertByEmail: true,
+      alertBySMS: true,
+      alertByCall: true,
+      alertByPush: true,
+      alertByWhatsApp: true,
+      alertByTelegram: true,
+      alertBySlack: true,
+      alertByMicrosoftTeams: true,
+      alertByMattermost: true,
+      alertByWebhook: true,
+      alertByCustomChannel: true,
+      ...(options.channels || {}),
+    });
+  }
+
+  for (const address of options.emails || [`owner${index}@example.com`]) {
+    tables.emails.push({
+      ...base(),
+      isVerified: true,
+      email: new Email(address),
+    });
+  }
+
+  tables.emails.push({
+    ...base(),
+    isVerified: false,
+    email: new Email(`unverified${index}@example.com`),
+  });
+
+  const number: string = `+1555${index.toString().padStart(7, "0")}`;
+
+  for (const [list, column] of [
+    [tables.smses, "phone"],
+    [tables.calls, "phone"],
+    [tables.whatsApps, "phone"],
+  ] as Array<[Array<Row>, string]>) {
+    list.push({ ...base(), isVerified: true, [column]: new Phone(number) });
+    list.push({
+      ...base(),
+      isVerified: false,
+      [column]: new Phone(`+1666${index.toString().padStart(7, "0")}`),
+    });
+  }
+
+  tables.telegrams.push({
+    ...base(),
+    isVerified: true,
+    telegramChatId: `chat-${index}`,
+  });
+  tables.slacks.push({
+    ...base(),
+    isVerified: true,
+    slackUserId: `U${index}`,
+  });
+  tables.teams.push({
+    ...base(),
+    isVerified: true,
+    microsoftTeamsUserId: `teams-${index}`,
+  });
+  tables.mattermosts.push({
+    ...base(),
+    isVerified: true,
+    mattermostUserId: `mattermost-${index}`,
+  });
+  tables.webhooks.push({
+    ...base(),
+    webhookUrl: `https://hooks.example.com/${index}`,
+    secret: `secret-${index}`,
+    name: `Hook ${index}`,
+  });
+  tables.pushes.push({
+    ...base(),
+    isVerified: true,
+    deviceToken: `token-${index}`,
+    deviceType: "web",
+    deviceName: `Laptop ${index}`,
+  });
+
+  const user: User = new User();
+  user.id = id;
+  user.name = ownerName(index) as never;
+
+  return user;
+}
+
+function emptyTables(): Tables {
+  return {
+    members: new Set<string>(),
+    settings: [],
+    emails: [],
+    smses: [],
+    calls: [],
+    whatsApps: [],
+    telegrams: [],
+    slacks: [],
+    teams: [],
+    mattermosts: [],
+    webhooks: [],
+    pushes: [],
+    rollupItems: [],
+    rollupSettings: [],
+  };
+}
+
+function notificationFor(
+  user: User,
+): Parameters<typeof UserNotificationSettingService.sendUserNotification>[0] {
+  return {
+    userId: user.id!,
+    projectId: PROJECT_ID,
+    eventType: EVENT_TYPE,
+    emailEnvelope: {
+      subject: "[New Incident #7] - Checkout is down",
+      templateType: EmailTemplateType.IncidentOwnerResourceCreated,
+      vars: {
+        incidentTitle: "Checkout is down",
+        incidentViewLink: "https://oneuptime.example/incidents/7",
+      },
+    } as unknown as EmailEnvelope,
+    smsMessage: {
+      message: "New incident created: #7 (Checkout is down).",
+    } as SMSMessage,
+    callRequestMessage: {
+      data: [{ sayMessage: "New incident created: Checkout is down." }],
+    } as unknown as CallRequestMessage,
+    pushNotificationMessage: {
+      title: "New incident",
+      body: "Checkout is down",
+    } as PushNotificationMessage,
+    whatsAppMessage: {
+      templateKey: "oneuptime_incident_created_owner_notification",
+      templateVariables: { incident_title: "Checkout is down" },
+    } as unknown as WhatsAppMessagePayload,
+    incidentId: INCIDENT_ID,
+  };
+}
+
+describe("a notification's owners read what is theirs once (#12334)", () => {
+  let tables: Tables;
+  let reads: Array<ReadMade>;
+  let sent: Array<Sent>;
+  let twilioReads: Array<TwilioMessageKind>;
+  let customChannelReads: number;
+  let projectReads: number;
+
+  // Everything a send is handed, as its channel and recipient.
+  function record(
+    channel: string,
+  ): (...args: Array<unknown>) => Promise<never> {
+    return async (...args: Array<unknown>): Promise<never> => {
+      const what: Array<Record<string, unknown>> = JSON.parse(
+        JSON.stringify(args),
+      );
+
+      /*
+       * A webhook's timestamp is the moment it went out: named apart from
+       * what it says, once it is seen to be a time.
+       */
+      if (channel === "webhook") {
+        const payload: Record<string, unknown> = what[0]!["payload"] as Record<
+          string,
+          unknown
+        >;
+        expect(Number.isNaN(Date.parse(String(payload["timestamp"])))).toBe(
+          false,
+        );
+        what[0] = { ...what[0], payload: { ...payload, timestamp: "now" } };
+      }
+
+      sent.push({ channel: channel, what: what });
+      return undefined as never;
+    };
+  }
+
+  // The address an email went to.
+  function emailAddressOf(one: Sent): string {
+    return (one.what as Array<{ toEmail: { value: string } }>)[0]!.toEmail
+      .value;
+  }
+
+  // Lets the sends a notification does not wait for - push, custom channels - go out.
+  async function settle(): Promise<void> {
+    for (let turn: number = 0; turn < 5; turn++) {
+      await new Promise<void>((resolve: () => void): void => {
+        setTimeout(resolve, 0);
+      });
+    }
+  }
+
+  function readsOf(table: string): Array<ReadMade> {
+    return reads.filter((read: ReadMade): boolean => {
+      return read.table === table;
+    });
+  }
+
+  // How many times each table was read, by table.
+  function readCounts(): Record<string, number> {
+    const counts: Record<string, number> = {};
+
+    for (const read of reads) {
+      counts[read.table] = (counts[read.table] || 0) + 1;
+    }
+
+    counts["twilio"] = twilioReads.length;
+    counts["customChannels"] = customChannelReads;
+    counts["project"] = projectReads;
+
+    return counts;
+  }
+
+  // What each channel was handed, in an order that does not depend on timing.
+  function sentInOrder(): Array<string> {
+    return sent
+      .map((one: Sent): string => {
+        return JSON.stringify(one);
+      })
+      .sort();
+  }
+
+  // Each owner told through one delivery, as the owner jobs tell them.
+  async function tellThroughADelivery(owners: Array<User>): Promise<void> {
+    const delivery: OwnerNotificationDelivery = new OwnerNotificationDelivery({
+      notification: {
+        kind: OwnerNotificationKind.IncidentCreated,
+        projectId: PROJECT_ID,
+        resourceId: INCIDENT_ID,
+        eventId: INCIDENT_ID,
+        occurrence: 1,
+      },
+      isProjectOwners: false,
+      owners: owners.map((user: User): { user: User; rowId: null } => {
+        return { user: user, rowId: null };
+      }),
+      toldEarlier: [],
+    });
+
+    for (const owner of owners) {
+      expect(
+        await delivery.tell(owner, async (): Promise<void> => {
+          await UserNotificationSettingService.sendUserNotification(
+            notificationFor(owner),
+          );
+        }),
+      ).toBe(true);
+    }
+
+    await settle();
+  }
+
+  // Each owner told on their own, as before #12334.
+  async function tellEachOnTheirOwn(owners: Array<User>): Promise<void> {
+    for (const owner of owners) {
+      await UserNotificationSettingService.sendUserNotification(
+        notificationFor(owner),
+      );
+    }
+
+    await settle();
+  }
+
+  function owners(count: number, from: number = 1): Array<User> {
+    const made: Array<User> = [];
+
+    for (let index: number = from; index < from + count; index++) {
+      made.push(addOwner(tables, index));
+    }
+
+    return made;
+  }
+
+  beforeEach(() => {
+    nextRowNumber = 0;
+    tables = emptyTables();
+    reads = [];
+    sent = [];
+    twilioReads = [];
+    customChannelReads = 0;
+    projectReads = 0;
+
+    for (const level of ["debug", "info", "warn", "error"] as const) {
+      jest.spyOn(logger, level).mockImplementation((() => {
+        return undefined;
+      }) as never);
+    }
+
+    const members: () => Set<string> = (): Set<string> => {
+      return tables.members;
+    };
+
+    answerReads({
+      table: "settings",
+      service: UserNotificationSettingService,
+      model: UserNotificationSetting,
+      rows: (): Array<Row> => {
+        return tables.settings;
+      },
+      members: members,
+      reads: reads,
+      method: "findOneBy",
+    });
+
+    // The rows of a table as the test now holds them.
+    const rowsOf: (table: keyof Tables) => Array<Row> = (
+      table: keyof Tables,
+    ): Array<Row> => {
+      return tables[table] as Array<Row>;
+    };
+
+    for (const [table, service, model] of [
+      ["emails", UserEmailService, UserEmail],
+      ["smses", UserSmsService, UserSMS],
+      ["calls", UserCallService, UserCall],
+      ["whatsApps", UserWhatsAppService, UserWhatsApp],
+      ["telegrams", UserTelegramService, UserTelegram],
+      ["slacks", UserSlackService, UserSlack],
+      ["teams", UserMicrosoftTeamsService, UserMicrosoftTeams],
+      ["mattermosts", UserMattermostService, UserMattermost],
+      ["webhooks", UserWebhookService, UserWebhook],
+      ["pushes", UserPushService, UserPush],
+    ] as Array<
+      [
+        keyof Tables,
+        DatabaseService<DatabaseBaseModel>,
+        new () => DatabaseBaseModel,
+      ]
+    >) {
+      answerReads({
+        table: table,
+        service: service,
+        model: model,
+        rows: (): Array<Row> => {
+          return rowsOf(table);
+        },
+        members: members,
+        reads: reads,
+      });
+    }
+
+    answerReads({
+      table: "rollupSettings",
+      service: UserNotificationEmailRollupSettingService,
+      model: UserNotificationEmailRollupSetting,
+      rows: (): Array<Row> => {
+        return tables.rollupSettings;
+      },
+      members: members,
+      reads: reads,
+      method: "findOneBy",
+    });
+
+    // The burst rollup's rows: counted for one address, or grouped for everybody.
+    jest
+      .spyOn(UserNotificationEmailRollupItemService, "countBy")
+      .mockImplementation((async (countBy: {
+        query: Conditions;
+      }): Promise<PositiveNumber> => {
+        const people: Whose = whose(countBy.query["userId"]);
+        reads.push({
+          table: "rollupItems",
+          isForEverybody: false,
+          people: people.userIds.size,
+        });
+
+        return new PositiveNumber(
+          tables.rollupItems.filter((row: Row): boolean => {
+            return (
+              people.userIds.has(row.userId) &&
+              row["projectId"] === PROJECT_ID.toString() &&
+              row["toEmail"] === String(countBy.query["toEmail"]) &&
+              row["rollupCategory"] === countBy.query["rollupCategory"]
+            );
+          }).length,
+        );
+      }) as never);
+
+    jest
+      .spyOn(UserNotificationEmailRollupItemService, "aggregateBy")
+      .mockImplementation((async (aggregateBy: {
+        query: Conditions;
+      }): Promise<Array<AggregateRow>> => {
+        const people: Whose = whose(aggregateBy.query["userId"]);
+        reads.push({
+          table: "rollupItems",
+          isForEverybody: true,
+          people: people.userIds.size,
+        });
+
+        const counts: Map<string, AggregateRow> = new Map<
+          string,
+          AggregateRow
+        >();
+
+        for (const row of tables.rollupItems) {
+          if (
+            !people.userIds.has(row.userId) ||
+            row["projectId"] !== PROJECT_ID.toString() ||
+            row["rollupCategory"] !== aggregateBy.query["rollupCategory"]
+          ) {
+            continue;
+          }
+
+          const key: string = `${row.userId}|${String(row["toEmail"])}`;
+          const counted: AggregateRow = counts.get(key) || {
+            userId: row.userId,
+            toEmail: String(row["toEmail"]),
+            itemCount: "0",
+          };
+
+          counted["itemCount"] = String(Number(counted["itemCount"]) + 1);
+          counts.set(key, counted);
+        }
+
+        return Array.from(counts.values());
+      }) as never);
+
+    jest
+      .spyOn(UserNotificationEmailRollupItemService, "create")
+      .mockImplementation((async (createBy: {
+        data: UserNotificationEmailRollupItem;
+      }): Promise<UserNotificationEmailRollupItem> => {
+        tables.rollupItems.push({
+          _id: rowId(),
+          userId: createBy.data.userId!.toString(),
+          projectId: createBy.data.projectId!.toString(),
+          toEmail: createBy.data.toEmail!.toString(),
+          rollupCategory: createBy.data.rollupCategory,
+          isSent: Boolean(createBy.data.sentAt),
+        });
+
+        return createBy.data;
+      }) as never);
+
+    jest
+      .spyOn(ProjectCallSMSConfigService, "getProjectDefaultTwilioConfig")
+      .mockImplementation(
+        async (
+          _projectId: ObjectID | undefined,
+          kind: TwilioMessageKind,
+        ): Promise<TwilioConfig | undefined> => {
+          twilioReads.push(kind);
+          return kind === TwilioMessageKind.SMS
+            ? TWILIO_FOR_SMS
+            : TWILIO_FOR_CALLS;
+        },
+      );
+
+    jest
+      .spyOn(CustomNotificationChannelService, "getChannelsThatAreOn")
+      .mockImplementation(
+        async (): Promise<Array<CustomNotificationChannel>> => {
+          customChannelReads++;
+          const channel: CustomNotificationChannel =
+            new CustomNotificationChannel();
+          channel.id = CHANNEL_ID;
+          channel.name = "Pager bridge";
+          return [channel];
+        },
+      );
+
+    jest
+      .spyOn(ProjectService, "findOneById")
+      .mockImplementation((async (): Promise<Project> => {
+        projectReads++;
+        const project: Project = new Project();
+        project.id = PROJECT_ID;
+        project.name = "Checkout";
+        return project;
+      }) as never);
+
+    // The people custom channels name: one person, or everybody at once.
+    const userRead: (ids: Array<string>) => Array<User> = (
+      ids: Array<string>,
+    ): Array<User> => {
+      return ids.map((id: string): User => {
+        const user: User = new User();
+        user.id = new ObjectID(id);
+        user.name = `Person ${id.slice(-4)}` as never;
+        user.email = new Email(`person-${id.slice(-4)}@example.com`);
+        return user;
+      });
+    };
+
+    jest
+      .spyOn(UserService, "findOneById")
+      .mockImplementation((async (findOneById: {
+        id: ObjectID;
+      }): Promise<User> => {
+        reads.push({ table: "users", isForEverybody: false, people: 1 });
+        return userRead([findOneById.id.toString()])[0]!;
+      }) as never);
+
+    jest.spyOn(UserService, "findBy").mockImplementation((async (findBy: {
+      query: Conditions;
+    }): Promise<Array<User>> => {
+      const ids: Array<string> = readIdsIn(findBy.query["_id"]) || [];
+      reads.push({
+        table: "users",
+        isForEverybody: true,
+        people: ids.length,
+      });
+      return userRead(ids);
+    }) as never);
+
+    jest
+      .spyOn(GlobalConfigService, "getPushNotificationsTurnedOff")
+      .mockResolvedValue(false);
+
+    jest.spyOn(MailService, "sendMail").mockImplementation(record("email"));
+    jest.spyOn(SmsService, "sendSms").mockImplementation(record("sms"));
+    jest.spyOn(CallService, "makeCall").mockImplementation(record("call"));
+    jest
+      .spyOn(WhatsAppService, "sendWhatsAppMessage")
+      .mockImplementation(record("whatsApp"));
+    jest
+      .spyOn(TelegramService, "sendTelegramMessage")
+      .mockImplementation(record("telegram"));
+    jest
+      .spyOn(WorkspaceUserNotificationService, "sendDirectMessageToUser")
+      .mockImplementation(record("chat"));
+    jest
+      .spyOn(PushNotificationService, "sendPushNotification")
+      .mockImplementation(record("push"));
+    jest
+      .spyOn(WebhookService, "sendWebhook")
+      .mockImplementation(record("webhook"));
+    jest
+      .spyOn(CustomNotificationChannelDeliveryService, "send")
+      .mockImplementation((async (...args: Array<unknown>): Promise<never> => {
+        const request: { payload: Record<string, unknown> } = args[0] as {
+          payload: Record<string, unknown>;
+        };
+        // Its time is the moment it went out: named apart from what it says.
+        sent.push({
+          channel: "customChannel",
+          what: { ...request, payload: { ...request.payload, sentAt: "now" } },
+        });
+        return { ok: true, message: "" } as never;
+      }) as never);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test("30 owners read each table once, as 3 do: what a notification reads does not grow with its owners", async () => {
+    await tellThroughADelivery(owners(30));
+    const thirty: Record<string, number> = readCounts();
+
+    // Each read was for everybody at once.
+    expect(
+      reads.filter((read: ReadMade): boolean => {
+        return !read.isForEverybody;
+      }),
+    ).toEqual([]);
+    expect(readsOf("settings")[0]!.people).toBe(30);
+
+    expect(thirty).toEqual({
+      settings: 1,
+      emails: 1,
+      rollupItems: 1,
+      smses: 1,
+      whatsApps: 1,
+      telegrams: 1,
+      slacks: 1,
+      teams: 1,
+      mattermosts: 1,
+      calls: 1,
+      pushes: 1,
+      webhooks: 1,
+      users: 1,
+      twilio: 2,
+      customChannels: 1,
+      project: 1,
+    });
+
+    // Every owner was reached on every channel: one of each, each.
+    expect(
+      sent.filter((one: Sent): boolean => {
+        return one.channel === "email";
+      }),
+    ).toHaveLength(30);
+    expect(
+      sent.filter((one: Sent): boolean => {
+        return one.channel === "chat";
+      }),
+    ).toHaveLength(90);
+
+    // And 3 owners read as much.
+    tables = emptyTables();
+    reads.length = 0;
+    sent.length = 0;
+    twilioReads.length = 0;
+    customChannelReads = 0;
+    projectReads = 0;
+
+    await tellThroughADelivery(owners(3, 100));
+
+    expect(readCounts()).toEqual(thirty);
+  });
+
+  test("each owner reading their own read every table once an owner: 30 owners, 30 times", async () => {
+    await tellEachOnTheirOwn(owners(30));
+
+    const counts: Record<string, number> = readCounts();
+
+    expect(counts["settings"]).toBe(30);
+    expect(counts["emails"]).toBe(30);
+    expect(counts["smses"]).toBe(30);
+    expect(counts["pushes"]).toBe(30);
+    expect(counts["webhooks"]).toBe(30);
+    expect(counts["twilio"]).toBe(60);
+    expect(
+      reads.filter((read: ReadMade): boolean => {
+        return read.isForEverybody;
+      }),
+    ).toEqual([]);
+  });
+
+  test("every owner is sent exactly what they were sent when each read their own", async () => {
+    // Owners as they come: some with a channel off, two emails, a leaver, no setting.
+    const build: () => Array<User> = (): Array<User> => {
+      nextRowNumber = 0;
+      tables = emptyTables();
+
+      const made: Array<User> = owners(12);
+
+      made.push(
+        addOwner(tables, 13, {
+          channels: { alertBySMS: false, alertBySlack: false },
+        }),
+      );
+      made.push(
+        addOwner(tables, 14, {
+          emails: ["first14@example.com", "second14@example.com"],
+        }),
+      );
+      // Left the project: their rows are still there.
+      made.push(addOwner(tables, 15, { isMember: false }));
+      // Never set anything up for this event.
+      made.push(addOwner(tables, 16, { hasSetting: false }));
+      made.push(
+        addOwner(tables, 17, {
+          channels: {
+            alertByEmail: false,
+            alertByPush: false,
+            alertByCustomChannel: false,
+          },
+        }),
+      );
+
+      return made;
+    };
+
+    await tellEachOnTheirOwn(build());
+    const eachOnTheirOwn: Array<string> = sentInOrder();
+
+    sent.length = 0;
+    await tellThroughADelivery(build());
+
+    expect(sentInOrder()).toEqual(eachOnTheirOwn);
+
+    // Nobody who left, nor anybody with no setting, was sent anything.
+    for (const index of [15, 16]) {
+      const id: string = ownerId(index).toString();
+      expect(
+        sent.filter((one: Sent): boolean => {
+          return JSON.stringify(one.what).includes(id);
+        }),
+      ).toEqual([]);
+    }
+
+    // The two addresses of one owner, each its own email.
+    expect(
+      sent
+        .filter((one: Sent): boolean => {
+          return one.channel === "email";
+        })
+        .map((one: Sent): string => {
+          return emailAddressOf(one);
+        })
+        .filter((address: string): boolean => {
+          return address.endsWith("14@example.com");
+        })
+        .sort(),
+    ).toEqual(["first14@example.com", "second14@example.com"]);
+
+    // Texts go through the default for texts, calls through the one for calls.
+    for (const one of sent) {
+      if (one.channel === "sms" || one.channel === "call") {
+        expect(
+          (one.what as Array<{ customTwilioConfig: TwilioConfig }>)[1]!
+            .customTwilioConfig,
+        ).toEqual(one.channel === "sms" ? TWILIO_FOR_SMS : TWILIO_FOR_CALLS);
+      }
+    }
+  });
+
+  test("the burst rollup holds back exactly the emails it held back, its count read once", async () => {
+    /*
+     * In the window already: owner 1 three emails of incidents (one under the
+     * threshold), owner 2 four (at it), owner 3 four but opted out of
+     * rollup, owner 4 three - and two verified rows of one address, so the
+     * pass's own first email takes them to the threshold for the second.
+     */
+    const build: () => Array<User> = (): Array<User> => {
+      nextRowNumber = 0;
+      tables = emptyTables();
+
+      const made: Array<User> = [
+        addOwner(tables, 1),
+        addOwner(tables, 2),
+        addOwner(tables, 3),
+        addOwner(tables, 4, {
+          emails: ["owner4@example.com", "owner4@example.com"],
+        }),
+        addOwner(tables, 5),
+      ];
+
+      for (const [index, count] of [
+        [1, 3],
+        [2, 4],
+        [3, 4],
+        [4, 3],
+      ] as Array<[number, number]>) {
+        for (let item: number = 0; item < count; item++) {
+          tables.rollupItems.push({
+            _id: rowId(),
+            userId: ownerId(index).toString(),
+            projectId: PROJECT_ID.toString(),
+            toEmail: `owner${index}@example.com`,
+            rollupCategory: RollupCategory.Incidents,
+          });
+        }
+      }
+
+      tables.rollupSettings.push({
+        _id: rowId(),
+        userId: ownerId(3).toString(),
+        projectId: PROJECT_ID.toString(),
+        isEnabled: false,
+      });
+
+      return made;
+    };
+
+    const emailsSent: () => Array<string> = (): Array<string> => {
+      return sent
+        .filter((one: Sent): boolean => {
+          return one.channel === "email";
+        })
+        .map((one: Sent): string => {
+          return emailAddressOf(one);
+        })
+        .sort();
+    };
+
+    await tellEachOnTheirOwn(build());
+    const eachOnTheirOwn: Array<string> = emailsSent();
+    const itemsEachOnTheirOwn: Array<string> = tables.rollupItems
+      .map((row: Row): string => {
+        return `${row.userId} ${String(row["toEmail"])} ${String(row["isSent"])}`;
+      })
+      .sort();
+
+    // Owner 2's is held back; owner 4's second email too.
+    expect(eachOnTheirOwn).toEqual([
+      "owner1@example.com",
+      "owner3@example.com",
+      "owner4@example.com",
+      "owner5@example.com",
+    ]);
+
+    sent.length = 0;
+    reads.length = 0;
+    await tellThroughADelivery(build());
+
+    expect(emailsSent()).toEqual(eachOnTheirOwn);
+    expect(
+      tables.rollupItems
+        .map((row: Row): string => {
+          return `${row.userId} ${String(row["toEmail"])} ${String(row["isSent"])}`;
+        })
+        .sort(),
+    ).toEqual(itemsEachOnTheirOwn);
+
+    // One count for everybody, and one read of who opted out.
+    expect(readsOf("rollupItems")).toEqual([
+      { table: "rollupItems", isForEverybody: true, people: 5 },
+    ]);
+    expect(readsOf("rollupSettings")).toEqual([
+      { table: "rollupSettings", isForEverybody: true, people: 5 },
+    ]);
+  });
+
+  test("a read for everybody that fails leaves each owner to read their own, once, and nobody goes untold", async () => {
+    const made: Array<User> = owners(4);
+    const findBy: SpyInstance<typeof UserNotificationSettingService.findBy> =
+      UserNotificationSettingService.findBy as unknown as SpyInstance<
+        typeof UserNotificationSettingService.findBy
+      >;
+    const answer: typeof UserNotificationSettingService.findBy =
+      findBy.getMockImplementation()!;
+
+    findBy.mockImplementationOnce((async (): Promise<never> => {
+      reads.push({ table: "settings", isForEverybody: true, people: 4 });
+      throw new Error("canceling statement due to statement timeout");
+    }) as never);
+    findBy.mockImplementation(answer);
+
+    await tellThroughADelivery(made);
+
+    // The read for everybody, tried once; then each their own.
+    expect(readsOf("settings")).toEqual([
+      { table: "settings", isForEverybody: true, people: 4 },
+      { table: "settings", isForEverybody: false, people: 1 },
+      { table: "settings", isForEverybody: false, people: 1 },
+      { table: "settings", isForEverybody: false, people: 1 },
+      { table: "settings", isForEverybody: false, people: 1 },
+    ]);
+
+    // Every owner reached, every other table still read once for all.
+    expect(
+      sent.filter((one: Sent): boolean => {
+        return one.channel === "email";
+      }),
+    ).toHaveLength(4);
+    expect(readsOf("emails")).toEqual([
+      { table: "emails", isForEverybody: true, people: 4 },
+    ]);
+  });
+
+  test("a read for everybody whose rows run up to its limit leaves each owner to read their own", async () => {
+    const made: Array<User> = owners(3);
+    const findBy: SpyInstance<typeof UserEmailService.findBy> =
+      UserEmailService.findBy as unknown as SpyInstance<
+        typeof UserEmailService.findBy
+      >;
+    const answer: typeof UserEmailService.findBy =
+      findBy.getMockImplementation()!;
+
+    // As if everybody's rows filled the read: it cannot say it has them all.
+    findBy.mockImplementation((async (
+      ...args: Parameters<typeof UserEmailService.findBy>
+    ): Promise<Array<UserEmail>> => {
+      const rows: Array<UserEmail> = await answer(...args);
+
+      if (
+        !(
+          (args[0].query as Record<string, unknown>)["userId"] instanceof
+          ObjectID
+        )
+      ) {
+        return Array.from({ length: 10000 }, (): UserEmail => {
+          return rows[0]!;
+        });
+      }
+
+      return rows;
+    }) as never);
+
+    await tellThroughADelivery(made);
+
+    expect(readsOf("emails")).toEqual([
+      { table: "emails", isForEverybody: true, people: 3 },
+      { table: "emails", isForEverybody: false, people: 1 },
+      { table: "emails", isForEverybody: false, people: 1 },
+      { table: "emails", isForEverybody: false, people: 1 },
+    ]);
+    expect(
+      sent
+        .filter((one: Sent): boolean => {
+          return one.channel === "email";
+        })
+        .map((one: Sent): string => {
+          return emailAddressOf(one);
+        })
+        .sort(),
+    ).toEqual([
+      "owner1@example.com",
+      "owner2@example.com",
+      "owner3@example.com",
+    ]);
+  });
+
+  test("somebody else told inside the pass reads their own", async () => {
+    const made: Array<User> = owners(2);
+    const stranger: User = addOwner(tables, 50);
+
+    const delivery: OwnerNotificationDelivery = new OwnerNotificationDelivery({
+      notification: {
+        kind: OwnerNotificationKind.IncidentCreated,
+        projectId: PROJECT_ID,
+        resourceId: INCIDENT_ID,
+        eventId: INCIDENT_ID,
+        occurrence: 1,
+      },
+      isProjectOwners: false,
+      owners: made.map((user: User): { user: User; rowId: null } => {
+        return { user: user, rowId: null };
+      }),
+      toldEarlier: [],
+    });
+
+    await delivery.tell(made[0]!, async (): Promise<void> => {
+      await UserNotificationSettingService.sendUserNotification(
+        notificationFor(made[0]!),
+      );
+      // Not one of the owners: a read of their own.
+      await UserNotificationSettingService.sendUserNotification(
+        notificationFor(stranger),
+      );
+    });
+    await settle();
+
+    expect(readsOf("settings")).toEqual([
+      { table: "settings", isForEverybody: true, people: 2 },
+      { table: "settings", isForEverybody: false, people: 1 },
+    ]);
+    expect(
+      sent.filter((one: Sent): boolean => {
+        return (
+          one.channel === "email" &&
+          emailAddressOf(one) === "owner50@example.com"
+        );
+      }),
+    ).toHaveLength(1);
+  });
+
+  test("outside a delivery's pass, a notification reads as it always did", async () => {
+    const owner: User = owners(1)[0]!;
+
+    await UserNotificationSettingService.sendUserNotification(
+      notificationFor(owner),
+    );
+    await settle();
+
+    expect(SharedReads.isSharing()).toBe(false);
+    expect(
+      reads.filter((read: ReadMade): boolean => {
+        return read.isForEverybody;
+      }),
+    ).toEqual([]);
+    expect(UserNotificationSettingService.findOneBy).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("a project's chat connection is read once for a pass's direct messages (#12334)", () => {
+  let getProjectAuth: SpyInstance<
+    typeof WorkspaceProjectAuthTokenService.getProjectAuth
+  >;
+
+  beforeEach(() => {
+    for (const level of ["debug", "info", "warn", "error"] as const) {
+      jest.spyOn(logger, level).mockImplementation((() => {
+        return undefined;
+      }) as never);
+    }
+
+    getProjectAuth = jest
+      .spyOn(WorkspaceProjectAuthTokenService, "getProjectAuth")
+      .mockResolvedValue({
+        authToken: "xoxb-project-bot-token",
+      } as unknown as WorkspaceProjectAuthToken);
+    jest.spyOn(ProjectService, "isProjectBlocked").mockResolvedValue(false);
+    jest
+      .spyOn(SlackUtil, "sendDirectMessageToUser")
+      .mockResolvedValue(undefined as never);
+    jest
+      .spyOn(WorkspaceNotificationLogService, "createWorkspaceLog")
+      .mockResolvedValue({} as never);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  async function sendTwo(): Promise<void> {
+    for (const workspaceUserId of ["U1", "U2"]) {
+      await WorkspaceUserNotificationService.sendDirectMessageToUser({
+        projectId: PROJECT_ID,
+        workspaceType: WorkspaceType.Slack,
+        workspaceUserId: workspaceUserId,
+        messageBlocks: [
+          {
+            _type: "WorkspacePayloadMarkdown",
+            text: "Checkout is down",
+          } as WorkspacePayloadMarkdown,
+        ],
+      });
+    }
+  }
+
+  test("inside a pass: once, and both messages go through it", async () => {
+    await SharedReads.newPass({ people: [] }).run(sendTwo);
+
+    expect(getProjectAuth).toHaveBeenCalledTimes(1);
+    expect(SlackUtil.sendDirectMessageToUser).toHaveBeenCalledTimes(2);
+    expect(
+      (
+        SlackUtil.sendDirectMessageToUser as unknown as SpyInstance<
+          typeof SlackUtil.sendDirectMessageToUser
+        >
+      ).mock.calls.map(
+        (
+          call: Parameters<typeof SlackUtil.sendDirectMessageToUser>,
+        ): string => {
+          return call[0].authToken;
+        },
+      ),
+    ).toEqual(["xoxb-project-bot-token", "xoxb-project-bot-token"]);
+  });
+
+  test("outside one: once a message, as before", async () => {
+    await sendTwo();
+
+    expect(getProjectAuth).toHaveBeenCalledTimes(2);
+  });
+});

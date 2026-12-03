@@ -25,9 +25,13 @@ import type { FindingsCursor } from "./SecurityUserErasureFindings";
  *     pass checks again.
  *
  * Whether anything in the vault or the events still names the person is
- * read once each time ClickHouse has applied what it was told, and once
+ * checked once each time ClickHouse has applied what it was told, and once
  * more before the request completes (`checkedAt`, #12246), never on every
- * run: each read goes through every event of the project.
+ * run: each check goes through every event of the project. It does so a
+ * stretch of them at a time, by when they happened, from the first to the
+ * last, each run going on from where the last one stopped (`check`,
+ * #12590) - so a project with more events than one read gets through in
+ * its time limit is checked all the same.
  *
  * Nothing of the person is here: times, counts, and a finding's _id and
  * time, which are random and the event's own.
@@ -53,14 +57,32 @@ export interface SecurityUserErasureFindingsPass {
   endedAt: string | null;
 }
 
+/*
+ * A check of whether anything in the vault or the events still names the
+ * person, while it reads (#12590): it read the vault first, then the
+ * events a stretch at a time.
+ */
+export interface SecurityUserErasureCheckPass {
+  // When it started (ISO 8601).
+  startedAt: string;
+  /*
+   * Every event that happened before this time is read, and none names the
+   * person (ISO 8601); null before the first stretch is.
+   */
+  readFrom: string | null;
+}
+
 export interface SecurityUserErasureProgress {
   // When ClickHouse was last told to put the token back and delete the vault's rows (ISO 8601).
   toldAt: string | null;
   /*
-   * When a run last read whether anything in the vault or the events still
-   * names the person (ISO 8601, #12246). Null when none has since then.
+   * When a run last finished a check of whether anything in the vault or
+   * the events still names the person (ISO 8601, #12246). Null when none
+   * has since then.
    */
   checkedAt: string | null;
+  // The check that is reading, over as many runs as it takes; null when none is (#12590).
+  check: SecurityUserErasureCheckPass | null;
   // The most events a tell counted naming the person.
   namedEvents: number;
   // Since when no vault row and no event names the person (ISO 8601); null while some do.
@@ -75,6 +97,7 @@ export function getEmptyErasureProgress(): SecurityUserErasureProgress {
   return {
     toldAt: null,
     checkedAt: null,
+    check: null,
     namedEvents: 0,
     cleanSince: null,
     unnamedFindings: 0,
@@ -119,6 +142,21 @@ function readCursor(value: unknown): FindingsCursor | null {
   return { time, id };
 }
 
+function readCheckPass(value: unknown): SecurityUserErasureCheckPass | null {
+  if (!value || typeof value !== "object") {
+    return null;
+  }
+
+  const record: Record<string, unknown> = value as Record<string, unknown>;
+  const startedAt: string | null = readTime(record["startedAt"]);
+
+  if (!startedAt) {
+    return null;
+  }
+
+  return { startedAt, readFrom: readTime(record["readFrom"]) };
+}
+
 function readPass(value: unknown): SecurityUserErasureFindingsPass | null {
   if (!value || typeof value !== "object") {
     return null;
@@ -159,6 +197,7 @@ export function readErasureProgress(
   return {
     toldAt: readTime(record["toldAt"]),
     checkedAt: readTime(record["checkedAt"]),
+    check: readCheckPass(record["check"]),
     namedEvents: readCount(record["namedEvents"]),
     cleanSince: readTime(record["cleanSince"]),
     unnamedFindings: readCount(record["unnamedFindings"]),

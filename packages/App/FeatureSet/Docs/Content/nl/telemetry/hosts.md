@@ -76,7 +76,7 @@ Elke OneUptime serveert zijn eigen installatieprogramma's, zodat een zelf gehost
 
 ### Wacht op de host
 
-De laatste stap van het dialoogvenster meldt wanneer de host verbinding maakt, met een link ernaartoe. In de lijst staat hij als **Wordt gestart** tot zijn eerste metrics binnenkomen, meestal binnen een minuut, en daarna met zijn gezondheid, **Gezond** als er niets aandacht nodig heeft, en zijn collector **Actief**. De pagina **Topologie** van de host tekent op één kaart wat erop draait, wat hem aanroept en wat hij aanroept: zie [Topologie](/docs/telemetry/topology#de-eigen-kaart-van-een-resource-openen).
+De laatste stap van het dialoogvenster volgt de host: hij meldt wanneer de host verbinding maakt en wanneer zijn eerste gegevens binnenkomen, meestal binnen een minuut, met een link naar de host. Meldt de collector van de host een probleem, zoals een configuratie die niet startte, dan zegt de stap welk, met een link naar de pagina **Collector** van de host. Heeft de host na een paar minuten geen verbinding gemaakt of geen gegevens gestuurd, dan zegt de stap wat je moet controleren, met de opdracht die het log van de collector op de host leest. In de lijst staat hij als **Wordt gestart** tot zijn eerste metrics binnenkomen, en daarna met zijn gezondheid, **Gezond** als er niets aandacht nodig heeft, en zijn collector **Actief**. De pagina **Topologie** van de host tekent op één kaart wat erop draait, wat hem aanroept en wat hij aanroept: zie [Topologie](/docs/telemetry/topology#de-eigen-kaart-van-een-resource-openen).
 :::
 
 ## Wat als host telt
@@ -255,6 +255,10 @@ HTTP `404`: het adres waar de collector om zijn configuratie vraagt, je OneUptim
 
 :::details De host verschijnt niet
 Controleer of de host je OneUptime-URL via HTTPS bereikt, en lees daarna het log van de collector met de opdracht voor zijn systeem in [De collector van een host controleren](#de-collector-van-een-host-controleren).
+:::
+
+:::details De host maakt verbinding, maar er komen geen gegevens binnen
+De collector maakt verbinding op je OneUptime-URL gevolgd door `/telemetry/opamp/v1`, maar stuurt zijn gegevens naar je OneUptime-URL gevolgd door `/otlp`. Staat er een proxy, firewall of load balancer tussen de host en OneUptime, zorg dan dat die ook `/otlp` doorlaat. Het log van de collector zegt wat hij niet kon versturen: zie [De collector van een host controleren](#de-collector-van-een-host-controleren).
 :::
 
 :::details De host meldt dat zijn configuratie mislukte

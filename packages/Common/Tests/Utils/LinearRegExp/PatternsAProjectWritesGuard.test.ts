@@ -392,6 +392,12 @@ const LISTED_PATTERN_ARGUMENTS: ReadonlyArray<ListedFile> = [
       "nothing: a command palette provider's own search, handed what was typed",
   },
   {
+    file: "packages/Common/Utils/Call/OnCallPageCallMessage.ts",
+    count: 1,
+    builtFrom:
+      "the placeholder pattern the file writes (getPlaceholderPattern), a pattern literal with no nested quantifier, run over a project's call message (#12596)",
+  },
+  {
     file: "packages/Common/Utils/DataSecurity/CustomDataTypeDetector.ts",
     count: 1,
     builtFrom:

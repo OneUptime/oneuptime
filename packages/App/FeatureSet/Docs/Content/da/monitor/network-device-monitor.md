@@ -303,7 +303,7 @@ En sonde poller op til `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` enheder ad gangen
 
 ### Walk af interfaces
 
-Med **Walk Interfaces** slået til og loginoplysninger fundet følger hver polling hvert interfaces driftsmæssige og administrative status, bits ind og ud, udnyttelse og fejl. Det samme walk indsamler LLDP- og CDP-naboerne til kortet.
+Med **Walk Interfaces** slået til og loginoplysninger fundet følger hver polling hvert interfaces driftsmæssige og administrative status, bits ind og ud, udnyttelse og fejl. Det samme walk indsamler LLDP- og CDP-naboerne til kortet. Naboerne og den model, det serienummer og den firmware, der læses fra ENTITY-MIB, ændrer sig kun, når nogen flytter et kabel eller udskifter hardware, så sonden læser dem ved en enheds første polling, derefter én gang i timen og igen ved den første polling, efter at enheden er genstartet eller svarer med et andet systemnavn, en anden beskrivelse eller et andet `sysObjectID`; pollingerne imellem beholder det, den sidst læste. En enhed med **Collect Connected Endpoints** slået til læser sine naboer ved hver polling.
 
 Gør et interface lydløst på enhedens side **Interfaces**, til en laboratorieport eller en forbindelse, der med vilje er taget ud, så forbliver det i inventaret, men falder uden for advarsler og metrikker. Et mislykket walk rydder aldrig halvdelen af det indsamlede: det seneste øjebliksbillede af interfaces bliver stående, og enheden markeres med **SNMP failing**, så ingen forveksler det med et aktuelt.
 

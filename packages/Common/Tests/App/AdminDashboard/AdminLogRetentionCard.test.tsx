@@ -250,8 +250,8 @@ describe("the card", () => {
   });
 
   test("a length of a year or more is said in years, and an empty one as Forever", async () => {
+    // No notification log length: the server's row holds none, an empty one.
     stored = {
-      notificationLogRetentionInDays: undefined,
       runLogRetentionInDays: 1095,
     };
 

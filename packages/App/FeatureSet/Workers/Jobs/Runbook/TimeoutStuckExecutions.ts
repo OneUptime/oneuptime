@@ -6,13 +6,15 @@ import QueryHelper from "Common/Server/Types/Database/QueryHelper";
 import RunbookExecutionService from "Common/Server/Services/RunbookExecutionService";
 import RunnerJobService from "Common/Server/Services/RunnerJobService";
 import RunbookExecution from "Common/Models/DatabaseModels/RunbookExecution";
+import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import RunbookExecutionStatus from "Common/Types/Runbook/RunbookExecutionStatus";
 import RunbookStepExecutionStatus from "Common/Types/Runbook/RunbookStepExecutionStatus";
 import { RunbookStepExecutionState } from "Common/Types/Runbook/RunbookStepExecution";
 import {
-  getRunningExecutionDeadline,
+  getRunningExecutionStuckAfter,
   STUCK_EXECUTION_GRACE_IN_MS,
 } from "Common/Types/Runbook/RunbookExecutionDeadline";
+import PartialEntity from "Common/Types/Database/PartialEntity";
 import logger from "Common/Server/Utils/Logger";
 
 /*
@@ -40,58 +42,111 @@ import logger from "Common/Server/Utils/Logger";
 // Bound the work per tick so one bad window cannot monopolise the Worker queue.
 const MAX_EXECUTIONS_PER_RUN: number = 100;
 
+// What an execution is read with to fail it: its steps' outputs among them.
+const EXECUTION_SELECT: {
+  _id: true;
+  projectId: true;
+  runbookNameSnapshot: true;
+  stepExecutions: true;
+  updatedAt: true;
+  stuckAfter: true;
+} = {
+  _id: true,
+  projectId: true,
+  runbookNameSnapshot: true,
+  stepExecutions: true,
+  updatedAt: true,
+  stuckAfter: true,
+};
+
 RunCron(
   "Runbook:TimeoutStuckExecutions",
   { schedule: EVERY_MINUTE, runOnStartup: false },
   async () => {
-    /*
-     * Cheap prefilter. An execution's updatedAt is stamped when its current
-     * step is marked Running, and the deadline is always at least that instant
-     * plus the grace margin — so nothing past its deadline can be excluded
-     * here. The exact per-execution deadline is computed below.
-     */
-    const candidates: Array<RunbookExecution> =
-      await RunbookExecutionService.findBy({
-        query: {
-          status: RunbookExecutionStatus.Running,
-          updatedAt: QueryHelper.lessThan(
-            new Date(
-              OneUptimeDate.getCurrentDate().getTime() -
-                STUCK_EXECUTION_GRACE_IN_MS,
-            ),
-          ),
-        },
-        select: {
-          _id: true,
-          projectId: true,
-          runbookNameSnapshot: true,
-          stepExecutions: true,
-          updatedAt: true,
-        },
-        limit: MAX_EXECUTIONS_PER_RUN,
-        skip: 0,
-        props: { isRoot: true },
-      });
-
-    if (candidates.length === 0) {
-      return;
-    }
-
     const now: Date = OneUptimeDate.getCurrentDate();
 
-    for (const execution of candidates) {
+    /*
+     * The executions whose time has come, the one stuck longest first
+     * (#12157). Every write that leaves an execution Running writes its
+     * deadline with it (stuckAfter, RunRunbook), so one still inside its
+     * window is never read here, nor are its steps' outputs - where the
+     * sweep read the newest hundred Running executions every minute and
+     * worked their deadlines out itself, and past a hundred never saw the
+     * oldest, the ones most likely stuck.
+     */
+    const due: Array<RunbookExecution> = await RunbookExecutionService.findBy({
+      query: {
+        status: RunbookExecutionStatus.Running,
+        stuckAfter: QueryHelper.lessThan(now),
+      },
+      select: EXECUTION_SELECT,
+      sort: { stuckAfter: SortOrder.Ascending },
+      limit: MAX_EXECUTIONS_PER_RUN,
+      skip: 0,
+      props: { isRoot: true },
+    });
+
+    /*
+     * And, as many as are left of the run's bound, the ones no write has
+     * given a deadline: Running since before stuckAfter was written. Read
+     * by their age as before - a deadline is never sooner than the grace
+     * period after the last write, so none past it is left out - but the
+     * oldest first. Each one read is given its deadline below, so it is
+     * read once.
+     */
+    const unstamped: Array<RunbookExecution> =
+      due.length < MAX_EXECUTIONS_PER_RUN
+        ? await RunbookExecutionService.findBy({
+            query: {
+              status: RunbookExecutionStatus.Running,
+              stuckAfter: QueryHelper.isNull(),
+              updatedAt: QueryHelper.lessThan(
+                new Date(now.getTime() - STUCK_EXECUTION_GRACE_IN_MS),
+              ),
+            },
+            select: EXECUTION_SELECT,
+            sort: { updatedAt: SortOrder.Ascending },
+            limit: MAX_EXECUTIONS_PER_RUN - due.length,
+            skip: 0,
+            props: { isRoot: true },
+          })
+        : [];
+
+    for (const execution of [...due, ...unstamped]) {
       try {
         const stepExecutions: Array<RunbookStepExecutionState> =
           (execution.stepExecutions as unknown as Array<RunbookStepExecutionState>) ||
           [];
 
-        const deadline: Date = getRunningExecutionDeadline({
+        /*
+         * The execution's own deadline, from its steps as they are now, and
+         * never in the grace period after its last write: the one judge,
+         * the same rule RunRunbook keeps in stuckAfter.
+         */
+        const deadline: Date = getRunningExecutionStuckAfter({
           stepExecutions,
           executionUpdatedAt: execution.updatedAt || now,
         });
 
         if (now <= deadline) {
-          // Still inside its own window — a Worker is plausibly still on it.
+          /*
+           * Still inside its own window, or written in the last few minutes
+           * — a Worker is plausibly still on it. It had no deadline yet, or
+           * an early one (a write moved it on without one, or a Worker's
+           * clock is behind this one's): it is given its own, so it is read
+           * again only then - unless a Worker wrote it since it was read,
+           * whose write stands. Its updatedAt is left as it is: the deadline
+           * is reckoned from it.
+           */
+          await RunbookExecutionService.updateColumnsByIdWithoutHooks({
+            id: execution.id!,
+            data: { stuckAfter: deadline },
+            expectedData: {
+              status: RunbookExecutionStatus.Running,
+              stuckAfter: execution.stuckAfter || null,
+            } as unknown as PartialEntity<RunbookExecution>,
+            skipUpdateDateColumn: true,
+          });
           continue;
         }
 

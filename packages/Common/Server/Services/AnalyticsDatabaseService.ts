@@ -69,6 +69,7 @@ import JsonEachRowBody, {
 import JsonCompactEachRowBody, {
   JSON_COMPACT_EACH_ROW_INSERT_SETTINGS,
   JSON_COMPACT_EACH_ROW_WITH_NAMES,
+  JsonCompactEachRowLines,
   isJsonCompactInsertEnabled,
 } from "../Utils/AnalyticsDatabase/JsonCompactEachRowBody";
 import BaseService from "./BaseService";
@@ -495,6 +496,42 @@ export default class AnalyticsDatabaseService<
     return this.nullSameAsLeftOutColumns.has(column);
   }
 
+  // Every column of the model, in the model's order.
+  private modelColumnKeys: Array<string> | null = null;
+
+  /*
+   * The rows as a worker posts them to the telemetry-writer tier, with their
+   * columns named once (#12225). The names line lists every column of the
+   * model, in the model's order, whichever keys the rows write. So the
+   * batches of every worker on this release get the same line, and the
+   * writer inserts them together. Returns null when the rows go as
+   * JSONEachRow lines: a row writes a key the model does not declare, or
+   * CLICKHOUSE_INSERT_JSON_COMPACT=false.
+   */
+  public encodeJsonCompactLines(
+    rows: ReadonlyArray<JSONObject>,
+  ): JsonCompactEachRowLines | null {
+    if (!isJsonCompactInsertEnabled()) {
+      return null;
+    }
+
+    if (!this.modelColumnKeys) {
+      this.modelColumnKeys = this.model.tableColumns.map(
+        (column: AnalyticsTableColumn): string => {
+          return column.key;
+        },
+      );
+    }
+
+    return JsonCompactEachRowBody.encodeUnderNames(
+      rows,
+      this.modelColumnKeys,
+      (column: string): boolean => {
+        return this.isNullSameAsLeftOut(column);
+      },
+    );
+  }
+
   /*
    * Rows already written as JSONEachRow lines - a worker's, posted to the
    * telemetry-writer tier as NDJSON (#12220) - inserted as they are: the
@@ -514,6 +551,34 @@ export default class AnalyticsDatabaseService<
       lines.rowCount,
       (): InsertBody => {
         return { format: "JSONEachRow", chunks: lines.chunks };
+      },
+      options,
+    );
+  }
+
+  /*
+   * Rows already written as JSONCompactEachRowWithNames lines, inserted as
+   * they are, under the names line they came with (#12225). These are the
+   * rows of workers' compact posts to the telemetry-writer tier. No row is
+   * parsed or written again, and ClickHouse reads them with the settings
+   * insertJsonRows sends for its own compact inserts.
+   */
+  @CaptureSpan()
+  public async insertJsonCompactLines(
+    lines: JsonCompactEachRowLines,
+    options?: InsertJsonRowsOptions,
+  ): Promise<void> {
+    if (!lines || lines.rowCount === 0) {
+      return;
+    }
+
+    await this.insertBody(
+      lines.rowCount,
+      (): InsertBody => {
+        return {
+          format: JSON_COMPACT_EACH_ROW_WITH_NAMES,
+          chunks: [lines.names, ...lines.chunks],
+        };
       },
       options,
     );
@@ -1563,6 +1628,118 @@ export default class AnalyticsDatabaseService<
     }
 
     return days;
+  }
+
+  /**
+   * Which of `projectIds` have at least one row in this table in a window,
+   * as their ids in lower case. The daily usage report asks it which of a
+   * page of projects have telemetry it has yet to stage, so that a project
+   * with none is not visited at all (MeteredReportVisits, #12340).
+   *
+   * One read for all of the projects: the project ids of the granules the
+   * primary key keeps for them in the window, every granule read once
+   * however many of the projects it holds. Cheap for projects with little
+   * or no telemetry, and the report hands it only those with no usage
+   * staged in the window. A project with telemetry every day has its usage
+   * staged, and is never read here: for one with a lot of it, this read
+   * would cost what staging its whole window costs.
+   */
+  @CaptureSpan()
+  public async getProjectIdsWithRows(data: {
+    projectIds: Array<ObjectID>;
+    timestampColumnName: keyof TBaseModel | string;
+    startDate: Date;
+    endDate: Date;
+    // Rows never billed, left out as getDaysWithRows leaves them out.
+    excludeNames?: Array<string> | undefined;
+  }): Promise<Set<string>> {
+    const timestampColumnName: string = data.timestampColumnName.toString();
+
+    if (!this.model.getTableColumn(timestampColumnName)) {
+      throw new BadDataException(
+        `${this.model.tableName} has no column ${timestampColumnName} to tell when a row was written, so which projects have rows cannot be read by it.`,
+      );
+    }
+
+    const excludeNames: Array<string> = data.excludeNames || [];
+
+    // Same refusal, for the same reason, as getDaysWithRows.
+    if (
+      excludeNames.length > 0 &&
+      !this.model.getTableColumn("name")?.required
+    ) {
+      throw new BadDataException(
+        `${this.model.tableName} has no required name column, so rows cannot be left out by their names.`,
+      );
+    }
+
+    const projectIds: Array<string> = Array.from(
+      new Set(
+        data.projectIds.map((projectId: ObjectID): string => {
+          return projectId.toString().toLowerCase();
+        }),
+      ),
+    );
+
+    if (projectIds.length === 0) {
+      return new Set<string>();
+    }
+
+    if (!this.database) {
+      this.useDefaultDatabase();
+    }
+    const databaseName: string =
+      this.database!.getDatasourceOptions().database!;
+
+    const statement: Statement = SQL`SELECT DISTINCT projectId AS projectId FROM ${databaseName}.${this.model.tableName} WHERE projectId IN ${{
+      type: TableColumnType.ArrayText,
+      value: projectIds,
+    }} AND ${timestampColumnName} >= ${{
+      type: TableColumnType.DateTime64,
+      value: data.startDate,
+    }} AND ${timestampColumnName} <= ${{
+      type: TableColumnType.DateTime64,
+      value: data.endDate,
+    }}`;
+
+    if (excludeNames.length > 0) {
+      statement.append(
+        SQL` AND name NOT IN ${{
+          type: TableColumnType.ArrayText,
+          value: excludeNames,
+        }}`,
+      );
+    }
+
+    /*
+     * No timeout_overflow_mode='break', as on getDaysWithRows: a partial
+     * answer would pass over a project with usage still to bill.
+     */
+    statement.append(getQuerySettings({ maxExecutionTimeInSeconds: 120 }));
+
+    const dbResult: ResultSet<"JSON"> = await this.executeQuery(statement);
+    const responseJSON: ResponseJSON<JSONObject> =
+      await dbResult.json<JSONObject>();
+    const items: Array<JSONObject> = responseJSON.data ? responseJSON.data : [];
+
+    const asked: Set<string> = new Set(projectIds);
+    const found: Set<string> = new Set<string>();
+
+    for (const item of items) {
+      const projectId: unknown = item["projectId"];
+
+      if (typeof projectId !== "string") {
+        continue;
+      }
+
+      const lowerCased: string = projectId.toLowerCase();
+
+      if (asked.has(lowerCased)) {
+        found.add(lowerCased);
+      }
+    }
+
+    return found;
   }
 
   /*

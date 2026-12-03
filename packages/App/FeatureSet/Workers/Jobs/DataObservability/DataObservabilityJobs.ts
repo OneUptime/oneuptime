@@ -10,7 +10,6 @@ import DataReconciliationCompare from "Common/Server/Utils/DataObservability/Dat
 import {
   DATA_OBSERVABILITY_COLLECT_STORE_JOB,
   DATA_OBSERVABILITY_DISCOVER_TABLE_USAGE_JOB,
-  queueTableHealthCollectionForEach,
   queueTableUsageDiscoveryForEach,
 } from "Common/Server/Utils/DataObservability/DataObservabilityJobs";
 import TableUsageDiscovery from "Common/Server/Utils/DataObservability/TableUsageDiscovery";
@@ -23,9 +22,10 @@ import {
   EVERY_HOUR,
 } from "Common/Utils/CronTime";
 import { IsBillingEnabled } from "Common/Server/EnvironmentConfig";
-import DataStoreService from "Common/Server/Services/DataStoreService";
+import JobDeadline from "Common/Server/Utils/JobDeadline";
 import logger from "Common/Server/Utils/Logger";
 import { WatchedTableMeteredPlan } from "Common/Server/Types/Billing/MeteredPlan/AllMeteredPlans";
+import WatchedTableMeteredPlanType from "Common/Server/Types/Billing/MeteredPlan/WatchedTableMeteredPlan";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 
@@ -33,8 +33,11 @@ import ObjectID from "Common/Types/ObjectID";
  * DATA OBSERVABILITY'S SCHEDULE.
  *
  * Every five minutes, claim the stores whose table health is due on a
- * worker and queue one collection per store. Stores a probe collects are
- * claimed by their probe's own poll instead (ProbeIngest/DataObservability).
+ * worker, oldest due first, and queue one collection per store - every
+ * store due, a claim of 500 at a time, up to 10,000 a run (#12367,
+ * DataObservabilityRunner.claimAndQueueDueStores). Stores a probe collects
+ * are claimed by their probe's own poll instead
+ * (ProbeIngest/DataObservability).
  *
  * Every fifteen minutes, queue one table usage discovery per project whose
  * databases are read: which services read and write each table, from the
@@ -56,9 +59,6 @@ import ObjectID from "Common/Types/ObjectID";
  * failed refreshes (DataBiRefreshCheck).
  */
 
-// The most stores claimed for collection per run.
-const STORES_CLAIMED_PER_RUN: number = 100;
-
 // How long one store's collection may run: a handful of catalog statements, each bounded.
 const COLLECT_STORE_TIMEOUT_IN_MS: number = 5 * 60 * 1000;
 
@@ -78,10 +78,8 @@ RunCron(
     runOnStartup: false,
     timeoutInMS: 4 * 60 * 1000,
   },
-  async () => {
-    await queueTableHealthCollectionForEach(
-      await DataObservabilityRunner.claimDueStores(STORES_CLAIMED_PER_RUN),
-    );
+  async (deadline: JobDeadline = JobDeadline.none()): Promise<void> => {
+    await DataObservabilityRunner.claimAndQueueDueStores(deadline);
   },
 );
 
@@ -107,6 +105,12 @@ const DISCOVER_TABLE_USAGE_TIMEOUT_IN_MS: number = 5 * 60 * 1000;
 /*
  * The tables each project has under watch, counted for the bill, which charges
  * nothing for them until the plan has a price (WatchedTableMeteredPlan).
+ *
+ * Only the projects with a watched table, and those whose last report had
+ * some - to report, once, that they now owe nothing - found in one statement
+ * (WatchedTableMeteredPlan.getProjectIdsToCount, #12370). It used to read
+ * every row of DataStore, the stores Data Security keeps for every service's
+ * telemetry included, to visit every project with one.
  */
 RunCron(
   "DataObservability:CountWatchedTables",
@@ -115,28 +119,22 @@ RunCron(
     runOnStartup: false,
     timeoutInMS: 30 * 60 * 1000,
   },
-  async () => {
+  async (deadline: JobDeadline = JobDeadline.none()): Promise<void> => {
     if (!IsBillingEnabled) {
       return;
     }
 
-    const projectIds: Map<string, ObjectID> = new Map();
+    const projectIds: Array<ObjectID> =
+      await WatchedTableMeteredPlanType.getProjectIdsToCount();
 
-    /*
-     * Every project with a store, archived or not: one that stopped watching
-     * everything still has to report that it now owes nothing.
-     */
-    for (const store of await DataStoreService.findAllBy({
-      query: {},
-      select: { projectId: true },
-      props: { isRoot: true },
-    })) {
-      if (store.projectId) {
-        projectIds.set(store.projectId.toString(), store.projectId);
+    for (const projectId of projectIds) {
+      if (deadline.hasPassed()) {
+        logger.warn(
+          "Data Observability: the daily watched tables count ran out of time before every project was counted.",
+        );
+        break;
       }
-    }
 
-    for (const projectId of projectIds.values()) {
       try {
         await WatchedTableMeteredPlan.reportQuantityToBillingProvider(
           projectId,

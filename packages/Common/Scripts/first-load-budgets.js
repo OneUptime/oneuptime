@@ -1,23 +1,29 @@
 /*
- * What a visitor downloads before a public page can draw, held to a budget.
+ * What a visitor downloads before a page can draw, held to a budget.
  *
  *   node packages/Common/Scripts/first-load-budgets.js
  *
- * For each public page below - the sign-in and sign-up pages, a status page
- * and a public dashboard - it builds the page's frontend as its image does
- * (npm run analyze: NODE_ENV=production, which also writes esbuild's
- * metafile), follows the frontend's entry and the page's own chunk through
+ * For each page below - the sign-in and sign-up pages, a status page, a
+ * public dashboard, and the Dashboard's and the Admin Dashboard's (#12415) -
+ * it builds the page's frontend as its image does (npm run analyze:
+ * NODE_ENV=production, which also writes esbuild's metafile), follows the
+ * frontend's entry and the page's own chunk, where it has one, through
  * every chunk they import statically (a lazily loaded chunk waits for a
  * visit), adds what the page's <head> loads before it can draw - the
- * frontend's Tailwind stylesheet (headAssets) - and gzips each file as
- * Nginx serves it (gzip_comp_level 5, packages/Nginx/default.conf.template).
- * Each page's line says how much is left under its ceiling. A page over its
- * ceiling fails the run, naming the packages and folders that weigh the most
- * in it, and one with less than 1% of it left warns (WARNING_HEADROOM_SHARE).
+ * frontend's Tailwind stylesheet (headAssets) - and counts each file as a
+ * browser is sent it (sentBytes, #12520): the brotli the build wrote beside
+ * it (Common/UI/esbuild-precompress.js, #12392), which every browser takes
+ * over https, and which the ceilings hold; and beside that the gzip a
+ * browser takes over plain http, where browsers offer no brotli.
+ * Each page's line says how much is left under its ceiling, and how much of
+ * it is the frontend's entry: the one file every page of the frontend waits
+ * for, which each build names anew (#12411), so that every visitor
+ * downloads it again after a deploy. A page over its ceiling fails the run,
+ * naming the packages and folders that weigh the most in it, and one with
+ * less than 1% of it left warns (WARNING_HEADROOM_SHARE).
  *
- * It builds every other frontend of the shared esbuild config too - the
- * Dashboard and the Admin Dashboard - and reads each build for a package it
- * bundles twice, from two installs (Common's and the frontend's own, say).
+ * It reads every frontend's build, too, for a package it bundles twice,
+ * from two installs (Common's and the frontend's own, say).
  * Common/UI/esbuild-single-copy.js gives each frontend Common's copy of a
  * package both install; a package OneUptime's own code still imports from
  * two installs fails the run, naming them and their versions (issue
@@ -39,6 +45,7 @@ const childProcess = require("child_process");
 const fs = require("fs");
 const path = require("path");
 const zlib = require("zlib");
+const { ENCODINGS } = require("../UI/esbuild-precompress.js");
 const { packagesFromSeveralInstalls } = require("../UI/esbuild-single-copy.js");
 const { STYLESHEET_FILE_PATTERN } = require("../UI/esbuild-tailwind.js");
 
@@ -47,7 +54,7 @@ const FEATURE_SETS = path.resolve(__dirname, "..", "..", "App", "FeatureSet");
 /*
  * Every frontend built from the shared esbuild config
  * (Common/UI/esbuild-config.js), each checked for a package it bundles from
- * two installs. The pages below are in three of them.
+ * two installs. Each has a page below.
  */
 const FRONTENDS = [
   "Accounts",
@@ -61,8 +68,20 @@ const FRONTENDS = [
 const DIST = path.join("public", "dist");
 const ENTRY = "src/Index.tsx";
 
-// As Nginx compresses what it sends.
-const GZIP_LEVEL = 5;
+/*
+ * As the ingress compresses a file the App sends as it is: gzip at level 5,
+ * from 1,000 bytes on (gzip_comp_level and gzip_min_length,
+ * packages/Nginx/default.conf.template). It sends a shorter one as it is.
+ */
+const INGRESS_GZIP_LEVEL = 5;
+const INGRESS_GZIP_MIN_BYTES = 1000;
+
+// What the build writes beside a file it compresses, by the encoding's name.
+const ENCODING_SUFFIXES = Object.fromEntries(
+  ENCODINGS.map(({ encoding, suffix }) => {
+    return [encoding, suffix];
+  }),
+);
 
 // How many of a page's heaviest packages and folders a failure names.
 const HEAVIEST_NAMED = 8;
@@ -79,30 +98,29 @@ const WARNING_HEADROOM_SHARE = 0.01;
 const KIB = 1024;
 
 /*
- * Tailwind's runtime and the reading direction it is configured with
- * (Common/UI/esbuild-config.js copies both beside every frontend): what each
- * page's <head> loaded, and the browser ran, before the page could draw,
- * until its frontend's build compiled the stylesheet its pages link in
- * their place (#12407). A line names it beside the stylesheet; a frontend
- * whose build wrote none is counted with it, as its pages load it then.
+ * Tailwind's runtime and the reading direction it is configured with, by
+ * the names the pages ask for them: what each page's <head> loaded, and the
+ * browser ran, before the page could draw, until its frontend's build
+ * compiled the stylesheet its pages link in their place (#12407). A line
+ * names it beside the stylesheet; a frontend whose build wrote none is
+ * counted with it, as its pages load it then. The build copies both into
+ * TAILWIND_RUNTIME_FOLDER of every frontend, and compresses them with its
+ * own files (copyTailwindAsset and tailwindAssetPaths,
+ * Common/UI/esbuild-config.js).
  */
-const TAILWIND_RUNTIME_FILES = [
-  path.resolve(
-    __dirname,
-    "..",
-    "Server",
-    "Static",
-    "Vendor",
-    "tailwind",
-    "tailwind-3.4.5.js",
-  ),
-  path.resolve(__dirname, "..", "UI", "Styles", "TailwindReadingDirection.js"),
+const TAILWIND_RUNTIME_NAMES = [
+  "tailwind-3.4.5.js",
+  "tailwind-reading-direction.js",
 ];
+const TAILWIND_RUNTIME_FOLDER = path.join("public", "assets", "js");
 
 /*
- * The pages, each with its frontend, the chunk its route loads and its
- * ceiling in gzip bytes. Each ceiling was set about 2% above the page's size
- * on the date beside it, built as the Compile workflow builds it: a fresh
+ * The pages, each with its frontend, the chunk its route loads - none for a
+ * page its frontend's entry draws, which has no chunk of its own - and its
+ * ceiling in the bytes a browser is sent over https (sentBytes' brotli;
+ * gzip level 5 until #12520, which the dates before it measured). Each
+ * ceiling was set about 2% above the page's size on the date beside it,
+ * built as the Compile workflow builds it: a fresh
  * `npm install` of Common and of each frontend. A checkout whose installs
  * differ - older ones, or packages linked from one frontend into another's
  * node_modules for development - can measure tens of KiB either way, so
@@ -122,7 +140,9 @@ const PAGES = [
     // 2026-11-16: 727,932 bytes (783,588 on main that day, 4.8 KiB under 770 KiB), reading JSON and the Monitor model without every monitor type (#8821), and loading a rule's condition builder only for a rule's form (#7615).
     // 2026-11-23: 751,547 bytes, and the ceiling raised to about 2% above it. Since 17.1.0 (740,372 bytes) the form it draws asks the User model's lists which fields to draw and whether anybody may send it, and every model's lists are read with the product levels (#10289), with the product tables those read (5.4 KiB); the permissions they name, the levels' own among them (2.9 KiB); every date is written from OneUptime's time zone data, in the reader's language (1.6 KiB); any request may meet the refusal that waits for "confirm it's you" (#10155, 1.1 KiB); and the form's API client adds or takes off a list's single entries (0.9 KiB) and reads through a relation only what its reader may (0.5 KiB). The captcha loads only while the server asks for one (6.8 KiB), and the tables of no product not at all (1 KiB).
     // 2026-12-03: its <head> counted too (headAssets): the Tailwind stylesheet the Accounts build compiles, 19,006 bytes (18.6 KiB), which it links in place of Tailwind's runtime - 135,919 bytes (132.7 KiB) the page waited for, then ran, and no ceiling counted (#12407). The ceiling raised by the stylesheet and 1 KiB for the classes code adds to it.
-    ceiling: 770 * KIB,
+    // 2026-12-03: counted as a browser is sent it (#12520): 653,799 bytes (638.5 KiB), the brotli the build writes, which every browser takes over https (#12392), where gzip level 5, which the ingress no longer sends a browser, counted 785,966 - 2.5 KiB under 770 KiB - and plain http's gzip level 9 counts 773,359. The ceiling about 2% above it.
+    // 2026-12-03: 644,545 bytes (629.4 KiB), loading moment-timezone's time zone data from 1970 on (#12417): 9,360 bytes less; plain http's gzip counts 757,453, 16,087 less. The ceiling lowered to about 2% above it.
+    ceiling: 643 * KIB,
   },
   {
     frontend: "Accounts",
@@ -137,7 +157,9 @@ const PAGES = [
     // 2026-11-16: 725,918 bytes (787,368 on main that day, 1.1 KiB under 770 KiB), reading JSON without every monitor type (#8821), loading a rule's condition builder only for a rule's form, and reading billing and the daily check-in from the page's configuration rather than the server's (#7615).
     // 2026-11-30: 744,902 bytes (727.4 KiB), and the ceiling raised to ~2% above it. Already at 724.5 KiB (0.5 KiB under 725 KiB) on main; moving i18next 23.16.8 -> 27.2.10 and react-i18next 15.7.4 -> 18.0.3 for GHSA-6jcc-5g8w-32mx (#10871) added ~2.9 KiB gzipped across every frontend.
     // 2026-12-03: its <head> counted too (headAssets): the Tailwind stylesheet the Accounts build compiles, 19,006 bytes (18.6 KiB), which it links in place of Tailwind's runtime - 135,919 bytes (132.7 KiB) the page waited for, then ran, and no ceiling counted (#12407). The ceiling raised by the stylesheet and 1 KiB for the classes code adds to it.
-    ceiling: 765 * KIB,
+    // 2026-12-03: counted as a browser is sent it (#12520): 642,752 bytes (627.7 KiB), the brotli the build writes, which every browser takes over https (#12392), where gzip level 5, which the ingress no longer sends a browser, counted 773,862, and plain http's gzip level 9 counts 760,790. The ceiling about 2% above it.
+    // 2026-12-03: 633,471 bytes (618.6 KiB), loading moment-timezone's time zone data from 1970 on (#12417): 9,404 bytes less; plain http's gzip counts 744,884, 16,092 less. The ceiling lowered to about 2% above it.
+    ceiling: 631 * KIB,
   },
   {
     frontend: "StatusPage",
@@ -151,7 +173,9 @@ const PAGES = [
     // 2026-11-16: 927,460 bytes (982,809 on main that day, 0.2 KiB under 960 KiB), reading JSON and the Monitor model without every monitor type (#8821), and loading a rule's condition builder only for a rule's form (#7615).
     // 2026-11-20: 952,251 bytes, and the ceiling raised to about 2% above it. Since 17.0.0 (946,666 bytes) the page loads tzdata 2026f (moment-timezone 0.6.6, #9999), which every time it shows is converted with - 1.1 KiB, enough alone to take it over 925 KiB; the models its pages read, and those they name, grown with the features since (a Kubernetes node's disk, new settings of monitors, projects and teams, and their permissions: 2.6 KiB); and the layer every tooltip is drawn on (#9769), the words for a name a project already has (#9674) and the Android mark (1.8 KiB).
     // 2026-12-03: its <head> counted too (headAssets): the Tailwind stylesheet the status page build compiles, 26,508 bytes (25.9 KiB), which it links in place of Tailwind's runtime - 135,919 bytes (132.7 KiB) the page waited for, then ran, and no ceiling counted (#12407). A page whose own header, footer or JavaScript is served loads the runtime still, as it did. The ceiling raised by the stylesheet and 1 KiB for the classes code adds to it.
-    ceiling: 977 * KIB,
+    // 2026-12-03: counted as a browser is sent it (#12520): 756,815 bytes (739.1 KiB), the brotli the build writes, which every browser takes over https (#12392), where gzip level 5, which the ingress no longer sends a browser, counted 935,989, and plain http's gzip level 9 counts 919,518. The ceiling about 2% above it.
+    // 2026-12-03: 747,765 bytes (730.2 KiB), loading moment-timezone's time zone data from 1970 on (#12417): 9,478 bytes less; plain http's gzip counts 904,102, 16,106 less. The ceiling lowered to about 2% above it.
+    ceiling: 745 * KIB,
   },
   {
     frontend: "PublicDashboard",
@@ -167,7 +191,33 @@ const PAGES = [
     // 2026-11-18: 1,315,342 bytes (1,443,146 on main that day), bundling one copy of recharts where Common's charts and the Dashboard's widgets each brought their own (#9335).
     // 2026-11-23: 1,377,224 bytes, and the ceiling raised to about 2% above it. Since 17.1.0 (1,329,669 bytes) its widgets draw more of their charts: a value axis stepped so no two ticks read alike, a PromQL query read as written (#6796), a retired cloud metric's query moved onto its successor, a Data Source widget's queries read in one place (about 12 KiB); the models they read have the product levels their lists are read with (#10289, 4.8 KiB), the permissions those name (2.8 KiB) and their resources' new fields (about 3 KiB); a dashboard that asks its visitors to sign in (#10250) words its sign-in pages in each of the 18 languages the page has every word of from its first render (Common/UI/Utils/VisitorLanguage: 6.4 KiB); every date is written from OneUptime's time zone data; and any request may meet the "confirm it's you" refusal (#10155, 1.1 KiB). The sign-in pages themselves load only when one is drawn (1.6 KiB), and the tables of no product not at all (1 KiB).
     // 2026-12-03: its <head> counted too (headAssets): the Tailwind stylesheet the public dashboard build compiles, 25,481 bytes (24.9 KiB), which it links in place of Tailwind's runtime - 135,919 bytes (132.7 KiB) the page waited for, then ran, and no ceiling counted (#12407). The ceiling has room for it: 877.5 KiB with it that day.
-    ceiling: 1375 * KIB,
+    // 2026-12-03: counted as a browser is sent it (#12520): 753,310 bytes (735.7 KiB), the brotli the build writes, which every browser takes over https (#12392), where gzip level 5, which the ingress no longer sends a browser, counted 899,031, and plain http's gzip level 9 counts 886,150. The ceiling about 2% above it again: it stayed at 1,375 KiB when code-splitting the widgets (2026-11-29) took a third off the page.
+    // 2026-12-03: 744,159 bytes (726.7 KiB), loading moment-timezone's time zone data from 1970 on (#12417): 9,546 bytes less; plain http's gzip counts 870,301, 16,126 less. The ceiling lowered to about 2% above it.
+    ceiling: 742 * KIB,
+  },
+  {
+    frontend: "Dashboard",
+    page: "a project's home (/dashboard/:projectId/home)",
+    // No route: src/App.tsx imports Home statically, so the entry draws it.
+    // 2026-12-03: first held to a ceiling (#12415): 2,192,183 bytes (2140.8 KiB) in 549 files as a browser is sent them over https, the entry 178,102 of it and its <head>'s Tailwind stylesheet 30,981; plain http's gzip counts 2,589,039. The ceiling about 2% above it. Every page of the Dashboard loads this before its own: a page a route loads lazily adds its route's chunks to it.
+    // 2026-12-03: 2,183,448 bytes (2132.3 KiB), loading moment-timezone's time zone data from 1970 on (#12417): 9,017 bytes less; plain http's gzip counts 2,573,706, 16,004 less. The ceiling lowered to about 2% above it.
+    ceiling: 2175 * KIB,
+  },
+  {
+    frontend: "Dashboard",
+    page: "a project's monitors (/dashboard/:projectId/monitors)",
+    route: "src/Routes/MonitorsRoutes.tsx",
+    // 2026-12-03: first held to a ceiling (#12415): 4,171,252 bytes (4073.5 KiB) in 978 files as a browser is sent them over https, the entry 178,102 of it and its <head>'s Tailwind stylesheet 30,981; plain http's gzip counts 4,873,284. The ceiling about 2% above it. Its route brings every page of a monitor's with it (src/Routes/MonitorsRoutes.tsx imports them statically): 1,979,069 bytes more than a project's home.
+    // 2026-12-03: 4,162,659 bytes (4065.1 KiB), loading moment-timezone's time zone data from 1970 on (#12417): 9,178 bytes less; plain http's gzip counts 4,858,032, 15,817 less. The ceiling lowered to about 2% above it.
+    ceiling: 4147 * KIB,
+  },
+  {
+    frontend: "AdminDashboard",
+    page: "any page (/admin)",
+    // No route: its entry draws every page, and loads none lazily.
+    // 2026-12-03: first held to a ceiling (#12415): 1,321,254 bytes (1290.3 KiB) in 133 files as a browser is sent them over https, the entry 324,043 of it and its <head>'s Tailwind stylesheet 17,538; plain http's gzip counts 1,568,881. The ceiling about 2% above it.
+    // 2026-12-03: 1,312,318 bytes (1281.6 KiB), loading moment-timezone's time zone data from 1970 on (#12417): 8,628 bytes less; plain http's gzip counts 1,553,300, 16,140 less. The ceiling lowered to about 2% above it.
+    ceiling: 1308 * KIB,
   },
 ];
 
@@ -179,7 +229,8 @@ const PAGES = [
  * - what the first load can draw, and what the server can send - and the
  * words only an area draws, which load with the area
  * (Common/UI/esbuild-locale-areas.js). One ceiling holds every language's
- * core: what a change adds to them, it adds to each.
+ * core, as a browser is sent it over https (sentBytes): what a change adds
+ * to them, it adds to each.
  */
 const LANGUAGE_CORES = [
   {
@@ -188,7 +239,8 @@ const LANGUAGE_CORES = [
     locales: "src/Locales",
     fallbackLanguage: "en",
     // 2026-12-03: 827,760 (Norwegian) to 1,113,777 bytes (Persian), the ceiling about 2% above the heaviest; German 978,784 bytes and Japanese 1,071,991, which loaded 2,363 KiB and 2,558 KiB whole before.
-    ceiling: 1110 * KIB,
+    // 2026-12-03: counted as a browser is sent it (#12520): 588,174 (Simplified Chinese) to 808,436 bytes (Persian), the brotli the build writes, which every browser takes over https (#12392), where gzip level 5, which the ingress no longer sends a browser, counted 829,124 (Norwegian) to 1,114,985 (Persian), and plain http's gzip level 9 counts up to 1,099,703 (Persian). The ceiling about 2% above the heaviest.
+    ceiling: 806 * KIB,
   },
 ];
 
@@ -239,8 +291,73 @@ function firstLoadOutputs(metafile, starts) {
   return Array.from(seen).sort();
 }
 
-function gzipBytes(contents) {
-  return zlib.gzipSync(contents, { level: GZIP_LEVEL }).length;
+/*
+ * What a browser is sent for one file of a production build (#12520). The
+ * build writes its brotli and its gzip beside each file it compresses
+ * (Common/UI/esbuild-precompress.js, #12392), and the App sends the one the
+ * browser takes (Common/Server/Utils/PrecompressedFiles.ts): the brotli to
+ * every browser over https, the gzip over plain http, where browsers offer
+ * no brotli. A file the build wrote neither for - under its 1 KiB, or no
+ * smaller compressed - goes as it is, and the ingress gzips it on the way
+ * (INGRESS_GZIP_LEVEL, from INGRESS_GZIP_MIN_BYTES on).
+ *
+ * encodedBytes(encoding) is the length of what the build wrote beside the
+ * file for "br" or "gzip", or null where it wrote nothing. What it returns:
+ * `brotli`, the bytes sent over https, which the ceilings hold, and `gzip`,
+ * those sent over plain http.
+ */
+function sentBytes(contents, encodedBytes = () => null) {
+  let throughTheIngress = null;
+  const asTheIngressSendsIt = () => {
+    if (throughTheIngress === null) {
+      throughTheIngress =
+        contents.length >= INGRESS_GZIP_MIN_BYTES
+          ? zlib.gzipSync(contents, { level: INGRESS_GZIP_LEVEL }).length
+          : contents.length;
+    }
+
+    return throughTheIngress;
+  };
+  const brotli = encodedBytes("br");
+  const gzip = encodedBytes("gzip");
+
+  return {
+    // The App prefers brotli, then gzip, among what the build wrote.
+    brotli:
+      brotli !== null ? brotli : gzip !== null ? gzip : asTheIngressSendsIt(),
+    gzip: gzip !== null ? gzip : asTheIngressSendsIt(),
+  };
+}
+
+/*
+ * A file the build wrote, as a browser is sent it (sentBytes), from the
+ * encodings beside it. One older than the file is not sent, as the App does
+ * not send it (PrecompressedFiles).
+ */
+function readSent(filePath) {
+  const written = fs.statSync(filePath).mtimeMs;
+
+  return sentBytes(fs.readFileSync(filePath), (encoding) => {
+    const encodedPath = `${filePath}${ENCODING_SUFFIXES[encoding]}`;
+
+    if (!fs.existsSync(encodedPath)) {
+      return null;
+    }
+
+    const stats = fs.statSync(encodedPath);
+
+    return stats.mtimeMs < written ? null : stats.size;
+  });
+}
+
+// What some files are sent as (sentBytes), added up.
+function sumSent(sizes) {
+  return sizes.reduce(
+    (sum, size) => {
+      return { brotli: sum.brotli + size.brotli, gzip: sum.gzip + size.gzip };
+    },
+    { brotli: 0, gzip: 0 },
+  );
 }
 
 /*
@@ -293,6 +410,11 @@ function heaviest(metafile, outputs, count = HEAVIEST_NAMED) {
     });
 }
 
+// A file's name and what it is sent as: `bytes` over https, `gzipBytes` over plain http.
+function sentAsset(name, sent) {
+  return { name, bytes: sent.brotli, gzipBytes: sent.gzip };
+}
+
 /*
  * What a frontend's pages load in <head> before they can draw, beside their
  * scripts, from the names of the files its build wrote (#12407): the
@@ -300,23 +422,14 @@ function heaviest(metafile, outputs, count = HEAVIEST_NAMED) {
  * browser waits for - named with the runtime it stands in for; or, where
  * the build wrote none (or two, which no build leaves), the runtime, which
  * the frontend's pages then load, as the server finds a stylesheet
- * (App/FeatureSet/Frontend/FrontendTailwindStylesheet.ts). Each gzipped.
- * readBuilt reads a file the build wrote; readRuntime one of
- * TAILWIND_RUNTIME_FILES.
+ * (App/FeatureSet/Frontend/FrontendTailwindStylesheet.ts). Each as a
+ * browser is sent it: sentOfBuilt(name) says what for a file the build
+ * wrote, and sentOfRuntime(name) for one of TAILWIND_RUNTIME_NAMES
+ * (sentBytes).
  */
-function headAssets(
-  builtFiles,
-  readBuilt,
-  readRuntime = (file) => {
-    return fs.readFileSync(file);
-  },
-) {
-  const runtime = TAILWIND_RUNTIME_FILES.map((file, index) => {
-    return {
-      // As the pages ask for them (Common/UI/esbuild-config.js).
-      name: index === 0 ? path.basename(file) : "tailwind-reading-direction.js",
-      bytes: gzipBytes(readRuntime(file)),
-    };
+function headAssets(builtFiles, sentOfBuilt, sentOfRuntime) {
+  const runtime = TAILWIND_RUNTIME_NAMES.map((name) => {
+    return sentAsset(name, sentOfRuntime(name));
   });
   const stylesheets = builtFiles.filter((name) => {
     return STYLESHEET_FILE_PATTERN.test(name);
@@ -327,50 +440,63 @@ function headAssets(
   }
 
   return {
-    assets: [
-      { name: stylesheets[0], bytes: gzipBytes(readBuilt(stylesheets[0])) },
-    ],
-    inPlaceOf: {
-      name: "Tailwind's runtime",
-      bytes: runtime.reduce((sum, asset) => {
-        return sum + asset.bytes;
-      }, 0),
-    },
+    assets: [sentAsset(stylesheets[0], sentOfBuilt(stylesheets[0]))],
+    inPlaceOf: sentAsset(
+      "Tailwind's runtime",
+      sumSent(
+        runtime.map((asset) => {
+          return { brotli: asset.bytes, gzip: asset.gzipBytes };
+        }),
+      ),
+    ),
   };
 }
 
 /*
- * One page's first load: its outputs, their gzip bytes with what its <head>
- * loads (headAssets), and the ceiling's verdict. readOutput reads a built
- * file by its metafile path.
+ * One page's first load: its outputs - its frontend's entry and its route's
+ * chunk, or the entry alone for a page with no route (#12415), and what
+ * they import statically - what a browser is sent for them, its entry's
+ * share of it, what its <head> loads (headAssets), and the ceiling's
+ * verdict on what it is sent over https. sentOf(file) says what a browser
+ * is sent for a built file, by its metafile path (sentBytes).
  */
 function measurePage(
   metafile,
   page,
-  readOutput,
+  sentOf,
   head = { assets: [], inPlaceOf: null },
 ) {
-  const outputs = firstLoadOutputs(metafile, [
-    outputFor(metafile, ENTRY),
-    outputFor(metafile, page.route),
-  ]);
-  const scriptBytes = outputs.reduce((sum, file) => {
-    return sum + gzipBytes(readOutput(file));
-  }, 0);
-  const headBytes = head.assets.reduce((sum, asset) => {
-    return sum + asset.bytes;
-  }, 0);
-  const bytes = scriptBytes + headBytes;
+  const entry = outputFor(metafile, ENTRY);
+  const outputs = firstLoadOutputs(
+    metafile,
+    page.route ? [entry, outputFor(metafile, page.route)] : [entry],
+  );
+  const sent = new Map(
+    outputs.map((file) => {
+      return [file, sentOf(file)];
+    }),
+  );
+  const scripts = sumSent(Array.from(sent.values()));
+  const headSent = sumSent(
+    head.assets.map((asset) => {
+      return { brotli: asset.bytes, gzip: asset.gzipBytes };
+    }),
+  );
+  const bytes = scripts.brotli + headSent.brotli;
 
   const over = bytes > page.ceiling;
 
   return {
     ...page,
     outputs,
+    // The entry, by its file's name: Index-<HASH>.js in a production build.
+    entry: sentAsset(path.basename(entry), sent.get(entry)),
     head,
-    scriptBytes,
-    headBytes,
+    scriptBytes: scripts.brotli,
+    headBytes: headSent.brotli,
     bytes,
+    // What a browser is sent over plain http: gzip, where https sends brotli.
+    gzipBytes: scripts.gzip + headSent.gzip,
     over,
     // What is left under the ceiling: below zero when over it.
     headroom: page.ceiling - bytes,
@@ -382,10 +508,11 @@ function measurePage(
 
 /*
  * A frontend's languages' cores (LANGUAGE_CORES): each language's chunk but
- * its fallback's, gzipped, heaviest first, and the ceiling's verdict on
- * each. readOutput reads a built file by its metafile path.
+ * its fallback's, as a browser is sent it, heaviest first over https, and
+ * the ceiling's verdict on each. sentOf(file) says what a browser is sent
+ * for a built file, by its metafile path (sentBytes).
  */
-function measureLanguageCores(metafile, cores, readOutput) {
+function measureLanguageCores(metafile, cores, sentOf) {
   const prefix = `${cores.locales}/`;
   const languages = [];
 
@@ -402,10 +529,13 @@ function measureLanguageCores(metafile, cores, readOutput) {
       continue;
     }
 
+    const sent = sentOf(file);
+
     languages.push({
       language,
       file,
-      bytes: gzipBytes(readOutput(file)),
+      bytes: sent.brotli,
+      gzipBytes: sent.gzip,
     });
   }
 
@@ -438,14 +568,18 @@ function kib(bytes) {
 }
 
 /*
- * "Dashboard's 17 languages but en load 808.4 KiB (no) to 1087.7 KiB (fa)
- * of their words gzipped before the first render, ceiling 1110.0 KiB,
- * 22.3 KiB under it", naming each language over it.
+ * "Dashboard's 17 languages but en load 574.4 KiB (zh-CN) to 789.5 KiB (fa)
+ * of their words before the first render, as brotli over https (up to
+ * 1073.9 KiB, fa's, as gzip over plain http), ceiling 806.0 KiB, 16.5 KiB
+ * under it", naming each language over it.
  */
 function describeLanguageCores(result) {
   const heaviest = result.languages[0];
   const lightest = result.languages[result.languages.length - 1];
-  const line = `${result.frontend}'s ${result.languages.length} languages but ${result.fallbackLanguage} load ${kib(lightest.bytes)} (${lightest.language}) to ${kib(heaviest.bytes)} (${heaviest.language}) of their words gzipped before the first render, ceiling ${kib(result.ceiling)}`;
+  const heaviestAsGzip = result.languages.reduce((most, language) => {
+    return language.gzipBytes > most.gzipBytes ? language : most;
+  });
+  const line = `${result.frontend}'s ${result.languages.length} languages but ${result.fallbackLanguage} load ${kib(lightest.bytes)} (${lightest.language}) to ${kib(heaviest.bytes)} (${heaviest.language}) of their words before the first render, as brotli over https (up to ${kib(heaviestAsGzip.gzipBytes)}, ${heaviestAsGzip.language}'s, as gzip over plain http), ceiling ${kib(result.ceiling)}`;
 
   if (!result.over) {
     return `${line}, ${kib(result.headroom)} under it`;
@@ -497,8 +631,27 @@ function describeHead(result) {
   return ` and its <head>'s ${names} (${kib(result.headBytes)}${inPlaceOf})`;
 }
 
+/*
+ * What a page's entry adds to its line (#12415): " (the entry,
+ * Index-0123ABCD.js, 19.0 KiB of it)" - nothing for a page measured
+ * without it.
+ */
+function describeEntry(result) {
+  if (!result.entry) {
+    return "";
+  }
+
+  return ` (the entry, ${result.entry.name}, ${kib(result.entry.bytes)} of it)`;
+}
+
+/*
+ * "Accounts sign-in (/accounts/login): 638.5 KiB as brotli over https
+ * (755.2 KiB as gzip over plain http) in 98 files (the entry, ...) and its
+ * <head>'s ..., ceiling 652.0 KiB, 13.5 KiB under it", or what to do over
+ * it.
+ */
 function describe(result) {
-  const line = `${result.frontend} ${result.page}: ${kib(result.bytes)} gzipped in ${result.outputs.length} files${describeHead(result)}, ceiling ${kib(result.ceiling)}`;
+  const line = `${result.frontend} ${result.page}: ${kib(result.bytes)} as brotli over https (${kib(result.gzipBytes)} as gzip over plain http) in ${result.outputs.length} files${describeEntry(result)}${describeHead(result)}, ceiling ${kib(result.ceiling)}`;
 
   if (!result.over) {
     return `${line}, ${kib(result.headroom)} under it`;
@@ -506,7 +659,7 @@ function describe(result) {
 
   return [
     `${line} - OVER by ${kib(result.bytes - result.ceiling)}.`,
-    "  The heaviest packages and folders in it (before gzip):",
+    "  The heaviest packages and folders in it (before compression):",
     ...result.heaviest.map(({ name, bytes }) => {
       return `    ${kib(bytes).padStart(12)}  ${name}`;
     }),
@@ -704,32 +857,29 @@ function main() {
   for (const frontend of FRONTENDS) {
     const metafile = buildFrontend(frontend);
     const folder = path.join(FEATURE_SETS, frontend);
-    const head = headAssets(fs.readdirSync(path.join(folder, DIST)), (name) => {
-      return fs.readFileSync(path.join(folder, DIST, name));
-    });
+    // A file the build wrote, by its metafile path, as a browser is sent it.
+    const sentOf = (file) => {
+      return readSent(path.join(folder, file));
+    };
+    const head = headAssets(
+      fs.readdirSync(path.join(folder, DIST)),
+      (name) => {
+        return readSent(path.join(folder, DIST, name));
+      },
+      (name) => {
+        return readSent(path.join(folder, TAILWIND_RUNTIME_FOLDER, name));
+      },
+    );
 
     for (const languages of LANGUAGE_CORES) {
       if (languages.frontend === frontend) {
-        cores.push(
-          measureLanguageCores(metafile, languages, (file) => {
-            return fs.readFileSync(path.join(folder, file));
-          }),
-        );
+        cores.push(measureLanguageCores(metafile, languages, sentOf));
       }
     }
 
     for (const page of PAGES) {
       if (page.frontend === frontend) {
-        results.push(
-          measurePage(
-            metafile,
-            page,
-            (file) => {
-              return fs.readFileSync(path.join(folder, file));
-            },
-            head,
-          ),
-        );
+        results.push(measurePage(metafile, page, sentOf, head));
       }
     }
 
@@ -757,10 +907,12 @@ if (require.main === module) {
 
 module.exports = {
   FRONTENDS,
-  GZIP_LEVEL,
+  INGRESS_GZIP_LEVEL,
+  INGRESS_GZIP_MIN_BYTES,
   LANGUAGE_CORES,
   PAGES,
-  TAILWIND_RUNTIME_FILES,
+  TAILWIND_RUNTIME_FOLDER,
+  TAILWIND_RUNTIME_NAMES,
   WARNING_HEADROOM_SHARE,
   describe,
   describeLanguageCores,
@@ -772,7 +924,9 @@ module.exports = {
   measureLanguageCores,
   measurePage,
   outputFor,
+  readSent,
   report,
+  sentBytes,
   singleCopies,
   warnNearCeiling,
   weightKey,

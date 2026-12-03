@@ -1317,3 +1317,129 @@ describe("the dialog", () => {
     );
   });
 });
+
+/*
+ * WHERE THE DIALOG STARTS (#12549). Opened by a connection's Set up logs -
+ * in the list, after connecting, or from a link - it starts on logs; on a
+ * stream, with the metrics it may carry, since running the command again
+ * replaces the stacks. Opened from the row, it starts on what the stream
+ * brings, so looking at a stream and running its command again stops
+ * nothing - else on metrics.
+ */
+describe("where the dialog starts (#12549)", () => {
+  function streamed(data: {
+    metrics?: boolean;
+    logs?: boolean;
+  }): Partial<CloudConnection> {
+    return {
+      streamKeyCreatedAt: new Date(minutesAgo(24 * 60)),
+      streamSummary: {
+        metricSources: data.metrics
+          ? [
+              {
+                accountId: "123456789012",
+                region: "us-east-1",
+                namespaces: ["AWS/Lambda"],
+                lastAt: minutesAgo(2),
+              },
+            ]
+          : [],
+        logSources: data.logs
+          ? [
+              {
+                accountId: "123456789012",
+                region: "us-east-1",
+                logGroups: ["/aws/lambda/checkout"],
+                lastAt: minutesAgo(2),
+              },
+            ]
+          : [],
+      },
+    };
+  }
+
+  function open(item: CloudConnection, forLogs?: boolean): void {
+    render(
+      <CloudStreamDialog
+        connection={item}
+        forLogs={forLogs}
+        onClose={getJestMockFunction()}
+        onChanged={getJestMockFunction()}
+      />,
+    );
+  }
+
+  function chosen(): string {
+    return within(part("question"))
+      .getAllByRole("radio")
+      .filter((option: HTMLElement): boolean => {
+        return option.getAttribute("aria-checked") === "true";
+      })
+      .map((option: HTMLElement): string => {
+        return option.getAttribute("data-testid") || "";
+      })
+      .join(", ");
+  }
+
+  test("Set up logs opens it on logs, and asks for the log groups at once", () => {
+    open(connection(), true);
+
+    expect(chosen()).toBe("setup-guide-option-logs");
+    expect(queryPart("logs")).toBeInTheDocument();
+  });
+
+  test("Set up logs on a stream keeps the metrics it may carry: logs alone only for a stream of logs alone", () => {
+    for (const [fields, expected] of [
+      [streamed({}), "setup-guide-option-metrics-and-logs"],
+      [streamed({ metrics: true }), "setup-guide-option-metrics-and-logs"],
+      [
+        streamed({ metrics: true, logs: true }),
+        "setup-guide-option-metrics-and-logs",
+      ],
+      [streamed({ logs: true }), "setup-guide-option-logs"],
+    ] as Array<[Partial<CloudConnection>, string]>) {
+      open(connection(fields), true);
+
+      expect(chosen()).toBe(expected);
+      cleanup();
+    }
+  });
+
+  test("from the row it starts on what the stream brings - so running its command again stops nothing - else on metrics", () => {
+    for (const [fields, expected] of [
+      [{}, "setup-guide-option-metrics"],
+      [streamed({ metrics: true }), "setup-guide-option-metrics"],
+      [streamed({ logs: true }), "setup-guide-option-logs"],
+      [
+        streamed({ metrics: true, logs: true }),
+        "setup-guide-option-metrics-and-logs",
+      ],
+    ] as Array<[Partial<CloudConnection>, string]>) {
+      open(connection(fields));
+
+      expect(chosen()).toBe(expected);
+      cleanup();
+    }
+  });
+
+  test("a connection not read yet, handed the Regions its test found, makes its stacks there - and its log groups' Region is the first", () => {
+    const tested: CloudConnection = connection({
+      lastPullResult: {
+        accounts: ["123456789012"],
+        regions: [
+          { region: "ap-south-1", count: 4 },
+          { region: "eu-central-1", count: 1 },
+        ],
+      },
+    });
+
+    open(tested);
+
+    expect(command()).toContain("for REGION in ap-south-1 eu-central-1; do");
+
+    cleanup();
+    open(tested, true);
+
+    expect(part("log-groups-region")).toHaveValue("ap-south-1");
+  });
+});

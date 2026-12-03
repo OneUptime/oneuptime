@@ -13,6 +13,10 @@ import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
 import { decodedQueryParams, echoStatement } from "../../Helpers/StatementEcho";
+import {
+  isProfileFunctionsStatement,
+  profileFunctionRows,
+} from "../../Helpers/ProfileFunctionRows";
 
 /*
  * The heaviest stacks of a window are ranked by their hash before any
@@ -83,7 +87,7 @@ interface Passes {
 function passesOf(statement: Statement): Passes {
   const text: string = echoed(statement);
   const shape: RegExpMatchArray | null = text.match(
-    /^SELECT stackFrames AS stacktrace, frameTypes, totalValue, sampleCount FROM \( SELECT any\(stacktrace\) AS stackFrames, frameTypes, toFloat64\(sum\(value\)\) AS totalValue, count\(\) AS sampleCount FROM ProfileSampleItemV3 WHERE (.+) AND stacktraceHash GLOBAL IN \(SELECT stacktraceHash FROM ProfileSampleItemV3 WHERE (.+?) (GROUP BY stacktraceHash ORDER BY .*)$/,
+    /^SELECT stackFrames AS stacktrace, frameTypes, totalValue, sampleCount FROM \( SELECT stacktraceHash, any\(stacktrace\) AS stackFrames, frameTypes, toFloat64\(sum\(value\)\) AS totalValue, count\(\) AS sampleCount FROM ProfileSampleItemV3 WHERE (.+) AND stacktraceHash GLOBAL IN \(SELECT stacktraceHash FROM ProfileSampleItemV3 WHERE (.+?) (GROUP BY stacktraceHash ORDER BY .*)$/,
   );
 
   expect(shape).not.toBeNull();
@@ -166,7 +170,30 @@ describe("The heaviest stacks are ranked by their hash first", () => {
     );
 
     expect(passes.tail).toBe(
-      `GROUP BY stacktraceHash ORDER BY toFloat64(sum(value)) DESC LIMIT _CAST(10000, 'Int32')) GROUP BY stacktraceHash, frameTypes ) ORDER BY totalValue DESC LIMIT _CAST(10000, 'Int32') ${settings}`,
+      `GROUP BY stacktraceHash ORDER BY toFloat64(sum(value)) DESC, stacktraceHash ASC LIMIT _CAST(10000, 'Int32')) GROUP BY stacktraceHash, frameTypes ) ORDER BY totalValue DESC, stacktraceHash ASC, frameTypes ASC LIMIT _CAST(10000, 'Int32') ${settings}`,
+    );
+  });
+
+  /*
+   * A busy service's stacks share a few values, so many tie at the cut. The
+   * stacks kept, and the order the function list meets them in, must not
+   * change from one read to the next: the function list counted in
+   * ClickHouse meets them in this order too (#12518).
+   */
+  test("stacks of the same value are kept, and met, by their hash, then their frame types", () => {
+    const passes: Passes = passesOf(
+      buildGroupedStackQuery({ projectId, ...window }),
+    );
+
+    expect(passes.tail).toContain(
+      "ORDER BY toFloat64(sum(value)) DESC, stacktraceHash ASC LIMIT",
+    );
+    expect(passes.tail).toContain(
+      ") ORDER BY totalValue DESC, stacktraceHash ASC, frameTypes ASC LIMIT",
+    );
+    // The flame graph and a function's focus read no hash: only the frames.
+    expect(passes.outer).toBe(
+      "SELECT stackFrames AS stacktrace, frameTypes, totalValue, sampleCount",
     );
   });
 
@@ -218,7 +245,7 @@ describe("The heaviest stacks are ranked by their hash first", () => {
     // One sort and cut of the kept stacks, outside the second pass.
     expect(text.match(/ORDER BY totalValue DESC/g)).toHaveLength(1);
     expect(text).toMatch(
-      /\) ORDER BY totalValue DESC LIMIT _CAST\(10000, 'Int32'\) SETTINGS /,
+      /\) ORDER BY totalValue DESC, stacktraceHash ASC, frameTypes ASC LIMIT _CAST\(10000, 'Int32'\) SETTINGS /,
     );
 
     const limits: Array<unknown> = Object.values(
@@ -382,18 +409,22 @@ describe("The public reads send the hash-ranked statement", () => {
       .mockImplementation((statement: Statement | string): Promise<Results> => {
         captured.push(statement as Statement);
 
-        const rows: Array<JSONObject> = (statement as Statement).query.includes(
-          "windowTotal",
-        )
-          ? [{ windowTotal: 10, windowSampleCount: 1 }]
-          : [
-              {
-                stacktrace: ["work@main.go:22", "main@main.go:10"],
-                frameTypes: ["go", "go"],
-                totalValue: 10,
-                sampleCount: 1,
-              },
-            ];
+        const stacks: Array<JSONObject> = [
+          {
+            stacktrace: ["work@main.go:22", "main@main.go:10"],
+            frameTypes: ["go", "go"],
+            totalValue: 10,
+            sampleCount: 1,
+          },
+        ];
+        let rows: Array<JSONObject> = stacks;
+
+        if ((statement as Statement).query.includes("windowTotal")) {
+          rows = [{ windowTotal: 10, windowSampleCount: 1 }];
+        } else if (isProfileFunctionsStatement(statement as Statement)) {
+          // A function list counts the stacks in ClickHouse (#12518).
+          rows = profileFunctionRows(statement as Statement, stacks);
+        }
 
         return Promise.resolve({
           json: () => {
@@ -438,7 +469,35 @@ describe("The public reads send the hash-ranked statement", () => {
 
     expect(captured).toHaveLength(2);
     expect(stackStatements(captured)).toHaveLength(1);
-    expect(result.functions.length).toBeGreaterThan(0);
+    // The stacks are counted into functions around the same stack read.
+    expect(isProfileFunctionsStatement(stackStatements(captured)[0]!)).toBe(
+      true,
+    );
+    expect(echoed(stackStatements(captured)[0]!)).toContain(
+      echoed(
+        (
+          ProfileAggregationService as unknown as {
+            buildHeaviestStacksSelect: (data: {
+              request: FlamegraphRequest;
+              appendStackFilter: () => void;
+              withHash: boolean;
+            }) => Statement;
+          }
+        ).buildHeaviestStacksSelect({
+          request: { projectId, ...window },
+          appendStackFilter: (): void => {
+            // Every stack of the window.
+          },
+          withHash: true,
+        }),
+      ),
+    );
+    // The first by self time; the own-code leader is the same function.
+    expect(
+      result.functions.map((item: { functionName: string }) => {
+        return item.functionName;
+      }),
+    ).toEqual(["work"]);
   });
 
   test("a function's focus", async () => {

@@ -12,6 +12,7 @@ import {
   SecurityConnectorTestReport,
   summarizeCheckStatuses,
 } from "../../../../Types/SecurityEvent/Connectors/ConnectorDiagnostics";
+import { SECURITY_EVENT_CONNECTION_RUN_ACTIVE_STATUSES } from "../../../../Types/SecurityEvent/Connectors/SecurityEventConnectionDiagnostics";
 import {
   SecurityEventConnectorDefinition,
   getSecurityEventConnectorDefinition,
@@ -256,7 +257,9 @@ export default class SecurityEventConnectionTester {
         await SecurityEventConnectionRunService.findOneBy({
           query: {
             securityEventConnectionId: connection.id!,
-            status: new Includes(["queued", "running"]),
+            status: new Includes([
+              ...SECURITY_EVENT_CONNECTION_RUN_ACTIVE_STATUSES,
+            ]),
           },
           select: { _id: true, createdAt: true },
           sort: { createdAt: SortOrder.Ascending },

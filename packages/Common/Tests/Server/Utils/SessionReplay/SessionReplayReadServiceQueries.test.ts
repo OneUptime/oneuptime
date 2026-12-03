@@ -10,6 +10,7 @@ import SessionReplayReadService, {
   NEWEST_SESSION_READ_GROWTH,
   NEWEST_SESSION_READS,
   NEWEST_SESSION_ROWS_PER_SESSION,
+  SESSION_IDENTITY_START_TOLERANCE_MS,
   SESSION_REPLAY_ACTIVITY_SUMMARY_CACHE_TTL_MS,
   SessionReplayApplicationActivitySummary,
   SessionReplayChunkReadResult,
@@ -3389,6 +3390,26 @@ describe("SessionReplayReadService statements", () => {
   });
 
   describe("getSessionIdentity", () => {
+    // The header's start, as getSessionHeader reads it: whole milliseconds.
+    const headerStart: Date = new Date("2026-08-03T10:15:42.123Z");
+
+    // The bound value of each `startTime op {pN:...}` in the WHERE, in order.
+    function startBounds(
+      statement: Statement,
+      operator: string,
+    ): Array<unknown> {
+      return [
+        ...whereSection(statement.query).matchAll(
+          new RegExp(
+            `startTime ${operator} \\{(p\\d+):DateTime64\\(9\\)\\}`,
+            "g",
+          ),
+        ),
+      ].map((match: RegExpMatchArray): unknown => {
+        return statement.query_params[match[1]!];
+      });
+    }
+
     test("names both identity columns, pinned to the application", async () => {
       headerQuerySpy.mockResolvedValue(
         fakeResultSet([
@@ -3404,6 +3425,7 @@ describe("SessionReplayReadService statements", () => {
           projectId: projectId,
           rumApplicationId: rumApplicationId,
           sessionId: "s-1",
+          startTime: headerStart,
         });
 
       const statement: Statement = statementOf(headerQuerySpy);
@@ -3424,12 +3446,92 @@ describe("SessionReplayReadService statements", () => {
       });
     });
 
+    /*
+     * #12252. The start is in the sort key, so the read is a granule or two
+     * of one day instead of a bloom-index probe of every granule the
+     * application keeps.
+     */
+    test("reads a second either side of the header's start, and no more", async () => {
+      await SessionReplayReadService.getSessionIdentity({
+        projectId: projectId,
+        rumApplicationId: rumApplicationId,
+        sessionId: "s-1",
+        startTime: headerStart,
+      });
+
+      const statement: Statement = statementOf(headerQuerySpy);
+
+      expect(SESSION_IDENTITY_START_TOLERANCE_MS).toBe(1000);
+      expect(startBounds(statement, ">=")).toEqual([
+        "2026-08-03 10:15:41.123000000",
+      ]);
+      expect(startBounds(statement, "<=")).toEqual([
+        "2026-08-03 10:15:43.123000000",
+      ]);
+      // Nothing else narrows it: the answer is still the newest version's.
+      expect(startBounds(statement, "<")).toEqual([]);
+      expect(startBounds(statement, ">")).toEqual([]);
+    });
+
+    test("keeps the key prefix whole: project, application, then the start", async () => {
+      await SessionReplayReadService.getSessionIdentity({
+        projectId: projectId,
+        rumApplicationId: rumApplicationId,
+        sessionId: "s-1",
+        startTime: headerStart,
+      });
+
+      const statement: Statement = statementOf(headerQuerySpy);
+      const where: string = whereSection(statement.query);
+      const valueOf: (pattern: RegExp) => unknown = (
+        pattern: RegExp,
+      ): unknown => {
+        const match: RegExpMatchArray | null = where.match(pattern);
+
+        return match ? statement.query_params[match[1]!] : undefined;
+      };
+
+      expect(valueOf(/projectId = \{(p\d+):/)).toBe(projectId.toString());
+      expect(valueOf(/rumApplicationId = \{(p\d+):/)).toBe(
+        rumApplicationId.toString(),
+      );
+      expect(valueOf(/sessionId = \{(p\d+):/)).toBe("s-1");
+      expect(where.indexOf("projectId = ")).toBeLessThan(
+        where.indexOf("rumApplicationId = "),
+      );
+      expect(where.indexOf("rumApplicationId = ")).toBeLessThan(
+        where.indexOf("startTime >= "),
+      );
+      expect(statement.query).toContain(
+        "GROUP BY projectId, rumApplicationId, sessionId LIMIT 1",
+      );
+    });
+
+    test("a start on a day's first second still reaches back into the day before", async () => {
+      await SessionReplayReadService.getSessionIdentity({
+        projectId: projectId,
+        rumApplicationId: rumApplicationId,
+        sessionId: "s-1",
+        startTime: new Date("2026-08-03T00:00:00.400Z"),
+      });
+
+      const statement: Statement = statementOf(headerQuerySpy);
+
+      expect(startBounds(statement, ">=")).toEqual([
+        "2026-08-02 23:59:59.400000000",
+      ]);
+      expect(startBounds(statement, "<=")).toEqual([
+        "2026-08-03 00:00:01.400000000",
+      ]);
+    });
+
     test("answers empty rather than throwing when no row survives retention", async () => {
       const identity: SessionReplaySessionIdentity =
         await SessionReplayReadService.getSessionIdentity({
           projectId: projectId,
           rumApplicationId: rumApplicationId,
           sessionId: "s-1",
+          startTime: headerStart,
         });
 
       expect(identity).toEqual({

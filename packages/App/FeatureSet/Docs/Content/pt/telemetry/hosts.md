@@ -76,7 +76,7 @@ Cada instância do OneUptime fornece os próprios instaladores, então uma inst�
 
 ### Aguarde o host
 
-A última etapa da caixa de diálogo informa quando o host se conecta, com um link para ele. Na lista, ele aparece como **Iniciando** até chegarem as primeiras métricas, geralmente em até um minuto, e depois com a integridade dele, **Íntegro** quando nada nele precisa de atenção, e o coletor **Em execução**. A página **Topologia** do host desenha em um único mapa o que roda nele, o que o chama e o que ele chama: veja [Topologia](/docs/telemetry/topology#abrir-o-mapa-próprio-de-um-recurso).
+A última etapa da caixa de diálogo acompanha o host: informa quando o host se conecta e quando chegam os primeiros dados, geralmente em até um minuto, com um link para o host. Se o coletor do host relatar um problema, como uma configuração que não iniciou, a etapa diz qual é, com um link para a página **Coletor** do host. Se depois de alguns minutos o host não tiver se conectado ou enviado dados, a etapa diz o que verificar, com o comando que lê o log do coletor no host. Na lista, ele aparece como **Iniciando** até chegarem as primeiras métricas, e depois com a integridade dele, **Íntegro** quando nada nele precisa de atenção, e o coletor **Em execução**. A página **Topologia** do host desenha em um único mapa o que roda nele, o que o chama e o que ele chama: veja [Topologia](/docs/telemetry/topology#abrir-o-mapa-próprio-de-um-recurso).
 :::
 
 ## O que conta como host
@@ -255,6 +255,10 @@ HTTP `404`: o endereço em que o coletor pede a configuração dele, a URL do se
 
 :::details O host não aparece
 Verifique se o host consegue alcançar a URL do seu OneUptime por HTTPS e depois leia o log do coletor com o comando do sistema dele em [Verificar o coletor de um host](#verificar-o-coletor-de-um-host).
+:::
+
+:::details O host se conecta, mas nenhum dado chega
+O coletor se conecta na URL do seu OneUptime seguida de `/telemetry/opamp/v1`, mas envia os dados para a URL do seu OneUptime seguida de `/otlp`. Se houver um proxy, firewall ou balanceador de carga entre o host e o OneUptime, faça com que ele deixe passar `/otlp` também. O log do coletor diz o que ele não conseguiu enviar: veja [Verificar o coletor de um host](#verificar-o-coletor-de-um-host).
 :::
 
 :::details O host diz que a configuração dele falhou

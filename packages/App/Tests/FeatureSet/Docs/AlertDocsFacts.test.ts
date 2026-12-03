@@ -1369,7 +1369,9 @@ describe("creating an alert by hand", () => {
 // ---- What a new alert sets off ----------------------------------------------
 
 /*
- * Where each step of AlertService.onCreateSuccess sits in its source: the
+ * Where each step of an alert's create sits in its source: the first ones
+ * in AlertService.onCreateSuccess, the rest in followUpCreated, which runs
+ * them in the same server or in the alert's follow-up job (#12323). The
  * steps run one after another, in the order they are written.
  */
 function onCreateSuccessSteps(service: string): string {
@@ -1379,7 +1381,14 @@ function onCreateSuccessSteps(service: string): string {
 
   expect(start).toBeGreaterThan(0);
 
-  return service.slice(start, service.indexOf("\n  }\n", start));
+  const followUp: number = service.indexOf(
+    "public async followUpCreated(",
+    start,
+  );
+
+  expect(followUp).toBeGreaterThan(start);
+
+  return service.slice(start, service.indexOf("\n  }\n", followUp));
 }
 
 function positionsIn(source: string, markers: Array<string>): Array<number> {
@@ -1458,7 +1467,7 @@ describe("what happens when an alert is created", () => {
           "AlertLabelRuleEngineService.applyRulesToAlert",
           "WorkspaceRuleOwnersOnCreate.waitForOwnersOfCreate",
           "this.handleAlertWorkspaceOperationsAsync",
-          "this.createAlertFeedAsync(createdItem.id!, feedStartsAt)",
+          "this.createAlertFeedAsync(createdItem.id!, data.feedStartsAt)",
           "await WorkspaceCreatedMessageFirst.postHeld",
         ]),
       ),
@@ -1494,7 +1503,7 @@ describe("what happens when an alert is created", () => {
           "AlertGroupingEngineService.processAlert",
           "WorkspaceRuleOwnersOnCreate.waitForOwnersOfCreate",
           "this.handleAlertWorkspaceOperationsAsync",
-          "this.createAlertFeedAsync(createdItem.id!, feedStartsAt)",
+          "this.createAlertFeedAsync(createdItem.id!, data.feedStartsAt)",
           "await WorkspaceCreatedMessageFirst.postHeld",
         ]),
       ),
@@ -1510,7 +1519,11 @@ describe("what happens when an alert is created", () => {
     expect(readDashboardSource("Components/Alert/AlertFeed.tsx")).toContain(
       'title={"Alert Feed"}',
     );
-    expect(service).toContain("await Promise.allSettled(policyPromises);");
+    expect(service).toContain(
+      "results: await Promise.allSettled(policyPromises),",
+    );
+    // The one that failed is logged with the alert and the policy, and counted.
+    expect(service).toContain("OnCallPolicyStartFailures.reportSettled({");
     expect(list).toContain(
       "Every policy on the alert pages its people in parallel; one failing does not stop the others.",
     );

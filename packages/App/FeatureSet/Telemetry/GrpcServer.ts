@@ -177,8 +177,9 @@ export function getExportMessageSize(request: unknown): number | undefined {
  * *Data message (field 1 is resourceSpans / resourceLogs / resourceMetrics /
  * resourceProfiles, plus field 2 dictionary for profiles), so
  * TelemetryQueueService stores the raw bytes in TelemetryBodyStore
- * (bodyFormat: Protobuf, bodyEncoding: "none") and workers decode them off
- * the gRPC event loop via OtlpWireDecoder.
+ * (bodyFormat: Protobuf; bodyEncoding: "zstd" once they are 64 KiB or more,
+ * coded in libuv's thread pool, #12285, else "none") and workers decode
+ * them off the gRPC event loop via OtlpWireDecoder.
  *
  * Returns a shallow copy so callers holding the original proto-loader
  * definition keep its protobufjs deserializer untouched. Exported for tests.

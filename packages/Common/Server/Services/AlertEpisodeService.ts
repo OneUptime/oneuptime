@@ -88,6 +88,8 @@ import {
   getNoOnCallRulesPaging,
 } from "../Utils/OnCall/OnCallRulePageAs";
 import OnCallObserverPaging from "../Utils/OnCall/OnCallObserverPaging";
+import OnCallPolicyStartFailures from "../Utils/OnCall/OnCallPolicyStartFailures";
+import CreateChainsInFlight from "../Utils/CreateChainsInFlight";
 import AlertEpisodeOwnerRuleEngineService from "./AlertEpisodeOwnerRuleEngineService";
 import AlertEpisodePrivacyRuleEngineService from "./AlertEpisodePrivacyRuleEngineService";
 import OnCallDutyPolicy from "../../Models/DatabaseModels/OnCallDutyPolicy";
@@ -662,7 +664,7 @@ export class Service extends ProjectReferencesService<Model> {
       alertEpisodeId: createdItem.id,
     });
 
-    privacyRulesApplied
+    const createChain: Promise<void> = privacyRulesApplied
       .then(async () => {
         /*
          * Its first state, which its feed lists right under "Episode
@@ -918,6 +920,20 @@ export class Service extends ProjectReferencesService<Model> {
       });
 
     /*
+     * The create answers before the chain has run, so a server shutting
+     * down waits for it, its pages among it, before it closes the database
+     * (CreateChainsInFlight).
+     */
+    CreateChainsInFlight.track(
+      {
+        type: NotificationTriggerType.AlertEpisode,
+        id: createdItem.id,
+        projectId: createdItem.projectId,
+      },
+      createChain,
+    );
+
+    /*
      * The episode's alerts are in it before the create answers, so the
      * episode the person opens next already lists them.
      */
@@ -1149,10 +1165,15 @@ export class Service extends ProjectReferencesService<Model> {
       }
 
       if (responderPolicies.length > 0) {
+        const policyIds: Array<ObjectID> = responderPolicies.map(
+          (policy: OnCallDutyPolicy): ObjectID => {
+            return new ObjectID(policy._id as string);
+          },
+        );
+
         // Execute all on-call policies in parallel
-        const policyPromises: Promise<void>[] = responderPolicies.map(
-          (policy: OnCallDutyPolicy) => {
-            const policyId: ObjectID = new ObjectID(policy._id as string);
+        const policyPromises: Promise<void>[] = policyIds.map(
+          (policyId: ObjectID) => {
             const hold: OnCallRulePagingHold | undefined = pagingHolds.get(
               policyId.toString(),
             );
@@ -1171,7 +1192,17 @@ export class Service extends ProjectReferencesService<Model> {
           },
         );
 
-        await Promise.allSettled(policyPromises);
+        /*
+         * A start that failed wrote no run, so its policy paged nobody:
+         * logged with the episode and the policy, and counted, rather than
+         * lost without a trace (OnCallPolicyStartFailures).
+         */
+        OnCallPolicyStartFailures.reportSettled({
+          projectId: createdItem.projectId,
+          record: { triggeredByAlertEpisodeId: createdItem.id },
+          policyIds: policyIds,
+          results: await Promise.allSettled(policyPromises),
+        });
 
         // Update the flag to indicate on-call policy has been executed
         await this.updateOneById({

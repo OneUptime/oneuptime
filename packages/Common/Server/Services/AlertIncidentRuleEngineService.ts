@@ -99,7 +99,12 @@ import { QueryDeepPartialEntity } from "typeorm/query-builder/QueryPartialEntity
  * becomes at most one incident this way.
  *
  * Nothing here ever throws into the alert's create chain or the worker: a
- * failure is logged, and the alert is left as it was.
+ * failure is logged, and the declaration is tried again. The worker leases
+ * a check rather than clearing it (ALERT_INCIDENT_RULE_CHECK_LEASE_IN_MINUTES):
+ * only a check that settled ends it, so one that failed - or a worker that
+ * stopped in the middle of one - is run again once its lease runs out. A
+ * declaration the alert's create could not make is handed to the worker
+ * the same way.
  */
 
 // What a rule is read with: its conditions, its place and what it declares.
@@ -213,7 +218,12 @@ export enum AlertIncidentRuleOutcome {
   Declared = "Declared",
   // The check was not due, or another run of the worker claimed it.
   NotDue = "NotDue",
-  // The alert could not be read, or declaring failed (logged).
+  // The alert is gone: deleted since its check was scheduled.
+  NotFound = "NotFound",
+  /*
+   * The alert could not be read, or declaring failed (logged): the check is
+   * run again once its lease runs out.
+   */
   Failed = "Failed",
 }
 
@@ -225,6 +235,43 @@ export enum AlertIncidentRuleOutcome {
  * unbounded run that overlaps the next.
  */
 export const ALERT_INCIDENT_RULE_CHECKS_PER_RUN: number = 100;
+
+/*
+ * How far on the worker moves a check it claims: the check's lease. Long
+ * enough for a declaration - a create that returns in seconds - to finish
+ * before another run could claim the check again; short enough that a
+ * declaration that failed, or a worker that stopped in the middle of one,
+ * is tried again within minutes. A check that keeps failing is tried again
+ * every lease for as long as the alert stays unresolved, unlinked and
+ * matched: it ends by itself then, so it needs no count of its tries.
+ */
+export const ALERT_INCIDENT_RULE_CHECK_LEASE_IN_MINUTES: number = 5;
+
+// When a check claimed, or a retry scheduled, at `now` is run again.
+export function getAlertIncidentRuleCheckLeaseEndsAt(now: Date): Date {
+  return OneUptimeDate.addRemoveMinutes(
+    now,
+    ALERT_INCIDENT_RULE_CHECK_LEASE_IN_MINUTES,
+  );
+}
+
+/*
+ * Whether a check that came to `outcome` has settled the alert, and is
+ * ended: what it decided holds until something about the alert changes. A
+ * check that failed is not - it is run again once its lease runs out - nor
+ * one that waits longer, which has moved the check to when that wait is up.
+ */
+export function doesAlertIncidentRuleOutcomeEndCheck(
+  outcome: AlertIncidentRuleOutcome,
+): boolean {
+  return (
+    outcome === AlertIncidentRuleOutcome.Declared ||
+    outcome === AlertIncidentRuleOutcome.Resolved ||
+    outcome === AlertIncidentRuleOutcome.AlreadyLinked ||
+    outcome === AlertIncidentRuleOutcome.NoRuleMatched ||
+    outcome === AlertIncidentRuleOutcome.NotFound
+  );
+}
 
 /*
  * WHAT A PROJECT'S ALERT INCIDENT RULES SAY OF ONE ALERT (#7216): the first
@@ -266,6 +313,11 @@ class AlertIncidentRuleEngineServiceClass {
    * takes those owners (IncidentAlertService.copyAlertOwnersToIncident). A
    * project without a rule never runs it. One that throws is logged, and
    * the rules still run.
+   *
+   * A declaration that fails here - or rules that could not be read or
+   * matched - is handed to the worker: the alert's check is scheduled a
+   * lease from now (scheduleRetry), and the worker matches the alert again
+   * and declares then, as for a rule that waited.
    */
   @CaptureSpan()
   @RuleEvaluation()
@@ -278,6 +330,8 @@ class AlertIncidentRuleEngineServiceClass {
     if (!alert.id || !alert.projectId) {
       return { outcome: AlertIncidentRuleOutcome.NoRuleMatched };
     }
+
+    let result: AlertIncidentRuleResult;
 
     try {
       const rules: Array<AlertIncidentRule> = await this.findEnabledRules(
@@ -307,10 +361,10 @@ class AlertIncidentRuleEngineServiceClass {
       const storedAlert: Alert | null = await this.readAlert(alert.id);
 
       if (!storedAlert) {
-        return { outcome: AlertIncidentRuleOutcome.Failed };
+        return { outcome: AlertIncidentRuleOutcome.NotFound };
       }
 
-      return await this.decide({
+      result = await this.decide({
         alert: storedAlert,
         rules: rules,
         now: OneUptimeDate.getCurrentDate(),
@@ -326,8 +380,14 @@ class AlertIncidentRuleEngineServiceClass {
         } as LogAttributes,
       );
 
-      return { outcome: AlertIncidentRuleOutcome.Failed };
+      result = { outcome: AlertIncidentRuleOutcome.Failed };
     }
+
+    if (result.outcome === AlertIncidentRuleOutcome.Failed) {
+      await this.scheduleRetry(alert);
+    }
+
+    return result;
   }
 
   /*
@@ -403,11 +463,20 @@ class AlertIncidentRuleEngineServiceClass {
   }
 
   /*
-   * An alert whose check is due: claims the check - clears it, but only
-   * while it is still due, in one statement, so two runs of the worker
-   * never both declare - then, unless the alert has been resolved since,
-   * matches it again and declares, or waits longer, as the first rule that
-   * matches it now says.
+   * An alert whose check is due: claims the check - moves it a lease on
+   * (ALERT_INCIDENT_RULE_CHECK_LEASE_IN_MINUTES), but only while it is still
+   * due, in one statement, so two runs of the worker never both declare -
+   * then, unless the alert has been resolved since, matches it again and
+   * declares, or waits longer, as the first rule that matches it now says.
+   *
+   * The claim is a lease, not the end of the check. Only a check that
+   * settled ends it (doesAlertIncidentRuleOutcomeEndCheck): an incident
+   * declared, the alert resolved, linked to an incident, matched by no rule
+   * or gone. One that waits longer has moved it to when that wait is up.
+   * One that failed - the alert could not be read, declaring threw - leaves
+   * the lease, as does a worker that stops in the middle of a check: the
+   * check is due again once the lease runs out, and a later run tries it
+   * again.
    */
   @CaptureSpan()
   @RuleEvaluation()
@@ -415,44 +484,34 @@ class AlertIncidentRuleEngineServiceClass {
     alertId: ObjectID;
     now: Date;
   }): Promise<AlertIncidentRuleResult> {
+    /*
+     * From the moment it is claimed, not the run's start: a run works
+     * through up to ALERT_INCIDENT_RULE_CHECKS_PER_RUN checks, and the last
+     * of them gets as long a lease as the first.
+     */
+    const currentDate: Date = OneUptimeDate.getCurrentDate();
+    const leaseEndsAt: Date = getAlertIncidentRuleCheckLeaseEndsAt(
+      currentDate.getTime() > data.now.getTime() ? currentDate : data.now,
+    );
+
+    let result: AlertIncidentRuleResult;
+
     try {
-      if (!(await this.claimDueCheck(data))) {
+      if (
+        !(await this.claimDueCheck({
+          alertId: data.alertId,
+          now: data.now,
+          leaseEndsAt: leaseEndsAt,
+        }))
+      ) {
         // Another run claimed it, or it is no longer due.
         return { outcome: AlertIncidentRuleOutcome.NotDue };
       }
 
-      const alert: Alert | null = await this.readAlert(data.alertId);
-
-      if (!alert || !alert.projectId) {
-        return { outcome: AlertIncidentRuleOutcome.Failed };
-      }
-
-      if (
-        alert.currentAlertStateId &&
-        (await AlertStateService.isResolvedAlertState({
-          projectId: alert.projectId,
-          alertStateId: alert.currentAlertStateId,
-        }))
-      ) {
-        return { outcome: AlertIncidentRuleOutcome.Resolved };
-      }
-
-      const rules: Array<AlertIncidentRule> = await this.findEnabledRules(
-        alert.projectId,
-      );
-
-      if (rules.length === 0) {
-        return { outcome: AlertIncidentRuleOutcome.NoRuleMatched };
-      }
-
-      return await this.decide({
-        alert: alert,
-        rules: rules,
-        now: data.now,
-      });
+      result = await this.runClaimedCheck(data);
     } catch (error) {
       logger.error(
-        `AlertIncidentRuleEngine: checking an alert whose wait is up failed: ${
+        `AlertIncidentRuleEngine: checking an alert whose wait is up failed, and it is checked again once its lease runs out: ${
           error instanceof Error ? error.message : String(error)
         }`,
         { alertId: data.alertId.toString() } as LogAttributes,
@@ -460,6 +519,56 @@ class AlertIncidentRuleEngineServiceClass {
 
       return { outcome: AlertIncidentRuleOutcome.Failed };
     }
+
+    if (doesAlertIncidentRuleOutcomeEndCheck(result.outcome)) {
+      await this.endCheck({ alertId: data.alertId, leaseEndsAt: leaseEndsAt });
+    } else if (result.outcome === AlertIncidentRuleOutcome.Failed) {
+      logger.warn(
+        `AlertIncidentRuleEngine: the incident rules of alert ${data.alertId.toString()} are checked again once its lease runs out, at ${leaseEndsAt.toISOString()}.`,
+        { alertId: data.alertId.toString() } as LogAttributes,
+      );
+    }
+
+    return result;
+  }
+
+  /*
+   * A check this run has claimed: the alert as it is now, unless it has
+   * been resolved, matched against the project's rules as they are now.
+   */
+  private async runClaimedCheck(data: {
+    alertId: ObjectID;
+    now: Date;
+  }): Promise<AlertIncidentRuleResult> {
+    const alert: Alert | null = await this.readAlert(data.alertId);
+
+    if (!alert || !alert.projectId) {
+      return { outcome: AlertIncidentRuleOutcome.NotFound };
+    }
+
+    if (
+      alert.currentAlertStateId &&
+      (await AlertStateService.isResolvedAlertState({
+        projectId: alert.projectId,
+        alertStateId: alert.currentAlertStateId,
+      }))
+    ) {
+      return { outcome: AlertIncidentRuleOutcome.Resolved };
+    }
+
+    const rules: Array<AlertIncidentRule> = await this.findEnabledRules(
+      alert.projectId,
+    );
+
+    if (rules.length === 0) {
+      return { outcome: AlertIncidentRuleOutcome.NoRuleMatched };
+    }
+
+    return await this.decide({
+      alert: alert,
+      rules: rules,
+      now: data.now,
+    });
   }
 
   /*
@@ -666,25 +775,93 @@ class AlertIncidentRuleEngineServiceClass {
   }
 
   /*
-   * Clears the alert's check, but only while it is still due: true when
-   * this run cleared it, and so is the one to act on it. A write of the one
-   * column OneUptime keeps for itself, without the alert's update hooks.
+   * Leases the alert's check - moves it on to `leaseEndsAt` - but only
+   * while it is still due: true when this run took the lease, and so is the
+   * one to act on it. A write of the one column OneUptime keeps for itself,
+   * without the alert's update hooks.
    */
   private async claimDueCheck(data: {
     alertId: ObjectID;
     now: Date;
+    leaseEndsAt: Date;
   }): Promise<boolean> {
     const result: UpdateResult = await AlertService.getRepository()
       .createQueryBuilder()
       .update(Alert)
       .set({
-        nextIncidentRuleCheckAt: null,
-      } as unknown as QueryDeepPartialEntity<Alert>)
+        nextIncidentRuleCheckAt: data.leaseEndsAt,
+      } as QueryDeepPartialEntity<Alert>)
       .where('"_id" = :id', { id: data.alertId.toString() })
       .andWhere('"nextIncidentRuleCheckAt" <= :now', { now: data.now })
       .execute();
 
     return (result.affected || 0) > 0;
+  }
+
+  /*
+   * Ends a check this run leased, once it settled: clears it - but only
+   * while it is no later than the lease this run took, so a check scheduled
+   * since for a later wait is kept. Hook-free, as the claim. Never throws: a
+   * check that could not be ended is run again once its lease runs out, and
+   * settles the same way then.
+   */
+  private async endCheck(data: {
+    alertId: ObjectID;
+    leaseEndsAt: Date;
+  }): Promise<void> {
+    try {
+      await AlertService.getRepository()
+        .createQueryBuilder()
+        .update(Alert)
+        .set({
+          nextIncidentRuleCheckAt: null,
+        } as unknown as QueryDeepPartialEntity<Alert>)
+        .where('"_id" = :id', { id: data.alertId.toString() })
+        .andWhere('"nextIncidentRuleCheckAt" <= :leaseEndsAt', {
+          leaseEndsAt: data.leaseEndsAt,
+        })
+        .execute();
+    } catch (error) {
+      logger.error(
+        `AlertIncidentRuleEngine: the check of alert ${data.alertId.toString()} settled but could not be ended; it is run again once its lease runs out: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+        { alertId: data.alertId.toString() } as LogAttributes,
+      );
+    }
+  }
+
+  /*
+   * A declaration the alert's create could not make is tried again by the
+   * worker: its check is scheduled a lease from now, as a check of the
+   * worker's that failed is run again. Never throws: a retry that cannot be
+   * scheduled is logged.
+   */
+  private async scheduleRetry(alert: Alert): Promise<void> {
+    const checkAt: Date = getAlertIncidentRuleCheckLeaseEndsAt(
+      OneUptimeDate.getCurrentDate(),
+    );
+
+    const logAttributes: LogAttributes = {
+      projectId: alert.projectId?.toString(),
+      alertId: alert.id?.toString(),
+    } as LogAttributes;
+
+    try {
+      await this.scheduleCheck({ alertId: alert.id!, checkAt: checkAt });
+
+      logger.warn(
+        `AlertIncidentRuleEngine: the incident rules of alert ${alert.id?.toString()} are checked again at ${checkAt.toISOString()}.`,
+        logAttributes,
+      );
+    } catch (error) {
+      logger.error(
+        `AlertIncidentRuleEngine: the incident rules of alert ${alert.id?.toString()} failed and could not be scheduled to run again: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+        logAttributes,
+      );
+    }
   }
 
   // When the alert is checked again. Hook-free, as the claim above.

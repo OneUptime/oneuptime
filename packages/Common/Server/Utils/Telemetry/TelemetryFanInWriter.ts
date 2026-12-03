@@ -21,6 +21,11 @@ import TelemetryMilestones, {
 import JsonEachRowBody, {
   JsonEachRowLines,
 } from "../AnalyticsDatabase/JsonEachRowBody";
+import JsonCompactEachRowBody, {
+  InsertLines,
+  JsonCompactEachRowLines,
+  isJsonCompactEachRowLines,
+} from "../AnalyticsDatabase/JsonCompactEachRowBody";
 import { ClickHouseError, type ClickHouseSettings } from "@clickhouse/client";
 import OpenTelemetryAPI, {
   Link,
@@ -139,6 +144,28 @@ export interface FanInInsertTarget {
       clickhouseSettings?: ClickHouseSettings | undefined;
     },
   ): Promise<void>;
+  /*
+   * Rows already written as JSONCompactEachRowWithNames lines, inserted as
+   * they are under their names line (submitLines, #12225). A target without
+   * it is handed them as rows, parsed.
+   */
+  insertJsonCompactLines?(
+    lines: JsonCompactEachRowLines,
+    options?: {
+      dedupToken?: string | undefined;
+      clickhouseSettings?: ClickHouseSettings | undefined;
+    },
+  ): Promise<void>;
+  /*
+   * The rows with their columns named once, under a names line that is the
+   * same for every batch of the table: what a worker's transport posts to
+   * the telemetry-writer tier (#12225). Returns null when the rows go as
+   * JSONEachRow lines. A target without it has its rows posted as
+   * JSONEachRow lines.
+   */
+  encodeJsonCompactLines?(
+    rows: ReadonlyArray<JSONObject>,
+  ): JsonCompactEachRowLines | null;
 }
 
 export interface FanInSubmitResult {
@@ -425,11 +452,13 @@ export function isStorageRefusal(err: unknown): boolean {
 
 type PendingSubmission = {
   /*
-   * The rows: as objects (submit), or as the JSONEachRow lines a worker
-   * wrote them in (submitLines: the telemetry-writer tier's NDJSON, #12220).
+   * The rows: as objects (submit), or as the lines a worker wrote them in
+   * (submitLines: the telemetry-writer tier's NDJSON). Those are JSONEachRow
+   * lines (#12220), or JSONCompactEachRowWithNames lines under their names
+   * line (#12225).
    */
   rows: Array<JSONObject> | null;
-  lines: JsonEachRowLines | null;
+  lines: InsertLines | null;
   rowCount: number;
   estimatedBytes: number;
   clickhouseSettings: ClickHouseSettings | undefined;
@@ -454,6 +483,49 @@ type PendingSubmission = {
   // The submission's span, when it was submitted inside a trace.
   span: Span | undefined;
 };
+
+/*
+ * Which submissions' rows can share one insert body. Rows and JSONEachRow
+ * lines can: rows are written as lines beside the lines. Compact lines
+ * (#12225) share a body only with compact lines under the same names line.
+ * Workers on one release name a table's columns the same way, so their
+ * posts still merge.
+ */
+function insertBodyKeyOf(submission: PendingSubmission): string {
+  const lines: InsertLines | null = submission.lines;
+
+  return lines && isJsonCompactEachRowLines(lines)
+    ? `compact:${lines.names.toString("latin1")}`
+    : "";
+}
+
+// The names line every submission of a group is compact lines under, or null.
+function compactNamesOf(group: Array<PendingSubmission>): Buffer | null {
+  let names: Buffer | null = null;
+
+  for (const submission of group) {
+    const lines: InsertLines | null = submission.lines;
+
+    if (!lines || !isJsonCompactEachRowLines(lines)) {
+      return null;
+    }
+
+    if (names === null) {
+      names = lines.names;
+    } else if (!names.equals(lines.names)) {
+      return null;
+    }
+  }
+
+  return names;
+}
+
+// Lines, parsed: for a transport, or a target that inserts only rows.
+function decodeLines(lines: InsertLines): Array<JSONObject> {
+  return isJsonCompactEachRowLines(lines)
+    ? JsonCompactEachRowBody.decode(lines)
+    : JsonEachRowBody.decode(lines);
+}
 
 /*
  * Canonical key for grouping coalesced submissions that share compatible
@@ -1143,15 +1215,18 @@ export class TelemetryFanInWriter {
   }
 
   /*
-   * Hand over rows already written as JSONEachRow lines - a worker's, posted
-   * to the telemetry-writer tier as NDJSON (#12220) - to be inserted as they
-   * are: no row parsed, measured or written again, their bytes counted as
-   * they are. As submit() otherwise. Their projects' milestones are the
-   * worker's to mark (TelemetryMilestones), once this ack reaches it.
+   * Hand over rows already written as lines - a worker's, posted to the
+   * telemetry-writer tier as NDJSON - to be inserted as they are: no row
+   * parsed, measured or written again, their bytes counted as they are. The
+   * lines are JSONEachRow's (#12220) or JSONCompactEachRowWithNames' under
+   * their names line (#12225). Compact lines merge only with compact lines
+   * under the same names line. As submit() otherwise. Their projects'
+   * milestones are the worker's to mark (TelemetryMilestones), once this ack
+   * reaches it.
    */
   public async submitLines(
     target: FanInInsertTarget,
-    lines: JsonEachRowLines,
+    lines: InsertLines,
     options?: FanInSubmitOptions,
   ): Promise<FanInSubmitResult> {
     if (!lines || lines.rowCount === 0) {
@@ -1164,7 +1239,9 @@ export class TelemetryFanInWriter {
         rows: null,
         lines: lines,
         rowCount: lines.rowCount,
-        estimatedBytes: this.hasByteLimits() ? lines.byteLength : 0,
+        estimatedBytes: this.hasByteLimits()
+          ? lines.byteLength + (lines.names?.byteLength ?? 0)
+          : 0,
       },
       options,
       [],
@@ -1175,7 +1252,7 @@ export class TelemetryFanInWriter {
     target: FanInInsertTarget,
     payload: {
       rows: Array<JSONObject> | null;
-      lines: JsonEachRowLines | null;
+      lines: InsertLines | null;
       rowCount: number;
       estimatedBytes: number;
     },
@@ -1748,7 +1825,11 @@ export class TelemetryFanInWriter {
     let failedGroups: number = 0;
 
     try {
-      const untokened: Array<PendingSubmission> = [];
+      /*
+       * Untokened submissions, and coalesced ones per settings, go in one
+       * insert each: one per body they can share (insertBodyKeyOf).
+       */
+      const untokenedByBody: Map<string, Array<PendingSubmission>> = new Map();
       const coalescedBySettings: Map<
         string,
         Array<PendingSubmission>
@@ -1766,9 +1847,9 @@ export class TelemetryFanInWriter {
             failedGroups++;
           }
         } else if (submission.coalesce) {
-          const settingsKey: string = canonicalizeClickhouseSettings(
+          const settingsKey: string = `${canonicalizeClickhouseSettings(
             submission.clickhouseSettings,
-          );
+          )}\u0000${insertBodyKeyOf(submission)}`;
           let group: Array<PendingSubmission> | undefined =
             coalescedBySettings.get(settingsKey);
           if (!group) {
@@ -1777,7 +1858,14 @@ export class TelemetryFanInWriter {
           }
           group.push(submission);
         } else {
-          untokened.push(submission);
+          const bodyKey: string = insertBodyKeyOf(submission);
+          let group: Array<PendingSubmission> | undefined =
+            untokenedByBody.get(bodyKey);
+          if (!group) {
+            group = [];
+            untokenedByBody.set(bodyKey, group);
+          }
+          group.push(submission);
         }
       }
 
@@ -1797,7 +1885,7 @@ export class TelemetryFanInWriter {
         }
       }
 
-      if (untokened.length > 0) {
+      for (const untokened of untokenedByBody.values()) {
         const inserted: boolean = await this.insertGroupWithRetry(
           target,
           tableName,
@@ -1866,13 +1954,21 @@ export class TelemetryFanInWriter {
     /*
      * Lines a worker wrote (submitLines, #12220) go to ClickHouse as they
      * came, and the group's other submissions' rows are written as lines
-     * beside them: nothing parsed and written again. A transport, or a
-     * target that inserts only rows, is handed the group's rows, the lines'
-     * parsed. Either is built on the first try, inside it: a row that cannot
-     * be written fails the group as an insert that failed, kept for its
-     * retries.
+     * beside them: nothing parsed and written again. Compact lines (#12225)
+     * go as they came under their names line, when every submission of the
+     * group is compact lines under the same one, as insertBatch groups
+     * them. A transport, or a target that inserts only rows, is handed the
+     * group's rows, the lines' parsed. Any of these is built on the first
+     * try, inside it: a row that cannot be written fails the group as an
+     * insert that failed, kept for its retries.
      */
+    const compactNames: Buffer | null = compactNamesOf(group);
+    const insertsCompactLines: boolean =
+      compactNames !== null &&
+      !this.insertTransport &&
+      typeof target.insertJsonCompactLines === "function";
     const insertsLines: boolean =
+      compactNames === null &&
       !this.insertTransport &&
       typeof target.insertJsonEachRowLines === "function" &&
       group.some((submission: PendingSubmission): boolean => {
@@ -1880,6 +1976,7 @@ export class TelemetryFanInWriter {
       });
     let groupRows: Array<JSONObject> | null = null;
     let groupLines: JsonEachRowLines | null = null;
+    let groupCompactLines: JsonCompactEachRowLines | null = null;
 
     const getRows: () => Array<JSONObject> = (): Array<JSONObject> => {
       if (groupRows) {
@@ -1888,8 +1985,7 @@ export class TelemetryFanInWriter {
 
       const rows: Array<JSONObject> = [];
       for (const submission of group) {
-        for (const row of submission.rows ??
-          JsonEachRowBody.decode(submission.lines!)) {
+        for (const row of submission.rows ?? decodeLines(submission.lines!)) {
           rows.push(row);
         }
       }
@@ -1907,7 +2003,11 @@ export class TelemetryFanInWriter {
       let byteLength: number = 0;
       for (const submission of group) {
         const lines: JsonEachRowLines =
-          submission.lines ?? JsonEachRowBody.toLines(submission.rows!);
+          submission.lines && !isJsonCompactEachRowLines(submission.lines)
+            ? submission.lines
+            : JsonEachRowBody.toLines(
+                submission.rows ?? decodeLines(submission.lines!),
+              );
         for (const chunk of lines.chunks) {
           chunks.push(chunk);
         }
@@ -1921,6 +2021,32 @@ export class TelemetryFanInWriter {
       };
       return groupLines;
     };
+
+    const getCompactLines: () => JsonCompactEachRowLines =
+      (): JsonCompactEachRowLines => {
+        if (groupCompactLines) {
+          return groupCompactLines;
+        }
+
+        const chunks: Array<Buffer> = [];
+        let byteLength: number = 0;
+        for (const submission of group) {
+          const lines: JsonCompactEachRowLines =
+            submission.lines as JsonCompactEachRowLines;
+          for (const chunk of lines.chunks) {
+            chunks.push(chunk);
+          }
+          byteLength += lines.byteLength;
+        }
+
+        groupCompactLines = {
+          names: compactNames!,
+          chunks: chunks,
+          rowCount: rowCount,
+          byteLength: byteLength,
+        };
+        return groupCompactLines;
+      };
 
     const clickhouseSettings: ClickHouseSettings | undefined =
       group[0]?.clickhouseSettings;
@@ -1987,6 +2113,11 @@ export class TelemetryFanInWriter {
                   return submission.rowCount;
                 },
               ),
+            });
+          } else if (insertsCompactLines) {
+            await target.insertJsonCompactLines!(getCompactLines(), {
+              dedupToken,
+              clickhouseSettings: directInsertSettings,
             });
           } else if (insertsLines) {
             await target.insertJsonEachRowLines!(getLines(), {

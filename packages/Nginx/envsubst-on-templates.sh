@@ -167,7 +167,9 @@ auto_envsubst() {
       sed -i '/# BEGIN upstream-keepalive/,/# END upstream-keepalive/d' "$tmpfile"
     fi
 
-    # Opt-in edge proxy_cache micro-cache for public status-page GET routes.
+    # Edge proxy_cache micro-cache for public status-page GET routes. Kept only
+    # for "true", which Docker Compose and the Helm chart pass unless told
+    # otherwise (#12394).
     if [ "${NGINX_STATUS_PAGE_PROXY_CACHE}" != "true" ]; then
       sed -i '/# BEGIN status-page-proxy-cache/,/# END status-page-proxy-cache/d' "$tmpfile"
     fi
@@ -302,6 +304,44 @@ if [ "${NGINX_HTTP2}" = "off" ]; then
     echo "$ME: NGINX_HTTP2 is off, which changes nothing here: the ingress serves no HTTPS for HOST, and so speaks only HTTP/1.1 to it."
   fi
 fi
+
+# The edge rate limit's rate and burst (NGINX_EDGE_RATE_LIMIT=true): how many
+# requests a second each visitor address may send to the public status page
+# and dashboard APIs, and how many more at once, before nginx answers 429.
+#
+# Whole numbers, up to 999999: at least 1 request a second, a burst of 0 or
+# more. Unset or empty, they are 60 and 120. Anything else keeps those too,
+# and says so here: nginx refuses a rate it cannot read, and the ingress has
+# to start whatever its rate limit says.
+edge_rate_limit_number() {
+  setting_name="$1"
+  setting_value=$(printf '%s' "$2" | tr -d '[:space:]')
+  setting_default="$3"
+  setting_minimum="$4"
+
+  if [ -z "${setting_value}" ]; then
+    printf '%s' "${setting_default}"
+    return 0
+  fi
+
+  case "${setting_value}" in
+    *[!0-9]*) ;;
+    *)
+      # Without leading zeros, as nginx reads a number.
+      setting_value=$(printf '%s' "${setting_value}" | sed 's/^0*\([0-9]\)/\1/')
+      if [ "${#setting_value}" -le 6 ] && [ "${setting_value}" -ge "${setting_minimum}" ]; then
+        printf '%s' "${setting_value}"
+        return 0
+      fi
+      ;;
+  esac
+
+  echo "$ME: WARNING: ${setting_name} is \"$2\", which is not a whole number from ${setting_minimum} to 999999, so it stays ${setting_default}." >&2
+  printf '%s' "${setting_default}"
+}
+
+export NGINX_EDGE_RATE_LIMIT_REQUESTS_PER_SECOND="$(edge_rate_limit_number NGINX_EDGE_RATE_LIMIT_REQUESTS_PER_SECOND "${NGINX_EDGE_RATE_LIMIT_REQUESTS_PER_SECOND}" 60 1)"
+export NGINX_EDGE_RATE_LIMIT_BURST="$(edge_rate_limit_number NGINX_EDGE_RATE_LIMIT_BURST "${NGINX_EDGE_RATE_LIMIT_BURST}" 120 0)"
 
 auto_envsubst
 

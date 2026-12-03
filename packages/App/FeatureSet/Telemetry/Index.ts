@@ -59,6 +59,8 @@ import {
 } from "./Config";
 import { startGrpcServer } from "./GrpcServer";
 import { startMqttServer } from "./MqttServer";
+import TelemetryListeners from "./Utils/TelemetryListeners";
+import { ReceivesIngressTraffic } from "Common/Server/EnvironmentConfig";
 
 import FeatureSet from "Common/Server/Types/FeatureSet";
 import Express, { ExpressApplication } from "Common/Server/Utils/Express";
@@ -228,11 +230,17 @@ const TelemetryFeatureSet: FeatureSet = {
         );
       }
 
-      // Start gRPC OTLP server on port 4317
-      startGrpcServer();
-
-      // Start MQTT ingest listeners (TCP 1883 + WebSocket /mqtt)
-      await startMqttServer();
+      /*
+       * OTLP over gRPC on port 4317, and MQTT on 1883 and over WebSocket at
+       * /mqtt: only where traffic from outside arrives. The telemetry writer
+       * and worker pods set RECEIVES_INGRESS_TRAFFIC=false, and nothing
+       * connects to them on these ports (TelemetryListeners).
+       */
+      await TelemetryListeners.start({
+        receivesIngressTraffic: ReceivesIngressTraffic,
+        startGrpcServer: startGrpcServer,
+        startMqttServer: startMqttServer,
+      });
     } catch (err) {
       logger.error("Telemetry FeatureSet Init Failed:", {
         service: "telemetry",

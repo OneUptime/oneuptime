@@ -1220,8 +1220,18 @@ describe("the top of the README", () => {
     );
     expect(Math.min(...fillsOf(light).map(luminanceOf))).toBeLessThan(0.2);
     expect(Math.max(...fillsOf(dark).map(luminanceOf))).toBeGreaterThan(0.8);
-    expect(header).toContain('src="/docs/static/images/logo-light.svg"');
-    expect(header).toContain('src="/docs/static/images/logo-dark.svg"');
+    /*
+     * The header links its files by their content (#12398,
+     * Docs/Utils/DocsStaticAssets.ts), or by their plain address under
+     * /docs/static where a page is rendered without it.
+     */
+    expect(header).toContain("return '/docs/static' + assetPath;");
+    expect(header).toContain(
+      "src=\"<%= docsStatic('/images/logo-light.svg') %>\"",
+    );
+    expect(header).toContain(
+      "src=\"<%= docsStatic('/images/logo-dark.svg') %>\"",
+    );
   });
 
   test.each(byLanguage)(

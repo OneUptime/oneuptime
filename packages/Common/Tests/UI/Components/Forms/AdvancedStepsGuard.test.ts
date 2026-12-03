@@ -463,8 +463,9 @@ describe("rarely used options", () => {
    * of the step before - on the create form and on the record's own page.
    *
    * An LLM provider's form is now Provider, then Connection
-   * (Common/UI/Components/AI/LlmProviderFormFields), with its description
-   * and how long it is given to answer (issue #6438) folded beside them: a
+   * (Common/UI/Components/AI/LlmProviderFormFields), with its description,
+   * how long it is given to answer (issue #6438) and its fast model (#12383)
+   * folded beside them: a
    * project's provider with its default switch, a global one with its
    * price.
    */
@@ -478,6 +479,7 @@ describe("rarely used options", () => {
         "isDefault",
         "additionalParams",
         "requestTimeoutInSeconds",
+        "fastModelName",
       ],
     ],
     [
@@ -489,6 +491,7 @@ describe("rarely used options", () => {
         "isDefault",
         "additionalParams",
         "requestTimeoutInSeconds",
+        "fastModelName",
       ],
     ],
     [
@@ -499,6 +502,7 @@ describe("rarely used options", () => {
         "description",
         "additionalParams",
         "requestTimeoutInSeconds",
+        "fastModelName",
         "costPerMillionTokensInUSDCents",
       ],
     ],

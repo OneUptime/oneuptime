@@ -1274,7 +1274,25 @@ import { AddTelemetryUsageBillingReportId1809188540000 } from "./1809188540000-A
 import { AddTwoFactorAndForeignKeyIndexes1809188550000 } from "./1809188550000-AddTwoFactorAndForeignKeyIndexes";
 import { AddCoveredAlertsToInvestigations1809188560000 } from "./1809188560000-AddCoveredAlertsToInvestigations";
 import { AddIncidentPostmortemDocumentEditLog1809188570000 } from "./1809188570000-AddIncidentPostmortemDocumentEditLog";
-import { AddNetworkDeviceRoleTopologyIcon1809188580000 } from "./1809188580000-AddNetworkDeviceRoleTopologyIcon";
+import { MakeSparseLogKeyIndexesPartial1809188580000 } from "./1809188580000-MakeSparseLogKeyIndexesPartial";
+import { AddOnCallPoliciesStartedAt1809188590000 } from "./1809188590000-AddOnCallPoliciesStartedAt";
+import { DropMonitorProbeMonitorProjectIndex1809188600000 } from "./1809188600000-DropMonitorProbeMonitorProjectIndex";
+import { AddProbeMonitorSteps1809188610000 } from "./1809188610000-AddProbeMonitorSteps";
+import { AddProjectPaymentProviderActiveMonitorsCount1809188620000 } from "./1809188620000-AddProjectPaymentProviderActiveMonitorsCount";
+import { AddTelemetryUsageBillingVisitIndexes1809188630000 } from "./1809188630000-AddTelemetryUsageBillingVisitIndexes";
+import { AddProjectCallMessageTemplate1809188640000 } from "./1809188640000-AddProjectCallMessageTemplate";
+import { CompressInvestigationRecordings1809188650000 } from "./1809188650000-CompressInvestigationRecordings";
+import { AddLlmProviderFastModelName1809188660000 } from "./1809188660000-AddLlmProviderFastModelName";
+import { AddFixPullRequestNextSyncAt1809188670000 } from "./1809188670000-AddFixPullRequestNextSyncAt";
+import { AddGitHubRunsAwaitingReportIndex1809188680000 } from "./1809188680000-AddGitHubRunsAwaitingReportIndex";
+import { AddDataStoreWatchedTables1809188692552 } from "./1809188692552-AddDataStoreWatchedTables";
+import { AddRunbookExecutionStuckAfter1809188701570 } from "./1809188701570-AddRunbookExecutionStuckAfter";
+import { AddRunbookExecutionStuckAfterIndex1809188701571 } from "./1809188701571-AddRunbookExecutionStuckAfterIndex";
+import { AddKubernetesInventoryResourceVersions1809188710000 } from "./1809188710000-AddKubernetesInventoryResourceVersions";
+import { AddSecurityEventConnectionRunInFlightIndex1809188720000 } from "./1809188720000-AddSecurityEventConnectionRunInFlightIndex";
+import { AddDataSecurityScanRequestsMade1809188730000 } from "./1809188730000-AddDataSecurityScanRequestsMade";
+import { AddCloudResourceLowerIdentifierAndNameIndexes1809188740000 } from "./1809188740000-AddCloudResourceLowerIdentifierAndNameIndexes";
+import { AddNetworkDeviceRoleTopologyIcon1809188752555 } from "./1809188752555-AddNetworkDeviceRoleTopologyIcon";
 
 export default [
   InitialMigration,
@@ -2553,5 +2571,23 @@ export default [
   AddTwoFactorAndForeignKeyIndexes1809188550000,
   AddCoveredAlertsToInvestigations1809188560000,
   AddIncidentPostmortemDocumentEditLog1809188570000,
-  AddNetworkDeviceRoleTopologyIcon1809188580000,
+  MakeSparseLogKeyIndexesPartial1809188580000,
+  AddOnCallPoliciesStartedAt1809188590000,
+  DropMonitorProbeMonitorProjectIndex1809188600000,
+  AddProbeMonitorSteps1809188610000,
+  AddProjectPaymentProviderActiveMonitorsCount1809188620000,
+  AddTelemetryUsageBillingVisitIndexes1809188630000,
+  AddProjectCallMessageTemplate1809188640000,
+  CompressInvestigationRecordings1809188650000,
+  AddLlmProviderFastModelName1809188660000,
+  AddFixPullRequestNextSyncAt1809188670000,
+  AddGitHubRunsAwaitingReportIndex1809188680000,
+  AddDataStoreWatchedTables1809188692552,
+  AddRunbookExecutionStuckAfter1809188701570,
+  AddRunbookExecutionStuckAfterIndex1809188701571,
+  AddKubernetesInventoryResourceVersions1809188710000,
+  AddSecurityEventConnectionRunInFlightIndex1809188720000,
+  AddDataSecurityScanRequestsMade1809188730000,
+  AddCloudResourceLowerIdentifierAndNameIndexes1809188740000,
+  AddNetworkDeviceRoleTopologyIcon1809188752555,
 ];

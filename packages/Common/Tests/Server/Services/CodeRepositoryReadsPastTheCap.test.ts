@@ -44,7 +44,7 @@ import { FindOperator } from "typeorm";
  * only those, by their ids.
  *
  * A fake project of 10,050 repositories answers the reads as Postgres
- * would: by project, by id, sorted, a page at a time.
+ * would: by project, by id or past one, sorted, a page at a time.
  */
 
 const PROJECT_ID: ObjectID = new ObjectID(
@@ -58,6 +58,8 @@ const INSTALLATION_ID: string = "11076";
 
 interface Read {
   ids: Array<string> | null;
+  // The id a page in id order is read past (#12192).
+  pastId: string | null;
   skip: number;
   limit: number;
   sortedById: boolean;
@@ -81,12 +83,15 @@ function rowOf(n: number, projectId: ObjectID = PROJECT_ID): CodeRepository {
   return repository;
 }
 
-// The ids a by-id read names: the parameters of its IN (...).
-function idsOf(operator: unknown): Array<string> {
+/*
+ * What a read's condition on `_id` names: a list of ids for a by-id read
+ * (its IN (...)), or one id for a page read past it, in id order.
+ */
+function idParameterOf(operator: unknown): unknown {
   const parameters: Record<string, unknown> =
     (operator as FindOperator<unknown>).objectLiteralParameters || {};
 
-  return (Object.values(parameters)[0] as Array<string>) || [];
+  return Object.values(parameters)[0];
 }
 
 describe("the repositories a fix may be resolved to, past the project's first 10,000 (#11076)", () => {
@@ -114,15 +119,21 @@ describe("the repositories a fix may be resolved to, past the project's first 10
         limit?: number;
         sort?: Record<string, unknown>;
       }): Promise<Array<CodeRepository>> => {
-        const ids: Array<string> | null =
+        const idParameter: unknown =
           args.query["_id"] instanceof FindOperator
-            ? idsOf(args.query["_id"])
-            : null;
+            ? idParameterOf(args.query["_id"])
+            : undefined;
+        const ids: Array<string> | null = Array.isArray(idParameter)
+          ? (idParameter as Array<string>)
+          : null;
+        const pastId: string | null =
+          typeof idParameter === "string" ? idParameter : null;
         const skip: number = Number(args.skip || 0);
         const limit: number = Number(args.limit || LIMIT_MAX);
 
         reads.push({
           ids,
+          pastId,
           skip,
           limit,
           sortedById: args.sort?.["_id"] === SortOrder.Ascending,
@@ -133,7 +144,8 @@ describe("the repositories a fix may be resolved to, past the project's first 10
             return (
               repository.projectId?.toString() ===
                 (args.query["projectId"] as ObjectID).toString() &&
-              (!ids || ids.includes(repository.id!.toString()))
+              (!ids || ids.includes(repository.id!.toString())) &&
+              (!pastId || repository.id!.toString() > pastId)
             );
           })
           .sort((left: CodeRepository, right: CodeRepository): number => {
@@ -171,10 +183,19 @@ describe("the repositories a fix may be resolved to, past the project's first 10
       }),
     ).toBe(false);
 
-    // Two pages, each in an order with no ties, so none skips or repeats one.
+    /*
+     * Two pages in id order, an order with no ties, so none skips or
+     * repeats one: the second read past the last id of the first (#12192).
+     */
     expect(reads).toEqual([
-      { ids: null, skip: 0, limit: LIMIT_MAX, sortedById: true },
-      { ids: null, skip: LIMIT_MAX, limit: LIMIT_MAX, sortedById: true },
+      { ids: null, pastId: null, skip: 0, limit: LIMIT_MAX, sortedById: true },
+      {
+        ids: null,
+        pastId: idOf(LIMIT_MAX),
+        skip: 0,
+        limit: LIMIT_MAX,
+        sortedById: true,
+      },
     ]);
   });
 
@@ -315,8 +336,14 @@ describe("the repositories a fix may be resolved to, past the project's first 10
     expect(update).not.toHaveBeenCalled();
     // Every repository of the project was read, in id order.
     expect(reads).toEqual([
-      { ids: null, skip: 0, limit: LIMIT_MAX, sortedById: true },
-      { ids: null, skip: LIMIT_MAX, limit: LIMIT_MAX, sortedById: true },
+      { ids: null, pastId: null, skip: 0, limit: LIMIT_MAX, sortedById: true },
+      {
+        ids: null,
+        pastId: idOf(LIMIT_MAX),
+        skip: 0,
+        limit: LIMIT_MAX,
+        sortedById: true,
+      },
     ]);
   });
 

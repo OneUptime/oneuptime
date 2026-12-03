@@ -2181,6 +2181,122 @@ describe("MetricService aggregate statement generation", () => {
         expect(query).toMatch(/ AND hostEntityKey = \{p\d+:String\}/);
       });
 
+      /*
+       * The entity-scoped metrics list reads every row's sparkline in one
+       * request per aggregation (#12432): the page's names as an Includes,
+       * grouped by name, under the same attribute + scope a lone row used.
+       * The per-entity rollups keep a row per (name, minute, entity), so
+       * the batch reads the rollup the lone row read.
+       */
+      const PAGE_OF_NAMES: Array<string> = [
+        "system.cpu.utilization",
+        "system.memory.usage",
+        "system.network.io",
+      ];
+
+      it("routes a host page's names read together to the per-host MV, one series per name (#12432)", () => {
+        const result: { statement: Statement; columns: Array<string> } =
+          service.toAggregateStatement(
+            buildEntityAggregate(
+              {
+                name: new Includes(PAGE_OF_NAMES),
+                attributes: { "resource.host.name": "web-01" },
+                entityScope: {
+                  entityKeys: [keyForHost(projectId.toString(), "web-01")],
+                  attributeKey: "resource.host.name",
+                  attributeValue: "web-01",
+                },
+              },
+              { groupBy: { name: true } as AggregateBy<Metric>["groupBy"] },
+            ),
+          );
+
+        expect(result.statement.query).toContain("MetricItemAggMV1mByHostV2");
+        expect(result.statement.query).toMatch(
+          / AND hostEntityKey = \{p\d+:String\}/,
+        );
+        expect(result.statement.query).toContain("GROUP BY time, name");
+        expect(result.columns).toEqual(["value", "time", "name"]);
+        const params: Array<unknown> = Object.values(
+          result.statement.query_params,
+        );
+        expect(params).toContainEqual(PAGE_OF_NAMES);
+        expect(params).toContain(keyForHost(projectId.toString(), "web-01"));
+      });
+
+      it("routes a cluster page's names read together to the per-cluster MV, one series per name (#12432)", () => {
+        const result: { statement: Statement; columns: Array<string> } =
+          service.toAggregateStatement(
+            buildEntityAggregate(
+              {
+                name: new Includes(PAGE_OF_NAMES),
+                attributes: { "resource.k8s.cluster.name": "prod-eu-1" },
+                entityScope: {
+                  entityKeys: [
+                    keyForKubernetesCluster(projectId.toString(), "prod-eu-1"),
+                  ],
+                  attributeKey: "resource.k8s.cluster.name",
+                  attributeValue: "prod-eu-1",
+                },
+              },
+              {
+                aggregationType: AggregationType.Sum,
+                groupBy: { name: true } as AggregateBy<Metric>["groupBy"],
+              },
+            ),
+          );
+
+        expect(result.statement.query).toContain(
+          "MetricItemAggMV1mByK8sCluster",
+        );
+        expect(result.statement.query).toMatch(
+          / AND k8sClusterEntityKey = \{p\d+:String\}/,
+        );
+        expect(result.statement.query).toContain("GROUP BY time, name");
+        expect(result.columns).toEqual(["value", "time", "name"]);
+        expect(Object.values(result.statement.query_params)).toContainEqual(
+          PAGE_OF_NAMES,
+        );
+      });
+
+      it("reads a database page's names together from the raw rows under its entity keys (#12432)", () => {
+        /*
+         * A database has no per-entity rollup: its list pins the rows by
+         * entityKeys alone, which only the raw table carries. Read
+         * together, the names stay on the raw rows, one series per name.
+         */
+        const databaseKey: string = "1234123412341234";
+        const result: { statement: Statement; columns: Array<string> } =
+          service.toAggregateStatement(
+            buildEntityAggregate(
+              {
+                name: new Includes(PAGE_OF_NAMES),
+                entityKeys: new Includes([databaseKey]),
+              },
+              { groupBy: { name: true } as AggregateBy<Metric>["groupBy"] },
+            ),
+          );
+
+        expect(result.statement.query).not.toMatch(/MetricItemAggMV1m/);
+        const hasAnyColumn: RegExpMatchArray | null =
+          result.statement.query.match(
+            /hasAny\(\{(p\d+)_t:Identifier\}\.\{p\d+_c:Identifier\}, \{p\d+:Array\(String\)\}\)/,
+          );
+        expect(hasAnyColumn).not.toBeNull();
+        expect(
+          (result.statement.query_params as Record<string, unknown>)[
+            `${hasAnyColumn![1]}_c`
+          ],
+        ).toBe("entityKeys");
+        expect(result.statement.query).toContain("GROUP BY time, name");
+        expect(result.columns).toEqual(["value", "time", "name"]);
+        const params: Array<unknown> = Object.values(
+          result.statement.query_params,
+        );
+        expect(params).toContainEqual(PAGE_OF_NAMES);
+        expect(params).toContainEqual([databaseKey]);
+      });
+
       it("bails when the scope disagrees on the attribute value (two genuine filters)", () => {
         const query: string = getQuery(
           buildEntityAggregate({

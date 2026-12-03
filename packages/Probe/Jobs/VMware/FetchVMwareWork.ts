@@ -4,6 +4,10 @@ import {
   PROBE_INGEST_URL,
 } from "../../Config";
 import ProbeAPIRequest from "../../Utils/ProbeAPIRequest";
+import ProbeUploadBody, {
+  ProbeUpload,
+  ProbeUploadCompression,
+} from "../../Utils/ProbeUploadBody";
 import ProbeCronJitter, {
   PROBE_CRON_JITTER_10S_MAX_MS,
 } from "../../Utils/ProbeCronJitter";
@@ -29,7 +33,6 @@ import { EVERY_TEN_SECONDS } from "Common/Utils/CronTime";
 import { IsBillingEnabled } from "Common/Server/EnvironmentConfig";
 import BasicCron, { runBasicCronJobNow } from "Common/Server/Utils/BasicCron";
 import logger from "Common/Server/Utils/Logger";
-import zlib from "zlib";
 
 /*
  * The probe's half of collecting vCenters without an agent, every ten
@@ -167,7 +170,9 @@ export async function fetchVMwareWork(): Promise<VMwareProbeWorkResponse> {
 
 /*
  * Posts a collection report, gzip-compressed: a large vCenter's metrics are
- * megabytes of JSON. The probe's id and key travel in headers as well as in
+ * megabytes of JSON. Compressed off the event loop, the text never held
+ * whole, because the same process times this probe's checks
+ * (ProbeUploadBody). The probe's id and key travel in headers as well as in
  * the body, so the server checks the key before it reads the report
  * (ProbeAPIRequest.getProbeKeyHeaders). Returns whether the server accepted
  * it.
@@ -180,25 +185,20 @@ export async function postCollectionReport(
   );
 
   try {
-    const body: Buffer = zlib.gzipSync(
-      Buffer.from(
-        JSON.stringify({
-          ...ProbeAPIRequest.getDefaultRequestBody(),
-          ...(report as unknown as JSONObject),
-        }),
-      ),
+    const upload: ProbeUpload = await ProbeUploadBody.encode(
+      {
+        ...ProbeAPIRequest.getDefaultRequestBody(),
+        ...(report as unknown as JSONObject),
+      },
+      ProbeUploadCompression.Always,
     );
 
     const result: HTTPResponse<JSONObject> | HTTPErrorResponse =
       await API.fetch<JSONObject>({
         method: HTTPMethod.POST,
         url: url,
-        data: body as unknown as JSONObject,
-        headers: {
-          "Content-Type": "application/json",
-          "Content-Encoding": "gzip",
-          ...ProbeAPIRequest.getProbeKeyHeaders(),
-        },
+        data: upload.data,
+        headers: upload.headers,
         options: {
           ...ProbeAPIRequest.getDefaultRequestOptions(url, {
             timeout: Math.max(

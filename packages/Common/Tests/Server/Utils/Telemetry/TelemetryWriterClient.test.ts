@@ -26,6 +26,11 @@ import {
   parseWriterNdjsonInsertRequest,
 } from "../../../../Server/Utils/Telemetry/TelemetryWriterServer";
 import JsonEachRowBody from "../../../../Server/Utils/AnalyticsDatabase/JsonEachRowBody";
+import JsonCompactEachRowBody, {
+  InsertLines,
+  JsonCompactEachRowLines,
+  isJsonCompactEachRowLines,
+} from "../../../../Server/Utils/AnalyticsDatabase/JsonCompactEachRowBody";
 import SecurityDataArrivals from "../../../../Server/Utils/SecurityEvent/SecurityDataArrivals";
 import logger from "../../../../Server/Utils/Logger";
 import { seededRandom } from "../../../Helpers/SeededRandom";
@@ -1416,6 +1421,447 @@ describe("TelemetryWriterClient", () => {
       expect(captured[1]!.data.toString("utf8")).toBe(
         '{"tableName":"LogTable","dedupToken":"small","rowCount":1}\n{"a":1}\n',
       );
+    });
+
+    /*
+     * -----------------------------------------------------------------------
+     * WITH THE COLUMNS NAMED ONCE (#12225).
+     *
+     * A target that writes its rows so (encodeJsonCompactLines) has them
+     * posted with a first line naming their format, a line naming the
+     * columns, then each row's values. A writer that refuses them - one
+     * older than this, or one with compact inserts off - gets the same rows
+     * as JSONEachRow lines, and every group so for the pause; one older
+     * still, the envelope after that.
+     * -----------------------------------------------------------------------
+     */
+    describe("rows with their columns named once (#12225)", () => {
+      const NAMES: Array<string> = [
+        "idx",
+        "message",
+        "a",
+        "b",
+        "body",
+        "spare",
+      ];
+
+      // A table whose rows go under its model's names, as the service's do.
+      const COMPACT_TARGET: FanInInsertTarget = {
+        model: { tableName: "LogTable" },
+        insertJsonRows: async (): Promise<void> => {
+          throw new Error("the remote transport must never insert directly");
+        },
+        encodeJsonCompactLines: (
+          rows: ReadonlyArray<JSONObject>,
+        ): JsonCompactEachRowLines | null => {
+          return JsonCompactEachRowBody.encodeUnderNames(rows, NAMES, () => {
+            return true;
+          });
+        },
+      };
+
+      const compactHeader: (data: {
+        dedupToken: string;
+        rowCount: number;
+      }) => string = (data: {
+        dedupToken: string;
+        rowCount: number;
+      }): string => {
+        return encodeWriterNdjsonHeader({
+          tableName: "LogTable",
+          dedupToken: data.dedupToken,
+          rowCount: data.rowCount,
+          clickhouseSettings: undefined,
+          format: "JSONCompactEachRowWithNames",
+        }).toString("utf8");
+      };
+
+      // What a writer that takes them reads of a compact post.
+      function readCompact(call: WriterSendArgs): {
+        dedupToken: string;
+        lines: JsonCompactEachRowLines;
+      } {
+        expect(call.contentType).toBe(TELEMETRY_WRITER_NDJSON_CONTENT_TYPE);
+        const parsed: TelemetryWriterLinesInsertRequest | { error: string } =
+          parseWriterNdjsonInsertRequest(call.body, { acceptsCompact: true });
+        if ("error" in parsed) {
+          throw new Error(parsed.error);
+        }
+        if (!isJsonCompactEachRowLines(parsed.lines)) {
+          throw new Error("not a compact post");
+        }
+        return { dedupToken: parsed.dedupToken, lines: parsed.lines };
+      }
+
+      // Which way each post went: compact, JSONEachRow lines, or the envelope.
+      function kindOf(call: WriterSendArgs): string {
+        if (call.contentType === "application/json") {
+          return "envelope";
+        }
+        return call.body.toString("utf8").split("\n")[0]!.includes('"format"')
+          ? "compact"
+          : "lines";
+      }
+
+      function tokenOf(call: WriterSendArgs): string {
+        return kindOf(call) === "envelope"
+          ? (readEnvelope(call)["dedupToken"] as string)
+          : (JSON.parse(call.body.toString("utf8").split("\n")[0]!)[
+              "dedupToken"
+            ] as string);
+      }
+
+      // The rows a post carries, as the writer would insert them.
+      function rowsPosted(call: WriterSendArgs): Array<JSONObject> {
+        const kind: string = kindOf(call);
+        if (kind === "envelope") {
+          return readEnvelope(call)["rows"] as Array<JSONObject>;
+        }
+        if (kind === "lines") {
+          const lines: InsertLines = readNdjson(call).lines;
+          if (isJsonCompactEachRowLines(lines)) {
+            throw new Error("a post of JSONEachRow lines was read as compact");
+          }
+          return JsonEachRowBody.decode(lines);
+        }
+        return JsonCompactEachRowBody.decode(readCompact(call).lines);
+      }
+
+      // A row as the compact insert stores it: a null in each column it lacks.
+      function withNulls(row: JSONObject): JSONObject {
+        const parsed: JSONObject = JSON.parse(
+          JSON.stringify(row),
+        ) as JSONObject;
+        return Object.fromEntries(
+          NAMES.map((name: string) => {
+            return [name, parsed[name] ?? null];
+          }),
+        ) as JSONObject;
+      }
+
+      function quietWarnings(): ReturnType<typeof jest.spyOn> {
+        return jest.spyOn(logger, "warn").mockImplementation(() => {
+          return undefined;
+        });
+      }
+
+      test("posts a first line naming the format, the names line, then each row's values", async () => {
+        const { send, sent } = makeSend([200]);
+
+        await createTelemetryWriterTransport(undefined, { send })(
+          COMPACT_TARGET,
+          [{ a: 1 }, { b: "日本", a: 2 }],
+          {
+            dedupToken: "job-1:LogTable:0",
+            clickhouseSettings: { async_insert: 1 },
+          },
+        );
+
+        expect(sent).toHaveLength(1);
+        expect(sent[0]!.contentType).toBe("application/x-ndjson");
+        expect(sent[0]!.body.toString("utf8")).toBe(
+          '{"tableName":"LogTable","dedupToken":"job-1:LogTable:0","rowCount":2,"format":"JSONCompactEachRowWithNames","clickhouseSettings":{"async_insert":1}}\n' +
+            '["idx","message","a","b","body","spare"]\n' +
+            "[null,null,1,null,null,null]\n" +
+            '[null,null,2,"日本",null,null]\n',
+        );
+      });
+
+      test("the writer reads the post back as the rows, a null in each column a row lacks", async () => {
+        const { send, sent } = makeSend([200]);
+        const rows: Array<JSONObject> = [...sizedRows(3), ...awkwardRows()];
+        const compactRows: Array<JSONObject> = rows.filter(
+          (row: JSONObject) => {
+            return COMPACT_TARGET.encodeJsonCompactLines!([row]) !== null;
+          },
+        );
+
+        await createTelemetryWriterTransport(undefined, { send })(
+          COMPACT_TARGET,
+          compactRows,
+          { dedupToken: "t", clickhouseSettings: undefined },
+        );
+
+        expect(compactRows.length).toBeGreaterThan(3);
+        expect(kindOf(sent[0]!)).toBe("compact");
+        expect(readCompact(sent[0]!).lines.rowCount).toBe(compactRows.length);
+        expect(rowsPosted(sent[0]!)).toEqual(compactRows.map(withNulls));
+      });
+
+      test("a group past the cap is split between its submissions, each post with the names line, every post within the cap", async () => {
+        process.env["TELEMETRY_WRITER_MAX_BODY_BYTES"] = "900";
+        const { send, sent } = makeSend([200, 200, 200, 200]);
+        const rows: Array<JSONObject> = sizedRows(16);
+
+        await createTelemetryWriterTransport(undefined, { send })(
+          COMPACT_TARGET,
+          rows,
+          {
+            dedupToken: "t",
+            clickhouseSettings: undefined,
+            submissionRowCounts: [4, 4, 4, 4],
+          },
+        );
+
+        expect(
+          sent.map((call: WriterSendArgs) => {
+            expect(call.body.byteLength).toBeLessThanOrEqual(900);
+            const read: { dedupToken: string; lines: JsonCompactEachRowLines } =
+              readCompact(call);
+            expect(read.lines.names.toString("utf8")).toBe(
+              JSON.stringify(NAMES) + "\n",
+            );
+            return [read.dedupToken, read.lines.rowCount];
+          }),
+        ).toEqual([
+          ["t#0#0", 4],
+          ["t#0#1", 4],
+          ["t#1#0", 4],
+          ["t#1#1", 4],
+        ]);
+        expect(sent.flatMap(rowsPosted)).toEqual(rows.map(withNulls));
+      });
+
+      test("a writer older than this refuses it at the names line: the same rows go as JSONEachRow lines", async () => {
+        quietWarnings();
+        const posted: Array<WriterSendArgs> = [];
+
+        // The #12220 writer: it reads no format, so it reads the names line as a row.
+        const olderWriter: WriterSendFn = async (
+          args: WriterSendArgs,
+        ): Promise<WriterPostResult> => {
+          posted.push(args);
+          const body: Buffer = args.body;
+          const headerEnd: number = body.indexOf(0x0a);
+          const header: JSONObject = JSON.parse(
+            body.toString("utf8", 0, headerEnd),
+          ) as JSONObject;
+          delete header["format"];
+          const parsed: TelemetryWriterLinesInsertRequest | { error: string } =
+            parseWriterNdjsonInsertRequest(
+              Buffer.concat([
+                Buffer.from(JSON.stringify(header)),
+                body.subarray(headerEnd),
+              ]),
+            );
+          return "error" in parsed
+            ? { statusCode: 400, errorMessage: parsed.error }
+            : { statusCode: 200 };
+        };
+        const rows: Array<JSONObject> = sizedRows(5);
+
+        await createTelemetryWriterTransport(undefined, { send: olderWriter })(
+          COMPACT_TARGET,
+          rows,
+          { dedupToken: "t", clickhouseSettings: undefined },
+        );
+
+        expect(posted.map(kindOf)).toEqual(["compact", "lines"]);
+        expect(tokenOf(posted[1]!)).toBe("t");
+        expect(
+          Buffer.concat(readNdjson(posted[1]!).lines.chunks).equals(
+            encoded(rows),
+          ),
+        ).toBe(true);
+      });
+
+      test("refused, every group goes as JSONEachRow lines until the pause is over, then with its columns named once again", async () => {
+        const warn: ReturnType<typeof jest.spyOn> = quietWarnings();
+        const clock: { nowMs: number } = { nowMs: 1_000_000 };
+        const { send, sent } = makeSend([
+          { statusCode: 400, errorMessage: "Row 1 is not a JSON object" },
+          200,
+          200,
+          200,
+        ]);
+        const transport: FanInInsertTransport = createTelemetryWriterTransport(
+          undefined,
+          {
+            send,
+            now: (): number => {
+              return clock.nowMs;
+            },
+          },
+        );
+
+        await transport(COMPACT_TARGET, sizedRows(2), {
+          dedupToken: "first",
+          clickhouseSettings: undefined,
+        });
+        expect(sent.map(kindOf)).toEqual(["compact", "lines"]);
+        expect(warn).toHaveBeenCalledTimes(1);
+        expect(String(warn.mock.calls[0]![0])).toContain(
+          "posted in JSONCompactEachRowWithNames",
+        );
+
+        clock.nowMs += TELEMETRY_WRITER_NDJSON_RETRY_AFTER_MS - 1;
+        await transport(COMPACT_TARGET, sizedRows(2), {
+          dedupToken: "second",
+          clickhouseSettings: undefined,
+        });
+        expect(sent.map(kindOf)).toEqual(["compact", "lines", "lines"]);
+
+        clock.nowMs += 1;
+        await transport(COMPACT_TARGET, sizedRows(2), {
+          dedupToken: "third",
+          clickhouseSettings: undefined,
+        });
+        expect(sent.map(kindOf)).toEqual([
+          "compact",
+          "lines",
+          "lines",
+          "compact",
+        ]);
+        expect(sent.map(tokenOf)).toEqual([
+          "first",
+          "first",
+          "second",
+          "third",
+        ]);
+      });
+
+      test("a writer older still: compact refused, then JSONEachRow lines, then the envelope, each pause on its own clock", async () => {
+        quietWarnings();
+        const clock: { nowMs: number } = { nowMs: 5_000_000 };
+        const { send, sent } = makeSend([400, 415, 200, 200, 200]);
+        const transport: FanInInsertTransport = createTelemetryWriterTransport(
+          undefined,
+          {
+            send,
+            now: (): number => {
+              return clock.nowMs;
+            },
+          },
+        );
+        const rows: Array<JSONObject> = sizedRows(3);
+
+        await transport(COMPACT_TARGET, rows, {
+          dedupToken: "first",
+          clickhouseSettings: { async_insert: 1 },
+        });
+        expect(sent.map(kindOf)).toEqual(["compact", "lines", "envelope"]);
+        expect(readEnvelope(sent[2]!)).toEqual({
+          tableName: "LogTable",
+          rows: JSON.parse(JSON.stringify(rows)),
+          dedupToken: "first",
+          clickhouseSettings: { async_insert: 1 },
+        });
+
+        // Within both pauses: the envelope, straight away.
+        clock.nowMs += 1000;
+        await transport(COMPACT_TARGET, rows, {
+          dedupToken: "second",
+          clickhouseSettings: undefined,
+        });
+        expect(sent.map(kindOf)).toEqual([
+          "compact",
+          "lines",
+          "envelope",
+          "envelope",
+        ]);
+
+        // Both over: compact again.
+        clock.nowMs += TELEMETRY_WRITER_NDJSON_RETRY_AFTER_MS;
+        await transport(COMPACT_TARGET, rows, {
+          dedupToken: "third",
+          clickhouseSettings: undefined,
+        });
+        expect(kindOf(sent[4]!)).toBe("compact");
+      });
+
+      test("any other answer is the insert's: nothing posted again another way, and no pause", async () => {
+        const { send, sent } = makeSend([
+          { statusCode: 503, errorMessage: "overloaded" },
+          { statusCode: 500, errorMessage: "Cannot parse input" },
+          200,
+        ]);
+        const transport: FanInInsertTransport = createTelemetryWriterTransport(
+          undefined,
+          { send },
+        );
+        const post: () => Promise<void> = (): Promise<void> => {
+          return transport(COMPACT_TARGET, sizedRows(2), {
+            dedupToken: "t",
+            clickhouseSettings: undefined,
+          });
+        };
+
+        await expect(post()).rejects.toBeInstanceOf(TransientInsertError);
+        await expect(post()).rejects.toThrow("Cannot parse input");
+        await post();
+
+        expect(sent.map(kindOf)).toEqual(["compact", "compact", "compact"]);
+      });
+
+      test("refused partway through a split group, the rest go as JSONEachRow lines, each half under its own token", async () => {
+        quietWarnings();
+        process.env["TELEMETRY_WRITER_MAX_BODY_BYTES"] = "1000";
+        const rows: Array<JSONObject> = sizedRows(8);
+        const { send, sent } = makeSend([200, 400, 200]);
+
+        await createTelemetryWriterTransport(undefined, { send })(
+          COMPACT_TARGET,
+          rows,
+          { dedupToken: "t", clickhouseSettings: undefined },
+        );
+
+        expect(
+          sent.map((call: WriterSendArgs) => {
+            return [kindOf(call), tokenOf(call)];
+          }),
+        ).toEqual([
+          ["compact", "t#0"],
+          ["compact", "t#1"],
+          ["lines", "t#1"],
+        ]);
+        expect([...rowsPosted(sent[0]!), ...rowsPosted(sent[2]!)]).toEqual([
+          ...rows.slice(0, 4).map(withNulls),
+          ...rows.slice(4),
+        ]);
+      });
+
+      test("rows the target writes as JSONEachRow, or a target that writes no compact lines, go as JSONEachRow lines, and nothing is paused", async () => {
+        const { send, sent } = makeSend([200, 200, 200]);
+        const transport: FanInInsertTransport = createTelemetryWriterTransport(
+          undefined,
+          { send },
+        );
+
+        // A key the names do not list.
+        await transport(COMPACT_TARGET, [{ a: 1 }, { notAColumn: 2 }], {
+          dedupToken: "unlisted",
+          clickhouseSettings: undefined,
+        });
+        await transport(TARGET, [{ a: 1 }], {
+          dedupToken: "plain",
+          clickhouseSettings: undefined,
+        });
+        await transport(COMPACT_TARGET, [{ a: 1 }], {
+          dedupToken: "listed",
+          clickhouseSettings: undefined,
+        });
+
+        expect(sent.map(kindOf)).toEqual(["lines", "lines", "compact"]);
+      });
+
+      test("TELEMETRY_WRITER_NDJSON=false posts the envelope, whatever the target writes", async () => {
+        process.env["TELEMETRY_WRITER_NDJSON"] = "false";
+        const { send, sent } = makeSend([200]);
+
+        await createTelemetryWriterTransport(undefined, { send })(
+          COMPACT_TARGET,
+          [{ a: 1 }],
+          { dedupToken: "t", clickhouseSettings: undefined },
+        );
+
+        expect(sent.map(kindOf)).toEqual(["envelope"]);
+      });
+
+      test("the first line names the format, and its count is of the rows alone, not the names line", () => {
+        expect(compactHeader({ dedupToken: "t", rowCount: 3 })).toBe(
+          '{"tableName":"LogTable","dedupToken":"t","rowCount":3,"format":"JSONCompactEachRowWithNames"}\n',
+        );
+      });
     });
   });
 });

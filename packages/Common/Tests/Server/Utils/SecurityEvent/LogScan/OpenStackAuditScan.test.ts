@@ -100,7 +100,7 @@ function installScan(lines: Array<RecordedLine>): Array<JSONObject> {
           .filter((line: RecordedLine): boolean => {
             return matchesSecurityLogPrefilter(line.body);
           })
-          .slice(data.offset, data.offset + data.limit)
+          .slice(data.offset || 0, (data.offset || 0) + data.limit)
           .map((line: RecordedLine, index: number): JSONObject => {
             return {
               _id: `0192f1a0-0000-7000-8000-${String(index).padStart(12, "0")}`,

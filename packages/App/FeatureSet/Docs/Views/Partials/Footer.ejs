@@ -1,4 +1,12 @@
 <%
+    /*
+     * The address of one of the docs' own files, named by its content where
+     * the server says how (Utils/DocsStaticAssets.ts, #12398): a browser
+     * keeps it a year. A page rendered without it links the plain address.
+     */
+    var docsStatic = typeof docsStaticUrl === 'function' ? docsStaticUrl : function (assetPath) { return '/docs/static' + assetPath; };
+%>
+<%
     var footerLinks = typeof helpLinks !== 'undefined' && helpLinks ? helpLinks : null;
     var footerSupportUrl = footerLinks ? footerLinks.supportUrl : '/support';
     var isFooterSupportOwn = Boolean(footerSupportUrl) && footerSupportUrl !== '/support';
@@ -8,8 +16,8 @@
     <div class="mx-auto flex w-full max-w-8xl flex-col items-start justify-between gap-4 px-5 py-6 sm:flex-row sm:items-center sm:px-6 lg:px-8 xl:px-10">
         <div class="flex flex-wrap items-center gap-3">
             <a aria-label="<%= t('ui.homePage') %>" href="/" class="flex flex-none items-center">
-                <img class="docs-logo docs-logo--light h-5 w-auto" src="/docs/static/images/logo-light.svg" alt="OneUptime">
-                <img class="docs-logo docs-logo--dark h-5 w-auto" src="/docs/static/images/logo-dark.svg" alt="OneUptime">
+                <img class="docs-logo docs-logo--light h-5 w-auto" src="<%= docsStatic('/images/logo-light.svg') %>" alt="OneUptime">
+                <img class="docs-logo docs-logo--dark h-5 w-auto" src="<%= docsStatic('/images/logo-dark.svg') %>" alt="OneUptime">
             </a>
             <span aria-hidden="true" class="docs-footer__dot"></span>
             <p class="docs-footer__tagline"><%- t('ui.footerTagline') %></p>

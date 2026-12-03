@@ -303,7 +303,7 @@ Una sonda interroga fino a `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` dispositivi a
 
 ### Walk delle interfacce
 
-Con **Walk Interfaces** attivo e credenziali trovate, ogni polling segue per ogni interfaccia lo stato operativo e amministrativo, i bit in entrata e in uscita, l'utilizzo e gli errori. Lo stesso walk raccoglie i vicini LLDP e CDP per la mappa.
+Con **Walk Interfaces** attivo e credenziali trovate, ogni polling segue per ogni interfaccia lo stato operativo e amministrativo, i bit in entrata e in uscita, l'utilizzo e gli errori. Lo stesso walk raccoglie i vicini LLDP e CDP per la mappa. I vicini, e il modello, il numero di serie e il firmware letti da ENTITY-MIB, cambiano solo quando qualcuno sposta un cavo o sostituisce l'hardware, quindi la sonda li legge al primo polling di un dispositivo, poi una volta all'ora, e di nuovo al primo polling dopo che il dispositivo si è riavviato o risponde con un altro nome di sistema, un'altra descrizione o un altro `sysObjectID`; i polling intermedi conservano ciò che ha letto per ultimo. Un dispositivo con **Collect Connected Endpoints** attivo legge i suoi vicini a ogni polling.
 
 Silenzia un'interfaccia nella pagina **Interfacce** del dispositivo, per una porta di laboratorio o un collegamento scollegato di proposito, e resta nell'inventario ma esce dagli avvisi e dalle metriche. Un walk fallito non cancella mai a metà ciò che è stato raccolto: l'ultima istantanea delle interfacce resta, e il dispositivo viene contrassegnato da **SNMP failing** perché nessuno la scambi per una attuale.
 

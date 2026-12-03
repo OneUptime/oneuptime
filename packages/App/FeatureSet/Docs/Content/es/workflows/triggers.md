@@ -53,7 +53,7 @@ Las horas están en UTC, así que convierte desde tu zona horaria al elegir la h
 | `0 9 * * 1-5` | Cada día laborable a las 9:00 UTC.      |
 | `0 9 * * 1`   | Cada lunes a las 9:00 UTC.              |
 
-No se programa nada mientras el flujo de trabajo está desactivado. Una programación **Variable** lee una variable del flujo de trabajo o global, como `{{local.variables.schedule}}`. Si no resulta en una expresión cron válida, el flujo de trabajo no se programa, y una ejecución fallida en su lista de ejecuciones explica por qué.
+No se programa nada mientras el flujo de trabajo está desactivado. Una programación **Variable** lee una variable del flujo de trabajo o global, como `{{local.variables.schedule}}`. Un valor nuevo guardado en la variable cambia la programación al momento, sin guardar el flujo de trabajo. Si no resulta en una expresión cron válida, el flujo de trabajo conserva la programación que tenía, y una fila **Sin programar** en su lista de ejecuciones explica por qué. Una variable eliminada deja la programación como está.
 
 Para probar el flujo de trabajo sin esperar a la programación, haz clic en **Ejecutar flujo de trabajo** en el **Constructor**: inicia una ejecución al momento.
 

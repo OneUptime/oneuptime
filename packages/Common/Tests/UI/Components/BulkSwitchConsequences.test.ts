@@ -411,10 +411,20 @@ describe("BulkSwitchConsequences: what the sentences claim", () => {
       "Common/Server/Utils/SecurityEvent/DetectionRuleEvaluator.ts",
     );
 
-    // The cron's read and a project's turn: enabled rules on an interval.
+    /*
+     * The cron's read, one statement since #12148: the projects with an
+     * enabled rule on an interval that is due.
+     */
     expect(evaluator).toContain(
-      "query: {\n        isEnabled: true,\n        // A real-time rule checks events as they arrive, on no interval.\n        isRealTime: false,\n      },",
+      "const statement: SecurityProjectsStatement = buildDueRuleProjectsStatement(",
     );
+    expect(
+      readSource("Common/Server/Utils/SecurityEvent/SecurityProjectReads.ts"),
+    ).toContain(
+      'SELECT DISTINCT "projectId" FROM "DetectionRule"\nWHERE "isEnabled" = true AND "isRealTime" = false AND "deletedAt" IS NULL',
+    );
+
+    // A project's turn: its enabled rules on an interval.
     expect(evaluator).toContain(
       "query: {\n        projectId,\n        isEnabled: true,\n        isRealTime: false,\n      },",
     );

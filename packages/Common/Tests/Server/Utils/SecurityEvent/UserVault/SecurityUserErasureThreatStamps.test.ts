@@ -722,4 +722,37 @@ describe("reading and rewriting the stamps", () => {
       false,
     );
   });
+
+  test("a check's read keeps to its stretch of the events, on every page (#12590)", async () => {
+    const fromMs: number = Date.parse("2026-11-02T07:00:00.000Z");
+    const toMs: number = Date.parse("2026-11-03T13:00:00.000Z");
+    const { statements } = answerPages([
+      [answerRow(0, "198.51.100.4"), answerRow(1, "198.51.100.5")],
+      [],
+    ]);
+
+    expect(
+      await SecurityUserErasureThreatStamps.findStampRewrites({
+        ...CONTEXT,
+        stretch: { fromMs, toMs },
+        pageSize: 2,
+      }),
+    ).toEqual([]);
+    expect(statements).toHaveLength(2);
+
+    for (const statement of statements) {
+      expect(statement.query).toMatch(
+        /\) AND time >= fromUnixTimestamp64Nano\(\{p\d+:Int64\}\) AND time < fromUnixTimestamp64Nano\(\{p\d+:Int64\}\)( AND time >= | ORDER BY )/,
+      );
+      expect(parameterValues(statement)).toEqual(
+        expect.arrayContaining([`${fromMs}000000`, `${toMs}000000`]),
+      );
+    }
+
+    // And with no stretch, as when an erasure is told: every event.
+    const told: Array<Statement> = answerPages([[]]).statements;
+
+    await SecurityUserErasureThreatStamps.findStampRewrites(CONTEXT);
+    expect(told[0]!.query).not.toContain("time < ");
+  });
 });

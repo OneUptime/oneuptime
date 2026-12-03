@@ -169,7 +169,44 @@ globalRunner:
 | `nginx.listenAddress`        | The one address the gateway listens on inside its pod, such as `0.0.0.0:` (IPv4 only). Empty: every IPv4 and IPv6 address it has. | `""` |
 | `nginx.listenOptions`        | Options of the gateway's listening socket, such as `backlog=4096`.  | `""`           |
 | `nginx.http2`                | HTTP/2 for `host` on the gateway's HTTPS port, which it serves itself only with `ssl.provision: true`. `false` turns it off there: OTLP over gRPC to `host` stops, and OTLP over HTTP and browsers keep working over HTTP/1.1. For an nginx vulnerability in HTTP/2 that you cannot upgrade past yet; upgrading is the fix. See [Turn HTTP/2 off until you can upgrade](https://oneuptime.com/docs/self-hosted/hardening#turn-http2-off-until-you-can-upgrade). | `true` |
+| `nginx.statusPageProxyCache.enabled` | The status page micro-cache: the gateway keeps what the app answers about a status page that is open to everyone, answers the next visitors itself, and serves what it kept while the app restarts or fails. See [Status page micro-cache](#status-page-micro-cache). | `true` |
+| `nginx.edgeRateLimit.enabled` | Rate limits the public status page and dashboard APIs at the gateway, per visitor address, and answers `429` past the limit. Turn it on only where the gateway sees each visitor's own address: see [Visitor addresses](#visitor-addresses). | `false` |
+| `nginx.edgeRateLimit.requestsPerSecond` | Requests a second each visitor address may send, from 1 to 999999. | `60` |
+| `nginx.edgeRateLimit.burst` | Requests each visitor address may send at once above that, from 0 to 999999. | `120` |
 | `statusPage.cnameRecord`     | CNAME record for the status page. See [Custom domains](custom-domains.md). | `nil`    |
+
+## Status page micro-cache
+
+A status page draws its biggest crowd while something is down, when the app
+is busiest. The gateway answers the crowd itself: what the app answers about
+a page that is open to everyone - its overview, summary, settings, badge and
+the lists of its tabs - carries a public `Cache-Control`, and the gateway
+keeps it for the time that allows: 15 seconds for most answers, a minute for
+a badge. Each custom domain, each URL and each time zone a visitor asks for
+is kept apart. When the app restarts or fails, the gateway keeps serving
+what it kept, so the page stays up; an answer nobody reads for five minutes
+is dropped. The cache has a disk of its own, a 512Mi `emptyDir` apart from the
+request bodies the gateway writes, and nginx keeps it under 256 MB.
+
+Nothing of a page that is not open to everyone is kept: a private page, one
+behind a password or single sign-on, and one with an IP allowlist are
+answered `no-store`. A request with an `Authorization` header is never
+answered from the cache, nor kept. A page made private stops being served
+from the cache within 30 seconds. The one exception is a page's embedded
+status badge, which anyone with its link may see, whatever the page: the
+gateway keeps it for whoever asks with that link, so a badge turned off, or
+whose token was regenerated, still shows at its old link for up to 3 minutes.
+
+`X-Cache-Status` says where each answer came from: `HIT`, `STALE` and
+`UPDATING` from the cache; `MISS`, `EXPIRED` and `BYPASS` from the app.
+`nginx.statusPageProxyCache.enabled: false` turns the cache off.
+
+The gateway also keeps the pages' own files whose names change with their
+content - the scripts and stylesheets of each build, the Tailwind runtime
+and the fonts - which the app lets anyone keep for a year. A crowd's first
+visits load them from the gateway, also while the app restarts. They have a
+1Gi `emptyDir` of their own (`static-asset-cache`), and nginx keeps them under
+512 MB; a file nobody reads for a week is dropped.
 
 ## Images
 
@@ -721,6 +758,20 @@ features. See the full [Local AI with vLLM](ai-vllm.md) guide.
 | `vllm.resources`                                       | Pod resources. Defaults request one `nvidia.com/gpu`.                                            | see `values.yaml` |
 | `vllm.nodeSelector` / `vllm.tolerations`               | Schedule vLLM onto your GPU nodes.                                                               | `{}` / `[]` |
 
+## Worker tier
+
+Optional deployment that runs the queues' consumers (telemetry processing, the
+background and cron jobs, workflows and runbooks), so the `app` pods only serve
+requests. The `small`, `medium`, `large` and `petabyte` scale profiles turn it
+on. Its pods start the queues' consumers alone: no API, UI, docs or MCP routes,
+and no OTLP gRPC or MQTT listener, none of which anything reaches on them.
+
+| Parameter                 | Description                                                                                                                   | Default  |
+|---------------------------|-------------------------------------------------------------------------------------------------------------------------------|----------|
+| `worker.enabled`          | Deploy the tier. The `app` pods then stop consuming the queues (`DISABLE_QUEUE_WORKERS=true`).                                | `false`, or the scale profile's |
+| `worker.role`             | The App role of its pods (`APP_ROLE`). `worker` starts the queues' consumers alone; `all` starts every feature set, as worker pods did up to 18.3.0. | `worker` |
+| `worker.enabledFeatures`  | Comma-separated feature sets to start instead of the role's, such as `workers,workflow,runbook`.                               | `""`     |
+
 ## Telemetry writer tier
 
 Optional fixed-size deployment that owns all telemetry ClickHouse inserts.
@@ -741,6 +792,8 @@ you autoscale the workers.
 |------------------------------------------------------|------------------------------------------------------------------------------------------------------|---------|
 | `telemetryWriter.enabled`                            | Deploy the tier and route app/worker telemetry inserts through it.                                   | `false` |
 | `telemetryWriter.replicaCount`                       | Fixed pod count — a ClickHouse capacity decision, not a demand one. Never autoscaled on queue depth. | `2` |
+| `telemetryWriter.role`                               | The App role of its pods (`APP_ROLE`). `telemetry-writer` starts the Telemetry feature set alone, which mounts the insert endpoint; `all` starts every feature set, as these pods did up to 18.3.0. | `telemetry-writer` |
+| `telemetryWriter.enabledFeatures`                    | Comma-separated feature sets to start instead of the role's.                                         | `""` |
 | `telemetryWriter.autoscaling.enabled`                | Opt-in CPU/memory HPA (explicit enable only — the global `autoscaling` block never applies here). Requires `resources.requests`. | `false` |
 | `telemetryWriter.keda.enabled`                       | Opt-in KEDA scaling on the tier-wide shed rate (429s over ~2 min, Valkey-backed); optional CPU/memory triggers compose. | `false` |
 | `telemetryWriter.keda.shedCountThreshold`            | Sheds in the last ~2 minutes per replica before scaling up.                                          | `100` |

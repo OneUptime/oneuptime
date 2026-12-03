@@ -12,6 +12,7 @@ import JobRotation, { JobRun } from "Common/Server/Utils/JobRotation";
 import logger from "Common/Server/Utils/Logger";
 import URL from "Common/Types/API/URL";
 import Includes from "Common/Types/BaseDatabase/Includes";
+import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import ObjectID from "Common/Types/ObjectID";
 import { EVERY_WEEK } from "Common/Utils/CronTime";
 import OnCallDutyPolicy from "Common/Models/DatabaseModels/OnCallDutyPolicy";
@@ -167,7 +168,9 @@ type FindProjectsWithOnCallPoliciesFunction = () => Promise<Array<Project>>;
  * policy row falls off the end of that page is a project whose unreachable
  * responders are reported to nobody, which is indistinguishable from a project
  * that is fine. The same reasoning is why OnCallReadinessService pages every
- * read behind the responder set it returns.
+ * read behind the responder set it returns. Both read in the order of the
+ * primary key, so each page after the first starts past the last id of the
+ * one before rather than reading every row before it again (#12192).
  *
  * Looking the projects up (rather than carrying projectIds forward from the
  * policies) also drops soft-deleted projects on the floor for free: a deleted
@@ -182,6 +185,9 @@ const findProjectsWithOnCallPolicies: FindProjectsWithOnCallPoliciesFunction =
         select: {
           _id: true,
           projectId: true,
+        },
+        sort: {
+          _id: SortOrder.Ascending,
         },
         props: {
           isRoot: true,
@@ -212,6 +218,9 @@ const findProjectsWithOnCallPolicies: FindProjectsWithOnCallPoliciesFunction =
       select: {
         _id: true,
         name: true,
+      },
+      sort: {
+        _id: SortOrder.Ascending,
       },
       props: {
         isRoot: true,

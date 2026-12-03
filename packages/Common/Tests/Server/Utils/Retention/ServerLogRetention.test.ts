@@ -2,6 +2,7 @@ import GlobalConfig from "../../../../Models/DatabaseModels/GlobalConfig";
 import GlobalConfigService from "../../../../Server/Services/GlobalConfigService";
 import FindOneByID from "../../../../Server/Types/Database/FindOneByID";
 import ServerLogRetention from "../../../../Server/Utils/Retention/ServerLogRetention";
+import { JSONValue } from "../../../../Types/JSON";
 import ObjectID from "../../../../Types/ObjectID";
 import {
   LogRetentionInDays,
@@ -19,7 +20,7 @@ import type { SpyInstance } from "jest-mock";
  * written straight to the database - deletes no more than that choice.
  */
 
-function storedConfig(values: Record<string, unknown>): GlobalConfig {
+function storedConfig(values: Record<string, JSONValue>): GlobalConfig {
   const config: GlobalConfig = new GlobalConfig();
 
   for (const [column, value] of Object.entries(values)) {

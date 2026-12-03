@@ -50,6 +50,8 @@ import Queue, { QueueName } from "Common/Server/Infrastructure/Queue";
 import BillingService from "Common/Server/Services/BillingService";
 import ProjectService from "Common/Server/Services/ProjectService";
 import BillingProvider from "Common/Server/Types/Billing/BillingProvider";
+import { ACTIVE_MONITOR_USAGE_REPORT_JOB } from "Common/Server/Utils/Billing/ActiveMonitorUsageReportJob";
+import { TEAM_MEMBER_SEAT_SYNC_JOB } from "Common/Server/Utils/Billing/TeamMemberSeatSyncJob";
 import Errors from "Common/Server/Utils/Errors";
 import logger from "Common/Server/Utils/Logger";
 import {
@@ -294,7 +296,11 @@ describe("the billing jobs", () => {
     await registerBillingWorkerJobs();
     await BillingArea.registerWorkerJobs?.();
 
-    for (const jobName of BILLING_JOB_NAMES) {
+    for (const jobName of [
+      ...BILLING_JOB_NAMES,
+      TEAM_MEMBER_SEAT_SYNC_JOB,
+      ACTIVE_MONITOR_USAGE_REPORT_JOB,
+    ]) {
       expect({
         jobName,
         registered: JobDictionary.has(jobName),
@@ -340,6 +346,22 @@ describe("the billing jobs", () => {
         ],
       ]);
     }
+  });
+
+  test("with billing on the seat sync a membership change queues is registered too, and never scheduled (#12354)", () => {
+    expect(JobDictionary.has(TEAM_MEMBER_SEAT_SYNC_JOB)).toBe(true);
+    expect(schedulingCallsOf(TEAM_MEMBER_SEAT_SYNC_JOB)).toEqual([]);
+    expect(BILLING_JOB_NAMES).not.toContain(TEAM_MEMBER_SEAT_SYNC_JOB);
+    expect(ENTERPRISE_OWNED_JOB_NAMES).not.toContain(TEAM_MEMBER_SEAT_SYNC_JOB);
+  });
+
+  test("with billing on the usage report a monitor create or delete queues is registered too, and never scheduled (#12372)", () => {
+    expect(JobDictionary.has(ACTIVE_MONITOR_USAGE_REPORT_JOB)).toBe(true);
+    expect(schedulingCallsOf(ACTIVE_MONITOR_USAGE_REPORT_JOB)).toEqual([]);
+    expect(BILLING_JOB_NAMES).not.toContain(ACTIVE_MONITOR_USAGE_REPORT_JOB);
+    expect(ENTERPRISE_OWNED_JOB_NAMES).not.toContain(
+      ACTIVE_MONITOR_USAGE_REPORT_JOB,
+    );
   });
 
   test("asking again schedules nothing twice", async () => {

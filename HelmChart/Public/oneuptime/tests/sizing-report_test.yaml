@@ -1,0 +1,55 @@
+# sizing.report prints what a configuration runs - pods per service at the
+# least and at full scale-out, per-pod requests and the totals, the databases'
+# pods and volumes - from the same helpers the templates use, so it cannot
+# drift from what is deployed (oneuptime.sizingReport, docs/sizing.md).
+suite: the sizing report
+templates:
+  - templates/NOTES.txt
+release:
+  name: ou
+  namespace: oneuptime
+tests:
+  - it: says nothing unless asked
+    asserts:
+      - notMatchRegexRaw:
+          pattern: "Sizing - what this configuration runs"
+
+  - it: lists each service's pods, least to full scale-out, under medium
+    set:
+      scale: medium
+      sizing.report: true
+    asserts:
+      - matchRegexRaw:
+          pattern: "  app              2-20        1            2Gi             4Gi\\n"
+      - matchRegexRaw:
+          pattern: "  worker           2-20        500m         1Gi             3Gi\\n"
+      - matchRegexRaw:
+          pattern: "  These services request, at their least: 8 pods, 4\\.5 CPU, 8\\.5 GiB of memory\\.\\n"
+      - matchRegexRaw:
+          pattern: "  At full scale-out:                       62 pods, 36\\.0 CPU, 67\\.0 GiB of memory\\.\\n"
+      - matchRegexRaw:
+          pattern: "  Valkey \\(queues\\): built in, 1 pod, persisted to a volume \\(valkey\\.queue\\)\\."
+
+  - it: counts KEDA's range for a tier it scales
+    set:
+      scale: large
+      keda.enabled: true
+      keda.install: false
+      sizing.report: true
+    asserts:
+      - matchRegexRaw:
+          pattern: "  worker           1-100       2            6Gi             8Gi\\n"
+
+  - it: describes the operator-managed databases as the profile sizes them
+    set:
+      scale: large
+      sizing.report: true
+      postgresql.enabled: false
+      postgresOperator.cnpg.enabled: true
+      clickhouse.enabled: false
+      clickhouseOperator.altinity.enabled: true
+    asserts:
+      - matchRegexRaw:
+          pattern: "  Postgres: CloudNativePG, 3 instance\\(s\\), a 25Gi volume each\\."
+      - matchRegexRaw:
+          pattern: "  ClickHouse: Altinity operator, 2 shard\\(s\\) x 2 replica\\(s\\) = 4 pods, a 25Gi volume each\\."

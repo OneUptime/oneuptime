@@ -7,6 +7,7 @@ import PayAsYouGoBillingService, {
 import BillingService from "../../../../Server/Services/BillingService";
 import ProjectService from "../../../../Server/Services/ProjectService";
 import ActiveMonitorLimit from "../../../../Server/Utils/Billing/ActiveMonitorLimit";
+import logger from "../../../../Server/Utils/Logger";
 import TelemetryUsageBillingService, {
   ClaimedUsageBilling,
 } from "../../../../Server/Services/TelemetryUsageBillingService";
@@ -176,6 +177,7 @@ describe("metered billing payment protection", () => {
 
   describe("active monitors", () => {
     let refreshCount: jest.SpyInstance;
+    let keepReportedCount: jest.SpyInstance;
 
     beforeEach(() => {
       /*
@@ -188,6 +190,68 @@ describe("metered billing payment protection", () => {
         ActiveMonitorLimit,
         "refreshCount",
       ).mockResolvedValue(3);
+      keepReportedCount = getJestSpyOn(
+        ActiveMonitorLimit,
+        "keepReportedCount",
+      ).mockResolvedValue(undefined);
+    });
+
+    /*
+     * What the payment provider holds is kept on the project once it was
+     * written (#12340): the daily usage report visits a project the
+     * provider may still bill monitors for.
+     */
+    it("keeps the count it wrote to the payment provider on the project, once the write succeeded", async () => {
+      refreshCount.mockResolvedValue(0);
+
+      await new ActiveMonitoringMeteredPlan().reportQuantityToBillingProvider(
+        PROJECT_ID,
+      );
+
+      expect(report).toHaveBeenCalledTimes(1);
+      expect(keepReportedCount).toHaveBeenCalledWith({
+        projectId: PROJECT_ID,
+        count: 0,
+      });
+      expect(report.mock.invocationCallOrder[0]).toBeLessThan(
+        keepReportedCount.mock.invocationCallOrder[0]!,
+      );
+    });
+
+    it("keeps nothing for a project it may not charge, as it wrote nothing", async () => {
+      canUse.mockResolvedValue(false);
+
+      await new ActiveMonitoringMeteredPlan().reportQuantityToBillingProvider(
+        PROJECT_ID,
+      );
+
+      expect(keepReportedCount).not.toHaveBeenCalled();
+    });
+
+    it("keeps nothing when the write failed, and the failure is the report's", async () => {
+      report.mockRejectedValueOnce(new Error("Stripe is unavailable"));
+
+      await expect(
+        new ActiveMonitoringMeteredPlan().reportQuantityToBillingProvider(
+          PROJECT_ID,
+        ),
+      ).rejects.toThrow("Stripe is unavailable");
+      expect(keepReportedCount).not.toHaveBeenCalled();
+    });
+
+    it("a count it could not keep leaves the write standing, warned of", async () => {
+      keepReportedCount.mockRejectedValue(new Error("Connection terminated"));
+      const warn: jest.SpyInstance = getJestSpyOn(logger, "warn");
+
+      await expect(
+        new ActiveMonitoringMeteredPlan().reportQuantityToBillingProvider(
+          PROJECT_ID,
+        ),
+      ).resolves.toBeUndefined();
+      expect(report).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledWith(
+        `The active monitor count of project ${PROJECT_ID.toString()} was written to the payment provider, but could not be kept on the project.`,
+      );
     });
 
     it("updates visible monitor counts without charging a no-card project", async () => {

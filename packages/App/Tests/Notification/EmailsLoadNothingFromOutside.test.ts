@@ -216,7 +216,7 @@ const carryProductLogo: (bytes: Buffer | null) => void = (
 
 /*
  * A status page logo reader, as the notification service registers one
- * when it starts (Notification/Index.ts, StatusPageCarriedLogo): this one
+ * when it starts (Notification/ProcessHooks.ts, StatusPageCarriedLogo): this one
  * knows the page above, and records what it is asked.
  */
 const statusPageLogoReader: () => {

@@ -126,11 +126,11 @@ Each cluster's page has an **AI** section in its side menu:
 
 The cluster's **Overview** ends with an **AI agent** card that sums the AI agent page up: whether the agent is connected, whether **Investigate with kubectl** is on, how fixes run (**Off**, **Ask for approval**, **Automatic** or **Bypass approval**) and what needs attention, with a link to the AI agent page, where they are changed.
 
-### The Kubernetes AI agent — on by default, read-only
+### The Kubernetes AI agent — off by default, read-only
 
-The [OneUptime Kubernetes agent](/docs/telemetry/kubernetes-agent) chart runs the Kubernetes AI agent by default: one small pod (`component=ai-agent`, image `oneuptime/kubernetes-ai-agent`) with a **read-only** ServiceAccount. It connects with the API key the chart already uses, so there is nothing to set up in the dashboard: within a minute the cluster's AI agent page shows it as **Connected** and **Investigate with kubectl** is on — unless someone already chose AI settings for the cluster there, which are kept as they are.
+The [OneUptime Kubernetes agent](/docs/telemetry/kubernetes-agent) chart runs the Kubernetes AI agent when `aiAgent.enabled` is true, as every install command in these docs and the dashboard sets it, or with `profile=full`: one small pod (`component=ai-agent`, image `oneuptime/kubernetes-ai-agent`) with a **read-only** ServiceAccount. It connects with the API key the chart already uses, so there is nothing to set up in the dashboard: within a minute the cluster's AI agent page shows it as **Connected** and **Investigate with kubectl** is on — unless someone already chose AI settings for the cluster there, which are kept as they are.
 
-On an agent installed before the Kubernetes AI agent existed, refresh your chart index first, then upgrade:
+On an agent installed without it, or before the Kubernetes AI agent existed, refresh your chart index first, then upgrade:
 
 ```bash
 helm repo update

@@ -303,7 +303,7 @@ Une sonde interroge jusqu'à `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` équipement
 
 ### Parcours des interfaces
 
-Avec **Walk Interfaces** activé et des identifiants trouvés, chaque interrogation suit pour chaque interface son statut opérationnel et administratif, les bits entrants et sortants, l'utilisation et les erreurs. Le même parcours collecte les voisins LLDP et CDP pour la carte.
+Avec **Walk Interfaces** activé et des identifiants trouvés, chaque interrogation suit pour chaque interface son statut opérationnel et administratif, les bits entrants et sortants, l'utilisation et les erreurs. Le même parcours collecte les voisins LLDP et CDP pour la carte. Les voisins, ainsi que le modèle, le numéro de série et le firmware lus dans ENTITY-MIB, ne changent que lorsque quelqu'un déplace un câble ou remplace du matériel : la sonde les lit donc à la première interrogation d'un équipement, puis une fois par heure, et de nouveau à la première interrogation après que l'équipement a redémarré ou répond avec un autre nom système, une autre description ou un autre `sysObjectID` ; les interrogations intermédiaires conservent ce qu'elle a lu en dernier. Un équipement avec **Collecter les points de terminaison connectés** activé lit ses voisins à chaque interrogation.
 
 Mettez une interface en sourdine sur la page **Interfaces** de l'équipement, pour un port de labo ou un lien débranché exprès, et elle reste dans l'inventaire mais sort des alertes et des métriques. Un parcours échoué n'efface jamais à moitié ce qui a été collecté : le dernier instantané des interfaces reste, et l'équipement est marqué **SNMP failing** pour que personne ne le prenne pour un instantané à jour.
 

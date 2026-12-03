@@ -741,6 +741,66 @@ describe("when Queue Valkey is split from primary Valkey (VALKEY_QUEUE_HOST)", (
     expect(refusalFor(QUIET, ProductType.Logs, NOW + 10_001)).toBeNull();
   });
 
+  /*
+   * The queue Valkey holds the queue and, since the split, the bodies its
+   * jobs read: that memory is the one to measure. Through the job-data
+   * client, which has a command timeout, before BullMQ's.
+   */
+  test("measures the queue Valkey through its job-data client when it is connected, never the cache Valkey", async () => {
+    const jobDataValkey: FakeValkey & { status: string } = {
+      status: "ready",
+      info: jest.fn<(section: string) => Promise<string>>(),
+      llen: jest.fn<(key: string) => Promise<number>>(),
+      lrange:
+        jest.fn<
+          (key: string, start: number, stop: number) => Promise<Array<string>>
+        >(),
+      zcard: jest.fn<(key: string) => Promise<number>>(),
+      zrandmember:
+        jest.fn<(key: string, count: number) => Promise<Array<string>>>(),
+    };
+    const bullMqValkey: FakeValkey & { status: string } = {
+      status: "ready",
+      info: jest.fn<(section: string) => Promise<string>>(),
+      llen: jest.fn<(key: string) => Promise<number>>(),
+      lrange:
+        jest.fn<
+          (key: string, start: number, stop: number) => Promise<Array<string>>
+        >(),
+      zcard: jest.fn<(key: string) => Promise<number>>(),
+      zrandmember:
+        jest.fn<(key: string, count: number) => Promise<Array<string>>>(),
+    };
+
+    // The cache Valkey is nearly empty; the queue Valkey is nearly full.
+    queueHolds({ queued: 0, usedBytes: 100, maxBytes: 10_000 });
+    jobDataValkey.llen.mockResolvedValue(40);
+    jobDataValkey.lrange.mockResolvedValue([]);
+    jobDataValkey.zcard.mockResolvedValue(0);
+    jobDataValkey.zrandmember.mockResolvedValue([]);
+    jobDataValkey.info.mockResolvedValue(memoryInfo(950, 1000));
+
+    jest.spyOn(Redis, "isQueueValkeySeparate").mockReturnValue(true);
+    jest
+      .spyOn(Redis, "getJobDataClient")
+      .mockReturnValue(jobDataValkey as unknown as ClientType);
+    jest.spyOn(Redis, "isJobDataConnected").mockReturnValue(true);
+    jest
+      .spyOn(Redis, "getBullMqClient")
+      .mockReturnValue(bullMqValkey as unknown as ClientType);
+
+    await TelemetryIngestShedding.refresh(NOW);
+
+    expect(jobDataValkey.info).toHaveBeenCalledWith("memory");
+    expect(jobDataValkey.llen).toHaveBeenCalledWith(TELEMETRY_WAIT_KEY);
+    expect(bullMqValkey.info).not.toHaveBeenCalled();
+    expect(valkey.info).not.toHaveBeenCalled();
+    expect(valkey.llen).not.toHaveBeenCalled();
+    expect(refusalFor(QUIET, ProductType.Logs, NOW + 1)?.kind).toBe(
+      TelemetryIngestionBudgetRefusalKind.QueueFull,
+    );
+  });
+
   test("fails open without reading primary Valkey when Queue Valkey is separate and not ready", async () => {
     const reconnectingQueueValkey: FakeValkey & { status: string } = {
       status: "reconnecting",

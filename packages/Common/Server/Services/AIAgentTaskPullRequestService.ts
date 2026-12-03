@@ -101,6 +101,9 @@ export const PULL_REQUEST_AI_RUN_NOT_FOUND_MESSAGE: string =
   "AI run not found (or you do not have access to it).";
 
 export class Service extends ProjectReferencesService<Model> {
+  // countBy rewrites the query as onBeforeFind does: list and count run at once.
+  public override supportsParallelListCount: boolean = true;
+
   public constructor() {
     super(Model);
   }

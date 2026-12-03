@@ -20,7 +20,8 @@ import { DataSource } from "typeorm";
  *
  *   - work outside every queue job is never counted and never waits, even
  *     while the jobs hold every connection they may: a request's checkout
- *     goes straight to the pool;
+ *     goes straight to the pool - and so does the work a job runs outside
+ *     itself (runOutsideQueueJob: a route it calls in process, #12335);
  *   - jobs hold at most the cap; one more waits WITHOUT asking the pool, and
  *     gets its turn, in arrival order, when a job gives a connection back;
  *   - a job that waits past the pool's acquire timeout fails as a checkout
@@ -143,6 +144,51 @@ describe("QueueJobConnections", () => {
         return release.id;
       }),
     ).toEqual([2, 1]);
+  });
+
+  test("work a job runs outside itself is no job's, through its awaits, and never waits while jobs hold every connection they may", async () => {
+    const limiter: KeyedConcurrencyLimiter = QueueJobConnections.install(
+      dataSource,
+      { maxConnections: 1, maxWaitMs: 60_000 },
+    );
+
+    await QueueJobConnections.runAsQueueJob(
+      "worker",
+      async (): Promise<void> => {
+        // The job holds the one connection jobs may.
+        const held: Checkout = await checkOut(driver);
+        expect(limiter.runningCount()).toBe(1);
+
+        // What it hands to work that was a request's: as a request's.
+        const outside: { queue: string | undefined; checkout: Checkout } =
+          await QueueJobConnections.runOutsideQueueJob(
+            async (): Promise<{
+              queue: string | undefined;
+              checkout: Checkout;
+            }> => {
+              await settle();
+              return {
+                queue: QueueJobConnections.currentQueue(),
+                checkout: await checkOut(driver),
+              };
+            },
+          );
+
+        expect(outside.queue).toBeUndefined();
+        expect(driver.checkouts).toBe(2);
+        expect(limiter.runningCount()).toBe(1);
+        expect(limiter.waitingCount()).toBe(0);
+
+        // The job is still the job afterwards, and still counted.
+        expect(QueueJobConnections.currentQueue()).toBe("worker");
+
+        outside.checkout[1]();
+        expect(limiter.runningCount()).toBe(1);
+        held[1]();
+      },
+    );
+
+    expect(limiter.runningCount()).toBe(0);
   });
 
   test("jobs hold at most the cap; one more waits without asking the pool, and gets the next connection given back", async () => {

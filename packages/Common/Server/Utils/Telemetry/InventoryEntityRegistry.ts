@@ -19,6 +19,7 @@ import PodmanHostService from "../../Services/PodmanHostService";
 import RumApplicationService from "../../Services/RumApplicationService";
 import ServerlessFunctionService from "../../Services/ServerlessFunctionService";
 import InventoryItemService from "../../Services/InventoryItemService";
+import GlobalCache from "../../Infrastructure/GlobalCache";
 import Query from "../../Types/Database/Query";
 import QueryHelper from "../../Types/Database/QueryHelper";
 import Select from "../../Types/Database/Select";
@@ -92,10 +93,77 @@ export { toOtelMacAddress };
  * The cost is latency — a newly registered device appears within one cron
  * period rather than instantly — which is an easy trade for inventory that
  * changes on a human timescale.
+ *
+ * WHAT A PASS READS (#12160)
+ *
+ * Each table has two phases: the forward one copies every live row into the
+ * registry, and the orphan sweep removes what a deleted row left behind.
+ *
+ *   - The forward phase reads every row, every pass. Reading only rows
+ *     changed since the last pass would need a change marker, and the
+ *     tables have none that works: `updatedAt` moves on every heartbeat
+ *     (ResourceHeartbeat), so nearly every live row looks changed every
+ *     pass. Indexing it would also make every heartbeat's update non-HOT
+ *     (Docs/migrations/README.md).
+ *   - The orphan sweep reads every registry row of the table. A registry
+ *     row only becomes an orphan when its table loses a row, and Postgres
+ *     counts every row a table loses, cascades included
+ *     (readDeletedRowCount). So a table is swept only when that count has
+ *     moved since its last complete sweep, and at least once a day
+ *     whatever the count says (INVENTORY_ORPHAN_SWEEP_TTL_SECONDS).
+ *   - A pass that stops at its deadline keeps its place in Valkey: the
+ *     table, the phase and the last row read. The next pass carries on
+ *     from there to the last table, rather than starting again with the
+ *     first table and never reaching the last ones.
+ *
+ * Without Valkey, every pass starts with the first table and sweeps every
+ * table, as passes did before.
  */
 
 /** Registry rows are read and written in pages of this size. */
 export const INVENTORY_SYNC_PAGE_SIZE: number = 1000;
+
+// Where the mirror keeps its place, and each table's last sweep, in Valkey.
+export const INVENTORY_MIRROR_CACHE_NAMESPACE: string = "inventory-mirror";
+
+export const INVENTORY_MIRROR_CURSOR_KEY: string = "cursor";
+
+/*
+ * A day. A place older than that belongs to a pass so long ago that
+ * starting again with the first table costs nothing.
+ */
+export const INVENTORY_MIRROR_CURSOR_TTL_SECONDS: number = 24 * 60 * 60;
+
+/*
+ * How long a table's last complete orphan sweep holds while its table loses
+ * no row: a day. When this runs out, the table is swept again, so a row lost
+ * without Postgres counting it is caught within a day.
+ */
+export const INVENTORY_ORPHAN_SWEEP_TTL_SECONDS: number = 24 * 60 * 60;
+
+// The key of a table's last complete orphan sweep.
+export function inventoryOrphanSweepKey(resourceType: string): string {
+  return `orphan-sweep-${resourceType}`;
+}
+
+// A table's two phases, in the order a pass runs them.
+export type InventoryMirrorPhase = "mirror" | "orphans";
+
+/*
+ * Where a pass stopped: the table, the phase, and the last row the phase
+ * read. Kept in Valkey under INVENTORY_MIRROR_CURSOR_KEY.
+ */
+export interface InventoryMirrorCursor {
+  resourceType: string;
+  phase: InventoryMirrorPhase;
+  // The last row of the phase's last page read. The next page starts after it.
+  afterId?: string | undefined;
+  /*
+   * For the orphan sweep: the table's deleted-row count when the sweep
+   * began. It is recorded when the sweep completes.
+   */
+  deletedRowCount?: string | undefined;
+}
 
 /*
  * One page of an inventory table, read in `_id` order after a cursor: the
@@ -153,6 +221,19 @@ export interface ErasedInventorySource {
   fetchOne(id: ObjectID): Promise<InventoryRowProjection | null>;
   /** Which of these ids still exist in the owning table. */
   findLiveIds(ids: Array<ObjectID>): Promise<Set<string>>;
+  /*
+   * How many rows Postgres has counted deleted from the owning table since
+   * its statistics began (n_tup_del in pg_stat_user_tables), as text. Null
+   * when the table is not found. Every DELETE counts, a cascade's from a
+   * deleted project or fleet too. Archiving a row is an update, and the
+   * sweep keeps an archived row's registry row anyway.
+   *
+   * The count is read from the primary, the only server that counts its
+   * own deletes. It only grows until the statistics are reset or lost (a
+   * crash, a failover), and then it changes. Either way the table is swept.
+   * A source without this method is swept every pass.
+   */
+  readDeletedRowCount?: (() => Promise<string | null>) | undefined;
 }
 
 export interface InventorySourceSpec<
@@ -652,6 +733,29 @@ function defineInventorySource<
         }),
       );
     },
+
+    readDeletedRowCount: async (): Promise<string | null> => {
+      const tableName: string | null = spec.service.getModel().tableName;
+
+      if (!tableName) {
+        return null;
+      }
+
+      /*
+       * A raw query goes to the primary even when a read replica is set up
+       * (TypeORM's "master" query runner). A standby counts no delete it
+       * replays. to_regclass resolves the name as a query would, and gives
+       * null rather than an error for a table that is not there.
+       */
+      const rows: Array<{ deleted: string | null }> = await spec.service
+        .getRepository()
+        .manager.query(
+          `SELECT pg_stat_get_tuples_deleted(to_regclass($1))::text AS "deleted"`,
+          [`"${tableName}"`],
+        );
+
+      return rows[0]?.deleted ?? null;
+    },
   };
 }
 
@@ -832,9 +936,18 @@ export interface InventorySyncResult {
 export interface InventorySyncPassResult extends InventorySyncResult {
   /*
    * The pass reached its deadline and stopped where it was. The next pass
-   * starts over, and writes only what this one did not.
+   * carries on from there (InventoryMirrorCursor).
    */
   stoppedAtDeadline: boolean;
+}
+
+/*
+ * Where a phase starts, and what to do once each page is read and before it
+ * is written: keep the pass's place.
+ */
+interface InventoryPhaseStart {
+  afterId?: ObjectID | undefined;
+  onPage?: ((lastId: ObjectID) => Promise<void>) | undefined;
 }
 
 /*
@@ -935,18 +1048,21 @@ async function writeProjections(
  * Forward pass: every live inventory row gets a registry row, and one that
  * has drifted (renamed, re-tagged) is rewritten. Keyset pages
  * (ErasedInventorySource.fetchPage), the deadline checked before each.
+ * From the first row, or after `from.afterId`. `finished` is false when the
+ * deadline stopped it before the table's end.
  */
 async function mirrorRows(
   source: ErasedInventorySource,
   deadline?: JobDeadline | undefined,
-): Promise<{ created: number; updated: number }> {
+  from?: InventoryPhaseStart | undefined,
+): Promise<{ created: number; updated: number; finished: boolean }> {
   let created: number = 0;
   let updated: number = 0;
-  let afterId: ObjectID | undefined = undefined;
+  let afterId: ObjectID | undefined = from?.afterId;
 
   for (;;) {
     if (deadline?.hasPassed()) {
-      break;
+      return { created, updated, finished: false };
     }
 
     const page: InventorySourcePage = await source.fetchPage({
@@ -954,19 +1070,26 @@ async function mirrorRows(
       limit: INVENTORY_SYNC_PAGE_SIZE,
     });
 
+    /*
+     * The place moves before the page is written, as JobRotation's does: a
+     * page whose writes bring the worker down is passed over by the next
+     * pass, not tried first every time. The next full pass reaches it again.
+     */
+    if (page.lastId && from?.onPage) {
+      await from.onPage(page.lastId);
+    }
+
     const written: { created: number; updated: number } =
       await writeProjections(source, page.rows);
     created += written.created;
     updated += written.updated;
 
     if (page.readCount < INVENTORY_SYNC_PAGE_SIZE || !page.lastId) {
-      break;
+      return { created, updated, finished: true };
     }
 
     afterId = page.lastId;
   }
-
-  return { created, updated };
 }
 
 export type MirrorInventoryRowOutcome =
@@ -1144,19 +1267,21 @@ export const partitionOrphanRows: PartitionOrphanRowsFunction = (data: {
  * before the next page is read: a keyset page starts after the last row
  * read, so deleting rows behind it moves nothing ahead of it - which an
  * OFFSET page did, and why the orphans used to be collected across the
- * whole pass first.
+ * whole pass first. From the first registry row, or after `from.afterId`.
+ * `finished` is false when the deadline stopped it before the last row.
  */
 async function removeOrphans(
   source: ErasedInventorySource,
   deadline?: JobDeadline | undefined,
-): Promise<{ deleted: number; archived: number }> {
+  from?: InventoryPhaseStart | undefined,
+): Promise<{ deleted: number; archived: number; finished: boolean }> {
   let deleted: number = 0;
   let archived: number = 0;
-  let afterId: ObjectID | undefined = undefined;
+  let afterId: ObjectID | undefined = from?.afterId;
 
   for (;;) {
     if (deadline?.hasPassed()) {
-      break;
+      return { deleted, archived, finished: false };
     }
 
     const rows: Array<InventoryItem> = await InventoryItemService.findBy({
@@ -1178,7 +1303,16 @@ async function removeOrphans(
     });
 
     if (rows.length === 0) {
-      break;
+      return { deleted, archived, finished: true };
+    }
+
+    const lastId: ObjectID | undefined = rows[rows.length - 1]?._id
+      ? new ObjectID(rows[rows.length - 1]!._id!.toString())
+      : undefined;
+
+    // The place moves before the page is written, as in mirrorRows.
+    if (lastId && from?.onPage) {
+      await from.onPage(lastId);
     }
 
     const resourceIds: Array<ObjectID> = [];
@@ -1199,18 +1333,12 @@ async function removeOrphans(
     deleted += written.deleted;
     archived += written.archived;
 
-    const lastId: ObjectID | undefined = rows[rows.length - 1]?._id
-      ? new ObjectID(rows[rows.length - 1]!._id!.toString())
-      : undefined;
-
     if (rows.length < INVENTORY_SYNC_PAGE_SIZE || !lastId) {
-      break;
+      return { deleted, archived, finished: true };
     }
 
     afterId = lastId;
   }
-
-  return { deleted, archived };
 }
 
 // One page's orphans: the pure projections deleted, the rest archived.
@@ -1271,6 +1399,290 @@ export async function syncInventorySource(
   return { created, updated, deleted, archived };
 }
 
+// A place read back from Valkey, or null when it is not one.
+export function parseInventoryMirrorCursor(
+  value: string,
+): InventoryMirrorCursor | null {
+  let parsed: unknown;
+
+  try {
+    parsed = JSON.parse(value);
+  } catch {
+    return null;
+  }
+
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return null;
+  }
+
+  const record: Record<string, unknown> = parsed as Record<string, unknown>;
+  const resourceType: unknown = record["resourceType"];
+  const phase: unknown = record["phase"];
+  const afterId: unknown = record["afterId"];
+  const deletedRowCount: unknown = record["deletedRowCount"];
+
+  if (
+    typeof resourceType !== "string" ||
+    (phase !== "mirror" && phase !== "orphans") ||
+    (afterId !== undefined &&
+      (typeof afterId !== "string" || !ObjectID.isValidUUID(afterId))) ||
+    (deletedRowCount !== undefined && typeof deletedRowCount !== "string")
+  ) {
+    return null;
+  }
+
+  return {
+    resourceType,
+    phase,
+    ...(afterId !== undefined ? { afterId: afterId as string } : {}),
+    ...(deletedRowCount !== undefined
+      ? { deletedRowCount: deletedRowCount as string }
+      : {}),
+  };
+}
+
+/*
+ * A pass's place in Valkey (InventoryMirrorCursor), each table's last
+ * complete orphan sweep, and each table's deleted-row count. Each read or
+ * write that fails is taken as "unknown": the pass starts with the first
+ * table, and a table it cannot judge is swept, as every pass did before.
+ * The first such failure of a pass is logged.
+ */
+class InventoryMirrorPlace {
+  private warned: boolean = false;
+
+  public async read(): Promise<InventoryMirrorCursor | null> {
+    try {
+      const value: string | null = await GlobalCache.getString(
+        INVENTORY_MIRROR_CACHE_NAMESPACE,
+        INVENTORY_MIRROR_CURSOR_KEY,
+      );
+
+      return value ? parseInventoryMirrorCursor(value) : null;
+    } catch (err) {
+      this.warn(
+        "where the last pass stopped could not be read, so this pass starts with the first table",
+        err,
+      );
+      return null;
+    }
+  }
+
+  public async save(cursor: InventoryMirrorCursor): Promise<void> {
+    try {
+      await GlobalCache.setString(
+        INVENTORY_MIRROR_CACHE_NAMESPACE,
+        INVENTORY_MIRROR_CURSOR_KEY,
+        JSON.stringify(cursor),
+        { expiresInSeconds: INVENTORY_MIRROR_CURSOR_TTL_SECONDS },
+      );
+    } catch (err) {
+      this.warn(
+        "where this pass is could not be kept, so the next pass may start with the first table",
+        err,
+      );
+    }
+  }
+
+  public async clear(): Promise<void> {
+    try {
+      await GlobalCache.deleteKey(
+        INVENTORY_MIRROR_CACHE_NAMESPACE,
+        INVENTORY_MIRROR_CURSOR_KEY,
+      );
+    } catch (err) {
+      this.warn(
+        "this pass's place could not be cleared, so the next pass may carry on from it",
+        err,
+      );
+    }
+  }
+
+  public async readDeletedRowCount(
+    source: ErasedInventorySource,
+  ): Promise<string | null> {
+    if (!source.readDeletedRowCount) {
+      return null;
+    }
+
+    try {
+      return await source.readDeletedRowCount();
+    } catch (err) {
+      this.warn(
+        `how many rows ${source.resourceType} has lost could not be read, so its orphans are swept`,
+        err,
+      );
+      return null;
+    }
+  }
+
+  /*
+   * Whether the table's orphans are swept this pass: yes unless its last
+   * complete sweep, in the last day, began at this same deleted-row count.
+   */
+  public async isOrphanSweepDue(
+    source: ErasedInventorySource,
+    deletedRowCount: string | null,
+  ): Promise<boolean> {
+    if (deletedRowCount === null) {
+      return true;
+    }
+
+    try {
+      return (
+        (await GlobalCache.getString(
+          INVENTORY_MIRROR_CACHE_NAMESPACE,
+          inventoryOrphanSweepKey(source.resourceType),
+        )) !== deletedRowCount
+      );
+    } catch (err) {
+      this.warn(
+        `${source.resourceType}'s last orphan sweep could not be read, so its orphans are swept`,
+        err,
+      );
+      return true;
+    }
+  }
+
+  // A complete sweep, which began at this deleted-row count.
+  public async recordOrphanSweep(
+    source: ErasedInventorySource,
+    deletedRowCount: string | null,
+  ): Promise<void> {
+    if (deletedRowCount === null) {
+      return;
+    }
+
+    try {
+      await GlobalCache.setString(
+        INVENTORY_MIRROR_CACHE_NAMESPACE,
+        inventoryOrphanSweepKey(source.resourceType),
+        deletedRowCount,
+        { expiresInSeconds: INVENTORY_ORPHAN_SWEEP_TTL_SECONDS },
+      );
+    } catch (err) {
+      this.warn(
+        `${source.resourceType}'s orphan sweep could not be recorded, so the next pass sweeps it again`,
+        err,
+      );
+    }
+  }
+
+  private warn(what: string, err: unknown): void {
+    if (this.warned) {
+      return;
+    }
+
+    this.warned = true;
+    logger.warn(
+      `InventoryEntityRegistry: ${what}: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+}
+
+function objectIdOf(id: string | undefined): ObjectID | undefined {
+  return id ? new ObjectID(id) : undefined;
+}
+
+/*
+ * One table's turn in a pass (syncAllInventorySources): its rows, then its
+ * orphan sweep when one is due. Each phase starts where the last pass
+ * stopped in it (`resume`), or from the start. The place moves on as each
+ * page is read. `finished` is false when the deadline stopped the turn.
+ */
+async function syncInventorySourceInPass(data: {
+  source: ErasedInventorySource;
+  deadline: JobDeadline;
+  place: InventoryMirrorPlace;
+  resume?: InventoryMirrorCursor | undefined;
+}): Promise<InventorySyncResult & { finished: boolean }> {
+  const { source, deadline, place, resume } = data;
+  const resourceType: string = source.resourceType;
+  const turn: InventorySyncResult & { finished: boolean } = {
+    created: 0,
+    updated: 0,
+    deleted: 0,
+    archived: 0,
+    finished: false,
+  };
+
+  if (resume?.phase !== "orphans") {
+    const rowsAfter: (afterId: string | undefined) => InventoryMirrorCursor = (
+      afterId: string | undefined,
+    ): InventoryMirrorCursor => {
+      return {
+        resourceType,
+        phase: "mirror",
+        ...(afterId ? { afterId } : {}),
+      };
+    };
+
+    await place.save(rowsAfter(resume?.afterId));
+
+    const mirrored: { created: number; updated: number; finished: boolean } =
+      await mirrorRows(source, deadline, {
+        afterId: objectIdOf(resume?.afterId),
+        onPage: (lastId: ObjectID): Promise<void> => {
+          return place.save(rowsAfter(lastId.toString()));
+        },
+      });
+    turn.created = mirrored.created;
+    turn.updated = mirrored.updated;
+
+    if (!mirrored.finished) {
+      return turn;
+    }
+  }
+
+  let deletedRowCount: string | null = null;
+  let sweepAfterId: string | undefined = undefined;
+
+  if (resume?.phase === "orphans") {
+    // A sweep the last pass stopped in is carried on, due or not.
+    deletedRowCount = resume.deletedRowCount ?? null;
+    sweepAfterId = resume.afterId;
+  } else {
+    // Read before the sweep: a row lost during it moves the count past it.
+    deletedRowCount = await place.readDeletedRowCount(source);
+
+    if (!(await place.isOrphanSweepDue(source, deletedRowCount))) {
+      turn.finished = true;
+      return turn;
+    }
+  }
+
+  const sweepAfter: (afterId: string | undefined) => InventoryMirrorCursor = (
+    afterId: string | undefined,
+  ): InventoryMirrorCursor => {
+    return {
+      resourceType,
+      phase: "orphans",
+      ...(afterId ? { afterId } : {}),
+      ...(deletedRowCount !== null ? { deletedRowCount } : {}),
+    };
+  };
+
+  await place.save(sweepAfter(sweepAfterId));
+
+  const swept: { deleted: number; archived: number; finished: boolean } =
+    await removeOrphans(source, deadline, {
+      afterId: objectIdOf(sweepAfterId),
+      onPage: (lastId: ObjectID): Promise<void> => {
+        return place.save(sweepAfter(lastId.toString()));
+      },
+    });
+  turn.deleted = swept.deleted;
+  turn.archived = swept.archived;
+
+  if (!swept.finished) {
+    return turn;
+  }
+
+  await place.recordOrphanSweep(source, deletedRowCount);
+  turn.finished = true;
+  return turn;
+}
+
 /**
  * Reconciles every inventory table. Each source is isolated: a failure in
  * one leaves the others to complete, because a broken cloud integration
@@ -1280,9 +1692,14 @@ export async function syncInventorySource(
  * second run from starting beside it, and the pass checks its deadline - its
  * time limit, or the moment its run lost that lock - before every page, and
  * stops at it. Paged by OFFSET, as it was, a pass that outlived its fifteen
- * minutes went on beside the next one. A pass that stops part way keeps
- * what it wrote: the next one starts from the first page again, reads past
- * the rows already mirrored without writing them, and goes further.
+ * minutes went on beside the next one.
+ *
+ * A pass that stops part way keeps what it wrote, and its place
+ * (InventoryMirrorCursor): the next pass carries on from there to the last
+ * table, and the one after that starts with the first table again. Each
+ * pass gets through at least the page it starts on, so the last table is
+ * reached within as many passes as it takes to read every table once. A
+ * pass that reaches the end of the last table clears the place.
  */
 export async function syncAllInventorySources(
   deadline: JobDeadline = JobDeadline.none(),
@@ -1295,21 +1712,50 @@ export async function syncAllInventorySources(
     stoppedAtDeadline: false,
   };
 
-  for (const source of INVENTORY_SOURCES) {
+  const place: InventoryMirrorPlace = new InventoryMirrorPlace();
+  const cursor: InventoryMirrorCursor | null = await place.read();
+  // A place naming a table no longer mirrored is passed over.
+  const resumeIndex: number = cursor
+    ? INVENTORY_SOURCES.findIndex((source: ErasedInventorySource): boolean => {
+        return source.resourceType === cursor.resourceType;
+      })
+    : -1;
+  const start: number = Math.max(resumeIndex, 0);
+
+  if (cursor && resumeIndex >= 0) {
+    logger.debug(
+      `InventoryEntityRegistry: carrying on with ${cursor.resourceType}'s ${cursor.phase === "orphans" ? "orphan sweep" : "rows"}, where the last pass stopped.`,
+    );
+  }
+
+  let finished: boolean = true;
+
+  for (let index: number = start; index < INVENTORY_SOURCES.length; index++) {
+    const source: ErasedInventorySource = INVENTORY_SOURCES[index]!;
+    const resume: InventoryMirrorCursor | undefined =
+      index === resumeIndex && cursor ? cursor : undefined;
+
     if (deadline.hasPassed()) {
-      total.stoppedAtDeadline = true;
+      // The next pass starts with this table, where this one would have.
+      await place.save(
+        resume || { resourceType: source.resourceType, phase: "mirror" },
+      );
+      finished = false;
       break;
     }
 
     try {
-      const result: InventorySyncResult = await syncInventorySource(
-        source,
-        deadline,
-      );
-      total.created += result.created;
-      total.updated += result.updated;
-      total.deleted += result.deleted;
-      total.archived += result.archived;
+      const turn: InventorySyncResult & { finished: boolean } =
+        await syncInventorySourceInPass({ source, deadline, place, resume });
+      total.created += turn.created;
+      total.updated += turn.updated;
+      total.deleted += turn.deleted;
+      total.archived += turn.archived;
+
+      if (!turn.finished) {
+        finished = false;
+        break;
+      }
     } catch (err) {
       logger.error(
         `InventoryEntityRegistry: sync failed for ${source.resourceType}:`,
@@ -1318,9 +1764,12 @@ export async function syncAllInventorySources(
     }
   }
 
-  if (deadline.hasPassed()) {
-    total.stoppedAtDeadline = true;
+  if (finished) {
+    // Every table read to its end: the next pass starts with the first.
+    await place.clear();
   }
+
+  total.stoppedAtDeadline = !finished || deadline.hasPassed();
 
   return total;
 }

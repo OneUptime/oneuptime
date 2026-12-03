@@ -349,6 +349,7 @@ export const PROSE_LEADS: Readonly<Record<string, Array<string>>> = {
   [CLOUD_ACCOUNTS]: [
     "The access can only read.",
     "OneUptime reads on a schedule.",
+    "Logs take one more step.",
     "Each resource has a page of its own.",
     "Each account has a page of its own.",
     "Cloud opens on its Overview.",

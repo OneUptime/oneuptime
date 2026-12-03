@@ -500,11 +500,22 @@ describe("build()", () => {
     ]);
     expect(run.output).toMatch(/StatusPage compressed 3 files once: /);
 
-    // build.json is written last, after the files it names, and is not worth compressing.
+    /*
+     * The entry, named for its content (#12411), as build.json names it;
+     * build.json is written last, after the files it names, and is not
+     * worth compressing.
+     */
+    const entry: unknown = (
+      JSON.parse(
+        fs.readFileSync(path.join(run.outdir, "build.json"), "utf8"),
+      ) as Record<string, unknown>
+    )["entry"];
+
+    expect(entry).toMatch(/^Index-[A-Z0-9]{8,}\.js$/);
     expect(run.dist).toEqual([
-      "Index.js",
-      "Index.js.br",
-      "Index.js.gz",
+      entry,
+      `${entry}.br`,
+      `${entry}.gz`,
       "build.json",
     ]);
     expect(run.assets).toEqual([
@@ -517,7 +528,7 @@ describe("build()", () => {
     ]);
 
     for (const file of [
-      path.join(run.outdir, "Index.js"),
+      path.join(run.outdir, entry as string),
       path.join(run.assetsDirectory, "tailwind-3.4.5.js"),
       path.join(run.assetsDirectory, "tailwind-reading-direction.js"),
     ]) {
@@ -534,6 +545,7 @@ describe("build()", () => {
       true,
     ]);
     expect(run.output).not.toMatch(/compressed .* files once/);
+    // Its entry keeps its name, Index.js, which is asked for again on every load.
     expect(run.dist).toEqual(["Index.js", "build.json"]);
     expect(run.assets).toEqual([
       "tailwind-3.4.5.js",

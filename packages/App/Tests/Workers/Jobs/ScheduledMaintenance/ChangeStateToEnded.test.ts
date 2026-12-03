@@ -79,6 +79,8 @@ jest.mock("Common/Server/Services/ScheduledMaintenanceStateService", () => {
 
 import ScheduledMaintenanceService from "Common/Server/Services/ScheduledMaintenanceService";
 import ScheduledMaintenanceStateService from "Common/Server/Services/ScheduledMaintenanceStateService";
+import logger from "Common/Server/Utils/Logger";
+import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
 import "../../../../FeatureSet/Workers/Jobs/ScheduledMaintenance/ChangeStateToEnded";
 import { beforeEach, describe, expect, jest, test } from "@jest/globals";
 
@@ -568,5 +570,127 @@ describe("ScheduledMaintenance:ChangeStateToEnded", () => {
     expect(readProjectStates).toHaveBeenCalledTimes(2);
     // Project B has no ended state: its event is left where it is.
     expect(changeState).toHaveBeenCalledTimes(3);
+  });
+
+  /*
+   * The events are read in id order across every project. One whose end
+   * threw used to end the run - and threw first again on every run after
+   * it - so no later event of any project was ever ended: their monitors
+   * stayed held, their subscribers were never told.
+   */
+  describe("an event that cannot be ended", () => {
+    let countFailure: jest.Mock;
+
+    beforeEach(() => {
+      countFailure = jest.fn() as unknown as jest.Mock;
+      jest
+        .spyOn(AppMetrics, "getScheduledMaintenanceStateChangeFailureCounter")
+        .mockReturnValue({ add: countFailure } as never);
+    });
+
+    test("REGRESSION: one whose end throws does not stop the events after it", async () => {
+      findAllBy.mockResolvedValue([
+        overdueEvent({
+          id: "55555555-5555-4555-8555-555555555581",
+          projectId: PROJECT_A,
+        }),
+        overdueEvent({
+          id: "55555555-5555-4555-8555-555555555582",
+          projectId: PROJECT_A,
+        }),
+      ] as never);
+
+      changeState.mockImplementation((async (args: unknown) => {
+        const move: Record<string, unknown> = args as Record<string, unknown>;
+
+        if (
+          String(move["scheduledMaintenanceId"]) ===
+          "55555555-5555-4555-8555-555555555581"
+        ) {
+          throw new Error("deadlock detected");
+        }
+      }) as never);
+
+      await expect(tick()).resolves.toBeUndefined();
+
+      expect(movedEventIds()).toEqual([
+        "55555555-5555-4555-8555-555555555581",
+        "55555555-5555-4555-8555-555555555582",
+      ]);
+
+      // The one that threw is logged by its id and project, and counted.
+      expect(logger.error).toHaveBeenCalledWith(
+        expect.stringContaining("55555555-5555-4555-8555-555555555581"),
+        {
+          projectId: PROJECT_A,
+          scheduledMaintenanceId: "55555555-5555-4555-8555-555555555581",
+        },
+      );
+      expect(
+        (logger.error as unknown as jest.Mock).mock.calls.some(
+          (call: Array<unknown>): boolean => {
+            return String(call[0]).includes("deadlock detected");
+          },
+        ),
+      ).toBe(true);
+      expect(countFailure).toHaveBeenCalledTimes(1);
+      expect(countFailure).toHaveBeenCalledWith(1, {
+        "scheduled_maintenance.state_change": "ended",
+      });
+    });
+
+    test("a project whose states cannot be read is reported event by event, and the other projects' events still end", async () => {
+      findAllBy.mockResolvedValue([
+        overdueEvent({
+          id: "55555555-5555-4555-8555-555555555583",
+          projectId: PROJECT_B,
+        }),
+        overdueEvent({
+          id: "55555555-5555-4555-8555-555555555584",
+          projectId: PROJECT_A,
+        }),
+      ] as never);
+
+      readProjectStates.mockImplementation((async (args: unknown) => {
+        const projectId: string = String(
+          (args as { projectId: unknown }).projectId,
+        );
+
+        if (projectId === PROJECT_B) {
+          throw new Error("connection terminated");
+        }
+
+        return projectAStates();
+      }) as never);
+
+      await expect(tick()).resolves.toBeUndefined();
+
+      expect(movedEventIds()).toEqual(["55555555-5555-4555-8555-555555555584"]);
+      expect(logger.error).toHaveBeenCalledWith(
+        expect.stringContaining("55555555-5555-4555-8555-555555555583"),
+        {
+          projectId: PROJECT_B,
+          scheduledMaintenanceId: "55555555-5555-4555-8555-555555555583",
+        },
+      );
+      expect(countFailure).toHaveBeenCalledTimes(1);
+    });
+
+    test("an event that failed is tried again on the next run", async () => {
+      findAllBy.mockResolvedValue([
+        overdueEvent({
+          id: "55555555-5555-4555-8555-555555555585",
+          projectId: PROJECT_A,
+        }),
+      ] as never);
+
+      changeState.mockRejectedValueOnce(new Error("timeout") as never);
+
+      await tick();
+      await tick();
+
+      expect(changeState).toHaveBeenCalledTimes(2);
+      expect(countFailure).toHaveBeenCalledTimes(1);
+    });
   });
 });

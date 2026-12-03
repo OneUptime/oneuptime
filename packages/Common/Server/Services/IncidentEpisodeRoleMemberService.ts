@@ -84,6 +84,9 @@ const isSameId: (
 };
 
 export class Service extends ProjectReferencesService<Model> {
+  // countBy rewrites the query as onBeforeFind does: list and count run at once.
+  public override supportsParallelListCount: boolean = true;
+
   // The changes onUpdatePermitted read, for onUpdateSuccess to carry on.
   private roleChanges: WeakMap<UpdateBy<Model>, EpisodeRoleChange> =
     new WeakMap<UpdateBy<Model>, EpisodeRoleChange>();

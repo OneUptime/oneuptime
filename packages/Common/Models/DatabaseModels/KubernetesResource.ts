@@ -555,6 +555,75 @@ export default class KubernetesResource extends BaseModel {
   public specChangedAt?: Date = undefined;
 
   /*
+   * Which version of the object the row holds (metadata.resourceVersion),
+   * and when its last snapshot was written in full - its Log row, and every
+   * column here. A snapshot of the same version, less than about an hour
+   * after that, writes only that the object was seen and its verdict then,
+   * and no Log row (#12488). Server only.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.ShortText,
+    title: "Resource Version",
+    description:
+      "The object's metadata.resourceVersion in the snapshot last written in full. Used by OneUptime only.",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+  })
+  public resourceVersion?: string = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Date,
+    title: "Snapshot Written At",
+    description:
+      "When the object's last snapshot was written in full, with its log record. Used by OneUptime only.",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.Date,
+  })
+  public snapshotWrittenAt?: Date = undefined;
+
+  /*
+   * How often the agent sends the object when it does not change, in
+   * minutes, when it says so: a watched kind's hourly resync
+   * (Common/Types/Kubernetes/KubernetesObjectRefresh). The stale sweep keeps
+   * the row three of these. Null: every pull, and the sweep's own
+   * threshold. Server only.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    title: "Refresh Interval (Minutes)",
+    description:
+      "How often, in minutes, the agent sends this object when it does not change, when the agent says so. Used by OneUptime only.",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.Number,
+  })
+  public refreshIntervalMinutes?: number = undefined;
+
+  /*
    * The object's verdict when it was last seen, by
    * Common/Types/Kubernetes/KubernetesHealth: what the Overview's Needs
    * attention reads, and lists can sort by. Written by ingest only.

@@ -1086,7 +1086,9 @@ export default class DetectionRuleEvaluator {
       }
 
       const countWindows: Array<DetectionRuleCountWindow> | null =
-        this.readCountWindows(rule, run);
+        run.countWindow
+          ? null
+          : this.getRealTimeCountWindows(rule, run.candidates);
 
       // A rule that fires on each event: one run.
       if (!countWindows) {
@@ -1227,14 +1229,15 @@ export default class DetectionRuleEvaluator {
 
   /*
    * The windows a real-time run reads, for a rule that counts in windows
-   * and was handed a write's events; null for a rule that fires on each
-   * event.
+   * and was handed a write's events, in the order they come; null for a
+   * rule that fires on each event. The confirming job reads at most so
+   * many of them at once (RealTimeDetectionJob, #12268).
    */
-  private static readCountWindows(
+  public static getRealTimeCountWindows(
     rule: DetectionRule,
-    run: DetectionRuleRealTimeRun,
+    candidates: Array<RealTimeCandidate> | undefined,
   ): Array<DetectionRuleCountWindow> | null {
-    if (run.countWindow || !run.candidates || run.candidates.length === 0) {
+    if (!candidates || candidates.length === 0) {
       return null;
     }
 
@@ -1249,7 +1252,7 @@ export default class DetectionRuleEvaluator {
     }
 
     return getDetectionRuleCountWindows({
-      candidates: run.candidates,
+      candidates,
       evaluationIntervalInMinutes: rule.evaluationIntervalInMinutes,
     });
   }

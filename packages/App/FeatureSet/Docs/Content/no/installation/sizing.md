@@ -106,6 +106,8 @@ Hver av dem kjører Node.js, som tilpasser heapen sin etter minnegrensen til con
 
 Chartet inneholder **KEDA**, slik at appen, workerne, sondene og den globale Runneren kan skalere etter køetterslepet sitt. Slå på `keda.enabled` sammen med hver tjenestes egen `keda.enabled` (for eksempel `app.keda.enabled`). På et cluster som ennå ikke har KEDA, trenger den første installasjonen en ekstra runde: Se chartets [KEDA-veiledning](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Keda.md). Tjenester som KEDA ikke styrer, kan i stedet bruke en autoskalerer basert på CPU eller minne (`autoscaling`).
 
+Appens replikaer trenger ingen sticky sessions. En side åpner liveoppdateringene sine som én WebSocket: én forespørsel, hvoretter tilkoblingen blir værende hos app-poden som svarte. På et nettverk som blokkerer WebSockets, faller nettleseren tilbake til HTTP long-polling, der alle forespørslene må nå den samme app-poden, mens ingress-gatewayen sender hver forespørsel til en hvilken som helst av dem: med mer enn én app-replika faller liveoppdateringer på et slikt nettverk ut og kobler seg til igjen gang på gang.
+
 ## Kjør mange monitorer
 
 Hver worker i hver sonde ber app-podene om monitorene som skal sjekkes, en porsjon om gangen, og hver monitor som skal sjekkes, går til nøyaktig én av dem. Alle monitorer som sjekkes hvert minutt, skal sjekkes samtidig ved starten av hvert minutt, så det som teller, er hvor raskt et helt minutts monitorer blir delt ut. Tallene nedenfor er målt med 39 700 monitorer (28 200 sjekket hvert minutt og 11 500 hvert femte minutt) på én sonde med 20 replikaer, der hver databasespørring var 50 eller 100 ms tregere enn på en maskin uten belastning, som på en travel database.

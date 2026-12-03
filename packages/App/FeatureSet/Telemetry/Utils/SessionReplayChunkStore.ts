@@ -1,4 +1,5 @@
-import Redis, { ClientType } from "Common/Server/Infrastructure/Redis";
+import { ClientType } from "Common/Server/Infrastructure/Redis";
+import JobDataRedis from "Common/Server/Infrastructure/JobDataRedis";
 import logger from "Common/Server/Utils/Logger";
 import ObjectID from "Common/Types/ObjectID";
 
@@ -26,6 +27,11 @@ import ObjectID from "Common/Types/ObjectID";
  * reason it exists there: a job can fail a transient downstream error AFTER
  * reading the body, and a delete-on-read would make every retry decode an
  * empty payload and fail permanently with a misleading error.
+ *
+ * A staged chunk lives with its job: on the queue Valkey when that is
+ * separate (JobDataRedis). One staged on the cache Valkey before the queue
+ * Valkey was split off is still read, and deleted, there until the queue
+ * hand-over (QueueHandover) has moved it.
  */
 
 const KEY_PREFIX: string = "replay:chunk:";
@@ -33,6 +39,9 @@ const KEY_PREFIX: string = "replay:chunk:";
 const TTL_SECONDS: number = 6 * 60 * 60;
 
 export default class SessionReplayChunkStore {
+  // What the queue hand-over (QueueHandover) moves to the queue Valkey.
+  public static readonly KEY_PREFIXES: ReadonlyArray<string> = [KEY_PREFIX];
+
   /*
    * Persist a staged chunk body and return the key to carry in the job.
    *
@@ -42,9 +51,9 @@ export default class SessionReplayChunkStore {
    * buffer on a success response.
    */
   public static async storeBody(buffer: Buffer): Promise<string> {
-    const client: ClientType | null = Redis.getClient();
+    const client: ClientType | null = JobDataRedis.getClient();
 
-    if (!client || !Redis.isConnected()) {
+    if (!client || !JobDataRedis.isConnected()) {
       throw new Error(
         "Redis not connected; cannot stage session replay chunk body",
       );
@@ -63,15 +72,28 @@ export default class SessionReplayChunkStore {
   }
 
   public static async readBody(key: string): Promise<Buffer | null> {
-    const client: ClientType | null = Redis.getClient();
+    const client: ClientType | null = JobDataRedis.getClient();
 
-    if (!client || !Redis.isConnected()) {
+    if (!client || !JobDataRedis.isConnected()) {
       throw new Error(
         "Redis not connected; cannot read staged session replay chunk body",
       );
     }
 
-    const buffer: Buffer | null = await client.getBuffer(key);
+    let buffer: Buffer | null = await client.getBuffer(key);
+
+    /*
+     * Not on the queue Valkey: a chunk staged on the cache Valkey before the
+     * queue Valkey was split off, which the queue hand-over has not moved
+     * yet. A failed read there fails the attempt, as one here does.
+     */
+    if (!buffer) {
+      const leftover: ClientType | null = JobDataRedis.getLeftoverClient();
+
+      if (leftover) {
+        buffer = await leftover.getBuffer(key);
+      }
+    }
 
     if (!buffer) {
       logger.warn(
@@ -86,18 +108,29 @@ export default class SessionReplayChunkStore {
   /*
    * Best-effort reclaim once the job has succeeded. Fire-and-forget: an
    * orphan costs at most the TTL, whereas a failing DEL must never turn an
-   * already-successful job into a retry that re-inserts rows.
+   * already-successful job into a retry that re-inserts rows. On the cache
+   * Valkey too while the queue Valkey is separate, where a chunk read from
+   * there still is.
    */
   public static async deleteBody(key: string): Promise<void> {
-    const client: ClientType | null = Redis.getClient();
+    const clients: Array<ClientType> = [];
+    const client: ClientType | null = JobDataRedis.getConnectedClient();
 
-    if (!client || !Redis.isConnected()) {
-      return;
+    if (client) {
+      clients.push(client);
     }
 
-    client.del(key).catch((err: Error) => {
-      logger.warn(`SessionReplayChunkStore: DEL failed for ${key}`);
-      logger.warn(err);
-    });
+    const leftover: ClientType | null = JobDataRedis.getLeftoverClient();
+
+    if (leftover && leftover !== client) {
+      clients.push(leftover);
+    }
+
+    for (const holder of clients) {
+      holder.del(key).catch((err: Error) => {
+        logger.warn(`SessionReplayChunkStore: DEL failed for ${key}`);
+        logger.warn(err);
+      });
+    }
   }
 }

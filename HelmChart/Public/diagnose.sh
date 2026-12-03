@@ -369,8 +369,18 @@ parse_mem() {
 
 check_postgres() {
   section "PostgreSQL"
-  local pod
+  local pod secret="${RELEASE}-postgresql" secret_key="postgres-password"
   pod=$(first_ready_pod "app=${RELEASE}-postgresql")
+  if [ -z "$pod" ]; then
+    # CloudNativePG (postgresOperator.cnpg): its primary, which carries no
+    # app= label, and the superuser Secret the chart makes for the cluster.
+    pod=$(first_ready_pod "cnpg.io/cluster=${RELEASE}-postgresql-cnpg,cnpg.io/instanceRole=primary")
+    if [ -z "$pod" ]; then
+      pod=$(first_ready_pod "cnpg.io/cluster=${RELEASE}-postgresql-cnpg,role=primary")
+    fi
+    secret="${RELEASE}-postgresql-cnpg-superuser"
+    secret_key="password"
+  fi
   if [ -z "$pod" ]; then
     info "No in-cluster PostgreSQL found (external Postgres?). Skipping."
     add_finding "INFO" "postgresql" \
@@ -381,14 +391,14 @@ check_postgres() {
   step "pod: $pod"
 
   local pw db user
-  pw=$(secret_value "${RELEASE}-postgresql" "postgres-password")
+  pw=$(secret_value "$secret" "$secret_key")
   db="oneuptimedb"
   user="postgres"
   if [ -z "$pw" ]; then
-    warn "Could not read postgres password from secret ${RELEASE}-postgresql"
+    warn "Could not read postgres password from secret ${secret}"
     add_finding "WARN" "postgresql" \
       "Could not read postgres password — DB checks skipped" \
-      "Verify secret '${RELEASE}-postgresql' exists and your kubeconfig can read it."
+      "Verify secret '${secret}' exists and your kubeconfig can read it."
     return
   fi
 
@@ -726,31 +736,43 @@ check_storage() {
   fi
   echo "$pvcs" | sed 's/^/    /'
 
-  # PVC fullness — only meaningful for pods we can exec into.
-  local mounts
-  mounts="postgresql:/bitnami/postgresql clickhouse:/var/lib/clickhouse valkey:/data redis:/data"
+  # PVC fullness — only meaningful for pods we can exec into. Each entry:
+  # component|label selector|data path|the setting that sizes the volume.
+  # The chart mounts Postgres' data at /var/lib/postgresql/data (this looked
+  # at Bitnami's old /bitnami/postgresql, found nothing, and skipped it), and
+  # its ClickHouse pods carry app.kubernetes.io labels, not app=.
+  local mounts=(
+    "postgresql|app=${RELEASE}-postgresql|/var/lib/postgresql/data|postgresql.primary.persistence.size"
+    "postgresql|cnpg.io/cluster=${RELEASE}-postgresql-cnpg,cnpg.io/instanceRole=primary|/var/lib/postgresql/data|postgresOperator.cnpg.persistence.size"
+    "clickhouse|app.kubernetes.io/name=clickhouse,app.kubernetes.io/instance=${RELEASE}|/var/lib/clickhouse|clickhouse.persistence.size"
+    "clickhouse|clickhouse.altinity.com/chi=${RELEASE}-clickhouse-altinity|/var/lib/clickhouse|clickhouseOperator.altinity.persistence.size"
+    "valkey|app=${RELEASE}-valkey|/data|valkey.master.persistence.size"
+    "redis|app=${RELEASE}-redis|/data|redis.master.persistence.size"
+  )
 
-  for spec in $mounts; do
-    local comp="${spec%%:*}"
-    local path="${spec##*:}"
+  local entry
+  for entry in "${mounts[@]}"; do
+    local comp selector path size_key
+    IFS='|' read -r comp selector path size_key <<<"$entry"
     local pod
-    pod=$(first_ready_pod "app=${RELEASE}-${comp}")
+    pod=$(first_ready_pod "$selector")
     [ -z "$pod" ] && continue
     local df_line
     df_line=$(kc_exec "$pod" df -h "$path" 2>/dev/null | tail -n1)
     [ -z "$df_line" ] && continue
-    local pct=$(echo "$df_line" | awk '{print $5}' | tr -d '%')
+    local pct
+    pct=$(echo "$df_line" | awk '{print $5}' | tr -d '%')
     step "$comp ($path): $df_line"
     if [ -n "$pct" ] && [ "$pct" -ge 90 ] 2>/dev/null; then
       crit "$comp PVC at ${pct}% full"
       add_finding "CRIT" "$comp" \
         "$comp data volume at ${pct}% full" \
-        "Expand the PVC via values.yaml (e.g. ${comp}.persistence.size) and 'helm upgrade'. Some storage classes require deleting the StatefulSet (orphan, --cascade=orphan) to resize."
+        "Raise ${size_key} in values.yaml and run 'helm upgrade': the volume grows in place when its storage class allows expansion (kubectl get storageclass -o custom-columns=NAME:.metadata.name,EXPANSION:.allowVolumeExpansion)."
     elif [ -n "$pct" ] && [ "$pct" -ge 75 ] 2>/dev/null; then
       warn "$comp PVC at ${pct}%"
       add_finding "WARN" "$comp" \
         "$comp data volume at ${pct}% full" \
-        "Plan PVC expansion before it fills up."
+        "Plan to grow it before it fills up: raise ${size_key} and run 'helm upgrade'."
     fi
   done
 }

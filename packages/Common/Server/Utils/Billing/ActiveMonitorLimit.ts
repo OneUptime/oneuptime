@@ -69,6 +69,13 @@ export default class ActiveMonitorLimit {
   public static readonly WRITE_COUNT_STATEMENT: string =
     'UPDATE "Project" SET "currentActiveMonitorsCount" = $1 WHERE "_id" = $2 AND "currentActiveMonitorsCount" IS DISTINCT FROM $1';
 
+  /*
+   * The count the payment provider was last told, written on the project
+   * when it changed (keepReportedCount).
+   */
+  public static readonly KEEP_REPORTED_COUNT_STATEMENT: string =
+    'UPDATE "Project" SET "paymentProviderActiveMonitorsCount" = $1 WHERE "_id" = $2 AND "paymentProviderActiveMonitorsCount" IS DISTINCT FROM $1';
+
   // Where to change the plan, as the dashboard's settings menu names it.
   public static readonly BILLING_SETTINGS: string =
     "Project Settings > Billing and Invoices > Billing";
@@ -277,6 +284,22 @@ export default class ActiveMonitorLimit {
         return count;
       },
     });
+  }
+
+  /*
+   * Keeps the count just written to the payment provider on the project
+   * (Project.paymentProviderActiveMonitorsCount), once the write succeeded:
+   * the daily usage report visits a project the provider may still bill
+   * monitors for (ee MeteredReportVisits, #12340).
+   */
+  public static async keepReportedCount(data: {
+    projectId: ObjectID;
+    count: number;
+  }): Promise<void> {
+    await this.getManager().query(this.KEEP_REPORTED_COUNT_STATEMENT, [
+      data.count,
+      data.projectId.toString(),
+    ]);
   }
 
   // Null when `adding` more fit under the limit, else the refusal.

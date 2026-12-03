@@ -1,4 +1,5 @@
 import UNSYNCHRONIZED_INDEX from "../../../Types/Database/UnsynchronizedIndex";
+import CloudResource from "../../../Models/DatabaseModels/CloudResource";
 import Domain from "../../../Models/DatabaseModels/Domain";
 import LlmLog from "../../../Models/DatabaseModels/LlmLog";
 import Service from "../../../Models/DatabaseModels/Service";
@@ -137,6 +138,12 @@ describe("UNSYNCHRONIZED_INDEX", () => {
       ["Service", "IDX_SERVICE_PROJECT_LOWER_NAME", Service],
       ["LlmLog", "IDX_LLM_LOG_PROJECT_CREATED_AT", LlmLog],
       ["Domain", "IDX_domain_verified_lower_domain", Domain],
+      [
+        "CloudResource",
+        "IDX_CLOUD_RESOURCE_PROJECT_LOWER_RESOURCE_IDENTIFIER",
+        CloudResource,
+      ],
+      ["CloudResource", "IDX_CLOUD_RESOURCE_PROJECT_LOWER_NAME", CloudResource],
     ])(
       "%s declares %s unsynchronized",
       (_model: string, name: string, target: unknown) => {

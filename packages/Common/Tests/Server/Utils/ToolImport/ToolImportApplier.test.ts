@@ -69,6 +69,7 @@ import {
 import ToolImportSource from "../../../../Types/ToolImport/ToolImportSource";
 import {
   ApplierWorld,
+  idReadPast,
   RecordedCreate,
   TableRead,
 } from "./ToolImportApplierWorld";
@@ -1527,14 +1528,17 @@ describe("ToolImportApplier: never twice", () => {
         }),
     ).toHaveLength(2);
 
-    // Every row was read, a page at a time, in the order of their ids.
+    /*
+     * Every row was read, a page at a time, in the order of their ids: the
+     * second page past the last id of the first (#12192).
+     */
     expect(
       world.recordReads.map((read: TableRead): unknown => {
-        return [read.skip, read.limit, read.sort];
+        return [read.skip, read.limit, read.sort, idReadPast(read) !== null];
       }),
     ).toEqual([
-      [0, LIMIT_MAX, { _id: SortOrder.Ascending }],
-      [LIMIT_MAX, LIMIT_MAX, { _id: SortOrder.Ascending }],
+      [0, LIMIT_MAX, { _id: SortOrder.Ascending }, false],
+      [0, LIMIT_MAX, { _id: SortOrder.Ascending }, true],
     ]);
   });
 

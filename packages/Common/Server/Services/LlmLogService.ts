@@ -105,6 +105,9 @@ export interface TokensUsedQuery {
 export const LLM_LOG_CLOUD_RETENTION_IN_DAYS: number = 30;
 
 export class Service extends DatabaseService<Model> {
+  // countBy rewrites the query as onBeforeFind does: list and count run at once.
+  public override supportsParallelListCount: boolean = true;
+
   public constructor() {
     super(Model);
     if (IsBillingEnabled) {

@@ -48,6 +48,17 @@ const buildGroupedStackQuery: BuildStatement = builder(
   "buildGroupedStackQuery",
 );
 const buildWindowTotalQuery: BuildStatement = builder("buildWindowTotalQuery");
+// The function list's statement: its stacks counted in ClickHouse (#12518).
+const buildFunctionListQuery: (
+  request: FlamegraphRequest,
+  sortBy: string,
+  shown: number,
+) => Statement = (
+  ProfileAggregationService as unknown as Record<
+    string,
+    (request: FlamegraphRequest, sortBy: string, shown: number) => Statement
+  >
+)["buildFunctionListQuery"]!.bind(ProfileAggregationService);
 const buildProfileSampleTimeQuery: (
   request: ProfileSampleTimeRequest,
 ) => Statement = (
@@ -200,7 +211,10 @@ const READS: Array<ProfileRead> = [
       });
     },
     statementsBefore: (request: FlamegraphRequest): Array<Statement> => {
-      return [buildGroupedStackQuery(request), buildWindowTotalQuery(request)];
+      return [
+        buildFunctionListQuery(request, "selfValue", 50),
+        buildWindowTotalQuery(request),
+      ];
     },
   },
   {

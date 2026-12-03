@@ -23,6 +23,7 @@ export {
   gunzipAsync,
   MAX_DECOMPRESSED_OTLP_BODY_BYTES,
   MAX_ZSTD_WINDOW_LOG,
+  TelemetryBodyLargerThanDeclaredError,
 } from "./OtelPayloadDecompression";
 export type { OtelPayloadEncoding } from "./OtelPayloadDecompression";
 
@@ -169,12 +170,17 @@ export default class OtelPayloadDecoder {
    * the worker got to it) throws TelemetryBodyMissingError: the batch is
    * lost, and saying so is the worker's job - decoding it as an empty body
    * let the job complete as if it had been stored.
+   *
+   * `maxDecodedBytes`: the size a coded body declared, which the worker
+   * reserved its decode bytes for (#12284). The body inflates no further:
+   * past it, TelemetryBodyLargerThanDeclaredError. Absent, the ceiling.
    */
   public static async decodeFromQueue(input: {
     productType: ProductType;
     format: OtelPayloadFormat;
     encoding: OtelPayloadEncoding;
     bodyKey: string;
+    maxDecodedBytes?: number | undefined;
   }): Promise<JSONObject> {
     const decoded: OtelDecodedPayload =
       await OtelPayloadDecoder.decodeFromQueueMeasured(input);
@@ -194,6 +200,7 @@ export default class OtelPayloadDecoder {
     format: OtelPayloadFormat;
     encoding: OtelPayloadEncoding;
     bodyKey: string;
+    maxDecodedBytes?: number | undefined;
   }): Promise<OtelDecodedPayload> {
     const raw: Buffer = await OtelPayloadDecoder.readDecompressed(input);
 
@@ -229,6 +236,7 @@ export default class OtelPayloadDecoder {
   private static async readDecompressed(input: {
     encoding: OtelPayloadEncoding;
     bodyKey: string;
+    maxDecodedBytes?: number | undefined;
   }): Promise<Buffer> {
     if (!input.bodyKey) {
       throw new Error("OtelPayloadDecoder: bodyKey is required");
@@ -242,7 +250,11 @@ export default class OtelPayloadDecoder {
       throw new TelemetryBodyMissingError(input.bodyKey);
     }
 
-    return await OtelPayloadDecoder.decompress(stored, input.encoding);
+    return await OtelPayloadDecoder.decompress(
+      stored,
+      input.encoding,
+      input.maxDecodedBytes,
+    );
   }
 
   // Parse a body whose content coding is undone: JSON, or the signal's protobuf.
@@ -287,13 +299,15 @@ export default class OtelPayloadDecoder {
    * instead of falling through to "none": parsing compressed bytes as
    * protobuf or JSON can only fail later with a less useful error, and
    * silently treating an unknown coding as identity is how GH#3978's zstd
-   * batches were lost.
+   * batches were lost. With `maxDecodedBytes`, capped at that instead
+   * (decompressOtelPayload, #12284).
    */
   public static async decompress(
     raw: Buffer,
     encoding: OtelPayloadEncoding,
+    maxDecodedBytes?: number | undefined,
   ): Promise<Buffer> {
-    return await decompressOtelPayload(raw, encoding);
+    return await decompressOtelPayload(raw, encoding, maxDecodedBytes);
   }
 
   /*

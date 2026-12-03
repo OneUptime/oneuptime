@@ -303,7 +303,7 @@ Una sonda sondea hasta `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` dispositivos a la
 
 ### Recorrido de interfaces
 
-Con **Recorrer interfaces** activado y credenciales encontradas, cada sondeo sigue en cada interfaz su estado operativo y administrativo, los bits de entrada y salida, el uso y los errores. El mismo recorrido recopila los vecinos LLDP y CDP para el mapa.
+Con **Recorrer interfaces** activado y credenciales encontradas, cada sondeo sigue en cada interfaz su estado operativo y administrativo, los bits de entrada y salida, el uso y los errores. El mismo recorrido recopila los vecinos LLDP y CDP para el mapa. Los vecinos, y el modelo, el número de serie y el firmware que se leen de ENTITY-MIB, solo cambian cuando alguien mueve un cable o cambia hardware, así que la sonda los lee en el primer sondeo de un dispositivo, después una vez por hora, y de nuevo en el primer sondeo después de que el dispositivo se reinicie o responda con otro nombre de sistema, otra descripción u otro `sysObjectID`; los sondeos intermedios conservan lo último que leyó. Un dispositivo con **Recopilar endpoints conectados** activado lee sus vecinos en cada sondeo.
 
 Silencia una interfaz en la página **Interfaces** del dispositivo, para un puerto de laboratorio o un enlace desconectado a propósito, y sigue en el inventario pero sale de las alertas y las métricas. Un recorrido fallido nunca borra a medias lo recopilado: la última instantánea de interfaces se mantiene, y el dispositivo se marca con **SNMP fallando** para que nadie la tome por actual.
 

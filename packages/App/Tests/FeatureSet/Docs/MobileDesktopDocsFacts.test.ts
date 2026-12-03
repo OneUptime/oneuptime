@@ -1257,11 +1257,15 @@ describe("the desktop app", () => {
     );
   });
 
-  it("loads the dashboard from OneUptime each time it opens: the service worker asks the network first for pages", () => {
+  it("loads the dashboard from OneUptime each time it opens: the service worker fetches every page and keeps none", () => {
     const worker: string = flat(dashboard("sw.js.template"));
 
+    // A page is never answered from a copy: it is not kept at all (#12414).
     expect(worker).toMatch(
-      /\/\/ Strategy 1: Network First for HTML pages \(with fallback\) if \(.*?pathname === '\/dashboard'.*?\) \{ return await networkFirstWithFallback\(request, DYNAMIC_CACHE\);/,
+      /\/\/ Strategy 1: Network for the Dashboard's pages, never kept: .*? if \(.*?pathname === '\/dashboard'.*?\) \{ return await networkFirstWithFallback\(request, null\);/,
+    );
+    expect(worker).toContain(
+      "if (cacheName && isCacheableResponse(networkResponse)) {",
     );
 
     for (const page of DESKTOP_PAGES) {

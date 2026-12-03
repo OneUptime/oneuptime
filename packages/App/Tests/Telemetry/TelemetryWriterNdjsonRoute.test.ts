@@ -1,5 +1,5 @@
 /*
- * A WORKER'S ROWS AS NDJSON, OVER HTTP (#12220).
+ * A WORKER'S ROWS AS NDJSON, OVER HTTP (#12220, #12225).
  *
  * /telemetry-writer/insert takes a worker's rows two ways: the JSON envelope
  * every worker posted before, parsed into objects and written again for
@@ -85,7 +85,7 @@ jest.mock("Common/Server/Utils/Telemetry/TelemetryWriterShedMetrics", () => {
 
 // What reached the table: each insert's body, as ClickHouse would get it.
 interface MockInsert {
-  kind: "rows" | "lines";
+  kind: "rows" | "lines" | "compact";
   body: Buffer;
   rowCount: number;
 }
@@ -117,6 +117,18 @@ jest.mock("Common/Server/Services/Index", () => {
           mockInserts.push({
             kind: "lines",
             body: Buffer.concat(lines.chunks),
+            rowCount: lines.rowCount,
+          });
+        },
+        // Rows with their columns named once, under their names line (#12225).
+        insertJsonCompactLines: async (lines: {
+          names: Buffer;
+          chunks: Array<Buffer>;
+          rowCount: number;
+        }): Promise<void> => {
+          mockInserts.push({
+            kind: "compact",
+            body: Buffer.concat([lines.names, ...lines.chunks]),
             rowCount: lines.rowCount,
           });
         },
@@ -190,12 +202,21 @@ function errorAnswer(
 const olderWriterInserted: Array<Array<JSONObject>> = [];
 const olderWriterContentTypes: Array<string> = [];
 
+/*
+ * What a writer of the release before compact rows (#12220) took: the
+ * JSONEachRow lines of each NDJSON post, and every request's first line.
+ */
+const ndjsonWriterLines: Array<Buffer> = [];
+const ndjsonWriterFirstLines: Array<string> = [];
+
 let newWriter: Listening;
 let olderWriters: Array<{ label: string; listening: Listening }> = [];
+let ndjsonWriter: Listening;
 let keyHeaders: Dictionary<string> = {};
 let client: AnyModule;
 let server: AnyModule;
 let JsonEachRowBody: AnyModule;
+let JsonCompactEachRowBody: AnyModule;
 let jsonParse: ReturnType<typeof jest.spyOn>;
 
 const savedEnv: Record<string, string | undefined> = {};
@@ -205,6 +226,7 @@ const ENV_KEYS: Array<string> = [
   "TELEMETRY_WRITER_COMPRESS",
   "TELEMETRY_WRITER_MAX_BODY_BYTES",
   "TELEMETRY_WRITER_WAIT_FOR_ASYNC_INSERT",
+  "CLICKHOUSE_INSERT_JSON_COMPACT",
 ];
 
 beforeAll(async () => {
@@ -231,6 +253,8 @@ beforeAll(async () => {
     server = require("Common/Server/Utils/Telemetry/TelemetryWriterServer");
     JsonEachRowBody =
       require("Common/Server/Utils/AnalyticsDatabase/JsonEachRowBody").default;
+    JsonCompactEachRowBody =
+      require("Common/Server/Utils/AnalyticsDatabase/JsonCompactEachRowBody").default;
     writerRouter =
       require("../../FeatureSet/Telemetry/API/TelemetryWriter").default;
     // The real fan-in writer the route submits to, flushing at once.
@@ -313,10 +337,57 @@ beforeAll(async () => {
       ),
     },
   ];
+
+  /*
+   * A writer of the release before compact rows (#12220): NDJSON read as
+   * bytes, its first line parsed by a parser that knows no format - this
+   * one's, with the format taken out of the first line, as that one never
+   * read it - and its lines submitted as they came.
+   */
+  const ndjsonDeps: AnyModule = {
+    ...olderDeps,
+    submitLines: async (
+      _target: unknown,
+      lines: { chunks: Array<Buffer> },
+    ): Promise<{ flushed: Promise<void> }> => {
+      ndjsonWriterLines.push(Buffer.concat(lines.chunks));
+      return { flushed: Promise.resolve() };
+    },
+  };
+  const ndjsonApp: ExpressApplication = createExpressApp();
+  ndjsonApp.post(
+    "/telemetry-writer/insert",
+    clusterKeyAuthorization.isAuthorizedServiceMiddleware,
+    bodyReader.readBytes(bodyLimit.REPORT_REQUEST_BODY_LIMIT),
+    async (req: ExpressRequest, res: ExpressResponse): Promise<void> => {
+      const body: Buffer = req.body as Buffer;
+      const headerEnd: number = body.indexOf(0x0a);
+      const firstLine: string = body.toString("utf8", 0, headerEnd);
+      const header: JSONObject = JSON.parse(firstLine) as JSONObject;
+
+      ndjsonWriterFirstLines.push(firstLine);
+      delete header["format"];
+
+      const outcome: { statusCode: number; body: JSONObject } =
+        await server.handleParsedWriterInsert(
+          server.parseWriterNdjsonInsertRequest(
+            Buffer.concat([
+              Buffer.from(JSON.stringify(header)),
+              body.subarray(headerEnd),
+            ]),
+          ),
+          ndjsonDeps,
+        );
+      res.status(outcome.statusCode).json(outcome.body);
+    },
+  );
+  ndjsonApp.use(errorAnswer);
+  ndjsonWriter = await listen(ndjsonApp);
 });
 
 afterAll(async () => {
   await close(newWriter);
+  await close(ndjsonWriter);
   for (const older of olderWriters) {
     await close(older.listening);
   }
@@ -336,6 +407,8 @@ beforeEach(() => {
   mockInserts.length = 0;
   olderWriterInserted.length = 0;
   olderWriterContentTypes.length = 0;
+  ndjsonWriterLines.length = 0;
+  ndjsonWriterFirstLines.length = 0;
   for (const key of ENV_KEYS) {
     delete process.env[key];
   }
@@ -629,5 +702,183 @@ describe("workers and writers of either version, mid-upgrade (#12220)", () => {
         true,
       );
     }
+  });
+});
+
+/*
+ * ROWS WITH THEIR COLUMNS NAMED ONCE, OVER HTTP (#12225).
+ *
+ * A worker whose table writes its rows so posts a first line naming the
+ * format, a line naming the columns, then each row's values. This writer
+ * inserts them as they came, under the names line. A writer of the release
+ * before reads the names line as a row that is no JSON object and refuses
+ * the post: the worker posts the same rows as JSONEachRow lines, which that
+ * writer takes. A writer older still refuses those too, and gets the
+ * envelope.
+ */
+describe("rows with their columns named once, from workers to writers of every version (#12225)", () => {
+  const NAMES: Array<string> = [
+    "_id",
+    "projectId",
+    "time",
+    "body",
+    "severityNumber",
+    "attributes",
+    "lone",
+    "traceId",
+  ];
+
+  // LogItemV3 as the service writes it for a worker: under its model's names.
+  const COMPACT_TARGET: AnyModule = {
+    model: { tableName: "LogItemV3" },
+    insertJsonRows: async (): Promise<void> => {
+      throw new Error("the worker's transport never inserts directly");
+    },
+    encodeJsonCompactLines: (rows: Array<JSONObject>): unknown => {
+      return JsonCompactEachRowBody.encodeUnderNames(rows, NAMES, () => {
+        return true;
+      });
+    },
+  };
+
+  function compactBody(rows: Array<JSONObject>): Buffer {
+    const lines: { names: Buffer; chunks: Array<Buffer> } =
+      JsonCompactEachRowBody.encodeUnderNames(rows, NAMES, () => {
+        return true;
+      });
+    return Buffer.concat([lines.names, ...lines.chunks]);
+  }
+
+  test("a new worker's rows reach a new writer and the table as the bytes it wrote, under its names line", async () => {
+    process.env["TELEMETRY_WRITER_URL"] = newWriter.url;
+    const rows: Array<JSONObject> = logRows(20_000);
+
+    await client.createTelemetryWriterTransport()(COMPACT_TARGET, rows, {
+      dedupToken: "worker-6:LogItemV3:0",
+      clickhouseSettings: undefined,
+    });
+
+    expect(mockInserts).toHaveLength(1);
+    expect(mockInserts[0]!.kind).toBe("compact");
+    expect(mockInserts[0]!.rowCount).toBe(20_000);
+    expect(mockInserts[0]!.body.equals(compactBody(rows))).toBe(true);
+    // The first line, the names line, the answer: nothing of the rows.
+    expect(parsesOfAtLeast(1000)).toBe(0);
+    // Fewer bytes than its JSONEachRow lines: each key written once.
+    expect(mockInserts[0]!.body.byteLength).toBeLessThan(
+      encoded(rows).byteLength * 0.85,
+    );
+  }, 60000);
+
+  test("a compact post that is not what its first line says is refused with 400, and nothing inserted", async () => {
+    const header: string = JSON.stringify({
+      tableName: "LogItemV3",
+      dedupToken: "worker-7:LogItemV3:0",
+      rowCount: 2,
+      format: "JSONCompactEachRowWithNames",
+    });
+
+    for (const [body, message] of [
+      [
+        `${header}\n["a","a"]\n[1]\n[2]\n`,
+        "The line naming the columns must be a JSON array of distinct, non-empty strings.",
+      ],
+      [
+        `${header}\n["a"]\n[1]\n{"a":2}\n`,
+        "Row 2 is not a JSON array on a line of its own.",
+      ],
+      [
+        `${header}\n["a"]\n[1]\n`,
+        "The body holds 1 rows; its header counts 2.",
+      ],
+    ] as Array<[string, string]>) {
+      const answer: Answer = await post({ body: Buffer.from(body) });
+
+      expect(answer).toEqual({ status: 400, body: { message } });
+    }
+
+    expect(mockInserts).toEqual([]);
+  });
+
+  test("to a writer of the release before, the rows are refused at the names line, and posted again as JSONEachRow lines, which it takes", async () => {
+    process.env["TELEMETRY_WRITER_URL"] = ndjsonWriter.url;
+
+    // One transport: a worker's, for every group it posts.
+    const transport: AnyModule = client.createTelemetryWriterTransport();
+    const first: Array<JSONObject> = logRows(2000);
+    const second: Array<JSONObject> = logRows(10, 2000);
+
+    await transport(COMPACT_TARGET, first, {
+      dedupToken: "worker-8:LogItemV3:0",
+      clickhouseSettings: undefined,
+    });
+    await transport(COMPACT_TARGET, second, {
+      dedupToken: "worker-8:LogItemV3:1",
+      clickhouseSettings: undefined,
+    });
+
+    // Refused once; the rows again as lines; the next group straight so.
+    expect(
+      ndjsonWriterFirstLines.map((line: string) => {
+        return line.includes('"format":"JSONCompactEachRowWithNames"');
+      }),
+    ).toEqual([true, false, false]);
+    expect(ndjsonWriterLines).toHaveLength(2);
+    expect(ndjsonWriterLines[0]!.equals(encoded(first))).toBe(true);
+    expect(ndjsonWriterLines[1]!.equals(encoded(second))).toBe(true);
+  });
+
+  test("to a writer older than NDJSON, the rows are refused twice, and land as the envelope", async () => {
+    for (const older of olderWriters) {
+      olderWriterInserted.length = 0;
+      olderWriterContentTypes.length = 0;
+      process.env["TELEMETRY_WRITER_URL"] = older.listening.url;
+
+      const transport: AnyModule = client.createTelemetryWriterTransport();
+      const first: Array<JSONObject> = logRows(500);
+      const second: Array<JSONObject> = logRows(10, 500);
+
+      await transport(COMPACT_TARGET, first, {
+        dedupToken: "worker-9:LogItemV3:0",
+        clickhouseSettings: undefined,
+      });
+      await transport(COMPACT_TARGET, second, {
+        dedupToken: "worker-9:LogItemV3:1",
+        clickhouseSettings: undefined,
+      });
+
+      expect([older.label, olderWriterContentTypes]).toEqual([
+        older.label,
+        [
+          "application/x-ndjson",
+          "application/x-ndjson",
+          "application/json",
+          "application/json",
+        ],
+      ]);
+      expect(olderWriterInserted).toHaveLength(2);
+      expect(encoded(olderWriterInserted[0]!).equals(encoded(first))).toBe(
+        true,
+      );
+      expect(encoded(olderWriterInserted[1]!).equals(encoded(second))).toBe(
+        true,
+      );
+    }
+  });
+
+  test("a writer with CLICKHOUSE_INSERT_JSON_COMPACT=false refuses the compact rows, and takes them as JSONEachRow lines", async () => {
+    process.env["TELEMETRY_WRITER_URL"] = newWriter.url;
+    // Read by the writer's route, here in the worker's process too.
+    process.env["CLICKHOUSE_INSERT_JSON_COMPACT"] = "false";
+    const rows: Array<JSONObject> = logRows(300);
+
+    await client.createTelemetryWriterTransport()(COMPACT_TARGET, rows, {
+      dedupToken: "worker-10:LogItemV3:0",
+      clickhouseSettings: undefined,
+    });
+
+    expect(mockInserts).toHaveLength(1);
+    expect(mockInserts[0]!.kind).toBe("lines");
+    expect(mockInserts[0]!.body.equals(encoded(rows))).toBe(true);
   });
 });

@@ -6,6 +6,7 @@ import ProductType from "../../../../Types/MeteredPlan/ProductType";
 import ObjectID from "../../../../Types/ObjectID";
 import Project from "../../../../Models/DatabaseModels/Project";
 import CaptureSpan from "../../../Utils/Telemetry/CaptureSpan";
+import logger from "../../../Utils/Logger";
 import PayAsYouGoBillingService, {
   LiveUsageAuthorization,
 } from "../../../Services/PayAsYouGoBillingService";
@@ -32,11 +33,13 @@ export default class ActiveMonitoringMeteredPlan extends ServerMeteredPlan {
     const count: number = await ActiveMonitorLimit.refreshCount(projectId);
 
     /*
-     * This runs on every monitor create and delete, so each live check here
-     * is a payment-provider read on a request path. Check once, and hand the
-     * answer to the usage write instead of letting it read the same payment
-     * setup again a moment later. The daily report has checked already, for
-     * all of the project's plans, and hands that check in.
+     * This runs after monitors are created or deleted - once for a burst of
+     * them, a little later (ActiveMonitorUsageReportJob, #12372), or at once
+     * where the job could not be queued - so each live check here is a
+     * payment-provider read. Check once, and hand the answer to the usage
+     * write instead of letting it read the same payment setup again a
+     * moment later. The daily report has checked already, for all of the
+     * project's plans, and hands that check in.
      */
     const liveAuthorization: LiveUsageAuthorization | null =
       await PayAsYouGoBillingService.authorizeUsageForReport(
@@ -76,6 +79,26 @@ export default class ActiveMonitoringMeteredPlan extends ServerMeteredPlan {
           beforeUsageWrite: options?.beforeUsageWrite,
         },
       );
+
+      /*
+       * What the payment provider now holds, kept on the project: the daily
+       * usage report visits a project it may still bill monitors for. If
+       * this fails, the write still stands and the kept count is one write
+       * behind: the report visits the project once more than it needed to.
+       * It misses one only if a later write of 0 fails as well; the
+       * project's next monitor change writes its count again.
+       */
+      try {
+        await ActiveMonitorLimit.keepReportedCount({
+          projectId: projectId,
+          count: count,
+        });
+      } catch (err) {
+        logger.warn(
+          `The active monitor count of project ${projectId.toString()} was written to the payment provider, but could not be kept on the project.`,
+        );
+        logger.warn(err);
+      }
     }
   }
 }

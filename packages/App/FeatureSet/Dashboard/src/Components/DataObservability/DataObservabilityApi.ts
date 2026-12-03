@@ -563,7 +563,7 @@ export default class DataObservabilityApi {
     )) as unknown as DataObservabilityStoreSettings;
   }
 
-  // A new name, a new way in, or both.
+  // A new name, a new way in, or a Dataverse environment's tables to watch.
   public static async updateStore(
     dataStoreId: ObjectID,
     request: DataObservabilityStoreUpdateRequest,
