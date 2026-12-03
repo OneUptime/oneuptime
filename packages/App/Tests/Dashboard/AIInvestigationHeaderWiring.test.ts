@@ -158,7 +158,13 @@ describe("shared header and panel contracts", () => {
     expect(INVESTIGATION_PANEL).toContain(
       "const isActive: boolean = isRunning || isQueued",
     );
-    expect(INVESTIGATION_PANEL).toContain("setTimeout(() =>");
+    /*
+     * It polls through useVisibilityAwareInterval, which reads nothing while
+     * the tab is hidden (#12430), not through a timer of its own.
+     */
+    expect(INVESTIGATION_PANEL).toContain(
+      "useVisibilityAwareInterval(pollInvestigation, pollIntervalInMs)",
+    );
     expect(INVESTIGATION_PANEL).not.toContain("setInterval(() =>");
     expect(INVESTIGATION_PANEL).toContain(
       "onStatusChangeRef.current?.(runStatus)",
