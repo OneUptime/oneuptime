@@ -42,6 +42,8 @@ import ExternalStatusPageMonitorResponse, {
   ExternalStatusPageComponentStatus,
 } from "../../../Types/Monitor/ExternalStatusPageMonitor/ExternalStatusPageMonitorResponse";
 import MetricMonitorResponse from "../../../Types/Monitor/MetricMonitor/MetricMonitorResponse";
+import ExceptionMonitorResponse from "../../../Types/Monitor/ExceptionMonitor/ExceptionMonitorResponse";
+import { EXCEPTION_TEMPLATE_LINK_FIELDS } from "../../../Types/Monitor/ExceptionMonitor/ExceptionTemplateVariables";
 import ProbeStatusMonitorResponse, {
   ProbeStatusMonitorProbe,
 } from "../../../Types/Monitor/ProbeStatusMonitor/ProbeStatusMonitorResponse";
@@ -137,6 +139,11 @@ export default class MonitorTemplateUtil {
      * the series' identity.
      */
     seriesContext?: JSONObject | undefined;
+    /*
+     * An Exceptions monitor's record: the exceptions it is about, as
+     * ExceptionMonitorTemplateExceptions read them - {{exceptions}}.
+     */
+    exceptions?: Array<JSONObject> | undefined;
   }): JSONObject {
     let storageMap: JSONObject = {};
 
@@ -812,6 +819,27 @@ export default class MonitorTemplateUtil {
           }),
         } as JSONObject;
       }
+
+      /*
+       * An Exceptions monitor's count, and the exceptions the record is
+       * about (#12517): read only for a record whose templates name them,
+       * and given here (ExceptionMonitorTemplateExceptions). Always a list,
+       * empty when there are none, so a {{#each exceptions}} loop writes
+       * nothing rather than leaving its tags in the text.
+       */
+      if (data.monitorType === MonitorType.Exceptions) {
+        const exceptionCount: unknown = (
+          data.dataToProcess as ExceptionMonitorResponse | undefined
+        )?.exceptionCount;
+
+        storageMap = {
+          ...(typeof exceptionCount === "number" &&
+          Number.isFinite(exceptionCount)
+            ? { exceptionCount: exceptionCount }
+            : {}),
+          exceptions: data.exceptions || [],
+        };
+      }
     } catch (err) {
       logger.error(err);
     }
@@ -1012,13 +1040,21 @@ export default class MonitorTemplateUtil {
    * one line in a 500-character column (see MaxEmailValueLengthInTitle), and
    * it is what a phone call reads out and an SMS carries. For an Incoming
    * Email monitor, the values the email's sender wrote are therefore cut to
-   * one line of at most MaxEmailValueLengthInTitle characters here. Every
-   * other monitor type's map is returned as it is.
+   * one line of at most MaxEmailValueLengthInTitle characters here, and so,
+   * for an Exceptions monitor, is each text of {{exceptions}} - a message, a
+   * stack trace - but the link to the exception's page, which a cut would
+   * break. Every other monitor type's map is returned as it is.
    */
   public static buildTitleStorageMap(data: {
     monitorType: MonitorType;
     storageMap: JSONObject;
   }): JSONObject {
+    if (data.monitorType === MonitorType.Exceptions) {
+      return MonitorTemplateUtil.buildExceptionsTitleStorageMap(
+        data.storageMap,
+      );
+    }
+
     if (data.monitorType !== MonitorType.IncomingEmail) {
       return data.storageMap;
     }
@@ -1034,6 +1070,39 @@ export default class MonitorTemplateUtil {
     }
 
     return titleStorageMap;
+  }
+
+  // An Exceptions monitor's title map: each exception's texts on one line.
+  private static buildExceptionsTitleStorageMap(
+    storageMap: JSONObject,
+  ): JSONObject {
+    const exceptions: unknown = storageMap["exceptions"];
+
+    if (!Array.isArray(exceptions)) {
+      return storageMap;
+    }
+
+    return {
+      ...storageMap,
+      exceptions: exceptions.map((item: unknown): JSONValue => {
+        if (!item || typeof item !== "object" || Array.isArray(item)) {
+          return item as JSONValue;
+        }
+
+        const titleItem: JSONObject = { ...(item as JSONObject) };
+
+        for (const [key, value] of Object.entries(titleItem)) {
+          if (
+            typeof value === "string" &&
+            !EXCEPTION_TEMPLATE_LINK_FIELDS.includes(key)
+          ) {
+            titleItem[key] = MonitorTemplateUtil.toTitleLine(value);
+          }
+        }
+
+        return titleItem;
+      }),
+    };
   }
 
   /**
