@@ -2146,6 +2146,9 @@ export const NOT_INVESTIGATED_REASONS: Record<
     resolved_before_investigation: translationKey(
       "They were resolved during an AI rule's wait.",
     ),
+    covered_by_investigation: translationKey(
+      "They joined an investigation of the same monitor, criteria and series already under way, whose report was posted on them too.",
+    ),
     daily_budget_exhausted: translationKey(
       "The daily AI token limit was reached.",
     ),
@@ -2184,6 +2187,9 @@ export const NOT_INVESTIGATED_REASONS: Record<
     created_resolved: translationKey("They were created already resolved."),
     resolved_before_investigation: translationKey(
       "They were resolved during an AI rule's wait.",
+    ),
+    covered_by_investigation: translationKey(
+      "They joined an investigation of the same monitor, criteria and series already under way, whose report was posted on them too.",
     ),
     daily_budget_exhausted: translationKey(
       "The daily AI token limit was reached.",

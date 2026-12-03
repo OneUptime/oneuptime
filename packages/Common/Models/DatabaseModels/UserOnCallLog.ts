@@ -72,6 +72,25 @@ import Alert from "./Alert";
   icon: IconProp.Logs,
   tableDescription: "Log events for user notifications",
 })
+/*
+ * A person's On-Call Logs (User Settings > On-Call Logs), newest first: the
+ * page reads one person's pages in the project, and deleting a user deletes
+ * theirs (ON DELETE CASCADE). Without it the page read every page of the
+ * project, then sorted them (#12206).
+ */
+@Index(["userId", "createdAt"])
+/*
+ * Deleting a team or an on-call schedule clears it from these rows (ON
+ * DELETE SET NULL). Without an index the database reads the whole table to
+ * find them, inside the delete (#12206). Partial, so a row that names
+ * neither costs no entry.
+ */
+@Index(["userBelongsToTeamId"], {
+  where: '"userBelongsToTeamId" IS NOT NULL',
+})
+@Index(["onCallDutyScheduleId"], {
+  where: '"onCallDutyScheduleId" IS NOT NULL',
+})
 export default class UserOnCallLog extends BaseModel {
   @ColumnAccessControl({
     create: [],

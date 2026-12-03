@@ -32,6 +32,7 @@ import {
   test,
 } from "@jest/globals";
 import PrivateRecordPermission from "../../../../../Server/Types/Database/Permissions/PrivateRecordPermission";
+import readOwnedRecordsAsLists from "../../../TestingUtils/OwnedRecordsAsLists";
 
 /*
  * A write of an incident, an alert or an episode - or of a part of one - is
@@ -460,6 +461,7 @@ describe("a delete by a caller limited to owned records, every kind the Owned sc
     jest
       .spyOn(OwnedScopePermission as never, "getAllowedResourceIds")
       .mockResolvedValue([new ObjectID(OWNED_ID)] as never);
+    readOwnedRecordsAsLists();
   });
 
   afterEach(() => {
@@ -596,6 +598,7 @@ describe("a change by a caller limited to owned records, every kind the Owned sc
     jest
       .spyOn(OwnedScopePermission as never, "getAllowedResourceIds")
       .mockResolvedValue([new ObjectID(OWNED_ID)] as never);
+    readOwnedRecordsAsLists();
   });
 
   afterEach(() => {
@@ -715,6 +718,7 @@ describe("a read by a caller limited to owned records, every kind the Owned scop
     jest
       .spyOn(OwnedScopePermission as never, "getAllowedResourceIds")
       .mockResolvedValue([new ObjectID(OWNED_ID)] as never);
+    readOwnedRecordsAsLists();
   });
 
   afterEach(() => {

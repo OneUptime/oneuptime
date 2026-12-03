@@ -216,7 +216,7 @@ describe("an aggregation of a numeric attribute", () => {
     );
 
     expect(sqlOf(statement)).toBe(
-      "SELECT toStartOfInterval(time, INTERVAL {p0:Int32} SECOND) AS bucket, quantile(0.95)(toFloat64OrNull(attributes[{p1:String}])) AS cnt, toString(primaryEntityId) AS primaryEntityId FROM {p2:Identifier} WHERE projectId = {p3:String} AND time >= {p4:DateTime} AND time <= {p5:DateTime} AND retentionDate >= now() AND (empty(attributeKeys) OR hasAny(attributeKeys, {p6:Array(String)})) AND isFinite(toFloat64OrNull(attributes[{p7:String}])) GROUP BY bucket, primaryEntityId ORDER BY bucket ASC LIMIT 50000",
+      "SELECT toStartOfInterval(time, INTERVAL {p0:Int32} SECOND) AS bucket, quantile(0.95)(toFloat64OrNull(attributes[{p1:String}])) AS cnt, toString(primaryEntityId) AS dim_0_primaryEntityId FROM {p2:Identifier} WHERE projectId = {p3:String} AND time >= {p4:DateTime} AND time <= {p5:DateTime} AND retentionDate >= now() AND (empty(attributeKeys) OR hasAny(attributeKeys, {p6:Array(String)})) AND isFinite(toFloat64OrNull(attributes[{p7:String}])) GROUP BY bucket, dim_0_primaryEntityId ORDER BY bucket ASC LIMIT 50000",
     );
     expect(statement.query_params).toEqual({
       p0: 300,
@@ -270,10 +270,10 @@ describe("an aggregation of a numeric attribute", () => {
     );
 
     expect(sql).toMatch(
-      /^SELECT sum\(toFloat64OrNull\(attributes\[\{p0:String\}\]\)\) AS cnt, attributes\[\{p1:String\}\] AS \{p2:Identifier\}, toString\(severityText\) AS severityText FROM/,
+      /^SELECT sum\(toFloat64OrNull\(attributes\[\{p0:String\}\]\)\) AS cnt, attributes\[\{p1:String\}\] AS \{p2:Identifier\}, toString\(severityText\) AS dim_1_severityText FROM/,
     );
     expect(sql).toContain(
-      "GROUP BY attr_http_route, severityText ORDER BY cnt DESC LIMIT",
+      "GROUP BY dim_0_http_route, dim_1_severityText ORDER BY cnt DESC LIMIT",
     );
   });
 
@@ -574,9 +574,13 @@ describe("reading an aggregate of a number back", () => {
   test("a time series point carries the value, fractions and all", async () => {
     jest.spyOn(LogService, "executeQuery").mockResolvedValue(
       rows([
-        { bucket: "2026-11-19 09:00:00", cnt: 182.25, primaryEntityId: "a" },
-        { bucket: "2026-11-19 09:05:00", cnt: 0.5, primaryEntityId: "a" },
-        { bucket: "2026-11-19 09:05:00", cnt: -3, primaryEntityId: "b" },
+        {
+          bucket: "2026-11-19 09:00:00",
+          cnt: 182.25,
+          dim_0_primaryEntityId: "a",
+        },
+        { bucket: "2026-11-19 09:05:00", cnt: 0.5, dim_0_primaryEntityId: "a" },
+        { bucket: "2026-11-19 09:05:00", cnt: -3, dim_0_primaryEntityId: "b" },
       ]) as never,
     );
 
@@ -615,7 +619,7 @@ describe("reading an aggregate of a number back", () => {
         rows([{ val: "/checkout", cnt: 1250.75 }]) as never,
       )
       .mockResolvedValueOnce(
-        rows([{ cnt: 12.5, attr_http_route: "/checkout" }]) as never,
+        rows([{ cnt: 12.5, dim_0_http_route: "/checkout" }]) as never,
       );
 
     const top: Array<AnalyticsTopItem> =

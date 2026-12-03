@@ -224,6 +224,33 @@ function boundValues(value: unknown): Array<string> {
   });
 }
 
+/*
+ * The SQL a condition on the inventory's ids reads, its parameters as "?":
+ * the owned records' subquery (#12191).
+ */
+function ownedRecordsSql(value: unknown): string {
+  expect(value).toBeInstanceOf(FindOperator);
+
+  const operator: FindOperator<unknown> = value as FindOperator<unknown>;
+
+  expect(operator.type).toBe("raw");
+
+  return String(operator.getSql!("_id")).replace(/:(\.\.\.)?\w+/g, "?");
+}
+
+/*
+ * The records of the kind the member owns (its people's owner table) or
+ * their granting team owns (its teams'), in the project - in one subquery.
+ */
+function expectedOwnedRecordsSql(entry: InfrastructureCase): string {
+  const pair: OwnerTablePair = OwnerTableRegistry.get(entry.name)!;
+  const users: string = new pair.ownerUserService.modelType().tableName;
+  const teams: string = new pair.ownerTeamService.modelType().tableName;
+  const key: string = entry.fkColumn;
+
+  return `(_id IN (SELECT "${users}"."${key}" FROM "${users}" WHERE "${users}"."userId" = ? AND "${users}"."projectId" = ? AND "${users}"."deletedAt" IS NULL AND "${users}"."${key}" IS NOT NULL UNION ALL SELECT "${teams}"."${key}" FROM "${teams}" WHERE "${teams}"."teamId" IN (?) AND "${teams}"."projectId" = ? AND "${teams}"."deletedAt" IS NULL AND "${teams}"."${key}" IS NOT NULL))`;
+}
+
 async function inventoryQuery(
   entry: InfrastructureCase,
   props: DatabaseCommonInteractionProps = scopedProps(),
@@ -286,55 +313,37 @@ afterEach(() => {
 describe.each(INFRASTRUCTURE)(
   "$name inventory ownership",
   (entry: InfrastructureCase) => {
-    test("unowned inventory rows are excluded even without operational wildcard access", async () => {
+    test("inventory rows are kept to what the member or their team owns, read in the query's own statement", async () => {
       const result: Record<string, unknown> = await inventoryQuery(entry);
 
-      expect(boundValues(result["_id"])).toEqual([
-        ObjectID.getZeroObjectID().toString(),
-      ]);
+      expect(ownedRecordsSql(result["_id"])).toBe(
+        expectedOwnedRecordsSql(entry),
+      );
+      expect(new Set(boundValues(result["_id"]))).toEqual(
+        new Set([
+          USER_ID.toString(),
+          TEAM_ID.toString(),
+          PROJECT_ID.toString(),
+        ]),
+      );
       expect(new entry.modelType().isOperationalResource).not.toBe(true);
     });
 
-    test("user and team ownership are unioned and deduplicated", async () => {
+    test("no owner row is read to narrow the read: Postgres reads them in its own statement (#12191)", async () => {
       lookups(entry.name).user.mockResolvedValue([
         { [entry.fkColumn]: OWNED_ID },
-        { [entry.fkColumn]: OWNED_ID },
-        {},
       ]);
       lookups(entry.name).team.mockResolvedValue([
         { [entry.fkColumn]: TEAM_OWNED_ID },
-        { [entry.fkColumn]: OWNED_ID },
       ]);
 
-      const result: Record<string, unknown> = await inventoryQuery(entry);
+      await inventoryQuery(entry);
 
-      expect(new Set(boundValues(result["_id"]))).toEqual(
-        new Set([OWNED_ID.toString(), TEAM_OWNED_ID.toString()]),
-      );
-      expect(boundValues(result["_id"])).toHaveLength(2);
-      expect(lookups(entry.name).user).toHaveBeenCalledWith({
-        query: { userId: USER_ID, projectId: PROJECT_ID },
-        select: { [entry.fkColumn]: true },
-        props: { isRoot: true },
-        skip: 0,
-        limit: LIMIT_MAX,
-      });
-      const teamRequest: LookupRequest = lookups(entry.name).team.mock
-        .calls[0]![0];
-      expect(teamRequest.query["projectId"]).toEqual(PROJECT_ID);
-      expect(boundValues(teamRequest.query["teamId"])).toEqual([
-        TEAM_ID.toString(),
-      ]);
-      expect(teamRequest.props).toEqual({ isRoot: true });
-      expect(lookups(entry.name).user).toHaveBeenCalledTimes(1);
-      expect(lookups(entry.name).team).toHaveBeenCalledTimes(1);
+      expect(lookups(entry.name).user).not.toHaveBeenCalled();
+      expect(lookups(entry.name).team).not.toHaveBeenCalled();
     });
 
     test("a requested unowned ID is intersected with ownership instead of replaced", async () => {
-      lookups(entry.name).user.mockResolvedValue([
-        { [entry.fkColumn]: OWNED_ID },
-      ]);
-
       const result: Record<string, unknown> = await inventoryQuery(
         entry,
         scopedProps(),
@@ -345,10 +354,13 @@ describe.each(INFRASTRUCTURE)(
 
       expect(result["_id"]).toBeInstanceOf(FindOperator);
       expect((result["_id"] as FindOperator<unknown>).type).toBe("and");
-      expect(boundValues(result["_id"])).toEqual([
-        FOREIGN_ID.toString(),
-        OWNED_ID.toString(),
-      ]);
+
+      const clauses: Array<FindOperator<unknown>> = (
+        result["_id"] as FindOperator<unknown>
+      ).value as Array<FindOperator<unknown>>;
+
+      expect(boundValues(clauses[0])).toEqual([FOREIGN_ID.toString()]);
+      expect(ownedRecordsSql(clauses[1])).toBe(expectedOwnedRecordsSql(entry));
     });
 
     test("label-scoped inventory reads keep their existing label restriction", async () => {
@@ -403,9 +415,6 @@ describe.each(INFRASTRUCTURE)(
     });
 
     test("owning a resource does not bypass a blocked label", async () => {
-      lookups(entry.name).user.mockResolvedValue([
-        { [entry.fkColumn]: OWNED_ID },
-      ]);
       jest.spyOn(QueryUtil, "getManyToManyRelationMetadata").mockReturnValue({
         joinTableName: `${entry.name}Label`,
         ownerColumnName: entry.fkColumn,
@@ -429,7 +438,7 @@ describe.each(INFRASTRUCTURE)(
       >;
       expect(clauses[0]?.getSql?.("resourceId")).toContain("NOT IN (SELECT");
       expect(boundValues(clauses[0])).toEqual([LABEL_ID.toString()]);
-      expect(boundValues(clauses[1])).toEqual([OWNED_ID.toString()]);
+      expect(ownedRecordsSql(clauses[1])).toBe(expectedOwnedRecordsSql(entry));
     });
   },
 );
@@ -662,29 +671,29 @@ describe("infrastructure scope composition", () => {
     );
   });
 
-  test("registry owner lookups use root only internally and retain an explicit tenant predicate", async () => {
+  /*
+   * The owner rows are read inside the read itself (#12191): no lookup of
+   * them is made as root, the caller's props are never made root, and the
+   * subquery keeps an explicit predicate on the request's project.
+   */
+  test("registry owner rows are read inside the caller's read, with an explicit tenant predicate", async () => {
     const entry: InfrastructureCase = INFRASTRUCTURE[0]!;
     const registryEntry: OwnerTablePair = OwnerTableRegistry.get(entry.name)!;
-    lookups(entry.name).user.mockImplementation(
-      async (request: LookupRequest) => {
-        expect(request.query).toEqual({
-          userId: USER_ID,
-          projectId: PROJECT_ID,
-        });
-        expect(request.props).toEqual({ isRoot: true });
-        await ModelPermission.checkReadQueryPermission(
-          registryEntry.ownerUserService.modelType,
-          request.query as Query<BaseModel>,
-          null,
-          request.props,
-        );
-        return [{ [entry.fkColumn]: OWNED_ID }];
-      },
-    );
+    const users: string = new registryEntry.ownerUserService.modelType()
+      .tableName;
 
     const props: DatabaseCommonInteractionProps = scopedProps();
-    await inventoryQuery(entry, props);
+    const result: Record<string, unknown> = await inventoryQuery(entry, props);
+
     expect(props.isRoot).toBeUndefined();
-    expect(lookups(entry.name).user).toHaveBeenCalledTimes(1);
+    expect(lookups(entry.name).user).not.toHaveBeenCalled();
+    expect(lookups(entry.name).team).not.toHaveBeenCalled();
+    expect(ownedRecordsSql(result["_id"])).toContain(
+      `"${users}"."projectId" = ?`,
+    );
+    expect(boundValues(result["_id"])).toContain(PROJECT_ID.toString());
+    expect(boundValues(result["_id"])).not.toContain(
+      OTHER_PROJECT_ID.toString(),
+    );
   });
 });

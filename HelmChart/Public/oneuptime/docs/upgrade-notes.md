@@ -37,6 +37,18 @@ See [Installation & Upgrades](installation.md#upgrading) for the upgrade command
   - To run a service as before, with no requests and no limits, set its
     `resources` to `requests: {}`.
 
+- **Unreleased (after 18.3.0)** — `scale: small`, and the shipped
+  `profiles/small.yaml`, no longer run the telemetry writer tier. The upgrade
+  removes its Deployment and Service, the app and the worker restart without
+  `TELEMETRY_WRITER_URL`, and the worker writes telemetry to ClickHouse
+  itself, as a stock install does. That frees the 512 MiB the writer pod
+  requested. The tier keeps ClickHouse's inserts at a fixed count however far
+  the workers scale, and the profile's one worker does not autoscale, so it
+  bounded nothing. **If you autoscale the workers with `scale: small`**, or
+  want the tier for another reason, set `telemetryWriter.enabled: true`: it
+  runs at the size the profile gave it before. The `medium`, `large` and
+  `petabyte` profiles are unchanged.
+
 - **14.0.0 (2026-09-21)** — The app ships as two editions, and the image
   now decides which one runs. The **Community Edition** images
   (`image.type: community-edition`, the default) are Apache-2.0, include SAML

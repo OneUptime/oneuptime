@@ -87,8 +87,10 @@ export interface LlmUsageFetchResult {
    * How many of the provider's resources the read covered, for a provider
    * read resource by resource (Azure: the Azure OpenAI and Foundry
    * resources the credential can see). Undefined for a provider that
-   * reports one account. A read of 0 resources is a read that could not
-   * find anything to read - not a quiet account - and the connection says so.
+   * reports one account. A connector that finds no resource to read throws
+   * instead (a missing permission, not a quiet account), so a read never
+   * moves on past days it could not read; a result of 0 was stored only by
+   * releases before that (LlmConnectionPullRunner starts those reads over).
    */
   resources?: number | undefined;
   // "hour" for records stamped by the hour; by the day when absent.

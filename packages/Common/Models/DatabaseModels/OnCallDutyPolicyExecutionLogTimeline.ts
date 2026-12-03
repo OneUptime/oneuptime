@@ -75,6 +75,18 @@ import IncidentEpisode from "./IncidentEpisode";
   icon: IconProp.Call,
   tableDescription: "Timeline events for on-call policy execution log.",
 })
+/*
+ * Deleting a team or an on-call schedule clears it from these rows (ON
+ * DELETE SET NULL). Without an index the database reads the whole table to
+ * find them, inside the delete (#12206). Partial, so a row that names
+ * neither costs no entry.
+ */
+@Index(["userBelongsToTeamId"], {
+  where: '"userBelongsToTeamId" IS NOT NULL',
+})
+@Index(["onCallDutyScheduleId"], {
+  where: '"onCallDutyScheduleId" IS NOT NULL',
+})
 export default class OnCallDutyPolicyExecutionLogTimeline extends BaseModel {
   @ColumnAccessControl({
     create: [],

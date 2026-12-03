@@ -95,6 +95,23 @@ const CURSOR_PERMISSION_WORDS: { headline: string; advice: string } = {
 };
 
 /*
+ * Azure's own words for an app registration that signs in but may read no
+ * Azure OpenAI or Foundry resource: Azure refuses it where its role is
+ * missing altogether, and lists no resource where its role is on scopes
+ * that hold none (AzureOpenAIConnector) - both a read with nothing to read,
+ * mended by the same role in the right place. "A role or scope", as the
+ * general words have it, does not say which role, or where.
+ */
+const AZURE_PERMISSION_WORDS: { headline: string; advice: string } = {
+  headline: translationKey(
+    "Azure accepted the app registration, but it may not read the subscription's Azure OpenAI or Foundry resources.",
+  ),
+  advice: translationKey(
+    "Give the app registration the Monitoring Reader role on the subscription, or on the resource groups, that hold them. Then test again.",
+  ),
+};
+
+/*
  * A busy Cursor team's test counts its week of requests instead of reading
  * them all (CursorConnector), so it has requests and members and no cost,
  * tokens or people: said, so the missing figures are not taken for a team
@@ -153,26 +170,6 @@ export function getLlmConnectionTestWords(data: {
     };
   }
 
-  /*
-   * Azure lists the subscription's resources without complaint when the
-   * app registration has no role where they are: a test that read none
-   * found nothing to read, not a quiet account.
-   */
-  if (
-    data.result.status === "warn" &&
-    data.definition.provider === LlmConnectionProvider.AzureOpenAI &&
-    data.result.counts?.resources === 0
-  ) {
-    return {
-      headline: translationKey(
-        "It signs in, but it found no Azure OpenAI or Foundry resource in the subscription.",
-      ),
-      advice: translationKey(
-        "Give the app registration the Monitoring Reader role on the subscription, or on the resource groups, that hold them. Then test again.",
-      ),
-    };
-  }
-
   if (data.result.status === "warn") {
     return {
       headline: isTool
@@ -192,12 +189,18 @@ export function getLlmConnectionTestWords(data: {
     };
   }
 
+  const isPermission: boolean =
+    data.result.failureKind === LlmConnectionFailureKind.Permission;
+
   const words: { headline: string; advice: string } =
-    isCursor && data.result.failureKind === LlmConnectionFailureKind.Permission
+    isCursor && isPermission
       ? CURSOR_PERMISSION_WORDS
-      : FAILURE_WORDS[
-          data.result.failureKind || LlmConnectionFailureKind.Other
-        ] || FAILURE_WORDS[LlmConnectionFailureKind.Other];
+      : data.definition.provider === LlmConnectionProvider.AzureOpenAI &&
+          isPermission
+        ? AZURE_PERMISSION_WORDS
+        : FAILURE_WORDS[
+            data.result.failureKind || LlmConnectionFailureKind.Other
+          ] || FAILURE_WORDS[LlmConnectionFailureKind.Other];
 
   return {
     headline: words.headline,

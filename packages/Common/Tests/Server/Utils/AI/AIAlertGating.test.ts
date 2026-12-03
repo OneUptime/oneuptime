@@ -428,6 +428,12 @@ describe("AIAlertInvestigationRunner.shouldInvestigateAlert", () => {
       investigate: true,
       reason: "passed severity and dedupe gates",
       monitorId,
+      // Its signal, which a later alert of it may join (#12350).
+      signal: {
+        monitorId,
+        criteriaId: undefined,
+        seriesFingerprint: undefined,
+      },
     });
     expect(severityLookup).not.toHaveBeenCalled();
     expect(severityList).not.toHaveBeenCalled();

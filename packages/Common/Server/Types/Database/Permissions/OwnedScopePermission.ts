@@ -1,7 +1,11 @@
 import DatabaseRequestType from "../../BaseDatabase/DatabaseRequestType";
 import Query from "../Query";
-import QueryHelper from "../QueryHelper";
+import QueryHelper, {
+  OwnedRecordIdsSelect,
+  OwnerTablesOfKindColumns,
+} from "../QueryHelper";
 import QueryUtil from "../QueryUtil";
+import OwnedByFilter from "../OwnedByFilter";
 import Select from "../Select";
 import TablePermission from "./TablePermission";
 import QueryColumnsCompared from "./QueryColumnsCompared";
@@ -88,6 +92,36 @@ export interface TableOwnedThrough {
   key: string;
   operations: Array<DatabaseRequestType>;
 }
+
+// A join table linking a record to its parents, as the Owned scope reads it.
+export interface ParentLinks {
+  joinTableName: string;
+  ownerColumnName: string;
+  relationColumnName: string;
+}
+
+/*
+ * THE RECORDS THE OWNED SCOPE REACHES (OwnedScopePermission.getOwnedRecords),
+ * as the conditions that narrow a query to them: on a column naming them -
+ * a record's id, or the key naming its parent - and, with `orNull`, on the
+ * rows naming none; and on a record's id, the records linked to one of them
+ * through a join table. Written as SQL that reads the owner tables in the
+ * narrowed query's own statement (#12191).
+ */
+export interface OwnedRecords {
+  onColumn: (options: { orNull: boolean }) => FindWhereProperty<any>;
+  linkedThrough: (parentLinks: ParentLinks) => FindWhereProperty<any>;
+}
+
+// No record: what a caller reaches of a kind no one can own them by.
+const NO_OWNED_RECORDS: OwnedRecords = {
+  onColumn: (options: { orNull: boolean }): FindWhereProperty<any> => {
+    return QueryHelper.inOwnedRecords({ owned: null, orNull: options.orNull });
+  },
+  linkedThrough: (parentLinks: ParentLinks): FindWhereProperty<any> => {
+    return QueryHelper.linkedToOwnedRecords({ owned: null, ...parentLinks });
+  },
+};
 
 /*
  * Implements the `Owned` permission scope (see
@@ -683,22 +717,17 @@ export default class OwnedScopePermission {
     const ownedThrough: OwnedThroughMetadata | null =
       OwnedScopePermission.getOwnedThrough(modelType);
 
-    const allowedIds: Array<ObjectID> =
-      await OwnedScopePermission.getAllowedResourceIds(
-        modelType,
-        props,
-        teamIds,
-      );
-
-    if (!ownedThrough) {
-      return { columnName: null, condition: QueryHelper.any(allowedIds) };
-    }
+    const owned: OwnedRecords = await OwnedScopePermission.getOwnedRecords(
+      modelType,
+      props,
+      teamIds,
+    );
 
     return {
-      columnName: ownedThrough.fkColumn,
-      condition: ownedThrough.includeUnattributed
-        ? QueryHelper.inOrNull(allowedIds)
-        : QueryHelper.any(allowedIds),
+      columnName: ownedThrough ? ownedThrough.fkColumn : null,
+      condition: owned.onColumn({
+        orNull: Boolean(ownedThrough?.includeUnattributed),
+      }),
     };
   }
 
@@ -726,14 +755,15 @@ export default class OwnedScopePermission {
     condition: FindWhereProperty<any>;
   } | null> {
     // As addOwnedParentsToQuery: a parent owned through another has none here.
-    const ownedParentIds: Array<ObjectID> =
-      OwnedScopePermission.getOwnedThrough(data.parentModelType)
-        ? []
-        : await OwnedScopePermission.getAllowedResourceIds(
-            data.parentModelType,
-            data.props,
-            data.teamIds,
-          );
+    const ownedParents: OwnedRecords = OwnedScopePermission.getOwnedThrough(
+      data.parentModelType,
+    )
+      ? NO_OWNED_RECORDS
+      : await OwnedScopePermission.getOwnedRecords(
+          data.parentModelType,
+          data.props,
+          data.teamIds,
+        );
 
     if (
       data.relationColumn.type === TableColumnType.Entity &&
@@ -741,7 +771,7 @@ export default class OwnedScopePermission {
     ) {
       return {
         columnName: data.relationColumn.manyToOneRelationColumn,
-        condition: QueryHelper.any(ownedParentIds),
+        condition: ownedParents.onColumn({ orNull: false }),
       };
     }
 
@@ -758,8 +788,7 @@ export default class OwnedScopePermission {
 
     return {
       columnName: null,
-      condition: QueryHelper.anyOfEntitiesInManyToMany({
-        values: ownedParentIds,
+      condition: ownedParents.linkedThrough({
         joinTableName: parentLinks.joinTableName,
         ownerColumnName: parentLinks.ownerColumnName,
         relationColumnName: parentLinks.relationColumnName,
@@ -773,6 +802,14 @@ export default class OwnedScopePermission {
    * names: getOwnedThrough) - for a caller whose grants are limited to owned
    * records (isLimitedToOwnedRecords), `teamIds` being the teams of those
    * grants (getOwningTeamIds).
+   *
+   * On the record's id, or - for a model that takes its owners from a
+   * parent - on the key naming the parent, with the rows of no parent where
+   * they belong to the project (getOwnedRecordsCondition). AND-combined
+   * with the caller's own filter on that column: a get or an update of one
+   * record (`_id`), or the Dashboard's `incidentId: <this incident>` - which
+   * overwriting would resolve against another owned record, or widen to
+   * every owned parent. A caller who owns nothing reaches no record.
    */
   public static async addOwnedRecordsToQuery<TBaseModel extends BaseModel>(
     modelType: { new (): TBaseModel },
@@ -780,75 +817,22 @@ export default class OwnedScopePermission {
     props: DatabaseCommonInteractionProps,
     teamIds: ReadonlyArray<ObjectID>,
   ): Promise<Query<TBaseModel>> {
-    const ownedThrough: OwnedThroughMetadata | null =
-      OwnedScopePermission.getOwnedThrough(modelType);
+    const owned: {
+      columnName: string | null;
+      condition: FindWhereProperty<any>;
+    } = await OwnedScopePermission.getOwnedRecordsCondition(
+      modelType,
+      props,
+      teamIds,
+    );
+    const columnName: string = owned.columnName || "_id";
 
-    // Resolve allowed resource IDs.
-    const allowedIds: Array<ObjectID> =
-      await OwnedScopePermission.getAllowedResourceIds(
-        modelType,
-        props,
-        teamIds,
-      );
-
-    if (ownedThrough && ownedThrough.includeUnattributed) {
-      /*
-       * Nested resource whose rows may name no owning resource: those
-       * belong to the project and stay, beside the rows of the parents the
-       * user owns - AND-combined with any caller-supplied FK filter.
-       */
-      const fkColumn: string = ownedThrough.fkColumn;
-
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    (query as any)[columnName] = combineWithPrivacyClause(
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      (query as any)[fkColumn] = combineWithPrivacyClause(
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        (query as any)[fkColumn],
-        QueryHelper.inOrNull(allowedIds),
-      );
-    } else if (ownedThrough) {
-      /*
-       * Nested resource: ownership inherits via the parent FK. The allowedIds
-       * we computed are the parent's IDs, so filter on the FK column.
-       */
-      const fkColumn: string = ownedThrough.fkColumn;
-      if (allowedIds.length === 0) {
-        // No accessible parents -> match nothing.
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        (query as any)._id = QueryHelper.equalTo(
-          ObjectID.getZeroObjectID().toString(),
-        );
-      } else {
-        /*
-         * AND-combine with any caller-supplied FK filter (e.g. the
-         * dashboard's `incidentId: <this incident>`) — overwriting it would
-         * widen the query to every owned parent.
-         */
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        (query as any)[fkColumn] = combineWithPrivacyClause(
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          (query as any)[fkColumn],
-          QueryHelper.any(allowedIds),
-        );
-      }
-    } else if (allowedIds.length === 0) {
-      // Top-level operational resource: no accessible IDs -> match nothing.
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      (query as any)._id = QueryHelper.equalTo(
-        ObjectID.getZeroObjectID().toString(),
-      );
-    } else {
-      /*
-       * Top-level operational resource: filter on _id, AND-combined with any
-       * caller-supplied _id (get/update of a specific record) — overwriting
-       * it would resolve the request against a different owned record.
-       */
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      (query as any)._id = combineWithPrivacyClause(
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        (query as any)._id,
-        QueryHelper.any(allowedIds),
-      );
-    }
+      (query as any)[columnName],
+      owned.condition,
+    );
 
     return query;
   }
@@ -886,17 +870,7 @@ export default class OwnedScopePermission {
      * (Tests/Models/DatabaseModels/ParentOwnedScopeCoverage); one that were
      * would reach none of its rows rather than every one of them.
      */
-    const ownedParentIds: Array<ObjectID> =
-      OwnedScopePermission.getOwnedThrough(data.parentModelType)
-        ? []
-        : await OwnedScopePermission.getAllowedResourceIds(
-            data.parentModelType,
-            data.props,
-            data.teamIds,
-          );
-
-    if (ownedParentIds.length === 0) {
-      // No owned parent: no record of theirs is reached.
+    if (OwnedScopePermission.getOwnedThrough(data.parentModelType)) {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       (data.query as any)._id = QueryHelper.equalTo(
         ObjectID.getZeroObjectID().toString(),
@@ -904,6 +878,17 @@ export default class OwnedScopePermission {
 
       return data.query;
     }
+
+    /*
+     * The parents the caller or one of `teamIds` owns, read in the query's
+     * own statement: a caller who owns none reaches no record of theirs.
+     */
+    const ownedParents: OwnedRecords =
+      await OwnedScopePermission.getOwnedRecords(
+        data.parentModelType,
+        data.props,
+        data.teamIds,
+      );
 
     if (
       data.relationColumn.type === TableColumnType.Entity &&
@@ -915,7 +900,7 @@ export default class OwnedScopePermission {
       (data.query as any)[parentKey] = combineWithPrivacyClause(
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         (data.query as any)[parentKey],
-        QueryHelper.any(ownedParentIds),
+        ownedParents.onColumn({ orNull: false }),
       );
 
       return data.query;
@@ -952,8 +937,7 @@ export default class OwnedScopePermission {
     (data.query as any)._id = combineWithPrivacyClause(
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       (data.query as any)._id,
-      QueryHelper.anyOfEntitiesInManyToMany({
-        values: ownedParentIds,
+      ownedParents.linkedThrough({
         joinTableName: parentLinks.joinTableName,
         ownerColumnName: parentLinks.ownerColumnName,
         relationColumnName: parentLinks.relationColumnName,
@@ -1716,6 +1700,80 @@ export default class OwnedScopePermission {
      */
     // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
     return require("./OwnerTableRegistry").default;
+  }
+
+  /*
+   * THE RECORDS THE CALLER OR ONE OF `teamIds` OWNS, as the conditions that
+   * narrow a query to them (OwnedRecords): of the model itself, or - for a
+   * model that takes its owners from a parent (getOwnedThrough) - of that
+   * parent, of every kind a polymorphic key may name. In the request's
+   * project, with the project's own id where the model's rows may name it
+   * (includeProjectScope). The records getAllowedResourceIds lists, read by
+   * Postgres in the narrowed query's own statement, through the owner
+   * tables' indexes (QueryHelper.getOwnedRecordIdsSelect): they used to be
+   * read first, by two reads of every kind for every query narrowed, and
+   * sent back as lists of up to 10,000 ids each, the rest of what the
+   * caller owns left out (#12191). `teamIds` are the teams of the Owned
+   * grants being weighed (getOwningTeamIds), never every team the caller is
+   * on; the caller's own rows count only for a person (findOwnerRows).
+   */
+  private static async getOwnedRecords(
+    modelType: { new (): BaseModel },
+    props: DatabaseCommonInteractionProps,
+    teamIds: ReadonlyArray<ObjectID>,
+  ): Promise<OwnedRecords> {
+    const ownedThrough: OwnedThroughMetadata | null =
+      OwnedScopePermission.getOwnedThrough(modelType);
+
+    // The kinds whose owner tables say who owns them (getAllowedResourceIds).
+    const kinds: Array<OwnerTablesOfKindColumns> = [];
+
+    for (const kind of ownedThrough ? ownedThrough.parentModels : [modelType]) {
+      const tables: OwnerTablesOfKindColumns | null =
+        OwnedByFilter.getOwnerTables(kind as { new (): BaseModel });
+
+      if (tables) {
+        kinds.push(tables);
+      }
+    }
+
+    const owned: OwnedRecordIdsSelect | null =
+      QueryHelper.getOwnedRecordIdsSelect({
+        kinds: kinds,
+        userId: props.userId,
+        teamIds: teamIds,
+        projectId: props.tenantId,
+      });
+
+    /*
+     * Rows whose polymorphic key names no record of theirs carry the
+     * project's id in it (the unattributed "Unknown" telemetry bucket): they
+     * belong to the project, and stay where the model says so.
+     */
+    const alsoIds: Array<ObjectID> =
+      ownedThrough?.includeProjectScope && props.tenantId
+        ? [props.tenantId]
+        : [];
+
+    return {
+      onColumn: (options: { orNull: boolean }): FindWhereProperty<any> => {
+        return QueryHelper.inOwnedRecords({
+          owned: owned,
+          alsoIds: alsoIds,
+          orNull: options.orNull,
+        });
+      },
+      /*
+       * A parent read through a join table takes no owners from another
+       * record (getOwnedParentsCondition), so no project id is among its own.
+       */
+      linkedThrough: (parentLinks: ParentLinks): FindWhereProperty<any> => {
+        return QueryHelper.linkedToOwnedRecords({
+          owned: owned,
+          ...parentLinks,
+        });
+      },
+    };
   }
 
   /*

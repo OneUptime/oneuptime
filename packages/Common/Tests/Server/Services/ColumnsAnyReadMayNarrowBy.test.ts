@@ -37,6 +37,7 @@ import Permission, {
 } from "../../../Types/Permission";
 import UserType from "../../../Types/UserType";
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
+import readOwnedRecordsAsLists from "../TestingUtils/OwnedRecordsAsLists";
 
 // Every refusal below is deliberate; @CaptureSpan logs each one's stack.
 jest.mock("../../../Server/Utils/Logger");
@@ -270,6 +271,7 @@ beforeEach(() => {
       "getAllowedResourceIds",
     )
     .mockResolvedValue([new ObjectID("44444444-4444-4444-8444-444444444444")]);
+  readOwnedRecordsAsLists();
 });
 
 afterEach(() => {

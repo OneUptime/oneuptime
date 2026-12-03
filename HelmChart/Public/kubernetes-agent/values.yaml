@@ -532,6 +532,13 @@ logs:
   # "gke-autopilot" / "eks-fargate" / "openshift-restricted" -> api. Override
   # explicitly if you know what you want: "daemonset" | "api" | "disabled".
   mode: ""
+  # How often the node collector looks for new lines in the pod log files (and
+  # the audit log, with auditLogs.enabled), in daemonset log mode. Each look
+  # opens and fingerprints every file it reads: the collector's own default,
+  # 200ms, opened each of a node's 250-400 pod log files five times a second.
+  # Lines wait up to 10s in the batch before they are sent anyway, so once a
+  # second costs no delay worth having. "" keeps 1s.
+  pollInterval: 1s
   # Hybrid mode for clusters with Windows node pools. The DaemonSet collector
   # only runs on Linux nodes (its images are linux-only), so in daemonset log
   # mode pods on Windows nodes get no log collection. Enabling this runs the

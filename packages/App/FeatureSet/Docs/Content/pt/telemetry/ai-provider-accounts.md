@@ -49,7 +49,7 @@ Em **Testar**, clique em **Testar conexão**. O OneUptime lê o uso dos últimos
 Clique em **Conectar**. A primeira leitura começa em até um minuto e traz os últimos 30 dias.
 :::
 
-As contas conectadas aparecem abaixo dos blocos, com **Status** e **Última leitura**. **Ler agora** lê na hora, **Testar** confere de novo as configurações guardadas, **Desativar** para de ler e mantém o que foi lido, e **Editar** muda as configurações: um segredo deixado em branco mantém o guardado. **Ver erro** mostra por que uma leitura falhou, sem nenhum segredo. O status de uma conta que funciona cita o último dia com uso ou, quando suas leituras não encontraram nenhum, o primeiro dia lido; uma conexão do Azure que não encontra nenhum recurso avisa.
+As contas conectadas aparecem abaixo dos blocos, com **Status** e **Última leitura**. **Ler agora** lê na hora, **Testar** confere de novo as configurações guardadas, **Desativar** para de ler e mantém o que foi lido, e **Editar** muda as configurações: um segredo deixado em branco mantém o guardado. **Ver erro** mostra por que uma leitura falhou, sem nenhum segredo. O status de uma conta que funciona cita o último dia com uso ou, quando suas leituras não encontraram nenhum, o primeiro dia lido. Uma conexão do Azure cujo aplicativo não consegue ler nenhum recurso do Azure OpenAI ou do Foundry mostra **Não funciona** e diz qual função dar. Mudar as configurações ou as credenciais de uma conta recomeça as leituras dela, 30 dias para trás.
 
 ## O que cada provedor oferece
 
@@ -162,6 +162,8 @@ No plano Enterprise, o Cursor também pode enviar o uso à medida que acontece, 
 
 Abra **Uso** e escolha **Contas de provedor**. Ali aparecem o custo, os tokens e as requisições que suas contas informaram para o período, ordenados por **Modelo**, **Pessoa**, **Provedor**, **Projeto ou recurso**, **Chave de API** ou **Conexão**. O período começa à meia-noite UTC do primeiro dia, porque os provedores informam dias inteiros.
 
+Uma conta cuja última leitura falhou é citada acima dos números, porque o que ela usou desde então pode estar faltando neles. **Abrir Conectar** mostra por quê, e o que fazer.
+
 **Contas de provedor** e **Suas chamadas de IA** nunca são somados. Uma chamada que sua aplicação faz com uma chave de uma conta conectada está nos dois, então somá-los a contaria duas vezes.
 
 ## Orçamentos e alertas
@@ -183,6 +185,7 @@ Cada ponto tem o horário de início do seu dia UTC. Ele traz `oneuptime.llm.con
 | Leitura | Quando |
 | --- | --- |
 | A primeira | Em até um minuto após conectar, 30 dias para trás |
+| Depois de mudar as configurações ou credenciais | Em até um minuto, 30 dias para trás |
 | As seguintes | A cada 15 minutos |
 | Depois que uma chave ou permissão é recusada | 60 minutos depois |
 | Depois de qualquer outra falha | 15 minutos depois |
@@ -205,6 +208,10 @@ Confira se você copiou tudo, se ela não foi revogada e se é do tipo que este 
 
 :::details A credencial funciona, mas não pode ler o que a conexão precisa
 Dê a ela a função que esta página cita para o provedor: Monitoring Reader na assinatura do Azure, as duas ações do CloudWatch na AWS, Monitoring Viewer no projeto do Google Cloud.
+:::
+
+:::details O Azure aceitou o registro de aplicativo, mas ele não pode ler os recursos do Azure OpenAI ou do Foundry da assinatura
+O aplicativo não vê nenhum recurso do Azure OpenAI ou do Foundry na assinatura: a função dele foi dada em outro lugar, ou **ID da assinatura** indica outra assinatura. Dê a ele a função Monitoring Reader na assinatura, ou nos grupos de recursos que os contêm, e clique em **Ler agora**: a leitura traz os dias que faltaram.
 :::
 
 :::details O Cursor aceitou a chave, mas ela não pode ler o uso da equipe
