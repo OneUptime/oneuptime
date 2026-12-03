@@ -24,6 +24,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import type { SpyInstance } from "jest-mock";
 
 /*
  * WHAT A PROBE BEHIND ON ITS NETWORK DEVICES NEEDS TO KEEP UP (#11880), read
@@ -97,9 +98,9 @@ const FIVE_COPIES: Array<ProbeReplicaDiagnostics> = [1, 2, 3, 4, 5].map(
   },
 );
 
-let demand: jest.SpiedFunction<typeof NetworkDeviceService.getDevicePollDemand>;
-let rate: jest.SpiedFunction<typeof ProbeDevicePollRate.getPollsPerMinute>;
-let replicas: jest.SpiedFunction<
+let demand: SpyInstance<typeof NetworkDeviceService.getDevicePollDemand>;
+let rate: SpyInstance<typeof ProbeDevicePollRate.getPollsPerMinute>;
+let replicas: SpyInstance<
   typeof ProbeReplicaDiagnosticsStore.getProbeReplicaDiagnostics
 >;
 

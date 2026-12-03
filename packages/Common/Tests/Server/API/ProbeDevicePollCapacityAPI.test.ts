@@ -33,6 +33,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import type { Mock, SpyInstance } from "jest-mock";
 
 /*
  * GET /probe/:id/device-poll-capacity: WHAT A PROBE BEHIND ON ITS NETWORK
@@ -96,10 +97,10 @@ function behindProbe(projectId: ObjectID | null = PROJECT_ID): Probe {
 }
 
 let response: ExpressResponse;
-let next: jest.Mock;
-let findOneById: jest.Mock;
-let read: jest.SpiedFunction<typeof ProbeDevicePollCapacityReader.read>;
-let canReadTable: jest.SpiedFunction<typeof CommonAPI.assertCanReadTable>;
+let next: Mock;
+let findOneById: Mock;
+let read: SpyInstance<typeof ProbeDevicePollCapacityReader.read>;
+let canReadTable: SpyInstance<typeof CommonAPI.assertCanReadTable>;
 
 async function ask(
   id: string = PROBE_ID.toString(),
@@ -113,7 +114,7 @@ async function ask(
     );
 
   const call: Array<unknown> | undefined = (
-    Response.sendJsonObjectResponse as jest.Mock
+    Response.sendJsonObjectResponse as unknown as Mock
   ).mock.calls[0] as Array<unknown> | undefined;
 
   return call?.[2] as JSONObject | undefined;
@@ -123,7 +124,7 @@ beforeEach(() => {
   new ProbeAPI();
   response = {} as ExpressResponse;
   next = jest.fn();
-  (Response.sendJsonObjectResponse as jest.Mock).mockClear();
+  (Response.sendJsonObjectResponse as unknown as Mock).mockClear();
 
   jest
     .spyOn(CommonAPI, "getDatabaseCommonInteractionProps")
@@ -137,7 +138,7 @@ beforeEach(() => {
       return undefined;
     });
 
-  findOneById = ProbeService.findOneById as unknown as jest.Mock;
+  findOneById = ProbeService.findOneById as unknown as Mock;
   findOneById.mockReset();
   findOneById.mockResolvedValue(behindProbe() as never);
 
