@@ -217,7 +217,8 @@ function readDashboardTailwindConfig() {
     { filename: dashboardIndex },
   );
   const entry = page.indexOf(DASHBOARD_ENTRY_SCRIPT);
-  const start = page.indexOf("<script>", entry);
+  // The next script, whatever it carries: the config's has an id.
+  const start = page.indexOf("<script", entry + DASHBOARD_ENTRY_SCRIPT.length);
   const end = page.indexOf("</script>", start);
 
   if (
