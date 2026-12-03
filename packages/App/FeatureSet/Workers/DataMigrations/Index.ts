@@ -242,6 +242,7 @@ import ClearServiceOnProviderLlmCostBudgets from "./ClearServiceOnProviderLlmCos
 import SwitchNextOnCallTo24HourShiftReminder from "./SwitchNextOnCallTo24HourShiftReminder";
 import UnpinDayPartitionsFromLongestRetention from "./UnpinDayPartitionsFromLongestRetention";
 import UnpinMonthPartitionsFromLongestRetention from "./UnpinMonthPartitionsFromLongestRetention";
+import DropReplacedHistogramProjections from "./DropReplacedHistogramProjections";
 
 // This is the order in which the migrations will be run. Add new migrations to the end of the array.
 
@@ -1908,6 +1909,16 @@ const DataMigrations: Array<DataMigrationBase> = [
    * before the two slots kept last.
    */
   new UnpinMonthPartitionsFromLongestRetention(),
+  /*
+   * Drops the log and span minute histogram projections that the _v2 ones
+   * replaced (#12223): boot added the _v2 ones beside them, so an install
+   * created before 4e6e3e60e6a built both on every insert and merge of its
+   * two largest tables. Only where the old one is there and its replacement
+   * too; returns without waiting for the mutation that takes its files out
+   * of each part (hard links, no data rewritten). ClickHouse only,
+   * cluster-aware, idempotent; before the two slots kept last.
+   */
+  new DropReplacedHistogramProjections(),
   /*
    * Names the account whose sign-in read each incident call transcript an
    * earlier release read from Zoom, Google Meet or Microsoft Teams
