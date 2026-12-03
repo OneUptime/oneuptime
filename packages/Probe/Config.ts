@@ -44,7 +44,10 @@ import {
 import ProbeInterfaceAddressesUtil, {
   ProbeHostAddressesSetting,
 } from "Common/Types/Probe/ProbeInterfaceAddresses";
-import { isInvertedMonitorBatching } from "Common/Types/Probe/ProbeReplicaDiagnostics";
+import {
+  isInvertedMonitorBatching,
+  readProbeConfigEnvPrefix,
+} from "Common/Types/Probe/ProbeReplicaDiagnostics";
 
 if (!process.env["PROBE_INGEST_URL"] && !process.env["ONEUPTIME_URL"]) {
   logger.error(ProbeStartupMessages.noServerAddress);
@@ -75,6 +78,17 @@ export const PROBE_NAME: string | null = process.env["PROBE_NAME"] || null;
 
 export const PROBE_DESCRIPTION: string | null =
   process.env["PROBE_DESCRIPTION"] || null;
+
+/*
+ * Whose settings in config.env this probe is set by, when Docker Compose
+ * runs it: GLOBAL_PROBE_1 for probe-1, GLOBAL_PROBE_2 for probe-2
+ * (docker-compose.base.yml). It says so on /alive, so OneUptime Health's
+ * fix names this probe's own setting when it is behind (#11880). Anything
+ * but that shape is not reported.
+ */
+export const PROBE_CONFIG_ENV_PREFIX: string | null = readProbeConfigEnvPrefix(
+  process.env["PROBE_CONFIG_ENV_PREFIX"],
+);
 
 export const PROBE_ID: ObjectID | null = process.env["PROBE_ID"]
   ? new ObjectID(process.env["PROBE_ID"])

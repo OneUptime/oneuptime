@@ -469,8 +469,14 @@ services:
       ONEUPTIME_URL: ${GLOBAL_PROBE_1_ONEUPTIME_URL:-http://ingress:7849}
       PROBE_NAME: ${GLOBAL_PROBE_1_NAME:-Probe-1}
       PROBE_DESCRIPTION: ${GLOBAL_PROBE_1_DESCRIPTION:-Global probe to monitor oneuptime resources}
+      # Whose settings this probe is set by: OneUptime Health names its own
+      # (GLOBAL_PROBE_1_...) when it is behind.
+      PROBE_CONFIG_ENV_PREFIX: GLOBAL_PROBE_1
       PROBE_MONITORING_WORKERS: ${GLOBAL_PROBE_1_MONITORING_WORKERS:-5}
       PROBE_MONITOR_FETCH_LIMIT: ${GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT:-10}
+      # Empty: the probe's default, 25. OneUptime Health says what to set it
+      # to when the probe is behind on its network devices.
+      PROBE_NETWORK_DEVICE_POLL_CONCURRENCY: ${GLOBAL_PROBE_1_NETWORK_DEVICE_POLL_CONCURRENCY:-}
       PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS: ${GLOBAL_PROBE_1_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS:-60000}
       # Empty: the probe fits both to its container's memory limit, if any.
       PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY: ${GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY:-}
