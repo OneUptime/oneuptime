@@ -292,6 +292,26 @@ describe("the statement that reads the cloud's changes", () => {
     expect(statement.query_params["p6"]).toEqual(getPostureChangeOperations());
   });
 
+  test("leaves out a DynamoDB UpdateTable that says it changed nothing a read reads: auto scaling's throughput (#12597)", () => {
+    const statement: Statement = buildPostureChangeStatement({
+      projectId: PROJECT_ID,
+      since: new Date("2026-10-27T11:00:00.000Z"),
+    });
+    const sql: string = statement.query.replace(/\s+/g, " ");
+
+    expect(statement.query_params["p7"]).toBe(
+      "oneuptime.cloud.changes_posture",
+    );
+    expect(statement.query_params["p8"]).toBe("false");
+    // A change that says nothing - every other operation's, an older one's - is still read.
+    expect(sql).toContain(
+      "IN {p6:Array(String)} AND attributes[{p7:String}] != {p8:String} AND retentionDate >= now()",
+    );
+    // Before the limit, so the noise never takes a run's place.
+    expect(sql.indexOf("{p8:String}")).toBeLessThan(sql.indexOf("LIMIT"));
+    expect(sql).not.toContain("'false'");
+  });
+
   test("reads the runner's posture changes and every one a Data security rule reads", () => {
     const operations: Array<string> = getPostureChangeOperations();
 
