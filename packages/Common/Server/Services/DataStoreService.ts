@@ -307,11 +307,12 @@ export class Service extends ProjectReferencesService<Model> {
       );
     }
 
-    // A Dataverse environment's tables named to watch (#12552): logical names, each once.
+    // A Dataverse environment's tables named to watch (#12552): logical names, each once, or none.
     if (createBy.data.watchedTables !== undefined) {
-      createBy.data.watchedTables =
-        normalizeWatchedDataverseTables(createBy.data.watchedTables) ??
-        undefined;
+      createBy.data.setColumnValue(
+        "watchedTables",
+        normalizeWatchedDataverseTables(createBy.data.watchedTables),
+      );
     }
 
     if (createBy.props.isRoot) {

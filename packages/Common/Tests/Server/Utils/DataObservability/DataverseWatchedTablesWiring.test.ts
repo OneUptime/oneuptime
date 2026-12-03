@@ -27,6 +27,8 @@ import {
 import TableHealthIngest, {
   TableHealthIngestResult,
 } from "../../../../Server/Utils/DataObservability/TableHealthIngest";
+import CreateBy from "../../../../Server/Types/Database/CreateBy";
+import { OnCreate } from "../../../../Server/Types/Database/Hooks";
 import logger from "../../../../Server/Utils/Logger";
 import MonitorMetricUtil from "../../../../Server/Utils/Monitor/MonitorMetricUtil";
 import { DataStoreKind } from "../../../../Types/DataSecurity/DataStoreKind";
@@ -51,7 +53,8 @@ import ObjectID from "../../../../Types/ObjectID";
  *    says nothing of them (another engine, an older probe) forgets nothing;
  *  - a probe's collection: the work item carries the tables named on the
  *    store, read strictly on the probe's side; the report brings the
- *    unwatched tables back, read strictly and bounded on the server's.
+ *    unwatched tables back, read strictly and bounded on the server's;
+ *  - a store made with tables named: held to logical names, each once.
  */
 
 const NOW: Date = new Date("2026-12-03T12:00:00.000Z");
@@ -435,5 +438,75 @@ describe("a probe's collection of a Dataverse environment", () => {
     expect(
       readTableHealthSnapshot({ ...report, unwatchedTables: "all" }, NOW)!,
     ).not.toHaveProperty("unwatchedTables");
+  });
+});
+
+describe("a store made with tables named to watch", () => {
+  type CreateHook = (
+    createBy: CreateBy<DataStore>,
+  ) => Promise<OnCreate<DataStore>>;
+
+  function onBeforeCreate(): CreateHook {
+    const service: { onBeforeCreate: CreateHook } =
+      DataStoreService as unknown as { onBeforeCreate: CreateHook };
+
+    return service.onBeforeCreate.bind(DataStoreService);
+  }
+
+  function dataverseStore(watchedTables?: unknown): DataStore {
+    const store: DataStore = new DataStore();
+
+    store.projectId = PROJECT_ID;
+    store.kind = DataStoreKind.Dataverse;
+    store.name = "contoso";
+
+    if (watchedTables !== undefined) {
+      store.watchedTables = watchedTables as Array<string>;
+    }
+
+    return store;
+  }
+
+  test("keeps each table once, by its logical name", async () => {
+    const created: OnCreate<DataStore> = await onBeforeCreate()({
+      data: dataverseStore([
+        "MSDYN_WorkOrder",
+        " msdyn_workorder ",
+        "msdyn_customerasset",
+      ]),
+      props: { isRoot: true },
+    });
+
+    expect(created.createBy.data.watchedTables).toEqual([
+      "msdyn_workorder",
+      "msdyn_customerasset",
+    ]);
+  });
+
+  test("keeps none when only blank lines are written", async () => {
+    const created: OnCreate<DataStore> = await onBeforeCreate()({
+      data: dataverseStore("  \n , "),
+      props: { isRoot: true },
+    });
+
+    expect(created.createBy.data.watchedTables).toBeNull();
+  });
+
+  test("refuses a display name, saying which one", async () => {
+    await expect(
+      onBeforeCreate()({
+        data: dataverseStore(["msdyn_workorder", "Work Order"]),
+        props: { isRoot: true },
+      }),
+    ).rejects.toThrow(`"Work Order" is not a table's logical name.`);
+  });
+
+  test("leaves a store that names none as it was", async () => {
+    const created: OnCreate<DataStore> = await onBeforeCreate()({
+      data: dataverseStore(),
+      props: { isRoot: true },
+    });
+
+    expect(created.createBy.data.watchedTables).toBeUndefined();
   });
 });
