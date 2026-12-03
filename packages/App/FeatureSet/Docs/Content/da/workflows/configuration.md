@@ -242,7 +242,7 @@ I OneUptime Cloud kræver arbejdsgange Growth-planen eller højere, og hver plan
 | Scale      | 2.000                      |
 | Enterprise | Ingen praktisk grænse      |
 
-Vinduet glider: hver kørsel, projektet registrerer, manuelt eller fra en trigger, tæller med i 30 dage. På Growth- og Scale-planerne viser siden **Arbejdsgange** et kort, **Arbejdsgangskørsler**, med hvor mange projektet har brugt. Når grænsen er nået, registreres nye kørsler med status **Udførelse overskred aktuel plan** og udføres ikke, og det samme sker, mens abonnementet er ubetalt. Selvhostede installationer uden fakturering har ingen grænse. På en plan, der ikke kører arbejdsgange, siger **Bygger** og siden **Arbejdsgange** det, med et link til at opgradere.
+Vinduet glider: hver kørsel, projektet registrerer, manuelt eller fra en trigger, tæller med i 30 dage. På Growth- og Scale-planerne viser siden **Arbejdsgange** et kort, **Arbejdsgangskørsler**, med hvor mange projektet har brugt. Når grænsen er nået, registreres nye kørsler med status **Udførelse overskred aktuel plan** og udføres ikke, og det samme sker, mens abonnementet er ubetalt. En planlagt arbejdsgang beholder sin tidsplan: hver kørsel, der forfalder, registreres på samme måde, og den kører igen, når projektet er under sin grænse igen, eller abonnementet er betalt. Selvhostede installationer uden fakturering har ingen grænse. På en plan, der ikke kører arbejdsgange, siger **Bygger** og siden **Arbejdsgange** det, med et link til at opgradere.
 
 ## Hvor længe en kørsel må tage
 
