@@ -519,7 +519,12 @@ export default class FreeSwitchCallProvider implements ICallProvider {
   ): Promise<void> {
     await this.ensureGatewayConfigured();
 
-    const gatewayName: string = this.config.gatewayName || "cw2pbx";
+    const gatewayName: string | undefined = this.config.gatewayName;
+    if (!gatewayName) {
+      throw new BadDataException(
+        "FreeSwitch gateway name is not configured. Set it in Admin Dashboard > Call Settings.",
+      );
+    }
     const callerId: string = this.toE164(
       this.config.defaultCallerId?.toString() || from,
     );
