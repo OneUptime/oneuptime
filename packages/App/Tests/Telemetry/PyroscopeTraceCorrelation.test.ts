@@ -1,25 +1,8 @@
 /*
- * The Queue infrastructure module pulls in BullMQ (ESM-only msgpackr)
- * at import time via the services' queue imports; nothing queue-related
- * is under test here, so the module is replaced — same idiom as
- * TelemetryQueueService.test.ts in this directory.
+ * The converter is PyroscopeProfiles', which a translation thread loads
+ * (#12286): it imports no queue, so nothing here needs replacing.
  */
-jest.mock("Common/Server/Infrastructure/Queue", () => {
-  return {
-    __esModule: true,
-    default: {
-      addJob: jest.fn(),
-    },
-    QueueName: {
-      Workflow: "Workflow",
-      Worker: "Worker",
-      Telemetry: "Telemetry",
-      Runbook: "Runbook",
-    },
-  };
-});
-
-import PyroscopeIngestService from "../../FeatureSet/Telemetry/Services/PyroscopeIngestService";
+import PyroscopeProfiles from "../../FeatureSet/Telemetry/Utils/Compatible/PyroscopeProfiles";
 import {
   SPAN_ID_KEYS,
   TRACE_ID_KEYS,
@@ -31,7 +14,7 @@ import {
 import Dictionary from "Common/Types/Dictionary";
 import { JSONArray, JSONObject } from "Common/Types/JSON";
 import { INHERITED_PROPERTY_NAMES } from "Common/Tests/Helpers/InheritedNames";
-import { describe, expect, jest, test } from "@jest/globals";
+import { describe, expect, test } from "@jest/globals";
 
 /*
  * Pyroscope SDKs carry trace context as pprof SAMPLE LABELS (pprof has no
@@ -101,12 +84,11 @@ type ConvertPprofToOTLP = (data: {
   untilUnixNano: bigint | null;
 }) => JSONObject;
 
-/* Same private-static cast idiom as OtelIdDecoding.test.ts. */
-const convertPprofToOTLP: ConvertPprofToOTLP = (
-  PyroscopeIngestService as unknown as {
-    convertPprofToOTLP: ConvertPprofToOTLP;
-  }
-).convertPprofToOTLP.bind(PyroscopeIngestService);
+// Handed plain pprof JSON, as protobufjs's toObject makes it.
+const convertPprofToOTLP: ConvertPprofToOTLP =
+  PyroscopeProfiles.convertPprofToOTLP.bind(
+    PyroscopeProfiles,
+  ) as unknown as ConvertPprofToOTLP;
 
 function convert(sampleLabelSets: Array<Dictionary<string>>): {
   profile: JSONObject;

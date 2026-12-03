@@ -22,8 +22,6 @@
  * no UInt64 or DateTime64 column will parse.
  */
 
-import OneUptimeDate from "Common/Types/Date";
-
 const NANOS_PER_MICRO: bigint = BigInt(1_000);
 const NANOS_PER_MILLI: bigint = BigInt(1_000_000);
 const NANOS_PER_SECOND: bigint = BigInt(1_000_000_000);
@@ -47,8 +45,14 @@ export const MIN_PROFILE_UNIX_NANO: bigint =
 export const MAX_PROFILE_FUTURE_SKEW_NANO: bigint =
   BigInt(24 * 60 * 60) * NANOS_PER_SECOND;
 
+/*
+ * The server clock, as OneUptimeDate.getCurrentDate() reads it (a new
+ * Date), without loading OneUptimeDate - and the time zone database it
+ * brings - into the translation threads that convert profiles
+ * (PyroscopeProfiles, #12286).
+ */
 export function getCurrentUnixNano(): bigint {
-  return BigInt(OneUptimeDate.getCurrentDate().getTime()) * NANOS_PER_MILLI;
+  return BigInt(Date.now()) * NANOS_PER_MILLI;
 }
 
 export function isPlausibleProfileUnixNano(
