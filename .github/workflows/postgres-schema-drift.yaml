@@ -1150,6 +1150,7 @@ jobs:
           RUN_POSTGRES_PROBE_INGEST_IDENTITY_TESTS: "true"
           RUN_POSTGRES_PROBE_SHIPPED_KEY_UPGRADE_TESTS: "true"
           RUN_POSTGRES_SMS_DELIVERY_CALLBACK_TESTS: "true"
+          RUN_POSTGRES_SNMP_TRAP_RECEIVER_SYNC_TESTS: "true"
           RUN_POSTGRES_SSO_AUTO_PROVISIONING_TESTS: "true"
           RUN_POSTGRES_VMWARE_INGEST_TESTS: "true"
           RUN_POSTGRES_WEEKLY_WINDOW_DAYS_TESTS: "true"
@@ -1159,6 +1160,9 @@ jobs:
           SMS_DELIVERY_CALLBACK_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           SMS_DELIVERY_CALLBACK_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           SMS_DELIVERY_CALLBACK_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          SNMP_TRAP_RECEIVER_SYNC_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          SNMP_TRAP_RECEIVER_SYNC_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          SNMP_TRAP_RECEIVER_SYNC_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           SSO_AUTO_PROVISIONING_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           SSO_AUTO_PROVISIONING_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           SSO_AUTO_PROVISIONING_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
@@ -1180,6 +1184,7 @@ jobs:
         run: >-
           node --max-old-space-size=6144 node_modules/.bin/jest --runInBand --runTestsByPath
           Tests/Telemetry/ProbeIngestReportsAsItselfPostgres.test.ts
+          Tests/Telemetry/ProbeIngestSnmpTrapReceiverSyncPostgres.test.ts
           Tests/FeatureSet/Workflow/RunWorkflowGetFilesFromMarkdownPostgres.test.ts
           Tests/FeatureSet/Workflow/RunWorkflowGetAttachmentsFromRecordPostgres.test.ts
           Tests/Workers/DataMigrations/RepairScheduleLayerRestrictionTypesPostgres.test.ts
