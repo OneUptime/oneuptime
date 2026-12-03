@@ -29,7 +29,7 @@ flowchart TB
     savings --> overview
 ```
 
-- **Omkostningerne kommer fra din clouds egen fakturering.** AWS Cost Explorer, Azure Cost Management og Google Clouds faktureringseksport til BigQuery, i den valuta, kontoen faktureres i, hver gemt faktureret, amortiseret og netto: se [Faktureret, amortiseret og netto](#faktureret-amortiseret-og-netto). Hvert beløb er en dags, i UTC-dage, som din cloud fakturerer dem.
+- **Omkostningerne kommer fra din clouds egen fakturering.** AWS Cost Explorer, Azure Cost Management og Google Clouds faktureringseksport til BigQuery, i den valuta, kontoen faktureres i, hver gemt faktureret, amortiseret og netto: se [Faktureret, amortiseret og netto](#faktureret-amortiseret-og-netto). Hvor din cloud også oplyser, hvad en omkostning løb op i i amerikanske dollars, gemmes det også: se [Konti i flere valutaer](#konti-i-flere-valutaer). Hvert beløb er en dags, i UTC-dage, som din cloud fakturerer dem.
 - **En cloud rapporterer den sidste dag eller to for sent.** Hver læsning tager den sidste uge igen og hele sidste måned i en måneds første dage, så en dags omkostning falder på plads, efterhånden som din cloud afslutter den. En forbindelses første læsning går tilbage til starten af måneden før sidste måned.
 - **Månedens fremskrivning følger tempoet i den sidste uge.** Den er, hvad måneden har kostet indtil nu, med hver dag, der er tilbage, til gennemsnittet af de sidste syv hele dage.
 - **Besparelserne kommer fra din clouds egen anbefalingstjeneste.** AWS Cost Optimization Hub, Azure Advisor og Google Clouds Recommender: en mindre størrelse, en ressource, der står ubrugt, en forpligtelse, der kan betale sig, hver med det, den ville spare om måneden. En anbefaling, du udfører eller afviser i din clouds konsol, forsvinder ved den næste læsning.
@@ -118,6 +118,20 @@ Hver omkostning gemmes på tre måder, og **Cloud → Forbrug → Omkostninger**
 Kontakten over beløbene skifter grundlaget på siden, og OneUptime husker dit valg for dette projekt i din browser. Projektets eget grundlag, det siderne åbner med, og som budgetter overvåger, findes under **Cloud → Indstillinger → Omkostningsindstillinger**. Et budget kan overvåge sit eget grundlag: rediger det, og angiv **Omkostningsgrundlag**.
 
 Omkostninger, der blev læst, før de tre blev gemt, viser deres fakturerede beløb på hvert grundlag. Hver forbindelse læser sine omkostninger igen én gang, så langt tilbage som en første læsning, så hvert grundlag bliver udfyldt.
+
+## Konti i flere valutaer
+
+OneUptime omregner aldrig selv en omkostning. Hver omkostning gemmes i den valuta, din cloud fakturerer den i, og, hvor din cloud oplyser, hvad den løb op i i amerikanske dollars, også i dem:
+
+- AWS Cost Explorer giver omkostninger i amerikanske dollars, uanset hvilken valuta fakturaen betales i. En konto i AWS-regionerne i Kina faktureres i kinesiske yuan, uden amerikanske dollars.
+- Azure Cost Management giver amerikanske dollars ved siden af faktureringsvalutaen under en Microsoft Customer Agreement. Et abonnement under en Enterprise Agreement eller med betaling efter forbrug giver måske kun sin faktureringsvaluta.
+- Google Clouds faktureringseksport giver hver omkostnings vekselkurs, som regner den tilbage til amerikanske dollars.
+
+Beløb over flere konti er i den valuta, der tæller flest af dem. Hver konto tæller i den valuta, den faktureres i, og også i amerikanske dollars, når dens cloud giver dem: konti, der alle faktureres i euro, lægges sammen i euro, som deres fakturaer, og konti i flere valutaer lægges sammen i amerikanske dollars, når deres clouds giver nok af dem. En note siger så, at omkostninger faktureret i en anden valuta vises i amerikanske dollars, som deres cloud omregnede dem: til din clouds kurser, som kan afvige lidt fra din fakturas. En kontos egen side viser dens omkostninger som faktureret.
+
+En konto, der ikke kan tælles med i beløbenes valuta, vises nedenunder med sin valuta. Besparelser og forpligtelser lægges sammen i den valuta, de fleste konti faktureres i, da ingen cloud omregner dem. Et budget tæller de konti, der faktureres i dets valuta, og et budget i amerikanske dollars også dem, hvis cloud omregnede deres omkostninger. En rapport svarer i samme valuta som siderne og nævner de konti, den tæller i amerikanske dollars.
+
+Omkostninger, der blev læst, før deres amerikanske dollars blev gemt, læses igen én gang, så langt tilbage som en første læsning, så de amerikanske dollars udfyldes.
 
 ## Måder at bruge mindre på
 
@@ -255,7 +269,7 @@ Dets **Periode** er en måned, et kvartal eller et år, og dets **Beløb** er, h
 Personerne og teamene under **Underret** får besked via e-mail og chat, når forbruget passerer en andel under 100 %, uden advarsel, så ingen tilkaldes for forbrug inden for budgettet. **Giv omkostningsgruppens team besked** giver også det team besked, som omkostningsgruppen hører til. Fra 100 % oprettes en advarsel, de ejer den, og **Vagtpolitikker** tilkaldes. Et budget uden nogen at give besked opretter en advarsel ved hver andel.
 :::
 
-Et budget kontrolleres efter hver læsning af omkostningerne og hver time. Når periodens forbrug passerer en andel, får de personer, der skal underrettes, besked, eller fra 100 % oprettes en advarsel, én for den højeste, når en læsning passerer flere på én gang, og en ny periode løser den forrige periodes advarsler. Et år fordelt på måneder kontrolleres én måned ad gangen, mod den måneds andel. Et budget tæller kun de konti, der faktureres i dets valuta, på dets grundlag: et amortiseret budget udløses ikke af en forpligtelse købt på forhånd, som et faktureret budget tæller den dag, den blev købt.
+Et budget kontrolleres efter hver læsning af omkostningerne og hver time. Når periodens forbrug passerer en andel, får de personer, der skal underrettes, besked, eller fra 100 % oprettes en advarsel, én for den højeste, når en læsning passerer flere på én gang, og en ny periode løser den forrige periodes advarsler. Et år fordelt på måneder kontrolleres én måned ad gangen, mod den måneds andel. Et budget tæller de konti, der faktureres i dets valuta, og et budget i amerikanske dollars også dem, hvis cloud omregnede deres omkostninger, på dets grundlag: et amortiseret budget udløses ikke af en forpligtelse købt på forhånd, som et faktureret budget tæller den dag, den blev købt.
 
 En periode er på vej til at blive overskredet, når det, den har kostet indtil nu, resten af denne måned i den seneste hele uges tempo og et kvartals eller et års senere måneder ifølge [prognosen](#prognoser) tilsammen er mere end budgettet.
 
@@ -373,7 +387,7 @@ Kommandoen sætter tagget i ét trin fra din clouds egen shell: `aws resourcegro
 - **Omkostningsgrundlag**: faktureret, amortiseret eller netto. Tomt er det projektets, som Omkostninger åbner med. Rapporten siger altid, hvilket grundlag den bruger.
 - **Tidsplan**: hver uge eller hver måned, på en dag og et tidspunkt i en tidszone, efter de samme regler som opsummeringerne i Slack og Microsoft Teams. En ny ugentlig rapport sendes næste mandag kl. 09:00 i din tidszone, en månedlig den 1., og senere rapporter beholder den dag og det tidspunkt hele året.
 
-E-mailen siger, hvad perioden kostede i forhold til perioden før, de budgetter, den tæller med i (hver måned til dato, på budgettets eget grundlag), de tjenester, der steg og faldt mest, en omkostningsvisnings grupper og det, ingen gruppe tager, de usædvanlige dage, de største ventende besparelser og hvor meget af forbruget forpligtelser dækker. Tallene er vedhæftet som CSV. **Åbn Omkostninger** åbner **Omkostninger** på præcis rapportens dage, grundlag og visning, så rapportens tal og sidens er de samme. Konti, der faktureres i en anden valuta, holdes uden for tallene, og rapporten nævner dem.
+E-mailen siger, hvad perioden kostede i forhold til perioden før, de budgetter, den tæller med i (hver måned til dato, på budgettets eget grundlag), de tjenester, der steg og faldt mest, en omkostningsvisnings grupper og det, ingen gruppe tager, de usædvanlige dage, de største ventende besparelser og hvor meget af forbruget forpligtelser dækker. Tallene er vedhæftet som CSV. **Åbn Omkostninger** åbner **Omkostninger** på præcis rapportens dage, grundlag og visning, så rapportens tal og sidens er de samme. Tallene er i samme valuta som siderne: den nævner de konti, den tæller i amerikanske dollars, som deres cloud omregnede dem, og dem, den udelader.
 
 En Slack- eller Microsoft Teams-kanal får en kort besked: totalen og dens ændring, budgettet, de første linjer af rapportens lister og **Åbn Omkostninger**.
 
@@ -473,7 +487,11 @@ En forpligtelse, der fornyer sig selv, eller hvis fornyelse står i kø til at s
 :::
 
 :::details Beløbene udelader en konto
-Beløbene er i den valuta, de fleste af dine konti faktureres i. En konto, der faktureres i en anden, vises nedenunder med sin valuta, og et budget tæller kun de konti, der faktureres i dets egen.
+Beløbene er i den valuta, der tæller flest af dine konti: se [Konti i flere valutaer](#konti-i-flere-valutaer). En konto, der ikke kan tælles med i den, vises nedenunder med sin valuta: for beløb i amerikanske dollars en konto faktureret i en anden valuta, hvis cloud ikke giver amerikanske dollars ved siden af.
+:::
+
+:::details Omkostninger i amerikanske dollars afviger fra fakturaen
+De er din clouds egen omregning af hver omkostning, til dens kurser, ikke din fakturas vekselkurs. En kontos egen side viser dens omkostninger som faktureret.
 :::
 
 :::details En besparelse har ingen Anvend

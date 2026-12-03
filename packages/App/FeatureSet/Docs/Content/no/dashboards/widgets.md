@@ -228,7 +228,7 @@ Hva skyene dine koster, ved siden av tjenestene som bruker pengene, for dashbord
 - **Del opp etter**: tjenester, regioner, kontoer eller ressurser. Oppdelingen av en kostnadsvisning viser gruppene og det ingen gruppe tar.
 - **Kostnadsgrunnlag**: fakturert, amortisert eller netto. Tomt er det prosjektets, som Kostnader åpner med.
 
-Tallene er i valutaen de fleste av kontoene dine faktureres i. Å se den krever det samme som å se Kostnader: hver leser ser det de kan lese. Et offentlig dashbord viser bare tittelen. Se [Skykostnader og besparelser](/docs/telemetry/cloud-costs#rapporter-og-eksporter) for rapporter og eksporter av de samme tallene.
+Tallene er i valutaen Kostnader viser dem i: den de fleste av kontoene dine faktureres i, eller amerikanske dollar der skyene deres regner om nok av dem. Å se den krever det samme som å se Kostnader: hver leser ser det de kan lese. Et offentlig dashbord viser bare tittelen. Se [Skykostnader og besparelser](/docs/telemetry/cloud-costs#rapporter-og-eksporter) for rapporter og eksporter av de samme tallene.
 
 ## Eksterne datakilder
 

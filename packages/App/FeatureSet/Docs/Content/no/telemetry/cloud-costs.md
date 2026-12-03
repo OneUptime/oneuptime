@@ -29,7 +29,7 @@ flowchart TB
     savings --> overview
 ```
 
-- **Kostnadene kommer fra skyens egen fakturering.** AWS Cost Explorer, Azure Cost Management og Google Clouds fakturaeksport til BigQuery, i valutaen kontoen faktureres i, hver lagret fakturert, amortisert og netto: se [Fakturert, amortisert og netto](#fakturert-amortisert-og-netto). Hvert beløp er en dags, i UTC-dager, slik skyen fakturerer dem.
+- **Kostnadene kommer fra skyens egen fakturering.** AWS Cost Explorer, Azure Cost Management og Google Clouds fakturaeksport til BigQuery, i valutaen kontoen faktureres i, hver lagret fakturert, amortisert og netto: se [Fakturert, amortisert og netto](#fakturert-amortisert-og-netto). Der skyen også oppgir hva en kostnad utgjorde i amerikanske dollar, lagres også det: se [Kontoer i flere valutaer](#kontoer-i-flere-valutaer). Hvert beløp er en dags, i UTC-dager, slik skyen fakturerer dem.
 - **En sky rapporterer den siste dagen eller to for sent.** Hver lesing tar den siste uken på nytt, og hele forrige måned i de første dagene av en måned, så kostnaden for en dag faller på plass etter hvert som skyen avslutter den. Den første lesingen til en tilkobling går tilbake til starten av måneden før forrige måned.
 - **Månedens prognose følger tempoet den siste uken.** Den er det måneden har kostet så langt, med hver gjenværende dag til gjennomsnittet av de siste sju hele dagene.
 - **Besparelsene kommer fra skyens egen anbefalingstjeneste.** AWS Cost Optimization Hub, Azure Advisor og Google Clouds Recommender: en mindre størrelse, en ressurs som står ubrukt, en forpliktelse som lønner seg, hver med det den ville spart i måneden. En anbefaling du gjennomfører eller avviser i skyens konsoll, forsvinner ved neste lesing.
@@ -118,6 +118,20 @@ Hver kostnad lagres på tre måter, og **Sky → Forbruk → Kostnader**, en kon
 Bryteren over beløpene endrer grunnlaget på siden, og OneUptime husker valget ditt for dette prosjektet i nettleseren din. Prosjektets eget grunnlag, det sidene åpner med og som budsjetter følger med på, finner du under **Sky → Innstillinger → Kostnadsinnstillinger**. Et budsjett kan følge sitt eget grunnlag: rediger det og angi **Kostnadsgrunnlag**.
 
 Kostnader som ble lest før de tre ble lagret, viser det fakturerte beløpet på hvert grunnlag. Hver tilkobling leser kostnadene sine på nytt én gang, så langt tilbake som en første lesing, så hvert grunnlag fylles ut.
+
+## Kontoer i flere valutaer
+
+OneUptime regner aldri om en kostnad selv. Hver kostnad lagres i valutaen skyen fakturerer den i, og, der skyen oppgir hva den utgjorde i amerikanske dollar, også i dem:
+
+- AWS Cost Explorer oppgir kostnader i amerikanske dollar, uansett hvilken valuta fakturaen betales i. En konto i AWS-regionene i Kina faktureres i kinesiske yuan, uten amerikanske dollar.
+- Azure Cost Management oppgir amerikanske dollar ved siden av faktureringsvalutaen under en Microsoft Customer Agreement. Et abonnement under en Enterprise Agreement eller med betaling etter forbruk kan oppgi bare faktureringsvalutaen sin.
+- Google Clouds fakturaeksport oppgir hver kostnads vekslingskurs, som regner den tilbake til amerikanske dollar.
+
+Beløp over flere kontoer er i valutaen som teller flest av dem. Hver konto teller i valutaen den faktureres i, og også i amerikanske dollar når skyen dens oppgir dem: kontoer som alle faktureres i euro, summeres i euro, slik fakturaene deres gjør, og kontoer i flere valutaer summeres i amerikanske dollar når skyene deres oppgir nok av dem. En merknad sier da at kostnader fakturert i en annen valuta vises i amerikanske dollar, slik skyen deres regnet dem om: til skyens kurser, som kan avvike litt fra fakturaens. En kontos egen side viser kostnadene dens som fakturert.
+
+En konto som ikke kan telles i beløpenes valuta, er listet under, med valutaen sin. Besparelser og forpliktelser summeres i valutaen de fleste kontoene faktureres i, siden ingen sky regner dem om. Et budsjett teller kontoene som faktureres i valutaen sin, og et budsjett i amerikanske dollar også dem der skyen regnet om kostnadene. En rapport svarer i samme valuta som sidene og nevner kontoene den teller i amerikanske dollar.
+
+Kostnader som ble lest før de amerikanske dollarene deres ble lagret, leses på nytt én gang, så langt tilbake som en første lesing, slik at de amerikanske dollarene fylles inn.
 
 ## Måter å bruke mindre på
 
@@ -255,7 +269,7 @@ Opprett et budsjett under **Sky → Forbruk → Budsjetter**, og velg hva det **
 Personene og teamene under **Varsle** får beskjed på e-post og chat når forbruket passerer en andel under 100 %, uten varsel, så ingen blir tilkalt for forbruk innenfor budsjettet. **Gi kostnadsgruppens team beskjed** gir også beskjed til teamet kostnadsgruppen hører til. Fra 100 % opprettes et varsel, de eier det, og **Vaktpolicyer** blir tilkalt. Et budsjett uten noen å gi beskjed oppretter et varsel ved hver andel.
 :::
 
-Et budsjett kontrolleres etter hver lesing av kostnadene og hver time. Når periodens forbruk passerer en andel, får personene som skal varsles beskjed, eller fra 100 % opprettes et varsel, ett for den høyeste når en lesing passerer flere samtidig, og en ny periode løser forrige periodes varsler. Et år fordelt per måned kontrolleres én måned om gangen, mot den månedens andel. Et budsjett teller bare kontoene som faktureres i valutaen sin, på sitt grunnlag: et amortisert budsjett utløses ikke av en forpliktelse kjøpt på forhånd, som et fakturert budsjett teller den dagen den ble kjøpt.
+Et budsjett kontrolleres etter hver lesing av kostnadene og hver time. Når periodens forbruk passerer en andel, får personene som skal varsles beskjed, eller fra 100 % opprettes et varsel, ett for den høyeste når en lesing passerer flere samtidig, og en ny periode løser forrige periodes varsler. Et år fordelt per måned kontrolleres én måned om gangen, mot den månedens andel. Et budsjett teller kontoene som faktureres i valutaen sin, og et budsjett i amerikanske dollar også dem der skyen regnet om kostnadene, på sitt grunnlag: et amortisert budsjett utløses ikke av en forpliktelse kjøpt på forhånd, som et fakturert budsjett teller den dagen den ble kjøpt.
 
 En periode ligger an til å bli overskredet når det den har kostet så langt, resten av denne måneden i siste hele ukes tempo og de senere månedene i et kvartal eller et år etter [prognosen](#prognoser) til sammen blir mer enn budsjettet.
 
@@ -373,7 +387,7 @@ Kommandoen setter taggen i ett trinn, fra skyens eget skall: `aws resourcegroups
 - **Kostnadsgrunnlag**: fakturert, amortisert eller netto. Tomt er det prosjektets, som Kostnader åpner med. Rapporten sier alltid hvilket grunnlag den bruker.
 - **Tidsplan**: hver uke eller hver måned, på en dag og et klokkeslett i en tidssone, etter de samme reglene som sammendragene i Slack og Microsoft Teams. En ny ukentlig rapport sendes neste mandag kl. 09:00 i din tidssone, en månedlig den 1., og senere rapporter beholder den dagen og det klokkeslettet hele året.
 
-E-posten sier hva perioden kostet mot perioden før, budsjettene den teller mot (hver måned til dato, på budsjettets eget grunnlag), tjenestene som steg og falt mest, gruppene i en kostnadsvisning og det ingen gruppe tar, de uvanlige dagene, de største ventende besparelsene og hvor mye av forbruket forpliktelser dekker. Tallene er vedlagt som CSV. **Åpne Kostnader** åpner **Kostnader** på nøyaktig rapportens dager, grunnlag og visning, slik at tallene i rapporten og på siden er de samme. Kontoer som faktureres i en annen valuta, holdes utenfor tallene, og rapporten nevner dem.
+E-posten sier hva perioden kostet mot perioden før, budsjettene den teller mot (hver måned til dato, på budsjettets eget grunnlag), tjenestene som steg og falt mest, gruppene i en kostnadsvisning og det ingen gruppe tar, de uvanlige dagene, de største ventende besparelsene og hvor mye av forbruket forpliktelser dekker. Tallene er vedlagt som CSV. **Åpne Kostnader** åpner **Kostnader** på nøyaktig rapportens dager, grunnlag og visning, slik at tallene i rapporten og på siden er de samme. Tallene er i samme valuta som sidene: den nevner kontoene den teller i amerikanske dollar, slik skyen deres regnet dem om, og dem den utelater.
 
 En Slack- eller Microsoft Teams-kanal får en kort melding: summen og endringen, budsjettet, de første linjene i rapportens lister og **Åpne Kostnader**.
 
@@ -473,7 +487,11 @@ En forpliktelse som fornyer seg selv, eller der en fornyelse står i kø for å 
 :::
 
 :::details Beløpene utelater en konto
-Beløpene er i valutaen de fleste kontoene dine faktureres i. En konto som faktureres i en annen, er listet under med valutaen sin, og et budsjett teller bare kontoene som faktureres i budsjettets egen.
+Beløpene er i valutaen som teller flest av kontoene dine: se [Kontoer i flere valutaer](#kontoer-i-flere-valutaer). En konto som ikke kan telles i den, er listet under med valutaen sin: for beløp i amerikanske dollar en konto fakturert i en annen valuta der skyen ikke oppgir amerikanske dollar ved siden av.
+:::
+
+:::details Kostnader i amerikanske dollar avviker fra fakturaen
+De er skyens egen omregning av hver kostnad, til dens kurser, ikke fakturaens vekslingskurs. En kontos egen side viser kostnadene dens som fakturert.
 :::
 
 :::details En besparelse har ingen Bruk

@@ -111,6 +111,9 @@ import {
   CLOUD_COSTS_INTERVAL_MS,
   CLOUD_COST_PACE_DAYS,
   CLOUD_SAVINGS_INTERVAL_MS,
+  CloudAccountCostSummary,
+  CloudCostState,
+  getCloudCostTotalsCurrency,
 } from "Common/Types/Cloud/CloudCost";
 import {
   CLOUD_BUDGET_ALERT_FROM_PERCENT,
@@ -266,6 +269,8 @@ const SOURCES: Record<string, string> = {
     "packages/App/FeatureSet/Workers/Jobs/Cloud/EvaluateCloudBudgets.ts",
   budgetEvaluator: `${SERVER}/Utils/CloudConnection/CloudBudgetEvaluator.ts`,
   gcpCosts: `${SERVER}/Utils/CloudConnection/Gcp/GcpCosts.ts`,
+  // Each Azure cost's US dollars, as Cost Management converted it (#12585).
+  azureCosts: `${SERVER}/Utils/CloudConnection/Azure/AzureCosts.ts`,
   costsView: `${DASHBOARD}/Components/Cloud/CloudCostsView.tsx`,
   unusualDays: `${DASHBOARD}/Components/Cloud/CloudUnusualDaysCard.tsx`,
   unusualDayMarkers: `${DASHBOARD}/Components/Cloud/CloudUnusualDayMarkers.ts`,
@@ -1968,16 +1973,103 @@ describe("Cloud Costs and Savings", () => {
     );
     /*
      * Read again once, as far back as a first read: for their tags (2),
-     * then for their amortized and net figures (3).
+     * for their amortized and net figures (3), then for their US dollars
+     * (4, #12585).
      */
     expect(source("lanes")).toContain(
-      "export const CLOUD_COSTS_READ_VERSION: number = 3;",
+      "export const CLOUD_COSTS_READ_VERSION: number = 4;",
     );
     expect(where).toContain(
       "Costs read before tags were kept are read again once, as far back as a first read, so their tags fill in.",
     );
     expect(costsSection("Billed, amortized and net")).toContain(
       "Each connection reads its costs again once, as far back as a first read, so each basis fills in.",
+    );
+  });
+
+  it("says which currency the figures are in, and what each cloud gives in US dollars, as the reads and Costs do (#12585)", () => {
+    const section: string = costsSection("Accounts in several currencies").replace(
+      /\s+/g,
+      " ",
+    );
+
+    // Never converted here: each cloud's own US dollars, or none.
+    expect(section).toContain("OneUptime never converts a cost itself.");
+    expect(section).toContain(
+      "AWS Cost Explorer gives costs in US dollars, whatever currency the invoice is paid in.",
+    );
+    expect(source("azureCosts")).toContain('name: "CostUSD"');
+    expect(section).toContain(
+      "Azure Cost Management gives US dollars beside the billing currency under a Microsoft Customer Agreement.",
+    );
+    expect(source("gcpCosts")).toContain(
+      "SUM(SAFE_DIVIDE(cost, currency_conversion_rate)) AS billed_cost_usd,",
+    );
+    expect(section).toContain(
+      "Google Cloud's billing export gives each cost's exchange rate, which turns it back into US dollars.",
+    );
+
+    // The figures' currency: the one that counts the most of the accounts.
+    expect(section).toContain(
+      "Figures over several accounts are in the currency that counts the most of them.",
+    );
+
+    const account: (
+      currency: string,
+      isConverted: boolean,
+    ) => CloudAccountCostSummary = (
+      currency: string,
+      isConverted: boolean,
+    ): CloudAccountCostSummary => {
+      const figures: CloudAccountCostSummary = {
+        state: CloudCostState.Reading,
+        currency,
+        monthToDate: 1,
+        lastMonth: 1,
+        monthFullDays: 1,
+        lastMonthToDate: 1,
+        projectedMonth: 1,
+        last30Days: 1,
+        topServices: [],
+      };
+
+      return isConverted ? { ...figures, inUsd: { ...figures } } : figures;
+    };
+
+    // "accounts all billed in euros add up in euros, as their invoices do"
+    expect(
+      getCloudCostTotalsCurrency([account("EUR", true), account("EUR", true)]),
+    ).toBe("EUR");
+    // "accounts billed in several currencies add up in US dollars when their clouds give enough of them"
+    expect(
+      getCloudCostTotalsCurrency([account("EUR", true), account("GBP", true)]),
+    ).toBe("USD");
+    expect(
+      getCloudCostTotalsCurrency([account("EUR", true), account("USD", false)]),
+    ).toBe("USD");
+
+    // The note the pages show, in the section's words.
+    expect(source("costWords")).toContain(
+      '"Costs billed in another currency are shown in US dollars, as their cloud converted them."',
+    );
+    expect(section).toContain(
+      "A note then says that costs billed in another currency are shown in US dollars, as their cloud converted them",
+    );
+
+    // Savings and commitments in the currency most accounts are billed in.
+    expect(source("accountCostsPage")).toContain(
+      "currency={read.totals.costs.billedCurrency}",
+    );
+    expect(section).toContain(
+      "Savings and commitments add up in the currency most accounts are billed in, as no cloud converts them.",
+    );
+
+    // Read again once for them.
+    expect(section).toContain(
+      "Costs read before their US dollars were kept are read again once, as far back as a first read, so the US dollars fill in.",
+    );
+    expect(source("lanes")).toContain(
+      "export const CLOUD_COSTS_READ_VERSION_BEFORE_USD: number = 3;",
     );
   });
 

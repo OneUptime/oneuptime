@@ -228,7 +228,7 @@ Quanto as suas nuvens custam, ao lado dos serviços que gastam, para o intervalo
 - **Detalhar por**: serviços, regiões, contas ou recursos. O detalhamento de uma visão de custos lista seus grupos, e o que nenhum grupo assume.
 - **Base de custo**: faturado, amortizado ou líquido. Vazia, é a do projeto, com a qual Custos abre.
 
-Os números estão na moeda em que a maioria das suas contas é faturada. Vê-lo exige o mesmo que ver Custos: cada pessoa vê o que pode ler. Um painel público mostra só o título. Veja [Custos e economias de nuvem](/docs/telemetry/cloud-costs#relatórios-e-exportações) para os relatórios e as exportações dos mesmos números.
+Os números estão na moeda em que Custos os mostra: aquela em que a maioria das suas contas é faturada, ou dólares americanos quando as nuvens delas convertem o suficiente. Vê-lo exige o mesmo que ver Custos: cada pessoa vê o que pode ler. Um painel público mostra só o título. Veja [Custos e economias de nuvem](/docs/telemetry/cloud-costs#relatórios-e-exportações) para os relatórios e as exportações dos mesmos números.
 
 ## Fontes de dados externas
 

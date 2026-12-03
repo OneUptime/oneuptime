@@ -29,7 +29,7 @@ flowchart TB
     savings --> overview
 ```
 
-- **I costi vengono dalla fatturazione del tuo cloud.** AWS Cost Explorer, Azure Cost Management e l'esportazione della fatturazione di Google Cloud verso BigQuery, nella valuta in cui l'account viene fatturato, ognuno conservato fatturato, ammortizzato e netto: vedi [Fatturato, ammortizzato e netto](#fatturato-ammortizzato-e-netto). Ogni cifra è quella di un giorno, in giorni UTC, come li fattura il tuo cloud.
+- **I costi vengono dalla fatturazione del tuo cloud.** AWS Cost Explorer, Azure Cost Management e l'esportazione della fatturazione di Google Cloud verso BigQuery, nella valuta in cui l'account viene fatturato, ognuno conservato fatturato, ammortizzato e netto: vedi [Fatturato, ammortizzato e netto](#fatturato-ammortizzato-e-netto). Quando il tuo cloud dice anche a quanto è arrivato un costo in dollari statunitensi, viene conservato anche questo: vedi [Account in più valute](#account-in-più-valute). Ogni cifra è quella di un giorno, in giorni UTC, come li fattura il tuo cloud.
 - **Un cloud segnala l'ultimo giorno o due in ritardo.** Ogni lettura riprende l'ultima settimana, e tutto il mese scorso nei primi giorni di un mese, così il costo di un giorno si assesta man mano che il tuo cloud lo chiude. La prima lettura di una connessione risale all'inizio del penultimo mese.
 - **La proiezione del mese segue il ritmo dell'ultima settimana.** È quanto il mese è costato finora, con ogni giorno ancora da venire alla media degli ultimi sette giorni completi.
 - **I risparmi vengono dal motore di raccomandazione del tuo cloud.** AWS Cost Optimization Hub, Azure Advisor e il Recommender di Google Cloud: una dimensione più piccola, una risorsa inattiva, un impegno che conviene, ciascuno con quanto farebbe risparmiare al mese. Una raccomandazione che applichi o scarti nella console del tuo cloud sparisce alla lettura successiva.
@@ -118,6 +118,20 @@ Ogni costo viene conservato in tre modi, e **Cloud → Spesa → Costi**, i **Co
 Il selettore sopra le cifre cambia la base nella pagina, e OneUptime ricorda la tua scelta per questo progetto, nel tuo browser. La base del progetto, quella con cui si aprono le pagine e che i budget osservano, si trova in **Cloud → Impostazioni → Impostazioni dei costi**. Un budget può osservare una base propria: modificalo e imposta **Base di costo**.
 
 I costi letti prima che i tre venissero conservati mostrano la loro cifra fatturata su ogni base. Ogni connessione rilegge i suoi costi una volta, fino a quanto risale una prima lettura, perché ogni base si riempia.
+
+## Account in più valute
+
+OneUptime non converte mai un costo da sé. Ogni costo è conservato nella valuta in cui il tuo cloud lo fattura e, quando il tuo cloud dice a quanto è arrivato in dollari statunitensi, anche in questi:
+
+- AWS Cost Explorer dà i costi in dollari statunitensi, qualunque sia la valuta in cui si paga la fattura. Un account nelle regioni AWS in Cina è fatturato in yuan cinesi, senza dollari statunitensi.
+- Azure Cost Management dà dollari statunitensi accanto alla valuta di fatturazione con un Microsoft Customer Agreement. Una sottoscrizione con Enterprise Agreement o a consumo può dare solo la sua valuta di fatturazione.
+- L'esportazione della fatturazione di Google Cloud dà il tasso di cambio di ogni costo, che lo riporta in dollari statunitensi.
+
+Le cifre su più account sono nella valuta che ne conta di più. Ogni account si conta nella valuta in cui è fatturato, e anche in dollari statunitensi quando il suo cloud li dà: account fatturati tutti in euro si sommano in euro, come le loro fatture, e account fatturati in più valute si sommano in dollari statunitensi quando i loro cloud ne danno abbastanza. Una nota dice allora che i costi fatturati in un'altra valuta sono mostrati in dollari statunitensi, come li ha convertiti il loro cloud: ai tassi del tuo cloud, che possono differire un po' da quelli della tua fattura. La pagina propria di un account mostra i suoi costi come fatturati.
+
+Un account che non si può contare nella valuta delle cifre è elencato sotto, con la sua valuta. Risparmi e impegni si sommano nella valuta in cui è fatturata la maggior parte degli account, perché nessun cloud li converte. Un budget conta gli account fatturati nella sua valuta, e un budget in dollari statunitensi anche quelli il cui cloud ne ha convertito i costi. Un report risponde nella stessa valuta delle pagine, e nomina gli account che conta in dollari statunitensi.
+
+I costi letti prima che se ne conservassero i dollari statunitensi vengono riletti una volta, fin dove arriva una prima lettura, così i dollari statunitensi si completano.
 
 ## Modi per spendere meno
 
@@ -255,7 +269,7 @@ Il suo **Periodo** è un mese, un trimestre o un anno, e il suo **Importo** è q
 Le persone e i team in **Notifica** vengono informati via e-mail e chat quando la spesa supera una quota sotto il 100%, senza avviso, così nessuno viene chiamato per una spesa entro il budget. **Informa il team del gruppo di costi** informa anche il team a cui appartiene il gruppo di costi. Dal 100% viene creato un avviso, ne sono proprietari, e le **Policy di reperibilità** vengono chiamate. Un budget senza nessuno da informare crea un avviso a ogni quota.
 :::
 
-Un budget viene verificato dopo ogni lettura dei costi e ogni ora. Quando la spesa del periodo supera una quota, le persone da notificare vengono informate, o dal 100% viene creato un avviso, una volta per la più alta quando una lettura ne supera più d'una insieme, e un nuovo periodo risolve gli avvisi del periodo precedente. Un anno diviso per mese viene verificato un mese alla volta, rispetto alla quota di quel mese. Un budget conta solo gli account fatturati nella sua valuta, sulla sua base: un budget ammortizzato non scatta per un impegno acquistato in anticipo, che un budget fatturato conta il giorno dell'acquisto.
+Un budget viene verificato dopo ogni lettura dei costi e ogni ora. Quando la spesa del periodo supera una quota, le persone da notificare vengono informate, o dal 100% viene creato un avviso, una volta per la più alta quando una lettura ne supera più d'una insieme, e un nuovo periodo risolve gli avvisi del periodo precedente. Un anno diviso per mese viene verificato un mese alla volta, rispetto alla quota di quel mese. Un budget conta gli account fatturati nella sua valuta, e un budget in dollari statunitensi anche quelli il cui cloud ne ha convertito i costi, sulla sua base: un budget ammortizzato non scatta per un impegno acquistato in anticipo, che un budget fatturato conta il giorno dell'acquisto.
 
 Un periodo è in rotta per superare il budget quando quanto è costato finora, il resto di questo mese al ritmo dell'ultima settimana intera e i mesi successivi di un trimestre o di un anno secondo la [previsione](#previsioni) superano insieme il budget.
 
@@ -373,7 +387,7 @@ Il comando imposta il tag in un solo passaggio, dalla shell del tuo cloud: `aws 
 - **Base di costo**: fatturato, ammortizzato o netto. Se vuota, è quella del progetto, con cui si apre Costi. Il report dice sempre su quale base si trova.
 - **Pianificazione**: ogni settimana o ogni mese, in un giorno e a un'ora di un fuso orario, con le stesse regole dei riepiloghi di Slack e Microsoft Teams. Un nuovo report settimanale parte lunedì prossimo alle 09:00 nel tuo fuso orario, uno mensile il 1°, e i report successivi mantengono quel giorno e quell'ora tutto l'anno.
 
-L'email dice quanto è costato il periodo rispetto al periodo precedente, i budget su cui pesa (ogni mese corrente, sulla base propria del budget), i servizi cresciuti e calati di più, i gruppi di una vista dei costi e ciò che nessun gruppo prende, i giorni insoliti, i maggiori risparmi in attesa e quanta parte della spesa coprono gli impegni. Le sue cifre sono allegate in CSV. **Apri Costi** apre **Costi** esattamente sui giorni, la base e la vista del report, così le cifre del report e quelle della pagina sono le stesse. Gli account fatturati in un'altra valuta restano fuori dalle cifre, e il report li nomina.
+L'email dice quanto è costato il periodo rispetto al periodo precedente, i budget su cui pesa (ogni mese corrente, sulla base propria del budget), i servizi cresciuti e calati di più, i gruppi di una vista dei costi e ciò che nessun gruppo prende, i giorni insoliti, i maggiori risparmi in attesa e quanta parte della spesa coprono gli impegni. Le sue cifre sono allegate in CSV. **Apri Costi** apre **Costi** esattamente sui giorni, la base e la vista del report, così le cifre del report e quelle della pagina sono le stesse. Le sue cifre sono nella stessa valuta delle pagine: nomina gli account che conta in dollari statunitensi, come li ha convertiti il loro cloud, e quelli che lascia fuori.
 
 Un canale Slack o Microsoft Teams riceve un breve messaggio: il totale e la sua variazione, il budget, le prime righe degli elenchi del report e **Apri Costi**.
 
@@ -473,7 +487,11 @@ Un impegno che si rinnova da solo, o il cui rinnovo è in coda per iniziare alla
 :::
 
 :::details Le cifre lasciano fuori un account
-Le cifre sono nella valuta in cui viene fatturata la maggior parte dei tuoi account. Un account fatturato in un'altra è elencato sotto con la sua valuta, e un budget conta solo gli account fatturati nella sua.
+Le cifre sono nella valuta che conta la maggior parte dei tuoi account: vedi [Account in più valute](#account-in-più-valute). Un account che non si può contare in essa è elencato sotto con la sua valuta: per cifre in dollari statunitensi, un account fatturato in un'altra valuta il cui cloud non dà dollari statunitensi accanto.
+:::
+
+:::details I costi in dollari statunitensi differiscono dalla fattura
+Sono la conversione di ogni costo fatta dal tuo cloud, ai suoi tassi, non il tasso di cambio della tua fattura. La pagina propria di un account mostra i suoi costi come fatturati.
 :::
 
 :::details Un risparmio non ha Applica
