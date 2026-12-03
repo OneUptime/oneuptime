@@ -6,14 +6,22 @@ import OneUptimeProbeAddresses, {
   OneUptimeProbeAddressSource,
 } from "../../../../../Server/Utils/Probe/OneUptimeProbeAddresses";
 import ProbeOwnTraffic, {
+  MAX_PROBE_DESTINATIONS_PER_READ,
+  MAX_PROBE_DESTINATIONS_READ,
   MAX_PROBE_SOURCE_ADDRESSES,
   PROBE_ALIVE_GRACE_IN_MINUTES,
+  ProbeDestinationsReadPlan,
   ProbeFlowSources,
+  planProbeDestinationReads,
   wasCheckingIn,
 } from "../../../../../Server/Utils/SecurityEvent/TelemetryScan/ProbeOwnTraffic";
 import ObjectID from "../../../../../Types/ObjectID";
 import OneUptimeProbeKind from "../../../../../Types/Probe/OneUptimeProbeKind";
-import { FlowWindow } from "../../../../../Utils/SecurityEvent/TelemetryScan/FlowSignals";
+import {
+  FlowWindow,
+  NetworkSweepRow,
+  PortScanRow,
+} from "../../../../../Utils/SecurityEvent/TelemetryScan/FlowSignals";
 
 /*
  * Which sources of a window's flows are OneUptime's own probes (#10429): the
@@ -105,17 +113,15 @@ describe("which of OneUptime's probes a source is", () => {
     expect(sources.findProbes("not an address")).toEqual([]);
   });
 
-  test("the reads are held apart by the single addresses, each once; a range is matched on the rows", () => {
+  test("the reads mark the probes' rows by the single addresses, each once; a range is matched on the rows", () => {
     expect(sources.getAddresses()).toEqual([
       "10.0.0.250",
       "2001:db8::250",
       "34.1.2.3",
     ]);
-    expect(sources.getFilter(false)).toEqual({
+    expect(sources.getReadSources()).toEqual({
       addresses: ["10.0.0.250", "2001:db8::250", "34.1.2.3"],
-      only: false,
     });
-    expect(sources.getFilter(true)?.only).toBe(true);
   });
 
   test("no probes: nothing to hold apart", () => {
@@ -125,8 +131,7 @@ describe("which of OneUptime's probes a source is", () => {
     });
 
     expect(none.isEmpty()).toBe(true);
-    expect(none.getFilter(false)).toBeUndefined();
-    expect(none.getFilter(true)).toBeUndefined();
+    expect(none.getReadSources()).toBeUndefined();
   });
 
   test("at most so many addresses held apart; the rest are anyone's", () => {
@@ -288,5 +293,82 @@ describe("reading a window's probes", () => {
 
     expect(sources.isEmpty()).toBe(true);
     expect(logger.warn).toHaveBeenCalled();
+  });
+});
+
+/*
+ * #12245: the destinations of a window's flagged rows are read again
+ * together, where each row was a read of the window of its own.
+ */
+describe("the reads a window's flagged rows' destinations take", () => {
+  function scan(ports: number): PortScanRow {
+    return {
+      srcIp: "10.0.0.250",
+      dstIp: `10.0.9.${ports}`,
+      ports,
+      samplePorts: [],
+      flows: ports,
+      bytes: 0,
+      packets: 0,
+      firstSeen: WINDOW.from,
+      lastSeen: WINDOW.to,
+      deviceId: "",
+    };
+  }
+
+  function sweep(hosts: number): NetworkSweepRow {
+    return {
+      srcIp: "10.0.0.250",
+      dstPort: 161,
+      hosts,
+      sampleHosts: [],
+      flows: hosts,
+      bytes: 0,
+      packets: 0,
+      firstSeen: WINDOW.from,
+      lastSeen: WINDOW.to,
+      deviceId: "",
+    };
+  }
+
+  function sizes(plans: Array<ProbeDestinationsReadPlan>): Array<string> {
+    return plans.map((plan: ProbeDestinationsReadPlan): string => {
+      return `${plan.scans.length} scans, ${plan.sweeps.length} sweeps`;
+    });
+  }
+
+  test("every row of a window in one read, however many rows there are", () => {
+    expect(
+      sizes(
+        planProbeDestinationReads({
+          scans: Array.from({ length: 100 }, (): PortScanRow => {
+            return scan(26);
+          }),
+          sweeps: Array.from({ length: 100 }, (): NetworkSweepRow => {
+            return sweep(40);
+          }),
+        }),
+      ),
+    ).toEqual(["100 scans, 100 sweeps"]);
+  });
+
+  test("rows that reach more destinations than one read holds: as few reads as hold them, each row read whole", () => {
+    // Six sweeps of a /16, each read again for at most MAX_PROBE_DESTINATIONS_READ hosts.
+    expect(MAX_PROBE_DESTINATIONS_READ).toBe(20000);
+    expect(MAX_PROBE_DESTINATIONS_PER_READ).toBe(100000);
+    expect(
+      sizes(
+        planProbeDestinationReads({
+          scans: [scan(26)],
+          sweeps: Array.from({ length: 6 }, (): NetworkSweepRow => {
+            return sweep(65536);
+          }),
+        }),
+      ),
+    ).toEqual(["1 scans, 4 sweeps", "0 scans, 2 sweeps"]);
+  });
+
+  test("nothing to read again: no read", () => {
+    expect(planProbeDestinationReads({ scans: [], sweeps: [] })).toEqual([]);
   });
 });
