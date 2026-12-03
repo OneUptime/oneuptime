@@ -14,9 +14,12 @@ import JobDeadline from "Common/Server/Utils/JobDeadline";
 import logger from "Common/Server/Utils/Logger";
 import MonitorResourceUtil from "Common/Server/Utils/Monitor/MonitorResource";
 import { logMonitorEvaluationError } from "Common/Server/Utils/Monitor/NonActionableIngestError";
+import NetworkDeviceProbeBehindNotice from "Common/Server/Utils/Monitor/NetworkDeviceProbeBehindNotice";
 import NetworkDeviceStalePoll, {
   MIN_STALE_AFTER_IN_MINUTES,
+  StalePoll,
   StalePollProbe,
+  StalePollState,
 } from "Common/Server/Utils/Monitor/NetworkDeviceStalePoll";
 import NetworkDeviceStalePollReports, {
   StalePollReport,
@@ -60,6 +63,17 @@ import MonitorPauseState from "Common/Utils/Monitor/MonitorPauseState";
  *
  * And the monitors whose steps name a device that no longer exists, through
  * MonitorNetworkDevice too (its rows outlive the device), the same way.
+ *
+ * A device whose probe is connected and behind on its network device polls
+ * is waiting in the probe's queue, not down: it may go as much longer
+ * without a poll as the probe is behind (NetworkDeviceStalePoll,
+ * StalePollState.WaitingForProbe). Its monitors are not evaluated, nor its
+ * spell stamped, so they keep the status of their last poll and page nobody
+ * - and a later run that finds the probe disconnected, or caught up with
+ * the device still unpolled, evaluates them then. The first time in a
+ * spell that a run holds a device back for a probe, the probe's owners are
+ * told (NetworkDeviceProbeBehindNotice). A device whose probe could not be
+ * read is left for the next run: whether its probe is behind decides.
  */
 
 export const JOB_NAME: string = "NetworkDeviceMonitor:CheckStalePolls";
@@ -130,6 +144,15 @@ export interface StalePollSweepResult {
    * device is still stale is evaluated for the spell then.
    */
   refused: number;
+  /*
+   * Devices past their own window whose monitors wait for their probe,
+   * connected and behind by enough to explain the wait: not evaluated.
+   */
+  waitingForProbe: number;
+  // Devices left for the next run because their probe could not be read.
+  probeUnread: number;
+  // Probes whose owners this run told that their devices wait for them.
+  probesTold: number;
   // The run's deadline passed (RunCron) before it read every page.
   stoppedAtDeadline: boolean;
 }
@@ -139,6 +162,8 @@ export interface StalePollSweepResult {
  * its deadline passes - its time limit, or its lock lost (RunCron, CronLock) -
  * flushing completed spell stamps before returning so the next run skips what
  * was already reported and makes steady progress through large backlogs.
+ * However it stops, the owners of the probes whose devices it held back are
+ * told, once a spell.
  */
 export const checkStalePolls: (data: {
   now: Date;
@@ -154,9 +179,38 @@ export const checkStalePolls: (data: {
     alreadyReported: 0,
     failed: 0,
     refused: 0,
+    waitingForProbe: 0,
+    probeUnread: 0,
+    probesTold: 0,
     stoppedAtDeadline: false,
   };
 
+  const heldDevices: HeldDevices = new HeldDevices();
+
+  try {
+    await sweepStalePolls({
+      now: data.now,
+      deadline: data.deadline,
+      result: result,
+      heldDevices: heldDevices,
+    });
+  } finally {
+    result.waitingForProbe = heldDevices.getWaitingCount();
+    result.probeUnread = heldDevices.getProbeUnreadCount();
+    result.probesTold = await heldDevices.tellOwners();
+  }
+
+  return result;
+};
+
+// The sweep itself: the stale devices, page by page, then the gone ones.
+async function sweepStalePolls(data: {
+  now: Date;
+  deadline: JobDeadline;
+  result: StalePollSweepResult;
+  heldDevices: HeldDevices;
+}): Promise<StalePollSweepResult> {
+  const result: StalePollSweepResult = data.result;
   const activeProjects: ActiveProjects = new ActiveProjects();
   const assignedProbes: AssignedProbes = new AssignedProbes();
 
@@ -282,6 +336,7 @@ export const checkStalePolls: (data: {
     const evaluations: Array<StaleEvaluation> = await findStaleEvaluations({
       devices: devices,
       assignedProbes: assignedProbes,
+      heldDevices: data.heldDevices,
       now: data.now,
       deadline: data.deadline,
       getSilenceCutoff: getSilenceCutoff,
@@ -352,6 +407,7 @@ export const checkStalePolls: (data: {
     const evaluations: Array<StaleEvaluation> = await findStaleEvaluations({
       devices: devices,
       assignedProbes: assignedProbes,
+      heldDevices: data.heldDevices,
       now: data.now,
       deadline: data.deadline,
       getSilenceCutoff: getSilenceCutoff,
@@ -378,11 +434,18 @@ export const checkStalePolls: (data: {
   }
 
   return result;
-};
+}
 
+/*
+ * Whether the device has gone without a poll for longer than it may, in
+ * time OneUptime was receiving (ReceivingCoverage): its own window unless
+ * `staleAfterInMinutes` says longer - its probe's backlog on top
+ * (NetworkDeviceStalePoll.getStalePoll).
+ */
 async function isDeviceSilentPastCutoff(data: {
   device: NetworkDevice;
   monitorCreatedAt?: Date | undefined;
+  staleAfterInMinutes?: number | undefined;
   getSilenceCutoff: (silenceInMinutes: number) => Promise<Date>;
 }): Promise<boolean> {
   const since: Date | undefined =
@@ -398,6 +461,7 @@ async function isDeviceSilentPastCutoff(data: {
   }
 
   const staleAfterInMinutes: number =
+    data.staleAfterInMinutes ??
     NetworkDeviceStalePoll.getStaleAfterInMinutes(
       data.device.pollingIntervalInMinutes,
     );
@@ -410,11 +474,14 @@ async function isDeviceSilentPastCutoff(data: {
  * The evaluations the devices call for: for each enabled monitor watching
  * one, its steps that name the device and can say it is unreachable, while
  * the device is stale for that monitor (a device never polled is stale only
- * once the newer of it and the monitor has existed long enough).
+ * once the newer of it and the monitor has existed long enough). A device
+ * waiting in its behind probe's queue, or whose probe could not be read, is
+ * held back (heldDevices) rather than evaluated.
  */
 async function findStaleEvaluations(data: {
   devices: Map<string, WatchedDevice>;
   assignedProbes: AssignedProbes;
+  heldDevices: HeldDevices;
   now: Date;
   deadline: JobDeadline;
   getSilenceCutoff: (silenceInMinutes: number) => Promise<Date>;
@@ -509,19 +576,43 @@ async function findStaleEvaluations(data: {
         const device: NetworkDevice | null =
           data.devices.get(deviceId)?.device || null;
 
-        const probe: StalePollProbe | undefined = device?.probeId
-          ? data.assignedProbes.get(device.probeId) || undefined
-          : undefined;
+        /*
+         * The device's probe: null when it has none, or none by that id.
+         * Undefined when it could not be read - and whether it is behind
+         * decides whether the device waits for it, so the device is left
+         * for the next run, which reads it again.
+         */
+        const probe: StalePollProbe | null | undefined = device?.probeId
+          ? data.assignedProbes.get(device.probeId)
+          : null;
 
-        const staleReason: string | undefined =
-          NetworkDeviceStalePoll.getStaleReason({
-            device: device,
+        if (device?.probeId && probe === undefined) {
+          data.heldDevices.addProbeUnread(deviceId);
+          continue;
+        }
+
+        const stalePoll: StalePoll = NetworkDeviceStalePoll.getStalePoll({
+          device: device,
+          probe: probe,
+          monitorCreatedAt: monitor.createdAt,
+          now: data.now,
+        });
+
+        if (
+          stalePoll.state === StalePollState.WaitingForProbe &&
+          device?.probeId &&
+          probe
+        ) {
+          // Waiting in its probe's queue: its monitors keep their status.
+          data.heldDevices.addWaiting({
+            probeId: device.probeId,
             probe: probe,
-            monitorCreatedAt: monitor.createdAt,
-            now: data.now,
+            deviceId: deviceId,
           });
+          continue;
+        }
 
-        if (!staleReason) {
+        if (stalePoll.state !== StalePollState.Stale || !stalePoll.reason) {
           continue;
         }
 
@@ -530,6 +621,7 @@ async function findStaleEvaluations(data: {
           !(await isDeviceSilentPastCutoff({
             device: device,
             monitorCreatedAt: monitor.createdAt,
+            staleAfterInMinutes: stalePoll.staleAfterInMinutes,
             getSilenceCutoff: data.getSilenceCutoff,
           }))
         ) {
@@ -541,7 +633,7 @@ async function findStaleEvaluations(data: {
           deviceId: deviceId,
           device: device,
           steps: steps,
-          staleReason: staleReason,
+          staleReason: stalePoll.reason,
           report: {
             monitorId: monitorId,
             deviceId: deviceId,
@@ -823,10 +915,89 @@ class ActiveProjects {
 }
 
 /*
- * Assigned probe status for probe-aware stale-poll root-cause attribution
- * (#11880, #12026), read once per probe ID per sweep run. Best-effort: a
- * lookup failure leaves the probe unknown so stale-poll evaluation still runs
- * with the fallback wording.
+ * The devices this run held back rather than evaluate: those waiting in a
+ * behind probe's queue (StalePollState.WaitingForProbe), by probe, whose
+ * owners are told once a spell (NetworkDeviceProbeBehindNotice); and those
+ * whose probe could not be read, left for the next run. Each device counted
+ * once, however many monitors watch it.
+ */
+class HeldDevices {
+  private waitingByProbe: Map<
+    string,
+    { probeId: ObjectID; probe: StalePollProbe; deviceIds: Set<string> }
+  > = new Map();
+
+  private probeUnread: Set<string> = new Set();
+
+  public addWaiting(data: {
+    probeId: ObjectID;
+    probe: StalePollProbe;
+    deviceId: string;
+  }): void {
+    const key: string = data.probeId.toString();
+    const waiting:
+      | { probeId: ObjectID; probe: StalePollProbe; deviceIds: Set<string> }
+      | undefined = this.waitingByProbe.get(key);
+
+    if (waiting) {
+      waiting.deviceIds.add(data.deviceId);
+      return;
+    }
+
+    this.waitingByProbe.set(key, {
+      probeId: data.probeId,
+      probe: data.probe,
+      deviceIds: new Set([data.deviceId]),
+    });
+  }
+
+  public addProbeUnread(deviceId: string): void {
+    this.probeUnread.add(deviceId);
+  }
+
+  public getWaitingCount(): number {
+    let count: number = 0;
+
+    for (const waiting of this.waitingByProbe.values()) {
+      count += waiting.deviceIds.size;
+    }
+
+    return count;
+  }
+
+  public getProbeUnreadCount(): number {
+    return this.probeUnread.size;
+  }
+
+  /*
+   * Tells the owners of each probe whose devices wait for it, unless they
+   * were told for the spell it is in. How many probes' owners were told.
+   */
+  public async tellOwners(): Promise<number> {
+    let told: number = 0;
+
+    for (const waiting of this.waitingByProbe.values()) {
+      if (
+        await NetworkDeviceProbeBehindNotice.tellOnce({
+          probeId: waiting.probeId,
+          probe: waiting.probe,
+          waitingDeviceCount: waiting.deviceIds.size,
+        })
+      ) {
+        told++;
+      }
+    }
+
+    return told;
+  }
+}
+
+/*
+ * The assigned probes' status, read once per probe ID per sweep run: whether
+ * each is disconnected or connected and behind on its device polls, which
+ * decides whether a device waits for it and what the stale reason says
+ * (#11880, #12026). A lookup that fails leaves its probes unknown, and their
+ * devices are left for the next run.
  */
 class AssignedProbes {
   private known: Map<string, StalePollProbe | null> = new Map();
@@ -861,6 +1032,7 @@ class AssignedProbes {
           connectionStatus: true,
           lastAlive: true,
           devicePollsLateSince: true,
+          devicePollsLastLateAt: true,
           devicePollsLastLateDueAt: true,
         },
         skip: 0,
@@ -887,15 +1059,17 @@ class AssignedProbes {
                 connectionStatus: probe.connectionStatus,
                 lastAlive: probe.lastAlive,
                 devicePollsLateSince: probe.devicePollsLateSince,
+                devicePollsLastLateAt: probe.devicePollsLastLateAt,
                 devicePollsLastLateDueAt: probe.devicePollsLastLateDueAt,
               }
             : null,
         );
       }
     } catch (err) {
-      logger.debug(
-        `${JOB_NAME}: could not load assigned probe status for stale-poll attribution: ${err instanceof Error ? err.message : String(err)}`,
+      logger.error(
+        `${JOB_NAME}: could not read the probes of stale devices; their monitors are left for the next run, which reads them again.`,
       );
+      logger.error(err);
     }
   }
 }
@@ -911,7 +1085,7 @@ RunCron(
       });
 
       logger.debug(
-        `${JOB_NAME}: read ${result.devicesRead} device(s) whose polls may have stopped, ${result.staleDevices} stale; evaluated ${result.evaluated} monitor(s), ${result.alreadyReported} already evaluated for their spell, ${result.refused} no longer monitored, ${result.failed} failed${result.stoppedAtDeadline ? ", stopped at the job's deadline" : ""}.`,
+        `${JOB_NAME}: read ${result.devicesRead} device(s) whose polls may have stopped, ${result.staleDevices} stale; ${result.waitingForProbe} waiting for a probe that is behind (${result.probesTold} probe(s)' owners told), ${result.probeUnread} left for the next run as their probe could not be read; evaluated ${result.evaluated} monitor(s), ${result.alreadyReported} already evaluated for their spell, ${result.refused} no longer monitored, ${result.failed} failed${result.stoppedAtDeadline ? ", stopped at the job's deadline" : ""}.`,
       );
     } catch (err) {
       logger.error(`Error in ${JOB_NAME}`);

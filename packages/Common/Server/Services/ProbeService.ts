@@ -114,6 +114,23 @@ const PROBE_AUTH_KEY_REVOKED_SENTINEL: string = "revoked";
  */
 const PROBE_CACHE_OPERATION_TIMEOUT_IN_MS: number = 2000;
 
+/*
+ * What a probe's owners are told when it is behind on its network device
+ * polls and that holds its devices' monitors back: while a probe is behind,
+ * the devices waiting in its queue keep their monitors' last status rather
+ * than being called offline (NetworkDeviceStalePoll), and its owners hear of
+ * it once a spell (NetworkDeviceProbeBehindNotice), as "Probe status
+ * changed": a probe's status is Connected, Disconnected or Behind.
+ */
+export interface ProbeDevicePollsBehind {
+  // When the probe fell behind (ProbeBehindUtil.getDevicePollsBehindSince).
+  behindSince: Date;
+  // How far behind it is, in words ("21 minutes"), when known.
+  behindBy?: string | undefined;
+  // How many of its devices have gone their whole window without a poll.
+  waitingDeviceCount: number;
+}
+
 export class Service extends ProjectReferencesService<Model> {
   /*
    * Short process-local memo (10s) of recently throttled probe IDs so rapid
@@ -1103,9 +1120,35 @@ export class Service extends ProjectReferencesService<Model> {
     return Promise.resolve(onDelete);
   }
 
+  /*
+   * What a Behind notice says beyond the probe's status (statusDetails in
+   * the email): why its devices' monitors keep their last status, and where
+   * to read what lets it catch up.
+   */
+  public static getDevicePollsBehindDetails(
+    devicePollsBehind: ProbeDevicePollsBehind,
+  ): string {
+    const count: number = devicePollsBehind.waitingDeviceCount;
+    const devices: string =
+      count === 1
+        ? "1 of its network devices has"
+        : `${count} of its network devices have`;
+    const behindBy: string = devicePollsBehind.behindBy
+      ? ` by ${devicePollsBehind.behindBy}`
+      : "";
+
+    return `${devices} gone longer than three polling intervals without a poll because the probe is behind${behindBy}. Their Network Device monitors keep the status of their last poll until the probe polls them, rather than saying the devices are offline, and a device that is down opens its incident when its poll comes. The probe's page says what lets it catch up.`;
+  }
+
+  /*
+   * Tells the probe's owners - or the project's owners when it has none -
+   * that its status changed: Connected or Disconnected, as it is now, or
+   * Behind on its network device polls when devicePollsBehind says so.
+   */
   @CaptureSpan()
   public async notifyOwnersOnStatusChange(data: {
     probeId: ObjectID;
+    devicePollsBehind?: ProbeDevicePollsBehind | undefined;
   }): Promise<void> {
     const probe: Model | null = await this.findOneById({
       id: data.probeId,
@@ -1154,10 +1197,18 @@ export class Service extends ProjectReferencesService<Model> {
       return; // no owners to notify.
     }
 
-    const connectionStatus: string =
-      probe.connectionStatus === ProbeConnectionStatus.Connected
+    const devicePollsBehind: ProbeDevicePollsBehind | undefined =
+      data.devicePollsBehind;
+
+    const connectionStatus: string = devicePollsBehind
+      ? "Behind"
+      : probe.connectionStatus === ProbeConnectionStatus.Connected
         ? "Connected"
         : "Disconnected";
+
+    const devicePollsBehindDetails: string | undefined = devicePollsBehind
+      ? Service.getDevicePollsBehindDetails(devicePollsBehind)
+      : undefined;
 
     for (const user of owners) {
       try {
@@ -1167,8 +1218,12 @@ export class Service extends ProjectReferencesService<Model> {
           probeDescription: probe.description || "No description provided",
           projectName: probe.project?.name || "Project",
           probeStatus: connectionStatus || "Unknown",
+          // The email's Status Since: when it fell behind, or last checked in.
           lastAlive: OneUptimeDate.getDateAsFormattedHTMLInMultipleTimezones({
-            date: probe.lastAlive || OneUptimeDate.getCurrentDate(),
+            date:
+              devicePollsBehind?.behindSince ||
+              probe.lastAlive ||
+              OneUptimeDate.getCurrentDate(),
             timezones: user.timezone ? [user.timezone] : [],
             use12HourFormat: OneUptimeDate.getPrefers12HourFormatFor(user),
           }),
@@ -1176,6 +1231,10 @@ export class Service extends ProjectReferencesService<Model> {
             await this.getLinkInDashboard(probe.projectId!, probe.id!)
           ).toString(),
         };
+
+        if (devicePollsBehindDetails) {
+          vars["statusDetails"] = devicePollsBehindDetails;
+        }
 
         if (doesResourceHasOwners === true) {
           vars["isOwner"] = "true";
@@ -1190,14 +1249,16 @@ export class Service extends ProjectReferencesService<Model> {
 
         const sms: SMSMessage = {
           message: buildNotificationSms(
-            `Probe ${probe.name} is ${connectionStatus}.`,
+            devicePollsBehind
+              ? `Probe ${probe.name} is ${connectionStatus} on its network device polls. The monitors of ${devicePollsBehind.waitingDeviceCount} of its devices keep their last status until it polls them.`
+              : `Probe ${probe.name} is ${connectionStatus}.`,
           ),
         };
 
         const callMessage: CallRequestMessage = {
           data: [
             {
-              sayMessage: `This is a message from OneUptime. Probe ${probe.name} is ${connectionStatus}. To unsubscribe from this notification go to User Settings in OneUptime Dashboard. Good bye.`,
+              sayMessage: `This is a message from OneUptime. Probe ${probe.name} is ${connectionStatus}.${devicePollsBehind ? " The monitors of its network devices keep their last status until it polls them." : ""} To unsubscribe from this notification go to User Settings in OneUptime Dashboard. Good bye.`,
             },
           ],
         };
