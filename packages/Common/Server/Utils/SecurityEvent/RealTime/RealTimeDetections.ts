@@ -22,8 +22,10 @@ import { screenSecurityEventRow } from "./RealTimeEventScreen";
 import RealTimeJobs, {
   REAL_TIME_EVENTS_PER_JOB,
   REAL_TIME_RULES_CACHE_TTL_MS,
+  RealTimeArrival,
   RealTimeCandidate,
   RealTimeJobData,
+  RealTimeJobRule,
 } from "./RealTimeJobs";
 import OldestKeyMap from "../../../../Utils/OldestKeyMap";
 
@@ -35,7 +37,12 @@ export {
   REAL_TIME_MAX_ATTEMPTS,
   REAL_TIME_RULES_CACHE_TTL_MS,
 } from "./RealTimeJobs";
-export type { RealTimeCandidate, RealTimeJobData } from "./RealTimeJobs";
+export type {
+  RealTimeArrival,
+  RealTimeCandidate,
+  RealTimeJobData,
+  RealTimeJobRule,
+} from "./RealTimeJobs";
 
 /*
  * REAL-TIME DETECTION RULES (Types/SecurityEvent/RealTimeDetection): a rule
@@ -48,12 +55,14 @@ export type { RealTimeCandidate, RealTimeJobData } from "./RealTimeJobs";
  * takes effect within half a minute) and screens every row against each in
  * memory (RealTimeEventScreen), never throwing into the write: a single
  * rule against its own detection, a correlation against each rule it reads.
- * A rule with candidates gets a job, a few seconds later
- * (RealTimeDetectionJob), that confirms them with the rule's own query, and
- * does what a scheduled run does with what matches: an alert, an incident
- * if asked for, a finding, a case, risk. A rule that fires on one event
- * reads just those events, by id; one that counts, and a correlation, read
- * the window of its interval they fall in, as it stood when they arrived.
+ * The events some rule may match get a job, a few seconds later
+ * (RealTimeDetectionJob), with every rule they may match (#12268): one count
+ * of whether they can be read yet, then each rule's own query, which does
+ * what a scheduled run does with what matches: an alert, an incident if
+ * asked for, a finding, a case, risk. A rule that fires on one event reads
+ * just its events, by id, in the seconds the write arrived in; one that
+ * counts, and a correlation, read the window of its interval they fall in,
+ * as it stood when they arrived.
  *
  * The engine's own findings are written past this - a finding is not an
  * event a source sent - and so is the setup test's attack, which runs every
@@ -72,6 +81,41 @@ export const REAL_TIME_MAX_CANDIDATES_PER_WRITE: number = 5000;
 
 // Room around the events' own times for the confirming read.
 export const REAL_TIME_TIME_PADDING_MS: number = 1000;
+
+/*
+ * When these rows arrived (createdAt), from the first second to the last;
+ * undefined when one of them does not say, as a read by it would leave
+ * that one out.
+ */
+export function getRealTimeArrival(
+  rows: Array<JSONObject>,
+): RealTimeArrival | undefined {
+  let firstMs: number | null = null;
+  let lastMs: number | null = null;
+
+  for (const row of rows) {
+    const createdAt: Date | null = readRowTime(row["createdAt"]);
+
+    if (!createdAt) {
+      return undefined;
+    }
+
+    const ms: number = createdAt.getTime();
+
+    firstMs = firstMs === null ? ms : Math.min(firstMs, ms);
+    lastMs = lastMs === null ? ms : Math.max(lastMs, ms);
+  }
+
+  if (firstMs === null || lastMs === null) {
+    return undefined;
+  }
+
+  // Whole seconds, as createdAt keeps them: the first down, the last up.
+  return {
+    startTime: new Date(Math.floor(firstMs / 1000) * 1000).toISOString(),
+    endTime: new Date(Math.ceil(lastMs / 1000) * 1000).toISOString(),
+  };
+}
 
 export interface RealTimeRule {
   id: string;
@@ -238,9 +282,10 @@ export default class RealTimeDetections {
 
   /*
    * A write's half: the rows it just stored, screened against the
-   * project's real-time rules, and a confirming job queued for each rule
-   * with candidates. Returns how many jobs were queued. Never throws: a
-   * write is never failed for a detection.
+   * project's real-time rules, and a confirming job queued for the events
+   * some rule may match - every rule they may match in the one job, its
+   * events in chunks of REAL_TIME_EVENTS_PER_JOB (#12268). Returns how many
+   * jobs were queued. Never throws: a write is never failed for a detection.
    */
   @CaptureSpan()
   public static async screen(data: {
@@ -267,19 +312,24 @@ export default class RealTimeDetections {
        * asked before each row of each rule (EventLoop.ts, #8925).
        */
       const eventLoopBudget: EventLoopBudget = new EventLoopBudget();
+      // The rows some rule may match, by their place in the write, as the events a job names.
+      const candidates: Map<number, RealTimeCandidate> = new Map();
+      // Each rule with candidates, and theirs: the rows' places in the write, in order.
+      const screened: Array<{ rule: RealTimeRule; rows: Array<number> }> = [];
 
       for (const rule of rules) {
-        const candidates: Array<RealTimeCandidate> = [];
+        const ruleRows: Array<number> = [];
 
-        for (const row of data.rows) {
+        for (let index: number = 0; index < data.rows.length; index++) {
           if (eventLoopBudget.isSpent()) {
             await eventLoopBudget.handBack();
           }
 
-          if (candidates.length >= REAL_TIME_MAX_CANDIDATES_PER_WRITE) {
+          if (ruleRows.length >= REAL_TIME_MAX_CANDIDATES_PER_WRITE) {
             break;
           }
 
+          const row: JSONObject = data.rows[index]!;
           const mayMatch: boolean = rule.rules.some(
             (screenedRule: SigmaRule): boolean => {
               return screenSecurityEventRow(screenedRule, row) !== "no";
@@ -290,28 +340,85 @@ export default class RealTimeDetections {
             continue;
           }
 
-          const id: JSONValue | undefined = row["_id"];
-          const time: Date | null = readRowTime(row["time"]);
+          if (!candidates.has(index)) {
+            const id: JSONValue | undefined = row["_id"];
+            const time: Date | null = readRowTime(row["time"]);
 
-          if (typeof id === "string" && id && time) {
-            candidates.push({ id, time: time.toISOString() });
+            if (typeof id !== "string" || !id || !time) {
+              continue;
+            }
+
+            candidates.set(index, { id, time: time.toISOString() });
+          }
+
+          ruleRows.push(index);
+        }
+
+        if (ruleRows.length > 0) {
+          screened.push({ rule, rows: ruleRows });
+        }
+      }
+
+      // The candidates in the order the write holds them, a job's worth at a time.
+      const order: Array<number> = Array.from(candidates.keys()).sort(
+        (a: number, b: number): number => {
+          return a - b;
+        },
+      );
+
+      for (
+        let offset: number = 0;
+        offset < order.length;
+        offset += REAL_TIME_EVENTS_PER_JOB
+      ) {
+        const chunk: Array<number> = order.slice(
+          offset,
+          offset + REAL_TIME_EVENTS_PER_JOB,
+        );
+        const placeOf: Map<number, number> = new Map();
+
+        chunk.forEach((index: number, place: number): void => {
+          placeOf.set(index, place);
+        });
+
+        const jobRules: Array<RealTimeJobRule> = [];
+
+        for (const entry of screened) {
+          const places: Array<number> = [];
+
+          for (const index of entry.rows) {
+            const place: number | undefined = placeOf.get(index);
+
+            if (place !== undefined) {
+              places.push(place);
+            }
+          }
+
+          if (places.length > 0) {
+            jobRules.push({
+              ruleId: entry.rule.id,
+              events: places,
+              ...(entry.rule.countsInWindows ? { countsInWindows: true } : {}),
+            });
           }
         }
 
-        for (
-          let offset: number = 0;
-          offset < candidates.length;
-          offset += REAL_TIME_EVENTS_PER_JOB
-        ) {
-          await this.enqueue({
-            projectId: data.projectId.toString(),
-            ruleId: rule.id,
-            events: candidates.slice(offset, offset + REAL_TIME_EVENTS_PER_JOB),
-            attempt: 1,
-            ...(rule.countsInWindows ? { countsInWindows: true } : {}),
-          });
-          jobs++;
-        }
+        const arrival: RealTimeArrival | undefined = getRealTimeArrival(
+          chunk.map((index: number): JSONObject => {
+            return data.rows[index]!;
+          }),
+        );
+
+        await this.enqueue({
+          projectId: data.projectId.toString(),
+          events: chunk.map((index: number): RealTimeCandidate => {
+            return candidates.get(index)!;
+          }),
+          rules: jobRules,
+          attempt: 1,
+          ...(arrival ? { arrival } : {}),
+        });
+        jobs++;
       }
 
       return jobs;
