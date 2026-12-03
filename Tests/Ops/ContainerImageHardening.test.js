@@ -1727,6 +1727,8 @@ describe("App", () => {
     const MODEL = "/usr/src/Common/Server/Utils/DataSecurity/Model";
     // The compatible endpoints' translation threads (#12278), which the App's pool starts.
     const COMPATIBLE = "/usr/src/app/FeatureSet/Telemetry/Utils/Compatible";
+    // The thread a dSYM upload is read in, off the event loop (#12289).
+    const DSYM = "/usr/src/app/FeatureSet/Telemetry/Utils/Dsym";
     // The worker thread the OpenAPI spec is built in, off the event loop (#12168).
     const UTILS = "/usr/src/Common/Server/Utils";
     /*
@@ -1745,6 +1747,7 @@ describe("App", () => {
         `--entry ${CALENDAR}/ExternalCalendarExpansionWorker.cjs`,
         `--entry ${MODEL}/NameAddressModelWorker.cjs`,
         `--entry ${COMPATIBLE}/CompatibleTranslationWorker.cjs`,
+        `--entry ${DSYM}/DsymUploadWorker.cjs`,
         `--entry ${UTILS}/OpenAPISpecWorker.cjs`,
         "--entry /usr/src/Common/Server/Utils/TsNode/PrecompiledSourceMaps.js",
         ...extraEntries.map((entry) => {
@@ -1754,6 +1757,7 @@ describe("App", () => {
         `--entry-loader ${CALENDAR}/ExternalCalendarExpansion.ts`,
         `--entry-loader ${MODEL}/NameAddressModelThread.ts`,
         `--entry-loader ${COMPATIBLE}/CompatibleTranslationPool.ts`,
+        `--entry-loader ${DSYM}/DsymUploadThread.ts`,
         `--entry-loader ${UTILS}/OpenAPISpecThread.ts`,
         "--package /usr/src/Common",
         "&& npm prune --omit=dev --offline --no-audit --no-fund",
@@ -1838,7 +1842,7 @@ describe("App", () => {
         return match[1];
       });
 
-      expect(files).toHaveLength(13);
+      expect(files).toHaveLength(15);
       for (const file of files) {
         const [prefix, repository] = inImage.find(([candidate]) => {
           return file.startsWith(candidate);

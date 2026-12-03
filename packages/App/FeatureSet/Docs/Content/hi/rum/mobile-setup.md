@@ -236,7 +236,7 @@ oneuptime dsym upload "$ARCHIVE_PATH/dSYMs" --app storefront-ios --url https://o
 CLI `.dSYM` बंडल, उनके फ़ोल्डर और ज़िप, और DWARF फ़ाइलें जहाँ भी हों, पढ़ता है, और हर बाइनरी का केवल UUID, आर्किटेक्चर और फ़ंक्शन के नाम भेजता है: किसी बड़े ऐप के dSYM सैकड़ों मेगाबाइट के होते हैं, उनके नाम कुछ ही मेगाबाइट के। CLI के बिना, किसी dSYM की DWARF फ़ाइल, या `.dSYM` बंडल की ज़िप, जैसी है वैसी ही भेजें, हर फ़ाइल 50 MB तक:
 
 ```bash
-curl --fail -X POST "https://oneuptime.com/dsyms/v1/upload" \
+curl --fail --retry 5 -X POST "https://oneuptime.com/dsyms/v1/upload" \
   -H "x-oneuptime-token: YOUR_TELEMETRY_INGESTION_TOKEN" \
   -F "appName=storefront-ios" \
   -F "dsym=@MyApp.app.dSYM/Contents/Resources/DWARF/MyApp"
