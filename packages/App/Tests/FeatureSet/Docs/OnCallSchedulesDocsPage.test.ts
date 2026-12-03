@@ -613,10 +613,13 @@ describe("the On-Call Schedules docs page", () => {
         "**Discard** puts the layers back as they were last saved.",
         "Leaving the page before you save asks first",
         "If someone else changed the layers after you opened the page, your changes are not saved over theirs.",
-        "**Add Layer** adds its layer at once",
+        "A layer added with **Add Layer**, and a change to a layer's settings, wait for **Save changes** too.",
       ]) {
         expect(layers).toContain(sentence);
       }
+
+      // A new layer is in the draft until Save changes, as every other change is.
+      expect(layers).not.toContain("adds its layer at once");
     });
 
     it("says each person keeps one colour, as the layer cards and the timeline both draw it", () => {
