@@ -1347,6 +1347,9 @@ jobs:
           ESCALATION_RULE_RESPONDER_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           ESCALATION_RULE_RESPONDER_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           ESCALATION_RULE_RESPONDER_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          FOREIGN_KEY_INDEX_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          FOREIGN_KEY_INDEX_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          FOREIGN_KEY_INDEX_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           INCIDENT_ALERT_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           INCIDENT_ALERT_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           INCIDENT_ALERT_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
@@ -1370,6 +1373,7 @@ jobs:
           RUN_POSTGRES_ATTACHED_FILES_TESTS: "true"
           RUN_POSTGRES_CUSTOM_ROLE_TESTS: "true"
           RUN_POSTGRES_ESCALATION_RULE_RESPONDER_TESTS: "true"
+          RUN_POSTGRES_FOREIGN_KEY_INDEX_TESTS: "true"
           RUN_POSTGRES_INCIDENT_ALERT_TESTS: "true"
           RUN_POSTGRES_MONITOR_INDEX_TESTS: "true"
           RUN_POSTGRES_NETWORK_DEVICE_POLL_CLAIM_TESTS: "true"
@@ -1404,6 +1408,7 @@ jobs:
           Tests/Server/Services/AiRunOutputReadPostgres.test.ts
           Tests/Server/Services/NetworkDevicePollClaimPostgres.test.ts
           Tests/Server/Infrastructure/Postgres/MonitorIndexesPostgres.test.ts
+          Tests/Server/Infrastructure/Postgres/AddTwoFactorAndForeignKeyIndexesPostgres.test.ts
           Tests/Server/Utils/Workflow/RunRecordSearchPostgres.test.ts
           Tests/Server/Services/IncidentAlertPostgres.test.ts
           Tests/Server/Utils/Topology/TopologyQueriesPostgres.test.ts
