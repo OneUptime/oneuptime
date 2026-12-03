@@ -2,6 +2,11 @@ import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBa
 import DatabaseService from "Common/Server/Services/DatabaseService";
 import logger from "Common/Server/Utils/Logger";
 import ProjectSet from "Common/Server/Utils/Telemetry/ProjectSet";
+import TelemetryConfigVersions, {
+  CONFIG_KEPT_WHILE_UNCHANGED_MS,
+  TelemetryConfigKind,
+  TelemetryConfigVersion,
+} from "Common/Server/Utils/Telemetry/TelemetryConfigVersions";
 import DatabaseNotConnectedException from "Common/Types/Exception/DatabaseNotConnectedException";
 import ObjectID from "Common/Types/ObjectID";
 
@@ -33,6 +38,14 @@ export type ConfigModelType = { new (): BaseModel };
  * first read failed, or Postgres is not connected - each project is read on
  * its own, as before: "not known" is never taken for "none", so no batch
  * goes without its scrub rules because a set could not be read.
+ *
+ * A set is now read again when a write of its kind says so, not every
+ * minute (#12534): it is kept with where its kind stood when it was read
+ * (TelemetryConfigVersions), for up to CONFIG_KEPT_WHILE_UNCHANGED_MS, and
+ * read again - the batch waits for the read - once any project's
+ * configuration of the kind changed, on every server within moments. While
+ * where the kind stands cannot be read, a set is read again every minute,
+ * as before; once it can be read again, the set is read again at once.
  */
 
 // Together a minute: a set is never used more than a minute after its read.
@@ -80,12 +93,18 @@ export default class ConfiguredProjects {
   private static failedReadLastLoggedAt: number = Number.NEGATIVE_INFINITY;
 
   private readonly projects: ProjectSet;
+  // The kind whose writes say when to read the set again.
+  private readonly kind: TelemetryConfigKind | null;
+  // Where the kind stands could not be read the last time it was asked.
+  private wasVersionUnreadable: boolean = false;
 
   public constructor(data: {
     modelType: ConfigModelType;
     // What a project has, for the log: "log drop filters".
     what: string;
+    kind?: TelemetryConfigKind | undefined;
   }) {
+    this.kind = data.kind || null;
     this.projects = new ProjectSet(
       `which projects have ${data.what}`,
       (): Promise<Set<string>> => {
@@ -97,6 +116,7 @@ export default class ConfiguredProjects {
       CONFIGURED_PROJECTS_TTL_MS,
       CONFIGURED_PROJECTS_FAILED_READ_TTL_MS,
       CONFIGURED_PROJECTS_MAX_STALE_MS,
+      CONFIG_KEPT_WHILE_UNCHANGED_MS,
     );
 
     ConfiguredProjects.all.add(this);
@@ -117,7 +137,9 @@ export default class ConfiguredProjects {
    * scrub rules a project is known to have (#12550).
    */
   public async has(projectId: ObjectID | string): Promise<boolean | null> {
-    const projectIds: Set<string> | null = await this.projects.getIfRead();
+    const projectIds: Set<string> | null = await this.projects.getIfRead(
+      await this.getVersion(),
+    );
 
     if (projectIds === null) {
       return null;
@@ -129,12 +151,40 @@ export default class ConfiguredProjects {
   // Forget this set, so the next batch waits for a read: for tests.
   public clear(): void {
     this.projects.clear();
+    this.wasVersionUnreadable = false;
+  }
+
+  /*
+   * Where the kind stands, as the set's version: null while it cannot be
+   * read (the set is read every minute then, as before). Once it can be
+   * read again, the set is read again: a change made meanwhile may never
+   * have been told.
+   */
+  private async getVersion(): Promise<string | null> {
+    if (!this.kind) {
+      return null;
+    }
+
+    const version: TelemetryConfigVersion | null =
+      await TelemetryConfigVersions.getVersion(this.kind);
+
+    if (!version) {
+      this.wasVersionUnreadable = true;
+      return null;
+    }
+
+    if (this.wasVersionUnreadable) {
+      this.wasVersionUnreadable = false;
+      this.projects.forget();
+    }
+
+    return `${version.kindGeneration}|${version.everyProjectGeneration}`;
   }
 
   // Forget every set: for tests.
   public static clearAll(): void {
     for (const configured of ConfiguredProjects.all) {
-      configured.projects.clear();
+      configured.clear();
     }
 
     ConfiguredProjects.failedReadLastLoggedAt = Number.NEGATIVE_INFINITY;

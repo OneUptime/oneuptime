@@ -6,6 +6,7 @@ import ObjectID from "Common/Types/ObjectID";
 import { JSONObject } from "Common/Types/JSON";
 import ConfiguredProjects from "../Utils/ConfiguredProjects";
 import PipelineCache from "../Utils/PipelineCache";
+import { TelemetryConfigKind } from "Common/Server/Utils/Telemetry/TelemetryConfigVersions";
 import { ScrubRulesUnreadableError } from "../Utils/ScrubRulesUnreadable";
 import { ScrubHashedAddressRecorder } from "Common/Server/Utils/Telemetry/ScrubAction";
 import {
@@ -22,7 +23,8 @@ import LogScrubEngine, {
  * A PROJECT'S LOG SCRUB RULES, AS INGEST RUNS THEM.
  *
  * Loads each project's enabled rules in their order, compiles them once and
- * keeps them a minute, then hands each log row to the one log engine
+ * keeps them until a write of them says they changed (#12534), then
+ * hands each log row to the one log engine
  * (Common/Server/Utils/Telemetry/ScrubEngine/LogScrubEngine) - the code
  * Data Security's proof of a rule runs too (#10366), so a rule proven on a
  * finding's records is the rule ingest runs. The engine holds what a rule
@@ -38,18 +40,26 @@ const CACHE_TTL_MS: number = 60 * 1000; // 60 seconds
 const MAX_CACHED_PROJECTS: number = 10_000;
 
 /*
- * A project's, kept a minute: loads that overlap share one read
+ * A project's, kept until a write of them says they changed, on any
+ * server (TelemetryConfigVersions, #12534) - a minute while that cannot
+ * be known: loads that overlap share one read
  * (PipelineCache). Only a project with an enabled row is read at all
  * (ConfiguredProjects, #12281): any other has none. A read again that
  * fails answers what the last one found (#12532).
  */
 const scrubRuleCache: PipelineCache<Array<CompiledRule>> = new PipelineCache<
   Array<CompiledRule>
->(MAX_CACHED_PROJECTS, CACHE_TTL_MS, "log scrub rules");
+>(
+  MAX_CACHED_PROJECTS,
+  CACHE_TTL_MS,
+  "log scrub rules",
+  TelemetryConfigKind.LogScrubRules,
+);
 
 const configuredProjects: ConfiguredProjects = new ConfiguredProjects({
   modelType: LogScrubRule,
   what: "log scrub rules",
+  kind: TelemetryConfigKind.LogScrubRules,
 });
 
 export class LogScrubRuleService {

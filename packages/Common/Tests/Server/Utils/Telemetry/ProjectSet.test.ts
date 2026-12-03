@@ -286,3 +286,178 @@ describe("clear()", () => {
     expect(await projects.getIfRead()).toBeNull();
   });
 });
+
+/*
+ * Under a version (#12534): what the telemetry loaders pass when they know
+ * where their kind stands - read again when the version moves, kept while
+ * it holds for up to the versioned TTL, a failed read kept its few seconds.
+ */
+describe("under a version", () => {
+  const VERSIONED_TTL_MS: number = 10 * 60_000;
+
+  function versionedSet(): ProjectSet {
+    return new ProjectSet(
+      "which projects have a thing",
+      read,
+      (what: string, err: unknown): void => {
+        failedReads.push(`${what}: ${(err as Error).message}`);
+      },
+      TTL_MS,
+      FAILED_READ_TTL_MS,
+      MAX_STALE_MS,
+      VERSIONED_TTL_MS,
+    );
+  }
+
+  test("a set read under a version is used while it holds, with no read, up to the versioned TTL", async () => {
+    answers.push(answer("a"));
+    const projects: ProjectSet = versionedSet();
+
+    expect(sorted(await projects.getIfRead("v1"))).toEqual(["a"]);
+
+    // Long past the TTL without a version: still no read.
+    now = T0 + VERSIONED_TTL_MS - 1;
+    expect(sorted(await projects.getIfRead("v1"))).toEqual(["a"]);
+    expect(reads).toBe(1);
+
+    // The versioned TTL over: the get waits for a read.
+    answers.push(answer("a", "b"));
+    now = T0 + VERSIONED_TTL_MS;
+    expect(sorted(await projects.getIfRead("v1"))).toEqual(["a", "b"]);
+    expect(reads).toBe(2);
+  });
+
+  test("a version that moved: the get waits for a read, once for every get that asks under it", async () => {
+    answers.push(answer("a"));
+    const projects: ProjectSet = versionedSet();
+    await projects.getIfRead("v1");
+
+    const deferred: Array<Deferred> = [];
+    answers.push(held(deferred));
+
+    let answered: number = 0;
+    const gets: Array<Promise<Set<string> | null>> = Array.from(
+      { length: 50 },
+      (): Promise<Set<string> | null> => {
+        return projects
+          .getIfRead("v2")
+          .then((projectIds: Set<string> | null) => {
+            answered++;
+            return projectIds;
+          });
+      },
+    );
+
+    await settle();
+    // Nothing is answered from the set of the version before.
+    expect(answered).toBe(0);
+    expect(reads).toBe(2);
+
+    deferred[0]!.resolve(new Set<string>(["a", "new"]));
+
+    for (const projectIds of await Promise.all(gets)) {
+      expect(sorted(projectIds)).toEqual(["a", "new"]);
+    }
+
+    expect(sorted(await projects.getIfRead("v2"))).toEqual(["a", "new"]);
+    expect(reads).toBe(2);
+  });
+
+  test("a read under a version that has moved on stores nothing over the newer read", async () => {
+    answers.push(answer("a"));
+    const projects: ProjectSet = versionedSet();
+    await projects.getIfRead("v1");
+
+    const older: Array<Deferred> = [];
+    answers.push(held(older));
+    const olderGet: Promise<Set<string> | null> = projects.getIfRead("v2");
+
+    answers.push(answer("newest"));
+    expect(sorted(await projects.getIfRead("v3"))).toEqual(["newest"]);
+
+    older[0]!.resolve(new Set<string>(["stale"]));
+    expect(sorted(await olderGet)).toEqual(["stale"]);
+
+    expect(sorted(await projects.getIfRead("v3"))).toEqual(["newest"]);
+    expect(reads).toBe(3);
+  });
+
+  test("a read that fails keeps what was read last for its few seconds under any version, then is read again", async () => {
+    answers.push(answer("a"));
+    const projects: ProjectSet = versionedSet();
+    await projects.getIfRead("v1");
+
+    answers.push(failure("database is down"));
+    expect(sorted(await projects.getIfRead("v2"))).toEqual(["a"]);
+    expect(failedReads).toEqual([
+      "which projects have a thing: database is down",
+    ]);
+
+    // Not asked again by every batch while it fails.
+    now = T0 + FAILED_READ_TTL_MS - 1;
+    expect(sorted(await projects.getIfRead("v3"))).toEqual(["a"]);
+    expect(reads).toBe(2);
+
+    answers.push(answer("a", "b"));
+    now = T0 + FAILED_READ_TTL_MS;
+    expect(sorted(await projects.getIfRead("v3"))).toEqual(["a", "b"]);
+    expect(reads).toBe(3);
+  });
+
+  test("never read and the read fails: not known, as without a version", async () => {
+    answers.push(failure("database is down"));
+    const projects: ProjectSet = versionedSet();
+
+    expect(await projects.getIfRead("v1")).toBeNull();
+    expect(Array.from(await projects.get("v1"))).toEqual([]);
+  });
+
+  test("asked without a version, a set read under one is used its TTL as before, then read again", async () => {
+    answers.push(answer("a"));
+    const projects: ProjectSet = versionedSet();
+    await projects.getIfRead("v1");
+
+    now = T0 + TTL_MS - 1;
+    expect(sorted(await projects.getIfRead())).toEqual(["a"]);
+    expect(reads).toBe(1);
+
+    // Past its time by more than the bound: the get waits for the read.
+    answers.push(answer("b"));
+    now = T0 + TTL_MS + MAX_STALE_MS + 1;
+    expect(sorted(await projects.getIfRead())).toEqual(["b"]);
+    expect(reads).toBe(2);
+  });
+
+  test("a set read without a version is read again once one is known", async () => {
+    answers.push(answer("a"));
+    const projects: ProjectSet = versionedSet();
+    await projects.getIfRead();
+
+    answers.push(answer("a", "b"));
+    expect(sorted(await projects.getIfRead("v1"))).toEqual(["a", "b"]);
+    expect(reads).toBe(2);
+  });
+
+  test("forget() makes the next get under a version wait for a read too", async () => {
+    answers.push(answer("a"));
+    const projects: ProjectSet = versionedSet();
+    await projects.getIfRead("v1");
+
+    projects.forget();
+    answers.push(answer("b"));
+    expect(sorted(await projects.getIfRead("v1"))).toEqual(["b"]);
+  });
+
+  test("without a versioned TTL given, a set under a version is kept the TTL", async () => {
+    answers.push(answer("a"));
+    const projects: ProjectSet = projectSet(MAX_STALE_MS);
+    await projects.getIfRead("v1");
+
+    now = T0 + TTL_MS - 1;
+    expect(sorted(await projects.getIfRead("v1"))).toEqual(["a"]);
+
+    answers.push(answer("b"));
+    now = T0 + TTL_MS;
+    expect(sorted(await projects.getIfRead("v1"))).toEqual(["b"]);
+  });
+});

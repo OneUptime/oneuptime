@@ -563,6 +563,16 @@ export default class CacheGenerations {
     );
   }
 
+  /*
+   * Whether a change made here to a key is one Redis did not take: it
+   * counts in this process only, until a get() of the key while Redis
+   * answers writes it. A process that may never read the key again reads
+   * it on its own while this holds (TelemetryConfigVersions).
+   */
+  public hasUnsentChange(key: string): boolean {
+    return this.own.get(key)?.isUnsent === true;
+  }
+
   // Drops everything this process keeps. For tests.
   public clear(): void {
     for (const read of this.reads.values()) {

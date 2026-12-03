@@ -55,7 +55,9 @@ import {
 } from "@jest/globals";
 import type { SpyInstance } from "jest-mock";
 import LlmModelPriceService from "../../FeatureSet/Telemetry/Services/LlmModelPriceService";
-import LogDropFilterService from "../../FeatureSet/Telemetry/Services/LogDropFilterService";
+import LogDropFilterService, {
+  LoadedLogDropFilter,
+} from "../../FeatureSet/Telemetry/Services/LogDropFilterService";
 import LogPipelineService, {
   LoadedPipeline,
 } from "../../FeatureSet/Telemetry/Services/LogPipelineService";
@@ -90,7 +92,18 @@ import TraceDropFilter from "Common/Models/DatabaseModels/TraceDropFilter";
 import TracePipeline from "Common/Models/DatabaseModels/TracePipeline";
 import TracePipelineProcessor from "Common/Models/DatabaseModels/TracePipelineProcessor";
 import TraceScrubRule from "Common/Models/DatabaseModels/TraceScrubRule";
+import CacheGenerations from "Common/Server/Infrastructure/CacheGenerations";
+import GlobalCache from "Common/Server/Infrastructure/GlobalCache";
+import Redis from "Common/Server/Infrastructure/Redis";
 import logger from "Common/Server/Utils/Logger";
+import {
+  OPENSTACK_DEFAULT_DROP_FILTERS,
+  OPENSTACK_DEFAULTS_NAME_PREFIX,
+} from "Common/Server/Utils/OpenStack/OpenStackLogDefaults";
+import SecurityEventsReadTelemetry from "Common/Server/Utils/SecurityEvent/SecurityEventsReadTelemetry";
+import TelemetryConfigVersions, {
+  TelemetryConfigKind,
+} from "Common/Server/Utils/Telemetry/TelemetryConfigVersions";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import DatabaseNotConnectedException from "Common/Types/Exception/DatabaseNotConnectedException";
 import LIMIT_MAX from "Common/Types/Database/LimitMax";
@@ -1234,5 +1247,478 @@ describe("a project's pipelines and their processors", () => {
         }),
       ).toEqual([1, 1]);
     });
+  });
+});
+
+/*
+ * A SAVED CHANGE IS READ WITHIN SECONDS ON EVERY SERVER, AND AN UNCHANGED
+ * CONFIGURATION ONCE IN TEN MINUTES (#12534).
+ *
+ * Valkey is a map here. A write of a kind's table (TelemetryConfigVersions
+ * .afterCreate/afterUpdate/afterDelete, as DatabaseService calls them) moves
+ * the project's version and the kind's generation; a write on another
+ * server is those two keys written in Valkey, which this server reads
+ * again once a second at most.
+ */
+describe("a configuration saved anywhere is read within seconds; one unchanged once in ten minutes (#12534)", () => {
+  const TABLE_OF: Map<
+    unknown,
+    { tableName: string; kind: TelemetryConfigKind }
+  > = new Map<unknown, { tableName: string; kind: TelemetryConfigKind }>([
+    [
+      LogPipeline,
+      { tableName: "LogPipeline", kind: TelemetryConfigKind.LogPipelines },
+    ],
+    [
+      LogDropFilter,
+      { tableName: "LogDropFilter", kind: TelemetryConfigKind.LogDropFilters },
+    ],
+    [
+      LogScrubRule,
+      { tableName: "LogScrubRule", kind: TelemetryConfigKind.LogScrubRules },
+    ],
+    [
+      TracePipeline,
+      { tableName: "TracePipeline", kind: TelemetryConfigKind.TracePipelines },
+    ],
+    [
+      TraceDropFilter,
+      {
+        tableName: "TraceDropFilter",
+        kind: TelemetryConfigKind.TraceDropFilters,
+      },
+    ],
+    [
+      TraceScrubRule,
+      {
+        tableName: "TraceScrubRule",
+        kind: TelemetryConfigKind.TraceScrubRules,
+      },
+    ],
+    [
+      MetricPipelineRule,
+      {
+        tableName: "MetricPipelineRule",
+        kind: TelemetryConfigKind.MetricPipelineRules,
+      },
+    ],
+    [
+      LlmModelPrice,
+      { tableName: "LlmModelPrice", kind: TelemetryConfigKind.LlmModelPrices },
+    ],
+  ]);
+
+  let valkey: Map<string, string>;
+  let isValkeyConnected: boolean;
+
+  function tableOf(loader: Loader): {
+    tableName: string;
+    kind: TelemetryConfigKind;
+  } {
+    return TABLE_OF.get(loader.modelType)!;
+  }
+
+  // The project's own query, by its first model: a pipeline's processors are read with it.
+  function projectReadsOf(loader: Loader): number {
+    return queriesOf(loader.queried[0]);
+  }
+
+  // A write of the kind on another server: the project's version, then the kind's generation.
+  function writtenOnAnotherServer(loader: Loader, project: ObjectID): void {
+    const { kind } = tableOf(loader);
+    const token: string = `another-server-${ObjectID.generate().toString()}`;
+
+    valkey.set(
+      `${TelemetryConfigVersions.PROJECT_VERSION_NAMESPACE}-${kind}:${project.toString().toLowerCase()}`,
+      token,
+    );
+    valkey.set(`telemetry-config-generation-${kind}`, token);
+  }
+
+  beforeEach(() => {
+    valkey = new Map<string, string>();
+    isValkeyConnected = true;
+    TelemetryConfigVersions.clear();
+
+    jest.spyOn(Redis, "isConnected").mockImplementation((): boolean => {
+      return isValkeyConnected;
+    });
+    jest.spyOn(Redis, "getClient").mockReturnValue(null);
+    jest
+      .spyOn(GlobalCache, "getString")
+      .mockImplementation(
+        async (namespace: string, key: string): Promise<string | null> => {
+          if (!isValkeyConnected) {
+            throw new DatabaseNotConnectedException();
+          }
+
+          return valkey.get(`${namespace}-${key}`) ?? null;
+        },
+      );
+    jest
+      .spyOn(GlobalCache, "setString")
+      .mockImplementation(
+        async (
+          namespace: string,
+          key: string,
+          value: string,
+        ): Promise<void> => {
+          if (!isValkeyConnected) {
+            throw new DatabaseNotConnectedException();
+          }
+
+          valkey.set(`${namespace}-${key}`, value);
+        },
+      );
+    jest
+      .spyOn(GlobalCache, "setStrings")
+      .mockImplementation(
+        async (
+          namespace: string,
+          entries: Array<{ key: string; value: string }>,
+        ): Promise<void> => {
+          if (!isValkeyConnected) {
+            throw new DatabaseNotConnectedException();
+          }
+
+          for (const entry of entries) {
+            valkey.set(`${namespace}-${entry.key}`, entry.value);
+          }
+        },
+      );
+    jest.spyOn(logger, "debug").mockImplementation((): void => {
+      return undefined;
+    });
+  });
+
+  afterEach(() => {
+    TelemetryConfigVersions.clear();
+  });
+
+  test.each(LOADERS)(
+    "$kind: unchanged, read once in ten minutes - not every minute - and which projects have some too",
+    async (loader: Loader) => {
+      const project: ObjectID = ObjectID.generate();
+      configure(loader.modelType, project);
+
+      expect(loader.isNone(await loader.load(project))).toBe(false);
+      expect(projectReadsOf(loader)).toBe(1);
+      expect(readsOf(loader.modelType)).toBe(1);
+
+      for (let minute: number = 1; minute < 10; minute++) {
+        now = T0 + minute * 60_000;
+        expect(loader.isNone(await loader.load(project))).toBe(false);
+        await settle();
+      }
+
+      expect(projectReadsOf(loader)).toBe(1);
+      expect(readsOf(loader.modelType)).toBe(1);
+
+      // Ten minutes on: read again all the same, so a write from outside OneUptime is seen.
+      now = T0 + 10 * 60_000 + 1;
+      await loader.load(project);
+      await settle();
+      expect(projectReadsOf(loader)).toBe(2);
+      expect(readsOf(loader.modelType)).toBe(2);
+    },
+  );
+
+  test.each(LOADERS)(
+    "$kind: a change saved on another server is read by this server's next batch within a second",
+    async (loader: Loader) => {
+      const project: ObjectID = ObjectID.generate();
+      configure(loader.modelType, project);
+      await loader.load(project);
+
+      now = T0 + 5 * 60_000;
+      await loader.load(project);
+      expect(projectReadsOf(loader)).toBe(1);
+
+      writtenOnAnotherServer(loader, project);
+
+      // Within the second, this server goes by what it last read of Valkey.
+      now += CacheGenerations.SHARED_READ_TTL_MS / 2;
+      await loader.load(project);
+      expect(projectReadsOf(loader)).toBe(1);
+
+      now += CacheGenerations.SHARED_READ_TTL_MS;
+      await loader.load(project);
+      expect(projectReadsOf(loader)).toBe(2);
+
+      // Then kept again.
+      now += 5 * 60_000;
+      await loader.load(project);
+      expect(projectReadsOf(loader)).toBe(2);
+    },
+  );
+
+  test.each(LOADERS)(
+    "$kind: a change saved on this server is read by its next batch at once",
+    async (loader: Loader) => {
+      const project: ObjectID = ObjectID.generate();
+      configure(loader.modelType, project);
+      await loader.load(project);
+
+      await TelemetryConfigVersions.afterUpdate({
+        tableName: tableOf(loader).tableName,
+        rows: [{ _id: ObjectID.generate().toString(), projectId: project }],
+        written: { isEnabled: true },
+      });
+
+      await loader.load(project);
+      expect(projectReadsOf(loader)).toBe(2);
+
+      // Then kept again.
+      now = T0 + 5 * 60_000;
+      await loader.load(project);
+      expect(projectReadsOf(loader)).toBe(2);
+    },
+  );
+
+  test.each(LOADERS)(
+    "$kind: another project's change reads which projects have some again, not this project",
+    async (loader: Loader) => {
+      const project: ObjectID = ObjectID.generate();
+      const other: ObjectID = ObjectID.generate();
+      configure(loader.modelType, project, other);
+      await loader.load(project);
+
+      await TelemetryConfigVersions.afterCreate({
+        tableName: tableOf(loader).tableName,
+        row: { projectId: other },
+      });
+
+      await loader.load(project);
+      expect(projectReadsOf(loader)).toBe(1);
+      expect(readsOf(loader.modelType)).toBe(2);
+    },
+  );
+
+  test.each(LOADERS)(
+    "$kind: a project's first one is read by its next batch, not a minute later",
+    async (loader: Loader) => {
+      const project: ObjectID = ObjectID.generate();
+
+      expect(loader.isNone(await loader.load(project))).toBe(true);
+      expect(projectReadsOf(loader)).toBe(0);
+
+      configure(loader.modelType, project);
+      await TelemetryConfigVersions.afterCreate({
+        tableName: tableOf(loader).tableName,
+        row: { projectId: project },
+      });
+
+      now = T0 + 1000;
+      expect(loader.isNone(await loader.load(project))).toBe(false);
+      expect(projectReadsOf(loader)).toBe(1);
+    },
+  );
+
+  test.each(LOADERS)(
+    "$kind: a project's last one removed: its next batch gets none, with no query",
+    async (loader: Loader) => {
+      const project: ObjectID = ObjectID.generate();
+      configure(loader.modelType, project);
+      expect(loader.isNone(await loader.load(project))).toBe(false);
+
+      configure(loader.modelType);
+      await TelemetryConfigVersions.afterDelete({
+        tableName: tableOf(loader).tableName,
+        rows: [{ _id: ObjectID.generate().toString(), projectId: project }],
+      });
+
+      expect(loader.isNone(await loader.load(project))).toBe(true);
+      expect(projectReadsOf(loader)).toBe(1);
+    },
+  );
+
+  test.each(LOADERS)(
+    "$kind: with Valkey not connected, read again every minute, as before",
+    async (loader: Loader) => {
+      isValkeyConnected = false;
+
+      const project: ObjectID = ObjectID.generate();
+      configure(loader.modelType, project);
+      await loader.load(project);
+
+      now = T0 + PROJECT_CONFIG_TTL_MS - 1;
+      await loader.load(project);
+      expect(projectReadsOf(loader)).toBe(1);
+
+      now = T0 + PROJECT_CONFIG_TTL_MS + 1;
+      await loader.load(project);
+      expect(projectReadsOf(loader)).toBe(2);
+    },
+  );
+
+  test.each(LOADERS)(
+    "$kind: once Valkey answers again, which projects have some is read again at once, and what was read meanwhile within its minute",
+    async (loader: Loader) => {
+      isValkeyConnected = false;
+
+      const project: ObjectID = ObjectID.generate();
+      configure(loader.modelType, project);
+      await loader.load(project);
+      expect(readsOf(loader.modelType)).toBe(1);
+
+      isValkeyConnected = true;
+      now = T0 + 1000;
+      await loader.load(project);
+      // A change made meanwhile may never have been told.
+      expect(readsOf(loader.modelType)).toBe(2);
+      expect(projectReadsOf(loader)).toBe(1);
+
+      now = T0 + PROJECT_CONFIG_TTL_MS + 1;
+      await loader.load(project);
+      expect(projectReadsOf(loader)).toBe(2);
+
+      // Read while Valkey answers: kept while nothing changed.
+      now += 5 * 60_000;
+      await loader.load(project);
+      expect(projectReadsOf(loader)).toBe(2);
+      expect(readsOf(loader.modelType)).toBe(2);
+    },
+  );
+
+  test("a processor saved is its pipelines' change: the project's pipelines are read again", async () => {
+    const project: ObjectID = ObjectID.generate();
+    configure(LogPipeline, project);
+    configure(TracePipeline, project);
+
+    await LogPipelineService.loadPipelines(project);
+    await TracePipelineService.loadPipelines(project);
+
+    await TelemetryConfigVersions.afterUpdate({
+      tableName: "LogPipelineProcessor",
+      rows: [{ _id: "processor-1", projectId: project }],
+      written: { sortOrder: 2 },
+    });
+
+    await LogPipelineService.loadPipelines(project);
+    await TracePipelineService.loadPipelines(project);
+
+    expect(queriesOf(LogPipeline)).toBe(2);
+    expect(queriesOf(LogPipelineProcessor)).toBe(2);
+    // The traces' pipelines are another kind.
+    expect(queriesOf(TracePipeline)).toBe(1);
+  });
+
+  test("a drop filter's count of what it dropped is no change: nothing is read again", async () => {
+    const project: ObjectID = ObjectID.generate();
+    configure(LogDropFilter, project);
+    await LogDropFilterService.loadDropFilters(project);
+
+    await TelemetryConfigVersions.afterUpdate({
+      tableName: "LogDropFilter",
+      rows: [{ _id: "filter-1", projectId: project }],
+      written: { droppedCount: 120, lastDroppedAt: new Date() },
+    });
+    await TelemetryConfigVersions.afterWriteWithoutHooks({
+      tableName: "LogDropFilter",
+      written: { droppedCount: 240 },
+    });
+
+    now = T0 + 5 * 60_000;
+    await LogDropFilterService.loadDropFilters(project);
+
+    expect(queriesOf(LogDropFilter)).toBe(1);
+    expect(readsOf(LogDropFilter)).toBe(1);
+  });
+
+  test("one of OneUptime's own drop filters is read again within a minute, as before: whether Security Events reads the project's logs is followed", async () => {
+    const project: ObjectID = ObjectID.generate();
+    const openStackDefault: { name: string; filterQuery: string } =
+      OPENSTACK_DEFAULT_DROP_FILTERS[0]!;
+    expect(
+      openStackDefault.name.startsWith(OPENSTACK_DEFAULTS_NAME_PREFIX),
+    ).toBe(true);
+
+    rowsOf = (modelType: unknown, args: FindByArgs): Array<unknown> => {
+      if (modelType === LogDropFilter) {
+        return [
+          {
+            _id: ObjectID.generate().toString(),
+            name: openStackDefault.name,
+            filterQuery: openStackDefault.filterQuery,
+            action: LogDropFilterAction.Drop,
+            sortOrder: 1,
+          },
+        ];
+      }
+
+      return rowsOfEveryKind(modelType, args);
+    };
+
+    let securityEventsReadsLogs: boolean = false;
+    jest
+      .spyOn(SecurityEventsReadTelemetry, "readsProjectTelemetry")
+      .mockImplementation(async (): Promise<boolean> => {
+        return securityEventsReadsLogs;
+      });
+
+    configure(LogDropFilter, project);
+    let loaded: Array<LoadedLogDropFilter> =
+      await LogDropFilterService.loadDropFilters(project);
+    expect(loaded[0]!.keepsSecurityEventsLines).toBe(false);
+
+    // Security Events starts reading the project's logs: no write of a filter says so.
+    securityEventsReadsLogs = true;
+
+    now = T0 + PROJECT_CONFIG_TTL_MS;
+    loaded = await LogDropFilterService.loadDropFilters(project);
+    expect(loaded[0]!.keepsSecurityEventsLines).toBe(false);
+    expect(queriesOf(LogDropFilter)).toBe(1);
+
+    now = T0 + PROJECT_CONFIG_TTL_MS + 1;
+    loaded = await LogDropFilterService.loadDropFilters(project);
+    expect(loaded[0]!.keepsSecurityEventsLines).toBe(true);
+    expect(queriesOf(LogDropFilter)).toBe(2);
+
+    // A change of the project's filters is still read at once.
+    await TelemetryConfigVersions.afterUpdate({
+      tableName: "LogDropFilter",
+      rows: [{ _id: "filter-1", projectId: project }],
+      written: { isEnabled: true },
+    });
+    await LogDropFilterService.loadDropFilters(project);
+    expect(queriesOf(LogDropFilter)).toBe(3);
+  });
+
+  test("LogDropFilterService.readsOnlyFilters: false only with one of OneUptime's own filters", () => {
+    const filterOf: (
+      name: string,
+      filterQuery: string,
+    ) => LoadedLogDropFilter = (
+      name: string,
+      filterQuery: string,
+    ): LoadedLogDropFilter => {
+      return {
+        filter: { name, filterQuery } as unknown as LogDropFilter,
+        compiledFilter:
+          null as unknown as LoadedLogDropFilter["compiledFilter"],
+        projectId: ObjectID.generate(),
+      };
+    };
+    const openStackDefault: { name: string; filterQuery: string } =
+      OPENSTACK_DEFAULT_DROP_FILTERS[0]!;
+
+    expect(LogDropFilterService.readsOnlyFilters([])).toBe(true);
+    expect(
+      LogDropFilterService.readsOnlyFilters([
+        filterOf("drop debug lines", "body LIKE 'debug'"),
+      ]),
+    ).toBe(true);
+    // A person's filter named like one of OneUptime's, with another query: theirs.
+    expect(
+      LogDropFilterService.readsOnlyFilters([
+        filterOf(openStackDefault.name, "body LIKE 'debug'"),
+      ]),
+    ).toBe(true);
+    expect(
+      LogDropFilterService.readsOnlyFilters([
+        filterOf("drop debug lines", "body LIKE 'debug'"),
+        filterOf(openStackDefault.name, openStackDefault.filterQuery),
+      ]),
+    ).toBe(false);
   });
 });

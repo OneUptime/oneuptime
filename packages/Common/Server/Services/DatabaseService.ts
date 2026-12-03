@@ -300,6 +300,7 @@ import AttachedFiles, { hasAttachedFiles } from "../Utils/File/AttachedFiles";
 import StatusPageOverviewCache from "../Utils/StatusPage/StatusPageOverviewCache";
 import DiscoveredResourceIdCache from "../Utils/Telemetry/DiscoveredResourceIdCache";
 import ProjectUsageCache from "../Utils/ProjectProducts/ProjectUsageCache";
+import TelemetryConfigVersions from "../Utils/Telemetry/TelemetryConfigVersions";
 import WorkflowListeners from "../Utils/Workflow/WorkflowListeners";
 import WorkspaceCreatedMessageFirst from "../Utils/Workspace/WorkspaceCreatedMessageFirst";
 // A type only: WorkspaceRecordPeople reads through services that extend this one.
@@ -9161,6 +9162,16 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
           tableName: this.model.tableName,
           row: createBy.data,
         });
+
+        /*
+         * A telemetry pipeline, processor, drop filter, scrub rule, metric
+         * pipeline rule or model price: every server reads its project's
+         * again within seconds (TelemetryConfigVersions, #12534).
+         */
+        await TelemetryConfigVersions.afterCreate({
+          tableName: this.model.tableName,
+          row: createBy.data,
+        });
       }
     }
   }
@@ -11466,6 +11477,12 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
         changed: rulesChangedByDelete,
       });
 
+      // And their projects' telemetry configuration (TelemetryConfigVersions).
+      await TelemetryConfigVersions.afterDelete({
+        tableName: this.model.tableName,
+        rows: rowsOfDelete,
+      });
+
       // Marked again once it is done, in its rows' projects too.
       await this.markWriteForReadReplica(deleteBy.props, () => {
         return this.getTenantIdsOfRows(rowsOfDelete);
@@ -11540,7 +11557,8 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
       DiscoveredResourceIdCache.getColumnsToRead(tableName).length > 0 ||
       DiscoveredResourceIdCache.getKindsOfTable(tableName).length > 0 ||
       ProjectUsageCache.getProductsOfTable(tableName).length > 0 ||
-      DatabaseService.getRuleSetModelTableNames().has(tableName)
+      DatabaseService.getRuleSetModelTableNames().has(tableName) ||
+      TelemetryConfigVersions.getKindOfTable(tableName) !== null
     ) {
       return null;
     }
@@ -12127,6 +12145,12 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
         tableName: this.model.tableName,
         rows: rowsOfDelete,
         changed: rulesChangedByDelete,
+      });
+
+      // And their projects' telemetry configuration (TelemetryConfigVersions).
+      await TelemetryConfigVersions.afterDelete({
+        tableName: this.model.tableName,
+        rows: rowsOfDelete,
       });
 
       // Marked again once it is done, in its rows' projects too.
@@ -15731,6 +15755,13 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
         written: writtenData,
       });
 
+      // And their projects' telemetry configuration (TelemetryConfigVersions).
+      await TelemetryConfigVersions.afterUpdate({
+        tableName: this.model.tableName,
+        rows: rowsOfWrite,
+        written: writtenData,
+      });
+
       // Marked again once it is done, in its rows' projects too.
       await this.markWriteForReadReplica(updateBy.props, () => {
         return this.getTenantIdsOfRows(rowsOfWrite);
@@ -16872,6 +16903,12 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
    */
   private async afterWriteWithoutHooks(written: unknown): Promise<void> {
     await RuleSetCache.afterWriteWithoutHooks({
+      tableName: this.model.tableName,
+      written: written,
+    });
+
+    // It does not say whose: every project's (TelemetryConfigVersions).
+    await TelemetryConfigVersions.afterWriteWithoutHooks({
       tableName: this.model.tableName,
       written: written,
     });

@@ -18,6 +18,7 @@ import {
 } from "../Utils/DropFilterDropRecorder";
 import ConfiguredProjects from "../Utils/ConfiguredProjects";
 import PipelineCache from "../Utils/PipelineCache";
+import { TelemetryConfigKind } from "Common/Server/Utils/Telemetry/TelemetryConfigVersions";
 import { isOpenStackDefaultDropFilter } from "Common/Server/Utils/OpenStack/OpenStackLogDefaults";
 import SecurityEventsReadTelemetry from "Common/Server/Utils/SecurityEvent/SecurityEventsReadTelemetry";
 import { matchesSecurityLogPrefilter } from "Common/Utils/SecurityEvent/LogParsers/SecurityLogParser";
@@ -50,7 +51,9 @@ const CACHE_TTL_MS: number = 60 * 1000; // 60 seconds
 const MAX_CACHED_PROJECTS: number = 10_000;
 
 /*
- * A project's, kept a minute: loads that overlap share one read
+ * A project's, kept until a write of them says they changed, on any
+ * server (TelemetryConfigVersions, #12534) - a minute while that cannot
+ * be known: loads that overlap share one read
  * (PipelineCache). Only a project with an enabled row is read at all
  * (ConfiguredProjects, #12281): any other has none. A read again that
  * fails answers what the last one found (#12532).
@@ -60,14 +63,35 @@ const dropFilterCache: PipelineCache<Array<LoadedLogDropFilter>> =
     MAX_CACHED_PROJECTS,
     CACHE_TTL_MS,
     "log drop filters",
+    TelemetryConfigKind.LogDropFilters,
+    (filters: Array<LoadedLogDropFilter>): boolean => {
+      return LogDropFilterService.readsOnlyFilters(filters);
+    },
   );
 
 const configuredProjects: ConfiguredProjects = new ConfiguredProjects({
   modelType: LogDropFilter,
   what: "log drop filters",
+  kind: TelemetryConfigKind.LogDropFilters,
 });
 
 export class LogDropFilterService {
+  /*
+   * Whether what was read of a project's filters depends on its filters
+   * alone. With one of OneUptime's own filters it also depends on whether
+   * Security Events reads the project's logs, which no write of a filter
+   * says changed: that is kept a minute, as before, so a source turned on
+   * is still followed within a minute or two (#12534).
+   */
+  public static readsOnlyFilters(filters: Array<LoadedLogDropFilter>): boolean {
+    return !filters.some((loaded: LoadedLogDropFilter): boolean => {
+      return isOpenStackDefaultDropFilter({
+        name: loaded.filter.name,
+        filterQuery: loaded.filter.filterQuery as string | undefined,
+      });
+    });
+  }
+
   public static async loadDropFilters(
     projectId: ObjectID,
   ): Promise<Array<LoadedLogDropFilter>> {
@@ -113,8 +137,8 @@ export class LogDropFilterService {
 
     /*
      * Asked only of a project that has one of OneUptime's own filters, and
-     * cached as the filters are: a source turned on is followed within a
-     * minute or two.
+     * then kept a minute (readsOnlyFilters): a source turned on is followed
+     * within a minute or two.
      */
     const hasOneUptimeDefault: boolean = filters.some(
       (filter: LogDropFilter): boolean => {

@@ -64,6 +64,10 @@ import TelemetryIngest, {
 } from "Common/Server/Middleware/TelemetryIngest";
 import TelemetryIngestionKeyService from "Common/Server/Services/TelemetryIngestionKeyService";
 import CacheGenerations from "Common/Server/Infrastructure/CacheGenerations";
+import {
+  TELEMETRY_CONFIG_TABLES,
+  TelemetryConfigKind,
+} from "Common/Server/Utils/Telemetry/TelemetryConfigVersions";
 import Response from "Common/Server/Utils/Response";
 import TelemetryIngestionKeyRateLimiter, {
   TelemetryIngestionKeyLimitOutcome,
@@ -2144,27 +2148,43 @@ describe("Drop Filters & Scrub Rules (telemetry/drop-filters-and-scrub-rules)", 
     );
   });
 
-  it("applies a new or changed rule within a minute, and never to what is stored", () => {
-    for (const service of [
-      "LogDropFilterService",
-      "TraceDropFilterService",
-      "LogScrubRuleService",
-      "TraceScrubRuleService",
-    ]) {
+  it("applies a new or changed rule within a few seconds, and never to what is stored", () => {
+    for (const [service, table, kind] of [
+      ["LogDropFilterService", "LogDropFilter", "LogDropFilters"],
+      ["TraceDropFilterService", "TraceDropFilter", "TraceDropFilters"],
+      ["LogScrubRuleService", "LogScrubRule", "LogScrubRules"],
+      ["TraceScrubRuleService", "TraceScrubRule", "TraceScrubRules"],
+    ] as Array<[string, string, keyof typeof TelemetryConfigKind]>) {
+      const source: string = readPackageFile(
+        `App/FeatureSet/Telemetry/Services/${service}.ts`,
+      );
+
+      /*
+       * Kept until a write of them says they changed, which every server is
+       * told of within seconds (#12534) - a minute while it cannot be told.
+       */
       expect({
         service,
-        ttl: numberConstant(
-          readPackageFile(`App/FeatureSet/Telemetry/Services/${service}.ts`),
-          "CACHE_TTL_MS",
-        ),
-      }).toEqual({ service, ttl: 60 * 1000 });
+        ttl: numberConstant(source, "CACHE_TTL_MS"),
+        isToldOfWrites: source.includes(`TelemetryConfigKind.${kind}`),
+        table: TELEMETRY_CONFIG_TABLES[table],
+      }).toEqual({
+        service,
+        ttl: 60 * 1000,
+        isToldOfWrites: true,
+        table: TelemetryConfigKind[kind],
+      });
     }
+    expect(CacheGenerations.SHARED_READ_TTL_MS).toBe(1000);
 
     expect(dropForm).toContain(
       'translationKey(\n  "The filter applies to new logs within a minute of being created.",\n)',
     );
     expect(page).toContain(
-      "**They act on new records only.** A rule you create or change applies to records that arrive about a minute later. Records already stored are not changed.",
+      "**They act on new records only.** A rule you create or change applies to records that arrive a few seconds later. Records already stored are not changed.",
+    );
+    expect(page).toContain(
+      "The filter starts dropping within a few seconds. To save it without dropping anything yet, turn **Enabled** off under **Advanced** before you create it.",
     );
   });
 

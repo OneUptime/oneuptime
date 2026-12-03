@@ -20,6 +20,14 @@
  *
  * forget() makes the next get wait for a read, and a read already in
  * flight store nothing: what changed on this server is seen at once.
+ *
+ * A caller that knows where what the set holds stands - a version that
+ * moves with every write that can change it (the telemetry loaders'
+ * TelemetryConfigVersions, #12534) - passes it: a set read under that
+ * version is used while it holds, for up to versionedTtlMs, with no read
+ * in between; under another version the set is read again, and the call
+ * waits for it, once for every call that asks under that version. A read
+ * that fails is used for failedReadTtlMs under any version, as without one.
  */
 
 export const PROJECT_SET_TTL_MS: number = 60 * 1000;
@@ -28,12 +36,23 @@ export const PROJECT_SET_FAILED_READ_TTL_MS: number = 10 * 1000;
 // A read in flight: it stores what it read only while it is still the one.
 interface Load {
   promise: Promise<Set<string> | null>;
+  // The version it was asked under: null for none.
+  version: string | null;
+}
+
+// What is used: a null value - never read, and the read failed.
+interface Cached {
+  value: Set<string> | null;
+  // Until when, asked without a version.
+  expiresAt: number;
+  isRead: boolean;
+  // The version it was read under: null for none.
+  version: string | null;
+  readAt: number;
 }
 
 export default class ProjectSet {
-  // What is used, and until when; a null value: never read, the read failed.
-  private cached: { value: Set<string> | null; expiresAt: number } | null =
-    null;
+  private cached: Cached | null = null;
   // What was read last, kept through forget(): a failed read falls back on it.
   private lastRead: Set<string> | null = null;
   private load: Load | null = null;
@@ -46,15 +65,24 @@ export default class ProjectSet {
     private readonly failedReadTtlMs: number = PROJECT_SET_FAILED_READ_TTL_MS,
     // How long past its time a set is still used while it is read again.
     private readonly maxStaleMs: number = Number.POSITIVE_INFINITY,
+    // How long a set read under a version is used while the version holds.
+    private readonly versionedTtlMs: number = ttlMs,
   ) {}
 
   // Every project in the set: none while it was never read.
-  public async get(): Promise<Set<string>> {
-    return (await this.getIfRead()) || new Set<string>();
+  public async get(version?: string | null): Promise<Set<string>> {
+    return (await this.getIfRead(version)) || new Set<string>();
   }
 
-  // Every project in the set, or null while it was never read.
-  public getIfRead(): Promise<Set<string> | null> {
+  /*
+   * Every project in the set, or null while it was never read: under
+   * `version`, when the caller knows where what it holds stands.
+   */
+  public getIfRead(version?: string | null): Promise<Set<string> | null> {
+    if (version !== undefined && version !== null) {
+      return this.getIfReadUnder(version);
+    }
+
     if (this.cached) {
       const pastItsTime: number = Date.now() - this.cached.expiresAt;
 
@@ -86,9 +114,40 @@ export default class ProjectSet {
     this.lastRead = null;
   }
 
-  private start(): Load {
+  /*
+   * Under a version: the set read under it, while it is new enough; a read
+   * that failed, until it is tried again; read again otherwise, and waited
+   * for.
+   */
+  private getIfReadUnder(version: string): Promise<Set<string> | null> {
+    const cached: Cached | null = this.cached;
+    const now: number = Date.now();
+
+    if (cached) {
+      if (!cached.isRead) {
+        if (now < cached.expiresAt) {
+          return Promise.resolve(cached.value);
+        }
+      } else if (
+        cached.version === version &&
+        now >= cached.readAt &&
+        now - cached.readAt < this.versionedTtlMs
+      ) {
+        return Promise.resolve(cached.value);
+      }
+    }
+
+    if (this.load && this.load.version === version) {
+      return this.load.promise;
+    }
+
+    return this.start(version).promise;
+  }
+
+  private start(version: string | null = null): Load {
     const load: Load = {
       promise: Promise.resolve(null),
+      version: version,
     };
 
     this.load = load;
@@ -113,10 +172,15 @@ export default class ProjectSet {
 
       // Forgotten meanwhile: what this read found is not stored.
       if (this.load === load) {
+        const readAt: number = Date.now();
+
         this.load = null;
         this.cached = {
           value: value,
-          expiresAt: Date.now() + (isRead ? this.ttlMs : this.failedReadTtlMs),
+          expiresAt: readAt + (isRead ? this.ttlMs : this.failedReadTtlMs),
+          isRead: isRead,
+          version: version,
+          readAt: readAt,
         };
 
         if (isRead) {

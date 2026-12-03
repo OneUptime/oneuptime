@@ -61,6 +61,8 @@ const GENERATION_CACHES: ReadonlyArray<string> = [
   "Server/Utils/DataObservability/ProjectCatalogCache.ts",
   // What each probe's SNMPv3 trap receiver users are read from, for the receiver's asks (#12308).
   "Server/Utils/Monitor/SnmpTrapReceiverUsersGeneration.ts",
+  // Whose telemetry pipelines, drop filters, scrub rules, metric rules and LLM prices changed, for every ingest server (#12534).
+  "Server/Utils/Telemetry/TelemetryConfigVersions.ts",
 ];
 
 /*

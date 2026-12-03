@@ -136,6 +136,10 @@ import TraceScrubField from "Common/Types/Trace/TraceScrubField";
 import TraceScrubPatternType from "Common/Types/Trace/TraceScrubPatternType";
 import TraceScrubRuleService from "../../../FeatureSet/Telemetry/Services/TraceScrubRuleService";
 import { describe, expect, it } from "@jest/globals";
+import {
+  TELEMETRY_CONFIG_TABLES,
+  TelemetryConfigKind,
+} from "Common/Server/Utils/Telemetry/TelemetryConfigVersions";
 import fs from "fs";
 import path from "path";
 
@@ -1349,11 +1353,15 @@ describe("the AI / LLM Observability page", () => {
         ],
       }),
     ).toBe(4);
+    // Kept until a write of a price says it changed, on every server (#12534).
     expect(source("priceLoader")).toContain(
-      "const CACHE_TTL_MS: number = 60 * 1000; // 60 seconds",
+      "TelemetryConfigKind.LlmModelPrices",
+    );
+    expect(TELEMETRY_CONFIG_TABLES["LlmModelPrice"]).toBe(
+      TelemetryConfigKind.LlmModelPrices,
     );
     expect(page).toContain(
-      "A price applies to calls that arrive about a minute after you save it; calls already stored keep their cost.",
+      "A price applies to calls that arrive a few seconds after you save it; calls already stored keep their cost.",
     );
     expect(new LlmModelPrice().singularName).toBe("LLM Model Price");
   });

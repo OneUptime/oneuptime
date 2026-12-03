@@ -280,7 +280,7 @@ Hver model prissættes til sin egen pris, uanset hvilken form dens id har: `gpt-
 
 Tokens, som et span rapporterer som læst fra eller skrevet til udbyderens prompt-cache, prissættes efter udbyderens cachepriser, skrivninger til 5-minutters-prisen, og en model, der tager mere for en lang prompt, som Claude Haiku 5.5 over 100.000 tokens, prissættes efter promptens længde. Overslag er listepriser: rabatter for batch, hurtige tilstande og regionale tillæg medregnes ikke.
 
-For selv at prissætte en model (en forhandlet pris, en fine-tune eller en model, du selv hoster) tilføjer du den på fanen **Priser** under **Tilpassede LLM-priser**: et **Modelpræfiks**, en **Inputpris (USD pr. 1M tokens)** og en **Outputpris (USD pr. 1M tokens)**. Det længste matchende præfiks vinder på tværs af dine priser og den indbyggede liste; ved uafgjort vinder din pris. Din pris opkræves for hver inputtoken, cachet eller ej. En pris gælder for kald, der ankommer omkring et minut efter, at du har gemt den; allerede gemte kald beholder deres omkostning.
+For selv at prissætte en model (en forhandlet pris, en fine-tune eller en model, du selv hoster) tilføjer du den på fanen **Priser** under **Tilpassede LLM-priser**: et **Modelpræfiks**, en **Inputpris (USD pr. 1M tokens)** og en **Outputpris (USD pr. 1M tokens)**. Det længste matchende præfiks vinder på tværs af dine priser og den indbyggede liste; ved uafgjort vinder din pris. Din pris opkræves for hver inputtoken, cachet eller ej. En pris gælder for kald, der ankommer nogle sekunder efter, at du har gemt den; allerede gemte kald beholder deres omkostning.
 
 ## Daglige omkostningsbudgetter
 

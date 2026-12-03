@@ -26,6 +26,7 @@ import {
 import PatternWorkScope from "Common/Server/Utils/PatternWorkScope";
 import ConfiguredProjects from "../Utils/ConfiguredProjects";
 import PipelineCache from "../Utils/PipelineCache";
+import { TelemetryConfigKind } from "Common/Server/Utils/Telemetry/TelemetryConfigVersions";
 import QueryHelper from "Common/Server/Types/Database/QueryHelper";
 import getPipelineProcessorConfig from "../Utils/PipelineProcessorConfig";
 
@@ -48,7 +49,9 @@ const CACHE_TTL_MS: number = 60 * 1000; // 60 seconds
 const MAX_CACHED_PROJECTS: number = 10_000;
 
 /*
- * A project's, kept a minute: loads that overlap share one read.
+ * A project's, kept until a write of them says they changed, on any
+ * server (TelemetryConfigVersions, #12534) - a minute while that cannot
+ * be known: loads that overlap share one read.
  * A read again that fails answers what the last one found (#12532).
  */
 const pipelineCache: PipelineCache<Array<LoadedTracePipeline>> =
@@ -56,12 +59,14 @@ const pipelineCache: PipelineCache<Array<LoadedTracePipeline>> =
     MAX_CACHED_PROJECTS,
     CACHE_TTL_MS,
     "trace pipelines",
+    TelemetryConfigKind.TracePipelines,
   );
 
 // Only a project with an enabled pipeline is read at all (#12281).
 const configuredProjects: ConfiguredProjects = new ConfiguredProjects({
   modelType: TracePipeline,
   what: "trace pipelines",
+  kind: TelemetryConfigKind.TracePipelines,
 });
 
 export class TracePipelineService {

@@ -23,7 +23,7 @@ flowchart TB
     pipelines --> stored["Gespeichert und<br/>durchsuchbar"]
 ```
 
-- **Sie wirken nur auf neue Datensätze.** Eine Regel, die Sie anlegen oder ändern, gilt für Datensätze, die etwa eine Minute später ankommen. Bereits gespeicherte Datensätze werden nicht verändert.
+- **Sie wirken nur auf neue Datensätze.** Eine Regel, die Sie anlegen oder ändern, gilt für Datensätze, die wenige Sekunden später ankommen. Bereits gespeicherte Datensätze werden nicht verändert.
 - **Ein verworfener Datensatz ist weg.** Keine Suche, kein Diagramm, kein Monitor und keine Aufzeichnungsregel sieht ihn je, und es entsteht keine Ausnahme aus ihm. In OneUptime Cloud wird er auch nicht abgerechnet.
 - **Jede Liste läuft der Reihe nach.** Ziehen Sie die Zeilen einer Liste, um die Reihenfolge zu ändern. Nur aktivierte Filter und Regeln laufen.
 
@@ -50,7 +50,7 @@ Klicken Sie auf **Protokoll-Drop-Filter erstellen**, oder für Spans auf **Trace
 Behalten Sie unter **Aktion** die Option **Verwerfen**, um jeden passenden Datensatz zu verwerfen, oder wählen Sie **Stichprobe** und geben Sie unter **Stichprobenprozentsatz** an, wie viel Prozent behalten werden, von 1 bis 99. Legen Sie den Filter dann an.
 :::
 
-Der Filter beginnt innerhalb einer Minute zu verwerfen. Um ihn zu speichern, ohne schon etwas zu verwerfen, schalten Sie **Aktiviert** unter **Erweitert** aus, bevor Sie ihn anlegen.
+Der Filter beginnt innerhalb weniger Sekunden zu verwerfen. Um ihn zu speichern, ohne schon etwas zu verwerfen, schalten Sie **Aktiviert** unter **Erweitert** aus, bevor Sie ihn anlegen.
 
 > [!WARNING]
 > Ein verworfener Datensatz lässt sich nicht zurückholen. Halten Sie die Abfrage eines Filters eng, und beobachten Sie nach dem Anlegen seinen Zähler **Verworfen**.

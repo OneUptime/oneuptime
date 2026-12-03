@@ -499,10 +499,13 @@ describe("BulkSwitchConsequences: what the sentences claim", () => {
       "App/FeatureSet/Telemetry/Services/TraceDropFilterService.ts",
     ],
   ])(
-    "%s: an enabled filter drops what it matches within a minute - ingest reads the filters again every 60 seconds",
+    "%s: an enabled filter drops what it matches within a minute - every server is told of the write within seconds, and reads the filters again every 60 seconds while it cannot be (#12534)",
     (_tableName: string, service: string) => {
       expect(readSource(service)).toContain(
         "const CACHE_TTL_MS: number = 60 * 1000; // 60 seconds",
+      );
+      expect(readSource(service)).toMatch(
+        /TelemetryConfigKind\.(Log|Trace)DropFilters/,
       );
     },
   );

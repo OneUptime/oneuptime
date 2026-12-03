@@ -3,6 +3,11 @@ import PipelineCache, {
   FAILED_READ_RETRY_MS,
 } from "../../FeatureSet/Telemetry/Utils/PipelineCache";
 import logger from "Common/Server/Utils/Logger";
+import TelemetryConfigVersions, {
+  CONFIG_KEPT_WHILE_UNCHANGED_MS,
+  TelemetryConfigKind,
+  TelemetryConfigVersion,
+} from "Common/Server/Utils/Telemetry/TelemetryConfigVersions";
 
 interface Deferred<T> {
   promise: Promise<T>;
@@ -635,5 +640,444 @@ describe("a read again that fails keeps what was read last", () => {
     });
     now.mockReturnValue(101);
     expect(await cache.getOrLoad("project", failing)).toBe("old");
+  });
+});
+
+/*
+ * READ AGAIN WHEN IT CHANGED, NOT EVERY MINUTE (#12534).
+ *
+ * A cache of a kind keeps a project's configuration with where the kind and
+ * the project stood when its read began (TelemetryConfigVersions, answered
+ * by the test here): kept up to CONFIG_KEPT_WHILE_UNCHANGED_MS while nothing
+ * of the kind changed; the project read again once its own version moved;
+ * every project once the generation of every project moved; and, while
+ * where the kind stands cannot be read, kept the TTL it was given, as
+ * before. An entry is used while now <= when it runs out, as the cache's
+ * TTL is: a millisecond more and it is read again.
+ */
+describe("a cache of a kind: read again when the configuration changed, not every minute (#12534)", () => {
+  const MINUTE_MS: number = 60 * 1000;
+  let now: number;
+  let version: TelemetryConfigVersion | null;
+  let projectVersions: Map<string, string | null>;
+  let projectVersionReads: number;
+
+  // Every step a load takes before it reads, without timers.
+  async function untilSettled(): Promise<void> {
+    for (let turn: number = 0; turn < 20; turn++) {
+      await Promise.resolve();
+    }
+  }
+
+  function cacheOf(
+    readsOnlyItsKind?: (value: string) => boolean,
+  ): PipelineCache<string> {
+    return new PipelineCache<string>(
+      10,
+      MINUTE_MS,
+      "log scrub rules",
+      TelemetryConfigKind.LogScrubRules,
+      readsOnlyItsKind,
+    );
+  }
+
+  // A write of the kind, in `projectId` (null: one that does not say whose).
+  function written(projectId: string | null): void {
+    const moved: TelemetryConfigVersion = version || {
+      kindGeneration: "k0",
+      everyProjectGeneration: "e0",
+    };
+
+    if (projectId === null) {
+      version = {
+        ...moved,
+        everyProjectGeneration: `${moved.everyProjectGeneration}+`,
+      };
+      return;
+    }
+
+    projectVersions.set(projectId, `${projectVersions.get(projectId) || "0"}+`);
+    version = { ...moved, kindGeneration: `${moved.kindGeneration}+` };
+  }
+
+  beforeEach(() => {
+    now = 1_000_000;
+    version = { kindGeneration: "k1", everyProjectGeneration: "e1" };
+    projectVersions = new Map<string, string | null>();
+    projectVersionReads = 0;
+
+    jest.spyOn(Date, "now").mockImplementation(() => {
+      return now;
+    });
+    jest
+      .spyOn(TelemetryConfigVersions, "getVersion")
+      .mockImplementation(
+        async (
+          kind: TelemetryConfigKind,
+        ): Promise<TelemetryConfigVersion | null> => {
+          expect(kind).toBe(TelemetryConfigKind.LogScrubRules);
+          return version ? { ...version } : null;
+        },
+      );
+    jest
+      .spyOn(TelemetryConfigVersions, "getProjectVersion")
+      .mockImplementation(
+        async (
+          kind: TelemetryConfigKind,
+          projectId: string,
+        ): Promise<string | null> => {
+          expect(kind).toBe(TelemetryConfigKind.LogScrubRules);
+          projectVersionReads++;
+          return projectVersions.has(projectId)
+            ? (projectVersions.get(projectId) as string | null)
+            : "0";
+        },
+      );
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test("while nothing of the kind changed, a project is read once in CONFIG_KEPT_WHILE_UNCHANGED_MS, not every minute", async () => {
+    expect(CONFIG_KEPT_WHILE_UNCHANGED_MS).toBe(10 * MINUTE_MS);
+
+    const cache: PipelineCache<string> = cacheOf();
+    const load: jest.Mock = jest.fn().mockResolvedValue("rules v1");
+
+    expect(await cache.getOrLoad("p1", load)).toBe("rules v1");
+    // Its version is read before it is.
+    expect(projectVersionReads).toBe(1);
+
+    for (let minute: number = 1; minute <= 10; minute++) {
+      now += MINUTE_MS;
+      expect(await cache.getOrLoad("p1", load)).toBe("rules v1");
+    }
+
+    // Ten minutes on: no query, and nothing asked of Valkey but where the kind stands.
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(projectVersionReads).toBe(1);
+
+    // Then read again all the same: a write from outside OneUptime is seen.
+    now += 1;
+    expect(await cache.getOrLoad("p1", load)).toBe("rules v1");
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+
+  test("a project's own change is read by its next batch, at once", async () => {
+    const cache: PipelineCache<string> = cacheOf();
+    const load: jest.Mock = jest
+      .fn()
+      .mockResolvedValueOnce("rules v1")
+      .mockResolvedValueOnce("rules v2");
+
+    expect(await cache.getOrLoad("p1", load)).toBe("rules v1");
+
+    written("p1");
+    now += 1000;
+
+    expect(await cache.getOrLoad("p1", load)).toBe("rules v2");
+    expect(load).toHaveBeenCalledTimes(2);
+
+    // And kept again, under where things stand now.
+    now += 5 * MINUTE_MS;
+    expect(await cache.getOrLoad("p1", load)).toBe("rules v2");
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+
+  test("another project's change: this project's version is read once, and what was read is kept", async () => {
+    const cache: PipelineCache<string> = cacheOf();
+    const load: jest.Mock = jest.fn().mockResolvedValue("rules v1");
+
+    await cache.getOrLoad("p1", load);
+    written("p2");
+
+    expect(await cache.getOrLoad("p1", load)).toBe("rules v1");
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(projectVersionReads).toBe(2);
+
+    // Found unchanged under where the kind stands now: not asked again.
+    for (let batch: number = 0; batch < 20; batch++) {
+      expect(await cache.getOrLoad("p1", load)).toBe("rules v1");
+    }
+    expect(projectVersionReads).toBe(2);
+  });
+
+  test("batches that ask together after a change share one read", async () => {
+    const cache: PipelineCache<string> = cacheOf();
+    const load: jest.Mock = jest
+      .fn()
+      .mockResolvedValueOnce("rules v1")
+      .mockResolvedValueOnce("rules v2");
+
+    await cache.getOrLoad("p1", load);
+    written("p1");
+
+    const answers: Array<string> = await Promise.all(
+      Array.from({ length: 50 }, () => {
+        return cache.getOrLoad("p1", load);
+      }),
+    );
+
+    expect(new Set(answers)).toEqual(new Set(["rules v2"]));
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+
+  test("a write that does not say whose project: every project is read again", async () => {
+    const cache: PipelineCache<string> = cacheOf();
+    const load: jest.Mock = jest.fn().mockResolvedValue("rules");
+
+    await cache.getOrLoad("p1", load);
+    await cache.getOrLoad("p2", load);
+    expect(load).toHaveBeenCalledTimes(2);
+
+    written(null);
+
+    await cache.getOrLoad("p1", load);
+    await cache.getOrLoad("p2", load);
+    expect(load).toHaveBeenCalledTimes(4);
+
+    // Then kept again.
+    now += 5 * MINUTE_MS;
+    await cache.getOrLoad("p1", load);
+    await cache.getOrLoad("p2", load);
+    expect(load).toHaveBeenCalledTimes(4);
+  });
+
+  test("a project whose version cannot be read after a change is read again, and kept the TTL it was given", async () => {
+    const cache: PipelineCache<string> = cacheOf();
+    const load: jest.Mock = jest.fn().mockResolvedValue("rules");
+
+    await cache.getOrLoad("p1", load);
+    written("p2");
+    projectVersions.set("p1", null);
+
+    await cache.getOrLoad("p1", load);
+    expect(load).toHaveBeenCalledTimes(2);
+
+    // Read without a version: kept a minute, then read again.
+    now += MINUTE_MS;
+    await cache.getOrLoad("p1", load);
+    expect(load).toHaveBeenCalledTimes(2);
+
+    now += 1;
+    await cache.getOrLoad("p1", load);
+    expect(load).toHaveBeenCalledTimes(3);
+  });
+
+  test("while where the kind stands cannot be read, what was read holds a minute from when it was last known current, as before", async () => {
+    const cache: PipelineCache<string> = cacheOf();
+    const load: jest.Mock = jest.fn().mockResolvedValue("rules");
+
+    await cache.getOrLoad("p1", load);
+
+    // Known current three minutes on.
+    now += 3 * MINUTE_MS;
+    await cache.getOrLoad("p1", load);
+    expect(load).toHaveBeenCalledTimes(1);
+
+    // Valkey stops answering.
+    version = null;
+    now += MINUTE_MS;
+    await cache.getOrLoad("p1", load);
+    expect(load).toHaveBeenCalledTimes(1);
+
+    now += 1;
+    await cache.getOrLoad("p1", load);
+    expect(load).toHaveBeenCalledTimes(2);
+    // Nothing is asked of a project's version that cannot be told.
+    expect(projectVersionReads).toBe(1);
+
+    // Read again every minute while it lasts.
+    now += MINUTE_MS;
+    await cache.getOrLoad("p1", load);
+    expect(load).toHaveBeenCalledTimes(2);
+    now += 1;
+    await cache.getOrLoad("p1", load);
+    expect(load).toHaveBeenCalledTimes(3);
+  });
+
+  test("once where the kind stands can be read again, what was known current only before is read again: a change made meanwhile may not have been told", async () => {
+    const cache: PipelineCache<string> = cacheOf();
+    const load: jest.Mock = jest
+      .fn()
+      .mockResolvedValueOnce("rules v1")
+      .mockResolvedValueOnce("rules v2");
+
+    await cache.getOrLoad("p1", load);
+
+    // A blip: one batch finds Valkey not answering.
+    version = null;
+    now += 1000;
+    await cache.getOrLoad("p1", load);
+    expect(load).toHaveBeenCalledTimes(1);
+
+    // Back, with the same generations: the write made meanwhile never reached Valkey.
+    version = { kindGeneration: "k1", everyProjectGeneration: "e1" };
+    now += 1000;
+    expect(await cache.getOrLoad("p1", load)).toBe("rules v2");
+    expect(load).toHaveBeenCalledTimes(2);
+
+    // Then kept again.
+    now += 5 * MINUTE_MS;
+    expect(await cache.getOrLoad("p1", load)).toBe("rules v2");
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+
+  test("a load begun before a change is not shared by a batch after it, and stores nothing over the newer read", async () => {
+    const cache: PipelineCache<string> = cacheOf();
+    const before: Deferred<string> = deferred<string>();
+    const load: jest.Mock = jest
+      .fn()
+      .mockImplementationOnce(() => {
+        return before.promise;
+      })
+      .mockResolvedValueOnce("rules v2");
+
+    const first: Promise<string> = cache.getOrLoad("p1", load);
+    await untilSettled();
+    expect(load).toHaveBeenCalledTimes(1);
+
+    written("p1");
+
+    expect(await cache.getOrLoad("p1", load)).toBe("rules v2");
+    expect(load).toHaveBeenCalledTimes(2);
+
+    // Its own callers get what it read; the cache keeps the newer read.
+    before.resolve("rules v1");
+    expect(await first).toBe("rules v1");
+    expect(await cache.getOrLoad("p1", load)).toBe("rules v2");
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+
+  test("a load begun under the same version is shared, as before", async () => {
+    const cache: PipelineCache<string> = cacheOf();
+    const running: Deferred<string> = deferred<string>();
+    const load: jest.Mock = jest.fn().mockImplementation(() => {
+      return running.promise;
+    });
+
+    const first: Promise<string> = cache.getOrLoad("p1", load);
+    await untilSettled();
+    const second: Promise<string> = cache.getOrLoad("p1", load);
+    await untilSettled();
+
+    running.resolve("rules");
+    expect(await first).toBe("rules");
+    expect(await second).toBe("rules");
+    expect(load).toHaveBeenCalledTimes(1);
+  });
+
+  test("a write made while a read runs: the read is kept under where things stood before it, so the next batch reads again", async () => {
+    const cache: PipelineCache<string> = cacheOf();
+    const running: Deferred<string> = deferred<string>();
+    const load: jest.Mock = jest
+      .fn()
+      .mockImplementationOnce(() => {
+        return running.promise;
+      })
+      .mockResolvedValueOnce("rules v2");
+
+    const first: Promise<string> = cache.getOrLoad("p1", load);
+    await untilSettled();
+    expect(load).toHaveBeenCalledTimes(1);
+
+    // The write lands after the read began; what the read finds may be from before it.
+    written("p1");
+    running.resolve("rules v1?");
+    expect(await first).toBe("rules v1?");
+
+    expect(await cache.getOrLoad("p1", load)).toBe("rules v2");
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+
+  test("a read again that fails after a change answers what was read last, tried again a few seconds later (#12532)", async () => {
+    const cache: PipelineCache<string> = cacheOf();
+    const load: jest.Mock = jest
+      .fn()
+      .mockResolvedValueOnce("rules v1")
+      .mockRejectedValueOnce(new Error("Postgres is down"))
+      .mockResolvedValueOnce("rules v2");
+    jest.spyOn(logger, "warn").mockImplementation(() => {});
+
+    await cache.getOrLoad("p1", load);
+    written("p1");
+
+    expect(await cache.getOrLoad("p1", load)).toBe("rules v1");
+    expect(load).toHaveBeenCalledTimes(2);
+
+    now += FAILED_READ_RETRY_MS;
+    expect(await cache.getOrLoad("p1", load)).toBe("rules v1");
+    expect(load).toHaveBeenCalledTimes(2);
+
+    now += 1;
+    expect(await cache.getOrLoad("p1", load)).toBe("rules v2");
+    expect(load).toHaveBeenCalledTimes(3);
+  });
+
+  test("what read more than the kind's own tables is kept the TTL it was given at most, and still read again at once on a change", async () => {
+    // Say, a project's drop filters read with whether Security Events reads its logs.
+    const cache: PipelineCache<string> = cacheOf((value: string): boolean => {
+      return value !== "with more than its own";
+    });
+    const load: jest.Mock = jest
+      .fn()
+      .mockResolvedValueOnce("with more than its own")
+      .mockResolvedValueOnce("with more than its own")
+      .mockResolvedValueOnce("with more than its own")
+      .mockResolvedValueOnce("its own only");
+
+    await cache.getOrLoad("p1", load);
+
+    // Nothing of the kind changed, and still read again a minute on.
+    now += MINUTE_MS;
+    await cache.getOrLoad("p1", load);
+    expect(load).toHaveBeenCalledTimes(1);
+    now += 1;
+    await cache.getOrLoad("p1", load);
+    expect(load).toHaveBeenCalledTimes(2);
+
+    // A change of the project's within that minute is read at once.
+    written("p1");
+    now += 1000;
+    await cache.getOrLoad("p1", load);
+    expect(load).toHaveBeenCalledTimes(3);
+
+    // What then reads only its kind's own tables is kept while nothing changed.
+    written("p1");
+    expect(await cache.getOrLoad("p1", load)).toBe("its own only");
+    now += 9 * MINUTE_MS;
+    expect(await cache.getOrLoad("p1", load)).toBe("its own only");
+    expect(load).toHaveBeenCalledTimes(4);
+  });
+
+  test("forget() lets a project's go under a version too", async () => {
+    const cache: PipelineCache<string> = cacheOf();
+    const load: jest.Mock = jest.fn().mockResolvedValue("rules");
+
+    await cache.getOrLoad("p1", load);
+    cache.forget("p1");
+    await cache.getOrLoad("p1", load);
+
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+
+  test("a cache of no kind asks nothing of where a kind stands, and keeps the TTL it was given", async () => {
+    const cache: PipelineCache<string> = new PipelineCache<string>(
+      10,
+      MINUTE_MS,
+    );
+    const load: jest.Mock = jest.fn().mockResolvedValue("prices");
+
+    await cache.getOrLoad("p1", load);
+    now += MINUTE_MS;
+    await cache.getOrLoad("p1", load);
+    expect(load).toHaveBeenCalledTimes(1);
+    now += 1;
+    await cache.getOrLoad("p1", load);
+    expect(load).toHaveBeenCalledTimes(2);
+
+    expect(TelemetryConfigVersions.getVersion).not.toHaveBeenCalled();
+    expect(TelemetryConfigVersions.getProjectVersion).not.toHaveBeenCalled();
   });
 });

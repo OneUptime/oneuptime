@@ -311,7 +311,15 @@ describe.each(adapters)(
           complete();
           return result;
         });
-      for (let turn: number = 0; turn < 10; turn++) {
+      /*
+       * Until the processors are asked for: a load first asks where its
+       * kind stands (TelemetryConfigVersions, #12534), without timers.
+       */
+      for (
+        let turn: number = 0;
+        turn < 200 && mockFindBy.mock.calls.length < 2;
+        turn++
+      ) {
         await Promise.resolve();
       }
       const second: Promise<Pipelines> = adapter.load(project);
