@@ -31,8 +31,9 @@ import type { SpyInstance } from "jest-mock";
  * earlier whether to ask at all, and both must leave an archived workflow out:
  *
  *   - the Schedule trigger registers a repeating job per scheduled workflow,
- *     and must remove an archived workflow's job (and not register one) - on
- *     startup and whenever the workflow is saved, archived or unarchived;
+ *     and must remove an archived workflow's job (and not register one)
+ *     whenever the workflow is saved, archived or unarchived (on startup the
+ *     workflow service's reconciler, in App, does the same for every one);
  *   - the model-event triggers (on create / update / delete) look up the
  *     workflows to run by query, and must not find archived ones.
  *
@@ -127,32 +128,38 @@ describe("the Schedule trigger", () => {
     trigger = new ScheduleTrigger();
   });
 
-  test("on startup, an archived workflow's schedule is removed and not registered, even though it is on", async () => {
+  /*
+   * On startup the trigger registers and removes nothing: the workflow
+   * service's reconciler keeps the queue in step with the Workflow rows, in
+   * one process, and leaves an archived workflow's schedule off it
+   * (App: WorkflowScheduleReconciler.test.ts). Every process used to read
+   * every scheduled workflow here as it booted (#12147).
+   */
+  test("on startup, nothing is read, registered or removed by the trigger", async () => {
     const findBy: SpyInstance<typeof WorkflowService.findBy> = jest
       .spyOn(WorkflowService, "findBy")
       .mockResolvedValue([
         scheduledWorkflow({ isEnabled: true, isArchived: true }),
-      ]);
-
-    await trigger.setupComponent(initProps(calls));
-
-    expect(calls.scheduled).toEqual([]);
-    expect(calls.removed).toEqual([WORKFLOW_ID.toString()]);
-
-    const select: Record<string, unknown> = (
-      findBy.mock.calls[0]![0] as { select: Record<string, unknown> }
-    ).select;
-    expect(select["isArchived"]).toBe(true);
-  });
-
-  test("on startup, a live enabled workflow is scheduled as before", async () => {
-    jest
-      .spyOn(WorkflowService, "findBy")
-      .mockResolvedValue([
         scheduledWorkflow({ isEnabled: true, isArchived: false }),
       ]);
 
     await trigger.setupComponent(initProps(calls));
+
+    expect(findBy).not.toHaveBeenCalled();
+    expect(calls.scheduled).toEqual([]);
+    expect(calls.removed).toEqual([]);
+  });
+
+  test("saving a live enabled workflow schedules it as before", async () => {
+    await trigger.setupComponent(initProps(calls));
+
+    jest
+      .spyOn(WorkflowService, "findOneBy")
+      .mockResolvedValue(
+        scheduledWorkflow({ isEnabled: true, isArchived: false }),
+      );
+
+    await trigger.update({ workflowId: WORKFLOW_ID });
 
     expect(calls.scheduled).toEqual([
       { workflowId: WORKFLOW_ID.toString(), scheduleAt: "*/5 * * * *" },

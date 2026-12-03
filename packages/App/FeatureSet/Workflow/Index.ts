@@ -8,6 +8,7 @@ import StepSamplesAPI from "./API/StepSamples";
 import WorkflowAPI from "./API/Workflow";
 import RunWorkflow from "./Services/RunWorkflow";
 import QueueWorkflow from "./Services/QueueWorkflow";
+import WorkflowScheduleReconciler from "./Services/WorkflowScheduleReconciler";
 import { getRunPropsFromJobData } from "./Utils/WorkflowRunJob";
 import Workflow from "Common/Models/DatabaseModels/Workflow";
 import WorkflowService from "Common/Server/Services/WorkflowService";
@@ -137,6 +138,13 @@ const WorkflowFeatureSet: FeatureSet = {
             lockDuration: effectiveTimeoutMs + 30_000,
           },
         );
+
+        /*
+         * A process that works the queue also keeps its schedules in step
+         * with the Workflow rows - one such process at a time, and only
+         * when it is due (WorkflowScheduleReconciler).
+         */
+        WorkflowScheduleReconciler.start();
       }
     } catch (err) {
       logger.error("App Init Failed:", { service: "workflow" });
