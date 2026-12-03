@@ -285,6 +285,31 @@ export { TelemetrySampleSource };
 // Who a source's records belong to: a Service, or a RUM application.
 type SampleOwner = "service" | "rum" | "rumSession";
 
+/*
+ * Whether a project has a RUM application, whose telemetry the RUM sources
+ * read. Unknown, when it cannot be asked, reads them: as before #12254.
+ */
+async function hasRumApplications(projectId: ObjectID): Promise<boolean> {
+  try {
+    const applications: Array<RumApplication> =
+      await RumApplicationService.findBy({
+        query: { projectId },
+        select: { _id: true },
+        skip: 0,
+        limit: 1,
+        props: { isRoot: true },
+      });
+
+    return applications.length > 0;
+  } catch (error) {
+    logger.warn(
+      `DataSecurity: could not read whether project ${projectId.toString()} has a RUM application; its RUM telemetry is listed all the same:`,
+    );
+    logger.warn(error);
+    return true;
+  }
+}
+
 interface TelemetryQueryRunner {
   executeQuery: (statement: Statement) => Promise<Results>;
 }
@@ -462,6 +487,47 @@ const SPANS_OF_SERVICES: ReadonlySet<TelemetrySampleSource> = new Set([
 ]);
 
 /*
+ * The sources kept in one table, in the order a scan reads them. Their
+ * owners are listed in one read of the table's window
+ * (buildTelemetryOwnersOfTableStatement), not one read each (#12254).
+ */
+export const SOURCES_LISTED_TOGETHER: ReadonlyArray<
+  ReadonlyArray<TelemetrySampleSource>
+> = [
+  [TelemetrySampleSource.Logs, TelemetrySampleSource.RumLogs],
+  [
+    TelemetrySampleSource.Traces,
+    TelemetrySampleSource.AiConversations,
+    TelemetrySampleSource.RumSpans,
+  ],
+];
+
+/*
+ * By the first source of a table a scan reads: the sources of that table
+ * the scan reads after it, whose owners its listing lists too. Only the
+ * sources the scan reads are listed.
+ */
+export function getSourcesListedTogether(
+  isRead: (source: TelemetrySampleSource) => boolean,
+): Map<TelemetrySampleSource, Array<TelemetrySampleSource>> {
+  const listedWith: Map<
+    TelemetrySampleSource,
+    Array<TelemetrySampleSource>
+  > = new Map();
+
+  for (const group of SOURCES_LISTED_TOGETHER) {
+    const [first, ...later]: Array<TelemetrySampleSource> =
+      group.filter(isRead);
+
+    if (first !== undefined && later.length > 0) {
+      listedWith.set(first, later);
+    }
+  }
+
+  return listedWith;
+}
+
+/*
  * The owners - services, or RUM applications for session replays - whose
  * telemetry of a kind is never read: their store's Scan Content switch is
  * off (DataSecurityTelemetryScanRule). Ids in lower case.
@@ -520,8 +586,8 @@ export function whole(value: number, minimum: number): number {
     : minimum;
 }
 
-// The project, the window, retention, and whose records they are.
-export function appendWhere(
+// The project, the window and retention: every owner type's records.
+function appendWindowWhere(
   statement: Statement,
   source: SourceDefinition,
   window: TelemetryReadWindow,
@@ -546,18 +612,40 @@ export function appendWhere(
       value: window.until,
     }} AND retentionDate >= now()`,
   );
+}
+
+// The project, the window, retention, and whose records they are.
+export function appendWhere(
+  statement: Statement,
+  source: SourceDefinition,
+  window: TelemetryReadWindow,
+): void {
+  appendWindowWhere(statement, source, window);
+
+  for (const condition of getOwnerConditions(source)) {
+    statement.append(" AND ");
+    statement.append(condition);
+  }
+}
+
+/*
+ * Whose records a source's are: its owner type and, for spans, whether
+ * they are AI calls. Each a condition of its own.
+ */
+function getOwnerConditions(source: SourceDefinition): Array<Statement> {
+  const conditions: Array<Statement> = [];
 
   if (source.owner === "service") {
     // An empty type is a row from before the column existed: a Service's.
-    statement.append(
-      SQL` AND (primaryEntityType = '' OR primaryEntityType = ${{
+    conditions.push(
+      SQL`(primaryEntityType = '' OR primaryEntityType = ${{
         type: TableColumnType.Text,
         value: ServiceType.OpenTelemetry,
       }})`,
     );
   } else if (source.owner === "rum") {
-    statement.append(
-      SQL` AND primaryEntityType = ${{
+    conditions.push(
+      SQL`primaryEntityType = ${{
         type: TableColumnType.Text,
         value: ServiceType.RealUserMonitor,
       }}`,
@@ -565,10 +653,12 @@ export function appendWhere(
   }
 
   if (source.llmSpans === true) {
-    statement.append(" AND isLlmSpan = 1");
+    conditions.push(SQL`isLlmSpan = 1`);
   } else if (source.llmSpans === false) {
-    statement.append(" AND isLlmSpan = 0");
+    conditions.push(SQL`isLlmSpan = 0`);
   }
+
+  return conditions;
 }
 
 export function appendOwnersIn(
@@ -856,6 +946,194 @@ export function buildTelemetryOwnersStatement(
   statement.append(readSettings());
 
   return statement;
+}
+
+/*
+ * Whose records a source's are, as one condition: what appendWhere asks
+ * of them, after the window.
+ */
+function appendOwnerCondition(
+  statement: Statement,
+  source: SourceDefinition,
+): void {
+  const conditions: Array<Statement> = getOwnerConditions(source);
+
+  if (conditions.length === 0) {
+    statement.append("1");
+    return;
+  }
+
+  statement.append("(");
+  conditions.forEach((condition: Statement, index: number): void => {
+    if (index > 0) {
+      statement.append(" AND ");
+    }
+
+    statement.append(condition);
+  });
+  statement.append(")");
+}
+
+/*
+ * Whether no record can be both sources': a Service's records and a RUM
+ * application's differ in their type, and a service's AI calls and its
+ * other spans in isLlmSpan.
+ */
+function haveNoRecordInCommon(
+  a: SourceDefinition,
+  b: SourceDefinition,
+): boolean {
+  if (a.owner !== b.owner) {
+    return true;
+  }
+
+  return (
+    a.llmSpans !== undefined &&
+    b.llmSpans !== undefined &&
+    a.llmSpans !== b.llmSpans
+  );
+}
+
+/*
+ * The owners of several sources kept in one table, listed in one read of
+ * its window (#12254). Logs and RumLogs share the log table; Traces, AI
+ * calls and RumSpans the span table. Each source's own listing
+ * (buildTelemetryOwnersStatement) read the whole window to keep its own
+ * records, so the log table's window was read twice an hour and the span
+ * table's three times. Here each row names the source it is an owner of
+ * (ownerKind), and each source keeps its own owners left out and its own
+ * busiest `limit` (LIMIT n BY ownerKind): what each source's own listing
+ * answers, from one pass. A record is counted for one source only, so the
+ * sources must have none in common.
+ */
+export function buildTelemetryOwnersOfTableStatement(
+  data: TelemetryReadWindow & {
+    sources: Array<{
+      source: TelemetrySampleSource;
+      // Lower-case owner ids left out of this source's owners.
+      excludedOwnerIds: Array<string>;
+    }>;
+    limit: number;
+  },
+): Statement {
+  const definitions: Array<SourceDefinition> = data.sources.map(
+    (entry: { source: TelemetrySampleSource }): SourceDefinition => {
+      return SOURCES[entry.source];
+    },
+  );
+  const first: SourceDefinition | undefined = definitions[0];
+
+  if (!first) {
+    throw new Error("No source to list the owners of.");
+  }
+
+  definitions.forEach((definition: SourceDefinition, index: number): void => {
+    if (
+      definition.table !== first.table ||
+      definition.timeColumn !== first.timeColumn ||
+      definition.ownerColumn !== first.ownerColumn ||
+      definition.countExpression !== first.countExpression ||
+      definition.owner === "rumSession"
+    ) {
+      throw new Error(
+        `The owners of ${definition.source} are not listed with those of ${first.source}: they are not counted the same way in the same table.`,
+      );
+    }
+
+    for (const earlier of definitions.slice(0, index)) {
+      if (!haveNoRecordInCommon(earlier, definition)) {
+        throw new Error(
+          `The owners of ${definition.source} are not listed with those of ${earlier.source}: a record can be both's.`,
+        );
+      }
+    }
+  });
+
+  const statement: Statement = SQL`SELECT multiIf(`;
+
+  definitions.forEach((definition: SourceDefinition): void => {
+    appendOwnerCondition(statement, definition);
+    statement.append(
+      SQL`, ${{
+        type: TableColumnType.Text,
+        value: definition.source,
+      }}, `,
+    );
+  });
+
+  statement.append("'') AS ownerKind, ");
+  statement.append(first.ownerColumn);
+  statement.append(" AS ownerId, ");
+  statement.append(first.countExpression);
+  statement.append(" AS records FROM ");
+  statement.append(tableOf(first.table));
+  appendWindowWhere(statement, first, data);
+  statement.append(" AND (");
+
+  data.sources.forEach(
+    (
+      entry: { source: TelemetrySampleSource; excludedOwnerIds: Array<string> },
+      index: number,
+    ): void => {
+      const definition: SourceDefinition = definitions[index]!;
+
+      if (index > 0) {
+        statement.append(" OR ");
+      }
+
+      statement.append("(");
+      appendOwnerCondition(statement, definition);
+
+      if (entry.excludedOwnerIds.length > 0) {
+        statement.append(" AND lower(");
+        statement.append(definition.ownerColumn);
+        statement.append(
+          SQL`) NOT IN (${{
+            type: TableColumnType.Text,
+            value: new Includes(entry.excludedOwnerIds),
+          }})`,
+        );
+      }
+
+      statement.append(")");
+    },
+  );
+
+  statement.append(") GROUP BY ownerKind, ");
+  statement.append(first.ownerColumn);
+  statement.append(
+    SQL` ORDER BY records DESC, ownerId ASC LIMIT ${{
+      type: TableColumnType.Number,
+      value: whole(data.limit, 1),
+    }} BY ownerKind`,
+  );
+  statement.append(readSettings());
+
+  return statement;
+}
+
+// A listing of several sources' owners, as each source's own listing answers.
+export function splitOwnersBySource(
+  rows: Array<JSONObject>,
+  sources: Array<TelemetrySampleSource>,
+): Map<TelemetrySampleSource, Array<JSONObject>> {
+  const bySource: Map<TelemetrySampleSource, Array<JSONObject>> = new Map();
+
+  for (const source of sources) {
+    bySource.set(source, []);
+  }
+
+  for (const row of rows) {
+    const owners: Array<JSONObject> | undefined = bySource.get(
+      readText(row["ownerKind"]) as TelemetrySampleSource,
+    );
+
+    if (owners) {
+      owners.push({ ownerId: row["ownerId"], records: row["records"] });
+    }
+  }
+
+  return bySource;
 }
 
 /*
@@ -1853,6 +2131,16 @@ interface ScanContext {
   metricNamesAsKeys: Map<string, boolean>;
   // By service (lower case): where its metrics' rotation stopped last scan.
   metricCursors: ReadonlyMap<string, number>;
+  /*
+   * By source: the sources of the same table read later in this scan,
+   * whose owners its listing lists too (buildTelemetryOwnersOfTableStatement).
+   */
+  listedWith: ReadonlyMap<
+    TelemetrySampleSource,
+    ReadonlyArray<TelemetrySampleSource>
+  >;
+  // By source: its owners, listed with an earlier source's, or why not.
+  ownersListed: Map<TelemetrySampleSource, Array<JSONObject> | Error>;
 }
 
 interface SourceRead {
@@ -2516,6 +2804,120 @@ function isPastDeadline(options: ContentScanOptions): boolean {
   );
 }
 
+/*
+ * The owners a source's listing leaves out. Every read leaves out the
+ * owners whose store turned content scanning off: they take no place
+ * among the owners read, and nothing of theirs is sampled. Traces leave
+ * the restricted services out too. Their AI calls are listed, ids and
+ * counts only, so their stores say they were not read.
+ */
+function getExcludedOwnerIds(
+  source: SourceDefinition,
+  context: ScanContext,
+  restrictedServiceIds: ReadonlySet<string>,
+): Array<string> {
+  return Array.from(
+    new Set([
+      ...(context.ownersNotScanned.get(source.kind) || new Set<string>()),
+      ...(source.source === TelemetrySampleSource.Traces
+        ? Array.from(restrictedServiceIds)
+        : []),
+    ]),
+  );
+}
+
+/*
+ * A source's owners in the window, the busiest first. Listed with the
+ * owners of the sources of the same table read later in the scan, when
+ * there are any (ScanContext.listedWith): their turns take their owners,
+ * or the listing's failure, from ownersListed.
+ */
+async function listOwners(
+  source: SourceDefinition,
+  context: ScanContext,
+  restrictedServiceIds: ReadonlySet<string>,
+): Promise<Array<JSONObject>> {
+  const listed: Array<JSONObject> | Error | undefined =
+    context.ownersListed.get(source.source);
+
+  if (listed !== undefined) {
+    context.ownersListed.delete(source.source);
+
+    if (listed instanceof Error) {
+      throw listed;
+    }
+
+    return listed;
+  }
+
+  const later: ReadonlyArray<TelemetrySampleSource> =
+    context.listedWith.get(source.source) || [];
+
+  if (later.length === 0) {
+    return await runRead(
+      source,
+      buildTelemetryOwnersStatement({
+        ...context.window,
+        source: source.source,
+        excludedOwnerIds: getExcludedOwnerIds(
+          source,
+          context,
+          restrictedServiceIds,
+        ),
+        limit: context.maxOwners,
+      }),
+    );
+  }
+
+  const together: Array<TelemetrySampleSource> = [source.source, ...later];
+  let bySource: Map<TelemetrySampleSource, Array<JSONObject>>;
+
+  try {
+    bySource = splitOwnersBySource(
+      await runRead(
+        source,
+        buildTelemetryOwnersOfTableStatement({
+          ...context.window,
+          sources: together.map(
+            (
+              name: TelemetrySampleSource,
+            ): {
+              source: TelemetrySampleSource;
+              excludedOwnerIds: Array<string>;
+            } => {
+              return {
+                source: name,
+                excludedOwnerIds: getExcludedOwnerIds(
+                  SOURCES[name],
+                  context,
+                  restrictedServiceIds,
+                ),
+              };
+            },
+          ),
+          limit: context.maxOwners,
+        }),
+      ),
+      together,
+    );
+  } catch (error) {
+    const failure: Error =
+      error instanceof Error ? error : new Error(String(error));
+
+    for (const name of later) {
+      context.ownersListed.set(name, failure);
+    }
+
+    throw error;
+  }
+
+  for (const name of later) {
+    context.ownersListed.set(name, bySource.get(name) || []);
+  }
+
+  return bySource.get(source.source) || [];
+}
+
 async function sampleSource(
   source: SourceDefinition,
   context: ScanContext,
@@ -2528,29 +2930,7 @@ async function sampleSource(
   let ownerRows: Array<JSONObject>;
 
   try {
-    ownerRows = await runRead(
-      source,
-      buildTelemetryOwnersStatement({
-        ...context.window,
-        source: source.source,
-        /*
-         * Every read leaves out the owners whose store turned content
-         * scanning off: they take no place among the owners read, and
-         * nothing of theirs is sampled. Traces leave the restricted
-         * services out too. Their AI calls are listed, ids and counts
-         * only, so their stores say they were not read.
-         */
-        excludedOwnerIds: Array.from(
-          new Set([
-            ...notScanned,
-            ...(source.source === TelemetrySampleSource.Traces
-              ? Array.from(restrictedServiceIds)
-              : []),
-          ]),
-        ),
-        limit: context.maxOwners,
-      }),
-    );
+    ownerRows = await listOwners(source, context, restrictedServiceIds);
   } catch (error) {
     logger.warn(
       `DataSecurity: could not list which owners of project ${projectId} have ${source.label} to sample:`,
@@ -3489,6 +3869,8 @@ export async function scanProjectTelemetry(data: {
         },
       ),
     ),
+    listedWith: new Map(),
+    ownersListed: new Map(),
   };
 
   let restrictedServiceIds: ReadonlySet<string> | null;
@@ -3510,18 +3892,39 @@ export async function scanProjectTelemetry(data: {
     restrictedServiceIds = null;
   }
 
+  /*
+   * A project with no RUM application has no RUM telemetry: its logs,
+   * spans and sessions were each listed over the window, every hour, to
+   * find nothing (#12254).
+   */
+  const readsRum: boolean = await hasRumApplications(data.projectId);
+  const isRead: (sourceName: TelemetrySampleSource) => boolean = (
+    sourceName: TelemetrySampleSource,
+  ): boolean => {
+    if (!readsRum && SOURCES[sourceName].owner !== "service") {
+      return false;
+    }
+
+    // Who may read which conversations is unknown: no span of theirs is read.
+    return !(
+      restrictedServiceIds === null && SPANS_OF_SERVICES.has(sourceName)
+    );
+  };
+
+  context.listedWith = getSourcesListedTogether(isRead);
+
   for (const sourceName of TELEMETRY_SAMPLE_SOURCES) {
     const source: SourceDefinition = SOURCES[sourceName];
+
+    if (!isRead(sourceName)) {
+      continue;
+    }
 
     if (isPastDeadline(data.options) || context.bytesLeft <= 0) {
       logger.warn(
         `DataSecurity: the telemetry scan of project ${data.projectId.toString()} stopped before its ${source.label} of ${ownerNoun(source)}s: out of time or bytes.`,
       );
       break;
-    }
-
-    if (restrictedServiceIds === null && SPANS_OF_SERVICES.has(sourceName)) {
-      continue;
     }
 
     // Metrics hold no conversation: none of a service's is left out.

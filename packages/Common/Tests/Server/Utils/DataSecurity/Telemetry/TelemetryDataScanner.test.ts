@@ -6,6 +6,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import type { SpyInstance } from "jest-mock";
 import { readStatementValues } from "../../../../Helpers/StatementEcho";
 import RumApplication from "../../../../../Models/DatabaseModels/RumApplication";
 import Service from "../../../../../Models/DatabaseModels/Service";
@@ -25,8 +26,13 @@ import {
   buildTelemetryLargeMetricSampleStatement,
   buildTelemetryMetricSampleStatement,
   buildTelemetryMetricsStatement,
+  buildTelemetryOwnersOfTableStatement,
   buildTelemetryOwnersStatement,
   buildTelemetrySampleStatement,
+  getSourcesListedTogether,
+  SOURCES_LISTED_TOGETHER,
+  splitOwnersBySource,
+  TELEMETRY_SAMPLE_SOURCES,
   getMetricReadsByOwner,
   getMetricRotationPosition,
   getMetricTurn,
@@ -180,16 +186,93 @@ function isOwnersRead(statement: Statement): boolean {
   return statement.query.includes(" AS records FROM ");
 }
 
+// One read listing the owners of several sources of a table (#12254).
+function isListingOfSeveral(statement: Statement): boolean {
+  return statement.query.includes(" AS ownerKind, ");
+}
+
+// The sources a listing of several lists, in the order it names them.
+function listedSourcesOf(statement: Statement): Array<TelemetrySampleSource> {
+  const head: string = statement.query.slice(
+    0,
+    statement.query.indexOf(" AS ownerKind, "),
+  );
+
+  return Array.from(head.matchAll(/\{(p\d+):String\}/g))
+    .map((match: RegExpMatchArray): unknown => {
+      return statement.query_params[match[1]!];
+    })
+    .filter((value: unknown): value is TelemetrySampleSource => {
+      return (Object.values(TelemetrySampleSource) as Array<unknown>).includes(
+        value,
+      );
+    });
+}
+
+/*
+ * The rows ClickHouse would answer a statement with: a listing of several
+ * sources gives each source's owners, each row naming its source.
+ */
+function rowsFor(statement: Statement): Array<JSONObject> {
+  if (isListingOfSeveral(statement)) {
+    return listedSourcesOf(statement).flatMap(
+      (source: TelemetrySampleSource): Array<JSONObject> => {
+        return (ownerRows[source] || []).map((row: JSONObject): JSONObject => {
+          return { ...row, ownerKind: source };
+        });
+      },
+    );
+  }
+
+  return (
+    (isOwnersRead(statement) ? ownerRows : sampleRows)[sourceOf(statement)] ||
+    []
+  );
+}
+
+/*
+ * What a listing leaves out of a source's owners: the bound NOT IN list of
+ * that source's own condition, or none.
+ */
+function excludedFrom(
+  statement: Statement,
+  source: TelemetrySampleSource,
+): Array<string> {
+  let part: string = statement.query;
+
+  if (isListingOfSeveral(statement)) {
+    const sources: Array<TelemetrySampleSource> = listedSourcesOf(statement);
+    const where: string = statement.query.slice(
+      statement.query.indexOf("retentionDate >= now() AND ("),
+      statement.query.indexOf(" GROUP BY "),
+    );
+    const parts: Array<string> = where.split(") OR (");
+
+    expect(parts).toHaveLength(sources.length);
+    expect(sources).toContain(source);
+    part = parts[sources.indexOf(source)]!;
+  }
+
+  const match: RegExpMatchArray | null = part.match(OWNERS_NOT_IN);
+
+  return match ? (statement.query_params[match[1]!] as Array<string>) : [];
+}
+
 // Which metrics each service wrote: the rollup's list, not a sample.
 function isMetricsList(statement: Statement): boolean {
   return statement.query.includes(" AS newestMinutePoints, ");
 }
 
+// A source's listings (owners: true), a listing of several it is in among them, or its samples.
 function statementsOf(
   source: TelemetrySampleSource,
   owners: boolean,
 ): Array<Statement> {
   return statements.filter((statement: Statement): boolean => {
+    if (owners && isListingOfSeveral(statement)) {
+      return listedSourcesOf(statement).includes(source);
+    }
+
     return sourceOf(statement) === source && isOwnersRead(statement) === owners;
   });
 }
@@ -456,9 +539,7 @@ beforeEach(() => {
         return answer(metricListRows);
       }
 
-      const rows: SourceRows = isOwnersRead(statement) ? ownerRows : sampleRows;
-
-      return answer(rows[sourceOf(statement)] || []);
+      return answer(rowsFor(statement));
     }) as never);
   jest
     .spyOn(LlmConversationPrivacy, "getRestrictedServiceIds")
@@ -636,7 +717,9 @@ describe("the statements", () => {
 
     const [tracesOwners] = statementsOf(TelemetrySampleSource.Traces, true);
 
-    expect(parameterAfter(tracesOwners!, OWNERS_NOT_IN)).toEqual([AI_TOOL]);
+    expect(excludedFrom(tracesOwners!, TelemetrySampleSource.Traces)).toEqual([
+      AI_TOOL,
+    ]);
 
     const [conversations] = statementsOf(
       TelemetrySampleSource.AiConversations,
@@ -921,11 +1004,7 @@ describe("when a read fails", () => {
           throw new Error("Code: 241. Memory limit exceeded");
         }
 
-        const rows: SourceRows = isOwnersRead(statement)
-          ? ownerRows
-          : sampleRows;
-
-        return answer(rows[sourceOf(statement)] || []);
+        return answer(rowsFor(statement));
       }) as never);
 
     const scans: Array<TelemetryStoreScan> = await scan();
@@ -1148,7 +1227,7 @@ describe("a store whose Scan Content switch is off", () => {
 
     const [logsOwners] = statementsOf(TelemetrySampleSource.Logs, true);
 
-    expect(logsOwners!.query).not.toMatch(OWNERS_NOT_IN);
+    expect(excludedFrom(logsOwners!, TelemetrySampleSource.Logs)).toEqual([]);
   });
 
   test("a service's logs store off: its logs are left out of the owners' read, never sampled, and have no result", async () => {
@@ -1158,7 +1237,9 @@ describe("a store whose Scan Content switch is off", () => {
 
     const [logsOwners] = statementsOf(TelemetrySampleSource.Logs, true);
 
-    expect(parameterAfter(logsOwners!, OWNERS_NOT_IN)).toEqual([CHECKOUT]);
+    expect(excludedFrom(logsOwners!, TelemetrySampleSource.Logs)).toEqual([
+      CHECKOUT,
+    ]);
     // The mock answers the owner anyway: it is still never sampled.
     expect(statementsOf(TelemetrySampleSource.Logs, false)).toHaveLength(0);
     expect(storesOf(scans, CHECKOUT)).not.toContain(
@@ -1193,7 +1274,9 @@ describe("a store whose Scan Content switch is off", () => {
 
     const [owners] = statementsOf(TelemetrySampleSource.Exceptions, true);
 
-    expect(parameterAfter(owners!, OWNERS_NOT_IN)).toEqual([CHECKOUT]);
+    expect(excludedFrom(owners!, TelemetrySampleSource.Exceptions)).toEqual([
+      CHECKOUT,
+    ]);
     expect(statementsOf(TelemetrySampleSource.Exceptions, false)).toHaveLength(
       0,
     );
@@ -1210,7 +1293,7 @@ describe("a store whose Scan Content switch is off", () => {
     const [tracesOwners] = statementsOf(TelemetrySampleSource.Traces, true);
 
     expect(
-      (parameterAfter(tracesOwners!, OWNERS_NOT_IN) as Array<string>).sort(),
+      excludedFrom(tracesOwners!, TelemetrySampleSource.Traces).sort(),
     ).toEqual([AI_TOOL, CHECKOUT].sort());
     expect(statementsOf(TelemetrySampleSource.Traces, false)).toHaveLength(0);
   });
@@ -1225,9 +1308,9 @@ describe("a store whose Scan Content switch is off", () => {
       true,
     );
 
-    expect(parameterAfter(conversationOwners!, OWNERS_NOT_IN)).toEqual([
-      AI_TOOL,
-    ]);
+    expect(
+      excludedFrom(conversationOwners!, TelemetrySampleSource.AiConversations),
+    ).toEqual([AI_TOOL]);
     expect(storesOf(scans, AI_TOOL)).toEqual([]);
     // The other service's conversations are still read.
     expect(sampledOwners(TelemetrySampleSource.AiConversations)).toEqual([
@@ -1245,8 +1328,10 @@ describe("a store whose Scan Content switch is off", () => {
       TelemetrySampleSource.RumSpans,
       TelemetrySampleSource.RumSessions,
     ]) {
+      expect(statementsOf(source, true)).toHaveLength(1);
+
       for (const owners of statementsOf(source, true)) {
-        expect(parameterAfter(owners, OWNERS_NOT_IN)).toEqual([WEB_APP]);
+        expect(excludedFrom(owners, source)).toEqual([WEB_APP]);
       }
 
       expect(statementsOf(source, false)).toHaveLength(0);
@@ -2120,11 +2205,7 @@ describe("a service's metrics", () => {
             return answer(metricListRows);
           }
 
-          const rows: SourceRows = isOwnersRead(statement)
-            ? ownerRows
-            : sampleRows;
-
-          return answer(rows[sourceOf(statement)] || []);
+          return answer(rowsFor(statement));
         }) as never);
 
       const result: ContentScanResult = metricsStore(await scan()).result;
@@ -2148,11 +2229,7 @@ describe("a service's metrics", () => {
             throw new Error("Memory limit exceeded");
           }
 
-          const rows: SourceRows = isOwnersRead(statement)
-            ? ownerRows
-            : sampleRows;
-
-          return answer(rows[sourceOf(statement)] || []);
+          return answer(rowsFor(statement));
         }) as never);
 
       const scans: Array<TelemetryStoreScan> = await scan();
@@ -2189,11 +2266,7 @@ describe("a service's metrics", () => {
             throw new Error("Timeout exceeded");
           }
 
-          const rows: SourceRows = isOwnersRead(statement)
-            ? ownerRows
-            : sampleRows;
-
-          return answer(rows[sourceOf(statement)] || []);
+          return answer(rowsFor(statement));
         }) as never);
 
       const metrics: ContentScanResult = metricsStore(await scan()).result;
@@ -3537,11 +3610,7 @@ describe("a service's metrics", () => {
             throw new Error("Code: 241. Memory limit exceeded.");
           }
 
-          return answer(
-            (isOwnersRead(statement) ? ownerRows : sampleRows)[
-              sourceOf(statement)
-            ] || [],
-          );
+          return answer(rowsFor(statement));
         }) as never);
 
       const failed: TelemetryStoreScan = await scanFrom(cursor);
@@ -3561,11 +3630,7 @@ describe("a service's metrics", () => {
             throw new Error("Code: 60. Table does not exist.");
           }
 
-          return answer(
-            (isOwnersRead(statement) ? ownerRows : sampleRows)[
-              sourceOf(statement)
-            ] || [],
-          );
+          return answer(rowsFor(statement));
         }) as never);
 
       const metrics: TelemetryStoreScan = await scanFrom(424242);
@@ -3897,5 +3962,632 @@ describe("orderStoresForModel", () => {
   test("no store and one store come back as they are", () => {
     expect(orderStoresForModel([], hour(0))).toEqual([]);
     expect(orderStoresForModel([stores[0]!], hour(0))).toEqual([stores[0]]);
+  });
+});
+
+/*
+ * EACH TABLE'S OWNERS, LISTED IN ONE READ OF ITS WINDOW (#12254).
+ *
+ * Every hour, every project's telemetry was listed source by source: the
+ * log table's window read twice (Logs, RumLogs), the span table's three
+ * times (Traces, AI calls, RumSpans), and a project with no RUM application
+ * listed the RUM logs, spans and sessions it could not have. Now a
+ * project's RUM telemetry is read only when it has a RUM application, and
+ * each table's sources are listed in one read: each row names the source
+ * it is an owner of, and each source keeps its own owners left out and its
+ * own busiest. The stores, and what is sampled of them, are as before.
+ */
+describe("each table's owners, listed in one read of its window (#12254)", () => {
+  const WINDOW: { projectId: ObjectID; since: Date; until: Date } = {
+    projectId: PROJECT_ID,
+    since: new Date("2026-10-27T10:00:00.000Z"),
+    until: new Date("2026-10-27T11:00:00.000Z"),
+  };
+  const RUM_SOURCES: ReadonlyArray<TelemetrySampleSource> = [
+    TelemetrySampleSource.RumLogs,
+    TelemetrySampleSource.RumSpans,
+    TelemetrySampleSource.RumSessions,
+  ];
+
+  // The listings of a table's owners the scan sent.
+  function listingsOn(table: string): Array<Statement> {
+    return statements.filter((statement: Statement): boolean => {
+      return (
+        isOwnersRead(statement) &&
+        !isMetricsList(statement) &&
+        statement.query.includes(`.${table} `)
+      );
+    });
+  }
+
+  function listingOf(
+    sources: Array<TelemetrySampleSource>,
+    limit: number = 200,
+  ): Statement {
+    return buildTelemetryOwnersOfTableStatement({
+      ...WINDOW,
+      sources: sources.map(
+        (
+          source: TelemetrySampleSource,
+        ): {
+          source: TelemetrySampleSource;
+          excludedOwnerIds: Array<string>;
+        } => {
+          return { source, excludedOwnerIds: [] };
+        },
+      ),
+      limit,
+    });
+  }
+
+  function storesOf(scans: Array<TelemetryStoreScan>): Array<string> {
+    return scans
+      .map((item: TelemetryStoreScan): string => {
+        return `${item.kind} ${item.serviceId}`;
+      })
+      .sort();
+  }
+
+  function readLogOf(
+    scans: Array<TelemetryStoreScan>,
+    kind: DataStoreKind,
+    serviceId: string,
+  ): string {
+    return storeOf(scans, kind, serviceId).result.readLog.join("\n");
+  }
+
+  function sampledOwners(source: TelemetrySampleSource): Array<string> {
+    return statementsOf(source, false).flatMap(
+      (statement: Statement): Array<string> => {
+        return parameterAfter(statement, OWNERS_IN) as Array<string>;
+      },
+    );
+  }
+
+  // The stores a scan of the fixture's project has, with its RUM application.
+  const STORES_WITH_RUM: Array<string> = [
+    `${DataStoreKind.TelemetryLogs} ${CHECKOUT}`,
+    `${DataStoreKind.TelemetryTraces} ${CHECKOUT}`,
+    `${DataStoreKind.TelemetryExceptions} ${CHECKOUT}`,
+    `${DataStoreKind.TelemetryAiConversations} ${CHECKOUT}`,
+    `${DataStoreKind.TelemetryAiConversations} ${AI_TOOL}`,
+    `${DataStoreKind.TelemetryMetrics} ${CHECKOUT}`,
+    `${DataStoreKind.TelemetrySessionReplays} ${WEB_APP}`,
+  ].sort();
+
+  test("a project with a RUM application: one listing of each table, naming each of its sources", async () => {
+    await scan();
+
+    const [logs] = listingsOn("LogItemV3");
+    const [spans] = listingsOn("SpanItemV3");
+
+    expect(listingsOn("LogItemV3")).toHaveLength(1);
+    expect(listedSourcesOf(logs!)).toEqual([
+      TelemetrySampleSource.Logs,
+      TelemetrySampleSource.RumLogs,
+    ]);
+    expect(listingsOn("SpanItemV3")).toHaveLength(1);
+    expect(listedSourcesOf(spans!)).toEqual([
+      TelemetrySampleSource.Traces,
+      TelemetrySampleSource.AiConversations,
+      TelemetrySampleSource.RumSpans,
+    ]);
+    // A table of one source is listed as before.
+    expect(listingsOn("ExceptionItemV3")).toHaveLength(1);
+    expect(isListingOfSeveral(listingsOn("ExceptionItemV3")[0]!)).toBe(false);
+    expect(listingsOn("RumSessionV1")).toHaveLength(1);
+    expect(isListingOfSeveral(listingsOn("RumSessionV1")[0]!)).toBe(false);
+  });
+
+  test("and every store is read as before: the same owners, the same records in the window, the same samples", async () => {
+    const scans: Array<TelemetryStoreScan> = await scan();
+
+    expect(storesOf(scans)).toEqual(STORES_WITH_RUM);
+    // Each read says how many records its listing counted in the window.
+    expect(readLogOf(scans, DataStoreKind.TelemetryLogs, CHECKOUT)).toContain(
+      "newest logs of the 1200 written",
+    );
+    expect(readLogOf(scans, DataStoreKind.TelemetryTraces, CHECKOUT)).toContain(
+      "newest spans of the 40 written",
+    );
+    expect(
+      readLogOf(scans, DataStoreKind.TelemetryAiConversations, CHECKOUT),
+    ).toContain("newest AI calls of the 10 written");
+    expect(
+      readLogOf(scans, DataStoreKind.TelemetrySessionReplays, WEB_APP),
+    ).toContain("newest logs of the 3 written");
+    expect(
+      readLogOf(scans, DataStoreKind.TelemetrySessionReplays, WEB_APP),
+    ).toContain("newest sessions of the 2 written");
+    // A restricted service's AI calls are listed, and said not to be read.
+    expect(
+      storeOf(scans, DataStoreKind.TelemetryAiConversations, AI_TOOL).result
+        .warnings,
+    ).toContain(RESTRICTED_CONVERSATIONS_WARNING);
+    // Each sample asks for the owners its own source listed.
+    expect(sampledOwners(TelemetrySampleSource.Logs)).toEqual([CHECKOUT]);
+    expect(sampledOwners(TelemetrySampleSource.Traces)).toEqual([CHECKOUT]);
+    expect(sampledOwners(TelemetrySampleSource.AiConversations)).toEqual([
+      CHECKOUT,
+    ]);
+    expect(sampledOwners(TelemetrySampleSource.RumLogs)).toEqual([WEB_APP]);
+    expect(sampledOwners(TelemetrySampleSource.RumSpans)).toEqual([]);
+    expect(sampledOwners(TelemetrySampleSource.RumSessions)).toEqual([WEB_APP]);
+    // What a sample finds is the store's own.
+    expect(
+      typesAt(
+        storeOf(scans, DataStoreKind.TelemetryTraces, CHECKOUT).result,
+        "attributes.enduser.email",
+      ),
+    ).toEqual(["email-address"]);
+  });
+
+  test("each source's owners come from its own rows of the listing, the busiest first", async () => {
+    const BILLING: string = "0192f1a0-0000-7000-8000-0000000da003";
+
+    ownerRows[TelemetrySampleSource.Traces] = [
+      { ownerId: BILLING, records: "90" },
+      { ownerId: CHECKOUT, records: "40" },
+    ];
+    ownerRows[TelemetrySampleSource.RumSpans] = [
+      { ownerId: WEB_APP, records: "7" },
+    ];
+
+    const scans: Array<TelemetryStoreScan> = await scan();
+
+    expect(sampledOwners(TelemetrySampleSource.Traces)).toEqual([
+      BILLING,
+      CHECKOUT,
+    ]);
+    expect(sampledOwners(TelemetrySampleSource.RumSpans)).toEqual([WEB_APP]);
+    expect(sampledOwners(TelemetrySampleSource.AiConversations)).toEqual([
+      CHECKOUT,
+    ]);
+    expect(
+      readLogOf(scans, DataStoreKind.TelemetrySessionReplays, WEB_APP),
+    ).toContain("newest spans of the 7 written");
+    expect(readLogOf(scans, DataStoreKind.TelemetryTraces, BILLING)).toContain(
+      "newest spans of the 90 written",
+    );
+  });
+
+  test("a project with no RUM application reads none of its RUM telemetry, and its services as before", async () => {
+    const findApplications: SpyInstance<typeof RumApplicationService.findBy> =
+      jest
+        .spyOn(RumApplicationService, "findBy")
+        .mockResolvedValue([] as never);
+
+    const scans: Array<TelemetryStoreScan> = await scan();
+
+    expect(
+      statements.filter((statement: Statement): boolean => {
+        return (
+          Object.values(statement.query_params).includes("RealUserMonitor") ||
+          statement.query.includes("RumSessionV1")
+        );
+      }),
+    ).toEqual([]);
+
+    for (const source of RUM_SOURCES) {
+      expect(statementsOf(source, true)).toEqual([]);
+      expect(statementsOf(source, false)).toEqual([]);
+    }
+
+    // The services' logs alone, their spans with their AI calls.
+    expect(listingsOn("LogItemV3")).toHaveLength(1);
+    expect(isListingOfSeveral(listingsOn("LogItemV3")[0]!)).toBe(false);
+    expect(listingsOn("SpanItemV3")).toHaveLength(1);
+    expect(listedSourcesOf(listingsOn("SpanItemV3")[0]!)).toEqual([
+      TelemetrySampleSource.Traces,
+      TelemetrySampleSource.AiConversations,
+    ]);
+    expect(storesOf(scans)).toEqual(
+      STORES_WITH_RUM.filter((store: string): boolean => {
+        return !store.endsWith(WEB_APP);
+      }),
+    );
+    expect(readLogOf(scans, DataStoreKind.TelemetryLogs, CHECKOUT)).toContain(
+      "newest logs of the 1200 written",
+    );
+    // Asked once: whether the project has one application, its id only.
+    expect(findApplications).toHaveBeenCalledWith({
+      query: { projectId: PROJECT_ID },
+      select: { _id: true },
+      skip: 0,
+      limit: 1,
+      props: { isRoot: true },
+    });
+  });
+
+  test("when whether it has one cannot be told, its RUM telemetry is read as before", async () => {
+    jest
+      .spyOn(RumApplicationService, "findBy")
+      .mockRejectedValueOnce(new Error("Postgres is down"));
+    const warn: SpyInstance<typeof logger.warn> = jest.spyOn(logger, "warn");
+
+    const scans: Array<TelemetryStoreScan> = await scan();
+
+    expect(storesOf(scans)).toEqual(STORES_WITH_RUM);
+    expect(listedSourcesOf(listingsOn("LogItemV3")[0]!)).toEqual([
+      TelemetrySampleSource.Logs,
+      TelemetrySampleSource.RumLogs,
+    ]);
+    expect(listingsOn("RumSessionV1")).toHaveLength(1);
+    expect(
+      warn.mock.calls.some((call: Array<unknown>): boolean => {
+        return String(call[0]).includes(
+          "could not read whether project 0192f1a0-0000-7000-8000-0000000d6001 has a RUM application",
+        );
+      }),
+    ).toBe(true);
+  });
+
+  test("when who may read which conversations cannot be told, the RUM spans are listed on their own", async () => {
+    jest
+      .spyOn(LlmConversationPrivacy, "getRestrictedServiceIds")
+      .mockRejectedValue(new Error("Postgres is down"));
+    ownerRows[TelemetrySampleSource.RumSpans] = [
+      { ownerId: WEB_APP, records: "7" },
+    ];
+
+    const scans: Array<TelemetryStoreScan> = await scan();
+    const spans: Array<Statement> = listingsOn("SpanItemV3");
+
+    expect(spans).toHaveLength(1);
+    expect(isListingOfSeveral(spans[0]!)).toBe(false);
+    expect(Object.values(spans[0]!.query_params)).toContain("RealUserMonitor");
+    expect(spans[0]!.query).not.toContain("isLlmSpan");
+    expect(sampledOwners(TelemetrySampleSource.RumSpans)).toEqual([WEB_APP]);
+    expect(
+      readLogOf(scans, DataStoreKind.TelemetrySessionReplays, WEB_APP),
+    ).toContain("newest spans of the 7 written");
+    expect(listedSourcesOf(listingsOn("LogItemV3")[0]!)).toEqual([
+      TelemetrySampleSource.Logs,
+      TelemetrySampleSource.RumLogs,
+    ]);
+  });
+
+  test("a listing of several that fails: it is sent once, none of its sources is sampled, each says so, and the scan goes on", async () => {
+    jest
+      .spyOn(AnalyticsDatabaseService.prototype, "executeQuery")
+      .mockImplementation((async (statement: Statement): Promise<Results> => {
+        statements.push(statement);
+
+        if (
+          isListingOfSeveral(statement) &&
+          statement.query.includes(".SpanItemV3 ")
+        ) {
+          throw new Error("Code: 159. Timeout exceeded");
+        }
+
+        if (isMetricsList(statement)) {
+          return answer(metricListRows);
+        }
+
+        return answer(rowsFor(statement));
+      }) as never);
+    const warn: SpyInstance<typeof logger.warn> = jest.spyOn(logger, "warn");
+
+    const scans: Array<TelemetryStoreScan> = await scan();
+
+    expect(listingsOn("SpanItemV3")).toHaveLength(1);
+    expect(
+      statements.filter((statement: Statement): boolean => {
+        return (
+          statement.query.includes(".SpanItemV3 ") && !isOwnersRead(statement)
+        );
+      }),
+    ).toEqual([]);
+    expect(
+      scans.filter((item: TelemetryStoreScan): boolean => {
+        return (
+          item.kind === DataStoreKind.TelemetryTraces ||
+          item.kind === DataStoreKind.TelemetryAiConversations
+        );
+      }),
+    ).toEqual([]);
+    expect(
+      warn.mock.calls
+        .map((call: Array<unknown>): string => {
+          return String(call[0]);
+        })
+        .filter((message: string): boolean => {
+          return message.includes("could not list which owners of project");
+        }),
+    ).toEqual([
+      `DataSecurity: could not list which owners of project ${PROJECT_ID.toString()} have spans to sample:`,
+      `DataSecurity: could not list which owners of project ${PROJECT_ID.toString()} have AI calls to sample:`,
+      `DataSecurity: could not list which owners of project ${PROJECT_ID.toString()} have spans to sample:`,
+    ]);
+    // The other tables are read as ever.
+    expect(
+      typesAt(
+        storeOf(scans, DataStoreKind.TelemetryLogs, CHECKOUT).result,
+        "attributes.user.email",
+      ),
+    ).toEqual(["email-address"]);
+    expect(
+      readLogOf(scans, DataStoreKind.TelemetrySessionReplays, WEB_APP),
+    ).toContain("newest sessions of the 2 written");
+  });
+
+  test("the log table's listing: each row names its source, each source leaves its own owners out and keeps its own busiest", () => {
+    const statement: Statement = buildTelemetryOwnersOfTableStatement({
+      ...WINDOW,
+      sources: [
+        { source: TelemetrySampleSource.Logs, excludedOwnerIds: [CHECKOUT] },
+        { source: TelemetrySampleSource.RumLogs, excludedOwnerIds: [] },
+      ],
+      limit: 7,
+    });
+
+    expect(statement.query.startsWith("SELECT multiIf(")).toBe(true);
+    expect(statement.query).toContain(
+      "'') AS ownerKind, primaryEntityId AS ownerId, count() AS records FROM oneuptime.LogItemV3 WHERE projectId = {",
+    );
+    expect(statement.query).toMatch(
+      /GROUP BY ownerKind, primaryEntityId ORDER BY records DESC, ownerId ASC LIMIT \{p\d+:Int32\} BY ownerKind SETTINGS /,
+    );
+    expect(
+      parameterAfter(statement, /LIMIT \{(p\d+):Int32\} BY ownerKind/),
+    ).toBe(7);
+    expect(listedSourcesOf(statement)).toEqual([
+      TelemetrySampleSource.Logs,
+      TelemetrySampleSource.RumLogs,
+    ]);
+    expect(excludedFrom(statement, TelemetrySampleSource.Logs)).toEqual([
+      CHECKOUT,
+    ]);
+    expect(excludedFrom(statement, TelemetrySampleSource.RumLogs)).toEqual([]);
+    expect(parameterAfter(statement, PROJECT_PARAMETER)).toBe(
+      PROJECT_ID.toString(),
+    );
+    expect(String(parameterAfter(statement, WINDOW_START))).toContain(
+      "2026-10-27 10:00:00",
+    );
+    expect(String(parameterAfter(statement, WINDOW_END))).toContain(
+      "2026-10-27 11:00:00",
+    );
+    expect(statement.query).toContain("retentionDate >= now()");
+    expect(statement.query).toContain("max_execution_time = 30");
+    expect(statement.query).toContain("max_result_bytes");
+    expect(Object.values(statement.query_params)).toEqual(
+      expect.arrayContaining(["OpenTelemetry", "RealUserMonitor"]),
+    );
+    expect(statement.query).not.toContain("isLlmSpan");
+    expect(statement.query).not.toContain(CHECKOUT);
+  });
+
+  test("the span table's listing keeps a service's spans, its AI calls and a RUM application's spans apart", () => {
+    const statement: Statement = buildTelemetryOwnersOfTableStatement({
+      ...WINDOW,
+      sources: [
+        { source: TelemetrySampleSource.Traces, excludedOwnerIds: [AI_TOOL] },
+        { source: TelemetrySampleSource.AiConversations, excludedOwnerIds: [] },
+        { source: TelemetrySampleSource.RumSpans, excludedOwnerIds: [WEB_APP] },
+      ],
+      limit: 200,
+    });
+
+    expect(statement.query).toContain(" FROM oneuptime.SpanItemV3 WHERE ");
+    expect(listedSourcesOf(statement)).toEqual([
+      TelemetrySampleSource.Traces,
+      TelemetrySampleSource.AiConversations,
+      TelemetrySampleSource.RumSpans,
+    ]);
+    // Once naming the row's source, once choosing the rows.
+    expect(statement.query.match(/isLlmSpan = 0/g)).toHaveLength(2);
+    expect(statement.query.match(/isLlmSpan = 1/g)).toHaveLength(2);
+    expect(excludedFrom(statement, TelemetrySampleSource.Traces)).toEqual([
+      AI_TOOL,
+    ]);
+    expect(
+      excludedFrom(statement, TelemetrySampleSource.AiConversations),
+    ).toEqual([]);
+    expect(excludedFrom(statement, TelemetrySampleSource.RumSpans)).toEqual([
+      WEB_APP,
+    ]);
+  });
+
+  test("sources of another table, counted another way, or with records in common are never listed together", () => {
+    expect(() => {
+      return listingOf([
+        TelemetrySampleSource.Logs,
+        TelemetrySampleSource.Traces,
+      ]);
+    }).toThrow("not counted the same way in the same table");
+    expect(() => {
+      return listingOf([
+        TelemetrySampleSource.Logs,
+        TelemetrySampleSource.Exceptions,
+      ]);
+    }).toThrow("not counted the same way in the same table");
+    expect(() => {
+      return listingOf([TelemetrySampleSource.RumSessions]);
+    }).toThrow("not counted the same way in the same table");
+    expect(() => {
+      return listingOf([
+        TelemetrySampleSource.Traces,
+        TelemetrySampleSource.Traces,
+      ]);
+    }).toThrow("a record can be both's");
+    expect(() => {
+      return listingOf([
+        TelemetrySampleSource.RumLogs,
+        TelemetrySampleSource.RumLogs,
+      ]);
+    }).toThrow("a record can be both's");
+    expect(() => {
+      return listingOf([]);
+    }).toThrow("No source to list the owners of.");
+  });
+
+  test("every group a table's listing names builds, its sources in the order the scan reads them", () => {
+    const listed: Array<TelemetrySampleSource> = [];
+
+    for (const group of SOURCES_LISTED_TOGETHER) {
+      expect(listedSourcesOf(listingOf([...group]))).toEqual(group);
+
+      const order: Array<number> = group.map(
+        (source: TelemetrySampleSource): number => {
+          return TELEMETRY_SAMPLE_SOURCES.indexOf(source);
+        },
+      );
+
+      expect(
+        [...order].sort((a: number, b: number): number => {
+          return a - b;
+        }),
+      ).toEqual(order);
+      listed.push(...group);
+    }
+
+    // No source is in two groups.
+    expect(new Set(listed).size).toBe(listed.length);
+  });
+
+  test("which sources a scan lists together: only those it reads, each table's first read leading", () => {
+    const isRum: (source: TelemetrySampleSource) => boolean = (
+      source: TelemetrySampleSource,
+    ): boolean => {
+      return RUM_SOURCES.includes(source);
+    };
+    const isServiceSpans: (source: TelemetrySampleSource) => boolean = (
+      source: TelemetrySampleSource,
+    ): boolean => {
+      return (
+        source === TelemetrySampleSource.Traces ||
+        source === TelemetrySampleSource.AiConversations
+      );
+    };
+
+    expect(
+      getSourcesListedTogether((): boolean => {
+        return true;
+      }),
+    ).toEqual(
+      new Map([
+        [TelemetrySampleSource.Logs, [TelemetrySampleSource.RumLogs]],
+        [
+          TelemetrySampleSource.Traces,
+          [
+            TelemetrySampleSource.AiConversations,
+            TelemetrySampleSource.RumSpans,
+          ],
+        ],
+      ]),
+    );
+    expect(
+      getSourcesListedTogether((source: TelemetrySampleSource): boolean => {
+        return !isRum(source);
+      }),
+    ).toEqual(
+      new Map([
+        [TelemetrySampleSource.Traces, [TelemetrySampleSource.AiConversations]],
+      ]),
+    );
+    expect(
+      getSourcesListedTogether((source: TelemetrySampleSource): boolean => {
+        return !isServiceSpans(source);
+      }),
+    ).toEqual(
+      new Map([[TelemetrySampleSource.Logs, [TelemetrySampleSource.RumLogs]]]),
+    );
+    expect(
+      getSourcesListedTogether((source: TelemetrySampleSource): boolean => {
+        return !isRum(source) && !isServiceSpans(source);
+      }),
+    ).toEqual(new Map());
+    // A RUM application's spans alone, when the services' are not read.
+    expect(
+      getSourcesListedTogether((source: TelemetrySampleSource): boolean => {
+        return (
+          source === TelemetrySampleSource.RumSpans ||
+          source === TelemetrySampleSource.AiConversations
+        );
+      }),
+    ).toEqual(
+      new Map([
+        [
+          TelemetrySampleSource.AiConversations,
+          [TelemetrySampleSource.RumSpans],
+        ],
+      ]),
+    );
+  });
+
+  test("a listing of several, split into each source's owners in the order it gave them; a row of no source asked for is dropped", () => {
+    const split: Map<
+      TelemetrySampleSource,
+      Array<JSONObject>
+    > = splitOwnersBySource(
+      [
+        { ownerKind: "Traces", ownerId: CHECKOUT, records: "40" },
+        { ownerKind: "RumSpans", ownerId: WEB_APP, records: "12" },
+        { ownerKind: "Traces", ownerId: AI_TOOL, records: "9" },
+        {
+          ownerKind: "",
+          ownerId: "0192f1a0-0000-7000-8000-0000000dafff",
+          records: "1",
+        },
+        { ownerKind: "Logs", ownerId: CHECKOUT, records: "3" },
+        { ownerId: CHECKOUT, records: "2" },
+      ],
+      [
+        TelemetrySampleSource.Traces,
+        TelemetrySampleSource.AiConversations,
+        TelemetrySampleSource.RumSpans,
+      ],
+    );
+
+    expect(Array.from(split.keys())).toEqual([
+      TelemetrySampleSource.Traces,
+      TelemetrySampleSource.AiConversations,
+      TelemetrySampleSource.RumSpans,
+    ]);
+    expect(split.get(TelemetrySampleSource.Traces)).toEqual([
+      { ownerId: CHECKOUT, records: "40" },
+      { ownerId: AI_TOOL, records: "9" },
+    ]);
+    expect(split.get(TelemetrySampleSource.AiConversations)).toEqual([]);
+    expect(split.get(TelemetrySampleSource.RumSpans)).toEqual([
+      { ownerId: WEB_APP, records: "12" },
+    ]);
+  });
+
+  test("a source listed on its own reads as it did before", () => {
+    const traces: Statement = buildTelemetryOwnersStatement({
+      ...WINDOW,
+      source: TelemetrySampleSource.Traces,
+      excludedOwnerIds: [AI_TOOL],
+      limit: 200,
+    });
+    const rumLogs: Statement = buildTelemetryOwnersStatement({
+      ...WINDOW,
+      source: TelemetrySampleSource.RumLogs,
+      excludedOwnerIds: [],
+      limit: 200,
+    });
+    const sessions: Statement = buildTelemetryOwnersStatement({
+      ...WINDOW,
+      source: TelemetrySampleSource.RumSessions,
+      excludedOwnerIds: [],
+      limit: 200,
+    });
+    const settings: (statement: Statement) => string = (
+      statement: Statement,
+    ): string => {
+      return statement.query.slice(0, statement.query.indexOf(" SETTINGS "));
+    };
+
+    expect(settings(traces)).toBe(
+      "SELECT primaryEntityId AS ownerId, count() AS records FROM oneuptime.SpanItemV3 WHERE projectId = {p0:String} AND startTime >= {p1:DateTime64(9)} AND startTime <= {p2:DateTime64(9)} AND retentionDate >= now() AND (primaryEntityType = '' OR primaryEntityType = {p3:String}) AND isLlmSpan = 0 AND lower(primaryEntityId) NOT IN ({p4:Array(String)}) GROUP BY primaryEntityId ORDER BY records DESC, ownerId ASC LIMIT {p5:Int32}",
+    );
+    expect(settings(rumLogs)).toBe(
+      "SELECT primaryEntityId AS ownerId, count() AS records FROM oneuptime.LogItemV3 WHERE projectId = {p0:String} AND time >= {p1:DateTime64(9)} AND time <= {p2:DateTime64(9)} AND retentionDate >= now() AND primaryEntityType = {p3:String} GROUP BY primaryEntityId ORDER BY records DESC, ownerId ASC LIMIT {p4:Int32}",
+    );
+    expect(settings(sessions)).toBe(
+      "SELECT rumApplicationId AS ownerId, uniq(sessionId) AS records FROM oneuptime.RumSessionV1 WHERE projectId = {p0:String} AND startTime >= {p1:DateTime64(9)} AND startTime <= {p2:DateTime64(9)} AND retentionDate >= now() GROUP BY rumApplicationId ORDER BY records DESC, ownerId ASC LIMIT {p3:Int32}",
+    );
   });
 });
