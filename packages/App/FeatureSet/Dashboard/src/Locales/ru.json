@@ -71306,5 +71306,11 @@
   "Hide comments": "Скрыть комментарии",
   "Show comments": "Показать комментарии",
   "Bold (text formatting)": "Полужирный",
-  "Only this check's summary is kept, as checks are kept in full for a limited time.": "От этой проверки сохранена только сводка: проверки хранятся полностью лишь ограниченное время."
+  "Only this check's summary is kept, as checks are kept in full for a limited time.": "От этой проверки сохранена только сводка: проверки хранятся полностью лишь ограниченное время.",
+  "No ping or traceroute in the past hour.": "За последний час не было ни ping, ни traceroute.",
+  "Ping and Traceroute run from the probe \"{{probe}}\" to {{host}}.": "Ping и Traceroute запускаются с зонда «{{probe}}» к {{host}}.",
+  "Ping and Traceroute run from this device's probe to {{host}}.": "Ping и Traceroute запускаются с зонда этого устройства к {{host}}.",
+  "Ping and Traceroute run from this device's probe.": "Ping и Traceroute запускаются с зонда этого устройства.",
+  "Switch to Probe monitoring in Settings": "Переключиться на мониторинг зондом в настройках",
+  "This device is checked by its bound monitor and has no probe, so there is nothing to ping or trace it from.": "Это устройство проверяет привязанный к нему монитор, и у него нет зонда, поэтому пинговать его или выполнять traceroute не с чего."
 }

@@ -71306,5 +71306,11 @@
   "Hide comments": "Masquer les commentaires",
   "Show comments": "Afficher les commentaires",
   "Bold (text formatting)": "Gras",
-  "Only this check's summary is kept, as checks are kept in full for a limited time.": "Seul le résumé de cette vérification est conservé, car les vérifications ne sont conservées en entier que pendant une durée limitée."
+  "Only this check's summary is kept, as checks are kept in full for a limited time.": "Seul le résumé de cette vérification est conservé, car les vérifications ne sont conservées en entier que pendant une durée limitée.",
+  "No ping or traceroute in the past hour.": "Aucun ping ni traceroute au cours de la dernière heure.",
+  "Ping and Traceroute run from the probe \"{{probe}}\" to {{host}}.": "Ping et Traceroute partent de la sonde « {{probe}} » vers {{host}}.",
+  "Ping and Traceroute run from this device's probe to {{host}}.": "Ping et Traceroute partent de la sonde de cet équipement vers {{host}}.",
+  "Ping and Traceroute run from this device's probe.": "Ping et Traceroute partent de la sonde de cet équipement.",
+  "Switch to Probe monitoring in Settings": "Passer à la surveillance par sonde dans les paramètres",
+  "This device is checked by its bound monitor and has no probe, so there is nothing to ping or trace it from.": "Cet équipement est vérifié par son moniteur lié et n'a aucune sonde : rien ne peut donc le pinguer ni tracer sa route."
 }

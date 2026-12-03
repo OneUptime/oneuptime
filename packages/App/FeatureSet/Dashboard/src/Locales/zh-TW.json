@@ -71306,5 +71306,11 @@
   "Hide comments": "隱藏評論",
   "Show comments": "顯示評論",
   "Bold (text formatting)": "粗體",
-  "Only this check's summary is kept, as checks are kept in full for a limited time.": "檢查只在有限時間內完整保存，因此此檢查僅保存了摘要。"
+  "Only this check's summary is kept, as checks are kept in full for a limited time.": "檢查只在有限時間內完整保存，因此此檢查僅保存了摘要。",
+  "No ping or traceroute in the past hour.": "過去一小時內沒有 ping 或 traceroute。",
+  "Ping and Traceroute run from the probe \"{{probe}}\" to {{host}}.": "Ping 和 Traceroute 從探測器「{{probe}}」執行到 {{host}}。",
+  "Ping and Traceroute run from this device's probe to {{host}}.": "Ping 和 Traceroute 從此裝置的探測器執行到 {{host}}。",
+  "Ping and Traceroute run from this device's probe.": "Ping 和 Traceroute 從此裝置的探測器執行。",
+  "Switch to Probe monitoring in Settings": "在設定中切換為探測器監控",
+  "This device is checked by its bound monitor and has no probe, so there is nothing to ping or trace it from.": "此裝置由其綁定的監測器檢查，且沒有探測器，因此無從對它執行 ping 或 traceroute。"
 }

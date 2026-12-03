@@ -71306,5 +71306,11 @@
   "Hide comments": "Opmerkingen verbergen",
   "Show comments": "Opmerkingen tonen",
   "Bold (text formatting)": "Vet",
-  "Only this check's summary is kept, as checks are kept in full for a limited time.": "Van deze controle is alleen de samenvatting bewaard, omdat controles maar een beperkte tijd volledig worden bewaard."
+  "Only this check's summary is kept, as checks are kept in full for a limited time.": "Van deze controle is alleen de samenvatting bewaard, omdat controles maar een beperkte tijd volledig worden bewaard.",
+  "No ping or traceroute in the past hour.": "Geen ping of traceroute in het afgelopen uur.",
+  "Ping and Traceroute run from the probe \"{{probe}}\" to {{host}}.": "Ping en Traceroute lopen vanaf de sonde ‘{{probe}}’ naar {{host}}.",
+  "Ping and Traceroute run from this device's probe to {{host}}.": "Ping en Traceroute lopen vanaf de sonde van dit apparaat naar {{host}}.",
+  "Ping and Traceroute run from this device's probe.": "Ping en Traceroute lopen vanaf de sonde van dit apparaat.",
+  "Switch to Probe monitoring in Settings": "Schakel in Instellingen over naar bewaking via sonde",
+  "This device is checked by its bound monitor and has no probe, so there is nothing to ping or trace it from.": "Dit apparaat wordt gecontroleerd door zijn gekoppelde monitor en heeft geen sonde, dus er is niets om het vanaf te pingen of te traceren."
 }

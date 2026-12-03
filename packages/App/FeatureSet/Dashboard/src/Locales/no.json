@@ -71306,5 +71306,11 @@
   "Hide comments": "Skjul kommentarer",
   "Show comments": "Vis kommentarer",
   "Bold (text formatting)": "Fet",
-  "Only this check's summary is kept, as checks are kept in full for a limited time.": "Bare sammendraget av denne kontrollen er lagret, siden kontroller bare lagres i sin helhet en begrenset tid."
+  "Only this check's summary is kept, as checks are kept in full for a limited time.": "Bare sammendraget av denne kontrollen er lagret, siden kontroller bare lagres i sin helhet en begrenset tid.",
+  "No ping or traceroute in the past hour.": "Ingen ping eller traceroute den siste timen.",
+  "Ping and Traceroute run from the probe \"{{probe}}\" to {{host}}.": "Ping og Traceroute kjører fra sonden «{{probe}}» til {{host}}.",
+  "Ping and Traceroute run from this device's probe to {{host}}.": "Ping og Traceroute kjører fra denne enhetens sonde til {{host}}.",
+  "Ping and Traceroute run from this device's probe.": "Ping og Traceroute kjører fra denne enhetens sonde.",
+  "Switch to Probe monitoring in Settings": "Bytt til overvåking med sonde i Innstillinger",
+  "This device is checked by its bound monitor and has no probe, so there is nothing to ping or trace it from.": "Denne enheten kontrolleres av sin bundne monitor og har ingen sonde, så det finnes ingenting å pinge eller spore den fra."
 }

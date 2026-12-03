@@ -71306,5 +71306,11 @@
   "Hide comments": "پنهان کردن نظرها",
   "Show comments": "نمایش نظرها",
   "Bold (text formatting)": "پررنگ",
-  "Only this check's summary is kept, as checks are kept in full for a limited time.": "از این بررسی فقط خلاصه‌اش نگه داشته شده است، چون بررسی‌ها فقط برای مدتی محدود به‌طور کامل نگه داشته می‌شوند."
+  "Only this check's summary is kept, as checks are kept in full for a limited time.": "از این بررسی فقط خلاصه‌اش نگه داشته شده است، چون بررسی‌ها فقط برای مدتی محدود به‌طور کامل نگه داشته می‌شوند.",
+  "No ping or traceroute in the past hour.": "در یک ساعت گذشته هیچ پینگ یا ردیابی مسیری اجرا نشده است.",
+  "Ping and Traceroute run from the probe \"{{probe}}\" to {{host}}.": "Ping و Traceroute از پراب «{{probe}}» به {{host}} اجرا می‌شوند.",
+  "Ping and Traceroute run from this device's probe to {{host}}.": "Ping و Traceroute از پراب این دستگاه به {{host}} اجرا می‌شوند.",
+  "Ping and Traceroute run from this device's probe.": "Ping و Traceroute از پراب این دستگاه اجرا می‌شوند.",
+  "Switch to Probe monitoring in Settings": "در «تنظیمات» به پایش با پراب تغییر دهید",
+  "This device is checked by its bound monitor and has no probe, so there is nothing to ping or trace it from.": "این دستگاه را مانیتور متصلش بررسی می‌کند و پرابی ندارد، پس چیزی برای پینگ یا ردیابی مسیر آن وجود ندارد."
 }

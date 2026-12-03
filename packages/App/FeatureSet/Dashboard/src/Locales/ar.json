@@ -71306,5 +71306,11 @@
   "Hide comments": "إخفاء التعليقات",
   "Show comments": "إظهار التعليقات",
   "Bold (text formatting)": "غامق",
-  "Only this check's summary is kept, as checks are kept in full for a limited time.": "لم يُحفظ من هذا الفحص إلا ملخصه، لأن الفحوص تُحفظ كاملةً لمدة محدودة فقط."
+  "Only this check's summary is kept, as checks are kept in full for a limited time.": "لم يُحفظ من هذا الفحص إلا ملخصه، لأن الفحوص تُحفظ كاملةً لمدة محدودة فقط.",
+  "No ping or traceroute in the past hour.": "لم يُشغَّل أي ping أو traceroute في الساعة الماضية.",
+  "Ping and Traceroute run from the probe \"{{probe}}\" to {{host}}.": "يعمل Ping وTraceroute من المسبار «{{probe}}» إلى {{host}}.",
+  "Ping and Traceroute run from this device's probe to {{host}}.": "يعمل Ping وTraceroute من مسبار هذا الجهاز إلى {{host}}.",
+  "Ping and Traceroute run from this device's probe.": "يعمل Ping وTraceroute من مسبار هذا الجهاز.",
+  "Switch to Probe monitoring in Settings": "بدّل إلى المراقبة بالمسبار في الإعدادات",
+  "This device is checked by its bound monitor and has no probe, so there is nothing to ping or trace it from.": "تتحقق المراقبة المرتبطة بهذا الجهاز منه، وليس له مسبار، لذا لا يوجد ما يُرسل منه ping أو traceroute إليه."
 }

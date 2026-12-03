@@ -71306,5 +71306,11 @@
   "Hide comments": "टिप्पणियाँ छिपाएँ",
   "Show comments": "टिप्पणियाँ दिखाएँ",
   "Bold (text formatting)": "बोल्ड",
-  "Only this check's summary is kept, as checks are kept in full for a limited time.": "जाँचें केवल सीमित समय तक पूरी रखी जाती हैं, इसलिए इस जाँच का केवल सारांश रखा गया है।"
+  "Only this check's summary is kept, as checks are kept in full for a limited time.": "जाँचें केवल सीमित समय तक पूरी रखी जाती हैं, इसलिए इस जाँच का केवल सारांश रखा गया है।",
+  "No ping or traceroute in the past hour.": "पिछले एक घंटे में कोई ping या traceroute नहीं हुआ।",
+  "Ping and Traceroute run from the probe \"{{probe}}\" to {{host}}.": "Ping और Traceroute प्रोब \"{{probe}}\" से {{host}} तक चलते हैं।",
+  "Ping and Traceroute run from this device's probe to {{host}}.": "Ping और Traceroute इस डिवाइस के प्रोब से {{host}} तक चलते हैं।",
+  "Ping and Traceroute run from this device's probe.": "Ping और Traceroute इस डिवाइस के प्रोब से चलते हैं।",
+  "Switch to Probe monitoring in Settings": "सेटिंग्स में प्रोब से निगरानी पर स्विच करें",
+  "This device is checked by its bound monitor and has no probe, so there is nothing to ping or trace it from.": "इस डिवाइस की जाँच इसका बाँधा गया मॉनिटर करता है और इसका कोई प्रोब नहीं है, इसलिए इसे ping या traceroute करने के लिए कोई स्रोत नहीं है।"
 }

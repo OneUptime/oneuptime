@@ -71306,5 +71306,11 @@
   "Hide comments": "コメントを非表示",
   "Show comments": "コメントを表示",
   "Bold (text formatting)": "太字",
-  "Only this check's summary is kept, as checks are kept in full for a limited time.": "チェックの全体は一定期間のみ保存されるため、このチェックは概要のみを保存しています。"
+  "Only this check's summary is kept, as checks are kept in full for a limited time.": "チェックの全体は一定期間のみ保存されるため、このチェックは概要のみを保存しています。",
+  "No ping or traceroute in the past hour.": "過去 1 時間に ping や traceroute は実行されていません。",
+  "Ping and Traceroute run from the probe \"{{probe}}\" to {{host}}.": "ping と traceroute はプローブ「{{probe}}」から {{host}} に対して実行されます。",
+  "Ping and Traceroute run from this device's probe to {{host}}.": "ping と traceroute はこのデバイスのプローブから {{host}} に対して実行されます。",
+  "Ping and Traceroute run from this device's probe.": "ping と traceroute はこのデバイスのプローブから実行されます。",
+  "Switch to Probe monitoring in Settings": "設定でプローブによる監視に切り替える",
+  "This device is checked by its bound monitor and has no probe, so there is nothing to ping or trace it from.": "このデバイスは紐付けられたモニターで確認されていて、プローブがないため、ping や traceroute を実行する元がありません。"
 }

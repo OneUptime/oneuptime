@@ -71306,5 +71306,11 @@
   "Hide comments": "Kommentare ausblenden",
   "Show comments": "Kommentare anzeigen",
   "Bold (text formatting)": "Fett",
-  "Only this check's summary is kept, as checks are kept in full for a limited time.": "Von dieser Prüfung ist nur die Zusammenfassung gespeichert, da Prüfungen nur für begrenzte Zeit vollständig gespeichert werden."
+  "Only this check's summary is kept, as checks are kept in full for a limited time.": "Von dieser Prüfung ist nur die Zusammenfassung gespeichert, da Prüfungen nur für begrenzte Zeit vollständig gespeichert werden.",
+  "No ping or traceroute in the past hour.": "Kein Ping oder Traceroute in der letzten Stunde.",
+  "Ping and Traceroute run from the probe \"{{probe}}\" to {{host}}.": "Ping und Traceroute laufen von der Sonde „{{probe}}“ zu {{host}}.",
+  "Ping and Traceroute run from this device's probe to {{host}}.": "Ping und Traceroute laufen von der Sonde dieses Geräts zu {{host}}.",
+  "Ping and Traceroute run from this device's probe.": "Ping und Traceroute laufen von der Sonde dieses Geräts.",
+  "Switch to Probe monitoring in Settings": "Wechseln Sie in den Einstellungen zur Überwachung per Sonde",
+  "This device is checked by its bound monitor and has no probe, so there is nothing to ping or trace it from.": "Dieses Gerät wird von seinem gebundenen Monitor geprüft und hat keine Sonde, von der aus es angepingt oder per Traceroute verfolgt werden könnte."
 }

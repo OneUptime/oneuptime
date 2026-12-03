@@ -71306,5 +71306,11 @@
   "Hide comments": "댓글 숨기기",
   "Show comments": "댓글 보기",
   "Bold (text formatting)": "굵게",
-  "Only this check's summary is kept, as checks are kept in full for a limited time.": "검사 전체는 제한된 기간만 보관되므로 이 검사는 요약만 보관하고 있습니다."
+  "Only this check's summary is kept, as checks are kept in full for a limited time.": "검사 전체는 제한된 기간만 보관되므로 이 검사는 요약만 보관하고 있습니다.",
+  "No ping or traceroute in the past hour.": "최근 1시간 동안 ping이나 traceroute가 없었습니다.",
+  "Ping and Traceroute run from the probe \"{{probe}}\" to {{host}}.": "Ping과 Traceroute는 프로브 \"{{probe}}\"에서 {{host}}(으)로 실행됩니다.",
+  "Ping and Traceroute run from this device's probe to {{host}}.": "Ping과 Traceroute는 이 디바이스의 프로브에서 {{host}}(으)로 실행됩니다.",
+  "Ping and Traceroute run from this device's probe.": "Ping과 Traceroute는 이 디바이스의 프로브에서 실행됩니다.",
+  "Switch to Probe monitoring in Settings": "설정에서 프로브 모니터링으로 전환",
+  "This device is checked by its bound monitor and has no probe, so there is nothing to ping or trace it from.": "이 디바이스는 바인딩된 모니터가 확인하며 프로브가 없으므로, ping이나 traceroute를 실행할 출발점이 없습니다."
 }

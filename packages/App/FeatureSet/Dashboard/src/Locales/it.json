@@ -71306,5 +71306,11 @@
   "Hide comments": "Nascondi commenti",
   "Show comments": "Mostra commenti",
   "Bold (text formatting)": "Grassetto",
-  "Only this check's summary is kept, as checks are kept in full for a limited time.": "Di questo controllo è conservato solo il riepilogo, perché i controlli vengono conservati per intero solo per un periodo limitato."
+  "Only this check's summary is kept, as checks are kept in full for a limited time.": "Di questo controllo è conservato solo il riepilogo, perché i controlli vengono conservati per intero solo per un periodo limitato.",
+  "No ping or traceroute in the past hour.": "Nessun ping o traceroute nell'ultima ora.",
+  "Ping and Traceroute run from the probe \"{{probe}}\" to {{host}}.": "Ping e Traceroute partono dalla sonda «{{probe}}» verso {{host}}.",
+  "Ping and Traceroute run from this device's probe to {{host}}.": "Ping e Traceroute partono dalla sonda di questo dispositivo verso {{host}}.",
+  "Ping and Traceroute run from this device's probe.": "Ping e Traceroute partono dalla sonda di questo dispositivo.",
+  "Switch to Probe monitoring in Settings": "Passa al monitoraggio tramite sonda nelle Impostazioni",
+  "This device is checked by its bound monitor and has no probe, so there is nothing to ping or trace it from.": "Questo dispositivo è controllato dal suo monitor associato e non ha una sonda, quindi non c'è nulla da cui eseguirgli ping o traceroute."
 }

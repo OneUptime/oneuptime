@@ -71306,5 +71306,11 @@
   "Hide comments": "Hide comments",
   "Show comments": "Show comments",
   "Bold (text formatting)": "Bold (text formatting)",
-  "Only this check's summary is kept, as checks are kept in full for a limited time.": "Only this check's summary is kept, as checks are kept in full for a limited time."
+  "Only this check's summary is kept, as checks are kept in full for a limited time.": "Only this check's summary is kept, as checks are kept in full for a limited time.",
+  "No ping or traceroute in the past hour.": "No ping or traceroute in the past hour.",
+  "Ping and Traceroute run from the probe \"{{probe}}\" to {{host}}.": "Ping and Traceroute run from the probe \"{{probe}}\" to {{host}}.",
+  "Ping and Traceroute run from this device's probe to {{host}}.": "Ping and Traceroute run from this device's probe to {{host}}.",
+  "Ping and Traceroute run from this device's probe.": "Ping and Traceroute run from this device's probe.",
+  "Switch to Probe monitoring in Settings": "Switch to Probe monitoring in Settings",
+  "This device is checked by its bound monitor and has no probe, so there is nothing to ping or trace it from.": "This device is checked by its bound monitor and has no probe, so there is nothing to ping or trace it from."
 }

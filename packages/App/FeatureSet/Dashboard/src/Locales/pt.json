@@ -71306,5 +71306,11 @@
   "Hide comments": "Ocultar comentários",
   "Show comments": "Mostrar comentários",
   "Bold (text formatting)": "Negrito",
-  "Only this check's summary is kept, as checks are kept in full for a limited time.": "Apenas o resumo desta verificação é guardado, pois as verificações só são guardadas na íntegra por um tempo limitado."
+  "Only this check's summary is kept, as checks are kept in full for a limited time.": "Apenas o resumo desta verificação é guardado, pois as verificações só são guardadas na íntegra por um tempo limitado.",
+  "No ping or traceroute in the past hour.": "Nenhum ping ou traceroute na última hora.",
+  "Ping and Traceroute run from the probe \"{{probe}}\" to {{host}}.": "Ping e Traceroute partem da sonda “{{probe}}” para {{host}}.",
+  "Ping and Traceroute run from this device's probe to {{host}}.": "Ping e Traceroute partem da sonda deste dispositivo para {{host}}.",
+  "Ping and Traceroute run from this device's probe.": "Ping e Traceroute partem da sonda deste dispositivo.",
+  "Switch to Probe monitoring in Settings": "Mude para o monitoramento por sonda nas Configurações",
+  "This device is checked by its bound monitor and has no probe, so there is nothing to ping or trace it from.": "Este dispositivo é verificado pelo seu monitor vinculado e não tem sonda, então não há de onde fazer ping ou traceroute nele."
 }
