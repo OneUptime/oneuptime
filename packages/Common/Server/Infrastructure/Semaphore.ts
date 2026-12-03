@@ -22,6 +22,43 @@ interface HeldLock {
   lockTimeout: number;
 }
 
+/*
+ * How long a waiter waits between two tries of a lock or a permit someone
+ * else holds, when its caller does not say: drawn for each call between
+ * these two, so a waiter tries at most 20 times a second, and waiters that
+ * started together do not try in step. Every try is a command to Valkey.
+ * redis-semaphore's own default of 10 ms had each waiter send up to 100 of
+ * them a second for as long as it waited (#12181), and locks are waited on
+ * in bursts, when Valkey is busiest. A caller that needs a lock handed over
+ * sooner sets retryInterval.
+ */
+export const DEFAULT_RETRY_INTERVAL_MIN_IN_MS: number = 50;
+export const DEFAULT_RETRY_INTERVAL_MAX_IN_MS: number = 100;
+
+/*
+ * The wait between tries for a caller that gave none. A caller that tries
+ * once gets none either: redis-semaphore waits the interval even after its
+ * last try, so that caller keeps the library's 10 ms rather than waiting up
+ * to 100 ms to hear that the lock is taken.
+ */
+function defaultRetryInterval(
+  acquireAttemptsLimit: number | undefined,
+): number | undefined {
+  if (acquireAttemptsLimit === 1) {
+    return undefined;
+  }
+
+  return (
+    DEFAULT_RETRY_INTERVAL_MIN_IN_MS +
+    Math.floor(
+      Math.random() *
+        (DEFAULT_RETRY_INTERVAL_MAX_IN_MS -
+          DEFAULT_RETRY_INTERVAL_MIN_IN_MS +
+          1),
+    )
+  );
+}
+
 const UUID_PATTERN: RegExp =
   /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 
@@ -103,6 +140,7 @@ export default class Semaphore {
     lockTimeout?: number | undefined;
     acquireTimeout?: number | undefined;
     acquireAttemptsLimit?: number | undefined;
+    // Between tries of a held lock; 50 to 100 ms, drawn, when not given.
     retryInterval?: number | undefined;
     /*
      * How often a held lock is re-asserted. redis-semaphore defaults to 80%
@@ -159,8 +197,11 @@ export default class Semaphore {
       lockOptions.acquireAttemptsLimit = data.acquireAttemptsLimit;
     }
 
-    if (data.retryInterval) {
-      lockOptions.retryInterval = data.retryInterval;
+    const retryInterval: number | undefined =
+      data.retryInterval || defaultRetryInterval(data.acquireAttemptsLimit);
+
+    if (retryInterval) {
+      lockOptions.retryInterval = retryInterval;
     }
 
     if (data.refreshInterval !== undefined) {
@@ -283,6 +324,7 @@ export default class Semaphore {
     lockTimeout?: number | undefined;
     acquireTimeout?: number | undefined;
     acquireAttemptsLimit?: number | undefined;
+    // Between tries of a full pool; 50 to 100 ms, drawn, when not given.
     retryInterval?: number | undefined;
     /*
      * Called when a held permit could not be refreshed and has lapsed. By
@@ -324,8 +366,13 @@ export default class Semaphore {
       lockOptions.acquireAttemptsLimit = data.acquireAttemptsLimit;
     }
 
-    if (data.retryInterval !== undefined) {
-      lockOptions.retryInterval = data.retryInterval;
+    const retryInterval: number | undefined =
+      data.retryInterval !== undefined
+        ? data.retryInterval
+        : defaultRetryInterval(data.acquireAttemptsLimit);
+
+    if (retryInterval !== undefined) {
+      lockOptions.retryInterval = retryInterval;
     }
 
     if (data.onLockLost) {
