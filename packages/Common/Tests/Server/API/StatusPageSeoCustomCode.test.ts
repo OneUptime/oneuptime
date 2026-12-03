@@ -17,7 +17,9 @@ import { afterEach, describe, expect, it, jest } from "@jest/globals";
  * runtime styles: where that code is served, the page loads the runtime, as
  * every page did before (App/FeatureSet/Frontend/Utils/StatusPage.ts,
  * statusPageLoadsTailwindRuntime). What the page's HTML is rendered with
- * (/seo, readSeoEntry) says whether it has any - never the code itself.
+ * (/seo, readSeoEntry) says whether it has any, and the classes its HTML
+ * writes, so a page whose classes the stylesheet holds links it alone
+ * (#12502) - never the code itself.
  */
 
 const HEADER_HTML: string = '<nav class="mx-auto max-w-5xl">Acme</nav>';
@@ -121,7 +123,59 @@ describe("what a status page's HTML is rendered with (/seo)", () => {
     },
   );
 
-  it("keeps whether the page has code, never the code", async () => {
+  it.each([
+    ["header HTML", ["max-w-5xl", "mx-auto"], { headerHTML: HEADER_HTML }],
+    ["footer HTML", ["py-8"], { footerHTML: FOOTER_HTML }],
+    [
+      "header and footer HTML",
+      ["max-w-5xl", "mx-auto", "py-8"],
+      { headerHTML: HEADER_HTML, footerHTML: FOOTER_HTML },
+    ],
+    // JavaScript may add any class while it runs: only the runtime can tell.
+    ["JavaScript", null, { customJavaScript: CUSTOM_JAVASCRIPT }],
+    [
+      "all three",
+      null,
+      {
+        headerHTML: HEADER_HTML,
+        footerHTML: FOOTER_HTML,
+        customJavaScript: CUSTOM_JAVASCRIPT,
+      },
+    ],
+    ["none", [], {}],
+  ])(
+    "a page with %s writes the classes %j (#12502)",
+    async (
+      _name: string,
+      expected: Array<string> | null,
+      code: Record<string, string>,
+    ) => {
+      jest
+        .spyOn(StatusPageService, "findOneBy")
+        .mockResolvedValue(storedPage(code));
+
+      const entry: StatusPageSeoEntry | null = await readSeoEntry(statusPageId);
+
+      expect(entry?.customCodeClasses).toEqual(expected);
+    },
+  );
+
+  it("keeps whether the page has code, and the classes its HTML writes, never the code", async () => {
+    jest.spyOn(StatusPageService, "findOneBy").mockResolvedValue(
+      storedPage({
+        headerHTML: HEADER_HTML,
+        footerHTML: FOOTER_HTML,
+      }),
+    );
+
+    const kept: string = JSON.stringify(await readSeoEntry(statusPageId));
+
+    expect(kept).toContain("mx-auto");
+    expect(kept).not.toContain("Acme Inc.");
+    expect(kept).not.toContain("<nav");
+    expect(kept).not.toContain("class=");
+
+    jest.restoreAllMocks();
     jest.spyOn(StatusPageService, "findOneBy").mockResolvedValue(
       storedPage({
         headerHTML: HEADER_HTML,
@@ -130,11 +184,13 @@ describe("what a status page's HTML is rendered with (/seo)", () => {
       }),
     );
 
-    const kept: string = JSON.stringify(await readSeoEntry(statusPageId));
+    const keptWithJavaScript: string = JSON.stringify(
+      await readSeoEntry(statusPageId),
+    );
 
-    expect(kept).not.toContain("Acme Inc.");
-    expect(kept).not.toContain("mx-auto");
-    expect(kept).not.toContain("acmeWidget");
+    expect(keptWithJavaScript).not.toContain("Acme Inc.");
+    expect(keptWithJavaScript).not.toContain("mx-auto");
+    expect(keptWithJavaScript).not.toContain("acmeWidget");
   });
 
   it("is handed to the frontend's server with the page's /seo", async () => {
@@ -157,6 +213,7 @@ describe("what a status page's HTML is rendered with (/seo)", () => {
     expect(answer).toMatchObject({
       status: "ok",
       hasCustomCode: true,
+      customCodeClasses: ["py-8"],
     });
     expect(JSON.stringify(answer)).not.toContain("Acme Inc.");
   });
