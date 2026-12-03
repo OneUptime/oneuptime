@@ -34,6 +34,7 @@ import release_common  # noqa: E402
 import release_plan  # noqa: E402
 
 VERSION = "14.0.66"
+RELEASE_PAGE = f"https://github.com/OneUptime/oneuptime/releases/tag/{VERSION}"
 READY_AWS = {
     "ready": True,
     "registry": "709825985650.dkr.ecr.us-east-1.amazonaws.com/hackerbay",
@@ -445,7 +446,15 @@ class AwsCatalogTest(unittest.TestCase):
     def test_long_release_notes_are_cut_with_a_link(self) -> None:
         notes = aws_catalog.release_notes_for(VERSION, "x" * 40000)
         self.assertLess(len(notes), aws_catalog.RELEASE_NOTES_LIMIT)
-        self.assertTrue(notes.endswith(f"releases/tag/{VERSION}"))
+        self.assertTrue(notes.endswith(f"\n\nThe rest: {RELEASE_PAGE}"))
+
+    def test_long_release_notes_are_cut_at_a_whole_line(self) -> None:
+        lines = [f"- Change {number} says what it does in a sentence of its own (#{number})" for number in range(2000)]
+        notes = aws_catalog.release_notes_for(VERSION, "\n".join(lines))
+        self.assertLess(len(notes), aws_catalog.RELEASE_NOTES_LIMIT)
+        kept, ending = notes.split("\n\nThe rest: ")
+        self.assertEqual(ending, RELEASE_PAGE)
+        self.assertEqual(kept.split("\n"), lines[: len(kept.split("\n"))])
 
     def test_release_notes_hold_only_what_aws_is_sure_to_take(self) -> None:
         notes = aws_catalog.release_notes_for(
@@ -462,11 +471,51 @@ class AwsCatalogTest(unittest.TestCase):
             "- Network Traffic (#5340)\n\n"
             "## Breaking changes\n\n"
             "<summary>Maintenance (2)</summary>\n\n"
-            "- `@hono/node-server`\ttabbed",
+            "- `@hono/node-server`\ttabbed\n\n"
+            f"This release on GitHub: {RELEASE_PAGE}",
         )
 
     def test_release_notes_with_nothing_aws_takes_are_the_link(self) -> None:
         self.assertIn(f"releases/tag/{VERSION}", aws_catalog.release_notes_for(VERSION, "\u2728 "))
+
+    def test_release_notes_link_only_the_release(self) -> None:
+        # The links Scripts/Release/GenerateReleaseNotes.js writes. AWS's review opens each one, and
+        # GitHub answers a commit's page with 502 now and then: AWS turned down the request to make
+        # OneUptime Enterprise public for one of 18.0.0's commit links (case 00966062).
+        commit = "af49f6d2d56cb498c6a101658043e95fb4f64800"
+        notes = aws_catalog.release_notes_for(
+            VERSION,
+            "**3 changes since [14.0.65](https://github.com/OneUptime/oneuptime/releases/tag/14.0.65):** "
+            "1 new or improved feature and 2 bug fixes.\n\n"
+            "## \u2728 New and improved\n\n"
+            "- **Translations**\n"
+            f"  - The budget notes in all 17 languages ([af49f6d](https://github.com/OneUptime/oneuptime/commit/{commit}))\n"
+            "  - Erase one person from the user vault on request (#10908) "
+            f"([30fa7df](https://github.com/OneUptime/oneuptime/commit/{commit}))\n"
+            "- **Docs:** The guide says where https://oneuptime.com/support answers, and when (#11487)\n\n"
+            "## \u2b06\ufe0f Upgrade\n\n"
+            "This is a new major version: read [what it asks of you]"
+            "(https://oneuptime.com/docs/installation/upgrading#find-the-notes-for-your-version) first.\n\n"
+            "Back up first, then follow the [upgrade guide](https://oneuptime.com/docs/installation/upgrading).\n\n"
+            f"**Full changelog:** https://github.com/OneUptime/oneuptime/compare/14.0.65...{VERSION}\n\n"
+            "<https://github.com/OneUptime/oneuptime/commits/main>\n\n"
+            "**Contributors:** @nawazdhandala, @simlarsen",
+        )
+        self.assertEqual(
+            notes,
+            "**3 changes since 14.0.65:** 1 new or improved feature and 2 bug fixes.\n\n"
+            "## New and improved\n\n"
+            "- **Translations**\n"
+            "  - The budget notes in all 17 languages\n"
+            "  - Erase one person from the user vault on request (#10908)\n"
+            "- **Docs:** The guide says where answers, and when (#11487)\n\n"
+            "## Upgrade\n\n"
+            "This is a new major version: read what it asks of you first.\n\n"
+            "Back up first, then follow the upgrade guide.\n\n"
+            "**Contributors:** @nawazdhandala, @simlarsen\n\n"
+            f"This release on GitHub: {RELEASE_PAGE}",
+        )
+        self.assertEqual(re.findall(r"https?://\S+", notes), [RELEASE_PAGE])
 
     def test_a_change_needs_the_product(self) -> None:
         with self.assertRaises(release_common.ReleaseError):

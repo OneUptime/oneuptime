@@ -967,7 +967,12 @@ and the official images' other platforms. The portal's **View push commands**
 on each repository shows the login commands. Then **Request changes > Add new
 version**:
 
-- **Version title** `X.Y.Z`; **release notes** from the GitHub release.
+- **Version title** `X.Y.Z`; **release notes**: the GitHub release's words
+  with one link, to the release itself (`release_notes_for` in
+  `aws_catalog.py`; the workflow sends them so). AWS's review opens every link
+  in every version's notes, and GitHub answers a commit's page with 502 now
+  and then: one of the 93 commit links 18.0.0 first had was the broken link
+  AWS's review found (case 00966062).
 - One **Helm chart** delivery option:
   - **Helm chart**: `709825985650.dkr.ecr.us-east-1.amazonaws.com/<sellerName>/oneuptime:X.Y.Z`.
   - **Container images**: every `target` in `$OUT/images.json`.
@@ -1724,13 +1729,18 @@ cost a review round.
   version AWS made with them, `draft-product-placeholder-version_hidden`,
   that refuses changes (FIELD_NOT_ALLOWED_TO_CHANGE). On the Enterprise
   product's Limited listing it is the version shown first, with placeholder
-  text, and AWS's support assistant named its deployment resource,
+  text. AWS's support assistant named its deployment resource,
   `709825985650.dkr.ecr.us-east-1.amazonaws.com/placeholder:1.0`, as the
-  "broken link" AWS's review refused the listing for, twice. Only AWS can
-  remove it: case 00966062 asks it to (see [History](#history)). The portal
-  offers **Restrict version** on it, but the case says restricting needs a
-  public product. The EKS add-on has one too, so its request to go public may
-  meet the same refusal.
+  "broken link" AWS's review refused the listing for, twice, but Seller
+  Operations answered on case 00966062 (3 December 2026) that it is an image
+  location, not a web address, and that every link of the listing and of
+  14.0.76 loads. The one broken link their check found was a GitHub commit
+  link in 18.0.0's release notes, added after both refusals (see
+  [AWS Marketplace](#aws-marketplace)). If a request to go public is refused
+  for broken links again, reply on the case with its request ID: AWS will ask
+  its review team for the URL, and remove the placeholder itself if that is
+  it. Only AWS can remove it. The portal offers **Restrict version** on it,
+  but restricting needs a public product. The EKS add-on has one too.
 - `mpdev verify` does not run in the workflow (it needs a GKE cluster, which
   costs money): Google's review runs the same checks on every version.
 - Microsoft and Google editions install on `linux/amd64` nodes only.
@@ -1862,6 +1872,10 @@ rejection, go-live and price change.
 | 2026-12-01 | Google      | Test order 2bcd6e6e cancelled in Your orders (go-ahead): the test account has no active order       | Agent      |
 | 2026-12-01 | Microsoft   | The bundle update sends the plan's whole list: published bundles kept, new one added; not run yet   | Agent      |
 | 2026-12-01 | Microsoft   | Requests moved to the GA API, 2026-11-01: no `payloadType`, a publish names modules; not run yet    | Agent      |
+| 2026-11-30 | AWS         | 18.0.0 added by the Marketplace Release workflow (fntgi1wd72pitxqszq7s5b2i); AWS took it            | Maintainer |
+| 2026-12-03 | AWS         | Case 00966062: the placeholder is no link; one of 18.0.0's commit links answers 502                 | AWS        |
+| 2026-12-03 | AWS         | 18.0.0's notes keep their words and link only the release (1ahd63p3of7zbjb4xfsd79tun)               | Agent      |
+| 2026-12-03 | AWS         | The workflow gives every version such notes: GitHub's commit pages answer 502 now and then          | Agent      |
 
 ## Notes for agents driving the browser
 
