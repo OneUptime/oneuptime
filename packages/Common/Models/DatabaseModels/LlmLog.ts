@@ -51,11 +51,14 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
     "Logs of all the LLM API calls for AI features in this project.",
 })
 /*
- * Today's AI Logs of one project. The project's daily AI limits sum them on
- * every AI call (LlmLogService.getProjectUsageSince), the incident and alert
- * daily token limits on every autonomous one (getTotalTokensUsedSince), and
- * the AI Logs page lists them newest first; with "projectId" alone each of
- * those read the project's whole AI Log history.
+ * Today's AI Logs of one project. The project's daily AI limits sum them
+ * (LlmLogService.getProjectUsageByModelSince), and the incident and alert
+ * daily token limits sum a lane of them (getTokensUsedByModelSince): to
+ * build and check their running counts in Valkey, at most once a minute
+ * (AiDailyUsageCounter), and on every AI call without Valkey. The AI
+ * Features page sums them too, and the AI Logs page lists them newest
+ * first. With "projectId" alone each of those read the project's whole AI
+ * Log history.
  *
  * Built online by migration 1798300000000-AddLlmLogProjectCreatedAtIndex,
  * which carries the bounds and the runbook a generated migration cannot, and

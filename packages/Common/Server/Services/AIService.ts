@@ -1,7 +1,7 @@
 import { getAllEnvVars, IsBillingEnabled } from "../EnvironmentConfig";
 import BaseService from "./BaseService";
 import LlmProviderService from "./LlmProviderService";
-import LlmLogService from "./LlmLogService";
+import LlmLogService, { TokensUsedQuery } from "./LlmLogService";
 import ProjectService, { CurrentPlan } from "./ProjectService";
 import Project from "../../Models/DatabaseModels/Project";
 import AIBillingService from "./AIBillingService";
@@ -35,9 +35,13 @@ import ProjectAiDailyLimits, {
   ProjectAiDailyLimitValues,
   ProjectAiDailyUsage,
 } from "../../Types/AI/ProjectAiDailyLimits";
-import AiTokenCount from "../../Types/AI/AiTokenCount";
+import AiTokenCount, { AiTokenUsageSum } from "../../Types/AI/AiTokenCount";
 import { getRecordAiTokenLimitRunError } from "../../Types/AI/RecordAiTokenLimit";
 import ProjectAiDailyLimitOwnerNotice from "../Utils/AI/ProjectAiDailyLimitOwnerNotice";
+import AiDailyUsageCounter, {
+  AiDailyUsageLane,
+  AiDayUsage,
+} from "../Utils/AI/AiDailyUsageCounter";
 import AiCreditsUsedUpOwnerNotice from "../Utils/AI/AiCreditsUsedUpOwnerNotice";
 import { PROJECT_AI_CREDITS_USED_UP_MESSAGE } from "../../Utils/Project/ProjectBalance";
 import AutoRechargeState from "../../Types/Billing/AutoRechargeState";
@@ -602,6 +606,47 @@ const LEGACY_ALERT_LANE_FEATURES: Array<string> = [
   LEGACY_SENTINEL_ALERT_INVESTIGATION_FEATURE,
 ];
 
+/*
+ * The lanes whose daily token limits a model call's tokens count against
+ * (getAutonomousDailyBudgetStatus), as LlmLogService.getTotalTokensUsedSince
+ * selects them: an autonomous call about an incident counts in the incident
+ * lane, one about an alert in the alert lane, and one about neither in the
+ * lane its legacy feature label names. A call about neither that a lane
+ * holds only through its run's trigger is left to the AI Logs: the lane's
+ * running count takes it in when it next sums them (AiDailyUsageCounter).
+ */
+export function getDailyUsageLanes(call: {
+  feature: string;
+  incidentId?: ObjectID | undefined;
+  alertId?: ObjectID | undefined;
+}): Array<AiDailyUsageLane> {
+  if (!AUTONOMOUS_AI_FEATURES.includes(call.feature)) {
+    return [];
+  }
+
+  if (call.incidentId || call.alertId) {
+    if (call.incidentId && call.alertId) {
+      return [];
+    }
+
+    return [
+      call.incidentId ? AiDailyUsageLane.Incident : AiDailyUsageLane.Alert,
+    ];
+  }
+
+  const lanes: Array<AiDailyUsageLane> = [];
+
+  if (LEGACY_INCIDENT_LANE_FEATURES.includes(call.feature)) {
+    lanes.push(AiDailyUsageLane.Incident);
+  }
+
+  if (LEGACY_ALERT_LANE_FEATURES.includes(call.feature)) {
+    lanes.push(AiDailyUsageLane.Alert);
+  }
+
+  return lanes;
+}
+
 export interface AutonomousBudgetStatus {
   exhausted: boolean;
   // null when the project has no limit configured.
@@ -1138,11 +1183,12 @@ export class Service extends BaseService {
    *
    * Costs nothing when the project has no limit: the limits come from the
    * row the caller already read when it hands it over (executeWithLogging
-   * does), and today's usage is summed only when a limit applies to the
-   * work. A spend limit applies only to work billed to the project's AI
-   * credits - `isBilled` when the caller knows, else the project's provider
-   * decides - so it never stops AI on the project's own provider, and where
-   * AI is not billed there is none.
+   * does), and today's usage is read only when a limit applies to the work -
+   * from its running count in Valkey (getProjectUsageToday), which sums the
+   * AI Logs at most once a minute. A spend limit applies only to work billed
+   * to the project's AI credits - `isBilled` when the caller knows, else the
+   * project's provider decides - so it never stops AI on the project's own
+   * provider, and where AI is not billed there is none.
    *
    * Throws when it cannot read what it needs; getReachedProjectDailyLimit
    * is the non-throwing form.
@@ -1211,10 +1257,7 @@ export class Service extends BaseService {
     }
 
     const used: { totalTokens: number; billedCostInUSDCents: number } =
-      await LlmLogService.getProjectUsageSince({
-        projectId: data.projectId,
-        since: ProjectAiDailyLimits.getDayStart(now),
-      });
+      await this.getProjectUsageToday({ projectId: data.projectId, now });
 
     status.usage = {
       usedTokensToday: used.totalTokens,
@@ -1233,6 +1276,43 @@ export class Service extends BaseService {
     }
 
     return status;
+  }
+
+  /*
+   * The project's AI usage today - every call's tokens, and the cents billed
+   * for them - for its daily limits: the running count in Valkey
+   * (AiDailyUsageCounter, #12384), which every completed call adds to and
+   * which sums the AI Logs only to be built, and again at most once a
+   * minute. Without Valkey, the AI Logs' sum, as every check read it before.
+   */
+  private async getProjectUsageToday(data: {
+    projectId: ObjectID;
+    now: Date;
+  }): Promise<{ totalTokens: number; billedCostInUSDCents: number }> {
+    const since: Date = ProjectAiDailyLimits.getDayStart(data.now);
+
+    const counted: {
+      totalTokens: number;
+      billedCostInUSDCents: number;
+    } | null = await AiDailyUsageCounter.readProjectDay({
+      projectId: data.projectId,
+      now: data.now,
+      sumAiLogs: (): Promise<AiDayUsage> => {
+        return LlmLogService.getProjectUsageByModelSince({
+          projectId: data.projectId,
+          since,
+        });
+      },
+    });
+
+    if (counted) {
+      return counted;
+    }
+
+    return await LlmLogService.getProjectUsageSince({
+      projectId: data.projectId,
+      since,
+    });
   }
 
   /*
@@ -1409,20 +1489,35 @@ export class Service extends BaseService {
       return { exhausted: true, limitInTokens, usedTokensToday: 0 };
     }
 
-    const usedTokensToday: number = await LlmLogService.getTotalTokensUsedSince(
-      {
-        projectId,
-        since: OneUptimeDate.getStartOfDay(
-          OneUptimeDate.getCurrentDate(),
-          "UTC",
-        ),
-        features: AUTONOMOUS_AI_FEATURES,
-        incidentId: subject?.incidentId,
-        alertId: subject?.alertId,
-        legacyIncidentFeatures: LEGACY_INCIDENT_LANE_FEATURES,
-        legacyAlertFeatures: LEGACY_ALERT_LANE_FEATURES,
+    const now: Date = OneUptimeDate.getCurrentDate();
+    const laneQuery: TokensUsedQuery = {
+      projectId,
+      since: OneUptimeDate.getStartOfDay(now, "UTC"),
+      features: AUTONOMOUS_AI_FEATURES,
+      incidentId: subject?.incidentId,
+      alertId: subject?.alertId,
+      legacyIncidentFeatures: LEGACY_INCIDENT_LANE_FEATURES,
+      legacyAlertFeatures: LEGACY_ALERT_LANE_FEATURES,
+    };
+
+    /*
+     * The lane's running count in Valkey (AiDailyUsageCounter, #12384),
+     * which sums the lane's AI Logs at most once a minute; without Valkey,
+     * that sum, as every check read it before.
+     */
+    const counted: number | null = await AiDailyUsageCounter.readLaneDay({
+      projectId,
+      lane: subject?.incidentId
+        ? AiDailyUsageLane.Incident
+        : AiDailyUsageLane.Alert,
+      now,
+      sumAiLogs: (): Promise<Array<AiTokenUsageSum>> => {
+        return LlmLogService.getTokensUsedByModelSince(laneQuery);
       },
-    );
+    });
+
+    const usedTokensToday: number =
+      counted ?? (await LlmLogService.getTotalTokensUsedSince(laneQuery));
 
     return {
       exhausted: usedTokensToday >= limitInTokens,
@@ -1654,8 +1749,10 @@ export class Service extends BaseService {
      * AI credits, which this one is exactly when shouldBill. Checked before
      * the call, so the call that crosses a limit finishes and nothing starts
      * after it, until midnight UTC. No limit set costs no query: the limits
-     * are on the row read above. Logged like the balance refusal, so the AI
-     * Logs show every refused call and why.
+     * are on the row read above. With one, the day's usage is a running count
+     * in Valkey that every completed call adds to (below), not a sum of the
+     * AI Logs. Logged like the balance refusal, so the AI Logs show every
+     * refused call and why.
      */
     const projectDailyLimit: ProjectAiDailyLimitStatus =
       await this.getProjectDailyLimitStatus({
@@ -1925,6 +2022,25 @@ export class Service extends BaseService {
           costInUSDCents: logEntry.costInUSDCents,
           recordContent: recordContent,
         });
+      });
+
+      /*
+       * Count the call in today's usage before its AI Log is written
+       * (AiDailyUsageCounter, #12384): the next check of the project's
+       * daily limits, on any server, counts it without summing the AI Logs.
+       * Never throws.
+       */
+      await AiDailyUsageCounter.recordCall({
+        projectId: request.projectId,
+        now: OneUptimeDate.getCurrentDate(),
+        modelName: logEntry.modelName,
+        totalTokens: logEntry.totalTokens || 0,
+        cachedInputTokens: logEntry.cachedInputTokens || 0,
+        cacheCreationTokens: logEntry.cacheCreationTokens || 0,
+        billedCostInUSDCents: logEntry.wasBilled
+          ? logEntry.costInUSDCents || 0
+          : 0,
+        lanes: getDailyUsageLanes(request),
       });
 
       // Save log entry
