@@ -35,7 +35,10 @@ import MonitorService from "./MonitorService";
 import Semaphore, { SemaphoreMutex } from "../Infrastructure/Semaphore";
 import IncidentEpisodeFeedService from "./IncidentEpisodeFeedService";
 import { IncidentEpisodeFeedEventType } from "../../Models/DatabaseModels/IncidentEpisodeFeed";
-import { Green500 } from "../../Types/BrandColors";
+import { Green500, Red500 } from "../../Types/BrandColors";
+import IncidentFeedService from "./IncidentFeedService";
+import { IncidentFeedEventType } from "../../Models/DatabaseModels/IncidentFeed";
+import { getEpisodeNotOpenedFeedMarkdown } from "../Utils/Rules/GroupingRuleEpisodeNotOpened";
 import logIfRuleReadWasTruncated from "../Utils/Rules/RuleEngineRuleRead";
 import RuleSetCache from "../Utils/Rules/RuleSetCache";
 import Select from "../Types/Database/Select";
@@ -1768,10 +1771,55 @@ class IncidentGroupingEngineServiceClass {
 
       return createdEpisode;
     } catch (error) {
-      logger.error(`Error creating new episode: ${error}`, {
-        projectId: incident.projectId?.toString(),
-      } as LogAttributes);
+      logger.error(
+        `Error creating new episode for incident ${incident.id?.toString()} by grouping rule ${rule.id?.toString()}: ${error}`,
+        {
+          projectId: incident.projectId?.toString(),
+        } as LogAttributes,
+      );
+
+      await this.announceEpisodeNotOpened({
+        incident: incident,
+        rule: rule,
+        error: error,
+      });
+
       return null;
+    }
+  }
+
+  /*
+   * The incident's feed says its rule could not open an episode for it, and
+   * why (GroupingRuleEpisodeNotOpened): a failure here was only logged,
+   * and a rule that opened no episode looked like one that worked (#12125).
+   * Never throws: the incident is grouped, or left alone, as before.
+   */
+  private async announceEpisodeNotOpened(data: {
+    incident: Incident;
+    rule: IncidentGroupingRule;
+    error: unknown;
+  }): Promise<void> {
+    try {
+      if (!data.incident.id || !data.incident.projectId) {
+        return;
+      }
+
+      await IncidentFeedService.createIncidentFeedItem({
+        incidentId: data.incident.id,
+        projectId: data.incident.projectId,
+        incidentFeedEventType: IncidentFeedEventType.EpisodeNotOpened,
+        displayColor: Red500,
+        feedInfoInMarkdown: getEpisodeNotOpenedFeedMarkdown({
+          recordNoun: "incident",
+          ruleName: data.rule.name,
+          error: data.error,
+        }),
+      });
+    } catch (feedError) {
+      logger.error(
+        `Error recording that grouping rule ${data.rule.id?.toString()} opened no episode for incident ${data.incident.id?.toString()}: ${feedError}`,
+        { projectId: data.incident.projectId?.toString() } as LogAttributes,
+      );
     }
   }
 
