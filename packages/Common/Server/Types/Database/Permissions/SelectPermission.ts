@@ -60,4 +60,63 @@ export default class SelectPermission {
       }
     }
   }
+
+  /*
+   * The select without the columns this caller may not read (#12183), for a
+   * read that asks for what its caller may read rather than a refusal at the
+   * first column it may not (BaseAPI.readsOnlyReadableColumns) - the MCP
+   * server's tools, which select every column of a table. They are the
+   * columns checkSelectPermission refuses for want of a permission: one the
+   * table does not have is kept, and refused as before. A new select; the
+   * one handed in is left as it was.
+   *
+   * Only for a read in one project, as checkSelectPermission checks it
+   * there. A root or master admin read is never checked, and a read across
+   * projects is checked in each project with that project's permissions
+   * (TenantPermission.addTenantScopeToQuery), which the props of the request
+   * do not hold: either select is left whole.
+   */
+  public static withoutUnreadableColumns<TBaseModel extends BaseModel>(
+    modelType: DatabaseBaseModelType,
+    select: Select<TBaseModel>,
+    props: DatabaseCommonInteractionProps,
+  ): Select<TBaseModel> {
+    if (
+      props.isRoot ||
+      props.isMasterAdmin ||
+      !props.tenantId ||
+      props.isMultiTenantRequest
+    ) {
+      return { ...select };
+    }
+
+    const model: BaseModel = getCanonicalModelOrNew(modelType);
+
+    const canReadOnTheseColumns: Columns =
+      ColumnPermissions.getModelColumnsByPermissions(
+        modelType,
+        ColumnPermissions.getColumnCheckRows(props),
+        DatabaseRequestType.Read,
+      );
+
+    const tableColumns: ReadonlyArray<string> = getTableColumnNames(model).all;
+
+    const excludedColumnNames: Array<string> =
+      ColumnPermissions.getExcludedColumnNamesForRead(props);
+
+    const readable: Record<string, unknown> = {};
+
+    for (const key in select) {
+      const isRefusedForPermission: boolean =
+        !excludedColumnNames.includes(key) &&
+        !canReadOnTheseColumns.columns.includes(key) &&
+        tableColumns.includes(key);
+
+      if (!isRefusedForPermission) {
+        readable[key] = (select as Record<string, unknown>)[key];
+      }
+    }
+
+    return readable as Select<TBaseModel>;
+  }
 }

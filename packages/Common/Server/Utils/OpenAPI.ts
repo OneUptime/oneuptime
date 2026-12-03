@@ -531,6 +531,12 @@ export default class OpenAPIUtil {
                     "Count the matching items no further than this, or than the end of the page if that is further. When more match, count is where it stopped and isCountCapped is true. Leave it out to count every matching item.",
                   minimum: 1,
                 },
+                // BaseAPI.readsOnlyReadableColumns (#12183).
+                readableColumnsOnly: {
+                  type: "boolean",
+                  description:
+                    "Leave the selected fields your permissions do not let you read out of the answer, rather than refuse the request for the first of them.",
+                },
               },
             },
           },
@@ -811,6 +817,12 @@ export default class OpenAPIUtil {
               type: "object",
               properties: {
                 select: { $ref: `#/components/schemas/${selectSchemaName}` },
+                // BaseAPI.readsOnlyReadableColumns (#12183).
+                readableColumnsOnly: {
+                  type: "boolean",
+                  description:
+                    "Leave the selected fields your permissions do not let you read out of the answer, rather than refuse the request for the first of them.",
+                },
               },
             },
           },

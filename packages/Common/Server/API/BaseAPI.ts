@@ -4,6 +4,7 @@ import CreateBy from "../Types/Database/CreateBy";
 import GroupBy from "../Types/Database/GroupBy";
 import Query from "../Types/Database/Query";
 import Select from "../Types/Database/Select";
+import SelectPermission from "../Types/Database/Permissions/SelectPermission";
 import Sort from "../Types/Database/Sort";
 import Express, {
   ExpressRequest,
@@ -394,6 +395,15 @@ export default class BaseAPI<
     const databaseProps: DatabaseCommonInteractionProps =
       await CommonAPI.getDatabaseCommonInteractionProps(req);
 
+    // Without the columns the caller may not read, when it asks (#12183).
+    if (select && BaseAPI.readsOnlyReadableColumns(req)) {
+      select = SelectPermission.withoutUnreadableColumns(
+        this.entityType,
+        select,
+        databaseProps,
+      );
+    }
+
     const skipCount: boolean = BaseAPI.shouldSkipCount(req);
 
     /*
@@ -542,6 +552,30 @@ export default class BaseAPI<
    * dropdowns, polling, or infinite-scroll callers that only need the page of
    * rows and not a total table count).
    */
+  /*
+   * Whether a read asks for only the columns its caller may read
+   * (readableColumnsOnly, in the body or the query string): its select is
+   * then read without the others (SelectPermission.withoutUnreadableColumns)
+   * instead of refused for the first of them. The MCP server's tools ask
+   * it: they select every column of a table, and a role that could not read
+   * three of them made four reads of every call (#12183).
+   */
+  public static readsOnlyReadableColumns(req: ExpressRequest): boolean {
+    let value: unknown = undefined;
+
+    if (req.query && req.query["readableColumnsOnly"] !== undefined) {
+      value = req.query["readableColumnsOnly"];
+    } else if (req.body && req.body["readableColumnsOnly"] !== undefined) {
+      value = req.body["readableColumnsOnly"];
+    }
+
+    if (value === true) {
+      return true;
+    }
+
+    return typeof value === "string" && value.trim().toLowerCase() === "true";
+  }
+
   public static shouldSkipCount(req: ExpressRequest): boolean {
     let value: unknown = undefined;
 
@@ -674,6 +708,15 @@ export default class BaseAPI<
 
     const databaseProps: DatabaseCommonInteractionProps =
       await CommonAPI.getDatabaseCommonInteractionProps(req);
+
+    // Without the columns the caller may not read, when it asks (#12183).
+    if (select && BaseAPI.readsOnlyReadableColumns(req)) {
+      select = SelectPermission.withoutUnreadableColumns(
+        this.entityType,
+        select,
+        databaseProps,
+      );
+    }
 
     /*
      * A record of a table that only grows, from the read replica where it

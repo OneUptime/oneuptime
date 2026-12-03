@@ -11,6 +11,7 @@ import Express, {
   OneUptimeRequest,
 } from "../../../Server/Utils/Express";
 import Response from "../../../Server/Utils/Response";
+import SelectPermission from "../../../Server/Types/Database/Permissions/SelectPermission";
 import { mockRouter } from "./Helpers";
 import { describe, expect, it } from "@jest/globals";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
@@ -532,6 +533,57 @@ describe("BaseAPI", () => {
       );
     });
 
+    /*
+     * A read that asks for only the columns its caller may read
+     * (readableColumnsOnly, #12183) is read without the others: the select
+     * SelectPermission.withoutUnreadableColumns leaves it.
+     */
+    it("reads the select without the columns its caller may not read, when it asks", async () => {
+      const without: jest.SpyInstance = jest
+        .spyOn(SelectPermission, "withoutUnreadableColumns")
+        .mockReturnValue({ _id: true } as never);
+      const findBySpy: jest.SpyInstance = jest.spyOn(TestService, "findBy");
+
+      try {
+        emptyRequest.body = {
+          select: { _id: true, name: true },
+          readableColumnsOnly: true,
+        };
+        await baseApiInstance.getList(emptyRequest, res);
+
+        expect(without).toHaveBeenCalledWith(
+          BaseModel,
+          { _id: true, name: true },
+          emptyDatabaseCommonInteractionProps,
+        );
+        expect(findBySpy).toHaveBeenCalledWith(
+          expect.objectContaining({ select: { _id: true } }),
+        );
+      } finally {
+        without.mockRestore();
+      }
+    });
+
+    it("reads the select as it came when the read does not ask", async () => {
+      const without: jest.SpyInstance = jest.spyOn(
+        SelectPermission,
+        "withoutUnreadableColumns",
+      );
+      const findBySpy: jest.SpyInstance = jest.spyOn(TestService, "findBy");
+
+      try {
+        emptyRequest.body = { select: { _id: true, name: true } };
+        await baseApiInstance.getList(emptyRequest, res);
+
+        expect(without).not.toHaveBeenCalled();
+        expect(findBySpy).toHaveBeenCalledWith(
+          expect.objectContaining({ select: { _id: true, name: true } }),
+        );
+      } finally {
+        without.mockRestore();
+      }
+    });
+
     it("should use DEFAULT_LIMIT when limit is 0 (falsy value fallback)", async () => {
       /*
        * When limit is 0, parseInt("0", 10) returns 0 which is falsy,
@@ -638,6 +690,42 @@ describe("BaseAPI", () => {
           select: { id: true },
         }),
       );
+    });
+
+    // Asked in the query string, as a GET of one record asks it (#12183).
+    it("reads the select without the columns its caller may not read, when it asks", async () => {
+      const without: jest.SpyInstance = jest
+        .spyOn(SelectPermission, "withoutUnreadableColumns")
+        .mockReturnValue({ _id: true } as never);
+      const findOneByIdSpy: jest.SpyInstance = jest.spyOn(
+        baseApiInstance.service,
+        "findOneById",
+      );
+
+      try {
+        await baseApiInstance.getItem(
+          {
+            ...getRequest,
+            query: { readableColumnsOnly: "true" },
+            body: { select: { _id: true, name: true } },
+          } as unknown as OneUptimeRequest,
+          res,
+        );
+
+        expect(without).toHaveBeenCalledWith(
+          BaseModel,
+          { _id: true, name: true },
+          emptyDatabaseCommonInteractionProps,
+        );
+        expect(findOneByIdSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            id: new ObjectID(TEST_GET_ID),
+            select: { _id: true },
+          }),
+        );
+      } finally {
+        without.mockRestore();
+      }
     });
 
     it("should return EntityResponse", async () => {
