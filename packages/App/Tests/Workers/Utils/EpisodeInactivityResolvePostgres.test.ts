@@ -450,18 +450,18 @@ describePostgres("the quiet-episode query", () => {
       EPISODE_INACTIVITY_RESOLVE_CONCURRENCY,
     );
 
-    const [{ resolvedFirst }]: Array<{ resolvedFirst: boolean }> =
+    const firstCreatedRows: Array<{ resolvedFirst: boolean }> =
       await database.query(
         `SELECT "resolvedAt" IS NOT NULL AS "resolvedFirst" FROM "AlertEpisode" WHERE "_id" = $1`,
         [firstCreated],
       );
-    expect(resolvedFirst).toBe(true);
+    expect(firstCreatedRows[0]?.resolvedFirst).toBe(true);
 
-    const [{ open }]: Array<{ open: number }> = await database.query(
+    const openRows: Array<{ open: number }> = await database.query(
       `SELECT COUNT(*)::int AS "open" FROM "AlertEpisode" WHERE "resolvedAt" IS NULL`,
     );
     // The 500 of the rule without the timeout and the 200 recent ones.
-    expect(open).toBe(700);
+    expect(openRows[0]?.open).toBe(700);
 
     // Not one episode of the rule without the timeout was even read.
     expect(readIds.size).toBe(5000);
