@@ -21,10 +21,15 @@ jest.mock("Common/Server/Infrastructure/Queue", () => {
 });
 
 jest.mock("../../FeatureSet/Telemetry/Utils/TelemetryBodyStore", () => {
+  let keyCounter: number = 0;
+
   return {
     __esModule: true,
     default: {
-      storeBody: jest.fn(),
+      storeBody: jest.fn(async (): Promise<string> => {
+        keyCounter++;
+        return `telemetry:body:cost-${keyCounter}`;
+      }),
       readBody: jest.fn(),
       deleteBody: jest.fn(),
     },
@@ -35,6 +40,8 @@ import TelemetryQueueService, {
   TelemetryIngestJobData,
   TelemetryType,
 } from "../../FeatureSet/Telemetry/Services/Queue/TelemetryQueueService";
+import TelemetryBodyStore from "../../FeatureSet/Telemetry/Utils/TelemetryBodyStore";
+import OtelPayloadDecoder from "../../FeatureSet/Telemetry/Utils/OtelPayloadDecoder";
 
 type MockedFn = jest.Mock;
 
@@ -46,7 +53,7 @@ describe("TelemetryQueueService.addKubernetesCostIngestJob", () => {
     addJobMock.mockResolvedValue(undefined as never);
   });
 
-  test("enqueues on the Telemetry queue with the kubernetes-cost type and payload", async () => {
+  test("enqueues on the Telemetry queue with the kubernetes-cost type, its report staged out of the job", async () => {
     const projectId: ObjectID = ObjectID.generate();
     const costPayload: JSONObject = {
       clusterName: "prod-cluster",
@@ -71,14 +78,34 @@ describe("TelemetryQueueService.addKubernetesCostIngestJob", () => {
     // Random job ids skip the duplicate-id existence check.
     expect(options["skipExistenceCheck"]).toBe(true);
 
-    expect(jobData.type).toBe(TelemetryType.KubernetesCostIngest);
+    // Its report staged out of the job (#12279): the job carries its key.
+    expect(jobData.type).toBe(TelemetryType.KubernetesCostIngestStaged);
     expect(jobData.projectId).toBe(projectId.toString());
     expect(jobData.kubernetesCostIngest).toBeDefined();
     expect(jobData.kubernetesCostIngest!.projectId).toBe(projectId.toString());
-    expect(jobData.kubernetesCostIngest!.costPayload).toEqual(costPayload);
+    expect(jobData.kubernetesCostIngest!.costPayload).toBeUndefined();
     expect(jobData.kubernetesCostIngest!.ingestionTimestamp).toBeInstanceOf(
       Date,
     );
+    expect(jobData.bodyKey).toBe(
+      await ((TelemetryBodyStore.storeBody as unknown as MockedFn).mock
+        .results[0]!.value as Promise<string>),
+    );
+    expect(jobData.bodyFormat).toBe("json");
+    expect(jobData.bodyEncoding).toBe("zstd");
+    expect(jobData.stagedBodyBytes).toBe(
+      Buffer.byteLength(JSON.stringify(costPayload)),
+    );
+
+    const storeBodyMock: MockedFn =
+      TelemetryBodyStore.storeBody as unknown as MockedFn;
+    expect(storeBodyMock).toHaveBeenCalledTimes(1);
+    const stored: Buffer = storeBodyMock.mock.calls[0]![0] as Buffer;
+    expect(
+      JSON.parse(
+        (await OtelPayloadDecoder.decompress(stored, "zstd")).toString("utf-8"),
+      ),
+    ).toEqual(costPayload);
   });
 
   test("generates unique job ids across calls", async () => {
@@ -99,7 +126,7 @@ describe("TelemetryQueueService.addKubernetesCostIngestJob", () => {
     expect(firstId).not.toBe(secondId);
   });
 
-  test("propagates enqueue failures", async () => {
+  test("propagates enqueue failures, and takes back the report it staged", async () => {
     addJobMock.mockRejectedValue(new Error("redis down") as never);
 
     await expect(
@@ -108,5 +135,26 @@ describe("TelemetryQueueService.addKubernetesCostIngestJob", () => {
         costPayload: { clusterName: "c", allocations: [] },
       }),
     ).rejects.toThrow("redis down");
+
+    const storedKey: string = await ((
+      TelemetryBodyStore.storeBody as unknown as MockedFn
+    ).mock.results[0]!.value as Promise<string>);
+
+    expect(TelemetryBodyStore.deleteBody).toHaveBeenCalledWith(storedKey);
+  });
+
+  test("a report a Valkey cannot store is refused, as one it could not queue was", async () => {
+    (TelemetryBodyStore.storeBody as unknown as MockedFn).mockRejectedValueOnce(
+      new Error("Redis not connected; cannot store telemetry body") as never,
+    );
+
+    await expect(
+      TelemetryQueueService.addKubernetesCostIngestJob({
+        projectId: ObjectID.generate(),
+        costPayload: { clusterName: "c", allocations: [] },
+      }),
+    ).rejects.toThrow("Redis not connected");
+
+    expect(addJobMock).not.toHaveBeenCalled();
   });
 });

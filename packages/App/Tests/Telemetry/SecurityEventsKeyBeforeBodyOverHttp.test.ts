@@ -1,5 +1,8 @@
 import SecurityEventsIngestAPI from "../../FeatureSet/Telemetry/API/SecurityEventsIngest";
 import SecurityEventsIngestService from "../../FeatureSet/Telemetry/Services/SecurityEventsIngestService";
+import OtelPayloadDecoder from "../../FeatureSet/Telemetry/Utils/OtelPayloadDecoder";
+import { OtelPayloadEncoding } from "../../FeatureSet/Telemetry/Utils/OtelPayloadDecompression";
+import TelemetryBodyStore from "../../FeatureSet/Telemetry/Utils/TelemetryBodyStore";
 import Queue from "Common/Server/Infrastructure/Queue";
 import { TelemetryRequest } from "Common/Server/Middleware/TelemetryIngest";
 import OTelIngestService, {
@@ -605,6 +608,9 @@ let rateInForce: number | null = null;
 // The batches queued, as BullMQ stores them: JSON.
 const queued: Array<JSONObject> = [];
 
+// The batches' bodies, staged out of their jobs (#12279), as Valkey keeps them.
+const stagedBodies: Map<string, Buffer> = new Map<string, Buffer>();
+
 /*
  * JSON.parse as it is before a test watches it: a job read back as BullMQ
  * stores it is no JSON the server parsed of a request.
@@ -723,6 +729,25 @@ beforeAll(async () => {
     .spyOn(TelemetryIngestAttributionSettings, "getTeamLabelBudgetProjects")
     .mockResolvedValue(new Set<string>());
 
+  // The bodies the queue stages out of its jobs, kept as Valkey keeps them.
+  jest
+    .spyOn(TelemetryBodyStore, "storeBody")
+    .mockImplementation(async (buffer: Buffer): Promise<string> => {
+      const key: string = `telemetry:body:${ObjectID.generate().toString()}`;
+      stagedBodies.set(key, Buffer.from(buffer));
+      return key;
+    });
+  jest
+    .spyOn(TelemetryBodyStore, "readBody")
+    .mockImplementation(async (key: string): Promise<Buffer | null> => {
+      return stagedBodies.get(key) ?? null;
+    });
+  jest
+    .spyOn(TelemetryBodyStore, "deleteBody")
+    .mockImplementation(async (key: string): Promise<void> => {
+      stagedBodies.delete(key);
+    });
+
   // The queue: each job as BullMQ stores it, JSON.
   jest.spyOn(Queue, "addJob").mockImplementation((async (
     _queueName: unknown,
@@ -807,6 +832,7 @@ beforeEach(() => {
   atKeyCheck.length = 0;
   counted.length = 0;
   queued.length = 0;
+  stagedBodies.clear();
   written.length = 0;
   refusals.length = 0;
   counterAnswer = TelemetryIngestionBudgetCounterOutcome.Admitted;
@@ -886,23 +912,53 @@ interface Delivered {
   sent: SentRequest;
 }
 
+/*
+ * A job's batch, as ProcessTelemetry reads it: staged out of the job
+ * (#12279), read back as the worker reads it, and deleted once it is
+ * processed.
+ */
+const batchOf: (job: JSONObject) => Promise<unknown> = async (
+  job: JSONObject,
+): Promise<unknown> => {
+  if (!job["bodyKey"]) {
+    return job["requestBody"];
+  }
+
+  return (
+    await OtelPayloadDecoder.decodeJsonFromQueue({
+      bodyKey: String(job["bodyKey"]),
+      encoding: job["bodyEncoding"] as OtelPayloadEncoding,
+    })
+  ).body;
+};
+
 // Each job queued, processed by the worker as ProcessTelemetry hands it on.
 const processQueued: () => Promise<Array<unknown>> = async (): Promise<
   Array<unknown>
 > => {
   const jobs: Array<JSONObject> = queued.splice(0, queued.length);
+  const batches: Array<unknown> = [];
 
   for (const job of jobs) {
+    const batch: unknown = await batchOf(job);
+
+    batches.push(batch);
+
     await SecurityEventsIngestService.processSecurityEventsFromQueue({
       projectId: new ObjectID(String(job["projectId"])),
-      body: job["requestBody"],
+      body: batch,
       headers: job["requestHeaders"],
     } as unknown as TelemetryRequest);
+
+    if (job["bodyKey"]) {
+      stagedBodies.delete(String(job["bodyKey"]));
+    }
   }
 
-  return jobs.map((job: JSONObject): unknown => {
-    return job["requestBody"];
-  });
+  // Every body staged was a queued job's: none is left behind.
+  expect(stagedBodies.size).toBe(0);
+
+  return batches;
 };
 
 // Sends a batch to `path`, and reads all it made.
@@ -952,9 +1008,10 @@ const outcomeOf: (delivered: Delivered) => unknown = (
   };
 };
 
-// Nothing of a refused batch was queued, or made into an event.
+// Nothing of a refused batch was stored, queued, or made into an event.
 const expectNothingTaken: () => void = (): void => {
   expect(queued).toEqual([]);
+  expect(stagedBodies.size).toBe(0);
   expect(written).toEqual([]);
 };
 

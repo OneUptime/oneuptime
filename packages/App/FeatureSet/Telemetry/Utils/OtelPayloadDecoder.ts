@@ -195,6 +195,41 @@ export default class OtelPayloadDecoder {
     encoding: OtelPayloadEncoding;
     bodyKey: string;
   }): Promise<OtelDecodedPayload> {
+    const raw: Buffer = await OtelPayloadDecoder.readDecompressed(input);
+
+    return {
+      body: OtelPayloadDecoder.parseDecompressed({
+        raw: raw,
+        format: input.format,
+        productType: input.productType,
+      }),
+      decodedBytes: raw.length,
+    };
+  }
+
+  /*
+   * A queued body that is JSON but no OTLP export - a staged syslog, Fluent,
+   * security events or Kubernetes cost batch (#12279) - parsed as it was
+   * stored, with its size once its coding is undone. A body that is gone
+   * throws TelemetryBodyMissingError, as decodeFromQueue does.
+   */
+  public static async decodeJsonFromQueue(input: {
+    encoding: OtelPayloadEncoding;
+    bodyKey: string;
+  }): Promise<{ body: unknown; decodedBytes: number }> {
+    const raw: Buffer = await OtelPayloadDecoder.readDecompressed(input);
+
+    return {
+      body: JSON.parse(raw.toString("utf-8")) as unknown,
+      decodedBytes: raw.length,
+    };
+  }
+
+  // A queued body read back and its content coding undone.
+  private static async readDecompressed(input: {
+    encoding: OtelPayloadEncoding;
+    bodyKey: string;
+  }): Promise<Buffer> {
     if (!input.bodyKey) {
       throw new Error("OtelPayloadDecoder: bodyKey is required");
     }
@@ -207,19 +242,7 @@ export default class OtelPayloadDecoder {
       throw new TelemetryBodyMissingError(input.bodyKey);
     }
 
-    const raw: Buffer = await OtelPayloadDecoder.decompress(
-      stored,
-      input.encoding,
-    );
-
-    return {
-      body: OtelPayloadDecoder.parseDecompressed({
-        raw: raw,
-        format: input.format,
-        productType: input.productType,
-      }),
-      decodedBytes: raw.length,
-    };
+    return await OtelPayloadDecoder.decompress(stored, input.encoding);
   }
 
   // Parse a body whose content coding is undone: JSON, or the signal's protobuf.

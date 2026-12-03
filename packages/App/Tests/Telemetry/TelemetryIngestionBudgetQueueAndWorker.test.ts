@@ -279,6 +279,27 @@ const enqueuedJob: () => TelemetryIngestJobData | undefined = ():
     : undefined;
 };
 
+/*
+ * The batch a syslog, Fluent or security events job was queued with: staged
+ * out of the job (#12279), as the worker reads it back.
+ */
+const stagedBatch: () => Promise<unknown> = async (): Promise<unknown> => {
+  const job: TelemetryIngestJobData = enqueuedJob()!;
+
+  expect(job.requestBody).toBeUndefined();
+  expect(job.bodyKey).toBe("telemetry:body:k");
+
+  const stored: Buffer = storeBody.mock.calls[
+    storeBody.mock.calls.length - 1
+  ]![0] as Buffer;
+
+  return JSON.parse(
+    (await OtelPayloadDecoder.decompress(stored, job.bodyEncoding!)).toString(
+      "utf8",
+    ),
+  );
+};
+
 const lastMeasure: () => TelemetryIngestBodySize =
   (): TelemetryIngestBodySize => {
     const call: Record<string, unknown> = admit.mock.calls[
@@ -656,7 +677,7 @@ describe("the enqueue counts a batch once", () => {
       bytes: Buffer.byteLength(rawBody),
       isExact: true,
     });
-    expect(enqueuedJob()?.requestBody).toEqual({ messages: ["x"] });
+    expect(await stagedBatch()).toEqual({ messages: ["x"] });
   });
 });
 
@@ -912,7 +933,7 @@ describe("a Fluent or syslog batch of a project that needs attribution", () => {
       // Counted once, at the gate: not again here.
       expect(admit).not.toHaveBeenCalled();
       expect(enqueuedJob()?.ingestBytes).toBe(640);
-      expect(enqueuedJob()?.requestBody).toEqual({ messages: ["x"] });
+      expect(await stagedBatch()).toEqual({ messages: ["x"] });
     }
   });
 

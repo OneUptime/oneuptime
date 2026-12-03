@@ -21,6 +21,9 @@ import OtelPayloadDecoder, {
 import { headerValueToString } from "Common/Server/Utils/Express";
 import TelemetryBodyStore from "../../Utils/TelemetryBodyStore";
 import { binaryToBase64Replacer } from "../../Utils/BinaryToBase64Replacer";
+import TelemetryJsonStaging, {
+  StagedJsonBody,
+} from "../../Utils/TelemetryJsonStaging";
 import SessionReplayChunkStore from "../../Utils/SessionReplayChunkStore";
 import IncomingRequestPendingStore, {
   PushedIncomingRequest,
@@ -75,6 +78,20 @@ export enum TelemetryType {
   KubernetesCostIngest = "kubernetes-cost-ingest",
   SessionReplay = "session-replay",
   ProductAnalyticsEvents = "product-analytics-events",
+  /*
+   * A syslog, Fluent, security events or Kubernetes cost batch whose body
+   * is staged out of its job (#12279): in TelemetryBodyStore, the job
+   * carrying its key (bodyKey), as an OTLP job does. Types of their own, so
+   * a worker of an earlier release - which reads the batch off the job's
+   * data, would find none there and complete the job with nothing stored -
+   * hands them back to the queue for a worker of this one
+   * (describeUnknownTelemetryJob). The types above are still read, for jobs
+   * an earlier release queued.
+   */
+  SyslogStaged = "syslog-staged",
+  FluentLogsStaged = "fluentlogs-staged",
+  SecurityEventsStaged = "security-events-staged",
+  KubernetesCostIngestStaged = "kubernetes-cost-ingest-staged",
 }
 
 export type ProbeIngestJobType =
@@ -150,6 +167,10 @@ const IS_BULK_TELEMETRY: Record<TelemetryType, boolean> = {
   [TelemetryType.FluentLogs]: true,
   [TelemetryType.SecurityEvents]: true,
   [TelemetryType.KubernetesCostIngest]: true,
+  [TelemetryType.SyslogStaged]: true,
+  [TelemetryType.FluentLogsStaged]: true,
+  [TelemetryType.SecurityEventsStaged]: true,
+  [TelemetryType.KubernetesCostIngestStaged]: true,
   [TelemetryType.SessionReplay]: true,
   [TelemetryType.ProductAnalyticsEvents]: true,
   // A probe's monitor result or test, SNMP trap, device poll, incoming email.
@@ -181,6 +202,10 @@ const QUEUE_KEY_BY_TELEMETRY_TYPE: Record<
   [TelemetryType.FluentLogs]: "Telemetry",
   [TelemetryType.SecurityEvents]: "Telemetry",
   [TelemetryType.KubernetesCostIngest]: "Telemetry",
+  [TelemetryType.SyslogStaged]: "Telemetry",
+  [TelemetryType.FluentLogsStaged]: "Telemetry",
+  [TelemetryType.SecurityEventsStaged]: "Telemetry",
+  [TelemetryType.KubernetesCostIngestStaged]: "Telemetry",
   [TelemetryType.ProductAnalyticsEvents]: "Telemetry",
   [TelemetryType.SessionReplay]: "SessionReplay",
   [TelemetryType.ProbeIngest]: "MonitorIngest",
@@ -429,8 +454,12 @@ export interface TelemetryMonitorEvaluationJobData {
 
 export interface KubernetesCostIngestJobData {
   projectId: string;
-  /** KubernetesCostIngestPayload as posted by the agent's cost poller. */
-  costPayload: JSONObject;
+  /*
+   * KubernetesCostIngestPayload as posted by the agent's cost poller. Absent
+   * on a staged job (KubernetesCostIngestStaged, #12279), whose payload is
+   * its body (bodyKey): the worker reads it from there.
+   */
+  costPayload?: JSONObject | undefined;
   ingestionTimestamp: Date;
 }
 
@@ -487,12 +516,13 @@ export interface TelemetryIngestJobData {
   type: TelemetryType;
   projectId?: string;
   /*
-   * Parsed JSON body. Used ONLY by the non-OTel ingest paths
-   * (Fluent, Syslog) whose worker cases read `requestBody`
-   * directly. OTel-type jobs (logs / traces / metrics / profiles)
-   * must never use this field — their worker cases resolve the
-   * payload exclusively through `bodyKey` below and throw if it
-   * is missing.
+   * Parsed JSON body, in the job's own data: only on a syslog, Fluent or
+   * security events job an earlier release queued, which the worker still
+   * reads. This release stages those bodies out of the job (the *Staged
+   * types, #12279) and never sets it. OTel-type jobs (logs / traces /
+   * metrics / profiles) must never use this field — their worker cases
+   * resolve the payload exclusively through `bodyKey` below and throw if
+   * it is missing.
    */
   requestBody?: JSONObject;
   /*
@@ -510,6 +540,13 @@ export interface TelemetryIngestJobData {
   bodyKey?: string;
   bodyFormat?: OtelPayloadFormat;
   bodyEncoding?: OtelPayloadEncoding;
+  /*
+   * A staged syslog, Fluent, security events or Kubernetes cost body's size
+   * once its coding is undone: the JSON its worker parses, known exactly
+   * when it was staged (#12279). The worker's decode byte budget holds the
+   * job to it before the body is read.
+   */
+  stagedBodyBytes?: number;
   productType?: ProductType;
   requestHeaders?: Record<string, string>;
   /*
@@ -665,10 +702,13 @@ const BUDGET_SIGNAL_BY_TELEMETRY_TYPE: Partial<
   [TelemetryType.Logs]: ProductType.Logs,
   [TelemetryType.Syslog]: ProductType.Logs,
   [TelemetryType.FluentLogs]: ProductType.Logs,
+  [TelemetryType.SyslogStaged]: ProductType.Logs,
+  [TelemetryType.FluentLogsStaged]: ProductType.Logs,
   [TelemetryType.Traces]: ProductType.Traces,
   [TelemetryType.Metrics]: ProductType.Metrics,
   [TelemetryType.Profiles]: ProductType.Profiles,
   [TelemetryType.SecurityEvents]: ProductType.SecurityEvents,
+  [TelemetryType.SecurityEventsStaged]: ProductType.SecurityEvents,
 };
 
 export const getTelemetryIngestionBudgetSignalForTelemetryType: (
@@ -691,6 +731,26 @@ const SHEDDING_SIGNAL_BY_TELEMETRY_TYPE: Partial<
   [TelemetryType.SessionReplay]: ProductType.SessionReplay,
   [TelemetryType.ProductAnalyticsEvents]: "product-analytics-events",
   [TelemetryType.KubernetesCostIngest]: "kubernetes-cost",
+  [TelemetryType.KubernetesCostIngestStaged]: "kubernetes-cost",
+};
+
+/*
+ * The type a syslog, Fluent or security events batch is queued as by this
+ * release: its body staged out of the job (#12279). Its job id still starts
+ * with the type before it ("fluentlogs-<project>-..."), so every release's
+ * TelemetryIngestShedding counts it under its signal while a rollout runs
+ * two of them.
+ */
+const STAGED_TELEMETRY_TYPE: Partial<Record<TelemetryType, TelemetryType>> = {
+  [TelemetryType.Syslog]: TelemetryType.SyslogStaged,
+  [TelemetryType.FluentLogs]: TelemetryType.FluentLogsStaged,
+  [TelemetryType.SecurityEvents]: TelemetryType.SecurityEventsStaged,
+};
+
+export const getStagedTelemetryType: (
+  type: TelemetryType,
+) => TelemetryType | null = (type: TelemetryType): TelemetryType | null => {
+  return STAGED_TELEMETRY_TYPE[type] ?? null;
 };
 
 export const getTelemetryIngestSheddingSignalForTelemetryType: (
@@ -1066,9 +1126,9 @@ export default class TelemetryQueueService {
          * (the ingest handlers turn it into a 503, so it fails loudly).
          * Refuse before storing anything: the worker cannot decode the
          * body, and falling back to "none" is the silent drop GH#3978 was.
-         * Syslog / Fluent / security-event jobs never decode a stored body
-         * (their worker cases read `requestBody`), so they keep being
-         * accepted as before.
+         * Syslog / Fluent / security-event producers hand over the batch
+         * their handler shaped (an object, staged as JSON below), never a
+         * raw body, so the check is the OTel types' alone, as it was.
          */
         if (bodyEncoding === null && isOtelType) {
           throw new Error(
@@ -1181,10 +1241,36 @@ export default class TelemetryQueueService {
           return;
         }
 
-        // Syslog / FluentLogs — their worker cases read `requestBody` directly.
-        jobData.requestBody = req.body;
+        const stagedType: TelemetryType | null = getStagedTelemetryType(type);
+
+        if (stagedType) {
+          /*
+           * Syslog / Fluent / security events: the batch its handler shaped
+           * is staged out of the job (#12279) - serialized once, as the
+           * job's data was, zstd-coded off the event loop and stored as an
+           * OTLP body is - so the job's hash holds a key, not megabytes,
+           * the body is deleted once the job succeeds, and the worker reads
+           * it under its decode byte budget.
+           */
+          const staged: StagedJsonBody = await TelemetryJsonStaging.stage(
+            req.body,
+          );
+
+          jobData.type = stagedType;
+          jobData.bodyKey = await TelemetryBodyStore.storeBody(staged.body);
+          jobData.bodyFormat = OtelPayloadFormat.Json;
+          jobData.bodyEncoding = staged.encoding;
+          jobData.stagedBodyBytes = staged.jsonBytes;
+        } else {
+          jobData.requestBody = req.body;
+        }
       }
 
+      /*
+       * Named for the type the batch was handed in as, a staged one's too
+       * (STAGED_TELEMETRY_TYPE): TelemetryIngestShedding reads the project
+       * and signal off the id.
+       */
       const jobId: string = `${type}-${req.projectId?.toString()}-${OneUptimeDate.getCurrentDateAsUnixNano()}-${ObjectID.generate().toString()}`;
 
       try {
@@ -2303,34 +2389,54 @@ export default class TelemetryQueueService {
         throw new TelemetryIngestShedError(shed);
       }
 
+      /*
+       * The report is staged out of the job (#12279), as a syslog or Fluent
+       * batch is: its job carries the key of its body.
+       */
+      const staged: StagedJsonBody = await TelemetryJsonStaging.stage(
+        data.costPayload,
+      );
+
       const jobData: TelemetryIngestJobData = {
-        type: TelemetryType.KubernetesCostIngest,
+        type: TelemetryType.KubernetesCostIngestStaged,
         projectId: data.projectId.toString(),
         ingestionTimestamp: OneUptimeDate.getCurrentDate(),
         kubernetesCostIngest: {
           projectId: data.projectId.toString(),
-          costPayload: data.costPayload,
           ingestionTimestamp: OneUptimeDate.getCurrentDate(),
         },
+        bodyKey: await TelemetryBodyStore.storeBody(staged.body),
+        bodyFormat: OtelPayloadFormat.Json,
+        bodyEncoding: staged.encoding,
+        stagedBodyBytes: staged.jsonBytes,
       };
 
       const jobId: string = `kubernetes-cost-${data.projectId.toString()}-${OneUptimeDate.getCurrentDateAsUnixNano()}-${ObjectID.generate().toString()}`;
 
-      await Queue.addJob(
-        getQueueNameForTelemetryType(jobData.type),
-        jobId,
-        "ProcessTelemetry",
-        jobData as unknown as JSONObject,
-        {
-          /*
-           * Job ids carry a random UUID suffix and are therefore unique
-           * (the unix-nano prefix alone is millisecond-precision and
-           * collides under concurrency) — skip the duplicate-id
-           * existence check (2 Redis round trips).
-           */
-          skipExistenceCheck: true,
-        },
-      );
+      try {
+        await Queue.addJob(
+          getQueueNameForTelemetryType(jobData.type),
+          jobId,
+          "ProcessTelemetry",
+          jobData as unknown as JSONObject,
+          {
+            /*
+             * Job ids carry a random UUID suffix and are therefore unique
+             * (the unix-nano prefix alone is millisecond-precision and
+             * collides under concurrency) — skip the duplicate-id
+             * existence check (2 Redis round trips).
+             */
+            skipExistenceCheck: true,
+          },
+        );
+      } catch (addJobError) {
+        // No job will read the body: reclaim it now, not at its TTL.
+        if (jobData.bodyKey) {
+          await TelemetryBodyStore.deleteBody(jobData.bodyKey);
+        }
+
+        throw addJobError;
+      }
 
       logger.debug(`Added kubernetes cost ingestion job: ${jobId}`);
     } catch (error) {

@@ -114,6 +114,11 @@ const BULK_TYPES: Array<TelemetryType> = [
   TelemetryType.FluentLogs,
   TelemetryType.SecurityEvents,
   TelemetryType.KubernetesCostIngest,
+  // Their batches staged out of the job (#12279).
+  TelemetryType.SyslogStaged,
+  TelemetryType.FluentLogsStaged,
+  TelemetryType.SecurityEventsStaged,
+  TelemetryType.KubernetesCostIngestStaged,
   TelemetryType.SessionReplay,
   TelemetryType.ProductAnalyticsEvents,
 ];
@@ -226,12 +231,12 @@ describe("each enqueue path routes to its dedicated queue without priority ZSET 
   );
 
   test.each([
-    TelemetryType.Syslog,
-    TelemetryType.FluentLogs,
-    TelemetryType.SecurityEvents,
+    [TelemetryType.Syslog, TelemetryType.SyslogStaged],
+    [TelemetryType.FluentLogs, TelemetryType.FluentLogsStaged],
+    [TelemetryType.SecurityEvents, TelemetryType.SecurityEventsStaged],
   ])(
-    "a %s batch routes to QueueName.Telemetry without priority",
-    async (type: TelemetryType) => {
+    "a %s batch routes to QueueName.Telemetry without priority, staged as %s",
+    async (type: TelemetryType, stagedType: TelemetryType) => {
       await TelemetryQueueService.addTelemetryIngestJob(
         {
           projectId: ObjectID.generate(),
@@ -243,7 +248,9 @@ describe("each enqueue path routes to its dedicated queue without priority ZSET 
 
       const job: QueuedJob = onlyQueuedJob();
       expect(job.queueName).toBe(QueueName.Telemetry);
-      expect(job.data.type).toBe(type);
+      // Its batch staged out of the job (#12279).
+      expect(job.data.type).toBe(stagedType);
+      expect(job.data.bodyKey).toBe("telemetry:body:test-key");
       expect(job.options["priority"]).toBeUndefined();
     },
   );
@@ -394,7 +401,9 @@ describe("each enqueue path routes to its dedicated queue without priority ZSET 
 
     const job: QueuedJob = onlyQueuedJob();
     expect(job.queueName).toBe(QueueName.Telemetry);
-    expect(job.data.type).toBe(TelemetryType.KubernetesCostIngest);
+    // Its report staged out of the job (#12279).
+    expect(job.data.type).toBe(TelemetryType.KubernetesCostIngestStaged);
+    expect(job.data.bodyKey).toBe("telemetry:body:test-key");
     expect(job.options["priority"]).toBeUndefined();
   });
 

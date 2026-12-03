@@ -311,6 +311,16 @@ describe("KubernetesCostIngestService.processFromQueue", () => {
     expect(submitMock).not.toHaveBeenCalled();
   });
 
+  test("drops a job with no report at all, rather than failing on it", async () => {
+    await KubernetesCostIngestService.processFromQueue({
+      projectId: PROJECT_ID.toString(),
+      ingestionTimestamp: new Date(),
+    });
+
+    expect(findOrCreateMock).not.toHaveBeenCalled();
+    expect(submitMock).not.toHaveBeenCalled();
+  });
+
   test("drops a payload whose allocations is not an array", async () => {
     await KubernetesCostIngestService.processFromQueue(
       makeJobData({

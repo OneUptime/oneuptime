@@ -193,20 +193,27 @@ export const getTelemetryIngestSheddingSignalWords: (
  * with (TelemetryQueueService's job ids and TelemetryType values; the App's
  * TelemetryIngestShedding parity test holds the two together). Covers all
  * bulk signals including SessionReplay, ProductAnalyticsEvents, and
- * KubernetesCostIngest (#11744).
+ * KubernetesCostIngest (#11744). A staged batch's job (#12279) is named for
+ * the type it was handed in as ("fluentlogs-..."), so a release that knows
+ * no staged type counts it all the same; the staged types are here for the
+ * parity test, and for any id that ever carries one.
  */
 const SIGNAL_BY_JOB_TYPE: Dictionary<TelemetryIngestSheddingSignal> = {
   logs: ProductType.Logs,
   syslog: ProductType.Logs,
   fluentlogs: ProductType.Logs,
+  "syslog-staged": ProductType.Logs,
+  "fluentlogs-staged": ProductType.Logs,
   traces: ProductType.Traces,
   metrics: ProductType.Metrics,
   profiles: ProductType.Profiles,
   "security-events": ProductType.SecurityEvents,
+  "security-events-staged": ProductType.SecurityEvents,
   "session-replay": ProductType.SessionReplay,
   "product-analytics-events": "product-analytics-events",
   "kubernetes-cost": "kubernetes-cost",
   "kubernetes-cost-ingest": "kubernetes-cost",
+  "kubernetes-cost-ingest-staged": "kubernetes-cost",
 };
 
 export function getTelemetryIngestSheddingSignalForJobType(

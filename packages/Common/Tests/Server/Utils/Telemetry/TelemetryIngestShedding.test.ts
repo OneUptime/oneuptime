@@ -213,6 +213,11 @@ describe("reading a queued job's project and signal from its id", () => {
     ["product-analytics-events", "product-analytics-events"],
     ["kubernetes-cost", "kubernetes-cost"],
     ["kubernetes-cost-ingest", "kubernetes-cost"],
+    // A batch staged out of its job (#12279).
+    ["syslog-staged", ProductType.Logs],
+    ["fluentlogs-staged", ProductType.Logs],
+    ["security-events-staged", ProductType.SecurityEvents],
+    ["kubernetes-cost-ingest-staged", "kubernetes-cost"],
   ])(
     "a %s job is %s",
     (type: string, signal: TelemetryIngestSheddingSignal) => {

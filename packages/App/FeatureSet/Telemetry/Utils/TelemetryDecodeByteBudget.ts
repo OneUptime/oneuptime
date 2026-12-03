@@ -12,7 +12,9 @@ import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
  * buffers and decoded object trees simultaneously and OOM-kill the worker pod.
  *
  * This FIFO byte-weighted semaphore caps concurrent in-flight decoded bytes
- * across Logs, Traces, Metrics and Profiles jobs:
+ * across Logs, Traces, Metrics and Profiles jobs, and the syslog, Fluent,
+ * security events and Kubernetes cost jobs whose bodies are staged as
+ * theirs are (#12279):
  * - Before decoding, each job reserves its estimated footprint (exact
  *   ingestBytes / budget estimate when available, or a conservative upper
  *   bound for unknown-size compressed bodies).
@@ -260,9 +262,23 @@ export class TelemetryDecodeByteBudget {
 export function estimateInitialDecodeBytes(
   jobData: Pick<
     TelemetryIngestJobData,
-    "ingestBytes" | "ingestionBudgetCharge" | "bodyEncoding"
+    "ingestBytes" | "ingestionBudgetCharge" | "bodyEncoding" | "stagedBodyBytes"
   >,
 ): number {
+  /*
+   * A staged syslog, Fluent, security events or Kubernetes cost body
+   * (#12279): its size once inflated, known exactly when it was staged. It
+   * may pass the OTLP ceiling - JSON past it is stored as it is - so it is
+   * held to what it is.
+   */
+  if (
+    typeof jobData.stagedBodyBytes === "number" &&
+    Number.isFinite(jobData.stagedBodyBytes) &&
+    jobData.stagedBodyBytes > 0
+  ) {
+    return Math.floor(jobData.stagedBodyBytes);
+  }
+
   if (
     typeof jobData.ingestBytes === "number" &&
     Number.isFinite(jobData.ingestBytes) &&

@@ -195,8 +195,9 @@ export default class KubernetesCostIngestService {
     jobData: KubernetesCostIngestJobData,
   ): Promise<void> {
     const projectId: ObjectID = new ObjectID(jobData.projectId);
-    const payload: KubernetesCostIngestPayload =
-      jobData.costPayload as unknown as KubernetesCostIngestPayload;
+    // No report at all is dropped as malformed, as one missing its fields is.
+    const payload: KubernetesCostIngestPayload = (jobData.costPayload ??
+      {}) as unknown as KubernetesCostIngestPayload;
 
     const clusterName: string = (payload.clusterName || "").trim();
 
