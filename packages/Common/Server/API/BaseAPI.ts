@@ -61,6 +61,23 @@ interface ReadReplicaOption {
   useReadReplica?: boolean | undefined;
 }
 
+/*
+ * A list or a count read on a route of its own, which narrows what the
+ * caller asked for once the caller is known (IncidentAPI's
+ * /incident/active routes keep the incidents that are not resolved). The
+ * read is the caller's own all the same: it goes through the service, and
+ * every permission is checked on the narrowed query. A narrowing only ever
+ * adds to the query; it never takes a condition of the caller's away.
+ */
+export interface ListReadOptions {
+  narrowQuery?:
+    | ((data: {
+        query: Query<BaseModel>;
+        props: DatabaseCommonInteractionProps;
+      }) => Promise<Query<BaseModel>>)
+    | undefined;
+}
+
 export default class BaseAPI<
   TBaseModel extends BaseModel,
   TBaseService extends DatabaseService<BaseModel>,
@@ -308,6 +325,7 @@ export default class BaseAPI<
   public async getList(
     req: ExpressRequest,
     res: ExpressResponse,
+    options?: ListReadOptions | undefined,
   ): Promise<void> {
     await this.onBeforeList(req, res);
 
@@ -394,6 +412,14 @@ export default class BaseAPI<
 
     const databaseProps: DatabaseCommonInteractionProps =
       await CommonAPI.getDatabaseCommonInteractionProps(req);
+
+    // Narrowed by the route that reads it, before the list and its count.
+    if (options?.narrowQuery) {
+      query = await options.narrowQuery({
+        query: query || {},
+        props: databaseProps,
+      });
+    }
 
     // Without the columns the caller may not read, when it asks (#12183).
     if (select && BaseAPI.readsOnlyReadableColumns(req)) {
@@ -655,7 +681,11 @@ export default class BaseAPI<
   }
 
   @CaptureSpan()
-  public async count(req: ExpressRequest, res: ExpressResponse): Promise<void> {
+  public async count(
+    req: ExpressRequest,
+    res: ExpressResponse,
+    options?: ListReadOptions | undefined,
+  ): Promise<void> {
     let query: Query<BaseModel> = {};
 
     await this.onBeforeCount(req, res);
@@ -666,6 +696,14 @@ export default class BaseAPI<
 
     const databaseProps: DatabaseCommonInteractionProps =
       await CommonAPI.getDatabaseCommonInteractionProps(req);
+
+    // Narrowed by the route that counts it, as getList's list is.
+    if (options?.narrowQuery) {
+      query = await options.narrowQuery({
+        query: query || {},
+        props: databaseProps,
+      });
+    }
 
     // From the read replica where it may be (see getList).
     const fromReplica: ReadReplicaOption = ReadReplicaRouting.hasReadReplica()

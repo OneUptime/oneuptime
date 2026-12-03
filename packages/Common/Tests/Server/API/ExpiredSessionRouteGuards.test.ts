@@ -327,6 +327,18 @@ const GUARDED_ROUTES: Array<GuardedRoute> = [
     registeredBy: "IncidentAPI",
   },
 
+  // Active Incidents across projects: the list and its views' counts (#12604).
+  {
+    method: "POST",
+    uri: "/incident/active/get-list",
+    registeredBy: "IncidentAPI",
+  },
+  {
+    method: "POST",
+    uri: "/incident/active/count",
+    registeredBy: "IncidentAPI",
+  },
+
   // "Owner rules will add": the review step of the four create forms.
   {
     method: "POST",

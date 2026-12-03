@@ -253,6 +253,10 @@ const PRODUCT_ROUTE_FILES: Record<string, ProductRouteFile> = {
     leftAlone: {
       "`${new this.entityType() .getCrudApiPath() ?.toString()}/subscriber-audience`":
         READ,
+      "`${new this.entityType().getCrudApiPath()?.toString()}/active/get-list`":
+        READ,
+      "`${new this.entityType().getCrudApiPath()?.toString()}/active/count`":
+        READ,
     },
   },
   "packages/Common/Server/API/IncidentEpisodeAPI.ts": {
