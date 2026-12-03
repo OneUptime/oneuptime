@@ -1284,6 +1284,7 @@ import { AddProjectCallMessageTemplate1809188640000 } from "./1809188640000-AddP
 import { CompressInvestigationRecordings1809188650000 } from "./1809188650000-CompressInvestigationRecordings";
 import { AddLlmProviderFastModelName1809188660000 } from "./1809188660000-AddLlmProviderFastModelName";
 import { AddFixPullRequestNextSyncAt1809188670000 } from "./1809188670000-AddFixPullRequestNextSyncAt";
+import { AddGitHubRunsAwaitingReportIndex1809188680000 } from "./1809188680000-AddGitHubRunsAwaitingReportIndex";
 
 export default [
   InitialMigration,
@@ -2572,4 +2573,5 @@ export default [
   CompressInvestigationRecordings1809188650000,
   AddLlmProviderFastModelName1809188660000,
   AddFixPullRequestNextSyncAt1809188670000,
+  AddGitHubRunsAwaitingReportIndex1809188680000,
 ];

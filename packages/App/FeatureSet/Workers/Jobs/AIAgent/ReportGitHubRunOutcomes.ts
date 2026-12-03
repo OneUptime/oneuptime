@@ -1,16 +1,9 @@
 import RunCron from "../../Utils/Cron";
 import { EVERY_MINUTE } from "Common/Utils/CronTime";
 import AIRun from "Common/Models/DatabaseModels/AIRun";
-import AIRunService from "Common/Server/Services/AIRunService";
-import AIRunType from "Common/Types/AI/AIRunType";
-import { AIRunStatusHelper } from "Common/Types/AI/AIRunStatus";
-import CodeFixTaskType, {
-  CodeFixTaskTypeHelper,
-} from "Common/Types/AI/CodeFixTaskType";
 import { GitHubTaskContext } from "Common/Types/AI/CodeFixTaskContext";
 import GitHubRunReply from "Common/Server/Utils/CodeRepository/GitHub/GitHubRunReply";
 import GitHubInstallationBinding from "Common/Server/Utils/CodeRepository/GitHub/GitHubInstallationBinding";
-import QueryHelper from "Common/Server/Types/Database/QueryHelper";
 import OneUptimeDate from "Common/Types/Date";
 import logger from "Common/Server/Utils/Logger";
 
@@ -33,6 +26,11 @@ import logger from "Common/Server/Utils/Logger";
  * The cost is up to a minute of latency on the final comment, against runs
  * that take minutes to tens of minutes. That is not a trade worth complicating
  * five call sites for.
+ *
+ * A tick reads only the runs still owed an answer, the longest waiting first,
+ * through a partial index of exactly those runs (#12369,
+ * GitHubRunReply.findRunsAwaitingReport): once every run is answered, it reads
+ * nothing, however many runs the day had.
  */
 
 // Batch size per tick. Far above any realistic backlog; a bound, not a target.
@@ -54,32 +52,15 @@ RunCron(
   async () => {
     const since: Date = OneUptimeDate.getSomeHoursAgo(REPORT_WINDOW_HOURS);
 
-    const finishedRuns: Array<AIRun> = await AIRunService.findBy({
-      query: {
-        runType: AIRunType.CodeFix,
-        codeFixTaskType: QueryHelper.any(
-          CodeFixTaskTypeHelper.getGitHubTaskTypes().map(
-            (taskType: CodeFixTaskType) => {
-              return taskType.toString();
-            },
-          ),
-        ),
-        status: QueryHelper.any(AIRunStatusHelper.terminalStatuses()),
-        completedAt: QueryHelper.greaterThan(since),
-      },
-      select: {
-        _id: true,
-        projectId: true,
-        status: true,
-        errorMessage: true,
-        taskContext: true,
-      },
-      limit: SWEEP_BATCH_SIZE,
-      skip: 0,
-      props: {
-        isRoot: true,
-      },
-    });
+    /*
+     * Only the runs still owed an answer, the longest waiting first
+     * (#12369): once every run is answered, a tick reads nothing.
+     */
+    const finishedRuns: Array<AIRun> =
+      await GitHubRunReply.findRunsAwaitingReport({
+        since: since,
+        limit: SWEEP_BATCH_SIZE,
+      });
 
     for (const run of finishedRuns) {
       if (!run.id || !run.projectId) {
@@ -91,11 +72,11 @@ RunCron(
 
       if (!github) {
         /*
-         * Either already reported — the common case, and nothing to do — or
-         * the context is unusable. The claim guard fails a run with an
-         * incomplete context, which leaves it terminal with that same
-         * incomplete context, so this is reachable; without a marker the sweep
-         * would re-select it and skip it every minute for a day.
+         * The context is unusable: the query leaves out the runs already
+         * reported. The claim guard fails a run with an incomplete context,
+         * which leaves it terminal with that same incomplete context, so
+         * this is reachable; without a marker the sweep would re-select it
+         * and skip it every minute for a day.
          */
         if (!GitHubRunReply.hasReportableContext(run)) {
           logger.warn(
