@@ -16,7 +16,7 @@ import RecordActorType from "../../../../../Types/Database/RecordActor";
 import { DataStorePrincipalType } from "../../../../../Types/DataSecurity/DataStoreAccess";
 import OneUptimeDate from "../../../../../Types/Date";
 import Dictionary from "../../../../../Types/Dictionary";
-import { JSONObject } from "../../../../../Types/JSON";
+import { JSONObject, JSONValue } from "../../../../../Types/JSON";
 import ObjectID from "../../../../../Types/ObjectID";
 import {
   DeclaredCode,
@@ -95,7 +95,10 @@ import { DataStoreForOwnerEvidence } from "./DataStoreOwnerSelects";
  *   - the person who added it to OneUptime, when a person did (#10290).
  *
  * The project's people, teams and who of them can read data stores are
- * read once for a run (readDirectory). Each source that cannot be read is
+ * read once for a run (readDirectory), and so is who changed each store
+ * the run reads: one read of the change log for every
+ * MAX_STORES_PER_CHANGES_READ stores (readChangesOfStores, #12269), not
+ * one for each store. Each source that cannot be read is
  * left out - a repository's host down, the change log unreachable - and
  * the rest still count: evidence that could not be read is no evidence.
  * Read as OneUptime (root), with the project scoped explicitly: the work
@@ -110,6 +113,40 @@ const MAX_CHANGE_ACTORS_READ: number = 10;
 
 // How long the change log read may take before it stops.
 const CHANGE_LOG_READ_TIMEOUT_IN_SECONDS: number = 30;
+
+// The most stores one read of the change log asks about (#12269).
+export const MAX_STORES_PER_CHANGES_READ: number = 500;
+
+/*
+ * The most rows one read of many stores' changes returns, for each store
+ * it asks about: a row for each actor under each pair of ids a change names
+ * the store by. Far more than a store's actors in 90 days; a read that
+ * reaches it keeps the actors with the most changes.
+ */
+export const MAX_CHANGE_ROWS_PER_STORE: number = 100;
+
+/*
+ * A run's memory of who changed each store, read for many stores at once
+ * (readChangesOfStores, #12269): by the store's id.
+ */
+export type StoreChangesCache = Map<
+  string,
+  Promise<Array<DataStoreOwnerChangeFact>>
+>;
+
+// The columns of a store the change log read needs.
+export type DataStoreForChangesRead = Pick<
+  DataStoreForOwnerEvidence,
+  "_id" | "id" | "cloudResourceId" | "providerResourceId"
+>;
+
+// One actor's changes of a store, as the change log read answers.
+interface ActorChanges {
+  actor: string;
+  operation: JSONValue;
+  changes: number;
+  lastChangedAtInMs: number;
+}
 
 /*
  * A run's memory of the code owners files it read: each repository's
@@ -126,6 +163,72 @@ function idOf(value: { id?: ObjectID | null; _id?: unknown } | null): string {
   }
 
   return (value.id?.toString() || String(value._id || "")).toLowerCase();
+}
+
+/*
+ * The ids a store's changes name it by at the provider: its id there, and
+ * that id's last segment (a bucket's name in its ARN).
+ */
+function providerIdsOf(providerResourceId: string): Array<string> {
+  if (!providerResourceId) {
+    return [];
+  }
+
+  const ids: Array<string> = [providerResourceId];
+  const lastSegment: string =
+    providerResourceId.split(/[/:]/).pop()?.trim() || "";
+
+  if (lastSegment && lastSegment !== providerResourceId) {
+    ids.push(lastSegment);
+  }
+
+  return ids;
+}
+
+// What the change log names a store by: its Cloud Resource, and its ids at the provider.
+function changeIdsOf(store: DataStoreForChangesRead): {
+  cloudResourceId: string;
+  providerIds: Array<string>;
+} {
+  return {
+    cloudResourceId: store.cloudResourceId?.toString() || "",
+    providerIds: providerIdsOf((store.providerResourceId || "").trim()),
+  };
+}
+
+// The change facts of the rows the change log read answered for one store.
+function changeFactsOf(
+  rows: ReadonlyArray<JSONObject>,
+): Array<DataStoreOwnerChangeFact> {
+  return rows
+    .map((row: JSONObject): DataStoreOwnerChangeFact | null => {
+      const actor: string =
+        typeof row["actor"] === "string" ? row["actor"] : "";
+      const lastAt: number = Number(row["lastChangedAtInMs"]);
+
+      if (!actor.trim()) {
+        return null;
+      }
+
+      return {
+        actor: actor.slice(0, 300),
+        operation:
+          typeof row["operation"] === "string"
+            ? row["operation"].slice(0, 200)
+            : "",
+        changeCount: Math.max(0, Math.floor(Number(row["changes"]) || 0)),
+        lastChangedAt: Number.isFinite(lastAt)
+          ? new Date(lastAt).toISOString()
+          : "",
+      };
+    })
+    .filter(
+      (
+        change: DataStoreOwnerChangeFact | null,
+      ): change is DataStoreOwnerChangeFact => {
+        return change !== null;
+      },
+    );
 }
 
 function labelIdsOf(labels: Array<Label> | undefined): Array<string> {
@@ -260,6 +363,7 @@ export default class DataStoreOwnerEvidenceReader {
     store: DataStoreForOwnerEvidence;
     directory: DataStoreOwnerDirectory;
     codeOwnersCache?: CodeOwnersFileCache | undefined;
+    changesCache?: StoreChangesCache | undefined;
   }): Promise<DataStoreOwnerEvidenceSet> {
     const facts: DataStoreOwnerFacts =
       await DataStoreOwnerEvidenceReader.readFacts(data);
@@ -271,13 +375,20 @@ export default class DataStoreOwnerEvidenceReader {
     });
   }
 
-  // Everything that points to the store's owners, each source read apart.
+  /*
+   * Everything that points to the store's owners, each source read apart.
+   * Who changed it comes from the run's read of many stores when it made
+   * one for this store (changesCache), else from a read of its own.
+   */
   public static async readFacts(data: {
     projectId: ObjectID;
     store: DataStoreForOwnerEvidence;
     codeOwnersCache?: CodeOwnersFileCache | undefined;
+    changesCache?: StoreChangesCache | undefined;
   }): Promise<DataStoreOwnerFacts> {
     const tags: Record<string, string> = readCloudTags(data.store.cloudTags);
+    const readAhead: Promise<Array<DataStoreOwnerChangeFact>> | undefined =
+      data.changesCache?.get(idOf(data.store));
     const [services, codeOwners, changes]: [
       { services: Array<DataStoreOwnerServiceFact>; servicesUsingIt: number },
       Array<DataStoreOwnerCodeFact>,
@@ -302,10 +413,13 @@ export default class DataStoreOwnerEvidenceReader {
         );
         return [];
       }),
-      DataStoreOwnerEvidenceReader.readChanges({
-        projectId: data.projectId,
-        store: data.store,
-      }).catch((error: unknown) => {
+      (
+        readAhead ||
+        DataStoreOwnerEvidenceReader.readChanges({
+          projectId: data.projectId,
+          store: data.store,
+        })
+      ).catch((error: unknown) => {
         logger.error(
           `DataSecurity owners: could not read who changed store ${idOf(data.store)}: ${error}`,
         );
@@ -618,7 +732,7 @@ export default class DataStoreOwnerEvidenceReader {
    */
   public static async readChanges(data: {
     projectId: ObjectID;
-    store: DataStoreForOwnerEvidence;
+    store: DataStoreForChangesRead;
   }): Promise<Array<DataStoreOwnerChangeFact>> {
     const cloudResourceId: string =
       data.store.cloudResourceId?.toString() || "";
@@ -644,35 +758,211 @@ export default class DataStoreOwnerEvidenceReader {
     );
     const response: ResponseJSON<JSONObject> = await result.json<JSONObject>();
 
-    return ((response.data || []) as Array<JSONObject>)
-      .map((row: JSONObject): DataStoreOwnerChangeFact | null => {
-        const actor: string =
-          typeof row["actor"] === "string" ? row["actor"] : "";
-        const lastAt: number = Number(row["lastChangedAtInMs"]);
+    return changeFactsOf((response.data || []) as Array<JSONObject>);
+  }
 
-        if (!actor.trim()) {
-          return null;
+  /*
+   * Who changed each of many stores (#12269), as readChanges reads one
+   * store: by store id, for every store given that has one. One read of
+   * the change log for every MAX_STORES_PER_CHANGES_READ stores, where a
+   * run read it once for each store - up to 2,000 reads of the project's
+   * last 90 days of changes. A read that fails leaves its stores with no
+   * changes, as a store's own read that fails does, and the others are
+   * still read. Never throws.
+   */
+  @CaptureSpan()
+  public static async readChangesOfStores(data: {
+    projectId: ObjectID;
+    stores: ReadonlyArray<DataStoreForChangesRead>;
+  }): Promise<Map<string, Array<DataStoreOwnerChangeFact>>> {
+    const changes: Map<string, Array<DataStoreOwnerChangeFact>> = new Map();
+    const stores: Array<DataStoreForChangesRead> = data.stores.filter(
+      (store: DataStoreForChangesRead): boolean => {
+        return idOf(store).length > 0;
+      },
+    );
+    // A length of time, the same in every zone (#8473).
+    const since: Date = OneUptimeDate.addRemoveDurationInDays(
+      OneUptimeDate.getCurrentDate(),
+      -OWNER_CHANGE_LOOKBACK_IN_DAYS,
+    );
+
+    for (const store of stores) {
+      changes.set(idOf(store), []);
+    }
+
+    for (
+      let start: number = 0;
+      start < stores.length;
+      start += MAX_STORES_PER_CHANGES_READ
+    ) {
+      const batch: Array<DataStoreForChangesRead> = stores.slice(
+        start,
+        start + MAX_STORES_PER_CHANGES_READ,
+      );
+      const statement: Statement | null =
+        DataStoreOwnerEvidenceReader.buildChangesOfStoresStatement({
+          projectId: data.projectId,
+          stores: batch,
+          since,
+        });
+
+      if (!statement) {
+        continue;
+      }
+
+      try {
+        const result: Results =
+          await ChangeEventService.executeQuery(statement);
+        const response: ResponseJSON<JSONObject> =
+          await result.json<JSONObject>();
+        const rows: Array<JSONObject> = (response.data ||
+          []) as Array<JSONObject>;
+
+        if (rows.length >= batch.length * MAX_CHANGE_ROWS_PER_STORE) {
+          logger.warn(
+            `DataSecurity owners: who changed ${batch.length} stores of project ${data.projectId.toString()} filled the read; the actors with the fewest changes may be left out`,
+          );
         }
 
-        return {
-          actor: actor.slice(0, 300),
-          operation:
-            typeof row["operation"] === "string"
-              ? row["operation"].slice(0, 200)
-              : "",
-          changeCount: Math.max(0, Math.floor(Number(row["changes"]) || 0)),
-          lastChangedAt: Number.isFinite(lastAt)
-            ? new Date(lastAt).toISOString()
+        for (const [
+          storeId,
+          facts,
+        ] of DataStoreOwnerEvidenceReader.matchChangeRows({
+          stores: batch,
+          rows,
+        })) {
+          changes.set(storeId, facts);
+        }
+      } catch (error) {
+        logger.error(
+          `DataSecurity owners: could not read who changed ${batch.length} stores of project ${data.projectId.toString()}: ${error}`,
+        );
+      }
+    }
+
+    return changes;
+  }
+
+  /*
+   * Each store's changes from the rows a read of many stores answered - a
+   * row for each actor under each pair of ids a change names - as the
+   * store's own read answers: the rows of its Cloud Resource, or of its id
+   * at the provider, whole or by its last segment. A row that names it both
+   * ways is counted once. By actor: the changes summed, the last operation
+   * and when; the most changes first, then the latest, at most
+   * MAX_CHANGE_ACTORS_READ.
+   */
+  public static matchChangeRows(data: {
+    stores: ReadonlyArray<DataStoreForChangesRead>;
+    rows: ReadonlyArray<JSONObject>;
+  }): Map<string, Array<DataStoreOwnerChangeFact>> {
+    const byCloudResource: Map<string, Array<number>> = new Map();
+    const byProviderId: Map<string, Array<number>> = new Map();
+    const index: (
+      map: Map<string, Array<number>>,
+      key: string,
+      at: number,
+    ) => void = (
+      map: Map<string, Array<number>>,
+      key: string,
+      at: number,
+    ): void => {
+      map.set(key, [...(map.get(key) || []), at]);
+    };
+
+    data.stores.forEach((store: DataStoreForChangesRead, at: number): void => {
+      const ids: { cloudResourceId: string; providerIds: Array<string> } =
+        changeIdsOf(store);
+
+      if (ids.cloudResourceId) {
+        index(byCloudResource, ids.cloudResourceId, at);
+      }
+
+      for (const id of new Set(ids.providerIds)) {
+        index(byProviderId, id, at);
+      }
+    });
+
+    const actorsOf: Array<Map<string, ActorChanges>> = data.stores.map(
+      (): Map<string, ActorChanges> => {
+        return new Map();
+      },
+    );
+
+    for (const row of data.rows) {
+      const actor: string =
+        typeof row["actor"] === "string" ? row["actor"] : "";
+      const changes: number = Number(row["changes"]) || 0;
+      const lastChangedAtInMs: number = Number(row["lastChangedAtInMs"]);
+      const named: Set<number> = new Set([
+        ...(byCloudResource.get(
+          typeof row["cloudResourceId"] === "string"
+            ? row["cloudResourceId"]
             : "",
-        };
-      })
-      .filter(
-        (
-          change: DataStoreOwnerChangeFact | null,
-        ): change is DataStoreOwnerChangeFact => {
-          return change !== null;
-        },
+        ) || []),
+        ...(byProviderId.get(
+          typeof row["providerResourceId"] === "string"
+            ? row["providerResourceId"]
+            : "",
+        ) || []),
+      ]);
+
+      for (const at of named) {
+        const actors: Map<string, ActorChanges> = actorsOf[at]!;
+        const before: ActorChanges | undefined = actors.get(actor);
+
+        if (!before) {
+          actors.set(actor, {
+            actor,
+            operation: row["operation"],
+            changes,
+            lastChangedAtInMs,
+          });
+          continue;
+        }
+
+        before.changes += changes;
+
+        if (
+          Number.isFinite(lastChangedAtInMs) &&
+          (!Number.isFinite(before.lastChangedAtInMs) ||
+            lastChangedAtInMs > before.lastChangedAtInMs)
+        ) {
+          before.lastChangedAtInMs = lastChangedAtInMs;
+          before.operation = row["operation"];
+        }
+      }
+    }
+
+    const matched: Map<string, Array<DataStoreOwnerChangeFact>> = new Map();
+
+    data.stores.forEach((store: DataStoreForChangesRead, at: number): void => {
+      const ranked: Array<ActorChanges> = Array.from(actorsOf[at]!.values())
+        .sort((a: ActorChanges, b: ActorChanges): number => {
+          return (
+            b.changes - a.changes ||
+            (b.lastChangedAtInMs || 0) - (a.lastChangedAtInMs || 0)
+          );
+        })
+        .slice(0, MAX_CHANGE_ACTORS_READ);
+
+      matched.set(
+        idOf(store),
+        changeFactsOf(
+          ranked.map((actor: ActorChanges): JSONObject => {
+            return {
+              actor: actor.actor,
+              operation: actor.operation,
+              changes: actor.changes,
+              lastChangedAtInMs: actor.lastChangedAtInMs,
+            };
+          }),
+        ),
       );
+    });
+
+    return matched;
   }
 
   // The change log read: every value a parameter, the attribute keys too.
@@ -687,13 +977,7 @@ export default class DataStoreOwnerEvidenceReader {
     ): { type: TableColumnType; value: string } => {
       return { type: TableColumnType.Text, value };
     };
-    const ids: Array<string> = [data.providerResourceId];
-    const lastSegment: string =
-      data.providerResourceId.split(/[/:]/).pop()?.trim() || "";
-
-    if (lastSegment && lastSegment !== data.providerResourceId) {
-      ids.push(lastSegment);
-    }
+    const ids: Array<string> = providerIdsOf(data.providerResourceId);
 
     const statement: Statement = SQL`SELECT attributes[${text(
       ChangeEventAttribute.CloudActor,
@@ -740,6 +1024,105 @@ export default class DataStoreOwnerEvidenceReader {
       SQL`) AND retentionDate >= now() GROUP BY actor ORDER BY changes DESC, lastChangedAtInMs DESC LIMIT ${{
         type: TableColumnType.Number,
         value: MAX_CHANGE_ACTORS_READ,
+      }}`,
+    );
+    statement.append(
+      getQuerySettings({
+        maxExecutionTimeInSeconds: CHANGE_LOG_READ_TIMEOUT_IN_SECONDS,
+        timeoutOverflowMode: "throw",
+      }),
+    );
+
+    return statement;
+  }
+
+  /*
+   * The change log read of many stores (#12269): the store's own read
+   * (buildChangesStatement) asked of every store's ids at once, by the ids
+   * a change names as well as its actor, so each store's rows can be told
+   * apart (matchChangeRows). Every value a parameter, the attribute keys
+   * too. Null when no store has an id the change log could name.
+   */
+  public static buildChangesOfStoresStatement(data: {
+    projectId: ObjectID;
+    stores: ReadonlyArray<DataStoreForChangesRead>;
+    since: Date;
+  }): Statement | null {
+    const text: (value: string) => { type: TableColumnType; value: string } = (
+      value: string,
+    ): { type: TableColumnType; value: string } => {
+      return { type: TableColumnType.Text, value };
+    };
+    const cloudResourceIds: Set<string> = new Set();
+    const providerIds: Set<string> = new Set();
+
+    for (const store of data.stores) {
+      const ids: { cloudResourceId: string; providerIds: Array<string> } =
+        changeIdsOf(store);
+
+      if (ids.cloudResourceId) {
+        cloudResourceIds.add(ids.cloudResourceId);
+      }
+
+      for (const id of ids.providerIds) {
+        providerIds.add(id);
+      }
+    }
+
+    if (cloudResourceIds.size === 0 && providerIds.size === 0) {
+      return null;
+    }
+
+    const statement: Statement = SQL`SELECT attributes[${text(
+      ChangeEventAttribute.ResourceId,
+    )}] AS cloudResourceId, attributes[${text(
+      ChangeEventAttribute.CloudResourceId,
+    )}] AS providerResourceId, attributes[${text(
+      ChangeEventAttribute.CloudActor,
+    )}] AS actor, argMax(attributes[${text(
+      ChangeEventAttribute.CloudOperation,
+    )}], time) AS operation, count() AS changes, toUnixTimestamp64Milli(max(time)) AS lastChangedAtInMs FROM `;
+    statement.append(
+      `${getClickhouseDatabaseName()}.${AnalyticsTableName.ChangeEvent}`,
+    );
+    statement.append(
+      SQL` WHERE projectId = ${{
+        type: TableColumnType.ObjectID,
+        value: data.projectId,
+      }} AND time >= ${{
+        type: TableColumnType.DateTime64,
+        value: data.since,
+      }} AND attributes[${text(ChangeEventAttribute.Source)}] = ${text(
+        ChangeEventSource.Cloud,
+      )} AND attributes[${text(ChangeEventAttribute.CloudActor)}] != '' AND (`,
+    );
+
+    if (cloudResourceIds.size > 0) {
+      statement.append(
+        SQL`attributes[${text(ChangeEventAttribute.ResourceId)}] IN ${{
+          type: TableColumnType.ArrayText,
+          value: Array.from(cloudResourceIds),
+        }}`,
+      );
+    }
+
+    if (providerIds.size > 0) {
+      if (cloudResourceIds.size > 0) {
+        statement.append(SQL` OR `);
+      }
+
+      statement.append(
+        SQL`attributes[${text(ChangeEventAttribute.CloudResourceId)}] IN ${{
+          type: TableColumnType.ArrayText,
+          value: Array.from(providerIds),
+        }}`,
+      );
+    }
+
+    statement.append(
+      SQL`) AND retentionDate >= now() GROUP BY cloudResourceId, providerResourceId, actor ORDER BY changes DESC, lastChangedAtInMs DESC LIMIT ${{
+        type: TableColumnType.Number,
+        value: data.stores.length * MAX_CHANGE_ROWS_PER_STORE,
       }}`,
     );
     statement.append(
