@@ -240,6 +240,7 @@ import AddMonitorStepIdToMetricTable from "./AddMonitorStepIdToMetricTable";
 import LeaveStaleMarkersOutOfMetricRollups from "./LeaveStaleMarkersOutOfMetricRollups";
 import ClearServiceOnProviderLlmCostBudgets from "./ClearServiceOnProviderLlmCostBudgets";
 import SwitchNextOnCallTo24HourShiftReminder from "./SwitchNextOnCallTo24HourShiftReminder";
+import UnpinDayPartitionsFromLongestRetention from "./UnpinDayPartitionsFromLongestRetention";
 
 // This is the order in which the migrations will be run. Add new migrations to the end of the array.
 
@@ -1884,6 +1885,17 @@ const DataMigrations: Array<DataMigrationBase> = [
    * idempotent; before the two slots kept last.
    */
   new SwitchNextOnCallTo24HourShiftReminder(),
+  /*
+   * Lets the day partitions of spans, exceptions, profiles and their
+   * samples, security events, change events, session replay headers and
+   * Kubernetes cost allocations expire a retention at a time, instead of
+   * all together with their longest-lived row (#12219): MODIFY TTL to the
+   * models' rounded TTL, without materializing it, then ttl_only_drop_parts
+   * = 0. Metadata-only (no part rewritten when it runs) and idempotent;
+   * ClickHouse only, cluster-aware; after RoundTtlToDayOnMixedRetentionTables,
+   * whose options it reuses; before the two slots kept last.
+   */
+  new UnpinDayPartitionsFromLongestRetention(),
   /*
    * Names the account whose sign-in read each incident call transcript an
    * earlier release read from Zoom, Google Meet or Microsoft Teams
