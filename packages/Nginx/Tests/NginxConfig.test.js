@@ -2373,6 +2373,61 @@ test("everything the status page app serves still reaches it", () => {
   }
 });
 
+/*
+ * The status page micro-cache's locations, one in each server block, as the
+ * template writes them between its BEGIN/END status-page-proxy-cache marks.
+ */
+function statusPageMicroCacheLocations() {
+  return serverBlocks.flatMap((block) => {
+    return getLocationBlocks(block.body).filter((location) => {
+      return getDirectives(location.body, "proxy_cache").includes(
+        "proxy_cache status_page_cache;",
+      );
+    });
+  });
+}
+
+/*
+ * A kept answer is served stale on the app's errors, and within the app's
+ * own stale-while-revalidate - never while "updating": an answer the app no
+ * longer lets anyone keep (a page made private) never replaces the stale
+ * copy, so every visitor was served the page's public answer for as long as
+ * it kept being read (#12391; StatusPageMicroCache.test.js asks a real nginx).
+ */
+test("the status page micro-cache serves a stale answer on errors only, never while updating, in every server block", () => {
+  const locations = statusPageMicroCacheLocations();
+
+  // The two status page servers (7849, 7850) and the primary.
+  assert.equal(locations.length, 3);
+
+  for (const location of locations) {
+    assert.deepEqual(getDirectives(location.body, "proxy_cache_use_stale"), [
+      "proxy_cache_use_stale error timeout http_500 http_502 http_503 http_504;",
+    ]);
+    // Only what the app's Cache-Control lets a cache keep.
+    assert.deepEqual(getDirectives(location.body, "proxy_ignore_headers"), []);
+    assert.deepEqual(getDirectives(location.body, "proxy_cache_methods"), [
+      "proxy_cache_methods GET HEAD;",
+    ]);
+    assert.deepEqual(getDirectives(location.body, "proxy_cache_key"), [
+      'proxy_cache_key "$scheme$host$request_uri";',
+    ]);
+    assert.deepEqual(getDirectives(location.body, "proxy_no_cache"), [
+      "proxy_no_cache $http_authorization;",
+    ]);
+  }
+
+  // The same in each server block, so one tried in a real nginx is all three.
+  assert.equal(
+    new Set(
+      locations.map((location) => {
+        return `${location.spec}\n${location.body}`;
+      }),
+    ).size,
+    1,
+  );
+});
+
 test("everything the app serves under /workflow and /runbook still reaches it", () => {
   const locations = getLocationBlocks(primaryServerBlock.body);
 

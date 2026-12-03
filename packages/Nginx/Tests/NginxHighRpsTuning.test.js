@@ -317,10 +317,15 @@ test(
     );
     assert.ok(edgeProtectedRendered.includes("proxy_cache status_page_cache;"));
     assert.ok(edgeProtectedRendered.includes("proxy_cache_lock on;"));
+    // Stale on errors, never while updating (#12391, StatusPageMicroCache.test.js).
     assert.ok(
       edgeProtectedRendered.includes(
-        "proxy_cache_use_stale updating error timeout",
+        "proxy_cache_use_stale error timeout http_500 http_502 http_503 http_504;",
       ),
+    );
+    assert.doesNotMatch(
+      edgeProtectedRendered,
+      /^\s*proxy_cache_use_stale\b[^;]*\bupdating\b/m,
     );
     assert.ok(
       edgeProtectedRendered.includes(

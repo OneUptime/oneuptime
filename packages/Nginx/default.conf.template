@@ -48,6 +48,14 @@ upstream backend_ingest_grpc {
 ## (NGINX_STATUS_PAGE_PROXY_CACHE=true). Stripped by envsubst-on-templates.sh
 ## unless enabled. Honors upstream Cache-Control so private or restricted
 ## status pages (which send no-store) are never cached.
+##
+## A kept answer is served stale only as long as the app's own
+## stale-while-revalidate says, never while "updating": proxy_cache_use_stale
+## has no `updating` in its locations below (#12391). With it, an answer the
+## app no longer lets anyone keep - a page made private, a list switched off -
+## never replaced the stale copy, and with proxy_cache_background_update every
+## request after it was served that copy, for as long as the page kept being
+## read: a page made private kept showing its public answer to everyone.
 # BEGIN status-page-proxy-cache
 proxy_cache_path /var/cache/nginx/status-page levels=1:2 keys_zone=status_page_cache:20m max_size=256m inactive=5m use_temp_path=off;
 # END status-page-proxy-cache
@@ -494,7 +502,7 @@ ${NGINX_IPV6_LISTEN_DEFAULT_DIRECTIVE}
         proxy_cache_methods GET HEAD;
         proxy_cache_lock on;
         proxy_cache_lock_timeout 5s;
-        proxy_cache_use_stale updating error timeout http_500 http_502 http_503 http_504;
+        proxy_cache_use_stale error timeout http_500 http_502 http_503 http_504;
         proxy_cache_background_update on;
         proxy_cache_valid 200 10s;
         proxy_cache_key "$scheme$host$request_uri";
@@ -977,7 +985,7 @@ ${NGINX_IPV6_LISTEN_SSL_DEFAULT_DIRECTIVE}
         proxy_cache_methods GET HEAD;
         proxy_cache_lock on;
         proxy_cache_lock_timeout 5s;
-        proxy_cache_use_stale updating error timeout http_500 http_502 http_503 http_504;
+        proxy_cache_use_stale error timeout http_500 http_502 http_503 http_504;
         proxy_cache_background_update on;
         proxy_cache_valid 200 10s;
         proxy_cache_key "$scheme$host$request_uri";
@@ -1353,7 +1361,7 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         proxy_cache_methods GET HEAD;
         proxy_cache_lock on;
         proxy_cache_lock_timeout 5s;
-        proxy_cache_use_stale updating error timeout http_500 http_502 http_503 http_504;
+        proxy_cache_use_stale error timeout http_500 http_502 http_503 http_504;
         proxy_cache_background_update on;
         proxy_cache_valid 200 10s;
         proxy_cache_key "$scheme$host$request_uri";
