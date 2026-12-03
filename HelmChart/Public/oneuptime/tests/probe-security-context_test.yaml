@@ -45,11 +45,13 @@ tests:
           content:
             name: PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED
             value: "false"
-      - contains:
+      # Unset, the probe fits it to its memory limit (1.5 GiB at most):
+      # probe-synthetic-memory_test.yaml.
+      - notContains:
           path: spec.template.spec.containers[0].env
           content:
             name: PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES
-            value: "1610612736"
+          any: true
       - contains:
           path: spec.template.spec.containers[0].env
           content:

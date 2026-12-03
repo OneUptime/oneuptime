@@ -106,8 +106,16 @@ services:
       MQTT_INGEST_ENABLED: "false"
 
   probe-1:
-    mem_limit: 768m
+    # A synthetic check's browser usually takes 600 to 900 MiB beside the
+    # probe's own 231 to 286 MiB, which 768m could not hold even one of
+    # (#12132). In 1536m the probe runs them one at a time, each held to the
+    # 1152 MiB it leaves after keeping 384 MiB for itself. The two settings
+    # are emptied so the probe fits them to this limit, whatever config.env
+    # says: one from before #12132 has 4 checks at once of 1.5 GiB each.
+    mem_limit: 1536m
     environment:
+      PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY: ""
+      PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES: ""
       PROBE_SYSLOG_RECEIVER_ENABLED: "false"
       PROBE_NETFLOW_RECEIVER_ENABLED: "false"
 

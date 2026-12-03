@@ -4089,11 +4089,17 @@
                             "maximum": 2147363647
                         },
                         "syntheticMonitorMaxConcurrency": {
-                            "type": "integer",
+                            "type": [
+                                "integer",
+                                "null"
+                            ],
                             "minimum": 1
                         },
                         "syntheticMonitorMaxProcessTreeRssBytes": {
-                            "type": "integer",
+                            "type": [
+                                "integer",
+                                "null"
+                            ],
                             "minimum": 67108864
                         },
                         "syntheticMonitorMaxDiskBytes": {

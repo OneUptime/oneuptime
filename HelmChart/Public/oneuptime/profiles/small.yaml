@@ -79,13 +79,16 @@ globalRunner:
 
 probes:
   one:
+    # 2Gi: one synthetic check at a time of up to 1.5 GiB, which the probe
+    # fits to its memory limit; a check's browser usually takes 600 to 900
+    # MiB, which 1Gi could not hold beside the probe (#12132).
     resources:
       requests:
         cpu: 100m
         memory: 256Mi
       limits:
         cpu: 500m
-        memory: 1Gi
+        memory: 2Gi
 
 migrate:
   resources:

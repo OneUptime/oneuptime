@@ -2377,17 +2377,24 @@ probes:
     # instance stay public-only, so deploy a private probe for internal targets.
     allowPrivateNetworkMonitors: false
     syntheticMonitorScriptTimeoutInMs: 60000
-    # Maximum number of isolated browser worker processes started concurrently
-    # by this Probe. Additional executions wait in a bounded FIFO queue.
-    syntheticMonitorMaxConcurrency: 4
-    # Memory ceiling for each short-lived synthetic worker and all of its
-    # browser descendants together. A check is held to the memory its process
-    # tree actually holds, its proportional set size, which counts the pages
-    # the browser's processes share -- its code, and the buffers a renderer
-    # shares with the GPU process -- once rather than once per process. The
-    # probe can run up to syntheticMonitorMaxConcurrency checks at a time, so
-    # size the probe's memory for that many times this, plus the probe itself.
-    syntheticMonitorMaxProcessTreeRssBytes: 1610612736
+    # How many synthetic checks this probe runs at once, each in its own
+    # browser worker; more wait in a bounded FIFO queue. Unset, the probe
+    # fits it to its memory limit (resources.limits.memory, or the scale
+    # profile's): as many checks at once as fit after the 384 MiB it keeps
+    # for itself, each at syntheticMonitorMaxProcessTreeRssBytes, up to 4,
+    # and at least 1. Without a memory limit, 4. Set, it is kept, and the
+    # probe warns at startup when it does not fit the memory limit.
+    syntheticMonitorMaxConcurrency:
+    # Memory ceiling, in bytes, for each synthetic check: its worker and all
+    # of its browser's processes together. A check is held to the memory its
+    # process tree actually holds, its proportional set size, which counts
+    # the pages the browser's processes share -- its code, and the buffers a
+    # renderer shares with the GPU process -- once rather than once per
+    # process. A check usually takes 600 to 900 MiB. Unset, 1610612736 (1.5
+    # GiB), or less where the memory limit leaves less after the probe's 384
+    # MiB: the checks that run at once then share what it leaves. A probe
+    # needs 2Gi of memory to run one check at a time at 1.5 GiB.
+    syntheticMonitorMaxProcessTreeRssBytes:
     # Maximum writable disk space for each short-lived synthetic execution,
     # including browser profiles, caches, downloads, IndexedDB, and OPFS.
     syntheticMonitorMaxDiskBytes: 268435456
@@ -2513,8 +2520,8 @@ probes:
 #   ports:
 #     http: 3874
 #   syntheticMonitorScriptTimeoutInMs: 60000
-#   syntheticMonitorMaxConcurrency: 4
-#   syntheticMonitorMaxProcessTreeRssBytes: 1610612736
+#   syntheticMonitorMaxConcurrency:
+#   syntheticMonitorMaxProcessTreeRssBytes:
 #   syntheticMonitorMaxDiskBytes: 268435456
 #   syntheticMonitorTempStorageSizeLimit: 2Gi
 #   syntheticMonitorSharedMemorySizeLimit: 512Mi

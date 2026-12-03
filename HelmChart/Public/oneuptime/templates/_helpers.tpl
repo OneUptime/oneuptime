@@ -559,13 +559,16 @@ resources:
     limits:
       cpu: 500m
       memory: 512Mi
+  # A synthetic check's browser usually takes 600 to 900 MiB beside the
+  # probe's own process, so 1Gi could not hold one. The probe fits its
+  # checks to this limit (#12132): in 2Gi, one at a time of up to 1.5 GiB.
   probe:
     requests:
       cpu: 100m
       memory: 256Mi
     limits:
       cpu: 500m
-      memory: 1Gi
+      memory: 2Gi
   globalRunner:
     requests:
       cpu: 100m
@@ -683,13 +686,15 @@ resources:
     limits:
       cpu: 500m
       memory: 512Mi
+  # Two synthetic checks at a time of up to 1.5 GiB each, which the probe
+  # fits to this limit (#12132); 2Gi held one.
   probe:
     requests:
       cpu: 250m
       memory: 512Mi
     limits:
       cpu: "1"
-      memory: 2Gi
+      memory: 4Gi
   globalRunner:
     requests:
       cpu: 250m
