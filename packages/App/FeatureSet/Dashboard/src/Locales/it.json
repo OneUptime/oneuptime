@@ -71392,5 +71392,9 @@
   "Compressed Recording": "Registrazione compressa",
   "A smaller, cheaper model of this provider for OneUptime AI's short calls, such as classifying an investigation or titling a conversation. Leave empty to use the Model Name.": "Un modello più piccolo ed economico di questo provider per le chiamate brevi di OneUptime AI, come classificare un'indagine o dare un titolo a una conversazione. Lascia vuoto per usare il nome del modello.",
   "Fast Model Name": "Nome modello rapido",
-  "Same as the Model Name": "Uguale al nome del modello"
+  "Same as the Model Name": "Uguale al nome del modello",
+  "Every run of every workflow in this project, for as long as this server keeps run logs.": "Tutte le esecuzioni di tutti i flussi di lavoro di questo progetto, finché questo server conserva i log di esecuzione.",
+  "Every run of this workflow, for as long as this server keeps run logs.": "Tutte le esecuzioni di questo flusso di lavoro, finché questo server conserva i log di esecuzione.",
+  "Looks like no workflow ran in the time this server keeps run logs.": "Sembra che nessun flusso di lavoro sia stato eseguito nel periodo in cui questo server conserva i log di esecuzione.",
+  "Looks like this workflow did not run in the time this server keeps run logs.": "Sembra che questo flusso di lavoro non sia stato eseguito nel periodo in cui questo server conserva i log di esecuzione."
 }

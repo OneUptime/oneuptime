@@ -71392,5 +71392,9 @@
   "Compressed Recording": "التسجيل المضغوط",
   "A smaller, cheaper model of this provider for OneUptime AI's short calls, such as classifying an investigation or titling a conversation. Leave empty to use the Model Name.": "نموذج أصغر وأرخص من هذا المزوّد لاستدعاءات OneUptime AI القصيرة، مثل تصنيف تحقيق أو وضع عنوان لمحادثة. اتركه فارغًا لاستخدام اسم النموذج.",
   "Fast Model Name": "اسم النموذج السريع",
-  "Same as the Model Name": "مثل اسم النموذج"
+  "Same as the Model Name": "مثل اسم النموذج",
+  "Every run of every workflow in this project, for as long as this server keeps run logs.": "كل عملية تشغيل لكل سير عمل في هذا المشروع، طوال المدة التي يحتفظ فيها هذا الخادم بسجلات التشغيل.",
+  "Every run of this workflow, for as long as this server keeps run logs.": "كل عملية تشغيل لسير العمل هذا، طوال المدة التي يحتفظ فيها هذا الخادم بسجلات التشغيل.",
+  "Looks like no workflow ran in the time this server keeps run logs.": "يبدو أنه لم يُشغَّل أي سير عمل خلال المدة التي يحتفظ فيها هذا الخادم بسجلات التشغيل.",
+  "Looks like this workflow did not run in the time this server keeps run logs.": "يبدو أن سير العمل هذا لم يُشغَّل خلال المدة التي يحتفظ فيها هذا الخادم بسجلات التشغيل."
 }

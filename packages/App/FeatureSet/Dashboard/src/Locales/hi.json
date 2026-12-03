@@ -71392,5 +71392,9 @@
   "Compressed Recording": "संपीड़ित रिकॉर्डिंग",
   "A smaller, cheaper model of this provider for OneUptime AI's short calls, such as classifying an investigation or titling a conversation. Leave empty to use the Model Name.": "OneUptime AI की छोटी कॉल के लिए इस प्रदाता का एक छोटा, सस्ता मॉडल, जैसे किसी जाँच को वर्गीकृत करना या किसी बातचीत को शीर्षक देना। मॉडल नाम इस्तेमाल करने के लिए खाली छोड़ें।",
   "Fast Model Name": "तेज़ मॉडल नाम",
-  "Same as the Model Name": "मॉडल नाम जैसा ही"
+  "Same as the Model Name": "मॉडल नाम जैसा ही",
+  "Every run of every workflow in this project, for as long as this server keeps run logs.": "इस प्रोजेक्ट के हर वर्कफ़्लो का हर रन, जब तक यह सर्वर रन लॉग रखता है।",
+  "Every run of this workflow, for as long as this server keeps run logs.": "इस वर्कफ़्लो का हर रन, जब तक यह सर्वर रन लॉग रखता है।",
+  "Looks like no workflow ran in the time this server keeps run logs.": "ऐसा लगता है कि जितने समय तक यह सर्वर रन लॉग रखता है, उसमें कोई वर्कफ़्लो नहीं चला।",
+  "Looks like this workflow did not run in the time this server keeps run logs.": "ऐसा लगता है कि जितने समय तक यह सर्वर रन लॉग रखता है, उसमें यह वर्कफ़्लो नहीं चला।"
 }
