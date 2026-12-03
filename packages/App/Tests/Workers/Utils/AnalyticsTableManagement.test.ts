@@ -270,6 +270,184 @@ describe("AnalyticsTableManagement", () => {
     });
   });
 
+  /*
+   * Boot only adds projections, so one a release renamed stays on the table
+   * beside its replacement, and ClickHouse builds both on every insert and
+   * merge (#12223: the log and span minute histograms renamed to _v2). Boot
+   * now names every projection a table has that its model does not
+   * declare, with the statement that drops it - and drops nothing itself.
+   */
+  describe("projections the model does not declare (#12223)", () => {
+    const PROJECTIONS_QUERY: string =
+      "SELECT name FROM system.projections WHERE database = 'oneuptime' AND table = 'SpanProjectionTestLocal'";
+
+    async function reconcile(
+      service: AnalyticsDatabaseService<ProjectionTestModel>,
+    ): Promise<void> {
+      await (
+        AnalyticsTableManagement as unknown as {
+          reconcileProjections: (
+            s: AnalyticsDatabaseService<AnalyticsBaseModel>,
+          ) => Promise<void>;
+        }
+      ).reconcileProjections(
+        service as unknown as AnalyticsDatabaseService<AnalyticsBaseModel>,
+      );
+    }
+
+    function logged(level: "warn" | "error"): Array<string> {
+      return jest
+        .mocked(logger[level])
+        .mock.calls.map((call: Array<unknown>): string => {
+          const entry: unknown = call[0];
+
+          return typeof entry === "string"
+            ? entry
+            : String((entry as { message?: unknown })?.message);
+        });
+    }
+
+    function undeclaredWarning(name: string, onCluster: string): string {
+      return `Projection ${name} on SpanProjectionTestLocal is not declared by the model of SpanProjectionTest, yet ClickHouse still builds it on every insert and merge. If no data migration drops it, drop it with: ALTER TABLE \`oneuptime\`.\`SpanProjectionTestLocal\`${onCluster} DROP PROJECTION \`${name}\``;
+    }
+
+    test("warns about a projection the table has and the model does not declare, with the statement that drops it, and drops nothing", async () => {
+      process.env["CLICKHOUSE_CLUSTER_NAME"] = "analytics-prod";
+      const { service, primaryCommands, primaryQueries, replicaQueries } =
+        createSplitReplicaService({
+          migrationConnected: true,
+          onPrimaryQuery: (): Array<JSONObject> => {
+            return [
+              { name: "prj_by_trace_id" },
+              { name: "prj_by_trace_id_old" },
+            ];
+          },
+        });
+
+      await reconcile(service);
+
+      expect(primaryCommands).toEqual([]);
+      expect(primaryQueries).toEqual([PROJECTIONS_QUERY]);
+      expect(replicaQueries).toEqual([]);
+      expect(logged("warn")).toEqual([
+        undeclaredWarning(
+          "prj_by_trace_id_old",
+          " ON CLUSTER 'analytics-prod'",
+        ),
+      ]);
+    });
+
+    test("adds the declared projection the table lacks, and still names the one it should not have", async () => {
+      const { service, primaryCommands, primaryQueries } =
+        createSplitReplicaService({
+          migrationConnected: true,
+          onPrimaryQuery: (): Array<JSONObject> => {
+            return [{ name: "prj_by_trace_id_old" }];
+          },
+        });
+
+      await reconcile(service);
+
+      expect(primaryQueries).toEqual([PROJECTIONS_QUERY]);
+      expect(primaryCommands).toEqual([
+        "ALTER TABLE `oneuptime`.`SpanProjectionTestLocal` ON CLUSTER 'oneuptime' ADD PROJECTION IF NOT EXISTS `prj_by_trace_id` (SELECT * ORDER BY projectId, traceId)",
+        "ALTER TABLE `oneuptime`.`SpanProjectionTestLocal` ON CLUSTER 'oneuptime' MATERIALIZE PROJECTION `prj_by_trace_id` SETTINGS mutations_sync=0",
+      ]);
+      expect(logged("warn")).toEqual([
+        undeclaredWarning("prj_by_trace_id_old", " ON CLUSTER 'oneuptime'"),
+      ]);
+    });
+
+    test("says nothing about a table that has exactly the projections its model declares", async () => {
+      const { service, primaryCommands } = createSplitReplicaService({
+        migrationConnected: true,
+        onPrimaryQuery: (): Array<JSONObject> => {
+          return [{ name: "prj_by_trace_id" }];
+        },
+      });
+
+      await reconcile(service);
+
+      expect(primaryCommands).toEqual([]);
+      expect(logged("warn")).toEqual([]);
+    });
+
+    test("checks a table whose model declares no projection too, naming each one it has in order, its name escaped", async () => {
+      jest.spyOn(ClusterConfig, "onClusterClause").mockReturnValue("");
+      const { service, primaryCommands, primaryQueries } =
+        createSplitReplicaService({
+          migrationConnected: true,
+          onPrimaryQuery: (): Array<JSONObject> => {
+            return [{ name: "proj_left_behind" }, { name: "proj_by`hand" }];
+          },
+        });
+      service.model.projections = [];
+
+      await reconcile(service);
+
+      expect(primaryQueries).toEqual([PROJECTIONS_QUERY]);
+      expect(primaryCommands).toEqual([]);
+      expect(logged("warn")).toEqual([
+        "Projection proj_by`hand on SpanProjectionTestLocal is not declared by the model of SpanProjectionTest, yet ClickHouse still builds it on every insert and merge. If no data migration drops it, drop it with: ALTER TABLE `oneuptime`.`SpanProjectionTestLocal` DROP PROJECTION `proj_by``hand`",
+        undeclaredWarning("proj_left_behind", ""),
+      ]);
+    });
+
+    test("reads the table's projections once, however many the model declares", async () => {
+      const { service, primaryCommands, primaryQueries } =
+        createSplitReplicaService({
+          migrationConnected: true,
+          onPrimaryQuery: (): Array<JSONObject> => {
+            return [{ name: "prj_a" }];
+          },
+        });
+      service.model.projections = [
+        { name: "prj_a", query: "SELECT * ORDER BY traceId" },
+        { name: "prj_b", query: "SELECT * ORDER BY projectId, traceId" },
+        {
+          name: "prj_c",
+          query: "SELECT projectId, count() AS cnt GROUP BY projectId",
+        },
+      ];
+
+      await reconcile(service);
+
+      expect(primaryQueries).toEqual([PROJECTIONS_QUERY]);
+      expect(
+        primaryCommands.map((command: string): string => {
+          const match: RegExpMatchArray | null = command.match(
+            /(ADD|MATERIALIZE) PROJECTION (?:IF NOT EXISTS )?`(\w+)`/,
+          );
+
+          return match ? `${match[1]} ${match[2]}` : command;
+        }),
+      ).toEqual([
+        "ADD prj_b",
+        "MATERIALIZE prj_b",
+        "ADD prj_c",
+        "MATERIALIZE prj_c",
+      ]);
+      expect(logged("warn")).toEqual([]);
+    });
+
+    test("a table whose projections cannot be read is logged and skipped: no DDL, no warning, and startup goes on", async () => {
+      const { service, primaryCommands } = createSplitReplicaService({
+        migrationConnected: true,
+        onPrimaryQuery: (): Array<JSONObject> => {
+          throw new Error("Code: 159. Timeout exceeded");
+        },
+      });
+
+      await expect(reconcile(service)).resolves.toBeUndefined();
+
+      expect(primaryCommands).toEqual([]);
+      expect(logged("warn")).toEqual([]);
+      expect(logged("error")).toContain(
+        "Failed to read the projections of SpanProjectionTest - skipping projection reconciliation.",
+      );
+    });
+  });
+
   describe("system.* schema metadata reads target primary migration client", () => {
     test("routes system.tables, system.columns, system.data_skipping_indices, and system.projections reads through MigrationExecuteOptions (primary), never the read replica", async () => {
       const { service, primaryQueries, replicaQueries } =
