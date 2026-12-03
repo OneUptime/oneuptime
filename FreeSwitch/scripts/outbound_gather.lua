@@ -16,7 +16,8 @@ session:sleep(500)
 if main_audio ~= "" then
   session:streamFile(main_audio)
 else
-  session:execute("speak", "flite|slt|Voce tem uma nova notificacao do OneUptime")
+  -- flite not available; play silence as fallback
+  session:execute("playback", "silence_stream://3000")
 end
 
 session:sleep(500)
@@ -42,10 +43,11 @@ if digits ~= "" and callback_url ~= "" then
     handle:read("*a")
     handle:close()
   end
-  -- Confirmation in Portuguese
-  session:execute("speak", "flite|slt|Reconhecido. Ate logo.")
+  -- Acknowledged: brief pause then hangup (flite not available)
+  session:sleep(1000)
 else
-  session:execute("speak", "flite|slt|Nenhuma entrada. Ate logo.")
+  -- No input: brief pause then hangup
+  session:sleep(1000)
 end
 
 session:sleep(1000)
