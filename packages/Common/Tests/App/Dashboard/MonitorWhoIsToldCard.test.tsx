@@ -88,8 +88,10 @@ import {
   WhoIsToldBreakKind,
   WhoIsToldChannels,
   WhoIsToldCriteria,
+  WhoIsToldEpisode,
   WhoIsToldEvent,
   WhoIsToldFix,
+  WhoIsToldGroupingRule,
   WhoIsToldOwnerAddedBy,
   WhoIsToldOwnerKind,
   WhoIsToldOwnerNotReached,
@@ -2453,6 +2455,334 @@ describe("what the record's own rules make of it", () => {
         ),
       ).toBe(
         "An alert incident rule you can't see declares an incident (Critical) from it right away.",
+      );
+    });
+  });
+
+  /*
+   * THE EPISODE A GROUPING RULE OPENS PAGES TOO (#12124). An alert no
+   * on-call rule of its own pages is paged through the episode a grouping
+   * rule opens for it, when an episode on-call rule matches it: the first
+   * words say whom, never "Nobody is paged", and the chain shows the
+   * episode's rules and policies under the grouping rule.
+   */
+  describe("the episode a grouping rule opens (#12124)", () => {
+    const BEN_ITO: WhoIsToldPerson = person({ userId: BEN, name: "Ben Ito" });
+
+    function episode(data: Partial<WhoIsToldEpisode> = {}): WhoIsToldEpisode {
+      return {
+        rules: [
+          {
+            id: "68102222-0000-4000-8000-0000000000c1",
+            name: "Page for checkout episodes",
+          },
+        ],
+        policies: [
+          policy({
+            id: "68102222-0000-4000-8000-0000000000a2",
+            name: "Checkout on-call",
+            ruleIds: ["68102222-0000-4000-8000-0000000000c1"],
+          }),
+        ],
+        ...data,
+      };
+    }
+
+    function groupingRule(
+      data: Partial<WhoIsToldGroupingRule> = {},
+    ): WhoIsToldGroupingRule {
+      return {
+        id: "68102222-0000-4000-8000-0000000000b2",
+        name: "Checkout outages",
+        kind: OnCallTestPageRecordKind.Alert,
+        episodePolicies: [],
+        episode: episode(),
+        ...data,
+      };
+    }
+
+    // An alert no on-call rule of its own pages, grouped by Checkout outages.
+    function groupedAlert(
+      rule: Partial<WhoIsToldGroupingRule> = {},
+    ): WhoIsToldEvent {
+      return event({
+        kind: OnCallTestPageRecordKind.Alert,
+        severityName: "Warning",
+        rules: [],
+        policies: [],
+        statusPages: [],
+        groupingRule: groupingRule(rule),
+      });
+    }
+
+    function summaryOf(item: WhoIsToldEvent): string {
+      return getWhoIsToldSummary(
+        { criteria: [offline({ statusName: undefined, events: [item] })] },
+        translator,
+      );
+    }
+
+    test("the first words say whom the episode pages, and never that nobody is paged", async () => {
+      renderWith(
+        result([offline({ statusName: undefined, events: [groupedAlert()] })]),
+      );
+
+      expect(
+        await screen.findByTestId("who-is-told-summary"),
+      ).toHaveTextContent(
+        "OneUptime opens an alert (Warning). It emails the Project Owners (Owner One). It's grouped into an episode by Checkout outages, which pages Ana Lopez through Checkout on-call.",
+      );
+      expect(screen.getByTestId("who-is-told-summary")).not.toHaveTextContent(
+        "Nobody is paged",
+      );
+      // Paged through its episode: no break.
+      expect(screen.getByTestId("who-is-told-no-breaks")).toBeInTheDocument();
+    });
+
+    test("the chain says the alert's own policy is none, then shows the episode under the grouping rule: its rule, its policy, who it reaches", async () => {
+      renderWith(result([offline({ events: [groupedAlert()] })]));
+
+      const chain: HTMLElement = await openChain();
+
+      expect(
+        within(chain).getByTestId("who-is-told-episode-pages-instead"),
+      ).toHaveTextContent("None of its own: its episode pages");
+      expect(chain).not.toHaveTextContent("None: nobody is paged");
+      expect(
+        within(chain).getByTestId("who-is-told-grouping-rule"),
+      ).toHaveTextContent("Checkout outages");
+
+      const shown: HTMLElement = within(chain).getByTestId(
+        "who-is-told-episode",
+      );
+
+      expect(
+        within(shown).getByTestId("who-is-told-episode-rules"),
+      ).toHaveTextContent("Page for checkout episodes");
+
+      const policies: HTMLElement = within(shown).getByTestId(
+        "who-is-told-episode-policies",
+      );
+
+      expect(policies).toHaveTextContent("Checkout on-call");
+      expect(policies).toHaveTextContent("Ana Lopez");
+      // The first matching alert opens it: nothing to wait for.
+      expect(
+        within(chain).queryByTestId("who-is-told-episode-opens"),
+      ).not.toBeInTheDocument();
+      // The episode's rows come right after the grouping rule's.
+      expect(
+        within(chain)
+          .getByTestId("who-is-told-grouping-rule")
+          .compareDocumentPosition(shown) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+    });
+
+    test("the episode's label rules are named, with what they do", async () => {
+      renderWith(
+        result([
+          offline({
+            events: [
+              groupedAlert({
+                episode: episode({
+                  labelRules: [
+                    {
+                      id: "68102222-0000-4000-8000-0000000000c2",
+                      name: "Checkout episode labels",
+                    },
+                    { id: "68102222-0000-4000-8000-0000000000c3", name: "" },
+                  ],
+                }),
+              }),
+            ],
+          }),
+        ]),
+      );
+
+      const labelRules: HTMLElement = within(await openChain()).getByTestId(
+        "who-is-told-episode-label-rules",
+      );
+
+      expect(labelRules).toHaveTextContent("Checkout episode labels");
+      expect(labelRules).toHaveTextContent("A rule you can't see");
+    });
+
+    test("a rule that waits for more matching alerts says how many, in the first words and under the rule", async () => {
+      const waiting: WhoIsToldEvent = groupedAlert({
+        episode: episode({ recordsToOpen: 3 }),
+      });
+
+      expect(summaryOf(waiting)).toBe(
+        "OneUptime opens an alert (Warning). It emails the Project Owners (Owner One). It's grouped into an episode by Checkout outages, which pages Ana Lopez through Checkout on-call. The episode opens only once 3 matching alerts are ongoing.",
+      );
+
+      renderWith(result([offline({ events: [waiting] })]));
+
+      expect(
+        within(await openChain()).getByTestId("who-is-told-episode-opens"),
+      ).toHaveTextContent(
+        "The episode opens only once 3 matching alerts are ongoing.",
+      );
+    });
+
+    test("an incident rule's waits are counted in incidents, and two in the plural", () => {
+      expect(
+        summaryOf(
+          event({
+            rules: [],
+            policies: [],
+            groupingRule: groupingRule({
+              kind: OnCallTestPageRecordKind.Incident,
+              episode: episode({ recordsToOpen: 2 }),
+            }),
+          }),
+        ),
+      ).toContain(
+        "The episode opens only once 2 matching incidents are ongoing.",
+      );
+    });
+
+    test("an episode that pages nobody adds nothing: the alert pages nobody, and the grouping rule shows as before", async () => {
+      const alone: WhoIsToldEvent = groupedAlert({
+        episode: episode({ rules: [], policies: [] }),
+      });
+
+      expect(summaryOf(alone)).toContain("Nobody is paged.");
+      expect(summaryOf(alone)).not.toContain("episode");
+
+      renderWith(result([offline({ events: [alone] })]));
+
+      const chain: HTMLElement = await openChain();
+
+      expect(chain).toHaveTextContent("None: nobody is paged");
+      expect(
+        within(chain).getByTestId("who-is-told-grouping-rule"),
+      ).toHaveTextContent("Checkout outages");
+      expect(
+        within(chain).queryByTestId("who-is-told-episode"),
+      ).not.toBeInTheDocument();
+      expect(
+        within(chain).queryByTestId("who-is-told-episode-pages-instead"),
+      ).not.toBeInTheDocument();
+    });
+
+    test("an older server's answer, with no episode, reads as it did", () => {
+      expect(summaryOf(groupedAlert({ episode: undefined }))).toBe(
+        "OneUptime opens an alert (Warning). It emails the Project Owners (Owner One). Nobody is paged.",
+      );
+    });
+
+    test("an incident that pages itself and through its episode says both, its own first", () => {
+      expect(
+        summaryOf(
+          event({
+            groupingRule: groupingRule({
+              kind: OnCallTestPageRecordKind.Incident,
+              episode: episode({
+                policies: [
+                  policy({
+                    id: "68102222-0000-4000-8000-0000000000a2",
+                    name: "Checkout on-call",
+                    people: [BEN_ITO],
+                  }),
+                ],
+              }),
+            }),
+          }),
+        ),
+      ).toBe(
+        "OneUptime opens an incident (Critical). It emails the Project Owners (Owner One). It pages Ana Lopez through Primary. It's grouped into an episode by Checkout outages, which pages Ben Ito through Checkout on-call.",
+      );
+    });
+
+    test("a grouping rule and a policy the reader can't see are said as such, never by an empty name", () => {
+      expect(
+        summaryOf(
+          groupedAlert({
+            name: "",
+            episode: episode({
+              policies: [
+                policy({ name: "", isHidden: true, people: [], levelCount: 0 }),
+              ],
+            }),
+          }),
+        ),
+      ).toContain(
+        "It's grouped into an episode by a grouping rule you can't see, which pages the people on call through an on-call policy you can't see.",
+      );
+    });
+
+    test("an episode whose policies reach nobody who can be paged says so", () => {
+      expect(
+        summaryOf(
+          groupedAlert({
+            episode: episode({
+              policies: [
+                policy({
+                  people: [
+                    person({
+                      isReachable: false,
+                      problem: WhoIsToldPersonProblem.NoVerifiedMethod,
+                    }),
+                  ],
+                }),
+              ],
+            }),
+          }),
+        ),
+      ).toContain(
+        "It's grouped into an episode by Checkout outages, whose on-call policies reach nobody who can be paged right now.",
+      );
+    });
+
+    test("many people are counted, not named", () => {
+      const many: Array<WhoIsToldPerson> = [1, 2, 3, 4].map(
+        (index: number): WhoIsToldPerson => {
+          return person({
+            userId: `68102222-0000-4000-8000-00000000010${index}`,
+            name: `Person ${index}`,
+          });
+        },
+      );
+
+      expect(
+        summaryOf(
+          groupedAlert({
+            episode: episode({ policies: [policy({ people: many })] }),
+          }),
+        ),
+      ).toContain(
+        "It's grouped into an episode by Checkout outages, which pages 4 people through Primary.",
+      );
+    });
+
+    test("the alert's declared incident, paged only through its episode, says so after the declaration", () => {
+      const declaring: WhoIsToldEvent = event({
+        kind: OnCallTestPageRecordKind.Alert,
+        severityName: "High",
+        rules: [],
+        policies: [],
+        statusPages: [],
+        declares: {
+          rule: {
+            id: "68102222-0000-4000-8000-0000000000b1",
+            name: "Database alerts",
+          },
+          waitInMinutes: 30,
+          incident: event({
+            rules: [],
+            policies: [],
+            groupingRule: groupingRule({
+              kind: OnCallTestPageRecordKind.Incident,
+            }),
+          }),
+        },
+      });
+
+      expect(summaryOf(declaring)).toBe(
+        // The count kept on the line of the word it counts.
+        `OneUptime opens an alert (High). It emails the Project Owners (Owner One). If it's still open after 30${NO_BREAK_SPACE}minutes, alert incident rule Database alerts declares an incident (Critical) from it. It's grouped into an episode by Checkout outages, which pages Ana Lopez through Checkout on-call.`,
       );
     });
   });
