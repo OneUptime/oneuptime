@@ -21,6 +21,11 @@ import {
 import { getClickhouseDatabaseName } from "../../AnalyticsDatabase/ClusterConfig";
 import { getQuerySettings } from "../../AnalyticsDatabase/QuerySettingsHelper";
 import { SQL, Statement, keptOutList } from "../../AnalyticsDatabase/Statement";
+import {
+  ArrivalPlace,
+  appendAfterArrivalPlace,
+  appendArrivalOrder,
+} from "../ArrivalPaging";
 
 /*
  * THE READS OF "YOUR ONEUPTIME DATA", as statements.
@@ -49,8 +54,67 @@ export interface TelemetryScanWindow {
   happenedAfter: Date;
 }
 
+/*
+ * One page of a paged read: its rows after `after`, the last row of the
+ * page before, in the read's order (#12358) - never at an offset into the
+ * window, which made ClickHouse read and sort the window up to it again.
+ * `offset` only goes on from where a scan from before then stopped, which
+ * kept a count of rows and not the last of them.
+ */
+export interface TelemetryScanPage {
+  limit: number;
+  after?: ArrivalPlace | null | undefined;
+  offset?: number | undefined;
+}
+
+// The columns after createdAt the trace read reads a window in: a span's ids.
+export const TRACE_SCAN_ORDER_COLUMNS: ReadonlyArray<string> = [
+  "traceId",
+  "spanId",
+];
+
+// The columns after createdAt the audit read reads a window in: a record's id.
+export const AUDIT_SCAN_ORDER_COLUMNS: ReadonlyArray<string> = ["_id"];
+
 function tableOf(tableName: AnalyticsTableName): string {
   return `${getClickhouseDatabaseName()}.${tableName}`;
+}
+
+// " AND" the rows after the page before's last, when the page has one.
+function pageAfter(
+  statement: Statement,
+  page: TelemetryScanPage,
+  columns: ReadonlyArray<string>,
+): void {
+  if (page.after) {
+    appendAfterArrivalPlace(statement, { columns, after: page.after });
+  }
+}
+
+// The page's order and size, and an offset only where a scan from before #12358 left one.
+function pageOrderAndLimit(
+  statement: Statement,
+  page: TelemetryScanPage,
+  columns: ReadonlyArray<string>,
+): void {
+  appendArrivalOrder(statement, columns);
+  statement.append(
+    SQL` LIMIT ${{
+      type: TableColumnType.Number,
+      value: Math.max(1, Math.trunc(page.limit)),
+    }}`,
+  );
+
+  const offset: number = Math.max(0, Math.trunc(page.offset || 0));
+
+  if (offset > 0) {
+    statement.append(
+      SQL` OFFSET ${{
+        type: TableColumnType.Number,
+        value: offset,
+      }}`,
+    );
+  }
 }
 
 function settings(): string {
@@ -184,13 +248,17 @@ export function appendTraceScanCandidateCondition(statement: Statement): void {
 
 /*
  * A page of the spans that arrived in a window and may hold an attack
- * (appendTraceScanCandidateCondition). Read in a fixed order, so the same
- * window pages the same way again.
+ * (appendTraceScanCandidateCondition). Read in a fixed order - by when
+ * each arrived, then by its ids - so the same window pages the same way
+ * again, and each page starts after the span the page before ended at
+ * (TelemetryScanPage). The bounds on createdAt are what the table's index
+ * of arrival seconds (idx_created_at) reads: the read covers the granules
+ * of the page's own seconds, not the hour before the window.
  */
 export function buildTraceCandidatesStatement(
-  data: TelemetryScanWindow & { limit: number; offset: number },
+  data: TelemetryScanWindow & TelemetryScanPage,
 ): Statement {
-  const statement: Statement = SQL`SELECT traceId, spanId, parentSpanId, sessionId, name, kind, durationUnixNano, startTime, primaryEntityId, primaryEntityType, isLlmSpan, llmUserMessagePreview, llmUserId, llmSystem, llmRequestModel, llmOperation, mapFilter((key, value) -> has(${{
+  const statement: Statement = SQL`SELECT traceId, spanId, parentSpanId, sessionId, name, kind, durationUnixNano, startTime, createdAt, primaryEntityId, primaryEntityType, isLlmSpan, llmUserMessagePreview, llmUserId, llmSystem, llmRequestModel, llmOperation, mapFilter((key, value) -> has(${{
     type: TableColumnType.ArrayText,
     value: [...TRACE_SCAN_ATTRIBUTES_READ],
   }}, key), attributes) AS attributes FROM `;
@@ -208,18 +276,12 @@ export function buildTraceCandidatesStatement(
     }} AND createdAt <= ${{
       type: TableColumnType.Date,
       value: data.arrivedUntil,
-    }} AND retentionDate >= now() AND `,
-  );
-  appendTraceScanCandidateCondition(statement);
-  statement.append(
-    SQL` ORDER BY createdAt ASC, traceId ASC, spanId ASC LIMIT ${{
-      type: TableColumnType.Number,
-      value: Math.max(1, Math.trunc(data.limit)),
-    }} OFFSET ${{
-      type: TableColumnType.Number,
-      value: Math.max(0, Math.trunc(data.offset)),
     }}`,
   );
+  pageAfter(statement, data, TRACE_SCAN_ORDER_COLUMNS);
+  statement.append(" AND retentionDate >= now() AND ");
+  appendTraceScanCandidateCondition(statement);
+  pageOrderAndLimit(statement, data, TRACE_SCAN_ORDER_COLUMNS);
   statement.append(settings());
 
   return statement;
@@ -576,13 +638,11 @@ export function buildFlowsOfAddressesStatement(
 /*
  * A page of the audit records that arrived in a window and are about
  * something security cares for (AUDIT_SECURITY_RESOURCE_TYPES), in a fixed
- * order.
+ * order, each page from the record after the page before's last
+ * (TelemetryScanPage).
  */
 export function buildAuditRecordsStatement(
-  data: Omit<TelemetryScanWindow, "happenedAfter"> & {
-    limit: number;
-    offset: number;
-  },
+  data: Omit<TelemetryScanWindow, "happenedAfter"> & TelemetryScanPage,
 ): Statement {
   const statement: Statement = SQL`SELECT _id, createdAt, resourceType, resourceId, resourceName, action, userId, userName, userEmail, userType, apiKeyId, apiKeyName, mcpClientName, workflowId, workflowName, workflowRunAs, workflowRunAsCustomRoleName, workflowRunAsGiverApiKeyId, workflowRunAsGiverName FROM `;
   statement.append(tableOf(AnalyticsTableName.AuditLog));
@@ -596,17 +656,16 @@ export function buildAuditRecordsStatement(
     }} AND createdAt <= ${{
       type: TableColumnType.Date,
       value: data.arrivedUntil,
-    }} AND resourceType IN (${{
-      type: TableColumnType.Text,
-      value: new Includes([...AUDIT_SECURITY_RESOURCE_TYPES]),
-    }}) AND retentionDate >= now() ORDER BY createdAt ASC, _id ASC LIMIT ${{
-      type: TableColumnType.Number,
-      value: Math.max(1, Math.trunc(data.limit)),
-    }} OFFSET ${{
-      type: TableColumnType.Number,
-      value: Math.max(0, Math.trunc(data.offset)),
     }}`,
   );
+  pageAfter(statement, data, AUDIT_SCAN_ORDER_COLUMNS);
+  statement.append(
+    SQL` AND resourceType IN (${{
+      type: TableColumnType.Text,
+      value: new Includes([...AUDIT_SECURITY_RESOURCE_TYPES]),
+    }}) AND retentionDate >= now()`,
+  );
+  pageOrderAndLimit(statement, data, AUDIT_SCAN_ORDER_COLUMNS);
   statement.append(settings());
 
   return statement;
