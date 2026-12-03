@@ -206,7 +206,7 @@ Ogni tipo arriva a OneUptime come normali log:
 | CEF, LEEF | Il syslog del prodotto, inoltrato da [rsyslog](/docs/telemetry/syslog) |
 | Palo Alto Networks, FortiGate, Cisco ASA | Il syslog del firewall stesso, inoltrato da [rsyslog](/docs/telemetry/syslog) |
 | Log di audit di Kubernetes | Il file di log di audit dell'API server, letto dal receiver `filelog` del collector |
-| Attacchi web | Il log di accesso di un server web, letto dal receiver `filelog` del collector |
+| Attacchi web | Il log di accesso di un server web, o quello di HAProxy, letto dal receiver `filelog` del collector |
 
 Su **I tuoi log**, ogni tipo indica quando è stato trovato l'ultima volta, e **Verifica una riga di log** mostra cosa diventa una riga che incolli, prima che ne arrivi una. OneUptime la legge come le scansioni leggono i tuoi log, con i tuoi [proxy attendibili](#proxy-attendibili) e le impostazioni dei tuoi log di accesso, quindi indica il client che indicherà l'evento salvato, e non salva nulla.
 
@@ -298,7 +298,7 @@ Gli eventi memorizzati prima di OneUptime 14.0.84 lasciano vuoti i campi del pro
 
 Un evento indica l'indirizzo da cui è arrivata una richiesta solo quando il mittente della richiesta non può averlo scritto. Quell'indirizzo è verificato e diventa l'**IP di origine** dell'evento: le regole di rilevamento lo contano, la threat intelligence lo confronta e il **Piano di risposta** di un caso propone di bloccarlo. Qualsiasi altro indirizzo indicato da una richiesta è solo dichiarato: l'evento lo conserva come **IP dichiarato**, e niente lo conta o lo blocca.
 
-- L'indirizzo proprio della connessione è verificato: il `network.peer.address` di uno span server, o il primo campo di una riga del log di accesso di un server web. Nessuno può scriverlo in una richiesta.
+- L'indirizzo proprio della connessione è verificato: il `network.peer.address` di uno span server, il primo campo di una riga del log di accesso di un server web, o il client che HAProxy scrive per primo nelle sue righe. Nessuno può scriverlo in una richiesta.
 - Dietro un proxy di cui ti fidi, l'indirizzo della connessione è quello del proxy, e il client è l'indirizzo che il proxy ha inoltrato in `X-Forwarded-For`. Ogni proxy aggiunge l'indirizzo da cui ha ricevuto la connessione, quindi OneUptime legge l'intestazione da destra e prende il primo indirizzo che non è un proxy di cui ti fidi. Ciò che un mittente scrive nell'intestazione finisce alla sua sinistra e resta una dichiarazione.
 - Un indirizzo che una richiesta indica su se stessa è dichiarato: `client.address`, che la strumentazione compila dalla parte sinistra dell'intestazione, il resto di `X-Forwarded-For` e `Forwarded`.
 
@@ -392,6 +392,13 @@ Ogni riga nel tuo formato viene letta campo per campo: l'indirizzo che si è con
 - Quando nginx imposta da sé `$remote_addr` a partire da `X-Forwarded-For`, con il suo modulo realip o con `use-forwarded-headers` di ingress-nginx, crede a chiunque indichino `set_real_ip_from` o `proxy-real-ip-cidr`, e il valore predefinito di ingress-nginx indica tutti. Registra l'indirizzo che si è davvero connesso, `$realip_remote_addr`, accanto a `$http_x_forwarded_for`: Eventi di sicurezza legge allora `$realip_remote_addr` come la connessione, `$remote_addr` solo come una dichiarazione, e decide con i tuoi proxy attendibili.
 
 Un Proprietario del progetto, un Amministratore del progetto o un Amministratore della sicurezza lo indica, e ogni modifica è nel log di audit del progetto.
+
+#### I log di HAProxy
+
+Le righe `option httplog` e `option httpslog` di HAProxy vengono lette così come HAProxy le scrive, anche dietro l'intestazione syslog che rsyslog aggiunge in `/var/log/haproxy.log`, e non hanno bisogno di un **Formato di log**: un formato che hai indicato per i tuoi server web le lascia come sono. Ogni evento nomina il client, ciò che HAProxy ha risposto e la richiesta, e conserva frontend, backend e server in `haproxy.frontend_name`, `haproxy.backend_name` e `haproxy.server_name`.
+
+- HAProxy scrive l'indirizzo che si è connesso a lui. Dietro un load balancer, fai scrivere invece il client a HAProxy: accetta il protocollo PROXY dal load balancer (`accept-proxy` sulla sua riga `bind`), oppure imposta il client dall'`X-Forwarded-For` del load balancer con `http-request set-src`, solo per le connessioni del load balancer. Nulla di ciò che una richiesta porta con sé, come un'intestazione catturata da HAProxy, viene letto come client.
+- La dimensione che HAProxy registra conta anche le intestazioni, quindi un 200 per un file con segreti, come `/.env`, non dice nulla di ciò che è stato inviato, e non è un evento. Il log di accesso del server web dietro HAProxy registra la dimensione di ciò che ha inviato.
 
 ### Nascosto da una regola di pulizia
 

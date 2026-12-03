@@ -206,7 +206,7 @@ Cada tipo llega a OneUptime como registros normales:
 | CEF, LEEF | El syslog del producto, retransmitido por [rsyslog](/docs/telemetry/syslog) |
 | Palo Alto Networks, FortiGate, Cisco ASA | El propio syslog del firewall, retransmitido por [rsyslog](/docs/telemetry/syslog) |
 | Registros de auditoría de Kubernetes | El archivo de registro de auditoría del servidor de API, leído por el receptor `filelog` del recolector |
-| Ataques web | El registro de acceso de un servidor web, leído por el receptor `filelog` del recolector |
+| Ataques web | El registro de acceso de un servidor web, o el propio de HAProxy, leído por el receptor `filelog` del recolector |
 
 En **Tus registros**, cada tipo indica cuándo se encontró por última vez, y **Comprobar una línea de registro** muestra en qué se convierte una línea que pegue, antes de que llegue ninguna. OneUptime la lee como los escaneos leen tus registros, con tus [proxies de confianza](#proxies-de-confianza) y los ajustes de tus registros de acceso, así que nombra el cliente que nombrará el evento guardado, y no guarda nada.
 
@@ -298,7 +298,7 @@ Los eventos guardados antes de OneUptime 14.0.84 dejan vacíos los campos de pro
 
 Un evento nombra la dirección de la que vino una solicitud solo cuando el remitente de la solicitud no pudo haberla escrito. Esa dirección está verificada y se convierte en la **IP de origen** del evento: las reglas de detección la cuentan, la inteligencia de amenazas la compara y el **Plan de respuesta** de un caso ofrece bloquearla. Cualquier otra dirección que nombre una solicitud es solo declarada: el evento la guarda como **IP declarada**, y nada la cuenta ni la bloquea.
 
-- La dirección propia de la conexión está verificada: el `network.peer.address` de un span de servidor, o el primer campo de una línea del registro de acceso de un servidor web. Nadie puede escribirla en una solicitud.
+- La dirección propia de la conexión está verificada: el `network.peer.address` de un span de servidor, el primer campo de una línea del registro de acceso de un servidor web, o el cliente que HAProxy escribe primero en sus propias líneas. Nadie puede escribirla en una solicitud.
 - Detrás de un proxy en el que confías, la dirección de la conexión es la del proxy, y el cliente es la dirección que el proxy reenvió en `X-Forwarded-For`. Cada proxy añade la dirección desde la que recibió la conexión, así que OneUptime lee la cabecera desde la derecha y toma la primera dirección que no es un proxy en el que confías. Lo que un remitente escribe en la cabecera queda a su izquierda y sigue siendo una declaración.
 - Una dirección que una solicitud da sobre sí misma es declarada: `client.address`, que la instrumentación rellena desde la izquierda de la cabecera, el resto de `X-Forwarded-For` y `Forwarded`.
 
@@ -392,6 +392,13 @@ Cada línea en tu formato se lee campo por campo: la dirección que se conectó,
 - Cuando nginx fija `$remote_addr` a partir de `X-Forwarded-For` por su cuenta, con su módulo realip o con `use-forwarded-headers` de ingress-nginx, cree a quien nombre `set_real_ip_from` o `proxy-real-ip-cidr`, y el valor predeterminado de ingress-nginx nombra a todo el mundo. Registra la dirección que realmente se conectó, `$realip_remote_addr`, junto a `$http_x_forwarded_for`: Eventos de seguridad lee entonces `$realip_remote_addr` como la conexión, `$remote_addr` solo como una declaración, y decide con tus proxies de confianza.
 
 Un Propietario del proyecto, un Administrador del proyecto o un Administrador de seguridad lo indica, y cada cambio queda en el registro de auditoría del proyecto.
+
+#### Los registros propios de HAProxy
+
+Las líneas de `option httplog` y `option httpslog` de HAProxy se leen tal como HAProxy las escribe, también detrás de la cabecera syslog que rsyslog añade en `/var/log/haproxy.log`, y no necesitan **Formato de registro**: un formato que diste para tus servidores web las deja como están. Cada evento nombra al cliente, lo que respondió HAProxy y la solicitud, y guarda el frontend, el backend y el servidor en `haproxy.frontend_name`, `haproxy.backend_name` y `haproxy.server_name`.
+
+- HAProxy escribe la dirección que se conectó a él. Detrás de un balanceador de carga, haz que HAProxy escriba en su lugar al cliente: acepta el protocolo PROXY del balanceador (`accept-proxy` en su línea `bind`), o establece el cliente a partir del `X-Forwarded-For` del balanceador con `http-request set-src`, solo para las conexiones del balanceador. Nada de lo que trae una solicitud, como una cabecera que HAProxy capturó, se lee como el cliente.
+- El tamaño que registra HAProxy cuenta las cabeceras, así que un 200 para un archivo con secretos, como `/.env`, no dice nada de lo que se envió, y no es un evento. El registro de acceso del servidor web detrás de HAProxy anota el tamaño de lo que envió.
 
 ### Oculta por una regla de depuración
 
