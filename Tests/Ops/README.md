@@ -1043,6 +1043,14 @@ the `entrypoint.sh` and inventory poller that sat beside the config never ran,
 and every script left in those folders has to be `install.sh` or one the image
 copies in.
 
+Every collector an agent runs is bounded however it is started (#12456,
+#12618): `GOMEMLIMIT` is its memory limiter's `limit_mib`, and its container's
+limit a quarter above that, as `mem_limit` in a compose file, `--memory` in the
+Docker and Podman agents' `install.sh`, and `MemoryMax` in the systemd unit of
+an install without Docker. The OpenStack agent's own limiter follows
+`OPENSTACK_AGENT_MEMORY_LIMIT_MIB`, which a very large cloud raises, so its
+collector has no fixed limit, in Compose or under systemd (#12617).
+
 ### `AgentTroubleshootTokenCheck.test.js`
 
 Runs the ingestion-key check of the Ceph, Proxmox, OpenStack, VMware, Storage Array,
