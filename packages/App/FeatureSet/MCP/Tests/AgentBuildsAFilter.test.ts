@@ -274,6 +274,12 @@ describe("an agent builds a filter from what the server tells it", () => {
     expect(body).toEqual({
       query: args["query"],
       select: { _id: true, [textField]: true },
+      /*
+       * Every read of the MCP server's asks the API to leave out the columns
+       * its caller may not read, rather than refuse the read (#12183): it
+       * cannot know which they are before it asks.
+       */
+      readableColumnsOnly: true,
       sort: args["sort"],
       limit: 5,
     });
