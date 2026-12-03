@@ -52,6 +52,8 @@ type AggregateCall = {
     query: { name: string; attributes: Record<string, unknown> };
     aggregationType: string;
     groupBy?: { attributes?: boolean };
+    groupByAttributeKeys?: Array<string>;
+    aggregationInterval?: string;
   };
 };
 
@@ -197,7 +199,16 @@ describe("fetchClusterAllocatableMemoryBytes", () => {
       "resource.k8s.cluster.name": "production-us-east-1",
     });
     expect(call.aggregateBy.aggregationType).toBe(MetricsAggregationType.Max);
-    expect(call.aggregateBy.groupBy).toEqual({ attributes: true });
+    /*
+     * One row a node over the whole window, the node name its one
+     * attribute, not a row a minute for each series with its whole
+     * attribute map (#12428).
+     */
+    expect(call.aggregateBy.groupBy).toBeUndefined();
+    expect(call.aggregateBy.groupByAttributeKeys).toEqual([
+      "resource.k8s.node.name",
+    ]);
+    expect(call.aggregateBy.aggregationInterval).toBe("Total");
   });
 
   test("leaves out rows with no node, and readings that are not a size", async () => {

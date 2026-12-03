@@ -175,11 +175,8 @@ jest.mock(
       default: {
         formatCpuValue: actual.default.formatCpuValue,
         formatMemoryValue: actual.default.formatMemoryValue,
-        fetchResourceListWithMemory: (...args: Array<unknown>) => {
+        fetchTopPods: (...args: Array<unknown>) => {
           return mockFetchTopPods(...args);
-        },
-        fetchNodeAllocatableMemory: () => {
-          return Promise.resolve(new Map<string, number>());
         },
       },
     };
@@ -629,7 +626,7 @@ beforeEach(() => {
   });
   mockFetchTopPods.mockReset();
   mockFetchTopPods.mockImplementation(() => {
-    return Promise.resolve([]);
+    return Promise.resolve({ byCpu: [], byMemory: [] });
   });
   mockFetchWarnings.mockReset();
   mockFetchWarnings.mockImplementation(() => {

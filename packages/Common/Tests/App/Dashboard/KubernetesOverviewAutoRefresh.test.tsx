@@ -49,7 +49,7 @@ const STORAGE_KEY: string = "kubernetes-overview-auto-refresh-interval";
 
 /*
  * Every read the page makes, by what it reads: "summary", "attention",
- * "gaps", "aggregate", "top-pods", "node-memory", "warnings", "cluster",
+ * "gaps", "aggregate", "top-pods", "warnings", "cluster",
  * or "post:<route>" for any other app API read. While `holdAggregates` is
  * set, the analytics aggregates wait until a test lets them answer.
  */
@@ -225,13 +225,9 @@ jest.mock(
       default: {
         formatCpuValue: actual.default.formatCpuValue,
         formatMemoryValue: actual.default.formatMemoryValue,
-        fetchResourceListWithMemory: () => {
+        fetchTopPods: () => {
           mockLedger.reads.push("top-pods");
-          return Promise.resolve([]);
-        },
-        fetchNodeAllocatableMemory: () => {
-          mockLedger.reads.push("node-memory");
-          return Promise.resolve(new Map<string, number>());
+          return Promise.resolve({ byCpu: [], byMemory: [] });
         },
       },
     };
@@ -387,7 +383,6 @@ interface Round {
   attention: number;
   warnings: number;
   topPods: number;
-  nodeMemory: number;
   gaps: number;
   aggregates: number;
 }
@@ -404,7 +399,6 @@ function readSinceCleared(): Round {
     attention: countOf("attention"),
     warnings: countOf("warnings"),
     topPods: countOf("top-pods"),
-    nodeMemory: countOf("node-memory"),
     gaps: countOf("gaps"),
     aggregates: countOf("aggregate"),
   };
@@ -469,7 +463,6 @@ describe("the Kubernetes cluster overview's auto-refresh", () => {
       attention: 1,
       warnings: 1,
       topPods: 1,
-      nodeMemory: 1,
       gaps: 1,
     });
     // How many the golden metrics and the top pods take is theirs to say.
@@ -512,7 +505,6 @@ describe("the Kubernetes cluster overview's auto-refresh", () => {
       attention: 0,
       warnings: 0,
       topPods: 0,
-      nodeMemory: 0,
       gaps: 0,
       aggregates: 0,
     });

@@ -36,6 +36,7 @@ import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import KubernetesResourceUtils, {
   KubernetesResource,
+  KubernetesTopPods,
 } from "../Utils/KubernetesResourceUtils";
 import KubernetesCpuUtils, {
   NodeAllocatableCpu,
@@ -268,6 +269,33 @@ const formatBytesPerSec: (value: number | null) => string = (
 };
 
 const TILE_WINDOW_MINUTES: number = 5;
+
+// How many pods each Top pods card lists.
+const TOP_PODS_COUNT: number = 5;
+
+/*
+ * The attributes each golden metric's series are told apart by, and all
+ * the page reads of them (#12428). The server groups by these keys alone,
+ * so each row carries them and not its series' whole attribute map:
+ *   - CPU and memory: the node, summed across nodes per bucket;
+ *   - filesystem: a node's mount (or volume) and device, as usage and
+ *     available are joined on them;
+ *   - network: a node's interface and direction, as each counter's rate is
+ *     taken on its own series.
+ */
+const NODE_SERIES_KEYS: Array<string> = [NODE_NAME_ATTRIBUTE];
+const FILESYSTEM_SERIES_KEYS: Array<string> = [
+  NODE_NAME_ATTRIBUTE,
+  "mountpoint",
+  "device",
+  "resource.k8s.volume.name",
+];
+const NETWORK_SERIES_KEYS: Array<string> = [
+  NODE_NAME_ATTRIBUTE,
+  "interface",
+  "network.interface",
+  "direction",
+];
 
 /*
  * Allocatable CPU - what the CPU chart divides by - is only sampled every
@@ -645,98 +673,22 @@ const KubernetesClusterOverview: FunctionComponent<
     }
   };
 
-  const loadTopPods: (clusterIdentifier: string) => Promise<void> = async (
-    clusterIdentifier: string,
-  ): Promise<void> => {
+  /*
+   * Top pods: the five using the most CPU, as a share of their node's
+   * allocatable CPU, and the five using the most memory - the latest
+   * reading of each pod, as the Pods list shows it, ordered and cut on the
+   * server (KubernetesResourceUtils.fetchTopPods, #12428).
+   */
+  const loadTopPods: () => Promise<void> = async (): Promise<void> => {
     try {
-      const allocatableEnd: Date = OneUptimeDate.getCurrentDate();
-      const allocatableStart: Date = OneUptimeDate.addRemoveHours(
-        allocatableEnd,
-        -2,
-      );
-      const [pods, allocatable, nodeAllocatableMemory]: [
-        Array<KubernetesResource>,
-        NodeAllocatableCpu,
-        Map<string, number>,
-      ] = await Promise.all([
-        KubernetesResourceUtils.fetchResourceListWithMemory({
-          clusterIdentifier: clusterIdentifier,
-          metricName: "k8s.pod.cpu.utilization",
-          resourceNameAttribute: "resource.k8s.pod.name",
-          memoryMetricName: "k8s.pod.memory.usage",
-          additionalAttributes: [NODE_NAME_ATTRIBUTE],
-        }),
-        KubernetesCpuUtils.fetchNodeAllocatableCpu({
-          clusterIdentifier: clusterIdentifier,
-          startDate: allocatableStart,
-          endDate: allocatableEnd,
-        }),
-        KubernetesResourceUtils.fetchNodeAllocatableMemory(modelId),
-      ]);
+      const topPods: KubernetesTopPods =
+        await KubernetesResourceUtils.fetchTopPods({
+          kubernetesClusterId: modelId,
+          count: TOP_PODS_COUNT,
+        });
 
-      /*
-       * `k8s.pod.cpu.utilization` is CPU cores in use per pod, not a
-       * ratio. Convert to a true "% of the pod's node capacity" using
-       * that node's allocatable CPU so the value reads as a real
-       * percentage instead of raw cores.
-       */
-      for (const pod of pods) {
-        if (pod.cpuUtilization === null || pod.cpuUtilization === undefined) {
-          continue;
-        }
-        const nodeName: string =
-          pod.additionalAttributes[NODE_NAME_ATTRIBUTE] || "";
-        const denominator: number = allocatable.denominatorForNode(nodeName);
-        // Keep raw cores if allocatable is unavailable for the cluster.
-        if (denominator > 0) {
-          pod.cpuUtilization = (pod.cpuUtilization / denominator) * 100;
-        }
-      }
-
-      /*
-       * Mirror the CPU normalization for memory: turn raw pod memory
-       * bytes into a true "% of the pod's node allocatable memory" so
-       * the panel reads as a percentage, consistent with the CPU panel
-       * and the list views. Left unset when the node's allocatable
-       * memory is unknown — the render then falls back to bytes.
-       */
-      for (const pod of pods) {
-        if (
-          pod.memoryUsageBytes === null ||
-          pod.memoryUsageBytes === undefined
-        ) {
-          continue;
-        }
-        const nodeName: string =
-          pod.additionalAttributes[NODE_NAME_ATTRIBUTE] || "";
-        const nodeMemory: number | undefined =
-          nodeAllocatableMemory.get(nodeName);
-        if (nodeMemory && nodeMemory > 0) {
-          pod.memoryUtilization = (pod.memoryUsageBytes / nodeMemory) * 100;
-        }
-      }
-
-      const sortedByCpu: Array<KubernetesResource> = [...pods]
-        .filter((p: KubernetesResource) => {
-          return p.cpuUtilization !== null && p.cpuUtilization !== undefined;
-        })
-        .sort((a: KubernetesResource, b: KubernetesResource) => {
-          return (b.cpuUtilization ?? 0) - (a.cpuUtilization ?? 0);
-        })
-        .slice(0, 5);
-      setTopCpuPods(sortedByCpu);
-
-      const sortedByMemory: Array<KubernetesResource> = [...pods]
-        .filter((p: KubernetesResource) => {
-          return (
-            p.memoryUsageBytes !== null && p.memoryUsageBytes !== undefined
-          );
-        })
-        .sort((a: KubernetesResource, b: KubernetesResource) => {
-          return (b.memoryUsageBytes ?? 0) - (a.memoryUsageBytes ?? 0);
-        })
-        .slice(0, 5);
-      setTopMemoryPods(sortedByMemory);
+      setTopCpuPods(topPods.byCpu);
+      setTopMemoryPods(topPods.byMemory);
     } catch {
       // Top-N is supplementary; leave lists empty on failure.
     } finally {
@@ -881,29 +833,26 @@ const KubernetesClusterOverview: FunctionComponent<
         "k8s.node.cpu.utilization",
         AggregationType.Avg,
       );
-      /*
-       * Grouping by attributes preserves the node dimension so we
-       * can average per-bucket across nodes client-side.
-       */
-      cpuAgg.groupBy = { attributes: true };
+      // One series a node, summed across nodes per bucket below.
+      cpuAgg.groupByAttributeKeys = NODE_SERIES_KEYS;
 
       const memAgg: AggregateBy<Metric> = buildAggregateBy(
         NODE_MEMORY_WORKING_SET_METRIC,
         AggregationType.Avg,
       );
-      memAgg.groupBy = { attributes: true };
+      memAgg.groupByAttributeKeys = NODE_SERIES_KEYS;
 
       const fsUsageAgg: AggregateBy<Metric> = buildAggregateBy(
         "k8s.node.filesystem.usage",
         AggregationType.Avg,
       );
-      fsUsageAgg.groupBy = { attributes: true };
+      fsUsageAgg.groupByAttributeKeys = FILESYSTEM_SERIES_KEYS;
 
       const fsAvailableAgg: AggregateBy<Metric> = buildAggregateBy(
         "k8s.node.filesystem.available",
         AggregationType.Avg,
       );
-      fsAvailableAgg.groupBy = { attributes: true };
+      fsAvailableAgg.groupByAttributeKeys = FILESYSTEM_SERIES_KEYS;
 
       /*
        * kubeletstats v0.96 ships network IO as a single
@@ -917,7 +866,7 @@ const KubernetesClusterOverview: FunctionComponent<
         "k8s.node.network.io",
         AggregationType.Max,
       );
-      networkAgg.groupBy = { attributes: true };
+      networkAgg.groupByAttributeKeys = NETWORK_SERIES_KEYS;
 
       const heartbeatAgg: AggregateBy<Metric> = buildAggregateBy(
         "oneuptime.host.heartbeat",
@@ -1320,7 +1269,7 @@ const KubernetesClusterOverview: FunctionComponent<
          */
         void loadSummary(modelId, item.clusterIdentifier);
         void loadAttention(modelId);
-        void loadTopPods(item.clusterIdentifier);
+        void loadTopPods();
         void loadWarnings(item.clusterIdentifier);
         void loadGoldenMetricsRef.current(item.clusterIdentifier);
       } else {
@@ -1377,7 +1326,7 @@ const KubernetesClusterOverview: FunctionComponent<
       loadGoldenMetricsRef.current(clusterIdentifier),
       loadSummary(modelId, clusterIdentifier),
       loadAttention(modelId),
-      loadTopPods(clusterIdentifier),
+      loadTopPods(),
       loadWarnings(clusterIdentifier),
     ]);
     setDetailsRefresher((prev: boolean) => {
