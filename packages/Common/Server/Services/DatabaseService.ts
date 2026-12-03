@@ -548,7 +548,7 @@ export interface PendingRecord {
 
 /*
  * The kind of log a table holds, and the column its age is read from, for a
- * self-hosted server's log retention (hardDeleteItemsOlderThanServerLogRetention).
+ * self-hosted server's log retention (DatabaseService.serverLogRetention).
  */
 export interface ServerLogRetentionOfTable {
   kind: LogRetentionKind;
@@ -801,48 +801,38 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
     this.hardDeleteItemsOlderThanDays = olderThan;
   }
 
-  // The kind of log the table holds, when it holds one. See below.
-  private _serverLogRetention: ServerLogRetentionOfTable | null = null;
-
   /*
-   * Declared by a log table whose rows a self-hosted server keeps as long as
-   * its master admin sets for their kind (Types/Retention/LogRetention, issue
-   * #12202): notification logs or run logs, by the column their age is read
-   * from. The daily purge by age (OlderRowsPurge) deletes the older ones where
-   * billing is off; a window of the service's own
-   * (hardDeleteItemsOlderThanInDays, OneUptime Cloud's) is used instead
-   * wherever it has one.
+   * The kind of log the table holds, when a self-hosted server keeps its
+   * rows as long as its master admin sets for their kind
+   * (Types/Retention/LogRetention, issue #12202): notification logs or run
+   * logs, by the column their age is read from. The daily purge by age
+   * (OlderRowsPurge) deletes the older ones where billing is off; a window of
+   * the service's own (hardDeleteItemsOlderThanInDays, OneUptime Cloud's) is
+   * used instead wherever it has one. None here: a log table's service
+   * overrides it.
+   *
+   * An override, not a call from the constructor, as getRowsPurgedByAge is.
+   * A suite that replaces DatabaseService with a fake of its own builds every
+   * service it imports over that fake, and a constructor that calls a method
+   * the fake lacks fails the whole suite before it runs a test: these two
+   * did, as calls, in 2026-12. A constructor calls only the hooks every fake
+   * answers (Tests/Server/Services/DatabaseServiceFakesGuard).
    */
-  public hardDeleteItemsOlderThanServerLogRetention(
-    kind: LogRetentionKind,
-    columnName: string,
-  ): void {
-    this._serverLogRetention = { kind: kind, columnName: columnName };
-  }
-
-  // The kind of log the table holds, or null when it holds none.
   public get serverLogRetention(): ServerLogRetentionOfTable | null {
-    return this._serverLogRetention;
+    return null;
   }
-
-  // The rows the purge by age may take, when it may not take every one.
-  private rowsPurgedByAge: (() => Query<TBaseModel>) | null = null;
 
   /*
-   * Declared by a service whose table holds rows the purge by age
-   * (OlderRowsPurge) must leave however old they are: a workflow run still
-   * waiting on a Sleep, an on-call run still paging. `getQuery` names the
-   * rows it may take - those no longer in flight - and is called for each
-   * batch, so every statement has operators of its own. Only the purge by
-   * age is narrowed: a delete somebody asks for takes what it names.
+   * The rows the purge by age (OlderRowsPurge) may take, or null when it may
+   * take every row due. Overridden by a service whose table holds rows the
+   * purge must leave however old they are - a workflow run still waiting on
+   * a Sleep, an on-call run still paging - to name those no longer in
+   * flight. Read for each batch, so every statement has operators of its
+   * own. Only the purge by age is narrowed: a delete somebody asks for takes
+   * what it names.
    */
-  protected onlyPurgeByAgeRowsWhere(getQuery: () => Query<TBaseModel>): void {
-    this.rowsPurgedByAge = getQuery;
-  }
-
-  // The rows the purge by age may take, or null when it may take every row due.
   public getRowsPurgedByAge(): Query<TBaseModel> | null {
-    return this.rowsPurgedByAge ? this.rowsPurgedByAge() : null;
+    return null;
   }
 
   // The rows a delete by query leaves, when the table keeps some. See below.

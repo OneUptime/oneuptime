@@ -2,6 +2,7 @@ import ProjectReferencesService from "./ProjectReferencesService";
 import DataPipelineRun from "../../Models/DatabaseModels/DataPipelineRun";
 import { IsBillingEnabled } from "../EnvironmentConfig";
 import { LogRetentionKind } from "../../Types/Retention/LogRetention";
+import { ServerLogRetentionOfTable } from "./DatabaseService";
 
 /*
  * Each run of a pipeline, from OpenLineage events. OneUptime writes them;
@@ -14,12 +15,14 @@ export class Service extends ProjectReferencesService<DataPipelineRun> {
     if (IsBillingEnabled) {
       this.hardDeleteItemsOlderThanInDays("createdAt", 90);
     }
+  }
 
-    // A self-hosted server keeps them as long as its admin sets for run logs (#12202).
-    this.hardDeleteItemsOlderThanServerLogRetention(
-      LogRetentionKind.RunLogs,
-      "createdAt",
-    );
+  // A self-hosted server keeps them as long as its admin sets for run logs (#12202).
+  public override get serverLogRetention(): ServerLogRetentionOfTable {
+    return {
+      kind: LogRetentionKind.RunLogs,
+      columnName: "createdAt",
+    };
   }
 
   // Written from ingested events, whose project the ingestion key proved.

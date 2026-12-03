@@ -35,16 +35,15 @@ import TablePurgeWalk, {
  * A self-hosted server's own lengths (issue #12202, Types/Retention/
  * LogRetention): its master admin sets how long it keeps notification logs
  * and run logs, and the job hands them to a run where billing is off. A log
- * table that says which kind it holds
- * (DatabaseService.hardDeleteItemsOlderThanServerLogRetention) and has no
- * window of its own is purged by its kind's length; one with a window of its
- * own - OneUptime Cloud's - keeps it. A length of 0, or none, keeps every log
- * of its kind.
+ * table that says which kind it holds (DatabaseService.serverLogRetention)
+ * and has no window of its own is purged by its kind's length; one with a
+ * window of its own - OneUptime Cloud's - keeps it. A length of 0, or none,
+ * keeps every log of its kind.
  *
  * A table that holds rows still in flight - a workflow run waiting on a
  * Sleep, an on-call run still paging - says which rows the purge may take
- * (DatabaseService.onlyPurgeByAgeRowsWhere), and every batch takes only
- * those: a run in flight stays however old it is, on every installation.
+ * (DatabaseService.getRowsPurgedByAge), and every batch takes only those: a
+ * run in flight stays however old it is, on every installation.
  *
  * WHICH TABLES
  *
@@ -183,7 +182,7 @@ export default class OlderRowsPurge {
   /*
    * One batch of a table: up to OLDER_ROWS_PURGE_BATCH_SIZE of its rows whose
    * column is older than its window - those of them the table lets the
-   * purge take (DatabaseService.onlyPurgeByAgeRowsWhere) - deleted for good
+   * purge take (DatabaseService.getRowsPurgedByAge) - deleted for good
    * as OneUptime, from the first row due. How many went: none, with nothing
    * sent, for a table that keeps its rows.
    */
