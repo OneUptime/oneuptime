@@ -5189,6 +5189,10 @@ export class ProjectService extends ProjectReferencesService<Model> {
       networkDeviceRole.key = defaultRole.key;
       networkDeviceRole.description = defaultRole.description;
       networkDeviceRole.topologyShape = defaultRole.topologyShape;
+      // Host has none: it is left empty, and drawn as its shape alone.
+      if (defaultRole.topologyIcon) {
+        networkDeviceRole.topologyIcon = defaultRole.topologyIcon;
+      }
       networkDeviceRole.isCoreLayer = defaultRole.isCoreLayer;
       networkDeviceRole.isSnmpWalkable = defaultRole.isSnmpWalkable;
       networkDeviceRole.projectId = projectId;

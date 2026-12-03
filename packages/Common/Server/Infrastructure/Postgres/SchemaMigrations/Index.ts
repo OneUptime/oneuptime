@@ -1274,6 +1274,7 @@ import { AddTelemetryUsageBillingReportId1809188540000 } from "./1809188540000-A
 import { AddTwoFactorAndForeignKeyIndexes1809188550000 } from "./1809188550000-AddTwoFactorAndForeignKeyIndexes";
 import { AddCoveredAlertsToInvestigations1809188560000 } from "./1809188560000-AddCoveredAlertsToInvestigations";
 import { AddIncidentPostmortemDocumentEditLog1809188570000 } from "./1809188570000-AddIncidentPostmortemDocumentEditLog";
+import { AddNetworkDeviceRoleTopologyIcon1809188580000 } from "./1809188580000-AddNetworkDeviceRoleTopologyIcon";
 
 export default [
   InitialMigration,
@@ -2552,4 +2553,5 @@ export default [
   AddTwoFactorAndForeignKeyIndexes1809188550000,
   AddCoveredAlertsToInvestigations1809188560000,
   AddIncidentPostmortemDocumentEditLog1809188570000,
+  AddNetworkDeviceRoleTopologyIcon1809188580000,
 ];

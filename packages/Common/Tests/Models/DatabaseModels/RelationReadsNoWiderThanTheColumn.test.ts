@@ -533,6 +533,7 @@ const WIDER_ON_PURPOSE: Array<WiderOnPurpose> = [
         "key",
         "name",
         "order",
+        "topologyIcon",
         "topologyShape",
       ],
       NetworkSiteType: [

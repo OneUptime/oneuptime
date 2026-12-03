@@ -392,6 +392,58 @@ export default class NetworkDeviceRole extends BaseModel {
     ],
   })
   /*
+   * The icon drawn inside the shape on the topology map (#12555) - one of the
+   * NetworkDeviceRoleIcon keys, which NetworkDeviceRoleService checks on every
+   * write. Text for the same reason as topologyShape: the drawings live in the
+   * renderer, and adding an icon must not need a database migration. Empty
+   * means the shape alone. Not "icon": every model already has one, the icon
+   * its table is shown with (TableMetadata), and a column would hide it.
+   */
+  @TableColumn({
+    required: false,
+    type: TableColumnType.ShortText,
+    canReadOnRelationQuery: true,
+    title: "Topology Icon",
+    description:
+      "The icon drawn inside the shape of this role's devices on the network topology map, such as kiosk or ups. Empty draws the shape alone.",
+    example: "kiosk",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+  })
+  public topologyIcon?: string = undefined;
+
+  @ColumnAccessControl({
+    create: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.CreateNetworkDeviceRole,
+    ],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.SettingsViewer,
+      Permission.ReadNetworkDeviceRole,
+    ],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.EditNetworkDeviceRole,
+    ],
+  })
+  /*
    * Load-bearing flag, not a label. Roles are renameable per project, so no
    * layout may branch on the role's name - "is this device at the top of the
    * network?" keys off this boolean instead.

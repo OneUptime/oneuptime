@@ -8,10 +8,16 @@ import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/Database
 import NetworkDevice from "../../../Models/DatabaseModels/NetworkDevice";
 import NetworkDeviceRole from "../../../Models/DatabaseModels/NetworkDeviceRole";
 import Project from "../../../Models/DatabaseModels/Project";
-import NetworkDeviceRoleService from "../../../Server/Services/NetworkDeviceRoleService";
+import NetworkDeviceRoleService, {
+  normalizeRoleIconInWrite,
+} from "../../../Server/Services/NetworkDeviceRoleService";
 import ProjectService from "../../../Server/Services/ProjectService";
 import Services from "../../../Server/Services/Index";
 import CreateBy from "../../../Server/Types/Database/CreateBy";
+import UpdateBy from "../../../Server/Types/Database/UpdateBy";
+import BadDataException from "../../../Types/Exception/BadDataException";
+import IconProp from "../../../Types/Icon/IconProp";
+import { NETWORK_DEVICE_ROLE_ICONS } from "../../../Types/NetworkDevice/NetworkDeviceRoleIcon";
 import { ColumnAccessControl } from "../../../Types/BaseDatabase/AccessControl";
 import { TableColumnMetadata } from "../../../Types/Database/TableColumn";
 import TableColumnType from "../../../Types/Database/TableColumnType";
@@ -203,6 +209,277 @@ describe("the key column is server-derived and immutable", () => {
 
     expect(accessControl.update).toContain(Permission.EditNetworkDeviceRole);
     expect(accessControl.update.length).toBeGreaterThan(0);
+  });
+});
+
+/*
+ * A role's icon (#12555): drawn inside its shape on the map, stored as the
+ * key of one of the icons the map can draw, and read wherever the role's
+ * shape is - by the map's builder, and through a device's role.
+ */
+describe("the topologyIcon column", () => {
+  const role: NetworkDeviceRole = new NetworkDeviceRole();
+
+  test("is optional short text, readable through a device's role", () => {
+    const metadata: TableColumnMetadata =
+      role.getTableColumnMetadata("topologyIcon");
+
+    expect(metadata.type).toBe(TableColumnType.ShortText);
+    expect(metadata.required).toBe(false);
+    expect(metadata.canReadOnRelationQuery).toBe(true);
+  });
+
+  test("is written and read by exactly who may write and read the shape", () => {
+    const icon: ColumnAccessControl = accessControlFor(role, "topologyIcon");
+    const shape: ColumnAccessControl = accessControlFor(role, "topologyShape");
+
+    expect(icon.create).toEqual(shape.create);
+    expect(icon.read).toEqual(shape.read);
+    expect(icon.update).toEqual(shape.update);
+    expect(icon.update).toContain(Permission.EditNetworkDeviceRole);
+    expect(icon.read).toContain(Permission.Viewer);
+  });
+
+  /*
+   * Every model already has an `icon`: the one its table is shown with,
+   * set on the prototype by TableMetadata. A column of that name would be
+   * set on every role and hide it, which is why this one is topologyIcon.
+   */
+  test("leaves the model's own table icon as it was", () => {
+    expect(role.icon).toBe(IconProp.Cube);
+    expect(role.hasColumn("icon")).toBe(false);
+    expect(role.hasColumn("topologyIcon")).toBe(true);
+  });
+
+  test("starts empty on a new role", () => {
+    expect(new NetworkDeviceRole().topologyIcon).toBeUndefined();
+  });
+});
+
+describe("NetworkDeviceRoleService stores only icons the map can draw", () => {
+  const ROLE_ID: ObjectID = ObjectID.generate();
+
+  test("a write that does not name the icon is left as it was", () => {
+    const data: Record<string, unknown> = { name: "Kiosk" };
+
+    normalizeRoleIconInWrite(data);
+
+    expect(data).toEqual({ name: "Kiosk" });
+    expect(data).not.toHaveProperty("topologyIcon");
+  });
+
+  test("an icon left undefined is left so: an update without it keeps the stored one", () => {
+    const data: Record<string, unknown> = { topologyIcon: undefined };
+
+    normalizeRoleIconInWrite(data);
+
+    expect(data).toHaveProperty("topologyIcon", undefined);
+  });
+
+  test("each icon key is stored as it is", () => {
+    for (const icon of NETWORK_DEVICE_ROLE_ICONS) {
+      const data: Record<string, unknown> = { topologyIcon: icon };
+
+      normalizeRoleIconInWrite(data);
+
+      expect(data["topologyIcon"]).toBe(icon);
+    }
+  });
+
+  test("an API client's own casing and padding are stored as the key", () => {
+    const data: Record<string, unknown> = { topologyIcon: "  Kiosk " };
+
+    normalizeRoleIconInWrite(data);
+
+    expect(data["topologyIcon"]).toBe("kiosk");
+  });
+
+  test("an empty, blank or null icon is stored as no icon", () => {
+    for (const value of ["", "   ", null]) {
+      const data: Record<string, unknown> = { topologyIcon: value };
+
+      normalizeRoleIconInWrite(data);
+
+      expect(data["topologyIcon"]).toBeNull();
+    }
+  });
+
+  test("an icon the map cannot draw is refused, naming the icons it can", () => {
+    expect(() => {
+      normalizeRoleIconInWrite({ topologyIcon: "toaster" });
+    }).toThrow(BadDataException);
+
+    try {
+      normalizeRoleIconInWrite({ topologyIcon: "toaster" });
+    } catch (err) {
+      const message: string = (err as Error).message;
+      expect(message).toContain('"toaster" is not a device role icon.');
+      expect(message).toContain("kiosk");
+      expect(message).toContain("wireless-access-point");
+    }
+  });
+
+  test("markup, a link or a picture's name is no icon, and is refused", () => {
+    for (const value of [
+      "<svg onload=alert(1)>",
+      "https://example.com/kiosk.svg",
+      "kiosk.png",
+      "ip_phone",
+    ]) {
+      expect(() => {
+        normalizeRoleIconInWrite({ topologyIcon: value });
+      }).toThrow(BadDataException);
+    }
+  });
+
+  test("a value that is not text is refused", () => {
+    for (const value of [7, true, { key: "kiosk" }, ["kiosk"]]) {
+      expect(() => {
+        normalizeRoleIconInWrite({ topologyIcon: value });
+      }).toThrow(BadDataException);
+    }
+  });
+
+  test("a very long value is said back cut short, so the refusal stays a line", () => {
+    const value: string = "x".repeat(5000);
+
+    try {
+      normalizeRoleIconInWrite({ topologyIcon: value });
+      throw new Error("expected a refusal");
+    } catch (err) {
+      const message: string = (err as Error).message;
+      expect(err).toBeInstanceOf(BadDataException);
+      expect(message).toContain(`"${"x".repeat(100)}…"`);
+      expect(message).not.toContain("x".repeat(101));
+    }
+  });
+
+  test("it reads a role model as it reads a plain object", () => {
+    const role: NetworkDeviceRole = new NetworkDeviceRole();
+    role.topologyIcon = "UPS";
+
+    normalizeRoleIconInWrite(role as unknown as Record<string, unknown>);
+
+    expect(role.topologyIcon).toBe("ups");
+  });
+
+  /*
+   * The hooks are what every create and every edit, from the form or the
+   * API, passes through. Called directly, as the service calls them.
+   */
+  test("a create checks and stores the icon before the role is written", async () => {
+    const role: NetworkDeviceRole = new NetworkDeviceRole();
+    role.name = "Kiosk";
+    role.key = "kiosk";
+    role.projectId = PROJECT_ID;
+    role.topologyIcon = "Kiosk";
+
+    const hooks: {
+      onBeforeCreate: (
+        createBy: CreateBy<NetworkDeviceRole>,
+      ) => Promise<{ createBy: CreateBy<NetworkDeviceRole> }>;
+    } = NetworkDeviceRoleService as unknown as {
+      onBeforeCreate: (
+        createBy: CreateBy<NetworkDeviceRole>,
+      ) => Promise<{ createBy: CreateBy<NetworkDeviceRole> }>;
+    };
+
+    const result: { createBy: CreateBy<NetworkDeviceRole> } =
+      await hooks.onBeforeCreate({ data: role, props: { isRoot: true } });
+
+    expect(result.createBy.data.topologyIcon).toBe("kiosk");
+    // The key the caller gave is kept, as before icons.
+    expect(result.createBy.data.key).toBe("kiosk");
+  });
+
+  test("a create with an icon the map cannot draw is refused", async () => {
+    const role: NetworkDeviceRole = new NetworkDeviceRole();
+    role.name = "Kiosk";
+    role.key = "kiosk";
+    role.projectId = PROJECT_ID;
+    role.topologyIcon = "toaster";
+
+    const hooks: {
+      onBeforeCreate: (
+        createBy: CreateBy<NetworkDeviceRole>,
+      ) => Promise<unknown>;
+    } = NetworkDeviceRoleService as unknown as {
+      onBeforeCreate: (
+        createBy: CreateBy<NetworkDeviceRole>,
+      ) => Promise<unknown>;
+    };
+
+    await expect(
+      hooks.onBeforeCreate({ data: role, props: { isRoot: true } }),
+    ).rejects.toThrow(BadDataException);
+  });
+
+  test("an edit checks and stores the icon, and clears it when emptied", async () => {
+    const hooks: {
+      onBeforeUpdate: (
+        updateBy: UpdateBy<NetworkDeviceRole>,
+      ) => Promise<{ updateBy: UpdateBy<NetworkDeviceRole> }>;
+    } = NetworkDeviceRoleService as unknown as {
+      onBeforeUpdate: (
+        updateBy: UpdateBy<NetworkDeviceRole>,
+      ) => Promise<{ updateBy: UpdateBy<NetworkDeviceRole> }>;
+    };
+
+    const picked: { updateBy: UpdateBy<NetworkDeviceRole> } =
+      await hooks.onBeforeUpdate({
+        query: { _id: ROLE_ID.toString() },
+        limit: 1,
+        skip: 0,
+        data: { topologyIcon: " Door-Access " },
+        props: { isRoot: true },
+      });
+    expect(
+      (picked.updateBy.data as Record<string, unknown>)["topologyIcon"],
+    ).toBe("door-access");
+
+    const cleared: { updateBy: UpdateBy<NetworkDeviceRole> } =
+      await hooks.onBeforeUpdate({
+        query: { _id: ROLE_ID.toString() },
+        limit: 1,
+        skip: 0,
+        data: { topologyIcon: "" },
+        props: { isRoot: true },
+      });
+    expect(
+      (cleared.updateBy.data as Record<string, unknown>)["topologyIcon"],
+    ).toBeNull();
+  });
+
+  test("an edit that leaves the icon out is not touched, and one with a bad icon is refused", async () => {
+    const hooks: {
+      onBeforeUpdate: (
+        updateBy: UpdateBy<NetworkDeviceRole>,
+      ) => Promise<{ updateBy: UpdateBy<NetworkDeviceRole> }>;
+    } = NetworkDeviceRoleService as unknown as {
+      onBeforeUpdate: (
+        updateBy: UpdateBy<NetworkDeviceRole>,
+      ) => Promise<{ updateBy: UpdateBy<NetworkDeviceRole> }>;
+    };
+
+    const renamed: { updateBy: UpdateBy<NetworkDeviceRole> } =
+      await hooks.onBeforeUpdate({
+        query: { _id: ROLE_ID.toString() },
+        limit: 1,
+        skip: 0,
+        data: { name: "Kiosks" },
+        props: { isRoot: true },
+      });
+    expect(renamed.updateBy.data).toEqual({ name: "Kiosks" });
+
+    await expect(
+      hooks.onBeforeUpdate({
+        query: { _id: ROLE_ID.toString() },
+        limit: 1,
+        skip: 0,
+        data: { topologyIcon: "toaster" },
+        props: { isRoot: true },
+      }),
+    ).rejects.toThrow(BadDataException);
   });
 });
 
@@ -498,6 +775,32 @@ describe("every project is seeded with the default device roles", () => {
       expect(seededRole.isCoreLayer).toBe(expectedRole.isCoreLayer);
       expect(seededRole.isSnmpWalkable).toBe(expectedRole.isSnmpWalkable);
     }
+  });
+
+  // Each with its icon (#12555), and Host with none: its shape alone.
+  test("it seeds each role's icon, and leaves Host's empty", async () => {
+    await ProjectService.addDefaultNetworkDeviceRoles(newProject());
+
+    const seeded: Array<NetworkDeviceRole> = seededRoles();
+
+    for (let index: number = 0; index < seeded.length; index++) {
+      const expectedRole: DefaultNetworkDeviceRole =
+        DEFAULT_NETWORK_DEVICE_ROLES[index]!;
+      const seededRole: NetworkDeviceRole = seeded[index]!;
+
+      expect({
+        key: seededRole.key,
+        icon: seededRole.topologyIcon ?? null,
+      }).toEqual({ key: expectedRole.key, icon: expectedRole.topologyIcon });
+    }
+
+    const host: NetworkDeviceRole | undefined = seeded.find(
+      (role: NetworkDeviceRole): boolean => {
+        return role.key === "host";
+      },
+    );
+    expect(host).toBeDefined();
+    expect(host!.topologyIcon).toBeUndefined();
   });
 
   test("every seeded role belongs to the project being created, and is written as root", async () => {
