@@ -72,7 +72,12 @@ import {
   getNextCollectionTime,
   TABLE_HEALTH_COLLECTION_INTERVAL_IN_MINUTES,
 } from "./DataObservabilityProbeCollect";
-import { CollectedTable, TableHealthSnapshot } from "./TableHealthCollector";
+import {
+  CollectedTable,
+  TableHealthSnapshot,
+  UnwatchedTable,
+} from "./TableHealthCollector";
+import QueryHelper from "../../Types/Database/QueryHelper";
 
 /*
  * WHAT A COLLECTION OF A STORE'S TABLES MEANS, WRITTEN DOWN.
@@ -84,7 +89,10 @@ import { CollectedTable, TableHealthSnapshot } from "./TableHealthCollector";
  *  - one DataAsset per table: found ones created, known ones updated only
  *    when something they show moved, missing ones marked dropped - but only
  *    from a complete collection, since a list cut at its limit proves
- *    nothing about the tables past it;
+ *    nothing about the tables past it. A missing one the collection says
+ *    the database still has, and leaves out by choice (a Dataverse table
+ *    no longer watched by default, or no longer named), is forgotten
+ *    instead, with its checks and history: it was never dropped (#12552);
  *  - the table's timeline (DataAssetFeed): found, dropped, restored, and
  *    every column added, removed, renamed, retyped or made nullable;
  *  - one metric row per table and measure (row count, size, seconds since
@@ -165,8 +173,20 @@ export interface TableHealthIngestResult {
   updated: number;
   dropped: number;
   restored: number;
+  // Tables the database still has that are no longer watched, forgotten (#12552).
+  forgotten: number;
   schemaChanges: number;
   metricRows: number;
+}
+
+// The most tables one delete forgets.
+const TABLES_FORGOTTEN_PER_DELETE: number = 100;
+
+interface ForgottenTables {
+  // Every table forgotten, or to be at the next collection: none is called dropped.
+  keys: Set<string>;
+  // How many went.
+  deleted: number;
 }
 
 function readStoredCount(
@@ -624,6 +644,7 @@ export default class TableHealthIngest {
       updated: 0,
       dropped: 0,
       restored: 0,
+      forgotten: 0,
       schemaChanges: 0,
       metricRows: 0,
     };
@@ -812,13 +833,25 @@ export default class TableHealthIngest {
       }
     }
 
+    // Still in the database, and no longer watched: forgotten, never dropped (#12552).
+    const forgetting: ForgottenTables = await this.forgetUnwatchedTables({
+      store,
+      existing,
+      seenKeys,
+      unwatched: snapshot.unwatchedTables,
+    });
+    const forgottenKeys: Set<string> = forgetting.keys;
+
+    result.forgotten = forgetting.deleted;
+
     if (snapshot.isComplete) {
       for (const asset of existing) {
         if (
           asset.id &&
           asset.assetKey &&
           !asset.isDropped &&
-          !seenKeys.has(asset.assetKey)
+          !seenKeys.has(asset.assetKey) &&
+          !forgottenKeys.has(asset.assetKey)
         ) {
           await DataAssetService.updateColumnsByIdWithoutHooks({
             id: asset.id,
@@ -856,7 +889,8 @@ export default class TableHealthIngest {
             asset.id &&
             asset.assetKey &&
             !asset.isDropped &&
-            !assetIdByKey.has(asset.assetKey)
+            !assetIdByKey.has(asset.assetKey) &&
+            !forgottenKeys.has(asset.assetKey)
           ) {
             assetIdByKey.set(asset.assetKey, asset.id);
           }
@@ -949,12 +983,88 @@ export default class TableHealthIngest {
      */
     if (
       isCatalogChanged ||
-      result.created + result.dropped + result.restored > 0
+      result.created + result.dropped + result.restored + result.forgotten > 0
     ) {
       await ProjectCatalogs.forgetProjects([store.projectId]);
     }
 
     return result;
+  }
+
+  /*
+   * The store's tables that the collection says the database still has and
+   * does not watch (#12552) - the Microsoft tables a Dataverse collection
+   * once took for the environment's own, or a table no longer named to
+   * watch - forgotten with their checks, history, lineage and alerts'
+   * causes, as Remove from Data Observability forgets a database's tables.
+   * Their keys, so none is called dropped, and how many went. A
+   * collection that cannot say (an engine that watches every table, an
+   * older probe) forgets nothing, and a delete that fails is tried again
+   * at the next collection: it never fails this one.
+   */
+  private static async forgetUnwatchedTables(data: {
+    store: IngestStore;
+    existing: Array<DataAsset>;
+    seenKeys: Set<string>;
+    unwatched: Array<UnwatchedTable> | undefined;
+  }): Promise<ForgottenTables> {
+    const forgotten: Set<string> = new Set();
+    let deleted: number = 0;
+
+    if (!data.unwatched || data.unwatched.length === 0) {
+      return { keys: forgotten, deleted };
+    }
+
+    const unwatchedKeys: Set<string> = new Set(
+      data.unwatched.map((table: UnwatchedTable): string => {
+        return getDataTableKey(table.schema, table.name);
+      }),
+    );
+    const ids: Array<ObjectID> = [];
+
+    for (const asset of data.existing) {
+      if (
+        asset.id &&
+        asset.assetKey &&
+        unwatchedKeys.has(asset.assetKey) &&
+        !data.seenKeys.has(asset.assetKey)
+      ) {
+        ids.push(asset.id);
+        forgotten.add(asset.assetKey);
+      }
+    }
+
+    for (
+      let start: number = 0;
+      start < ids.length;
+      start += TABLES_FORGOTTEN_PER_DELETE
+    ) {
+      const batch: Array<ObjectID> = ids.slice(
+        start,
+        start + TABLES_FORGOTTEN_PER_DELETE,
+      );
+
+      try {
+        await DataAssetService.deleteBy({
+          query: {
+            projectId: data.store.projectId,
+            dataStoreId: data.store.id,
+            _id: QueryHelper.any(batch),
+          },
+          limit: batch.length,
+          skip: 0,
+          props: { isRoot: true },
+        });
+        deleted += batch.length;
+      } catch (error) {
+        logger.error(
+          `Data Observability: could not forget ${batch.length} tables of store ${data.store.id.toString()} that are no longer watched`,
+        );
+        logger.error(error);
+      }
+    }
+
+    return { keys: forgotten, deleted };
   }
 
   /*

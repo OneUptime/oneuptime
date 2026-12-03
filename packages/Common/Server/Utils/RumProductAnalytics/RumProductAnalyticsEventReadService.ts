@@ -3,6 +3,7 @@ import {
   DbJSONResponse,
   Results,
 } from "../../Services/AnalyticsDatabaseService";
+import { ResponseJSON } from "@clickhouse/client";
 import { SQL, Statement } from "../AnalyticsDatabase/Statement";
 import {
   getQuerySettings,
@@ -10,8 +11,11 @@ import {
 } from "../AnalyticsDatabase/QuerySettingsHelper";
 import CaptureSpan from "../Telemetry/CaptureSpan";
 import {
+  hasDataStarted,
+  keptForApplication,
   ProductAnalyticsRange,
   ProductAnalyticsScope,
+  RowsAndTotals,
 } from "./RumProductAnalyticsReadService";
 import AnalyticsTableName from "../../../Types/AnalyticsDatabase/AnalyticsTableName";
 import TableColumnType from "../../../Types/AnalyticsDatabase/TableColumnType";
@@ -78,7 +82,9 @@ import {
  * its own columns with a `pa` prefix (an alias spelling a physical column
  * would turn a WHERE on that column into a read of the aggregate), and
  * stops with an error - never a partial answer - after
- * INTERACTIVE_READ_TIME_LIMIT.
+ * INTERACTIVE_READ_TIME_LIMIT. A read that answers rows and their total
+ * folds the sessions once, its total the WITH TOTALS row of the same pass
+ * (#12251).
  */
 
 const READ_SETTINGS: string = getQuerySettings(INTERACTIVE_READ_TIME_LIMIT);
@@ -127,6 +133,23 @@ async function readRows(statement: Statement): Promise<Array<JSONObject>> {
   }>();
 
   return response.data || [];
+}
+
+/*
+ * A read whose GROUP BY carries WITH TOTALS: its rows, and the totals row
+ * ClickHouse computes over every group in the same pass, before ORDER BY
+ * and LIMIT cut the rows to a page. Over no rows at all the totals row is
+ * there, all zeros.
+ */
+async function readRowsAndTotals(statement: Statement): Promise<RowsAndTotals> {
+  statement.append(READ_SETTINGS);
+
+  const resultSet: Results =
+    await RumProductAnalyticsEventService.executeQuery(statement);
+
+  const response: ResponseJSON<JSONObject> = await resultSet.json<JSONObject>();
+
+  return { rows: response.data || [], totals: response.totals };
 }
 
 /* ---- Statement pieces. ---- */
@@ -602,36 +625,61 @@ export default class RumProductAnalyticsEventReadService {
 
   /*
    * When the earliest session the events table still keeps started, or
-   * null: every recorder sends a session's start first, and the session
-   * rows are few, so only they are read.
+   * null: every recorder sends a session's start first, so only the
+   * session starts are read.
+   *
+   * A session start's name is always '' (the ingest names none), so kind
+   * and name fix the table's key down to the time: read in order,
+   * ClickHouse stops at the first granule of each part, where counting the
+   * rows read every session start the application has kept (#12251). Kept
+   * per application once there is one (hasDataStarted).
+   *
+   * It is ordered by the whole key, not by the time alone. The new query
+   * analyzer rewrites name = '' as empty(name)
+   * (optimize_empty_string_comparisons), which no longer fixes the name
+   * for reading in order, and ORDER BY time read every session start
+   * again. The key's own order needs nothing fixed, under either analyzer.
    */
   @CaptureSpan()
   public static async getDataStartedAt(
     scope: ProductAnalyticsScope,
   ): Promise<number | null> {
-    const statement: Statement = SQL`SELECT toFloat64(count()) AS paRows, toFloat64(toUnixTimestamp64Milli(min(time))) AS paFirst FROM ${AnalyticsTableName.RumProductAnalyticsEvent} WHERE `;
-    statement.append(scopeClause(scope));
-    statement.append(
-      SQL` AND kind = ${{
-        type: TableColumnType.Text,
-        value: ProductAnalyticsEventKind.Session,
-      }}`,
-    );
+    const kept: JSONObject = await keptForApplication<JSONObject>({
+      namespace: "rum-product-analytics-event-data-started-at",
+      scope: scope,
+      work: async (): Promise<JSONObject> => {
+        const statement: Statement = SQL`SELECT toFloat64(toUnixTimestamp64Milli(time)) AS paFirst FROM ${AnalyticsTableName.RumProductAnalyticsEvent} WHERE `;
+        statement.append(scopeClause(scope));
+        statement.append(
+          SQL` AND kind = ${{
+            type: TableColumnType.Text,
+            value: ProductAnalyticsEventKind.Session,
+          }}`,
+        );
+        statement.append(
+          " AND name = '' ORDER BY projectId, rumApplicationId, kind, name, time LIMIT 1",
+        );
 
-    const row: JSONObject | undefined = (await readRows(statement))[0];
+        const row: JSONObject | undefined = (await readRows(statement))[0];
 
-    if (readNumber(row, "paRows") === 0) {
-      return null;
-    }
+        return { dataStartedAt: row ? readNumber(row, "paFirst") : null };
+      },
+      shouldCache: hasDataStarted,
+    });
 
-    return readNumber(row, "paFirst");
+    return hasDataStarted(kept) ? (kept["dataStartedAt"] as number) : null;
   }
 
   /*
    * One event day by day in the reader's zone - how many times it
    * happened and how many people did it - with every day of the range
    * there, and the range's totals (people over the range, not a sum of
-   * days).
+   * days), from the same pass (WITH TOTALS).
+   *
+   * Each session's events are joined out with their position in it:
+   * position 1 is one row per session, so paSessions, the rows at position
+   * 1, totals the sessions. On a day row it counts only the sessions whose
+   * first event fell that day, and is not read there.
    */
   @CaptureSpan()
   public static async getEventTrend(
@@ -640,33 +688,26 @@ export default class RumProductAnalyticsEventReadService {
     const byDay: Statement = SQL`SELECT toString(toDate(paTime, `;
     byDay.append(zone(request.timeZone));
     byDay.append(
-      ")) AS paDayText, toFloat64(count()) AS paEvents, toFloat64(uniqIf(paPersonKey, paPersonKey != '')) AS paUsers FROM (",
+      ")) AS paDayText, toFloat64(count()) AS paEvents, toFloat64(uniqIf(paPersonKey, paPersonKey != '')) AS paUsers, toFloat64(countIf(paEventPosition = 1)) AS paSessions FROM (",
     );
     byDay.append(eventSessions(request));
-    byDay.append(") ARRAY JOIN paS0 AS paTime GROUP BY paDayText");
+    byDay.append(
+      ") ARRAY JOIN paS0 AS paTime, arrayEnumerate(paS0) AS paEventPosition GROUP BY paDayText WITH TOTALS",
+    );
 
-    const totals: Statement = SQL`SELECT toFloat64(sum(length(paS0))) AS paEvents, toFloat64(uniqIf(paPersonKey, paPersonKey != '')) AS paUsers, toFloat64(count()) AS paSessions FROM (`;
-    totals.append(eventSessions(request));
-    totals.append(")");
-
-    const [days, dayRows, totalRows]: [
-      Array<string>,
-      Array<JSONObject>,
-      Array<JSONObject>,
-    ] = await Promise.all([
+    const [days, answer]: [Array<string>, RowsAndTotals] = await Promise.all([
       this.getPeriods({
         startTime: request.startTime,
         endTime: request.endTime,
         timeZone: request.timeZone,
         period: ProductAnalyticsRetentionPeriod.Day,
       }),
-      readRows(byDay),
-      readRows(totals),
+      readRowsAndTotals(byDay),
     ]);
 
     const counted: Map<string, JSONObject> = new Map<string, JSONObject>();
 
-    for (const row of dayRows) {
+    for (const row of answer.rows) {
       counted.set(readString(row, "paDayText"), row);
     }
 
@@ -681,9 +722,9 @@ export default class RumProductAnalyticsEventReadService {
           users: readNumber(row, "paUsers"),
         };
       }),
-      totalEvents: readNumber(totalRows[0], "paEvents"),
-      totalUsers: readNumber(totalRows[0], "paUsers"),
-      totalSessions: readNumber(totalRows[0], "paSessions"),
+      totalEvents: readNumber(answer.totals, "paEvents"),
+      totalUsers: readNumber(answer.totals, "paUsers"),
+      totalSessions: readNumber(answer.totals, "paSessions"),
     };
   }
 
@@ -692,7 +733,8 @@ export default class RumProductAnalyticsEventReadService {
    * of the event's properties or one of its user properties - the most
    * frequent values first, at most `limit`. A person who did the event with
    * two values counts on both rows, so the people column does not add up
-   * to the total, which comes back as well.
+   * to the total, which comes back as well, from the same pass (WITH
+   * TOTALS): every event of the range and everyone who did it.
    */
   @CaptureSpan()
   public static async getEventBreakdown(
@@ -732,6 +774,7 @@ export default class RumProductAnalyticsEventReadService {
         ? ") ARRAY JOIN paS0 AS paItem GROUP BY tupleElement(paItem, 1)"
         : ") ARRAY JOIN paS0 AS paValue GROUP BY paValue",
     );
+    rows.append(" WITH TOTALS");
     rows.append(
       SQL` ORDER BY paEvents DESC, paUsers DESC, paValue ASC LIMIT ${{
         type: TableColumnType.Number,
@@ -739,12 +782,8 @@ export default class RumProductAnalyticsEventReadService {
       }}`,
     );
 
-    const totals: Statement = SQL`SELECT toFloat64(sum(length(paS0))) AS paEvents, toFloat64(uniqIf(paPersonKey, paPersonKey != '')) AS paUsers FROM (`;
-    totals.append(eventSessions(request));
-    totals.append(")");
-
-    const [valueRows, totalRows]: [Array<JSONObject>, Array<JSONObject>] =
-      await Promise.all([readRows(rows), readRows(totals)]);
+    const answer: RowsAndTotals = await readRowsAndTotals(rows);
+    const valueRows: Array<JSONObject> = answer.rows;
 
     return {
       field: request.breakdown.field,
@@ -761,8 +800,8 @@ export default class RumProductAnalyticsEventReadService {
           };
         }),
       hasMore: valueRows.length > request.limit,
-      totalEvents: readNumber(totalRows[0], "paEvents"),
-      totalUsers: readNumber(totalRows[0], "paUsers"),
+      totalEvents: readNumber(answer.totals, "paEvents"),
+      totalUsers: readNumber(answer.totals, "paUsers"),
     };
   }
 

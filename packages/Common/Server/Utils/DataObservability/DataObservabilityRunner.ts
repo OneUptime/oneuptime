@@ -42,6 +42,7 @@ import TableHealthIngest, {
   TableHealthIngestResult,
 } from "./TableHealthIngest";
 import { readSkippedTables } from "../../../Types/DataObservability/SkippedTables";
+import { readWatchedDataverseTables } from "../../../Types/DataObservability/DataverseWatchedTables";
 
 /*
  * TABLE HEALTH COLLECTED BY ONEUPTIME'S OWN WORKERS.
@@ -253,6 +254,7 @@ export default class DataObservabilityRunner {
         tableHealthCollectedAt: true,
         tableHealthSkippedTables: true,
         watchedPaths: true,
+        watchedTables: true,
       },
       props: { isRoot: true },
     });
@@ -331,6 +333,8 @@ export default class DataObservabilityRunner {
             store.tableHealthSkippedTables,
             OneUptimeDate.getCurrentDate(),
           ),
+          // A Dataverse environment's tables named on its Settings page (#12552).
+          watchedTables: readWatchedDataverseTables(store.watchedTables),
         },
       );
     } catch (error) {
