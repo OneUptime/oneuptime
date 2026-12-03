@@ -213,15 +213,15 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 
 ## eBPF によるアプリケーショントレース
 
-チャートは、すべてのノードで [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) を実行します。OBI は eBPF プログラムを Linux カーネルに読み込み、各 Pod のネットワークトラフィックを監視するため、アプリを一切変更せずに (SDK もサイドカーもなしで) HTTP と HTTPS、gRPC、SQL と Redis の呼び出しを再構築できます。それらをトレースとリクエストメトリクスとして OneUptime に送信します。
+`--set ebpf.enabled=true` (または `--set profile=full`) にすると、チャートはすべてのノードで [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) を実行します。OBI は eBPF プログラムを Linux カーネルに読み込み、各 Pod のネットワークトラフィックを監視するため、アプリを一切変更せずに (SDK もサイドカーもなしで) HTTP と HTTPS、gRPC、SQL と Redis の呼び出しを再構築できます。それらをトレースとリクエストメトリクスとして OneUptime に送信します。
 
 1、2 分以内に、サービスが **製品 → トレース** とサービスマップに表示されます。`k8s.cluster.name` にはクラスターの名前が設定されるため、クラスターで絞り込めます。
 
-### eBPF をオフにするとき
+### eBPF をオンにする
 
-eBPF はデフォルトで有効です。次の場合は `--set ebpf.enabled=false` でオフにしてください。
+eBPF はデフォルトで無効です。次の場合を除き、`--set ebpf.enabled=true` でオンにしてください。
 
-- クラスターが **GKE Autopilot** または **EKS Fargate** の場合。これはそれぞれのプリセットが自動で行います。これらは特権 Pod を拒否しますが、OBI はプログラムを読み込むために特権が必要です。
+- クラスターが **GKE Autopilot** または **EKS Fargate** の場合。それぞれのプリセットは、`ebpf.enabled` の値にかかわらず eBPF をオフのままにします。これらは特権 Pod を拒否しますが、OBI はプログラムを読み込むために特権が必要です。
 - ノードが BTF のない **Linux 5.8** より古いカーネルで動いている場合。Debian 11、Ubuntu 20.10、Fedora 34、RHEL 9 以降なら問題ありません。
 - アプリがすでに OpenTelemetry SDK でトレースを送信していて、二重に受け取りたくない場合。
 

@@ -213,15 +213,15 @@ The log tailer then runs next to the node collectors, for the pods on Windows no
 
 ## Application traces with eBPF
 
-The chart runs [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) on every node. OBI loads eBPF programs into the Linux kernel and watches each pod's network traffic, so it can rebuild HTTP and HTTPS, gRPC, and SQL and Redis calls without any change to your apps: no SDK, no sidecar. It sends them to OneUptime as traces and request metrics.
+With `--set ebpf.enabled=true` (or `--set profile=full`), the chart runs [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) on every node. OBI loads eBPF programs into the Linux kernel and watches each pod's network traffic, so it can rebuild HTTP and HTTPS, gRPC, and SQL and Redis calls without any change to your apps: no SDK, no sidecar. It sends them to OneUptime as traces and request metrics.
 
 Your services appear under **Products → Traces** and on the service map within a minute or two, with `k8s.cluster.name` set to the cluster's name, so you can filter by cluster.
 
-### When to turn eBPF off
+### Turn eBPF on
 
-eBPF is on by default. Turn it off with `--set ebpf.enabled=false` when:
+eBPF is off by default. Turn it on with `--set ebpf.enabled=true`, unless:
 
-- The cluster is **GKE Autopilot** or **EKS Fargate**. Their presets do it for you: those platforms refuse privileged pods, and OBI must be privileged to load its programs.
+- The cluster is **GKE Autopilot** or **EKS Fargate**. Their presets leave eBPF off whatever `ebpf.enabled` says: those platforms refuse privileged pods, and OBI must be privileged to load its programs.
 - The nodes run a kernel older than **Linux 5.8** without BTF. Debian 11, Ubuntu 20.10, Fedora 34, RHEL 9 and later are fine.
 - Your apps already send traces with an OpenTelemetry SDK, and you do not want them twice.
 

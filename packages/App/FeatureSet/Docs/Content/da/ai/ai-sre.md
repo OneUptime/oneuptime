@@ -126,11 +126,11 @@ Hvert clusters side har et afsnit **AI** i sidemenuen:
 
 Clusterets **Oversigt** slutter med et kort **AI-agent**, der opsummerer AI-agentens side: om agenten er forbundet, om **Undersøg med kubectl** er slået til, hvordan rettelser køres (**Fra**, **Bed om godkendelse**, **Automatisk** eller **Spring godkendelse over**), og hvad der kræver opmærksomhed, med et link til AI-agentens side, hvor de ændres.
 
-### Kubernetes-AI-agenten: slået til som standard, skrivebeskyttet
+### Kubernetes-AI-agenten: slået fra som standard, skrivebeskyttet
 
-Chartet til [OneUptimes Kubernetes-agent](/docs/telemetry/kubernetes-agent) kører som standard Kubernetes-AI-agenten: én lille pod (`component=ai-agent`, image `oneuptime/kubernetes-ai-agent`) med en **skrivebeskyttet** ServiceAccount. Den forbinder med den API-nøgle, chartet allerede bruger, så der er intet at sætte op i dashboardet: inden for et minut viser clusterets AI-agentside den som **Forbundet**, og **Undersøg med kubectl** er slået til, medmindre nogen allerede har valgt AI-indstillinger for clusteret der, som så bevares, som de er.
+Chartet til [OneUptimes Kubernetes-agent](/docs/telemetry/kubernetes-agent) kører Kubernetes-AI-agenten, når `aiAgent.enabled` er true, som hver installationskommando i denne dokumentation og i dashboardet sætter den, eller med `profile=full`: én lille pod (`component=ai-agent`, image `oneuptime/kubernetes-ai-agent`) med en **skrivebeskyttet** ServiceAccount. Den forbinder med den API-nøgle, chartet allerede bruger, så der er intet at sætte op i dashboardet: inden for et minut viser clusterets AI-agentside den som **Forbundet**, og **Undersøg med kubectl** er slået til, medmindre nogen allerede har valgt AI-indstillinger for clusteret der, som så bevares, som de er.
 
-På en agent, der blev installeret, før Kubernetes-AI-agenten fandtes, skal du først opdatere dit chartindeks og derefter opgradere:
+På en agent, der blev installeret uden den eller før Kubernetes-AI-agenten fandtes, skal du først opdatere dit chartindeks og derefter opgradere:
 
 ```bash
 helm repo update

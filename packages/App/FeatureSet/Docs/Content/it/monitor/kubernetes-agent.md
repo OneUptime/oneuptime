@@ -213,15 +213,15 @@ Il lettore di log viene quindi eseguito accanto ai collector di nodo, solo per i
 
 ## Tracce applicative con eBPF
 
-Il chart esegue [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) su ogni nodo. OBI carica programmi eBPF nel kernel Linux e osserva il traffico di rete di ogni pod, così può ricostruire le chiamate HTTP e HTTPS, gRPC, e SQL e Redis senza alcuna modifica alle tue applicazioni: niente SDK, niente sidecar. Le invia a OneUptime come tracce e metriche delle richieste.
+Con `--set ebpf.enabled=true` (o `--set profile=full`), il chart esegue [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) su ogni nodo. OBI carica programmi eBPF nel kernel Linux e osserva il traffico di rete di ogni pod, così può ricostruire le chiamate HTTP e HTTPS, gRPC, e SQL e Redis senza alcuna modifica alle tue applicazioni: niente SDK, niente sidecar. Le invia a OneUptime come tracce e metriche delle richieste.
 
 I tuoi servizi compaiono in **Prodotti → Tracce** e sulla mappa dei servizi entro un paio di minuti, con `k8s.cluster.name` impostato sul nome del cluster, così puoi filtrare per cluster.
 
-### Quando disattivare eBPF
+### Attivare eBPF
 
-eBPF è attivo per impostazione predefinita. Disattivalo con `--set ebpf.enabled=false` quando:
+eBPF è disattivato per impostazione predefinita. Attivalo con `--set ebpf.enabled=true`, tranne quando:
 
-- Il cluster è **GKE Autopilot** o **EKS Fargate**. Lo fanno i loro preset per te: quelle piattaforme rifiutano i pod privilegiati, e OBI deve essere privilegiato per caricare i suoi programmi.
+- Il cluster è **GKE Autopilot** o **EKS Fargate**. I loro preset lasciano eBPF disattivato, qualunque cosa dica `ebpf.enabled`: quelle piattaforme rifiutano i pod privilegiati, e OBI deve essere privilegiato per caricare i suoi programmi.
 - I nodi eseguono un kernel precedente a **Linux 5.8** senza BTF. Debian 11, Ubuntu 20.10, Fedora 34, RHEL 9 e successivi vanno bene.
 - Le tue applicazioni inviano già tracce con un SDK OpenTelemetry, e non le vuoi doppie.
 
