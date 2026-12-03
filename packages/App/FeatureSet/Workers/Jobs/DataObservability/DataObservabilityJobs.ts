@@ -10,8 +10,8 @@ import DataReconciliationCompare from "Common/Server/Utils/DataObservability/Dat
 import {
   DATA_OBSERVABILITY_COLLECT_STORE_JOB,
   DATA_OBSERVABILITY_DISCOVER_TABLE_USAGE_JOB,
-  queueTableHealthCollection,
-  queueTableUsageDiscovery,
+  queueTableHealthCollectionForEach,
+  queueTableUsageDiscoveryForEach,
 } from "Common/Server/Utils/DataObservability/DataObservabilityJobs";
 import TableUsageDiscovery from "Common/Server/Utils/DataObservability/TableUsageDiscovery";
 import SpanDiscovery from "Common/Server/Utils/DataObservability/SpanDiscovery";
@@ -79,11 +79,9 @@ RunCron(
     timeoutInMS: 4 * 60 * 1000,
   },
   async () => {
-    for (const due of await DataObservabilityRunner.claimDueStores(
-      STORES_CLAIMED_PER_RUN,
-    )) {
-      await queueTableHealthCollection(due);
-    }
+    await queueTableHealthCollectionForEach(
+      await DataObservabilityRunner.claimDueStores(STORES_CLAIMED_PER_RUN),
+    );
   },
 );
 
@@ -161,9 +159,9 @@ RunCron(
     timeoutInMS: 4 * 60 * 1000,
   },
   async () => {
-    for (const projectId of await TableUsageDiscovery.getProjectIds()) {
-      await queueTableUsageDiscovery(projectId);
-    }
+    await queueTableUsageDiscoveryForEach(
+      await TableUsageDiscovery.getProjectIds(),
+    );
   },
 );
 

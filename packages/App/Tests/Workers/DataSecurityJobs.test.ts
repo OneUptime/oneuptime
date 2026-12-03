@@ -30,6 +30,9 @@ import { beforeEach, describe, expect, test } from "@jest/globals";
 const mockAddJob: jest.Mock = jest.fn(() => {
   return Promise.resolve(undefined);
 });
+const mockAddJobs: jest.Mock = jest.fn(() => {
+  return Promise.resolve([]);
+});
 const mockListProjectIds: jest.Mock = jest.fn();
 const mockListDiscoveryProjectIds: jest.Mock = jest.fn();
 const mockDueConnections: jest.Mock = jest.fn();
@@ -65,6 +68,7 @@ jest.mock("Common/Server/Infrastructure/Queue", () => {
     },
     default: {
       addJob: mockAddJob,
+      addJobs: mockAddJobs,
     },
   };
 });
@@ -424,25 +428,53 @@ function jobOf(data: Record<string, string>): QueueJob {
   return { data } as unknown as QueueJob;
 }
 
+interface BulkJob {
+  jobId: string;
+  jobName: string;
+  data: Record<string, string>;
+  options?: { deduplication?: { id: string } };
+}
+
 // What the crons queued since the last reset: [job name, payload, dedup id].
 function queuedSinceReset(): Array<[string, Record<string, string>, string]> {
-  return mockAddJob.mock.calls.map(
-    (call: Array<unknown>): [string, Record<string, string>, string] => {
-      const options: { deduplication?: { id: string } } = (call[4] || {}) as {
-        deduplication?: { id: string };
-      };
+  const oneAtATime: Array<[string, Record<string, string>, string]> =
+    mockAddJob.mock.calls.map(
+      (call: Array<unknown>): [string, Record<string, string>, string] => {
+        const options: { deduplication?: { id: string } } = (call[4] || {}) as {
+          deduplication?: { id: string };
+        };
 
-      return [
-        call[2] as string,
-        call[3] as Record<string, string>,
-        options.deduplication?.id || "",
-      ];
-    },
-  );
+        return [
+          call[2] as string,
+          call[3] as Record<string, string>,
+          options.deduplication?.id || "",
+        ];
+      },
+    );
+  const together: Array<[string, Record<string, string>, string]> =
+    mockAddJobs.mock.calls.flatMap(
+      (
+        call: Array<unknown>,
+      ): Array<[string, Record<string, string>, string]> => {
+        return (call[1] as Array<BulkJob>).map(
+          (job: BulkJob): [string, Record<string, string>, string] => {
+            return [
+              job.jobName,
+              job.data,
+              job.options?.deduplication?.id || "",
+            ];
+          },
+        );
+      },
+    );
+
+  return [...oneAtATime, ...together];
 }
 
 beforeEach(() => {
   mockAddJob.mockClear();
+  mockAddJobs.mockReset();
+  mockAddJobs.mockResolvedValue([] as never);
 
   for (const mock of [
     mockListProjectIds,
@@ -738,6 +770,71 @@ describe("Data Security jobs: what each cron queues", () => {
     }
 
     expect(mockAddJob).not.toHaveBeenCalled();
+    expect(mockAddJobs).not.toHaveBeenCalled();
+  });
+
+  test("each cron queues all it found in one call to the queue, never a job at a time (#12156)", async () => {
+    const projects: Array<ObjectID> = Array.from(
+      { length: 1000 },
+      (): ObjectID => {
+        return ObjectID.generate();
+      },
+    );
+    mockListProjectIds.mockResolvedValue(projects as never);
+    mockListDiscoveryProjectIds.mockResolvedValue(projects as never);
+    mockListProvingProjectIds.mockResolvedValue(projects as never);
+    mockDueConnections.mockResolvedValue(
+      projects.map((projectId: ObjectID) => {
+        return { projectId, cloudConnectionId: ObjectID.generate() };
+      }) as never,
+    );
+    mockClaimDueStores.mockResolvedValue(
+      projects.slice(0, 50).map((projectId: ObjectID) => {
+        return { projectId, dataStoreId: ObjectID.generate() };
+      }) as never,
+    );
+
+    for (const cron of CRONS) {
+      mockAddJobs.mockClear();
+
+      await runCron(cron.name);
+
+      expect([cron.name, mockAddJobs.mock.calls.length]).toEqual([
+        cron.name,
+        1,
+      ]);
+
+      const jobs: Array<BulkJob> = mockAddJobs.mock
+        .calls[0]![1] as Array<BulkJob>;
+
+      expect(mockAddJobs.mock.calls[0]![0]).toBe("Worker");
+      expect(jobs).toHaveLength(
+        cron.name === "DataSecurity:ScanDueStores" ? 50 : 1000,
+      );
+      // Each its own job: a fresh id after what it is about.
+      expect(
+        new Set(
+          jobs.map((job: BulkJob): string => {
+            return job.jobId;
+          }),
+        ).size,
+      ).toBe(jobs.length);
+    }
+
+    expect(mockAddJob).not.toHaveBeenCalled();
+  });
+
+  test("a cron whose jobs the queue cannot take logs it and does not fail: its next run asks again", async () => {
+    mockAddJobs.mockRejectedValue(new Error("Valkey went away") as never);
+
+    try {
+      await expect(runCron("DataSecurity:Discover")).resolves.toBeUndefined();
+      expect(mockedLogger.error).toHaveBeenCalledWith(
+        "DataSecurity: could not queue the discovery of 2 projects:",
+      );
+    } finally {
+      mockedLogger.error.mockClear();
+    }
   });
 
   test("a cron that cannot list what is due fails, so the failure is seen", async () => {

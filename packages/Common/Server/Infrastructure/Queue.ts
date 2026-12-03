@@ -87,6 +87,15 @@ export type QueueStats = {
   total: number;
 };
 
+/*
+ * The most jobs one addBulk sends (#12156). BullMQ writes a bulk add's
+ * jobs to Valkey as one pipeline, on the connection every queue of the
+ * process shares, and holds each job until every reply is back: a fan-out
+ * over tens of thousands of projects goes a thousand at a time, so no other
+ * queue's call waits behind all of it.
+ */
+export const MAX_JOBS_PER_BULK_ADD: number = 1000;
+
 export interface QueueBulkJobInput {
   jobId: string;
   jobName: string;
@@ -1343,7 +1352,10 @@ export default class Queue {
   /*
    * Enqueues a batch of one-off jobs in a single BullMQ Redis pipeline
    * (queue.addBulk), preserving deduplication and trace context propagation
-   * while reducing N Redis round trips to one (#11922).
+   * while reducing N Redis round trips to one (#11922): one for each
+   * MAX_JOBS_PER_BULK_ADD jobs, one after another (#12156). Like a
+   * deduplicated addJob, it never looks for a stored job with a job's id:
+   * BullMQ keeps a job that is still stored, and adds nothing for it.
    */
   @CaptureSpan()
   public static async addJobs(
@@ -1375,14 +1387,31 @@ export default class Queue {
       };
     });
 
-    try {
-      const addedJobs: Array<Job> = await queue.addBulk(bulkEntries);
-      this.recordQueueEnqueueMetric(queueName, "enqueued", addedJobs.length);
-      return addedJobs;
-    } catch (err) {
-      this.recordQueueEnqueueMetric(queueName, "error", jobs.length);
-      throw err;
+    const addedJobs: Array<Job> = [];
+
+    for (
+      let start: number = 0;
+      start < bulkEntries.length;
+      start += MAX_JOBS_PER_BULK_ADD
+    ) {
+      try {
+        const added: Array<Job> = await queue.addBulk(
+          bulkEntries.slice(start, start + MAX_JOBS_PER_BULK_ADD),
+        );
+        this.recordQueueEnqueueMetric(queueName, "enqueued", added.length);
+        addedJobs.push(...added);
+      } catch (err) {
+        // Counted as not queued: this pipeline's jobs, and every one after it.
+        this.recordQueueEnqueueMetric(
+          queueName,
+          "error",
+          bulkEntries.length - start,
+        );
+        throw err;
+      }
     }
+
+    return addedJobs;
   }
 
   private static recordQueueEnqueueMetric(
