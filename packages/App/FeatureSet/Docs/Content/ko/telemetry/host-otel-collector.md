@@ -468,7 +468,21 @@ receivers:
     start_at: end
 
   windowseventlog/security:
-    channel: Security
+    # Not the whole Security log: only the events Security Events reads.
+    # To read every event, put "channel: Security" in place of the query:
+    # the receiver takes one or the other, never both.
+    query: |
+      <QueryList>
+        <Query Id="0" Path="Security">
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and EventID=4624] and EventData[Data[@Name='LogonType']='2' or Data[@Name='LogonType']='8' or Data[@Name='LogonType']='9' or Data[@Name='LogonType']='10']]</Select>
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and EventID=4624] and EventData[Data[@Name='LogonType']='11' or Data[@Name='LogonType']='12' or Data[@Name='LogonType']='13']]</Select>
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and (EventID=4625 or EventID=4648 or EventID=4688 or EventID=4697 or EventID=4698 or EventID=4699 or EventID=4700 or EventID=4701)]]</Select>
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and (EventID=4702 or EventID=4719 or EventID=4720 or EventID=4722 or EventID=4723 or EventID=4724 or EventID=4725 or EventID=4726)]]</Select>
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and (EventID=4728 or EventID=4729 or EventID=4732 or EventID=4733 or EventID=4740 or EventID=4756 or EventID=4757 or EventID=4767)]]</Select>
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and (EventID=4771 or EventID=4781)]]</Select>
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Eventlog'] and (EventID=1102)]]</Select>
+        </Query>
+      </QueryList>
     start_at: end
 
   # Powers the Services tab (otelcol-contrib v0.155.0+).
@@ -807,13 +821,12 @@ receivers:
 
 ### Windows 이벤트 로그
 
-위의 Windows 구성은 `System`, `Application`, `Security` 채널을 구독합니다. 양이 많은 `Security` 채널을 일부 이벤트 ID로 좁히려면:
+위의 Windows 구성은 `System`, `Application` 채널을 구독합니다. `Security` 채널에서는 `query`로 [보안 이벤트](/docs/telemetry/security-events)가 읽는 이벤트만 읽습니다. 로그인, 시작된 프로세스, 계정·그룹·서비스·예약된 작업·감사 정책의 변경, 로그 지우기입니다. 네트워크 및 서비스 로그온, 로그오프, Kerberos 티켓은 제외되며, 이는 도메인 컨트롤러나 파일 서버 로그의 대부분을 차지합니다. 채널 전체를 읽으려면 `channel: Security`를 `query` 대신 넣으세요. 수신기는 둘 중 하나만 받으며, 둘 다는 받지 않습니다.
 
 ```yaml
 windowseventlog/security:
   channel: Security
   start_at: end
-  query: "*[System[(EventID=4625 or EventID=4740)]]"
 ```
 
 다른 채널(*Event Viewer → Applications and Services Logs* 아래의 모든 채널)을 읽으려면 정확한 이름을 사용하세요:

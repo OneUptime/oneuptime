@@ -3323,8 +3323,9 @@ describe("recurring events", () => {
   });
 
   it("is run every minute: the job creates the event and moves a template's next time on to the schedule's next event", () => {
-    expect(recurringJob).toContain(
-      "{ schedule: EVERY_MINUTE, runOnStartup: false }",
+    // Its options go on with a time limit of its own (#12154).
+    expect(recurringJob).toMatch(
+      /\{\s*schedule: EVERY_MINUTE,\s*runOnStartup: false,/,
     );
     expect(recurringJob).toContain(RECURRING_TEMPLATES_QUERY);
     expect(

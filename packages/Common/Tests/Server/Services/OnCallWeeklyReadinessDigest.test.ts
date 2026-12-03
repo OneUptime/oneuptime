@@ -1,4 +1,6 @@
 import DatabaseConfig from "../../../Server/DatabaseConfig";
+import GlobalCache from "../../../Server/Infrastructure/GlobalCache";
+import JobDeadline from "../../../Server/Utils/JobDeadline";
 import OnCallDutyPolicyService from "../../../Server/Services/OnCallDutyPolicyService";
 import OnCallReadinessService, {
   ReadinessStatus,
@@ -69,11 +71,12 @@ import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
  * importing this file. Mocked before the job module is imported, both to keep
  * the import inert and to capture the registration itself.
  */
-type CronHandler = () => Promise<void>;
+type CronHandler = (deadline?: JobDeadline) => Promise<void>;
 
 interface CapturedCronOptions {
   schedule: string;
   runOnStartup: boolean;
+  timeoutInMS?: number;
 }
 
 const mockCapturedJobs: Record<string, CronHandler> = {};
@@ -98,6 +101,7 @@ jest.mock("../../../../App/FeatureSet/Workers/Utils/Cron", () => {
 // Imported AFTER the mock above so the registration lands in it.
 import {
   JOB_NAME,
+  WEEKLY_READINESS_DIGEST_TIME_LIMIT_MS,
   MAX_RESPONDERS_LISTED_PER_SECTION,
   ProjectDigest,
   buildProjectDigest,
@@ -1017,5 +1021,102 @@ describe("WeeklyReadinessDigest - the weekly sweep", () => {
       OTHER_PROJECT_ID.toString(),
     );
     expect(loggerErrorSpy).toHaveBeenCalled();
+  });
+});
+
+/*
+ * The cron hands its run over (#12154): a project at a time, in order of id
+ * from the one after the project its last run started last, and none once the
+ * run's two-hour deadline has passed - next week's run starts with the rest.
+ * The run's place is kept in memory here, in place of Valkey.
+ */
+describe("WeeklyReadinessDigest - stopped at its deadline", () => {
+  let cursors: Map<string, string>;
+
+  function mailedProjects(): Array<string> {
+    return sendEmailSpy.mock.calls.map((call: Array<unknown>): string => {
+      return (call[0] as ObjectID).toString();
+    });
+  }
+
+  beforeEach(() => {
+    cursors = new Map<string, string>();
+
+    jest
+      .spyOn(GlobalCache, "getString")
+      .mockImplementation(
+        async (_namespace: string, key: string): Promise<string | null> => {
+          return cursors.get(key) || null;
+        },
+      );
+    jest
+      .spyOn(GlobalCache, "setString")
+      .mockImplementation(
+        async (
+          _namespace: string,
+          key: string,
+          value: string,
+        ): Promise<void> => {
+          cursors.set(key, value);
+        },
+      );
+
+    // Read in another order than their ids'.
+    policyFindAllBySpy.mockResolvedValue([
+      makePolicy(OTHER_PROJECT_ID),
+      makePolicy(PROJECT_ID),
+    ]);
+    projectFindAllBySpy.mockResolvedValue([
+      makeProject({ id: OTHER_PROJECT_ID, name: "Acme Staging" }),
+      makeProject({ id: PROJECT_ID }),
+    ]);
+    readinessSpy.mockResolvedValue(
+      makeSummary({ users: [makeUserReadiness()] }),
+    );
+  });
+
+  test("has a time limit of its own: two hours of the week", () => {
+    expect(mockCapturedOptions[JOB_NAME]).toEqual({
+      schedule: EVERY_WEEK,
+      runOnStartup: false,
+      timeoutInMS: WEEKLY_READINESS_DIGEST_TIME_LIMIT_MS,
+    });
+    expect(WEEKLY_READINESS_DIGEST_TIME_LIMIT_MS).toBe(2 * 60 * 60 * 1000);
+  });
+
+  test("tells no more owners once its deadline has passed, and the next week's run starts with the rest", async () => {
+    const deadline: JobDeadline = new JobDeadline();
+    sendEmailSpy.mockImplementation(async (): Promise<void> => {
+      deadline.end();
+    });
+
+    await mockCapturedJobs[JOB_NAME]!(deadline);
+
+    expect(mailedProjects()).toEqual([PROJECT_ID.toString()]);
+    expect(cursors.get(JOB_NAME)).toBe(PROJECT_ID.toString());
+    expect(loggerWarnSpy).toHaveBeenCalledWith(
+      `${JOB_NAME}: started 1 of 2 before its deadline passed; its next run carries on with the rest.`,
+    );
+
+    sendEmailSpy.mockReset();
+    sendEmailSpy.mockResolvedValue(undefined);
+
+    await mockCapturedJobs[JOB_NAME]!(new JobDeadline());
+
+    expect(mailedProjects()).toEqual([
+      OTHER_PROJECT_ID.toString(),
+      PROJECT_ID.toString(),
+    ]);
+  });
+
+  test("called without the job's run, every project in the order read, and no place kept", async () => {
+    await sendWeeklyReadinessDigests();
+
+    expect(mailedProjects()).toEqual([
+      OTHER_PROJECT_ID.toString(),
+      PROJECT_ID.toString(),
+    ]);
+    expect(GlobalCache.getString).not.toHaveBeenCalled();
+    expect(GlobalCache.setString).not.toHaveBeenCalled();
   });
 });

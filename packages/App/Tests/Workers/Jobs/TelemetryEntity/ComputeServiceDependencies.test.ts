@@ -41,16 +41,24 @@ import { toStoredColumns } from "Common/Tests/Types/MessageQueue/MessagingTeleme
  * that one failing source or project never costs the others their edges.
  */
 
-type CronHandler = () => Promise<void>;
+type CronHandler = (deadline?: JobDeadline) => Promise<void>;
+
+interface CronOptions {
+  schedule: string;
+  runOnStartup: boolean;
+  timeoutInMS?: number;
+}
 
 const mockCapturedJobs: Record<string, CronHandler> = {};
+const mockCapturedOptions: Record<string, CronOptions> = {};
 
 jest.mock("../../../../FeatureSet/Workers/Utils/Cron", () => {
   return {
     __esModule: true,
     default: jest.fn(
-      (jobName: string, _options: unknown, runFunction: CronHandler): void => {
+      (jobName: string, options: unknown, runFunction: CronHandler): void => {
         mockCapturedJobs[jobName] = runFunction;
+        mockCapturedOptions[jobName] = options as CronOptions;
       },
     ),
   };
@@ -128,6 +136,10 @@ jest.mock("Common/Server/Types/Database/QueryHelper", () => {
 });
 
 import logger from "Common/Server/Utils/Logger";
+import GlobalCache from "Common/Server/Infrastructure/GlobalCache";
+import JobDeadline, {
+  JOB_DEADLINE_GRACE_MS,
+} from "Common/Server/Utils/JobDeadline";
 import SpanService from "Common/Server/Services/SpanService";
 import MetricService from "Common/Server/Services/MetricService";
 import ServiceService from "Common/Server/Services/ServiceService";
@@ -178,6 +190,7 @@ import ClickhouseDatabase, {
 import StatementGenerator from "Common/Server/Utils/AnalyticsDatabase/StatementGenerator";
 import { Statement } from "Common/Server/Utils/AnalyticsDatabase/Statement";
 import {
+  COMPUTE_SERVICE_DEPENDENCIES_TIME_LIMIT_MS,
   MAX_DATABASE_ENDPOINT_ROWS,
   MAX_MESSAGE_QUEUE_METRIC_ROWS,
   MAX_MESSAGE_QUEUE_SPAN_ROWS,
@@ -714,6 +727,174 @@ describe("the cron run", () => {
         return String(call[0]).includes("INNER JOIN");
       }),
     ).toBe(true);
+  });
+});
+
+/*
+ * ---- The run stops at its deadline (#12154) ---------------------------------
+ *
+ * The run used to have the 5-minute default limit and no deadline: past it,
+ * the run was failed and its lock given back while it went on through every
+ * project, and ten minutes in the next run started beside it. Now no project
+ * is started once the deadline has passed, and the next run starts with the
+ * projects this one did not reach. Where the last run was is kept in Valkey:
+ * here, in a map.
+ */
+describe("the cron run stops at its deadline", () => {
+  const THIRD_PROJECT_ID: string = "5d6e7f80-9a0b-4c1d-8e2f-3a4b5c6d7e8f";
+  // In the order the runs go through them: by id.
+  const ALL_PROJECTS: Array<string> = [
+    OTHER_PROJECT_ID,
+    THIRD_PROJECT_ID,
+    PROJECT_ID,
+  ];
+  const TEN_MINUTES_IN_MS: number = 10 * 60 * 1000;
+
+  // Every project's probe calls its api: one edge each.
+  function arrangeProjects(): void {
+    arrange({
+      projects: ALL_PROJECTS,
+      traced: [
+        {
+          callerServiceId: IDS["probe"],
+          calleeServiceId: IDS["api"],
+          callCount: 1,
+          errorCount: 0,
+          avgDurationNano: 1,
+        },
+      ],
+    });
+  }
+
+  let cursors: Map<string, string>;
+  let spies: Array<{ mockRestore: () => void }>;
+
+  // The projects a run's dependency queries were for, in the order run.
+  function projectsRun(): Array<string> {
+    const projects: Array<string> = [];
+
+    for (const call of spanMock.executeQuery.mock.calls) {
+      const sql: string = String(call[0]);
+
+      if (!sql.includes("INNER JOIN")) {
+        continue;
+      }
+
+      const projectId: string = sql.match(/projectId = '([^']+)'/)![1]!;
+
+      if (projects[projects.length - 1] !== projectId) {
+        projects.push(projectId);
+      }
+    }
+
+    return projects;
+  }
+
+  // Ends `deadline` as the first project's dependency query is made.
+  function endDeadlineDuringFirstProject(deadline: JobDeadline): void {
+    const run: (sql: string) => Promise<unknown> =
+      spanMock.executeQuery.getMockImplementation() as (
+        sql: string,
+      ) => Promise<unknown>;
+
+    spanMock.executeQuery.mockImplementation(async (sql: string) => {
+      if (sql.includes("INNER JOIN")) {
+        deadline.end();
+      }
+
+      return run(sql);
+    });
+  }
+
+  beforeEach(() => {
+    cursors = new Map<string, string>();
+    spies = [
+      jest
+        .spyOn(GlobalCache, "getString")
+        .mockImplementation(
+          async (_namespace: string, key: string): Promise<string | null> => {
+            return cursors.get(key) || null;
+          },
+        ),
+      jest
+        .spyOn(GlobalCache, "setString")
+        .mockImplementation(
+          async (_namespace: string, key: string, value: string) => {
+            cursors.set(key, value);
+          },
+        ),
+    ];
+    arrangeProjects();
+  });
+
+  afterEach(() => {
+    for (const spy of spies) {
+      spy.mockRestore();
+    }
+  });
+
+  test("has a time limit that ends, its grace included, before the next run starts", () => {
+    expect(mockCapturedOptions[JOB_NAME]).toEqual({
+      schedule: "*/10 * * * *",
+      runOnStartup: false,
+      timeoutInMS: COMPUTE_SERVICE_DEPENDENCIES_TIME_LIMIT_MS,
+    });
+    expect(
+      COMPUTE_SERVICE_DEPENDENCIES_TIME_LIMIT_MS + JOB_DEADLINE_GRACE_MS,
+    ).toBeLessThan(TEN_MINUTES_IN_MS);
+  });
+
+  test("starts no project once its deadline has passed", async () => {
+    const deadline: JobDeadline = new JobDeadline();
+    deadline.end();
+
+    await mockCapturedJobs[JOB_NAME]!(deadline);
+
+    expect(projectsRun()).toEqual([]);
+    expect(relationshipMock.reconcileRelationships).not.toHaveBeenCalled();
+    expect(logger.warn).toHaveBeenCalledWith(
+      `${JOB_NAME}: started 0 of 3 before its deadline passed; its next run carries on with the rest.`,
+    );
+  });
+
+  test("finishes the project in flight as the deadline passes, and starts no other", async () => {
+    const deadline: JobDeadline = new JobDeadline();
+    endDeadlineDuringFirstProject(deadline);
+
+    await mockCapturedJobs[JOB_NAME]!(deadline);
+
+    expect(projectsRun()).toEqual([OTHER_PROJECT_ID]);
+    // Its edges were written all the same.
+    expect(relationshipMock.reconcileRelationships).toHaveBeenCalledTimes(1);
+    expect(
+      relationshipMock.reconcileRelationships.mock.calls[0][0].projectId.toString(),
+    ).toBe(OTHER_PROJECT_ID);
+  });
+
+  test("the next run starts with the projects the last one did not reach, then the ones it did", async () => {
+    const first: JobDeadline = new JobDeadline();
+    endDeadlineDuringFirstProject(first);
+
+    await mockCapturedJobs[JOB_NAME]!(first);
+
+    expect(projectsRun()).toEqual([OTHER_PROJECT_ID]);
+
+    spanMock.executeQuery.mockClear();
+    arrangeProjects();
+
+    await mockCapturedJobs[JOB_NAME]!(JobDeadline.none());
+
+    expect(projectsRun()).toEqual([
+      THIRD_PROJECT_ID,
+      PROJECT_ID,
+      OTHER_PROJECT_ID,
+    ]);
+  });
+
+  test("run as before when it has no deadline: every project", async () => {
+    await mockCapturedJobs[JOB_NAME]!();
+
+    expect(projectsRun()).toEqual(ALL_PROJECTS);
   });
 });
 

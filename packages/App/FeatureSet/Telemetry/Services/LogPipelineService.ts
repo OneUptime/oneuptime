@@ -90,9 +90,13 @@ const loggedInvalidGrokPatterns: Set<string> = new Set<string>();
 const MAX_LOGGED_INVALID_KEY_VALUE_CONFIGS: number = 1000;
 const loggedInvalidKeyValueConfigs: Set<string> = new Set<string>();
 
+/*
+ * A project's, kept a minute: loads that overlap share one read.
+ * A read again that fails answers what the last one found (#12532).
+ */
 const pipelineCache: PipelineCache<Array<LoadedPipeline>> = new PipelineCache<
   Array<LoadedPipeline>
->(MAX_CACHED_PROJECTS, CACHE_TTL_MS);
+>(MAX_CACHED_PROJECTS, CACHE_TTL_MS, "log pipelines");
 
 // Only a project with an enabled pipeline is read at all (#12281).
 const configuredProjects: ConfiguredProjects = new ConfiguredProjects({
@@ -105,6 +109,8 @@ export class LogPipelineService {
     projectId: ObjectID,
   ): Promise<Array<LoadedPipeline>> {
     if (!(await configuredProjects.mayHave(projectId))) {
+      // Its last read is not answered once it has some again (#12532).
+      pipelineCache.forget(projectId.toString());
       return [];
     }
 

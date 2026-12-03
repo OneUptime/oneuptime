@@ -100,6 +100,9 @@ const AS_WRITTEN: Readonly<Record<string, string>> = {
     SERVER_LOG,
   "packages/Common/Server/Infrastructure/Postgres/SchemaMigrationWait.ts":
     SERVER_LOG,
+  // That a process reads from the primary for a while: Valkey did not answer for the marks of recent writes (#12186).
+  "packages/Common/Server/Infrastructure/Postgres/ReadReplicaRouting.ts":
+    SERVER_LOG,
   "packages/Common/Server/Utils/RateLimit/WrongKeyLimit.ts": SERVER_LOG,
   "packages/Common/Server/Utils/Alert/AlertOnCallRulesOnOwnerChange.ts":
     SERVER_LOG,
@@ -180,6 +183,9 @@ const AS_WRITTEN: Readonly<Record<string, string>> = {
     "a table's CSV export, a cell a spreadsheet reads as written",
   "packages/Common/Utils/Host/HostLogSessionFile.ts":
     "a log session's lines downloaded as the text `logcat -v threadtime` prints, OneUptime's own lines in it written as Logcat's dividers: a log file, read as written",
+  // A no-break space in a config file is one a person copies into a line the YAML parser then refuses.
+  "packages/Common/Utils/HostCollector/HostCollectorDefaultConfig.ts":
+    "a host collector's YAML config and its comments, which the collector reads and an operator edits as written: a page draws it only in the code editor, whose lines do not wrap",
   "packages/Common/Server/Services/AIBillingService.ts":
     "a failed charge's line in the server's log (the owners' recharge email holds its amounts)",
   "packages/Common/Server/Services/NotificationService.ts":

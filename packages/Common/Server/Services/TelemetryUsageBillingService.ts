@@ -29,6 +29,7 @@ import RumSessionService from "./RumSessionService";
 import ProfileSampleService from "./ProfileSampleService";
 import DiskSize from "../../Types/DiskSize";
 import logger from "../Utils/Logger";
+import JobDeadline from "../Utils/JobDeadline";
 import ServiceModel from "../../Models/DatabaseModels/Service";
 import HostService from "./HostService";
 import DockerHostService from "./DockerHostService";
@@ -1162,9 +1163,14 @@ export class Service extends DatabaseService<Model> {
    * window: the retention is at least TELEMETRY_USAGE_MIN_RETENTION_IN_DAYS,
    * well past TELEMETRY_USAGE_STAGING_LOOKBACK_IN_DAYS, and a day deleted
    * inside the window would be staged - and billed - again.
+   *
+   * A batch at a time, none started once `deadline` has passed: what is
+   * left is the next run's (#12154).
    */
   @CaptureSpan()
-  public async deleteUsageOlderThanRetention(): Promise<{
+  public async deleteUsageOlderThanRetention(
+    deadline: JobDeadline = JobDeadline.none(),
+  ): Promise<{
     deleted: number;
     cutoff: Date;
     retentionInDays: number;
@@ -1185,7 +1191,7 @@ export class Service extends DatabaseService<Model> {
       return {
         deleted: await this.hardDeleteAllWhere((): Query<Model> => {
           return { createdAt: QueryHelper.lessThan(cutoff) };
-        }),
+        }, deadline),
         cutoff: cutoff,
         retentionInDays: retentionInDays,
       };
@@ -1204,14 +1210,14 @@ export class Service extends DatabaseService<Model> {
         createdAt: QueryHelper.lessThan(cutoff),
         isReportedToBillingProvider: true,
       };
-    });
+    }, deadline);
 
     deleted += await this.hardDeleteAllWhere((): Query<Model> => {
       return {
         createdAt: QueryHelper.lessThan(cutoff),
         totalCostInUSD: QueryHelper.lessThanEqualTo(0),
       };
-    });
+    }, deadline);
 
     const unreportedCutoff: Date = daysAgo(
       TELEMETRY_USAGE_UNREPORTED_BILLING_RETENTION_IN_DAYS,
@@ -1219,7 +1225,7 @@ export class Service extends DatabaseService<Model> {
 
     deleted += await this.hardDeleteAllWhere((): Query<Model> => {
       return { createdAt: QueryHelper.lessThan(unreportedCutoff) };
-    });
+    }, deadline);
 
     return {
       deleted: deleted,
@@ -1228,14 +1234,22 @@ export class Service extends DatabaseService<Model> {
     };
   }
 
-  // Every row the query matches, deleted a batch at a time; how many.
+  /*
+   * Every row the query matches, deleted a batch at a time, until the
+   * deadline passes; how many.
+   */
   private async hardDeleteAllWhere(
     getQuery: () => Query<Model>,
+    deadline: JobDeadline,
   ): Promise<number> {
     let deleted: number = 0;
     let deletedInBatch: number = 0;
 
     do {
+      if (deadline.hasPassed()) {
+        break;
+      }
+
       deletedInBatch = await this.hardDeleteBy({
         query: getQuery(),
         props: {

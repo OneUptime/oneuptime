@@ -19,8 +19,8 @@ import ts from "typescript";
  * to be deleted (DatabaseService.hardDeleteItemsOlderThanInDays) - or for
  * its soft-deleted rows to be purged on every installation
  * (purgesSoftDeletedRowsOnEveryInstall), or for its logs to be kept as long
- * as a self-hosted server's admin sets for their kind
- * (hardDeleteItemsOlderThanServerLogRetention, #12202) - and is not in that
+ * as a self-hosted server's admin sets for their kind (its override of
+ * DatabaseService.serverLogRetention, #12202) - and is not in that
  * list is never purged at all. A dashboard's and a form's private user sessions (#10275,
  * #10447) were: their base class asked for their expired refresh tokens to
  * go 30 days after they lapse, and nothing ever deleted one.
@@ -59,7 +59,7 @@ enum PurgeAsk {
   Window = "a window",
   // this.purgesSoftDeletedRowsOnEveryInstall = true
   SoftDeletedRows = "its soft-deleted rows purged on every install",
-  // this.hardDeleteItemsOlderThanServerLogRetention(kind, column)
+  // public override get serverLogRetention(): { kind, columnName }
   ServerLogLength = "the server's length for its kind of logs",
 }
 
@@ -118,11 +118,15 @@ function asksOf(declaration: ts.ClassDeclaration): Array<PurgeAsk> {
       asks.add(PurgeAsk.Window);
     }
 
+    // An override: DatabaseService's own, which says no kind, asks nothing.
     if (
-      ts.isCallExpression(node) &&
-      isThisMember(
-        node.expression,
-        "hardDeleteItemsOlderThanServerLogRetention",
+      ts.isGetAccessorDeclaration(node) &&
+      ts.isIdentifier(node.name) &&
+      node.name.text === "serverLogRetention" &&
+      Boolean(
+        node.modifiers?.some((modifier: ts.ModifierLike): boolean => {
+          return modifier.kind === ts.SyntaxKind.OverrideKeyword;
+        }),
       )
     ) {
       asks.add(PurgeAsk.ServerLogLength);
@@ -654,6 +658,9 @@ describe("the guard itself", () => {
     DatabaseService: [
       "class DatabaseService<T> {",
       "  public hardDeleteItemsOlderThanInDays(column: string, days: number): void {}",
+      "  public get serverLogRetention(): ServerLogRetentionOfTable | null {",
+      "    return null;",
+      "  }",
       "}",
       "export default DatabaseService;",
     ].join("\n"),
@@ -735,15 +742,14 @@ describe("the guard itself", () => {
       readServiceSource(
         "RunLogService",
         [
-          'import DatabaseService from "./DatabaseService";',
+          'import DatabaseService, { ServerLogRetentionOfTable } from "./DatabaseService";',
           'import { LogRetentionKind } from "../../Types/Retention/LogRetention";',
           "export class Service extends DatabaseService<Model> {",
           "  public constructor() {",
           "    super(Model);",
-          "    this.hardDeleteItemsOlderThanServerLogRetention(",
-          "      LogRetentionKind.RunLogs,",
-          '      "createdAt",',
-          "    );",
+          "  }",
+          "  public override get serverLogRetention(): ServerLogRetentionOfTable {",
+          '    return { kind: LogRetentionKind.RunLogs, columnName: "createdAt" };',
           "  }",
           "}",
           "export default new Service();",

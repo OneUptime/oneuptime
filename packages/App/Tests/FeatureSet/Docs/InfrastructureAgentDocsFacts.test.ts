@@ -42,6 +42,8 @@ import {
   HOST_COLLECTOR_EXCLUDED_INTERFACES,
   HOST_COLLECTOR_NETWORK_EXCLUSION,
   HOST_COLLECTOR_PROCESS_SERIES,
+  WINDOWS_SECURITY_LOG_QUERY,
+  WINDOWS_SECURITY_LOG_RECEIVER_SETTINGS,
   JOURNALD_SYSTEMD_EXIT_CODE_ATTRIBUTE,
   JOURNALD_SYSTEMD_EXIT_STATUS_ATTRIBUTE,
   JOURNALD_SYSTEMD_RESULT_ATTRIBUTE,
@@ -1510,6 +1512,77 @@ describe("the host collector page, against the setup guide", () => {
         "would count it more than once",
         "`exclude.devices`",
       );
+    });
+
+    /*
+     * Of the Security log, the Windows config reads what Security Events
+     * reads, with OneUptime's default's own query (#12454): on a domain
+     * controller or a file server the rest is most of the log, and nothing
+     * in OneUptime reads it.
+     */
+    it("reads of the Security log what OneUptime's default does", () => {
+      const codes: Array<string> = fencesOf(HOST_PAGE)
+        .filter((fence: DocsFence): boolean => {
+          return (
+            fence.info === 'yaml title="config.yaml"' &&
+            fence.code.includes("windowseventlog/security:")
+          );
+        })
+        .map((fence: DocsFence): string => {
+          return fence.code;
+        });
+
+      // The Windows config.
+      expect(codes).toHaveLength(1);
+      expect(
+        at(yamlOf(codes[0]!), "receivers.windowseventlog/security"),
+      ).toEqual({
+        query: `${WINDOWS_SECURITY_LOG_QUERY}\n`,
+        start_at: "end",
+      });
+      expect(codes[0]).toContain(
+        `  windowseventlog/security:\n${WINDOWS_SECURITY_LOG_RECEIVER_SETTINGS}\n`,
+      );
+      lineWith(
+        HOST_PAGE,
+        "Of the `Security` channel it reads, with a `query`, only the events [Security Events](/docs/telemetry/security-events) reads",
+        "put `channel: Security` in place of the `query`",
+      );
+    });
+
+    /*
+     * The receiver takes a channel or a query, and refuses both: a snippet
+     * with both stops the collector it is pasted into.
+     */
+    it("gives every Windows event log receiver on the page a channel or a query, never both", () => {
+      const EVENT_LOG_RECEIVER: RegExp =
+        /^(windowseventlog|windows_event_log)(\/|$)/;
+      const receivers: Array<[string, YamlNode]> = fencesOf(HOST_PAGE)
+        .filter((fence: DocsFence): boolean => {
+          return fence.lang === "yaml";
+        })
+        .flatMap((fence: DocsFence): Array<[string, YamlNode]> => {
+          const document: YamlNode = yamlOf(fence.code);
+          const listed: YamlNode =
+            (at(document, "receivers") as YamlNode | undefined) || document;
+
+          return Object.keys(listed)
+            .filter((name: string): boolean => {
+              return EVENT_LOG_RECEIVER.test(name);
+            })
+            .map((name: string): [string, YamlNode] => {
+              return [name, listed[name] as YamlNode];
+            });
+        });
+
+      // The Windows config's three, and the two snippets.
+      expect(receivers).toHaveLength(5);
+      for (const [name, receiver] of receivers) {
+        expect([name, "channel" in receiver !== "query" in receiver]).toEqual([
+          name,
+          true,
+        ]);
+      }
     });
 
     it("stamps every attribute the inventory table says resourcedetection sets", () => {

@@ -41,12 +41,14 @@ const MAX_CACHED_PROJECTS: number = 10_000;
 /*
  * A project's, kept a minute: loads that overlap share one read
  * (PipelineCache). Only a project with an enabled row is read at all
- * (ConfiguredProjects, #12281): any other has none.
+ * (ConfiguredProjects, #12281): any other has none. A read again that
+ * fails answers what the last one found (#12532).
  */
 const dropFilterCache: PipelineCache<Array<LoadedTraceDropFilter>> =
   new PipelineCache<Array<LoadedTraceDropFilter>>(
     MAX_CACHED_PROJECTS,
     CACHE_TTL_MS,
+    "trace drop filters",
   );
 
 const configuredProjects: ConfiguredProjects = new ConfiguredProjects({
@@ -59,6 +61,8 @@ export class TraceDropFilterService {
     projectId: ObjectID,
   ): Promise<Array<LoadedTraceDropFilter>> {
     if (!(await configuredProjects.mayHave(projectId))) {
+      // Its last read is not answered once it has some again (#12532).
+      dropFilterCache.forget(projectId.toString());
       return [];
     }
 

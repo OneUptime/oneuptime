@@ -149,6 +149,8 @@ Hver gemt ændring er en ny version, og de værter, den gælder for, får den in
 
 En vært kører den første konfiguration på listen, der gælder for den: Træk rækkerne under **Collector-konfigurationer** for at ændre rækkefølgen. Sæt de smalleste konfigurationer først, f.eks. en til webservere med `env:production`, og brede, f.eks. en til alle Linux-værter, efter dem. Hver række viser, hvor mange værter der kører konfigurationen, og på hvor mange den fejlede. Kortet **OneUptime-standarder** under listen viser, hvad en vært kører, når ingen konfiguration gælder, og hvor mange værter der kører det. For at ændre det for et system skal du vælge **Vis konfiguration** ved dets standard og derefter **Opret en konfiguration ud fra den**.
 
+OneUptimes standard for Windows læser kun de hændelser fra hændelsesloggen Security, som [Sikkerhedsbegivenheder](/docs/telemetry/security-events) læser: logins, startede processer, ændringer af konti, grupper, tjenester, planlagte opgaver og overvågningspolitikken, og ryddet log. Netværks- og tjenestelogins, logoffs og Kerberos-billetter, som er det meste af en domænecontrollers eller en filservers log, bliver på værten. For at sende hele loggen skal du oprette en konfiguration ud fra Windows-standarden og i dens modtager `windows_event_log/security` sætte `channel: Security` i stedet for `query`: modtageren tager det ene eller det andet, ikke begge.
+
 ### Versioner og gendannelse
 
 En konfigurations fane **Versioner** gemmer hver gemt ændring, nyeste først, med hvem der gemte den og hvornår. Vælg **Vis** for at læse en version og **Gendan** for at sende den til værterne igen: Den gemmes som en ny version, der siger, hvilken den gendannede, så listen altid fortæller, hvad hver vært fik sendt.

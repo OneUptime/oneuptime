@@ -572,9 +572,13 @@ export function isTooBigToTrim(error: unknown): boolean {
   return isOverDatabaseLimits(error);
 }
 
-// The cutoff for a length: checks older than this are trimmed.
+/*
+ * The cutoff for a length: checks older than this are trimmed. A length of
+ * time, N x 24 hours, in every zone the server runs in: stepped on the
+ * server's own calendar it was an hour short or long across a clock change.
+ */
 export function getCutoff(now: Date, keptInFullForDays: number): Date {
-  return OneUptimeDate.addRemoveDays(now, -keptInFullForDays);
+  return OneUptimeDate.addRemoveDurationInDays(now, -keptInFullForDays);
 }
 
 function readCandidates(

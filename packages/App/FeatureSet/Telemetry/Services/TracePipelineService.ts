@@ -47,10 +47,15 @@ interface CompiledCategoryConfig extends CategoryProcessorConfig {
 const CACHE_TTL_MS: number = 60 * 1000; // 60 seconds
 const MAX_CACHED_PROJECTS: number = 10_000;
 
+/*
+ * A project's, kept a minute: loads that overlap share one read.
+ * A read again that fails answers what the last one found (#12532).
+ */
 const pipelineCache: PipelineCache<Array<LoadedTracePipeline>> =
   new PipelineCache<Array<LoadedTracePipeline>>(
     MAX_CACHED_PROJECTS,
     CACHE_TTL_MS,
+    "trace pipelines",
   );
 
 // Only a project with an enabled pipeline is read at all (#12281).
@@ -64,6 +69,8 @@ export class TracePipelineService {
     projectId: ObjectID,
   ): Promise<Array<LoadedTracePipeline>> {
     if (!(await configuredProjects.mayHave(projectId))) {
+      // Its last read is not answered once it has some again (#12532).
+      pipelineCache.forget(projectId.toString());
       return [];
     }
 
