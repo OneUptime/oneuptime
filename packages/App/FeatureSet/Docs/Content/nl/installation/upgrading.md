@@ -653,7 +653,7 @@ Wat u moet doen, hangt af van hoe u hebt uitgerold:
 
 De tien hernoemde instellingen zijn `VALKEY_HOST`, `VALKEY_PORT`, `VALKEY_DB`, `VALKEY_USERNAME`, `VALKEY_PASSWORD`, `VALKEY_IP_FAMILY`, `VALKEY_TLS_CA`, `VALKEY_TLS_CERT`, `VALKEY_TLS_KEY` en `VALKEY_TLS_SENTINEL_MODE`. Staat een instelling er onder beide spellingen, dan geeft de applicatie de voorkeur aan de `VALKEY_*`-variant. De Helm-chart lost het conflict andersom op: een oude sleutel `redis:` wint van de nieuwe standaard, dus een waardenbestand dat u nooit hebt aangeraakt, gedraagt zich precies zoals voorheen.
 
-**De cache herstart één keer**, bij beide soorten uitrol, omdat de container wordt vervangen. Hij bewaart niets op schijf (`appendonly no`, `save ""`), dus hij komt koud terug: gecachete waarden zijn weg, en BullMQ-jobs die wachtten, uitgesteld waren of in backoff stonden, gaan verloren. Herhalende jobs en cronjobs registreren zich bij het opnieuw verbinden zelf opnieuw. Upgrade op een rustig moment als telemetrie onderweg of nieuwe pogingen van workflows voor u belangrijk zijn.
+**De cache herstart één keer**, bij beide soorten uitrol, omdat de container wordt vervangen, en hij komt leeg terug: niets van wat de oude bevatte, gaat mee. Gecachete waarden zijn weg, en BullMQ-jobs die wachtten, uitgesteld waren of in backoff stonden, gaan verloren. Herhalende jobs en cronjobs registreren zich bij het opnieuw verbinden zelf opnieuw. Upgrade op een rustig moment als telemetrie onderweg of nieuwe pogingen van workflows voor u belangrijk zijn.
 
 ### Upgrades met Docker Compose
 

@@ -88,7 +88,7 @@ PostgreSQL 儲存的是您的設定和運作狀態，而不是遙測資料，因
 
 ## Valkey：快取、佇列與工作階段
 
-快取層執行 [Valkey](https://valkey.io)（Redis 7.2 的 BSD 授權分支），用作快取、工作佇列和工作階段儲存。任何支援 Redis 通訊協定的伺服器都可以取代它，下面的規模建議同樣適用。它 **受記憶體限制**，持久化 **預設關閉**：它不是權威資料來源，可以重建。請依佇列深度和同時工作階段數決定規模；大多數部署有 2–8 GB 記憶體就夠了。Chart 為它設定 4 Gi 的記憶體限制，並把它的資料上限定為其中的 75%，即 3 GiB（`valkey.maxmemory`），達到上限後它會拒絕寫入。它的逐出原則是 `noeviction`，因此在持續負載下佇列積壓時要留意它的記憶體。
+快取層執行 [Valkey](https://valkey.io)（Redis 7.2 的 BSD 授權分支），用作快取、工作佇列和工作階段儲存。任何支援 Redis 通訊協定的伺服器都可以取代它，下面的規模建議同樣適用。它 **受記憶體限制**，持久化 **預設關閉**：它不是權威資料來源，可以重建。請依佇列深度和同時工作階段數決定規模；大多數部署有 2–8 GB 記憶體就夠了。Chart 為它設定 4 Gi 的記憶體限制，並把它的資料上限定為其中的 75%，即 3 GiB（`valkey.maxmemory`），達到上限後它會拒絕寫入。它的逐出原則是 `noeviction`，因此在持續負載下佇列積壓時要留意它的記憶體。`scale` 設定檔為 `medium` 或更大時，新安裝還會執行第二個只用於佇列的 Valkey（`valkey.queue`），它保存在磁碟區上，因此重新啟動後佇列中的工作仍在。除非您為它另外設定資源，它使用與快取相同的資源；是否執行由 `valkey.queue.enabled` 決定。
 
 ## 應用程式的運算資源
 
@@ -104,7 +104,7 @@ PostgreSQL 儲存的是您的設定和運作狀態，而不是遙測資料，因
 
 它們都執行 Node.js，Node.js 依容器的記憶體上限（`resources.limits.memory`）決定堆積的大小：上限的 75%，最少 256 MB，最多 8096 MB。沒有上限時，堆積最多可成長到 8096 MB。上限的其餘部分留給 Node.js 在堆積之外使用的記憶體。若要自行選擇堆積的大小，請將 `NODE_OPTIONS` 設為 `--max-old-space-size=` 加上以 MB 為單位的大小，寫在服務的 `extraEnv` 中（使用 Docker Compose 時，寫在覆寫檔案裡服務的 `environment` 中）。它優先於由上限得出的大小。
 
-Chart 內建 **KEDA**，因此應用程式、worker、探測器和全域 Runner 可以依佇列積壓自動調整規模。請同時開啟 `keda.enabled` 和每個服務自己的 `keda.enabled`（例如 `app.keda.enabled`）。在尚未安裝 KEDA 的叢集上，第一次安裝需要額外執行一輪：請參閱 Chart 的 [KEDA 指南](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Keda.md)。KEDA 不管理的服務可以改用以 CPU 或記憶體為依據的自動調整器（`autoscaling`）。
+Chart 內建 **KEDA**，因此應用程式、worker、探測器和全域 Runner 可以依佇列積壓自動調整規模。請同時開啟 `keda.enabled` 和每個服務自己的 `keda.enabled`（例如 `app.keda.enabled`）。使用 `scale` 設定檔時，對於該設定檔執行的 worker、遙測寫入器和擷取層，只開啟 `keda.enabled` 就夠了：它們自己的 `keda.enabled` 預設不設定，設為 `false` 可讓其中任何一個不使用 KEDA。在尚未安裝 KEDA 的叢集上，同一次安裝會把 KEDA 一起裝好：請參閱 Chart 的 [KEDA 指南](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Keda.md)。KEDA 不管理的服務可以改用以 CPU 或記憶體為依據的自動調整器（`autoscaling`）。
 
 應用程式的複本不需要黏性工作階段（sticky sessions）。頁面透過一個 WebSocket 開啟即時更新：只需要一次請求，之後連線會一直留在回應它的應用程式 Pod 上。在封鎖 WebSocket 的網路中，瀏覽器會改用 HTTP 長輪詢，長輪詢的所有請求都必須到達同一個應用程式 Pod，而輸入閘道會把每個請求送往任意一個 Pod：應用程式有多個複本時，這種網路中的即時更新會反覆中斷又重新連線。
 

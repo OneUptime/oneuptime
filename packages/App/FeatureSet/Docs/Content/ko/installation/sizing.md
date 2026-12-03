@@ -88,7 +88,7 @@ PostgreSQL은 텔레메트리가 아니라 구성과 운영 상태를 저장하�
 
 ## Valkey: 캐시, 큐, 세션
 
-캐시 계층은 Redis 7.2의 BSD 라이선스 포크인 [Valkey](https://valkey.io)를 캐시, 작업 큐, 세션 저장소로 실행합니다. Redis 프로토콜을 쓰는 서버라면 무엇이든 대신 쓸 수 있으며, 아래 사이징은 어느 쪽에나 적용됩니다. Valkey는 **메모리에 좌우되며**, 영속성은 **기본적으로 꺼져 있습니다**. 원본 데이터 저장소가 아니므로 다시 만들 수 있습니다. 큐 깊이와 동시 세션 수로 사이징하세요. 대부분의 설치에는 메모리 2–8 GB면 충분합니다. 차트는 Valkey에 4 Gi의 메모리 제한을 주고 데이터를 그 75%인 3 GiB(`valkey.maxmemory`)로 제한하며, 여기에 이르면 쓰기를 거부합니다. 축출 정책이 `noeviction`이므로, 지속적인 부하로 큐가 밀리면 메모리를 지켜보세요.
+캐시 계층은 Redis 7.2의 BSD 라이선스 포크인 [Valkey](https://valkey.io)를 캐시, 작업 큐, 세션 저장소로 실행합니다. Redis 프로토콜을 쓰는 서버라면 무엇이든 대신 쓸 수 있으며, 아래 사이징은 어느 쪽에나 적용됩니다. Valkey는 **메모리에 좌우되며**, 영속성은 **기본적으로 꺼져 있습니다**. 원본 데이터 저장소가 아니므로 다시 만들 수 있습니다. 큐 깊이와 동시 세션 수로 사이징하세요. 대부분의 설치에는 메모리 2–8 GB면 충분합니다. 차트는 Valkey에 4 Gi의 메모리 제한을 주고 데이터를 그 75%인 3 GiB(`valkey.maxmemory`)로 제한하며, 여기에 이르면 쓰기를 거부합니다. 축출 정책이 `noeviction`이므로, 지속적인 부하로 큐가 밀리면 메모리를 지켜보세요. `scale` 프로필이 `medium` 이상인 새 설치는 큐 전용 두 번째 Valkey(`valkey.queue`)도 실행합니다. 볼륨에 보관되므로 재시작해도 큐의 작업이 남습니다. 따로 정하지 않으면 캐시와 같은 리소스를 쓰며, 실행 여부는 `valkey.queue.enabled`가 정합니다.
 
 ## 애플리케이션 컴퓨팅
 
@@ -104,7 +104,7 @@ PostgreSQL은 텔레메트리가 아니라 구성과 운영 상태를 저장하�
 
 모두 Node.js로 실행되며, Node.js는 힙 크기를 컨테이너의 메모리 제한(`resources.limits.memory`)에 맞춥니다. 제한의 75%이며, 최소 256 MB, 최대 8096 MB입니다. 제한이 없으면 힙은 8096 MB까지 커질 수 있습니다. 제한의 나머지는 Node.js가 힙 밖에서 쓰는 메모리를 위한 것입니다. 힙 크기를 직접 정하려면 `NODE_OPTIONS`를 `--max-old-space-size=` 뒤에 MB 단위 크기를 붙인 값으로 서비스의 `extraEnv`에서 설정하세요(Docker Compose에서는 오버라이드 파일에서 서비스의 `environment`에 설정합니다). 이 값이 제한에서 정해지는 크기보다 우선합니다.
 
-차트에는 **KEDA**가 포함되어 있어, 앱, 워커, 프로브, 글로벌 Runner가 큐에 쌓인 작업량에 따라 확장될 수 있습니다. `keda.enabled`와 함께 각 서비스의 `keda.enabled`(예: `app.keda.enabled`)를 켜세요. 아직 KEDA가 없는 클러스터에서는 첫 설치에 추가 단계가 필요합니다. 차트의 [KEDA 가이드](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Keda.md)를 참고하세요. KEDA가 관리하지 않는 서비스는 대신 CPU나 메모리 기반 자동 확장기(`autoscaling`)를 쓸 수 있습니다.
+차트에는 **KEDA**가 포함되어 있어, 앱, 워커, 프로브, 글로벌 Runner가 큐에 쌓인 작업량에 따라 확장될 수 있습니다. `keda.enabled`와 함께 각 서비스의 `keda.enabled`(예: `app.keda.enabled`)를 켜세요. `scale` 프로필을 쓰면, 프로필이 실행하는 워커, 텔레메트리 라이터, 수집 계층은 `keda.enabled`만으로 KEDA에 올라갑니다. 이들의 `keda.enabled`는 처음에 설정되어 있지 않으며, `false`로 두면 KEDA에서 뺄 수 있습니다. 아직 KEDA가 없는 클러스터에서도 같은 설치가 KEDA까지 함께 설치합니다. 차트의 [KEDA 가이드](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Keda.md)를 참고하세요. KEDA가 관리하지 않는 서비스는 대신 CPU나 메모리 기반 자동 확장기(`autoscaling`)를 쓸 수 있습니다.
 
 앱 복제본에는 스티키 세션(sticky sessions)이 필요하지 않습니다. 페이지는 실시간 업데이트를 하나의 WebSocket으로 엽니다. 요청은 한 번뿐이고, 그 뒤 연결은 응답한 앱 파드에 머뭅니다. WebSocket을 차단하는 네트워크에서는 브라우저가 HTTP 롱 폴링으로 전환하는데, 롱 폴링의 요청은 모두 같은 앱 파드에 도달해야 하는 반면 인그레스 게이트웨이는 각 요청을 아무 파드로나 보냅니다. 그래서 앱 복제본이 둘 이상이면, 그런 네트워크에서는 실시간 업데이트가 끊겼다가 다시 연결되기를 반복합니다.
 

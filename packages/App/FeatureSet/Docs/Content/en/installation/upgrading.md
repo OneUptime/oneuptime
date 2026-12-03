@@ -2827,11 +2827,11 @@ wins over the new default, so a values file you never touched keeps behaving
 exactly as it did.
 
 **The cache restarts once**, on both deployment paths, because the container is
-replaced. It holds nothing on disk (`appendonly no`, `save ""`), so it comes
-back cold: cached values are gone, and BullMQ jobs that were waiting, delayed or
-backing off are lost. Repeatable and cron jobs re-register themselves on
-reconnect. Upgrade at a quiet moment if in-flight telemetry or workflow retries
-matter to you.
+replaced, and it comes back empty: nothing the old one held is carried over.
+Cached values are gone, and BullMQ jobs that were waiting, delayed or backing
+off are lost. Repeatable and cron jobs re-register themselves on reconnect.
+Upgrade at a quiet moment if in-flight telemetry or workflow retries matter to
+you.
 
 ### Docker Compose upgrades
 

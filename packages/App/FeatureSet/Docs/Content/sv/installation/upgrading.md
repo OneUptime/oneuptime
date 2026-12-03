@@ -653,7 +653,7 @@ Vad du behöver göra beror på hur du har distribuerat:
 
 De tio omdöpta inställningarna är `VALKEY_HOST`, `VALKEY_PORT`, `VALKEY_DB`, `VALKEY_USERNAME`, `VALKEY_PASSWORD`, `VALKEY_IP_FAMILY`, `VALKEY_TLS_CA`, `VALKEY_TLS_CERT`, `VALKEY_TLS_KEY` och `VALKEY_TLS_SENTINEL_MODE`. Där en inställning finns under båda stavningarna föredrar appen `VALKEY_*`-varianten. Helm-charten löser konflikten åt andra hållet: en gammal nyckel `redis:` vinner över det nya standardvärdet, så en värdefil som du aldrig har rört beter sig exakt som tidigare.
 
-**Cachen startas om en gång**, vid båda typerna av distribution, eftersom containern byts ut. Den sparar ingenting på disk (`appendonly no`, `save ""`), så den kommer tillbaka kall: cachade värden är borta, och BullMQ-jobb som väntade, var fördröjda eller i backoff går förlorade. Återkommande jobb och cron-jobb registrerar sig själva igen när de ansluter på nytt. Uppgradera vid en lugn tidpunkt om telemetri under överföring eller arbetsflödenas nya försök spelar roll för dig.
+**Cachen startas om en gång**, vid båda typerna av distribution, eftersom containern byts ut, och den kommer tillbaka tom: inget av det den gamla innehöll följer med. Cachade värden är borta, och BullMQ-jobb som väntade, var fördröjda eller i backoff går förlorade. Återkommande jobb och cron-jobb registrerar sig själva igen när de ansluter på nytt. Uppgradera vid en lugn tidpunkt om telemetri under överföring eller arbetsflödenas nya försök spelar roll för dig.
 
 ### Uppgraderingar med Docker Compose
 

@@ -52,7 +52,7 @@ flowchart TB
 | `global-runner` | `oneuptime/runner` | 모든 프로젝트의 런북 JavaScript 단계와 OneUptime AI의 코드 수정을 실행하는, 함께 제공되는 글로벌 Runner. |
 | `postgres` | `postgres:15` | 구성과 상태: 모니터, 인시던트, 사용자. `postgres` 볼륨에 저장됩니다. |
 | `clickhouse` | `clickhouse/clickhouse-server:26.7.38.18` | 텔레메트리: 로그, 메트릭, 트레이스, 예외. `clickhouse` 볼륨에 저장됩니다. |
-| `valkey` | `valkey/valkey:9.1-alpine` | 캐시와 큐. 디스크에는 아무것도 보관하지 않습니다. |
+| `valkey` | `valkey/valkey:9.1-alpine` | 캐시와 큐. `VALKEY_APPEND_ONLY=yes`로 설정하지 않으면 디스크에는 아무것도 보관하지 않습니다. 설정하면 큐에 있는 작업과 이미 받은 텔레메트리를 `valkey` 볼륨에 보관해 재시작 후에도 유지합니다. |
 
 > [!NOTE]
 > `valkey` 서비스는 Redis 7.2의 BSD 라이선스 포크인 [Valkey](https://valkey.io)를 실행하며, `config.env`의 `VALKEY_*` 설정으로 구성합니다. Redis 프로토콜을 쓰는 서버라면 무엇이든 동작합니다. 원한다면 관리형 Redis로 `VALKEY_HOST`를 지정하세요. 이 설정들은 13.0.0까지 `REDIS_*`라는 이름이었습니다. 예전 이름도 계속 읽히고, 컨테이너는 여전히 호스트 이름 `redis`에도 응답하며, `npm run update`는 이를 다시 쓰지 않으므로 이전 `config.env`는 수정할 필요가 없습니다.

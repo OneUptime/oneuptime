@@ -653,7 +653,7 @@ Lo que debe hacer depende de cómo lo haya desplegado:
 
 Los diez ajustes renombrados son `VALKEY_HOST`, `VALKEY_PORT`, `VALKEY_DB`, `VALKEY_USERNAME`, `VALKEY_PASSWORD`, `VALKEY_IP_FAMILY`, `VALKEY_TLS_CA`, `VALKEY_TLS_CERT`, `VALKEY_TLS_KEY` y `VALKEY_TLS_SENTINEL_MODE`. Cuando un ajuste está presente con ambas grafías, la aplicación prefiere la versión `VALKEY_*`. El chart de Helm resuelve el conflicto al revés: una clave heredada `redis:` gana al nuevo valor predeterminado, de modo que un archivo de valores que nunca tocó se comporta exactamente igual que antes.
 
-**La caché se reinicia una vez**, en ambas formas de despliegue, porque el contenedor se sustituye. No guarda nada en disco (`appendonly no`, `save ""`), así que vuelve en frío: los valores en caché desaparecen y los trabajos de BullMQ en espera, diferidos o en backoff se pierden. Los trabajos repetibles y los cron se vuelven a registrar solos al reconectar. Actualice en un momento tranquilo si le importa la telemetría en curso o los reintentos de flujos de trabajo.
+**La caché se reinicia una vez**, en ambas formas de despliegue, porque el contenedor se sustituye, y vuelve vacía: no se traslada nada de lo que guardaba la anterior. Los valores en caché desaparecen y los trabajos de BullMQ en espera, diferidos o en backoff se pierden. Los trabajos repetibles y los cron se vuelven a registrar solos al reconectar. Actualice en un momento tranquilo si le importa la telemetría en curso o los reintentos de flujos de trabajo.
 
 ### Actualización con Docker Compose
 

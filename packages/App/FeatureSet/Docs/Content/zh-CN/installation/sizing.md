@@ -88,7 +88,7 @@ PostgreSQL 存储的是您的配置和运行状态，而不是遥测数据，因
 
 ## Valkey：缓存、队列与会话
 
-缓存层运行 [Valkey](https://valkey.io)（Redis 7.2 的 BSD 许可分支），用作缓存、工作队列和会话存储。任何支持 Redis 协议的服务器都可以替代它，下面的规模建议同样适用。它 **受内存限制**，持久化 **默认关闭**：它不是权威数据源，可以重建。请按队列深度和并发会话数确定规模；大多数部署有 2–8 GB 内存就够了。Chart 为它设置 4 Gi 的内存限制，并把它的数据上限定为其中的 75%，即 3 GiB（`valkey.maxmemory`），达到上限后它会拒绝写入。它的驱逐策略是 `noeviction`，因此在持续负载下队列积压时要留意它的内存。
+缓存层运行 [Valkey](https://valkey.io)（Redis 7.2 的 BSD 许可分支），用作缓存、工作队列和会话存储。任何支持 Redis 协议的服务器都可以替代它，下面的规模建议同样适用。它 **受内存限制**，持久化 **默认关闭**：它不是权威数据源，可以重建。请按队列深度和并发会话数确定规模；大多数部署有 2–8 GB 内存就够了。Chart 为它设置 4 Gi 的内存限制，并把它的数据上限定为其中的 75%，即 3 GiB（`valkey.maxmemory`），达到上限后它会拒绝写入。它的驱逐策略是 `noeviction`，因此在持续负载下队列积压时要留意它的内存。`scale` 配置档为 `medium` 或更大时，新安装还会运行第二个只用于队列的 Valkey（`valkey.queue`），它保存在卷上，因此重启后队列中的工作仍在。除非您为它单独设置资源，它使用与缓存相同的资源；是否运行由 `valkey.queue.enabled` 决定。
 
 ## 应用的计算资源
 
@@ -104,7 +104,7 @@ PostgreSQL 存储的是您的配置和运行状态，而不是遥测数据，因
 
 它们都运行 Node.js，Node.js 按容器的内存上限（`resources.limits.memory`）确定堆的大小：上限的 75%，最少 256 MB，最多 8096 MB。没有上限时，堆最多可增长到 8096 MB。上限的其余部分留给 Node.js 在堆之外使用的内存。要自己选择堆的大小，请将 `NODE_OPTIONS` 设为 `--max-old-space-size=` 加上以 MB 为单位的大小，写在服务的 `extraEnv` 中（使用 Docker Compose 时，写在覆盖文件里服务的 `environment` 中）。它优先于由上限得出的大小。
 
-Chart 内置 **KEDA**，因此应用、worker、探测器和全局 Runner 可以按队列积压自动伸缩。请同时开启 `keda.enabled` 和每个服务自己的 `keda.enabled`（例如 `app.keda.enabled`）。在尚未安装 KEDA 的集群上，第一次安装需要额外执行一轮：请参阅 Chart 的 [KEDA 指南](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Keda.md)。KEDA 不管理的服务可以改用基于 CPU 或内存的自动伸缩器（`autoscaling`）。
+Chart 内置 **KEDA**，因此应用、worker、探测器和全局 Runner 可以按队列积压自动伸缩。请同时开启 `keda.enabled` 和每个服务自己的 `keda.enabled`（例如 `app.keda.enabled`）。使用 `scale` 配置档时，对于该配置档运行的 worker、遥测写入器和摄取层，只开启 `keda.enabled` 就够了：它们自己的 `keda.enabled` 默认不设置，设为 `false` 可让其中任何一个不使用 KEDA。在尚未安装 KEDA 的集群上，同一次安装会把 KEDA 一起装好：请参阅 Chart 的 [KEDA 指南](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Keda.md)。KEDA 不管理的服务可以改用基于 CPU 或内存的自动伸缩器（`autoscaling`）。
 
 应用的副本不需要粘性会话（sticky sessions）。页面通过一个 WebSocket 打开实时更新：只需一次请求，之后连接会一直留在应答它的应用 Pod 上。在屏蔽 WebSocket 的网络中，浏览器会改用 HTTP 长轮询，长轮询的所有请求都必须到达同一个应用 Pod，而入口网关会把每个请求发往任意一个 Pod：应用有多个副本时，这种网络中的实时更新会反复断开又重连。
 

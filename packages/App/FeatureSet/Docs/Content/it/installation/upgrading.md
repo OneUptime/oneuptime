@@ -653,7 +653,7 @@ Cosa dovete fare dipende da come avete fatto il deployment:
 
 Le dieci impostazioni rinominate sono `VALKEY_HOST`, `VALKEY_PORT`, `VALKEY_DB`, `VALKEY_USERNAME`, `VALKEY_PASSWORD`, `VALKEY_IP_FAMILY`, `VALKEY_TLS_CA`, `VALKEY_TLS_CERT`, `VALKEY_TLS_KEY` e `VALKEY_TLS_SENTINEL_MODE`. Dove un'impostazione è presente con entrambe le grafie, l'app preferisce quella `VALKEY_*`. Il chart Helm risolve il conflitto al contrario: una chiave legacy `redis:` prevale sul nuovo valore predefinito, quindi un file dei valori che non avete mai toccato continua a comportarsi esattamente come prima.
 
-**La cache si riavvia una volta**, in entrambi i tipi di deployment, perché il container viene sostituito. Non conserva nulla su disco (`appendonly no`, `save ""`), quindi torna fredda: i valori in cache spariscono, e i job BullMQ in attesa, ritardati o in backoff vanno persi. I job ripetibili e cron si registrano di nuovo da soli alla riconnessione. Aggiornate in un momento tranquillo se vi importano la telemetria in transito o i nuovi tentativi dei flussi di lavoro.
+**La cache si riavvia una volta**, in entrambi i tipi di deployment, perché il container viene sostituito, e torna vuota: niente di ciò che conteneva la vecchia viene trasferito. I valori in cache spariscono, e i job BullMQ in attesa, ritardati o in backoff vanno persi. I job ripetibili e cron si registrano di nuovo da soli alla riconnessione. Aggiornate in un momento tranquillo se vi importano la telemetria in transito o i nuovi tentativi dei flussi di lavoro.
 
 ### Aggiornamenti con Docker Compose
 

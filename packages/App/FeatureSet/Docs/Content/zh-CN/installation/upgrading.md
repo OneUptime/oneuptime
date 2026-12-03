@@ -653,7 +653,7 @@ OneUptime 13 用 [Valkey](https://valkey.io) 取代 Redis，作为内置的缓�
 
 重命名的十个设置是 `VALKEY_HOST`、`VALKEY_PORT`、`VALKEY_DB`、`VALKEY_USERNAME`、`VALKEY_PASSWORD`、`VALKEY_IP_FAMILY`、`VALKEY_TLS_CA`、`VALKEY_TLS_CERT`、`VALKEY_TLS_KEY` 和 `VALKEY_TLS_SENTINEL_MODE`。当某个设置以两种写法同时存在时，应用优先使用 `VALKEY_*` 的写法。Helm chart 则反过来解决冲突：旧的 `redis:` 键优先于新的默认值，因此你从未改动过的 values 文件会与以前完全一样地工作。
 
-**缓存会重启一次**，两种部署方式都是如此，因为容器会被替换。它不在磁盘上保存任何内容（`appendonly no`、`save ""`），因此会以冷状态回来：缓存的值会消失，正在等待、被延迟或处于退避中的 BullMQ 作业会丢失。可重复作业和 cron 作业会在重新连接时自行重新注册。如果传输中的遥测数据或工作流重试对你很重要，请在空闲时段升级。
+**缓存会重启一次**，两种部署方式都是如此，因为容器会被替换，而且它回来时是空的：旧缓存中的任何内容都不会被带过来。缓存的值会消失，正在等待、被延迟或处于退避中的 BullMQ 作业会丢失。可重复作业和 cron 作业会在重新连接时自行重新注册。如果传输中的遥测数据或工作流重试对你很重要，请在空闲时段升级。
 
 ### Docker Compose 升级
 

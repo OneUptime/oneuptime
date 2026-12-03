@@ -653,7 +653,7 @@ OneUptime 13 以 [Valkey](https://valkey.io) 取代 Redis，作為內建的快�
 
 重新命名的十個設定是 `VALKEY_HOST`、`VALKEY_PORT`、`VALKEY_DB`、`VALKEY_USERNAME`、`VALKEY_PASSWORD`、`VALKEY_IP_FAMILY`、`VALKEY_TLS_CA`、`VALKEY_TLS_CERT`、`VALKEY_TLS_KEY` 和 `VALKEY_TLS_SENTINEL_MODE`。當某個設定以兩種寫法同時存在時，應用程式優先使用 `VALKEY_*` 的寫法。Helm chart 則反過來解決衝突：舊的 `redis:` 鍵優先於新的預設值，因此您從未變更過的 values 檔案會與以前完全一樣地運作。
 
-**快取會重新啟動一次**，兩種部署方式都是如此，因為容器會被取代。它不在磁碟上儲存任何內容（`appendonly no`、`save ""`），因此會以冷狀態回來：快取的值會消失，正在等待、被延遲或處於退避中的 BullMQ 作業會遺失。可重複作業和 cron 作業會在重新連線時自行重新註冊。如果傳輸中的遙測資料或工作流程重試對您很重要，請在離峰時段升級。
+**快取會重新啟動一次**，兩種部署方式都是如此，因為容器會被取代，而且它回來時是空的：舊快取中的任何內容都不會被帶過來。快取的值會消失，正在等待、被延遲或處於退避中的 BullMQ 作業會遺失。可重複作業和 cron 作業會在重新連線時自行重新註冊。如果傳輸中的遙測資料或工作流程重試對您很重要，請在離峰時段升級。
 
 ### Docker Compose 升級
 

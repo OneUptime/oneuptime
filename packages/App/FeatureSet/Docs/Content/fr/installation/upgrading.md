@@ -653,7 +653,7 @@ Ce que vous avez à faire dépend de votre mode de déploiement :
 
 Les dix paramètres renommés sont `VALKEY_HOST`, `VALKEY_PORT`, `VALKEY_DB`, `VALKEY_USERNAME`, `VALKEY_PASSWORD`, `VALKEY_IP_FAMILY`, `VALKEY_TLS_CA`, `VALKEY_TLS_CERT`, `VALKEY_TLS_KEY` et `VALKEY_TLS_SENTINEL_MODE`. Lorsqu'un paramètre est présent sous les deux orthographes, l'application préfère la version `VALKEY_*`. Le chart Helm tranche dans l'autre sens : une clé héritée `redis:` l'emporte sur la nouvelle valeur par défaut, si bien qu'un fichier de valeurs jamais modifié se comporte exactement comme avant.
 
-**Le cache redémarre une fois**, sur les deux modes de déploiement, parce que le conteneur est remplacé. Il ne conserve rien sur disque (`appendonly no`, `save ""`) : il revient donc froid, les valeurs mises en cache ont disparu, et les tâches BullMQ en attente, différées ou en backoff sont perdues. Les tâches répétables et cron se réinscrivent d'elles-mêmes à la reconnexion. Faites la mise à niveau à un moment calme si la télémétrie en cours ou les reprises de flux de travail comptent pour vous.
+**Le cache redémarre une fois**, sur les deux modes de déploiement, parce que le conteneur est remplacé, et il revient vide : rien de ce que contenait l'ancien n'est repris. Les valeurs mises en cache ont disparu, et les tâches BullMQ en attente, différées ou en backoff sont perdues. Les tâches répétables et cron se réinscrivent d'elles-mêmes à la reconnexion. Faites la mise à niveau à un moment calme si la télémétrie en cours ou les reprises de flux de travail comptent pour vous.
 
 ### Mise à niveau avec Docker Compose
 

@@ -158,6 +158,8 @@ const SOURCES: Record<string, string> = {
   chartValues: `${CHART}/values.yaml`,
   chartHelpers: `${CHART}/templates/_helpers.tpl`,
   chartValkeyConfig: `${CHART}/templates/valkey-configmap.yaml`,
+  chartKedaScaledObjects: `${CHART}/templates/keda-scaledobjects.yaml`,
+  kedaGuide: "HelmChart/Docs/Keda.md",
   chartApp: `${CHART}/templates/app.yaml`,
   chartProbe: `${CHART}/templates/probe.yaml`,
   chartManifest: `${CHART}/Chart.yaml`,
@@ -672,6 +674,54 @@ function chartStockResources(): Record<string, StockResources> {
   );
 
   return jsYaml.load(body) as Record<string, StockResources>;
+}
+
+/*
+ * A named template of the chart's helpers, from its define to the comment or
+ * the define after it: its own {{- end -}} lines cannot tell where it stops.
+ */
+function chartDefine(name: string): string {
+  const helpers: string = readSource("chartHelpers");
+  const start: number = helpers.indexOf(`{{- define "${name}" -}}`);
+
+  expect({ name, defined: start > -1 }).toEqual({ name, defined: true });
+
+  const ends: Array<number> = ["\n{{/*", "\n{{- define "]
+    .map((next: string): number => {
+      return helpers.indexOf(next, start);
+    })
+    .filter((end: number): boolean => {
+      return end > -1;
+    });
+
+  return helpers.slice(start, Math.min(...ends));
+}
+
+/*
+ * What each scale profile sets, as oneuptime.scale.config writes it: a block
+ * of YAML for each profile, after the line that picks it.
+ */
+function chartScaleProfiles(): Record<string, Record<string, unknown>> {
+  const config: string = chartDefine("oneuptime.scale.config");
+  const picks: Array<RegExpMatchArray> = Array.from(
+    config.matchAll(/^\{\{- (?:else )?if eq \$scale "([a-z]+)" \}\}$/gm),
+  );
+  const last: number = config.indexOf("{{- else }}\n{}");
+  const profiles: Record<string, Record<string, unknown>> = {};
+
+  expect(last).toBeGreaterThan(-1);
+
+  picks.forEach((pick: RegExpMatchArray, index: number): void => {
+    const from: number = (pick.index as number) + pick[0].length;
+    const to: number = picks[index + 1]?.index ?? last;
+
+    profiles[pick[1] as string] = jsYaml.load(config.slice(from, to)) as Record<
+      string,
+      unknown
+    >;
+  });
+
+  return profiles;
 }
 
 // A Kubernetes CPU quantity, in cores: "500m" or 2.
@@ -1516,7 +1566,7 @@ describe("Docker Compose, against the compose files and scripts", () => {
     expect(page).toContain("(`probe-1` runs by default)");
   });
 
-  it("PostgreSQL and ClickHouse keep their data in the volumes the page names, and Valkey keeps nothing on disk", () => {
+  it("PostgreSQL and ClickHouse keep their data in the volumes the page names, and Valkey writes to its own only with VALKEY_APPEND_ONLY=yes", () => {
     const base: Record<string, ComposeService> = composeServices("baseCompose");
     const command: string = base["valkey"]?.["command"] as string;
 
@@ -1526,16 +1576,33 @@ describe("Docker Compose, against the compose files and scripts", () => {
     expect(base["clickhouse"]?.["volumes"]).toContain(
       "clickhouse:/var/lib/clickhouse/",
     );
-    expect(base["valkey"]?.["volumes"]).toBeUndefined();
+
+    /*
+     * The append-only file goes to /data, the valkey volume, and only with
+     * VALKEY_APPEND_ONLY=yes: unset, compose and config.example.env both say
+     * no. RDB snapshots stay off either way. It holds what is queued: the
+     * jobs waiting to run and the telemetry already accepted.
+     */
+    expect(base["valkey"]?.["volumes"]).toEqual(["valkey:/data"]);
     expect(command).toContain('--save ""');
-    expect(command).toContain("--appendonly no");
+    expect(command).toContain('--appendonly "$${VALKEY_APPEND_ONLY:-no}"');
+    expect(command).toContain("--dir /data");
+    expect(valueAt(base, "valkey.environment.VALKEY_APPEND_ONLY")).toBe(
+      "${VALKEY_APPEND_ONLY:-no}",
+    );
+    expect(configExample().get("VALKEY_APPEND_ONLY")).toBe("no");
+    expect(readSource("configExample")).toContain(
+      "# yes keeps what Valkey holds across a restart of it, a reboot or an update:\n# the jobs waiting to run and the telemetry already accepted,",
+    );
     expect(
       Object.keys(yamlOf("compose")["volumes"] as Record<string, unknown>),
-    ).toEqual(expect.arrayContaining(["postgres", "clickhouse"]));
+    ).toEqual(expect.arrayContaining(["postgres", "clickhouse", "valkey"]));
 
     expect(page).toContain("Stored in the `postgres` volume.");
     expect(page).toContain("Stored in the `clickhouse` volume.");
-    expect(page).toContain("Cache and queues. It keeps nothing on disk.");
+    expect(page).toContain(
+      "Cache and queues. It keeps nothing on disk unless you set `VALKEY_APPEND_ONLY=yes`, which keeps queued jobs and accepted telemetry in the `valkey` volume across a restart.",
+    );
     expect(page).toContain(
       "Your data stays in the `oneuptime_postgres` and `oneuptime_clickhouse` volumes",
     );
@@ -2572,7 +2639,74 @@ describe("Sizing & Capacity Planning, against the Helm chart", () => {
     );
   });
 
-  it("the chart bundles KEDA, and each service that scales on its queue has its own switch", () => {
+  /*
+   * valkey.queue (#12628): the queues and the payloads their jobs read, in a
+   * Valkey of their own that the cache Valkey's templates render with
+   * persistence on, as <release>-valkey-queue.
+   */
+  it("a new install from scale medium up runs a second Valkey for the queues, on a volume, with the cache's resources unless it has its own", () => {
+    const profiles: Record<
+      string,
+      Record<string, unknown>
+    > = chartScaleProfiles();
+
+    expect(Object.keys(profiles)).toEqual([
+      "small",
+      "medium",
+      "large",
+      "petabyte",
+    ]);
+    expect(
+      Object.keys(profiles).map((name: string): [string, unknown] => {
+        return [name, profiles[name]?.["queueValkey"]];
+      }),
+    ).toEqual([
+      ["small", false],
+      ["medium", true],
+      ["large", true],
+      ["petabyte", true],
+    ]);
+
+    // Unset, the profile decides: for a new install, or one that runs it already.
+    const queueValkey: string = chartDefine("oneuptime.valkeyQueue");
+
+    expect(valueAt(values, "valkey.queue.enabled")).toBeNull();
+    expect(queueValkey).toContain("{{- if $cfg.queueValkey -}}");
+    expect(queueValkey).toContain(
+      '{{- if or .Release.IsInstall (lookup "apps/v1" "StatefulSet" .Release.Namespace (printf "%s-valkey-queue" .Release.Name)) -}}',
+    );
+
+    // Persistence on: an append-only file on the volume mounted at /data.
+    const valkeyConf: string = readSource("chartValkeyConfig");
+    const withPersistence: string =
+      valkeyConf
+        .split("{{- if (($valkey.master).persistence).enabled }}")[1]
+        ?.split("{{- else }}")[0] || "";
+
+    expect(valueAt(values, "valkey.queue.master.persistence.enabled")).toBe(
+      true,
+    );
+    expect(withPersistence).toMatch(/^\s*appendonly yes$/m);
+    expect(withPersistence).toMatch(/^\s*dir \/data$/m);
+    expect(valkeyConf).toContain(
+      '"ValkeyBase" (printf "%s-valkey-queue" .Release.Name)',
+    );
+
+    // The cache Valkey's settings, its resources among them, under its own.
+    expect(valueAt(values, "valkey.queue.master.resources")).toBeUndefined();
+    expect(queueValkey).toContain(
+      '{{- $base := omit (deepCopy $valkey) "queue" "enabled" "maxmemory" "maxmemoryPercentOfMemoryLimit" "legacyServiceAlias" "auth" "commonConfiguration" -}}',
+    );
+    expect(queueValkey).toContain(
+      "{{- $merged := mergeOverwrite $base $queue -}}",
+    );
+
+    expect(page).toContain(
+      "With a `scale` profile of `medium` or larger, a new install also runs a second Valkey just for the queues (`valkey.queue`), kept on a volume so that a restart keeps the queued work. It gets the same resources as the cache unless you set its own, and `valkey.queue.enabled` decides whether it runs.",
+    );
+  });
+
+  it("the chart bundles KEDA, each service has its own switch, and under a scale profile keda.enabled alone puts its queue-driven tiers on KEDA", () => {
     const dependencies: Array<{ name: string; condition?: string }> = (
       yamlOf("chartManifest") as {
         dependencies: Array<{ name: string; condition?: string }>;
@@ -2586,21 +2720,65 @@ describe("Sizing & Capacity Planning, against the Helm chart", () => {
     expect(keda?.condition).toContain("keda.enabled");
     expect(valueAt(values, "keda.enabled")).toBe(false);
 
-    for (const service of ["app", "worker", "probes.one", "globalRunner"]) {
+    // These scale on KEDA only once their own switch is on as well.
+    for (const service of ["app", "probes.one", "globalRunner"]) {
       expect({
         service,
         keda: valueAt(values, `${service}.keda.enabled`),
       }).toEqual({ service, keda: false });
     }
 
+    /*
+     * These ship unset (#12628): their own true or false decides, and left
+     * unset, oneuptime.keda.tierEnabled puts them on KEDA under a scale
+     * profile once keda.enabled is on. Their ScaledObjects all ask it.
+     */
+    const tierEnabled: string = chartDefine("oneuptime.keda.tierEnabled");
+    const scaledObjects: string = readSource("chartKedaScaledObjects");
+
+    for (const service of ["worker", "telemetryWriter", "ingest"]) {
+      expect({
+        service,
+        keda: valueAt(values, `${service}.keda.enabled`),
+      }).toEqual({ service, keda: null });
+      expect(scaledObjects).toContain(
+        `(include "oneuptime.keda.tierEnabled" (dict "Values" .Values "Tier" "${service}"))`,
+      );
+    }
+
+    expect(tierEnabled).toContain(
+      '{{- if not (or (kindIs "invalid" $flag) (eq (toString $flag) "")) -}}\n{{- if $flag -}}true{{- end -}}\n{{- else if $V.keda.enabled -}}',
+    );
+    expect(tierEnabled).toContain(
+      '{{- if and $scale (has .Tier (list "worker" "telemetryWriter" "ingest")) -}}true{{- end -}}',
+    );
+
+    /*
+     * One install brings KEDA and the ScaledObjects together: where the API
+     * server does not serve KEDA's kinds yet, a post-install Job applies the
+     * ScaledObjects once the KEDA that install brought serves them.
+     */
+    expect(scaledObjects).toContain(
+      '{{- if eq (include "oneuptime.keda.applyAfterInstall" .) "true" }}\n{{- include "oneuptime.applyWhenServedJob"',
+    );
+    expect(chartDefine("oneuptime.keda.applyAfterInstall")).toContain(
+      '(not (.Capabilities.APIVersions.Has "keda.sh/v1alpha1"))',
+    );
+    expect(readSource("kedaGuide")).toContain(
+      "#### First install with the bundled operator: one pass",
+    );
+
     expect(valueAt(values, "autoscaling.enabled")).toBe(false);
-    expect(sourceExists("HelmChart/Docs/Keda.md")).toBe(true);
     expect(page).toContain(
       "Turn on `keda.enabled` together with each service's own `keda.enabled` (`app.keda.enabled`, for example).",
     );
     expect(page).toContain(
-      "https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Keda.md",
+      "With a `scale` profile, `keda.enabled` alone is enough for the workers, the telemetry writer and the ingest tier the profile runs: their own `keda.enabled` ships unset, and `false` keeps one off KEDA.",
     );
+    expect(page).toContain(
+      "On a cluster that has no KEDA yet, the same install brings it: see the chart's [KEDA guide](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Keda.md).",
+    );
+    expect(page).not.toContain("extra pass");
   });
 
   it("both operators are bundled, start as single instances, and take the keys the page names", () => {

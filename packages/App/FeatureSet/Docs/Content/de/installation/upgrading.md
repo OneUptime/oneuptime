@@ -653,7 +653,7 @@ Was zu tun ist, hängt davon ab, wie Sie installiert haben:
 
 Die zehn umbenannten Einstellungen sind `VALKEY_HOST`, `VALKEY_PORT`, `VALKEY_DB`, `VALKEY_USERNAME`, `VALKEY_PASSWORD`, `VALKEY_IP_FAMILY`, `VALKEY_TLS_CA`, `VALKEY_TLS_CERT`, `VALKEY_TLS_KEY` und `VALKEY_TLS_SENTINEL_MODE`. Ist eine Einstellung unter beiden Schreibweisen vorhanden, bevorzugt die Anwendung die `VALKEY_*`-Variante. Das Helm-Chart löst den Konflikt umgekehrt auf: Ein veralteter `redis:`-Schlüssel gewinnt gegen den neuen Standardwert, sodass sich eine nie angefasste Wertedatei genau so verhält wie zuvor.
 
-**Der Cache startet einmal neu**, auf beiden Installationswegen, weil der Container ersetzt wird. Er hält nichts auf der Festplatte (`appendonly no`, `save ""`) und kommt deshalb kalt zurück: Zwischengespeicherte Werte sind weg, und BullMQ-Jobs, die warteten, verzögert waren oder im Backoff standen, gehen verloren. Wiederholbare Jobs und Cron-Jobs registrieren sich beim erneuten Verbinden selbst wieder. Führen Sie das Upgrade zu einem ruhigen Zeitpunkt durch, wenn Ihnen gerade laufende Telemetrie oder Workflow-Wiederholungen wichtig sind.
+**Der Cache startet einmal neu**, auf beiden Installationswegen, weil der Container ersetzt wird, und er kommt leer zurück: Nichts, was der alte enthielt, wird übernommen. Zwischengespeicherte Werte sind weg, und BullMQ-Jobs, die warteten, verzögert waren oder im Backoff standen, gehen verloren. Wiederholbare Jobs und Cron-Jobs registrieren sich beim erneuten Verbinden selbst wieder. Führen Sie das Upgrade zu einem ruhigen Zeitpunkt durch, wenn Ihnen gerade laufende Telemetrie oder Workflow-Wiederholungen wichtig sind.
 
 ### Upgrade mit Docker Compose
 

@@ -653,7 +653,7 @@ O que você precisa fazer depende de como fez a implantação:
 
 As dez configurações renomeadas são `VALKEY_HOST`, `VALKEY_PORT`, `VALKEY_DB`, `VALKEY_USERNAME`, `VALKEY_PASSWORD`, `VALKEY_IP_FAMILY`, `VALKEY_TLS_CA`, `VALKEY_TLS_CERT`, `VALKEY_TLS_KEY` e `VALKEY_TLS_SENTINEL_MODE`. Quando uma configuração está presente com as duas grafias, a aplicação prefere a `VALKEY_*`. O chart do Helm resolve o conflito ao contrário: uma chave legada `redis:` prevalece sobre o novo padrão, então um arquivo de valores que você nunca tocou continua se comportando exatamente como antes.
 
-**O cache reinicia uma vez**, nos dois tipos de implantação, porque o contêiner é substituído. Ele não guarda nada em disco (`appendonly no`, `save ""`), então volta frio: os valores em cache se perdem, e os jobs do BullMQ que estavam esperando, adiados ou em backoff são perdidos. Os jobs repetíveis e de cron se registram de novo sozinhos ao reconectar. Atualize num momento tranquilo se a telemetria em trânsito ou as novas tentativas de workflows importam para você.
+**O cache reinicia uma vez**, nos dois tipos de implantação, porque o contêiner é substituído, e volta vazio: nada do que o antigo guardava é levado adiante. Os valores em cache se perdem, e os jobs do BullMQ que estavam esperando, adiados ou em backoff são perdidos. Os jobs repetíveis e de cron se registram de novo sozinhos ao reconectar. Atualize num momento tranquilo se a telemetria em trânsito ou as novas tentativas de workflows importam para você.
 
 ### Atualizações com Docker Compose
 
