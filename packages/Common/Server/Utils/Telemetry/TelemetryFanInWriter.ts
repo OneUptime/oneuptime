@@ -587,6 +587,8 @@ type CapacityWaiter = {
  *   202 TOO_MANY_SIMULTANEOUS_QUERIES, 209 SOCKET_TIMEOUT,
  *   210 NETWORK_ERROR, 241 MEMORY_LIMIT_EXCEEDED, 252 TOO_MANY_PARTS,
  *   319 UNKNOWN_STATUS_OF_INSERT
+ * But not 252 for an insert's rows falling in too many partitions
+ * (isTooManyPartitionsError): that is about the rows, not the storage.
  * NOTE: the client exposes `code` as a STRING (e.g. "202").
  */
 const RETRYABLE_CLICKHOUSE_CODES: Set<string> = new Set([
@@ -609,7 +611,63 @@ const RETRYABLE_SOCKET_CODES: Set<string> = new Set([
   "EAI_AGAIN",
 ]);
 
+/*
+ * TOO MANY PARTITIONS FOR ONE INSERT (#12221). ClickHouse writes an insert's
+ * rows as a part for each partition they fall in - for telemetry, each day
+ * (or month) of their event time - and refuses an insert whose rows fall in
+ * more than max_partitions_per_insert_block (100) with TOO_MANY_PARTS, the
+ * code it also gives a table with too many active parts. An async insert is
+ * checked as the flush it is merged into, with other clients' inserts. So
+ * rows a collector back-fills over months fail that whole flush, and every
+ * insert in it, however few days the others' rows fall on; retried in place,
+ * they fail the next flush the same way. That is not storage pushing back:
+ * the insert is never retried in place or held for it. It is made again at
+ * once, synchronously - merged with no other insert - with up to
+ * TOO_MANY_PARTITIONS_RETRY_MAX_PARTITIONS partitions (insertGroupWithRetry).
+ * Its rows are then stored a part per day they fall on, as the flush would
+ * have stored them; rows over more days than even that fail, alone, at once.
+ */
+const TOO_MANY_PARTITIONS_MESSAGE: RegExp =
+  /too many partitions for single insert block/i;
+
+/*
+ * The partitions one insert retried after such a refusal may write: about
+ * 2.7 years of days. Each is a part, and a Keeper commit on a replicated
+ * table, as each day of an async flush is.
+ */
+export const TOO_MANY_PARTITIONS_RETRY_MAX_PARTITIONS: number = 1000;
+
+/*
+ * How that insert is made: synchronously - an async one would be merged into
+ * a flush again, with other clients' inserts - under the group's token,
+ * which a synchronous insert carries (getInsertJsonRowsSettings).
+ */
+const PARTITIONS_LIFTED_SETTINGS: ClickHouseSettings = {
+  async_insert: 0,
+  max_partitions_per_insert_block: String(
+    TOO_MANY_PARTITIONS_RETRY_MAX_PARTITIONS,
+  ),
+};
+
+// Whether ClickHouse refused an insert for its rows' falling in too many partitions.
+export function isTooManyPartitionsError(err: unknown): boolean {
+  if (!(err instanceof Error)) {
+    return false;
+  }
+
+  const code: unknown = (err as unknown as JSONObject)["code"];
+
+  return (
+    String(code) === "252" && TOO_MANY_PARTITIONS_MESSAGE.test(err.message)
+  );
+}
+
 export function isRetryableInsertError(err: unknown): boolean {
+  // Rows over too many days: retried otherwise (insertGroupWithRetry).
+  if (isTooManyPartitionsError(err)) {
+    return false;
+  }
+
   if (err instanceof ClickHouseError) {
     return RETRYABLE_CLICKHOUSE_CODES.has(err.code);
   }
@@ -1783,12 +1841,22 @@ export class TelemetryFanInWriter {
    * whose NDJSON passed the writer's framing check but not ClickHouse
    * (#12220) - or a job whose rows are not what its table takes - no longer
    * fails every other worker's or job's rows that were merged with it.
+   *
+   * And a group ClickHouse refused for its flush's rows falling in too many
+   * partitions (isTooManyPartitionsError, #12221) is inserted again at once,
+   * synchronously, with up to TOO_MANY_PARTITIONS_RETRY_MAX_PARTITIONS
+   * (`partitionsLifted`): never held, and merged with no other insert, so
+   * neither another client's back-filled rows nor its own fail it again.
+   * Refused for its own rows falling in more partitions even than that, a
+   * group of several submissions is inserted a submission at a time, as for
+   * a row ClickHouse cannot read, and only those submissions fail.
    */
   private async insertGroupWithRetry(
     target: FanInInsertTarget,
     tableName: string,
     group: Array<PendingSubmission>,
     dedupToken: string,
+    partitionsLifted: boolean = false,
   ): Promise<boolean> {
     let rowCount: number = 0;
     for (const submission of group) {
@@ -1873,6 +1941,7 @@ export class TelemetryFanInWriter {
       async_insert: 1,
       ...(this.options.insertClickhouseSettings || {}),
       ...(clickhouseSettings || {}),
+      ...(partitionsLifted ? PARTITIONS_LIFTED_SETTINGS : {}),
     };
     const sleep: (ms: number) => Promise<void> =
       this.options.sleep ??
@@ -2047,11 +2116,36 @@ export class TelemetryFanInWriter {
         }
       }
 
-      if (!interrupted && group.length > 1 && isRowDataError(lastError)) {
-        // No longer held: its submissions are tried on their own instead.
+      /*
+       * Its flush's rows fell in too many partitions (#12221): the group is
+       * inserted again, synchronously, with more; and refused so still, a
+       * submission at a time. A transport's writer does that itself.
+       */
+      const tooManyPartitions: boolean =
+        !interrupted &&
+        !this.insertTransport &&
+        isTooManyPartitionsError(lastError) &&
+        (!partitionsLifted || group.length > 1);
+
+      if (
+        tooManyPartitions ||
+        (!interrupted && group.length > 1 && isRowDataError(lastError))
+      ) {
+        // No longer held: tried again otherwise.
         if (heldSinceMs !== null) {
           this.stopHolding(tableName);
           heldSinceMs = null;
+        }
+
+        if (tooManyPartitions && !partitionsLifted) {
+          return await this.insertWithPartitionsLifted(
+            target,
+            tableName,
+            group,
+            rowCount,
+            dedupToken,
+            lastError,
+          );
         }
 
         return await this.insertEachOnItsOwn(
@@ -2060,6 +2154,7 @@ export class TelemetryFanInWriter {
           group,
           dedupToken,
           lastError,
+          partitionsLifted,
         );
       }
 
@@ -2124,10 +2219,50 @@ export class TelemetryFanInWriter {
   }
 
   /*
-   * The submissions of a group ClickHouse refused for a row it cannot read,
-   * each inserted on its own, one after another under the insert slot the
-   * group holds (insertGroupWithRetry). Resolves with whether every one was
-   * inserted.
+   * A group ClickHouse refused for its flush's rows falling in too many
+   * partitions (#12221), inserted again at once, synchronously, with up to
+   * TOO_MANY_PARTITIONS_RETRY_MAX_PARTITIONS, under the insert slot it holds
+   * (insertGroupWithRetry). Its rows are counted, by table. Resolves with
+   * whether every submission was inserted.
+   */
+  private async insertWithPartitionsLifted(
+    target: FanInInsertTarget,
+    tableName: string,
+    group: Array<PendingSubmission>,
+    rowCount: number,
+    dedupToken: string,
+    refusal: unknown,
+  ): Promise<boolean> {
+    logger.warn(
+      `TelemetryFanInWriter: ClickHouse refused an insert into ${tableName} (${rowCount} rows from ${group.length} submission(s)) whose flush's rows fall in more partitions - days of event time - than one insert may write; inserting them again on their own, synchronously, with up to ${TOO_MANY_PARTITIONS_RETRY_MAX_PARTITIONS}: ${
+        refusal instanceof Error ? refusal.message : String(refusal)
+      }`,
+      { tableName, rows: rowCount, submissions: group.length },
+    );
+
+    try {
+      AppMetrics.getFanInTooManyPartitionsRowsCounter().add(rowCount, {
+        "db.collection.name": tableName,
+      });
+    } catch {
+      // Ignore metric errors on this path.
+    }
+
+    return await this.insertGroupWithRetry(
+      target,
+      tableName,
+      group,
+      dedupToken,
+      true,
+    );
+  }
+
+  /*
+   * The submissions of a group ClickHouse refused for a row it cannot read -
+   * or, inserted with partitionsLifted, for its rows' falling in too many
+   * partitions even so - each inserted on its own, one after another under
+   * the insert slot the group holds (insertGroupWithRetry). Resolves with
+   * whether every one was inserted.
    */
   private async insertEachOnItsOwn(
     target: FanInInsertTarget,
@@ -2135,9 +2270,14 @@ export class TelemetryFanInWriter {
     group: Array<PendingSubmission>,
     dedupToken: string,
     refusal: unknown,
+    partitionsLifted: boolean,
   ): Promise<boolean> {
     logger.warn(
-      `TelemetryFanInWriter: ClickHouse refused an insert into ${tableName} that merged ${group.length} submissions for a row it cannot read; inserting each on its own, so only those with such rows fail: ${
+      `TelemetryFanInWriter: ClickHouse refused an insert into ${tableName} that merged ${group.length} submissions for ${
+        isTooManyPartitionsError(refusal)
+          ? "rows falling in too many partitions"
+          : "a row it cannot read"
+      }; inserting each on its own, so only those with such rows fail: ${
         refusal instanceof Error ? refusal.message : String(refusal)
       }`,
       { tableName, submissions: group.length },
@@ -2152,6 +2292,7 @@ export class TelemetryFanInWriter {
         tableName,
         [submission],
         submission.dedupToken || `${dedupToken}#${index}`,
+        partitionsLifted,
       );
 
       if (!inserted) {

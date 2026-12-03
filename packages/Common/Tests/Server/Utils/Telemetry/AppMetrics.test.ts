@@ -279,6 +279,13 @@ const CATALOG: Array<Instrument> = [
     unit: "1",
   },
   {
+    getter: "getFanInTooManyPartitionsRowsCounter",
+    factory: "getCounter",
+    kind: "counter",
+    name: "oneuptime.telemetry.fanin.too_many_partitions.rows",
+    unit: "1",
+  },
+  {
     getter: "getTelemetryWriterShedCounter",
     factory: "getCounter",
     kind: "counter",

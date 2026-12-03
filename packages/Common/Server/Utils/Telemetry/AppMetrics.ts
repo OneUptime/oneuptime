@@ -782,6 +782,8 @@ export default class AppMetrics {
   private static fanInBatchRows: TelemetryHistogram | null = null;
   private static fanInBatchBytes: TelemetryHistogram | null = null;
   private static fanInRetryCounter: TelemetryCounter | null = null;
+  private static fanInTooManyPartitionsRowsCounter: TelemetryCounter | null =
+    null;
   private static fanInGaugesRegistered: boolean = false;
 
   private static telemetryWriterShedCounter: TelemetryCounter | null = null;
@@ -871,6 +873,24 @@ export default class AppMetrics {
     }
 
     return this.fanInRetryCounter;
+  }
+
+  /*
+   * Rows of inserts ClickHouse refused for their flush's rows falling in too
+   * many partitions - days of event time, as a back-fill's do - and that the
+   * fan-in writer inserted again on their own, synchronously (#12221).
+   */
+  public static getFanInTooManyPartitionsRowsCounter(): TelemetryCounter {
+    if (!this.fanInTooManyPartitionsRowsCounter) {
+      this.fanInTooManyPartitionsRowsCounter = Telemetry.getCounter({
+        name: "oneuptime.telemetry.fanin.too_many_partitions.rows",
+        description:
+          "Rows of inserts ClickHouse refused for falling in too many partitions, inserted again synchronously by TelemetryFanInWriter, partitioned by table.",
+        unit: "1",
+      });
+    }
+
+    return this.fanInTooManyPartitionsRowsCounter;
   }
 
   public static registerFanInGauges(
