@@ -9,6 +9,7 @@ Ein Bereitschaftsplan legt fest, wer gerade Bereitschaft hat. Die Personen darin
 - [Wer sich abwechselt](#wer-sich-abwechselt): Einen Plan mit seiner ersten Rotation anlegen.
 - [Ebenen](#ebenen): Rotationen stapeln, Bereitschaftszeiten begrenzen und eine Vertretung darunter legen.
 - [Wenn jemand abwesend ist](#wenn-jemand-abwesend-ist): Jemanden in der Rotation überspringen, bis die Person zurück ist.
+- [Feiertage](#feiertage): Die Feiertage Ihres Teams einmal hinterlegen und eine Ebene an ihnen aus der Bereitschaft nehmen.
 - [API und Terraform](#pläne-mit-der-api-oder-terraform-anlegen): Pläne und ihre Rotationen als Code anlegen.
 :::
 
@@ -70,6 +71,7 @@ flowchart TB
 | **Rotieren alle** | Wie oft die Bereitschaft an die nächste Person der Ebene übergeht. |
 | **Erste Übergabezeit** | Die erste Übergabe an die nächste Person, zum Beginn oder danach. Spätere Übergaben folgen in jedem Rotationsintervall. |
 | **Einschränkungen** | Die Stunden, in denen die Ebene Bereitschaft hat (**Aktive Stunden**): **Keine Einschränkungen**, **Bestimmte Tageszeiten** oder **Bestimmte Zeiten der Woche**, in der Zeitzone des Plans. Außerhalb davon übernehmen die unteren Ebenen. |
+| **Feiertage** | Ein Feiertagskalender, an dessen Feiertagen die Ebene frei hat, oder **Keine: auch an Feiertagen in Bereitschaft**. Siehe [Feiertage](#feiertage). |
 
 Ein Zeitfenster unter **Bestimmte Zeiten der Woche** reicht vom Tag und der Uhrzeit unter **Von:** bis zum Tag und der Uhrzeit unter **Bis:**, und die Tage, die es anzeigt, sind die Tage seiner Bereitschaft. Ein Zeitfenster, dessen Zeiten auf andere Tage fallen als die, mit denen es gespeichert wurde, etwa eines, das über die API mit auf andere Tage datierten Zeiten geschrieben wurde, oder eines, das gespeichert wurde, bevor sich die Zeitzone seines Plans geändert hat, ist auf seiner Ebene mit **Aktive Stunden zu prüfen** markiert und nennt darunter, mit welchen Tagen es gespeichert wurde. Es bleibt an den angezeigten Tagen in Bereitschaft, und **Ebene speichern** belässt es dort: Wählen Sie die gemeinten Tage, bevor Sie speichern.
 
@@ -109,6 +111,27 @@ So eingetragene Abwesenheit gilt für jede Bereitschaftsrichtlinie und braucht d
 
 Die **Übersicht** eines Plans hat eine Karte **Verwendet von**: die Bereitschaftsrichtlinien, deren Eskalationsregeln alarmieren, wer gerade Bereitschaft hat, mit den Regeln, die das tun. Tut das keine, sagt die Karte es und verlinkt zu den Bereitschaftsrichtlinien. Wer den Plan löscht, auf seiner Seite oder aus der Liste, sieht zuerst, welche Richtlinien über ihn alarmieren. Richtlinien, die Sie nicht öffnen dürfen, werden gezählt, aber nicht genannt. Ein Plan, der noch aus der Zeit, bevor Namen verschieden sein mussten, denselben Namen wie ein anderer Plan hat, ist in der Liste **Bereitschaftspläne** mit **Gleicher Name wie ein anderer Zeitplan** markiert, und die Liste zeigt, wie viele es sind: Vergleichen Sie ihre Ebenen, und benennen Sie dann einen davon über **Umbenennen** in seiner Zeile um.
 
+## Feiertage
+
+Feiertage werden einmal in einem Feiertagskalender hinterlegt, statt für jede Person an jedem Feiertag eine Vertretung anzulegen:
+
+:::steps
+1. Öffnen Sie **Bereitschaft** > **Feiertagskalender** und klicken Sie auf **Feiertagskalender erstellen**. Geben Sie unter **Name** einen Namen ein, etwa „Dänemark“.
+2. Klicken Sie auf der Seite des Kalenders für jeden Feiertag auf **Feiertag hinzufügen** und füllen Sie **Name** und **Erster Tag** aus, bei einem Feiertag über mehrere Tage auch **Letzter Tag**.
+3. Klappen Sie auf der Seite **Ebenen** eines Plans eine Ebene auf, wählen Sie den Kalender unter **Feiertage** und klicken Sie auf **Änderungen speichern**.
+:::
+
+Statt die Feiertage einzutragen, kann ein Kalender einem öffentlichen Feiertagskalender folgen: Klicken Sie auf seiner Seite unter **Kalenderlink** auf **Link hinzufügen** und fügen Sie den iCal-Link (.ics) dieses Kalenders ein. OneUptime liest ihn sofort und danach jeden Tag und übernimmt seine ganztägigen Ereignisse als Feiertage, sodass die des nächsten Jahres schon da sind, ohne dass jemand sie einträgt. Der Link wird verschlüsselt gespeichert und nie wieder angezeigt: Die Karte zeigt die Website, von der er gelesen wird, wann er zuletzt gelesen wurde und was schiefging, wenn ein Lesevorgang fehlschlug.
+
+An jedem Feiertag hat vom Beginn bis zum Ende des Tages, nach der Uhr des Plans, niemand in der Ebene Bereitschaft:
+
+- Die Ebenen darunter übernehmen, wie außerhalb ihrer aktiven Stunden. Gibt es keine Ebene darunter, wird niemand alarmiert.
+- Die Schichten laufen wie gewohnt weiter: Ein Feiertag verschiebt niemandes Schicht.
+- Wer der Ebene später beitritt, hat an den Feiertagen sofort frei, ohne dass für die Person etwas hinzugefügt werden muss.
+- Die Karte der Ebene nennt den Kalender, und die Ebene, der endgültige Plan, die **Zeitachse der Bereitschaftspläne** und die Kalender-Feeds lassen die Feiertage aus.
+
+Zum Beispiel hat eine Ebene, die montags bis freitags von 08:00 bis 16:00 in Europe/Copenhagen Bereitschaft hat und an den Feiertagen eines Kalenders mit dem 25. Dezember frei hat, am Freitag, dem 25. Dezember 2026, niemanden in Bereitschaft und ist ab Montag, dem 28. Dezember, um 08:00 wieder in Bereitschaft. Eine Bereitschaftsregel, die nur während der Arbeitszeiten alarmiert, kann dieselben Feiertage ausnehmen: siehe [Warnungsregeln & Einstellungen](/docs/alerts/settings) und [Vorfalleinstellungen & Automatisierung](/docs/incidents/settings).
+
 ## Pläne mit der API oder Terraform anlegen
 
 Bereitschaftspläne sind die Ressource `/api/on-call-duty-policy-schedule`; ihre Ebenen und die Personen darin sind die Ressourcen `/api/on-call-duty-schedule-layer` und `/api/on-call-duty-schedule-layer-user`.
@@ -116,6 +139,7 @@ Bereitschaftspläne sind die Ressource `/api/on-call-duty-policy-schedule`; ihre
 - Wird ein Plan mit `firstLayerUsers` (einer Liste von Benutzer-IDs in der Reihenfolge, in der sie sich abwechseln) in seinen `miscDataProps` angelegt, erhält er seine erste Ebene wie im Dashboard: **Layer 1**, ab sofort in Bereitschaft, rund um die Uhr. `firstLayerRotation` gibt an, wie lange jede Schicht dauert, als Rotation wie `{"_type": "Recurring", "value": {"intervalType": "Week", "intervalCount": 1}}`; ohne sie eine Woche. Jeder Benutzer muss Mitglied des Projekts sein und der Aufrufer muss Ebenen anlegen dürfen, sonst wird der Plan nicht angelegt.
 - Ein Plan, der ohne sie angelegt wird, hat wie bisher keine Ebenen; die Plan-Ressource von Terraform sendet sie nicht.
 - Eine Ebene, die ohne `rotation` angelegt wird, übergibt jede Woche, und eine ohne `restrictionTimes` hat rund um die Uhr Bereitschaft, so wie eine neue Ebene im Dashboard beginnt.
+- Feiertagskalender sind die Ressource `/api/holiday-calendar` und ihre Feiertage die Ressource `/api/holiday`: `startsOn` und `endsOn` eines Feiertags sind Daten wie `2026-12-25`, und die `calendarUrl` eines Kalenders, sein iCal-Link, kann geschrieben, aber nie zurückgelesen werden. Die `holidayCalendarId` einer Ebene ist der Kalender, an dessen Feiertagen sie frei hat; `null` setzt sie auch an Feiertagen wieder in Bereitschaft.
 - Die `restrictionTimes` einer Ebene, ihre aktiven Stunden, nennen ihre Art unter `restrictionType`: `None` (rund um die Uhr Bereitschaft), `Daily` oder `Weekly`. `restictionType`, die ältere Schreibweise ohne das zweite "r", wird ebenfalls gelesen, und jede Antwort enthält die Art unter beiden, sodass ein Client oder eine Terraform-Konfiguration mit einer der beiden weiter funktioniert; gespeichert wird die Ebene mit `restrictionType`. `restictionType` in Antworten ist veraltet: Antworten enthalten es bis zur ersten Hauptversion, die am oder nach dem 1. Juni 2027 erscheint, und Schreibvorgänge lesen es auch künftig immer. Schreiben Sie `restrictionType`.
 - Ein `Weekly`-Fenster, `{"startDay", "startTime", "endDay", "endTime"}`, hat an den Tagen Bereitschaft, die es nennt: Seine `startTime` und `endTime` müssen in der Zeitzone des Plans auf seinen `startDay` und `endDay` fallen. Ein Fenster, dessen Zeit auf einen anderen Tag fällt, wird mit einem `400` abgelehnt, der das Fenster nennt, den Tag, auf den seine Zeit fällt, und eine Zeit am genannten Tag, die stattdessen gesendet werden kann. Ein weggelassener Tag ist der Tag, auf den seine Zeit fällt. Ein Fenster, das genau so zurückgesendet wird, wie die Ebene es enthält, wird nicht erneut geprüft, sodass ein Client, der eine Ebene liest und zurückschreibt, deswegen nicht abgelehnt wird. In einem Plan ohne Zeitzone, dessen Zeiten in der des Servers gelesen werden, wird eine Zeit nur abgelehnt, wenn sie in keiner Zeitzone auf ihren Tag fällt.
 - Ein Upgrade von OneUptime verschiebt jedes gespeicherte Fenster, dessen Zeiten auf andere Tage fallen als die, die es nennt, und in keiner Zeitzone auf diese Tage, zur selben Uhrzeit auf die Tage, die es nennt, und ermittelt erneut, wer Bereitschaft hat. Ein Fenster, dessen Zeiten in einer anderen Zeitzone auf seine Tage fallen, wie es bei einem in einer anderen Zone festgelegten oder vor der Änderung der Zeitzone seines Plans gespeicherten Fenster sein kann, bleibt unverändert, sodass es weiter wie bisher alarmiert, und wird mit **Aktive Stunden zu prüfen** markiert.

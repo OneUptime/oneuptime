@@ -9,6 +9,7 @@ Un planning d'astreinte détermine qui est d'astreinte à chaque instant. Les pe
 - [Qui assure l'astreinte à tour de rôle](#qui-assure-lastreinte-à-tour-de-rôle): Créer un planning avec sa première rotation.
 - [Couches](#couches): Empiler des rotations, limiter les heures d'astreinte et ajouter une couverture de secours.
 - [Quand quelqu'un est absent](#quand-quelquun-est-absent): Faire passer son tour à quelqu'un dans la rotation jusqu'à son retour.
+- [Jours fériés](#jours-fériés): Saisir une seule fois les jours fériés de votre équipe, et mettre une couche hors astreinte ces jours-là.
 - [API et Terraform](#créer-des-plannings-avec-lapi-ou-terraform): Créer des plannings et leurs rotations sous forme de code.
 :::
 
@@ -70,6 +71,7 @@ flowchart TB
 | **Rotation tous les** | La fréquence à laquelle l'astreinte passe à la personne suivante de la couche. |
 | **Heure de la première passation** | La première passation à la personne suivante, au début ou après. Les passations suivantes suivent chaque intervalle de rotation. |
 | **Restrictions** | Les heures d'astreinte de la couche (**Heures actives**) : **Aucune restriction**, **Heures spécifiques de la journée** ou **Heures spécifiques de la semaine**, dans le fuseau horaire du planning. En dehors, les couches inférieures prennent le relais. |
+| **Jours fériés** | Un calendrier de jours fériés pendant lesquels la couche est hors astreinte, ou **Aucun : d'astreinte aussi les jours fériés**. Voir [Jours fériés](#jours-fériés). |
 
 Une plage de type **Heures spécifiques de la semaine** va du jour et de l'heure sous **De :** au jour et à l'heure sous **À :**, et les jours qu'elle affiche sont les jours où elle est d'astreinte. Une plage dont les heures tombent sur d'autres jours que ceux avec lesquels elle a été enregistrée, comme une plage écrite via l'API avec des heures datées d'autres jours, ou une plage enregistrée avant que le fuseau horaire de son planning change, est marquée **Heures actives à vérifier** sur sa couche, et indique en dessous sous quels jours elle a été enregistrée. Elle reste d'astreinte les jours affichés, et **Enregistrer la couche** l'y maintient : choisissez les jours voulus avant d'enregistrer.
 
@@ -109,6 +111,27 @@ Avec l'API, un remplacement d'utilisateur (`/api/on-call-duty-policy-user-overri
 
 La **Vue d'ensemble** d'un planning a une carte **Utilisé par** : les politiques d'astreinte dont les règles d'escalade appellent la personne d'astreinte, avec les règles qui le font. Quand aucune ne le fait, elle le dit et renvoie aux politiques d'astreinte. Supprimer le planning, sur sa page ou depuis la liste, dit d'abord quelles politiques appellent via lui. Les politiques que vous ne pouvez pas ouvrir sont comptées, pas nommées. Un planning qui porte le même nom qu'un autre planning, datant d'avant l'obligation de noms distincts, est marqué **Même nom qu'un autre planning** dans la liste **Plannings d'astreinte**, qui indique combien il y en a : comparez leurs couches, puis renommez l'un d'eux avec **Renommer** sur sa ligne.
 
+## Jours fériés
+
+Les jours fériés sont enregistrés une seule fois, dans un calendrier de jours fériés, au lieu d'un remplacement pour chaque personne à chaque jour férié :
+
+:::steps
+1. Allez dans **Astreinte** > **Calendriers de jours fériés** et cliquez sur **Créer : Calendrier de jours fériés**. Donnez-lui un **Nom**, par exemple « Danemark ».
+2. Sur la page du calendrier, cliquez sur **Ajouter : Jour férié** pour chaque jour férié, avec son **Nom** et son **Premier jour**, et un **Dernier jour** pour un jour férié de plus d'un jour.
+3. Sur la page **Couches** d'un planning, dépliez une couche, choisissez le calendrier sous **Jours fériés** et cliquez sur **Enregistrer les modifications**.
+:::
+
+Plutôt que de saisir les jours fériés, un calendrier peut suivre un calendrier public de jours fériés : sous **Lien du calendrier** sur sa page, cliquez sur **Ajouter un lien** et collez le lien iCal (.ics) de ce calendrier. OneUptime le lit aussitôt, puis chaque jour, et garde ses événements d'une journée entière comme jours fériés : ceux de l'année prochaine sont ainsi déjà là sans que personne ait à les saisir. Le lien est stocké chiffré et n'est plus jamais affiché : la carte indique le site d'où il est lu, quand il a été lu pour la dernière fois, et ce qui n'a pas fonctionné si une lecture a échoué.
+
+Chaque jour férié, du début à la fin de la journée selon l'horloge du planning, personne dans la couche n'est d'astreinte :
+
+- Les couches en dessous d'elle prennent le relais, comme en dehors de ses heures actives. Sans couche en dessous, personne n'est alerté.
+- Les tours continuent comme d'habitude : un jour férié ne décale le tour de personne.
+- Une personne qui rejoint la couche plus tard est aussitôt hors astreinte les jours fériés, sans rien à ajouter pour elle.
+- La carte de la couche nomme le calendrier, et la couche, le planning final, la **Chronologie des astreintes** et les flux de calendrier laissent de côté les jours fériés.
+
+Par exemple, une couche d'astreinte du lundi au vendredi de 08:00 à 16:00 en Europe/Copenhagen, hors astreinte les jours fériés d'un calendrier qui contient le 25 décembre, n'a personne d'astreinte le vendredi 25 décembre 2026, et est de nouveau d'astreinte à partir de 08:00 le lundi 28 décembre. Une règle d'astreinte qui n'alerte que pendant les heures ouvrées peut exclure les mêmes jours fériés : voir [Règles et paramètres des alertes](/docs/alerts/settings) et [Paramètres et automatisation des incidents](/docs/incidents/settings).
+
 ## Créer des plannings avec l'API ou Terraform
 
 Les plannings d'astreinte sont la ressource `/api/on-call-duty-policy-schedule` ; leurs couches et les personnes qui les composent sont les ressources `/api/on-call-duty-schedule-layer` et `/api/on-call-duty-schedule-layer-user`.
@@ -116,6 +139,7 @@ Les plannings d'astreinte sont la ressource `/api/on-call-duty-policy-schedule` 
 - Créer un planning avec `firstLayerUsers` (une liste d'identifiants d'utilisateurs, dans l'ordre de leurs tours) dans ses `miscDataProps` lui donne sa première couche, comme le fait le tableau de bord : **Layer 1**, d'astreinte dès maintenant, 24 heures sur 24. `firstLayerRotation` indique la durée de chaque tour, sous forme de rotation comme `{"_type": "Recurring", "value": {"intervalType": "Week", "intervalCount": 1}}` ; sans elle, une semaine. Chaque utilisateur doit être membre du projet et l'appelant doit être autorisé à créer des couches, sinon le planning n'est pas créé.
 - Un planning créé sans eux n'a pas de couches, comme auparavant ; la ressource Terraform des plannings ne les envoie pas.
 - Une couche créée sans `rotation` passe le relais chaque semaine, et une couche sans `restrictionTimes` est d'astreinte 24 h/24, comme commence une nouvelle couche dans le tableau de bord.
+- Les calendriers de jours fériés sont la ressource `/api/holiday-calendar`, et leurs jours fériés la ressource `/api/holiday` : les `startsOn` et `endsOn` d'un jour férié sont des dates comme `2026-12-25`, et le `calendarUrl` d'un calendrier, son lien iCal, peut être écrit, mais n'est jamais renvoyé. Le `holidayCalendarId` d'une couche est le calendrier dont les jours fériés la mettent hors astreinte ; `null` la remet d'astreinte les jours fériés.
 - Les `restrictionTimes` d'une couche, ses heures actives, nomment leur type sous `restrictionType` : `None` (astreinte 24 h/24), `Daily` ou `Weekly`. `restictionType`, son ancienne orthographe sans le second « r », est lu aussi, et chaque réponse porte le type sous les deux, si bien qu'un client ou une configuration Terraform écrits avec l'une ou l'autre continuent de fonctionner ; la couche est enregistrée avec `restrictionType`. `restictionType` dans les réponses est obsolète : les réponses le portent jusqu'à la première version majeure publiée le 1er juin 2027 ou après, et les écritures le liront toujours. Écrivez `restrictionType`.
 - Une plage `Weekly`, `{"startDay", "startTime", "endDay", "endTime"}`, est d'astreinte les jours qu'elle nomme : ses `startTime` et `endTime` doivent tomber sur ses `startDay` et `endDay` dans le fuseau horaire du planning. Une plage dont l'heure tombe un autre jour est refusée avec un `400` qui nomme la plage, le jour où tombe son heure et une heure du jour nommé à envoyer à la place. Un jour omis est le jour où tombe son heure. Une plage renvoyée exactement telle que la couche la contient n'est pas jugée à nouveau, si bien qu'un client qui lit une couche et la réécrit n'est pas refusé pour autant. Dans un planning sans fuseau horaire, dont les heures sont lues dans celui du serveur, une heure n'est refusée que si elle ne tombe sur son jour dans aucun fuseau horaire.
 - La mise à niveau de OneUptime déplace chaque plage enregistrée dont les heures tombent sur d'autres jours que ceux qu'elle nomme, et ne tombent sur ces jours dans aucun fuseau horaire, vers les jours qu'elle nomme, à la même heure de la journée, et recalcule qui est d'astreinte. Une plage dont les heures tombent sur ses jours dans un autre fuseau horaire, comme cela peut arriver à une plage définie dans un autre fuseau ou enregistrée avant que le fuseau horaire de son planning change, est laissée telle quelle, alertant comme avant, et marquée **Heures actives à vérifier**.

@@ -9,6 +9,7 @@ Una programación de guardia decide quién está de guardia en cada momento. Las
 - [Quiénes se turnan](#quiénes-se-turnan): Crea una programación con su primera rotación.
 - [Capas](#capas): Apila rotaciones, limita las horas de guardia y añade cobertura de respaldo.
 - [Cuando alguien está ausente](#cuando-alguien-está-ausente): Omitir a alguien en la rotación hasta que vuelva.
+- [Festivos](#festivos): Guarda los festivos de tu equipo una sola vez y deja una capa sin guardia en ellos.
 - [API y Terraform](#crear-programaciones-con-la-api-o-terraform): Crea programaciones y sus rotaciones como código.
 :::
 
@@ -70,6 +71,7 @@ flowchart TB
 | **Rotar cada** | Cada cuánto pasa la guardia a la siguiente persona de la capa. |
 | **Hora del primer relevo** | El primer relevo a la siguiente persona, en el inicio o después. Los relevos posteriores siguen cada intervalo de rotación. |
 | **Restricciones** | Las horas en que la capa está de guardia (**Horas activas**): **Sin restricciones**, **Horas específicas del día** u **Horas específicas de la semana**, en la zona horaria de la programación. Fuera de ellas, toman el relevo las capas inferiores. |
+| **Festivos** | Un calendario de festivos en cuyos festivos la capa no está de guardia, o **Ninguno: de guardia también en festivos**. Consulta [Festivos](#festivos). |
 
 Una franja de **Horas específicas de la semana** va del día y la hora de **Desde:** al día y la hora de **Hasta:**, y los días que muestra son los días en que está de guardia. Una franja cuyas horas caen en días distintos de aquellos con los que se guardó, como una escrita mediante la API con sus horas fechadas en otros días, o una guardada antes de que cambiara la zona horaria de su programación, se marca con **Horas activas por revisar** en su capa, y debajo indica con qué días se guardó. Sigue de guardia los días mostrados, y **Guardar capa** la deja ahí: elige los días que quieres antes de guardar.
 
@@ -109,6 +111,27 @@ Con la API, una sustitución de usuario (`/api/on-call-duty-policy-user-override
 
 La **Vista general** de una programación tiene una tarjeta **Usado por**: las políticas de guardia cuyas reglas de escalado avisan a quien está de guardia, con las reglas que lo hacen. Si ninguna lo hace, lo dice y enlaza a las políticas de guardia. Eliminar la programación, en su página o desde la lista, dice primero qué políticas avisan a través de ella. Las políticas que no puedes abrir se cuentan, pero no se nombran. Una programación que tiene el mismo nombre que otra programación, de cuando los nombres no tenían que ser distintos, aparece marcada como **Mismo nombre que otra programación** en la lista **Programaciones de guardia**, que indica cuántas hay: compara sus capas y luego cambia el nombre de una con **Cambiar nombre** en su fila.
 
+## Festivos
+
+Los festivos se guardan una sola vez, en un calendario de festivos, en lugar de con una sustitución para cada persona en cada festivo:
+
+:::steps
+1. Ve a **Guardia** > **Calendarios de festivos** y haz clic en **Crear Calendario de festivos**. Ponle un **Nombre**, como «Dinamarca».
+2. En la página del calendario, haz clic en **Añadir Festivo** por cada festivo, con su **Nombre** y su **Primer día**, y un **Último día** para un festivo de más de un día.
+3. En la página **Capas** de una programación, despliega una capa, elige el calendario en **Festivos** y haz clic en **Guardar cambios**.
+:::
+
+En lugar de añadir los festivos a mano, un calendario puede seguir un calendario público de festivos: en **Enlace del calendario**, en su página, haz clic en **Añadir enlace** y pega el enlace iCal (.ics) de ese calendario. OneUptime lo lee al momento y después cada día, y conserva sus eventos de todo el día como festivos, así que los del año que viene ya están ahí sin que nadie los añada a mano. El enlace se guarda cifrado y no se vuelve a mostrar: la tarjeta muestra el sitio desde el que se lee, cuándo se leyó por última vez y qué falló si una lectura no salió bien.
+
+En cada festivo, desde el inicio del día hasta su final en el reloj de la programación, nadie de la capa está de guardia:
+
+- Las capas de debajo toman el relevo, como hacen fuera de sus horas activas. Si no hay ninguna capa debajo, no se avisa a nadie.
+- Los turnos siguen como siempre: un festivo no mueve el turno de nadie.
+- Quien se une a la capa más tarde queda sin guardia en los festivos desde el primer momento, sin tener que añadir nada para esa persona.
+- La tarjeta de la capa nombra el calendario, y la capa, la programación final, la **Cronología de la programación** y los feeds de calendario dejan fuera los festivos.
+
+Por ejemplo, una capa de guardia de lunes a viernes de 08:00 a 16:00 en Europe/Copenhagen, sin guardia en un calendario que incluye el 25 de diciembre, no tiene a nadie de guardia el viernes 25 de diciembre de 2026, y vuelve a estar de guardia desde las 08:00 del lunes 28 de diciembre. Una regla de guardia que solo avisa en horario laboral puede dejar fuera los mismos festivos: consulta [Reglas y ajustes de alertas](/docs/alerts/settings) y [Configuración y automatización de incidentes](/docs/incidents/settings).
+
 ## Crear programaciones con la API o Terraform
 
 Las programaciones de guardia son el recurso `/api/on-call-duty-policy-schedule`; sus capas y las personas que contienen son los recursos `/api/on-call-duty-schedule-layer` y `/api/on-call-duty-schedule-layer-user`.
@@ -116,6 +139,7 @@ Las programaciones de guardia son el recurso `/api/on-call-duty-policy-schedule`
 - Crear una programación con `firstLayerUsers` (una lista de identificadores de usuario, en el orden en que se turnan) en sus `miscDataProps` le da su primera capa, como hace el panel: **Layer 1**, de guardia desde ahora, las 24 horas. `firstLayerRotation` indica cuánto dura cada turno, como una rotación del tipo `{"_type": "Recurring", "value": {"intervalType": "Week", "intervalCount": 1}}`; sin ella, una semana. Cada usuario debe ser miembro del proyecto y quien llama debe poder crear capas; si no, la programación no se crea.
 - Una programación creada sin ellos no tiene capas, como antes; el recurso de programaciones de Terraform no los envía.
 - Una capa creada sin `rotation` hace el relevo cada semana, y una sin `restrictionTimes` está de guardia a todas horas, como empieza una capa nueva en el panel.
+- Los calendarios de festivos son el recurso `/api/holiday-calendar`, y sus festivos, el recurso `/api/holiday`: el `startsOn` y el `endsOn` de un festivo son fechas como `2026-12-25`, y el `calendarUrl` de un calendario, su enlace iCal, se puede escribir pero nunca se devuelve al leerlo. El `holidayCalendarId` de una capa es el calendario en cuyos festivos no está de guardia; `null` la vuelve a poner de guardia en festivos.
 - Los `restrictionTimes` de una capa, sus horas activas, nombran su tipo en `restrictionType`: `None` (de guardia a todas horas), `Daily` o `Weekly`. También se lee `restictionType`, su grafía antigua sin la segunda "r", y cada respuesta lleva el tipo en ambas, así que un cliente o una configuración de Terraform escritos con cualquiera de ellas siguen funcionando; la capa se guarda con `restrictionType`. `restictionType` en las respuestas está obsoleto: las respuestas lo llevan hasta la primera versión principal publicada el 1 de junio de 2027 o después, y las escrituras siempre lo leerán. Escribe `restrictionType`.
 - Una franja `Weekly`, `{"startDay", "startTime", "endDay", "endTime"}`, está de guardia los días que nombra: su `startTime` y su `endTime` deben caer en su `startDay` y su `endDay` en la zona horaria de la programación. Una franja cuya hora cae en otro día se rechaza con un `400` que nombra la franja, el día en que cae su hora y una hora del día nombrado para enviar en su lugar. Un día que se omite es el día en que cae su hora. Una franja que se devuelve exactamente como la tiene la capa no se vuelve a juzgar, así que un cliente que lee una capa y la vuelve a escribir no se rechaza por ello. En una programación sin zona horaria, cuyas horas se leen en la del servidor, una hora solo se rechaza cuando no cae en su día en ninguna zona horaria.
 - Al actualizar OneUptime, cada franja guardada cuyas horas caen en días distintos de los que nombra, y en ninguna zona horaria en esos días, se mueve a los días que nombra a la misma hora del día, y se vuelve a calcular quién está de guardia. Una franja cuyas horas caen en sus días en otra zona horaria, como puede pasar con una fijada en otra zona o guardada antes de que cambiara la zona horaria de su programación, se deja como está, avisando como hasta ahora, y se marca con **Horas activas por revisar**.

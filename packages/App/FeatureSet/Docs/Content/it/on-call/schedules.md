@@ -9,6 +9,7 @@ Una pianificazione di reperibilità decide chi è reperibile in ogni momento. Le
 - [Chi si alterna](#chi-si-alterna): Crea una pianificazione con la sua prima rotazione.
 - [Livelli](#livelli): Sovrapponi rotazioni, limita gli orari di reperibilità e aggiungi una copertura di riserva.
 - [Quando qualcuno è assente](#quando-qualcuno-è-assente): Saltare qualcuno nella rotazione finché non torna.
+- [Festività](#festività): Registra una sola volta le festività del tuo team e sospendi la reperibilità di un livello in quei giorni.
 - [API e Terraform](#creare-pianificazioni-con-lapi-o-terraform): Crea pianificazioni e rotazioni come codice.
 :::
 
@@ -70,6 +71,7 @@ flowchart TB
 | **Ruota ogni** | Ogni quanto la reperibilità passa alla persona successiva del livello. |
 | **Ora del primo passaggio** | Il primo passaggio alla persona successiva, all'inizio o dopo. I passaggi successivi seguono ogni intervallo di rotazione. |
 | **Restrizioni** | Gli orari in cui il livello è reperibile (**Ore attive**): **Nessuna restrizione**, **Orari specifici del giorno** o **Orari specifici della settimana**, nel fuso orario della pianificazione. Fuori da questi orari subentrano i livelli inferiori. |
+| **Festività** | Un calendario delle festività, nelle quali il livello non è reperibile, oppure **Nessuno: reperibile anche nelle festività**. Vedi [Festività](#festività). |
 
 Una fascia di **Orari specifici della settimana** va dal giorno e dall'ora sotto **Da:** al giorno e all'ora sotto **A:**, e i giorni che mostra sono i giorni in cui è reperibile. Una fascia i cui orari cadono in giorni diversi da quelli con cui è stata salvata, come una scritta tramite l'API con gli orari datati in altri giorni, o una salvata prima che cambiasse il fuso orario della sua pianificazione, è contrassegnata con **Ore attive da verificare** sul suo livello e sotto indica con quali giorni è stata salvata. Resta reperibile nei giorni mostrati, e **Salva livello** la mantiene lì: scegli i giorni che intendi prima di salvare.
 
@@ -109,6 +111,27 @@ Con l'API, una sostituzione utente (`/api/on-call-duty-policy-user-override`) cr
 
 La **Panoramica** di una pianificazione ha una scheda **Usato da**: le policy di reperibilità le cui regole di escalation chiamano chi è reperibile, con le regole che lo fanno. Se nessuna lo fa, lo dice e rimanda alle policy di reperibilità. Eliminare la pianificazione, dalla sua pagina o dall'elenco, dice prima quali policy chiamano tramite essa. Le policy che non puoi aprire vengono contate, non nominate. Una pianificazione che ha lo stesso nome di un'altra pianificazione, da prima che i nomi dovessero essere diversi, è contrassegnata con **Stesso nome di un'altra pianificazione** nell'elenco **Pianificazioni di reperibilità**, che indica quante sono: confronta i loro livelli, poi rinominane una con **Rinomina** nella sua riga.
 
+## Festività
+
+Le festività si registrano una sola volta, in un calendario delle festività, invece che con una sostituzione per ogni persona in ogni festività:
+
+:::steps
+1. Vai in **Reperibilità** > **Calendari delle festività** e fai clic su **Crea: Calendario delle festività**. Dagli un **Nome**, ad esempio «Danimarca».
+2. Nella pagina del calendario, fai clic su **Aggiungi: Festività** per ogni festività, con il suo **Nome** e il **Primo giorno**, e un **Ultimo giorno** per una festività di più giorni.
+3. Nella pagina **Livelli** di una pianificazione, espandi un livello, scegli il calendario in **Festività** e fai clic su **Salva modifiche**.
+:::
+
+Invece di inserire le festività a mano, un calendario può seguire un calendario pubblico delle festività: in **Link del calendario**, nella sua pagina, fai clic su **Aggiungi link** e incolla il link iCal (.ics) di quel calendario. OneUptime lo legge subito e poi ogni giorno, e ne tiene gli eventi di tutto il giorno come festività, così quelle dell'anno prossimo ci sono già senza che nessuno debba inserirle. Il link viene salvato cifrato e non viene più mostrato: la scheda mostra il sito da cui viene letto, quando è stato letto l'ultima volta e cosa è andato storto se una lettura non è riuscita.
+
+In ogni festività, dall'inizio del giorno alla sua fine sull'orologio della pianificazione, nessuno del livello è reperibile:
+
+- Subentrano i livelli sottostanti, come fanno fuori dalle sue ore attive. Se sotto non c'è nessun livello, nessuno viene avvisato.
+- I turni proseguono come sempre: una festività non sposta il turno di nessuno.
+- Chi entra nel livello in seguito è libero nelle festività fin da subito, senza dover aggiungere nulla per quella persona.
+- La scheda del livello nomina il calendario, e il livello, la pianificazione finale, la **Cronologia delle reperibilità** e i feed del calendario escludono le festività.
+
+Per esempio, un livello reperibile dal lunedì al venerdì dalle 08:00 alle 16:00 in Europe/Copenhagen, non reperibile nelle festività di un calendario che contiene il 25 dicembre, non ha nessuno reperibile venerdì 25 dicembre 2026, e torna reperibile dalle 08:00 di lunedì 28 dicembre. Una regola di reperibilità che chiama solo durante l'orario di lavoro può escludere le stesse festività: vedi [Regole e impostazioni degli avvisi](/docs/alerts/settings) e [Impostazioni e automazione degli incidenti](/docs/incidents/settings).
+
 ## Creare pianificazioni con l'API o Terraform
 
 Le pianificazioni di reperibilità sono la risorsa `/api/on-call-duty-policy-schedule`; i loro livelli e le persone che vi appartengono sono le risorse `/api/on-call-duty-schedule-layer` e `/api/on-call-duty-schedule-layer-user`.
@@ -116,6 +139,7 @@ Le pianificazioni di reperibilità sono la risorsa `/api/on-call-duty-policy-sch
 - Creare una pianificazione con `firstLayerUsers` (un elenco di ID utente, nell'ordine in cui si alternano) nei suoi `miscDataProps` le dà il suo primo livello, come fa la dashboard: **Layer 1**, reperibile da adesso, 24 ore su 24. `firstLayerRotation` indica quanto dura ogni turno, come una rotazione del tipo `{"_type": "Recurring", "value": {"intervalType": "Week", "intervalCount": 1}}`; senza, una settimana. Ogni utente deve essere membro del progetto e il chiamante deve poter creare livelli, altrimenti la pianificazione non viene creata.
 - Una pianificazione creata senza di essi non ha livelli, come prima; la risorsa Terraform delle pianificazioni non li invia.
 - Un livello creato senza `rotation` passa il turno ogni settimana, e uno senza `restrictionTimes` è reperibile 24 ore su 24, come inizia un nuovo livello nella dashboard.
+- I calendari delle festività sono la risorsa `/api/holiday-calendar`, e le loro festività la risorsa `/api/holiday`: i campi `startsOn` e `endsOn` di una festività sono date come `2026-12-25`, e il `calendarUrl` di un calendario, il suo link iCal, si può scrivere ma non viene mai restituito in lettura. Il campo `holidayCalendarId` di un livello è il calendario nelle cui festività il livello non è reperibile; `null` lo rende di nuovo reperibile nelle festività.
 - I `restrictionTimes` di un livello, le sue ore attive, indicano il tipo sotto `restrictionType`: `None` (reperibile 24 ore su 24), `Daily` o `Weekly`. Viene letto anche `restictionType`, la grafia precedente senza la seconda "r", e ogni risposta riporta il tipo sotto entrambe, così un client o una configurazione Terraform scritti con l'una o con l'altra continuano a funzionare; il livello viene salvato con `restrictionType`. `restictionType` nelle risposte è deprecato: le risposte lo riportano fino alla prima versione principale rilasciata il 1° giugno 2027 o dopo, e le scritture lo leggeranno sempre. Scrivi `restrictionType`.
 - Una fascia `Weekly`, `{"startDay", "startTime", "endDay", "endTime"}`, è reperibile nei giorni che indica: i suoi `startTime` e `endTime` devono cadere nei suoi `startDay` e `endDay` nel fuso orario della pianificazione. Una fascia il cui orario cade in un altro giorno viene rifiutata con un `400` che indica la fascia, il giorno in cui cade il suo orario e un orario nel giorno indicato da inviare al suo posto. Un giorno omesso è il giorno in cui cade il suo orario. Una fascia rinviata esattamente come la contiene il livello non viene valutata di nuovo, così un client che legge un livello e lo riscrive non viene rifiutato per questo. In una pianificazione senza fuso orario, i cui orari sono letti in quello del server, un orario viene rifiutato solo se non cade nel suo giorno in nessun fuso orario.
 - L'aggiornamento di OneUptime sposta ogni fascia salvata i cui orari cadono in giorni diversi da quelli che indica, e in nessun fuso orario in quei giorni, nei giorni che indica alla stessa ora del giorno, e ricalcola chi è reperibile. Una fascia i cui orari cadono nei suoi giorni in un altro fuso orario, come può accadere a una impostata in un altro fuso o salvata prima che cambiasse il fuso orario della sua pianificazione, viene lasciata com'è, così da avvisare come prima, e contrassegnata con **Ore attive da verificare**.

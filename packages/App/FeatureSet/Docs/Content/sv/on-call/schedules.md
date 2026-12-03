@@ -9,6 +9,7 @@ Ett jourschema bestämmer vem som har jour vid varje tidpunkt. Personer turas om
 - [Vilka som turas om](#vilka-som-turas-om): Skapa ett schema med dess första rotation.
 - [Lager](#lager): Stapla rotationer, begränsa jourtiderna och lägg till reservtäckning.
 - [När någon är borta](#när-någon-är-borta): Hoppa över någon i rotationen tills hen är tillbaka.
+- [Helgdagar](#helgdagar): Lägg in ditt teams helgdagar en gång och låt ett lager vara ledigt på dem.
 - [API och Terraform](#skapa-scheman-med-apiet-eller-terraform): Skapa scheman och deras rotationer som kod.
 :::
 
@@ -70,6 +71,7 @@ flowchart TB
 | **Rotera varje** | Hur ofta jouren går över till nästa person i lagret. |
 | **Tid för första överlämning** | Den första överlämningen till nästa person, vid eller efter starten. Senare överlämningar följer varje rotationsintervall. |
 | **Begränsningar** | De tider lagret har jour (**Aktiva tider**): **Inga begränsningar**, **Specifika tider på dygnet** eller **Specifika tider i veckan**, i schemats tidszon. Utanför dem tar lägre lager över. |
+| **Helgdagar** | En helgdagskalender vars helgdagar lagret är ledigt på, eller **Ingen: har jour även på helgdagar**. Se [Helgdagar](#helgdagar). |
 
 Ett fönster under **Specifika tider i veckan** löper från dagen och tiden under **Från:** till dagen och tiden under **Till:**, och dagarna det visar är dagarna det har jour. Ett fönster vars tider infaller på andra dagar än dem det sparades med, till exempel ett som skrivits via API:et med tiderna daterade på andra dagar, eller ett som sparades innan schemats tidszon ändrades, är markerat med **Aktiva tider att kontrollera** på sitt lager och visar under sig vilka dagar det sparades som. Det har fortfarande jour de visade dagarna, och **Spara lager** håller det kvar där: välj de dagar du menar innan du sparar.
 
@@ -109,6 +111,27 @@ Via API:et hoppar en användaråsidosättning (`/api/on-call-duty-policy-user-ov
 
 Ett schemas **Översikt** har kortet **Används av**: jourpolicyerna vars eskaleringsregler larmar den som har jour, med reglerna som gör det. Gör ingen det säger kortet det och länkar till jourpolicyerna. När du tar bort schemat, på dess sida eller från listan, sägs först vilka policyer som larmar via det. Policyer du inte får öppna räknas men namnges inte. Ett schema som har samma namn som ett annat schema, från tiden innan namn behövde skilja sig åt, är märkt med **Samma namn som ett annat schema** i listan **Jourscheman**, som visar hur många det är: jämför deras lager och byt sedan namn på ett av dem med **Byt namn** på dess rad.
 
+## Helgdagar
+
+Allmänna helgdagar läggs in en gång, i en helgdagskalender, i stället för som en åsidosättning för varje person på varje helgdag:
+
+:::steps
+1. Gå till **Jour** > **Helgdagskalendrar** och klicka på **Skapa Helgdagskalender**. Ge den ett **Namn**, till exempel "Danmark".
+2. Klicka på **Lägg till Helgdag** på kalenderns sida för varje helgdag, med dess **Namn** och **Första dagen**, och fyll i **Sista dagen** för en helgdag som varar mer än en dag.
+3. Fäll ut ett lager på ett schemas sida **Lager**, välj kalendern under **Helgdagar** och klicka på **Spara ändringar**.
+:::
+
+I stället för att helgdagarna skrivs in kan en kalender följa en offentlig helgdagskalender: under **Kalenderlänk** på kalenderns sida klickar du på **Lägg till länk** och klistrar in den kalenderns iCal-länk (.ics). OneUptime läser den direkt och sedan varje dag, och behåller dess heldagshändelser som helgdagar, så att nästa års helgdagar finns där utan att någon behöver skriva in dem. Länken lagras krypterad och visas aldrig igen: kortet visar webbplatsen den läses från, när den senast lästes och vad som gick fel om en läsning misslyckades.
+
+På varje helgdag, från dagens början till dess slut enligt schemats klocka, har ingen i lagret jour:
+
+- Lagren under det tar över, som de gör utanför dess aktiva tider. Finns det inget lager under larmas ingen.
+- Turerna fortsätter som vanligt: en helgdag flyttar ingens tur.
+- Den som går med i lagret senare är ledig på helgdagarna direkt, utan att något behöver läggas till för hen.
+- Lagrets kort nämner kalendern, och lagret, det slutliga schemat, **Tidslinje för jourscheman** och kalenderflödena utelämnar helgdagarna.
+
+Ett lager med jour måndag till fredag från 08:00 till 16:00 i Europe/Copenhagen, som är ledigt på helgdagarna i en kalender med 25 december, har till exempel ingen med jour fredag den 25 december 2026 och har jour igen från 08:00 måndag den 28 december. En jourregel som bara larmar under arbetstid kan utelämna samma helgdagar: se [Larmregler och inställningar](/docs/alerts/settings) och [Incidentinställningar och automatisering](/docs/incidents/settings).
+
 ## Skapa scheman med API:et eller Terraform
 
 Jourscheman är resursen `/api/on-call-duty-policy-schedule`; deras lager och personerna i dem är resurserna `/api/on-call-duty-schedule-layer` och `/api/on-call-duty-schedule-layer-user`.
@@ -116,6 +139,7 @@ Jourscheman är resursen `/api/on-call-duty-policy-schedule`; deras lager och pe
 - Att skapa ett schema med `firstLayerUsers` (en lista med användar-id:n, i den ordning de turas om) i dess `miscDataProps` ger det dess första lager, som instrumentpanelen gör: **Layer 1**, med jour från och med nu, dygnet runt. `firstLayerRotation` anger hur länge varje pass varar, som en rotation som `{"_type": "Recurring", "value": {"intervalType": "Week", "intervalCount": 1}}`; utan den en vecka. Varje användare måste vara medlem i projektet och anroparen måste få skapa lager, annars skapas inte schemat.
 - Ett schema som skapas utan dem har inga lager, som tidigare; Terraforms resurs för scheman skickar dem inte.
 - Ett lager som skapas utan `rotation` lämnar över varje vecka, och ett utan `restrictionTimes` har jour dygnet runt, som ett nytt lager i instrumentpanelen börjar.
+- Helgdagskalendrar är resursen `/api/holiday-calendar`, och deras helgdagar resursen `/api/holiday`: en helgdags `startsOn` och `endsOn` är datum som `2026-12-25`, och en kalenders `calendarUrl`, dess iCal-länk, kan skrivas men läses aldrig tillbaka. Ett lagers `holidayCalendarId` är kalendern vars helgdagar det är ledigt på; `null` ger det jour på helgdagar igen.
 - Ett lagers `restrictionTimes`, dess aktiva tider, anger typen under `restrictionType`: `None` (jour dygnet runt), `Daily` eller `Weekly`. `restictionType`, den äldre stavningen utan det andra "r", läses också, och varje svar har typen under båda, så att en klient eller en Terraform-konfiguration skriven med någon av dem fortsätter att fungera; lagret sparas med `restrictionType`. `restictionType` i svar är inaktuell: svar har den fram till den första huvudversionen som släpps den 1 juni 2027 eller senare, och skrivningar kommer alltid att läsa den. Skriv `restrictionType`.
 - Ett `Weekly`-fönster, `{"startDay", "startTime", "endDay", "endTime"}`, har jour de dagar det nämner: dess `startTime` och `endTime` måste infalla på dess `startDay` och `endDay` i schemats tidszon. Ett fönster vars tid infaller på en annan dag avvisas med en `400` som nämner fönstret, dagen tiden infaller på och en tid på den nämnda dagen att skicka i stället. En dag som utelämnas är dagen tiden infaller på. Ett fönster som skickas tillbaka exakt som lagret har det bedöms inte på nytt, så en klient som läser ett lager och skriver tillbaka det avvisas inte för det. I ett schema utan tidszon, vars tider läses i serverns, avvisas en tid bara när den inte infaller på sin dag i någon tidszon.
 - En uppgradering av OneUptime flyttar varje sparat fönster vars tider infaller på andra dagar än dem det nämner, och inte på de dagarna i någon tidszon, till dagarna det nämner, vid samma tid på dygnet, och räknar på nytt ut vem som har jour. Ett fönster vars tider infaller på dess dagar i en annan tidszon, som de kan för ett fönster som satts i en annan zon eller sparats innan schemats tidszon ändrades, lämnas orört, så att det larmar som förut, och markeras med **Aktiva tider att kontrollera**.
