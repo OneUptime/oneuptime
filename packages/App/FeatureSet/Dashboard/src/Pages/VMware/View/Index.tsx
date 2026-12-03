@@ -259,6 +259,20 @@ const formatPercent: (value: number | null) => string = (
 const TILE_WINDOW_MINUTES: number = 5;
 
 /*
+ * What tells a vCenter object's series apart, and all the overview reads of
+ * its attributes (getObjectKey): a host by its datacenter and name, a
+ * datastore by its datacenter and name, a VM by its id or name. The server
+ * groups by these alone (#12428).
+ */
+const VMWARE_OBJECT_SERIES_KEYS: Array<string> = [
+  "resource.vcenter.datacenter.name",
+  "resource.vcenter.host.name",
+  "resource.vcenter.datastore.name",
+  "resource.vcenter.vm.id",
+  "resource.vcenter.vm.name",
+];
+
+/*
  * The tiles' lines are the project's health rules (VMware > Settings >
  * Health Rules), whose defaults are the alert templates' levels: datastores
  * amber past 80% and red past 90%, VM CPU ready red past 10%.
@@ -718,11 +732,12 @@ const VMwareVCenterOverview: FunctionComponent<
             time: SortOrder.Descending,
           },
           /*
-           * Grouping by attributes preserves the per-object resource
-           * identity so we can join utilization with capacity per host
-           * and sum per datastore client-side.
+           * One series an object (host, datastore or VM) - the attributes
+           * getObjectKey reads - so utilization joins capacity per host
+           * and datastores sum client-side, without each series' whole
+           * attribute map (#12428).
            */
-          groupBy: { attributes: true },
+          groupByAttributeKeys: VMWARE_OBJECT_SERIES_KEYS,
         };
       };
 

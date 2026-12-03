@@ -306,6 +306,21 @@ const TILE_WINDOW_MINUTES: number = 5;
 const REPLICATION_WINDOW_MINUTES: number = 30;
 
 /*
+ * The attributes the overview tells the exporter's series apart by, and all
+ * it reads of them (#12428): the server groups by these alone. Every
+ * pve_* series is told by its `id` (node/pve1, storage/pve1/local, ...);
+ * a replication job's info series also carries the guest and the nodes it
+ * copies between.
+ */
+const PROXMOX_ID_SERIES_KEYS: Array<string> = ["id"];
+const REPLICATION_INFO_SERIES_KEYS: Array<string> = [
+  "id",
+  "guest",
+  "source",
+  "target",
+];
+
+/*
  * Fixed, documented staleness thresholds for "last sync age" — the job
  * schedule itself is not exported by pve-exporter, so these cannot be
  * schedule-aware (most replication jobs run every 15 minutes).
@@ -619,8 +634,12 @@ const ProxmoxClusterOverview: FunctionComponent<
         "resource.proxmox.cluster.name": clusterName,
       };
 
-      const buildAggregateBy: (metricName: string) => AggregateBy<Metric> = (
+      const buildAggregateBy: (
         metricName: string,
+        seriesKeys: Array<string>,
+      ) => AggregateBy<Metric> = (
+        metricName: string,
+        seriesKeys: Array<string>,
       ): AggregateBy<Metric> => {
         return {
           query: {
@@ -639,8 +658,12 @@ const ProxmoxClusterOverview: FunctionComponent<
           sort: {
             time: SortOrder.Descending,
           },
-          // Preserve the `id` (job) label + info-series labels.
-          groupBy: { attributes: true },
+          /*
+           * One series a job (its `id` label), and for the info series
+           * the labels the card shows: the attributes the card reads,
+           * not each series' whole attribute map (#12428).
+           */
+          groupByAttributeKeys: seriesKeys,
         };
       };
 
@@ -652,21 +675,31 @@ const ProxmoxClusterOverview: FunctionComponent<
       ] = await Promise.all([
         AnalyticsModelAPI.aggregate<Metric>({
           modelType: Metric,
-          aggregateBy: buildAggregateBy("pve_replication_info"),
+          aggregateBy: buildAggregateBy(
+            "pve_replication_info",
+            REPLICATION_INFO_SERIES_KEYS,
+          ),
         }),
         AnalyticsModelAPI.aggregate<Metric>({
           modelType: Metric,
           aggregateBy: buildAggregateBy(
             "pve_replication_last_sync_timestamp_seconds",
+            PROXMOX_ID_SERIES_KEYS,
           ),
         }),
         AnalyticsModelAPI.aggregate<Metric>({
           modelType: Metric,
-          aggregateBy: buildAggregateBy("pve_replication_duration_seconds"),
+          aggregateBy: buildAggregateBy(
+            "pve_replication_duration_seconds",
+            PROXMOX_ID_SERIES_KEYS,
+          ),
         }),
         AnalyticsModelAPI.aggregate<Metric>({
           modelType: Metric,
-          aggregateBy: buildAggregateBy("pve_replication_failed_syncs"),
+          aggregateBy: buildAggregateBy(
+            "pve_replication_failed_syncs",
+            PROXMOX_ID_SERIES_KEYS,
+          ),
         }),
       ]);
 
@@ -828,11 +861,12 @@ const ProxmoxClusterOverview: FunctionComponent<
             time: SortOrder.Descending,
           },
           /*
-           * Grouping by attributes preserves the `id` dimension so we
-           * can split node/guest/storage series and join CPU ratio
-           * with its capacity client-side.
+           * One series an `id` (node/..., storage/...), so node and
+           * storage series split, and CPU ratio joins its capacity,
+           * client-side - the one attribute read, not each series' whole
+           * attribute map (#12428).
            */
-          groupBy: { attributes: true },
+          groupByAttributeKeys: PROXMOX_ID_SERIES_KEYS,
         };
       };
 

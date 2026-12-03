@@ -179,6 +179,12 @@ const DEFAULT_TIME_RANGE: RangeStartAndEndDateTime = {
 
 const REFRESH_STORAGE_KEY: string = "iot-overview-auto-refresh-interval";
 
+/*
+ * What tells a device's series apart, and all the overview reads of its
+ * attributes (getDeviceId): the server groups by these alone (#12428).
+ */
+const IOT_DEVICE_SERIES_KEYS: Array<string> = ["device.id", "device_id"];
+
 const ATTENTION_TITLE: string = translationKey("Devices needing attention");
 
 const AT_RISK_DEVICE_LINE_CLASS_NAME: string =
@@ -307,8 +313,11 @@ const IoTFleetOverview: FunctionComponent<
           sort: {
             time: SortOrder.Descending,
           },
-          // Grouping by attributes preserves the device.id dimension.
-          groupBy: { attributes: true },
+          /*
+           * One series a device: the attributes getDeviceId reads, not
+           * each series' whole attribute map (#12428).
+           */
+          groupByAttributeKeys: IOT_DEVICE_SERIES_KEYS,
         };
       };
 
