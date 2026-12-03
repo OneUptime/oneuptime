@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "@jest/globals";
 import MetricDriftDetector, {
   METRIC_DRIFT_MAX_INSIGHTS,
   METRIC_DRIFT_MIN_SAMPLES_PER_WINDOW,
+  METRIC_DRIFT_LOOK,
   METRIC_DRIFT_ROWS_PER_WINDOW,
   METRIC_DRIFT_SCAN_HOUR_IN_UTC,
   MetricDriftFinding,
@@ -26,7 +27,8 @@ import ObjectID from "../../../../../Types/ObjectID";
 const projectId: ObjectID = ObjectID.generate();
 /*
  * The scanner's first tick of the detector's hour, as Workers stagger its
- * cron (minute 5, second 59): the one tick of the day it reads on.
+ * cron (minute 5, second 59): when a project scanned on every tick gets its
+ * look of the day.
  */
 const now: Date = new Date("2026-07-14T05:05:59.000Z");
 
@@ -285,43 +287,16 @@ describe("MetricDriftDetector.detect (IO wiring)", () => {
 });
 
 /*
- * #12253: the weeks the detector compares move by the day, so it reads them
- * once a day - on the scanner's first tick of its hour, judged by when the
- * tick's sweep began - and on that tick it finds exactly what it always did.
+ * #12253: the weeks the detector compares move by the day, so it looks once
+ * a day, from 05:00 UTC. Which scan gives a project that look is the
+ * scanner's to decide - the project's first scan from that hour, at whatever
+ * minute a long scan reaches it (InsightDailyLooks.test.ts) - and whenever
+ * it is run, it finds exactly what the two weeks give.
  */
 describe("MetricDriftDetector.detect — one look a day", () => {
   afterEach(() => {
     jest.restoreAllMocks();
   });
-
-  // The scanner's ticks of one UTC day, as Workers stagger its cron.
-  function ticksOfDay(data: {
-    minuteOffset: number;
-    secondOffset: number;
-  }): Array<Date> {
-    const ticks: Array<Date> = [];
-
-    for (let minuteOfDay: number = 0; minuteOfDay < 24 * 60; minuteOfDay++) {
-      if (minuteOfDay % 15 !== data.minuteOffset) {
-        continue;
-      }
-
-      ticks.push(
-        new Date(
-          Date.UTC(
-            2026,
-            6,
-            14,
-            Math.floor(minuteOfDay / 60),
-            minuteOfDay % 60,
-            data.secondOffset,
-          ),
-        ),
-      );
-    }
-
-    return ticks;
-  }
 
   // Every statement answers with no rows: the test counts statements.
   function spyOnStatements(): jest.SpyInstance {
@@ -336,113 +311,31 @@ describe("MetricDriftDetector.detect — one look a day", () => {
       });
   }
 
-  test("over a whole day of the scanner's ticks, ClickHouse is read on one tick only, at its hour", async () => {
-    const statements: jest.SpyInstance = spyOnStatements();
-    const detector: MetricDriftDetector = new MetricDriftDetector();
-    const ticksThatRead: Array<string> = [];
-
-    const ticks: Array<Date> = ticksOfDay({
-      minuteOffset: 5,
-      secondOffset: 59,
-    });
-    expect(ticks).toHaveLength(96);
-
-    for (const tick of ticks) {
-      const statementsBefore: number = statements.mock.calls.length;
-
-      await detector.detect({ projectId, now: tick, tickStartedAt: tick });
-
-      if (statements.mock.calls.length > statementsBefore) {
-        ticksThatRead.push(tick.toISOString());
-      }
-    }
-
+  test("its look is once a day, from 05:00 UTC, an hour before Data Drift's", () => {
     expect(METRIC_DRIFT_SCAN_HOUR_IN_UTC).toBe(5);
-    expect(ticksThatRead).toEqual(["2026-07-14T05:05:59.000Z"]);
-    // Both weeks, on that one tick: two statements a day instead of 192.
-    expect(statements).toHaveBeenCalledTimes(2);
-  });
-
-  test("off its tick, detect returns no candidates and never asks the baseline store", async () => {
-    const drift: jest.SpyInstance = jest
-      .spyOn(MetricBaselineService, "getWeekOverWeekDrift")
-      .mockResolvedValue([
-        row({ name: "http.server.duration", mean: 16.2, window: "recent" }),
-        row({ name: "http.server.duration", mean: 10, window: "prior" }),
-      ]);
-    const detector: MetricDriftDetector = new MetricDriftDetector();
-
-    for (const offTick of [
-      "2026-07-14T05:20:59.000Z", // the hour's second tick
-      "2026-07-14T04:50:59.000Z", // the tick before the hour
-      "2026-07-14T06:05:59.000Z", // the next hour's first tick
-      "2026-07-14T12:00:00.000Z",
-    ]) {
-      const tick: Date = new Date(offTick);
-
-      await expect(
-        detector.detect({ projectId, now: tick, tickStartedAt: tick }),
-      ).resolves.toEqual([]);
-    }
-
-    expect(drift).not.toHaveBeenCalled();
-  });
-
-  test("a project a long sweep reaches after the window closed still gets its look, by the sweep's start", async () => {
-    const drift: jest.SpyInstance = jest
-      .spyOn(MetricBaselineService, "getWeekOverWeekDrift")
-      .mockResolvedValue([
-        row({ name: "http.server.duration", mean: 16.2, window: "recent" }),
-        row({ name: "http.server.duration", mean: 10, window: "prior" }),
-      ]);
-    const detector: MetricDriftDetector = new MetricDriftDetector();
-
-    const candidates: Array<InsightCandidate> = await detector.detect({
-      projectId,
-      // Reached 25 minutes into the sweep that began at the hour's first tick.
-      now: new Date("2026-07-14T05:31:00.000Z"),
-      tickStartedAt: new Date("2026-07-14T05:05:59.000Z"),
+    expect(METRIC_DRIFT_LOOK).toEqual({
+      everyMinutes: 24 * 60,
+      offsetMinutes: 5 * 60,
     });
-
-    expect(drift).toHaveBeenCalledTimes(1);
-    expect(candidates).toHaveLength(1);
+    expect(new MetricDriftDetector().look).toBe(METRIC_DRIFT_LOOK);
   });
 
-  test("a project's own clock inside the window does not look when its sweep began on the tick before", async () => {
-    const drift: jest.SpyInstance = jest.spyOn(
-      MetricBaselineService,
-      "getWeekOverWeekDrift",
-    );
-    const detector: MetricDriftDetector = new MetricDriftDetector();
+  test("run on a project a long scan reached late, it still reads both weeks", async () => {
+    const statements: jest.SpyInstance = spyOnStatements();
 
     await expect(
-      detector.detect({
+      new MetricDriftDetector().detect({
         projectId,
-        now: new Date("2026-07-14T05:03:00.000Z"),
-        tickStartedAt: new Date("2026-07-14T04:50:59.000Z"),
+        // Reached 25 minutes into the run that began at the hour's first tick.
+        now: new Date("2026-07-14T05:31:00.000Z"),
+        tickStartedAt: new Date("2026-07-14T05:05:59.000Z"),
       }),
     ).resolves.toEqual([]);
 
-    expect(drift).not.toHaveBeenCalled();
+    expect(statements).toHaveBeenCalledTimes(2);
   });
 
-  test("called without the sweep's start (a direct call), its own clock decides", async () => {
-    const drift: jest.SpyInstance = jest
-      .spyOn(MetricBaselineService, "getWeekOverWeekDrift")
-      .mockResolvedValue([]);
-    const detector: MetricDriftDetector = new MetricDriftDetector();
-
-    await detector.detect({
-      projectId,
-      now: new Date("2026-07-14T05:20:59.000Z"),
-    });
-    expect(drift).not.toHaveBeenCalled();
-
-    await detector.detect({ projectId, now });
-    expect(drift).toHaveBeenCalledTimes(1);
-  });
-
-  test("on its tick, the findings and fingerprints are exactly those the two weeks give", async () => {
+  test("on its look, the findings and fingerprints are exactly those the two weeks give", async () => {
     jest
       .spyOn(MetricBaselineService, "getWeekOverWeekDrift")
       .mockResolvedValue([

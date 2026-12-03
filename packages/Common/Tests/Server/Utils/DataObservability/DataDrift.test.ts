@@ -6,12 +6,16 @@ import { DataObservabilityMetricName } from "../../../../Types/DataObservability
 import ObjectID from "../../../../Types/ObjectID";
 import MetricService from "../../../../Server/Services/MetricService";
 import DataDriftDetector, {
+  DATA_DRIFT_LOOK,
   DATA_DRIFT_MAX_INSIGHTS,
   DATA_DRIFT_SCAN_HOUR_IN_UTC,
   DataDriftFinding,
   DataDriftRow,
 } from "../../../../Server/Utils/AI/SRE/Insights/Detectors/DataDriftDetector";
-import { METRIC_DRIFT_SCAN_HOUR_IN_UTC } from "../../../../Server/Utils/AI/SRE/Insights/Detectors/MetricDriftDetector";
+import {
+  METRIC_DRIFT_LOOK,
+  METRIC_DRIFT_SCAN_HOUR_IN_UTC,
+} from "../../../../Server/Utils/AI/SRE/Insights/Detectors/MetricDriftDetector";
 import { InsightCandidate } from "../../../../Server/Utils/AI/SRE/Insights/Types";
 
 /*
@@ -110,8 +114,10 @@ describe("what it says", () => {
 });
 
 /*
- * Its one read is a day's worth: the scanner's first tick of its hour, by
- * when that tick's sweep began, and an hour apart from MetricDrift's look.
+ * Its one read is a day's worth: once a day from 06:00 UTC, an hour apart
+ * from Metric Drift's look. Which scan gives a project that look is the
+ * scanner's to decide - the project's first scan from that hour, at whatever
+ * minute a long scan reaches it (InsightDailyLooks.test.ts).
  */
 describe("when it looks", () => {
   afterEach(() => {
@@ -132,45 +138,23 @@ describe("when it looks", () => {
     });
   }
 
-  test("over a whole day of the scanner's ticks, it reads on one tick only, at its hour", async () => {
-    const statements: jest.SpyInstance = spyOnStatements();
-    const detector: DataDriftDetector = new DataDriftDetector();
-    const ticksThatRead: Array<string> = [];
-
-    for (
-      let minuteOfDay: number = 5;
-      minuteOfDay < 24 * 60;
-      minuteOfDay += 15
-    ) {
-      const tick: Date = new Date(
-        Date.UTC(
-          2026,
-          11,
-          3,
-          Math.floor(minuteOfDay / 60),
-          minuteOfDay % 60,
-          59,
-        ),
-      );
-      const statementsBefore: number = statements.mock.calls.length;
-
-      await detector.detect({ projectId, now: tick, tickStartedAt: tick });
-
-      if (statements.mock.calls.length > statementsBefore) {
-        ticksThatRead.push(tick.toISOString());
-      }
-    }
-
+  test("once a day, from 06:00 UTC", () => {
     expect(DATA_DRIFT_SCAN_HOUR_IN_UTC).toBe(6);
-    expect(ticksThatRead).toEqual(["2026-12-03T06:05:59.000Z"]);
-    expect(statements).toHaveBeenCalledTimes(1);
+    expect(DATA_DRIFT_LOOK).toEqual({
+      everyMinutes: 24 * 60,
+      offsetMinutes: 6 * 60,
+    });
+    expect(new DataDriftDetector().look).toBe(DATA_DRIFT_LOOK);
   });
 
   test("its hour is not MetricDrift's, so the two daily reads lengthen different sweeps", () => {
     expect(DATA_DRIFT_SCAN_HOUR_IN_UTC).not.toBe(METRIC_DRIFT_SCAN_HOUR_IN_UTC);
+    expect(DATA_DRIFT_LOOK.offsetMinutes).not.toBe(
+      METRIC_DRIFT_LOOK.offsetMinutes,
+    );
   });
 
-  test("a project a long sweep reaches after the window closed still gets its look, and its findings", async () => {
+  test("run on a project a long sweep reached late, it still reads, and gives its findings", async () => {
     const statements: jest.SpyInstance = spyOnStatements([
       {
         name: DataObservabilityMetricName.RowCount,
@@ -196,20 +180,5 @@ describe("when it looks", () => {
         return candidate.fingerprint;
       }),
     ).toEqual([`data-drift:${DataObservabilityMetricName.RowCount}:table-1`]);
-  });
-
-  test("a project's own clock inside the window does not look when its sweep began on the tick before", async () => {
-    const statements: jest.SpyInstance = spyOnStatements();
-    const detector: DataDriftDetector = new DataDriftDetector();
-
-    await expect(
-      detector.detect({
-        projectId,
-        now: new Date("2026-12-03T06:03:00.000Z"),
-        tickStartedAt: new Date("2026-12-03T05:50:59.000Z"),
-      }),
-    ).resolves.toEqual([]);
-
-    expect(statements).not.toHaveBeenCalled();
   });
 });

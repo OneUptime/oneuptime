@@ -615,6 +615,8 @@ Separately from investigations, OneUptime AI can draft a postmortem automaticall
 
 Investigations react to incidents and alerts. **AI Insights** watch for problems before anything pages: every 15 minutes, deterministic detectors scan your telemetry for trouble that has not (yet) tripped a monitor. There is **no AI in the watch loop** — the detectors are statistical checks with fixed thresholds, so the always-on part of the feature spends no tokens and cannot hallucinate a finding. The thresholds are deliberately conservative: an insight means something genuinely moved, not that a number wiggled.
 
+On a server with many projects, a scan goes through them a few at a time and the next scan carries on where it stopped, so every project gets its turn. A check that runs once an hour, or once a day, runs once in each hour or day for every project, whenever its turn comes.
+
 What the detectors watch:
 
 | Detector                  | Fires when                                                                                                                                                                                                                                                                                 | Severity                                                                                                |

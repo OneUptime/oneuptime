@@ -48,7 +48,6 @@ import {
   getProfileInsightSeverity,
   getProfileInsightTitle,
   getProfileInsightWindows,
-  isProfileInsightScanTick,
 } from "../../../../../../Utils/Profiles/ProfileInsight";
 import {
   ProfileCategory,
@@ -398,14 +397,14 @@ export default class ProfileHotspotDetector implements InsightDetector {
     return FeedMarkdown.join(lines, "\n");
   }
 
+  /*
+   * Run on the Profiles lane's look, once an hour for each project
+   * (InsightScanner): the last hour, whenever in the hour that falls.
+   */
   @CaptureSpan()
   public async detect(
     context: InsightScanContext,
   ): Promise<Array<InsightCandidate>> {
-    if (!isProfileInsightScanTick(context.now)) {
-      return [];
-    }
-
     const windows: { window: ProfileWindow; baseline: ProfileWindow } =
       getProfileInsightWindows(context.now);
 

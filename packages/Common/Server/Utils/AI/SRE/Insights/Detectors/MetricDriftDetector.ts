@@ -7,9 +7,9 @@ import MetricBaselineService, {
 import {
   InsightCandidate,
   InsightDetector,
+  InsightLookSchedule,
   InsightScanContext,
 } from "../Types";
-import { isDailyInsightScanTick } from "../ScanTick";
 
 /*
  * MetricDrift — a metric's mean over the last 7 days drifted substantially
@@ -65,6 +65,16 @@ export const METRIC_DRIFT_ROWS_PER_WINDOW: number =
  */
 export const METRIC_DRIFT_SCAN_HOUR_IN_UTC: number = 5;
 
+/*
+ * Once a day, on the project's first scan from METRIC_DRIFT_SCAN_HOUR_IN_UTC:
+ * wherever the project sits in a long scan, it gets one look a day
+ * (InsightScanner, InsightScanSchedule).
+ */
+export const METRIC_DRIFT_LOOK: InsightLookSchedule = {
+  everyMinutes: 24 * 60,
+  offsetMinutes: METRIC_DRIFT_SCAN_HOUR_IN_UTC * 60,
+};
+
 // One joined-and-qualified drift finding, ready to become an insight.
 export interface MetricDriftFinding {
   metricName: string;
@@ -79,6 +89,9 @@ export interface MetricDriftFinding {
 
 export default class MetricDriftDetector implements InsightDetector {
   public insightType: AIInsightType = AIInsightType.MetricDrift;
+
+  // Two weeks of every series: read once a day, not on every scan.
+  public look: InsightLookSchedule = METRIC_DRIFT_LOOK;
 
   /*
    * Pure join + decision: pair each (name, entity) cell's recent and
@@ -169,10 +182,6 @@ export default class MetricDriftDetector implements InsightDetector {
   public async detect(
     context: InsightScanContext,
   ): Promise<Array<InsightCandidate>> {
-    if (!isDailyInsightScanTick(context, METRIC_DRIFT_SCAN_HOUR_IN_UTC)) {
-      return [];
-    }
-
     const rows: Array<MetricDriftWindowRow> =
       await MetricBaselineService.getWeekOverWeekDrift({
         projectId: context.projectId,

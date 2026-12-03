@@ -1,6 +1,7 @@
 import ObjectID from "../../../../../Types/ObjectID";
 import OneUptimeDate from "../../../../../Types/Date";
 import LIMIT_MAX from "../../../../../Types/Database/LimitMax";
+import SortOrder from "../../../../../Types/BaseDatabase/SortOrder";
 import Project from "../../../../../Models/DatabaseModels/Project";
 import AIInsight from "../../../../../Models/DatabaseModels/AIInsight";
 import AIInsightStatus from "../../../../../Types/AI/AIInsightStatus";
@@ -10,13 +11,25 @@ import InsightDetectors from "./Detectors/Index";
 import InsightStore, { UpsertCandidatesResult } from "./InsightStore";
 import InsightFixRouting, { InsightFixRoutingResult } from "./FixRouting";
 import InsightTriage, { InsightTriageResult } from "./Triage";
-import { InsightCandidate, InsightDetector, InsightScanContext } from "./Types";
+import {
+  InsightCandidate,
+  InsightDetector,
+  InsightLookSchedule,
+  InsightScanContext,
+} from "./Types";
+import InsightScanSchedule, {
+  InsightProjectScanLease,
+  getLookKey,
+  isLookOnEveryScan,
+  isLookTick,
+} from "./InsightScanSchedule";
 import AIInsightType from "../../../../../Types/AI/AIInsightType";
 import AIRunType from "../../../../../Types/AI/AIRunType";
 import AIRunStatus from "../../../../../Types/AI/AIRunStatus";
 import ExceptionAIClassification from "../../../../../Types/AI/ExceptionAIClassification";
 import AIRunService from "../../../../Services/AIRunService";
 import QueryHelper from "../../../../Types/Database/QueryHelper";
+import JobDeadline from "../../../JobDeadline";
 import logger from "../../../Logger";
 import CaptureSpan from "../../../Telemetry/CaptureSpan";
 import TelemetryAiRouting from "../../TelemetryAi/TelemetryAiRouting";
@@ -25,10 +38,46 @@ import {
   TELEMETRY_AI_LANES,
   TELEMETRY_AI_LANE_LIST,
   TelemetryAiLane,
-  isTelemetryAiLaneScanTick,
 } from "../../../../../Types/AI/TelemetryAi";
 import ServerProducts from "../../../ServerProducts/ServerProducts";
 import ProductKey from "../../../../../Types/Product/ProductKey";
+
+/*
+ * A run of the scan (Workers' AIInsight:ScanForInsights, every 15 minutes)
+ * may go on this long, and its grace after (JobDeadline): within the 15
+ * minutes, so one run ends before the next starts.
+ */
+export const INSIGHT_SCAN_TIME_LIMIT_IN_MS: number = 14 * 60 * 1000;
+
+/*
+ * A run starts no project once less than this is left of its time limit,
+ * so the scans it started finish inside it.
+ */
+export const INSIGHT_SCAN_START_RESERVE_IN_MS: number = 2 * 60 * 1000;
+
+/*
+ * Projects scanned at once. Each scan is a few reads at a time, most of them
+ * ClickHouse's, so a handful keeps up with a large server - 10,000 projects
+ * at a second each go round in under an hour - while ClickHouse sees a few
+ * of the scan's reads at once, never one per project.
+ */
+export const INSIGHT_SCAN_CONCURRENCY: number = 5;
+
+// Projects read a page at a time, in id order.
+export const INSIGHT_SCAN_PAGE_SIZE: number = 100;
+
+// What one run knows of how far it got.
+interface InsightScanRound {
+  deadline: JobDeadline;
+  // When the run started: what a look's clock falls back on (InsightScanSchedule).
+  startedAt: Date;
+  // Where the previous run stopped, if it did.
+  startAfter: ObjectID | null;
+  // The last project this run started, in id order.
+  lastStartedProjectId: ObjectID | null;
+  // The run stopped before it went round every project.
+  isStopped: boolean;
+}
 
 /*
  * AI Insights — the scan orchestration (the "watch loop").
@@ -56,14 +105,23 @@ import ProductKey from "../../../../../Types/Product/ProductKey";
  */
 export default class InsightScanner {
   /*
-   * One scan tick across all projects with AI Insights on. The flag query
-   * IS the gate: nothing runs for a project whose enableAiInsights is
-   * off. Runs as root with explicit projectId scoping
-   * (monitor-worker precedent), not per-user ACL. Never throws — the cron
-   * caller gets a clean resolve either way.
+   * One run of the scan across the projects with AI Insights or a lane on.
+   * The switches ARE the gate: nothing runs for a project with all of them
+   * off. Runs as root with explicit projectId scoping (monitor-worker
+   * precedent), not per-user ACL. Never throws — the cron caller gets a
+   * clean resolve either way.
+   *
+   * It goes through the projects in id order, INSIGHT_SCAN_CONCURRENCY at
+   * a time, from after the last project the previous run started round to
+   * it (InsightScanSchedule's cursor), and starts no project once its
+   * deadline is near: a large server is gone round over several runs, each
+   * project once a round, instead of the first projects every run and the
+   * last ones never. A project another scan holds is left to it.
    */
   @CaptureSpan()
-  public static async scanAllProjects(): Promise<void> {
+  public static async scanAllProjects(
+    deadline: JobDeadline = JobDeadline.none(),
+  ): Promise<void> {
     /*
      * No finding is looked for, nor written, while the server has AI
      * Insights switched off (#9489): its inbox's records would change.
@@ -72,40 +130,225 @@ export default class InsightScanner {
       return;
     }
 
+    const round: InsightScanRound = {
+      deadline: deadline,
+      startedAt: OneUptimeDate.getCurrentDate(),
+      startAfter: await InsightScanSchedule.readCursor(),
+      lastStartedProjectId: null,
+      isStopped: false,
+    };
+
     /*
-     * The sweep's start: a detector that looks once a day judges every
-     * project of this sweep by it, however long the sweep takes to reach
-     * the project (ScanTick).
+     * After where the last run stopped to the end, then from the top up to
+     * the last project it started (which it scanned): each project once.
      */
-    const tickStartedAt: Date = OneUptimeDate.getCurrentDate();
+    const passes: Array<{
+      afterId: ObjectID | null;
+      beforeId: ObjectID | null;
+    }> = round.startAfter
+      ? [
+          { afterId: round.startAfter, beforeId: null },
+          { afterId: null, beforeId: round.startAfter },
+        ]
+      : [{ afterId: null, beforeId: null }];
 
-    let projects: Array<Project> = [];
+    for (const pass of passes) {
+      await this.scanPass({ ...pass, round: round });
 
-    try {
-      projects = await this.listProjectsToScan();
-    } catch (error) {
-      logger.error(
-        `AI Insights: failed to list opted-in projects for the scan tick: ${error}`,
+      if (round.isStopped) {
+        return;
+      }
+    }
+
+    // Every project was reached: the next run starts from the top.
+    await InsightScanSchedule.saveCursor(null);
+  }
+
+  /*
+   * The projects after `afterId` and before `beforeId` (to the end without
+   * it), a page at a time, each page's INSIGHT_SCAN_CONCURRENCY at a time.
+   */
+  private static async scanPass(data: {
+    afterId: ObjectID | null;
+    beforeId: ObjectID | null;
+    round: InsightScanRound;
+  }): Promise<void> {
+    let afterId: ObjectID | null = data.afterId;
+
+    for (;;) {
+      if (this.isOutOfTime(data.round.deadline)) {
+        await this.stopRound(data.round);
+        return;
+      }
+
+      let page: Array<Project>;
+
+      try {
+        page = await this.listProjectsToScan({
+          afterId: afterId,
+          limit: INSIGHT_SCAN_PAGE_SIZE,
+        });
+      } catch (error) {
+        logger.error(
+          `AI Insights: failed to list the projects to scan, the next run carries on from here: ${error}`,
+        );
+        await this.stopRound(data.round);
+        return;
+      }
+
+      /*
+       * Ids compare as Postgres orders them: a uuid's canonical lowercase
+       * text sorts as its bytes do.
+       */
+      const end: string | null = data.beforeId
+        ? data.beforeId.toString()
+        : null;
+
+      const isPastEnd: (project: Project) => boolean = (
+        project: Project,
+      ): boolean => {
+        return Boolean(end && project.id && project.id.toString() >= end);
+      };
+
+      await this.scanPage({
+        projects: page.filter((project: Project): boolean => {
+          return (
+            Boolean(project.id) &&
+            !isPastEnd(project) &&
+            InsightScanner.isScanned(project)
+          );
+        }),
+        round: data.round,
+      });
+
+      if (
+        data.round.isStopped ||
+        page.length < INSIGHT_SCAN_PAGE_SIZE ||
+        page.some(isPastEnd)
+      ) {
+        return;
+      }
+
+      afterId = page[page.length - 1]!.id!;
+    }
+  }
+
+  // One page's projects, a few at a time, none started once out of time.
+  private static async scanPage(data: {
+    projects: Array<Project>;
+    round: InsightScanRound;
+  }): Promise<void> {
+    let next: number = 0;
+
+    const scanNext: () => Promise<void> = async (): Promise<void> => {
+      while (next < data.projects.length) {
+        if (this.isOutOfTime(data.round.deadline)) {
+          await this.stopRound(data.round);
+          return;
+        }
+
+        const project: Project = data.projects[next]!;
+        next++;
+
+        // Started in id order: every project before it has started too.
+        data.round.lastStartedProjectId = project.id!;
+
+        await this.scanProjectInTurn(project, data.round);
+      }
+    };
+
+    const scans: Array<Promise<void>> = [];
+
+    for (
+      let index: number = 0;
+      index < Math.min(INSIGHT_SCAN_CONCURRENCY, data.projects.length);
+      index++
+    ) {
+      scans.push(scanNext());
+    }
+
+    await Promise.all(scans);
+  }
+
+  // One project's scan, under its lease: a project another scan holds is left to it.
+  private static async scanProjectInTurn(
+    project: Project,
+    round: InsightScanRound,
+  ): Promise<void> {
+    const projectId: ObjectID = project.id!;
+
+    const lease: InsightProjectScanLease =
+      await InsightScanSchedule.takeProjectScan(projectId);
+
+    if (!lease.isTaken) {
+      logger.debug(
+        `AI Insights: project ${projectId.toString()} is being scanned already; this run leaves it.`,
       );
       return;
     }
 
-    for (const project of projects) {
-      try {
-        await this.scanProjectForInsights(project, tickStartedAt);
-      } catch (error) {
-        logger.error(
-          `AI Insights: scan failed for project ${project.id?.toString()}: ${error}`,
-        );
-      }
+    try {
+      // Every project of the run is judged by the run's start (tickStartedAt).
+      await this.scanProjectForInsights(project, round.startedAt);
+    } catch (error) {
+      logger.error(
+        `AI Insights: scan failed for project ${projectId.toString()}: ${error}`,
+      );
+    } finally {
+      await lease.release();
     }
   }
 
+  // Too near the run's time limit to start another project.
+  private static isOutOfTime(deadline: JobDeadline): boolean {
+    if (deadline.hasPassed()) {
+      return true;
+    }
+
+    const remainingMs: number | null = deadline.getRemainingMs(
+      OneUptimeDate.getCurrentDate(),
+    );
+
+    return (
+      remainingMs !== null && remainingMs < INSIGHT_SCAN_START_RESERVE_IN_MS
+    );
+  }
+
   /*
-   * Every project with AI Insights on, or a telemetry lane's switch on -
-   * each once, with every switch the scan reads.
+   * The run stops starting projects, and says where it got to at once - not
+   * once the scans it started finish - so a next run that starts meanwhile
+   * goes on after them.
    */
-  public static async listProjectsToScan(): Promise<Array<Project>> {
+  private static async stopRound(round: InsightScanRound): Promise<void> {
+    if (round.isStopped) {
+      return;
+    }
+
+    round.isStopped = true;
+
+    await InsightScanSchedule.saveCursor(
+      round.lastStartedProjectId || round.startAfter,
+    );
+  }
+
+  // Whether the scan has anything to do for the project: AI Insights, or a lane, on.
+  public static isScanned(project: Project): boolean {
+    return (
+      project.enableAiInsights === true ||
+      TelemetryAiRules.getLanesOn(project).length > 0
+    );
+  }
+
+  /*
+   * A page of the projects, in id order, after `afterId`, with every switch
+   * the scan reads. Every project is read - the scan skips the ones with
+   * all of them off (isScanned): the switches have no index, and a page of
+   * the table read by its primary key costs the same either way.
+   */
+  public static async listProjectsToScan(data: {
+    afterId: ObjectID | null;
+    limit: number;
+  }): Promise<Array<Project>> {
     const select: Record<string, true> = {
       _id: true,
       enableInsightFixTasks: true,
@@ -117,47 +360,40 @@ export default class InsightScanner {
       select[TELEMETRY_AI_LANES[lane].switchColumn] = true;
     }
 
-    const queries: Array<Record<string, boolean>> = [
-      { enableAiInsights: true },
-      ...TELEMETRY_AI_LANE_LIST.map(
-        (lane: TelemetryAiLane): Record<string, boolean> => {
-          return { [TELEMETRY_AI_LANES[lane].switchColumn]: true };
-        },
-      ),
-    ];
+    return await ProjectService.findBy({
+      query: data.afterId ? { _id: QueryHelper.greaterThan(data.afterId) } : {},
+      select: select,
+      sort: { _id: SortOrder.Ascending },
+      limit: data.limit,
+      skip: 0,
+      props: { isRoot: true },
+    });
+  }
 
-    const projects: Map<string, Project> = new Map<string, Project>();
-
-    for (const query of queries) {
-      const found: Array<Project> = await ProjectService.findBy({
-        query: query,
-        select: select,
-        limit: LIMIT_MAX,
-        skip: 0,
-        props: { isRoot: true },
-      });
-
-      for (const project of found) {
-        const id: string | undefined = project.id?.toString();
-
-        if (id && !projects.has(id)) {
-          projects.set(id, project);
-        }
-      }
-    }
-
-    return Array.from(projects.values());
+  // A lane's look: once in each of its periods, from midnight UTC.
+  public static getLaneLook(lane: TelemetryAiLane): InsightLookSchedule {
+    return {
+      everyMinutes: TELEMETRY_AI_LANES[lane].scanEveryMinutes,
+      offsetMinutes: 0,
+    };
   }
 
   /*
-   * The detectors a project's scan runs at this moment: AI Insights' own
-   * while it is on, and each lane's on its tick while the lane is on - each
-   * kind of finding once, though AI Insights and a lane that shares its
-   * kinds (Exceptions: new and spiking exceptions) both run its detector.
+   * The detectors a project's scan runs: AI Insights' own while it is on,
+   * and each lane's while the lane is on - a look that runs less often than
+   * every scan (a lane's hourly one, Data Drift's daily one) only when it is
+   * due (`isLookDue`; by the clock when not given) - each kind of finding
+   * once, though AI Insights and a lane that shares its kinds (Exceptions:
+   * new and spiking exceptions) both run its detector.
    */
   public static getDetectorsForProject(
     project: Project,
     now: Date,
+    isLookDue: (look: InsightLookSchedule) => boolean = (
+      look: InsightLookSchedule,
+    ): boolean => {
+      return isLookTick(look, now);
+    },
   ): Array<InsightDetector> {
     const detectors: Array<InsightDetector> =
       project.enableAiInsights === true
@@ -165,7 +401,7 @@ export default class InsightScanner {
         : [];
 
     for (const lane of TelemetryAiRules.getLanesOn(project)) {
-      if (isTelemetryAiLaneScanTick(lane, now)) {
+      if (isLookDue(InsightScanner.getLaneLook(lane))) {
         detectors.push(...InsightDetectors.getTelemetryAiDetectors(lane));
       }
     }
@@ -173,6 +409,10 @@ export default class InsightScanner {
     const types: Set<string> = new Set<string>();
 
     return detectors.filter((detector: InsightDetector): boolean => {
+      if (detector.look && !isLookDue(detector.look)) {
+        return false;
+      }
+
       if (types.has(detector.insightType)) {
         return false;
       }
@@ -183,12 +423,73 @@ export default class InsightScanner {
   }
 
   /*
+   * The looks of a project's scan that run less often than every scan - a
+   * lane's while its switch is on, an AI Insights detector's while AI
+   * Insights is on - each claimed for the project on its first scan of the
+   * look's period (InsightScanSchedule), wherever the project sits in the
+   * list. Returns whether a look is due on this scan.
+   */
+  private static async claimDueLooks(data: {
+    project: Project;
+    projectId: ObjectID;
+    now: Date;
+    fallbackAt: Date;
+  }): Promise<(look: InsightLookSchedule) => boolean> {
+    const looks: Map<string, InsightLookSchedule> = new Map<
+      string,
+      InsightLookSchedule
+    >();
+
+    const addLook: (look: InsightLookSchedule) => void = (
+      look: InsightLookSchedule,
+    ): void => {
+      if (!isLookOnEveryScan(look)) {
+        looks.set(getLookKey(look), look);
+      }
+    };
+
+    if (data.project.enableAiInsights === true) {
+      for (const detector of InsightDetectors.getAllDetectors()) {
+        if (detector.look) {
+          addLook(detector.look);
+        }
+      }
+    }
+
+    for (const lane of TelemetryAiRules.getLanesOn(data.project)) {
+      addLook(InsightScanner.getLaneLook(lane));
+    }
+
+    const due: Set<string> = new Set<string>();
+
+    for (const [key, look] of looks) {
+      if (
+        await InsightScanSchedule.claimLook({
+          projectId: data.projectId,
+          look: look,
+          at: data.now,
+          fallbackAt: data.fallbackAt,
+        })
+      ) {
+        due.add(key);
+      }
+    }
+
+    return (look: InsightLookSchedule): boolean => {
+      return isLookOnEveryScan(look) || due.has(getLookKey(look));
+    };
+  }
+
+  /*
    * One project's scan: self-heal any insight an earlier tick left unrouted,
    * run every registered detector (isolated — one failing sensor must not
    * blind the others), dedupe/upsert the candidates through InsightStore,
    * then route each NEWLY created insight to ActionRequired and enqueue its
-   * triage (which, on a code-fault verdict, routes the fix). tickStartedAt
-   * is when the sweep this scan belongs to began (now, when left out).
+   * triage (which, on a code-fault verdict, routes the fix). A look that
+   * runs less often than every scan - a lane's hourly one, Metric Drift's
+   * and Data Drift's daily ones - runs on the project's first scan of its
+   * period. tickStartedAt is when the run this scan belongs to began (now,
+   * when left out): what those looks go by without Valkey.
    */
   @CaptureSpan()
   public static async scanProjectForInsights(
@@ -220,9 +521,17 @@ export default class InsightScanner {
       tickStartedAt: tickStartedAt || now,
     };
 
+    const isLookDue: (look: InsightLookSchedule) => boolean =
+      await this.claimDueLooks({
+        project: project,
+        projectId: projectId,
+        now: now,
+        fallbackAt: tickStartedAt || now,
+      });
+
     const candidates: Array<InsightCandidate> = [];
     const detectors: Array<InsightDetector> =
-      InsightScanner.getDetectorsForProject(project, now);
+      InsightScanner.getDetectorsForProject(project, now, isLookDue);
 
     for (const detector of detectors) {
       try {
@@ -266,7 +575,7 @@ export default class InsightScanner {
      * lane's AI rules say.
      */
     for (const lane of TelemetryAiRules.getLanesOn(project)) {
-      if (!isTelemetryAiLaneScanTick(lane, now)) {
+      if (!isLookDue(InsightScanner.getLaneLook(lane))) {
         continue;
       }
 
