@@ -1,5 +1,6 @@
 import Entities from "../../../../Models/DatabaseModels/Index";
 import Incident from "../../../../Models/DatabaseModels/Incident";
+import Monitor from "../../../../Models/DatabaseModels/Monitor";
 import PagedFind, {
   FindBuilderAdjuster,
   ToManyReadApart,
@@ -16,9 +17,11 @@ import {
 } from "@jest/globals";
 import type { Mock } from "jest-mock";
 import {
+  And,
   DataSource,
   EntityManager,
   EntitySchema,
+  Equal,
   FindManyOptions,
   In,
   ObjectLiteral,
@@ -305,6 +308,101 @@ describe("which reads read their lists apart", () => {
 
     expect(plan).not.toBeNull();
     expect(plan!.relations).toHaveLength(INCIDENT_LISTS.length);
+  });
+
+  const ONE_RECORD_ID: string = "00000000-0000-4000-8000-000000000009";
+
+  test.each([
+    ["two lists", { where: { _id: ONE_RECORD_ID } }, ["monitors", "labels"]],
+    [
+      "three lists",
+      { where: { _id: ONE_RECORD_ID } },
+      ["monitors", "labels", "services"],
+    ],
+    [
+      "three lists, its id under conditions on it (a grant's, And)",
+      {
+        where: {
+          _id: And(Equal(ONE_RECORD_ID), In([ONE_RECORD_ID, LABEL_ID])),
+        },
+      },
+      ["monitors", "labels", "services"],
+    ],
+    [
+      "three lists, no page asked",
+      { where: { _id: ONE_RECORD_ID }, skip: undefined, take: undefined },
+      ["monitors", "labels", "services"],
+    ],
+  ])(
+    "one record by its primary key keeps up to three lists joined, one statement: %s",
+    (
+      _label: string,
+      overrides: Record<string, unknown>,
+      lists: Array<string>,
+    ) => {
+      expect(lists.length).toBeLessThanOrEqual(
+        PagedFind.MOST_LISTS_JOINED_FOR_ONE_RECORD,
+      );
+      expect(
+        planOf(incidentsList({ skip: 0, take: 1, ...overrides }, lists)),
+      ).toBeNull();
+    },
+  );
+
+  test.each([
+    [
+      "one record with four lists",
+      { where: { _id: ONE_RECORD_ID }, skip: 0, take: 1 },
+      INCIDENT_LISTS.slice(0, 4),
+    ],
+    [
+      "one record past the first row",
+      { where: { _id: ONE_RECORD_ID }, skip: 1, take: 1 },
+      ["monitors", "labels"],
+    ],
+    [
+      "one of several ids",
+      { where: { _id: In([ONE_RECORD_ID, LABEL_ID]) }, skip: 0, take: 1 },
+      ["monitors", "labels"],
+    ],
+    ["a page of a project's records", {}, ["monitors", "labels"]],
+  ])(
+    "two lists or more read apart, not one record by its primary key from the first row: %s",
+    (
+      _label: string,
+      overrides: Record<string, unknown>,
+      lists: Array<string>,
+    ) => {
+      const plan: ToManyReadApart<Incident> | null = planOf(
+        incidentsList(overrides, lists),
+      );
+
+      expect(plan).not.toBeNull();
+      expect(plan!.relations).toHaveLength(lists.length);
+    },
+  );
+
+  test("a monitor's read for each of its results (MonitorResource): its three lists joined, one statement", () => {
+    expect(
+      PagedFind.planToManyReadApart(repositoryOf(Monitor), {
+        where: { _id: ONE_RECORD_ID },
+        select: {
+          _id: true,
+          name: true,
+          projectId: true,
+          labels: { _id: true, name: true },
+          dependsOnMonitors: { _id: true },
+          suppressAlertsWhenParentMonitorStatuses: { _id: true },
+        },
+        relations: {
+          labels: true,
+          dependsOnMonitors: true,
+          suppressAlertsWhenParentMonitorStatuses: true,
+        },
+        skip: 0,
+        take: 1,
+      } as never),
+    ).toBeNull();
   });
 
   test("a read of every column reads every column of each list, as its join does", () => {
