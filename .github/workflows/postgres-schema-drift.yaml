@@ -1148,6 +1148,7 @@ jobs:
           Tests/Telemetry/DockerHostReRegisterPostgres.test.ts
           Tests/Telemetry/VMwareIngestPostgres.test.ts
           Tests/Workers/Utils/EpisodeAutoResolvePostgres.test.ts
+          Tests/Workers/Utils/EpisodeInactivityResolvePostgres.test.ts
           Tests/Workers/Jobs/Measurement/BackfillMeasurementsPostgres.test.ts
           Tests/Workers/DataMigrations/RedactLatestIncomingRequestsPostgres.test.ts
           Tests/Workers/DataMigrations/RedactDataSecurityIssueExplanationLogsPostgres.test.ts
