@@ -14,7 +14,7 @@ En webstedsmonitor tjekker, at en webside svarer. Ved hvert tjek anmoder en sond
 
 ## Sådan virker det
 
-Ved hvert tjek anmoder en sonde om URL'en, følger omdirigeringer og registrerer, hvad der kom tilbage: statuskoden, svartiden, headerne og, når et kriterium har brug for den, brødteksten. En anmodning, der fejler, får timeout, svarer med en status `4xx` eller `5xx` eller tager længere end 10 sekunder, forsøges igen, op til det antal genforsøg, du tillader. Derefter kører OneUptime resultatet gennem monitorens kriterier.
+Ved hvert tjek anmoder en sonde om URL'en, følger omdirigeringer og registrerer, hvad der kom tilbage: statuskoden, svartiden, headerne og, når et kriterium har brug for den, brødteksten. En anmodning, der fejler, får timeout, svarer med en status `4xx` eller `5xx` eller tager længere end 10 sekunder, forsøges igen, op til det antal genforsøg, du tillader. Det sker ikke, når monitorens kriterier accepterer svaret, som det er. Derefter kører OneUptime resultatet gennem monitorens kriterier.
 
 ```mermaid title="Ét tjek af et websted"
 flowchart TB
@@ -28,7 +28,7 @@ flowchart TB
     criteria -->|"2xx eller 3xx"| up["I drift"]
 ```
 
-Når ingen af monitorens kriterier læser svarets brødtekst (et filter **Svarets brødtekst** eller **JavaScript-udtryk**), sender sonden en anmodning `HEAD` i stedet for et `GET` og gentager den som `GET`, hvis serveren afviser `HEAD`. Din servers adgangslogge kan vise begge.
+Når ingen af monitorens kriterier læser svarets brødtekst (et filter **Svarets brødtekst** eller **JavaScript-udtryk**), sender sonden en anmodning `HEAD` i stedet for et `GET` og gentager den som `GET`, hvis serveren afviser `HEAD`. Din servers adgangslogge kan vise begge. Når en server har svaret `HEAD` med `405` eller `501`, sender den monitor `GET` med det samme den næste time. En monitor, hvis kriterier kun tæller en fejlstatus som online, som `401` fra en side bag et login, sender altid `GET`.
 
 Sonden kontrollerer webstedets certifikat, som en browser gør, også om udstederen har tilbagekaldt det. Et tilbagekaldt certifikat får kontrollen til at mislykkes ligesom et udløbet: monitoren går offline, og fejlårsagen siger, at certifikatet blev tilbagekaldt. **Tillad selvsignerede certifikater** slår disse kontroller fra for monitorens eget værtsnavn.
 
@@ -139,7 +139,7 @@ Klientcertifikatet præsenteres kun, så længe anmodningen bliver på monitor-U
 
 **Genforsøg ved fejl** tæller genforsøg _efter_ det første forsøg, så `0` kører tjekket én gang og `2` op til tre gange. Står feltet tomt, bruges sondens standard: 3, medmindre sondens `PROBE_MONITOR_RETRY_LIMIT` siger andet. Sonden venter et sekund mellem forsøgene. Et tjek skal passe ind i 90 % af overvågningsintervallet: hvert forsøg får hele **Anmodningstimeout (sekunder)**, eller den tid, der er tilbage, når den er kortere, og et mislykket forsøg prøves kun igen, når der er tid tilbage til et lige så langt. En monitor, der tjekkes hvert minut med standardværdien på 60 sekunder, får ét forsøg på 54 sekunder, når intet svarer.
 
-Disse fejl forsøges igen: forbindelsesfejl, timeouts, svar `4xx` og `5xx` og svar, der er langsommere end 10 sekunder. Disse gør ikke, fordi et nyt forsøg ikke kan ændre dem: en ugyldig eller blokeret URL, mere end 10 omdirigeringer og et svar større end 512 KiB.
+Disse fejl forsøges igen: forbindelsesfejl, timeouts, svar `4xx` og `5xx` og svar, der er langsommere end 10 sekunder. Disse gør ikke, fordi et nyt forsøg ikke kan ændre dem: en ugyldig eller blokeret URL, mere end 10 omdirigeringer og et svar større end 512 KiB. Det gør en status `4xx` eller `5xx` heller ikke, når dine kriterier tæller den som online, som `401` fra en side bag et login eller `404` fra en adresse, der skal forblive væk. Et svar, der er langsommere end 10 sekunder, forsøges kun igen, når et kriterium læser svartiden.
 
 ## Overvågningskriterier
 

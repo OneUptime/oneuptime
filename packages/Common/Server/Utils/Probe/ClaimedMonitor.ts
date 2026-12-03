@@ -1,7 +1,7 @@
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import Monitor from "../../../Models/DatabaseModels/Monitor";
 import HTTPMethod from "../../../Types/API/HTTPMethod";
-import { JSONObject } from "../../../Types/JSON";
+import { JSONObject, JSONValue } from "../../../Types/JSON";
 import { CheckOn } from "../../../Types/Monitor/CriteriaFilter";
 import MonitorCriteria from "../../../Types/Monitor/MonitorCriteria";
 import MonitorCriteriaInstance from "../../../Types/Monitor/MonitorCriteriaInstance";
@@ -10,6 +10,9 @@ import MonitorSteps from "../../../Types/Monitor/MonitorSteps";
 import MonitorStepsColumnTransformer from "../../../Types/Monitor/MonitorStepsColumnTransformer";
 import MonitorType from "../../../Types/Monitor/MonitorType";
 import ObjectID from "../../../Types/ObjectID";
+import MonitorStepRetryHints, {
+  StepRetryHints,
+} from "../../../Utils/Monitor/MonitorStepRetryHints";
 import { ValueTransformer } from "typeorm/decorator/options/ValueTransformer";
 
 /*
@@ -50,8 +53,12 @@ import { ValueTransformer } from "typeorm/decorator/options/ValueTransformer";
  * writes over, newer ones (a server still on the older release while a
  * newer one rolls out, or after going back to it) it leaves, and hands out
  * the monitor's whole steps instead, as it always did.
+ *
+ * 2: Website and API steps carry the retry hints (#12305) -
+ * healthyErrorStatusCodes and retrySlowResponses - and a Website step whose
+ * criteria take only error answers as healthy no longer uses HEAD.
  */
-export const PROBE_MONITOR_STEPS_VERSION: number = 1;
+export const PROBE_MONITOR_STEPS_VERSION: number = 2;
 
 // The monitor's columns, as the claim's statement names them.
 export interface ClaimedMonitorRow {
@@ -130,8 +137,18 @@ export default class ClaimedMonitor {
   /*
    * Computes whether a Website monitor step can safely use HTTP HEAD instead
    * of GET before its monitorCriteria are stripped for wire transfer (#11745).
+   *
+   * Not when the criteria take only error answers as healthy - a page behind
+   * a login, an address that must stay gone (#12305): HEAD's error answer
+   * would be asked again with GET on every check, and GET's answer is the
+   * one the criteria were written for. That needs the monitor's default
+   * status (MonitorStepRetryHints); without it, only the criteria's reading
+   * of the body decides, as before.
    */
-  public static computeUseHeadRequest(monitorStep: MonitorStep): boolean {
+  public static computeUseHeadRequest(
+    monitorStep: MonitorStep,
+    defaultMonitorStatusId?: ObjectID | undefined,
+  ): boolean {
     if (monitorStep.data?.requestType !== HTTPMethod.GET) {
       return false;
     }
@@ -151,7 +168,33 @@ export default class ClaimedMonitor {
       }
     }
 
-    return true;
+    return !MonitorStepRetryHints.expectsErrorStatus(
+      ClaimedMonitor.computeRetryHints(monitorStep, defaultMonitorStatusId),
+    );
+  }
+
+  /*
+   * Computes what a Website or API probe needs of a step's criteria to
+   * decide its retries (#12305), before they are stripped: the error
+   * statuses they take as healthy, and whether one reads the response time.
+   */
+  public static computeRetryHints(
+    monitorStep: MonitorStep,
+    defaultMonitorStatusId: ObjectID | undefined,
+  ): StepRetryHints {
+    return MonitorStepRetryHints.of({
+      monitorStep: monitorStep,
+      defaultMonitorStatusId: defaultMonitorStatusId,
+    });
+  }
+
+  // Whether a probe of this type decides its retries by the hints.
+  public static readsRetryHints(
+    monitorType: string | null | undefined,
+  ): boolean {
+    return (
+      monitorType === MonitorType.Website || monitorType === MonitorType.API
+    );
   }
 
   /*
@@ -178,8 +221,10 @@ export default class ClaimedMonitor {
    * Strips monitorCriteria (incident/alert templates, descriptions, filters)
    * from each MonitorStep before sending a /monitor/list response to a probe,
    * replacing it with an empty MonitorCriteria while preserving the compact
-   * boolean flags probes actually need (`useHeadRequest` for Website monitors
-   * and `checkDnssec` for DNS monitors). Probes never evaluate monitorCriteria
+   * flags probes actually need (`useHeadRequest` for Website monitors,
+   * `checkDnssec` for DNS monitors, and the retry hints
+   * `healthyErrorStatusCodes` and `retrySlowResponses` for Website and API
+   * monitors, #12305). Probes never evaluate monitorCriteria
    * (the server worker evaluates them from Postgres), so omitting them cuts
    * /monitor/list JSON payload sizes by 60-85% (#11745).
    *
@@ -191,6 +236,8 @@ export default class ClaimedMonitor {
   public static stripCriteriaForProbe(monitor: Monitor): Monitor {
     const steps: Array<MonitorStep> =
       monitor.monitorSteps?.data?.monitorStepsInstanceArray || [];
+    const defaultMonitorStatusId: ObjectID | undefined =
+      monitor.monitorSteps?.data?.defaultMonitorStatusId;
 
     for (const step of steps) {
       if (!step?.data) {
@@ -201,7 +248,36 @@ export default class ClaimedMonitor {
         monitor.monitorType === MonitorType.Website &&
         typeof step.data.useHeadRequest !== "boolean"
       ) {
-        step.data.useHeadRequest = ClaimedMonitor.computeUseHeadRequest(step);
+        step.data.useHeadRequest = ClaimedMonitor.computeUseHeadRequest(
+          step,
+          defaultMonitorStatusId,
+        );
+      }
+
+      /*
+       * Always written for these types, empty or not, as useHeadRequest
+       * and checkDnssec are: a step that carries them has had them worked
+       * out from the criteria it had - never again from the empty ones it
+       * is handed on with, which no answer could meet.
+       */
+      if (
+        ClaimedMonitor.readsRetryHints(monitor.monitorType) &&
+        (!Array.isArray(step.data.healthyErrorStatusCodes) ||
+          typeof step.data.retrySlowResponses !== "boolean")
+      ) {
+        const retryHints: StepRetryHints = ClaimedMonitor.computeRetryHints(
+          step,
+          defaultMonitorStatusId,
+        );
+
+        if (!Array.isArray(step.data.healthyErrorStatusCodes)) {
+          step.data.healthyErrorStatusCodes =
+            retryHints.healthyErrorStatusCodes;
+        }
+
+        if (typeof step.data.retrySlowResponses !== "boolean") {
+          step.data.retrySlowResponses = retryHints.readsResponseTime;
+        }
       }
 
       if (
@@ -266,6 +342,8 @@ export default class ClaimedMonitor {
 
     const readSteps: Array<MonitorStep> =
       read.data?.monitorStepsInstanceArray || [];
+    const defaultMonitorStatusId: ObjectID | undefined =
+      read.data?.defaultMonitorStatusId;
 
     if (readSteps.length !== steps.length) {
       return null;
@@ -297,8 +375,30 @@ export default class ClaimedMonitor {
         data.monitorType === MonitorType.Website &&
         typeof readStep.data.useHeadRequest !== "boolean"
       ) {
-        stepValue["useHeadRequest"] =
-          ClaimedMonitor.computeUseHeadRequest(readStep);
+        stepValue["useHeadRequest"] = ClaimedMonitor.computeUseHeadRequest(
+          readStep,
+          defaultMonitorStatusId,
+        );
+      }
+
+      if (
+        ClaimedMonitor.readsRetryHints(data.monitorType) &&
+        (!Array.isArray(readStep.data.healthyErrorStatusCodes) ||
+          typeof readStep.data.retrySlowResponses !== "boolean")
+      ) {
+        const retryHints: StepRetryHints = ClaimedMonitor.computeRetryHints(
+          readStep,
+          defaultMonitorStatusId,
+        );
+
+        if (!Array.isArray(readStep.data.healthyErrorStatusCodes)) {
+          stepValue["healthyErrorStatusCodes"] =
+            retryHints.healthyErrorStatusCodes as unknown as JSONValue;
+        }
+
+        if (typeof readStep.data.retrySlowResponses !== "boolean") {
+          stepValue["retrySlowResponses"] = retryHints.readsResponseTime;
+        }
       }
 
       if (

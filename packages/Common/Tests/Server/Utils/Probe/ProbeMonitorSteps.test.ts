@@ -7,7 +7,12 @@ import Hostname from "../../../../Types/API/Hostname";
 import HTTPMethod from "../../../../Types/API/HTTPMethod";
 import URL from "../../../../Types/API/URL";
 import { JSONArray, JSONObject } from "../../../../Types/JSON";
-import { CheckOn, FilterType } from "../../../../Types/Monitor/CriteriaFilter";
+import FilterCondition from "../../../../Types/Filter/FilterCondition";
+import {
+  CheckOn,
+  CriteriaFilter,
+  FilterType,
+} from "../../../../Types/Monitor/CriteriaFilter";
 import MonitorCriteria from "../../../../Types/Monitor/MonitorCriteria";
 import MonitorCriteriaInstance from "../../../../Types/Monitor/MonitorCriteriaInstance";
 import MonitorStep from "../../../../Types/Monitor/MonitorStep";
@@ -41,7 +46,10 @@ import { afterEach, describe, expect, jest, test } from "@jest/globals";
  *   - steps that cannot be made so give none, and the claim hands those
  *     out whole as before;
  *   - what they are is pinned with PROBE_MONITOR_STEPS_VERSION, so a
- *     change to them comes with a new version.
+ *     change to them comes with a new version;
+ *   - a Website or API step carries the retry hints worked out from its
+ *     criteria (#12305), and handed on stripped they are never worked out
+ *     again from the empty criteria.
  *
  * ProbeMonitorStepsPostgres.test.ts keeps and reads them on Postgres.
  */
@@ -306,7 +314,7 @@ describe("ClaimedMonitor.deriveProbeMonitorSteps", () => {
    * this fails until PROBE_MONITOR_STEPS_VERSION is counted up with it, so
    * no monitor keeps handing out steps made the older way.
    */
-  test("are the steps as stored, with only the criteria emptied and the flags written in - version 1", () => {
+  test("are the steps as stored, with only the criteria emptied and the flags written in - version 2", () => {
     const steps: MonitorSteps = defaultSteps(MonitorType.Website);
     steps.data!.monitorStepsInstanceArray[0]!.data!.monitorCriteria =
       criteriaChecking(CheckOn.ResponseBody);
@@ -316,7 +324,7 @@ describe("ClaimedMonitor.deriveProbeMonitorSteps", () => {
       (stored["value"] as JSONObject)["monitorStepsInstanceArray"] as JSONArray
     )[0] as JSONObject;
 
-    expect(PROBE_MONITOR_STEPS_VERSION).toBe(1);
+    expect(PROBE_MONITOR_STEPS_VERSION).toBe(2);
     expect(derive(stored, MonitorType.Website)).toEqual({
       ...stored,
       value: {
@@ -331,6 +339,9 @@ describe("ClaimedMonitor.deriveProbeMonitorSteps", () => {
                 value: { monitorCriteriaInstanceArray: [] },
               },
               useHeadRequest: false,
+              // Its one criteria opens nothing and sets no status: no answer is worth asking for again.
+              healthyErrorStatusCodes: [[400, 599]],
+              retrySlowResponses: false,
             },
           },
         ],
@@ -455,5 +466,275 @@ describe("ClaimedMonitor.deriveProbeMonitorSteps", () => {
       .mockReturnValueOnce(true);
 
     expect(derive(asStored(steps), MonitorType.Website)).toBeNull();
+  });
+});
+
+/*
+ * THE RETRY HINTS (#12305): what a Website or API probe needs of a step's
+ * criteria to decide what it asks again - the error statuses they take as
+ * healthy, and whether one reads the response time.
+ */
+describe("ClaimedMonitor.deriveProbeMonitorSteps - the retry hints", () => {
+  const OPERATIONAL: ObjectID = ObjectID.generate();
+  const OFFLINE: ObjectID = ObjectID.generate();
+
+  // Steps as the Dashboard makes them, the default status the operational one, with these criteria.
+  function stepsWith(
+    type: MonitorType,
+    instances?: Array<MonitorCriteriaInstance>,
+  ): MonitorSteps {
+    const steps: MonitorSteps = MonitorSteps.getDefaultMonitorSteps({
+      defaultMonitorStatusId: OPERATIONAL,
+      monitorType: type,
+      monitorName: "Checkout",
+      onlineMonitorStatusId: OPERATIONAL,
+      offlineMonitorStatusId: OFFLINE,
+      defaultIncidentSeverityId: ObjectID.generate(),
+      defaultAlertSeverityId: ObjectID.generate(),
+    });
+    const step: MonitorStep = steps.data!.monitorStepsInstanceArray[0]!;
+    step.data!.monitorDestination = URL.fromString(
+      "https://example.com/account",
+    );
+
+    if (instances) {
+      const criteria: MonitorCriteria = new MonitorCriteria();
+      criteria.data!.monitorCriteriaInstanceArray = instances;
+      step.data!.monitorCriteria = criteria;
+    }
+
+    return steps;
+  }
+
+  function criteriaWith(data: {
+    filters: Array<CriteriaFilter>;
+    filterCondition: FilterCondition;
+    isOffline: boolean;
+  }): MonitorCriteriaInstance {
+    const instance: MonitorCriteriaInstance = new MonitorCriteriaInstance();
+    instance.data!.filters = data.filters;
+    instance.data!.filterCondition = data.filterCondition;
+    instance.data!.changeMonitorStatus = true;
+    instance.data!.monitorStatusId = data.isOffline ? OFFLINE : OPERATIONAL;
+
+    if (data.isOffline) {
+      instance.data!.createIncidents = true;
+      instance.data!.incidents = [
+        {
+          id: ObjectID.generate().toString(),
+          title: "Offline",
+          description: "Offline",
+          incidentSeverityId: ObjectID.generate(),
+        },
+      ];
+    }
+
+    return instance;
+  }
+
+  // "This status is online, anything else is offline."
+  function onlineOn(statusCode: number): Array<MonitorCriteriaInstance> {
+    return [
+      criteriaWith({
+        filters: [
+          {
+            checkOn: CheckOn.ResponseStatusCode,
+            filterType: FilterType.EqualTo,
+            value: statusCode,
+          },
+        ],
+        filterCondition: FilterCondition.All,
+        isOffline: false,
+      }),
+      criteriaWith({
+        filters: [
+          {
+            checkOn: CheckOn.IsOnline,
+            filterType: FilterType.False,
+            value: undefined,
+          },
+          {
+            checkOn: CheckOn.ResponseStatusCode,
+            filterType: FilterType.NotEqualTo,
+            value: statusCode,
+          },
+        ],
+        filterCondition: FilterCondition.Any,
+        isOffline: true,
+      }),
+    ];
+  }
+
+  function slowIsOffline(): Array<MonitorCriteriaInstance> {
+    return [
+      criteriaWith({
+        filters: [
+          {
+            checkOn: CheckOn.ResponseTime,
+            filterType: FilterType.GreaterThan,
+            value: 3000,
+          },
+        ],
+        filterCondition: FilterCondition.All,
+        isOffline: true,
+      }),
+    ];
+  }
+
+  test.each([
+    {
+      name: "a new Website monitor's criteria: every error answer still tried again, HEAD kept",
+      type: MonitorType.Website,
+      instances: undefined,
+      healthyErrorStatusCodes: [],
+      retrySlowResponses: false,
+      useHeadRequest: true,
+    },
+    {
+      name: "a new API monitor's criteria: every error answer still tried again",
+      type: MonitorType.API,
+      instances: undefined,
+      healthyErrorStatusCodes: [],
+      retrySlowResponses: false,
+      useHeadRequest: undefined,
+    },
+    {
+      name: "a Website page behind a login: its 401 not asked again, and asked with GET",
+      type: MonitorType.Website,
+      instances: onlineOn(401),
+      healthyErrorStatusCodes: [[401, 401]],
+      retrySlowResponses: false,
+      useHeadRequest: false,
+    },
+    {
+      name: "an API address that must stay gone: its 404 not asked again",
+      type: MonitorType.API,
+      instances: onlineOn(404),
+      healthyErrorStatusCodes: [[404, 404]],
+      retrySlowResponses: false,
+      useHeadRequest: undefined,
+    },
+    {
+      name: "a Website whose criteria read the response time: a slow answer tried again",
+      type: MonitorType.Website,
+      instances: slowIsOffline(),
+      healthyErrorStatusCodes: [],
+      retrySlowResponses: true,
+      useHeadRequest: true,
+    },
+  ])(
+    "$name",
+    (one: {
+      type: MonitorType;
+      instances: Array<MonitorCriteriaInstance> | undefined;
+      healthyErrorStatusCodes: Array<Array<number>>;
+      retrySlowResponses: boolean;
+      useHeadRequest: boolean | undefined;
+    }) => {
+      const stored: JSONObject = asStored(stepsWith(one.type, one.instances));
+      const derived: JSONObject | null = derive(stored, one.type);
+      const value: JSONObject = stepValuesOf(derived)[0]!;
+
+      expect({
+        healthyErrorStatusCodes: value["healthyErrorStatusCodes"],
+        retrySlowResponses: value["retrySlowResponses"],
+        useHeadRequest: value["useHeadRequest"],
+      }).toEqual({
+        healthyErrorStatusCodes: one.healthyErrorStatusCodes,
+        retrySlowResponses: one.retrySlowResponses,
+        useHeadRequest: one.useHeadRequest,
+      });
+      // Handed out, the same answer as the whole steps, stripped on the way.
+      expect(answerOf(derived, one.type)).toBe(answerOf(stored, one.type));
+    },
+  );
+
+  test("a probe reads them back from the answer it is handed", () => {
+    const derived: JSONObject | null = derive(
+      asStored(stepsWith(MonitorType.Website, onlineOn(401))),
+      MonitorType.Website,
+    );
+    const answer: Array<JSONObject> = JSON.parse(
+      answerOf(derived, MonitorType.Website),
+    ) as Array<JSONObject>;
+    const handed: Monitor = BaseModel.fromJSON(answer[0]!, Monitor) as Monitor;
+    const step: MonitorStep =
+      handed.monitorSteps!.data!.monitorStepsInstanceArray[0]!;
+
+    expect(step.data!.healthyErrorStatusCodes).toEqual([[401, 401]]);
+    expect(step.data!.retrySlowResponses).toBe(false);
+    expect(step.data!.useHeadRequest).toBe(false);
+  });
+
+  test("handed on stripped, they are never worked out again from the empty criteria, which no answer could meet", () => {
+    for (const type of [MonitorType.Website, MonitorType.API]) {
+      const derived: JSONObject | null = derive(
+        asStored(stepsWith(type, slowIsOffline())),
+        type,
+      );
+      const monitor: Monitor = ClaimedMonitor.fromRow({
+        monitorSteps: derived,
+        monitorType: type,
+      });
+
+      ClaimedMonitor.stripCriteriaForProbe(monitor);
+      ClaimedMonitor.stripCriteriaForProbe(monitor);
+
+      const step: MonitorStep =
+        monitor.monitorSteps!.data!.monitorStepsInstanceArray[0]!;
+
+      expect({
+        type,
+        healthyErrorStatusCodes: step.data!.healthyErrorStatusCodes,
+        retrySlowResponses: step.data!.retrySlowResponses,
+      }).toEqual({
+        type,
+        healthyErrorStatusCodes: [],
+        retrySlowResponses: true,
+      });
+      expect(derive(derived, type)).toEqual(derived);
+    }
+  });
+
+  test("a type whose probe retries otherwise gets none", () => {
+    for (const type of [
+      MonitorType.Ping,
+      MonitorType.DNS,
+      MonitorType.SSLCertificate,
+      MonitorType.Port,
+    ]) {
+      const value: JSONObject = stepValuesOf(
+        derive(asStored(defaultSteps(type)), type),
+      )[0]!;
+
+      expect({
+        type,
+        keys: Object.keys(value).filter((key: string): boolean => {
+          return (
+            key === "healthyErrorStatusCodes" || key === "retrySlowResponses"
+          );
+        }),
+      }).toEqual({ type, keys: [] });
+    }
+  });
+
+  test("never written to the monitor's own steps", () => {
+    const derived: JSONObject | null = derive(
+      asStored(stepsWith(MonitorType.Website, onlineOn(401))),
+      MonitorType.Website,
+    );
+    const throughTheColumn: JSONObject = MonitorStepsColumnTransformer.to(
+      MonitorStepsColumnTransformer.from(derived),
+    ) as JSONObject;
+
+    expect(stepValuesOf(derived)[0]!["healthyErrorStatusCodes"]).toEqual([
+      [401, 401],
+    ]);
+    expect(
+      stepValuesOf(throughTheColumn)[0]!["healthyErrorStatusCodes"],
+    ).toBeUndefined();
+    expect(
+      stepValuesOf(throughTheColumn)[0]!["retrySlowResponses"],
+    ).toBeUndefined();
   });
 });
