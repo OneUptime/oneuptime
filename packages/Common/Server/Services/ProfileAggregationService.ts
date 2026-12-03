@@ -1689,46 +1689,132 @@ export class ProfileAggregationService {
    * of raw sample rows to a few hundred unique stacks before they cross
    * the wire, and the ORDER BY makes the LIMIT drop the smallest stacks
    * first instead of an arbitrary subset.
+   */
+  private static buildGroupedStackQuery(request: FlamegraphRequest): Statement {
+    return ProfileAggregationService.buildHeaviestStacksQuery(
+      request,
+      (): void => {
+        // Every stack of the window.
+      },
+    );
+  }
+
+  /*
+   * The heaviest MAX_STACK_FETCH stacks of the samples the filters keep, as
+   * rows of (stacktrace, frameTypes, totalValue, sampleCount), heaviest
+   * first. These are the rows that grouping the samples by (stacktrace,
+   * frameTypes) gives, read in two passes (#12258).
+   *
+   * Grouping by the frames themselves made ClickHouse hash two string arrays
+   * for every sample. It also held every unique stack's frames (forty-odd
+   * strings, kilobytes a stack) until the cut. An hour with line numbers in
+   * its frames has hundreds of thousands of unique stacks: gigabytes held,
+   * then spilled to disk. Every sample row carries its stack's
+   * stacktraceHash (OtelProfilesIngestService: the SHA-256 of its frames),
+   * 64 characters long, so the read runs in two passes:
+   *   1. the first pass groups the samples by stacktraceHash and keeps the
+   *      heaviest MAX_STACK_FETCH hashes;
+   *   2. the second reads only those hashes' samples, grouped by
+   *      (stacktraceHash, frameTypes). It takes a stack's frames from any
+   *      one of its samples, since they all carry the same frames.
+   * Only about MAX_STACK_FETCH stacks' frames are ever held, however many
+   * the window has. Measured on 100,000 unique 40-frame stacks in an hour:
+   * a peak of 1.35 GiB before, 187 MiB now.
+   *
+   * A frame types array has one entry for each frame, so the groups and rows
+   * are the same as grouping by (stacktrace, frameTypes). The ranking uses
+   * the same toFloat64 sum, so the same stacks are kept. The one exception is
+   * a stack sampled under two sets of frame types right at the cut.
+   *
+   * The second pass returns its groups unsorted, and the outer SELECT sorts
+   * and cuts them once. Sorting them inside as well held each kept stack's
+   * frames twice (80 MiB more at 10,000 stacks). The outer SELECT also
+   * renames the frames back to `stacktrace`, the name every reader uses.
+   * Inside, that name would be an alias, and ClickHouse reads an alias
+   * before a column of the same name, which would break the WHERE that
+   * reads the column.
+   *
+   * GLOBAL IN: the samples' table is Distributed and sharded by profile, so
+   * one stack's samples are spread over the shards. The hashes are ranked
+   * once, across all shards, and the result is sent to each.
    *
    * `value` is stored as Int128 in ClickHouse, so the sum is wrapped in
    * toFloat64 to keep the JSON output numeric (toFloat64OrZero would fail
    * with "Illegal type Int128").
    */
-  private static buildGroupedStackQuery(request: FlamegraphRequest): Statement {
+  private static buildHeaviestStacksQuery(
+    request: FlamegraphRequest,
+    appendStackFilter: (statement: Statement) => void,
+  ): Statement {
+    /*
+     * Both passes read the same samples, so the WHERE is built once and
+     * written into each. Built twice, a trace read's default window would
+     * read the clock twice, and could end a second later in one pass.
+     */
+    const where: Statement = SQL` WHERE projectId = ${{
+      type: TableColumnType.ObjectID,
+      value: request.projectId,
+    }}`;
+
+    ProfileAggregationService.appendSampleFilters(where, request);
+    appendStackFilter(where);
+
     const statement: Statement = SQL`
       SELECT
-        stacktrace,
+        stackFrames AS stacktrace,
         frameTypes,
-        toFloat64(sum(value)) AS totalValue,
-        count() AS sampleCount
-      FROM ${ProfileAggregationService.TABLE_NAME}
-      WHERE projectId = ${{
-        type: TableColumnType.ObjectID,
-        value: request.projectId,
-      }}
-    `;
+        totalValue,
+        sampleCount
+      FROM (
+        SELECT
+          any(stacktrace) AS stackFrames,
+          frameTypes,
+          toFloat64(sum(value)) AS totalValue,
+          count() AS sampleCount
+        FROM ${ProfileAggregationService.TABLE_NAME}`;
 
-    ProfileAggregationService.appendSampleFilters(statement, request);
+    statement.append(where);
 
     statement.append(
-      SQL` GROUP BY stacktrace, frameTypes
-           ORDER BY totalValue DESC
+      SQL` AND stacktraceHash GLOBAL IN (SELECT stacktraceHash FROM ${ProfileAggregationService.TABLE_NAME}`,
+    );
+
+    statement.append(where);
+
+    statement.append(
+      SQL` GROUP BY stacktraceHash
+           ORDER BY toFloat64(sum(value)) DESC
            LIMIT ${{
              type: TableColumnType.Number,
              value: ProfileAggregationService.MAX_STACK_FETCH,
-           }}`,
+           }})
+        GROUP BY stacktraceHash, frameTypes
+      )
+      ORDER BY totalValue DESC
+      LIMIT ${{
+        type: TableColumnType.Number,
+        value: ProfileAggregationService.MAX_STACK_FETCH,
+      }}`,
     );
 
     /*
      * Cap runtime below the client's 58s request_timeout rather than hold a
      * pool connection, and say so when it is reached
      * (INTERACTIVE_READ_TIME_LIMIT).
+     *
+     * The answer is up to MAX_STACK_FETCH stacks' frames as JSON, tens of
+     * megabytes. When the server formats it in parallel, it holds the
+     * formatted chunks as well as the rows: 90 MiB more at 10,000 stacks of
+     * 40 frames, with no gain in speed, because the rows come out of one
+     * sort. Once the stacks are ranked by their hash, that formatting is
+     * the read's peak, so it is done in one thread.
      */
     statement.append(
       getQuerySettings({
         ...INTERACTIVE_READ_TIME_LIMIT,
         tier: "interactive",
         boundScanMemory: true,
+        additionalSettings: { output_format_parallel_formatting: 0 },
       }),
     );
 
@@ -1760,63 +1846,30 @@ export class ProfileAggregationService {
     functionName: string,
     fileName: string,
   ): Statement {
-    const statement: Statement = SQL`
-      SELECT
-        stacktrace,
-        frameTypes,
-        toFloat64(sum(value)) AS totalValue,
-        count() AS sampleCount
-      FROM ${ProfileAggregationService.TABLE_NAME}
-      WHERE projectId = ${{
-        type: TableColumnType.ObjectID,
-        value: request.projectId,
-      }}
-    `;
-
-    ProfileAggregationService.appendSampleFilters(statement, request);
-
-    if (fileName) {
-      statement.append(
-        SQL` AND arrayExists(x -> (x = ${{
-          type: TableColumnType.Text,
-          value: `${functionName}@${fileName}`,
-        }} OR startsWith(x, ${{
-          type: TableColumnType.Text,
-          value: `${functionName}@${fileName}:`,
-        }})), stacktrace)`,
-      );
-    } else {
-      statement.append(
-        SQL` AND has(stacktrace, ${{
-          type: TableColumnType.Text,
-          value: functionName,
-        }})`,
-      );
-    }
-
-    statement.append(
-      SQL` GROUP BY stacktrace, frameTypes
-           ORDER BY totalValue DESC
-           LIMIT ${{
-             type: TableColumnType.Number,
-             value: ProfileAggregationService.MAX_STACK_FETCH,
-           }}`,
+    // The function's filter goes into both passes (buildHeaviestStacksQuery).
+    return ProfileAggregationService.buildHeaviestStacksQuery(
+      request,
+      (statement: Statement): void => {
+        if (fileName) {
+          statement.append(
+            SQL` AND arrayExists(x -> (x = ${{
+              type: TableColumnType.Text,
+              value: `${functionName}@${fileName}`,
+            }} OR startsWith(x, ${{
+              type: TableColumnType.Text,
+              value: `${functionName}@${fileName}:`,
+            }})), stacktrace)`,
+          );
+        } else {
+          statement.append(
+            SQL` AND has(stacktrace, ${{
+              type: TableColumnType.Text,
+              value: functionName,
+            }})`,
+          );
+        }
+      },
     );
-
-    /*
-     * Cap runtime below the client's 58s request_timeout rather than hold a
-     * pool connection, and say so when it is reached
-     * (INTERACTIVE_READ_TIME_LIMIT).
-     */
-    statement.append(
-      getQuerySettings({
-        ...INTERACTIVE_READ_TIME_LIMIT,
-        tier: "interactive",
-        boundScanMemory: true,
-      }),
-    );
-
-    return statement;
   }
 
   /**
