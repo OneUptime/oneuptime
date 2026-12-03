@@ -1510,7 +1510,11 @@ describe("what happens when an alert is created", () => {
     expect(readDashboardSource("Components/Alert/AlertFeed.tsx")).toContain(
       'title={"Alert Feed"}',
     );
-    expect(service).toContain("await Promise.allSettled(policyPromises);");
+    expect(service).toContain(
+      "results: await Promise.allSettled(policyPromises),",
+    );
+    // The one that failed is logged with the alert and the policy, and counted.
+    expect(service).toContain("OnCallPolicyStartFailures.reportSettled({");
     expect(list).toContain(
       "Every policy on the alert pages its people in parallel; one failing does not stop the others.",
     );

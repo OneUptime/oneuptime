@@ -11,6 +11,9 @@ import JobDeadline from "Common/Server/Utils/JobDeadline";
 import ScheduledMaintenance from "Common/Models/DatabaseModels/ScheduledMaintenance";
 import ScheduledMaintenanceState from "Common/Models/DatabaseModels/ScheduledMaintenanceState";
 import ScheduledMaintenanceStartUtil from "Common/Utils/ScheduledMaintenanceStart";
+import ScheduledMaintenanceStateChangeFailures, {
+  ScheduledMaintenanceStateChange,
+} from "Common/Server/Utils/ScheduledMaintenance/ScheduledMaintenanceStateChangeFailures";
 
 const BATCH_SIZE: number = 500;
 
@@ -34,6 +37,12 @@ const BATCH_SIZE: number = 500;
  * The ongoing state is the project's - the first from the top flagged
  * ongoing (ScheduledMaintenanceStartUtil.getOngoingState) - read once per
  * project on each run.
+ *
+ * The events are read in id order across every project, so one event that
+ * failed used to stop the run, and fail first again on every run after it:
+ * no later event was started. Each is started on its own now - one that
+ * fails is logged and counted (ScheduledMaintenanceStateChangeFailures), and
+ * tried again on the next run.
  */
 RunCron(
   "ScheduledMaintenance:ChangeStateToOngoing",
@@ -100,45 +109,60 @@ RunCron(
 
           eventIdsRead.add(eventId);
 
-          const projectKey: string = event.projectId?.toString() || "";
+          /*
+           * Each event is started on its own: one that fails - its
+           * project's states could not be read, its move threw - is logged
+           * and counted, and tried again on the next run, while the events
+           * after it, of every project, are still started.
+           */
+          try {
+            const projectKey: string = event.projectId?.toString() || "";
 
-          if (!ongoingStateByProjectId.has(projectKey)) {
-            ongoingStateByProjectId.set(
-              projectKey,
-              ScheduledMaintenanceStartUtil.getOngoingState({
-                states:
-                  await ScheduledMaintenanceStateService.getAllScheduledMaintenanceStates(
-                    {
-                      projectId: event.projectId!,
-                      props: {
-                        isRoot: true,
+            if (!ongoingStateByProjectId.has(projectKey)) {
+              ongoingStateByProjectId.set(
+                projectKey,
+                ScheduledMaintenanceStartUtil.getOngoingState({
+                  states:
+                    await ScheduledMaintenanceStateService.getAllScheduledMaintenanceStates(
+                      {
+                        projectId: event.projectId!,
+                        props: {
+                          isRoot: true,
+                        },
                       },
-                    },
-                  ),
-              }),
-            );
+                    ),
+                }),
+              );
+            }
+
+            const scheduledMaintenanceState: ScheduledMaintenanceState | null =
+              ongoingStateByProjectId.get(projectKey) || null;
+
+            if (!scheduledMaintenanceState || !scheduledMaintenanceState.id) {
+              continue;
+            }
+
+            await ScheduledMaintenanceService.changeScheduledMaintenanceState({
+              projectId: event.projectId!,
+              scheduledMaintenanceId: event.id!,
+              scheduledMaintenanceStateId: scheduledMaintenanceState.id,
+              shouldNotifyStatusPageSubscribers: Boolean(
+                event.shouldStatusPageSubscribersBeNotifiedWhenEventChangedToOngoing,
+              ),
+              isSubscribersNotified: false,
+              notifyOwners: true,
+              props: {
+                isRoot: true,
+              },
+            });
+          } catch (error) {
+            ScheduledMaintenanceStateChangeFailures.report({
+              change: ScheduledMaintenanceStateChange.Ongoing,
+              eventId: eventId,
+              projectId: event.projectId,
+              error: error,
+            });
           }
-
-          const scheduledMaintenanceState: ScheduledMaintenanceState | null =
-            ongoingStateByProjectId.get(projectKey) || null;
-
-          if (!scheduledMaintenanceState || !scheduledMaintenanceState.id) {
-            continue;
-          }
-
-          await ScheduledMaintenanceService.changeScheduledMaintenanceState({
-            projectId: event.projectId!,
-            scheduledMaintenanceId: event.id!,
-            scheduledMaintenanceStateId: scheduledMaintenanceState.id,
-            shouldNotifyStatusPageSubscribers: Boolean(
-              event.shouldStatusPageSubscribersBeNotifiedWhenEventChangedToOngoing,
-            ),
-            isSubscribersNotified: false,
-            notifyOwners: true,
-            props: {
-              isRoot: true,
-            },
-          });
         }
 
         const lastId: string | undefined =

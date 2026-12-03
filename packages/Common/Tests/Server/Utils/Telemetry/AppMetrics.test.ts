@@ -167,6 +167,27 @@ const CATALOG: Array<Instrument> = [
     unit: "ms",
   },
   {
+    getter: "getOnCallPolicyStartFailureCounter",
+    factory: "getCounter",
+    kind: "counter",
+    name: "oneuptime.on_call.policy_start.failure.count",
+    unit: "1",
+  },
+  {
+    getter: "getCreateChainsUnfinishedAtShutdownCounter",
+    factory: "getCounter",
+    kind: "counter",
+    name: "oneuptime.create_chain.unfinished_at_shutdown.count",
+    unit: "1",
+  },
+  {
+    getter: "getScheduledMaintenanceStateChangeFailureCounter",
+    factory: "getCounter",
+    kind: "counter",
+    name: "oneuptime.scheduled_maintenance.state_change.failure.count",
+    unit: "1",
+  },
+  {
     getter: "getIngestCounter",
     factory: "getCounter",
     kind: "counter",

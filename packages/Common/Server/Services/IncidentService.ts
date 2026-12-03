@@ -166,6 +166,8 @@ import {
   getNoOnCallRulesPaging,
 } from "../Utils/OnCall/OnCallRulePageAs";
 import OnCallObserverPaging from "../Utils/OnCall/OnCallObserverPaging";
+import OnCallPolicyStartFailures from "../Utils/OnCall/OnCallPolicyStartFailures";
+import CreateChainsInFlight from "../Utils/CreateChainsInFlight";
 import IncidentRulesOnChange, {
   IncidentRuleInputChange,
 } from "../Utils/Incident/IncidentRulesOnChange";
@@ -3883,7 +3885,7 @@ export class Service extends ProjectReferencesService<Model> {
     );
 
     // Execute operations sequentially with error handling
-    privacyRulesApplied
+    const createChain: Promise<void> = privacyRulesApplied
       .then(async () => {
         /*
          * Declared from alerts: the alerts are announced once, here,
@@ -4523,6 +4525,20 @@ export class Service extends ProjectReferencesService<Model> {
           incidentId: createdItem.id!,
         });
       });
+
+    /*
+     * The create answers before the chain has run, so a server shutting
+     * down waits for it, its pages among it, before it closes the database
+     * (CreateChainsInFlight).
+     */
+    CreateChainsInFlight.track(
+      {
+        type: NotificationTriggerType.Incident,
+        id: createdItem.id,
+        projectId: createdItem.projectId,
+      },
+      createChain,
+    );
 
     // The page the declarer lands on lists the alerts it was declared from.
     await alertsLinked;
@@ -5211,10 +5227,15 @@ ${FeedMarkdown.asMarkdown(incident.remediationNotes || "No remediation notes pro
         createdItem.onCallDutyPolicies?.length &&
         createdItem.onCallDutyPolicies?.length > 0
       ) {
+        const policyIds: Array<ObjectID> = createdItem.onCallDutyPolicies.map(
+          (policy: OnCallDutyPolicy): ObjectID => {
+            return new ObjectID(policy["_id"] as string);
+          },
+        );
+
         // Execute all on-call policies in parallel
-        const policyPromises: Promise<void>[] =
-          createdItem.onCallDutyPolicies.map((policy: OnCallDutyPolicy) => {
-            const policyId: ObjectID = new ObjectID(policy["_id"] as string);
+        const policyPromises: Promise<void>[] = policyIds.map(
+          (policyId: ObjectID) => {
             const hold: OnCallRulePagingHold | undefined = pagingHolds?.get(
               policyId.toString(),
             );
@@ -5231,9 +5252,20 @@ ${FeedMarkdown.asMarkdown(incident.remediationNotes || "No remediation notes pro
                   }
                 : {}),
             });
-          });
+          },
+        );
 
-        await Promise.allSettled(policyPromises);
+        /*
+         * A start that failed wrote no run, so its policy paged nobody:
+         * logged with the incident and the policy, and counted, rather
+         * than lost without a trace (OnCallPolicyStartFailures).
+         */
+        OnCallPolicyStartFailures.reportSettled({
+          projectId: createdItem.projectId,
+          record: { triggeredByIncidentId: createdItem.id! },
+          policyIds: policyIds,
+          results: await Promise.allSettled(policyPromises),
+        });
       }
 
       // Then those paged as observers, kept informed. Never throws.

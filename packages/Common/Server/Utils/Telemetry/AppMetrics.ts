@@ -451,6 +451,90 @@ export default class AppMetrics {
     return this.notificationDeliveryDuration;
   }
 
+  // -- On-call pages that never started -----------------------------------
+
+  /*
+   * A new incident, alert or episode pages each of its on-call policies by
+   * starting a run of it (OnCallDutyPolicyService.executePolicy), and the
+   * run's execution log is the one lasting record that it paged. A start
+   * that fails - the database timing out, the policy deleted a moment
+   * before - writes no log, so nothing else shows that nobody was paged by
+   * that policy. Recorded through OnCallPolicyStartFailures, once per
+   * policy, with bounded attributes only: the kind of record and whether
+   * the policy paged as responders or observers. The record's and the
+   * policy's ids are in the log line beside it.
+   */
+
+  private static onCallPolicyStartFailureCounter: TelemetryCounter | null =
+    null;
+
+  public static getOnCallPolicyStartFailureCounter(): TelemetryCounter {
+    if (!this.onCallPolicyStartFailureCounter) {
+      this.onCallPolicyStartFailureCounter = Telemetry.getCounter({
+        name: "oneuptime.on_call.policy_start.failure.count",
+        description:
+          "Number of on-call policies a new incident, alert or episode was to page whose run could not be started, so the policy paged nobody about it. Partitioned by the kind of record and by whether the policy pages as responders or observers.",
+        unit: "1",
+      });
+    }
+
+    return this.onCallPolicyStartFailureCounter;
+  }
+
+  // -- Create chains a shutdown stopped -----------------------------------
+
+  /*
+   * What an incident's, alert's or episode's create sets off - its rules,
+   * its pages, its channels - runs after the create has returned
+   * (CreateChainsInFlight). A server shutting down waits for those still
+   * running, for a bounded time; the ones still running when it gives up
+   * are counted here, once each, and logged with their ids: their pages may
+   * never have been sent.
+   */
+
+  private static createChainsUnfinishedAtShutdownCounter: TelemetryCounter | null =
+    null;
+
+  public static getCreateChainsUnfinishedAtShutdownCounter(): TelemetryCounter {
+    if (!this.createChainsUnfinishedAtShutdownCounter) {
+      this.createChainsUnfinishedAtShutdownCounter = Telemetry.getCounter({
+        name: "oneuptime.create_chain.unfinished_at_shutdown.count",
+        description:
+          "Number of incident, alert and episode create chains (rules, on-call pages, workspace channels) still running when a shutting-down server stopped waiting for them, partitioned by the kind of record.",
+        unit: "1",
+      });
+    }
+
+    return this.createChainsUnfinishedAtShutdownCounter;
+  }
+
+  // -- Scheduled maintenance events the worker could not move -------------
+
+  /*
+   * Every minute the worker starts the scheduled maintenance events whose
+   * start time has passed and ends those whose end time has. One event the
+   * move fails for is logged with its id and project, counted here, and
+   * tried again on the next run: the events after it are still moved.
+   */
+
+  private static scheduledMaintenanceStateChangeFailureCounter: TelemetryCounter | null =
+    null;
+
+  public static getScheduledMaintenanceStateChangeFailureCounter(): TelemetryCounter {
+    if (!this.scheduledMaintenanceStateChangeFailureCounter) {
+      this.scheduledMaintenanceStateChangeFailureCounter = Telemetry.getCounter(
+        {
+          name: "oneuptime.scheduled_maintenance.state_change.failure.count",
+          description:
+            "Number of scheduled maintenance events the worker could not move into their ongoing or ended state when their time came, partitioned by the state it was moving them to. Each is tried again on the next run.",
+          unit: "1",
+        },
+      );
+    }
+
+    return this.scheduledMaintenanceStateChangeFailureCounter;
+  }
+
   // -- Probe scheduling (issue #10819) ------------------------------------
 
   /*

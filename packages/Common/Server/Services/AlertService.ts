@@ -131,6 +131,8 @@ import {
   getNoOnCallRulesPaging,
 } from "../Utils/OnCall/OnCallRulePageAs";
 import OnCallObserverPaging from "../Utils/OnCall/OnCallObserverPaging";
+import OnCallPolicyStartFailures from "../Utils/OnCall/OnCallPolicyStartFailures";
+import CreateChainsInFlight from "../Utils/CreateChainsInFlight";
 import AiFirstResponder from "../Utils/AI/FirstResponder/AiFirstResponder";
 import AlertOwnerRuleEngineService from "./AlertOwnerRuleEngineService";
 import AlertOnCallRulesOnOwnerChange from "../Utils/Alert/AlertOnCallRulesOnOwnerChange";
@@ -1425,7 +1427,7 @@ export class Service extends ProjectReferencesService<Model> {
     await WorkspaceCreatedMessageFirst.hold({ alertId: createdItem.id });
 
     // Execute operations sequentially with error handling
-    Promise.resolve()
+    const createChain: Promise<void> = Promise.resolve()
       .then(async () => {
         /*
          * Apply privacy rules BEFORE workspace operations so the workspace
@@ -1926,6 +1928,20 @@ export class Service extends ProjectReferencesService<Model> {
         });
       });
 
+    /*
+     * The create answers before the chain has run, so a server shutting
+     * down waits for it, its pages among it, before it closes the database
+     * (CreateChainsInFlight).
+     */
+    CreateChainsInFlight.track(
+      {
+        type: NotificationTriggerType.Alert,
+        id: createdItem.id,
+        projectId: createdItem.projectId,
+      },
+      createChain,
+    );
+
     return createdItem;
   }
 
@@ -1962,7 +1978,7 @@ export class Service extends ProjectReferencesService<Model> {
 
     if (!areIn) {
       logger.warn(
-        `Alert ${data.alert.id?.toString()}'s owners were not all in after ${AlertOnCallRulesOnOwnerChange.OWNERS_WAITED_FOR_AT_MOST_MS} ms: its incident rules run without them, and an incident they declare from it now starts without them.`,
+        `Alert ${data.alert.id?.toString()}'s owners were not all in after ${AlertOnCallRulesOnOwnerChange.OWNERS_WAITED_FOR_AT_MOST_MS}\u00A0ms: its incident rules run without them, and an incident they declare from it now starts without them.`,
         {
           projectId: data.alert.projectId?.toString(),
           alertId: data.alert.id?.toString(),
@@ -2385,10 +2401,15 @@ ${FeedMarkdown.asMarkdown(alert.remediationNotes || "No remediation notes provid
         createdItem.onCallDutyPolicies?.length &&
         createdItem.onCallDutyPolicies?.length > 0
       ) {
+        const policyIds: Array<ObjectID> = createdItem.onCallDutyPolicies.map(
+          (policy: OnCallDutyPolicy): ObjectID => {
+            return new ObjectID(policy["_id"] as string);
+          },
+        );
+
         // Execute all on-call policies in parallel
-        const policyPromises: Promise<void>[] =
-          createdItem.onCallDutyPolicies.map((policy: OnCallDutyPolicy) => {
-            const policyId: ObjectID = new ObjectID(policy["_id"] as string);
+        const policyPromises: Promise<void>[] = policyIds.map(
+          (policyId: ObjectID) => {
             const hold: OnCallRulePagingHold | undefined = pagingHolds?.get(
               policyId.toString(),
             );
@@ -2404,9 +2425,20 @@ ${FeedMarkdown.asMarkdown(alert.remediationNotes || "No remediation notes provid
                   }
                 : {}),
             });
-          });
+          },
+        );
 
-        await Promise.allSettled(policyPromises);
+        /*
+         * A start that failed wrote no run, so its policy paged nobody:
+         * logged with the alert and the policy, and counted, rather than
+         * lost without a trace (OnCallPolicyStartFailures).
+         */
+        OnCallPolicyStartFailures.reportSettled({
+          projectId: createdItem.projectId,
+          record: { triggeredByAlertId: createdItem.id! },
+          policyIds: policyIds,
+          results: await Promise.allSettled(policyPromises),
+        });
       }
 
       // Then those paged as observers, kept informed. Never throws.
