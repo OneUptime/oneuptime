@@ -315,13 +315,14 @@ ${NGINX_IPV6_LISTEN_DEFAULT_DIRECTIVE}
         }
     }
 
-    # Inter, split by script and named for its content (#12399): the same
+    # Inter, split by script (#12399), and Vazirmatn, its face for Arabic and
+    # Persian letters (#12653), each file named for its content: the same
     # files for every page of the product, on every host, which the App
     # serves at /oneuptime-assets (Common/Server/Utils/VendorAssets.ts). Kept
     # at the ingress like the frontends' own fonts above, but keyed by the
     # address alone: they are the same bytes on every host, so OneUptime's
     # own and every status page's domain share one copy.
-    location ~ "^/oneuptime-assets/fonts/inter/inter-[a-z-]+\.[0-9a-f]{10}\.woff2$" {
+    location ~ "^/oneuptime-assets/fonts/(?:inter/inter-[a-z-]+|vazirmatn/vazirmatn-arabic)\.[0-9a-f]{10}\.woff2$" {
         resolver ${NGINX_RESOLVER} valid=30s;
         set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
         proxy_set_header Host $host;
@@ -931,13 +932,14 @@ ${NGINX_IPV6_LISTEN_SSL_DEFAULT_DIRECTIVE}
         proxy_pass ${BACKEND_APP_TARGET};
     }
 
-    # Inter, split by script and named for its content (#12399): the same
+    # Inter, split by script (#12399), and Vazirmatn, its face for Arabic and
+    # Persian letters (#12653), each file named for its content: the same
     # files for every page of the product, on every host, which the App
     # serves at /oneuptime-assets (Common/Server/Utils/VendorAssets.ts). Kept
     # at the ingress like the frontends' own fonts above, but keyed by the
     # address alone: they are the same bytes on every host, so OneUptime's
     # own and every status page's domain share one copy.
-    location ~ "^/oneuptime-assets/fonts/inter/inter-[a-z-]+\.[0-9a-f]{10}\.woff2$" {
+    location ~ "^/oneuptime-assets/fonts/(?:inter/inter-[a-z-]+|vazirmatn/vazirmatn-arabic)\.[0-9a-f]{10}\.woff2$" {
         resolver ${NGINX_RESOLVER} valid=30s;
         set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
         proxy_set_header Host $host;
@@ -2260,13 +2262,14 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         proxy_pass ${BACKEND_APP_TARGET};
     }
 
-    # Inter, split by script and named for its content (#12399): the same
+    # Inter, split by script (#12399), and Vazirmatn, its face for Arabic and
+    # Persian letters (#12653), each file named for its content: the same
     # files for every page of the product, on every host, which the App
     # serves at /oneuptime-assets (Common/Server/Utils/VendorAssets.ts). Kept
     # at the ingress like the frontends' own fonts above, but keyed by the
     # address alone: they are the same bytes on every host, so OneUptime's
     # own and every status page's domain share one copy.
-    location ~ "^/oneuptime-assets/fonts/inter/inter-[a-z-]+\.[0-9a-f]{10}\.woff2$" {
+    location ~ "^/oneuptime-assets/fonts/(?:inter/inter-[a-z-]+|vazirmatn/vazirmatn-arabic)\.[0-9a-f]{10}\.woff2$" {
         resolver ${NGINX_RESOLVER} valid=30s;
         set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
         proxy_set_header Host $host;

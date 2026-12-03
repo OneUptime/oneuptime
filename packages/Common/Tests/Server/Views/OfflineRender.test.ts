@@ -302,6 +302,33 @@ describe("server-rendered notification pages", () => {
       }
     });
 
+    test("draws Arabic script from Vazirmatn's one file, which is there (#12653)", () => {
+      const arabicScriptFonts: Array<string> = Array.from(
+        new Set<string>(
+          [
+            ...html.matchAll(
+              /url\('(\/oneuptime-assets\/fonts\/vazirmatn\/[^']+\.woff2)'\)/g,
+            ),
+          ].map((match: RegExpMatchArray): string => {
+            return match[1]!;
+          }),
+        ),
+      );
+
+      expect(arabicScriptFonts).toHaveLength(1);
+      expect(
+        fs.existsSync(
+          path.join(
+            VendorAssetsPath,
+            ...arabicScriptFonts[0]!
+              .slice("/oneuptime-assets/".length)
+              .split("/"),
+          ),
+        ),
+      ).toBe(true);
+      expect(html).not.toContain("VazirmatnArabicVariable");
+    });
+
     test("is preloaded, its latin letters, so the swap does not flash on a cold cache", () => {
       const preloaded: Array<string> = [
         ...html.matchAll(

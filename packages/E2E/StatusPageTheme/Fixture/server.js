@@ -51,10 +51,6 @@ const readingDirection = path.join(
   common,
   "UI/Styles/TailwindReadingDirection.js",
 );
-const arabicScriptFont = path.join(
-  common,
-  "Server/Static/Vendor/fonts/VazirmatnArabicVariable.woff2",
-);
 const logo = path.join(__dirname, "logo.svg");
 const darkLogo = path.join(__dirname, "logo-dark.svg");
 
@@ -238,15 +234,11 @@ async function main() {
       return;
     }
 
-    // Inter, split by script, where the template's partials name it (#12399).
+    /*
+     * Inter, split by script, and Vazirmatn, where the template's partials
+     * name them (#12399, #12653).
+     */
     if (serveInterSubset(url.pathname, response)) {
-      return;
-    }
-
-    if (
-      url.pathname === "/status-page/assets/fonts/VazirmatnArabicVariable.woff2"
-    ) {
-      send(response, arabicScriptFont, "font/woff2");
       return;
     }
 

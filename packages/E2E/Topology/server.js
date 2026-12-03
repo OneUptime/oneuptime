@@ -7,6 +7,7 @@ const {
   dashboardLocalesPlugin,
 } = require("../SuiteHelpers/FixtureLocalesBuild.js");
 const esbuild = require("../../Common/node_modules/esbuild");
+const { ARABIC_SCRIPT_FONT_FILE } = require("../SuiteHelpers/InterSubsets.js");
 const repository = path.resolve(__dirname, "../../..");
 const output = path.join(repository, "output/playwright/topology/fixture");
 const port = Number(process.env.TOPOLOGY_FIXTURE_PORT || 4199);
@@ -56,10 +57,7 @@ const interFont = path.join(
   repository,
   "packages/Common/Server/Static/Vendor/fonts/InterVariable.woff2",
 );
-const arabicScriptFont = path.join(
-  repository,
-  "packages/Common/Server/Static/Vendor/fonts/VazirmatnArabicVariable.woff2",
-);
+const arabicScriptFont = ARABIC_SCRIPT_FONT_FILE;
 const fontFaces = `@font-face{font-family:'Inter';font-style:normal;font-weight:100 900;font-display:block;src:url('/fonts/InterVariable.woff2') format('woff2');}@font-face{font-family:'Inter';font-style:normal;font-weight:100 900;font-display:block;src:url('/fonts/VazirmatnArabicVariable.woff2') format('woff2');unicode-range:U+0600-06FF,U+0750-077F,U+0870-088E,U+0890-0891,U+0897-08E1,U+08E3-08FF,U+200C-200D,U+FB50-FDFF,U+FE70-FE74,U+FE76-FEFC;}`;
 const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Topology preview</title><script>if(new URLSearchParams(window.location.search).get("theme")==="dark"){document.documentElement.classList.add("dark");}window.process={env:{HOST:"localhost",HTTP_PROTOCOL:"http",BILLING_ENABLED:"false",VERSION:"1.0.0"}};window.global=window;window.process.env.NODE_ENV="development";</script><link rel="stylesheet" href="/theme.css"><script src="/tailwind.js"></script><script src="/tailwind-reading-direction.js"></script><style>${fontFaces}body{margin:0;background:var(--ou-background-primary,#f8fafc)}*{box-sizing:border-box;font-family:Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}</style></head><body><div id="root"></div><script type="module" src="/dist/Fixture.js"></script></body></html>`;
 async function main() {

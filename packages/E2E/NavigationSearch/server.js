@@ -7,6 +7,11 @@ const {
   dashboardLocalesPlugin,
 } = require("../SuiteHelpers/FixtureLocalesBuild.js");
 const esbuild = require("../../Common/node_modules/esbuild");
+const {
+  arabicScriptFontFace,
+  interFontFaces,
+  serveInterSubset,
+} = require("../SuiteHelpers/InterSubsets.js");
 const repository = path.resolve(__dirname, "../../..");
 const output = path.join(
   repository,
@@ -58,8 +63,9 @@ const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta n
 /*
  * ?header=true (HeaderFixture.js) draws the top of a Dashboard page, so its
  * page is the Dashboard's own (views/index.ejs): the same fonts (Inter, and
- * Vazirmatn for Arabic letters, by the very @font-face rules and universal
- * `*` rule index.ejs writes), the reading-direction script that makes left
+ * Vazirmatn for Arabic letters, by the partials index.ejs includes, served
+ * where they name them, and the universal `*` rule index.ejs writes), the
+ * reading-direction script that makes left
  * and right follow an Arabic page, its tailwind.config (class-based dark
  * mode) and Theme.css. ?theme=dark adds html.dark, as the theme switch does.
  * What fits in the header at a width depends on those fonts.
@@ -68,30 +74,29 @@ const dashboardIndex = fs.readFileSync(
   path.join(repository, "packages/App/FeatureSet/Dashboard/views/index.ejs"),
   "utf8",
 );
-const INTER_FONT_FACE_PATTERN = /@font-face\s*\{[^}]*'Inter'[^}]*\}/g;
+const FONT_PARTIALS = ["InterFontFaces", "ArabicScriptFontFace"];
 const UNIVERSAL_FONT_RULE_PATTERN = /^\s*\*\s*\{[^}]*\}/m;
-const interFontFaces = dashboardIndex.match(INTER_FONT_FACE_PATTERN) || [];
 const universalFontRule = dashboardIndex.match(UNIVERSAL_FONT_RULE_PATTERN);
 
-if (interFontFaces.length !== 2 || !universalFontRule) {
+if (
+  !FONT_PARTIALS.every((partial) => {
+    return dashboardIndex.includes(`/Partials/${partial}') -%>`);
+  }) ||
+  !universalFontRule
+) {
   throw new Error(
-    "Dashboard index.ejs no longer declares Inter (and Vazirmatn as Inter) and its universal `*` font rule as this fixture reads them",
+    "Dashboard index.ejs no longer includes Inter's faces and Vazirmatn's (InterFontFaces.ejs, ArabicScriptFontFace.ejs) and writes its universal `*` font rule as this fixture reads them",
   );
 }
 
-// The font files index.ejs names, served from where production keeps them.
-const DASHBOARD_FONTS_PATH = "/dashboard/assets/fonts/";
-const fonts = path.join(
-  repository,
-  "packages/Common/Server/Static/Vendor/fonts",
-);
+const fontFaces = `${interFontFaces()}${arabicScriptFontFace()}`;
 const readingDirection = path.join(
   repository,
   "packages/Common/UI/Styles/TailwindReadingDirection.js",
 );
 const theme = path.join(repository, "packages/Common/UI/Styles/Theme.css");
 const tailwindConfig = `tailwind.config={darkMode:"class",theme:{extend:{fontFamily:{display:["Inter","sans-serif"],body:["Inter","sans-serif"]}}}};`;
-const headerHtml = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Dashboard header</title><script>window.process={env:{HOST:"localhost",HTTP_PROTOCOL:"http",BILLING_ENABLED:"false",VERSION:"1.0.0",NODE_ENV:"development"}};window.global=window;if(new URLSearchParams(location.search).get("theme")==="dark"){document.documentElement.classList.add("dark")}</script><script src="/tailwind.js"></script><script src="/tailwind-reading-direction.js"></script><script>${tailwindConfig}</script><style>${interFontFaces.join("")}${universalFontRule[0]}body{margin:0;background:#f9fafb}*{box-sizing:border-box}</style><link rel="stylesheet" href="/theme.css"></head><body><div id="root"></div><script type="module" src="/dist/Fixture.js"></script></body></html>`;
+const headerHtml = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Dashboard header</title><script>window.process={env:{HOST:"localhost",HTTP_PROTOCOL:"http",BILLING_ENABLED:"false",VERSION:"1.0.0",NODE_ENV:"development"}};window.global=window;if(new URLSearchParams(location.search).get("theme")==="dark"){document.documentElement.classList.add("dark")}</script><script src="/tailwind.js"></script><script src="/tailwind-reading-direction.js"></script><script>${tailwindConfig}</script><style>${fontFaces}${universalFontRule[0]}body{margin:0;background:#f9fafb}*{box-sizing:border-box}</style><link rel="stylesheet" href="/theme.css"></head><body><div id="root"></div><script type="module" src="/dist/Fixture.js"></script></body></html>`;
 
 const PROFILE_PICTURE = `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><rect width="64" height="64" rx="32" fill="#4f46e5"/><text x="32" y="41" font-family="Inter,Arial,sans-serif" font-size="24" font-weight="600" fill="#fff" text-anchor="middle">ML</text></svg>`;
 
@@ -123,17 +128,8 @@ async function main() {
       fs.createReadStream(theme).pipe(response);
       return;
     }
-    if (url.pathname.startsWith(DASHBOARD_FONTS_PATH)) {
-      const file = path.resolve(
-        fonts,
-        url.pathname.slice(DASHBOARD_FONTS_PATH.length),
-      );
-      if (!file.startsWith(fonts + path.sep) || !fs.existsSync(file)) {
-        response.writeHead(404).end();
-        return;
-      }
-      response.setHeader("Content-Type", "font/woff2");
-      fs.createReadStream(file).pipe(response);
+    // The fonts the partials name, from where production keeps them.
+    if (serveInterSubset(url.pathname, response)) {
       return;
     }
     /*

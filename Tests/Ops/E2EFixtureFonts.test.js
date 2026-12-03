@@ -38,7 +38,6 @@ const KNOWN_WITHOUT_INTER = [
   "IncomingCallPolicies/Fixture/server.js",
   "LabelRules/Fixture/server.js",
   "MonitorOverview/Fixture/server.js",
-  "NavigationSearch/server.js",
   "PacketCapture/server.js",
   "PencilButton/Fixture/server.js",
   "SessionReplay/Fixture/server.js",
