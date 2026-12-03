@@ -71372,5 +71372,11 @@
   "Run Log Retention (Days)": "Conservazione dei log di esecuzione (giorni)",
   "Spec Changed At": "Spec modificata il",
   "Spec Fingerprint": "Fingerprint della spec",
-  "Status Fingerprint": "Fingerprint dello stato"
+  "Status Fingerprint": "Fingerprint dello stato",
+  "Costs billed in another currency are shown in US dollars, as their cloud converted them.": "I costi fatturati in un'altra valuta sono mostrati in dollari USA, convertiti dal cloud stesso.",
+  "In US dollars, as their cloud converted their costs: {{accounts}}.": "In dollari USA, convertiti dal loro cloud: {{accounts}}.",
+  "On-Call Policies Started At": "On-Call Policies Started At",
+  "The budget's currency, as three letters: USD, EUR, GBP. Costs billed in it count toward the budget, and a budget in USD also counts costs their cloud converted to US dollars.": "La valuta del budget, in tre lettere: USD, EUR, GBP. I costi fatturati in essa contano per il budget, e un budget in USD conta anche i costi che il loro cloud ha convertito in dollari USA.",
+  "The figures above are in US dollars. An account billed in another currency is counted when its cloud also gives its costs in US dollars.": "Le cifre sopra sono in dollari USA. Un account fatturato in un'altra valuta viene conteggiato quando il suo cloud fornisce i suoi costi anche in dollari USA.",
+  "What each connected cloud account cost: one figure per day, service, Region and, where the cloud reports it, resource, from AWS Cost Explorer, Azure Cost Management or a Google Cloud billing export. Each is kept billed (cost, before credits and refunds), amortized (amortizedCost, commitment fees spread over what they cover) and net (netCost, less credits, refunds and discounts), in the currency it is billed in, and in US dollars as the cloud converted it (costInUsd, amortizedCostInUsd, netCostInUsd; 0 where the cloud gave none). Query sums through /aggregate.": "Quanto è costato ogni account cloud connesso: un importo per giorno, servizio, regione e, dove il cloud lo indica, risorsa, da AWS Cost Explorer, Azure Cost Management o un'esportazione di fatturazione Google Cloud. Ognuno è conservato fatturato (cost, prima di crediti e rimborsi), ammortizzato (amortizedCost, commissioni di impegno distribuite su ciò che coprono) e netto (netCost, meno crediti, rimborsi e sconti), nella valuta in cui è fatturato e in dollari USA come l'ha convertito il cloud (costInUsd, amortizedCostInUsd, netCostInUsd; 0 dove il cloud non li ha forniti). Interroga le somme tramite /aggregate."
 }

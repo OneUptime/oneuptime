@@ -1,6 +1,9 @@
 import Route from "Common/Types/API/Route";
 import { Gray500, Red, Yellow } from "Common/Types/BrandColors";
-import { CloudCostState } from "Common/Types/Cloud/CloudCost";
+import {
+  CloudCostState,
+  getCloudAccountCostSummaryInCurrency,
+} from "Common/Types/Cloud/CloudCost";
 import { CloudProvider } from "Common/Types/Cloud/CloudPlatform";
 import Color from "Common/Types/Color";
 import OneUptimeDate from "Common/Types/Date";
@@ -29,8 +32,9 @@ import { CloudAccountRow } from "./UseCloudAccounts";
  * The accounts left out of the figures above them, each with why: costs
  * (or ways to spend less) its cloud would not give - in the cloud's own
  * words, with what to do - not read yet, or billed in another currency
- * than the one the figures are in. So an account that is left out is
- * never read as one that costs nothing, or has nothing to save.
+ * than the one the figures are in, and - for figures in US dollars - not
+ * converted to them by its cloud (#12585). So an account that is left out
+ * is never read as one that costs nothing, or has nothing to save.
  */
 
 /*
@@ -67,6 +71,14 @@ export const BILLED_IN_ANOTHER_CURRENCY: string = translationKey(
 );
 export const ANOTHER_CURRENCY_NOTE: string = translationKey(
   "The figures above are in {{currency}}, the currency most of your accounts are billed in.",
+);
+/*
+ * Figures in US dollars that count accounts billed in another currency, as
+ * their clouds converted them: how an account is counted, which is true of
+ * each one left out whatever keeps its cloud from giving dollars.
+ */
+export const ANOTHER_CURRENCY_CONVERTED_NOTE: string = translationKey(
+  "The figures above are in US dollars. An account billed in another currency is counted when its cloud also gives its costs in US dollars.",
 );
 
 export type CloudCostGapKind = "costs" | "savings";
@@ -119,9 +131,14 @@ export function getCloudCostGapRows(data: {
       continue;
     }
 
+    /*
+     * Billed in another currency: left out, unless the figures are in US
+     * dollars and its cloud converted its costs to them.
+     */
     if (
       data.kind === "costs" &&
-      summary.currency.toUpperCase() !== data.currency.toUpperCase()
+      account.costSummary &&
+      !getCloudAccountCostSummaryInCurrency(account.costSummary, data.currency)
     ) {
       rows.push({
         account,
@@ -152,6 +169,29 @@ export interface ComponentProps {
   currency: string;
   // No account's are read: there are no figures above to be left out of.
   isNothingRead?: boolean | undefined;
+  /*
+   * The figures count an account billed in another currency, in US dollars
+   * as its cloud converted it (hasConvertedCloudCosts).
+   */
+  hasConvertedCosts?: boolean | undefined;
+}
+
+// What the figures are in, said over the accounts left out by their currency.
+export function getCloudCostGapsCurrencyNote(data: {
+  currency: string;
+  hasConvertedCosts: boolean;
+  translator: Translator;
+}): string {
+  if (data.hasConvertedCosts) {
+    return (
+      data.translator.translateText(ANOTHER_CURRENCY_CONVERTED_NOTE) ||
+      ANOTHER_CURRENCY_CONVERTED_NOTE
+    );
+  }
+
+  return data.translator.translateTemplate(ANOTHER_CURRENCY_NOTE, {
+    currency: data.currency,
+  });
 }
 
 export function getCloudCostGapsTitle(data: {
@@ -212,9 +252,14 @@ const CloudCostGapsCard: FunctionComponent<ComponentProps> = (
     >
       <div data-testid={`cloud-${props.kind}-gaps`}>
         {hasOtherCurrency ? (
-          <p className="mb-3 text-sm text-gray-600">
-            {translator.translateTemplate(ANOTHER_CURRENCY_NOTE, {
+          <p
+            className="mb-3 text-sm text-gray-600"
+            data-testid="cloud-cost-gaps-currency-note"
+          >
+            {getCloudCostGapsCurrencyNote({
               currency: props.currency,
+              hasConvertedCosts: Boolean(props.hasConvertedCosts),
+              translator,
             })}
           </p>
         ) : (

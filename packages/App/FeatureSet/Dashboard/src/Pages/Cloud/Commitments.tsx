@@ -493,7 +493,8 @@ const CloudCommitments: FunctionComponent<
     summaries: read.accounts.map((account: CloudAccountRow) => {
       return account.savingsSummary?.commitments || null;
     }),
-    currency: read.totals.costs.currency,
+    // As a cloud gives them: in the currency most accounts are billed in.
+    currency: read.totals.costs.billedCurrency,
     readingState: CloudCostState.Reading,
   });
   const coverage: number | null = getCloudCommitmentCoveragePercent(totals);

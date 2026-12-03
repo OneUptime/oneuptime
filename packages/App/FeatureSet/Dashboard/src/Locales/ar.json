@@ -71372,5 +71372,11 @@
   "Run Log Retention (Days)": "مدة الاحتفاظ بسجلات التشغيل (بالأيام)",
   "Spec Changed At": "وقت تغيير المواصفات (Spec)",
   "Spec Fingerprint": "بصمة المواصفات (Spec)",
-  "Status Fingerprint": "بصمة الحالة"
+  "Status Fingerprint": "بصمة الحالة",
+  "Costs billed in another currency are shown in US dollars, as their cloud converted them.": "تُعرض التكاليف المفوترة بعملة أخرى بالدولار الأمريكي، كما حوّلتها السحابة نفسها.",
+  "In US dollars, as their cloud converted their costs: {{accounts}}.": "بالدولار الأمريكي، كما حوّلت سحابتها تكاليفها: {{accounts}}.",
+  "On-Call Policies Started At": "On-Call Policies Started At",
+  "The budget's currency, as three letters: USD, EUR, GBP. Costs billed in it count toward the budget, and a budget in USD also counts costs their cloud converted to US dollars.": "عملة الميزانية، بثلاثة أحرف: USD، EUR، GBP. تُحتسب في الميزانية التكاليف المفوترة بها، وتحتسب الميزانية بعملة USD أيضًا التكاليف التي حوّلتها سحابتها إلى الدولار الأمريكي.",
+  "The figures above are in US dollars. An account billed in another currency is counted when its cloud also gives its costs in US dollars.": "الأرقام أعلاه بالدولار الأمريكي. يُحتسب الحساب المفوتر بعملة أخرى حين تذكر سحابته تكاليفه بالدولار الأمريكي أيضًا.",
+  "What each connected cloud account cost: one figure per day, service, Region and, where the cloud reports it, resource, from AWS Cost Explorer, Azure Cost Management or a Google Cloud billing export. Each is kept billed (cost, before credits and refunds), amortized (amortizedCost, commitment fees spread over what they cover) and net (netCost, less credits, refunds and discounts), in the currency it is billed in, and in US dollars as the cloud converted it (costInUsd, amortizedCostInUsd, netCostInUsd; 0 where the cloud gave none). Query sums through /aggregate.": "ما كلّفه كل حساب سحابي متصل: رقم واحد لكل يوم وخدمة ومنطقة، ولكل مورد حيث تذكره السحابة، من AWS Cost Explorer أو Azure Cost Management أو تصدير فوترة Google Cloud. ويُحفظ كل رقم مفوترًا (cost، قبل الأرصدة والمبالغ المستردة) ومطفأً (amortizedCost، رسوم الالتزام موزّعة على ما تغطيه) وصافيًا (netCost، بعد خصم الأرصدة والمبالغ المستردة والخصومات)، بعملة الفوترة وبالدولار الأمريكي كما حوّلته السحابة (costInUsd، amortizedCostInUsd، netCostInUsd؛ 0 حيث لم تذكره السحابة). استعلم عن المجاميع عبر /aggregate."
 }

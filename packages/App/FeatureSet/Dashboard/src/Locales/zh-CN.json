@@ -71372,5 +71372,11 @@
   "Run Log Retention (Days)": "运行日志保留期（天）",
   "Spec Changed At": "规格更改时间",
   "Spec Fingerprint": "规格指纹",
-  "Status Fingerprint": "状态指纹"
+  "Status Fingerprint": "状态指纹",
+  "Costs billed in another currency are shown in US dollars, as their cloud converted them.": "以其他货币计费的成本按云自身换算的美元显示。",
+  "In US dollars, as their cloud converted their costs: {{accounts}}.": "按云换算的美元计入：{{accounts}}。",
+  "On-Call Policies Started At": "On-Call Policies Started At",
+  "The budget's currency, as three letters: USD, EUR, GBP. Costs billed in it count toward the budget, and a budget in USD also counts costs their cloud converted to US dollars.": "预算的货币，三个字母：USD、EUR、GBP。以该货币计费的成本计入预算；以 USD 计的预算还会计入云已换算为美元的成本。",
+  "The figures above are in US dollars. An account billed in another currency is counted when its cloud also gives its costs in US dollars.": "上方金额以美元计。以其他货币计费的账户，只有在其云也提供美元成本时才会计入。",
+  "What each connected cloud account cost: one figure per day, service, Region and, where the cloud reports it, resource, from AWS Cost Explorer, Azure Cost Management or a Google Cloud billing export. Each is kept billed (cost, before credits and refunds), amortized (amortizedCost, commitment fees spread over what they cover) and net (netCost, less credits, refunds and discounts), in the currency it is billed in, and in US dollars as the cloud converted it (costInUsd, amortizedCostInUsd, netCostInUsd; 0 where the cloud gave none). Query sums through /aggregate.": "每个已连接云账户的成本：每天、每个服务、每个区域以及云报告时每个资源一个数值，来自 AWS Cost Explorer、Azure Cost Management 或 Google Cloud 账单导出。每个数值都以计费成本（cost，抵扣额度和退款之前）、摊销成本（amortizedCost，承诺费用分摊到其覆盖的对象）和净成本（netCost，减去抵扣额度、退款和折扣）保存，既按计费货币，也按云换算的美元（costInUsd、amortizedCostInUsd、netCostInUsd；云未提供时为 0）。通过 /aggregate 查询汇总。"
 }

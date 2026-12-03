@@ -71372,5 +71372,11 @@
   "Run Log Retention (Days)": "Oppbevaring av kjøringslogger (dager)",
   "Spec Changed At": "Spesifikasjon endret den",
   "Spec Fingerprint": "Fingeravtrykk for spesifikasjonen",
-  "Status Fingerprint": "Fingeravtrykk for statusen"
+  "Status Fingerprint": "Fingeravtrykk for statusen",
+  "Costs billed in another currency are shown in US dollars, as their cloud converted them.": "Kostnader fakturert i en annen valuta vises i amerikanske dollar, omregnet av skyen selv.",
+  "In US dollars, as their cloud converted their costs: {{accounts}}.": "I amerikanske dollar, omregnet av skyen deres: {{accounts}}.",
+  "On-Call Policies Started At": "On-Call Policies Started At",
+  "The budget's currency, as three letters: USD, EUR, GBP. Costs billed in it count toward the budget, and a budget in USD also counts costs their cloud converted to US dollars.": "Budsjettets valuta, med tre bokstaver: USD, EUR, GBP. Kostnader fakturert i den teller med i budsjettet, og et budsjett i USD teller også kostnader som skyen deres har omregnet til amerikanske dollar.",
+  "The figures above are in US dollars. An account billed in another currency is counted when its cloud also gives its costs in US dollars.": "Tallene ovenfor er i amerikanske dollar. En konto som faktureres i en annen valuta, telles med når skyen også oppgir kostnadene i amerikanske dollar.",
+  "What each connected cloud account cost: one figure per day, service, Region and, where the cloud reports it, resource, from AWS Cost Explorer, Azure Cost Management or a Google Cloud billing export. Each is kept billed (cost, before credits and refunds), amortized (amortizedCost, commitment fees spread over what they cover) and net (netCost, less credits, refunds and discounts), in the currency it is billed in, and in US dollars as the cloud converted it (costInUsd, amortizedCostInUsd, netCostInUsd; 0 where the cloud gave none). Query sums through /aggregate.": "Hva hver tilkoblet skykonto kostet: ett tall per dag, tjeneste, region og, der skyen oppgir det, ressurs, fra AWS Cost Explorer, Azure Cost Management eller en Google Cloud-faktureringseksport. Hvert lagres fakturert (cost, før kreditter og refusjoner), amortisert (amortizedCost, forpliktelsesgebyrer fordelt over det de dekker) og netto (netCost, minus kreditter, refusjoner og rabatter), i valutaen det faktureres i, og i amerikanske dollar slik skyen omregnet det (costInUsd, amortizedCostInUsd, netCostInUsd; 0 der skyen ikke oppga noe). Spør etter summer via /aggregate."
 }

@@ -71372,5 +71372,11 @@
   "Run Log Retention (Days)": "Хранение журналов запусков (дни)",
   "Spec Changed At": "Спецификация изменена",
   "Spec Fingerprint": "Отпечаток спецификации",
-  "Status Fingerprint": "Отпечаток статуса"
+  "Status Fingerprint": "Отпечаток статуса",
+  "Costs billed in another currency are shown in US dollars, as their cloud converted them.": "Затраты, оплачиваемые в другой валюте, показаны в долларах США в пересчёте самого облака.",
+  "In US dollars, as their cloud converted their costs: {{accounts}}.": "В долларах США, в пересчёте их облака: {{accounts}}.",
+  "On-Call Policies Started At": "On-Call Policies Started At",
+  "The budget's currency, as three letters: USD, EUR, GBP. Costs billed in it count toward the budget, and a budget in USD also counts costs their cloud converted to US dollars.": "Валюта бюджета, тремя буквами: USD, EUR, GBP. В бюджет идут затраты в этой валюте, а бюджет в USD учитывает и затраты, которые облако пересчитало в доллары США.",
+  "The figures above are in US dollars. An account billed in another currency is counted when its cloud also gives its costs in US dollars.": "Суммы выше указаны в долларах США. Аккаунт, оплачиваемый в другой валюте, учитывается, когда его облако сообщает затраты и в долларах США.",
+  "What each connected cloud account cost: one figure per day, service, Region and, where the cloud reports it, resource, from AWS Cost Explorer, Azure Cost Management or a Google Cloud billing export. Each is kept billed (cost, before credits and refunds), amortized (amortizedCost, commitment fees spread over what they cover) and net (netCost, less credits, refunds and discounts), in the currency it is billed in, and in US dollars as the cloud converted it (costInUsd, amortizedCostInUsd, netCostInUsd; 0 where the cloud gave none). Query sums through /aggregate.": "Сколько стоил каждый подключённый облачный аккаунт: одна сумма на день, сервис, регион и, где облако это сообщает, ресурс, из AWS Cost Explorer, Azure Cost Management или экспорта биллинга Google Cloud. Каждая хранится начисленной (cost, без учёта кредитов и возвратов), амортизированной (amortizedCost, плата за обязательства распределена на то, что они покрывают) и чистой (netCost, за вычетом кредитов, возвратов и скидок) — в валюте счёта и в долларах США в пересчёте облака (costInUsd, amortizedCostInUsd, netCostInUsd; 0, если облако их не сообщило). Запрашивайте суммы через /aggregate."
 }

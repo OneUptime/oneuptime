@@ -71372,5 +71372,11 @@
   "Run Log Retention (Days)": "Opbevaring af kørselslogs (dage)",
   "Spec Changed At": "Spec ændret den",
   "Spec Fingerprint": "Spec-fingeraftryk",
-  "Status Fingerprint": "Statusfingeraftryk"
+  "Status Fingerprint": "Statusfingeraftryk",
+  "Costs billed in another currency are shown in US dollars, as their cloud converted them.": "Omkostninger faktureret i en anden valuta vises i amerikanske dollars, omregnet af clouden selv.",
+  "In US dollars, as their cloud converted their costs: {{accounts}}.": "I amerikanske dollars, omregnet af deres cloud: {{accounts}}.",
+  "On-Call Policies Started At": "On-Call Policies Started At",
+  "The budget's currency, as three letters: USD, EUR, GBP. Costs billed in it count toward the budget, and a budget in USD also counts costs their cloud converted to US dollars.": "Budgettets valuta, med tre bogstaver: USD, EUR, GBP. Omkostninger faktureret i den tæller med i budgettet, og et budget i USD tæller også omkostninger, som deres cloud har omregnet til amerikanske dollars.",
+  "The figures above are in US dollars. An account billed in another currency is counted when its cloud also gives its costs in US dollars.": "Tallene ovenfor er i amerikanske dollars. En konto, der faktureres i en anden valuta, tælles med, når dens cloud også oplyser dens omkostninger i amerikanske dollars.",
+  "What each connected cloud account cost: one figure per day, service, Region and, where the cloud reports it, resource, from AWS Cost Explorer, Azure Cost Management or a Google Cloud billing export. Each is kept billed (cost, before credits and refunds), amortized (amortizedCost, commitment fees spread over what they cover) and net (netCost, less credits, refunds and discounts), in the currency it is billed in, and in US dollars as the cloud converted it (costInUsd, amortizedCostInUsd, netCostInUsd; 0 where the cloud gave none). Query sums through /aggregate.": "Hvad hver forbundet cloudkonto kostede: ét tal pr. dag, tjeneste, region og, hvor clouden oplyser det, ressource, fra AWS Cost Explorer, Azure Cost Management eller en Google Cloud-faktureringseksport. Hvert gemmes faktureret (cost, før kreditter og refusioner), amortiseret (amortizedCost, forpligtelsesgebyrer fordelt over det, de dækker) og netto (netCost, minus kreditter, refusioner og rabatter), i den valuta, det faktureres i, og i amerikanske dollars, som clouden omregnede det (costInUsd, amortizedCostInUsd, netCostInUsd; 0, hvor clouden ikke oplyste noget). Forespørg summer via /aggregate."
 }

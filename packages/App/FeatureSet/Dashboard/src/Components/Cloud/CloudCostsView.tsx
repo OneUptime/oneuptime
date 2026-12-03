@@ -43,7 +43,11 @@ import CloudCostGapsCard, {
 import CloudCostSetupSteps, {
   getCloudCostSetupProviders,
 } from "./CloudCostSetupSteps";
-import { COSTS_QUEUED_NOTE, hasCloudCosts } from "./CloudCostWords";
+import {
+  COSTS_QUEUED_NOTE,
+  hasCloudCosts,
+  hasConvertedCloudCosts,
+} from "./CloudCostWords";
 import CloudDailySpendChart from "./CloudDailySpendChart";
 import { getCloudCostTiles } from "./CloudOverviewTiles";
 import CloudStatStrip from "./CloudStatStrip";
@@ -265,6 +269,8 @@ const CloudCostsView: FunctionComponent<ComponentProps> = (
     return totalCloudAccounts(accounts);
   }, [accounts]);
   const currency: string = totals.costs.currency;
+  // Accounts billed in another currency, in US dollars as their clouds converted them.
+  const hasConvertedCosts: boolean = hasConvertedCloudCosts(totals.costs);
   const gaps: Array<CloudCostGapRow> = getCloudCostGapRows({
     accounts,
     currency,
@@ -324,6 +330,7 @@ const CloudCostsView: FunctionComponent<ComponentProps> = (
           basisChoice.setBasis(picked);
         }}
         accounts={props.accounts}
+        hasConvertedCosts={hasConvertedCosts}
       />
       <CloudStatStrip
         testId="cloud-costs-strip"
@@ -351,7 +358,12 @@ const CloudCostsView: FunctionComponent<ComponentProps> = (
         accounts={accounts}
         isOneAccount={Boolean(props.cloudAccountId)}
       />
-      <CloudCostGapsCard rows={gaps} kind="costs" currency={currency} />
+      <CloudCostGapsCard
+        rows={gaps}
+        kind="costs"
+        currency={currency}
+        hasConvertedCosts={hasConvertedCosts}
+      />
     </Fragment>
   );
 };

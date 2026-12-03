@@ -71372,5 +71372,11 @@
   "Run Log Retention (Days)": "実行ログの保持期間 (日)",
   "Spec Changed At": "仕様の変更日時",
   "Spec Fingerprint": "仕様のフィンガープリント",
-  "Status Fingerprint": "ステータスのフィンガープリント"
+  "Status Fingerprint": "ステータスのフィンガープリント",
+  "Costs billed in another currency are shown in US dollars, as their cloud converted them.": "別の通貨で請求されたコストは、クラウド自身が換算した米ドルで表示されます。",
+  "In US dollars, as their cloud converted their costs: {{accounts}}.": "クラウドが換算した米ドルで計上: {{accounts}}。",
+  "On-Call Policies Started At": "On-Call Policies Started At",
+  "The budget's currency, as three letters: USD, EUR, GBP. Costs billed in it count toward the budget, and a budget in USD also counts costs their cloud converted to US dollars.": "予算の通貨 (3 文字：USD、EUR、GBP)。この通貨で請求されたコストが予算に含まれます。USD の予算には、クラウドが米ドルに換算したコストも含まれます。",
+  "The figures above are in US dollars. An account billed in another currency is counted when its cloud also gives its costs in US dollars.": "上の金額は米ドルです。別の通貨で請求されているアカウントは、クラウドがコストを米ドルでも示している場合に含まれます。",
+  "What each connected cloud account cost: one figure per day, service, Region and, where the cloud reports it, resource, from AWS Cost Explorer, Azure Cost Management or a Google Cloud billing export. Each is kept billed (cost, before credits and refunds), amortized (amortizedCost, commitment fees spread over what they cover) and net (netCost, less credits, refunds and discounts), in the currency it is billed in, and in US dollars as the cloud converted it (costInUsd, amortizedCostInUsd, netCostInUsd; 0 where the cloud gave none). Query sums through /aggregate.": "接続した各クラウドアカウントのコスト: 1 日、サービス、リージョン、そしてクラウドが報告する場合はリソースごとに 1 つの値。AWS Cost Explorer、Azure Cost Management、または Google Cloud の課金エクスポートから取得します。それぞれ請求額 (cost、クレジットと払い戻しの前)、償却コスト (amortizedCost、コミットメント料金を対象に配分)、純コスト (netCost、クレジット、払い戻し、割引を差し引き後) として、請求通貨と、クラウドが換算した米ドル (costInUsd、amortizedCostInUsd、netCostInUsd、クラウドが示さない場合は 0) で保持されます。合計は /aggregate で照会します。"
 }

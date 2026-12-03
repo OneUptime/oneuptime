@@ -71372,5 +71372,11 @@
   "Run Log Retention (Days)": "रन लॉग प्रतिधारण (दिन)",
   "Spec Changed At": "स्पेक बदलने का समय",
   "Spec Fingerprint": "स्पेक का फ़िंगरप्रिंट",
-  "Status Fingerprint": "स्थिति का फ़िंगरप्रिंट"
+  "Status Fingerprint": "स्थिति का फ़िंगरप्रिंट",
+  "Costs billed in another currency are shown in US dollars, as their cloud converted them.": "दूसरी मुद्रा में बिल की गई लागतें अमेरिकी डॉलर में दिखाई जाती हैं, जिन्हें क्लाउड ने ख़ुद बदला है।",
+  "In US dollars, as their cloud converted their costs: {{accounts}}.": "अमेरिकी डॉलर में, जैसा उनके क्लाउड ने उनकी लागत बदली: {{accounts}}।",
+  "On-Call Policies Started At": "On-Call Policies Started At",
+  "The budget's currency, as three letters: USD, EUR, GBP. Costs billed in it count toward the budget, and a budget in USD also counts costs their cloud converted to US dollars.": "बजट की मुद्रा, तीन अक्षरों में: USD, EUR, GBP। उसमें बिल की गई लागत बजट में गिनी जाती है, और USD वाला बजट वह लागत भी गिनता है जिसे क्लाउड ने अमेरिकी डॉलर में बदला है।",
+  "The figures above are in US dollars. An account billed in another currency is counted when its cloud also gives its costs in US dollars.": "ऊपर की राशियाँ अमेरिकी डॉलर में हैं। दूसरी मुद्रा में बिल होने वाला खाता तब गिना जाता है जब उसका क्लाउड उसकी लागत अमेरिकी डॉलर में भी देता है।",
+  "What each connected cloud account cost: one figure per day, service, Region and, where the cloud reports it, resource, from AWS Cost Explorer, Azure Cost Management or a Google Cloud billing export. Each is kept billed (cost, before credits and refunds), amortized (amortizedCost, commitment fees spread over what they cover) and net (netCost, less credits, refunds and discounts), in the currency it is billed in, and in US dollars as the cloud converted it (costInUsd, amortizedCostInUsd, netCostInUsd; 0 where the cloud gave none). Query sums through /aggregate.": "हर कनेक्ट किए गए क्लाउड खाते की लागत: प्रति दिन, सेवा, क्षेत्र और, जहाँ क्लाउड बताता है, संसाधन की एक राशि, AWS Cost Explorer, Azure Cost Management या Google Cloud बिलिंग एक्सपोर्ट से। हर एक बिल की गई (cost, क्रेडिट और रिफ़ंड से पहले), परिशोधित (amortizedCost, प्रतिबद्धता शुल्क जिसे वह कवर करता है उस पर बाँटा गया) और शुद्ध (netCost, क्रेडिट, रिफ़ंड और छूट घटाकर) रखी जाती है, बिल की मुद्रा में और क्लाउड द्वारा बदले गए अमेरिकी डॉलर में (costInUsd, amortizedCostInUsd, netCostInUsd; जहाँ क्लाउड ने नहीं दिया वहाँ 0)। योग /aggregate से क्वेरी करें।"
 }
