@@ -1721,6 +1721,11 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
                       });
                     const activeColumns: number =
                       currentStep?.columns || props.showAsColumns || 1;
+                    /*
+                     * Put together from the form's column count, so the
+                     * stylesheet is built with each (Common/UI/esbuild-tailwind.js):
+                     * tailwind-runtime-classes: md:col-span-{1..12} md:grid-cols-{1..12}
+                     */
                     const fullRowSpan: string = `md:col-span-${activeColumns}`;
                     const visibleFields: Fields<T> = formFields.filter(
                       (field: Field<T>): boolean => {
