@@ -288,11 +288,21 @@ function readDate(value: unknown): Date | null {
 }
 
 /*
- * One page of the events that arrived (createdAt) in a window, for a
- * destination to send: in arrival order, and in _id order within a second,
- * so the same window read again gives the same pages.
+ * One event's place in arrival order: the second it arrived (createdAt,
+ * which holds whole seconds) and, among the events of that second, its _id.
+ * Where a destination's send got to (#12243).
  */
-export interface FindArrivedEventsData {
+export interface SecurityEventArrivalKey {
+  createdAt: Date;
+  id: string;
+}
+
+/*
+ * The events of one project that arrived (createdAt) in a window, as a
+ * destination sends them: in arrival order, and in _id order within a
+ * second, so the same window read again reads the same way.
+ */
+export interface SecurityEventArrivalRange {
   projectId: ObjectID;
   // Exclusive.
   arrivedAfter: Date;
@@ -308,8 +318,83 @@ export interface FindArrivedEventsData {
   findingsOnly: boolean;
   // Products whose events are never read (a SIEM's own imported alerts).
   excludeProductNames: Array<string>;
+  /*
+   * Only the events after this one: where the last page ended. The read
+   * starts there - not at the window's start, counting its way past what
+   * was sent (#12243).
+   */
+  after?: SecurityEventArrivalKey | null | undefined;
+}
+
+// One page of a window's events: at most `limit`, and none past `until`.
+export interface FindArrivedEventsData extends SecurityEventArrivalRange {
+  // The page's last event, inclusive, when where it ends is known (findArrivedPageEnds).
+  until?: SecurityEventArrivalKey | null | undefined;
   limit: number;
-  offset: number;
+}
+
+// Where each page of a long window ends.
+export interface FindArrivedPageEndsData extends SecurityEventArrivalRange {
+  pageSize: number;
+  // How many of the window's events, from `after` on, to find pages for.
+  limit: number;
+}
+
+/*
+ * Two texts in the order ClickHouse sorts Strings: by their UTF-8 bytes,
+ * which is the order of their code points - not of their UTF-16 code
+ * units, which JavaScript's < compares and which put a character past
+ * U+FFFF before one in U+E000-U+FFFF.
+ */
+function compareByCodePoints(first: string, second: string): number {
+  let firstIndex: number = 0;
+  let secondIndex: number = 0;
+
+  while (firstIndex < first.length && secondIndex < second.length) {
+    const firstCode: number = first.codePointAt(firstIndex)!;
+    const secondCode: number = second.codePointAt(secondIndex)!;
+
+    if (firstCode !== secondCode) {
+      return firstCode < secondCode ? -1 : 1;
+    }
+
+    firstIndex += firstCode > 0xffff ? 2 : 1;
+    secondIndex += secondCode > 0xffff ? 2 : 1;
+  }
+
+  if (firstIndex < first.length) {
+    return 1;
+  }
+
+  return secondIndex < second.length ? -1 : 0;
+}
+
+// The order arrival keys are read in: by second, then by _id as ClickHouse orders strings.
+export function compareSecurityEventArrivalKeys(
+  first: SecurityEventArrivalKey,
+  second: SecurityEventArrivalKey,
+): number {
+  const byTime: number = first.createdAt.getTime() - second.createdAt.getTime();
+
+  if (byTime !== 0) {
+    return byTime;
+  }
+
+  return compareByCodePoints(first.id, second.id);
+}
+
+// The place of an event an arrival read returned, or null when it has none.
+export function readSecurityEventArrivalKey(
+  row: JSONObject,
+): SecurityEventArrivalKey | null {
+  const createdAt: Date | null = readDate(row["createdAt"]);
+  const id: unknown = row["_id"];
+
+  if (!createdAt || typeof id !== "string" || !id) {
+    return null;
+  }
+
+  return { createdAt, id };
 }
 
 export class SecurityEventService extends AnalyticsDatabaseService<SecurityEvent> {
@@ -448,6 +533,15 @@ export class SecurityEventService extends AnalyticsDatabaseService<SecurityEvent
    * what a Security Event Destination sends. Always one project's: the
    * project is the first condition, so no read can return another
    * project's events.
+   *
+   * A page starts after the event the last one ended at (`after`) and,
+   * when where it ends is known (findArrivedPageEnds), stops at that event
+   * (`until`) - never at an offset (#12243). createdAt is not in the
+   * table's sort key, so a read with an offset reads, and sorts, every
+   * event of the window up to it again: a window of 50 pages read 50
+   * windows' worth. Bounds on createdAt let the index on it
+   * (SECURITY_EVENT_CREATED_AT_INDEX_NAME) skip the granules of the
+   * seconds before the page and, with `until`, after it.
    */
   public async findArrivedEvents(
     data: FindArrivedEventsData,
@@ -462,37 +556,20 @@ export class SecurityEventService extends AnalyticsDatabaseService<SecurityEvent
     const statement: Statement = SQL`SELECT `;
     statement.append(SECURITY_EVENT_RECORD_COLUMNS.join(", "));
     statement.append(` FROM ${databaseName}.${this.model.tableName} WHERE `);
-    statement.append(
-      SQL`projectId = ${{
-        type: TableColumnType.ObjectID,
-        value: data.projectId,
-      }} AND time >= ${{
-        type: TableColumnType.DateTime64,
-        value: data.happenedAfter,
-      }} AND createdAt > ${{
-        type: TableColumnType.Date,
-        value: data.arrivedAfter,
-      }} AND createdAt <= ${{
-        type: TableColumnType.Date,
-        value: data.arrivedUntil,
-      }}`,
-    );
+    statement.append(SecurityEventService.buildArrivalCondition(data));
 
-    if (data.findingsOnly) {
+    if (data.until) {
       statement.append(
-        SQL` AND categoryUid = ${{
-          type: TableColumnType.Number,
-          value: SECURITY_FINDINGS_CATEGORY_UID,
-        }}`,
-      );
-    }
-
-    if (data.excludeProductNames.length > 0) {
-      statement.append(
-        SQL` AND NOT has(${{
-          type: TableColumnType.ArrayText,
-          value: data.excludeProductNames,
-        }}, productName)`,
+        SQL` AND createdAt <= ${{
+          type: TableColumnType.Date,
+          value: data.until.createdAt,
+        }} AND (createdAt < ${{
+          type: TableColumnType.Date,
+          value: data.until.createdAt,
+        }} OR _id <= ${{
+          type: TableColumnType.Text,
+          value: data.until.id,
+        }})`,
       );
     }
 
@@ -500,9 +577,6 @@ export class SecurityEventService extends AnalyticsDatabaseService<SecurityEvent
       SQL` ORDER BY createdAt ASC, _id ASC LIMIT ${{
         type: TableColumnType.Number,
         value: Math.max(1, Math.trunc(data.limit)),
-      }} OFFSET ${{
-        type: TableColumnType.Number,
-        value: Math.max(0, Math.trunc(data.offset)),
       }}`,
     );
     statement.append(getQuerySettings({ maxExecutionTimeInSeconds: 60 }));
@@ -513,6 +587,116 @@ export class SecurityEventService extends AnalyticsDatabaseService<SecurityEvent
     }>();
 
     return response.data || [];
+  }
+
+  /*
+   * Where each page of a long window ends (#12243): the place of every
+   * pageSize-th event after `after`, in the order findArrivedEvents reads
+   * them, for the first `limit` of them. One read of the window's narrow
+   * columns - its arrival seconds and ids - after which each page reads
+   * only its own seconds of the table.
+   */
+  public async findArrivedPageEnds(
+    data: FindArrivedPageEndsData,
+  ): Promise<Array<SecurityEventArrivalKey>> {
+    if (!this.database) {
+      this.useDefaultDatabase();
+    }
+
+    const databaseName: string =
+      this.database!.getDatasourceOptions().database!;
+
+    const statement: Statement = SQL`SELECT createdAt, _id FROM (SELECT createdAt, _id, row_number() OVER (ORDER BY createdAt ASC, _id ASC) AS arrivalPosition FROM (SELECT createdAt, _id FROM `;
+    statement.append(`${databaseName}.${this.model.tableName} WHERE `);
+    statement.append(SecurityEventService.buildArrivalCondition(data));
+    statement.append(
+      SQL` ORDER BY createdAt ASC, _id ASC LIMIT ${{
+        type: TableColumnType.Number,
+        value: Math.max(1, Math.trunc(data.limit)),
+      }})) WHERE arrivalPosition % ${{
+        type: TableColumnType.Number,
+        value: Math.max(1, Math.trunc(data.pageSize)),
+      }} = 0 ORDER BY createdAt ASC, _id ASC`,
+    );
+    statement.append(getQuerySettings({ maxExecutionTimeInSeconds: 60 }));
+
+    const result: Results = await this.executeQuery(statement);
+    const response: DbJSONResponse = await result.json<{
+      data?: Array<JSONObject>;
+    }>();
+    const ends: Array<SecurityEventArrivalKey> = [];
+
+    for (const row of response.data || []) {
+      const end: SecurityEventArrivalKey | null =
+        readSecurityEventArrivalKey(row);
+
+      if (end) {
+        ends.push(end);
+      }
+    }
+
+    return ends;
+  }
+
+  /*
+   * The events an arrival read covers: one project's, arrived in the
+   * window, of the destination's scope, after `after` when given.
+   */
+  private static buildArrivalCondition(
+    data: SecurityEventArrivalRange,
+  ): Statement {
+    const condition: Statement = SQL`projectId = ${{
+      type: TableColumnType.ObjectID,
+      value: data.projectId,
+    }} AND time >= ${{
+      type: TableColumnType.DateTime64,
+      value: data.happenedAfter,
+    }} AND createdAt > ${{
+      type: TableColumnType.Date,
+      value: data.arrivedAfter,
+    }} AND createdAt <= ${{
+      type: TableColumnType.Date,
+      value: data.arrivedUntil,
+    }}`;
+
+    if (data.findingsOnly) {
+      condition.append(
+        SQL` AND categoryUid = ${{
+          type: TableColumnType.Number,
+          value: SECURITY_FINDINGS_CATEGORY_UID,
+        }}`,
+      );
+    }
+
+    if (data.excludeProductNames.length > 0) {
+      condition.append(
+        SQL` AND NOT has(${{
+          type: TableColumnType.ArrayText,
+          value: data.excludeProductNames,
+        }}, productName)`,
+      );
+    }
+
+    /*
+     * After an event: a later second, or a later id in its second. The
+     * bound on the second alone is what the index on createdAt can read.
+     */
+    if (data.after) {
+      condition.append(
+        SQL` AND createdAt >= ${{
+          type: TableColumnType.Date,
+          value: data.after.createdAt,
+        }} AND (createdAt > ${{
+          type: TableColumnType.Date,
+          value: data.after.createdAt,
+        }} OR _id > ${{
+          type: TableColumnType.Text,
+          value: data.after.id,
+        }})`,
+      );
+    }
+
+    return condition;
   }
 
   /*

@@ -4,8 +4,16 @@ import LogService, {
   LogService as LogServiceClass,
   SECURITY_LOG_SCAN_MAX_BODY_LENGTH,
 } from "../../../Server/Services/LogService";
-import SecurityEventService from "../../../Server/Services/SecurityEventService";
+import SecurityEventService, {
+  SecurityEventArrivalKey,
+  compareSecurityEventArrivalKeys,
+  readSecurityEventArrivalKey,
+} from "../../../Server/Services/SecurityEventService";
 import { Statement } from "../../../Server/Utils/AnalyticsDatabase/Statement";
+import {
+  findAliasShadows,
+  findAliasesSpellingColumns,
+} from "../../Helpers/ClickhouseAliasScan";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import {
@@ -53,6 +61,22 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 
+// No alias of the statement spells a name its SELECT reads (issue #5157).
+function expectNoAliasSpellingAColumn(query: string): void {
+  expect(findAliasesSpellingColumns(query)).toEqual([]);
+  expect(findAliasShadows(query)).toEqual([]);
+}
+
+// An event's place: the second it arrived, and its id.
+const LAST_SENT: SecurityEventArrivalKey = {
+  createdAt: new Date("2026-10-19T10:02:07.000Z"),
+  id: "0192f1a0-0000-7000-8000-0000000000a7",
+};
+const PAGE_END: SecurityEventArrivalKey = {
+  createdAt: new Date("2026-10-19T10:02:41.000Z"),
+  id: "0192f1a0-0000-7000-8000-0000000000f1",
+};
+
 /*
  * What a SIEM destination reads: one project's events by when they
  * arrived, in a fixed order, a page at a time - and every value bound as a
@@ -73,7 +97,6 @@ describe("SecurityEventService.findArrivedEvents", () => {
         findingsOnly: false,
         excludeProductNames: [],
         limit: 1000,
-        offset: 2000,
       });
 
     expect(rows).toEqual([{ _id: "a", eventUid: "x" }]);
@@ -87,19 +110,84 @@ describe("SecurityEventService.findArrivedEvents", () => {
     expect(query).toContain("AND time >= {p1:DateTime64(9)}");
     expect(query).toContain("AND createdAt > {p2:DateTime}");
     expect(query).toContain("AND createdAt <= {p3:DateTime}");
-    expect(query).toContain(
-      "ORDER BY createdAt ASC, _id ASC LIMIT {p4:Int32} OFFSET {p5:Int32}",
-    );
+    expect(query).toContain("ORDER BY createdAt ASC, _id ASC LIMIT {p4:Int32}");
     expect(query).not.toContain("categoryUid =");
     expect(query).not.toContain("NOT has(");
-    expect(boundValues(statement).slice(0, 6)).toEqual([
+    expect(query).not.toContain("_id >");
+    expect(query).not.toContain("_id <=");
+    expect(boundValues(statement).slice(0, 5)).toEqual([
       PROJECT_ID.toString(),
       "2026-10-18 10:00:00.000000000",
       "2026-10-19 10:00:00",
       "2026-10-19 10:05:00",
       1000,
-      2000,
     ]);
+    expectNoAliasSpellingAColumn(query);
+  });
+
+  test("a page starts after the event the last one ended at: a later second, or a later id in its second - never an offset (#12243)", async () => {
+    const spy: Spy = stubExecuteQuery(SecurityEventService, []);
+
+    await SecurityEventService.findArrivedEvents({
+      projectId: PROJECT_ID,
+      arrivedAfter: AFTER,
+      arrivedUntil: UNTIL,
+      happenedAfter: HAPPENED_AFTER,
+      findingsOnly: false,
+      excludeProductNames: [],
+      after: LAST_SENT,
+      limit: 1000,
+    });
+
+    const statement: Statement = spy.mock.calls[0]![0] as Statement;
+
+    // The bound on the second alone is one the index on createdAt reads.
+    expect(statement.query).toContain(
+      "AND createdAt <= {p3:DateTime} AND createdAt >= {p4:DateTime} AND (createdAt > {p5:DateTime} OR _id > {p6:String}) ORDER BY createdAt ASC, _id ASC LIMIT {p7:Int32}",
+    );
+    expect(statement.query).not.toContain("OFFSET");
+    expect(boundValues(statement).slice(4, 8)).toEqual([
+      "2026-10-19 10:02:07",
+      "2026-10-19 10:02:07",
+      LAST_SENT.id,
+      1000,
+    ]);
+    expectNoAliasSpellingAColumn(statement.query);
+  });
+
+  test("a page whose end is known stops at that event: an earlier second, or its id or an earlier one in its second", async () => {
+    const spy: Spy = stubExecuteQuery(SecurityEventService, []);
+
+    await SecurityEventService.findArrivedEvents({
+      projectId: PROJECT_ID,
+      arrivedAfter: AFTER,
+      arrivedUntil: UNTIL,
+      happenedAfter: HAPPENED_AFTER,
+      findingsOnly: true,
+      excludeProductNames: ["Google SecOps"],
+      after: LAST_SENT,
+      until: PAGE_END,
+      limit: 1000,
+    });
+
+    const statement: Statement = spy.mock.calls[0]![0] as Statement;
+
+    expect(statement.query).toContain(
+      "AND createdAt >= {p6:DateTime} AND (createdAt > {p7:DateTime} OR _id > {p8:String}) AND createdAt <= {p9:DateTime} AND (createdAt < {p10:DateTime} OR _id <= {p11:String}) ORDER BY createdAt ASC, _id ASC LIMIT {p12:Int32}",
+    );
+    expect(statement.query).not.toContain("OFFSET");
+    expect(boundValues(statement).slice(9, 13)).toEqual([
+      "2026-10-19 10:02:41",
+      "2026-10-19 10:02:41",
+      PAGE_END.id,
+      1000,
+    ]);
+    // The scope still applies to every page.
+    expect(statement.query).toContain("AND categoryUid = {p4:Int32}");
+    expect(statement.query).toContain(
+      "AND NOT has({p5:Array(String)}, productName)",
+    );
+    expectNoAliasSpellingAColumn(statement.query);
   });
 
   test("detections only, and without the products named", async () => {
@@ -113,7 +201,6 @@ describe("SecurityEventService.findArrivedEvents", () => {
       findingsOnly: true,
       excludeProductNames: ["Google SecOps", "OneUptime setup test"],
       limit: 10,
-      offset: 0,
     });
 
     const statement: Statement = spy.mock.calls[0]![0] as Statement;
@@ -130,7 +217,7 @@ describe("SecurityEventService.findArrivedEvents", () => {
     expect(statement.query).not.toContain("Google SecOps");
   });
 
-  test("a limit and offset out of range are made whole and safe", async () => {
+  test("a limit out of range is made whole and safe", async () => {
     const spy: Spy = stubExecuteQuery(SecurityEventService, []);
 
     await SecurityEventService.findArrivedEvents({
@@ -141,14 +228,148 @@ describe("SecurityEventService.findArrivedEvents", () => {
       findingsOnly: false,
       excludeProductNames: [],
       limit: 0.5,
-      offset: -3,
     });
 
     const values: Array<unknown> = boundValues(
       spy.mock.calls[0]![0] as Statement,
     );
 
-    expect(values.slice(4, 6)).toEqual([1, 0]);
+    expect(values.slice(4)).toEqual([1]);
+  });
+});
+
+/*
+ * Where each page of a long window ends (#12243): read once, from the
+ * narrow columns alone, so each page then reads its own seconds.
+ */
+describe("SecurityEventService.findArrivedPageEnds", () => {
+  test("numbers the window's events from the place given, in the order the pages read them, and returns every pageSize-th", async () => {
+    const spy: Spy = stubExecuteQuery(SecurityEventService, [
+      { createdAt: "2026-10-19 10:02:41", _id: PAGE_END.id },
+      { createdAt: "2026-10-19 10:03:15", _id: "0192f1a0-0000-7000-8000-b" },
+    ]);
+
+    const ends: Array<SecurityEventArrivalKey> =
+      await SecurityEventService.findArrivedPageEnds({
+        projectId: PROJECT_ID,
+        arrivedAfter: AFTER,
+        arrivedUntil: UNTIL,
+        happenedAfter: HAPPENED_AFTER,
+        findingsOnly: true,
+        excludeProductNames: ["Google SecOps"],
+        after: LAST_SENT,
+        pageSize: 1000,
+        limit: 49000,
+      });
+
+    expect(ends).toEqual([
+      PAGE_END,
+      {
+        createdAt: new Date("2026-10-19T10:03:15.000Z"),
+        id: "0192f1a0-0000-7000-8000-b",
+      },
+    ]);
+
+    const statement: Statement = spy.mock.calls[0]![0] as Statement;
+    const query: string = statement.query;
+
+    expect(query).toContain(
+      `SELECT createdAt, _id FROM (SELECT createdAt, _id, row_number() OVER (ORDER BY createdAt ASC, _id ASC) AS arrivalPosition FROM (SELECT createdAt, _id FROM oneuptime.${SecurityEventService.model.tableName} WHERE projectId = {p0:String} AND time >= {p1:DateTime64(9)} AND createdAt > {p2:DateTime} AND createdAt <= {p3:DateTime} AND categoryUid = {p4:Int32} AND NOT has({p5:Array(String)}, productName) AND createdAt >= {p6:DateTime} AND (createdAt > {p7:DateTime} OR _id > {p8:String}) ORDER BY createdAt ASC, _id ASC LIMIT {p9:Int32})) WHERE arrivalPosition % {p10:Int32} = 0 ORDER BY createdAt ASC, _id ASC`,
+    );
+    // Only the place of each event: none of what a page sends.
+    expect(query).not.toContain("message");
+    expect(query).not.toContain("attributes");
+    expect(query).not.toContain("OFFSET");
+    expect(boundValues(statement).slice(9, 11)).toEqual([49000, 1000]);
+    expectNoAliasSpellingAColumn(query);
+  });
+
+  test("from the window's start when no place is given, and a row with no place is left out", async () => {
+    const spy: Spy = stubExecuteQuery(SecurityEventService, [
+      { createdAt: "2026-10-19 10:02:41", _id: "" },
+      { createdAt: "", _id: "b" },
+      { createdAt: "2026-10-19 10:04:00", _id: "c" },
+    ]);
+
+    const ends: Array<SecurityEventArrivalKey> =
+      await SecurityEventService.findArrivedPageEnds({
+        projectId: PROJECT_ID,
+        arrivedAfter: AFTER,
+        arrivedUntil: UNTIL,
+        happenedAfter: HAPPENED_AFTER,
+        findingsOnly: false,
+        excludeProductNames: [],
+        pageSize: 0,
+        limit: -1,
+      });
+
+    expect(ends).toEqual([
+      { createdAt: new Date("2026-10-19T10:04:00.000Z"), id: "c" },
+    ]);
+
+    const statement: Statement = spy.mock.calls[0]![0] as Statement;
+
+    expect(statement.query).not.toContain("_id >");
+    expect(statement.query).toContain(
+      "AND createdAt <= {p3:DateTime} ORDER BY createdAt ASC, _id ASC LIMIT {p4:Int32}",
+    );
+    // Made whole and safe: never a modulo of 0.
+    expect(boundValues(statement).slice(4, 6)).toEqual([1, 1]);
+  });
+});
+
+describe("the place of an event in arrival order (#12243)", () => {
+  test("is its second, then its id in that second, as ClickHouse orders strings", () => {
+    const at: Date = new Date("2026-10-19T10:02:07.000Z");
+    const later: Date = new Date("2026-10-19T10:02:08.000Z");
+
+    expect(
+      compareSecurityEventArrivalKeys(
+        { createdAt: at, id: "z" },
+        { createdAt: later, id: "a" },
+      ),
+    ).toBeLessThan(0);
+    expect(
+      compareSecurityEventArrivalKeys(
+        { createdAt: at, id: "evt-10" },
+        { createdAt: at, id: "evt-9" },
+      ),
+    ).toBeLessThan(0);
+    expect(
+      compareSecurityEventArrivalKeys(
+        { createdAt: at, id: "B" },
+        { createdAt: at, id: "a" },
+      ),
+    ).toBeLessThan(0);
+    expect(
+      compareSecurityEventArrivalKeys(
+        { createdAt: at, id: "a" },
+        { createdAt: new Date(at.getTime()), id: "a" },
+      ),
+    ).toBe(0);
+    // Bytes, not UTF-16 code units: ClickHouse compares a String's bytes.
+    expect(
+      compareSecurityEventArrivalKeys(
+        { createdAt: at, id: "～" },
+        { createdAt: at, id: "😀" },
+      ),
+    ).toBeLessThan(0);
+  });
+
+  test("is read from a row as ClickHouse returns it, and is null without both halves", () => {
+    expect(
+      readSecurityEventArrivalKey({
+        createdAt: "2026-10-19 10:02:07",
+        _id: "a",
+      }),
+    ).toEqual({ createdAt: new Date("2026-10-19T10:02:07.000Z"), id: "a" });
+    expect(
+      readSecurityEventArrivalKey({ createdAt: "2026-10-19 10:02:07" }),
+    ).toBeNull();
+    expect(readSecurityEventArrivalKey({ _id: "a" })).toBeNull();
+    expect(
+      readSecurityEventArrivalKey({ createdAt: "not a date", _id: "a" }),
+    ).toBeNull();
   });
 });
 

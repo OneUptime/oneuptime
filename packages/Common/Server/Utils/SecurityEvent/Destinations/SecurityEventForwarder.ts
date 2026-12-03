@@ -14,7 +14,12 @@ import {
   readSecurityEventRecord,
 } from "../../../../Utils/SecurityEvent/Destinations/SecurityEventRecord";
 import SecurityEventDestinationService from "../../../Services/SecurityEventDestinationService";
-import SecurityEventService from "../../../Services/SecurityEventService";
+import SecurityEventService, {
+  SecurityEventArrivalKey,
+  SecurityEventArrivalRange,
+  compareSecurityEventArrivalKeys,
+  readSecurityEventArrivalKey,
+} from "../../../Services/SecurityEventService";
 import Semaphore, { SemaphoreMutex } from "../../../Infrastructure/Semaphore";
 import logger from "../../Logger";
 import CaptureSpan from "../../Telemetry/CaptureSpan";
@@ -47,11 +52,17 @@ import {
  *     setup test's simulated events are never sent anywhere.
  *   - A window is done when everything in it was sent or refused one by
  *     one. When the SIEM stops answering, the cursor stays at the window,
- *     with how many of its events were already delivered, and the next run
- *     goes on from there - nothing is sent twice, nothing skipped. A run
- *     sends at most FORWARD_MAX_EVENTS_PER_RUN events, for as long as its
- *     turn has time; one that stops part way through a window keeps its
+ *     with the last of its events already delivered, and the next run goes
+ *     on from the event after it - nothing is sent twice, nothing skipped.
+ *     A run sends at most FORWARD_MAX_EVENTS_PER_RUN events, for as long as
+ *     its turn has time; one that stops part way through a window keeps its
  *     place the same way.
+ *   - A page is read from the event the last one ended at, never at an
+ *     offset into the window (#12243): an offset makes ClickHouse read and
+ *     sort every event of the window before it again, so a window of fifty
+ *     pages read fifty windows' worth. Once a window turns out to be longer
+ *     than a page, where each of its pages ends is read once, and each page
+ *     then reads only its own seconds of the table.
  *   - A destination that fell further behind than a day (it was off, or
  *     its SIEM was down) skips ahead to the last day rather than flood the
  *     SIEM with a backlog; the result says so.
@@ -80,6 +91,12 @@ export interface SecurityEventForwardResult {
   // The window the send stopped in, and how many of its events were delivered.
   partialWindowStart: string;
   partialWindowProcessed: number;
+  /*
+   * The last of them, by when it arrived (ISO) and its id: where the next
+   * run goes on from (#12243). Empty when none of the window's were.
+   */
+  partialWindowLastArrivedAt: string;
+  partialWindowLastId: string;
   sentFrom: string;
   sentTo: string;
 }
@@ -109,6 +126,71 @@ function readNumber(value: JSONValue | undefined): number {
   const number: number = typeof value === "number" ? value : Number(value);
 
   return Number.isFinite(number) && number > 0 ? Math.trunc(number) : 0;
+}
+
+// The last event a stopped send delivered, as its result keeps it.
+function readStoppedAt(result: JSONObject): SecurityEventArrivalKey | null {
+  const lastArrivedAt: JSONValue | undefined =
+    result["partialWindowLastArrivedAt"];
+  const createdAt: Date | null = readCursor(
+    typeof lastArrivedAt === "string" ? lastArrivedAt : undefined,
+  );
+  const id: JSONValue | undefined = result["partialWindowLastId"];
+
+  if (!createdAt || typeof id !== "string" || !id) {
+    return null;
+  }
+
+  return { createdAt, id };
+}
+
+/*
+ * An event's place, as findArrivedEvents returned it. Every stored event
+ * has one (createdAt and _id are required columns): one without would send
+ * its page again, so it is an error, not a guess.
+ */
+function readPlace(row: JSONObject): SecurityEventArrivalKey {
+  const place: SecurityEventArrivalKey | null =
+    readSecurityEventArrivalKey(row);
+
+  if (!place) {
+    throw new Error(
+      "A security event read to send has no arrival time or id, so where the send got to cannot be kept.",
+    );
+  }
+
+  return place;
+}
+
+// Where a send stopped in a window, for the next run to go on from.
+function keepPlace(
+  result: SecurityEventForwardResult,
+  data: {
+    windowStart: Date;
+    processed: number;
+    after: SecurityEventArrivalKey | null;
+  },
+): void {
+  result.partialWindowStart = data.windowStart.toISOString();
+  result.partialWindowProcessed = data.processed;
+  result.partialWindowLastArrivedAt = data.after
+    ? data.after.createdAt.toISOString()
+    : "";
+  result.partialWindowLastId = data.after ? data.after.id : "";
+}
+
+// The first page end past an event: where the page after it stops.
+function findPageEndAfter(
+  ends: Array<SecurityEventArrivalKey>,
+  after: SecurityEventArrivalKey,
+): SecurityEventArrivalKey | null {
+  for (const end of ends) {
+    if (compareSecurityEventArrivalKeys(end, after) > 0) {
+      return end;
+    }
+  }
+
+  return null;
 }
 
 export default class SecurityEventForwarder {
@@ -270,18 +352,25 @@ export default class SecurityEventForwarder {
 
     /*
      * A send that stopped part way through a window goes on from the event
-     * after the last one it delivered.
+     * after the last one it delivered (#12243). A place kept before sends
+     * kept that event - only how many of the window's were delivered - is
+     * turned into it once, in the window's first read.
      */
     const previous: JSONObject = destination.lastSendResult || {};
-    let skipInWindow: number =
-      previous["partialWindowStart"] === cursor.toISOString()
-        ? readNumber(previous["partialWindowProcessed"])
-        : 0;
+    const resumes: boolean =
+      previous["partialWindowStart"] === cursor.toISOString();
+    let stoppedAt: SecurityEventArrivalKey | null = resumes
+      ? readStoppedAt(previous)
+      : null;
+    let processedBefore: number = resumes
+      ? readNumber(previous["partialWindowProcessed"])
+      : 0;
 
     if (OneUptimeDate.isBefore(cursor, oldestAllowed)) {
       cursor = oldestAllowed;
       skippedBacklog = true;
-      skipInWindow = 0;
+      stoppedAt = null;
+      processedBefore = 0;
     }
 
     const result: SecurityEventForwardResult = {
@@ -293,6 +382,8 @@ export default class SecurityEventForwarder {
       failure: "",
       partialWindowStart: "",
       partialWindowProcessed: 0,
+      partialWindowLastArrivedAt: "",
+      partialWindowLastId: "",
       sentFrom: cursor.toISOString(),
       sentTo: cursor.toISOString(),
     };
@@ -314,39 +405,94 @@ export default class SecurityEventForwarder {
       const windowEnd: Date = OneUptimeDate.isBefore(nextEnd, until)
         ? nextEnd
         : until;
+      const arrivals: SecurityEventArrivalRange = {
+        projectId,
+        arrivedAfter: cursor,
+        arrivedUntil: windowEnd,
+        happenedAfter: OneUptimeDate.addRemoveHours(
+          cursor,
+          -FORWARD_LATE_EVENT_WINDOW_IN_HOURS,
+        ),
+        findingsOnly,
+        excludeProductNames: [
+          ...definition.importedProductNames,
+          SETUP_TEST_PRODUCT_NAME,
+        ],
+      };
 
-      let offset: number = skipInWindow;
-      let processedInWindow: number = skipInWindow;
+      // The last of the window's events dealt with, and how many were.
+      let after: SecurityEventArrivalKey | null = stoppedAt;
+      let processedInWindow: number = processedBefore;
+      // Where each of the window's pages ends, once it is known to be long.
+      let pageEnds: Array<SecurityEventArrivalKey> | null = null;
       let stopped: boolean = false;
+      let windowDone: boolean = false;
 
-      for (;;) {
+      if (!after && processedInWindow > 0) {
+        // A place kept as a count: the event it counted up to.
+        const reached: Array<SecurityEventArrivalKey> =
+          await SecurityEventService.findArrivedPageEnds({
+            ...arrivals,
+            pageSize: processedInWindow,
+            limit: processedInWindow,
+          });
+
+        if (reached[0]) {
+          after = reached[0];
+        } else {
+          // The window holds no more than were delivered.
+          windowDone = true;
+        }
+      }
+
+      while (!windowDone) {
         if (readThisRun >= FORWARD_MAX_EVENTS_PER_RUN || !lease.hasTimeLeft()) {
           // Out of this run's budget: the next goes on from this event.
-          result.partialWindowStart = cursor.toISOString();
-          result.partialWindowProcessed = processedInWindow;
+          keepPlace(result, {
+            windowStart: cursor,
+            processed: processedInWindow,
+            after,
+          });
           stopped = true;
           break;
         }
 
+        /*
+         * A long window - its first page came back full, or a run before
+         * stopped in it: where each of its pages ends, read once for as
+         * many as the run may still send, so that each page then reads its
+         * own seconds of the table rather than the rest of the window.
+         */
+        if (after && !pageEnds) {
+          pageEnds = await SecurityEventService.findArrivedPageEnds({
+            ...arrivals,
+            after,
+            pageSize: FORWARD_PAGE_SIZE,
+            limit:
+              Math.ceil(
+                (FORWARD_MAX_EVENTS_PER_RUN - readThisRun) / FORWARD_PAGE_SIZE,
+              ) * FORWARD_PAGE_SIZE,
+          });
+        }
+
+        const pageEnd: SecurityEventArrivalKey | null =
+          after && pageEnds ? findPageEndAfter(pageEnds, after) : null;
+
         const rows: Array<JSONObject> =
           await SecurityEventService.findArrivedEvents({
-            projectId,
-            arrivedAfter: cursor,
-            arrivedUntil: windowEnd,
-            happenedAfter: OneUptimeDate.addRemoveHours(
-              cursor,
-              -FORWARD_LATE_EVENT_WINDOW_IN_HOURS,
-            ),
-            findingsOnly,
-            excludeProductNames: [
-              ...definition.importedProductNames,
-              SETUP_TEST_PRODUCT_NAME,
-            ],
+            ...arrivals,
+            after,
+            until: pageEnd,
             limit: FORWARD_PAGE_SIZE,
-            offset,
           });
 
         if (rows.length === 0) {
+          if (pageEnd) {
+            // Nothing is left up to where the page was to end: on from there.
+            after = pageEnd;
+            continue;
+          }
+
           break;
         }
 
@@ -369,24 +515,43 @@ export default class SecurityEventForwarder {
           result.rejectionReason || sendResult.rejectionReason;
         processedInWindow += sendResult.processed;
 
+        // The last event dealt with: the page's last, unless the send stopped.
+        const dealtWith: number = sendResult.failure
+          ? Math.min(Math.max(0, Math.trunc(sendResult.processed)), rows.length)
+          : rows.length;
+
+        if (dealtWith > 0) {
+          after = readPlace(rows[dealtWith - 1]!);
+        }
+
         if (sendResult.failure) {
           result.failure = sendResult.failure;
-          result.partialWindowStart = cursor.toISOString();
-          result.partialWindowProcessed = processedInWindow;
+          keepPlace(result, {
+            windowStart: cursor,
+            processed: processedInWindow,
+            after,
+          });
           stopped = true;
           break;
         }
 
-        offset += rows.length;
-
         if (rows.length < FORWARD_PAGE_SIZE) {
-          break;
+          if (!pageEnd) {
+            // The window's last page.
+            break;
+          }
+
+          // Every event up to where the page was to end was read.
+          after = pageEnd;
         }
 
         if (!(await lease.keep())) {
           // Another send may have the project now: stop at this event.
-          result.partialWindowStart = cursor.toISOString();
-          result.partialWindowProcessed = processedInWindow;
+          keepPlace(result, {
+            windowStart: cursor,
+            processed: processedInWindow,
+            after,
+          });
           stopped = true;
           break;
         }
@@ -397,7 +562,8 @@ export default class SecurityEventForwarder {
       }
 
       cursor = windowEnd;
-      skipInWindow = 0;
+      stoppedAt = null;
+      processedBefore = 0;
       result.windows += 1;
       result.sentTo = cursor.toISOString();
     }

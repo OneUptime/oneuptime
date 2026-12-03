@@ -5,6 +5,10 @@ import Semaphore from "../../../../../Server/Infrastructure/Semaphore";
 import SecurityEventDestinationService from "../../../../../Server/Services/SecurityEventDestinationService";
 import SecurityEventService, {
   FindArrivedEventsData,
+  FindArrivedPageEndsData,
+  SecurityEventArrivalKey,
+  SecurityEventArrivalRange,
+  compareSecurityEventArrivalKeys,
 } from "../../../../../Server/Services/SecurityEventService";
 import SecurityEventForwarder, {
   FORWARD_MAX_BACKLOG_IN_HOURS,
@@ -51,19 +55,86 @@ interface StoredEvent {
   eventUid: string;
 }
 
+// DateTime columns hold whole seconds, and so do the bounds.
+function toSecond(date: Date): number {
+  return Math.floor(date.getTime() / 1000);
+}
+
 function toClickhouse(date: Date): string {
-  return date.toISOString().replace("T", " ").replace(".000Z", "");
+  return new Date(toSecond(date) * 1000)
+    .toISOString()
+    .replace("T", " ")
+    .replace(".000Z", "");
+}
+
+// An event's place in arrival order, as ClickHouse keeps it: its second and its id.
+function placeOf(event: StoredEvent): SecurityEventArrivalKey {
+  return {
+    createdAt: new Date(toSecond(event.createdAt) * 1000),
+    id: event.eventUid,
+  };
 }
 
 /*
- * The SecurityEvent table, as findArrivedEvents reads it: by project,
- * arrival window, scope and excluded products, in arrival order, a page at
- * a time. Rows are answered the way ClickHouse answers them.
+ * The events an arrival read covers, in the order ClickHouse returns them:
+ * by second, then by _id as it orders strings (bytes) - "evt-10" before
+ * "evt-9", so a test's events within a second are not read in the order
+ * they were made.
+ */
+function arrivalsOf(
+  stored: Array<StoredEvent>,
+  data: SecurityEventArrivalRange,
+): Array<StoredEvent> {
+  const after: number = toSecond(data.arrivedAfter);
+  const until: number = toSecond(data.arrivedUntil);
+
+  return stored
+    .filter((event: StoredEvent): boolean => {
+      const created: number = toSecond(event.createdAt);
+
+      return (
+        event.projectId.toString() === data.projectId.toString() &&
+        created > after &&
+        created <= until &&
+        (!data.findingsOnly || event.categoryUid === 2) &&
+        !data.excludeProductNames.includes(event.productName) &&
+        (!data.after ||
+          compareSecurityEventArrivalKeys(placeOf(event), data.after) > 0)
+      );
+    })
+    .map(
+      (
+        event: StoredEvent,
+      ): { event: StoredEvent; place: SecurityEventArrivalKey } => {
+        return { event, place: placeOf(event) };
+      },
+    )
+    .sort(
+      (
+        first: { place: SecurityEventArrivalKey },
+        second: { place: SecurityEventArrivalKey },
+      ): number => {
+        return compareSecurityEventArrivalKeys(first.place, second.place);
+      },
+    )
+    .map((placed: { event: StoredEvent }): StoredEvent => {
+      return placed.event;
+    });
+}
+
+/*
+ * The SecurityEvent table, as findArrivedEvents and findArrivedPageEnds
+ * read it: by project, arrival window, scope and excluded products, in
+ * arrival order, from the place given, a page at a time. Rows are answered
+ * the way ClickHouse answers them. The stored events are read at each
+ * read, so a test can add to them part way through a run.
  */
 function installTable(stored: Array<StoredEvent>): {
   reads: Array<FindArrivedEventsData>;
+  pageEndReads: Array<FindArrivedPageEndsData>;
 } {
   const reads: Array<FindArrivedEventsData> = [];
+  const pageEndReads: Array<FindArrivedPageEndsData> = [];
 
   jest
     .spyOn(SecurityEventService, "findArrivedEvents")
@@ -71,25 +142,14 @@ function installTable(stored: Array<StoredEvent>): {
       async (data: FindArrivedEventsData): Promise<Array<JSONObject>> => {
         reads.push(data);
 
-        // DateTime columns hold whole seconds, and so do the bounds.
-        const after: number = Math.floor(data.arrivedAfter.getTime() / 1000);
-        const until: number = Math.floor(data.arrivedUntil.getTime() / 1000);
-
-        return stored
+        return arrivalsOf(stored, data)
           .filter((event: StoredEvent): boolean => {
-            const created: number = Math.floor(
-              event.createdAt.getTime() / 1000,
-            );
-
             return (
-              event.projectId.toString() === data.projectId.toString() &&
-              created > after &&
-              created <= until &&
-              (!data.findingsOnly || event.categoryUid === 2) &&
-              !data.excludeProductNames.includes(event.productName)
+              !data.until ||
+              compareSecurityEventArrivalKeys(placeOf(event), data.until) <= 0
             );
           })
-          .slice(data.offset, data.offset + data.limit)
+          .slice(0, data.limit)
           .map((event: StoredEvent): JSONObject => {
             return {
               _id: event.eventUid,
@@ -104,7 +164,35 @@ function installTable(stored: Array<StoredEvent>): {
       },
     );
 
-  return { reads };
+  jest
+    .spyOn(SecurityEventService, "findArrivedPageEnds")
+    .mockImplementation(
+      async (
+        data: FindArrivedPageEndsData,
+      ): Promise<Array<SecurityEventArrivalKey>> => {
+        pageEndReads.push(data);
+
+        return arrivalsOf(stored, data)
+          .slice(0, data.limit)
+          .filter((_event: StoredEvent, index: number): boolean => {
+            return (index + 1) % data.pageSize === 0;
+          })
+          .map(placeOf);
+      },
+    );
+
+  return { reads, pageEndReads };
+}
+
+// What a destination sends, in the order it is to send it.
+function inArrivalOrder(stored: Array<StoredEvent>): Array<string> {
+  return [...stored]
+    .sort((first: StoredEvent, second: StoredEvent): number => {
+      return compareSecurityEventArrivalKeys(placeOf(first), placeOf(second));
+    })
+    .map((event: StoredEvent): string => {
+      return event.eventUid;
+    });
 }
 
 function events(data: {
@@ -359,6 +447,11 @@ describe("SecurityEventForwarder.forwardDestination", () => {
     expect(result.failure).toContain("HTTP 503");
     expect(result.partialWindowStart).toBe(startAt.toISOString());
     expect(result.partialWindowProcessed).toBe(4);
+    // The last event it delivered: where the next run goes on from (#12243).
+    expect(result.partialWindowLastId).toBe("evt-3");
+    expect(result.partialWindowLastArrivedAt).toBe(
+      placeOf(stored[3]!).createdAt.toISOString(),
+    );
     expect(first.updates[0]!["cursor"]).toBe(startAt.toISOString());
     expect(first.updates[0]!["lastError"]).toContain("HTTP 503");
     expect(first.updates[0]!["lastSentAt"]).toEqual(NOW);
@@ -377,7 +470,8 @@ describe("SecurityEventForwarder.forwardDestination", () => {
       { sender },
     );
 
-    expect(reads[0]!.offset).toBe(4);
+    // From the event after it, not an offset into the window.
+    expect(reads[0]!.after).toEqual(placeOf(stored[3]!));
     expect(sender.sent).toEqual([
       "evt-0",
       "evt-1",
@@ -391,9 +485,13 @@ describe("SecurityEventForwarder.forwardDestination", () => {
   test("a stopped place from another window is not reused", async () => {
     installService();
     const startAt: Date = OneUptimeDate.addRemoveMinutes(NOW, -4);
-    const { reads } = installTable(
-      events({ count: 2, startAt, everySeconds: 30 }),
-    );
+    const stored: Array<StoredEvent> = events({
+      count: 2,
+      startAt,
+      everySeconds: 30,
+    });
+    const { reads, pageEndReads } = installTable(stored);
+    const sender: FakeSender = new FakeSender();
 
     await SecurityEventForwarder.forwardDestination(
       destination({
@@ -404,12 +502,281 @@ describe("SecurityEventForwarder.forwardDestination", () => {
             -30,
           ).toISOString(),
           partialWindowProcessed: 1,
+          partialWindowLastArrivedAt: placeOf(
+            stored[0]!,
+          ).createdAt.toISOString(),
+          partialWindowLastId: "evt-0",
         },
       }),
-      { sender: new FakeSender() },
+      { sender },
     );
 
-    expect(reads[0]!.offset).toBe(0);
+    expect(reads[0]!.after ?? null).toBeNull();
+    expect(pageEndReads).toEqual([]);
+    expect(sender.sent).toEqual(["evt-0", "evt-1"]);
+  });
+
+  test("a send that stops inside a second's ties goes on from the event after the last it delivered: nothing twice, nothing skipped (#12243)", async () => {
+    const startAt: Date = OneUptimeDate.addRemoveMinutes(NOW, -4);
+    // 30 events in one second - read evt-0, evt-1, evt-10, evt-11, ... - then 10 more a second apart.
+    const stored: Array<StoredEvent> = [
+      ...events({
+        count: 30,
+        startAt: OneUptimeDate.addRemoveSeconds(startAt, 10),
+        everySeconds: 0.001,
+      }),
+      ...events({
+        count: 10,
+        startAt: OneUptimeDate.addRemoveSeconds(startAt, 20),
+        everySeconds: 1,
+        prefix: "later",
+      }),
+    ];
+    const order: Array<string> = inArrivalOrder(stored);
+    const sender: FakeSender = new FakeSender();
+    sender.stopAfter = 13;
+
+    const first: { updates: Array<JSONObject> } = installService();
+    installTable(stored);
+
+    const stoppedRun: SecurityEventForwardResult =
+      await SecurityEventForwarder.forwardDestination(
+        destination({ cursor: startAt.toISOString() }),
+        { sender },
+      );
+
+    // Stopped among the ties: the place kept is the 13th event in arrival order.
+    expect(sender.sent).toEqual(order.slice(0, 13));
+    expect(stoppedRun.partialWindowLastId).toBe(order[12]);
+    expect(order[12]).not.toBe("evt-12");
+
+    jest.restoreAllMocks();
+    sender.stopAfter = null;
+    const second: { updates: Array<JSONObject> } = installService();
+    const { reads } = installTable(stored);
+
+    await SecurityEventForwarder.forwardDestination(
+      destination({
+        cursor: first.updates[0]!["cursor"] as string,
+        lastSendResult: first.updates[0]!["lastSendResult"] as JSONObject,
+      }),
+      { sender },
+    );
+
+    expect(reads[0]!.after).toEqual({
+      createdAt: placeOf(stored[0]!).createdAt,
+      id: order[12],
+    });
+    expect(sender.sent).toEqual(order);
+    expect(second.updates[0]!["cursor"]).toBe(UNTIL.toISOString());
+    expect(
+      (second.updates[0]!["lastSendResult"] as JSONObject)[
+        "partialWindowLastId"
+      ],
+    ).toBe("");
+  });
+
+  test("a long window is read a page at a time between page ends read once: every page stops at its own end (#12243)", async () => {
+    installService();
+    const startAt: Date = OneUptimeDate.addRemoveMinutes(NOW, -4);
+    // Three and a half pages, a hundred to a second: every page ends among ties.
+    const stored: Array<StoredEvent> = events({
+      count: FORWARD_PAGE_SIZE * 3 + FORWARD_PAGE_SIZE / 2,
+      startAt: OneUptimeDate.addRemoveSeconds(startAt, 1),
+      everySeconds: 0.01,
+    });
+    const { reads, pageEndReads } = installTable(stored);
+    const order: Array<string> = inArrivalOrder(stored);
+    const placeAt: (position: number) => SecurityEventArrivalKey = (
+      position: number,
+    ): SecurityEventArrivalKey => {
+      return placeOf(
+        stored.find((event: StoredEvent): boolean => {
+          return event.eventUid === order[position - 1];
+        })!,
+      );
+    };
+    const sender: FakeSender = new FakeSender();
+
+    const result: SecurityEventForwardResult =
+      await SecurityEventForwarder.forwardDestination(
+        destination({
+          cursor: startAt.toISOString(),
+          sendScope: SecurityEventDestinationScope.AllEvents,
+        }),
+        { sender },
+      );
+
+    expect(sender.sent).toEqual(order);
+    expect(result.windows).toBe(1);
+
+    // The first page came back full: the ends of the rest, read once, from it on.
+    expect(pageEndReads).toHaveLength(1);
+    expect(pageEndReads[0]!.after).toEqual(placeAt(FORWARD_PAGE_SIZE));
+    expect(pageEndReads[0]!.pageSize).toBe(FORWARD_PAGE_SIZE);
+    expect(pageEndReads[0]!.limit).toBe(
+      FORWARD_MAX_EVENTS_PER_RUN - FORWARD_PAGE_SIZE,
+    );
+
+    expect(
+      reads.map(
+        (
+          read: FindArrivedEventsData,
+        ): {
+          after: SecurityEventArrivalKey | null;
+          until: SecurityEventArrivalKey | null;
+          limit: number;
+        } => {
+          return {
+            after: read.after ?? null,
+            until: read.until ?? null,
+            limit: read.limit,
+          };
+        },
+      ),
+    ).toEqual([
+      { after: null, until: null, limit: FORWARD_PAGE_SIZE },
+      {
+        after: placeAt(FORWARD_PAGE_SIZE),
+        until: placeAt(FORWARD_PAGE_SIZE * 2),
+        limit: FORWARD_PAGE_SIZE,
+      },
+      {
+        after: placeAt(FORWARD_PAGE_SIZE * 2),
+        until: placeAt(FORWARD_PAGE_SIZE * 3),
+        limit: FORWARD_PAGE_SIZE,
+      },
+      // The last, past every end: to the window's end.
+      {
+        after: placeAt(FORWARD_PAGE_SIZE * 3),
+        until: null,
+        limit: FORWARD_PAGE_SIZE,
+      },
+    ]);
+  });
+
+  test("events that land ahead of the send after the page ends were read are still sent, once each", async () => {
+    installService();
+    const startAt: Date = OneUptimeDate.addRemoveMinutes(NOW, -4);
+    const stored: Array<StoredEvent> = events({
+      count: FORWARD_PAGE_SIZE * 3,
+      startAt: OneUptimeDate.addRemoveSeconds(startAt, 1),
+      everySeconds: 0.01,
+    });
+    const { reads, pageEndReads } = installTable(stored);
+    const sender: FakeSender = new FakeSender();
+    const send: FakeSender["send"] = sender.send.bind(sender);
+    let sends: number = 0;
+
+    // While the second page is sent, 150 more land in the third page's seconds.
+    jest
+      .spyOn(sender, "send")
+      .mockImplementation(
+        async (data: {
+          events: Array<SecurityEventRecord>;
+        }): Promise<SecurityEventSendResult> => {
+          sends++;
+
+          if (sends === 2) {
+            stored.push(
+              ...events({
+                count: 150,
+                startAt: OneUptimeDate.addRemoveSeconds(startAt, 22),
+                everySeconds: 0.001,
+                prefix: "landed",
+              }),
+            );
+          }
+
+          return send(data);
+        },
+      );
+
+    await SecurityEventForwarder.forwardDestination(
+      destination({
+        cursor: startAt.toISOString(),
+        sendScope: SecurityEventDestinationScope.AllEvents,
+      }),
+      { sender },
+    );
+
+    expect(pageEndReads).toHaveLength(1);
+    expect(sender.sent).toHaveLength(FORWARD_PAGE_SIZE * 3 + 150);
+    expect(new Set(sender.sent).size).toBe(FORWARD_PAGE_SIZE * 3 + 150);
+    expect(sender.sent).toEqual(inArrivalOrder(stored));
+    // The third page came back full before its end: the next went on to that end.
+    expect(reads[3]!.until).toEqual(reads[2]!.until);
+  });
+
+  test("a place kept as a count, by a send from before places were kept, goes on from the event it counted to", async () => {
+    installService();
+    const startAt: Date = OneUptimeDate.addRemoveMinutes(NOW, -4);
+    const stored: Array<StoredEvent> = events({
+      count: 6,
+      startAt,
+      everySeconds: 30,
+    });
+    const { reads, pageEndReads } = installTable(stored);
+    const sender: FakeSender = new FakeSender();
+
+    await SecurityEventForwarder.forwardDestination(
+      destination({
+        cursor: startAt.toISOString(),
+        lastSendResult: {
+          partialWindowStart: startAt.toISOString(),
+          partialWindowProcessed: 4,
+        },
+      }),
+      { sender },
+    );
+
+    // The 4th event in arrival order, found once, from the window's start.
+    expect(pageEndReads[0]!.after ?? null).toBeNull();
+    expect(pageEndReads[0]!.pageSize).toBe(4);
+    expect(pageEndReads[0]!.limit).toBe(4);
+    expect(reads[0]!.after).toEqual(placeOf(stored[3]!));
+    expect(sender.sent).toEqual(["evt-4", "evt-5"]);
+  });
+
+  test("a place kept as a count past all the window holds: the window was sent, and the send moves on", async () => {
+    const { updates } = installService();
+    const startAt: Date = OneUptimeDate.addRemoveMinutes(NOW, -4);
+    const { reads } = installTable(
+      events({ count: 3, startAt, everySeconds: 30 }),
+    );
+    const sender: FakeSender = new FakeSender();
+
+    const result: SecurityEventForwardResult =
+      await SecurityEventForwarder.forwardDestination(
+        destination({
+          cursor: startAt.toISOString(),
+          lastSendResult: {
+            partialWindowStart: startAt.toISOString(),
+            partialWindowProcessed: 5,
+          },
+        }),
+        { sender },
+      );
+
+    expect(sender.sent).toEqual([]);
+    expect(reads).toEqual([]);
+    expect(result.windows).toBe(1);
+    expect(updates[0]!["cursor"]).toBe(UNTIL.toISOString());
+  });
+
+  test("an event read with no place stops the send with an error, rather than send its page again", async () => {
+    installService();
+    const startAt: Date = OneUptimeDate.addRemoveMinutes(NOW, -4);
+    jest
+      .spyOn(SecurityEventService, "findArrivedEvents")
+      .mockResolvedValue([{ eventUid: "no-place", attributes: {} }]);
+
+    await expect(
+      SecurityEventForwarder.forwardDestination(
+        destination({ cursor: startAt.toISOString() }),
+        { sender: new FakeSender() },
+      ),
+    ).rejects.toThrow("no arrival time or id");
   });
 
   test("detections only, or every event, as the destination asked", async () => {
@@ -619,11 +986,46 @@ describe("SecurityEventForwarder.forwardDestination", () => {
     expect(result.partialWindowProcessed).toBe(FORWARD_PAGE_SIZE);
   });
 
-  test("pages are read FORWARD_PAGE_SIZE at a time", async () => {
+  test("pages are read FORWARD_PAGE_SIZE at a time, each from where the last ended", async () => {
     installService();
     const startAt: Date = OneUptimeDate.addRemoveMinutes(NOW, -4);
-    const { reads } = installTable(
-      events({ count: FORWARD_PAGE_SIZE + 10, startAt, everySeconds: 0.1 }),
+    const stored: Array<StoredEvent> = events({
+      count: FORWARD_PAGE_SIZE + 10,
+      // From the second after the cursor's: the cursor's own second was sent.
+      startAt: OneUptimeDate.addRemoveSeconds(startAt, 1),
+      everySeconds: 0.1,
+    });
+    const { reads, pageEndReads } = installTable(stored);
+    const order: Array<string> = inArrivalOrder(stored);
+    const sender: FakeSender = new FakeSender();
+
+    await SecurityEventForwarder.forwardDestination(
+      destination({ cursor: startAt.toISOString() }),
+      { sender },
+    );
+
+    expect(
+      reads.map((read: FindArrivedEventsData): number => {
+        return read.limit;
+      }),
+    ).toEqual([FORWARD_PAGE_SIZE, FORWARD_PAGE_SIZE]);
+    expect(reads[0]!.after ?? null).toBeNull();
+    expect(reads[1]!.after!.id).toBe(order[FORWARD_PAGE_SIZE - 1]);
+    // Ten past the first page: no page of the rest ends before the window does.
+    expect(pageEndReads).toHaveLength(1);
+    expect(reads[1]!.until).toBeNull();
+    expect(sender.sent).toEqual(order);
+  });
+
+  test("a window that fits in a page is one read: no page ends are read for it", async () => {
+    installService();
+    const startAt: Date = OneUptimeDate.addRemoveMinutes(NOW, -4);
+    const { reads, pageEndReads } = installTable(
+      events({
+        count: FORWARD_PAGE_SIZE - 1,
+        startAt: OneUptimeDate.addRemoveSeconds(startAt, 1),
+        everySeconds: 0.1,
+      }),
     );
 
     await SecurityEventForwarder.forwardDestination(
@@ -631,11 +1033,8 @@ describe("SecurityEventForwarder.forwardDestination", () => {
       { sender: new FakeSender() },
     );
 
-    expect(
-      reads.map((read: FindArrivedEventsData): number => {
-        return read.offset;
-      }),
-    ).toEqual([0, FORWARD_PAGE_SIZE]);
+    expect(reads).toHaveLength(1);
+    expect(pageEndReads).toEqual([]);
   });
 
   test("an unknown provider is an error, not a silent skip", async () => {
