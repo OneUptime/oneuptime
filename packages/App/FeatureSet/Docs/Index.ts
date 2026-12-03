@@ -69,6 +69,7 @@ import {
   getDocsTailwindSite,
 } from "../../Utils/DocsTailwind";
 import { mountTailwindStylesheet } from "../../Utils/TailwindStylesheet";
+import { docsStaticUrl, setDocsStaticHeaders } from "./Utils/DocsStaticAssets";
 
 interface DocsContent {
   markdown: string;
@@ -203,6 +204,8 @@ async function renderNotFound(
     // A search that finds nothing is reported where analytics is set up (#7207).
     searchReport: DocsSearchReport.isReported(),
     helpLinks: helpLinks,
+    // Its own files, by their content (Utils/DocsStaticAssets.ts, #12398).
+    docsStaticUrl: docsStaticUrl,
   });
 }
 
@@ -1098,6 +1101,8 @@ const DocsFeatureSet: FeatureSet = {
             currentPath: req.originalUrl,
             canonicalUrl: seo.canonicalUrl,
             alternateLinks: seo.alternateLinks,
+            // Its own files, by their content (Utils/DocsStaticAssets.ts, #12398).
+            docsStaticUrl: docsStaticUrl,
           });
         } catch (err) {
           logger.error(err);
@@ -1149,20 +1154,15 @@ const DocsFeatureSet: FeatureSet = {
     );
 
     /*
-     * The installers under /docs/static/scripts (the host collector's
-     * install.sh and install.ps1, the infrastructure agent's install.sh) are
-     * served as text: Windows PowerShell's Invoke-RestMethod hands a .ps1
-     * back as a string only when it is sent as text, which the one-line
-     * Windows install command relies on.
+     * The docs' own files. A file a page links by its content is kept a
+     * year, a picture a day, and the rest - the installers under
+     * /docs/static/scripts among them, which are served as text - as they
+     * always were (Utils/DocsStaticAssets.ts, #12398).
      */
     app.use(
       "/docs/static",
       ExpressStatic(StaticPath, {
-        setHeaders: (res: ExpressResponse, filePath: string): void => {
-          if (filePath.endsWith(".ps1") || filePath.endsWith(".sh")) {
-            res.setHeader("Content-Type", "text/plain; charset=utf-8");
-          }
-        },
+        setHeaders: setDocsStaticHeaders,
       }),
     );
   },

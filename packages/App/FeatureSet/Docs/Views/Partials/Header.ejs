@@ -1,3 +1,11 @@
+<%
+    /*
+     * The address of one of the docs' own files, named by its content where
+     * the server says how (Utils/DocsStaticAssets.ts, #12398): a browser
+     * keeps it a year. A page rendered without it links the plain address.
+     */
+    var docsStatic = typeof docsStaticUrl === 'function' ? docsStaticUrl : function (assetPath) { return '/docs/static' + assetPath; };
+%>
 <header id="docs-header" class="docs-header sticky top-0 z-50 flex h-14 flex-none items-center justify-between gap-3 px-4 sm:px-6 lg:px-8">
     <!-- Logo and segmented Docs / API Reference switcher -->
     <div class="flex items-center gap-3 min-w-0">
@@ -9,8 +17,8 @@
              * filter that lightens the first also ruins the second.
              */
             %>
-            <img class="docs-logo docs-logo--light h-6 w-auto" src="/docs/static/images/logo-light.svg" alt="OneUptime">
-            <img class="docs-logo docs-logo--dark h-6 w-auto" src="/docs/static/images/logo-dark.svg" alt="OneUptime">
+            <img class="docs-logo docs-logo--light h-6 w-auto" src="<%= docsStatic('/images/logo-light.svg') %>" alt="OneUptime">
+            <img class="docs-logo docs-logo--dark h-6 w-auto" src="<%= docsStatic('/images/logo-dark.svg') %>" alt="OneUptime">
         </a>
         <span aria-hidden="true" class="docs-header__divider max-sm:hidden sm:block h-4 w-px"></span>
         <div class="docs-switcher max-md:hidden md:inline-flex items-center gap-0.5 rounded-lg p-0.5">
