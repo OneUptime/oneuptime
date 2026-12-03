@@ -954,6 +954,7 @@ jobs:
           RUN_POSTGRES_PROJECT_MEMBER_SEARCH_TESTS: "true"
           RUN_POSTGRES_SECURITY_BLOCKLIST_RECONCILE_TESTS: "true"
           RUN_POSTGRES_SECURITY_CONNECTIONS_TESTS: "true"
+          RUN_POSTGRES_SECURITY_EVENT_CONNECTION_RUNS_TESTS: "true"
           RUN_POSTGRES_SERVER_EMAIL_LOG_TESTS: "true"
           RUN_POSTGRES_SHIPPED_KEY_UPGRADE_TESTS: "true"
           RUN_POSTGRES_SHOWN_IMAGES_MISSED_TESTS: "true"
@@ -967,6 +968,9 @@ jobs:
           SECURITY_CONNECTIONS_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           SECURITY_CONNECTIONS_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           SECURITY_CONNECTIONS_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          SECURITY_EVENT_CONNECTION_RUNS_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          SECURITY_EVENT_CONNECTION_RUNS_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          SECURITY_EVENT_CONNECTION_RUNS_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           SERVER_EMAIL_LOG_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           SERVER_EMAIL_LOG_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           SERVER_EMAIL_LOG_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
@@ -1003,6 +1007,7 @@ jobs:
           Tests/Server/Services/UserOnCallLogClaimsPostgres.test.ts
           Tests/Server/Services/SecurityConnectionsPostgres.test.ts
           Tests/Server/Services/SecurityBlocklistReconcilePostgres.test.ts
+          Tests/Server/Services/SecurityEventConnectionRunsPostgres.test.ts
           Tests/Server/Services/ProbeCollectionClaimSetAsidePostgres.test.ts
           Tests/Server/Infrastructure/Postgres/MonitorNetworkDevicePostgres.test.ts
           Tests/Server/Services/OnDemandProbeJobClaimsPostgres.test.ts
