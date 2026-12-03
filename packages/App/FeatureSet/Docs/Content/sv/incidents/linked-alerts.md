@@ -335,7 +335,7 @@ Med båda reglagen avstängda ändrar länkning ingenting i ett larms tillstånd
 - **Bara det aktuella tillståndet räknas.** Att lägga till en tidigare post i incidentens **Tillståndstidslinje** — en med en **Slutar den** — flyttar inget larm.
 - **Länkning ensam ändrar aldrig ett larms tillstånd.** Med båda reglagen avstängda flyttar incidenten aldrig sina larm.
 
-Larmen byter tillstånd i bakgrunden, precis efter incidenten. Varje ändring går genom larmets egen tillståndstidslinje med en orsak som "Acknowledged because linked Incident INC-42 was acknowledged.", så att larmets **Tillståndstidslinje** och flöde visar varför det flyttades. Larmets ägare får ingen avisering om tillståndsändringen för det, men tillståndsändringen publiceras i Slack och Microsoft Teams som vilken annan tillståndsändring för ett larm som helst. Om ett larm inte kan flyttas stoppar det inte de andra.
+Larmen byter tillstånd i bakgrunden, precis efter incidenten. Varje ändring går genom larmets egen tillståndstidslinje med en orsak som "Acknowledged because linked Incident INC-42 was acknowledged.", så att larmets **Tillståndstidslinje** och flöde visar varför det flyttades. Larmets ägare får ingen avisering om tillståndsändringen för det, och tillståndsändringen publiceras inte heller i Slack eller Microsoft Teams: det gör incidentens egen tillståndsändring. Om ett larm inte kan flyttas stoppar det inte de andra.
 
 ### Vem flyttar ett länkat larm
 

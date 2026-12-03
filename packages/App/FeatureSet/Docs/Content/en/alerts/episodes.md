@@ -122,7 +122,7 @@ A variable the first alert has no value for, or one that is not on this list, is
 An episode moves through your alert states, the same list alerts use, and has its own owners, notes, root cause and remediation notes.
 
 - **Its severity rises with its alerts.** It starts with its first alert's severity, and takes the severity of any more severe alert that joins it, "more severe" meaning higher in **Alerts → Settings → Alert Severity**.
-- **Its state moves its alerts.** Acknowledge or resolve an episode, or move it to a state of your own, and every alert in it moves too, except an alert already in that state or past it.
+- **Its state moves its alerts.** Acknowledge or resolve an episode, or move it to a state of your own, and every alert in it moves too, except an alert already in that state or past it. Each alert's move is recorded in its own timeline and feed, and is not posted to Slack or Microsoft Teams: the episode's own state change is.
 - **It resolves itself** once every alert in it is resolved. **Wait before resolving an episode** holds it open for that many minutes first, in case an alert comes back.
 - **It can reopen.** With **Reopen recently resolved episodes** on, a matching alert that arrives within the minutes after the episode resolved reopens it, instead of opening another. It is the one move back up the list of states, and it does not reopen the episode's alerts.
 

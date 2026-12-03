@@ -122,7 +122,7 @@ Una variable para la que la primera alerta no tiene valor, o una que no está en
 Un episodio recorre tus estados de alerta, la misma lista que usan las alertas, y tiene sus propios propietarios, notas, causa raíz y notas de remediación.
 
 - **Su gravedad sube con sus alertas.** Empieza con la gravedad de su primera alerta y toma la de cualquier alerta más grave que se le una, entendiendo por "más grave" la que está más arriba en **Alertas → Ajustes → Gravedad de la alerta**.
-- **Su estado mueve sus alertas.** Reconoce o resuelve un episodio, o llévalo a un estado propio, y cada alerta que contiene se mueve también, salvo una alerta que ya esté en ese estado o después.
+- **Su estado mueve sus alertas.** Reconoce o resuelve un episodio, o llévalo a un estado propio, y cada alerta que contiene se mueve también, salvo una alerta que ya esté en ese estado o después. El movimiento de cada alerta queda en su propia cronología y su feed, y no se publica en Slack ni en Microsoft Teams: se publica el cambio de estado del propio episodio.
 - **Se resuelve solo** cuando todas sus alertas están resueltas. **Esperar antes de resolver un episodio** lo mantiene abierto antes durante esos minutos, por si vuelve una alerta.
 - **Puede reabrirse.** Con **Reabrir episodios resueltos recientemente** activado, una alerta que coincide y llega dentro de los minutos posteriores a la resolución del episodio lo reabre, en lugar de abrir otro. Es el único paso de vuelta hacia arriba en la lista de estados, y no reabre las alertas del episodio.
 

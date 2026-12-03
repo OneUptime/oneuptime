@@ -122,7 +122,7 @@ Uma variável para a qual o primeiro alerta não tem valor, ou uma que não est�
 Um episódio percorre seus estados de alerta, a mesma lista que os alertas usam, e tem seus próprios proprietários, notas, causa raiz e notas de remediação.
 
 - **Sua gravidade sobe com seus alertas.** Ele começa com a gravidade do seu primeiro alerta e assume a de qualquer alerta mais grave que entre nele, sendo "mais grave" o que está mais acima em **Alertas → Configurações → Severidade do alerta**.
-- **Seu estado move seus alertas.** Confirme ou resolva um episódio, ou leve-o a um estado seu, e cada alerta dentro dele se move também, exceto um alerta que já esteja nesse estado ou depois dele.
+- **Seu estado move seus alertas.** Confirme ou resolva um episódio, ou leve-o a um estado seu, e cada alerta dentro dele se move também, exceto um alerta que já esteja nesse estado ou depois dele. A mudança de cada alerta fica na linha do tempo e no feed do próprio alerta, e não é publicada no Slack nem no Microsoft Teams: a mudança de estado do próprio episódio é que é.
 - **Ele se resolve sozinho** quando todos os seus alertas estão resolvidos. **Aguardar antes de resolver um episódio** o mantém aberto antes por esse número de minutos, caso um alerta volte.
 - **Ele pode reabrir.** Com **Reabrir episódios resolvidos recentemente** ativado, um alerta correspondente que chega dentro dos minutos após a resolução do episódio o reabre, em vez de abrir outro. É o único passo de volta para cima na lista de estados, e ele não reabre os alertas do episódio.
 

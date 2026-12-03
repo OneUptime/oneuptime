@@ -122,7 +122,7 @@ En variabel som det första larmet inte har något värde för, eller en som int
 En episod går igenom dina larmtillstånd, samma lista som larm använder, och har egna ägare, anteckningar, rotorsak och åtgärdsanteckningar.
 
 - **Dess allvarlighetsgrad stiger med dess larm.** Den börjar med det första larmets allvarlighetsgrad och tar allvarlighetsgraden från varje allvarligare larm som ansluter till den, där "allvarligare" betyder högre upp i **Larm → Inställningar → Larmallvar**.
-- **Dess tillstånd flyttar dess larm.** Bekräfta eller lös en episod, eller flytta den till ett eget tillstånd, så flyttas varje larm i den också, utom ett larm som redan är i det tillståndet eller efter det.
+- **Dess tillstånd flyttar dess larm.** Bekräfta eller lös en episod, eller flytta den till ett eget tillstånd, så flyttas varje larm i den också, utom ett larm som redan är i det tillståndet eller efter det. Varje larms flytt står i larmets egen tidslinje och flöde och publiceras inte i Slack eller Microsoft Teams: det gör episodens egen tillståndsändring.
 - **Den löser sig själv** när varje larm i den är löst. **Vänta innan en episod löses** håller den öppen i så många minuter först, ifall ett larm kommer tillbaka.
 - **Den kan öppnas igen.** Med **Återöppna nyligen lösta episoder** påslaget öppnar ett matchande larm som kommer inom minuterna efter att episoden löstes den igen, i stället för att öppna en ny. Det är det enda steget tillbaka uppåt i listan över tillstånd, och det öppnar inte episodens larm igen.
 

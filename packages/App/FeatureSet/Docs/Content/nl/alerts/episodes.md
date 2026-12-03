@@ -122,7 +122,7 @@ Een variabele waarvoor de eerste waarschuwing geen waarde heeft, of een die niet
 Een episode doorloopt je waarschuwingsstatussen, dezelfde lijst die waarschuwingen gebruiken, en heeft haar eigen eigenaren, notities, hoofdoorzaak en herstelnotities.
 
 - **Haar ernst stijgt met haar waarschuwingen.** Ze begint met de ernst van haar eerste waarschuwing, en neemt de ernst over van elke ernstigere waarschuwing die zich erbij voegt, waarbij "ernstiger" betekent: hoger in **Waarschuwingen → Instellingen → Ernst van waarschuwing**.
-- **Haar status beweegt haar waarschuwingen.** Bevestig of los een episode op, of zet haar in een eigen status, en elke waarschuwing erin beweegt mee, behalve een waarschuwing die al in die status of erna staat.
+- **Haar status beweegt haar waarschuwingen.** Bevestig of los een episode op, of zet haar in een eigen status, en elke waarschuwing erin beweegt mee, behalve een waarschuwing die al in die status of erna staat. De verplaatsing van elke waarschuwing staat in haar eigen tijdlijn en feed, en wordt niet in Slack of Microsoft Teams geplaatst: de statuswijziging van de episode zelf wel.
 - **Ze lost zichzelf op** zodra elke waarschuwing erin is opgelost. **Wachten voordat een episode wordt opgelost** houdt haar eerst zoveel minuten open, voor het geval een waarschuwing terugkomt.
 - **Ze kan heropenen.** Met **Recent opgeloste episodes heropenen** aan heropent een overeenkomende waarschuwing die binnen de minuten na het oplossen van de episode binnenkomt die episode, in plaats van een nieuwe te openen. Dit is de enige stap terug omhoog in de lijst van statussen, en de waarschuwingen van de episode worden niet heropend.
 

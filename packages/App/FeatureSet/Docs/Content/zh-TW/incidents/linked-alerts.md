@@ -335,7 +335,7 @@ curl -X DELETE https://oneuptime.com/api/incident-alert/<link-id> \
 - **只有目前狀態才算數。** 在事件的 **狀態時間軸** 中新增一則過去的項目——帶有 **結束** 的那種——不會推動任何警示。
 - **單憑連結絕不會改變警示的狀態。** 兩個開關都關閉時，事件永遠不會推動它的警示。
 
-警示會在事件之後立即在背景變更狀態。每次變更都會經過警示自己的狀態時間軸，並帶有例如「Acknowledged because linked Incident INC-42 was acknowledged.」的原因，所以警示的 **狀態時間軸** 和動態會顯示它為什麼被推動。警示的擁有者不會因此收到狀態變更通知，但這次狀態變更會像任何其他警示狀態變更一樣發布到 Slack 和 Microsoft Teams。一個警示推動失敗不會阻止其他警示。
+警示會在事件之後立即在背景變更狀態。每次變更都會經過警示自己的狀態時間軸，並帶有例如「Acknowledged because linked Incident INC-42 was acknowledged.」的原因，所以警示的 **狀態時間軸** 和動態會顯示它為什麼被推動。警示的擁有者不會因此收到狀態變更通知，這次狀態變更也不會發布到 Slack 或 Microsoft Teams：發布的是事件自己的狀態變更。一個警示推動失敗不會阻止其他警示。
 
 ### 誰會推動已連結的警示
 

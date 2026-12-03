@@ -122,7 +122,7 @@ En variabel som det første varselet ikke har noen verdi for, eller en som ikke 
 En episode går gjennom varseltilstandene dine, den samme listen som varsler bruker, og har egne eiere, notater, rotårsak og utbedringsnotater.
 
 - **Alvorlighetsgraden stiger med varslene.** Den starter med alvorlighetsgraden til det første varselet og tar over alvorlighetsgraden fra ethvert mer alvorlig varsel som blir med, der "mer alvorlig" betyr høyere oppe under **Varsler → Innstillinger → Varselsalvor**.
-- **Tilstanden flytter varslene.** Bekreft eller løs en episode, eller flytt den til en egen tilstand, og hvert varsel i den flyttes med, unntatt et varsel som allerede er i den tilstanden eller etter den.
+- **Tilstanden flytter varslene.** Bekreft eller løs en episode, eller flytt den til en egen tilstand, og hvert varsel i den flyttes med, unntatt et varsel som allerede er i den tilstanden eller etter den. Hvert varsels flytting står i varselets egen tidslinje og feed, og publiseres ikke i Slack eller Microsoft Teams: det gjør episodens egen tilstandsendring.
 - **Den løser seg selv** når hvert varsel i den er løst. **Vent før en episode løses** holder den åpen i så mange minutter først, i tilfelle et varsel kommer tilbake.
 - **Den kan gjenåpnes.** Med **Gjenåpne nylig løste episoder** slått på gjenåpner et samsvarende varsel som kommer innenfor minuttene etter at episoden ble løst, den i stedet for å åpne en ny. Det er den eneste endringen tilbake opp i listen over tilstander, og den gjenåpner ikke episodens varsler.
 

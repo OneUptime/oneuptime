@@ -335,7 +335,7 @@ Com os dois interruptores desativados, vincular não muda nada no estado de um a
 - **Só o estado atual conta.** Adicionar uma entrada passada à **Linha do tempo de estado** do incidente — uma com **Termina em** — não move nenhum alerta.
 - **Vincular sozinho nunca muda o estado de um alerta.** Com os dois interruptores desativados, o incidente nunca move os alertas dele.
 
-Os alertas mudam de estado em segundo plano, logo depois do incidente. Cada mudança passa pela linha do tempo de estados do próprio alerta com uma causa como «Acknowledged because linked Incident INC-42 was acknowledged.», então a **Linha do tempo de estado** e o feed do alerta mostram por que ele se moveu. Os proprietários do alerta não recebem uma notificação de mudança de estado por isso, mas a mudança de estado é publicada no Slack e no Microsoft Teams como qualquer outra mudança de estado de alerta. Um alerta que não consegue se mover não interrompe os outros.
+Os alertas mudam de estado em segundo plano, logo depois do incidente. Cada mudança passa pela linha do tempo de estados do próprio alerta com uma causa como «Acknowledged because linked Incident INC-42 was acknowledged.», então a **Linha do tempo de estado** e o feed do alerta mostram por que ele se moveu. Os proprietários do alerta não recebem uma notificação de mudança de estado por isso, e a mudança de estado também não é publicada no Slack nem no Microsoft Teams: a mudança de estado do próprio incidente é que é. Um alerta que não consegue se mover não interrompe os outros.
 
 ### Quem move um alerta vinculado
 

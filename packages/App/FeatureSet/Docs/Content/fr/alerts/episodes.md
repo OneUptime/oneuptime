@@ -122,7 +122,7 @@ Une variable pour laquelle la première alerte n'a pas de valeur, ou qui ne figu
 Un épisode parcourt vos états d'alerte, la même liste que celle des alertes, et a ses propres propriétaires, notes, cause racine et notes de remédiation.
 
 - **Sa gravité monte avec ses alertes.** Il commence avec la gravité de sa première alerte, et prend celle de toute alerte plus grave qui le rejoint, « plus grave » signifiant plus haut dans **Alertes → Paramètres → Gravité de l'alerte**.
-- **Son état fait bouger ses alertes.** Prenez en compte ou résolvez un épisode, ou faites-le passer dans un état à vous, et chaque alerte qu'il contient suit, sauf une alerte déjà dans cet état ou au-delà.
+- **Son état fait bouger ses alertes.** Prenez en compte ou résolvez un épisode, ou faites-le passer dans un état à vous, et chaque alerte qu'il contient suit, sauf une alerte déjà dans cet état ou au-delà. Le déplacement de chaque alerte figure dans sa propre chronologie et son fil d'activité, et n'est pas publié dans Slack ni dans Microsoft Teams : c'est le changement d'état de l'épisode lui-même qui l'est.
 - **Il se résout de lui-même** dès que toutes ses alertes sont résolues. **Attendre avant de résoudre un épisode** le garde d'abord ouvert ce nombre de minutes, au cas où une alerte reviendrait.
 - **Il peut se rouvrir.** Avec **Rouvrir les épisodes résolus récemment** activé, une alerte correspondante qui arrive dans les minutes suivant la résolution de l'épisode le rouvre, au lieu d'en ouvrir un autre. C'est le seul retour vers le haut de la liste des états, et il ne rouvre pas les alertes de l'épisode.
 

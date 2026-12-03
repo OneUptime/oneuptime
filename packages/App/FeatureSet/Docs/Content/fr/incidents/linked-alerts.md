@@ -335,7 +335,7 @@ Avec les deux interrupteurs désactivés, la liaison ne change rien à l'état d
 - **Seul l'état courant compte.** Ajouter une entrée passée à la **Chronologie d'état** de l'incident — une entrée avec un **Se termine le** — ne déplace aucune alerte.
 - **La liaison seule ne change jamais l'état d'une alerte.** Avec les deux interrupteurs désactivés, l'incident ne déplace jamais ses alertes.
 
-Les alertes changent d'état en arrière-plan, juste après l'incident. Chaque changement passe par la propre chronologie d'état de l'alerte avec une cause comme « Acknowledged because linked Incident INC-42 was acknowledged. », si bien que la **Chronologie d'état** et le fil d'activité de l'alerte montrent pourquoi elle a bougé. Les propriétaires de l'alerte ne reçoivent pas de notification de changement d'état pour cela, mais le changement d'état est publié dans Slack et Microsoft Teams comme tout autre changement d'état d'alerte. L'échec du déplacement d'une alerte n'arrête pas les autres.
+Les alertes changent d'état en arrière-plan, juste après l'incident. Chaque changement passe par la propre chronologie d'état de l'alerte avec une cause comme « Acknowledged because linked Incident INC-42 was acknowledged. », si bien que la **Chronologie d'état** et le fil d'activité de l'alerte montrent pourquoi elle a bougé. Les propriétaires de l'alerte ne reçoivent pas de notification de changement d'état pour cela, et le changement d'état n'est pas non plus publié dans Slack ni dans Microsoft Teams : c'est le changement d'état de l'incident lui-même qui l'est. L'échec du déplacement d'une alerte n'arrête pas les autres.
 
 ### Qui déplace une alerte liée
 

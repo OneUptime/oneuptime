@@ -335,7 +335,7 @@ With both switches off, linking changes nothing about an alert's state. A linked
 - **Only the current state counts.** Adding a past entry to the incident's **State Timeline** — one with an **Ends At** — does not move any alert.
 - **Linking alone never changes an alert's state.** With both switches off, the incident never moves its alerts.
 
-The alerts change state in the background, just after the incident does. Each change goes through the alert's own state timeline with a cause such as "Acknowledged because linked Incident INC-42 was acknowledged.", so the alert's **State Timeline** and feed show why it moved. The alert's owners are not sent a state-change notification for it, but the state change is posted to Slack and Microsoft Teams like any other alert state change. One alert failing to move does not stop the others.
+The alerts change state in the background, just after the incident does. Each change goes through the alert's own state timeline with a cause such as "Acknowledged because linked Incident INC-42 was acknowledged.", so the alert's **State Timeline** and feed show why it moved. The alert's owners are not sent a state-change notification for it, and the state change is not posted to Slack or Microsoft Teams: the incident's own state change is. One alert failing to move does not stop the others.
 
 ### Who moves a linked alert
 

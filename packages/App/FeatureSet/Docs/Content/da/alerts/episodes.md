@@ -122,7 +122,7 @@ En variabel, som den første advarsel ikke har en værdi for, eller en, der ikke
 En episode går gennem dine advarselstilstande, den samme liste, som advarsler bruger, og har sine egne ejere, noter, grundårsag og afhjælpningsnoter.
 
 - **Dens alvorsgrad stiger med dens advarsler.** Den starter med den første advarsels alvorsgrad og overtager alvorsgraden fra enhver mere alvorlig advarsel, der slutter sig til den, hvor "mere alvorlig" betyder højere oppe under **Advarsler → Indstillinger → Advarselsalvor**.
-- **Dens tilstand flytter dens advarsler.** Bekræft eller løs en episode, eller flyt den til en af dine egne tilstande, og hver advarsel i den flytter med, undtagen en advarsel, der allerede er i den tilstand eller efter den.
+- **Dens tilstand flytter dens advarsler.** Bekræft eller løs en episode, eller flyt den til en af dine egne tilstande, og hver advarsel i den flytter med, undtagen en advarsel, der allerede er i den tilstand eller efter den. Hver advarsels flytning står i dens egen tidslinje og feed og slås ikke op i Slack eller Microsoft Teams: det gør episodens egen tilstandsændring.
 - **Den løser sig selv**, når hver advarsel i den er løst. **Vent, før en episode løses** holder den åben i så mange minutter først, hvis nu en advarsel kommer tilbage.
 - **Den kan genåbne.** Med **Genåbn nyligt løste episoder** slået til genåbner en matchende advarsel, der kommer inden for minutterne efter, at episoden blev løst, den i stedet for at åbne en ny. Det er det eneste skift tilbage op ad listen over tilstande, og det genåbner ikke episodens advarsler.
 

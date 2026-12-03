@@ -2543,6 +2543,12 @@ describe("alert episodes and grouping rules", () => {
     expect(page).toContain(
       "every alert in it moves too, except an alert already in that state or past it.",
     );
+
+    // Together, each move in the alert's own feed, posted nowhere (#12329).
+    expect(episodeService).toContain("await AlertStatesChange.change({");
+    expect(page).toContain(
+      "Each alert's move is recorded in its own timeline and feed, and is not posted to Slack or Microsoft Teams: the episode's own state change is.",
+    );
   });
 
   it("resolves an episode once all its alerts are, after the rule's wait, every minute - without moving the alerts", () => {
