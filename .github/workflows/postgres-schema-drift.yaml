@@ -1380,6 +1380,7 @@ jobs:
           RUN_POSTGRES_OPENSTACK_INVENTORY_TESTS: "true"
           RUN_POSTGRES_PLAN_LIMIT_TESTS: "true"
           RUN_POSTGRES_RUN_RECORD_SEARCH_TESTS: "true"
+          RUN_POSTGRES_SPARSE_LOG_INDEX_TESTS: "true"
           RUN_POSTGRES_SSO_FILTER_WRITES_TESTS: "true"
           RUN_POSTGRES_TOOL_IMPORT_TESTS: "true"
           RUN_POSTGRES_TOPOLOGY_TESTS: "true"
@@ -1387,6 +1388,9 @@ jobs:
           RUN_RECORD_SEARCH_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           RUN_RECORD_SEARCH_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           RUN_RECORD_SEARCH_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          SPARSE_LOG_INDEX_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          SPARSE_LOG_INDEX_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          SPARSE_LOG_INDEX_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           SSO_FILTER_WRITES_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           SSO_FILTER_WRITES_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           SSO_FILTER_WRITES_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
@@ -1410,6 +1414,7 @@ jobs:
           Tests/Server/Services/NetworkDevicePollClaimPostgres.test.ts
           Tests/Server/Infrastructure/Postgres/MonitorIndexesPostgres.test.ts
           Tests/Server/Infrastructure/Postgres/AddTwoFactorAndForeignKeyIndexesPostgres.test.ts
+          Tests/Server/Infrastructure/Postgres/MakeSparseLogKeyIndexesPartialPostgres.test.ts
           Tests/Server/Utils/Workflow/RunRecordSearchPostgres.test.ts
           Tests/Server/Services/IncidentAlertPostgres.test.ts
           Tests/Server/Utils/Topology/TopologyQueriesPostgres.test.ts
