@@ -2188,7 +2188,8 @@ export default class QueryHelper {
     ) as FindWhereProperty<any>;
   }
 
-  public static greaterThan<T extends number | Date | ObjectID>(
+  // A text too: a key read past in its index's order, as a keyset page is.
+  public static greaterThan<T extends number | Date | ObjectID | string>(
     value: T,
   ): FindWhereProperty<any> {
     const rid: string = nextQueryParameterName();

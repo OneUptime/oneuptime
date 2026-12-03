@@ -17,9 +17,11 @@ import ObjectID from "../../../../Types/ObjectID";
  * connection, its devices and their apps, and the project's Inventory
  * items. Each service method the read uses is spied on and answered from
  * the maps, with the query shapes the read sends - a value, a list
- * (QueryHelper.any), IS NULL (QueryHelper.isNull) - read the way Postgres
- * reads them, the unique keys kept (an item's project, type and key), and
- * a deleted device's apps deleted with it, as the foreign key does.
+ * (QueryHelper.any), IS NULL (QueryHelper.isNull), past a key
+ * (QueryHelper.greaterThan) - read the way Postgres reads them, devices in
+ * the order a read sorts them by, the unique keys kept (an item's project,
+ * type and key), and a deleted device's apps deleted with it, as the
+ * foreign key does.
  *
  * Rows are kept as plain JSON copies, so a test sees what was written and
  * nothing the code kept a reference to.
@@ -111,6 +113,20 @@ function revive(row: JSONObject): JSONObject {
   return copy;
 }
 
+/*
+ * Two keys as Postgres orders them: an ID by its bytes, which is how its
+ * lower-case text compares, and a text the same way here.
+ */
+export function compareKeys(left: unknown, right: unknown): number {
+  const leftText: string = String(left);
+  const rightText: string = String(right);
+
+  return leftText < rightText ? -1 : leftText > rightText ? 1 : 0;
+}
+
+// A key read past: QueryHelper.greaterThan's "(column > :parameter)".
+const GREATER_THAN: RegExp = /^\(x > :[A-Za-z0-9_]+\)$/;
+
 function matches(value: unknown, condition: unknown): boolean {
   if (condition instanceof FindOperator) {
     const sql: string = condition.getSql ? condition.getSql("x") : "";
@@ -134,6 +150,12 @@ function matches(value: unknown, condition: unknown): boolean {
 
     if (Array.isArray(list)) {
       return list.map(String).includes(String(value));
+    }
+
+    if (GREATER_THAN.test(sql) && typeof list === "string") {
+      return (
+        value !== null && value !== undefined && compareKeys(value, list) > 0
+      );
     }
 
     throw new Error(`The fake database does not read the condition ${sql}.`);
@@ -202,15 +224,17 @@ export function installFakeDeviceManagementDb(
       }
     }) as never);
 
-  // Devices.
+  // Devices, by the key a read sorts them by (its _id when none).
   jest.spyOn(ManagedDeviceService, "findBy").mockImplementation((async (data: {
     query: Record<string, unknown>;
+    sort?: Record<string, unknown>;
     skip?: number;
     limit?: number;
   }) => {
+    const key: string = Object.keys(data.sort || {})[0] || "_id";
     const rows: Array<JSONObject> = select(db.devices, data.query).sort(
       (left: JSONObject, right: JSONObject): number => {
-        return String(left["_id"]).localeCompare(String(right["_id"]));
+        return compareKeys(left[key], right[key]);
       },
     );
     const skip: number = Number(data.skip || 0);
