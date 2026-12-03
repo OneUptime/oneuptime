@@ -211,7 +211,8 @@ const PAGES = [
     // 2026-12-03: first held to a ceiling (#12415): 4,171,252 bytes (4073.5 KiB) in 978 files as a browser is sent them over https, the entry 178,102 of it and its <head>'s Tailwind stylesheet 30,981; plain http's gzip counts 4,873,284. The ceiling about 2% above it. Its route brings every page of a monitor's with it (src/Routes/MonitorsRoutes.tsx imports them statically): 1,979,069 bytes more than a project's home.
     // 2026-12-03: 4,162,659 bytes (4065.1 KiB), loading moment-timezone's time zone data from 1970 on (#12417): 9,178 bytes less; plain http's gzip counts 4,858,032, 15,817 less. The ceiling lowered to about 2% above it.
     // 2026-12-03: 2,538,429 bytes (2478.9 KiB) in 689 files, loading each page but the list when it is first opened (#12616): 1,624,266 bytes and 289 files less; plain http's gzip counts 2,970,444, 1,887,377 less. The ceiling lowered to about 2% above it. Its route brings the list and a monitor's frame; a monitor's tabs, create, guided setup, the settings, the workspace connections and the Developer pages each load when opened.
-    ceiling: 2529 * KIB,
+    // 2026-12-03: 2,505,211 bytes (2446.5 KiB) in 686 files, react-beautiful-dnd and the react-redux it runs on loaded by the first list that drags, not with the column picker and the cards view every table imports (#12416): 33,586 bytes and 3 files less; plain http's gzip counts 2,932,645, 37,877 less. The ceiling lowered to about 2% above it.
+    ceiling: 2496 * KIB,
   },
   {
     frontend: "AdminDashboard",
@@ -219,7 +220,8 @@ const PAGES = [
     // No route: its entry draws every page, and loads none lazily.
     // 2026-12-03: first held to a ceiling (#12415): 1,321,254 bytes (1290.3 KiB) in 133 files as a browser is sent them over https, the entry 324,043 of it and its <head>'s Tailwind stylesheet 17,538; plain http's gzip counts 1,568,881. The ceiling about 2% above it.
     // 2026-12-03: 1,312,318 bytes (1281.6 KiB), loading moment-timezone's time zone data from 1970 on (#12417): 8,628 bytes less; plain http's gzip counts 1,553,300, 16,140 less. The ceiling lowered to about 2% above it.
-    ceiling: 1308 * KIB,
+    // 2026-12-03: 1,282,662 bytes (1252.6 KiB) in 132 files, react-beautiful-dnd and the react-redux it runs on loaded by the first list that drags, not with the column picker and the cards view every table imports (#12416): 33,125 bytes and 1 file less; plain http's gzip counts 1,520,464, 37,674 less. The ceiling lowered to about 2% above it.
+    ceiling: 1278 * KIB,
   },
 ];
 

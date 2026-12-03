@@ -1,16 +1,20 @@
 /*
- * react-beautiful-dnd, for a list whose rows are dragged into order: a Table
- * or a StaticModelList with enableDragAndDrop.
+ * react-beautiful-dnd, for a list whose rows are dragged into order: a Table,
+ * a List or a StaticModelList with enableDragAndDrop, the column picker
+ * (ColumnCustomizationModal), a status page's resources, a custom field's
+ * options and a monitor's criteria.
  *
- * Both are drawn on far more pages than ever drag a row - the sign-in page
+ * They are drawn on far more pages than ever drag a row - the sign-in page
  * reaches Table through a form's summary step, a status page reaches
- * StaticModelList through its single sign-on page - so the library, about
+ * StaticModelList through its single sign-on page, every model table
+ * imports the column picker and List - so the library, about
  * 120 KB of script with the react-redux it runs on, is a file of its own,
  * loaded by the first list that drags (issue #5619, LazyLibrary). Until it
  * arrives the list draws its rows as they will look, grips included; they
  * drag once it is there.
  *
- * Type-only: the one place the library is loaded is the import() below.
+ * Type-only: the one place the library is loaded is the import() below
+ * (DragAndDropValueImportsGuard, #12416).
  */
 import type {
   DragDropContext,
