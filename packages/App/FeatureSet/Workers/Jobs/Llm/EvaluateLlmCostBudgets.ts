@@ -18,9 +18,10 @@ const SWEEP_TIMEOUT_MINUTES: number = 10;
  * (CronLock), so two sweeps no longer interleave and publish duplicate metric
  * points into the budget series monitors evaluate. The job used to take a
  * Redis lock of its own for that, from when RunCron had no overlap guard; the
- * lease does it now. The sweep stops between budgets once its deadline has
+ * lease does it now. The sweep stops between projects once its deadline has
  * passed - its time limit, or its lease lost - and the next tick, fifteen
- * minutes on, evaluates every budget again.
+ * minutes on, starts with the projects it did not reach (#12262): the
+ * project whose budget has waited longest goes first.
  */
 RunCron(
   "Llm:EvaluateLlmCostBudgets",
