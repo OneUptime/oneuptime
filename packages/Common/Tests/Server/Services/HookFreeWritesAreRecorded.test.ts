@@ -333,6 +333,14 @@ const DECIDED: Readonly<Record<string, Readonly<Record<string, Why>>>> = {
   "packages/Common/Server/Services/DataStoreFindingService.ts": {
     "Service.onUpdateSuccess DataStoreFinding": Why.Derived,
   },
+  /*
+   * A store discovery or a cloud read found again as its row says (#12346,
+   * #12363): when it was seen, and read, moves on - and nothing else.
+   */
+  "packages/Common/Server/Services/DataStoreService.ts": {
+    "Service.markConfigurationRead DataStore": Why.Reported,
+    "Service.markSeen DataStore": Why.Reported,
+  },
   "packages/Common/Server/Services/DatabaseServerEndpointService.ts": {
     "Service.releaseUnproducedWorkloadEndpoints DatabaseServerEndpoint":
       Why.Reported,

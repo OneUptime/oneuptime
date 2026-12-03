@@ -123,6 +123,18 @@ export const PROBE_STORE_DUE_COLUMNS: ReadonlyArray<string> = [
   "nextContentScanAt",
 ];
 
+// The most rows one of the bulk statements (markSeen, markConfigurationRead) writes.
+export const STORE_BULK_WRITE_BATCH_SIZE: number = 1000;
+
+// One statement's share of the ids, from `start`, as text for its uuid[].
+function idsOf(ids: Array<ObjectID>, start: number): Array<string> {
+  return ids
+    .slice(start, start + STORE_BULK_WRITE_BATCH_SIZE)
+    .map((id: ObjectID): string => {
+      return id.toString();
+    });
+}
+
 // What a person may set about a store that changes what its checks say.
 const PEOPLE_SET_COLUMNS_THAT_DECIDE_CHECKS: ReadonlyArray<string> = [
   "environment",
@@ -529,6 +541,90 @@ export class Service extends ProjectReferencesService<Model> {
       }),
       parameters,
     );
+  }
+
+  /*
+   * Stores a discovery sweep found again exactly as their rows say: only
+   * marked seen, and only those not marked since `notSeenSince` - so a store
+   * found every quarter of an hour is written once an hour rather than on
+   * every sweep (DataSecurityDiscovery, #12346) - in one statement per
+   * thousand rows, pinned to the project. lastSeenAt never moves back, and
+   * updatedAt stays: a sighting changes nothing anybody set. Raw SQL on
+   * purpose: a sighting is a reading, not an edit, and writes no feed item.
+   */
+  @CaptureSpan()
+  public async markSeen(data: {
+    projectId: ObjectID;
+    dataStoreIds: Array<ObjectID>;
+    seenAt: Date;
+    notSeenSince: Date;
+  }): Promise<void> {
+    for (
+      let start: number = 0;
+      start < data.dataStoreIds.length;
+      start += STORE_BULK_WRITE_BATCH_SIZE
+    ) {
+      await this.getRepository().manager.query(
+        `UPDATE "DataStore"
+          SET "lastSeenAt" = $3
+          WHERE "projectId" = $1
+            AND "_id" = ANY($2::uuid[])
+            AND "deletedAt" IS NULL
+            AND ("lastSeenAt" IS NULL OR "lastSeenAt" < $4)`,
+        [
+          data.projectId.toString(),
+          idsOf(data.dataStoreIds, start),
+          data.seenAt,
+          data.notSeenSince,
+        ],
+      );
+    }
+  }
+
+  /*
+   * Stores a cloud data-security read found exactly as it found them last
+   * time: only when their configuration was read moves on -
+   * configurationReadAt, and the readAt of the posture the read gave, whose
+   * facts are those the row holds already - and they are marked seen, in
+   * one statement per thousand rows, pinned to the project
+   * (DataSecurityDiscovery.recordCloudReads, #12363). A posture that is not
+   * a JSON object is left as it is; lastSeenAt never moves back, and
+   * updatedAt stays: a read that found nothing new changes nothing anybody
+   * set. Raw SQL on purpose, as markSeen.
+   */
+  @CaptureSpan()
+  public async markConfigurationRead(data: {
+    projectId: ObjectID;
+    dataStoreIds: Array<ObjectID>;
+    readAt: Date;
+    // The posture's own readAt, as the read gave it.
+    postureReadAt: string;
+  }): Promise<void> {
+    for (
+      let start: number = 0;
+      start < data.dataStoreIds.length;
+      start += STORE_BULK_WRITE_BATCH_SIZE
+    ) {
+      await this.getRepository().manager.query(
+        `UPDATE "DataStore"
+          SET "configurationReadAt" = $3,
+            "lastSeenAt" = GREATEST(COALESCE("lastSeenAt", $3), $3),
+            "posture" = CASE
+              WHEN jsonb_typeof("posture") = 'object'
+                THEN jsonb_set("posture", '{readAt}', to_jsonb($4::text))
+              ELSE "posture"
+            END
+          WHERE "projectId" = $1
+            AND "_id" = ANY($2::uuid[])
+            AND "deletedAt" IS NULL`,
+        [
+          data.projectId.toString(),
+          idsOf(data.dataStoreIds, start),
+          data.readAt,
+          data.postureReadAt,
+        ],
+      );
+    }
   }
 
   @CaptureSpan()

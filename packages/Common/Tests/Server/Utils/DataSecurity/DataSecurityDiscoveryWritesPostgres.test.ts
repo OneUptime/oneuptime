@@ -1,0 +1,1179 @@
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  test,
+} from "@jest/globals";
+import Entities from "../../../../Models/DatabaseModels/Index";
+import DataStore from "../../../../Models/DatabaseModels/DataStore";
+import PostgresAppInstance from "../../../../Server/Infrastructure/PostgresDatabase";
+import Queue from "../../../../Server/Infrastructure/Queue";
+import DataStoreAccessService from "../../../../Server/Services/DataStoreAccessService";
+import DataStoreService from "../../../../Server/Services/DataStoreService";
+import CreateBy from "../../../../Server/Types/Database/CreateBy";
+import {
+  CloudDataSecurityReadResult,
+  CloudDataStoreRead,
+} from "../../../../Server/Utils/DataSecurity/Cloud/DataSecurityCloudTypes";
+import DataSecurityDiscovery, {
+  ACCESS_SEEN_REFRESH_IN_MS,
+  STORE_SEEN_REFRESH_IN_MS,
+} from "../../../../Server/Utils/DataSecurity/DataSecurityDiscovery";
+import DataSecurityIssueAlerts from "../../../../Server/Utils/DataSecurity/DataSecurityIssueAlerts";
+import DataSecurityIssueReconciler from "../../../../Server/Utils/DataSecurity/DataSecurityIssueReconciler";
+import DataSecurityRunner, {
+  DISCOVERY_PROJECTS_PAGE_SIZE,
+} from "../../../../Server/Utils/DataSecurity/DataSecurityRunner";
+import DeclaredDataStores, {
+  DECLARED_STORE_DISCOVERED_FROM,
+} from "../../../../Server/Utils/DataSecurity/DeclaredDataStores";
+import logger from "../../../../Server/Utils/Logger";
+import { CloudProvider } from "../../../../Types/Cloud/CloudPlatform";
+import {
+  DataStoreAccessEntry,
+  DataStoreAccessLevel,
+  DataStorePrincipalType,
+} from "../../../../Types/DataSecurity/DataStoreAccess";
+import {
+  DataStoreKind,
+  DataStoreProvider,
+} from "../../../../Types/DataSecurity/DataStoreKind";
+import OneUptimeDate from "../../../../Types/Date";
+import { JSONObject } from "../../../../Types/JSON";
+import ObjectID from "../../../../Types/ObjectID";
+import EntityType from "../../../../Types/Telemetry/EntityType";
+import { DataSource, Logger } from "typeorm";
+
+/*
+ * What Data Security's discovery and its cloud reads write, against a real
+ * Postgres (#12346, #12363). The unit suite (DataSecurityDiscovery.test.ts)
+ * holds which columns each write carries; this runs the statements: the
+ * bulk ones in DataStoreService and DataStoreAccessService, the reads a
+ * page at a time, and the writes a whole sweep and a whole read make, by
+ * the statements TypeORM hands Postgres and the row versions (xmin) they
+ * leave. A row found again as it is gets no new version.
+ *
+ * Opt in with RUN_POSTGRES_DATA_SECURITY_DISCOVERY_WRITES_TESTS=true
+ * against a Postgres migrated to the current head: the Postgres Schema
+ * Drift workflow's database right after its drift check (CI runs it in
+ * .github/workflows/postgres-schema-drift.yaml). The tables' STRUCTURE is
+ * cloned into a unique schema (search_path holds only that schema), and
+ * dropped afterwards. Credentials come from DATABASE_USERNAME /
+ * DATABASE_PASSWORD, the database from
+ * DATA_SECURITY_DISCOVERY_WRITES_TEST_DATABASE_NAME or DATABASE_NAME, the
+ * endpoint from DATA_SECURITY_DISCOVERY_WRITES_TEST_DATABASE_HOST / _PORT
+ * (default localhost:5400, Scripts/Dev/docker-compose.dev.yml).
+ */
+const describePostgres: typeof describe.skip =
+  process.env["RUN_POSTGRES_DATA_SECURITY_DISCOVERY_WRITES_TESTS"] === "true"
+    ? describe
+    : describe.skip;
+
+const TABLES: Array<string> = [
+  "Project",
+  "CloudConnection",
+  "CloudAccount",
+  "CloudResource",
+  "DatabaseServer",
+  "InventoryItem",
+  "SecurityEventConnection",
+  "SecurityLogSource",
+  "SecurityTelemetrySource",
+  "DetectionRule",
+  "NetworkDevice",
+  "DataStore",
+  "DataStoreAccess",
+];
+
+const DASHES: RegExp = /-/g;
+const ROW_STATEMENT: RegExp = /^\s*(SELECT|INSERT|UPDATE|DELETE|WITH)\b/i;
+const T0: Date = new Date("2026-10-27T12:00:00.000Z");
+const MINUTE_IN_MS: number = 60 * 1000;
+
+// Every statement the suite's connection runs, as TypeORM hands it over.
+class StatementLog implements Logger {
+  public statements: Array<string> = [];
+
+  public logQuery(query: string): void {
+    this.statements.push(query);
+  }
+
+  public logQueryError(): void {
+    return;
+  }
+
+  public logQuerySlow(): void {
+    return;
+  }
+
+  public logSchemaBuild(): void {
+    return;
+  }
+
+  public logMigration(): void {
+    return;
+  }
+
+  public log(): void {
+    return;
+  }
+
+  // The statements that read or write rows: never a transaction's own.
+  public rowStatements(): Array<string> {
+    return this.statements.filter((statement: string): boolean => {
+      return ROW_STATEMENT.test(statement);
+    });
+  }
+
+  // The statements that write `table`, however TypeORM names it.
+  public writesTo(table: string): Array<string> {
+    const writes: RegExp = new RegExp(
+      `^\\s*(INSERT INTO|UPDATE|DELETE FROM)\\s+("[^"]+"\\.)?"${table}"`,
+      "i",
+    );
+
+    return this.statements.filter((statement: string): boolean => {
+      return writes.test(statement);
+    });
+  }
+}
+
+describePostgres(
+  "Data Security discovery's and cloud reads' writes against Postgres (#12346, #12363)",
+  () => {
+    const schema: string = `data_security_writes_${ObjectID.generate()
+      .toString()
+      .replace(DASHES, "")}`;
+    const statementLog: StatementLog = new StatementLog();
+    const projectId: ObjectID = ObjectID.generate();
+    const otherProjectId: ObjectID = ObjectID.generate();
+    const connectionId: ObjectID = ObjectID.generate();
+    let database: DataSource;
+    let clock: Date;
+    let createSpy: jest.SpyInstance;
+    let errorSpy: jest.SpyInstance;
+
+    beforeAll(async () => {
+      database = new DataSource({
+        type: "postgres",
+        host:
+          process.env["DATA_SECURITY_DISCOVERY_WRITES_TEST_DATABASE_HOST"] ||
+          "localhost",
+        port: Number(
+          process.env["DATA_SECURITY_DISCOVERY_WRITES_TEST_DATABASE_PORT"] ||
+            "5400",
+        ),
+        username: process.env["DATABASE_USERNAME"] || "postgres",
+        password: process.env["DATABASE_PASSWORD"] || "password",
+        database:
+          process.env["DATA_SECURITY_DISCOVERY_WRITES_TEST_DATABASE_NAME"] ||
+          process.env["DATABASE_NAME"] ||
+          "oneuptimedb",
+        entities: Entities,
+        schema,
+        synchronize: false,
+        logger: statementLog,
+        extra: {
+          options: `-c search_path=${schema}`,
+        },
+      });
+      await database.initialize();
+      await database.query(`CREATE SCHEMA "${schema}"`);
+
+      for (const table of TABLES) {
+        await database.query(
+          `CREATE TABLE "${schema}"."${table}" (LIKE public."${table}" INCLUDING ALL)`,
+        );
+      }
+
+      // A fixture names only what a statement reads; ids stay NOT NULL.
+      const columns: Array<{ table_name: string; column_name: string }> =
+        await database.query(
+          `SELECT table_name, column_name FROM information_schema.columns
+           WHERE table_schema = $1 AND is_nullable = 'NO' AND column_name <> '_id'`,
+          [schema],
+        );
+
+      for (const column of columns) {
+        await database.query(
+          `ALTER TABLE "${schema}"."${column.table_name}" ALTER COLUMN "${column.column_name}" DROP NOT NULL`,
+        );
+      }
+
+      expect(
+        (await database.query("SELECT current_schema()"))[0].current_schema,
+      ).toBe(schema);
+    });
+
+    afterAll(async () => {
+      if (database?.isInitialized) {
+        await database.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+        await database.destroy();
+      }
+    });
+
+    beforeEach(async () => {
+      for (const level of ["debug", "info", "warn"] as const) {
+        jest.spyOn(logger, level).mockImplementation(() => {
+          return undefined as never;
+        });
+      }
+
+      errorSpy = jest.spyOn(logger, "error").mockImplementation(() => {
+        return undefined as never;
+      });
+      jest.spyOn(PostgresAppInstance, "isConnected").mockReturnValue(true);
+      jest
+        .spyOn(PostgresAppInstance, "getDataSource")
+        .mockReturnValue(database as never);
+
+      clock = T0;
+      jest.spyOn(OneUptimeDate, "getCurrentDate").mockImplementation(() => {
+        return new Date(clock.getTime());
+      });
+
+      // What discovery hands on: the evaluation it queues, a store's Timeline and issues.
+      jest.spyOn(Queue, "addJob").mockResolvedValue(undefined as never);
+      jest.spyOn(DeclaredDataStores, "declareProject").mockResolvedValue({});
+      jest
+        .spyOn(DataStoreService, "writeArchivedFeed")
+        .mockResolvedValue(undefined);
+      jest
+        .spyOn(DataStoreService, "writeRestoredFeed")
+        .mockResolvedValue(undefined);
+      jest
+        .spyOn(DataSecurityIssueReconciler, "resolveIssuesOfArchivedStore")
+        .mockResolvedValue([]);
+      jest
+        .spyOn(DataSecurityIssueAlerts, "resolveForClosedIssues")
+        .mockResolvedValue(0);
+      // A new store is the row discovery built; its hooks have suites of their own.
+      createSpy = jest
+        .spyOn(DataStoreService, "create")
+        .mockImplementation((async (
+          createBy: CreateBy<DataStore>,
+        ): Promise<DataStore> => {
+          return await database.getRepository(DataStore).save(createBy.data);
+        }) as never);
+
+      for (const table of [...TABLES].reverse()) {
+        await database.query(`DELETE FROM "${schema}"."${table}"`);
+      }
+
+      statementLog.statements = [];
+    });
+
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    // Each row's version: a row written gets a new one.
+    async function versionsOf(table: string): Promise<Map<string, string>> {
+      const rows: Array<{ _id: string; xmin: string }> = await database.query(
+        `SELECT "_id"::text AS "_id", xmin::text AS xmin FROM "${table}"`,
+      );
+
+      return new Map(
+        rows.map((row: { _id: string; xmin: string }): [string, string] => {
+          return [row._id, row.xmin];
+        }),
+      );
+    }
+
+    function changedRows(
+      before: Map<string, string>,
+      after: Map<string, string>,
+    ): Array<string> {
+      return [...after.keys()].filter((id: string): boolean => {
+        return before.get(id) !== after.get(id);
+      });
+    }
+
+    async function insertResource(data: {
+      name: string;
+      type: string;
+      providerResourceId: string;
+      tags?: JSONObject | undefined;
+      properties?: JSONObject | undefined;
+      inventoriedAt?: Date | undefined;
+      isArchived?: boolean | undefined;
+      project?: ObjectID | undefined;
+    }): Promise<void> {
+      await database.query(
+        `INSERT INTO "CloudResource" ("_id", "projectId", "name", "cloudProvider",
+           "cloudResourceType", "providerResourceId", "cloudAccountId",
+           "cloudRegion", "cloudTags", "cloudProperties", "inventoriedAt", "isArchived")
+         VALUES ($1, $2, $3, $4, $5, $6, '123456789012', 'us-east-1', $7, $8, $9, $10)`,
+        [
+          ObjectID.generate().toString(),
+          (data.project || projectId).toString(),
+          data.name,
+          CloudProvider.AWS,
+          data.type,
+          data.providerResourceId,
+          data.tags ? JSON.stringify(data.tags) : null,
+          data.properties ? JSON.stringify(data.properties) : null,
+          data.inventoriedAt || null,
+          Boolean(data.isArchived),
+        ],
+      );
+    }
+
+    async function insertStore(data: {
+      storeKey: string;
+      kind: DataStoreKind;
+      discoveredFrom: string;
+      name?: string | undefined;
+      isArchived?: boolean | undefined;
+      lastSeenAt?: Date | null | undefined;
+      posture?: unknown;
+      deletedAt?: Date | undefined;
+      project?: ObjectID | undefined;
+    }): Promise<string> {
+      const id: string = ObjectID.generate().toString();
+
+      await database.query(
+        `INSERT INTO "DataStore" ("_id", "projectId", "storeKey", "kind", "name",
+           "discoveredFrom", "isArchived", "lastSeenAt", "posture", "deletedAt", "updatedAt")
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11)`,
+        [
+          id,
+          (data.project || projectId).toString(),
+          data.storeKey,
+          data.kind,
+          data.name || data.storeKey,
+          data.discoveredFrom,
+          Boolean(data.isArchived),
+          data.lastSeenAt === undefined ? null : data.lastSeenAt,
+          data.posture === undefined ? null : JSON.stringify(data.posture),
+          data.deletedAt || null,
+          T0,
+        ],
+      );
+
+      return id;
+    }
+
+    async function storeRow(id: string): Promise<{
+      lastSeenAt: Date | null;
+      configurationReadAt: Date | null;
+      posture: unknown;
+      updatedAt: Date;
+      isArchived: boolean;
+      cloudTags: unknown;
+    }> {
+      return (
+        await database.query(
+          `SELECT "lastSeenAt", "configurationReadAt", "posture", "updatedAt", "isArchived", "cloudTags"
+           FROM "DataStore" WHERE "_id" = $1`,
+          [id],
+        )
+      )[0];
+    }
+
+    describe("the bulk statements", () => {
+      test("markSeen marks the named stores of the project not seen lately, never one seen since, deleted, or another project's", async () => {
+        const stale: string = await insertStore({
+          storeKey: "stale",
+          kind: DataStoreKind.AwsS3Bucket,
+          discoveredFrom: "Cloud inventory",
+          lastSeenAt: new Date(T0.getTime() - 2 * 60 * MINUTE_IN_MS),
+        });
+        const never: string = await insertStore({
+          storeKey: "never",
+          kind: DataStoreKind.AwsS3Bucket,
+          discoveredFrom: "Cloud inventory",
+          lastSeenAt: null,
+        });
+        const fresh: string = await insertStore({
+          storeKey: "fresh",
+          kind: DataStoreKind.AwsS3Bucket,
+          discoveredFrom: "Cloud inventory",
+          lastSeenAt: new Date(T0.getTime() - 10 * MINUTE_IN_MS),
+        });
+        // Seen later than this sweep's time: never moved back.
+        const later: string = await insertStore({
+          storeKey: "later",
+          kind: DataStoreKind.AwsS3Bucket,
+          discoveredFrom: "Cloud inventory",
+          lastSeenAt: new Date(T0.getTime() + 10 * MINUTE_IN_MS),
+        });
+        const deleted: string = await insertStore({
+          storeKey: "deleted",
+          kind: DataStoreKind.AwsS3Bucket,
+          discoveredFrom: "Cloud inventory",
+          lastSeenAt: new Date(T0.getTime() - 2 * 60 * MINUTE_IN_MS),
+          deletedAt: T0,
+        });
+        const elsewhere: string = await insertStore({
+          storeKey: "elsewhere",
+          kind: DataStoreKind.AwsS3Bucket,
+          discoveredFrom: "Cloud inventory",
+          lastSeenAt: new Date(T0.getTime() - 2 * 60 * MINUTE_IN_MS),
+          project: otherProjectId,
+        });
+        const before: Map<string, string> = await versionsOf("DataStore");
+        const seenAt: Date = new Date(T0.getTime() + MINUTE_IN_MS);
+
+        statementLog.statements = [];
+
+        await DataStoreService.markSeen({
+          projectId,
+          dataStoreIds: [stale, never, fresh, later, deleted, elsewhere].map(
+            (id: string): ObjectID => {
+              return new ObjectID(id);
+            },
+          ),
+          seenAt,
+          notSeenSince: new Date(seenAt.getTime() - STORE_SEEN_REFRESH_IN_MS),
+        });
+
+        expect(
+          changedRows(before, await versionsOf("DataStore")).sort(),
+        ).toEqual([stale, never].sort());
+        expect((await storeRow(stale)).lastSeenAt).toEqual(seenAt);
+        expect((await storeRow(never)).lastSeenAt).toEqual(seenAt);
+        expect((await storeRow(later)).lastSeenAt).toEqual(
+          new Date(T0.getTime() + 10 * MINUTE_IN_MS),
+        );
+        // A sighting changes nothing anybody set: updatedAt stays.
+        expect((await storeRow(stale)).updatedAt).toEqual(T0);
+        expect(statementLog.writesTo("DataStore")).toHaveLength(1);
+      });
+
+      test("markSeen of more than a thousand stores marks them all, a thousand a statement", async () => {
+        await database.query(
+          `INSERT INTO "DataStore" ("_id", "projectId", "storeKey", "kind", "discoveredFrom", "isArchived", "lastSeenAt")
+           SELECT gen_random_uuid(), $1, 'bucket-' || i, $2, 'Cloud inventory', false, $3
+           FROM generate_series(1, 2500) AS i`,
+          [
+            projectId.toString(),
+            DataStoreKind.AwsS3Bucket,
+            new Date(T0.getTime() - 2 * 60 * MINUTE_IN_MS),
+          ],
+        );
+        const ids: Array<{ _id: string }> = await database.query(
+          `SELECT "_id"::text AS "_id" FROM "DataStore"`,
+        );
+
+        statementLog.statements = [];
+
+        await DataStoreService.markSeen({
+          projectId,
+          dataStoreIds: ids.map((row: { _id: string }): ObjectID => {
+            return new ObjectID(row._id);
+          }),
+          seenAt: T0,
+          notSeenSince: new Date(T0.getTime() - STORE_SEEN_REFRESH_IN_MS),
+        });
+
+        expect(statementLog.writesTo("DataStore")).toHaveLength(3);
+        expect(
+          (
+            await database.query(
+              `SELECT count(*)::int AS count FROM "DataStore" WHERE "lastSeenAt" = $1`,
+              [T0],
+            )
+          )[0].count,
+        ).toBe(2500);
+      });
+
+      test("markConfigurationRead stamps the read and the posture's readAt, keeps its facts, and never moves a sighting back", async () => {
+        const read: string = await insertStore({
+          storeKey: "read",
+          kind: DataStoreKind.AwsS3Bucket,
+          discoveredFrom: "Cloud read",
+          lastSeenAt: new Date(T0.getTime() - 60 * MINUTE_IN_MS),
+          posture: {
+            readAt: "2026-10-26T00:00:00.000Z",
+            publicRead: false,
+            encryptedAtRest: true,
+          },
+        });
+        const seenLater: string = await insertStore({
+          storeKey: "seen-later",
+          kind: DataStoreKind.AwsS3Bucket,
+          discoveredFrom: "Cloud read",
+          lastSeenAt: new Date(T0.getTime() + 5 * MINUTE_IN_MS),
+          posture: { readAt: "2026-10-26T00:00:00.000Z" },
+        });
+        const noPosture: string = await insertStore({
+          storeKey: "no-posture",
+          kind: DataStoreKind.AwsS3Bucket,
+          discoveredFrom: "Cloud read",
+        });
+        // A posture that is not an object is left as it is.
+        const odd: string = await insertStore({
+          storeKey: "odd",
+          kind: DataStoreKind.AwsS3Bucket,
+          discoveredFrom: "Cloud read",
+          posture: ["not", "an", "object"],
+        });
+        const elsewhere: string = await insertStore({
+          storeKey: "elsewhere",
+          kind: DataStoreKind.AwsS3Bucket,
+          discoveredFrom: "Cloud read",
+          posture: { readAt: "2026-10-26T00:00:00.000Z" },
+          project: otherProjectId,
+        });
+
+        await DataStoreService.markConfigurationRead({
+          projectId,
+          dataStoreIds: [read, seenLater, noPosture, odd, elsewhere].map(
+            (id: string): ObjectID => {
+              return new ObjectID(id);
+            },
+          ),
+          readAt: T0,
+          postureReadAt: "2026-10-27T11:59:00.000Z",
+        });
+
+        expect(await storeRow(read)).toMatchObject({
+          configurationReadAt: T0,
+          lastSeenAt: T0,
+          posture: {
+            readAt: "2026-10-27T11:59:00.000Z",
+            publicRead: false,
+            encryptedAtRest: true,
+          },
+          updatedAt: T0,
+        });
+        expect((await storeRow(seenLater)).lastSeenAt).toEqual(
+          new Date(T0.getTime() + 5 * MINUTE_IN_MS),
+        );
+        expect(await storeRow(noPosture)).toMatchObject({
+          configurationReadAt: T0,
+          lastSeenAt: T0,
+          posture: null,
+        });
+        expect((await storeRow(odd)).posture).toEqual(["not", "an", "object"]);
+        expect(await storeRow(elsewhere)).toMatchObject({
+          configurationReadAt: null,
+          posture: { readAt: "2026-10-26T00:00:00.000Z" },
+        });
+      });
+
+      test("an access entry is marked seen only when not lately, and only the project's", async () => {
+        const storeId: string = await insertStore({
+          storeKey: "bucket",
+          kind: DataStoreKind.AwsS3Bucket,
+          discoveredFrom: "Cloud read",
+        });
+        const entries: Array<{
+          id: string;
+          lastSeenAt: Date;
+          project: ObjectID;
+        }> = [
+          {
+            id: ObjectID.generate().toString(),
+            lastSeenAt: new Date(T0.getTime() - ACCESS_SEEN_REFRESH_IN_MS - 1),
+            project: projectId,
+          },
+          {
+            id: ObjectID.generate().toString(),
+            lastSeenAt: new Date(T0.getTime() - 60 * MINUTE_IN_MS),
+            project: projectId,
+          },
+          {
+            id: ObjectID.generate().toString(),
+            lastSeenAt: new Date(T0.getTime() - ACCESS_SEEN_REFRESH_IN_MS - 1),
+            project: otherProjectId,
+          },
+        ];
+
+        for (const [index, entry] of entries.entries()) {
+          await database.query(
+            `INSERT INTO "DataStoreAccess" ("_id", "projectId", "dataStoreId", "accessKey", "lastSeenAt")
+             VALUES ($1, $2, $3, $4, $5)`,
+            [
+              entry.id,
+              entry.project.toString(),
+              storeId,
+              `key-${index}`,
+              entry.lastSeenAt,
+            ],
+          );
+        }
+
+        const before: Map<string, string> = await versionsOf("DataStoreAccess");
+
+        await DataStoreAccessService.markSeen({
+          projectId,
+          dataStoreAccessIds: entries.map((entry: { id: string }): ObjectID => {
+            return new ObjectID(entry.id);
+          }),
+          seenAt: T0,
+          notSeenSince: new Date(T0.getTime() - ACCESS_SEEN_REFRESH_IN_MS),
+        });
+
+        expect(
+          changedRows(before, await versionsOf("DataStoreAccess")),
+        ).toEqual([entries[0]!.id]);
+      });
+    });
+
+    describe("a discovery sweep (#12346)", () => {
+      async function seedSources(): Promise<void> {
+        await database.query(
+          `INSERT INTO "CloudAccount" ("_id", "projectId", "provider", "accountId")
+           VALUES ($1, $2, $3, '123456789012')`,
+          [
+            ObjectID.generate().toString(),
+            projectId.toString(),
+            CloudProvider.AWS,
+          ],
+        );
+
+        for (let index: number = 0; index < 40; index++) {
+          await insertResource({
+            name: `bucket-${index}`,
+            type: "AWS::S3::Bucket",
+            providerResourceId: `arn:aws:s3:::bucket-${index}`,
+            tags: { team: "data", env: index % 2 ? "prod" : "staging" },
+          });
+        }
+
+        for (let index: number = 0; index < 3; index++) {
+          await insertResource({
+            name: `orders-${index}`,
+            type: "AWS::RDS::DBInstance",
+            providerResourceId: `arn:aws:rds:us-east-1:123456789012:db:orders-${index}`,
+            properties: {
+              StorageEncrypted: true,
+              PubliclyAccessible: false,
+              BackupRetentionPeriod: 7,
+            },
+            inventoriedAt: new Date(T0.getTime() - 30 * MINUTE_IN_MS),
+          });
+        }
+
+        // Neither archived nor a store's kind: never read as a store.
+        await insertResource({
+          name: "old-bucket",
+          type: "AWS::S3::Bucket",
+          providerResourceId: "arn:aws:s3:::old-bucket",
+          isArchived: true,
+        });
+        await insertResource({
+          name: "a-queue",
+          type: "AWS::SQS::Queue",
+          providerResourceId: "arn:aws:sqs:us-east-1:123456789012:a-queue",
+        });
+
+        for (let index: number = 0; index < 2; index++) {
+          await database.query(
+            `INSERT INTO "DatabaseServer" ("_id", "projectId", "name", "dbSystem")
+             VALUES ($1, $2, $3, 'postgresql')`,
+            [
+              ObjectID.generate().toString(),
+              projectId.toString(),
+              `billing-${index}`,
+            ],
+          );
+          await database.query(
+            `INSERT INTO "InventoryItem" ("_id", "projectId", "entityType", "identifyingAttributes", "isArchived")
+             VALUES ($1, $2, $3, $4, false)`,
+            [
+              ObjectID.generate().toString(),
+              projectId.toString(),
+              EntityType.Database,
+              JSON.stringify({
+                "db.system.name": "redis",
+                "server.address": `cache-${index}.internal`,
+              }),
+            ],
+          );
+        }
+      }
+
+      test("finding every store as its row says rewrites no row; an hour on, one statement marks them seen; a change is written to its row alone", async () => {
+        await seedSources();
+
+        expect(await DataSecurityDiscovery.discoverProject(projectId)).toBe(47);
+        expect(errorSpy).not.toHaveBeenCalled();
+
+        const made: Map<string, string> = await versionsOf("DataStore");
+
+        expect(made.size).toBe(47);
+
+        // A quarter of an hour on, inventory read again: the same facts.
+        clock = new Date(T0.getTime() + 15 * MINUTE_IN_MS);
+        await database.query(
+          `UPDATE "CloudResource" SET "inventoriedAt" = $1 WHERE "cloudProperties" IS NOT NULL`,
+          [clock],
+        );
+        statementLog.statements = [];
+
+        expect(await DataSecurityDiscovery.discoverProject(projectId)).toBe(0);
+
+        expect(statementLog.writesTo("DataStore")).toEqual([]);
+        expect(changedRows(made, await versionsOf("DataStore"))).toEqual([]);
+        expect(createSpy).toHaveBeenCalledTimes(47);
+
+        // An hour on: one statement marks every store seen.
+        clock = new Date(
+          T0.getTime() + STORE_SEEN_REFRESH_IN_MS + MINUTE_IN_MS,
+        );
+        statementLog.statements = [];
+
+        expect(await DataSecurityDiscovery.discoverProject(projectId)).toBe(0);
+
+        expect(statementLog.writesTo("DataStore")).toHaveLength(1);
+
+        const seen: Map<string, string> = await versionsOf("DataStore");
+
+        expect(changedRows(made, seen)).toHaveLength(47);
+        expect(
+          (
+            await database.query(
+              `SELECT count(*)::int AS count FROM "DataStore" WHERE "lastSeenAt" = $1`,
+              [clock],
+            )
+          )[0].count,
+        ).toBe(47);
+
+        // A bucket's tags change: its row alone is written, with them.
+        await database.query(
+          `UPDATE "CloudResource" SET "cloudTags" = $1 WHERE "name" = 'bucket-0'`,
+          [JSON.stringify({ team: "data", env: "staging", owner: "growth" })],
+        );
+        clock = new Date(clock.getTime() + 15 * MINUTE_IN_MS);
+        statementLog.statements = [];
+
+        await DataSecurityDiscovery.discoverProject(projectId);
+
+        const changed: Array<string> = changedRows(
+          seen,
+          await versionsOf("DataStore"),
+        );
+
+        expect(changed).toHaveLength(1);
+        expect(statementLog.writesTo("DataStore")).toHaveLength(1);
+        expect((await storeRow(changed[0]!)).cloudTags).toEqual({
+          team: "data",
+          env: "staging",
+          owner: "growth",
+        });
+        expect(errorSpy).not.toHaveBeenCalled();
+      });
+
+      test("more than 10,000 telemetry stores never hide a store discovery keeps: it is matched, not made twice, and one gone is archived", async () => {
+        const kept: string = await insertStore({
+          storeKey: "cloud:aws:AWS S3 Bucket:arn:aws:s3:::customer-exports",
+          kind: DataStoreKind.AwsS3Bucket,
+          discoveredFrom: "Cloud inventory",
+          name: "customer-exports",
+          lastSeenAt: new Date(T0.getTime() - 24 * 60 * MINUTE_IN_MS),
+        });
+        const gone: string = await insertStore({
+          storeKey: "cloud:aws:AWS S3 Bucket:arn:aws:s3:::deleted-exports",
+          kind: DataStoreKind.AwsS3Bucket,
+          discoveredFrom: "Cloud inventory",
+          name: "deleted-exports",
+        });
+
+        // Telemetry's stores, the newest rows: once the first 10,000 read.
+        await database.query(
+          `INSERT INTO "DataStore" ("_id", "projectId", "storeKey", "kind", "discoveredFrom", "isArchived", "createdAt")
+           SELECT gen_random_uuid(), $1, 'telemetry:service-' || i || ':Logs', $2, 'Telemetry', false,
+             now() + i * interval '1 millisecond'
+           FROM generate_series(1, 10050) AS i`,
+          [projectId.toString(), DataStoreKind.TelemetryLogs],
+        );
+        await insertResource({
+          name: "customer-exports",
+          type: "AWS::S3::Bucket",
+          providerResourceId: "arn:aws:s3:::customer-exports",
+        });
+
+        expect(await DataSecurityDiscovery.discoverProject(projectId)).toBe(0);
+
+        expect(createSpy).not.toHaveBeenCalled();
+        expect(errorSpy).not.toHaveBeenCalled();
+        expect(await storeRow(kept)).toMatchObject({
+          isArchived: false,
+          lastSeenAt: T0,
+        });
+        expect((await storeRow(gone)).isArchived).toBe(true);
+        expect(
+          (
+            await database.query(
+              `SELECT count(*)::int AS count FROM "DataStore" WHERE "kind" = $1 AND "isArchived" = false`,
+              [DataStoreKind.TelemetryLogs],
+            )
+          )[0].count,
+        ).toBe(10050);
+      });
+    });
+
+    describe("a cloud read (#12363)", () => {
+      const STORES: number = 1000;
+      const GRANTS_PER_STORE: number = 50;
+
+      function grantOf(
+        index: number,
+        overrides: Partial<DataStoreAccessEntry> = {},
+      ): DataStoreAccessEntry {
+        return {
+          principal: `arn:aws:iam::123456789012:role/r-${index}`,
+          principalType: DataStorePrincipalType.Role,
+          accessLevel: DataStoreAccessLevel.Read,
+          grantedVia: "Bucket policy",
+          isExternal: false,
+          isPublic: false,
+          ...overrides,
+        };
+      }
+
+      function readsOf(
+        access: (store: number) => Array<DataStoreAccessEntry>,
+      ): Array<CloudDataStoreRead> {
+        return Array.from(
+          { length: STORES },
+          (_: unknown, store: number): CloudDataStoreRead => {
+            return {
+              identity: {
+                kind: DataStoreKind.AwsS3Bucket,
+                name: `bucket-${store}`,
+                providerResourceId: `arn:aws:s3:::bucket-${store}`,
+                accountNumber: "123456789012",
+                region: "us-east-1",
+              },
+              posture: {
+                readAt: clock.toISOString(),
+                publicRead: false,
+                encryptedAtRest: true,
+              },
+              tags: { team: "data" },
+              sizeInBytes: 1048576 * (store + 1),
+              objectCount: 10 * store,
+              access: access(store),
+            };
+          },
+        );
+      }
+
+      function everyGrant(): Array<DataStoreAccessEntry> {
+        return Array.from(
+          { length: GRANTS_PER_STORE },
+          (_: unknown, index: number): DataStoreAccessEntry => {
+            return grantOf(index);
+          },
+        );
+      }
+
+      async function record(
+        stores: Array<CloudDataStoreRead>,
+      ): Promise<number> {
+        const result: CloudDataSecurityReadResult = {
+          stores,
+          warnings: [],
+          complete: true,
+        };
+
+        return await DataSecurityDiscovery.recordCloudReads({
+          projectId,
+          cloudConnectionId: connectionId,
+          provider: DataStoreProvider.Aws,
+          result,
+        });
+      }
+
+      test("read again unchanged, 1,000 stores and 50,000 grants take fewer than 100 statements and rewrite no grant; a grant added, changed or revoked is written", async () => {
+        expect(await record(readsOf(everyGrant))).toBe(STORES);
+        expect(errorSpy).not.toHaveBeenCalled();
+
+        const grants: Map<string, string> = await versionsOf("DataStoreAccess");
+
+        expect(grants.size).toBe(STORES * GRANTS_PER_STORE);
+
+        // An hour on, the same read: no grant written at all.
+        clock = new Date(T0.getTime() + 60 * MINUTE_IN_MS);
+        statementLog.statements = [];
+
+        expect(await record(readsOf(everyGrant))).toBe(STORES);
+
+        // Was some 53,000: an UPDATE a store and a grant, and two SELECTs a store.
+        expect(statementLog.rowStatements().length).toBeLessThan(100);
+        expect(statementLog.writesTo("DataStoreAccess")).toEqual([]);
+        expect(statementLog.writesTo("DataStore")).toHaveLength(1);
+        expect(
+          changedRows(grants, await versionsOf("DataStoreAccess")),
+        ).toEqual([]);
+        // When each store was read moves on, so a fix waiting on a read sees it.
+        expect(
+          (
+            await database.query(
+              `SELECT count(*)::int AS count FROM "DataStore"
+               WHERE "configurationReadAt" = $1 AND "posture"->>'readAt' = $2`,
+              [clock, clock.toISOString()],
+            )
+          )[0].count,
+        ).toBe(STORES);
+
+        // Half a day on: every grant marked seen, a thousand a statement.
+        clock = new Date(
+          T0.getTime() + ACCESS_SEEN_REFRESH_IN_MS + 2 * 60 * MINUTE_IN_MS,
+        );
+        statementLog.statements = [];
+
+        expect(await record(readsOf(everyGrant))).toBe(STORES);
+
+        expect(statementLog.rowStatements().length).toBeLessThan(100);
+        expect(statementLog.writesTo("DataStoreAccess")).toHaveLength(
+          (STORES * GRANTS_PER_STORE) / 1000,
+        );
+        expect(
+          (
+            await database.query(
+              `SELECT count(*)::int AS count FROM "DataStoreAccess" WHERE "lastSeenAt" = $1`,
+              [clock],
+            )
+          )[0].count,
+        ).toBe(STORES * GRANTS_PER_STORE);
+
+        // The first bucket's grants change in the cloud: one added, one changed, one revoked.
+        const marked: Map<string, string> = await versionsOf("DataStoreAccess");
+
+        clock = new Date(clock.getTime() + 60 * MINUTE_IN_MS);
+        statementLog.statements = [];
+
+        expect(
+          await record(
+            readsOf((store: number): Array<DataStoreAccessEntry> => {
+              if (store !== 0) {
+                return everyGrant();
+              }
+
+              return [
+                ...everyGrant().slice(0, GRANTS_PER_STORE - 1),
+                grantOf(0, { grantedVia: "ACL: AllUsers", isPublic: true }),
+              ].map((grant: DataStoreAccessEntry, index: number) => {
+                return index === 1 ? { ...grant, isExternal: true } : grant;
+              });
+            }),
+          ),
+        ).toBe(STORES);
+
+        const changed: Array<string> = changedRows(
+          marked,
+          await versionsOf("DataStoreAccess"),
+        );
+        const firstStoreGrants: Array<{
+          principal: string;
+          grantedVia: string;
+          isExternal: boolean;
+          isPublic: boolean;
+        }> = await database.query(
+          `SELECT a."principal", a."grantedVia", a."isExternal", a."isPublic"
+           FROM "DataStoreAccess" a JOIN "DataStore" s ON s."_id" = a."dataStoreId"
+           WHERE s."name" = 'bucket-0' ORDER BY a."principal", a."grantedVia"`,
+        );
+
+        // The changed one and the added one: no other row has a new version.
+        expect(changed).toHaveLength(2);
+        expect(firstStoreGrants).toHaveLength(GRANTS_PER_STORE);
+        expect(
+          firstStoreGrants.find((grant: { principal: string }) => {
+            return grant.principal === grantOf(GRANTS_PER_STORE - 1).principal;
+          }),
+        ).toBeUndefined();
+        expect(
+          firstStoreGrants.find(
+            (grant: { principal: string; grantedVia: string }) => {
+              return (
+                grant.principal === grantOf(0).principal &&
+                grant.grantedVia === "ACL: AllUsers"
+              );
+            },
+          ),
+        ).toMatchObject({ isPublic: true });
+        expect(
+          firstStoreGrants.find((grant: { principal: string }) => {
+            return grant.principal === grantOf(1).principal;
+          }),
+        ).toMatchObject({ isExternal: true });
+        expect(errorSpy).not.toHaveBeenCalled();
+      });
+    });
+
+    describe("the projects a sweep is queued for (#12346)", () => {
+      async function insertProject(
+        deletedAt: Date | null = null,
+      ): Promise<string> {
+        const id: string = ObjectID.generate().toString();
+
+        await database.query(
+          `INSERT INTO "Project" ("_id", "deletedAt") VALUES ($1, $2)`,
+          [id, deletedAt],
+        );
+
+        return id;
+      }
+
+      async function insertRow(
+        table: string,
+        project: string,
+        columns: JSONObject = {},
+      ): Promise<void> {
+        const names: Array<string> = [
+          "_id",
+          "projectId",
+          ...Object.keys(columns),
+        ];
+        const values: Array<unknown> = [
+          ObjectID.generate().toString(),
+          project,
+          ...Object.values(columns),
+        ];
+
+        await database.query(
+          `INSERT INTO "${table}" (${names
+            .map((name: string): string => {
+              return `"${name}"`;
+            })
+            .join(", ")}) VALUES (${values
+            .map((_: unknown, index: number): string => {
+              return `$${index + 1}`;
+            })
+            .join(", ")})`,
+          values,
+        );
+      }
+
+      test("a project with a store source, a store to keep, or security data to declare; never one that only sends telemetry", async () => {
+        const listed: Array<string> = [];
+        const left: Array<string> = [];
+
+        const withConnection: string = await insertProject();
+        await insertRow("CloudConnection", withConnection);
+        listed.push(withConnection);
+
+        for (const table of [
+          "DatabaseServer",
+          "SecurityEventConnection",
+          "SecurityLogSource",
+          "SecurityTelemetrySource",
+          "DetectionRule",
+          "NetworkDevice",
+        ]) {
+          const project: string = await insertProject();
+          await insertRow(table, project);
+          listed.push(project);
+        }
+
+        const withDatabaseNode: string = await insertProject();
+        await insertRow("InventoryItem", withDatabaseNode, {
+          entityType: EntityType.Database,
+          isArchived: false,
+        });
+        listed.push(withDatabaseNode);
+
+        const withBucket: string = await insertProject();
+        await insertRow("CloudResource", withBucket, {
+          cloudResourceType: "AWS::S3::Bucket",
+          isArchived: false,
+        });
+        listed.push(withBucket);
+
+        const withSweptStore: string = await insertProject();
+        await insertRow("DataStore", withSweptStore, {
+          kind: DataStoreKind.AwsS3Bucket,
+          discoveredFrom: "Cloud inventory",
+          isArchived: false,
+        });
+        listed.push(withSweptStore);
+
+        const withDeclaredStore: string = await insertProject();
+        await insertRow("DataStore", withDeclaredStore, {
+          kind: DataStoreKind.SecurityEvents,
+          discoveredFrom: DECLARED_STORE_DISCOVERED_FROM,
+          isArchived: false,
+        });
+        listed.push(withDeclaredStore);
+
+        // Only telemetry, and what was: nothing for a sweep to do.
+        const telemetryOnly: string = await insertProject();
+        await insertRow("DataStore", telemetryOnly, {
+          kind: DataStoreKind.TelemetryLogs,
+          discoveredFrom: "Telemetry",
+          isArchived: false,
+        });
+        left.push(telemetryOnly);
+
+        const archivedOnly: string = await insertProject();
+        await insertRow("DataStore", archivedOnly, {
+          kind: DataStoreKind.AwsS3Bucket,
+          discoveredFrom: "Cloud inventory",
+          isArchived: true,
+        });
+        left.push(archivedOnly);
+
+        const readOnly: string = await insertProject();
+        await insertRow("DataStore", readOnly, {
+          kind: DataStoreKind.AwsS3Bucket,
+          discoveredFrom: "Cloud read",
+          isArchived: false,
+        });
+        left.push(readOnly);
+
+        const otherNode: string = await insertProject();
+        await insertRow("InventoryItem", otherNode, {
+          entityType: EntityType.Service,
+          isArchived: false,
+        });
+        left.push(otherNode);
+
+        const otherResource: string = await insertProject();
+        await insertRow("CloudResource", otherResource, {
+          cloudResourceType: "AWS::SQS::Queue",
+          isArchived: false,
+        });
+        left.push(otherResource);
+
+        const deletedConnection: string = await insertProject();
+        await insertRow("CloudConnection", deletedConnection, {
+          deletedAt: T0,
+        });
+        left.push(deletedConnection);
+
+        const deletedProject: string = await insertProject(T0);
+        await insertRow("CloudConnection", deletedProject);
+        left.push(deletedProject);
+
+        left.push(await insertProject());
+
+        const ids: Array<string> = (
+          await DataSecurityRunner.listDiscoveryProjectIds()
+        ).map(String);
+
+        expect(ids).toEqual([...listed].sort());
+
+        for (const project of left) {
+          expect(ids).not.toContain(project);
+        }
+      });
+
+      test("every project, however many: a page at a time", async () => {
+        await database.query(
+          `WITH projects AS (
+             INSERT INTO "Project" ("_id") SELECT gen_random_uuid() FROM generate_series(1, $1) RETURNING "_id"
+           )
+           INSERT INTO "CloudConnection" ("_id", "projectId") SELECT gen_random_uuid(), "_id" FROM projects`,
+          [DISCOVERY_PROJECTS_PAGE_SIZE * 2 + 5],
+        );
+        statementLog.statements = [];
+
+        const ids: Array<ObjectID> =
+          await DataSecurityRunner.listDiscoveryProjectIds();
+
+        expect(ids).toHaveLength(DISCOVERY_PROJECTS_PAGE_SIZE * 2 + 5);
+        expect(new Set(ids.map(String)).size).toBe(ids.length);
+        expect(statementLog.rowStatements()).toHaveLength(3);
+      });
+    });
+  },
+);
