@@ -1025,6 +1025,34 @@ export default class Project extends TenantModel {
   })
   public currentActiveMonitorsCount?: number = undefined;
 
+  /*
+   * The active monitor count last written to the project's payment provider
+   * (ActiveMonitoringMeteredPlan), kept when it changed. The daily usage
+   * report visits a project the provider may still bill monitors for: one
+   * whose last monitor went is visited to write 0, if the write made as it
+   * went failed (ee MeteredReportVisits, #12340). Null until the first write.
+   * Internal: no one reads or writes it through the API.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    hideColumnInDocumentation: true,
+    type: TableColumnType.Number,
+    title: "Payment Provider Active Monitors Count",
+    description:
+      "Internal: the active monitor count last written to the project's payment provider.",
+  })
+  @Column({
+    type: ColumnType.Number,
+    nullable: true,
+    unique: false,
+  })
+  public paymentProviderActiveMonitorsCount?: number = undefined;
+
   @ColumnAccessControl({
     create: [],
     read: [],
