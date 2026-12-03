@@ -51,10 +51,16 @@ KEDA ScaledObjects for various services
 {{- end }}
 {{- end }}
 {{- if $orphaned }}
-{{- fail (printf "the global keda.enabled is false but these per-service KEDA flags are true: %s. The global flag gates every ScaledObject in this chart, and (via the dependency condition in Chart.yaml) the bundled KEDA operator too, so no ScaledObject would be rendered — and on upgrade from a release that had it on, the operator would be uninstalled while the live ScaledObjects it was reconciling are left orphaned. Set keda.enabled=true to autoscale those services with KEDA, or set them back to false to leave those tiers on `autoscaling` instead — a plain HorizontalPodAutoscaler where you have enabled it, and a fixed replicaCount where you have not. If this is the first install on a cluster that has no KEDA yet, run the bootstrap pass once with --set keda.install=true --set keda.enabled=false and then install again normally — see HelmChart/Docs/Keda.md." (join ", " $orphaned)) }}
+{{- fail (printf "the global keda.enabled is false but these per-service KEDA flags are true: %s. The global flag gates every ScaledObject in this chart, and (via the dependency condition in Chart.yaml) the bundled KEDA operator too, so no ScaledObject would be rendered — and on upgrade from a release that had it on, the operator would be uninstalled while the live ScaledObjects it was reconciling are left orphaned. Set keda.enabled=true to autoscale those services with KEDA, or set them back to false to leave those tiers on `autoscaling` instead — a plain HorizontalPodAutoscaler where you have enabled it, and a fixed replicaCount where you have not. On a cluster with no KEDA yet, keda.enabled=true is all it takes: the chart installs KEDA and applies these ScaledObjects in the same install — see HelmChart/Docs/Keda.md." (join ", " $orphaned)) }}
 {{- end }}
 {{- end }}
 
+{{- /*
+  Every KEDA object this chart renders: a ScaledObject and a TriggerAuthentication
+  per tier that KEDA scales. Rendered as part of the release - except on the one
+  install that cannot map them, below.
+*/}}
+{{- define "oneuptime.keda.customResources" }}
 {{/* Probe KEDA ScaledObjects - one for each probe configuration */}}
 {{- range $key, $val := $.Values.probes }}
 {{- $probeEnabled := or (not (hasKey $val "enabled")) $val.enabled }}
@@ -176,4 +182,35 @@ KEDA ScaledObjects for various services
 {{- $metricsConfig := dict "enabled" .Values.globalRunner.keda.enabled "minReplicas" .Values.globalRunner.keda.minReplicas "maxReplicas" .Values.globalRunner.keda.maxReplicas "pollingInterval" .Values.globalRunner.keda.pollingInterval "cooldownPeriod" .Values.globalRunner.keda.cooldownPeriod "fallback" .Values.globalRunner.keda.fallback "behavior" .Values.globalRunner.keda.behavior "triggers" (list (dict "query" "oneuptime_ai_agent_queue_size" "threshold" .Values.globalRunner.keda.queueSizeThreshold "port" .Values.globalRunner.ports.http)) }}
 {{- $globalRunnerKedaArgs := dict "ServiceName" "global-runner" "Release" .Release "Values" .Values "MetricsConfig" $metricsConfig "DisableAutoscaler" false }}
 {{- include "oneuptime.kedaScaledObject" $globalRunnerKedaArgs }}
+{{- end }}
+{{- end }}
+
+{{- /*
+  ONE INSTALL, EVEN ON A CLUSTER WITHOUT KEDA.
+
+  The bundled KEDA subchart ships its CRDs as templates, not in a crds/
+  directory, and Helm maps every object of the release against the API server
+  before it applies anything. So on a cluster with no KEDA, an install that
+  turns KEDA on used to abort with `no matches for kind "ScaledObject"`, and
+  HelmChart/Docs/Keda.md asked for a first "bootstrap" pass without them.
+
+  Now that install renders them into a post-install/post-upgrade hook instead
+  (oneuptime.keda.applyAfterInstall): a Job that applies them once the KEDA this
+  install brings is serving them. They carry Helm's ownership label and
+  annotations already (oneuptime.kedaScaledObject), so the next helm upgrade,
+  which can map them, takes them into the release like any other object.
+
+  Only then: the bundled operator is part of this release, the API server does
+  not serve keda.sh/v1alpha1 yet, and the chart is rendered against a real
+  cluster. Under `helm template` (Argo CD, Flux's templating, a pipe into
+  kubectl) lookup cannot reach the cluster, so nothing changes there.
+  Tested in tests/keda-one-pass-install_test.yaml.
+*/}}
+{{- $kedaCustomResources := include "oneuptime.keda.customResources" . }}
+{{- if trim $kedaCustomResources }}
+{{- if eq (include "oneuptime.keda.applyAfterInstall" .) "true" }}
+{{- include "oneuptime.keda.applyJob" (dict "Root" . "Manifest" $kedaCustomResources) }}
+{{- else }}
+{{ $kedaCustomResources }}
+{{- end }}
 {{- end }}

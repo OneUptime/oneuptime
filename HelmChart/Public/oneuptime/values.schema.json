@@ -5200,6 +5200,13 @@
                         }
                     },
                     "additionalProperties": false
+                },
+                "maxConnections": {
+                    "type": [
+                        "integer",
+                        "string",
+                        "null"
+                    ]
                 }
             },
             "additionalProperties": false
@@ -5634,6 +5641,13 @@
                         }
                     },
                     "additionalProperties": false
+                },
+                "maxConcurrentQueries": {
+                    "type": [
+                        "integer",
+                        "string",
+                        "null"
+                    ]
                 }
             },
             "additionalProperties": false
