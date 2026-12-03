@@ -6,6 +6,7 @@ import {
   SQL,
   Statement,
 } from "Common/Server/Utils/AnalyticsDatabase/Statement";
+import { getQuerySettings } from "Common/Server/Utils/AnalyticsDatabase/QuerySettingsHelper";
 import { isSessionErased } from "Common/Server/Utils/SessionReplay/SessionReplayErasureTombstone";
 import JobDeadline from "Common/Server/Utils/JobDeadline";
 import logger from "Common/Server/Utils/Logger";
@@ -800,6 +801,43 @@ export async function removeActivityMembersIfNotNewer(
   return removed;
 }
 
+/*
+ * How long one of the finalizer's or the sweep's reads may run (#12250).
+ *
+ * 50 s, under the App pool's 58 s socket-idle request_timeout
+ * (ClickhouseConfig), so ClickHouse stops a read, and says so, before the
+ * client gives up on it. Before, the client dropped the request while the
+ * query ran on to its end on the server, and a grouped read sends nothing
+ * until it finishes. 'throw', because 'break' answers a grouped read with
+ * an empty body (INTERACTIVE_READ_TIME_LIMIT), which the sweep would take
+ * for "nothing to recover". getQuerySettings adds the per-query memory
+ * ceiling and the spill thresholds every guarded read carries.
+ *
+ * No guardrail tier: its read caps are sized for reads a person starts.
+ * The sweep reads its whole window by design, and the time limit already
+ * bounds it. The erasure job's and the pin materializer's statements are
+ * built in their own files and keep their own settings: a timed-out
+ * erasure read counts toward MAX_ERASURE_ATTEMPTS, and an unmaterialized
+ * pin protects nothing.
+ */
+export const FINALIZER_READ_TIME_LIMIT_SECONDS: number = 50;
+
+function withFinalizerReadLimits(
+  statement: Statement,
+  options?: {
+    // For a read that visits every row of a wide window: the sweep's.
+    boundScanMemory?: boolean;
+  },
+): Statement {
+  return statement.append(
+    getQuerySettings({
+      maxExecutionTimeInSeconds: FINALIZER_READ_TIME_LIMIT_SECONDS,
+      timeoutOverflowMode: "throw",
+      boundScanMemory: options?.boundScanMemory,
+    }),
+  );
+}
+
 /* The React Native recorder's chunks; see hasFootage below. */
 const REACT_NATIVE_RECORDER_KIND: SessionReplayRecorderKind = "rn-view-tree";
 
@@ -834,7 +872,7 @@ export function buildTabAggregateStatement(data: {
    * with ILLEGAL_AGGREGATION. Any other column read inside a later
    * aggregate needs the same treatment.
    */
-  return SQL`
+  return withFinalizerReadLimits(SQL`
     SELECT
       tabId AS tabId,
       rumApplicationId AS rumApplicationId,
@@ -1032,14 +1070,15 @@ export function buildTabAggregateStatement(data: {
       ORDER BY version DESC
       LIMIT 1 BY rumApplicationId, tabId, chunkIndex
     )
-    GROUP BY rumApplicationId, tabId`;
+    GROUP BY rumApplicationId, tabId`);
 }
 
 /*
  * The starts a session's header versions can have, as far as the caller
  * knows them (#12249): from the chunks, the earliest session start any of
- * them carries and the latest chunk end up to now; from the never-finalized sweep,
- * the start it found. buildProvisionalHeaderStatement widens them by
+ * them carries and the latest chunk end up to now; from the
+ * never-finalized sweep, the start it found.
+ * buildProvisionalHeaderStatement widens them by
  * SESSION_REPLAY_MAX_SESSION_MS on each side.
  */
 export interface HeaderStartTimeBounds {
@@ -1239,7 +1278,7 @@ export function buildProvisionalHeaderStatement(data: {
     ORDER BY version DESC
     LIMIT 1`);
 
-  return statement;
+  return withFinalizerReadLimits(statement);
 }
 
 /*
@@ -1345,7 +1384,7 @@ export function buildSessionExceptionFingerprintStatement(data: {
   statement.append(` AND ${EXCEPTION_ORIGINALS_SQL}`);
   statement.append(SQL` GROUP BY sessionId`);
 
-  return statement;
+  return withFinalizerReadLimits(statement);
 }
 
 export function buildSessionTraceIdStatement(data: {
@@ -1379,7 +1418,7 @@ export function buildSessionTraceIdStatement(data: {
     }} AND traceId != ''
     GROUP BY sessionId`);
 
-  return statement;
+  return withFinalizerReadLimits(statement);
 }
 
 /*
@@ -3805,6 +3844,28 @@ export interface NeverFinalizedSessionRef {
  * session still has its old provisional row visible, and a bare
  * `WHERE isFinalized = 0` would re-finalize every recently-finalized
  * session in the window on every run.
+ *
+ * Only sessions with a provisional row in the window are grouped (#12250).
+ * The GROUP BY used to hold every session of every project in the window,
+ * a few million an hour at the default retention, to find the few never
+ * finalized. The pre-filter reads provisional rows only, and
+ * idx_is_finalized lets it skip every block of four granules that holds
+ * none, which is most of every merged day. The groups are then the
+ * candidates, not every session.
+ *
+ * The pre-filter names a session by its project, application and id, not
+ * by its start. A session's finalized row can sit at another start than a
+ * provisional row: the finalized row is written at the earliest start its
+ * versions have (#12524), and a provisional row at a later start is never
+ * replaced. Named by its start, the re-check would see the provisional row
+ * alone and re-finalize the session every hour. GLOBAL, because RumSession
+ * is a Distributed table in a cluster: the subquery runs once, and every
+ * shard gets its result.
+ *
+ * The re-check reads from a session length before the floor, for the same
+ * reason. A session whose finalized row has slipped below the floor while
+ * a provisional row at a later start has not still has its finalized row
+ * seen.
  */
 export function buildNeverFinalizedStatement(data: {
   databaseName: string;
@@ -3813,8 +3874,12 @@ export function buildNeverFinalizedStatement(data: {
 }): Statement {
   const cutoff: Date = new Date(data.nowUnixMs - SWEEP_MIN_SESSION_AGE_MS);
   const floor: Date = new Date(data.nowUnixMs - SWEEP_LOOKBACK_MS);
+  const recheckFloor: Date = new Date(
+    floor.getTime() - SESSION_REPLAY_MAX_SESSION_MS,
+  );
 
-  return SQL`
+  return withFinalizerReadLimits(
+    SQL`
     SELECT
       toString(projectId) AS projectId,
       toString(rumApplicationId) AS rumApplicationId,
@@ -3823,20 +3888,36 @@ export function buildNeverFinalizedStatement(data: {
     FROM ${data.databaseName}.${AnalyticsTableName.RumSession}
     WHERE startTime >= ${{
       type: TableColumnType.DateTime64,
-      value: floor,
+      value: recheckFloor,
     }}
       AND startTime < ${{
         type: TableColumnType.DateTime64,
         value: cutoff,
       }}
       AND retentionDate >= now()
+      AND (projectId, rumApplicationId, sessionId) GLOBAL IN (
+        SELECT projectId, rumApplicationId, sessionId
+        FROM ${data.databaseName}.${AnalyticsTableName.RumSession}
+        WHERE startTime >= ${{
+          type: TableColumnType.DateTime64,
+          value: floor,
+        }}
+          AND startTime < ${{
+            type: TableColumnType.DateTime64,
+            value: cutoff,
+          }}
+          AND retentionDate >= now()
+          AND isFinalized = false
+      )
     GROUP BY projectId, rumApplicationId, sessionId
     HAVING argMax(toUInt8(isFinalized), version) = 0
     ORDER BY max(startTime) DESC
     LIMIT ${{
       type: TableColumnType.Number,
       value: data.limit,
-    }}`;
+    }}`,
+    { boundScanMemory: true },
+  );
 }
 
 /*

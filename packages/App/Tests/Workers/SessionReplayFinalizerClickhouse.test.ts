@@ -118,6 +118,7 @@ import {
   finalizeSession,
   FinalizeSessionOutcome,
   parseTabAggregateRow,
+  SWEEP_LOOKBACK_MS,
   SWEEP_MIN_SESSION_AGE_MS,
   TabChunkAggregate,
 } from "../../FeatureSet/Workers/Jobs/Rum/FinalizeSessions";
@@ -340,6 +341,7 @@ async function createTable(
   client: ClickhouseClient,
   clickhouse: ClickhouseDatabase,
   modelType: { new (): AnalyticsBaseModel },
+  databaseName: string = database,
 ): Promise<void> {
   const model: AnalyticsBaseModel = new modelType();
   const generator: StatementGenerator<AnalyticsBaseModel> =
@@ -358,7 +360,7 @@ async function createTable(
       : "MergeTree";
 
   await client.command({
-    query: `CREATE TABLE ${database}.${model.tableName} (${columns.query}) ENGINE = ${engine} PARTITION BY (${model.partitionKey}) ORDER BY (${model.sortKeys.join(", ")})`,
+    query: `CREATE TABLE ${databaseName}.${model.tableName} (${columns.query}) ENGINE = ${engine} PARTITION BY (${model.partitionKey}) ORDER BY (${model.sortKeys.join(", ")})`,
     query_params: columns.query_params,
   });
 }
@@ -1574,6 +1576,329 @@ integration("Rum:FinalizeSessions against ClickHouse", () => {
     expect(Number(headers[0]!["durationMs"])).toBe(CHUNK_DURATION_MS);
     expect(Number(headers[0]!["chunkCount"])).toBe(2);
     expect(Number(headers[0]!["eventCount"])).toBe(4);
+  });
+
+  /*
+   * #12250. The hourly sweep grouped every session of every project in its
+   * 35-day window to find the few never finalized. It now groups only the
+   * sessions with a provisional row there, named by session, not by start.
+   */
+  describe("the never-finalized sweep groups only its candidates (#12250)", () => {
+    // The sweep's read before #12250, as the yardstick.
+    function sweepBefore12250(data: {
+      databaseName: string;
+      nowUnixMs: number;
+    }): Statement {
+      return SQL`
+        SELECT
+          toString(projectId) AS projectId,
+          toString(rumApplicationId) AS rumApplicationId,
+          sessionId AS sessionId,
+          toUnixTimestamp64Milli(max(startTime)) AS startTimeUnixMs
+        FROM ${data.databaseName}.${AnalyticsTableName.RumSession}
+        WHERE startTime >= ${{
+          type: TableColumnType.DateTime64,
+          value: new Date(data.nowUnixMs - SWEEP_LOOKBACK_MS),
+        }}
+          AND startTime < ${{
+            type: TableColumnType.DateTime64,
+            value: new Date(data.nowUnixMs - SWEEP_MIN_SESSION_AGE_MS),
+          }}
+          AND retentionDate >= now()
+        GROUP BY projectId, rumApplicationId, sessionId
+        HAVING argMax(toUInt8(isFinalized), version) = 0
+        ORDER BY max(startTime) DESC
+        LIMIT 500`;
+    }
+
+    async function sweptSessionIds(
+      statement: Statement,
+    ): Promise<Array<string>> {
+      return (await readRows(statement)).map((row: JSONObject): string => {
+        return String(row["sessionId"]);
+      });
+    }
+
+    async function insertVersions(
+      versions: Array<{
+        sessionId: string;
+        startedAt: Date;
+        version: number;
+        isFinalized: boolean;
+      }>,
+    ): Promise<void> {
+      await RumSessionService.insertJsonRows(
+        versions.map(
+          (version: {
+            sessionId: string;
+            startedAt: Date;
+            version: number;
+            isFinalized: boolean;
+          }): JSONObject => {
+            return {
+              ...provisionalHeaderRow(),
+              _id: ObjectID.generateTimeOrdered().toString(),
+              sessionId: version.sessionId,
+              startTime: OneUptimeDate.toClickhouseDateTime64(
+                version.startedAt,
+              ),
+              clientReportedStartTime: OneUptimeDate.toClickhouseDateTime64(
+                version.startedAt,
+              ),
+              version: String(version.version),
+              isFinalized: version.isFinalized,
+            };
+          },
+        ),
+        { clickhouseSettings: { wait_for_async_insert: 1 } },
+      );
+    }
+
+    test("a session finalized at its earliest start, whose provisional row at a later start was never replaced, is not swept", async () => {
+      const movedSessionId: string = "b2c3d4e5f60718293a4b5c6d7e8f9012";
+      const neverFinalizedSessionId: string =
+        "c3d4e5f60718293a4b5c6d7e8f90123a";
+
+      /*
+       * What a merge leaves of #12524's session: the finalized row
+       * replaced the provisional row at the earliest start, and the
+       * provisional row a later upload wrote at a later start stays,
+       * because its sort key differs.
+       */
+      await insertVersions([
+        {
+          sessionId: movedSessionId,
+          startedAt: new Date(sessionStart.getTime() + 55 * 60 * 1000),
+          version: 1500,
+          isFinalized: false,
+        },
+        {
+          sessionId: movedSessionId,
+          startedAt: new Date(sessionStart.getTime() + 5 * 60 * 1000),
+          version: 2000,
+          isFinalized: true,
+        },
+        {
+          sessionId: neverFinalizedSessionId,
+          startedAt: new Date(sessionStart.getTime() + 5 * 60 * 1000),
+          version: 1000,
+          isFinalized: false,
+        },
+      ]);
+
+      const nowUnixMs: number = Date.now();
+      const swept: Array<string> = await sweptSessionIds(
+        buildNeverFinalizedStatement({
+          databaseName: database,
+          nowUnixMs: nowUnixMs,
+          limit: 500,
+        }),
+      );
+
+      expect(swept).toContain(neverFinalizedSessionId);
+      expect(swept).not.toContain(movedSessionId);
+
+      /*
+       * Named by its start, as the issue first proposed, the pre-filter
+       * hands the re-check the provisional row alone, and the session is
+       * re-finalized every hour.
+       */
+      const byStart: Statement = SQL`
+        SELECT sessionId
+        FROM ${database}.${AnalyticsTableName.RumSession}
+        WHERE (projectId, rumApplicationId, startTime, sessionId) GLOBAL IN (
+          SELECT projectId, rumApplicationId, startTime, sessionId
+          FROM ${database}.${AnalyticsTableName.RumSession}
+          WHERE isFinalized = false
+        )
+        GROUP BY projectId, rumApplicationId, sessionId
+        HAVING argMax(toUInt8(isFinalized), version) = 0`;
+
+      expect(await sweptSessionIds(byStart)).toContain(movedSessionId);
+    });
+
+    test("a finalized row just below the window's floor still keeps its session from being swept", async () => {
+      const straddlingSessionId: string = "d4e5f60718293a4b5c6d7e8f90123a4b";
+      const nowUnixMs: number = Date.now();
+      const floorUnixMs: number = nowUnixMs - SWEEP_LOOKBACK_MS;
+
+      await insertVersions([
+        {
+          sessionId: straddlingSessionId,
+          startedAt: new Date(floorUnixMs + 60 * 60 * 1000),
+          version: 1500,
+          isFinalized: false,
+        },
+        {
+          sessionId: straddlingSessionId,
+          startedAt: new Date(floorUnixMs - 60 * 60 * 1000),
+          version: 2000,
+          isFinalized: true,
+        },
+      ]);
+
+      expect(
+        await sweptSessionIds(
+          buildNeverFinalizedStatement({
+            databaseName: database,
+            nowUnixMs: nowUnixMs,
+            limit: 500,
+          }),
+        ),
+      ).not.toContain(straddlingSessionId);
+
+      // The read before #12250 stopped at the floor, and swept it.
+      expect(
+        await sweptSessionIds(
+          sweepBefore12250({ databaseName: database, nowUnixMs: nowUnixMs }),
+        ),
+      ).toContain(straddlingSessionId);
+    });
+
+    test("among many finalized sessions, it returns the same never-finalized ones as before, holding a fraction of the memory", async () => {
+      /*
+       * A database of its own, so the sessions the other tests leave are
+       * not in the comparison, and these are not in theirs.
+       */
+      const scaleDatabase: string = `${database}_sweep`;
+      const FINALIZED_SESSIONS: number = 200000;
+      const NEVER_FINALIZED_SESSIONS: number = 100;
+      const nowUnixMs: number = Date.now();
+
+      await client.command({ query: `CREATE DATABASE ${scaleDatabase}` });
+
+      try {
+        await createTable(
+          client,
+          clickhouse,
+          RumSession as unknown as { new (): AnalyticsBaseModel },
+          scaleDatabase,
+        );
+
+        /*
+         * Fifty projects of three applications each, their sessions a
+         * minute apart over the thirty days before the sweep's cutoff: the
+         * finalized ones as a merge leaves them, one row each, and the
+         * never-finalized ones spread among them.
+         */
+        for (const group of [
+          { prefix: "aa", count: FINALIZED_SESSIONS, isFinalized: true },
+          { prefix: "ff", count: NEVER_FINALIZED_SESSIONS, isFinalized: false },
+        ]) {
+          await client.command({
+            query: `
+              INSERT INTO ${scaleDatabase}.${AnalyticsTableName.RumSession}
+                (projectId, rumApplicationId, sessionId, startTime, version, isFinalized, retentionDate)
+              SELECT
+                concat('6600000000000000000000', leftPad(toString(number % 50), 2, '0')),
+                concat('66000000000000000000', leftPad(toString(number % 150), 4, '0')),
+                concat({prefix:String}, substring(lower(hex(MD5(toString(number)))), 3)),
+                {newest:DateTime64(9)} - toIntervalMinute((number * 431) % 43200),
+                {version:UInt64},
+                {isFinalized:Bool},
+                now() + toIntervalDay(60)
+              FROM numbers({count:UInt32})`,
+            query_params: {
+              prefix: group.prefix,
+              newest: OneUptimeDate.toClickhouseDateTime64(
+                new Date(nowUnixMs - SWEEP_MIN_SESSION_AGE_MS - 60 * 60 * 1000),
+              ),
+              version: group.isFinalized ? 2000 : 1000,
+              isFinalized: group.isFinalized,
+              count: group.count,
+            },
+          });
+        }
+
+        // Each read, under a query id of its own to find it in the log by.
+        const run: (
+          statement: Statement,
+          queryId: string,
+        ) => Promise<Array<string>> = async (
+          statement: Statement,
+          queryId: string,
+        ): Promise<Array<string>> => {
+          const result: { json: () => Promise<Array<JSONObject>> } =
+            await client.query({
+              query: statement.query,
+              query_params: statement.query_params,
+              query_id: queryId,
+              format: "JSONEachRow",
+            });
+
+          return (await result.json())
+            .map((row: JSONObject): string => {
+              return String(row["sessionId"]);
+            })
+            .sort();
+        };
+
+        const runId: string = ObjectID.generateTimeOrdered().toString();
+        const before: Array<string> = await run(
+          sweepBefore12250({
+            databaseName: scaleDatabase,
+            nowUnixMs: nowUnixMs,
+          }),
+          `sweep-before-${runId}`,
+        );
+        const after: Array<string> = await run(
+          buildNeverFinalizedStatement({
+            databaseName: scaleDatabase,
+            nowUnixMs: nowUnixMs,
+            limit: 500,
+          }),
+          `sweep-after-${runId}`,
+        );
+
+        expect(after).toHaveLength(NEVER_FINALIZED_SESSIONS);
+        expect(after).toEqual(before);
+        expect(
+          after.every((id: string): boolean => {
+            return id.startsWith("ff");
+          }),
+        ).toBe(true);
+
+        await client.command({ query: "SYSTEM FLUSH LOGS" });
+
+        const peaks: Array<JSONObject> = await (
+          await client.query({
+            query: `
+              SELECT query_id AS queryId, memory_usage AS peak
+              FROM system.query_log
+              WHERE query_id IN ({ids:Array(String)}) AND type = 'QueryFinish'`,
+            query_params: {
+              ids: [`sweep-before-${runId}`, `sweep-after-${runId}`],
+            },
+            format: "JSONEachRow",
+          })
+        ).json();
+        const peakOf: (queryId: string) => number = (
+          queryId: string,
+        ): number => {
+          return Number(
+            peaks.find((row: JSONObject): boolean => {
+              return row["queryId"] === queryId;
+            })?.["peak"],
+          );
+        };
+
+        const peakBefore: number = peakOf(`sweep-before-${runId}`);
+        const peakAfter: number = peakOf(`sweep-after-${runId}`);
+
+        /*
+         * The read before held a group for each of the 200,000 sessions.
+         * The pre-filter's groups are the hundred candidates, and its scan
+         * holds four threads' blocks of 8,192 rows.
+         */
+        expect(peakBefore).toBeGreaterThan(0);
+        expect(peakAfter).toBeGreaterThan(0);
+        expect(peakAfter * 5).toBeLessThan(peakBefore);
+      } finally {
+        await client.command({
+          query: `DROP DATABASE IF EXISTS ${scaleDatabase}`,
+        });
+      }
+    });
   });
 });
 
