@@ -1627,7 +1627,13 @@ describe("the project's job, out of time or failing part way", () => {
     await runJobs();
 
     expect(spies.rollups).not.toHaveBeenCalled();
+    // The sites due, then those to roll up by themselves (#12374): one MULTI each, and nothing written.
     expect(valkey.calls).toEqual([
+      "exec",
+      "sunionstore",
+      "del",
+      "expire",
+      "smembers",
       "exec",
       "sunionstore",
       "del",

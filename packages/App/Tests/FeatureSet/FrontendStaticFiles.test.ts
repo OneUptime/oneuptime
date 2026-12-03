@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "@jest/globals";
+import childProcess from "child_process";
 import fs from "fs";
 import http from "http";
 import os from "os";
@@ -11,6 +12,7 @@ import {
 import {
   getFrontendStaticFilesHandler,
   IMMUTABLE_CACHE_CONTROL,
+  IMMUTABLE_DIST_CHUNK_PATTERN,
   REVALIDATED_CACHE_CONTROL,
 } from "../../FeatureSet/Frontend/FrontendStaticFiles";
 import { APP_DIR, REPO_ROOT, readSource } from "./RouteReservationSource";
@@ -100,12 +102,29 @@ beforeAll(async () => {
     path.join(publicDirectory, "assets", "js", "tailwind-3.4.5.js"),
     script("tailwind", 900),
   );
+  /*
+   * An image a production build wrote as a file of its own, named for its
+   * content (Common/UI/esbuild-config.js, #12421): the wordmark, an SVG,
+   * which the build compresses, and a picture, which it leaves as it is.
+   */
+  fs.mkdirSync(path.join(publicDirectory, "dist", "assets"), {
+    recursive: true,
+  });
+  fs.writeFileSync(
+    path.join(publicDirectory, "dist", "assets", "3-transparent-YLAUWJCE.svg"),
+    `<svg xmlns="http://www.w3.org/2000/svg">${'<path fill="#121212" d="M0 0h10v10H0z"/>'.repeat(80)}</svg>`,
+  );
+  fs.writeFileSync(
+    path.join(publicDirectory, "dist", "assets", "photo-PHOTO123.png"),
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]),
+  );
 
   for (const compressed of [
     path.join(publicDirectory, "dist", "Index.js"),
     path.join(publicDirectory, "dist", "StatusPageRoutes-NEWHASH2.js"),
     path.join(publicDirectory, "dist", "Index-NEWHASH3.js"),
     path.join(publicDirectory, "assets", "js", "tailwind-3.4.5.js"),
+    path.join(publicDirectory, "dist", "assets", "3-transparent-YLAUWJCE.svg"),
   ]) {
     await EsbuildPrecompress.precompressFile(compressed);
   }
@@ -460,6 +479,168 @@ describe("a frontend's built files, as its build compressed them", () => {
     expect(chunk.contentEncoding).toBe("");
     expect(chunk.body).toBe("export const x = 1;\n");
     expect(chunk.cacheControl).toBe(IMMUTABLE_CACHE_CONTROL);
+  });
+
+  test("an image the build wrote as a file named for its content goes as its .br, as an SVG, and is kept a year (#12421)", async () => {
+    const reply: Reply = await request(
+      app(),
+      "/status-page/dist/assets/3-transparent-YLAUWJCE.svg",
+      { "accept-encoding": "gzip, deflate, br, zstd" },
+    );
+
+    expect(reply.status).toBe(200);
+    expect(reply.contentEncoding).toBe("br");
+    expect(
+      reply.bytes.equals(built("dist/assets/3-transparent-YLAUWJCE.svg.br")),
+    ).toBe(true);
+    expect(reply.contentType).toContain("image/svg+xml");
+    expect(reply.cacheControl).toBe(IMMUTABLE_CACHE_CONTROL);
+  });
+
+  test("a picture so named goes as it is, as a picture, and is kept a year", async () => {
+    const reply: Reply = await request(
+      app(),
+      "/status-page/dist/assets/photo-PHOTO123.png",
+      { "accept-encoding": "br, gzip" },
+    );
+
+    expect(reply.status).toBe(200);
+    expect(reply.contentEncoding).toBe("");
+    expect(reply.bytes.equals(built("dist/assets/photo-PHOTO123.png"))).toBe(
+      true,
+    );
+    expect(reply.contentType).toContain("image/png");
+    expect(reply.cacheControl).toBe(IMMUTABLE_CACHE_CONTROL);
+  });
+
+  test("an image a build removed is a 404 that is never kept", async () => {
+    const reply: Reply = await request(
+      app(),
+      "/status-page/dist/assets/3-transparent-OLDHASH9.svg",
+    );
+
+    expect(reply.status).toBe(404);
+    expect(reply.cacheControl).toBe("no-store");
+  });
+});
+
+/*
+ * A production build writes an image or a font of 1 KiB or more as a file
+ * named for its content (Common/UI/esbuild-config.js, #12421). Three places
+ * decide that such a name may be kept a year: the App, here; the ingress,
+ * whose hashed-file locations also keep it in nginx's cache; and the
+ * Dashboard's service worker, which answers it from its own cache. A kind
+ * of file the build writes that one of them leaves out is asked for again
+ * on every load there, so each is held to every kind the build writes.
+ */
+describe("a file a production build names for its content", () => {
+  const ESBUILD_CONFIG: string = path.join(
+    REPO_ROOT,
+    "Common",
+    "UI",
+    "esbuild-config.js",
+  );
+
+  // The build's own list, read where the build reads it.
+  const extensions: Array<string> = JSON.parse(
+    childProcess.execFileSync(
+      process.execPath,
+      [
+        "-e",
+        `console.log(JSON.stringify(require(${JSON.stringify(ESBUILD_CONFIG)}).ASSET_EXTENSIONS))`,
+      ],
+      { encoding: "utf8" },
+    ),
+  ) as Array<string>;
+
+  const nginx: string = readSource(REPO_ROOT, "Nginx", "default.conf.template");
+  const serviceWorker: string = readSource(
+    APP_DIR,
+    "FeatureSet",
+    "Dashboard",
+    "sw.js.template",
+  );
+
+  // Each hashed-file location's pattern: two for custom domains, one for the host.
+  const nginxPatterns: Array<RegExp> = [
+    ...nginx.matchAll(/location ~ "(\^[^"]*\/dist\/[^"]*)" \{/g),
+  ].map((match: RegExpMatchArray): RegExp => {
+    return new RegExp(match[1]!);
+  });
+
+  const serviceWorkerPattern: RegExp = ((): RegExp => {
+    const match: RegExpMatchArray | null = serviceWorker.match(
+      /const CONTENT_HASHED_BUNDLE_FILE = \/(.+)\/;/,
+    );
+
+    expect(match).not.toBeNull();
+
+    return new RegExp(match![1]!);
+  })();
+
+  const hashed: (extension: string) => string = (extension: string): string => {
+    return `/status-page/dist/assets/3-transparent-YLAUWJCE.${extension}`;
+  };
+
+  test("the build writes images and fonts so named", () => {
+    expect(extensions).toEqual(
+      expect.arrayContaining(["svg", "png", "jpg", "woff2"]),
+    );
+    expect(nginxPatterns).toHaveLength(3);
+  });
+
+  test("the App keeps every kind of it a year", () => {
+    for (const extension of ["js", "css", ...extensions]) {
+      expect([
+        extension,
+        IMMUTABLE_DIST_CHUNK_PATTERN.test(
+          path.join(
+            publicDirectory,
+            "dist",
+            "assets",
+            `logo-ABCDEFGH.${extension}`,
+          ),
+        ),
+      ]).toEqual([extension, true]);
+    }
+  });
+
+  test("the ingress keeps every kind of it a year, at each of its hashed-file locations", () => {
+    for (const pattern of nginxPatterns) {
+      for (const extension of ["js", "css", ...extensions]) {
+        expect([
+          pattern.source,
+          extension,
+          pattern.test(hashed(extension)),
+        ]).toEqual([pattern.source, extension, true]);
+      }
+    }
+  });
+
+  test("the Dashboard's service worker answers every kind of it from its cache", () => {
+    for (const extension of ["js", "css", ...extensions]) {
+      expect([extension, serviceWorkerPattern.test(hashed(extension))]).toEqual(
+        [extension, true],
+      );
+    }
+  });
+
+  test("none of them keeps a file whose name does not change with its content", () => {
+    for (const file of [
+      "/status-page/dist/Index.js",
+      "/status-page/dist/build.json",
+      "/status-page/dist/assets/logo.svg",
+      "/status-page/assets/img/logo.svg",
+    ]) {
+      expect([
+        file,
+        IMMUTABLE_DIST_CHUNK_PATTERN.test(file),
+        serviceWorkerPattern.test(file),
+        ...nginxPatterns.map((pattern: RegExp): boolean => {
+          return pattern.test(file);
+        }),
+      ]).toEqual([file, false, false, false, false, false]);
+    }
   });
 });
 

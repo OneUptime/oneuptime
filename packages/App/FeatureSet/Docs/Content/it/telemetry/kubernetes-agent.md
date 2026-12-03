@@ -732,7 +732,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
   --set serviceMesh.provider=istio
 ```
 
-Per Istio legge le statistiche Envoy di ogni sidecar `istio-proxy` (porta `15090`); per Linkerd, la porta di amministrazione di ogni `linkerd-proxy`. Il piano di controllo di nessuno dei due mesh viene raccolto: istiod (la scheda **Pilot**) e i componenti identity, destination e proxy-injector di Linkerd (la scheda **Piano di controllo**) servono le loro metriche su porte di amministrazione proprie, quindi quelle schede lo segnalano al posto dei grafici.
+Per Istio legge le statistiche Envoy di ogni sidecar `istio-proxy` (porta `15090`); per Linkerd, la porta di amministrazione di ogni `linkerd-proxy`. Il piano di controllo di nessuno dei due mesh viene raccolto: istiod (la scheda **Pilot**) e i componenti identity, destination e proxy-injector di Linkerd (la scheda **Piano di controllo**) servono le loro metriche su porte di amministrazione proprie, quindi quelle schede lo segnalano al posto dei grafici. Di ogni sidecar conserva solo le metriche che quella pagina mostra nei grafici, e i bucket della latenza delle richieste per i percentili, ogni 30 secondi: un sidecar espone centinaia di serie, e ogni pod della mesh ne ha uno. Per conservarne di più, aggiungi i loro nomi a `serviceMesh.istio.metricsAllowlist` o `serviceMesh.linkerd.metricsAllowlist`, oppure imposta la lista a `[]` per conservarle tutte.
 
 ### Metriche che l'agent non raccoglie
 

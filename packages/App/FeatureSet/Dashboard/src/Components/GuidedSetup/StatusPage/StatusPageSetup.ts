@@ -51,7 +51,7 @@ import {
  * StatusPageSetupApi.ts reads and writes the records.
  */
 
-export const STATUS_PAGE_SETUP: string = "status_page";
+export { STATUS_PAGE_SETUP } from "../GuidedSetupIds";
 
 /*
  * The docs' start-to-finish guide to this job (#6821), linked from the page:

@@ -7,15 +7,16 @@ import ObjectID from "../../Types/ObjectID";
 import SortOrder from "../../Types/BaseDatabase/SortOrder";
 import LIMIT_MAX from "../../Types/Database/LimitMax";
 import PositiveNumber from "../../Types/PositiveNumber";
-import QueryHelper from "../Types/Database/QueryHelper";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import logger from "../Utils/Logger";
 import RelationIdUtil from "../Utils/Database/RelationIdUtil";
 import SourceMapResolver, {
   MAX_FRAMES_TO_RESOLVE,
   MAX_SOURCE_MAP_SIZE_IN_BYTES,
+  ParsedBundle,
   SourceMapBundle,
 } from "../Utils/Telemetry/SourceMapResolver";
+import SourceMapCache from "../Utils/Telemetry/SourceMapCache";
 import {
   SourceMapMaxBytesPerResolve,
   SourceMapMaxMapsPerRelease,
@@ -331,10 +332,11 @@ export class Service extends ProjectReferencesService<Model> {
 
     /*
      * Two-step fetch: list bundle paths first (cheap — no content), then pull
-     * content only for the bundles a frame can match, and only as many of
-     * those as the byte budget allows. Maps can be tens of megabytes each, so
-     * loading a whole release for every exception view would be a memory
-     * hazard for no benefit.
+     * content only for the bundles a frame resolves through, among those a
+     * frame can match and the byte budget allows. Maps can be tens of
+     * megabytes each, so loading a whole release for every exception view
+     * would be a memory hazard for no benefit. Each map is read once, one at
+     * a time, and kept parsed for the views after (SourceMapCache, #12288).
      *
      * The listing reads with LIMIT_MAX rather than the per-release ceiling.
      * The ceiling counts distinct bundle PATHS, while a read limit counts
@@ -356,6 +358,8 @@ export class Service extends ProjectReferencesService<Model> {
         _id: true,
         bundlePath: true,
         createdAt: true,
+        // A kept map is the row as it was last written (SourceMapCache).
+        updatedAt: true,
         sizeInBytes: true,
       },
       sort: {
@@ -476,14 +480,17 @@ export class Service extends ProjectReferencesService<Model> {
     /*
      * The byte budget. This is the bound that used to be implied by the
      * per-release count and is a far tighter one, because it measures the
-     * thing that actually consumes memory. Lower-scoring maps that still fit
+     * maps' bytes rather than their rows. Lower-scoring maps that still fit
      * are kept (hence continue, not break) so a single oversized map does not
      * cost the rest of the stack trace its symbols.
      *
      * The best-scoring map is always attempted even if it alone exceeds the
      * budget: a budget configured below the per-map ceiling should degrade to
-     * "one map at a time", not to "nothing ever resolves". Peak is therefore
-     * max(SourceMapMaxBytesPerResolve, MAX_SOURCE_MAP_SIZE_IN_BYTES).
+     * "one map at a time", not to "nothing ever resolves".
+     *
+     * It bounds the maps one resolve may read, not the memory resolution
+     * holds: the maps are read one at a time, and what stays in memory is
+     * the maps SourceMapCache keeps, up to its own bound (#12288).
      */
     const matchedRows: Array<Model> = [];
     let budgetUsedInBytes: number = 0;
@@ -508,46 +515,12 @@ export class Service extends ProjectReferencesService<Model> {
       );
     }
 
-    const bundles: Array<SourceMapBundle> = [];
-
-    if (matchedRows.length > 0) {
-      const contentRows: Array<Model> = await this.findBy({
-        query: {
-          /*
-           * Tenant scoping repeated here even though ids are already
-           * tenant-scoped — defense in depth for a root query.
-           */
-          projectId: data.projectId,
-          _id: QueryHelper.any(
-            matchedRows.map((row: Model) => {
-              return new ObjectID(row.id!.toString());
-            }),
-          ),
-        },
-        select: {
-          _id: true,
-          bundlePath: true,
-          content: true,
-        },
-        limit: matchedRows.length,
-        skip: 0,
-        props: {
-          isRoot: true,
-        },
-      });
-
-      for (const row of contentRows) {
-        if (row.bundlePath && row.content) {
-          bundles.push({
-            bundlePath: row.bundlePath,
-            content: row.content,
-          });
-        }
-      }
-    }
-
     const resolvedFrames: Array<ResolvedStackFrame> =
-      SourceMapResolver.resolveFrames(data.frames, bundles);
+      await this.resolveThroughMaps({
+        projectId: data.projectId,
+        frames: data.frames,
+        rows: matchedRows,
+      });
 
     return {
       frames: resolvedFrames,
@@ -567,6 +540,133 @@ export class Service extends ProjectReferencesService<Model> {
        */
       sourceMapsSkippedForSize: sourceMapsSkippedForSize,
     };
+  }
+
+  /*
+   * The frames resolved through the stored maps given, the best matches
+   * first in `rows`: each frame through the map SourceMapResolver's
+   * resolveFrames would pick for it (pickBundle), the one sharing the most
+   * trailing segments with its file, the first in `rows` of equal ones.
+   *
+   * A map is read only for the frames that resolve through it, and one map
+   * at a time (#12288). Each is read through SourceMapCache, which keeps it
+   * parsed for the resolves after, and the frames it resolves are resolved
+   * before the next map is read, so a resolve holds one map, not all of its
+   * maps at once. A map no frame resolves through - another matches each of
+   * its frames as well - is not read at all.
+   */
+  private async resolveThroughMaps(data: {
+    projectId: ObjectID;
+    frames: Array<MinifiedStackFrame>;
+    rows: Array<Model>;
+  }): Promise<Array<ResolvedStackFrame>> {
+    const resolved: Array<ResolvedStackFrame> = data.frames.map(
+      (frame: MinifiedStackFrame): ResolvedStackFrame => {
+        return { ...frame, resolved: false };
+      },
+    );
+    const candidates: Array<{ bundlePath: string; row: Model }> = data.rows
+      .filter((row: Model) => {
+        return Boolean(row.bundlePath && row.id);
+      })
+      .map((row: Model): { bundlePath: string; row: Model } => {
+        return { bundlePath: row.bundlePath!, row: row };
+      });
+
+    // The frames each map resolves, by their place in the stack.
+    const framesOfRow: Map<Model, Array<number>> = new Map<
+      Model,
+      Array<number>
+    >();
+
+    /*
+     * The frames past MAX_FRAMES_TO_RESOLVE pass through unresolved, as
+     * SourceMapResolver.resolveFrames leaves them.
+     */
+    const framesToResolve: number = Math.min(
+      data.frames.length,
+      MAX_FRAMES_TO_RESOLVE,
+    );
+
+    for (let index: number = 0; index < framesToResolve; index++) {
+      const frame: MinifiedStackFrame = data.frames[index]!;
+
+      if (!SourceMapResolver.canResolve(frame)) {
+        continue;
+      }
+
+      const picked: { bundlePath: string; row: Model } | null =
+        SourceMapResolver.pickBundle(frame, candidates);
+
+      if (!picked) {
+        continue;
+      }
+
+      const frameIndexes: Array<number> = framesOfRow.get(picked.row) || [];
+
+      frameIndexes.push(index);
+      framesOfRow.set(picked.row, frameIndexes);
+    }
+
+    for (const [row, frameIndexes] of framesOfRow) {
+      const parsed: ParsedBundle | null = await SourceMapCache.get({
+        key: SourceMapCache.keyOf({
+          projectId: data.projectId,
+          sourceMapId: row.id!,
+          updatedAt: row.updatedAt,
+        }),
+        read: (): Promise<SourceMapBundle | null> => {
+          return this.readSourceMap({
+            projectId: data.projectId,
+            sourceMapId: row.id!,
+          });
+        },
+      });
+
+      for (const index of frameIndexes) {
+        resolved[index] = SourceMapResolver.resolveFrameIn(
+          data.frames[index]!,
+          parsed,
+        );
+      }
+    }
+
+    return resolved;
+  }
+
+  // One stored map, with its content; null when it is gone.
+  private async readSourceMap(data: {
+    projectId: ObjectID;
+    sourceMapId: ObjectID;
+  }): Promise<SourceMapBundle | null> {
+    const rows: Array<Model> = await this.findBy({
+      query: {
+        /*
+         * Tenant scoping repeated here even though ids are already
+         * tenant-scoped — defense in depth for a root query.
+         */
+        projectId: data.projectId,
+        _id: data.sourceMapId,
+      },
+      select: {
+        _id: true,
+        bundlePath: true,
+        content: true,
+      },
+      limit: 1,
+      skip: 0,
+      props: {
+        isRoot: true,
+      },
+    });
+
+    const row: Model | undefined = rows[0];
+
+    if (!row || !row.bundlePath || !row.content) {
+      return null;
+    }
+
+    return { bundlePath: row.bundlePath, content: row.content };
   }
 }
 

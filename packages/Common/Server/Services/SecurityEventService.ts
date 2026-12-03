@@ -475,6 +475,18 @@ export class SecurityEventService extends AnalyticsDatabaseService<SecurityEvent
     });
   }
 
+  // Its count in each window, per value of a column.
+  public override async countPerWindowAndValue(
+    data: Parameters<
+      AnalyticsDatabaseService<SecurityEvent>["countPerWindowAndValue"]
+    >[0],
+  ): Promise<void> {
+    return await super.countPerWindowAndValue({
+      ...data,
+      query: await this.bindWatchlists(data.query, data.props),
+    });
+  }
+
   public override async existsBy(
     existsBy: ExistsBy<SecurityEvent>,
   ): Promise<boolean> {

@@ -9,6 +9,9 @@ import LogQLClickhouseSource, {
   toLogQLLogRow,
 } from "../../../../Server/Utils/LogQL/LogQLClickhouseSource";
 import { Statement } from "../../../../Server/Utils/AnalyticsDatabase/Statement";
+import QueryTooLargeException, {
+  QueryReadLimit,
+} from "../../../../Types/Exception/QueryTooLargeException";
 import { JSONObject } from "../../../../Types/JSON";
 import ObjectID from "../../../../Types/ObjectID";
 import { LogQLLogSelector, LogQLQuery } from "../../../../Utils/LogQL/LogQLAst";
@@ -333,6 +336,63 @@ describe("what a read hands back is bounded", () => {
     expect(isResultLimitError({ type: "TOO_MANY_ROWS_OR_BYTES" })).toBe(true);
     expect(isResultLimitError({ code: "159" })).toBe(false);
     expect(isResultLimitError(new Error("down"))).toBe(false);
+  });
+
+  /*
+   * executeQuery reports a refusal for its size as a QueryTooLargeException
+   * (#12263): an answer over max_result_bytes is still this one, a read over
+   * its rows or bytes is not.
+   */
+  test("the refusal executeQuery reports is told apart by the bound it ran into", () => {
+    expect(
+      isResultLimitError(
+        new QueryTooLargeException(
+          "This query's answer is larger than one query may return. Ask for fewer rows, or try a shorter time range or more specific filters.",
+          QueryReadLimit.Result,
+        ),
+      ),
+    ).toBe(true);
+    expect(
+      isResultLimitError(
+        new QueryTooLargeException(
+          "This query would read more rows than one query may read. Try a shorter time range or more specific filters.",
+          QueryReadLimit.Rows,
+        ),
+      ),
+    ).toBe(false);
+  });
+
+  test("an answer over its bytes, as executeQuery reports it, is told what to ask for", async () => {
+    const source: LogQLClickhouseSource = new LogQLClickhouseSource({
+      projectId: PROJECT_ID,
+      serviceFilter: { serviceIds: [SERVICE_ID] },
+      readRows: async (): Promise<Array<JSONObject>> => {
+        throw new QueryTooLargeException(
+          "This query's answer is larger than one query may return. Ask for fewer rows, or try a shorter time range or more specific filters.",
+          QueryReadLimit.Result,
+        );
+      },
+    });
+
+    let thrown: unknown;
+
+    try {
+      await source.readLines({
+        selector: selectorOf('{service_name="checkout"}'),
+        startNs: START_NS,
+        endNs: END_NS,
+        direction: LogQLDirection.Backward,
+        limit: 100,
+      });
+    } catch (error: unknown) {
+      thrown = error;
+    }
+
+    expect(thrown).toBeInstanceOf(PromQLError);
+    expect((thrown as PromQLError).errorType).toBe(PromQLErrorType.Execution);
+    expect((thrown as PromQLError).message).toBe(
+      "the logs this query reads are more than 64\u00a0MB. Ask for fewer lines (a lower limit), a shorter time range, or add label matchers or line filters.",
+    );
   });
 
   test("a lookup of the levels present reads a bounded number of rows", async () => {

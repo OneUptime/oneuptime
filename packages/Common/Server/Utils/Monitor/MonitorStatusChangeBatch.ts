@@ -67,6 +67,12 @@ export default class MonitorStatusChangeBatch {
   private isDone: boolean = false;
 
   /*
+   * What follows the batch's status changes (`run`'s followUp): kept for
+   * those that reach it once it is done (forEachInOrder).
+   */
+  private followUp: FollowUpBatchFunction | null = null;
+
+  /*
    * The batch the running code makes its status changes in, while it takes
    * them: null outside one, and once it is done.
    */
@@ -96,21 +102,133 @@ export default class MonitorStatusChangeBatch {
     }
 
     const batch: MonitorStatusChangeBatch = new MonitorStatusChangeBatch();
+    batch.followUp = data.followUp;
 
     try {
       return await batches.run(batch, data.work);
     } finally {
       batch.isDone = true;
 
-      if (batch.changes.length > 0) {
+      await batch.followUpChanges(batch.changes.slice());
+    }
+  }
+
+  /*
+   * Runs `work` for each of `items`, at most `concurrency` at once
+   * (#12189), and puts the status changes they make in the batch they run
+   * in in the items' order - as one at a time would have made them - so
+   * what follows them, each status's monitors bridged and each channel's
+   * message, reads the same however their work interleaved:
+   *
+   *   - The status changes of each item's work are kept apart while it
+   *     runs - work it runs in a batch joins them - and are put in the
+   *     batch once every item's work is done, the first item's first. One
+   *     made after that, by work an item started and did not wait for, is
+   *     followed up on its own, as one made after a batch is done always is.
+   *   - Outside a batch, each is followed up as it is made, as always.
+   *   - The first error stops the items not yet started. The work already
+   *     started is waited for and its status changes are kept as above,
+   *     then that error is passed on - as one at a time, the status
+   *     changes made before it stand.
+   */
+  public static async forEachInOrder<T>(data: {
+    items: Array<T>;
+    concurrency: number;
+    work: (item: T) => Promise<void>;
+  }): Promise<void> {
+    const batch: MonitorStatusChangeBatch | null = this.getOpen();
+
+    // The batch each item's work makes its status changes in, by item.
+    const itemBatches: Array<MonitorStatusChangeBatch | undefined> = [];
+
+    let nextIndex: number = 0;
+    let failure: { error: unknown } | null = null;
+
+    const runItem: (index: number) => Promise<void> = async (
+      index: number,
+    ): Promise<void> => {
+      const item: T = data.items[index] as T;
+
+      if (!batch) {
+        return await data.work(item);
+      }
+
+      const itemBatch: MonitorStatusChangeBatch =
+        new MonitorStatusChangeBatch();
+      itemBatches[index] = itemBatch;
+
+      return await batches.run(itemBatch, (): Promise<void> => {
+        return data.work(item);
+      });
+    };
+
+    const worker: () => Promise<void> = async (): Promise<void> => {
+      while (!failure && nextIndex < data.items.length) {
+        const index: number = nextIndex++;
+
         try {
-          await data.followUp(batch.changes.slice());
-        } catch (err) {
-          logger.error(
-            `Could not follow up ${batch.changes.length} monitor status change(s) made together: ${err}`,
-          );
+          await runItem(index);
+        } catch (error) {
+          failure = failure || { error: error };
         }
       }
+    };
+
+    const workers: number = Math.max(
+      1,
+      Math.min(Math.floor(data.concurrency) || 1, data.items.length),
+    );
+
+    await Promise.all(
+      Array.from({ length: workers }, (): Promise<void> => {
+        return worker();
+      }),
+    );
+
+    if (batch) {
+      // Made after the batch was done: followed up on their own, in order.
+      const late: Array<BatchedMonitorStatusChange> = [];
+
+      for (const itemBatch of itemBatches) {
+        if (!itemBatch) {
+          continue;
+        }
+
+        itemBatch.isDone = true;
+
+        for (const change of itemBatch.changes) {
+          if (!batch.add(change)) {
+            late.push(change);
+          }
+        }
+      }
+
+      await batch.followUpChanges(late);
+    }
+
+    if (failure) {
+      throw (failure as { error: unknown }).error;
+    }
+  }
+
+  /*
+   * Hands `changes` to the batch's follow-up, if any: what it throws is
+   * logged, never passed on - the status changes stand whatever becomes of
+   * what follows them.
+   */
+  private async followUpChanges(
+    changes: Array<BatchedMonitorStatusChange>,
+  ): Promise<void> {
+    if (changes.length === 0 || !this.followUp) {
+      return;
+    }
+
+    try {
+      await this.followUp(changes);
+    } catch (err) {
+      logger.error(
+        `Could not follow up ${changes.length} monitor status change(s) made together: ${err}`,
+      );
     }
   }
 

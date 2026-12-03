@@ -33,8 +33,12 @@ import CompatibleIngestService from "./CompatibleIngestService";
  * {"detail"} for a body that is not an envelope or an event, 413 for one
  * whose JSON holds more than COMPATIBLE_JSON_MAX_VALUES values (counted
  * before it is parsed) - the SDK drops either - and 503 when the queue
- * cannot take it. An envelope's spans, logs and profiles are queued as
- * separate jobs, each counted against its own signal's ingestion budget
+ * cannot take it. While OneUptime catches up, a request is 429 with a
+ * Retry-After, for which the SDK pauses: before its body is read when
+ * every signal it may carry is refused (TelemetryIngestRouteOptions), and
+ * before any of it is queued when one it holds is (#12291). An
+ * envelope's spans, logs and profiles are queued as separate jobs, each
+ * counted against its own signal's ingestion budget
  * (CompatibleIngestService) at the size of the items it came from,
  * decompressed: its profiles against the profiles budget, its check-ins
  * and feedback against the logs one, and its attachments, replays and
@@ -75,7 +79,7 @@ export default class SentryIngestService {
         CompatibleTranslationKind.SentryEnvelope,
       );
     } catch (error) {
-      SentryIngestService.fail(error, res, next);
+      SentryIngestService.fail(error, req, res, next);
     }
   }
 
@@ -96,7 +100,7 @@ export default class SentryIngestService {
         CompatibleTranslationKind.SentryStoreEvent,
       );
     } catch (error) {
-      SentryIngestService.fail(error, res, next);
+      SentryIngestService.fail(error, req, res, next);
     }
   }
 
@@ -147,9 +151,21 @@ export default class SentryIngestService {
 
   private static fail(
     error: unknown,
+    req: ExpressRequest,
     res: ExpressResponse,
     next: NextFunction,
   ): void {
+    if (
+      CompatibleIngestFailureMapper.answerShed({
+        error: error,
+        req: req,
+        res: res,
+        surface: TelemetryIngestSurface.Sentry,
+      })
+    ) {
+      return;
+    }
+
     const failure: CompatibleIngestFailure | null =
       CompatibleIngestFailureMapper.fromError(error, [SentryEnvelopeError]);
 

@@ -626,7 +626,10 @@ function upstreamTargets() {
       BACKEND_APP_TARGET: exported(branch, "BACKEND_APP_TARGET"),
       BACKEND_APP_GRPC_TARGET: exported(branch, "BACKEND_APP_GRPC_TARGET"),
       BACKEND_INGEST_TARGET: exported(branch, "BACKEND_INGEST_TARGET"),
-      BACKEND_INGEST_GRPC_TARGET: exported(branch, "BACKEND_INGEST_GRPC_TARGET"),
+      BACKEND_INGEST_GRPC_TARGET: exported(
+        branch,
+        "BACKEND_INGEST_GRPC_TARGET",
+      ),
     };
   });
 }
@@ -635,11 +638,11 @@ const [KEEPALIVE_TARGETS, PER_REQUEST_TARGETS] = upstreamTargets();
 
 const UPSTREAM_MODES = [
   {
-    name: "per-request resolver (docker-compose)",
+    name: "per-request resolver (NGINX_UPSTREAM_KEEPALIVE=false)",
     environment: { ...PER_REQUEST_TARGETS },
   },
   {
-    name: "upstream keepalive pools (Kubernetes)",
+    name: "upstream keepalive pools (Docker Compose and Kubernetes)",
     environment: {
       ...KEEPALIVE_TARGETS,
       NGINX_UPSTREAM_KEEPALIVE: "true",
@@ -982,10 +985,13 @@ test("the OTLP/gRPC location still passes to the port the App's gRPC server bind
     "grpc_pass ${BACKEND_INGEST_GRPC_TARGET};",
   ]);
 
-  // ...and so do the Kubernetes-mode keepalive pools both targets can name.
+  // ...and so do the keepalive pools both targets can name.
   const source = stripComments(template);
   const [grpcPool] = findBlocks(source, /^upstream\s+backend_ingest_grpc\s*\{/);
-  const [ingestHttpPool] = findBlocks(source, /^upstream\s+backend_ingest\s*\{/);
+  const [ingestHttpPool] = findBlocks(
+    source,
+    /^upstream\s+backend_ingest\s*\{/,
+  );
   const [httpPool] = findBlocks(source, /^upstream\s+backend_app\s*\{/);
 
   assert.ok(

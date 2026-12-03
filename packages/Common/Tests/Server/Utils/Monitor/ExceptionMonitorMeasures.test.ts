@@ -11,20 +11,20 @@ import ExceptionMonitorMeasureReader, {
   ExceptionMonitorMeasures,
 } from "../../../../Server/Utils/Monitor/ExceptionMonitorMeasures";
 import ExceptionLearnedBaselineUtil from "../../../../Server/Utils/Monitor/ExceptionLearnedBaseline";
+import ExceptionMonitorExclusion, {
+  ExcludedExceptions,
+} from "../../../../Server/Utils/Monitor/ExceptionMonitorExclusion";
 import ExceptionMonitorCriteria from "../../../../Server/Utils/Monitor/Criteria/ExceptionMonitorCriteria";
 import MonitorCriteriaObservationBuilder from "../../../../Server/Utils/Monitor/MonitorCriteriaObservationBuilder";
 import TelemetryExceptionService from "../../../../Server/Services/TelemetryExceptionService";
 import ExceptionInstanceService from "../../../../Server/Services/ExceptionInstanceService";
 import SpanService from "../../../../Server/Services/SpanService";
 import NotEqual from "../../../../Types/BaseDatabase/NotEqual";
-import FindBy from "../../../../Server/Types/AnalyticsDatabase/FindBy";
 import logger from "../../../../Server/Utils/Logger";
-import ExceptionInstance from "../../../../Models/AnalyticsModels/ExceptionInstance";
 import InBetween from "../../../../Types/BaseDatabase/InBetween";
 import Includes from "../../../../Types/BaseDatabase/Includes";
 import IncludesNone from "../../../../Types/BaseDatabase/IncludesNone";
 import Search from "../../../../Types/BaseDatabase/Search";
-import SortOrder from "../../../../Types/BaseDatabase/SortOrder";
 import { SeededRandom, seededRandom } from "../../../Helpers/SeededRandom";
 import {
   CheckOn,
@@ -68,9 +68,26 @@ let groupCalls: Array<CountCall>;
 let occurrenceCalls: Array<CountCall>;
 let groupCounts: Array<number>;
 let previousOccurrences: number;
-// The fingerprints the window's occurrences carry, as the grouped read returns them.
+// The fingerprints the window's occurrences carry, one occurrence each.
 let occurrenceFingerprints: Array<string>;
-let fingerprintReads: Array<FindBy<ExceptionInstance>>;
+// The window's reads per fingerprint (ExceptionInstanceService.countByFingerprint).
+let fingerprintReads: Array<FingerprintRead>;
+
+interface FingerprintRead {
+  query: Record<string, unknown>;
+  props: Record<string, unknown>;
+}
+
+// The window's occurrences per fingerprint, as the grouped read returns them.
+function countsOf(fingerprints: Array<string>): Map<string, number> {
+  const counts: Map<string, number> = new Map<string, number>();
+
+  for (const fingerprint of fingerprints) {
+    counts.set(fingerprint, (counts.get(fingerprint) || 0) + 1);
+  }
+
+  return counts;
+}
 
 function stepWith(checkOns: Array<CheckOn>): MonitorStep {
   const step: MonitorStep = MonitorStep.getDefaultMonitorStep({
@@ -112,6 +129,8 @@ async function read(
   checkOns: Array<CheckOn>,
   overrides: Partial<MonitorStepExceptionMonitor> = {},
   exceptionCount: number = 40,
+  // The resolved and archived exceptions the monitor leaves out (#12264).
+  excluded: Array<string> = [],
 ): Promise<ExceptionMonitorMeasures> {
   return await ExceptionMonitorMeasureReader.read({
     projectId: PROJECT_ID,
@@ -121,6 +140,9 @@ async function read(
       projectId: PROJECT_ID,
       time: new InBetween(new Date(UNTIL.getTime() - 300000), UNTIL),
     },
+    excluded: excluded.length
+      ? ExceptionMonitorExclusion.of(excluded)
+      : undefined,
     exceptionCount,
     evaluateUntil: UNTIL,
   });
@@ -146,18 +168,12 @@ beforeEach(() => {
     occurrenceCalls.push({ query: args.query });
     return new PositiveNumber(previousOccurrences);
   }) as never);
-  jest.spyOn(ExceptionInstanceService, "findBy").mockImplementation((async (
-    args: FindBy<ExceptionInstance>,
-  ) => {
-    fingerprintReads.push(args);
-    return occurrenceFingerprints.map(
-      (fingerprint: string): ExceptionInstance => {
-        const row: ExceptionInstance = new ExceptionInstance();
-        row.fingerprint = fingerprint;
-        return row;
-      },
-    );
-  }) as never);
+  jest
+    .spyOn(ExceptionInstanceService, "countByFingerprint")
+    .mockImplementation((async (args: FingerprintRead) => {
+      fingerprintReads.push(args);
+      return countsOf(occurrenceFingerprints);
+    }) as never);
 });
 
 afterEach(() => {
@@ -352,6 +368,40 @@ describe("ExceptionMonitorMeasureReader.read", () => {
     ] as InBetween<Date>;
 
     expect(time.includesEnd).toBe(false);
+    expect(new Date(time.endValue).toISOString()).toBe(
+      "2026-10-30T11:55:00.000Z",
+    );
+  });
+
+  // #12264: counted per fingerprint, the resolved and archived left out of the sum.
+  test("with exceptions left out, the day before is added up without them, and none is sent", async () => {
+    occurrenceFingerprints = [
+      ...new Array<string>(2000).fill("fp-a"),
+      ...new Array<string>(880).fill("fp-b"),
+      ...new Array<string>(500).fill("resolved-x"),
+    ];
+
+    const measures: ExceptionMonitorMeasures = await read(
+      [CheckOn.ExceptionCountIncreasePercent],
+      {},
+      40,
+      ["resolved-x"],
+    );
+
+    // 2880 kept in the day before: 10 per five minutes, as without them.
+    expect(measures).toEqual({
+      exceptionCountBaseline: 10,
+      exceptionCountIncreasePercent: 300,
+    });
+    expect(occurrenceCalls).toHaveLength(0);
+    expect(fingerprintReads).toHaveLength(1);
+
+    const query: Record<string, unknown> = fingerprintReads[0]!.query;
+    expect("fingerprint" in query).toBe(false);
+    const time: InBetween<Date> = query["time"] as InBetween<Date>;
+    expect(new Date(time.startValue).toISOString()).toBe(
+      "2026-10-29T11:55:00.000Z",
+    );
     expect(new Date(time.endValue).toISOString()).toBe(
       "2026-10-30T11:55:00.000Z",
     );
@@ -562,12 +612,55 @@ describe("the sessions a share is taken of", () => {
       sessionsWithExceptionsPercent: 100,
     });
   });
+
+  /*
+   * #12264: distinct sessions cannot be added up per fingerprint, so their
+   * read leaves out the resolved and archived exceptions the window holds -
+   * a few at most - and never the project's whole list.
+   */
+  test("the sessions with an exception leave out only the resolved and archived the window holds", async () => {
+    occurrenceFingerprints = ["fp-a", "resolved-b", "fp-c", "resolved-a"];
+
+    await read([CheckOn.SessionsWithExceptionsPercent], {}, 40, [
+      "resolved-a",
+      "resolved-b",
+      "resolved-elsewhere",
+    ]);
+
+    expect(fingerprintReads).toHaveLength(1);
+    expect(exceptionSessionReads[0]!.query["fingerprint"]).toEqual(
+      new IncludesNone(["resolved-a", "resolved-b"]),
+    );
+    // The window's sessions are the spans': nothing is left out of them.
+    expect("fingerprint" in spanSessionReads[0]!.query).toBe(false);
+  });
+
+  test("none of them in the window: the sessions are read as they were", async () => {
+    occurrenceFingerprints = ["fp-a"];
+
+    await read([CheckOn.SessionsWithExceptionsPercent], {}, 40, [
+      "resolved-elsewhere",
+    ]);
+
+    expect("fingerprint" in exceptionSessionReads[0]!.query).toBe(false);
+  });
+
+  test("nothing left out: the window is not read per fingerprint for its sessions", async () => {
+    await read([CheckOn.SessionsWithExceptionsPercent]);
+
+    expect(fingerprintReads).toHaveLength(0);
+    expect("fingerprint" in exceptionSessionReads[0]!.query).toBe(false);
+  });
 });
 
 describe("the infrastructure entity filter on new and regressed exceptions", () => {
   const HOST: string = "host:web-1";
 
-  // The window's own occurrence query, as the worker builds it.
+  /*
+   * The window's own occurrence query, as the worker builds it: the
+   * resolved and archived exceptions it leaves out go with it, not in it
+   * (#12264).
+   */
   function countQueryOf(
     overrides: Partial<MonitorStepExceptionMonitor>,
   ): Record<string, unknown> {
@@ -577,19 +670,21 @@ describe("the infrastructure entity filter on new and regressed exceptions", () 
         UNTIL,
       ),
       projectId: PROJECT_ID,
-      fingerprint: new IncludesNone(["resolved-fp"]),
     };
   }
 
   async function readScoped(
     checkOns: Array<CheckOn>,
     overrides: Partial<MonitorStepExceptionMonitor> = { entityKeys: [HOST] },
+    windowCounts?: Map<string, number>,
   ): Promise<ExceptionMonitorMeasures> {
     return await ExceptionMonitorMeasureReader.read({
       projectId: PROJECT_ID,
       monitorStep: stepWith(checkOns),
       config: config(overrides),
       countQuery: countQueryOf(overrides),
+      excluded: ExceptionMonitorExclusion.of(["resolved-fp"]),
+      windowCounts,
       exceptionCount: 40,
       evaluateUntil: UNTIL,
     });
@@ -640,11 +735,8 @@ describe("the infrastructure entity filter on new and regressed exceptions", () 
     await readScoped([CheckOn.NewExceptionCount]);
 
     expect(fingerprintReads).toHaveLength(1);
-    const read: FindBy<ExceptionInstance> = fingerprintReads[0]!;
-    const query: Record<string, unknown> = read.query as Record<
-      string,
-      unknown
-    >;
+    const read: FingerprintRead = fingerprintReads[0]!;
+    const query: Record<string, unknown> = read.query;
 
     // The window's own occurrence query: its entities with every other filter.
     expect(query["projectId"]).toBe(PROJECT_ID);
@@ -653,7 +745,8 @@ describe("the infrastructure entity filter on new and regressed exceptions", () 
     expect(query["environment"]).toEqual(new Includes(["production"]));
     expect(query["exceptionType"]).toEqual(new Includes(["TypeError"]));
     expect(query["message"]).toEqual(new Search("cart"));
-    expect(query["fingerprint"]).toEqual(new IncludesNone(["resolved-fp"]));
+    // The resolved and archived are left out of what comes back, not sent.
+    expect("fingerprint" in query).toBe(false);
 
     const time: InBetween<Date> = query["time"] as InBetween<Date>;
     expect(new Date(time.startValue).toISOString()).toBe(
@@ -663,11 +756,8 @@ describe("the infrastructure entity filter on new and regressed exceptions", () 
       "2026-10-30T12:00:00.000Z",
     );
 
-    expect(read.groupBy).toEqual({ fingerprint: true });
-    expect(read.select).toEqual({ fingerprint: true });
-    expect(read.sort).toEqual({ fingerprint: SortOrder.Ascending });
-    expect(read.limit).toBe(ENTITY_FINGERPRINT_LIMIT);
-    expect(read.skip).toBe(0);
+    // Every fingerprint, counted: no limit to the read itself.
+    expect(Object.keys(read).sort()).toEqual(["props", "query"]);
     expect(read.props).toEqual({ isRoot: true });
   });
 
@@ -681,9 +771,9 @@ describe("the infrastructure entity filter on new and regressed exceptions", () 
       evaluateUntil: UNTIL,
     });
 
-    const time: InBetween<Date> = (
-      fingerprintReads[0]!.query as Record<string, unknown>
-    )["time"] as InBetween<Date>;
+    const time: InBetween<Date> = fingerprintReads[0]!.query[
+      "time"
+    ] as InBetween<Date>;
 
     expect(time.includesEnd).toBe(false);
     expect(new Date(time.endValue).toISOString()).toBe(UNTIL.toISOString());
@@ -700,9 +790,9 @@ describe("the infrastructure entity filter on new and regressed exceptions", () 
       evaluateUntil: UNTIL,
     });
 
-    const time: InBetween<Date> = (
-      fingerprintReads[0]!.query as Record<string, unknown>
-    )["time"] as InBetween<Date>;
+    const time: InBetween<Date> = fingerprintReads[0]!.query[
+      "time"
+    ] as InBetween<Date>;
     expect(new Date(time.startValue).toISOString()).toBe(
       "2026-10-30T11:50:00.000Z",
     );
@@ -755,10 +845,88 @@ describe("the infrastructure entity filter on new and regressed exceptions", () 
     );
   });
 
-  test("the usual count is the window's count moved back, the entities with it, and reads no fingerprints", async () => {
+  // #12264: left out of what the window read, as its count leaves them out.
+  test("a resolved or archived exception the window holds is not counted among", async () => {
+    occurrenceFingerprints = ["fp-a", "resolved-fp", "fp-b", "resolved-fp"];
+    groupCounts = [2, 1];
+
+    await readScoped([
+      CheckOn.NewExceptionCount,
+      CheckOn.RegressedExceptionCount,
+    ]);
+
+    expect(groupCalls).toHaveLength(2);
+
+    for (const call of groupCalls) {
+      expect(call.query["fingerprint"]).toEqual(new Includes(["fp-a", "fp-b"]));
+    }
+  });
+
+  test("only resolved or archived exceptions in the window: none new, none regressed, no group read", async () => {
+    occurrenceFingerprints = ["resolved-fp"];
+
+    expect(
+      await readScoped([
+        CheckOn.NewExceptionCount,
+        CheckOn.RegressedExceptionCount,
+      ]),
+    ).toEqual({ newExceptionCount: 0, regressedExceptionCount: 0 });
+    expect(groupCalls).toHaveLength(0);
+  });
+
+  test("the count's own read per fingerprint is used: the window is not read again", async () => {
+    groupCounts = [1];
+
+    const measures: ExceptionMonitorMeasures = await readScoped(
+      [CheckOn.NewExceptionCount],
+      { entityKeys: [HOST] },
+      new Map<string, number>([
+        ["fp-z", 4],
+        ["resolved-fp", 9],
+        ["fp-y", 1],
+      ]),
+    );
+
+    expect(measures).toEqual({ newExceptionCount: 1 });
+    expect(fingerprintReads).toHaveLength(0);
+    expect(groupCalls[0]!.query["fingerprint"]).toEqual(
+      new Includes(["fp-y", "fp-z"]),
+    );
+  });
+
+  test("the usual count is the window's count moved back, the entities with it, and reads no window fingerprints", async () => {
+    // The day before: 2880 kept, 10 per five minutes, and a resolved one.
+    occurrenceFingerprints = [
+      ...new Array<string>(2880).fill("fp-a"),
+      "resolved-fp",
+    ];
+
     const measures: ExceptionMonitorMeasures = await readScoped([
       CheckOn.ExceptionCountIncreasePercent,
     ]);
+
+    expect(measures.exceptionCountIncreasePercent).toBe(300);
+    // One read, the day before's: per fingerprint, the resolved left out of the sum.
+    expect(fingerprintReads).toHaveLength(1);
+
+    const query: Record<string, unknown> = fingerprintReads[0]!.query;
+    expect(query["entityKeys"]).toEqual(new Includes([HOST]));
+    expect("fingerprint" in query).toBe(false);
+    expect(
+      new Date((query["time"] as InBetween<Date>).endValue).toISOString(),
+    ).toBe("2026-10-30T11:55:00.000Z");
+  });
+
+  test("nothing left out, the usual count is one count of the day before, as it was", async () => {
+    const measures: ExceptionMonitorMeasures =
+      await ExceptionMonitorMeasureReader.read({
+        projectId: PROJECT_ID,
+        monitorStep: stepWith([CheckOn.ExceptionCountIncreasePercent]),
+        config: config({ entityKeys: [HOST] }),
+        countQuery: countQueryOf({ entityKeys: [HOST] }),
+        exceptionCount: 40,
+        evaluateUntil: UNTIL,
+      });
 
     expect(measures.exceptionCountIncreasePercent).toBe(300);
     expect(fingerprintReads).toHaveLength(0);
@@ -767,7 +935,33 @@ describe("the infrastructure entity filter on new and regressed exceptions", () 
     );
   });
 
-  test("at the limit it says so, and counts among the fingerprints it read", async () => {
+  test("past the limit it says so, and counts among the first fingerprints, in order", async () => {
+    occurrenceFingerprints = Array.from(
+      { length: ENTITY_FINGERPRINT_LIMIT + 1 },
+      (_value: unknown, index: number): string => {
+        return `fp-${String(index).padStart(5, "0")}`;
+      },
+    ).reverse();
+    const warn: SpyInstance<typeof logger.warn> = jest
+      .spyOn(logger, "warn")
+      .mockImplementation(() => {
+        return undefined as never;
+      });
+
+    await readScoped([CheckOn.NewExceptionCount]);
+
+    expect(warn).toHaveBeenCalledTimes(1);
+    const counted: Array<string> = (
+      groupCalls[0]!.query["fingerprint"] as Includes
+    ).values as Array<string>;
+    expect(counted).toHaveLength(ENTITY_FINGERPRINT_LIMIT);
+    expect(counted[0]).toBe("fp-00000");
+    expect(counted[ENTITY_FINGERPRINT_LIMIT - 1]).toBe(
+      `fp-${String(ENTITY_FINGERPRINT_LIMIT - 1).padStart(5, "0")}`,
+    );
+  });
+
+  test("at the limit, every fingerprint is counted among, and it says nothing", async () => {
     occurrenceFingerprints = Array.from(
       { length: ENTITY_FINGERPRINT_LIMIT },
       (_value: unknown, index: number): string => {
@@ -782,7 +976,7 @@ describe("the infrastructure entity filter on new and regressed exceptions", () 
 
     await readScoped([CheckOn.NewExceptionCount]);
 
-    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).not.toHaveBeenCalled();
     expect(
       (groupCalls[0]!.query["fingerprint"] as Includes).values,
     ).toHaveLength(ENTITY_FINGERPRINT_LIMIT);
@@ -802,7 +996,7 @@ describe("the infrastructure entity filter on new and regressed exceptions", () 
 
   test("a read that fails fails the measure, as the window's own count would", async () => {
     jest
-      .spyOn(ExceptionInstanceService, "findBy")
+      .spyOn(ExceptionInstanceService, "countByFingerprint")
       .mockRejectedValue(new Error("ClickHouse is away") as never);
 
     await expect(readScoped([CheckOn.NewExceptionCount])).rejects.toThrow(
@@ -937,7 +1131,10 @@ describe("a seeded sweep of entity-scoped and unscoped monitors", () => {
       };
       const monitorConfig: MonitorStepExceptionMonitor = config(monitor);
 
-      // The worker's count query: the window's occurrences, resolved and archived left out.
+      /*
+       * The worker's count query: the window's occurrences; the resolved and
+       * archived left out in-process (#12264), never sent with a read.
+       */
       const excluded: Array<string> = groups
         .filter((group: Group): boolean => {
           return (
@@ -954,18 +1151,14 @@ describe("a seeded sweep of entity-scoped and unscoped monitors", () => {
           UNTIL,
         ),
         projectId: PROJECT_ID,
-        ...(excluded.length > 0
-          ? { fingerprint: new IncludesNone(excluded) }
-          : {}),
       };
 
-      jest.spyOn(ExceptionInstanceService, "findBy").mockImplementation((async (
-        args: FindBy<ExceptionInstance>,
-      ) => {
-        const query: Record<string, unknown> = args.query as Record<
-          string,
-          unknown
-        >;
+      // The window's occurrences per fingerprint, of whatever its query names.
+      const countsFor: (
+        query: Record<string, unknown>,
+      ) => Map<string, number> = (
+        query: Record<string, unknown>,
+      ): Map<string, number> => {
         const time: InBetween<Date> = query["time"] as InBetween<Date>;
         const kept: Array<string> = [];
 
@@ -994,14 +1187,17 @@ describe("a seeded sweep of entity-scoped and unscoped monitors", () => {
           }
         }
 
-        return Array.from(new Set(kept)).map(
-          (fingerprint: string): ExceptionInstance => {
-            const row: ExceptionInstance = new ExceptionInstance();
-            row.fingerprint = fingerprint;
-            return row;
-          },
-        );
-      }) as never);
+        return countsOf(kept);
+      };
+
+      const reads: Array<Record<string, unknown>> = [];
+
+      jest
+        .spyOn(ExceptionInstanceService, "countByFingerprint")
+        .mockImplementation((async (args: FingerprintRead) => {
+          reads.push(args.query);
+          return countsFor(args.query);
+        }) as never);
 
       jest
         .spyOn(TelemetryExceptionService, "countBy")
@@ -1033,6 +1229,9 @@ describe("a seeded sweep of entity-scoped and unscoped monitors", () => {
           return new PositiveNumber(counted.length);
         }) as never);
 
+      // Every other round, the worker's own read of the window comes with it.
+      const givesWindowCounts: boolean = round % 2 === 0;
+
       const measures: ExceptionMonitorMeasures =
         await ExceptionMonitorMeasureReader.read({
           projectId: PROJECT_ID,
@@ -1042,9 +1241,18 @@ describe("a seeded sweep of entity-scoped and unscoped monitors", () => {
           ]),
           config: monitorConfig,
           countQuery,
+          excluded: ExceptionMonitorExclusion.of(excluded),
+          windowCounts: givesWindowCounts ? countsFor(countQuery) : undefined,
           exceptionCount: 0,
           evaluateUntil: UNTIL,
         });
+
+      // No read names a fingerprint to leave out, and the window is read at most once.
+      for (const query of reads) {
+        expect(query["fingerprint"]).toBeUndefined();
+      }
+
+      expect(reads.length).toBeLessThanOrEqual(givesWindowCounts ? 0 : 1);
 
       // The model.
       const window: [number, number] = [
@@ -1261,9 +1469,11 @@ describe("ExceptionMonitorMeasureReader.read: the learned baseline", () => {
 
   const countQuery: Record<string, unknown> = {
     projectId: PROJECT_ID,
-    fingerprint: new IncludesNone(["resolved-one"]),
     time: new InBetween(new Date(UNTIL.getTime() - 300000), UNTIL),
   };
+  const excluded: ExcludedExceptions = ExceptionMonitorExclusion.of([
+    "resolved-one",
+  ]);
 
   async function readStep(
     monitorStep: MonitorStep,
@@ -1274,6 +1484,7 @@ describe("ExceptionMonitorMeasureReader.read: the learned baseline", () => {
       monitorStep,
       config: config(overrides),
       countQuery,
+      excluded,
       exceptionCount: 40,
       evaluateUntil: UNTIL,
     });
@@ -1325,6 +1536,8 @@ describe("ExceptionMonitorMeasureReader.read: the learned baseline", () => {
       windowDays: 14,
     });
     expect(reads[0]!.countQuery).toBe(countQuery);
+    // The resolved and archived it leaves out go with it (#12264).
+    expect(reads[0]!.excluded).toBe(excluded);
   });
 
   test("one read per baseline window, not per criteria", async () => {

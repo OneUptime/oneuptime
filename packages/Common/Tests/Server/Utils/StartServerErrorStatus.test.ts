@@ -13,6 +13,12 @@ import Exception from "../../../Types/Exception/Exception";
 import ExceptionCode from "../../../Types/Exception/ExceptionCode";
 import NotFoundException from "../../../Types/Exception/NotFoundException";
 import QueryTimeoutException from "../../../Types/Exception/QueryTimeoutException";
+import QueryTooLargeException, {
+  QueryReadLimit,
+} from "../../../Types/Exception/QueryTooLargeException";
+import ClickhouseReadResult from "../../../Server/Utils/AnalyticsDatabase/ClickhouseReadResult";
+import { ClickHouseError } from "@clickhouse/client";
+import { NO_BREAK_SPACE } from "../../../Types/NoBreakSpaces";
 import {
   UNEXPLAINED_ERROR_MESSAGES,
   UnexplainedErrorKind,
@@ -166,6 +172,44 @@ describe("the express error handler never hands an invalid status to res.status(
   });
 
   /*
+   * A read ClickHouse refused for its size (issue #12263): over a guardrail
+   * tier's rows or bytes. It reached here as the raw ClickHouseError, which
+   * is not an Exception, and was answered with a 500 that explains nothing.
+   * The ClickHouse reader now hands on a QueryTooLargeException: 400, with
+   * what was too big and what to change.
+   */
+  it("answers a read refused for its size with 400 and its message, where the raw refusal was a bare 500", () => {
+    const refusal: ClickHouseError = new ClickHouseError({
+      message:
+        "Code: 158. DB::Exception: Limit for rows or bytes to read exceeded, max rows: 500.00 million, current rows: 519.37 million: While executing MergeTreeSelect(pool: ReadPoolInOrder, algorithm: InReverseOrder). (TOO_MANY_ROWS) (version 26.7.38.18 (official build))",
+      code: "158",
+      type: "TOO_MANY_ROWS",
+    });
+
+    handle(refusal);
+
+    expect(statuses).toEqual([500]);
+    expect(bodies).toEqual([{ error: UNEXPLAINED_ERROR_MESSAGES.server }]);
+
+    statuses = [];
+    bodies = [];
+
+    handle(
+      ClickhouseReadResult.toReadError(refusal, {
+        readLimits: { maxRowsToRead: 500_000_000 },
+      }) as Exception,
+    );
+
+    expect(statuses).toEqual([400]);
+    expect(bodies).toEqual([
+      {
+        error:
+          "This query would read more than 500 million rows, more than one query may read. Try a shorter time range or more specific filters.",
+      },
+    ]);
+  });
+
+  /*
    * What the issue's readers saw: JSON.parse's SyntaxError on the empty body
    * a stopped read answered with. It is not an Exception, so its message is
    * thrown away. The ClickHouse reader no longer lets one reach this handler
@@ -263,6 +307,19 @@ describe("Response.sendErrorResponse never hands an invalid status to res.status
     statuses = [];
     send(new BadDataException("Invalid Incident ID"));
     expect(statuses).toEqual([400]);
+  });
+
+  // A read refused for its size (issue #12263), from a route that sends it.
+  it("answers a read refused for its size with 400 and its message", () => {
+    const refused: QueryTooLargeException = new QueryTooLargeException(
+      `This query would read more than 10${NO_BREAK_SPACE}GiB of data, more than one query may read. Try a shorter time range or more specific filters.`,
+      QueryReadLimit.Bytes,
+    );
+
+    send(refused);
+
+    expect(statuses).toEqual([400]);
+    expect(bodies).toEqual([{ message: refused.message }]);
   });
 });
 

@@ -62,6 +62,7 @@ import PushDeviceType from "../../../Types/PushNotification/PushDeviceType";
 import PushNotificationMessage from "../../../Types/PushNotification/PushNotificationMessage";
 import { DEFAULT_READER_LANGUAGE } from "../../../Types/ReaderLanguage";
 import { Translator } from "../../../Types/Translator";
+import { isPhoneNotificationMethodUsableForDelivery } from "../../../Types/UserNotification/AdminPhoneVerificationPolicy";
 import UserNotificationStatus from "../../../Types/UserNotification/UserNotificationStatus";
 import { TwilioMessageKind } from "../../../Utils/Project/TwilioAccount";
 import {
@@ -127,7 +128,10 @@ import {
  * Each message is a row of the person's on-call timeline, as every page's
  * is: "Sending", then what its sender says - sent, or why not - so the
  * test's result reads what happened to each one. A method that is not
- * verified gets the row a real page writes for it, with the same words. A
+ * verified gets the row a real page writes for it, with the same words -
+ * unless it is a number an administrator added that this server pages
+ * before it is verified (#11265): a real page calls it, so a test does
+ * too (#12627). A
  * send that fails is handed to the handler of its kind, as every page's
  * is (OnCallSendFailure): Error over Sending only, and nothing at all for
  * a request to the Notification service that got no answer.
@@ -159,9 +163,31 @@ export default class OnCallTestPageDelivery {
     translator: Translator;
     // A fresh row of the person's timeline for this rule, as every page writes them.
     newTimelineRow: () => UserOnCallLogTimeline;
+    /*
+     * Whether this server pages numbers administrators added before they
+     * are verified (GlobalConfigService), as the page's own delivery read
+     * it. Left out, it does not.
+     */
+    allowUnverifiedAdminPhoneNotifications?: boolean | undefined;
   }): Promise<boolean> {
     const rule: UserNotificationRule = data.rule;
     const options: ExecuteNotificationRuleOptions = data.options;
+
+    // An SMS or a call goes where a real page's would (UserNotificationRuleService).
+    const isSmsUsable: boolean = isPhoneNotificationMethodUsableForDelivery({
+      isVerified: rule.userSms?.isVerified,
+      isAddedByAdmin: rule.userSms?.isAddedByAdmin,
+      allowUnverifiedAdminPhoneNotifications: Boolean(
+        data.allowUnverifiedAdminPhoneNotifications,
+      ),
+    });
+    const isCallUsable: boolean = isPhoneNotificationMethodUsableForDelivery({
+      isVerified: rule.userCall?.isVerified,
+      isAddedByAdmin: rule.userCall?.isAddedByAdmin,
+      allowUnverifiedAdminPhoneNotifications: Boolean(
+        data.allowUnverifiedAdminPhoneNotifications,
+      ),
+    });
 
     const context: OnCallTestPageContext = await this.readContext({
       options: options,
@@ -246,7 +272,7 @@ export default class OnCallTestPageDelivery {
 
     // SMS.
     if (rule.userSms?.phone) {
-      if (rule.userSms.isVerified) {
+      if (isSmsUsable) {
         deliveryAttempted = true;
 
         const row: UserOnCallLogTimeline = await this.writeSendingRow({
@@ -555,7 +581,7 @@ export default class OnCallTestPageDelivery {
 
     // CALL.
     if (rule.userCall?.phone) {
-      if (rule.userCall.isVerified) {
+      if (isCallUsable) {
         deliveryAttempted = true;
 
         const row: UserOnCallLogTimeline = await this.writeSendingRow({

@@ -13,7 +13,9 @@
  * aimed again.)
  *
  * This holds, for every server.js under packages/E2E that serves a page:
- *   - it serves InterVariable.woff2, or it is one of KNOWN_WITHOUT_INTER;
+ *   - it serves InterVariable.woff2, or Inter's subsets where a page's own
+ *     template names them (SuiteHelpers/InterSubsets.js, #12399), or it is
+ *     one of KNOWN_WITHOUT_INTER;
  *   - every server on that list still exists and still serves no Inter: a
  *     server that learns it leaves the list, so the list only shrinks.
  */
@@ -24,6 +26,8 @@ const path = require("path");
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const E2E_DIR = path.join(REPO_ROOT, "packages", "E2E");
 const INTER_FILE = "InterVariable.woff2";
+// What a fixture that renders a page's own template serves Inter with.
+const INTER_SUBSETS_HELPER = "SuiteHelpers/InterSubsets.js";
 
 // The fixture servers that still draw in the machine's font. Only shrinks.
 const KNOWN_WITHOUT_INTER = [
@@ -79,7 +83,7 @@ function servesAPage(source) {
 }
 
 function servesInter(source) {
-  return source.includes(INTER_FILE);
+  return source.includes(INTER_FILE) || source.includes(INTER_SUBSETS_HELPER);
 }
 
 const servers = fixtureServers(E2E_DIR).filter((file) => {
@@ -138,6 +142,7 @@ describe("the offline fixtures' servers", () => {
         ),
       ),
     ).toBe(true);
+    expect(fs.existsSync(path.join(E2E_DIR, INTER_SUBSETS_HELPER))).toBe(true);
 
     const index = fs.readFileSync(
       path.join(REPO_ROOT, "packages/App/FeatureSet/Dashboard/views/index.ejs"),

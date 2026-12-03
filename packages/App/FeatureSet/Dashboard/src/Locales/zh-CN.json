@@ -10249,7 +10249,7 @@
   "Compute derived metrics from expressions over your existing metrics. Results are materialized as new series, so dashboards and alerts can query cheap pre-computed values.": "通过对现有指标的表达式计算派生指标。结果将物化为新的序列，因此仪表板和警报可以查询低成本的预计算值。",
   "Compute hosts, and what Nova and Placement have promised to instances on each. Allocated is what is promised, not how busy a host is.": "计算主机，以及 Nova 和 Placement 向每台主机上的实例所承诺的资源。“已分配”是承诺量，而非主机的繁忙程度。",
   "Computed At": "Computed At",
-  "Computed Until": "Computed Until",
+  "Computed Until": "已计算至",
   "Computes": "Computes",
   "Concentric": "Concentric",
   "Concurrency Policy": "并发策略",
@@ -49464,8 +49464,8 @@
   "The 5 fullest datastores, by used space as a share of capacity. Each value is the datastore's latest report, however old, not the selected range.": "最满的 5 个数据存储，按已用空间占容量的比例排序。每个值都取自该数据存储的最新报告（无论多旧），而不是所选范围。",
   "The 5 guests using the most CPU at their latest report, each as a share of the CPU cores assigned to that guest. Guests that have sent no update in the last 15 minutes are left out.": "最近一次报告时 CPU 占用最高的 5 个客户机，每个都按分配给该客户机的 CPU 核心占比计算。过去 15 分钟内没有发送更新的客户机不计入。",
   "The 5 guests using the most memory at their latest report, in bytes, with a bar for each guest's usage as a share of its assigned memory. Guests that have sent no update in the last 15 minutes are left out.": "最近一次报告时内存占用最高的 5 个客户机，以字节为单位，每个客户机的进度条表示其占已分配内存的比例。过去 15 分钟内没有发送更新的客户机不计入。",
-  "The 5 pods using the most CPU, as a share of the allocatable CPU of the node each runs on (what the node can hand out to pods), or in cores where that is unknown. Uses each pod's latest minute of data from the past hour and ignores the time range picker.": "CPU 使用最多的 5 个 Pod，以占各自所在节点可分配 CPU（节点可分配给 Pod 的量）的比例表示，未知时以核心数表示。使用每个 Pod 在过去一小时内最新一分钟的数据，不受时间范围选择器影响。",
-  "The 5 pods using the most memory, as a share of the allocatable memory of the node each runs on (what the node can hand out to pods), with the amount below. Uses each pod's latest minute of data from the past hour and ignores the time range picker.": "内存使用最多的 5 个 Pod，以占各自所在节点可分配内存（节点可分配给 Pod 的量）的比例表示，下方为具体用量。使用每个 Pod 在过去一小时内最新一分钟的数据，不受时间范围选择器影响。",
+  "The 5 pods using the most CPU, as a share of the allocatable CPU of the node each runs on (what the node can hand out to pods), leaving out pods whose share is unknown. Uses each pod's latest reading from the last 15 minutes and ignores the time range picker.": "CPU 使用最多的 5 个 Pod，以占各自所在节点可分配 CPU（节点可分配给 Pod 的量）的比例表示，比例未知的 Pod 不列出。使用每个 Pod 在过去 15 分钟内的最新读数，不受时间范围选择器影响。",
+  "The 5 pods using the most memory, as a share of the allocatable memory of the node each runs on (what the node can hand out to pods), with the amount below. Uses each pod's latest reading from the last 15 minutes and ignores the time range picker.": "内存使用最多的 5 个 Pod，以占各自所在节点可分配内存（节点可分配给 Pod 的量）的比例表示，下方为具体用量。使用每个 Pod 在过去 15 分钟内的最新读数，不受时间范围选择器影响。",
   "The 5 powered-on VMs that spent the most time waiting for a physical CPU (CPU Ready), from the latest inventory, leaving out VMs with no data in the last 15 minutes. Above 10% a VM is slowed by busy hosts.": "等待物理 CPU 时间最长（CPU Ready）的 5 台已开机虚拟机，取自最新清单，不包括过去 15 分钟内没有数据的虚拟机。超过 10% 时，虚拟机会因主机繁忙而变慢。",
   "The 60-second timeouts keep the charts current and let the probe read the records within a minute.": "60 秒超时可让图表保持最新，并让探测器在一分钟内读取记录。",
   "The 95th percentile event duration in each interval: 95% of the page loads, requests and interactions in that interval finished faster than the line.": "每个区间内事件时长的第 95 百分位：该区间内 95% 的页面加载、请求和交互比这条线更快完成。",
@@ -71473,5 +71473,7 @@
   "Incidents that are not resolved yet, from every project you belong to. Open one to see who is responding and to post updates.": "您所在的所有项目中尚未解决的事件。打开一个即可查看谁在处理，并发布最新进展。",
   "No incidents to acknowledge": "没有待确认的事件",
   "Active incidents in every project you belong to": "您所在的所有项目中的活动事件",
-  "All Projects": "所有项目"
+  "All Projects": "所有项目",
+  "The budget's currency, as three letters: USD, EUR, GBP. Costs billed in it count; a USD budget also counts costs converted to US dollars.": "预算的货币，三个字母：USD、EUR、GBP。以该货币计费的成本计入预算；以 USD 计的预算还会计入已换算为美元的成本。",
+  "Next Rollup Due At": "下次汇总时间"
 }

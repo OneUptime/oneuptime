@@ -43,6 +43,8 @@ import logger from "../Utils/Logger";
 interface WorkerWaitingToStart {
   queueName: QueueName;
   worker: Worker;
+  // Jobs it runs at once.
+  concurrency: number;
 }
 
 const UUID_JOB_NAME_PATTERN: RegExp =
@@ -53,6 +55,11 @@ const UUID_RESUME_JOB_NAME_PATTERN: RegExp =
 export default class QueueWorker {
   private static jobsMayBeProcessed: boolean = false;
   private static workersWaitingToStart: Array<WorkerWaitingToStart> = [];
+  // Jobs the started workers of this process run at once, by queue.
+  private static jobsAtOnceByQueue: Map<QueueName, number> = new Map<
+    QueueName,
+    number
+  >();
 
   /*
    * Keep metric attribute cardinality strictly bounded even when a queue uses
@@ -97,15 +104,45 @@ export default class QueueWorker {
       QueueWorker.runWorker(entry.worker);
     }
 
-    if (waiting.length > 0) {
-      logger.info(
-        `Queue workers now take jobs: ${waiting
-          .map((entry: WorkerWaitingToStart) => {
-            return entry.queueName;
-          })
-          .join(", ")}.`,
+    QueueWorker.sayWorkersStarted(waiting);
+  }
+
+  /*
+   * Says which workers now take jobs, how many each runs at once, and how
+   * many the process runs at once in all, beside the Postgres pool's line
+   * (PostgresDatabase): the jobs of every queue share the queue jobs'
+   * Postgres connections (#12158).
+   */
+  private static sayWorkersStarted(
+    started: Array<{ queueName: QueueName; concurrency: number }>,
+  ): void {
+    if (started.length === 0) {
+      return;
+    }
+
+    for (const entry of started) {
+      QueueWorker.jobsAtOnceByQueue.set(
+        entry.queueName,
+        (QueueWorker.jobsAtOnceByQueue.get(entry.queueName) || 0) +
+          entry.concurrency,
       );
     }
+
+    let jobsAtOnce: number = 0;
+
+    for (const count of QueueWorker.jobsAtOnceByQueue.values()) {
+      jobsAtOnce += count;
+    }
+
+    logger.info(
+      `Queue workers now take jobs: ${started
+        .map((entry: { queueName: QueueName; concurrency: number }) => {
+          return `${entry.queueName} (${entry.concurrency} at once)`;
+        })
+        .join(
+          ", ",
+        )}. This process runs up to ${jobsAtOnce} jobs at once in all.`,
+    );
   }
 
   // Whether startProcessingJobs() has been called.
@@ -485,10 +522,14 @@ export default class QueueWorker {
 
     if (QueueWorker.jobsMayBeProcessed) {
       QueueWorker.runWorker(worker);
+      QueueWorker.sayWorkersStarted([
+        { queueName: queueName, concurrency: options.concurrency },
+      ]);
     } else {
       QueueWorker.workersWaitingToStart.push({
         queueName: queueName,
         worker: worker,
+        concurrency: options.concurrency,
       });
     }
 

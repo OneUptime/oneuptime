@@ -61,8 +61,28 @@ const QUERY_SETTINGS: string = getQuerySettings({
   tier: "interactive",
 }).trimStart();
 
+/*
+ * The series' reads: each side walks the sort key newest-first and stops at
+ * MAX_SPANS_PER_SIDE, so no row cap (#12263, stopsAtLimit). ClickHouse checks
+ * one against every row of the window each side opens, added up: twice the
+ * project's spans in the range, which refused the series of a range whose
+ * count above read within the cap.
+ */
+const SERIES_QUERY_SETTINGS: string = getQuerySettings({
+  maxExecutionTimeInSeconds: 30,
+  timeoutOverflowMode: "throw",
+  maxMemoryUsageInBytes: 2000000000,
+  boundScanMemory: true,
+  tier: "interactive",
+  stopsAtLimit: true,
+}).trimStart();
+
 export interface ServiceDependencyTimeseriesSqlParams {
   projectIdSql: string;
+  /*
+   * Read as assumeNotNull(primaryEntityType), so idx_service_type can skip
+   * other types' granules (#12641, PrimaryEntityTypeCondition).
+   */
   serviceTypeSql: string;
   callerIdSql: string;
   calleeIdSql: string;
@@ -83,7 +103,7 @@ export function buildServiceDependencyTimeseriesCountSql(
               AND startTime >= ${params.startSql}
               AND startTime < ${params.endSql}
               AND retentionDate >= now()
-              AND primaryEntityType = '${params.serviceTypeSql}'
+              AND assumeNotNull(primaryEntityType) = '${params.serviceTypeSql}'
               AND primaryEntityId IN ('${params.callerIdSql}', '${params.calleeIdSql}')
               AND kind != '${SpanKind.Internal}'
             ${QUERY_SETTINGS}
@@ -107,7 +127,7 @@ export function buildServiceDependencyTimeseriesSql(
                 AND startTime >= ${params.startSql}
                 AND startTime < ${params.endSql}
                 AND retentionDate >= now()
-                AND primaryEntityType = '${params.serviceTypeSql}'
+                AND assumeNotNull(primaryEntityType) = '${params.serviceTypeSql}'
                 AND primaryEntityId = '${params.callerIdSql}'
                 AND kind != '${SpanKind.Internal}'
               ORDER BY startTime DESC
@@ -121,7 +141,7 @@ export function buildServiceDependencyTimeseriesSql(
                 AND startTime >= ${params.startSql}
                 AND startTime < ${params.endSql}
                 AND retentionDate >= now()
-                AND primaryEntityType = '${params.serviceTypeSql}'
+                AND assumeNotNull(primaryEntityType) = '${params.serviceTypeSql}'
                 AND primaryEntityId = '${params.calleeIdSql}'
                 AND kind IN ${ENTRY_KINDS_SQL}
                 AND parentSpanId IS NOT NULL
@@ -133,7 +153,7 @@ export function buildServiceDependencyTimeseriesSql(
             GROUP BY bucketStart
             ORDER BY bucketStart
             LIMIT ${MAX_RESULT_BUCKETS}
-            ${QUERY_SETTINGS}
+            ${SERIES_QUERY_SETTINGS}
           `;
 }
 

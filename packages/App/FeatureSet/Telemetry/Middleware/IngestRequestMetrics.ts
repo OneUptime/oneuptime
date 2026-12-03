@@ -2,6 +2,7 @@ import {
   ExpressRequest,
   ExpressResponse,
   NextFunction,
+  OneUptimeRequest,
   RequestHandler,
 } from "Common/Server/Utils/Express";
 import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
@@ -33,10 +34,19 @@ import TelemetryIngestSurface from "Common/Types/Telemetry/TelemetryIngestSurfac
  * The payload size is the body as received, before its coding is undone.
  * Routes that read their bodies after the key check record their size once
  * the body is read (OtelRequestMiddleware.readBodyAfterKey,
- * CompatibleIngestBody); routes whose body was read earlier (or after auth
- * by AppBodyParsers / RequestBodyAfterAuthentication) fall back to measuring
- * req.body or Content-Length at response completion so no surface silently
- * drops payload size metrics.
+ * CompatibleIngestBody). Any other body is measured as it was read
+ * (bytesReadOf): its Content-Length - the bytes sent - or, sent without
+ * one, the bytes the App's parsers read off the connection (a gzip body's
+ * compressed, OneUptimeRequest.bodyBytesRead), or the body itself while it
+ * is bytes or text. One StartServer read before routing is recorded when
+ * this runs; one read after it (AppBodyParsers /
+ * RequestBodyAfterAuthentication) once the route has answered, whatever
+ * its handler made of req.body - or, never read, at its Content-Length
+ * when the route accepted it - so no surface silently drops payload size
+ * metrics. A parsed body is not serialized again to be measured (#12290):
+ * that was a full JSON.stringify of every such batch - a Fluent batch of up
+ * to 50 MiB, after its answer was sent - of the body as its handler had
+ * reshaped it, not what was sent.
  */
 
 export type IngestMetricsSignal =
@@ -75,6 +85,7 @@ const PENDING_PAYLOADS: WeakMap<
   Record<string, string>
 > = new WeakMap<ExpressRequest, Record<string, string>>();
 
+// The bytes a body holds while it is bytes or text: 0 for one parsed (#12290).
 export const bodyBytesOf: (body: unknown) => number = (
   body: unknown,
 ): number => {
@@ -84,17 +95,6 @@ export const bodyBytesOf: (body: unknown) => number = (
 
   if (typeof body === "string") {
     return Buffer.byteLength(body);
-  }
-
-  if (body !== null && body !== undefined && typeof body === "object") {
-    try {
-      const serialized: string | undefined = JSON.stringify(body);
-      if (serialized && serialized.length > 2) {
-        return Buffer.byteLength(serialized);
-      }
-    } catch {
-      return 0;
-    }
   }
 
   return 0;
@@ -113,6 +113,30 @@ const contentLengthBytesOf: (req: ExpressRequest) => number = (
     return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
   }
   return 0;
+};
+
+/*
+ * The bytes a request's body arrived as, once it is read: its
+ * Content-Length - the bytes sent, before their coding is undone - or, sent
+ * without one, what the App's parsers read of it (bodyBytesRead: a gzip
+ * body's compressed), or the body itself while it is bytes or text. 0
+ * while it is unread, or read and empty.
+ */
+export const bytesReadOf: (req: ExpressRequest) => number = (
+  req: ExpressRequest,
+): number => {
+  const counted: unknown = (req as OneUptimeRequest).bodyBytesRead;
+  const read: number =
+    typeof counted === "number" && Number.isFinite(counted) && counted > 0
+      ? counted
+      : 0;
+  const held: number = bodyBytesOf((req as { body?: unknown }).body);
+
+  if (read === 0 && held === 0) {
+    return 0;
+  }
+
+  return contentLengthBytesOf(req) || read || held;
 };
 
 const emitPayloadBytes: (
@@ -152,7 +176,8 @@ export const ingestMetricsMiddleware: (
       "telemetry.surface": surfaceName,
     };
 
-    const payloadBytes: number = bodyBytesOf((req as { body?: unknown }).body);
+    // A body StartServer read before routing: as it was read.
+    const payloadBytes: number = bytesReadOf(req);
 
     if (payloadBytes > 0) {
       emitPayloadBytes(payloadBytes, payloadAttributes);
@@ -178,9 +203,10 @@ export const ingestMetricsMiddleware: (
       /*
        * If the route read its body after auth via generic body parsers
        * (AppBodyParsers / RequestBodyAfterAuthentication) rather than calling
-       * IngestRequestMetrics.recordPayloadSize explicitly, measure the body or
-       * Content-Length here for accepted requests so every surface emits byte
-       * volume metrics. Requests rejected before reading the body still emit 0.
+       * IngestRequestMetrics.recordPayloadSize explicitly, measure it here as
+       * it was read, or a body never read at its Content-Length for accepted
+       * requests, so every surface emits byte volume metrics. Requests
+       * rejected before reading the body still emit 0.
        */
       const pendingAttributes: Record<string, string> | undefined =
         PENDING_PAYLOADS.get(req);
@@ -188,7 +214,7 @@ export const ingestMetricsMiddleware: (
 
       if (pendingAttributes) {
         const lateBytes: number =
-          bodyBytesOf((req as { body?: unknown }).body) ||
+          bytesReadOf(req) ||
           (outcome === "accepted" ? contentLengthBytesOf(req) : 0);
         if (lateBytes > 0) {
           emitPayloadBytes(lateBytes, pendingAttributes);

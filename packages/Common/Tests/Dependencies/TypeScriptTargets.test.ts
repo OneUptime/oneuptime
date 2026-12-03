@@ -22,11 +22,10 @@ import ts from "typescript";
  * field is set (the models' decorated columns among them).
  *
  * The browser bundles are built by esbuild with its own target
- * (Common/UI/esbuild-config.js, es2017; EsbuildConfig.test.ts), which
- * does not read a tsconfig's. The front ends' tsconfigs only type-check,
- * and stay at that same target, so TypeScript still refuses what esbuild
- * cannot lower for those browsers - a regular expression's lookbehind or
- * named groups, which Safari before 16.4 does not run.
+ * (Common/UI/esbuild-config.js, es2020 since #12418; EsbuildTarget.test.ts),
+ * which does not read a tsconfig's. The front ends' tsconfigs only
+ * type-check, at ES2017, no newer than the bundles' target: what the
+ * type-check lets through, a bundle writes as it is, with nothing lowered.
  */
 
 // packages/Common/Tests/Dependencies -> the repository root.
@@ -82,8 +81,11 @@ const OWN_TARGETS: ReadonlyArray<string> = [
   "packages/MobileApp/tsconfig.json",
 ];
 
-// The esbuild target of the browser bundles, Common/UI/esbuild-config.js.
-const BROWSER_BUNDLE_TARGET: ts.ScriptTarget = ts.ScriptTarget.ES2017;
+// What the front ends' tsconfigs type-check at.
+const BROWSER_TYPE_CHECK_TARGET: ts.ScriptTarget = ts.ScriptTarget.ES2017;
+
+// The esbuild target of the browser bundles, Common/UI/esbuild-config.js (#12418).
+const BROWSER_BUNDLE_TARGET: ts.ScriptTarget = ts.ScriptTarget.ES2020;
 
 interface CompilerOptions {
   target: ts.ScriptTarget | undefined;
@@ -176,16 +178,16 @@ describe("the TypeScript target of every package", () => {
   );
 
   test.each(inThisCheckout(BROWSER_TSCONFIGS))(
-    "%s type-checks at the browser bundles' target",
+    "%s type-checks at the front ends' target",
     (relativePath: string) => {
       expect({
         relativePath,
         target: nameOf(compilerOptionsOf(relativePath).target),
-      }).toEqual({ relativePath, target: nameOf(BROWSER_BUNDLE_TARGET) });
+      }).toEqual({ relativePath, target: nameOf(BROWSER_TYPE_CHECK_TARGET) });
     },
   );
 
-  test("the browser bundles' target is still the one these front ends type-check at", () => {
+  test("the browser bundles' target is esbuild-config.js's, and no older than the one the front ends type-check at", () => {
     const config: string = fs.readFileSync(
       path.join(ROOT, "packages/Common/UI/esbuild-config.js"),
       "utf8",
@@ -193,6 +195,10 @@ describe("the TypeScript target of every package", () => {
 
     expect(config).toContain(
       `target: "${nameOf(BROWSER_BUNDLE_TARGET).toLowerCase()}"`,
+    );
+    // So a bundle never rewrites what the type-check let through.
+    expect(BROWSER_TYPE_CHECK_TARGET).toBeLessThanOrEqual(
+      BROWSER_BUNDLE_TARGET,
     );
   });
 

@@ -1,5 +1,9 @@
 import { buildNotificationSms } from "Common/Utils/Sms/NotificationSms";
 import RunCron from "../../Utils/Cron";
+import OwnerNotificationJobs, {
+  OwnerNotificationRows,
+  rowsOfEach,
+} from "../../Utils/OwnerNotificationJobs";
 import JobDeadline from "Common/Server/Utils/JobDeadline";
 import { CallRequestMessage } from "Common/Types/Call/CallRequest";
 import OneUptimeDate from "Common/Types/Date";
@@ -100,7 +104,20 @@ const ALERT_SELECT: Select<Alert> = {
 
 RunCron(
   "AlertOwner:SendCreatedResourceEmail",
-  { schedule: EVERY_MINUTE, runOnStartup: false },
+  {
+    schedule: EVERY_MINUTE,
+    runOnStartup: false,
+    // Run in a minute only when an alert is due to be told of (OwnerNotificationJobs).
+    dispatchedBy: OwnerNotificationJobs.whenThereIsWork({
+      kinds: [OwnerNotificationKind.AlertCreated],
+      rows: (now: Date): Array<OwnerNotificationRows> => {
+        return rowsOfEach(
+          AlertService,
+          AlertService.getCreatedNotificationsDueQueries(now),
+        );
+      },
+    }),
+  },
   async (deadline: JobDeadline = JobDeadline.none()): Promise<void> => {
     /*
      * The owners a run that stopped part way left untold - a worker killed

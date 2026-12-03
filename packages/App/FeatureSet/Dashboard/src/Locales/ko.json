@@ -10249,7 +10249,7 @@
   "Compute derived metrics from expressions over your existing metrics. Results are materialized as new series, so dashboards and alerts can query cheap pre-computed values.": "기존 메트릭에 대한 표현식에서 파생 메트릭을 계산합니다. 결과는 새로운 시리즈로 구체화되므로 대시보드와 경고가 사전 계산된 값을 저렴하게 조회할 수 있습니다.",
   "Compute hosts, and what Nova and Placement have promised to instances on each. Allocated is what is promised, not how busy a host is.": "컴퓨트 호스트와, Nova와 Placement가 각 호스트의 인스턴스에 약속한 양입니다. 할당됨은 약속된 양이며 호스트의 사용 부하가 아닙니다.",
   "Computed At": "Computed At",
-  "Computed Until": "Computed Until",
+  "Computed Until": "계산 완료 시점",
   "Computes": "Computes",
   "Concentric": "Concentric",
   "Concurrency Policy": "동시성 정책",
@@ -49464,8 +49464,8 @@
   "The 5 fullest datastores, by used space as a share of capacity. Each value is the datastore's latest report, however old, not the selected range.": "용량 대비 사용 공간 비율 기준으로 가장 많이 찬 데이터스토어 5개입니다. 각 값은 선택한 범위가 아니라, 얼마나 오래되었든 데이터스토어의 최신 보고 값입니다.",
   "The 5 guests using the most CPU at their latest report, each as a share of the CPU cores assigned to that guest. Guests that have sent no update in the last 15 minutes are left out.": "최근 보고 기준으로 CPU를 가장 많이 사용하는 게스트 5개이며, 각각 해당 게스트에 할당된 CPU 코어 대비 비율로 나타냅니다. 지난 15분 동안 업데이트를 보내지 않은 게스트는 제외됩니다.",
   "The 5 guests using the most memory at their latest report, in bytes, with a bar for each guest's usage as a share of its assigned memory. Guests that have sent no update in the last 15 minutes are left out.": "최근 보고 기준으로 메모리를 가장 많이 사용하는 게스트 5개를 바이트로 표시하며, 막대는 각 게스트에 할당된 메모리 대비 사용 비율입니다. 지난 15분 동안 업데이트를 보내지 않은 게스트는 제외됩니다.",
-  "The 5 pods using the most CPU, as a share of the allocatable CPU of the node each runs on (what the node can hand out to pods), or in cores where that is unknown. Uses each pod's latest minute of data from the past hour and ignores the time range picker.": "CPU를 가장 많이 쓰는 파드 5개로, 각 파드가 실행되는 노드의 할당 가능 CPU(노드가 파드에 내줄 수 있는 양) 대비 비율이며 이를 알 수 없으면 코어 수로 표시합니다. 지난 1시간 중 각 파드의 마지막 1분 데이터를 사용하며 시간 범위 선택기는 무시합니다.",
-  "The 5 pods using the most memory, as a share of the allocatable memory of the node each runs on (what the node can hand out to pods), with the amount below. Uses each pod's latest minute of data from the past hour and ignores the time range picker.": "메모리를 가장 많이 쓰는 파드 5개로, 각 파드가 실행되는 노드의 할당 가능 메모리(노드가 파드에 내줄 수 있는 양) 대비 비율이며 아래에 사용량이 표시됩니다. 지난 1시간 중 각 파드의 마지막 1분 데이터를 사용하며 시간 범위 선택기는 무시합니다.",
+  "The 5 pods using the most CPU, as a share of the allocatable CPU of the node each runs on (what the node can hand out to pods), leaving out pods whose share is unknown. Uses each pod's latest reading from the last 15 minutes and ignores the time range picker.": "CPU를 가장 많이 쓰는 파드 5개로, 각 파드가 실행되는 노드의 할당 가능 CPU(노드가 파드에 내줄 수 있는 양) 대비 비율이며 비율을 알 수 없는 파드는 제외합니다. 지난 15분 동안 각 파드의 최신 측정값을 사용하며 시간 범위 선택기는 무시합니다.",
+  "The 5 pods using the most memory, as a share of the allocatable memory of the node each runs on (what the node can hand out to pods), with the amount below. Uses each pod's latest reading from the last 15 minutes and ignores the time range picker.": "메모리를 가장 많이 쓰는 파드 5개로, 각 파드가 실행되는 노드의 할당 가능 메모리(노드가 파드에 내줄 수 있는 양) 대비 비율이며 아래에 사용량이 표시됩니다. 지난 15분 동안 각 파드의 최신 측정값을 사용하며 시간 범위 선택기는 무시합니다.",
   "The 5 powered-on VMs that spent the most time waiting for a physical CPU (CPU Ready), from the latest inventory, leaving out VMs with no data in the last 15 minutes. Above 10% a VM is slowed by busy hosts.": "전원이 켜진 VM 중 물리 CPU를 기다린 시간(CPU Ready)이 가장 긴 5개로, 최신 인벤토리 기준이며 최근 15분 동안 데이터가 없는 VM은 제외합니다. 10%를 넘으면 바쁜 호스트 때문에 VM이 느려집니다.",
   "The 60-second timeouts keep the charts current and let the probe read the records within a minute.": "60초 타임아웃은 차트를 최신 상태로 유지하고 프로브가 1분 안에 레코드를 읽게 해 줍니다.",
   "The 95th percentile event duration in each interval: 95% of the page loads, requests and interactions in that interval finished faster than the line.": "각 구간의 95번째 백분위수 이벤트 지속 시간입니다. 그 구간의 페이지 로드, 요청, 상호작용 중 95%가 선의 값보다 빨리 끝났습니다.",
@@ -71473,5 +71473,7 @@
   "Incidents that are not resolved yet, from every project you belong to. Open one to see who is responding and to post updates.": "속한 모든 프로젝트에서 아직 해결되지 않은 인시던트입니다. 열어서 누가 대응 중인지 확인하고 업데이트를 게시하세요.",
   "No incidents to acknowledge": "인지할 인시던트가 없습니다",
   "Active incidents in every project you belong to": "속한 모든 프로젝트의 활성 인시던트",
-  "All Projects": "모든 프로젝트"
+  "All Projects": "모든 프로젝트",
+  "The budget's currency, as three letters: USD, EUR, GBP. Costs billed in it count; a USD budget also counts costs converted to US dollars.": "예산의 통화(세 글자: USD, EUR, GBP). 이 통화로 청구된 비용이 포함되며, USD 예산에는 미국 달러로 환산된 비용도 포함됩니다.",
+  "Next Rollup Due At": "다음 집계 예정 일시"
 }

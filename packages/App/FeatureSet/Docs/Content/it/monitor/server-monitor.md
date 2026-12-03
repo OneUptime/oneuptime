@@ -205,7 +205,7 @@ Ogni report contiene il nome host del server e:
 | Carico | Medie di carico a 1, 5 e 15 minuti |
 | Rete | Per ogni interfaccia: byte e pacchetti inviati e ricevuti, errori e scarti in ingresso e in uscita; più le connessioni stabilite e in ascolto |
 | Host | Sistema operativo, piattaforma e versione, versione e architettura del kernel, uptime, ora di avvio, virtualizzazione e numero di processi |
-| Processi | Ogni processo in esecuzione: nome, PID, comando, CPU in %, memoria, stato, thread, utente e ora di avvio; un processo di cui non si può leggere la riga di comando, come un processo Windows protetto, senza il suo comando |
+| Processi | Fino a 100 processi, quelli che usano più CPU e poi più memoria: nome, PID, comando, CPU in %, memoria, stato, thread, utente e ora di avvio; un processo di cui non si può leggere la riga di comando, come un processo Windows protetto, senza il suo comando |
 
 I valori che il sistema operativo non fornisce vengono omessi, e un criterio su un valore che il report non contiene non è soddisfatto: un valore mancante non vale 0. La scheda **Metriche** del monitor mostra i grafici di disponibilità, CPU, memoria, utilizzo e I/O dei dischi, medie di carico, swap, traffico ed errori di rete, connessioni, uptime e numero di processi.
 

@@ -147,6 +147,7 @@ import AdminHealthRouter, {
   QUERY_CONSOLE_PATHS,
   QUERY_CONSOLE_UNAVAILABLE_MESSAGE,
 } from "../../API/AdminHealth";
+import { SUPPORT_QUEUE_NAMES } from "../../API/AdminHealthProbes";
 import { MasterAdminApis } from "../../FeatureSet/APIReference/Service/MasterAdminApis";
 import EnterpriseEdition from "Common/Server/Enterprise/EnterpriseEdition";
 import EnterpriseFeature from "Common/Server/Enterprise/EnterpriseFeature";
@@ -970,8 +971,11 @@ describe("the support bundle keeps every probe it shares with the dashboards", (
       expect(Object.keys(components).sort()).toEqual(
         ["clickhouse", "postgres", "queues", "redis"].sort(),
       );
-      expect(components["queues"]).toHaveLength(11);
-      expect(result.body["queueDiagnostics"]).toHaveLength(11);
+      // Every queue the instance runs (SUPPORT_QUEUE_NAMES).
+      expect(components["queues"]).toHaveLength(SUPPORT_QUEUE_NAMES.length);
+      expect(result.body["queueDiagnostics"]).toHaveLength(
+        SUPPORT_QUEUE_NAMES.length,
+      );
       expect(Object.keys(result.body["logs"] as JSONObject).sort()).toEqual(
         [
           "application",

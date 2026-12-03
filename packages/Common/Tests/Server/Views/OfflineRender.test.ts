@@ -270,25 +270,52 @@ describe("server-rendered notification pages", () => {
     const html: string = render(PAGES[0] as Page, {
       enableGoogleTagManager: false,
     });
+    // Inter, split by script, one file a face (#12399).
+    const interFonts: Array<string> = Array.from(
+      new Set<string>(
+        [
+          ...html.matchAll(
+            /url\('(\/oneuptime-assets\/fonts\/inter\/[^']+\.woff2)'\)/g,
+          ),
+        ].map((match: RegExpMatchArray): string => {
+          return match[1]!;
+        }),
+      ),
+    );
 
-    test("is declared as a local woff2", () => {
-      expect(html).toContain(
-        "url('/oneuptime-assets/fonts/InterVariable.woff2')",
-      );
+    test("is declared as local woff2 files, Inter split by script", () => {
+      expect(interFonts.length).toBeGreaterThan(5);
+      expect(html).not.toContain("InterVariable.woff2");
     });
 
-    test("is a file that exists", () => {
-      expect(
-        fs.existsSync(
-          path.join(VendorAssetsPath, "fonts", "InterVariable.woff2"),
+    test("is files that exist", () => {
+      for (const url of interFonts) {
+        expect([
+          url,
+          fs.existsSync(
+            path.join(
+              VendorAssetsPath,
+              ...url.slice("/oneuptime-assets/".length).split("/"),
+            ),
+          ),
+        ]).toEqual([url, true]);
+      }
+    });
+
+    test("is preloaded, its latin letters, so the swap does not flash on a cold cache", () => {
+      const preloaded: Array<string> = [
+        ...html.matchAll(
+          /<link rel="preload" href="([^"]+)" as="font" type="font\/woff2" crossorigin>/g,
         ),
-      ).toBe(true);
-    });
+      ].map((match: RegExpMatchArray): string => {
+        return match[1]!;
+      });
 
-    test("is preloaded, so the swap does not flash on a cold cache", () => {
-      expect(html).toContain(
-        '<link rel="preload" href="/oneuptime-assets/fonts/InterVariable.woff2" as="font" type="font/woff2" crossorigin>',
+      expect(preloaded).toHaveLength(1);
+      expect(preloaded[0]).toMatch(
+        /^\/oneuptime-assets\/fonts\/inter\/inter-latin\.[0-9a-f]{10}\.woff2$/,
       );
+      expect(interFonts).toContain(preloaded[0]);
     });
 
     test("no longer comes from Google Fonts", () => {

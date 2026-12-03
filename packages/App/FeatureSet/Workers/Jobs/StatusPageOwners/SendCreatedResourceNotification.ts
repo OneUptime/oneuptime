@@ -1,5 +1,9 @@
 import { buildNotificationSms } from "Common/Utils/Sms/NotificationSms";
 import RunCron from "../../Utils/Cron";
+import OwnerNotificationJobs, {
+  OwnerNotificationRows,
+  rowsOf,
+} from "../../Utils/OwnerNotificationJobs";
 import OwnerNotificationBacklog, {
   OwnerNotificationPage,
 } from "../../Utils/OwnerNotificationBacklog";
@@ -41,7 +45,21 @@ const STATUS_PAGE_SELECT: Select<StatusPage> = {
 
 RunCron(
   "StatusPageOwner:SendCreatedResourceEmail",
-  { schedule: EVERY_MINUTE, runOnStartup: false },
+  {
+    schedule: EVERY_MINUTE,
+    runOnStartup: false,
+    // Run in a minute only when a status page was created (OwnerNotificationJobs).
+    dispatchedBy: OwnerNotificationJobs.whenThereIsWork({
+      kinds: [OwnerNotificationKind.StatusPageCreated],
+      rows: (): Array<OwnerNotificationRows> => {
+        return [
+          rowsOf(StatusPageService, {
+            isOwnerNotifiedOfResourceCreation: false,
+          }),
+        ];
+      },
+    }),
+  },
   async (deadline: JobDeadline = JobDeadline.none()): Promise<void> => {
     /*
      * The owners a run that stopped part way left untold - a worker killed

@@ -203,7 +203,7 @@ En incidents **Översikt** har ett kort, **Vem som fick besked**. Det visar vem 
 - Dess första ord räknar de personer och kanaler som fick besked, säger vem som bekräftade incidenten och hur länge efter den första utlarmningen, och hur många aviseringar som misslyckades.
 - Varje person får en rad: hur utlarmningen nådde dem (jourpolicyn, nivån, teamet eller schemat), på vilket sätt och var de står: **Bekräftad**, **Aviserad**, **Skickar**, **Misslyckades** eller **Inte larmad**. **Visa detaljer** listar varje utlarmning och varje avisering i tidsordning, med varför en misslyckades eller varför någon inte larmades.
 - Ett team eller schema som inte nådde någon, en policy som inte har larmat än (till exempel en som väntar på arbetstid), kanalerna det skrevs i och statussidans prenumeranter får också en rad var. En incident med mycket aktivitet listar sina första personer, och resten är ett klick bort.
-- Så länge incidenten är öppen läser kortet om med några sekunders mellanrum.
+- Så länge incidenten är öppen läser kortet om med några sekunders mellanrum under incidentens första fem minuter och sedan en gång i minuten.
 - Det visar bara det du redan kan läsa: kortet för en privat incident är för dem som kan öppna incidenten, och aviseringar eller körningar av jourpolicyer som du inte kan öppna räknas under listan och nämns aldrig. **Aviseringsloggar** har varje meddelande i sin helhet.
 
 ## Så passar incidenter in i resten av OneUptime

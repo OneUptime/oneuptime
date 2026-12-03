@@ -1,7 +1,11 @@
 import { ClickHouseError, ClickHouseSettings } from "@clickhouse/client";
 import QueryTimeoutException from "../../../Types/Exception/QueryTimeoutException";
+import QueryTooLargeException, {
+  QueryReadLimit,
+} from "../../../Types/Exception/QueryTooLargeException";
 import ServerException from "../../../Types/Exception/ServerException";
 import { JSONObject } from "../../../Types/JSON";
+import { NO_BREAK_SPACE } from "../../../Types/NoBreakSpaces";
 import { EventLoopBudget } from "../EventLoop";
 import logger from "../Logger";
 import Telemetry from "../Telemetry";
@@ -53,10 +57,41 @@ const TIME_LIMIT_ERROR_TYPES: ReadonlyArray<string> = [
   "TOO_SLOW",
 ];
 
+/*
+ * A read refused for its size (issue #12263). TOO_MANY_ROWS (158) and
+ * TOO_MANY_BYTES (307): over its max_rows_to_read or max_bytes_to_read, under
+ * read_overflow_mode 'throw'. TOO_MANY_ROWS_OR_BYTES (396): an answer over its
+ * max_result_rows or max_result_bytes, under result_overflow_mode 'throw'.
+ */
+const READ_LIMIT_OF_ERROR_CODE: ReadonlyMap<string, QueryReadLimit> = new Map<
+  string,
+  QueryReadLimit
+>([
+  ["158", QueryReadLimit.Rows],
+  ["307", QueryReadLimit.Bytes],
+  ["396", QueryReadLimit.Result],
+]);
+const READ_LIMIT_OF_ERROR_TYPE: ReadonlyMap<string, QueryReadLimit> = new Map<
+  string,
+  QueryReadLimit
+>([
+  ["TOO_MANY_ROWS", QueryReadLimit.Rows],
+  ["TOO_MANY_BYTES", QueryReadLimit.Bytes],
+  ["TOO_MANY_ROWS_OR_BYTES", QueryReadLimit.Result],
+]);
+
+// What a refused read is told to change.
+const NARROW_THE_READ: string =
+  "Try a shorter time range or more specific filters.";
+
 // How ClickHouse 25.x and later frame an error written after the rows.
 const EXCEPTION_MARKER: string = "__exception__";
 
 const MAX_EXECUTION_TIME_SETTING: string = "max_execution_time";
+const MAX_ROWS_TO_READ_SETTING: string = "max_rows_to_read";
+const MAX_BYTES_TO_READ_SETTING: string = "max_bytes_to_read";
+
+const BYTES_IN_A_KIBIBYTE: number = 1024;
 
 // An all-caps error type such as TIMEOUT_EXCEEDED, whole and nothing else.
 const ERROR_TYPE_PATTERN: RegExp = /^[A-Z][A-Z0-9_]{2,}$/;
@@ -143,6 +178,16 @@ export interface ClickhouseReadOptions {
    * ended early be read as "stopped at the limit".
    */
   timeLimitInSeconds?: number | undefined;
+  /*
+   * The read's max_rows_to_read and max_bytes_to_read, when it has them:
+   * named in the message a read refused for its size is reported with.
+   */
+  readLimits?: ClickhouseReadLimits | undefined;
+}
+
+export interface ClickhouseReadLimits {
+  maxRowsToRead?: number | undefined;
+  maxBytesToRead?: number | undefined;
 }
 
 type ResponseHeaderValues = Record<string, string | Array<string> | undefined>;
@@ -187,22 +232,108 @@ export default class ClickhouseReadResult {
     query: string,
     clickhouseSettings?: ClickHouseSettings | undefined,
   ): number | undefined {
-    const fromQuery: number | undefined =
-      ClickhouseReadResult.readSettingFromQuery(query);
+    return ClickhouseReadResult.readSetting(
+      query,
+      MAX_EXECUTION_TIME_SETTING,
+      clickhouseSettings?.max_execution_time,
+    );
+  }
 
-    if (fromQuery !== undefined) {
-      return fromQuery;
+  /*
+   * The rows and bytes a statement may read: the last `max_rows_to_read = N`
+   * and `max_bytes_to_read = N` in its text, else the per-call settings'
+   * (the operator's CLICKHOUSE_READ_MAX_* floor). Each is left out when the
+   * read has none.
+   */
+  public static getReadLimits(
+    query: string,
+    clickhouseSettings?: ClickHouseSettings | undefined,
+  ): ClickhouseReadLimits {
+    const maxRowsToRead: number | undefined = ClickhouseReadResult.readSetting(
+      query,
+      MAX_ROWS_TO_READ_SETTING,
+      clickhouseSettings?.max_rows_to_read,
+    );
+    const maxBytesToRead: number | undefined = ClickhouseReadResult.readSetting(
+      query,
+      MAX_BYTES_TO_READ_SETTING,
+      clickhouseSettings?.max_bytes_to_read,
+    );
+
+    return {
+      ...(maxRowsToRead !== undefined ? { maxRowsToRead } : {}),
+      ...(maxBytesToRead !== undefined ? { maxBytesToRead } : {}),
+    };
+  }
+
+  /*
+   * Which of its bounds a failed read ran into when ClickHouse refused it
+   * for its size - the raw ClickHouseError, or the QueryTooLargeException
+   * this module turned it into. Null for any other failure.
+   */
+  public static getReadLimit(error: unknown): QueryReadLimit | null {
+    if (error instanceof QueryTooLargeException) {
+      return error.limit;
     }
 
-    const fromSettings: unknown = clickhouseSettings?.max_execution_time;
-
-    if (fromSettings === undefined || fromSettings === null) {
-      return undefined;
+    if (!error || typeof error !== "object") {
+      return null;
     }
 
-    const seconds: number = Number(fromSettings);
+    const code: unknown = (error as { code?: unknown }).code;
+    const type: unknown = (error as { type?: unknown }).type;
 
-    return Number.isFinite(seconds) && seconds > 0 ? seconds : undefined;
+    return (
+      (typeof code === "string"
+        ? READ_LIMIT_OF_ERROR_CODE.get(code)
+        : undefined) ||
+      (typeof type === "string"
+        ? READ_LIMIT_OF_ERROR_TYPE.get(type)
+        : undefined) ||
+      null
+    );
+  }
+
+  /*
+   * What a reader is told when a read was refused for its size: what it ran
+   * into, by how much when the read's own bound is known, and what to change.
+   */
+  public static getReadLimitMessage(
+    limit: QueryReadLimit,
+    readLimits?: ClickhouseReadLimits | undefined,
+  ): string {
+    switch (limit) {
+      case QueryReadLimit.Rows: {
+        const rows: number | undefined = readLimits?.maxRowsToRead;
+
+        return rows !== undefined
+          ? `This query would read more than ${ClickhouseReadResult.formatRowCount(rows)}, more than one query may read. ${NARROW_THE_READ}`
+          : `This query would read more rows than one query may read. ${NARROW_THE_READ}`;
+      }
+      case QueryReadLimit.Bytes: {
+        const bytes: number | undefined = readLimits?.maxBytesToRead;
+
+        return bytes !== undefined
+          ? `This query would read more than ${ClickhouseReadResult.formatByteCount(bytes)} of data, more than one query may read. ${NARROW_THE_READ}`
+          : `This query would read more data than one query may read. ${NARROW_THE_READ}`;
+      }
+      case QueryReadLimit.Result:
+        return `This query's answer is larger than one query may return. Ask for fewer rows, or ${NARROW_THE_READ.charAt(0).toLowerCase()}${NARROW_THE_READ.substring(1)}`;
+    }
+  }
+
+  public static toReadLimitException(
+    limit: QueryReadLimit,
+    readLimits?: ClickhouseReadLimits | undefined,
+  ): QueryTooLargeException {
+    logger.debug(
+      `ClickHouse refused a read for its size (${limit}): ${JSON.stringify(readLimits || {})}`,
+    );
+
+    return new QueryTooLargeException(
+      ClickhouseReadResult.getReadLimitMessage(limit, readLimits),
+      limit,
+    );
   }
 
   // What a reader is told when a read was stopped at its time limit.
@@ -246,19 +377,33 @@ export default class ClickhouseReadResult {
 
   /*
    * What a failed read is rethrown as: a stop at the time limit becomes a
-   * QueryTimeoutException, everything else is left as it is.
+   * QueryTimeoutException, a read refused for its size a
+   * QueryTooLargeException (issue #12263), everything else is left as it is.
    */
   public static toReadError(
     error: unknown,
     options: ClickhouseReadOptions = {},
   ): unknown {
-    if (error instanceof QueryTimeoutException) {
+    if (
+      error instanceof QueryTimeoutException ||
+      error instanceof QueryTooLargeException
+    ) {
       return error;
     }
 
     if (ClickhouseReadResult.isTimeLimitError(error)) {
       return ClickhouseReadResult.toTimeLimitException(
         options.timeLimitInSeconds,
+      );
+    }
+
+    const readLimit: QueryReadLimit | null =
+      ClickhouseReadResult.getReadLimit(error);
+
+    if (readLimit) {
+      return ClickhouseReadResult.toReadLimitException(
+        readLimit,
+        options.readLimits,
       );
     }
 
@@ -876,14 +1021,43 @@ export default class ClickhouseReadResult {
     return "";
   }
 
-  private static readSettingFromQuery(query: string): number | undefined {
-    const at: number = query.lastIndexOf(MAX_EXECUTION_TIME_SETTING);
+  /*
+   * A positive whole-number setting of a read: the statement's own clause,
+   * which wins over anything sent beside the query, else the per-call
+   * settings' value, a number or a string.
+   */
+  private static readSetting(
+    query: string,
+    setting: string,
+    fromSettings: unknown,
+  ): number | undefined {
+    const fromQuery: number | undefined =
+      ClickhouseReadResult.readSettingFromQuery(query, setting);
+
+    if (fromQuery !== undefined) {
+      return fromQuery;
+    }
+
+    if (fromSettings === undefined || fromSettings === null) {
+      return undefined;
+    }
+
+    const value: number = Number(fromSettings);
+
+    return Number.isFinite(value) && value > 0 ? value : undefined;
+  }
+
+  private static readSettingFromQuery(
+    query: string,
+    setting: string,
+  ): number | undefined {
+    const at: number = query.lastIndexOf(setting);
 
     if (at < 0) {
       return undefined;
     }
 
-    let index: number = at + MAX_EXECUTION_TIME_SETTING.length;
+    let index: number = at + setting.length;
 
     while (query.charAt(index) === " ") {
       index++;
@@ -926,5 +1100,52 @@ export default class ClickhouseReadResult {
 
   private static formatSeconds(seconds: number): string {
     return seconds === 1 ? "1 second" : `${seconds} seconds`;
+  }
+
+  /*
+   * 500000000 as "500 million rows", 1500000 as "1.5 million rows", 100000
+   * as "100,000 rows", 1 as "1 row".
+   */
+  private static formatRowCount(rows: number): string {
+    for (const [size, word] of [
+      [1_000_000_000, "billion"],
+      [1_000_000, "million"],
+    ] as Array<[number, string]>) {
+      if (rows >= size) {
+        return `${Number((rows / size).toFixed(1))} ${word} rows`;
+      }
+    }
+
+    const count: number = Math.floor(rows);
+
+    return `${count.toLocaleString("en-US")} ${count === 1 ? "row" : "rows"}`;
+  }
+
+  /*
+   * 10737418240 as "10 GiB", 1610612736 as "1.5 GiB", 1000 as "1,000 bytes",
+   * 1 as "1 byte". A figure and its unit's symbol are joined by a no-break
+   * space, so a line never breaks between them (Types/NoBreakSpaces).
+   */
+  private static formatByteCount(bytes: number): string {
+    const units: Array<string> = ["KiB", "MiB", "GiB", "TiB"];
+    let unit: string | null = null;
+    let value: number = bytes;
+
+    for (const next of units) {
+      if (value < BYTES_IN_A_KIBIBYTE) {
+        break;
+      }
+
+      value = value / BYTES_IN_A_KIBIBYTE;
+      unit = next;
+    }
+
+    if (unit) {
+      return `${Number(value.toFixed(1))}${NO_BREAK_SPACE}${unit}`;
+    }
+
+    const count: number = Math.floor(bytes);
+
+    return `${count.toLocaleString("en-US")} ${count === 1 ? "byte" : "bytes"}`;
   }
 }

@@ -391,6 +391,29 @@ func TestGetServerProcessesTruncatesCmdlineAndCapsTopN(t *testing.T) {
 	}
 }
 
+// The host metrics report the number of processes running, which the process
+// collection counts: every process listed, not only those reported (#12465).
+func TestCollectServerProcessesCountsEveryProcessListed(t *testing.T) {
+	resetProcessCPUReadings()
+	cappingAt(t, 2)
+	listingProcesses(t, []runningProcess{
+		fakeProcess{pid: 10, name: "a", rssBytes: 100},
+		fakeProcess{pid: 20, name: "b", rssBytes: 200},
+		fakeProcess{pid: 30, name: "c", rssBytes: 300},
+		fakeProcess{pid: 40, nameErr: accessDenied},
+	}, nil)
+
+	processes, listed := CollectServerProcesses()
+	if len(processes) != 2 || listed != 4 {
+		t.Errorf("reported %d processes and counted %d, want 2 reported of the 4 listed", len(processes), listed)
+	}
+
+	listingProcesses(t, nil, errors.New("could not read /proc"))
+	if processes, listed := CollectServerProcesses(); processes != nil || listed != 0 {
+		t.Errorf("reported %v and counted %d when the processes could not be listed, want neither", processes, listed)
+	}
+}
+
 // cappingAt reports at most n processes until the test ends.
 func cappingAt(t *testing.T, n int) {
 	t.Helper()

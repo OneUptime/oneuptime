@@ -78,6 +78,7 @@ import {
   DEVICE_HEALTH_GROUP_ORDER,
   DEVICE_HEALTH_GROUP_COLUMNS_BY_SITE,
   DEVICE_HEALTH_NOW_PARAMETER,
+  DEVICE_ROLLUP_AGGREGATES,
   DEVICE_VENDOR_GROUP_COLUMN,
   DeviceFleetScan,
   DeviceFleetSummary,
@@ -581,6 +582,107 @@ function isSiteWrite(dataKeys: Array<string>): boolean {
 }
 
 /*
+ * The columns of a device, its site aside, whose write changes what its
+ * site rolls up with no status change to say so (#12374):
+ *
+ *   - isArchived: a site rolls up only the devices not archived
+ *     (getHealthGroupsForSites);
+ *   - monitoringMethod: between Probe and Monitor, the device's poll facts
+ *     stop or start counting (DeviceReachabilityUtil);
+ *   - pollingIntervalInMinutes: it moves the moment a device on the
+ *     freshness fallback goes stale, which its site's next rollup is set by
+ *     (NetworkSiteRollupDue).
+ *
+ * The stale-rollup sweep used to catch each of them within ten minutes, by
+ * rolling every site up again.
+ */
+const ROLLUP_INPUT_KEYS: ReadonlyArray<string> = [
+  "isArchived",
+  "monitoringMethod",
+  "pollingIntervalInMinutes",
+];
+
+function isRollupInputWrite(dataKeys: Array<string>): boolean {
+  return ROLLUP_INPUT_KEYS.some((key: string): boolean => {
+    return dataKeys.includes(key);
+  });
+}
+
+/*
+ * The devices of an update whose site's rollup it may have changed
+ * (ROLLUP_INPUT_KEYS), from the snapshot onBeforeUpdate took: every one on
+ * a write of isArchived or pollingIntervalInMinutes; on a write of
+ * monitoringMethod without them, only those it moved between Probe and
+ * Monitor, since the Settings form sends the method on every save. A device
+ * whose method before the write was not recorded is counted in.
+ */
+function devicesWithRollupInputsWritten(data: {
+  dataKeys: Array<string>;
+  data: Record<string, unknown>;
+  carryForward: DeviceUpdateCarryForward | null;
+}): Array<Model> {
+  const previousDevices: Array<Model> =
+    data.carryForward?.previousDevices || [];
+
+  if (
+    data.dataKeys.includes("isArchived") ||
+    data.dataKeys.includes("pollingIntervalInMinutes")
+  ) {
+    return previousDevices;
+  }
+
+  if (!data.dataKeys.includes("monitoringMethod")) {
+    return [];
+  }
+
+  // Read as onUpdateSuccess's re-stamp reads it: only a plain string is a method.
+  const writtenMethod: unknown = data.data["monitoringMethod"];
+  const becomesMonitorBacked: boolean =
+    typeof writtenMethod === "string" &&
+    NetworkDeviceMonitoringMethodUtil.isMonitorBacked(writtenMethod);
+  const wasMonitorBackedByDeviceId: Record<string, boolean> =
+    data.carryForward?.wasMonitorBackedByDeviceId || {};
+
+  return previousDevices.filter((device: Model): boolean => {
+    return (
+      !device.id ||
+      wasMonitorBackedByDeviceId[device.id.toString()] !== becomesMonitorBacked
+    );
+  });
+}
+
+/*
+ * The sites these devices are at, each with its project, to be rolled up
+ * again (NetworkSiteService.requestRollupsForSitesAndAncestors): only the
+ * devices in `onlyIds` - the ones a write or a delete actually touched -
+ * and only those at a site.
+ */
+function sitesOfDevices(data: {
+  devices: Array<Model>;
+  onlyIds: Array<ObjectID>;
+}): Array<SiteOfProject> {
+  const touched: Set<string> = new Set(
+    data.onlyIds.map((id: ObjectID): string => {
+      return id.toString();
+    }),
+  );
+  const sites: Array<SiteOfProject> = [];
+
+  for (const device of data.devices) {
+    if (
+      device.id &&
+      device.projectId &&
+      device.siteId &&
+      touched.has(device.id.toString())
+    ) {
+      sites.push({ projectId: device.projectId, siteId: device.siteId });
+    }
+  }
+
+  return sites;
+}
+
+/*
  * The site a payload moves the device to, or null when it clears the site (or
  * carries no resolvable id). readConsistent for the reason the references
  * below use it: a payload writing `siteId` and `site` at different sites
@@ -744,6 +846,8 @@ interface DeviceUpdateCarryForward {
 // What onBeforeDelete hands onDeleteSuccess: each device's probe, by device.
 interface DeviceDeleteCarryForward {
   probeIdByDeviceId: Record<string, string | null>;
+  // The devices the delete removes, with their sites (#12374).
+  devices: Array<Model>;
 }
 
 /*
@@ -1632,6 +1736,12 @@ export class Service extends ProjectReferencesService<Model> {
      * (fewer buckets); the hierarchy drill-down needs a breakdown per site.
      */
     groupBySite?: boolean | undefined;
+    /*
+     * Whether each bucket says when its first device on the freshness
+     * fallback goes stale (DeviceHealthGroup.freshUntil): the site rollup
+     * engine schedules its next rollup by it (#12374).
+     */
+    withFreshUntil?: boolean | undefined;
     now: Date;
     props: DatabaseCommonInteractionProps;
   }): Promise<Array<DeviceHealthGroup>> {
@@ -1648,7 +1758,9 @@ export class Service extends ProjectReferencesService<Model> {
       groupBy: data.groupBySite
         ? DEVICE_HEALTH_GROUP_COLUMNS_BY_SITE
         : DEVICE_HEALTH_GROUP_COLUMNS,
-      select: DEVICE_HEALTH_AGGREGATES,
+      select: data.withFreshUntil
+        ? DEVICE_ROLLUP_AGGREGATES
+        : DEVICE_HEALTH_AGGREGATES,
       orderBy: DEVICE_HEALTH_GROUP_ORDER,
       parameters: {
         [DEVICE_HEALTH_NOW_PARAMETER]: data.now,
@@ -1691,6 +1803,8 @@ export class Service extends ProjectReferencesService<Model> {
         projectId: true,
         // Whose trap receivers take their SNMPv3 users (onDeleteSuccess).
         probeId: true,
+        // Their sites are rolled up again once they are gone (onDeleteSuccess).
+        siteId: true,
       },
     );
 
@@ -1847,6 +1961,7 @@ export class Service extends ProjectReferencesService<Model> {
             ];
           }),
         ),
+        devices: devices,
       } as DeviceDeleteCarryForward,
     };
   }
@@ -1856,21 +1971,41 @@ export class Service extends ProjectReferencesService<Model> {
    * from a credential other devices share - from its probe's trap receiver
    * at the probe's next ask (SnmpTrapReceiverUsersGeneration, #12308). Only
    * the devices the delete removed. Never fatal: they are gone.
+   *
+   * And it no longer votes in its site's rollup, and no status change says
+   * so: the stale-rollup sweep used to catch it within ten minutes, by
+   * rolling every site up again (#12374). The sites of the devices the
+   * delete removed, and the sites above them, are marked due for their
+   * project's rollup job. Never fails the delete either.
    */
   @CaptureSpan()
   protected override async onDeleteSuccess(
     onDelete: OnDelete<Model>,
     itemIdsBeforeDelete: Array<ObjectID>,
   ): Promise<OnDelete<Model>> {
+    const carryForward: DeviceDeleteCarryForward | null =
+      (onDelete.carryForward as DeviceDeleteCarryForward | null) || null;
     const probeIdByDeviceId: Record<string, string | null> =
-      (onDelete.carryForward as DeviceDeleteCarryForward | null)
-        ?.probeIdByDeviceId || {};
+      carryForward?.probeIdByDeviceId || {};
 
     await SnmpTrapReceiverUsersGeneration.bumpProbes(
       itemIdsBeforeDelete.map((deviceId: ObjectID): string | null => {
         return probeIdByDeviceId[deviceId.toString()] || null;
       }),
     );
+
+    try {
+      await NetworkSiteService.requestRollupsForSitesAndAncestors(
+        sitesOfDevices({
+          devices: carryForward?.devices || [],
+          onlyIds: itemIdsBeforeDelete,
+        }),
+      );
+    } catch (error) {
+      logger.error(
+        `Error in NetworkDeviceService.onDeleteSuccess marking the sites of removed devices due: ${error}`,
+      );
+    }
 
     return onDelete;
   }
@@ -2432,6 +2567,14 @@ export class Service extends ProjectReferencesService<Model> {
     const isAlertPolicyChange: boolean = isAlertPolicyRelevantWrite(dataKeys);
 
     /*
+     * A write of the polling interval moves the moment a device on the
+     * freshness fallback goes stale, which its site's next rollup is set by
+     * (#12374): onUpdateSuccess marks the devices' sites due, and needs the
+     * snapshot to know them.
+     */
+    const isRollupInputChange: boolean = isRollupInputWrite(dataKeys);
+
+    /*
      * Validated ABOVE the early return below, which a tables-only write
      * would otherwise take straight past this check - the dead-guard trap
      * the OID writes above describe. Unlike the OID cap, the table cap needs
@@ -2459,7 +2602,8 @@ export class Service extends ProjectReferencesService<Model> {
       !isDeviceOidsChange &&
       !isProbeChange &&
       !isSnmpCredentialProfileChange &&
-      !isAlertPolicyChange
+      !isAlertPolicyChange &&
+      !isRollupInputChange
     ) {
       return { updateBy, carryForward: null };
     }
@@ -3330,6 +3474,40 @@ export class Service extends ProjectReferencesService<Model> {
     } catch (error) {
       logger.error(
         `Error in NetworkDeviceService.onUpdateSuccess site maintenance: ${error}`,
+      );
+    }
+
+    /*
+     * A write that changes what a device's site rolls up with no status
+     * change to say so (ROLLUP_INPUT_KEYS): the device archived or restored,
+     * moved between Probe and Monitor, or given another polling interval.
+     * The stale-rollup sweep used to catch it within ten minutes, by rolling
+     * every site up again (#12374). So the devices' sites are marked due, as
+     * a site write's are above - which already marks them when the same
+     * write moves the devices.
+     */
+    try {
+      const dataKeys: Array<string> = Object.keys(onUpdate.updateBy.data || {});
+
+      if (isRollupInputWrite(dataKeys) && !isSiteWrite(dataKeys)) {
+        await NetworkSiteService.requestRollupsForSitesAndAncestors(
+          sitesOfDevices({
+            devices: devicesWithRollupInputsWritten({
+              dataKeys: dataKeys,
+              data: onUpdate.updateBy.data as unknown as Record<
+                string,
+                unknown
+              >,
+              carryForward:
+                onUpdate.carryForward as DeviceUpdateCarryForward | null,
+            }),
+            onlyIds: updatedItemIds,
+          }),
+        );
+      }
+    } catch (error) {
+      logger.error(
+        `Error in NetworkDeviceService.onUpdateSuccess marking due the sites of devices archived, restored, moved between Probe and Monitor or given another polling interval: ${error}`,
       );
     }
 
@@ -5113,6 +5291,14 @@ export class Service extends ProjectReferencesService<Model> {
      * In a CTE so the statement is a SELECT of the rows it wrote: TypeORM
      * answers a top-level UPDATE ... RETURNING with [rows, rowCount], which
      * reads the same whether or not it wrote.
+     *
+     * With the device's reachability as it was ("before"): a verdict that
+     * changes it changes what the device's site rolls up (#12374), and the
+     * site is marked due below. Every part of one statement reads the same
+     * snapshot, so "before" reads the row as it was when the statement
+     * began, never as the UPDATE left it. A poll of the same device written
+     * by another statement meanwhile compares against that one's own
+     * "before", and marks the site itself.
      */
     const sql: string = `
       WITH "written" AS (
@@ -5122,17 +5308,65 @@ export class Service extends ProjectReferencesService<Model> {
           AND "projectId" = $2
           AND "deletedAt" IS NULL
           AND ("lastPollReceivedAt" IS NULL OR "lastPollReceivedAt" < $3::timestamptz)
-        RETURNING "_id"
+        RETURNING "_id", "siteId", "isReachable"
+      ),
+      "before" AS (
+        SELECT "_id", "isReachable"
+        FROM "NetworkDevice"
+        WHERE "_id" = $1
       )
-      SELECT "_id" FROM "written"
+      SELECT "written"."_id", "written"."siteId",
+        "before"."isReachable" AS "wasReachable", "written"."isReachable"
+      FROM "written"
+      LEFT JOIN "before" ON "before"."_id" = "written"."_id"
     `;
 
     const result: unknown = await this.getRepository().manager.query(
       sql,
       params,
     );
+    const written: Array<{
+      siteId?: unknown;
+      wasReachable?: unknown;
+      isReachable?: unknown;
+    }> = Array.isArray(result) ? result : [];
 
-    return Array.isArray(result) && result.length > 0;
+    if (written.length === 0) {
+      return false;
+    }
+
+    /*
+     * A verdict that changes the device's reachability - up to down, down to
+     * up, or its first - changes its site's rollup, and for a probe-polled
+     * device no monitor status says so: the stale-rollup sweep used to
+     * catch it within ten minutes, by rolling every site up again (#12374).
+     * The device's site, and the sites above it, are marked due for the
+     * project's rollup job. Never fails the write: the verdict is in.
+     */
+    const row: {
+      siteId?: unknown;
+      wasReachable?: unknown;
+      isReachable?: unknown;
+    } = written[0]!;
+    const siteId: string = String(row.siteId || "");
+
+    if (
+      data.verdict &&
+      ObjectID.isValidUUID(siteId) &&
+      (row.wasReachable ?? null) !== (row.isReachable ?? null)
+    ) {
+      try {
+        await NetworkSiteService.requestRollupsForSitesAndAncestors([
+          { projectId: data.projectId, siteId: new ObjectID(siteId) },
+        ]);
+      } catch (error) {
+        logger.error(
+          `NetworkDeviceService.writePollVerdict: could not mark the site of network device ${data.deviceId.toString()} due for its rollup after its reachability changed: ${error}`,
+        );
+      }
+    }
+
+    return true;
   }
 
   /*

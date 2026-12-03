@@ -1,3 +1,5 @@
+import RetryAfter from "Common/Utils/RetryAfter";
+
 /*
  * HOW `oneuptime logs --follow` POLLS (#12464).
  *
@@ -33,9 +35,6 @@ export const FOLLOW_MAX_IDLE_INTERVAL_SECONDS: number = 30;
 
 // The longest wait a 429's Retry-After is taken for.
 export const FOLLOW_MAX_RETRY_AFTER_SECONDS: number = 5 * 60;
-
-// A Retry-After given in seconds.
-const WHOLE_SECONDS: RegExp = /^\d+$/;
 
 function isValidDate(value: Date | undefined): value is Date {
   return value !== undefined && !Number.isNaN(value.getTime());
@@ -95,32 +94,17 @@ export function parseServerDate(value: string | undefined): Date | undefined {
 
 /*
  * The seconds a Retry-After asks for - a number of seconds, or an HTTP date -
- * at most FOLLOW_MAX_RETRY_AFTER_SECONDS, or undefined when it asks for none.
+ * at most FOLLOW_MAX_RETRY_AFTER_SECONDS, read as Common's RetryAfter reads
+ * it for every client. Undefined when the value is not a Retry-After ("-5",
+ * "1.5", "soon"), so the follow waits its own backoff rather than none.
  */
 export function parseRetryAfterSeconds(
   value: string | undefined,
   now: Date,
 ): number | undefined {
-  if (!value) {
-    return undefined;
-  }
-
-  const text: string = value.trim();
-  let seconds: number | undefined;
-
-  if (WHOLE_SECONDS.test(text)) {
-    seconds = Number(text);
-  } else {
-    const date: Date | undefined = parseServerDate(text);
-
-    if (date) {
-      seconds = Math.ceil((date.getTime() - now.getTime()) / 1000);
-    }
-  }
-
-  if (seconds === undefined || !Number.isFinite(seconds)) {
-    return undefined;
-  }
-
-  return Math.min(Math.max(seconds, 0), FOLLOW_MAX_RETRY_AFTER_SECONDS);
+  return RetryAfter.parseSeconds(value, {
+    nowMs: now.getTime(),
+    minMs: 0,
+    maxMs: FOLLOW_MAX_RETRY_AFTER_SECONDS * 1000,
+  });
 }

@@ -161,6 +161,12 @@ export function getGuardrailTierLimits(
  * _MAX_RESULT_ROWS). Returned as ClickHouse HTTP setting strings so
  * AnalyticsDatabaseService.getReadSettings can attach them as a safety floor
  * on every non-migration read when an operator opts in.
+ *
+ * CLICKHOUSE_READ_MAX_ROWS_TO_READ reaches the explorers' newest-first lists
+ * too, and ClickHouse checks it against the rows a read may reach, not the
+ * rows it reads (see stopsAtLimit): a list of the newest 100 spans of a
+ * window holding more rows than it is refused. Set it above the rows of any
+ * window a reader searches, or bound reads by bytes instead (issue #12263).
  */
 export function getGlobalReadGuardrailSettings():
   | Record<string, string>
@@ -321,6 +327,28 @@ export interface QuerySettingsOptions {
    */
   tier?: QueryGuardrailTier | undefined;
   /**
+   * The read stops at its LIMIT long before it has read the rows its ranges
+   * hold: it walks the table's sort key in order (a newest-first page or
+   * sample, the first rows of a range), or it is a LIMIT 1 probe. Leaves the
+   * tier's max_rows_to_read out (issue #12263). Never for a read that groups
+   * or sorts the whole window before its LIMIT: that one reads every row.
+   *
+   * Under read_overflow_mode 'throw', ClickHouse checks max_rows_to_read
+   * against its estimate of the rows a read may reach - every row of the
+   * ranges it opens, which for such a read is the whole window - not against
+   * the rows it reads. So the cap refused the cheapest reads of a busy
+   * project: on ClickHouse 26.7, the Traces explorer's facet sample, 1,000
+   * newest spans of a 7-day window holding 505 million, read 125,000 rows in
+   * 15 ms and was refused with TOO_MANY_ROWS under the interactive tier's
+   * 500 million.
+   *
+   * The tier's max_bytes_to_read, which ClickHouse checks against the bytes
+   * read, still bounds such a read when it has to scan far for its rows (a
+   * filter few rows match); so do max_result_rows and an explicit
+   * maxRowsToRead.
+   */
+  stopsAtLimit?: boolean | undefined;
+  /**
    * Hard cap on uncompressed bytes ClickHouse may read for this query
    * (max_bytes_to_read). Positive integer; 0 or undefined omits the setting
    * unless supplied by `tier`.
@@ -404,7 +432,9 @@ export function getQuerySettings(options?: QuerySettingsOptions): string {
   const maxRowsToRead: number | undefined =
     options?.maxRowsToRead !== undefined
       ? options.maxRowsToRead
-      : tierLimits?.maxRowsToRead;
+      : options?.stopsAtLimit
+        ? undefined
+        : tierLimits?.maxRowsToRead;
   const maxResultRows: number | undefined =
     options?.maxResultRows !== undefined
       ? options.maxResultRows

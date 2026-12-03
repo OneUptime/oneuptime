@@ -668,8 +668,8 @@ test(
   "turned off, the config differs from the default in the primary's http2 directive alone, in both upstream modes",
   { skip: scriptSkipReason },
   () => {
-    // Per-request upstreams (Docker Compose), and the keepalive pools the
-    // Helm chart turns on.
+    // Per-request upstreams (NGINX_UPSTREAM_KEEPALIVE=false), and the
+    // keepalive pools Docker Compose and the Helm chart turn on.
     for (const upstream of [{}, { NGINX_UPSTREAM_KEEPALIVE: "true" }]) {
       const on = runScript(template, withSetting(undefined, upstream));
       const off = runScript(template, withSetting("off", upstream));

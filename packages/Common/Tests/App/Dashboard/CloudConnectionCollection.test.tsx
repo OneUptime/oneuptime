@@ -86,8 +86,10 @@ function ago(milliseconds: number): string {
   return new Date(NOW.getTime() - milliseconds).toISOString();
 }
 
-// A stream's summary as the server keeps it: where its metrics and logs
-// came from, and when.
+/*
+ * A stream's summary as the server keeps it: where its metrics and logs
+ * came from, and when.
+ */
 function summary(data: {
   metricsAt?: Array<string>;
   logsAt?: Array<string>;
@@ -312,8 +314,10 @@ describe("what a connection's Logs line says", () => {
 });
 
 describe("what a connection's Metrics line says", () => {
-  // As an English reader reads it: a template's numbers are drawn in the
-  // reader's language.
+  /*
+   * As an English reader reads it: a template's numbers are drawn in the
+   * reader's language.
+   */
   function metrics(data: {
     provider: CloudProvider;
     minutes?: number;

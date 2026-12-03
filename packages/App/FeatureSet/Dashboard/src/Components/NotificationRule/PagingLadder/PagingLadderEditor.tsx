@@ -20,6 +20,7 @@ import {
   MethodIcon,
   MethodLabel,
   UNKNOWN_METHOD_LABEL,
+  UnverifiedMark,
 } from "./PagingLadderParts";
 import {
   PAGING_LADDER_COPY,
@@ -457,6 +458,8 @@ const PagingLadderEditor: FunctionComponent<ComponentProps> = (
     );
     const isPush: boolean = step.methodColumn === "userPushId";
     const isNotSentNow: boolean = isStepNotSentNow(step, channelsNotSentNow);
+    // A number not verified yet says so in its step, sent or not (#12627).
+    const isUnverified: boolean = Boolean(choice && !choice.isVerified);
 
     return (
       <li
@@ -466,11 +469,19 @@ const PagingLadderEditor: FunctionComponent<ComponentProps> = (
       >
         <MethodIcon step={step} />
         <div className="flex min-h-7 min-w-0 flex-1 flex-col justify-center gap-1.5">
-          {isNotSentNow ? (
-            // Why it is not sent is said once, above the steps (#9446).
+          {isNotSentNow || isUnverified ? (
+            /*
+             * Why a channel is not sent right now is said once, above the
+             * steps (#9446); an unverified number's mark says its own why.
+             */
             <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
               <MethodLabel choice={choice} />
-              <NotSentNowMark />
+              {isUnverified ? (
+                <UnverifiedMark choice={choice} isReasonShown={true} />
+              ) : (
+                <></>
+              )}
+              {isNotSentNow ? <NotSentNowMark /> : <></>}
             </div>
           ) : (
             <MethodLabel choice={choice} />

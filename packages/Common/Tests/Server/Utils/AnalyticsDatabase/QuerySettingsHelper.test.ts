@@ -318,4 +318,71 @@ describe("getQuerySettings", () => {
       );
     });
   });
+
+  /*
+   * A read that walks the sort key in order and stops at its LIMIT (issue
+   * #12263). ClickHouse checks max_rows_to_read against the rows such a read
+   * may reach, the whole window, so the tier's row cap refused a newest-first
+   * sample of a busy project that read a few granules. The read keeps the
+   * tier's other caps, which ClickHouse checks against what it reads and
+   * returns.
+   */
+  describe("a read that stops at its LIMIT", () => {
+    test.each(["interactive", "suggestion", "export", "background"] as const)(
+      "leaves the %s tier's row cap out, and keeps its byte and result caps",
+      (tier: "interactive" | "suggestion" | "export" | "background") => {
+        const clause: string = getQuerySettings({
+          tier: tier,
+          stopsAtLimit: true,
+        });
+
+        expect(clause).not.toContain("max_rows_to_read");
+        expect(clause).toContain(
+          `max_bytes_to_read = ${getGuardrailTierLimits(tier).maxBytesToRead}`,
+        );
+        expect(clause).toContain(
+          `max_result_rows = ${getGuardrailTierLimits(tier).maxResultRows}`,
+        );
+      },
+    );
+
+    test("is otherwise the clause the tier writes", () => {
+      expect(
+        getQuerySettings({
+          maxExecutionTimeInSeconds: 45,
+          timeoutOverflowMode: "throw",
+          tier: "interactive",
+          boundScanMemory: true,
+          stopsAtLimit: true,
+        }),
+      ).toBe(
+        getQuerySettings({
+          maxExecutionTimeInSeconds: 45,
+          timeoutOverflowMode: "throw",
+          tier: "interactive",
+          boundScanMemory: true,
+        }).replace(
+          `, max_rows_to_read = ${DEFAULT_INTERACTIVE_MAX_ROWS_TO_READ}`,
+          "",
+        ),
+      );
+    });
+
+    test("an explicit row cap still applies", () => {
+      const clause: string = getQuerySettings({
+        tier: "interactive",
+        stopsAtLimit: true,
+        maxRowsToRead: 1_000_000,
+      });
+
+      expect(clause).toContain("max_rows_to_read = 1000000");
+    });
+
+    test("without a tier it changes nothing", () => {
+      expect(getQuerySettings({ stopsAtLimit: true })).toBe(getQuerySettings());
+      expect(
+        getQuerySettings({ stopsAtLimit: false, tier: "interactive" }),
+      ).toBe(getQuerySettings({ tier: "interactive" }));
+    });
+  });
 });

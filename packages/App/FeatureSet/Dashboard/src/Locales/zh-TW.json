@@ -10249,7 +10249,7 @@
   "Compute derived metrics from expressions over your existing metrics. Results are materialized as new series, so dashboards and alerts can query cheap pre-computed values.": "透過現有指標的運算式計算衍生指標。結果會具體化為新的序列，讓儀表板與警示能夠查詢成本低廉的預先計算值。",
   "Compute hosts, and what Nova and Placement have promised to instances on each. Allocated is what is promised, not how busy a host is.": "運算主機，以及 Nova 與 Placement 已承諾給各主機上執行個體的資源。已配置量是承諾量，並非主機的忙碌程度。",
   "Computed At": "Computed At",
-  "Computed Until": "Computed Until",
+  "Computed Until": "已計算至",
   "Computes": "Computes",
   "Concentric": "Concentric",
   "Concurrency Policy": "並行原則",
@@ -49464,8 +49464,8 @@
   "The 5 fullest datastores, by used space as a share of capacity. Each value is the datastore's latest report, however old, not the selected range.": "最滿的 5 個資料存放區，依已用空間佔容量的比例排序。每個值都是該資料存放區的最新回報（不論多舊），而非所選範圍的資料。",
   "The 5 guests using the most CPU at their latest report, each as a share of the CPU cores assigned to that guest. Guests that have sent no update in the last 15 minutes are left out.": "最近一次回報時 CPU 使用量最高的 5 個客體，每個都按分配給該客體的 CPU 核心占比計算。過去 15 分鐘內沒有傳送更新的客體不計入。",
   "The 5 guests using the most memory at their latest report, in bytes, with a bar for each guest's usage as a share of its assigned memory. Guests that have sent no update in the last 15 minutes are left out.": "最近一次回報時記憶體使用量最高的 5 個客體，以位元組為單位，每個客體的進度列表示其占已分配記憶體的比例。過去 15 分鐘內沒有傳送更新的客體不計入。",
-  "The 5 pods using the most CPU, as a share of the allocatable CPU of the node each runs on (what the node can hand out to pods), or in cores where that is unknown. Uses each pod's latest minute of data from the past hour and ignores the time range picker.": "CPU 使用量最高的 5 個 Pod，以占各自所在節點可分配 CPU（節點可分配給 Pod 的量）的比例表示，無法取得該值時則以核心數表示。使用每個 Pod 在過去一小時內最新一分鐘的資料，不受時間範圍選擇器影響。",
-  "The 5 pods using the most memory, as a share of the allocatable memory of the node each runs on (what the node can hand out to pods), with the amount below. Uses each pod's latest minute of data from the past hour and ignores the time range picker.": "記憶體使用量最高的 5 個 Pod，以占各自所在節點可分配記憶體（節點可分配給 Pod 的量）的比例表示，下方為用量。使用每個 Pod 在過去一小時內最新一分鐘的資料，不受時間範圍選擇器影響。",
+  "The 5 pods using the most CPU, as a share of the allocatable CPU of the node each runs on (what the node can hand out to pods), leaving out pods whose share is unknown. Uses each pod's latest reading from the last 15 minutes and ignores the time range picker.": "CPU 使用量最高的 5 個 Pod，以占各自所在節點可分配 CPU（節點可分配給 Pod 的量）的比例表示，比例未知的 Pod 不列出。使用每個 Pod 在過去 15 分鐘內的最新讀數，不受時間範圍選擇器影響。",
+  "The 5 pods using the most memory, as a share of the allocatable memory of the node each runs on (what the node can hand out to pods), with the amount below. Uses each pod's latest reading from the last 15 minutes and ignores the time range picker.": "記憶體使用量最高的 5 個 Pod，以占各自所在節點可分配記憶體（節點可分配給 Pod 的量）的比例表示，下方為用量。使用每個 Pod 在過去 15 分鐘內的最新讀數，不受時間範圍選擇器影響。",
   "The 5 powered-on VMs that spent the most time waiting for a physical CPU (CPU Ready), from the latest inventory, leaving out VMs with no data in the last 15 minutes. Above 10% a VM is slowed by busy hosts.": "等待實體 CPU 時間最多（CPU Ready）的 5 台已開機虛擬機器，取自最新清單，不包括過去 15 分鐘內沒有資料的虛擬機器。超過 10% 時，虛擬機器會因主機忙碌而變慢。",
   "The 60-second timeouts keep the charts current and let the probe read the records within a minute.": "60 秒逾時能讓圖表保持最新，並讓探測器在一分鐘內讀取記錄。",
   "The 95th percentile event duration in each interval: 95% of the page loads, requests and interactions in that interval finished faster than the line.": "每個間隔內事件持續時間的第 95 百分位數：該間隔內 95% 的頁面載入、請求和互動比這條線更快完成。",
@@ -71473,5 +71473,7 @@
   "Incidents that are not resolved yet, from every project you belong to. Open one to see who is responding and to post updates.": "您所屬所有專案中尚未解決的事件。開啟一個即可查看誰在處理，並發布最新進度。",
   "No incidents to acknowledge": "沒有待確認的事件",
   "Active incidents in every project you belong to": "您所屬所有專案中的進行中事件",
-  "All Projects": "所有專案"
+  "All Projects": "所有專案",
+  "The budget's currency, as three letters: USD, EUR, GBP. Costs billed in it count; a USD budget also counts costs converted to US dollars.": "預算的貨幣，三個字母：USD、EUR、GBP。以該貨幣計費的成本計入預算；以 USD 計的預算也會計入已換算為美元的成本。",
+  "Next Rollup Due At": "下次彙總時間"
 }

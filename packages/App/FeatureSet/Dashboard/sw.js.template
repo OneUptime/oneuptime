@@ -211,7 +211,9 @@ function isBuildManifestRequest(pathname) {
 
 // A chunk the frontend build named after a hash of its content (esbuild's
 // "<name>-<HASH>.js"), the same pattern the nginx config caches for a year.
-const CONTENT_HASHED_BUNDLE_FILE = /\/dist\/.+-[A-Z0-9]{8,}\.(js|css)$/;
+// An image or font the build wrote as a file of its own is named the same
+// way: dist/assets/<name>-<HASH>.svg (Common/UI/esbuild-config.js, #12421).
+const CONTENT_HASHED_BUNDLE_FILE = /\/dist\/.+-[A-Z0-9]{8,}\.(js|css|png|jpe?g|gif|svg|woff2?|eot|ttf|otf)$/;
 
 // A file of the bundle whose name does not change with its content.
 function isMutableBundleFile(pathname) {

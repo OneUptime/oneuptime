@@ -3,7 +3,6 @@ import GlobalConfig from "../../../Models/DatabaseModels/GlobalConfig";
 import Host from "../../../Models/DatabaseModels/Host";
 import ManagedDevice from "../../../Models/DatabaseModels/ManagedDevice";
 import MetricType from "../../../Models/DatabaseModels/MetricType";
-import SortOrder from "../../../Types/BaseDatabase/SortOrder";
 import OneUptimeDate from "../../../Types/Date";
 import Dictionary from "../../../Types/Dictionary";
 import {
@@ -37,9 +36,9 @@ import {
 } from "../../../Utils/Telemetry/EntityKey";
 import GlobalConfigService from "../../Services/GlobalConfigService";
 import HostService from "../../Services/HostService";
-import ManagedDeviceService from "../../Services/ManagedDeviceService";
 import MetricService from "../../Services/MetricService";
 import QueryHelper from "../../Types/Database/QueryHelper";
+import Select from "../../Types/Database/Select";
 import logger from "../Logger";
 import TelemetryUtil from "../Telemetry/Telemetry";
 
@@ -72,9 +71,6 @@ import TelemetryUtil from "../Telemetry/Telemetry";
  * a battery, whether the device is on its charger, where its service says
  * so (#10288): what Low Battery reads to leave a charging device be.
  */
-
-// Devices read from the database per page, as the read runner reads them.
-const DEVICE_PAGE_SIZE: number = 1000;
 
 // Hosts asked about per query.
 const HOST_LOOKUP_PAGE_SIZE: number = 500;
@@ -109,7 +105,35 @@ export interface ManagedDeviceCheckInRecordInput {
   provider: string;
   // The end of the read's check-in window: when the readings are taken.
   asOf: Date;
+  /*
+   * The connection's devices, in _id order, as the read wrote them
+   * (#12378): the read reads its fleet once, with at least
+   * MANAGED_DEVICE_CHECK_IN_SELECT, and hands it on. The ones the service
+   * no longer lists have no reading.
+   */
+  devices: ReadonlyArray<ManagedDevice>;
 }
+
+/*
+ * What a reading reads of a device: the read runner loads it with the rest
+ * of the fleet, once a read (#12378), and hands the devices here.
+ */
+export const MANAGED_DEVICE_CHECK_IN_SELECT: Select<ManagedDevice> = {
+  _id: true,
+  providerDeviceId: true,
+  platform: true,
+  deviceName: true,
+  alias: true,
+  serialNumber: true,
+  groupName: true,
+  groupPath: true,
+  providerState: true,
+  lastCheckInAt: true,
+  removedAt: true,
+  securityPatchLevel: true,
+  batteryLevel: true,
+  details: true,
+};
 
 /*
  * A reading's metric row, of either metric. Its shape stays in lockstep
@@ -324,8 +348,12 @@ export default class ManagedDeviceCheckInMetrics {
   public static async record(
     data: ManagedDeviceCheckInRecordInput,
   ): Promise<ManagedDeviceCheckInOutcome> {
-    const devices: Array<ManagedDevice> =
-      await ManagedDeviceCheckInMetrics.loadDevices(data);
+    // The devices the service still lists.
+    const devices: Array<ManagedDevice> = data.devices.filter(
+      (device: ManagedDevice): boolean => {
+        return !device.removedAt;
+      },
+    );
 
     const unmarked: Array<ManagedDeviceCheckInReading> =
       getManagedDeviceCheckInReadings({
@@ -452,54 +480,6 @@ export default class ManagedDeviceCheckInMetrics {
       chargingReadingCount,
       storageReadingCount,
     };
-  }
-
-  // The connection's devices the service still lists, in pages.
-  private static async loadDevices(
-    data: ManagedDeviceCheckInRecordInput,
-  ): Promise<Array<ManagedDevice>> {
-    const devices: Array<ManagedDevice> = [];
-    let skip: number = 0;
-
-    for (;;) {
-      const page: Array<ManagedDevice> = await ManagedDeviceService.findBy({
-        query: {
-          projectId: data.projectId,
-          connectionId: data.connectionId,
-          removedAt: QueryHelper.isNull(),
-        },
-        select: {
-          _id: true,
-          providerDeviceId: true,
-          platform: true,
-          deviceName: true,
-          alias: true,
-          serialNumber: true,
-          groupName: true,
-          groupPath: true,
-          providerState: true,
-          lastCheckInAt: true,
-          removedAt: true,
-          securityPatchLevel: true,
-          batteryLevel: true,
-          details: true,
-        },
-        sort: { _id: SortOrder.Ascending },
-        skip: skip,
-        limit: DEVICE_PAGE_SIZE,
-        props: { isRoot: true },
-      });
-
-      devices.push(...page);
-
-      if (page.length < DEVICE_PAGE_SIZE) {
-        break;
-      }
-
-      skip += DEVICE_PAGE_SIZE;
-    }
-
-    return devices;
   }
 
   /*

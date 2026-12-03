@@ -205,7 +205,7 @@ Jeder Bericht enthält den Hostnamen des Servers und:
 | Last | Lastdurchschnitte über 1, 5 und 15 Minuten |
 | Netzwerk | Für jede Schnittstelle: gesendete und empfangene Bytes und Pakete, Fehler und verworfene Pakete ein- und ausgehend; dazu bestehende und lauschende Verbindungen |
 | Host | Betriebssystem, Plattform und Version, Kernelversion und Architektur, Betriebszeit, Startzeit, Virtualisierung und Anzahl der Prozesse |
-| Prozesse | Jeder laufende Prozess: Name, PID, Befehl, CPU in %, Arbeitsspeicher, Status, Threads, Benutzer und Startzeit; ein Prozess, dessen Befehlszeile sich nicht lesen lässt, etwa ein geschützter Windows-Prozess, ohne seinen Befehl |
+| Prozesse | Bis zu 100 Prozesse, die am meisten CPU und danach Arbeitsspeicher belegen: Name, PID, Befehl, CPU in %, Arbeitsspeicher, Status, Threads, Benutzer und Startzeit; ein Prozess, dessen Befehlszeile sich nicht lesen lässt, etwa ein geschützter Windows-Prozess, ohne seinen Befehl |
 
 Werte, die das Betriebssystem nicht liefert, werden weggelassen, und ein Kriterium für einen Wert, den der Bericht nicht enthält, ist nicht erfüllt: Ein fehlender Wert ist nicht 0. Der Tab **Metriken** des Monitors stellt Verfügbarkeit, CPU, Arbeitsspeicher, Festplattenauslastung und I/O, Lastdurchschnitte, Swap, Netzwerkverkehr und -fehler, Verbindungen, Betriebszeit und die Anzahl der Prozesse in Diagrammen dar.
 

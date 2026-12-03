@@ -908,6 +908,7 @@ describe("Probe", () => {
     const installed = base.instructions.flatMap(installedPackagesIn);
     for (const runtimePackage of [
       "iputils-ping",
+      "fping",
       "traceroute",
       "dnsutils",
       "tcpdump",

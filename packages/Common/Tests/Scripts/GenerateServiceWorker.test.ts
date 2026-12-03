@@ -1049,6 +1049,26 @@ describe("generate-service-worker.js", () => {
       expect(worker.network.requests).toEqual([]);
     });
 
+    test("serves an image or a font the build wrote as a file named for its content cache-first, as a chunk (#12421)", async () => {
+      const started: StartedWorker = startEnterpriseWorker();
+      const worker: RunningWorker = started.worker;
+      const cacheVersion: string = started.cacheVersion;
+
+      for (const url of [
+        `${ORIGIN}/dashboard/dist/assets/3-transparent-YLAUWJCE.svg`,
+        `${ORIGIN}/dashboard/dist/assets/favicon-32x32-ABCDEFGH.png`,
+        `${ORIGIN}/dashboard/dist/assets/InterVariable-Z9Y8X7W6.woff2`,
+      ]) {
+        await seedCache(worker, `${cacheVersion}-static`, url, "kept file");
+
+        const response: FakeResponse = await fetchThroughWorker(worker, url);
+
+        expect([url, response.body]).toEqual([url, "kept file"]);
+      }
+
+      expect(worker.network.requests).toEqual([]);
+    });
+
     test("serves the entry a production build named for its content from the copy it kept, as every chunk is (#12411)", async () => {
       const started: StartedWorker = startEnterpriseWorker();
       const worker: RunningWorker = started.worker;

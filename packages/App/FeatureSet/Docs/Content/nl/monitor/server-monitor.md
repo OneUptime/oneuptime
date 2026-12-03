@@ -205,7 +205,7 @@ Elk rapport bevat de hostnaam van de server en:
 | Belasting | Gemiddelde belasting over 1, 5 en 15 minuten |
 | Netwerk | Voor elke interface: verzonden en ontvangen bytes en pakketten, fouten en weggevallen pakketten in en uit; plus gevestigde en luisterende verbindingen |
 | Host | Besturingssysteem, platform en versie, kernelversie en architectuur, uptime, opstarttijd, virtualisatie en aantal processen |
-| Processen | Elk draaiend proces: naam, PID, opdracht, CPU in %, geheugen, status, threads, gebruiker en starttijd; een proces waarvan de opdrachtregel niet te lezen is, zoals een beveiligd Windows-proces, zonder zijn opdracht |
+| Processen | Tot 100 processen, die met het meeste CPU-gebruik en daarna geheugengebruik: naam, PID, opdracht, CPU in %, geheugen, status, threads, gebruiker en starttijd; een proces waarvan de opdrachtregel niet te lezen is, zoals een beveiligd Windows-proces, zonder zijn opdracht |
 
 Waarden die het besturingssysteem niet levert, worden weggelaten, en een criterium op een waarde die het rapport niet heeft, wordt niet vervuld: een ontbrekende waarde is geen 0. Het tabblad **Metrieken** van de monitor toont grafieken van beschikbaarheid, CPU, geheugen, schijfgebruik en -I/O, gemiddelde belasting, swap, netwerkverkeer en -fouten, verbindingen, uptime en het aantal processen.
 

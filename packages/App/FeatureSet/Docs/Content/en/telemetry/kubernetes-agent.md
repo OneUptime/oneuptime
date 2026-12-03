@@ -732,7 +732,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
   --set serviceMesh.provider=istio
 ```
 
-For Istio it reads the Envoy statistics of every `istio-proxy` sidecar (port `15090`); for Linkerd, the admin port of every `linkerd-proxy`. Neither mesh's control plane is scraped: istiod (the **Pilot** card) and Linkerd's identity, destination and proxy-injector components (the **Control Plane** card) serve their metrics on admin ports of their own, so those cards say so in place of their charts.
+For Istio it reads the Envoy statistics of every `istio-proxy` sidecar (port `15090`); for Linkerd, the admin port of every `linkerd-proxy`. Neither mesh's control plane is scraped: istiod (the **Pilot** card) and Linkerd's identity, destination and proxy-injector components (the **Control Plane** card) serve their metrics on admin ports of their own, so those cards say so in place of their charts. Of each sidecar it keeps only the metrics that page charts, and the request latency's buckets for percentiles, every 30 seconds: a sidecar serves hundreds of series, and every meshed pod has one. To keep more, add their names to `serviceMesh.istio.metricsAllowlist` or `serviceMesh.linkerd.metricsAllowlist`, or set the list to `[]` to keep them all.
 
 ### Metrics the agent does not collect
 

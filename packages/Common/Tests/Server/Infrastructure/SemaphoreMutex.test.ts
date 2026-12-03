@@ -156,8 +156,64 @@ describe("Semaphore exclusive mutex", () => {
       "ProjectSsoProviderChanges.keepAWayIn-project-1",
       {
         lockTimeout: 15_000,
+        retryInterval: expect.any(Number),
         refreshInterval: 0,
       },
+    );
+  });
+
+  /*
+   * redis-semaphore's own 10 ms had every waiter send Valkey up to 100
+   * tries a second (#12181). Drawn for each call, so waiters that start
+   * together do not try in step.
+   */
+  test("waits 50 to 100 ms between tries when the caller does not say, drawn for each call", async () => {
+    mockRedisClient();
+    const random: jest.SpyInstance = jest.spyOn(Math, "random");
+
+    random.mockReturnValue(0);
+    await Semaphore.lock({
+      key: "incident-1",
+      namespace: "StateChangeLock",
+    });
+
+    random.mockReturnValue(0.9999);
+    await Semaphore.lock({
+      key: "incident-1",
+      namespace: "StateChangeLock",
+    });
+
+    const retryIntervals: Array<number | undefined> =
+      redisMutexConstructor.mock.calls.map(
+        (
+          call: ConstructorParameters<typeof RedisMutex>,
+        ): number | undefined => {
+          return call[2]?.retryInterval;
+        },
+      );
+
+    expect(retryIntervals).toEqual([50, 100]);
+  });
+
+  /*
+   * redis-semaphore waits the retry interval after a failed try even when
+   * it makes no other, so a caller that tries once keeps the library's 10
+   * ms instead of waiting up to 100 ms to hear the lock is taken.
+   */
+  test("leaves the wait between tries to redis-semaphore for a caller that tries once", async () => {
+    mockRedisClient();
+
+    await Semaphore.lock({
+      key: "Rum:PublishSessionReplayBudgetMetrics",
+      namespace: "Workers.Cron",
+      acquireAttemptsLimit: 1,
+    });
+
+    const options: Record<string, unknown> = redisMutexConstructor.mock
+      .calls[0]![2] as Record<string, unknown>;
+
+    expect(Object.prototype.hasOwnProperty.call(options, "retryInterval")).toBe(
+      false,
     );
   });
 
@@ -208,7 +264,7 @@ describe("Semaphore exclusive mutex", () => {
     expect(redisMutexConstructor).toHaveBeenCalledWith(
       expect.anything(),
       "ProjectService.incidentCounter-project-1",
-      { lockTimeout: 5_000 },
+      { lockTimeout: 5_000, retryInterval: expect.any(Number) },
     );
   });
 
@@ -228,11 +284,13 @@ describe("Semaphore exclusive mutex", () => {
      * redis-semaphore destructures its options with defaults, and an explicit
      * `undefined` does take the default -- but only because of how it is
      * written. Not passing the key at all is what actually guarantees the
-     * library's own default applies.
+     * library's own default applies. The wait between tries is always set:
+     * Semaphore has a default of its own for it.
      */
     expect(Object.keys(options).sort()).toEqual([
       "acquireTimeout",
       "lockTimeout",
+      "retryInterval",
     ]);
   });
 

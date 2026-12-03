@@ -168,7 +168,7 @@ O OneUptime responde a cada entrega como o Firehose espera:
 | `402` | O projeto não pode ser cobrado pela telemetria | Reenvia por até uma hora |
 | `403` | A conexão está desativada, ou o projeto não pode aceitar telemetria | Reenvia por até uma hora |
 | `413` | A solicitação passa de 4 MiB, ou descompactada passa de 32 MiB | Guarda no bucket |
-| `429` | Os fluxos da conexão enviaram mais de 600 entregas em um minuto | Reenvia mais tarde |
+| `429` | Os fluxos da conexão enviaram mais de 600 entregas em um minuto, ou o OneUptime ainda está armazenando a telemetria enviada antes | Reenvia mais tarde |
 
 ## Solução de problemas
 

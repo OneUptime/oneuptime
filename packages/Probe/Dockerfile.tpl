@@ -79,6 +79,8 @@ COPY ./SslCertificates /usr/local/share/ca-certificates
 #   - Runtime tools: bash, curl, iputils-ping, net-tools, dnsutils (dig is
 #     used in DNSSEC validation), traceroute (NetworkPathMonitor execs it on
 #     Linux; it was missing from the old full image too)
+#   - fping: a discovery sweep pings a batch of addresses from one fping
+#     rather than forking ping once per address (Utils/Discovery/DiscoveryPing)
 #   - tcpdump: packet captures started from the dashboard
 #     (Utils/PacketCapture). Installed in every image, run only by a probe
 #     whose operator set PROBE_PACKET_CAPTURE_ENABLED=true; it writes the
@@ -98,7 +100,7 @@ COPY ./SslCertificates /usr/local/share/ca-certificates
 RUN apt-get update \
     && apt-get upgrade -y \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        bash curl iputils-ping net-tools dnsutils traceroute tcpdump tini ca-certificates \
+        bash curl iputils-ping fping net-tools dnsutils traceroute tcpdump tini ca-certificates \
         krb5-user \
         libnss3 libnspr4 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 \
         libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 \

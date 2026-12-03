@@ -205,7 +205,7 @@ Varje rapport innehåller serverns värdnamn och:
 | Belastning | Belastningsmedelvärden över 1, 5 och 15 minuter |
 | Nätverk | För varje gränssnitt: skickade och mottagna byte och paket, fel och tappade paket in och ut; plus etablerade och lyssnande anslutningar |
 | Värd | Operativsystem, plattform och version, kärnversion och arkitektur, drifttid, starttid, virtualisering och antal processer |
-| Processer | Varje körande process: namn, PID, kommando, CPU i %, minne, status, trådar, användare och starttid; en process vars kommandorad inte kan läsas, till exempel en skyddad Windows-process, utan sitt kommando |
+| Processer | Upp till 100 processer, de som använder mest CPU och därefter minne: namn, PID, kommando, CPU i %, minne, status, trådar, användare och starttid; en process vars kommandorad inte kan läsas, till exempel en skyddad Windows-process, utan sitt kommando |
 
 Värden som operativsystemet inte tillhandahåller utelämnas, och ett kriterium för ett värde som rapporten saknar uppfylls inte: ett saknat värde är inte 0. Monitorns flik **Mätvärden** visar diagram över tillgänglighet, CPU, minne, diskanvändning och disk-I/O, belastningsmedelvärden, swap, nätverkstrafik och -fel, anslutningar, drifttid och antal processer.
 

@@ -15,6 +15,7 @@ import OnCallTestPageAcknowledge, {
 import AlertSeverityService from "./AlertSeverityService";
 import BaseService from "./BaseService";
 import CallLogService from "./CallLogService";
+import GlobalConfigService from "./GlobalConfigService";
 import IncidentSeverityService from "./IncidentSeverityService";
 import OnCallDutyPolicyEscalationRuleScheduleService from "./OnCallDutyPolicyEscalationRuleScheduleService";
 import OnCallDutyPolicyEscalationRuleService, {
@@ -132,6 +133,7 @@ import {
   readOnCallTestPageStepLine,
 } from "../../Types/OnCallDutyPolicy/OnCallTestPageLine";
 import Permission from "../../Types/Permission";
+import { isPhoneNotificationMethodUsableForDelivery } from "../../Types/UserNotification/AdminPhoneVerificationPolicy";
 import UserNotificationStatus from "../../Types/UserNotification/UserNotificationStatus";
 import {
   ProjectNotificationChannel,
@@ -1114,8 +1116,8 @@ export class OnCallTestPageService extends BaseService {
           _id: true,
           notifyAfterMinutes: true,
           userEmail: { email: true, isVerified: true },
-          userSms: { phone: true, isVerified: true },
-          userCall: { phone: true, isVerified: true },
+          userSms: { phone: true, isVerified: true, isAddedByAdmin: true },
+          userCall: { phone: true, isVerified: true, isAddedByAdmin: true },
           userWhatsApp: { phone: true, isVerified: true },
           userTelegram: { telegramUserHandle: true, isVerified: true },
           userSlack: { slackUserName: true, isVerified: true },
@@ -1150,6 +1152,20 @@ export class OnCallTestPageService extends BaseService {
       },
     });
 
+    /*
+     * Whether this server pages numbers administrators added before they
+     * are verified (#11265): a page texts and calls such a number, so the
+     * preview says it does (#12627). A read that fails is a no.
+     */
+    let allowUnverifiedAdminPhoneNotifications: boolean = false;
+
+    try {
+      allowUnverifiedAdminPhoneNotifications =
+        await GlobalConfigService.getAllowUnverifiedAdminPhoneNotifications();
+    } catch (err) {
+      logger.error(err);
+    }
+
     const methods: Array<OnCallTestPagePreviewMethod> = [];
 
     for (const rule of sortRulesAsAPageReachesThem(rules)) {
@@ -1157,6 +1173,8 @@ export class OnCallTestPageService extends BaseService {
         ...getPreviewMethodsOfRule({
           rule: rule,
           showAddresses: data.showAddresses,
+          allowUnverifiedAdminPhoneNotifications:
+            allowUnverifiedAdminPhoneNotifications,
         }),
       );
     }
@@ -1210,6 +1228,8 @@ export class OnCallTestPageService extends BaseService {
           ...getPreviewMethodsOfRule({
             rule: fallback.rule,
             showAddresses: data.showAddresses,
+            allowUnverifiedAdminPhoneNotifications:
+              allowUnverifiedAdminPhoneNotifications,
           }).map(
             (
               method: OnCallTestPagePreviewMethod,
@@ -2537,13 +2557,23 @@ export function getDeliveryAddress(
   );
 }
 
-// The methods one rule pages by, as a preview lists them.
+/*
+ * The methods one rule pages by, as a preview lists them. Each is
+ * `isVerified` when a page reaches it: an SMS or a call to a number an
+ * administrator added counts once this server pages such numbers before
+ * they are verified (#11265), as the page itself counts it.
+ */
 export function getPreviewMethodsOfRule(data: {
   rule: UserNotificationRule;
   showAddresses: boolean;
+  // GlobalConfigService.getAllowUnverifiedAdminPhoneNotifications: left out, no.
+  allowUnverifiedAdminPhoneNotifications?: boolean | undefined;
 }): Array<OnCallTestPagePreviewMethod> {
   const rule: UserNotificationRule = data.rule;
   const notifyAfterMinutes: number = rule.notifyAfterMinutes || 0;
+  const allowUnverifiedAdminPhoneNotifications: boolean = Boolean(
+    data.allowUnverifiedAdminPhoneNotifications,
+  );
 
   const candidates: Array<{
     channel: OnCallPageChannel;
@@ -2561,7 +2591,12 @@ export function getPreviewMethodsOfRule(data: {
       channel: OnCallPageChannel.SMS,
       isPresent: Boolean(rule.userSms),
       address: rule.userSms?.phone?.toString(),
-      isVerified: Boolean(rule.userSms?.isVerified),
+      isVerified: isPhoneNotificationMethodUsableForDelivery({
+        isVerified: rule.userSms?.isVerified,
+        isAddedByAdmin: rule.userSms?.isAddedByAdmin,
+        allowUnverifiedAdminPhoneNotifications:
+          allowUnverifiedAdminPhoneNotifications,
+      }),
     },
     {
       channel: OnCallPageChannel.WhatsApp,
@@ -2604,7 +2639,12 @@ export function getPreviewMethodsOfRule(data: {
       channel: OnCallPageChannel.Call,
       isPresent: Boolean(rule.userCall),
       address: rule.userCall?.phone?.toString(),
-      isVerified: Boolean(rule.userCall?.isVerified),
+      isVerified: isPhoneNotificationMethodUsableForDelivery({
+        isVerified: rule.userCall?.isVerified,
+        isAddedByAdmin: rule.userCall?.isAddedByAdmin,
+        allowUnverifiedAdminPhoneNotifications:
+          allowUnverifiedAdminPhoneNotifications,
+      }),
     },
     {
       channel: OnCallPageChannel.CustomChannel,

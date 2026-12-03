@@ -187,6 +187,10 @@ describe("ClickhouseDatabase", () => {
     failOnClusterWithMessage?: string | undefined;
     failAllExecWithStatus?: number | undefined;
     failAllExecWithMessage?: string | undefined;
+    // The server's answer to a query, when it is not an empty 200.
+    answer?:
+      | ((query: string) => { status: number; body: string } | undefined)
+      | undefined;
   };
 
   let mtlsMaterial: MtlsMaterial;
@@ -241,6 +245,15 @@ describe("ClickhouseDatabase", () => {
           if (httpBehavior.failAllExecWithStatus) {
             res.statusCode = httpBehavior.failAllExecWithStatus;
             res.end(httpBehavior.failAllExecWithMessage || "Server error\n");
+            return;
+          }
+
+          const answer: { status: number; body: string } | undefined =
+            httpBehavior.answer?.(query);
+
+          if (answer) {
+            res.statusCode = answer.status;
+            res.end(answer.body);
             return;
           }
 
@@ -708,6 +721,174 @@ describe("ClickhouseDatabase", () => {
         },
       );
       expect(localFallback).toBeUndefined();
+    });
+
+    describe("a database every host already has (#12138)", () => {
+      /*
+       * Each of the App's three pools connected with CREATE DATABASE IF NOT
+       * EXISTS ... ON CLUSTER, on every start of every pod: a statement that
+       * did nothing once the database existed, yet went through Keeper's DDL
+       * queue and waited for every host. connect() now reads first whether
+       * every host has the database. Here the server answers those reads as
+       * a cluster of `hosts` hosts would, each with the databases given.
+       */
+      function serveCluster(data: {
+        hosts: number;
+        isLocal: boolean;
+        databasesOnEveryHost: Array<string>;
+        failReadWith?: string | undefined;
+      }): void {
+        httpBehavior.answer = (
+          query: string,
+        ): { status: number; body: string } | undefined => {
+          if (query.includes("FROM system.clusters")) {
+            // uniqExact is a UInt64, which JSONEachRow quotes.
+            return {
+              status: 200,
+              body: `${JSON.stringify({
+                hosts: String(data.hosts),
+                isLocal: data.isLocal ? 1 : 0,
+              })}\n`,
+            };
+          }
+
+          if (query.includes("system.databases")) {
+            if (data.failReadWith) {
+              return { status: 500, body: data.failReadWith };
+            }
+
+            return {
+              status: 200,
+              body: data.databasesOnEveryHost
+                .filter((name: string): boolean => {
+                  return query.includes(`name = '${name}'`);
+                })
+                .map((name: string): string => {
+                  return `${JSON.stringify({ name })}\n`;
+                })
+                .join(""),
+            };
+          }
+
+          return undefined;
+        };
+      }
+
+      // What connect() sent, in order, other than its pings.
+      function statementsSent(): Array<string> {
+        return httpRequests
+          .filter((req: RecordedRequest): boolean => {
+            return req.pathname !== "/ping";
+          })
+          .map((req: RecordedRequest): string => {
+            return req.query.replace(/\s*FORMAT JSONEachRow\s*$/, "");
+          });
+      }
+
+      async function connectTo(database: string): Promise<void> {
+        const options: ClickHouseClientConfigOptions = {
+          url: httpUrl,
+          username: "default",
+          password: "",
+          database,
+        };
+        const db: ClickhouseDatabase = new ClickhouseDatabase(options);
+
+        await db.connect(options);
+        expect(db.isConnected()).toBe(true);
+        await db.disconnect();
+      }
+
+      test("a cluster of one host that is this server, with the database: this server's databases are read, and no CREATE is sent", async () => {
+        serveCluster({
+          hosts: 1,
+          isLocal: true,
+          databasesOnEveryHost: ["oneuptime_prod"],
+        });
+
+        await connectTo("oneuptime_prod");
+
+        expect(statementsSent()).toEqual([
+          "SELECT uniqExact(host_name, port) AS hosts, max(is_local) AS isLocal FROM system.clusters WHERE cluster = 'oneuptime'",
+          "SELECT name FROM system.databases WHERE name = 'oneuptime_prod'",
+        ]);
+      });
+
+      test("a cluster of more than one host, every one with the database: every host is read through clusterAllReplicas, and no CREATE is sent", async () => {
+        process.env["CLICKHOUSE_CLUSTER_NAME"] = "analytics-prod";
+        serveCluster({
+          hosts: 3,
+          isLocal: true,
+          databasesOnEveryHost: ["oneuptime_prod"],
+        });
+
+        await connectTo("oneuptime_prod");
+
+        expect(statementsSent()).toEqual([
+          "SELECT uniqExact(host_name, port) AS hosts, max(is_local) AS isLocal FROM system.clusters WHERE cluster = 'analytics-prod'",
+          "SELECT name FROM clusterAllReplicas('analytics-prod', system.databases) WHERE name = 'oneuptime_prod' GROUP BY name HAVING count() >= 3",
+        ]);
+      });
+
+      test("some host without the database, as a host new to the cluster is: CREATE DATABASE IF NOT EXISTS ... ON CLUSTER, as before", async () => {
+        serveCluster({ hosts: 2, isLocal: true, databasesOnEveryHost: [] });
+
+        await connectTo("oneuptime_prod");
+
+        expect(statementsSent()).toEqual([
+          "SELECT uniqExact(host_name, port) AS hosts, max(is_local) AS isLocal FROM system.clusters WHERE cluster = 'oneuptime'",
+          "SELECT name FROM clusterAllReplicas('oneuptime', system.databases) WHERE name = 'oneuptime_prod' GROUP BY name HAVING count() >= 2",
+          "CREATE DATABASE IF NOT EXISTS oneuptime_prod ON CLUSTER 'oneuptime'",
+        ]);
+      });
+
+      test("a host that cannot be read: CREATE DATABASE IF NOT EXISTS ... ON CLUSTER, as before", async () => {
+        serveCluster({
+          hosts: 2,
+          isLocal: true,
+          databasesOnEveryHost: ["oneuptime_prod"],
+          failReadWith:
+            "Code: 279. DB::Exception: All connection tries failed. (ALL_CONNECTION_TRIES_FAILED)\n",
+        });
+
+        await connectTo("oneuptime_prod");
+
+        expect(statementsSent().slice(-1)).toEqual([
+          "CREATE DATABASE IF NOT EXISTS oneuptime_prod ON CLUSTER 'oneuptime'",
+        ]);
+      });
+
+      test("a cluster this server does not define (no hosts): CREATE ... ON CLUSTER, then the local CREATE it falls back to, as before", async () => {
+        serveCluster({
+          hosts: 0,
+          isLocal: false,
+          databasesOnEveryHost: ["oneuptime_local"],
+        });
+        httpBehavior.failOnClusterWithCode = "170";
+
+        await connectTo("oneuptime_local");
+
+        expect(statementsSent()).toEqual([
+          "SELECT uniqExact(host_name, port) AS hosts, max(is_local) AS isLocal FROM system.clusters WHERE cluster = 'oneuptime'",
+          "CREATE DATABASE IF NOT EXISTS oneuptime_local ON CLUSTER 'oneuptime'",
+          "CREATE DATABASE IF NOT EXISTS oneuptime_local",
+        ]);
+      });
+
+      test("no ON CLUSTER clause: nothing is read first", async () => {
+        jest.spyOn(ClusterConfig, "onClusterClause").mockReturnValue("");
+        serveCluster({
+          hosts: 1,
+          isLocal: true,
+          databasesOnEveryHost: ["oneuptime_single"],
+        });
+
+        await connectTo("oneuptime_single");
+
+        expect(statementsSent()).toEqual([
+          "CREATE DATABASE IF NOT EXISTS oneuptime_single",
+        ]);
+      });
     });
 
     test("leaves isConnected() false when initial ping fails", async () => {

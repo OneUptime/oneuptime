@@ -10,6 +10,9 @@ import {
 } from "../../Services/AnalyticsDatabaseService";
 import AnalyticsTableName from "../../../Types/AnalyticsDatabase/AnalyticsTableName";
 import TableColumnType from "../../../Types/AnalyticsDatabase/TableColumnType";
+import QueryTooLargeException, {
+  QueryReadLimit,
+} from "../../../Types/Exception/QueryTooLargeException";
 import { JSONObject } from "../../../Types/JSON";
 import { NO_BREAK_SPACE } from "../../../Types/NoBreakSpaces";
 import ObjectID from "../../../Types/ObjectID";
@@ -321,10 +324,17 @@ const readSettings: () => string = (): string => {
   });
 };
 
-// Whether a read failed for handing back more than max_result_bytes.
+/*
+ * Whether a read failed for handing back more than max_result_bytes: as
+ * executeQuery reports it (#12263), or as ClickHouse does.
+ */
 export const isResultLimitError: (error: unknown) => boolean = (
   error: unknown,
 ): boolean => {
+  if (error instanceof QueryTooLargeException) {
+    return error.limit === QueryReadLimit.Result;
+  }
+
   if (!error || typeof error !== "object") {
     return false;
   }
