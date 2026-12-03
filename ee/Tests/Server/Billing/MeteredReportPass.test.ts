@@ -9,6 +9,8 @@ import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
  * never reported. These tests drive the pass with a fake clock over a fake
  * fleet: every project is reported exactly once, each run carries on where
  * the last one stopped, and a new pass starts only once the last is done.
+ * Only the projects with something to report are visited: the others are
+ * passed over, each once, and never handed to the report.
  */
 
 const mockCache: Map<string, { value: string; expiresInSeconds?: number }> =
@@ -378,6 +380,7 @@ describe("MeteredReportPass", () => {
         passStartedAt: new Date("2026-12-03T09:01:00.000Z"),
         startedNewPass: true,
         projectsReported: 4500,
+        projectsPassedOver: 0,
       });
       expect(store.state).toEqual({
         startedAt: new Date("2026-12-03T09:01:00.000Z"),
@@ -396,6 +399,7 @@ describe("MeteredReportPass", () => {
         passStartedAt: new Date("2026-12-03T09:01:00.000Z"),
         startedNewPass: false,
         projectsReported: 4500,
+        projectsPassedOver: 0,
       });
       expect(MeteredReportPass.readProjectsLeftForTests()).toBe(1000);
 
@@ -408,6 +412,7 @@ describe("MeteredReportPass", () => {
         passStartedAt: new Date("2026-12-03T09:01:00.000Z"),
         startedNewPass: false,
         projectsReported: 1000,
+        projectsPassedOver: 0,
       });
       expect(MeteredReportPass.readProjectsLeftForTests()).toBe(0);
       expect(store.state).toEqual({
@@ -447,6 +452,7 @@ describe("MeteredReportPass", () => {
           passStartedAt: new Date("2026-12-03T09:01:00.000Z"),
           startedNewPass: false,
           projectsReported: 0,
+          projectsPassedOver: 0,
         });
       }
 
@@ -595,6 +601,247 @@ describe("MeteredReportPass", () => {
           indexAfter(fleet.ids, state.afterProjectId),
         );
       }
+    });
+  });
+
+  describe("projects with nothing to report (#12340)", () => {
+    let fleet: FakeFleet;
+    let clock: FakeClock;
+    let store: MemoryStore;
+    let timesReported: Map<string, number>;
+    let pagesAsked: Array<Array<string>>;
+
+    // One project in ten has something to report.
+    const hasSomethingToReport: (id: string) => boolean = (
+      id: string,
+    ): boolean => {
+      return fleet.ids.indexOf(id) % 10 === 0;
+    };
+
+    beforeEach(() => {
+      fleet = new FakeFleet(10_000);
+      clock = new FakeClock("2026-12-03T09:01:00.000Z");
+      store = new MemoryStore();
+      timesReported = new Map();
+      pagesAsked = [];
+    });
+
+    const select: (
+      page: Array<ObjectID>,
+    ) => Promise<ReadonlySet<string>> = async (
+      page: Array<ObjectID>,
+    ): Promise<ReadonlySet<string>> => {
+      const ids: Array<string> = page.map((projectId: ObjectID): string => {
+        return projectId.toString();
+      });
+      pagesAsked.push(ids);
+
+      return new Set(ids.filter(hasSomethingToReport));
+    };
+
+    const runAt: (
+      at: string,
+      options?: {
+        runBudgetMs?: number;
+        concurrency?: number;
+        selectProjectsToVisit?: (
+          page: Array<ObjectID>,
+        ) => Promise<ReadonlySet<string>>;
+      },
+    ) => Promise<MeteredReportPassRunSummary> = async (
+      at: string,
+      options?: {
+        runBudgetMs?: number;
+        concurrency?: number;
+        selectProjectsToVisit?: (
+          page: Array<ObjectID>,
+        ) => Promise<ReadonlySet<string>>;
+      },
+    ): Promise<MeteredReportPassRunSummary> => {
+      clock.set(at);
+
+      return MeteredReportPass.run({
+        store: store,
+        readProjectPage: fleet.readProjectPage,
+        reportProject: async (data: {
+          projectId: ObjectID;
+        }): Promise<boolean> => {
+          clock.advance(MS_PER_PROJECT);
+          await settle();
+
+          const id: string = data.projectId.toString();
+          timesReported.set(id, (timesReported.get(id) || 0) + 1);
+
+          return true;
+        },
+        selectProjectsToVisit: options?.selectProjectsToVisit ?? select,
+        mustStop: (): boolean => {
+          return false;
+        },
+        concurrency: options?.concurrency ?? 5,
+        now: clock.now,
+        ...(options?.runBudgetMs !== undefined
+          ? { runBudgetMs: options.runBudgetMs }
+          : {}),
+      });
+    };
+
+    const visitedIds: () => Array<string> = (): Array<string> => {
+      return Array.from(timesReported.keys()).sort();
+    };
+
+    test("one run visits each of the 1,000 with something to report once, passes over the other 9,000, and finishes the pass", async () => {
+      const summary: MeteredReportPassRunSummary = await runAt(
+        "2026-12-03T09:01:00.000Z",
+      );
+
+      expect(summary).toEqual({
+        outcome: "pass-finished",
+        passStartedAt: new Date("2026-12-03T09:01:00.000Z"),
+        startedNewPass: true,
+        projectsReported: 1000,
+        projectsPassedOver: 9000,
+      });
+
+      expect(visitedIds()).toEqual(fleet.ids.filter(hasSomethingToReport));
+      for (const count of timesReported.values()) {
+        expect(count).toBe(1);
+      }
+
+      expect(store.state).toEqual({
+        startedAt: new Date("2026-12-03T09:01:00.000Z"),
+        afterProjectId: fleet.ids[9999],
+        // 1,000 projects of 0.6 s: ten minutes.
+        completedAt: new Date("2026-12-03T09:11:00.000Z"),
+        projectsReported: 1000,
+      });
+    });
+
+    test("asks once a page, with the page's projects in id order, and hands none it passed over to the report", async () => {
+      await runAt("2026-12-03T09:01:00.000Z");
+
+      expect(pagesAsked).toHaveLength(10_000 / METERED_REPORT_PAGE_SIZE);
+      expect(pagesAsked.flat()).toEqual(fleet.ids);
+
+      for (const page of pagesAsked) {
+        expect(page).toHaveLength(METERED_REPORT_PAGE_SIZE);
+      }
+
+      for (const id of timesReported.keys()) {
+        expect(hasSomethingToReport(id)).toBe(true);
+      }
+    });
+
+    test("a page with nothing to report is passed over whole, and the pass moves on", async () => {
+      const firstOfSecondPage: string = fleet.ids[METERED_REPORT_PAGE_SIZE]!;
+
+      const summary: MeteredReportPassRunSummary = await runAt(
+        "2026-12-03T09:01:00.000Z",
+        {
+          selectProjectsToVisit: async (
+            page: Array<ObjectID>,
+          ): Promise<ReadonlySet<string>> => {
+            return new Set(
+              page
+                .map((projectId: ObjectID): string => {
+                  return projectId.toString();
+                })
+                .filter((id: string): boolean => {
+                  return id === firstOfSecondPage;
+                }),
+            );
+          },
+        },
+      );
+
+      expect(summary.outcome).toBe("pass-finished");
+      expect(summary.projectsReported).toBe(1);
+      expect(summary.projectsPassedOver).toBe(9999);
+      expect(visitedIds()).toEqual([firstOfSecondPage]);
+      expect(store.state!.afterProjectId).toBe(fleet.ids[9999]);
+    });
+
+    test("a run out of time leaves the rest of the page to the next, which visits none twice and passes over none twice", async () => {
+      // Three projects' time, one at a time: the projects at 0, 10 and 20.
+      const first: MeteredReportPassRunSummary = await runAt(
+        "2026-12-03T09:01:00.000Z",
+        { runBudgetMs: 3 * MS_PER_PROJECT, concurrency: 1 },
+      );
+
+      expect(first).toEqual({
+        outcome: "stopped",
+        passStartedAt: new Date("2026-12-03T09:01:00.000Z"),
+        startedNewPass: true,
+        projectsReported: 3,
+        // 1 to 9, 11 to 19 and 21 to 29: up to the next one to visit.
+        projectsPassedOver: 27,
+      });
+      expect(visitedIds()).toEqual([
+        fleet.ids[0],
+        fleet.ids[10],
+        fleet.ids[20],
+      ]);
+      expect(store.state!.afterProjectId).toBe(fleet.ids[29]);
+
+      const second: MeteredReportPassRunSummary = await runAt(
+        "2026-12-03T10:01:00.000Z",
+      );
+
+      expect(second.outcome).toBe("pass-finished");
+      expect(second.projectsReported).toBe(997);
+      expect(first.projectsPassedOver + second.projectsPassedOver).toBe(9000);
+      expect(visitedIds()).toEqual(fleet.ids.filter(hasSomethingToReport));
+      for (const count of timesReported.values()) {
+        expect(count).toBe(1);
+      }
+      expect(store.state!.projectsReported).toBe(1000);
+    });
+
+    test("a selection that fails visits its page whole, warned of, and the next page is asked again", async () => {
+      let asked: number = 0;
+
+      await runAt("2026-12-03T09:01:00.000Z", {
+        selectProjectsToVisit: async (
+          page: Array<ObjectID>,
+        ): Promise<ReadonlySet<string>> => {
+          asked++;
+
+          if (asked === 1) {
+            throw new Error("Connection terminated");
+          }
+
+          return select(page);
+        },
+      });
+
+      // The first page whole, then one in ten of the rest.
+      expect(timesReported.size).toBe(
+        METERED_REPORT_PAGE_SIZE +
+          fleet.ids.slice(METERED_REPORT_PAGE_SIZE).filter(hasSomethingToReport)
+            .length,
+      );
+      expect(asked).toBe(10_000 / METERED_REPORT_PAGE_SIZE);
+      expect(mockLoggerWarn).toHaveBeenCalledWith(
+        "MeteredPlan:ReportTelemetryMeteredPlan: could not read which projects of the page have something to report, so every one of them is visited.",
+      );
+    });
+
+    test("a selection naming its projects in upper case still has them visited", async () => {
+      await runAt("2026-12-03T09:01:00.000Z", {
+        selectProjectsToVisit: async (
+          page: Array<ObjectID>,
+        ): Promise<ReadonlySet<string>> => {
+          const selected: ReadonlySet<string> = await select(page);
+
+          return new Set(
+            Array.from(selected).map((id: string): string => {
+              return id.toUpperCase();
+            }),
+          );
+        },
+      });
+
+      expect(visitedIds()).toEqual(fleet.ids.filter(hasSomethingToReport));
     });
   });
 
@@ -830,6 +1077,7 @@ describe("MeteredReportPass", () => {
         passStartedAt: null,
         startedNewPass: false,
         projectsReported: 0,
+        projectsPassedOver: 0,
       });
       expect(fleet.pageReads).toBe(0);
       expect(reportProject).not.toHaveBeenCalled();

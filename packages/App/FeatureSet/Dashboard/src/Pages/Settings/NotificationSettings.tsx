@@ -8,6 +8,8 @@ import PhoneForOnCallCard from "../../Components/NotificationRule/PagingLadder/P
 import VoicemailDetectionCard from "../../Components/NotificationMethods/VoicemailDetectionCard";
 import ProjectCallVoiceCard from "../../Components/NotificationMethods/ProjectCallVoiceCard";
 import { getProjectCallVoiceFoldedItem } from "../../Components/NotificationMethods/ProjectCallVoiceWords";
+import CallMessageCard from "../../Components/NotificationMethods/CallMessageCard";
+import { getCallMessageFoldedItem } from "../../Components/NotificationMethods/CallMessageWords";
 import GlobalConfigUtil, {
   GlobalConfigVars,
 } from "Common/UI/Utils/GlobalConfig";
@@ -102,9 +104,11 @@ import React, {
  * call (Components/NotificationRule/PagingLadder/DefaultPagingLadderCard and
  * PhoneForOnCallCard) - first, as what an on-call admin comes for - and
  * whether its on-call calls tell a voicemail from a person answering
- * (#6594, VoicemailDetectionCard), on for every project. Each is a card of
- * its own module, so the card-in-card guard reads it as a whole card drawn
- * as a section of the fold (#9464).
+ * (#6594, VoicemailDetectionCard), on for every project, and what they say
+ * about the incident or alert after the keys (#12547, CallMessageCard):
+ * its title, until the project writes a call message of its own. Each is
+ * a card of its own module, so the card-in-card guard reads it as a whole
+ * card drawn as a section of the fold (#9464).
  */
 export const NOTIFICATION_SETTINGS_MORE_TEST_ID: string =
   "notification-settings-more";
@@ -147,6 +151,8 @@ const Settings: FunctionComponent<PageComponentProps> = (): ReactElement => {
   const [serverVars, setServerVars] = useState<GlobalConfigVars | null>(null);
   // The voice the project chose, once read: none, the server's.
   const [projectCallVoice, setProjectCallVoice] = useState<string | null>(null);
+  // The project's own call message, once read: none, the title (#12547).
+  const [callMessage, setCallMessage] = useState<string | null>(null);
 
   useEffect(() => {
     let isMounted: boolean = true;
@@ -422,6 +428,7 @@ const Settings: FunctionComponent<PageComponentProps> = (): ReactElement => {
           ...(canChooseCallVoice
             ? [getProjectCallVoiceFoldedItem(projectCallVoice)]
             : []),
+          getCallMessageFoldedItem(callMessage),
           ...getOwnSendersFoldedItems({
             smtpConfigCount: smtpConfigCount,
             twilioConfigCount: twilioConfigCount,
@@ -457,6 +464,12 @@ const Settings: FunctionComponent<PageComponentProps> = (): ReactElement => {
         ) : (
           <></>
         )}
+        <CallMessageCard
+          projectId={ProjectUtil.getCurrentProjectId()!}
+          onChange={(message: string | null) => {
+            setCallMessage(message);
+          }}
+        />
         <CustomSMTPTable
           onCountChange={(count: number) => {
             setSmtpConfigCount(count);

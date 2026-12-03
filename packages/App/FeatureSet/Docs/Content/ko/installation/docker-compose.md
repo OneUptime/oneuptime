@@ -546,6 +546,8 @@ Docker의 메모리가 16 GB 미만인 서버에서는 `npm start`가 각 서비
 COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml npm start
 ```
 
+이 오버레이는 `ingress`를 512 MiB로, 그 안의 nginx를 코어마다 하나가 아닌 worker 2개로 제한하므로 코어가 더 많은 서버에서도 메모리가 더 필요하지 않습니다. 다른 개수를 쓰려면 `config.env`에 `NGINX_WORKER_PROCESSES`를 설정하고 위 명령을 다시 실행하세요. worker 하나는 약 7 MiB를 쓰며, 4개일 때 릴리스 18.3.0에서 `ingress`는 359 MiB를 사용했습니다.
+
 ### 확장 오버레이 및 선택 프로필 (16+ GB 서버)
 
 `docker-compose.scale.yml`을 함께 적용하면 PostgreSQL, ClickHouse, Valkey 메모리 한도를 높이고 필요에 따라 Docker Compose 프로필로 전용 `worker`, `telemetry-writer`, `pgbouncer` 계층을 분리할 수 있습니다.

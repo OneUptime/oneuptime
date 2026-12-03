@@ -14,6 +14,12 @@ import API from "../../Utils/API";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import BlockedProjectNotifications from "../Utils/Notification/BlockedProjectNotifications";
 import { NotificationDeliveryChannel } from "../Utils/Telemetry/NotificationDeliveryMetrics";
+import InProcessNotificationApi, {
+  NotificationApiAnswer,
+} from "../Utils/Notification/InProcessNotificationApi";
+
+// How long the notification service has to take one.
+const WEBHOOK_SEND_TIMEOUT_IN_MS: number = 45_000;
 
 export class WebhookService extends BaseService {
   public constructor() {
@@ -135,6 +141,21 @@ export class WebhookService extends BaseService {
       body["teamId"] = options.teamId.toString();
     }
 
+    /*
+     * Handed to the route without a request where this process serves it
+     * (InProcessNotificationApi, #12335); posted to it everywhere else.
+     */
+    const answeredInProcess: NotificationApiAnswer | null =
+      await InProcessNotificationApi.post({
+        route: "/api/notification/webhook/send",
+        body: body,
+        timeoutInMs: WEBHOOK_SEND_TIMEOUT_IN_MS,
+      });
+
+    if (answeredInProcess) {
+      return answeredInProcess;
+    }
+
     return await API.post<EmptyResponseData>({
       url: new URL(
         Protocol.HTTP,
@@ -146,7 +167,7 @@ export class WebhookService extends BaseService {
         ...ClusterKeyAuthorization.getClusterKeyHeaders(),
       },
       options: {
-        timeout: 45_000,
+        timeout: WEBHOOK_SEND_TIMEOUT_IN_MS,
         sameServerRedirectsOnly: true,
       },
     });

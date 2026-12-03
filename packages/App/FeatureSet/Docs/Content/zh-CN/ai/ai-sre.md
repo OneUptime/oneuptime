@@ -126,11 +126,11 @@ OneUptime AI 为事件或警报制定的修复也以同样的方式读取：它�
 
 集群的 **概览** 以一张汇总 AI 代理页面的 **AI 代理** 卡片结尾：代理是否已连接、**使用 kubectl 调查** 是否开启、修复如何运行（**关闭**、**请求批准**、**自动** 或 **跳过批准**）以及需要注意什么，并附有指向 AI 代理页面的链接，可以在那里更改这些设置。
 
-### Kubernetes AI 代理——默认开启，只读
+### Kubernetes AI 代理——默认关闭，只读
 
-[OneUptime Kubernetes 代理](/docs/telemetry/kubernetes-agent) 的 chart 默认运行 Kubernetes AI 代理：一个小 Pod（`component=ai-agent`，镜像 `oneuptime/kubernetes-ai-agent`），带有一个 **只读** 的 ServiceAccount。它使用 chart 已在使用的 API 密钥连接，因此无需在仪表板中进行任何设置：一分钟内，集群的 AI 代理页面就会将其显示为 **已连接**，并且 **使用 kubectl 调查** 处于开启状态——除非有人已经在那里为集群选择了 AI 设置，这些设置会保持不变。
+[OneUptime Kubernetes 代理](/docs/telemetry/kubernetes-agent) 的 chart 在 `aiAgent.enabled` 为 true（本文档和仪表板中的每条安装命令都这样设置）或使用 `profile=full` 时运行 Kubernetes AI 代理：一个小 Pod（`component=ai-agent`，镜像 `oneuptime/kubernetes-ai-agent`），带有一个 **只读** 的 ServiceAccount。它使用 chart 已在使用的 API 密钥连接，因此无需在仪表板中进行任何设置：一分钟内，集群的 AI 代理页面就会将其显示为 **已连接**，并且 **使用 kubectl 调查** 处于开启状态——除非有人已经在那里为集群选择了 AI 设置，这些设置会保持不变。
 
-对于在 Kubernetes AI 代理出现之前安装的代理，请先刷新 chart 索引，然后再升级：
+对于未启用它安装的代理，或在 Kubernetes AI 代理出现之前安装的代理，请先刷新 chart 索引，然后再升级：
 
 ```bash
 helm repo update

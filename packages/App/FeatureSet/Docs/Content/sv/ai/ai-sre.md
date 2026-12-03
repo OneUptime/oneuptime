@@ -126,11 +126,11 @@ Varje klusters sida har ett avsnitt **AI** i sidomenyn:
 
 Klustrets **Översikt** slutar med ett kort **AI-agent** som sammanfattar AI-agentens sida: om agenten är ansluten, om **Undersök med kubectl** är på, hur åtgärder körs (**Av**, **Be om godkännande**, **Automatiskt** eller **Hoppa över godkännande**) och vad som behöver uppmärksamhet, med en länk till AI-agentens sida, där de ändras.
 
-### Kubernetes-AI-agenten: på som standard, skrivskyddad
+### Kubernetes-AI-agenten: avstängd som standard, skrivskyddad
 
-Charten för [OneUptimes Kubernetes-agent](/docs/telemetry/kubernetes-agent) kör Kubernetes-AI-agenten som standard: en liten pod (`component=ai-agent`, image `oneuptime/kubernetes-ai-agent`) med ett **skrivskyddat** ServiceAccount. Den ansluter med den API-nyckel som charten redan använder, så det finns inget att ställa in i instrumentpanelen: inom en minut visar klustrets AI-agentsida den som **Ansluten**, och **Undersök med kubectl** är på, om inte någon redan har valt AI-inställningar för klustret där, som då behålls som de är.
+Charten för [OneUptimes Kubernetes-agent](/docs/telemetry/kubernetes-agent) kör Kubernetes-AI-agenten när `aiAgent.enabled` är true, som varje installationskommando i den här dokumentationen och i dashboarden sätter den, eller med `profile=full`: en liten pod (`component=ai-agent`, image `oneuptime/kubernetes-ai-agent`) med ett **skrivskyddat** ServiceAccount. Den ansluter med den API-nyckel som charten redan använder, så det finns inget att ställa in i instrumentpanelen: inom en minut visar klustrets AI-agentsida den som **Ansluten**, och **Undersök med kubectl** är på, om inte någon redan har valt AI-inställningar för klustret där, som då behålls som de är.
 
-På en agent som installerades innan Kubernetes-AI-agenten fanns uppdaterar du först ditt chartindex och uppgraderar sedan:
+På en agent som installerades utan den, eller innan Kubernetes-AI-agenten fanns, uppdaterar du först ditt chartindex och uppgraderar sedan:
 
 ```bash
 helm repo update

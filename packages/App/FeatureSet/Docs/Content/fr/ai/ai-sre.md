@@ -126,11 +126,11 @@ La page de chaque cluster a une section **IA** dans son menu latéral :
 
 La **Vue d'ensemble** du cluster se termine par une carte **Agent IA** qui résume la page de l'agent IA : si l'agent est connecté, si **Investiguer avec kubectl** est activé, comment les correctifs s'exécutent (**Désactivé**, **Demander une approbation**, **Automatique** ou **Contourner l'approbation**) et ce qui demande votre attention, avec un lien vers la page de l'agent IA, où on les modifie.
 
-### L'agent IA Kubernetes — activé par défaut, en lecture seule
+### L'agent IA Kubernetes — désactivé par défaut, en lecture seule
 
-Le chart de l'[agent Kubernetes de OneUptime](/docs/telemetry/kubernetes-agent) exécute l'agent IA Kubernetes par défaut : un petit pod (`component=ai-agent`, image `oneuptime/kubernetes-ai-agent`) avec un ServiceAccount en **lecture seule**. Il se connecte avec la clé API que le chart utilise déjà, il n'y a donc rien à configurer dans le tableau de bord : en une minute, la page de l'agent IA du cluster l'affiche comme **Connecté** et **Investiguer avec kubectl** est activé — sauf si quelqu'un a déjà choisi des paramètres IA pour le cluster sur cette page, qui sont conservés tels quels.
+Le chart de l'[agent Kubernetes de OneUptime](/docs/telemetry/kubernetes-agent) exécute l'agent IA Kubernetes lorsque `aiAgent.enabled` vaut true, comme le définit chaque commande d'installation de cette documentation et du tableau de bord, ou avec `profile=full` : un petit pod (`component=ai-agent`, image `oneuptime/kubernetes-ai-agent`) avec un ServiceAccount en **lecture seule**. Il se connecte avec la clé API que le chart utilise déjà, il n'y a donc rien à configurer dans le tableau de bord : en une minute, la page de l'agent IA du cluster l'affiche comme **Connecté** et **Investiguer avec kubectl** est activé — sauf si quelqu'un a déjà choisi des paramètres IA pour le cluster sur cette page, qui sont conservés tels quels.
 
-Pour un agent installé avant l'existence de l'agent IA Kubernetes, actualisez d'abord l'index de vos charts, puis faites la mise à niveau :
+Pour un agent installé sans lui, ou avant l'existence de l'agent IA Kubernetes, actualisez d'abord l'index de vos charts, puis faites la mise à niveau :
 
 ```bash
 helm repo update

@@ -60,6 +60,7 @@ import {
   CLOUD_APP_LOAD_FAILED_SUBLABEL,
   CloudAppSetupRow,
   getCloudAppInstancesTileNote,
+  getCloudAppLogsConnectionId,
   getCloudAppSetupRows,
   getCloudAppTraceTileNote,
   getCloudAppUsageTileNote,
@@ -88,6 +89,7 @@ import {
 import CloudAppAzureMonitorCard from "./CloudAppAzureMonitorCard";
 import CloudAppPlatformMonitorCard from "./CloudAppPlatformMonitorCard";
 import CloudAppSetupCheckCard from "./CloudAppSetupCheckCard";
+import { getCloudConnectLogsRoute } from "../Cloud/Connect/CloudConnectRoutes";
 
 /*
  * An App Platforms app's Overview tab: how it is doing in the range picked
@@ -518,6 +520,10 @@ const CloudAppOverviewTab: FunctionComponent<ComponentProps> = (
     now,
     translator,
   });
+  // The connection that would stream an App Service app's own logs: its Logs row's Set up logs opens it.
+  const logsConnectionId: string | null = getCloudAppLogsConnectionId(
+    props.azure?.lookup,
+  );
   const environmentId: string = props.app.cloudResourceId?.toString() || "";
   const guideRoute: Route | null = environmentId
     ? RouteUtil.populateRouteParams(
@@ -536,6 +542,11 @@ const CloudAppOverviewTab: FunctionComponent<ComponentProps> = (
         connectRoute={RouteUtil.populateRouteParams(
           RouteMap[PageMap.CLOUD_CONNECT] as Route,
         )}
+        logsRoute={
+          logsConnectionId
+            ? getCloudConnectLogsRoute(logsConnectionId)
+            : undefined
+        }
       />
     ) : (
       <></>

@@ -17,7 +17,9 @@
  *     and /status/ready answers (database, cache and ClickHouse reached);
  *   - each frontend's page and its bundle (Accounts, Dashboard, Admin
  *     Dashboard, Status Page, Public Dashboard), which the frontends'
- *     removed installs built;
+ *     removed installs built: the entry each build named for its content
+ *     and wrote into its build.json, which the page names and which is
+ *     kept for a year (#12411);
  *   - the docs and the mermaid build they draw diagrams with
  *     (Common/build/mermaid-browser), the API reference and an agent's
  *     install script (/usr/src/agents);
@@ -264,6 +266,19 @@ describeRuntime("the App image, as Docker Compose starts it", () => {
     }
   }
 
+  // The addresses of the module scripts a page loads: its frontend's entry.
+  function moduleScriptsOf(html) {
+    return Array.from(
+      html.matchAll(/<script type="module" src="([^"]+)"><\/script>/g),
+    ).map((match) => {
+      return match[1];
+    });
+  }
+
+  // A production build's entry, named for its content (#12411).
+  const HASHED_ENTRY = /^Index-[A-Z0-9]{8,}\.js$/;
+  const KEPT_FOR_A_YEAR = /cache-control: public, max-age=31536000, immutable/i;
+
   beforeAll(async () => {
     expect(docker(["image", "inspect", `oneuptime/app:${TAG}`]).status).toBe(0);
 
@@ -328,29 +343,41 @@ describeRuntime("the App image, as Docker Compose starts it", () => {
   });
 
   test.each([
-    ["Accounts", "/accounts/", "/accounts/dist/Index.js"],
-    ["the Dashboard", "/dashboard/", "/dashboard/dist/Index.js"],
-    ["the Admin Dashboard", "/admin/", "/admin/dist/Index.js"],
+    ["Accounts", "/accounts/", "/accounts/dist/"],
+    ["the Dashboard", "/dashboard/", "/dashboard/dist/"],
+    ["the Admin Dashboard", "/admin/", "/admin/dist/"],
   ])(
-    "%s: its page names its bundle, and the bundle is served",
-    (_name, page, bundle) => {
+    "%s: its page names the entry its build named, and the entry is served, kept for a year",
+    (_name, page, dist) => {
+      const manifest = request("GET", `${dist}build.json`);
+      expect(manifest.status).toBe(200);
+      const entry = json(manifest.body).entry;
+      expect(entry).toMatch(HASHED_ENTRY);
+
       const html = request("GET", page, { follow: true });
       expect(html.status).toBe(200);
-      expect(html.body).toContain(`src="${bundle}"`);
+      expect(moduleScriptsOf(html.body)).toEqual([`${dist}${entry}`]);
 
-      const script = request("GET", bundle);
+      const script = request("GET", `${dist}${entry}`);
       expect(script.status).toBe(200);
       expect(script.headers).toMatch(/content-type: [a-z/]*javascript/i);
+      expect(script.headers).toMatch(KEPT_FOR_A_YEAR);
       expect(script.body.length).toBeGreaterThan(1000);
     },
   );
 
   test.each([
-    ["the Status Page", "/status-page/dist/Index.js"],
-    ["the Public Dashboard", "/public-dashboard/dist/Index.js"],
-  ])("%s's bundle is served", (_name, bundle) => {
-    const script = request("GET", bundle);
+    ["the Status Page", "/status-page/dist/"],
+    ["the Public Dashboard", "/public-dashboard/dist/"],
+  ])("%s's entry, as its build.json names it, is served", (_name, dist) => {
+    const manifest = request("GET", `${dist}build.json`);
+    expect(manifest.status).toBe(200);
+    const entry = json(manifest.body).entry;
+    expect(entry).toMatch(HASHED_ENTRY);
+
+    const script = request("GET", `${dist}${entry}`);
     expect(script.status).toBe(200);
+    expect(script.headers).toMatch(KEPT_FOR_A_YEAR);
     expect(script.body.length).toBeGreaterThan(1000);
   });
 

@@ -546,6 +546,8 @@ Docker のメモリが 16 GB 未満のサーバーでは、`npm start` が各サ
 COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml npm start
 ```
 
+このオーバーレイは `ingress` を 512 MiB に、その中の nginx をコアごとに 1 つではなく 2 つの worker に制限するため、コア数の多いサーバーでも必要なメモリは増えません。別の数にするには、`config.env` で `NGINX_WORKER_PROCESSES` を設定し、上のコマンドをもう一度実行します。worker 1 つあたり約 7 MiB を使い、4 つの場合、リリース 18.3.0 で `ingress` が使ったのは 359 MiB でした。
+
 ### スケールオーバーレイと任意プロファイル（16+ GB サーバー）
 
 `docker-compose.scale.yml` を重ねると、PostgreSQL・ClickHouse・Valkey のメモリ上限が引き上げられ、必要に応じて Docker Compose プロファイルで専用の `worker`、`telemetry-writer`、`pgbouncer` 層を分離できます。

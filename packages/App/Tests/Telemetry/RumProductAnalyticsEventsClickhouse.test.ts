@@ -1,4 +1,5 @@
 import ObjectID from "Common/Types/ObjectID";
+import OneUptimeDate from "Common/Types/Date";
 import { JSONObject } from "Common/Types/JSON";
 import BadDataException from "Common/Types/Exception/BadDataException";
 import AnalyticsBaseModel from "Common/Models/AnalyticsModels/AnalyticsBaseModel/AnalyticsBaseModel";
@@ -58,6 +59,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import type { SpyInstance } from "jest-mock";
 
 /*
  * ------------------------------------------------------------------
@@ -962,6 +964,120 @@ for (const analyzer of [1, 0]) {
         expect(limited.hasMore).toBe(true);
       });
 
+      /*
+       * #12251: a trend read its days, then folded the range's events again
+       * for its totals, and a breakdown its rows, then again its totals.
+       * Each folds them once now, its totals the WITH TOTALS row of the
+       * same pass, counted before the LIMIT cuts the rows to a page. A
+       * trend's other statement is its periods, which reads no table.
+       */
+      test("a trend and a breakdown each fold the events once, with the range's totals", async () => {
+        const reads: SpyInstance<
+          typeof RumProductAnalyticsEventService.executeQuery
+        > = jest.spyOn(RumProductAnalyticsEventService, "executeQuery");
+
+        const readsOfTheEvents: () => number = (): number => {
+          return reads.mock.calls.filter(
+            (
+              call: Parameters<
+                typeof RumProductAnalyticsEventService.executeQuery
+              >,
+            ): boolean => {
+              const statement: Statement | string = call[0];
+
+              return (
+                typeof statement !== "string" &&
+                Object.values(statement.query_params).includes(
+                  AnalyticsTableName.RumProductAnalyticsEvent,
+                )
+              );
+            },
+          ).length;
+        };
+
+        try {
+          const clicks: ProductAnalyticsEventTrendDto =
+            await RumProductAnalyticsEventReadService.getEventTrend({
+              ...range,
+              event: clicked,
+              filters: [],
+              timeZone: "UTC",
+            });
+
+          expect(reads).toHaveBeenCalledTimes(2);
+          expect(readsOfTheEvents()).toBe(1);
+          /* Alice clicked in two sessions, once anonymously: one person. */
+          expect([
+            clicks.totalEvents,
+            clicks.totalUsers,
+            clicks.totalSessions,
+          ]).toEqual([2, 1, 2]);
+
+          reads.mockClear();
+
+          const firstPlan: ProductAnalyticsEventBreakdownDto =
+            await RumProductAnalyticsEventReadService.getEventBreakdown({
+              ...range,
+              event: signedUp,
+              filters: [],
+              breakdown: {
+                field: ProductAnalyticsEventField.Property,
+                key: "plan",
+              },
+              limit: 1,
+            });
+
+          expect(reads).toHaveBeenCalledTimes(1);
+          expect(readsOfTheEvents()).toBe(1);
+          /* One value on the page; the totals hold every value's. */
+          expect(firstPlan.rows).toEqual([
+            { value: "pro", events: 2, users: 2 },
+          ]);
+          expect(firstPlan.hasMore).toBe(true);
+          expect([firstPlan.totalEvents, firstPlan.totalUsers]).toEqual([3, 3]);
+        } finally {
+          reads.mockRestore();
+        }
+
+        /* An event that never happened: every day, and zero totals. */
+        const never: ProductAnalyticsEventRef = {
+          kind: ProductAnalyticsEventKind.Custom,
+          name: "Never happened",
+        };
+
+        const quiet: ProductAnalyticsEventTrendDto =
+          await RumProductAnalyticsEventReadService.getEventTrend({
+            ...range,
+            event: never,
+            filters: [],
+            timeZone: "UTC",
+          });
+
+        expect(quiet.days).toHaveLength(7);
+        expect([
+          quiet.totalEvents,
+          quiet.totalUsers,
+          quiet.totalSessions,
+        ]).toEqual([0, 0, 0]);
+
+        expect(
+          await RumProductAnalyticsEventReadService.getEventBreakdown({
+            ...range,
+            event: never,
+            filters: [],
+            breakdown: { field: ProductAnalyticsEventField.Country, key: "" },
+            limit: 50,
+          }),
+        ).toEqual({
+          field: ProductAnalyticsEventField.Country,
+          key: "",
+          rows: [],
+          hasMore: false,
+          totalEvents: 0,
+          totalUsers: 0,
+        });
+      });
+
       test("property keys of an event", async () => {
         expect(
           await RumProductAnalyticsEventReadService.getEventProperties({
@@ -1801,6 +1917,212 @@ for (const analyzer of [1, 0]) {
               `rumApplicationId = '${otherApplicationId.toString()}'`,
             ),
           ).toBe(2);
+        });
+      });
+
+      /*
+       * #12251: when an application's events started was a count of every
+       * session start it kept. A session start's kind and name ('', always)
+       * fix the table's key down to the time, so it is the first of them in
+       * the table's order now: read in order, ClickHouse stops within two
+       * granules of each part.
+       *
+       * Last in the suite: it writes 600,000 session starts of an
+       * application of its own, with merges held off so the parts stay as
+       * written.
+       */
+      describe("when the events started", () => {
+        const startedApplicationId: ObjectID = new ObjectID(
+          "6600000000000000000000d9",
+        );
+        const neighbourApplicationId: ObjectID = new ObjectID(
+          "6600000000000000000000d8",
+        );
+        const ROWS_PER_INSERT: number = 200000;
+        const INSERTS: number = 3;
+        const GRANULE_ROWS: number = 8192;
+
+        /* The statement this read replaced, as a control. */
+        const COUNTED: string = `SELECT toFloat64(count()) AS paRows, toFloat64(toUnixTimestamp64Milli(min(time))) AS paFirst FROM ${database}.RumProductAnalyticsEventV1 WHERE projectId = {projectId:String} AND rumApplicationId = {applicationId:String} AND kind = 'session'`;
+
+        async function readRowsOf(queryId: string): Promise<number> {
+          await client.command({ query: "SYSTEM FLUSH LOGS" });
+
+          const rows: Array<JSONObject> = (
+            await (
+              await client.query({
+                query:
+                  "SELECT read_rows AS readRows FROM system.query_log WHERE query_id = {queryId:String} AND type = 'QueryFinish'",
+                query_params: { queryId: queryId },
+                format: "JSON",
+              })
+            ).json<JSONObject>()
+          ).data;
+
+          expect(rows).toHaveLength(1);
+
+          return Number(rows[0]!["readRows"]);
+        }
+
+        async function writeEvent(data: {
+          rumApplicationId: ObjectID;
+          sessionId: string;
+          kind: ProductAnalyticsEventKind;
+          name: string;
+          time: Date;
+        }): Promise<void> {
+          await client.command({
+            query: `INSERT INTO ${database}.RumProductAnalyticsEventV1 (projectId, rumApplicationId, kind, name, time, sessionId) VALUES ({projectId:String}, {applicationId:String}, {kind:String}, {name:String}, {time:DateTime64(9)}, {sessionId:String})`,
+            query_params: {
+              projectId: projectId.toString(),
+              applicationId: data.rumApplicationId.toString(),
+              kind: data.kind,
+              name: data.name,
+              time: OneUptimeDate.toClickhouseDateTime64(data.time),
+              sessionId: data.sessionId,
+            },
+          });
+        }
+
+        test("reads two granules of each part at most, where counting read every session start, and finds the same start", async () => {
+          /*
+           * Each insert's starts are a second apart over two and a half
+           * days early in the month before last, so each insert is one part
+           * of one partition; the earliest start is the last insert's first.
+           */
+          const base: Date = new Date(
+            Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 2, 2),
+          );
+
+          await client.command({
+            query: `SYSTEM STOP MERGES ${database}.RumProductAnalyticsEventV1`,
+          });
+
+          try {
+            for (let insert: number = 0; insert < INSERTS; insert++) {
+              await client.command({
+                query: `INSERT INTO ${database}.RumProductAnalyticsEventV1 (projectId, rumApplicationId, kind, name, time, sessionId) SELECT {projectId:String}, {applicationId:String}, 'session', '', {base:DateTime64(9)} + toIntervalMillisecond({offset:UInt32}) + toIntervalSecond(number), concat({prefix:String}, leftPad(toString(number), 30, '0')) FROM numbers({rows:UInt32})`,
+                query_params: {
+                  projectId: projectId.toString(),
+                  applicationId: startedApplicationId.toString(),
+                  base: OneUptimeDate.toClickhouseDateTime64(base),
+                  offset: INSERTS - 1 - insert,
+                  prefix: `e${insert}`,
+                  rows: ROWS_PER_INSERT,
+                },
+              });
+            }
+
+            /*
+             * Neither is its start: its custom event an hour before its
+             * first session, and another application's earlier start.
+             */
+            await writeEvent({
+              rumApplicationId: startedApplicationId,
+              sessionId: hex("e9", 32),
+              kind: ProductAnalyticsEventKind.Custom,
+              name: "Clicked",
+              time: new Date(base.getTime() - HOUR_MS),
+            });
+            await writeEvent({
+              rumApplicationId: neighbourApplicationId,
+              sessionId: hex("e8", 32),
+              kind: ProductAnalyticsEventKind.Session,
+              name: "",
+              time: new Date(base.getTime() - 2 * HOUR_MS),
+            });
+
+            /* The parts that hold this application's starts, and only those. */
+            const parts: number = await count(
+              `SELECT toUInt64(uniqExact(_part)) AS rows FROM ${database}.RumProductAnalyticsEventV1 WHERE rumApplicationId = '${startedApplicationId.toString()}' AND kind = 'session'`,
+            );
+
+            expect(parts).toBeGreaterThanOrEqual(INSERTS);
+
+            const runId: string = ObjectID.generateTimeOrdered().toString();
+            const original: typeof RumProductAnalyticsEventService.executeQuery =
+              RumProductAnalyticsEventService.executeQuery.bind(
+                RumProductAnalyticsEventService,
+              );
+            const tagged: SpyInstance<
+              typeof RumProductAnalyticsEventService.executeQuery
+            > = jest
+              .spyOn(RumProductAnalyticsEventService, "executeQuery")
+              .mockImplementation(
+                (
+                  statement: Parameters<
+                    typeof RumProductAnalyticsEventService.executeQuery
+                  >[0],
+                  options?: Parameters<
+                    typeof RumProductAnalyticsEventService.executeQuery
+                  >[1],
+                ): ReturnType<
+                  typeof RumProductAnalyticsEventService.executeQuery
+                > => {
+                  return original(statement, {
+                    ...options,
+                    queryId: `events-started-after-${runId}`,
+                  });
+                },
+              );
+
+            let startedAt: number | null = null;
+
+            try {
+              startedAt =
+                await RumProductAnalyticsEventReadService.getDataStartedAt({
+                  projectId: projectId,
+                  rumApplicationId: startedApplicationId,
+                });
+            } finally {
+              tagged.mockRestore();
+            }
+
+            const counted: JSONObject | undefined = (
+              await (
+                await client.query({
+                  query: COUNTED,
+                  query_params: {
+                    projectId: projectId.toString(),
+                    applicationId: startedApplicationId.toString(),
+                  },
+                  query_id: `events-started-before-${runId}`,
+                  format: "JSON",
+                })
+              ).json<JSONObject>()
+            ).data[0];
+
+            /* The same start: the earliest session start, not the click. */
+            expect(startedAt).toBe(base.getTime());
+            expect(counted?.["paFirst"]).toBe(base.getTime());
+            expect(counted?.["paRows"]).toBe(ROWS_PER_INSERT * INSERTS);
+
+            /* Each application's own start. */
+            expect(
+              await RumProductAnalyticsEventReadService.getDataStartedAt({
+                projectId: projectId,
+                rumApplicationId: neighbourApplicationId,
+              }),
+            ).toBe(base.getTime() - 2 * HOUR_MS);
+
+            const readAfter: number = await readRowsOf(
+              `events-started-after-${runId}`,
+            );
+            const readBefore: number = await readRowsOf(
+              `events-started-before-${runId}`,
+            );
+
+            expect(readBefore).toBeGreaterThanOrEqual(
+              ROWS_PER_INSERT * INSERTS,
+            );
+            expect(readAfter).toBeGreaterThan(0);
+            expect(readAfter).toBeLessThanOrEqual(parts * 2 * GRANULE_ROWS);
+            expect(readAfter * 5).toBeLessThan(readBefore);
+          } finally {
+            await client.command({
+              query: `SYSTEM START MERGES ${database}.RumProductAnalyticsEventV1`,
+            });
+          }
         });
       });
     },

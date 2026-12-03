@@ -4,6 +4,7 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import vm from "vm";
+import { readFrontendEntryScriptFileName } from "../../Server/Utils/FrontendEntryScript";
 
 /*
  * Every frontend build names itself, so an open tab can tell that the server
@@ -11,6 +12,9 @@ import vm from "vm";
  * Common/UI/esbuild-config.js write the same id into the bundle (the
  * __ONEUPTIME_BUILD_ID__ define, read by RunningBuild.ts) and into
  * dist/build.json beside it, which the server hands out as a static file.
+ * build() names its entry there too (`entry`), for the server to name in
+ * the frontend's pages (Common/Server/Utils/FrontendEntryScript.ts,
+ * #12411): a production build's is named for its content, Index-<HASH>.js.
  *
  * These run the real build() and watch() in a node subprocess, the way the
  * frontend builds run them (esbuild refuses to load under Common's jsdom
@@ -67,6 +71,8 @@ interface BuildRun {
   status: number;
   output: string;
   manifest: Record<string, unknown> | null;
+  // The entry the server names in the frontend's pages, read from build.json as it reads it.
+  entry: string;
   bundle: string;
   // What the bundle's getRunningBuild() returned, run for real.
   runningBuild: { buildId: string; manifestUrl: string } | null;
@@ -121,7 +127,8 @@ function runStep(
   );
 
   const manifestPath: string = path.join(outdir, "build.json");
-  const bundlePath: string = path.join(outdir, "Index.js");
+  const entryFileName: string = readFrontendEntryScriptFileName(manifestPath);
+  const bundlePath: string = path.join(outdir, entryFileName);
 
   const manifest: Record<string, unknown> | null = fs.existsSync(manifestPath)
     ? (JSON.parse(fs.readFileSync(manifestPath, "utf8")) as Record<
@@ -155,6 +162,7 @@ function runStep(
     status: result.status ?? -1,
     output: `${result.stdout}${result.stderr}`,
     manifest,
+    entry: entryFileName,
     bundle,
     runningBuild,
     files: fs.existsSync(outdir) ? fs.readdirSync(outdir).sort() : [],
@@ -181,7 +189,8 @@ describe("a frontend build names itself", () => {
       true,
       true,
     ]);
-    expect(run.files).toEqual(["Index.js", "build.json"]);
+    expect(run.entry).toMatch(/^Index-[A-Z0-9]{8,}\.js$/);
+    expect(run.files).toEqual([run.entry, "build.json"]);
 
     const buildId: string = run.manifest?.["buildId"] as string;
 
@@ -190,6 +199,7 @@ describe("a frontend build names itself", () => {
       buildId: buildId,
       version: "14.0.90",
       gitSha: "0123456789abcdef0123456789",
+      entry: run.entry,
     });
 
     // The running bundle reads the same id, and knows where to ask.
@@ -211,6 +221,11 @@ describe("a frontend build names itself", () => {
     expect(first.manifest?.["buildId"]).toBeTruthy();
     expect(second.manifest?.["buildId"]).toBeTruthy();
     expect(first.manifest?.["buildId"]).not.toBe(second.manifest?.["buildId"]);
+
+    // Each entry carries its build's id, so no tab loads one build's entry for the other's.
+    expect(first.entry).toMatch(/^Index-[A-Z0-9]{8,}\.js$/);
+    expect(second.entry).toMatch(/^Index-[A-Z0-9]{8,}\.js$/);
+    expect(first.entry).not.toBe(second.entry);
   });
 
   test("a build without a version or a commit still names itself", () => {
@@ -255,6 +270,30 @@ describe("a frontend build names itself", () => {
       buildId: run.manifest?.["buildId"],
       manifestUrl: "/dashboard/dist/build.json",
     });
+  });
+
+  test("watch() keeps Index.js, which it rewrites on every save, and build.json names no entry", () => {
+    const run: BuildRun = runStep("watch", { APP_VERSION: "14.0.90" });
+
+    expect(run.files).toContain("Index.js");
+    expect(
+      run.files.filter((file: string): boolean => {
+        return file.startsWith("Index-");
+      }),
+    ).toEqual([]);
+    expect(run.manifest).not.toHaveProperty("entry");
+    expect(run.entry).toBe("Index.js");
+    expect(run.runningBuild?.buildId).toBe(run.manifest?.["buildId"]);
+  });
+
+  test("a development build() keeps Index.js too, and build.json names it", () => {
+    const run: BuildRun = runStep("build", { NODE_ENV: "development" });
+
+    expect(run.ok).toBe(true);
+    expect(run.files).toEqual(["Index.js", "build.json"]);
+    expect(run.manifest?.["entry"]).toBe("Index.js");
+    expect(run.entry).toBe("Index.js");
+    expect(run.runningBuild?.buildId).toBe(run.manifest?.["buildId"]);
   });
 
   test("odd characters in the version or the commit never reach the id", () => {

@@ -16,6 +16,7 @@ import {
   shouldCarryHelpAndSupport,
   toHelpAndSupportEnvironmentValue,
 } from "../../Types/HelpAndSupport/HelpAndSupport";
+import { toInlineScriptJson } from "../../Utils/InlineScriptJson";
 
 export const FRONTEND_ENVIRONMENT_CACHE_CONTROL: string =
   "private, no-store, no-cache, must-revalidate";
@@ -107,11 +108,13 @@ export const getFrontendEnvironmentVariables: (
 /*
  * The combined App server and the five standalone frontend servers must emit
  * exactly the same environment payload. Keeping the serializer here prevents
- * either route family from growing a second, less restrictive copy.
+ * either route family from growing a second, less restrictive copy - and the
+ * pages that carry the script in their HTML write the same one
+ * (getInlineFrontendEnvironmentScript).
  */
-export const getFrontendEnvironmentScript: (
-  options?: FrontendEnvironmentOptions | undefined,
-) => string = (options?: FrontendEnvironmentOptions | undefined): string => {
+const toFrontendEnvironmentScript: (environmentJson: string) => string = (
+  environmentJson: string,
+): string => {
   return `
 if(!window.process){
   window.process = {}
@@ -120,8 +123,35 @@ if(!window.process){
 if(!window.process.env){
   window.process.env = {}
 }
-window.process.env = ${JSON.stringify(getFrontendEnvironmentVariables(options))};
+window.process.env = ${environmentJson};
 `;
+};
+
+export const getFrontendEnvironmentScript: (
+  options?: FrontendEnvironmentOptions | undefined,
+) => string = (options?: FrontendEnvironmentOptions | undefined): string => {
+  return toFrontendEnvironmentScript(
+    JSON.stringify(getFrontendEnvironmentVariables(options)),
+  );
+};
+
+// The index.ejs variable a page that carries the script is handed it in.
+export const FRONTEND_ENVIRONMENT_VIEW_VARIABLE: string =
+  "frontendEnvironmentScript";
+
+/*
+ * The same script, written into a page's HTML rather than fetched as its
+ * env.js (#12396), so the page waits on no request to the App before its
+ * scripts run. Its JSON is escaped for the <script> element it is written
+ * into (toInlineScriptJson), and the page is sent under env.js's own cache
+ * policy (setFrontendEnvironmentCacheHeaders).
+ */
+export const getInlineFrontendEnvironmentScript: (
+  options?: FrontendEnvironmentOptions | undefined,
+) => string = (options?: FrontendEnvironmentOptions | undefined): string => {
+  return toFrontendEnvironmentScript(
+    toInlineScriptJson(getFrontendEnvironmentVariables(options)),
+  );
 };
 
 /*
@@ -129,8 +159,16 @@ window.process.env = ${JSON.stringify(getFrontendEnvironmentVariables(options))}
  * pre-remediation env.js may contain a backend exporter credential, so merely
  * fixing the next response is insufficient if a browser or intermediary is
  * allowed to retain the old bytes. `private` is defence in depth for shared
- * caches; `no-store` is the controlling requirement.
+ * caches; `no-store` is the controlling requirement. A page that carries the
+ * script in its HTML is sent under the same policy (#12396).
  */
+export const setFrontendEnvironmentCacheHeaders: (
+  res: ExpressResponse,
+) => void = (res: ExpressResponse): void => {
+  Response.setNoCacheHeaders(res);
+  res.setHeader("Cache-Control", FRONTEND_ENVIRONMENT_CACHE_CONTROL);
+};
+
 export const sendFrontendEnvironmentResponse: (
   req: ExpressRequest,
   res: ExpressResponse,
@@ -140,8 +178,7 @@ export const sendFrontendEnvironmentResponse: (
   res: ExpressResponse,
   options?: FrontendEnvironmentOptions | undefined,
 ): void => {
-  Response.setNoCacheHeaders(res);
-  res.setHeader("Cache-Control", FRONTEND_ENVIRONMENT_CACHE_CONTROL);
+  setFrontendEnvironmentCacheHeaders(res);
   Response.sendJavaScriptResponse(
     req,
     res,

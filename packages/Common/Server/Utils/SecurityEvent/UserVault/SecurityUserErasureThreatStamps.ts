@@ -30,7 +30,11 @@ import {
   USER_ERASED_ON_REQUEST,
 } from "../../../../Utils/SecurityEvent/ScrubbedUser";
 import { ErasedName } from "../../../../Utils/SecurityEvent/SecurityUserErasureUnnaming";
-import { getEventUserColumn } from "./SecurityUserErasureEvents";
+import {
+  SecurityEventsStretch,
+  appendEventsStretch,
+  getEventUserColumn,
+} from "./SecurityUserErasureEvents";
 
 /*
  * THE THREAT INTEL STAMP ON THE PERSON'S EVENTS (#11230).
@@ -343,13 +347,15 @@ export default class SecurityUserErasureThreatStamps {
    * un-named by an erasure with a stamp that is none of the event's
    * observables any more (the person's name was one) - or a stamp holding
    * one of the tokens already that still holds the indicator's score
-   * (#11447). In the order they happened, after `after`. Names the project,
-   * attribute keys and the tokens, never anybody.
+   * (#11447). In the order they happened, after `after`, in `stretch` when
+   * one is given (a check's, #12590). Names the project, attribute keys and
+   * the tokens, never anybody.
    */
   public static toStampedEventsStatement(data: {
     projectId: ObjectID;
     tokens: Array<string>;
     after?: StampedEventsCursor | null | undefined;
+    stretch?: SecurityEventsStretch | undefined;
     limit: number;
   }): Statement {
     const statement: Statement = SQL`SELECT _id AS stampedEventId, toString(toUnixTimestamp64Nano(time)) AS stampedEventTime, attributes[${text(ENRICHMENT_INDICATOR_VALUE_ATTRIBUTE)}] AS stampedValue, attributes[${text(ENRICHMENT_CONFIDENCE_ATTRIBUTE)}] AS stampedConfidence`;
@@ -428,6 +434,8 @@ export default class SecurityUserErasureThreatStamps {
       SQL`) AND NOT has(arrayMap(observable -> lowerUTF8(observable), observables), lowerUTF8(attributes[${text(ENRICHMENT_INDICATOR_VALUE_ATTRIBUTE)}]))))))`,
     );
 
+    appendEventsStretch(statement, data.stretch);
+
     if (data.after) {
       statement.append(
         SQL` AND time >= fromUnixTimestamp64Nano(${nanoseconds(data.after.time)}) AND (toUnixTimestamp64Nano(time), _id) > (${nanoseconds(data.after.time)}, ${text(data.after.id)})`,
@@ -449,6 +457,7 @@ export default class SecurityUserErasureThreatStamps {
     projectId: ObjectID;
     tokens: Array<string>;
     after?: StampedEventsCursor | null | undefined;
+    stretch?: SecurityEventsStretch | undefined;
     limit: number;
     // How the read is sent: on the migration pool with no time limit, unless the caller says (#12246).
     executeOptions?: ClickhouseExecuteOptions | undefined;
@@ -489,13 +498,15 @@ export default class SecurityUserErasureThreatStamps {
 
   /*
    * The rewrites the project's stamps about the person need, at most
-   * `maxRewrites` of them: every page of stamped events read through, each
-   * stamp matched to the person here, in the worker.
+   * `maxRewrites` of them: every page of stamped events read through - of
+   * every event, or of a stretch of them (#12590) - each stamp matched to
+   * the person here, in the worker.
    */
   public static async findStampRewrites(data: {
     projectId: ObjectID;
     tokens: ReadonlyArray<string>;
     names: ReadonlyArray<ErasedName>;
+    stretch?: SecurityEventsStretch | undefined;
     maxRewrites?: number | undefined;
     pageSize?: number | undefined;
     // How each page is read (readStampedEvents).
@@ -523,6 +534,7 @@ export default class SecurityUserErasureThreatStamps {
         projectId: data.projectId,
         tokens,
         after,
+        stretch: data.stretch,
         limit: pageSize,
         executeOptions: data.executeOptions,
       });
@@ -615,11 +627,15 @@ export default class SecurityUserErasureThreatStamps {
     return changed;
   }
 
-  // Whether a stamp about the person is left: what an erasure checks before it is done.
+  /*
+   * Whether a stamp about the person is left, on any event or in a stretch
+   * of them: what an erasure checks before it is done.
+   */
   public static async hasStampsLeft(data: {
     projectId: ObjectID;
     tokens: ReadonlyArray<string>;
     names: ReadonlyArray<ErasedName>;
+    stretch?: SecurityEventsStretch | undefined;
     // How each page is read (readStampedEvents).
     executeOptions?: ClickhouseExecuteOptions | undefined;
   }): Promise<boolean> {

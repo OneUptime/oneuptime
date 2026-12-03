@@ -1101,7 +1101,7 @@ export default class AppMetrics {
       this.telemetryBodyStoreBytesCounter = Telemetry.getCounter({
         name: "oneuptime.telemetry.body_store.bytes",
         description:
-          "Total payload bytes stored in or read from TelemetryBodyStore, partitioned by operation.",
+          "Total payload bytes stored in or read from TelemetryBodyStore, partitioned by operation (store, read). compress_in and compress_out are an uncompressed body's bytes before and after the queue zstd-codes it for the store.",
         unit: "By",
       });
     }

@@ -218,8 +218,8 @@ describe("what a voice costs", () => {
     }
   });
 
-  test("and up to 700 in another language (#11066): the picker says under 3 US cents, which holds in every one", () => {
-    expect(CALL_VOICE_MOST_CHARACTERS_IN_A_PAGE).toBe(700);
+  test("and up to 800 in another language (#11066), with a project's own call message (#12547): the picker says under 3 US cents, which holds in every one", () => {
+    expect(CALL_VOICE_MOST_CHARACTERS_IN_A_PAGE).toBe(800);
 
     for (const voice of CALL_VOICES) {
       expect(getCallVoiceCentsOfAPage(voice)).toBe(3);

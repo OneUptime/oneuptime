@@ -213,15 +213,15 @@ Der Log-Tailer läuft dann neben den Knoten-Collectors, nur für die Pods auf Wi
 
 ## Anwendungs-Traces mit eBPF
 
-Das Chart führt [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) auf jedem Knoten aus. OBI lädt eBPF-Programme in den Linux-Kernel und beobachtet den Netzwerkverkehr jedes Pods, sodass es HTTP- und HTTPS-, gRPC- sowie SQL- und Redis-Aufrufe ohne jede Änderung an Ihren Anwendungen rekonstruieren kann: kein SDK, kein Sidecar. Es sendet sie als Traces und Anfragemetriken an OneUptime.
+Mit `--set ebpf.enabled=true` (oder `--set profile=full`) führt das Chart [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) auf jedem Knoten aus. OBI lädt eBPF-Programme in den Linux-Kernel und beobachtet den Netzwerkverkehr jedes Pods, sodass es HTTP- und HTTPS-, gRPC- sowie SQL- und Redis-Aufrufe ohne jede Änderung an Ihren Anwendungen rekonstruieren kann: kein SDK, kein Sidecar. Es sendet sie als Traces und Anfragemetriken an OneUptime.
 
 Ihre Dienste erscheinen innerhalb von ein bis zwei Minuten unter **Produkte → Traces** und auf der Service-Map, mit `k8s.cluster.name` auf den Namen des Clusters gesetzt, sodass Sie nach Cluster filtern können.
 
-### Wann Sie eBPF ausschalten
+### eBPF einschalten
 
-eBPF ist standardmäßig an. Schalten Sie es mit `--set ebpf.enabled=false` aus, wenn:
+eBPF ist standardmäßig aus. Schalten Sie es mit `--set ebpf.enabled=true` ein, außer wenn:
 
-- Der Cluster **GKE Autopilot** oder **EKS Fargate** ist. Das erledigen deren Presets für Sie: Diese Plattformen verweigern privilegierte Pods, und OBI muss privilegiert sein, um seine Programme zu laden.
+- Der Cluster **GKE Autopilot** oder **EKS Fargate** ist. Deren Presets lassen eBPF aus, was auch immer `ebpf.enabled` sagt: Diese Plattformen verweigern privilegierte Pods, und OBI muss privilegiert sein, um seine Programme zu laden.
 - Die Knoten einen Kernel älter als **Linux 5.8** ohne BTF ausführen. Debian 11, Ubuntu 20.10, Fedora 34, RHEL 9 und neuer sind in Ordnung.
 - Ihre Anwendungen bereits Traces mit einem OpenTelemetry-SDK senden und Sie sie nicht doppelt haben wollen.
 

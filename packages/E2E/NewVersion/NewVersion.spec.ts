@@ -54,8 +54,10 @@ interface FixtureState {
   stats: {
     documents: number;
     manifests: number;
-    // How many times the entry bundle (dist/Index.js) was asked for.
+    // How many times the entry bundle (dist/Index-<HASH>.js) was asked for.
     entries: number;
+    // How many times any script of the bundle (dist/*.js) was asked for.
+    scripts: number;
     lastDocument: string;
   };
 }
@@ -240,6 +242,91 @@ test.describe("with no new version", () => {
     expect(await boots(page)).toBe(1);
     await expect(notice(page)).toHaveCount(0);
     await expect(recovery(page)).toHaveCount(0);
+  });
+});
+
+/*
+ * A production build names its entry for its content, as it names every
+ * chunk (#12411), so the browser keeps the whole bundle: a reload asks the
+ * server for the page, and for nothing of the bundle. Until then the entry,
+ * Index.js in every build, was asked for in full on every load. The page
+ * names the entry of the build served, so a deploy's next page asks for the
+ * new one.
+ */
+test.describe("a reload", () => {
+  const bundleStats: (
+    request: APIRequestContext,
+  ) => Promise<FixtureState["stats"]> = async (
+    request: APIRequestContext,
+  ): Promise<FixtureState["stats"]> => {
+    return (await fixture(request, "stats")).stats;
+  };
+
+  test("asks the server for the page alone: the entry and the page's chunks come from the browser's cache", async ({
+    page,
+    request,
+  }: {
+    page: Page;
+    request: APIRequestContext;
+  }) => {
+    await page.goto(`/dashboard/home?${NO_LOOKING}`);
+    await expect(page.getByTestId("page-home")).toHaveAttribute(
+      "data-build",
+      "A",
+    );
+
+    const first: FixtureState["stats"] = await bundleStats(request);
+
+    expect(first.documents).toBe(1);
+    expect(first.entries).toBe(1);
+    expect(first.scripts).toBeGreaterThan(1);
+
+    await page.reload();
+    await expect(page.getByTestId("page-home")).toHaveAttribute(
+      "data-build",
+      "A",
+    );
+    expect(await boots(page)).toBe(2);
+
+    const reloaded: FixtureState["stats"] = await bundleStats(request);
+
+    expect(reloaded.documents).toBe(2);
+    expect(reloaded.entries).toBe(1);
+    expect(reloaded.scripts).toBe(first.scripts);
+  });
+
+  test("after a deploy asks for the new build's entry, once", async ({
+    page,
+    request,
+  }: {
+    page: Page;
+    request: APIRequestContext;
+  }) => {
+    await page.goto(`/dashboard/home?${NO_LOOKING}`);
+    await expect(page.getByTestId("page-home")).toHaveAttribute(
+      "data-build",
+      "A",
+    );
+    await deploy(request);
+
+    await page.reload();
+    await expect(page.getByTestId("page-home")).toHaveAttribute(
+      "data-build",
+      "B",
+    );
+    expect(await runningBuild(page)).toBe("fixture-build-b");
+    expect((await bundleStats(request)).entries).toBe(2);
+
+    await page.reload();
+    await expect(page.getByTestId("page-home")).toHaveAttribute(
+      "data-build",
+      "B",
+    );
+
+    const settled: FixtureState["stats"] = await bundleStats(request);
+
+    expect(settled.documents).toBe(3);
+    expect(settled.entries).toBe(2);
   });
 });
 
@@ -1284,13 +1371,14 @@ const entryStats: (
 /*
  * The page itself, and the scripts it asks for as it reads it: in its head
  * Tailwind's runtime and the config that turns left and right with the
- * reading direction, in its body the entry.
+ * reading direction, in its body the entry - named, as a production build
+ * names it, for its content (Index-<HASH>.js, #12411).
  */
 const PAGE_PATH: string = "/dashboard/home";
 const TAILWIND_RUNTIME_PATH: string = "/dashboard/assets/js/tailwind-3.4.5.js";
 const TAILWIND_READING_DIRECTION_PATH: string =
   "/dashboard/assets/js/tailwind-reading-direction.js";
-const ENTRY_PATH: string = "/dashboard/dist/Index.js";
+const ENTRY_PATH: RegExp = /\/dashboard\/dist\/Index-[A-Z0-9]{8,}\.js$/;
 
 /*
  * Resolves once the browser has the whole of the file at this path: what
@@ -1384,12 +1472,12 @@ test.describe("an app that cannot start", () => {
       release = resolve;
     });
 
-    await page.route(`**${ENTRY_PATH}`, async (route: Route) => {
+    await page.route(ENTRY_PATH, async (route: Route) => {
       await held;
       await route.abort("internetdisconnected");
     });
 
-    const asked: Promise<unknown> = page.waitForRequest(`**${ENTRY_PATH}`);
+    const asked: Promise<unknown> = page.waitForRequest(ENTRY_PATH);
     // The page and its Tailwind arrived; the connection drops before the entry.
     const arrived: Promise<unknown> = Promise.all([
       arrival(page, PAGE_PATH),
@@ -1416,7 +1504,7 @@ test.describe("an app that cannot start", () => {
     await expectNoSidewaysScroll(page);
     await shoot(page, testInfo, "entry-offline");
 
-    await page.unroute(`**${ENTRY_PATH}`);
+    await page.unroute(ENTRY_PATH);
     await context.setOffline(false);
 
     await expect(page.getByTestId("page-home")).toBeVisible({
@@ -1435,10 +1523,10 @@ test.describe("an app that cannot start", () => {
     const held: Promise<void> = new Promise<void>((resolve: () => void) => {
       release = resolve;
     });
-    const scripts: Array<string> = [
+    const scripts: Array<string | RegExp> = [
       `**${TAILWIND_RUNTIME_PATH}`,
       `**${TAILWIND_READING_DIRECTION_PATH}`,
-      `**${ENTRY_PATH}`,
+      ENTRY_PATH,
     ];
 
     // The page arrived; the connection drops before any script it asks for.
@@ -1583,6 +1671,13 @@ test.describe("as it looks, offline and before the app starts", () => {
       await context.setOffline(false);
       await expect(offlineScreen(page)).toHaveCount(0);
 
+      /*
+       * An update, and the server restarting as the page reloads: the page
+       * names the new build's entry, which the browser has not kept - the
+       * one it has, named for its content, it would run from its cache
+       * (#12411) - and cannot fetch it.
+       */
+      await deploy(request);
       await fixture(request, "server", "?state=down");
       await page.reload();
       await expect(entryCard(page)).toHaveAttribute("data-step", "unreachable");

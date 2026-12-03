@@ -11,12 +11,17 @@ import { describe, expect, test } from "@jest/globals";
  * WHERE AN ERASURE HAS GOT TO (#11160), as the request keeps it between
  * runs: read back exactly as kept, and whatever else the column holds read
  * as nothing kept - so a part of the erasure starts again, which changes
- * nothing it changed before.
+ * nothing it changed before. A check that starts again reads the vault and
+ * every event again (#12590).
  */
 
 const KEPT: SecurityUserErasureProgress = {
   toldAt: "2026-11-26T10:02:00.000Z",
   checkedAt: "2026-11-26T10:03:00.000Z",
+  check: {
+    startedAt: "2026-11-26T10:40:00.000Z",
+    readFrom: "2026-11-02T07:00:00.000Z",
+  },
   namedEvents: 12,
   cleanSince: "2026-11-26T10:03:00.000Z",
   unnamedFindings: 40,
@@ -51,6 +56,26 @@ describe("readErasureProgress", () => {
     expect(
       readErasureProgress({ ...KEPT, findings: { number: 1 } }).findings,
     ).toBeNull();
+  });
+
+  test("a check with no start reads as none, and one whose place is no time as at its first stretch (#12590)", () => {
+    for (const check of [
+      { readFrom: "2026-11-02T07:00:00.000Z" },
+      { startedAt: "soon", readFrom: "2026-11-02T07:00:00.000Z" },
+      "2026-11-02T07:00:00.000Z",
+      12,
+    ]) {
+      expect(readErasureProgress({ ...KEPT, check }).check).toBeNull();
+    }
+
+    for (const readFrom of [null, "", "yesterday", 1762066800000]) {
+      expect(
+        readErasureProgress({
+          ...KEPT,
+          check: { startedAt: "2026-11-26T10:40:00.000Z", readFrom },
+        }).check,
+      ).toEqual({ startedAt: "2026-11-26T10:40:00.000Z", readFrom: null });
+    }
   });
 
   test("a cursor that is not a finding's time and id reads as the start", () => {
@@ -91,6 +116,7 @@ describe("readErasureProgress", () => {
     ).toEqual({
       toldAt: null,
       checkedAt: null,
+      check: null,
       namedEvents: 0,
       cleanSince: null,
       unnamedFindings: 0,

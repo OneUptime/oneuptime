@@ -22,6 +22,7 @@ import IncidentEpisodeOnCallRule from "../../../Models/DatabaseModels/IncidentEp
 import IncidentOnCallRule from "../../../Models/DatabaseModels/IncidentOnCallRule";
 import IncidentSeverity from "../../../Models/DatabaseModels/IncidentSeverity";
 import CloudConnection from "../../../Models/DatabaseModels/CloudConnection";
+import DockerHost from "../../../Models/DatabaseModels/DockerHost";
 import Host from "../../../Models/DatabaseModels/Host";
 import KubernetesCluster from "../../../Models/DatabaseModels/KubernetesCluster";
 import Monitor from "../../../Models/DatabaseModels/Monitor";
@@ -115,6 +116,7 @@ import ProjectService from "../../../Server/Services/ProjectService";
 import RecommendationDismissalService from "../../../Server/Services/RecommendationDismissalService";
 import SetupHealthService, {
   SETUP_HEALTH_MONITOR_PAGE_SIZE,
+  getMonitorWatches,
   getScheduleReason,
   toResponderFact,
 } from "../../../Server/Services/SetupHealthService";
@@ -157,6 +159,7 @@ import {
   SetupHealthCertificateReason,
   SetupHealthCheck,
   SetupHealthFinding,
+  SetupHealthFix,
   SetupHealthLevel,
   SetupHealthRecordAnswer,
   SetupHealthRecordKind,
@@ -3526,5 +3529,309 @@ describe("fleet health in SetupHealthService (#11670)", () => {
     expect(checks).toContain(SetupHealthCheck.CloudConnectionFailed);
     // Redacted because caller was refused Runner read access.
     expect(checks).not.toContain(SetupHealthCheck.RunnerDisconnected);
+  });
+});
+
+/*
+ * WHAT NO MONITOR ALERTS ON, AS THE SERVICE READS IT (#12553): each host's,
+ * cluster's and Docker host's value read with it, each monitor's steps read
+ * for what they watch, and the hosts no monitor that is on watches said,
+ * each once.
+ */
+describe("what no monitor alerts on, in SetupHealthService (#12553)", () => {
+  const WEB: string = "12553000-1111-4000-8000-000000000001";
+  const API_HOST: string = "12553000-1111-4000-8000-000000000002";
+  const CLUSTER: string = "12553000-1111-4000-8000-000000000003";
+  const DOCKER: string = "12553000-1111-4000-8000-000000000004";
+  const WEB_MONITOR: string = "12553000-1111-4000-8000-0000000000a1";
+  const CLUSTERS_MONITOR: string = "12553000-1111-4000-8000-0000000000a2";
+  const DOCKER_MONITOR: string = "12553000-1111-4000-8000-0000000000a3";
+
+  // Steps whose configs are these, under the step key a monitor type reads.
+  function stepsOf(
+    stepKey: string,
+    configs: Array<Record<string, unknown> | undefined>,
+  ): MonitorSteps {
+    return {
+      data: {
+        monitorStepsInstanceArray: configs.map(
+          (config: Record<string, unknown> | undefined) => {
+            return { data: config ? { [stepKey]: config } : {} };
+          },
+        ),
+      },
+    } as unknown as MonitorSteps;
+  }
+
+  // A monitor of the project that pages, as the others do, watching what its step names.
+  function infrastructureMonitor(data: {
+    id: string;
+    name: string;
+    monitorType: MonitorType;
+    stepKey: string;
+    config: Record<string, unknown>;
+    disableActiveMonitoring?: boolean;
+  }): Monitor {
+    const item: Monitor = monitor({
+      id: data.id,
+      name: data.name,
+      monitorType: data.monitorType,
+      disableActiveMonitoring: Boolean(data.disableActiveMonitoring),
+    });
+    const steps: MonitorSteps = offlineSteps();
+    const step: Record<string, unknown> = (
+      steps.data as unknown as {
+        monitorStepsInstanceArray: Array<{ data: Record<string, unknown> }>;
+      }
+    ).monitorStepsInstanceArray[0]!.data;
+
+    step[data.stepKey] = data.config;
+    item.monitorSteps = steps;
+
+    return item;
+  }
+
+  beforeEach(() => {
+    world = defaultWorld();
+    SetupHealthService.clearCache();
+    stubWorld();
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    SetupHealthService.clearCache();
+  });
+
+  test("what a Host, Kubernetes or Docker monitor watches, a step at a time; any other monitor watches nothing", () => {
+    expect(
+      getMonitorWatches({
+        monitorType: MonitorType.Host,
+        monitorSteps: stepsOf("hostMonitor", [
+          { hostIdentifier: "web-01", resourceId: WEB },
+          { hostIdentifier: "" },
+          undefined,
+        ]),
+      }),
+    ).toEqual([
+      {
+        kind: SetupHealthRecordKind.Host,
+        resourceId: WEB,
+        identifier: "web-01",
+      },
+      // The fleet: a step that names no host.
+      { kind: SetupHealthRecordKind.Host, resourceId: "", identifier: "" },
+    ]);
+    expect(
+      getMonitorWatches({
+        monitorType: MonitorType.Kubernetes,
+        monitorSteps: stepsOf("kubernetesMonitor", [
+          { clusterIdentifier: "prod-eks", resourceId: ` ${CLUSTER} ` },
+        ]),
+      }),
+    ).toEqual([
+      {
+        kind: SetupHealthRecordKind.KubernetesCluster,
+        resourceId: CLUSTER,
+        identifier: "prod-eks",
+      },
+    ]);
+    expect(
+      getMonitorWatches({
+        monitorType: MonitorType.Docker,
+        monitorSteps: stepsOf("dockerMonitor", [
+          { hostIdentifier: "docker-01" },
+        ]),
+      }),
+    ).toEqual([
+      {
+        kind: SetupHealthRecordKind.DockerHost,
+        resourceId: "",
+        identifier: "docker-01",
+      },
+    ]);
+
+    // A website monitor, a Podman one, one with no type or steps: nothing.
+    expect(
+      getMonitorWatches({
+        monitorType: MonitorType.API,
+        monitorSteps: stepsOf("hostMonitor", [{ hostIdentifier: "web-01" }]),
+      }),
+    ).toEqual([]);
+    expect(
+      getMonitorWatches({
+        monitorType: MonitorType.Podman,
+        monitorSteps: stepsOf("podmanMonitor", [{ hostIdentifier: "p-01" }]),
+      }),
+    ).toEqual([]);
+    // A monitor read without its type or its steps.
+    expect(getMonitorWatches(new Monitor())).toEqual([]);
+
+    const unread: Monitor = new Monitor();
+    unread.monitorType = MonitorType.Host;
+
+    expect(getMonitorWatches(unread)).toEqual([]);
+    // A host monitor's step with another kind's config watches no host.
+    expect(
+      getMonitorWatches({
+        monitorType: MonitorType.Host,
+        monitorSteps: stepsOf("dockerMonitor", [{ hostIdentifier: "web-01" }]),
+      }),
+    ).toEqual([]);
+  });
+
+  test("reads each resource's value with it, and says the hosts no monitor that is on watches, each once", async () => {
+    jest.spyOn(ProjectProductsService, "getProjectUsage").mockResolvedValue({
+      [ProductKey.Hosts]: true,
+      [ProductKey.Kubernetes]: true,
+      [ProductKey.Docker]: true,
+    });
+
+    const web: Host = withId(new Host(), WEB);
+    web.name = "web-01";
+    web.hostIdentifier = "web-01";
+    web.otelCollectorStatus = "connected";
+
+    const api: Host = withId(new Host(), API_HOST);
+    api.name = "API server";
+    api.hostIdentifier = "api-01";
+    api.otelCollectorStatus = "connected";
+
+    const cluster: KubernetesCluster = withId(new KubernetesCluster(), CLUSTER);
+    cluster.name = "Production";
+    cluster.clusterIdentifier = "prod-eks";
+    cluster.otelCollectorStatus = "connected";
+
+    const dockerHost: DockerHost = withId(new DockerHost(), DOCKER);
+    dockerHost.name = "docker-01";
+    dockerHost.hostIdentifier = "docker-01";
+    dockerHost.otelCollectorStatus = "connected";
+
+    const hostSelects: Array<unknown> = [];
+    const clusterSelects: Array<unknown> = [];
+    const dockerSelects: Array<unknown> = [];
+
+    jest.spyOn(HostService, "findBy").mockImplementation((async (params: {
+      select: unknown;
+    }) => {
+      hostSelects.push(params.select);
+      return [web, api];
+    }) as never);
+    jest
+      .spyOn(KubernetesClusterService, "findBy")
+      .mockImplementation((async (params: { select: unknown }) => {
+        clusterSelects.push(params.select);
+        return [cluster];
+      }) as never);
+    jest.spyOn(DockerHostService, "findBy").mockImplementation((async (params: {
+      select: unknown;
+    }) => {
+      dockerSelects.push(params.select);
+      return [dockerHost];
+    }) as never);
+
+    world.extraMonitors = [
+      // web-01, by the id its step is bound to.
+      infrastructureMonitor({
+        id: WEB_MONITOR,
+        name: "web-01 CPU",
+        monitorType: MonitorType.Host,
+        stepKey: "hostMonitor",
+        config: { hostIdentifier: "web-01", resourceId: WEB },
+      }),
+      // Every cluster: a fleet monitor (#11672).
+      infrastructureMonitor({
+        id: CLUSTERS_MONITOR,
+        name: "Every cluster's nodes",
+        monitorType: MonitorType.Kubernetes,
+        stepKey: "kubernetesMonitor",
+        config: { clusterIdentifier: "" },
+      }),
+      // docker-01, by its value, but turned off.
+      infrastructureMonitor({
+        id: DOCKER_MONITOR,
+        name: "docker-01 containers",
+        monitorType: MonitorType.Docker,
+        stepKey: "dockerMonitor",
+        config: { hostIdentifier: "DOCKER-01" },
+        disableActiveMonitoring: true,
+      }),
+    ];
+
+    const answer: SetupHealthAnswer = await SetupHealthService.getForCaller({
+      projectId: PROJECT_ID,
+      props: CALLER,
+    });
+
+    const notWatched: Array<SetupHealthFinding> = answer.findings.filter(
+      (finding: SetupHealthFinding): boolean => {
+        return (
+          finding.check === SetupHealthCheck.HostNotWatched ||
+          finding.check === SetupHealthCheck.KubernetesClusterNotWatched ||
+          finding.check === SetupHealthCheck.DockerHostNotWatched
+        );
+      },
+    );
+
+    expect(
+      notWatched.map((finding: SetupHealthFinding) => {
+        return {
+          check: finding.check,
+          level: finding.level,
+          id: finding.record.id,
+          fix: finding.fix,
+          sentence: finding.sentence,
+        };
+      }),
+    ).toEqual([
+      {
+        check: SetupHealthCheck.HostNotWatched,
+        level: SetupHealthLevel.Suggestion,
+        id: API_HOST,
+        fix: SetupHealthFix.HostRecommendations,
+        sentence:
+          "Host API server reports to OneUptime, but no monitor alerts on it.",
+      },
+      {
+        check: SetupHealthCheck.DockerHostNotWatched,
+        level: SetupHealthLevel.Suggestion,
+        id: DOCKER,
+        fix: SetupHealthFix.DockerHostRecommendations,
+        sentence:
+          "Docker host docker-01 reports to OneUptime, but no monitor alerts on it.",
+      },
+    ]);
+
+    // The value each is named by is read with it, in the one read of each kind.
+    expect(hostSelects[0]).toEqual(
+      expect.objectContaining({ hostIdentifier: true }),
+    );
+    expect(clusterSelects[0]).toEqual(
+      expect.objectContaining({ clusterIdentifier: true }),
+    );
+    expect(dockerSelects[0]).toEqual(
+      expect.objectContaining({ hostIdentifier: true }),
+    );
+  });
+
+  test("a project whose products have no hosts, clusters or Docker hosts in use reads none, and says none", async () => {
+    jest.spyOn(ProjectProductsService, "getProjectUsage").mockResolvedValue({
+      [ProductKey.Monitors]: true,
+    });
+    const hostSpy: SpyInstance<typeof HostService.findBy> = jest.spyOn(
+      HostService,
+      "findBy",
+    );
+
+    const answer: SetupHealthAnswer = await SetupHealthService.getForCaller({
+      projectId: PROJECT_ID,
+      props: CALLER,
+    });
+
+    expect(hostSpy).not.toHaveBeenCalled();
+    expect(
+      answer.findings.some((finding: SetupHealthFinding): boolean => {
+        return finding.check === SetupHealthCheck.HostNotWatched;
+      }),
+    ).toBe(false);
   });
 });

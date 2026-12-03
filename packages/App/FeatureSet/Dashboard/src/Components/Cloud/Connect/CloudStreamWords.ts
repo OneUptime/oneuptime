@@ -9,8 +9,13 @@ import {
   readCloudStreamSummary,
 } from "Common/Types/CloudConnection/CloudStream";
 import { getOlderAwsStreamStacks } from "Common/Types/CloudConnection/CloudStreamStack";
+import {
+  CloudConnectionRegionCount,
+  CloudConnectionTestResult,
+} from "Common/Types/CloudConnection/CloudConnectionTest";
 import Color from "Common/Types/Color";
 import OneUptimeDate from "Common/Types/Date";
+import { JSONObject } from "Common/Types/JSON";
 import {
   PluralTemplate,
   translatableTerm,
@@ -617,6 +622,71 @@ export function getCloudStreamReadAccounts(
     .filter((account: string, index: number, all: Array<string>): boolean => {
       return Boolean(account) && all.indexOf(account) === index;
     });
+}
+
+/*
+ * What a connection reaches, as a test found it: its accounts - an AWS
+ * account, Azure subscriptions, Google Cloud projects - and the Regions it
+ * found resources in.
+ */
+export interface CloudConnectionReach {
+  accounts: Array<string>;
+  regions: Array<CloudConnectionRegionCount>;
+}
+
+// What a test that signed in found; undefined for one that failed, or found nowhere.
+export function getCloudConnectionTestReach(
+  result: CloudConnectionTestResult | null | undefined,
+): CloudConnectionReach | undefined {
+  if (!result || result.status === "fail") {
+    return undefined;
+  }
+
+  const accounts: Array<string> = (result.accounts || []).filter(
+    (account: unknown): account is string => {
+      return typeof account === "string" && account.trim().length > 0;
+    },
+  );
+  const regions: Array<CloudConnectionRegionCount> = (
+    result.regions || []
+  ).filter((entry: CloudConnectionRegionCount): boolean => {
+    return Boolean(entry && typeof entry.region === "string" && entry.region);
+  });
+
+  return accounts.length > 0 || regions.length > 0
+    ? { accounts, regions }
+    : undefined;
+}
+
+/*
+ * Where a streaming dialog starts from: the connection's last read - what
+ * it reads of it is its accounts and Regions - or, for one not read yet,
+ * the test it passed as it was connected, which found the same (a sample
+ * of the Regions). A connection just connected, whose logs are set up
+ * straight away, starts on the account and Regions it was tested on: an
+ * Azure dialog asked for the subscriptions again, an AWS command streamed
+ * from AWS CloudShell's own Region alone.
+ */
+export function getCloudStreamReach(data: {
+  lastPullResult: JSONObject | undefined;
+  tested?: CloudConnectionReach | undefined;
+}): JSONObject | undefined {
+  const hasRead: boolean =
+    getCloudStreamReadAccounts(data.lastPullResult).length > 0 ||
+    getCloudStreamDefaultRegions(data.lastPullResult).length > 0;
+
+  if (hasRead || !data.tested) {
+    return data.lastPullResult;
+  }
+
+  return {
+    accounts: [...data.tested.accounts],
+    regions: data.tested.regions.map(
+      (entry: CloudConnectionRegionCount): JSONObject => {
+        return { region: entry.region, count: entry.count };
+      },
+    ),
+  };
 }
 
 /*

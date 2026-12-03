@@ -182,13 +182,13 @@ const TRANSLATION: SetupGuideTranslation = {
     "Fel kluster? Byt med `kubectl config use-context <context-name>`.",
   "Replace `my-cluster` with a name for this cluster, such as `prod-us-east-1`. It is how the cluster appears in OneUptime, so keep it stable: a new name registers a new cluster.":
     "Ersätt `my-cluster` med ett namn på det här klustret, till exempel `prod-us-east-1`. Det är så klustret visas i OneUptime, så håll det stabilt: ett nytt namn registrerar ett nytt kluster.",
-  "`--set aiAgent.enabled=true` turns **AI investigations** on, as the chart does by default: OneUptime AI investigates incidents and alerts on this cluster with read-only kubectl, through the Kubernetes AI agent.":
-    "`--set aiAgent.enabled=true` slår på **AI-utredningar**, som chartet gör som standard: OneUptime AI utreder incidenter och larm på det här klustret med skrivskyddad kubectl, via Kubernetes-AI-agenten.",
+  "`--set aiAgent.enabled=true` turns **AI investigations** on: OneUptime AI investigates incidents and alerts on this cluster with read-only kubectl, through the Kubernetes AI agent, which the chart leaves off without it.":
+    "`--set aiAgent.enabled=true` slår på **AI-utredningar**: OneUptime AI utreder incidenter och larm på det här klustret med skrivskyddad kubectl, via Kubernetes-AI-agenten, som chartet lämnar avstängd utan den här inställningen.",
   "You should see:": "Du bör se:",
-  "The collector and the Kubernetes AI agent, plus one `-logs` and one `-ebpf` pod on every node. Once they are `Running`, the cluster appears automatically in the **Kubernetes** section — usually within a minute or two.":
-    "Insamlaren och Kubernetes-AI-agenten, plus en `-logs`- och en `-ebpf`-pod på varje nod. När de är `Running` visas klustret automatiskt i avsnittet **Kubernetes**, oftast inom en eller ett par minuter.",
-  "**Kubernetes AI agent (on by default, read-only).** The `kubernetes-agent-ai-agent` pod lets OneUptime AI investigate incidents and alerts on this cluster with read-only kubectl — `get`, `describe`, `logs`, `events`, `top` — using the same ingestion key, and it can change nothing unless you give it write access later. Open the cluster and go to **AI → Agent** to see it. Don't want it? Install with `--set aiAgent.enabled=false` instead of `--set aiAgent.enabled=true`.":
-    "**Kubernetes-AI-agent (på som standard, skrivskyddad).** Podden `kubernetes-agent-ai-agent` låter OneUptime AI utreda incidenter och larm på det här klustret med skrivskyddad kubectl (`get`, `describe`, `logs`, `events`, `top`) med samma intagningsnyckel, och den kan inte ändra något om du inte senare ger den skrivbehörighet. Öppna klustret och gå till **AI → Agent** för att se den. Vill du inte ha den? Installera med `--set aiAgent.enabled=false` i stället för `--set aiAgent.enabled=true`.",
+  "The collector and the Kubernetes AI agent, plus one `-logs` pod on every node. Once they are `Running`, the cluster appears automatically in the **Kubernetes** section — usually within a minute or two.":
+    "Insamlaren och Kubernetes-AI-agenten, plus en `-logs`-pod på varje nod. När de är `Running` visas klustret automatiskt i avsnittet **Kubernetes**, oftast inom en eller ett par minuter.",
+  "**Kubernetes AI agent (read-only).** The `kubernetes-agent-ai-agent` pod lets OneUptime AI investigate incidents and alerts on this cluster with read-only kubectl — `get`, `describe`, `logs`, `events`, `top` — using the same ingestion key, and it can change nothing unless you give it write access later. Open the cluster and go to **AI → Agent** to see it. Don't want it? Install with `--set aiAgent.enabled=false` instead of `--set aiAgent.enabled=true`.":
+    "**Kubernetes-AI-agent (skrivskyddad).** Podden `kubernetes-agent-ai-agent` låter OneUptime AI utreda incidenter och larm på det här klustret med skrivskyddad kubectl (`get`, `describe`, `logs`, `events`, `top`) med samma intagningsnyckel, och den kan inte ändra något om du inte senare ger den skrivbehörighet. Öppna klustret och gå till **AI → Agent** för att se den. Vill du inte ha den? Installera med `--set aiAgent.enabled=false` i stället för `--set aiAgent.enabled=true`.",
   "Namespace rules decide what the agent collects from each namespace. To collect pod logs and eBPF data only from `default`, `production` and `staging`:":
     "Namespace-regler avgör vad agenten samlar in från varje namespace. För att samla in poddloggar och eBPF-data bara från `default`, `production` och `staging`:",
   "To keep everything but stop the logs of noisy namespaces, exclude them from `podLogs` only:":
@@ -225,24 +225,22 @@ const TRANSLATION: SetupGuideTranslation = {
     "- **etcd** levererar sina mätvärden över vanlig HTTP på kubeadms `--listen-metrics-urls` (port 2381, bunden till `127.0.0.1` tills du lägger till nodens adress), som ovan. Eller läs av dess HTTPS-klientport, 2379, med det klientcertifikat den begär: lägg `ca.crt`, `tls.crt` och `tls.key` i en Secret i `oneuptime-agent` och ange den i `controlPlane.etcd.clientCertSecret`.",
   "Only for self-managed clusters: managed services (EKS, GKE, AKS) do not expose their control plane metrics.":
     "Bara för självhanterade kluster: hanterade tjänster (EKS, GKE, AKS) exponerar inte mätvärden från sitt control plane.",
-  "Cost monitoring is on by default: the agent bundles the open-source OpenCost engine (plus the small Prometheus it needs), prices your nodes and volumes from your cloud provider's public list prices — no credentials required — and sends what each namespace and workload costs. The first data appears on the cluster's overview and Costs page after the first full hour.":
-    "Kostnadsövervakning är på som standard: agenten har med sig open source-motorn OpenCost (plus den lilla Prometheus den behöver), prissätter dina noder och volymer efter molnleverantörens offentliga listpriser, utan inloggningsuppgifter, och skickar vad varje namespace och workload kostar. De första data visas på klustrets översikt och sida Kostnader efter den första hela timmen.",
-  "On an agent installed before it was on by default, upgrade it:":
-    "Uppgradera en agent som installerades innan det var på som standard:",
-  "- **Turn it off:** add `--set cost.enabled=false` to the same upgrade.":
-    "- **Stäng av det:** lägg till `--set cost.enabled=false` i samma uppgradering.",
+  "Cost monitoring is off by default. Turn it on with one upgrade:":
+    "Kostnadsövervakning är avstängd som standard. Slå på den med en uppgradering:",
+  "That alone is a complete install: the chart bundles the open-source OpenCost engine (plus the small Prometheus it needs) and prices your nodes and volumes from your cloud provider's public list prices — no credentials required. It adds three small pods; the first data appears after the first full hour.":
+    "Bara det är en komplett installation: chartet har med sig open source-motorn OpenCost (plus den lilla Prometheus den behöver) och prissätter dina noder och volymer efter molnleverantörens offentliga listpriser, utan inloggningsuppgifter. Det lägger till tre små poddar; de första data visas efter den första hela timmen.",
   "- **Already running Kubecost or OpenCost?** The agent finds it and reads it instead of the bundled engine, and the cluster's overview says so: add `--set cost.engine.url=auto` to stop bundling a second one.":
     "- **Kör du redan Kubecost eller OpenCost?** Agenten hittar den och läser den i stället för den medföljande motorn, och klustrets översikt säger det: lägg till `--set cost.engine.url=auto` så att ingen andra motor följer med.",
   "- **On-prem or bare metal?** Set a rate card with `--set cost.opencost.customPricing.enabled=true` (USD per resource-hour — see the chart's `values.yaml`).":
     "- **Lokalt eller bare metal?** Ange en prislista med `--set cost.opencost.customPricing.enabled=true` (USD per resurstimme; se chartets `values.yaml`).",
   "Full guide: [Kubernetes Cost Observability](/docs/telemetry/kubernetes-cost).":
     "Fullständig guide: [Kostnadsövervakning för Kubernetes](/docs/telemetry/kubernetes-cost).",
-  "The agent runs [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) on every node. It captures HTTP/HTTPS, gRPC and SQL/Redis traffic from Go, .NET, Java, Node.js, Python, Ruby and Rust services — no SDK and no sidecar — and ships traces, request (RED) metrics and service-graph data through the collector.":
-    "Agenten kör [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) på varje nod. Den fångar HTTP/HTTPS-, gRPC- och SQL/Redis-trafik från tjänster i Go, .NET, Java, Node.js, Python, Ruby och Rust, utan SDK och utan sidecar, och skickar spår, förfrågningsmätvärden (RED) och data för tjänstegrafen via insamlaren.",
+  "With eBPF on, the agent runs [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) on every node. It captures HTTP/HTTPS, gRPC and SQL/Redis traffic from Go, .NET, Java, Node.js, Python, Ruby and Rust services — no SDK and no sidecar — and ships traces, request (RED) metrics and service-graph data through the collector.":
+    "Med eBPF påslaget kör agenten [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) på varje nod. Den fångar HTTP/HTTPS-, gRPC- och SQL/Redis-trafik från tjänster i Go, .NET, Java, Node.js, Python, Ruby och Rust, utan SDK och utan sidecar, och skickar spår, förfrågningsmätvärden (RED) och data för tjänstegrafen via insamlaren.",
   "**Requirements:** Linux kernel **5.8+** with BTF (the default on Debian 11+, Ubuntu 20.10+, Fedora 34+, RHEL 9+). The eBPF pods run **privileged**, which they need to load eBPF programs.":
     "**Krav:** Linux-kärna **5.8+** med BTF (standard på Debian 11+, Ubuntu 20.10+, Fedora 34+, RHEL 9+). eBPF-poddarna körs **privilegierade**, vilket de behöver för att läsa in eBPF-program.",
-  "**Turn it off** if your nodes run an older kernel, if privileged pods are not allowed, or if your services already send traces with OpenTelemetry SDKs and you don't want duplicates:":
-    "**Stäng av det** om dina noder kör en äldre kärna, om privilegierade poddar inte är tillåtna, eller om dina tjänster redan skickar spår med OpenTelemetry-SDK:er och du inte vill ha dubbletter:",
+  "**Turn it on** unless your nodes run an older kernel, privileged pods are not allowed, or your services already send traces with OpenTelemetry SDKs and you don't want duplicates:":
+    "**Slå på det**, utom när dina noder kör en äldre kärna, när privilegierade poddar inte är tillåtna eller när dina tjänster redan skickar spår med OpenTelemetry-SDK:er och du inte vill ha dubbletter:",
   "**Choose the signals.** Each family is switched with `--set ebpf.features.<name>=false` (or `=true`):":
     "**Välj signalerna.** Varje familj slås på eller av med `--set ebpf.features.<name>=false` (eller `=true`):",
   "| `ebpf.features.*` | Default | What it adds |":
@@ -282,14 +280,14 @@ const TRANSLATION: SetupGuideTranslation = {
     "| **Kubernetes-händelser** | Varningar, fel och schemaläggningshändelser |",
   "| **Pod logs** | stdout/stderr of every container, read from each node |":
     "| **Poddloggar** | stdout/stderr för varje container, lästa på varje nod |",
-  "| **Application traces** *(eBPF)* | HTTP, gRPC and SQL/Redis spans from every pod — no SDK or code changes |":
-    "| **Applikationsspår** *(eBPF)* | HTTP-, gRPC- och SQL/Redis-spans från varje podd, utan SDK eller kodändringar |",
-  "| **Request metrics and service graph** *(eBPF)* | Request rate, errors and latency per service, and caller → callee edges for the service map |":
-    "| **Förfrågningsmätvärden och tjänstegraf** *(eBPF)* | Förfrågningsfrekvens, fel och latens per tjänst, och kanter från anropare → anropad för tjänstekartan |",
-  "| **Network flows** *(eBPF)* | Pod-to-pod TCP/UDP byte and packet counters |":
-    "| **Nätverksflöden** *(eBPF)* | Räknare för TCP/UDP-byte och -paket från podd till podd |",
-  "| **Workload costs** *(on by default)* | Spend per namespace, workload and pod, with idle capacity and efficiency, also as metrics to alert on |":
-    "| **Workloadkostnader** *(på som standard)* | Kostnad per namespace, workload och podd, med outnyttjad kapacitet och effektivitet, även som mätvärden att larma på |",
+  "| **Application traces** *(opt-in, `ebpf.enabled=true`)* | HTTP, gRPC and SQL/Redis spans from every pod — no SDK or code changes |":
+    "| **Applikationsspår** *(valfritt, `ebpf.enabled=true`)* | HTTP-, gRPC- och SQL/Redis-spans från varje podd, utan SDK eller kodändringar |",
+  "| **Request metrics and service graph** *(opt-in, `ebpf.enabled=true`)* | Request rate, errors and latency per service, and caller → callee edges for the service map |":
+    "| **Förfrågningsmätvärden och tjänstegraf** *(valfritt, `ebpf.enabled=true`)* | Förfrågningsfrekvens, fel och latens per tjänst, och kanter från anropare → anropad för tjänstekartan |",
+  "| **Network flows** *(opt-in, `ebpf.enabled=true`)* | Pod-to-pod TCP/UDP byte and packet counters |":
+    "| **Nätverksflöden** *(valfritt, `ebpf.enabled=true`)* | Räknare för TCP/UDP-byte och -paket från podd till podd |",
+  "| **Workload costs** *(opt-in, `cost.enabled=true`)* | Spend per namespace, workload and pod, with idle capacity and efficiency, also as metrics to alert on |":
+    "| **Workloadkostnader** *(valfritt, `cost.enabled=true`)* | Kostnad per namespace, workload och podd, med outnyttjad kapacitet och effektivitet, även som mätvärden att larma på |",
   "Your cluster blocks `hostPath` volumes or privileged pods. That is normal on **GKE Autopilot** and **EKS Fargate** — pick that platform at the top of this guide and follow its steps. On **OpenShift** the install succeeds instead, but the agent's node pods never start: pick **Red Hat OpenShift**.":
     "Ditt kluster blockerar `hostPath`-volymer eller privilegierade poddar. Det är normalt på **GKE Autopilot** och **EKS Fargate**: välj den plattformen högst upp i den här guiden och följ dess steg. På **OpenShift** lyckas installationen däremot, men agentens nodpoddar startar aldrig: välj **Red Hat OpenShift**.",
   "On any other cluster with a restrictive Pod Security policy, remove the failed release:":

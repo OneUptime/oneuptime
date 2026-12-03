@@ -126,11 +126,11 @@ AI가 꺼져 있어서 OneUptime AI가 조사도 수정도 하지 않은 인시�
 
 클러스터의 **개요** 는 AI 에이전트 페이지를 요약한 **AI 에이전트** 카드로 끝납니다: 에이전트가 연결되어 있는지, **kubectl로 조사** 가 켜져 있는지, 수정이 어떻게 실행되는지(**꺼짐**, **승인 요청**, **자동**, **승인 건너뛰기**), 무엇에 주의가 필요한지를 보여 주며, 이를 변경하는 AI 에이전트 페이지로 연결됩니다.
 
-### Kubernetes AI 에이전트 — 기본값 켜짐, 읽기 전용
+### Kubernetes AI 에이전트 — 기본값 꺼짐, 읽기 전용
 
-[OneUptime Kubernetes 에이전트](/docs/telemetry/kubernetes-agent) 차트는 기본적으로 Kubernetes AI 에이전트를 실행합니다. **읽기 전용** ServiceAccount를 가진 작은 파드 하나(`component=ai-agent`, 이미지 `oneuptime/kubernetes-ai-agent`)입니다. 차트가 이미 사용하는 API 키로 연결하므로 대시보드에서 설정할 것이 없습니다. 1분 안에 클러스터의 AI 에이전트 페이지에 **연결됨** 으로 표시되고 **kubectl로 조사** 가 켜집니다. 단, 누군가 이미 그곳에서 클러스터의 AI 설정을 골랐다면 그 설정이 그대로 유지됩니다.
+[OneUptime Kubernetes 에이전트](/docs/telemetry/kubernetes-agent) 차트는 `aiAgent.enabled`가 true일 때(이 문서와 대시보드의 모든 설치 명령이 그렇게 설정합니다) 또는 `profile=full`일 때 Kubernetes AI 에이전트를 실행합니다. **읽기 전용** ServiceAccount를 가진 작은 파드 하나(`component=ai-agent`, 이미지 `oneuptime/kubernetes-ai-agent`)입니다. 차트가 이미 사용하는 API 키로 연결하므로 대시보드에서 설정할 것이 없습니다. 1분 안에 클러스터의 AI 에이전트 페이지에 **연결됨** 으로 표시되고 **kubectl로 조사** 가 켜집니다. 단, 누군가 이미 그곳에서 클러스터의 AI 설정을 골랐다면 그 설정이 그대로 유지됩니다.
 
-Kubernetes AI 에이전트가 나오기 전에 설치한 에이전트에서는 먼저 차트 인덱스를 새로 고친 다음 업그레이드합니다:
+Kubernetes AI 에이전트 없이, 또는 Kubernetes AI 에이전트가 나오기 전에 설치한 에이전트에서는 먼저 차트 인덱스를 새로 고친 다음 업그레이드합니다:
 
 ```bash
 helm repo update

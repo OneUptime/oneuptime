@@ -30,12 +30,21 @@ import { FRONTEND_ENVIRONMENT_CACHE_CONTROL } from "../../Server/Utils/FrontendE
  *      Cache-Control: no-store to a cache.
  *
  *   4. A new version of the Dashboard reaches a browser the worker controls.
- *      The bundle's entry (/dist/Index.js) has the same name in every build,
- *      so it is network first (cache first, a reload after a deploy still
- *      ran the build the worker had cached); build.json, which says which
+ *      A development build's entry (/dist/Index.js) has the same name in
+ *      every build, so it is network first (cache first, a reload after a
+ *      deploy still ran the build the worker had cached), where a production
+ *      build's, named for its content (/dist/Index-<HASH>.js, #12411), is
+ *      kept like a chunk; build.json, which says which
  *      build the server serves, is network only; the content-hashed chunks
  *      stay cache first; and a page the server answers in place of a chunk a
  *      deploy removed is never kept under the chunk's name.
+ *
+ *   5. Only the Dashboard's own addresses go through the worker, and only
+ *      its app shell is kept (#12414). Its pages are fetched every time and
+ *      never kept; offline, a page is the offline page. The API, realtime,
+ *      files, other frontends and other origins are left to the browser. The
+ *      "-dynamic" cache an older worker filled with a copy of each is
+ *      dropped.
  *
  * The generator runs in a node subprocess, the way the build runs it. The
  * generated worker then runs for real in a vm context against fake caches and
@@ -388,11 +397,12 @@ function startWorker(source: string): RunningWorker {
 async function fetchThroughWorker(
   worker: RunningWorker,
   url: string,
+  mode: string = "cors",
 ): Promise<FakeResponse> {
   const holder: { response: Promise<FakeResponse> | null } = { response: null };
 
   worker.listeners["fetch"]?.({
-    request: { url, method: "GET", mode: "cors" },
+    request: { url, method: "GET", mode },
     respondWith: (response: Promise<FakeResponse>): void => {
       holder.response = response;
     },
@@ -403,6 +413,20 @@ async function fetchThroughWorker(
   }
 
   return await holder.response;
+}
+
+// Whether the worker answers a GET of `url` itself, rather than leave it to the browser.
+function answers(worker: RunningWorker, url: string): boolean {
+  const holder: { answered: boolean } = { answered: false };
+
+  worker.listeners["fetch"]?.({
+    request: { url, method: "GET", mode: "cors" },
+    respondWith: (): void => {
+      holder.answered = true;
+    },
+  });
+
+  return holder.answered;
 }
 
 async function seedCache(
@@ -728,45 +752,183 @@ describe("generate-service-worker.js", () => {
       expect(worker.network.requests).toEqual([url]);
     });
 
-    test("treats every frontend's env.js the same way", async () => {
-      const started: StartedWorker = startEnterpriseWorker();
-      const worker: RunningWorker = started.worker;
-      const cacheVersion: string = started.cacheVersion;
-      const url: string = `${ORIGIN}/admin/env.js`;
-      await seedCache(worker, `${cacheVersion}-static`, url, "stale env.js");
+    test("leaves another frontend's env.js to the browser, so keeps no copy of it either (#12414)", async () => {
+      const worker: RunningWorker = startEnterpriseWorker().worker;
 
-      expect((await fetchThroughWorker(worker, url)).body).toBe(
-        `network:${url}`,
-      );
+      for (const pathname of [
+        "/admin/env.js",
+        "/status-page/env.js",
+        "/env.js",
+      ]) {
+        expect([pathname, answers(worker, `${ORIGIN}${pathname}`)]).toEqual([
+          pathname,
+          false,
+        ]);
+      }
 
-      const fresh: string = `${ORIGIN}/status-page/env.js`;
-      await fetchThroughWorker(worker, fresh);
       await settle();
 
-      expect(cachesHolding(worker, fresh)).toEqual([]);
+      expect(worker.network.requests).toEqual([]);
+      expect(worker.caches.stores.size).toBe(0);
     });
 
-    test("a page the server marks no-store is served but not cached (network first)", async () => {
-      const started: StartedWorker = startEnterpriseWorker();
-      const worker: RunningWorker = started.worker;
-      const cacheVersion: string = started.cacheVersion;
+    test("a page is fetched every time and never kept, whatever the server lets it keep (#12414)", async () => {
+      const worker: RunningWorker = startEnterpriseWorker().worker;
       const noStore: string = `${ORIGIN}/dashboard/settings`;
       const cacheable: string = `${ORIGIN}/dashboard/home`;
       worker.network.headersByUrl.set(noStore, {
         "cache-control": FRONTEND_ENVIRONMENT_CACHE_CONTROL,
       });
 
-      expect((await fetchThroughWorker(worker, noStore)).body).toBe(
-        `network:${noStore}`,
-      );
-      await fetchThroughWorker(worker, cacheable);
+      for (const url of [noStore, cacheable, noStore, cacheable]) {
+        expect((await fetchThroughWorker(worker, url, "navigate")).body).toBe(
+          `network:${url}`,
+        );
+      }
+
       await settle();
 
-      expect(cachesHolding(worker, noStore)).toEqual([]);
-      // Negative control: the same strategy still caches a normal page.
-      expect(cachesHolding(worker, cacheable)).toEqual([
-        `${cacheVersion}-dynamic`,
+      expect(worker.network.requests).toEqual([
+        noStore,
+        cacheable,
+        noStore,
+        cacheable,
       ]);
+      expect(worker.caches.stores.size).toBe(0);
+    });
+
+    test("offline, a page is the offline page it precached", async () => {
+      const started: StartedWorker = startEnterpriseWorker();
+      const worker: RunningWorker = started.worker;
+      const page: string = `${ORIGIN}/dashboard/home`;
+      await seedCache(
+        worker,
+        `${started.cacheVersion}-static`,
+        "/dashboard/offline.html",
+        "the offline page",
+      );
+
+      expect((await fetchThroughWorker(worker, page, "navigate")).body).toBe(
+        `network:${page}`,
+      );
+
+      worker.network.online = false;
+
+      expect((await fetchThroughWorker(worker, page, "navigate")).body).toBe(
+        "the offline page",
+      );
+    });
+
+    test("offline, its precached manifest still answers; online it is fetched, and the precached copy left as it was", async () => {
+      const started: StartedWorker = startEnterpriseWorker();
+      const worker: RunningWorker = started.worker;
+      const staticCache: string = `${started.cacheVersion}-static`;
+      const manifest: string = `${ORIGIN}/dashboard/manifest.json`;
+      await seedCache(worker, staticCache, manifest, "precached manifest");
+
+      expect((await fetchThroughWorker(worker, manifest)).body).toBe(
+        `network:${manifest}`,
+      );
+      await settle();
+
+      expect(worker.caches.stores.get(staticCache)?.get(manifest)?.body).toBe(
+        "precached manifest",
+      );
+
+      worker.network.online = false;
+
+      expect((await fetchThroughWorker(worker, manifest)).body).toBe(
+        "precached manifest",
+      );
+    });
+
+    test("leaves everything but the Dashboard's own addresses to the browser (#12414)", async () => {
+      const worker: RunningWorker = startEnterpriseWorker().worker;
+
+      for (const url of [
+        `${ORIGIN}/api/monitor/count`,
+        `${ORIGIN}/api/file/0f6c2a5e-1111-4a5f-9c43-3e4d1b2a7c90`,
+        `${ORIGIN}/realtime/socket/?EIO=4&transport=polling&t=PZ1x2Ab`,
+        `${ORIGIN}/status-page/dist/build.json`,
+        `${ORIGIN}/status-page/dist/chunk-6LQ2TM4N.js`,
+        `${ORIGIN}/accounts/login`,
+        `${ORIGIN}/dashboards/home`,
+        "https://www.gravatar.com/avatar/0123456789abcdef",
+        "https://other.example/dashboard/dist/chunk-6LQ2TM4N.js",
+      ]) {
+        expect([url, answers(worker, url)]).toEqual([url, false]);
+      }
+
+      await settle();
+
+      expect(worker.network.requests).toEqual([]);
+    });
+
+    test("answers the Dashboard's own addresses: its pages, its bundle, its assets, env.js and build.json", async () => {
+      const worker: RunningWorker = startEnterpriseWorker().worker;
+
+      for (const url of [
+        `${ORIGIN}/dashboard`,
+        `${ORIGIN}/dashboard/`,
+        `${ORIGIN}/dashboard/home`,
+        `${ORIGIN}/dashboard/dist/chunk-6LQ2TM4N.js`,
+        `${ORIGIN}/dashboard/dist/build.json`,
+        `${ORIGIN}/dashboard/assets/img/favicons/favicon.ico`,
+        `${ORIGIN}/dashboard/env.js`,
+      ]) {
+        expect([url, answers(worker, url)]).toEqual([url, true]);
+      }
+
+      await settle();
+    });
+
+    test("browsing 20 pages leaves only the app shell in Cache Storage (#12414)", async () => {
+      const started: StartedWorker = startEnterpriseWorker();
+      const worker: RunningWorker = started.worker;
+      const project: string = "5d0c9a3e-2f4b-4c1d-8e7a-6b5f4a3c2d1e";
+      const appShell: Array<string> = [
+        `${ORIGIN}/dashboard/dist/Index-VBWK6RSS.js`,
+        `${ORIGIN}/dashboard/assets/img/favicons/favicon.ico`,
+      ];
+
+      for (const file of appShell) {
+        await fetchThroughWorker(worker, file);
+      }
+
+      for (let page: number = 1; page <= 20; page++) {
+        // The page, and what it asks for as it opens...
+        const pageChunk: string = `${ORIGIN}/dashboard/dist/Page${page}-${String(page).padStart(8, "0")}.js`;
+
+        await fetchThroughWorker(
+          worker,
+          `${ORIGIN}/dashboard/${project}/monitors/${page}`,
+          "navigate",
+        );
+        await fetchThroughWorker(worker, `${ORIGIN}/dashboard/env.js`);
+        await fetchThroughWorker(worker, `${ORIGIN}/dashboard/dist/build.json`);
+        await fetchThroughWorker(worker, pageChunk);
+        appShell.push(pageChunk);
+
+        // ...and what it reads, which the browser fetches itself.
+        expect(answers(worker, `${ORIGIN}/api/monitor/${page}`)).toBe(false);
+        expect(
+          answers(
+            worker,
+            `${ORIGIN}/realtime/socket/?EIO=4&transport=polling&t=${page}`,
+          ),
+        ).toBe(false);
+      }
+
+      await settle();
+
+      expect(Array.from(worker.caches.stores.keys())).toEqual([
+        `${started.cacheVersion}-static`,
+      ]);
+      expect(
+        Array.from(
+          worker.caches.stores.get(`${started.cacheVersion}-static`)!.keys(),
+        ).sort(),
+      ).toEqual([...appShell].sort());
     });
 
     test("an asset the server marks no-store is served but not cached (cache first)", async () => {
@@ -844,7 +1006,7 @@ describe("generate-service-worker.js", () => {
       "reads no-store as a Cache-Control directive: %p -> cached: %p",
       async (cacheControl: string, cached: boolean) => {
         const worker: RunningWorker = startEnterpriseWorker().worker;
-        const url: string = `${ORIGIN}/dashboard/incidents`;
+        const url: string = `${ORIGIN}/dashboard/assets/img/logo.png`;
         worker.network.headersByUrl.set(url, {
           "cache-control": cacheControl,
         });
@@ -858,7 +1020,7 @@ describe("generate-service-worker.js", () => {
 
     test("never caches an error response", async () => {
       const worker: RunningWorker = startEnterpriseWorker().worker;
-      const url: string = `${ORIGIN}/dashboard/missing`;
+      const url: string = `${ORIGIN}/dashboard/assets/img/missing.png`;
       worker.network.statusByUrl.set(url, 404);
 
       expect((await fetchThroughWorker(worker, url)).status).toBe(404);
@@ -885,6 +1047,29 @@ describe("generate-service-worker.js", () => {
       }
 
       expect(worker.network.requests).toEqual([]);
+    });
+
+    test("serves the entry a production build named for its content from the copy it kept, as every chunk is (#12411)", async () => {
+      const started: StartedWorker = startEnterpriseWorker();
+      const worker: RunningWorker = started.worker;
+      const cacheVersion: string = started.cacheVersion;
+      const kept: string = `${ORIGIN}/dashboard/dist/Index-VBWK6RSS.js`;
+      const deployed: string = `${ORIGIN}/dashboard/dist/Index-ABCDEFGH.js`;
+      await seedCache(worker, `${cacheVersion}-static`, kept, "kept entry");
+
+      expect((await fetchThroughWorker(worker, kept)).body).toBe("kept entry");
+      expect(worker.network.requests).toEqual([]);
+
+      // A deploy's page names its own entry, which is not kept yet.
+      expect((await fetchThroughWorker(worker, deployed)).body).toBe(
+        `network:${deployed}`,
+      );
+      await settle();
+
+      expect(worker.network.requests).toEqual([deployed]);
+      expect(cachesHolding(worker, deployed)).toEqual([
+        `${cacheVersion}-static`,
+      ]);
     });
 
     test("serves the bundle's entry from the network: a reload after a deploy runs the new Dashboard", async () => {
@@ -925,7 +1110,6 @@ describe("generate-service-worker.js", () => {
 
     test.each<[string, string]>([
       ["the Dashboard's", "/dashboard/dist/build.json"],
-      ["another frontend's", "/status-page/dist/build.json"],
     ])(
       "asks the network for %s build.json every time, and never keeps it",
       async (_label: string, pathname: string) => {
@@ -1049,6 +1233,42 @@ describe("generate-service-worker.js", () => {
       expect(Array.from(worker.caches.stores.keys()).sort()).toEqual(
         [`${cacheVersion}-static`, "someone-elses-cache"].sort(),
       );
+    });
+
+    test("drops the copies of pages an older worker kept, on activate (#12414)", async () => {
+      const started: StartedWorker = startEnterpriseWorker();
+      const worker: RunningWorker = started.worker;
+      const cacheVersion: string = started.cacheVersion;
+      await seedCache(
+        worker,
+        `${cacheVersion}-dynamic`,
+        `${ORIGIN}/dashboard/home`,
+        "an older worker's copy of a page",
+      );
+      await seedCache(
+        worker,
+        `${cacheVersion}-dynamic`,
+        `${ORIGIN}/api/monitor/count`,
+        "an older worker's copy of an answer",
+      );
+      await seedCache(
+        worker,
+        `${cacheVersion}-static`,
+        `${ORIGIN}/dashboard/dist/chunk-6LQ2TM4N.js`,
+        "a chunk",
+      );
+
+      const holder: { done: Promise<unknown> | null } = { done: null };
+      worker.listeners["activate"]?.({
+        waitUntil: (done: Promise<unknown>): void => {
+          holder.done = done;
+        },
+      });
+      await holder.done;
+
+      expect(Array.from(worker.caches.stores.keys())).toEqual([
+        `${cacheVersion}-static`,
+      ]);
     });
 
     test("reports its edition-qualified cache version to the page", () => {

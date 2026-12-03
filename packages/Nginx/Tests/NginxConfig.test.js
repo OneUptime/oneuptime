@@ -945,12 +945,14 @@ test("any location pinning an immutable Cache-Control hides the upstream one", (
    * happens, and it is not visible in nginx's own add_header list.
    *
    * add_header APPENDS. It cannot replace a header the upstream already sent,
-   * and the upstream for these paths is the ExpressStatic handler registered
-   * in App/FeatureSet/Frontend/Index.ts with NO maxAge -- so `send` emits its
-   * own "Cache-Control: public, max-age=0". Without proxy_hide_header the
-   * client receives both headers and honours the first max-age it sees, which
-   * is zero: the immutable header is inert and every page load still
-   * re-downloads the whole bundle.
+   * and the upstream for these paths was the ExpressStatic handler registered
+   * in App/FeatureSet/Frontend/Index.ts with NO maxAge -- so `send` emitted
+   * its own "Cache-Control: public, max-age=0". Without proxy_hide_header the
+   * client received both headers and honoured the first max-age it saw, which
+   * was zero: the immutable header was inert and every page load still
+   * re-downloaded the whole bundle. The App sends the immutable header itself
+   * since #12392 (FrontendStaticFiles.ts); hiding its own keeps the one a
+   * browser gets should it ever send another.
    *
    * Config order between the two directives is irrelevant (they are applied by
    * different modules, not in file order), so only presence is asserted.
@@ -987,6 +989,82 @@ test("any location pinning an immutable Cache-Control hides the upstream one", (
     6,
     "expected all six immutable locations (chunks + versioned assets across all three server blocks) to be checked",
   );
+});
+
+test("every immutable location keeps its files at the ingress, as long as the App says (#12395)", () => {
+  /*
+   * Each of these addresses names one file for all time, so the ingress
+   * answers every visitor after the first itself - an outage crowd is mostly
+   * first visits, which no browser cache helps - and keeps answering while
+   * the App restarts. nginx keeps only what the App's own Cache-Control lets
+   * anyone keep: no proxy_cache_valid of its own, and the App's headers
+   * never ignored, so a missing chunk's no-store 404 is never kept. Keyed by
+   * host, as on a custom domain the App picks the frontend by host.
+   */
+  let checked = 0;
+
+  for (const serverBlock of serverBlocks) {
+    for (const location of findImmutableLocations(serverBlock)) {
+      checked++;
+
+      assert.deepEqual(
+        getDirectives(location.body, "proxy_cache"),
+        ["proxy_cache static_asset_cache;"],
+        location.spec,
+      );
+      assert.deepEqual(
+        getDirectives(location.body, "proxy_cache_key"),
+        ['proxy_cache_key "$host$uri";'],
+        location.spec,
+      );
+      assert.deepEqual(
+        getDirectives(location.body, "proxy_cache_lock"),
+        ["proxy_cache_lock on;"],
+        location.spec,
+      );
+      assert.deepEqual(
+        getDirectives(location.body, "proxy_cache_use_stale"),
+        [
+          "proxy_cache_use_stale error timeout http_500 http_502 http_503 http_504;",
+        ],
+        location.spec,
+      );
+      assert.ok(
+        getDirectives(location.body, "add_header").includes(
+          "add_header X-Cache-Status $upstream_cache_status always;",
+        ),
+        location.spec,
+      );
+      assert.deepEqual(
+        getDirectives(location.body, "proxy_cache_valid"),
+        [],
+        location.spec,
+      );
+      assert.deepEqual(
+        getDirectives(location.body, "proxy_ignore_headers"),
+        [],
+        location.spec,
+      );
+    }
+  }
+
+  assert.equal(checked, 6);
+
+  // The cache itself, in the http context and kept in every rendering.
+  assert.match(
+    template,
+    /^proxy_cache_path \/var\/cache\/nginx\/static levels=1:2 keys_zone=static_asset_cache:10m max_size=512m inactive=7d use_temp_path=off;$/m,
+  );
+
+  const keptOnlyWhenTurnedOn = [
+    ...template.matchAll(/^# BEGIN ([a-z-]+)\n[\s\S]*?^# END \1$/gm),
+  ].map((block) => {
+    return block[0];
+  });
+
+  for (const block of keptOnlyWhenTurnedOn) {
+    assert.ok(!block.includes("static_asset_cache"), block.slice(0, 80));
+  }
 });
 
 test("the immutable location reuses pooled upstream connections", () => {
@@ -1167,6 +1245,10 @@ test("the immutable regex matches content-hashed chunks only", () => {
     "/status-page/dist/chunk-QWERTY23.js",
     "/public-dashboard/dist/chunk-ABCDEFGH.js",
     "/dashboard/dist/nested/chunk-ABCDEFGH.js",
+    // A production build's entry, named for its content (#12411).
+    "/dashboard/dist/Index-VBWK6RSS.js",
+    "/accounts/dist/Index-ABCDEFGH.js",
+    "/status-page/dist/Index-A2B3C4D5.js",
   ];
 
   for (const uri of shouldMatch) {
@@ -1174,8 +1256,8 @@ test("the immutable regex matches content-hashed chunks only", () => {
   }
 
   const shouldNotMatch = [
-    // The esbuild ENTRY file is not content-hashed. A year-long cache entry
-    // here would pin a client to one build forever.
+    // A development build's esbuild ENTRY file is not content-hashed. A
+    // year-long cache entry here would pin a client to one build forever.
     "/dashboard/dist/Index.js",
     "/accounts/dist/Index.js",
     // HTML entrypoints must keep revalidating.
@@ -1306,6 +1388,12 @@ test("nginx location precedence sends chunks to the immutable block and pages to
     resolveLocation(locations, "/dashboard/dist/Index.js").spec,
     "/dashboard",
     "the unhashed entry file must fall through to the revalidating prefix location",
+  );
+
+  assert.equal(
+    resolveLocation(locations, "/dashboard/dist/Index-VBWK6RSS.js").spec,
+    immutableLocation.spec,
+    "a production build's entry, named for its content, is cached like a chunk",
   );
 
   assert.equal(resolveLocation(locations, "/dashboard").spec, "/dashboard");

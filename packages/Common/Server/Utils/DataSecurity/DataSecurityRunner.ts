@@ -11,6 +11,7 @@ import DataSecurityScanService from "../../Services/DataSecurityScanService";
 import DataSecuritySettingService from "../../Services/DataSecuritySettingService";
 import ChangeEventService from "../../Services/ChangeEventService";
 import { EncryptionSecret, IsBillingEnabled } from "../../EnvironmentConfig";
+import { SubscriptionStatusUtil } from "../../../Types/Billing/SubscriptionStatus";
 import { CloudConnectionSettings } from "../CloudConnection/CloudConnectorTypes";
 import {
   readAwsDataSecurity,
@@ -81,6 +82,7 @@ import {
 } from "./DataSecurityWorkerClaim";
 import {
   getTelemetryOwnersNotScanned,
+  getTelemetryProjectScannableSql,
   isProjectTelemetryScannable,
   isTelemetryOwnerNotScanned,
 } from "./DataSecurityTelemetryScanRule";
@@ -259,10 +261,14 @@ interface ScanSetup {
   customTypes: Map<string, CustomDataTypeSummary>;
 }
 
-// The most projects one statement of the discovery list returns.
+/*
+ * The most projects one statement of a schedule's project list returns:
+ * discovery's (#12346), and the telemetry scan's, the evaluation's and
+ * OneUptime AI's runs' (#12149).
+ */
 export const DISCOVERY_PROJECTS_PAGE_SIZE: number = 1000;
 
-// Before every project id: where the discovery list starts.
+// Before every project id: where a schedule's project list starts.
 const FIRST_PROJECT_ID: string = "00000000-0000-0000-0000-000000000000";
 
 // The cloud inventory types discovery reads as stores.
@@ -359,54 +365,174 @@ LIMIT $2`,
   };
 }
 
+// One page of a schedule's project list: the projects after `afterProjectId`, in id order.
+export interface ProjectsPage {
+  afterProjectId: string;
+  limit: number;
+}
+
+export interface ProjectsStatement {
+  sql: string;
+  params: Array<unknown>;
+}
+
+/*
+ * How recently a project must have sent telemetry for the hourly telemetry
+ * scan to be queued for it (#12149). The scan reads the last hour, and a
+ * service's or a RUM application's last seen time is written while its
+ * telemetry arrives - a service's about once a minute
+ * (ServiceService.updateLastSeen), a RUM application's at most about five
+ * minutes behind - so the hour, and ten minutes to spare.
+ */
+export const TELEMETRY_SCAN_SEEN_WITHIN_IN_MINUTES: number = 70;
+
+/*
+ * The projects the hourly telemetry scan is queued for, after
+ * `afterProjectId`, in id order (#12149): served and scanning telemetry -
+ * on unless their Data Security settings say otherwise - as the scan
+ * itself asks (DataSecurityTelemetryScanRule), with a service or a RUM
+ * application seen since $4. A project that sent nothing in the hour the
+ * scan reads has nothing for it to read. $3 the served subscription
+ * statuses.
+ */
+export function buildTelemetryScanProjectsStatement(
+  data: ProjectsPage & { seenSince: Date },
+): ProjectsStatement {
+  const isSeen: string = `"projectId" = p."_id" AND "deletedAt" IS NULL AND "lastSeenAt" >= $4::timestamptz`;
+
+  return {
+    sql: `SELECT p."_id"::text AS "projectId"
+FROM "Project" p
+LEFT JOIN "DataSecuritySetting" s
+  ON s."projectId" = p."_id" AND s."deletedAt" IS NULL
+WHERE p."_id" > $1::uuid
+  AND ${getTelemetryProjectScannableSql({ statusesParameter: "$3" })}
+  AND (
+    EXISTS (SELECT 1 FROM "Service" WHERE ${isSeen})
+    OR EXISTS (SELECT 1 FROM "RumApplication" WHERE ${isSeen})
+  )
+ORDER BY p."_id" ASC
+LIMIT $2`,
+    params: [
+      data.afterProjectId,
+      Math.max(1, Math.floor(data.limit)),
+      SubscriptionStatusUtil.getActiveSubscriptionStatuses(),
+      data.seenSince,
+    ],
+  };
+}
+
+/*
+ * The projects the daily evaluation is queued for, after `afterProjectId`,
+ * in id order (#12149): with a store it evaluates - not archived, as
+ * DataSecurityEvaluator reads them - and checks not switched off in their
+ * Data Security settings. The evaluation does nothing else for a project.
+ */
+export function buildEvaluationProjectsStatement(
+  data: ProjectsPage,
+): ProjectsStatement {
+  return {
+    sql: `SELECT p."_id"::text AS "projectId"
+FROM "Project" p
+LEFT JOIN "DataSecuritySetting" s
+  ON s."projectId" = p."_id" AND s."deletedAt" IS NULL
+WHERE p."deletedAt" IS NULL
+  AND p."_id" > $1::uuid
+  AND COALESCE(s."isConfigurationScanEnabled", true) = true
+  AND EXISTS (
+    SELECT 1 FROM "DataStore"
+    WHERE "projectId" = p."_id" AND "deletedAt" IS NULL AND "isArchived" = false
+  )
+ORDER BY p."_id" ASC
+LIMIT $2`,
+    params: [data.afterProjectId, Math.max(1, Math.floor(data.limit))],
+  };
+}
+
+/*
+ * The projects OneUptime AI's daily owner proposals and record of
+ * processing drafts are queued for, after `afterProjectId`, in id order
+ * (#12149): OneUptime AI not turned off, and automatic Data Security AI on.
+ * Each run reads the project and stops without both
+ * (DataStoreOwnerProposalRun, RecordOfProcessingDraftRun).
+ */
+export function buildAutomaticAiProjectsStatement(
+  data: ProjectsPage,
+): ProjectsStatement {
+  return {
+    sql: `SELECT p."_id"::text AS "projectId"
+FROM "Project" p
+WHERE p."deletedAt" IS NULL
+  AND p."_id" > $1::uuid
+  AND COALESCE(p."enableAi", true) = true
+  AND p."enableAutomaticDataSecurityAi" = true
+ORDER BY p."_id" ASC
+LIMIT $2`,
+    params: [data.afterProjectId, Math.max(1, Math.floor(data.limit))],
+  };
+}
+
 export default class DataSecurityRunner {
   /*
-   * Every project with something Data Security may watch - and, so the
-   * stores OneUptime keeps for a project's security are declared without
-   * anyone opening Data Security first (DeclaredDataStores, #10398), every
-   * project whose Security Events reads something or whose devices report
-   * network flows.
+   * The projects the quarter-hourly discovery is queued for (#12346), every
+   * one of them, a page at a time (buildDiscoveryProjectsStatement): never
+   * the projects that only sent telemetry, whose stores the telemetry scan
+   * makes.
    */
-  public static async listProjectIds(): Promise<Array<ObjectID>> {
-    const rows: Array<{ projectId: string }> =
-      await DataStoreService.getRepository().manager.query(
-        `SELECT DISTINCT "projectId" FROM "DataStore" WHERE "deletedAt" IS NULL
-         UNION SELECT DISTINCT "projectId" FROM "CloudConnection" WHERE "deletedAt" IS NULL
-         UNION SELECT DISTINCT "projectId" FROM "DatabaseServer" WHERE "deletedAt" IS NULL
-         UNION SELECT DISTINCT "projectId" FROM "Service" WHERE "deletedAt" IS NULL AND "lastSeenAt" > now() - interval '1 day'
-         UNION SELECT DISTINCT "projectId" FROM "SecurityEventConnection" WHERE "deletedAt" IS NULL
-         UNION SELECT DISTINCT "projectId" FROM "SecurityLogSource" WHERE "deletedAt" IS NULL
-         UNION SELECT DISTINCT "projectId" FROM "SecurityTelemetrySource" WHERE "deletedAt" IS NULL
-         UNION SELECT DISTINCT "projectId" FROM "NetworkDevice" WHERE "deletedAt" IS NULL
-         LIMIT 20000`,
-      );
-
-    return rows
-      .filter((row: { projectId: string }) => {
-        return ObjectID.isValidUUID(row.projectId);
-      })
-      .map((row: { projectId: string }) => {
-        return new ObjectID(row.projectId);
-      });
+  public static async listDiscoveryProjectIds(): Promise<Array<ObjectID>> {
+    return await this.listProjectIdsByPages(buildDiscoveryProjectsStatement);
   }
 
   /*
-   * The projects discovery has something to do for (#12346), every one of
-   * them, a page at a time (buildDiscoveryProjectsStatement) - never the
-   * projects that only sent telemetry, whose stores the telemetry scan
-   * makes, which listProjectIds lists for the other crons.
+   * The other schedules' projects (#12149), each list built from the work
+   * its schedule does, every project on it, a page at a time. They shared
+   * one list of every project with anything Data Security might watch -
+   * every active tenant - which stopped at 20,000 projects, whichever
+   * Postgres returned first.
+   *
+   * The hourly telemetry scan's: the projects that sent telemetry in the
+   * hour it reads, and scan it (buildTelemetryScanProjectsStatement).
    */
-  public static async listDiscoveryProjectIds(): Promise<Array<ObjectID>> {
+  public static async listTelemetryScanProjectIds(): Promise<Array<ObjectID>> {
+    const seenSince: Date = OneUptimeDate.addRemoveMinutes(
+      OneUptimeDate.getCurrentDate(),
+      -TELEMETRY_SCAN_SEEN_WITHIN_IN_MINUTES,
+    );
+
+    return await this.listProjectIdsByPages(
+      (page: ProjectsPage): ProjectsStatement => {
+        return buildTelemetryScanProjectsStatement({ ...page, seenSince });
+      },
+    );
+  }
+
+  // The daily evaluation's: the projects with a store to evaluate (buildEvaluationProjectsStatement).
+  public static async listEvaluationProjectIds(): Promise<Array<ObjectID>> {
+    return await this.listProjectIdsByPages(buildEvaluationProjectsStatement);
+  }
+
+  /*
+   * OneUptime AI's daily owner proposals' and record of processing drafts':
+   * the projects with automatic Data Security AI on, and OneUptime AI not
+   * turned off (buildAutomaticAiProjectsStatement).
+   */
+  public static async listAutomaticAiProjectIds(): Promise<Array<ObjectID>> {
+    return await this.listProjectIdsByPages(buildAutomaticAiProjectsStatement);
+  }
+
+  // Every project a statement lists, DISCOVERY_PROJECTS_PAGE_SIZE at a time, each page after the last.
+  private static async listProjectIdsByPages(
+    buildStatement: (page: ProjectsPage) => ProjectsStatement,
+  ): Promise<Array<ObjectID>> {
     const projectIds: Array<ObjectID> = [];
     const listed: Set<string> = new Set();
     let afterProjectId: string = FIRST_PROJECT_ID;
 
     while (true) {
-      const statement: { sql: string; params: Array<unknown> } =
-        buildDiscoveryProjectsStatement({
-          afterProjectId,
-          limit: DISCOVERY_PROJECTS_PAGE_SIZE,
-        });
+      const statement: ProjectsStatement = buildStatement({
+        afterProjectId,
+        limit: DISCOVERY_PROJECTS_PAGE_SIZE,
+      });
       const rows: unknown =
         await DataStoreService.getRepository().manager.query(
           statement.sql,

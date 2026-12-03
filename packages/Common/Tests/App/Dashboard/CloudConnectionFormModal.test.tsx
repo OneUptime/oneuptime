@@ -49,6 +49,7 @@ import { getJestSpyOn } from "../../Spy";
 import { PROJECT_ID, goTo } from "./SideMenuHarness";
 import CloudConnectionFormModal, {
   getOfferedMethods,
+  readCreatedCloudConnectionId,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Cloud/Connect/CloudConnectionFormModal";
 
 /*
@@ -65,7 +66,10 @@ import CloudConnectionFormModal, {
  *   - the Test step tests what the form holds by itself as it opens -
  *     never before, though a form draws every step's fields before it
  *     opens its first - and Test again tests again; Connect saves it for
- *     the server to name, and says it is new;
+ *     the server to name, and tells the page it is new, its id as the
+ *     server answered, how often it is read and the account and Regions
+ *     its test found: what the dialog that follows needs to set its logs
+ *     up (#12549);
  *   - an edit keeps the stored secret unless a new one is typed.
  */
 
@@ -628,6 +632,10 @@ describe("testing and connecting", () => {
 
   test("the Test step tests what was pasted by itself; Test again tests again; Connect saves it for the server to name", async () => {
     const onSaved: MockFunction = getJestMockFunction();
+    // The server answers with the connection it made.
+    const created: CloudConnection = new CloudConnection();
+    created._id = "30000000-0000-4000-8000-000000000003";
+    createSpy.mockResolvedValue({ data: created });
 
     await openForm({ provider: CloudProvider.Azure, onSaved });
     await stepTitles();
@@ -703,10 +711,96 @@ describe("testing and connecting", () => {
       tenantId: TENANT,
       clientId: APP,
     });
+    /*
+     * What the dialog that follows says, and needs to open the
+     * connection's streaming on its logs: its id, how often it is read,
+     * and the subscription and Regions the test found (#12549).
+     */
     expect(onSaved).toHaveBeenCalledWith({
       name: "Microsoft Azure",
       isNew: true,
+      readIntervalInMinutes: 5,
+      connectionId: "30000000-0000-4000-8000-000000000003",
+      reach: {
+        accounts: ["sub-1"],
+        regions: [{ region: "westeurope", count: 2 }],
+      },
     });
+  });
+
+  test("a failed test leaves no account or Regions to start a streaming dialog from; an answer without an id names none", async () => {
+    const onSaved: MockFunction = getJestMockFunction();
+    postSpy.mockResolvedValue({
+      data: {
+        provider: "azure",
+        status: "fail",
+        message: "The client secret is wrong.",
+        accounts: ["sub-1"],
+        regions: [{ region: "westeurope", count: 2 }],
+        durationMs: 10,
+      },
+    });
+
+    await openForm({ provider: CloudProvider.Azure, onSaved });
+    await stepTitles();
+    await next();
+    await paste(AZURE_OUTPUT);
+    await next();
+
+    await waitFor(() => {
+      expect(postSpy).toHaveBeenCalledTimes(1);
+    });
+
+    await act(async () => {
+      fireEvent.click(
+        within(modal()).getByTestId("modal-footer-submit-button"),
+      );
+    });
+
+    await waitFor(() => {
+      expect(onSaved).toHaveBeenCalledTimes(1);
+    });
+
+    expect(onSaved).toHaveBeenCalledWith({
+      name: "Microsoft Azure",
+      isNew: true,
+      readIntervalInMinutes: 5,
+      connectionId: undefined,
+      reach: undefined,
+    });
+  });
+});
+
+describe("the id the server answers a new connection with", () => {
+  const ID: string = "30000000-0000-4000-8000-000000000003";
+
+  test("read from the connection it made, or the record it answered with", () => {
+    const created: CloudConnection = new CloudConnection();
+    created._id = ID;
+
+    expect(readCreatedCloudConnectionId(created)).toBe(ID);
+    expect(readCreatedCloudConnectionId({ _id: ID })).toBe(ID);
+    expect(readCreatedCloudConnectionId({ id: ID })).toBe(ID);
+    expect(readCreatedCloudConnectionId({ _id: ID.toUpperCase() })).toBe(
+      ID.toUpperCase(),
+    );
+  });
+
+  test("anything that is no connection's id is none", () => {
+    for (const answer of [
+      undefined,
+      null,
+      "",
+      ID,
+      [],
+      [{ _id: ID }],
+      {},
+      { _id: "not-an-id" },
+      { _id: 42 },
+      { id: `${ID}?logs=1` },
+    ]) {
+      expect(readCreatedCloudConnectionId(answer)).toBeUndefined();
+    }
   });
 });
 
@@ -771,9 +865,13 @@ describe("editing a connection", () => {
     // A blank secret keeps the stored one.
     expect(update.data).not.toHaveProperty("secrets");
     expect(createSpy).not.toHaveBeenCalled();
+    // An edit is no new connection: nothing to set up after it.
     expect(onSaved).toHaveBeenCalledWith({
       name: "Contoso production",
       isNew: false,
+      readIntervalInMinutes: 5,
+      connectionId: undefined,
+      reach: undefined,
     });
   });
 });

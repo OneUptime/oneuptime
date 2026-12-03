@@ -2392,7 +2392,7 @@ export default class QueryHelper {
     ) as FindWhereProperty<any>;
   }
 
-  public static lessThan<T extends number | Date>(
+  public static lessThan<T extends number | Date | ObjectID>(
     value: T,
   ): FindWhereProperty<any> {
     const rid: string = nextQueryParameterName();
@@ -2401,7 +2401,7 @@ export default class QueryHelper {
         return `(${alias} < :${rid})`;
       },
       {
-        [rid]: value,
+        [rid]: value instanceof ObjectID ? value.toString() : value,
       },
     ) as FindWhereProperty<any>;
   }

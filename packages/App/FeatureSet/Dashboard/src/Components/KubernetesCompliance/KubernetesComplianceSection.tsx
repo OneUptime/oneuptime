@@ -61,10 +61,11 @@ import {
   KubernetesComplianceResponse,
 } from "Common/Types/Kubernetes/Compliance/KubernetesComplianceApiTypes";
 import {
-  ONEUPTIME_AGENT_COMPONENT_WORDS,
   ONEUPTIME_AGENT_OWN_WORKLOAD,
   OneUptimeAgentComponent,
   OneUptimeAgentComponentWords,
+  OneUptimeAgentNodeRead,
+  getOneUptimeAgentWords,
 } from "Common/Types/Kubernetes/Compliance/KubernetesAgentWorkloads";
 import { KubernetesComplianceControlInfo } from "Common/Types/Kubernetes/Compliance/KubernetesComplianceCatalog";
 import { NODE_BENCHMARK_FOR_PROVIDER } from "Common/Types/Kubernetes/KubernetesNodeBenchmark";
@@ -2153,6 +2154,7 @@ const FindingLine: FunctionComponent<FindingLineProps> = (
       {finding.oneUptimeAgent?.component ? (
         <AgentWorkloadNote
           component={finding.oneUptimeAgent.component}
+          nodeReads={finding.oneUptimeAgent.nodeReads}
           object={finding.object}
           lockedReason={props.lockedReason}
           onAccept={props.onAccept}
@@ -2218,10 +2220,13 @@ const FixSentence: FunctionComponent<{
  * the control fails, the value that removes it, and Accept With This Reason,
  * which opens the accept dialog with that reason filled in, for every control
  * of the framework. A workload of the agent's that needs nothing a control
- * fails says only whose it is: it is the agent's to fix, not to accept.
+ * fails says only whose it is: it is the agent's to fix, not to accept. The
+ * node collector names only what its pods read from the node (#12522): pod
+ * logs alone at the chart's defaults, which mount no /proc or /sys.
  */
 const AgentWorkloadNote: FunctionComponent<{
   component: OneUptimeAgentComponent;
+  nodeReads?: Array<OneUptimeAgentNodeRead> | undefined;
   object: KubernetesComplianceObject;
   requirement: string;
   lockedReason?: string | undefined;
@@ -2229,6 +2234,7 @@ const AgentWorkloadNote: FunctionComponent<{
   translator: Translator;
 }> = (props: {
   component: OneUptimeAgentComponent;
+  nodeReads?: Array<OneUptimeAgentNodeRead> | undefined;
   object: KubernetesComplianceObject;
   requirement: string;
   lockedReason?: string | undefined;
@@ -2237,7 +2243,10 @@ const AgentWorkloadNote: FunctionComponent<{
 }): ReactElement => {
   const { translator } = props;
   const words: OneUptimeAgentComponentWords | undefined =
-    ONEUPTIME_AGENT_COMPONENT_WORDS[props.component];
+    getOneUptimeAgentWords({
+      component: props.component,
+      nodeReads: props.nodeReads,
+    });
   const why: string = words
     ? translator.translateText(words.why) || words.why
     : translator.translateText(ONEUPTIME_AGENT_OWN_WORKLOAD) ||

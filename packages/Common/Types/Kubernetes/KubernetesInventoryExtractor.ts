@@ -53,6 +53,7 @@ import {
   POLICY_RESOURCE_TYPES,
   parsePolicyObjectByResourceType,
 } from "./KubernetesPolicyObjects";
+import { getKubernetesObjectRefreshIntervalMinutes } from "./KubernetesObjectRefresh";
 
 /*
  * ------------------------------------------------------------------
@@ -142,6 +143,20 @@ export interface ParsedKubernetesResource {
    * it is stored as needing none.
    */
   healthSeverity?: KubernetesHealthSeverity | null | undefined;
+  /*
+   * Which version of the object the snapshot is (metadata.resourceVersion):
+   * a row that holds this version of the same object holds it as it is now,
+   * so ingest only writes that it was seen (#12488). Null when the record
+   * carried none: such an object is always written in full.
+   */
+  resourceVersion?: string | null | undefined;
+  /*
+   * How often, in minutes, the agent sends the object when it does not
+   * change, when its record says so: a watched kind's hourly resync
+   * (KubernetesObjectRefresh). The stale sweep keeps its row that long.
+   * Null: every pull.
+   */
+  refreshIntervalMinutes?: number | null | undefined;
 }
 
 /**
@@ -515,12 +530,14 @@ export function getStoredKubernetesAnnotations(
  * Parse a single OTLP log body string + its k8s.resource.name into a
  * ParsedKubernetesResource (and, for Pod records, child container
  * rows) ready for upsert. Returns null when the record is malformed,
- * unsupported, or missing required identity fields.
+ * unsupported, or missing required identity fields. refreshInterval is the
+ * record's KUBERNETES_OBJECT_REFRESH_INTERVAL_ATTRIBUTE, as it came.
  */
 export function extractInventoryResource(data: {
   resourceType: string;
   logBody: string;
   lastSeenAt: Date;
+  refreshInterval?: unknown;
 }): ExtractedInventoryRecord | null {
   const kind: string | null = kindFromResourceType(data.resourceType);
   if (!kind) {
@@ -631,6 +648,11 @@ export function extractInventoryResource(data: {
       metadata.creationTimestamp,
     ),
     healthSeverity: null,
+    resourceVersion: metadata.resourceVersion || null,
+    refreshIntervalMinutes: getKubernetesObjectRefreshIntervalMinutes({
+      kind: kind,
+      value: data.refreshInterval,
+    }),
   };
 
   /*

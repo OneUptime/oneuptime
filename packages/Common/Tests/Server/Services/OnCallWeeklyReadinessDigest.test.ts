@@ -12,6 +12,7 @@ import ProjectService from "../../../Server/Services/ProjectService";
 import logger from "../../../Server/Utils/Logger";
 import URL from "../../../Types/API/URL";
 import Includes from "../../../Types/BaseDatabase/Includes";
+import SortOrder from "../../../Types/BaseDatabase/SortOrder";
 import ObjectID from "../../../Types/ObjectID";
 import { EVERY_WEEK } from "../../../Utils/CronTime";
 import OnCallDutyPolicy from "../../../Models/DatabaseModels/OnCallDutyPolicy";
@@ -429,6 +430,13 @@ describe("WeeklyReadinessDigest - finding the projects to check", () => {
 
     expect(policyFindBy["props"].isRoot).toBe(true);
     expect(projectFindBy["props"].isRoot).toBe(true);
+
+    /*
+     * In the order of the primary key: each page after the first is read
+     * past the last id of the one before, not past an OFFSET (#12192).
+     */
+    expect(policyFindBy["sort"]).toEqual({ _id: SortOrder.Ascending });
+    expect(projectFindBy["sort"]).toEqual({ _id: SortOrder.Ascending });
   });
 });
 

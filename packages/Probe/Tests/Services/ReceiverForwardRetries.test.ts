@@ -128,7 +128,7 @@ function linkDownTrap(): SnmpTrap {
 
 function sentSyslogMessages(attemptIndex: number): number {
   return (
-    (simulation.attempts[attemptIndex]!.data as JSONObject)[
+    (simulation.attempts[attemptIndex]!.body as JSONObject)[
       "syslogMessages"
     ] as Array<unknown>
   ).length;

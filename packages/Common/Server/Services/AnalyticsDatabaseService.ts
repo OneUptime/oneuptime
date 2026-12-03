@@ -1565,6 +1565,118 @@ export default class AnalyticsDatabaseService<
     return days;
   }
 
+  /**
+   * Which of `projectIds` have at least one row in this table in a window,
+   * as their ids in lower case. The daily usage report asks it which of a
+   * page of projects have telemetry it has yet to stage, so that a project
+   * with none is not visited at all (MeteredReportVisits, #12340).
+   *
+   * One read for all of the projects: the project ids of the granules the
+   * primary key keeps for them in the window, every granule read once
+   * however many of the projects it holds. Cheap for projects with little
+   * or no telemetry, and the report hands it only those with no usage
+   * staged in the window. A project with telemetry every day has its usage
+   * staged, and is never read here: for one with a lot of it, this read
+   * would cost what staging its whole window costs.
+   */
+  @CaptureSpan()
+  public async getProjectIdsWithRows(data: {
+    projectIds: Array<ObjectID>;
+    timestampColumnName: keyof TBaseModel | string;
+    startDate: Date;
+    endDate: Date;
+    // Rows never billed, left out as getDaysWithRows leaves them out.
+    excludeNames?: Array<string> | undefined;
+  }): Promise<Set<string>> {
+    const timestampColumnName: string = data.timestampColumnName.toString();
+
+    if (!this.model.getTableColumn(timestampColumnName)) {
+      throw new BadDataException(
+        `${this.model.tableName} has no column ${timestampColumnName} to tell when a row was written, so which projects have rows cannot be read by it.`,
+      );
+    }
+
+    const excludeNames: Array<string> = data.excludeNames || [];
+
+    // Same refusal, for the same reason, as getDaysWithRows.
+    if (
+      excludeNames.length > 0 &&
+      !this.model.getTableColumn("name")?.required
+    ) {
+      throw new BadDataException(
+        `${this.model.tableName} has no required name column, so rows cannot be left out by their names.`,
+      );
+    }
+
+    const projectIds: Array<string> = Array.from(
+      new Set(
+        data.projectIds.map((projectId: ObjectID): string => {
+          return projectId.toString().toLowerCase();
+        }),
+      ),
+    );
+
+    if (projectIds.length === 0) {
+      return new Set<string>();
+    }
+
+    if (!this.database) {
+      this.useDefaultDatabase();
+    }
+    const databaseName: string =
+      this.database!.getDatasourceOptions().database!;
+
+    const statement: Statement = SQL`SELECT DISTINCT projectId AS projectId FROM ${databaseName}.${this.model.tableName} WHERE projectId IN ${{
+      type: TableColumnType.ArrayText,
+      value: projectIds,
+    }} AND ${timestampColumnName} >= ${{
+      type: TableColumnType.DateTime64,
+      value: data.startDate,
+    }} AND ${timestampColumnName} <= ${{
+      type: TableColumnType.DateTime64,
+      value: data.endDate,
+    }}`;
+
+    if (excludeNames.length > 0) {
+      statement.append(
+        SQL` AND name NOT IN ${{
+          type: TableColumnType.ArrayText,
+          value: excludeNames,
+        }}`,
+      );
+    }
+
+    /*
+     * No timeout_overflow_mode='break', as on getDaysWithRows: a partial
+     * answer would pass over a project with usage still to bill.
+     */
+    statement.append(getQuerySettings({ maxExecutionTimeInSeconds: 120 }));
+
+    const dbResult: ResultSet<"JSON"> = await this.executeQuery(statement);
+    const responseJSON: ResponseJSON<JSONObject> =
+      await dbResult.json<JSONObject>();
+    const items: Array<JSONObject> = responseJSON.data ? responseJSON.data : [];
+
+    const asked: Set<string> = new Set(projectIds);
+    const found: Set<string> = new Set<string>();
+
+    for (const item of items) {
+      const projectId: unknown = item["projectId"];
+
+      if (typeof projectId !== "string") {
+        continue;
+      }
+
+      const lowerCased: string = projectId.toLowerCase();
+
+      if (asked.has(lowerCased)) {
+        found.add(lowerCased);
+      }
+    }
+
+    return found;
+  }
+
   /*
    * A usage scan's attribute filter can only read a table whose `attributes`
    * is a required map of strings: on any other column ClickHouse fails

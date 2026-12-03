@@ -126,11 +126,11 @@ Siden til hver klynge har en del **KI** i sidemenyen:
 
 Klyngens **Oversikt** slutter med et kort **AI-agent** som oppsummerer AI-agentens side: om agenten er tilkoblet, om **Undersøk med kubectl** er på, hvordan rettelser kjøres (**Av**, **Be om godkjenning**, **Automatisk** eller **Hopp over godkjenning**) og hva som trenger oppmerksomhet, med en lenke til AI-agentens side, der de endres.
 
-### Kubernetes-AI-agenten: på som standard, skrivebeskyttet
+### Kubernetes-AI-agenten: av som standard, skrivebeskyttet
 
-Charten for [OneUptime-Kubernetes-agenten](/docs/telemetry/kubernetes-agent) kjører Kubernetes-AI-agenten som standard: én liten pod (`component=ai-agent`, image `oneuptime/kubernetes-ai-agent`) med en **skrivebeskyttet** ServiceAccount. Den kobler til med API-nøkkelen charten allerede bruker, så det er ingenting å sette opp i dashbordet: innen ett minutt viser klyngens AI-agentside den som **Tilkoblet**, og **Undersøk med kubectl** er på, med mindre noen allerede har valgt KI-innstillinger for klyngen der, som da beholdes som de er.
+Charten for [OneUptime-Kubernetes-agenten](/docs/telemetry/kubernetes-agent) kjører Kubernetes-AI-agenten når `aiAgent.enabled` er true, slik hver installasjonskommando i denne dokumentasjonen og i dashbordet setter den, eller med `profile=full`: én liten pod (`component=ai-agent`, image `oneuptime/kubernetes-ai-agent`) med en **skrivebeskyttet** ServiceAccount. Den kobler til med API-nøkkelen charten allerede bruker, så det er ingenting å sette opp i dashbordet: innen ett minutt viser klyngens AI-agentside den som **Tilkoblet**, og **Undersøk med kubectl** er på, med mindre noen allerede har valgt KI-innstillinger for klyngen der, som da beholdes som de er.
 
-På en agent som ble installert før Kubernetes-AI-agenten fantes, oppdaterer du først chartindeksen og oppgraderer deretter:
+På en agent som ble installert uten den, eller før Kubernetes-AI-agenten fantes, oppdaterer du først chartindeksen og oppgraderer deretter:
 
 ```bash
 helm repo update

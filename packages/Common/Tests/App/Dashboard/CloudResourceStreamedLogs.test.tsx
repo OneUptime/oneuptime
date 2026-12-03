@@ -23,10 +23,11 @@ import path from "path";
  * with the resource's id as the cloud.resource_id resource attribute
  * (CloudLogGroups), so the tab asks for exactly that - never the project's
  * every log - names the resource on its locked chip, and says in its
- * cloud's words how logs get there. The resource's view shows the tab in
- * its menu only for a kind of resource with logs of its own: a function, a
- * database or a web app has it; a bucket, an Azure virtual machine or an
- * instance group does not.
+ * cloud's words how logs get there: before its account streams, with Set
+ * up logs, to the account's connection's streaming on its logs (#12549).
+ * The resource's view shows the tab in its menu only for a kind of
+ * resource with logs of its own: a function, a database or a web app has
+ * it; a bucket, an Azure virtual machine or an instance group does not.
  */
 
 const MODEL_ID: string = "0193c0de-3333-4aaa-8bbb-000000000003";
@@ -166,16 +167,24 @@ jest.mock(
 );
 
 import CloudResourceLogs, {
+  AZURE_RESOURCE_LOGS_NOT_STREAMED,
   AZURE_RESOURCE_NO_LOGS_IN_RANGE,
   AZURE_RESOURCE_NO_STREAMED_LOGS,
   CLOUD_RESOURCE_LOGS_NOT_FOUND,
+  CLOUD_RESOURCE_LOGS_NOT_STREAMED,
+  CLOUD_RESOURCE_LOGS_SET_UP_TEST_ID,
   CLOUD_RESOURCE_NO_LOGS_IN_RANGE,
   CLOUD_RESOURCE_NO_STREAMED_LOGS,
+  GCP_RESOURCE_LOGS_NOT_STREAMED,
   GCP_RESOURCE_NO_LOGS_IN_RANGE,
   GCP_RESOURCE_NO_STREAMED_LOGS,
   getCloudResourceLogsQuery,
+  getCloudResourceLogsSetUp,
   getCloudResourceNoLogsMessage,
 } from "../../../../App/FeatureSet/Dashboard/src/Pages/Cloud/View/Logs";
+import CloudConnection from "../../../Models/DatabaseModels/CloudConnection";
+import ProjectUtil from "../../../UI/Utils/Project";
+import { getJestSpyOn } from "../../Spy";
 import CloudResourceViewLayout from "../../../../App/FeatureSet/Dashboard/src/Pages/Cloud/View/Layout";
 import PageComponentProps from "../../../../App/FeatureSet/Dashboard/src/Pages/PageComponentProps";
 import { STORED_CLOUD_RESOURCE_ID_ATTRIBUTE } from "../../../Types/Cloud/CloudLogGroups";
@@ -339,7 +348,8 @@ describe("a cloud resource's Logs tab", () => {
       name: true,
       providerResourceId: true,
       cloudProvider: true,
-      cloudConnection: { streamKeyCreatedAt: true },
+      // Which connection, for Set up logs to open it.
+      cloudConnection: { _id: true, streamKeyCreatedAt: true },
     });
   });
 
@@ -543,6 +553,197 @@ describe("a cloud resource's Logs tab", () => {
     expect(getCloudResourceLogsQuery(FUNCTION_ARN)).toEqual({
       attributes: { [STORED_CLOUD_RESOURCE_ID_ATTRIBUTE]: FUNCTION_ARN },
     });
+  });
+});
+
+/*
+ * #12549: before its account streamed, the tab said in a sentence where to
+ * go and what to choose there. It now says what is true, with Set up logs:
+ * a link to the account's connection's streaming dialog, on its logs.
+ */
+describe("a cloud resource's Logs tab, before its account streams", () => {
+  const CONNECTION_ID: string = "20000000-0000-4000-8000-000000000001";
+
+  function readBy(fields: Partial<CloudConnection> = {}): CloudConnection {
+    const item: CloudConnection = new CloudConnection();
+    item._id = CONNECTION_ID;
+    Object.assign(item, fields);
+    return item;
+  }
+
+  beforeEach(() => {
+    getJestSpyOn(ProjectUtil, "getCurrentProjectId").mockReturnValue(
+      new ObjectID(PROJECT_ID),
+    );
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test.each([
+    ["aws", CLOUD_RESOURCE_LOGS_NOT_STREAMED, CLOUD_RESOURCE_NO_STREAMED_LOGS],
+    [
+      "azure",
+      AZURE_RESOURCE_LOGS_NOT_STREAMED,
+      AZURE_RESOURCE_NO_STREAMED_LOGS,
+    ],
+    ["gcp", GCP_RESOURCE_LOGS_NOT_STREAMED, GCP_RESOURCE_NO_STREAMED_LOGS],
+  ])(
+    "a %s resource's empty list says logs come once its account streams them, with Set up logs to its connection's streaming",
+    async (provider: string, withSetUp: string, inWords: string) => {
+      getItemMock.mockResolvedValue({
+        name: "checkout",
+        providerResourceId: FUNCTION_ARN,
+        cloudProvider: provider,
+        cloudConnection: readBy(),
+      });
+
+      render(<CloudResourceLogs {...PAGE_PROPS} />);
+      await screen.findByTestId("logs-viewer");
+
+      const props: ViewerProps = lastViewerProps();
+      const empty: unknown = props["emptyContentWhenUnfiltered"];
+
+      expect(React.isValidElement(empty)).toBe(true);
+      // A list a filter emptied still says how logs get here, in words.
+      expect(props["noLogsMessage"]).toBe(inWords);
+
+      cleanup();
+      render(<MemoryRouter>{empty as ReactElement}</MemoryRouter>);
+
+      const block: HTMLElement = screen.getByTestId(
+        CLOUD_RESOURCE_LOGS_SET_UP_TEST_ID,
+      );
+
+      expect(block).toHaveTextContent("No logs found");
+      expect(block).toHaveTextContent(withSetUp);
+      // The way there is the link, not words to follow.
+      expect(block).not.toHaveTextContent("Cloud > Connect");
+
+      const link: HTMLElement = screen.getByTestId(
+        `${CLOUD_RESOURCE_LOGS_SET_UP_TEST_ID}-action`,
+      );
+
+      expect(link).toHaveTextContent("Set up logs");
+      expect(link.closest("a") || link).toHaveAttribute(
+        "href",
+        `/dashboard/${PROJECT_ID}/cloud/connect?logs=${CONNECTION_ID}`,
+      );
+    },
+  );
+
+  test("once its account streams, there is nothing to set up: the list says what to check", async () => {
+    getItemMock.mockResolvedValue({
+      name: "checkout",
+      providerResourceId: FUNCTION_ARN,
+      cloudProvider: "aws",
+      cloudConnection: readBy({
+        streamKeyCreatedAt: new Date("2026-11-06T08:00:00.000Z"),
+      }),
+    });
+
+    render(<CloudResourceLogs {...PAGE_PROPS} />);
+    await screen.findByTestId("logs-viewer");
+
+    expect(lastViewerProps()["emptyContentWhenUnfiltered"]).toBeUndefined();
+    expect(lastViewerProps()["noLogsMessage"]).toBe(
+      CLOUD_RESOURCE_NO_LOGS_IN_RANGE,
+    );
+  });
+
+  test("a resource whose connection the reader may not read, or that no connection reads, keeps the sentence: the logs are read without it", async () => {
+    for (const fields of [
+      { cloudConnection: {} },
+      { cloudConnection: readBy({ _id: "not-an-id" }) },
+      {},
+    ]) {
+      getItemMock.mockResolvedValue({
+        name: "checkout",
+        providerResourceId: FUNCTION_ARN,
+        cloudProvider: "aws",
+        ...fields,
+      });
+
+      render(<CloudResourceLogs {...PAGE_PROPS} />);
+      await screen.findByTestId("logs-viewer");
+
+      expect(lastViewerProps()["emptyContentWhenUnfiltered"]).toBeUndefined();
+      expect(lastViewerProps()["noLogsMessage"]).toBe(
+        CLOUD_RESOURCE_NO_STREAMED_LOGS,
+      );
+      cleanup();
+    }
+  });
+
+  test("the way to set them up: the resource's cloud's words, and the connection to open", () => {
+    expect(
+      getCloudResourceLogsSetUp({
+        cloudProvider: "AZURE",
+        cloudConnection: readBy(),
+      } as never),
+    ).toEqual({
+      message: AZURE_RESOURCE_LOGS_NOT_STREAMED,
+      connectionId: CONNECTION_ID,
+    });
+    // A resource that names no cloud is read as AWS's.
+    expect(
+      getCloudResourceLogsSetUp({ cloudConnection: readBy() } as never),
+    ).toEqual({
+      message: CLOUD_RESOURCE_LOGS_NOT_STREAMED,
+      connectionId: CONNECTION_ID,
+    });
+    expect(getCloudResourceLogsSetUp(null)).toBeNull();
+    expect(getCloudResourceLogsSetUp(undefined)).toBeNull();
+    expect(
+      getCloudResourceLogsSetUp({
+        cloudProvider: "gcp",
+        cloudConnection: readBy({ streamKeyCreatedAt: new Date() }),
+      } as never),
+    ).toBeNull();
+  });
+
+  test("its sentences are worded in every language the Dashboard has, and none names the way there", () => {
+    const localesDir: string = path.resolve(
+      __dirname,
+      "../../../../App/FeatureSet/Dashboard/src/Locales",
+    );
+    const english: Record<string, string> = JSON.parse(
+      fs.readFileSync(path.join(localesDir, "en.json"), "utf8"),
+    ) as Record<string, string>;
+
+    for (const key of [
+      CLOUD_RESOURCE_LOGS_NOT_STREAMED,
+      AZURE_RESOURCE_LOGS_NOT_STREAMED,
+      GCP_RESOURCE_LOGS_NOT_STREAMED,
+    ]) {
+      expect(english[key]).toBe(key);
+      expect(key).not.toContain("Cloud > Connect");
+
+      for (const file of fs.readdirSync(localesDir)) {
+        if (!file.endsWith(".json") || file === "en.json") {
+          continue;
+        }
+
+        const locale: Record<string, string> = JSON.parse(
+          fs.readFileSync(path.join(localesDir, file), "utf8"),
+        ) as Record<string, string>;
+        const value: string = locale[key] || "";
+
+        expect({
+          file,
+          key,
+          translated: value !== "" && value !== key,
+        }).toEqual({ file, key, translated: true });
+        expect({
+          file,
+          key,
+          namesTheWay: value.includes(
+            `${locale["Cloud"]} > ${locale["Connect"]}`,
+          ),
+        }).toEqual({ file, key, namesTheWay: false });
+      }
+    }
   });
 });
 

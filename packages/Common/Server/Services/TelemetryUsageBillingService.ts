@@ -215,6 +215,17 @@ export const TELEMETRY_BILLING_EXCLUDED_METRIC_NAMES: ReadonlyArray<string> = [
  */
 export const TELEMETRY_USAGE_STAGING_LOOKBACK_IN_DAYS: number = 7;
 
+// A span of time usage is read over, both ends included.
+export interface TelemetryUsageWindow {
+  startDate: Date;
+  endDate: Date;
+}
+
+// A page of projects, and the window their telemetry is read over.
+export interface ProjectsInWindow extends TelemetryUsageWindow {
+  projectIds: Array<ObjectID>;
+}
+
 /*
  * How long a usage row billing has yet to charge - one that costs something
  * and has not been reported to the payment provider - is kept, whatever the
@@ -714,6 +725,127 @@ export class Service extends DatabaseService<Model> {
     }
 
     return usageDays;
+  }
+
+  /*
+   * The staging window as one span of time: from the UTC midnight of its
+   * first day to the last moment of yesterday, UTC. The daily usage report
+   * asks which projects have telemetry in it (ee MeteredReportVisits).
+   */
+  public getStagingWindow(): TelemetryUsageWindow {
+    const usageDays: Array<Date> = this.getStagingWindowDays();
+
+    return {
+      startDate: OneUptimeDate.getStartOfDay(usageDays[0]!, "UTC"),
+      endDate: OneUptimeDate.getEndOfDay(
+        usageDays[usageDays.length - 1]!,
+        "UTC",
+      ),
+    };
+  }
+
+  /*
+   * Of `projectIds`, the ones with rows a telemetry product bills in a
+   * window, as their ids in lower case: the projects the daily usage report
+   * may have telemetry to stage for (ee MeteredReportVisits, #12340). One
+   * read of each table staging reads, each for the projects not found yet,
+   * until every one is found.
+   *
+   * Exception rows are read whole, without the attribute filter that tells
+   * the ones logs bill from the ones traces bill: a project with either is
+   * found. Metric rows never billed (TELEMETRY_BILLING_EXCLUDED_METRIC_NAMES)
+   * are left out, as staging leaves them out. A read that fails throws: it
+   * is never taken for no telemetry.
+   */
+  @CaptureSpan()
+  public async getProjectIdsWithTelemetry(
+    data: ProjectsInWindow,
+  ): Promise<Set<string>> {
+    const found: Set<string> = new Set<string>();
+    let left: Array<ObjectID> = data.projectIds;
+
+    for (const readTable of this.getBilledTelemetryTableReads()) {
+      if (left.length === 0) {
+        break;
+      }
+
+      const withRows: Set<string> = await readTable({
+        projectIds: left,
+        startDate: data.startDate,
+        endDate: data.endDate,
+      });
+
+      for (const projectId of withRows) {
+        found.add(projectId.toLowerCase());
+      }
+
+      left = left.filter((projectId: ObjectID): boolean => {
+        return !found.has(projectId.toString().toLowerCase());
+      });
+    }
+
+    return found;
+  }
+
+  /*
+   * Each table staging reads (getDaysWithTelemetry), asked which of a page
+   * of projects have rows in a window: logs first, where most projects with
+   * telemetry have it.
+   */
+  private getBilledTelemetryTableReads(): Array<
+    (window: ProjectsInWindow) => Promise<Set<string>>
+  > {
+    return [
+      (window: ProjectsInWindow): Promise<Set<string>> => {
+        return LogService.getProjectIdsWithRows({
+          ...window,
+          timestampColumnName: "time",
+        });
+      },
+      (window: ProjectsInWindow): Promise<Set<string>> => {
+        return SpanService.getProjectIdsWithRows({
+          ...window,
+          timestampColumnName: "startTime",
+        });
+      },
+      (window: ProjectsInWindow): Promise<Set<string>> => {
+        return MetricService.getProjectIdsWithRows({
+          ...window,
+          timestampColumnName: "time",
+          excludeNames: [...TELEMETRY_BILLING_EXCLUDED_METRIC_NAMES],
+        });
+      },
+      (window: ProjectsInWindow): Promise<Set<string>> => {
+        return ExceptionInstanceService.getProjectIdsWithRows({
+          ...window,
+          timestampColumnName: "time",
+        });
+      },
+      (window: ProjectsInWindow): Promise<Set<string>> => {
+        return SecurityEventService.getProjectIdsWithRows({
+          ...window,
+          timestampColumnName: "time",
+        });
+      },
+      (window: ProjectsInWindow): Promise<Set<string>> => {
+        return RumSessionService.getProjectIdsWithRows({
+          ...window,
+          timestampColumnName: "startTime",
+        });
+      },
+      (window: ProjectsInWindow): Promise<Set<string>> => {
+        return ProfileService.getProjectIdsWithRows({
+          ...window,
+          timestampColumnName: "startTime",
+        });
+      },
+      (window: ProjectsInWindow): Promise<Set<string>> => {
+        return ProfileSampleService.getProjectIdsWithRows({
+          ...window,
+          timestampColumnName: "time",
+        });
+      },
+    ];
   }
 
   // A UTC day as getDaysWithRows names it: YYYY-MM-DD.

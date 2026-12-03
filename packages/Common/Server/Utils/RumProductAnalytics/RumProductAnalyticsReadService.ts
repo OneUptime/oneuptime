@@ -3,6 +3,7 @@ import {
   DbJSONResponse,
   Results,
 } from "../../Services/AnalyticsDatabaseService";
+import { ResponseJSON } from "@clickhouse/client";
 import { SQL, Statement } from "../AnalyticsDatabase/Statement";
 import { pathSpellingKeySql } from "../AnalyticsDatabase/PathSpelling";
 import {
@@ -10,6 +11,7 @@ import {
   INTERACTIVE_READ_TIME_LIMIT,
 } from "../AnalyticsDatabase/QuerySettingsHelper";
 import CaptureSpan from "../Telemetry/CaptureSpan";
+import SnappedWindowCache from "../Telemetry/SnappedWindowCache";
 import AnalyticsTableName from "../../../Types/AnalyticsDatabase/AnalyticsTableName";
 import TableColumnType from "../../../Types/AnalyticsDatabase/TableColumnType";
 import { JSONObject } from "../../../Types/JSON";
@@ -63,6 +65,11 @@ import { productAnalyticsPageOfUrlSql } from "../../../Models/AnalyticsModels/Ru
  *  - stops with an error, never with a partial answer, after 45 seconds
  *    (INTERACTIVE_READ_TIME_LIMIT): a count cut short would look complete.
  *
+ * A read that answers rows and their total folds the range once: its GROUP
+ * BY carries WITH TOTALS, and the total is the totals row ClickHouse adds
+ * over every group, before ORDER BY and LIMIT cut the rows to a page
+ * (#12251).
+ *
  * Who a signed-in user is (the reference identify() was given) is read from
  * RumSessionV1 alone, from the recordings still kept, and only for a caller
  * the route allowed to see it: the product analytics tables never hold it.
@@ -72,6 +79,56 @@ import { productAnalyticsPageOfUrlSql } from "../../../Models/AnalyticsModels/Ru
  */
 
 const READ_SETTINGS: string = getQuerySettings(INTERACTIVE_READ_TIME_LIMIT);
+
+/*
+ * How long the reads that do not depend on the range are kept for an
+ * application: the history's totals and when its data started (#12251).
+ * Every summary load read both, whatever range it asked for. The history
+ * folds every session of the dormant window and reads every person the
+ * application has; a few minutes of staleness in "total" and "dormant"
+ * users is not visible.
+ */
+export const PRODUCT_ANALYTICS_APPLICATION_CACHE_SECONDS: number = 300;
+
+/*
+ * A value kept per application in Redis for
+ * PRODUCT_ANALYTICS_APPLICATION_CACHE_SECONDS (SnappedWindowCache's
+ * getOrCompute): concurrent loads in one process share one read, and a read
+ * Redis cannot answer or keep is simply run. `key` names what else the
+ * value depends on; `shouldCache` turns a value away.
+ */
+export async function keptForApplication<T extends JSONObject>(data: {
+  namespace: string;
+  scope: ProductAnalyticsScope;
+  key?: string | undefined;
+  work: () => Promise<T>;
+  shouldCache?: ((result: T) => boolean) | undefined;
+}): Promise<T> {
+  const parts: Array<string> = [
+    data.scope.projectId.toString(),
+    data.scope.rumApplicationId.toString(),
+  ];
+
+  if (data.key !== undefined) {
+    parts.push(data.key);
+  }
+
+  return await SnappedWindowCache.getOrCompute<T>({
+    namespace: data.namespace,
+    key: parts.join(":"),
+    ttlSeconds: PRODUCT_ANALYTICS_APPLICATION_CACHE_SECONDS,
+    work: data.work,
+    shouldCache: data.shouldCache,
+  });
+}
+
+/*
+ * When data started is kept only once there is some: an application whose
+ * first session is on its way must not show "no data yet" for minutes.
+ */
+export function hasDataStarted(value: JSONObject): boolean {
+  return typeof value["dataStartedAt"] === "number";
+}
 
 /* The person of a folded session (paUserKey, paVisitorId), or '' for nobody. */
 const PERSON_KEY_SQL: string = `if(paUserKey != '', concat('${PRODUCT_ANALYTICS_IDENTIFIED_PREFIX}', paUserKey), if(paVisitorId != '', concat('${PRODUCT_ANALYTICS_VISITOR_PREFIX}', paVisitorId), ''))`;
@@ -93,6 +150,12 @@ const KEPT_LABEL_FILTER: string =
 function pagesOfUrlsSql(pages: string): string {
   return `arrayMap(paUrl -> ${productAnalyticsPageOfUrlSql("paUrl")}, ${pages})`;
 }
+
+/*
+ * A folded session's pages (paPages) for the Page breakdown, [''] for a
+ * session that named none, so every session has a first page.
+ */
+const SESSION_PAGES_SQL: string = "if(empty(paPages), [''], paPages)";
 
 /*
  * A page as an answer names it: in the scrubber's one spelling
@@ -175,6 +238,29 @@ async function readRows(statement: Statement): Promise<Array<JSONObject>> {
   }>();
 
   return response.data || [];
+}
+
+export interface RowsAndTotals {
+  rows: Array<JSONObject>;
+  /* The WITH TOTALS row; undefined when the answer carries none. */
+  totals: JSONObject | undefined;
+}
+
+/*
+ * A read whose GROUP BY carries WITH TOTALS: its rows, and the totals row
+ * ClickHouse computes over every group in the same pass, before ORDER BY
+ * and LIMIT cut the rows to a page. Over no rows at all the totals row is
+ * there, all zeros.
+ */
+async function readRowsAndTotals(statement: Statement): Promise<RowsAndTotals> {
+  statement.append(READ_SETTINGS);
+
+  const resultSet: Results =
+    await RumProductAnalyticsSessionService.executeQuery(statement);
+
+  const response: ResponseJSON<JSONObject> = await resultSet.json<JSONObject>();
+
+  return { rows: response.data || [], totals: response.totals };
 }
 
 /* ---- Statement pieces. ---- */
@@ -507,9 +593,31 @@ export default class RumProductAnalyticsReadService {
    * older than the dormant window. A person still in a session that has not
    * finished yet is in the session table only, so the window's own sessions
    * are read too: someone on the app right now is not dormant.
+   *
+   * The range does not change it, so it is kept per application and dormant
+   * window (keptForApplication): a `now` up to
+   * PRODUCT_ANALYTICS_APPLICATION_CACHE_SECONDS old may answer.
    */
   @CaptureSpan()
   public static async getHistory(
+    request: ProductAnalyticsScope & { dormantAfterDays: number; now: Date },
+  ): Promise<{ totalUsers: number; dormantUsers: number }> {
+    const kept: JSONObject = await keptForApplication<JSONObject>({
+      namespace: "rum-product-analytics-history",
+      scope: request,
+      key: String(request.dormantAfterDays),
+      work: async (): Promise<JSONObject> => {
+        return await this.readHistory(request);
+      },
+    });
+
+    return {
+      totalUsers: readNumber(kept, "totalUsers"),
+      dormantUsers: readNumber(kept, "dormantUsers"),
+    };
+  }
+
+  private static async readHistory(
     request: ProductAnalyticsScope & { dormantAfterDays: number; now: Date },
   ): Promise<{ totalUsers: number; dormantUsers: number }> {
     const dormantBefore: Date = new Date(
@@ -541,21 +649,36 @@ export default class RumProductAnalyticsReadService {
     };
   }
 
-  /* When the earliest session the tables still keep started, or null. */
+  /*
+   * When the earliest session the tables still keep started, or null.
+   *
+   * The first row in the table's own order (project, application, start):
+   * read in order, ClickHouse stops at the first granule of each part,
+   * where counting the rows read every row the application has kept, 13
+   * months of them by default (#12251). No fold is needed: whether a row
+   * exists and the earliest start are the same before and after a merge.
+   * Kept per application once there is one (hasDataStarted).
+   */
   @CaptureSpan()
   public static async getDataStartedAt(
     scope: ProductAnalyticsScope,
   ): Promise<number | null> {
-    const statement: Statement = SQL`SELECT toFloat64(count()) AS paRows, toFloat64(toUnixTimestamp64Milli(min(startTime))) AS paFirst FROM ${AnalyticsTableName.RumProductAnalyticsSession} WHERE `;
-    statement.append(scopeClause(scope));
+    const kept: JSONObject = await keptForApplication<JSONObject>({
+      namespace: "rum-product-analytics-data-started-at",
+      scope: scope,
+      work: async (): Promise<JSONObject> => {
+        const statement: Statement = SQL`SELECT toFloat64(toUnixTimestamp64Milli(startTime)) AS paFirst FROM ${AnalyticsTableName.RumProductAnalyticsSession} WHERE `;
+        statement.append(scopeClause(scope));
+        statement.append(" ORDER BY startTime ASC LIMIT 1");
 
-    const row: JSONObject | undefined = (await readRows(statement))[0];
+        const row: JSONObject | undefined = (await readRows(statement))[0];
 
-    if (readNumber(row, "paRows") === 0) {
-      return null;
-    }
+        return { dataStartedAt: row ? readNumber(row, "paFirst") : null };
+      },
+      shouldCache: hasDataStarted,
+    });
 
-    return readNumber(row, "paFirst");
+    return hasDataStarted(kept) ? (kept["dataStartedAt"] as number) : null;
   }
 
   /*
@@ -732,7 +855,8 @@ export default class RumProductAnalyticsReadService {
    * Users and sessions by one dimension, most users first, at most
    * PRODUCT_ANALYTICS_BREAKDOWN_LIMIT values. A session that visited three
    * pages counts once on each of them, so the page rows do not add up to the
-   * total - which is why the total comes back as well.
+   * total - which is why the total comes back as well, from the same pass
+   * (WITH TOTALS): every user and session of the range, not only the page's.
    *
    * A page, for Entry page and Page alike, is one row in every spelling it
    * was stored in (#8194): a session recorded before the scrubber wrote one
@@ -764,14 +888,20 @@ export default class RumProductAnalyticsReadService {
       /*
        * Each session's pages, joined out, folded to one row per session and
        * page first: two spellings of a page in one session are one visit.
+       *
+       * paSessions counts a session on every page it saw, so its total is
+       * no count of sessions. paFirstPage marks the one row of each session
+       * that holds its first page (position 1 of the joined array: every
+       * session has one, '' when it named none), and paAllSessions, its
+       * count, totals every session once.
        */
-      rows = SQL`SELECT min(paPageName) AS paLabel, toFloat64(uniqIf(paPersonKey, paPersonKey != '')) AS paUsers, toFloat64(count()) AS paSessions FROM (SELECT paSessionId, paStartTime, paPersonKey, `;
+      rows = SQL`SELECT min(paPageName) AS paLabel, toFloat64(uniqIf(paPersonKey, paPersonKey != '')) AS paUsers, toFloat64(count()) AS paSessions, toFloat64(countIf(paFirstPage)) AS paAllSessions FROM (SELECT paSessionId, paStartTime, paPersonKey, `;
       rows.append(
-        `${pathSpellingKeySql("paPage")} AS paKey, min(paPage) AS paPageName FROM (`,
+        `${pathSpellingKeySql("paPage")} AS paKey, min(paPage) AS paPageName, min(paPagePosition) = 1 AS paFirstPage FROM (`,
       );
       rows.append(sessions);
       rows.append(
-        `) ARRAY JOIN ${pagesOfUrlsSql("if(empty(paPages), [''], paPages)")} AS paPage GROUP BY paSessionId, paStartTime, paPersonKey, paKey) GROUP BY paKey`,
+        `) ARRAY JOIN ${pagesOfUrlsSql(SESSION_PAGES_SQL)} AS paPage, arrayEnumerate(${SESSION_PAGES_SQL}) AS paPagePosition GROUP BY paSessionId, paStartTime, paPersonKey, paKey) GROUP BY paKey`,
       );
     } else if (isEntryPage) {
       rows = SQL`SELECT min(paValue) AS paLabel, toFloat64(uniqIf(paPersonKey, paPersonKey != '')) AS paUsers, toFloat64(count()) AS paSessions FROM (`;
@@ -783,6 +913,7 @@ export default class RumProductAnalyticsReadService {
       rows.append(") GROUP BY paValue");
     }
 
+    rows.append(" WITH TOTALS");
     rows.append(
       ` ORDER BY paUsers DESC, paSessions DESC, ${isPage || isEntryPage ? "paLabel" : "paValue"} ASC`,
     );
@@ -793,18 +924,8 @@ export default class RumProductAnalyticsReadService {
       }}`,
     );
 
-    const totals: Statement = SQL`SELECT toFloat64(uniqIf(paPersonKey, paPersonKey != '')) AS paUsers, toFloat64(count()) AS paSessions FROM (`;
-    totals.append(
-      foldedSessions({
-        scope: request,
-        startTime: request.startTime,
-        endTime: request.endTime,
-      }),
-    );
-    totals.append(")");
-
-    const [valueRows, totalRows]: [Array<JSONObject>, Array<JSONObject>] =
-      await Promise.all([readRows(rows), readRows(totals)]);
+    const answer: RowsAndTotals = await readRowsAndTotals(rows);
+    const valueRows: Array<JSONObject> = answer.rows;
 
     const hasMore: boolean =
       valueRows.length > PRODUCT_ANALYTICS_BREAKDOWN_LIMIT;
@@ -824,8 +945,11 @@ export default class RumProductAnalyticsReadService {
           };
         }),
       hasMore: hasMore,
-      totalUsers: readNumber(totalRows[0], "paUsers"),
-      totalSessions: readNumber(totalRows[0], "paSessions"),
+      totalUsers: readNumber(answer.totals, "paUsers"),
+      totalSessions: readNumber(
+        answer.totals,
+        isPage ? "paAllSessions" : "paSessions",
+      ),
     };
   }
 

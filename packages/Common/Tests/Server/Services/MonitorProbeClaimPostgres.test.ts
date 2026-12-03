@@ -14,6 +14,9 @@ import {
 } from "../../../Server/Utils/Probe/ClaimSetAside";
 import QueryHelper from "../../../Server/Types/Database/QueryHelper";
 import logger from "../../../Server/Utils/Logger";
+import ClaimedMonitor, {
+  PROBE_MONITOR_STEPS_VERSION,
+} from "../../../Server/Utils/Probe/ClaimedMonitor";
 import MonitorSteps from "../../../Types/Monitor/MonitorSteps";
 import MonitorType from "../../../Types/Monitor/MonitorType";
 import ObjectID from "../../../Types/ObjectID";
@@ -1385,7 +1388,10 @@ describePostgres("claiming monitor probes to check, on Postgres", () => {
    * the probe is handed it, read by the claim's own statement. The route
    * used to read it again after the claim (MonitorProbeService.findBy by
    * _id, selecting the monitor's steps, type, interval and project): what
-   * the claim hands back must be to the byte what that read handed out.
+   * the claim hands back must be to the byte what that read handed out -
+   * once the route has taken the criteria out of the steps, as it does
+   * before it answers (ClaimedMonitor.stripCriteriaForProbe). The claim now
+   * hands most steps out stripped already, kept so on the monitor (#12302).
    */
   describe("each claimed row's monitor, read by the claim itself", () => {
     // A monitor of `monitorType`, its steps as the Dashboard makes them, on the probe.
@@ -1476,16 +1482,20 @@ describePostgres("claiming monitor probes to check, on Postgres", () => {
 
       return new Map(
         read.map((monitorProbe: MonitorProbe): [string, string] => {
-          return [
-            monitorProbe.id!.toString(),
-            JSON.stringify(BaseModel.toJSON(monitorProbe.monitor!, Monitor)),
-          ];
+          return [monitorProbe.id!.toString(), answerOf(monitorProbe.monitor!)];
         }),
       );
     }
 
+    // What the route answers the probe with: the criteria out of the steps.
+    function answerOf(monitor: Monitor): string {
+      ClaimedMonitor.stripCriteriaForProbe(monitor);
+
+      return JSON.stringify(BaseModel.toJSON(monitor, Monitor));
+    }
+
     function sentAs(claimed: ClaimedMonitorProbe): string {
-      return JSON.stringify(BaseModel.toJSON(claimed.monitor, Monitor));
+      return answerOf(claimed.monitor);
     }
 
     test("each monitor is to the byte what the read after the claim used to hand the probe, whatever its type, schedule and steps", async () => {
@@ -1580,28 +1590,85 @@ describePostgres("claiming monitor probes to check, on Postgres", () => {
         );
       };
 
-      for (let index: number = 0; index < claimed.length; index++) {
-        const one: ClaimedMonitorProbe = claimed[index]!;
-        const asBefore: string | undefined = before.get(
-          one.monitorProbeId.toString(),
-        );
+      const expectSentAsBefore: (
+        claimedNow: Array<ClaimedMonitorProbe>,
+      ) => void = (claimedNow: Array<ClaimedMonitorProbe>): void => {
+        expect(claimedNow).toHaveLength(rows.length);
 
-        if (index === 5) {
-          expect(withoutIds(sentAs(one))).toBe(withoutIds(asBefore));
-          continue;
+        for (let index: number = 0; index < claimedNow.length; index++) {
+          const one: ClaimedMonitorProbe = claimedNow[index]!;
+          const asBefore: string | undefined = before.get(
+            one.monitorProbeId.toString(),
+          );
+
+          if (index === 5) {
+            expect(withoutIds(sentAs(one))).toBe(withoutIds(asBefore));
+            continue;
+          }
+
+          expect({ index, sent: sentAs(one) }).toEqual({
+            index,
+            sent: asBefore,
+          });
         }
-
-        expect({ index, sent: sentAs(one) }).toEqual({
-          index,
-          sent: asBefore,
-        });
-      }
+      };
 
       // The NULLs reach the probe as NULLs, as they always did.
       const bare: Monitor = claimed[4]!.monitor;
       expect(bare.monitoringInterval).toBeNull();
       expect(bare.monitorSteps).toBeNull();
       expect(bare.monitorType).toBe(MonitorType.Port);
+
+      expectSentAsBefore(claimed);
+
+      /*
+       * The claim kept the steps of each monitor whose steps it could make
+       * them from as the probe is handed them (#12302) - not no steps, not
+       * steps that are not steps...
+       */
+      const kept: Array<{ monitorId: string; version: number | null }> =
+        await database.query(
+          `SELECT "_id" AS "monitorId", "probeMonitorStepsVersion" AS "version"
+           FROM "${schema}"."Monitor" WHERE "_id" = ANY($1::uuid[])`,
+          [
+            rows.map((row: { monitorId: ObjectID }): string => {
+              return row.monitorId.toString();
+            }),
+          ],
+        );
+      const versions: Map<string, number | null> = new Map(
+        kept.map((row: { monitorId: string; version: number | null }) => {
+          return [row.monitorId, row.version];
+        }),
+      );
+
+      expect(
+        rows.map((row: { monitorId: ObjectID }): number | null => {
+          return versions.get(row.monitorId.toString()) ?? null;
+        }),
+      ).toEqual([
+        PROBE_MONITOR_STEPS_VERSION,
+        PROBE_MONITOR_STEPS_VERSION,
+        PROBE_MONITOR_STEPS_VERSION,
+        PROBE_MONITOR_STEPS_VERSION,
+        null,
+        null,
+      ]);
+
+      // ...and the next claim, handing those out as kept, hands the probe the same, to the byte.
+      for (let index: number = 0; index < rows.length; index++) {
+        await database.query(
+          `UPDATE "${schema}"."MonitorProbe" SET "nextPingAt" = $2 WHERE "_id" = $1`,
+          [rows[index]!.id.toString(), minutesAgo(9 - index)],
+        );
+      }
+
+      expectSentAsBefore(
+        await MonitorProbeService.claimMonitorProbesForProbing({
+          probeId: PROBE_ID,
+          limit: 50,
+        }),
+      );
     });
 
     test("a claim made while another holds the oldest rows hands out the next ones, each with its own monitor", async () => {

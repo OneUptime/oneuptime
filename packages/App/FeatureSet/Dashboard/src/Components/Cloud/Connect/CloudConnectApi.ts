@@ -10,6 +10,7 @@ import {
   CloudConnectionTestStatus,
   CloudConnectionTypeCount,
 } from "Common/Types/CloudConnection/CloudConnectionTest";
+import { canCloudStream } from "Common/Types/CloudConnection/CloudStream";
 import { readAzureCloudStreamState } from "Common/Types/CloudConnection/CloudStreamAzure";
 import { JSONObject, JSONValue } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
@@ -361,6 +362,36 @@ export async function readCloudStreamStatus(
     streamSummary: connection.streamSummary || null,
     hostSubscriptionId: readCloudStreamHostSubscription(connection.streamState),
   };
+}
+
+/*
+ * A connection as its streaming dialog reads it - what it reads, what its
+ * last read found, and what its streams brought, never its credentials -
+ * for a dialog opened outside the connections list: once an account is
+ * connected, and from a link to Cloud > Connect?logs=<id>. Null when it is
+ * none of the project's clouds' (gone, or not readable).
+ */
+export async function readCloudConnectionForStream(
+  connectionId: ObjectID,
+): Promise<CloudConnection | null> {
+  const connection: CloudConnection | null =
+    await ModelAPI.getItem<CloudConnection>({
+      modelType: CloudConnection,
+      id: connectionId,
+      select: {
+        _id: true,
+        name: true,
+        provider: true,
+        config: true,
+        isEnabled: true,
+        lastPullResult: true,
+        streamKeyCreatedAt: true,
+        streamSummary: true,
+        streamState: true,
+      },
+    });
+
+  return connection && canCloudStream(connection.provider) ? connection : null;
 }
 
 // The answer read as the setup it is; unavailable when it says nothing.

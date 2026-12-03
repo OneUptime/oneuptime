@@ -4,6 +4,7 @@ import { ZodType } from "zod";
 import AllModelTypes from "../../../Models/DatabaseModels/Index";
 import DatabaseBaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import Host from "../../../Models/DatabaseModels/Host";
+import KubernetesCluster from "../../../Models/DatabaseModels/KubernetesCluster";
 import Monitor from "../../../Models/DatabaseModels/Monitor";
 import MonitorProbe from "../../../Models/DatabaseModels/MonitorProbe";
 import Probe from "../../../Models/DatabaseModels/Probe";
@@ -121,10 +122,11 @@ function schemaProperty(
 
 /*
  * A heartbeat's name: when something last or next happened, last came,
- * was last seen or checked.
+ * was last seen, checked or refreshed (#12525: a Kubernetes cluster's
+ * complianceSummaryRefreshedAt declared nothing, unnoticed).
  */
 const HEARTBEAT_NAME: RegExp =
-  /^(last[A-Z]\w*At|next[A-Z]\w*At|lastAlive|\w+LastSeenAt|\w+LastReceivedAt|\w+CheckedAt|\w+LastMonitorAt|\w+NextMonitorAt)$/;
+  /^(last[A-Z]\w*At|next[A-Z]\w*At|lastAlive|\w+LastSeenAt|\w+LastReceivedAt|\w+CheckedAt|\w+RefreshedAt|\w+LastMonitorAt|\w+NextMonitorAt)$/;
 
 /*
  * Read-only columns named like a heartbeat that OneUptime does not rewrite
@@ -229,6 +231,26 @@ describe("Columns OneUptime rewrites as a record runs (#12470)", () => {
     expect(Boolean(getTableColumns(new Host())["hostId"]?.volatile)).toBe(
       false,
     );
+  });
+
+  test("a Kubernetes cluster's compliance summary, when it was scored and when it is due are volatile: OneUptime rescores the cluster as it runs (#12525)", () => {
+    const cluster: Dictionary<TableColumnMetadata> = getTableColumns(
+      new KubernetesCluster(),
+    );
+
+    expect(cluster["complianceSummary"]?.volatile).toBe(true);
+    expect(cluster["complianceSummaryRefreshedAt"]?.volatile).toBe(true);
+    expect(cluster["complianceSummaryDueAt"]?.volatile).toBe(true);
+    // What the cluster is, as a configuration says it, stays in state.
+    expect(Boolean(cluster["name"]?.volatile)).toBe(false);
+    expect(Boolean(cluster["clusterIdentifier"]?.volatile)).toBe(false);
+  });
+
+  test("a column named for when it was last refreshed is held to the heartbeat rule (#12525)", () => {
+    expect(HEARTBEAT_NAME.test("complianceSummaryRefreshedAt")).toBe(true);
+    expect(HEARTBEAT_NAME.test("oauthLastRefreshedAt")).toBe(true);
+    // A refresh's settings are no heartbeat.
+    expect(HEARTBEAT_NAME.test("refreshIntervalMinutes")).toBe(false);
   });
 
   test("only a column no write sets is volatile: one a configuration writes would stay in the resource", () => {

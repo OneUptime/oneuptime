@@ -1,4 +1,7 @@
-import { OneUptimeAgentComponent } from "./KubernetesAgentWorkloads";
+import {
+  OneUptimeAgentComponent,
+  OneUptimeAgentNodeRead,
+} from "./KubernetesAgentWorkloads";
 import {
   OneUptimeAgentInstall,
   OneUptimeAgentNodesProxyReason,
@@ -52,6 +55,12 @@ export interface KubernetesComplianceAgentObject {
   installedAs?: OneUptimeAgentInstall | undefined;
   // The agent's component a workload is: the node collector, the eBPF instrumentation...
   component?: OneUptimeAgentComponent | undefined;
+  /*
+   * What the node collector's pods read from the node, by the paths they
+   * mount from it (#12522): pod logs, host metrics, both or neither. Only
+   * for the node collector, and not there from a server before it.
+   */
+  nodeReads?: Array<OneUptimeAgentNodeRead> | undefined;
 }
 
 export interface KubernetesComplianceFinding {

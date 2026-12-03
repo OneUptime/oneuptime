@@ -120,6 +120,11 @@ import {
   INVENTORIED_RESOURCE_TYPES,
 } from "Common/Types/Kubernetes/KubernetesInventoryExtractor";
 import KubernetesInventoryBatch from "../Utils/KubernetesInventoryBatch";
+import { getKubernetesObjectRefreshIntervalAttribute } from "Common/Types/Kubernetes/KubernetesObjectRefresh";
+import {
+  isKubernetesObjectLogRecord,
+  trimKubernetesObjectLogBody,
+} from "Common/Types/Kubernetes/KubernetesObjectTrim";
 import {
   extractDockerInventoryResource,
   ExtractedDockerInventoryRecord,
@@ -451,9 +456,10 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
 
       /*
        * The k8s object snapshots of the batch, by cluster: written to the
-       * KubernetesResource and KubernetesContainer inventory once per batch.
-       * Populated only when a log record carries the k8sobjects attribute
-       * set; otherwise zero cost.
+       * KubernetesResource and KubernetesContainer inventory once per batch,
+       * and the Log rows of those that may be unchanged, held until the
+       * batch knows (#12488). Populated only when a log record carries the
+       * k8sobjects attribute set; otherwise zero cost.
        */
       const k8sInventory: KubernetesInventoryBatch =
         new KubernetesInventoryBatch();
@@ -1062,6 +1068,21 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
                     );
                   }
 
+                  /*
+                   * A Kubernetes object's record from an agent not yet
+                   * upgraded: stored, and read into the inventory, without
+                   * its managedFields and kubectl's last-applied copy, as
+                   * an upgraded agent sends it (#12489). Any other log
+                   * costs one attribute lookup.
+                   */
+                  if (isKubernetesObjectLogRecord(attributesObject)) {
+                    try {
+                      trimKubernetesObjectLogBody(log["body"]);
+                    } catch {
+                      // A body the trim cannot read is stored as it came.
+                    }
+                  }
+
                   let body: string = "";
                   try {
                     const logBody: JSONObject = log["body"] as JSONObject;
@@ -1220,6 +1241,12 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
                       : timeDate;
 
                   /*
+                   * A live k8s object's record whose Log row waits until
+                   * the batch knows whether the object changed (#12488).
+                   */
+                  let heldK8sRecord: ExtractedInventoryRecord | null = null;
+
+                  /*
                    * Kubernetes inventory hook: convert the k8sobjects log
                    * body into a row for the inventory upsert. Buffered per
                    * cluster and flushed once per request batch below. The
@@ -1247,12 +1274,32 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
                             resourceType: recordK8sResourceType,
                             logBody: body,
                             lastSeenAt: inventorySeenAt,
+                            refreshInterval:
+                              getKubernetesObjectRefreshIntervalAttribute(
+                                attributesObject,
+                              ),
                           });
                         if (parsed) {
                           k8sInventory.add({
                             kubernetesClusterId: kubernetesClusterId,
                             record: parsed,
                           });
+
+                          /*
+                           * Nearly every object a pull sends is the one
+                           * the last pull sent: its Log row is kept only
+                           * if the object changed since its row was last
+                           * written in full, or that was about an hour
+                           * ago. A ClusterOperator's or ClusterVersion's
+                           * is kept every time: the OpenShift alert
+                           * templates count them.
+                           */
+                          if (
+                            KubernetesInventoryBatch.canHoldLogRow(parsed) &&
+                            !isOpenShiftStatusLogRecord(attributesObject)
+                          ) {
+                            heldK8sRecord = parsed;
+                          }
                         }
                       } catch (invErr) {
                         // Inventory parsing must never fail log ingest.
@@ -1645,7 +1692,15 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
                     }
                   }
 
-                  dbLogs.push(logRow);
+                  if (heldK8sRecord && kubernetesClusterId) {
+                    k8sInventory.holdLogRow({
+                      kubernetesClusterId: kubernetesClusterId,
+                      record: heldK8sRecord,
+                      row: logRow,
+                    });
+                  } else {
+                    dbLogs.push(logRow);
+                  }
                   totalLogsProcessed++;
 
                   if (dbLogs.length >= TELEMETRY_LOG_FLUSH_BATCH_SIZE) {
@@ -1699,6 +1754,17 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
 
       // The batch's attribution, counted in one round trip (#6355, #6386).
       await attribution?.settle();
+
+      /*
+       * The k8s objects unchanged since their rows were last written in
+       * full are only seen again: their rows say so, and their held Log
+       * rows go. Every other held row is stored with the rest (#12488).
+       */
+      if (!k8sInventory.isEmpty()) {
+        for (const row of await k8sInventory.releaseLogRows({ projectId })) {
+          dbLogs.push(row);
+        }
+      }
 
       await this.submitLogsBuffer(dbLogs, pendingAcks, true);
 

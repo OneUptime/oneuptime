@@ -17,6 +17,8 @@ import OnCallShiftChangeListeners, {
 } from "../../../../Server/Utils/OnCall/OnCallShiftChangeListeners";
 import OnCallShiftMaterializer from "../../../../Server/Utils/OnCall/OnCallShiftMaterializer";
 import UserOnCallShiftReminderLogService from "../../../../Server/Services/UserOnCallShiftReminderLogService";
+import UserOnCallShiftReminderService from "../../../../Server/Services/UserOnCallShiftReminderService";
+import SortOrder from "../../../../Types/BaseDatabase/SortOrder";
 import UserNotificationSettingService from "../../../../Server/Services/UserNotificationSettingService";
 import UserService from "../../../../Server/Services/UserService";
 import JobDeadline from "../../../../Server/Utils/JobDeadline";
@@ -896,6 +898,31 @@ describe("OnCallShiftReminderRunner", () => {
       expect(watermarkOf(harness)).toBe(NOW.toISOString());
 
       expect(outcomes(harness)).toContain(ShiftReminderOutcome.Sent);
+    });
+
+    /*
+     * Every reminder on the server, read in the order of its key: each
+     * page after the first starts past the last id of the one before, not
+     * past an OFFSET that reads every reminder before it again (#12192).
+     */
+    test("reads every reminder in the order of its key, with no limit", async () => {
+      harness.reminders = [reminder(USER_A, 60)];
+      harness.shifts = [aliceShift()];
+
+      await OnCallShiftReminderRunner.runSweep({ now: NOW });
+
+      const findAllBy: jest.Mock =
+        UserOnCallShiftReminderService.findAllBy as unknown as jest.Mock;
+
+      expect(findAllBy).toHaveBeenCalledTimes(1);
+
+      const read: Record<string, unknown> = findAllBy.mock
+        .calls[0]![0] as Record<string, unknown>;
+
+      expect(read["query"]).toEqual({});
+      expect(read["sort"]).toEqual({ _id: SortOrder.Ascending });
+      expect(read["limit"]).toBeUndefined();
+      expect(read["props"]).toEqual({ isRoot: true });
     });
 
     test("formats the same shift in each recipient's own zone", async () => {

@@ -68,6 +68,11 @@ const nginxSkipReason = (() => {
 
 // The real envsubst-on-templates.sh over the template, as the container runs it.
 function renderTemplate(environment) {
+  return renderTemplateWithOutput(environment).rendered;
+}
+
+// The same, with what the script said on its way: its warnings go to stderr.
+function renderTemplateWithOutput(environment) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "oneuptime-nginx-"));
 
   try {
@@ -93,7 +98,14 @@ function renderTemplate(environment) {
 
     assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
 
-    return fs.readFileSync(path.join(outputDirectory, "default.conf"), "utf8");
+    return {
+      rendered: fs.readFileSync(
+        path.join(outputDirectory, "default.conf"),
+        "utf8",
+      ),
+      stdout: result.stdout,
+      stderr: result.stderr,
+    };
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }
@@ -146,9 +158,10 @@ function canConnect(port) {
 
 /*
  * A real nginx on the template rendered for `environment`, in a temporary
- * prefix: its 7849 and 7850 on loopback, its logs and the status page
- * micro-cache's folder in the prefix. `checkRendered` sees the rendered
- * config, and the prefix, before nginx starts on it.
+ * prefix: its 7849 and 7850 on loopback, its logs and the folders of its
+ * caches - the status page micro-cache's and the frontends' files' (#12395)
+ * - in the prefix. `checkRendered` sees the rendered config, and the
+ * prefix, before nginx starts on it.
  */
 async function startNginx(environment, options = {}) {
   const prefix = fs.mkdtempSync(path.join(os.tmpdir(), "oneuptime-nginx-"));
@@ -167,6 +180,10 @@ async function startNginx(environment, options = {}) {
     .replace(
       "proxy_cache_path /var/cache/nginx/status-page ",
       `proxy_cache_path ${prefix}/status-page-cache `,
+    )
+    .replace(
+      "proxy_cache_path /var/cache/nginx/static ",
+      `proxy_cache_path ${prefix}/static-asset-cache `,
     );
 
   if (options.checkRendered) {
@@ -249,6 +266,7 @@ module.exports = {
   nginxSkipReason,
   MINIMUM_NGINX_VERSION,
   renderTemplate,
+  renderTemplateWithOutput,
   mainConfIn,
   startNginx,
   wait,

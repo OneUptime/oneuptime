@@ -4,10 +4,12 @@
  *
  * It builds Fixture/Index.js twice with Common's own build() - the one every
  * frontend's esbuild.config.js calls, which names the build, writes the id
- * into the bundle and writes dist/build.json beside it - as build A and
- * build B, each page's chunk different in each (__FIXTURE_BUILD__), and
- * serves one build under /dashboard as the App does: the bundle's files
- * from its dist/, a missing one answered 404, every other address the page.
+ * into the bundle, names the entry for its content (Index-<HASH>.js, #12411)
+ * and writes both into dist/build.json beside it - as build A and build B,
+ * each page's chunk different in each (__FIXTURE_BUILD__), and serves one
+ * build under /dashboard as the App does: the bundle's files from its dist/,
+ * a missing one answered 404, every other address the page, which names the
+ * entry of the build served.
  *
  * The spec drives it over /__fixture/: deploy (switch to the other build,
  * as a deploy replaces the files), server (up, down - the connection
@@ -17,8 +19,8 @@
  * the page itself back), hold-documents (answer the page 204, which leaves
  * the browser on the page it has - so what a page shows as it starts a
  * reload stays on screen to be looked at) and stats (how many times the
- * page, the entry and build.json were asked for, and the page's last
- * address).
+ * page, the entry, any script of the bundle and build.json were asked for,
+ * and the page's last address).
  *
  * The page carries what every frontend's index.ejs carries right after its
  * root: Common/Server/Views/Partials/EntryLoadFailure.ejs, rendered as it
@@ -166,7 +168,13 @@ const state = {
   entry: "ok",
   slowDocumentsInMs: 0,
   holdDocuments: false,
-  stats: { documents: 0, manifests: 0, entries: 0, lastDocument: "" },
+  stats: {
+    documents: 0,
+    manifests: 0,
+    entries: 0,
+    scripts: 0,
+    lastDocument: "",
+  },
 };
 
 function reset() {
@@ -176,7 +184,13 @@ function reset() {
   state.entry = "ok";
   state.slowDocumentsInMs = 0;
   state.holdDocuments = false;
-  state.stats = { documents: 0, manifests: 0, entries: 0, lastDocument: "" };
+  state.stats = {
+    documents: 0,
+    manifests: 0,
+    entries: 0,
+    scripts: 0,
+    lastDocument: "",
+  };
 }
 
 /*
@@ -262,15 +276,50 @@ function readDashboardRootRule() {
 const dashboardRootRule = readDashboardRootRule();
 
 /*
+ * The entry, as a page names it: Index-<HASH>.js where a production build
+ * named it for its content, as each build here is, or Index.js.
+ */
+const ENTRY_PATH = /^\/dashboard\/dist\/Index(?:-[A-Z0-9]{8,})?\.js$/;
+
+/*
+ * The entry a build wrote, as its build.json names it, which is how the App
+ * finds the entry its pages name (Common/Server/Utils/FrontendEntryScript.ts).
+ * Each build here is a production build, which names it for its content: a
+ * build that named none would leave the spec testing an entry no deployment
+ * serves.
+ */
+function readEntry(label) {
+  const manifest = JSON.parse(
+    fs.readFileSync(
+      path.join(output, `build-${label}`, "dist", "build.json"),
+      "utf8",
+    ),
+  );
+
+  if (
+    typeof manifest.entry !== "string" ||
+    !/^Index-[A-Z0-9]{8,}\.js$/.test(manifest.entry)
+  ) {
+    throw new Error(
+      `Build ${label}'s build.json names no entry named for its content: ${JSON.stringify(manifest)}`,
+    );
+  }
+
+  return manifest.entry;
+}
+
+/*
  * The page, as the Dashboard's index.ejs draws it before its bundle: the
  * theme applied before the first paint (?theme=dark, kept for the tab) - a
  * dark page's background painted before any stylesheet arrives, as
  * Common/Server/Views/Partials/Theme.ejs paints it, so a page whose app never
  * started is dark too - the language's direction, Tailwind with the
  * Dashboard's own config, its root as tall as the window (the body's margin
- * left to Tailwind's preflight), Inter and the env the bundle reads.
+ * left to Tailwind's preflight), Inter and the env the bundle reads - and the
+ * entry of the build it is served by.
  */
-const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>New version</title><script>(function(){var params=new URLSearchParams(window.location.search);var saved={};try{saved=JSON.parse(window.sessionStorage.getItem("new-version-fixture-page")||"{}")}catch(e){}var theme=params.get("theme")||saved.theme||"light";var lang=params.get("lang")||saved.lang||"en";window.sessionStorage.setItem("new-version-fixture-page",JSON.stringify({theme:theme,lang:lang}));if(theme==="dark"){document.documentElement.classList.add("dark");}document.documentElement.lang=lang;document.documentElement.dir=lang==="fa"?"rtl":"ltr";})();window.process={env:{HOST:"localhost",HTTP_PROTOCOL:"http",BILLING_ENABLED:"false",VERSION:"1.0.0"}};window.global=window;</script><script src="/dashboard/assets/js/tailwind-3.4.5.js"></script><script src="/dashboard/assets/js/tailwind-reading-direction.js"></script>${dashboardTailwindConfig}<style>@font-face{font-family:'Inter';font-style:normal;font-weight:100 900;font-display:block;src:url('/dashboard/assets/fonts/InterVariable.woff2') format('woff2');}html,body{background:var(--ou-background-primary,#f9fafb)}${dashboardRootRule}html.dark,html.dark body{background:var(--ou-background-primary,#0f172a)}*{font-family:Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}</style></head><body><div id="root"></div>${entryLoadFailure}<script type="module" src="/dashboard/dist/Index.js"></script></body></html>`;
+const pageFor = (entry) =>
+  `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>New version</title><script>(function(){var params=new URLSearchParams(window.location.search);var saved={};try{saved=JSON.parse(window.sessionStorage.getItem("new-version-fixture-page")||"{}")}catch(e){}var theme=params.get("theme")||saved.theme||"light";var lang=params.get("lang")||saved.lang||"en";window.sessionStorage.setItem("new-version-fixture-page",JSON.stringify({theme:theme,lang:lang}));if(theme==="dark"){document.documentElement.classList.add("dark");}document.documentElement.lang=lang;document.documentElement.dir=lang==="fa"?"rtl":"ltr";})();window.process={env:{HOST:"localhost",HTTP_PROTOCOL:"http",BILLING_ENABLED:"false",VERSION:"1.0.0"}};window.global=window;</script><script src="/dashboard/assets/js/tailwind-3.4.5.js"></script><script src="/dashboard/assets/js/tailwind-reading-direction.js"></script>${dashboardTailwindConfig}<style>@font-face{font-family:'Inter';font-style:normal;font-weight:100 900;font-display:block;src:url('/dashboard/assets/fonts/InterVariable.woff2') format('woff2');}html,body{background:var(--ou-background-primary,#f9fafb)}${dashboardRootRule}html.dark,html.dark body{background:var(--ou-background-primary,#0f172a)}*{font-family:Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}</style></head><body><div id="root"></div>${entryLoadFailure}<script type="module" src="/dashboard/dist/${entry}"></script></body></html>`;
 
 function readBody(request) {
   return new Promise((resolve) => {
@@ -333,6 +382,9 @@ async function main() {
   await buildOne("a", localesFile);
   await buildOne("b", localesFile);
 
+  // Each build's page names its own entry: a deploy's page loads the new one.
+  const pages = { a: pageFor(readEntry("a")), b: pageFor(readEntry("b")) };
+
   const server = http.createServer(async (request, response) => {
     const url = new URL(request.url, `http://127.0.0.1:${port}`);
 
@@ -348,10 +400,14 @@ async function main() {
       state.stats.manifests++;
     }
 
-    const isEntry = url.pathname === "/dashboard/dist/Index.js";
+    const isEntry = ENTRY_PATH.test(url.pathname);
 
     if (isEntry) {
       state.stats.entries++;
+    }
+
+    if (isBundleFile && url.pathname.endsWith(".js")) {
+      state.stats.scripts++;
     }
 
     if (state.server === "down" && isBundleFile) {
@@ -419,8 +475,8 @@ async function main() {
 
       response.setHeader("Content-Type", contentTypeOf(file));
       /*
-       * As nginx serves them: a content-hashed chunk is kept for a year, the
-       * entry and build.json never.
+       * As nginx serves them: a content-hashed chunk - the entry among them -
+       * is kept for a year, build.json never.
        */
       response.setHeader(
         "Cache-Control",
@@ -451,7 +507,7 @@ async function main() {
 
       response.setHeader("Content-Type", "text/html; charset=utf-8");
       response.setHeader("Cache-Control", "no-store");
-      response.end(html);
+      response.end(pages[state.build]);
       return;
     }
 

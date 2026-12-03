@@ -1,5 +1,6 @@
 import DocsFeatureSet from "../../../FeatureSet/Docs/Index";
 import { ContentPath } from "../../../FeatureSet/Docs/Utils/Config";
+import DocsPageCache from "../../../FeatureSet/Docs/Utils/DocsPageCache";
 import {
   DocsLanguage,
   SUPPORTED_DOCS_LANGUAGES,
@@ -162,6 +163,12 @@ afterAll(async () => {
 
 afterEach(() => {
   mockMissingFiles.clear();
+  /*
+   * A page is kept as it was first rendered (Utils/DocsPageCache.ts,
+   * #12397). The copies a test pretends are missing change what a page is
+   * rendered from, which the files baked into a running server never do.
+   */
+  DocsPageCache.clear();
 });
 
 interface ServedPage {

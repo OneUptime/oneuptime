@@ -213,15 +213,15 @@ Le lecteur de journaux tourne alors à côté des collecteurs de nœud, uniqueme
 
 ## Traces applicatives avec eBPF
 
-Le chart exécute [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) sur chaque nœud. OBI charge des programmes eBPF dans le noyau Linux et observe le trafic réseau de chaque pod, ce qui lui permet de reconstituer les appels HTTP et HTTPS, gRPC, et SQL et Redis sans aucune modification de vos applications : pas de SDK, pas de sidecar. Il les envoie à OneUptime sous forme de traces et de métriques de requêtes.
+Avec `--set ebpf.enabled=true` (ou `--set profile=full`), le chart exécute [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) sur chaque nœud. OBI charge des programmes eBPF dans le noyau Linux et observe le trafic réseau de chaque pod, ce qui lui permet de reconstituer les appels HTTP et HTTPS, gRPC, et SQL et Redis sans aucune modification de vos applications : pas de SDK, pas de sidecar. Il les envoie à OneUptime sous forme de traces et de métriques de requêtes.
 
 Vos services apparaissent sous **Produits → Traces** et sur la carte des services en une ou deux minutes, avec `k8s.cluster.name` défini sur le nom du cluster, ce qui permet de filtrer par cluster.
 
-### Quand désactiver eBPF
+### Activer eBPF
 
-eBPF est activé par défaut. Désactivez-le avec `--set ebpf.enabled=false` lorsque :
+eBPF est désactivé par défaut. Activez-le avec `--set ebpf.enabled=true`, sauf lorsque :
 
-- Le cluster est **GKE Autopilot** ou **EKS Fargate**. Leurs presets le font pour vous : ces plateformes refusent les pods privilégiés, et OBI doit être privilégié pour charger ses programmes.
+- Le cluster est **GKE Autopilot** ou **EKS Fargate**. Leurs presets laissent eBPF désactivé, quoi que dise `ebpf.enabled` : ces plateformes refusent les pods privilégiés, et OBI doit être privilégié pour charger ses programmes.
 - Les nœuds exécutent un noyau antérieur à **Linux 5.8** sans BTF. Debian 11, Ubuntu 20.10, Fedora 34, RHEL 9 et les versions ultérieures conviennent.
 - Vos applications envoient déjà des traces avec un SDK OpenTelemetry, et vous ne les voulez pas en double.
 

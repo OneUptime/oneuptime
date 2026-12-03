@@ -3817,9 +3817,9 @@ describe("Rum:SweepNeverFinalizedSessions loop", () => {
   });
 
   const sweepRow: JSONObject = {
-    projectId: projectId.toString(),
-    rumApplicationId: "6600000000000000000000b2",
-    sessionId: sessionId,
+    sweptProjectId: projectId.toString(),
+    sweptApplicationId: "6600000000000000000000b2",
+    sweptSessionId: sessionId,
     startTimeUnixMs: String(sessionStartUnixMs),
   };
 
@@ -3854,7 +3854,7 @@ describe("Rum:SweepNeverFinalizedSessions loop", () => {
 
   test("a deadline that passes mid-sweep: the session being recovered is finished, the rest are left", async () => {
     const deadline: JobDeadline = new JobDeadline();
-    const other: JSONObject = { ...sweepRow, sessionId: "c".repeat(32) };
+    const other: JSONObject = { ...sweepRow, sweptSessionId: "c".repeat(32) };
 
     const { inserted } = stubClickhouse({
       sweepRows: [sweepRow, other],
@@ -4004,7 +4004,7 @@ describe("Rum:SweepNeverFinalizedSessions loop", () => {
   });
 
   test("a failure on one session does not stop the sweep", async () => {
-    const other: JSONObject = { ...sweepRow, sessionId: "b".repeat(32) };
+    const other: JSONObject = { ...sweepRow, sweptSessionId: "b".repeat(32) };
     let calls: number = 0;
 
     const { inserted } = stubClickhouse({
@@ -6126,9 +6126,9 @@ describe("Rum:FinalizeSessions cron registration", () => {
     const { inserted } = stubClickhouse({
       sweepRows: [
         {
-          projectId: projectId.toString(),
-          rumApplicationId: "6600000000000000000000b2",
-          sessionId: sessionId,
+          sweptProjectId: projectId.toString(),
+          sweptApplicationId: "6600000000000000000000b2",
+          sweptSessionId: sessionId,
           startTimeUnixMs: String(sessionStartUnixMs),
         },
       ],

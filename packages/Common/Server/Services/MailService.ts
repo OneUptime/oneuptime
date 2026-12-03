@@ -19,6 +19,9 @@ import API from "../../Utils/API";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import BlockedProjectNotifications from "../Utils/Notification/BlockedProjectNotifications";
 import { NotificationDeliveryChannel } from "../Utils/Telemetry/NotificationDeliveryMetrics";
+import InProcessNotificationApi, {
+  NotificationApiAnswer,
+} from "../Utils/Notification/InProcessNotificationApi";
 
 export const DEFAULT_MAIL_SERVICE_HTTP_TIMEOUT_MS: number = 30_000;
 
@@ -218,6 +221,22 @@ export class MailService extends BaseService {
 
     if (options?.teamId) {
       body["teamId"] = options.teamId.toString();
+    }
+
+    /*
+     * Handed to the route without a request where this process serves it
+     * (InProcessNotificationApi, #12335); posted to it everywhere else.
+     */
+    const answeredInProcess: NotificationApiAnswer | null =
+      await InProcessNotificationApi.post({
+        route: "/api/notification/email/send",
+        body: body,
+        timeoutInMs:
+          options?.timeoutInMs || DEFAULT_MAIL_SERVICE_HTTP_TIMEOUT_MS,
+      });
+
+    if (answeredInProcess) {
+      return answeredInProcess;
     }
 
     return await API.post<EmptyResponseData>({

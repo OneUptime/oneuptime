@@ -213,15 +213,15 @@ De log-tailer draait dan naast de node-collectors, alleen voor de pods op Window
 
 ## Applicatietraces met eBPF
 
-De chart draait [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) op elke node. OBI laadt eBPF-programma's in de Linux-kernel en bekijkt het netwerkverkeer van elke pod, zodat het HTTP- en HTTPS-, gRPC-, en SQL- en Redis-aanroepen kan reconstrueren zonder enige wijziging in je apps: geen SDK, geen sidecar. Het stuurt ze naar OneUptime als traces en verzoekmetrieken.
+Met `--set ebpf.enabled=true` (of `--set profile=full`) draait de chart [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) op elke node. OBI laadt eBPF-programma's in de Linux-kernel en bekijkt het netwerkverkeer van elke pod, zodat het HTTP- en HTTPS-, gRPC-, en SQL- en Redis-aanroepen kan reconstrueren zonder enige wijziging in je apps: geen SDK, geen sidecar. Het stuurt ze naar OneUptime als traces en verzoekmetrieken.
 
 Je services verschijnen binnen een minuut of twee onder **Producten → Traces** en op de servicemap, met `k8s.cluster.name` ingesteld op de naam van het cluster, zodat je op cluster kunt filteren.
 
-### Wanneer je eBPF uitzet
+### eBPF aanzetten
 
-eBPF staat standaard aan. Zet het uit met `--set ebpf.enabled=false` wanneer:
+eBPF staat standaard uit. Zet het aan met `--set ebpf.enabled=true`, behalve wanneer:
 
-- Het cluster **GKE Autopilot** of **EKS Fargate** is. Hun presets doen dat voor u: die platforms weigeren geprivilegieerde pods, en OBI moet geprivilegieerd zijn om zijn programma's te laden.
+- Het cluster **GKE Autopilot** of **EKS Fargate** is. Hun presets laten eBPF uit, wat `ebpf.enabled` ook zegt: die platforms weigeren geprivilegieerde pods, en OBI moet geprivilegieerd zijn om zijn programma's te laden.
 - De nodes een kernel ouder dan **Linux 5.8** draaien zonder BTF. Debian 11, Ubuntu 20.10, Fedora 34, RHEL 9 en later zijn in orde.
 - Je apps al traces sturen met een OpenTelemetry-SDK, en je ze niet dubbel wilt.
 

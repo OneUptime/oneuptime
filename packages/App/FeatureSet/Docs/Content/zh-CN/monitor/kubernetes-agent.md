@@ -213,15 +213,15 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 
 ## 使用 eBPF 的应用追踪
 
-Chart 会在每个节点上运行 [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/)。OBI 把 eBPF 程序加载到 Linux 内核中并观察每个 Pod 的网络流量，因此无需对应用做任何改动(没有 SDK，也没有 sidecar)就能重建 HTTP 和 HTTPS、gRPC 以及 SQL 和 Redis 调用。它把这些作为追踪和请求指标发送到 OneUptime。
+设置 `--set ebpf.enabled=true`（或 `--set profile=full`）后，Chart 会在每个节点上运行 [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/)。OBI 把 eBPF 程序加载到 Linux 内核中并观察每个 Pod 的网络流量，因此无需对应用做任何改动(没有 SDK，也没有 sidecar)就能重建 HTTP 和 HTTPS、gRPC 以及 SQL 和 Redis 调用。它把这些作为追踪和请求指标发送到 OneUptime。
 
 一两分钟内，你的服务会出现在 **产品 → 追踪** 下和服务地图上，`k8s.cluster.name` 设置为集群的名称，因此可以按集群过滤。
 
-### 何时关闭 eBPF
+### 开启 eBPF
 
-eBPF 默认开启。在以下情况下，请用 `--set ebpf.enabled=false` 关闭它：
+eBPF 默认关闭。除以下情况外，请用 `--set ebpf.enabled=true` 开启它：
 
-- 集群是 **GKE Autopilot** 或 **EKS Fargate**。它们的预设会替你关闭：这两个平台会拒绝特权 Pod，而 OBI 必须拥有特权才能加载其程序。
+- 集群是 **GKE Autopilot** 或 **EKS Fargate**。无论 `ebpf.enabled` 如何设置，它们的预设都会让 eBPF 保持关闭：这两个平台会拒绝特权 Pod，而 OBI 必须拥有特权才能加载其程序。
 - 节点运行的内核早于 **Linux 5.8** 且没有 BTF。Debian 11、Ubuntu 20.10、Fedora 34、RHEL 9 及更高版本都没有问题。
 - 你的应用已经通过 OpenTelemetry SDK 发送追踪，而你不想要重复的数据。
 

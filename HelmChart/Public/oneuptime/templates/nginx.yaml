@@ -5,6 +5,11 @@
 {{- $nginxExtraVolumeMounts := include "oneuptime.mergeExtraVolumeMounts" (dict "Global" $.Values.extraVolumeMounts "Service" $.Values.nginx.extraVolumeMounts) }}
 {{- $nginxExtraEnv := include "oneuptime.mergeExtraEnv" (dict "Global" $.Values.extraEnv "Service" $.Values.nginx.extraEnv) }}
 {{- $nginxHpaActive := and (not $.Values.nginx.disableAutoscaler) (eq (include "oneuptime.autoscalingEnabled" (dict "Values" $.Values "Override" $.Values.nginx.autoscaling)) "true") }}
+{{- /* The status page micro-cache, on unless nginx.statusPageProxyCache.enabled is false: values without the key keep it on. */}}
+{{- $statusPageProxyCacheEnabled := ne (toString (dig "enabled" true ($.Values.nginx.statusPageProxyCache | default (dict)))) "false" }}
+{{- /* The edge rate limit, off unless nginx.edgeRateLimit.enabled is true. */}}
+{{- $edgeRateLimit := $.Values.nginx.edgeRateLimit | default (dict) }}
+{{- $edgeRateLimitEnabled := eq (toString (dig "enabled" false $edgeRateLimit)) "true" }}
 
 # OneUptime nginx Deployment
 apiVersion: apps/v1
@@ -54,6 +59,21 @@ spec:
         - name: run
           emptyDir:
             sizeLimit: "1Gi"
+        # The frontends' content-hashed chunks and versioned assets, kept at
+        # the gateway (static_asset_cache in its config, #12395): nginx keeps
+        # them under 512 MB, apart from the request bodies under
+        # /var/cache/nginx.
+        - name: static-asset-cache
+          emptyDir:
+            sizeLimit: "1Gi"
+        {{- if $statusPageProxyCacheEnabled }}
+        # The status page micro-cache's own disk, apart from the request
+        # bodies under /var/cache/nginx: nginx keeps the cache under 256 MB
+        # (max_size in the gateway's config), and this leaves it room.
+        - name: status-page-cache
+          emptyDir:
+            sizeLimit: "512Mi"
+        {{- end }}
         {{- with (include "oneuptime.postgres.passwordFile.volume" $) }}
         {{- . | nindent 8 }}
         {{- end }}
@@ -174,6 +194,12 @@ spec:
               mountPath: /etc/nginx/conf.d
             - name: run
               mountPath: /var/run
+            - name: static-asset-cache
+              mountPath: /var/cache/nginx/static
+            {{- if $statusPageProxyCacheEnabled }}
+            - name: status-page-cache
+              mountPath: /var/cache/nginx/status-page
+            {{- end }}
             {{- with (include "oneuptime.postgres.passwordFile.volumeMount" $) }}
             {{- . | nindent 12 }}
             {{- end }}
@@ -213,6 +239,17 @@ spec:
             - name: INGEST_PORT
               value: {{ $.Values.ingest.ports.http | quote }}
             {{- end }}
+            # The status page micro-cache (nginx.statusPageProxyCache) and the
+            # edge rate limit (nginx.edgeRateLimit): the gateway's script keeps
+            # each in its config only for "true".
+            - name: NGINX_STATUS_PAGE_PROXY_CACHE
+              value: {{ ternary "true" "false" $statusPageProxyCacheEnabled | quote }}
+            - name: NGINX_EDGE_RATE_LIMIT
+              value: {{ ternary "true" "false" $edgeRateLimitEnabled | quote }}
+            - name: NGINX_EDGE_RATE_LIMIT_REQUESTS_PER_SECOND
+              value: {{ int (dig "requestsPerSecond" 60 $edgeRateLimit) | quote }}
+            - name: NGINX_EDGE_RATE_LIMIT_BURST
+              value: {{ int (dig "burst" 120 $edgeRateLimit) | quote }}
             - name: NGINX_UPSTREAM_KEEPALIVE
               value: {{ (and $.Values.nginx.upstreamKeepalive $.Values.nginx.upstreamKeepalive.enabled) | default false | quote }}
             - name: NGINX_UPSTREAM_KEEPALIVE_CONNECTIONS
