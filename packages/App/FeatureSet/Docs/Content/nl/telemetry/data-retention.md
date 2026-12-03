@@ -99,6 +99,7 @@ Services, hosts, Kubernetes-clusters, Docker- en Podman-hosts, Docker Swarm-, Pr
 | Opgeloste incidenten en waarschuwingen, met hun tijdlijnen, notities en bestanden | Tot het project een periode kiest | **Incidenten → Instellingen → Gegevensbewaring** en **Waarschuwingen → Instellingen → Gegevensbewaring**: zie [Gegevensbewaring](/docs/incidents/settings#gegevensbewaring). Op een zelfgehoste installatie houdt **Maximaal bewaren** in het Admin Dashboard alle projecten aan een limiet |
 | Meldingslogboeken: e-mails, sms'jes, oproepen, pushmeldingen, webhooks en WhatsApp-, Telegram- en werkruimteberichten | 30 dagen, tenzij gewijzigd; 3 dagen op OneUptime Cloud | Op een zelfgehoste installatie, **Meldingslogboeken** in het Admin Dashboard |
 | Uitvoeringslogboeken: workflow-uitvoeringen, uitvoeringen van dienstbeleid en de oproepen die ze verstuurden, uitvoeringen van datapijplijnen en AI-logboeken | 90 dagen, tenzij gewijzigd; op OneUptime Cloud 30 dagen, en 90 voor uitvoeringen van datapijplijnen | Op een zelfgehoste installatie, **Uitvoeringslogboeken** in het Admin Dashboard |
+| De controle achter elk incident, elke waarschuwing en elke statuswijziging van een monitor, zoals **Logboeken bekijken** die toont | Volledig gedurende 90 dagen, tenzij gewijzigd, 90 dagen op OneUptime Cloud; daarna alleen de samenvatting: statuscode, responstijd en de criteria waaraan ze voldeed | Op een zelfgehoste installatie, **Volledige controles** in het Admin Dashboard |
 
 ## Wat bewaring kost
 

@@ -106,6 +106,11 @@ export const ADMIN_DASHBOARD_LABELS: Readonly<
      * in every language (AdminLogRetentionCard), so it is a Dashboard label.
      */
     "Run Logs",
+    /*
+     * How long the server's incidents, alerts and monitor status changes
+     * keep the check behind them whole (#12203).
+     */
+    "Full Checks",
   ],
 };
 

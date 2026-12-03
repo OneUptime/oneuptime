@@ -248,7 +248,7 @@ Die Seite **Zustands-Zeitachse** im Seitenmenü des Vorfalls ist der Prüfpfad j
 Jede Änderung hat zwei Aktionen:
 
 - **Ursache anzeigen** – öffnet einen Dialog **Grundursache** mit dem Markdown, das mit diesem Statuswechsel festgehalten wurde.
-- **Protokolle anzeigen** – öffnet einen Dialog, der erklärt, warum sich der Status geändert hat, mit einem Betrachter **Vorfallstatus-Protokoll**.
+- **Protokolle anzeigen** – öffnet einen Dialog, der erklärt, warum sich der Status geändert hat, mit einem Betrachter **Vorfallstatus-Protokoll**. Ist die Änderung älter als 90 Tage, zeigt der Betrachter nur die Zusammenfassung der Prüfung dahinter, sofern ein selbst gehosteter Server Prüfungen nicht länger vollständig aufbewahrt: siehe [Datenaufbewahrung](/docs/telemetry/data-retention).
 
 **Zeitachse** und **Tabelle** im Kopf der Karte wechseln zwischen der Zeitachse und der Tabelle, die die Seite früher war: eine Zeile pro Änderung mit **Beginnt am**, **Endet am** und **Dauer**, Filtern, gespeicherten Ansichten und Massenaktionen. Ihre Wahl wird in Ihrem Browser gespeichert, für jede Status-Zeitachse. Warnungen, Episoden und Wartungsereignisse zeichnen ihre Zustands-Zeitachsen genauso. Die **Status-Zeitachse** eines Monitors und eines Netzwerkstandorts öffnet stattdessen auf dem letzten Monat, gewählt wie jeder andere Zeitbereich, mit dem Zeitraum davor und danach nur einen Klick entfernt.
 

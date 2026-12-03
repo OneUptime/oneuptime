@@ -218,10 +218,10 @@ you are still on 16, do 16 → 17 first.
 
 These change how OneUptime behaves after the upgrade. Read them if your
 self-hosted server must keep notification or run logs longer than 30 or 90
-days, a synthetic monitor checks a private address, people sign in with
-OpenID Connect or paste images into records, or API keys, Terraform or
-workflows write runbooks, code repositories, Runners or the project's
-secrets.
+days, or the whole checks behind incidents and alerts longer than 90 days, a
+synthetic monitor checks a private address, people sign in with OpenID
+Connect or paste images into records, or API keys, Terraform or workflows
+write runbooks, code repositories, Runners or the project's secrets.
 
 :::details Read the other changes in 18
 - **A self-hosted server deletes notification logs after 30 days and run logs
@@ -237,6 +237,24 @@ secrets.
   To keep them longer, or forever, pick a longer length or Forever under
   **Admin Dashboard > Settings > Data Retention** right after the upgrade.
   OneUptime Cloud keeps its own lengths, as before. See
+  [Data Retention](/docs/telemetry/data-retention).
+- **Incidents, alerts and monitor status changes keep the whole check behind
+  them for 90 days, then its summary, unless a self-hosted server's admin
+  keeps it longer.** Before 18, each kept the whole check, response body and
+  all, for as long as the record was kept: tens of kilobytes of PostgreSQL
+  for each check of a Website monitor. Now an hourly job trims a check older
+  than 90 days to its summary: the status code, response time and the
+  criteria it matched. A check that is already small, as most API checks
+  are, is left as it is, and a large backlog is worked through over the
+  first days. **View Logs** then shows the summary, with a note that says
+  why; **View Cause** reads as before. To keep checks whole longer, or
+  forever, pick a longer length or Forever under
+  **Admin Dashboard > Settings > Data Retention** right after the upgrade.
+  PostgreSQL reuses the space a trimmed check frees, but does not give it
+  back to the disk: for that, run pg_repack, or `VACUUM FULL`, which locks
+  each table while it runs, on `MonitorStatusTimeline`,
+  `IncidentStateTimeline`, `AlertStateTimeline`, `Incident` and `Alert`.
+  OneUptime Cloud keeps checks whole for 90 days. See
   [Data Retention](/docs/telemetry/data-retention).
 - **A synthetic monitor's browser reaches a private address only on a probe
   that allows it, and never loopback, link-local or cloud metadata

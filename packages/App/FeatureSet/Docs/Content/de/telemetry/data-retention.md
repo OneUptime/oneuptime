@@ -99,6 +99,7 @@ Dienste, Hosts, Kubernetes-Cluster, Docker- und Podman-Hosts, Docker Swarm-, Pro
 | Behobene Vorfälle und Warnungen, mit ihren Zeitachsen, Notizen und Dateien | Bis das Projekt eine Dauer wählt | **Vorfälle → Einstellungen → Datenaufbewahrung** und **Warnungen → Einstellungen → Datenaufbewahrung**: siehe [Datenaufbewahrung](/docs/incidents/settings#datenaufbewahrung). In einer selbst gehosteten Installation bindet **Höchstens behalten** im Admin Dashboard jedes Projekt an ein Limit |
 | Benachrichtigungsprotokolle: E-Mails, SMS, Anrufe, Push-Benachrichtigungen, Webhooks sowie WhatsApp-, Telegram- und Workspace-Nachrichten | 30 Tage, sofern nicht geändert; 3 Tage in OneUptime Cloud | In einer selbst gehosteten Installation **Benachrichtigungsprotokolle** im Admin Dashboard |
 | Ausführungsprotokolle: Workflow-Ausführungen, Ausführungen von Bereitschaftsrichtlinien und die Alarmierungen, die sie gesendet haben, Datenpipeline-Ausführungen und KI-Protokolle | 90 Tage, sofern nicht geändert; in OneUptime Cloud 30 Tage und 90 für Datenpipeline-Ausführungen | In einer selbst gehosteten Installation **Ausführungsprotokolle** im Admin Dashboard |
+| Die Prüfung hinter jedem Vorfall, jeder Warnung und jeder Statusänderung eines Monitors, wie **Protokolle anzeigen** sie zeigt | Vollständig 90 Tage, sofern nicht geändert, 90 Tage in OneUptime Cloud; danach nur ihre Zusammenfassung: Statuscode, Antwortzeit und die Kriterien, die sie erfüllt hat | In einer selbst gehosteten Installation **Vollständige Prüfungen** im Admin Dashboard |
 
 ## Was Aufbewahrung kostet
 

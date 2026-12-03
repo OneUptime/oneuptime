@@ -167,7 +167,7 @@ Om hem in te vullen heb je toestemming nodig om de waarschuwing te bewerken, naa
 De pagina **Statustijdlijn** van een waarschuwing is het verslag van elke status waarin ze heeft gestaan. De kaart tekent ze als tijdlijn: een balk met elke status zo lang als die duurde, en daaronder elke wijziging, de nieuwste eerst. **Tabel**, in de kop van de kaart, toont ze in plaats daarvan als rijen, met **Waarschuwingsstatus**, **Begint op**, **Eindigt op** en **Duur**.
 
 - **Oorzaak bekijken** toont de hoofdoorzaak die bij die wijziging is vastgelegd.
-- **Logboeken bekijken** toont wat OneUptime vastlegde toen de waarschuwing veranderde, zoals de monitorcontrole die de wijziging veroorzaakte.
+- **Logboeken bekijken** toont wat OneUptime vastlegde toen de waarschuwing veranderde, zoals de monitorcontrole die de wijziging veroorzaakte. Is de wijziging ouder dan 90 dagen, dan toont het alleen de samenvatting van die controle, tenzij een zelfgehoste server controles langer volledig bewaart: zie [Gegevensbewaring](/docs/telemetry/data-retention).
 
 Rijen kunnen worden toegevoegd en verwijderd, maar niet bewerkt, en een waarschuwing houdt er altijd minstens één. Wie de nieuwste rij verwijdert, zet de waarschuwing terug in de status van de rij ervoor.
 

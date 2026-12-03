@@ -248,7 +248,7 @@ Hændelsens side **Tilstandstidslinje** i hændelsens sidemenu er revisionsspore
 Hver ændring har to handlinger:
 
 - **Vis årsag** — åbner en dialog **Grundårsag**, der viser den Markdown, der blev registreret med tilstandsændringen.
-- **Vis logge** — åbner en dialog, der forklarer, hvorfor statussen ændrede sig, med en visning **Hændelsestilstandslog**.
+- **Vis logge** — åbner en dialog, der forklarer, hvorfor statussen ændrede sig, med en visning **Hændelsestilstandslog**. Når ændringen er mere end 90 dage gammel, viser visningen kun resuméet af den kontrol, der ligger bag den, medmindre en selvhostet server beholder kontroller i deres helhed længere: se [Dataopbevaring](/docs/telemetry/data-retention).
 
 **Tidslinje** og **Tabel** i kortets overskrift skifter mellem tidslinjen og den tabel, siden var før: en række pr. ændring med **Begynder den**, **Slutter den** og **Varighed**, filtre, gemte visninger og massehandlinger. Dit valg gemmes i din browser, for alle statustidslinjer. Advarsler, episoder og vedligeholdelseshændelser tegner deres tilstandstidslinjer på samme måde. En monitors og en netværkslokations **Statustidslinje** åbner i stedet på den seneste måned, valgt som ethvert andet tidsinterval, med perioden før og efter et klik væk.
 

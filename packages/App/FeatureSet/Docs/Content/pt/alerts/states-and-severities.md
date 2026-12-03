@@ -167,7 +167,7 @@ Escrevê-la exige permissão para editar o alerta, além da permissão para alte
 A página **Linha do tempo de estado** de um alerta é o registro de cada estado em que ele esteve. Seu cartão os desenha como uma linha do tempo: uma faixa com cada estado do tamanho que durou e, abaixo, cada mudança, da mais recente para a mais antiga. **Tabela**, no cabeçalho do cartão, os lista em linhas, com **Status do alerta**, **Começa em**, **Termina em** e **Duração**.
 
 - **Ver causa** mostra a causa raiz registrada com essa mudança.
-- **Ver registros** mostra o que o OneUptime registrou quando o alerta mudou, como a verificação do monitor que a causou.
+- **Ver registros** mostra o que o OneUptime registrou quando o alerta mudou, como a verificação do monitor que a causou. Quando a mudança tem mais de 90 dias, mostra apenas o resumo dessa verificação, a menos que um servidor auto-hospedado mantenha as verificações completas por mais tempo: veja [Retenção de dados](/docs/telemetry/data-retention).
 
 As linhas podem ser adicionadas e excluídas, mas não editadas, e um alerta sempre mantém pelo menos uma. Excluir a linha mais recente devolve o alerta ao estado da linha anterior.
 
