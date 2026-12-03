@@ -144,6 +144,25 @@ OneUptimeDate.fromNow(date) })`), or draw a time component in a
   shipped copy, not these files. The Admin Dashboard ships its locale files
   the same way (its `esbuild.config.js`, `Utils/I18nLocaleLoader.ts`): English
   in the entry chunk, the reader's language fetched when it is needed.
+- **Each language in parts.** A production build ships every language but
+  English in parts (#12408, `Common/UI/esbuild-locale-areas.js`), read from a
+  first build of the bundle. The part loaded before the first render, the
+  language's core, holds every sentence the first load can draw: those the
+  entry's code spells, those the server's code and the code it shares with
+  the page spell (an API answer or a state's default name can reach any page
+  as data), and those no code spells. The rest loads with the areas
+  `src/App.tsx` loads lazily, each area with the sentences its own code
+  spells. German's first load fell from 2,363 KiB to 956 KiB gzipped. An
+  area is a lazy import wrapped in `withLocaleArea`, named as it is imported
+  (`src/Utils/LocaleAreas.ts`), which resolves once the area's code and its
+  words are both in. Write each new lazy import in `App.tsx` the same way
+  (`App/Tests/Dashboard/LocaleAreasWiring` holds it to that): the words of an
+  import that is not wrapped load with the core, which grows by them. Spell
+  a sentence whole where the code looks it up: a key put together while the
+  page runs is in the core only while no area's code spells it whole. A
+  language switch loads the new language's core and the words of every area
+  opened so far before it switches. A development build ships each language
+  whole.
 
 Everything above lives in `Common/UI/Utils/TranslateTemplate.ts`, which has a
 `Translator` with `translateText`, `translateTemplate`, `translatePlural`,
@@ -624,17 +643,19 @@ translated the same locale. Take either side, then run
 
 ## Files
 
-| Path                             | What it is                                                                                                |
-| -------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `src/Locales/en.json`            | Every key. It is written by `i18n:extract`. Do not edit it by hand, except to fix a nested key's English. |
-| `src/Locales/<code>.json`        | One language. It mirrors `en.json` key for key.                                                           |
-| `i18n/SameAsEnglish.json`        | English that reads the same in every language.                                                            |
-| `i18n/Progress/<code>.json`      | The locale's baseline and its own same-as-English list.                                                   |
-| `scripts/i18n/ExtractStrings.ts` | Finds user-facing strings in the TypeScript syntax tree.                                                  |
-| `scripts/i18n/LocaleFiles.ts`    | Reads, orders, aligns and merges locale files.                                                            |
-| `scripts/i18n/LocaleStatus.ts`   | What counts as untranslated, problems, and baselines.                                                     |
-| `scripts/i18n/I18n.ts`           | The `npm run i18n:*` commands.                                                                            |
-| `Common/UI/esbuild-locales.js`   | The build plugin that ships each locale without what the English fallback already shows.                  |
+| Path                                | What it is                                                                                                |
+| ----------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `src/Locales/en.json`               | Every key. It is written by `i18n:extract`. Do not edit it by hand, except to fix a nested key's English. |
+| `src/Locales/<code>.json`           | One language. It mirrors `en.json` key for key.                                                           |
+| `i18n/SameAsEnglish.json`           | English that reads the same in every language.                                                            |
+| `i18n/Progress/<code>.json`         | The locale's baseline and its own same-as-English list.                                                   |
+| `scripts/i18n/ExtractStrings.ts`    | Finds user-facing strings in the TypeScript syntax tree.                                                  |
+| `scripts/i18n/LocaleFiles.ts`       | Reads, orders, aligns and merges locale files.                                                            |
+| `scripts/i18n/LocaleStatus.ts`      | What counts as untranslated, problems, and baselines.                                                     |
+| `scripts/i18n/I18n.ts`              | The `npm run i18n:*` commands.                                                                            |
+| `Common/UI/esbuild-locales.js`      | The build plugin that ships each locale without what the English fallback already shows.                  |
+| `Common/UI/esbuild-locale-areas.js` | Plans which sentences a production build ships in each language's core, and which with each area.         |
+| `src/Utils/LocaleAreas.ts`          | `withLocaleArea`: an area's words, loaded with its code in the page's language.                           |
 
 ## Not covered yet
 
