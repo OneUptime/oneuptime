@@ -115,7 +115,7 @@ Sin plantilla, un episodio recibe el nombre del monitor de su primera alerta, o 
 | `{{monitorName}}`      | El nombre del monitor de la primera alerta.                                                     |
 | `{{alertCount}}`       | Cuántas alertas contiene el episodio, reescrito a medida que se unen o salen alertas.           |
 
-Una variable para la que la primera alerta no tiene valor, o una que no está en esta lista, se omite. Cuando la primera alerta es privada, `{{alertTitle}}` y `{{alertDescription}}` dicen "Private alert", porque el episodio no es privado.
+Una variable para la que la primera alerta no tiene valor, o una que no está en esta lista, se omite. Cuando la primera alerta es privada, `{{alertTitle}}` y `{{alertDescription}}` dicen "Private alert", porque el episodio no es privado. Una descripción se conserva entera, sea cual sea su longitud, y un título de más de 500 caracteres se recorta para que quepa y termina en "…". Si una regla coincide con una alerta pero no puede abrirle un episodio, el feed de la alerta muestra **Episodio no abierto** con el motivo, y puedes añadir la alerta a un episodio desde la lista de alertas.
 
 ## Cómo se comporta un episodio
 

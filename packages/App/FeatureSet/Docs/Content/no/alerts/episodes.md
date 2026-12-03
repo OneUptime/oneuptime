@@ -115,7 +115,7 @@ Uten en mal får en episode navn etter monitoren til det første varselet, eller
 | `{{monitorName}}`      | Navnet på monitoren til det første varselet.                                                    |
 | `{{alertCount}}`       | Hvor mange varsler episoden inneholder, skrevet på nytt når varsler blir med eller forlater den. |
 
-En variabel som det første varselet ikke har noen verdi for, eller en som ikke står på denne listen, utelates. Når det første varselet er privat, står det "Private alert" i `{{alertTitle}}` og `{{alertDescription}}`, fordi episoden ikke er privat.
+En variabel som det første varselet ikke har noen verdi for, eller en som ikke står på denne listen, utelates. Når det første varselet er privat, står det "Private alert" i `{{alertTitle}}` og `{{alertDescription}}`, fordi episoden ikke er privat. En beskrivelse beholdes hel, uansett hvor lang den er, og en tittel på mer enn 500 tegn kortes ned så den passer, og slutter med "…". Hvis en regel passer til et varsel, men ikke kan åpne en episode for det, viser varselets feed **Episode ikke åpnet** med årsaken, og du kan legge varselet til i en episode fra listen over varsler.
 
 ## Slik oppfører en episode seg
 
