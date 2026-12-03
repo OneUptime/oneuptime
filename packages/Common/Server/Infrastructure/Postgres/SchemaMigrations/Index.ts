@@ -1263,6 +1263,7 @@ import { AddProjectMeteredBillingStartsAt1809188430000 } from "./1809188430000-A
 import { AddNotificationAndRunLogRetention1809188440000 } from "./1809188440000-AddNotificationAndRunLogRetention";
 import { AddKubernetesInventoryFingerprints1809188450000 } from "./1809188450000-AddKubernetesInventoryFingerprints";
 import { AddProjectPaymentProviderIdIndexes1809188460000 } from "./1809188460000-AddProjectPaymentProviderIdIndexes";
+import { SetKubernetesInventoryFillfactor1809188470000 } from "./1809188470000-SetKubernetesInventoryFillfactor";
 
 export default [
   InitialMigration,
@@ -2530,4 +2531,5 @@ export default [
   AddNotificationAndRunLogRetention1809188440000,
   AddKubernetesInventoryFingerprints1809188450000,
   AddProjectPaymentProviderIdIndexes1809188460000,
+  SetKubernetesInventoryFillfactor1809188470000,
 ];

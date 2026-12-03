@@ -47,7 +47,12 @@ import { DataSource } from "typeorm";
  *     last one: DatabaseServer:DiscoverContainerDatabases counts a member
  *     only within four minutes of its parent's newest row;
  *   - a snapshot older than the row changes nothing, and a row written
- *     before the hashes existed is written once more, then left alone.
+ *     before the hashes existed is written once more, then left alone;
+ *   - with the room the migrations keep on each page (fillfactor 80,
+ *     1809188470000-SetKubernetesInventoryFillfactor), and no index naming
+ *     lastSeenAt or updatedAt, an hour of identical pulls are HOT updates
+ *     once the tables have settled: no index entry, a fifth of the WAL
+ *     they write at the default fillfactor of 100.
  *
  * Opt in as KubernetesResourceHealthPostgres does, with
  * RUN_POSTGRES_KUBERNETES_HEALTH_TESTS=true against a database the
@@ -60,10 +65,11 @@ import { DataSource } from "typeorm";
  *     Tests/Server/Services/KubernetesInventoryWritesPostgres.test.ts --forceExit
  *
  * CI runs it beside that suite in .github/workflows/postgres-schema-drift.yaml.
- * It works on structure-only clones of the migrated tables, in a uniquely
- * named schema dropped afterwards, over one connection, so each
- * statement's counts are flushed before they are read
- * (pg_stat_force_next_flush).
+ * It works on structure-only clones of the migrated tables (LIKE does not
+ * copy the fillfactor, so each test sets the migrated one), emptied by
+ * TRUNCATE before each test, in a uniquely named schema dropped afterwards,
+ * over one connection, so each statement's counts are flushed before they
+ * are read (pg_stat_force_next_flush).
  */
 const describePostgres: typeof describe.skip =
   process.env["RUN_POSTGRES_KUBERNETES_HEALTH_TESTS"] === "true"
@@ -426,6 +432,90 @@ describePostgres("What a Kubernetes inventory pull writes on Postgres", () => {
     };
   }
 
+  function sum(writes: Array<Writes>): Writes {
+    const add: (a: TableCounts, b: TableCounts) => TableCounts = (
+      a: TableCounts,
+      b: TableCounts,
+    ): TableCounts => {
+      return {
+        toastInserted: a.toastInserted + b.toastInserted,
+        updated: a.updated + b.updated,
+        hotUpdated: a.hotUpdated + b.hotUpdated,
+      };
+    };
+    const zero: TableCounts = { toastInserted: 0, updated: 0, hotUpdated: 0 };
+    return writes.reduce(
+      (total: Writes, one: Writes): Writes => {
+        return {
+          resource: add(total.resource, one.resource),
+          container: add(total.container, one.container),
+          walBytes: total.walBytes + one.walBytes,
+        };
+      },
+      { resource: zero, container: zero, walBytes: 0 },
+    );
+  }
+
+  // The room the migrations keep on a table's pages; null for the default of 100.
+  async function migratedFillfactor(table: string): Promise<number | null> {
+    const stored: Array<{ reloptions: Array<string> | null }> =
+      await database.query(
+        `SELECT reloptions FROM pg_class WHERE oid = $1::regclass`,
+        [`public."${table}"`],
+      );
+    const option: string | undefined = (stored[0]?.reloptions || []).find(
+      (candidate: string): boolean => {
+        return candidate.startsWith("fillfactor=");
+      },
+    );
+    return option ? Number(option.split("=")[1]) : null;
+  }
+
+  async function setFillfactor(
+    table: string,
+    fillfactor: number | null,
+  ): Promise<void> {
+    await database.query(
+      fillfactor === null
+        ? `ALTER TABLE "${schema}"."${table}" RESET (fillfactor)`
+        : `ALTER TABLE "${schema}"."${table}" SET (fillfactor = ${fillfactor})`,
+    );
+  }
+
+  // As autovacuum does a table every pull rewrites, when the test says.
+  async function vacuum(): Promise<void> {
+    await database.query(`VACUUM "${schema}"."KubernetesResource"`);
+    await database.query(`VACUUM "${schema}"."KubernetesContainer"`);
+  }
+
+  /*
+   * Two hours of identical pulls, five minutes apart, a vacuum after each:
+   * the first hour settles the tables into their room, the second is how
+   * they stay.
+   */
+  async function twoHoursOfIdenticalPulls(): Promise<{
+    firstHour: Writes;
+    secondHour: Writes;
+    perPull: Array<Writes>;
+  }> {
+    await pull(T0);
+    await vacuum();
+    const perPull: Array<Writes> = [];
+    for (let index: number = 1; index <= 24; index++) {
+      perPull.push(
+        await writesOf(async () => {
+          await pull(minutesAfterT0(5 * index));
+        }),
+      );
+      await vacuum();
+    }
+    return {
+      firstHour: sum(perPull.slice(0, 12)),
+      secondHour: sum(perPull.slice(12)),
+      perPull,
+    };
+  }
+
   beforeAll(async () => {
     database = new DataSource({
       type: "postgres",
@@ -474,8 +564,14 @@ describePostgres("What a Kubernetes inventory pull writes on Postgres", () => {
     jest.spyOn(PostgresAppInstance, "isConnected").mockReturnValue(true);
     jest.spyOn(PostgresAppInstance, "getDataSource").mockReturnValue(database);
 
-    for (const table of TABLES) {
-      await database.query(`DELETE FROM "${schema}"."${table}"`);
+    // Empty pages for every test: a HOT update needs room on its page.
+    await database.query(
+      `TRUNCATE ${TABLES.map((table: string): string => {
+        return `"${schema}"."${table}"`;
+      }).join(", ")}`,
+    );
+    for (const table of ["KubernetesResource", "KubernetesContainer"]) {
+      await setFillfactor(table, await migratedFillfactor(table));
     }
     await database.query(
       `INSERT INTO "${schema}"."KubernetesCluster"
@@ -871,5 +967,117 @@ describePostgres("What a Kubernetes inventory pull writes on Postgres", () => {
     expect(now.updatedAt.getTime()).toBeGreaterThan(was.updatedAt.getTime());
     // What it declares is what the old one declared.
     expect(now.specChangedAt).toEqual(was.specChangedAt);
+  });
+
+  test("with the migrated room on each page, an hour of identical pulls are HOT updates once the tables have settled", async () => {
+    // The room the migrations keep, and no index names what such a pull changes.
+    for (const table of ["KubernetesResource", "KubernetesContainer"]) {
+      expect({ table, fillfactor: await migratedFillfactor(table) }).toEqual({
+        table,
+        fillfactor: 80,
+      });
+
+      const indexes: Array<{
+        name: string;
+        columns: Array<string> | null;
+        predicate: string | null;
+        expressions: string | null;
+      }> = await database.query(
+        `SELECT ic.relname AS name,
+                (SELECT array_agg(a.attname::text ORDER BY k.position)
+                   FROM unnest(i.indkey) WITH ORDINALITY AS k(attnum, position)
+                   JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum
+                ) AS columns,
+                pg_get_expr(i.indpred, i.indrelid) AS predicate,
+                pg_get_expr(i.indexprs, i.indrelid) AS expressions
+           FROM pg_index i
+           JOIN pg_class ic ON ic.oid = i.indexrelid
+          WHERE i.indrelid = $1::regclass`,
+        [`public."${table}"`],
+      );
+      expect(indexes.length).toBeGreaterThan(0);
+      for (const index of indexes) {
+        const named: string = [
+          ...(index.columns || []),
+          index.predicate || "",
+          index.expressions || "",
+        ].join(" ");
+        for (const column of ["lastSeenAt", "updatedAt"]) {
+          expect({
+            index: index.name,
+            names: column,
+            found: named.includes(column),
+          }).toEqual({
+            index: index.name,
+            names: column,
+            found: false,
+          });
+        }
+      }
+    }
+
+    const migrated: {
+      firstHour: Writes;
+      secondHour: Writes;
+      perPull: Array<Writes>;
+    } = await twoHoursOfIdenticalPulls();
+
+    // Each pull updates every object and container once, and writes no JSON.
+    for (const writes of migrated.perPull) {
+      expect(writes.resource.updated).toBe(PODS + 2);
+      expect(writes.container.updated).toBe(PODS);
+      expect(writes.resource.toastInserted).toBe(0);
+    }
+    expect(
+      migrated.secondHour.resource.hotUpdated /
+        migrated.secondHour.resource.updated,
+    ).toBeGreaterThanOrEqual(0.95);
+    expect(
+      migrated.secondHour.container.hotUpdated /
+        migrated.secondHour.container.updated,
+    ).toBeGreaterThanOrEqual(0.95);
+
+    // The same pulls at the default fillfactor of 100, as before the migration.
+    await database.query(
+      `TRUNCATE "${schema}"."KubernetesResource", "${schema}"."KubernetesContainer"`,
+    );
+    await setFillfactor("KubernetesResource", null);
+    await setFillfactor("KubernetesContainer", null);
+    const packed: {
+      firstHour: Writes;
+      secondHour: Writes;
+      perPull: Array<Writes>;
+    } = await twoHoursOfIdenticalPulls();
+
+    const described: (label: string, hour: Writes) => string = (
+      label: string,
+      hour: Writes,
+    ): string => {
+      return `${label}: ${hour.resource.hotUpdated}/${hour.resource.updated} resource and ${hour.container.hotUpdated}/${hour.container.updated} container updates HOT, ${Math.round(hour.walBytes / 12)} bytes of WAL a pull`;
+    };
+    // eslint-disable-next-line no-console
+    console.info(
+      `Two hours of identical pulls of ${PODS} pods, a node and an autoscaler, a vacuum after each. ${[
+        described("fillfactor 80, first hour", migrated.firstHour),
+        described("fillfactor 80, second hour", migrated.secondHour),
+        described("fillfactor 100, first hour", packed.firstHour),
+        described("fillfactor 100, second hour", packed.secondHour),
+      ].join("; ")}. Per pull at 80: ${migrated.perPull
+        .map((writes: Writes): string => {
+          return `${writes.resource.hotUpdated}/${writes.resource.updated}`;
+        })
+        .join(" ")}.`,
+    );
+
+    expect(
+      packed.secondHour.resource.hotUpdated /
+        packed.secondHour.resource.updated,
+    ).toBeLessThan(
+      migrated.secondHour.resource.hotUpdated /
+        migrated.secondHour.resource.updated,
+    );
+    expect(migrated.secondHour.walBytes * 2).toBeLessThan(
+      packed.secondHour.walBytes,
+    );
   });
 });
