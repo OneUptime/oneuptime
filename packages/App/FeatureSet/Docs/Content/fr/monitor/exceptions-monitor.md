@@ -170,7 +170,7 @@ Au-delà du nombre d'exceptions, un moniteur d'exceptions peut alerter sur ce qu
 | --- | --- |
 | **Nouvelles exceptions** | Les exceptions correspondantes vues pour la première fois, ni résolues ni archivées. |
 | **Exceptions en régression** | Les exceptions correspondantes que vous avez résolues, revenues et toujours ouvertes. |
-| **Augmentation des exceptions (en %)** | De combien le nombre d'exceptions correspondantes dépasse l'habitude : la veille de la fenêtre, par fenêtre de même durée, au moins une. Dix exceptions après une journée calme donnent 900 %. |
+| **Augmentation des exceptions (en %)** | De combien le nombre d'exceptions correspondantes dépasse l'habitude : la veille de la fenêtre, par fenêtre de même durée, au moins une. Dix exceptions après une journée calme donnent 900 %. Une exception qui parvient à OneUptime plus de dix minutes après s'être produite, comme un plantage qu'une app envoie à sa prochaine ouverture, entre dans l'habitude en moins d'une heure. |
 
 Les exceptions nouvelles et revenues sont filtrées par service, type d'exception, environnement et message, et aussi par entité d'infrastructure : une exception compte quand l'une de ses occurrences dans la fenêtre vient de l'une des entités choisies.
 
