@@ -1319,6 +1319,168 @@ describe("/telemetry/profiles/monitor-preview", () => {
 });
 
 /*
+ * The Profiles overview's service hot spots (#12259) read every service asked
+ * for at once: the read keeps to the ones the caller may read, and the
+ * answer names only those, each under the id it was asked by - never a
+ * service the caller did not ask for, never the no-resource id a reader who
+ * may read none of them is read with.
+ */
+describe("/telemetry/profiles/service-hot-spots", () => {
+  const URI: string = "/telemetry/profiles/service-hot-spots";
+
+  // The read answers every service it is handed, as the real one does.
+  function stubHotSpots(): Spy {
+    const read: Spy = spyOn(ProfileAggregationService, "getServiceHotSpots");
+
+    read.mockImplementation(
+      async (request: { serviceIds: Array<ObjectID> }) => {
+        return request.serviceIds.map((serviceId: ObjectID) => {
+          return {
+            serviceId: serviceId.toString(),
+            functions: [],
+            windowTotal: 7,
+            windowSampleCount: 3,
+            truncated: false,
+          };
+        });
+      },
+    );
+
+    return read;
+  }
+
+  function answeredServices(): Array<string> {
+    const body: JSONObject = (
+      Response.sendJsonObjectResponse as unknown as jest.Mock
+    ).mock.calls[0]![2] as JSONObject;
+
+    return (body["services"] as Array<JSONObject>)
+      .map((service: JSONObject): string => {
+        return String(service["serviceId"]);
+      })
+      .sort();
+  }
+
+  test.each(PRINCIPALS)(
+    "a %s reader asking for services A and C reads, and hears of, only those they may read",
+    async (principalName: PrincipalName) => {
+      currentPrincipal = principalFor(principalName, Permission.ProjectMember);
+      const read: Spy = stubHotSpots();
+
+      const result: CallResult = await callRoute({
+        uri: URI,
+        principal: currentPrincipal,
+        body: {
+          ...LAST_HOUR,
+          serviceIds: [SERVICE_A.toString(), SERVICE_C.toString()],
+        },
+      });
+
+      expect(result.thrownToNext).toBeUndefined();
+      expect(result.errorResponse).toBeUndefined();
+      // One read, whatever the number of services.
+      expect(read.mock.calls.length).toBe(1);
+      expect(filterOf(read.mock.calls[0]![0])).toEqual(
+        EXPECTED_WHEN_ASKING_FOR_A_AND_C[principalName],
+      );
+      expect(answeredServices()).toEqual(
+        EXPECTED_WHEN_ASKING_FOR_A_AND_C[principalName].serviceIds.filter(
+          (id: string): boolean => {
+            return id !== NO_RESOURCE;
+          },
+        ),
+      );
+    },
+  );
+
+  test("reads the window and the profile types asked for", async () => {
+    currentPrincipal = principalFor("project-wide", Permission.ProjectMember);
+    const read: Spy = stubHotSpots();
+
+    await callRoute({
+      uri: URI,
+      principal: currentPrincipal,
+      body: {
+        ...LAST_HOUR,
+        serviceIds: [SERVICE_A.toString()],
+        profileTypes: ["cpu", "samples", ""],
+      },
+    });
+
+    const request: JSONObject = read.mock.calls[0]![0] as JSONObject;
+
+    expect(String(request["projectId"])).toBe(PROJECT_ID.toString());
+    expect((request["startTime"] as Date).toISOString()).toBe(
+      LAST_HOUR["startTime"],
+    );
+    expect((request["endTime"] as Date).toISOString()).toBe(
+      LAST_HOUR["endTime"],
+    );
+    expect(request["profileTypes"]).toEqual(["cpu", "samples"]);
+  });
+
+  test("a service asked for in capitals, or twice, is read once and answered under the id it was first asked by", async () => {
+    currentPrincipal = principalFor("project-wide", Permission.ProjectMember);
+    const read: Spy = stubHotSpots();
+    const asked: string = SERVICE_A.toString().toUpperCase();
+
+    await callRoute({
+      uri: URI,
+      principal: currentPrincipal,
+      body: { ...LAST_HOUR, serviceIds: [asked, SERVICE_A.toString()] },
+    });
+
+    expect(filterOf(read.mock.calls[0]![0]).serviceIds).toEqual([
+      SERVICE_A.toString(),
+    ]);
+    expect(answeredServices()).toEqual([asked]);
+  });
+
+  test.each([
+    { name: "no services", serviceIds: undefined },
+    { name: "an empty list", serviceIds: [] },
+    { name: "no id among them", serviceIds: ["", 7, null] },
+    {
+      name: "more services than one read answers",
+      serviceIds: [
+        SERVICE_A,
+        SERVICE_B,
+        SERVICE_C,
+        ObjectID.generate(),
+        ObjectID.generate(),
+        ObjectID.generate(),
+        ObjectID.generate(),
+      ].map((id: ObjectID): string => {
+        return id.toString();
+      }),
+    },
+  ])(
+    "$name: refused, and nothing read",
+    async ({ serviceIds }: { serviceIds: unknown }) => {
+      currentPrincipal = principalFor("project-wide", Permission.ProjectMember);
+      const read: Spy = stubHotSpots();
+
+      const result: CallResult = await callRoute({
+        uri: URI,
+        principal: currentPrincipal,
+        body: {
+          ...LAST_HOUR,
+          ...(serviceIds !== undefined && {
+            serviceIds: serviceIds as JSONObject,
+          }),
+        },
+      });
+
+      expect(result.errorResponse).toBeInstanceOf(BadDataException);
+      expect(String((result.errorResponse as Error).message)).toMatch(
+        /^[A-Z].*\.$/,
+      );
+      expect(read.mock.calls.length).toBe(0);
+    },
+  );
+});
+
+/*
  * A Logs, Traces or Exceptions monitor's rule preview counts the monitor's
  * own query per window (TelemetryRulePreviewService): the read it hands
  * ClickHouse must keep to the services the reader may read, whatever
@@ -2152,6 +2314,8 @@ describe("every /telemetry/* route", () => {
       "this file: an Exceptions monitor's rule preview counts its own query",
     "/telemetry/profiles/get-attributes":
       "this file: profiles have no attributes to scope",
+    "/telemetry/profiles/service-hot-spots":
+      "this file: the hot spots of the services asked for, only those the caller may read",
     "/telemetry/exceptions/resolve-stack-trace":
       "this file: frames of a service the caller may not read",
     "/telemetry/traces/health":

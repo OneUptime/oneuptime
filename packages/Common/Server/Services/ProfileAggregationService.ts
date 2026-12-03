@@ -35,6 +35,8 @@ import {
   getAvailableProfileCategories,
   getQueryProfileTypes,
 } from "../../Utils/Profiles/ProfileTypes";
+import { PROFILE_SERVICE_HOT_SPOTS_MAX_SERVICES } from "../../Types/Telemetry/ProfileServiceHotSpotsApi";
+import BadDataException from "../../Types/Exception/BadDataException";
 
 // --- Interfaces ---
 
@@ -165,6 +167,30 @@ export interface FunctionListResult {
    * the window were dropped and per-function values undercount.
    */
   truncated: boolean;
+}
+
+/*
+ * The services whose hot spots the Profiles overview's services card shows
+ * (#12259): a window, and at most PROFILE_SERVICE_HOT_SPOTS_MAX_SERVICES
+ * services.
+ */
+export interface ServiceHotSpotsRequest {
+  projectId: ObjectID;
+  startTime: Date;
+  endTime: Date;
+  serviceIds: Array<ObjectID>;
+  // Resources whose rows are left out whatever else matches.
+  excludedServiceIds?: Array<ObjectID> | undefined;
+  profileType?: string | undefined;
+  profileTypes?: Array<string> | undefined;
+}
+
+/*
+ * One service's answer: what getFunctionList answers for that service
+ * alone, sorted by self time and limited to one function.
+ */
+export interface ServiceHotSpotsItem extends FunctionListResult {
+  serviceId: string;
 }
 
 export interface ServiceActivityRequest {
@@ -711,6 +737,137 @@ export class ProfileAggregationService {
   }
 
   /*
+   * Each service's answer to getFunctionList for that service alone,
+   * sorted by self time and limited to one function: its busiest function
+   * and its own functions with the most own-code time. The Profiles
+   * overview reads each service's hot spot from it (#12259).
+   *
+   * The overview used to send one function list read per service, each two
+   * statements over the same window. The samples are sorted by time before
+   * service, so the services share granules, and each read decompressed
+   * nearly all of the window's stacks again. Now every service is read at
+   * once, in two statements whatever the number of services:
+   *   - each service's heaviest MAX_STACK_FETCH stacks
+   *     (buildServiceStacksQuery), the stacks its own read kept;
+   *   - each service's window total (buildServiceWindowTotalsQuery).
+   * The stacks are counted into their service's functions as they arrive
+   * (addStackToFunctions), in the order the function list counts them, so
+   * no answer is held whole. Each service's functions are then sorted and
+   * cut as getFunctionList does it.
+   */
+  @CaptureSpan()
+  public static async getServiceHotSpots(
+    request: ServiceHotSpotsRequest,
+  ): Promise<Array<ServiceHotSpotsItem>> {
+    const serviceIds: Array<string> = Array.from(
+      new Set(
+        request.serviceIds.map((serviceId: ObjectID): string => {
+          return serviceId.toString();
+        }),
+      ),
+    );
+
+    if (serviceIds.length === 0) {
+      return [];
+    }
+
+    if (serviceIds.length > PROFILE_SERVICE_HOT_SPOTS_MAX_SERVICES) {
+      throw new BadDataException(
+        `Ask for at most ${PROFILE_SERVICE_HOT_SPOTS_MAX_SERVICES} services' hot spots at once.`,
+      );
+    }
+
+    const filters: FlamegraphRequest = {
+      projectId: request.projectId,
+      startTime: request.startTime,
+      endTime: request.endTime,
+      serviceIds: serviceIds.map((serviceId: string): ObjectID => {
+        return new ObjectID(serviceId);
+      }),
+      ...(request.excludedServiceIds !== undefined && {
+        excludedServiceIds: request.excludedServiceIds,
+      }),
+      ...(request.profileType !== undefined && {
+        profileType: request.profileType,
+      }),
+      ...(request.profileTypes !== undefined && {
+        profileTypes: request.profileTypes,
+      }),
+    };
+
+    const functionsByService: Map<
+      string,
+      Map<string, FunctionListItem>
+    > = new Map(
+      serviceIds.map(
+        (serviceId: string): [string, Map<string, FunctionListItem>] => {
+          return [serviceId, new Map()];
+        },
+      ),
+    );
+    const stacksByService: Map<string, number> = new Map();
+
+    const [, totalsResult]: [unknown, Results] = await Promise.all([
+      ProfileSampleDatabaseService.readRowsAsTheyArrive({
+        statement: ProfileAggregationService.buildServiceStacksQuery(filters),
+        onRow: (row: JSONObject): void => {
+          const serviceId: string = String(row["serviceId"] || "");
+          const functions: Map<string, FunctionListItem> | undefined =
+            functionsByService.get(serviceId);
+
+          // The read keeps to the services asked for.
+          if (!functions) {
+            return;
+          }
+
+          stacksByService.set(
+            serviceId,
+            (stacksByService.get(serviceId) || 0) + 1,
+          );
+          ProfileAggregationService.addStackToFunctions(functions, row);
+        },
+      }),
+      ProfileSampleDatabaseService.executeQuery(
+        ProfileAggregationService.buildServiceWindowTotalsQuery(filters),
+      ),
+    ]);
+
+    const totalsResponse: DbJSONResponse = await totalsResult.json<{
+      data?: Array<JSONObject>;
+    }>();
+    const totalsByService: Map<string, JSONObject> = new Map(
+      (totalsResponse.data || []).map(
+        (row: JSONObject): [string, JSONObject] => {
+          return [String(row["serviceId"] || ""), row];
+        },
+      ),
+    );
+
+    return serviceIds.map((serviceId: string): ServiceHotSpotsItem => {
+      const items: Array<FunctionListItem> = Array.from(
+        functionsByService.get(serviceId)!.values(),
+      );
+
+      // Sorted as getFunctionList sorts by self time.
+      items.sort((a: FunctionListItem, b: FunctionListItem): number => {
+        return b.selfValue - a.selfValue;
+      });
+
+      const totals: JSONObject | undefined = totalsByService.get(serviceId);
+
+      return {
+        serviceId: serviceId,
+        functions: ProfileAggregationService.withOwnCodeLeaders(items, 1),
+        windowTotal: Number(totals?.["windowTotal"] || 0),
+        windowSampleCount: Number(totals?.["windowSampleCount"] || 0),
+        truncated:
+          (stacksByService.get(serviceId) || 0) >=
+          ProfileAggregationService.MAX_STACK_FETCH,
+      };
+    });
+  }
+
+  /*
    * The first `limit` functions of a sorted list, and after them the
    * application's own functions with the most own-code time that the limit
    * left out (FUNCTION_LIST_OWN_CODE_LEADERS), heaviest first. Pure.
@@ -753,74 +910,86 @@ export class ProfileAggregationService {
     const functionMap: Map<string, FunctionListItem> = new Map();
 
     for (const row of rows) {
-      const stacktrace: Array<string> =
-        (row["stacktrace"] as Array<string>) || [];
-      const frameTypes: Array<string> =
-        (row["frameTypes"] as Array<string>) || [];
-      const value: number = Number(row["totalValue"] || 0);
-      /*
-       * Each grouped row stands in for `sampleCount` raw samples sharing
-       * one stack, so per-function sample counts add the group size, not 1.
-       */
-      const groupSampleCount: number = Number(row["sampleCount"] || 0);
-
-      if (stacktrace.length === 0) {
-        continue;
-      }
-
-      const seenInThisSample: Set<string> = new Set();
-      // The stack's own-code time goes to the own function nearest its leaf.
-      let isOwnCodeCounted: boolean = false;
-
-      for (let i: number = 0; i < stacktrace.length; i++) {
-        const frame: ParsedProfileFrame = parseProfileFrame(stacktrace[i]!);
-        const frameType: string = frameTypes[i] || "";
-        const key: string = getProfileFunctionKey(
-          frame.functionName,
-          frame.fileName,
-        );
-        // Stacks are stored leaf-first, so index 0 is the leaf frame.
-        const isLeaf: boolean = i === 0;
-
-        let entry: FunctionListItem | undefined = functionMap.get(key);
-
-        if (!entry) {
-          entry = {
-            functionName: frame.functionName,
-            fileName: frame.fileName,
-            lineNumber: frame.lineNumber,
-            selfValue: 0,
-            totalValue: 0,
-            sampleCount: 0,
-            frameType: frameType,
-            ownValue: 0,
-          };
-          functionMap.set(key, entry);
-        }
-
-        if (
-          !isOwnCodeCounted &&
-          isOwnProfileFrame(frame.fileName, frame.functionName, frameType)
-        ) {
-          entry.ownValue += value;
-          isOwnCodeCounted = true;
-        }
-
-        // totalValue: count the value once per unique function per stack
-        if (!seenInThisSample.has(key)) {
-          entry.totalValue += value;
-          entry.sampleCount += groupSampleCount;
-          seenInThisSample.add(key);
-        }
-
-        // selfValue: only the leaf frame
-        if (isLeaf) {
-          entry.selfValue += value;
-        }
-      }
+      ProfileAggregationService.addStackToFunctions(functionMap, row);
     }
 
     return Array.from(functionMap.values());
+  }
+
+  /*
+   * One grouped stack row counted into the functions of its stack, keyed by
+   * getProfileFunctionKey: buildFunctionList, one row at a time, so a read
+   * can count its rows as they arrive (getServiceHotSpots).
+   */
+  private static addStackToFunctions(
+    functionMap: Map<string, FunctionListItem>,
+    row: JSONObject,
+  ): void {
+    const stacktrace: Array<string> =
+      (row["stacktrace"] as Array<string>) || [];
+    const frameTypes: Array<string> =
+      (row["frameTypes"] as Array<string>) || [];
+    const value: number = Number(row["totalValue"] || 0);
+    /*
+     * Each grouped row stands in for `sampleCount` raw samples sharing
+     * one stack, so per-function sample counts add the group size, not 1.
+     */
+    const groupSampleCount: number = Number(row["sampleCount"] || 0);
+
+    if (stacktrace.length === 0) {
+      return;
+    }
+
+    const seenInThisSample: Set<string> = new Set();
+    // The stack's own-code time goes to the own function nearest its leaf.
+    let isOwnCodeCounted: boolean = false;
+
+    for (let i: number = 0; i < stacktrace.length; i++) {
+      const frame: ParsedProfileFrame = parseProfileFrame(stacktrace[i]!);
+      const frameType: string = frameTypes[i] || "";
+      const key: string = getProfileFunctionKey(
+        frame.functionName,
+        frame.fileName,
+      );
+      // Stacks are stored leaf-first, so index 0 is the leaf frame.
+      const isLeaf: boolean = i === 0;
+
+      let entry: FunctionListItem | undefined = functionMap.get(key);
+
+      if (!entry) {
+        entry = {
+          functionName: frame.functionName,
+          fileName: frame.fileName,
+          lineNumber: frame.lineNumber,
+          selfValue: 0,
+          totalValue: 0,
+          sampleCount: 0,
+          frameType: frameType,
+          ownValue: 0,
+        };
+        functionMap.set(key, entry);
+      }
+
+      if (
+        !isOwnCodeCounted &&
+        isOwnProfileFrame(frame.fileName, frame.functionName, frameType)
+      ) {
+        entry.ownValue += value;
+        isOwnCodeCounted = true;
+      }
+
+      // totalValue: count the value once per unique function per stack
+      if (!seenInThisSample.has(key)) {
+        entry.totalValue += value;
+        entry.sampleCount += groupSampleCount;
+        seenInThisSample.add(key);
+      }
+
+      // selfValue: only the leaf frame
+      if (isLeaf) {
+        entry.selfValue += value;
+      }
+    }
   }
 
   /*
@@ -1890,6 +2059,124 @@ export class ProfileAggregationService {
     `;
 
     ProfileAggregationService.appendSampleFilters(statement, request);
+
+    statement.append(
+      getQuerySettings({
+        ...INTERACTIVE_READ_TIME_LIMIT,
+        tier: "interactive",
+        boundScanMemory: true,
+      }),
+    );
+
+    return statement;
+  }
+
+  /*
+   * Each service's heaviest MAX_STACK_FETCH stacks of the samples the
+   * filters keep, as rows of (serviceId, stacktrace, frameTypes, totalValue,
+   * sampleCount), heaviest first (getServiceHotSpots). A service's rows are
+   * the rows buildGroupedStackQuery reads for that service alone, read in
+   * the same two passes (buildHeaviestStacksQuery), ranked per service:
+   *   1. the first pass groups the samples by (primaryEntityId,
+   *      stacktraceHash) and keeps each service's heaviest MAX_STACK_FETCH
+   *      hashes (LIMIT ... BY primaryEntityId);
+   *   2. the second reads only those (service, hash) pairs' samples,
+   *      grouped by (primaryEntityId, stacktraceHash, frameTypes), each
+   *      stack's frames taken from any one of its samples.
+   * The outer SELECT sorts once and keeps each service's MAX_STACK_FETCH
+   * heaviest rows, as each service's own read cut them. It returns at most
+   * MAX_STACK_FETCH rows a service.
+   *
+   * The service column is named serviceId, a name no column of the table
+   * has, so no alias is read in place of a column (see
+   * buildHeaviestStacksQuery for the frames' rename and for GLOBAL IN).
+   */
+  private static buildServiceStacksQuery(
+    request: FlamegraphRequest,
+  ): Statement {
+    // Both passes read the same samples (buildHeaviestStacksQuery).
+    const where: Statement = SQL` WHERE projectId = ${{
+      type: TableColumnType.ObjectID,
+      value: request.projectId,
+    }}`;
+
+    ProfileAggregationService.appendSampleFilters(where, request);
+
+    const statement: Statement = SQL`
+      SELECT
+        serviceId,
+        stackFrames AS stacktrace,
+        frameTypes,
+        totalValue,
+        sampleCount
+      FROM (
+        SELECT
+          primaryEntityId AS serviceId,
+          any(stacktrace) AS stackFrames,
+          frameTypes,
+          toFloat64(sum(value)) AS totalValue,
+          count() AS sampleCount
+        FROM ${ProfileAggregationService.TABLE_NAME}`;
+
+    statement.append(where);
+
+    statement.append(
+      SQL` AND (primaryEntityId, stacktraceHash) GLOBAL IN (SELECT primaryEntityId, stacktraceHash FROM ${ProfileAggregationService.TABLE_NAME}`,
+    );
+
+    statement.append(where);
+
+    statement.append(
+      SQL` GROUP BY primaryEntityId, stacktraceHash
+           ORDER BY toFloat64(sum(value)) DESC
+           LIMIT ${{
+             type: TableColumnType.Number,
+             value: ProfileAggregationService.MAX_STACK_FETCH,
+           }} BY primaryEntityId)
+        GROUP BY primaryEntityId, stacktraceHash, frameTypes
+      )
+      ORDER BY totalValue DESC
+      LIMIT ${{
+        type: TableColumnType.Number,
+        value: ProfileAggregationService.MAX_STACK_FETCH,
+      }} BY serviceId`,
+    );
+
+    // As buildHeaviestStacksQuery's: its answer is the same kind of rows.
+    statement.append(
+      getQuerySettings({
+        ...INTERACTIVE_READ_TIME_LIMIT,
+        tier: "interactive",
+        boundScanMemory: true,
+        additionalSettings: { output_format_parallel_formatting: 0 },
+      }),
+    );
+
+    return statement;
+  }
+
+  /*
+   * buildWindowTotalQuery for each service at once: the total of `value`
+   * and the number of samples of each service the filters keep.
+   */
+  private static buildServiceWindowTotalsQuery(
+    request: FlamegraphRequest,
+  ): Statement {
+    const statement: Statement = SQL`
+      SELECT
+        primaryEntityId AS serviceId,
+        toFloat64(sum(value)) AS windowTotal,
+        count() AS windowSampleCount
+      FROM ${ProfileAggregationService.TABLE_NAME}
+      WHERE projectId = ${{
+        type: TableColumnType.ObjectID,
+        value: request.projectId,
+      }}
+    `;
+
+    ProfileAggregationService.appendSampleFilters(statement, request);
+
+    statement.append(` GROUP BY primaryEntityId`);
 
     statement.append(
       getQuerySettings({

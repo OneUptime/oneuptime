@@ -106,7 +106,9 @@ import ProfileAggregationService, {
   TracePresenceResult,
   FunctionComparisonRequest,
   FunctionComparisonResult,
+  ServiceHotSpotsItem,
 } from "../Services/ProfileAggregationService";
+import { PROFILE_SERVICE_HOT_SPOTS_MAX_SERVICES } from "../../Types/Telemetry/ProfileServiceHotSpotsApi";
 import { ProfileTypeActivity } from "../../Utils/Profiles/ProfileTypes";
 import MonitorStepProfileMonitor, {
   MonitorStepProfileMonitorUtil,
@@ -5251,6 +5253,142 @@ router.post(
         windowTotal: result.windowTotal,
         windowSampleCount: result.windowSampleCount,
         truncated: result.truncated,
+      });
+    } catch (err: unknown) {
+      next(err);
+    }
+  },
+);
+
+// --- Profile Service Hot Spots Endpoint ---
+
+/*
+ * For each service asked for, what /telemetry/profiles/function-list
+ * answers for that service alone, sorted by self time with a limit of one:
+ * the Profiles overview reads each service's hot spot from it, every
+ * service in one read (#12259). Only the services the caller may read are
+ * answered, each under the id it was asked for.
+ */
+router.post(
+  "/telemetry/profiles/service-hot-spots",
+  ...requireProfileReadAccess,
+  async (
+    req: ExpressRequest,
+    res: ExpressResponse,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const databaseProps: DatabaseCommonInteractionProps =
+        await CommonAPI.getDatabaseCommonInteractionProps(req);
+
+      if (!databaseProps?.tenantId) {
+        return Response.sendErrorResponse(
+          req,
+          res,
+          new BadDataException("A project scope is required."),
+        );
+      }
+
+      const body: JSONObject = req.body as JSONObject;
+
+      // Each service once, under the id it was first asked for.
+      const askedFor: Map<string, string> = new Map();
+
+      for (const id of Array.isArray(body["serviceIds"])
+        ? (body["serviceIds"] as Array<unknown>)
+        : []) {
+        if (typeof id !== "string" || id.trim().length === 0) {
+          continue;
+        }
+
+        const normalized: string = TelemetryReadScopeUtil.normalizeId(id);
+
+        if (!askedFor.has(normalized)) {
+          askedFor.set(normalized, id);
+        }
+      }
+
+      if (askedFor.size === 0) {
+        return Response.sendErrorResponse(
+          req,
+          res,
+          new BadDataException(
+            "Name at least one service in serviceIds to read its hot spot.",
+          ),
+        );
+      }
+
+      if (askedFor.size > PROFILE_SERVICE_HOT_SPOTS_MAX_SERVICES) {
+        return Response.sendErrorResponse(
+          req,
+          res,
+          new BadDataException(
+            `Ask for at most ${PROFILE_SERVICE_HOT_SPOTS_MAX_SERVICES} services' hot spots at once.`,
+          ),
+        );
+      }
+
+      const startTime: Date = body["startTime"]
+        ? OneUptimeDate.fromString(body["startTime"] as string)
+        : OneUptimeDate.addRemoveHours(OneUptimeDate.getCurrentDate(), -1);
+
+      const endTime: Date = body["endTime"]
+        ? OneUptimeDate.fromString(body["endTime"] as string)
+        : OneUptimeDate.getCurrentDate();
+
+      const profileType: string | undefined = body["profileType"]
+        ? (body["profileType"] as string)
+        : undefined;
+
+      const profileTypes: Array<string> | undefined = Array.isArray(
+        body["profileTypes"],
+      )
+        ? (body["profileTypes"] as Array<string>).filter(
+            (t: unknown): t is string => {
+              return typeof t === "string" && t.length > 0;
+            },
+          )
+        : undefined;
+
+      const scope: {
+        serviceIds?: Array<ObjectID>;
+        excludedServiceIds?: Array<ObjectID>;
+      } = await getProfileServiceFilter(
+        ProfileSample,
+        databaseProps,
+        Array.from(askedFor.values()).map((id: string): ObjectID => {
+          return new ObjectID(id);
+        }),
+      );
+
+      const answers: Array<ServiceHotSpotsItem> =
+        await ProfileAggregationService.getServiceHotSpots({
+          projectId: databaseProps.tenantId,
+          startTime,
+          endTime,
+          serviceIds: scope.serviceIds || [],
+          ...(scope.excludedServiceIds !== undefined && {
+            excludedServiceIds: scope.excludedServiceIds,
+          }),
+          ...(profileType !== undefined && { profileType }),
+          ...(profileTypes !== undefined &&
+            profileTypes.length > 0 && { profileTypes }),
+        });
+
+      const services: Array<ServiceHotSpotsItem> = [];
+
+      for (const answer of answers) {
+        const askedAs: string | undefined = askedFor.get(
+          TelemetryReadScopeUtil.normalizeId(answer.serviceId),
+        );
+
+        if (askedAs !== undefined) {
+          services.push({ ...answer, serviceId: askedAs });
+        }
+      }
+
+      return Response.sendJsonObjectResponse(req, res, {
+        services: services as unknown as JSONObject,
       });
     } catch (err: unknown) {
       next(err);
