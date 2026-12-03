@@ -476,7 +476,7 @@ Eine Sonde fragt bis zu `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` Netzwerkgeräte 
 - Geben Sie ihr mehr CPU und Arbeitsspeicher, oder betreiben Sie eine weitere Kopie mit derselben `PROBE_ID` und demselben `PROBE_KEY`: Die Kopien teilen sich ihre Geräte.
 - Verschieben Sie einige ihrer Geräte auf eine andere Sonde.
 
-Solange sie mit ihren Geräten in Rückstand ist, sagt ihre Seite, wie viele sie pro Minute abfragt, wie viele sie abfragen müsste, um jedes so oft wie eingestellt abzufragen, und worauf `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` auf wie vielen Kopien zu setzen ist, damit sie Schritt hält. Die Benachrichtigung an ihre Besitzer sagt dasselbe.
+Solange sie mit ihren Geräten in Rückstand ist, sagt ihre Seite, wie viele sie pro Minute abfragt, wie viele sie abfragen müsste, um jedes so oft wie eingestellt abzufragen, und worauf `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` auf wie vielen Kopien zu setzen ist, damit sie Schritt hält. Die Benachrichtigung an ihre Besitzer sagt dasselbe. Für die Sonden, die ein selbst gehostetes OneUptime selbst betreibt, steht unter OneUptime-Zustand im Admin-Dashboard, was einzustellen ist.
 
 ### Andere Probleme
 

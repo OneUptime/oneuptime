@@ -476,7 +476,7 @@ En sond avfrågar upp till `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` nätverksenhe
 - Ge den mer CPU och minne, eller kör en kopia till med samma `PROBE_ID` och samma `PROBE_KEY`: kopiorna delar på dess enheter.
 - Flytta några av dess enheter till en annan sond.
 
-Medan den ligger efter med sina enheter säger dess sida hur många den avfrågar per minut, hur många den behöver avfråga för att avfråga varje enhet så ofta som inställt, och vad `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` ska sättas till på hur många kopior för att hinna med. Aviseringen som dess ägare får säger detsamma.
+Medan den ligger efter med sina enheter säger dess sida hur många den avfrågar per minut, hur många den behöver avfråga för att avfråga varje enhet så ofta som inställt, och vad `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` ska sättas till på hur många kopior för att hinna med. Aviseringen som dess ägare får säger detsamma. För de sonder som en självhostad OneUptime själv kör säger OneUptime-hälsa i Administratörspanelen vad som ska ställas in.
 
 ### Andra problem
 

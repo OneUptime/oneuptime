@@ -476,7 +476,7 @@ A probe polls up to `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` network devices at o
 - Give it more CPU and memory, or run another copy of it with the same `PROBE_ID` and `PROBE_KEY`: the copies share its devices.
 - Move some of its devices to another probe.
 
-While it is behind on its devices, its page says how many it polls a minute, how many it needs to poll so that each is polled as often as set, and what to set `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` to on how many copies of it to keep up. The notice its owners get says the same.
+While it is behind on its devices, its page says how many it polls a minute, how many it needs to poll so that each is polled as often as set, and what to set `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` to on how many copies of it to keep up. The notice its owners get says the same. For the probes a self-hosted OneUptime runs itself, OneUptime Health in the Admin Dashboard says what to set.
 
 ### Other problems
 

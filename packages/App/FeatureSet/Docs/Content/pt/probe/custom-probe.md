@@ -476,7 +476,7 @@ Uma sonda consulta até `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` dispositivos de 
 - Dê a ela mais CPU e memória, ou execute outra cópia com o mesmo `PROBE_ID` e o mesmo `PROBE_KEY`: as cópias dividem os dispositivos dela.
 - Mova alguns dos dispositivos dela para outra sonda.
 
-Enquanto ela está atrasada com seus dispositivos, a página dela diz quantos consulta por minuto, quantos precisa consultar para consultar cada um com a frequência configurada, e para qual valor definir `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY`, e em quantas cópias, para acompanhar o ritmo. O aviso que os proprietários dela recebem diz o mesmo.
+Enquanto ela está atrasada com seus dispositivos, a página dela diz quantos consulta por minuto, quantos precisa consultar para consultar cada um com a frequência configurada, e para qual valor definir `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY`, e em quantas cópias, para acompanhar o ritmo. O aviso que os proprietários dela recebem diz o mesmo. Para as sondas que um OneUptime auto-hospedado executa por conta própria, a Integridade do OneUptime no Painel do administrador diz o que definir.
 
 ### Outros problemas
 
