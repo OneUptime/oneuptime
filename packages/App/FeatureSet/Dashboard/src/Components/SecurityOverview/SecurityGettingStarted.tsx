@@ -1,5 +1,4 @@
 import AppLink from "../AppLink/AppLink";
-import SecurityCaseApi from "../SecurityCase/SecurityCaseApi";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import {
   SecuritySetupStatus,
@@ -11,6 +10,7 @@ import {
   didTurnOnAnything,
   getSecuritySetupSteps,
 } from "./SecuritySetupModel";
+import SecuritySetupApi from "./SecuritySetupApi";
 import {
   SecuritySetupTestButton,
   SecuritySetupTestResultLine,
@@ -241,7 +241,7 @@ const SecurityGettingStarted: FunctionComponent<ComponentProps> = (
     setError("");
 
     try {
-      setTurnedOn(await SecurityCaseApi.turnOnRecommended());
+      setTurnedOn(await SecuritySetupApi.turnOnRecommended());
       props.onChanged();
     } catch (err) {
       // The server's sentence for a role or a plan; the product's own for anything else.

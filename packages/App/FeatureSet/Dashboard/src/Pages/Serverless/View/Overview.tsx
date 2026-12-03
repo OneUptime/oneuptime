@@ -15,7 +15,9 @@ import ServerlessFunction from "Common/Models/DatabaseModels/ServerlessFunction"
 import ServerlessFunctionInstance from "Common/Models/DatabaseModels/ServerlessFunctionInstance";
 import React, {
   FunctionComponent,
+  lazy,
   ReactElement,
+  Suspense,
   useEffect,
   useRef,
   useState,
@@ -54,10 +56,20 @@ import {
   SpanMetrics,
 } from "../../../Components/TelemetryResource/telemetryMetrics";
 import { SERVERLESS_METRIC_DESCRIPTIONS } from "../../../Components/MetricDescriptions/ServerlessMetricDescriptions";
-import ResourceSecurityCard from "../../../Components/SecurityConnections/ResourceSecurityCard";
 import { SecurityConnectionKind } from "Common/Types/SecurityCase/SecurityConnection";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
+
+/*
+ * What Security Events found about the record downloads when its card
+ * draws (#12636), as a monitor's does (#12616): the card's API reads the
+ * setup model, which brings the detection rule library with it.
+ */
+const ResourceSecurityCard: React.LazyExoticComponent<
+  typeof import("../../../Components/SecurityConnections/ResourceSecurityCard").default
+> = lazy(() => {
+  return import("../../../Components/SecurityConnections/ResourceSecurityCard");
+});
 
 const DEFAULT_RANGE: RangeStartAndEndDateTime = {
   range: TimeRange.PAST_ONE_HOUR,
@@ -479,11 +491,15 @@ const ServerlessFunctionOverview: FunctionComponent<
        * may read it (Components/SecurityConnections).
        */}
       <div className="mt-6">
-        <ResourceSecurityCard
-          kind={SecurityConnectionKind.ServerlessFunction}
-          modelId={modelId}
-          refreshToken={lastRefreshedAt ? lastRefreshedAt.getTime() : undefined}
-        />
+        <Suspense fallback={<></>}>
+          <ResourceSecurityCard
+            kind={SecurityConnectionKind.ServerlessFunction}
+            modelId={modelId}
+            refreshToken={
+              lastRefreshedAt ? lastRefreshedAt.getTime() : undefined
+            }
+          />
+        </Suspense>
       </div>
     </TimeRangeZoomScope>
   );

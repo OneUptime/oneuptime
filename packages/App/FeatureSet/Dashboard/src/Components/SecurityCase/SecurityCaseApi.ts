@@ -17,14 +17,6 @@ import {
   parseOverview,
 } from "./SecurityCaseApiTypes";
 import {
-  SecuritySetupStatus,
-  SecuritySetupTestResult,
-  TurnOnRecommendedResult,
-  parseSecuritySetupStatus,
-  parseSetupTestResult,
-  parseTurnOnRecommendedResult,
-} from "../SecurityOverview/SecuritySetupModel";
-import {
   SecurityCaseTriageStatusView,
   parseSecurityCaseTriageStatus,
 } from "./SecurityCaseAiTriage";
@@ -136,6 +128,15 @@ async function post(route: string, data: JSONObject): Promise<JSONObject> {
     ? (body as JSONObject)
     : {};
 }
+
+/*
+ * The same, for the setup's calls (SecurityOverview/SecuritySetupApi). They
+ * live beside the setup model, which looks the recommended rules up in the
+ * detection rule library. Held here, they brought the model and the library
+ * with every page that reads a case, a record's findings or its events
+ * (#12636).
+ */
+export { post as postSecurityRoute };
 
 export default class SecurityCaseApi {
   /*
@@ -320,34 +321,6 @@ export default class SecurityCaseApi {
         incidentId: incidentId.toString(),
       }),
     );
-  }
-
-  // How Security is set up: the Overview's pipeline and Get started.
-  public static async getSetupStatus(): Promise<SecuritySetupStatus> {
-    return parseSecuritySetupStatus(
-      await post("/security-case/setup/status", {}),
-    );
-  }
-
-  /*
-   * The one click: your logs as a source, the recommended rules and the
-   * Enrich New Cases playbook - or only the parts asked for.
-   */
-  public static async turnOnRecommended(
-    options: { logs?: boolean; detections?: boolean; playbook?: boolean } = {},
-  ): Promise<TurnOnRecommendedResult> {
-    return parseTurnOnRecommendedResult(
-      await post("/security-case/setup/turn-on-recommended", {
-        logs: options.logs !== false,
-        detections: options.detections !== false,
-        playbook: options.playbook !== false,
-      }),
-    );
-  }
-
-  // A harmless simulated attack through the real pipeline.
-  public static async runSetupTest(): Promise<SecuritySetupTestResult> {
-    return parseSetupTestResult(await post("/security-case/setup/test", {}));
   }
 
   public static async decideApproval(data: {
