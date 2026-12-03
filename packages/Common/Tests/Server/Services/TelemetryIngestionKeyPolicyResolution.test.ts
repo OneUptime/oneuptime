@@ -83,6 +83,15 @@ jest.mock("../../../Server/Services/DatabaseService", () => {
       // no-op
     }
 
+    // A log kept as long as the server's admin sets (#12202).
+    public hardDeleteItemsOlderThanServerLogRetention(): void {
+      // no-op
+    }
+
+    public onlyPurgeByAgeRowsWhere(): void {
+      // no-op
+    }
+
     public setDoNotAllowDelete(): void {
       // no-op
     }
