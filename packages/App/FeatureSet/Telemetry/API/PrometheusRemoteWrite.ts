@@ -1,4 +1,6 @@
-import TelemetryIngest from "Common/Server/Middleware/TelemetryIngest";
+import TelemetryIngest, {
+  TelemetryIngestRouteOptions,
+} from "Common/Server/Middleware/TelemetryIngest";
 import TelemetryIngestionDisabled from "Common/Server/Middleware/TelemetryIngestionDisabled";
 import TelemetryIngestSurface from "Common/Types/Telemetry/TelemetryIngestSurface";
 import Express, {
@@ -23,6 +25,16 @@ import PrometheusRemoteWriteIngestService from "../Services/PrometheusRemoteWrit
 
 const router: ExpressRouter = Express.getRouter();
 
+/*
+ * While OneUptime catches up (TelemetryIngestShedding): a write request is
+ * refused before its body is read, and answered 503 with a Retry-After as
+ * text, which Prometheus sends again - not the guard's 429, which it drops
+ * unless queue_config's retry_on_http_429 is set (#12659).
+ */
+const SHED_AS_BUSY: TelemetryIngestRouteOptions = {
+  answerShed: PrometheusRemoteWriteIngestService.answerShed,
+};
+
 // PROMETHEUS_REMOTE_WRITE_PATH (Types/Telemetry/CompatibleIngest).
 router.post(
   "/prometheus/api/v1/write",
@@ -36,7 +48,11 @@ router.post(
     CompatibleCredentialScheme.Basic,
   ]),
   PrometheusRemoteWriteIngestService.setProductType,
-  TelemetryIngest.forSurface(TelemetryIngestSurface.PrometheusRemoteWrite),
+  TelemetryIngest.forSurface(
+    TelemetryIngestSurface.PrometheusRemoteWrite,
+    undefined,
+    SHED_AS_BUSY,
+  ),
   async (
     req: ExpressRequest,
     res: ExpressResponse,

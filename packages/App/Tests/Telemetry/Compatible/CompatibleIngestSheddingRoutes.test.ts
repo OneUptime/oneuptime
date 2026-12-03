@@ -98,7 +98,11 @@ import zlib from "zlib";
  *   - a request read because one of its signals is still taken, but which
  *     holds one that is not, is refused whole before any of it is queued,
  *     with the same answer - and counted against its key, never logged as
- *     an error.
+ *     an error;
+ *   - a remote write request is refused before its body is read with
+ *     remote write's own 503 and a Retry-After, which Prometheus retries -
+ *     not the guard's 429, which it drops unless queue_config's
+ *     retry_on_http_429 is set (#12659).
  */
 
 jest.setTimeout(120000);
@@ -525,6 +529,23 @@ const REMOTE_WRITE: Buffer = snappyCompress(
     ).finish(),
   ),
 );
+
+const REMOTE_WRITE_URL: string = `${COMPATIBLE_INGEST_URL_PREFIX}${PROMETHEUS_REMOTE_WRITE_PATH}`;
+
+// As Prometheus sends remote write 1.0, keyed by its `authorization` setting.
+const REMOTE_WRITE_HEADERS: Record<string, string> = {
+  authorization: `Bearer ${INGESTION_KEY}`,
+  "content-type": "application/x-protobuf",
+  "content-encoding": "snappy",
+  "x-prometheus-remote-write-version": "0.1.0",
+};
+
+// And 2.0 (protobuf_message: io.prometheus.write.v2.Request).
+const REMOTE_WRITE_V2_HEADERS: Record<string, string> = {
+  ...REMOTE_WRITE_HEADERS,
+  "content-type": "application/x-protobuf;proto=io.prometheus.write.v2.Request",
+  "x-prometheus-remote-write-version": "2.0.0",
+};
 
 const signalsOf: (list: Array<QueuedJob>) => Array<string> = (
   list: Array<QueuedJob>,
@@ -967,18 +988,10 @@ describe("Loki and remote write, refused at the door already, refused alike at t
     });
     shed(ProductType.Metrics);
 
-    const response: RouteResponse = await send(
-      url(`${COMPATIBLE_INGEST_URL_PREFIX}${PROMETHEUS_REMOTE_WRITE_PATH}`),
-      {
-        headers: {
-          authorization: `Bearer ${INGESTION_KEY}`,
-          "content-type": "application/x-protobuf",
-          "content-encoding": "snappy",
-          "x-prometheus-remote-write-version": "0.1.0",
-        },
-        body: REMOTE_WRITE,
-      },
-    );
+    const response: RouteResponse = await send(url(REMOTE_WRITE_URL), {
+      headers: REMOTE_WRITE_HEADERS,
+      body: REMOTE_WRITE,
+    });
 
     expect(response.status).toBe(503);
     expect(response.headers.get("retry-after")).toBe("30");
@@ -986,6 +999,138 @@ describe("Loki and remote write, refused at the door already, refused alike at t
     expect(jobs).toEqual([]);
     expectCountedOnce(ProductType.Metrics);
     expect(errorsLogged()).toBe(0);
+  });
+});
+
+describe("Prometheus remote write: refused before its body is read with the 503 Prometheus retries (#12659)", () => {
+  test("a write while metrics are refused: 503 with a Retry-After and the refusal's words as text, its body never read - 1.0 and 2.0, at either path", async () => {
+    shed(ProductType.Metrics);
+
+    for (const path of [REMOTE_WRITE_URL, PROMETHEUS_REMOTE_WRITE_PATH]) {
+      for (const headers of [REMOTE_WRITE_HEADERS, REMOTE_WRITE_V2_HEADERS]) {
+        const response: RouteResponse = await send(url(path), {
+          headers: headers,
+          body: REMOTE_WRITE,
+        });
+        const sent: string = `${path} ${headers["content-type"]}`;
+
+        expect([sent, response.status]).toEqual([sent, 503]);
+        expect(response.headers.get("retry-after")).toBe("30");
+        expect(response.headers.get("content-type")).toMatch(/^text\/plain/);
+        expect(response.text).toBe(refusalOf(ProductType.Metrics).message);
+        // Nothing was written, so nothing is said to be.
+        expect(
+          response.headers.get("x-prometheus-remote-write-samples-written"),
+        ).toBeNull();
+      }
+    }
+
+    // Asked about metrics alone, once a request, and counted once a request under them.
+    expect(asked()).toEqual([
+      ProductType.Metrics,
+      ProductType.Metrics,
+      ProductType.Metrics,
+      ProductType.Metrics,
+    ]);
+    expect(countedUnder()).toEqual([
+      QUEUE_REFUSAL_SURFACE_FOR_SIGNAL[ProductType.Metrics],
+      QUEUE_REFUSAL_SURFACE_FOR_SIGNAL[ProductType.Metrics],
+      QUEUE_REFUSAL_SURFACE_FOR_SIGNAL[ProductType.Metrics],
+      QUEUE_REFUSAL_SURFACE_FOR_SIGNAL[ProductType.Metrics],
+    ]);
+    expectNothingReadOrQueued();
+    expect(errorsLogged()).toBe(0);
+  });
+
+  test("counted against the key as before: once, for its project and key, as a project far ahead of the workers", async () => {
+    shed(ProductType.Metrics);
+
+    const response: RouteResponse = await send(url(REMOTE_WRITE_URL), {
+      headers: REMOTE_WRITE_HEADERS,
+      body: REMOTE_WRITE,
+    });
+
+    expect(response.status).toBe(503);
+    expectCountedOnce(ProductType.Metrics);
+  });
+
+  test("a queue nearly full for everyone is answered the same way, and counted under a reason of its own", async () => {
+    shedKind = TelemetryIngestionBudgetRefusalKind.QueueFull;
+    shed(ProductType.Metrics);
+
+    const response: RouteResponse = await send(url(REMOTE_WRITE_URL), {
+      headers: REMOTE_WRITE_HEADERS,
+      body: REMOTE_WRITE,
+    });
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get("retry-after")).toBe("30");
+    expect(response.text).toBe(refusalOf(ProductType.Metrics).message);
+    expectNothingReadOrQueued();
+    expectCountedOnce(ProductType.Metrics);
+  });
+
+  test("a write is taken while only logs, traces and profiles are refused", async () => {
+    shed(ProductType.Logs, ProductType.Traces, ProductType.Profiles);
+
+    const response: RouteResponse = await send(url(REMOTE_WRITE_URL), {
+      headers: REMOTE_WRITE_HEADERS,
+      body: REMOTE_WRITE,
+    });
+
+    expect(response.status).toBe(204);
+    expect(signalsOf(jobs)).toEqual(["metrics"]);
+    expect(decidedAtQueue).toEqual([true]);
+    expect(new Set(asked())).toEqual(new Set([ProductType.Metrics]));
+    expect(recordRefusal).not.toHaveBeenCalled();
+  });
+
+  test("the key is checked first: a write with no key, or an unknown one, is still a 401, the catching up never asked about", async () => {
+    shed(...ALL_SIGNALS);
+
+    for (const authorization of [undefined, "Bearer not-a-key"]) {
+      const headers: Record<string, string> = { ...REMOTE_WRITE_HEADERS };
+
+      if (authorization) {
+        headers["authorization"] = authorization;
+      } else {
+        delete headers["authorization"];
+      }
+
+      const response: RouteResponse = await send(url(REMOTE_WRITE_URL), {
+        headers: headers,
+        body: REMOTE_WRITE,
+      });
+
+      expect([authorization, response.status]).toEqual([authorization, 401]);
+    }
+
+    expect(asked()).toEqual([]);
+    expectNothingReadOrQueued();
+  });
+
+  test("the route's own answer is for catching up alone: a budget's rate refusal is still the guard's 429, which Prometheus may be told to retry", async () => {
+    jest.spyOn(TelemetryIngestionBudget, "admit").mockResolvedValue({
+      refusal: {
+        kind: TelemetryIngestionBudgetRefusalKind.RateLimited,
+        scope: TelemetryIngestionBudgetScope.Project,
+        signal: ProductType.Metrics,
+        message: "Over the project's metrics rate.",
+        retryAfterSeconds: 2,
+        resetsAt: RESETS_AT,
+      },
+      charge: null,
+    } as never);
+
+    const response: RouteResponse = await send(url(REMOTE_WRITE_URL), {
+      headers: REMOTE_WRITE_HEADERS,
+      body: REMOTE_WRITE,
+    });
+
+    expect(response.status).toBe(429);
+    expect(response.headers.get("retry-after")).toBe("2");
+    expect(response.json()["message"]).toBe("Over the project's metrics rate.");
+    expect(jobs).toEqual([]);
   });
 });
 
@@ -1026,6 +1171,13 @@ const NEVER_READ: Array<NeverReadCase> = [
     headers: SENTRY_HEADERS,
     signals: [ProductType.Traces, ProductType.Logs, ProductType.Profiles],
     status: 429,
+  },
+  {
+    how: "a remote write request",
+    path: REMOTE_WRITE_URL,
+    headers: REMOTE_WRITE_HEADERS,
+    signals: [ProductType.Metrics],
+    status: 503,
   },
 ];
 
