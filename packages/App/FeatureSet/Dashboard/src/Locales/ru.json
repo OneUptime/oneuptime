@@ -71343,5 +71343,11 @@
   "The episode opens only once {{count}} matching alerts are ongoing._one": "Эпизод открывается, только когда число открытых подходящих оповещений достигает {{count}}.",
   "The episode opens only once {{count}} matching incidents are ongoing.": "Эпизод открывается, только когда число открытых подходящих инцидентов достигает {{count}}.",
   "The episode opens only once {{count}} matching incidents are ongoing._one": "Эпизод открывается, только когда число открытых подходящих инцидентов достигает {{count}}.",
-  "a grouping rule you can't see": "правило группировки, которое вам не видно"
+  "a grouping rule you can't see": "правило группировки, которое вам не видно",
+  "Internal record of an edit to the live document an incident's postmortem is written in together, kept until it is folded into the document.": "Служебная запись правки общего документа, в котором постмортем инцидента пишут вместе; хранится, пока правку не объединят с документом.",
+  "Pending Edit Bytes": "Объём ожидающих правок (байт)",
+  "Pending Edit Count": "Число ожидающих правок",
+  "Postmortem Document Edit": "Правка документа постмортема",
+  "Postmortem Document Edits": "Правки документов постмортемов",
+  "Yjs Update": "Обновление Yjs"
 }

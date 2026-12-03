@@ -71343,5 +71343,11 @@
   "The episode opens only once {{count}} matching alerts are ongoing._one": "Episoden åbnes først, når {{count}} matchende advarsel er igangværende.",
   "The episode opens only once {{count}} matching incidents are ongoing.": "Episoden åbnes først, når {{count}} matchende hændelser er igangværende.",
   "The episode opens only once {{count}} matching incidents are ongoing._one": "Episoden åbnes først, når {{count}} matchende hændelse er igangværende.",
-  "a grouping rule you can't see": "en grupperingsregel, du ikke kan se"
+  "a grouping rule you can't see": "en grupperingsregel, du ikke kan se",
+  "Internal record of an edit to the live document an incident's postmortem is written in together, kept until it is folded into the document.": "Intern registrering af en ændring af det live dokument, hvor en hændelses postmortem skrives i fællesskab, gemt, indtil den er flettet ind i dokumentet.",
+  "Pending Edit Bytes": "Bytes i ventende ændringer",
+  "Pending Edit Count": "Antal ventende ændringer",
+  "Postmortem Document Edit": "Ændring af postmortem-dokument",
+  "Postmortem Document Edits": "Ændringer af postmortem-dokument",
+  "Yjs Update": "Yjs-opdatering"
 }

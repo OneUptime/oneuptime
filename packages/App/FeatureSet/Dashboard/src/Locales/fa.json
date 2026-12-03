@@ -71343,5 +71343,11 @@
   "The episode opens only once {{count}} matching alerts are ongoing._one": "اپیزود تنها زمانی باز می‌شود که {{count}} هشدار منطبق در جریان باشد.",
   "The episode opens only once {{count}} matching incidents are ongoing.": "اپیزود تنها زمانی باز می‌شود که {{count}} حادثه منطبق در جریان باشند.",
   "The episode opens only once {{count}} matching incidents are ongoing._one": "اپیزود تنها زمانی باز می‌شود که {{count}} حادثه منطبق در جریان باشد.",
-  "a grouping rule you can't see": "قاعده گروه‌بندی‌ای که نمی‌توانید ببینید"
+  "a grouping rule you can't see": "قاعده گروه‌بندی‌ای که نمی‌توانید ببینید",
+  "Internal record of an edit to the live document an incident's postmortem is written in together, kept until it is folded into the document.": "سابقهٔ داخلی یک ویرایش در سند زنده‌ای که گزارش پس از حادثهٔ یک حادثه به‌طور مشترک در آن نوشته می‌شود، که تا ادغام در سند نگه داشته می‌شود.",
+  "Pending Edit Bytes": "بایت‌های ویرایش‌های در انتظار",
+  "Pending Edit Count": "تعداد ویرایش‌های در انتظار",
+  "Postmortem Document Edit": "ویرایش سند گزارش پس از حادثه",
+  "Postmortem Document Edits": "ویرایش‌های سند گزارش پس از حادثه",
+  "Yjs Update": "به‌روزرسانی Yjs"
 }

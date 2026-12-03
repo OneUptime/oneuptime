@@ -1915,6 +1915,7 @@ export default abstract class Realtime {
             canEdit: access.canEdit,
             person: await documents.describePerson(session.userId),
             awarenessClients: new Map<number, number>(),
+            known: opening.known,
           };
         }
       } catch (err) {

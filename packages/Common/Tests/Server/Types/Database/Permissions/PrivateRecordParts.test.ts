@@ -398,6 +398,8 @@ const NAMES_BUT_IS_NO_PART: Record<string, string> = {
   Incident: "a private kind itself; its episode is OneUptime's to write",
   IncidentPostmortemDocument:
     "the live document of an incident's postmortem, read and written only by OneUptime, for whoever reads the incident (#12071)",
+  IncidentPostmortemDocumentEdit:
+    "an edit of that live document, kept until it is folded into it, read and written only by OneUptime (#12174)",
   RumSessionPin: "a session replay pinned to it, a record of RUM",
   RumSessionReplayView: "a session replay's view, a record of RUM",
   SecurityCase: "a security case, which may point at one",

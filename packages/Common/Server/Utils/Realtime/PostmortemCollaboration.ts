@@ -11,6 +11,7 @@ import RealtimeReaders, { RealtimeReaderIdentity } from "./RealtimeReaders";
 import {
   PostmortemDocumentAccess,
   PostmortemDocumentDelivery,
+  PostmortemDocumentKnownState,
   PostmortemDocumentMembership,
   PostmortemDocumentOpening,
   PostmortemDocumentOutgoingEvent,
@@ -29,11 +30,13 @@ import Query from "../../Types/Database/Query";
 import IncidentService from "../../Services/IncidentService";
 import IncidentPostmortemDocumentService, {
   ClosedPostmortemEditingSession,
+  KeptPostmortemEdit,
   OpenedPostmortemDocument,
   POSTMORTEM_EDITING_SESSION_IDLE_MS,
   POSTMORTEM_WRITE_BACK_MAX_WAIT_MS,
   POSTMORTEM_WRITE_BACK_QUIET_MS,
   PostmortemWriteBack,
+  readKnownDocumentState,
 } from "../../Services/IncidentPostmortemDocumentService";
 import UserService from "../../Services/UserService";
 import IncidentPostmortemVersionService from "../../Services/IncidentPostmortemVersionService";
@@ -84,11 +87,17 @@ import * as Y from "yjs";
  *     them to the room's sockets whose person may read the incident now -
  *     one delivery at a time per room, with what arrives while one is on
  *     its way leaving, merged, as soon as it is done (#12169).
- *   - What is kept: each edit at once (IncidentPostmortemDocumentService),
- *     the incident's note written back once the edits settle, and the
- *     editing session closed once nobody has edited for a while - here, by
- *     a timer on the App server that heard the edits, and by the Workers'
- *     sweep for an App server that stopped (settle).
+ *   - What is kept: each edit at once, added to the document's edit log
+ *     (IncidentPostmortemDocumentService, #12174), the incident's note
+ *     written back once the edits settle, and the editing session closed
+ *     once nobody has edited for a while - here, by a timer on the App
+ *     server that heard the edits, and by the Workers' sweep for an App
+ *     server that stopped (settle). What a page sends back as it joins is
+ *     no edit when the document holds all of it: told from what the page
+ *     was given, without reading the stored document, unless edits of
+ *     others reached the page as it joined. The log is folded into the
+ *     document as it is written back, or at once when it grows long
+ *     (foldEditLog).
  */
 
 /*
@@ -149,6 +158,9 @@ export default class PostmortemCollaboration {
 
   private static sessionTimers: Map<string, ReturnType<typeof setTimeout>> =
     new Map<string, ReturnType<typeof setTimeout>>();
+
+  // The incidents whose edit log this server is folding now.
+  private static folding: Set<string> = new Set<string>();
 
   // ---- who may join and edit ---------------------------------------------------
 
@@ -364,8 +376,10 @@ export default class PostmortemCollaboration {
 
   /*
    * The incident's postmortem document for a page that holds `stateVector`
-   * of it: what it is missing, and what the server holds. Null when the
-   * incident is gone.
+   * of it: what it is missing, and what the server holds - kept with the
+   * page's place in the room, so what it sends back as it joins is told
+   * from no edit without reading the stored document (#12174). Null when
+   * the incident is gone.
    */
   @CaptureSpan()
   public static async openForPage(data: {
@@ -392,10 +406,15 @@ export default class PostmortemCollaboration {
       }
     }
 
+    const known: PostmortemDocumentKnownState = readKnownDocumentState(
+      opened.state,
+    );
+
     return {
       update: update,
-      stateVector: Y.encodeStateVectorFromUpdate(opened.state),
+      stateVector: known.stateVector,
       mergedUpdate: opened.mergedUpdate,
+      known: known,
     };
   }
 
@@ -411,16 +430,24 @@ export default class PostmortemCollaboration {
     update: Uint8Array;
     userId: string;
   }): Promise<void> {
-    const isChanged: boolean =
+    const kept: KeptPostmortemEdit =
       await IncidentPostmortemDocumentService.applyUpdate({
         incidentId: new ObjectID(data.membership.incidentId),
         update: data.update,
         userId: new ObjectID(data.userId),
+        known: data.membership.known,
       });
 
+    // The page's first edit since it joined is done with: the rest it made.
+    data.membership.known = undefined;
+
     // Nothing new: nothing to hand the others, nothing to write back.
-    if (!isChanged) {
+    if (!kept.isChanged) {
       return;
+    }
+
+    if (kept.isFoldDue) {
+      this.foldEditLog(data.membership.incidentId);
     }
 
     this.queueEvent({
@@ -711,6 +738,31 @@ export default class PostmortemCollaboration {
     }
   }
 
+  /*
+   * Folds the document's edit log into its state, now and once at a time
+   * per incident on this server, without holding up the edit that found
+   * the log long (#12174).
+   */
+  public static foldEditLog(incidentId: string): void {
+    const key: string = normalizeRealtimeId(incidentId);
+
+    if (this.folding.has(key)) {
+      return;
+    }
+
+    this.folding.add(key);
+
+    IncidentPostmortemDocumentService.compact({
+      incidentId: new ObjectID(key),
+    })
+      .catch((error: unknown): void => {
+        logger.error(error);
+      })
+      .finally((): void => {
+        this.folding.delete(key);
+      });
+  }
+
   // ---- settling ---------------------------------------------------------------------
 
   /*
@@ -915,6 +967,7 @@ export default class PostmortemCollaboration {
     this.roomDeliveries.clear();
     this.writeBackTimers.clear();
     this.sessionTimers.clear();
+    this.folding.clear();
     this.awarenessSpeakers.clear();
     this.memberships = new WeakMap<
       PostmortemDocumentSocket,
