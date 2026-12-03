@@ -1035,11 +1035,60 @@ export function buildTabAggregateStatement(data: {
     GROUP BY rumApplicationId, tabId`;
 }
 
+/*
+ * The starts a session's header versions can have, as far as the caller
+ * knows them (#12249): from the chunks, the earliest session start any of
+ * them carries and the latest chunk end up to now; from the never-finalized sweep,
+ * the start it found. buildProvisionalHeaderStatement widens them by
+ * SESSION_REPLAY_MAX_SESSION_MS on each side.
+ */
+export interface HeaderStartTimeBounds {
+  earliestUnixMs: number;
+  latestUnixMs: number;
+}
+
+/*
+ * What the chunks say about the starts of the session's header versions,
+ * or nothing when they carry no start.
+ *
+ * Every provisional version is written with the start its own upload's
+ * chunk carries, and every later version takes a start from an existing
+ * version (or from the chunks when there is none). A chunk's start is no
+ * later than its own end, so the versions start between the chunks'
+ * earliest start and their last end. The margin the statement adds covers
+ * a version whose own chunk is gone, and a last end moved back to the
+ * footage (resolveTabRecordingEndUnixMs).
+ *
+ * The last end counts only up to now. Ingest clamps every start to its
+ * own clock, so no version starts after it arrived. A chunk's end is its
+ * start plus an offset the recorder chose, though, and a chunk can end
+ * within hours of the last instant DateTime64(9) holds (2262-04-11). The
+ * margin would carry the bound past it, and ClickHouse refuses such a
+ * query parameter (DECIMAL_OVERFLOW): the session would never finalize.
+ */
+export function headerStartTimeBoundsOf(
+  aggregate: SessionChunkAggregate,
+  nowUnixMs: number,
+): HeaderStartTimeBounds | undefined {
+  if (aggregate.sessionStartUnixMs <= 0) {
+    return undefined;
+  }
+
+  return {
+    earliestUnixMs: aggregate.sessionStartUnixMs,
+    latestUnixMs: Math.max(
+      aggregate.sessionStartUnixMs,
+      Math.min(aggregate.lastChunkEndUnixMs, nowUnixMs),
+    ),
+  };
+}
+
 export function buildProvisionalHeaderStatement(data: {
   databaseName: string;
   projectId: ObjectID;
   rumApplicationId: string;
   sessionId: string;
+  startTimeBounds?: HeaderStartTimeBounds | undefined;
 }): Statement {
   /*
    * rumApplicationId is in the WHERE clause purely for key-range pruning
@@ -1063,8 +1112,18 @@ export function buildProvisionalHeaderStatement(data: {
    * at the earliest, the row there is replaced, and every other version
    * starts at or after the newest. A window aggregate, like the identity
    * below, so it reads every version of the session.
+   *
+   * With startTimeBounds, only the starts the versions can have are read
+   * (#12249). The table is sorted (projectId, rumApplicationId,
+   * startTime, sessionId) and partitioned by day, so without them each
+   * lookup probes the sessionId index of every granule of the application
+   * in its whole retention. The bounds are widened by the longest a
+   * session records on each side, and they must hold every version, not
+   * only the newest: the earliest start and the identity are read across
+   * versions. readProvisionalHeaderRow reads the whole retention when
+   * nothing is found within them.
    */
-  return SQL`
+  const statement: Statement = SQL`
     SELECT
       toString(min(startTime) OVER ()) AS startTimeText,
       toUnixTimestamp64Milli(min(startTime) OVER ()) AS startTimeUnixMs,
@@ -1158,9 +1217,63 @@ export function buildProvisionalHeaderStatement(data: {
     }} AND sessionId = ${{
       type: TableColumnType.Text,
       value: data.sessionId,
-    }}
+    }}`;
+
+  if (data.startTimeBounds) {
+    statement.append(SQL`
+      AND startTime >= ${{
+        type: TableColumnType.DateTime64,
+        value: new Date(
+          data.startTimeBounds.earliestUnixMs - SESSION_REPLAY_MAX_SESSION_MS,
+        ),
+      }}
+      AND startTime <= ${{
+        type: TableColumnType.DateTime64,
+        value: new Date(
+          data.startTimeBounds.latestUnixMs + SESSION_REPLAY_MAX_SESSION_MS,
+        ),
+      }}`);
+  }
+
+  statement.append(`
     ORDER BY version DESC
-    LIMIT 1`;
+    LIMIT 1`);
+
+  return statement;
+}
+
+/*
+ * The newest provisional header of one application's share of a session,
+ * read within the starts its versions can have, and across the
+ * application's whole retention only when nothing is there: a header
+ * whose start no chunk vouches for (a lost chunk 0, an ingest that
+ * clamped against a far later instant) is still found.
+ */
+async function readProvisionalHeaderRow(data: {
+  databaseName: string;
+  projectId: ObjectID;
+  rumApplicationId: string;
+  sessionId: string;
+  startTimeBounds?: HeaderStartTimeBounds | undefined;
+}): Promise<JSONObject | undefined> {
+  if (data.startTimeBounds) {
+    const bounded: Array<JSONObject> = await readRows(
+      buildProvisionalHeaderStatement(data),
+    );
+
+    if (bounded[0]) {
+      return bounded[0];
+    }
+  }
+
+  const unbounded: Array<JSONObject> = await readRows(
+    buildProvisionalHeaderStatement({
+      ...data,
+      startTimeBounds: undefined,
+    }),
+  );
+
+  return unbounded[0];
 }
 
 /*
@@ -2504,16 +2617,16 @@ export async function finalizeSessionWithTabs(data: {
     let header: ProvisionalSessionHeader | null = null;
 
     if (aggregate.rumApplicationId) {
-      const headerRows: Array<JSONObject> = await readRows(
-        buildProvisionalHeaderStatement({
-          databaseName: data.databaseName,
-          projectId: data.projectId,
-          rumApplicationId: aggregate.rumApplicationId,
-          sessionId: data.sessionId,
-        }),
-      );
-
-      const headerRow: JSONObject | undefined = headerRows[0];
+      const headerRow: JSONObject | undefined = await readProvisionalHeaderRow({
+        databaseName: data.databaseName,
+        projectId: data.projectId,
+        rumApplicationId: aggregate.rumApplicationId,
+        sessionId: data.sessionId,
+        startTimeBounds: headerStartTimeBoundsOf(
+          aggregate,
+          writtenAt.getTime(),
+        ),
+      });
 
       if (headerRow) {
         header = parseProvisionalHeaderRow(headerRow);
@@ -3736,17 +3849,25 @@ async function sealLostSession(data: {
   projectId: ObjectID;
   rumApplicationId: string;
   sessionId: string;
+  /*
+   * The start the sweep found for the session, 0 when it could not parse
+   * one. Its chunks are gone, so it is the only start the seal knows.
+   */
+  startTimeUnixMs: number;
 }): Promise<boolean> {
-  const headerRows: Array<JSONObject> = await readRows(
-    buildProvisionalHeaderStatement({
-      databaseName: data.databaseName,
-      projectId: data.projectId,
-      rumApplicationId: data.rumApplicationId,
-      sessionId: data.sessionId,
-    }),
-  );
-
-  const headerRow: JSONObject | undefined = headerRows[0];
+  const headerRow: JSONObject | undefined = await readProvisionalHeaderRow({
+    databaseName: data.databaseName,
+    projectId: data.projectId,
+    rumApplicationId: data.rumApplicationId,
+    sessionId: data.sessionId,
+    startTimeBounds:
+      data.startTimeUnixMs > 0
+        ? {
+            earliestUnixMs: data.startTimeUnixMs,
+            latestUnixMs: data.startTimeUnixMs,
+          }
+        : undefined,
+  });
 
   if (!headerRow) {
     return false;
@@ -3987,6 +4108,7 @@ export async function sweepNeverFinalizedSessions(
             projectId: new ObjectID(ref.projectId),
             rumApplicationId: ref.rumApplicationId,
             sessionId: ref.sessionId,
+            startTimeUnixMs: ref.startTimeUnixMs,
           });
 
           if (sealed) {

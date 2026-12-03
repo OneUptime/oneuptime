@@ -31,6 +31,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import type { SpyInstance } from "jest-mock";
 
 /*
  * ------------------------------------------------------------------
@@ -110,6 +111,7 @@ jest.mock("Common/Server/Utils/Logger", () => {
 
 import {
   buildNeverFinalizedStatement,
+  buildProvisionalHeaderStatement,
   buildSessionExceptionFingerprintStatement,
   buildSessionTraceIdStatement,
   buildTabAggregateStatement,
@@ -1101,6 +1103,310 @@ integration("Rum:FinalizeSessions against ClickHouse", () => {
     } finally {
       await client.command({ query: `SYSTEM START MERGES ${table}` });
     }
+  });
+
+  /*
+   * #12249. The header read named the session but no start, on a table
+   * sorted (projectId, rumApplicationId, startTime, sessionId) and
+   * partitioned by day: every lookup probed every day of the application's
+   * retention. It now reads the starts the session's versions can have:
+   * from the chunks' earliest start to their last end, widened by the
+   * longest a session records on each side.
+   */
+  describe("the header read is bounded by the starts the chunks vouch for (#12249)", () => {
+    /*
+     * An application of its own, so the plans below count only its parts,
+     * not the parts the other tests' inserts leave in the table.
+     */
+    const application: string = "660000000000000000012249";
+    const DAYS_OF_OTHER_SESSIONS: number = 20;
+    const SESSIONS_A_DAY: number = 300;
+
+    beforeAll(async () => {
+      /*
+       * Three hundred finalized sessions a day, a minute apart, on each of
+       * the twenty days before this one: one part a day, each a granule
+       * whose rows differ in start and session id, as a real day's do. A
+       * part of one row would let the primary key rule a part out by its
+       * session id alone, which no real granule allows.
+       */
+      const others: Array<JSONObject> = [];
+
+      for (let day: number = 1; day <= DAYS_OF_OTHER_SESSIONS; day++) {
+        for (let index: number = 0; index < SESSIONS_A_DAY; index++) {
+          const startedAt: Date = new Date(
+            sessionStart.getTime() - day * 24 * 60 * 60 * 1000 + index * 60000,
+          );
+
+          others.push({
+            ...provisionalHeaderRow(),
+            _id: ObjectID.generateTimeOrdered().toString(),
+            rumApplicationId: application,
+            primaryEntityId: application,
+            sessionId: `7f${String(day).padStart(2, "0")}${String(index).padStart(28, "0")}`,
+            startTime: OneUptimeDate.toClickhouseDateTime64(startedAt),
+            clientReportedStartTime:
+              OneUptimeDate.toClickhouseDateTime64(startedAt),
+            isFinalized: true,
+          });
+        }
+      }
+
+      await RumSessionService.insertJsonRows(others, {
+        clickhouseSettings: { wait_for_async_insert: 1 },
+      });
+    });
+
+    async function finalizeWithHeaderAt(data: {
+      sessionId: string;
+      headerStart: Date;
+      visitorId: string;
+      // When given, a second chunk ends here.
+      lastChunkEnd?: Date;
+    }): Promise<Array<Statement>> {
+      const chunks: Array<JSONObject> = [
+        {
+          ...chunkRow({
+            tabId: "tab-a",
+            chunkIndex: 0,
+            version: 1000,
+            startOffsetMs: 0,
+            eventCount: 30,
+            errorCount: 0,
+            hasFullSnapshot: true,
+            isFinal: !data.lastChunkEnd,
+            url: "https://app.example.com/orders",
+          }),
+          rumApplicationId: application,
+          primaryEntityId: application,
+          sessionId: data.sessionId,
+        },
+      ];
+
+      if (data.lastChunkEnd) {
+        chunks.push({
+          ...chunkRow({
+            tabId: "tab-a",
+            chunkIndex: 1,
+            version: 1001,
+            startOffsetMs: CHUNK_DURATION_MS,
+            eventCount: 30,
+            errorCount: 0,
+            isFinal: true,
+            url: "https://app.example.com/orders",
+          }),
+          rumApplicationId: application,
+          primaryEntityId: application,
+          sessionId: data.sessionId,
+          chunkEndTime: OneUptimeDate.toClickhouseDateTime64(data.lastChunkEnd),
+        });
+      }
+
+      await RumSessionChunkService.insertJsonRows(chunks, {
+        clickhouseSettings: { wait_for_async_insert: 1 },
+      });
+
+      await RumSessionService.insertJsonRows(
+        [
+          {
+            ...provisionalHeaderRow(),
+            _id: ObjectID.generateTimeOrdered().toString(),
+            rumApplicationId: application,
+            primaryEntityId: application,
+            sessionId: data.sessionId,
+            startTime: OneUptimeDate.toClickhouseDateTime64(data.headerStart),
+            clientReportedStartTime: OneUptimeDate.toClickhouseDateTime64(
+              data.headerStart,
+            ),
+            visitorId: data.visitorId,
+          },
+        ],
+        { clickhouseSettings: { wait_for_async_insert: 1 } },
+      );
+
+      const executed: Array<Statement> = [];
+      const original: typeof RumSessionChunkService.executeQuery =
+        RumSessionChunkService.executeQuery.bind(RumSessionChunkService);
+      const spy: SpyInstance<typeof RumSessionChunkService.executeQuery> = jest
+        .spyOn(RumSessionChunkService, "executeQuery")
+        .mockImplementation(((statement: Statement) => {
+          executed.push(statement);
+          return original(statement);
+        }) as typeof RumSessionChunkService.executeQuery);
+
+      try {
+        const outcome: FinalizeSessionOutcome = await finalizeSession({
+          projectId: projectId,
+          sessionId: data.sessionId,
+          databaseName: database,
+          correlation: { traceIds: [], exceptionFingerprints: [] },
+        });
+
+        expect(outcome).toBe("written");
+      } finally {
+        spy.mockRestore();
+      }
+
+      return executed.filter((statement: Statement): boolean => {
+        return statement.query.includes("AS startTimeText");
+      });
+    }
+
+    async function finalizedHeaderOf(
+      sessionId: string,
+    ): Promise<JSONObject | undefined> {
+      const rows: Array<JSONObject> = await readRows(
+        SQL`
+          SELECT isFinalized, visitorId,
+            toUnixTimestamp64Milli(startTime) AS startedAt
+          FROM ${database}.${AnalyticsTableName.RumSession}
+          WHERE sessionId = ${{ type: TableColumnType.Text, value: sessionId }}
+          ORDER BY version DESC
+          LIMIT 1`,
+      );
+
+      return rows[0]
+        ? { ...rows[0], startedAt: Number(rows[0]["startedAt"]) }
+        : undefined;
+    }
+
+    // The parts and granules of the header table a statement's plan reads.
+    async function plannedRead(
+      statement: Statement,
+    ): Promise<{ parts: [number, number]; granules: [number, number] }> {
+      const result: { text: () => Promise<string> } = await client.query({
+        query: `EXPLAIN indexes = 1 ${statement.query}`,
+        query_params: statement.query_params,
+        format: "TabSeparatedRaw",
+      });
+      const lines: Array<string> = (await result.text())
+        .split("\n")
+        .map((line: string): string => {
+          return line.trim();
+        });
+      const primaryKey: number = lines.indexOf("PrimaryKey");
+      const counts: (label: string) => [number, number] = (
+        label: string,
+      ): [number, number] => {
+        const line: string | undefined = lines
+          .slice(primaryKey)
+          .find((candidate: string): boolean => {
+            return candidate.startsWith(`${label}: `);
+          });
+        const [selected, total] = (line || "")
+          .substring(label.length + 2)
+          .split("/")
+          .map(Number);
+
+        return [selected!, total!];
+      };
+
+      expect(primaryKey).toBeGreaterThan(-1);
+
+      return { parts: counts("Parts"), granules: counts("Granules") };
+    }
+
+    test("a header minutes from its chunks' start is found in one read of the days around it", async () => {
+      const boundedSessionId: string = "7a6b8192a3b4c5d6e7f8091a2b3c4d5e";
+      const headerStart: Date = new Date(
+        sessionStart.getTime() + 7 * 60 * 1000,
+      );
+
+      const headerReads: Array<Statement> = await finalizeWithHeaderAt({
+        sessionId: boundedSessionId,
+        headerStart: headerStart,
+        visitorId: "visitor-of-the-bounded-read",
+      });
+
+      // One read, bounded, and it found the header the ingest wrote.
+      expect(headerReads).toHaveLength(1);
+      expect(headerReads[0]!.query).toContain("AND startTime >=");
+      expect(await finalizedHeaderOf(boundedSessionId)).toEqual({
+        isFinalized: true,
+        visitorId: "visitor-of-the-bounded-read",
+        startedAt: headerStart.getTime(),
+      });
+
+      /*
+       * Its plan reads the session's own day: the two parts its header and
+       * its finalized row were written in, a granule each. The same read
+       * without the bound reads every day the application has.
+       */
+      const bounded: {
+        parts: [number, number];
+        granules: [number, number];
+      } = await plannedRead(headerReads[0]!);
+      const unbounded: {
+        parts: [number, number];
+        granules: [number, number];
+      } = await plannedRead(
+        buildProvisionalHeaderStatement({
+          databaseName: database,
+          projectId: projectId,
+          rumApplicationId: application,
+          sessionId: boundedSessionId,
+        }),
+      );
+
+      expect(unbounded.parts[0]).toBe(DAYS_OF_OTHER_SESSIONS + 2);
+      expect(unbounded.granules[0]).toBe(DAYS_OF_OTHER_SESSIONS + 2);
+      expect(bounded.parts[0]).toBe(2);
+      expect(bounded.granules[0]).toBe(2);
+    });
+
+    test("a header no chunk vouches for is still found, across the retention", async () => {
+      const farSessionId: string = "8b7c92a3b4c5d6e7f8091a2b3c4d5e6f";
+      // Further from its chunks than the longest a session records.
+      const headerStart: Date = new Date(
+        sessionStart.getTime() - 5 * 60 * 60 * 1000,
+      );
+
+      const headerReads: Array<Statement> = await finalizeWithHeaderAt({
+        sessionId: farSessionId,
+        headerStart: headerStart,
+        visitorId: "visitor-outside-the-bound",
+      });
+
+      // The bounded read finds nothing, so the whole retention is read.
+      expect(
+        headerReads.map((statement: Statement): boolean => {
+          return statement.query.includes("AND startTime >=");
+        }),
+      ).toEqual([true, false]);
+      expect(await finalizedHeaderOf(farSessionId)).toEqual({
+        isFinalized: true,
+        visitorId: "visitor-outside-the-bound",
+        startedAt: headerStart.getTime(),
+      });
+    });
+
+    test("a chunk that ends hours before the last instant DateTime64(9) holds still finalizes, in one read", async () => {
+      const farEndSessionId: string = "9c8da3b4c5d6e7f8091a2b3c4d5e6f70";
+      const headerStart: Date = new Date(
+        sessionStart.getTime() + 7 * 60 * 1000,
+      );
+      /*
+       * Ingest dates a chunk's end at its start plus the offset the
+       * recorder sent, and stores it as long as DateTime64(9) holds it
+       * (the offset's own Int32 column wraps without a word). An hour
+       * short of 2262-04-11 23:47:16, the bound's margin would carry the
+       * read past it, and ClickHouse refuses that query parameter.
+       */
+      const headerReads: Array<Statement> = await finalizeWithHeaderAt({
+        sessionId: farEndSessionId,
+        headerStart: headerStart,
+        visitorId: "visitor-of-the-far-end",
+        lastChunkEnd: new Date(Date.UTC(2262, 3, 11, 22, 47, 16)),
+      });
+
+      expect(headerReads).toHaveLength(1);
+      expect(headerReads[0]!.query).toContain("AND startTime >=");
+      expect(await finalizedHeaderOf(farEndSessionId)).toEqual({
+        isFinalized: true,
+        visitorId: "visitor-of-the-far-end",
+        startedAt: headerStart.getTime(),
+      });
+    });
   });
 
   test("a session nobody identified finalizes anonymous, with empty maps", async () => {
