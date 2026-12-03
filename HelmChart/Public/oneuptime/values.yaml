@@ -2430,10 +2430,11 @@ probes:
     monitorRetryLimit: 3
     # How many network devices this probe polls at once. Unset uses the
     # probe's own default (25). The probe asks for more as soon as it has
-    # room, so this sets how fast a fleet can be polled: raise it when the
-    # probe's page says it is Behind on its network device polls - the page
-    # says what to set it to - and give the probe the CPU and memory to match.
-    # Its replicas share its devices, and each polls this many at once.
+    # room, so this sets how fast a fleet can be polled. This probe is a
+    # global probe: raise it when OneUptime Health in the Admin Dashboard
+    # says the probe is behind on its network devices - it says what to set
+    # this and replicaCount to - and give the probe the CPU and memory to
+    # match. Its replicas share its devices, and each polls this many at once.
     networkDevicePollConcurrency:
     # How many SNMP OIDs this probe asks for in one GET. Unset uses the probe's
     # own default (20). Every configured OID used to go into a single UDP
