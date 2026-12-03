@@ -49,6 +49,12 @@ export interface UseFeedItemsProps<TFeedModel> {
    */
   isLive?: boolean | undefined;
   pollIntervalInMs?: number | undefined;
+  /*
+   * Whether the feed has changed, in a few bytes (getFeedChangeMarker): a
+   * live poll asks it, and reads the window again only when it answers
+   * something new (#12431). Unset, every live poll reads the window.
+   */
+  getChangeMarker?: (() => Promise<string>) | undefined;
 }
 
 export interface UseFeedItemsResult {
@@ -126,9 +132,26 @@ const useFeedItems: <TFeedModel>(
     UseFeedItemsProps<TFeedModel>["mapItems"]
   > = useRef<UseFeedItemsProps<TFeedModel>["mapItems"]>(props.mapItems);
   mapItemsRef.current = props.mapItems;
+  const getChangeMarkerRef: MutableRefObject<
+    UseFeedItemsProps<TFeedModel>["getChangeMarker"]
+  > = useRef<UseFeedItemsProps<TFeedModel>["getChangeMarker"]>(
+    props.getChangeMarker,
+  );
+  getChangeMarkerRef.current = props.getChangeMarker;
+  /*
+   * The feed's marker when a live poll last read the window after asking
+   * it. What is on show holds every change up to it: a read the reader
+   * asked for since only brought the window further on.
+   */
+  const shownMarkerRef: MutableRefObject<{
+    feedKey: string;
+    marker: string;
+  } | null> = useRef<{ feedKey: string; marker: string } | null>(null);
+  const isPollingRef: MutableRefObject<boolean> = useRef<boolean>(false);
 
-  const fetchItems: (options: FetchOptions) => Promise<void> = useCallback(
-    async (options: FetchOptions): Promise<void> => {
+  // Resolves true when the rows it read are the ones on show.
+  const fetchItems: (options: FetchOptions) => Promise<boolean> = useCallback(
+    async (options: FetchOptions): Promise<boolean> => {
       const generation: number = fetchGenerationRef.current + 1;
       fetchGenerationRef.current = generation;
       const requestedResourceKey: string = activeResourceKeyRef.current;
@@ -162,7 +185,7 @@ const useFeedItems: <TFeedModel>(
         const page: FeedPage<TFeedModel> = await getItems(options.limit);
 
         if (!isLatestRequest()) {
-          return;
+          return false;
         }
 
         setFeedItems(mapItems(page.data));
@@ -171,14 +194,15 @@ const useFeedItems: <TFeedModel>(
           page.data.length < page.count && options.limit < LIMIT_PER_PROJECT,
         );
         setLoadedResourceKey(requestedResourceKey);
+        return true;
       } catch (err: unknown) {
         if (!isLatestRequest()) {
-          return;
+          return false;
         }
 
         if (options.isBackground) {
           // Keep currently visible timeline items intact on transient background poll errors.
-          return;
+          return false;
         }
 
         if (options.isLoadingMore) {
@@ -187,6 +211,8 @@ const useFeedItems: <TFeedModel>(
           setError(API.getFriendlyMessage(err));
           setLoadedResourceKey(requestedResourceKey);
         }
+
+        return false;
       } finally {
         if (isLatestRequest()) {
           isFetchingRef.current = false;
@@ -255,6 +281,65 @@ const useFeedItems: <TFeedModel>(
   const pollIntervalInMs: number =
     props.pollIntervalInMs ?? DEFAULT_FEED_LIVE_POLL_INTERVAL_IN_MS;
 
+  /*
+   * One live poll. With a marker, it asks the marker first and reads the
+   * window only when the marker is new - or not yet known for this feed:
+   * the first poll reads the window once more, so that what is on show is
+   * known to hold every change up to the marker it keeps.
+   */
+  const poll: () => Promise<void> = useCallback(async (): Promise<void> => {
+    const getChangeMarker: (() => Promise<string>) | undefined =
+      getChangeMarkerRef.current;
+
+    if (!getChangeMarker) {
+      await fetchItems({
+        limit: currentLimitRef.current,
+        isLoadingMore: false,
+        isBackground: true,
+      });
+      return;
+    }
+
+    const polledFeedKey: string = activeResourceKeyRef.current;
+    let marker: string;
+
+    try {
+      marker = await getChangeMarker();
+    } catch {
+      // As a failed read: what is on show stays, and the next poll asks again.
+      return;
+    }
+
+    if (polledFeedKey !== activeResourceKeyRef.current) {
+      return;
+    }
+
+    const shown: { feedKey: string; marker: string } | null =
+      shownMarkerRef.current;
+
+    if (shown && shown.feedKey === polledFeedKey && shown.marker === marker) {
+      return;
+    }
+
+    /*
+     * A read went out meanwhile - the reader's Refresh or More: it is not
+     * cut short, and the next poll asks again.
+     */
+    if (isFetchingRef.current || isLoadingMoreRef.current) {
+      return;
+    }
+
+    const isShown: boolean = await fetchItems({
+      limit: currentLimitRef.current,
+      isLoadingMore: false,
+      isBackground: true,
+    });
+
+    if (isShown) {
+      shownMarkerRef.current = { feedKey: polledFeedKey, marker: marker };
+    }
+  }, [fetchItems]);
+
   useEffect(() => {
     if (!isLive || pollIntervalInMs <= 0) {
       return undefined;
@@ -275,17 +360,22 @@ const useFeedItems: <TFeedModel>(
         }
       }
 
-      if (isFetchingRef.current || isLoadingMoreRef.current) {
+      if (
+        isFetchingRef.current ||
+        isLoadingMoreRef.current ||
+        isPollingRef.current
+      ) {
         return;
       }
 
-      fetchItems({
-        limit: currentLimitRef.current,
-        isLoadingMore: false,
-        isBackground: true,
-      }).catch(() => {
-        // Background errors are swallowed in fetchItems.
-      });
+      isPollingRef.current = true;
+      poll()
+        .catch(() => {
+          // Background errors are swallowed in fetchItems.
+        })
+        .finally(() => {
+          isPollingRef.current = false;
+        });
     };
 
     const intervalId: ReturnType<typeof setInterval> = setInterval(
@@ -320,7 +410,7 @@ const useFeedItems: <TFeedModel>(
         document.removeEventListener("visibilitychange", onVisibilityChange);
       }
     };
-  }, [fetchItems, isLive, pollIntervalInMs, feedKey]);
+  }, [poll, isLive, pollIntervalInMs, feedKey]);
 
   useEffect(() => {
     return () => {
