@@ -1,4 +1,5 @@
 import Log from "../../../Models/AnalyticsModels/Log";
+import Profile from "../../../Models/AnalyticsModels/Profile";
 import Span, {
   SpanKind,
   SpanStatus,
@@ -10,8 +11,16 @@ import LogAggregationService, {
   AnalyticsRequest,
   AnalyticsTableRow,
   AnalyticsTimeseriesRow,
+  ErrorPatternDetailRequest,
+  ErrorPatternSample,
+  ErrorPatternTrace,
 } from "../../../Server/Services/LogAggregationService";
 import LogDatabaseService from "../../../Server/Services/LogService";
+import ProfileAggregationService, {
+  ServiceActivityItem,
+  ServiceActivityRequest,
+} from "../../../Server/Services/ProfileAggregationService";
+import ProfileDatabaseService from "../../../Server/Services/ProfileService";
 import SpanService from "../../../Server/Services/SpanService";
 import TraceAggregationService, {
   TraceAnalyticsMetric,
@@ -84,6 +93,11 @@ const SPAN_COLUMNS: ReadonlySet<string> = new Set<string>(
 );
 const LOG_COLUMNS: ReadonlySet<string> = new Set<string>(
   new Log().getTableColumns().map((column: { key: string }): string => {
+    return column.key;
+  }),
+);
+const PROFILE_COLUMNS: ReadonlySet<string> = new Set<string>(
+  new Profile().getTableColumns().map((column: { key: string }): string => {
     return column.key;
   }),
 );
@@ -657,6 +671,183 @@ describe("every statement the log analytics build", () => {
         }
       }
     }
+  });
+});
+
+/*
+ * Three more statements selected a column under its own name beside the
+ * filters on it: the error pattern drill-downs (ifNull(traceId, '') AS
+ * traceId, ifNull(body, '') AS body, ...) and the profiles' service
+ * activity (toString(primaryEntityId) AS primaryEntityId). Their filters
+ * are appended by other functions, out of the source scan's sight.
+ */
+describe("the other statements that select a column beside the filters on it", () => {
+  function errorPatternRequest(): ErrorPatternDetailRequest {
+    return {
+      projectId: PROJECT,
+      startTime: WINDOW_START,
+      endTime: WINDOW_END,
+      serviceIds: [new ObjectID(SERVICE_A)],
+      excludedServiceIds: [new ObjectID(SERVICE_B)],
+      entityKeys: ["host:web-01"],
+      resourceScopes: [RESOURCE_SCOPE],
+      severityTexts: ["Error"],
+      bodySearchText: "timeout",
+      traceIds: ["trace-1"],
+      spanIds: ["span-1"],
+      sessionIds: ["session-1"],
+      attributes: { "http.route": "/orders" },
+      excludeExceptionRecords: true,
+      pattern: "connection refused to <ip>",
+      limit: 10,
+    };
+  }
+
+  function serviceActivityRequest(): ServiceActivityRequest {
+    return {
+      projectId: PROJECT,
+      startTime: WINDOW_START,
+      endTime: WINDOW_END,
+      serviceIds: [new ObjectID(SERVICE_A)],
+      excludedServiceIds: [new ObjectID(SERVICE_B)],
+      profileTypes: ["cpu"],
+    };
+  }
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test.each([
+    "buildErrorPatternTracesStatement",
+    "buildErrorPatternSamplesStatement",
+  ])("%s names no alias after a log's column", (builder: string) => {
+    const statement: Statement = (LogAggregationService as any)[builder](
+      errorPatternRequest(),
+    );
+    const sql: string = echoStatement(statement);
+
+    // Each filter is there, to read its column.
+    expect(sql).toContain(" traceId IN ");
+    expect(sql).toContain(" spanId IN ");
+    expect(sql).toContain(" severityText IN ");
+    expect(aliasProblems(builder, statement, LOG_COLUMNS)).toEqual([]);
+  });
+
+  test("the error pattern's traces group by their own alias", () => {
+    const sql: string = echoStatement(
+      (LogAggregationService as any).buildErrorPatternTracesStatement(
+        errorPatternRequest(),
+      ),
+    );
+
+    expect(sql).toContain("ifNull(traceId, '') AS patternTraceId");
+    expect(sql).toContain(" GROUP BY patternTraceId ");
+  });
+
+  test("the profiles' service activity names no alias after a profile's column", () => {
+    const statement: Statement = (
+      ProfileAggregationService as any
+    ).buildServiceActivityQuery(serviceActivityRequest());
+    const sql: string = echoStatement(statement);
+
+    expect(sql).toContain(" primaryEntityId IN ");
+    expect(sql).toContain("toString(primaryEntityId) AS entityId");
+    expect(sql).toMatch(/ GROUP BY entityId, entityType\s/);
+    expect(
+      aliasProblems("service activity", statement, PROFILE_COLUMNS),
+    ).toEqual([]);
+  });
+
+  test("an error pattern's traces are read back under their alias", async () => {
+    stubLogQuery([
+      {
+        patternTraceId: "trace-1",
+        cnt: "3",
+        lastSeen: "2026-11-30 10:10:00",
+        resourceId: SERVICE_A,
+      },
+      // A trace id under the column's own name is not read.
+      { traceId: "trace-2", cnt: "1" },
+    ]);
+
+    const traces: Array<ErrorPatternTrace> =
+      await LogAggregationService.getErrorPatternTraces(errorPatternRequest());
+
+    expect(traces).toEqual([
+      {
+        traceId: "trace-1",
+        count: 3,
+        lastSeenAt: "2026-11-30 10:10:00",
+        resourceId: SERVICE_A,
+      },
+    ]);
+  });
+
+  test("an error pattern's samples are read back under their aliases", async () => {
+    stubLogQuery([
+      {
+        _id: "log-1",
+        time: "2026-11-30 10:10:00",
+        sampleBody: "connection refused to 10.0.0.4",
+        sampleSeverity: "Error",
+        resourceId: SERVICE_A,
+        sampleTraceId: "trace-1",
+        sampleSpanId: "span-1",
+        // The columns' own names are not where a sample is read from.
+        body: "not this",
+        traceId: "not this",
+      },
+    ]);
+
+    const samples: Array<ErrorPatternSample> =
+      await LogAggregationService.getErrorPatternSamples(errorPatternRequest());
+
+    expect(samples).toEqual([
+      {
+        logId: "log-1",
+        time: "2026-11-30 10:10:00",
+        body: "connection refused to 10.0.0.4",
+        severityText: "Error",
+        resourceId: SERVICE_A,
+        traceId: "trace-1",
+        spanId: "span-1",
+      },
+    ]);
+  });
+
+  test("the profiles' service activity is read back under its aliases", async () => {
+    jest.spyOn(ProfileDatabaseService, "executeQuery").mockResolvedValue({
+      json: (): Promise<unknown> => {
+        return Promise.resolve({
+          data: [
+            {
+              entityId: SERVICE_A,
+              entityType: "Service",
+              totalSampleCount: 120,
+              profileCount: 4,
+            },
+            // A resource under the column's own name is not read.
+            { primaryEntityId: SERVICE_B, totalSampleCount: 99 },
+          ],
+        });
+      },
+    } as unknown as Results as never);
+
+    const activity: Array<ServiceActivityItem> =
+      await ProfileAggregationService.getServiceActivity(
+        serviceActivityRequest(),
+      );
+
+    expect(activity).toEqual([
+      {
+        primaryEntityId: SERVICE_A,
+        primaryEntityType: "Service",
+        sampleCount: 120,
+        profileCount: 4,
+        totalValue: 0,
+      },
+    ]);
   });
 });
 

@@ -1312,6 +1312,47 @@ FROM (SELECT number, toDateTime64({start:DateTime64(3)}, 3) + toIntervalMillisec
       expect(granules!.kept).toBeLessThan(granules!.of);
     });
 
+    /*
+     * The error pattern drill-downs selected the log's own columns under
+     * their own names too (ifNull(traceId, '') AS traceId), and a trace or
+     * span filter beside them read the alias.
+     */
+    test("an error pattern's samples, filtered by trace id: the trace id index prunes", async () => {
+      const plan: string = await explain(
+        (LogAggregationService as any).buildErrorPatternSamplesStatement({
+          ...bulkWindow,
+          pattern: "bulk",
+          severityTexts: ["Information"],
+          traceIds: ["bulk-trace-1234"],
+        }),
+      );
+      const granules: { kept: number; of: number } | null = granulesKeptBy(
+        plan,
+        "idx_trace_id",
+      );
+
+      expect(granules).not.toBeNull();
+      expect(granules!.kept).toBeLessThan(granules!.of);
+    });
+
+    test("an error pattern's traces, filtered by trace id: the trace id index prunes", async () => {
+      const plan: string = await explain(
+        (LogAggregationService as any).buildErrorPatternTracesStatement({
+          ...bulkWindow,
+          pattern: "bulk",
+          severityTexts: ["Information"],
+          traceIds: ["bulk-trace-1234"],
+        }),
+      );
+      const granules: { kept: number; of: number } | null = granulesKeptBy(
+        plan,
+        "idx_trace_id",
+      );
+
+      expect(granules).not.toBeNull();
+      expect(granules!.kept).toBeLessThan(granules!.of);
+    });
+
     test("log chart split by trace id, filtered by trace id: the trace id index prunes", async () => {
       const plan: string = await explain(
         (LogAggregationService as any).buildAnalyticsTimeseriesStatement({
