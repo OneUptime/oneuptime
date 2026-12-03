@@ -87,8 +87,6 @@ const WHOLE_TABLE_JOBS_WITHOUT_A_DEADLINE: Record<string, string> = {
     "Weekly, on hosted billing only: the projects with no plan name yet, a backfill that shrinks to nothing. A run cannot meet its next a week later.",
   "ee/Server/Billing/Jobs/SendDailyEmailsToOwnersIfSubscriptionIsOverdue.ts":
     "Daily, on hosted billing only: the projects whose subscription is past due, a few. A run cannot meet its next a day later.",
-  "ee/Server/Billing/Jobs/UpdateTeamMembersIfNull.ts":
-    "Its per-project seat recount is replaced by one SQL diff in #12371, which owns this job's cost.",
   "ee/Server/License/Jobs/ReportUserCount.ts":
     "Daily, on a self-hosted install: reads its own users, keyset-paged, to report its seat count to its license. One install's users, not every tenant's.",
   "ee/Server/LicenseServer/Jobs/ReconcileInstanceUsage.ts":

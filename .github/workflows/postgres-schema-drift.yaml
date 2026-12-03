@@ -1325,10 +1325,14 @@ jobs:
           RUN_POSTGRES_BACKUP_TESTS: "true"
           RUN_POSTGRES_METERED_REPORT_VISITS_TESTS: "true"
           RUN_POSTGRES_SCIM_TOKEN_AT_REST_TESTS: "true"
+          RUN_POSTGRES_SEAT_RECONCILIATION_TESTS: "true"
           RUN_POSTGRES_TEAM_COMPLIANCE_TESTS: "true"
           SCIM_TOKEN_AT_REST_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           SCIM_TOKEN_AT_REST_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           SCIM_TOKEN_AT_REST_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          SEAT_RECONCILIATION_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          SEAT_RECONCILIATION_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          SEAT_RECONCILIATION_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           TEAM_COMPLIANCE_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           TEAM_COMPLIANCE_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           TEAM_COMPLIANCE_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
@@ -1339,6 +1343,7 @@ jobs:
           Tests/Server/AuditLogExport/AuditLogExporterPostgres.test.ts
           Tests/Server/Backup/PostgresBackupEnginePostgres.test.ts
           Tests/Server/Billing/MeteredReportVisitsPostgres.test.ts
+          Tests/Server/Billing/SeatReconciliationPostgres.test.ts
           --forceExit
 
       # ─── Shard 4 ────────────────────────────────────────────────────────

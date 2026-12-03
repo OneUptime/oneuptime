@@ -67,7 +67,6 @@ const UNBOUNDED_READS_WHEN_WRITTEN: Record<string, number> = {
   "packages/Nginx/Jobs/WriteCustomCertsToDisk.ts": 3,
   "ee/Server/Billing/Jobs/PopulatePlanNameInProject.ts": 1,
   "ee/Server/Billing/Jobs/SendDailyEmailsToOwnersIfSubscriptionIsOverdue.ts": 2,
-  "ee/Server/Billing/Jobs/UpdateTeamMembersIfNull.ts": 1,
 };
 
 const SKIPPED_DIRECTORIES: Array<string> = [
