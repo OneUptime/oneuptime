@@ -8,7 +8,6 @@ import {
   ClickhouseExecuteOptions,
   Results,
 } from "Common/Server/Services/AnalyticsDatabaseService";
-import { ClickhouseRowsRead } from "Common/Server/Utils/AnalyticsDatabase/ClickhouseReadResult";
 import { Statement } from "Common/Server/Utils/AnalyticsDatabase/Statement";
 import StatementGenerator from "Common/Server/Utils/AnalyticsDatabase/StatementGenerator";
 import OneUptimeDate from "Common/Types/Date";
@@ -48,8 +47,9 @@ import {
  * another project, outside the window, of another type and past their
  * retention - and reads them both ways: each service's own function list,
  * as the overview read them, and all at once. Every answer must be the
- * same, from two statements, the rows returned at most the function list's
- * cut a service.
+ * same, from two statements. Each service's stacks are counted into its
+ * functions in ClickHouse (#12518), so the read returns at most each
+ * service's first function and its ten own-code leaders.
  *
  * The busy hour at the bottom measures the work: six services' hot spots
  * read per service (twelve statements) and at once (two).
@@ -80,6 +80,7 @@ jest.mock("Common/Server/Utils/Logger", () => {
 
 import ProfileAggregationService, {
   FlamegraphRequest,
+  FUNCTION_LIST_OWN_CODE_LEADERS,
   FunctionListResult,
   ServiceHotSpotsItem,
   ServiceHotSpotsRequest,
@@ -406,8 +407,8 @@ function builder(name: string): BuildStatement {
   )[name]!.bind(ProfileAggregationService);
 }
 
-const buildServiceStacksQuery: BuildStatement = builder(
-  "buildServiceStacksQuery",
+const buildServiceStacksSelect: BuildStatement = builder(
+  "buildServiceStacksSelect",
 );
 const buildGroupedStackQuery: BuildStatement = builder(
   "buildGroupedStackQuery",
@@ -424,26 +425,19 @@ async function rowsOf(statement: Statement): Promise<Array<JSONObject>> {
 
 /*
  * The ProfileSample statements a read sends, each under a query id of its
- * own so system.query_log can say what each cost: the whole answers, and
- * the answers read as they arrive (with how many rows each returned).
+ * own so system.query_log can say what each cost, and the rows each
+ * answered.
  */
 interface SentStatements {
   queryIds: Array<string>;
-  rowsStreamed: Array<number>;
+  queries: Array<string>;
+  answers: Array<Array<JSONObject>>;
 }
 
 function recordStatements(prefix: string): SentStatements {
-  const sent: SentStatements = { queryIds: [], rowsStreamed: [] };
+  const sent: SentStatements = { queryIds: [], queries: [], answers: [] };
   const executeQuery: typeof ProfileSampleService.executeQuery =
     ProfileSampleService.executeQuery.bind(ProfileSampleService);
-  const readRowsAsTheyArrive: typeof ProfileSampleService.readRowsAsTheyArrive =
-    ProfileSampleService.readRowsAsTheyArrive.bind(ProfileSampleService);
-
-  const nextId: () => string = (): string => {
-    const queryId: string = `${prefix}_${sent.queryIds.length}`;
-    sent.queryIds.push(queryId);
-    return queryId;
-  };
 
   jest
     .spyOn(ProfileSampleService, "executeQuery")
@@ -452,32 +446,54 @@ function recordStatements(prefix: string): SentStatements {
         statement: Statement | string,
         options?: ClickhouseExecuteOptions,
       ): Promise<Results> => {
-        return await executeQuery(statement, {
+        const index: number = sent.queryIds.length;
+        const queryId: string = `${prefix}_${index}`;
+
+        sent.queryIds.push(queryId);
+        sent.queries.push(
+          typeof statement === "string" ? statement : statement.query,
+        );
+
+        const result: Results = await executeQuery(statement, {
           ...(options || {}),
-          queryId: nextId(),
+          queryId,
         });
-      },
-    );
+        const answer: { data?: Array<JSONObject> } = (await result.json()) as {
+          data?: Array<JSONObject>;
+        };
 
-  jest
-    .spyOn(ProfileSampleService, "readRowsAsTheyArrive")
-    .mockImplementation(
-      async (data: {
-        statement: Statement | string;
-        onRow: (row: JSONObject) => void;
-        options?: ClickhouseExecuteOptions | undefined;
-      }): Promise<ClickhouseRowsRead> => {
-        const read: ClickhouseRowsRead = await readRowsAsTheyArrive({
-          ...data,
-          options: { ...(data.options || {}), queryId: nextId() },
-        });
+        sent.answers[index] = answer.data || [];
 
-        sent.rowsStreamed.push(read.rowCount);
-        return read;
+        return {
+          json: async (): Promise<unknown> => {
+            return answer;
+          },
+        } as unknown as Results;
       },
     );
 
   return sent;
+}
+
+// The rows of the statement that counted the services' functions.
+function functionRowsOf(sent: SentStatements): Array<JSONObject> {
+  const index: number = sent.queries.findIndex((query: string): boolean => {
+    return query.includes("AS sortRank");
+  });
+
+  expect(index).toBeGreaterThanOrEqual(0);
+  return sent.answers[index]!;
+}
+
+// How many stacks the read kept of each service, as its rows say.
+function keptStacksOf(rows: Array<JSONObject>): Record<string, number> {
+  const kept: Record<string, number> = {};
+
+  for (const row of rows) {
+    kept[String(row["serviceId"])] = Number(row["keptStacks"]);
+  }
+
+  return kept;
 }
 
 /*
@@ -716,7 +732,7 @@ integration("The Profiles overview's service hot spots, read at once", () => {
     };
 
     const rows: Array<JSONObject> = await rowsOf(
-      buildServiceStacksQuery(request),
+      buildServiceStacksSelect(request),
     );
 
     for (const serviceId of [CHECKOUT, SEARCH, MAILER]) {
@@ -731,8 +747,10 @@ integration("The Profiles overview's service hot spots, read at once", () => {
             return row["serviceId"] === serviceId;
           })
           .map((row: JSONObject): JSONObject => {
+            // The hash the functions are met by (#12518), which the flame graph does not read.
             const stack: JSONObject = { ...row };
             delete stack["serviceId"];
+            delete stack["stacktraceHash"];
             return stack;
           }),
       ).toEqual(own);
@@ -751,7 +769,7 @@ integration("The Profiles overview's service hot spots, read at once", () => {
   });
 
   test.each([1, 3, PROFILE_SERVICE_HOT_SPOTS_MAX_SERVICES])(
-    "%i service(s): two statements, and at most the read's cut of rows a service",
+    "%i service(s): two statements, each service's stacks counted up to the read's cut, and at most its first function and ten leaders returned",
     async (count: number) => {
       const services: Array<string> = [
         CHECKOUT,
@@ -782,17 +800,22 @@ integration("The Profiles overview's service hot spots, read at once", () => {
 
       expect(before.queryIds).toHaveLength(2 * count);
       expect(after.queryIds).toHaveLength(2);
-      expect(after.rowsStreamed).toHaveLength(1);
-      expect(after.rowsStreamed[0]).toBeLessThanOrEqual(
-        count * MAX_STACK_FETCH,
+
+      const functionRows: Array<JSONObject> = functionRowsOf(after);
+
+      expect(functionRows.length).toBeLessThanOrEqual(
+        count * (1 + FUNCTION_LIST_OWN_CODE_LEADERS),
       );
       /*
-       * checkout's rows end at the cut; the others' are all theirs: search's
-       * 33 stacks, mailer's 2; billing and the last two have no CPU time.
+       * checkout's stacks end at the cut; the others' are all theirs:
+       * search's 33 stacks, mailer's 2; billing and the last two have no
+       * CPU time.
        */
-      expect(after.rowsStreamed[0]).toBe(
-        MAX_STACK_FETCH + (count >= 2 ? 33 : 0) + (count >= 3 ? 2 : 0),
-      );
+      expect(keptStacksOf(functionRows)).toEqual({
+        [CHECKOUT]: MAX_STACK_FETCH,
+        ...(count >= 2 && { [SEARCH]: 33 }),
+        ...(count >= 3 && { [MAILER]: 2 }),
+      });
     },
   );
 });
@@ -952,13 +975,20 @@ integration("A busy hour's service hot spots, read at once", () => {
 
     // eslint-disable-next-line no-console
     console.info(
-      `${BUSY_SERVICES.length} services, ${SAMPLES_A_SERVICE} samples of ${FRAMES_A_STACK} frames each: a read per service ${JSON.stringify(beforeLog)}, at once ${JSON.stringify(afterLog)}, rows returned at once ${JSON.stringify(atOnce.rowsStreamed)}`,
+      `${BUSY_SERVICES.length} services, ${SAMPLES_A_SERVICE} samples of ${FRAMES_A_STACK} frames each: a read per service ${JSON.stringify(beforeLog)}, at once ${JSON.stringify(afterLog)}, rows returned at once ${functionRowsOf(atOnce).length}`,
     );
 
     expect(beforeLog.statements).toBe(2 * BUSY_SERVICES.length);
     expect(afterLog.statements).toBe(2);
-    // At most the read's cut a service.
-    expect(atOnce.rowsStreamed[0]).toBe(BUSY_SERVICES.length * MAX_STACK_FETCH);
+    // Each service's stacks counted up to the read's cut, and few rows returned.
+    expect(Object.values(keptStacksOf(functionRowsOf(atOnce)))).toEqual(
+      BUSY_SERVICES.map((): number => {
+        return MAX_STACK_FETCH;
+      }),
+    );
+    expect(functionRowsOf(atOnce).length).toBeLessThanOrEqual(
+      BUSY_SERVICES.length * (1 + FUNCTION_LIST_OWN_CODE_LEADERS),
+    );
     /*
      * Each read per service read the window's samples, every service's,
      * to keep its own: six times what one read of them all reads.

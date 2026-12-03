@@ -21,6 +21,10 @@ import {
 } from "../../../Utils/Profiles/ProfileComparison";
 import { ProfileTypeActivity } from "../../../Utils/Profiles/ProfileTypes";
 import { afterEach, describe, expect, test } from "@jest/globals";
+import {
+  isProfileFunctionsStatement,
+  profileFunctionRows,
+} from "../../Helpers/ProfileFunctionRows";
 
 /*
  * The reads behind the Profiler's overview, its compare view, the AI tools
@@ -79,6 +83,11 @@ function stubWindows(windows: {
               windowSampleCount: window.windowSampleCount,
             },
           ]);
+        }
+
+        // A function list counts the window's stacks in ClickHouse (#12518).
+        if (isProfileFunctionsStatement(statement)) {
+          return resultOf(profileFunctionRows(statement, window.stacks));
         }
 
         return resultOf(window.stacks);

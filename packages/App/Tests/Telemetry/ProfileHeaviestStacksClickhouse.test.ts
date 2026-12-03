@@ -89,6 +89,7 @@ import ProfileAggregationService, {
   FlamegraphRequest,
   FlamegraphResult,
   FunctionFocusResult,
+  FunctionListItem,
   FunctionListResult,
 } from "Common/Server/Services/ProfileAggregationService";
 import ProfileSampleService from "Common/Server/Services/ProfileSampleService";
@@ -476,6 +477,12 @@ const functionStackQuery: BuildFunctionStackQuery = (
   }
 ).buildFunctionStackQuery.bind(ProfileAggregationService);
 
+const windowTotalQuery: BuildStackQuery = (
+  ProfileAggregationService as unknown as {
+    buildWindowTotalQuery: BuildStackQuery;
+  }
+).buildWindowTotalQuery.bind(ProfileAggregationService);
+
 // ------------------------------------------------------------------
 
 async function createTable(
@@ -827,12 +834,46 @@ integration("The heaviest stacks of a window, ranked by hash first", () => {
         };
 
       const after: FunctionListResult = await read();
-      const before: FunctionListResult = await readBefore(
-        [groupedStackQueryBefore(request)],
-        read,
-      );
 
-      expect(after).toEqual(before);
+      /*
+       * Before: the stack rows grouped by stack, counted, sorted and cut in
+       * the app. The function list now counts its stacks in ClickHouse
+       * (#12518); ProfileFunctionsClickhouse proves that count on every
+       * kind of frame and tie.
+       */
+      const [rows, totals]: [Array<JSONObject>, Array<JSONObject>] =
+        await Promise.all([
+          rowsOf(groupedStackQueryBefore(request)),
+          rowsOf(windowTotalQuery(request)),
+        ]);
+      const items: Array<FunctionListItem> =
+        ProfileAggregationService.buildFunctionList(rows);
+
+      items.sort((a: FunctionListItem, b: FunctionListItem): number => {
+        if (entry.sortBy === "totalValue") {
+          return b.totalValue - a.totalValue;
+        }
+
+        if (entry.sortBy === "sampleCount") {
+          return b.sampleCount - a.sampleCount;
+        }
+
+        if (entry.sortBy === "ownValue") {
+          return b.ownValue - a.ownValue || b.selfValue - a.selfValue;
+        }
+
+        return b.selfValue - a.selfValue;
+      });
+
+      expect(after).toEqual({
+        functions: ProfileAggregationService.withOwnCodeLeaders(
+          items,
+          entry.limit,
+        ),
+        windowTotal: Number(totals[0]?.["windowTotal"] || 0),
+        windowSampleCount: Number(totals[0]?.["windowSampleCount"] || 0),
+        truncated: rows.length >= MAX_STACK_FETCH,
+      });
       expect(after.functions.length).toBeGreaterThanOrEqual(
         Math.min(entry.limit, 1),
       );
