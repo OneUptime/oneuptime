@@ -11,11 +11,17 @@ import CloudResource from "../../../../Models/DatabaseModels/CloudResource";
 import CloudCostRecommendationService from "../../../../Server/Services/CloudCostRecommendationService";
 import CloudCostService from "../../../../Server/Services/CloudCostService";
 import CloudResourceService from "../../../../Server/Services/CloudResourceService";
-import MetricService from "../../../../Server/Services/MetricService";
+import MetricService, {
+  MetricWindowAggregateBy,
+} from "../../../../Server/Services/MetricService";
 import { Statement } from "../../../../Server/Utils/AnalyticsDatabase/Statement";
+import CloudHostLinks, {
+  CloudLinkedHost,
+} from "../../../../Server/Utils/CloudConnection/CloudHostLinks";
 import CloudRightSizingWriter, {
   CLOUD_RIGHT_SIZING_ACTION,
   CLOUD_RIGHT_SIZING_EFFORT,
+  CLOUD_RIGHT_SIZING_HOSTS_PER_READ,
   CLOUD_RIGHT_SIZING_MAX_RESOURCES,
   CloudRightSizingCandidate,
   CloudRightSizingReadGroup,
@@ -23,13 +29,12 @@ import CloudRightSizingWriter, {
   CloudRightSizingWriteResult,
 } from "../../../../Server/Utils/CloudConnection/CloudRightSizingWriter";
 import logger from "../../../../Server/Utils/Logger";
-import AggregateBy from "../../../../Types/BaseDatabase/AggregateBy";
 import AggregatedModel from "../../../../Types/BaseDatabase/AggregatedModel";
-import AggregatedResult from "../../../../Types/BaseDatabase/AggregatedResult";
-import AggregationInterval from "../../../../Types/BaseDatabase/AggregationInterval";
 import AggregationType from "../../../../Types/BaseDatabase/AggregationType";
+import InBetween from "../../../../Types/BaseDatabase/InBetween";
 import Includes from "../../../../Types/BaseDatabase/Includes";
 import IsNull from "../../../../Types/BaseDatabase/IsNull";
+import LIMIT_MAX from "../../../../Types/Database/LimitMax";
 import {
   CLOUD_COST_DEFAULT_CURRENCY,
   CloudSavingKind,
@@ -39,9 +44,15 @@ import { CloudResourceKind } from "../../../../Types/Cloud/CloudResourceKind";
 import { describeAwsSavingResourceType } from "../../../../Server/Utils/CloudConnection/Aws/AwsCosts";
 import {
   CLOUD_DAYS_IN_AVERAGE_MONTH,
+  CLOUD_HOST_MEMORY_METRIC,
+  CLOUD_HOST_MEMORY_STATE_ATTRIBUTE,
+  CLOUD_HOST_MEMORY_STATE_USED,
+  CLOUD_HOST_NAME_ATTRIBUTE,
   CLOUD_RIGHT_SIZING_PROFILES,
   CLOUD_RIGHT_SIZING_WINDOW_DAYS,
   CLOUD_SAVINGS_SOURCE_ONEUPTIME,
+  CloudMemoryReading,
+  CloudMemorySource,
   CloudRightSizing,
   CloudRightSizingProfile,
   CloudRightSizingVerdict,
@@ -52,7 +63,6 @@ import {
 } from "../../../../Types/Cloud/CloudRightSizing";
 import { JSONObject } from "../../../../Types/JSON";
 import ObjectID from "../../../../Types/ObjectID";
-import Metric from "../../../../Models/AnalyticsModels/Metric";
 
 /*
  * OneUptime's own right-sizing, kept among an account's ways to spend
@@ -333,21 +343,39 @@ describe("its grouped reads", () => {
 });
 
 describe("reading the metrics", () => {
-  let asked: Array<AggregateBy<Metric>> = [];
+  let asked: Array<MetricWindowAggregateBy> = [];
   let answers: Map<AggregationType, Array<AggregatedModel>> = new Map();
 
   beforeEach(() => {
     asked = [];
     answers = new Map();
     jest
-      .spyOn(MetricService, "aggregateBy")
+      .spyOn(MetricService, "aggregateWindowByAttributes")
       .mockImplementation(
-        async (aggregateBy: AggregateBy<Metric>): Promise<AggregatedResult> => {
-          asked.push(aggregateBy);
-          return { data: answers.get(aggregateBy.aggregationType) || [] };
+        async (
+          read: MetricWindowAggregateBy,
+        ): Promise<Array<Array<AggregatedModel>>> => {
+          asked.push(read);
+          return read.aggregationTypes.map(
+            (aggregationType: AggregationType): Array<AggregatedModel> => {
+              return answers.get(aggregationType) || [];
+            },
+          );
         },
       );
   });
+
+  // A read's window: its query's time range.
+  function windowOf(read: MetricWindowAggregateBy): {
+    start: Date;
+    end: Date;
+  } {
+    const time: InBetween<Date> = (read.query as Record<string, unknown>)[
+      "time"
+    ] as InBetween<Date>;
+
+    return { start: time.startValue, end: time.endValue };
+  }
 
   afterEach(() => {
     jest.restoreAllMocks();
@@ -373,7 +401,7 @@ describe("reading the metrics", () => {
     )!;
   }
 
-  test("four grouped reads over the last 14 days: the CPU's 95th percentile, its highest, its count, and memory's peak", async () => {
+  test("two grouped reads over the last 14 days, a scan a metric: the CPU's 95th percentile, highest and count, then memory's peak (#12257)", async () => {
     answers.set(AggregationType.P95, [row(cacheAttributes, 12)]);
     answers.set(AggregationType.Max, [row(cacheAttributes, 20)]);
     answers.set(AggregationType.Count, [row(cacheAttributes, 4032)]);
@@ -386,27 +414,28 @@ describe("reading the metrics", () => {
       });
 
     expect(
-      asked.map((entry: AggregateBy<Metric>) => {
-        return entry.aggregationType;
+      asked.map((entry: MetricWindowAggregateBy) => {
+        return entry.aggregationTypes;
       }),
     ).toEqual([
-      AggregationType.P95,
-      AggregationType.Max,
-      AggregationType.Count,
-      AggregationType.Max,
+      [AggregationType.P95, AggregationType.Max, AggregationType.Count],
+      // A cache is no VM: no count of its memory's readings.
+      [AggregationType.Max],
     ]);
 
     for (const entry of asked) {
-      expect(entry.aggregationInterval).toBe(AggregationInterval.Total);
-      expect(entry.aggregateColumnName).toBe("value");
       expect(entry.groupByAttributeKeys).toEqual([
         "Dimensions.CacheClusterId",
         "Namespace",
       ]);
-      expect(entry.endTimestamp).toEqual(NOW);
-      expect(entry.startTimestamp).toEqual(
-        new Date(NOW.getTime() - CLOUD_RIGHT_SIZING_WINDOW_DAYS * 24 * HOUR),
-      );
+      expect(entry.limit).toBe(LIMIT_MAX);
+      expect(entry.props).toEqual({ isRoot: true });
+      expect(windowOf(entry)).toEqual({
+        start: new Date(
+          NOW.getTime() - CLOUD_RIGHT_SIZING_WINDOW_DAYS * 24 * HOUR,
+        ),
+        end: NOW,
+      });
       const query: Record<string, unknown> = entry.query as Record<
         string,
         unknown
@@ -419,7 +448,7 @@ describe("reading the metrics", () => {
     expect((asked[0]!.query as Record<string, unknown>)["name"]).toBe(
       "amazonaws.com/aws/elasticache/cpuutilization",
     );
-    expect((asked[3]!.query as Record<string, unknown>)["name"]).toBe(
+    expect((asked[1]!.query as Record<string, unknown>)["name"]).toBe(
       "amazonaws.com/aws/elasticache/databasememoryusagepercentage",
     );
 
@@ -464,8 +493,57 @@ describe("reading the metrics", () => {
       "azure_percentage_cpu_minimum",
       "azure_percentage_cpu_total",
     ]);
-    // Sized by CPU only: no memory read.
-    expect(asked).toHaveLength(3);
+    // Sized by CPU only: its one read, no memory read.
+    expect(asked).toHaveLength(1);
+    expect(asked[0]!.aggregationTypes).toEqual([
+      AggregationType.P95,
+      AggregationType.Max,
+      AggregationType.Count,
+    ]);
+  });
+
+  test("a VM's memory is read with how many readings its cloud gave, in the same scan", async () => {
+    const attributes: Record<string, string> = {
+      "resource.gcp.instance_id": "7000000001",
+    };
+    const vm: CloudRightSizingCandidate = candidate(
+      Object.assign(new CloudResource(), {
+        id: WEB_2,
+        name: "shop-web-2",
+        cloudProvider: CloudProvider.GCP,
+        cloudResourceType: "gce_instance",
+        cloudProperties: {
+          machineType:
+            "https://www.googleapis.com/compute/v1/projects/shop/zones/us-central1-a/machineTypes/n2-standard-16",
+        },
+        telemetryAttributes: attributes,
+        cloudAccountId: "shop",
+        isArchived: false,
+      }),
+    )!;
+    answers.set(AggregationType.P95, [row(attributes, 0.12)]);
+    answers.set(AggregationType.Max, [row(attributes, 0.3)]);
+    answers.set(AggregationType.Count, [row(attributes, 2016)]);
+
+    const observations: Map<string, CloudUsageObservation> =
+      await CloudRightSizingWriter.readObservations({
+        projectId: PROJECT,
+        candidates: [vm],
+        now: NOW,
+      });
+
+    expect(
+      asked.map((entry: MetricWindowAggregateBy) => {
+        return entry.aggregationTypes;
+      }),
+    ).toEqual([
+      [AggregationType.P95, AggregationType.Max, AggregationType.Count],
+      [AggregationType.Max, AggregationType.Count],
+    ]);
+    expect(observations.get(WEB_2.toString())).toMatchObject({
+      memorySamples: 2016,
+      samples: 2016,
+    });
   });
 
   test("no CPU readings at all: nothing more is read, and nothing observed", async () => {
@@ -504,14 +582,20 @@ describe("reading the metrics", () => {
     });
     let calls: number = 0;
     jest
-      .spyOn(MetricService, "aggregateBy")
-      .mockImplementation(async (): Promise<AggregatedResult> => {
-        calls++;
-        if (calls === 1) {
-          throw new Error("ClickHouse is away");
-        }
-        return { data: [] };
-      });
+      .spyOn(MetricService, "aggregateWindowByAttributes")
+      .mockImplementation(
+        async (
+          read: MetricWindowAggregateBy,
+        ): Promise<Array<Array<AggregatedModel>>> => {
+          calls++;
+          if (calls === 1) {
+            throw new Error("ClickHouse is away");
+          }
+          return read.aggregationTypes.map((): Array<AggregatedModel> => {
+            return [];
+          });
+        },
+      );
 
     const ec2Candidate: CloudRightSizingCandidate = candidate(
       ec2(WEB_1, "i-0web1"),
@@ -525,6 +609,99 @@ describe("reading the metrics", () => {
     expect(calls).toBe(2);
     expect(errors).toHaveLength(1);
     expect(errors[0]).toContain("ClickHouse is away");
+  });
+
+  test("the hosts' memory: its peak and how many readings in one read, a few hundred hosts a read (#12257)", async () => {
+    const vms: Array<CloudRightSizingCandidate> = Array.from(
+      { length: CLOUD_RIGHT_SIZING_HOSTS_PER_READ + 50 },
+      (_value: unknown, index: number): CloudRightSizingCandidate => {
+        return candidate(
+          Object.assign(new CloudResource(), {
+            id: ObjectID.generate(),
+            name: `vm-${index}`,
+            cloudProvider: CloudProvider.GCP,
+            cloudResourceType: "gce_instance",
+            cloudProperties: { machineType: "n2-standard-16" },
+            telemetryAttributes: {
+              "resource.gcp.instance_id": `${7000000000 + index}`,
+            },
+            cloudAccountId: "shop",
+            isArchived: false,
+          }),
+        )!;
+      },
+    );
+    const hosts: Map<string, CloudLinkedHost> = new Map(
+      vms.map(
+        (
+          vm: CloudRightSizingCandidate,
+          index: number,
+        ): [string, CloudLinkedHost] => {
+          return [
+            vm.id.toString(),
+            {
+              id: ObjectID.generate(),
+              name: `Host ${index}`,
+              hostIdentifier: `vm-${index}.shop.internal`,
+            },
+          ];
+        },
+      ),
+    );
+    jest.spyOn(CloudHostLinks, "hostsOfVms").mockResolvedValue(hosts);
+    answers.set(
+      AggregationType.Max,
+      Array.from(hosts.values()).map((host: CloudLinkedHost) => {
+        return row({ [CLOUD_HOST_NAME_ATTRIBUTE]: host.hostIdentifier }, 0.4);
+      }),
+    );
+    answers.set(
+      AggregationType.Count,
+      Array.from(hosts.values()).map((host: CloudLinkedHost) => {
+        return row({ [CLOUD_HOST_NAME_ATTRIBUTE]: host.hostIdentifier }, 2016);
+      }),
+    );
+
+    const readings: Map<string, CloudMemoryReading> =
+      await CloudRightSizingWriter.readHostMemory({
+        projectId: PROJECT,
+        candidates: vms,
+        now: NOW,
+      });
+
+    // 250 hosts: two reads, each the peak and the count together.
+    expect(asked).toHaveLength(2);
+
+    asked.forEach((entry: MetricWindowAggregateBy, index: number) => {
+      const query: Record<string, unknown> = entry.query as Record<
+        string,
+        unknown
+      >;
+      const attributes: Record<string, unknown> = query["attributes"] as Record<
+        string,
+        unknown
+      >;
+
+      expect(entry.aggregationTypes).toEqual([
+        AggregationType.Max,
+        AggregationType.Count,
+      ]);
+      expect(entry.groupByAttributeKeys).toEqual([CLOUD_HOST_NAME_ATTRIBUTE]);
+      expect(query["name"]).toBe(CLOUD_HOST_MEMORY_METRIC);
+      expect(attributes[CLOUD_HOST_MEMORY_STATE_ATTRIBUTE]).toBe(
+        CLOUD_HOST_MEMORY_STATE_USED,
+      );
+      expect(
+        (attributes[CLOUD_HOST_NAME_ATTRIBUTE] as Includes).values,
+      ).toHaveLength(index === 0 ? CLOUD_RIGHT_SIZING_HOSTS_PER_READ : 50);
+    });
+
+    expect(readings.size).toBe(vms.length);
+    expect(readings.get(vms[0]!.id.toString())).toMatchObject({
+      source: CloudMemorySource.Host,
+      peakPercent: 40,
+      samples: 2016,
+    });
   });
 });
 
@@ -845,9 +1022,11 @@ describe("a run", () => {
         },
       );
     jest
-      .spyOn(MetricService, "aggregateBy")
+      .spyOn(MetricService, "aggregateWindowByAttributes")
       .mockImplementation(
-        async (aggregateBy: AggregateBy<Metric>): Promise<AggregatedResult> => {
+        async (
+          read: MetricWindowAggregateBy,
+        ): Promise<Array<Array<AggregatedModel>>> => {
           const attributes: (instance: string) => Record<string, string> = (
             instance: string,
           ): Record<string, string> => {
@@ -863,20 +1042,23 @@ describe("a run", () => {
             "i-0web1": [12, 30, 4032],
             "i-0batch": [70, 96, 4032],
           };
-          const index: number =
-            aggregateBy.aggregationType === AggregationType.P95
-              ? 0
-              : aggregateBy.aggregationType === AggregationType.Max
-                ? 1
-                : 2;
 
-          return {
-            data: Object.entries(values).map(
-              ([instance, numbers]: [string, [number, number, number]]) => {
-                return row(attributes(instance), numbers[index]!);
-              },
-            ),
-          };
+          return read.aggregationTypes.map(
+            (aggregationType: AggregationType): Array<AggregatedModel> => {
+              const index: number =
+                aggregationType === AggregationType.P95
+                  ? 0
+                  : aggregationType === AggregationType.Max
+                    ? 1
+                    : 2;
+
+              return Object.entries(values).map(
+                ([instance, numbers]: [string, [number, number, number]]) => {
+                  return row(attributes(instance), numbers[index]!);
+                },
+              );
+            },
+          );
         },
       );
     jest

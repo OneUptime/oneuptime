@@ -88,6 +88,12 @@ import {
   MONITOR_STEP_ID_ATTRIBUTE,
   MONITOR_STEP_ID_COLUMN,
 } from "../../Types/Monitor/MonitorStepIdColumn";
+import Sort from "../Types/AnalyticsDatabase/Sort";
+import Select from "../Types/AnalyticsDatabase/Select";
+import SortOrder from "../../Types/BaseDatabase/SortOrder";
+import OneUptimeDate from "../../Types/Date";
+import Exception from "../../Types/Exception/Exception";
+import { EventLoopBudget } from "../Utils/EventLoop";
 
 const MAX_GROUP_BY_ATTRIBUTE_KEYS: number = 10;
 const MAX_GROUP_BY_ATTRIBUTE_KEY_LENGTH: number = 256;
@@ -171,6 +177,23 @@ const ENTITY_MV_ROUTES: ReadonlyArray<EntityMVRoute> = [
 export interface MetricSeriesArrivalRow {
   attributes: JSONObject;
   aggregates: MetricSeriesArrivalAggregates;
+}
+
+/*
+ * Several aggregations of a metric's `value` over one whole window, grouped
+ * by attribute keys, in one read (MetricService.aggregateWindowByAttributes,
+ * #12257).
+ */
+export interface MetricWindowAggregateBy {
+  // The rows read: its `time` range is the window.
+  query: Query<Metric>;
+  // Each worked out of a group's rows as aggregateBy works it out.
+  aggregationTypes: Array<AggregationType>;
+  // What the rows are grouped by: at least one key.
+  groupByAttributeKeys: Array<string>;
+  // The most groups answered, those whose first reading is newest first.
+  limit: number;
+  props: DatabaseCommonInteractionProps;
 }
 
 export class MetricService extends AnalyticsDatabaseService<Metric> {
@@ -2241,47 +2264,7 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
 
     const fanoutExpression: string = isClassicHistogram
       ? getClassicHistogramFanoutExpression()
-      : `
-      multiIf(
-        metricPointType = 'ExponentialHistogram' AND notEmpty(positiveBucketCounts),
-          arrayMap(
-            i -> tuple(
-              pow(
-                pow(2.0, pow(2.0, -toFloat64(coalesce(scale, 0)))),
-                toFloat64(coalesce(positiveOffset, 0)) + toFloat64(i) - 0.5
-              ),
-              toFloat64(positiveBucketCounts[i])
-            ),
-            arrayEnumerate(positiveBucketCounts)
-          ),
-        metricPointType = 'Histogram' AND notEmpty(bucketCounts),
-          arrayMap(
-            i -> tuple(
-              multiIf(
-                length(explicitBounds) = 0,
-                  toFloat64(coalesce(value, sum, 0)),
-                i = 1,
-                  toFloat64(explicitBounds[1]) / 2.0,
-                i > length(explicitBounds),
-                  toFloat64(explicitBounds[length(explicitBounds)]) * 1.5,
-                (toFloat64(explicitBounds[i - 1]) + toFloat64(explicitBounds[i])) / 2.0
-              ),
-              toFloat64(bucketCounts[i])
-            ),
-            arrayEnumerate(bucketCounts)
-          ),
-        metricPointType = 'Summary' AND notEmpty(summaryValues),
-          [tuple(
-            if(
-              arrayFirstIndex(q -> q >= ${percentileLevel}, summaryQuantiles) > 0,
-              summaryValues[arrayFirstIndex(q -> q >= ${percentileLevel}, summaryQuantiles)],
-              summaryValues[length(summaryValues)]
-            ),
-            1.0
-          )],
-        [tuple(toFloat64(coalesce(value, sum, 0)), 1.0)]
-      )
-    `;
+      : this.getPercentileSampleFanoutExpression(percentileLevel);
 
     /*
      * Inner subquery: keeps the row's timestamp and any group-by
@@ -2491,6 +2474,325 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
     } as LogAttributes);
 
     return { statement, columns };
+  }
+
+  /*
+   * A row's samples for a percentile at `percentileLevel`, as an array of
+   * (value, weight) tuples: an exponential histogram's buckets, a
+   * histogram's, a summary's stored quantile nearest the level, or the
+   * row's own value. The percentile read above fans a row out into them
+   * (arrayJoin); aggregateWindowByAttributes takes them as an array. One
+   * expression for both, so the two cannot drift apart.
+   */
+  private getPercentileSampleFanoutExpression(percentileLevel: number): string {
+    return `
+      multiIf(
+        metricPointType = 'ExponentialHistogram' AND notEmpty(positiveBucketCounts),
+          arrayMap(
+            i -> tuple(
+              pow(
+                pow(2.0, pow(2.0, -toFloat64(coalesce(scale, 0)))),
+                toFloat64(coalesce(positiveOffset, 0)) + toFloat64(i) - 0.5
+              ),
+              toFloat64(positiveBucketCounts[i])
+            ),
+            arrayEnumerate(positiveBucketCounts)
+          ),
+        metricPointType = 'Histogram' AND notEmpty(bucketCounts),
+          arrayMap(
+            i -> tuple(
+              multiIf(
+                length(explicitBounds) = 0,
+                  toFloat64(coalesce(value, sum, 0)),
+                i = 1,
+                  toFloat64(explicitBounds[1]) / 2.0,
+                i > length(explicitBounds),
+                  toFloat64(explicitBounds[length(explicitBounds)]) * 1.5,
+                (toFloat64(explicitBounds[i - 1]) + toFloat64(explicitBounds[i])) / 2.0
+              ),
+              toFloat64(bucketCounts[i])
+            ),
+            arrayEnumerate(bucketCounts)
+          ),
+        metricPointType = 'Summary' AND notEmpty(summaryValues),
+          [tuple(
+            if(
+              arrayFirstIndex(q -> q >= ${percentileLevel}, summaryQuantiles) > 0,
+              summaryValues[arrayFirstIndex(q -> q >= ${percentileLevel}, summaryQuantiles)],
+              summaryValues[length(summaryValues)]
+            ),
+            1.0
+          )],
+        [tuple(toFloat64(coalesce(value, sum, 0)), 1.0)]
+      )
+    `;
+  }
+
+  /*
+   * Several aggregations of `value` over one whole window, grouped by
+   * attribute keys, in ONE read of the raw table (#12257). Each is what
+   * aggregateBy answers for it with AggregationInterval.Total and the same
+   * query and keys: the same rows (its read permission, the raw read's
+   * entity prune and read filter), the same distribution-aware expression
+   * or percentile over each row's samples, the same order (a group's first
+   * reading, newest first) and limit. An aggregateBy each read the window
+   * once per aggregation - three times for a right-sizing's CPU. Answered as
+   * one list of rows per aggregation, in the order asked, a row per group in
+   * each, as aggregateBy's rows.
+   *
+   * The raw table's grouped reads alone: an ungrouped read may be answered
+   * by a rollup, a metric the mutable table holds by that table, and a
+   * classic histogram's `_bucket` percentile from its buckets - each
+   * through aggregateBy, and refused here.
+   */
+  public async aggregateWindowByAttributes(
+    data: MetricWindowAggregateBy,
+  ): Promise<Array<Array<AggregatedModel>>> {
+    try {
+      const keys: Array<string> = this.sanitizeGroupByAttributeKeys(
+        data.groupByAttributeKeys,
+      );
+
+      if (keys.length === 0) {
+        throw new BadDataException(
+          "A window's aggregations are read grouped by at least one attribute key.",
+        );
+      }
+
+      if (data.aggregationTypes.length === 0) {
+        throw new BadDataException(
+          "A window's read needs at least one aggregation.",
+        );
+      }
+
+      const allowed: Array<string> = Object.values(AggregationType);
+
+      for (const aggregationType of data.aggregationTypes) {
+        if (!allowed.includes(aggregationType)) {
+          throw new BadDataException(
+            `Invalid aggregationType: ${aggregationType}. Allowed values: ${allowed.join(", ")}`,
+          );
+        }
+      }
+
+      const metricName: string | null = this.getExactMetricNameFromQuery(
+        data.query,
+      );
+
+      if (
+        MutableMetricServiceClass.isMutableMetricName(metricName || undefined)
+      ) {
+        throw new BadDataException(
+          `${metricName} is read through aggregateBy: the mutable metric table holds it.`,
+        );
+      }
+
+      if (
+        metricName &&
+        isClassicHistogramBucketName(metricName) &&
+        data.aggregationTypes.some((aggregationType: AggregationType) => {
+          return isPercentileAggregation(aggregationType);
+        })
+      ) {
+        throw new BadDataException(
+          `A percentile of ${metricName} is read through aggregateBy: from a classic histogram's buckets.`,
+        );
+      }
+
+      const sort: Sort<Metric> = {
+        time: SortOrder.Descending,
+      } as Sort<Metric>;
+
+      // Held to the reader's permission as aggregateBy holds its read (#8839).
+      const permitted: CheckReadPermissionType<Metric> =
+        await ModelPermission.checkReadPermission(
+          this.modelType,
+          await this.bindReadQueryOf(data.query, data.props),
+          ModelPermission.getSelectWithGroupBy(
+            this.modelType,
+            { value: true, time: true } as Select<Metric>,
+            undefined,
+          ),
+          data.props,
+          undefined,
+          sort,
+        );
+
+      const statement: Statement = this.toWindowAggregateStatement({
+        query: permitted.query,
+        aggregationTypes: data.aggregationTypes,
+        groupByAttributeKeys: keys,
+        sort,
+        limit: data.limit,
+      });
+
+      const answers: Array<Array<AggregatedModel>> = data.aggregationTypes.map(
+        (): Array<AggregatedModel> => {
+          return [];
+        },
+      );
+
+      // A row a group, read as the rows arrive, as a grouped aggregateBy (#10316).
+      await this.readRowsAsTheyArrive({
+        statement,
+        budget: new EventLoopBudget(),
+        onRow: (row: JSONObject): void => {
+          // A row with no time is left out, as aggregateBy leaves it out.
+          if (!row["time"]) {
+            return;
+          }
+
+          const timestamp: Date = OneUptimeDate.fromString(
+            row["time"] as string,
+          );
+
+          data.aggregationTypes.forEach(
+            (_type: AggregationType, index: number) => {
+              const value: unknown = row[`__window_value_${index}`];
+
+              // A 64-bit figure written as text is read as a number, as aggregateBy reads it.
+              answers[index]!.push({
+                timestamp,
+                value: (typeof value === "string"
+                  ? Number.parseFloat(value)
+                  : value) as number,
+                attributes: row["attributes"] as AggregatedModel[string],
+              });
+            },
+          );
+        },
+      });
+
+      return answers;
+    } catch (error) {
+      await this.onFindError(error as Exception);
+      throw this.getException(error as Exception);
+    }
+  }
+
+  /*
+   * The statement aggregateWindowByAttributes reads: a row a group of the
+   * keys' values, each aggregation as `__window_value_<i>`, its first
+   * reading's time as `time` and the keys as `attributes`. The raw table is
+   * read once. A percentile takes each row's samples as one array (the
+   * -Array combinator) where the percentile read fans a row out into a row
+   * a sample (arrayJoin) - the same samples, so the same quantile - and so
+   * every other aggregation still sees each row once: under arrayJoin a
+   * histogram's count would be added once a bucket.
+   */
+  public toWindowAggregateStatement(data: {
+    query: Query<Metric>;
+    aggregationTypes: Array<AggregationType>;
+    // Sanitized (sanitizeGroupByAttributeKeys), at least one.
+    groupByAttributeKeys: Array<string>;
+    sort: Sort<Metric>;
+    limit: number;
+  }): Statement {
+    if (!this.database) {
+      this.useDefaultDatabase();
+    }
+
+    const databaseName: string = this.database.getDatasourceOptions().database!;
+    const keys: Array<string> = data.groupByAttributeKeys;
+    // The raw reads' prune: a restriction on the scan, never on the result.
+    const query: Query<Metric> = this.withRawEntityKeyPrune(data.query);
+    const whereStatement: Statement = this.statementGenerator.toWhereStatement(
+      query,
+      { tableAlias: this.model.tableName },
+    );
+    const sortStatement: Statement = this.statementGenerator.toSortStatement(
+      data.sort,
+    );
+
+    // The percentile levels asked: a row's samples once a level.
+    const levels: Array<number> = [];
+
+    for (const aggregationType of data.aggregationTypes) {
+      const level: number | null = getPercentileLevel(aggregationType);
+
+      if (level !== null && !levels.includes(level)) {
+        levels.push(level);
+      }
+    }
+
+    const statement: Statement = SQL``;
+
+    statement.append(`SELECT `);
+
+    data.aggregationTypes.forEach(
+      (aggregationType: AggregationType, index: number) => {
+        const level: number | null = getPercentileLevel(aggregationType);
+        const samples: string = `__pcl_pairs_${levels.indexOf(level as number)}`;
+        const expression: string =
+          level === null
+            ? getDistributionAwareAggregationExpression(
+                aggregationType,
+                "value",
+              )
+            : `quantileExactWeightedArray(${level})(arrayMap(__pcl_pair -> __pcl_pair.1, ${samples}), arrayMap(__pcl_pair -> toUInt64(greatest(0, round(__pcl_pair.2))), ${samples}))`;
+
+        statement.append(`${expression} AS __window_value_${index}, `);
+      },
+    );
+
+    statement.append(
+      AggregateUtil.buildBucketTimestampSelectStatement(
+        AggregationInterval.Total,
+        "time",
+      ),
+    );
+    this.appendAttributeGroupMapColumn(statement, keys);
+
+    statement.append(SQL` FROM (`);
+    statement.append(`SELECT time, value, sum, count, min, max`);
+    levels.forEach((level: number, index: number) => {
+      statement.append(
+        `, ${this.getPercentileSampleFanoutExpression(level)} AS __pcl_pairs_${index}`,
+      );
+    });
+    this.appendAttributeGroupExtractionColumns(statement, keys);
+    statement.append(
+      ` FROM ${databaseName}.${this.model.tableName} WHERE TRUE `,
+    );
+    statement.append(whereStatement);
+    statement.append(this.getReadFilter());
+    statement.append(SQL`) `);
+
+    statement.append(SQL` GROUP BY `).append(
+      keys
+        .map((_key: string, index: number): string => {
+          return `__attr_grp_${index}`;
+        })
+        .join(", "),
+    );
+    statement.append(SQL` ORDER BY `).append(sortStatement);
+    statement.append(
+      SQL` LIMIT ${{
+        value: Number(data.limit),
+        type: TableColumnType.Number,
+      }}`,
+    );
+    statement.append(
+      SQL` OFFSET ${{
+        value: 0,
+        type: TableColumnType.Number,
+      }} `,
+    );
+
+    // The settings and time limit of aggregateBy's raw reads.
+    statement.append(
+      getQuerySettings({
+        maxExecutionTimeInSeconds: 45,
+        timeoutOverflowMode: "throw",
+        additionalSettings: {
+          optimize_aggregation_in_order: 1,
+          optimize_move_to_prewhere: 1,
+          max_threads: 4,
+        },
+      }),
+    );
+
+    return statement;
   }
 
   /**
