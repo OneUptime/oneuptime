@@ -5004,7 +5004,7 @@
   "Edit Check Retention": "Bewaring van controles bewerken",
   "Full Checks": "Volledige controles",
   "How long a check is kept whole. Then it keeps its status code, response time and matched criteria, not its response body.": "Hoe lang een controle volledig wordt bewaard. Daarna blijven de statuscode, de responstijd en de vervulde criteria over, maar niet de hoofdtekst van het antwoord.",
-  "A smaller, cheaper model of this provider for OneUptime AI's short calls, such as classifying an investigation or titling a conversation. Leave empty to use the Model Name.": "Een kleiner, goedkoper model van deze provider voor de korte aanroepen van OneUptime AI, zoals een onderzoek classificeren of een gesprek een titel geven. Laat leeg om de modelnaam te gebruiken.",
+  "A smaller, cheaper model of this provider for OneUptime AI's short calls, such as titling a conversation. Leave empty to use the Model Name.": "Een kleiner, goedkoper model van deze provider voor de korte aanroepen van OneUptime AI, zoals een gesprek een titel geven. Laat leeg om de modelnaam te gebruiken.",
   "Fast Model Name": "Naam van het snelle model",
   "Capacity": "Capaciteit",
   "What this server could run out of, and the setting that gives it more room.": "Waar deze server door zou kunnen raken, en de instelling die hem meer ruimte geeft.",
@@ -5037,7 +5037,7 @@
   "How long this server keeps what OneUptime AI did for its projects. Older history is deleted every day and can't be brought back.": "Hoe lang deze server bewaart wat OneUptime AI voor zijn projecten heeft gedaan. Oudere geschiedenis wordt elke dag verwijderd en kan niet worden teruggehaald.",
   "Edit AI History Retention": "Bewaring van AI-geschiedenis bewerken",
   "Tasks, Investigations and Chats": "Taken, onderzoeken en chats",
-  "Code tasks, incident and alert investigations and chats with AI, with every step AI took. What is still going stays, and so does a task whose pull request is open.": "Codetaken, onderzoeken van incidenten en waarschuwingen en chats met AI, met elke stap die AI heeft gezet. Wat nog loopt, blijft, net als een taak waarvan het pullverzoek open is.",
+  "Code tasks, investigations and chats with AI, with every step AI took. What is still going stays, and so does a task whose pull request is open.": "Codetaken, onderzoeken en chats met AI, met elke stap die AI heeft gezet. Wat nog loopt, blijft, net als een taak waarvan het pullverzoek open is.",
   "A call message is text. Write it as text, or leave it empty.": "Een bericht voor oproepen is tekst. Schrijf het als tekst, of laat het leeg.",
   "A call message holds up to {{count}} characters. Make it shorter.": "Een bericht voor oproepen bevat maximaal {{count}} tekens. Maak het korter.",
   "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} is niet iets wat een oproep kan zeggen. Kies een variabele uit Sjabloonvariabelen, of haal hem weg."

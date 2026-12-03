@@ -36,7 +36,7 @@ export const AIHistoryRetentionCopy: {
   editButton: translationKey("Edit AI History Retention"),
   aiHistoryTitle: translationKey("Tasks, Investigations and Chats"),
   aiHistoryDescription: translationKey(
-    "Code tasks, incident and alert investigations and chats with AI, with every step AI took. What is still going stays, and so does a task whose pull request is open.",
+    "Code tasks, investigations and chats with AI, with every step AI took. What is still going stays, and so does a task whose pull request is open.",
   ),
 };
 

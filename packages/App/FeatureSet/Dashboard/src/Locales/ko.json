@@ -71441,7 +71441,7 @@
   "{{shape}} with the {{icon}} icon": "{{icon}} 아이콘이 있는 {{shape}}",
   "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}}은(는) 통화에서 말할 수 없는 값입니다. 템플릿 변수에서 변수를 고르거나 지우세요.",
   "Compressed Recording": "압축된 녹화",
-  "A smaller, cheaper model of this provider for OneUptime AI's short calls, such as classifying an investigation or titling a conversation. Leave empty to use the Model Name.": "조사 분류나 대화 제목 짓기처럼 OneUptime AI의 짧은 호출에 쓰는, 이 공급자의 더 작고 저렴한 모델입니다. 비워 두면 모델 이름을 사용합니다.",
+  "A smaller, cheaper model of this provider for OneUptime AI's short calls, such as titling a conversation. Leave empty to use the Model Name.": "대화 제목 짓기처럼 OneUptime AI의 짧은 호출에 쓰는, 이 공급자의 더 작고 저렴한 모델입니다. 비워 두면 모델 이름을 사용합니다.",
   "Fast Model Name": "빠른 모델 이름",
   "Same as the Model Name": "모델 이름과 같음",
   "Every run of every workflow in this project, for as long as this server keeps run logs.": "이 서버가 실행 로그를 보관하는 동안의 이 프로젝트의 모든 워크플로 실행 기록입니다.",

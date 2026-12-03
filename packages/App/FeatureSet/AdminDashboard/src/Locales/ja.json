@@ -5004,7 +5004,7 @@
   "Edit Check Retention": "チェックの保持を編集",
   "Full Checks": "チェックの全体",
   "How long a check is kept whole. Then it keeps its status code, response time and matched criteria, not its response body.": "チェックの全体を保存しておく期間です。その後は、ステータスコード、応答時間、一致した条件のみが残り、レスポンス本文は残りません。",
-  "A smaller, cheaper model of this provider for OneUptime AI's short calls, such as classifying an investigation or titling a conversation. Leave empty to use the Model Name.": "OneUptime AI の短い呼び出し（調査の分類や会話のタイトル付けなど）に使う、このプロバイダーのより小さく安価なモデルです。空欄にするとモデル名を使います。",
+  "A smaller, cheaper model of this provider for OneUptime AI's short calls, such as titling a conversation. Leave empty to use the Model Name.": "OneUptime AI の短い呼び出し（会話のタイトル付けなど）に使う、このプロバイダーのより小さく安価なモデルです。空欄にするとモデル名を使います。",
   "Fast Model Name": "高速モデル名",
   "Capacity": "容量",
   "What this server could run out of, and the setting that gives it more room.": "このサーバーで不足するおそれのあるものと、余裕を増やす設定。",
@@ -5037,7 +5037,7 @@
   "How long this server keeps what OneUptime AI did for its projects. Older history is deleted every day and can't be brought back.": "このサーバーが、OneUptime AI がプロジェクトのために行ったことを保持する期間です。古い履歴は毎日削除され、元に戻すことはできません。",
   "Edit AI History Retention": "AI の履歴の保持を編集",
   "Tasks, Investigations and Chats": "タスク、調査、チャット",
-  "Code tasks, incident and alert investigations and chats with AI, with every step AI took. What is still going stays, and so does a task whose pull request is open.": "コードタスク、インシデントとアラートの調査、AI とのチャット（AI が行ったすべてのステップを含む）。進行中のものは残り、プルリクエストが開いているタスクも残ります。",
+  "Code tasks, investigations and chats with AI, with every step AI took. What is still going stays, and so does a task whose pull request is open.": "コードタスク、調査、AI とのチャット（AI が行ったすべてのステップを含む）。進行中のものは残り、プルリクエストが開いているタスクも残ります。",
   "A call message is text. Write it as text, or leave it empty.": "通話のメッセージはテキストです。テキストで書くか、空欄のままにしてください。",
   "A call message holds up to {{count}} characters. Make it shorter.": "通話のメッセージは {{count}} 文字までです。短くしてください。",
   "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} は通話で読み上げられません。「テンプレート変数」から変数を選ぶか、削除してください。"

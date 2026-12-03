@@ -5004,7 +5004,7 @@
   "Edit Check Retention": "Redigera lagring av kontroller",
   "Full Checks": "Fullständiga kontroller",
   "How long a check is kept whole. Then it keeps its status code, response time and matched criteria, not its response body.": "Hur länge en kontroll sparas i sin helhet. Därefter behåller den statuskod, svarstid och uppfyllda kriterier, men inte svarets innehåll.",
-  "A smaller, cheaper model of this provider for OneUptime AI's short calls, such as classifying an investigation or titling a conversation. Leave empty to use the Model Name.": "En mindre, billigare modell från den här leverantören för OneUptime AI:s korta anrop, som att klassificera en undersökning eller ge en konversation en titel. Lämna tomt för att använda modellnamnet.",
+  "A smaller, cheaper model of this provider for OneUptime AI's short calls, such as titling a conversation. Leave empty to use the Model Name.": "En mindre, billigare modell från den här leverantören för OneUptime AI:s korta anrop, som att ge en konversation en titel. Lämna tomt för att använda modellnamnet.",
   "Fast Model Name": "Namn på snabb modell",
   "Capacity": "Kapacitet",
   "What this server could run out of, and the setting that gives it more room.": "Vad den här servern kan få slut på, och inställningen som ger den mer utrymme.",
@@ -5037,7 +5037,7 @@
   "How long this server keeps what OneUptime AI did for its projects. Older history is deleted every day and can't be brought back.": "Hur länge den här servern sparar det som OneUptime AI har gjort för dess projekt. Äldre historik raderas varje dag och kan inte återställas.",
   "Edit AI History Retention": "Redigera lagring av AI-historik",
   "Tasks, Investigations and Chats": "Uppgifter, utredningar och chattar",
-  "Code tasks, incident and alert investigations and chats with AI, with every step AI took. What is still going stays, and so does a task whose pull request is open.": "Koduppgifter, utredningar av incidenter och larm och chattar med AI, med varje steg AI tog. Det som fortfarande pågår finns kvar, och det gör även en uppgift vars pull-förfrågan är öppen.",
+  "Code tasks, investigations and chats with AI, with every step AI took. What is still going stays, and so does a task whose pull request is open.": "Koduppgifter, utredningar och chattar med AI, med varje steg AI tog. Det som fortfarande pågår finns kvar, och det gör även en uppgift vars pull-förfrågan är öppen.",
   "A call message is text. Write it as text, or leave it empty.": "Ett meddelande för samtal är text. Skriv det som text, eller lämna det tomt.",
   "A call message holds up to {{count}} characters. Make it shorter.": "Ett meddelande för samtal rymmer upp till {{count}} tecken. Gör det kortare.",
   "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} är inget som ett samtal kan säga. Välj en variabel under Mallvariabler, eller ta bort den."

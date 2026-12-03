@@ -5004,7 +5004,7 @@
   "Edit Check Retention": "Edit Check Retention",
   "Full Checks": "Full Checks",
   "How long a check is kept whole. Then it keeps its status code, response time and matched criteria, not its response body.": "How long a check is kept whole. Then it keeps its status code, response time and matched criteria, not its response body.",
-  "A smaller, cheaper model of this provider for OneUptime AI's short calls, such as classifying an investigation or titling a conversation. Leave empty to use the Model Name.": "A smaller, cheaper model of this provider for OneUptime AI's short calls, such as classifying an investigation or titling a conversation. Leave empty to use the Model Name.",
+  "A smaller, cheaper model of this provider for OneUptime AI's short calls, such as titling a conversation. Leave empty to use the Model Name.": "A smaller, cheaper model of this provider for OneUptime AI's short calls, such as titling a conversation. Leave empty to use the Model Name.",
   "Fast Model Name": "Fast Model Name",
   "Capacity": "Capacity",
   "What this server could run out of, and the setting that gives it more room.": "What this server could run out of, and the setting that gives it more room.",
@@ -5037,7 +5037,7 @@
   "How long this server keeps what OneUptime AI did for its projects. Older history is deleted every day and can't be brought back.": "How long this server keeps what OneUptime AI did for its projects. Older history is deleted every day and can't be brought back.",
   "Edit AI History Retention": "Edit AI History Retention",
   "Tasks, Investigations and Chats": "Tasks, Investigations and Chats",
-  "Code tasks, incident and alert investigations and chats with AI, with every step AI took. What is still going stays, and so does a task whose pull request is open.": "Code tasks, incident and alert investigations and chats with AI, with every step AI took. What is still going stays, and so does a task whose pull request is open.",
+  "Code tasks, investigations and chats with AI, with every step AI took. What is still going stays, and so does a task whose pull request is open.": "Code tasks, investigations and chats with AI, with every step AI took. What is still going stays, and so does a task whose pull request is open.",
   "A call message is text. Write it as text, or leave it empty.": "A call message is text. Write it as text, or leave it empty.",
   "A call message holds up to {{count}} characters. Make it shorter.": "A call message holds up to {{count}} characters. Make it shorter.",
   "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out."

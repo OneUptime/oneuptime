@@ -5004,7 +5004,7 @@
   "Edit Check Retention": "Rediger opbevaring af tjek",
   "Full Checks": "Fulde tjek",
   "How long a check is kept whole. Then it keeps its status code, response time and matched criteria, not its response body.": "Hvor længe et tjek gemmes i sin helhed. Derefter beholder det statuskode, svartid og opfyldte kriterier, men ikke svarets indhold.",
-  "A smaller, cheaper model of this provider for OneUptime AI's short calls, such as classifying an investigation or titling a conversation. Leave empty to use the Model Name.": "En mindre, billigere model fra denne udbyder til OneUptime AI's korte kald, som at klassificere en undersøgelse eller give en samtale en titel. Lad feltet stå tomt for at bruge modelnavnet.",
+  "A smaller, cheaper model of this provider for OneUptime AI's short calls, such as titling a conversation. Leave empty to use the Model Name.": "En mindre, billigere model fra denne udbyder til OneUptime AI's korte kald, som at give en samtale en titel. Lad feltet stå tomt for at bruge modelnavnet.",
   "Fast Model Name": "Navn på hurtig model",
   "Capacity": "Kapacitet",
   "What this server could run out of, and the setting that gives it more room.": "Hvad denne server kan løbe tør for, og indstillingen, der giver den mere plads.",
@@ -5037,7 +5037,7 @@
   "How long this server keeps what OneUptime AI did for its projects. Older history is deleted every day and can't be brought back.": "Hvor længe denne server gemmer det, OneUptime AI har gjort for dens projekter. Ældre historik slettes hver dag og kan ikke gendannes.",
   "Edit AI History Retention": "Rediger opbevaring af AI-historik",
   "Tasks, Investigations and Chats": "Opgaver, undersøgelser og chats",
-  "Code tasks, incident and alert investigations and chats with AI, with every step AI took. What is still going stays, and so does a task whose pull request is open.": "Kodeopgaver, undersøgelser af hændelser og advarsler og chats med AI, med hvert skridt AI tog. Det, der stadig er i gang, bliver, og det gør en opgave, hvis pull-anmodning er åben, også.",
+  "Code tasks, investigations and chats with AI, with every step AI took. What is still going stays, and so does a task whose pull request is open.": "Kodeopgaver, undersøgelser og chats med AI, med hvert skridt AI tog. Det, der stadig er i gang, bliver, og det gør en opgave, hvis pull-anmodning er åben, også.",
   "A call message is text. Write it as text, or leave it empty.": "En besked til opkald er tekst. Skriv den som tekst, eller lad den være tom.",
   "A call message holds up to {{count}} characters. Make it shorter.": "En besked til opkald kan rumme op til {{count}} tegn. Gør den kortere.",
   "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} er ikke noget, et opkald kan sige. Vælg en variabel under Skabelonvariabler, eller fjern den."

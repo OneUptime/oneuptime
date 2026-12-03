@@ -71441,7 +71441,7 @@
   "{{shape}} with the {{icon}} icon": "{{shape}} con el icono {{icon}}",
   "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} no es algo que una llamada pueda decir. Elige una variable de Variables de plantilla, o quítala.",
   "Compressed Recording": "Grabación comprimida",
-  "A smaller, cheaper model of this provider for OneUptime AI's short calls, such as classifying an investigation or titling a conversation. Leave empty to use the Model Name.": "Un modelo más pequeño y barato de este proveedor para las llamadas cortas de OneUptime AI, como clasificar una investigación o poner título a una conversación. Déjelo vacío para usar el nombre del modelo.",
+  "A smaller, cheaper model of this provider for OneUptime AI's short calls, such as titling a conversation. Leave empty to use the Model Name.": "Un modelo más pequeño y barato de este proveedor para las llamadas cortas de OneUptime AI, como poner título a una conversación. Déjelo vacío para usar el nombre del modelo.",
   "Fast Model Name": "Nombre del modelo rápido",
   "Same as the Model Name": "Igual que el nombre del modelo",
   "Every run of every workflow in this project, for as long as this server keeps run logs.": "Todas las ejecuciones de todos los flujos de trabajo de este proyecto, mientras este servidor conserve los registros de ejecución.",

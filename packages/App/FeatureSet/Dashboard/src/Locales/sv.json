@@ -71441,7 +71441,7 @@
   "{{shape}} with the {{icon}} icon": "{{shape}} med ikonen {{icon}}",
   "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} är inget som ett samtal kan säga. Välj en variabel under Mallvariabler, eller ta bort den.",
   "Compressed Recording": "Komprimerad inspelning",
-  "A smaller, cheaper model of this provider for OneUptime AI's short calls, such as classifying an investigation or titling a conversation. Leave empty to use the Model Name.": "En mindre, billigare modell från den här leverantören för OneUptime AI:s korta anrop, som att klassificera en undersökning eller ge en konversation en titel. Lämna tomt för att använda modellnamnet.",
+  "A smaller, cheaper model of this provider for OneUptime AI's short calls, such as titling a conversation. Leave empty to use the Model Name.": "En mindre, billigare modell från den här leverantören för OneUptime AI:s korta anrop, som att ge en konversation en titel. Lämna tomt för att använda modellnamnet.",
   "Fast Model Name": "Namn på snabb modell",
   "Same as the Model Name": "Samma som modellnamnet",
   "Every run of every workflow in this project, for as long as this server keeps run logs.": "Alla körningar av alla arbetsflöden i det här projektet, så länge den här servern sparar körningsloggar.",

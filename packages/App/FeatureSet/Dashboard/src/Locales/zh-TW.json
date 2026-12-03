@@ -71441,7 +71441,7 @@
   "{{shape}} with the {{icon}} icon": "帶{{icon}}圖示的{{shape}}",
   "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} 不是通話可以說出的內容。請從「範本變數」中選擇變數，或將其刪除。",
   "Compressed Recording": "壓縮的錄製",
-  "A smaller, cheaper model of this provider for OneUptime AI's short calls, such as classifying an investigation or titling a conversation. Leave empty to use the Model Name.": "此提供者更小、更便宜的模型，用於 OneUptime AI 的簡短呼叫，例如為調查分類或為對話命名標題。留空則使用模型名稱。",
+  "A smaller, cheaper model of this provider for OneUptime AI's short calls, such as titling a conversation. Leave empty to use the Model Name.": "此提供者更小、更便宜的模型，用於 OneUptime AI 的簡短呼叫，例如為對話命名標題。留空則使用模型名稱。",
   "Fast Model Name": "快速模型名稱",
   "Same as the Model Name": "與模型名稱相同",
   "Every run of every workflow in this project, for as long as this server keeps run logs.": "此專案所有工作流程的執行記錄，在此伺服器保留執行日誌的期間內皆可查看。",

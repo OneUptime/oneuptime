@@ -5004,7 +5004,7 @@
   "Edit Check Retention": "ویرایش نگهداری بررسی‌ها",
   "Full Checks": "بررسی‌های کامل",
   "How long a check is kept whole. Then it keeps its status code, response time and matched criteria, not its response body.": "مدتی که یک بررسی به‌طور کامل نگه داشته می‌شود. پس از آن، کد وضعیت، زمان پاسخ و معیارهای منطبق آن می‌ماند، اما بدنهٔ پاسخ نه.",
-  "A smaller, cheaper model of this provider for OneUptime AI's short calls, such as classifying an investigation or titling a conversation. Leave empty to use the Model Name.": "مدلی کوچک‌تر و ارزان‌تر از همین ارائه‌دهنده برای فراخوانی‌های کوتاه OneUptime AI، مانند دسته‌بندی یک بررسی یا انتخاب عنوان برای یک گفتگو. برای استفاده از نام مدل خالی بگذارید.",
+  "A smaller, cheaper model of this provider for OneUptime AI's short calls, such as titling a conversation. Leave empty to use the Model Name.": "مدلی کوچک‌تر و ارزان‌تر از همین ارائه‌دهنده برای فراخوانی‌های کوتاه OneUptime AI، مانند انتخاب عنوان برای یک گفتگو. برای استفاده از نام مدل خالی بگذارید.",
   "Fast Model Name": "نام مدل سریع",
   "Capacity": "ظرفیت",
   "What this server could run out of, and the setting that gives it more room.": "آنچه ممکن است این سرور کم بیاورد، و تنظیمی که به آن جای بیشتری می‌دهد.",
@@ -5037,7 +5037,7 @@
   "How long this server keeps what OneUptime AI did for its projects. Older history is deleted every day and can't be brought back.": "مدتی که این سرور آنچه OneUptime AI برای پروژه‌هایش انجام داده را نگه می‌دارد. تاریخچه قدیمی‌تر هر روز حذف می‌شود و قابل بازگرداندن نیست.",
   "Edit AI History Retention": "ویرایش نگهداری تاریخچه هوش مصنوعی",
   "Tasks, Investigations and Chats": "وظایف، بررسی‌ها و گفت‌وگوها",
-  "Code tasks, incident and alert investigations and chats with AI, with every step AI took. What is still going stays, and so does a task whose pull request is open.": "وظایف کد، بررسی‌های حوادث و هشدارها و گفت‌وگوها با هوش مصنوعی، همراه با هر گامی که هوش مصنوعی برداشت. آنچه هنوز در جریان است می‌ماند، و وظیفه‌ای هم که درخواست کشش آن باز است می‌ماند.",
+  "Code tasks, investigations and chats with AI, with every step AI took. What is still going stays, and so does a task whose pull request is open.": "وظایف کد، بررسی‌ها و گفت‌وگوها با هوش مصنوعی، همراه با هر گامی که هوش مصنوعی برداشت. آنچه هنوز در جریان است می‌ماند، و وظیفه‌ای هم که درخواست کشش آن باز است می‌ماند.",
   "A call message is text. Write it as text, or leave it empty.": "پیام تماس‌ها متن است. آن را به‌صورت متن بنویسید، یا خالی بگذارید.",
   "A call message holds up to {{count}} characters. Make it shorter.": "پیام تماس‌ها حداکثر {{count}} نویسه دارد. آن را کوتاه‌تر کنید.",
   "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} چیزی نیست که تماس بتواند بگوید. متغیری از متغیرهای قالب انتخاب کنید، یا آن را حذف کنید."
