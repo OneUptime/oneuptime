@@ -253,6 +253,24 @@ to the value shown, or request less CPU per pod and run more pods, then run
 helm upgrade.
 {{- end }}
 {{- /*
+  The two sums docs/production-checklist.md asked for by hand - Postgres
+  connections and ClickHouse inserts at full scale-out - done with the chart's
+  own numbers. Only a warning, so installs that work today keep upgrading
+  (oneuptime.capacityBudgetWarnings, tests/capacity-budget-warnings_test.yaml).
+*/}}
+{{- $overBudget := include "oneuptime.capacityBudgetWarnings" . }}
+{{- if $overBudget }}
+
+WARNING: at full scale-out OneUptime could ask its databases for more than they accept:
+{{ $overBudget }}
+
+These are ceilings: they are reached only when every autoscaled service runs
+its most pods at once, as it does under a burst of traffic, which is when
+running out hurts most. Past them Postgres refuses new connections and
+ClickHouse refuses queries, and requests and ingest fail until load drops.
+Change one of the settings named above and run helm upgrade.
+{{- end }}
+{{- /*
   The gateway's Service is one visitors reach from outside the cluster, and
   nothing says whether kube-proxy hands them to the gateway from their own
   address (externalTrafficPolicy Local) or from a node's (Cluster, Kubernetes'

@@ -263,10 +263,17 @@ they no longer scale on the queue.
 ### Size the Postgres connections
 
 Every `app`, `worker`, `nginx` and telemetry writer pod opens up to 50
-connections to PostgreSQL (`deployment.databaseMaxOpenConnections`). Add that
-up over every pod, at the most each autoscaler allows, and keep the total below
+connections to PostgreSQL (`deployment.databaseMaxOpenConnections`). Added up
+over every pod, at the most each autoscaler allows, the total has to stay below
 PostgreSQL's `max_connections`: 500 for the chart's own PostgreSQL, which ten
-pods already reach. When it does not fit:
+pods already reach.
+
+**The chart does this sum for you.** After every install and upgrade it adds up
+each service's most pods times its pool and compares the total with what
+PostgreSQL (or PgBouncer) accepts, and when it does not fit it prints a warning
+that names what it counted and the setting to change. For a PostgreSQL of your
+own, give the chart its limit so it can check, with
+`externalPostgres.maxConnections`. When it does not fit:
 
 - **Put PgBouncer in front of PostgreSQL.** Do this once you autoscale workers,
   or with a managed PostgreSQL that limits connections, so many pods starting
@@ -327,6 +334,11 @@ Every pod that ingests telemetry (the `worker` pods, or the `app` pods while
 Keep that under about 60% of ClickHouse's `max_concurrent_queries`, so reads
 and merges still get a turn. The chart's own ClickHouse allows 10000. A
 ClickHouse of your own that allows 100 fits about 15 such pods.
+
+The chart checks this one too, after every install and upgrade, and warns when
+the inserts at full scale-out would not fit. For a ClickHouse of your own, give
+it the limit with `externalClickhouse.maxConcurrentQueries` (ClickHouse's own
+default is 100).
 
 To grow past that, lower `telemetryFanInMaxConcurrentInserts` as you add pods,
 or turn on the telemetry writer tier: a fixed-size deployment that makes the
