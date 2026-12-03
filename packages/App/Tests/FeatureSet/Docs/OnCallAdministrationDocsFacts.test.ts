@@ -3480,7 +3480,8 @@ describe("the weekly readiness email", () => {
 
   it("runs every week, mails only the owners, and only when someone needs attention", () => {
     expect(EVERY_WEEK).toBe("0 0 * * 0");
-    expect(digest).toContain("{ schedule: EVERY_WEEK, runOnStartup: false },");
+    // Its options go on with a time limit of its own (#12154).
+    expect(digest).toMatch(/\{\s*schedule: EVERY_WEEK,\s*runOnStartup: false,/);
     expect(digest).toContain(
       "if (notReachable.length === 0 && partiallyReady.length === 0) {",
     );

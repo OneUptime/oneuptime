@@ -7,6 +7,8 @@ import OnCallReadinessService, {
   UserReadiness,
 } from "Common/Server/Services/OnCallReadinessService";
 import ProjectService from "Common/Server/Services/ProjectService";
+import JobDeadline from "Common/Server/Utils/JobDeadline";
+import JobRotation, { JobRun } from "Common/Server/Utils/JobRotation";
 import logger from "Common/Server/Utils/Logger";
 import URL from "Common/Types/API/URL";
 import Includes from "Common/Types/BaseDatabase/Includes";
@@ -43,6 +45,13 @@ import User from "Common/Models/DatabaseModels/User";
  */
 
 const JOB_NAME: string = "OnCallDutyPolicy:WeeklyReadinessDigest";
+
+/*
+ * Two hours of the week between runs: far past what a large server takes, so
+ * a run is stopped only when something is wrong. It was the 5-minute default,
+ * which marked a run over 5 minutes failed while it went on (#12154).
+ */
+const WEEKLY_READINESS_DIGEST_TIME_LIMIT_MS: number = 2 * 60 * 60 * 1000;
 
 /*
  * How many responders each section of the mail names before it stops and points
@@ -84,44 +93,63 @@ interface ProjectDigest {
  */
 RunCron(
   JOB_NAME,
-  { schedule: EVERY_WEEK, runOnStartup: false },
-  async (): Promise<void> => {
-    await sendWeeklyReadinessDigests();
+  {
+    schedule: EVERY_WEEK,
+    runOnStartup: false,
+    timeoutInMS: WEEKLY_READINESS_DIGEST_TIME_LIMIT_MS,
+  },
+  async (deadline: JobDeadline = JobDeadline.none()): Promise<void> => {
+    await sendWeeklyReadinessDigests({ jobName: JOB_NAME, deadline: deadline });
   },
 );
 
-type SendWeeklyReadinessDigestsFunction = () => Promise<void>;
+type SendWeeklyReadinessDigestsFunction = (
+  jobRun?: JobRun | undefined,
+) => Promise<void>;
 
-const sendWeeklyReadinessDigests: SendWeeklyReadinessDigestsFunction =
-  async (): Promise<void> => {
-    const projects: Array<Project> = await findProjectsWithOnCallPolicies();
+/*
+ * A project at a time. Handed the job's run, it starts no project once the
+ * run's deadline has passed, and the next week's run starts with the projects
+ * this one did not reach (JobRotation, #12154). Called without one, every
+ * project in the order read.
+ */
+const sendWeeklyReadinessDigests: SendWeeklyReadinessDigestsFunction = async (
+  jobRun?: JobRun | undefined,
+): Promise<void> => {
+  const projects: Array<Project> = await findProjectsWithOnCallPolicies();
 
-    if (projects.length === 0) {
-      return;
-    }
+  if (projects.length === 0) {
+    return;
+  }
 
-    logger.debug(
-      `${JOB_NAME}: checking on-call readiness for ${projects.length} project(s) with at least one on-call policy`,
-      { service: "workers" },
-    );
+  logger.debug(
+    `${JOB_NAME}: checking on-call readiness for ${projects.length} project(s) with at least one on-call policy`,
+    { service: "workers" },
+  );
 
-    for (const project of projects) {
-      /*
-       * One project's bad data - a policy pointing at a deleted schedule, a
-       * readiness read that throws - must not stop every other project's owners
-       * being told. A project that fails is logged and skipped; the next weekly
-       * run tries it again.
-       */
-      try {
-        await sendDigestForProject(project);
-      } catch (err) {
-        logger.error(
-          `${JOB_NAME}: failed to build or send the readiness digest for project ${project.id?.toString()}`,
-        );
-        logger.error(err);
-      }
-    }
-  };
+  await JobRotation.forEach({
+    jobName: jobRun?.jobName || JOB_NAME,
+    keepPlace: Boolean(jobRun),
+    deadline: jobRun?.deadline,
+    items: projects,
+    getKey: (project: Project): string | undefined => {
+      return project.id?.toString();
+    },
+    work: sendDigestForProject,
+    /*
+     * One project's bad data - a policy pointing at a deleted schedule, a
+     * readiness read that throws - must not stop every other project's owners
+     * being told. A project that fails is logged and skipped; the next weekly
+     * run tries it again.
+     */
+    onError: (project: Project, err: unknown): void => {
+      logger.error(
+        `${JOB_NAME}: failed to build or send the readiness digest for project ${project.id?.toString()}`,
+      );
+      logger.error(err);
+    },
+  });
+};
 
 type FindProjectsWithOnCallPoliciesFunction = () => Promise<Array<Project>>;
 
@@ -517,6 +545,7 @@ const escapeHtml: EscapeHtmlFunction = (value: string): string => {
 
 export {
   JOB_NAME,
+  WEEKLY_READINESS_DIGEST_TIME_LIMIT_MS,
   MAX_RESPONDERS_LISTED_PER_SECTION,
   buildProjectDigest,
   findProjectsWithOnCallPolicies,
