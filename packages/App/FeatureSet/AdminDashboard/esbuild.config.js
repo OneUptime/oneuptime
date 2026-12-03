@@ -43,8 +43,20 @@ const config = createConfig({
   ],
 });
 
+/*
+ * The Tailwind stylesheet the pages link, compiled with the bundle from
+ * every class it holds (Common/UI/esbuild-tailwind.js), with the config in
+ * tailwind.config.js.
+ */
+const options = {
+  tailwind: {
+    config: require("./tailwind.config.js"),
+    views: [path.join(__dirname, "views")],
+  },
+};
+
 if (process.argv.includes("--watch")) {
-  watch(config, "AdminDashboard");
+  watch(config, "AdminDashboard", options);
 } else {
-  build(config, "AdminDashboard");
+  build(config, "AdminDashboard", options);
 }

@@ -10,6 +10,10 @@ const crypto = require("crypto");
 const dotenv = require("dotenv");
 const { createMermaidSourcePlugin } = require("./esbuild-mermaid");
 const { createSingleCopyPlugin } = require("./esbuild-single-copy");
+const {
+  buildTailwindStylesheet,
+  createTailwindWatchPlugin,
+} = require("./esbuild-tailwind");
 
 function createRefractorCompatibilityPlugin() {
   const candidateRoots = [
@@ -623,13 +627,30 @@ function createConfig(options) {
   };
 }
 
+/*
+ * The Tailwind stylesheet a frontend's pages link (esbuild-tailwind.js),
+ * when its esbuild.config.js asks build() or watch() for one:
+ *
+ *   build(config, "Dashboard", {
+ *     tailwind: { config: require("./tailwind.config.js"), views: [...] },
+ *   });
+ *
+ * It is compiled from the bundle's inputs, so the build keeps esbuild's
+ * metafile whether or not it is analysed.
+ */
+function getTailwindOptions(options) {
+  return options && options.tailwind ? options.tailwind : null;
+}
+
 /**
  * Build function that handles the build process
  * @param {Object} config - esbuild configuration
  * @param {string} serviceName - Name of the service for logging
+ * @param {Object} [options] - { tailwind: { config, views } } for the frontend's stylesheet
  */
-async function build(config, serviceName) {
+async function build(config, serviceName, options) {
   const isAnalyze = process.env.analyze === "true";
+  const tailwind = getTailwindOptions(options);
   let buildId;
 
   try {
@@ -647,11 +668,25 @@ async function build(config, serviceName) {
     console.log(`🧹 Cleaned output directory: ${config.outdir}`);
   }
 
+  if (tailwind) {
+    config.metafile = true;
+  }
+
   try {
     const result = await esbuild.build(config);
 
     copyTailwindAsset(config.outdir);
     console.log(`📦 Copied Tailwind for ${serviceName}`);
+
+    if (tailwind) {
+      const stylesheet = await buildTailwindStylesheet({
+        metafile: result.metafile,
+        workingDirectory: config.absWorkingDir || process.cwd(),
+        outdir: config.outdir,
+        tailwind: tailwind,
+      });
+      console.log(`🎨 ${serviceName} stylesheet ${stylesheet.describe()}`);
+    }
 
     // Last, so a server never names a build whose files are not all there.
     writeBuildManifest(config.outdir, buildId);
@@ -679,14 +714,31 @@ async function build(config, serviceName) {
  * Watch function that handles the watch process
  * @param {Object} config - esbuild configuration
  * @param {string} serviceName - Name of the service for logging
+ * @param {Object} [options] - { tailwind: { config, views } } for the frontend's stylesheet
  */
-async function watch(config, serviceName) {
+async function watch(config, serviceName, options) {
+  const tailwind = getTailwindOptions(options);
+
   try {
     // One id for the whole watch: a rebuild on save is not a new version.
     const buildId = createBuildId();
 
     applyBuildIdentity(config, buildId);
     writeBuildManifest(config.outdir, buildId);
+
+    // The stylesheet again after each build, from the files it changed.
+    if (tailwind) {
+      config.metafile = true;
+      config.plugins = [
+        ...(config.plugins || []),
+        createTailwindWatchPlugin({
+          serviceName: serviceName,
+          workingDirectory: config.absWorkingDir || process.cwd(),
+          outdir: config.outdir,
+          tailwind: tailwind,
+        }),
+      ];
+    }
 
     const context = await esbuild.context(config);
 
