@@ -1416,6 +1416,8 @@ jobs:
           node --max-old-space-size=6144 node_modules/.bin/jest --runInBand --runTestsByPath
           Tests/Server/Services/AIInvestigationDecisionPostgres.test.ts
           Tests/Server/Services/AIRunCoverAlertPostgres.test.ts
+          Tests/Server/Services/AIRunRecordingPostgres.test.ts
+          Tests/Server/Utils/CodeRepository/GitHubRunsAwaitingReportPostgres.test.ts
           Tests/Server/Services/VMwareResourceSwapRatesPostgres.test.ts
           Tests/Server/Utils/AI/AiAffectedResourceLinksPostgres.test.ts
           Tests/Server/Utils/File/AttachedFilesPostgres.test.ts

@@ -71388,5 +71388,13 @@
   "None: calls say the title.": "无：通话会说出标题。",
   "What on-call calls say about the incident or alert after the keys, in place of its title.": "值班电话在按键提示之后代替标题，就事件或警报所说的内容。",
   "{{severity}} on {{resourcesAffected}}. {{title}}.": "{{resourcesAffected}} 出现 {{severity}}。{{title}}。",
-  "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} 不是通话可以说出的内容。请从“模板变量”中选择变量，或将其删除。"
+  "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} 不是通话可以说出的内容。请从“模板变量”中选择变量，或将其删除。",
+  "Compressed Recording": "压缩的录制",
+  "A smaller, cheaper model of this provider for OneUptime AI's short calls, such as classifying an investigation or titling a conversation. Leave empty to use the Model Name.": "此提供商更小、更便宜的模型，用于 OneUptime AI 的简短调用，例如为调查分类或为对话起标题。留空则使用模型名称。",
+  "Fast Model Name": "快速模型名称",
+  "Same as the Model Name": "与模型名称相同",
+  "Every run of every workflow in this project, for as long as this server keeps run logs.": "本项目所有工作流的运行记录，在此服务器保留运行日志的期间内均可查看。",
+  "Every run of this workflow, for as long as this server keeps run logs.": "此工作流的运行记录，在此服务器保留运行日志的期间内均可查看。",
+  "Looks like no workflow ran in the time this server keeps run logs.": "看起来在此服务器保留运行日志的期间内没有运行任何工作流。",
+  "Looks like this workflow did not run in the time this server keeps run logs.": "此工作流在此服务器保留运行日志的期间内似乎没有运行过。"
 }

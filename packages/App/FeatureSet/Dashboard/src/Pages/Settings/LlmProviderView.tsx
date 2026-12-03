@@ -171,6 +171,14 @@ const LlmProviderView: FunctionComponent<PageComponentProps> = (
             },
             {
               field: {
+                fastModelName: true,
+              },
+              title: "Fast Model Name",
+              // Left empty, the short calls use the Model Name (#12383).
+              placeholder: "Same as the Model Name",
+            },
+            {
+              field: {
                 baseUrl: true,
               },
               title: "Base URL",

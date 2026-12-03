@@ -126,6 +126,19 @@ export const DATA_SECURITY_AI_CALL_LABELS: Readonly<
   },
 };
 
+/*
+ * The Data Security features whose call is short and bounded - a group's
+ * name, a store's owners, a field's data types - and runs on the
+ * provider's fast model when it has one (#12383, AILogRequest.useFastModel).
+ * Every other one keeps the provider's Model Name.
+ */
+export const DATA_SECURITY_FAST_MODEL_FEATURES: ReadonlySet<DataSecurityAiFeature> =
+  new Set<DataSecurityAiFeature>([
+    DataSecurityAiFeature.NameIssueGroup,
+    DataSecurityAiFeature.ProposeStoreOwners,
+    DataSecurityAiFeature.SuggestFieldTypes,
+  ]);
+
 export interface DataSecurityAiCallRequest {
   projectId: ObjectID;
   // The person who asked, when a person did.
@@ -187,6 +200,9 @@ export default class DataSecurityAiCall {
       storeContentPreviews: false,
       storeErrorDetails: false,
       recordContentInTelemetry: false,
+      useFastModel: DATA_SECURITY_FAST_MODEL_FEATURES.has(
+        request.prompt.feature,
+      ),
       messages: request.prompt.messages,
       maxTokens: request.maxTokens,
       temperature: request.temperature,

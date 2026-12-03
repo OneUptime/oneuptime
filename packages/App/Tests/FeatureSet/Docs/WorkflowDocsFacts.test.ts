@@ -1445,12 +1445,23 @@ describe("the runs page", () => {
       'if (IsBillingEnabled) {\n      this.hardDeleteItemsOlderThanInDays("createdAt", 30);',
     );
 
-    for (const list of [
-      "Pages/Workflow/Logs.tsx",
-      "Pages/Workflow/View/Logs.tsx",
-    ]) {
-      expect(readDashboard(list)).toContain("from the last 30 days.");
-    }
+    // Both lists take their words from one place, by whether billing is on (#12500).
+    const listCopy: string = readDashboard(
+      "Pages/Workflow/WorkflowRunListCopy.ts",
+    );
+
+    expect(listCopy).toContain(
+      '"Every run of every workflow in this project, from the last 30 days."',
+    );
+    expect(listCopy).toContain(
+      '"Every run of this workflow, from the last 30 days."',
+    );
+    expect(readDashboard("Pages/Workflow/Logs.tsx")).toContain(
+      "getProjectWorkflowRunListCopy(BILLING_ENABLED)",
+    );
+    expect(readDashboard("Pages/Workflow/View/Logs.tsx")).toContain(
+      "getWorkflowRunListCopy(BILLING_ENABLED)",
+    );
 
     expect(section(RUNS, "## How long are runs kept?")).toContain(
       "On OneUptime Cloud, runs are kept for **30 days** and then deleted",
