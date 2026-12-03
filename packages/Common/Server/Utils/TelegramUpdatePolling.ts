@@ -2,6 +2,7 @@ import Semaphore, { SemaphoreMutex } from "../Infrastructure/Semaphore";
 import GlobalConfigService from "../Services/GlobalConfigService";
 import { redactLogString } from "./LogRedaction";
 import logger from "./Logger";
+import NotificationGlobalConfigCacheGeneration from "./Notification/NotificationGlobalConfigCacheGeneration";
 import TelegramBotUpdates from "./TelegramBotUpdates";
 import GlobalConfig from "../../Models/DatabaseModels/GlobalConfig";
 import HTTPErrorResponse from "../../Types/API/HTTPErrorResponse";
@@ -65,6 +66,28 @@ const POLL_LOCK_TIMEOUT_MS: number =
 export const TELEGRAM_POLL_JOB_TIMEOUT_MS: number =
   OneUptimeDate.convertMinutesToMilliseconds(1.5);
 
+/*
+ * How long a server goes by the polling settings it read - "Poll Telegram
+ * for Messages" and the bot's token - before it reads them again (#12338).
+ * The job runs every ten seconds on every install, and most never turn
+ * polling on: each run used to read the GlobalConfig row only to find it
+ * off. A save in the Admin Dashboard is seen sooner: it starts a new
+ * generation of the server's notification settings
+ * (NotificationGlobalConfigCacheGeneration), which the server that saved
+ * them sees at once and every other server within a second.
+ */
+export const TELEGRAM_POLLING_SETTINGS_TTL_MS: number =
+  OneUptimeDate.convertMinutesToMilliseconds(1);
+
+// This server's copy of the polling settings.
+interface PollingSettings {
+  // The bot's token while polling is on and a bot is configured.
+  botToken: string | undefined;
+  // The generation of the notification settings it was read under.
+  generation: string;
+  expiresAt: number;
+}
+
 // A failure that repeats every run is logged once in this long.
 const REPEATED_FAILURE_LOG_INTERVAL_MS: number =
   OneUptimeDate.convertMinutesToMilliseconds(10);
@@ -91,6 +114,8 @@ export default class TelegramUpdatePolling {
     string,
     number
   >();
+
+  private static pollingSettings: PollingSettings | null = null;
 
   // One run of the job: fetches and handles new messages, when polling is on.
   public static async run(): Promise<TelegramPollResult> {
@@ -130,8 +155,21 @@ export default class TelegramUpdatePolling {
     }
   }
 
-  // The bot's token while polling is on and a bot is configured.
+  /*
+   * The bot's token while polling is on and a bot is configured: this
+   * server's copy, read again once it is TELEGRAM_POLLING_SETTINGS_TTL_MS
+   * old, or once the settings were saved since it was read (a new
+   * generation).
+   */
   public static async getPollingBotToken(): Promise<string | undefined> {
+    const generation: string =
+      await NotificationGlobalConfigCacheGeneration.get();
+    const copy: PollingSettings | null = this.pollingSettings;
+
+    if (copy && copy.generation === generation && Date.now() < copy.expiresAt) {
+      return copy.botToken;
+    }
+
     const globalConfig: GlobalConfig | null =
       await GlobalConfigService.findOneBy({
         query: {
@@ -146,11 +184,27 @@ export default class TelegramUpdatePolling {
         },
       });
 
-    if (!globalConfig?.telegramPollForUpdates) {
-      return undefined;
-    }
+    const botToken: string | undefined = globalConfig?.telegramPollForUpdates
+      ? globalConfig.telegramBotToken?.trim() || undefined
+      : undefined;
 
-    return globalConfig.telegramBotToken?.trim() || undefined;
+    /*
+     * Kept under the generation read before the row: a save that lands
+     * while the row is read starts a newer one, so what was read is not
+     * used again.
+     */
+    this.pollingSettings = {
+      botToken: botToken,
+      generation: generation,
+      expiresAt: Date.now() + TELEGRAM_POLLING_SETTINGS_TTL_MS,
+    };
+
+    return botToken;
+  }
+
+  // Drops this server's copy: the next run reads the settings. For tests.
+  public static forgetPollingSettings(): void {
+    this.pollingSettings = null;
   }
 
   // One getUpdates request, and the messages it brings.
