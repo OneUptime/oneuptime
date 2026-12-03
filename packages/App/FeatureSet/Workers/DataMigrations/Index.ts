@@ -241,6 +241,7 @@ import LeaveStaleMarkersOutOfMetricRollups from "./LeaveStaleMarkersOutOfMetricR
 import ClearServiceOnProviderLlmCostBudgets from "./ClearServiceOnProviderLlmCostBudgets";
 import SwitchNextOnCallTo24HourShiftReminder from "./SwitchNextOnCallTo24HourShiftReminder";
 import UnpinDayPartitionsFromLongestRetention from "./UnpinDayPartitionsFromLongestRetention";
+import UnpinMonthPartitionsFromLongestRetention from "./UnpinMonthPartitionsFromLongestRetention";
 
 // This is the order in which the migrations will be run. Add new migrations to the end of the array.
 
@@ -1896,6 +1897,17 @@ const DataMigrations: Array<DataMigrationBase> = [
    * whose options it reuses; before the two slots kept last.
    */
   new UnpinDayPartitionsFromLongestRetention(),
+  /*
+   * The same for the month partitions of the audit log and of the
+   * per-service, -host, -Kubernetes-cluster and -container minute rollups
+   * of metrics (#12222): a project's or a service's retention expires a day
+   * at a time, instead of with the longest-lived row of its month. MODIFY
+   * TTL without materializing it, then ttl_only_drop_parts = 0.
+   * Metadata-only and idempotent; ClickHouse only, cluster-aware; after
+   * UnpinDayPartitionsFromLongestRetention, whose statements it reuses;
+   * before the two slots kept last.
+   */
+  new UnpinMonthPartitionsFromLongestRetention(),
   /*
    * Names the account whose sign-in read each incident call transcript an
    * earlier release read from Zoom, Google Meet or Microsoft Teams
