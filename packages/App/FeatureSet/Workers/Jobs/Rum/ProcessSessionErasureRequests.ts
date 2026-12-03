@@ -653,11 +653,14 @@ export function buildSessionDeleteStatement(data: {
   pinnedCopiesOnly?: boolean | undefined;
 }): Statement {
   /*
-   * Lightweight DELETE cannot target a Distributed table and does not
-   * accept ON CLUSTER, so this is an ALTER on the LOCAL storage table
+   * An ALTER ... DELETE mutation on the LOCAL storage table, ON CLUSTER,
    * dispatched to every shard (and replicated inside each shard through
-   * Keeper) — the same shape AnalyticsDatabaseService.toDeleteStatement
-   * uses.
+   * Keeper). It rewrites the parts that hold the rows, so an erased
+   * recording leaves the disk. A lightweight DELETE, which
+   * AnalyticsDatabaseService.deleteBy sends (RowDeletion, #12235), would
+   * only mark the rows: they would stay on disk until a merge rewrote
+   * their part, and a read with apply_deleted_mask = 0 would still find
+   * them.
    */
   const localTableName: string = getStorageTableName(data.tableName);
 
