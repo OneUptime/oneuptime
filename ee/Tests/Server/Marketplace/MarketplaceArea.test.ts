@@ -9,6 +9,7 @@ import {
 import { ENTERPRISE_AREAS } from "../../../Server/Index";
 import { ENTERPRISE_OWNED_JOB_NAMES } from "App/Utils/EnterpriseLoader";
 import JobDictionary from "App/FeatureSet/Workers/Utils/JobDictionary";
+import { startupRunOptions } from "App/FeatureSet/Workers/Utils/Cron";
 import Queue, { QueueName } from "Common/Server/Infrastructure/Queue";
 import logger from "Common/Server/Utils/Logger";
 import { EVERY_FIFTEEN_MINUTE } from "Common/Utils/CronTime";
@@ -220,12 +221,16 @@ describe("MarketplaceArea.registerWorkerJobs", () => {
         {},
         { scheduleAt: EVERY_FIFTEEN_MINUTE },
       ],
+      // Once per rollout (#12151).
       [
         QueueName.Worker,
         REPORT_MARKETPLACE_USAGE_JOB_NAME,
         REPORT_MARKETPLACE_USAGE_JOB_NAME,
         {},
-        {},
+        startupRunOptions(
+          REPORT_MARKETPLACE_USAGE_JOB_NAME,
+          EVERY_FIFTEEN_MINUTE,
+        ),
       ],
     ]);
   });

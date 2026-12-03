@@ -1023,8 +1023,29 @@ export default class Queue {
       deduplication?:
         | { id: string; keepLastIfActive?: boolean | undefined }
         | undefined;
+      /**
+       * Add the job only if no process added it under `key` within the last
+       * `ms` (#12151), for a job queued once (not with scheduleAt). The
+       * first process to ask adds it, after a SET NX PX of the key in the
+       * queue's Valkey; the others add nothing and get the job's id and
+       * name back. An add that fails lets the key go, so the next process
+       * to ask adds the job. RunCron's run at startup uses it, so the pods of
+       * a rollout queue a job's startup run once, not once each.
+       */
+      onceWithin?: { key: string; ms: number } | undefined;
     },
   ): Promise<Job> {
+    if (options?.onceWithin) {
+      return await this.addJobOnceWithin(
+        queueName,
+        jobId,
+        jobName,
+        data,
+        options.onceWithin,
+        { ...options, onceWithin: undefined },
+      );
+    }
+
     const sanitizedJobId: string = this.sanitizeJobId(jobId.toString());
     const optionsObject: JobsOptions = this.buildJobOptions(
       queueName,
@@ -1143,6 +1164,50 @@ export default class Queue {
       return jobAdded;
     } catch (err) {
       this.recordQueueEnqueueMetric(queueName, "error");
+      throw err;
+    }
+  }
+
+  /*
+   * addJob's onceWithin: `queue:once:<queue>:<key>`, set if absent for the
+   * window, decides which process adds the job. The value names the release
+   * of the process that set it, as a schedule claim does.
+   */
+  private static async addJobOnceWithin(
+    queueName: QueueName,
+    jobId: string,
+    jobName: string,
+    data: JSONObject,
+    onceWithin: { key: string; ms: number },
+    addOptions: Parameters<(typeof Queue)["addJob"]>[4],
+  ): Promise<Job> {
+    const onceKey: string = `queue:once:${queueName}:${onceWithin.key}`;
+    const client: Awaited<BullQueue["client"]> =
+      await this.getQueue(queueName).client;
+
+    const setResult: string | null = await client.set(
+      onceKey,
+      AppVersion,
+      "PX",
+      Math.max(1, Math.round(onceWithin.ms)),
+      "NX",
+    );
+
+    if (setResult !== "OK") {
+      this.recordQueueEnqueueMetric(queueName, "deduplicated");
+      return {
+        id: this.sanitizeJobId(jobId.toString()),
+        name: jobName,
+        data,
+      } as unknown as Job;
+    }
+
+    try {
+      return await this.addJob(queueName, jobId, jobName, data, addOptions);
+    } catch (err) {
+      await client.del(onceKey).catch((delError: unknown) => {
+        logger.error(delError);
+      });
       throw err;
     }
   }

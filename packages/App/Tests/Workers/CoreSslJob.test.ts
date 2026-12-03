@@ -101,6 +101,7 @@ jest.mock("Common/Server/Utils/Logger", () => {
 
 // The job import comes last: its side effects are what this file is about.
 import JobDictionary from "../../FeatureSet/Workers/Utils/JobDictionary";
+import { startupRunOptions } from "../../FeatureSet/Workers/Utils/Cron";
 import "../../FeatureSet/Workers/Jobs/CoreSsl/ProvisionPrimaryDomain";
 
 const JOB_NAME: string = "CoreSSL:EnsurePrimaryHostCertificate";
@@ -135,8 +136,18 @@ describe("CoreSSL:EnsurePrimaryHostCertificate", () => {
     expect(registrationAddJobCalls).toEqual(
       expect.arrayContaining([
         ["Worker", JOB_NAME, JOB_NAME, {}, { scheduleAt: EVERY_HOUR }],
-        ["Worker", JOB_NAME, JOB_NAME, {}, {}],
+        // Once per rollout: within an hour, the schedule runs it anyway.
+        [
+          "Worker",
+          JOB_NAME,
+          JOB_NAME,
+          {},
+          startupRunOptions(JOB_NAME, EVERY_HOUR),
+        ],
       ]),
+    );
+    expect(startupRunOptions(JOB_NAME, EVERY_HOUR).onceWithin?.ms).toBe(
+      60 * 60 * 1000,
     );
   });
 

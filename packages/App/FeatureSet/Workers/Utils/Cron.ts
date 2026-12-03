@@ -1,7 +1,12 @@
 import JobDictionary from "./JobDictionary";
 import CronLock, { CronLockTake, CronLockTakeResult } from "./CronLock";
 import Queue, { QueueJob, QueueName } from "Common/Server/Infrastructure/Queue";
-import { DisableQueueWorkers } from "Common/Server/EnvironmentConfig";
+import {
+  AppVersion,
+  DisableQueueWorkers,
+  IsDevelopment,
+} from "Common/Server/EnvironmentConfig";
+import CronTab from "Common/Server/Utils/CronTab";
 import JobDeadline from "Common/Server/Utils/JobDeadline";
 import TimeoutException from "Common/Types/Exception/TimeoutException";
 import logger from "Common/Server/Utils/Logger";
@@ -213,6 +218,57 @@ export function resolveCronQueueName(
   }
 
   return QueueName.Worker;
+}
+
+/*
+ * A job's run at startup (runOnStartup) is queued once per rollout, not once
+ * per process that starts (#12151). The first process of a release to start
+ * queues it. The others queue nothing until the job's window has passed:
+ * the rest of the rollout, a scale-out, and a process that crashes and
+ * starts again. So a rollout of 20 pods runs Monitor:KeepCurrentStateConsistent
+ * once, not 20 times. A new release has windows of its own, so its first
+ * process runs each job at once, as an upgrade needs.
+ *
+ * The window is the job's period: the longest gap between two of its runs.
+ * Within it, the job's schedule runs the job anyway. It is at least
+ * STARTUP_RUN_MIN_WINDOW_MS, which covers a rollout of a job that runs every
+ * few minutes, and at most STARTUP_RUN_MAX_WINDOW_MS.
+ *
+ * In development every start still queues the run. There is one process,
+ * restarted on every change, and a developer may restart it to try a job.
+ */
+export const STARTUP_RUN_MIN_WINDOW_MS: number = 15 * 60 * 1000;
+
+export const STARTUP_RUN_MAX_WINDOW_MS: number = 24 * 60 * 60 * 1000;
+
+export function startupRunWindowInMs(schedule: string): number {
+  const periodInSeconds: number | null = CronTab.getIntervalInSeconds(schedule);
+
+  if (!periodInSeconds) {
+    return STARTUP_RUN_MIN_WINDOW_MS;
+  }
+
+  return Math.min(
+    STARTUP_RUN_MAX_WINDOW_MS,
+    Math.max(STARTUP_RUN_MIN_WINDOW_MS, periodInSeconds * 1000),
+  );
+}
+
+// Queue.addJob's options for a job's run at startup.
+export function startupRunOptions(
+  jobName: string,
+  schedule: string,
+): { onceWithin?: { key: string; ms: number } | undefined } {
+  if (IsDevelopment) {
+    return {};
+  }
+
+  return {
+    onceWithin: {
+      key: `startup:${jobName}:${AppVersion}`,
+      ms: startupRunWindowInMs(schedule),
+    },
+  };
 }
 
 /*
@@ -458,13 +514,20 @@ const RunCron: RunCronFunction = (
           return logger.error(err, { service: "workers" });
         });
 
-        // Run the job immediately on startup if specified
+        /*
+         * Run the job now if specified: once per rollout, by the first
+         * process of the release to start (startupRunOptions).
+         */
         if (options.runOnStartup) {
-          Queue.addJob(queueName, jobName, jobName, {}, {}).catch(
-            (err: Error) => {
-              return logger.error(err, { service: "workers" });
-            },
-          );
+          Queue.addJob(
+            queueName,
+            jobName,
+            jobName,
+            {},
+            startupRunOptions(jobName, options.schedule),
+          ).catch((err: Error) => {
+            return logger.error(err, { service: "workers" });
+          });
         }
       } catch (err) {
         // log this error
