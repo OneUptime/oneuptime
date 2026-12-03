@@ -802,7 +802,7 @@ describe("an account's figures in a currency (#12585)", () => {
         getCloudAccountCostSummaryInBasis(
           {
             ...withBases,
-            bases: { ...withBases.bases, net: withBases.bases!.amortized },
+            bases: { ...withBases.bases, net: withBases.bases!.amortized! },
           },
           CloudCostBasis.Net,
         ),
