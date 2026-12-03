@@ -27,9 +27,8 @@ import DataSecurityIssueReconciler from "../../../../Server/Utils/DataSecurity/D
 import DataSecurityRunner, {
   DISCOVERY_PROJECTS_PAGE_SIZE,
 } from "../../../../Server/Utils/DataSecurity/DataSecurityRunner";
-import DeclaredDataStores, {
-  DECLARED_STORE_DISCOVERED_FROM,
-} from "../../../../Server/Utils/DataSecurity/DeclaredDataStores";
+import { DECLARED_STORE_DISCOVERED_FROM } from "../../../../Server/Utils/DataSecurity/DataStoreSources";
+import DeclaredDataStores from "../../../../Server/Utils/DataSecurity/DeclaredDataStores";
 import logger from "../../../../Server/Utils/Logger";
 import { CloudProvider } from "../../../../Types/Cloud/CloudPlatform";
 import {

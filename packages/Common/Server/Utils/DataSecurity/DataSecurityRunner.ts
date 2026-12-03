@@ -43,7 +43,10 @@ import {
 } from "./Content/SearchStoreHttp";
 import { assertDatabaseConnectionAllowed } from "../DataObservability/DatabaseConnectionGuard";
 import DataSecurityDiscovery from "./DataSecurityDiscovery";
-import { DECLARED_STORE_DISCOVERED_FROM } from "./DeclaredDataStores";
+import {
+  DECLARED_STORE_DISCOVERED_FROM,
+  SWEEP_STORE_SOURCES,
+} from "./DataStoreSources";
 import { queueDataStoreOwnerProposals } from "./DataSecurityJobs";
 import DataSecurityFindingWriter, {
   CustomDataTypeSummary,
@@ -283,12 +286,10 @@ const DISCOVERY_STORE_KINDS: Array<string> = DATA_STORE_KINDS.map(
 /*
  * Where a store discovery keeps comes from: a sweep, which archives it once
  * its source no longer lists it, or OneUptime, which archives it once the
- * project holds no such data (DeclaredDataStores).
+ * project holds no such data (DataStoreSources).
  */
 const DISCOVERY_KEPT_STORE_SOURCES: Array<string> = [
-  "Cloud inventory",
-  "Database product",
-  "Service map",
+  ...SWEEP_STORE_SOURCES,
   DECLARED_STORE_DISCOVERED_FROM,
 ];
 

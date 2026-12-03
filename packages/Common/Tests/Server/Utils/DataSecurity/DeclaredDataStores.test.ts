@@ -1,6 +1,6 @@
+import { DECLARED_STORE_DISCOVERED_FROM } from "../../../../Server/Utils/DataSecurity/DataStoreSources";
 import DeclaredDataStores, {
   ADDRESS_VAULT_STORE_GRACE_IN_DAYS,
-  DECLARED_STORE_DISCOVERED_FROM,
   DECLARED_STORE_SEEN_REFRESH_IN_MS,
   DeclaredStoreChange,
   DeclaredStoresResult,

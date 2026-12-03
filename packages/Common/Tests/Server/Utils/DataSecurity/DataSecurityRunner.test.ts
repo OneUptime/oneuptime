@@ -6,7 +6,7 @@ import DataSecurityRunner, {
   getConnectionDataSecurityLevel,
   getFingerprintKey,
 } from "../../../../Server/Utils/DataSecurity/DataSecurityRunner";
-import { DECLARED_STORE_DISCOVERED_FROM } from "../../../../Server/Utils/DataSecurity/DeclaredDataStores";
+import { DECLARED_STORE_DISCOVERED_FROM } from "../../../../Server/Utils/DataSecurity/DataStoreSources";
 import EntityType from "../../../../Types/Telemetry/EntityType";
 import * as AwsReader from "../../../../Server/Utils/DataSecurity/Cloud/Aws/AwsDataSecurityReader";
 import * as AzureReader from "../../../../Server/Utils/DataSecurity/Cloud/Azure/AzureDataSecurityReader";
