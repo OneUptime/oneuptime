@@ -24,6 +24,9 @@ import AnalyticsTableName from "../../../../Types/AnalyticsDatabase/AnalyticsTab
 import TableColumnType from "../../../../Types/AnalyticsDatabase/TableColumnType";
 import AnalyticsTableColumn from "../../../../Types/AnalyticsDatabase/TableColumn";
 import QueryTimeoutException from "../../../../Types/Exception/QueryTimeoutException";
+import QueryTooLargeException, {
+  QueryReadLimit,
+} from "../../../../Types/Exception/QueryTooLargeException";
 import { JSONObject } from "../../../../Types/JSON";
 import { describe, expect, test } from "@jest/globals";
 import type { ClickHouseSettings } from "@clickhouse/client";
@@ -610,6 +613,15 @@ describe("TelemetryMilestoneBackfill", () => {
         Object.assign(new Error("Estimated time too long"), { code: "160" }),
         Object.assign(new Error("Memory limit exceeded"), { code: "241" }),
         Object.assign(new Error("Too many bytes"), { code: "307" }),
+        // As executeQuery reports a refusal for its size (#12263).
+        new QueryTooLargeException(
+          "This query would read more than 100 million rows, more than one query may read. Try a shorter time range or more specific filters.",
+          QueryReadLimit.Rows,
+        ),
+        new QueryTooLargeException(
+          "This query would read more data than one query may read. Try a shorter time range or more specific filters.",
+          QueryReadLimit.Bytes,
+        ),
       ]) {
         expect(TelemetryMilestoneBackfill.isReadTooLarge(failure)).toBe(true);
       }

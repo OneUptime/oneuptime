@@ -10,6 +10,7 @@ import ActivationMilestone, {
 import AnalyticsTableName from "../../../Types/AnalyticsDatabase/AnalyticsTableName";
 import TableColumnType from "../../../Types/AnalyticsDatabase/TableColumnType";
 import QueryTimeoutException from "../../../Types/Exception/QueryTimeoutException";
+import QueryTooLargeException from "../../../Types/Exception/QueryTooLargeException";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 
@@ -229,9 +230,16 @@ export default class TelemetryMilestoneBackfill {
     }} ORDER BY ${data.table.timeColumn} ASC LIMIT 1`;
   }
 
-  // Whether a read failed for being too big for its bounds.
+  /*
+   * Whether a read failed for being too big for its bounds: as
+   * executeQuery reports it (a stop at the time limit, a refusal for its
+   * size, #12263), or as ClickHouse does.
+   */
   public static isReadTooLarge(error: unknown): boolean {
-    if (error instanceof QueryTimeoutException) {
+    if (
+      error instanceof QueryTimeoutException ||
+      error instanceof QueryTooLargeException
+    ) {
       return true;
     }
 

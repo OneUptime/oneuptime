@@ -61,6 +61,22 @@ const QUERY_SETTINGS: string = getQuerySettings({
   tier: "interactive",
 }).trimStart();
 
+/*
+ * The series' reads: each side walks the sort key newest-first and stops at
+ * MAX_SPANS_PER_SIDE, so no row cap (#12263, stopsAtLimit). ClickHouse checks
+ * one against every row of the window each side opens, added up: twice the
+ * project's spans in the range, which refused the series of a range whose
+ * count above read within the cap.
+ */
+const SERIES_QUERY_SETTINGS: string = getQuerySettings({
+  maxExecutionTimeInSeconds: 30,
+  timeoutOverflowMode: "throw",
+  maxMemoryUsageInBytes: 2000000000,
+  boundScanMemory: true,
+  tier: "interactive",
+  stopsAtLimit: true,
+}).trimStart();
+
 export interface ServiceDependencyTimeseriesSqlParams {
   projectIdSql: string;
   serviceTypeSql: string;
@@ -133,7 +149,7 @@ export function buildServiceDependencyTimeseriesSql(
             GROUP BY bucketStart
             ORDER BY bucketStart
             LIMIT ${MAX_RESULT_BUCKETS}
-            ${QUERY_SETTINGS}
+            ${SERIES_QUERY_SETTINGS}
           `;
 }
 

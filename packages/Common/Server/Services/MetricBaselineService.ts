@@ -956,6 +956,8 @@ export class MetricBaselineService extends AnalyticsDatabaseService<MetricBaseli
       ${getQuerySettings({
         ...INTERACTIVE_READ_TIME_LIMIT,
         tier: "interactive",
+        // One row: no cap on the rows of the hour it may reach (#12263).
+        stopsAtLimit: true,
       })}
     `;
 
