@@ -18,8 +18,10 @@ import {
   getMacSearchHex,
   macMatchesSearchHex,
 } from "Common/Utils/NetworkDevice/DiscoveredDeviceIdentity";
+import { NetworkDeviceRoleIcon } from "Common/Types/NetworkDevice/NetworkDeviceRoleIcon";
 import {
   TopologyNodeShape,
+  iconForNode,
   isUnclassifiedNode,
   roleDisplayLabelForNode,
   roleKeyOfNode,
@@ -376,6 +378,12 @@ export function monitorNotCheckedForNode(
  */
 export const ENDPOINT_NODE_FILL: string = "#a78bfa";
 export const ENDPOINT_NODE_STROKE: string = "#7c3aed";
+/*
+ * A role's icon on an endpoint (#12555). White on the violet fill reads at
+ * under 3:1, short of what a shape a reader must make out needs; the
+ * darkest violet reads at over 5:1 on it, on either canvas.
+ */
+export const ENDPOINT_NODE_ICON_COLOR: string = "#2e1065";
 
 /** The key to reading the graph, as data rather than as prose. */
 export interface TopologyLegendEntry {
@@ -389,6 +397,12 @@ export interface TopologyLegendEntry {
   color: string;
   /** Set only on "shape" swatches: which silhouette to draw. */
   shape?: TopologyNodeShape | undefined;
+  /*
+   * Set only on "shape" swatches whose role has an icon (#12555): the icon
+   * drawn inside the silhouette, as on the map. Two roles that share a shape
+   * - a printer and a kiosk - are told apart by it here too.
+   */
+  icon?: NetworkDeviceRoleIcon | undefined;
   /*
    * A label with a value in it, as the sentence the map looks up in the
    * reader's language; `label` is the same sentence filled in English (the
@@ -508,13 +522,18 @@ export function buildTopologyLegend(
   const entryForNode: (node: NetworkTopologyNode) => TopologyLegendEntry = (
     node: NetworkTopologyNode,
   ): TopologyLegendEntry => {
-    return {
+    const entry: TopologyLegendEntry = {
       group: "Type",
       label: roleDisplayLabelForNode(node),
       swatch: "shape",
       color: LEGEND_SHAPE_COLOR,
       shape: shapeForNode(node),
     };
+    const icon: NetworkDeviceRoleIcon | undefined = iconForNode(node);
+    if (icon) {
+      entry.icon = icon;
+    }
+    return entry;
   };
 
   const typeEntries: Array<TopologyLegendEntry> = [];
