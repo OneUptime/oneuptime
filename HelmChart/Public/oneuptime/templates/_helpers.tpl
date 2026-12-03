@@ -4830,6 +4830,176 @@ Usage: include "oneuptime.kedaOperatorInstalled" .   ($ or any ctx with .Values)
 
 
 {{/*
+Whether this release's KEDA objects have to wait for the KEDA it installs:
+"true" when the bundled operator is part of the release, KEDA's custom resources
+are rendered, the API server does not serve keda.sh/v1alpha1 yet, and the chart
+is rendered against a real cluster (lookup can read kube-system - a release that
+installs KEDA's ClusterRoles can read it; under `helm template` lookup returns
+nothing). See keda-scaledobjects.yaml.
+*/}}
+{{- define "oneuptime.keda.applyAfterInstall" -}}
+{{- if and .Values.keda.enabled (include "oneuptime.kedaOperatorInstalled" .) (not (.Capabilities.APIVersions.Has "keda.sh/v1alpha1")) -}}
+{{- if lookup "v1" "Namespace" "" "kube-system" -}}true{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+The post-install/post-upgrade hook that applies the release's KEDA objects once
+the KEDA this release installs serves them (oneuptime.keda.applyAfterInstall):
+a ConfigMap holding them, a ServiceAccount allowed to apply them in this
+namespace only, and a Job that retries until the API server takes them. Helm
+waits for the Job for as long as --timeout allows, so `helm install` returns with
+autoscaling in place, and deletes the hook objects once it succeeds.
+
+The Job needs only KEDA's CRDs, which the install has just created and which
+are served within seconds: KEDA's admission webhook is failurePolicy: Ignore in
+the bundled chart, so its pods need not be up. What takes time is the Job's own
+image, which kubelet pulls after every other image of the install on a new node
+(it pulls one at a time by default) - minutes on a slow network. So --timeout is
+the clock, and the Job's own deadline only stops one Helm has given up on.
+Usage: include "oneuptime.keda.applyJob" (dict "Root" . "Manifest" $manifest)
+*/}}
+{{- define "oneuptime.keda.applyJob" }}
+{{- $root := .Root }}
+{{- $name := printf "%s-keda-apply" $root.Release.Name }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ $root.Release.Namespace }}
+  labels:
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: Helm
+    appname: oneuptime
+  annotations:
+    "helm.sh/hook": post-install,post-upgrade
+    "helm.sh/hook-weight": "-5"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  namespace: {{ $root.Release.Namespace }}
+  labels:
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: Helm
+    appname: oneuptime
+  annotations:
+    "helm.sh/hook": post-install,post-upgrade
+    "helm.sh/hook-weight": "-5"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+rules:
+  - apiGroups: ["keda.sh"]
+    resources: ["scaledobjects", "triggerauthentications"]
+    verbs: ["get", "list", "create", "update", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  namespace: {{ $root.Release.Namespace }}
+  labels:
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: Helm
+    appname: oneuptime
+  annotations:
+    "helm.sh/hook": post-install,post-upgrade
+    "helm.sh/hook-weight": "-5"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ $root.Release.Namespace }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  namespace: {{ $root.Release.Namespace }}
+  labels:
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: Helm
+    appname: oneuptime
+  annotations:
+    "helm.sh/hook": post-install,post-upgrade
+    "helm.sh/hook-weight": "-5"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+data:
+  keda.yaml: |
+{{ .Manifest | indent 4 }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $name }}
+  namespace: {{ $root.Release.Namespace }}
+  labels:
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: Helm
+    appname: oneuptime
+  annotations:
+    "helm.sh/hook": post-install,post-upgrade
+    "helm.sh/hook-weight": "0"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 0
+  # Long on purpose: helm's --timeout decides when the install gives up. This
+  # only ends a Job that is still waiting after Helm stopped waiting for it.
+  activeDeadlineSeconds: 1800
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: oneuptime
+        appname: oneuptime
+    spec:
+      serviceAccountName: {{ $name }}
+      restartPolicy: Never
+      nodeSelector:
+        {{- include "oneuptime.nodeSelector" (dict) | nindent 8 }}
+      {{- if $root.Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml $root.Values.imagePullSecrets | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: apply
+          image: {{ include "oneuptime.imageReference" (dict "Values" $root.Values "Key" "kubectl" "Default" "bitnami/kubectl:latest") | quote }}
+          imagePullPolicy: {{ $root.Values.image.pullPolicy }}
+          command:
+            - /bin/bash
+            - -c
+            - |
+              # The KEDA CRDs this release installs have just been created and
+              # take a moment to be served. Apply until the API server takes
+              # the objects.
+              give_up_at=$(( $(date +%s) + 1500 ))
+              attempt=1
+              until kubectl apply -f /keda/keda.yaml; do
+                if [ "$(date +%s)" -ge "$give_up_at" ]; then
+                  echo "The API server still does not take KEDA's objects. Check that the KEDA CRDs are there (kubectl get crd scaledobjects.keda.sh), then run helm upgrade again: once they are served, the upgrade applies these objects as part of the release." >&2
+                  exit 1
+                fi
+                echo "The API server does not take KEDA's objects yet (attempt ${attempt}); trying again in 5 seconds."
+                attempt=$((attempt + 1))
+                sleep 5
+              done
+              echo "KEDA's ScaledObjects are applied."
+          volumeMounts:
+            - name: keda
+              mountPath: /keda
+              readOnly: true
+      volumes:
+        - name: keda
+          configMap:
+            name: {{ $name }}
+{{- end }}
+
+{{/*
 KEDA ScaledObject template for metric-based autoscaling
 Usage: include "oneuptime.kedaScaledObject" (dict "ServiceName" "service-name" "Release" .Release "Values" .Values "MetricsConfig" {...})
 

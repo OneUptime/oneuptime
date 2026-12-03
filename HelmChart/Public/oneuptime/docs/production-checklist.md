@@ -320,8 +320,8 @@ Decide where KEDA comes from before the first install that turns it on:
 
 - **Your cluster already runs KEDA:** also set `keda.install: false`. A second
   KEDA collides with the one your platform team runs.
-- **It does not:** the chart installs KEDA, but the first install needs one
-  extra pass to put KEDA's CRDs in place first.
+- **It does not:** the chart installs KEDA, in the same install that turns it
+  on: no extra pass.
 
 Both, step by step:
 [KEDA Ops](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Keda.md).
