@@ -78,6 +78,15 @@ import StatusPageSubscriberNotificationStatus from "../../Types/StatusPage/Statu
   ],
 })
 @CrudApiEndpoint(new Route("/incident-episode"))
+/*
+ * The rows not yet told of, oldest first, as the job that tells of them
+ * reads them: only those - the index stays a few pages however many rows
+ * were told of before - in the job's order, so its page needs no sort
+ * (#12215).
+ */
+@Index(["createdAt", "_id"], {
+  where: '"isOwnerNotifiedOfEpisodeCreation" = false AND "deletedAt" IS NULL',
+})
 @Entity({
   name: "IncidentEpisode",
 })
@@ -1270,7 +1279,6 @@ export default class IncidentEpisode extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.Boolean,
     required: true,
