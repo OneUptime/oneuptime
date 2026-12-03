@@ -634,6 +634,9 @@ jobs:
           GLOBAL_RUNNER_CLAIM_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           GLOBAL_RUNNER_CLAIM_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           GLOBAL_RUNNER_CLAIM_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          GROUPING_EPISODE_LONG_VALUES_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          GROUPING_EPISODE_LONG_VALUES_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          GROUPING_EPISODE_LONG_VALUES_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           GROUPING_WAIT_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           GROUPING_WAIT_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           GROUPING_WAIT_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
@@ -671,6 +674,7 @@ jobs:
           RUN_POSTGRES_EPISODE_GROUPING_KEY_TESTS: "true"
           RUN_POSTGRES_EPISODE_MEMBER_DELETE_TESTS: "true"
           RUN_POSTGRES_GLOBAL_RUNNER_CLAIM_TESTS: "true"
+          RUN_POSTGRES_GROUPING_EPISODE_LONG_VALUES_TESTS: "true"
           RUN_POSTGRES_GROUPING_WAIT_TESTS: "true"
           RUN_POSTGRES_INVENTORY_MIRROR_TESTS: "true"
           RUN_POSTGRES_NETWORK_ADDRESS_NAMES_TESTS: "true"
@@ -721,6 +725,7 @@ jobs:
           Tests/Server/Services/WhoIsToldOwnersPostgres.test.ts
           Tests/Server/Services/EpisodeGroupingKeyPostgres.test.ts
           Tests/Server/Services/GroupingWaitPostgres.test.ts
+          Tests/Server/Services/GroupingEpisodeLongValuesPostgres.test.ts
           Tests/Server/Services/DatabaseServerSqlPostgres.test.ts
           Tests/Types/DatabaseServer/DatabaseContainerCommandPostgres.test.ts
           Tests/Server/Services/ContainerSnapshotUpsertPostgres.test.ts
