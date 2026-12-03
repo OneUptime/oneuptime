@@ -989,7 +989,7 @@ describe("undoing a cluster Overview zoom", () => {
         `${TELEMETRY_TIME_RANGE_PICKER_TEST_ID_PREFIX}-button`,
       ),
     );
-    fireEvent.click(screen.getByRole("button", { name: "Past 1 Hour" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Past 1 Hour" }));
     await settle();
 
     const oneHourAgo: Date = new Date(NOW.getTime() - 60 * MINUTE_MS);
@@ -1015,7 +1015,7 @@ describe("undoing a cluster Overview zoom", () => {
         `${TELEMETRY_TIME_RANGE_PICKER_TEST_ID_PREFIX}-button`,
       ),
     );
-    fireEvent.click(screen.getByRole("button", { name: "Past 1 Hour" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Past 1 Hour" }));
     await settle();
 
     await dragAcross("CPU", DRAG_START, DRAG_END);

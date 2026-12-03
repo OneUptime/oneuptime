@@ -791,7 +791,7 @@ describe("Metric explorer: every chart zooms the explorer", () => {
 
     fireEvent.click(pickerButton());
     fireEvent.click(
-      screen.getByRole("button", {
+      screen.getByRole("radio", {
         name: presetLabel(TimeRange.PAST_THREE_HOURS),
       }),
     );

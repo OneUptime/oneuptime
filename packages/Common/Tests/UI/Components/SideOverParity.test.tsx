@@ -220,6 +220,68 @@ describe("SideOver parity with Modal", () => {
       expect(opener).toHaveFocus();
       opener.remove();
     });
+
+    test("skips focus restoration on close when shouldRestoreFocusOnClose returns false", () => {
+      const opener: HTMLButtonElement = document.createElement("button");
+      opener.textContent = "Add Component";
+      document.body.appendChild(opener);
+      opener.focus();
+
+      let didPick: boolean = false;
+
+      const rendered: RenderResult = render(
+        <SideOver
+          {...makeProps({
+            shouldRestoreFocusOnClose: (): boolean => {
+              return !didPick;
+            },
+          })}
+        >
+          <div>
+            <button
+              type="button"
+              onClick={() => {
+                didPick = true;
+              }}
+            >
+              Log
+            </button>
+          </div>
+        </SideOver>,
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: "Log" }));
+      rendered.unmount();
+
+      expect(opener).not.toHaveFocus();
+      opener.remove();
+    });
+
+    test("restores focus on close when shouldRestoreFocusOnClose returns true", () => {
+      const opener: HTMLButtonElement = document.createElement("button");
+      opener.textContent = "Add Component";
+      document.body.appendChild(opener);
+      opener.focus();
+
+      const rendered: RenderResult = render(
+        <SideOver
+          {...makeProps({
+            shouldRestoreFocusOnClose: (): boolean => {
+              return true;
+            },
+          })}
+        >
+          <div>
+            <button type="button">Log</button>
+          </div>
+        </SideOver>,
+      );
+
+      rendered.unmount();
+
+      expect(opener).toHaveFocus();
+      opener.remove();
+    });
   });
 
   describe("visual parity", () => {

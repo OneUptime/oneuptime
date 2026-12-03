@@ -458,7 +458,7 @@ async function pickPreset(label: string): Promise<void> {
   fireEvent.click(
     screen.getByTestId(`${TELEMETRY_TIME_RANGE_PICKER_TEST_ID_PREFIX}-button`),
   );
-  fireEvent.click(screen.getByRole("button", { name: label }));
+  fireEvent.click(screen.getByRole("radio", { name: label }));
   await settleRealRows();
 }
 

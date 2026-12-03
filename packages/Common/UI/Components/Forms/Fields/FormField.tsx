@@ -67,8 +67,10 @@ import {
   toPeoplePickerDropdownChange,
   toPeoplePickerFormValues,
 } from "../../PeoplePicker/PeoplePickerTypes";
-import InsertTemplateVariableButton from "../../TemplateVariables/InsertTemplateVariableButton";
-import TemplateVariableTextControl from "../../TemplateVariables/TemplateVariableTextControl";
+import {
+  LazyInsertTemplateVariableButton as InsertTemplateVariableButton,
+  LazyTemplateVariableTextControl as TemplateVariableTextControl,
+} from "../../TemplateVariables/LazyTemplateVariables";
 import {
   TemplateVariable,
   TemplateVariableGroups,

@@ -5,6 +5,7 @@ import { loadDictionary } from "../../../../UI/Components/Dictionary/LazyDiction
 import { loadFilePicker } from "../../../../UI/Components/FilePicker/LazyFilePicker";
 import { loadMarkdownEditor } from "../../../../UI/Components/Markdown.tsx/LazyMarkdownEditor";
 import { loadPeoplePicker } from "../../../../UI/Components/PeoplePicker/LazyPeoplePicker";
+import { loadTemplateVariables } from "../../../../UI/Components/TemplateVariables/LazyTemplateVariables";
 import { loadColorPicker } from "../../../../UI/Components/Forms/Fields/LazyColorPicker";
 import { loadIconPicker } from "../../../../UI/Components/Forms/Fields/LazyIconPicker";
 import {
@@ -123,6 +124,15 @@ describe("loadFormFieldControls", () => {
     ]);
 
     expect(load).toHaveBeenCalledTimes(4);
+
+    load.mockClear();
+
+    loadFormFieldControls([
+      { fieldType: FormFieldSchemaType.Text, templateVariables: [] },
+      { fieldType: FormFieldSchemaType.LongText, templateVariables: [] },
+    ]);
+
+    expect(load).toHaveBeenCalledTimes(1);
   });
 
   test("a load that fails is left for the field to say: nothing is thrown, and nothing goes unhandled", async () => {
@@ -166,6 +176,15 @@ describe("loadAllFormFieldControls", () => {
     expect(typeof (await loadColorPicker())).toBe("function");
     expect(typeof (await loadIconPicker())).toBe("function");
     expect(typeof (await loadDictionary())).toBe("function");
+    const templateVariablesModule: Awaited<
+      ReturnType<typeof loadTemplateVariables>
+    > = await loadTemplateVariables();
+    expect(typeof templateVariablesModule.TemplateVariableTextControl).toBe(
+      "function",
+    );
+    expect(typeof templateVariablesModule.InsertTemplateVariableButton).toBe(
+      "function",
+    );
   });
 
   test("says so when one of them cannot be loaded", async () => {

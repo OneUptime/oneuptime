@@ -573,6 +573,30 @@ describe("the list from the keyboard", () => {
     expect(calls).toEqual([]);
   });
 
+  test("Shift+Tab returns focus to the picker button and puts the list away both with and without the filter box", () => {
+    // With filter box (> 4 projects)
+    const first: ReturnType<typeof render> = render(picker());
+    openWithEnter();
+    expect(searchBox()).toHaveFocus();
+
+    fireEvent.keyDown(searchBox(), { key: "Tab", shiftKey: true });
+
+    expect(pickerButton()).toHaveFocus();
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    first.unmount();
+
+    // Without filter box (<= 4 projects): focus lands on the listbox directly.
+    render(picker({ projects: PROJECTS.slice(0, 2) }));
+    openWithEnter();
+    expect(listbox()).toHaveFocus();
+
+    fireEvent.keyDown(listbox(), { key: "Tab", shiftKey: true });
+
+    expect(pickerButton()).toHaveFocus();
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    expect(calls).toEqual([]);
+  });
+
   test("Escape puts the list away and gives the focus back to the picker", () => {
     render(picker());
     openWithEnter();

@@ -180,8 +180,8 @@ const ScheduledMaintenanceCalendar: FunctionComponent<ComponentProps> = (
   >(null);
   const [transitionError, setTransitionError] = useState<string>("");
 
-  const calendarContainerRef: React.RefObject<HTMLDivElement | null> =
-    useRef<HTMLDivElement | null>(null);
+  const calendarContainerRef: React.RefObject<HTMLDivElement> =
+    useRef<HTMLDivElement>(null);
   const lastClickedElementRef: React.MutableRefObject<HTMLElement | null> =
     useRef<HTMLElement | null>(null);
   const selectedEventAnchorRef: React.MutableRefObject<HTMLElement | null> =

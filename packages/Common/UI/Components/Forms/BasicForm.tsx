@@ -32,6 +32,7 @@ import ErrorMessage from "../ErrorMessage/ErrorMessage";
 import ErrorExplanation, {
   isUnexplainedErrorMessage,
 } from "../ErrorMessage/ErrorExplanation";
+import InlineSeparator from "../InlineSeparator/InlineSeparator";
 import CollapsibleFormSection from "./CollapsibleFormSection";
 import FormField from "./Fields/FormField";
 import { loadFormFieldControls } from "./Fields/FormFieldControls";
@@ -1610,10 +1611,7 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
               }
             >
               {showsStepList && formSteps && currentFormStepId && (
-                <div
-                  style={{ flex: "0 1 auto" }}
-                  className="mb-5 min-w-0 max-w-full lg:mb-0 lg:mr-10"
-                >
+                <div className="mb-5 flex-none max-lg:min-w-0 max-lg:max-w-full lg:mb-0 lg:mr-10">
                   {activeStep && (
                     <div className="lg:hidden" data-testid="form-compact-steps">
                       <div className="flex items-baseline justify-between gap-3">
@@ -1639,17 +1637,19 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
                           {/*
                            * The active step's title is already visible in the
                            * pill strip right below; keep it screen-reader-only
-                           * here so the live status region announces the step
-                           * change without duplicating the title visibly on
-                           * phones or creating a second exact text match.
+                           * here, separated as a second fact by
+                           * InlineSeparator, so the live status region
+                           * announces step transitions without duplicating the
+                           * title visibly on phones, creating a second exact
+                           * text match, or joining English punctuation onto a
+                           * translated phrase.
                            */}
                           <span className="sr-only">
-                            {`: ${
-                              activeStep.isTitleProductName
-                                ? activeStep.title
-                                : translateString(activeStep.title) ??
-                                  activeStep.title
-                            }`}
+                            <InlineSeparator />
+                            {activeStep.isTitleProductName
+                              ? activeStep.title
+                              : translateString(activeStep.title) ??
+                                activeStep.title}
                           </span>
                         </p>
                       </div>

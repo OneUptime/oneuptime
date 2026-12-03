@@ -33,9 +33,9 @@ const Steps: <T extends GenericObject>(
   });
 
   return (
-    <div className="mt-2.5 min-w-0 max-w-full lg:mt-0 lg:py-6 lg:pr-8">
+    <div className="mt-2.5 max-lg:min-w-0 max-lg:max-w-full lg:mt-0 lg:py-6 lg:pr-8">
       <nav
-        className="flex min-w-0 max-w-full"
+        className="flex max-lg:min-w-0 max-lg:max-w-full"
         aria-label={translator.translateText("Progress")}
       >
         <ol

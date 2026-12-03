@@ -4571,9 +4571,24 @@ describe("commenting on a postmortem and mentioning people", () => {
       "RESOLVED_BY",
       "Resolved by {{name}}",
     );
-    // Resolving records who did it.
+    const onUpdatePermitted: string = between(
+      POSTMORTEM_COMMENT_SERVICE,
+      "protected override async onUpdatePermitted(",
+      "\n  }\n",
+    );
+    // Resolving records who did it, stamped once the update is permitted.
+    expect(compact(POSTMORTEM_COMMENT_SERVICE)).toContain(
+      compact(
+        'const RESOLVED_BY_USER_KEYS: Array<string> = [\n  "resolvedByUserId",\n  "resolvedByUser",\n];',
+      ),
+    );
     expect(POSTMORTEM_COMMENT_SERVICE).toContain(
-      'data["resolvedByUserId"] = isResolved',
+      "pendingStamps.isResolved = isResolved;",
+    );
+    expect(compact(onUpdatePermitted)).toContain(
+      compact(
+        "RelationIdUtil.stamp(\n        data,\n        RESOLVED_BY_USER_KEYS,\n        isResolved ? updateBy.props.userId || null : null,\n      );",
+      ),
     );
     expect(commenting).toContain(
       "- **Reply**, under a thread, answers it, and **Resolve**, the check on its first comment, closes it. **Show resolved threads** lists the closed ones, each with who resolved it, and **Reopen**, where **Resolve** was, opens one again.",
@@ -4697,10 +4712,20 @@ describe("commenting on a postmortem and mentioning people", () => {
     expect(POSTMORTEM_MENTIONS_JOB).toContain(
       '"PostmortemComment:SendMentionNotifications",\n  { schedule: EVERY_MINUTE,',
     );
-    // An edit tells only the people it mentions newly.
+    const onUpdatePermitted: string = between(
+      POSTMORTEM_COMMENT_SERVICE,
+      "protected override async onUpdatePermitted(",
+      "\n  }\n",
+    );
+    // An edit tells only the people it mentions newly, stamped once permitted.
     expect(compact(POSTMORTEM_COMMENT_SERVICE)).toContain(
       compact(
-        'data["isMentionNotificationPending"] = mentioned.some(\n          (id: string): boolean => {\n            return !told.includes(id);',
+        "pendingStamps.isMentionNotificationPending = mentioned.some(\n          (id: string): boolean => {\n            return !told.includes(id);",
+      ),
+    );
+    expect(compact(onUpdatePermitted)).toContain(
+      compact(
+        'data["isMentionNotificationPending"] =\n        pendingStamps.isMentionNotificationPending;',
       ),
     );
     expect(commenting).toContain(

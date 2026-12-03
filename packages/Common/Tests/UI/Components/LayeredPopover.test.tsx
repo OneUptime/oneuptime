@@ -112,6 +112,7 @@ interface MenuProps {
   boxStyle?: React.CSSProperties | undefined;
   align?: LayeredPopoverAlignment | undefined;
   side?: LayeredPopoverSide | undefined;
+  windowPaddingPx?: number | undefined;
   // What the menu holds.
   content?: ReactElement | undefined;
   onClose?: (() => void) | undefined;
@@ -149,6 +150,7 @@ function MenuControl(props: MenuProps): ReactElement {
           anchorRef={triggerRef}
           align={props.align}
           side={props.side}
+          windowPaddingPx={props.windowPaddingPx}
           dataTestId="menu-layer"
           onClose={() => {
             props.onClose?.();
@@ -551,6 +553,16 @@ describe("LayeredPopover - placed against the window", () => {
     expect(shown.left + MENU_WIDTH).toBeLessThanOrEqual(
       WINDOW_WIDTH - LAYERED_POPOVER_WINDOW_PADDING_PX,
     );
+  });
+
+  test("honors a custom windowPaddingPx when keeping the popover inside the window's edge", async () => {
+    const shown: Placed = await openAt(
+      { left: WINDOW_WIDTH - 130, top: 100 },
+      { windowPaddingPx: 16 },
+    );
+
+    expect(shown.placement).toBe("bottom-start");
+    expect(shown.left + MENU_WIDTH).toBeLessThanOrEqual(WINDOW_WIDTH - 16);
   });
 
   test("on a page read right to left, its start is on its control's right edge", async () => {

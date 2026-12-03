@@ -92,6 +92,15 @@ export interface ComponentProps {
    * the user selected until they move into the drawer.
    */
   disableInitialFocus?: boolean | undefined;
+  /*
+   * Called on unmount to decide whether focus should return to the element
+   * that opened the panel. Defaults to true. Return false when the drawer
+   * closed because the user picked an item whose action intentionally moves
+   * focus to a newly created or selected target (e.g. ComponentsModal adding
+   * a workflow step that the canvas focuses next) so restoring focus to the
+   * opener does not steal or cancel that hand-off.
+   */
+  shouldRestoreFocusOnClose?: (() => boolean) | undefined;
 }
 
 // The footer's Close button below md: as wide as its word, never squeezed.
@@ -175,6 +184,10 @@ const SideOver: FunctionComponent<ComponentProps> = (
   const disableInitialFocusRef: React.MutableRefObject<boolean> =
     useRef<boolean>(Boolean(props.disableInitialFocus));
   disableInitialFocusRef.current = Boolean(props.disableInitialFocus);
+  const shouldRestoreFocusOnCloseRef: React.MutableRefObject<
+    (() => boolean) | undefined
+  > = useRef<(() => boolean) | undefined>(props.shouldRestoreFocusOnClose);
+  shouldRestoreFocusOnCloseRef.current = props.shouldRestoreFocusOnClose;
   const didFocusEnterPanelRef: React.MutableRefObject<boolean> =
     useRef<boolean>(false);
 
@@ -408,7 +421,12 @@ const SideOver: FunctionComponent<ComponentProps> = (
 
       const previous: HTMLElement | null = previouslyFocusedElementRef.current;
       const active: Element | null = document.activeElement;
+      const allowRestoreFocus: boolean =
+        shouldRestoreFocusOnCloseRef.current === undefined
+          ? true
+          : shouldRestoreFocusOnCloseRef.current();
       const shouldRestoreFocus: boolean =
+        allowRestoreFocus &&
         Boolean(previous?.isConnected) &&
         !hasOpenModalDialog(document) &&
         (!disableInitialFocusRef.current || didFocusEnterPanelRef.current) &&
