@@ -791,7 +791,12 @@ describe("NetworkInventoryUtil.updateFromWalk — LLDP/CDP neighbor snapshots", 
     expect(update["cdpNeighbors"]).toEqual([]);
   });
 
-  test("a walk that did not collect neighbors (older probe) leaves the snapshot alone", async () => {
+  /*
+   * What a probe relies on to keep a device's neighbors between its polls
+   * (#12307): the polls between two reads of them carry none, and the
+   * snapshot the last read stored must survive them.
+   */
+  test("a walk that did not read neighbors (an older probe, or a poll between two reads of them) leaves the snapshot alone", async () => {
     mockServices();
 
     await runWalk();
