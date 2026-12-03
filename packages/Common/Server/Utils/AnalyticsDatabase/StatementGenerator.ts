@@ -527,6 +527,85 @@ const CREATE_VALUE_WRITERS: Record<TableColumnType, CreateValueWriter> = {
 export const WATCHLIST_NOT_READ_MESSAGE: string =
   "A watchlist is matched only in a search of security events.";
 
+/*
+ * POSTGRES'S QUERY OPERATORS NEVER REACH A CLICKHOUSE READ (#12542).
+ *
+ * Postgres's QueryHelper (Server/Types/Database/QueryHelper) and typeorm's
+ * In, Raw, Not, ... build TypeORM operators, which mean nothing to
+ * ClickHouse. Its compiler had no branch for one, so a read that held one
+ * failed far from its cause, or quietly read nothing: as a column's value
+ * it was bound as the operator object, and the ClickHouse client failed
+ * writing the request ("TypeError: Cannot convert a Symbol value to a
+ * string" - a security case's Impact never read its changes); in a map or
+ * JSON column, its fields read as keys nobody wrote. The compiler refuses
+ * one now, naming its column, before anything is sent. ClickHouse's own
+ * are Includes, InBetween and the rest of Types/BaseDatabase, or
+ * Server/Types/AnalyticsDatabase/QueryHelper.
+ *
+ * Postgres's QueryHelper types what it returns as any, so the compiler
+ * cannot tell either apart; Tests/Server/Utils/AnalyticsDatabase/
+ * PostgresOperatorsStayOutOfClickhouseGuard reads the code for one.
+ */
+export function getPostgresQueryOperatorMessage(column: string): string {
+  return `The filter on ${column} uses a Postgres (TypeORM) query operator, which ClickHouse cannot read. Use ClickHouse's: Includes, InBetween and the others in Types/BaseDatabase, or Server/Types/AnalyticsDatabase/QueryHelper.`;
+}
+
+/*
+ * The marks TypeORM puts on its operators - FindOperator, and EqualOperator
+ * beneath it - which TypeORM reads them by itself (InstanceChecker) rather
+ * than instanceof: two copies of typeorm in one process have two classes.
+ */
+const TYPEORM_OPERATOR_MARKS: ReadonlyArray<symbol> = [
+  Symbol.for("FindOperator"),
+  Symbol.for("EqualOperator"),
+];
+
+// How deep a filter's lists and maps are looked through: a JSON column's filter nests.
+const MAX_FILTER_DEPTH_SEARCHED: number = 8;
+
+export function isPostgresQueryOperator(value: unknown): boolean {
+  if (value === null || typeof value !== "object") {
+    return false;
+  }
+
+  const mark: unknown = (value as { "@instanceof"?: unknown })["@instanceof"];
+
+  return typeof mark === "symbol" && TYPEORM_OPERATOR_MARKS.includes(mark);
+}
+
+/*
+ * Whether a column's filter is a Postgres operator or holds one: in a list
+ * of operators, in a map column's keys, in a JSON column's object, or in
+ * the values of a ClickHouse operator (an Includes of one would be sent as
+ * '[object Object]').
+ */
+export function holdsPostgresQueryOperator(
+  value: unknown,
+  depth: number = 0,
+): boolean {
+  if (isPostgresQueryOperator(value)) {
+    return true;
+  }
+
+  if (depth >= MAX_FILTER_DEPTH_SEARCHED) {
+    return false;
+  }
+
+  if (Array.isArray(value)) {
+    return value.some((element: unknown): boolean => {
+      return holdsPostgresQueryOperator(element, depth + 1);
+    });
+  }
+
+  if (!isPlainObject(value) && !(value instanceof QueryOperator)) {
+    return false;
+  }
+
+  return Object.values(value).some((entry: unknown): boolean => {
+    return holdsPostgresQueryOperator(entry, depth + 1);
+  });
+}
+
 export default class StatementGenerator<TBaseModel extends AnalyticsBaseModel> {
   public static readonly EXCEPTION_SCOPE_MAX_OCCURRENCES: number = 10000;
   public static readonly EXCEPTION_SCOPE_TIME_SLACK_IN_MINUTES: number = 5;
@@ -1084,6 +1163,11 @@ export default class StatementGenerator<TBaseModel extends AnalyticsBaseModel> {
     let first: boolean = true;
     for (const key in query) {
       const value: any = query[key];
+
+      // A Postgres (TypeORM) operator, refused before anything is compiled (#12542, above the class).
+      if (holdsPostgresQueryOperator(value)) {
+        throw new BadDataException(getPostgresQueryOperatorMessage(key));
+      }
 
       /*
        * MultiSearch is a synthetic operator that fans out into an ILIKE OR
