@@ -425,6 +425,34 @@ describe("ProbeUploadBody.post, to a OneUptime older than the probe", () => {
     expect(await post(checkResultsBatch(10))).toBe(400);
     expect(fetch).toHaveBeenCalledTimes(2);
   });
+
+  /*
+   * Every batch carries the probe's key (KeyCarryingRequestsGuard): a
+   * redirect must not hand it to another server, compressed or sent again
+   * uncompressed, whatever options the caller passed - and the caller's
+   * other options still go with it.
+   */
+  test("every batch, and the one sent again uncompressed, keeps its redirects on OneUptime's server, whatever options it was handed", async () => {
+    fetch
+      .mockResolvedValueOnce(answer(400) as never)
+      .mockResolvedValueOnce(answer(200) as never);
+
+    await ProbeUploadBody.post({
+      url: URL_OF_BATCHES,
+      body: checkResultsBatch(10),
+      options: { timeout: 1234, sameServerRedirectsOnly: false },
+      holds: "check results",
+    });
+
+    expect(fetch).toHaveBeenCalledTimes(2);
+
+    for (const call of fetch.mock.calls) {
+      expect(call[0].options).toEqual({
+        timeout: 1234,
+        sameServerRedirectsOnly: true,
+      });
+    }
+  });
 });
 
 /*

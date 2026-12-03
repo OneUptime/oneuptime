@@ -311,7 +311,12 @@ export default class ProbeUploadBody {
       url: url,
       data: upload.data,
       headers: upload.headers,
-      options: options,
+      /*
+       * Every batch carries the probe's key: a redirect may not take it to
+       * another server, whatever options the caller handed in. Its callers
+       * pass ProbeAPIRequest.getDefaultRequestOptions, which says so too.
+       */
+      options: { ...options, sameServerRedirectsOnly: true },
     });
   }
 }
