@@ -1004,12 +1004,31 @@ our own: it would cost money, and the review covers it. Once buyers run it,
 AWS shows metering in the seller reports a day or two later.
 
 **Go public** (first release only): the maintainer sets the price to USD 0.10
-and submits **Request changes > Update visibility**; Seller Operations
-reviews the product against AWS's container policies. Settle
+and submits the product for review; Seller Operations reviews it against
+AWS's container policies. Settle
 [the policy questions](#policy-questions-to-settle-before-submitting) with
 them first. Usage instructions must not tell buyers to edit anything but
 `values.yaml` or to add `--set` flags: the delivery option's override
 parameters are how buyers set the domain name and the service account.
+
+In AWS Partner Central, where the Management Portal now sends sellers
+(checked on 3 December 2026), the steps are:
+
+1. **Procurement > Public offer > Update > Update pricing terms**: `users`
+   at USD 0.10. Publish asks for no price, so set it first.
+2. The product's **Complete your listing** steps end with **Publish**, which
+   stays disabled ("Required activities incomplete") until Step 4,
+   **Testing and integrations**, is done:
+   - **Integrate with custom metering**: **Verify** passes once AWS has
+     received a `MeterUsage` call for the product.
+   - **Create a private offer to test**: a $0 test private offer (usage
+     pricing). Its form fills in the seller account and AWS's five review
+     accounts, the ones AWS adds to every limited product's allowlist.
+3. **Publish > Submit for review**: "Publish to all AWS Marketplace buyers?";
+   the review takes 3 to 5 business days.
+
+**Edit visibility** on a Limited product offers only **Restricted**, which
+takes the product off sale: never use it to go public.
 
 ### Microsoft Marketplace
 
@@ -1743,9 +1762,9 @@ cost a review round.
   14.0.76 loads. The one broken link their check found was a GitHub commit
   link in 18.0.0's release notes, added after both refusals (see
   [AWS Marketplace](#aws-marketplace)). If a request to go public is refused
-  for broken links again, reply on the case with its request ID: AWS will ask
-  its review team for the URL, and remove the placeholder itself if that is
-  it. Only AWS can remove it. The portal offers **Restrict version** on it,
+  for broken links again, reply on the case with its request ID (the third,
+  of 3 December 2026, is `bhvndj72wxlf5insgyav9tt9k`): AWS will ask its
+  review team for the URL, and remove the placeholder itself if that is it. Only AWS can remove it. The portal offers **Restrict version** on it,
   but restricting needs a public product. The EKS add-on has one too.
 - `mpdev verify` does not run in the workflow (it needs a GKE cluster, which
   costs money): Google's review runs the same checks on every version.
@@ -1883,6 +1902,10 @@ rejection, go-live and price change.
 | 2026-12-03 | AWS         | 18.0.0's notes keep their words and link only the release (1ahd63p3of7zbjb4xfsd79tun)               | Agent      |
 | 2026-12-03 | AWS         | The workflow gives every version such notes: GitHub's commit pages answer 502 now and then          | Agent      |
 | 2026-12-03 | AWS         | No full stop after the description's demo link: /demo. is a 404 (91seydvyf4src3bcp7fbbumns)         | Agent      |
+| 2026-12-03 | AWS         | Partner Central's custom metering check passes Verify: AWS has a MeterUsage call for `users`        | Agent      |
+| 2026-12-03 | AWS         | $0 test private offer (c5icae9jjbusia4910t849pf2) to ours and AWS's five accounts, go-ahead         | Agent      |
+| 2026-12-03 | AWS         | `users` at USD 0.10 on offer-nazez256wqin4 (5p1j511ntb46p8sw9k2ckk224), with the go-ahead           | Agent      |
+| 2026-12-03 | AWS         | Published for review, with the go-ahead (bhvndj72wxlf5insgyav9tt9k): 3 to 5 business days           | Agent      |
 
 ## Notes for agents driving the browser
 
