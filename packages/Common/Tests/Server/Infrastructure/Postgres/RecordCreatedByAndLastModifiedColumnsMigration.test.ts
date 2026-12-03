@@ -266,6 +266,11 @@ const MADE_WITH_THE_COLUMNS: ReadonlyArray<{
       migration: "1809188420000-AddCollaborativePostmortems.ts",
     };
   }),
+  // The edits of a postmortem's live document, kept as they are made (#12174).
+  {
+    table: "IncidentPostmortemDocumentEdit",
+    migration: "1809188570000-AddIncidentPostmortemDocumentEditLog.ts",
+  },
 ];
 
 const MIGRATIONS_FOLDER: string = path.resolve(

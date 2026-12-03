@@ -2,7 +2,9 @@ import RunCron from "../../Utils/Cron";
 import { EVERY_MINUTE } from "Common/Utils/CronTime";
 import JobDeadline from "Common/Server/Utils/JobDeadline";
 import OneUptimeDate from "Common/Types/Date";
-import SecurityUserErasure from "Common/Server/Utils/SecurityEvent/UserVault/SecurityUserErasure";
+import SecurityUserErasure, {
+  ERASURE_RUN_TIME_LIMIT_MS,
+} from "Common/Server/Utils/SecurityEvent/UserVault/SecurityUserErasure";
 import logger from "Common/Server/Utils/Logger";
 
 /*
@@ -21,7 +23,7 @@ RunCron(
   {
     schedule: EVERY_MINUTE,
     runOnStartup: false,
-    timeoutInMS: 10 * 60 * 1000,
+    timeoutInMS: ERASURE_RUN_TIME_LIMIT_MS,
   },
   async (deadline: JobDeadline = JobDeadline.none()): Promise<void> => {
     try {

@@ -22,7 +22,10 @@ import SecurityRequestTrace from "../../../../../Server/Utils/SecurityEvent/Requ
 import AuditLogSecurityScan from "../../../../../Server/Utils/SecurityEvent/TelemetryScan/AuditLogSecurityScan";
 import FlowSecurityScan from "../../../../../Server/Utils/SecurityEvent/TelemetryScan/FlowSecurityScan";
 import RumSecurityScan from "../../../../../Server/Utils/SecurityEvent/TelemetryScan/RumSecurityScan";
-import { TelemetryScanWindow } from "../../../../../Server/Utils/SecurityEvent/TelemetryScan/TelemetryScanStatements";
+import {
+  FlowPairSignal,
+  TelemetryScanWindow,
+} from "../../../../../Server/Utils/SecurityEvent/TelemetryScan/TelemetryScanStatements";
 import { TelemetryWindowRead } from "../../../../../Server/Utils/SecurityEvent/TelemetryScan/TelemetryScanTypes";
 import TraceSecurityScan from "../../../../../Server/Utils/SecurityEvent/TelemetryScan/TraceSecurityScan";
 import { JSONObject } from "../../../../../Types/JSON";
@@ -391,12 +394,24 @@ describe("the flow reader", () => {
       const query: string = statement.query;
       queries.push(query);
 
-      if (query.includes("AS ports")) {
-        return answer(data.portScans || []);
+      // The window's pairs, a row for each kind a pair is (#12245).
+      if (query.includes("AS isPortScan")) {
+        return answer([
+          ...(data.portScans || []).map((row: JSONObject): JSONObject => {
+            return { ...row, signal: FlowPairSignal.PortScan };
+          }),
+          ...(data.transfers || []).map((row: JSONObject): JSONObject => {
+            return { ...row, signal: FlowPairSignal.LargeTransfer };
+          }),
+        ]);
       }
 
       if (query.includes("AS hosts")) {
-        return answer(data.sweeps || []);
+        return answer(
+          (data.sweeps || []).map((row: JSONObject): JSONObject => {
+            return { ...row, isProbe: 0 };
+          }),
+        );
       }
 
       // The busiest addresses: the traffic read's own lists are sets of an arrayJoin too (#11623).
@@ -408,7 +423,7 @@ describe("the flow reader", () => {
         return answer(data.traffic || []);
       }
 
-      return answer(data.transfers || []);
+      throw new Error(`No flow read stood in for: ${query}`);
     }) as never);
 
     return queries;
@@ -459,6 +474,20 @@ describe("the flow reader", () => {
     ]);
     expect(read.hasMore).toBe(false);
     expect(read.recordsRead).toBe(2);
+  });
+
+  test("a window is two reads: its pairs, for port scans and large transfers, and its sweeps (#12245)", async () => {
+    const queries: Array<string> = standFlows({});
+    jest
+      .spyOn(ThreatIntelIndicatorService, "hasIndicatorsForProject")
+      .mockResolvedValue(false);
+
+    await FlowSecurityScan.readWindow({ window: WINDOW });
+
+    expect(queries).toHaveLength(2);
+    expect(queries[0]).toContain("AS isPortScan");
+    expect(queries[0]).toContain("AS isLargeTransfer");
+    expect(queries[1]).toContain("AS hosts");
   });
 
   test("a project with no threat intel reads no addresses at all", async () => {

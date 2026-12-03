@@ -1385,6 +1385,37 @@ export default class AIRun extends BaseModel {
   public carriedAlertIds?: Array<string> = undefined;
 
   /*
+   * The alerts an alert's investigation covers (#12350): alerts of the
+   * same signal as its own - the same monitor, criteria and series -
+   * created while it was queued or running, which joined it instead of
+   * starting an investigation each (Server/Utils/AI/SRE/
+   * InvestigationCoverage). Its report is posted on each of their
+   * timelines, and each is handed to auto remediation when it settles.
+   * Ids, added one at a time by a conditional UPDATE that holds only while
+   * the run is Queued or Running (AIRunService.coverAlert): the run's
+   * terminal transitions are conditional UPDATEs of the same row, so
+   * whoever settles the run reads every alert that joined it. Written and
+   * read by OneUptime only.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.JSON,
+    required: false,
+    title: "Covered Alert IDs",
+    description:
+      "Internal: the alerts of the same signal that joined this alert investigation while it was queued or running, instead of starting one each.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public coveredAlertIds?: Array<string> = undefined;
+
+  /*
    * A request's title: the first line of what the person asked (CodeTask
    * Title). Server-only like taskContext (empty read ACL): it is their words,
    * and who may read a repository's tasks is decided by the repository -

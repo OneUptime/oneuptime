@@ -232,3 +232,66 @@ describe.each(["DockerAgent", "PodmanAgent"])(
     });
   },
 );
+
+/*
+ * How often a file log receiver looks for new lines (#12455). Each look
+ * globs the receiver's paths, opens every file they match and reads its
+ * fingerprint, idle or not, and the receiver's own default is a look every
+ * 200ms: a host running 50 containers opened their 50 log files five times
+ * a second, while the batch held what they read for up to 10s anyway. The
+ * receivers that tail a container's or a service's logs look once a second;
+ * Swarm's inventory receivers, less often still.
+ */
+const LOG_FILE_CONFIGS = [
+  "agents/DockerAgent/otel-collector-config.yaml",
+  "agents/PodmanAgent/otel-collector-config.yaml",
+  "agents/DockerSwarmAgent/otel-collector-config.yaml",
+  "agents/OpenStackAgent/otel-collector-logs-files.yaml",
+];
+
+const DURATION_UNITS_IN_MS = {
+  ms: 1,
+  s: 1000,
+  m: 60 * 1000,
+  h: 60 * 60 * 1000,
+};
+
+// A collector duration ("1s", "500ms") in milliseconds; NaN for anything else.
+function durationInMs(duration) {
+  const match = /^(\d+(?:\.\d+)?)(ms|s|m|h)$/.exec(String(duration));
+
+  return match ? Number(match[1]) * DURATION_UNITS_IN_MS[match[2]] : NaN;
+}
+
+describe.each(LOG_FILE_CONFIGS)(
+  "%s: the file log receivers look for new lines once a second",
+  (file) => {
+    const receivers = yaml.load(readRepoFile(file)).receivers;
+    const fileLogs = Object.keys(receivers).filter((name) => {
+      return /^(filelog|file_log)(\/|$)/.test(name);
+    });
+
+    test("the receiver of the logs looks once a second", () => {
+      expect(receivers.filelog.poll_interval).toBe("1s");
+    });
+
+    test("no file log receiver looks more often, as the receiver's 200ms default would", () => {
+      expect(fileLogs.length).toBeGreaterThan(0);
+
+      for (const name of fileLogs) {
+        expect({
+          name,
+          atLeastASecond: durationInMs(receivers[name].poll_interval) >= 1000,
+        }).toEqual({ name, atLeastASecond: true });
+      }
+    });
+  },
+);
+
+test("a collector duration reads in milliseconds", () => {
+  expect(durationInMs("1s")).toBe(1000);
+  expect(durationInMs("200ms")).toBe(200);
+  expect(durationInMs("1.5m")).toBe(90 * 1000);
+  expect(durationInMs(undefined)).toBeNaN();
+  expect(durationInMs("often")).toBeNaN();
+});

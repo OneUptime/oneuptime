@@ -91,9 +91,11 @@ describe("NameAddressModel.json", () => {
   });
 });
 
+// Both fetch it in a stage the image copies /usr/src out of: the App in its
+// base, the probe in its build stage (the development image is that stage).
 describe.each([
   ["App", "packages/App/Dockerfile.tpl", "base"],
-  ["Probe", "packages/Probe/Dockerfile.tpl", null],
+  ["Probe", "packages/Probe/Dockerfile.tpl", "build"],
 ])("the %s release image", (name, template, stageName) => {
   for (const environment of ["production", "development"]) {
     test(`fetches the model with the script, checked against the manifest, before Common's sources (${environment})`, () => {
@@ -157,6 +159,34 @@ test("the App's pruned builds walk the model's worker thread, so onnxruntime-web
       "packages/Common/Server/Utils/DataSecurity/Model/NameAddressModelWorker.cjs",
     ),
   ).toContain('require("onnxruntime-web")');
+});
+
+test("the probe's pruned build walks the model's worker thread too, and copies the model out with /usr/src", () => {
+  const stages = parseStages(
+    render(read("packages/Probe/Dockerfile.tpl"), "production", {
+      fileExists: () => {
+        return false;
+      },
+    }),
+  );
+  const build = stages.find((candidate) => {
+    return candidate.name === "build";
+  });
+  const prune = instructions(build.body).find((line) => {
+    return line.startsWith("RUN node /tmp/PruneUnreachablePackages.js");
+  });
+
+  expect(prune).toContain(
+    "--entry /usr/src/Common/Server/Utils/DataSecurity/Model/NameAddressModelWorker.cjs",
+  );
+  expect(prune).toContain(
+    "--entry-loader /usr/src/Common/Server/Utils/DataSecurity/Model/NameAddressModelThread.ts",
+  );
+  // The model is in /usr/src/DataSecurityModel, which the image copies.
+  expect(model.directory.startsWith("/usr/src/")).toBe(true);
+  expect(instructions(stages[stages.length - 1].body)).toContain(
+    "COPY --from=build /usr/src /usr/src",
+  );
 });
 
 test("the build context lets the fetch script in", () => {

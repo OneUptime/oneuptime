@@ -29,8 +29,11 @@ import { escapeRegExp } from "../Utils/RegExpEscape";
  * the checks that read the files expect them. The words are set with
  * no-break spaces where they are drawn: the Translator sets every wording
  * a locale gives it, and every English template it fills
- * (Types/Translator, so the server's messages too), each frontend sets its
- * locale as i18next loads it (withNoBreakSpacesInLocale), and the docs set
+ * (Types/Translator, so the server's messages too), a frontend's locale is
+ * set before i18next is handed it (withNoBreakSpacesInLocale) - by the
+ * build, once, for the Dashboard's and the Admin Dashboard's languages
+ * (UI/esbuild-locales.js, which compiles this module for itself, #12409),
+ * and by the page as i18next loads it for the others - and the docs set
  * their French pages and labels. Only OneUptime's own words are set: a
  * value - a monitor's name, a number someone typed - goes into a sentence
  * as it is written, and so does a text no locale words (translateText of

@@ -57,6 +57,8 @@ const GENERATION_CACHES: ReadonlyArray<string> = [
   "Server/Utils/Notification/NotificationGlobalConfigCacheGeneration.ts",
   // The lengths of the address ranges each threat intel feed holds, by project, for the feed's checks (#12239).
   "Server/Services/ThreatIntelIndicatorService.ts",
+  // Each project's Data Observability catalog, for OpenLineage events and sync webhooks (#12282).
+  "Server/Utils/DataObservability/ProjectCatalogCache.ts",
 ];
 
 /*

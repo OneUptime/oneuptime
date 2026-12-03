@@ -1733,29 +1733,41 @@ describe("StartServer body-parser bypass covers session replay", () => {
     "utf-8",
   );
 
-  test("both bypass predicates use .includes with the session-replay path", () => {
-    const matches: Array<string> =
-      startServerSource.match(
-        /req\.path\.includes\("\/session-replay\/v1\/"\)/g,
-      ) || [];
+  /*
+   * Which paths the body parsers leave unread is IngestRequestPath's to say
+   * (isIngestRequestPath, since #12167): StartServer asks it once a request,
+   * and the tracing that samples the ingest routes asks it too.
+   */
+  const ingestRequestPathSource: string = fs.readFileSync(
+    path.join(__dirname, "../../../Common/Server/Utils/IngestRequestPath.ts"),
+    "utf-8",
+  );
 
-    /*
-     * Either both JSON and urlencoded middlewares repeat the .includes check,
-     * or the JSON middleware sets BODY_PARSER_BYPASSED after checking .includes
-     * and the urlencoded middleware reuses that same BODY_PARSER_BYPASSED flag.
-     */
-    const sharesBypassFlag: boolean =
-      matches.length === 1 &&
-      startServerSource.includes("[BODY_PARSER_BYPASSED] = true;") &&
-      startServerSource.includes("[BODY_PARSER_BYPASSED])");
+  test("the ingest paths name session replay with .includes, so every prefix the router is mounted on is one", () => {
+    expect(ingestRequestPathSource).toContain(
+      'path.includes("/session-replay/v1/")',
+    );
+  });
 
-    expect(matches.length === 2 || sharesBypassFlag).toBe(true);
+  test("the JSON parser is bypassed on isIngestRequestPath, which sets the bypass flag, and the urlencoded parser reuses that flag", () => {
+    // The JSON parser's middleware: the one place StartServer asks.
+    expect(
+      startServerSource.match(/isIngestRequestPath\(req\.path\)/g),
+    ).toEqual(["isIngestRequestPath(req.path)"]);
+    expect(startServerSource).toMatch(
+      /if \(isIngestRequestPath\(req\.path\)\) \{\s*\(req as unknown as Record<symbol, boolean>\)\[BODY_PARSER_BYPASSED\] = true;\s*return next\(\);/,
+    );
+
+    // The urlencoded parser's middleware: the flag, not the path again.
+    expect(startServerSource).toMatch(
+      /if \(\(req as unknown as Record<symbol, boolean>\)\[BODY_PARSER_BYPASSED\]\) \{\s*next\(\);\s*\} else \{\s*(\/\/[^\n]*\s*)?AppBodyParsers\.readForm\(/,
+    );
   });
 
   test("the session-replay bypass is never written as startsWith", () => {
-    expect(startServerSource).not.toContain(
-      'req.path.startsWith("/session-replay',
-    );
+    for (const source of [startServerSource, ingestRequestPathSource]) {
+      expect(source).not.toMatch(/\.startsWith\(\s*["'`]\/session-replay/);
+    }
   });
 
   test("the app-identifier header is listed on Access-Control-Allow-Headers", () => {

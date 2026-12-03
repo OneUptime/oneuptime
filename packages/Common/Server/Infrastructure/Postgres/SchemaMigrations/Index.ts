@@ -1271,6 +1271,11 @@ import { AddFullCheckRetention1809188510000 } from "./1809188510000-AddFullCheck
 import { AddAlertCreatedAtIndex1809188520000 } from "./1809188520000-AddAlertCreatedAtIndex";
 import { AddIncidentSlaOpenIndex1809188530000 } from "./1809188530000-AddIncidentSlaOpenIndex";
 import { AddTelemetryUsageBillingReportId1809188540000 } from "./1809188540000-AddTelemetryUsageBillingReportId";
+import { AddTwoFactorAndForeignKeyIndexes1809188550000 } from "./1809188550000-AddTwoFactorAndForeignKeyIndexes";
+import { AddCoveredAlertsToInvestigations1809188560000 } from "./1809188560000-AddCoveredAlertsToInvestigations";
+import { AddIncidentPostmortemDocumentEditLog1809188570000 } from "./1809188570000-AddIncidentPostmortemDocumentEditLog";
+import { MakeSparseLogKeyIndexesPartial1809188580000 } from "./1809188580000-MakeSparseLogKeyIndexesPartial";
+import { AddOnCallPoliciesStartedAt1809188590000 } from "./1809188590000-AddOnCallPoliciesStartedAt";
 import { AddProjectCallMessageTemplate1809188580000 } from "./1809188580000-AddProjectCallMessageTemplate";
 
 export default [
@@ -2547,5 +2552,10 @@ export default [
   AddAlertCreatedAtIndex1809188520000,
   AddIncidentSlaOpenIndex1809188530000,
   AddTelemetryUsageBillingReportId1809188540000,
+  AddTwoFactorAndForeignKeyIndexes1809188550000,
+  AddCoveredAlertsToInvestigations1809188560000,
+  AddIncidentPostmortemDocumentEditLog1809188570000,
+  MakeSparseLogKeyIndexesPartial1809188580000,
+  AddOnCallPoliciesStartedAt1809188590000,
   AddProjectCallMessageTemplate1809188580000,
 ];

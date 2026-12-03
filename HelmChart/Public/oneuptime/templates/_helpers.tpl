@@ -485,7 +485,14 @@ the operator in values.yaml or --set always wins.
 {{- $scale := include "oneuptime.scale" . -}}
 {{- if eq $scale "small" }}
 workerEnabled: true
-telemetryWriterEnabled: true
+# The telemetry writer keeps ClickHouse's inserts at a fixed count however
+# far the workers scale. Here one worker, which does not autoscale, already
+# makes at most telemetryFanInMaxConcurrentInserts (4) at once, so the tier
+# would bound nothing: it would cost a pod (512Mi requested, up to 1536Mi)
+# and a JSON, gzip and HTTP round trip for every batch. medium and up, where
+# the workers autoscale, turn it on. telemetryWriter.enabled: true turns it
+# on here too, at the replicas and resources below (#12141).
+telemetryWriterEnabled: false
 ingestEnabled: false
 pgbouncerEnabled: false
 pdbEnabled: false

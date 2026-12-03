@@ -651,10 +651,16 @@ describe("an override on a policy follows the policy's scope", () => {
       }),
     ).resolves.toBeUndefined();
 
-    // Asked of the policies Team A - the team the permission is on - owns.
-    expect(ownedIds).toHaveBeenCalledWith(OnCallDutyPolicyUserOverride, props, [
-      new ObjectID(TEAM_A),
-    ]);
+    /*
+     * Asked of the policies Team A - the team the permission is on - owns:
+     * of the policy the override is on alone (#12191).
+     */
+    expect(ownedIds).toHaveBeenCalledWith(
+      OnCallDutyPolicyUserOverride,
+      props,
+      [new ObjectID(TEAM_A)],
+      [TEAM_A_POLICY],
+    );
 
     await expect(
       checkCreate({

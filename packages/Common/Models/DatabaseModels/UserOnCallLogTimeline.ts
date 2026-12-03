@@ -101,6 +101,73 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   icon: IconProp.Logs,
   tableDescription: "Timeline events for user on-call log.",
 })
+/*
+ * Deleting a team clears it from these rows (ON DELETE SET NULL). Without an
+ * index the database reads the whole table to find them, inside the delete
+ * (#12206). Partial, so a row that names none costs no entry.
+ */
+@Index(["userBelongsToTeamId"], {
+  where: '"userBelongsToTeamId" IS NOT NULL',
+})
+/*
+ * A row names the record that paged and the one channel the page went out
+ * on, and holds NULL in each other key. Every read by one of these keys
+ * asks for a value - the database's own when the record a key names is
+ * deleted, the logs of one record - never NULL. So each index holds only
+ * the rows that set its key (WHERE ... IS NOT NULL), and a row costs an
+ * entry in the indexes of the keys it sets alone, where it cost one in each
+ * (#12207).
+ *
+ * No index of their own, either, for:
+ *   - "projectId": ("projectId", "status") leads with it;
+ *   - "onCallDutyPolicyExecutionLogId": ("onCallDutyPolicyExecutionLogId",
+ *     "status") leads with it.
+ */
+@Index(["triggeredByIncidentId"], {
+  where: '"triggeredByIncidentId" IS NOT NULL',
+})
+@Index(["triggeredByAlertId"], {
+  where: '"triggeredByAlertId" IS NOT NULL',
+})
+@Index(["triggeredByAlertEpisodeId"], {
+  where: '"triggeredByAlertEpisodeId" IS NOT NULL',
+})
+@Index(["triggeredByIncidentEpisodeId"], {
+  where: '"triggeredByIncidentEpisodeId" IS NOT NULL',
+})
+@Index(["userCallId"], {
+  where: '"userCallId" IS NOT NULL',
+})
+@Index(["userSmsId"], {
+  where: '"userSmsId" IS NOT NULL',
+})
+@Index(["userWhatsAppId"], {
+  where: '"userWhatsAppId" IS NOT NULL',
+})
+@Index(["userTelegramId"], {
+  where: '"userTelegramId" IS NOT NULL',
+})
+@Index(["userSlackId"], {
+  where: '"userSlackId" IS NOT NULL',
+})
+@Index(["userMicrosoftTeamsId"], {
+  where: '"userMicrosoftTeamsId" IS NOT NULL',
+})
+@Index(["userMattermostId"], {
+  where: '"userMattermostId" IS NOT NULL',
+})
+@Index(["userWebhookId"], {
+  where: '"userWebhookId" IS NOT NULL',
+})
+@Index(["customNotificationChannelId"], {
+  where: '"customNotificationChannelId" IS NOT NULL',
+})
+@Index(["userEmailId"], {
+  where: '"userEmailId" IS NOT NULL',
+})
+@Index(["userPushId"], {
+  where: '"userPushId" IS NOT NULL',
+})
 export default class UserOnCallLogTimeline extends BaseModel {
   @ColumnAccessControl({
     create: [],
@@ -176,7 +243,6 @@ export default class UserOnCallLogTimeline extends BaseModel {
     read: [Permission.CurrentUser],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -394,7 +460,6 @@ export default class UserOnCallLogTimeline extends BaseModel {
     read: [Permission.CurrentUser],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -440,7 +505,6 @@ export default class UserOnCallLogTimeline extends BaseModel {
     read: [Permission.CurrentUser],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -487,7 +551,6 @@ export default class UserOnCallLogTimeline extends BaseModel {
     read: [Permission.CurrentUser],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -535,7 +598,6 @@ export default class UserOnCallLogTimeline extends BaseModel {
     read: [Permission.CurrentUser],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -584,7 +646,6 @@ export default class UserOnCallLogTimeline extends BaseModel {
     read: [Permission.CurrentUser],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -922,7 +983,6 @@ export default class UserOnCallLogTimeline extends BaseModel {
     read: [Permission.CurrentUser],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -969,7 +1029,6 @@ export default class UserOnCallLogTimeline extends BaseModel {
     read: [Permission.CurrentUser],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -1017,7 +1076,6 @@ export default class UserOnCallLogTimeline extends BaseModel {
     read: [Permission.CurrentUser],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -1065,7 +1123,6 @@ export default class UserOnCallLogTimeline extends BaseModel {
     read: [Permission.CurrentUser],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -1112,7 +1169,6 @@ export default class UserOnCallLogTimeline extends BaseModel {
     read: [Permission.CurrentUser],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -1160,7 +1216,6 @@ export default class UserOnCallLogTimeline extends BaseModel {
     read: [Permission.CurrentUser],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -1208,7 +1263,6 @@ export default class UserOnCallLogTimeline extends BaseModel {
     read: [Permission.CurrentUser],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -1256,7 +1310,6 @@ export default class UserOnCallLogTimeline extends BaseModel {
     read: [Permission.CurrentUser],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -1307,7 +1360,6 @@ export default class UserOnCallLogTimeline extends BaseModel {
     read: [Permission.CurrentUser],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -1354,7 +1406,6 @@ export default class UserOnCallLogTimeline extends BaseModel {
     read: [Permission.CurrentUser],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -1401,7 +1452,6 @@ export default class UserOnCallLogTimeline extends BaseModel {
     read: [Permission.CurrentUser],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,

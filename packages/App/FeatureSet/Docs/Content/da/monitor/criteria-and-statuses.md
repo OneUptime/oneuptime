@@ -185,7 +185,7 @@ Det finder kæden, sådan som en rigtig hændelse eller advarsel gør: med dit p
 | **Vagtpolitik** | Hver politik, som de regler kører: hvem dens første eskaleringsregel når lige nu og hvordan, og hvem den ikke når, og hvorfor. |
 | **Statussider** | De statussider, der viser den, hver med den monitorgruppe, siden viser monitoren gennem. |
 | **Chatkanaler** | Matchende Slack-, Microsoft Teams- og Mattermost-notifikationsregler, der sender ved statusændringer, hændelser eller alarmer. |
-| **Grupperingsregel** | Den matchende alarm- eller hændelsesgrupperingsregel og eventuelle episodevagtpolitikker, den videresender til. |
+| **Grupperingsregel** | Den alarm- eller hændelsesgrupperingsregel, der grupperer den i en episode, og hvem episoden tilkalder: de episodevagtregler, der matcher den, de episodeetiketregler, hvis etiketter får dem til at matche, og hver politik, den tilkalder gennem, med hvem politikken når lige nu. En regel, der først åbner episoden, når flere matchende hændelser eller advarsler er igangværende, siger hvor mange. |
 | **Hændelsesregel** | For en advarsel: den hændelsesregel for advarsler, der opretter en hændelse ud fra den, straks eller når advarslen er forblevet åben, og den hændelse, beskrevet som enhver hændelse. |
 | **Arbejdsgange** | Aktiverede arbejdsgange, der udløses, når denne monitor opdaterer sin status eller åbner en offentlig hændelse eller alarm. |
 | **Afhængigheder** | Overordnede monitorer, som denne monitor afhænger af, med angivelse af, når en i øjeblikket undertrykker alarmer. |
@@ -207,7 +207,7 @@ Det finder kæden, sådan som en rigtig hændelse eller advarsel gør: med dit p
 | Projektet har ingen saldo tilbage til SMS og opkald (OneUptime Cloud). | **Åbn fakturering** |
 | Serveren kan endnu ikke sende e-mails eller SMS eller foretage opkald. | **Åbn Admin-dashboardet**, for serverens administratorer |
 
-En advarsel, som en hændelsesregel for advarsler gør til en hændelse, der tilkalder nogen, er ikke et brud: I stedet tjekkes hændelsens egne politikker.
+En advarsel, som en hændelsesregel for advarsler gør til en hændelse, der tilkalder nogen, er ikke et brud: I stedet tjekkes hændelsens egne politikker. Det er en hændelse eller advarsel heller ikke, når kun den episode, dens grupperingsregel åbner, tilkalder nogen: I stedet tjekkes episodens politikker.
 
 Ejere, der ikke får e-mail, står efter bruddene, hver med årsagen og stedet, hvor de er angivet: en person, der ikke er medlem af projektet, et team, hvor ingen er medlem (**Åbn team**), eller et team fra et andet projekt, angivet i kriterierne (**Åbn kriterier**), på den netværksenhed, monitoren overvåger (**Åbn netværksenhed**), eller af en ejerregel (**Åbn ejerregler**). E-mailen sendes stadig, til de ejere, den når, eller til Projektejerne, så de er ikke brud. Opsætningens tilstand viser dem også, som noget, der er værd at rette.
 

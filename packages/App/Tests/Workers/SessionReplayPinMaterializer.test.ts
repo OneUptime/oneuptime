@@ -17,11 +17,15 @@ jest.mock("../../FeatureSet/Workers/Utils/Cron", () => {
 import {
   buildChunkCopyStatement,
   buildHeaderCopyStatement,
+  buildHeaderRetentionRevertStatement,
+  buildOrdinaryRetentionStatement,
+  buildRetainedChunkCountStatement,
   getCopiedColumnList,
   PINNED_DEFAULT_RETENTION_DAYS,
   resolvePinnedRetentionDate,
 } from "../../FeatureSet/Workers/Jobs/Rum/MaterializePinnedSessions";
 import { Statement } from "Common/Server/Utils/AnalyticsDatabase/Statement";
+import AnalyticsTableColumn from "Common/Types/AnalyticsDatabase/TableColumn";
 import RumSession from "Common/Models/AnalyticsModels/RumSession";
 import RumSessionChunk from "Common/Models/AnalyticsModels/RumSessionChunk";
 import RumSessionPin from "Common/Models/DatabaseModels/RumSessionPin";
@@ -83,7 +87,7 @@ describe("Rum:MaterializePinnedSessions copy statements", () => {
 
     expect(statement.query).toContain("LIMIT 1 BY tabId, chunkIndex");
     expect(statement.query).toContain("ORDER BY tabId ASC, chunkIndex ASC");
-    expect(statement.query).toContain("AS isPinnedCopy");
+    expect(statement.query).toContain("true AS pinnedCopy");
 
     /* Copies are not re-copied: a re-run must converge, not multiply. */
     expect(statement.query).toContain("isPinnedCopy = false");
@@ -112,8 +116,8 @@ describe("Rum:MaterializePinnedSessions copy statements", () => {
       buildChunkCopyStatement(statementArgs),
       buildHeaderCopyStatement(statementArgs),
     ]) {
-      expect(statement.query).toContain(":UInt64}");
-      expect(statement.query).not.toContain(":Int32} AS version");
+      expect(statement.query).toContain(":UInt64} AS pinnedVersion");
+      expect(statement.query).not.toContain(":Int32} AS pinnedVersion");
     }
   });
 
@@ -134,7 +138,106 @@ describe("Rum:MaterializePinnedSessions copy statements", () => {
     expect(statement.query).toContain("ORDER BY version DESC");
     expect(statement.query).toContain("LIMIT 1");
   });
+
+  /*
+   * #12559. ClickHouse reads a SELECT alias before a column of the same
+   * name, in WHERE and ORDER BY too, so a value named after the column it
+   * fills is what the statement's own filter and order read. With
+   * `true AS isPinnedCopy`, `isPinnedCopy = false` read `true = false` and
+   * no chunk was ever copied. With `{v} AS version`, ORDER BY version DESC
+   * read a constant and the copies took any version. With
+   * `max(retentionDate) AS retentionDate`, the WHERE read an aggregate and
+   * every revert failed. INSERT ... SELECT fills its columns by position,
+   * so the values need no column names.
+   */
+  test("no value a statement writes or returns is named after a column of its table", () => {
+    const scope: {
+      databaseName: string;
+      projectId: ObjectID;
+      rumApplicationId: ObjectID;
+      sessionId: string;
+    } = {
+      databaseName: databaseName,
+      projectId: projectId,
+      rumApplicationId: rumApplicationId,
+      sessionId: sessionId,
+    };
+    const chunkColumns: Set<string> = columnsOf(new RumSessionChunk());
+    const headerColumns: Set<string> = columnsOf(new RumSession());
+
+    const statements: Array<[string, Statement, Set<string>]> = [
+      ["chunk copy", buildChunkCopyStatement(statementArgs), chunkColumns],
+      ["header copy", buildHeaderCopyStatement(statementArgs), headerColumns],
+      [
+        "header revert",
+        buildHeaderRetentionRevertStatement({
+          ...scope,
+          versionUnixMs: statementArgs.versionUnixMs,
+          retentionDateText: "2028-07-30",
+        }),
+        headerColumns,
+      ],
+      [
+        "ordinary retention",
+        buildOrdinaryRetentionStatement(scope),
+        chunkColumns,
+      ],
+      [
+        "retained chunk count",
+        buildRetainedChunkCountStatement(scope),
+        chunkColumns,
+      ],
+    ];
+
+    for (const [name, statement, columns] of statements) {
+      const aliases: Array<string> = aliasesOf(statement.query);
+
+      // Each statement names its values, so an empty answer below means something.
+      expect([name, aliases.length > 0]).toEqual([name, true]);
+      expect([
+        name,
+        aliases.filter((alias: string): boolean => {
+          return columns.has(alias);
+        }),
+      ]).toEqual([name, []]);
+    }
+  });
+
+  test("the alias scan finds the names #12559's copy gave its values", () => {
+    const shipped: string =
+      "SELECT payload, {p0:UInt64} AS version, {p1:DateTime64} AS retentionDate, true AS isPinnedCopy FROM oneuptime.RumSessionChunkV1 WHERE retentionDate >= now() AND isPinnedCopy = false";
+    const chunkColumns: Set<string> = columnsOf(new RumSessionChunk());
+
+    expect(
+      aliasesOf(shipped).filter((alias: string): boolean => {
+        return chunkColumns.has(alias);
+      }),
+    ).toEqual(["version", "retentionDate", "isPinnedCopy"]);
+  });
 });
+
+/*
+ * Every name a statement gives a value with AS. None of these statements
+ * has a CAST, whose `AS Type` would be read as one too.
+ */
+function aliasesOf(query: string): Array<string> {
+  return Array.from(
+    query.matchAll(/\bAS\s+([A-Za-z_][A-Za-z0-9_]*)/g),
+    (match: RegExpMatchArray): string => {
+      return match[1]!;
+    },
+  );
+}
+
+function columnsOf(model: {
+  tableColumns: Array<AnalyticsTableColumn>;
+}): Set<string> {
+  return new Set<string>(
+    model.tableColumns.map((column: AnalyticsTableColumn): string => {
+      return column.key;
+    }),
+  );
+}
 
 describe("resolvePinnedRetentionDate", () => {
   const now: Date = new Date("2026-07-30T12:00:00.000Z");

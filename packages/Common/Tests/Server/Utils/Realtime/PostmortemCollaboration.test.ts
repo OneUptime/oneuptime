@@ -14,6 +14,7 @@ import {
 import {
   PostmortemDocumentAccess,
   PostmortemDocumentDelivery,
+  PostmortemDocumentKnownState,
   PostmortemDocumentMembership,
   PostmortemDocumentOpening,
   PostmortemDocumentOutgoingEvent,
@@ -29,6 +30,7 @@ import {
 import ModelPermission from "../../../../Server/Types/Database/Permissions/Index";
 import IncidentPostmortemDocumentService, {
   ClosedPostmortemEditingSession,
+  isKnownToDocument,
   POSTMORTEM_EDITING_SESSION_IDLE_MS,
   POSTMORTEM_WRITE_BACK_MAX_WAIT_MS,
   POSTMORTEM_WRITE_BACK_QUIET_MS,
@@ -1515,6 +1517,7 @@ describe("an edit a page made", () => {
     incidentId: ObjectID;
     update: Uint8Array;
     userId: ObjectID | null;
+    known?: PostmortemDocumentKnownState | undefined;
   }>;
   let writeBacks: Array<string>;
 
@@ -1529,10 +1532,11 @@ describe("an edit a page made", () => {
         incidentId: ObjectID;
         update: Uint8Array;
         userId: ObjectID | null;
+        known?: PostmortemDocumentKnownState | undefined;
       }) => {
         applied.push(data);
         // The document held something new: an edit.
-        return true;
+        return { isChanged: true, isFoldDue: false };
       }) as never);
 
     jest.spyOn(PostmortemCollaboration, "writeBack").mockImplementation((async (
@@ -1617,7 +1621,7 @@ describe("an edit a page made", () => {
   test("one that changes nothing the document holds is sent to nobody, and nothing is written back", async () => {
     jest
       .spyOn(IncidentPostmortemDocumentService, "applyUpdate")
-      .mockResolvedValue(false as never);
+      .mockResolvedValue({ isChanged: false, isFoldDue: false } as never);
 
     const page: PageDocument = new PageDocument(1);
 
@@ -1632,6 +1636,167 @@ describe("an edit a page made", () => {
 
     expect(deliveries).toEqual([]);
     expect(writeBacks).toEqual([]);
+  });
+
+  /*
+   * What the server held as the page joined tells the page's first edit
+   * since - what it sends back as it joins - from no edit; the edits after
+   * it, it made (#12174).
+   */
+  test("the first since the page joined is told from no edit by what the server held then, the rest are not", async () => {
+    const known: PostmortemDocumentKnownState = {
+      stateVector: Y.encodeStateVector(new Y.Doc()),
+      deleted: new Map<number, Array<number>>([[7, [0, 4]]]),
+    };
+    const membership: PostmortemDocumentMembership = {
+      ...membershipOf(),
+      known: known,
+    };
+    const page: PageDocument = new PageDocument(1);
+
+    await PostmortemCollaboration.applyEdit({
+      socketId: "socket-1",
+      membership: membership,
+      update: page.type("Hello."),
+      userId: ALICE,
+    });
+    await PostmortemCollaboration.applyEdit({
+      socketId: "socket-1",
+      membership: membership,
+      update: page.type(" Again."),
+      userId: ALICE,
+    });
+
+    expect(applied).toHaveLength(2);
+    expect(applied[0]!.known).toBe(known);
+    expect(applied[1]!.known).toBeUndefined();
+    expect(membership.known).toBeUndefined();
+  });
+
+  test("a first edit since the page joined that is refused is still the first", async () => {
+    jest
+      .spyOn(IncidentPostmortemDocumentService, "applyUpdate")
+      .mockRejectedValueOnce(
+        new PostmortemDocumentRefusedException(
+          PostmortemDocumentRefusal.TooLarge,
+          "This postmortem is too large to keep editing.",
+        ) as never,
+      );
+
+    const known: PostmortemDocumentKnownState = {
+      stateVector: Y.encodeStateVector(new Y.Doc()),
+      deleted: new Map<number, Array<number>>(),
+    };
+    const membership: PostmortemDocumentMembership = {
+      ...membershipOf(),
+      known: known,
+    };
+
+    await expect(
+      PostmortemCollaboration.applyEdit({
+        socketId: "socket-1",
+        membership: membership,
+        update: new PageDocument(1).type("x"),
+        userId: ALICE,
+      }),
+    ).rejects.toThrow(PostmortemDocumentRefusedException);
+
+    expect(membership.known).toBe(known);
+  });
+
+  test("one that finds the edit log long has it folded, once at a time, without waiting for it", async () => {
+    let finishFold: (() => void) | null = null;
+    const folds: Array<string> = [];
+
+    jest
+      .spyOn(IncidentPostmortemDocumentService, "applyUpdate")
+      .mockResolvedValue({ isChanged: true, isFoldDue: true } as never);
+    jest
+      .spyOn(IncidentPostmortemDocumentService, "compact")
+      .mockImplementation((async (data: { incidentId: ObjectID }) => {
+        folds.push(data.incidentId.toString());
+        await new Promise<void>((resolve: () => void): void => {
+          finishFold = resolve;
+        });
+        return true;
+      }) as never);
+
+    const page: PageDocument = new PageDocument(1);
+
+    // The edit is answered while the fold is still on its way.
+    await PostmortemCollaboration.applyEdit({
+      socketId: "socket-1",
+      membership: membershipOf(),
+      update: page.type("a"),
+      userId: ALICE,
+    });
+    await PostmortemCollaboration.applyEdit({
+      socketId: "socket-1",
+      membership: membershipOf(),
+      update: page.type("b"),
+      userId: ALICE,
+    });
+
+    expect(folds).toEqual([INCIDENT_ID]);
+
+    // Done, the next long log is folded again.
+    finishFold!();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    await PostmortemCollaboration.applyEdit({
+      socketId: "socket-1",
+      membership: membershipOf(),
+      update: page.type("c"),
+      userId: ALICE,
+    });
+
+    expect(folds).toEqual([INCIDENT_ID, INCIDENT_ID]);
+
+    // The edits still leave for the room, and are written back.
+    jest.advanceTimersByTime(PostmortemCollaboration.DELIVERY_DELAY_MS);
+    expect(deliveries).toHaveLength(1);
+    finishFold!();
+  });
+
+  test("a fold that fails is logged, and the next long log is folded again", async () => {
+    jest
+      .spyOn(IncidentPostmortemDocumentService, "applyUpdate")
+      .mockResolvedValue({ isChanged: true, isFoldDue: true } as never);
+    const fold: SpyInstance<typeof IncidentPostmortemDocumentService.compact> =
+      jest
+        .spyOn(IncidentPostmortemDocumentService, "compact")
+        .mockRejectedValue(new Error("The database went away.") as never);
+    const logged: SpyInstance<typeof logger.error> = jest
+      .spyOn(logger, "error")
+      .mockImplementation((() => {
+        return undefined;
+      }) as never);
+
+    const page: PageDocument = new PageDocument(1);
+
+    await PostmortemCollaboration.applyEdit({
+      socketId: "socket-1",
+      membership: membershipOf(),
+      update: page.type("a"),
+      userId: ALICE,
+    });
+
+    // The failure is caught on its own turn, after the edit was answered.
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(logged).toHaveBeenCalledTimes(1);
+
+    await PostmortemCollaboration.applyEdit({
+      socketId: "socket-1",
+      membership: membershipOf(),
+      update: page.type("b"),
+      userId: ALICE,
+    });
+
+    expect(fold).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -1938,6 +2103,51 @@ describe("opening the document for a page", () => {
       });
 
     expect(opening!.update).toBe(STATE);
+  });
+
+  // For the page's edits: one that only sends back what it was given is no edit (#12174).
+  test("says what the server held: its clocks, and what was deleted", async () => {
+    const server: Y.Doc = new Y.Doc();
+    Y.applyUpdate(server, STATE);
+    server.getXmlFragment("default").delete(0, 1);
+    const held: Uint8Array = Y.encodeStateAsUpdate(server);
+
+    jest
+      .spyOn(IncidentPostmortemDocumentService, "openDocument")
+      .mockResolvedValue({
+        projectId: new ObjectID(TENANT_ID),
+        state: held,
+        mergedUpdate: null,
+      } as never);
+
+    const page: Y.Doc = new Y.Doc();
+    const opening: PostmortemDocumentOpening | null =
+      await PostmortemCollaboration.openForPage({
+        incidentId: INCIDENT_ID,
+        stateVector: Y.encodeStateVector(page),
+      });
+
+    expect(Array.from(opening!.known.stateVector)).toEqual(
+      Array.from(Y.encodeStateVectorFromUpdate(held)),
+    );
+    expect(opening!.known.deleted.size).toBeGreaterThan(0);
+
+    // The page joins, and sends back everything it was given: no edit.
+    Y.applyUpdate(page, opening!.update);
+    expect(
+      isKnownToDocument(
+        Y.encodeStateAsUpdate(page, opening!.stateVector),
+        opening!.known,
+      ),
+    ).toBe(true);
+
+    // What it deletes then is an edit.
+    const deletion: Array<Uint8Array> = [];
+    page.on("update", (update: Uint8Array): void => {
+      deletion.push(update);
+    });
+    page.getXmlFragment("default").delete(0, 1);
+    expect(isKnownToDocument(deletion[0]!, opening!.known)).toBe(false);
   });
 
   test("the incident is gone: nothing to open", async () => {

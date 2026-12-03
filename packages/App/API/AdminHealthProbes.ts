@@ -414,7 +414,7 @@ export async function getQueueStats(): Promise<JSONArray> {
 }
 
 /*
- * All 11 BullMQ work queues this instance runs. Kept in one place so the
+ * All 12 BullMQ work queues this instance runs. Kept in one place so the
  * stats, diagnostics, doctor and failed-job endpoints all report on the same set.
  */
 export const SUPPORT_QUEUE_NAMES: Array<QueueName> = [
@@ -429,6 +429,7 @@ export const SUPPORT_QUEUE_NAMES: Array<QueueName> = [
   QueueName.Runbook,
   QueueName.MarketingEvent,
   QueueName.AIInvestigation,
+  QueueName.RecordCreatedFollowUp,
 ];
 
 /*
@@ -2078,7 +2079,7 @@ async function getPostgresLogs(): Promise<JSONObject> {
 /*
  * ClickHouse logs/errors from its system tables — error counters, recent server
  * log lines, failed queries and crashes. OneUptime's ClickHouse config enables
- * text_log / query_log / error_log / crash_log; each block degrades gracefully
+ * text_log / query_log / crash_log; each block degrades gracefully
  * if a table is missing or disabled. We deliberately omit the query TEXT from
  * failed queries (it can embed row predicates) and keep only the exception.
  */

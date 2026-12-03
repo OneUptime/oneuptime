@@ -97,12 +97,14 @@ const analyticsRequest: (
  *    `main` rows to the top-list pre-pass too. Symptom: series-cap assertions
  *    start seeing bucket rows, and `dim` reads as "" so the cap silently
  *    disappears — tests fail confusingly rather than at the rename.
- * 2. The raw row keys below hardcode TraceAggregationService's private
- *    `groupByAlias` scheme: resource + top-level keys alias to themselves,
- *    every other (attribute) key aliases to `attr_<groupBy index>_<key with
- *    non-alphanumerics replaced by _>`. Change that scheme — or reorder a
- *    groupBy so an attribute key lands on a different index — and the row
- *    lookup misses, yielding "" group values instead of the fixture data.
+ * 2. The raw row keys below hardcode the alias each dimension is selected
+ *    under (getAnalyticsDimensionAlias): every key - resource, top-level
+ *    column or attribute - aliases to `dim_<groupBy index>_<key with
+ *    non-alphanumerics replaced by _>`, never to the key itself, which
+ *    would stand in for a span column of that name (#12543). Change that
+ *    scheme — or reorder a groupBy so a key lands on a different index —
+ *    and the row lookup misses, yielding "" group values instead of the
+ *    fixture data.
  *
  * If either changes, update the fixtures here; do not relax the assertions.
  */
@@ -179,12 +181,12 @@ describe("TraceAggregationService.getAnalyticsTimeseries (resource display names
         {
           bucket: "2026-07-14 11:00:00",
           val: "12",
-          rumApplicationId: checkoutAppId,
+          dim_0_rumApplicationId: checkoutAppId,
         },
         {
           bucket: "2026-07-14 11:05:00",
           val: "7",
-          rumApplicationId: checkoutAppId,
+          dim_0_rumApplicationId: checkoutAppId,
         },
       ],
     });
@@ -222,12 +224,12 @@ describe("TraceAggregationService.getAnalyticsTimeseries (resource display names
         {
           bucket: "2026-07-14 11:00:00",
           val: "12",
-          rumApplicationId: checkoutAppId,
+          dim_0_rumApplicationId: checkoutAppId,
         },
         {
           bucket: "2026-07-14 11:00:00",
           val: "5",
-          rumApplicationId: marketingAppId,
+          dim_0_rumApplicationId: marketingAppId,
         },
       ],
     });
@@ -260,12 +262,12 @@ describe("TraceAggregationService.getAnalyticsTimeseries (resource display names
         {
           bucket: "2026-07-14 11:00:00",
           val: "12",
-          rumApplicationId: checkoutAppId,
+          dim_0_rumApplicationId: checkoutAppId,
         },
         {
           bucket: "2026-07-14 11:00:00",
           val: "3",
-          rumApplicationId: deletedAppId,
+          dim_0_rumApplicationId: deletedAppId,
         },
       ],
     });
@@ -296,7 +298,7 @@ describe("TraceAggregationService.getAnalyticsTimeseries (resource display names
         {
           bucket: "2026-07-14 11:00:00",
           val: "12",
-          rumApplicationId: checkoutAppId,
+          dim_0_rumApplicationId: checkoutAppId,
         },
       ],
     });
@@ -327,9 +329,9 @@ describe("TraceAggregationService.getAnalyticsTimeseries (resource display names
         {
           bucket: "2026-07-14 11:00:00",
           val: "12",
-          rumApplicationId: checkoutAppId,
+          dim_0_rumApplicationId: checkoutAppId,
         },
-        { bucket: "2026-07-14 11:00:00", val: "4", rumApplicationId: "" },
+        { bucket: "2026-07-14 11:00:00", val: "4", dim_0_rumApplicationId: "" },
       ],
     });
     const resolveSpy: jest.SpyInstance = stubResolver({
@@ -369,8 +371,12 @@ describe("TraceAggregationService.getAnalyticsTimeseries (resource display names
     stubQuery({
       topList: [{ dim: "GET /checkout", val: "12", cnt: "12" }],
       main: [
-        { bucket: "2026-07-14 11:00:00", val: "12", name: "GET /checkout" },
-        { bucket: "2026-07-14 11:05:00", val: "4", name: "GET /cart" },
+        {
+          bucket: "2026-07-14 11:00:00",
+          val: "12",
+          dim_0_name: "GET /checkout",
+        },
+        { bucket: "2026-07-14 11:05:00", val: "4", dim_0_name: "GET /cart" },
       ],
     });
     const resolveSpy: jest.SpyInstance = stubResolver({
@@ -437,17 +443,17 @@ describe("TraceAggregationService.getAnalyticsTimeseries (resource display names
         {
           bucket: "2026-07-14 11:00:00",
           val: "12",
-          rumApplicationId: checkoutAppId,
+          dim_0_rumApplicationId: checkoutAppId,
         },
         {
           bucket: "2026-07-14 11:05:00",
           val: "8",
-          rumApplicationId: checkoutAppId,
+          dim_0_rumApplicationId: checkoutAppId,
         },
         {
           bucket: "2026-07-14 11:05:00",
           val: "5",
-          rumApplicationId: marketingAppId,
+          dim_0_rumApplicationId: marketingAppId,
         },
       ],
     });
@@ -483,7 +489,7 @@ describe("TraceAggregationService.getAnalyticsTimeseries (resource display names
         {
           bucket: "2026-07-14 11:00:00",
           val: "12",
-          rumApplicationId: checkoutAppId,
+          dim_0_rumApplicationId: checkoutAppId,
         },
       ],
     });
@@ -508,8 +514,8 @@ describe("TraceAggregationService.getAnalyticsTable (resource display names)", (
   test("rewrites a rumApplicationId group-by from raw ObjectIDs to display names", async () => {
     stubQuery({
       main: [
-        { rumApplicationId: checkoutAppId, cnt: "120", p95_ms: "410" },
-        { rumApplicationId: marketingAppId, cnt: "40", p95_ms: "180" },
+        { dim_0_rumApplicationId: checkoutAppId, cnt: "120", p95_ms: "410" },
+        { dim_0_rumApplicationId: marketingAppId, cnt: "40", p95_ms: "180" },
       ],
     });
     stubResolver({
@@ -538,7 +544,7 @@ describe("TraceAggregationService.getAnalyticsTable (resource display names)", (
   });
 
   test("resolves a non-RUM resource key (hostId) the same way", async () => {
-    stubQuery({ main: [{ hostId: hostId, cnt: "9" }] });
+    stubQuery({ main: [{ dim_0_hostId: hostId, cnt: "9" }] });
     const resolveSpy: jest.SpyInstance = stubResolver({
       hostId: [{ value: hostId, count: 1, displayName: "prod-web-01" }],
     });
@@ -568,8 +574,8 @@ describe("TraceAggregationService.getAnalyticsTable (resource display names)", (
     stubQuery({
       main: [
         {
-          rumApplicationId: sharedEntityId,
-          hostId: sharedEntityId,
+          dim_0_rumApplicationId: sharedEntityId,
+          dim_1_hostId: sharedEntityId,
           cnt: "30",
         },
       ],
@@ -621,8 +627,8 @@ describe("TraceAggregationService.getAnalyticsTable (resource display names)", (
     stubQuery({
       main: [
         {
-          proxmoxClusterId: proxmoxClusterId,
-          cephClusterId: cephClusterId,
+          dim_0_proxmoxClusterId: proxmoxClusterId,
+          dim_1_cephClusterId: cephClusterId,
           cnt: "4",
         },
       ],
@@ -663,8 +669,8 @@ describe("TraceAggregationService.getAnalyticsTable (resource display names)", (
     stubQuery({
       main: [
         {
-          vmwareVCenterId: vmwareVCenterId,
-          cephClusterId: cephClusterId,
+          dim_0_vmwareVCenterId: vmwareVCenterId,
+          dim_1_cephClusterId: cephClusterId,
           cnt: "4",
         },
       ],
@@ -694,17 +700,16 @@ describe("TraceAggregationService.getAnalyticsTable (resource display names)", (
 
   test("dockerSwarmClusterId / iotFleetId are resource dimensions now — read from primaryEntityId and resolved", async () => {
     /*
-     * These two used to be treated as ATTRIBUTE keys (aliased
-     * `attr_<index>_<key>` and read from the attributes map, which never
-     * holds them). As catalog resource types they select
-     * toString(primaryEntityId) under their own key and resolve like the
-     * rest.
+     * These two used to be treated as ATTRIBUTE keys (read from the
+     * attributes map, which never holds them). As catalog resource types
+     * they select toString(primaryEntityId) under their dimension alias and
+     * resolve like the rest.
      */
     const querySpy: jest.SpyInstance = stubQuery({
       main: [
         {
-          dockerSwarmClusterId: dockerSwarmClusterId,
-          iotFleetId: iotFleetId,
+          dim_0_dockerSwarmClusterId: dockerSwarmClusterId,
+          dim_1_iotFleetId: iotFleetId,
           cnt: "6",
         },
       ],
@@ -731,12 +736,13 @@ describe("TraceAggregationService.getAnalyticsTable (resource display names)", (
 
     const statement: Statement = querySpy.mock.calls[0]![0] as Statement;
     expect(statement.query).toContain(
-      "toString(primaryEntityId) AS dockerSwarmClusterId",
+      "toString(primaryEntityId) AS dim_0_dockerSwarmClusterId",
     );
     expect(statement.query).toContain(
-      "toString(primaryEntityId) AS iotFleetId",
+      "toString(primaryEntityId) AS dim_1_iotFleetId",
     );
-    expect(statement.query).not.toContain("attr_0_dockerSwarmClusterId");
+    // Neither dimension is read out of the attributes map.
+    expect(statement.query).not.toContain("attributes[");
     const params: Array<unknown> = Object.values(statement.query_params);
     expect(params).toContain("DockerSwarmCluster");
     // IoT fleet telemetry is stamped with the IoTDevice type (fleet id).
@@ -753,8 +759,8 @@ describe("TraceAggregationService.getAnalyticsTable (resource display names)", (
     const querySpy: jest.SpyInstance = stubQuery({
       main: [
         {
-          storageArrayId: storageArrayId,
-          cephClusterId: cephClusterId,
+          dim_0_storageArrayId: storageArrayId,
+          dim_1_cephClusterId: cephClusterId,
           cnt: "3",
         },
       ],
@@ -788,9 +794,10 @@ describe("TraceAggregationService.getAnalyticsTable (resource display names)", (
 
     const statement: Statement = querySpy.mock.calls[0]![0] as Statement;
     expect(statement.query).toContain(
-      "toString(primaryEntityId) AS storageArrayId",
+      "toString(primaryEntityId) AS dim_0_storageArrayId",
     );
-    expect(statement.query).not.toContain("attr_0_storageArrayId");
+    // Not read out of the attributes map.
+    expect(statement.query).not.toContain("attributes[");
     const params: Array<unknown> = Object.values(statement.query_params);
     expect(params).toContain("StorageArray");
     expect(params).toContain("CephCluster");
@@ -806,8 +813,8 @@ describe("TraceAggregationService.getAnalyticsTable (resource display names)", (
     stubQuery({
       main: [
         {
-          primaryEntityId: serviceEntityId,
-          attr_1_serviceId: serviceEntityId,
+          dim_0_primaryEntityId: serviceEntityId,
+          dim_1_serviceId: serviceEntityId,
           cnt: "7",
         },
       ],
@@ -836,8 +843,8 @@ describe("TraceAggregationService.getAnalyticsTable (resource display names)", (
   test("an attribute group-by (resource.browser.platform) is passed through and never hits the resolver", async () => {
     stubQuery({
       main: [
-        { attr_0_resource_browser_platform: "macOS", cnt: "90" },
-        { attr_0_resource_browser_platform: "Windows", cnt: "60" },
+        { dim_0_resource_browser_platform: "macOS", cnt: "90" },
+        { dim_0_resource_browser_platform: "Windows", cnt: "60" },
       ],
     });
     const resolveSpy: jest.SpyInstance = stubResolver({});
@@ -862,8 +869,8 @@ describe("TraceAggregationService.getAnalyticsTable (resource display names)", (
     stubQuery({
       main: [
         {
-          rumApplicationId: checkoutAppId,
-          attr_1_app_route: "/checkout/payment",
+          dim_0_rumApplicationId: checkoutAppId,
+          dim_1_app_route: "/checkout/payment",
           cnt: "30",
         },
       ],
@@ -913,7 +920,9 @@ describe("TraceAggregationService.getAnalyticsTable (resource display names)", (
   });
 
   test("a resolver failure returns raw ids instead of failing the whole query", async () => {
-    stubQuery({ main: [{ rumApplicationId: checkoutAppId, cnt: "120" }] });
+    stubQuery({
+      main: [{ dim_0_rumApplicationId: checkoutAppId, cnt: "120" }],
+    });
     const resolveSpy: jest.SpyInstance = failingResolver();
 
     const rows: Array<TraceAnalyticsTableRow> =
@@ -977,7 +986,7 @@ describe("TraceAggregationService.getAnalyticsTopList (raw ids preserved)", () =
         {
           bucket: "2026-07-14 11:00:00",
           val: "12",
-          rumApplicationId: checkoutAppId,
+          dim_0_rumApplicationId: checkoutAppId,
         },
       ],
     });

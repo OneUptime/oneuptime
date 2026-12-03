@@ -36,6 +36,7 @@ import logger, { LogAttributes } from "../Logger";
 import CaptureSpan from "../Telemetry/CaptureSpan";
 import DataToProcess from "./DataToProcess";
 import MonitorTemplateUtil from "./MonitorTemplateUtil";
+import ExceptionMonitorTemplateExceptions from "./ExceptionMonitorTemplateExceptions";
 import MonitorRecordEvidence from "./MonitorRecordEvidence";
 import MonitorStoredCheck from "./MonitorStoredCheck";
 import MonitorStep from "../../../Types/Monitor/MonitorStep";
@@ -976,6 +977,21 @@ export default class MonitorIncident {
               monitor: input.monitor,
               seriesLabels,
               seriesContext,
+              /*
+               * What an Exceptions monitor's incident can say of the
+               * exceptions it is about (#12517): read now that it is
+               * really opened, only when its templates name them, once
+               * for every record of this check. [] for any other monitor.
+               */
+              exceptions: await ExceptionMonitorTemplateExceptions.read({
+                dataToProcess: input.dataToProcess,
+                criteriaInstance: input.criteriaInstance,
+                templates: [
+                  criteriaIncident.title,
+                  criteriaIncident.description,
+                  criteriaIncident.remediationNotes,
+                ],
+              }),
             });
 
           /*

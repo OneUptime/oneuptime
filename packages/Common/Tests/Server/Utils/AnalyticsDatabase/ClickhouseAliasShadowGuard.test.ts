@@ -3,7 +3,9 @@ import {
   SqlText,
   countSelects,
   findAliasShadows,
+  findAliasesNamingColumns,
   findAliasesSpellingColumns,
+  findRepeatedAliases,
   isAggregateFunction,
   isPostgresSql,
   listServerSourceFiles,
@@ -61,6 +63,16 @@ const ISSUE_5157_VERSIONS_STATEMENT: string = `SELECT
 FROM oneuptime.ThreatIntelIndicatorItemV1
 WHERE projectId = {p0:String} AND feedId = {p1:String} AND stixId IN {p2:Array(String)}
 GROUP BY stixId, indicatorValue`;
+
+/*
+ * The trace analytics' chart of the error count split by status, as issue
+ * #12543 quotes it: the split's alias spelled the column the error count
+ * reads, and ClickHouse failed it with NO_COMMON_TYPE (String = UInt8).
+ * Statements that take an alias from their request are built and read in
+ * Services/AnalyticsGroupByAliases.test.ts; the scan below cannot see them.
+ */
+const ISSUE_12543_CHART_STATEMENT: string =
+  "SELECT toStartOfInterval(startTime, INTERVAL 3600 SECOND) AS bucket, countIf(statusCode = 2) AS val, toString(statusCode) AS statusCode FROM SpanItemV3 WHERE projectId = {p0:String} AND startTime >= {p1:DateTime} AND startTime <= {p2:DateTime} GROUP BY bucket, statusCode ORDER BY bucket ASC LIMIT 50000";
 
 function aliasesOf(shadows: Array<AliasShadow>): Array<string> {
   return Array.from(
@@ -176,6 +188,79 @@ describe("the detector", () => {
     ]) {
       expect(isAggregateFunction(name)).toBe(false);
     }
+  });
+
+  test("names the alias issue #12543's statements failed on", () => {
+    // The trace chart of the error count split by status, as the issue quotes it.
+    expect(aliasesOf(findAliasShadows(ISSUE_12543_CHART_STATEMENT))).toEqual([
+      "statusCode (reads-the-alias, SELECT)",
+    ]);
+    // A split by root span beside "root spans only".
+    expect(
+      aliasesOf(
+        findAliasShadows(
+          "SELECT count() AS val, toString(isRootSpan) AS isRootSpan FROM SpanItemV3 WHERE projectId = {p0:String} AND isRootSpan = 1 GROUP BY isRootSpan",
+        ),
+      ),
+    ).toEqual(["isRootSpan (reads-the-alias, WHERE)"]);
+  });
+
+  test("names each alias that is a column of the table read, but a column under its own name", () => {
+    const spanColumns: ReadonlySet<string> = new Set<string>([
+      "statusCode",
+      "name",
+      "isRootSpan",
+    ]);
+
+    expect(
+      findAliasesNamingColumns(ISSUE_12543_CHART_STATEMENT, spanColumns),
+    ).toEqual([{ alias: "statusCode", expression: "toString ( statusCode )" }]);
+    // Nothing reads it there, and still it may not: the next filter would.
+    expect(
+      findAliasesNamingColumns(
+        "SELECT count() AS val, toString(name) AS name FROM SpanItemV3 GROUP BY name",
+        spanColumns,
+      ),
+    ).toEqual([{ alias: "name", expression: "toString ( name )" }]);
+    expect(
+      findAliasesNamingColumns(
+        "SELECT name AS name, toString(statusCode) AS dim_0_statusCode, countIf(statusCode = 2) AS val FROM SpanItemV3 WHERE isRootSpan = 1 GROUP BY name, dim_0_statusCode",
+        spanColumns,
+      ),
+    ).toEqual([]);
+    // A subquery's aliases are read too.
+    expect(
+      findAliasesNamingColumns(
+        "SELECT x FROM (SELECT toString(statusCode) AS statusCode FROM SpanItemV3) AS t",
+        spanColumns,
+      ).map((found: { alias: string }): string => {
+        return found.alias;
+      }),
+    ).toEqual(["statusCode"]);
+  });
+
+  test("names an alias one SELECT gives two different expressions", () => {
+    // The log table split by http.route and http_route, before #12543.
+    expect(
+      findRepeatedAliases(
+        "SELECT count() AS cnt, attributes['http.route'] AS attr_http_route, attributes['http_route'] AS attr_http_route FROM LogItemV3 GROUP BY attr_http_route, attr_http_route",
+      ),
+    ).toEqual(["attr_http_route"]);
+    expect(
+      findRepeatedAliases(
+        "SELECT count() AS cnt, attributes['http.route'] AS dim_0_http_route, attributes['http_route'] AS dim_1_http_route FROM LogItemV3 GROUP BY dim_0_http_route, dim_1_http_route",
+      ),
+    ).toEqual([]);
+    // The same expression twice under one alias is one column to ClickHouse.
+    expect(
+      findRepeatedAliases("SELECT count() AS c, count() AS c FROM t"),
+    ).toEqual([]);
+    // Each SELECT names its own.
+    expect(
+      findRepeatedAliases(
+        "SELECT max(v) AS m FROM (SELECT toString(x) AS m, y AS v FROM t)",
+      ),
+    ).toEqual([]);
   });
 
   test("the strict form names every alias its SELECT reads, its own expression included", () => {

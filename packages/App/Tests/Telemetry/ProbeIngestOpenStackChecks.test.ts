@@ -15,6 +15,7 @@ import {
 } from "Common/Utils/OpenStack/OpenStackCheckMetrics";
 import ProbeAuthorization from "../../FeatureSet/Telemetry/Middleware/ProbeAuthorization";
 import TelemetryQueueService from "../../FeatureSet/Telemetry/Services/Queue/TelemetryQueueService";
+import { expectQueuedAsPlainJson } from "./Helpers/QueuedPlainJson";
 import {
   ExpressRequest,
   ExpressResponse,
@@ -392,6 +393,21 @@ describe("a report", () => {
       ]),
     );
     expect(sentBody()).toEqual({ accepted: true, queuedResourceCount: 1 });
+  });
+
+  test("what it found enters the ingest as OTLP JSON it built, stored without the binary replacer (#12283)", async () => {
+    const harness: Harness = createHarness();
+
+    await harness
+      .route(REPORT_URI)
+      .handler(
+        requestOf({ body: body }),
+        mockResponse,
+        jest.fn() as unknown as NextFunction,
+      );
+
+    expect(queue.addMetricIngestJob).toHaveBeenCalledTimes(1);
+    expectQueuedAsPlainJson(queue.addMetricIngestJob.mock.calls[0]![0]);
   });
 
   test("one not accepted says why, and nothing enters the ingest", async () => {

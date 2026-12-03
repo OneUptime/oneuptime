@@ -235,7 +235,7 @@ describe("TeamMember.inviteeName update permissions (#10174)", () => {
     }
 
     test("allows updating inviteeName on a team owned by the caller", async () => {
-      jest
+      const getOwnedIds: ReturnType<typeof jest.spyOn> = jest
         .spyOn(OwnedScopePermission, "getOwnedIds")
         .mockResolvedValue([OWNED_TEAM_ID]);
 
@@ -269,6 +269,9 @@ describe("TeamMember.inviteeName update permissions (#10174)", () => {
           "inviteeName"
         ],
       ).toBe("Ada Walker");
+
+      // Asked of the team of the membership updated alone (#12191).
+      expect(getOwnedIds.mock.calls[0]![3]).toEqual([OWNED_TEAM_ID.toString()]);
     });
 
     test("refuses updating inviteeName on a team the caller does not own", async () => {

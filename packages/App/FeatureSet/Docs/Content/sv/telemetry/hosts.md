@@ -76,7 +76,7 @@ Varje OneUptime tillhandahåller sina egna installationsprogram, så en egenvär
 
 ### Vänta på värden
 
-Dialogrutans sista steg visar när värden ansluter, med en länk till den. I listan visas den som **Startar** tills dess första mätvärden kommer in, oftast inom en minut, och sedan med sin hälsa, **Felfri** när inget på den behöver ses över, och sin insamlare **Körs**. Värdens sida **Topologi** ritar på en karta vad som körs på den, vad som anropar den och vad den anropar: se [Topologi](/docs/telemetry/topology#öppna-en-resurs-egen-karta).
+Dialogrutans sista steg följer värden: det visar när värden ansluter och när dess första data kommer in, oftast inom en minut, med en länk till värden. Om värdens insamlare rapporterar ett problem, till exempel en konfiguration som inte startade, säger steget vad det är, med en länk till värdens sida **Insamlare**. Om värden inte har anslutit eller skickat data efter några minuter, säger steget vad du ska kontrollera, med kommandot som läser insamlarens logg på värden. I listan visas den som **Startar** tills dess första mätvärden kommer in, och sedan med sin hälsa, **Felfri** när inget på den behöver ses över, och sin insamlare **Körs**. Värdens sida **Topologi** ritar på en karta vad som körs på den, vad som anropar den och vad den anropar: se [Topologi](/docs/telemetry/topology#öppna-en-resurs-egen-karta).
 :::
 
 ## Vad som räknas som en värd
@@ -255,6 +255,10 @@ HTTP `404`: Adressen där insamlaren ber om sin konfiguration, din OneUptime-URL
 
 :::details Värden visas inte
 Kontrollera att värden når din OneUptime-URL över HTTPS och läs sedan insamlarens logg med kommandot för dess system under [Kontrollera en värds insamlare](#kontrollera-en-värds-insamlare).
+:::
+
+:::details Värden ansluter, men inga data kommer in
+Insamlaren ansluter på din OneUptime-URL följd av `/telemetry/opamp/v1`, men skickar sina data till din OneUptime-URL följd av `/otlp`. Om en proxy, brandvägg eller lastbalanserare står mellan värden och OneUptime måste den också släppa igenom `/otlp`. Insamlarens logg visar vad den inte kunde skicka: se [Kontrollera en värds insamlare](#kontrollera-en-värds-insamlare).
 :::
 
 :::details Värden säger att dess konfiguration misslyckades

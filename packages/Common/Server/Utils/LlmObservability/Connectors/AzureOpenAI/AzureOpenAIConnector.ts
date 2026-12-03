@@ -1,7 +1,10 @@
 import { LlmConnectionKind } from "../../../../../Types/LlmObservability/LlmConnectionCatalog";
 import LlmConnectionProvider from "../../../../../Types/LlmObservability/LlmConnectionProvider";
 import { LlmUsageRecord } from "../../../../../Types/LlmObservability/LlmConnectionRecords";
-import { LlmConnectionTestResult } from "../../../../../Types/LlmObservability/LlmConnectionTest";
+import {
+  LlmConnectionFailureKind,
+  LlmConnectionTestResult,
+} from "../../../../../Types/LlmObservability/LlmConnectionTest";
 import {
   LlmConnectionSettings,
   LlmConnectorCallOptions,
@@ -14,6 +17,7 @@ import {
 import LlmConnectorTestResults, {
   LLM_CONNECTION_TEST_DAYS,
 } from "../../LlmConnectorTestResults";
+import LlmProviderError from "../../LlmProviderError";
 import LlmUsageDays from "../../LlmUsageDays";
 import EntraTokenClient from "../Microsoft/EntraTokenClient";
 import AzureMonitorClient, {
@@ -206,6 +210,23 @@ export default class AzureOpenAIConnector
 
     const accounts: Array<AzureModelAccount> = await client.listModelAccounts();
 
+    /*
+     * Listing the subscription's resources succeeds, with none, when the
+     * app registration's role is on scopes that hold none of them (another
+     * subscription, other resource groups), or when this subscription has
+     * none. That read has nothing to read: it fails as a missing permission
+     * (#12551). Taken for a quiet account, it showed the connection as
+     * working, and moved its reads on past days nobody read, so the first
+     * read that did find the resources brought in its last 3 days instead
+     * of the last 30.
+     */
+    if (accounts.length === 0) {
+      throw new LlmProviderError({
+        kind: LlmConnectionFailureKind.Permission,
+        message: `The app registration can see no Azure OpenAI or Foundry resource in subscription ${readSetting(settings.config, "subscriptionId")}: check that it is the subscription that holds them. Give the app registration the Monitoring Reader role on the subscription, or on the resource groups, that hold them.`,
+      });
+    }
+
     if (accounts.length > MAX_ACCOUNTS) {
       warnings.push(
         `The subscription has ${accounts.length} Azure OpenAI and Foundry resources; the first ${MAX_ACCOUNTS} are read.`,
@@ -221,18 +242,6 @@ export default class AzureOpenAIConnector
 
     for (const account of readAccounts) {
       records.push(...(await this.readAccount({ client, account, window })));
-    }
-
-    /*
-     * Listing the subscription's resources succeeds with none when the app
-     * registration has no role where they are (Monitoring Reader on another
-     * subscription, or on none): say so, or the read looks like a quiet
-     * account.
-     */
-    if (accounts.length === 0) {
-      warnings.push(
-        "No Azure OpenAI or Foundry resource was found in the subscription. Give the app registration the Monitoring Reader role on the subscription, or on the resource groups, that hold them.",
-      );
     }
 
     return {
@@ -275,8 +284,8 @@ export default class AzureOpenAIConnector
       });
 
       /*
-       * Every resource read, used or not: a test that read none found
-       * nothing to read, which the form says apart from a quiet account.
+       * Every resource read, used or not. A test that finds none fails
+       * above, as the read does, with the role to give.
        */
       test.counts = {
         ...test.counts,

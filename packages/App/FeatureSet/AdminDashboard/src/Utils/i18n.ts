@@ -20,7 +20,7 @@ import {
 } from "Common/Types/AdminDashboard/AdminDashboardLanguage";
 import { DASHBOARD_LANGUAGE_STORAGE_KEY } from "Common/Types/Dashboard/DashboardLanguage";
 
-import { loadLocaleResource, LocaleResource } from "./I18nLocaleLoader";
+import { LoadedLocale, loadLocale, LocaleResource } from "./I18nLocaleLoader";
 
 /*
  * English is the ONLY locale bundled statically: it is the fallback
@@ -107,20 +107,26 @@ const lazyLocaleBackend: BackendModule = {
      * in its sentences apart, which no other language loads
      * (Common/UI/Utils/CodeReadsAsWritten).
      */
-    Promise.all([loadLocaleResource(language), whenCodeCanBeSetApart(language)])
-      .then(([resource]: [LocaleResource, void]): void => {
+    Promise.all([loadLocale(language), whenCodeCanBeSetApart(language)])
+      .then(([loaded]: [LoadedLocale, void]): void => {
+        const resource: LocaleResource = loaded.resource;
+
         /*
          * Its words as the language sets a line: each number with its
          * unit, and French's marks with their words (Common/Types/
-         * NoBreakSpaces).
+         * NoBreakSpaces). The build sets them so, once (Common/UI/
+         * esbuild-locales.js, #12409); only words it did not are set here:
+         * a test's import of the locale file.
          */
         callback(
           null,
-          withNoBreakSpacesInLocale({
-            locale: resource,
-            language,
-            english: en,
-          }) as ResourceKey,
+          (loaded.noBreakSpacesSet
+            ? resource
+            : withNoBreakSpacesInLocale({
+                locale: resource,
+                language,
+                english: en,
+              })) as ResourceKey,
         );
       })
       .catch((error: unknown): void => {

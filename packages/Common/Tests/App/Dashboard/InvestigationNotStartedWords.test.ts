@@ -315,6 +315,18 @@ const INCIDENT_ENGLISH: Record<
       "To look into this incident anyway, ask OneUptime AI below.",
     ],
   },
+  covered_by_investigation: {
+    recorded: [
+      "Covered by the investigation of another incident",
+      "OneUptime AI was already investigating another incident of the same monitor, criteria and series, so this incident joined that investigation. Its report is posted on this incident's timeline too.",
+      "To look into this incident on its own, ask OneUptime AI below.",
+    ],
+    current_configuration: [
+      "Covered by the investigation of another incident",
+      "OneUptime AI was already investigating another incident of the same monitor, criteria and series, so this incident joined that investigation. Its report is posted on this incident's timeline too.",
+      "To look into this incident on its own, ask OneUptime AI below.",
+    ],
+  },
   resolved_before_investigation: {
     recorded: [
       "Resolved before the investigation started",
@@ -868,6 +880,52 @@ describe("the facts a reason carries", () => {
 });
 
 /*
+ * An alert that joined the investigation of another alert of its signal
+ * (#12350): the card names that alert by its number when the reason has
+ * it, and says another alert's otherwise.
+ */
+describe("an alert covered by another alert's investigation", () => {
+  test("names the covering alert by its number", () => {
+    expect(
+      read("covered_by_investigation", "alert", {
+        facts: { coveringAlertNumber: "ALT-42" },
+      }),
+    ).toEqual([
+      "Covered by the investigation of another alert",
+      "OneUptime AI was already investigating alert ALT-42 of the same monitor, criteria and series, so this alert joined that investigation. Its report is posted on this alert's timeline too.",
+      "To look into this alert on its own, ask OneUptime AI below.",
+    ]);
+  });
+
+  test.each<[string, Record<string, unknown>]>([
+    ["no number", {}],
+    ["a blank number", { coveringAlertNumber: "  " }],
+    // What an older or a changed server could send.
+    ["a number that is not text", { coveringAlertNumber: 42 }],
+  ])(
+    "with %s, says another alert's",
+    (_how: string, facts: Record<string, unknown>) => {
+      expect(
+        read("covered_by_investigation", "alert", {
+          facts: facts as InvestigationNotStartedReason["facts"],
+        })[1],
+      ).toBe(
+        "OneUptime AI was already investigating another alert of the same monitor, criteria and series, so this alert joined that investigation. Its report is posted on this alert's timeline too.",
+      );
+    },
+  );
+
+  test("names no setting to change: no setting stopped it", () => {
+    for (const kind of KINDS) {
+      expect(
+        INVESTIGATION_NOT_STARTED_WORDS[kind].covered_by_investigation
+          .settingName,
+      ).toBeUndefined();
+    }
+  });
+});
+
+/*
  * Every placeholder of a sentence is one the card fills for that code, so
  * no reader ever sees {{settingName}}.
  */
@@ -879,6 +937,9 @@ describe("every sentence's placeholders are filled for its code", () => {
         ? ["severity", "minimumSeverity"]
         : []),
       ...(words.count ? ["count"] : []),
+      ...(words.withFacts?.needs.includes("coveringAlertNumber")
+        ? ["recordNumber"]
+        : []),
     ];
   }
 
@@ -962,6 +1023,10 @@ const VARIANTS: Array<Variant> = [
       {
         code: "daily_budget_exhausted",
         overrides: { source, facts: { dailyTokenLimit: 0 } },
+      },
+      {
+        code: "covered_by_investigation",
+        overrides: { source, facts: { coveringAlertNumber: "#7" } },
       },
     ];
   }),

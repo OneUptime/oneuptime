@@ -24,6 +24,11 @@ import type { FindingsCursor } from "./SecurityUserErasureFindings";
  *     reads Erased. One that does find something changes it, and another
  *     pass checks again.
  *
+ * Whether anything in the vault or the events still names the person is
+ * read once each time ClickHouse has applied what it was told, and once
+ * more before the request completes (`checkedAt`, #12246), never on every
+ * run: each read goes through every event of the project.
+ *
  * Nothing of the person is here: times, counts, and a finding's _id and
  * time, which are random and the event's own.
  */
@@ -51,6 +56,11 @@ export interface SecurityUserErasureFindingsPass {
 export interface SecurityUserErasureProgress {
   // When ClickHouse was last told to put the token back and delete the vault's rows (ISO 8601).
   toldAt: string | null;
+  /*
+   * When a run last read whether anything in the vault or the events still
+   * names the person (ISO 8601, #12246). Null when none has since then.
+   */
+  checkedAt: string | null;
   // The most events a tell counted naming the person.
   namedEvents: number;
   // Since when no vault row and no event names the person (ISO 8601); null while some do.
@@ -64,6 +74,7 @@ export interface SecurityUserErasureProgress {
 export function getEmptyErasureProgress(): SecurityUserErasureProgress {
   return {
     toldAt: null,
+    checkedAt: null,
     namedEvents: 0,
     cleanSince: null,
     unnamedFindings: 0,
@@ -147,6 +158,7 @@ export function readErasureProgress(
 
   return {
     toldAt: readTime(record["toldAt"]),
+    checkedAt: readTime(record["checkedAt"]),
     namedEvents: readCount(record["namedEvents"]),
     cleanSince: readTime(record["cleanSince"]),
     unnamedFindings: readCount(record["unnamedFindings"]),

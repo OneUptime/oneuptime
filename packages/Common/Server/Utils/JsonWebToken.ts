@@ -44,6 +44,13 @@ export const UNSAID_PURPOSE_MESSAGE: string =
 
 const INVALID_TOKEN_MESSAGE: string = "AccessToken is invalid or expired";
 
+/*
+ * A token OneUptime signed, sent for a use it was not signed for (isFor):
+ * refused as one that does not verify, and logged as a client's refusal
+ * (JSONWebToken.logRefusal).
+ */
+class TokenForAnotherUseException extends BadDataException {}
+
 export interface DecodeOptions {
   /*
    * Takes a token that has expired, its signature and what it is for
@@ -773,7 +780,7 @@ class JSONWebToken {
 
       return read;
     } catch (e) {
-      logger.error(e);
+      JSONWebToken.logRefusal(e, purpose);
       throw new BadDataException(INVALID_TOKEN_MESSAGE);
     }
   }
@@ -855,7 +862,7 @@ class JSONWebToken {
         sessionId: new ObjectID(decoded["sessionId"] as string),
       };
     } catch (e) {
-      logger.error(e);
+      JSONWebToken.logRefusal(e, JsonWebTokenPurpose.UserSessionSignOut);
       throw new BadDataException(INVALID_TOKEN_MESSAGE);
     }
   }
@@ -886,7 +893,7 @@ class JSONWebToken {
         sessionId: new ObjectID(decoded["sessionId"] as string),
       };
     } catch (e) {
-      logger.error(e);
+      JSONWebToken.logRefusal(e, JsonWebTokenPurpose.StatusPageSessionSignOut);
       throw new BadDataException(INVALID_TOKEN_MESSAGE);
     }
   }
@@ -913,7 +920,10 @@ class JSONWebToken {
         ),
       );
     } catch (e) {
-      logger.error(e);
+      JSONWebToken.logRefusal(
+        e,
+        JsonWebTokenPurpose.DashboardPrivateUserSession,
+      );
       throw new BadDataException(INVALID_TOKEN_MESSAGE);
     }
   }
@@ -938,7 +948,10 @@ class JSONWebToken {
         ),
       );
     } catch (e) {
-      logger.error(e);
+      JSONWebToken.logRefusal(
+        e,
+        JsonWebTokenPurpose.DashboardPrivateUserSessionSignOut,
+      );
       throw new BadDataException(INVALID_TOKEN_MESSAGE);
     }
   }
@@ -975,7 +988,7 @@ class JSONWebToken {
         ),
       );
     } catch (e) {
-      logger.error(e);
+      JSONWebToken.logRefusal(e, JsonWebTokenPurpose.FormPrivateUserSession);
       throw new BadDataException(INVALID_TOKEN_MESSAGE);
     }
   }
@@ -1000,7 +1013,10 @@ class JSONWebToken {
         ),
       );
     } catch (e) {
-      logger.error(e);
+      JSONWebToken.logRefusal(
+        e,
+        JsonWebTokenPurpose.FormPrivateUserSessionSignOut,
+      );
       throw new BadDataException(INVALID_TOKEN_MESSAGE);
     }
   }
@@ -1028,12 +1044,41 @@ class JSONWebToken {
     const decoded: JSONObject = JSONWebToken.decodeJsonPayload(token, options);
 
     if (!JSONWebToken.isFor(decoded, purpose)) {
-      throw new BadDataException(
+      throw new TokenForAnotherUseException(
         `The token is not one OneUptime signed for this use (${purpose}).`,
       );
     }
 
     return decoded;
+  }
+
+  /*
+   * Why a token was refused, logged once (#12175). A token a client sent
+   * that has expired, is not valid yet, does not verify - another key, a
+   * forgery, a value cut short, no token at all - or was signed for
+   * another use is the client's: an access token lives 15 minutes, and
+   * the mobile app, a page or a realtime join sends it on until it is
+   * renewed. The 401 that answers it is how the client knows, and that
+   * answer is counted by route (ClientRefusalLog). So it is logged at
+   * debug, with its reason and without a stack: as an error, each one was
+   * counted as a fault of OneUptime's own (jsonwebtoken's errors declare
+   * no class) and, with log export on, could become an Issue. Anything
+   * else - a claim of a token OneUptime signed that cannot be read - is
+   * OneUptime's own fault, and is logged as an error.
+   */
+  private static logRefusal(
+    error: unknown,
+    purpose: JsonWebTokenPurpose,
+  ): void {
+    if (
+      error instanceof jwt.JsonWebTokenError ||
+      error instanceof TokenForAnotherUseException
+    ) {
+      logger.debug(`A token for ${purpose} was refused: ${error.message}`);
+      return;
+    }
+
+    logger.error(error);
   }
 
   private static isId(value: unknown): boolean {

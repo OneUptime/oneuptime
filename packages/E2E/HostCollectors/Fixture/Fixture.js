@@ -37,6 +37,9 @@
  *   - register(name, osType): a host's collector registers, as the one
  *     command makes it do: a host with that name is in the project from then
  *     on, managed, with collectorRegisteredAt now;
+ *   - report(name): that host's first data arrives: lastSeenAt now, its
+ *     config started;
+ *   - failConfig(name): the config OneUptime sent that host did not start;
  *   - state: what the pages sent - creates, updates, deletes - and every
  *     read (listRequests, countRequests, itemRequests), with `unhandled` for
  *     anything the fixture does not model. The spec asserts it is empty.
@@ -432,6 +435,29 @@ const fixture = {
       }),
     );
   },
+  /*
+   * The host's first data since its collector registered: what the server
+   * writes as its metrics come in (HostService.updateLastSeen), once its
+   * collector started on the config OneUptime sent.
+   */
+  report: (name) => {
+    Object.assign(registeredHost(name), {
+      lastSeenAt: new Date(),
+      otelCollectorStatus: "connected",
+      collectorLastContactAt: new Date(),
+      collectorConfigStatus: HostCollectorConfigStatus.Applied,
+      collectorConfigError: undefined,
+      isCollectorHealthy: true,
+    });
+  },
+  // The config OneUptime sent the host did not start: its collector says why.
+  failConfig: (name) => {
+    Object.assign(registeredHost(name), {
+      collectorLastContactAt: new Date(),
+      collectorConfigStatus: HostCollectorConfigStatus.Failed,
+      collectorConfigError: FAILED_START,
+    });
+  },
   // A host's record as the page last saved it, for the spec to read.
   host: (name) => {
     return serialize(
@@ -465,6 +491,17 @@ const fixture = {
   },
 };
 window.__hostCollectorsFixture = fixture;
+
+// A host register() put in the project, by its name.
+function registeredHost(name) {
+  const host = store.Host.find((candidate) => {
+    return candidate.hostIdentifier === name;
+  });
+  if (!host) {
+    throw new Error(`No host named ${name}: register it first.`);
+  }
+  return host;
+}
 
 function serialize(value) {
   return JSON.parse(JSON.stringify(value === undefined ? null : value));

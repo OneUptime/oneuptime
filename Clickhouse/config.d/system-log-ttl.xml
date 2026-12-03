@@ -1,6 +1,6 @@
 <?xml version="1.0"?>
 <!--
-  System-log retention drop-in for the bundled single-node ClickHouse.
+  System-log drop-in for the bundled single-node ClickHouse.
 
   ClickHouse writes its own observability tables (system.query_log,
   system.trace_log, …) forever by default: the stock config.xml ships every
@@ -8,15 +8,28 @@
   and quietly eat the clickhouse volume — the exact failure that took
   system.processors_profile_log to 536 GiB on the hosted deployment.
 
-  This caps the six chatty system logs at a 6 hour TTL and removes
-  processors_profile_log outright, mirroring the Helm path
-  (HelmChart/Public/oneuptime/values.yaml -> clickhouse.configuration, and
-  clickhouseOperator.altinity.files/config.d/disable-profile-log.xml for the
-  operator path). Compose and Helm MUST stay in lockstep here — divergence
-  between the two deployment paths is what let the ClickHouse 25.7 vs 26.7
-  aggregate-schema bug through (see the image-pin comment in
-  docker-compose.base.yml). Tests/Ops/ClickhouseSystemLogTtl.test.js parses
-  both files and fails the build if they drift apart, so change them together.
+  This caps the system logs OneUptime reads at a 6 hour TTL: query_log,
+  text_log and part_log (Admin Health, Data Observability) and
+  asynchronous_insert_log. It removes outright the ones nothing reads:
+  processors_profile_log, and trace_log, metric_log, asynchronous_metric_log
+  and error_log (#12227). Each of those wrote and merged a part every 7.5
+  seconds on an idle server: metric_log a row of 1,000+ columns a second,
+  asynchronous_metric_log hundreds of rows a second, and trace_log the stacks
+  ClickHouse's profilers sample. It also turns off the server-wide profilers,
+  whose stacks only fed trace_log: the memory profiler and the global
+  profiler, which samples every thread, background pools included, every 10
+  seconds. Clickhouse/users.d/distributed-insert-tuning.xml turns off the
+  per-query profilers for the same reason. system.errors, the error counters
+  Admin Health reads, is kept in memory and is not one of these tables.
+
+  This mirrors the Helm path (HelmChart/Public/oneuptime/values.yaml ->
+  clickhouse.configuration, and clickhouseOperator.altinity.files and
+  .settings for the operator path). Compose and Helm MUST stay in lockstep
+  here — divergence between the two deployment paths is what let the
+  ClickHouse 25.7 vs 26.7 aggregate-schema bug through (see the image-pin
+  comment in docker-compose.base.yml). Tests/Ops/ClickhouseSystemLogTtl.test.js
+  parses both files and fails the build if they drift apart, so change them
+  together.
 
   THE TTL COLUMN IS event_time, NOT event_date — do not "simplify" it back.
   Every one of these tables has both: event_date is a Date (day precision) and
@@ -45,7 +58,10 @@
   Scripts/Dev/docker-compose.dev.yml, the repo's Clickhouse/config.xml)
   definitions: only the child elements named here are replaced, everything
   else — max_size_rows, buffer thresholds, engine selection — is inherited
-  untouched.
+  untouched. A table removed here stops being written. On an install that
+  already has it, the table stays, and the 6 hour TTL it was created with
+  clears its rows as merges run; DROP TABLE system.metric_log (and so on)
+  removes it at once.
 
   NOTE: <partition_by> + <ttl> is the correct shape ONLY while these tables have
   no explicit <engine>. ClickHouse 25.7+ rejects a system table that declares
@@ -63,13 +79,6 @@
         <ttl>event_time + INTERVAL 6 HOUR DELETE</ttl>
         <flush_interval_milliseconds>7500</flush_interval_milliseconds>
     </query_log>
-    <trace_log>
-        <database>system</database>
-        <table>trace_log</table>
-        <partition_by>toYYYYMM(event_date)</partition_by>
-        <ttl>event_time + INTERVAL 6 HOUR DELETE</ttl>
-        <flush_interval_milliseconds>7500</flush_interval_milliseconds>
-    </trace_log>
     <text_log>
         <database>system</database>
         <table>text_log</table>
@@ -84,20 +93,6 @@
         <ttl>event_time + INTERVAL 6 HOUR DELETE</ttl>
         <flush_interval_milliseconds>7500</flush_interval_milliseconds>
     </part_log>
-    <metric_log>
-        <database>system</database>
-        <table>metric_log</table>
-        <partition_by>toYYYYMM(event_date)</partition_by>
-        <ttl>event_time + INTERVAL 6 HOUR DELETE</ttl>
-        <flush_interval_milliseconds>7500</flush_interval_milliseconds>
-    </metric_log>
-    <asynchronous_metric_log>
-        <database>system</database>
-        <table>asynchronous_metric_log</table>
-        <partition_by>toYYYYMM(event_date)</partition_by>
-        <ttl>event_time + INTERVAL 6 HOUR DELETE</ttl>
-        <flush_interval_milliseconds>7500</flush_interval_milliseconds>
-    </asynchronous_metric_log>
     <asynchronous_insert_log>
         <database>system</database>
         <table>asynchronous_insert_log</table>
@@ -105,13 +100,6 @@
         <ttl>event_time + INTERVAL 6 HOUR DELETE</ttl>
         <flush_interval_milliseconds>7500</flush_interval_milliseconds>
     </asynchronous_insert_log>
-    <error_log>
-        <database>system</database>
-        <table>error_log</table>
-        <partition_by>toYYYYMM(event_date)</partition_by>
-        <ttl>event_time + INTERVAL 6 HOUR DELETE</ttl>
-        <flush_interval_milliseconds>7500</flush_interval_milliseconds>
-    </error_log>
     <!-- Disable processors_profile_log and unused per-query/per-thread system
          logs to avoid continuous background writes and merges at scale. -->
     <processors_profile_log remove="1" />
@@ -119,4 +107,17 @@
     <query_thread_log remove="1" />
     <query_metric_log remove="1" />
     <opentelemetry_span_log remove="1" />
+    <!-- Nothing reads these, and each writes and merges a part every 7.5 s on
+         an idle server (#12227). -->
+    <trace_log remove="1" />
+    <metric_log remove="1" />
+    <asynchronous_metric_log remove="1" />
+    <error_log remove="1" />
+    <!-- The server-wide profilers, whose stacks went only to trace_log: the
+         memory profiler, a stack at every 4 MiB step of memory, and the global
+         profiler, on by default in 26.x (25.8 had it off), which samples every
+         thread every 10 seconds by real and by CPU time. -->
+    <total_memory_profiler_step>0</total_memory_profiler_step>
+    <global_profiler_real_time_period_ns>0</global_profiler_real_time_period_ns>
+    <global_profiler_cpu_time_period_ns>0</global_profiler_cpu_time_period_ns>
 </clickhouse>

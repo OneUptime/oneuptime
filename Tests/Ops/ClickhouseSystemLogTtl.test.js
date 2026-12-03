@@ -16,6 +16,10 @@
  * `event_date + INTERVAL 6 HOUR DELETE`, which does not mean what it reads as:
  * event_date is a Date, so the interval is added to midnight of that day and
  * every row expires at 06:00 on its own date. See EXPECTED_TTL below.
+ *
+ * Since #12227 both paths cap only the system logs OneUptime reads and remove
+ * the ones nothing reads, and the profilers that only fed them are off on
+ * every path, the Altinity operator's included.
  */
 
 const fs = require("fs");
@@ -49,7 +53,7 @@ const DROP_IN_CONTAINER_PATH =
  *
  * `event_time` — NOT `event_date` — is the entire point of the "never keys a
  * TTL off a Date column" test below, and both files shipped the wrong one for a
- * long time. Each of these six system tables has both columns: `event_date` is
+ * long time. Each of these system tables has both columns: `event_date` is
  * a `Date` (day precision) and `event_time` is a `DateTime` (second precision;
  * see App/API/AdminHealthProbes.ts, which reads `event_time` off system.query_log).
  * Adding an hour interval to a `Date` coerces it to midnight of that day, so
@@ -83,21 +87,52 @@ const DROP_IN_LABEL =
 const HELM_LABEL = "Helm (values.yaml -> clickhouse.configuration)";
 
 /**
- * The tables that must stay capped no matter what. Set equality between the two
+ * The system logs OneUptime reads, which must stay capped no matter what:
+ * Admin Health reads query_log, text_log and part_log, Data Observability reads
+ * part_log, and asynchronous_insert_log is where a refused async insert leaves
+ * its only trace (see AnalyticsDatabaseService). Set equality between the two
  * sources (below) stops them diverging; this list stops BOTH of them quietly
- * dropping a cap at the same time. Adding a seventh table to both files is fine.
+ * dropping a cap at the same time. Adding another table to both files is fine.
  */
 const TABLES_THAT_MUST_STAY_CAPPED = [
   "query_log",
-  "trace_log",
   "text_log",
   "part_log",
-  "metric_log",
-  "asynchronous_metric_log",
+  "asynchronous_insert_log",
 ];
 
-/** Tables that must stay disabled outright (remove="1"), not merely capped. */
-const TABLES_THAT_MUST_STAY_REMOVED = ["processors_profile_log"];
+/**
+ * Tables that must stay disabled outright (remove="1"), not merely capped:
+ * processors_profile_log, which reached 536 GiB, and the logs nothing reads,
+ * each of which wrote and merged a part every 7.5 seconds on an idle server
+ * (#12227). metric_log is a row of 1,000+ columns a second,
+ * asynchronous_metric_log hundreds of rows a second, and trace_log the stacks
+ * the profilers below sample.
+ */
+const TABLES_THAT_MUST_STAY_REMOVED = [
+  "processors_profile_log",
+  "trace_log",
+  "metric_log",
+  "asynchronous_metric_log",
+  "error_log",
+];
+
+/**
+ * The profilers whose stacks went only to system.trace_log, each off (#12227):
+ * the server-wide ones, the memory profiler and the global profiler (on by
+ * default in 26.x, every thread every 10 seconds), and the per-query ones in
+ * the default profile.
+ */
+const SERVER_PROFILER_SETTINGS = [
+  "total_memory_profiler_step",
+  "global_profiler_real_time_period_ns",
+  "global_profiler_cpu_time_period_ns",
+];
+const QUERY_PROFILER_SETTINGS = [
+  "query_profiler_real_time_period_ns",
+  "query_profiler_cpu_time_period_ns",
+  "memory_profiler_step",
+];
 
 /**
  * The Helm `clickhouse.configuration` block is an envsubst template, so it is
@@ -278,7 +313,7 @@ describe("Clickhouse/config.d/system-log-ttl.xml", () => {
     }
   });
 
-  test("keeps the six known-expensive tables capped", () => {
+  test("keeps the system logs OneUptime reads capped", () => {
     for (const table of TABLES_THAT_MUST_STAY_CAPPED) {
       const entry = dropInTables().get(table);
       expect(
@@ -292,7 +327,7 @@ describe("Clickhouse/config.d/system-log-ttl.xml", () => {
     }
   });
 
-  test("keeps processors_profile_log disabled outright rather than capped", () => {
+  test("keeps processors_profile_log and the unread system logs disabled outright rather than capped", () => {
     for (const table of TABLES_THAT_MUST_STAY_REMOVED) {
       const entry = dropInTables().get(table);
       expect(entry).toBeDefined();
@@ -510,5 +545,224 @@ describe("external validators", () => {
 
   maybe("xmllint agrees the drop-in is well-formed", () => {
     execFileSync("xmllint", ["--noout", DROP_IN_PATH], { stdio: "pipe" });
+  });
+});
+
+/**
+ * A config.d file's system logs, in the order ClickHouse reads them: what each
+ * file defines or removes, applied over what the files before it left. The
+ * Altinity path ships two such files, and ClickHouse reads config.d in name
+ * order, so system-log-ttl.xml is read after disable-profile-log.xml: a table
+ * it defined would be added back after the other removed it.
+ *
+ * @returns {Map<string, object>} table name -> its last definition, or removed
+ */
+function finalSystemLogs(files) {
+  const state = new Map();
+  const names = Object.keys(files)
+    .filter((name) => {
+      return name.startsWith("config.d/");
+    })
+    .sort();
+
+  for (const name of names) {
+    for (const [table, entry] of readSystemLogSettings(
+      parseXml(files[name], name),
+      name,
+    )) {
+      state.set(table, entry);
+    }
+  }
+
+  return state;
+}
+
+describe("the Altinity operator path (clickhouseOperator.altinity)", () => {
+  let altinity;
+
+  beforeAll(() => {
+    altinity = yaml.load(fs.readFileSync(HELM_VALUES_PATH, "utf8"))
+      .clickhouseOperator.altinity;
+  });
+
+  test("ends with the unread system logs removed, and nothing read after adds them back", () => {
+    const state = finalSystemLogs(altinity.files);
+
+    for (const table of TABLES_THAT_MUST_STAY_REMOVED) {
+      const entry = state.get(table);
+      expect(
+        entry === undefined
+          ? `system.${table} is not removed by any config.d file`
+          : `system.${table} last set by ${entry.source}: removed=${entry.removed}`,
+      ).toBe(
+        `system.${table} last set by config.d/disable-profile-log.xml: removed=true`,
+      );
+    }
+  });
+
+  test("caps the system logs OneUptime reads at 6 hours from event_time, inside the engine", () => {
+    const state = finalSystemLogs(altinity.files);
+
+    for (const table of TABLES_THAT_MUST_STAY_CAPPED) {
+      const entry = state.get(table);
+      expect(entry).toBeDefined();
+      expect(entry.removed).toBe(false);
+      expect(entry.hasEngine).toBe(true);
+      expect(entry.partitionBy).toBeUndefined();
+    }
+
+    for (const table of TABLES_THAT_MUST_STAY_CAPPED) {
+      const name = "config.d/system-log-ttl.xml";
+      const engine = childText(
+        parseXml(altinity.files[name], name).children.find((child) => {
+          return child.name === table;
+        }),
+        "engine",
+      );
+      expect(engine).toContain(`TTL ${EXPECTED_TTL}`);
+    }
+  });
+
+  test("the finder reads files in name order, so a later file wins", () => {
+    const state = finalSystemLogs({
+      "config.d/b.xml":
+        "<clickhouse><trace_log><database>system</database></trace_log></clickhouse>",
+      "config.d/a.xml": '<clickhouse><trace_log remove="1"/></clickhouse>',
+      "users.d/c.xml": '<clickhouse><metric_log remove="1"/></clickhouse>',
+    });
+    expect(state.get("trace_log").removed).toBe(false);
+    expect(state.get("trace_log").source).toBe("config.d/b.xml");
+    expect(state.has("metric_log")).toBe(false);
+  });
+});
+
+describe("the profilers that only fed trace_log are off on every path (#12227)", () => {
+  let helmValues;
+
+  beforeAll(() => {
+    helmValues = yaml.load(fs.readFileSync(HELM_VALUES_PATH, "utf8"));
+  });
+
+  test("the server-wide profilers: compose, Helm and the Altinity operator", () => {
+    const helmRoot = parseXml(
+      substituteEnvPlaceholders(helmValues.clickhouse.configuration),
+      "values.yaml -> clickhouse.configuration",
+    );
+
+    for (const setting of SERVER_PROFILER_SETTINGS) {
+      expect(`compose ${setting}=${childText(dropInRoot(), setting)}`).toBe(
+        `compose ${setting}=0`,
+      );
+      expect(`helm ${setting}=${childText(helmRoot, setting)}`).toBe(
+        `helm ${setting}=0`,
+      );
+      expect(
+        `altinity ${setting}=${helmValues.clickhouseOperator.altinity.settings[setting]}`,
+      ).toBe(`altinity ${setting}=0`);
+    }
+  });
+
+  test("the query profilers, in the default profile: compose, Helm and the Altinity operator", () => {
+    const composePath = "Clickhouse/users.d/distributed-insert-tuning.xml";
+    const composeDefault = parseXml(
+      fs.readFileSync(path.join(REPO_ROOT, composePath), "utf8"),
+      composePath,
+    )
+      .children.find((child) => {
+        return child.name === "profiles";
+      })
+      .children.find((child) => {
+        return child.name === "default";
+      });
+
+    const helmTemplate = fs.readFileSync(
+      path.join(
+        REPO_ROOT,
+        "HelmChart",
+        "Public",
+        "oneuptime",
+        "templates",
+        "clickhouse-configmap.yaml",
+      ),
+      "utf8",
+    );
+
+    for (const setting of QUERY_PROFILER_SETTINGS) {
+      expect(`${setting}=${childText(composeDefault, setting)}`).toBe(
+        `${setting}=0`,
+      );
+      expect(helmTemplate).toContain(`<${setting}>0</${setting}>`);
+      expect(
+        `${setting}=${helmValues.clickhouseOperator.altinity.profiles[`default/${setting}`]}`,
+      ).toBe(`${setting}=0`);
+    }
+  });
+});
+
+/**
+ * An element as ClickHouse reads it: its name, attributes, text and children,
+ * with comments and layout left out.
+ */
+function canonical(node) {
+  const attributes = Object.keys(node.attributes)
+    .sort()
+    .map((key) => {
+      return ` ${key}="${node.attributes[key]}"`;
+    })
+    .join("");
+  const children = node.children.map(canonical).join("");
+  return `<${node.name}${attributes}>${node.text}${children}</${node.name}>`;
+}
+
+/*
+ * The quickstart compose file is downloaded on its own, so it carries the
+ * drop-ins inline, without their comments. It is a third deployment path, and
+ * these keep it to the repository's files rather than to whatever they said
+ * when it was last copied.
+ */
+describe("compose.quickstart.yml embeds the repository's drop-ins (#12227)", () => {
+  let quickstart;
+
+  beforeAll(() => {
+    quickstart = yaml.load(
+      fs.readFileSync(path.join(REPO_ROOT, "compose.quickstart.yml"), "utf8"),
+    );
+  });
+
+  for (const [config, repoPath] of [
+    ["clickhouse_system_log_ttl", "Clickhouse/config.d/system-log-ttl.xml"],
+    [
+      "clickhouse_distributed_insert_tuning",
+      "Clickhouse/users.d/distributed-insert-tuning.xml",
+    ],
+  ]) {
+    test(`${config} is ${repoPath}, element for element`, () => {
+      const embedded = parseXml(
+        quickstart.configs[config].content,
+        `compose.quickstart.yml:${config}`,
+      );
+      const repo = parseXml(
+        fs.readFileSync(path.join(REPO_ROOT, repoPath), "utf8"),
+        repoPath,
+      );
+      expect(canonical(embedded)).toBe(canonical(repo));
+    });
+  }
+
+  test("the comparison sees an element, an attribute and a value, but not a comment", () => {
+    const read = (xml) => {
+      return canonical(parseXml(xml, "inline"));
+    };
+    const base = '<clickhouse><a x="1">0</a></clickhouse>';
+    expect(
+      read('<clickhouse>\n  <!-- why -->\n  <a x="1">0</a>\n</clickhouse>'),
+    ).toBe(read(base));
+    expect(read('<clickhouse><a x="1">1</a></clickhouse>')).not.toBe(
+      read(base),
+    );
+    expect(read("<clickhouse><a>0</a></clickhouse>")).not.toBe(read(base));
+    expect(read('<clickhouse><a x="1">0</a><b/></clickhouse>')).not.toBe(
+      read(base),
+    );
   });
 });

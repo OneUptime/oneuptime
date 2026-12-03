@@ -7,7 +7,6 @@ import {
   test,
 } from "@jest/globals";
 import Incident from "../../../Models/DatabaseModels/Incident";
-import IncidentPostmortemDocument from "../../../Models/DatabaseModels/IncidentPostmortemDocument";
 import IncidentPostmortemVersion from "../../../Models/DatabaseModels/IncidentPostmortemVersion";
 import IncidentPostmortemDocumentService from "../../../Server/Services/IncidentPostmortemDocumentService";
 import IncidentPostmortemVersionService, {
@@ -123,24 +122,14 @@ beforeEach(() => {
     .spyOn(ProjectReferenceCheck, "validateCreate")
     .mockResolvedValue(undefined as never);
 
+  // The live document as it is now: its state with its edit log (#12174).
   jest
-    .spyOn(IncidentPostmortemDocumentService, "findOneBy")
-    .mockImplementation((async (data: {
-      query: { incidentId: ObjectID };
-      props: DatabaseCommonInteractionProps;
-    }) => {
+    .spyOn(IncidentPostmortemDocumentService, "readDocumentState")
+    .mockImplementation((async (data: { incidentId: ObjectID }) => {
       documentReads++;
-      expect(data.query.incidentId.toString()).toBe(INCIDENT_ID.toString());
-      expect(data.props.isRoot).toBe(true);
+      expect(data.incidentId.toString()).toBe(INCIDENT_ID.toString());
 
-      if (liveState === null) {
-        return null;
-      }
-
-      const document: IncidentPostmortemDocument =
-        new IncidentPostmortemDocument();
-      document.state = liveState;
-      return document;
+      return liveState;
     }) as never);
 
   jest.spyOn(IncidentService, "findOneById").mockImplementation((async () => {

@@ -41,20 +41,24 @@ import {
   parseWriterNdjsonInsertRequest,
 } from "../../../../Server/Utils/Telemetry/TelemetryWriterServer";
 import MutableMetric from "../../../../Models/AnalyticsModels/MutableMetric";
-import { JSONObject } from "../../../../Types/JSON";
+import { JSONObject, JSONValue } from "../../../../Types/JSON";
 import { seededRandom } from "../../../Helpers/SeededRandom";
 
 /*
  * ---------------------------------------------------------------------------
- * A WORKER'S ROWS REACH CLICKHOUSE AS THE SAME BYTES, NDJSON OR NOT (#12220).
+ * A WORKER'S ROWS REACH CLICKHOUSE AS THE SAME ROWS, NDJSON OR NOT (#12220).
  *
  * The whole way: workers' transports (TelemetryWriterClient) post their
  * groups; the writer reads each post - the JSON envelope, parsed, or NDJSON,
  * its first line alone - and submits it to its fan-in writer, which inserts
  * it through AnalyticsDatabaseService into ClickHouse: here, an HTTP server
- * that keeps every insert it is sent. The inserts ClickHouse gets for the
- * envelope and for NDJSON are the same requests, byte for byte - and on the
- * NDJSON way the writer parses no row, and writes none.
+ * that keeps every insert it is sent. On the NDJSON way the writer parses no
+ * row, and writes none: the lines go on as the workers wrote them, as
+ * JSONEachRow. The envelope's rows, parsed, are written again with their
+ * columns named once (JSONCompactEachRowWithNames, #12225), and hold the
+ * same values. With CLICKHOUSE_INSERT_JSON_COMPACT=false they are written as
+ * JSONEachRow, and the inserts ClickHouse gets for the envelope and for
+ * NDJSON are the same requests, byte for byte.
  * ---------------------------------------------------------------------------
  */
 
@@ -111,6 +115,7 @@ const ENV_KEYS: Array<string> = [
   "TELEMETRY_WRITER_NDJSON",
   "TELEMETRY_WRITER_MAX_BODY_BYTES",
   "TELEMETRY_WRITER_COMPRESS",
+  "CLICKHOUSE_INSERT_JSON_COMPACT",
 ];
 
 beforeAll(async () => {
@@ -167,6 +172,7 @@ beforeEach(() => {
   process.env["TELEMETRY_WRITER_URL"] = "http://telemetry-writer:3002";
   delete process.env["TELEMETRY_WRITER_NDJSON"];
   delete process.env["TELEMETRY_WRITER_MAX_BODY_BYTES"];
+  delete process.env["CLICKHOUSE_INSERT_JSON_COMPACT"];
 });
 
 afterEach(() => {
@@ -342,7 +348,8 @@ async function postFromWorkers(
 }
 
 describe("a worker's rows, posted to the telemetry writer, reach ClickHouse as the same bytes (#12220)", () => {
-  test("the envelope and NDJSON get ClickHouse the same insert, byte for byte", async () => {
+  test("with CLICKHOUSE_INSERT_JSON_COMPACT=false, the envelope and NDJSON get ClickHouse the same insert, byte for byte", async () => {
+    process.env["CLICKHOUSE_INSERT_JSON_COMPACT"] = "false";
     process.env["TELEMETRY_WRITER_NDJSON"] = "false";
     const envelope: ReturnType<typeof makeWriterTier> = makeWriterTier(200);
     await postFromWorkers(envelope.send);
@@ -382,9 +389,10 @@ describe("a worker's rows, posted to the telemetry writer, reach ClickHouse as t
     ).toBe(true);
   });
 
-  test("split posts, coalesced again on the writer, get ClickHouse every row as the same bytes", async () => {
+  test("with CLICKHOUSE_INSERT_JSON_COMPACT=false, split posts, coalesced again on the writer, get ClickHouse every row as the same bytes", async () => {
     // Each worker's 40 rows past the cap: posted in halves, and quarters.
     process.env["TELEMETRY_WRITER_MAX_BODY_BYTES"] = "6000";
+    process.env["CLICKHOUSE_INSERT_JSON_COMPACT"] = "false";
 
     process.env["TELEMETRY_WRITER_NDJSON"] = "false";
     const envelope: ReturnType<typeof makeWriterTier> = makeWriterTier(10, 20);
@@ -429,6 +437,64 @@ describe("a worker's rows, posted to the telemetry writer, reach ClickHouse as t
         }),
       ).byteLength,
     );
+  });
+
+  test("the envelope's rows go with their columns named once, NDJSON's lines as the workers wrote them: the same values, row for row (#12225)", async () => {
+    process.env["TELEMETRY_WRITER_NDJSON"] = "false";
+    const envelope: ReturnType<typeof makeWriterTier> = makeWriterTier(200);
+    await postFromWorkers(envelope.send);
+    const before: Array<ReceivedInsert> = inserts.splice(0);
+
+    delete process.env["TELEMETRY_WRITER_NDJSON"];
+    const ndjson: ReturnType<typeof makeWriterTier> = makeWriterTier(200);
+    await postFromWorkers(ndjson.send);
+    const after: Array<ReceivedInsert> = inserts.splice(0);
+
+    expect(before).toHaveLength(1);
+    expect(after).toHaveLength(1);
+
+    // The same settings, and the two that say how to read the compact body.
+    const { query: compactQuery, ...compactSettings } = before[0]!.params;
+    const { query: linesQuery, ...linesSettings } = after[0]!.params;
+
+    expect(compactQuery).toBe(
+      "INSERT INTO MutableMetricItem FORMAT JSONCompactEachRowWithNames",
+    );
+    expect(linesQuery).toBe("INSERT INTO MutableMetricItem FORMAT JSONEachRow");
+    expect(compactSettings).toEqual({
+      ...linesSettings,
+      input_format_with_names_use_header: "1",
+      input_format_null_as_default: "1",
+    });
+
+    // Each body read the way ClickHouse reads its format.
+    const linesOf: (insert: ReceivedInsert) => Array<string> = (
+      insert: ReceivedInsert,
+    ): Array<string> => {
+      return insert.body.toString("utf-8").split("\n").slice(0, -1);
+    };
+    const [header, ...compactLines]: Array<string> = linesOf(before[0]!);
+    const columns: Array<string> = JSON.parse(header!) as Array<string>;
+    const compactRows: Array<JSONObject> = compactLines.map(
+      (line: string): JSONObject => {
+        const values: Array<JSONValue> = JSON.parse(line) as Array<JSONValue>;
+        expect(values).toHaveLength(columns.length);
+        return Object.fromEntries(
+          columns.map((column: string, index: number) => {
+            return [column, values[index]];
+          }),
+        ) as JSONObject;
+      },
+    );
+    const eachRowRows: Array<JSONObject> = linesOf(after[0]!).map(
+      (line: string): JSONObject => {
+        return JSON.parse(line) as JSONObject;
+      },
+    );
+
+    expect(compactRows).toHaveLength(200);
+    expect(compactRows).toEqual(eachRowRows);
+    expect(before[0]!.body.byteLength).toBeLessThan(after[0]!.body.byteLength);
   });
 
   test("on the NDJSON way the writer parses each post's first line alone, and writes no row", async () => {

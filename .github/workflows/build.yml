@@ -277,6 +277,29 @@ jobs:
           image: oneuptime-probe:ci
           name: probe
 
+      # The image is pruned to the packages the probe reaches
+      # (Scripts/Docker/PruneUnreachablePackages.js) and never has the build
+      # toolchain, so a package the walk missed, or a library only the build
+      # stage had, would be gone from it and fail only when the code that
+      # needs it runs. Start the image as Docker Compose runs a probe,
+      # against a stand-in for the OneUptime server, and have it run a
+      # synthetic check in Chromium and in Firefox, a custom-code check, the
+      # SQL Server driver and its monitors' tools
+      # (Tests/Ops/ProbeImageRuntime.test.js).
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: 'Tests/Ops/package-lock.json'
+
+      - name: Install Ops test dependencies
+        uses: ./.github/actions/npm-install
+        with:
+          working-directory: Tests/Ops
+
+      - name: start the image and have it run monitors
+        run: cd Tests/Ops && RUN_PROBE_IMAGE_RUNTIME_TESTS=1 PROBE_IMAGE=oneuptime-probe:ci npx jest --config ./jest.config.json ProbeImageRuntime
+
   docker-build-runner:
     runs-on: ubuntu-latest
     env:

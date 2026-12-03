@@ -1,6 +1,7 @@
 import { ResponseJSON } from "@clickhouse/client";
 import SecurityEventService from "../../../Services/SecurityEventService";
 import {
+  ClickhouseExecuteOptions,
   MigrationExecuteOptions,
   Results,
 } from "../../../Services/AnalyticsDatabaseService";
@@ -218,6 +219,12 @@ export default class SecurityUserErasureEvents {
   public static async countNamedEvents(data: {
     projectId: ObjectID;
     tokens: ReadonlyArray<string>;
+    /*
+     * How the read is sent: on the migration pool with no time limit, as
+     * when an erasure is told, unless the caller says (a check's time
+     * limit, #12246).
+     */
+    executeOptions?: ClickhouseExecuteOptions | undefined;
   }): Promise<number> {
     const tokens: Array<string> = erasableTokens(data.tokens);
 
@@ -227,7 +234,7 @@ export default class SecurityUserErasureEvents {
 
     const result: Results = await SecurityEventService.executeQuery(
       this.toCountEventsStatement({ projectId: data.projectId, tokens }),
-      MigrationExecuteOptions,
+      data.executeOptions || MigrationExecuteOptions,
     );
     const response: ResponseJSON<JSONObject> = await result.json<JSONObject>();
     const row: JSONObject | undefined = (response.data || [])[0] as

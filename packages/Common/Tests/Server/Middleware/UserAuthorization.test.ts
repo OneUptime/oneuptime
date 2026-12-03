@@ -154,6 +154,7 @@ describe("UserMiddleware", () => {
       expect(result).toEqual({});
     });
 
+    // A refused SSO sign-in is the client's: logged at debug, never as an error (#12175).
     test("should return an empty object when ssoToken cannot be decoded", () => {
       const error: Error = new Error("Invalid token");
       const spyDecode: jest.SpyInstance = getJestSpyOn(
@@ -166,6 +167,10 @@ describe("UserMiddleware", () => {
         logger,
         "error",
       ) as jest.SpyInstance;
+      const spyDebugLogger: jest.SpyInstance = getJestSpyOn(
+        logger,
+        "debug",
+      ) as jest.SpyInstance;
 
       const result: Dictionary<string> = UserMiddleware.getSsoTokens(
         req as ExpressRequest,
@@ -176,7 +181,8 @@ describe("UserMiddleware", () => {
         mockedAccessToken,
         JsonWebTokenPurpose.SsoSignIn,
       );
-      expect(spyErrorLogger).toHaveBeenCalledWith(error, undefined);
+      expect(spyDebugLogger).toHaveBeenCalledWith(error, undefined);
+      expect(spyErrorLogger).not.toHaveBeenCalled();
     });
 
     test("should return an empty object when the decoded sso-token object doesn't have projectId property", () => {

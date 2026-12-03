@@ -380,10 +380,14 @@ export default class SyncWebhookIngest {
       return 0;
     }
 
-    // A sync's end says what it wrote: its schema's tables. Its start writes nothing yet.
+    /*
+     * A sync's end says what it wrote: its schema's tables, from the
+     * catalog each server keeps a minute (ProjectCatalogCache). Its start
+     * writes nothing yet.
+     */
     const catalog: ProjectCatalog =
       event.event === "sync_end"
-        ? await OpenLineageIngest.readCatalog(data.projectId)
+        ? await OpenLineageIngest.getCatalog(data.projectId)
         : EMPTY_CATALOG;
 
     return await OpenLineageIngest.ingest({

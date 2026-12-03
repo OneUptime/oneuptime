@@ -151,6 +151,17 @@ import CreatedNotificationHold, {
 import AlertPrivacyRuleEngineService from "./AlertPrivacyRuleEngineService";
 import ProjectService from "./ProjectService";
 import OnCallNotRunOnCreate from "../Utils/OnCall/OnCallNotRunOnCreate";
+import OnCallPoliciesStart, {
+  OnCallPoliciesStarted,
+} from "../Utils/OnCall/OnCallPoliciesStart";
+import RecordCreatedFollowUp, {
+  CreatedRecordType,
+  HandOverResult,
+  RecordCreatedFollowUpHandle,
+} from "../Utils/RecordCreatedFollowUp/RecordCreatedFollowUp";
+import CreatedFollowUpSteps from "../Utils/RecordCreatedFollowUp/CreatedFollowUpSteps";
+import RunbookExecutionService from "./RunbookExecutionService";
+import RunbookTriggerType from "../../Types/Runbook/RunbookTriggerType";
 import StartingStageUtil, {
   StartingStage,
   StartingStageCarryForward,
@@ -249,6 +260,18 @@ type AlertCreateCarryForward = StartingStageCarryForward & {
    */
   feedStartsAt: Date;
 };
+
+/*
+ * What an alert's follow-up job keeps from its create
+ * (RecordCreatedFollowUp, #12323), as its steps read it back.
+ */
+interface AlertCreatedFollowUpContext {
+  startingStage: StartingStage;
+  feedStartsAt: Date | undefined;
+  // For a take-over: the owners picked on its create.
+  ownerUserIds: Array<ObjectID>;
+  ownerTeamIds: Array<ObjectID>;
+}
 
 export class Service extends ProjectReferencesService<Model> {
   // countBy applies the exact same applyAlertSelfPrivacyFilter as onBeforeFind.
@@ -1350,21 +1373,6 @@ export class Service extends ProjectReferencesService<Model> {
     const isOngoing: boolean = StartingStageUtil.isOngoing(startingStage);
 
     /*
-     * Whether an AI investigation run was enqueued for this alert — set by
-     * the investigation step below and read by the auto-remediation step
-     * after it: an enqueued investigation DEFERS remediation until the run
-     * settles (RCA-first ordering, see RemediationHandoff).
-     */
-    let aiInvestigationEnqueued: boolean = false;
-
-    /*
-     * Who could not be added to the alert's new Slack channels: set by the
-     * workspace step, told in those channels right after "Alert Created"
-     * (ChannelMembersNotAddedNotice).
-     */
-    let membersNotAddedToNewChannels: Array<ChannelMembersNotAdded> = [];
-
-    /*
      * What the alert's on-call rules page (OnCallRulePageAs): the
      * responder policies they added, the policies they page as observers,
      * and the holds of those that may not page yet - a rule that pages only
@@ -1423,6 +1431,25 @@ export class Service extends ProjectReferencesService<Model> {
      * here, and lets it go below.
      */
     await WorkspaceCreatedMessageFirst.hold({ alertId: createdItem.id });
+
+    /*
+     * The alert's follow-up job (RecordCreatedFollowUp, #12323), queued
+     * beside its first steps - nothing waits for it - before the create
+     * returns. The steps after its first steps run in it, at a bounded rate
+     * on each worker. Should this server stop before its first steps below
+     * are done, the job takes them over - its pages among them. Without
+     * Valkey there is none, and every step runs here, as it always did.
+     */
+    const followUp: RecordCreatedFollowUpHandle = RecordCreatedFollowUp.begin({
+      recordType: CreatedRecordType.Alert,
+      recordId: createdItem.id,
+      projectId: createdItem.projectId,
+      context: this.getCreatedFollowUpContext({
+        onCreate: onCreate,
+        startingStage: startingStage,
+        feedStartsAt: feedStartsAt,
+      }),
+    });
 
     // Execute operations sequentially with error handling
     Promise.resolve()
@@ -1726,180 +1753,30 @@ export class Service extends ProjectReferencesService<Model> {
       })
       .then(async () => {
         /*
-         * No channel is opened for an alert created resolved. Its created
-         * feed entry still goes to the channels the workspace rules name.
+         * The rest - its channels, "Alert Created" and what waited for it,
+         * video calls, reminders, the AI investigation, remediation and the
+         * check of an open incident - runs in the alert's follow-up job
+         * (RecordCreatedFollowUp, #12323), out of this server and a bounded
+         * number at a time on each worker, so a storm's Slack and Microsoft
+         * Teams traffic never piles up here. Without the job it runs here,
+         * in the order it always did (followUpCreated).
          */
-        if (createdItem.projectId && createdItem.id && isOngoing) {
-          try {
-            membersNotAddedToNewChannels =
-              await this.handleAlertWorkspaceOperationsAsync(createdItem);
-            return Promise.resolve();
-          } catch (error) {
-            logger.error(
-              `Workspace operations failed in AlertService.onCreateSuccess: ${error}`,
-              {
-                projectId: createdItem.projectId?.toString(),
-                alertId: createdItem.id?.toString(),
-              } as LogAttributes,
-            );
-            return Promise.resolve();
-          }
-        }
-        return Promise.resolve();
-      })
-      .then(async () => {
-        try {
-          return await this.createAlertFeedAsync(createdItem.id!, feedStartsAt);
-        } catch (error) {
-          logger.error(
-            `Create alert feed failed in AlertService.onCreateSuccess: ${error}`,
-            {
-              projectId: createdItem.projectId?.toString(),
-              alertId: createdItem.id?.toString(),
-            } as LogAttributes,
-          );
-          return Promise.resolve(); // Continue chain even on error
-        }
-      })
-      .then(async () => {
-        // Under "Alert Created": who could not be added to the new channels.
-        await ChannelMembersNotAddedNotice.noteAll({
-          projectId: createdItem.projectId,
-          membersNotAdded: membersNotAddedToNewChannels,
-        });
-      })
-      .then(async () => {
-        /*
-         * Then what waited for "Alert Created", in the order it was made:
-         * the owners added above - "Added team Platform to the Alert as the
-         * owner" - and anything else posted about the alert meanwhile.
-         * Never throws.
-         */
-        await WorkspaceCreatedMessageFirst.postHeld({
-          alertId: createdItem.id!,
-        });
-      })
-      .then(() => {
-        /*
-         * The video calls the workspace rules ask for, posted after "Alert
-         * Created" in the channels the rules just created. Not waited on: a
-         * meeting provider that is slow to answer must never hold up the
-         * steps below. No call for an alert created resolved.
-         */
-        if (createdItem.projectId && createdItem.id && isOngoing) {
-          VideoCallRuleExecutor.startCallsForAlert({
-            projectId: createdItem.projectId,
-            alertId: createdItem.id,
-          }).catch((error: unknown) => {
-            logger.error(
-              `Starting video calls failed in AlertService.onCreateSuccess: ${error}`,
-              {
-                projectId: createdItem.projectId?.toString(),
-                alertId: createdItem.id?.toString(),
-              } as LogAttributes,
-            );
+        if ((await followUp.handOver()) !== HandOverResult.RunHere) {
+          /*
+           * What waits for "Alert Created" waits where every server sees
+           * it, for the job to let go wherever it runs. Never throws.
+           */
+          await WorkspaceCreatedMessageFirst.handOver({
+            alertId: createdItem.id!,
           });
-        }
-      })
-      .then(async () => {
-        // Schedule reminder notifications for alert if a matching reminder rule exists
-        try {
-          if (createdItem.projectId && createdItem.id) {
-            await this.refreshReminderSchedule({
-              alertId: createdItem.id,
-              projectId: createdItem.projectId,
-            });
-          }
-        } catch (error) {
-          logger.error(
-            `Reminder scheduling failed in AlertService.onCreateSuccess: ${error}`,
-            {
-              projectId: createdItem.projectId?.toString(),
-              alertId: createdItem.id?.toString(),
-            } as LogAttributes,
-          );
-        }
-      })
-      .then(async () => {
-        /*
-         * AI (AI SRE): automatically investigate the new alert and post a
-         * cited root cause analysis to the alert timeline + Slack/Teams. Runs
-         * last, is gated per project (opt-in) + requires an LLM provider, and is
-         * read-only.
-         */
-        try {
-          if (createdItem.projectId && createdItem.id) {
-            /*
-             * An alert created resolved was over before it was recorded:
-             * nothing to investigate. The runner records why on its AI card -
-             * after what stops OneUptime AI for the whole project, such as AI
-             * being off, which the card then names instead.
-             */
-            aiInvestigationEnqueued =
-              await AIAlertInvestigationRunner.investigateNewAlert({
-                alertId: createdItem.id,
-                projectId: createdItem.projectId,
-                createdResolved: !isOngoing,
-              });
-          }
-        } catch (error) {
-          logger.error(
-            `AI alert investigation failed in AlertService.onCreateSuccess: ${error}`,
-            {
-              projectId: createdItem.projectId?.toString(),
-              alertId: createdItem.id?.toString(),
-            } as LogAttributes,
-          );
-        }
-      })
-      .then(async () => {
-        /*
-         * Auto-remediation runs LAST — and only when NO AI investigation
-         * was enqueued above. RCA-first ordering: when an investigation is
-         * in flight, remediation is deferred until that run settles
-         * (RemediationHandoff releases it on any terminal outcome), so the
-         * remediation planner always has the posted root cause analysis as
-         * input instead of racing it. Without an investigation (opt-out,
-         * gates, budget) remediation fires here immediately — it must
-         * never silently depend on the AI lane being enabled. Deferred, the
-         * Remediation card says it waits for the analysis
-         * (AutoRemediationRuleEngineService.onIncidentCreated/onAlertCreated).
-         */
-        // Nothing is left to remediate for an alert created resolved.
-        if (!isOngoing) {
           return;
         }
 
-        try {
-          await AutoRemediationRuleEngineService.onAlertCreated({
-            alert: createdItem,
-            isInvestigationQueued: aiInvestigationEnqueued,
-          });
-        } catch (error) {
-          logger.error(
-            `Apply AI rules failed in AlertService.onCreateSuccess: ${error}`,
-            {
-              projectId: createdItem.projectId?.toString(),
-              alertId: createdItem.id?.toString(),
-            } as LogAttributes,
-          );
-        }
-      })
-      .then(async () => {
-        /*
-         * An open incident on the same infrastructure that OneUptime AI
-         * already investigated without this alert is checked again, once,
-         * with it in hand (IncidentFollowUpCheck). Last, so it delays
-         * nothing above; never throws. An alert created resolved is over
-         * and checks nothing again.
-         */
-        if (!isOngoing) {
-          return;
-        }
-
-        await IncidentFollowUpCheck.onAlertOpened({
-          projectId: createdItem.projectId!,
-          alertId: createdItem.id!,
+        await this.followUpCreated({
+          createdItem: createdItem,
+          startingStage: startingStage,
+          feedStartsAt: feedStartsAt,
+          steps: CreatedFollowUpSteps.here(),
         });
       })
       .catch((error: Error) => {
@@ -1918,15 +1795,648 @@ export class Service extends ProjectReferencesService<Model> {
         );
 
         /*
-         * Maybe of "Alert Created" too: what waited for it goes out now,
-         * rather than once its hold runs out. Never throws.
+         * Maybe of the hand-over too: the rest goes to the job now, which
+         * opens its channels and posts "Alert Created", then lets go what
+         * waited for it. With no job, what waited for "Alert Created" goes
+         * out now, rather than once its hold runs out. Never throws.
          */
-        void WorkspaceCreatedMessageFirst.postHeld({
-          alertId: createdItem.id!,
-        });
+        void followUp
+          .handOver()
+          .then((handedOver: HandOverResult): Promise<void> => {
+            if (handedOver !== HandOverResult.RunHere) {
+              return WorkspaceCreatedMessageFirst.handOver({
+                alertId: createdItem.id!,
+              });
+            }
+
+            return WorkspaceCreatedMessageFirst.postHeld({
+              alertId: createdItem.id!,
+            });
+          });
       });
 
     return createdItem;
+  }
+
+  /*
+   * THE REST OF A NEW ALERT'S STEPS, once its first steps - its rules,
+   * owners and labels, its pages, its incident rules, grouping - are done:
+   * its channels, "Alert Created" and the messages that waited for it, video
+   * calls, reminders, the AI investigation, remediation, and the check of an
+   * open incident.
+   *
+   * Run by the alert's follow-up job (RecordCreatedFollowUp, #12323), or
+   * where the alert was made when there is no job, in the order they always
+   * ran. Each step catches what it throws, so one that fails never stops the
+   * next. Each runs once (CreatedFollowUpSteps): a later run of the job
+   * starts at the first step not done.
+   */
+  @CaptureSpan()
+  public async followUpCreated(data: {
+    // The alert, as its steps read it.
+    createdItem: Model;
+    startingStage: StartingStage;
+    feedStartsAt: Date | undefined;
+    steps: CreatedFollowUpSteps;
+    /*
+     * False when its job found it resolved by the time it ran
+     * (runCreatedFollowUpJob): it opens no channel then.
+     */
+    opensChannels?: boolean | undefined;
+  }): Promise<void> {
+    const createdItem: Model = data.createdItem;
+    const isOngoing: boolean = StartingStageUtil.isOngoing(data.startingStage);
+    const steps: CreatedFollowUpSteps = data.steps;
+
+    /*
+     * Who could not be added to the alert's new Slack channels: set by the
+     * channels step, told in those channels right after "Alert Created"
+     * (ChannelMembersNotAddedNotice).
+     */
+    let membersNotAddedToNewChannels: Array<ChannelMembersNotAdded> = [];
+
+    await steps.run("channels", async () => {
+      /*
+       * No channel is opened for an alert created resolved, nor by a job
+       * that found it resolved already. Its created feed entry still goes
+       * to the channels the workspace rules name.
+       */
+      if (
+        createdItem.projectId &&
+        createdItem.id &&
+        isOngoing &&
+        data.opensChannels !== false
+      ) {
+        try {
+          membersNotAddedToNewChannels =
+            await this.handleAlertWorkspaceOperationsAsync(createdItem);
+        } catch (error) {
+          logger.error(
+            `Workspace operations failed in AlertService.followUpCreated: ${error}`,
+            {
+              projectId: createdItem.projectId?.toString(),
+              alertId: createdItem.id?.toString(),
+            } as LogAttributes,
+          );
+        }
+      }
+    });
+
+    await steps.run("created feed", async () => {
+      try {
+        await this.createAlertFeedAsync(createdItem.id!, data.feedStartsAt);
+      } catch (error) {
+        logger.error(
+          `Create alert feed failed in AlertService.followUpCreated: ${error}`,
+          {
+            projectId: createdItem.projectId?.toString(),
+            alertId: createdItem.id?.toString(),
+          } as LogAttributes,
+        );
+      }
+    });
+
+    await steps.run("members not added", async () => {
+      // Under "Alert Created": who could not be added to the new channels.
+      await ChannelMembersNotAddedNotice.noteAll({
+        projectId: createdItem.projectId,
+        membersNotAdded: membersNotAddedToNewChannels,
+      });
+    });
+
+    await steps.run("held messages", async () => {
+      /*
+       * Then what waited for "Alert Created", in the order it was made: the
+       * owners added by its first steps - "Added team Platform to the Alert
+       * as the owner" - and anything else posted about the alert meanwhile.
+       * Never throws.
+       */
+      await WorkspaceCreatedMessageFirst.postHeld({
+        alertId: createdItem.id!,
+      });
+    });
+
+    await steps.run("video calls", async () => {
+      /*
+       * The video calls the workspace rules ask for, posted after "Alert
+       * Created" in the channels the rules just created. Not waited on: a
+       * meeting provider that is slow to answer must never hold up the steps
+       * below. No call for an alert created resolved.
+       */
+      if (createdItem.projectId && createdItem.id && isOngoing) {
+        VideoCallRuleExecutor.startCallsForAlert({
+          projectId: createdItem.projectId,
+          alertId: createdItem.id,
+        }).catch((error: unknown) => {
+          logger.error(
+            `Starting video calls failed in AlertService.followUpCreated: ${error}`,
+            {
+              projectId: createdItem.projectId?.toString(),
+              alertId: createdItem.id?.toString(),
+            } as LogAttributes,
+          );
+        });
+      }
+    });
+
+    await steps.run("reminders", async () => {
+      // Schedule reminder notifications for alert if a matching reminder rule exists
+      try {
+        if (createdItem.projectId && createdItem.id) {
+          await this.refreshReminderSchedule({
+            alertId: createdItem.id,
+            projectId: createdItem.projectId,
+          });
+        }
+      } catch (error) {
+        logger.error(
+          `Reminder scheduling failed in AlertService.followUpCreated: ${error}`,
+          {
+            projectId: createdItem.projectId?.toString(),
+            alertId: createdItem.id?.toString(),
+          } as LogAttributes,
+        );
+      }
+    });
+
+    await steps.run("ai investigation", async () => {
+      /*
+       * AI (AI SRE): automatically investigate the new alert and post a cited
+       * root cause analysis to the alert timeline + Slack/Teams. Runs last,
+       * is gated per project (opt-in) + requires an LLM provider, and is
+       * read-only.
+       */
+      try {
+        if (createdItem.projectId && createdItem.id) {
+          /*
+           * An alert created resolved was over before it was recorded:
+           * nothing to investigate. The runner records why on its AI card -
+           * after what stops OneUptime AI for the whole project, such as AI
+           * being off, which the card then names instead.
+           */
+          steps.set(
+            "aiInvestigationEnqueued",
+            await AIAlertInvestigationRunner.investigateNewAlert({
+              alertId: createdItem.id,
+              projectId: createdItem.projectId,
+              createdResolved: !isOngoing,
+            }),
+          );
+        }
+      } catch (error) {
+        logger.error(
+          `AI alert investigation failed in AlertService.followUpCreated: ${error}`,
+          {
+            projectId: createdItem.projectId?.toString(),
+            alertId: createdItem.id?.toString(),
+          } as LogAttributes,
+        );
+      }
+    });
+
+    await steps.run("remediation", async () => {
+      /*
+       * Auto-remediation runs LAST — and only when NO AI investigation was
+       * enqueued above. RCA-first ordering: when an investigation is in
+       * flight, remediation is deferred until that run settles
+       * (RemediationHandoff releases it on any terminal outcome), so the
+       * remediation planner always has the posted root cause analysis as
+       * input instead of racing it. Without an investigation (opt-out,
+       * gates, budget) remediation fires here immediately — it must never
+       * silently depend on the AI lane being enabled. Deferred, the
+       * Remediation card says it waits for the analysis
+       * (AutoRemediationRuleEngineService.onIncidentCreated/onAlertCreated).
+       */
+      // Nothing is left to remediate for an alert created resolved.
+      if (!isOngoing) {
+        return;
+      }
+
+      try {
+        await AutoRemediationRuleEngineService.onAlertCreated({
+          alert: createdItem,
+          isInvestigationQueued: steps.get("aiInvestigationEnqueued") === true,
+        });
+      } catch (error) {
+        logger.error(
+          `Apply AI rules failed in AlertService.followUpCreated: ${error}`,
+          {
+            projectId: createdItem.projectId?.toString(),
+            alertId: createdItem.id?.toString(),
+          } as LogAttributes,
+        );
+      }
+    });
+
+    await steps.run("incident follow-up check", async () => {
+      /*
+       * An open incident on the same infrastructure that OneUptime AI
+       * already investigated without this alert is checked again, once,
+       * with it in hand (IncidentFollowUpCheck). Last, so it delays nothing
+       * above; never throws. An alert created resolved is over and checks
+       * nothing again.
+       */
+      if (!isOngoing) {
+        return;
+      }
+
+      await IncidentFollowUpCheck.onAlertOpened({
+        projectId: createdItem.projectId!,
+        alertId: createdItem.id!,
+      });
+    });
+  }
+
+  /*
+   * What the alert's follow-up job keeps from its create
+   * (RecordCreatedFollowUp, #12323): what its steps need that the alert
+   * itself does not keep. Read back by readCreatedFollowUpContext.
+   */
+  private getCreatedFollowUpContext(data: {
+    onCreate: OnCreate<Model>;
+    startingStage: StartingStage;
+    feedStartsAt: Date | undefined;
+  }): JSONObject {
+    const miscDataProps: JSONObject =
+      (data.onCreate.createBy.miscDataProps as JSONObject | undefined) || {};
+
+    const idsOf: (value: unknown) => Array<string> = (
+      value: unknown,
+    ): Array<string> => {
+      return (Array.isArray(value) ? value : [])
+        .map((id: unknown): string => {
+          return id ? String(id) : "";
+        })
+        .filter((id: string): boolean => {
+          return Boolean(id);
+        });
+    };
+
+    return {
+      startingStage: data.startingStage,
+      ...(data.feedStartsAt
+        ? { feedStartsAt: data.feedStartsAt.toISOString() }
+        : {}),
+      // For a take-over: the owners picked on its create.
+      ownerUserIds: idsOf(miscDataProps["ownerUsers"]),
+      ownerTeamIds: idsOf(miscDataProps["ownerTeams"]),
+    };
+  }
+
+  private readCreatedFollowUpContext(
+    context: JSONObject,
+  ): AlertCreatedFollowUpContext {
+    const ids: (key: string) => Array<ObjectID> = (
+      key: string,
+    ): Array<ObjectID> => {
+      const value: unknown = context[key];
+
+      return (Array.isArray(value) ? value : [])
+        .filter((id: unknown): id is string => {
+          return typeof id === "string" && Boolean(id);
+        })
+        .map((id: string): ObjectID => {
+          return new ObjectID(id);
+        });
+    };
+
+    const feedStartsAt: Date | undefined =
+      typeof context["feedStartsAt"] === "string"
+        ? new Date(context["feedStartsAt"] as string)
+        : undefined;
+
+    return {
+      startingStage: StartingStageUtil.fromCarryForward({
+        startingStage: context["startingStage"],
+      }),
+      feedStartsAt:
+        feedStartsAt && !isNaN(feedStartsAt.getTime())
+          ? feedStartsAt
+          : undefined,
+      ownerUserIds: ids("ownerUserIds"),
+      ownerTeamIds: ids("ownerTeamIds"),
+    };
+  }
+
+  /*
+   * The alert as its follow-up job's steps read it: every column its rules
+   * match on, and what its steps write about it. Null when it is gone.
+   */
+  private async readCreatedAlertForFollowUp(
+    alertId: ObjectID,
+  ): Promise<Model | null> {
+    return await this.findOneById({
+      id: alertId,
+      select: {
+        ...AlertOwnerRuleEngineService.resourceSelectForRuleRun,
+        onCallDutyPolicies: { _id: true },
+        alertNumber: true,
+        alertNumberWithPrefix: true,
+        isPrivate: true,
+        createdAt: true,
+        currentAlertStateId: true,
+        rootCause: true,
+        createdStateLog: true,
+        createdNotificationHeldAt: true,
+        isCreatedAutomatically: true,
+      },
+      props: {
+        isRoot: true,
+      },
+    });
+  }
+
+  /*
+   * THE ALERT'S FOLLOW-UP JOB (RecordCreatedFollowUp, #12323), handed its
+   * create's context.
+   *
+   * Normally the server that made the alert ran its first steps and handed
+   * the rest over: the job runs the rest (followUpCreated). When that server
+   * stopped first, the job takes over every step (takeOverCreated). Throws
+   * when the alert cannot be read, so the job runs again later. One that is
+   * gone needs nothing more.
+   */
+  @CaptureSpan()
+  public async runCreatedFollowUpJob(data: {
+    alertId: ObjectID;
+    context: JSONObject;
+    isTakeOver: boolean;
+    steps: CreatedFollowUpSteps;
+  }): Promise<void> {
+    const createdItem: Model | null = await this.readCreatedAlertForFollowUp(
+      data.alertId,
+    );
+
+    if (!createdItem) {
+      logger.info(
+        `Alert ${data.alertId.toString()} is gone, so its create's follow-up job has nothing left to do.`,
+      );
+      return;
+    }
+
+    /*
+     * The job may run a while after the alert was made - behind a storm's
+     * jobs, or once its server stopped. One resolved by then gets no
+     * channel of its own: its resolve archived the channels it had, and one
+     * opened now would stay open.
+     */
+    const opensChannels: boolean = !(await this.isAlertResolved({
+      alertId: data.alertId,
+    }));
+
+    if (data.isTakeOver) {
+      await this.takeOverCreated({
+        createdItem: createdItem,
+        context: data.context,
+        steps: data.steps,
+        opensChannels: opensChannels,
+      });
+      return;
+    }
+
+    const context: AlertCreatedFollowUpContext =
+      this.readCreatedFollowUpContext(data.context);
+
+    await this.followUpCreated({
+      createdItem: createdItem,
+      startingStage: context.startingStage,
+      feedStartsAt: context.feedStartsAt,
+      steps: data.steps,
+      opensChannels: opensChannels,
+    });
+  }
+
+  /*
+   * EVERY STEP OF A NEW ALERT, TAKEN OVER BY ITS FOLLOW-UP JOB (#12323): the
+   * server that made it stopped before its first steps were done, and the
+   * job's lease ran out.
+   *
+   * Its first steps run again, as they ran there, and each may have run
+   * already. None repeats itself:
+   *
+   *   - its rules add no owner or label it has, and change nothing they
+   *     changed already;
+   *   - its first state is written only when it has none;
+   *   - runbooks start only when no rule started one for it;
+   *   - its on-call policies were claimed before any was paged, so only
+   *     those that have not run for it are paged (OnCallPoliciesStart). A
+   *     failed paging step is not done: it throws, and the job runs again
+   *     from it;
+   *   - its incident rules leave an alert linked to an incident alone, and
+   *     grouping one that has an episode.
+   *
+   * Then the rest of its steps, as the job always runs them.
+   */
+  @CaptureSpan()
+  public async takeOverCreated(data: {
+    createdItem: Model;
+    context: JSONObject;
+    steps: CreatedFollowUpSteps;
+    // False when it was resolved by the time the job ran: no channel then.
+    opensChannels?: boolean | undefined;
+  }): Promise<void> {
+    const createdItem: Model = data.createdItem;
+    const steps: CreatedFollowUpSteps = data.steps;
+    const context: AlertCreatedFollowUpContext =
+      this.readCreatedFollowUpContext(data.context);
+    const startingStage: StartingStage = context.startingStage;
+    const isOngoing: boolean = StartingStageUtil.isOngoing(startingStage);
+    const logAttributes: LogAttributes = {
+      projectId: createdItem.projectId?.toString(),
+      alertId: createdItem.id?.toString(),
+    } as LogAttributes;
+
+    logger.warn(
+      `Alert ${createdItem.id?.toString()}'s follow-up job is taking over its create's steps: the server that made it stopped before they were done.`,
+      logAttributes,
+    );
+
+    await steps.run("privacy", async () => {
+      try {
+        await AlertPrivacyRuleEngineService.applyRulesToAlert(createdItem);
+      } catch (error) {
+        logger.error(
+          `Apply alert privacy rules failed in AlertService.takeOverCreated: ${error}`,
+          logAttributes,
+        );
+      }
+    });
+
+    await steps.run("first state", async () => {
+      try {
+        const states: PositiveNumber = await AlertStateTimelineService.countBy({
+          query: { alertId: createdItem.id! },
+          props: { isRoot: true },
+        });
+
+        if (states.toNumber() === 0) {
+          await this.handleAlertStateChangeAsync(createdItem);
+        }
+      } catch (error) {
+        logger.error(
+          `Handle alert state change failed in AlertService.takeOverCreated: ${error}`,
+          logAttributes,
+        );
+      }
+    });
+
+    await steps.run("owners", async () => {
+      try {
+        if (
+          context.ownerUserIds.length > 0 ||
+          context.ownerTeamIds.length > 0
+        ) {
+          await this.addOwners(
+            createdItem.projectId!,
+            createdItem.id!,
+            context.ownerUserIds,
+            context.ownerTeamIds,
+            false,
+            { isRoot: true },
+            true,
+          );
+        }
+      } catch (error) {
+        logger.error(
+          `Add owners failed in AlertService.takeOverCreated: ${error}`,
+          logAttributes,
+        );
+      }
+    });
+
+    await steps.run("owner rules", async () => {
+      try {
+        await AlertOwnerRuleEngineService.applyRulesToAlert(createdItem);
+      } catch (error) {
+        logger.error(
+          `Apply alert owner rules failed in AlertService.takeOverCreated: ${error}`,
+          logAttributes,
+        );
+      }
+
+      // Its owners are in: their "Alert Created" notification may go out.
+      await this.releaseCreatedNotificationHeldForOwners({
+        alert: createdItem,
+        heldAt: createdItem.createdNotificationHeldAt,
+      });
+    });
+
+    await steps.run("label rules", async () => {
+      try {
+        await AlertLabelRuleEngineService.applyRulesToAlert(createdItem);
+      } catch (error) {
+        logger.error(
+          `Apply alert label rules failed in AlertService.takeOverCreated: ${error}`,
+          logAttributes,
+        );
+      }
+    });
+
+    await steps.run("runbooks", async () => {
+      // No runbook is started for an alert created resolved.
+      if (!isOngoing) {
+        return;
+      }
+
+      try {
+        const started: PositiveNumber = await RunbookExecutionService.countBy({
+          query: {
+            alertId: createdItem.id!,
+            triggerType: RunbookTriggerType.Rule,
+          },
+          props: { isRoot: true },
+        });
+
+        if (started.toNumber() === 0) {
+          await RunbookRuleEngineService.applyRulesToAlert(createdItem);
+        }
+      } catch (error) {
+        logger.error(
+          `Apply runbook rules failed in AlertService.takeOverCreated: ${error}`,
+          logAttributes,
+        );
+      }
+    });
+
+    /*
+     * Its on-call rules first, which say what it pages, then the pages, as
+     * where it was made: one step, so a later run of the job works out the
+     * rules' paging again. Not caught: a paging step that fails throws, and
+     * the job runs again from it, paging only what has not run.
+     */
+    await steps.run("paging", async () => {
+      let onCallRulesPaging: OnCallRulesPaging = getNoOnCallRulesPaging();
+
+      try {
+        onCallRulesPaging =
+          (await AlertOnCallRuleEngineService.applyRulesToAlert(createdItem)) ||
+          onCallRulesPaging;
+      } catch (error) {
+        logger.error(
+          `Apply alert on-call rules failed in AlertService.takeOverCreated: ${error}`,
+          logAttributes,
+        );
+      }
+
+      // Many records opening at once look like an outage (AiFirstResponder).
+      if (createdItem.projectId && isOngoing) {
+        await AiFirstResponder.onRecordCreated({
+          projectId: createdItem.projectId,
+        });
+      }
+
+      await OnCallPageTiming.runAsRecordIsCreated(
+        { recordCreatedAt: createdItem.createdAt },
+        (): Promise<void> => {
+          return this.executeAlertOnCallDutyPoliciesAsync(
+            createdItem,
+            startingStage,
+            onCallRulesPaging,
+          );
+        },
+      );
+    });
+
+    await steps.run("incident rules", async () => {
+      // None for an alert created resolved: it is over.
+      if (!isOngoing) {
+        return;
+      }
+
+      try {
+        await AlertIncidentRuleEngineService.applyRulesToAlert(createdItem);
+      } catch (error) {
+        logger.error(
+          `Apply alert incident rules failed in AlertService.takeOverCreated: ${error}`,
+          logAttributes,
+        );
+      }
+    });
+
+    await steps.run("grouping", async () => {
+      if (!isOngoing) {
+        return;
+      }
+
+      try {
+        await AlertGroupingEngineService.processAlert(createdItem, {
+          mayOpenEpisode: StartingStageUtil.pagesOnCall(startingStage),
+        });
+      } catch (error) {
+        logger.error(
+          `Alert grouping failed in AlertService.takeOverCreated: ${error}`,
+          logAttributes,
+        );
+      }
+    });
+
+    await this.followUpCreated({
+      createdItem: createdItem,
+      startingStage: startingStage,
+      feedStartsAt: context.feedStartsAt,
+      steps: steps,
+      opensChannels: data.opensChannels,
+    });
   }
 
   // When the alert's feed starts, as onBeforeCreate handed it over.
@@ -1962,7 +2472,7 @@ export class Service extends ProjectReferencesService<Model> {
 
     if (!areIn) {
       logger.warn(
-        `Alert ${data.alert.id?.toString()}'s owners were not all in after ${AlertOnCallRulesOnOwnerChange.OWNERS_WAITED_FOR_AT_MOST_MS} ms: its incident rules run without them, and an incident they declare from it now starts without them.`,
+        `Alert ${data.alert.id?.toString()}'s owners were not all in after ${AlertOnCallRulesOnOwnerChange.OWNERS_WAITED_FOR_AT_MOST_MS}ms: its incident rules run without them, and an incident they declare from it now starts without them.`,
         {
           projectId: data.alert.projectId?.toString(),
           alertId: data.alert.id?.toString(),
@@ -2086,6 +2596,25 @@ export class Service extends ProjectReferencesService<Model> {
           alert.isOwnerNotifiedOfAlertCreation === true,
         createdNotificationHeldAt: (alert.createdNotificationHeldAt ||
           null) as unknown as Date,
+      },
+    });
+  }
+
+  /*
+   * Marks that the alert's on-call policies started (OnCallPoliciesStart,
+   * #12323), in one write that sets onCallPoliciesStartedAt only while it is
+   * empty: true when this call set it, false when an earlier run of the
+   * alert's create steps had.
+   */
+  @CaptureSpan()
+  public async claimOnCallPoliciesStart(alertId: ObjectID): Promise<boolean> {
+    return await this.compareAndSetColumnsByIdWithoutHooks({
+      id: alertId,
+      data: {
+        onCallPoliciesStartedAt: OneUptimeDate.getCurrentDate(),
+      },
+      expectedData: {
+        onCallPoliciesStartedAt: null as unknown as Date,
       },
     });
   }
@@ -2348,6 +2877,11 @@ ${FeedMarkdown.asMarkdown(alert.remediationNotes || "No remediation notes provid
    * A policy one of its on-call rules holds until working hours
    * (`pagingHolds`, by policy id) runs held: it waits, paging nobody, until
    * they begin (OnCallDutyPolicyRunWait). Every other policy pages now.
+   *
+   * The start is claimed before anything is paged (OnCallPoliciesStart,
+   * #12323): a later run of the alert's create steps - the follow-up job
+   * taking over from a server that stopped - pages only the policies that
+   * have not run for it.
    */
   @CaptureSpan()
   private async executeAlertOnCallDutyPoliciesAsync(
@@ -2368,7 +2902,23 @@ ${FeedMarkdown.asMarkdown(alert.remediationNotes || "No remediation notes provid
         return;
       }
 
+      const started: OnCallPoliciesStarted = await OnCallPoliciesStart.claim({
+        claim: (): Promise<boolean> => {
+          return this.claimOnCallPoliciesStart(createdItem.id!);
+        },
+        record: { triggeredByAlertId: createdItem.id! },
+        logAttributes: {
+          projectId: createdItem.projectId?.toString(),
+          alertId: createdItem.id?.toString(),
+        },
+      });
+
       if (!StartingStageUtil.pagesOnCall(startingStage)) {
+        // Its feed said so when they were first started.
+        if (started.startedBefore) {
+          return;
+        }
+
         await OnCallNotRunOnCreate.createFeedItem({
           record: { alertId: createdItem.id! },
           projectId: createdItem.projectId!,
@@ -2386,8 +2936,14 @@ ${FeedMarkdown.asMarkdown(alert.remediationNotes || "No remediation notes provid
         createdItem.onCallDutyPolicies?.length > 0
       ) {
         // Execute all on-call policies in parallel
-        const policyPromises: Promise<void>[] =
-          createdItem.onCallDutyPolicies.map((policy: OnCallDutyPolicy) => {
+        const policyPromises: Promise<void>[] = createdItem.onCallDutyPolicies
+          .filter((policy: OnCallDutyPolicy): boolean => {
+            return !OnCallPoliciesStart.hasRun(
+              started,
+              policy["_id"] as string,
+            );
+          })
+          .map((policy: OnCallDutyPolicy) => {
             const policyId: ObjectID = new ObjectID(policy["_id"] as string);
             const hold: OnCallRulePagingHold | undefined = pagingHolds?.get(
               policyId.toString(),
@@ -2412,7 +2968,11 @@ ${FeedMarkdown.asMarkdown(alert.remediationNotes || "No remediation notes provid
       // Then those paged as observers, kept informed. Never throws.
       await OnCallObserverPaging.pagePolicies({
         projectId: createdItem.projectId!,
-        policyIds: paging.observerPolicyIds,
+        policyIds: paging.observerPolicyIds.filter(
+          (policyId: string): boolean => {
+            return !OnCallPoliciesStart.hasRun(started, policyId);
+          },
+        ),
         holds: pagingHolds,
         record: {
           triggeredByAlertId: createdItem.id!,
