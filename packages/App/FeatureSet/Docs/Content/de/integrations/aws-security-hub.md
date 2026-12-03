@@ -5,7 +5,7 @@ Importieren Sie Findings aus [AWS Security Hub](https://aws.amazon.com/security-
 :::cards
 - [Die Verbindung einrichten](#die-verbindung-einrichten): Eine IAM-Richtlinie, ein Zugriffsschlüssel und das Formular der Verbindung.
 - [Was importiert wird](#was-importiert-wird): Wie aus jedem Finding ein Sicherheitsereignis wird.
-- [So funktioniert das Abfragen](#so-funktioniert-das-abfragen): Das Zeitfenster jeder Abfrage, und warum es sich um 30 Minuten überlappt.
+- [So funktioniert das Abfragen](#so-funktioniert-das-abfragen): Das Zeitfenster jeder Abfrage, und warum es sich um 10 Minuten überlappt.
 - [Fehlerbehebung](#fehlerbehebung): Was jeder Fehler bedeutet und was zu ändern ist.
 :::
 
@@ -113,7 +113,7 @@ POST https://securityhub.{region}.amazonaws.com/findings
 
 - **Die Erstellungszeit ist der Cursor.** Findings werden nach `CreatedAt` gelistet, nie nach `FirstObservedAt`. GuardDuty erstellt ein Finding, sobald es genug Aktivität gesehen hat, und eine Kontrollprüfung, wenn Security Hub die Ressource zum ersten Mal prüft, Stunden oder Tage nach Beginn der Aktivität. Ein Cursor über die Beobachtungszeit würde sie überspringen.
 - **Die erste Abfrage blickt 24 Stunden zurück**, sodass eine neue Verbindung ihre jüngsten Findings sofort zeigt.
-- **Jede spätere Abfrage beginnt 30 Minuten vor dem gespeicherten Cursor.** `CreatedAt` setzt der Dienst, der das Problem gefunden hat, und das Finding erreicht Security Hub später: GuardDuty sendet neue Findings innerhalb von fünf Minuten, und eine fehlgeschlagene Zustellung über EventBridge wird bis zu 24 Stunden lang wiederholt. Die Überlappung liest solche Findings bei der nächsten Abfrage. Eines, das mehr als 30 Minuten nach seinem `CreatedAt` ankommt, kann hinter den Cursor fallen: Importieren Sie seinen Zeitraum, um es zurückzuholen.
+- **Jede spätere Abfrage beginnt 10 Minuten vor dem gespeicherten Cursor.** `CreatedAt` setzt der Dienst, der das Problem gefunden hat, und das Finding erreicht Security Hub später: GuardDuty sendet neue Findings innerhalb von fünf Minuten, und eine fehlgeschlagene Zustellung über EventBridge wird bis zu 24 Stunden lang wiederholt. Die Überlappung liest solche Findings bei der nächsten Abfrage. Einmal pro Stunde liest eine Abfrage außerdem die 3 Stunden vor dem Cursor noch einmal, und ihre Prüfung **Read late records** sagt, was sie gefunden hat, sodass ein Finding, das Security Hub bis zu 2 Stunden verspätet erreicht, innerhalb von etwa einer Stunde gelesen wird. Eines, das mehr als 2 Stunden nach seinem `CreatedAt` ankommt, kann hinter den Cursor fallen: Importieren Sie seinen Zeitraum, um es zurückzuholen.
 - **Eine Abfrage liest höchstens 24 Stunden über den Cursor hinaus.** Eine Verbindung, deren Cursor zurückliegt, holt in einer Reihe von 24-Stunden-Fenstern auf, und ihre **Integrität** zeigt **Holt auf**.
 - **Duplikate werden nach `Id` des Findings verworfen**, innerhalb des Projekts, sodass die Überlappung, ein wiederholtes Zeitfenster und ein Import nie ein Finding doppelt speichern.
 
@@ -125,9 +125,9 @@ Eine Abfrage sendet höchstens 20 Anfragen mit 100 Findings: 2.000 Findings. Ent
 Stopped after 20 findings requests (the per-run request limit) before the window was fully read. The last finding read was created at 2026-09-14T08:12:44.000Z.
 ```
 
-Findings werden die ältesten zuerst gelesen, deshalb setzt OneUptime den Cursor auf die Erstellungszeit des letzten gelesenen Findings, und die nächste Abfrage beginnt genau dort, ohne die 30 Minuten Überlappung, mit derselben Fensterlänge. Ein ausgelastetes Konto holt etwa 2.000 Findings pro Abfrage auf, statt dieselben noch einmal zu lesen. Die Überlappung kehrt zurück, sobald der Cursor 30 Minuten über diesen Punkt hinaus gerückt ist.
+Findings werden die ältesten zuerst gelesen, deshalb setzt OneUptime den Cursor auf die Erstellungszeit des letzten gelesenen Findings, und die nächste Abfrage beginnt genau dort, ohne die 10 Minuten Überlappung, mit derselben Fensterlänge. Ein ausgelastetes Konto holt etwa 2.000 Findings pro Abfrage auf, statt dieselben noch einmal zu lesen. Die Überlappung kehrt zurück, sobald der Cursor 10 Minuten über diesen Punkt hinaus gerückt ist.
 
-Kommt ein Lauf gar nicht über den gespeicherten Cursor hinaus, etwa weil schon die 30 Minuten der Überlappung mehr als 2.000 Findings enthalten, verkürzt OneUptime stattdessen das Zeitfenster:
+Kommt ein Lauf gar nicht über den gespeicherten Cursor hinaus, etwa weil schon die 10 Minuten der Überlappung mehr als 2.000 Findings enthalten, verkürzt OneUptime stattdessen das Zeitfenster:
 
 1. **Verkleinern.** Die nächste Abfrage liest ein halb so langes Zeitfenster ab demselben Startpunkt und halbiert weiter, bis ein Zeitfenster vollständig gelesen wird, bis hinunter zu einer Minute. Die Warnung des Laufs sagt das: `This window holds more records than one poll can read; the next poll reads a {n} minute window from the same starting point.`
 2. **Wieder wachsen.** Nachdem ein Zeitfenster vollständig gelesen wurde, ist das nächste wieder doppelt so lang, bis zu 24 Stunden.
@@ -201,7 +201,7 @@ Lesen Sie **Findings available to import** im Bericht des Tests. `0` in den letz
 :::
 
 :::details Ein Finding aus der Security-Hub-Konsole ist nie angekommen
-Vergleichen Sie sein `CreatedAt` mit seinem `ProcessedAt`, wann Security Hub es erhalten hat. Ein Finding, das mehr als 30 Minuten nach seinem `CreatedAt` ankam, kann hinter den Cursor fallen: Importieren Sie sein `CreatedAt` mit **Diesen Zeitraum importieren**.
+Vergleichen Sie sein `CreatedAt` mit seinem `ProcessedAt`, wann Security Hub es erhalten hat. Ein Finding, das mehr als 2 Stunden nach seinem `CreatedAt` ankam, kann hinter den Cursor fallen: Importieren Sie sein `CreatedAt` mit **Diesen Zeitraum importieren**.
 :::
 
 ## Was Sie davon haben
