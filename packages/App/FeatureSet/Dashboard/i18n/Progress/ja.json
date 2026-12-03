@@ -1,7 +1,7 @@
 {
   "baseline": {
-    "keys": 71427,
-    "untranslated": 1450
+    "keys": 68850,
+    "untranslated": 1347
   },
   "sameAsEnglish": [
     "\"/health\"",
@@ -243,7 +243,6 @@
     "SHA256",
     "SLI %",
     "SLO ID",
-    "SMS: ",
     "SNMP:",
     "SQL Server",
     "SSH",
@@ -259,7 +258,6 @@
     "TLS",
     "TTL",
     "TX",
-    "Telegram: ",
     "Top P",
     "Trace ID: 4e3e0ec6-2938-40b1-8504-09eb1d4b0dee",
     "UID",
@@ -301,13 +299,11 @@
     "Web",
     "Webhook",
     "Webhook URL",
-    "WhatsApp: ",
     "XAPI",
     "Zabbix URL",
     "[\".customer-name\", \"#invoice-total\"]",
     "[\"ResizeObserver loop\", \"third-party-tag\\\\.js\"]",
     "[\"iframe.payment\", \".id-document\"]",
-    "[\"systemctl restart *\", \"kubectl rollout restart *\"]",
     "^PostgreSQL",
     "abc",
     "alice@example.com",
