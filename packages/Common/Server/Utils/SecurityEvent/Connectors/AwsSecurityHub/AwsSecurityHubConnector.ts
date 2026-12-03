@@ -42,9 +42,9 @@ import AwsSecurityHubClient, {
  * finding when Security Hub first evaluates the resource — both can be
  * long after FirstObservedAt, so a cursor over observation time would
  * skip them. CreatedAt is still the PROVIDER's timestamp, and delivery to
- * Security Hub lags it by minutes, so the catalog gives this provider a 30
- * minute cursor overlap; the dedupe by finding Id drops what the overlap
- * re-reads.
+ * Security Hub lags it by minutes, so the catalog gives this provider a 10
+ * minute cursor overlap and an hourly sweep of the 3 hours before the
+ * cursor (#12570); the dedupe by finding Id drops what they re-read.
  *
  * GetFindings is sorted by CreatedAt ascending, so when a request or
  * record bound stops a fetch, every finding created before the last one
