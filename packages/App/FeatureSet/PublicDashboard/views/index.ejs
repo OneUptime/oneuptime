@@ -115,7 +115,16 @@
     <% if(typeof isSearchEngineIndexingEnabled !== 'undefined' && isSearchEngineIndexingEnabled === false){ %>
     <meta name="robots" content="noindex, nofollow">
     <% } %>
+    <%#
+      The app's environment, written here by the server that renders the
+      page so that the page waits on no request for it (#12396); env.js
+      where the server does not write it (a standalone server).
+    -%>
+    <% if (typeof frontendEnvironmentScript !== 'undefined' && frontendEnvironmentScript) { %>
+    <script><%- frontendEnvironmentScript %></script>
+    <% } else { %>
     <script src="/public-dashboard/env.js"></script>
+    <% } %>
     <link rel="preload" href="/public-dashboard/assets/fonts/InterVariable.woff2" as="font" type="font/woff2" crossorigin>
     <style>
       @font-face {

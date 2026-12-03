@@ -20,6 +20,10 @@ import {
 } from "../../Utils/StatusPageCustomizations";
 import StatusPageSubscriberUnsubscribe from "Common/Types/StatusPage/StatusPageSubscriberUnsubscribe";
 import {
+  getBootstrappedStatusPageId,
+  STATUS_PAGE_BOOTSTRAP_GLOBAL,
+} from "Common/Types/StatusPage/StatusPageBootstrap";
+import {
   AddressNotSetUpError,
   AddressNotSetUpFacts,
   getAddressNotSetUpFacts,
@@ -295,6 +299,24 @@ const DashboardMasterPage: FunctionComponent<ComponentProps> = (
         return new ObjectID(id);
       }
     }
+
+    /*
+     * The page this address is, as the server that rendered the page's HTML
+     * found it a moment before (StatusPageBootstrap, #12396): the page's
+     * settings are asked for at once, with no round trip to the API first.
+     * Only at the address it was found by; anywhere else the API is asked.
+     */
+    const bootstrappedId: string | null = getBootstrappedStatusPageId({
+      bootstrap: (window as unknown as Record<string, unknown>)[
+        STATUS_PAGE_BOOTSTRAP_GLOBAL
+      ],
+      hostname: Navigation.getHostname().toString(),
+    });
+
+    if (bootstrappedId) {
+      return new ObjectID(bootstrappedId);
+    }
+
     // get status page id by hostname.
     const response: HTTPResponse<JSONObject> = await API.post<JSONObject>({
       url: URL.fromString(STATUS_PAGE_API_URL.toString()).addRoute(`/domain`),

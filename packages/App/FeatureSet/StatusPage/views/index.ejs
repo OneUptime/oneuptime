@@ -145,7 +145,22 @@
     <% if(typeof isSearchEngineIndexingEnabled !== 'undefined' && isSearchEngineIndexingEnabled === false){ %>
     <meta name="robots" content="noindex, nofollow">
     <% } %>
+    <%#
+      The app's environment, written here by the server that renders the
+      page so that the page waits on no request for it (#12396), and the
+      page this address is, for the app to start from rather than ask the
+      API which one it is (Common/Types/StatusPage/StatusPageBootstrap.ts).
+      Where the server writes neither - a standalone status page server -
+      the page loads env.js and the app asks, as they always did.
+    -%>
+    <% if (typeof frontendEnvironmentScript !== 'undefined' && frontendEnvironmentScript) { %>
+    <script><%- frontendEnvironmentScript %></script>
+    <% } else { %>
     <script src="/status-page/env.js"></script>
+    <% } %>
+    <% if (typeof statusPageBootstrapJson !== 'undefined' && statusPageBootstrapJson) { %>
+    <script>window.__ONEUPTIME_STATUS_PAGE__ = <%- statusPageBootstrapJson %>;</script>
+    <% } %>
     <link rel="icon" type="image/png" href="<%= typeof faviconUrl !== 'undefined' ? faviconUrl : '/status-page/assets/images/favicon.png' %>">
     <link rel="alternate" type="application/rss+xml" title="Status Page RSS" href="<%= typeof rssFeedPath !== 'undefined' && rssFeedPath ? rssFeedPath : '/rss' %>">
     <link rel="preload" href="/status-page/assets/fonts/InterVariable.woff2" as="font" type="font/woff2" crossorigin>
