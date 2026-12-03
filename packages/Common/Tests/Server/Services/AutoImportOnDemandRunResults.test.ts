@@ -212,6 +212,7 @@ function justClaimed(
     completedAt: null,
     scannedHostCount: 1024,
     respondedHostCount: 2,
+    version: 3,
     ...overrides,
   });
 }
@@ -314,7 +315,7 @@ describe("a scan's previous run, while the run Run Again queued waits for its fi
     expect(stamp.expectedData).toEqual({
       status: "In Progress",
       completedAt: null,
-      scannedHostCount: 1024,
+      version: 3,
       respondedHostCount: 2,
       statusMessage: DISCOVERY_SCAN_STARTED_MESSAGE,
     });
