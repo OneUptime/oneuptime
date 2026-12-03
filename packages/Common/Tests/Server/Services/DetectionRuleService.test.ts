@@ -468,6 +468,154 @@ describe("DetectionRuleService field-name trimming", () => {
 });
 
 /*
+ * Issue #12539: a field name sent as null - the column's own empty - failed
+ * the save with a server error, "Cannot read properties of null (reading
+ * 'trim')". A rule that never set a Group By Field or a Distinct Count Field
+ * holds null there (a Rule Library rule counts no distinct values), the API
+ * answers it as null, and the Edit form sends a field nobody touched back as
+ * it read it: so saving such a rule failed whatever was changed, and so did
+ * an API client clearing a field with null. Null is the feature off, as ''
+ * is, and is kept as it is; anything else that is not text is refused with
+ * what to send.
+ */
+describe("DetectionRuleService field names sent as null (#12539)", () => {
+  const GROUP_BY_FIELD_ERROR: string =
+    "Group By Field must be the name of a security event field, such as principalHost, or empty to group every match together.";
+  const DISTINCT_COUNT_FIELD_ERROR: string =
+    "Distinct Count Field must be the name of a security event field, such as principalUser, or empty to count matching events.";
+
+  test("an update that clears groupByField with null saves it empty", async () => {
+    const result: OnUpdate<DetectionRule> = await service.onBeforeUpdate(
+      buildUpdateBy({ groupByField: null as never }),
+    );
+
+    expect(result.updateBy.data.groupByField).toBeNull();
+  });
+
+  test("an update that clears distinctCountField with null saves it empty", async () => {
+    const result: OnUpdate<DetectionRule> = await service.onBeforeUpdate(
+      buildUpdateBy({ distinctCountField: null as never }),
+    );
+
+    expect(result.updateBy.data.distinctCountField).toBeNull();
+  });
+
+  test("an update of a Rule Library rule as the Edit form sends it - the distinct count field it never had as null - saves the change", async () => {
+    givenScheduledRows();
+
+    const result: OnUpdate<DetectionRule> = await service.onBeforeUpdate(
+      buildUpdateBy({
+        name: "Brute force from one IP",
+        sigmaRuleYaml: VALID_SIGMA_YAML,
+        isEnabled: true,
+        isRealTime: false,
+        evaluationIntervalInMinutes: 5,
+        matchCountThreshold: 20,
+        groupByField: " principalIp ",
+        distinctCountField: null as never,
+        description: null as never,
+        riskScore: null as never,
+        responseSteps: null as never,
+      }),
+    );
+
+    expect(result.updateBy.data.matchCountThreshold).toBe(20);
+    expect(result.updateBy.data.groupByField).toBe("principalIp");
+    expect(result.updateBy.data.distinctCountField).toBeNull();
+  });
+
+  test("a create that sends both as null saves them empty", async () => {
+    const rule: DetectionRule = buildRule({ name: "No grouping" });
+    rule.groupByField = null as never;
+    rule.distinctCountField = null as never;
+
+    const result: OnCreate<DetectionRule> = await service.onBeforeCreate(
+      buildCreateBy(rule),
+    );
+
+    expect(result.createBy.data.groupByField).toBeNull();
+    expect(result.createBy.data.distinctCountField).toBeNull();
+  });
+
+  test("a create with one null and one padded keeps the null and trims the other", async () => {
+    const rule: DetectionRule = buildRule({ name: "Users per IP" });
+    rule.groupByField = " principalIp\n";
+    rule.distinctCountField = null as never;
+
+    const result: OnCreate<DetectionRule> = await service.onBeforeCreate(
+      buildCreateBy(rule),
+    );
+
+    expect(result.createBy.data.groupByField).toBe("principalIp");
+    expect(result.createBy.data.distinctCountField).toBeNull();
+  });
+
+  const NOT_TEXT: Array<[string, unknown]> = [
+    ["a number", 5],
+    ["a switch", true],
+    ["an object", { field: "principalIp" }],
+    ["a list", ["principalIp"]],
+  ];
+
+  // What a save threw: a BadDataException is the API's 400, anything else its 500.
+  async function refusalOf(save: Promise<unknown>): Promise<Error> {
+    try {
+      await save;
+    } catch (error) {
+      return error as Error;
+    }
+
+    throw new Error("The save was expected to be refused.");
+  }
+
+  test.each(NOT_TEXT)(
+    "an update with %s for a field name is refused, saying what to send",
+    async (_kind: string, value: unknown) => {
+      const grouped: Error = await refusalOf(
+        service.onBeforeUpdate(buildUpdateBy({ groupByField: value as never })),
+      );
+
+      expect(grouped).toBeInstanceOf(BadDataException);
+      expect(grouped.message).toBe(GROUP_BY_FIELD_ERROR);
+
+      const counted: Error = await refusalOf(
+        service.onBeforeUpdate(
+          buildUpdateBy({ distinctCountField: value as never }),
+        ),
+      );
+
+      expect(counted).toBeInstanceOf(BadDataException);
+      expect(counted.message).toBe(DISTINCT_COUNT_FIELD_ERROR);
+    },
+  );
+
+  test.each(NOT_TEXT)(
+    "a create with %s for a field name is refused, saying what to send",
+    async (_kind: string, value: unknown) => {
+      const groupedRule: DetectionRule = buildRule({ name: "Grouped" });
+      groupedRule.groupByField = value as never;
+
+      const grouped: Error = await refusalOf(
+        service.onBeforeCreate(buildCreateBy(groupedRule)),
+      );
+
+      expect(grouped).toBeInstanceOf(BadDataException);
+      expect(grouped.message).toBe(GROUP_BY_FIELD_ERROR);
+
+      const countedRule: DetectionRule = buildRule({ name: "Counted" });
+      countedRule.distinctCountField = value as never;
+
+      const counted: Error = await refusalOf(
+        service.onBeforeCreate(buildCreateBy(countedRule)),
+      );
+
+      expect(counted).toBeInstanceOf(BadDataException);
+      expect(counted.message).toBe(DISTINCT_COUNT_FIELD_ERROR);
+    },
+  );
+});
+
+/*
  * A rule's own response steps (#9621) are saved as the plan reads them:
  * each with a part of the plan, an id of its own and words within their
  * bound, trimmed, one left without words left out - or refused with what to
