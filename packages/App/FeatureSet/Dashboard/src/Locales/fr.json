@@ -71388,5 +71388,6 @@
   "None: calls say the title.": "Aucun : les appels disent le titre.",
   "What on-call calls say about the incident or alert after the keys, in place of its title.": "Ce que les appels d'astreinte disent de l'incident ou de l'alerte après l'annonce des touches, à la place de son titre.",
   "{{severity}} on {{resourcesAffected}}. {{title}}.": "{{severity}} sur {{resourcesAffected}}. {{title}}.",
-  "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} n'est pas une valeur qu'un appel peut dire. Choisissez une variable dans Variables de modèle, ou retirez-la."
+  "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} n'est pas une valeur qu'un appel peut dire. Choisissez une variable dans Variables de modèle, ou retirez-la.",
+  "Compressed Recording": "Enregistrement compressé"
 }

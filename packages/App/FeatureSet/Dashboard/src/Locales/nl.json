@@ -71388,5 +71388,6 @@
   "None: calls say the title.": "Geen: oproepen zeggen de titel.",
   "What on-call calls say about the incident or alert after the keys, in place of its title.": "Wat oproepen voor dienst na de uitleg van de toetsen over het incident of de waarschuwing zeggen, in plaats van de titel.",
   "{{severity}} on {{resourcesAffected}}. {{title}}.": "{{severity}} op {{resourcesAffected}}. {{title}}.",
-  "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} is niet iets wat een oproep kan zeggen. Kies een variabele uit Sjabloonvariabelen, of haal hem weg."
+  "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} is niet iets wat een oproep kan zeggen. Kies een variabele uit Sjabloonvariabelen, of haal hem weg.",
+  "Compressed Recording": "Gecomprimeerde opname"
 }

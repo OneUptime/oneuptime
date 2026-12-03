@@ -71388,5 +71388,6 @@
   "None: calls say the title.": "कोई नहीं: कॉल शीर्षक बोलती हैं।",
   "What on-call calls say about the incident or alert after the keys, in place of its title.": "ऑन-कॉल कॉल कुंजियों के निर्देश के बाद, शीर्षक की जगह, घटना या अलर्ट के बारे में क्या कहती हैं।",
   "{{severity}} on {{resourcesAffected}}. {{title}}.": "{{resourcesAffected}} पर {{severity}}। {{title}}।",
-  "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} ऐसा कुछ नहीं है जो कॉल बोल सके। टेम्पलेट वेरिएबल में से कोई वेरिएबल चुनें, या इसे हटा दें।"
+  "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} ऐसा कुछ नहीं है जो कॉल बोल सके। टेम्पलेट वेरिएबल में से कोई वेरिएबल चुनें, या इसे हटा दें।",
+  "Compressed Recording": "संपीड़ित रिकॉर्डिंग"
 }

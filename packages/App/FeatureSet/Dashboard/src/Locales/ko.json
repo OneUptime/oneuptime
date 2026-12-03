@@ -71388,5 +71388,6 @@
   "None: calls say the title.": "없음: 통화에서 제목을 말합니다.",
   "What on-call calls say about the incident or alert after the keys, in place of its title.": "온콜 전화가 키 안내 뒤에 제목 대신 인시던트나 경고에 대해 말하는 내용입니다.",
   "{{severity}} on {{resourcesAffected}}. {{title}}.": "{{resourcesAffected}}에서 {{severity}}. {{title}}.",
-  "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}}은(는) 통화에서 말할 수 없는 값입니다. 템플릿 변수에서 변수를 고르거나 지우세요."
+  "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}}은(는) 통화에서 말할 수 없는 값입니다. 템플릿 변수에서 변수를 고르거나 지우세요.",
+  "Compressed Recording": "압축된 녹화"
 }

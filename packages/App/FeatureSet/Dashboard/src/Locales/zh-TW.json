@@ -71388,5 +71388,6 @@
   "None: calls say the title.": "無：通話會說出標題。",
   "What on-call calls say about the incident or alert after the keys, in place of its title.": "待命電話在按鍵提示之後代替標題，就事件或警示所說的內容。",
   "{{severity}} on {{resourcesAffected}}. {{title}}.": "{{resourcesAffected}} 發生 {{severity}}。{{title}}。",
-  "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} 不是通話可以說出的內容。請從「範本變數」中選擇變數，或將其刪除。"
+  "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} 不是通話可以說出的內容。請從「範本變數」中選擇變數，或將其刪除。",
+  "Compressed Recording": "壓縮的錄製"
 }

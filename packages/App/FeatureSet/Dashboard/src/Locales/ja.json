@@ -71388,5 +71388,6 @@
   "None: calls say the title.": "なし: 通話ではタイトルを読み上げます。",
   "What on-call calls say about the incident or alert after the keys, in place of its title.": "オンコール通話がキーの案内の後に、タイトルの代わりにインシデントやアラートについて話す内容です。",
   "{{severity}} on {{resourcesAffected}}. {{title}}.": "{{resourcesAffected}} で {{severity}}。{{title}}。",
-  "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} は通話で読み上げられません。「テンプレート変数」から変数を選ぶか、削除してください。"
+  "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} は通話で読み上げられません。「テンプレート変数」から変数を選ぶか、削除してください。",
+  "Compressed Recording": "圧縮された記録"
 }

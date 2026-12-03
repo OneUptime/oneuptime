@@ -71388,5 +71388,6 @@
   "None: calls say the title.": "Ingen: anrop sier tittelen.",
   "What on-call calls say about the incident or alert after the keys, in place of its title.": "Hva vaktanrop sier om hendelsen eller varselet etter beskjeden om tastene, i stedet for tittelen.",
   "{{severity}} on {{resourcesAffected}}. {{title}}.": "{{severity}} på {{resourcesAffected}}. {{title}}.",
-  "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} er ikke noe et anrop kan si. Velg en variabel under Malvariabler, eller fjern den."
+  "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} er ikke noe et anrop kan si. Velg en variabel under Malvariabler, eller fjern den.",
+  "Compressed Recording": "Komprimert opptak"
 }

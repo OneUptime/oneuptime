@@ -71388,5 +71388,6 @@
   "None: calls say the title.": "无：通话会说出标题。",
   "What on-call calls say about the incident or alert after the keys, in place of its title.": "值班电话在按键提示之后代替标题，就事件或警报所说的内容。",
   "{{severity}} on {{resourcesAffected}}. {{title}}.": "{{resourcesAffected}} 出现 {{severity}}。{{title}}。",
-  "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} 不是通话可以说出的内容。请从“模板变量”中选择变量，或将其删除。"
+  "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} 不是通话可以说出的内容。请从“模板变量”中选择变量，或将其删除。",
+  "Compressed Recording": "压缩的录制"
 }

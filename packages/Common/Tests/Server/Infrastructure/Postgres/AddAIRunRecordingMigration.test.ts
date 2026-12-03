@@ -138,6 +138,10 @@ describe("the AI Run Recording migration", () => {
         // Added to every table later (AddRecordCreatedByAndLastModifiedColumns, #10290).
         return !RecordActorUtil.isColumn(column);
       })
+      .filter((column: string): boolean => {
+        // Added later (CompressInvestigationRecordings1809188650000, #12381).
+        return column !== "compressedRecording";
+      })
       .sort();
 
     const created: Array<string> = Array.from(

@@ -71388,5 +71388,6 @@
   "None: calls say the title.": "Нет: звонки называют заголовок.",
   "What on-call calls say about the incident or alert after the keys, in place of its title.": "Что звонки дежурным говорят об инциденте или оповещении после подсказки о клавишах, вместо заголовка.",
   "{{severity}} on {{resourcesAffected}}. {{title}}.": "{{severity}}: {{resourcesAffected}}. {{title}}.",
-  "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} — не то, что может сказать звонок. Выберите переменную в разделе «Переменные шаблона» или удалите её."
+  "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} — не то, что может сказать звонок. Выберите переменную в разделе «Переменные шаблона» или удалите её.",
+  "Compressed Recording": "Сжатая запись"
 }

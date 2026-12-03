@@ -71388,5 +71388,6 @@
   "None: calls say the title.": "هیچ: تماس‌ها عنوان را می‌گویند.",
   "What on-call calls say about the incident or alert after the keys, in place of its title.": "آنچه تماس‌های آنکال پس از راهنمای کلیدها، به‌جای عنوان، دربارهٔ حادثه یا هشدار می‌گویند.",
   "{{severity}} on {{resourcesAffected}}. {{title}}.": "{{severity}} در {{resourcesAffected}}. {{title}}.",
-  "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} چیزی نیست که تماس بتواند بگوید. متغیری از متغیرهای قالب انتخاب کنید، یا آن را حذف کنید."
+  "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} چیزی نیست که تماس بتواند بگوید. متغیری از متغیرهای قالب انتخاب کنید، یا آن را حذف کنید.",
+  "Compressed Recording": "ضبط فشرده"
 }
