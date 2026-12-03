@@ -53,7 +53,7 @@ Gli orari sono in UTC, quindi converti dal tuo fuso orario quando scegli l'ora. 
 | `0 9 * * 1-5` | Ogni giorno feriale alle 9:00 UTC.     |
 | `0 9 * * 1`   | Ogni lunedì alle 9:00 UTC.             |
 
-Finché il flusso di lavoro è disattivato non viene pianificato nulla. Una pianificazione **Variabile** legge una variabile del flusso di lavoro o globale, come `{{local.variables.schedule}}`. Se non risulta un'espressione cron valida, il flusso di lavoro non viene pianificato, e un'esecuzione non riuscita nel suo elenco delle esecuzioni spiega perché.
+Finché il flusso di lavoro è disattivato non viene pianificato nulla. Una pianificazione **Variabile** legge una variabile del flusso di lavoro o globale, come `{{local.variables.schedule}}`. Un nuovo valore salvato nella variabile cambia subito la pianificazione, senza salvare il flusso di lavoro. Se non risulta un'espressione cron valida, il flusso di lavoro mantiene la pianificazione che aveva, e una riga **Non pianificata** nel suo elenco delle esecuzioni spiega perché. Una variabile eliminata lascia la pianificazione com'è.
 
 Per provare il flusso di lavoro senza aspettare la pianificazione, fai clic su **Esegui flusso di lavoro** nel **Costruttore**: avvia subito un'esecuzione.
 

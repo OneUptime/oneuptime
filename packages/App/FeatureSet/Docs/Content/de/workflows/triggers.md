@@ -53,7 +53,7 @@ Die Zeiten sind in UTC, rechnen Sie also von Ihrer eigenen Zeitzone um, wenn Sie
 | `0 9 * * 1-5` | Jeden Werktag um 9:00 UTC.             |
 | `0 9 * * 1`   | Jeden Montag um 9:00 UTC.              |
 
-Solange der Workflow aus ist, wird nichts eingeplant. Ein **Variable**-Zeitplan liest eine Workflow- oder globale Variable, etwa `{{local.variables.schedule}}`. Ergibt sie keinen gültigen Cron-Ausdruck, wird der Workflow nicht eingeplant, und eine fehlgeschlagene Ausführung in seiner Ausführungsliste sagt, warum.
+Solange der Workflow aus ist, wird nichts eingeplant. Ein **Variable**-Zeitplan liest eine Workflow- oder globale Variable, etwa `{{local.variables.schedule}}`. Ein neuer Wert, der in der Variable gespeichert wird, ändert den Zeitplan sofort, ohne dass der Workflow gespeichert wird. Ergibt er keinen gültigen Cron-Ausdruck, behält der Workflow seinen bisherigen Zeitplan, und eine Zeile **Nicht geplant** in seiner Ausführungsliste sagt, warum. Eine gelöschte Variable lässt den Zeitplan, wie er ist.
 
 Um den Workflow zu testen, ohne auf den Zeitplan zu warten, klicken Sie im **Editor** auf **Arbeitsablauf ausführen**: Das startet sofort eine Ausführung.
 

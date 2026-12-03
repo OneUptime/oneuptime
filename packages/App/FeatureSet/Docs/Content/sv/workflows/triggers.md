@@ -53,7 +53,7 @@ Tiderna är i UTC, så räkna om från din egen tidszon när du väljer timme. D
 | `0 9 * * 1-5` | Varje vardag kl. 9:00 UTC.             |
 | `0 9 * * 1`   | Varje måndag kl. 9:00 UTC.             |
 
-Inget schemaläggs medan arbetsflödet är avstängt. Ett schema med **Variabel** läser en arbetsflödesvariabel eller en global variabel, som `{{local.variables.schedule}}`. Blir den inte ett giltigt cron-uttryck schemaläggs inte arbetsflödet, och en misslyckad körning i dess lista över körningar säger varför.
+Inget schemaläggs medan arbetsflödet är avstängt. Ett schema med **Variabel** läser en arbetsflödesvariabel eller en global variabel, som `{{local.variables.schedule}}`. Ett nytt värde som sparas i variabeln ändrar schemat direkt, utan att arbetsflödet sparas. Blir det inte ett giltigt cron-uttryck behåller arbetsflödet det schema det hade, och en rad **Inte schemalagd** i dess lista över körningar säger varför. En borttagen variabel lämnar schemat som det är.
 
 För att testa arbetsflödet utan att vänta på schemat klickar du på **Kör arbetsflöde** i **Byggare**: det startar en körning direkt.
 
