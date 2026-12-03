@@ -16,6 +16,7 @@ import {
   extractInventoryResource,
 } from "../../../Types/Kubernetes/KubernetesInventoryExtractor";
 import { JSONObject } from "../../../Types/JSON";
+import { KUBERNETES_COMPLIANCE_SUMMARY_REFRESH_MINUTES } from "../../../Types/Kubernetes/Compliance/KubernetesComplianceSummary";
 import ObjectID from "../../../Types/ObjectID";
 import {
   PlainValue,
@@ -427,7 +428,7 @@ describe("KubernetesResourceService.bulkUpsert", () => {
     expect(query).toHaveBeenCalledTimes(1);
   });
 
-  test("marks the cluster's inventory changed once, when an object appeared or what one declares changed", async () => {
+  test("marks the cluster's inventory changed once, when an object appeared or what one declares changed, and its compliance due (#12345)", async () => {
     const pods: Array<ParsedKubernetesResource> = [];
     for (let index: number = 0; index < 600; index++) {
       pods.push(pod({ name: `checkout-${index}` }));
@@ -444,10 +445,17 @@ describe("KubernetesResourceService.bulkUpsert", () => {
 
     expect(query).toHaveBeenCalledTimes(3);
     const [mark, params] = query.mock.calls[2]!;
+    /*
+     * Due no sooner than the refresh interval after its last scoring, and
+     * never later than it was due already.
+     */
     expect(collapsed(mark)).toBe(
-      `UPDATE "KubernetesCluster" SET "inventoryChangedAt" = now() WHERE "_id" = $1`,
+      `UPDATE "KubernetesCluster" SET "inventoryChangedAt" = now(), "complianceSummaryDueAt" = LEAST( "complianceSummaryDueAt", GREATEST( now(), "complianceSummaryRefreshedAt" + make_interval(mins => $2::int) ) ) WHERE "_id" = $1`,
     );
-    expect(params).toEqual([CLUSTER.toString()]);
+    expect(params).toEqual([
+      CLUSTER.toString(),
+      KUBERNETES_COMPLIANCE_SUMMARY_REFRESH_MINUTES,
+    ]);
   });
 
   test("says a row changed the inventory when it is new or what it declares changed, or a node's status did", async () => {
@@ -469,8 +477,8 @@ describe("KubernetesResourceService.bulkUpsert", () => {
 
     expect(removed).toBe(3);
     expect(query).toHaveBeenCalledTimes(2);
-    expect(query.mock.calls[1]![0]).toContain(
-      `UPDATE "KubernetesCluster" SET "inventoryChangedAt" = now()`,
+    expect(collapsed(query.mock.calls[1]![0])).toBe(
+      `UPDATE "KubernetesCluster" SET "inventoryChangedAt" = now(), "complianceSummaryDueAt" = LEAST( "complianceSummaryDueAt", GREATEST( now(), "complianceSummaryRefreshedAt" + make_interval(mins => $2::int) ) ) WHERE "_id" = $1`,
     );
   });
 

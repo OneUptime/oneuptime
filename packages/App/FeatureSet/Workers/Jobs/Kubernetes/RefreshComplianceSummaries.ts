@@ -14,13 +14,14 @@ import KubernetesClusterComplianceSummary, {
  * Runs every 5 minutes, the agent's default resourceSpecs interval: each
  * cluster that is due is scored against its hardening frameworks again and
  * its summary kept on its record, for Kubernetes' Compliance page, which
- * compares every cluster without scoring any. Due is a cluster never
- * scored, one whose agent reports and was scored over 15 minutes ago (its
- * snapshots have landed since), and any scored over an hour ago, so a
- * setting changed through the API or an accepted finding that expired shows
- * within the hour (KubernetesClusterComplianceSummary). Oldest first, at
- * most 100 a run, until the run's deadline; a cluster that fails is tried
- * again next run.
+ * compares every cluster without scoring any. Due (#12345,
+ * KubernetesCluster.complianceSummaryDueAt) is a cluster never scored; one
+ * whose inventory changed, 15 minutes after its last scoring at the
+ * soonest; one whose compliance settings changed, however they were
+ * changed; one with an accepted finding that expired; and any scored about
+ * six hours ago, nothing having changed (KubernetesClusterComplianceSummary).
+ * The one due longest first, read from an index, at most 100 a run, until
+ * the run's deadline; a cluster that fails is tried again next run.
  * ------------------------------------------------------------------
  */
 

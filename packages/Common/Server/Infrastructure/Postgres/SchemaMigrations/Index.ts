@@ -1265,6 +1265,8 @@ import { AddKubernetesInventoryFingerprints1809188450000 } from "./1809188450000
 import { AddProjectPaymentProviderIdIndexes1809188460000 } from "./1809188460000-AddProjectPaymentProviderIdIndexes";
 import { SetKubernetesInventoryFillfactor1809188470000 } from "./1809188470000-SetKubernetesInventoryFillfactor";
 import { AddProjectKeptPaymentMethod1809188480000 } from "./1809188480000-AddProjectKeptPaymentMethod";
+import { AddKubernetesClusterComplianceSummaryDueAt1809188490000 } from "./1809188490000-AddKubernetesClusterComplianceSummaryDueAt";
+import { AddKubernetesClusterComplianceSummaryDueIndex1809188500000 } from "./1809188500000-AddKubernetesClusterComplianceSummaryDueIndex";
 
 export default [
   InitialMigration,
@@ -2534,4 +2536,6 @@ export default [
   AddProjectPaymentProviderIdIndexes1809188460000,
   SetKubernetesInventoryFillfactor1809188470000,
   AddProjectKeptPaymentMethod1809188480000,
+  AddKubernetesClusterComplianceSummaryDueAt1809188490000,
+  AddKubernetesClusterComplianceSummaryDueIndex1809188500000,
 ];

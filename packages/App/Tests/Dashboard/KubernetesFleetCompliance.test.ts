@@ -89,10 +89,16 @@ function summary(
   };
 }
 
+/*
+ * A cluster as its record keeps it. Nothing its compliance reads changed
+ * since it was scored: due again by its summary's max age, five and a half
+ * hours on (#12345) - unless dueAt says when else.
+ */
 function cluster(
   name: string,
   complianceSummary: KubernetesComplianceSummary | null,
   isConnected: boolean = true,
+  dueAt?: string,
 ): KubernetesFleetCluster {
   return {
     id: `${name}-id`,
@@ -101,6 +107,13 @@ function cluster(
     lastSeenAt: minutesAgo(1),
     complianceSummary,
     complianceSummaryRefreshedAt: complianceSummary?.refreshedAt || null,
+    complianceSummaryDueAt:
+      dueAt ||
+      (complianceSummary
+        ? new Date(
+            new Date(complianceSummary.refreshedAt).getTime() + 330 * 60000,
+          ).toISOString()
+        : minutesAgo(60)),
   };
 }
 
@@ -130,6 +143,7 @@ function fleet(): Array<KubernetesFleetComplianceRow> {
       ]),
     ),
     cluster("new-cluster", null),
+    // A setting changed 40 minutes ago, five after it was scored: due since.
     cluster(
       "staging",
       summary(
@@ -140,6 +154,8 @@ function fleet(): Array<KubernetesFleetComplianceRow> {
         ],
         minutesAgo(45),
       ),
+      true,
+      minutesAgo(40),
     ),
     cluster(
       "edge",
@@ -214,6 +230,69 @@ describe("a cluster's row", () => {
       // Its agent stopped: scores from its last report.
       ["edge", KubernetesComplianceSummaryFreshness.Disconnected],
     ]);
+  });
+
+  /*
+   * #12345: a summary is scored again when what it reads changes, so its
+   * age says nothing of whether the job is behind - how long it has been
+   * due does.
+   */
+  test("a summary hours old that nothing changed on is fresh; one due for over half an hour is late", () => {
+    const scoredHoursAgo: KubernetesComplianceSummary = summary(
+      [framework(BASELINE, 100)],
+      minutesAgo(5 * 60),
+    );
+    const freshnessOf: (
+      each: KubernetesFleetCluster,
+    ) => KubernetesComplianceSummaryFreshness = (
+      each: KubernetesFleetCluster,
+    ): KubernetesComplianceSummaryFreshness => {
+      return toFleetComplianceRow(each, NOW).freshness;
+    };
+
+    expect(freshnessOf(cluster("quiet", scoredHoursAgo))).toBe(
+      KubernetesComplianceSummaryFreshness.Fresh,
+    );
+    // Due 30 minutes ago: the job runs every five, so not late yet.
+    expect(
+      freshnessOf(cluster("due", scoredHoursAgo, true, minutesAgo(30))),
+    ).toBe(KubernetesComplianceSummaryFreshness.Fresh);
+    expect(
+      freshnessOf(cluster("behind", scoredHoursAgo, true, minutesAgo(31))),
+    ).toBe(KubernetesComplianceSummaryFreshness.Late);
+    // Its agent stopped: the summary is from its last report, due or not.
+    expect(
+      freshnessOf(cluster("stopped", scoredHoursAgo, false, minutesAgo(90))),
+    ).toBe(KubernetesComplianceSummaryFreshness.Disconnected);
+  });
+
+  test("a record from a server that does not say when it is due: due by the summary's max age", () => {
+    const freshnessOf: (
+      refreshedAt: string,
+    ) => KubernetesComplianceSummaryFreshness = (
+      refreshedAt: string,
+    ): KubernetesComplianceSummaryFreshness => {
+      return toFleetComplianceRow(
+        {
+          ...cluster(
+            "older-server",
+            summary([framework(BASELINE, 100)], refreshedAt),
+          ),
+          complianceSummaryDueAt: null,
+        },
+        NOW,
+      ).freshness;
+    };
+
+    expect(freshnessOf(minutesAgo(45))).toBe(
+      KubernetesComplianceSummaryFreshness.Fresh,
+    );
+    expect(freshnessOf(minutesAgo(6 * 60 + 30))).toBe(
+      KubernetesComplianceSummaryFreshness.Fresh,
+    );
+    expect(freshnessOf(minutesAgo(6 * 60 + 31))).toBe(
+      KubernetesComplianceSummaryFreshness.Late,
+    );
   });
 
   test("a summary that is not one reads as not scored yet", () => {

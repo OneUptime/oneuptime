@@ -22,6 +22,7 @@ import {
   KUBERNETES_VOLUME_FILL_MAX_WINDOW_MS,
   KubernetesStorageRow,
 } from "../../Types/Kubernetes/KubernetesStorageHealth";
+import { KUBERNETES_COMPLIANCE_SUMMARY_REFRESH_MINUTES } from "../../Types/Kubernetes/Compliance/KubernetesComplianceSummary";
 import {
   truncateLongText,
   truncateShortText,
@@ -693,14 +694,29 @@ export class Service extends DatabaseService<Model> {
 
   /*
    * The cluster's inventory changed: an object appeared or went, or what
-   * one declares changed (KubernetesCluster.inventoryChangedAt).
+   * one declares changed (KubernetesCluster.inventoryChangedAt). So its
+   * compliance is due again (#12345): no sooner than
+   * KUBERNETES_COMPLIANCE_SUMMARY_REFRESH_MINUTES after its last scoring,
+   * and never later than it was due already.
    */
   private async markInventoryChanged(
     kubernetesClusterId: ObjectID,
   ): Promise<void> {
     await this.getRepository().manager.query(
-      `UPDATE "KubernetesCluster" SET "inventoryChangedAt" = now() WHERE "_id" = $1`,
-      [kubernetesClusterId.toString()],
+      `UPDATE "KubernetesCluster"
+          SET "inventoryChangedAt" = now(),
+              "complianceSummaryDueAt" = LEAST(
+                "complianceSummaryDueAt",
+                GREATEST(
+                  now(),
+                  "complianceSummaryRefreshedAt" + make_interval(mins => $2::int)
+                )
+              )
+        WHERE "_id" = $1`,
+      [
+        kubernetesClusterId.toString(),
+        KUBERNETES_COMPLIANCE_SUMMARY_REFRESH_MINUTES,
+      ],
     );
   }
 

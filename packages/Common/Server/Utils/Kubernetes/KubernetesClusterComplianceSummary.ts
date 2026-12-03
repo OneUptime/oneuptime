@@ -1,10 +1,9 @@
-import KubernetesCluster from "../../../Models/DatabaseModels/KubernetesCluster";
-import LIMIT_MAX from "../../../Types/Database/LimitMax";
 import ObjectID from "../../../Types/ObjectID";
 import { KubernetesComplianceResponse } from "../../../Types/Kubernetes/Compliance/KubernetesComplianceApiTypes";
 import {
+  KUBERNETES_COMPLIANCE_SUMMARY_REFRESH_MINUTES,
   KubernetesComplianceSummary,
-  isKubernetesComplianceSummaryDue,
+  getKubernetesComplianceSummaryNextDueAt,
   summarizeKubernetesCompliance,
 } from "../../../Types/Kubernetes/Compliance/KubernetesComplianceSummary";
 import KubernetesClusterService from "../../Services/KubernetesClusterService";
@@ -25,20 +24,43 @@ import KubernetesClusterCompliance from "./KubernetesClusterCompliance";
  *     cluster someone just changed a switch on, or accepted a finding of,
  *     is that change's at once (KubernetesResourceAPI.getCompliance);
  *   - by the Kubernetes:RefreshComplianceSummaries job, every five minutes,
- *     for each cluster that is due: never scored, its agent reporting and
- *     scored over KUBERNETES_COMPLIANCE_SUMMARY_REFRESH_MINUTES ago - its
- *     snapshots, pulled every five minutes, have landed since - or scored
- *     over KUBERNETES_COMPLIANCE_SUMMARY_MAX_AGE_MINUTES ago whatever its
- *     agent does, so a setting changed through the API, or an accepted
- *     finding that expired, shows within the hour.
+ *     for each cluster that is due (KubernetesCluster.complianceSummaryDueAt,
+ *     #12345): one never scored; one whose inventory changed, no sooner
+ *     than KUBERNETES_COMPLIANCE_SUMMARY_REFRESH_MINUTES after its last
+ *     scoring (KubernetesResourceService); one whose compliance settings
+ *     changed (DataSecurityComplianceSettingService); one with a finding
+ *     accepted until a time that has come; and one whose summary reached
+ *     its max age. A cluster nothing changed on is scored every few hours,
+ *     not every fifteen minutes, and the job reads the clusters it scores,
+ *     not the fleet.
  *
  * Written as OneUptime's own bookkeeping, in one statement and without the
- * update path's hooks (updateColumnsByIdWithoutHooks): nobody changed the
- * cluster, so nothing is audited, no workflow runs, and updatedAt stays.
+ * update path's hooks: nobody changed the cluster, so nothing is audited,
+ * no workflow runs, and updatedAt stays.
  */
 
 // The most clusters one run of the job scores; the rest are next.
 export const MAX_SUMMARIES_PER_RUN: number = 100;
+
+/*
+ * What a scoring's change mark is: when the cluster is due and when its
+ * inventory last changed, to the microsecond, in UTC whatever the
+ * session's time zone. Read before a scoring and asked again, by the
+ * statement that writes its summary: still the same, nothing that marks
+ * the cluster due landed while it scored, and its next scoring is due when
+ * the answer says; not the same, an agent's pull or a setting landed in
+ * the meantime - perhaps after the scoring read it - and the cluster stays
+ * due within KUBERNETES_COMPLIANCE_SUMMARY_REFRESH_MINUTES. A change is
+ * never lost to a scoring that ran beside it.
+ */
+const TIMESTAMP_TEXT: string = `'YYYY-MM-DD"T"HH24:MI:SS.US'`;
+
+export const COMPLIANCE_SUMMARY_CHANGE_MARK_SQL: string = `concat_ws('|',
+  to_char("complianceSummaryDueAt" AT TIME ZONE 'UTC', ${TIMESTAMP_TEXT}),
+  COALESCE(to_char("inventoryChangedAt" AT TIME ZONE 'UTC', ${TIMESTAMP_TEXT}), '-'))`;
+
+// The clusters the job looks after: no list shows an archived one.
+const SCORED_CLUSTERS_SQL: string = `"isArchived" = false AND "deletedAt" IS NULL`;
 
 export interface ComplianceSummaryCluster {
   id: ObjectID;
@@ -54,27 +76,79 @@ export interface ComplianceSummaryRefreshResult {
   left: number;
 }
 
+interface DueClusterRow {
+  _id: string;
+  projectId: string;
+  name: string | null;
+  clusterIdentifier: string | null;
+  provider: string | null;
+}
+
 export default class KubernetesClusterComplianceSummary {
-  // A cluster's answer, as its summary keeps it, written on its record.
+  /*
+   * The cluster's change mark now (COMPLIANCE_SUMMARY_CHANGE_MARK_SQL),
+   * read just before it is scored; null for a cluster that is gone.
+   */
+  @CaptureSpan()
+  public static async readChangeMark(
+    clusterId: ObjectID,
+  ): Promise<string | null> {
+    const rows: Array<{ changeMark: string | null }> = await this.query(
+      `SELECT ${COMPLIANCE_SUMMARY_CHANGE_MARK_SQL} AS "changeMark"
+         FROM "KubernetesCluster" WHERE "_id" = $1`,
+      [clusterId.toString()],
+    );
+
+    return rows[0]?.changeMark || null;
+  }
+
+  /*
+   * A cluster's answer, as its summary keeps it, written on its record with
+   * when the cluster is due again. `changeMark` is what readChangeMark said
+   * before the answer was worked out; with none, the cluster stays due
+   * within the refresh interval, as when the mark moved.
+   */
   @CaptureSpan()
   public static async store(data: {
     clusterId: ObjectID;
     compliance: KubernetesComplianceResponse;
     refreshedAt: Date;
+    changeMark: string | null;
   }): Promise<KubernetesComplianceSummary> {
     const summary: KubernetesComplianceSummary = summarizeKubernetesCompliance(
       data.compliance,
       data.refreshedAt,
     );
-
-    await KubernetesClusterService.updateColumnsByIdWithoutHooks({
-      id: data.clusterId,
-      data: {
-        complianceSummary: summary,
-        complianceSummaryRefreshedAt: data.refreshedAt,
-      },
-      skipUpdateDateColumn: true,
+    const nextDueAt: Date = getKubernetesComplianceSummaryNextDueAt({
+      clusterId: data.clusterId.toString(),
+      refreshedAt: data.refreshedAt,
+      compliance: data.compliance,
     });
+    const dueAgainSoon: Date = new Date(
+      data.refreshedAt.getTime() +
+        KUBERNETES_COMPLIANCE_SUMMARY_REFRESH_MINUTES * 60000,
+    );
+
+    await this.query(
+      `UPDATE "KubernetesCluster"
+          SET "complianceSummary" = $2::jsonb,
+              "complianceSummaryRefreshedAt" = $3,
+              "complianceSummaryDueAt" = CASE
+                WHEN $4::text IS NOT NULL
+                 AND ${COMPLIANCE_SUMMARY_CHANGE_MARK_SQL} = $4::text
+                THEN $5::timestamptz
+                ELSE LEAST("complianceSummaryDueAt", $6::timestamptz)
+              END
+        WHERE "_id" = $1`,
+      [
+        data.clusterId.toString(),
+        JSON.stringify(summary),
+        data.refreshedAt,
+        data.changeMark,
+        nextDueAt,
+        dueAgainSoon,
+      ],
+    );
 
     return summary;
   }
@@ -88,6 +162,7 @@ export default class KubernetesClusterComplianceSummary {
     clusterId: ObjectID;
     compliance: KubernetesComplianceResponse;
     refreshedAt: Date;
+    changeMark: string | null;
   }): Promise<void> {
     try {
       await this.store(data);
@@ -104,6 +179,7 @@ export default class KubernetesClusterComplianceSummary {
     cluster: ComplianceSummaryCluster,
     now: Date,
   ): Promise<KubernetesComplianceSummary> {
+    const changeMark: string | null = await this.readChangeMark(cluster.id);
     const compliance: KubernetesComplianceResponse =
       await KubernetesClusterCompliance.readCompliance({
         projectId: cluster.projectId,
@@ -119,72 +195,51 @@ export default class KubernetesClusterComplianceSummary {
       clusterId: cluster.id,
       compliance,
       refreshedAt: now,
+      changeMark,
     });
   }
 
   /*
-   * The clusters due, oldest summary first - one never scored before any -
-   * at most `limit` of them. Archived clusters are left alone: no list
-   * shows them.
+   * The clusters due, the one due longest first, at most `limit` of them,
+   * read by the index on (isArchived, complianceSummaryDueAt): as many rows
+   * as the run scores, however many clusters the fleet holds. How many are
+   * due in all is counted only when they fill the run.
    */
   @CaptureSpan()
   public static async findDueClusters(data: {
     now: Date;
     limit: number;
   }): Promise<{ due: Array<ComplianceSummaryCluster>; dueCount: number }> {
-    const clusters: Array<KubernetesCluster> =
-      await KubernetesClusterService.findBy({
-        query: { isArchived: false },
-        select: {
-          _id: true,
-          projectId: true,
-          name: true,
-          clusterIdentifier: true,
-          provider: true,
-          otelCollectorStatus: true,
-          complianceSummaryRefreshedAt: true,
-        },
-        skip: 0,
-        limit: LIMIT_MAX,
-        props: { isRoot: true },
-      });
-    const due: Array<KubernetesCluster> = clusters
-      .filter((cluster: KubernetesCluster): boolean => {
-        return (
-          Boolean(cluster._id && cluster.projectId) &&
-          isKubernetesComplianceSummaryDue({
-            refreshedAt: cluster.complianceSummaryRefreshedAt,
-            isConnected: cluster.otelCollectorStatus === "connected",
-            now: data.now,
-          })
-        );
-      })
-      .sort((a: KubernetesCluster, b: KubernetesCluster): number => {
-        return (
-          (a.complianceSummaryRefreshedAt
-            ? new Date(a.complianceSummaryRefreshedAt).getTime()
-            : 0) -
-          (b.complianceSummaryRefreshedAt
-            ? new Date(b.complianceSummaryRefreshedAt).getTime()
-            : 0)
-        );
-      });
+    const rows: Array<DueClusterRow> = await this.query(
+      `SELECT "_id", "projectId", "name", "clusterIdentifier", "provider"
+         FROM "KubernetesCluster"
+        WHERE ${SCORED_CLUSTERS_SQL} AND "complianceSummaryDueAt" <= $1
+        ORDER BY "complianceSummaryDueAt"
+        LIMIT $2`,
+      [data.now, data.limit],
+    );
+    let dueCount: number = rows.length;
+
+    if (rows.length >= data.limit) {
+      const counted: Array<{ dueCount: number | string }> = await this.query(
+        `SELECT count(*) AS "dueCount"
+           FROM "KubernetesCluster"
+          WHERE ${SCORED_CLUSTERS_SQL} AND "complianceSummaryDueAt" <= $1`,
+        [data.now],
+      );
+      dueCount = Math.max(rows.length, Number(counted[0]?.dueCount || 0));
+    }
 
     return {
-      dueCount: due.length,
-      due: due
-        .slice(0, data.limit)
-        .map((cluster: KubernetesCluster): ComplianceSummaryCluster => {
-          return {
-            id: new ObjectID(cluster._id!.toString()),
-            projectId: new ObjectID(cluster.projectId!.toString()),
-            name:
-              cluster.name?.toString() ||
-              cluster.clusterIdentifier?.toString() ||
-              cluster._id!.toString(),
-            provider: cluster.provider || null,
-          };
-        }),
+      dueCount,
+      due: rows.map((row: DueClusterRow): ComplianceSummaryCluster => {
+        return {
+          id: new ObjectID(row._id.toString()),
+          projectId: new ObjectID(row.projectId.toString()),
+          name: row.name || row.clusterIdentifier || row._id.toString(),
+          provider: row.provider || null,
+        };
+      }),
     };
   }
 
@@ -229,5 +284,15 @@ export default class KubernetesClusterComplianceSummary {
     }
 
     return result;
+  }
+
+  private static async query<T>(
+    sql: string,
+    parameters: Array<unknown>,
+  ): Promise<Array<T>> {
+    return (await KubernetesClusterService.getRepository().manager.query(
+      sql,
+      parameters,
+    )) as Array<T>;
   }
 }

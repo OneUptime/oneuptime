@@ -19,33 +19,57 @@ import { KubernetesComplianceRequirementResult } from "./KubernetesComplianceSco
  *
  * It is worked out from the very answer the cluster's own Compliance page
  * draws, so the two never disagree: when that page is opened, and by the
- * Kubernetes:RefreshComplianceSummaries job, as the agent's snapshots land.
+ * Kubernetes:RefreshComplianceSummaries job, when what it reads changed
+ * (#12345).
  * Its frameworks are a list keyed by the name a setting stores, so a
  * framework added to the scoring - the NSA/CISA hardening guide, the node
  * controls a kube-bench job reads - is summarized and drawn with no change
  * here.
  */
 
-// Raised when the summary changes shape, so a reader can tell an old one apart.
+/*
+ * Raised when the summary changes shape, so a reader can tell an old one
+ * apart. Raise it with a migration that makes every cluster due
+ * (UPDATE "KubernetesCluster" SET "complianceSummaryDueAt" = now()): a
+ * summary of another version reads as not scored yet, and a cluster nothing
+ * changed on is scored again only by its max age (#12345).
+ */
 export const KUBERNETES_COMPLIANCE_SUMMARY_VERSION: number = 1;
 
 /*
- * How often a cluster whose agent reports is scored again: the agent's
- * snapshots land every five minutes by default, and the job looks every
- * five minutes too.
+ * WHEN A CLUSTER IS SCORED AGAIN (#12345). A score changes only when what
+ * it reads changes, so a cluster is due (KubernetesCluster
+ * .complianceSummaryDueAt):
+ *
+ *   - when its inventory changed - an object appeared or went, what one
+ *     declares changed, a node's kubelet moved - and this long after its
+ *     last scoring at the soonest: the agent pulls every five minutes, and
+ *     a cluster whose workloads churn, a CronJob's pods or a rollout, is
+ *     scored at most this often, as every reporting cluster was before;
+ *   - at once when one of its compliance settings changed, however it was
+ *     changed (the API, Terraform, a workflow, its page);
+ *   - when a finding accepted on it expires;
+ *   - and, when nothing changed, by its max age below.
  */
 export const KUBERNETES_COMPLIANCE_SUMMARY_REFRESH_MINUTES: number = 15;
 
 /*
- * The oldest any summary is let get, whether or not its agent reports: a
- * setting changed through the API, or an accepted finding that expired, is
- * scored within it.
+ * The oldest a summary is let get when nothing it reads changed: a release
+ * that scores something new reaches every summary within it.
  */
-export const KUBERNETES_COMPLIANCE_SUMMARY_MAX_AGE_MINUTES: number = 60;
+export const KUBERNETES_COMPLIANCE_SUMMARY_MAX_AGE_MINUTES: number = 360;
 
 /*
- * Older than this, a reporting cluster's summary is late - the job is behind
- * or failing - and its row says so.
+ * The last part of the max age, over which the clusters scored together
+ * are spread: each one's next scoring lands this much before its max age
+ * at most, by its id and the time it was scored. A fleet scored in one run
+ * - after an upgrade, say - is not due in one run again six hours on.
+ */
+export const KUBERNETES_COMPLIANCE_SUMMARY_MAX_AGE_SPREAD_MINUTES: number = 60;
+
+/*
+ * Due for longer than this, a reporting cluster's summary is late - the
+ * job is behind or failing - and its row says so.
  */
 export const KUBERNETES_COMPLIANCE_SUMMARY_LATE_MINUTES: number =
   KUBERNETES_COMPLIANCE_SUMMARY_REFRESH_MINUTES * 2;
@@ -316,32 +340,63 @@ function minutesBetween(from: Date, to: Date): number {
   return (to.getTime() - from.getTime()) / 60000;
 }
 
+function addMinutes(date: Date, minutes: number): Date {
+  return new Date(date.getTime() + minutes * 60000);
+}
+
 /*
- * Whether a cluster's summary is due to be worked out again: one never
- * scored; one whose agent reports, past the refresh interval, as its
- * snapshots have moved on since; and any past the most it may age.
+ * A number in [0, 1) that a text always gives the same of (32-bit FNV-1a):
+ * where in the spread a cluster's next scoring lands. Not a secret, and the
+ * same in the browser as on the server.
  */
-export function isKubernetesComplianceSummaryDue(data: {
-  refreshedAt: Date | string | null | undefined;
-  isConnected: boolean;
-  now: Date;
-}): boolean {
-  if (!data.refreshedAt) {
-    return true;
+function spreadOf(text: string): number {
+  let hash: number = 0x811c9dc5;
+
+  for (let index: number = 0; index < text.length; index++) {
+    hash ^= text.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
   }
 
-  const refreshedAt: Date = new Date(data.refreshedAt);
+  return hash / 0x100000000;
+}
 
-  if (Number.isNaN(refreshedAt.getTime())) {
-    return true;
-  }
-
-  const age: number = minutesBetween(refreshedAt, data.now);
-
-  return (
-    age >= KUBERNETES_COMPLIANCE_SUMMARY_MAX_AGE_MINUTES ||
-    (data.isConnected && age >= KUBERNETES_COMPLIANCE_SUMMARY_REFRESH_MINUTES)
+/*
+ * When a summary just worked out is due again if nothing it reads changes
+ * first: its max age, less a part of the spread its cluster's id and the
+ * time it was scored pick - or sooner, when a finding it accepts expires
+ * before then, as the finding fails again from that time.
+ */
+export function getKubernetesComplianceSummaryNextDueAt(data: {
+  clusterId: string;
+  refreshedAt: Date;
+  compliance: Pick<KubernetesComplianceResponse, "frameworks">;
+}): Date {
+  let dueAt: Date = addMinutes(
+    data.refreshedAt,
+    KUBERNETES_COMPLIANCE_SUMMARY_MAX_AGE_MINUTES -
+      KUBERNETES_COMPLIANCE_SUMMARY_MAX_AGE_SPREAD_MINUTES *
+        spreadOf(`${data.clusterId}|${data.refreshedAt.toISOString()}`),
   );
+
+  for (const framework of data.compliance.frameworks || []) {
+    for (const acceptance of framework.acceptances || []) {
+      if (acceptance.isExpired || !acceptance.expiresAt) {
+        continue;
+      }
+
+      const expiresAt: Date = new Date(acceptance.expiresAt);
+
+      if (
+        !Number.isNaN(expiresAt.getTime()) &&
+        expiresAt.getTime() > data.refreshedAt.getTime() &&
+        expiresAt.getTime() < dueAt.getTime()
+      ) {
+        dueAt = expiresAt;
+      }
+    }
+  }
+
+  return dueAt;
 }
 
 // How far a summary can be trusted, as the page says it.
@@ -356,8 +411,16 @@ export enum KubernetesComplianceSummaryFreshness {
   Missing = "Missing",
 }
 
+/*
+ * A reporting cluster's summary is late once it has been due for longer
+ * than KUBERNETES_COMPLIANCE_SUMMARY_LATE_MINUTES: the job is behind, or
+ * fails on it. A summary that is old because nothing it reads changed is
+ * not late. Where when it is due is not known - an older server's record -
+ * it is due by its max age.
+ */
 export function getKubernetesComplianceSummaryFreshness(data: {
   refreshedAt: Date | string | null | undefined;
+  dueAt?: Date | string | null | undefined;
   isConnected: boolean;
   now: Date;
 }): KubernetesComplianceSummaryFreshness {
@@ -369,7 +432,15 @@ export function getKubernetesComplianceSummaryFreshness(data: {
     return KubernetesComplianceSummaryFreshness.Disconnected;
   }
 
-  return minutesBetween(new Date(data.refreshedAt), data.now) >
+  const dueAt: Date =
+    data.dueAt && !Number.isNaN(new Date(data.dueAt).getTime())
+      ? new Date(data.dueAt)
+      : addMinutes(
+          new Date(data.refreshedAt),
+          KUBERNETES_COMPLIANCE_SUMMARY_MAX_AGE_MINUTES,
+        );
+
+  return minutesBetween(dueAt, data.now) >
     KUBERNETES_COMPLIANCE_SUMMARY_LATE_MINUTES
     ? KubernetesComplianceSummaryFreshness.Late
     : KubernetesComplianceSummaryFreshness.Fresh;

@@ -7,11 +7,15 @@ import PodmanHostService from "./PodmanHostService";
 import ServiceService from "./ServiceService";
 import Model from "../../Models/DatabaseModels/DataSecurityComplianceSetting";
 import CreateBy from "../Types/Database/CreateBy";
-import { OnCreate, OnUpdate } from "../Types/Database/Hooks";
+import DeleteBy from "../Types/Database/DeleteBy";
+import { OnCreate, OnDelete, OnUpdate } from "../Types/Database/Hooks";
+import QueryHelper from "../Types/Database/QueryHelper";
 import UpdateBy from "../Types/Database/UpdateBy";
 import RelationIdUtil from "../Utils/Database/RelationIdUtil";
+import logger from "../Utils/Logger";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import ColumnLength from "../../Types/Database/ColumnLength";
+import LIMIT_MAX from "../../Types/Database/LimitMax";
 import OneUptimeDate from "../../Types/Date";
 import BadDataException from "../../Types/Exception/BadDataException";
 import ObjectID from "../../Types/ObjectID";
@@ -548,6 +552,129 @@ export class Service extends ProjectReferencesService<Model> {
       TURNED_OFF_BY_KEYS,
       updateBy.props.userId || null,
     );
+  }
+
+  /*
+   * A Kubernetes cluster's setting made, changed or removed - on its page,
+   * through the API, Terraform or a workflow - makes the cluster's
+   * compliance summary due at once (#12345): the next run of
+   * Kubernetes:RefreshComplianceSummaries scores it, where a cluster
+   * nothing changed on waits for its summary's max age. Marked once the
+   * write is done, so no scoring between the mark and the write reads the
+   * settings from before it.
+   */
+  @CaptureSpan()
+  protected override async onCreateSuccess(
+    onCreate: OnCreate<Model>,
+    createdItem: Model,
+  ): Promise<Model> {
+    const created: Model = await super.onCreateSuccess(onCreate, createdItem);
+
+    await Service.markClustersDue(Service.getClusterIds([createdItem]));
+
+    return created;
+  }
+
+  // A setting's cluster never changes (createOnlyColumnAccess): read after.
+  @CaptureSpan()
+  protected override async onUpdateSuccess(
+    onUpdate: OnUpdate<Model>,
+    updatedItemIds: Array<ObjectID>,
+  ): Promise<OnUpdate<Model>> {
+    const updated: OnUpdate<Model> = await super.onUpdateSuccess(
+      onUpdate,
+      updatedItemIds,
+    );
+
+    if (updatedItemIds.length === 0) {
+      return updated;
+    }
+
+    const settings: Array<Model> = await this.findBy({
+      query: {
+        _id: QueryHelper.any(updatedItemIds),
+        resourceType: DataStoreResourceKind.KubernetesCluster,
+      },
+      select: { resourceType: true, resourceId: true },
+      skip: 0,
+      limit: LIMIT_MAX,
+      props: { isRoot: true },
+    });
+
+    await Service.markClustersDue(Service.getClusterIds(settings));
+
+    return updated;
+  }
+
+  // The clusters of the settings a delete removes, read before they go.
+  @CaptureSpan()
+  protected override async onBeforeDelete(
+    deleteBy: DeleteBy<Model>,
+  ): Promise<OnDelete<Model>> {
+    const onDelete: OnDelete<Model> = await super.onBeforeDelete(deleteBy);
+    const settings: Array<Model> = await this.findRowsAndHoldDeleteToThem(
+      onDelete.deleteBy,
+      { resourceType: true, resourceId: true },
+    );
+
+    return {
+      deleteBy: onDelete.deleteBy,
+      carryForward: { clusterIds: Service.getClusterIds(settings) },
+    };
+  }
+
+  @CaptureSpan()
+  protected override async onDeleteSuccess(
+    onDelete: OnDelete<Model>,
+    itemIdsBeforeDelete: Array<ObjectID>,
+  ): Promise<OnDelete<Model>> {
+    const deleted: OnDelete<Model> = await super.onDeleteSuccess(
+      onDelete,
+      itemIdsBeforeDelete,
+    );
+    const carried: { clusterIds?: Array<ObjectID> } | null | undefined =
+      onDelete.carryForward as { clusterIds?: Array<ObjectID> } | null;
+
+    await Service.markClustersDue(carried?.clusterIds || []);
+
+    return deleted;
+  }
+
+  // The Kubernetes clusters these settings are of.
+  public static getClusterIds(settings: Array<Model>): Array<ObjectID> {
+    const ids: Array<ObjectID> = [];
+
+    for (const setting of settings) {
+      if (
+        setting.resourceType === DataStoreResourceKind.KubernetesCluster &&
+        setting.resourceId
+      ) {
+        ids.push(new ObjectID(setting.resourceId.toString()));
+      }
+    }
+
+    return ids;
+  }
+
+  /*
+   * OneUptime's own bookkeeping, after the person's write is done: a
+   * failure is logged, never handed on, and the summary catches up by its
+   * max age.
+   */
+  private static async markClustersDue(
+    clusterIds: Array<ObjectID>,
+  ): Promise<void> {
+    if (clusterIds.length === 0) {
+      return;
+    }
+
+    try {
+      await KubernetesClusterService.markComplianceSummaryDue(clusterIds);
+    } catch (err) {
+      logger.error(
+        `Kubernetes compliance summaries of clusters ${clusterIds.join(", ")} were not marked due: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
   }
 
   // Whether the record a setting names is the project's own.

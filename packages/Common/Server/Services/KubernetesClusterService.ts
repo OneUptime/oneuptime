@@ -1458,6 +1458,38 @@ export class Service extends ProjectReferencesService<Model> {
     );
   }
 
+  /*
+   * A compliance setting of these clusters changed (#12345), however it was
+   * changed - their page, the API, Terraform, a workflow: their summaries
+   * are due at once, for the next run of Kubernetes:RefreshComplianceSummaries.
+   *
+   * Set to now even on a cluster due already, so its change mark moves
+   * (KubernetesClusterComplianceSummary): a scoring of it running at this
+   * moment may have read the settings before the change, and keeps it due.
+   */
+  @CaptureSpan()
+  public async markComplianceSummaryDue(
+    clusterIds: Array<ObjectID>,
+  ): Promise<void> {
+    const ids: Array<string> = Array.from(
+      new Set(
+        clusterIds.map((id: ObjectID): string => {
+          return id.toString();
+        }),
+      ),
+    );
+
+    if (ids.length === 0) {
+      return;
+    }
+
+    await this.getRepository().manager.query(
+      `UPDATE "KubernetesCluster" SET "complianceSummaryDueAt" = now()
+        WHERE "_id" = ANY($1::uuid[])`,
+      [ids],
+    );
+  }
+
   /**
    * Display name for this Kubernetes cluster, or an empty string when the row is
    * gone. Feed writers call this on a best-effort basis, so a missing row must
