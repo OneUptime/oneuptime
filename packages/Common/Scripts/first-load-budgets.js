@@ -143,7 +143,8 @@ const PAGES = [
     // 2026-12-03: counted as a browser is sent it (#12520): 653,799 bytes (638.5 KiB), the brotli the build writes, which every browser takes over https (#12392), where gzip level 5, which the ingress no longer sends a browser, counted 785,966 - 2.5 KiB under 770 KiB - and plain http's gzip level 9 counts 773,359. The ceiling about 2% above it.
     // 2026-12-03: 644,545 bytes (629.4 KiB), loading moment-timezone's time zone data from 1970 on (#12417): 9,360 bytes less; plain http's gzip counts 757,453, 16,087 less. The ceiling lowered to about 2% above it.
     // 2026-12-03: 632,376 bytes (617.6 KiB), the permissions' descriptions loaded only by the pages that show one (#12424): 12,141 bytes less; plain http's gzip counts 742,712, 14,772 less. The ceiling lowered to about 2% above it.
-    ceiling: 630 * KIB,
+    // 2026-12-03: 624,907 bytes (610.3 KiB), OneUptime's wordmark an image file of its own, not base64 inside a script (#12421): 7,539 bytes less; plain http's gzip counts 733,676, 9,145 less. The page loads the file beside them, 4,893 bytes a browser keeps across deploys, and no ceiling counts an image. The ceiling lowered to about 2% above it.
+    ceiling: 623 * KIB,
   },
   {
     frontend: "Accounts",
@@ -161,7 +162,8 @@ const PAGES = [
     // 2026-12-03: counted as a browser is sent it (#12520): 642,752 bytes (627.7 KiB), the brotli the build writes, which every browser takes over https (#12392), where gzip level 5, which the ingress no longer sends a browser, counted 773,862, and plain http's gzip level 9 counts 760,790. The ceiling about 2% above it.
     // 2026-12-03: 633,471 bytes (618.6 KiB), loading moment-timezone's time zone data from 1970 on (#12417): 9,404 bytes less; plain http's gzip counts 744,884, 16,092 less. The ceiling lowered to about 2% above it.
     // 2026-12-03: 621,313 bytes (606.8 KiB), the permissions' descriptions loaded only by the pages that show one (#12424): 12,095 bytes less; plain http's gzip counts 730,140, 14,767 less. The ceiling lowered to about 2% above it.
-    ceiling: 619 * KIB,
+    // 2026-12-03: 613,846 bytes (599.5 KiB), OneUptime's wordmark an image file of its own, not base64 inside a script (#12421): 7,547 bytes less; plain http's gzip counts 721,108, 9,150 less. The page loads the file beside them, 4,893 bytes a browser keeps across deploys, and no ceiling counts an image. The ceiling lowered to about 2% above it.
+    ceiling: 612 * KIB,
   },
   {
     frontend: "StatusPage",
@@ -208,7 +210,8 @@ const PAGES = [
     // 2026-12-03: 2,197,020 bytes (2145.5 KiB) in 578 files, the monitors' pages loading when they are first opened (#12616): the same 2,416 modules, but the ones those pages share with it are cut into 29 more files, 13,696 bytes more; plain http's gzip counts 2,587,022, 13,383 more. The ceiling kept, 29.5 KiB above it.
     // 2026-12-03: 2,186,093 bytes (2134.9 KiB), the permissions' descriptions loaded only by the pages that show one (#12424): 11,437 bytes less; plain http's gzip counts 2,573,540, 13,903 less. The ceiling kept, 40.1 KiB above it.
     // 2026-12-03: 1,609,787 bytes (1572.1 KiB) in 490 files, the command palette and Ask AI each a file of their own, fetched once the page has settled or at once when one is opened before then (#12412), and with them what only they imported, most of it every kind of monitor's alert templates and metric catalogs, which Ask AI's guided-setup links brought: 577,063 bytes and 89 files less; plain http's gzip counts 1,871,945, 701,990 less. The ceiling lowered to about 2% above it.
-    ceiling: 1604 * KIB,
+    // 2026-12-03: 1,600,152 bytes (1562.6 KiB), OneUptime's wordmark and mark image files of their own, not base64 inside a script (#12421): 10,081 bytes less; plain http's gzip counts 1,860,879, 11,914 less. The header loads the one it draws beside them, the wordmark's 4,893 bytes or the mark's 1,788, which a browser keeps across deploys, and no ceiling counts an image. The ceiling lowered to about 2% above it.
+    ceiling: 1594 * KIB,
   },
   {
     frontend: "Dashboard",
@@ -220,7 +223,8 @@ const PAGES = [
     // 2026-12-03: 2,505,211 bytes (2446.5 KiB) in 686 files, react-beautiful-dnd and the react-redux it runs on loaded by the first list that drags, not with the column picker and the cards view every table imports (#12416): 33,586 bytes and 3 files less; plain http's gzip counts 2,932,645, 37,877 less. The ceiling lowered to about 2% above it.
     // 2026-12-03: 2,493,629 bytes (2435.2 KiB), the permissions' descriptions loaded only by the pages that show one (#12424): 11,411 bytes less; plain http's gzip counts 2,918,859, 13,922 less. The ceiling lowered to about 2% above it.
     // 2026-12-03: 1,933,164 bytes (1887.9 KiB) in 607 files, the command palette and Ask AI each a file of their own, fetched once the page has settled or at once when one is opened before then (#12412), and with them what only they imported, most of it every kind of monitor's alert templates and metric catalogs, which Ask AI's guided-setup links brought: 561,717 bytes and 80 files less; plain http's gzip counts 2,234,477, 685,277 less. The ceiling lowered to about 2% above it.
-    ceiling: 1926 * KIB,
+    // 2026-12-03: 1,923,558 bytes (1878.5 KiB), OneUptime's wordmark and mark image files of their own, not base64 inside a script (#12421): 10,026 bytes less; plain http's gzip counts 2,223,468, 11,922 less. The header loads the one it draws beside them, the wordmark's 4,893 bytes or the mark's 1,788, which a browser keeps across deploys, and no ceiling counts an image. The ceiling lowered to about 2% above it.
+    ceiling: 1917 * KIB,
   },
   {
     frontend: "AdminDashboard",
@@ -230,7 +234,8 @@ const PAGES = [
     // 2026-12-03: 1,312,318 bytes (1281.6 KiB), loading moment-timezone's time zone data from 1970 on (#12417): 8,628 bytes less; plain http's gzip counts 1,553,300, 16,140 less. The ceiling lowered to about 2% above it.
     // 2026-12-03: 1,282,662 bytes (1252.6 KiB) in 132 files, react-beautiful-dnd and the react-redux it runs on loaded by the first list that drags, not with the column picker and the cards view every table imports (#12416): 33,125 bytes and 1 file less; plain http's gzip counts 1,520,464, 37,674 less. The ceiling lowered to about 2% above it.
     // 2026-12-03: 1,271,143 bytes (1241.4 KiB), the permissions' descriptions loaded only by the pages that show one (#12424): 12,198 bytes less; plain http's gzip counts 1,507,007, 13,985 less. The ceiling lowered to about 2% above it.
-    ceiling: 1267 * KIB,
+    // 2026-12-03: 1,263,675 bytes (1234.1 KiB), OneUptime's wordmark an image file of its own, not base64 inside a script (#12421): 7,715 bytes less; plain http's gzip counts 1,497,540, 9,868 less. The page loads the file beside them, 4,893 bytes a browser keeps across deploys, and no ceiling counts an image. The ceiling lowered to about 2% above it.
+    ceiling: 1259 * KIB,
   },
 ];
 

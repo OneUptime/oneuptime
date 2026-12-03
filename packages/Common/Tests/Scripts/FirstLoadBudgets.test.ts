@@ -979,7 +979,7 @@ describe("the pages' ceilings", () => {
         (bytes(note[1]!) * 1.02) / 1024,
       );
       const ceiling: number = Number(note[5]);
-      // A later change's note between it and the ceiling, which took more off (#12412).
+      // A later change's note between it and the ceiling, which took more off (#12412, #12421).
       const isLoweredSince: boolean = note[4]!.trim().length > 0;
 
       // The descriptions were about 12 KB of every page's brotli.
@@ -996,7 +996,7 @@ describe("the pages' ceilings", () => {
   test("the Dashboard's pages each say beside them what fetching the command palette and Ask AI once the page has settled took off them, their ceilings lowered with it (#12412)", () => {
     const notes: Array<RegExpMatchArray> = Array.from(
       source.matchAll(
-        /\/\/ 2026-12-03: ([\d,]+) bytes \([\d.]+ KiB\) in [\d,]+ files, the command palette and Ask AI each a file of their own, [^\n]*\(#12412\)[^\n]*: ([\d,]+) bytes and [\d,]+ files less; plain http's gzip counts [\d,]+, [\d,]+ less\. The ceiling lowered to about 2% above it\.\n\s*ceiling: (\d+) \* KIB,/g,
+        /\/\/ 2026-12-03: ([\d,]+) bytes \([\d.]+ KiB\) in [\d,]+ files, the command palette and Ask AI each a file of their own, [^\n]*\(#12412\)[^\n]*: ([\d,]+) bytes and [\d,]+ files less; plain http's gzip counts [\d,]+, [\d,]+ less\. The ceiling lowered to about 2% above it\.\n((?:\s*\/\/ [^\n]*\n)*)\s*ceiling: (\d+) \* KIB,/g,
       ),
     );
     const bytes: (written: string) => number = (written: string): number => {
@@ -1007,10 +1007,78 @@ describe("the pages' ceilings", () => {
     expect(notes).toHaveLength(2);
 
     for (const note of notes) {
+      const twoPercentAbove: number = Math.ceil(
+        (bytes(note[1]!) * 1.02) / 1024,
+      );
+      const ceiling: number = Number(note[4]);
+      // A later change's note between it and the ceiling, which took more off (#12421).
+      const isLoweredSince: boolean = note[3]!.trim().length > 0;
+
       // At least half a megabyte off each, as a browser is sent it.
       expect(bytes(note[2]!)).toBeGreaterThan(512 * 1024);
-      // About 2% above what it measured, in whole KiB.
-      expect(Number(note[3])).toBe(Math.ceil((bytes(note[1]!) * 1.02) / 1024));
+      // About 2% above what it measured, in whole KiB, or lower since.
+      expect(ceiling).toBeLessThanOrEqual(twoPercentAbove);
+      if (!isLoweredSince) {
+        expect(ceiling).toBe(twoPercentAbove);
+      }
+    }
+  });
+
+  test("each page that draws OneUptime's logo says beside it what loading the logo as a file of its own took off it, its ceiling lowered with it, and the pages that draw none have no such note (#12421)", () => {
+    const bytes: (written: string) => number = (written: string): number => {
+      return Number(written.replace(/,/g, ""));
+    };
+    // The notes beside a page: from its name to its ceiling.
+    const notesOf: (page: Page) => string = (page: Page): string => {
+      const start: number = source.indexOf(
+        `page: ${JSON.stringify(page.page)}`,
+      );
+      const end: number = source.indexOf("ceiling:", start);
+
+      expect([page.page, start >= 0 && end > start]).toEqual([page.page, true]);
+
+      return source.slice(start, end);
+    };
+    // Its last note, so the ceiling below it is the one it set.
+    const NOTE: RegExp =
+      /\/\/ 2026-12-03: ([\d,]+) bytes \([\d.]+ KiB\), OneUptime's (wordmark an image file of its own|wordmark and mark image files of their own), not base64 inside a script \(#12421\): ([\d,]+) bytes less; plain http's gzip counts [\d,]+, [\d,]+ less\. The (?:page|header) loads [^\n]+, and no ceiling counts an image\. The ceiling lowered to about 2% above it\.\n\s*$/;
+    // The pages whose frontends draw ProductLogo, and what each draws.
+    const DRAWN: Record<string, string> = {
+      Accounts: "wordmark an image file of its own",
+      Dashboard: "wordmark and mark image files of their own",
+      AdminDashboard: "wordmark an image file of its own",
+    };
+
+    for (const page of Budgets.PAGES) {
+      const notes: string = notesOf(page);
+      const drawn: string | undefined = DRAWN[page.frontend];
+
+      if (!drawn) {
+        // The status page and the public dashboard: built as they were.
+        expect([page.page, notes.includes("#12421")]).toEqual([
+          page.page,
+          false,
+        ]);
+        continue;
+      }
+
+      const note: RegExpMatchArray | null = notes.match(NOTE);
+
+      expect([page.page, note?.[2]]).toEqual([page.page, drawn]);
+
+      /*
+       * The wordmark was 7,317 bytes of each of these pages' brotli as a
+       * data: URL; the Dashboard's mark about 2.7 KB more. Its address
+       * stands in for each.
+       */
+      expect(bytes(note![3]!)).toBeGreaterThan(
+        page.frontend === "Dashboard" ? 9.5 * 1024 : 7 * 1024,
+      );
+      // Lowered to about 2% above what it measured, in whole KiB.
+      expect([page.page, page.ceiling]).toEqual([
+        page.page,
+        Math.ceil((bytes(note![1]!) * 1.02) / 1024) * 1024,
+      ]);
     }
   });
 
