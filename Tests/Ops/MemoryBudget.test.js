@@ -14,6 +14,12 @@
  * from the 8 GB minimum to 16 GB, a value someone set is never changed, and
  * a server of 16 GB or more is left as it was - and to the shape config.env
  * is written in.
+ *
+ * probe-1 also gets a container memory limit (#12514), which holds its
+ * synthetic checks' browsers: 2048m on every server sized, left out of what
+ * the limits come to, and given only while config.env leaves both of the
+ * probe's synthetic settings to it, as a config.env from release 18.3.0 or
+ * earlier does not.
  */
 
 const fs = require("fs");
@@ -58,9 +64,37 @@ const EIGHT_GB_LIMITS = {
   CLICKHOUSE_MAX_SERVER_MEMORY_USAGE: String(2560 * MEBIBYTE),
   VALKEY_MAX_MEMORY: "448mb",
   GLOBAL_PROBE_1_NODE_MAX_HEAP_MB: "448",
+  GLOBAL_PROBE_1_MEMORY_LIMIT: "2048m",
   INGRESS_NODE_MAX_HEAP_MB: "384",
   GLOBAL_RUNNER_NODE_MAX_HEAP_MB: "384",
 };
+
+// probe-1's synthetic settings as config.example.env had them up to 18.3.0.
+const SYNTHETIC_SETTINGS_BEFORE = [
+  "GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY=4",
+  "GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES=1610612736",
+];
+
+// config.example.env with probe-1's synthetic settings as 18.3.0 shipped them.
+function withSyntheticSettingsBefore(template) {
+  const before = template
+    .replace(
+      /^GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY=$/m,
+      SYNTHETIC_SETTINGS_BEFORE[0],
+    )
+    .replace(
+      /^GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES=$/m,
+      SYNTHETIC_SETTINGS_BEFORE[1],
+    );
+
+  expect(
+    SYNTHETIC_SETTINGS_BEFORE.every((line) => {
+      return before.split("\n").includes(line);
+    }),
+  ).toBe(true);
+
+  return before;
+}
 
 function budgetOf(setting) {
   return BUDGETS.find((budget) => {
@@ -133,6 +167,7 @@ describe("the limits", () => {
       ["CLICKHOUSE_MAX_SERVER_MEMORY_USAGE", 2560],
       ["VALKEY_MAX_MEMORY", 448],
       ["GLOBAL_PROBE_1_NODE_MAX_HEAP_MB", 448],
+      ["GLOBAL_PROBE_1_MEMORY_LIMIT", 2048],
       ["INGRESS_NODE_MAX_HEAP_MB", 384],
       ["GLOBAL_RUNNER_NODE_MAX_HEAP_MB", 384],
     ]);
@@ -144,6 +179,7 @@ describe("the limits", () => {
       CLICKHOUSE_MAX_SERVER_MEMORY_USAGE: String(3776 * MEBIBYTE),
       VALKEY_MAX_MEMORY: "704mb",
       GLOBAL_PROBE_1_NODE_MAX_HEAP_MB: "704",
+      GLOBAL_PROBE_1_MEMORY_LIMIT: "2048m",
       INGRESS_NODE_MAX_HEAP_MB: "512",
       GLOBAL_RUNNER_NODE_MAX_HEAP_MB: "512",
     });
@@ -156,6 +192,7 @@ describe("the limits", () => {
       CLICKHOUSE_MAX_SERVER_MEMORY_USAGE: String(1152 * MEBIBYTE),
       VALKEY_MAX_MEMORY: "256mb",
       GLOBAL_PROBE_1_NODE_MAX_HEAP_MB: "384",
+      GLOBAL_PROBE_1_MEMORY_LIMIT: "2048m",
       INGRESS_NODE_MAX_HEAP_MB: "384",
       GLOBAL_RUNNER_NODE_MAX_HEAP_MB: "384",
     });
@@ -164,14 +201,34 @@ describe("the limits", () => {
       CLICKHOUSE_MAX_SERVER_MEMORY_USAGE: String(1024 * MEBIBYTE),
       VALKEY_MAX_MEMORY: "256mb",
       GLOBAL_PROBE_1_NODE_MAX_HEAP_MB: "384",
+      GLOBAL_PROBE_1_MEMORY_LIMIT: "2048m",
       INGRESS_NODE_MAX_HEAP_MB: "384",
       GLOBAL_RUNNER_NODE_MAX_HEAP_MB: "384",
     });
   });
 
+  test("probe-1's container limit is the same 2048m on every server sized: one synthetic check of up to 1.5 GiB beside the 384 MiB the probe keeps, in whole GiB", () => {
+    const probeLimit = budgetOf("GLOBAL_PROBE_1_MEMORY_LIMIT");
+
+    expect(probeLimit.divisor).toBeNull();
+    // As the probe asks for it (SyntheticMemoryBudget's memoryForChecks(1)).
+    expect(probeLimit.minimumMb).toBe(Math.ceil((384 + 1536) / 1024) * 1024);
+    for (let memory = 1 * GB; memory < SIZED_BELOW_BYTES; memory += 0.37 * GB) {
+      expect({ memory, megabytes: sizedMbOf(probeLimit, memory) }).toEqual({
+        memory,
+        megabytes: 2048,
+      });
+    }
+    expect(
+      valuesOf(budgetFor(SIZED_BELOW_BYTES - 1)).GLOBAL_PROBE_1_MEMORY_LIMIT,
+    ).toBe("2048m");
+  });
+
   test("each is a whole number of 64 MB, its share rounded down, at least its least", () => {
     for (let memory = 1 * GB; memory < SIZED_BELOW_BYTES; memory += 0.37 * GB) {
-      for (const budget of BUDGETS) {
+      for (const budget of BUDGETS.filter((shared) => {
+        return shared.divisor !== null;
+      })) {
         const megabytes = sizedMbOf(budget, memory);
         const share = memory / MEBIBYTE / budget.divisor;
 
@@ -267,6 +324,22 @@ describe("reading a limit as the service reads it", () => {
     expect(megabytesOf(valkey, "2tb")).toBeNull();
   });
 
+  test("a container's limit: as Compose reads mem_limit, b, k, m, g and t of 1024 with an i or a b after them or not, any case, and 0 for none", () => {
+    const container = budgetOf("GLOBAL_PROBE_1_MEMORY_LIMIT");
+
+    expect(megabytesOf(container, "2048m")).toBe(2048);
+    expect(megabytesOf(container, "2g")).toBe(2048);
+    expect(megabytesOf(container, "2GiB")).toBe(2048);
+    expect(megabytesOf(container, "2 gb")).toBe(2048);
+    expect(megabytesOf(container, "1.5g")).toBe(1536);
+    expect(megabytesOf(container, "2097152k")).toBe(2048);
+    expect(megabytesOf(container, String(2048 * MEBIBYTE))).toBe(2048);
+    expect(megabytesOf(container, "0")).toBe(0);
+    expect(megabytesOf(container, "")).toBeNull();
+    expect(megabytesOf(container, "lots")).toBeNull();
+    expect(megabytesOf(container, "2 GB of memory")).toBeNull();
+  });
+
   test("PostgreSQL's shared buffers: with a unit, or a bare number of 8 kB pages, and 256 MB when empty", () => {
     expect(sharedBuffersMbOf("256MB")).toBe(256);
     expect(sharedBuffersMbOf("1GB")).toBe(1024);
@@ -292,6 +365,26 @@ describe("what the limits come to", () => {
 
   test("an 8 GB server's limits and the 256 MB of shared buffers come to 6400 MB", () => {
     expect(limitsTotalMb(sized(), EIGHT_GB_SERVER)).toBe(6400);
+  });
+
+  test("probe-1's container limit is left out, whatever it is: its synthetic checks hold their browsers only while they run", () => {
+    expect(budgetOf("GLOBAL_PROBE_1_MEMORY_LIMIT").counted).toBe(false);
+    for (const limit of ["", "0", "4g", "64g"]) {
+      expect(
+        limitsTotalMb(
+          sized([`GLOBAL_PROBE_1_MEMORY_LIMIT=${limit}`]),
+          EIGHT_GB_SERVER,
+        ),
+      ).toBe(6400);
+    }
+    // ...and every other limit is counted.
+    expect(
+      BUDGETS.filter((budget) => {
+        return budget.counted === false;
+      }).map((budget) => {
+        return budget.setting;
+      }),
+    ).toEqual(["GLOBAL_PROBE_1_MEMORY_LIMIT"]);
   });
 
   test("ClickHouse takes the smaller of its cap and its share of the memory; 0 is its share alone", () => {
@@ -352,6 +445,15 @@ describe("config.env, sized", () => {
         value: "",
       });
     }
+    // ...and every setting that would hold one back empty too.
+    for (const budget of BUDGETS) {
+      for (const setting of budget.heldBy || []) {
+        expect({ setting, value: settings.get(setting) }).toEqual({
+          setting,
+          value: "",
+        });
+      }
+    }
   });
 
   test("a new install's config.env: each empty limit filled where it is, and nothing else changed", () => {
@@ -376,6 +478,7 @@ describe("config.env, sized", () => {
       }),
     );
     expect(result.kept).toEqual([]);
+    expect(result.held).toEqual([]);
   });
 
   test("a second start changes nothing", () => {
@@ -385,6 +488,131 @@ describe("config.env, sized", () => {
     expect(twice.contents).toBe(once);
     expect(twice.sized).toEqual([]);
     expect(twice.kept).toHaveLength(BUDGETS.length);
+    expect(twice.held).toEqual([]);
+  });
+
+  test("probe-1's synthetic settings as a config.env from 18.3.0 or earlier has them: every limit sized but probe-1's, which they hold back, and nothing changed of them", () => {
+    const before = withSyntheticSettingsBefore(TEMPLATE);
+    const result = sizeMemoryBudget(before, EIGHT_GB_SERVER);
+    const settings = readSettings(result.contents);
+
+    expect(valuesOf(result.sized)).toEqual(
+      Object.fromEntries(
+        Object.entries(EIGHT_GB_LIMITS).filter(([setting]) => {
+          return setting !== "GLOBAL_PROBE_1_MEMORY_LIMIT";
+        }),
+      ),
+    );
+    expect(result.held).toEqual([
+      {
+        setting: "GLOBAL_PROBE_1_MEMORY_LIMIT",
+        value: "2048m",
+        by: [
+          {
+            setting: "GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY",
+            value: "4",
+          },
+          {
+            setting:
+              "GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES",
+            value: "1610612736",
+          },
+        ],
+      },
+    ]);
+    expect(settings.get("GLOBAL_PROBE_1_MEMORY_LIMIT")).toBe("");
+    expect(
+      settings.get("GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY"),
+    ).toBe("4");
+    expect(
+      settings.get(
+        "GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES",
+      ),
+    ).toBe("1610612736");
+
+    // The next start: still held back, and nothing else to size.
+    const next = sizeMemoryBudget(result.contents, EIGHT_GB_SERVER);
+
+    expect(next.contents).toBe(result.contents);
+    expect(next.sized).toEqual([]);
+    expect(next.held).toEqual(result.held);
+  });
+
+  test.each([
+    [
+      "the number at once",
+      "GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY=1",
+    ],
+    [
+      "the memory of each",
+      "GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES=1073741824",
+    ],
+  ])(
+    "either of probe-1's synthetic settings, set, holds its limit back: %s",
+    (_name, line) => {
+      const result = sizeMemoryBudget(
+        `HOST=oneuptime.example.com\n${line}\n`,
+        EIGHT_GB_SERVER,
+      );
+
+      expect(
+        result.held.map((entry) => {
+          return [entry.setting, entry.by];
+        }),
+      ).toEqual([
+        [
+          "GLOBAL_PROBE_1_MEMORY_LIMIT",
+          [{ setting: line.split("=")[0], value: line.split("=")[1] }],
+        ],
+      ]);
+      expect(result.contents).not.toContain("GLOBAL_PROBE_1_MEMORY_LIMIT");
+    },
+  );
+
+  test("once both are emptied, the next start gives probe-1 its limit", () => {
+    const held = sizeMemoryBudget(
+      withSyntheticSettingsBefore(TEMPLATE),
+      EIGHT_GB_SERVER,
+    ).contents;
+    const emptied = held
+      .replace(/^(GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY=)4$/m, "$1")
+      .replace(
+        /^(GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES=)1610612736$/m,
+        "$1",
+      );
+    const result = sizeMemoryBudget(emptied, EIGHT_GB_SERVER);
+
+    expect(emptied).not.toBe(held);
+    expect(result.sized).toEqual([
+      { setting: "GLOBAL_PROBE_1_MEMORY_LIMIT", value: "2048m" },
+    ]);
+    expect(result.held).toEqual([]);
+    expect(
+      readSettings(result.contents).get("GLOBAL_PROBE_1_MEMORY_LIMIT"),
+    ).toBe("2048m");
+  });
+
+  test("a probe-1 limit someone set is kept, whatever its synthetic settings say", () => {
+    const result = sizeMemoryBudget(
+      ["GLOBAL_PROBE_1_MEMORY_LIMIT=6g", ...SYNTHETIC_SETTINGS_BEFORE, ""].join(
+        "\n",
+      ),
+      EIGHT_GB_SERVER,
+    );
+
+    expect(result.held).toEqual([]);
+    expect(result.kept).toEqual([
+      {
+        setting: "GLOBAL_PROBE_1_MEMORY_LIMIT",
+        value: "6g",
+        megabytes: 6144,
+        sizedValue: "2048m",
+        sizedMegabytes: 2048,
+      },
+    ]);
+    expect(
+      readSettings(result.contents).get("GLOBAL_PROBE_1_MEMORY_LIMIT"),
+    ).toBe("6g");
   });
 
   test("a value someone set is kept, even at another server size; an emptied one is sized again", () => {
@@ -505,7 +733,17 @@ describe("config.env, sized", () => {
   test("a server of 16 GB or more: config.env is left exactly as it was", () => {
     const result = sizeMemoryBudget(TEMPLATE, 16 * GB);
 
-    expect(result).toEqual({ contents: TEMPLATE, sized: [], kept: [] });
+    expect(result).toEqual({
+      contents: TEMPLATE,
+      sized: [],
+      kept: [],
+      held: [],
+    });
+
+    // probe-1 gets no limit there either, whatever its synthetic settings.
+    expect(
+      sizeMemoryBudget(withSyntheticSettingsBefore(TEMPLATE), 16 * GB).held,
+    ).toEqual([]);
   });
 });
 
@@ -517,6 +755,7 @@ describe("what npm start says", () => {
       memoryBytes: memoryBytes,
       sized: result.sized,
       kept: result.kept,
+      held: result.held,
       settings: readSettings(result.contents),
       reportTotal: reportTotal === undefined ? true : reportTotal,
     });
@@ -527,7 +766,61 @@ describe("what npm start says", () => {
       {
         level: "ok",
         message:
+          "Sized each service's memory limit to the 8.1 GB Docker has, in config.env: APP_NODE_MAX_HEAP_MB=1920, CLICKHOUSE_MAX_SERVER_MEMORY_USAGE=2684354560, VALKEY_MAX_MEMORY=448mb, GLOBAL_PROBE_1_NODE_MAX_HEAP_MB=448, GLOBAL_PROBE_1_MEMORY_LIMIT=2048m, INGRESS_NODE_MAX_HEAP_MB=384 and GLOBAL_RUNNER_NODE_MAX_HEAP_MB=384. With PostgreSQL's shared buffers, the limits come to 6.7 GB, 83% of it, not counting probe-1's synthetic checks, which its own limit holds. npm start keeps a value you set there; empty one to have it sized again.",
+      },
+    ]);
+  });
+
+  test("an install whose config.env sets probe-1's synthetic settings, as 18.3.0's did: every other limit sized, and why probe-1 has none said, at every start until both are emptied", () => {
+    const before = withSyntheticSettingsBefore(TEMPLATE);
+    const heldBack = {
+      level: "warn",
+      message:
+        "probe-1 has no memory limit, so its synthetic checks have only the server's memory to hold them. config.env sets GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY=4 and GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES=1610612736, which the probe keeps whatever its limit is, so npm start does not give it GLOBAL_PROBE_1_MEMORY_LIMIT=2048m, which holds one check at a time. Empty them there, and npm start sets that limit and the probe fits its checks to it.",
+    };
+
+    expect(findingsFor(before, EIGHT_GB_SERVER)).toEqual([
+      {
+        level: "ok",
+        message:
           "Sized each service's memory limit to the 8.1 GB Docker has, in config.env: APP_NODE_MAX_HEAP_MB=1920, CLICKHOUSE_MAX_SERVER_MEMORY_USAGE=2684354560, VALKEY_MAX_MEMORY=448mb, GLOBAL_PROBE_1_NODE_MAX_HEAP_MB=448, INGRESS_NODE_MAX_HEAP_MB=384 and GLOBAL_RUNNER_NODE_MAX_HEAP_MB=384. With PostgreSQL's shared buffers, the limits come to 6.7 GB, 83% of it. npm start keeps a value you set there; empty one to have it sized again.",
+      },
+      heldBack,
+    ]);
+
+    const next = sizeMemoryBudget(before, EIGHT_GB_SERVER).contents;
+
+    expect(findingsFor(next, EIGHT_GB_SERVER)).toEqual([heldBack]);
+    // Below the 8 GB minimum too, where what the limits come to is not said.
+    expect(
+      findingsFor(next, 3.8 * GB, false).filter((finding) => {
+        return finding.level === "warn";
+      }),
+    ).toEqual([heldBack]);
+
+    const oneLeft = next.replace(
+      /^(GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY=)4$/m,
+      "$1",
+    );
+
+    expect(findingsFor(oneLeft, EIGHT_GB_SERVER)).toEqual([
+      {
+        level: "warn",
+        message:
+          "probe-1 has no memory limit, so its synthetic checks have only the server's memory to hold them. config.env sets GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES=1610612736, which the probe keeps whatever its limit is, so npm start does not give it GLOBAL_PROBE_1_MEMORY_LIMIT=2048m, which holds one check at a time. Empty it there, and npm start sets that limit and the probe fits its checks to it.",
+      },
+    ]);
+
+    const emptied = oneLeft.replace(
+      /^(GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES=)1610612736$/m,
+      "$1",
+    );
+
+    expect(findingsFor(emptied, EIGHT_GB_SERVER)).toEqual([
+      {
+        level: "ok",
+        message:
+          "Sized each service's memory limit to the 8.1 GB Docker has, in config.env: GLOBAL_PROBE_1_MEMORY_LIMIT=2048m. With PostgreSQL's shared buffers, the limits come to 6.7 GB, 83% of it, not counting probe-1's synthetic checks, which its own limit holds. npm start keeps a value you set there; empty one to have it sized again.",
       },
     ]);
   });
@@ -546,7 +839,7 @@ describe("what npm start says", () => {
     const warning = {
       level: "warn",
       message:
-        "The memory limits in config.env come to 8.4 GB, 104% of the 8.1 GB Docker has, so a busy moment can still run the server out of memory. VALKEY_MAX_MEMORY=2gb is more than npm start gives this server (448mb): empty it in config.env and npm start sizes it, or give Docker more memory.",
+        "The memory limits in config.env come to 8.4 GB, 104% of the 8.1 GB Docker has, not counting probe-1's synthetic checks, which its own limit holds, so a busy moment can still run the server out of memory. VALKEY_MAX_MEMORY=2gb is more than npm start gives this server (448mb): empty it in config.env and npm start sizes it, or give Docker more memory.",
     };
 
     expect(upgraded).not.toBe(TEMPLATE);
@@ -554,7 +847,7 @@ describe("what npm start says", () => {
       {
         level: "ok",
         message:
-          "Sized each service's memory limit to the 8.1 GB Docker has, in config.env: APP_NODE_MAX_HEAP_MB=1920, CLICKHOUSE_MAX_SERVER_MEMORY_USAGE=2684354560, GLOBAL_PROBE_1_NODE_MAX_HEAP_MB=448, INGRESS_NODE_MAX_HEAP_MB=384 and GLOBAL_RUNNER_NODE_MAX_HEAP_MB=384. npm start keeps a value you set there; empty one to have it sized again.",
+          "Sized each service's memory limit to the 8.1 GB Docker has, in config.env: APP_NODE_MAX_HEAP_MB=1920, CLICKHOUSE_MAX_SERVER_MEMORY_USAGE=2684354560, GLOBAL_PROBE_1_NODE_MAX_HEAP_MB=448, GLOBAL_PROBE_1_MEMORY_LIMIT=2048m, INGRESS_NODE_MAX_HEAP_MB=384 and GLOBAL_RUNNER_NODE_MAX_HEAP_MB=384. npm start keeps a value you set there; empty one to have it sized again.",
       },
       warning,
     ]);
@@ -572,7 +865,7 @@ describe("what npm start says", () => {
       {
         level: "ok",
         message:
-          "Sized each service's memory limit to the 8.1 GB Docker has, in config.env: VALKEY_MAX_MEMORY=448mb. With PostgreSQL's shared buffers, the limits come to 6.7 GB, 83% of it. npm start keeps a value you set there; empty one to have it sized again.",
+          "Sized each service's memory limit to the 8.1 GB Docker has, in config.env: VALKEY_MAX_MEMORY=448mb. With PostgreSQL's shared buffers, the limits come to 6.7 GB, 83% of it, not counting probe-1's synthetic checks, which its own limit holds. npm start keeps a value you set there; empty one to have it sized again.",
       },
     ]);
   });
@@ -588,6 +881,33 @@ describe("what npm start says", () => {
     );
   });
 
+  test("a probe-1 limit set above npm start's is not named among them, as it is not in what they come to", () => {
+    const config = `${TEMPLATE}\nVALKEY_MAX_MEMORY=2gb\nGLOBAL_PROBE_1_MEMORY_LIMIT=6g\n`;
+    const warning = findingsFor(config, EIGHT_GB_SERVER).find((finding) => {
+      return finding.level === "warn";
+    });
+
+    expect(warning.message).toContain(
+      "come to 8.4 GB, 104% of the 8.1 GB Docker has, not counting probe-1's synthetic checks, which its own limit holds,",
+    );
+    expect(warning.message).toContain(
+      " VALKEY_MAX_MEMORY=2gb is more than npm start gives this server (448mb): empty it in config.env",
+    );
+    expect(warning.message).not.toContain("GLOBAL_PROBE_1_MEMORY_LIMIT");
+  });
+
+  test("a probe-1 with no limit, as its setting set to 0 gives it, is not said to have its own", () => {
+    const config = `${TEMPLATE}\nGLOBAL_PROBE_1_MEMORY_LIMIT=0\n`;
+
+    expect(findingsFor(config, EIGHT_GB_SERVER)).toEqual([
+      {
+        level: "ok",
+        message:
+          "Sized each service's memory limit to the 8.1 GB Docker has, in config.env: APP_NODE_MAX_HEAP_MB=1920, CLICKHOUSE_MAX_SERVER_MEMORY_USAGE=2684354560, VALKEY_MAX_MEMORY=448mb, GLOBAL_PROBE_1_NODE_MAX_HEAP_MB=448, INGRESS_NODE_MAX_HEAP_MB=384 and GLOBAL_RUNNER_NODE_MAX_HEAP_MB=384. With PostgreSQL's shared buffers, the limits come to 6.7 GB, 83% of it. npm start keeps a value you set there; empty one to have it sized again.",
+      },
+    ]);
+  });
+
   test("limits that come to most of the memory with none above npm start's: lower the largest", () => {
     const config = `${TEMPLATE}\nPOSTGRES_SHARED_BUFFERS=2GB\n`;
     const warning = findingsFor(config, EIGHT_GB_SERVER).find((finding) => {
@@ -595,7 +915,7 @@ describe("what npm start says", () => {
     });
 
     expect(warning.message).toBe(
-      "The memory limits in config.env come to 8.6 GB, 106% of the 8.1 GB Docker has, so a busy moment can still run the server out of memory. Lower the largest of them in config.env, or give Docker more memory.",
+      "The memory limits in config.env come to 8.6 GB, 106% of the 8.1 GB Docker has, not counting probe-1's synthetic checks, which its own limit holds, so a busy moment can still run the server out of memory. Lower the largest of them in config.env, or give Docker more memory.",
     );
   });
 
@@ -616,7 +936,7 @@ describe("what npm start says", () => {
       {
         level: "ok",
         message:
-          "Sized each service's memory limit to the 3.8 GB Docker has, in config.env: APP_NODE_MAX_HEAP_MB=1536, CLICKHOUSE_MAX_SERVER_MEMORY_USAGE=1207959552, VALKEY_MAX_MEMORY=256mb, GLOBAL_PROBE_1_NODE_MAX_HEAP_MB=384, INGRESS_NODE_MAX_HEAP_MB=384 and GLOBAL_RUNNER_NODE_MAX_HEAP_MB=384. npm start keeps a value you set there; empty one to have it sized again.",
+          "Sized each service's memory limit to the 3.8 GB Docker has, in config.env: APP_NODE_MAX_HEAP_MB=1536, CLICKHOUSE_MAX_SERVER_MEMORY_USAGE=1207959552, VALKEY_MAX_MEMORY=256mb, GLOBAL_PROBE_1_NODE_MAX_HEAP_MB=384, GLOBAL_PROBE_1_MEMORY_LIMIT=2048m, INGRESS_NODE_MAX_HEAP_MB=384 and GLOBAL_RUNNER_NODE_MAX_HEAP_MB=384. npm start keeps a value you set there; empty one to have it sized again.",
       },
     ]);
   });
@@ -670,6 +990,50 @@ describe("config.env on disk (applyMemoryBudget)", () => {
     expect(alreadySized.state.writes).toBe(0);
     expect(bigServer.state.writes).toBe(0);
     expect(bigServer.state.contents).toBe(TEMPLATE);
+  });
+
+  test("a config.env with 18.3.0's synthetic settings: the rest is written, probe-1 gets no limit, and npm start says why at every start", () => {
+    const fileSystem = memoryFileSystem(withSyntheticSettingsBefore(TEMPLATE));
+    const start = () => {
+      return applyMemoryBudget({
+        fileSystem: fileSystem,
+        path: "config.env",
+        memoryBytes: EIGHT_GB_SERVER,
+        reportTotal: true,
+      });
+    };
+    const first = start();
+
+    expect(fileSystem.state.writes).toBe(1);
+    expect(
+      readSettings(fileSystem.state.contents).get(
+        "GLOBAL_PROBE_1_MEMORY_LIMIT",
+      ),
+    ).toBe("");
+    expect(
+      first.sized.map((entry) => {
+        return entry.setting;
+      }),
+    ).toEqual(
+      BUDGETS.map((budget) => {
+        return budget.setting;
+      }).filter((setting) => {
+        return setting !== "GLOBAL_PROBE_1_MEMORY_LIMIT";
+      }),
+    );
+    expect(
+      first.findings.map((finding) => {
+        return finding.level;
+      }),
+    ).toEqual(["ok", "warn"]);
+    expect(first.findings[1].message).toMatch(
+      /^probe-1 has no memory limit, .* so npm start does not give it GLOBAL_PROBE_1_MEMORY_LIMIT=2048m, /,
+    );
+
+    const second = start();
+
+    expect(fileSystem.state.writes).toBe(1);
+    expect(second).toEqual({ sized: [], findings: [first.findings[1]] });
   });
 
   test.each([

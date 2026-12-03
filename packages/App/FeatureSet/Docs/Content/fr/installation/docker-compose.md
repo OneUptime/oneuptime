@@ -527,8 +527,11 @@ Sur un serveur où Docker dispose de moins de 16 Go de mémoire, `npm start` don
 | `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE` | ClickHouse, en octets | 1/3 | 1024 Mo |
 | `VALKEY_MAX_MEMORY` | Valkey | 1/16 | 256 Mo |
 | `GLOBAL_PROBE_1_NODE_MAX_HEAP_MB` | Le tas Node.js de `probe-1`, en Mo | 1/16 | 384 Mo |
+| `GLOBAL_PROBE_1_MEMORY_LIMIT` | Tout `probe-1` : son processus Node.js et les navigateurs de ses exécutions synthétiques | — | 2048 Mo |
 | `INGRESS_NODE_MAX_HEAP_MB` | Le tas Node.js de `ingress`, en Mo | 1/20 | 384 Mo |
 | `GLOBAL_RUNNER_NODE_MAX_HEAP_MB` | Le tas Node.js de `global-runner`, en Mo | 1/20 | 384 Mo |
+
+`GLOBAL_PROBE_1_MEMORY_LIMIT` vaut 2048 Mo sur chaque serveur où il est défini : de la place pour la sonde et une exécution synthétique jusqu'à 1,5 Gio, si bien que `probe-1` fait ses exécutions synthétiques une à une, ce que son journal indique au démarrage. Cette limite ne compte pas dans les quatre cinquièmes, car le navigateur d'une exécution, en général 600 à 900 Mio, n'occupe sa mémoire que pendant l'exécution. Tant que `config.env` définit `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY` ou `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES`, `npm start` ne donne aucune limite à `probe-1`, et l'indique à chaque démarrage : un `config.env` de la version 18.3.0 ou antérieure les définit à `4` et `1610612736`, soit quatre exécutions à la fois de jusqu'à 1,5 Gio chacune, que 2048 Mo ne peuvent pas contenir. Videz les deux pour que la limite soit définie.
 
 `npm start` ne remplit qu'un paramètre vide ou absent : une valeur que vous définissez reste, et un paramètre que vous videz est recalculé au démarrage suivant. Avec 16 Go ou plus, il n'en définit aucun, et chaque service garde sa propre valeur par défaut. Il n'en définit aucun non plus avec la surcharge faible RAM, qui limite elle-même chaque conteneur. Une installation antérieure à ces paramètres a `VALKEY_MAX_MEMORY=2gb` dans `config.env`, que `npm start` conserve : lorsqu'il indique que les limites représentent ensemble une trop grande part de la mémoire, videz ce paramètre.
 

@@ -12,6 +12,10 @@
  * docker-compose.yml, its scale overlay and compose.quickstart.yml; that the
  * quickstart's own start commands take NODE_MAX_HEAP_MB as the images do;
  * and that the Docker Compose guide's table says what npm start does.
+ *
+ * probe-1's is a container limit (#12514), GLOBAL_PROBE_1_MEMORY_LIMIT, as
+ * its synthetic checks' browsers are processes of their own beside Node.js:
+ * Compose gives it to the container, and the probe fits its checks to it.
  */
 
 const fs = require("fs");
@@ -204,6 +208,44 @@ describe("ClickHouse and Valkey read theirs", () => {
         read: raw.includes(`\${${budget.setting}:-`),
       }).toEqual({ setting: budget.setting, read: true });
     }
+  });
+});
+
+describe("probe-1's container limit", () => {
+  test("is the container's mem_limit, 0 (no limit) when GLOBAL_PROBE_1_MEMORY_LIMIT is empty, in docker-compose.yml and the quickstart", () => {
+    expect(base.services["probe-1"].mem_limit).toBe(
+      "${GLOBAL_PROBE_1_MEMORY_LIMIT:-0}",
+    );
+    expect(quickstart.services["probe-1"].mem_limit).toBe(
+      base.services["probe-1"].mem_limit,
+    );
+  });
+
+  test("the low-RAM override sets its own, and empties the synthetic settings so the probe fits its checks to it", () => {
+    const lowRam = readCompose("docker-compose.low-ram.yml");
+
+    expect(lowRam.services["probe-1"].mem_limit).toBe("1536m");
+    expect(lowRam.services["probe-1"].environment).toEqual(
+      expect.objectContaining({
+        PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY: "",
+        PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES: "",
+      }),
+    );
+  });
+
+  test("the only container limit npm start sizes, and the only limit not counted in what they come to", () => {
+    expect(
+      BUDGETS.filter((budget) => {
+        return budget.unit === "container";
+      }).map((budget) => {
+        return [budget.setting, budget.counted];
+      }),
+    ).toEqual([["GLOBAL_PROBE_1_MEMORY_LIMIT", false]]);
+    expect(
+      BUDGETS.filter((budget) => {
+        return budget.counted === false;
+      }).length,
+    ).toBe(1);
   });
 });
 
@@ -422,6 +464,7 @@ describe("rendered by Docker Compose", () => {
       expect(config.services.valkey.environment.VALKEY_MAX_MEMORY).toBe(
         "448mb",
       );
+      expect(config.services["probe-1"].mem_limit).toBe(String(2 * GIB));
     });
 
     test("as config.example.env ships, on a server of 16 GB or more, every service keeps its own default", () => {
@@ -431,6 +474,7 @@ describe("rendered by Docker Compose", () => {
       for (const service of ["app", "probe-1", "global-runner", "ingress"]) {
         expect(config.services[service].environment.NODE_MAX_HEAP_MB).toBe("");
       }
+      expect(config.services["probe-1"].mem_limit).toBeUndefined();
       expect(
         config.services.clickhouse.environment
           .CLICKHOUSE_MAX_SERVER_MEMORY_USAGE,
@@ -467,6 +511,39 @@ describe("rendered by Docker Compose", () => {
       expect(config.services.app.environment.NODE_MAX_HEAP_MB).toBe("");
       expect(config.services.app.mem_limit).toBe(String(2048 * MB));
     });
+
+    test("under the low-RAM override, probe-1 has the override's 1536m, whatever config.env gives it", () => {
+      for (const settings of [shipped, sized]) {
+        const { config, stderr } = render(
+          ["docker-compose.yml", "docker-compose.low-ram.yml"],
+          settings,
+        );
+
+        expect(stderr).toBe("");
+        expect(config.services["probe-1"].mem_limit).toBe(String(1536 * MB));
+      }
+    });
+
+    test.each([
+      ["2g", 2 * GIB],
+      ["2048m", 2 * GIB],
+      ["3GiB", 3 * GIB],
+      ["0", undefined],
+    ])(
+      "GLOBAL_PROBE_1_MEMORY_LIMIT=%s gives probe-1 a limit of %p bytes",
+      (value, bytes) => {
+        const settings = new Map(shipped);
+
+        settings.set("GLOBAL_PROBE_1_MEMORY_LIMIT", value);
+
+        const { config, stderr } = render(["docker-compose.yml"], settings);
+
+        expect(stderr).toBe("");
+        expect(config.services["probe-1"].mem_limit).toBe(
+          bytes === undefined ? undefined : String(bytes),
+        );
+      },
+    );
   });
 
   describeWithCompose("compose.quickstart.yml", () => {
@@ -486,6 +563,14 @@ describe("rendered by Docker Compose", () => {
         config.services.clickhouse.environment
           .CLICKHOUSE_MAX_SERVER_MEMORY_USAGE,
       ).toBe("2684354560");
+      expect(config.services["probe-1"].mem_limit).toBe(String(2 * GIB));
+    });
+
+    test("as config.example.env ships, probe-1 has no limit", () => {
+      const { config, stderr } = render(["compose.quickstart.yml"], shipped);
+
+      expect(stderr).toBe("");
+      expect(config.services["probe-1"].mem_limit).toBeUndefined();
     });
   });
 });
@@ -547,7 +632,8 @@ describe("the Docker Compose guide", () => {
           return [
             `\`${budget.setting}\``,
             expect.any(String),
-            `1/${budget.divisor}`,
+            // A limit that is the same on every server: no share.
+            budget.divisor ? `1/${budget.divisor}` : "—",
             expect.stringMatching(new RegExp(`^${budget.minimumMb}\\s?\\S+$`)),
           ];
         }),
