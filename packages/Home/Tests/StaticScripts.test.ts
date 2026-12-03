@@ -4,10 +4,10 @@ import {
   ExpressApplication,
   ExpressRequest,
   ExpressResponse,
-  ExpressStatic,
   NextFunction,
   createExpressApp,
 } from "Common/Server/Utils/Express";
+import PrecompressedFiles from "Common/Server/Utils/PrecompressedFiles";
 import fs from "fs";
 import http from "http";
 import { AddressInfo } from "net";
@@ -368,7 +368,10 @@ describe("how Home answers a request under /js/", () => {
     path.join(HOME_FOLDER, "Routes.ts"),
     "utf8",
   );
-  const staticMount: number = routesSource.indexOf("ExpressStatic(StaticPath");
+  // Static/'s files, each sent as the image compressed it where it did (#12519).
+  const staticMount: number = routesSource.indexOf(
+    "PrecompressedFiles.getStaticFilesHandler({",
+  );
 
   test("the image puts the package's Static folder where Config says the site's files are", () => {
     const dockerfile: string = fs.readFileSync(
@@ -385,7 +388,11 @@ describe("how Home answers a request under /js/", () => {
   });
 
   test("Routes.ts serves Static at the site root, once, cached for a year", () => {
-    expect(routesSource.split("ExpressStatic(").length - 1).toBe(1);
+    expect(
+      routesSource.split("PrecompressedFiles.getStaticFilesHandler(").length -
+        1,
+    ).toBe(1);
+    expect(routesSource).not.toContain("ExpressStatic(");
     expect(staticMount).toBeGreaterThan(0);
     expect(
       routesSource.slice(0, staticMount).trimEnd().endsWith("app.use("),
@@ -396,6 +403,7 @@ describe("how Home answers a request under /js/", () => {
       routesSource.indexOf("app.get(", staticMount),
     );
 
+    expect(mount).toContain("root: StaticPath,");
     expect(mount).toContain(
       `res.setHeader("Cache-Control", "${YEAR_LONG_CACHE}");`,
     );
@@ -459,8 +467,9 @@ describe("a request for a script", () => {
       },
     );
     app.use(
-      ExpressStatic(StaticPath, {
-        setHeaders(res: ExpressResponse) {
+      PrecompressedFiles.getStaticFilesHandler({
+        root: StaticPath,
+        setHeaders: (res: ExpressResponse): void => {
           res.setHeader("Cache-Control", YEAR_LONG_CACHE);
         },
       }),

@@ -37,8 +37,8 @@ import Express, {
   ExpressApplication,
   ExpressRequest,
   ExpressResponse,
-  ExpressStatic,
 } from "Common/Server/Utils/Express";
+import PrecompressedFiles from "Common/Server/Utils/PrecompressedFiles";
 import "ejs";
 // xmlbuilder imports removed (handled inside Sitemap util)
 import OSSFriends, { OSSFriend, OSSCategory } from "./Utils/OSSFriends";
@@ -2673,12 +2673,15 @@ const HomeFeatureSet: FeatureSet = {
     });
 
     /*
-     * Cache policy for static contents
-     * Loads up the site faster
+     * The site's own files, kept a year. Each script, stylesheet and drawing
+     * goes as the image compressed it (Common/UI/esbuild-precompress.js
+     * --write) to a browser that takes it, rather than gzipped again by the
+     * ingress for every first visit (#12519).
      */
     app.use(
-      ExpressStatic(StaticPath, {
-        setHeaders(res: ExpressResponse) {
+      PrecompressedFiles.getStaticFilesHandler({
+        root: StaticPath,
+        setHeaders: (res: ExpressResponse): void => {
           res.setHeader("Cache-Control", "public,max-age=31536000,immutable");
         },
       }),
