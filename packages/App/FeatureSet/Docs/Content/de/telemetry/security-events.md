@@ -206,7 +206,7 @@ Jede Art erreicht OneUptime als gewöhnliche Logs:
 | CEF, LEEF | Dem Syslog des Produkts, weitergeleitet von [rsyslog](/docs/telemetry/syslog) |
 | Palo Alto Networks, FortiGate, Cisco ASA | Dem eigenen Syslog der Firewall, weitergeleitet von [rsyslog](/docs/telemetry/syslog) |
 | Kubernetes-Audit-Logs | Der Audit-Log-Datei des API-Servers, gelesen vom Empfänger `filelog` des Collectors |
-| Webangriffe | Dem Zugriffslog eines Webservers, gelesen vom Empfänger `filelog` des Collectors |
+| Webangriffe | Dem Zugriffslog eines Webservers oder dem eigenen Log von HAProxy, gelesen vom Empfänger `filelog` des Collectors |
 
 Auf **Ihre Protokolle** sagt jede Art, wann sie zuletzt gefunden wurde, und **Eine Protokollzeile prüfen** zeigt, was aus einer eingefügten Zeile wird, bevor eine ankommt. OneUptime liest die Zeile so, wie die Scans Ihre Logs lesen, mit Ihren [vertrauenswürdigen Proxys](#vertrauenswürdige-proxys) und den Einstellungen Ihrer Zugriffslogs, nennt also den Client, den auch das gespeicherte Ereignis nennen wird, und speichert nichts.
 
@@ -298,7 +298,7 @@ Ereignisse, die vor OneUptime 14.0.84 gespeichert wurden, lassen die Prozessfeld
 
 Ein Ereignis nennt die Adresse, von der eine Anfrage kam, nur dann, wenn der Absender der Anfrage sie nicht selbst hätte schreiben können. Diese Adresse ist verifiziert und wird zur **Quell-IP** des Ereignisses: Erkennungsregeln zählen sie, Threat Intelligence gleicht sie ab, und der **Reaktionsplan** eines Falls bietet an, sie zu sperren. Jede andere Adresse, die eine Anfrage nennt, ist nur behauptet: Das Ereignis behält sie als **Behauptete IP**, und nichts zählt oder sperrt sie.
 
-- Die eigene Adresse der Verbindung ist verifiziert: die `network.peer.address` eines Server-Spans oder das erste Feld einer Zeile im Zugriffslog eines Webservers. Niemand kann sie in eine Anfrage schreiben.
+- Die eigene Adresse der Verbindung ist verifiziert: die `network.peer.address` eines Server-Spans, das erste Feld einer Zeile im Zugriffslog eines Webservers oder der Client, den HAProxy in seinen eigenen Zeilen zuerst schreibt. Niemand kann sie in eine Anfrage schreiben.
 - Hinter einem Proxy, dem Sie vertrauen, ist die Adresse der Verbindung die des Proxys, und der Client ist die Adresse, die der Proxy in `X-Forwarded-For` weitergegeben hat. Jeder Proxy hängt die Adresse an, von der er die Verbindung angenommen hat, daher liest OneUptime den Header von rechts und nimmt die erste Adresse, die kein Proxy ist, dem Sie vertrauen. Was ein Absender in den Header schreibt, landet links davon und bleibt eine Behauptung.
 - Eine Adresse, die eine Anfrage über sich selbst nennt, ist behauptet: `client.address`, die die Instrumentierung aus dem linken Teil des Headers füllt, der Rest von `X-Forwarded-For` und `Forwarded`.
 
@@ -392,6 +392,13 @@ Jede Zeile in Ihrem Format wird Feld für Feld gelesen: die Adresse, die sich ve
 - Wenn nginx `$remote_addr` selbst aus `X-Forwarded-For` setzt, mit seinem Modul realip oder mit `use-forwarded-headers` von ingress-nginx, glaubt es jedem, den `set_real_ip_from` oder `proxy-real-ip-cidr` nennt, und die Voreinstellung von ingress-nginx nennt jeden. Protokollieren Sie die Adresse, die sich wirklich verbunden hat, `$realip_remote_addr`, neben `$http_x_forwarded_for`: Sicherheitsereignisse liest dann `$realip_remote_addr` als die Verbindung, `$remote_addr` nur als Behauptung, und entscheidet mit Ihren vertrauenswürdigen Proxys.
 
 Ein Projektinhaber, Projektadministrator oder Sicherheits-Administrator gibt das Format an, und jede Änderung steht im Audit-Log des Projekts.
+
+#### Die eigenen Logs von HAProxy
+
+Die Zeilen von `option httplog` und `option httpslog` werden so gelesen, wie HAProxy sie schreibt, auch hinter dem Syslog-Header, den rsyslog in `/var/log/haproxy.log` voranstellt, und brauchen kein **Protokollformat**: Ein Format, das Sie für Ihre Webserver angegeben haben, lässt sie, wie sie sind. Jedes Ereignis nennt den Client, was HAProxy geantwortet hat, und die Anfrage, und hält Frontend, Backend und Server in `haproxy.frontend_name`, `haproxy.backend_name` und `haproxy.server_name` fest.
+
+- HAProxy schreibt die Adresse, die sich mit HAProxy verbunden hat. Hinter einem Load Balancer lassen Sie HAProxy stattdessen den Client schreiben: Nehmen Sie das PROXY-Protokoll vom Load Balancer an (`accept-proxy` in seiner `bind`-Zeile), oder setzen Sie den Client mit `http-request set-src` aus dem `X-Forwarded-For` des Load Balancers, nur für dessen Verbindungen. Nichts, was eine Anfrage mitbringt, etwa ein Header, den HAProxy erfasst hat, wird als Client gelesen.
+- Die Größe, die HAProxy protokolliert, zählt die Header mit. Eine 200 für eine Datei mit Geheimnissen wie `/.env` sagt daher nichts darüber, was gesendet wurde, und ist kein Ereignis. Das Zugriffslog des Webservers hinter HAProxy hält die Größe dessen fest, was er gesendet hat.
 
 ### Von einer Bereinigungsregel verborgen
 

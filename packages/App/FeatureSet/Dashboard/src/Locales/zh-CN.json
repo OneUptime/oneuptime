@@ -71431,5 +71431,6 @@
   "Refresh Interval (Minutes)": "刷新间隔（分钟）",
   "Resource Version": "资源版本",
   "Snapshot Written At": "快照写入时间",
-  "Requests Made": "已发送的请求"
+  "Requests Made": "已发送的请求",
+  "This is an HAProxy log format. OneUptime reads HAProxy's httplog and httpslog lines as they are, so leave this empty.": "这是 HAProxy 日志格式。OneUptime 会按原样读取 HAProxy 的 httplog 和 httpslog 行，因此请将此处留空。"
 }

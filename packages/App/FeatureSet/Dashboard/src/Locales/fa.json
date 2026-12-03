@@ -71431,5 +71431,6 @@
   "Refresh Interval (Minutes)": "فاصله تازه‌سازی (دقیقه)",
   "Resource Version": "نسخه منبع",
   "Snapshot Written At": "زمان نوشتن اسنپ‌شات",
-  "Requests Made": "درخواست‌های ارسال‌شده"
+  "Requests Made": "درخواست‌های ارسال‌شده",
+  "This is an HAProxy log format. OneUptime reads HAProxy's httplog and httpslog lines as they are, so leave this empty.": "این قالب لاگ HAProxy است. OneUptime خط‌های httplog و httpslog در HAProxy را همان‌طور که هستند می‌خواند، پس این را خالی بگذارید."
 }

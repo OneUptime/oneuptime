@@ -206,7 +206,7 @@ curl -X POST "https://oneuptime.com/security-events/v1/ingest" \
 | CEF、LEEF | 产品的 syslog，由 [rsyslog](/docs/telemetry/syslog) 转发 |
 | Palo Alto Networks、FortiGate、Cisco ASA | 防火墙自身的 syslog，由 [rsyslog](/docs/telemetry/syslog) 转发 |
 | Kubernetes 审计日志 | API 服务器的审计日志文件，由收集器的 `filelog` 接收器读取 |
-| Web 攻击 | Web 服务器的访问日志，由收集器的 `filelog` 接收器读取 |
+| Web 攻击 | Web 服务器的访问日志，或 HAProxy 自己的日志，由收集器的 `filelog` 接收器读取 |
 
 在 **你的日志** 上，每一类都会显示上次发现它的时间，**检查一行日志** 则会在任何日志到达之前，显示你粘贴的一行会变成什么。OneUptime 会像扫描读取你的日志那样，结合你的[受信任的代理](#受信任的代理)和访问日志的设置来读取这一行，所以它指出的客户端与存储的事件将指出的相同，并且不保存任何内容。
 
@@ -298,7 +298,7 @@ Key Vault、存储账户和 Azure SQL 数据库各自保留一份自己的审计
 
 只有当请求的发送者无法写出某个地址时，事件才会把它指明为请求的来源。这个地址是经过验证的，它会成为事件的 **源 IP**：检测规则会统计它，威胁情报会匹配它，案例的 **响应计划** 会建议封禁它。请求指明的其他任何地址都只是声称的：事件把它保留为 **声称的 IP**，任何功能都不会统计或封禁它。
 
-- 连接本身的地址是经过验证的：服务器跨度的 `network.peer.address`，或 Web 服务器访问日志行的第一个字段。没有人能把它写进请求。
+- 连接本身的地址是经过验证的：服务器跨度的 `network.peer.address`、Web 服务器访问日志行的第一个字段，或 HAProxy 在自己的日志行中最先写下的客户端。没有人能把它写进请求。
 - 在你信任的代理之后，连接的地址是代理的地址，客户端是代理在 `X-Forwarded-For` 中转发的地址。每个代理都会追加它接受连接时的地址，所以 OneUptime 从右往左读取这个标头，取第一个不是你信任的代理的地址。发送者在标头中写的内容落在它的左边，仍然只是声称。
 - 请求对自身指明的地址是声称的：插桩从标头左侧填入的 `client.address`、`X-Forwarded-For` 的其余部分，以及 `Forwarded`。
 
@@ -392,6 +392,13 @@ log_format timed '$remote_addr - $remote_user [$time_local] "$request" '
 - 当 nginx 通过它的 realip 模块或 ingress-nginx 的 `use-forwarded-headers`，自己根据 `X-Forwarded-For` 设置 `$remote_addr` 时，它会相信 `set_real_ip_from` 或 `proxy-real-ip-cidr` 指定的任何人，而 ingress-nginx 的默认值指定了所有人。请在 `$http_x_forwarded_for` 旁边记录真正发起连接的地址 `$realip_remote_addr`：安全事件随后会把 `$realip_remote_addr` 读作连接，把 `$remote_addr` 只读作声称的地址，并依据你的受信任的代理作出判断。
 
 项目所有者、项目管理员或安全管理员可以提供该格式，每次更改都会记录在项目的审计日志中。
+
+#### HAProxy 自己的日志
+
+HAProxy 的 `option httplog` 和 `option httpslog` 日志行会按 HAProxy 写下的样子读取，即使前面有 rsyslog 在 `/var/log/haproxy.log` 中加上的 syslog 头，也不需要 **日志格式**：你为 Web 服务器提供的格式不会改变它们的读取方式。每个事件都会写明客户端、HAProxy 的响应和请求，并把前端、后端和服务器保存在 `haproxy.frontend_name`、`haproxy.backend_name` 和 `haproxy.server_name` 中。
+
+- HAProxy 写下的是连接到它的地址。在负载均衡器之后，请让 HAProxy 改为写下客户端：接受负载均衡器发来的 PROXY 协议（在其 `bind` 行上加 `accept-proxy`），或仅针对负载均衡器的连接，用 `http-request set-src` 从负载均衡器的 `X-Forwarded-For` 设置客户端。请求携带的任何内容，例如 HAProxy 捕获的标头，都不会被当作客户端读取。
+- HAProxy 记录的大小包含标头，所以对 `/.env` 这类包含机密信息的文件返回的 200 无法说明发送了什么，也不会成为事件。HAProxy 后面的 Web 服务器的访问日志会记录它发送内容的大小。
 
 ### 已被清除规则隐藏
 

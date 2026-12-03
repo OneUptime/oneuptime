@@ -71431,5 +71431,6 @@
   "Refresh Interval (Minutes)": "Intervalo de atualização (minutos)",
   "Resource Version": "Versão do recurso",
   "Snapshot Written At": "Instantâneo gravado em",
-  "Requests Made": "Requisições enviadas"
+  "Requests Made": "Requisições enviadas",
+  "This is an HAProxy log format. OneUptime reads HAProxy's httplog and httpslog lines as they are, so leave this empty.": "Este é um formato de log do HAProxy. O OneUptime lê as linhas httplog e httpslog do HAProxy como elas são, então deixe este campo vazio."
 }

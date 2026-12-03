@@ -206,7 +206,7 @@ auditd, syslog, Falco처럼 이미 수집하고 있는 보안 로그를 보내�
 | CEF, LEEF | 제품의 syslog를 [rsyslog](/docs/telemetry/syslog)로 중계 |
 | Palo Alto Networks, FortiGate, Cisco ASA | 방화벽 자체의 syslog를 [rsyslog](/docs/telemetry/syslog)로 중계 |
 | Kubernetes 감사 로그 | API 서버의 감사 로그 파일을 컬렉터의 `filelog` 리시버로 읽음 |
-| 웹 공격 | 웹 서버의 액세스 로그를 컬렉터의 `filelog` 리시버로 읽음 |
+| 웹 공격 | 웹 서버의 액세스 로그나 HAProxy 자체 로그를 컬렉터의 `filelog` 리시버로 읽음 |
 
 **내 로그**에서는 종류마다 마지막으로 발견된 시각을 보여 주고, **로그 줄 확인**에서는 아직 아무것도 도착하지 않았어도 붙여 넣은 줄이 무엇이 되는지 보여 줍니다. OneUptime은 스캔이 로그를 읽는 방식 그대로, [신뢰할 수 있는 프록시](#신뢰할-수-있는-프록시) 와 액세스 로그 설정을 적용해 그 줄을 읽으므로, 저장될 이벤트가 지목할 클라이언트를 똑같이 지목하며 아무것도 저장하지 않습니다.
 
@@ -298,7 +298,7 @@ OneUptime 14.0.84 이전에 저장된 이벤트는 프로세스 필드가 비어
 
 이벤트는 요청을 보낸 쪽이 쓸 수 없었던 주소일 때만 그 주소를 요청의 출처로 가리킵니다. 그 주소는 검증된 주소이며 이벤트의 **원본 IP** 가 됩니다. 탐지 규칙이 이를 세고, 위협 인텔리전스가 대조하며, 케이스의 **대응 계획** 이 차단을 제안합니다. 요청이 가리키는 다른 주소는 주장일 뿐입니다. 이벤트는 이를 **주장된 IP** 로 남기며, 어떤 것도 이를 세거나 차단하지 않습니다.
 
-- 연결 자체의 주소는 검증된 주소입니다. 서버 스팬의 `network.peer.address`, 또는 웹 서버 액세스 로그 줄의 첫 필드입니다. 누구도 이를 요청에 써넣을 수 없습니다.
+- 연결 자체의 주소는 검증된 주소입니다. 서버 스팬의 `network.peer.address`, 웹 서버 액세스 로그 줄의 첫 필드, 또는 HAProxy가 자체 로그 줄의 맨 앞에 쓰는 클라이언트입니다. 누구도 이를 요청에 써넣을 수 없습니다.
 - 신뢰하는 프록시 뒤에서는 연결의 주소가 프록시의 주소이고, 클라이언트는 프록시가 `X-Forwarded-For` 로 전달한 주소입니다. 각 프록시는 연결을 받은 주소를 끝에 덧붙이므로, OneUptime은 헤더를 오른쪽부터 읽어 신뢰하는 프록시가 아닌 첫 주소를 택합니다. 보낸 쪽이 헤더에 쓴 것은 그 왼쪽에 들어가며 주장으로 남습니다.
 - 요청이 자기 자신에 대해 가리키는 주소는 주장입니다. 계측이 헤더의 왼쪽에서 채우는 `client.address`, `X-Forwarded-For` 의 나머지, 그리고 `Forwarded` 입니다.
 
@@ -392,6 +392,13 @@ log_format timed '$remote_addr - $remote_user [$time_local] "$request" '
 - nginx가 realip 모듈이나 ingress-nginx의 `use-forwarded-headers` 로 `X-Forwarded-For` 에서 `$remote_addr` 를 직접 설정하면, nginx는 `set_real_ip_from` 이나 `proxy-real-ip-cidr` 가 지목하는 누구든 믿으며, ingress-nginx의 기본값은 모두를 지목합니다. 실제로 연결한 주소인 `$realip_remote_addr` 를 `$http_x_forwarded_for` 옆에 기록하세요. 그러면 보안 이벤트는 `$realip_remote_addr` 를 연결로, `$remote_addr` 를 주장으로만 읽고, 신뢰할 수 있는 프록시로 판단합니다.
 
 형식은 프로젝트 소유자, 프로젝트 관리자, 보안 관리자가 지정하며, 모든 변경은 프로젝트의 감사 로그에 남습니다.
+
+#### HAProxy 자체 로그
+
+HAProxy의 `option httplog` 와 `option httpslog` 줄은 rsyslog가 `/var/log/haproxy.log` 에 붙이는 syslog 헤더 뒤에 있어도 HAProxy가 쓴 그대로 읽으며, **로그 형식** 이 필요 없습니다. 웹 서버용으로 지정한 형식이 있어도 이 줄을 읽는 방식은 바뀌지 않습니다. 각 이벤트는 클라이언트, HAProxy의 응답, 요청을 담고, 프런트엔드, 백엔드, 서버를 `haproxy.frontend_name`, `haproxy.backend_name`, `haproxy.server_name` 에 담습니다.
+
+- HAProxy는 자신에게 연결한 주소를 씁니다. 로드 밸런서 뒤에서는 HAProxy가 대신 클라이언트를 쓰게 하세요. 로드 밸런서에서 PROXY 프로토콜을 받거나(`bind` 줄의 `accept-proxy`), 로드 밸런서의 연결에 한해 `http-request set-src` 로 로드 밸런서의 `X-Forwarded-For` 에서 클라이언트를 정하면 됩니다. HAProxy가 캡처한 헤더처럼 요청이 실어 온 것은 클라이언트로 읽지 않습니다.
+- HAProxy가 기록하는 크기에는 헤더도 포함되므로, `/.env` 처럼 비밀이 담긴 파일에 대한 200은 무엇이 전송되었는지 알려 주지 않으며 이벤트가 되지 않습니다. 보낸 것의 크기는 HAProxy 뒤에 있는 웹 서버의 액세스 로그가 기록합니다.
 
 ### 정리 규칙에 의해 숨겨짐
 

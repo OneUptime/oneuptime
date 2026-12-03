@@ -2093,6 +2093,12 @@ describe("Access Logs: Log Format", () => {
       '"$request" "$http_x_forwarded_for"',
       "Your log format must log the address that connected, $remote_addr, so OneUptime can tell whether it was a proxy you trust.",
     ],
+    // #11387: HAProxy's own lines are read with no format given.
+    [
+      "HAProxy's fields instead of nginx's",
+      'log-format "%ci:%cp [%tr] %ft %b/%s %TR/%Tw/%Tc/%Tr/%Ta %ST %B %CC %CS %tsc %ac/%fc/%bc/%sc/%rc %sq/%bq %hr %hs %{+Q}r"',
+      "This is an HAProxy log format. OneUptime reads HAProxy's httplog and httpslog lines as they are, so leave this empty.",
+    ],
   ])(
     "a format with %s is refused before it is sent, with why",
     async (_what: string, format: string, why: string) => {

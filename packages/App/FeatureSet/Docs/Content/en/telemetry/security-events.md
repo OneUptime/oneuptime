@@ -206,7 +206,7 @@ Each kind reaches OneUptime as ordinary logs:
 | CEF, LEEF | The product's syslog, relayed by [rsyslog](/docs/telemetry/syslog) |
 | Palo Alto Networks, FortiGate, Cisco ASA | The firewall's own syslog, relayed by [rsyslog](/docs/telemetry/syslog) |
 | Kubernetes audit logs | The API server's audit log file, read by the collector's `filelog` receiver |
-| Web attacks | A web server's access log, read by the collector's `filelog` receiver |
+| Web attacks | A web server's access log, or HAProxy's, read by the collector's `filelog` receiver |
 
 On **Your logs**, each kind says when it was last found, and **Check a log line** shows what a line you paste becomes, before any arrives. OneUptime reads it as the scans read your logs, with your [trusted proxies](#trusted-proxies) and your access logs' settings, so it names the client the stored event will, and saves nothing.
 
@@ -298,7 +298,7 @@ Events stored before OneUptime 14.0.84 leave the process fields empty and name t
 
 An event names the address a request came from only when the request's sender could not have written it. That address is verified, and it becomes the event's **Principal IP**: detection rules count it, threat intelligence matches it, and a case's **Response Plan** offers to block it. Any other address a request names is claimed: the event keeps it as **Claimed IP**, and nothing counts or blocks it.
 
-- The connection's own address is verified: a server span's `network.peer.address`, or the first field of a web server's access log line. Nobody can write it into a request.
+- The connection's own address is verified: a server span's `network.peer.address`, the first field of a web server's access log line, or the client HAProxy writes first in its own. Nobody can write it into a request.
 - Behind a proxy you trust, the connection's address is the proxy's, and the client is the address the proxy forwarded in `X-Forwarded-For`. Each proxy appends the address it took the connection from, so OneUptime reads the header from the right and takes the first address that is no proxy you trust. What a sender writes in the header lands on its left, and stays a claim.
 - An address a request names about itself is claimed: `client.address`, which instrumentation fills from the left of the header, the rest of `X-Forwarded-For`, and `Forwarded`.
 
@@ -392,6 +392,13 @@ Each line in your format is read field by field: the address that connected from
 - When nginx sets `$remote_addr` from `X-Forwarded-For` itself, with its realip module or ingress-nginx's `use-forwarded-headers`, it believes whoever `set_real_ip_from` or `proxy-real-ip-cidr` names, and ingress-nginx's default names everyone. Log the address that really connected, `$realip_remote_addr`, beside `$http_x_forwarded_for`: Security Events then reads `$realip_remote_addr` as the connection, `$remote_addr` only as a claim, and decides with your Trusted Proxies.
 
 A Project Owner, Project Admin or Security Admin gives it, and every change is in the project's audit log.
+
+#### HAProxy's own logs
+
+HAProxy's `option httplog` and `option httpslog` lines are read as HAProxy writes them, also behind the syslog header rsyslog adds in `/var/log/haproxy.log`, and need no **Log Format**: a format you gave for your web servers leaves them as they are. Each event names the client, what HAProxy answered and the request, and keeps the frontend, backend and server in `haproxy.frontend_name`, `haproxy.backend_name` and `haproxy.server_name`.
+
+- HAProxy writes the address that connected to it. Behind a load balancer, have HAProxy write the client instead: accept the PROXY protocol from the load balancer (`accept-proxy` on its `bind` line), or set the client from the load balancer's `X-Forwarded-For` with `http-request set-src`, for the load balancer's connections only. Nothing a request carries, such as a header HAProxy captured, is read as the client.
+- The size HAProxy logs counts the headers, so a 200 for a file that holds secrets, such as `/.env`, says nothing of what was sent, and is no event. The access log of the web server behind HAProxy records the size of what it sent.
 
 ### Hidden by a scrub rule
 
