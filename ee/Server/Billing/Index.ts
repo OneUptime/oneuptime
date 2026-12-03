@@ -19,7 +19,8 @@ import StripeBillingProvider from "./StripeBillingProvider";
  *
  *   getBillingProvider()   the Stripe client (StripeBillingProvider.ts)
  *   registerWorkerJobs()   the metered plan usage report and the
- *                          subscription jobs (Jobs/)
+ *                          subscription jobs (Jobs/), and the seat sync a
+ *                          membership change queues (SyncTeamMemberSeats)
  */
 
 // The cron jobs registerWorkerJobs() registers (their RunCron names).
@@ -81,6 +82,12 @@ export const registerBillingWorkerJobs: () => Promise<void> =
     require("./Jobs/UpdateTeamMembersIfNull");
     // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
     require("./Jobs/SendDailyEmailsToOwnersIfSubscriptionIsOverdue");
+    /*
+     * Not a cron: a membership change queues it (TeamMemberSeatSyncJob,
+     * #12354), so it is not one of BILLING_JOB_NAMES.
+     */
+    // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
+    require("./Jobs/SyncTeamMemberSeats");
   };
 
 const BillingArea: EnterpriseArea = {
