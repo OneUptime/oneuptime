@@ -27,6 +27,33 @@ import type ObjectID from "../../../Types/ObjectID";
  */
 
 /*
+ * Awaited right before each usage write to the payment provider: never
+ * before a read, and never by a report that writes nothing. The daily usage
+ * report (MeteredPlan:ReportTelemetryMeteredPlan) spaces its writes with it;
+ * a report made for a request - a monitor created or deleted - passes none
+ * and is never held back.
+ */
+export type BeforeUsageWrite = () => Promise<void>;
+
+// What a metered plan's report is handed.
+export interface MeteredPlanReportOptions {
+  // The metered subscription to report to, when it is not the project's yet.
+  meteredPlanSubscriptionId?: string | undefined;
+  beforeUsageWrite?: BeforeUsageWrite | undefined;
+}
+
+// What a usage write to the payment provider is handed.
+export interface MeteredUsageWriteOptions {
+  /*
+   * The live authorization the reporting plan made for this usage a moment
+   * ago. requireMeteredSubscriptionPayment still ties it to the project that
+   * owns the subscription's customer, and checks live without one.
+   */
+  liveAuthorization?: LiveUsageAuthorization | undefined;
+  beforeUsageWrite?: BeforeUsageWrite | undefined;
+}
+
+/*
  * A metered plan, as the payment provider is handed one: what it calls on
  * one. ServerMeteredPlan, and every plan in MeteredPlan/ that extends it,
  * implements it.
@@ -37,9 +64,7 @@ export interface BillingProviderMeteredPlan {
   hasPriceId(): boolean;
   reportQuantityToBillingProvider(
     projectId: ObjectID,
-    options: {
-      meteredPlanSubscriptionId?: string | undefined;
-    },
+    options: MeteredPlanReportOptions,
   ): Promise<void>;
 }
 
@@ -171,9 +196,7 @@ export default interface BillingProvider {
     subscriptionId: string,
     serverMeteredPlan: BillingProviderMeteredPlan,
     quantity: number,
-    options?: {
-      liveAuthorization?: LiveUsageAuthorization | undefined;
-    },
+    options?: MeteredUsageWriteOptions,
   ): Promise<void>;
 
   isPromoCodeValid(promoCode: string): Promise<boolean>;

@@ -9,6 +9,7 @@ import BillingProvider, {
   Coupon,
   Invoice,
   MAX_TRIAL_LENGTH_IN_DAYS,
+  MeteredUsageWriteOptions,
   PaymentIntentState,
   PaymentMethod,
   SubscriptionItem,
@@ -37,9 +38,7 @@ import Stripe from "stripe";
 import CaptureSpan from "Common/Server/Utils/Telemetry/CaptureSpan";
 import Telemetry from "Common/Server/Utils/Telemetry";
 import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
-import PayAsYouGoBillingService, {
-  LiveUsageAuthorization,
-} from "Common/Server/Services/PayAsYouGoBillingService";
+import PayAsYouGoBillingService from "Common/Server/Services/PayAsYouGoBillingService";
 import BillingMarketingEvents from "./BillingMarketingEvents";
 
 /*
@@ -708,15 +707,7 @@ export class StripeBillingProvider implements BillingProvider {
     subscriptionId: string,
     serverMeteredPlan: ServerMeteredPlan,
     quantity: number,
-    options?: {
-      /*
-       * The live authorization the reporting plan made for this usage a
-       * moment ago. requireMeteredSubscriptionPayment still ties it to the
-       * project that owns this subscription's customer, and checks live
-       * without one.
-       */
-      liveAuthorization?: LiveUsageAuthorization | undefined;
-    },
+    options?: MeteredUsageWriteOptions,
   ): Promise<void> {
     if (!this.isBillingEnabled()) {
       throw new BadDataException(Errors.BillingService.BILLING_NOT_ENABLED);
@@ -769,6 +760,13 @@ export class StripeBillingProvider implements BillingProvider {
         );
       }
 
+      /*
+       * Each write waits its turn when the daily report paces its writes
+       * (MeteredUsageWriteOptions.beforeUsageWrite); one made for a request
+       * is never held back.
+       */
+      await options?.beforeUsageWrite?.();
+
       // use stripe usage based api to update the quantity.
       await this.stripe.subscriptionItems.createUsageRecord(
         subscriptionItemId,
@@ -778,6 +776,7 @@ export class StripeBillingProvider implements BillingProvider {
       );
     } else {
       // add the pricing.
+      await options?.beforeUsageWrite?.();
       const subscriptionItem: SubscriptionItem =
         await this.stripe.subscriptionItems.create({
           subscription: subscriptionId,
@@ -785,6 +784,7 @@ export class StripeBillingProvider implements BillingProvider {
         });
 
       // use stripe usage based api to update the quantity.
+      await options?.beforeUsageWrite?.();
       await this.stripe.subscriptionItems.createUsageRecord(
         subscriptionItem.id,
         {

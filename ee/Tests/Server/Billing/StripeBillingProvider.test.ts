@@ -900,6 +900,82 @@ describe("StripeBillingProvider", () => {
         });
       });
 
+      it("waits for the caller's pacing right before each write to Stripe, and never before a read", async () => {
+        /*
+         * The daily usage report paces its writes this way (#12340): the
+         * price added, then the usage written, each waiting its turn.
+         */
+        const events: Array<string> = [];
+
+        mockSubscription.items.data = [];
+        mockStripe.subscriptions.retrieve =
+          getJestMockFunction().mockImplementation(async () => {
+            events.push("read the subscription");
+            return mockSubscription;
+          });
+        mockStripe.subscriptionItems.create =
+          getJestMockFunction().mockImplementation(async () => {
+            events.push("add the price");
+            return { id: "sub_item_123" };
+          });
+        mockStripe.subscriptionItems.createUsageRecord =
+          getJestMockFunction().mockImplementation(async () => {
+            events.push("write the usage");
+            return {};
+          });
+
+        await billingService.addOrUpdateMeteredPricingOnSubscription(
+          mockSubscription.id,
+          ActiveMonitoringMeteredPlan,
+          quantity,
+          {
+            beforeUsageWrite: async (): Promise<void> => {
+              events.push("wait");
+            },
+          },
+        );
+
+        expect(events).toEqual([
+          "read the subscription",
+          "wait",
+          "add the price",
+          "wait",
+          "write the usage",
+        ]);
+      });
+
+      it("with the price on the subscription already, waits once, for its one write", async () => {
+        const events: Array<string> = [];
+
+        mockStripe.subscriptions.retrieve =
+          getJestMockFunction().mockImplementation(async () => {
+            events.push("read the subscription");
+            return mockSubscription;
+          });
+        mockStripe.subscriptionItems.createUsageRecord =
+          getJestMockFunction().mockImplementation(async () => {
+            events.push("write the usage");
+            return {};
+          });
+
+        await billingService.addOrUpdateMeteredPricingOnSubscription(
+          mockSubscription.id,
+          ActiveMonitoringMeteredPlan,
+          quantity,
+          {
+            beforeUsageWrite: async (): Promise<void> => {
+              events.push("wait");
+            },
+          },
+        );
+
+        expect(events).toEqual([
+          "read the subscription",
+          "wait",
+          "write the usage",
+        ]);
+      });
+
       it("should handle non-existent subscription", async () => {
         const subscriptionId: string = "sub_nonexistent";
         mockStripe.subscriptions.retrieve =

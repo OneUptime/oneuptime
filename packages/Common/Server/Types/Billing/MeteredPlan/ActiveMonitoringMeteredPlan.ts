@@ -9,6 +9,7 @@ import CaptureSpan from "../../../Utils/Telemetry/CaptureSpan";
 import PayAsYouGoBillingService, {
   LiveUsageAuthorization,
 } from "../../../Services/PayAsYouGoBillingService";
+import type { MeteredPlanReportOptions } from "../BillingProvider";
 
 export default class ActiveMonitoringMeteredPlan extends ServerMeteredPlan {
   @CaptureSpan()
@@ -19,9 +20,7 @@ export default class ActiveMonitoringMeteredPlan extends ServerMeteredPlan {
   @CaptureSpan()
   public override async reportQuantityToBillingProvider(
     projectId: ObjectID,
-    options?: {
-      meteredPlanSubscriptionId?: string | undefined;
-    },
+    options?: MeteredPlanReportOptions,
   ): Promise<void> {
     /*
      * Every monitor but a Manual one, counted and written on the project
@@ -68,7 +67,10 @@ export default class ActiveMonitoringMeteredPlan extends ServerMeteredPlan {
           (project.paymentProviderMeteredSubscriptionId as string),
         this,
         count,
-        { liveAuthorization: liveAuthorization },
+        {
+          liveAuthorization: liveAuthorization,
+          beforeUsageWrite: options?.beforeUsageWrite,
+        },
       );
     }
   }

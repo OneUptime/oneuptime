@@ -12,7 +12,10 @@ import ProjectService from "../../../Services/ProjectService";
 import { WatchedTablePricingConfig } from "../../../EnvironmentConfig";
 import QueryHelper from "../../Database/QueryHelper";
 import CaptureSpan from "../../../Utils/Telemetry/CaptureSpan";
-import type { SubscriptionItem } from "../BillingProvider";
+import type {
+  MeteredPlanReportOptions,
+  SubscriptionItem,
+} from "../BillingProvider";
 import ServerMeteredPlan from "./ServerMeteredPlan";
 
 /*
@@ -74,9 +77,7 @@ export default class WatchedTableMeteredPlan extends ServerMeteredPlan {
   @CaptureSpan()
   public override async reportQuantityToBillingProvider(
     projectId: ObjectID,
-    options?: {
-      meteredPlanSubscriptionId?: string | undefined;
-    },
+    options?: MeteredPlanReportOptions,
   ): Promise<void> {
     const count: number =
       await WatchedTableMeteredPlan.countWatchedTables(projectId);
@@ -131,6 +132,7 @@ export default class WatchedTableMeteredPlan extends ServerMeteredPlan {
           subscriptionId,
           this,
           0,
+          { beforeUsageWrite: options?.beforeUsageWrite },
         );
       }
 
@@ -148,7 +150,7 @@ export default class WatchedTableMeteredPlan extends ServerMeteredPlan {
       subscriptionId,
       this,
       costInCents,
-      { liveAuthorization },
+      { liveAuthorization, beforeUsageWrite: options?.beforeUsageWrite },
     );
   }
 }

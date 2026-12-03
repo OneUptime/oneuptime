@@ -1,15 +1,13 @@
-import ObjectID from "Common/Types/ObjectID";
-import { PlanType } from "Common/Types/Billing/SubscriptionPlan";
 import RunCron from "App/FeatureSet/Workers/Utils/Cron";
-import SortOrder from "Common/Types/BaseDatabase/SortOrder";
-import Sleep from "Common/Types/Sleep";
-import { EVERY_DAY, EVERY_FIVE_MINUTE } from "Common/Utils/CronTime";
+import { EVERY_FIVE_MINUTE, EVERY_HOUR } from "Common/Utils/CronTime";
 import {
   IsBillingEnabled,
   IsDevelopment,
 } from "Common/Server/EnvironmentConfig";
-import ProjectService from "Common/Server/Services/ProjectService";
-import QueryHelper from "Common/Server/Types/Database/QueryHelper";
+import Semaphore, {
+  SemaphoreLockTimeoutError,
+  SemaphoreMutex,
+} from "Common/Server/Infrastructure/Semaphore";
 import JobDeadline from "Common/Server/Utils/JobDeadline";
 import {
   ActiveMonitoringMeteredPlan,
@@ -22,11 +20,25 @@ import {
 } from "Common/Server/Types/Billing/MeteredPlan/AllMeteredPlans";
 import ServerMeteredPlan from "Common/Server/Types/Billing/MeteredPlan/ServerMeteredPlan";
 import logger from "Common/Server/Utils/Logger";
-import Telemetry from "Common/Server/Utils/Telemetry";
-import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
-import Project from "Common/Models/DatabaseModels/Project";
+import ObjectID from "Common/Types/ObjectID";
+import OneUptimeDate from "Common/Types/Date";
+import MeteredReportPass, {
+  METERED_REPORT_JOB_NAME,
+  METERED_REPORT_JOB_TIMEOUT_MS,
+  MeteredReportPassRunSummary,
+  ValkeyMeteredReportPassStore,
+  countMeteredReportProjectsLeft,
+  readMeteredReportProjectPage,
+  reportMeteredPlansOfProject,
+} from "../MeteredReportPass";
+import PaymentProviderWritePacer from "../PaymentProviderWritePacer";
 
-const PROJECT_BATCH_SIZE: number = 500;
+/*
+ * Reports every project's metered usage to the payment provider: a pass over
+ * every project, which this job's hourly runs carry on until it is done, and
+ * a new pass each day once the last one is (MeteredReportPass says how).
+ */
+
 const DEFAULT_PROJECT_CONCURRENCY: number = 5;
 const DEFAULT_STRIPE_PACING_MS: number = 100;
 
@@ -49,6 +61,7 @@ function getProjectConcurrency(): number {
   return DEFAULT_PROJECT_CONCURRENCY;
 }
 
+// The least time between two of the report's usage writes to Stripe.
 function getStripePacingIntervalMs(): number {
   const configured: string | undefined =
     process.env["BILLING_STRIPE_MIN_INTERVAL_MS"];
@@ -68,13 +81,7 @@ function getStripePacingIntervalMs(): number {
   return DEFAULT_STRIPE_PACING_MS;
 }
 
-/*
- * Each plan is reported on its own. They used to share one try/catch per
- * project, so the first one to fail - a Stripe error, a usage scan over its
- * time cap - skipped every plan after it, and with staging targeting only
- * yesterday, that day of those products was never billed.
- */
-const METERED_PLANS_IN_REPORT_ORDER: Array<ServerMeteredPlan> = [
+export const METERED_PLANS_IN_REPORT_ORDER: ReadonlyArray<ServerMeteredPlan> = [
   LogDataIngestMeteredPlan,
   MetricsDataIngestMeteredPlan,
   TracesDataIngestMetredPlan,
@@ -84,144 +91,113 @@ const METERED_PLANS_IN_REPORT_ORDER: Array<ServerMeteredPlan> = [
   SecurityEventsDataIngestMeteredPlan,
 ];
 
+/*
+ * The run's own lock, held for as long as the run lasts. RunCron's lock
+ * (CronLock) keeps one run at a time too, but it is given back half a minute
+ * past the run's time limit even while a plan of the run is still staging or
+ * charging. Both are check-then-write - the days with no usage row are read,
+ * then staged; the unreported rows are read, charged, then marked - and the
+ * next run starts at the project in flight, so two runs over it could stage
+ * a day twice, or charge it twice. This lock is kept every 30 seconds while
+ * the run lasts, and lapses five minutes after a worker that died stopped
+ * keeping it. A run that loses it stops before its next plan.
+ */
+const LOCK_NAMESPACE: string = "Workers.Cron";
+const LOCK_TIMEOUT_MS: number = OneUptimeDate.convertMinutesToMilliseconds(5);
+const LOCK_REFRESH_INTERVAL_MS: number = 30 * 1000;
+
 RunCron(
-  "MeteredPlan:ReportTelemetryMeteredPlan",
+  METERED_REPORT_JOB_NAME,
   {
-    schedule: IsDevelopment ? EVERY_FIVE_MINUTE : EVERY_DAY,
+    schedule: IsDevelopment ? EVERY_FIVE_MINUTE : EVERY_HOUR,
     runOnStartup: false,
+    timeoutInMS: METERED_REPORT_JOB_TIMEOUT_MS,
   },
-  async (deadline: JobDeadline = JobDeadline.none()) => {
+  async (deadline: JobDeadline = JobDeadline.none()): Promise<void> => {
     if (!IsBillingEnabled) {
       logger.debug(
-        "MeteredPlan:ReportTelemetryMeteredPlan Billing is not enabled. Skipping job.",
+        `${METERED_REPORT_JOB_NAME} Billing is not enabled. Skipping job.`,
       );
       return;
     }
 
-    const concurrency: number = getProjectConcurrency();
-    const pacingMs: number = getStripePacingIntervalMs();
-    let afterId: string | null = null;
+    let mutex: SemaphoreMutex;
 
-    while (!deadline.hasPassed()) {
-      const projects: Array<Project> = await ProjectService.findAllBy({
-        query: afterId
-          ? { _id: QueryHelper.greaterThan(new ObjectID(afterId)) }
-          : {},
-        select: {
-          _id: true,
-        },
-        sort: {
-          _id: SortOrder.Ascending,
-        },
-        limit: PROJECT_BATCH_SIZE,
-        skip: 0,
-        props: {
-          isRoot: true,
+    try {
+      mutex = await Semaphore.lock({
+        key: METERED_REPORT_JOB_NAME,
+        namespace: LOCK_NAMESPACE,
+        lockTimeout: LOCK_TIMEOUT_MS,
+        acquireAttemptsLimit: 1,
+        refreshInterval: LOCK_REFRESH_INTERVAL_MS,
+        onLockLost: (err: Error): void => {
+          logger.warn(
+            `${METERED_REPORT_JOB_NAME}: lost the run's lock; the run stops before its next plan.`,
+          );
+          logger.warn(err);
         },
       });
-
-      if (projects.length === 0) {
-        break;
+    } catch (err) {
+      if (err instanceof SemaphoreLockTimeoutError) {
+        logger.debug(
+          `${METERED_REPORT_JOB_NAME}: a run is already reporting usage; skipping this one.`,
+        );
+      } else {
+        logger.warn(
+          `${METERED_REPORT_JOB_NAME}: could not take the run's lock; skipping this one.`,
+        );
+        logger.warn(err);
       }
 
-      const batchState: { nextIndex: number } = { nextIndex: 0 };
+      return;
+    }
 
-      const runWorker: () => Promise<void> = async (): Promise<void> => {
-        while (batchState.nextIndex < projects.length) {
-          if (deadline.hasPassed()) {
-            return;
-          }
+    try {
+      const pacer: PaymentProviderWritePacer = new PaymentProviderWritePacer({
+        minIntervalMs: getStripePacingIntervalMs(),
+      });
 
-          const project: Project = projects[batchState.nextIndex++]!;
+      const summary: MeteredReportPassRunSummary = await MeteredReportPass.run({
+        store: ValkeyMeteredReportPassStore,
+        readProjectPage: readMeteredReportProjectPage,
+        countProjectsLeft: countMeteredReportProjectsLeft,
+        reportProject: (data: {
+          projectId: ObjectID;
+          shouldStop: () => boolean;
+        }): Promise<boolean> => {
+          return reportMeteredPlansOfProject({
+            projectId: data.projectId,
+            plans: METERED_PLANS_IN_REPORT_ORDER,
+            shouldStop: data.shouldStop,
+            beforeUsageWrite: (): Promise<void> => {
+              return pacer.beforeWrite();
+            },
+          });
+        },
+        // Its time limit ran out, or a lock was lost.
+        mustStop: (): boolean => {
+          return deadline.hasPassed() || !mutex.isAcquired;
+        },
+        concurrency: getProjectConcurrency(),
+        startPassWhenDone: IsDevelopment,
+      });
 
-          if (!project.id) {
-            continue;
-          }
-
-          let plan: {
-            plan: PlanType | null;
-            isSubscriptionUnpaid: boolean;
-          };
-
-          try {
-            plan = await ProjectService.getCurrentPlan(project.id);
-          } catch (error) {
-            logger.error(
-              `MeteredPlan:ReportTelemetryMeteredPlan Error while reading the plan of project ${project.id}: ${error}`,
-            );
-            continue;
-          }
-
-          if (plan.isSubscriptionUnpaid) {
-            // ignore and report when subscription is active.
-            continue;
-          }
-
-          for (const meteredPlan of METERED_PLANS_IN_REPORT_ORDER) {
-            if (deadline.hasPassed()) {
-              return;
-            }
-
-            const productAttr: string = String(meteredPlan.getProductType());
-            try {
-              await meteredPlan.reportQuantityToBillingProvider(project.id, {});
-              if (
-                typeof Telemetry.isMetricsEnabled === "function" &&
-                Telemetry.isMetricsEnabled() &&
-                typeof AppMetrics.getBillingMeteredReportCounter === "function"
-              ) {
-                try {
-                  AppMetrics.getBillingMeteredReportCounter().add(1, {
-                    "billing.product": productAttr,
-                    outcome: "success",
-                  });
-                } catch {
-                  // Ignore metrics errors.
-                }
-              }
-            } catch (error) {
-              if (
-                typeof Telemetry.isMetricsEnabled === "function" &&
-                Telemetry.isMetricsEnabled() &&
-                typeof AppMetrics.getBillingMeteredReportCounter === "function"
-              ) {
-                try {
-                  AppMetrics.getBillingMeteredReportCounter().add(1, {
-                    "billing.product": productAttr,
-                    outcome: "error",
-                  });
-                } catch {
-                  // Ignore metrics errors.
-                }
-              }
-              logger.error(
-                `MeteredPlan:ReportTelemetryMeteredPlan Error while reporting ${meteredPlan.getProductType()} for project ${project.id}: ${error}`,
-              );
-            }
-
-            if (pacingMs > 0) {
-              await Sleep.sleep(pacingMs);
-            }
-          }
-        }
-      };
-
-      const workerCount: number = Math.min(concurrency, projects.length);
-      await Promise.all(
-        Array.from({ length: workerCount }, (): Promise<void> => {
-          return runWorker();
-        }),
+      logger.debug(
+        `${METERED_REPORT_JOB_NAME}: ${summary.outcome}, ${summary.projectsReported} project(s) reported.`,
       );
-
-      const lastId: string | undefined =
-        projects[projects.length - 1]?.id?.toString() ||
-        projects[projects.length - 1]?._id?.toString();
-
-      if (projects.length < PROJECT_BATCH_SIZE || !lastId) {
-        break;
+    } catch (err) {
+      logger.error(`${METERED_REPORT_JOB_NAME}: the run failed.`);
+      logger.error(err);
+    } finally {
+      try {
+        await Semaphore.release(mutex);
+      } catch (err) {
+        // A failed release only means the lock lapses on its own.
+        logger.error(
+          `${METERED_REPORT_JOB_NAME}: could not release the run's lock.`,
+        );
+        logger.error(err);
       }
-
-      afterId = lastId;
     }
   },
 );

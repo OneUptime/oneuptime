@@ -55,6 +55,7 @@ import logger from "Common/Server/Utils/Logger";
 import {
   EVERY_DAY,
   EVERY_FIFTEEN_MINUTE,
+  EVERY_HOUR,
   EVERY_WEEK,
 } from "Common/Utils/CronTime";
 import { setTestBillingEnabled } from "Common/Tests/Server/Enterprise/TestBillingFlag";
@@ -309,7 +310,8 @@ describe("the billing jobs", () => {
 
     // config.example.env is not a development environment.
     const schedules: Record<string, string> = {
-      "MeteredPlan:ReportTelemetryMeteredPlan": EVERY_DAY,
+      // Hourly: each run carries the day's pass over every project on (#12340).
+      "MeteredPlan:ReportTelemetryMeteredPlan": EVERY_HOUR,
       "PaymentProvider:CheckSubscriptionStatus": EVERY_DAY,
       "PaymentProvider:PopulatePlanNameInProject": EVERY_WEEK,
       "PaymentProvider:UpdateTeamMembersIfNull": EVERY_FIFTEEN_MINUTE,
@@ -353,6 +355,11 @@ describe("the billing jobs", () => {
       .mockResolvedValue([] as never) as unknown as {
       mock: { calls: Array<unknown> };
     };
+    const findBy: { mock: { calls: Array<unknown> } } = jest
+      .spyOn(ProjectService, "findBy")
+      .mockResolvedValue([] as never) as unknown as {
+      mock: { calls: Array<unknown> };
+    };
 
     for (const jobName of BILLING_JOB_NAMES) {
       await expect(
@@ -361,5 +368,6 @@ describe("the billing jobs", () => {
     }
 
     expect(findAllBy.mock.calls).toEqual([]);
+    expect(findBy.mock.calls).toEqual([]);
   });
 });

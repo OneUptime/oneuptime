@@ -22,6 +22,12 @@ jest.mock("../../../../Server/Utils/Telemetry", () => {
       getGauge: jest.fn((data: { name: string; unit: string }) => {
         return { __kind: "gauge", ...data };
       }),
+      isMetricsEnabled: jest.fn(() => {
+        return true;
+      }),
+      getObservableGauge: jest.fn((data: { name: string; unit: string }) => {
+        return { __kind: "observable-gauge", ...data };
+      }),
     },
   };
 });
@@ -749,6 +755,20 @@ const CATALOG: Array<Instrument> = [
     unit: "1",
   },
   {
+    getter: "getBillingMeteredReportPassCounter",
+    factory: "getCounter",
+    kind: "counter",
+    name: "oneuptime.billing.metered_report.pass.count",
+    unit: "1",
+  },
+  {
+    getter: "getBillingMeteredReportPassDuration",
+    factory: "getHistogram",
+    kind: "histogram",
+    name: "oneuptime.billing.metered_report.pass.duration",
+    unit: "s",
+  },
+  {
     getter: "getMarketplaceUsageReportCounter",
     factory: "getCounter",
     kind: "counter",
@@ -1109,5 +1129,90 @@ describe("AppMetrics catalog", () => {
     expect(buckets).toContain(2000);
     expect(buckets[buckets.length - 1]!).toBeGreaterThan(2000);
     expect(options.description).toContain("before it was made");
+  });
+});
+
+describe("the daily metered usage report's pass", () => {
+  /*
+   * The pass over every project is carried on by hourly runs (ee:
+   * MeteredReportPass, #12340). Whether it finishes every day is read from
+   * how long a pass took - hours to days - and how many projects are left.
+   */
+  test("its duration is in seconds, with buckets from minutes to days", async () => {
+    const { Telemetry, AppMetrics } = await loadFresh();
+
+    AppMetrics["getBillingMeteredReportPassDuration"]!();
+
+    const buckets: Array<number> =
+      (
+        Telemetry.getHistogram.mock.calls[0]![0] as {
+          explicitBucketBoundaries?: Array<number>;
+        }
+      ).explicitBucketBoundaries || [];
+
+    for (let i: number = 1; i < buckets.length; i++) {
+      expect(buckets[i]!).toBeGreaterThan(buckets[i - 1]!);
+    }
+    // A day, and a pass that took longer than one.
+    expect(buckets).toContain(86400);
+    expect(buckets[buckets.length - 1]!).toBeGreaterThan(86400);
+  });
+
+  test("its projects-left gauge is registered once, and observes only a count this server has", async () => {
+    const { Telemetry, AppMetrics } = await loadFresh();
+
+    const register: (read: () => number | null) => void = (
+      AppMetrics as unknown as {
+        registerBillingMeteredReportPassGauge: (
+          read: () => number | null,
+        ) => void;
+      }
+    ).registerBillingMeteredReportPassGauge.bind(AppMetrics);
+    const getObservableGauge: jest.Mock = (
+      Telemetry as unknown as { getObservableGauge: jest.Mock }
+    ).getObservableGauge;
+
+    getObservableGauge.mockClear();
+
+    let projectsLeft: number | null = null;
+    const read: () => number | null = (): number | null => {
+      return projectsLeft;
+    };
+
+    register(read);
+    register(read);
+
+    expect(getObservableGauge).toHaveBeenCalledTimes(1);
+
+    const options: {
+      name: string;
+      unit: string;
+      callback: (result: { observe: (value: number) => void }) => void;
+    } = getObservableGauge.mock.calls[0]![0] as {
+      name: string;
+      unit: string;
+      callback: (result: { observe: (value: number) => void }) => void;
+    };
+
+    expect(options.name).toBe(
+      "oneuptime.billing.metered_report.pass.projects_left",
+    );
+    expect(options.unit).toBe("1");
+
+    const observed: Array<number> = [];
+    const result: { observe: (value: number) => void } = {
+      observe: (value: number): void => {
+        observed.push(value);
+      },
+    };
+
+    // Another server ran the report last: nothing to observe here.
+    options.callback(result);
+    projectsLeft = 1234;
+    options.callback(result);
+    projectsLeft = 0;
+    options.callback(result);
+
+    expect(observed).toEqual([1234, 0]);
   });
 });

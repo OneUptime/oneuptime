@@ -17,6 +17,7 @@ import {
 import PayAsYouGoBillingService, {
   LiveUsageAuthorization,
 } from "../../../Services/PayAsYouGoBillingService";
+import type { MeteredPlanReportOptions } from "../BillingProvider";
 
 export default class TelemetryMeteredPlan extends ServerMeteredPlan {
   private _productType!: ProductType;
@@ -86,9 +87,7 @@ export default class TelemetryMeteredPlan extends ServerMeteredPlan {
   @CaptureSpan()
   public override async reportQuantityToBillingProvider(
     projectId: ObjectID,
-    options?: {
-      meteredPlanSubscriptionId?: string | undefined;
-    },
+    options?: MeteredPlanReportOptions,
   ): Promise<void> {
     /*
      * One live read of the payment setup for the whole report. Staging and the
@@ -145,9 +144,7 @@ export default class TelemetryMeteredPlan extends ServerMeteredPlan {
   private async reportUnreportedUsage(
     projectId: ObjectID,
     liveAuthorization: LiveUsageAuthorization,
-    options?: {
-      meteredPlanSubscriptionId?: string | undefined;
-    },
+    options?: MeteredPlanReportOptions,
   ): Promise<void> {
     const usageBillings: Array<TelemetryUsageBilling> =
       await TelemetryUsageBillingService.getUnreportedUsageBilling({
@@ -207,7 +204,10 @@ export default class TelemetryMeteredPlan extends ServerMeteredPlan {
           (project.paymentProviderMeteredSubscriptionId as string),
         this,
         totalCostInCents,
-        { liveAuthorization: liveAuthorization },
+        {
+          liveAuthorization: liveAuthorization,
+          beforeUsageWrite: options?.beforeUsageWrite,
+        },
       );
 
       for (const usageBilling of usageBillings) {

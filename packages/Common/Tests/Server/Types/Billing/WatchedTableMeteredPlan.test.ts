@@ -180,6 +180,45 @@ describe("The watched table bill", () => {
       "sub_metered",
       WatchedTableMeteredPlan,
       0,
+      {},
+    );
+  });
+
+  test("hands the caller's write pacing to both of its usage writes", async () => {
+    const beforeUsageWrite: () => Promise<void> = async (): Promise<void> => {
+      // Paces nothing here: only handed on.
+    };
+
+    const { report } = stub({ tableCount: 500 });
+
+    await WatchedTableMeteredPlan.reportQuantityToBillingProvider(PROJECT_ID, {
+      beforeUsageWrite,
+    });
+
+    expect(report).toHaveBeenCalledWith(
+      "sub_metered",
+      WatchedTableMeteredPlan,
+      40000,
+      { liveAuthorization: AUTHORIZATION, beforeUsageWrite },
+    );
+
+    report.mockClear();
+    jest.restoreAllMocks();
+
+    const { report: zeroReport } = stub({
+      tableCount: 60,
+      subscriptionItems: [PRICE_ID],
+    });
+
+    await WatchedTableMeteredPlan.reportQuantityToBillingProvider(PROJECT_ID, {
+      beforeUsageWrite,
+    });
+
+    expect(zeroReport).toHaveBeenCalledWith(
+      "sub_metered",
+      WatchedTableMeteredPlan,
+      0,
+      { beforeUsageWrite },
     );
   });
 });

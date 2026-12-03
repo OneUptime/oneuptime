@@ -192,14 +192,27 @@ describe("the jobs register themselves", () => {
   });
 
   test("metering runs when OneUptime Cloud's billing run stages the same usage", () => {
-    const billingJob: string = path.join(
+    /*
+     * The billing report runs every hour, carrying on one pass over every
+     * project a day (#12340). Each day's pass starts with the first run from
+     * 08:00 UTC on - when this job runs.
+     */
+    const billingDir: string = path.join(
       __dirname,
-      "../../../../../../ee/Server/Billing/Jobs/ReportTelemetryMeteredPlan.ts",
+      "../../../../../../ee/Server/Billing",
     );
+    const billingJob: string = path.join(
+      billingDir,
+      "Jobs/ReportTelemetryMeteredPlan.ts",
+    );
+    const billingPass: string = path.join(billingDir, "MeteredReportPass.ts");
 
     if (fs.existsSync(billingJob)) {
       expect(fs.readFileSync(billingJob, "utf8")).toContain(
-        "schedule: IsDevelopment ? EVERY_FIVE_MINUTE : EVERY_DAY,",
+        "schedule: IsDevelopment ? EVERY_FIVE_MINUTE : EVERY_HOUR,",
+      );
+      expect(fs.readFileSync(billingPass, "utf8")).toContain(
+        "export const METERED_REPORT_PASS_DAY_STARTS_AT_UTC_HOUR: number = 8;",
       );
     }
 

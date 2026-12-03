@@ -2511,6 +2511,82 @@ export default class AppMetrics {
     return this.billingMeteredReportCounter;
   }
 
+  /*
+   * The daily metered usage report is a pass over every project that its
+   * hourly runs carry on until it is done (ee: MeteredReportPass). Whether
+   * it finishes every day is what these show: passes started and finished,
+   * how long each took, and how many projects the one under way has left.
+   */
+  private static billingMeteredReportPassCounter: TelemetryCounter | null =
+    null;
+  private static billingMeteredReportPassDuration: TelemetryHistogram | null =
+    null;
+  private static billingMeteredReportPassGaugeRegistered: boolean = false;
+
+  // From ten minutes to four days: a pass may take longer than a day.
+  public static readonly BILLING_METERED_REPORT_PASS_DURATION_BUCKETS_IN_SECONDS: ReadonlyArray<number> =
+    [600, 1800, 3600, 7200, 14400, 28800, 43200, 86400, 172800, 345600];
+
+  public static getBillingMeteredReportPassCounter(): TelemetryCounter {
+    if (!this.billingMeteredReportPassCounter) {
+      this.billingMeteredReportPassCounter = Telemetry.getCounter({
+        name: "oneuptime.billing.metered_report.pass.count",
+        description:
+          "Passes of the daily metered usage report over every project, partitioned by event (started, finished).",
+        unit: "1",
+      });
+    }
+
+    return this.billingMeteredReportPassCounter;
+  }
+
+  public static getBillingMeteredReportPassDuration(): TelemetryHistogram {
+    if (!this.billingMeteredReportPassDuration) {
+      this.billingMeteredReportPassDuration = Telemetry.getHistogram({
+        name: "oneuptime.billing.metered_report.pass.duration",
+        description:
+          "How long a pass of the daily metered usage report took, from its start to its last project, over all of its runs.",
+        unit: "s",
+        explicitBucketBoundaries: [
+          ...this.BILLING_METERED_REPORT_PASS_DURATION_BUCKETS_IN_SECONDS,
+        ],
+      });
+    }
+
+    return this.billingMeteredReportPassDuration;
+  }
+
+  /*
+   * `read` answers null when this server has no recent count - another
+   * server ran the report last - so nothing stale is observed.
+   */
+  public static registerBillingMeteredReportPassGauge(
+    read: () => number | null,
+  ): void {
+    if (
+      this.billingMeteredReportPassGaugeRegistered ||
+      !Telemetry.isMetricsEnabled()
+    ) {
+      return;
+    }
+
+    this.billingMeteredReportPassGaugeRegistered = true;
+
+    Telemetry.getObservableGauge({
+      name: "oneuptime.billing.metered_report.pass.projects_left",
+      description:
+        "Projects the daily metered usage report's pass under way has still to report, as its last run on this server left it.",
+      unit: "1",
+      callback: (result: TelemetryObservableResult): void => {
+        const projectsLeft: number | null = read();
+
+        if (projectsLeft !== null) {
+          result.observe(projectsLeft);
+        }
+      },
+    });
+  }
+
   public static getMarketplaceUsageReportCounter(): TelemetryCounter {
     if (!this.marketplaceUsageReportCounter) {
       this.marketplaceUsageReportCounter = Telemetry.getCounter({
