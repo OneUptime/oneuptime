@@ -6,6 +6,7 @@ import JobRotation, {
 import AutoCreateBudget from "../DatabaseServer/AutoCreateBudget";
 import logger from "Common/Server/Utils/Logger";
 import SpanService from "Common/Server/Services/SpanService";
+import AnalyticsTableName from "Common/Types/AnalyticsDatabase/AnalyticsTableName";
 import MetricService from "Common/Server/Services/MetricService";
 import ServiceService from "Common/Server/Services/ServiceService";
 import InventoryItemService from "Common/Server/Services/InventoryItemService";
@@ -200,7 +201,7 @@ export async function findProjectsWithRecentTelemetry(window: {
 
   const spanSql: string = `
     SELECT DISTINCT projectId
-    FROM oneuptime.SpanItemV3
+    FROM ${AnalyticsTableName.Span}
     WHERE startTime >= ${window.startSql}
       AND startTime < ${window.endSql}
     LIMIT ${MAX_PROJECTS_PER_RUN}
@@ -208,7 +209,7 @@ export async function findProjectsWithRecentTelemetry(window: {
   `;
   const metricSql: string = `
     SELECT DISTINCT projectId
-    FROM oneuptime.MetricItemV3
+    FROM ${AnalyticsTableName.Metric}
     WHERE name = 'traces_service_graph_request_total'
       AND time >= ${window.startSql}
       AND time < ${window.endSql}
