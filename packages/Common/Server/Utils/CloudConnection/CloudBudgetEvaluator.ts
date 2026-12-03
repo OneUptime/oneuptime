@@ -659,10 +659,10 @@ export default class CloudBudgetEvaluator {
   /*
    * The unusual days a budget's accounts had, as it sees them: only an
    * account it counts - read this month, in its currency (computeSpend's
-   * rule) - and only days of the last week, newest first. A spike that goes on for days is
-   * told the day it began: a service that ran high the day before too is
-   * left out of a day. A day already told is left to decide, so a day a
-   * read missed is told when the next read finds it.
+   * rule) - and only days of the last week, newest first. A spike that
+   * goes on for days is told the day it began: a service that ran high the
+   * day before too is left out of a day. A day already told is left to
+   * decide, so a day a read missed is told when the next read finds it.
    */
   public static getAnomalyDays(data: {
     currency: string;
