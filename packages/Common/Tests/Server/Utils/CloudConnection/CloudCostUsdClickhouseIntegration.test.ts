@@ -304,9 +304,7 @@ integration("each cost in US dollars too, against ClickHouse", () => {
         target: AZURE,
         deltas: CloudCostWriter.toSeriesPoints({
           target: AZURE,
-          records: [
-            euros({ amount: 92, amortizedAmount: 80, netAmount: 75 }),
-          ],
+          records: [euros({ amount: 92, amortizedAmount: 80, netAmount: 75 })],
         }).points,
         now: NOW,
       }),

@@ -1988,10 +1988,9 @@ describe("Cloud Costs and Savings", () => {
   });
 
   it("says which currency the figures are in, and what each cloud gives in US dollars, as the reads and Costs do (#12585)", () => {
-    const section: string = costsSection("Accounts in several currencies").replace(
-      /\s+/g,
-      " ",
-    );
+    const section: string = costsSection(
+      "Accounts in several currencies",
+    ).replace(/\s+/g, " ");
 
     // Never converted here: each cloud's own US dollars, or none.
     expect(section).toContain("OneUptime never converts a cost itself.");

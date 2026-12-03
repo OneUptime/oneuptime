@@ -596,10 +596,7 @@ describe("several accounts' costs as one, across currencies (#12585)", () => {
     expect(getCloudCostTotalsCurrency([converted()])).toBe("EUR");
     // Billed in euros and pounds, both converted: dollars count both.
     expect(
-      getCloudCostTotalsCurrency([
-        converted(),
-        converted({ currency: "GBP" }),
-      ]),
+      getCloudCostTotalsCurrency([converted(), converted({ currency: "GBP" })]),
     ).toBe("USD");
     // Two in euros not converted outnumber one in dollars, as before.
     expect(
@@ -750,10 +747,7 @@ describe("an account's figures in a currency (#12585)", () => {
   test("in any other currency, or in dollars without its cloud's: none - never converted by OneUptime", () => {
     expect(getCloudAccountCostSummaryInCurrency(eur, "GBP")).toBeNull();
     expect(
-      getCloudAccountCostSummaryInCurrency(
-        { ...eur, inUsd: undefined },
-        "USD",
-      ),
+      getCloudAccountCostSummaryInCurrency({ ...eur, inUsd: undefined }, "USD"),
     ).toBeNull();
     // An account billed in dollars has no euros.
     expect(
@@ -791,10 +785,8 @@ describe("an account's figures in a currency (#12585)", () => {
         },
       },
     };
-    const amortized: CloudAccountCostSummary = getCloudAccountCostSummaryInBasis(
-      withBases,
-      CloudCostBasis.Amortized,
-    );
+    const amortized: CloudAccountCostSummary =
+      getCloudAccountCostSummaryInBasis(withBases, CloudCostBasis.Amortized);
 
     expect(amortized.monthToDate).toBe(83);
     expect(

@@ -509,24 +509,22 @@ describe("the stored sums and the rows written, in US dollars", () => {
       };
     };
 
-    const points: Array<CloudCostSeriesPoint> = CloudCostWriter.readStoredSums(
-      [
-        row({
-          totalInUsd: "100",
-          amortizedTotalInUsd: "86.96",
-          netTotalInUsd: "81.52",
-        }),
-        // From a table without the columns yet: nothing in dollars, as their DEFAULT reads.
-        row({ serviceName: "Bandwidth" }),
-        row({
-          serviceName: "Support",
-          currencyCode: "USD",
-          totalInUsd: "92",
-          amortizedTotalInUsd: "80",
-          netTotalInUsd: "75",
-        }),
-      ],
-    );
+    const points: Array<CloudCostSeriesPoint> = CloudCostWriter.readStoredSums([
+      row({
+        totalInUsd: "100",
+        amortizedTotalInUsd: "86.96",
+        netTotalInUsd: "81.52",
+      }),
+      // From a table without the columns yet: nothing in dollars, as their DEFAULT reads.
+      row({ serviceName: "Bandwidth" }),
+      row({
+        serviceName: "Support",
+        currencyCode: "USD",
+        totalInUsd: "92",
+        amortizedTotalInUsd: "80",
+        netTotalInUsd: "75",
+      }),
+    ]);
 
     expect(points[0]).toMatchObject({
       amountInUsd: 100,
@@ -619,7 +617,12 @@ describe("whether an account's points say what they came to in US dollars", () =
           netAmountInUsd: 0,
         }),
         // A series that adds up to nothing has nothing to convert.
-        point({ service: "Refunded", amount: 0, amortizedAmount: 0, netAmount: 0 }),
+        point({
+          service: "Refunded",
+          amount: 0,
+          amortizedAmount: 0,
+          netAmount: 0,
+        }),
       ]),
     ).toBe(true);
     // Billed in dollars, or nothing read: nothing to convert.
@@ -642,9 +645,7 @@ describe("whether an account's points say what they came to in US dollars", () =
     ).toBe(false);
     // Billed has its dollars; net does not.
     expect(
-      hasCloudCostPointsInUsd([
-        point({ ...converted, netAmountInUsd: 0 }),
-      ]),
+      hasCloudCostPointsInUsd([point({ ...converted, netAmountInUsd: 0 })]),
     ).toBe(false);
     // A refund of euros is not dollars charged.
     expect(

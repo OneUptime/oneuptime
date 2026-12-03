@@ -7,9 +7,7 @@ import { readAzureCosts } from "../../../../Server/Utils/CloudConnection/Azure/A
 import CloudBudgetEvaluator, {
   CloudBudgetSpend,
 } from "../../../../Server/Utils/CloudConnection/CloudBudgetEvaluator";
-import {
-  CloudCostRecord,
-} from "../../../../Server/Utils/CloudConnection/CloudConnectorTypes";
+import { CloudCostRecord } from "../../../../Server/Utils/CloudConnection/CloudConnectorTypes";
 import CloudCostWriter, {
   CloudCostSeriesPoint,
 } from "../../../../Server/Utils/CloudConnection/CloudCostWriter";
@@ -103,7 +101,13 @@ const ROWS: Array<{
     resourceId: VM,
     service: "Virtual Machines",
   },
-  { euros: 9.2, dollars: 10, day: 20261119, resourceId: "", service: "Bandwidth" },
+  {
+    euros: 9.2,
+    dollars: 10,
+    day: 20261119,
+    resourceId: "",
+    service: "Bandwidth",
+  },
 ];
 
 // Cost Management: CostUSD beside each cost when the query asks for it.

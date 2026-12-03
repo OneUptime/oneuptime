@@ -342,20 +342,18 @@ describe("the currency nobody asked for", () => {
     expect(
       CloudCostReportBuilder.getConvertedCurrencies(accounts, "USD"),
     ).toEqual([{ name: "Azure EU", currency: "EUR" }]);
-    expect(CloudCostReportBuilder.getOtherCurrencies(accounts, "USD")).toEqual(
-      [{ name: "AWS China", currency: "CNY" }],
-    );
+    expect(CloudCostReportBuilder.getOtherCurrencies(accounts, "USD")).toEqual([
+      { name: "AWS China", currency: "CNY" },
+    ]);
 
     // In euros: the dollars are never turned into euros, so the rest are left out.
     expect(
       CloudCostReportBuilder.getConvertedCurrencies(accounts, "EUR"),
     ).toEqual([]);
-    expect(CloudCostReportBuilder.getOtherCurrencies(accounts, "EUR")).toEqual(
-      [
-        { name: "Production AWS", currency: "USD" },
-        { name: "AWS China", currency: "CNY" },
-      ],
-    );
+    expect(CloudCostReportBuilder.getOtherCurrencies(accounts, "EUR")).toEqual([
+      { name: "Production AWS", currency: "USD" },
+      { name: "AWS China", currency: "CNY" },
+    ]);
   });
 
   test("an answer is in the caller's accounts' currency, on the project's basis, named and dated", async () => {

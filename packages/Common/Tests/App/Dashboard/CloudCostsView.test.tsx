@@ -743,7 +743,9 @@ describe("the accounts left out", () => {
       ],
     });
 
-    const values: Array<string> = within(screen.getByTestId("cloud-costs-strip"))
+    const values: Array<string> = within(
+      screen.getByTestId("cloud-costs-strip"),
+    )
       .getAllByTestId("cloud-stat-tile-value")
       .map((element: HTMLElement): string => {
         return element.textContent || "";

@@ -305,23 +305,26 @@ describe("a budget's and a cost view's reads", () => {
       .spyOn(CloudCostSettingService, "getCostBasisOfProject")
       .mockResolvedValue(CloudCostBasis.Billed);
 
-    const read: (currency: string) => Promise<ReturnType<typeof asked>> =
-      async (currency: string): Promise<ReturnType<typeof asked>> => {
-        scopedWhere.mockClear();
-        executeQuery.mockClear();
+    const read: (
+      currency: string,
+    ) => Promise<ReturnType<typeof asked>> = async (
+      currency: string,
+    ): Promise<ReturnType<typeof asked>> => {
+      scopedWhere.mockClear();
+      executeQuery.mockClear();
 
-        await CloudCostAllocation.read({
-          projectId: PROJECT,
-          viewId: VIEW,
-          startDate: START,
-          endDate: LAST_DAY,
-          currency,
-          props: { isRoot: true },
-          now: NOW,
-        });
+      await CloudCostAllocation.read({
+        projectId: PROJECT,
+        viewId: VIEW,
+        startDate: START,
+        endDate: LAST_DAY,
+        currency,
+        props: { isRoot: true },
+        now: NOW,
+      });
 
-        return asked();
-      };
+      return asked();
+    };
 
     const inUsd: ReturnType<typeof asked> = await read("USD");
 

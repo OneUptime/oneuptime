@@ -248,7 +248,8 @@ export function getCloudAccountCostSummaryInBasis(
   }
 
   // Its dollars on the basis too: none where they were not kept on it.
-  const inUsd: CloudCostBasisFigures | undefined = summary.inUsd?.bases?.[basis];
+  const inUsd: CloudCostBasisFigures | undefined =
+    summary.inUsd?.bases?.[basis];
 
   return {
     ...summary,

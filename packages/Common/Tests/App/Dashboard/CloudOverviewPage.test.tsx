@@ -37,12 +37,14 @@ import PermissionGate, {
 import ProjectUtil from "../../../UI/Utils/Project";
 import { getJestSpyOn } from "../../Spy";
 import { PROJECT_ID, goTo } from "./SideMenuHarness";
-import { COST_STATE_LABELS } from "../../../../App/FeatureSet/Dashboard/src/Components/Cloud/CloudCostWords";
+import {
+  COSTS_CONVERTED_NOTE,
+  COST_STATE_LABELS,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/Cloud/CloudCostWords";
 import {
   ALL_ACCOUNTS_READING,
   COSTS_NOT_READ_YET,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Cloud/CloudOverviewTiles";
-import { COSTS_CONVERTED_NOTE } from "../../../../App/FeatureSet/Dashboard/src/Components/Cloud/CloudCostWords";
 import CloudOverview from "../../../../App/FeatureSet/Dashboard/src/Pages/Cloud/Overview";
 import PageComponentProps from "../../../../App/FeatureSet/Dashboard/src/Pages/PageComponentProps";
 
