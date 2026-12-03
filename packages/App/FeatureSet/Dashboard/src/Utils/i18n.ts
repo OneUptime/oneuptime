@@ -1,4 +1,10 @@
-import i18n, { BackendModule, ReadCallback, ResourceKey } from "i18next";
+import i18n, {
+  BackendModule,
+  ReadCallback,
+  ResourceKey,
+  ResourceStore,
+  Services,
+} from "i18next";
 import LanguageDetector from "i18next-browser-languagedetector";
 import { initReactI18next } from "react-i18next";
 import { toDetectedLanguage } from "Common/Types/ReaderLanguage";
@@ -28,6 +34,7 @@ import {
 import { followLanguageForDates } from "Common/UI/Utils/DateDisplayLanguage";
 import { followLanguageForPage } from "Common/UI/Utils/PageLanguage";
 import { productNamePostProcessor } from "Common/UI/Utils/ProductNameTranslation";
+import { keepWordsAsLoaded } from "Common/UI/Utils/WordsKeptAsLoaded";
 import {
   codeReadsAsWrittenPostProcessor,
   getTranslationPostProcess,
@@ -131,18 +138,21 @@ const wordsAsDrawn: (
  *
  * In a production build the chunk is the language's core: what the first
  * load can draw. The rest arrives with the areas that use it (below).
+ *
+ * The words become the language's bundle as they came, not a copy i18next
+ * makes of them (Common/UI/Utils/WordsKeptAsLoaded, #12588): copying a core
+ * took 18 to 32 ms before the first render.
  */
+// The store i18next keeps its words in, which it hands the backend's init.
+let wordsStore: ResourceStore | undefined = undefined;
+
 const lazyLocaleBackend: BackendModule = {
   type: "backend",
   callbackApi: true,
-  init: (): void => {
-    // Nothing to configure — the locale loader is stateless.
+  init: (services: Services): void => {
+    wordsStore = services.resourceStore;
   },
-  read: (
-    language: string,
-    _namespace: string,
-    callback: ReadCallback,
-  ): void => {
+  read: (language: string, namespace: string, callback: ReadCallback): void => {
     /*
      * An Arabic or Persian locale arrives with the rules that set the code
      * in its sentences apart, which no other language loads
@@ -150,8 +160,16 @@ const lazyLocaleBackend: BackendModule = {
      */
     Promise.all([loadLocale(language), whenCodeCanBeSetApart(language)])
       .then(([loaded]: [LoadedLocale, void]): void => {
-        // Its words as the language sets a line (wordsAsDrawn).
-        callback(null, wordsAsDrawn(loaded, language) as ResourceKey);
+        // Its words as the language sets a line (wordsAsDrawn), kept as they are.
+        callback(
+          null,
+          keepWordsAsLoaded({
+            store: wordsStore,
+            language: language,
+            namespace: namespace,
+            words: wordsAsDrawn(loaded, language) as ResourceKey,
+          }),
+        );
       })
       .catch((error: unknown): void => {
         callback(error as Error, null);

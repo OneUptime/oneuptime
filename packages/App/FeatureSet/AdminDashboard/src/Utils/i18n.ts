@@ -1,8 +1,15 @@
-import i18n, { BackendModule, ReadCallback, ResourceKey } from "i18next";
+import i18n, {
+  BackendModule,
+  ReadCallback,
+  ResourceKey,
+  ResourceStore,
+  Services,
+} from "i18next";
 import LanguageDetector from "i18next-browser-languagedetector";
 import { initReactI18next } from "react-i18next";
 import { toDetectedLanguage } from "Common/Types/ReaderLanguage";
 import { withNoBreakSpacesInLocale } from "Common/Types/NoBreakSpaces";
+import { keepWordsAsLoaded } from "Common/UI/Utils/WordsKeptAsLoaded";
 import { followLanguageForDates } from "Common/UI/Utils/DateDisplayLanguage";
 import { followLanguageForPage } from "Common/UI/Utils/PageLanguage";
 import {
@@ -90,18 +97,20 @@ const convertDetectedLanguage: (lng: string) => string = (
  * reported back to i18next (which retries, then gives up and serves the
  * English fallback) rather than thrown, so a flaky network never takes the
  * page down.
+ *
+ * The words become the language's bundle as they came, not a copy i18next
+ * makes of them (Common/UI/Utils/WordsKeptAsLoaded, #12588).
  */
+// The store i18next keeps its words in, which it hands the backend's init.
+let wordsStore: ResourceStore | undefined = undefined;
+
 const lazyLocaleBackend: BackendModule = {
   type: "backend",
   callbackApi: true,
-  init: (): void => {
-    // Nothing to configure: the locale loader keeps no state.
+  init: (services: Services): void => {
+    wordsStore = services.resourceStore;
   },
-  read: (
-    language: string,
-    _namespace: string,
-    callback: ReadCallback,
-  ): void => {
+  read: (language: string, namespace: string, callback: ReadCallback): void => {
     /*
      * An Arabic or Persian locale arrives with the rules that set the code
      * in its sentences apart, which no other language loads
@@ -120,13 +129,18 @@ const lazyLocaleBackend: BackendModule = {
          */
         callback(
           null,
-          (loaded.noBreakSpacesSet
-            ? resource
-            : withNoBreakSpacesInLocale({
-                locale: resource,
-                language,
-                english: en,
-              })) as ResourceKey,
+          keepWordsAsLoaded({
+            store: wordsStore,
+            language: language,
+            namespace: namespace,
+            words: (loaded.noBreakSpacesSet
+              ? resource
+              : withNoBreakSpacesInLocale({
+                  locale: resource,
+                  language,
+                  english: en,
+                })) as ResourceKey,
+          }),
         );
       })
       .catch((error: unknown): void => {
