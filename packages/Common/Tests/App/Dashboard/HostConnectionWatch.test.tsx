@@ -17,6 +17,7 @@ import {
 } from "@testing-library/react";
 import i18next from "i18next";
 import { initReactI18next } from "react-i18next";
+import { Mock } from "jest-mock";
 import fs from "fs";
 import path from "path";
 import * as React from "react";
@@ -244,8 +245,8 @@ async function nextLook(): Promise<void> {
   await advance(HOST_CONNECTION_POLL_INTERVAL_MS);
 }
 
-let onHostConnected: jest.Mock<(host: Host) => void>;
-let onHostReporting: jest.Mock<(host: Host) => void>;
+let onHostConnected: Mock<(host: Host) => void>;
+let onHostReporting: Mock<(host: Host) => void>;
 
 async function renderWatch(
   props: Partial<React.ComponentProps<typeof HostConnectionWatch>> = {},
