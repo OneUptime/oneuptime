@@ -259,11 +259,21 @@ class AlertIncidentRuleEngineServiceClass {
    * owner and label rules have run, so the conditions see its labels and
    * the incident takes them. A project without an enabled rule reads
    * nothing more.
+   *
+   * options.beforeMatching runs first in a project with an enabled rule,
+   * before the alert is read: AlertService waits there for the owners the
+   * alert's creator and caller add. An incident declared from the alert
+   * takes those owners (IncidentAlertService.copyAlertOwnersToIncident). A
+   * project without a rule never runs it. One that throws is logged, and
+   * the rules still run.
    */
   @CaptureSpan()
   @RuleEvaluation()
   public async applyRulesToAlert(
     alert: Alert,
+    options?: {
+      beforeMatching?: (() => Promise<unknown>) | undefined;
+    },
   ): Promise<AlertIncidentRuleResult> {
     if (!alert.id || !alert.projectId) {
       return { outcome: AlertIncidentRuleOutcome.NoRuleMatched };
@@ -276,6 +286,22 @@ class AlertIncidentRuleEngineServiceClass {
 
       if (rules.length === 0) {
         return { outcome: AlertIncidentRuleOutcome.NoRuleMatched };
+      }
+
+      if (options?.beforeMatching) {
+        try {
+          await options.beforeMatching();
+        } catch (error) {
+          logger.error(
+            `AlertIncidentRuleEngine: what runs before an alert's incident rules are matched failed, and they are matched anyway: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+            {
+              projectId: alert.projectId?.toString(),
+              alertId: alert.id?.toString(),
+            } as LogAttributes,
+          );
+        }
       }
 
       const storedAlert: Alert | null = await this.readAlert(alert.id);

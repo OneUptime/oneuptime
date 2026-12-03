@@ -1414,13 +1414,13 @@ describe("what happens when an alert is created", () => {
           "AlertPrivacyRuleEngineService.applyRulesToAlert",
           "AlertOwnerRuleEngineService.applyRulesToAlert",
           "AlertLabelRuleEngineService.applyRulesToAlert",
-          "this.handleAlertWorkspaceOperationsAsync",
-          "this.createAlertFeedAsync",
           "AlertOnCallRuleEngineService.applyRulesToAlert",
           "RunbookRuleEngineService.applyRulesToAlert",
           "this.executeAlertOnCallDutyPoliciesAsync",
           "AlertIncidentRuleEngineService.applyRulesToAlert",
           "AlertGroupingEngineService.processAlert",
+          "this.handleAlertWorkspaceOperationsAsync",
+          "this.createAlertFeedAsync",
           "this.refreshReminderSchedule",
           "AIAlertInvestigationRunner.investigateNewAlert",
           "AutoRemediationRuleEngineService.onAlertCreated",
@@ -1433,10 +1433,10 @@ describe("what happens when an alert is created", () => {
         positionsIn(list, [
           "**Privacy rules run first**",
           "**Owners and labels are added**",
-          "**The feed and your chat tools hear of it.**",
           "**On-call rules add their policies**, then runbook rules",
           "**On-call policies run.**",
           "**Grouping rules put it into an episode**",
+          "**The feed and your chat tools hear of it.**",
           "**Reminders are scheduled**",
         ]),
       ),
@@ -1460,7 +1460,6 @@ describe("what happens when an alert is created", () => {
           "this.handleAlertWorkspaceOperationsAsync",
           "this.createAlertFeedAsync(createdItem.id!, feedStartsAt)",
           "await WorkspaceCreatedMessageFirst.postHeld",
-          "this.executeAlertOnCallDutyPoliciesAsync",
         ]),
       ),
     ).toBe(true);
@@ -1473,7 +1472,36 @@ describe("what happens when an alert is created", () => {
       "The rules see the owners and labels the alert was created with, so a rule that asks who owns an alert, or how it is labelled, posts it too.",
     );
     expect(list).toContain(
-      "Whatever was said about the alert meanwhile, such as the owners just added, follows **Alert Created** in those channels.",
+      "Whatever was said about the alert meanwhile, such as the owners just added and who was paged, follows **Alert Created** in those channels.",
+    );
+  });
+
+  /*
+   * #12324: paging needs neither the alert's channels nor its Alert Created
+   * message, so a slow Slack or Microsoft Teams never holds up a page - nor
+   * the incident an incident rule declares, nor the episode grouping opens,
+   * which page too. What the pages say waits for Alert Created all the same.
+   */
+  it("pages before its channels open and Alert Created is posted", () => {
+    expect(
+      inOrder(
+        positionsIn(steps, [
+          "AlertLabelRuleEngineService.applyRulesToAlert",
+          "AlertOnCallRulesOnOwnerChange.waitForOwnersOfCreate",
+          "AlertOnCallRuleEngineService.applyRulesToAlert",
+          "this.executeAlertOnCallDutyPoliciesAsync",
+          "AlertIncidentRuleEngineService.applyRulesToAlert",
+          "AlertGroupingEngineService.processAlert",
+          "WorkspaceRuleOwnersOnCreate.waitForOwnersOfCreate",
+          "this.handleAlertWorkspaceOperationsAsync",
+          "this.createAlertFeedAsync(createdItem.id!, feedStartsAt)",
+          "await WorkspaceCreatedMessageFirst.postHeld",
+        ]),
+      ),
+    ).toBe(true);
+
+    expect(list).toContain(
+      "Paging never waits for Slack or Microsoft Teams: when they are slow, only these messages are late, and a channel created for the alert adds the people already paged when its rule adds on-call responders.",
     );
   });
 
@@ -1489,9 +1517,14 @@ describe("what happens when an alert is created", () => {
   });
 
   it("has the first incident rule that matches declare an incident once the alert's policies have run", () => {
+    /*
+     * In a project with a rule, the owners the incident takes are waited
+     * for first (#12324).
+     */
     expect(steps).toContain(
-      "await AlertIncidentRuleEngineService.applyRulesToAlert(createdItem);",
+      "await AlertIncidentRuleEngineService.applyRulesToAlert(createdItem, {",
     );
+    expect(steps).toContain("this.waitForOwnersAnIncidentTakes({");
     expect(list).toContain(
       "Then the first incident rule that matches declares an incident from the alert, right away or once its wait is up.",
     );

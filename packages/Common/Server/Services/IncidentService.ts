@@ -4100,162 +4100,18 @@ export class Service extends ProjectReferencesService<Model> {
       })
       .then(async () => {
         /*
-         * Its rules are matched from here on, on what it ends up with: the
-         * owners and labels this chain adds are in. Those its creator and
-         * the code that made it add - a monitor's criteria's - are waited
-         * for a moment, in a project with a rule that asks who owns an
-         * incident (WorkspaceRuleOwnersOnCreate). Never throws.
-         */
-        await WorkspaceRuleOwnersOnCreate.waitForOwnersOfCreate({
-          createBy: onCreate.createBy,
-          projectId: createdItem.projectId!,
-          eventType: NotificationRuleEventType.Incident,
-          recordId: createdItem.id!,
-        });
-      })
-      .then(async () => {
-        /*
-         * No channel is opened for an incident declared resolved. Its
-         * created feed entry still goes to the channels the workspace rules
-         * name.
-         */
-        try {
-          if (createdItem.projectId && createdItem.id && isOngoing) {
-            membersNotAddedToNewChannels =
-              await this.handleIncidentWorkspaceOperationsAsync(createdItem);
-          }
-          return Promise.resolve();
-        } catch (error) {
-          logger.error(
-            `Workspace operations failed in IncidentService.onCreateSuccess: ${error}`,
-            {
-              projectId: createdItem.projectId?.toString(),
-              incidentId: createdItem.id?.toString(),
-              userId: createdItem.createdByUserId?.toString(),
-            } as LogAttributes,
-          );
-          return Promise.resolve();
-        }
-      })
-      .then(async () => {
-        try {
-          return await this.createIncidentFeedAsync(
-            incident,
-            FeedApiKeyActorUtil.fromProps(onCreate.createBy.props),
-            feedStartsAt,
-          );
-        } catch (error) {
-          logger.error(
-            `Create incident feed failed in IncidentService.onCreateSuccess: ${error}`,
-            {
-              projectId: createdItem.projectId?.toString(),
-              incidentId: createdItem.id?.toString(),
-              userId: createdItem.createdByUserId?.toString(),
-            } as LogAttributes,
-          );
-          return Promise.resolve();
-        }
-      })
-      .then(async () => {
-        // Under "Incident Created": who could not be added to the new channels.
-        await ChannelMembersNotAddedNotice.noteAll({
-          projectId: createdItem.projectId,
-          membersNotAdded: membersNotAddedToNewChannels,
-        });
-      })
-      .then(async () => {
-        /*
-         * Then what waited for "Incident Created", in the order it was
-         * made: the alerts it was declared from, the owners added above -
-         * "Added team Platform to the Incident as the owner" - and anything
-         * else posted about the incident meanwhile. Never throws.
-         */
-        await WorkspaceCreatedMessageFirst.postHeld({
-          incidentId: createdItem.id!,
-        });
-      })
-      .then(() => {
-        /*
-         * The video calls the workspace rules ask for, posted after
-         * "Incident Created" in the channels the rules just created. Not
-         * waited on: a meeting provider that is slow to answer must never
-         * hold up paging the on-call below. No call for an incident declared
-         * resolved.
-         */
-        if (createdItem.projectId && createdItem.id && isOngoing) {
-          VideoCallRuleExecutor.startCallsForIncident({
-            projectId: createdItem.projectId,
-            incidentId: createdItem.id,
-          }).catch((error: unknown) => {
-            logger.error(
-              `Starting video calls failed in IncidentService.onCreateSuccess: ${error}`,
-              {
-                projectId: createdItem.projectId?.toString(),
-                incidentId: createdItem.id?.toString(),
-              } as LogAttributes,
-            );
-          });
-        }
-      })
-      .then(async () => {
-        /*
-         * An incident declared resolved leaves its monitors' status alone:
-         * only resolving puts them back, and it is resolved already, so
-         * nothing ever would. In turn its first state - resolved - gives
-         * them nothing back (handleIncidentStateChangeAsync), so a status a
-         * monitor holds for another reason stays.
-         */
-        try {
-          if (
-            createdItem.changeMonitorStatusToId &&
-            createdItem.projectId &&
-            isOngoing
-          ) {
-            return await this.handleMonitorStatusChangeAsync(
-              createdItem,
-              onCreate,
-            );
-          }
-          return Promise.resolve();
-        } catch (error) {
-          logger.error(
-            `Monitor status change failed in IncidentService.onCreateSuccess: ${error}`,
-            {
-              projectId: createdItem.projectId?.toString(),
-              incidentId: createdItem.id?.toString(),
-              userId: createdItem.createdByUserId?.toString(),
-            } as LogAttributes,
-          );
-          return Promise.resolve();
-        }
-      })
-      .then(async () => {
-        /*
-         * Nor does it pause their monitoring: nothing would ever resume it,
-         * since only resolving the incident does.
-         */
-        if (!isOngoing) {
-          return Promise.resolve();
-        }
-
-        try {
-          return await this.disableActiveMonitoringIfManualIncident(
-            createdItem.id!,
-          );
-        } catch (error) {
-          logger.error(
-            `Disable active monitoring failed in IncidentService.onCreateSuccess: ${error}`,
-            {
-              projectId: createdItem.projectId?.toString(),
-              incidentId: createdItem.id?.toString(),
-              userId: createdItem.createdByUserId?.toString(),
-            } as LogAttributes,
-          );
-          return Promise.resolve();
-        }
-      })
-      .then(async () => {
-        /*
+         * Paging comes first, once the owners and labels are in, before
+         * this incident's channels are opened, its "Incident Created" is
+         * posted and its monitors change status (#12324). Paging does not
+         * need any of those, and a slow Slack, Microsoft Teams or
+         * Mattermost, or an incident on a hundred monitors, must not hold
+         * up a page. The people paged join the channels a rule opens below
+         * (WorkspaceRecordPeople). The pages' own messages wait for
+         * "Incident Created" and follow it, as every message about the
+         * incident does (WorkspaceCreatedMessageFirst). Its on-call rules
+         * match on its labels and monitors, never on its owners, so they
+         * do not wait for the owners its notification rules wait for below.
+         *
          * Apply on-call rules: match incident against IncidentOnCallRule rows
          * and merge their on-call policies into createdItem.onCallDutyPolicies
          * before the fan-out below picks up the merged list.
@@ -4341,7 +4197,9 @@ export class Service extends ProjectReferencesService<Model> {
          * declared resolved: it is over. One declared already acknowledged
          * may join an episode that is open, but never opens or reopens one
          * (GroupingOptions): a new episode runs its own on-call policies, and
-         * would page for the incident after all.
+         * would page for the incident after all. So it runs with paging,
+         * ahead of the channels below: an episode it opens pages without
+         * waiting for this incident's Slack or Microsoft Teams (#12324).
          */
         if (!isOngoing) {
           return;
@@ -4360,6 +4218,162 @@ export class Service extends ProjectReferencesService<Model> {
               userId: createdItem.createdByUserId?.toString(),
             } as LogAttributes,
           );
+        }
+      })
+      .then(async () => {
+        /*
+         * Its rules are matched from here on, on what it ends up with: the
+         * owners and labels this chain adds are in. Those its creator and
+         * the code that made it add - a monitor's criteria's - are waited
+         * for a moment, in a project with a rule that asks who owns an
+         * incident (WorkspaceRuleOwnersOnCreate). Never throws.
+         */
+        await WorkspaceRuleOwnersOnCreate.waitForOwnersOfCreate({
+          createBy: onCreate.createBy,
+          projectId: createdItem.projectId!,
+          eventType: NotificationRuleEventType.Incident,
+          recordId: createdItem.id!,
+        });
+      })
+      .then(async () => {
+        /*
+         * No channel is opened for an incident declared resolved. Its
+         * created feed entry still goes to the channels the workspace rules
+         * name.
+         */
+        try {
+          if (createdItem.projectId && createdItem.id && isOngoing) {
+            membersNotAddedToNewChannels =
+              await this.handleIncidentWorkspaceOperationsAsync(createdItem);
+          }
+          return Promise.resolve();
+        } catch (error) {
+          logger.error(
+            `Workspace operations failed in IncidentService.onCreateSuccess: ${error}`,
+            {
+              projectId: createdItem.projectId?.toString(),
+              incidentId: createdItem.id?.toString(),
+              userId: createdItem.createdByUserId?.toString(),
+            } as LogAttributes,
+          );
+          return Promise.resolve();
+        }
+      })
+      .then(async () => {
+        try {
+          return await this.createIncidentFeedAsync(
+            incident,
+            FeedApiKeyActorUtil.fromProps(onCreate.createBy.props),
+            feedStartsAt,
+          );
+        } catch (error) {
+          logger.error(
+            `Create incident feed failed in IncidentService.onCreateSuccess: ${error}`,
+            {
+              projectId: createdItem.projectId?.toString(),
+              incidentId: createdItem.id?.toString(),
+              userId: createdItem.createdByUserId?.toString(),
+            } as LogAttributes,
+          );
+          return Promise.resolve();
+        }
+      })
+      .then(async () => {
+        // Under "Incident Created": who could not be added to the new channels.
+        await ChannelMembersNotAddedNotice.noteAll({
+          projectId: createdItem.projectId,
+          membersNotAdded: membersNotAddedToNewChannels,
+        });
+      })
+      .then(async () => {
+        /*
+         * Then what waited for "Incident Created", in the order it was
+         * made: the alerts it was declared from, the owners added above -
+         * "Added team Platform to the Incident as the owner" - and anything
+         * else posted about the incident meanwhile. Never throws.
+         */
+        await WorkspaceCreatedMessageFirst.postHeld({
+          incidentId: createdItem.id!,
+        });
+      })
+      .then(() => {
+        /*
+         * The video calls the workspace rules ask for, posted after
+         * "Incident Created" in the channels the rules just created. Not
+         * waited on: a meeting provider that is slow to answer must never
+         * hold up the steps below. No call for an incident declared
+         * resolved.
+         */
+        if (createdItem.projectId && createdItem.id && isOngoing) {
+          VideoCallRuleExecutor.startCallsForIncident({
+            projectId: createdItem.projectId,
+            incidentId: createdItem.id,
+          }).catch((error: unknown) => {
+            logger.error(
+              `Starting video calls failed in IncidentService.onCreateSuccess: ${error}`,
+              {
+                projectId: createdItem.projectId?.toString(),
+                incidentId: createdItem.id?.toString(),
+              } as LogAttributes,
+            );
+          });
+        }
+      })
+      .then(async () => {
+        /*
+         * An incident declared resolved leaves its monitors' status alone:
+         * only resolving puts them back, and it is resolved already, so
+         * nothing ever would. In turn its first state - resolved - gives
+         * them nothing back (handleIncidentStateChangeAsync), so a status a
+         * monitor holds for another reason stays.
+         */
+        try {
+          if (
+            createdItem.changeMonitorStatusToId &&
+            createdItem.projectId &&
+            isOngoing
+          ) {
+            return await this.handleMonitorStatusChangeAsync(
+              createdItem,
+              onCreate,
+            );
+          }
+          return Promise.resolve();
+        } catch (error) {
+          logger.error(
+            `Monitor status change failed in IncidentService.onCreateSuccess: ${error}`,
+            {
+              projectId: createdItem.projectId?.toString(),
+              incidentId: createdItem.id?.toString(),
+              userId: createdItem.createdByUserId?.toString(),
+            } as LogAttributes,
+          );
+          return Promise.resolve();
+        }
+      })
+      .then(async () => {
+        /*
+         * Nor does it pause their monitoring: nothing would ever resume it,
+         * since only resolving the incident does.
+         */
+        if (!isOngoing) {
+          return Promise.resolve();
+        }
+
+        try {
+          return await this.disableActiveMonitoringIfManualIncident(
+            createdItem.id!,
+          );
+        } catch (error) {
+          logger.error(
+            `Disable active monitoring failed in IncidentService.onCreateSuccess: ${error}`,
+            {
+              projectId: createdItem.projectId?.toString(),
+              incidentId: createdItem.id?.toString(),
+              userId: createdItem.createdByUserId?.toString(),
+            } as LogAttributes,
+          );
+          return Promise.resolve();
         }
       })
       .then(async () => {

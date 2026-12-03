@@ -1543,98 +1543,15 @@ export class Service extends ProjectReferencesService<Model> {
       })
       .then(async () => {
         /*
-         * Its rules are matched from here on, on what it ends up with: the
-         * owners and labels this chain adds are in. Those its creator and
-         * the code that made it add - a monitor's criteria's - are waited
-         * for a moment, in a project with a rule that asks who owns an
-         * alert (WorkspaceRuleOwnersOnCreate). Never throws.
-         */
-        await WorkspaceRuleOwnersOnCreate.waitForOwnersOfCreate({
-          createBy: onCreate.createBy,
-          projectId: createdItem.projectId!,
-          eventType: NotificationRuleEventType.Alert,
-          recordId: createdItem.id!,
-        });
-      })
-      .then(async () => {
-        /*
-         * No channel is opened for an alert created resolved. Its created
-         * feed entry still goes to the channels the workspace rules name.
-         */
-        if (createdItem.projectId && createdItem.id && isOngoing) {
-          try {
-            membersNotAddedToNewChannels =
-              await this.handleAlertWorkspaceOperationsAsync(createdItem);
-            return Promise.resolve();
-          } catch (error) {
-            logger.error(
-              `Workspace operations failed in AlertService.onCreateSuccess: ${error}`,
-              {
-                projectId: createdItem.projectId?.toString(),
-                alertId: createdItem.id?.toString(),
-              } as LogAttributes,
-            );
-            return Promise.resolve();
-          }
-        }
-        return Promise.resolve();
-      })
-      .then(async () => {
-        try {
-          return await this.createAlertFeedAsync(createdItem.id!, feedStartsAt);
-        } catch (error) {
-          logger.error(
-            `Create alert feed failed in AlertService.onCreateSuccess: ${error}`,
-            {
-              projectId: createdItem.projectId?.toString(),
-              alertId: createdItem.id?.toString(),
-            } as LogAttributes,
-          );
-          return Promise.resolve(); // Continue chain even on error
-        }
-      })
-      .then(async () => {
-        // Under "Alert Created": who could not be added to the new channels.
-        await ChannelMembersNotAddedNotice.noteAll({
-          projectId: createdItem.projectId,
-          membersNotAdded: membersNotAddedToNewChannels,
-        });
-      })
-      .then(async () => {
-        /*
-         * Then what waited for "Alert Created", in the order it was made:
-         * the owners added above - "Added team Platform to the Alert as the
-         * owner" - and anything else posted about the alert meanwhile.
-         * Never throws.
-         */
-        await WorkspaceCreatedMessageFirst.postHeld({
-          alertId: createdItem.id!,
-        });
-      })
-      .then(() => {
-        /*
-         * The video calls the workspace rules ask for, posted after "Alert
-         * Created" in the channels the rules just created. Not waited on: a
-         * meeting provider that is slow to answer must never hold up paging
-         * the on-call below. No call for an alert created resolved.
-         */
-        if (createdItem.projectId && createdItem.id && isOngoing) {
-          VideoCallRuleExecutor.startCallsForAlert({
-            projectId: createdItem.projectId,
-            alertId: createdItem.id,
-          }).catch((error: unknown) => {
-            logger.error(
-              `Starting video calls failed in AlertService.onCreateSuccess: ${error}`,
-              {
-                projectId: createdItem.projectId?.toString(),
-                alertId: createdItem.id?.toString(),
-              } as LogAttributes,
-            );
-          });
-        }
-      })
-      .then(async () => {
-        /*
+         * Paging comes first, once the owners and labels are in, before
+         * this alert's channels are opened and "Alert Created" is posted
+         * (#12324). Paging does not need either, and a slow Slack,
+         * Microsoft Teams or Mattermost must not hold up a page. The people
+         * paged join the channels a rule opens below (WorkspaceRecordPeople).
+         * The pages' own messages wait for "Alert Created" and follow it, as
+         * every message about the alert does (WorkspaceCreatedMessageFirst).
+         * The owners its on-call rules match on are waited for right here.
+         *
          * Apply on-call rules: match alert against AlertOnCallRule rows and
          * merge their on-call policies into createdItem.onCallDutyPolicies
          * before the fan-out below picks up the merged list.
@@ -1735,14 +1652,23 @@ export class Service extends ProjectReferencesService<Model> {
          * they match - and the incident takes - its labels and privacy as
          * they end up, and after its on-call policies, so declaring never
          * holds up the alert's own pages. None for an alert created
-         * resolved: it is over.
+         * resolved: it is over. The incident also takes its owners, so in
+         * a project with a rule the owners added outside this chain are
+         * waited for first (waitForOwnersAnIncidentTakes).
          */
         if (!isOngoing) {
           return;
         }
 
         try {
-          await AlertIncidentRuleEngineService.applyRulesToAlert(createdItem);
+          await AlertIncidentRuleEngineService.applyRulesToAlert(createdItem, {
+            beforeMatching: (): Promise<void> => {
+              return this.waitForOwnersAnIncidentTakes({
+                createBy: onCreate.createBy,
+                alert: createdItem,
+              });
+            },
+          });
         } catch (error) {
           logger.error(
             `Apply alert incident rules failed in AlertService.onCreateSuccess: ${error}`,
@@ -1759,7 +1685,10 @@ export class Service extends ProjectReferencesService<Model> {
          * resolved: it is over. One created already acknowledged may join an
          * episode that is open, but never opens or reopens one
          * (GroupingOptions): a new episode runs its own on-call policies, and
-         * would page for the alert after all.
+         * would page for the alert after all. So it runs with paging, ahead
+         * of the channels below, as the incident rules above do: what they
+         * open pages without waiting for this alert's Slack or Microsoft
+         * Teams (#12324).
          */
         if (!isOngoing) {
           return;
@@ -1778,6 +1707,98 @@ export class Service extends ProjectReferencesService<Model> {
             } as LogAttributes,
           );
           return Promise.resolve();
+        }
+      })
+      .then(async () => {
+        /*
+         * Its rules are matched from here on, on what it ends up with: the
+         * owners and labels this chain adds are in. Those its creator and
+         * the code that made it add - a monitor's criteria's - are waited
+         * for a moment, in a project with a rule that asks who owns an
+         * alert (WorkspaceRuleOwnersOnCreate). Never throws.
+         */
+        await WorkspaceRuleOwnersOnCreate.waitForOwnersOfCreate({
+          createBy: onCreate.createBy,
+          projectId: createdItem.projectId!,
+          eventType: NotificationRuleEventType.Alert,
+          recordId: createdItem.id!,
+        });
+      })
+      .then(async () => {
+        /*
+         * No channel is opened for an alert created resolved. Its created
+         * feed entry still goes to the channels the workspace rules name.
+         */
+        if (createdItem.projectId && createdItem.id && isOngoing) {
+          try {
+            membersNotAddedToNewChannels =
+              await this.handleAlertWorkspaceOperationsAsync(createdItem);
+            return Promise.resolve();
+          } catch (error) {
+            logger.error(
+              `Workspace operations failed in AlertService.onCreateSuccess: ${error}`,
+              {
+                projectId: createdItem.projectId?.toString(),
+                alertId: createdItem.id?.toString(),
+              } as LogAttributes,
+            );
+            return Promise.resolve();
+          }
+        }
+        return Promise.resolve();
+      })
+      .then(async () => {
+        try {
+          return await this.createAlertFeedAsync(createdItem.id!, feedStartsAt);
+        } catch (error) {
+          logger.error(
+            `Create alert feed failed in AlertService.onCreateSuccess: ${error}`,
+            {
+              projectId: createdItem.projectId?.toString(),
+              alertId: createdItem.id?.toString(),
+            } as LogAttributes,
+          );
+          return Promise.resolve(); // Continue chain even on error
+        }
+      })
+      .then(async () => {
+        // Under "Alert Created": who could not be added to the new channels.
+        await ChannelMembersNotAddedNotice.noteAll({
+          projectId: createdItem.projectId,
+          membersNotAdded: membersNotAddedToNewChannels,
+        });
+      })
+      .then(async () => {
+        /*
+         * Then what waited for "Alert Created", in the order it was made:
+         * the owners added above - "Added team Platform to the Alert as the
+         * owner" - and anything else posted about the alert meanwhile.
+         * Never throws.
+         */
+        await WorkspaceCreatedMessageFirst.postHeld({
+          alertId: createdItem.id!,
+        });
+      })
+      .then(() => {
+        /*
+         * The video calls the workspace rules ask for, posted after "Alert
+         * Created" in the channels the rules just created. Not waited on: a
+         * meeting provider that is slow to answer must never hold up the
+         * steps below. No call for an alert created resolved.
+         */
+        if (createdItem.projectId && createdItem.id && isOngoing) {
+          VideoCallRuleExecutor.startCallsForAlert({
+            projectId: createdItem.projectId,
+            alertId: createdItem.id,
+          }).catch((error: unknown) => {
+            logger.error(
+              `Starting video calls failed in AlertService.onCreateSuccess: ${error}`,
+              {
+                projectId: createdItem.projectId?.toString(),
+                alertId: createdItem.id?.toString(),
+              } as LogAttributes,
+            );
+          });
         }
       })
       .then(async () => {
@@ -1917,6 +1938,37 @@ export class Service extends ProjectReferencesService<Model> {
     return carryForward?.feedStartsAt instanceof Date
       ? carryForward.feedStartsAt
       : undefined;
+  }
+
+  /*
+   * Run before a new alert's incident rules are matched, in a project that
+   * has one. The incident a rule declares takes the alert's owners
+   * (IncidentAlertService.copyAlertOwnersToIncident), so this waits a moment
+   * for the owners the alert's creator and the code that made it add: a
+   * monitor's criteria, the network device. Those owners are nearly always
+   * in by now, because the rules run after the alert's pages. Before #12324
+   * the rules also ran after its channels, which gave the owners more time.
+   * Waits OWNERS_WAITED_FOR_AT_MOST_MS at most, and never throws.
+   */
+  private async waitForOwnersAnIncidentTakes(data: {
+    createBy: CreateBy<Model>;
+    alert: Model;
+  }): Promise<void> {
+    const areIn: boolean = await CreatedNotificationHold.whenOwnersAreIn(
+      data.createBy,
+      [OwnersAddedBy.Create, OwnersAddedBy.Caller],
+      AlertOnCallRulesOnOwnerChange.OWNERS_WAITED_FOR_AT_MOST_MS,
+    );
+
+    if (!areIn) {
+      logger.warn(
+        `Alert ${data.alert.id?.toString()}'s owners were not all in after ${AlertOnCallRulesOnOwnerChange.OWNERS_WAITED_FOR_AT_MOST_MS} ms: its incident rules run without them, and an incident they declare from it now starts without them.`,
+        {
+          projectId: data.alert.projectId?.toString(),
+          alertId: data.alert.id?.toString(),
+        } as LogAttributes,
+      );
+    }
   }
 
   /*

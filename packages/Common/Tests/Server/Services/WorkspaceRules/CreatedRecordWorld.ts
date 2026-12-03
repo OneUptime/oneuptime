@@ -2079,12 +2079,11 @@ export default class CreatedRecordWorld extends WorkspaceRuleWorld {
         .spyOn(episode.onCall, "applyRulesToEpisode")
         .mockResolvedValue(undefined as never);
 
-      // Its pages: the chain's last step.
+      // Its pages: before its channels and Episode Created (#12324).
       jest
         .spyOn(episode.service, "executeEpisodeOnCallDutyPoliciesAsync")
         .mockImplementation((async (): Promise<void> => {
           this.events.push("paging");
-          this.chainEnded();
         }) as never);
     }
 
@@ -2294,7 +2293,9 @@ export default class CreatedRecordWorld extends WorkspaceRuleWorld {
     /*
      * Its announcement's last step: the messages that waited for "On-Call
      * Policy Created" go out, and the hold on the policy's messages is let
-     * go - whether the announcement ran to its end or stopped short.
+     * go - whether the announcement ran to its end or stopped short. An
+     * episode's chain ends there too: its pages come before its channels
+     * (#12324).
      */
     const postHeld: (record: WorkspaceRecord) => Promise<void> =
       WorkspaceCreatedMessageFirst.postHeld.bind(WorkspaceCreatedMessageFirst);
@@ -2304,7 +2305,11 @@ export default class CreatedRecordWorld extends WorkspaceRuleWorld {
       .mockImplementation(async (record: WorkspaceRecord): Promise<void> => {
         await postHeld(record);
 
-        if (record.onCallDutyPolicyId) {
+        if (
+          record.onCallDutyPolicyId ||
+          record.incidentEpisodeId ||
+          record.alertEpisodeId
+        ) {
           this.chainEnded();
         }
       });

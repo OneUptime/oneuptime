@@ -769,6 +769,65 @@ export class Service extends ProjectReferencesService<Model> {
       })
       .then(async () => {
         /*
+         * Paging comes first, once the owners and labels are in, before
+         * the episode's channels are opened and "Episode Created" is posted
+         * (#12324). Paging does not need either, and a slow Slack,
+         * Microsoft Teams or Mattermost must not hold up a page. The people
+         * paged join the channels a rule opens below (WorkspaceRecordPeople).
+         * The pages' own messages wait for "Episode Created" and follow it,
+         * as every message about the episode does
+         * (WorkspaceCreatedMessageFirst). Its on-call rules never match on
+         * its owners, so they do not wait for the owners its notification
+         * rules wait for below.
+         *
+         * Apply on-call rules: merge matched policies into the episode's
+         * onCallDutyPolicies before the fan-out below picks them up.
+         */
+        try {
+          onCallRulesPaging =
+            (await AlertEpisodeOnCallRuleEngineService.applyRulesToEpisode(
+              createdItem,
+            )) || onCallRulesPaging;
+        } catch (error) {
+          logger.error(
+            `Apply alert episode on-call rules failed in AlertEpisodeService.onCreateSuccess: ${error}`,
+            {
+              projectId: createdItem.projectId?.toString(),
+              alertEpisodeId: createdItem.id?.toString(),
+            } as LogAttributes,
+          );
+        }
+      })
+      .then(async () => {
+        /*
+         * Execute on-call duty policies: the episode's, and those its
+         * on-call rules page as observers (OnCallObserverPage), when it
+         * starts open. Their pages start at the episode's creation, its
+         * trigger (OnCallPageTiming).
+         */
+        try {
+          await OnCallPageTiming.runAsRecordIsCreated(
+            { recordCreatedAt: createdItem.createdAt },
+            (): Promise<void> => {
+              return this.executeEpisodeOnCallDutyPoliciesAsync(
+                createdItem,
+                startingStage,
+                onCallRulesPaging,
+              );
+            },
+          );
+        } catch (error) {
+          logger.error(
+            `On-call policy execution failed in AlertEpisodeService.onCreateSuccess: ${error}`,
+            {
+              projectId: createdItem.projectId?.toString(),
+              alertEpisodeId: createdItem.id?.toString(),
+            } as LogAttributes,
+          );
+        }
+      })
+      .then(async () => {
+        /*
          * Its rules are matched from here on, on what it ends up with: the
          * owners and labels this chain adds are in. Those the code that made
          * it adds - a grouping rule's Episode Owners - are waited for a
@@ -836,54 +895,6 @@ export class Service extends ProjectReferencesService<Model> {
         await WorkspaceCreatedMessageFirst.postHeld({
           alertEpisodeId: createdItem.id!,
         });
-      })
-      .then(async () => {
-        /*
-         * Apply on-call rules: merge matched policies into the episode's
-         * onCallDutyPolicies before the fan-out below picks them up.
-         */
-        try {
-          onCallRulesPaging =
-            (await AlertEpisodeOnCallRuleEngineService.applyRulesToEpisode(
-              createdItem,
-            )) || onCallRulesPaging;
-        } catch (error) {
-          logger.error(
-            `Apply alert episode on-call rules failed in AlertEpisodeService.onCreateSuccess: ${error}`,
-            {
-              projectId: createdItem.projectId?.toString(),
-              alertEpisodeId: createdItem.id?.toString(),
-            } as LogAttributes,
-          );
-        }
-      })
-      .then(async () => {
-        /*
-         * Execute on-call duty policies: the episode's, and those its
-         * on-call rules page as observers (OnCallObserverPage), when it
-         * starts open. Their pages start at the episode's creation, its
-         * trigger (OnCallPageTiming).
-         */
-        try {
-          await OnCallPageTiming.runAsRecordIsCreated(
-            { recordCreatedAt: createdItem.createdAt },
-            (): Promise<void> => {
-              return this.executeEpisodeOnCallDutyPoliciesAsync(
-                createdItem,
-                startingStage,
-                onCallRulesPaging,
-              );
-            },
-          );
-        } catch (error) {
-          logger.error(
-            `On-call policy execution failed in AlertEpisodeService.onCreateSuccess: ${error}`,
-            {
-              projectId: createdItem.projectId?.toString(),
-              alertEpisodeId: createdItem.id?.toString(),
-            } as LogAttributes,
-          );
-        }
       })
       .catch((error: Error) => {
         logger.error(

@@ -36,6 +36,10 @@ import AIAlertInvestigationRunner from "../../../Server/Utils/AI/SRE/AlertInvest
 import IncidentFollowUpCheck from "../../../Server/Utils/AI/SRE/IncidentFollowUpCheck";
 import AIIncidentInvestigationRunner from "../../../Server/Utils/AI/SRE/IncidentInvestigationRunner";
 import AlertOnCallRulesOnOwnerChange from "../../../Server/Utils/Alert/AlertOnCallRulesOnOwnerChange";
+import logger from "../../../Server/Utils/Logger";
+import CreatedNotificationHold, {
+  OwnersAddedBy,
+} from "../../../Server/Utils/Notification/CreatedNotificationHold";
 import ProductAnalytics from "../../../Server/Utils/ProductAnalytics";
 import ProjectScopedReferenceValidator from "../../../Server/Utils/Database/ProjectScopedReferenceValidator";
 import VideoCallRuleExecutor from "../../../Server/Utils/VideoCall/VideoCallRuleExecutor";
@@ -45,6 +49,7 @@ import { WorkspaceRecord } from "../../../Server/Utils/Workspace/WorkspaceRecord
 import WorkspaceRuleOwnersOnCreate from "../../../Server/Utils/Workspace/WorkspaceRuleOwnersOnCreate";
 import OneUptimeDate from "../../../Types/Date";
 import ObjectID from "../../../Types/ObjectID";
+import { getRuleCriteriaOwnerFieldsForModel } from "../../../Types/Rules/RuleCriteriaFieldRegistry";
 import NotificationRuleEventType from "../../../Types/Workspace/NotificationRules/EventType";
 import { StartingStage } from "../../../Utils/StartingStage";
 import { stubProjectDirectory } from "../TestingUtils/ProjectDirectory";
@@ -69,7 +74,15 @@ jest.mock("../../../Server/Utils/Logger");
  *     until right after the Created message and the note under it
  *     (WorkspaceCreatedMessageFirst), and let go even when the chain stops
  *     short of it;
- *   - its pages still come after all of that;
+ *   - its pages come before its channels are opened and its Created
+ *     message is posted, once its owners and labels are in (#12324): a
+ *     Slack or Microsoft Teams that is slow, or never answers, holds up no
+ *     page, and what the pages say is held until the Created message is out,
+ *     as every other message about it is;
+ *   - an alert's incident rules run with its pages. In a project with an
+ *     incident rule, they first wait a moment for the owners added from
+ *     outside the chain, because the incident they declare takes the
+ *     alert's owners;
  *   - the Created entry is filed when its feed starts, and an incident's
  *     "Declared from N alerts" a millisecond before it.
  */
@@ -161,6 +174,20 @@ async function waitFor(ended: Promise<void>): Promise<void> {
       setTimeout(resolve, 2000);
     }),
   ]);
+}
+
+// A Slack, a Microsoft Teams or a step that never answers.
+function neverAnswers(): Promise<void> {
+  return new Promise<void>(() => {
+    // never settles
+  });
+}
+
+// A few turns of the event loop, for a chain that stops part-way.
+async function turns(): Promise<void> {
+  await new Promise<void>((resolve: () => void) => {
+    setTimeout(resolve, 50);
+  });
 }
 
 // Logs the held messages being let go, and lets them go.
@@ -273,7 +300,7 @@ describe("an alert's create chain", () => {
     await hookOf(AlertService, "onCreateSuccess")(onCreate, alert);
   }
 
-  test("REGRESSION: its owners and labels are in before its channels open and Alert Created is posted, and its pages come after", async () => {
+  test("REGRESSION: its owners and labels are in before its pages, and its pages come before its channels open and Alert Created is posted (#12324)", async () => {
     const ended: Promise<void> = standIn();
     await create();
     await waitFor(ended);
@@ -284,12 +311,6 @@ describe("an alert's create chain", () => {
       "owners picked",
       "owner rules",
       "label rules",
-      "owners waited for",
-      "channels",
-      "Alert Created",
-      "note",
-      "held messages",
-      "video calls",
       "on-call owners",
       "on-call rules",
       "first responder",
@@ -297,6 +318,12 @@ describe("an alert's create chain", () => {
       "paging",
       "incident rules",
       "grouping",
+      "owners waited for",
+      "channels",
+      "Alert Created",
+      "note",
+      "held messages",
+      "video calls",
       "reminders",
       "ai",
       "remediation",
@@ -315,6 +342,11 @@ describe("an alert's create chain", () => {
       "owners picked",
       "owner rules",
       "label rules",
+      // What its pages say follows Alert Created too.
+      "on-call rules",
+      "paging",
+      "incident rules",
+      "grouping",
       "owners waited for",
       "channels",
       "Alert Created",
@@ -326,7 +358,7 @@ describe("an alert's create chain", () => {
       });
     }
 
-    for (const free of ["video calls", "on-call rules", "paging"]) {
+    for (const free of ["video calls", "reminders", "ai"]) {
       expect({ step: free, held: heldAt.get(free) }).toEqual({
         step: free,
         held: false,
@@ -388,6 +420,157 @@ describe("an alert's create chain", () => {
     expect(steps.indexOf("held messages")).toBe(
       steps.indexOf("Alert Created") + 2,
     );
+  });
+
+  test("REGRESSION (#12324): a Slack or Microsoft Teams that never answers holds up no page - nor the incident and the episode the alert leads to", async () => {
+    const { ended: grouped, end: endGrouping } = chainEnd();
+
+    standIn();
+    step(AlertService, "handleAlertWorkspaceOperationsAsync", "channels", {
+      run: neverAnswers,
+    });
+    step(AlertGroupingEngineService, "processAlert", "grouping", {
+      done: endGrouping,
+    });
+
+    await create();
+    await waitFor(grouped);
+    // And on, to the step that never answers.
+    await turns();
+
+    expect(steps).toContain("paging");
+    expect(steps).toContain("incident rules");
+    expect(steps).toContain("grouping");
+    expect(steps[steps.length - 1]).toBe("channels");
+    expect(steps).not.toContain("Alert Created");
+  });
+
+  test("REGRESSION (#12324): an Alert Created post that never answers holds up no page", async () => {
+    standIn();
+    step(AlertService, "createAlertFeedAsync", "Alert Created", {
+      run: neverAnswers,
+    });
+
+    await create();
+    await turns();
+
+    expect(steps).toContain("paging");
+    expect(steps.indexOf("paging")).toBeLessThan(
+      steps.indexOf("Alert Created"),
+    );
+    expect(steps[steps.length - 1]).toBe("Alert Created");
+  });
+
+  test("its pages wait for the owners its on-call rules match on, not for those its chat rules wait for", async () => {
+    const ended: Promise<void> = standIn();
+    await create();
+    await waitFor(ended);
+
+    expect(steps.indexOf("on-call owners")).toBeLessThan(
+      steps.indexOf("on-call rules"),
+    );
+    expect(steps.indexOf("paging")).toBeLessThan(
+      steps.indexOf("owners waited for"),
+    );
+  });
+
+  describe("the owners an incident its rules declare takes", () => {
+    // The incident rules, which run what the chain has them wait for first.
+    function standInIncidentRules(): void {
+      jest
+        .spyOn(AlertIncidentRuleEngineService, "applyRulesToAlert")
+        .mockImplementation((async (
+          _alert: Alert,
+          options?: { beforeMatching?: () => Promise<unknown> },
+        ): Promise<unknown> => {
+          steps.push("incident rules");
+          await options?.beforeMatching?.();
+          steps.push("incident rules matched");
+          return { outcome: "NoRuleMatched" };
+        }) as never);
+    }
+
+    function withWaitOf(ms: number): () => void {
+      const target: { OWNERS_WAITED_FOR_AT_MOST_MS: number } =
+        AlertOnCallRulesOnOwnerChange as unknown as {
+          OWNERS_WAITED_FOR_AT_MOST_MS: number;
+        };
+      const was: number = target.OWNERS_WAITED_FOR_AT_MOST_MS;
+
+      target.OWNERS_WAITED_FOR_AT_MOST_MS = ms;
+
+      return (): void => {
+        target.OWNERS_WAITED_FOR_AT_MOST_MS = was;
+      };
+    }
+
+    test("REGRESSION (#12324): its rules are matched once the owners the alert's caller adds are in, after its pages", async () => {
+      const create_: CreateBy<Alert> = createBy();
+      CreatedNotificationHold.willAddOwners(create_, OwnersAddedBy.Caller);
+
+      const ended: Promise<void> = standIn();
+      standInIncidentRules();
+
+      await create(create_);
+      await turns();
+
+      // Paged already, and waiting for the caller's owners.
+      expect(steps).toContain("paging");
+      expect(steps[steps.length - 1]).toBe("incident rules");
+
+      await CreatedNotificationHold.ownersAreIn(create_, OwnersAddedBy.Caller);
+      await waitFor(ended);
+
+      expect(steps.indexOf("incident rules matched")).toBe(
+        steps.indexOf("incident rules") + 1,
+      );
+      expect(steps.indexOf("incident rules matched")).toBeLessThan(
+        steps.indexOf("grouping"),
+      );
+      expect(steps).toContain("follow-up");
+    });
+
+    test("with no owner on the way, they are matched at once", async () => {
+      const ended: Promise<void> = standIn();
+      standInIncidentRules();
+
+      await create();
+      await waitFor(ended);
+
+      expect(steps.indexOf("incident rules matched")).toBe(
+        steps.indexOf("incident rules") + 1,
+      );
+      expect(logger.warn).not.toHaveBeenCalledWith(
+        expect.stringContaining("its incident rules run without them"),
+        expect.anything(),
+      );
+    });
+
+    test("owners that never come in hold them up for OWNERS_WAITED_FOR_AT_MOST_MS at most, and the log says so", async () => {
+      const restore: () => void = withWaitOf(30);
+
+      try {
+        const create_: CreateBy<Alert> = createBy();
+        CreatedNotificationHold.willAddOwners(create_, OwnersAddedBy.Caller);
+
+        const ended: Promise<void> = standIn();
+        standInIncidentRules();
+
+        await create(create_);
+        await waitFor(ended);
+
+        expect(steps).toContain("incident rules matched");
+        expect(steps).toContain("follow-up");
+        expect(logger.warn).toHaveBeenCalledWith(
+          expect.stringContaining(
+            "its incident rules run without them, and an incident they declare from it now starts without them",
+          ),
+          expect.objectContaining({ alertId: RECORD_ID.toString() }),
+        );
+      } finally {
+        restore();
+      }
+    });
   });
 
   test("a chain that stops short of Alert Created still lets the held messages go", async () => {
@@ -546,7 +729,7 @@ describe("an incident's create chain", () => {
     await hookOf(IncidentService, "onCreateSuccess")(hookInput, incident);
   }
 
-  test("REGRESSION: what it was declared from first, its owners and labels before its channels and Incident Created, its pages after", async () => {
+  test("REGRESSION: what it was declared from first, its owners and labels before its pages, its pages before its channels, Incident Created and its monitors' status (#12324)", async () => {
     const ended: Promise<void> = standIn();
     await create();
     await waitFor(ended);
@@ -563,6 +746,11 @@ describe("an incident's create chain", () => {
       "owners picked",
       "owner rules",
       "label rules",
+      "on-call rules",
+      "first responder",
+      "runbooks",
+      "paging",
+      "grouping",
       "owners waited for",
       "channels",
       "Incident Created",
@@ -571,11 +759,6 @@ describe("an incident's create chain", () => {
       "video calls",
       "monitor status",
       "pause monitoring",
-      "on-call rules",
-      "first responder",
-      "runbooks",
-      "paging",
-      "grouping",
       "sla",
       "reminders",
       "ai",
@@ -596,6 +779,10 @@ describe("an incident's create chain", () => {
       "owners picked",
       "owner rules",
       "label rules",
+      // What its pages say follows Incident Created too.
+      "on-call rules",
+      "paging",
+      "grouping",
       "owners waited for",
       "channels",
       "Incident Created",
@@ -607,7 +794,7 @@ describe("an incident's create chain", () => {
       });
     }
 
-    for (const free of ["video calls", "monitor status", "paging"]) {
+    for (const free of ["video calls", "monitor status", "sla"]) {
       expect({ step: free, held: heldAt.get(free) }).toEqual({
         step: free,
         held: false,
@@ -685,6 +872,79 @@ describe("an incident's create chain", () => {
 
     expect(steps.indexOf("alerts linked")).toBeLessThan(
       steps.indexOf("first state"),
+    );
+  });
+
+  test("REGRESSION (#12324): a Slack or Microsoft Teams that never answers holds up no page - nor the episode the incident leads to", async () => {
+    const { ended: grouped, end: endGrouping } = chainEnd();
+
+    standIn();
+    step(
+      IncidentService,
+      "handleIncidentWorkspaceOperationsAsync",
+      "channels",
+      { run: neverAnswers },
+    );
+    step(IncidentGroupingEngineService, "processIncident", "grouping", {
+      done: endGrouping,
+    });
+
+    await create();
+    await waitFor(grouped);
+    // And on, to the step that never answers.
+    await turns();
+
+    expect(steps).toContain("paging");
+    expect(steps).toContain("grouping");
+    expect(steps[steps.length - 1]).toBe("channels");
+    expect(steps).not.toContain("Incident Created");
+    expect(steps).not.toContain("monitor status");
+  });
+
+  test("REGRESSION (#12324): declared with a monitor status, it pages before any of its monitors changes status", async () => {
+    const { ended: paged, end: endPaging } = chainEnd();
+
+    standIn();
+    step(IncidentService, "executeOnCallDutyPoliciesAsync", "paging", {
+      done: endPaging,
+    });
+    // A hundred monitors, one after another, each with its own post.
+    step(IncidentService, "handleMonitorStatusChangeAsync", "monitor status", {
+      run: neverAnswers,
+    });
+
+    await create();
+    await waitFor(paged);
+    await turns();
+
+    expect(steps).toContain("paging");
+    expect(steps.indexOf("paging")).toBeLessThan(
+      steps.indexOf("owners waited for"),
+    );
+  });
+
+  test("REGRESSION (#12324): the owners its chat rules wait for hold up no page - its on-call rules never match on owners", async () => {
+    const { ended: paged, end: endPaging } = chainEnd();
+
+    standIn();
+    step(
+      WorkspaceRuleOwnersOnCreate,
+      "waitForOwnersOfCreate",
+      "owners waited for",
+      { run: neverAnswers },
+    );
+    step(IncidentService, "executeOnCallDutyPoliciesAsync", "paging", {
+      done: endPaging,
+    });
+
+    await create();
+    await waitFor(paged);
+    await turns();
+
+    expect(steps).toContain("paging");
+    expect(steps).not.toContain("channels");
+    expect(getRuleCriteriaOwnerFieldsForModel("IncidentOnCallRule")).toEqual(
+      [],
     );
   });
 

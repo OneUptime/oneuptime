@@ -692,6 +692,85 @@ describe("a new alert and the project's alert incident rules", () => {
   });
 });
 
+/*
+ * What the create chain has the engine wait for before matching: the
+ * owners the alert's creator and caller add. The incident takes them
+ * (#12324). The rules now run right after the alert's pages, no longer
+ * after its channels.
+ */
+describe("what runs before a new alert's rules are matched", () => {
+  // A few turns of the event loop.
+  async function turns(): Promise<void> {
+    await new Promise<void>((resolve: () => void) => {
+      setTimeout(resolve, 20);
+    });
+  }
+
+  test("REGRESSION (#12324): in a project with a rule, the alert is read and its incident declared only once it is done", async () => {
+    const stubs: Stubs = stubAll({ rules: [newRule({})] });
+
+    let finish: () => void = () => {};
+    let runs: number = 0;
+    const beforeMatching: () => Promise<void> = (): Promise<void> => {
+      runs++;
+      return new Promise<void>((resolve: () => void) => {
+        finish = resolve;
+      });
+    };
+
+    const applying: Promise<AlertIncidentRuleResult> =
+      AlertIncidentRuleEngineService.applyRulesToAlert(newAlert(), {
+        beforeMatching: beforeMatching,
+      });
+    await turns();
+
+    expect(runs).toBe(1);
+    expect(stubs.readAlert).not.toHaveBeenCalled();
+    expect(stubs.createIncident).not.toHaveBeenCalled();
+
+    finish();
+
+    expect((await applying).outcome).toBe(AlertIncidentRuleOutcome.Declared);
+    expect(stubs.readAlert).toHaveBeenCalledTimes(1);
+    expect(stubs.createIncident).toHaveBeenCalledTimes(1);
+  });
+
+  test("a project without an enabled rule never runs it", async () => {
+    const stubs: Stubs = stubAll({ rules: [] });
+    let runs: number = 0;
+    const beforeMatching: () => Promise<void> = async (): Promise<void> => {
+      runs++;
+    };
+
+    const result: AlertIncidentRuleResult =
+      await AlertIncidentRuleEngineService.applyRulesToAlert(newAlert(), {
+        beforeMatching: beforeMatching,
+      });
+
+    expect(result.outcome).toBe(AlertIncidentRuleOutcome.NoRuleMatched);
+    expect(runs).toBe(0);
+    expect(stubs.readAlert).not.toHaveBeenCalled();
+  });
+
+  test("one that fails is logged, and the rules are matched anyway", async () => {
+    const stubs: Stubs = stubAll({ rules: [newRule({})] });
+
+    const result: AlertIncidentRuleResult =
+      await AlertIncidentRuleEngineService.applyRulesToAlert(newAlert(), {
+        beforeMatching: async (): Promise<void> => {
+          throw new Error("the hold is gone");
+        },
+      });
+
+    expect(result.outcome).toBe(AlertIncidentRuleOutcome.Declared);
+    expect(stubs.createIncident).toHaveBeenCalledTimes(1);
+    expect(logger.error).toHaveBeenCalledWith(
+      expect.stringContaining("the hold is gone"),
+      expect.anything(),
+    );
+  });
+});
+
 describe("the incident an alert incident rule declares", () => {
   test("is what Declare Incident on the alert's page fills in, created as OneUptime with the alert to link", async () => {
     const rule: AlertIncidentRule = newRule({
