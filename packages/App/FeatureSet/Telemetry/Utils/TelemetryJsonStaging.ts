@@ -47,6 +47,25 @@ const zstdCompressAsync:
       ) => Promise<Buffer>)
     : null;
 
+/*
+ * The bytes zstd-coded at its fastest level, in libuv's thread pool, or null
+ * on a runtime without zstd. The queue codes an OTel body that came
+ * uncompressed with it too (codeBodyForStore, #12285).
+ */
+export async function zstdCodeAtFastestLevel(
+  bytes: Buffer,
+): Promise<Buffer | null> {
+  if (!zstdCompressAsync) {
+    return null;
+  }
+
+  return await zstdCompressAsync(bytes, {
+    params: {
+      [zlib.constants.ZSTD_c_compressionLevel]: STAGING_ZSTD_LEVEL,
+    },
+  });
+}
+
 export default class TelemetryJsonStaging {
   public static async stage(payload: unknown): Promise<StagedJsonBody> {
     const json: Buffer = Buffer.from(
@@ -54,19 +73,16 @@ export default class TelemetryJsonStaging {
       "utf8",
     );
 
-    if (!zstdCompressAsync || json.length > MAX_DECOMPRESSED_OTLP_BODY_BYTES) {
+    const coded: Buffer | null =
+      json.length > MAX_DECOMPRESSED_OTLP_BODY_BYTES
+        ? null
+        : await zstdCodeAtFastestLevel(json);
+
+    if (!coded) {
       return { body: json, encoding: "none", jsonBytes: json.length };
     }
 
-    return {
-      body: await zstdCompressAsync(json, {
-        params: {
-          [zlib.constants.ZSTD_c_compressionLevel]: STAGING_ZSTD_LEVEL,
-        },
-      }),
-      encoding: "zstd",
-      jsonBytes: json.length,
-    };
+    return { body: coded, encoding: "zstd", jsonBytes: json.length };
   }
 
   /*
