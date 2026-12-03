@@ -1,3 +1,4 @@
+{{- define "oneuptime.cnpg.cluster" }}
 {{- $cnpg := .Values.postgresOperator.cnpg }}
 {{- if $cnpg.enabled }}
 apiVersion: postgresql.cnpg.io/v1
@@ -13,8 +14,20 @@ metadata:
     appname: oneuptime
     helm.sh/release-name: {{ .Release.Name }}
     helm.sh/release-namespace: {{ .Release.Namespace }}
+  annotations:
+    # The cluster holds OneUptime's data, and deleting it deletes its volumes
+    # (CloudNativePG owns them). So `helm uninstall`, or an upgrade with
+    # postgresOperator.cnpg.enabled turned off, leaves it in place rather than
+    # deleting it: delete it yourself once nothing needs it
+    # (kubectl delete cluster <release>-postgresql-cnpg).
+    helm.sh/resource-policy: keep
+    # Helm's ownership, which Helm also sets itself: written here so that the
+    # first install on a cluster without CloudNativePG, which applies this
+    # from a hook (below), leaves an object the next upgrade can take over.
+    meta.helm.sh/release-name: {{ .Release.Name }}
+    meta.helm.sh/release-namespace: {{ .Release.Namespace }}
 spec:
-  instances: {{ $cnpg.instances | default 1 }}
+  instances: {{ include "oneuptime.cnpg.instances" . }}
   imageName: {{ $cnpg.imageName | default "ghcr.io/cloudnative-pg/postgresql:17" | quote }}
   {{- if .Values.imagePullSecrets }}
   # The chart-wide pull secrets, for a PostgreSQL image in a private registry.
@@ -113,4 +126,29 @@ spec:
     {{- with $cnpg.affinity }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
+{{- end }}
+{{- end }}
+{{- /*
+  The bundled CloudNativePG subchart ships its CRDs as templates, and Helm maps
+  every object of the release before it applies any, so on a cluster without
+  CloudNativePG an install with postgresOperator.cnpg.enabled used to abort
+  with `no matches for kind "Cluster"`, and HelmChart/Docs/Postgres.md asked
+  for the CRDs to be applied by hand first. In exactly that install the Cluster
+  and its ScheduledBackup go into a post-install hook instead, which applies
+  them once the operator serves them (oneuptime.cnpg.applyAfterInstall,
+  oneuptime.applyWhenServedJob); the next upgrade takes them into the release.
+  Tested in tests/cnpg-one-pass-install_test.yaml.
+*/}}
+{{- $cnpgCluster := include "oneuptime.cnpg.cluster" . }}
+{{- if trim $cnpgCluster }}
+{{- if eq (include "oneuptime.cnpg.applyAfterInstall" .) "true" }}
+{{- $cnpgObjects := $cnpgCluster }}
+{{- $cnpgBackup := include "oneuptime.cnpg.scheduledBackup" . }}
+{{- if trim $cnpgBackup }}
+{{- $cnpgObjects = printf "%s\n---%s" $cnpgCluster $cnpgBackup }}
+{{- end }}
+{{- include "oneuptime.applyWhenServedJob" (dict "Root" . "Key" "cnpg" "Manifest" $cnpgObjects "ApiGroup" "postgresql.cnpg.io" "Resources" (list "clusters" "scheduledbackups") "What" "the CloudNativePG cluster" "Crd" "clusters.postgresql.cnpg.io") }}
+{{- else }}
+{{- $cnpgCluster }}
+{{- end }}
 {{- end }}

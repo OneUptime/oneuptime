@@ -114,15 +114,22 @@ that nothing can replace them, and keep a copy outside the cluster.
 
 So that an upgrade happens only when you choose it:
 
-- [ ] **Pin the OneUptime version.** The default tag, `release`, follows every
-  release: any pod that restarts can come back on a newer version. Pick the
-  newest version on the
-  [releases page](https://github.com/OneUptime/oneuptime/releases):
+- [ ] **Run the OneUptime version you chose.** The published chart sets
+  `image.tag` to the version it was released with, so `helm upgrade` is what
+  moves OneUptime to a new version and `helm rollback` takes it back. If you
+  set `image.tag` yourself, set a version, not `release`: that tag follows
+  every release, so any pod that restarts can come back on a newer version
+  than the others, before `helm upgrade` has run its migrations. The install
+  notes point out a tag that follows releases.
 
   ```yaml
   image:
     tag: <version>
   ```
+
+  With `helm upgrade --reuse-values`, the previous chart's `image.tag` comes
+  along and OneUptime stays on the old version: upgrade with
+  `--reset-then-reuse-values` (Helm 3.14+) or pass `--set image.tag=<version>`.
 
 - [ ] **Verify your pinned database versions.** The chart pins PostgreSQL
   (`postgresql.image.tag`), ClickHouse (`clickhouse.image.tag`), and Valkey
@@ -149,8 +156,8 @@ So that an upgrade happens only when you choose it:
 
 - [ ] **Update OneUptime at least once a week.** We release updates every day.
   Read the [release notes](https://github.com/OneUptime/oneuptime/releases) and
-  the [upgrade notes](upgrade-notes.md), set `image.tag` to the new version,
-  then:
+  the [upgrade notes](upgrade-notes.md) (and, if you set `image.tag`
+  yourself, set it to the new version), then:
 
   ```console
   helm repo update
@@ -226,9 +233,27 @@ clusters); any setting below still overrides it individually.
   before you turn them on. An operator starts a new, empty database, so an
   install that already has data moves it first with the runbooks
   ([PostgreSQL](../../../Docs/MigratePostgresStandaloneToOperator.md),
-  [ClickHouse](../../../Docs/MigrateClickhouseStandaloneToOperator.md)), and
-  the first install of CloudNativePG needs
-  [its CRDs in place first](../../../Docs/Postgres.md#first-install-with-the-operator-enabled-crds-must-exist-first).
+  [ClickHouse](../../../Docs/MigrateClickhouseStandaloneToOperator.md)); the
+  chart refuses the switch until then rather than start empty. Under a `scale`
+  profile, an operator left at its stock size gets the profile's: from
+  `medium` up, a primary and two standbys, and two ClickHouse replicas, with
+  the shards planned for a new installation (two for `large`, four for
+  `petabyte`), since a shard's data does not move later. The first install of
+  CloudNativePG on a cluster takes
+  [one pass](../../../Docs/Postgres.md#first-install-with-the-operator-enabled-one-pass).
+
+- [ ] **Give the queues a Valkey of their own, on a volume**, so restarting
+  the cache Valkey never drops queued jobs or telemetry already acknowledged
+  to its sender:
+
+  ```yaml
+  valkey:
+    queue:
+      enabled: true
+  ```
+
+  Safe to turn on for a running install: the workers move what is waiting
+  over. See [A separate queue Valkey](databases.md#a-separate-queue-valkey).
 
 ## 3. Scale up
 

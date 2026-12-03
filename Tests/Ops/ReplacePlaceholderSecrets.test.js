@@ -529,9 +529,9 @@ describe("the passwords of the datastores Docker Compose runs", () => {
 
     // Valkey receives its password and memory cap via container environment
     // (evaluated inside `sh -c` so overlays such as docker-compose.low-ram.yml
-    // take effect cleanly), keeps nothing on disk, and answers to "redis" as
-    // well. The memory cap is #11439's / #11754's (Common's
-    // ValkeyDeploymentConfig holds it).
+    // take effect cleanly), keeps nothing on disk unless VALKEY_APPEND_ONLY
+    // says yes, and answers to "redis" as well. The memory cap is #11439's /
+    // #11754's (Common's ValkeyDeploymentConfig holds it).
     expect(base.services.valkey.environment.VALKEY_PASSWORD).toBe(
       "${VALKEY_PASSWORD:-${REDIS_PASSWORD:-}}",
     );
@@ -543,8 +543,13 @@ describe("the passwords of the datastores Docker Compose runs", () => {
       '--requirepass "$$VALKEY_PASSWORD"',
     );
     expect(base.services.valkey.command).toContain(
-      '--save "" --appendonly no --maxmemory "$${VALKEY_MAX_MEMORY:-2gb}" --maxmemory-policy noeviction',
+      '--save "" --appendonly "$${VALKEY_APPEND_ONLY:-no}" --appendfsync everysec --dir /data --maxmemory "$${VALKEY_MAX_MEMORY:-2gb}" --maxmemory-policy noeviction',
     );
+    expect(base.services.valkey.environment.VALKEY_APPEND_ONLY).toBe(
+      "${VALKEY_APPEND_ONLY:-no}",
+    );
+    expect(base.services.valkey.volumes).toEqual(["valkey:/data"]);
+    expect(Object.keys(base.volumes)).toContain("valkey");
     expect(base.services.valkey.networks.oneuptime.aliases).toEqual(["redis"]);
 
     // Every container that signs in to them reads the same names.

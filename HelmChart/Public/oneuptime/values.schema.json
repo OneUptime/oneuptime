@@ -2772,6 +2772,243 @@
                         }
                     },
                     "additionalProperties": false
+                },
+                "queue": {
+                    "type": "object",
+                    "description": "A dedicated Valkey for the queues and the payloads queued jobs read, with persistence on by default; rendered as <release>-valkey-queue. Unset keys take the cache Valkey's settings.",
+                    "properties": {
+                        "enabled": {
+                            "type": [
+                                "boolean",
+                                "null"
+                            ]
+                        },
+                        "master": {
+                            "type": "object",
+                            "properties": {
+                                "service": {
+                                    "type": "object",
+                                    "properties": {
+                                        "type": {
+                                            "type": "string",
+                                            "enum": [
+                                                "ClusterIP",
+                                                "LoadBalancer",
+                                                "NodePort"
+                                            ]
+                                        },
+                                        "ports": {
+                                            "type": "object",
+                                            "properties": {
+                                                "valkey": {
+                                                    "type": "string"
+                                                },
+                                                "redis": {
+                                                    "type": "string"
+                                                }
+                                            },
+                                            "additionalProperties": false
+                                        },
+                                        "loadBalancerIP": {
+                                            "type": [
+                                                "string",
+                                                "null"
+                                            ]
+                                        }
+                                    },
+                                    "additionalProperties": false
+                                },
+                                "persistence": {
+                                    "type": "object",
+                                    "properties": {
+                                        "enabled": {
+                                            "type": "boolean"
+                                        },
+                                        "size": {
+                                            "type": "string"
+                                        },
+                                        "storageClass": {
+                                            "type": "string"
+                                        }
+                                    },
+                                    "additionalProperties": false
+                                },
+                                "nodeSelector": {
+                                    "type": "object"
+                                },
+                                "tolerations": {
+                                    "type": "array"
+                                },
+                                "affinity": {
+                                    "type": "object"
+                                },
+                                "resources": {
+                                    "type": [
+                                        "object",
+                                        "null"
+                                    ]
+                                },
+                                "podSecurityContext": {
+                                    "type": "object"
+                                },
+                                "containerSecurityContext": {
+                                    "type": "object"
+                                },
+                                "terminationGracePeriodSeconds": {
+                                    "type": [
+                                        "integer",
+                                        "null"
+                                    ],
+                                    "minimum": 0
+                                }
+                            },
+                            "additionalProperties": false
+                        },
+                        "auth": {
+                            "type": "object",
+                            "properties": {
+                                "password": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "existingSecret": {
+                                    "type": "object",
+                                    "properties": {
+                                        "name": {
+                                            "type": [
+                                                "string",
+                                                "null"
+                                            ]
+                                        },
+                                        "passwordKey": {
+                                            "type": [
+                                                "string",
+                                                "null"
+                                            ]
+                                        }
+                                    },
+                                    "additionalProperties": false
+                                }
+                            },
+                            "additionalProperties": false
+                        },
+                        "image": {
+                            "type": "object",
+                            "properties": {
+                                "repository": {
+                                    "type": "string"
+                                },
+                                "tag": {
+                                    "type": "string"
+                                },
+                                "pullPolicy": {
+                                    "type": "string",
+                                    "enum": [
+                                        "IfNotPresent",
+                                        "Always",
+                                        "Never"
+                                    ]
+                                }
+                            },
+                            "additionalProperties": false
+                        },
+                        "livenessProbe": {
+                            "type": "object",
+                            "properties": {
+                                "enabled": {
+                                    "type": "boolean"
+                                },
+                                "initialDelaySeconds": {
+                                    "type": "integer"
+                                },
+                                "timeoutSeconds": {
+                                    "type": "integer"
+                                },
+                                "periodSeconds": {
+                                    "type": "integer"
+                                },
+                                "failureThreshold": {
+                                    "type": "integer"
+                                }
+                            },
+                            "additionalProperties": false
+                        },
+                        "readinessProbe": {
+                            "type": "object",
+                            "properties": {
+                                "enabled": {
+                                    "type": "boolean"
+                                },
+                                "initialDelaySeconds": {
+                                    "type": "integer"
+                                },
+                                "timeoutSeconds": {
+                                    "type": "integer"
+                                },
+                                "periodSeconds": {
+                                    "type": "integer"
+                                },
+                                "failureThreshold": {
+                                    "type": "integer"
+                                }
+                            },
+                            "additionalProperties": false
+                        },
+                        "startupProbe": {
+                            "type": "object",
+                            "properties": {
+                                "enabled": {
+                                    "type": "boolean"
+                                },
+                                "initialDelaySeconds": {
+                                    "type": "integer",
+                                    "minimum": 0
+                                },
+                                "periodSeconds": {
+                                    "type": "integer",
+                                    "minimum": 1
+                                },
+                                "timeoutSeconds": {
+                                    "type": "integer",
+                                    "minimum": 1
+                                },
+                                "failureThreshold": {
+                                    "type": "integer",
+                                    "minimum": 1
+                                }
+                            },
+                            "additionalProperties": false
+                        },
+                        "maxmemory": {
+                            "type": [
+                                "string",
+                                "integer",
+                                "null"
+                            ],
+                            "description": "The memory Valkey may use for data, as valkey.conf takes it (\"3gb\", \"512mb\", a number of bytes) or as a Kubernetes quantity (\"3Gi\"). Reaching it, Valkey refuses writes (maxmemory-policy noeviction). Empty: maxmemoryPercentOfMemoryLimit of master.resources.limits.memory."
+                        },
+                        "maxmemoryPercentOfMemoryLimit": {
+                            "type": [
+                                "integer",
+                                "null"
+                            ],
+                            "minimum": 1,
+                            "maximum": 100,
+                            "description": "The share of master.resources.limits.memory that maxmemory is derived from when maxmemory is empty. Empty: 75, or 60 with persistence on, leaving headroom for fragmentation, client buffers and the append-only file rewrite's fork."
+                        },
+                        "ioThreads": {
+                            "type": [
+                                "integer",
+                                "null"
+                            ],
+                            "minimum": 1,
+                            "maximum": 128,
+                            "description": "Optional number of Valkey I/O threads for network socket reads/writes on multi-core nodes. Empty or 1 keeps single-threaded I/O."
+                        }
+                    },
+                    "additionalProperties": false
                 }
             },
             "additionalProperties": false,
@@ -5528,6 +5765,117 @@
                         }
                     },
                     "additionalProperties": false
+                },
+                "queue": {
+                    "type": "object",
+                    "description": "A separate Valkey/Redis of your own for the queues and the payloads queued jobs read (VALKEY_QUEUE_*).",
+                    "properties": {
+                        "host": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "port": {
+                            "type": [
+                                "integer",
+                                "null"
+                            ]
+                        },
+                        "username": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "password": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "description": "The password of your own cache. Read from a file (--set-file), it is stored without the line ending the file ends with, and otherwise exactly as written."
+                        },
+                        "existingSecret": {
+                            "type": "object",
+                            "properties": {
+                                "name": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "passwordKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                }
+                            },
+                            "additionalProperties": false
+                        },
+                        "database": {
+                            "type": [
+                                "integer",
+                                "null"
+                            ]
+                        },
+                        "sentinel": {
+                            "type": "object",
+                            "properties": {
+                                "enabled": {
+                                    "type": "boolean"
+                                },
+                                "nodes": {
+                                    "oneOf": [
+                                        {
+                                            "type": "array",
+                                            "items": {
+                                                "type": "string"
+                                            }
+                                        },
+                                        {
+                                            "type": "string"
+                                        },
+                                        {
+                                            "type": "null"
+                                        }
+                                    ]
+                                },
+                                "masterName": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "password": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "existingSecret": {
+                                    "type": "object",
+                                    "properties": {
+                                        "name": {
+                                            "type": [
+                                                "string",
+                                                "null"
+                                            ]
+                                        },
+                                        "passwordKey": {
+                                            "type": [
+                                                "string",
+                                                "null"
+                                            ]
+                                        }
+                                    },
+                                    "additionalProperties": false
+                                }
+                            },
+                            "additionalProperties": false
+                        }
+                    },
+                    "additionalProperties": false
                 }
             },
             "additionalProperties": false,
@@ -7128,7 +7476,10 @@
                     "type": "object",
                     "properties": {
                         "enabled": {
-                            "type": "boolean"
+                            "type": [
+                                "boolean",
+                                "null"
+                            ]
                         },
                         "minReplicas": {
                             "type": "integer"
@@ -7573,7 +7924,10 @@
                     "type": "object",
                     "properties": {
                         "enabled": {
-                            "type": "boolean"
+                            "type": [
+                                "boolean",
+                                "null"
+                            ]
                         },
                         "minReplicas": {
                             "type": "integer",
@@ -9463,6 +9817,20 @@
             ],
             "description": "One-flag sizing profile (small, medium, large, petabyte) deriving coherent replicas, resources, tier splitting, PgBouncer pool math, PostgreSQL memory parameters, ClickHouse caches, PDBs, and HPA defaults."
         },
+        "allowDatabaseLayoutChange": {
+            "type": "boolean",
+            "description": "Let one upgrade move an existing install between the built-in database StatefulSets and the operator-managed databases while its data is still in the other layout (templates/database-layout-guard.yaml)."
+        },
+        "sizing": {
+            "type": "object",
+            "description": "Print a sizing report in the install notes (docs/sizing.md).",
+            "properties": {
+                "report": {
+                    "type": "boolean"
+                }
+            },
+            "additionalProperties": false
+        },
         "ingest": {
             "type": "object",
             "properties": {
@@ -9795,7 +10163,10 @@
                     "type": "object",
                     "properties": {
                         "enabled": {
-                            "type": "boolean"
+                            "type": [
+                                "boolean",
+                                "null"
+                            ]
                         },
                         "minReplicas": {
                             "type": "integer",

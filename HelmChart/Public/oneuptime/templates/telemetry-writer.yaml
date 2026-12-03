@@ -50,7 +50,7 @@ spec:
       app: {{ printf "%s-%s" $.Release.Name "telemetry-writer"  }}
   {{- $twAutoscaling := $.Values.telemetryWriter.autoscaling | default dict }}
   {{- $twKeda := $.Values.telemetryWriter.keda | default dict }}
-  {{- if not (or $twAutoscaling.enabled (and $.Values.keda.enabled $twKeda.enabled)) }}
+  {{- if not (or $twAutoscaling.enabled (and $.Values.keda.enabled (include "oneuptime.keda.tierEnabled" (dict "Values" $.Values "Tier" "telemetryWriter")))) }}
   replicas: {{ include "oneuptime.effectiveReplicaCount" (dict "Values" $.Values "Service" "telemetryWriter" "Configured" $.Values.telemetryWriter.replicaCount "StockDefault" 2 "Fallback" $.Values.deployment.replicaCount) }}
   {{- end }}
   strategy: {{- toYaml $.Values.deployment.updateStrategy | nindent 4 }}
@@ -249,7 +249,7 @@ spec:
 {{- if and $twEnabled (not $.Values.deployment.disableDeployments) }}
 {{- $twAutoscaling := $.Values.telemetryWriter.autoscaling | default dict }}
 {{- $twKeda := $.Values.telemetryWriter.keda | default dict }}
-{{- if and $twAutoscaling.enabled (not (and $.Values.keda.enabled $twKeda.enabled)) }}
+{{- if and $twAutoscaling.enabled (not (and $.Values.keda.enabled (include "oneuptime.keda.tierEnabled" (dict "Values" $.Values "Tier" "telemetryWriter")))) }}
 # OneUptime telemetry-writer autoscaler (CPU/memory HPA; skipped when the
 # KEDA shed-rate scaler manages this deployment). Explicit opt-in only —
 # the Override block always carries an `enabled` key, so the global

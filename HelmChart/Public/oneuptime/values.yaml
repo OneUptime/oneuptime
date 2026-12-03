@@ -42,9 +42,34 @@ httpProtocol: http
 # When set, the chart derives coherent replicas, dedicated worker /
 # telemetryWriter / ingest tier splitting, PgBouncer pool math, PostgreSQL
 # memory parameters (shared_buffers = 25% RAM, effective_cache_size = 60% RAM),
-# ClickHouse mark caches, PodDisruptionBudgets, and HPA defaults. Any explicit
-# setting in your values file or --set flags always overrides the profile.
+# ClickHouse mark caches, PodDisruptionBudgets, and HPA defaults. From medium
+# up a new install also gets a dedicated, persistent queue Valkey
+# (valkey.queue). With an operator on, the profile sizes it too: CloudNativePG
+# instances and ClickHouse replicas, and shards for a new ClickHouse
+# installation. With keda.enabled, the queue-driven tiers scale with KEDA. Any
+# explicit setting in your values file or --set flags always overrides the
+# profile. What each profile runs, and a report of what yours does:
+# docs/sizing.md (sizing.report below).
 scale: ""
+
+# The chart refuses to move an existing install between the built-in database
+# StatefulSets and the operator-managed databases (postgresOperator.cnpg,
+# clickhouseOperator.altinity) while the data is still in the other layout:
+# the new layout starts empty, so OneUptime would come up with no users,
+# monitors or history. Move the data first
+# (HelmChart/Docs/MigratePostgresStandaloneToOperator.md); its last step passes
+# this check by itself. Set true for one upgrade to switch anyway, for
+# instance to start empty on purpose.
+allowDatabaseLayoutChange: false
+
+# Print a sizing report after install or upgrade: pods per service at the
+# least and at full scale-out, what each pod requests and the totals, and the
+# databases' pods and volumes, from the same numbers the templates use. Try a
+# configuration without a cluster:
+#   helm install oneuptime oneuptime/oneuptime --dry-run -f values.yaml \
+#     --set scale=large --set sizing.report=true
+sizing:
+  report: false
 ssl:
   # Automatically provision a Let's Encrypt certificate for the primary host when set to true.
   # If you enable this, please make sure that the host is publicly accessible via port 80 and 443.
@@ -1684,6 +1709,41 @@ valkey:
   # gap lasting for the whole rollout. Safe to set to false once every workload
   # has rolled.
   legacyServiceAlias: true
+  # A second, dedicated Valkey for OneUptime's queues (BullMQ) and the payloads
+  # queued jobs read, kept on a volume. The cache Valkey above holds sessions,
+  # rate limits and caches that can be rebuilt, and by default runs without
+  # persistence; with the queues in it, a restart of it also dropped every job
+  # waiting to run and every telemetry batch already acknowledged to its
+  # sender. This one writes an append-only file (appendfsync everysec, so at
+  # most a second of writes is lost) and never evicts.
+  #
+  # Turning it on for an install that is running is safe: the worker pods move
+  # the jobs still waiting in the cache Valkey, and their payloads, over to it,
+  # and keep doing so until every pod has the new settings. Turning it off
+  # again strands what is queued in it, so let the queues drain first (Admin
+  # Dashboard > Health > Queues). Rendered by the same templates as the cache
+  # Valkey, as <release>-valkey-queue, with the settings above (image, probes,
+  # security contexts, resources) unless set here.
+  queue:
+    # Unset: on for a new install under scale medium, large or petabyte (and
+    # kept on once it runs); off otherwise. true or false decides it.
+    enabled:
+    master:
+      persistence:
+        enabled: true
+        size: 8Gi
+        storageClass: ""
+      # resources: {} - the cache Valkey's (valkey.master.resources) when unset.
+      # The memory cap is derived from the limit, as for the cache Valkey: 60%
+      # with persistence, which leaves room for the fork that rewrites the file.
+    # maxmemory: ""
+    # maxmemoryPercentOfMemoryLimit: ""
+    auth:
+      # Empty: a random password, kept in the Secret <release>-valkey-queue.
+      password: ""
+      existingSecret:
+        name: ""
+        passwordKey: ""
 
 # Deprecated alias for `valkey:` above, kept so a values.yaml written against an
 # earlier chart still applies. MUST stay empty: the merge in
@@ -2955,6 +3015,30 @@ externalValkey:
     # (optional)
     cert:
     key:
+  # A separate Valkey/Redis of your own for OneUptime's queues (BullMQ) and the
+  # payloads queued jobs read, so they survive what the cache does not: give it
+  # persistence (appendonly yes) and maxmemory-policy noeviction. Emits
+  # VALKEY_QUEUE_* (and the REDIS_QUEUE_* copies). Unset: the queues share the
+  # cache's connection. The TLS settings above apply to it as well. Turning it
+  # on for a running install is safe (see valkey.queue); turning it off again
+  # strands what is queued in it.
+  queue:
+    host:
+    port:
+    username:
+    password:
+    existingSecret:
+      name:
+      passwordKey:
+    database:
+    sentinel:
+      enabled: false
+      nodes: []
+      masterName: ""
+      password: ""
+      existingSecret:
+        name: ""
+        passwordKey: sentinel-password
 
 # Deprecated alias for `externalValkey:`. Must stay empty, for the same reason
 # `redis: {}` above must.
@@ -3359,7 +3443,9 @@ worker:
   extraVolumeMounts: []
   # KEDA autoscaling based on combined queue depth (worker + workflow + telemetry + runbook)
   keda:
-    enabled: false
+    # Unset: on under a scale profile once keda.enabled is on; true or false
+    # decides it.
+    enabled:
     minReplicas: 1
     # Every worker pod runs up to telemetryFanInMaxConcurrentInserts ClickHouse
     # INSERTs, so maxReplicas x that is the most the fleet sends ClickHouse at
@@ -3489,7 +3575,9 @@ telemetryWriter:
   # CPU/memory triggers compose (they require resources.requests). Takes
   # precedence over the plain HPA above when both are enabled.
   keda:
-    enabled: false
+    # Unset: on under a scale profile once keda.enabled is on; true or false
+    # decides it.
+    enabled:
     minReplicas: 2
     maxReplicas: 10
     # Scale up when tier-wide sheds in the last ~2 minutes exceed this
@@ -3596,7 +3684,9 @@ ingest:
   extraVolumeMounts: []
   # Optional KEDA CPU/memory autoscaling for the ingest tier.
   keda:
-    enabled: false
+    # Unset: on under a scale profile once keda.enabled is on; true or false
+    # decides it.
+    enabled:
     minReplicas: 2
     maxReplicas: 50
     # Keep this at or under 100 / requests.cpu (in cores): one Node.js process uses at most one CPU, so a higher target is never reached. NOTES.txt warns.

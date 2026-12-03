@@ -289,6 +289,44 @@ ClickHouse refuses queries, and requests and ingest fail until load drops.
 Change one of the settings named above and run helm upgrade.
 {{- end }}
 {{- /*
+  The data volumes of the chart's StatefulSets, when the values ask for a size
+  other than the one a volume already has (oneuptime.persistence.state,
+  templates/storage-grow.yaml, tests/storage-grow_test.yaml).
+*/}}
+{{- range $volume := ((include "oneuptime.persistence.volumes" . | fromYaml).volumes) }}
+{{- $state := include "oneuptime.persistence.state" (dict "Root" $ "Service" $volume.service) | fromYaml }}
+{{- if $state.grow }}
+
+Storage: {{ $volume.service }}'s volume grows to {{ $state.desired }} ({{ $volume.sizeKey }}): this {{ ternary "install" "upgrade" $.Release.IsInstall }} asked for {{ join ", " $state.grow }} to grow, in place. kubectl get pvc shows the new capacity once the storage driver is done; with some drivers, once the pod restarts.
+{{- end }}
+{{- if $state.held }}
+
+Note: the {{ include "oneuptime.scale" $ }} profile gives {{ $volume.service }} a {{ $state.held }} volume, and this install's is {{ $state.live }}. A profile sizes new volumes only, since a bigger disk costs more and cannot be shrunk again. To grow it, set {{ $volume.sizeKey }}: {{ $state.held }} and run helm upgrade: the chart grows it in place.
+{{- end }}
+{{- if $state.shrink }}
+
+Note: {{ $volume.sizeKey }} is {{ $state.shrink }}, below the {{ $state.live }} {{ $volume.service }}'s volume already has. A volume cannot shrink, so it stays {{ $state.live }}.
+{{- end }}
+{{- end }}
+{{- if (.Values.sizing).report }}
+
+Sizing - what this configuration runs, from the chart's own numbers (sizing.report: true).
+These are ceilings it is set up for, not measured throughput: see docs/sizing.md.
+
+{{ include "oneuptime.sizingReport" . }}
+{{- end }}
+{{- /*
+  A floating image tag. The published chart pins image.tag to its own version
+  (the release workflow stamps it), so this shows for an install that sets
+  `release` or `latest` itself, or renders the chart from the repository
+  (tests/image-tag-floating-note_test.yaml).
+*/}}
+{{- $imageTag := toString (.Values.image.tag | default "release") }}
+{{- if has (trimPrefix "enterprise-" $imageTag) (list "release" "latest") }}
+
+Note: image.tag is {{ $imageTag }}, which moves to every new OneUptime release. A pod that restarts - a node drain, an eviction - can come back on a newer version than the others before helm upgrade has run that version's migrations, and helm rollback cannot take the code back. To change versions only when you run helm upgrade, set image.tag to a version (the published chart sets the one it was released with) and image.pullPolicy: IfNotPresent.
+{{- end }}
+{{- /*
   The gateway's Service is one visitors reach from outside the cluster, and
   nothing says whether kube-proxy hands them to the gateway from their own
   address (externalTrafficPolicy Local) or from a node's (Cluster, Kubernetes'

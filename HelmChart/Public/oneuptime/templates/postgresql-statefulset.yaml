@@ -211,5 +211,5 @@ spec:
       {{- end }}
       resources:
         requests:
-          storage: {{ include "oneuptime.effectivePersistenceSize" (dict "Values" .Values "Service" "postgresql" "Configured" .Values.postgresql.primary.persistence.size "StockDefault" "25Gi") }}
+          storage: {{ (include "oneuptime.persistence.state" (dict "Root" $ "Service" "postgresql") | fromYaml).render }}
 {{- end }}

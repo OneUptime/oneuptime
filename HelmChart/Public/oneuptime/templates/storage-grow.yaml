@@ -1,0 +1,144 @@
+{{- /*
+  Grows the existing data volumes of the chart's StatefulSets to an explicitly
+  set bigger size, before the install or upgrade applies anything.
+
+  A StatefulSet's volumeClaimTemplates cannot change once it exists, so raising
+  postgresql.primary.persistence.size, clickhouse.persistence.size or
+  valkey.master.persistence.size used to fail the upgrade with "updates to
+  statefulset spec ... are forbidden", and growing a disk took an orphan delete
+  of the StatefulSet plus a patch of each claim by hand. Now the StatefulSet
+  keeps the size it was created with in its template
+  (oneuptime.persistence.state), and this hook asks each existing claim for the
+  new size: the storage driver grows the volume in place, online with most
+  drivers. A claim can grow only when its storage class has
+  allowVolumeExpansion: true; when it cannot, the Job fails, the upgrade stops
+  before anything changes, and the log says what to do.
+
+  Rendered only when a claim is smaller than an explicitly set size: never on
+  a new install (there is no claim yet), never under `helm template` (lookup
+  returns nothing), and never for a scale profile's size alone (see
+  oneuptime.persistence.state).
+*/}}
+{{- $grow := list }}
+{{- range $volume := ((include "oneuptime.persistence.volumes" . | fromYaml).volumes) }}
+{{- $state := include "oneuptime.persistence.state" (dict "Root" $ "Service" $volume.service) | fromYaml }}
+{{- range $claim := ($state.grow | default list) }}
+{{- $grow = append $grow (dict "claim" $claim "size" $state.desired "sizeKey" $volume.sizeKey "live" $state.live) }}
+{{- end }}
+{{- end }}
+{{- if $grow }}
+{{- $name := printf "%s-storage-grow" .Release.Name }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: Helm
+    appname: oneuptime
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook-weight": "-5"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: Helm
+    appname: oneuptime
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook-weight": "-5"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+rules:
+  - apiGroups: [""]
+    resources: ["persistentvolumeclaims"]
+    resourceNames:
+      {{- range $grow }}
+      - {{ .claim | quote }}
+      {{- end }}
+    verbs: ["get", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: Helm
+    appname: oneuptime
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook-weight": "-5"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: Helm
+    appname: oneuptime
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook-weight": "0"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 0
+  # helm's --timeout decides when the upgrade gives up; this only ends a Job
+  # still running after Helm stopped waiting for it.
+  activeDeadlineSeconds: 1800
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: oneuptime
+        appname: oneuptime
+    spec:
+      serviceAccountName: {{ $name }}
+      restartPolicy: Never
+      nodeSelector:
+        {{- include "oneuptime.nodeSelector" (dict) | nindent 8 }}
+      {{- if .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml .Values.imagePullSecrets | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: grow
+          image: {{ include "oneuptime.imageReference" (dict "Values" .Values "Key" "kubectl" "Default" "bitnami/kubectl:latest") | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command:
+            - /bin/bash
+            - -c
+            - |
+              failed=0
+              grow() {
+                # grow <claim> <size> <setting> <size in the StatefulSet's template>
+                if kubectl patch persistentvolumeclaim "$1" --type merge \
+                  -p "{\"spec\":{\"resources\":{\"requests\":{\"storage\":\"$2\"}}}}"; then
+                  echo "Asked for ${1} to grow to ${2}. kubectl get pvc ${1} shows the new capacity once the storage driver is done; some drivers finish it when the pod next restarts."
+                else
+                  echo "Could not grow ${1} to ${2}: see the error above. A claim grows only when its storage class allows volume expansion (kubectl get storageclass -o custom-columns=NAME:.metadata.name,EXPANSION:.allowVolumeExpansion). The upgrade stops here, before it applies anything. Set ${3} back to ${4} to upgrade without growing it, or copy the data to a bigger volume (HelmChart/Docs/Postgres.md and HelmChart/Docs/Clickhouse.md)." >&2
+                  failed=1
+                fi
+              }
+              {{- range $grow }}
+              grow {{ .claim | quote }} {{ .size | quote }} {{ .sizeKey | quote }} {{ .live | quote }}
+              {{- end }}
+              exit "$failed"
+{{- end }}
