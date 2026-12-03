@@ -228,12 +228,37 @@ describe("a page's measure", () => {
       ...page,
       ceiling: bytes,
       outputs: loaded,
+      // Measured without its <head> (headAssets, #12407): its scripts alone.
+      head: { assets: [], inPlaceOf: null },
+      scriptBytes: bytes,
+      headBytes: 0,
       bytes,
       over: false,
       headroom: 0,
       nearCeiling: true,
       heaviest: [],
     });
+  });
+
+  test("adds what its <head> loads before it can draw to its scripts, held to the ceiling together", () => {
+    const head = {
+      assets: [{ name: "tailwind-0123456789AB.css", bytes: 300 }],
+      inPlaceOf: { name: "Tailwind's runtime", bytes: 135919 },
+    };
+    const result = measurePage(
+      METAFILE,
+      { ...page, ceiling: bytes + 299 },
+      contentsOf,
+      head,
+    );
+
+    expect(result.outputs).toEqual(loaded);
+    expect(result.head).toEqual(head);
+    expect(result.scriptBytes).toBe(bytes);
+    expect(result.headBytes).toBe(300);
+    expect(result.bytes).toBe(bytes + 300);
+    expect(result.over).toBe(true);
+    expect(result.headroom).toBe(-1);
   });
 
   test("says what is left under the ceiling, and whether that is less than 1% of it", () => {
