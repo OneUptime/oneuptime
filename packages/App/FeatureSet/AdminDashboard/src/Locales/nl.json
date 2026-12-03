@@ -4998,5 +4998,10 @@
   "What projects sent: emails, SMS, calls, push notifications, webhooks, and WhatsApp, Telegram and workspace messages.": "Wat projecten hebben verzonden: e-mails, sms'jes, oproepen, pushmeldingen, webhooks en WhatsApp-, Telegram- en werkruimteberichten.",
   "Run Logs": "Uitvoeringslogboeken",
   "Workflow runs, on-call policy runs and the pages they sent, data pipeline runs and AI Logs.": "Workflow-uitvoeringen, uitvoeringen van dienstbeleid en de oproepen die ze verstuurden, uitvoeringen van datapijplijnen en AI-logboeken.",
-  "Forever": "Voor altijd"
+  "Forever": "Voor altijd",
+  "Checks Kept with Incidents and Alerts": "Controles bewaard bij incidenten en waarschuwingen",
+  "Incidents, alerts and monitor status changes keep the check behind them: in full for the length below, then as a summary.": "Incidenten, waarschuwingen en statuswijzigingen van monitoren bewaren de controle die ze veroorzaakte: volledig gedurende de tijd hieronder, daarna als samenvatting.",
+  "Edit Check Retention": "Bewaring van controles bewerken",
+  "Full Checks": "Volledige controles",
+  "How long a check is kept whole. Then it keeps its status code, response time and matched criteria, not its response body.": "Hoe lang een controle volledig wordt bewaard. Daarna blijven de statuscode, de responstijd en de vervulde criteria over, maar niet de hoofdtekst van het antwoord."
 }

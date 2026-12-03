@@ -71305,5 +71305,6 @@
   "Please enter a valid email address: {{email}}.": "لطفاً یک نشانی ایمیل معتبر وارد کنید: {{email}}.",
   "Hide comments": "پنهان کردن نظرها",
   "Show comments": "نمایش نظرها",
-  "Bold (text formatting)": "پررنگ"
+  "Bold (text formatting)": "پررنگ",
+  "Only this check's summary is kept, as checks are kept in full for a limited time.": "از این بررسی فقط خلاصه‌اش نگه داشته شده است، چون بررسی‌ها فقط برای مدتی محدود به‌طور کامل نگه داشته می‌شوند."
 }

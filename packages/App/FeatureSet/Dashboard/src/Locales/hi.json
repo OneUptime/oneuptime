@@ -71305,5 +71305,6 @@
   "Please enter a valid email address: {{email}}.": "कृपया एक मान्य ईमेल पता दर्ज करें: {{email}}।",
   "Hide comments": "टिप्पणियाँ छिपाएँ",
   "Show comments": "टिप्पणियाँ दिखाएँ",
-  "Bold (text formatting)": "बोल्ड"
+  "Bold (text formatting)": "बोल्ड",
+  "Only this check's summary is kept, as checks are kept in full for a limited time.": "जाँचें केवल सीमित समय तक पूरी रखी जाती हैं, इसलिए इस जाँच का केवल सारांश रखा गया है।"
 }

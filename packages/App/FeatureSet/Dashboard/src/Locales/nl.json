@@ -71305,5 +71305,6 @@
   "Please enter a valid email address: {{email}}.": "Voer een geldig e-mailadres in: {{email}}.",
   "Hide comments": "Opmerkingen verbergen",
   "Show comments": "Opmerkingen tonen",
-  "Bold (text formatting)": "Vet"
+  "Bold (text formatting)": "Vet",
+  "Only this check's summary is kept, as checks are kept in full for a limited time.": "Van deze controle is alleen de samenvatting bewaard, omdat controles maar een beperkte tijd volledig worden bewaard."
 }

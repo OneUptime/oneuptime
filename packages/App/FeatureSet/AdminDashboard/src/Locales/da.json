@@ -4998,5 +4998,10 @@
   "What projects sent: emails, SMS, calls, push notifications, webhooks, and WhatsApp, Telegram and workspace messages.": "Det, projekterne har sendt: e-mails, SMS, opkald, push-notifikationer, webhooks samt WhatsApp-, Telegram- og workspace-beskeder.",
   "Run Logs": "Kørselslogs",
   "Workflow runs, on-call policy runs and the pages they sent, data pipeline runs and AI Logs.": "Arbejdsgangskørsler, kørsler af vagtpolitikker og de kald, de sendte, datapipelinekørsler og AI-logs.",
-  "Forever": "For altid"
+  "Forever": "For altid",
+  "Checks Kept with Incidents and Alerts": "Tjek gemt med hændelser og advarsler",
+  "Incidents, alerts and monitor status changes keep the check behind them: in full for the length below, then as a summary.": "Hændelser, advarsler og statusændringer for monitorer gemmer det tjek, der udløste dem: i sin helhed i perioden nedenfor og derefter som et resumé.",
+  "Edit Check Retention": "Rediger opbevaring af tjek",
+  "Full Checks": "Fulde tjek",
+  "How long a check is kept whole. Then it keeps its status code, response time and matched criteria, not its response body.": "Hvor længe et tjek gemmes i sin helhed. Derefter beholder det statuskode, svartid og opfyldte kriterier, men ikke svarets indhold."
 }

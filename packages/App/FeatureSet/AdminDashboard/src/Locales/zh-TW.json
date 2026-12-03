@@ -4998,5 +4998,10 @@
   "What projects sent: emails, SMS, calls, push notifications, webhooks, and WhatsApp, Telegram and workspace messages.": "專案傳送的內容：電子郵件、簡訊、電話、推播通知、Webhook，以及 WhatsApp、Telegram 與工作區訊息。",
   "Run Logs": "執行日誌",
   "Workflow runs, on-call policy runs and the pages they sent, data pipeline runs and AI Logs.": "工作流程執行、值班政策執行及其發出的呼叫、資料管線執行與 AI 日誌。",
-  "Forever": "永久"
+  "Forever": "永久",
+  "Checks Kept with Incidents and Alerts": "隨事件和警示保存的檢查",
+  "Incidents, alerts and monitor status changes keep the check behind them: in full for the length below, then as a summary.": "事件、警示和監測狀態變更會保存引發它們的檢查：在下方設定的時長內完整保留，之後僅保留摘要。",
+  "Edit Check Retention": "編輯檢查保留",
+  "Full Checks": "完整檢查",
+  "How long a check is kept whole. Then it keeps its status code, response time and matched criteria, not its response body.": "檢查完整保留的時長。之後只保留狀態碼、回應時間和符合的條件，不保留回應內文。"
 }

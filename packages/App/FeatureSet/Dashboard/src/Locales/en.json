@@ -71305,5 +71305,6 @@
   "Please enter a valid email address: {{email}}.": "Please enter a valid email address: {{email}}.",
   "Hide comments": "Hide comments",
   "Show comments": "Show comments",
-  "Bold (text formatting)": "Bold (text formatting)"
+  "Bold (text formatting)": "Bold (text formatting)",
+  "Only this check's summary is kept, as checks are kept in full for a limited time.": "Only this check's summary is kept, as checks are kept in full for a limited time."
 }

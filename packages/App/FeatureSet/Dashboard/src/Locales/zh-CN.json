@@ -71305,5 +71305,6 @@
   "Please enter a valid email address: {{email}}.": "请输入有效的电子邮箱地址：{{email}}。",
   "Hide comments": "隐藏评论",
   "Show comments": "显示评论",
-  "Bold (text formatting)": "粗体"
+  "Bold (text formatting)": "粗体",
+  "Only this check's summary is kept, as checks are kept in full for a limited time.": "检查只在有限时间内完整保存，因此此检查仅保存了摘要。"
 }

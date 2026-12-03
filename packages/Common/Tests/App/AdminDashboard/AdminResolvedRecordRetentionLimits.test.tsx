@@ -1515,6 +1515,8 @@ describe("Settings > Data Retention", () => {
       `${RESOLVED_RECORD_RETENTION_LIMITS_CARD_TEST_ID}-alert`,
       // How long the server keeps its notification and run logs (#12202).
       "Notification and Run Log Retention",
+      // How long it keeps the check behind a change whole (#12203).
+      "Full Check Retention",
       "Telemetry Data Retention Limits",
       "Monitor Log Retention Settings",
       "Monitor Metric Retention Settings",

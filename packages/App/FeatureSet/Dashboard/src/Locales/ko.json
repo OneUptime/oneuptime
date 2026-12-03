@@ -71305,5 +71305,6 @@
   "Please enter a valid email address: {{email}}.": "유효한 이메일 주소를 입력하세요: {{email}}.",
   "Hide comments": "댓글 숨기기",
   "Show comments": "댓글 보기",
-  "Bold (text formatting)": "굵게"
+  "Bold (text formatting)": "굵게",
+  "Only this check's summary is kept, as checks are kept in full for a limited time.": "검사 전체는 제한된 기간만 보관되므로 이 검사는 요약만 보관하고 있습니다."
 }

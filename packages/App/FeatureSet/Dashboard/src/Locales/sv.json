@@ -71305,5 +71305,6 @@
   "Please enter a valid email address: {{email}}.": "Ange en giltig e-postadress: {{email}}.",
   "Hide comments": "Dölj kommentarer",
   "Show comments": "Visa kommentarer",
-  "Bold (text formatting)": "Fet"
+  "Bold (text formatting)": "Fet",
+  "Only this check's summary is kept, as checks are kept in full for a limited time.": "Bara sammanfattningen av den här kontrollen sparas, eftersom kontroller bara sparas i sin helhet under en begränsad tid."
 }

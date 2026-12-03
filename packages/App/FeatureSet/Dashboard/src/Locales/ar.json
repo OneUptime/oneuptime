@@ -71305,5 +71305,6 @@
   "Please enter a valid email address: {{email}}.": "يرجى إدخال عنوان بريد إلكتروني صالح: {{email}}.",
   "Hide comments": "إخفاء التعليقات",
   "Show comments": "إظهار التعليقات",
-  "Bold (text formatting)": "غامق"
+  "Bold (text formatting)": "غامق",
+  "Only this check's summary is kept, as checks are kept in full for a limited time.": "لم يُحفظ من هذا الفحص إلا ملخصه، لأن الفحوص تُحفظ كاملةً لمدة محدودة فقط."
 }

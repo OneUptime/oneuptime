@@ -71305,5 +71305,6 @@
   "Please enter a valid email address: {{email}}.": "Veuillez saisir une adresse e-mail valide : {{email}}.",
   "Hide comments": "Masquer les commentaires",
   "Show comments": "Afficher les commentaires",
-  "Bold (text formatting)": "Gras"
+  "Bold (text formatting)": "Gras",
+  "Only this check's summary is kept, as checks are kept in full for a limited time.": "Seul le résumé de cette vérification est conservé, car les vérifications ne sont conservées en entier que pendant une durée limitée."
 }

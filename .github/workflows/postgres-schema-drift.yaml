@@ -132,6 +132,9 @@ jobs:
         if: matrix.shard == 1
         working-directory: packages/Common
         env:
+          AGED_STORED_CHECKS_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          AGED_STORED_CHECKS_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          AGED_STORED_CHECKS_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           AI_CREDITS_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           AI_CREDITS_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           AI_CREDITS_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
@@ -201,6 +204,7 @@ jobs:
           RESOLVED_RECORD_RETENTION_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           RESOLVED_RECORD_RETENTION_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           RESOLVED_RECORD_RETENTION_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          RUN_POSTGRES_AGED_STORED_CHECKS_TESTS: "true"
           RUN_POSTGRES_AI_CREDITS_TESTS: "true"
           RUN_POSTGRES_CASCADE_RUNS_AND_FIXES_TESTS: "true"
           RUN_POSTGRES_CODE_TASK_TESTS: "true"
@@ -265,6 +269,7 @@ jobs:
           Tests/Server/Utils/Retention/ResolvedRecordRetentionPostgres.test.ts
           Tests/Server/Utils/Retention/StoredLogScreenshotsPostgres.test.ts
           Tests/Server/Utils/Retention/OversizedStoredChecksPostgres.test.ts
+          Tests/Server/Utils/Retention/AgedStoredChecksPostgres.test.ts
           Tests/Server/Utils/Retention/SoftDeletedRowsPurgePostgres.test.ts
           Tests/Server/Services/DashboardPrivateUserSessionsPostgres.test.ts
           Tests/Server/Services/FormPrivateUserSessionsPostgres.test.ts

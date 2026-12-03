@@ -71305,5 +71305,6 @@
   "Please enter a valid email address: {{email}}.": "有効なメールアドレスを入力してください: {{email}}。",
   "Hide comments": "コメントを非表示",
   "Show comments": "コメントを表示",
-  "Bold (text formatting)": "太字"
+  "Bold (text formatting)": "太字",
+  "Only this check's summary is kept, as checks are kept in full for a limited time.": "チェックの全体は一定期間のみ保存されるため、このチェックは概要のみを保存しています。"
 }

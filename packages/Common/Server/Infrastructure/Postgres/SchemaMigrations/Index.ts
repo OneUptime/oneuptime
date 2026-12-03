@@ -1267,6 +1267,8 @@ import { SetKubernetesInventoryFillfactor1809188470000 } from "./1809188470000-S
 import { AddProjectKeptPaymentMethod1809188480000 } from "./1809188480000-AddProjectKeptPaymentMethod";
 import { AddKubernetesClusterComplianceSummaryDueAt1809188490000 } from "./1809188490000-AddKubernetesClusterComplianceSummaryDueAt";
 import { AddKubernetesClusterComplianceSummaryDueIndex1809188500000 } from "./1809188500000-AddKubernetesClusterComplianceSummaryDueIndex";
+import { AddFullCheckRetention1809188510000 } from "./1809188510000-AddFullCheckRetention";
+import { AddAlertCreatedAtIndex1809188520000 } from "./1809188520000-AddAlertCreatedAtIndex";
 
 export default [
   InitialMigration,
@@ -2538,4 +2540,6 @@ export default [
   AddProjectKeptPaymentMethod1809188480000,
   AddKubernetesClusterComplianceSummaryDueAt1809188490000,
   AddKubernetesClusterComplianceSummaryDueIndex1809188500000,
+  AddFullCheckRetention1809188510000,
+  AddAlertCreatedAtIndex1809188520000,
 ];

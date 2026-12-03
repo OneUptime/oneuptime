@@ -4998,5 +4998,10 @@
   "What projects sent: emails, SMS, calls, push notifications, webhooks, and WhatsApp, Telegram and workspace messages.": "O que os projetos enviaram: e-mails, SMS, chamadas, notificações push, webhooks e mensagens de WhatsApp, Telegram e do espaço de trabalho.",
   "Run Logs": "Logs de execução",
   "Workflow runs, on-call policy runs and the pages they sent, data pipeline runs and AI Logs.": "Execuções de fluxos de trabalho, execuções de políticas de plantão e os chamados que enviaram, execuções de pipelines de dados e registros de IA.",
-  "Forever": "Para sempre"
+  "Forever": "Para sempre",
+  "Checks Kept with Incidents and Alerts": "Verificações guardadas com incidentes e alertas",
+  "Incidents, alerts and monitor status changes keep the check behind them: in full for the length below, then as a summary.": "Incidentes, alertas e mudanças de status dos monitores guardam a verificação que os originou: na íntegra pelo tempo definido abaixo e depois como resumo.",
+  "Edit Check Retention": "Editar retenção de verificações",
+  "Full Checks": "Verificações completas",
+  "How long a check is kept whole. Then it keeps its status code, response time and matched criteria, not its response body.": "Por quanto tempo uma verificação é guardada na íntegra. Depois, mantém o código de status, o tempo de resposta e os critérios atendidos, mas não o corpo da resposta."
 }

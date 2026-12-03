@@ -141,6 +141,14 @@ import NotificationRuleWorkspaceChannel from "../../Types/Workspace/Notification
  */
 @Index(["projectId", "createdAt"])
 /*
+ * Every project's alerts by age, oldest first: how the Workers job
+ * Monitor:TrimAgedStoredChecks finds the alerts whose check has been kept in
+ * full long enough (AgedStoredChecks, #12203), from where its last run
+ * stopped, without reading the whole table. The index above serves one
+ * project's alerts only.
+ */
+@Index(["createdAt"])
+/*
  * The alerts an investigation rule makes OneUptime AI wait on: a handful at
  * any moment, so the index holds only them, and the rule-wait job's "wait
  * ended" read (aiInvestigationWaitUntil <= now) implies its predicate.

@@ -4998,5 +4998,10 @@
   "What projects sent: emails, SMS, calls, push notifications, webhooks, and WhatsApp, Telegram and workspace messages.": "Det prosjektene har sendt: e-poster, SMS, anrop, push-varsler, webhooker og WhatsApp-, Telegram- og arbeidsområdemeldinger.",
   "Run Logs": "Kjøringslogger",
   "Workflow runs, on-call policy runs and the pages they sent, data pipeline runs and AI Logs.": "Arbeidsflytkjøringer, kjøringer av vaktpolicyer og varslene de sendte, datapipelinekjøringer og AI-logger.",
-  "Forever": "For alltid"
+  "Forever": "For alltid",
+  "Checks Kept with Incidents and Alerts": "Kontroller lagret med hendelser og varsler",
+  "Incidents, alerts and monitor status changes keep the check behind them: in full for the length below, then as a summary.": "Hendelser, varsler og statusendringer for monitorer lagrer kontrollen som utløste dem: i sin helhet i tiden nedenfor, deretter som et sammendrag.",
+  "Edit Check Retention": "Rediger lagring av kontroller",
+  "Full Checks": "Fullstendige kontroller",
+  "How long a check is kept whole. Then it keeps its status code, response time and matched criteria, not its response body.": "Hvor lenge en kontroll lagres i sin helhet. Deretter beholder den statuskode, responstid og oppfylte kriterier, men ikke svarinnholdet."
 }

@@ -71305,5 +71305,6 @@
   "Please enter a valid email address: {{email}}.": "Inserisci un indirizzo email valido: {{email}}.",
   "Hide comments": "Nascondi commenti",
   "Show comments": "Mostra commenti",
-  "Bold (text formatting)": "Grassetto"
+  "Bold (text formatting)": "Grassetto",
+  "Only this check's summary is kept, as checks are kept in full for a limited time.": "Di questo controllo è conservato solo il riepilogo, perché i controlli vengono conservati per intero solo per un periodo limitato."
 }

@@ -71305,5 +71305,6 @@
   "Please enter a valid email address: {{email}}.": "請輸入有效的電子郵件地址：{{email}}。",
   "Hide comments": "隱藏評論",
   "Show comments": "顯示評論",
-  "Bold (text formatting)": "粗體"
+  "Bold (text formatting)": "粗體",
+  "Only this check's summary is kept, as checks are kept in full for a limited time.": "檢查只在有限時間內完整保存，因此此檢查僅保存了摘要。"
 }

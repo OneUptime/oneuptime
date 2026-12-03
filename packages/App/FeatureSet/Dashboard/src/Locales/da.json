@@ -71305,5 +71305,6 @@
   "Please enter a valid email address: {{email}}.": "Indtast en gyldig e-mailadresse: {{email}}.",
   "Hide comments": "Skjul kommentarer",
   "Show comments": "Vis kommentarer",
-  "Bold (text formatting)": "Fed"
+  "Bold (text formatting)": "Fed",
+  "Only this check's summary is kept, as checks are kept in full for a limited time.": "Kun resuméet af dette tjek er gemt, da tjek kun gemmes i deres helhed i en begrænset periode."
 }
