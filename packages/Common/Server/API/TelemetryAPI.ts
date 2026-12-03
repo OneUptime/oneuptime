@@ -2533,31 +2533,48 @@ router.post(
         ...traceFilters,
       };
 
-      if (chartType === "timeseries") {
-        const data: Array<TraceAnalyticsTimeseriesRow> =
-          await TraceAggregationService.getAnalyticsTimeseries(request);
+      /*
+       * Kept for the window's snapped slot, as the histograms are (#12265):
+       * a dashboard's Trace Chart and Trace Table widgets read this on every
+       * refresh tick for every viewer, and a service's, a cloud app's or a
+       * RUM app's overview for everyone who opens it. The key is the request
+       * after read-access scoping, resource scopes and hashed addresses, so
+       * a reader with a narrower scope gets a key of their own. A read that
+       * runs out of time throws (INTERACTIVE_READ_TIME_LIMIT) rather than
+       * answer part of the window, so nothing partial is kept.
+       */
+      const responseBody: JSONObject = await runWithTelemetryWindowCache({
+        namespace: `telemetry-traces-analytics-${chartType}`,
+        projectId: databaseProps.tenantId,
+        startTime,
+        endTime,
+        keyPayload: request,
+        work: async (): Promise<JSONObject> => {
+          if (chartType === "timeseries") {
+            const data: Array<TraceAnalyticsTimeseriesRow> =
+              await TraceAggregationService.getAnalyticsTimeseries(request);
 
-        return Response.sendJsonObjectResponse(req, res, {
-          data: data as unknown as JSONObject,
-          ...dayBarTimezoneField(bucketSizeInMinutes, timezone),
-        });
-      }
+            return {
+              data: data as unknown as JSONObject,
+              ...dayBarTimezoneField(bucketSizeInMinutes, timezone),
+            };
+          }
 
-      if (chartType === "toplist") {
-        const data: Array<TraceAnalyticsTopItem> =
-          await TraceAggregationService.getAnalyticsTopList(request);
+          if (chartType === "toplist") {
+            const data: Array<TraceAnalyticsTopItem> =
+              await TraceAggregationService.getAnalyticsTopList(request);
 
-        return Response.sendJsonObjectResponse(req, res, {
-          data: data as unknown as JSONObject,
-        });
-      }
+            return { data: data as unknown as JSONObject };
+          }
 
-      const data: Array<TraceAnalyticsTableRow> =
-        await TraceAggregationService.getAnalyticsTable(request);
+          const data: Array<TraceAnalyticsTableRow> =
+            await TraceAggregationService.getAnalyticsTable(request);
 
-      return Response.sendJsonObjectResponse(req, res, {
-        data: data as unknown as JSONObject,
+          return { data: data as unknown as JSONObject };
+        },
       });
+
+      return Response.sendJsonObjectResponse(req, res, responseBody);
     } catch (err: unknown) {
       next(err);
     }
@@ -4145,32 +4162,48 @@ router.post(
         request,
       );
 
-      if (chartType === "timeseries") {
-        const data: Array<AnalyticsTimeseriesRow> =
-          await LogAggregationService.getAnalyticsTimeseries(request);
+      /*
+       * Kept for the window's snapped slot, as the log histogram is
+       * (#12265): the Logs analytics view, Logs Insights and a dashboard's
+       * log charts read this for every viewer, on every refresh. The key is
+       * the request after read-access scoping and hashed addresses, so a
+       * reader with a narrower scope gets a key of their own. A read that
+       * runs out of time throws (INTERACTIVE_READ_TIME_LIMIT), so nothing
+       * partial is kept.
+       */
+      const responseBody: JSONObject = await runWithTelemetryWindowCache({
+        namespace: `telemetry-logs-analytics-${chartType}`,
+        projectId: databaseProps.tenantId,
+        startTime,
+        endTime,
+        keyPayload: request,
+        work: async (): Promise<JSONObject> => {
+          if (chartType === "timeseries") {
+            const data: Array<AnalyticsTimeseriesRow> =
+              await LogAggregationService.getAnalyticsTimeseries(request);
 
-        return Response.sendJsonObjectResponse(req, res, {
-          data: data as unknown as JSONObject,
-          ...dayBarTimezoneField(bucketSizeInMinutes, timezone),
-        });
-      }
+            return {
+              data: data as unknown as JSONObject,
+              ...dayBarTimezoneField(bucketSizeInMinutes, timezone),
+            };
+          }
 
-      if (chartType === "toplist") {
-        const data: Array<AnalyticsTopItem> =
-          await LogAggregationService.getAnalyticsTopList(request);
+          if (chartType === "toplist") {
+            const data: Array<AnalyticsTopItem> =
+              await LogAggregationService.getAnalyticsTopList(request);
 
-        return Response.sendJsonObjectResponse(req, res, {
-          data: data as unknown as JSONObject,
-        });
-      }
+            return { data: data as unknown as JSONObject };
+          }
 
-      // table
-      const data: Array<AnalyticsTableRow> =
-        await LogAggregationService.getAnalyticsTable(request);
+          // table
+          const data: Array<AnalyticsTableRow> =
+            await LogAggregationService.getAnalyticsTable(request);
 
-      return Response.sendJsonObjectResponse(req, res, {
-        data: data as unknown as JSONObject,
+          return { data: data as unknown as JSONObject };
+        },
       });
+
+      return Response.sendJsonObjectResponse(req, res, responseBody);
     } catch (err: unknown) {
       next(err);
     }
