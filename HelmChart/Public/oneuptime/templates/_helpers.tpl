@@ -2037,6 +2037,20 @@ there.
 - name: OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE
   value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.metricsTemporality }}
 {{- end }}
+{{- /*
+Which of OneUptime's own traces are sent (TraceSampling): unset, the code's
+defaults - every request, job and cron run, one telemetry ingest request in
+ten. 0 is a value, so the test is for a value at all, not a truthy one. The
+probes and the global Runner get them in their own templates.
+*/}}
+{{- if not (kindIs "invalid" $.Values.openTelemetryExporter.tracesSampleRatio) }}
+- name: OPENTELEMETRY_TRACES_SAMPLE_RATIO
+  value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.tracesSampleRatio }}
+{{- end }}
+{{- if not (kindIs "invalid" $.Values.openTelemetryExporter.ingestTracesSampleRatio) }}
+- name: OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO
+  value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.ingestTracesSampleRatio }}
+{{- end }}
 {{- if $.Values.openTelemetryExporter.captureAiMessageContent }}
 - name: OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT
   value: "true"

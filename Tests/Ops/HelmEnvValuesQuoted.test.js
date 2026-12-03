@@ -434,12 +434,18 @@ describe("every env value a chart template writes as one action is quoted", () =
         'HelmChart/Public/oneuptime/templates/_helpers.tpl: value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.endpoint }}',
         'HelmChart/Public/oneuptime/templates/_helpers.tpl: value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.headers }}',
         'HelmChart/Public/oneuptime/templates/_helpers.tpl: value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.metricsTemporality }}',
+        'HelmChart/Public/oneuptime/templates/_helpers.tpl: value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.tracesSampleRatio }}',
+        'HelmChart/Public/oneuptime/templates/_helpers.tpl: value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.ingestTracesSampleRatio }}',
         'HelmChart/Public/oneuptime/templates/global-runner.yaml: value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.endpoint }}',
         'HelmChart/Public/oneuptime/templates/global-runner.yaml: value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.headers }}',
         'HelmChart/Public/oneuptime/templates/global-runner.yaml: value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.metricsTemporality }}',
+        'HelmChart/Public/oneuptime/templates/global-runner.yaml: value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.tracesSampleRatio }}',
+        'HelmChart/Public/oneuptime/templates/global-runner.yaml: value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.ingestTracesSampleRatio }}',
         'HelmChart/Public/oneuptime/templates/probe.yaml: value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.endpoint }}',
         'HelmChart/Public/oneuptime/templates/probe.yaml: value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.headers }}',
         'HelmChart/Public/oneuptime/templates/probe.yaml: value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.metricsTemporality }}',
+        'HelmChart/Public/oneuptime/templates/probe.yaml: value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.tracesSampleRatio }}',
+        'HelmChart/Public/oneuptime/templates/probe.yaml: value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.ingestTracesSampleRatio }}',
       ].sort(),
     );
   });
@@ -997,6 +1003,67 @@ describe("the oneuptime chart hands every credential and free-text setting to it
             }),
           ),
         ),
+      ).toEqual([]);
+    },
+  );
+
+  /*
+   * openTelemetryExporter.tracesSampleRatio and ingestTracesSampleRatio
+   * (#12167): which of OneUptime's own traces are sent. Every workload that
+   * sends OneUptime's own telemetry reads them, so each gets them, once, as
+   * the strings the code reads - 0 included, which sends none; unset, none
+   * does, and the code keeps its defaults.
+   */
+  testWithHelm(
+    "the trace sample ratios reach every workload that sends OneUptime's own telemetry, 0 included, and none without them",
+    () => {
+      const holdersOf = (documents, name, expected) => {
+        const holders = [];
+
+        for (const [workload, entry] of envEntries(documents)) {
+          if (entry.name === name) {
+            expect({ workload, value: entry.value }).toEqual({
+              workload,
+              value: expected,
+            });
+            holders.push(workload);
+          }
+        }
+
+        return holders.sort();
+      };
+
+      const exporting = (ratios) => {
+        return render(
+          deepMerge(ALL_ON, {
+            openTelemetryExporter: {
+              endpoint: "https://oneuptime.example.com/otlp",
+              headers: "x-oneuptime-token=key",
+              ...ratios,
+            },
+          }),
+        );
+      };
+
+      const set = exporting({
+        tracesSampleRatio: 0.25,
+        ingestTracesSampleRatio: 0,
+      });
+
+      expect(
+        holdersOf(set, "OPENTELEMETRY_TRACES_SAMPLE_RATIO", "0.25"),
+      ).toEqual(EXPORTER_WORKLOADS);
+      expect(
+        holdersOf(set, "OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO", "0"),
+      ).toEqual(EXPORTER_WORKLOADS);
+
+      const unset = exporting({});
+
+      expect(
+        holdersOf(unset, "OPENTELEMETRY_TRACES_SAMPLE_RATIO", null),
+      ).toEqual([]);
+      expect(
+        holdersOf(unset, "OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO", null),
       ).toEqual([]);
     },
   );

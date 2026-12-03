@@ -134,6 +134,14 @@ spec:
             - name: OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE
               value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.metricsTemporality }}
             {{- end }}
+            {{- if not (kindIs "invalid" $.Values.openTelemetryExporter.tracesSampleRatio) }}
+            - name: OPENTELEMETRY_TRACES_SAMPLE_RATIO
+              value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.tracesSampleRatio }}
+            {{- end }}
+            {{- if not (kindIs "invalid" $.Values.openTelemetryExporter.ingestTracesSampleRatio) }}
+            - name: OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO
+              value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.ingestTracesSampleRatio }}
+            {{- end }}
             {{- include "oneuptime.env.telemetryIdentity" (dict "Values" $.Values "DeploymentName" (printf "%s-%s" $.Release.Name "global-runner")) | nindent 12 }}
             - name: ONEUPTIME_URL
               value: http://{{ $.Release.Name }}-app.{{ $.Release.Namespace }}.svc.{{ $.Values.global.clusterDomain }}:{{ $.Values.app.ports.http }}

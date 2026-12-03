@@ -8,6 +8,11 @@ import {
   InstrumentType,
 } from "@opentelemetry/sdk-metrics";
 import { CAPTURE_MESSAGE_CONTENT_ENV_VAR } from "../../../Server/Utils/LLM/LLMCallTelemetry";
+import {
+  INGEST_TRACES_SAMPLE_RATIO_SETTING,
+  readTraceSampleRatios,
+  TRACES_SAMPLE_RATIO_SETTING,
+} from "../../../Server/Utils/Telemetry/TraceSampling";
 
 const REPO_ROOT: string = path.resolve(__dirname, "../../../../..");
 const COMPOSE_PATH: string = path.join(REPO_ROOT, "docker-compose.base.yml");
@@ -325,4 +330,120 @@ describe("OneUptime's own metrics temporality", () => {
       }
     },
   );
+});
+
+/*
+ * Which of OneUptime's own traces are sent (#12167): two settings beside the
+ * exporter's, read by TraceSampling under the same names everywhere. Empty
+ * keeps the code's defaults, so an installation that sets neither keeps
+ * tracing every request, job and cron run, and one ingest request in ten.
+ */
+describe("OneUptime's own trace sample ratios", () => {
+  const SETTINGS: Array<string> = [
+    TRACES_SAMPLE_RATIO_SETTING,
+    INGEST_TRACES_SAMPLE_RATIO_SETTING,
+  ];
+
+  interface ComposeService {
+    environment?: Record<string, string>;
+  }
+
+  interface ComposeFile {
+    "x-common-variables": Record<string, string>;
+    services: Record<string, ComposeService>;
+  }
+
+  const readCompose: () => ComposeFile = (): ComposeFile => {
+    return yaml.load(fs.readFileSync(COMPOSE_PATH, "utf8")) as ComposeFile;
+  };
+
+  test("the settings are the names the server reads", () => {
+    expect(SETTINGS).toEqual([
+      "OPENTELEMETRY_TRACES_SAMPLE_RATIO",
+      "OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO",
+    ]);
+  });
+
+  test("the example configuration ships them empty, beside the exporter's settings, which keeps the defaults", () => {
+    const source: string = fs.readFileSync(EXAMPLE_ENV_PATH, "utf8");
+
+    for (const setting of SETTINGS) {
+      expect(readExampleEnvValue(setting)).toBe("");
+      expect(source.indexOf(`\n${setting}=`)).toBeGreaterThan(
+        source.indexOf("\nOPENTELEMETRY_EXPORTER_OTLP_HEADERS="),
+      );
+      expect(source.indexOf(`\n${setting}=`)).toBeLessThan(
+        source.indexOf("# Optional browser RUM exporter configuration."),
+      );
+    }
+
+    expect(readTraceSampleRatios({})).toEqual({
+      traces: 1,
+      ingestTraces: 0.1,
+    });
+    // What Compose passes for a config.env without them.
+    expect(
+      readTraceSampleRatios({
+        OPENTELEMETRY_TRACES_SAMPLE_RATIO: "",
+        OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO: "",
+      }),
+    ).toEqual({ traces: 1, ingestTraces: 0.1 });
+  });
+
+  test("every Compose service that exports OneUptime's own telemetry gets them, empty when config.env has no line for them", () => {
+    const compose: ComposeFile = readCompose();
+
+    for (const setting of SETTINGS) {
+      expect(compose["x-common-variables"][setting]).toBe(`\${${setting}:-}`);
+    }
+
+    const services: Record<string, ComposeService> = compose.services;
+    const exporting: Array<string> = Object.keys(services).filter(
+      (name: string): boolean => {
+        return Boolean(
+          services[name]?.environment?.["OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT"],
+        );
+      },
+    );
+
+    expect(exporting).toEqual(
+      expect.arrayContaining(["app", "probe-1", "probe-2", "global-runner"]),
+    );
+
+    for (const name of exporting) {
+      for (const setting of SETTINGS) {
+        expect({
+          name,
+          setting,
+          value: services[name]?.environment?.[setting],
+        }).toEqual({ name, setting, value: `\${${setting}:-}` });
+      }
+    }
+  });
+
+  test("Helm ships them empty and sets each only when it has a value, 0 included", () => {
+    const values: Record<string, Record<string, unknown>> = yaml.load(
+      fs.readFileSync(HELM_VALUES_PATH, "utf8"),
+    ) as Record<string, Record<string, unknown>>;
+
+    for (const key of ["tracesSampleRatio", "ingestTracesSampleRatio"]) {
+      expect(values["openTelemetryExporter"]).toHaveProperty(key);
+      expect(values["openTelemetryExporter"]![key]).toBeNull();
+    }
+
+    const source: string = fs.readFileSync(HELM_HELPERS_PATH, "utf8");
+
+    expect(source).toContain(
+      [
+        '{{- if not (kindIs "invalid" $.Values.openTelemetryExporter.tracesSampleRatio) }}',
+        "- name: OPENTELEMETRY_TRACES_SAMPLE_RATIO",
+        '  value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.tracesSampleRatio }}',
+        "{{- end }}",
+        '{{- if not (kindIs "invalid" $.Values.openTelemetryExporter.ingestTracesSampleRatio) }}',
+        "- name: OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO",
+        '  value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.ingestTracesSampleRatio }}',
+        "{{- end }}",
+      ].join("\n"),
+    );
+  });
 });

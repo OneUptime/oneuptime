@@ -4839,6 +4839,28 @@
                     ],
                     "description": "How OneUptime's own metrics are sent (OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE): empty or cumulative for running totals, the OpenTelemetry default; delta for what happened since the last point, which a OneUptime project reads exactly."
                 },
+                "tracesSampleRatio": {
+                    "type": [
+                        "number",
+                        "string",
+                        "null"
+                    ],
+                    "minimum": 0,
+                    "maximum": 1,
+                    "pattern": "^(0(\\.[0-9]*)?|1(\\.0*)?|\\.[0-9]+)?$",
+                    "description": "The share of OneUptime's own requests, jobs and cron runs whose traces are sent, from 0 to 1 (OPENTELEMETRY_TRACES_SAMPLE_RATIO); as a string too, as --set passes 0.25. Empty sends them all."
+                },
+                "ingestTracesSampleRatio": {
+                    "type": [
+                        "number",
+                        "string",
+                        "null"
+                    ],
+                    "minimum": 0,
+                    "maximum": 1,
+                    "pattern": "^(0(\\.[0-9]*)?|1(\\.0*)?|\\.[0-9]+)?$",
+                    "description": "The share of telemetry ingest requests whose traces OneUptime sends of itself, from 0 to 1 (OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO); as a string too, as --set passes 0.1. Empty sends one in ten."
+                },
                 "kubernetesClusterName": {
                     "type": [
                         "string",
