@@ -40,7 +40,7 @@ flowchart TB
 | वह क्लाउड VM जो यह है | `resourcedetection/cloud` प्रोसेसर: EC2 इंस्टेंस, Compute Engine VM या Azure VM पर, यह कौन सा क्लाउड, खाता, क्षेत्र और इंस्टेंस है। देखें [क्लाउड VM पर](#क्लाउड-vm-पर)। |
 | **एजेंट संस्करण** | `resource` प्रोसेसर में `oneuptime.agent.version`। |
 
-कोई होस्ट तब रजिस्टर होता है जब `host.name` वाले किसी बैच में `hostmetrics` या `process` मेट्रिक्स, या `os.type` एट्रिब्यूट भी हो। `resourcedetection` प्रोसेसर ये सब सेट करता है, इसीलिए हर कॉन्फ़िगरेशन उसे सबसे पहले रखता है। सिर्फ़ `host.id` या `host.arch` से कोई होस्ट रजिस्टर नहीं होता, और Kubernetes पहचान वाली टेलीमेट्री (`k8s.cluster.name`, `k8s.node.name`, `k8s.pod.name`) इसके बजाय अपने क्लस्टर के अंतर्गत दर्ज होती है: Kubernetes नोड की निगरानी [Kubernetes एजेंट](/docs/telemetry/kubernetes-agent) से करें।
+कोई होस्ट तब रजिस्टर होता है जब `host.name` वाले किसी बैच में `hostmetrics` या `process` मेट्रिक्स, या `os.type` एट्रिब्यूट भी हो। `resourcedetection` प्रोसेसर ये सब सेट करता है, इसीलिए हर कॉन्फ़िगरेशन उसे `memory_limiter` के ठीक बाद, सबसे पहले रखता है। सिर्फ़ `host.id` या `host.arch` से कोई होस्ट रजिस्टर नहीं होता, और Kubernetes पहचान वाली टेलीमेट्री (`k8s.cluster.name`, `k8s.node.name`, `k8s.pod.name`) इसके बजाय अपने क्लस्टर के अंतर्गत दर्ज होती है: Kubernetes नोड की निगरानी [Kubernetes एजेंट](/docs/telemetry/kubernetes-agent) से करें।
 
 ## शुरू करने से पहले
 
@@ -194,6 +194,13 @@ receivers:
         enabled: false
 
 processors:
+  # Refuses new data while the collector's memory is near its limit, so an
+  # unreachable OneUptime costs this host a bounded amount of memory. Keep
+  # it first in every pipeline.
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 256
+    spike_limit_mib: 64
   # Stamps host.name, host.id and os.type: this is how OneUptime attaches
   # telemetry to the host. Without it the host's pages stay empty.
   resourcedetection:
@@ -240,23 +247,40 @@ processors:
       - key: oneuptime.agent.version
         value: "0.165.0"
         action: upsert
+  # Sends what has arrived every 5 seconds, or as soon as 1,024 readings or
+  # lines wait. No maximum: a scrape is never split across requests.
   batch:
+    timeout: 5s
+    send_batch_size: 1024
 
 exporters:
   otlphttp/oneuptime:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: YOUR_TELEMETRY_INGESTION_TOKEN
+    # While OneUptime cannot be reached, retry each request for up to two
+    # minutes and hold at most 32 MiB of them per signal: what arrives
+    # while that is full is dropped, rather than kept in this host's memory.
+    retry_on_failure:
+      enabled: true
+      initial_interval: 5s
+      max_interval: 30s
+      max_elapsed_time: 120s
+    sending_queue:
+      enabled: true
+      num_consumers: 4
+      sizer: bytes
+      queue_size: 33554432
 
 service:
   pipelines:
     metrics:
       receivers: [hostmetrics, systemd]
-      processors: [resourcedetection, resourcedetection/cloud, resource, batch]
+      processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource, batch]
       exporters: [otlphttp/oneuptime]
     logs:
       receivers: [journald]
-      processors: [resourcedetection, resourcedetection/cloud, resource, batch]
+      processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource, batch]
       exporters: [otlphttp/oneuptime]
 ```
 @tab macOS
@@ -330,6 +354,13 @@ receivers:
     start_at: end
 
 processors:
+  # Refuses new data while the collector's memory is near its limit, so an
+  # unreachable OneUptime costs this host a bounded amount of memory. Keep
+  # it first in every pipeline.
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 256
+    spike_limit_mib: 64
   # Stamps host.name, host.id and os.type: this is how OneUptime attaches
   # telemetry to the host. Without it the host's pages stay empty.
   resourcedetection:
@@ -376,23 +407,40 @@ processors:
       - key: oneuptime.agent.version
         value: "0.165.0"
         action: upsert
+  # Sends what has arrived every 5 seconds, or as soon as 1,024 readings or
+  # lines wait. No maximum: a scrape is never split across requests.
   batch:
+    timeout: 5s
+    send_batch_size: 1024
 
 exporters:
   otlphttp/oneuptime:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: YOUR_TELEMETRY_INGESTION_TOKEN
+    # While OneUptime cannot be reached, retry each request for up to two
+    # minutes and hold at most 32 MiB of them per signal: what arrives
+    # while that is full is dropped, rather than kept in this host's memory.
+    retry_on_failure:
+      enabled: true
+      initial_interval: 5s
+      max_interval: 30s
+      max_elapsed_time: 120s
+    sending_queue:
+      enabled: true
+      num_consumers: 4
+      sizer: bytes
+      queue_size: 33554432
 
 service:
   pipelines:
     metrics:
       receivers: [hostmetrics]
-      processors: [resourcedetection, resourcedetection/cloud, resource, batch]
+      processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource, batch]
       exporters: [otlphttp/oneuptime]
     logs:
       receivers: [filelog/system]
-      processors: [resourcedetection, resourcedetection/cloud, resource, batch]
+      processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource, batch]
       exporters: [otlphttp/oneuptime]
 ```
 @tab Windows
@@ -490,6 +538,13 @@ receivers:
     collection_interval: 30s
 
 processors:
+  # Refuses new data while the collector's memory is near its limit, so an
+  # unreachable OneUptime costs this host a bounded amount of memory. Keep
+  # it first in every pipeline.
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 256
+    spike_limit_mib: 64
   # Stamps host.name, host.id and os.type: this is how OneUptime attaches
   # telemetry to the host. Without it the host's pages stay empty.
   resourcedetection:
@@ -536,31 +591,48 @@ processors:
       - key: oneuptime.agent.version
         value: "0.165.0"
         action: upsert
+  # Sends what has arrived every 5 seconds, or as soon as 1,024 readings or
+  # lines wait. No maximum: a scrape is never split across requests.
   batch:
+    timeout: 5s
+    send_batch_size: 1024
 
 exporters:
   otlphttp/oneuptime:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: YOUR_TELEMETRY_INGESTION_TOKEN
+    # While OneUptime cannot be reached, retry each request for up to two
+    # minutes and hold at most 32 MiB of them per signal: what arrives
+    # while that is full is dropped, rather than kept in this host's memory.
+    retry_on_failure:
+      enabled: true
+      initial_interval: 5s
+      max_interval: 30s
+      max_elapsed_time: 120s
+    sending_queue:
+      enabled: true
+      num_consumers: 4
+      sizer: bytes
+      queue_size: 33554432
 
 service:
   pipelines:
     metrics:
       receivers: [hostmetrics, windows_service]
-      processors: [resourcedetection, resourcedetection/cloud, resource, batch]
+      processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource, batch]
       exporters: [otlphttp/oneuptime]
     logs:
       receivers:
         - windowseventlog/system
         - windowseventlog/application
         - windowseventlog/security
-      processors: [resourcedetection, resourcedetection/cloud, resource, batch]
+      processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource, batch]
       exporters: [otlphttp/oneuptime]
 ```
 :::
 
-हर कॉन्फ़िगरेशन वही है जो डैशबोर्ड **उत्पाद → बुनियादी ढांचा → होस्ट → दस्तावेज़ीकरण** के अंतर्गत लिखता है, बस एक लॉग पाइपलाइन जोड़ी गई है: इसके प्रोसेसर `resourcedetection`, `resourcedetection/cloud`, `resource` और `batch` हैं, और इसका एक्सपोर्टर `otlphttp/oneuptime` है। यह कोई `service.name` सेट नहीं करता, इसलिए होस्ट की टेलीमेट्री होस्ट की ही होती है और `host/<hostname>` के रूप में दर्ज होती है। `resource` प्रोसेसर में `service.name` तभी जोड़ें जब आप चाहते हों कि यह उस नाम की किसी टेलीमेट्री सेवा के अंतर्गत दर्ज हो।
+हर कॉन्फ़िगरेशन वही है जो डैशबोर्ड **उत्पाद → बुनियादी ढांचा → होस्ट → दस्तावेज़ीकरण** के अंतर्गत लिखता है, बस एक लॉग पाइपलाइन जोड़ी गई है: इसके प्रोसेसर `memory_limiter`, `resourcedetection`, `resourcedetection/cloud`, `resource` और `batch` हैं, और इसका एक्सपोर्टर `otlphttp/oneuptime` है। यह कोई `service.name` सेट नहीं करता, इसलिए होस्ट की टेलीमेट्री होस्ट की ही होती है और `host/<hostname>` के रूप में दर्ज होती है। `resource` प्रोसेसर में `service.name` तभी जोड़ें जब आप चाहते हों कि यह उस नाम की किसी टेलीमेट्री सेवा के अंतर्गत दर्ज हो।
 
 ### कलेक्टर इंस्टॉल करें और शुरू करें
 
@@ -697,7 +769,7 @@ Get-WinEvent -LogName Application -MaxEvents 20 | Where-Object ProviderName -eq 
 
 ## चुनें कि क्या इकट्ठा करना है
 
-हर कॉन्फ़िगरेशन का ढाँचा एक जैसा है: क्या पढ़ना है उसके लिए रिसीवर, `resourcedetection`, `resource` और `batch` प्रोसेसर, और `otlphttp/oneuptime` एक्सपोर्टर। नीचे दिए रिसीवर `receivers:` में और उनकी पाइपलाइन में जोड़ें, फिर कलेक्टर को फिर से शुरू करें (`sudo systemctl restart otelcol-contrib`, Mac पर `launchctl unload` और `load`, Windows पर `Restart-Service otelcol-contrib`)। हर स्निपेट को अपने कॉन्फ़िगरेशन के मौजूदा सेक्शन में मिलाएँ: दूसरी `processors:` या `service:` कुंजी पहली की जगह ले लेती है।
+हर कॉन्फ़िगरेशन का ढाँचा एक जैसा है: क्या पढ़ना है उसके लिए रिसीवर, `memory_limiter`, `resourcedetection`, `resource` और `batch` प्रोसेसर, और `otlphttp/oneuptime` एक्सपोर्टर। नीचे दिए रिसीवर `receivers:` में और उनकी पाइपलाइन में जोड़ें, फिर कलेक्टर को फिर से शुरू करें (`sudo systemctl restart otelcol-contrib`, Mac पर `launchctl unload` और `load`, Windows पर `Restart-Service otelcol-contrib`)। हर स्निपेट को अपने कॉन्फ़िगरेशन के मौजूदा सेक्शन में मिलाएँ: दूसरी `processors:` या `service:` कुंजी पहली की जगह ले लेती है।
 
 ### होस्ट मेट्रिक्स
 
@@ -779,7 +851,7 @@ service:
   pipelines:
     metrics:
       receivers: [hostmetrics, systemd]
-      processors: [resourcedetection, resourcedetection/cloud, resource, batch]
+      processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource, batch]
 ```
 
 यह रिसीवर पहली बार `otelcol-contrib` v0.142.0 में आया, और v0.143.0 पहली रिलीज़ है जिसे चलाना सार्थक है। इससे पुरानी किसी भी रिलीज़ पर `systemd` जोड़ने से स्टार्टअप `'receivers' unknown type: "systemd"` के साथ विफल हो जाता है; अकेले v0.142.0 अपने CPU मेट्रिक को `systemd.unit.cpu.time` नाम देता है और हर यूनिट पर cgroup आँकड़े खोजता है, जिससे हर उस यूनिट के लिए स्क्रैप त्रुटि लॉग होती है जो `.service` नहीं है।
@@ -880,7 +952,7 @@ processors:
 service:
   pipelines:
     metrics:
-      processors: [resourcedetection, resourcedetection/cloud, resource, resource/oneuptime-labels, batch]
+      processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource, resource/oneuptime-labels, batch]
 ```
 
 लेबल केस-असंवेदी रूप से मिलाए जाते हैं, इसलिए मौजूदा `Production` लेबल दोबारा उपयोग होता है, उसकी नकल नहीं बनती, और OneUptime में जोड़े गए लेबल कलेक्टर कभी नहीं हटाता।
@@ -927,10 +999,10 @@ processors:
 service:
   pipelines:
     metrics:
-      processors: [resourcedetection, resourcedetection/cloud, resource, resource/oneuptime-hardware, batch]
+      processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource, resource/oneuptime-hardware, batch]
 ```
 
-`resource/oneuptime-hardware` को अपनी मौजूदा प्रोसेसर सूची में जोड़ें, इस लाइन को उसके ऊपर पेस्ट न करें: `resource` हटाते ही होस्ट अपना **एजेंट संस्करण** खो देता है। हर हाल में `resourcedetection` को पहले रखें: यही बैच को होस्ट से जोड़ता है।
+`resource/oneuptime-hardware` को अपनी मौजूदा प्रोसेसर सूची में जोड़ें, इस लाइन को उसके ऊपर पेस्ट न करें: `resource` हटाते ही होस्ट अपना **एजेंट संस्करण** खो देता है। हर हाल में `resourcedetection` को `memory_limiter` के ठीक बाद, सबसे पहले रखें: यही बैच को होस्ट से जोड़ता है।
 
 `host.manufacturer`, `host.model.name`, `host.firmware.version` और `host.bios.version` वैकल्पिक वर्तनी के रूप में स्वीकार किए जाते हैं और ऊपर की `device.*` कुंजियों के अंतर्गत सहेजे जाते हैं, इसलिए किसी भी तरह लिखा कॉन्फ़िगरेशन एक ही जगह पहुँचता है; जब दोनों हों, तो `device.*` मान मान्य होता है। सीरियल नंबर उल्टी दिशा में जाता है: `device.serial_number` स्वीकार किया जाता है और `host.serial_number` के रूप में सहेजा जाता है।
 
@@ -1286,11 +1358,11 @@ service:
   pipelines:
     metrics:
       receivers: [hostmetrics]
-      processors: [filter/drop-metrics, resourcedetection, resourcedetection/cloud, resource, batch]
+      processors: [memory_limiter, filter/drop-metrics, resourcedetection, resourcedetection/cloud, resource, batch]
       exporters: [otlphttp/oneuptime]
     logs:
       receivers: [journald]
-      processors: [filter/drop-low-severity, resourcedetection, resourcedetection/cloud, resource, batch]
+      processors: [memory_limiter, filter/drop-low-severity, resourcedetection, resourcedetection/cloud, resource, batch]
       exporters: [otlphttp/oneuptime]
 ```
 
@@ -1347,6 +1419,13 @@ receivers:
       processes:
 
 processors:
+  # Refuses new data while the collector's memory is near its limit, so an
+  # unreachable OneUptime costs this host a bounded amount of memory. Keep
+  # it first in every pipeline.
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 256
+    spike_limit_mib: 64
   # Stamps host.name, host.id and os.type: this is how OneUptime attaches
   # telemetry to the host. Without it the host's pages stay empty.
   resourcedetection:
@@ -1393,19 +1472,36 @@ processors:
       - key: oneuptime.agent.version
         value: "0.165.0"
         action: upsert
+  # Sends what has arrived every 5 seconds, or as soon as 1,024 readings or
+  # lines wait. No maximum: a scrape is never split across requests.
   batch:
+    timeout: 5s
+    send_batch_size: 1024
 
 exporters:
   otlphttp/oneuptime:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: YOUR_TELEMETRY_INGESTION_TOKEN
+    # While OneUptime cannot be reached, retry each request for up to two
+    # minutes and hold at most 32 MiB of them per signal: what arrives
+    # while that is full is dropped, rather than kept in this host's memory.
+    retry_on_failure:
+      enabled: true
+      initial_interval: 5s
+      max_interval: 30s
+      max_elapsed_time: 120s
+    sending_queue:
+      enabled: true
+      num_consumers: 4
+      sizer: bytes
+      queue_size: 33554432
 
 service:
   pipelines:
     metrics:
       receivers: [hostmetrics]
-      processors: [resourcedetection, resourcedetection/cloud, resource, batch]
+      processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource, batch]
       exporters: [otlphttp/oneuptime]
 ```
 

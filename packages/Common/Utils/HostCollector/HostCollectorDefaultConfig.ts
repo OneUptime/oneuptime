@@ -446,7 +446,8 @@ export const HOST_COLLECTOR_SENDING_QUEUE_MIB: number = 32;
 /*
  * The memory limiter as the default's processors write it, two spaces in.
  * A Collector Config without one is offered it as written here
- * (HostCollectorMemoryBounds, #12486).
+ * (HostCollectorMemoryBounds, #12486), and the Hosts guide's config.yaml
+ * writes it too (#12487).
  */
 export const HOST_COLLECTOR_MEMORY_LIMITER: string = `  # Refuses new data while the collector's memory is near its limit, so an
   # unreachable OneUptime costs this host a bounded amount of memory. Keep
@@ -460,7 +461,8 @@ export const HOST_COLLECTOR_MEMORY_LIMITER: string = `  # Refuses new data while
  * How the default's exporter bounds what it holds while OneUptime cannot
  * be reached, as written under the exporter, four spaces in. A Collector
  * Config whose exporter queues without a bound is offered it as written
- * here (HostCollectorMemoryBounds, #12486).
+ * here (HostCollectorMemoryBounds, #12486), and the Hosts guide's
+ * config.yaml writes it too (#12487).
  */
 export const HOST_COLLECTOR_EXPORTER_BOUNDS: string = `    # While OneUptime cannot be reached, retry each request for up to two
     # minutes and hold at most ${HOST_COLLECTOR_SENDING_QUEUE_MIB} MiB of them per signal: what arrives
@@ -477,10 +479,6 @@ export const HOST_COLLECTOR_EXPORTER_BOUNDS: string = `    # While OneUptime can
       queue_size: ${HOST_COLLECTOR_SENDING_QUEUE_MIB * 1024 * 1024}`;
 
 /*
- * Stamps host.name, host.id and os.type on everything the host sends: that
- * is how OneUptime files the telemetry under the host, so every config keeps
- * it.
- *
  * The batch waits up to 5 seconds to fill a request (#12446). At the
  * processor's own 200 ms, a host with a busy journal sent five requests a
  * second, each one OneUptime had to take in; now it sends one every few
@@ -488,7 +486,19 @@ export const HOST_COLLECTOR_EXPORTER_BOUNDS: string = `    # While OneUptime can
  * is deliberately no send_batch_max_size: it would split a scrape across
  * requests, and OneUptime reads a host's readings - its fullest disk, its
  * failed systemd units - from each request whole (HostReadingsScan), so
- * half a scrape would overwrite them with half the answer.
+ * half a scrape would overwrite them with half the answer. The Hosts
+ * guide's config.yaml batches the same way (#12487).
+ */
+export const HOST_COLLECTOR_BATCH: string = `  # Sends what has arrived every 5 seconds, or as soon as 1,024 readings or
+  # lines wait. No maximum: a scrape is never split across requests.
+  batch:
+    timeout: 5s
+    send_batch_size: 1024`;
+
+/*
+ * Stamps host.name, host.id and os.type on everything the host sends: that
+ * is how OneUptime files the telemetry under the host, so every config keeps
+ * it.
  */
 const PROCESSORS: string = `processors:
 ${HOST_COLLECTOR_MEMORY_LIMITER}
@@ -516,11 +526,7 @@ ${HOST_COLLECTOR_MEMORY_LIMITER}
         os.version:
           enabled: true
 ${HOST_COLLECTOR_CLOUD_DETECTION}
-  # Sends what has arrived every 5 seconds, or as soon as 1,024 readings or
-  # lines wait. No maximum: a scrape is never split across requests.
-  batch:
-    timeout: 5s
-    send_batch_size: 1024`;
+${HOST_COLLECTOR_BATCH}`;
 
 /*
  * Every pipeline's processors: the memory limit first, so it refuses data
