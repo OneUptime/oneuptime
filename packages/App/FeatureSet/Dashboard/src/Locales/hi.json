@@ -71349,5 +71349,8 @@
   "Pending Edit Count": "बाकी बदलावों की संख्या",
   "Postmortem Document Edit": "पोस्टमॉर्टम दस्तावेज़ का बदलाव",
   "Postmortem Document Edits": "पोस्टमॉर्टम दस्तावेज़ के बदलाव",
-  "Yjs Update": "Yjs अपडेट"
+  "Yjs Update": "Yjs अपडेट",
+  "Docker host {{host}} reports to OneUptime, but no monitor alerts on it.": "Docker होस्ट {{host}} OneUptime को रिपोर्ट करता है, पर कोई मॉनिटर उस पर अलर्ट नहीं करता।",
+  "Host {{host}} reports to OneUptime, but no monitor alerts on it.": "होस्ट {{host}} OneUptime को रिपोर्ट करता है, पर कोई मॉनिटर उस पर अलर्ट नहीं करता।",
+  "Kubernetes cluster {{cluster}} reports to OneUptime, but no monitor alerts on it.": "Kubernetes क्लस्टर {{cluster}} OneUptime को रिपोर्ट करता है, पर कोई मॉनिटर उस पर अलर्ट नहीं करता।"
 }

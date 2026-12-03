@@ -71349,5 +71349,8 @@
   "Pending Edit Count": "Antal väntande ändringar",
   "Postmortem Document Edit": "Ändring i efteranalysdokument",
   "Postmortem Document Edits": "Ändringar i efteranalysdokument",
-  "Yjs Update": "Yjs-uppdatering"
+  "Yjs Update": "Yjs-uppdatering",
+  "Docker host {{host}} reports to OneUptime, but no monitor alerts on it.": "Docker-värden {{host}} rapporterar till OneUptime, men ingen övervakning larmar på den.",
+  "Host {{host}} reports to OneUptime, but no monitor alerts on it.": "Värden {{host}} rapporterar till OneUptime, men ingen övervakning larmar på den.",
+  "Kubernetes cluster {{cluster}} reports to OneUptime, but no monitor alerts on it.": "Kubernetes-klustret {{cluster}} rapporterar till OneUptime, men ingen övervakning larmar på det."
 }

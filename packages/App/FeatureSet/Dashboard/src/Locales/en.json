@@ -71349,5 +71349,8 @@
   "Pending Edit Count": "Pending Edit Count",
   "Postmortem Document Edit": "Postmortem Document Edit",
   "Postmortem Document Edits": "Postmortem Document Edits",
-  "Yjs Update": "Yjs Update"
+  "Yjs Update": "Yjs Update",
+  "Docker host {{host}} reports to OneUptime, but no monitor alerts on it.": "Docker host {{host}} reports to OneUptime, but no monitor alerts on it.",
+  "Host {{host}} reports to OneUptime, but no monitor alerts on it.": "Host {{host}} reports to OneUptime, but no monitor alerts on it.",
+  "Kubernetes cluster {{cluster}} reports to OneUptime, but no monitor alerts on it.": "Kubernetes cluster {{cluster}} reports to OneUptime, but no monitor alerts on it."
 }

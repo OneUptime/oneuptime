@@ -71349,5 +71349,8 @@
   "Pending Edit Count": "تعداد ویرایش‌های در انتظار",
   "Postmortem Document Edit": "ویرایش سند گزارش پس از حادثه",
   "Postmortem Document Edits": "ویرایش‌های سند گزارش پس از حادثه",
-  "Yjs Update": "به‌روزرسانی Yjs"
+  "Yjs Update": "به‌روزرسانی Yjs",
+  "Docker host {{host}} reports to OneUptime, but no monitor alerts on it.": "میزبان Docker {{host}} به OneUptime گزارش می‌دهد، اما هیچ مانیتوری درباره آن هشدار نمی‌دهد.",
+  "Host {{host}} reports to OneUptime, but no monitor alerts on it.": "میزبان {{host}} به OneUptime گزارش می‌دهد، اما هیچ مانیتوری درباره آن هشدار نمی‌دهد.",
+  "Kubernetes cluster {{cluster}} reports to OneUptime, but no monitor alerts on it.": "کلاستر Kubernetes {{cluster}} به OneUptime گزارش می‌دهد، اما هیچ مانیتوری درباره آن هشدار نمی‌دهد."
 }

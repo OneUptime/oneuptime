@@ -71349,5 +71349,8 @@
   "Pending Edit Count": "待处理编辑数",
   "Postmortem Document Edit": "事后分析文档编辑",
   "Postmortem Document Edits": "事后分析文档编辑",
-  "Yjs Update": "Yjs 更新"
+  "Yjs Update": "Yjs 更新",
+  "Docker host {{host}} reports to OneUptime, but no monitor alerts on it.": "Docker 主机 {{host}} 正在向 OneUptime 上报数据，但没有监视器针对它发出警报。",
+  "Host {{host}} reports to OneUptime, but no monitor alerts on it.": "主机 {{host}} 正在向 OneUptime 上报数据，但没有监视器针对它发出警报。",
+  "Kubernetes cluster {{cluster}} reports to OneUptime, but no monitor alerts on it.": "Kubernetes 集群 {{cluster}} 正在向 OneUptime 上报数据，但没有监视器针对它发出警报。"
 }

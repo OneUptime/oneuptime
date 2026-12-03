@@ -71349,5 +71349,8 @@
   "Pending Edit Count": "عدد التعديلات المعلّقة",
   "Postmortem Document Edit": "تعديل مستند تقرير ما بعد الحادثة",
   "Postmortem Document Edits": "تعديلات مستندات تقارير ما بعد الحادثة",
-  "Yjs Update": "تحديث Yjs"
+  "Yjs Update": "تحديث Yjs",
+  "Docker host {{host}} reports to OneUptime, but no monitor alerts on it.": "يرسل مضيف Docker {{host}} بياناته إلى OneUptime، لكن لا توجد مراقبة تنبّه عليه.",
+  "Host {{host}} reports to OneUptime, but no monitor alerts on it.": "يرسل المضيف {{host}} بياناته إلى OneUptime، لكن لا توجد مراقبة تنبّه عليه.",
+  "Kubernetes cluster {{cluster}} reports to OneUptime, but no monitor alerts on it.": "يرسل عنقود Kubernetes {{cluster}} بياناته إلى OneUptime، لكن لا توجد مراقبة تنبّه عليه."
 }
