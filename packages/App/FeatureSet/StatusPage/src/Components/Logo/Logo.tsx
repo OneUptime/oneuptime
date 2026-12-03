@@ -1,10 +1,12 @@
-import Image from "Common/UI/Components/Image/Image";
-import File from "Common/Models/DatabaseModels/File";
 import React, { FunctionComponent, ReactElement } from "react";
 
 export interface ComponentProps {
   onClick: () => void;
-  file: File;
+  /*
+   * Where the logo is read from: its route on the status page API
+   * (Utils/StatusPageImages), which the browser keeps.
+   */
+  imageUrl: string;
   alt?: string | undefined;
   style?: React.CSSProperties | undefined;
 }
@@ -27,11 +29,13 @@ const Logo: FunctionComponent<ComponentProps> = (
         }
       }}
     >
-      <Image
-        file={props.file}
+      <img
+        src={props.imageUrl}
         className="max-h-9 w-auto max-w-[190px] object-contain sm:max-h-10 sm:max-w-[260px]"
-        alt={props.alt}
+        // Always an alt: the page's name, or empty for a decorative image (WCAG 1.1.1).
+        alt={props.alt ?? ""}
         style={props.style}
+        decoding="async"
       />
     </div>
   );

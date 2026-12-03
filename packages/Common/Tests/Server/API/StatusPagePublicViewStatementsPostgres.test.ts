@@ -66,6 +66,13 @@ import { DataSource, Logger } from "typeorm";
  *   announcements                     6 / 6           5 / 0
  *   an incident opened by its id      11 every time   13 / 0
  *
+ * Since #12390 the app reads the page's settings with GET, and they name
+ * each image instead of carrying its bytes: the same statements (the rules
+ * of who may read the page now read by the settings, not the overview), but
+ * none of an image's bytes. Measured on 2026-12-03 with a 3 MB cover photo:
+ * 11.2 MB of JSON per view (4.05 MB gzipped), never kept, before; 2 KB, kept,
+ * after.
+ *
  * Opt in with RUN_POSTGRES_STATUS_PAGE_VIEW_STATEMENT_TESTS=true against a
  * database the registered migrations have been applied to, e.g.
  *
@@ -949,10 +956,11 @@ describePostgres(
           },
         },
         {
+          // Read with GET, as the app reads it (#12390).
           name: "masterPage",
           request: () => {
             return call({
-              method: "post",
+              method: "get",
               route: ROUTES.masterPage,
               params: { statusPageId: id },
               host: host,
@@ -1044,11 +1052,16 @@ describePostgres(
       seo: 4,
       // Resolved by the /seo request just before.
       domain: 0,
-      // Its custom domain, single sign-on, the page with its images, two link lists.
-      masterPage: 5,
-      // The page's rules of who may read it, the once-per-process DataMigration latch (#11746), and the overview's build.
-      overview: 37,
-      // The favicon (the rules were read by the overview).
+      /*
+       * Its custom domain, single sign-on, the page (which file each image
+       * is, never its bytes), two link lists, and the page's rules of who
+       * may read it: read with GET, the settings of a page for everyone are
+       * sent with a public Cache-Control (#12390).
+       */
+      masterPage: 6,
+      // The once-per-process DataMigration latch (#11746) and the overview's build (the rules were read with the settings).
+      overview: 36,
+      // The favicon (the rules were read with the settings).
       favicon: 1,
     };
 
@@ -1104,6 +1117,124 @@ describePostgres(
       expect(second["seo"]!.answer.body).toEqual(first["seo"]!.answer.body);
     });
 
+    /*
+     * Whether a statement reads an image's bytes: the "file" column of a
+     * File, which a page's images are read through (TypeORM selects it as
+     * <alias>."file").
+     */
+    const IMAGE_BYTES_COLUMN: RegExp = /"\."file"(\s|,)/;
+
+    function readsImageBytes(statement: string): boolean {
+      return IMAGE_BYTES_COLUMN.test(statement);
+    }
+
+    async function setCoverImageBytes(
+      page: SeededPage,
+      bytes: Buffer,
+    ): Promise<void> {
+      await database.query(
+        `UPDATE "${schema}"."File" SET "file" = $1 WHERE "_id" = (SELECT "coverImageFileId" FROM "${schema}"."StatusPage" WHERE "_id" = $2)`,
+        [bytes, page.statusPageId.toString()],
+      );
+    }
+
+    /*
+     * The page's settings, as the app reads them (#12390): they name each
+     * image, and the images come from their own routes. They used to carry
+     * every image's bytes - read from Postgres for them, then sent as
+     * arrays of numbers - and once over 4 MiB they were never kept, so
+     * every view read the images again.
+     */
+    test("a view reads the settings without any image's bytes: a page with a 3 MB cover image, its settings a few KB, kept, read once", async () => {
+      const page: SeededPage = await seedPage();
+      await setCoverImageBytes(page, Buffer.alloc(3 * 1024 * 1024, 0x89));
+
+      const first: Dictionary<CountedAnswer> = await viewOnCustomDomain(page);
+      expectAnswered(first);
+
+      // The settings read no image's bytes...
+      expect(first["masterPage"]!.statements.filter(readsImageBytes)).toEqual(
+        [],
+      );
+      expect(first["masterPage"]!.statements.length).toBeLessThanOrEqual(
+        FIRST_VIEW_BUDGET["masterPage"]!,
+      );
+
+      // ...and send none: a few KB beside the 3 MB cover.
+      const sent: string = JSON.stringify(first["masterPage"]!.answer.body);
+      expect(Buffer.byteLength(sent, "utf8")).toBeLessThan(20 * 1024);
+      expect(sent).not.toContain('"Buffer"');
+      expect(
+        (first["masterPage"]!.answer.body as JSONObject)["coverImageUrl"],
+      ).toBe(`/status-page-api/cover-image/${page.statusPageId.toString()}`);
+
+      // A public page's settings: kept by the browser and any cache in front.
+      expect(first["masterPage"]!.answer.headers["cache-control"]).toBe(
+        "public, max-age=10, s-maxage=15, stale-while-revalidate=60",
+      );
+      expect(first["masterPage"]!.answer.headers["etag"]).toMatch(
+        /^"[0-9a-f]{32}"$/,
+      );
+
+      // Every view after the first reads nothing - none of an image's bytes above all.
+      const again: Dictionary<CountedAnswer> = await viewOnCustomDomain(page);
+      expectAnswered(again);
+      expect(totals(again)["total"]).toBe(0);
+
+      // The cover comes from its own route: its bytes read once, then kept.
+      const cover: Array<{ statements: Array<string>; result: Answer }> = [];
+
+      for (let i: number = 0; i < 2; i++) {
+        cover.push(
+          await count(() => {
+            return call({
+              method: "get",
+              route: ROUTES.coverImage,
+              params: { statusPageIdOrDomain: page.domain },
+              host: page.domain,
+            });
+          }),
+        );
+      }
+
+      expect(cover[0]!.result.status).toBe(200);
+      expect((cover[0]!.result.body as Buffer).length).toBe(3 * 1024 * 1024);
+      expect(cover[0]!.statements.filter(readsImageBytes).length).toBe(1);
+      expect(cover[1]!.statements).toEqual([]);
+    });
+
+    test("a tab still running the app from before reads the settings with POST, and still gets the images' bytes it draws its header from", async () => {
+      const page: SeededPage = await seedPage();
+
+      const legacy: { statements: Array<string>; result: Answer } = await count(
+        () => {
+          return call({
+            method: "post",
+            route: ROUTES.masterPage,
+            params: { statusPageId: page.statusPageId.toString() },
+            host: page.domain,
+          });
+        },
+      );
+
+      expect(legacy.result.error).toBeUndefined();
+      expect(legacy.statements.some(readsImageBytes)).toBe(true);
+
+      const statusPage: JSONObject = (legacy.result.body as JSONObject)[
+        "statusPage"
+      ] as JSONObject;
+
+      for (const relation of [
+        "logoFile",
+        "darkThemeLogoFile",
+        "coverImageFile",
+      ]) {
+        expect(
+          JSON.stringify((statusPage[relation] as JSONObject)["file"]),
+        ).toContain('"Buffer"');
+      }
+    });
+
     test("a view in another pod finds the overview built: it reads the page's own settings, never the overview again", async () => {
       const page: SeededPage = await seedPage();
 
@@ -1118,8 +1249,12 @@ describePostgres(
 
       report("a view in another pod", totals(elsewhere));
 
-      // The rules of who may read the page; the overview and its history come from Redis.
-      expect(elsewhere["overview"]!.statements.length).toBe(1);
+      /*
+       * The overview and its history come from Redis, and the rules of who
+       * may read the page were read with its settings: the overview reads
+       * nothing.
+       */
+      expect(elsewhere["overview"]!.statements.length).toBe(0);
       expect(elsewhere["overview"]!.answer.body).toEqual(
         first["overview"]!.answer.body,
       );
