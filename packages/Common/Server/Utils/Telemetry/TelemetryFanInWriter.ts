@@ -18,6 +18,9 @@ import { mayRowsBeHeld } from "./FanInHoldContext";
 import TelemetryMilestones, {
   PendingTelemetryMilestones,
 } from "../Activation/TelemetryMilestones";
+import JsonEachRowBody, {
+  JsonEachRowLines,
+} from "../AnalyticsDatabase/JsonEachRowBody";
 import { ClickHouseError, type ClickHouseSettings } from "@clickhouse/client";
 import OpenTelemetryAPI, {
   Link,
@@ -124,6 +127,18 @@ export interface FanInInsertTarget {
       clickhouseSettings?: ClickHouseSettings | undefined;
     },
   ): Promise<void>;
+  /*
+   * Rows already written as JSONEachRow lines, inserted as they are
+   * (submitLines, #12220). A target without it is handed them as rows,
+   * parsed.
+   */
+  insertJsonEachRowLines?(
+    lines: JsonEachRowLines,
+    options?: {
+      dedupToken?: string | undefined;
+      clickhouseSettings?: ClickHouseSettings | undefined;
+    },
+  ): Promise<void>;
 }
 
 export interface FanInSubmitResult {
@@ -133,6 +148,37 @@ export interface FanInSubmitResult {
    * flush when TELEMETRY_WAIT_FOR_ASYNC_INSERT=false.
    */
   flushed: Promise<void>;
+}
+
+// How submit() and submitLines() take their rows.
+export interface FanInSubmitOptions {
+  clickhouseSettings?: ClickHouseSettings | undefined;
+  /*
+   * A token the rows already carry. Without `coalesce: true`, a tokened
+   * submission is inserted on its own under it. Telemetry jobs pass none,
+   * so their rows merge across jobs (#11545).
+   */
+  dedupToken?: string | undefined;
+  /*
+   * Allow this submission to merge with other compatible submissions for
+   * the same table even when `dedupToken` is set (#11739, #11726). Used by
+   * the telemetry-writer tier so concurrent worker POSTs coalesce into
+   * large ClickHouse blocks while preserving the incoming token as a
+   * trace/log label.
+   */
+  coalesce?: boolean | undefined;
+  /*
+   * Insert the table as soon as an insert slot is free, without waiting
+   * for more rows.
+   */
+  due?: boolean | undefined;
+  /*
+   * Whether an insert of these rows that ClickHouse keeps refusing may
+   * be held (HOLD, DON'T DROP). Unset: when submitted inside a telemetry
+   * queue job (FanInHoldContext) without a token or coalescing - the
+   * writer tier answering a worker never holds, so the worker does.
+   */
+  mayBeHeld?: boolean | undefined;
 }
 
 /*
@@ -378,7 +424,13 @@ export function isStorageRefusal(err: unknown): boolean {
 }
 
 type PendingSubmission = {
-  rows: Array<JSONObject>;
+  /*
+   * The rows: as objects (submit), or as the JSONEachRow lines a worker
+   * wrote them in (submitLines: the telemetry-writer tier's NDJSON, #12220).
+   */
+  rows: Array<JSONObject> | null;
+  lines: JsonEachRowLines | null;
+  rowCount: number;
   estimatedBytes: number;
   clickhouseSettings: ClickHouseSettings | undefined;
   /*
@@ -596,6 +648,75 @@ export function isRetryableInsertError(err: unknown): boolean {
   }
 
   return false;
+}
+
+/*
+ * ClickHouse error codes for rows it cannot read: a line that is not JSON it
+ * can parse, or a value that is not its column's type. It refuses the whole
+ * insert for one such row - an async insert's rows are stored all together
+ * or not at all, each insert on its own even within one flush - so these are
+ * about the rows an insert carried, not about ClickHouse:
+ *   6 CANNOT_PARSE_TEXT, 16 NO_SUCH_COLUMN_IN_TABLE,
+ *   25 CANNOT_PARSE_ESCAPE_SEQUENCE, 26 CANNOT_PARSE_QUOTED_STRING,
+ *   27 CANNOT_PARSE_INPUT_ASSERTION_FAILED, 32 ATTEMPT_TO_READ_AFTER_EOF,
+ *   33 CANNOT_READ_ALL_DATA, 38 CANNOT_PARSE_DATE, 41 CANNOT_PARSE_DATETIME,
+ *   53 TYPE_MISMATCH, 69 ARGUMENT_OUT_OF_BOUND, 70 CANNOT_CONVERT_TYPE,
+ *   72 CANNOT_PARSE_NUMBER, 117 INCORRECT_DATA, 128 TOO_LARGE_ARRAY_SIZE,
+ *   130 CANNOT_READ_ARRAY_FROM_TEXT, 131 TOO_LARGE_STRING_SIZE,
+ *   190 SIZES_OF_ARRAYS_DONT_MATCH, 321 VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE,
+ *   349 CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN, 376 CANNOT_PARSE_UUID,
+ *   407 DECIMAL_OVERFLOW, 441 CANNOT_PARSE_DOMAIN_VALUE_FROM_STRING,
+ *   467 CANNOT_PARSE_BOOL, 469 VIOLATED_CONSTRAINT,
+ *   563 CANNOT_READ_MAP_FROM_TEXT, 632 UNEXPECTED_DATA_AFTER_PARSED_VALUE,
+ *   675 CANNOT_PARSE_IPV4, 676 CANNOT_PARSE_IPV6,
+ *   691 UNKNOWN_ELEMENT_OF_ENUM
+ */
+const ROW_DATA_CLICKHOUSE_CODES: Set<string> = new Set([
+  "6",
+  "16",
+  "25",
+  "26",
+  "27",
+  "32",
+  "33",
+  "38",
+  "41",
+  "53",
+  "69",
+  "70",
+  "72",
+  "117",
+  "128",
+  "130",
+  "131",
+  "190",
+  "321",
+  "349",
+  "376",
+  "407",
+  "441",
+  "467",
+  "469",
+  "563",
+  "632",
+  "675",
+  "676",
+  "691",
+]);
+
+/*
+ * Whether ClickHouse refused an insert for a row it carried (above), rather
+ * than for anything about ClickHouse. Duck-typed, as isRetryableInsertError
+ * is, for a duplicated @clickhouse/client.
+ */
+export function isRowDataError(err: unknown): boolean {
+  if (!(err instanceof Error)) {
+    return false;
+  }
+
+  const code: unknown = (err as unknown as JSONObject)["code"];
+
+  return typeof code === "string" && ROW_DATA_CLICKHOUSE_CODES.has(code);
 }
 
 type EnvIntReader = (envKey: string, defaultValue: number) => number;
@@ -930,40 +1051,79 @@ export class TelemetryFanInWriter {
   public async submit(
     target: FanInInsertTarget,
     rows: Array<JSONObject>,
-    options?: {
-      clickhouseSettings?: ClickHouseSettings | undefined;
-      /*
-       * A token the rows already carry. Without `coalesce: true`, a tokened
-       * submission is inserted on its own under it. Telemetry jobs pass none,
-       * so their rows merge across jobs (#11545).
-       */
-      dedupToken?: string | undefined;
-      /*
-       * Allow this submission to merge with other compatible submissions for
-       * the same table even when `dedupToken` is set (#11739, #11726). Used by
-       * the telemetry-writer tier so concurrent worker POSTs coalesce into
-       * large ClickHouse blocks while preserving the incoming token as a
-       * trace/log label.
-       */
-      coalesce?: boolean | undefined;
-      /*
-       * Insert the table as soon as an insert slot is free, without waiting
-       * for more rows.
-       */
-      due?: boolean | undefined;
-      /*
-       * Whether an insert of these rows that ClickHouse keeps refusing may
-       * be held (HOLD, DON'T DROP). Unset: when submitted inside a telemetry
-       * queue job (FanInHoldContext) without a token or coalescing - the
-       * writer tier answering a worker never holds, so the worker does.
-       */
-      mayBeHeld?: boolean | undefined;
-    },
+    options?: FanInSubmitOptions,
   ): Promise<FanInSubmitResult> {
     if (!rows || rows.length === 0) {
       return { flushed: Promise.resolve() };
     }
 
+    const tableName: string = target.model.tableName;
+
+    /*
+     * Which projects' first telemetry of this kind the rows may be (issue
+     * #6830): read now, while the rows are the submitter's as handed over,
+     * and kept only once ClickHouse accepts them (enqueue). Null - and free -
+     * for a table that is no telemetry kind, or projects known to have it.
+     */
+    const pendingMilestones: PendingTelemetryMilestones | null =
+      TelemetryMilestones.collect(tableName, rows);
+    // And, of spans, which projects' first AI call they may be (#7325).
+    const pendingLlmCalls: PendingTelemetryMilestones | null =
+      TelemetryMilestones.collectLlmCalls(tableName, rows);
+
+    return this.enqueue(
+      target,
+      {
+        rows: rows,
+        lines: null,
+        rowCount: rows.length,
+        estimatedBytes: this.hasByteLimits() ? estimateRowsBytes(rows) : 0,
+      },
+      options,
+      [pendingMilestones, pendingLlmCalls],
+    );
+  }
+
+  /*
+   * Hand over rows already written as JSONEachRow lines - a worker's, posted
+   * to the telemetry-writer tier as NDJSON (#12220) - to be inserted as they
+   * are: no row parsed, measured or written again, their bytes counted as
+   * they are. As submit() otherwise. Their projects' milestones are the
+   * worker's to mark (TelemetryMilestones), once this ack reaches it.
+   */
+  public async submitLines(
+    target: FanInInsertTarget,
+    lines: JsonEachRowLines,
+    options?: FanInSubmitOptions,
+  ): Promise<FanInSubmitResult> {
+    if (!lines || lines.rowCount === 0) {
+      return { flushed: Promise.resolve() };
+    }
+
+    return this.enqueue(
+      target,
+      {
+        rows: null,
+        lines: lines,
+        rowCount: lines.rowCount,
+        estimatedBytes: this.hasByteLimits() ? lines.byteLength : 0,
+      },
+      options,
+      [],
+    );
+  }
+
+  private async enqueue(
+    target: FanInInsertTarget,
+    payload: {
+      rows: Array<JSONObject> | null;
+      lines: JsonEachRowLines | null;
+      rowCount: number;
+      estimatedBytes: number;
+    },
+    options: FanInSubmitOptions | undefined,
+    milestones: Array<PendingTelemetryMilestones | null>,
+  ): Promise<FanInSubmitResult> {
     this.registerShutdownHandlerOnce();
     if (this === defaultWriter) {
       AppMetrics.registerFanInGauges(() => {
@@ -988,33 +1148,30 @@ export class TelemetryFanInWriter {
     const mayBeHeld: boolean =
       options?.mayBeHeld ?? (!dedupToken && !coalesce && mayRowsBeHeld());
 
-    /*
-     * Which projects' first telemetry of this kind the rows may be (issue
-     * #6830): read now, while the rows are the submitter's as handed over,
-     * and kept only once ClickHouse accepts them (below). Null - and free -
-     * for a table that is no telemetry kind, or projects known to have it.
-     */
-    const pendingMilestones: PendingTelemetryMilestones | null =
-      TelemetryMilestones.collect(tableName, rows);
-    // And, of spans, which projects' first AI call they may be (#7325).
-    const pendingLlmCalls: PendingTelemetryMilestones | null =
-      TelemetryMilestones.collectLlmCalls(tableName, rows);
+    const rowCount: number = payload.rowCount;
+    const estimatedBytes: number = payload.estimatedBytes;
 
-    const estimatedBytes: number = this.hasByteLimits()
-      ? estimateRowsBytes(rows)
-      : 0;
+    // The milestones to mark once ClickHouse accepts the rows (submit).
+    const pendingMilestones: Array<PendingTelemetryMilestones> =
+      milestones.filter(
+        (
+          pending: PendingTelemetryMilestones | null,
+        ): pending is PendingTelemetryMilestones => {
+          return pending !== null;
+        },
+      );
 
     // Started before the capacity wait, so the span shows that wait too.
     const span: Span | undefined = startSubmissionSpan(
       tableName,
-      rows.length,
+      rowCount,
       dedupToken,
       estimatedBytes,
     );
 
     this.acceptingSubmits++;
     try {
-      await this.waitForCapacity(rows.length, estimatedBytes);
+      await this.waitForCapacity(rowCount, estimatedBytes);
 
       span?.addEvent("fanin.buffered");
 
@@ -1046,11 +1203,12 @@ export class TelemetryFanInWriter {
         },
       );
 
-      if (pendingMilestones || pendingLlmCalls) {
+      if (pendingMilestones.length > 0) {
         flushed.then(
           (): void => {
-            TelemetryMilestones.markReached(pendingMilestones);
-            TelemetryMilestones.markReached(pendingLlmCalls);
+            for (const pending of pendingMilestones) {
+              TelemetryMilestones.markReached(pending);
+            }
           },
           (): void => {
             /*
@@ -1062,7 +1220,9 @@ export class TelemetryFanInWriter {
       }
 
       buffer.submissions.push({
-        rows,
+        rows: payload.rows,
+        lines: payload.lines,
+        rowCount,
         estimatedBytes,
         clickhouseSettings: options?.clickhouseSettings,
         dedupToken,
@@ -1072,7 +1232,7 @@ export class TelemetryFanInWriter {
         rejectAck,
         span,
       });
-      buffer.rowCount += rows.length;
+      buffer.rowCount += rowCount;
       buffer.byteCount += estimatedBytes;
       this.bufferedSubmissions++;
 
@@ -1350,7 +1510,7 @@ export class TelemetryFanInWriter {
         const next: PendingSubmission = buffer.submissions[0]!;
         if (
           batch.length > 0 &&
-          (batchRows + next.rows.length > maxBatchRows ||
+          (batchRows + next.rowCount > maxBatchRows ||
             (hasMaxBatchBytes &&
               batchBytes + next.estimatedBytes > maxBatchBytes!))
         ) {
@@ -1359,7 +1519,7 @@ export class TelemetryFanInWriter {
         buffer.submissions.shift();
         this.bufferedSubmissions--;
         batch.push(next);
-        batchRows += next.rows.length;
+        batchRows += next.rowCount;
         batchBytes += next.estimatedBytes;
         if (
           batchRows >= maxBatchRows ||
@@ -1614,6 +1774,15 @@ export class TelemetryFanInWriter {
    * slot. Never rejects — outcomes are routed to the group's acks, so one
    * group's definitive failure does not fail the batch's other groups.
    * Resolves with whether the group was inserted.
+   *
+   * ClickHouse refuses a whole insert for one row it cannot read (a value
+   * not of its column's type; a line that is not JSON it parses), storing
+   * none of it. So a group of several submissions refused for its rows is
+   * inserted again a submission at a time, under the one insert slot it
+   * holds, and only the submissions that carry such a row fail: a worker
+   * whose NDJSON passed the writer's framing check but not ClickHouse
+   * (#12220) - or a job whose rows are not what its table takes - no longer
+   * fails every other worker's or job's rows that were merged with it.
    */
   private async insertGroupWithRetry(
     target: FanInInsertTarget,
@@ -1621,12 +1790,69 @@ export class TelemetryFanInWriter {
     group: Array<PendingSubmission>,
     dedupToken: string,
   ): Promise<boolean> {
-    const rows: Array<JSONObject> = [];
+    let rowCount: number = 0;
     for (const submission of group) {
-      for (const row of submission.rows) {
-        rows.push(row);
-      }
+      rowCount += submission.rowCount;
     }
+
+    /*
+     * Lines a worker wrote (submitLines, #12220) go to ClickHouse as they
+     * came, and the group's other submissions' rows are written as lines
+     * beside them: nothing parsed and written again. A transport, or a
+     * target that inserts only rows, is handed the group's rows, the lines'
+     * parsed. Either is built on the first try, inside it: a row that cannot
+     * be written fails the group as an insert that failed, kept for its
+     * retries.
+     */
+    const insertsLines: boolean =
+      !this.insertTransport &&
+      typeof target.insertJsonEachRowLines === "function" &&
+      group.some((submission: PendingSubmission): boolean => {
+        return submission.lines !== null;
+      });
+    let groupRows: Array<JSONObject> | null = null;
+    let groupLines: JsonEachRowLines | null = null;
+
+    const getRows: () => Array<JSONObject> = (): Array<JSONObject> => {
+      if (groupRows) {
+        return groupRows;
+      }
+
+      const rows: Array<JSONObject> = [];
+      for (const submission of group) {
+        for (const row of submission.rows ??
+          JsonEachRowBody.decode(submission.lines!)) {
+          rows.push(row);
+        }
+      }
+
+      groupRows = rows;
+      return rows;
+    };
+
+    const getLines: () => JsonEachRowLines = (): JsonEachRowLines => {
+      if (groupLines) {
+        return groupLines;
+      }
+
+      const chunks: Array<Buffer> = [];
+      let byteLength: number = 0;
+      for (const submission of group) {
+        const lines: JsonEachRowLines =
+          submission.lines ?? JsonEachRowBody.toLines(submission.rows!);
+        for (const chunk of lines.chunks) {
+          chunks.push(chunk);
+        }
+        byteLength += lines.byteLength;
+      }
+
+      groupLines = {
+        chunks: chunks,
+        rowCount: rowCount,
+        byteLength: byteLength,
+      };
+      return groupLines;
+    };
 
     const clickhouseSettings: ClickHouseSettings | undefined =
       group[0]?.clickhouseSettings;
@@ -1684,17 +1910,22 @@ export class TelemetryFanInWriter {
         attemptsMade = attempt;
         try {
           if (this.insertTransport) {
-            await this.insertTransport(target, rows, {
+            await this.insertTransport(target, getRows(), {
               dedupToken,
               clickhouseSettings,
               submissionRowCounts: group.map(
                 (submission: PendingSubmission): number => {
-                  return submission.rows.length;
+                  return submission.rowCount;
                 },
               ),
             });
+          } else if (insertsLines) {
+            await target.insertJsonEachRowLines!(getLines(), {
+              dedupToken,
+              clickhouseSettings: directInsertSettings,
+            });
           } else {
-            await target.insertJsonRows(rows, {
+            await target.insertJsonRows(getRows(), {
               dedupToken,
               clickhouseSettings: directInsertSettings,
             });
@@ -1705,13 +1936,13 @@ export class TelemetryFanInWriter {
           }
           if (heldSinceMs !== null) {
             logger.info(
-              `TelemetryFanInWriter: ClickHouse took the held insert into ${tableName} (${rows.length} rows) on attempt ${attempt}, after holding it for ${Math.round(
+              `TelemetryFanInWriter: ClickHouse took the held insert into ${tableName} (${rowCount} rows) on attempt ${attempt}, after holding it for ${Math.round(
                 (now() - heldSinceMs) / 1000,
               )}s.`,
             );
           } else if (attempt > 1) {
             logger.info(
-              `TelemetryFanInWriter: insert into ${tableName} (${rows.length} rows) succeeded on attempt ${attempt}.`,
+              `TelemetryFanInWriter: insert into ${tableName} (${rowCount} rows) succeeded on attempt ${attempt}.`,
             );
           }
           return true;
@@ -1752,12 +1983,12 @@ export class TelemetryFanInWriter {
                 (this.heldInsertsByTable.get(tableName) || 0) + 1,
               );
               logger.warn(
-                `TelemetryFanInWriter: ClickHouse keeps refusing inserts into ${tableName}; holding ${rows.length} rows from ${group.length} submission(s) and trying again for up to ${Math.round(
+                `TelemetryFanInWriter: ClickHouse keeps refusing inserts into ${tableName}; holding ${rowCount} rows from ${group.length} submission(s) and trying again for up to ${Math.round(
                   holdMaxMs / 60_000,
                 )}\u00a0min instead of dropping them: ${
                   err instanceof Error ? err.message : String(err)
                 }`,
-                { tableName, rows: rows.length, attempt },
+                { tableName, rows: rowCount, attempt },
               );
             } else if (quickRetriesSpent) {
               break;
@@ -1786,15 +2017,15 @@ export class TelemetryFanInWriter {
 
           if (!isHeld) {
             logger.warn(
-              `TelemetryFanInWriter: transient insert failure on ${tableName} (${rows.length} rows, attempt ${attempt}/${this.options.retryMaxAttempts}); retrying with the same dedup token in ${jitteredDelay}ms: ${err instanceof Error ? err.message : String(err)}`,
-              { tableName, rows: rows.length, attempt },
+              `TelemetryFanInWriter: transient insert failure on ${tableName} (${rowCount} rows, attempt ${attempt}/${this.options.retryMaxAttempts}); retrying with the same dedup token in ${jitteredDelay}ms: ${err instanceof Error ? err.message : String(err)}`,
+              { tableName, rows: rowCount, attempt },
             );
             await sleep(jitteredDelay);
             continue;
           }
 
           logger.debug(
-            `TelemetryFanInWriter: insert into ${tableName} (${rows.length} rows) still refused on attempt ${attempt}; holding it, next try in ${jitteredDelay}ms.`,
+            `TelemetryFanInWriter: insert into ${tableName} (${rowCount} rows) still refused on attempt ${attempt}; holding it, next try in ${jitteredDelay}ms.`,
           );
 
           /*
@@ -1816,6 +2047,22 @@ export class TelemetryFanInWriter {
         }
       }
 
+      if (!interrupted && group.length > 1 && isRowDataError(lastError)) {
+        // No longer held: its submissions are tried on their own instead.
+        if (heldSinceMs !== null) {
+          this.stopHolding(tableName);
+          heldSinceMs = null;
+        }
+
+        return await this.insertEachOnItsOwn(
+          target,
+          tableName,
+          group,
+          dedupToken,
+          lastError,
+        );
+      }
+
       const finalError: FanInInsertError = interrupted
         ? new FanInHoldInterruptedError({
             tableName,
@@ -1830,11 +2077,11 @@ export class TelemetryFanInWriter {
 
       if (interrupted) {
         logger.info(
-          `TelemetryFanInWriter: shutting down; handing ${group.length} submission(s) of a held insert into ${tableName} (${rows.length} rows) back to their jobs, to be stored by a worker that keeps running.`,
+          `TelemetryFanInWriter: shutting down; handing ${group.length} submission(s) of a held insert into ${tableName} (${rowCount} rows) back to their jobs, to be stored by a worker that keeps running.`,
         );
       } else {
         logger.error(
-          `TelemetryFanInWriter: giving up on insert into ${tableName} (${rows.length} rows)${
+          `TelemetryFanInWriter: giving up on insert into ${tableName} (${rowCount} rows)${
             heldSinceMs !== null
               ? ` after holding it for ${Math.round((now() - heldSinceMs) / 1000)}s`
               : ""
@@ -1850,14 +2097,7 @@ export class TelemetryFanInWriter {
       return false;
     } finally {
       if (heldSinceMs !== null) {
-        const stillHeld: number =
-          (this.heldInsertsByTable.get(tableName) || 1) - 1;
-
-        if (stillHeld > 0) {
-          this.heldInsertsByTable.set(tableName, stillHeld);
-        } else {
-          this.heldInsertsByTable.delete(tableName);
-        }
+        this.stopHolding(tableName);
       }
 
       /*
@@ -1870,6 +2110,56 @@ export class TelemetryFanInWriter {
         await this.acquireInsertSlot();
       }
     }
+  }
+
+  // One insert into the table fewer is held.
+  private stopHolding(tableName: string): void {
+    const stillHeld: number = (this.heldInsertsByTable.get(tableName) || 1) - 1;
+
+    if (stillHeld > 0) {
+      this.heldInsertsByTable.set(tableName, stillHeld);
+    } else {
+      this.heldInsertsByTable.delete(tableName);
+    }
+  }
+
+  /*
+   * The submissions of a group ClickHouse refused for a row it cannot read,
+   * each inserted on its own, one after another under the insert slot the
+   * group holds (insertGroupWithRetry). Resolves with whether every one was
+   * inserted.
+   */
+  private async insertEachOnItsOwn(
+    target: FanInInsertTarget,
+    tableName: string,
+    group: Array<PendingSubmission>,
+    dedupToken: string,
+    refusal: unknown,
+  ): Promise<boolean> {
+    logger.warn(
+      `TelemetryFanInWriter: ClickHouse refused an insert into ${tableName} that merged ${group.length} submissions for a row it cannot read; inserting each on its own, so only those with such rows fail: ${
+        refusal instanceof Error ? refusal.message : String(refusal)
+      }`,
+      { tableName, submissions: group.length },
+    );
+
+    let allInserted: boolean = true;
+
+    for (let index: number = 0; index < group.length; index++) {
+      const submission: PendingSubmission = group[index]!;
+      const inserted: boolean = await this.insertGroupWithRetry(
+        target,
+        tableName,
+        [submission],
+        submission.dedupToken || `${dedupToken}#${index}`,
+      );
+
+      if (!inserted) {
+        allInserted = false;
+      }
+    }
+
+    return allInserted;
   }
 
   // Whether the process is shutting down (GracefulShutdown, or a test's).

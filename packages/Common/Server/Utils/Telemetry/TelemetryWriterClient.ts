@@ -4,6 +4,10 @@ import HTTPResponse from "../../../Types/API/HTTPResponse";
 import URL from "../../../Types/API/URL";
 import { JSONObject } from "../../../Types/JSON";
 import API from "../../../Utils/API";
+import JsonEachRowBody, {
+  JsonEachRowLines,
+} from "../AnalyticsDatabase/JsonEachRowBody";
+import logger from "../Logger";
 import {
   FanInInsertTarget,
   FanInInsertTransport,
@@ -97,6 +101,57 @@ export function isTelemetryWriterCompressionEnabled(): boolean {
   return raw !== "false" && raw !== "0";
 }
 
+/*
+ * ROWS POSTED AS NDJSON (#12220): a first line of JSON naming the table,
+ * the token, the rows' count and the ClickHouse settings, then the rows as
+ * the JSONEachRow lines ClickHouse takes (JsonEachRowBody.encode), which the
+ * writer inserts as they came, parsing none (TelemetryWriterServer's
+ * TelemetryWriterLinesInsertRequest). The bytes ClickHouse stores are the
+ * ones the JSON envelope got it, the writer's JSON.parse and JSON.stringify
+ * of every row gone.
+ *
+ * On by default; TELEMETRY_WRITER_NDJSON=false (or 0) posts the JSON
+ * envelope, as every worker did before. A writer older than NDJSON refuses
+ * it with 400, as JSON it cannot parse: the worker then posts the same rows
+ * as the envelope, and every group as the envelope for
+ * TELEMETRY_WRITER_NDJSON_RETRY_AFTER_MS, before it tries NDJSON again - so
+ * through a rolling upgrade a mix of writers takes every worker's rows.
+ */
+export const TELEMETRY_WRITER_NDJSON_CONTENT_TYPE: string =
+  "application/x-ndjson";
+
+export const TELEMETRY_WRITER_NDJSON_RETRY_AFTER_MS: number = 5 * 60 * 1000;
+
+// What a writer that reads no NDJSON answers it: JSON it cannot parse.
+const NDJSON_REFUSED_STATUSES: Set<number> = new Set([400, 415]);
+
+export function isTelemetryWriterNdjsonEnabled(): boolean {
+  const raw: string = (process.env["TELEMETRY_WRITER_NDJSON"] || "")
+    .trim()
+    .toLowerCase();
+  return raw !== "false" && raw !== "0";
+}
+
+// An NDJSON post's first line: what the JSON envelope says besides its rows.
+export function encodeWriterNdjsonHeader(data: {
+  tableName: string;
+  dedupToken: string;
+  rowCount: number;
+  clickhouseSettings: ClickHouseSettings | undefined;
+}): Buffer {
+  return Buffer.from(
+    JSON.stringify({
+      tableName: data.tableName,
+      dedupToken: data.dedupToken,
+      rowCount: data.rowCount,
+      ...(data.clickhouseSettings
+        ? { clickhouseSettings: data.clickhouseSettings as JSONObject }
+        : {}),
+    }) + "\n",
+    "utf8",
+  );
+}
+
 export interface WriterPostResult {
   statusCode: number;
   errorMessage?: string | undefined;
@@ -108,36 +163,33 @@ export type WriterPostFn = (args: {
   timeoutMs: number;
 }) => Promise<WriterPostResult>;
 
-const defaultPostWithBuffer: (args: {
+/*
+ * One request to the writer: its body as it is before gzip, and its type -
+ * NDJSON or the JSON envelope. createTelemetryWriterTransport's `send`, for
+ * tests to see the bytes a worker posts.
+ */
+export interface WriterSendArgs {
   url: string;
-  body: JSONObject;
   tableName: string;
-  serializedBuffer?: Buffer | undefined;
+  contentType: string;
+  body: Buffer;
   timeoutMs: number;
-}) => Promise<WriterPostResult> = async (args: {
-  url: string;
-  body: JSONObject;
-  tableName: string;
-  serializedBuffer?: Buffer | undefined;
-  timeoutMs: number;
-}): Promise<WriterPostResult> => {
+}
+
+export type WriterSendFn = (args: WriterSendArgs) => Promise<WriterPostResult>;
+
+const defaultSend: WriterSendFn = async (
+  args: WriterSendArgs,
+): Promise<WriterPostResult> => {
   let response: HTTPResponse<JSONObject> | HTTPErrorResponse;
   try {
-    /*
-     * Reuse the UTF-8 JSON buffer already serialized during byte-cap
-     * checking instead of letting axios re-run JSON.stringify() on up to
-     * 30 MB of telemetry rows a second time.
-     */
-    const jsonBuffer: Buffer =
-      args.serializedBuffer ?? Buffer.from(JSON.stringify(args.body), "utf8");
-
-    let dataToSend: Buffer = jsonBuffer;
+    let dataToSend: Buffer = args.body;
     let isCompressed: boolean = false;
     if (
       isTelemetryWriterCompressionEnabled() &&
-      jsonBuffer.byteLength >= TELEMETRY_WRITER_GZIP_THRESHOLD_BYTES
+      args.body.byteLength >= TELEMETRY_WRITER_GZIP_THRESHOLD_BYTES
     ) {
-      dataToSend = await gzipAsync(jsonBuffer);
+      dataToSend = await gzipAsync(args.body);
       isCompressed = true;
     }
 
@@ -145,7 +197,7 @@ const defaultPostWithBuffer: (args: {
       const counter: ReturnType<
         typeof AppMetrics.getTelemetryWriterForwardBytesCounter
       > = AppMetrics.getTelemetryWriterForwardBytesCounter();
-      counter.add(jsonBuffer.byteLength, {
+      counter.add(args.body.byteLength, {
         "db.collection.name": args.tableName,
         encoding: "raw",
       });
@@ -164,7 +216,7 @@ const defaultPostWithBuffer: (args: {
       data: dataToSend,
       headers: {
         ...ClusterKeyAuthorization.getClusterKeyHeaders(),
-        "Content-Type": "application/json",
+        "Content-Type": args.contentType,
         ...(isCompressed ? { "Content-Encoding": "gzip" } : {}),
       },
       options: {
@@ -326,9 +378,41 @@ export function estimateMinEnvelopeBytes(
   return bytes;
 }
 
+// A slice of a group - rows `start` to `end` - posted under its own token.
+type SlicePoster = (
+  start: number,
+  end: number,
+  sliceToken: string,
+  sliceSubmissionRowCounts: Array<number> | undefined,
+) => Promise<void>;
+
 export function createTelemetryWriterTransport(
   postFn?: WriterPostFn,
+  options?: {
+    // The request itself (tests): NDJSON and the JSON envelope alike.
+    send?: WriterSendFn | undefined;
+    // The clock NDJSON's pause after a refusal is measured by (tests).
+    now?: (() => number) | undefined;
+  },
 ): FanInInsertTransport {
+  const send: WriterSendFn = options?.send ?? defaultSend;
+  const now: () => number = options?.now ?? Date.now;
+
+  // When a writer last refused NDJSON: an older one, mid-upgrade.
+  let ndjsonRefusedAtMs: number | null = null;
+
+  const mayPostNdjson: () => boolean = (): boolean => {
+    // A post function of the envelope's (tests) is handed the envelope.
+    if (postFn || !isTelemetryWriterNdjsonEnabled()) {
+      return false;
+    }
+
+    return (
+      ndjsonRefusedAtMs === null ||
+      now() - ndjsonRefusedAtMs >= TELEMETRY_WRITER_NDJSON_RETRY_AFTER_MS
+    );
+  };
+
   const postBatch: (
     tableName: string,
     rows: Array<JSONObject>,
@@ -346,159 +430,23 @@ export function createTelemetryWriterTransport(
     maxBodyBytes: number,
     submissionRowCounts: Array<number> | undefined,
   ): Promise<void> => {
-    /*
-     * Compute per-row lower-bound prefix sums ONCE up front when a batch has
-     * multiple rows so oversized parent slices split in O(1) without ever
-     * calling JSON.stringify on discarded full/intermediate batches (#11739).
-     */
-    let prefixMinBytes: Float64Array | null = null;
-    if (rows.length > 1) {
-      prefixMinBytes = new Float64Array(rows.length + 1);
-      for (let i: number = 0; i < rows.length; i++) {
-        prefixMinBytes[i + 1] =
-          prefixMinBytes[i]! + estimateMinRowJsonBytes(rows[i]!);
-      }
-    }
-
     const requestUrl: string = `${baseUrl}${TELEMETRY_WRITER_INSERT_ROUTE}`;
     const timeoutMs: number = getTelemetryWriterRequestTimeoutMs();
 
-    const postSlice: (
-      start: number,
-      end: number,
-      sliceToken: string,
-      sliceSubmissionRowCounts: Array<number> | undefined,
-    ) => Promise<void> = async (
-      start: number,
-      end: number,
-      sliceToken: string,
-      sliceSubmissionRowCounts: Array<number> | undefined,
-    ): Promise<void> => {
-      const sliceLength: number = end - start;
-
-      /*
-       * Byte-aware splitting: the writer route sits behind a 50 MB JSON
-       * parser, and a 413 is (correctly) classified permanent — so an
-       * oversized group would be dropped after retries, a failure mode the
-       * direct ClickHouse path never had. Halve deterministically instead,
-       * under derived tokens ("<token>#0"/"<token>#1") that keep the halves'
-       * labels apart. The halves are posted - and so stored - one after the
-       * other: if the second fails after the first was stored, a retry of
-       * the group stores the first again (no token reaches ClickHouse on an
-       * async insert, #11536). So the group is halved between its
-       * submissions (getGroupSplit): each job's rows go in one post, stored
-       * together or not at all - a Kubernetes cost job's retry skips the
-       * windows it finds stored, and would skip one stored only in part
-       * (#11545). Halves post sequentially — this all happens under one
-       * fan-in insert slot, and splitting must not multiply the pod's
-       * concurrent load.
-       */
-      if (sliceLength > 1 && prefixMinBytes) {
-        const minRowsBytes: number =
-          prefixMinBytes[end]! - prefixMinBytes[start]! + (sliceLength - 1);
-        const minBodyBytes: number =
-          estimateMinEnvelopeBytes(tableName, sliceToken, clickhouseSettings) +
-          minRowsBytes;
-
-        if (minBodyBytes > maxBodyBytes) {
-          try {
-            AppMetrics.getTelemetryWriterForwardSplitsCounter().add(1, {
-              "db.collection.name": tableName,
-            });
-          } catch {
-            // Ignore metric errors on split path.
-          }
-          const split: GroupSplit = getGroupSplit({
-            rowCount: sliceLength,
-            submissionRowCounts: sliceSubmissionRowCounts,
-          });
-          await postSlice(
-            start,
-            start + split.index,
-            `${sliceToken}#0`,
-            split.firstRowCounts,
-          );
-          await postSlice(
-            start + split.index,
-            end,
-            `${sliceToken}#1`,
-            split.secondRowCounts,
-          );
-          return;
-        }
+    const countSplit: () => void = (): void => {
+      try {
+        AppMetrics.getTelemetryWriterForwardSplitsCounter().add(1, {
+          "db.collection.name": tableName,
+        });
+      } catch {
+        // Ignore metric errors on split path.
       }
+    };
 
-      const sliceRows: Array<JSONObject> =
-        start === 0 && end === rows.length ? rows : rows.slice(start, end);
-
-      const body: JSONObject = {
-        tableName: tableName,
-        rows: sliceRows,
-        dedupToken: sliceToken,
-        ...(clickhouseSettings
-          ? { clickhouseSettings: clickhouseSettings as JSONObject }
-          : {}),
-      };
-
-      let serializedBuffer: Buffer | undefined = undefined;
-      if (sliceLength > 1) {
-        /*
-         * Exact verification on slices whose lower bound fits: reuses the
-         * serialized Buffer for HTTP delivery so fitting slices stringify
-         * exactly once. Only slices pushed over the cap by UTF-8/JSON
-         * escaping fall back to an extra split here.
-         */
-        let bodyBytes: number;
-        if (postFn) {
-          bodyBytes = Buffer.byteLength(JSON.stringify(body), "utf8");
-        } else {
-          serializedBuffer = Buffer.from(JSON.stringify(body), "utf8");
-          bodyBytes = serializedBuffer.byteLength;
-        }
-
-        if (bodyBytes > maxBodyBytes) {
-          try {
-            AppMetrics.getTelemetryWriterForwardSplitsCounter().add(1, {
-              "db.collection.name": tableName,
-            });
-          } catch {
-            // Ignore metric errors on split path.
-          }
-          serializedBuffer = undefined;
-          const split: GroupSplit = getGroupSplit({
-            rowCount: sliceLength,
-            submissionRowCounts: sliceSubmissionRowCounts,
-          });
-          await postSlice(
-            start,
-            start + split.index,
-            `${sliceToken}#0`,
-            split.firstRowCounts,
-          );
-          await postSlice(
-            start + split.index,
-            end,
-            `${sliceToken}#1`,
-            split.secondRowCounts,
-          );
-          return;
-        }
-      }
-
-      const result: WriterPostResult = postFn
-        ? await postFn({
-            url: requestUrl,
-            body: body,
-            timeoutMs: timeoutMs,
-          })
-        : await defaultPostWithBuffer({
-            url: requestUrl,
-            body: body,
-            tableName: tableName,
-            serializedBuffer: serializedBuffer,
-            timeoutMs: timeoutMs,
-          });
-
+    const throwUnlessAccepted: (
+      result: WriterPostResult,
+      sliceLength: number,
+    ) => void = (result: WriterPostResult, sliceLength: number): void => {
       if (result.statusCode >= 200 && result.statusCode < 300) {
         return;
       }
@@ -515,7 +463,277 @@ export function createTelemetryWriterTransport(
       throw new Error(detail);
     };
 
-    await postSlice(0, rows.length, dedupToken, submissionRowCounts);
+    /*
+     * Byte-aware splitting, the same whichever way the rows are posted: the
+     * writer route reads at most 50 MB, and a 413 is (correctly) classified
+     * permanent — so an oversized group would be dropped after retries, a
+     * failure mode the direct ClickHouse path never had. Halve
+     * deterministically instead, under derived tokens ("<token>#0" /
+     * "<token>#1") that keep the halves' labels apart. The halves are posted
+     * - and so stored - one after the other: if the second fails after the
+     * first was stored, a retry of the group stores the first again (no
+     * token reaches ClickHouse on an async insert, #11536). So the group is
+     * halved between its submissions (getGroupSplit): each job's rows go in
+     * one post, stored together or not at all - a Kubernetes cost job's
+     * retry skips the windows it finds stored, and would skip one stored
+     * only in part (#11545). Halves post sequentially — this all happens
+     * under one fan-in insert slot, and splitting must not multiply the
+     * pod's concurrent load.
+     */
+
+    // The rows posted as the JSON envelope: the slicer, built on first use.
+    const createJsonSlicePoster: () => SlicePoster = (): SlicePoster => {
+      /*
+       * Compute per-row lower-bound prefix sums ONCE up front when a batch
+       * has multiple rows so oversized parent slices split in O(1) without
+       * ever calling JSON.stringify on discarded full/intermediate batches
+       * (#11739).
+       */
+      let prefixMinBytes: Float64Array | null = null;
+      if (rows.length > 1) {
+        prefixMinBytes = new Float64Array(rows.length + 1);
+        for (let i: number = 0; i < rows.length; i++) {
+          prefixMinBytes[i + 1] =
+            prefixMinBytes[i]! + estimateMinRowJsonBytes(rows[i]!);
+        }
+      }
+
+      const postSlice: SlicePoster = async (
+        start: number,
+        end: number,
+        sliceToken: string,
+        sliceSubmissionRowCounts: Array<number> | undefined,
+      ): Promise<void> => {
+        const sliceLength: number = end - start;
+
+        if (sliceLength > 1 && prefixMinBytes) {
+          const minRowsBytes: number =
+            prefixMinBytes[end]! - prefixMinBytes[start]! + (sliceLength - 1);
+          const minBodyBytes: number =
+            estimateMinEnvelopeBytes(
+              tableName,
+              sliceToken,
+              clickhouseSettings,
+            ) + minRowsBytes;
+
+          if (minBodyBytes > maxBodyBytes) {
+            countSplit();
+            const split: GroupSplit = getGroupSplit({
+              rowCount: sliceLength,
+              submissionRowCounts: sliceSubmissionRowCounts,
+            });
+            await postSlice(
+              start,
+              start + split.index,
+              `${sliceToken}#0`,
+              split.firstRowCounts,
+            );
+            await postSlice(
+              start + split.index,
+              end,
+              `${sliceToken}#1`,
+              split.secondRowCounts,
+            );
+            return;
+          }
+        }
+
+        const sliceRows: Array<JSONObject> =
+          start === 0 && end === rows.length ? rows : rows.slice(start, end);
+
+        const body: JSONObject = {
+          tableName: tableName,
+          rows: sliceRows,
+          dedupToken: sliceToken,
+          ...(clickhouseSettings
+            ? { clickhouseSettings: clickhouseSettings as JSONObject }
+            : {}),
+        };
+
+        let serializedBuffer: Buffer | undefined = undefined;
+        if (sliceLength > 1) {
+          /*
+           * Exact verification on slices whose lower bound fits: reuses the
+           * serialized Buffer for HTTP delivery so fitting slices stringify
+           * exactly once. Only slices pushed over the cap by UTF-8/JSON
+           * escaping fall back to an extra split here.
+           */
+          let bodyBytes: number;
+          if (postFn) {
+            bodyBytes = Buffer.byteLength(JSON.stringify(body), "utf8");
+          } else {
+            serializedBuffer = Buffer.from(JSON.stringify(body), "utf8");
+            bodyBytes = serializedBuffer.byteLength;
+          }
+
+          if (bodyBytes > maxBodyBytes) {
+            countSplit();
+            serializedBuffer = undefined;
+            const split: GroupSplit = getGroupSplit({
+              rowCount: sliceLength,
+              submissionRowCounts: sliceSubmissionRowCounts,
+            });
+            await postSlice(
+              start,
+              start + split.index,
+              `${sliceToken}#0`,
+              split.firstRowCounts,
+            );
+            await postSlice(
+              start + split.index,
+              end,
+              `${sliceToken}#1`,
+              split.secondRowCounts,
+            );
+            return;
+          }
+        }
+
+        /*
+         * Reuse the UTF-8 JSON buffer already serialized during byte-cap
+         * checking instead of letting axios re-run JSON.stringify() on up to
+         * 30 MB of telemetry rows a second time.
+         */
+        const result: WriterPostResult = postFn
+          ? await postFn({
+              url: requestUrl,
+              body: body,
+              timeoutMs: timeoutMs,
+            })
+          : await send({
+              url: requestUrl,
+              tableName: tableName,
+              contentType: "application/json",
+              body:
+                serializedBuffer ?? Buffer.from(JSON.stringify(body), "utf8"),
+              timeoutMs: timeoutMs,
+            });
+
+        throwUnlessAccepted(result, sliceLength);
+      };
+
+      return postSlice;
+    };
+
+    let jsonSlicePoster: SlicePoster | null = null;
+
+    const postJsonSlice: SlicePoster = (
+      start: number,
+      end: number,
+      sliceToken: string,
+      sliceSubmissionRowCounts: Array<number> | undefined,
+    ): Promise<void> => {
+      if (!jsonSlicePoster) {
+        jsonSlicePoster = createJsonSlicePoster();
+      }
+
+      return jsonSlicePoster(start, end, sliceToken, sliceSubmissionRowCounts);
+    };
+
+    if (rows.length === 0 || !mayPostNdjson()) {
+      await postJsonSlice(0, rows.length, dedupToken, submissionRowCounts);
+      return;
+    }
+
+    /*
+     * The rows as NDJSON: written once, as the lines ClickHouse will get, and
+     * sliced by bytes where a post must be split - its rows, its submissions
+     * whole, as the envelope is split.
+     */
+    const lines: JsonEachRowLines = JsonEachRowBody.toLines(rows);
+    const objectLineEnds: Array<number> | null = JsonEachRowBody.objectLineEnds(
+      lines.chunks,
+    );
+
+    /*
+     * A row JSON.stringify did not write as an object (a toJSON's string, an
+     * array): the writer would refuse its line, and the worker take that for
+     * an older writer's refusal. The envelope carries it, as ever, for the
+     * writer to answer as it always has.
+     */
+    if (!objectLineEnds || objectLineEnds.length !== rows.length) {
+      await postJsonSlice(0, rows.length, dedupToken, submissionRowCounts);
+      return;
+    }
+
+    const lineEnds: Array<number> = objectLineEnds;
+
+    const postNdjsonSlice: SlicePoster = async (
+      start: number,
+      end: number,
+      sliceToken: string,
+      sliceSubmissionRowCounts: Array<number> | undefined,
+    ): Promise<void> => {
+      /*
+       * A writer refused NDJSON since these rows were written as lines - the
+       * group's other half, or another group's: the envelope, as for those.
+       */
+      if (!mayPostNdjson()) {
+        await postJsonSlice(start, end, sliceToken, sliceSubmissionRowCounts);
+        return;
+      }
+
+      const sliceLength: number = end - start;
+      const startByte: number = start === 0 ? 0 : lineEnds[start - 1]!;
+      const endByte: number = lineEnds[end - 1]!;
+      const header: Buffer = encodeWriterNdjsonHeader({
+        tableName: tableName,
+        dedupToken: sliceToken,
+        rowCount: sliceLength,
+        clickhouseSettings: clickhouseSettings,
+      });
+
+      if (
+        sliceLength > 1 &&
+        header.byteLength + (endByte - startByte) > maxBodyBytes
+      ) {
+        countSplit();
+        const split: GroupSplit = getGroupSplit({
+          rowCount: sliceLength,
+          submissionRowCounts: sliceSubmissionRowCounts,
+        });
+        await postNdjsonSlice(
+          start,
+          start + split.index,
+          `${sliceToken}#0`,
+          split.firstRowCounts,
+        );
+        await postNdjsonSlice(
+          start + split.index,
+          end,
+          `${sliceToken}#1`,
+          split.secondRowCounts,
+        );
+        return;
+      }
+
+      const result: WriterPostResult = await send({
+        url: requestUrl,
+        tableName: tableName,
+        contentType: TELEMETRY_WRITER_NDJSON_CONTENT_TYPE,
+        body: Buffer.concat([
+          header,
+          ...JsonEachRowBody.slice(lines.chunks, startByte, endByte),
+        ] as Array<Uint8Array>),
+        timeoutMs: timeoutMs,
+      });
+
+      if (NDJSON_REFUSED_STATUSES.has(result.statusCode)) {
+        ndjsonRefusedAtMs = now();
+        logger.warn(
+          `TelemetryWriterClient: the telemetry writer refused ${sliceLength} rows for ${tableName} posted as NDJSON (status ${result.statusCode}${result.errorMessage ? `: ${result.errorMessage}` : ""}): an older writer, mid-upgrade. Posting them as JSON, and every group for the next ${Math.round(
+            TELEMETRY_WRITER_NDJSON_RETRY_AFTER_MS / 60_000,
+          )} minutes.`,
+          { tableName, rows: sliceLength },
+        );
+        await postJsonSlice(start, end, sliceToken, sliceSubmissionRowCounts);
+        return;
+      }
+
+      throwUnlessAccepted(result, sliceLength);
+    };
+
+    await postNdjsonSlice(0, rows.length, dedupToken, submissionRowCounts);
   };
 
   return async (

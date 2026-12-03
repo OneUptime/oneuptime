@@ -15,6 +15,7 @@ import zlib from "zlib";
 import ClickhouseDatabase from "../../../Server/Infrastructure/ClickhouseDatabase";
 import { dataSourceOptions } from "../../../Server/Infrastructure/ClickhouseConfig";
 import AnalyticsDatabaseService, {
+  InsertJsonRowsOptions,
   MigrationExecuteOptions,
 } from "../../../Server/Services/AnalyticsDatabaseService";
 import {
@@ -22,6 +23,9 @@ import {
   Statement,
 } from "../../../Server/Utils/AnalyticsDatabase/Statement";
 import StreamUtil from "../../../Server/Utils/Stream";
+import JsonEachRowBody, {
+  JsonEachRowLines,
+} from "../../../Server/Utils/AnalyticsDatabase/JsonEachRowBody";
 import MutableMetric from "../../../Models/AnalyticsModels/MutableMetric";
 import TableColumnType from "../../../Types/AnalyticsDatabase/TableColumnType";
 import { Stream } from "stream";
@@ -472,6 +476,137 @@ describe("AnalyticsDatabaseService.insertJsonRows", () => {
 
   test("no rows, no request", async () => {
     await service.insertJsonRows([]);
+    expect(received).toHaveLength(0);
+  });
+});
+
+/*
+ * insertJsonEachRowLines inserts rows already written as JSONEachRow lines -
+ * a worker's NDJSON, which the telemetry-writer tier passes on unread
+ * (#12220): the request must be the one insertJsonRows sends for the rows
+ * the lines were written from, byte for byte, and its connection given back.
+ */
+describe("AnalyticsDatabaseService.insertJsonEachRowLines (#12220)", () => {
+  const ROWS: Array<Record<string, unknown>> = Array.from(
+    { length: 300 },
+    (_unused: unknown, i: number) => {
+      return {
+        _id: `id-${i}`,
+        name: i % 7 === 0 ? `métrica ${i} 🚀` : `metric-${i}`,
+        attributes: { "host.name": "web-01", i: i, line: "a\nb", 10: "x" },
+        value: i * 1.5,
+        lone: i % 11 === 0 ? "\ud800" : "",
+      };
+    },
+  );
+
+  // The lines as the writer holds them: a view of the request it read.
+  function linesAsTheWriterReadThem(): JsonEachRowLines {
+    const posted: Buffer = Buffer.concat([
+      Buffer.from('{"tableName":"MutableMetricItem"}\n'),
+      ...JsonEachRowBody.encode(ROWS as never),
+    ]);
+    const lines: JsonEachRowLines | { error: string } =
+      JsonEachRowBody.readLines(
+        posted.subarray(posted.indexOf(0x0a) + 1),
+        ROWS.length,
+      );
+
+    if ("error" in lines) {
+      throw new Error(lines.error);
+    }
+
+    return lines;
+  }
+
+  function comparable(request: ReceivedRequest): ReceivedRequest {
+    const params: Record<string, string> = { ...request.params };
+    delete params["query_id"];
+    return { ...request, params: params };
+  }
+
+  test("sends the request insertJsonRows sends for the rows the lines were written from", async () => {
+    const everyOptions: Array<InsertJsonRowsOptions | undefined> = [
+      undefined,
+      { dedupToken: "fanin:MutableMetricItem:1" },
+      {
+        dedupToken: "fanin:MutableMetricItem:2",
+        clickhouseSettings: { async_insert: 1, wait_for_async_insert: 1 },
+      },
+      {
+        dedupToken: "sync-change:3",
+        clickhouseSettings: {
+          async_insert: 0,
+          distributed_foreground_insert: 1,
+        },
+      },
+    ];
+
+    for (const options of everyOptions) {
+      received.length = 0;
+
+      await within(5_000, service.insertJsonRows(ROWS as never, options));
+      await within(
+        5_000,
+        service.insertJsonEachRowLines(linesAsTheWriterReadThem(), options),
+      );
+
+      expect(received).toHaveLength(2);
+      expect(comparable(received[1]!)).toEqual(comparable(received[0]!));
+      expect(received[1]!.params["query"]).toBe(
+        "INSERT INTO MutableMetricItem FORMAT JSONEachRow",
+      );
+      expect(received[1]!.body).toBe(
+        ROWS.map((row: Record<string, unknown>) => {
+          return JSON.stringify(row) + "\n";
+        }).join(""),
+      );
+      expect(poolState()).toEqual({ inUse: 0, free: 1, queued: 0 });
+    }
+  });
+
+  test("the same lines sent again - a retry - are the same body again", async () => {
+    const lines: JsonEachRowLines = linesAsTheWriterReadThem();
+
+    await within(5_000, service.insertJsonEachRowLines(lines));
+    await within(5_000, service.insertJsonEachRowLines(lines));
+
+    expect(received).toHaveLength(2);
+    expect(received[1]!.body).toBe(received[0]!.body);
+    expect(received[0]!.body.length).toBeGreaterThan(10_000);
+  });
+
+  test("lines ClickHouse refuses fail, and give their connection back", async () => {
+    const database: ClickhouseDatabase = {
+      getDataSource: (): ClickHouseClient => {
+        return client;
+      },
+      getDatasourceOptions: (): { database: string } => {
+        return { database: "oneuptime" };
+      },
+    } as unknown as ClickhouseDatabase;
+    const refused: AnalyticsDatabaseService<MutableMetric> =
+      new AnalyticsDatabaseService<MutableMetric>({
+        modelType: MutableMetric,
+        database: database,
+        ingestDatabase: database,
+      });
+    (refused.model as unknown as { tableName: string }).tableName =
+      "NoSuchTable";
+
+    await expect(
+      within(5_000, refused.insertJsonEachRowLines(linesAsTheWriterReadThem())),
+    ).rejects.toThrow("NoSuchTable does not exist");
+
+    expect(poolState()).toEqual({ inUse: 0, free: 1, queued: 0 });
+  });
+
+  test("no lines, no request", async () => {
+    await service.insertJsonEachRowLines({
+      chunks: [],
+      rowCount: 0,
+      byteLength: 0,
+    });
     expect(received).toHaveLength(0);
   });
 });

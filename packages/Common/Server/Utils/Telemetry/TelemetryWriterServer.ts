@@ -1,4 +1,7 @@
 import { JSONObject } from "../../../Types/JSON";
+import JsonEachRowBody, {
+  JsonEachRowLines,
+} from "../AnalyticsDatabase/JsonEachRowBody";
 import {
   FanInInsertError,
   FanInInsertTarget,
@@ -15,14 +18,17 @@ export { readWriterWaitForAsyncInsertFromEnv } from "./TelemetryFanInWriter";
  * Express so the admission, validation, and status mapping are unit-testable.
  * The App router (App/FeatureSet/Telemetry/API/TelemetryWriter.ts) is a
  * thin shell: cluster-key auth → pre-parse inflight + byte gate → JSON parse →
- * handleWriterInsert.
+ * handleWriterInsert; or, for an NDJSON body (#12220), the body's bytes →
+ * parseWriterNdjsonInsertRequest → handleParsedWriterInsert.
  *
  * Status contract (mirrored by TelemetryWriterClient's classification):
  * - 200: ClickHouse accepted the rows — durably flushed by default, or
  *   into its async-insert buffer (ClickHouse owns flushing) when
  *   TELEMETRY_WRITER_WAIT_FOR_ASYNC_INSERT=false, or
  *   TELEMETRY_WAIT_FOR_ASYNC_INSERT=false on the writer pods.
- * - 400: malformed request — never retried.
+ * - 400: malformed request — never retried; but a worker whose NDJSON is
+ *   refused posts the same rows again as the JSON envelope, as an older
+ *   writer that reads no NDJSON refuses it with 400 (#12220).
  * - 429: this pod is at its inflight request or byte cap — retry (load
  *   shedding runs BEFORE body reading/JSON parsing so saturated writer pods
  *   reject in O(1) without allocating up to 50 MB per rejected request).
@@ -47,6 +53,30 @@ export interface TelemetryWriterInsertRequest {
   dedupToken: string;
   clickhouseSettings: ClickHouseSettings | undefined;
 }
+
+/*
+ * PASSED THROUGH, NOT PARSED (#12220).
+ *
+ * A worker's rows posted as NDJSON (Content-Type application/x-ndjson,
+ * TelemetryWriterClient): a first line of JSON naming the table, the token,
+ * the rows' count and the ClickHouse settings, then the rows as the
+ * JSONEachRow lines the worker would have sent ClickHouse itself
+ * (JsonEachRowBody.encode). The writer reads that first line and the
+ * framing of the rest - a search for line feeds - and hands the rest on as
+ * it came, to be inserted as it came. The JSON envelope cost the writer
+ * JSON.parse of up to 30 MB a request into objects three to six times its
+ * size, held until the insert, then JSON.stringify of every row again; and
+ * the bytes ClickHouse got were the same.
+ */
+export interface TelemetryWriterLinesInsertRequest {
+  tableName: string;
+  lines: JsonEachRowLines;
+  dedupToken: string;
+  clickhouseSettings: ClickHouseSettings | undefined;
+}
+
+// The most an NDJSON insert's first line may be: a table, a token, settings.
+export const MAX_WRITER_NDJSON_HEADER_BYTES: number = 64 * 1024;
 
 export interface WriterInsertOutcome {
   statusCode: number;
@@ -269,17 +299,112 @@ export function parseWriterInsertRequest(
   };
 }
 
+/*
+ * An NDJSON insert's bytes (TelemetryWriterLinesInsertRequest), or why they
+ * are refused (400): its first line must be a JSON object naming the table,
+ * the token and the rows' count, as the envelope does, and the rest must be
+ * that many JSONEachRow lines, the last ending in a line feed too
+ * (JsonEachRowBody.readLines). Checked before the rows join a batch: a
+ * request ClickHouse could not read would have it refuse every other
+ * worker's rows merged with it. JSON.parse reads the first line alone.
+ */
+export function parseWriterNdjsonInsertRequest(
+  bytes: Uint8Array,
+): TelemetryWriterLinesInsertRequest | { error: string } {
+  const body: Buffer = Buffer.isBuffer(bytes)
+    ? bytes
+    : Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const headerEnd: number = body.indexOf(0x0a);
+
+  if (headerEnd === -1 || headerEnd > MAX_WRITER_NDJSON_HEADER_BYTES) {
+    return {
+      error:
+        "An NDJSON insert opens with a line of JSON naming its tableName, dedupToken and rowCount.",
+    };
+  }
+
+  let header: unknown;
+
+  try {
+    header = JSON.parse(body.toString("utf8", 0, headerEnd));
+  } catch {
+    header = null;
+  }
+
+  if (!header || typeof header !== "object" || Array.isArray(header)) {
+    return {
+      error: "The first line of an NDJSON insert must be a JSON object.",
+    };
+  }
+
+  const json: JSONObject = header as JSONObject;
+
+  const tableName: unknown = json["tableName"];
+  if (typeof tableName !== "string" || tableName.trim() === "") {
+    return { error: "tableName must be a non-empty string." };
+  }
+
+  const dedupToken: unknown = json["dedupToken"];
+  if (typeof dedupToken !== "string" || dedupToken.trim() === "") {
+    return { error: "dedupToken must be a non-empty string." };
+  }
+
+  const rowCount: unknown = json["rowCount"];
+  if (
+    typeof rowCount !== "number" ||
+    !Number.isSafeInteger(rowCount) ||
+    rowCount < 0
+  ) {
+    return { error: "rowCount must be the number of rows that follow." };
+  }
+
+  const clickhouseSettings: unknown = json["clickhouseSettings"];
+  if (
+    clickhouseSettings !== undefined &&
+    (typeof clickhouseSettings !== "object" ||
+      clickhouseSettings === null ||
+      Array.isArray(clickhouseSettings))
+  ) {
+    return { error: "clickhouseSettings must be an object when present." };
+  }
+
+  const lines: JsonEachRowLines | { error: string } = JsonEachRowBody.readLines(
+    body.subarray(headerEnd + 1),
+    rowCount,
+  );
+
+  if ("error" in lines) {
+    return { error: lines.error };
+  }
+
+  return {
+    tableName: tableName,
+    lines: lines,
+    dedupToken: dedupToken,
+    clickhouseSettings: clickhouseSettings as ClickHouseSettings | undefined,
+  };
+}
+
+// How the writer hands a request's rows to its fan-in writer.
+export interface WriterSubmitOptions {
+  dedupToken: string;
+  clickhouseSettings?: ClickHouseSettings | undefined;
+  coalesce?: boolean | undefined;
+  due?: boolean | undefined;
+}
+
 export interface WriterInsertDeps {
   resolveTarget: TableTargetResolver;
   submit: (
     target: FanInInsertTarget,
     rows: Array<JSONObject>,
-    options: {
-      dedupToken: string;
-      clickhouseSettings?: ClickHouseSettings | undefined;
-      coalesce?: boolean | undefined;
-      due?: boolean | undefined;
-    },
+    options: WriterSubmitOptions,
+  ) => Promise<FanInSubmitResult>;
+  // An NDJSON insert's rows, as they came (TelemetryFanInWriter.submitLines).
+  submitLines: (
+    target: FanInInsertTarget,
+    lines: JsonEachRowLines,
+    options: WriterSubmitOptions,
   ) => Promise<FanInSubmitResult>;
   /*
    * True when THIS pod is itself configured to forward inserts to a remote
@@ -295,27 +420,50 @@ export interface WriterInsertDeps {
   waitForAsyncInsert?: boolean | undefined;
 }
 
+const FORWARDING_POD_OUTCOME: WriterInsertOutcome = {
+  statusCode: 503,
+  body: {
+    message:
+      "This pod forwards telemetry inserts to a remote writer (TELEMETRY_WRITER_URL is set); it cannot serve writer inserts. Point workers at the telemetry-writer deployment instead.",
+  },
+};
+
+// A JSON envelope's insert: its body, parsed (parseWriterInsertRequest).
 export async function handleWriterInsert(
   body: unknown,
   deps: WriterInsertDeps,
 ): Promise<WriterInsertOutcome> {
   if (deps.forwardingEnabled) {
-    return {
-      statusCode: 503,
-      body: {
-        message:
-          "This pod forwards telemetry inserts to a remote writer (TELEMETRY_WRITER_URL is set); it cannot serve writer inserts. Point workers at the telemetry-writer deployment instead.",
-      },
-    };
+    return FORWARDING_POD_OUTCOME;
   }
 
-  const parsed: TelemetryWriterInsertRequest | { error: string } =
-    parseWriterInsertRequest(body);
+  return handleParsedWriterInsert(parseWriterInsertRequest(body), deps);
+}
+
+/*
+ * An insert read either way - the envelope's rows (parseWriterInsertRequest)
+ * or an NDJSON insert's lines (parseWriterNdjsonInsertRequest) - or why it
+ * was refused.
+ */
+export async function handleParsedWriterInsert(
+  parsed:
+    | TelemetryWriterInsertRequest
+    | TelemetryWriterLinesInsertRequest
+    | { error: string },
+  deps: WriterInsertDeps,
+): Promise<WriterInsertOutcome> {
+  if (deps.forwardingEnabled) {
+    return FORWARDING_POD_OUTCOME;
+  }
+
   if ("error" in parsed) {
     return { statusCode: 400, body: { message: parsed.error } };
   }
 
-  if (parsed.rows.length === 0) {
+  const rowCount: number =
+    "lines" in parsed ? parsed.lines.rowCount : parsed.rows.length;
+
+  if (rowCount === 0) {
     return { statusCode: 200, body: { rowsAccepted: 0 } };
   }
 
@@ -362,16 +510,17 @@ export async function handleWriterInsert(
     };
   }
 
+  const submitOptions: WriterSubmitOptions = {
+    dedupToken: parsed.dedupToken,
+    clickhouseSettings: effectiveSettings,
+    coalesce: !asksForSyncInsert,
+  };
+
   try {
-    const submission: FanInSubmitResult = await deps.submit(
-      target,
-      parsed.rows,
-      {
-        dedupToken: parsed.dedupToken,
-        clickhouseSettings: effectiveSettings,
-        coalesce: !asksForSyncInsert,
-      },
-    );
+    const submission: FanInSubmitResult =
+      "lines" in parsed
+        ? await deps.submitLines(target, parsed.lines, submitOptions)
+        : await deps.submit(target, parsed.rows, submitOptions);
     await submission.flushed;
   } catch (err) {
     const message: string = err instanceof Error ? err.message : String(err);
@@ -385,5 +534,5 @@ export async function handleWriterInsert(
     };
   }
 
-  return { statusCode: 200, body: { rowsAccepted: parsed.rows.length } };
+  return { statusCode: 200, body: { rowsAccepted: rowCount } };
 }

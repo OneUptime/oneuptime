@@ -41,6 +41,8 @@ describe("ClickHouse ingestion, TelemetryWriterClient, and Fan-In byte-cap optim
     process.env["TELEMETRY_WRITER_URL"];
   const savedWriterCompress: string | undefined =
     process.env["TELEMETRY_WRITER_COMPRESS"];
+  const savedWriterNdjson: string | undefined =
+    process.env["TELEMETRY_WRITER_NDJSON"];
   const savedMaxBatchBytes: string | undefined =
     process.env["TELEMETRY_FANIN_MAX_BATCH_BYTES"];
   const savedMaxPendingBytes: string | undefined =
@@ -49,6 +51,11 @@ describe("ClickHouse ingestion, TelemetryWriterClient, and Fan-In byte-cap optim
   beforeEach(() => {
     process.env["TELEMETRY_WRITER_URL"] = "http://telemetry-writer:3002";
     delete process.env["TELEMETRY_WRITER_COMPRESS"];
+    /*
+     * The JSON envelope, as TELEMETRY_WRITER_NDJSON=false posts it; NDJSON
+     * is TelemetryWriterClient.test.ts's (#12220).
+     */
+    process.env["TELEMETRY_WRITER_NDJSON"] = "false";
     delete process.env["TELEMETRY_FANIN_MAX_BATCH_BYTES"];
     delete process.env["TELEMETRY_FANIN_MAX_PENDING_BYTES"];
   });
@@ -64,6 +71,11 @@ describe("ClickHouse ingestion, TelemetryWriterClient, and Fan-In byte-cap optim
       delete process.env["TELEMETRY_WRITER_COMPRESS"];
     } else {
       process.env["TELEMETRY_WRITER_COMPRESS"] = savedWriterCompress;
+    }
+    if (savedWriterNdjson === undefined) {
+      delete process.env["TELEMETRY_WRITER_NDJSON"];
+    } else {
+      process.env["TELEMETRY_WRITER_NDJSON"] = savedWriterNdjson;
     }
     if (savedMaxBatchBytes === undefined) {
       delete process.env["TELEMETRY_FANIN_MAX_BATCH_BYTES"];

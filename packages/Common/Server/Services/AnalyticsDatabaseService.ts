@@ -62,7 +62,9 @@ import Query from "../Types/AnalyticsDatabase/Query";
 import { OwnedThroughMetadata } from "../../Types/Database/AccessControl/OwnedThrough";
 import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import StreamUtil from "../Utils/Stream";
-import JsonEachRowBody from "../Utils/AnalyticsDatabase/JsonEachRowBody";
+import JsonEachRowBody, {
+  JsonEachRowLines,
+} from "../Utils/AnalyticsDatabase/JsonEachRowBody";
 import BaseService from "./BaseService";
 import {
   ClickHouseSettings,
@@ -209,6 +211,20 @@ export const MigrationExecuteOptions: ClickhouseExecuteOptions = {
     distributed_ddl_task_timeout: String(getDistributedDdlTaskTimeoutSeconds()),
   },
 };
+
+// How insertJsonRows and insertJsonEachRowLines send an insert.
+export interface InsertJsonRowsOptions {
+  /**
+   * Explicit deduplication token for this insert, which makes it
+   * synchronous (getInsertJsonRowsSettings, #11536) - unless the
+   * caller asks for an async insert, which is then sent without it.
+   * Callers must guarantee the token is stable across retries of the
+   * same logical insert and unique otherwise.
+   */
+  dedupToken?: string | undefined;
+  /** Extra per-insert ClickHouse settings, merged last. */
+  clickhouseSettings?: ClickHouseSettings | undefined;
+}
 
 /*
  * The settings an insertJsonRows sends (#11536). A dedup token rides only a
@@ -391,23 +407,57 @@ export default class AnalyticsDatabaseService<
   @CaptureSpan()
   public async insertJsonRows(
     rows: Array<JSONObject>,
-    options?: {
-      /**
-       * Explicit deduplication token for this insert, which makes it
-       * synchronous (getInsertJsonRowsSettings, #11536) - unless the
-       * caller asks for an async insert, which is then sent without it.
-       * Callers must guarantee the token is stable across retries of the
-       * same logical insert and unique otherwise.
-       */
-      dedupToken?: string | undefined;
-      /** Extra per-insert ClickHouse settings, merged last. */
-      clickhouseSettings?: ClickHouseSettings | undefined;
-    },
+    options?: InsertJsonRowsOptions,
   ): Promise<void> {
     if (!rows || rows.length === 0) {
       return;
     }
 
+    /*
+     * What client.insert({ table, values: rows, format: "JSONEachRow" })
+     * sends - the statement, the settings, the same body bytes - but with
+     * the body written in pieces rather than as one string of every row
+     * (JsonEachRowBody). Rows that cannot be written throw before a request
+     * is made, as they did in the client's encoder.
+     */
+    await this.insertJsonEachRow(
+      rows.length,
+      (): Array<Buffer> => {
+        return JsonEachRowBody.encode(rows);
+      },
+      options,
+    );
+  }
+
+  /*
+   * Rows already written as JSONEachRow lines - a worker's, posted to the
+   * telemetry-writer tier as NDJSON (#12220) - inserted as they are: the same
+   * request insertJsonRows sends for the rows they were written from, with no
+   * row parsed or written again.
+   */
+  @CaptureSpan()
+  public async insertJsonEachRowLines(
+    lines: JsonEachRowLines,
+    options?: InsertJsonRowsOptions,
+  ): Promise<void> {
+    if (!lines || lines.rowCount === 0) {
+      return;
+    }
+
+    await this.insertJsonEachRow(
+      lines.rowCount,
+      (): Array<Buffer> => {
+        return lines.chunks;
+      },
+      options,
+    );
+  }
+
+  private async insertJsonEachRow(
+    rowCount: number,
+    getBody: () => Array<Buffer>,
+    options?: InsertJsonRowsOptions,
+  ): Promise<void> {
     const client: ClickhouseClient = this.getIngestClient();
 
     const tableName: string = this.model.tableName;
@@ -426,14 +476,7 @@ export default class AnalyticsDatabaseService<
     });
 
     try {
-      /*
-       * What client.insert({ table, values: rows, format: "JSONEachRow" })
-       * sends - the statement, the settings, the same body bytes - but with
-       * the body written in pieces rather than as one string of every row
-       * (JsonEachRowBody). Rows that cannot be written throw here, before
-       * a request is made, as they did in the client's encoder.
-       */
-      const body: Array<Buffer> = JsonEachRowBody.encode(rows);
+      const body: Array<Buffer> = getBody();
       let encodedBytes: number = 0;
       for (const chunk of body) {
         encodedBytes += chunk.byteLength;
@@ -441,7 +484,7 @@ export default class AnalyticsDatabaseService<
 
       SpanUtil.addAttributesToCurrentSpan({
         "db.collection.name": tableName,
-        "db.clickhouse.rows": rows.length,
+        "db.clickhouse.rows": rowCount,
         "db.clickhouse.bytes": encodedBytes,
       });
 
@@ -459,7 +502,7 @@ export default class AnalyticsDatabaseService<
           "db.collection.name": tableName,
         };
         AppMetrics.getIngestPersistedRowsCounter().add(
-          rows.length,
+          rowCount,
           persistedAttributes,
         );
         if (encodedBytes > 0) {
@@ -473,8 +516,8 @@ export default class AnalyticsDatabaseService<
       }
 
       logger.debug(
-        `ClickHouse insert succeeded for table ${tableName} (${rows.length} rows, ${encodedBytes} bytes) at ${OneUptimeDate.toString(OneUptimeDate.getCurrentDate())}`,
-        { tableName, rows: rows.length, bytes: encodedBytes } as LogAttributes,
+        `ClickHouse insert succeeded for table ${tableName} (${rowCount} rows, ${encodedBytes} bytes) at ${OneUptimeDate.toString(OneUptimeDate.getCurrentDate())}`,
+        { tableName, rows: rowCount, bytes: encodedBytes } as LogAttributes,
       );
     } catch (error) {
       logger.error(
