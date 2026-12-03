@@ -1,9 +1,13 @@
 import DataSecurityRunner, {
+  buildDiscoveryProjectsStatement,
   CONFIGURATION_READ_INTERVAL_IN_HOURS,
   DATA_SECURITY_TURN_TIME_LIMIT_IN_MS,
+  DISCOVERY_PROJECTS_PAGE_SIZE,
   getConnectionDataSecurityLevel,
   getFingerprintKey,
 } from "../../../../Server/Utils/DataSecurity/DataSecurityRunner";
+import { DECLARED_STORE_DISCOVERED_FROM } from "../../../../Server/Utils/DataSecurity/DeclaredDataStores";
+import EntityType from "../../../../Types/Telemetry/EntityType";
 import * as AwsReader from "../../../../Server/Utils/DataSecurity/Cloud/Aws/AwsDataSecurityReader";
 import * as AzureReader from "../../../../Server/Utils/DataSecurity/Cloud/Azure/AzureDataSecurityReader";
 import * as GcpReader from "../../../../Server/Utils/DataSecurity/Cloud/Gcp/GcpDataSecurityReader";
@@ -77,6 +81,7 @@ import DataCategory from "../../../../Types/DataSecurity/DataCategory";
 import DataConfidence from "../../../../Types/DataSecurity/DataConfidence";
 import DataSensitivity from "../../../../Types/DataSecurity/DataSensitivity";
 import {
+  DATA_STORE_KINDS,
   DataStoreKind,
   DataStoreProvider,
   TELEMETRY_DATA_STORE_KINDS,
@@ -446,6 +451,251 @@ describe("listProjectIds", () => {
         `SELECT DISTINCT "projectId" FROM ${table} WHERE "deletedAt" IS NULL`,
       );
     }
+  });
+});
+
+/*
+ * The projects the quarter-hourly discovery is queued for (#12346): those
+ * it has something to do for, every one of them, a page at a time - never
+ * every project that sent telemetry yesterday, which listProjectIds lists
+ * for the other crons.
+ */
+describe("buildDiscoveryProjectsStatement", () => {
+  // The statement on one line: what it asks, however it is laid out.
+  function statementOf(data: { afterProjectId: string; limit: number }): {
+    sql: string;
+    params: Array<unknown>;
+  } {
+    const statement: { sql: string; params: Array<unknown> } =
+      buildDiscoveryProjectsStatement(data);
+
+    return { ...statement, sql: statement.sql.replace(/\s+/g, " ") };
+  }
+
+  test("a project with a store source, a store to keep, or security data to declare; never only telemetry", () => {
+    const statement: { sql: string; params: Array<unknown> } = statementOf({
+      afterProjectId: PROJECT_ID.toString(),
+      limit: 250,
+    });
+
+    for (const table of [
+      "CloudConnection",
+      "DatabaseServer",
+      "SecurityEventConnection",
+      "SecurityLogSource",
+      "SecurityTelemetrySource",
+      "DetectionRule",
+      "NetworkDevice",
+      "InventoryItem",
+      "DataStore",
+      "CloudResource",
+    ]) {
+      expect(statement.sql).toContain(
+        `SELECT 1 FROM "${table}" WHERE "projectId" = p."_id" AND "deletedAt" IS NULL`,
+      );
+    }
+
+    // Live services alone are no reason: the telemetry scan makes their stores.
+    expect(statement.sql).not.toContain('"Service"');
+    expect(statement.sql).toContain('p."deletedAt" IS NULL');
+    expect(statement.sql).toContain('p."_id" > $1::uuid');
+    expect(statement.sql).toContain('ORDER BY p."_id" ASC');
+    expect(statement.sql).toContain("LIMIT $2");
+    expect(statement.params[0]).toBe(PROJECT_ID.toString());
+    expect(statement.params[1]).toBe(250);
+    expect(statement.params[2]).toBe(EntityType.Database);
+  });
+
+  test("a store keeps its project listed while a sweep or OneUptime keeps it; a service's telemetry never does", () => {
+    const statement: { sql: string; params: Array<unknown> } = statementOf({
+      afterProjectId: PROJECT_ID.toString(),
+      limit: 10,
+    });
+    const kinds: Array<string> = statement.params[3] as Array<string>;
+    const sources: Array<string> = statement.params[4] as Array<string>;
+
+    expect(statement.sql).toContain(
+      `SELECT 1 FROM "DataStore" WHERE "projectId" = p."_id" AND "deletedAt" IS NULL AND "kind" = ANY($4::text[]) AND "isArchived" = false AND "discoveredFrom" = ANY($5::text[])`,
+    );
+
+    for (const kind of TELEMETRY_DATA_STORE_KINDS) {
+      expect(kinds).not.toContain(kind);
+    }
+
+    expect(kinds).toEqual(
+      expect.arrayContaining([
+        DataStoreKind.AwsS3Bucket,
+        DataStoreKind.PostgreSql,
+        DataStoreKind.SecurityEvents,
+        DataStoreKind.NetworkFlows,
+      ]),
+    );
+    expect(kinds).toHaveLength(
+      DATA_STORE_KINDS.length - TELEMETRY_DATA_STORE_KINDS.length,
+    );
+    // What archives a store: its sweep, or OneUptime, once its data is gone.
+    expect([...sources].sort()).toEqual(
+      [
+        "Cloud inventory",
+        "Database product",
+        "Service map",
+        DECLARED_STORE_DISCOVERED_FROM,
+      ].sort(),
+    );
+  });
+
+  test("a data-store resource of the cloud inventory, or a database on the service map, lists its project; another resource does not", () => {
+    const statement: { sql: string; params: Array<unknown> } = statementOf({
+      afterProjectId: PROJECT_ID.toString(),
+      limit: 10,
+    });
+    const types: Array<string> = statement.params[5] as Array<string>;
+
+    expect(statement.sql).toContain(
+      `SELECT 1 FROM "CloudResource" WHERE "projectId" = p."_id" AND "deletedAt" IS NULL AND "isArchived" = false AND "cloudResourceType" = ANY($6::text[])`,
+    );
+    expect(statement.sql).toContain(
+      `SELECT 1 FROM "InventoryItem" WHERE "projectId" = p."_id" AND "deletedAt" IS NULL AND "entityType" = $3 AND "isArchived" = false`,
+    );
+    expect(types).toEqual(
+      expect.arrayContaining([
+        "AWS::S3::Bucket",
+        "AWS::RDS::DBInstance",
+        "Microsoft.Storage/storageAccounts",
+        "gcs_bucket",
+      ]),
+    );
+    expect(types).not.toContain("AWS::EC2::Instance");
+    expect(types).not.toContain("AWS::SQS::Queue");
+  });
+
+  test("a page holds at least one project, a whole number of them", () => {
+    expect(
+      buildDiscoveryProjectsStatement({
+        afterProjectId: PROJECT_ID.toString(),
+        limit: 0,
+      }).params[1],
+    ).toBe(1);
+    expect(
+      buildDiscoveryProjectsStatement({
+        afterProjectId: PROJECT_ID.toString(),
+        limit: 12.7,
+      }).params[1],
+    ).toBe(12);
+  });
+});
+
+describe("listDiscoveryProjectIds", () => {
+  // Project ids in order, as Postgres pages them.
+  function projectIdsOf(count: number, from: number = 0): Array<string> {
+    return Array.from({ length: count }, (_: unknown, index: number) => {
+      return `00000000-0000-4000-8000-${(from + index)
+        .toString()
+        .padStart(12, "0")}`;
+    });
+  }
+
+  test("every project, however many: a page at a time, each after the last", async () => {
+    const all: Array<string> = projectIdsOf(
+      DISCOVERY_PROJECTS_PAGE_SIZE * 2 + 5,
+    );
+
+    querySpy.mockImplementation((async (
+      _sql: string,
+      params: Array<unknown>,
+    ) => {
+      const after: string = params[0] as string;
+      const limit: number = params[1] as number;
+
+      return all
+        .filter((projectId: string): boolean => {
+          return projectId > after;
+        })
+        .slice(0, limit)
+        .map((projectId: string): JSONObject => {
+          return { projectId };
+        });
+    }) as never);
+
+    const ids: Array<ObjectID> =
+      await DataSecurityRunner.listDiscoveryProjectIds();
+
+    expect(ids.map(String)).toEqual(all);
+    expect(querySpy).toHaveBeenCalledTimes(3);
+    expect(
+      querySpy.mock.calls.map((call: Array<unknown>): unknown => {
+        return (call[1] as Array<unknown>)[0];
+      }),
+    ).toEqual([
+      "00000000-0000-0000-0000-000000000000",
+      all[DISCOVERY_PROJECTS_PAGE_SIZE - 1],
+      all[DISCOVERY_PROJECTS_PAGE_SIZE * 2 - 1],
+    ]);
+    expect(querySpy.mock.calls[0]![0]).toBe(
+      buildDiscoveryProjectsStatement({
+        afterProjectId: "00000000-0000-0000-0000-000000000000",
+        limit: DISCOVERY_PROJECTS_PAGE_SIZE,
+      }).sql,
+    );
+  });
+
+  test("a full last page is followed by one more read, which ends the list", async () => {
+    const all: Array<string> = projectIdsOf(DISCOVERY_PROJECTS_PAGE_SIZE);
+
+    querySpy.mockImplementation((async (
+      _sql: string,
+      params: Array<unknown>,
+    ) => {
+      return all
+        .filter((projectId: string): boolean => {
+          return projectId > (params[0] as string);
+        })
+        .map((projectId: string): JSONObject => {
+          return { projectId };
+        });
+    }) as never);
+
+    expect(await DataSecurityRunner.listDiscoveryProjectIds()).toHaveLength(
+      DISCOVERY_PROJECTS_PAGE_SIZE,
+    );
+    expect(querySpy).toHaveBeenCalledTimes(2);
+  });
+
+  test("an id that is no project's is left out", async () => {
+    querySpy.mockResolvedValue([
+      { projectId: PROJECT_ID.toString() },
+      { projectId: "not-a-project" },
+      { projectId: null },
+      {},
+    ] as never);
+
+    expect(
+      (await DataSecurityRunner.listDiscoveryProjectIds()).map(String),
+    ).toEqual([PROJECT_ID.toString()]);
+    expect(querySpy).toHaveBeenCalledTimes(1);
+  });
+
+  test("a page that names no project past its cursor ends the list, each project listed once", async () => {
+    // The same full page over and over, as a broken driver might give it.
+    querySpy.mockResolvedValue(
+      Array.from({ length: DISCOVERY_PROJECTS_PAGE_SIZE }, () => {
+        return { projectId: PROJECT_ID.toString() };
+      }) as never,
+    );
+
+    const ids: Array<ObjectID> =
+      await DataSecurityRunner.listDiscoveryProjectIds();
+
+    expect(querySpy).toHaveBeenCalledTimes(2);
+    expect(ids.map(String)).toEqual([PROJECT_ID.toString()]);
+  });
+
+  test("a list that cannot be read fails, so the cron's run says so", async () => {
+    querySpy.mockRejectedValue(new Error("Postgres went away") as never);
+
+    await expect(DataSecurityRunner.listDiscoveryProjectIds()).rejects.toThrow(
+      "Postgres went away",
+    );
   });
 });
 

@@ -43,6 +43,7 @@ import {
 } from "./Content/SearchStoreHttp";
 import { assertDatabaseConnectionAllowed } from "../DataObservability/DatabaseConnectionGuard";
 import DataSecurityDiscovery from "./DataSecurityDiscovery";
+import { DECLARED_STORE_DISCOVERED_FROM } from "./DeclaredDataStores";
 import { queueDataStoreOwnerProposals } from "./DataSecurityJobs";
 import DataSecurityFindingWriter, {
   CustomDataTypeSummary,
@@ -115,12 +116,15 @@ import OneUptimeDate from "../../../Types/Date";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import {
+  DATA_STORE_KINDS,
   DataStoreKind,
   DataStoreKindInfo,
   DataStoreProvider,
   getDataStoreKindInfo,
   isSearchEngineDataStoreKind,
+  TELEMETRY_DATA_STORE_KINDS,
 } from "../../../Types/DataSecurity/DataStoreKind";
+import EntityType from "../../../Types/Telemetry/EntityType";
 import {
   compileCustomDataType,
   customDataTypeId,
@@ -252,6 +256,108 @@ interface ScanSetup {
   customTypes: Map<string, CustomDataTypeSummary>;
 }
 
+// The most projects one statement of the discovery list returns.
+export const DISCOVERY_PROJECTS_PAGE_SIZE: number = 1000;
+
+// Before every project id: where the discovery list starts.
+const FIRST_PROJECT_ID: string = "00000000-0000-0000-0000-000000000000";
+
+// The cloud inventory types discovery reads as stores.
+const DISCOVERY_CLOUD_RESOURCE_TYPES: Array<string> = DATA_STORE_KINDS.map(
+  (info: DataStoreKindInfo): string | undefined => {
+    return info.cloudResourceType;
+  },
+).filter((type: string | undefined): type is string => {
+  return Boolean(type);
+});
+
+// The kinds of every store but a service's telemetry, which no sweep keeps.
+const DISCOVERY_STORE_KINDS: Array<string> = DATA_STORE_KINDS.map(
+  (info: DataStoreKindInfo): string => {
+    return info.kind;
+  },
+).filter((kind: string): boolean => {
+  return !TELEMETRY_DATA_STORE_KINDS.includes(kind as DataStoreKind);
+});
+
+/*
+ * Where a store discovery keeps comes from: a sweep, which archives it once
+ * its source no longer lists it, or OneUptime, which archives it once the
+ * project holds no such data (DeclaredDataStores).
+ */
+const DISCOVERY_KEPT_STORE_SOURCES: Array<string> = [
+  "Cloud inventory",
+  "Database product",
+  "Service map",
+  DECLARED_STORE_DISCOVERED_FROM,
+];
+
+/*
+ * The projects discovery has something to do for, after `afterProjectId`,
+ * in id order (#12346):
+ *
+ *  - one with a store source: a cloud connection, a data-store resource in
+ *    its cloud inventory, a database server, a database on its service map;
+ *  - one with a store a sweep keeps, or OneUptime declares, still listed:
+ *    it is archived once its source, or its data, is gone;
+ *  - one whose Security Events reads something - a connection, a log or
+ *    telemetry source, a cloud connection's audit trail, or a detection
+ *    rule, which Security Events' setup tests with events of its own - or
+ *    whose devices report network flows, so the stores OneUptime keeps for
+ *    its security are declared without anyone opening Data Security first
+ *    (#10398).
+ *
+ * A project that only sends telemetry is not one: the telemetry scan makes
+ * its stores. Each EXISTS is one probe of an index that leads with the
+ * project, cheapest first.
+ */
+export function buildDiscoveryProjectsStatement(data: {
+  afterProjectId: string;
+  limit: number;
+}): { sql: string; params: Array<unknown> } {
+  const isLive: string = `"projectId" = p."_id" AND "deletedAt" IS NULL`;
+
+  return {
+    sql: `SELECT p."_id"::text AS "projectId"
+FROM "Project" p
+WHERE p."deletedAt" IS NULL
+  AND p."_id" > $1::uuid
+  AND (
+    EXISTS (SELECT 1 FROM "CloudConnection" WHERE ${isLive})
+    OR EXISTS (SELECT 1 FROM "DatabaseServer" WHERE ${isLive})
+    OR EXISTS (SELECT 1 FROM "SecurityEventConnection" WHERE ${isLive})
+    OR EXISTS (SELECT 1 FROM "SecurityLogSource" WHERE ${isLive})
+    OR EXISTS (SELECT 1 FROM "SecurityTelemetrySource" WHERE ${isLive})
+    OR EXISTS (SELECT 1 FROM "DetectionRule" WHERE ${isLive})
+    OR EXISTS (SELECT 1 FROM "NetworkDevice" WHERE ${isLive})
+    OR EXISTS (
+      SELECT 1 FROM "InventoryItem"
+      WHERE ${isLive} AND "entityType" = $3 AND "isArchived" = false
+    )
+    OR EXISTS (
+      SELECT 1 FROM "DataStore"
+      WHERE ${isLive} AND "kind" = ANY($4::text[]) AND "isArchived" = false
+        AND "discoveredFrom" = ANY($5::text[])
+    )
+    OR EXISTS (
+      SELECT 1 FROM "CloudResource"
+      WHERE ${isLive} AND "isArchived" = false
+        AND "cloudResourceType" = ANY($6::text[])
+    )
+  )
+ORDER BY p."_id" ASC
+LIMIT $2`,
+    params: [
+      data.afterProjectId,
+      Math.max(1, Math.floor(data.limit)),
+      EntityType.Database,
+      DISCOVERY_STORE_KINDS,
+      DISCOVERY_KEPT_STORE_SOURCES,
+      DISCOVERY_CLOUD_RESOURCE_TYPES,
+    ],
+  };
+}
+
 export default class DataSecurityRunner {
   /*
    * Every project with something Data Security may watch - and, so the
@@ -281,6 +387,62 @@ export default class DataSecurityRunner {
       .map((row: { projectId: string }) => {
         return new ObjectID(row.projectId);
       });
+  }
+
+  /*
+   * The projects discovery has something to do for (#12346), every one of
+   * them, a page at a time (buildDiscoveryProjectsStatement) - never the
+   * projects that only sent telemetry, whose stores the telemetry scan
+   * makes, which listProjectIds lists for the other crons.
+   */
+  public static async listDiscoveryProjectIds(): Promise<Array<ObjectID>> {
+    const projectIds: Array<ObjectID> = [];
+    const listed: Set<string> = new Set();
+    let afterProjectId: string = FIRST_PROJECT_ID;
+
+    while (true) {
+      const statement: { sql: string; params: Array<unknown> } =
+        buildDiscoveryProjectsStatement({
+          afterProjectId,
+          limit: DISCOVERY_PROJECTS_PAGE_SIZE,
+        });
+      const rows: unknown =
+        await DataStoreService.getRepository().manager.query(
+          statement.sql,
+          statement.params,
+        );
+      const page: Array<string> = (Array.isArray(rows) ? rows : [])
+        .map((row: { projectId?: unknown }): string => {
+          return String(row?.projectId || "");
+        })
+        .filter((projectId: string): boolean => {
+          return ObjectID.isValidUUID(projectId);
+        });
+      let added: number = 0;
+
+      for (const projectId of page) {
+        if (!listed.has(projectId)) {
+          listed.add(projectId);
+          projectIds.push(new ObjectID(projectId));
+          added++;
+        }
+      }
+
+      const last: string | undefined = page[page.length - 1];
+
+      // A short page is the last; one that lists nothing new never loops.
+      if (
+        !Array.isArray(rows) ||
+        rows.length < DISCOVERY_PROJECTS_PAGE_SIZE ||
+        added === 0 ||
+        !last ||
+        last === afterProjectId
+      ) {
+        return projectIds;
+      }
+
+      afterProjectId = last;
+    }
   }
 
   /*

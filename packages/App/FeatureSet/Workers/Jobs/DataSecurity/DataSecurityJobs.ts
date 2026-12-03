@@ -61,7 +61,9 @@ import ObjectID from "Common/Types/ObjectID";
  * DATA SECURITY'S SCHEDULE.
  *
  *  - Every 15 minutes, discover each project's stores from inventory, the
- *    Database product and the service map.
+ *    Database product and the service map: each project with one of them,
+ *    a store they found, or Security Events or network devices, whose
+ *    stores OneUptime declares (listDiscoveryProjectIds, #12346).
  *  - Every hour, read the configuration of the cloud connections that are
  *    due (a day since the last read, or a cloud change since), and scan
  *    each project's telemetry.
@@ -120,7 +122,7 @@ RunCron(
     timeoutInMS: 14 * 60 * 1000,
   },
   async () => {
-    for (const projectId of await DataSecurityRunner.listProjectIds()) {
+    for (const projectId of await DataSecurityRunner.listDiscoveryProjectIds()) {
       await queueDataSecurityDiscovery(projectId);
     }
   },

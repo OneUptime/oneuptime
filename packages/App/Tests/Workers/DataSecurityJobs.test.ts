@@ -31,6 +31,7 @@ const mockAddJob: jest.Mock = jest.fn(() => {
   return Promise.resolve(undefined);
 });
 const mockListProjectIds: jest.Mock = jest.fn();
+const mockListDiscoveryProjectIds: jest.Mock = jest.fn();
 const mockDueConnections: jest.Mock = jest.fn();
 const mockClaimDueStores: jest.Mock = jest.fn();
 const mockScanTelemetry: jest.Mock = jest.fn();
@@ -78,6 +79,7 @@ jest.mock("Common/Server/Utils/DataSecurity/DataSecurityRunner", () => {
     __esModule: true,
     default: {
       listProjectIds: mockListProjectIds,
+      listDiscoveryProjectIds: mockListDiscoveryProjectIds,
       dueConnections: mockDueConnections,
       claimDueStores: mockClaimDueStores,
       scanTelemetry: mockScanTelemetry,
@@ -444,6 +446,7 @@ beforeEach(() => {
 
   for (const mock of [
     mockListProjectIds,
+    mockListDiscoveryProjectIds,
     mockDueConnections,
     mockClaimDueStores,
     mockScanTelemetry,
@@ -459,6 +462,10 @@ beforeEach(() => {
   }
 
   mockListProjectIds.mockResolvedValue([PROJECT_A, PROJECT_B] as never);
+  mockListDiscoveryProjectIds.mockResolvedValue([
+    PROJECT_A,
+    PROJECT_B,
+  ] as never);
   mockDueConnections.mockResolvedValue([] as never);
   mockClaimDueStores.mockResolvedValue([] as never);
   mockScanTelemetry.mockResolvedValue(undefined as never);
@@ -568,10 +575,12 @@ describe("Data Security jobs: what each cron queues", () => {
     await cron();
   }
 
-  test("Discover queues one discovery per project, and discovers nothing itself", async () => {
+  test("Discover queues one discovery per project it has something to do for, and discovers nothing itself", async () => {
     await runCron("DataSecurity:Discover");
 
-    expect(mockListProjectIds).toHaveBeenCalledTimes(1);
+    // Its own list (#12346): never every project that only sent telemetry.
+    expect(mockListDiscoveryProjectIds).toHaveBeenCalledTimes(1);
+    expect(mockListProjectIds).not.toHaveBeenCalled();
     expect(mockDiscoverProject).not.toHaveBeenCalled();
     expect(queuedSinceReset()).toEqual([
       [
@@ -722,6 +731,7 @@ describe("Data Security jobs: what each cron queues", () => {
 
   test("a cron with nothing due queues nothing", async () => {
     mockListProjectIds.mockResolvedValue([] as never);
+    mockListDiscoveryProjectIds.mockResolvedValue([] as never);
 
     for (const cron of CRONS) {
       await runCron(cron.name);
@@ -733,8 +743,12 @@ describe("Data Security jobs: what each cron queues", () => {
   test("a cron that cannot list what is due fails, so the failure is seen", async () => {
     const failure: Error = new Error("Postgres went away");
     mockListProjectIds.mockRejectedValue(failure as never);
+    mockListDiscoveryProjectIds.mockRejectedValue(failure as never);
 
     await expect(runCron("DataSecurity:Discover")).rejects.toThrow(failure);
+    await expect(runCron("DataSecurity:ScanTelemetry")).rejects.toThrow(
+      failure,
+    );
   });
 });
 
