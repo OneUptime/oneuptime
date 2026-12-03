@@ -32,7 +32,10 @@ import Pill from "Common/UI/Components/Pill/Pill";
 import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import { APP_API_URL } from "Common/UI/Config";
-import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
+import ModelAPI, {
+  ListResult,
+  RequestOptions,
+} from "Common/UI/Utils/ModelAPI/ModelAPI";
 import Navigation from "Common/UI/Utils/Navigation";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
@@ -188,6 +191,12 @@ const ActiveIncidents: FunctionComponent<CrossProjectPageProps> = (
     }
   };
 
+  // The list's reads: across projects, only incidents not resolved yet.
+  const listRequestOptions: RequestOptions = {
+    isMultiTenantRequest: true,
+    overrideRequestUrl: getActiveIncidentsListUrl(),
+  };
+
   const viewButtons: ReactElement = (
     <div className="mb-3 flex flex-wrap items-center gap-3">
       <FilterButtons
@@ -234,11 +243,8 @@ const ActiveIncidents: FunctionComponent<CrossProjectPageProps> = (
         }}
         isDeleteable={false}
         query={VIEWS[view].query}
-        fetchRequestOptions={{
-          isMultiTenantRequest: true,
-          // Only incidents not resolved yet, by each project's own states.
-          overrideRequestUrl: getActiveIncidentsListUrl(),
-        }}
+        // Each project's own states say which of its incidents are resolved.
+        fetchRequestOptions={listRequestOptions}
         /*
          * The incidents of every project are listed, so a change in any of
          * them reads the page again - not only one in the open project.
