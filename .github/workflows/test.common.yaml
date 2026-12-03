@@ -183,6 +183,13 @@ jobs:
       # streaming Azure connection each minute (DueConnectionReadsPostgres,
       # #12343). A schema of its own, dropped after.
       RUN_POSTGRES_DUE_CONNECTION_READS_TESTS: "true"
+      # A cloud connection's reads and listings add only what they can: past
+      # 10,000 rows every live one is held, another connection's rows are
+      # left to it, ingest's are linked without a create, and the resource
+      # budget stops a read rather than reading again every minute
+      # (CloudConnectionResourceSyncPostgres, #12341). A schema of its own,
+      # dropped after.
+      RUN_POSTGRES_CLOUD_RESOURCE_SYNC_TESTS: "true"
     steps:
       - uses: actions/checkout@v4
       # Core is the Community Edition by construction: it must build and pass

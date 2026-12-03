@@ -920,10 +920,14 @@ export default class CloudConnectionLanes {
     > = [];
 
     try {
-      // A cost given by resource but not by Region takes its resource's.
+      /*
+       * A cost given by resource but not by Region takes its resource's -
+       * and a cost of a resource archived since, its tags.
+       */
       linked = await CloudConnectionResourceSync.loadLinked({
         projectId: data.projectId,
         connectionId: data.connectionId,
+        withRecentlyArchived: true,
       });
 
       read = await data.connector.readCosts(data.settings, {

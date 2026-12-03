@@ -42,6 +42,7 @@ import {
 import { findCollectorMessagingQueues } from "./CloudCollectorQueuesReader";
 import CloudConnectionResourceSync, {
   CloudConnectionSyncResult,
+  getResourceBudgetWarning,
 } from "./CloudConnectionResourceSync";
 import CloudConnectionLanes, {
   CloudChangesLaneOutcome,
@@ -559,6 +560,15 @@ export default class CloudConnectionPullRunner {
         });
 
       warnings.push(...inventory.warnings);
+
+      /*
+       * The project's budget refused new resources: said once, and not a
+       * reason to read again within a minute - the next read is on the
+       * connection's interval, and adds them once some are archived.
+       */
+      if (synced.budgetReached || inventory.synced?.budgetReached) {
+        warnings.push(getResourceBudgetWarning());
+      }
 
       // What changed, after the inventory: a just-listed resource is matched.
       const changes: CloudChangesLaneOutcome =

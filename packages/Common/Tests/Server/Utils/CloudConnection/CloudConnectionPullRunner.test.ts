@@ -20,8 +20,10 @@ import IsNull from "../../../../Types/BaseDatabase/IsNull";
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
 import CloudConnection from "../../../../Models/DatabaseModels/CloudConnection";
 import CloudConnectionService from "../../../../Server/Services/CloudConnectionService";
+import CloudResourceService from "../../../../Server/Services/CloudResourceService";
 import CloudConnectionResourceSync, {
   CloudConnectionSyncResult,
+  getResourceBudgetWarning,
 } from "../../../../Server/Utils/CloudConnection/CloudConnectionResourceSync";
 import CloudConnectionLanes from "../../../../Server/Utils/CloudConnection/CloudConnectionLanes";
 import CloudConnectorRegistry from "../../../../Server/Utils/CloudConnection/CloudConnectorRegistry";
@@ -32,6 +34,7 @@ import CloudStreamReadings from "../../../../Server/Utils/CloudConnection/CloudS
 import {
   CloudConnectionSettings,
   CloudConnector,
+  CloudInventoryResult,
   CloudReadOptions,
   CloudReadResult,
 } from "../../../../Server/Utils/CloudConnection/CloudConnectorTypes";
@@ -324,6 +327,45 @@ describe("a read that works", () => {
       "More resources were found than one read adds: the next read adds the rest.",
     );
   });
+
+  test("a read whose new resources the project's budget refused is a success, says so, and reads again after the connection's interval (#12341)", async () => {
+    jest
+      .spyOn(CloudConnectionResourceSync, "sync")
+      .mockResolvedValue({ ...SYNCED, hasMore: false, budgetReached: true });
+
+    const outcome: CloudConnectionPullOutcome = await run();
+
+    expect(outcome.status).toBe("success");
+    expect(lastRecord()["nextPullAt"]).toEqual(
+      new Date(NOW.getTime() + 10 * MINUTE),
+    );
+    expect((lastRecord()["lastPullResult"] as JSONObject)["warnings"]).toEqual([
+      getResourceBudgetWarning(),
+    ]);
+  });
+
+  test("the budget's warning names the budget, or says discovery is off", () => {
+    const previous: string | undefined =
+      process.env["CLOUD_RESOURCE_AUTO_CREATE_BUDGET"];
+
+    try {
+      process.env["CLOUD_RESOURCE_AUTO_CREATE_BUDGET"] = "1200";
+      expect(getResourceBudgetWarning()).toBe(
+        "New cloud resources are not added: the project holds its budget of 1200 live resources (CLOUD_RESOURCE_AUTO_CREATE_BUDGET). They are added once some are archived.",
+      );
+
+      process.env["CLOUD_RESOURCE_AUTO_CREATE_BUDGET"] = "0";
+      expect(getResourceBudgetWarning()).toBe(
+        "New cloud resources are not added: resource discovery is turned off (CLOUD_RESOURCE_AUTO_CREATE_BUDGET is 0).",
+      );
+    } finally {
+      if (previous === undefined) {
+        delete process.env["CLOUD_RESOURCE_AUTO_CREATE_BUDGET"];
+      } else {
+        process.env["CLOUD_RESOURCE_AUTO_CREATE_BUDGET"] = previous;
+      }
+    }
+  });
 });
 
 /*
@@ -482,6 +524,106 @@ describe("the read's clock", () => {
   });
 });
 
+/*
+ * #12341: a read and a listing whose new resources the project's budget
+ * refuses, end to end - a connector that finds 2,000 resources the
+ * connection does not hold, the read's and the listing's own syncs, and a
+ * budget that refuses every create.
+ */
+describe("a connection at the project's resource budget", () => {
+  test("finds 2,000 new resources, read and listed: a success, the budget said once, the next read and listing on their intervals", async () => {
+    const found: Array<CloudMonitoredResource> = Array.from(
+      { length: 2000 },
+      (_value: unknown, index: number): CloudMonitoredResource => {
+        return {
+          ...EC2,
+          name: `i-${index}`,
+          providerResourceId: `arn:aws:ec2:us-east-1:123456789012:instance/i-${index}`,
+          identityKey: `aws|123456789012|us-east-1|aws::ec2::instance|instanceid=i-${index}`,
+        };
+      },
+    );
+
+    jest.spyOn(CloudConnectionResourceSync, "sync").mockRestore();
+    readResult = async () => {
+      return result({
+        resources: found.map((resource: CloudMonitoredResource) => {
+          return { resource };
+        }),
+      });
+    };
+
+    const connector: CloudConnector = {
+      provider: CloudProvider.AWS,
+      validateSettings: () => {},
+      testConnection: async () => {
+        throw new Error("not used");
+      },
+      read: async (): Promise<CloudReadResult> => {
+        return await readResult();
+      },
+      readInventory: async (): Promise<CloudInventoryResult> => {
+        return {
+          items: found.map((resource: CloudMonitoredResource) => {
+            return {
+              resource,
+              tags: {},
+              properties: {},
+              relationships: [],
+              endpoints: [],
+            };
+          }),
+          accounts: [],
+          completelyListed: [],
+          warnings: [],
+          complete: true,
+        };
+      },
+    };
+    jest
+      .spyOn(CloudConnectorRegistry, "getConnector")
+      .mockReturnValue(connector);
+
+    // None of them is a row yet, and the budget refuses every create.
+    jest.spyOn(CloudResourceService, "findBy").mockResolvedValue([]);
+    const findOrCreate: jest.SpyInstance = jest
+      .spyOn(CloudResourceService, "findOrCreateMonitoredResource")
+      .mockResolvedValue({
+        cloudResource: null,
+        created: false,
+        isOverBudget: true,
+      });
+    jest.spyOn(CloudResourceService, "getRepository").mockReturnValue({
+      manager: {
+        query: async (): Promise<unknown> => {
+          return [[], 0];
+        },
+      },
+    } as never);
+    jest
+      .spyOn(CloudConnectionLanes, "runChanges")
+      .mockResolvedValue({ ran: false, warnings: [], recorded: 0 });
+    jest.spyOn(CloudConnectionLanes, "keepAccounts").mockResolvedValue();
+
+    const outcome: CloudConnectionPullOutcome = await run();
+
+    // One refusal for the read, one for the listing: not 500 each.
+    expect(findOrCreate).toHaveBeenCalledTimes(2);
+    expect(outcome.status).toBe("success");
+    expect((lastRecord()["lastPullResult"] as JSONObject)["warnings"]).toEqual([
+      getResourceBudgetWarning(),
+    ]);
+    // The next read after the connection's interval, not a minute...
+    expect(lastRecord()["nextPullAt"]).toEqual(
+      new Date(NOW.getTime() + 10 * MINUTE),
+    );
+    // ...and the next listing after the inventory's, not on that read.
+    expect((lastRecord()["pullState"] as JSONObject)["inventoryListedAt"]).toBe(
+      NOW.toISOString(),
+    );
+  });
+});
+
 describe("the inventory's part of a read", () => {
   test("a listing with resources left to add makes the read partial: the next read, a minute later, adds the rest", async () => {
     jest.spyOn(CloudConnectionLanes, "runInventory").mockResolvedValue({
@@ -503,6 +645,32 @@ describe("the inventory's part of a read", () => {
     expect(lastRecord()["nextPullAt"]).toEqual(
       new Date(NOW.getTime() + MINUTE),
     );
+  });
+
+  test("a listing the project's budget stopped is not partial: the next read is on the connection's interval, and the budget is said once (#12341)", async () => {
+    jest
+      .spyOn(CloudConnectionResourceSync, "sync")
+      .mockResolvedValue({ ...SYNCED, budgetReached: true });
+    jest.spyOn(CloudConnectionLanes, "runInventory").mockResolvedValue({
+      ran: true,
+      warnings: [],
+      accounts: [],
+      listedInFull: [],
+      synced: { ...SYNCED, hasMore: false, budgetReached: true },
+    });
+    jest
+      .spyOn(CloudConnectionLanes, "runChanges")
+      .mockResolvedValue({ ran: false, warnings: [], recorded: 0 });
+
+    const outcome: CloudConnectionPullOutcome = await run();
+
+    expect(outcome.status).toBe("success");
+    expect(lastRecord()["nextPullAt"]).toEqual(
+      new Date(NOW.getTime() + 10 * MINUTE),
+    );
+    expect((lastRecord()["lastPullResult"] as JSONObject)["warnings"]).toEqual([
+      getResourceBudgetWarning(),
+    ]);
   });
 
   test("the accounts are marked listed in full as the inventory says, at the read's time", async () => {

@@ -28,12 +28,18 @@ import ObjectID from "../../../../Types/ObjectID";
  * created with its tags already on it and linked; and one of a type listed
  * in full for its account, which the listing lacks, is archived - while a
  * type listed only in part, or another account's resource, is left alone.
- * `jest` is the global one.
+ * One another connection holds is left to it, one no connection holds is
+ * linked without a create, the connection's own archived one is held, and
+ * a listing at the project's resource budget stops there rather than
+ * listing again within a minute (#12341). `jest` is the global one.
  */
 
 const PROJECT: ObjectID = new ObjectID("11111111-1111-4111-8111-111111111111");
 const CONNECTION: ObjectID = new ObjectID(
   "33333333-3333-4333-8333-333333333333",
+);
+const OTHER_CONNECTION: ObjectID = new ObjectID(
+  "44444444-4444-4444-8444-444444444444",
 );
 const ACCOUNT: string = "123456789012";
 const LISTED_AT: Date = new Date("2026-10-26T10:00:00.000Z");
@@ -101,9 +107,15 @@ function held(
   return { id: nextId(), resource, isArchived, tags, fingerprint };
 }
 
-function modelOf(row: Held): CloudResource {
+function modelOf(
+  row: Held,
+  holder: ObjectID | null = CONNECTION,
+): CloudResource {
   const model: CloudResource = new CloudResource();
   model.id = row.id;
+  if (holder) {
+    model.cloudConnectionId = holder;
+  }
   model.resourceIdentifier = buildCloudMonitoredResourceIdentifier(
     row.resource,
   );
@@ -134,6 +146,8 @@ function markedListedIds(): Array<string> {
 }
 
 let holding: Array<Held>;
+// The project's rows the connection does not hold: whose they are, or null.
+let others: Array<{ row: Held; holder: ObjectID | null }>;
 let createdCalls: Array<{
   resource: CloudMonitoredResource;
   inventory: unknown;
@@ -163,17 +177,97 @@ function linkedIds(): Array<string> {
     });
 }
 
+// What a QueryHelper operator carries: a Raw one's parameters.
+function operatorValues(operator: unknown): Array<string> {
+  const parameters: Record<string, unknown> =
+    (operator as { _objectLiteralParameters?: Record<string, unknown> })
+      ._objectLiteralParameters || {};
+
+  return Object.values(parameters).flatMap((value: unknown): Array<string> => {
+    return Array.isArray(value) ? value.map(String) : [String(value)];
+  });
+}
+
+/*
+ * The project's rows as Postgres answers the sync's reads of them: by
+ * identifier, whoever holds them; or the connection's own, live or
+ * archived, a page at a time by id.
+ */
+function answer(request: {
+  query: Record<string, unknown>;
+  limit: number;
+}): Array<CloudResource> {
+  const query: Record<string, unknown> = request.query;
+  let rows: Array<{ row: Held; holder: ObjectID | null }>;
+
+  if (query["resourceIdentifier"] !== undefined) {
+    const wanted: Set<string> = new Set(
+      operatorValues(query["resourceIdentifier"]),
+    );
+
+    rows = [
+      ...holding.map((row: Held) => {
+        return { row, holder: CONNECTION };
+      }),
+      ...others,
+    ].filter((entry: { row: Held }): boolean => {
+      return wanted.has(
+        buildCloudMonitoredResourceIdentifier(entry.row.resource),
+      );
+    });
+  } else {
+    rows = holding
+      .filter((row: Held): boolean => {
+        return (
+          query["isArchived"] === undefined ||
+          row.isArchived === query["isArchived"]
+        );
+      })
+      .map((row: Held) => {
+        return { row, holder: CONNECTION };
+      });
+
+    if (query["_id"] !== undefined) {
+      const after: string = operatorValues(query["_id"])[0]!;
+
+      rows = rows.filter((entry: { row: Held }): boolean => {
+        return entry.row.id.toString() > after;
+      });
+    }
+
+    rows.sort((one: { row: Held }, other: { row: Held }): number => {
+      return one.row.id.toString().localeCompare(other.row.id.toString());
+    });
+  }
+
+  return rows
+    .slice(0, Number(request.limit))
+    .map((entry: { row: Held; holder: ObjectID | null }) => {
+      return modelOf(entry.row, entry.holder);
+    });
+}
+
+let findOrCreate: jest.SpiedFunction<
+  typeof CloudResourceService.findOrCreateMonitoredResource
+>;
+
 beforeEach(() => {
   idCounter = 100;
   holding = [];
+  others = [];
   createdCalls = [];
   listingCalls = [];
   createdAnswer = true;
 
-  jest.spyOn(CloudResourceService, "findBy").mockImplementation((async () => {
-    return holding.map(modelOf);
-  }) as never);
   jest
+    .spyOn(CloudResourceService, "findBy")
+    .mockImplementation((async (request: {
+      query: Record<string, unknown>;
+      limit: number;
+    }) => {
+      return answer(request);
+    }) as never);
+  findOrCreate = jest
     .spyOn(CloudResourceService, "findOrCreateMonitoredResource")
     .mockImplementation(
       async (data: {
@@ -458,7 +552,7 @@ describe("a listed resource the connection does not hold", () => {
     expect(listingCalls).toHaveLength(0);
   });
 
-  test("that already had a row (another connection's, or ingest's) gets the listing too", async () => {
+  test("that had a row made since it was looked up gets the listing too", async () => {
     createdAnswer = false;
 
     await syncInventory({
@@ -466,6 +560,50 @@ describe("a listed resource the connection does not hold", () => {
     });
 
     expect(listingCalls).toHaveLength(1);
+  });
+
+  test("that no connection holds (ingest's) is linked as it is - no create - and gets the listing", async () => {
+    const ingests: Held = held(resourceOf("AWS::EC2::Instance", "i-ingest"));
+    others = [{ row: ingests, holder: null }];
+
+    const result: CloudConnectionSyncResult = await syncInventory({
+      items: [itemOf(ingests.resource)],
+    });
+
+    expect(createdCalls).toHaveLength(0);
+    expect(linkedIds()).toEqual([ingests.id.toString()]);
+    expect(
+      listingCalls.map((call: { cloudResourceId: ObjectID }): string => {
+        return call.cloudResourceId.toString();
+      }),
+    ).toEqual([ingests.id.toString()]);
+    expect(result.newResources).toBe(1);
+  });
+
+  test("that another connection holds is left to it: not created, not linked, not written - 2,000 of them, nothing more to add", async () => {
+    const theirs: Array<Held> = Array.from(
+      { length: 2000 },
+      (_value: unknown, index: number): Held => {
+        return held(resourceOf("AWS::SQS::Queue", `q-theirs-${index}`));
+      },
+    );
+    others = theirs.map((row: Held) => {
+      return { row, holder: OTHER_CONNECTION };
+    });
+
+    const result: CloudConnectionSyncResult = await syncInventory({
+      items: theirs.map((row: Held): CloudInventoryItem => {
+        return itemOf(row.resource);
+      }),
+    });
+
+    expect(findOrCreate).not.toHaveBeenCalled();
+    expect(listingCalls).toEqual([]);
+    expect(markedListedIds()).toEqual([]);
+    expect(linkedIds()).toEqual([]);
+    expect(ruleRuns).toEqual([]);
+    expect(result.newResources).toBe(0);
+    expect(result.hasMore).toBe(false);
   });
 
   test("past MAX_NEW_RESOURCES_PER_READ waits for the next listing", async () => {
@@ -483,6 +621,78 @@ describe("a listed resource the connection does not hold", () => {
 
     expect(createdCalls).toHaveLength(MAX_NEW_RESOURCES_PER_READ);
     expect(result.hasMore).toBe(true);
+    expect(result.budgetReached).toBe(false);
+  });
+
+  test("at the project's resource budget, stops creating at the first refusal and has no more to add: the next listing is on its interval", async () => {
+    findOrCreate.mockImplementation(async () => {
+      return { cloudResource: null, created: false, isOverBudget: true };
+    });
+    const ingests: Held = held(resourceOf("AWS::SQS::Queue", "q-ingest"));
+    others = [{ row: ingests, holder: null }];
+
+    const result: CloudConnectionSyncResult = await syncInventory({
+      items: [
+        ...Array.from(
+          { length: 2000 },
+          (_value: unknown, index: number): CloudInventoryItem => {
+            return itemOf(resourceOf("AWS::SQS::Queue", `q-${index}`));
+          },
+        ),
+        itemOf(ingests.resource),
+      ],
+    });
+
+    // One refusal, not 500.
+    expect(findOrCreate).toHaveBeenCalledTimes(1);
+    // A row no connection holds is not new: linked at the budget too.
+    expect(linkedIds()).toEqual([ingests.id.toString()]);
+    expect(result.budgetReached).toBe(true);
+    expect(result.hasMore).toBe(false);
+  });
+});
+
+describe("a listed resource the connection archived", () => {
+  test("is held, never created: said the same as last time, it is only marked listed - and so comes back", async () => {
+    const resource: CloudMonitoredResource = resourceOf(
+      "AWS::EC2::Instance",
+      "i-back",
+    );
+    const archived: Held = held(
+      resource,
+      true,
+      { team: "payments" },
+      getInventoryFingerprint(itemOf(resource)),
+    );
+    holding = [archived];
+
+    const result: CloudConnectionSyncResult = await syncInventory({
+      items: [itemOf(resource)],
+    });
+
+    expect(findOrCreate).not.toHaveBeenCalled();
+    expect(listingCalls).toEqual([]);
+    expect(linkedIds()).toEqual([]);
+    expect(markedListedIds()).toEqual([archived.id.toString()]);
+    expect(result.newResources).toBe(0);
+  });
+
+  test("listed with something new, it gets the listing, as any row it holds does", async () => {
+    const resource: CloudMonitoredResource = resourceOf(
+      "AWS::EC2::Instance",
+      "i-back",
+    );
+    const archived: Held = held(resource, true, { team: "payments" }, "old");
+    holding = [archived];
+
+    await syncInventory({ items: [itemOf(resource)] });
+
+    expect(findOrCreate).not.toHaveBeenCalled();
+    expect(
+      listingCalls.map((call: { cloudResourceId: ObjectID }): string => {
+        return call.cloudResourceId.toString();
+      }),
+    ).toEqual([archived.id.toString()]);
   });
 });
 

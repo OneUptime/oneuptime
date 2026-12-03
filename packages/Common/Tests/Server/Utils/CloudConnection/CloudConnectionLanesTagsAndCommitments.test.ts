@@ -334,6 +334,10 @@ describe("each cost's tags", () => {
         return entry.tags;
       }),
     ).toEqual([{ team: "web", env: "prod" }, undefined]);
+    // A cost of a resource archived since its day takes its tags too (#12341).
+    expect(CloudConnectionResourceSync.loadLinked).toHaveBeenCalledWith(
+      expect.objectContaining({ withRecentlyArchived: true }),
+    );
   });
 });
 

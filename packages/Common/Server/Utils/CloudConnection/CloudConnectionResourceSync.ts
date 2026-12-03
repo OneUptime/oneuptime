@@ -13,12 +13,15 @@ import {
 } from "../../../Types/CloudConnection/CloudConnectionTest";
 import LIMIT_MAX from "../../../Types/Database/LimitMax";
 import ObjectID from "../../../Types/ObjectID";
+import SortOrder from "../../../Types/BaseDatabase/SortOrder";
 import CloudResourceService, {
   CloudMonitoredResourceFindOrCreateResult,
   CloudResourceInventoryColumns,
 } from "../../Services/CloudResourceService";
 import CloudResourceLabelRuleEngineService from "../../Services/CloudResourceLabelRuleEngineService";
 import CloudResourceOwnerRuleEngineService from "../../Services/CloudResourceOwnerRuleEngineService";
+import QueryHelper from "../../Types/Database/QueryHelper";
+import Select from "../../Types/Database/Select";
 import logger from "../Logger";
 import {
   CloudCompleteListing,
@@ -40,7 +43,9 @@ import {
  *     the cloud gives it (an EC2 instance's Name tag) rather than its id;
  *     a row that exists keeps its name, which a person may have changed;
  *   - a row is linked only while it is linked to no other connection: two
- *     connections reading one account do not take its rows from each other;
+ *     connections reading one account do not take its rows from each other,
+ *     and a row another connection holds is left to it altogether - its
+ *     own reads keep it (#12341);
  *   - a resource an account listed in full no longer has (an Azure
  *     subscription read to its last page) is gone from the cloud and is
  *     archived the way the silence sweep archives one - it comes back by
@@ -51,10 +56,40 @@ import {
  * Resources found only from their metrics (AWS, Google Cloud) are never
  * archived here: a quiet resource is not a deleted one, and the silence
  * sweep archives those after a week.
+ *
+ * One read links or creates MAX_NEW_RESOURCES_PER_READ resources at most,
+ * and says it has more to add - the next read comes within a minute - only
+ * while that limit is what stopped it and it is getting somewhere. Until
+ * #12341 any resource it did not hold counted as one to add: a project at
+ * its resource budget, an account a second connection reads, or a
+ * connection past 10,000 rows (only the newest 10,000 were read) left more
+ * than 500 "to add" for good, and the connection was read - and its whole
+ * inventory listed - back to back, every minute, for ever.
  */
 
 // New rows created in one read at most; the rest are created by the next.
 export const MAX_NEW_RESOURCES_PER_READ: number = 500;
+
+/*
+ * Said on a read whose new resources the project's budget refused: a read
+ * at the budget is a success, read again on the connection's interval.
+ */
+export function getResourceBudgetWarning(): string {
+  const budget: number =
+    CloudResourceService.getMonitoredResourceAutoCreateBudget();
+
+  if (budget <= 0) {
+    return "New cloud resources are not added: resource discovery is turned off (CLOUD_RESOURCE_AUTO_CREATE_BUDGET is 0).";
+  }
+
+  return `New cloud resources are not added: the project holds its budget of ${budget} live resources (CLOUD_RESOURCE_AUTO_CREATE_BUDGET). They are added once some are archived.`;
+}
+
+// A connection's live rows read at a time, by id (loadLinked).
+export const LINKED_ROWS_PER_PAGE: number = 2000;
+
+// The identifiers looked up in one statement (findExisting).
+export const IDENTIFIERS_PER_LOOKUP: number = 1000;
 
 export interface CloudConnectionSyncResult {
   // Live resources the connection holds after the read.
@@ -63,8 +98,17 @@ export interface CloudConnectionSyncResult {
   regions: Array<CloudConnectionRegionCount>;
   newResources: number;
   archivedResources: number;
-  // More were found than one read creates: the next read creates the rest.
+  /*
+   * More were found than one read adds, and it added some: the next read,
+   * within a minute, adds the rest.
+   */
   hasMore: boolean;
+  /*
+   * The project holds as many resources as discovery creates
+   * (CLOUD_RESOURCE_AUTO_CREATE_BUDGET): new ones wait until some are
+   * archived, read on the connection's own interval meanwhile.
+   */
+  budgetReached?: boolean | undefined;
 }
 
 interface LinkedRow {
@@ -82,6 +126,42 @@ interface LinkedRow {
   // What the last listing said of it, hashed (getInventoryFingerprint).
   cloudInventoryFingerprint: string;
 }
+
+// A live row, as what the connection holds is counted (countHeld).
+interface CountedRow {
+  cloudResourceType: string;
+  cloudRegion: string;
+}
+
+// A row of the project that has an identifier a read found, and who holds it.
+interface ExistingRow extends LinkedRow {
+  cloudConnectionId: string | null;
+}
+
+/*
+ * What a read or a listing found that the connection's live rows lack, in
+ * the order it is added: rows no connection holds first - linked, they
+ * take nothing from the project's budget - then new ones, created.
+ */
+interface ToAdd<T> {
+  value: T;
+  existing?: ExistingRow | undefined;
+}
+
+// The columns a linked row is read with.
+const LINKED_ROW_SELECT: Select<CloudResource> = {
+  _id: true,
+  resourceIdentifier: true,
+  providerResourceId: true,
+  cloudResourceType: true,
+  name: true,
+  cloudRegion: true,
+  cloudAccountId: true,
+  cloudResourceGroup: true,
+  isArchived: true,
+  cloudTags: true,
+  cloudInventoryFingerprint: true,
+};
 
 // Sorted keys, all the way down: two objects that say the same hash the same.
 function canonical(value: unknown): unknown {
@@ -192,35 +272,97 @@ function countReturnedRows(rows: unknown): number {
 }
 
 export default class CloudConnectionResourceSync {
-  // Every live resource row linked to the connection.
+  /*
+   * Every live resource row linked to the connection, a page of
+   * LINKED_ROWS_PER_PAGE at a time by id - and with `withRecentlyArchived`,
+   * the LIMIT_MAX it archived last as well, whose tags a cost of theirs
+   * still takes (runCosts). An archived row is otherwise looked up only
+   * when a read or a listing finds its resource again (sortUnknown):
+   * archived rows are never purged, and a connection whose resources churn
+   * holds ever more of them.
+   *
+   * Until #12341 this read the 10,000 rows created last, archived ones
+   * among them, so past that a connection's oldest live rows were new to
+   * every read.
+   */
   public static async loadLinked(data: {
     projectId: ObjectID;
     connectionId: ObjectID;
+    withRecentlyArchived?: boolean | undefined;
   }): Promise<Array<LinkedRow>> {
-    const rows: Array<CloudResource> = await CloudResourceService.findBy({
+    const linked: Array<LinkedRow> = [];
+
+    // First, so a live row's tags are the ones a cost of its resource takes.
+    if (data.withRecentlyArchived) {
+      const archived: Array<CloudResource> = await CloudResourceService.findBy({
+        query: {
+          projectId: data.projectId,
+          cloudConnectionId: data.connectionId,
+          cloudResourceKind: CloudResourceKind.Resource,
+          isArchived: true,
+        },
+        select: LINKED_ROW_SELECT,
+        sort: { archivedAt: SortOrder.Descending },
+        skip: 0,
+        limit: LIMIT_MAX,
+        props: { isRoot: true },
+      });
+
+      linked.push(...CloudConnectionResourceSync.toLinkedRows(archived));
+    }
+
+    await CloudResourceService.forEachBatchByKeyset({
       query: {
         projectId: data.projectId,
         cloudConnectionId: data.connectionId,
         cloudResourceKind: CloudResourceKind.Resource,
+        isArchived: false,
       },
-      select: {
-        _id: true,
-        resourceIdentifier: true,
-        providerResourceId: true,
-        cloudResourceType: true,
-        name: true,
-        cloudRegion: true,
-        cloudAccountId: true,
-        cloudResourceGroup: true,
-        isArchived: true,
-        cloudTags: true,
-        cloudInventoryFingerprint: true,
-      },
-      skip: 0,
-      limit: LIMIT_MAX,
+      select: LINKED_ROW_SELECT,
+      batchSize: LINKED_ROWS_PER_PAGE,
       props: { isRoot: true },
+      onBatch: (rows: Array<CloudResource>): void => {
+        linked.push(...CloudConnectionResourceSync.toLinkedRows(rows));
+      },
     });
 
+    return linked;
+  }
+
+  /*
+   * What the connection holds after a read, counted from its live rows -
+   * by type and Region only, a page of LINKED_ROWS_PER_PAGE at a time.
+   */
+  private static async countHeld(data: {
+    projectId: ObjectID;
+    connectionId: ObjectID;
+  }): Promise<Array<CountedRow>> {
+    const counted: Array<CountedRow> = [];
+
+    await CloudResourceService.forEachBatchByKeyset({
+      query: {
+        projectId: data.projectId,
+        cloudConnectionId: data.connectionId,
+        cloudResourceKind: CloudResourceKind.Resource,
+        isArchived: false,
+      },
+      select: { _id: true, cloudResourceType: true, cloudRegion: true },
+      batchSize: LINKED_ROWS_PER_PAGE,
+      props: { isRoot: true },
+      onBatch: (rows: Array<CloudResource>): void => {
+        for (const row of rows) {
+          counted.push({
+            cloudResourceType: row.cloudResourceType || "",
+            cloudRegion: row.cloudRegion || "",
+          });
+        }
+      },
+    });
+
+    return counted;
+  }
+
+  private static toLinkedRows(rows: Array<CloudResource>): Array<LinkedRow> {
     return rows
       .filter((row: CloudResource): boolean => {
         return Boolean(row.id);
@@ -240,6 +382,114 @@ export default class CloudConnectionResourceSync {
           cloudInventoryFingerprint: row.cloudInventoryFingerprint || "",
         };
       });
+  }
+
+  /*
+   * The rows of the project, not deleted, that have these identifiers -
+   * whichever connection holds them, or none - in a statement per
+   * IDENTIFIERS_PER_LOOKUP, on the project's (projectId,
+   * resourceIdentifier) index. Keyed by the identifier, lower-cased.
+   */
+  public static async findExisting(data: {
+    projectId: ObjectID;
+    identifiers: Array<string>;
+  }): Promise<Map<string, ExistingRow>> {
+    const existing: Map<string, ExistingRow> = new Map();
+
+    for (
+      let start: number = 0;
+      start < data.identifiers.length;
+      start += IDENTIFIERS_PER_LOOKUP
+    ) {
+      const identifiers: Array<string> = data.identifiers.slice(
+        start,
+        start + IDENTIFIERS_PER_LOOKUP,
+      );
+
+      const rows: Array<CloudResource> = await CloudResourceService.findBy({
+        query: {
+          projectId: data.projectId,
+          resourceIdentifier: QueryHelper.any(identifiers),
+        },
+        select: { ...LINKED_ROW_SELECT, cloudConnectionId: true },
+        skip: 0,
+        limit: identifiers.length,
+        props: { isRoot: true },
+      });
+
+      for (const row of rows) {
+        const linkedRow: LinkedRow | undefined =
+          CloudConnectionResourceSync.toLinkedRows([row])[0];
+
+        if (linkedRow) {
+          existing.set(linkedRow.resourceIdentifier.toLowerCase(), {
+            ...linkedRow,
+            cloudConnectionId: row.cloudConnectionId
+              ? row.cloudConnectionId.toString()
+              : null,
+          });
+        }
+      }
+    }
+
+    return existing;
+  }
+
+  /*
+   * Sorts out what a read or a listing found that the connection's live
+   * rows lack (`unknown`, by lower-cased identifier):
+   *
+   *   - a row of its own (archived, or linked since its rows were read) is
+   *     held: added to `held`;
+   *   - a row another connection holds is that connection's, and is left
+   *     to it: not linked, not created, not written;
+   *   - a row no connection holds is linked, before anything is created:
+   *     it takes nothing from the project's budget;
+   *   - and the rest are new.
+   *
+   * Answers what is left to add, in that order.
+   */
+  private static async sortUnknown<T>(data: {
+    projectId: ObjectID;
+    connectionId: ObjectID;
+    unknown: Array<{
+      identifier: string;
+      resource: CloudMonitoredResource;
+      value: T;
+    }>;
+    held: Map<string, LinkedRow>;
+  }): Promise<Array<ToAdd<T>>> {
+    if (data.unknown.length === 0) {
+      return [];
+    }
+
+    const existing: Map<string, ExistingRow> =
+      await CloudConnectionResourceSync.findExisting({
+        projectId: data.projectId,
+        identifiers: data.unknown.map(
+          (entry: { resource: CloudMonitoredResource }): string => {
+            return buildCloudMonitoredResourceIdentifier(entry.resource);
+          },
+        ),
+      });
+
+    const connectionId: string = data.connectionId.toString().toLowerCase();
+    const unheld: Array<ToAdd<T>> = [];
+    const created: Array<ToAdd<T>> = [];
+
+    for (const entry of data.unknown) {
+      const row: ExistingRow | undefined = existing.get(entry.identifier);
+
+      if (!row) {
+        created.push({ value: entry.value });
+      } else if (!row.cloudConnectionId) {
+        unheld.push({ value: entry.value, existing: row });
+      } else if (row.cloudConnectionId.toLowerCase() === connectionId) {
+        data.held.set(entry.identifier, row);
+      }
+    }
+
+    return [...unheld, ...created];
   }
 
   // The live rows as the connector reads them between two listings.
@@ -276,7 +526,11 @@ export default class CloudConnectionResourceSync {
     }
 
     const discoveredIdentifiers: Set<string> = new Set<string>();
-    const toCreate: Array<CloudDiscoveredResource> = [];
+    const unknown: Array<{
+      identifier: string;
+      resource: CloudMonitoredResource;
+      value: CloudDiscoveredResource;
+    }> = [];
 
     for (const entry of data.discovered) {
       const identifier: string = buildCloudMonitoredResourceIdentifier(
@@ -290,15 +544,31 @@ export default class CloudConnectionResourceSync {
       discoveredIdentifiers.add(identifier);
 
       if (!linkedByIdentifier.has(identifier)) {
-        toCreate.push(entry);
+        unknown.push({ identifier, resource: entry.resource, value: entry });
       }
     }
 
-    // 1. New resources: found or created, then linked.
-    const newIds: Array<ObjectID> = [];
-    let newResources: number = 0;
+    const toAdd: Array<ToAdd<CloudDiscoveredResource>> =
+      await CloudConnectionResourceSync.sortUnknown({
+        projectId: data.projectId,
+        connectionId: data.connectionId,
+        unknown,
+        held: linkedByIdentifier,
+      });
 
-    for (const entry of toCreate.slice(0, MAX_NEW_RESOURCES_PER_READ)) {
+    // 1. New resources: rows no connection holds, then new ones created; then linked.
+    const newIds: Array<ObjectID> = [];
+    let budgetReached: boolean = false;
+
+    for (const { value: entry, existing } of toAdd.slice(
+      0,
+      MAX_NEW_RESOURCES_PER_READ,
+    )) {
+      if (existing) {
+        newIds.push(existing.id);
+        continue;
+      }
+
       const resource: CloudMonitoredResource = entry.displayName
         ? { ...entry.resource, name: entry.displayName }
         : entry.resource;
@@ -309,6 +579,12 @@ export default class CloudConnectionResourceSync {
             projectId: data.projectId,
             resource,
           });
+
+        // The project's budget is spent: nothing more is created this read.
+        if (result.isOverBudget) {
+          budgetReached = true;
+          break;
+        }
 
         if (result.cloudResource?.id) {
           newIds.push(result.cloudResource.id);
@@ -322,27 +598,11 @@ export default class CloudConnectionResourceSync {
       }
     }
 
-    if (newIds.length > 0) {
-      const rows: unknown =
-        await CloudResourceService.getRepository().manager.query(
-          `UPDATE "CloudResource"
-          SET "cloudConnectionId" = $1
-          WHERE "projectId" = $2
-            AND "_id" = ANY($3::uuid[])
-            AND "cloudConnectionId" IS NULL
-            AND "deletedAt" IS NULL
-          RETURNING "_id"`,
-          [
-            data.connectionId.toString(),
-            data.projectId.toString(),
-            newIds.map((id: ObjectID): string => {
-              return id.toString();
-            }),
-          ],
-        );
-
-      newResources = countReturnedRows(rows);
-    }
+    const newResources: number = await CloudConnectionResourceSync.link({
+      projectId: data.projectId,
+      connectionId: data.connectionId,
+      ids: newIds,
+    });
 
     // 2. A listed resource is alive.
     if (data.completelyListedAccounts.length > 0) {
@@ -373,7 +633,6 @@ export default class CloudConnectionResourceSync {
     }
 
     // 3. A resource gone from an account listed in full is archived.
-    let archivedResources: number = 0;
     const gone: Array<LinkedRow> = data.linked.filter(
       (row: LinkedRow): boolean => {
         return (
@@ -386,50 +645,51 @@ export default class CloudConnectionResourceSync {
       },
     );
 
-    if (gone.length > 0) {
-      const rows: unknown =
-        await CloudResourceService.getRepository().manager.query(
-          `UPDATE "CloudResource"
-          SET "isArchived" = true,
-            "archivedAt" = $3,
-            "autoArchivedAt" = $3,
-            "archivedByUserId" = NULL,
-            "otelCollectorStatus" = 'disconnected',
-            "healthSeverity" = NULL,
-            "updatedAt" = CURRENT_TIMESTAMP
-          WHERE "projectId" = $1
-            AND "_id" = ANY($2::uuid[])
-            AND "isArchived" = false
-            AND "deletedAt" IS NULL
-          RETURNING "_id"`,
-          [
-            data.projectId.toString(),
-            gone.map((row: LinkedRow): string => {
-              return row.id.toString();
-            }),
-            new Date(),
-          ],
-        );
-
-      archivedResources = countReturnedRows(rows);
-    }
+    const archivedResources: number = await CloudConnectionResourceSync.archive(
+      {
+        projectId: data.projectId,
+        ids: gone.map((row: LinkedRow): ObjectID => {
+          return row.id;
+        }),
+      },
+    );
 
     // 4. What the connection holds now, read back: exact, whoever linked what.
-    const counted: Array<LinkedRow> = (
-      await CloudConnectionResourceSync.loadLinked({
+    const counted: Array<CountedRow> =
+      await CloudConnectionResourceSync.countHeld({
         projectId: data.projectId,
         connectionId: data.connectionId,
-      })
-    ).filter((row: LinkedRow): boolean => {
-      return !row.isArchived;
-    });
+      });
 
     return CloudConnectionResourceSync.summarize({
       counted,
       newResources,
       archivedResources,
-      hasMore: toCreate.length > MAX_NEW_RESOURCES_PER_READ,
+      hasMore: CloudConnectionResourceSync.hasMore({
+        toAdd: toAdd.length,
+        added: newResources,
+        budgetReached,
+      }),
+      budgetReached,
     });
+  }
+
+  /*
+   * Whether a read has more to add on the next one, within a minute: only
+   * while MAX_NEW_RESOURCES_PER_READ is what stopped it, and it added some
+   * - not while the budget refuses new ones, nor while nothing it tries is
+   * taken. Those wait for the connection's next read on its interval.
+   */
+  public static hasMore(data: {
+    toAdd: number;
+    added: number;
+    budgetReached: boolean;
+  }): boolean {
+    return (
+      data.toAdd > MAX_NEW_RESOURCES_PER_READ &&
+      data.added > 0 &&
+      !data.budgetReached
+    );
   }
 
   /*
@@ -443,7 +703,8 @@ export default class CloudConnectionResourceSync {
    *     every other such row, in one statement per thousand rows;
    *   - a listed resource it does not hold is found or created - with its
    *     tags already on it, so label and owner rules can match them - and
-   *     linked, as a read's resources are;
+   *     linked, as a read's resources are; one another connection holds is
+   *     that connection's to list, and is left to it;
    *   - a resource of a type the inventory listed in full for its account
    *     and Region (isGoneFromListing), which the listing no longer has, is
    *     gone from the cloud and is archived, the way a read archives an
@@ -469,8 +730,12 @@ export default class CloudConnectionResourceSync {
     }
 
     const listedIdentifiers: Set<string> = new Set<string>();
-    const toCreate: Array<CloudInventoryItem> = [];
-    const unchanged: Array<ObjectID> = [];
+    const listed: Array<{ identifier: string; item: CloudInventoryItem }> = [];
+    const unknown: Array<{
+      identifier: string;
+      resource: CloudMonitoredResource;
+      value: CloudInventoryItem;
+    }> = [];
 
     for (const item of data.items) {
       const identifier: string = buildCloudMonitoredResourceIdentifier(
@@ -482,11 +747,28 @@ export default class CloudConnectionResourceSync {
       }
 
       listedIdentifiers.add(identifier);
+      listed.push({ identifier, item });
 
+      if (!linkedByIdentifier.has(identifier)) {
+        unknown.push({ identifier, resource: item.resource, value: item });
+      }
+    }
+
+    const toAdd: Array<ToAdd<CloudInventoryItem>> =
+      await CloudConnectionResourceSync.sortUnknown({
+        projectId: data.projectId,
+        connectionId: data.connectionId,
+        unknown,
+        held: linkedByIdentifier,
+      });
+
+    const unchanged: Array<ObjectID> = [];
+
+    for (const { identifier, item } of listed) {
       const row: LinkedRow | undefined = linkedByIdentifier.get(identifier);
 
+      // Another connection's, or one to add (below).
       if (!row) {
-        toCreate.push(item);
         continue;
       }
 
@@ -548,15 +830,36 @@ export default class CloudConnectionResourceSync {
       });
     }
 
-    // 1. Listed resources the connection does not hold: found or created, then linked.
+    /*
+     * 1. Listed resources the connection does not hold: rows no connection
+     * holds, then new ones created; then linked.
+     */
     const newIds: Array<ObjectID> = [];
+    let budgetReached: boolean = false;
 
-    for (const item of toCreate.slice(0, MAX_NEW_RESOURCES_PER_READ)) {
+    for (const { value: item, existing } of toAdd.slice(
+      0,
+      MAX_NEW_RESOURCES_PER_READ,
+    )) {
       const resource: CloudMonitoredResource = item.displayName
         ? { ...item.resource, name: item.displayName }
         : item.resource;
 
       try {
+        // A row no connection holds (ingest's): linked, and given the listing.
+        if (existing) {
+          newIds.push(existing.id);
+
+          await CloudResourceService.recordInventoryListing({
+            cloudResourceId: existing.id,
+            resource: item.resource,
+            inventory: CloudConnectionResourceSync.inventoryColumnsOf(item),
+            listedAt: data.listedAt,
+          });
+
+          continue;
+        }
+
         const result: CloudMonitoredResourceFindOrCreateResult =
           await CloudResourceService.findOrCreateMonitoredResource({
             projectId: data.projectId,
@@ -564,10 +867,16 @@ export default class CloudConnectionResourceSync {
             inventory: CloudConnectionResourceSync.inventoryColumnsOf(item),
           });
 
+        // The project's budget is spent: nothing more is created this listing.
+        if (result.isOverBudget) {
+          budgetReached = true;
+          break;
+        }
+
         if (result.cloudResource?.id) {
           newIds.push(result.cloudResource.id);
 
-          // A row that was there already (another connection's, or ingest's) gets the listing too.
+          // A row that was there already (made since it was looked up) gets the listing too.
           if (!result.created) {
             await CloudResourceService.recordInventoryListing({
               cloudResourceId: result.cloudResource.id,
@@ -610,20 +919,22 @@ export default class CloudConnectionResourceSync {
       },
     );
 
-    const counted: Array<LinkedRow> = (
-      await CloudConnectionResourceSync.loadLinked({
+    const counted: Array<CountedRow> =
+      await CloudConnectionResourceSync.countHeld({
         projectId: data.projectId,
         connectionId: data.connectionId,
-      })
-    ).filter((row: LinkedRow): boolean => {
-      return !row.isArchived;
-    });
+      });
 
     return CloudConnectionResourceSync.summarize({
       counted,
       newResources,
       archivedResources,
-      hasMore: toCreate.length > MAX_NEW_RESOURCES_PER_READ,
+      hasMore: CloudConnectionResourceSync.hasMore({
+        toAdd: toAdd.length,
+        added: newResources,
+        budgetReached,
+      }),
+      budgetReached,
     });
   }
 
@@ -740,24 +1051,25 @@ export default class CloudConnectionResourceSync {
   }
 
   private static summarize(data: {
-    counted: Array<LinkedRow>;
+    counted: Array<CountedRow>;
     newResources: number;
     archivedResources: number;
     hasMore: boolean;
+    budgetReached: boolean;
   }): CloudConnectionSyncResult {
-    const counted: Array<LinkedRow> = data.counted;
+    const counted: Array<CountedRow> = data.counted;
 
     return {
       resourceCount: counted.length,
       resourceTypes: countCloudConnectionValues(
-        counted.map((row: LinkedRow): string => {
+        counted.map((row: CountedRow): string => {
           return row.cloudResourceType;
         }),
       ).map((entry: { value: string; count: number }) => {
         return { type: entry.value, count: entry.count };
       }),
       regions: countCloudConnectionValues(
-        counted.map((row: LinkedRow): string => {
+        counted.map((row: CountedRow): string => {
           return row.cloudRegion;
         }),
       ).map((entry: { value: string; count: number }) => {
@@ -766,6 +1078,7 @@ export default class CloudConnectionResourceSync {
       newResources: data.newResources,
       archivedResources: data.archivedResources,
       hasMore: data.hasMore,
+      budgetReached: data.budgetReached,
     };
   }
 }
