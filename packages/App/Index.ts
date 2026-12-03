@@ -34,7 +34,9 @@ import {
 import PostgresAppInstance from "Common/Server/Infrastructure/PostgresDatabase";
 import InstanceTokenSigningKeyService from "Common/Server/Services/InstanceTokenSigningKeyService";
 import Queue from "Common/Server/Infrastructure/Queue";
+import QueueHandover from "Common/Server/Infrastructure/QueueHandover";
 import Redis from "Common/Server/Infrastructure/Redis";
+import { QUEUE_JOB_DATA_KEY_PREFIXES } from "./Utils/QueueJobDataKeyPrefixes";
 import InfrastructureStatus from "Common/Server/Infrastructure/Status";
 import logger from "Common/Server/Utils/Logger";
 import {
@@ -348,6 +350,18 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
       Queue.cleanAllQueuesOnStartup().catch((err: unknown) => {
         logger.error("Failed to clean queues on startup");
         logger.error(err);
+      });
+
+      /*
+       * With the queues on a Valkey of their own (VALKEY_QUEUE_HOST and
+       * friends), the jobs left in the cache Valkey, and the data they read,
+       * are moved over once no old pod's worker takes jobs from it any more:
+       * those queued before the split, and those the old pods queued while
+       * the rollout ran. Does nothing while the queues share the cache
+       * Valkey.
+       */
+      QueueHandover.start({
+        jobDataKeyPrefixes: QUEUE_JOB_DATA_KEY_PREFIXES,
       });
     }
 

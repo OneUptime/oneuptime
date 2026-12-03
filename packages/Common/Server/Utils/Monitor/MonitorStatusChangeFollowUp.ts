@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "async_hooks";
 import Queue, { QueueName } from "../../Infrastructure/Queue";
-import Redis, { ClientType } from "../../Infrastructure/Redis";
+import { ClientType } from "../../Infrastructure/Redis";
+import JobDataRedis from "../../Infrastructure/JobDataRedis";
 import OneUptimeDate from "../../../Types/Date";
 import ObjectID from "../../../Types/ObjectID";
 import logger, { LogAttributes } from "../Logger";
@@ -51,6 +52,11 @@ import logger, { LogAttributes } from "../Logger";
  *
  * Without Valkey or the queue, a status change is followed up where it is
  * made, as before. None is lost for want of a line.
+ *
+ * The line lives with the follow-up job: on the queue Valkey when that is
+ * separate (JobDataRedis), so a restart of the cache Valkey cannot leave a
+ * job with an empty line. The queue hand-over (QueueHandover) moves the
+ * lines kept on the cache Valkey before the split.
  */
 
 export const MONITOR_STATUS_CHANGE_FOLLOW_UP_JOB: string =
@@ -77,6 +83,11 @@ export default class MonitorStatusChangeFollowUp {
    * whose job never runs still ages out.
    */
   public static LINE_TTL_SECONDS: number = OneUptimeDate.getSecondsInDays(1);
+
+  // What the queue hand-over (QueueHandover) moves to the queue Valkey.
+  public static readonly KEY_PREFIXES: ReadonlyArray<string> = [
+    LINE_KEY_PREFIX,
+  ];
 
   // BullMQ runs a follow-up job this many times before it fails for good.
   public static JOB_ATTEMPTS: number = 3;
@@ -287,13 +298,7 @@ export default class MonitorStatusChangeFollowUp {
   }
 
   private static getConnectedClient(): ClientType | null {
-    const client: ClientType | null = Redis.getClient();
-
-    if (!client || !Redis.isConnected()) {
-      return null;
-    }
-
-    return client;
+    return JobDataRedis.getConnectedClient();
   }
 
   private static getClientOrThrow(): ClientType {

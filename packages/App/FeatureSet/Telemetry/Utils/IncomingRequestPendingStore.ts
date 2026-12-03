@@ -1,4 +1,5 @@
-import Redis, { ClientType } from "Common/Server/Infrastructure/Redis";
+import { ClientType } from "Common/Server/Infrastructure/Redis";
+import JobDataRedis from "Common/Server/Infrastructure/JobDataRedis";
 import logger from "Common/Server/Utils/Logger";
 import OneUptimeDate from "Common/Types/Date";
 import { createHash } from "crypto";
@@ -62,6 +63,11 @@ import {
  * evaluating - for the next job. Removal is by id, so it removes exactly the
  * request evaluated, wherever the list holds it, and nothing when a limit
  * already skipped it.
+ *
+ * Both keys live with the monitor's job: on the queue Valkey when that is
+ * separate (JobDataRedis), so a restart of the cache Valkey cannot leave a
+ * job with nothing to evaluate. The queue hand-over (QueueHandover) moves
+ * what was kept on the cache Valkey before the split.
  */
 
 export interface PendingIncomingRequest {
@@ -361,6 +367,12 @@ type PeekReply = [
 
 export default class IncomingRequestPendingStore {
   public static readonly TTL_SECONDS: number = TTL_SECONDS;
+
+  // What the queue hand-over (QueueHandover) moves to the queue Valkey.
+  public static readonly KEY_PREFIXES: ReadonlyArray<string> = [
+    LIST_KEY_PREFIX,
+    REQUESTS_KEY_PREFIX,
+  ];
 
   /*
    * Names a monitor's waiting requests and its job's deduplication id: the
@@ -686,9 +698,9 @@ export default class IncomingRequestPendingStore {
   }
 
   private static getConnectedClient(): ClientType {
-    const client: ClientType | null = Redis.getClient();
+    const client: ClientType | null = JobDataRedis.getClient();
 
-    if (!client || !Redis.isConnected()) {
+    if (!client || !JobDataRedis.isConnected()) {
       throw new Error(
         "Redis is not connected, so waiting incoming requests cannot be kept or read.",
       );

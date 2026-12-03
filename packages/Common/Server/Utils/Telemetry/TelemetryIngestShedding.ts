@@ -1,4 +1,5 @@
 import Redis, { ClientType } from "../../Infrastructure/Redis";
+import JobDataRedis from "../../Infrastructure/JobDataRedis";
 import Queue, { QueueName } from "../../Infrastructure/Queue";
 import logger from "../Logger";
 import { parseRedisInfo } from "../InstanceHealth/RedisHealth";
@@ -44,6 +45,9 @@ import {
  *     for what must not stop: the probes' check results, incoming requests,
  *     the Worker and Workflow queues, the caches. Monitoring work is never
  *     refused here, and without a maxmemory there is no share to measure.
+ *     With a separate queue Valkey (Redis.isQueueValkeySeparate) it is that
+ *     one's memory: it holds the queues and the bodies their jobs read
+ *     (JobDataRedis), while the cache Valkey holds neither.
  *
  * How it knows. Every queued telemetry job id starts with its type and its
  * project: "metrics-<projectId>-...", "session-replay-<projectId>-...",
@@ -549,19 +553,29 @@ export default class TelemetryIngestShedding {
         typeof Redis.getBullMqClient === "function"
           ? Redis.getBullMqClient()
           : null;
+      const isBullMqClientReady: boolean = Boolean(
+        bullMqClient &&
+          (typeof bullMqClient.status !== "string" ||
+            bullMqClient.status === "ready"),
+      );
       const isSeparateQueueValkey: boolean =
-        typeof Redis.isQueueValkeySeparate === "function" &&
-        Redis.isQueueValkeySeparate();
+        JobDataRedis.isQueueValkeySeparate();
 
       let client: ClientType | null = null;
 
-      if (
-        bullMqClient &&
-        (typeof bullMqClient.status !== "string" ||
-          bullMqClient.status === "ready")
-      ) {
+      if (isSeparateQueueValkey) {
+        /*
+         * The queue Valkey holds the telemetry queue and its batches' bodies
+         * (JobDataRedis), so its memory is the one that fills. Read through
+         * the job-data client, which has a command timeout, or else BullMQ's.
+         * Never the cache Valkey's: it fills with neither.
+         */
+        client =
+          JobDataRedis.getConnectedClient() ||
+          (isBullMqClientReady ? bullMqClient : null);
+      } else if (isBullMqClientReady) {
         client = bullMqClient;
-      } else if (!isSeparateQueueValkey && Redis.isConnected()) {
+      } else if (Redis.isConnected()) {
         client = Redis.getClient();
       }
 

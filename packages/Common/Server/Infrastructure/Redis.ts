@@ -57,6 +57,21 @@ export default abstract class Redis {
   private static bullMqClient: RedisClient | null = null;
 
   /*
+   * The queue Valkey, for the data a queued job reads, while the queue Valkey
+   * is separate (isQueueValkeySeparate): a payload stored under a key that
+   * its job carries (TelemetryBodyStore), or a list a job works through
+   * (IncomingRequestPendingStore). Kept with the queue, so a job and what it
+   * reads survive a restart of the cache Valkey together.
+   *
+   * Its own non-blocking client, with the command timeout, rather than the
+   * shared BullMQ client: that one has maxRetriesPerRequest null and no
+   * command timeout, so a SET on a request's path could wait on it forever
+   * while the queue Valkey is away. Created by connect() only when the queue
+   * Valkey is separate; otherwise getJobDataClient() is the shared client.
+   */
+  private static jobDataClient: RedisClient | null = null;
+
+  /*
    * Exponential backoff with full jitter for ioredis reconnects and Sentinel
    * retries so a Valkey failover does not cause every pod to reconnect in
    * lockstep. Capped at 5s so recovery remains fast.
@@ -93,6 +108,42 @@ export default abstract class Redis {
 
   public static getBullMqClient(): RedisClient | null {
     return this.bullMqClient;
+  }
+
+  /*
+   * Where a store whose keys a queued job reads keeps them: the queue
+   * Valkey's job-data client while the queue Valkey is separate, the shared
+   * client otherwise. Null before connect() made it.
+   */
+  public static getJobDataClient(): RedisClient | null {
+    if (this.jobDataClient) {
+      return this.jobDataClient;
+    }
+
+    return this.isQueueValkeySeparate() ? null : this.getClient();
+  }
+
+  public static isJobDataConnected(): boolean {
+    if (this.jobDataClient) {
+      return this.jobDataClient.status === "ready";
+    }
+
+    return this.isQueueValkeySeparate() ? false : this.isConnected();
+  }
+
+  /*
+   * The cache Valkey, while the queue Valkey is separate and the cache is
+   * connected: where a job's data still is when it was stored before the
+   * queue Valkey was split off, until the queue hand-over (QueueHandover)
+   * moves it. Null when the queues share the cache Valkey: there is nowhere
+   * else to look.
+   */
+  public static getJobDataLeftoverClient(): RedisClient | null {
+    if (!this.isQueueValkeySeparate() || !this.isConnected()) {
+      return null;
+    }
+
+    return this.getClient();
   }
 
   /*
@@ -301,7 +352,67 @@ export default abstract class Redis {
     return this.bullMqClient;
   }
 
-  private static recordReconnect(clientRole: "primary" | "bullmq"): void {
+  /*
+   * The job-data client (see jobDataClient), connecting in the background:
+   * a process that starts while the queue Valkey is away still starts, and
+   * ioredis keeps reconnecting it. Its stores fail until it is ready, as
+   * they do while the shared client is away.
+   */
+  private static connectJobDataClient(): void {
+    if (this.jobDataClient && this.jobDataClient.status !== "end") {
+      return;
+    }
+
+    const client: RedisClient = new RedisClient(
+      this.getRedisOptions({ useQueueOverrides: true }),
+    );
+
+    // A CLIENT span for each command, as for the shared client.
+    RedisCommandSpans.instrument(client);
+
+    client.on("error", (error: Error) => {
+      if ((error as any).code === "ECONNRESET") {
+        logger.error("Connection to the queue Valkey (job data) timed out.");
+      } else if ((error as any).code === "ECONNREFUSED") {
+        logger.error("Connection to the queue Valkey (job data) refused!");
+      } else {
+        logger.error("Queue Valkey (job data) connection error:");
+        logger.error(error);
+      }
+    });
+
+    client.on("reconnecting", (delay: number) => {
+      this.recordReconnect("job-data");
+      logger.warn(
+        `Reconnecting to the queue Valkey (job data) (delay: ${delay}ms)...`,
+      );
+    });
+
+    client.on("ready", () => {
+      logger.debug("Queue Valkey (job data) connection ready.");
+    });
+
+    client.on("close", () => {
+      logger.warn("Queue Valkey (job data) connection closed.");
+    });
+
+    client.on("end", () => {
+      logger.warn("Queue Valkey (job data) connection ended.");
+    });
+
+    this.jobDataClient = client;
+
+    client.connect().catch((err: unknown) => {
+      logger.error(
+        `Could not connect to the queue Valkey for queued job data at ${this.getQueueTargetDescription()}; retrying in the background.`,
+      );
+      logger.error(err);
+    });
+  }
+
+  private static recordReconnect(
+    clientRole: "primary" | "bullmq" | "job-data",
+  ): void {
     try {
       if (
         typeof Telemetry.isMetricsEnabled === "function" &&
@@ -323,6 +434,18 @@ export default abstract class Redis {
     }
 
     return `${RedisHostname}:${RedisPort.toNumber()}`;
+  }
+
+  private static getQueueTargetDescription(): string {
+    const options: RedisOptions = this.getRedisOptions({
+      useQueueOverrides: true,
+    });
+
+    if (options.sentinels && options.name) {
+      return `sentinel://${options.name} (db ${options.db ?? 0})`;
+    }
+
+    return `${options.host}:${options.port} (db ${options.db ?? 0})`;
   }
 
   @CaptureSpan()
@@ -393,6 +516,13 @@ export default abstract class Redis {
             });
           }
 
+          if (this.jobDataClient) {
+            entries.push({
+              client: "job-data",
+              connected: this.jobDataClient.status === "ready" ? 1 : 0,
+            });
+          }
+
           return entries;
         });
       }
@@ -452,6 +582,11 @@ export default abstract class Redis {
 
       logger.debug(`Redis connected on ${this.getTargetDescription()}`);
 
+      // Not awaited: startup does not wait for the queue Valkey.
+      if (this.isQueueValkeySeparate()) {
+        this.connectJobDataClient();
+      }
+
       // Close the Redis connection on shutdown.
       GracefulShutdown.registerHandler(
         "Redis",
@@ -476,6 +611,11 @@ export default abstract class Redis {
       this.bullMqClient = null;
     }
 
+    if (this.jobDataClient) {
+      this.jobDataClient.disconnect();
+      this.jobDataClient = null;
+    }
+
     if (this.client) {
       this.client.disconnect();
       this.client = null;
@@ -492,48 +632,29 @@ export default abstract class Redis {
         return result === "PONG";
       }
 
-      const queueClient: RedisClient | null = this.bullMqClient;
+      /*
+       * Every client this process holds on the queue Valkey: BullMQ's shared
+       * one for its queues and workers, and the job-data client for what its
+       * jobs read. A process with neither has not reached the queue Valkey.
+       */
+      const queueClients: Array<RedisClient> = [
+        this.bullMqClient,
+        this.jobDataClient,
+      ].filter((client: RedisClient | null): client is RedisClient => {
+        return Boolean(client);
+      });
 
-      if (!queueClient) {
+      if (queueClients.length === 0) {
         return false;
       }
 
-      if (
-        typeof queueClient.status === "string" &&
-        queueClient.status !== "ready"
-      ) {
-        return false;
-      }
-
-      const timeoutMs: number =
-        RedisCommandTimeoutMs > 0 ? RedisCommandTimeoutMs : 5_000;
-      let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
-
-      try {
-        const pingPromise: Promise<"PONG" | undefined> = queueClient
-          .ping()
-          .catch((err: unknown) => {
-            logger.error("Queue Valkey Connection Lost");
-            logger.error(err);
-            return undefined;
-          });
-
-        const result: "PONG" | "TIMEOUT" | undefined = await Promise.race([
-          pingPromise,
-          new Promise<"TIMEOUT">((resolve: (value: "TIMEOUT") => void) => {
-            timeoutHandle = setTimeout(() => {
-              resolve("TIMEOUT");
-            }, timeoutMs);
-            timeoutHandle.unref?.();
-          }),
-        ]);
-
-        return result === "PONG";
-      } finally {
-        if (timeoutHandle) {
-          clearTimeout(timeoutHandle);
+      for (const queueClient of queueClients) {
+        if (!(await this.pingQueueClient(queueClient))) {
+          return false;
         }
       }
+
+      return true;
     } catch (err) {
       logger.error("Queue Valkey Connection Lost");
       logger.error(err);
@@ -551,7 +672,10 @@ export default abstract class Redis {
         return false;
       }
 
-      if (this.isQueueValkeySeparate() && this.bullMqClient) {
+      if (
+        this.isQueueValkeySeparate() &&
+        (this.bullMqClient || this.jobDataClient)
+      ) {
         return await this.checkQueueConnectionStatus();
       }
 
@@ -560,6 +684,52 @@ export default abstract class Redis {
       logger.error("Valkey Connection Lost");
       logger.error(err);
       return false;
+    }
+  }
+
+  /*
+   * A client on the queue Valkey answers a PING within the command timeout.
+   * One that is not ready is not asked: the BullMQ client has no command
+   * timeout, and a PING would wait in its offline queue.
+   */
+  private static async pingQueueClient(
+    queueClient: RedisClient,
+  ): Promise<boolean> {
+    if (
+      typeof queueClient.status === "string" &&
+      queueClient.status !== "ready"
+    ) {
+      return false;
+    }
+
+    const timeoutMs: number =
+      RedisCommandTimeoutMs > 0 ? RedisCommandTimeoutMs : 5_000;
+    let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
+
+    try {
+      const pingPromise: Promise<"PONG" | undefined> = queueClient
+        .ping()
+        .catch((err: unknown) => {
+          logger.error("Queue Valkey Connection Lost");
+          logger.error(err);
+          return undefined;
+        });
+
+      const result: "PONG" | "TIMEOUT" | undefined = await Promise.race([
+        pingPromise,
+        new Promise<"TIMEOUT">((resolve: (value: "TIMEOUT") => void) => {
+          timeoutHandle = setTimeout(() => {
+            resolve("TIMEOUT");
+          }, timeoutMs);
+          timeoutHandle.unref?.();
+        }),
+      ]);
+
+      return result === "PONG";
+    } finally {
+      if (timeoutHandle) {
+        clearTimeout(timeoutHandle);
+      }
     }
   }
 }

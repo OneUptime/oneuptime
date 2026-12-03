@@ -302,6 +302,57 @@ describe("RedisHealth", () => {
       expect(queueClient.info).toHaveBeenCalledTimes(1);
       expect(snapshot?.memoryUtilizationPercent).toBe(50);
     });
+
+    /*
+     * Every process has the job-data client once the queue Valkey is
+     * separate - BullMQ's client only once it opened a queue - and it has a
+     * command timeout, so the page reads the queue Valkey through it.
+     */
+    test("reads INFO through the queue Valkey's job-data client when it is connected", async () => {
+      jest.spyOn(Redis, "isQueueValkeySeparate").mockReturnValue(true);
+      const jobDataClient: FakeRedisClient = makeClient();
+      const bullMqClient: FakeRedisClient & { status: string } = {
+        ...makeClient(),
+        status: "ready",
+      };
+      jest
+        .spyOn(Redis, "getJobDataClient")
+        .mockReturnValue(jobDataClient as never);
+      jest.spyOn(Redis, "isJobDataConnected").mockReturnValue(true);
+      jest
+        .spyOn(Redis, "getBullMqClient")
+        .mockReturnValue(bullMqClient as never);
+      const primarySpy: jest.SpyInstance = jest.spyOn(Redis, "getClient");
+
+      const snapshot: RedisInfoSnapshot | null =
+        await getQueueRedisInfoSnapshot();
+
+      expect(jobDataClient.info).toHaveBeenCalledTimes(1);
+      expect(bullMqClient.info).not.toHaveBeenCalled();
+      expect(primarySpy).not.toHaveBeenCalled();
+      expect(snapshot?.memoryUtilizationPercent).toBe(50);
+    });
+
+    test("reads INFO through BullMQ's client while the job-data client is not connected", async () => {
+      jest.spyOn(Redis, "isQueueValkeySeparate").mockReturnValue(true);
+      const jobDataClient: FakeRedisClient = makeClient();
+      const bullMqClient: FakeRedisClient & { status: string } = {
+        ...makeClient(),
+        status: "ready",
+      };
+      jest
+        .spyOn(Redis, "getJobDataClient")
+        .mockReturnValue(jobDataClient as never);
+      jest.spyOn(Redis, "isJobDataConnected").mockReturnValue(false);
+      jest
+        .spyOn(Redis, "getBullMqClient")
+        .mockReturnValue(bullMqClient as never);
+
+      await getQueueRedisInfoSnapshot();
+
+      expect(jobDataClient.info).not.toHaveBeenCalled();
+      expect(bullMqClient.info).toHaveBeenCalledTimes(1);
+    });
   });
 
   /*
