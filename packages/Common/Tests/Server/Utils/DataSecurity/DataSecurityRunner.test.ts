@@ -1,10 +1,16 @@
 import DataSecurityRunner, {
+  buildAutomaticAiProjectsStatement,
   buildDiscoveryProjectsStatement,
+  buildEvaluationProjectsStatement,
+  buildTelemetryScanProjectsStatement,
   CONFIGURATION_READ_INTERVAL_IN_HOURS,
   DATA_SECURITY_TURN_TIME_LIMIT_IN_MS,
   DISCOVERY_PROJECTS_PAGE_SIZE,
   getConnectionDataSecurityLevel,
   getFingerprintKey,
+  ProjectsPage,
+  ProjectsStatement,
+  TELEMETRY_SCAN_SEEN_WITHIN_IN_MINUTES,
 } from "../../../../Server/Utils/DataSecurity/DataSecurityRunner";
 import { DECLARED_STORE_DISCOVERED_FROM } from "../../../../Server/Utils/DataSecurity/DataStoreSources";
 import EntityType from "../../../../Types/Telemetry/EntityType";
@@ -40,6 +46,7 @@ import {
   DATA_SECURITY_WORKER_CLAIM_IN_HOURS,
 } from "../../../../Server/Utils/DataSecurity/DataSecurityWorkerClaim";
 import {
+  getTelemetryProjectScannableSql,
   MAX_TELEMETRY_STORES_NOT_SCANNED,
   PROJECT_TELEMETRY_SCANNABLE_STATEMENT,
   TELEMETRY_STORES_NOT_SCANNED_STATEMENT,
@@ -404,61 +411,214 @@ describe("getFingerprintKey", () => {
   });
 });
 
-describe("listProjectIds", () => {
-  test("every project with stores, connections, monitored databases or live services, valid ids only", async () => {
-    const other: ObjectID = ObjectID.generate();
-    querySpy.mockResolvedValue([
-      { projectId: PROJECT_ID.toString() },
-      { projectId: other.toString() },
-      { projectId: "not-a-project" },
-    ] as never);
+/*
+ * The other schedules' projects (#12149): each list built from the work its
+ * schedule does, every project on it, a page at a time. They shared one list
+ * of every project with anything Data Security might watch - every active
+ * tenant - which stopped at 20,000 projects, whichever Postgres returned
+ * first. What each statement finds is checked against Postgres in
+ * DataSecurityDiscoveryWritesPostgres.
+ */
+describe("the schedules' own project lists (#12149)", () => {
+  const PAGE: ProjectsPage = {
+    afterProjectId: PROJECT_ID.toString(),
+    limit: 250,
+  };
+  const BUILDERS: Array<(page: ProjectsPage) => ProjectsStatement> = [
+    (page: ProjectsPage): ProjectsStatement => {
+      return buildTelemetryScanProjectsStatement({
+        ...page,
+        seenSince: new Date("2026-12-03T10:50:00.000Z"),
+      });
+    },
+    buildEvaluationProjectsStatement,
+    buildAutomaticAiProjectsStatement,
+  ];
 
-    const ids: Array<ObjectID> = await DataSecurityRunner.listProjectIds();
+  // The statement on one line: what it asks, however it is laid out.
+  function oneLine(sql: string): string {
+    return sql.replace(/\s+/g, " ");
+  }
 
-    expect(ids.map(String)).toEqual([PROJECT_ID.toString(), other.toString()]);
+  // Project ids in order, as Postgres pages them.
+  function projectIdsOf(count: number): Array<string> {
+    return Array.from({ length: count }, (_: unknown, index: number) => {
+      return `00000000-0000-4000-8000-${index.toString().padStart(12, "0")}`;
+    });
+  }
 
-    const sql: string = querySpy.mock.calls[0]![0] as unknown as string;
+  test("the telemetry scan's: served projects scanning telemetry, with a service or a RUM application seen in the hour it reads", () => {
+    const seenSince: Date = new Date("2026-12-03T10:50:00.000Z");
+    const statement: ProjectsStatement = buildTelemetryScanProjectsStatement({
+      ...PAGE,
+      seenSince,
+    });
+    const sql: string = oneLine(statement.sql);
 
-    for (const table of [
-      '"DataStore"',
-      '"CloudConnection"',
-      '"DatabaseServer"',
-      '"Service"',
-    ]) {
-      expect(sql).toContain(table);
+    // Asked as the scan itself asks: scanning telemetry (on unless set off), and served.
+    expect(sql).toContain(
+      'LEFT JOIN "DataSecuritySetting" s ON s."projectId" = p."_id" AND s."deletedAt" IS NULL',
+    );
+    expect(sql).toContain(
+      oneLine(getTelemetryProjectScannableSql({ statusesParameter: "$3" })),
+    );
+
+    for (const table of ["Service", "RumApplication"]) {
+      expect(sql).toContain(
+        `EXISTS (SELECT 1 FROM "${table}" WHERE "projectId" = p."_id" AND "deletedAt" IS NULL AND "lastSeenAt" >= $4::timestamptz)`,
+      );
+    }
+
+    expect(statement.params).toEqual([
+      PROJECT_ID.toString(),
+      250,
+      SubscriptionStatusUtil.getActiveSubscriptionStatuses(),
+      seenSince,
+    ]);
+  });
+
+  test("the evaluation's: projects with a store it evaluates, checks not switched off", () => {
+    const statement: ProjectsStatement = buildEvaluationProjectsStatement(PAGE);
+    const sql: string = oneLine(statement.sql);
+
+    expect(sql).toContain('p."deletedAt" IS NULL');
+    expect(sql).toContain(
+      'COALESCE(s."isConfigurationScanEnabled", true) = true',
+    );
+    expect(sql).toContain(
+      'EXISTS ( SELECT 1 FROM "DataStore" WHERE "projectId" = p."_id" AND "deletedAt" IS NULL AND "isArchived" = false )',
+    );
+    expect(statement.params).toEqual([PROJECT_ID.toString(), 250]);
+  });
+
+  test("OneUptime AI's runs': projects with OneUptime AI not turned off and automatic Data Security AI on", () => {
+    const statement: ProjectsStatement =
+      buildAutomaticAiProjectsStatement(PAGE);
+    const sql: string = oneLine(statement.sql);
+
+    expect(sql).toContain('p."deletedAt" IS NULL');
+    expect(sql).toContain('COALESCE(p."enableAi", true) = true');
+    expect(sql).toContain('p."enableAutomaticDataSecurityAi" = true');
+    expect(statement.params).toEqual([PROJECT_ID.toString(), 250]);
+  });
+
+  test("each takes the projects after the last one listed, in id order, a page at a time; a page holds at least one, a whole number", () => {
+    for (const build of BUILDERS) {
+      const sql: string = oneLine(build(PAGE).sql);
+
+      expect(sql).toContain('FROM "Project" p');
+      expect(sql).toContain('p."_id" > $1::uuid');
+      expect(sql).toContain('ORDER BY p."_id" ASC LIMIT $2');
+      expect(build({ ...PAGE, limit: 0 }).params[1]).toBe(1);
+      expect(build({ ...PAGE, limit: 12.7 }).params[1]).toBe(12);
     }
   });
 
-  /*
-   * So the stores OneUptime keeps for a project's security are declared
-   * without anyone opening Data Security first (#10398): a project whose
-   * Security Events reads something, or whose devices report flows.
-   */
-  test("every project whose Security Events reads something or whose devices report network flows", async () => {
-    querySpy.mockResolvedValue([] as never);
+  test("the telemetry scan's list asks for the projects seen within TELEMETRY_SCAN_SEEN_WITHIN_IN_MINUTES of now", async () => {
+    const now: Date = new Date("2026-12-03T12:00:00.000Z");
+    jest.spyOn(OneUptimeDate, "getCurrentDate").mockReturnValue(now);
+    querySpy.mockResolvedValue([
+      { projectId: PROJECT_ID.toString() },
+      { projectId: "not-a-project" },
+    ] as never);
 
-    await DataSecurityRunner.listProjectIds();
+    expect(
+      (await DataSecurityRunner.listTelemetryScanProjectIds()).map(String),
+    ).toEqual([PROJECT_ID.toString()]);
 
-    const sql: string = querySpy.mock.calls[0]![0] as unknown as string;
+    const seenSince: Date = new Date(
+      now.getTime() - TELEMETRY_SCAN_SEEN_WITHIN_IN_MINUTES * 60 * 1000,
+    );
 
-    for (const table of [
-      '"SecurityEventConnection"',
-      '"SecurityLogSource"',
-      '"SecurityTelemetrySource"',
-      '"NetworkDevice"',
-    ]) {
-      expect(sql).toContain(
-        `SELECT DISTINCT "projectId" FROM ${table} WHERE "deletedAt" IS NULL`,
+    expect(TELEMETRY_SCAN_SEEN_WITHIN_IN_MINUTES).toBeGreaterThan(60);
+    expect(querySpy).toHaveBeenCalledTimes(1);
+    expect(querySpy.mock.calls[0]).toEqual([
+      buildTelemetryScanProjectsStatement({
+        afterProjectId: "00000000-0000-0000-0000-000000000000",
+        limit: DISCOVERY_PROJECTS_PAGE_SIZE,
+        seenSince,
+      }).sql,
+      buildTelemetryScanProjectsStatement({
+        afterProjectId: "00000000-0000-0000-0000-000000000000",
+        limit: DISCOVERY_PROJECTS_PAGE_SIZE,
+        seenSince,
+      }).params,
+    ]);
+  });
+
+  test("each list goes past 20,000 projects: every one of 25,003, a page at a time, each after the last", async () => {
+    const all: Array<string> = projectIdsOf(
+      DISCOVERY_PROJECTS_PAGE_SIZE * 25 + 3,
+    );
+    querySpy.mockImplementation((async (
+      _sql: string,
+      params: Array<unknown>,
+    ) => {
+      const after: string = params[0] as string;
+      const limit: number = params[1] as number;
+
+      return all
+        .filter((projectId: string): boolean => {
+          return projectId > after;
+        })
+        .slice(0, limit)
+        .map((projectId: string): JSONObject => {
+          return { projectId };
+        });
+    }) as never);
+
+    const lists: Array<[string, () => Promise<Array<ObjectID>>]> = [
+      [
+        buildTelemetryScanProjectsStatement({ ...PAGE, seenSince: new Date() })
+          .sql,
+        () => {
+          return DataSecurityRunner.listTelemetryScanProjectIds();
+        },
+      ],
+      [
+        buildEvaluationProjectsStatement(PAGE).sql,
+        () => {
+          return DataSecurityRunner.listEvaluationProjectIds();
+        },
+      ],
+      [
+        buildAutomaticAiProjectsStatement(PAGE).sql,
+        () => {
+          return DataSecurityRunner.listAutomaticAiProjectIds();
+        },
+      ],
+    ];
+
+    for (const [sql, list] of lists) {
+      querySpy.mockClear();
+
+      expect((await list()).map(String)).toEqual(all);
+      expect(querySpy).toHaveBeenCalledTimes(26);
+      expect(
+        querySpy.mock.calls.every((call: Array<unknown>): boolean => {
+          return call[0] === sql;
+        }),
+      ).toBe(true);
+      expect((querySpy.mock.calls[25]![1] as Array<unknown>)[0]).toBe(
+        all[DISCOVERY_PROJECTS_PAGE_SIZE * 25 - 1],
       );
     }
+  });
+
+  test("a list that cannot be read fails, so the cron's run says so", async () => {
+    querySpy.mockRejectedValue(new Error("Postgres went away") as never);
+
+    await expect(DataSecurityRunner.listEvaluationProjectIds()).rejects.toThrow(
+      "Postgres went away",
+    );
   });
 });
 
 /*
  * The projects the quarter-hourly discovery is queued for (#12346): those
  * it has something to do for, every one of them, a page at a time - never
- * every project that sent telemetry yesterday, which listProjectIds lists
- * for the other crons.
+ * every project that sent telemetry yesterday, which the old shared list of
+ * every project held (#12149).
  */
 describe("buildDiscoveryProjectsStatement", () => {
   // The statement on one line: what it asks, however it is laid out.
