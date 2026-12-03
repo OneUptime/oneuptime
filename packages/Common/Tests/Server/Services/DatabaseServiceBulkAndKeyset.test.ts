@@ -18,7 +18,7 @@ import MonitorType from "../../../Types/Monitor/MonitorType";
 import ObjectID from "../../../Types/ObjectID";
 import { getJestSpyOn } from "../../Spy";
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
-import { FindOperator } from "typeorm";
+import { EntityManager, FindOperator } from "typeorm";
 
 const PROJECT_ID: ObjectID = new ObjectID(
   "a1000000-0000-4000-8000-000000000001",
@@ -418,6 +418,73 @@ describe("DatabaseService set-based _updateBy, batched privacy, createMany, keys
         expect(row._id).toBeTruthy();
         expect(row.projectId?.toString()).toBe(PROJECT_ID.toString());
       }
+    });
+
+    /*
+     * A check made under a lock and the INSERT it decides commit together
+     * (#12373: usage staging reads what a day has and writes the rest under
+     * the project's staging lock), so the INSERT runs on the transaction's
+     * connection - not on another of the pool's, outside the lock.
+     */
+    test("inserts in the caller's transaction when handed its manager, and never on the pool", async () => {
+      const executeMock: jest.Mock = jest.fn().mockResolvedValue({});
+      const qb: {
+        insert: jest.Mock;
+        into: jest.Mock;
+        values: jest.Mock;
+        execute: jest.Mock;
+      } = {
+        insert: jest.fn(),
+        into: jest.fn(),
+        values: jest.fn(),
+        execute: executeMock,
+      };
+      qb.insert.mockReturnValue(qb);
+      qb.into.mockReturnValue(qb);
+      qb.values.mockReturnValue(qb);
+
+      const poolRepository: jest.SpyInstance = getJestSpyOn(
+        NetworkDeviceDiscoveryScanService,
+        "getRepository",
+      );
+      const transactionRepository: { createQueryBuilder: jest.Mock } = {
+        createQueryBuilder: jest.fn().mockReturnValue(qb),
+      };
+      const manager: { getRepository: jest.Mock } = {
+        getRepository: jest.fn().mockReturnValue(transactionRepository),
+      };
+      getJestSpyOn(
+        NetworkDeviceDiscoveryScanService,
+        "checkRequiredFields",
+      ).mockImplementation((item: NetworkDeviceDiscoveryScan) => {
+        return item;
+      });
+
+      const items: Array<NetworkDeviceDiscoveryScan> = [1, 2, 3].map(
+        (n: number): NetworkDeviceDiscoveryScan => {
+          const scan: NetworkDeviceDiscoveryScan =
+            new NetworkDeviceDiscoveryScan();
+          scan.status = `Queued-${n}`;
+          return scan;
+        },
+      );
+
+      const created: Array<NetworkDeviceDiscoveryScan> =
+        await NetworkDeviceDiscoveryScanService.createMany({
+          items,
+          props: { isRoot: true, tenantId: PROJECT_ID },
+          chunkSize: 2,
+          manager: manager as unknown as EntityManager,
+        });
+
+      expect(created).toHaveLength(3);
+      expect(manager.getRepository).toHaveBeenCalledWith(
+        "NetworkDeviceDiscoveryScan",
+      );
+      // Both chunks, on the transaction's repository.
+      expect(transactionRepository.createQueryBuilder).toHaveBeenCalledTimes(2);
+      expect(executeMock).toHaveBeenCalledTimes(2);
+      expect(poolRepository).not.toHaveBeenCalled();
     });
 
     test("rejects items with EntityArray relations", async () => {

@@ -25,6 +25,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import readOwnedRecordsAsLists from "../../../TestingUtils/OwnedRecordsAsLists";
 
 /*
  * A COLUMN ONLY EDITORS READ IS READ ONLY WHERE ITS EDITOR'S GRANT REACHES.
@@ -144,6 +145,7 @@ beforeEach(() => {
         ? [new ObjectID(EDITORS_MONITOR)]
         : [];
     }) as never);
+  readOwnedRecordsAsLists();
 });
 
 afterEach(() => {

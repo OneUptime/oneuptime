@@ -948,6 +948,62 @@ export class Service extends DatabaseService<Model> {
       .execute();
   }
 
+  /*
+   * Adds an alert to those an alert's investigation covers (#12350,
+   * Utils/AI/SRE/InvestigationCoverage), in one conditional UPDATE: only
+   * while the run is a Queued or Running investigation of another alert of
+   * the project, the alert is not on its list yet, and the list is shorter
+   * than `maxCoveredAlerts`. True when the alert was added.
+   *
+   * The run's terminal transitions (attemptStatusTransition) are
+   * conditional UPDATEs of the same row, so the two take turns on its
+   * lock: either the alert is added before the run settles, and whoever
+   * settles it reads the alert on its list, or the run has settled and
+   * the alert is not added at all.
+   */
+  @CaptureSpan()
+  public async coverAlert(data: {
+    runId: ObjectID;
+    projectId: ObjectID;
+    alertId: ObjectID;
+    maxCoveredAlerts: number;
+  }): Promise<boolean> {
+    const result: UpdateResult = await this.getRepository()
+      .createQueryBuilder()
+      .update(Model)
+      .set({
+        coveredAlertIds: (): string => {
+          return `COALESCE("coveredAlertIds", CAST('[]' AS jsonb)) || CAST(:coveredAlertIds AS jsonb)`;
+        },
+      } as QueryDeepPartialEntity<Model>)
+      .where('"_id" = :id', { id: data.runId.toString() })
+      .andWhere('"projectId" = :projectId', {
+        projectId: data.projectId.toString(),
+      })
+      .andWhere('"runType" = :runType', { runType: AIRunType.Investigation })
+      .andWhere('"status" IN (:...coverableStatuses)', {
+        coverableStatuses: [AIRunStatus.Queued, AIRunStatus.Running],
+      })
+      .andWhere('"triggeredByAlertId" IS NOT NULL')
+      .andWhere('"triggeredByAlertId" <> :alertId', {
+        alertId: data.alertId.toString(),
+      })
+      .andWhere('"deletedAt" IS NULL')
+      .andWhere(
+        'COALESCE(jsonb_array_length("coveredAlertIds"), 0) < :maxCoveredAlerts',
+        { maxCoveredAlerts: data.maxCoveredAlerts },
+      )
+      .andWhere(
+        `NOT (COALESCE("coveredAlertIds", CAST('[]' AS jsonb)) @> CAST(:coveredAlertIds AS jsonb))`,
+      )
+      .setParameters({
+        coveredAlertIds: JSON.stringify([data.alertId.toString()]),
+      })
+      .execute();
+
+    return (result.affected || 0) > 0;
+  }
+
   protected override async onBeforeFind(
     findBy: FindBy<Model>,
   ): Promise<OnFind<Model>> {

@@ -214,6 +214,7 @@ export default class DbtIngest {
       testResults: 0,
       run: null,
     };
+    // Read as it is now, once for the whole upload: its run is matched against it too.
     const catalog: ProjectCatalog = await OpenLineageIngest.readCatalog(
       data.projectId,
     );
@@ -243,6 +244,7 @@ export default class DbtIngest {
           projectId: data.projectId,
           events,
           now: data.now,
+          catalog,
         });
         summary.run = events[events.length - 1]!.eventType;
       }

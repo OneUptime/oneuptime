@@ -11,7 +11,7 @@ En ping-monitor tjekker, at en vært svarer på ping (ICMP-ekkoanmodninger), og 
 
 ## Sådan virker det
 
-Ved hvert tjek sender en sonde fem ekkoanmodninger til værten. Kommer der mindst ét svar tilbage, er værten online, og sonden registrerer den gennemsnitlige rundturstid som svartid sammen med pakketabet, jitteren og det hurtigste og langsomste svar. Kommer der intet svar tilbage, prøver sonden igen, op til det antal genforsøg, du tillader. Derefter kører OneUptime resultatet gennem monitorens kriterier.
+Ved hvert tjek sender en sonde fem ekkoanmodninger til værten med et femtedels sekunds mellemrum. Kommer der mindst ét svar tilbage, er værten online, og sonden registrerer den gennemsnitlige rundturstid som svartid sammen med pakketabet, jitteren og det hurtigste og langsomste svar. Kommer der intet svar tilbage, prøver sonden igen, op til det antal genforsøg, du tillader. Derefter kører OneUptime resultatet gennem monitorens kriterier.
 
 ```mermaid title="Ét tjek af en vært"
 flowchart TB
@@ -68,7 +68,7 @@ Behold eller ret **Sonder** og **Overvågningsinterval** (det starter på **Hver
 | Felt | Standard | Hvad du angiver |
 | --- | --- | --- |
 | **Værtsnavn eller IP-adresse** | Ingen | Værten, der skal pinges, som `example.com`, `192.168.1.1` eller `2001:db8::1`. Et værtsnavn slås op ved hvert tjek, så monitoren følger DNS-ændringer. |
-| **Anmodningstimeout (sekunder)** (under **Flere felter**) | `60` | Hvor længe der ventes på et svar ved hvert forsøg. Maksimum er 60 sekunder. |
+| **Anmodningstimeout (sekunder)** (under **Flere felter**) | `5` | Hvor længe der ventes på et svar ved hvert forsøg efter dets sidste ekkoanmodning. Maksimum er 60 sekunder. |
 | **Genforsøg ved fejl** (under **Flere felter**) | Sondens standard, som regel `3` | Hvor mange gange et mislykket forsøg gentages. Maksimum er 3. |
 
 **Genforsøg ved fejl** tæller genforsøg _efter_ det første forsøg, så `0` kører tjekket én gang og `2` op til tre gange. Står feltet tomt, bruges sondens standard: 3, medmindre sondens `PROBE_MONITOR_RETRY_LIMIT` siger andet. Hver fejl forsøges igen, timeouts medregnet, med en pause på et sekund mellem forsøgene. Et vellykket tjek, hvis svar tog længere end 10 sekunder, tjekkes også igen.

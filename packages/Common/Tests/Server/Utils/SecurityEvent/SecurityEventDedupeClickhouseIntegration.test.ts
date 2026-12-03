@@ -29,6 +29,7 @@ import ServiceType from "../../../../Types/Telemetry/ServiceType";
 import AwsSecurityHubNormalizer from "../../../../Utils/SecurityEvent/Connectors/AwsSecurityHubNormalizer";
 import MicrosoftSentinelNormalizer from "../../../../Utils/SecurityEvent/Connectors/MicrosoftSentinelNormalizer";
 import SecurityLogParser from "../../../../Utils/SecurityEvent/LogParsers/SecurityLogParser";
+import { entraExport } from "../../../Utils/SecurityEvent/Connectors/EntraIdFixtures";
 import { cloudTrailRecord } from "../../../Utils/SecurityEvent/LogParsers/LogParserFixtures";
 import {
   afterAll,
@@ -63,7 +64,9 @@ import type { SpyInstance } from "jest-mock";
  *     (no time of its own) and read again more than a day later; under a
  *     time the source moves; stored by Cloud audit logs or by "Your logs",
  *     whichever came first; written by an earlier Data Security run; a
- *     user seen in two countries earlier that day.
+ *     user seen in two countries earlier that day;
+ *   - a Microsoft Entra ID risky user's later change of risk is stored,
+ *     not taken for a copy of the first (#12484).
  *
  * Opt in locally by pointing TEST_CLICKHOUSE_URL at a disposable server,
  * credentials in the URL (its built-in "default" cluster is used):
@@ -594,6 +597,141 @@ integration("the duplicate check against ClickHouse", () => {
       1,
     );
     expect(await storeOnce([fromLogs(second)])).toHaveLength(0);
+  });
+
+  /*
+   * #12484: Azure exports a Microsoft Entra ID risky user again, under the
+   * same id, each time the user's risk changes. Every change was stored
+   * under the user's id, so the check took each later one for a copy of
+   * the first and dropped it: an escalation never reached detections,
+   * cases or forwarding. Each change is now an event of its own, its id
+   * saying when the risk changed, looked for around that time - and a
+   * change stored under the user's id before is still found, at its time.
+   */
+  test("a risky user's later changes of risk are stored; the same export read again, and a change stored under the user's id before, are not", async () => {
+    jest.spyOn(Semaphore, "lock").mockResolvedValue({} as never);
+    jest.spyOn(Semaphore, "release").mockResolvedValue(undefined as never);
+
+    const userId: string = ObjectID.generate().toString();
+    const exportOf: (changedAt: Date, properties?: JSONObject) => JSONObject = (
+      changedAt: Date,
+      properties: JSONObject = {},
+    ): JSONObject => {
+      return entraExport(
+        "RiskyUsers",
+        {
+          id: userId,
+          isDeleted: false,
+          isProcessing: false,
+          riskLastUpdatedDateTime: changedAt.toISOString(),
+          riskLevel: "low",
+          riskState: "atRisk",
+          riskDetail: "none",
+          userDisplayName: "Alice Example",
+          userPrincipalName: "alice@contoso.example",
+          ...properties,
+        },
+        { time: changedAt.toISOString() },
+      );
+    };
+    // One line of "Your logs", holding these exports.
+    const fromLogs: (
+      records: Array<JSONObject>,
+    ) => Array<NormalizedSecurityEvent> = (
+      records: Array<JSONObject>,
+    ): Array<NormalizedSecurityEvent> => {
+      return SecurityLogParser.parse({
+        body: JSON.stringify({ records }),
+        attributes: {},
+        time: new Date(),
+        logId: ObjectID.generate().toString(),
+      });
+    };
+    const storeOnce: (
+      events: Array<NormalizedSecurityEvent>,
+    ) => Promise<Array<string>> = async (
+      events: Array<NormalizedSecurityEvent>,
+    ): Promise<Array<string>> => {
+      const fresh: Array<NormalizedSecurityEvent> =
+        await SecurityEventStoreOnce.storeNew({
+          projectId,
+          group: {
+            vendorName: events[0]!.vendorName,
+            productName: events[0]!.productName,
+            events,
+          },
+          insert: async (
+            inserted: Array<NormalizedSecurityEvent>,
+          ): Promise<void> => {
+            await store(inserted);
+          },
+        });
+
+      return fresh.map((event: NormalizedSecurityEvent): string => {
+        return event.eventUid;
+      });
+    };
+    const changeId: (changedAt: Date) => string = (changedAt: Date): string => {
+      return `entra:risk:${userId}:${changedAt.toISOString()}`;
+    };
+
+    const firstAt: Date = ago(3 * HOUR_MS);
+    const laterAt: Date = ago(HOUR_MS);
+    const lastAt: Date = ago(10 * MINUTE_MS);
+
+    // The first change, stored as every change was before #12484: under the user's id.
+    const first: NormalizedSecurityEvent = fromLogs([exportOf(firstAt)])[0]!;
+
+    expect(first.eventUid).toBe(changeId(firstAt));
+    await store([
+      { ...first, eventUid: `entra:risk:${userId}`, eventUidAliases: [] },
+    ]);
+
+    // Its export read again, and the change to high risk, in one line: the change alone is stored.
+    const both: Array<NormalizedSecurityEvent> = fromLogs([
+      exportOf(firstAt),
+      exportOf(laterAt, { riskLevel: "high" }),
+    ]);
+
+    // Each looked for around its own time, not across everything kept.
+    for (const event of both) {
+      expect(event.storedTimeRange).toBeUndefined();
+      expect(
+        SecurityEventDedupe.getStoredTimeRange(event, { now: new Date() }),
+      ).not.toBeNull();
+    }
+
+    expect(await storeOnce(both)).toEqual([changeId(laterAt)]);
+    // The same export again: nothing new.
+    expect(
+      await storeOnce(fromLogs([exportOf(laterAt, { riskLevel: "high" })])),
+    ).toEqual([]);
+    // Confirmed compromised: stored.
+    expect(
+      await storeOnce(
+        fromLogs([
+          exportOf(lastAt, {
+            riskLevel: "high",
+            riskState: "confirmedCompromised",
+          }),
+        ]),
+      ),
+    ).toEqual([changeId(lastAt)]);
+
+    const result: { json: () => Promise<unknown> } = await client.query({
+      query: `SELECT eventUid, severityName FROM ${table} WHERE projectId = {projectId:String} AND startsWith(eventUid, {prefix:String}) ORDER BY time`,
+      query_params: {
+        projectId: projectId.toString(),
+        prefix: `entra:risk:${userId}`,
+      },
+      format: "JSONEachRow",
+    });
+
+    expect(await result.json()).toEqual([
+      { eventUid: `entra:risk:${userId}`, severityName: "Low" },
+      { eventUid: changeId(laterAt), severityName: "High" },
+      { eventUid: changeId(lastAt), severityName: "Critical" },
+    ]);
   });
 
   test("a change an earlier Data Security run wrote, stamped when it wrote it, is found by the next run", async () => {

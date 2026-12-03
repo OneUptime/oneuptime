@@ -48,6 +48,12 @@ export enum IncidentFeedEventType {
   OwnerRuleExecuted = "OwnerRuleExecuted",
   PrivacyRuleExecuted = "PrivacyRuleExecuted",
   OnCallRuleExecuted = "OnCallRuleExecuted",
+  /*
+   * A grouping rule matched the incident but could not open an episode for
+   * it, and why (GroupingRuleEpisodeNotOpened). Never posted to a chat
+   * channel.
+   */
+  EpisodeNotOpened = "EpisodeNotOpened",
   AutoRemediation = "AutoRemediation",
   VideoCallStarted = "VideoCallStarted",
   VideoCallFailed = "VideoCallFailed",

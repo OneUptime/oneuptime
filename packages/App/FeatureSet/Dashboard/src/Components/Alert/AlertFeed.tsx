@@ -110,6 +110,8 @@ export const ALERT_FEED_KINDS: Record<AlertFeedEventType, FeedEntryKind> = {
   [AlertFeedEventType.AddedToEpisode]: SHARED_FEED_ENTRY_KINDS.MemberAdded,
   [AlertFeedEventType.RemovedFromEpisode]:
     SHARED_FEED_ENTRY_KINDS.MemberRemoved,
+  [AlertFeedEventType.EpisodeNotOpened]:
+    SHARED_FEED_ENTRY_KINDS.EpisodeNotOpened,
   [AlertFeedEventType.LinkedToIncident]: SHARED_FEED_ENTRY_KINDS.Linked,
   [AlertFeedEventType.UnlinkedFromIncident]: SHARED_FEED_ENTRY_KINDS.Unlinked,
   [AlertFeedEventType.LabelRuleExecuted]:

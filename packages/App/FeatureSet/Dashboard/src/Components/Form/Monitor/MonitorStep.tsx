@@ -925,7 +925,8 @@ return {
 
   /*
    * The timeout field starts on the default the probe really uses for this
-   * type: 5 seconds for NTP, 60 for the TCP and HTTP checks. Both fields say
+   * type: 5 seconds for NTP, Ping and IP, 60 for the TCP and HTTP checks.
+   * Both fields say
    * what they are in one line; the exact rule waits in the (i) by the title.
    */
   const requestTimeoutField: MonitorStepFieldHelp & {

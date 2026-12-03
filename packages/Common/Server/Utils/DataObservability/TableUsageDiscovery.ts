@@ -63,6 +63,10 @@ import { ResponseJSON } from "@clickhouse/client";
  * names a database system are read: the index over the spans' attribute
  * keys skips the rest (granulesWithAnyAttributeKey), whose attribute maps
  * are never decoded.
+ *
+ * The rows are written USAGE_WRITE_BATCH_SIZE a statement, and a row a run
+ * finds as it was is not written again (#12364, USAGE_UPSERT_SQL): a run of
+ * 20,000 usages is ten statements, where it was 20,000.
  */
 
 export const TABLE_USAGE_WINDOW_IN_MINUTES: number = 60;
@@ -182,6 +186,9 @@ const MAX_ENDPOINT_LENGTH: number = 200;
 // The most usage rows one project keeps.
 export const MAX_USAGES_PER_PROJECT: number = 20_000;
 
+// The most usage rows one statement writes (USAGE_UPSERT_SQL).
+export const USAGE_WRITE_BATCH_SIZE: number = 2_000;
+
 const MAX_ASSETS_PER_PROJECT: number = 50_000;
 const MAX_SERVICE_NAME_LENGTH: number = 100;
 
@@ -210,6 +217,109 @@ export function getUsageKey(data: {
   accessKind: DataAssetAccessKind;
 }): string {
   return `${data.serviceId}:${data.accessKind}`;
+}
+
+// One usage row as a run writes it (USAGE_UPSERT_SQL).
+export interface UsageRowWrite {
+  dataAssetId: string;
+  dataStoreId: string;
+  serviceId: string;
+  serviceName: string;
+  accessKind: DataAssetAccessKind;
+  usageKey: string;
+  // The operations, as JSON.
+  operations: string;
+  callCount: number;
+  errorCount: number;
+  lastSeenAt: Date;
+  isAiApp: boolean;
+  // The busiest endpoints as JSON, or null when the run did not read them.
+  endpoints: string | null;
+}
+
+/*
+ * A run's usage rows, a batch in one statement (#12364). It wrote them one
+ * statement a row: up to 20,000 round trips a run, every row written again
+ * whether or not it changed.
+ *
+ * A usage the project does not keep yet is inserted, first seen when it was
+ * last seen. One it keeps is updated only when something it shows changed:
+ * the service's name, the operations, the hour's calls and errors, when it
+ * was last seen, its endpoints and whether the service calls a model. A row
+ * a run finds as it was is left as it was: no new row version, its
+ * updatedAt kept. As each row's write did before:
+ *
+ *   - the endpoints are written by the run that read them (once an hour,
+ *     isEndpointsRun); a run that did not sends none, and the row keeps its
+ *     own;
+ *   - a service seen calling a model stays one: a run only ever sets it;
+ *   - updatedAt moves with a change, and version does not
+ *     (updateColumnsByIdWithoutHooks).
+ *
+ * The usage's table belongs to the project, so the row it conflicts with
+ * does too; the project is checked all the same.
+ */
+export const USAGE_UPSERT_SQL: string = `INSERT INTO "DataAssetUsage" AS "usage" ("projectId", "dataAssetId", "dataStoreId", "serviceId", "serviceName", "accessKind", "usageKey", "operations", "callCount", "errorCount", "firstSeenAt", "lastSeenAt", "isAiApp", "endpoints", "version")
+SELECT $1::uuid, "draft"."dataAssetId", "draft"."dataStoreId", "draft"."serviceId", "draft"."serviceName", "draft"."accessKind", "draft"."usageKey", "draft"."operations"::jsonb, "draft"."callCount", "draft"."errorCount", "draft"."lastSeenAt", "draft"."lastSeenAt", "draft"."isAiApp", "draft"."endpoints"::jsonb, 1
+FROM unnest($2::uuid[], $3::uuid[], $4::uuid[], $5::text[], $6::text[], $7::text[], $8::text[], $9::integer[], $10::integer[], $11::timestamptz[], $12::boolean[], $13::text[])
+  AS "draft"("dataAssetId", "dataStoreId", "serviceId", "serviceName", "accessKind", "usageKey", "operations", "callCount", "errorCount", "lastSeenAt", "isAiApp", "endpoints")
+ON CONFLICT ("dataAssetId", "usageKey") DO UPDATE SET
+  "serviceName" = excluded."serviceName",
+  "operations" = excluded."operations",
+  "callCount" = excluded."callCount",
+  "errorCount" = excluded."errorCount",
+  "lastSeenAt" = excluded."lastSeenAt",
+  "endpoints" = COALESCE(excluded."endpoints", "usage"."endpoints"),
+  "isAiApp" = "usage"."isAiApp" OR excluded."isAiApp",
+  "updatedAt" = now()
+WHERE "usage"."projectId" = excluded."projectId"
+  AND ("usage"."serviceName", "usage"."operations", "usage"."callCount", "usage"."errorCount", "usage"."lastSeenAt", "usage"."endpoints", "usage"."isAiApp")
+    IS DISTINCT FROM (excluded."serviceName", excluded."operations", excluded."callCount", excluded."errorCount", excluded."lastSeenAt", COALESCE(excluded."endpoints", "usage"."endpoints"), "usage"."isAiApp" OR excluded."isAiApp")`;
+
+// USAGE_UPSERT_SQL's parameters for these rows: the project, then a list a column.
+export function getUsageUpsertParameters(
+  projectId: ObjectID,
+  rows: Array<UsageRowWrite>,
+): Array<unknown> {
+  return [
+    projectId.toString(),
+    rows.map((row: UsageRowWrite): string => {
+      return row.dataAssetId;
+    }),
+    rows.map((row: UsageRowWrite): string => {
+      return row.dataStoreId;
+    }),
+    rows.map((row: UsageRowWrite): string => {
+      return row.serviceId;
+    }),
+    rows.map((row: UsageRowWrite): string => {
+      return row.serviceName;
+    }),
+    rows.map((row: UsageRowWrite): string => {
+      return row.accessKind;
+    }),
+    rows.map((row: UsageRowWrite): string => {
+      return row.usageKey;
+    }),
+    rows.map((row: UsageRowWrite): string => {
+      return row.operations;
+    }),
+    rows.map((row: UsageRowWrite): number => {
+      return row.callCount;
+    }),
+    rows.map((row: UsageRowWrite): number => {
+      return row.errorCount;
+    }),
+    rows.map((row: UsageRowWrite): string => {
+      return row.lastSeenAt.toISOString();
+    }),
+    rows.map((row: UsageRowWrite): boolean => {
+      return row.isAiApp;
+    }),
+    rows.map((row: UsageRowWrite): string | null => {
+      return row.endpoints;
+    }),
+  ];
 }
 
 // Adds one span group's match to the drafts, one per table, service and way.
@@ -811,11 +921,11 @@ export default class TableUsageDiscovery {
       limit: MAX_USAGES_PER_PROJECT,
       props: { isRoot: true },
     });
-    const byKey: Map<string, DataAssetUsage> = new Map();
+    const kept: Set<string> = new Set();
 
     for (const usage of existing) {
       if (usage.dataAssetId && usage.usageKey) {
-        byKey.set(`${usage.dataAssetId.toString()}:${usage.usageKey}`, usage);
+        kept.add(`${usage.dataAssetId.toString()}:${usage.usageKey}`);
       }
     }
 
@@ -830,6 +940,14 @@ export default class TableUsageDiscovery {
       ),
     );
 
+    /*
+     * Every usage the project keeps, and a new one while it keeps fewer than
+     * MAX_USAGES_PER_PROJECT. One row per table, service and way, as the
+     * drafts are.
+     */
+    const rows: Map<string, UsageRowWrite> = new Map();
+    let keptCount: number = kept.size;
+
     for (const draft of data.drafts) {
       const serviceName: string | undefined = names.get(draft.serviceId);
 
@@ -838,68 +956,35 @@ export default class TableUsageDiscovery {
       }
 
       const usageKey: string = getUsageKey(draft);
-      const known: DataAssetUsage | undefined = byKey.get(
-        `${draft.dataAssetId}:${usageKey}`,
-      );
+      const key: string = `${draft.dataAssetId}:${usageKey}`;
 
-      try {
-        if (known?.id) {
-          await DataAssetUsageService.updateColumnsByIdWithoutHooks({
-            id: known.id,
-            data: {
-              serviceName: serviceName || "Service",
-              operations: draft.operations,
-              callCount: draft.callCount,
-              errorCount: draft.errorCount,
-              lastSeenAt: draft.lastSeenAt,
-              ...(draft.endpointCalls
-                ? { endpoints: getTopEndpoints(draft.endpointCalls) }
-                : {}),
-              ...(draft.isAiApp ? { isAiApp: true } : {}),
-            } as never,
-          });
+      if (!kept.has(key) && !rows.has(key)) {
+        if (keptCount >= MAX_USAGES_PER_PROJECT) {
           continue;
         }
 
-        if (byKey.size >= MAX_USAGES_PER_PROJECT) {
-          continue;
-        }
-
-        const usage: DataAssetUsage = new DataAssetUsage();
-        usage.projectId = data.projectId;
-        usage.dataAssetId = new ObjectID(draft.dataAssetId);
-        usage.dataStoreId = new ObjectID(draft.dataStoreId);
-        usage.serviceId = new ObjectID(draft.serviceId);
-        usage.serviceName = serviceName || "Service";
-        usage.accessKind = draft.accessKind;
-        usage.usageKey = usageKey;
-        usage.operations = draft.operations;
-        usage.callCount = draft.callCount;
-        usage.errorCount = draft.errorCount;
-        usage.firstSeenAt = draft.lastSeenAt;
-        usage.lastSeenAt = draft.lastSeenAt;
-
-        if (draft.isAiApp) {
-          usage.isAiApp = true;
-        }
-
-        if (draft.endpointCalls) {
-          usage.endpoints = getTopEndpoints(draft.endpointCalls);
-        }
-
-        const created: DataAssetUsage = await DataAssetUsageService.create({
-          data: usage,
-          props: { isRoot: true },
-        });
-
-        byKey.set(`${draft.dataAssetId}:${usageKey}`, created);
-      } catch (error) {
-        logger.error(
-          `Data Observability: could not record a table usage in project ${data.projectId.toString()}`,
-        );
-        logger.error(error);
+        keptCount++;
       }
+
+      rows.set(key, {
+        dataAssetId: draft.dataAssetId,
+        dataStoreId: draft.dataStoreId,
+        serviceId: draft.serviceId,
+        serviceName: serviceName || "Service",
+        accessKind: draft.accessKind,
+        usageKey,
+        operations: JSON.stringify(draft.operations),
+        callCount: draft.callCount,
+        errorCount: draft.errorCount,
+        lastSeenAt: draft.lastSeenAt,
+        isAiApp: Boolean(draft.isAiApp),
+        endpoints: draft.endpointCalls
+          ? JSON.stringify(getTopEndpoints(draft.endpointCalls))
+          : null,
+      });
     }
+
+    await this.writeUsageRows(data.projectId, Array.from(rows.values()));
 
     await this.noteReads(data.projectId, data.drafts);
 
@@ -917,6 +1002,60 @@ export default class TableUsageDiscovery {
       skip: 0,
       props: { isRoot: true },
     });
+  }
+
+  /*
+   * The rows, USAGE_WRITE_BATCH_SIZE a statement. A statement fails whole,
+   * so one row Postgres cannot take - its table, store or service deleted
+   * since the run read them - would take every row of its batch with it: a
+   * batch that fails is written again a row at a time, and only the row
+   * that cannot be written is lost, as when each row was written alone.
+   */
+  private static async writeUsageRows(
+    projectId: ObjectID,
+    rows: Array<UsageRowWrite>,
+  ): Promise<void> {
+    for (
+      let start: number = 0;
+      start < rows.length;
+      start += USAGE_WRITE_BATCH_SIZE
+    ) {
+      const batch: Array<UsageRowWrite> = rows.slice(
+        start,
+        start + USAGE_WRITE_BATCH_SIZE,
+      );
+
+      try {
+        await this.upsertUsageRows(projectId, batch);
+        continue;
+      } catch (error) {
+        logger.error(
+          `Data Observability: could not write ${batch.length} table usage(s) of project ${projectId.toString()} at once; writing them one at a time.`,
+        );
+        logger.error(error);
+      }
+
+      for (const row of batch) {
+        try {
+          await this.upsertUsageRows(projectId, [row]);
+        } catch (error) {
+          logger.error(
+            `Data Observability: could not record a table usage in project ${projectId.toString()}`,
+          );
+          logger.error(error);
+        }
+      }
+    }
+  }
+
+  private static async upsertUsageRows(
+    projectId: ObjectID,
+    rows: Array<UsageRowWrite>,
+  ): Promise<void> {
+    await DataAssetUsageService.getRepository().manager.query(
+      USAGE_UPSERT_SQL,
+      getUsageUpsertParameters(projectId, rows),
+    );
   }
 
   /*

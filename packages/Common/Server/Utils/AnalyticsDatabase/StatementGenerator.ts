@@ -3136,6 +3136,38 @@ export default class StatementGenerator<TBaseModel extends AnalyticsBaseModel> {
     return scalarStatement;
   }
 
+  private static isAggregateFunctionColumn(
+    column: AnalyticsTableColumn,
+  ): boolean {
+    return (
+      column.type === TableColumnType.AggregateFunction ||
+      Boolean(column.simpleAggregateFunction)
+    );
+  }
+
+  // Whether toFullColumnType wraps the column in Nullable(...).
+  public static isNullableColumn(column: AnalyticsTableColumn): boolean {
+    return !(
+      column.required || StatementGenerator.isAggregateFunctionColumn(column)
+    );
+  }
+
+  /*
+   * Whether ClickHouse stores the same for a row that writes null in the
+   * column as for one that leaves the column out, which an insert that
+   * names its columns once relies on (JsonCompactEachRowBody): true for
+   * every column except a Nullable one with a DEFAULT, where a null is NULL
+   * and a column left out is its DEFAULT. A null in a column that is not
+   * Nullable is its DEFAULT (input_format_null_as_default), even an
+   * expression that reads other columns.
+   */
+  public static isNullSameAsLeftOut(column: AnalyticsTableColumn): boolean {
+    return !(
+      StatementGenerator.isNullableColumn(column) &&
+      column.defaultExpression !== undefined
+    );
+  }
+
   /**
    * Full ClickHouse type for a column, including the Nullable and
    * LowCardinality wrappers. Wrapping order matters:
@@ -3146,12 +3178,11 @@ export default class StatementGenerator<TBaseModel extends AnalyticsBaseModel> {
    */
   public toFullColumnType(column: AnalyticsTableColumn): Statement {
     const isAggregateFunction: boolean =
-      column.type === TableColumnType.AggregateFunction ||
-      Boolean(column.simpleAggregateFunction);
+      StatementGenerator.isAggregateFunctionColumn(column);
 
     let typeStatement: Statement = this.toColumnType(column);
 
-    if (!(column.required || isAggregateFunction)) {
+    if (StatementGenerator.isNullableColumn(column)) {
       typeStatement = SQL`Nullable(`.append(typeStatement).append(SQL`)`);
     }
 

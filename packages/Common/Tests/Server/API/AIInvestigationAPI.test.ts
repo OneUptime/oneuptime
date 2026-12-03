@@ -25,6 +25,8 @@ import AlertService from "../../../Server/Services/AlertService";
 import IncidentService from "../../../Server/Services/IncidentService";
 import PostedRootCause from "../../../Server/Utils/AI/SRE/PostedRootCause";
 import InvestigationEligibility from "../../../Server/Utils/AI/SRE/InvestigationEligibility";
+import InvestigationRuleWait from "../../../Server/Utils/AI/SRE/InvestigationRuleWait";
+import { parseInvestigationReport } from "../../../Utils/AI/InvestigationReport";
 import KubernetesClusterAiAccessService, {
   AI_BALANCE_INSUFFICIENT_NEXT_STEP,
 } from "../../../Server/Services/KubernetesClusterAiAccessService";
@@ -264,6 +266,8 @@ async function callIncidentRoute(data?: {
   analysisMarkdown?: string | null | undefined;
   // What the panel says it holds (#12430).
   held?: unknown;
+  // The header's read (#12512).
+  summaryOnly?: unknown;
 }): Promise<void> {
   const run: AIRun | undefined = data?.run;
   jest.spyOn(AIRunService, "findBy").mockResolvedValue(run ? [run] : []);
@@ -281,6 +285,9 @@ async function callIncidentRoute(data?: {
   const req: ExpressRequest = requestFor({
     incidentId: INCIDENT_ID.toString(),
     ...(data?.held !== undefined ? { held: data.held as JSONObject } : {}),
+    ...(data?.summaryOnly !== undefined
+      ? { summaryOnly: data.summaryOnly as JSONObject }
+      : {}),
   });
   const res: ExpressResponse = response();
   const next: ReturnType<typeof jest.fn> = jest.fn();
@@ -1517,6 +1524,480 @@ describe("AIInvestigationAPI latest-investigation sends only what changed (#1243
     expect(sentPayload()).not.toHaveProperty("eventsAfterSequence");
     expect(sentPayload()).not.toHaveProperty("isReportUnchanged");
   });
+});
+
+/*
+ * #12512: what the incident or alert page's header shows of its AI
+ * investigation - the run's status, its report's summary, a responder's
+ * verdict - read alone until "Telemetry & AI" is opened: none of the run's
+ * events, the report, its evidence or references, nor the clusters' access.
+ */
+describe("AIInvestigationAPI summary read for the page's header (#12512)", () => {
+  const RUN_ID: string = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+  const OTHER_RUN_ID: string = "fefefefe-fefe-4efe-8efe-fefefefefefe";
+  const REPORT_WITH_SUMMARY: string =
+    "## AI — Automated Root Cause Analysis\n\n**Summary** — The checkout pool was exhausted by a deploy that cut DB_POOL_MAX.\n\n**Root cause** — DB_POOL_MAX went from 40 to 10.";
+
+  let runFindBy: SpyInstance<typeof AIRunService.findBy>;
+  let postedReport: SpyInstance<typeof PostedRootCause.getForInvestigation>;
+  let latestEvents: SpyInstance<typeof AIRunEventService.findLatestEventsOfRun>;
+  let eventsSince: SpyInstance<
+    typeof AIRunEventService.findEventsOfRunAfterSequence
+  >;
+  let eventFindBy: SpyInstance<typeof AIRunEventService.findBy>;
+  let clusterAccess: SpyInstance<
+    typeof KubernetesClusterAiAccessService.getStatusesForSubject
+  >;
+  let notStartedReason: SpyInstance<
+    typeof InvestigationEligibility.getNotStartedReason
+  >;
+  let waiting: SpyInstance<typeof InvestigationRuleWait.getWaiting>;
+  let mayChange: SpyInstance<typeof IncidentService.findOneUpdatableById>;
+
+  function completedRun(data: {
+    completedAt?: Date | undefined;
+    analysisTldr?: string | undefined;
+    humanVerdict?: AIRunHumanVerdict | undefined;
+  }): AIRun {
+    const run: AIRun = investigationRun({
+      status: AIRunStatus.Completed,
+      createdAt: new Date("2026-09-14T18:00:00.000Z"),
+      completedAt: data.completedAt || new Date("2026-09-14T18:04:00.000Z"),
+      analysisTldr: data.analysisTldr,
+    });
+
+    if (data.humanVerdict) {
+      run.humanVerdict = data.humanVerdict;
+    }
+
+    return run;
+  }
+
+  // What the card would have been sent instead.
+  function expectNothingOfTheCard(): void {
+    const payload: JSONObject = sentPayload();
+
+    for (const key of [
+      "events",
+      "hasEarlierEvents",
+      "eventsAfterSequence",
+      "analysisMarkdown",
+      "evidence",
+      "references",
+      "clusterAccess",
+      "mayTryAgain",
+      "notInvestigatedReason",
+      "waitingInvestigation",
+    ]) {
+      expect(payload).not.toHaveProperty(key);
+    }
+
+    expect(eventsSince).not.toHaveBeenCalled();
+    expect(eventFindBy).not.toHaveBeenCalled();
+    expect(clusterAccess).not.toHaveBeenCalled();
+    expect(notStartedReason).not.toHaveBeenCalled();
+    expect(waiting).not.toHaveBeenCalled();
+    // Whether the viewer may try again is the card's question.
+    expect(mayChange).not.toHaveBeenCalled();
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    jest
+      .spyOn(CommonAPI, "getDatabaseCommonInteractionProps")
+      .mockResolvedValue(props);
+    jest
+      .spyOn(IncidentService, "findOneById")
+      .mockResolvedValue(incidentInProject(PROJECT_ID));
+    jest
+      .spyOn(AlertService, "findOneById")
+      .mockResolvedValue(alertInProject(PROJECT_ID));
+    runFindBy = jest.spyOn(AIRunService, "findBy").mockResolvedValue([]);
+    postedReport = jest
+      .spyOn(PostedRootCause, "getForInvestigation")
+      .mockResolvedValue(null);
+    latestEvents = jest
+      .spyOn(AIRunEventService, "findLatestEventsOfRun")
+      .mockResolvedValue({ events: [], hasEarlierEvents: false });
+    eventsSince = jest
+      .spyOn(AIRunEventService, "findEventsOfRunAfterSequence")
+      .mockResolvedValue({ events: [], hasMoreEvents: false });
+    eventFindBy = jest.spyOn(AIRunEventService, "findBy").mockResolvedValue([]);
+    clusterAccess = jest
+      .spyOn(KubernetesClusterAiAccessService, "getStatusesForSubject")
+      .mockResolvedValue([]);
+    notStartedReason = jest
+      .spyOn(InvestigationEligibility, "getNotStartedReason")
+      .mockResolvedValue(null as never);
+    waiting = jest
+      .spyOn(InvestigationRuleWait, "getWaiting")
+      .mockResolvedValue(null);
+    mayChange = jest
+      .spyOn(IncidentService, "findOneUpdatableById")
+      .mockResolvedValue(null);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  // Inside the minutes a completed run's report may still be written in.
+  function aMinuteAgo(): Date {
+    return new Date(Date.now() - 60 * 1000);
+  }
+
+  async function readSummary(data: {
+    run?: AIRun | undefined;
+    held?: unknown;
+  }): Promise<void> {
+    runFindBy.mockResolvedValue(data.run ? [data.run] : []);
+
+    const req: ExpressRequest = requestFor({
+      incidentId: INCIDENT_ID.toString(),
+      summaryOnly: true,
+      ...(data.held !== undefined ? { held: data.held as JSONObject } : {}),
+    });
+    const next: ReturnType<typeof jest.fn> = jest.fn();
+
+    await mockRouter
+      .match("post", "/ai-investigation/incident")
+      .handlerFunction(req, response(), next as unknown as NextFunction);
+
+    expect(next).not.toHaveBeenCalled();
+  }
+
+  it("no investigation: says so, and reads nothing else - neither why nothing ran nor the clusters' access", async () => {
+    await readSummary({});
+
+    expect(sentPayload()).toEqual({
+      isSummary: true,
+      run: null,
+      hasReport: false,
+      isAnalysisPending: false,
+      analysisTldr: null,
+      reportSummary: null,
+    });
+    expectNothingOfTheCard();
+    expect(postedReport).not.toHaveBeenCalled();
+    expect(latestEvents).not.toHaveBeenCalled();
+  });
+
+  it("reads only the run's id, status, completion, TL;DR and verdict, as root, the subject's latest investigation in the tenant", async () => {
+    await readSummary({
+      run: investigationRun({ status: AIRunStatus.Running }),
+    });
+
+    const read: Parameters<typeof AIRunService.findBy>[0] =
+      runFindBy.mock.calls[0]![0];
+    expect(read.select).toEqual({
+      _id: true,
+      status: true,
+      completedAt: true,
+      analysisTldr: true,
+      humanVerdict: true,
+    });
+    expect(read.query).toEqual({
+      projectId: PROJECT_ID,
+      triggeredByIncidentId: INCIDENT_ID,
+      runType: AIRunType.Investigation,
+    });
+    expect(read.sort).toEqual({ createdAt: SortOrder.Descending });
+    expect(read.limit).toBe(1);
+    expect(read.props).toEqual({ isRoot: true });
+  });
+
+  it("a run that is going: its id and status, and none of its events, its report or the clusters' access", async () => {
+    await readSummary({
+      run: investigationRun({
+        status: AIRunStatus.Running,
+        analysisTldr: "A summary of a report not out yet.",
+      }),
+    });
+
+    expect(sentPayload()).toEqual({
+      isSummary: true,
+      run: { _id: RUN_ID, status: AIRunStatus.Running, humanVerdict: null },
+      hasReport: false,
+      isAnalysisPending: false,
+      // Only next to a report, as the card is sent it.
+      analysisTldr: null,
+      reportSummary: null,
+    });
+    expectNothingOfTheCard();
+    expect(postedReport).not.toHaveBeenCalled();
+    expect(latestEvents).not.toHaveBeenCalled();
+  });
+
+  it("a completed run's report with a TL;DR: the TL;DR, trimmed, and none of the report", async () => {
+    postedReport.mockResolvedValue(REPORT_WITH_SUMMARY);
+
+    await readSummary({
+      run: completedRun({ analysisTldr: "  The pool was exhausted.  " }),
+    });
+
+    expect(postedReport).toHaveBeenCalledWith({
+      incidentId: INCIDENT_ID,
+      aiRunId: new ObjectID(RUN_ID),
+      runCompletedAt: new Date("2026-09-14T18:04:00.000Z"),
+    });
+    expect(sentPayload()).toEqual({
+      isSummary: true,
+      run: { _id: RUN_ID, status: AIRunStatus.Completed, humanVerdict: null },
+      hasReport: true,
+      isAnalysisPending: false,
+      analysisTldr: "The pool was exhausted.",
+      // The header shows the TL;DR: the report's own Summary is not sent.
+      reportSummary: null,
+    });
+    expectNothingOfTheCard();
+    // A report that is out is not still being written: no events are read.
+    expect(latestEvents).not.toHaveBeenCalled();
+  });
+
+  it("a completed run's report without a TL;DR: the report's own Summary, which the header shows instead, and no more of it", async () => {
+    postedReport.mockResolvedValue(`  ${REPORT_WITH_SUMMARY}\n`);
+
+    await readSummary({ run: completedRun({}) });
+
+    const payload: JSONObject = sentPayload();
+    expect(payload["hasReport"]).toBe(true);
+    expect(payload["analysisTldr"]).toBeNull();
+    // As the card parses the report it is sent (trimmed).
+    expect(payload["reportSummary"]).toBe(
+      parseInvestigationReport(REPORT_WITH_SUMMARY).summary,
+    );
+    expect(payload["reportSummary"]).toContain(
+      "The checkout pool was exhausted",
+    );
+    expect(payload["reportSummary"]).not.toContain("DB_POOL_MAX went");
+    expectNothingOfTheCard();
+  });
+
+  it("a report with neither a TL;DR nor a Summary: no summary to show", async () => {
+    postedReport.mockResolvedValue(
+      "## AI — Automated Root Cause Analysis\n\nThe pool was exhausted.",
+    );
+
+    await readSummary({ run: completedRun({}) });
+
+    expect(sentPayload()["hasReport"]).toBe(true);
+    expect(sentPayload()["reportSummary"]).toBe(
+      parseInvestigationReport(
+        "## AI — Automated Root Cause Analysis\n\nThe pool was exhausted.",
+      ).summary || null,
+    );
+  });
+
+  it.each(Object.values(AIRunHumanVerdict))(
+    "a %s verdict on the report rides with the run",
+    async (verdict: AIRunHumanVerdict) => {
+      postedReport.mockResolvedValue(REPORT_WITH_SUMMARY);
+
+      await readSummary({
+        run: completedRun({ analysisTldr: "TL;DR", humanVerdict: verdict }),
+      });
+
+      expect(sentPayload()["run"]).toEqual({
+        _id: RUN_ID,
+        status: AIRunStatus.Completed,
+        humanVerdict: verdict,
+      });
+    },
+  );
+
+  it("a run that completed a minute ago with no report yet: still being written, told from its events' kinds and order alone", async () => {
+    latestEvents.mockResolvedValue({
+      events: [
+        investigationEvent(AIRunEventType.RunStarted),
+        investigationEvent(AIRunEventType.ToolCallStarted),
+      ],
+      hasEarlierEvents: false,
+    });
+
+    await readSummary({
+      run: completedRun({
+        completedAt: aMinuteAgo(),
+        analysisTldr: "TL;DR",
+      }),
+    });
+
+    expect(sentPayload()).toEqual(
+      expect.objectContaining({
+        hasReport: false,
+        isAnalysisPending: true,
+        analysisTldr: null,
+        reportSummary: null,
+      }),
+    );
+    expect(latestEvents).toHaveBeenCalledTimes(1);
+    const eventsRead: Parameters<
+      typeof AIRunEventService.findLatestEventsOfRun
+    >[0] = latestEvents.mock.calls[0]![0];
+    expect(eventsRead.select).toEqual({
+      _id: true,
+      sequence: true,
+      eventType: true,
+    });
+    expect(eventsRead.aiRunId.toString()).toBe(RUN_ID);
+    expect(eventsRead.projectId).toEqual(PROJECT_ID);
+    expect(eventsRead.limit).toBe(500);
+    expectNothingOfTheCard();
+  });
+
+  it("a run whose last attempt ended without a report is not still being written", async () => {
+    latestEvents.mockResolvedValue({
+      events: [
+        investigationEvent(AIRunEventType.RunStarted),
+        investigationEvent(AIRunEventType.RunCompleted),
+      ],
+      hasEarlierEvents: false,
+    });
+
+    await readSummary({ run: completedRun({ completedAt: aMinuteAgo() }) });
+
+    expect(latestEvents).toHaveBeenCalledTimes(1);
+    expect(sentPayload()["isAnalysisPending"]).toBe(false);
+    expect(sentPayload()["hasReport"]).toBe(false);
+  });
+
+  it("a run that completed long ago with no report: not being written, and none of its events read", async () => {
+    await readSummary({
+      run: completedRun({
+        completedAt: new Date(
+          Date.now() - ANALYSIS_FINALIZATION_TIMEOUT_MS - 1000,
+        ),
+      }),
+    });
+
+    expect(sentPayload()["isAnalysisPending"]).toBe(false);
+    expect(latestEvents).not.toHaveBeenCalled();
+  });
+
+  it("a reader that holds the run's report: neither read nor sent again, the TL;DR and verdict still are", async () => {
+    await readSummary({
+      run: completedRun({
+        analysisTldr: " The pool was exhausted. ",
+        humanVerdict: AIRunHumanVerdict.Confirmed,
+      }),
+      held: {
+        runId: RUN_ID.toUpperCase(),
+        runStatus: AIRunStatus.Completed,
+        hasReport: true,
+      },
+    });
+
+    expect(postedReport).not.toHaveBeenCalled();
+    expect(latestEvents).not.toHaveBeenCalled();
+    expect(sentPayload()).toEqual({
+      isSummary: true,
+      run: {
+        _id: RUN_ID,
+        status: AIRunStatus.Completed,
+        humanVerdict: AIRunHumanVerdict.Confirmed,
+      },
+      hasReport: true,
+      isAnalysisPending: false,
+      analysisTldr: "The pool was exhausted.",
+      isReportUnchanged: true,
+    });
+  });
+
+  it.each([
+    [
+      "of another run",
+      {
+        runId: OTHER_RUN_ID,
+        runStatus: AIRunStatus.Completed,
+        hasReport: true,
+      },
+    ],
+    [
+      "read while the run was going",
+      { runId: RUN_ID, runStatus: AIRunStatus.Running, hasReport: true },
+    ],
+    ["that holds none", { runId: RUN_ID, runStatus: AIRunStatus.Completed }],
+    ["that is no hint", "a report"],
+  ])(
+    "a reader %s is sent the report's summary afresh",
+    async (_label: string, held: unknown) => {
+      postedReport.mockResolvedValue(REPORT_WITH_SUMMARY);
+
+      await readSummary({ run: completedRun({}), held });
+
+      expect(postedReport).toHaveBeenCalledTimes(1);
+      expect(sentPayload()).not.toHaveProperty("isReportUnchanged");
+      expect(sentPayload()["hasReport"]).toBe(true);
+      expect(sentPayload()["reportSummary"]).toContain(
+        "The checkout pool was exhausted",
+      );
+    },
+  );
+
+  it("an alert's header is read the same way", async () => {
+    postedReport.mockResolvedValue(REPORT_WITH_SUMMARY);
+    runFindBy.mockResolvedValue([completedRun({ analysisTldr: "TL;DR" })]);
+
+    const next: ReturnType<typeof jest.fn> = jest.fn();
+    await mockRouter
+      .match("post", "/ai-investigation/alert")
+      .handlerFunction(
+        requestFor({ alertId: ALERT_ID.toString(), summaryOnly: true }),
+        response(),
+        next as unknown as NextFunction,
+      );
+
+    expect(next).not.toHaveBeenCalled();
+    expect(runFindBy.mock.calls[0]![0].query).toEqual({
+      projectId: PROJECT_ID,
+      triggeredByAlertId: ALERT_ID,
+      runType: AIRunType.Investigation,
+    });
+    expect(postedReport).toHaveBeenCalledWith(
+      expect.objectContaining({ alertId: ALERT_ID }),
+    );
+    expect(sentPayload()).toEqual(
+      expect.objectContaining({
+        isSummary: true,
+        hasReport: true,
+        analysisTldr: "TL;DR",
+      }),
+    );
+    expectNothingOfTheCard();
+  });
+
+  it("still only for a viewer who may read the incident: nothing is read or sent for one who may not", async () => {
+    jest.spyOn(IncidentService, "findOneById").mockResolvedValue(null);
+    runFindBy.mockResolvedValue([completedRun({ analysisTldr: "TL;DR" })]);
+
+    const next: ReturnType<typeof jest.fn> = jest.fn();
+    await mockRouter
+      .match("post", "/ai-investigation/incident")
+      .handlerFunction(
+        requestFor({ incidentId: INCIDENT_ID.toString(), summaryOnly: true }),
+        response(),
+        next as unknown as NextFunction,
+      );
+
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(runFindBy).not.toHaveBeenCalled();
+    expect(
+      Response.sendJsonObjectResponse as unknown as jest.Mock,
+    ).not.toHaveBeenCalled();
+  });
+
+  it.each([["true"], [1], [{}]])(
+    "summaryOnly that is not true (%p) asks for the card's whole answer, as before",
+    async (summaryOnly: unknown) => {
+      await callIncidentRoute({
+        run: investigationRun({ status: AIRunStatus.Running }),
+        summaryOnly,
+      });
+
+      expect(sentPayload()).not.toHaveProperty("isSummary");
+      expect(sentPayload()).toHaveProperty("events");
+      expect(sentPayload()).toHaveProperty("clusterAccess");
+    },
+  );
 });
 
 describe("AIInvestigationAPI latest-investigation tenant pinning", () => {

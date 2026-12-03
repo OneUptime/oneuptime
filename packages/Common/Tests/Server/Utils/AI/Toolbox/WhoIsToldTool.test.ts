@@ -14,14 +14,17 @@ import { AIChatCitationTargetType } from "../../../../../Types/AI/AIChatTypes";
 import AIChatPermissionMode from "../../../../../Types/AI/AIChatPermissionMode";
 import {
   WhoIsToldBreakKind,
+  WhoIsToldEpisode,
   WhoIsToldEvent,
   WhoIsToldFix,
+  WhoIsToldGroupingRule,
   WhoIsToldOwnerAddedBy,
   WhoIsToldOwnerKind,
   WhoIsToldOwnerProblem,
   WhoIsToldOwners,
   WhoIsToldOwnersSource,
   WhoIsToldPersonProblem,
+  WhoIsToldPolicy,
   WhoIsToldResult,
   WhoIsToldRule,
   WhoIsToldStatusPage,
@@ -1167,6 +1170,214 @@ describe("describeWhoIsToldForModel: privacy, label and incident rules, groups a
     );
   });
 });
+/*
+ * THE EPISODE A GROUPING RULE OPENS PAGES TOO (#12124): an alert no on-call
+ * rule of its own pages is paged through its episode, when an episode
+ * on-call rule matches it. Asked "who is paged?", the model is told that,
+ * as the card says it under the grouping rule - never "pages nobody".
+ */
+describe("describeWhoIsToldForModel: the episode a grouping rule opens (#12124)", () => {
+  const OWNERS: WhoIsToldOwners = {
+    source: WhoIsToldOwnersSource.ProjectOwners,
+    userNames: ["Me Myself"],
+    teamNames: [],
+  };
+
+  function policy(data: Partial<WhoIsToldPolicy> = {}): WhoIsToldPolicy {
+    return {
+      id: "p1",
+      name: "Checkout on-call",
+      isHidden: false,
+      isNamedByCriteria: false,
+      ruleIds: ["er1"],
+      levelCount: 1,
+      people: [
+        {
+          userId: "u2",
+          name: "Ana Lopez",
+          channels: [OnCallPageChannel.SMS],
+          isFallback: false,
+          isReachable: true,
+        },
+      ],
+      notPaged: [],
+      ...data,
+    };
+  }
+
+  function episode(data: Partial<WhoIsToldEpisode> = {}): WhoIsToldEpisode {
+    return {
+      rules: [{ id: "er1", name: "Page for checkout episodes" }],
+      policies: [policy()],
+      ...data,
+    };
+  }
+
+  // An alert no on-call rule pages, grouped by "Checkout outages".
+  function grouped(
+    rule: Partial<WhoIsToldGroupingRule> = {},
+    kind: OnCallTestPageRecordKind = OnCallTestPageRecordKind.Alert,
+  ): WhoIsToldResult {
+    const result: WhoIsToldResult = opening(OWNERS);
+    result.criteria[0]!.events[0] = {
+      ...result.criteria[0]!.events[0]!,
+      kind: kind,
+      severityName: "Warning",
+      groupingRule: {
+        id: "g1",
+        name: "Checkout outages",
+        kind: kind,
+        episodePolicies: [],
+        episode: episode(),
+        ...rule,
+      },
+    };
+    return result;
+  }
+
+  // The lines from the grouping rule's own to the end of the event.
+  function fromGroupingRule(result: WhoIsToldResult): Array<string> {
+    const lines: Array<string> = linesOf(result);
+    const at: number = lines.findIndex((line: string): boolean => {
+      return line.startsWith("    - matched by grouping rule: ");
+    });
+
+    expect(at).toBeGreaterThan(0);
+
+    return lines.slice(at);
+  }
+
+  test("an alert that pages nobody itself says its episode pages, and whom - by the episode on-call rule that matches it", () => {
+    const lines: Array<string> = linesOf(grouped());
+
+    expect(lines).toContain(
+      "    - pages nobody itself: no on-call rule runs a policy for it - the episode it is grouped into pages (below)",
+    );
+    expect(lines).not.toContain(
+      "    - pages nobody: no on-call rule runs a policy for it",
+    );
+    expect(fromGroupingRule(grouped())).toEqual([
+      '    - matched by grouping rule: "Checkout outages" (groups into an episode)',
+      "    - the episode it opens:",
+      '        - episode on-call rules that match: "Page for checkout episodes"',
+      '        - pages on-call policy "Checkout on-call" (1 escalation level), run by "Page for checkout episodes", whose first level pages: Ana Lopez: by SMS',
+      "Nothing breaks the chain.",
+    ]);
+  });
+
+  test("a policy the grouping rule names itself is said to be named by it", () => {
+    const named: WhoIsToldPolicy = policy({ ruleIds: [] });
+
+    expect(
+      fromGroupingRule(
+        grouped({
+          episodePolicies: [{ id: "p1", name: "Checkout on-call" }],
+          episode: episode({ rules: [], policies: [named] }),
+        }),
+      ),
+    ).toEqual([
+      '    - matched by grouping rule: "Checkout outages" (groups into an episode and routes to on-call policies: "Checkout on-call")',
+      "    - the episode it opens:",
+      "        - no episode on-call rule matches",
+      '        - pages on-call policy "Checkout on-call" (1 escalation level), named by the grouping rule, whose first level pages: Ana Lopez: by SMS',
+      "Nothing breaks the chain.",
+    ]);
+  });
+
+  test("an episode nothing pages says so, and the alert pages nobody - as before", () => {
+    const result: WhoIsToldResult = grouped({
+      episode: episode({ rules: [], policies: [] }),
+    });
+
+    expect(linesOf(result)).toContain(
+      "    - pages nobody: no on-call rule runs a policy for it",
+    );
+    expect(fromGroupingRule(result)).toEqual([
+      '    - matched by grouping rule: "Checkout outages" (groups into an episode)',
+      "    - the episode it opens:",
+      "        - no episode on-call rule matches",
+      "        - pages nobody: neither the grouping rule nor an episode on-call rule runs a policy for it",
+      "Nothing breaks the chain.",
+    ]);
+  });
+
+  test("a grouping rule that waits for more matching records says how many, and that until then each pages only through its own", () => {
+    expect(
+      fromGroupingRule(grouped({ episode: episode({ recordsToOpen: 3 }) }))[1],
+    ).toBe(
+      "    - the episode it opens once 3 matching alerts of its group are ongoing (until then, each pages only through its own policies):",
+    );
+    expect(
+      fromGroupingRule(
+        grouped(
+          { episode: episode({ recordsToOpen: 2 }) },
+          OnCallTestPageRecordKind.Incident,
+        ),
+      )[1],
+    ).toBe(
+      "    - the episode it opens once 2 matching incidents of its group are ongoing (until then, each pages only through its own policies):",
+    );
+  });
+
+  test("the episode label rules whose labels decide which episode on-call rules page it", () => {
+    expect(
+      fromGroupingRule(
+        grouped({
+          episode: episode({
+            labelRules: [
+              { id: "el1", name: "Checkout episode labels" },
+              { id: "el2", name: "" },
+            ],
+          }),
+        }),
+      ),
+    ).toContain(
+      '        - episode label rules whose labels decide which episode on-call rules page it: "Checkout episode labels", an episode label rule the person may not read',
+    );
+  });
+
+  test("an older server's grouping rule, with no episode, is said as before", () => {
+    const result: WhoIsToldResult = grouped({ episode: undefined });
+
+    expect(fromGroupingRule(result)).toEqual([
+      '    - matched by grouping rule: "Checkout outages" (groups into an episode)',
+      "Nothing breaks the chain.",
+    ]);
+    expect(linesOf(result)).toContain(
+      "    - pages nobody: no on-call rule runs a policy for it",
+    );
+  });
+
+  test("through redactWhoIsTold, an episode on-call rule, label rule and policy the person may not read are never named to the model", () => {
+    const shown: WhoIsToldResult = redactWhoIsTold({
+      result: grouped({
+        episode: episode({
+          labelRules: [{ id: "el1", name: "Checkout episode labels" }],
+        }),
+      }),
+      readablePolicyIds: new Set<string>(),
+      readableRuleIds: new Set<string>(),
+      readableOwnerRuleIds: new Set<string>(),
+      readableStatusPageIds: new Set<string>(),
+      readableGroupingRuleIds: new Set<string>(["g1"]),
+      readableEpisodeRuleIds: new Set<string>(),
+      readableEpisodeLabelRuleIds: new Set<string>(),
+    });
+    const text: string = describeWhoIsToldForModel(shown);
+
+    expect(text).not.toContain("Page for checkout episodes");
+    expect(text).not.toContain("Checkout episode labels");
+    expect(text).not.toContain("Checkout on-call");
+    expect(text).not.toContain("Ana Lopez");
+    expect(text).toContain(
+      "        - episode on-call rules that match: an on-call rule the person may not read",
+    );
+    expect(text).toContain(
+      "        - pages an on-call policy the person may not read (paging is set up, and who is hidden)",
+    );
+  });
+});
+
 describe("who_is_told", () => {
   test("is a read the toolbox offers in every mode, Read-only included", () => {
     expect(WhoIsToldTool.isMutation).toBeFalsy();

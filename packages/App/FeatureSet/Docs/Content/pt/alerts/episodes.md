@@ -115,7 +115,7 @@ Sem um modelo, um episódio recebe o nome do monitor do seu primeiro alerta, ou 
 | `{{monitorName}}`      | O nome do monitor do primeiro alerta.                                                           |
 | `{{alertCount}}`       | Quantos alertas o episódio contém, reescrito à medida que alertas entram ou saem.               |
 
-Uma variável para a qual o primeiro alerta não tem valor, ou uma que não está nesta lista, é omitida. Quando o primeiro alerta é privado, `{{alertTitle}}` e `{{alertDescription}}` mostram "Private alert", porque o episódio não é privado.
+Uma variável para a qual o primeiro alerta não tem valor, ou uma que não está nesta lista, é omitida. Quando o primeiro alerta é privado, `{{alertTitle}}` e `{{alertDescription}}` mostram "Private alert", porque o episódio não é privado. Uma descrição é mantida inteira, seja qual for o tamanho, e um título com mais de 500 caracteres é encurtado para caber e termina em "…". Se uma regra corresponder a um alerta mas não conseguir abrir um episódio para ele, o feed do alerta mostra **Episódio não aberto** com o motivo, e você pode adicionar o alerta a um episódio a partir da lista de alertas.
 
 ## Como um episódio se comporta
 

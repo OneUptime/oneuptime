@@ -1,5 +1,6 @@
 import {
   afterAll,
+  afterEach,
   beforeAll,
   beforeEach,
   describe,
@@ -381,7 +382,85 @@ describe("AnalyticsDatabaseService.insertJsonRows", () => {
     return { ...request, params: params };
   }
 
-  test("sends what client.insert() sent: the statement, the settings, the body", async () => {
+  const COLUMNS: Array<string> = Object.keys(ROWS[0]!);
+
+  // The rows as JSONCompactEachRowWithNames: the names, then each row's values.
+  const COMPACT_VALUES: Array<Array<unknown>> = [
+    COLUMNS,
+    ...ROWS.map((row: Record<string, unknown>) => {
+      return COLUMNS.map((column: string) => {
+        return row[column];
+      });
+    }),
+  ];
+
+  const savedCompact: string | undefined =
+    process.env["CLICKHOUSE_INSERT_JSON_COMPACT"];
+
+  afterEach(() => {
+    if (savedCompact === undefined) {
+      delete process.env["CLICKHOUSE_INSERT_JSON_COMPACT"];
+    } else {
+      process.env["CLICKHOUSE_INSERT_JSON_COMPACT"] = savedCompact;
+    }
+  });
+
+  test("sends what client.insert() sends for the rows as JSONCompactEachRowWithNames: the statement, the settings, the body (#12225)", async () => {
+    await within(
+      5_000,
+      service.insertJsonRows(ROWS as never, {
+        dedupToken: "fanin:MutableMetricItem:1",
+        clickhouseSettings: { distributed_foreground_insert: 1 },
+      }),
+    );
+
+    await within(
+      5_000,
+      client.insert({
+        table: "MutableMetricItem",
+        values: COMPACT_VALUES,
+        format: "JSONCompactEachRowWithNames",
+        // A token makes the insert synchronous (#11536).
+        clickhouse_settings: {
+          async_insert: 0,
+          insert_deduplication_token: "fanin:MutableMetricItem:1",
+          distributed_foreground_insert: 1,
+          input_format_with_names_use_header: 1,
+          input_format_null_as_default: 1,
+        },
+      }),
+    );
+
+    expect(received).toHaveLength(2);
+
+    const sent: ReceivedRequest = received[0]!;
+
+    expect(comparable(sent)).toEqual(comparable(received[1]!));
+    expect(sent.params["query"]).toBe(
+      "INSERT INTO MutableMetricItem FORMAT JSONCompactEachRowWithNames",
+    );
+    expect(sent.params["insert_deduplication_token"]).toBe(
+      "fanin:MutableMetricItem:1",
+    );
+    expect(sent.params["input_format_with_names_use_header"]).toBe("1");
+    expect(sent.params["input_format_null_as_default"]).toBe("1");
+    expect(sent.body).toBe(
+      COMPACT_VALUES.map((values: Array<unknown>) => {
+        return JSON.stringify(values) + "\n";
+      }).join(""),
+    );
+    // The keys are gone from every row: the body is well under JSONEachRow's.
+    expect(sent.body.length).toBeLessThan(
+      ROWS.map((row: Record<string, unknown>) => {
+        return JSON.stringify(row) + "\n";
+      }).join("").length * 0.8,
+    );
+    expect(poolState()).toEqual({ inUse: 0, free: 1, queued: 0 });
+  });
+
+  test("CLICKHOUSE_INSERT_JSON_COMPACT=false sends what client.insert() sent as JSONEachRow: the statement, the settings, the body", async () => {
+    process.env["CLICKHOUSE_INSERT_JSON_COMPACT"] = "false";
+
     await within(
       5_000,
       service.insertJsonRows(ROWS as never, {
@@ -416,12 +495,65 @@ describe("AnalyticsDatabaseService.insertJsonRows", () => {
     expect(sent.params["insert_deduplication_token"]).toBe(
       "fanin:MutableMetricItem:1",
     );
+    expect(sent.params["input_format_with_names_use_header"]).toBeUndefined();
     expect(sent.body).toBe(
       ROWS.map((row: Record<string, unknown>) => {
         return JSON.stringify(row) + "\n";
       }).join(""),
     );
     expect(poolState()).toEqual({ inUse: 0, free: 1, queued: 0 });
+  });
+
+  test("rows that leave out one of the model's columns go compact, with a null where they have none", async () => {
+    const rows: Array<Record<string, unknown>> = ROWS.slice(0, 4).map(
+      (row: Record<string, unknown>, index: number) => {
+        const copy: Record<string, unknown> = { ...row };
+        if (index % 2 === 1) {
+          delete copy["value"];
+        }
+        return copy;
+      },
+    );
+
+    await within(5_000, service.insertJsonRows(rows as never));
+
+    expect(received).toHaveLength(1);
+    expect(received[0]!.params["query"]).toBe(
+      "INSERT INTO MutableMetricItem FORMAT JSONCompactEachRowWithNames",
+    );
+    expect(received[0]!.body.split("\n")[2]).toBe(
+      JSON.stringify([
+        rows[1]!["_id"],
+        rows[1]!["name"],
+        rows[1]!["attributes"],
+        null,
+      ]),
+    );
+  });
+
+  test("rows that leave out a key the model does not declare go as JSONEachRow: the table could hold it, with a DEFAULT", async () => {
+    const rows: Array<Record<string, unknown>> = ROWS.slice(0, 4).map(
+      (row: Record<string, unknown>, index: number) => {
+        return index % 2 === 0 ? { ...row, notOnTheModel: "x" } : { ...row };
+      },
+    );
+
+    await within(5_000, service.insertJsonRows(rows as never));
+
+    expect(received).toHaveLength(1);
+    expect(received[0]!.params["query"]).toBe(
+      "INSERT INTO MutableMetricItem FORMAT JSONEachRow",
+    );
+    expect(received[0]!.params["input_format_with_names_use_header"]).toBe(
+      undefined,
+    );
+    expect(received[0]!.body).toBe(
+      rows
+        .map((row: Record<string, unknown>) => {
+          return JSON.stringify(row) + "\n";
+        })
+        .join(""),
+    );
   });
 
   test("an insert asked to be async is sent without its token, as the fan-in writer's are (#11536)", async () => {
@@ -483,8 +615,9 @@ describe("AnalyticsDatabaseService.insertJsonRows", () => {
 /*
  * insertJsonEachRowLines inserts rows already written as JSONEachRow lines -
  * a worker's NDJSON, which the telemetry-writer tier passes on unread
- * (#12220): the request must be the one insertJsonRows sends for the rows
- * the lines were written from, byte for byte, and its connection given back.
+ * (#12220): the request must be the one insertJsonRows sends as JSONEachRow
+ * for the rows the lines were written from, byte for byte, and its
+ * connection given back.
  */
 describe("AnalyticsDatabaseService.insertJsonEachRowLines (#12220)", () => {
   const ROWS: Array<Record<string, unknown>> = Array.from(
@@ -525,7 +658,30 @@ describe("AnalyticsDatabaseService.insertJsonEachRowLines (#12220)", () => {
     return { ...request, params: params };
   }
 
-  test("sends the request insertJsonRows sends for the rows the lines were written from", async () => {
+  /*
+   * As JSONEachRow, which insertJsonRows sends with
+   * CLICKHOUSE_INSERT_JSON_COMPACT=false; by default it sends the rows
+   * compact (#12225), and the writer still inserts the worker's lines as
+   * they came.
+   */
+  test("sends the request insertJsonRows sends as JSONEachRow for the rows the lines were written from", async () => {
+    const savedCompact: string | undefined =
+      process.env["CLICKHOUSE_INSERT_JSON_COMPACT"];
+
+    try {
+      await sendsWhatInsertJsonRowsSends();
+    } finally {
+      if (savedCompact === undefined) {
+        delete process.env["CLICKHOUSE_INSERT_JSON_COMPACT"];
+      } else {
+        process.env["CLICKHOUSE_INSERT_JSON_COMPACT"] = savedCompact;
+      }
+    }
+  });
+
+  async function sendsWhatInsertJsonRowsSends(): Promise<void> {
+    process.env["CLICKHOUSE_INSERT_JSON_COMPACT"] = "false";
+
     const everyOptions: Array<InsertJsonRowsOptions | undefined> = [
       undefined,
       { dedupToken: "fanin:MutableMetricItem:1" },
@@ -563,7 +719,7 @@ describe("AnalyticsDatabaseService.insertJsonEachRowLines (#12220)", () => {
       );
       expect(poolState()).toEqual({ inUse: 0, free: 1, queued: 0 });
     }
-  });
+  }
 
   test("the same lines sent again - a retry - are the same body again", async () => {
     const lines: JsonEachRowLines = linesAsTheWriterReadThem();

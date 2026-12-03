@@ -68,8 +68,8 @@ import ApiMonitor, {
 } from "../../../Utils/Monitors/MonitorTypes/ApiMonitor";
 import NetworkPathMonitor from "../../../Utils/Monitors/MonitorTypes/NetworkPathMonitor";
 import PingMonitor, {
+  PING_DEFAULT_PACKET_SPACING_IN_MS,
   PING_PACKET_COUNT,
-  PING_PACKET_SPACING_IN_MS,
   PingResponse,
 } from "../../../Utils/Monitors/MonitorTypes/PingMonitor";
 import PortMonitor, {
@@ -108,6 +108,22 @@ const FIVE_MINUTES: string = "*/5 * * * *";
 
 // Four attempts of 60 s, and the 1 s pause before each retry.
 const FOUR_FULL_ATTEMPTS_IN_MS: number = 4 * STEP_TIMEOUT_IN_MS + 3 * SECOND;
+
+/*
+ * What an attempt's echo requests take before the wait for the last reply:
+ * (count - 1) times the spacing its argv asks for with -i, or ping's own
+ * second when it asks for none (#12301).
+ */
+function packetsTakeInMs(config?: ping.PingConfig): number {
+  const extra: Array<string> = config?.extra || [];
+  const at: number = extra.indexOf("-i");
+  const spacingInMs: number =
+    at >= 0
+      ? Number(extra[at + 1]) * SECOND
+      : PING_DEFAULT_PACKET_SPACING_IN_MS;
+
+  return (PING_PACKET_COUNT - 1) * spacingInMs;
+}
 
 async function flush(): Promise<void> {
   for (let turn: number = 0; turn < 4; turn++) {
@@ -486,10 +502,7 @@ describe("Ping: a host that never answers", () => {
         replyWaitsInSeconds.push(waitInSeconds);
 
         // Its packets a spacing apart, then the wait for the last reply.
-        await sleepOnTheClock(
-          (PING_PACKET_COUNT - 1) * PING_PACKET_SPACING_IN_MS +
-            waitInSeconds * SECOND,
-        );
+        await sleepOnTheClock(packetsTakeInMs(config) + waitInSeconds * SECOND);
 
         return {
           inputHost: "10.0.0.5",
@@ -521,8 +534,9 @@ describe("Ping: a host that never answers", () => {
     const run: TimedCheck<PingResponse | null> = await timed(ONE_MINUTE, check);
 
     expect(run.result?.isOnline).toBe(false);
-    expect(replyWaitsInSeconds).toEqual([50]);
-    expect(run.tookInMs).toBe(54 * SECOND);
+    // 54 s, less 0.8 s for the packets a fifth of a second apart: 53 s.
+    expect(replyWaitsInSeconds).toEqual([53]);
+    expect(run.tookInMs).toBe(53 * SECOND + 800);
   });
 
   test("a 5-minute monitor's first attempt keeps its full 60 s wait, and all four attempts run, as before", async () => {
@@ -532,8 +546,8 @@ describe("Ping: a host that never answers", () => {
     );
 
     expect(replyWaitsInSeconds).toEqual([60, 60, 60, 60]);
-    // 4 x (4 s of packets + 60 s) + 3 x 1 s.
-    expect(run.tookInMs).toBe(259 * SECOND);
+    // 4 x (0.8 s of packets + 60 s) + 3 x 1 s.
+    expect(run.tookInMs).toBe(246 * SECOND + 200);
     expect(run.tookInMs).toBeLessThanOrEqual(270 * SECOND);
   });
 
@@ -541,20 +555,25 @@ describe("Ping: a host that never answers", () => {
     const run: TimedCheck<PingResponse | null> = await timed(null, check);
 
     expect(replyWaitsInSeconds).toEqual([60, 60, 60, 60]);
-    expect(run.tookInMs).toBe(259 * SECOND);
+    expect(run.tookInMs).toBe(246 * SECOND + 200);
   });
 });
 
 describe("Ping: the wait for each reply", () => {
   test("uncut, the step's timeout rounded up to whole seconds, as it always was", () => {
-    for (const platform of ["linux", "darwin", "win32"] as const) {
+    for (const platform of ["linux", "darwin", "freebsd", "win32"] as const) {
       expect(
-        PingMonitor.getReplyWaitInSeconds({ timeoutInMs: 2500, platform }),
+        PingMonitor.getReplyWaitInSeconds({
+          timeoutInMs: 2500,
+          platform,
+          isIPv6Target: false,
+        }),
       ).toBe(3);
       expect(
         PingMonitor.getReplyWaitInSeconds({
           timeoutInMs: STEP_TIMEOUT_IN_MS,
           platform,
+          isIPv6Target: false,
         }),
       ).toBe(60);
     }
@@ -562,13 +581,32 @@ describe("Ping: the wait for each reply", () => {
 
   test("cut by the budget, rounded down, so the attempt fits", async () => {
     await MonitorCheckBudget.run(54 * SECOND + 500, async () => {
-      // 54.5 s, less 4 s for the packets: 50.5 s, so 50 s.
+      // 54.5 s, less 0.8 s for the packets a fifth of a second apart: 53 s.
       expect(
         PingMonitor.getReplyWaitInSeconds({
           timeoutInMs: STEP_TIMEOUT_IN_MS,
           platform: "linux",
+          isIPv6Target: false,
         }),
-      ).toBe(50);
+      ).toBe(53);
+    });
+  });
+
+  test("where ping keeps its own second between packets, the budget keeps 4 s for them", async () => {
+    await MonitorCheckBudget.run(54 * SECOND + 500, async () => {
+      // FreeBSD, and IPv6 on macOS: 54.5 s, less 4 s: 50.5 s, so 50 s.
+      for (const [platform, isIPv6Target] of [
+        ["freebsd", false],
+        ["darwin", true],
+      ] as Array<[NodeJS.Platform, boolean]>) {
+        expect(
+          PingMonitor.getReplyWaitInSeconds({
+            timeoutInMs: STEP_TIMEOUT_IN_MS,
+            platform,
+            isIPv6Target,
+          }),
+        ).toBe(50);
+      }
     });
   });
 
@@ -578,6 +616,7 @@ describe("Ping: the wait for each reply", () => {
         PingMonitor.getReplyWaitInSeconds({
           timeoutInMs: STEP_TIMEOUT_IN_MS,
           platform: "win32",
+          isIPv6Target: false,
         }),
       ).toBe(10);
     });
@@ -592,6 +631,7 @@ describe("Ping: the wait for each reply", () => {
           PingMonitor.getReplyWaitInSeconds({
             timeoutInMs: STEP_TIMEOUT_IN_MS,
             platform: "linux",
+            isIPv6Target: false,
           }),
         ).toBe(1);
       },
@@ -645,8 +685,7 @@ describe("a 1-minute Ping monitor checked by the probe, its traceroute included"
       .spyOn(ping.promise, "probe")
       .mockImplementation(async (_host: string, config?: ping.PingConfig) => {
         await sleepOnTheClock(
-          (PING_PACKET_COUNT - 1) * PING_PACKET_SPACING_IN_MS +
-            Number(config?.timeout) * SECOND,
+          packetsTakeInMs(config) + Number(config?.timeout) * SECOND,
         );
         return {
           inputHost: "10.0.0.5",
@@ -691,16 +730,33 @@ describe("a 1-minute Ping monitor checked by the probe, its traceroute included"
     MonitorUtil.resetTracerouteConcurrencyForTesting();
   });
 
-  test("its ping and its traceroute both fit in the minute: 40 s of pinging, then the 14 s left", async () => {
+  test("its ping and its traceroute both fit in the minute: 39.8 s of pinging, then the 14.2 s left", async () => {
     const startedAt: number = Date.now();
 
     await settle(probeMonitorWithDeadline(makePingMonitor()));
 
+    // The step's 60 s wait, cut to the 40.5 s its ping may use: 39 s.
     expect(Date.now() - startedAt).toBe(54 * SECOND);
-    expect(traceTimeouts).toEqual([14 * SECOND]);
+    expect(traceTimeouts).toEqual([14 * SECOND + 200]);
     expect(reported).toHaveLength(1);
     expect(reported[0]?.isOnline).toBe(false);
     expect(reported[0]?.probeAttempts).toHaveLength(1);
+  });
+
+  test("with the 5 s default, all four attempts and the whole traceroute fit in the minute (#12301)", async () => {
+    const monitor: Monitor = makePingMonitor();
+    monitor.monitorSteps!.data!.monitorStepsInstanceArray[0]!.data!.requestTimeoutInMs =
+      undefined;
+    const startedAt: number = Date.now();
+
+    await settle(probeMonitorWithDeadline(monitor));
+
+    expect(reported).toHaveLength(1);
+    expect(reported[0]?.isOnline).toBe(false);
+    expect(reported[0]?.probeAttempts).toHaveLength(4);
+    expect(traceTimeouts).toEqual([20 * SECOND]);
+    // 4 x (0.8 s of packets + 5 s) + 3 x 1 s, and the 20 s traceroute.
+    expect(Date.now() - startedAt).toBe(46 * SECOND + 200);
   });
 
   test("two steps whose hosts never answer: the second still gets its share, so the check takes 81 s, where it took over nine minutes", async () => {
@@ -774,8 +830,8 @@ describe("a 1-minute Ping monitor checked by the probe, its traceroute included"
 
     await settle(probeMonitorWithDeadline(monitor));
 
-    // Four attempts of 64 s, three pauses, and the 20 s traceroute.
-    expect(Date.now() - startedAt).toBe(259 * SECOND + 20 * SECOND);
+    // Four attempts of 60.8 s, three pauses, and the 20 s traceroute.
+    expect(Date.now() - startedAt).toBe(246 * SECOND + 200 + 20 * SECOND);
     expect(traceTimeouts).toEqual([20 * SECOND]);
   });
 });

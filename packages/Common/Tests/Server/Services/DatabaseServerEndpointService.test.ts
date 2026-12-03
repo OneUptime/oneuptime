@@ -48,6 +48,7 @@ import { readsOfRowsCallerMayWrite } from "../TestingUtils/RowsCallerMayWrite";
 import { withLabelJoinTables } from "../TestingUtils/LabelJoinTables";
 
 import FeedMarkdown from "../../../Utils/Markdown/FeedMarkdown";
+import readOwnedRecordsAsLists from "../TestingUtils/OwnedRecordsAsLists";
 /*
  * The records these tests name are their project's own: the services check
  * every reference against the project (ProjectReferencesService).
@@ -1116,6 +1117,7 @@ describe("DatabaseServerEndpointService - a person adding an alias (real create 
       const allowed: jest.SpyInstance = jest
         .spyOn(OwnedScopePermission as any, "getAllowedResourceIds")
         .mockResolvedValue([DATABASE_ID]);
+      readOwnedRecordsAsLists();
 
       await DatabaseServerEndpointService.create({
         data: aliasRequest("orders-db.example.com"),
@@ -1130,6 +1132,7 @@ describe("DatabaseServerEndpointService - a person adding an alias (real create 
       jest
         .spyOn(OwnedScopePermission as any, "getAllowedResourceIds")
         .mockResolvedValue([OTHER_DATABASE_ID]);
+      readOwnedRecordsAsLists();
 
       await expect(
         DatabaseServerEndpointService.create({
@@ -1838,6 +1841,7 @@ describe("DatabaseServerEndpointService - removing endpoints", () => {
       jest
         .spyOn(OwnedScopePermission as any, "getAllowedResourceIds")
         .mockResolvedValue([DATABASE_ID]);
+      readOwnedRecordsAsLists();
 
       await expect(
         removeEndpoint(alias, ownedScopeEditorProps()),
@@ -1853,6 +1857,7 @@ describe("DatabaseServerEndpointService - removing endpoints", () => {
       jest
         .spyOn(OwnedScopePermission as any, "getAllowedResourceIds")
         .mockResolvedValue([OTHER_DATABASE_ID]);
+      readOwnedRecordsAsLists();
 
       await expect(
         removeEndpoint(alias, ownedScopeEditorProps()),

@@ -1732,12 +1732,12 @@ export class ProfileAggregationService {
     const rows: Array<JSONObject> = response.data || [];
     const byEntity: Map<string, ServiceActivityItem> = new Map();
     for (const row of rows) {
-      const primaryEntityId: string = String(row["primaryEntityId"] || "");
+      const primaryEntityId: string = String(row["entityId"] || "");
       if (!primaryEntityId) {
         continue;
       }
 
-      const primaryEntityType: string = String(row["primaryEntityType"] || "");
+      const primaryEntityType: string = String(row["entityType"] || "");
       const existing: ServiceActivityItem | undefined =
         byEntity.get(primaryEntityId);
 
@@ -2509,11 +2509,15 @@ export class ProfileAggregationService {
      * so the per-service ranking never has to touch the (orders of
      * magnitude larger) ProfileSample table. uniqExact tolerates duplicate
      * rows for the same profileId from re-ingestion.
+     *
+     * The resource is selected as entityId and entityType, never under the
+     * columns' own names: the service filter (primaryEntityId IN ...) would
+     * read the alias in place of the column (#12543).
      */
     const statement: Statement = SQL`
       SELECT
-        toString(primaryEntityId) AS primaryEntityId,
-        toString(primaryEntityType) AS primaryEntityType,
+        toString(primaryEntityId) AS entityId,
+        toString(primaryEntityType) AS entityType,
         toFloat64(sum(sampleCount)) AS totalSampleCount,
         uniq(profileId) AS profileCount
       FROM ${ProfileAggregationService.PROFILE_TABLE_NAME}
@@ -2536,7 +2540,7 @@ export class ProfileAggregationService {
     ProfileAggregationService.appendCommonFilters(statement, request);
 
     statement.append(
-      SQL` GROUP BY primaryEntityId, primaryEntityType
+      SQL` GROUP BY entityId, entityType
            ORDER BY totalSampleCount DESC
            LIMIT 10000`,
     );

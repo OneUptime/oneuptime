@@ -38,6 +38,7 @@ import {
 } from "@jest/globals";
 import { FindOperator } from "typeorm";
 import PrivateRecordPermission from "../../../../../Server/Types/Database/Permissions/PrivateRecordPermission";
+import readOwnedRecordsAsLists from "../../../TestingUtils/OwnedRecordsAsLists";
 
 /*
  * A write of an incident, an alert or an episode - or of a part of one - is
@@ -288,6 +289,7 @@ beforeEach(() => {
       );
       return ownedIncidentIds(teamIds);
     }) as never);
+  readOwnedRecordsAsLists();
 
   const anyOfConditions: typeof QueryHelper.anyOfConditions =
     QueryHelper.anyOfConditions.bind(QueryHelper);

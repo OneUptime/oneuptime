@@ -56,6 +56,12 @@ import Decimal from "../../../Types/Decimal";
 import ProductType from "../../../Types/MeteredPlan/ProductType";
 import ObjectID from "../../../Types/ObjectID";
 import ServiceType from "../../../Types/Telemetry/ServiceType";
+import {
+  StagedDayKey,
+  UsageStagingFakes,
+  installUsageClaimFakes,
+  installUsageStagingFakes,
+} from "./TelemetryUsageStagingFakes";
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
@@ -114,6 +120,7 @@ interface StoredRow {
   retainTelemetryDataForDays: number;
   isReportedToBillingProvider: boolean;
   reportedToBillingProviderAt?: Date | undefined;
+  billingReportId?: string | undefined;
   createdAt: Date;
 }
 
@@ -225,6 +232,7 @@ interface Spies {
   getTelemetryBillingStartDate: jest.SpyInstance;
   authorizeUsageNow: jest.SpyInstance;
   create: jest.SpyInstance;
+  staging: UsageStagingFakes;
   hardDeleteBy: jest.SpyInstance;
   globalConfig: jest.SpyInstance;
 }
@@ -254,30 +262,60 @@ function installStore(): void {
       return rows[0] ? toModel(rows[0]) : null;
     }) as never);
 
+  const toStoredRow: (data: TelemetryUsageBilling) => StoredRow = (
+    data: TelemetryUsageBilling,
+  ): StoredRow => {
+    return {
+      _id: `00000000-0000-4000-8000-${String(++nextId).padStart(12, "0")}`,
+      projectId: data.projectId!,
+      productType: data.productType!,
+      day: data.day!,
+      primaryEntityId: data.primaryEntityId!,
+      primaryEntityType: data.primaryEntityType,
+      dataIngestedInGB: data.dataIngestedInGB!,
+      totalCostInUSD: data.totalCostInUSD!,
+      retainTelemetryDataForDays: data.retainTelemetryDataForDays!,
+      isReportedToBillingProvider: Boolean(data.isReportedToBillingProvider),
+      createdAt: data.createdAt!,
+    };
+  };
+
   spies.create = jest
     .spyOn(TelemetryUsageBillingService, "create")
     .mockImplementation((async (args: {
       data: TelemetryUsageBilling;
     }): Promise<TelemetryUsageBilling> => {
-      const data: TelemetryUsageBilling = args.data;
-      const row: StoredRow = {
-        _id: `00000000-0000-4000-8000-${String(++nextId).padStart(12, "0")}`,
-        projectId: data.projectId!,
-        productType: data.productType!,
-        day: data.day!,
-        primaryEntityId: data.primaryEntityId!,
-        primaryEntityType: data.primaryEntityType,
-        dataIngestedInGB: data.dataIngestedInGB!,
-        totalCostInUSD: data.totalCostInUSD!,
-        retainTelemetryDataForDays: data.retainTelemetryDataForDays!,
-        isReportedToBillingProvider: Boolean(data.isReportedToBillingProvider),
-        createdAt: data.createdAt!,
-      };
+      const row: StoredRow = toStoredRow(args.data);
 
       store.push(row);
 
       return toModel(row);
     }) as never);
+
+  // Staging's bulk writes, under its lock, and the reports' claims (#12373).
+  spies.staging = installUsageStagingFakes({
+    stagedResourceIdsOf: (key: StagedDayKey): Array<string> => {
+      return store
+        .filter((row: StoredRow): boolean => {
+          return (
+            row.projectId.toString() === key.projectId &&
+            row.productType === key.productType &&
+            row.day === key.day
+          );
+        })
+        .map((row: StoredRow): string => {
+          return row.primaryEntityId.toString();
+        });
+    },
+    addRows: (rows: Array<TelemetryUsageBilling>): void => {
+      for (const data of rows) {
+        store.push(toStoredRow(data));
+      }
+    },
+  });
+  installUsageClaimFakes((): Array<StoredRow> => {
+    return store;
+  });
 
   jest
     .spyOn(TelemetryUsageBillingService, "updateOneById")

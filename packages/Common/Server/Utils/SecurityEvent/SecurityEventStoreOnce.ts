@@ -1,9 +1,11 @@
+import OneUptimeDate from "../../../Types/Date";
 import ObjectID from "../../../Types/ObjectID";
 import {
   SecurityEventConnectorCatalog,
   SecurityEventConnectorDefinition,
 } from "../../../Types/SecurityEvent/Connectors/SecurityEventConnectorCatalog";
 import NormalizedSecurityEvent from "../../../Types/SecurityEvent/NormalizedSecurityEvent";
+import StartAndEndTime from "../../../Types/Time/StartAndEndTime";
 import SecurityLogFormat, {
   getSecurityLogFormatDefinition,
 } from "../../../Types/SecurityEvent/SecurityLogFormat";
@@ -102,7 +104,8 @@ function hasRecordId(event: NormalizedSecurityEvent): boolean {
 /*
  * Every id the record may be stored under: its own, and the ones an older
  * reading of it stored it by (NormalizedSecurityEvent.eventUidAliases) - an
- * Azure Activity Log record by its eventDataId (#10032).
+ * Azure Activity Log record by its eventDataId (#10032), a change of a
+ * risky user's risk by the user's id (#12484).
  */
 export function getStoredUidsOf(event: NormalizedSecurityEvent): Array<string> {
   return [
@@ -111,6 +114,63 @@ export function getStoredUidsOf(event: NormalizedSecurityEvent): Array<string> {
       return typeof alias === "string" && alias.length > 0;
     }),
   ];
+}
+
+/*
+ * Whether a record is stored already: under its own id, wherever the
+ * look-up found it, or under an id an older reading stored it by where a
+ * copy of this very record can be (SecurityEventDedupe.getStoredTimeRange).
+ * An older id can be one several records shared: every change of a
+ * Microsoft Entra ID risky user's risk was stored under the user's id
+ * before #12484. A copy under it found at another change's time is that
+ * change's, and this one is stored. An id found at times the look-up did
+ * not say is taken as stored, as before.
+ */
+export function isStoredAlready(data: {
+  event: NormalizedSecurityEvent;
+  // The ids the look-up found, and each one's times (findExistingEventUids' storedAt).
+  existing: Set<string>;
+  storedAt: Map<string, Array<Date>>;
+  // As the look-up was planned (SecurityEventDedupe.lookupOf).
+  now: Date;
+  storedUntilNow: boolean;
+}): boolean {
+  if (data.existing.has(data.event.eventUid)) {
+    return true;
+  }
+
+  const found: Array<string> = getStoredUidsOf(data.event)
+    .slice(1)
+    .filter((uid: string): boolean => {
+      return data.existing.has(uid);
+    });
+
+  if (found.length === 0) {
+    return false;
+  }
+
+  const range: StartAndEndTime | null = SecurityEventDedupe.getStoredTimeRange(
+    data.event,
+    {
+      now: data.now,
+      storedUntilNow: data.storedUntilNow,
+    },
+  );
+
+  return found.some((uid: string): boolean => {
+    const times: Array<Date> = data.storedAt.get(uid) || [];
+
+    if (range === null || times.length === 0) {
+      return true;
+    }
+
+    return times.some((time: Date): boolean => {
+      return (
+        time.getTime() >= range.startTime.getTime() &&
+        time.getTime() <= range.endTime.getTime()
+      );
+    });
+  });
 }
 
 export interface SharedRecordGroup {
@@ -291,23 +351,35 @@ export default class SecurityEventStoreOnce {
          * read where its copy can be: around its time, and on to now when
          * Cloud audit logs may have stored it stamped with when it did.
          */
+        const now: Date = OneUptimeDate.getCurrentDate();
+        const storedUntilNow: boolean =
+          SecurityEventStoreOnce.isStampedWhenStored(data.group.productName);
+        // When each copy was stored, read only for a group with an older id to hold to it.
+        const storedAt: Map<string, Array<Date>> | undefined = unique.some(
+          (event: NormalizedSecurityEvent): boolean => {
+            return getStoredUidsOf(event).length > 1;
+          },
+        )
+          ? new Map()
+          : undefined;
         const existing: Set<string> =
           await SecurityEventDedupe.findExistingEventUids({
             projectId: data.projectId,
             vendorName: data.group.vendorName,
             productName: data.group.productName,
-            ...SecurityEventDedupe.lookupOf(unique, {
-              storedUntilNow: SecurityEventStoreOnce.isStampedWhenStored(
-                data.group.productName,
-              ),
-            }),
+            ...SecurityEventDedupe.lookupOf(unique, { now, storedUntilNow }),
+            storedAt,
             keepLock,
           });
         // A record stored before under any of its ids is stored already.
         const fresh: Array<NormalizedSecurityEvent> = unique.filter(
           (event: NormalizedSecurityEvent): boolean => {
-            return !getStoredUidsOf(event).some((uid: string): boolean => {
-              return existing.has(uid);
+            return !isStoredAlready({
+              event,
+              existing,
+              storedAt: storedAt || new Map(),
+              now,
+              storedUntilNow,
             });
           },
         );

@@ -405,6 +405,181 @@ describe("LlmObservabilityConnectionService.onUpdatePermitted", () => {
   });
 });
 
+/*
+ * #12551: settings or credentials unlike the stored ones may be another
+ * account - another organization's key, another subscription - so its
+ * reads start over, as a new connection's do. Kept, they went on from the
+ * old account's last day, three days back: the new account's month before
+ * it was never read, and its status named the old account's last usage.
+ */
+describe("LlmObservabilityConnectionService: another account to read starts its reads over", () => {
+  const OTHER_GUID: string = "6f1c5a5e-2c4b-4d8e-9a7b-1c2d3e4f5a6b";
+
+  const STARTED_OVER: JSONObject = {
+    nextPullAt: null,
+    lastError: null,
+    pullState: null,
+    lastPullResult: null,
+    lastPulledAt: null,
+    lastSuccessfulPullAt: null,
+  };
+
+  const KEPT_BY_THE_READS: Array<string> = [
+    "pullState",
+    "lastPullResult",
+    "lastPulledAt",
+    "lastSuccessfulPullAt",
+  ];
+
+  let findOneById: jest.SpiedFunction<
+    typeof LlmObservabilityConnectionService.findOneById
+  >;
+
+  // An update as the database service runs it: one object through both hooks.
+  async function save(data: JSONObject): Promise<JSONObject> {
+    const update: UpdateBy<LlmObservabilityConnection> = updateBy(data);
+    const result: OnUpdate<LlmObservabilityConnection> =
+      await service.onBeforeUpdate(update);
+
+    await service.onUpdatePermitted(result.updateBy);
+
+    return result.updateBy.data as unknown as JSONObject;
+  }
+
+  function storedAzure(): LlmObservabilityConnection {
+    return stored({
+      provider: LlmConnectionProvider.AzureOpenAI,
+      config: { ...azureConfig, cloud: "public" },
+      secrets: JSON.stringify({ clientSecret: "stored~secret" }),
+    });
+  }
+
+  beforeEach(() => {
+    findOneById = jest
+      .spyOn(LlmObservabilityConnectionService, "findOneById")
+      .mockResolvedValue(stored());
+  });
+
+  test("another key: read at once, as a new connection is, with nothing of the old account's kept", async () => {
+    expect(await save({ secrets: { adminKey: ROTATED_KEY } })).toMatchObject(
+      STARTED_OVER,
+    );
+  });
+
+  test.each([
+    ["another subscription", { subscriptionId: OTHER_GUID }],
+    ["another directory", { tenantId: OTHER_GUID }],
+    ["another app registration", { clientId: OTHER_GUID }],
+    ["another cloud", { cloud: "usgov" }],
+  ])(
+    "an Azure connection pointed at %s starts over",
+    async (_name: string, change: JSONObject) => {
+      findOneById.mockResolvedValue(storedAzure());
+
+      expect(
+        await save({ config: { ...azureConfig, cloud: "public", ...change } }),
+      ).toMatchObject(STARTED_OVER);
+    },
+  );
+
+  test("an Azure connection given another client secret starts over: it may be another app's", async () => {
+    findOneById.mockResolvedValue(storedAzure());
+
+    expect(
+      await save({
+        config: { ...azureConfig, cloud: "public" },
+        secrets: { clientSecret: "another~secret" },
+      }),
+    ).toMatchObject(STARTED_OVER);
+  });
+
+  test.each([
+    ["saved again with only a new name", { name: "Renamed", config: {} }],
+    [
+      "a blank secret, which keeps the stored one",
+      { secrets: { adminKey: "" } },
+    ],
+    ["the stored key typed again", { secrets: { adminKey: OPENAI_KEY } }],
+  ])(
+    "%s keeps where the reads got to",
+    async (_name: string, data: JSONObject) => {
+      const saved: JSONObject = await save(data);
+
+      // Read again at once all the same, as any save of the settings is.
+      expect(saved).toMatchObject({ nextPullAt: null, lastError: null });
+
+      for (const key of KEPT_BY_THE_READS) {
+        expect(Object.keys(saved)).not.toContain(key);
+      }
+    },
+  );
+
+  test("an Azure connection saved as stored keeps where the reads got to, its cloud left to the default or not", async () => {
+    findOneById.mockResolvedValue(storedAzure());
+
+    for (const config of [
+      { ...azureConfig },
+      { ...azureConfig, cloud: "public" },
+    ]) {
+      const saved: JSONObject = await save({ name: "Azure", config });
+
+      for (const key of KEPT_BY_THE_READS) {
+        expect(Object.keys(saved)).not.toContain(key);
+      }
+    }
+  });
+
+  test("a connection turned back on keeps where its reads got to, so it catches up the days it was off", async () => {
+    const saved: JSONObject = await save({ isEnabled: true });
+
+    expect(saved).toMatchObject({ nextPullAt: null, lastError: null });
+    expect(findOneById).not.toHaveBeenCalled();
+
+    for (const key of KEPT_BY_THE_READS) {
+      expect(Object.keys(saved)).not.toContain(key);
+    }
+  });
+
+  test("only the update that changed the account starts over, and only once", async () => {
+    const changed: UpdateBy<LlmObservabilityConnection> = updateBy({
+      secrets: { adminKey: ROTATED_KEY },
+    });
+    const other: UpdateBy<LlmObservabilityConnection> = updateBy({
+      config: {},
+    });
+
+    await service.onBeforeUpdate(changed);
+    await service.onBeforeUpdate(other);
+
+    await service.onUpdatePermitted(other);
+    expect(Object.keys(other.data)).not.toContain("pullState");
+
+    await service.onUpdatePermitted(changed);
+    expect(changed.data).toMatchObject(STARTED_OVER);
+
+    // Its mark is gone with it: the same update is not started over twice.
+    delete (changed.data as JSONObject)["pullState"];
+    await service.onUpdatePermitted(changed);
+    expect(Object.keys(changed.data)).not.toContain("pullState");
+  });
+
+  test("an update its checks refuse is never marked to start over", async () => {
+    const refused: UpdateBy<LlmObservabilityConnection> = updateBy({
+      secrets: { adminKey: "sk-svcacct-abc123abc123" },
+    });
+
+    await expect(service.onBeforeUpdate(refused)).rejects.toThrow(
+      BadDataException,
+    );
+
+    await service.onUpdatePermitted(refused);
+
+    for (const key of KEPT_BY_THE_READS) {
+      expect(Object.keys(refused.data)).not.toContain(key);
+    }
+  });
+});
+
 describe("LlmObservabilityConnectionService telemetry service and settings", () => {
   function created(serviceId?: ObjectID): LlmObservabilityConnection {
     const connection: LlmObservabilityConnection = stored({
