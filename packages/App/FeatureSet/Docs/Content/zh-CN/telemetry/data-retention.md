@@ -97,6 +97,8 @@ flowchart TB
 | 监视器指标，以及 SLO 记录的指标 | 未更改时为 30 天 | 在自托管安装上，Admin Dashboard 中的 **监视器指标保留期（天）** |
 | [遥测用量](/docs/telemetry/usage)，每个资源、信号和日期一个计数 | 未更改时为 120 天 | 在自托管安装上，Admin Dashboard 中的 **遥测用量保留期（天）** |
 | 已解决的事件和警报，及其时间线、备注和文件 | 直到项目选择时长 | **事件 → 设置 → 数据保留** 和 **警报 → 设置 → 数据保留**：参见 [数据保留](/docs/incidents/settings#数据保留)。在自托管安装上，Admin Dashboard 中的 **最长保留时间** 会为每个项目设置上限 |
+| 通知日志：电子邮件、短信、电话、推送通知、Webhook，以及 WhatsApp、Telegram 和工作区消息 | 未更改时为 30 天；OneUptime Cloud 上为 3 天 | 在自托管安装上，Admin Dashboard 中的 **通知日志** |
+| 运行日志：工作流运行、值班策略运行及其发出的呼叫、数据管道运行和 AI 日志 | 未更改时为 90 天；OneUptime Cloud 上为 30 天，数据管道运行为 90 天 | 在自托管安装上，Admin Dashboard 中的 **运行日志** |
 
 ## 保留的成本
 

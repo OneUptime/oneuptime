@@ -97,6 +97,8 @@ Services, hosts, Kubernetes clusters, Docker and Podman hosts, Docker Swarm, Pro
 | Monitor metrics, and the metrics SLOs record | 30 days unless changed | On a self-hosted installation, **Monitor Metric Retention (Days)** in the Admin Dashboard |
 | [Telemetry usage](/docs/telemetry/usage), one count per resource, signal and day | 120 days unless changed | On a self-hosted installation, **Telemetry Usage Retention (Days)** in the Admin Dashboard |
 | Resolved incidents and alerts, with their timelines, notes and files | Until the project picks a length | **Incidents → Settings → Data Retention** and **Alerts → Settings → Data Retention**: see [Data retention](/docs/incidents/settings#data-retention). On a self-hosted installation, **Keep for at most** in the Admin Dashboard holds every project to a limit |
+| Notification logs: emails, SMS, calls, push notifications, webhooks, and WhatsApp, Telegram and workspace messages | 30 days unless changed; 3 days on OneUptime Cloud | On a self-hosted installation, **Notification Logs** in the Admin Dashboard |
+| Run logs: workflow runs, on-call policy runs and the pages they sent, data pipeline runs and AI Logs | 90 days unless changed; on OneUptime Cloud, 30 days, and 90 for data pipeline runs | On a self-hosted installation, **Run Logs** in the Admin Dashboard |
 
 ## What retention costs
 

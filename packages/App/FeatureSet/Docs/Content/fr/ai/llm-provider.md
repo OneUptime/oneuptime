@@ -282,7 +282,7 @@ Voir le [guide vLLM du chart Helm](https://github.com/OneUptime/oneuptime/blob/m
 - **Nommez clairement les fournisseurs**, comme "Production OpenAI" ou "Development Ollama", pour qu'un collègue sache lequel est lequel.
 - **Gardez les clés dans le champ Clé API.** Les clés API sont chiffrées au repos, et seuls les Propriétaires du projet et les Administrateurs du projet les lisent.
 - **Testez après chaque modification**, avec **Tester** sur le fournisseur.
-- **Surveillez ce que coûte l'IA.** Chaque appel est listé avec ses jetons et son coût sous **Paramètres du projet → IA → Activité IA**. Sur OneUptime Cloud, les journaux IA sont conservés pendant 30 jours puis supprimés ; les installations auto-hébergées les conservent indéfiniment.
+- **Surveillez ce que coûte l'IA.** Chaque appel est listé avec ses jetons et son coût sous **Paramètres du projet → IA → Activité IA**. Sur OneUptime Cloud, les journaux IA sont conservés pendant 30 jours puis supprimés ; une installation auto-hébergée les conserve pendant 90 jours, ou aussi longtemps que son administrateur le fixe pour les journaux d'exécution dans l'Admin Dashboard.
 
 ## Dépannage
 

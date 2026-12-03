@@ -216,12 +216,28 @@ you are still on 16, do 16 → 17 first.
 
 ### Other changes in 18
 
-These change how OneUptime behaves after the upgrade. Read them if a
-synthetic monitor checks a private address, people sign in with OpenID
-Connect or paste images into records, or API keys, Terraform or workflows
-write runbooks, code repositories, Runners or the project's secrets.
+These change how OneUptime behaves after the upgrade. Read them if your
+self-hosted server must keep notification or run logs longer than 30 or 90
+days, a synthetic monitor checks a private address, people sign in with
+OpenID Connect or paste images into records, or API keys, Terraform or
+workflows write runbooks, code repositories, Runners or the project's
+secrets.
 
 :::details Read the other changes in 18
+- **A self-hosted server deletes notification logs after 30 days and run logs
+  after 90 days, unless its admin keeps them longer.** Before 18, a
+  self-hosted server kept for good every log of what its projects sent and
+  ran, and PostgreSQL grew with each one. Notification logs are the emails,
+  SMS, calls, push notifications, webhooks, and WhatsApp, Telegram and
+  workspace messages; run logs are the workflow runs, on-call policy runs and
+  the pages they sent, data pipeline runs and AI Logs. Now the daily purge
+  deletes notification logs older than 30 days and run logs older than 90
+  days, working through a large backlog over the following days; a workflow
+  run or an on-call policy run still in progress is kept however old it is.
+  To keep them longer, or forever, pick a longer length or Forever under
+  **Admin Dashboard > Settings > Data Retention** right after the upgrade.
+  OneUptime Cloud keeps its own lengths, as before. See
+  [Data Retention](/docs/telemetry/data-retention).
 - **A synthetic monitor's browser reaches a private address only on a probe
   that allows it, and never loopback, link-local or cloud metadata
   addresses.** Before 18, a synthetic monitor's browser loaded any address

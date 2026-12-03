@@ -282,7 +282,7 @@ Veja o [guia do vLLM do chart do Helm](https://github.com/OneUptime/oneuptime/bl
 - **Dê nomes claros aos provedores**, como "Production OpenAI" ou "Development Ollama", para que um colega saiba qual é qual.
 - **Guarde as chaves no campo Chave de API.** As chaves de API são criptografadas em repouso, e só os Proprietários do projeto e Administradores do projeto as leem.
 - **Teste depois de cada mudança**, com **Testar** no provedor.
-- **Acompanhe quanto a IA custa.** Cada chamada é listada com seus tokens e seu custo em **Configurações do projeto → IA → Atividade de IA**. No OneUptime Cloud, os registros de IA são mantidos por 30 dias e depois excluídos; instalações auto-hospedadas os mantêm por tempo indeterminado.
+- **Acompanhe quanto a IA custa.** Cada chamada é listada com seus tokens e seu custo em **Configurações do projeto → IA → Atividade de IA**. No OneUptime Cloud, os registros de IA são mantidos por 30 dias e depois excluídos; uma instalação auto-hospedada os mantém por 90 dias, ou pelo tempo que seu administrador definir para os logs de execução no Admin Dashboard.
 
 ## Solução de problemas
 

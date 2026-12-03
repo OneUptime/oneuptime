@@ -100,6 +100,12 @@ export const ADMIN_DASHBOARD_LABELS: Readonly<
     "Telemetry Usage Retention (Days)",
     // The limit on resolved incidents and alerts for every project (#6941).
     "Keep for at most",
+    /*
+     * How long the server keeps its run logs (#12202). Its Notification Logs
+     * field is named as the Dashboard's Notification Logs page, worded alike
+     * in every language (AdminLogRetentionCard), so it is a Dashboard label.
+     */
+    "Run Logs",
   ],
 };
 

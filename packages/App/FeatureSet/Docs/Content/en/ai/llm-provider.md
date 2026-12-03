@@ -282,7 +282,7 @@ See the [Helm chart's vLLM guide](https://github.com/OneUptime/oneuptime/blob/ma
 - **Name providers clearly**, such as "Production OpenAI" or "Development Ollama", so a teammate knows which is which.
 - **Keep keys in the API Key field.** API keys are encrypted at rest, and only Project Owners and Project Admins read them.
 - **Test after every change**, with the provider's **Test**.
-- **Watch what AI costs.** Every call is listed with its tokens and cost under **Project Settings → AI → AI Activity**. On OneUptime Cloud, AI Logs are kept for 30 days and then deleted; self-hosted installations keep them indefinitely.
+- **Watch what AI costs.** Every call is listed with its tokens and cost under **Project Settings → AI → AI Activity**. On OneUptime Cloud, AI Logs are kept for 30 days and then deleted; a self-hosted installation keeps them for 90 days, or as long as its admin sets for run logs in the Admin Dashboard.
 
 ## Troubleshooting
 

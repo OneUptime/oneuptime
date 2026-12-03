@@ -282,7 +282,7 @@ API Key: (leave blank unless vllm.apiKey is set)
 - **為提供者取清楚的名稱**，例如 "Production OpenAI" 或 "Development Ollama"，讓隊友知道哪個是哪個。
 - **把金鑰放在 API 金鑰欄位中。** API 金鑰在儲存時會被加密，只有專案擁有者和專案管理員能讀取。
 - **每次修改後都進行測試**，使用提供者的 **測試**。
-- **留意 AI 的成本。** 每次呼叫及其權杖和成本都列在 **專案設定 → 人工智慧 → AI 活動** 下。在 OneUptime Cloud 上，AI 日誌會保留 30 天然後刪除；自行託管的安裝會無限期保留。
+- **留意 AI 的成本。** 每次呼叫及其權杖和成本都列在 **專案設定 → 人工智慧 → AI 活動** 下。在 OneUptime Cloud 上，AI 日誌會保留 30 天然後刪除；自行託管的安裝會保留 90 天，或保留管理員在 Admin Dashboard 中為執行日誌設定的時長。
 
 ## 疑難排解
 

@@ -147,7 +147,7 @@ Es gibt keine Schaltfläche "diese Ausführung wiederholen". Alte Ausführungen 
 
 ## Wie lange werden Ausführungen aufbewahrt?
 
-In OneUptime Cloud werden Ausführungen **30 Tage** aufbewahrt und dann gelöscht – deshalb beschreiben sich beide Ausführungslisten als die letzten 30 Tage. Selbst gehostete Installationen behalten Ausführungen, bis Sie sie löschen; läuft ein Workflow sehr oft und überfüllt Ihren Verlauf, schalten Sie ihn aus oder löschen Sie ihn.
+In OneUptime Cloud werden Ausführungen **30 Tage** aufbewahrt und dann gelöscht – deshalb beschreiben sich beide Ausführungslisten als die letzten 30 Tage. Eine selbst gehostete Installation bewahrt Ausführungen 90 Tage lang auf oder so lange, wie ihr Administrator es für Ausführungsprotokolle im Admin Dashboard festlegt, und eine Ausführung, die noch geplant ist, läuft oder wartet, bleibt erhalten, egal wie alt sie ist. Läuft ein Workflow sehr oft und überfüllt Ihren Verlauf, schalten Sie ihn aus oder löschen Sie ihn.
 
 Ausführungen, die aufgezeichnet wurden, bevor es Schrittspuren gab, haben keinen Inhalt unter **Schritte** und zeigen nur ihr **Full Log**.
 

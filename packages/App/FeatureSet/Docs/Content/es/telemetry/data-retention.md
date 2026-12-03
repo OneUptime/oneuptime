@@ -97,6 +97,8 @@ Los servicios, los hosts, los clústeres de Kubernetes, los hosts de Docker y Po
 | Métricas de monitores, y las métricas que registran los SLO | 30 días, salvo que lo cambie | En una instalación autoalojada, **Retención de métricas del monitor (días)** en el Admin Dashboard |
 | [Uso de telemetría](/docs/telemetry/usage), un recuento por recurso, señal y día | 120 días, salvo que lo cambie | En una instalación autoalojada, **Retención del uso de telemetría (días)** en el Admin Dashboard |
 | Incidentes y alertas resueltos, con sus cronologías, notas y archivos | Hasta que el proyecto elija una duración | **Incidentes → Ajustes → Retención de datos** y **Alertas → Ajustes → Retención de datos**: consulte [Retención de datos](/docs/incidents/settings#retención-de-datos). En una instalación autoalojada, **Conservar como máximo** en el Admin Dashboard somete todos los proyectos a un límite |
+| Registros de notificación: correos electrónicos, SMS, llamadas, notificaciones push, webhooks y mensajes de WhatsApp, Telegram y del espacio de trabajo | 30 días, salvo que lo cambie; 3 días en OneUptime Cloud | En una instalación autoalojada, **Registros de notificación** en el Admin Dashboard |
+| Registros de ejecución: ejecuciones de flujos de trabajo, ejecuciones de políticas de guardia y los avisos que enviaron, ejecuciones de canalizaciones de datos y registros de IA | 90 días, salvo que lo cambie; en OneUptime Cloud, 30 días, y 90 para las ejecuciones de canalizaciones de datos | En una instalación autoalojada, **Registros de ejecución** en el Admin Dashboard |
 
 ## Lo que cuesta la retención
 

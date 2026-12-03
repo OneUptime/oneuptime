@@ -147,7 +147,7 @@ Er is geen knop «deze uitvoering opnieuw proberen». Oude uitvoeringen worden n
 
 ## Hoe lang worden uitvoeringen bewaard?
 
-In OneUptime Cloud worden uitvoeringen **30 dagen** bewaard en daarna verwijderd — daarom zeggen beide lijsten met uitvoeringen dat ze de laatste 30 dagen beslaan. Zelf gehoste installaties bewaren uitvoeringen totdat je ze verwijdert; draait een workflow heel vaak en vervuilt hij je geschiedenis, zet hem dan uit of verwijder hem.
+In OneUptime Cloud worden uitvoeringen **30 dagen** bewaard en daarna verwijderd — daarom zeggen beide lijsten met uitvoeringen dat ze de laatste 30 dagen beslaan. Een zelf gehoste installatie bewaart uitvoeringen 90 dagen, of zo lang als de beheerder voor uitvoeringslogboeken instelt in het Admin Dashboard, en een uitvoering die nog gepland is, loopt of wacht, blijft bewaard, hoe oud ze ook is. Draait een workflow heel vaak en vervuilt hij je geschiedenis, zet hem dan uit of verwijder hem.
 
 Uitvoeringen die zijn vastgelegd voordat het volgen van stappen bestond, hebben geen inhoud onder **Stappen** en tonen alleen hun **Full Log**.
 

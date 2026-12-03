@@ -282,7 +282,7 @@ Siehe die [vLLM-Anleitung des Helm-Charts](https://github.com/OneUptime/oneuptim
 - **Benennen Sie Anbieter eindeutig**, etwa "Production OpenAI" oder "Development Ollama", damit Teammitglieder wissen, welcher welcher ist.
 - **Bewahren Sie Schlüssel im Feld API-Schlüssel auf.** API-Schlüssel werden im Ruhezustand verschlüsselt, und nur Projektinhaber und Projektadministratoren lesen sie.
 - **Testen Sie nach jeder Änderung**, mit **Testen** beim Anbieter.
-- **Behalten Sie die KI-Kosten im Blick.** Jeder Aufruf wird mit seinen Tokens und Kosten unter **Projekteinstellungen → KI → KI-Aktivität** aufgeführt. In OneUptime Cloud werden KI-Protokolle 30 Tage lang aufbewahrt und dann gelöscht; selbst gehostete Installationen behalten sie unbegrenzt.
+- **Behalten Sie die KI-Kosten im Blick.** Jeder Aufruf wird mit seinen Tokens und Kosten unter **Projekteinstellungen → KI → KI-Aktivität** aufgeführt. In OneUptime Cloud werden KI-Protokolle 30 Tage lang aufbewahrt und dann gelöscht; eine selbst gehostete Installation behält sie 90 Tage lang oder so lange, wie ihr Administrator es für Ausführungsprotokolle im Admin Dashboard festlegt.
 
 ## Fehlerbehebung
 

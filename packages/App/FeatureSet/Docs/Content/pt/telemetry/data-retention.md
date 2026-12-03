@@ -97,6 +97,8 @@ Serviços, hosts, clusters Kubernetes, hosts Docker e Podman, clusters Docker Sw
 | Métricas de monitores, e as métricas que os SLOs registram | 30 dias, salvo alteração | Em uma instalação de hospedagem própria, **Retenção de Métricas do Monitor (Dias)** no Admin Dashboard |
 | [Uso de telemetria](/docs/telemetry/usage), uma contagem por recurso, sinal e dia | 120 dias, salvo alteração | Em uma instalação de hospedagem própria, **Retenção do Uso de Telemetria (Dias)** no Admin Dashboard |
 | Incidentes e alertas resolvidos, com suas linhas do tempo, notas e arquivos | Até o projeto escolher um período | **Incidentes → Configurações → Retenção de dados** e **Alertas → Configurações → Retenção de dados**: veja [Retenção de dados](/docs/incidents/settings#retenção-de-dados). Em uma instalação de hospedagem própria, **Manter por no máximo** no Admin Dashboard sujeita todos os projetos a um limite |
+| Logs de notificação: e-mails, SMS, chamadas, notificações push, webhooks e mensagens de WhatsApp, Telegram e do espaço de trabalho | 30 dias, salvo alteração; 3 dias no OneUptime Cloud | Em uma instalação de hospedagem própria, **Logs de notificação** no Admin Dashboard |
+| Logs de execução: execuções de fluxos de trabalho, execuções de políticas de plantão e os chamados que enviaram, execuções de pipelines de dados e registros de IA | 90 dias, salvo alteração; no OneUptime Cloud, 30 dias, e 90 para execuções de pipelines de dados | Em uma instalação de hospedagem própria, **Logs de execução** no Admin Dashboard |
 
 ## Quanto custa a retenção
 

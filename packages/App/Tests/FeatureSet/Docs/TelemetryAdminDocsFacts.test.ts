@@ -120,6 +120,11 @@ import TelemetryIngestionKeyPolicy, {
 } from "Common/Types/Telemetry/TelemetryIngestionKeyPolicy";
 import TelemetryIngestionKeyType from "Common/Types/Telemetry/TelemetryIngestionKeyType";
 import { TELEMETRY_USAGE_DEFAULT_RETENTION_IN_DAYS } from "Common/Types/Telemetry/TelemetryUsage";
+import {
+  NOTIFICATION_LOG_RETENTION,
+  RUN_LOG_RETENTION,
+} from "Common/Types/Retention/LogRetention";
+import { LLM_LOG_CLOUD_RETENTION_IN_DAYS } from "Common/Server/Services/LlmLogService";
 import TelemetryIngestSurface, {
   BROWSER_ALLOWED_INGEST_SURFACES,
   IDENTITY_REGISTRATION_SURFACES,
@@ -1667,15 +1672,50 @@ describe("Data Retention (telemetry/data-retention)", () => {
     const limits: string = readPackageFile(
       "App/FeatureSet/AdminDashboard/src/Pages/Settings/DataRetention/ResolvedRecordRetentionLimitsCopy.ts",
     );
+    // How long the server keeps its notification and run logs (#12202).
+    const logs: string = readPackageFile(
+      "App/FeatureSet/AdminDashboard/src/Pages/Settings/DataRetention/LogRetentionCopy.ts",
+    );
 
     for (const label of ADMIN_DASHBOARD_LABELS[DATA_RETENTION] || []) {
       expect({
         label,
         isDrawn:
           admin.includes(`title: "${label}",`) ||
-          limits.includes(`translationKey("${label}")`),
+          limits.includes(`translationKey("${label}")`) ||
+          logs.includes(`translationKey("${label}")`),
       }).toEqual({ label, isDrawn: true });
       expect(adminDashboardLabel("en", label)).toBe(label);
+    }
+
+    // Named as the Dashboard's page, so the page's labels leave it out.
+    expect(logs).toContain('translationKey("Notification Logs")');
+    expect(page).toContain(
+      "On a self-hosted installation, **Notification Logs** in the Admin Dashboard",
+    );
+
+    /*
+     * The log lengths a server starts at (#12202), and OneUptime Cloud's own
+     * windows, which the table states beside them: 3 days for notification
+     * logs, 30 for run logs, 90 for data pipeline runs.
+     */
+    expect(NOTIFICATION_LOG_RETENTION.defaultInDays).toBe(30);
+    expect(RUN_LOG_RETENTION.defaultInDays).toBe(90);
+    expect(LLM_LOG_CLOUD_RETENTION_IN_DAYS).toBe(30);
+
+    for (const [service, days] of [
+      ["EmailLogService", 3],
+      ["SmsLogService", 3],
+      ["WorkflowLogService", 30],
+      ["OnCallDutyPolicyExecutionLogService", 30],
+      ["DataPipelineRunService", 90],
+    ] as Array<[string, number]>) {
+      expect({
+        service,
+        window: readCommonSource(`Server/Services/${service}.ts`).includes(
+          `this.hardDeleteItemsOlderThanInDays("createdAt", ${days});`,
+        ),
+      }).toEqual({ service, window: true });
     }
 
     const rows: Array<Array<string>> = tableRows(page, "Data");
@@ -1691,6 +1731,8 @@ describe("Data Retention (telemetry/data-retention)", () => {
       `${TELEMETRY_USAGE_DEFAULT_RETENTION_IN_DAYS} days unless changed`,
       // Every project starts at Never (Types/Retention/ResolvedRecordRetention).
       "Until the project picks a length",
+      `${NOTIFICATION_LOG_RETENTION.defaultInDays} days unless changed; 3 days on OneUptime Cloud`,
+      `${RUN_LOG_RETENTION.defaultInDays} days unless changed; on OneUptime Cloud, ${LLM_LOG_CLOUD_RETENTION_IN_DAYS} days, and 90 for data pipeline runs`,
     ]);
   });
 

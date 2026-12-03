@@ -147,7 +147,7 @@ Det finnes ingen knapp for å «prøve denne kjøringen på nytt». Gamle kjøri
 
 ## Hvor lenge tas kjøringer vare på?
 
-I OneUptime Cloud tas kjøringer vare på i **30 dager** og slettes deretter — derfor sier begge listene over kjøringer at de dekker de siste 30 dagene. Selvhostede installasjoner tar vare på kjøringer til du sletter dem; kjører en arbeidsflyt svært ofte og roter til historikken din, slår du den av eller sletter den.
+I OneUptime Cloud tas kjøringer vare på i **30 dager** og slettes deretter — derfor sier begge listene over kjøringer at de dekker de siste 30 dagene. En selvhostet installasjon tar vare på kjøringer i 90 dager, eller så lenge administratoren angir for kjøringslogger i Admin Dashboard, og en kjøring som fortsatt er planlagt, kjører eller venter, tas vare på uansett hvor gammel den er. Kjører en arbeidsflyt svært ofte og roter til historikken din, slår du den av eller sletter den.
 
 Kjøringer som ble registrert før sporing av trinn kom, har ikke noe innhold i **Trinn** og viser bare **Full Log**.
 

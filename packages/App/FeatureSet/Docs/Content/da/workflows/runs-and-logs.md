@@ -147,7 +147,7 @@ Der er ingen knap til at «prøve denne kørsel igen». Gamle kørsler køres al
 
 ## Hvor længe gemmes kørsler?
 
-I OneUptime Cloud gemmes kørsler i **30 dage** og slettes derefter — derfor siger begge lister over kørsler, at de dækker de seneste 30 dage. Selvhostede installationer gemmer kørsler, indtil du sletter dem; kører en arbejdsgang meget ofte og roder din historik til, så slå den fra eller slet den.
+I OneUptime Cloud gemmes kørsler i **30 dage** og slettes derefter — derfor siger begge lister over kørsler, at de dækker de seneste 30 dage. En selvhostet installation gemmer kørsler i 90 dage, eller så længe dens administrator angiver for kørselslogs i Admin Dashboard, og en kørsel, der stadig er planlagt, kører eller venter, gemmes, uanset hvor gammel den er. Kører en arbejdsgang meget ofte og roder din historik til, så slå den fra eller slet den.
 
 Kørsler, der blev registreret, før sporing af trin kom til, har intet indhold i **Trin** og viser kun deres **Full Log**.
 

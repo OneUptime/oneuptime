@@ -97,6 +97,8 @@ Dienste, Hosts, Kubernetes-Cluster, Docker- und Podman-Hosts, Docker Swarm-, Pro
 | Monitor-Metriken und die Metriken, die SLOs aufzeichnen | 30 Tage, sofern nicht geändert | In einer selbst gehosteten Installation **Aufbewahrung der Überwachungsmetriken (Tage)** im Admin Dashboard |
 | [Telemetrie-Nutzung](/docs/telemetry/usage), eine Zählung pro Ressource, Signal und Tag | 120 Tage, sofern nicht geändert | In einer selbst gehosteten Installation **Aufbewahrung der Telemetrie-Nutzung (Tage)** im Admin Dashboard |
 | Behobene Vorfälle und Warnungen, mit ihren Zeitachsen, Notizen und Dateien | Bis das Projekt eine Dauer wählt | **Vorfälle → Einstellungen → Datenaufbewahrung** und **Warnungen → Einstellungen → Datenaufbewahrung**: siehe [Datenaufbewahrung](/docs/incidents/settings#datenaufbewahrung). In einer selbst gehosteten Installation bindet **Höchstens behalten** im Admin Dashboard jedes Projekt an ein Limit |
+| Benachrichtigungsprotokolle: E-Mails, SMS, Anrufe, Push-Benachrichtigungen, Webhooks sowie WhatsApp-, Telegram- und Workspace-Nachrichten | 30 Tage, sofern nicht geändert; 3 Tage in OneUptime Cloud | In einer selbst gehosteten Installation **Benachrichtigungsprotokolle** im Admin Dashboard |
+| Ausführungsprotokolle: Workflow-Ausführungen, Ausführungen von Bereitschaftsrichtlinien und die Alarmierungen, die sie gesendet haben, Datenpipeline-Ausführungen und KI-Protokolle | 90 Tage, sofern nicht geändert; in OneUptime Cloud 30 Tage und 90 für Datenpipeline-Ausführungen | In einer selbst gehosteten Installation **Ausführungsprotokolle** im Admin Dashboard |
 
 ## Was Aufbewahrung kostet
 

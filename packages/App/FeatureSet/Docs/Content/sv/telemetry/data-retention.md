@@ -97,6 +97,8 @@ Tjänster, värdar, Kubernetes-kluster, Docker- och Podman-värdar, Docker Swarm
 | Övervakningsmätvärden, och de mätvärden som SLO:er registrerar | 30 dagar om det inte ändras | På en installation i egen drift, **Lagringstid för övervakningsmätvärden (dagar)** i Admin Dashboard |
 | [Telemetrianvändning](/docs/telemetry/usage), en summa per resurs, signal och dag | 120 dagar om det inte ändras | På en installation i egen drift, **Lagringstid för telemetrianvändning (dagar)** i Admin Dashboard |
 | Lösta incidenter och larm, med sina tidslinjer, anteckningar och filer | Tills projektet väljer en tid | **Incidenter → Inställningar → Datalagring** och **Larm → Inställningar → Datalagring**: se [Datalagring](/docs/incidents/settings#datalagring). På en installation i egen drift håller **Behåll i högst** i Admin Dashboard alla projekt inom en gräns |
+| Aviseringsloggar: e-post, SMS, samtal, push-aviseringar, webhooks samt WhatsApp-, Telegram- och arbetsytemeddelanden | 30 dagar om det inte ändras; 3 dagar på OneUptime Cloud | På en installation i egen drift, **Aviseringsloggar** i Admin Dashboard |
+| Körningsloggar: arbetsflödeskörningar, körningar av jourpolicyer och de larm de skickade, datapipelinekörningar och AI-loggar | 90 dagar om det inte ändras; på OneUptime Cloud 30 dagar, och 90 för datapipelinekörningar | På en installation i egen drift, **Körningsloggar** i Admin Dashboard |
 
 ## Vad lagring kostar
 

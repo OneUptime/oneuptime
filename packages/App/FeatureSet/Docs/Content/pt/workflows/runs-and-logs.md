@@ -147,7 +147,7 @@ Não existe um botão «tentar esta execução de novo». Execuções antigas nu
 
 ## Por quanto tempo as execuções são guardadas?
 
-No OneUptime Cloud, as execuções são guardadas por **30 dias** e depois excluídas — por isso as duas listas de execuções dizem que cobrem os últimos 30 dias. Instalações self-hosted guardam as execuções até você excluí-las; se um workflow roda com muita frequência e enche o seu histórico, desligue-o ou exclua-o.
+No OneUptime Cloud, as execuções são guardadas por **30 dias** e depois excluídas — por isso as duas listas de execuções dizem que cobrem os últimos 30 dias. Uma instalação self-hosted guarda as execuções por 90 dias, ou pelo tempo que o administrador definir para os logs de execução no Admin Dashboard, e uma execução ainda agendada, em andamento ou aguardando é guardada, por mais antiga que seja. Se um workflow roda com muita frequência e enche o seu histórico, desligue-o ou exclua-o.
 
 Execuções registradas antes de o rastreamento de passos existir não têm conteúdo em **Etapas** e mostram só o **Full Log**.
 

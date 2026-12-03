@@ -147,7 +147,7 @@ There's no "retry this run" button. Old runs are never re-run automatically, bec
 
 ## How long are runs kept?
 
-On OneUptime Cloud, runs are kept for **30 days** and then deleted — that's why both run lists describe themselves as covering the last 30 days. Self-hosted installations keep runs until you delete them; if a workflow runs very often and clutters your history, turn it off or delete it.
+On OneUptime Cloud, runs are kept for **30 days** and then deleted — that's why both run lists describe themselves as covering the last 30 days. A self-hosted installation keeps runs for 90 days, or as long as its admin sets for run logs in the Admin Dashboard, and a run still scheduled, running or waiting is kept however old it is. If a workflow runs very often and clutters your history, turn it off or delete it.
 
 Runs recorded before step tracing was added have no **Steps** content and show only their **Full Log**.
 

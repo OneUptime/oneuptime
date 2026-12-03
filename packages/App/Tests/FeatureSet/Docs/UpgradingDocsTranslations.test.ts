@@ -289,8 +289,8 @@ const MARK_AS_TEMPLATE: string = "Mark as {{state}}";
 
 /*
  * The Admin Dashboard's words: its breadcrumb, its OneUptime Health page and
- * the ways to its Authentication and API Key settings, by the key each is
- * drawn with ("Valkey" is drawn as it is).
+ * the ways to its Authentication, API Key and Data Retention settings, by
+ * the key each is drawn with ("Valkey" is drawn as it is).
  */
 const ADMIN_KEYS: Record<string, string> = {
   "Admin Dashboard": "breadcrumbs.adminDashboard",
@@ -298,6 +298,7 @@ const ADMIN_KEYS: Record<string, string> = {
   Settings: "navbar.settings",
   Authentication: "sideMenu.settingsAuthentication",
   "API Key": "sideMenu.settingsApiKey",
+  "Data Retention": "sideMenu.settingsDataRetention",
 };
 
 // The page's bold paths through the Admin Dashboard.
@@ -306,6 +307,8 @@ const ADMIN_PATHS: Array<string> = [
   "Admin Dashboard → OneUptime Health",
   "Admin Dashboard > Settings > Authentication",
   "Admin Dashboard > Settings > API Key",
+  // Where a self-hosted server's log lengths are set (#12202).
+  "Admin Dashboard > Settings > Data Retention",
 ];
 
 /*
@@ -479,6 +482,7 @@ const PROSE_LEADS: Array<string> = [
   "A new on-call rule made through the API or with Terraform starts on Key updates only.",
   "The background check of Incoming Request monitors reads only the request as it came.",
   // Other changes in 18.
+  "A self-hosted server deletes notification logs after 30 days and run logs after 90 days, unless its admin keeps them longer.",
   "A synthetic monitor's browser reaches a private address only on a probe that allows it, and never loopback, link-local or cloud metadata addresses.",
   "Creating a runbook with steps that run takes the permission to change a runbook's steps.",
   "OpenID Connect sign-in refuses an email address the identity provider says it has not verified.",

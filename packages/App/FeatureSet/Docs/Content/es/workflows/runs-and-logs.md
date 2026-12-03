@@ -147,7 +147,7 @@ No hay un botón de «reintentar esta ejecución». Las ejecuciones antiguas nun
 
 ## ¿Cuánto tiempo se conservan las ejecuciones?
 
-En OneUptime Cloud, las ejecuciones se conservan **30 días** y después se eliminan: por eso las dos listas de ejecuciones dicen que cubren los últimos 30 días. Las instalaciones autoalojadas conservan las ejecuciones hasta que las eliminas; si un flujo de trabajo se ejecuta muy a menudo y satura tu historial, desactívalo o elimínalo.
+En OneUptime Cloud, las ejecuciones se conservan **30 días** y después se eliminan: por eso las dos listas de ejecuciones dicen que cubren los últimos 30 días. Una instalación autoalojada conserva las ejecuciones 90 días, o el tiempo que su administrador fije para los registros de ejecución en el Admin Dashboard, y una ejecución que sigue programada, en curso o en espera se conserva sea cual sea su antigüedad. Si un flujo de trabajo se ejecuta muy a menudo y satura tu historial, desactívalo o elimínalo.
 
 Las ejecuciones registradas antes de que se añadiera el seguimiento de pasos no tienen contenido en **Pasos** y solo muestran su **Registro completo**.
 

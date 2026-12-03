@@ -147,7 +147,7 @@ Non c'è un pulsante «riprova questa esecuzione». Le vecchie esecuzioni non ve
 
 ## Per quanto tempo vengono conservate le esecuzioni?
 
-Su OneUptime Cloud le esecuzioni vengono conservate per **30 giorni** e poi eliminate: per questo entrambi gli elenchi delle esecuzioni dicono di coprire gli ultimi 30 giorni. Le installazioni self-hosted conservano le esecuzioni finché non le elimini; se un flusso di lavoro viene eseguito molto spesso e riempie la cronologia, disattivalo o eliminalo.
+Su OneUptime Cloud le esecuzioni vengono conservate per **30 giorni** e poi eliminate: per questo entrambi gli elenchi delle esecuzioni dicono di coprire gli ultimi 30 giorni. Un'installazione self-hosted conserva le esecuzioni per 90 giorni, o per il tempo che il suo amministratore imposta per i log di esecuzione nell'Admin Dashboard, e un'esecuzione ancora pianificata, in corso o in attesa viene conservata a prescindere da quanto sia vecchia. Se un flusso di lavoro viene eseguito molto spesso e riempie la cronologia, disattivalo o eliminalo.
 
 Le esecuzioni registrate prima dell'introduzione del tracciamento dei passaggi non hanno contenuto in **Passaggi** e mostrano solo il loro **Full Log**.
 

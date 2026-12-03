@@ -147,7 +147,7 @@ Det finns ingen knapp för att ”försöka den här körningen igen”. Gamla k
 
 ## Hur länge sparas körningar?
 
-I OneUptime Cloud sparas körningar i **30 dagar** och tas sedan bort — det är därför båda listorna över körningar beskriver sig som att de täcker de senaste 30 dagarna. Självhostade installationer sparar körningar tills du tar bort dem; om ett arbetsflöde körs väldigt ofta och skräpar ned din historik stänger du av det eller tar bort det.
+I OneUptime Cloud sparas körningar i **30 dagar** och tas sedan bort — det är därför båda listorna över körningar beskriver sig som att de täcker de senaste 30 dagarna. En självhostad installation sparar körningar i 90 dagar, eller så länge som dess administratör anger för körningsloggar i Admin Dashboard, och en körning som fortfarande är schemalagd, körs eller väntar sparas oavsett hur gammal den är. Om ett arbetsflöde körs väldigt ofta och skräpar ned din historik stänger du av det eller tar bort det.
 
 Körningar som registrerades innan stegspårning infördes har inget innehåll i **Steg** och visar bara sin **Full Log**.
 

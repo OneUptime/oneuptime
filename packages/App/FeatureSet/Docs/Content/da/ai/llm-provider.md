@@ -282,7 +282,7 @@ Se [Helm-chartets vLLM-guide](https://github.com/OneUptime/oneuptime/blob/main/H
 - **Navngiv udbydere tydeligt**, såsom "Production OpenAI" eller "Development Ollama", så en kollega ved, hvilken der er hvilken.
 - **Hold nøgler i feltet API-nøgle.** API-nøgler krypteres i hvile, og kun Projektejere og Projektadministratorer læser dem.
 - **Test efter hver ændring** med udbyderens **Test**.
-- **Hold øje med, hvad AI koster.** Hvert kald står med sine tokens og sin pris under **Projektindstillinger → AI → AI-aktivitet**. På OneUptime Cloud gemmes AI-logs i 30 dage og slettes derefter; selvhostede installationer beholder dem på ubestemt tid.
+- **Hold øje med, hvad AI koster.** Hvert kald står med sine tokens og sin pris under **Projektindstillinger → AI → AI-aktivitet**. På OneUptime Cloud gemmes AI-logs i 30 dage og slettes derefter; en selvhostet installation beholder dem i 90 dage, eller så længe dens administrator angiver for kørselslogs i Admin Dashboard.
 
 ## Fejlfinding
 

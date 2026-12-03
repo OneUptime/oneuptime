@@ -147,7 +147,7 @@ Il n'y a pas de bouton « réessayer cette exécution ». Les anciennes exécuti
 
 ## Combien de temps les exécutions sont-elles conservées ?
 
-Sur OneUptime Cloud, les exécutions sont conservées **30 jours** puis supprimées — c'est pourquoi les deux listes d'exécutions indiquent qu'elles couvrent les 30 derniers jours. Les installations auto-hébergées conservent les exécutions jusqu'à ce que vous les supprimiez ; si un flux de travail s'exécute très souvent et encombre votre historique, désactivez-le ou supprimez-le.
+Sur OneUptime Cloud, les exécutions sont conservées **30 jours** puis supprimées — c'est pourquoi les deux listes d'exécutions indiquent qu'elles couvrent les 30 derniers jours. Une installation auto-hébergée conserve les exécutions 90 jours, ou aussi longtemps que son administrateur le fixe pour les journaux d'exécution dans l'Admin Dashboard, et une exécution encore planifiée, en cours ou en attente est conservée quel que soit son âge. Si un flux de travail s'exécute très souvent et encombre votre historique, désactivez-le ou supprimez-le.
 
 Les exécutions enregistrées avant l'ajout du suivi des étapes n'ont pas de contenu dans **Étapes** et ne montrent que leur **Full Log**.
 
