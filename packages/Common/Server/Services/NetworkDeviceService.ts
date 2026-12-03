@@ -178,7 +178,11 @@ const SITE_RULE_IDENTITY_COLUMNS: Array<string> = [
  */
 const SITE_KEYS: Array<string> = ["siteId", "site"];
 
-const MINUTE_IN_MS: number = 60 * 1000;
+/*
+ * How long before a claim a device's next poll is counted from
+ * (getPollScheduleStart, OneUptime issues #9499 and #12300).
+ */
+export const POLL_SCHEDULE_LEAD_MS: number = 30 * 1000;
 
 /*
  * How many probes one statement of getOldestWaitingPollDueAt reads: each is
@@ -3807,14 +3811,13 @@ export class Service extends ProjectReferencesService<Model> {
    * them now - are set aside (setAsideUnpollable), so the next claim does
    * not step over them again (Utils/Probe/ClaimSetAside).
    *
-   * A device's next poll is counted from the whole minute nearest the claim
-   * (getPollScheduleStart, OneUptime issue #9499), never from the claim's
-   * own millisecond. A probe asks at the top of each minute, give or take
-   * the few hundred milliseconds its request takes, so a next poll counted
-   * from the claim itself came due a moment after the probe's next ask at
-   * least as often as before it - and that poll then waited a whole minute
-   * more: about every other poll of a 5-minute device came after 6, and a
-   * 1-minute device was polled every 2 minutes half the time.
+   * A device's next poll is counted from half a minute before the claim
+   * (getPollScheduleStart, OneUptime issues #9499 and #12300), never from
+   * the claim's own millisecond. A probe asks once a minute at its own
+   * moment of the minute, give or take the few hundred milliseconds its
+   * request takes, so a next poll counted from the claim itself came due a
+   * moment after the probe's next ask about as often as before it - and
+   * that poll then waited a whole minute more.
    */
   @CaptureSpan()
   public async claimDevicesForPolling(data: {
@@ -3850,7 +3853,7 @@ export class Service extends ProjectReferencesService<Model> {
         -- Each device's own interval: NULL (and 0) is the 5-minute default,
         -- and anything below 1 minute is clamped - a walk can take tens of
         -- seconds, so sub-minute schedules would only stack up. Counted from
-        -- the whole minute nearest the claim ($5, getPollScheduleStart),
+        -- half a minute before the claim ($5, getPollScheduleStart),
         -- cast as ::timestamptz and never ::timestamp: node-postgres sends a
         -- Date as local wall-clock digits plus an offset, and a ::timestamp
         -- cast would throw the offset away and skew every schedule by the
@@ -4147,17 +4150,25 @@ export class Service extends ProjectReferencesService<Model> {
    */
   /*
    * The moment a claim at `claimedAt` counts its devices' next polls from:
-   * the whole minute nearest it (see claimDevicesForPolling, #9499). A
-   * probe that asks a few hundred milliseconds into a minute, or a few
-   * before it, finds the device due at its ask that many minutes on either
-   * way; one that asks again mid-minute while it catches up counts from
-   * the minute it is nearest, so a device's polls stay its interval apart
-   * on average and never come closer than half a minute short of it.
+   * POLL_SCHEDULE_LEAD_MS before it (see claimDevicesForPolling).
+   *
+   * A probe asks for its devices once a minute, at its own moment of the
+   * minute - anywhere in the first 45 seconds (ProbeCronJitter, #11745) -
+   * give or take the time its request takes. A device it is handed comes
+   * due half a minute before its ask that many minutes on, so that ask
+   * finds it due, at whatever moment of the minute the probe asks. A
+   * device's polls never come closer than half a minute short of its
+   * interval, and one handed out while the probe catches up, mid-minute,
+   * waits for the ask after.
+   *
+   * It was the whole minute nearest the claim (#9499), for probes that all
+   * asked at the top of the minute. A probe that asks 30 seconds or more
+   * into the minute - about a third of them - counted from the next
+   * minute: the device came due just after its next ask, so a 1-minute
+   * device was polled every 2 minutes and a 5-minute one every 6 (#12300).
    */
   public static getPollScheduleStart(claimedAt: Date): Date {
-    return new Date(
-      Math.round(claimedAt.getTime() / MINUTE_IN_MS) * MINUTE_IN_MS,
-    );
+    return new Date(claimedAt.getTime() - POLL_SCHEDULE_LEAD_MS);
   }
 
   /*
