@@ -14,6 +14,7 @@ const {
   buildTailwindStylesheet,
   createTailwindWatchPlugin,
 } = require("./esbuild-tailwind");
+const { precompressBuild } = require("./esbuild-precompress");
 
 function createRefractorCompatibilityPlugin() {
   const candidateRoots = [
@@ -294,6 +295,15 @@ const TAILWIND_FILENAME = "tailwind-3.4.5.js";
 // Left and right follow the reading direction (Styles/TailwindReadingDirection.js):
 // every index.ejs loads it right after the runtime and hands it its config.
 const TAILWIND_READING_DIRECTION_FILENAME = "tailwind-reading-direction.js";
+
+// Where copyTailwindAsset puts its files, for a build in `outdir`.
+function tailwindAssetPaths(outdir) {
+  return [TAILWIND_FILENAME, TAILWIND_READING_DIRECTION_FILENAME].map(
+    (fileName) => {
+      return path.resolve(path.dirname(outdir), "assets/js", fileName);
+    },
+  );
+}
 
 function copyTailwindAsset(outdir) {
   const source = path.resolve(
@@ -688,6 +698,19 @@ async function build(config, serviceName, options) {
       console.log(`🎨 ${serviceName} stylesheet ${stylesheet.describe()}`);
     }
 
+    /*
+     * A production build's files, and Tailwind's runtime beside them, each
+     * compressed once here - brotli and gzip - rather than by the ingress for
+     * every visitor (esbuild-precompress.js, #12392).
+     */
+    if (process.env.NODE_ENV === "production") {
+      const precompressed = await precompressBuild({
+        outdir: config.outdir,
+        alsoFiles: tailwindAssetPaths(config.outdir),
+      });
+      console.log(`🗜️  ${serviceName} ${precompressed.describe()}`);
+    }
+
     // Last, so a server never names a build whose files are not all there.
     writeBuildManifest(config.outdir, buildId);
     console.log(`🏷️  ${serviceName} build ${buildId}`);
@@ -767,6 +790,7 @@ module.exports = {
   readEnvFile,
   // Exported so Common/Tests can run it, rather than assert on its source.
   copyTailwindAsset,
+  tailwindAssetPaths,
   TAILWIND_FILENAME,
   TAILWIND_READING_DIRECTION_FILENAME,
   createBuildId,

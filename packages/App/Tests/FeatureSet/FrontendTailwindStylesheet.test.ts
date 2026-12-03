@@ -10,6 +10,7 @@ import {
   TAILWIND_STYLESHEET_FILE_PATTERN,
   TAILWIND_STYLESHEET_RETRY_MS,
 } from "../../FeatureSet/Frontend/FrontendTailwindStylesheet";
+import { IMMUTABLE_DIST_CHUNK_PATTERN } from "../../FeatureSet/Frontend/FrontendStaticFiles";
 
 /*
  * Each frontend links the Tailwind stylesheet its build wrote beside its
@@ -62,14 +63,7 @@ describe("the stylesheet's name", () => {
   });
 
   it("is cached for a year, as every hashed chunk is, by the frontend server", () => {
-    const source: string = fs.readFileSync(FRONTEND_INDEX, "utf8");
-    const written: RegExpMatchArray | null = source.match(
-      /const IMMUTABLE_DIST_CHUNK_PATTERN: RegExp =\s*\/(.+)\/;/,
-    );
-
-    expect(written).not.toBeNull();
-
-    const immutable: RegExp = new RegExp(written![1]!);
+    const immutable: RegExp = IMMUTABLE_DIST_CHUNK_PATTERN;
 
     for (const frontend of [
       "Accounts",

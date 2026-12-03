@@ -6,7 +6,6 @@ import Express, {
   ExpressApplication,
   ExpressRequest,
   ExpressResponse,
-  ExpressStatic,
   NextFunction,
   RequestHandler,
 } from "Common/Server/Utils/Express";
@@ -68,6 +67,7 @@ import {
   shouldSkipDashboardFallbackRoute,
   shouldSkipStatusPageDomainFallbackRoute,
 } from "./RouteReservations";
+import { getFrontendStaticFilesHandler } from "./FrontendStaticFiles";
 import { sendFrontendEnvironmentResponse } from "Common/Server/Utils/FrontendEnvironment";
 import HelpAndSupportServerSettings from "Common/Server/Utils/HelpAndSupport/HelpAndSupportServerSettings";
 import {
@@ -514,30 +514,17 @@ const ensureMasterAdminAccess: (
   });
 };
 
-const IMMUTABLE_DIST_CHUNK_PATTERN: RegExp =
-  /[\\/]dist[\\/].+-[A-Z0-9]{8,}\.(js|css)$/;
-const IMMUTABLE_VERSIONED_ASSET_PATTERN: RegExp =
-  /[\\/]assets[\\/](js[\\/]tailwind-[0-9.]+\.js|fonts[\\/].+\.woff2)$/;
-
 const registerFrontendApp: (frontendConfig: FrontendConfig) => void = (
   frontendConfig: FrontendConfig,
 ): void => {
-  const staticHandler: RequestHandler = ExpressStatic(
+  /*
+   * The frontend's files: each script and stylesheet as its build compressed
+   * it, brotli or gzip, not compressed again by the ingress for every
+   * visitor (FrontendStaticFiles.ts, #12392).
+   */
+  const staticHandler: RequestHandler = getFrontendStaticFilesHandler(
     frontendConfig.publicPath,
-    {
-      setHeaders: (res: ExpressResponse, filePath: string): void => {
-        if (
-          IMMUTABLE_DIST_CHUNK_PATTERN.test(filePath) ||
-          IMMUTABLE_VERSIONED_ASSET_PATTERN.test(filePath)
-        ) {
-          res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
-          return;
-        }
-
-        res.setHeader("Cache-Control", "public, max-age=0, must-revalidate");
-      },
-    },
-  ) as RequestHandler;
+  );
 
   /*
    * Whether this request may be answered with the frontend's built files

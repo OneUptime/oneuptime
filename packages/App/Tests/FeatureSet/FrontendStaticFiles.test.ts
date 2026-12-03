@@ -8,6 +8,11 @@ import {
   getFrontendStaticFileRoutes,
   isFrontendStaticFilePath,
 } from "../../FeatureSet/Frontend/RouteReservations";
+import {
+  getFrontendStaticFilesHandler,
+  IMMUTABLE_CACHE_CONTROL,
+  REVALIDATED_CACHE_CONTROL,
+} from "../../FeatureSet/Frontend/FrontendStaticFiles";
 import { APP_DIR, REPO_ROOT, readSource } from "./RouteReservationSource";
 
 /*
@@ -22,6 +27,9 @@ import { APP_DIR, REPO_ROOT, readSource } from "./RouteReservationSource";
  * build.json, which says which build the server serves, is one of the
  * bundle's files and is served like them.
  *
+ * A file the build compressed goes as its brotli or its gzip, whichever the
+ * browser takes, kept as long as the file itself would be (#12392).
+ *
  * Frontend/Index.ts cannot be imported (it boots half the server), so this
  * rebuilds registerFrontendApp's order with the real route helpers and the
  * same express the server resolves (Common's, as SpaFallbackBehaviour does),
@@ -32,18 +40,38 @@ import { APP_DIR, REPO_ROOT, readSource } from "./RouteReservationSource";
 const express: any = require(
   path.join(REPO_ROOT, "Common", "node_modules", "express"),
 );
+
+// What the frontends' builds write beside their files (Common/UI/esbuild-precompress.js).
+const EsbuildPrecompress: {
+  precompressFile: (filePath: string) => Promise<unknown>;
+} = require(path.join(REPO_ROOT, "Common", "UI", "esbuild-precompress.js"));
 /* eslint-enable @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires */
 
 interface Reply {
   status: number;
   contentType: string;
   cacheControl: string;
+  contentEncoding: string;
+  vary: string;
   body: string;
+  bytes: Buffer;
+}
+
+// Script, the way a bundle reads: long, and much of it repeated.
+function script(name: string, words: number): string {
+  const list: string = Array.from(
+    { length: words },
+    (_: unknown, index: number) => {
+      return JSON.stringify(`${name}-label-${index % 97}`);
+    },
+  ).join(",");
+
+  return `export const ${name} = [${list}];\n`;
 }
 
 let publicDirectory: string = "";
 
-beforeAll(() => {
+beforeAll(async () => {
   publicDirectory = fs.mkdtempSync(
     path.join(os.tmpdir(), "oneuptime-frontend-static-"),
   );
@@ -51,10 +79,30 @@ beforeAll(() => {
   fs.mkdirSync(path.join(publicDirectory, "assets", "img"), {
     recursive: true,
   });
+  fs.mkdirSync(path.join(publicDirectory, "assets", "js"), {
+    recursive: true,
+  });
   fs.writeFileSync(
     path.join(publicDirectory, "dist", "Index.js"),
-    "import './chunk-NEWHASH1.js';\n",
+    `import './chunk-NEWHASH1.js';\n${script("entry", 400)}`,
   );
+  fs.writeFileSync(
+    path.join(publicDirectory, "dist", "StatusPageRoutes-NEWHASH2.js"),
+    script("routes", 2000),
+  );
+  fs.writeFileSync(
+    path.join(publicDirectory, "assets", "js", "tailwind-3.4.5.js"),
+    script("tailwind", 900),
+  );
+
+  for (const compressed of [
+    path.join(publicDirectory, "dist", "Index.js"),
+    path.join(publicDirectory, "dist", "StatusPageRoutes-NEWHASH2.js"),
+    path.join(publicDirectory, "assets", "js", "tailwind-3.4.5.js"),
+  ]) {
+    await EsbuildPrecompress.precompressFile(compressed);
+  }
+
   fs.writeFileSync(
     path.join(publicDirectory, "dist", "chunk-NEWHASH1.js"),
     "export const x = 1;\n",
@@ -77,7 +125,7 @@ afterAll(() => {
 function buildApp(routePrefix: string): any {
   const app: any = express();
 
-  app.use(routePrefix, express.static(publicDirectory));
+  app.use(routePrefix, getFrontendStaticFilesHandler(publicDirectory));
 
   app.get(`${routePrefix}/env.js`, (_req: any, res: any): void => {
     res.type("application/javascript").send("window.process = {};");
@@ -98,26 +146,39 @@ function buildApp(routePrefix: string): any {
   return app;
 }
 
-function request(app: any, requestPath: string): Promise<Reply> {
+function request(
+  app: any,
+  requestPath: string,
+  headers: http.OutgoingHttpHeaders = {},
+): Promise<Reply> {
   return new Promise((resolve: (reply: Reply) => void): void => {
     const server: http.Server = app.listen(0, (): void => {
       const address: any = server.address();
 
       http
         .request(
-          { port: address.port, path: requestPath, method: "GET" },
+          {
+            port: address.port,
+            path: requestPath,
+            method: "GET",
+            headers: headers,
+          },
           (res: http.IncomingMessage): void => {
-            let body: string = "";
+            const chunks: Array<Buffer> = [];
             res.on("data", (chunk: Buffer): void => {
-              body += chunk.toString();
+              chunks.push(chunk);
             });
             res.on("end", (): void => {
               server.close();
+              const bytes: Buffer = Buffer.concat(chunks);
               resolve({
                 status: res.statusCode || 0,
                 contentType: String(res.headers["content-type"] || ""),
                 cacheControl: String(res.headers["cache-control"] || ""),
-                body: body,
+                contentEncoding: String(res.headers["content-encoding"] || ""),
+                vary: String(res.headers["vary"] || ""),
+                body: bytes.toString(),
+                bytes: bytes,
               });
             });
           },
@@ -232,6 +293,99 @@ describe("a frontend's built files, served", () => {
   });
 });
 
+describe("a frontend's built files, as its build compressed them", () => {
+  const app: () => any = (): any => {
+    return buildApp("/status-page");
+  };
+
+  const built: (relativePath: string) => Buffer = (
+    relativePath: string,
+  ): Buffer => {
+    return fs.readFileSync(path.join(publicDirectory, relativePath));
+  };
+
+  test("a hashed chunk goes to a browser that takes brotli as the build's .br, kept a year", async () => {
+    const reply: Reply = await request(
+      app(),
+      "/status-page/dist/StatusPageRoutes-NEWHASH2.js",
+      { "accept-encoding": "gzip, deflate, br, zstd" },
+    );
+
+    expect(reply.status).toBe(200);
+    expect(reply.contentEncoding).toBe("br");
+    expect(
+      reply.bytes.equals(built("dist/StatusPageRoutes-NEWHASH2.js.br")),
+    ).toBe(true);
+    expect(reply.contentType).toContain("javascript");
+    expect(reply.cacheControl).toBe(IMMUTABLE_CACHE_CONTROL);
+    expect(reply.vary.toLowerCase()).toContain("accept-encoding");
+  });
+
+  test("to a browser that takes only gzip - over plain http - as the .gz, kept a year", async () => {
+    const reply: Reply = await request(
+      app(),
+      "/status-page/dist/StatusPageRoutes-NEWHASH2.js",
+      { "accept-encoding": "gzip, deflate" },
+    );
+
+    expect(reply.contentEncoding).toBe("gzip");
+    expect(
+      reply.bytes.equals(built("dist/StatusPageRoutes-NEWHASH2.js.gz")),
+    ).toBe(true);
+    expect(reply.cacheControl).toBe(IMMUTABLE_CACHE_CONTROL);
+  });
+
+  test("to a client that takes neither as it is, kept a year", async () => {
+    const reply: Reply = await request(
+      app(),
+      "/status-page/dist/StatusPageRoutes-NEWHASH2.js",
+    );
+
+    expect(reply.contentEncoding).toBe("");
+    expect(reply.bytes.equals(built("dist/StatusPageRoutes-NEWHASH2.js"))).toBe(
+      true,
+    );
+    expect(reply.cacheControl).toBe(IMMUTABLE_CACHE_CONTROL);
+    expect(reply.vary.toLowerCase()).toContain("accept-encoding");
+  });
+
+  test("the build's entry, compressed, is still asked for again", async () => {
+    const reply: Reply = await request(app(), "/status-page/dist/Index.js", {
+      "accept-encoding": "br",
+    });
+
+    expect(reply.contentEncoding).toBe("br");
+    expect(reply.bytes.equals(built("dist/Index.js.br"))).toBe(true);
+    expect(reply.cacheControl).toBe(REVALIDATED_CACHE_CONTROL);
+  });
+
+  test("Tailwind's runtime, compressed, is kept a year", async () => {
+    const reply: Reply = await request(
+      app(),
+      "/status-page/assets/js/tailwind-3.4.5.js",
+      { "accept-encoding": "br, gzip" },
+    );
+
+    expect(reply.contentEncoding).toBe("br");
+    expect(reply.bytes.equals(built("assets/js/tailwind-3.4.5.js.br"))).toBe(
+      true,
+    );
+    expect(reply.cacheControl).toBe(IMMUTABLE_CACHE_CONTROL);
+  });
+
+  test("a file the build left as it is goes as it is", async () => {
+    const chunk: Reply = await request(
+      app(),
+      "/status-page/dist/chunk-NEWHASH1.js",
+      { "accept-encoding": "br, gzip" },
+    );
+
+    expect(chunk.contentEncoding).toBe("");
+    expect(chunk.body).toBe("export const x = 1;\n");
+    expect(chunk.cacheControl).toBe(IMMUTABLE_CACHE_CONTROL);
+  });
+});
+
 describe("the real registerFrontendApp", () => {
   const source: string = readSource(
     APP_DIR,
@@ -249,6 +403,13 @@ describe("the real registerFrontendApp", () => {
   test("is where the replica above says it is", () => {
     expect(start).toBeGreaterThan(-1);
     expect(end).toBeGreaterThan(start);
+  });
+
+  test("sends its files with the handler the replica runs, as the build compressed them", () => {
+    expect(body).toContain(
+      "getFrontendStaticFilesHandler(\n    frontendConfig.publicPath,\n  )",
+    );
+    expect(body).not.toContain("ExpressStatic(");
   });
 
   test("answers missing built files 404, after env.js and before the page", () => {
