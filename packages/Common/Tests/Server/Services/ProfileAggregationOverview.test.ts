@@ -747,22 +747,23 @@ describe("ProfileAggregationService.getServiceActivity", () => {
     const hostId: string = ObjectID.generate().toString();
 
     jest.spyOn(ProfileDatabaseService, "executeQuery").mockResolvedValue(
+      // Each resource under its own alias, never the column's (#12543).
       resultOf([
         {
-          primaryEntityId: serviceId,
-          primaryEntityType: "OpenTelemetry",
+          entityId: serviceId,
+          entityType: "OpenTelemetry",
           totalSampleCount: 300,
           profileCount: 3,
         },
         {
-          primaryEntityId: hostId,
-          primaryEntityType: "Host",
+          entityId: hostId,
+          entityType: "Host",
           totalSampleCount: 200,
           profileCount: 2,
         },
         {
-          primaryEntityId: serviceId,
-          primaryEntityType: "",
+          entityId: serviceId,
+          entityType: "",
           totalSampleCount: 50,
           profileCount: 1,
         },

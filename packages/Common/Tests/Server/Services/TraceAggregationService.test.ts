@@ -375,9 +375,9 @@ describe("TraceAggregationService", () => {
         /attributes\[\{p\d+:String\}\] AS \{p\d+:Identifier\}/,
       );
       expect(query).toContain("mapContains(attributes, ");
-      expect(query).toContain(" GROUP BY bucket, attr_0_url_host");
+      expect(query).toContain(" GROUP BY bucket, dim_0_url_host");
       expect(paramValues(statement)).toContain("url.host");
-      expect(paramValues(statement)).toContain("attr_0_url_host");
+      expect(paramValues(statement)).toContain("dim_0_url_host");
     });
 
     test("timeseries caps series to pre-resolved top dimension values", () => {
@@ -410,8 +410,9 @@ describe("TraceAggregationService", () => {
 
       const query: string = normalizedQuery(statement);
       expect(query).toContain("count() AS val");
-      expect(query).toContain(", toString(name) AS name");
-      expect(query).toContain(" GROUP BY bucket, name");
+      // Under an alias of its own, never the column's name (#12543).
+      expect(query).toContain(", toString(name) AS dim_0_name");
+      expect(query).toContain(" GROUP BY bucket, dim_0_name");
     });
 
     test("top list ranks by the selected metric and returns counts", () => {
@@ -460,7 +461,7 @@ describe("TraceAggregationService", () => {
       expect(query).toContain("min(durationUnixNano) / 1000000 AS min_ms");
       expect(query).toContain("max(durationUnixNano) / 1000000 AS max_ms");
       expect(query).toContain(" AND name IN (");
-      expect(query).toContain(" GROUP BY attr_0_url_host ORDER BY cnt DESC");
+      expect(query).toContain(" GROUP BY dim_0_url_host ORDER BY cnt DESC");
     });
 
     test("group-by rejects malicious dimension keys and >2 dimensions", () => {
@@ -489,10 +490,10 @@ describe("TraceAggregationService", () => {
 
       const query: string = normalizedQuery(statement);
       expect(query).toContain(
-        " GROUP BY bucket, attr_0_url_host, attr_1_url_host",
+        " GROUP BY bucket, dim_0_url_host, dim_1_url_host",
       );
-      expect(paramValues(statement)).toContain("attr_0_url_host");
-      expect(paramValues(statement)).toContain("attr_1_url_host");
+      expect(paramValues(statement)).toContain("dim_0_url_host");
+      expect(paramValues(statement)).toContain("dim_1_url_host");
     });
 
     test("Service dimension is restricted to telemetry-service spans", () => {
