@@ -31,7 +31,9 @@ import { getQuerySettings } from "../AnalyticsDatabase/QuerySettingsHelper";
 import { SQL, Statement } from "../AnalyticsDatabase/Statement";
 import CaptureSpan from "../Telemetry/CaptureSpan";
 import CloudCostAllocation, {
+  CLOUD_COST_ALLOCATION_NO_EXTRAS,
   CloudCostAllocationClass,
+  CloudCostAllocationExtras,
   CloudCostLoadedGroup,
 } from "./CloudCostAllocation";
 import CloudCostAllocationFacts, {
@@ -101,6 +103,18 @@ type ScopePart = ReturnType<typeof CloudCostAllocationClass.partition>[number];
 
 // The service the unallocated spend and a group's costs are read by.
 const SERVICE_SQL: string = "service";
+
+/*
+ * What a budget asks of a cost group's read besides its figures: nothing
+ * for its days and months, and its top services for an alert's "where the
+ * money went" - never the view's unallocated tops or the rules' overlap.
+ */
+const GROUP_FIGURES_ONLY: Readonly<CloudCostAllocationExtras> =
+  CLOUD_COST_ALLOCATION_NO_EXTRAS;
+const GROUP_TOP_SERVICES: Readonly<CloudCostAllocationExtras> = {
+  ...CLOUD_COST_ALLOCATION_NO_EXTRAS,
+  groupTops: ["service"],
+};
 
 function toNumber(value: unknown): number {
   const number: number = Number(value);
@@ -292,6 +306,7 @@ export class CloudBudgetSpendReaderClass {
     start: Date;
     lastDay: Date;
     interval: CloudCostAllocationInterval;
+    extras: Readonly<CloudCostAllocationExtras>;
   }): Promise<{
     allocation: CloudCostAllocationResult;
     group: CloudCostAllocationGroupResult;
@@ -311,6 +326,7 @@ export class CloudBudgetSpendReaderClass {
       currency: data.read.currency,
       basis: data.read.basis,
       compareWithPrevious: false,
+      extras: data.extras,
       props: data.read.props,
       now: data.read.now,
     });
@@ -365,6 +381,7 @@ export class CloudBudgetSpendReaderClass {
           read,
           ...window,
           interval: CloudCostAllocationInterval.Day,
+          extras: GROUP_FIGURES_ONLY,
         }),
         false,
       );
@@ -394,6 +411,7 @@ export class CloudBudgetSpendReaderClass {
           read,
           ...window,
           interval: CloudCostAllocationInterval.Month,
+          extras: GROUP_FIGURES_ONLY,
         }),
         true,
       );
@@ -471,6 +489,7 @@ export class CloudBudgetSpendReaderClass {
           read,
           ...window,
           interval: CloudCostAllocationInterval.Month,
+          extras: GROUP_TOP_SERVICES,
         })
       ).group;
 

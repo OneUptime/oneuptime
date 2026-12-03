@@ -84,7 +84,10 @@ import CloudBudgetService from "../../Services/CloudBudgetService";
 import CloudCostRecommendationService from "../../Services/CloudCostRecommendationService";
 import CloudCostSettingService from "../../Services/CloudCostSettingService";
 import CaptureSpan from "../Telemetry/CaptureSpan";
-import CloudCostAllocation from "./CloudCostAllocation";
+import CloudCostAllocation, {
+  CLOUD_COST_ALLOCATION_NO_EXTRAS,
+  CloudCostAllocationExtras,
+} from "./CloudCostAllocation";
 import {
   getCloudCostAccountsCurrency,
   getCloudCostServerReader,
@@ -835,6 +838,7 @@ export class CloudCostReportBuilder {
       start: Date,
       end: Date,
       compareWithPrevious: boolean,
+      extras: Readonly<CloudCostAllocationExtras>,
     ) => Promise<{
       allocation: CloudCostAllocationResult;
       group: CloudCostAllocationGroupResult;
@@ -842,6 +846,7 @@ export class CloudCostReportBuilder {
       start: Date,
       end: Date,
       compareWithPrevious: boolean,
+      extras: Readonly<CloudCostAllocationExtras>,
     ): Promise<{
       allocation: CloudCostAllocationResult;
       group: CloudCostAllocationGroupResult;
@@ -855,9 +860,15 @@ export class CloudCostReportBuilder {
         currency: data.currency,
         basis: data.basis,
         compareWithPrevious,
+        extras,
         props: data.props,
         now: data.at,
       });
+    };
+    // The section compares the group's services; its days need its figures alone.
+    const withServices: Readonly<CloudCostAllocationExtras> = {
+      ...CLOUD_COST_ALLOCATION_NO_EXTRAS,
+      groupTops: ["service"],
     };
 
     const [current, before, extended]: [
@@ -874,13 +885,24 @@ export class CloudCostReportBuilder {
         group: CloudCostAllocationGroupResult;
       },
     ] = await Promise.all([
-      read(data.window.start, endOfDay(data.window.lastDay), true),
-      read(data.previous.start, endOfDay(data.previous.lastDay), false),
+      read(
+        data.window.start,
+        endOfDay(data.window.lastDay),
+        true,
+        withServices,
+      ),
+      read(
+        data.previous.start,
+        endOfDay(data.previous.lastDay),
+        false,
+        withServices,
+      ),
       // Each day of the period and the 14 before it, for its unusual days.
       read(
         addUtcDays(data.window.start, -CLOUD_COST_ANOMALY_BASELINE_DAYS),
         endOfDay(data.window.lastDay),
         false,
+        CLOUD_COST_ALLOCATION_NO_EXTRAS,
       ),
     ]);
 

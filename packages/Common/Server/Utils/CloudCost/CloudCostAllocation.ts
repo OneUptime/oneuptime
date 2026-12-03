@@ -117,7 +117,8 @@ import {
  * groups' totals and the unallocated total add up to the window's spend.
  *
  * Budgets (#11008) and reports (#11009) read a group's month through
- * readGroup, as OneUptime (root) or as the person asking.
+ * readGroup, as OneUptime (root) or as the person asking, and leave out
+ * the tops and sums they never show (CloudCostAllocationExtras).
  */
 
 // The resources one statement names; more are read in parts.
@@ -142,6 +143,44 @@ export interface CloudCostLoadedGroup {
   rules: Array<CloudCostRule>;
 }
 
+// The asked group's tops a read can work out: its services, resources, accounts.
+export type CloudCostGroupTopDimension =
+  | "service"
+  | "resourceId"
+  | "cloudAccountId";
+
+/*
+ * What a read works out besides every group's figures and the unallocated
+ * spend's, which it always reads. Each is one more statement for every part
+ * of the read - the unallocated tag values an ARRAY JOIN over every tag of
+ * every cost in the window - so a caller that shows none of it leaves it
+ * out: a budget compares a group's figures with its amount, nothing else.
+ */
+export interface CloudCostAllocationExtras {
+  // The unallocated spend's top services, accounts, tag values and owner teams.
+  unallocatedTops: boolean;
+  // What each group's rules would match were no group above it.
+  wouldMatch: boolean;
+  // The asked group's (groupId) tops, by these dimensions.
+  groupTops: ReadonlyArray<CloudCostGroupTopDimension>;
+}
+
+// All of it: what a view's page shows, and what a read gives when not told.
+export const CLOUD_COST_ALLOCATION_ALL_EXTRAS: Readonly<CloudCostAllocationExtras> =
+  {
+    unallocatedTops: true,
+    wouldMatch: true,
+    groupTops: ["service", "resourceId", "cloudAccountId"],
+  };
+
+// None of it: the groups' figures alone.
+export const CLOUD_COST_ALLOCATION_NO_EXTRAS: Readonly<CloudCostAllocationExtras> =
+  {
+    unallocatedTops: false,
+    wouldMatch: false,
+    groupTops: [],
+  };
+
 export interface CloudCostAllocationRequest {
   projectId: ObjectID;
   viewId: ObjectID;
@@ -158,6 +197,8 @@ export interface CloudCostAllocationRequest {
   groupId?: ObjectID | undefined;
   // Whether to read the window before too (default: yes).
   compareWithPrevious?: boolean | undefined;
+  // What it works out besides the figures: all of it when absent.
+  extras?: Readonly<CloudCostAllocationExtras> | undefined;
   props: DatabaseCommonInteractionProps;
   // Today, for a read of the month so far (tests set it).
   now?: Date | undefined;
@@ -922,7 +963,19 @@ export class CloudCostAllocationClass {
       start: readStart,
       lastDay: readLastDay,
     };
-    const asksWouldMatch: boolean = groups.length > 0 && groups.length <= 64;
+    const extras: Readonly<CloudCostAllocationExtras> =
+      request.extras || CLOUD_COST_ALLOCATION_ALL_EXTRAS;
+    const asksWouldMatch: boolean =
+      extras.wouldMatch && groups.length > 0 && groups.length <= 64;
+    const unallocatedTop: (
+      dimension: CloudCostAllocationDimension,
+    ) => Promise<Array<CloudCostAllocationShare>> = (
+      dimension: CloudCostAllocationDimension,
+    ): Promise<Array<CloudCostAllocationShare>> => {
+      return extras.unallocatedTops
+        ? this.readTop({ parts, window, groupNumber: 0, dimension })
+        : Promise.resolve([]);
+    };
 
     const [
       windowAmounts,
@@ -957,22 +1010,12 @@ export class CloudCostAllocationClass {
       asksWouldMatch
         ? this.readWouldMatch({ parts, window, groupCount: groups.length })
         : Promise.resolve([]),
-      this.readTop({ parts, window, groupNumber: 0, dimension: "service" }),
-      this.readTop({
-        parts,
-        window,
-        groupNumber: 0,
-        dimension: "cloudAccountId",
-      }),
-      this.readTopTagValues({ parts, window, groupNumber: 0 }),
-      facts.splitsByOwner
-        ? this.readTop({
-            parts,
-            window,
-            groupNumber: 0,
-            dimension: "ownerTeam",
-          })
+      unallocatedTop("service"),
+      unallocatedTop("cloudAccountId"),
+      extras.unallocatedTops
+        ? this.readTopTagValues({ parts, window, groupNumber: 0 })
         : Promise.resolve([]),
+      facts.splitsByOwner ? unallocatedTop("ownerTeam") : Promise.resolve([]),
     ]);
 
     const askedGroupNumber: number = askedGroupId
@@ -980,32 +1023,30 @@ export class CloudCostAllocationClass {
           return group.id === askedGroupId;
         }) + 1
       : 0;
+    // The asked group's tops it was asked for; undefined for the rest.
+    const groupTop: (
+      dimension: CloudCostGroupTopDimension,
+    ) => Promise<Array<CloudCostAllocationShare> | undefined> = (
+      dimension: CloudCostGroupTopDimension,
+    ): Promise<Array<CloudCostAllocationShare> | undefined> => {
+      return askedGroupNumber && extras.groupTops.includes(dimension)
+        ? this.readTop({
+            parts,
+            window,
+            groupNumber: askedGroupNumber,
+            dimension,
+          })
+        : Promise.resolve(undefined);
+    };
     const [groupServices, groupResources, groupAccounts]: [
-      Array<CloudCostAllocationShare>,
-      Array<CloudCostAllocationShare>,
-      Array<CloudCostAllocationShare>,
-    ] = askedGroupNumber
-      ? await Promise.all([
-          this.readTop({
-            parts,
-            window,
-            groupNumber: askedGroupNumber,
-            dimension: "service",
-          }),
-          this.readTop({
-            parts,
-            window,
-            groupNumber: askedGroupNumber,
-            dimension: "resourceId",
-          }),
-          this.readTop({
-            parts,
-            window,
-            groupNumber: askedGroupNumber,
-            dimension: "cloudAccountId",
-          }),
-        ])
-      : [[], [], []];
+      Array<CloudCostAllocationShare> | undefined,
+      Array<CloudCostAllocationShare> | undefined,
+      Array<CloudCostAllocationShare> | undefined,
+    ] = await Promise.all([
+      groupTop("service"),
+      groupTop("resourceId"),
+      groupTop("cloudAccountId"),
+    ]);
 
     // The months' cloud spend of each group: what a proportional split weighs.
     const monthSpend: Map<string, Map<string, number>> = new Map();
@@ -1323,9 +1364,17 @@ export class CloudCostAllocationClass {
         }
 
         if (index + 1 === askedGroupNumber) {
-          result.topServices = groupServices;
-          result.topResources = groupResources;
-          result.topAccounts = groupAccounts;
+          if (groupServices) {
+            result.topServices = groupServices;
+          }
+
+          if (groupResources) {
+            result.topResources = groupResources;
+          }
+
+          if (groupAccounts) {
+            result.topAccounts = groupAccounts;
+          }
         }
 
         return result;
@@ -1426,6 +1475,8 @@ export class CloudCostAllocationClass {
     currency?: string | undefined;
     basis?: CloudCostBasis | undefined;
     compareWithPrevious?: boolean | undefined;
+    // What it works out besides the figures: all of it when absent.
+    extras?: Readonly<CloudCostAllocationExtras> | undefined;
     props: DatabaseCommonInteractionProps;
     now?: Date | undefined;
   }): Promise<{
@@ -1454,6 +1505,7 @@ export class CloudCostAllocationClass {
       currency: data.currency,
       basis: data.basis,
       compareWithPrevious: data.compareWithPrevious,
+      extras: data.extras,
       props: data.props,
       now: data.now,
     });
