@@ -2410,6 +2410,8 @@ describe("the Dashboard's own build", () => {
 
   let built: DashboardBuild;
   let runtime: Record<string, RuntimeLocaleTree> = {};
+  // Whether each language's module says the build set its words (#12409).
+  let setByTheBuild: Record<string, boolean> = {};
 
   const readSourceLocale: (code: string) => RuntimeLocaleTree = (
     code: string,
@@ -2447,7 +2449,7 @@ describe("the Dashboard's own build", () => {
 
     const entry: string = `
       import en from "../Locales/en.json";
-      export { loadLocaleResource } from "./I18nLocaleLoader";
+      export { loadLocale } from "./I18nLocaleLoader";
       export const english: unknown = en;
     `;
 
@@ -2488,10 +2490,16 @@ describe("the Dashboard's own build", () => {
         const bundle = await import(url.pathToFileURL(path.join(outdir, "stdin.js")).href);
 
         const runtime = { en: bundle.english };
+        const setByTheBuild = {};
         for (const code of ${JSON.stringify(LAZY_CODES)}) {
-          runtime[code] = await bundle.loadLocaleResource(code);
+          const loaded = await bundle.loadLocale(code);
+          runtime[code] = loaded.resource;
+          setByTheBuild[code] = loaded.noBreakSpacesSet;
         }
-        fs.writeFileSync(${JSON.stringify(runtimePath)}, JSON.stringify(runtime));
+        fs.writeFileSync(${JSON.stringify(runtimePath)}, JSON.stringify({
+          runtime: runtime,
+          setByTheBuild: setByTheBuild,
+        }));
 
         console.log(JSON.stringify({
           plugins: config.plugins.map(function (plugin) { return plugin.name; }),
@@ -2519,14 +2527,31 @@ describe("the Dashboard's own build", () => {
       preload,
     }) as DashboardBuild;
 
-    runtime = JSON.parse(fs.readFileSync(runtimePath, "utf8")) as Record<
-      string,
-      RuntimeLocaleTree
-    >;
+    const read: {
+      runtime: Record<string, RuntimeLocaleTree>;
+      setByTheBuild: Record<string, boolean>;
+    } = JSON.parse(fs.readFileSync(runtimePath, "utf8"));
+
+    runtime = read.runtime;
+    setByTheBuild = read.setByTheBuild;
   }, BUILD_TIMEOUT_MS);
 
   test("the config the Dashboard builds with carries the plugin", () => {
     expect(built.plugins).toContain(RUNTIME_LOCALES_PLUGIN_NAME);
+  });
+
+  /*
+   * #12409: the page set every word of a language as i18next loaded it,
+   * on every load; the build sets them, the same way, and says so.
+   */
+  test("every language but English says the build set its words", () => {
+    expect(setByTheBuild).toEqual(
+      Object.fromEntries(
+        LAZY_CODES.map((code: string): [string, boolean] => {
+          return [code, true];
+        }),
+      ),
+    );
   });
 
   test("English ships exactly what getRuntimeLocale() keeps of en.json", () => {
@@ -2561,14 +2586,17 @@ describe("the Dashboard's own build", () => {
   });
 
   test.each(LAZY_CODES)(
-    "%s ships its translations, and every _one form it reads",
+    "%s ships its translations, and every _one form it reads, set as the page set them",
     (code: string) => {
       const english: RuntimeLocaleTree = readSourceLocale(
         DEFAULT_DASHBOARD_LANGUAGE,
       );
       const locale: RuntimeLocaleTree = readSourceLocale(code);
       const shipped: RuntimeLocaleTree = runtime[code] as RuntimeLocaleTree;
-      const expected: RuntimeLocaleTree = getRuntimeLocale({
+      const shippedEnglish: RuntimeLocaleTree = runtime[
+        DEFAULT_DASHBOARD_LANGUAGE
+      ] as RuntimeLocaleTree;
+      const unset: RuntimeLocaleTree = getRuntimeLocale({
         language: code,
         fallbackLanguage: DEFAULT_DASHBOARD_LANGUAGE,
         locale: locale,
@@ -2576,9 +2604,26 @@ describe("the Dashboard's own build", () => {
         // The lists i18n/SameAsEnglish.json and i18n/Progress/<code>.json hold.
         sameAsEnglish: readDashboardSameAsEnglish(code),
       });
+      /*
+       * What the page made of the chunk before #12409: its words set as the
+       * language sets a line, against English as it ships.
+       */
+      const expected: RuntimeLocaleTree = asThePageSetsThem(
+        unset,
+        code,
+        shippedEnglish,
+      );
 
       expect(treeDifferences(shipped, expected)).toEqual([]);
       expect(Object.keys(expected).length).toBeGreaterThan(0);
+
+      // An entry, set alone, as the build sets each.
+      const setAlone: (key: string, value: unknown) => unknown = (
+        key: string,
+        value: unknown,
+      ): unknown => {
+        return asThePageSetsThem({ [key]: value }, code, shippedEnglish)[key];
+      };
 
       /*
        * A language with a "one" form ships every "_one" form, its own or the
@@ -2589,8 +2634,11 @@ describe("the Dashboard's own build", () => {
         (key: string): boolean => {
           return usesPluralOneForm(code)
             ? shipped[key] !==
-                (typeof locale[key] === "string" ? locale[key] : english[key])
-            : shipped[key] === english[key];
+                setAlone(
+                  key,
+                  typeof locale[key] === "string" ? locale[key] : english[key],
+                )
+            : shipped[key] === setAlone(key, english[key]);
         },
       );
 
@@ -2726,6 +2774,8 @@ describe("the Admin Dashboard's own build", () => {
 
   let built: AdminBuild;
   let shipped: Record<string, RuntimeLocaleTree> = {};
+  // Whether each language's module says the build set its words (#12409).
+  let setByTheBuild: Record<string, boolean> = {};
 
   const readSourceLocale: (code: string) => RuntimeLocaleTree = (
     code: string,
@@ -2779,7 +2829,7 @@ describe("the Admin Dashboard's own build", () => {
 
     const entry: string = `
       import en from "../Locales/en.json";
-      export { loadLocaleResource } from "./I18nLocaleLoader";
+      export { loadLocale } from "./I18nLocaleLoader";
       export const english: unknown = en;
     `;
 
@@ -2820,10 +2870,16 @@ describe("the Admin Dashboard's own build", () => {
         const bundle = await import(url.pathToFileURL(path.join(outdir, "stdin.js")).href);
 
         const shipped = { en: bundle.english };
+        const setByTheBuild = {};
         for (const code of ${JSON.stringify(ADMIN_LAZY_CODES)}) {
-          shipped[code] = await bundle.loadLocaleResource(code);
+          const loaded = await bundle.loadLocale(code);
+          shipped[code] = loaded.resource;
+          setByTheBuild[code] = loaded.noBreakSpacesSet;
         }
-        fs.writeFileSync(${JSON.stringify(shippedPath)}, JSON.stringify(shipped));
+        fs.writeFileSync(${JSON.stringify(shippedPath)}, JSON.stringify({
+          shipped: shipped,
+          setByTheBuild: setByTheBuild,
+        }));
 
         console.log(JSON.stringify({
           plugins: config.plugins.map(function (plugin) { return plugin.name; }),
@@ -2851,14 +2907,28 @@ describe("the Admin Dashboard's own build", () => {
       preload,
     }) as AdminBuild;
 
-    shipped = JSON.parse(fs.readFileSync(shippedPath, "utf8")) as Record<
-      string,
-      RuntimeLocaleTree
-    >;
+    const read: {
+      shipped: Record<string, RuntimeLocaleTree>;
+      setByTheBuild: Record<string, boolean>;
+    } = JSON.parse(fs.readFileSync(shippedPath, "utf8"));
+
+    shipped = read.shipped;
+    setByTheBuild = read.setByTheBuild;
   }, BUILD_TIMEOUT_MS);
 
   test("the config the Admin Dashboard builds with carries the plugin", () => {
     expect(built.plugins).toContain(RUNTIME_LOCALES_PLUGIN_NAME);
+  });
+
+  // #12409, as on the Dashboard.
+  test("every language but English says the build set its words", () => {
+    expect(setByTheBuild).toEqual(
+      Object.fromEntries(
+        ADMIN_LAZY_CODES.map((code: string): [string, boolean] => {
+          return [code, true];
+        }),
+      ),
+    );
   });
 
   test("English ships exactly what getRuntimeLocale() keeps of en.json: no identity entry, no _one form", () => {
@@ -2893,24 +2963,32 @@ describe("the Admin Dashboard's own build", () => {
   });
 
   test.each(ADMIN_LAZY_CODES)(
-    "%s ships its translations, every _one form it reads, and a mark for each form its list names",
+    "%s ships its translations, every _one form it reads, and a mark for each form its list names, set as the page set them",
     (code: string) => {
       const english: RuntimeLocaleTree = readSourceLocale(
         ADMIN_DASHBOARD_ENGLISH,
       );
       const locale: RuntimeLocaleTree = readSourceLocale(code);
       const ships: RuntimeLocaleTree = shipped[code] as RuntimeLocaleTree;
+      const shippedEnglish: RuntimeLocaleTree = shipped[
+        ADMIN_DASHBOARD_ENGLISH
+      ] as RuntimeLocaleTree;
 
+      // What the page made of the chunk before #12409.
       expect(
         treeDifferences(
           ships,
-          getRuntimeLocale({
-            language: code,
-            fallbackLanguage: ADMIN_DASHBOARD_ENGLISH,
-            locale: locale,
-            fallback: english,
-            sameAsEnglish: readAdminDashboardSameAsEnglish(code),
-          }),
+          asThePageSetsThem(
+            getRuntimeLocale({
+              language: code,
+              fallbackLanguage: ADMIN_DASHBOARD_ENGLISH,
+              locale: locale,
+              fallback: english,
+              sameAsEnglish: readAdminDashboardSameAsEnglish(code),
+            }),
+            code,
+            shippedEnglish,
+          ),
         ),
       ).toEqual([]);
 
@@ -2925,12 +3003,22 @@ describe("the Admin Dashboard's own build", () => {
        * English the full files would fall back to. One without ships none
        * read as English.
        */
+      // An entry, set alone, as the build sets each.
+      const setAlone: (key: string, value: unknown) => unknown = (
+        key: string,
+        value: unknown,
+      ): unknown => {
+        return asThePageSetsThem({ [key]: value }, code, shippedEnglish)[key];
+      };
       const misshipped: Array<string> = getPluralOneFormKeys(english).filter(
         (key: string): boolean => {
           return usesPluralOneForm(code)
             ? ships[key] !==
-                (typeof locale[key] === "string" ? locale[key] : english[key])
-            : ships[key] === english[key];
+                setAlone(
+                  key,
+                  typeof locale[key] === "string" ? locale[key] : english[key],
+                )
+            : ships[key] === setAlone(key, english[key]);
         },
       );
 
@@ -2941,7 +3029,9 @@ describe("the Admin Dashboard's own build", () => {
   /*
    * The forms #8068 found, French's minutes and instances, which it reads at
    * 0, and the Enterprise health pages' one node, which Danish, Dutch and
-   * Norwegian write as English does (#8599, #8728).
+   * Norwegian write as English does (#8599, #8728). Set as the page set
+   * them before the build did (#12409): French keeps a count with its
+   * minute, as it keeps a number with its unit.
    */
   test("the one forms the Admin's languages word as English does ship with their marks", () => {
     const marks: Record<string, Record<string, unknown>> = {};
@@ -2967,7 +3057,7 @@ describe("the Admin Dashboard's own build", () => {
       es: { [markOf("{{count}} monitors")]: "{{count}} monitor" },
       fr: {
         [markOf("{{count}} instances")]: "{{count}} instance",
-        [markOf("{{count}} minutes")]: "{{count}} minute",
+        [markOf("{{count}} minutes")]: "{{count}} minute",
       },
       nl: {
         [markOf("{{count}} nodes")]: "{{count}} node",

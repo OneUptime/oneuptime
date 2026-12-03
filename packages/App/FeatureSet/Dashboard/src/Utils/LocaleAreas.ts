@@ -45,16 +45,14 @@ export interface LocaleAreaLoaderOptions {
   i18n: I18n;
   // Whether a language has shards: any but English.
   isSplitLanguage: (language: string) => boolean;
-  // An area's words in a language beyond its core, or undefined for none.
+  /*
+   * An area's words in a language beyond its core, as the page keeps them
+   * (no-break spaces, Utils/i18n.ts), or undefined for none.
+   */
   readArea: (
     language: string,
     area: string,
   ) => Promise<LocaleAreaResource | undefined>;
-  // The words as the page keeps them (no-break spaces, Utils/i18n.ts).
-  prepare: (
-    resource: LocaleAreaResource,
-    language: string,
-  ) => LocaleAreaResource;
 }
 
 const NAMESPACE: string = "translation";
@@ -106,7 +104,7 @@ export const createLocaleAreaLoader: (
         options.i18n.addResourceBundle(
           language,
           NAMESPACE,
-          options.prepare(resource, language),
+          resource,
           true,
           true,
         );

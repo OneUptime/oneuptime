@@ -14,8 +14,9 @@ import {
 
 import {
   isLazyLoadableLanguageCode,
-  loadLocaleAreaResource,
-  loadLocaleResource,
+  LoadedLocale,
+  loadLocale,
+  loadLocaleArea,
   LocaleResource,
 } from "./I18nLocaleLoader";
 import {
@@ -94,17 +95,27 @@ const convertDetectedLanguage: (lng: string) => string = (
 /*
  * Words as the page keeps them: each number with its unit, and French's
  * marks with their words (Common/Types/NoBreakSpaces), for a language's
- * core and for each shard of it an area loads (Utils/LocaleAreas.ts).
+ * core and for the shards of it an area loads (Utils/LocaleAreas.ts).
+ *
+ * The build sets them so, once (Common/UI/esbuild-locales.js, #12409): a
+ * core took 35 to 70 ms of a server's core to set (a phone takes longer),
+ * on the main thread before the first render, and a reader's browser no
+ * longer spends it. Only words the build did not set are set here: a
+ * test's import of the locale file.
  */
-const withNoBreakSpacesIn: (
-  resource: LocaleResource,
+const wordsAsDrawn: (
+  loaded: LoadedLocale,
   language: string,
 ) => LocaleResource = (
-  resource: LocaleResource,
+  loaded: LoadedLocale,
   language: string,
 ): LocaleResource => {
+  if (loaded.noBreakSpacesSet) {
+    return loaded.resource;
+  }
+
   return withNoBreakSpacesInLocale({
-    locale: resource,
+    locale: loaded.resource,
     language,
     english: en,
   }) as LocaleResource;
@@ -137,10 +148,10 @@ const lazyLocaleBackend: BackendModule = {
      * in its sentences apart, which no other language loads
      * (Common/UI/Utils/CodeReadsAsWritten).
      */
-    Promise.all([loadLocaleResource(language), whenCodeCanBeSetApart(language)])
-      .then(([resource]: [LocaleResource, void]): void => {
-        // Its words as the language sets a line (withNoBreakSpacesIn).
-        callback(null, withNoBreakSpacesIn(resource, language) as ResourceKey);
+    Promise.all([loadLocale(language), whenCodeCanBeSetApart(language)])
+      .then(([loaded]: [LoadedLocale, void]): void => {
+        // Its words as the language sets a line (wordsAsDrawn).
+        callback(null, wordsAsDrawn(loaded, language) as ResourceKey);
       })
       .catch((error: unknown): void => {
         callback(error as Error, null);
@@ -198,12 +209,16 @@ setLocaleAreaLoader(
   createLocaleAreaLoader({
     i18n,
     isSplitLanguage: isLazyLoadableLanguageCode,
-    readArea: loadLocaleAreaResource,
-    prepare: (
-      resource: LocaleAreaResource,
+    readArea: async (
       language: string,
-    ): LocaleAreaResource => {
-      return withNoBreakSpacesIn(resource, language);
+      area: string,
+    ): Promise<LocaleAreaResource | undefined> => {
+      const loaded: LoadedLocale | undefined = await loadLocaleArea(
+        language,
+        area,
+      );
+
+      return loaded ? wordsAsDrawn(loaded, language) : undefined;
     },
   }),
 );
