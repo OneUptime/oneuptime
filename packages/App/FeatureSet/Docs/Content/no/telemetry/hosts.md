@@ -149,6 +149,8 @@ Hver lagrede endring er en ny versjon, og vertene den gjelder for, får den inne
 
 En vert kjører den første konfigurasjonen i listen som gjelder for den: Dra radene under **Innsamlerkonfigurasjoner** for å endre rekkefølgen. Legg de smaleste konfigurasjonene først, for eksempel en for webservere med `env:production`, og de brede, for eksempel en for alle Linux-verter, etter dem. Hver rad viser hvor mange verter som kjører konfigurasjonen, og på hvor mange den mislyktes. Kortet **OneUptime-standarder** under listen viser hva en vert kjører når ingen konfigurasjon gjelder, og hvor mange verter som kjører det. For å endre det for et system velger du **Vis konfigurasjon** på standarden og deretter **Opprett en konfigurasjon fra den**.
 
+OneUptimes standard for Windows leser bare de hendelsene fra hendelsesloggen Security som [Sikkerhetshendelser](/docs/telemetry/security-events) leser: pålogginger, startede prosesser, endringer i kontoer, grupper, tjenester, planlagte oppgaver og overvåkingspolicyen, og tømming av loggen. Nettverks- og tjenestepålogginger, avlogginger og Kerberos-billetter, det meste av loggen til en domenekontroller eller en filserver, blir værende på verten. For å sende hele loggen, lag en konfigurasjon fra Windows-standarden, og i mottakeren `windows_event_log/security` setter du `channel: Security` i stedet for `query`: mottakeren tar det ene eller det andre, ikke begge.
+
 ### Versjoner og gjenoppretting
 
 En konfigurasjons fane **Versjoner** tar vare på hver lagrede endring, nyeste først, med hvem som lagret den og når. Velg **Vis** for å lese en versjon og **Gjenopprett** for å sende den til vertene igjen: Den lagres som en ny versjon som sier hvilken den gjenopprettet, så listen alltid forteller hva hver vert fikk.
