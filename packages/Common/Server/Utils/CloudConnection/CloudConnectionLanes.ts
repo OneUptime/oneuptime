@@ -17,6 +17,7 @@ import {
 import { CloudCommitmentSummary } from "../../../Types/Cloud/CloudCommitments";
 import {
   CloudCostBasis,
+  isCloudCostUsd,
   readCloudCostBases,
 } from "../../../Types/Cloud/CloudCostBasis";
 import { CloudProvider } from "../../../Types/Cloud/CloudPlatform";
@@ -161,11 +162,17 @@ export const CLOUD_COST_ACCOUNT_MEMORY_MS: number = 45 * 24 * 60 * 60 * 1000;
 /*
  * Which reading of the costs this is (CloudConnectionPullState.costsVersion).
  * 2: each cost keeps its tags. 3: each cost keeps its amortized and net
- * figures beside its billed one (CloudCostBasis). A connection whose costs
- * were read by an older one reads them as far back as a first read does,
- * once, so the days already kept take what the newer reading keeps too.
+ * figures beside its billed one (CloudCostBasis). 4: each cost keeps its
+ * figures in US dollars too, as its cloud converted them (#12585). A
+ * connection whose costs were read by an older one reads them as far back
+ * as a first read does, once, so the days already kept take what the newer
+ * reading keeps too - unless it has nothing more to keep for it
+ * (prepareCostsInUsd).
  */
-export const CLOUD_COSTS_READ_VERSION: number = 3;
+export const CLOUD_COSTS_READ_VERSION: number = 4;
+
+// The reading before costs were kept in US dollars too.
+export const CLOUD_COSTS_READ_VERSION_BEFORE_USD: number = 3;
 
 /*
  * The costs given the tags OneUptime holds for the resources they are
@@ -636,6 +643,66 @@ export default class CloudConnectionLanes {
   }
 
   /*
+   * Reading 4 keeps each cost in US dollars too (#12585). A connection read
+   * by reading 3 has nothing to read again for it when none of its cloud's
+   * accounts is billed in another currency that cloud converts: each cost
+   * it keeps is billed in dollars - its own figure in them, as their
+   * DEFAULT reads it - or comes from AWS, whose Cost Explorer gives
+   * dollars, or in China yuan it converts to nothing. Such a connection
+   * moves to reading 4 with no read. Any other reads its costs again as far
+   * back as a first read, once - an Azure one its subscriptions' actual
+   * cost too (azureActualCostsReadAt forgotten), each over the first read's
+   * days until it is read, so their billed dollars go back as far as the
+   * rest even when Cost Management's limits put some off.
+   */
+  public static async prepareCostsInUsd(data: {
+    projectId: ObjectID;
+    provider: CloudProvider;
+    state: CloudConnectionPullState;
+  }): Promise<void> {
+    if (
+      !data.state.costsReadAt ||
+      data.state.costsVersion !== CLOUD_COSTS_READ_VERSION_BEFORE_USD
+    ) {
+      return;
+    }
+
+    let isNeeded: boolean = data.provider !== CloudProvider.AWS;
+
+    if (isNeeded) {
+      try {
+        const rows: Map<string, CloudAccount> =
+          await CloudConnectionLanes.loadAccountRows({
+            projectId: data.projectId,
+            provider: data.provider,
+          });
+
+        isNeeded = Array.from(rows.values()).some(
+          (account: CloudAccount): boolean => {
+            const summary: CloudAccountCostSummary | null =
+              readCloudAccountCostSummary(account.costSummary);
+
+            return summary !== null && !isCloudCostUsd(summary.currency);
+          },
+        );
+      } catch (error) {
+        // Not known: read again, which is never wrong.
+        logger.error(
+          "Could not tell whether a cloud connection's costs are billed in another currency than US dollars: " +
+            (error instanceof Error ? error.message : String(error)),
+        );
+      }
+    }
+
+    if (!isNeeded) {
+      data.state.costsVersion = CLOUD_COSTS_READ_VERSION;
+      return;
+    }
+
+    delete data.state.azureActualCostsReadAt;
+  }
+
+  /*
    * Whether a read of costs goes back as far as a first read: never read,
    * or read by an older reading of the costs (CLOUD_COSTS_READ_VERSION).
    */
@@ -900,6 +967,13 @@ export default class CloudConnectionLanes {
     ) {
       return { ran: false, warnings: [], rowsWritten: 0, accountsRead: 0 };
     }
+
+    // A connection read before costs were kept in US dollars: read again?
+    await CloudConnectionLanes.prepareCostsInUsd({
+      projectId: data.projectId,
+      provider: data.provider,
+      state: data.state,
+    });
 
     // Every account's, or only the ones the last read put off.
     const isWholeRead: boolean = CloudConnectionLanes.isWholeCostsReadDue(

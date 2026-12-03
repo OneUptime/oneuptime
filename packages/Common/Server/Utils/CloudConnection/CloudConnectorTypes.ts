@@ -695,6 +695,19 @@ export interface CloudCostRecord {
   amortizedAmount?: number | undefined;
   netAmount?: number | undefined;
   /*
+   * The same figures in US dollars, as the cloud itself converted them
+   * (#12585): Azure Cost Management's CostUSD, a Google Cloud billing
+   * export's cost over its currency_conversion_rate. Absent when the cloud
+   * gave none (Azure under an Enterprise Agreement or pay-as-you-go, AWS
+   * in China) - OneUptime never converts a cost itself. A cost billed in
+   * US dollars is its own figure in them, said here or not. A cost with
+   * no amortized or net figure of its own (billed on every basis) is
+   * billed on every basis in dollars too.
+   */
+  amountInUsd?: number | undefined;
+  amortizedAmountInUsd?: number | undefined;
+  netAmountInUsd?: number | undefined;
+  /*
    * The cost's tags (labels, on Google Cloud): the ones its billing names
    * - a Google Cloud billing export's labels - else, for a cost billed to
    * a resource, the tags OneUptime holds for the resource. Kept with the

@@ -46,8 +46,10 @@ import GcpInventoryClient, {
  *   Region, the cost's labels and, with the detailed export, resource -
  *   each group's charge on every basis: billed (its cost), amortized (with
  *   the commitments' credits taken off) and net (with every credit taken
- *   off). A query of a month of a billing export reads a few megabytes to a
- *   few gigabytes.
+ *   off) - in the billing account's currency, and in US dollars at the
+ *   export's own rate (cost over currency_conversion_rate: #12585). A query
+ *   of a month of a billing export reads a few megabytes to a few
+ *   gigabytes.
  *
  *   Commitments: the same export says what the committed use discounts
  *   paid for (their credits) and what they cost (their fees), read once a
@@ -116,11 +118,20 @@ function sqlCreditTypes(types: ReadonlyArray<string>): string {
  * The query over a window: each group's charge before credits (billed),
  * with the commitments' credits taken off (amortized), and with every
  * credit taken off - promotions, free tier, sustained use and negotiated
- * discounts besides (net). The table is checked before it is written in
- * (isValidGcpBillingExportTable); the window is named parameters.
+ * discounts besides (net). Then the same three in US dollars, each row's
+ * at its own rate - the export's currency_conversion_rate, how many of the
+ * billing account's currency a dollar was that day, 1 for a dollar - and
+ * whether every row of the group had a rate to convert at (has_usd). The
+ * table is checked before it is written in (isValidGcpBillingExportTable);
+ * the window is named parameters.
  */
 export function buildGcpBillingExportQuery(table: string): string {
   const detailed: boolean = isDetailedGcpBillingExport(table);
+  const amortizedCredits: string = `IFNULL((SELECT SUM(credit.amount) FROM UNNEST(credits) AS credit WHERE credit.type IN (${sqlCreditTypes(
+    GCP_AMORTIZED_CREDIT_TYPES,
+  )})), 0)`;
+  const allCredits: string =
+    "IFNULL((SELECT SUM(credit.amount) FROM UNNEST(credits) AS credit), 0)";
 
   return [
     "SELECT FORMAT_DATE('%F', DATE(usage_start_time, 'UTC')) AS day,",
@@ -135,10 +146,13 @@ export function buildGcpBillingExportQuery(table: string): string {
     "SUM(cost) AS billed_cost,",
     // Its labels, the keys in order, so one set of labels is one group.
     "TO_JSON_STRING(ARRAY(SELECT AS STRUCT label.key, label.value FROM UNNEST(labels) AS label ORDER BY label.key)) AS labels_json,",
-    `SUM(cost + IFNULL((SELECT SUM(credit.amount) FROM UNNEST(credits) AS credit WHERE credit.type IN (${sqlCreditTypes(
-      GCP_AMORTIZED_CREDIT_TYPES,
-    )})), 0)) AS amortized_cost,`,
-    "SUM(cost + IFNULL((SELECT SUM(credit.amount) FROM UNNEST(credits) AS credit), 0)) AS net_cost",
+    `SUM(cost + ${amortizedCredits}) AS amortized_cost,`,
+    `SUM(cost + ${allCredits}) AS net_cost,`,
+    // In US dollars, at each row's own rate: never divided by a missing one.
+    "SUM(SAFE_DIVIDE(cost, currency_conversion_rate)) AS billed_cost_usd,",
+    `SUM(SAFE_DIVIDE(cost + ${amortizedCredits}, currency_conversion_rate)) AS amortized_cost_usd,`,
+    `SUM(SAFE_DIVIDE(cost + ${allCredits}, currency_conversion_rate)) AS net_cost_usd,`,
+    "LOGICAL_AND(IFNULL(currency_conversion_rate, 0) > 0) AS has_usd",
     `FROM \`${table.trim()}\``,
     "WHERE usage_start_time >= TIMESTAMP(@start)",
     "AND usage_start_time < TIMESTAMP(@end)",
@@ -414,6 +428,20 @@ export default class GcpCostClient {
       }
 
       const tags: Record<string, string> = readGcpLabels(cells[7] || "");
+      /*
+       * Its dollars, at the export's own rate - only when every row of the
+       * group had one to convert at, and the query gave all three.
+       */
+      const inUsd: Array<number> = [cells[10], cells[11], cells[12]].map(
+        (cell: string | undefined): number => {
+          return cell ? Number(cell) : NaN;
+        },
+      );
+      const hasUsd: boolean =
+        (cells[13] || "").toLowerCase() === "true" &&
+        inUsd.every((value: number): boolean => {
+          return Number.isFinite(value);
+        });
 
       records.push({
         day: cells[0],
@@ -427,6 +455,13 @@ export default class GcpCostClient {
         amount,
         amortizedAmount,
         netAmount,
+        ...(hasUsd
+          ? {
+              amountInUsd: inUsd[0]!,
+              amortizedAmountInUsd: inUsd[1]!,
+              netAmountInUsd: inUsd[2]!,
+            }
+          : {}),
         ...(Object.keys(tags).length > 0 ? { tags } : {}),
       });
     }

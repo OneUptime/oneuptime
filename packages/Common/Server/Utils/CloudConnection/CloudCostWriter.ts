@@ -19,10 +19,14 @@ import {
   toCloudCostBasisFigures,
   toCloudCostDay,
   CloudCostSummaryBases,
+  CloudCostSummaryInUsd,
 } from "../../../Types/Cloud/CloudCost";
 import {
   CLOUD_COST_BASES,
+  CLOUD_COST_IN_USD_CHECK_MIN,
+  CLOUD_COST_USD,
   CloudCostBasis,
+  isCloudCostUsd,
 } from "../../../Types/Cloud/CloudCostBasis";
 import OneUptimeDate from "../../../Types/Date";
 import { JSONObject } from "../../../Types/JSON";
@@ -69,6 +73,12 @@ import { CloudCostRecord } from "./CloudConnectorTypes";
  * read that brought only some bases (an Azure subscription between its
  * daily reads of actual cost) brings only those in line: the others keep
  * what is stored.
+ *
+ * Each basis is kept in US dollars too (#12585), brought in line with the
+ * basis: a cost billed in dollars is its own figure in them; one billed in
+ * another currency is what its cloud converted it to, or nothing where the
+ * cloud gave no dollars - so an account's dollars are either the cloud's
+ * own, or plainly missing (summarizePoints says which).
  */
 
 const COST_TABLE: string = AnalyticsTableName.CloudCost;
@@ -100,6 +110,13 @@ export interface CloudCostSeriesPoint {
   amortizedAmount?: number | undefined;
   netAmount?: number | undefined;
   /*
+   * Each in US dollars, as the cloud converted it (CloudCostRecord's):
+   * absent where it gave none. A point billed in dollars is its own.
+   */
+  amountInUsd?: number | undefined;
+  amortizedAmountInUsd?: number | undefined;
+  netAmountInUsd?: number | undefined;
+  /*
    * The whole of its account, day, service, Region and currency, the
    * resources' series kept apart included (CloudCostRecord.isServiceTotal).
    */
@@ -130,44 +147,193 @@ export function getCloudCostPointAmount(
   return point.amount;
 }
 
-// A point's three figures, each in its own place: what is added up and compared.
+/*
+ * A point's figure on a basis in US dollars: its own where it is billed in
+ * them; else what its cloud converted it to - a basis with no figure of its
+ * own being billed in dollars too - and nothing where the cloud gave none.
+ */
+export function getCloudCostPointAmountInUsd(
+  point: {
+    currency: string;
+    amount: number;
+    amortizedAmount?: number | undefined;
+    netAmount?: number | undefined;
+    amountInUsd?: number | undefined;
+    amortizedAmountInUsd?: number | undefined;
+    netAmountInUsd?: number | undefined;
+  },
+  basis: CloudCostBasis,
+): number {
+  if (isCloudCostUsd(point.currency)) {
+    return getCloudCostPointAmount(point, basis);
+  }
+
+  const billed: number = Number.isFinite(point.amountInUsd)
+    ? (point.amountInUsd as number)
+    : 0;
+
+  if (basis === CloudCostBasis.Amortized) {
+    if (Number.isFinite(point.amortizedAmountInUsd)) {
+      return point.amortizedAmountInUsd as number;
+    }
+
+    return Number.isFinite(point.amortizedAmount) ? 0 : billed;
+  }
+
+  if (basis === CloudCostBasis.Net) {
+    if (Number.isFinite(point.netAmountInUsd)) {
+      return point.netAmountInUsd as number;
+    }
+
+    return Number.isFinite(point.netAmount) ? 0 : billed;
+  }
+
+  return billed;
+}
+
+/*
+ * A point's six figures, each in its own place - each basis in its
+ * currency and in US dollars: what is added up and compared.
+ */
 interface CloudCostAmounts {
   amount: number;
   amortizedAmount: number;
   netAmount: number;
+  amountInUsd: number;
+  amortizedAmountInUsd: number;
+  netAmountInUsd: number;
 }
 
 function amountsOf(point: {
+  currency: string;
   amount: number;
   amortizedAmount?: number | undefined;
   netAmount?: number | undefined;
+  amountInUsd?: number | undefined;
+  amortizedAmountInUsd?: number | undefined;
+  netAmountInUsd?: number | undefined;
 }): CloudCostAmounts {
   return {
     amount: point.amount,
     amortizedAmount: getCloudCostPointAmount(point, CloudCostBasis.Amortized),
     netAmount: getCloudCostPointAmount(point, CloudCostBasis.Net),
+    amountInUsd: getCloudCostPointAmountInUsd(point, CloudCostBasis.Billed),
+    amortizedAmountInUsd: getCloudCostPointAmountInUsd(
+      point,
+      CloudCostBasis.Amortized,
+    ),
+    netAmountInUsd: getCloudCostPointAmountInUsd(point, CloudCostBasis.Net),
   };
 }
 
+const AMOUNT_FIELDS: ReadonlyArray<keyof CloudCostAmounts> = [
+  "amount",
+  "amortizedAmount",
+  "netAmount",
+  "amountInUsd",
+  "amortizedAmountInUsd",
+  "netAmountInUsd",
+];
+
 // One point's figures added to another's, in place.
 function addAmounts(into: CloudCostAmounts, from: CloudCostAmounts): void {
-  into.amount += from.amount;
-  into.amortizedAmount += from.amortizedAmount;
-  into.netAmount += from.netAmount;
+  for (const field of AMOUNT_FIELDS) {
+    into[field] += from[field];
+  }
 }
 
 const ZERO_AMOUNTS: Readonly<CloudCostAmounts> = {
   amount: 0,
   amortizedAmount: 0,
   netAmount: 0,
+  amountInUsd: 0,
+  amortizedAmountInUsd: 0,
+  netAmountInUsd: 0,
 };
 
-// Each basis's field on a point.
-const BASIS_FIELDS: Readonly<Record<CloudCostBasis, keyof CloudCostAmounts>> = {
-  [CloudCostBasis.Billed]: "amount",
-  [CloudCostBasis.Amortized]: "amortizedAmount",
-  [CloudCostBasis.Net]: "netAmount",
+// Each basis's fields on a point: its figure, and the same in US dollars.
+const BASIS_FIELDS: Readonly<
+  Record<
+    CloudCostBasis,
+    readonly [keyof CloudCostAmounts, keyof CloudCostAmounts]
+  >
+> = {
+  [CloudCostBasis.Billed]: ["amount", "amountInUsd"],
+  [CloudCostBasis.Amortized]: ["amortizedAmount", "amortizedAmountInUsd"],
+  [CloudCostBasis.Net]: ["netAmount", "netAmountInUsd"],
 };
+
+/*
+ * Whether an account's points say what all of them came to in US dollars:
+ * every figure billed in another currency, on every basis, has its cloud's
+ * dollars - of the same sign, never nothing for a cent or more
+ * (CLOUD_COST_IN_USD_CHECK_MIN) - and at least one has some, so an account
+ * whose cloud gave none, or whose days were read before dollars were kept
+ * (nothing in them, their DEFAULT), is never read as costing nothing in
+ * them. A point billed in dollars is its own figure in them.
+ */
+export function hasCloudCostPointsInUsd(
+  points: Array<CloudCostSeriesPoint>,
+): boolean {
+  let converted: boolean = false;
+  let other: boolean = false;
+
+  for (const point of points) {
+    if (isCloudCostUsd(point.currency)) {
+      continue;
+    }
+
+    const amounts: CloudCostAmounts = amountsOf(point);
+
+    for (const basis of CLOUD_COST_BASES) {
+      const [field, usdField]: readonly [
+        keyof CloudCostAmounts,
+        keyof CloudCostAmounts,
+      ] = BASIS_FIELDS[basis];
+      const amount: number = amounts[field];
+      const inUsd: number = amounts[usdField];
+
+      // A series that adds up to nothing: float noise, not a cost.
+      if (Math.abs(amount) < COST_EPSILON) {
+        continue;
+      }
+
+      other = true;
+
+      if (inUsd !== 0) {
+        converted = true;
+      }
+
+      if (
+        Math.abs(amount) >= CLOUD_COST_IN_USD_CHECK_MIN &&
+        (inUsd === 0 || Math.sign(inUsd) !== Math.sign(amount))
+      ) {
+        return false;
+      }
+    }
+  }
+
+  return converted || !other;
+}
+
+/*
+ * A stored sum in US dollars as the query gave it - or, from a table that
+ * has no such column yet, what its DEFAULT reads: the figure itself when
+ * billed in dollars, else nothing.
+ */
+function readSumInUsd(data: {
+  value: unknown;
+  currency: string;
+  own: number;
+}): number {
+  const number: number = Number(data.value);
+
+  if (data.value !== undefined && data.value !== null && Number.isFinite(number)) {
+    return number;
+  }
+
+  return isCloudCostUsd(data.currency) ? data.own : 0;
+}
 
 export interface CloudCostWriteTarget {
   projectId: ObjectID;
@@ -245,7 +411,8 @@ export default class CloudCostWriter {
         continue;
       }
 
-      const amounts: CloudCostAmounts = amountsOf(record);
+      const currency: string = record.currency || CLOUD_COST_DEFAULT_CURRENCY;
+      const amounts: CloudCostAmounts = amountsOf({ ...record, currency });
       const point: CloudCostSeriesPoint = {
         cloudAccountId: accountRow.toString(),
         accountId: record.accountId.trim(),
@@ -253,7 +420,7 @@ export default class CloudCostWriter {
         service: record.service,
         region: record.region,
         resourceId: record.isServiceTotal ? "" : record.resourceId,
-        currency: record.currency || CLOUD_COST_DEFAULT_CURRENCY,
+        currency,
         tags: record.isServiceTotal ? {} : normalizeCloudCostTags(record.tags),
         ...amounts,
         ...(record.isServiceTotal ? { isServiceTotal: true } : {}),
@@ -374,12 +541,13 @@ export default class CloudCostWriter {
       let changed: boolean = false;
 
       for (const basis of bases) {
-        const field: keyof CloudCostAmounts = BASIS_FIELDS[basis];
-        const difference: number = want[field] - have[field];
+        for (const field of BASIS_FIELDS[basis]) {
+          const difference: number = want[field] - have[field];
 
-        if (Math.abs(difference) >= COST_EPSILON) {
-          delta[field] = difference;
-          changed = true;
+          if (Math.abs(difference) >= COST_EPSILON) {
+            delta[field] = difference;
+            changed = true;
+          }
         }
       }
 
@@ -451,19 +619,23 @@ export default class CloudCostWriter {
       amount: amounts.amount,
       amortizedAmount: amounts.amortizedAmount,
       netAmount: amounts.netAmount,
+      amountInUsd: amounts.amountInUsd,
+      amortizedAmountInUsd: amounts.amortizedAmountInUsd,
+      netAmountInUsd: amounts.netAmountInUsd,
     };
   }
 
   /*
    * The stored sums of some accounts' series over a window: one row per
-   * account, day and series, with its sum on each basis.
+   * account, day and series, with its sum on each basis, in its currency
+   * and in US dollars.
    */
   public static buildStoredSumsStatement(data: {
     projectId: ObjectID;
     cloudAccountIds: Array<string>;
     window: { start: Date; end: Date };
   }): Statement {
-    const statement: Statement = SQL`SELECT toString(cloudAccountId) AS accountRowId, any(accountId) AS cloudAccountName, toString(toDate(day, 'UTC')) AS dayText, service AS serviceName, region AS regionName, resourceId AS resourceKey, currency AS currencyCode, tags AS tagMap, sum(cost) AS total, sum(amortizedCost) AS amortizedTotal, sum(netCost) AS netTotal FROM ${COST_TABLE} WHERE projectId = ${{
+    const statement: Statement = SQL`SELECT toString(cloudAccountId) AS accountRowId, any(accountId) AS cloudAccountName, toString(toDate(day, 'UTC')) AS dayText, service AS serviceName, region AS regionName, resourceId AS resourceKey, currency AS currencyCode, tags AS tagMap, sum(cost) AS total, sum(amortizedCost) AS amortizedTotal, sum(netCost) AS netTotal, sum(costInUsd) AS totalInUsd, sum(amortizedCostInUsd) AS amortizedTotalInUsd, sum(netCostInUsd) AS netTotalInUsd FROM ${COST_TABLE} WHERE projectId = ${{
       type: TableColumnType.ObjectID,
       value: data.projectId,
     }} AND cloudAccountId IN ${{
@@ -509,6 +681,13 @@ export default class CloudCostWriter {
       // A sum the query did not give is the billed one, as the column's DEFAULT is.
       const amortizedTotal: number = Number(row["amortizedTotal"] ?? total);
       const netTotal: number = Number(row["netTotal"] ?? total);
+      const currency: string = String(
+        row["currencyCode"] || CLOUD_COST_DEFAULT_CURRENCY,
+      );
+      const amortizedAmount: number = Number.isFinite(amortizedTotal)
+        ? amortizedTotal
+        : total;
+      const netAmount: number = Number.isFinite(netTotal) ? netTotal : total;
 
       points.push({
         cloudAccountId: String(row["accountRowId"] || ""),
@@ -517,13 +696,26 @@ export default class CloudCostWriter {
         service: String(row["serviceName"] ?? ""),
         region: String(row["regionName"] ?? ""),
         resourceId: String(row["resourceKey"] ?? ""),
-        currency: String(row["currencyCode"] || CLOUD_COST_DEFAULT_CURRENCY),
+        currency,
         tags: CloudCostWriter.readTagMap(row["tagMap"]),
         amount: total,
-        amortizedAmount: Number.isFinite(amortizedTotal)
-          ? amortizedTotal
-          : total,
-        netAmount: Number.isFinite(netTotal) ? netTotal : total,
+        amortizedAmount,
+        netAmount,
+        amountInUsd: readSumInUsd({
+          value: row["totalInUsd"],
+          currency,
+          own: total,
+        }),
+        amortizedAmountInUsd: readSumInUsd({
+          value: row["amortizedTotalInUsd"],
+          currency,
+          own: amortizedAmount,
+        }),
+        netAmountInUsd: readSumInUsd({
+          value: row["netTotalInUsd"],
+          currency,
+          own: netAmount,
+        }),
       });
     }
 
@@ -556,6 +748,12 @@ export default class CloudCostWriter {
         amortizedCost: getCloudCostPointAmount(delta, CloudCostBasis.Amortized),
         netCost: getCloudCostPointAmount(delta, CloudCostBasis.Net),
         currency: delta.currency,
+        costInUsd: getCloudCostPointAmountInUsd(delta, CloudCostBasis.Billed),
+        amortizedCostInUsd: getCloudCostPointAmountInUsd(
+          delta,
+          CloudCostBasis.Amortized,
+        ),
+        netCostInUsd: getCloudCostPointAmountInUsd(delta, CloudCostBasis.Net),
         tags,
         readAt,
       };
@@ -783,10 +981,88 @@ export default class CloudCostWriter {
       }
 
       summary.bases = bases;
+
+      /*
+       * In US dollars too, for an account billed in another currency whose
+       * cloud said what every cost of the window came to in them (#12585).
+       */
+      if (!isCloudCostUsd(currency) && hasCloudCostPointsInUsd(points)) {
+        summary.inUsd = CloudCostWriter.summarizeInUsd({
+          points,
+          now: data.now,
+        });
+      }
+
       summaries.set(cloudAccountId, summary);
     }
 
     return summaries;
+  }
+
+  /*
+   * An account's figures in US dollars, from every one of its points -
+   * whatever each was billed in - at what its cloud converted it to: on
+   * each basis, with the tags its last 30 days' costs carry.
+   */
+  public static summarizeInUsd(data: {
+    points: Array<CloudCostSeriesPoint>;
+    now: Date;
+  }): CloudCostSummaryInUsd {
+    const thirtyDaysBack: string = toCloudCostDay(addUtcDays(data.now, -29));
+    const points: Array<CloudCostSeriesPoint> = data.points.map(
+      (point: CloudCostSeriesPoint): CloudCostSeriesPoint => {
+        const amounts: CloudCostAmounts = amountsOf(point);
+
+        return {
+          ...point,
+          currency: CLOUD_COST_USD,
+          amount: amounts.amountInUsd,
+          amortizedAmount: amounts.amortizedAmountInUsd,
+          netAmount: amounts.netAmountInUsd,
+          amountInUsd: amounts.amountInUsd,
+          amortizedAmountInUsd: amounts.amortizedAmountInUsd,
+          netAmountInUsd: amounts.netAmountInUsd,
+        };
+      },
+    );
+
+    const figures: CloudCostSummaryInUsd = toCloudCostBasisFigures(
+      CloudCostWriter.summarizeBasis({
+        points,
+        basis: CloudCostBasis.Billed,
+        currency: CLOUD_COST_USD,
+        now: data.now,
+      }),
+    );
+    const tagKeys: Array<CloudCostTagKey> = summarizeCloudCostTagKeys(
+      points.filter((point: CloudCostSeriesPoint): boolean => {
+        return point.day >= thirtyDaysBack;
+      }),
+    );
+
+    if (tagKeys.length > 0) {
+      figures.tagKeys = tagKeys;
+    }
+
+    const bases: CloudCostSummaryBases = {};
+
+    for (const basis of [CloudCostBasis.Amortized, CloudCostBasis.Net] as [
+      CloudCostBasis.Amortized,
+      CloudCostBasis.Net,
+    ]) {
+      bases[basis] = toCloudCostBasisFigures(
+        CloudCostWriter.summarizeBasis({
+          points,
+          basis,
+          currency: CLOUD_COST_USD,
+          now: data.now,
+        }),
+      );
+    }
+
+    figures.bases = bases;
+
+    return figures;
   }
 
   /*
