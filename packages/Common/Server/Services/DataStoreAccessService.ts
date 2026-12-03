@@ -3,8 +3,21 @@ import Model from "../../Models/DatabaseModels/DataStoreAccess";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import ObjectID from "../../Types/ObjectID";
 
-// The most rows one markSeen statement writes.
+// The most rows one markSeen or markUsed statement writes.
 export const ACCESS_BULK_WRITE_BATCH_SIZE: number = 1000;
+
+/*
+ * markUsed's statement: each named entry of the project, not deleted, gets
+ * its own last use, from the list beside its id, and is marked seen.
+ */
+export const MARK_USED_SQL: string = `UPDATE "DataStoreAccess" AS "access"
+SET "lastUsedAt" = "used"."lastUsedAt",
+  "lastSeenAt" = $4,
+  "updatedAt" = CURRENT_TIMESTAMP
+FROM unnest($2::uuid[], $3::timestamptz[]) AS "used"("_id", "lastUsedAt")
+WHERE "access"."_id" = "used"."_id"
+  AND "access"."projectId" = $1
+  AND "access"."deletedAt" IS NULL`;
 
 export class Service extends DatabaseService<Model> {
   public constructor() {
@@ -50,6 +63,44 @@ export class Service extends DatabaseService<Model> {
           data.notSeenSince,
         ],
       );
+    }
+  }
+
+  /*
+   * Access entries traces saw used again, each an hour or more from when it
+   * was last used (DataSecurityTracedAccess, #12492): each one's own last
+   * use, and marked seen, in one statement per thousand rows, pinned to the
+   * project (MARK_USED_SQL). updatedAt moves, as when each one's last use
+   * was written by itself. Raw SQL on purpose, as markSeen's.
+   */
+  @CaptureSpan()
+  public async markUsed(data: {
+    projectId: ObjectID;
+    uses: Array<{ dataStoreAccessId: ObjectID; lastUsedAt: Date }>;
+    seenAt: Date;
+  }): Promise<void> {
+    for (
+      let start: number = 0;
+      start < data.uses.length;
+      start += ACCESS_BULK_WRITE_BATCH_SIZE
+    ) {
+      const uses: Array<{ dataStoreAccessId: ObjectID; lastUsedAt: Date }> =
+        data.uses.slice(start, start + ACCESS_BULK_WRITE_BATCH_SIZE);
+
+      await this.getRepository().manager.query(MARK_USED_SQL, [
+        data.projectId.toString(),
+        uses.map(
+          (use: { dataStoreAccessId: ObjectID; lastUsedAt: Date }): string => {
+            return use.dataStoreAccessId.toString();
+          },
+        ),
+        uses.map(
+          (use: { dataStoreAccessId: ObjectID; lastUsedAt: Date }): string => {
+            return use.lastUsedAt.toISOString();
+          },
+        ),
+        data.seenAt,
+      ]);
     }
   }
 }
