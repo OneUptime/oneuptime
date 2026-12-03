@@ -61,6 +61,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import type { SpyInstance } from "jest-mock";
 import LlmModelPriceService from "../../FeatureSet/Telemetry/Services/LlmModelPriceService";
 import LogDropFilterService from "../../FeatureSet/Telemetry/Services/LogDropFilterService";
 import LogPipelineService, {
@@ -654,7 +655,7 @@ describe("a set that cannot be read", () => {
   test("is never taken for none: while none was ever read, each project is read on its own", async () => {
     setReadFails = true;
     const project: ObjectID = ObjectID.generate();
-    const warn: jest.SpiedFunction<typeof logger.warn> = jest
+    const warn: SpyInstance<typeof logger.warn> = jest
       .spyOn(logger, "warn")
       .mockImplementation((): void => {});
 
@@ -699,10 +700,7 @@ describe("a set that cannot be read", () => {
         mockRestore: () => void;
       }
     ).mockRestore();
-    const warn: jest.SpiedFunction<typeof logger.warn> = jest.spyOn(
-      logger,
-      "warn",
-    );
+    const warn: SpyInstance<typeof logger.warn> = jest.spyOn(logger, "warn");
     const project: ObjectID = ObjectID.generate();
 
     expect(await LogScrubRuleService.loadScrubRules(project)).toHaveLength(1);
