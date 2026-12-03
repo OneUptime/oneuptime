@@ -56,6 +56,20 @@ import fs from "fs";
 import zlib from "zlib";
 
 /*
+ * readableColumnsOnly (BaseAPI.readsOnlyReadableColumns, #12183), described
+ * once. Every database model's list and get-item takes it, with the same
+ * type and words: written out on each, it was 0.2 MB of a spec held to a
+ * budget (OpenAPISpecBudget). Each refers to it by this name.
+ */
+export const READABLE_COLUMNS_ONLY_SCHEMA_NAME: string = "ReadableColumnsOnly";
+
+const READABLE_COLUMNS_ONLY_SCHEMA: SchemaObject = {
+  type: "boolean",
+  description:
+    "Leave the selected fields your permissions do not let you read out of the answer, rather than refuse the request for the first of them.",
+};
+
+/*
  * The spec as GET /api/openapi/spec serves it: its JSON, gzipped, with an
  * ETag. See OpenAPIUtil.getOpenAPISpecResponse.
  */
@@ -334,6 +348,14 @@ export default class OpenAPIUtil {
       options?.groups || [];
     const isScoped: boolean = requestedGroups.length > 0;
     const registry: OpenAPIRegistry = new OpenAPIRegistry();
+
+    // Published once; every database model's list and get-item refers to it.
+    registry.registerComponent(
+      "schemas",
+      READABLE_COLUMNS_ONLY_SCHEMA_NAME,
+      READABLE_COLUMNS_ONLY_SCHEMA,
+    );
+
     const tags: Array<{
       name: string;
       description: string;
@@ -614,11 +636,9 @@ export default class OpenAPIUtil {
                     "Count the matching items no further than this, or than the end of the page if that is further. When more match, count is where it stopped and isCountCapped is true. Leave it out to count every matching item.",
                   minimum: 1,
                 },
-                // BaseAPI.readsOnlyReadableColumns (#12183).
+                // BaseAPI.readsOnlyReadableColumns (#12183), described once.
                 readableColumnsOnly: {
-                  type: "boolean",
-                  description:
-                    "Leave the selected fields your permissions do not let you read out of the answer, rather than refuse the request for the first of them.",
+                  $ref: `#/components/schemas/${READABLE_COLUMNS_ONLY_SCHEMA_NAME}`,
                 },
               },
             },
@@ -900,11 +920,9 @@ export default class OpenAPIUtil {
               type: "object",
               properties: {
                 select: { $ref: `#/components/schemas/${selectSchemaName}` },
-                // BaseAPI.readsOnlyReadableColumns (#12183).
+                // BaseAPI.readsOnlyReadableColumns (#12183), described once.
                 readableColumnsOnly: {
-                  type: "boolean",
-                  description:
-                    "Leave the selected fields your permissions do not let you read out of the answer, rather than refuse the request for the first of them.",
+                  $ref: `#/components/schemas/${READABLE_COLUMNS_ONLY_SCHEMA_NAME}`,
                 },
               },
             },

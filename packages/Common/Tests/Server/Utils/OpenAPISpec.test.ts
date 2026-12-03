@@ -1228,7 +1228,12 @@ describe("OpenAPI specification", () => {
       )[name] as JSONObject | undefined;
     }
 
-    it("is a boolean on every database model's list and get-item", () => {
+    /*
+     * Described once, as a schema of its own each refers to: written out on
+     * every list and get-item, the same words were 0.2 MB of a spec held to
+     * a budget (OpenAPISpecBudget).
+     */
+    it("is one boolean, described once, that every database model's list and get-item refers to", () => {
       const problems: Array<string> = [];
       let reads: number = 0;
 
@@ -1257,7 +1262,10 @@ describe("OpenAPI specification", () => {
             "readableColumnsOnly",
           );
 
-          if (!property || property["type"] !== "boolean") {
+          if (
+            !property ||
+            property["$ref"] !== "#/components/schemas/ReadableColumnsOnly"
+          ) {
             problems.push(`${path}: ${JSON.stringify(property)}`);
           }
         }
@@ -1265,13 +1273,11 @@ describe("OpenAPI specification", () => {
 
       expect(problems).toEqual([]);
       expect(reads).toBeGreaterThan(200);
-      expect(
-        requestProperty("/monitor/get-list", "readableColumnsOnly")?.[
-          "description"
-        ],
-      ).toBe(
-        "Leave the selected fields your permissions do not let you read out of the answer, rather than refuse the request for the first of them.",
-      );
+      expect(schemas["ReadableColumnsOnly"]).toEqual({
+        type: "boolean",
+        description:
+          "Leave the selected fields your permissions do not let you read out of the answer, rather than refuse the request for the first of them.",
+      });
     });
   });
 
