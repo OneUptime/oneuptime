@@ -11,7 +11,9 @@ import WorkflowPlan, {
   doesPlanRunWorkflows,
   getWorkflowPlanRefusalMessage,
 } from "Common/Types/Workflow/WorkflowPlan";
-import WorkflowStatus from "Common/Types/Workflow/WorkflowStatus";
+import WorkflowStatus, {
+  WORKFLOW_STATUSES_THAT_ARE_NOT_RUNS,
+} from "Common/Types/Workflow/WorkflowStatus";
 import { WORKFLOW_ARCHIVED_RUN_REFUSED_MESSAGE } from "Common/Types/Workflow/WorkflowArchive";
 import {
   RunAgainColumns,
@@ -358,10 +360,14 @@ export default class QueueWorkflow {
         );
 
       if (resolution.error) {
+        /*
+         * Said in the run log as Not Scheduled: nothing was queued, so the
+         * row is not a run and does not count towards the plan (#12482).
+         */
         const runLog: WorkflowLog = new WorkflowLog();
         runLog.workflowId = workflowId;
         runLog.projectId = workflow.projectId;
-        runLog.workflowStatus = WorkflowStatus.Error;
+        runLog.workflowStatus = WorkflowStatus.NotScheduled;
         runLog.logs =
           OneUptimeDate.getCurrentDateAsFormattedString({
             showSeconds: true,
@@ -741,6 +747,12 @@ export default class QueueWorkflow {
       }
     }
 
+    /*
+     * The runs, not every row: a refusal and a schedule that could not be
+     * set queued nothing (WORKFLOW_STATUSES_THAT_ARE_NOT_RUNS), and are not
+     * counted in Valkey either (incrementMonthlyWorkflowRunCount), so a
+     * count read here agrees with one kept there (#12482).
+     */
     const count: PositiveNumber = await WorkflowLogService.countBy({
       query: {
         projectId: projectId,
@@ -748,6 +760,9 @@ export default class QueueWorkflow {
           OneUptimeDate.getSomeDaysAgo(30),
           OneUptimeDate.getCurrentDate(),
         ),
+        workflowStatus: QueryHelper.notIn([
+          ...WORKFLOW_STATUSES_THAT_ARE_NOT_RUNS,
+        ]),
       },
       props: {
         isRoot: true,
@@ -829,6 +844,12 @@ export default class QueueWorkflow {
     return { plan: projectPlan.plan, refusal: null };
   }
 
+  /*
+   * One more run in the count kept in Valkey, when one is kept: for each run
+   * queued here, and each firing of a schedule, whose row the runner writes
+   * (RunWorkflow). What is refused or not scheduled is not a run, and is
+   * left out here as it is left out of the count read from Postgres.
+   */
   public static async incrementMonthlyWorkflowRunCount(
     projectId: ObjectID,
   ): Promise<void> {

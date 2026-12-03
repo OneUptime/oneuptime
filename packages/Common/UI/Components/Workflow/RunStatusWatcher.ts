@@ -25,6 +25,7 @@ const TERMINAL_STATUSES: Array<WorkflowStatus> = [
   WorkflowStatus.Error,
   WorkflowStatus.Timeout,
   WorkflowStatus.WorkflowCountExceeded,
+  WorkflowStatus.NotScheduled,
 ];
 
 export type IsTerminalRunStatusFunction = (
@@ -51,7 +52,8 @@ export const isFailedRunStatus: IsFailedRunStatusFunction = (
   return (
     status === WorkflowStatus.Error ||
     status === WorkflowStatus.Timeout ||
-    status === WorkflowStatus.WorkflowCountExceeded
+    status === WorkflowStatus.WorkflowCountExceeded ||
+    status === WorkflowStatus.NotScheduled
   );
 };
 

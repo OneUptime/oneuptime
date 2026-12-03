@@ -1230,6 +1230,7 @@ jobs:
           RUN_POSTGRES_TEAMS_CHAT_IDS_TESTS: "true"
           RUN_POSTGRES_TEMPLATE_DASHBOARD_SCOPES_TESTS: "true"
           RUN_POSTGRES_WEBHOOK_SNMP_CREDENTIALS_TESTS: "true"
+          RUN_POSTGRES_WORKFLOW_RUN_QUOTA_TESTS: "true"
           SENSITIVE_FILE_SERVED_ROLLOUT_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           SENSITIVE_FILE_SERVED_ROLLOUT_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           SENSITIVE_FILE_SERVED_ROLLOUT_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
@@ -1242,6 +1243,9 @@ jobs:
           WEBHOOK_SNMP_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           WEBHOOK_SNMP_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           WEBHOOK_SNMP_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          WORKFLOW_RUN_QUOTA_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          WORKFLOW_RUN_QUOTA_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          WORKFLOW_RUN_QUOTA_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
         run: >-
           node --max-old-space-size=6144 node_modules/.bin/jest --runInBand --runTestsByPath
           Tests/Workers/DataMigrations/HashMasterApiKeyPostgres.test.ts
@@ -1264,6 +1268,7 @@ jobs:
           Tests/Workers/DataMigrations/ScopeTemplateDashboardVariablesToTheirResourcesPostgres.test.ts
           Tests/Workers/DataMigrations/GroupHostsDashboardChartsByHostPostgres.test.ts
           Tests/Workers/DataMigrations/AddSensitiveFileServedToRecommendedRulesPostgres.test.ts
+          Tests/FeatureSet/Workflow/WorkflowRunQuotaPostgres.test.ts
           --forceExit
 
       - name: Run shard 3 Enterprise Postgres suites

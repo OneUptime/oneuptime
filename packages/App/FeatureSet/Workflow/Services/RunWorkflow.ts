@@ -66,6 +66,7 @@ import {
   getChildWorkflowTurnedOffMessage,
   getWorkflowTestRunLogLine,
 } from "Common/Types/Workflow/WorkflowEnabled";
+import { IsBillingEnabled } from "Common/Server/EnvironmentConfig";
 import ProjectService from "Common/Server/Services/ProjectService";
 import RunbookVariableService from "Common/Server/Services/RunbookVariableService";
 import WorkflowLogService from "Common/Server/Services/WorkflowLogService";
@@ -1109,6 +1110,19 @@ export default class RunWorkflow {
           })
         ).id!;
         createdRunLogNow = true;
+
+        /*
+         * A schedule's firing is one of the plan's runs, as a run queued any
+         * other way is (QueueWorkflow.addWorkflowToQueue counts those): it is
+         * added to the count kept in Valkey as its row is written, so that
+         * count agrees with Postgres's until it is read again (#12482). Only
+         * where there are plans, whose runs are counted.
+         */
+        if (IsBillingEnabled) {
+          await QueueWorkflow.incrementMonthlyWorkflowRunCount(
+            workflow.projectId!,
+          );
+        }
       }
 
       /*

@@ -245,6 +245,7 @@ const RUN_FAILURE_STATUSES: Set<WorkflowStatus> = new Set<WorkflowStatus>([
   WorkflowStatus.Error,
   WorkflowStatus.Timeout,
   WorkflowStatus.WorkflowCountExceeded,
+  WorkflowStatus.NotScheduled,
 ]);
 
 /*

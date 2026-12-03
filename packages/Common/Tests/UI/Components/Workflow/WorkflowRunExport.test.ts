@@ -356,6 +356,7 @@ describe("the log, as a .txt", () => {
     [WorkflowStatus.Scheduled, "Scheduled"],
     [WorkflowStatus.Waiting, "Waiting"],
     [WorkflowStatus.WorkflowCountExceeded, "Execution Exceeded Current Plan"],
+    [WorkflowStatus.NotScheduled, "Not Scheduled"],
   ])(
     "a run that is %s reads as the run list says: %s",
     (status: WorkflowStatus, label: string) => {
