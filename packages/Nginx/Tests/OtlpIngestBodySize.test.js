@@ -382,10 +382,13 @@ function appGrpcMaxReceiveBytes() {
   );
 }
 
-/** The worker's cap on one OTLP body AFTER gunzip. */
+/**
+ * The worker's cap on one OTLP body AFTER gunzip: OtelPayloadDecoder
+ * inflates with OtelPayloadDecompression, which holds it (#12278).
+ */
 function appPostGunzipCapBytes() {
   return readByteConstant(
-    path.join("Utils", "OtelPayloadDecoder.ts"),
+    path.join("Utils", "OtelPayloadDecompression.ts"),
     /export const MAX_DECOMPRESSED_OTLP_BODY_BYTES:\s*number\s*=\s*([^;]+);/,
   );
 }

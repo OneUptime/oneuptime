@@ -2089,9 +2089,19 @@ describe("the Fluentd page", () => {
   });
 
   it("puts Fluentd logs through the log pipelines, drop filters and scrub rules", () => {
+    // Each batch loads all three, at once, each on its own (#12281).
     expect(FLUENT_SERVICE_SOURCE).toContain(
-      "loadedPipelines = await LogPipelineService.loadPipelines(projectId); loadedDropFilters = await LogDropFilterService.loadDropFilters(projectId); loadedScrubRules = await LogScrubRuleService.loadScrubRules(projectId);",
+      "const [loadedPipelines, loadedDropFilters, loadedScrubRules]",
     );
+
+    for (const load of [
+      "return LogPipelineService.loadPipelines(projectId);",
+      "return LogDropFilterService.loadDropFilters(projectId);",
+      "return LogScrubRuleService.loadScrubRules(projectId);",
+    ]) {
+      expect(FLUENT_SERVICE_SOURCE).toContain(load);
+    }
+
     expect(FLUENT_SERVICE_SOURCE).toContain(
       "LogDropFilterService.shouldDropLog(logRow, loadedDropFilters)",
     );
@@ -2689,8 +2699,12 @@ describe("the Syslog page", () => {
   });
 
   it("puts syslog through the log pipelines, so a Key=Value Parser can read key=value messages", () => {
+    // Loaded for each batch with its drop filters and scrub rules (#12281).
     expect(SYSLOG_SERVICE_SOURCE).toContain(
-      "loadedPipelines = await LogPipelineService.loadPipelines(projectId);",
+      "const [loadedPipelines, loadedDropFilters, loadedScrubRules]",
+    );
+    expect(SYSLOG_SERVICE_SOURCE).toContain(
+      "return LogPipelineService.loadPipelines(projectId);",
     );
     expect(SYSLOG_SERVICE_SOURCE).toContain(
       "logRow = LogPipelineService.processLog(logRow, loadedPipelines);",
