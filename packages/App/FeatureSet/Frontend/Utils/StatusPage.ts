@@ -29,6 +29,11 @@ import StatusPageVisualTheme, {
   parseStatusPageVisualTheme,
   STATUS_PAGE_VISUAL_THEME_COLUMN,
 } from "Common/Types/StatusPage/StatusPageVisualTheme";
+import {
+  canServeStatusPageCustomizations,
+  isPrimaryStatusPageHost,
+  normalizeStatusPageRequestHost,
+} from "Common/Server/Utils/StatusPageCustomizationAccess";
 import { createHash } from "crypto";
 
 export interface StatusPageData {
@@ -57,6 +62,14 @@ export interface StatusPageData {
    * right to left before its first paint.
    */
   defaultLanguage: string | null;
+  /*
+   * Whether the page has header or footer HTML, or JavaScript, of its own:
+   * where that code is served, the page loads Tailwind's runtime, which
+   * styles the classes it writes (Frontend/Index.ts, #12407). Not set, or
+   * false, when the lookup did not say: the standalone status page server
+   * (StatusPage/Serve.ts) does not ask, and its pages load the runtime.
+   */
+  hasCustomCode?: boolean | undefined;
 }
 
 /*
@@ -122,9 +135,15 @@ export const getStatusPageData: (
     );
 
     let seoData: JSONObject | null = null;
+    let hasCustomCode: boolean = false;
 
     const seoResult:
-      | { status: "ok"; data: JSONObject; statusPageId: ObjectID }
+      | {
+          status: "ok";
+          data: JSONObject;
+          statusPageId: ObjectID;
+          hasCustomCode?: boolean | undefined;
+        }
       | { status: "not_found" }
       | { status: "error" } =
       await StatusPageAPI.getSeoByIdOrDomain(statusPageIdOrDomain);
@@ -142,6 +161,7 @@ export const getStatusPageData: (
 
     if (seoResult.status === "ok") {
       seoData = seoResult.data || null;
+      hasCustomCode = seoResult.hasCustomCode === true;
     }
 
     if (isPreview) {
@@ -180,12 +200,54 @@ export const getStatusPageData: (
         seoData?.[STATUS_PAGE_VISUAL_THEME_COLUMN],
       ),
       defaultLanguage: (seoData?.["defaultLanguage"] as string | null) || null,
+      hasCustomCode: hasCustomCode,
     };
   } catch (err) {
     logger.error("Error getting status page data:", { service: "frontend" });
     logger.error(err, { service: "frontend" });
     return null;
   }
+};
+
+/*
+ * Whether a status page's HTML loads Tailwind's runtime in place of the
+ * stylesheet the status page app's build compiled (#12407). The build has
+ * every class OneUptime's code writes. A page's own header and footer HTML,
+ * and its JavaScript, may write any class, which only the runtime styles -
+ * and they run only on the page's own domain, where its customizations are
+ * served (canServeStatusPageCustomizations), never in a preview. A page
+ * whose lookup failed may be such a page, on a domain of its own: it loads
+ * the runtime, as every page did before.
+ */
+export const statusPageLoadsTailwindRuntime: (data: {
+  req: ExpressRequest;
+  statusPageData: StatusPageData | PublicPageNotFound | null;
+  isPreviewPage: boolean;
+}) => Promise<boolean> = async (data: {
+  req: ExpressRequest;
+  statusPageData: StatusPageData | PublicPageNotFound | null;
+  isPreviewPage: boolean;
+}): Promise<boolean> => {
+  if (data.isPreviewPage || data.statusPageData === PUBLIC_PAGE_NOT_FOUND) {
+    return false;
+  }
+
+  if (data.statusPageData === null) {
+    const host: string | null = normalizeStatusPageRequestHost(
+      data.req.get("host"),
+    );
+
+    return host !== null && !isPrimaryStatusPageHost(host);
+  }
+
+  if (data.statusPageData.hasCustomCode !== true) {
+    return false;
+  }
+
+  return await canServeStatusPageCustomizations({
+    req: data.req,
+    statusPageId: new ObjectID(data.statusPageData.id),
+  });
 };
 
 export const handleRSS: (

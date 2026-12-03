@@ -567,6 +567,21 @@ export const keepOwnStatusPageImages: KeepOwnStatusPageImagesFunction = (
   delete statusPage.projectId;
 };
 
+/*
+ * What a page's HTML is rendered with (/seo, readSeoEntry): what /seo
+ * sends, whether anyone may read it, and whether the page has custom code -
+ * header or footer HTML, or JavaScript - of its own. Where that code is
+ * served (its custom domains), its page loads Tailwind's runtime, which
+ * styles the classes the code writes, rather than the stylesheet built for
+ * OneUptime's own (App/FeatureSet/Frontend/Index.ts, #12407). Only the
+ * flag is kept, never the code.
+ */
+export interface StatusPageSeoEntry {
+  seo: JSONObject;
+  isOpenToEveryone: boolean;
+  hasCustomCode: boolean;
+}
+
 export default class StatusPageAPI extends BaseAPI<
   StatusPage,
   StatusPageServiceType
@@ -599,17 +614,12 @@ export default class StatusPageAPI extends BaseAPI<
     StatusPageOverviewCache.TTL_MS;
 
   // What a page's HTML is rendered with (/seo), alongside its public cacheability: null for no such page.
-  private static seoCache: StatusPageReadCache<{
-    seo: JSONObject;
-    isOpenToEveryone: boolean;
-  } | null> = new StatusPageReadCache<{
-    seo: JSONObject;
-    isOpenToEveryone: boolean;
-  } | null>({
-    kind: "seo",
-    ttlMs: StatusPageAPI.SETTINGS_TTL_MS,
-    maxEntries: 10_000,
-  });
+  private static seoCache: StatusPageReadCache<StatusPageSeoEntry | null> =
+    new StatusPageReadCache<StatusPageSeoEntry | null>({
+      kind: "seo",
+      ttlMs: StatusPageAPI.SETTINGS_TTL_MS,
+      maxEntries: 10_000,
+    });
 
   /*
    * A page's settings (/master-page): the same for every visitor on the same
@@ -729,10 +739,14 @@ export default class StatusPageAPI extends BaseAPI<
    * server (eliminating HTTP self-loopback to /seo/:statusPageIdOrDomain).
    * Enforces BlockedProjectStatusPages and shares seoCache with the HTTP route.
    */
-  public static async getSeoByIdOrDomain(
-    statusPageIdOrDomain: string,
-  ): Promise<
-    | { status: "ok"; data: JSONObject; statusPageId: ObjectID }
+  public static async getSeoByIdOrDomain(statusPageIdOrDomain: string): Promise<
+    | {
+        status: "ok";
+        data: JSONObject;
+        statusPageId: ObjectID;
+        // Whether the page has custom code of its own (StatusPageSeoEntry).
+        hasCustomCode?: boolean | undefined;
+      }
     | { status: "not_found" }
   > {
     const statusPageId: ObjectID | null =
@@ -748,16 +762,13 @@ export default class StatusPageAPI extends BaseAPI<
       return { status: "not_found" };
     }
 
-    const seoEntry: { seo: JSONObject; isOpenToEveryone: boolean } | null =
+    const seoEntry: StatusPageSeoEntry | null =
       await StatusPageAPI.seoCache.getOrRead({
         statusPageId: statusPageId,
         readProjectId: (): Promise<ObjectID | null> => {
           return StatusPageService.getProjectIdOfStatusPage(statusPageId);
         },
-        read: (): Promise<{
-          seo: JSONObject;
-          isOpenToEveryone: boolean;
-        } | null> => {
+        read: (): Promise<StatusPageSeoEntry | null> => {
           return StatusPageAPI.readSeoEntry(statusPageId);
         },
       });
@@ -771,6 +782,7 @@ export default class StatusPageAPI extends BaseAPI<
       status: "ok",
       data: seoEntry.seo,
       statusPageId: statusPageId,
+      hasCustomCode: seoEntry.hasCustomCode === true,
     };
   }
 
@@ -975,16 +987,13 @@ export default class StatusPageAPI extends BaseAPI<
          * every visitor (seoCache) - it is what the page shows anyone, its
          * sign-in page included.
          */
-        const seoEntry: { seo: JSONObject; isOpenToEveryone: boolean } | null =
+        const seoEntry: StatusPageSeoEntry | null =
           await StatusPageAPI.seoCache.getOrRead({
             statusPageId: statusPageId,
             readProjectId: (): Promise<ObjectID | null> => {
               return StatusPageService.getProjectIdOfStatusPage(statusPageId);
             },
-            read: (): Promise<{
-              seo: JSONObject;
-              isOpenToEveryone: boolean;
-            } | null> => {
+            read: (): Promise<StatusPageSeoEntry | null> => {
               return StatusPageAPI.readSeoEntry(statusPageId);
             },
           });
@@ -8844,16 +8853,15 @@ export default class StatusPageAPI extends BaseAPI<
   public static async readSeo(
     statusPageId: ObjectID,
   ): Promise<JSONObject | null> {
-    const entry: { seo: JSONObject; isOpenToEveryone: boolean } | null =
+    const entry: StatusPageSeoEntry | null =
       await StatusPageAPI.readSeoEntry(statusPageId);
 
     return entry ? entry.seo : null;
   }
 
-  private static async readSeoEntry(statusPageId: ObjectID): Promise<{
-    seo: JSONObject;
-    isOpenToEveryone: boolean;
-  } | null> {
+  private static async readSeoEntry(
+    statusPageId: ObjectID,
+  ): Promise<StatusPageSeoEntry | null> {
     const statusPage: StatusPage | null = await StatusPageService.findOneBy({
       query: {
         _id: statusPageId,
@@ -8872,6 +8880,9 @@ export default class StatusPageAPI extends BaseAPI<
         enableMasterPassword: true,
         masterPassword: true,
         requireSsoForLogin: true,
+        headerHTML: true,
+        footerHTML: true,
+        customJavaScript: true,
       },
       props: {
         isRoot: true,
@@ -8884,6 +8895,12 @@ export default class StatusPageAPI extends BaseAPI<
     }
 
     return {
+      // Any the page has; whether the host serves it is the frontend's to ask.
+      hasCustomCode: Boolean(
+        statusPage.headerHTML ||
+          statusPage.footerHTML ||
+          statusPage.customJavaScript,
+      ),
       seo: {
         // Its Page Title, else its name: what its header and tab say (#7467).
         title: getStatusPagePublicName(statusPage),
