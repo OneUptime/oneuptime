@@ -635,6 +635,30 @@ describe("POST /llm-provider/test - the egress policy is the one AI features use
 });
 
 /*
+ * A test waits for the provider's answer as long as its AI features would:
+ * its Response Timeout (Seconds). The route passed the timeout on, but the
+ * read that builds the request left it out, so every test waited the
+ * default, 120 seconds (300 for Ollama), whatever the provider said. The
+ * table answers only the columns a read selects, as Postgres does.
+ */
+describe("POST /llm-provider/test - the provider's Response Timeout", () => {
+  test("the test waits for an answer as long as the provider's AI features would", async () => {
+    providers = useInMemoryTable(
+      LlmProviderService,
+      [providerRow({ requestTimeoutInSeconds: 600 })],
+      { answersOnlySelectedColumns: true },
+    );
+
+    await callTestRoute();
+
+    expect(
+      completionRequests()[0]!.llmProviderConfig.requestTimeoutInSeconds,
+    ).toBe(600);
+    expect(sentPayload()["success"]).toBe(true);
+  });
+});
+
+/*
  * A provider's API key and Additional Parameters are sent to its Base URL,
  * and the Base URL is changed only by who may read them (LlmProvider.baseUrl's
  * update list, LlmProviderService.mayChangeBaseUrl). The test sends the stored

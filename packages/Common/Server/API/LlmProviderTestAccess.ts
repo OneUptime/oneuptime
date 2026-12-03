@@ -50,6 +50,8 @@ export const LLM_PROVIDER_TEST_SELECT: Select<LlmProvider> = {
   baseUrl: true,
   modelName: true,
   additionalParams: true,
+  // How long the test waits for an answer: as long as AI features wait.
+  requestTimeoutInSeconds: true,
   // LlmProviderService.isUnownedGlobalProvider reads both.
   isGlobalLlm: true,
   projectId: true,
