@@ -497,25 +497,25 @@ MQTT_INGEST_ENABLED=false
 
 それでも 6 つのサービスは動き続けます: `ingress`、`app`、`probe-1`、`postgres`、`clickhouse`、`valkey`。ClickHouse は残ります。モニターが結果とログをそこに保存するためです。Kubernetes では、Helm の values で `products.onThisServer: monitoring-and-status-pages`、`telemetry.disableIngestion: true`、`globalRunner.enabled: false` を設定します。
 
-**必要なもの。** リリース 15.0.0 を Docker Compose で動かし、4 コアのサーバーと同じように、各サービスを同じ 4 つの CPU コアに制限して計測しました。メモリは `docker stats` が報告する値で、30 秒間隔の 5 回の計測の平均です。
+**必要なもの。** リリース 18.3.0 を Docker Compose で動かし、4 コアのサーバーと同じように、各サービスを同じ 4 つの CPU コアに制限して計測しました。メモリは `docker stats` が報告する値で、30 秒間隔の 5 回の計測の平均です。
 
 | サービス | 待機時 | モニター 100 件 |
 | --- | --- | --- |
-| `ingress` | 304 MiB | 302 MiB |
-| `app` | 782 MiB | 849 MiB |
-| `probe-1` | 286 MiB | 231 MiB |
-| `postgres` | 228 MiB | 269 MiB |
-| `clickhouse` | 661 MiB | 818 MiB |
-| `valkey` | 13 MiB | 17 MiB |
-| 合計 | 2,274 MiB | 2,486 MiB |
+| `ingress` | 397 MiB | 389 MiB |
+| `app` | 623 MiB | 659 MiB |
+| `probe-1` | 196 MiB | 173 MiB |
+| `postgres` | 186 MiB | 198 MiB |
+| `clickhouse` | 550 MiB | 574 MiB |
+| `valkey` | 12 MiB | 13 MiB |
+| 合計 | 1,964 MiB | 2,006 MiB |
 
-待機時は、OneUptime の準備ができてから 10 分後、モニターなしの状態です。モニター 100 件は、毎分チェックする Website モニター 100 件と、それらを表示する公開ステータスページを追加してから 30 分後です。OneUptime の起動中は、1〜2 分ほどサービスがより多く使い、合計で最大 3,584 MiB になりました。待機時には、どのサービスも CPU コアの 10 分の 1 を超えて使いませんでした。
+待機時は、OneUptime の準備ができてから 10 分後、モニターなしの状態です。モニター 100 件は、毎分チェックする Website モニター 100 件と、それらを表示する公開ステータスページを追加してから 30 分後です。OneUptime の起動中は、1〜2 分ほどサービスがより多く使い、合計で最大 3,639 MiB になりました。待機時には、どのサービスも CPU コアの 10 分の 1 を超えて使いませんでした。
 
-その 30 分後、PostgreSQL のデータは 163 MiB、ClickHouse のデータは 452 MiB で、そのほとんどが ClickHouse 自身のログでした。モニターのチェック結果は 2 MiB 未満でした。
+その 30 分後、PostgreSQL のデータは 189 MiB、ClickHouse のデータは 322 MiB で、そのほとんどが ClickHouse 自身のログでした。モニターのチェック結果は 2 MiB 未満でした。
 
-したがって、このプロファイルは CPU 4 コアとメモリ 6 GB のサーバーで動き、システム、Docker、アップデートのための余裕も残ります。`ingress` の nginx はコアごとに 1 つの worker を起動するため、コア数の多いサーバーではより多く使います。32 コアでは約 510 MiB でした。
+したがって、このプロファイルは CPU 4 コアとメモリ 6 GB のサーバーで動き、システム、Docker、アップデートのための余裕も残ります。`ingress` の nginx はコアごとに 1 つの worker を起動するため、コア数の多いサーバーではより多く使います。32 コアでは約 655 MiB でした。
 
-1 つのプローブは、既定の設定では一度に最大 50 件のモニターをチェックします。worker 5 つ (`GLOBAL_PROBE_1_MONITORING_WORKERS`) がそれぞれ 10 件ずつ (`GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT`) です。空きができるとすぐに次を求めるので、1 分あたり 50 件に限られません。毎分チェックするウェブサイト、API、ポートのモニター 252 件で計測したところ、そのすべてを毎分チェックしました。リリース 15.0.0 のプローブは 1 分に 1 回しか求めなかったため、1 分あたり最大 50 件しかチェックしませんでした。そのため上の計測では、100 件のモニターを毎分チェックするよう、`config.env` に `GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT=20` を設定しました。遅れているプローブは、管理者ダッシュボードの OneUptime のヘルスに表示されます。`config.env` でどちらかの設定を引き上げると、一度により多くチェックします。
+1 つのプローブは、既定の設定では一度に最大 50 件のモニターをチェックします。worker 5 つ (`GLOBAL_PROBE_1_MONITORING_WORKERS`) がそれぞれ 10 件ずつ (`GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT`) です。空きができるとすぐに次を求めるので、1 分あたり 50 件に限られません。毎分チェックするウェブサイト、API、ポートのモニター 252 件で計測したところ、そのすべてを毎分チェックしました。上の計測ではこの既定の設定のままで、プローブは 100 件のモニターのそれぞれを毎分チェックしました。遅れているプローブは、管理者ダッシュボードの OneUptime のヘルスに表示されます。`config.env` でどちらかの設定を引き上げると、一度により多くチェックします。
 
 ## メモリ上限
 
