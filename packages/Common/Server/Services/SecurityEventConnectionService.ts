@@ -14,8 +14,10 @@ import {
   ConnectorField,
   SecurityEventConnectorDefinition,
   getSecurityEventConnectorDefinition,
+  isBlockingTurnedOn,
 } from "../../Types/SecurityEvent/Connectors/SecurityEventConnectorCatalog";
 import DataSourceEgressGuard from "../Utils/DataSource/EgressGuard";
+import SecurityBlocklistJobs from "../Utils/SecurityBlocklist/SecurityBlocklistJobs";
 import SecurityEventConnectorRegistry from "../Utils/SecurityEvent/Connectors/SecurityEventConnectorRegistry";
 import { SecurityConnectorSettings } from "../Utils/SecurityEvent/Connectors/Types";
 import {
@@ -482,6 +484,28 @@ export class Service extends DatabaseService<Model> {
   }
 
   /*
+   * A connection that blocks (Microsoft Defender, CrowdStrike, CrowdSec) is
+   * a new destination of the blocklist: its project is reconciled at once,
+   * not at the sweep (#12162).
+   */
+  protected override async onCreateSuccess(
+    onCreate: OnCreate<Model>,
+    createdItem: Model,
+  ): Promise<Model> {
+    const projectId: ObjectID | undefined =
+      createdItem.projectId || onCreate.createBy.data.projectId;
+
+    if (
+      projectId &&
+      isBlockingTurnedOn(createdItem.config || onCreate.createBy.data.config)
+    ) {
+      await SecurityBlocklistJobs.queueReconcile(projectId);
+    }
+
+    return createdItem;
+  }
+
+  /*
    * Provided secrets are merged over the stored ones by mergeSecrets (a
    * value replaces, "" or undefined keeps, null removes); the merged object
    * is what gets validated and re-encrypted.
@@ -535,6 +559,7 @@ export class Service extends DatabaseService<Model> {
       id: new ObjectID(connectionId),
       select: {
         _id: true,
+        projectId: true,
         provider: true,
         config: true,
         secrets: true,
@@ -581,7 +606,37 @@ export class Service extends DatabaseService<Model> {
     incoming["config"] = config;
     incoming["secrets"] = JSON.stringify(mergedSecrets);
 
-    return { updateBy, carryForward: null };
+    // Blocking turned on or off, or its credentials changed: the blocklist is reconciled once the update is saved.
+    const isBlockingChanged: boolean =
+      isBlockingTurnedOn(current.config) || isBlockingTurnedOn(config);
+
+    return {
+      updateBy,
+      carryForward:
+        isBlockingChanged && current.projectId
+          ? { blocklistProjectId: current.projectId }
+          : null,
+    };
+  }
+
+  /*
+   * A connection whose blocking was turned on or off, or whose settings
+   * changed while it blocks: its project's blocklist is reconciled at once,
+   * not at the sweep (#12162).
+   */
+  protected override async onUpdateSuccess(
+    onUpdate: OnUpdate<Model>,
+    _updatedItemIds: Array<ObjectID>,
+  ): Promise<OnUpdate<Model>> {
+    const projectId: ObjectID | undefined = (
+      onUpdate.carryForward as { blocklistProjectId?: ObjectID } | null
+    )?.blocklistProjectId;
+
+    if (projectId) {
+      await SecurityBlocklistJobs.queueReconcile(projectId);
+    }
+
+    return onUpdate;
   }
 
   /*
@@ -598,8 +653,10 @@ export class Service extends DatabaseService<Model> {
       deleteBy,
       {
         _id: true,
+        projectId: true,
         name: true,
         provider: true,
+        config: true,
         blockingSettings: true,
         blockingStatus: true,
       },
@@ -631,7 +688,34 @@ export class Service extends DatabaseService<Model> {
       }
     }
 
-    return { deleteBy, carryForward: null };
+    // The projects that lose a destination of their blocklist: reconciled once the delete is done.
+    const blocklistProjects: Map<string, ObjectID> = new Map();
+
+    for (const row of rows) {
+      if (row.projectId && isBlockingTurnedOn(row.config)) {
+        blocklistProjects.set(row.projectId.toString(), row.projectId);
+      }
+    }
+
+    return {
+      deleteBy,
+      carryForward: Array.from(blocklistProjects.values()),
+    };
+  }
+
+  /*
+   * A deleted connection that blocked is no longer a destination: its
+   * blocks' rows there say so at once, not at the sweep (#12162).
+   */
+  protected override async onDeleteSuccess(
+    onDelete: OnDelete<Model>,
+    _itemIdsBeforeDelete: Array<ObjectID>,
+  ): Promise<OnDelete<Model>> {
+    await SecurityBlocklistJobs.queueReconciles(
+      (onDelete.carryForward as Array<ObjectID> | null) || [],
+    );
+
+    return onDelete;
   }
 
   /*
