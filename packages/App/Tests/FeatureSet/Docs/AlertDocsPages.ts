@@ -154,6 +154,7 @@ export const PROSE: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Its state moves its alerts.",
     "It resolves itself",
     "It can reopen.",
+    "Alerts that join are announced together.",
     "A new episode",
     "An alert joining an open episode",
     "An alert waiting for more alerts",

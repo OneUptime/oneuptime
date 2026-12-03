@@ -125,6 +125,7 @@ An episode moves through your alert states, the same list alerts use, and has it
 - **Its state moves its alerts.** Acknowledge or resolve an episode, or move it to a state of your own, and every alert in it moves too, except an alert already in that state or past it. Each alert's move is recorded in its own timeline and feed, and is not posted to Slack or Microsoft Teams: the episode's own state change is.
 - **It resolves itself** once every alert in it is resolved. **Wait before resolving an episode** holds it open for that many minutes first, in case an alert comes back.
 - **It can reopen.** With **Reopen recently resolved episodes** on, a matching alert that arrives within the minutes after the episode resolved reopens it, instead of opening another. It is the one move back up the list of states, and it does not reopen the episode's alerts.
+- **Alerts that join are announced together.** The alerts a grouping rule adds to the episode in the 10 seconds after one joins are named in one entry on its feed, filed when the first of them joined, and that entry is posted once to the episode's Slack or Microsoft Teams channel. A storm of a thousand alerts is one message, not a thousand. Alerts you add yourself, or through the API or a workflow, are posted as you add them.
 
 > [!WARNING]
 > **Resolve quiet episodes** resolves an episode when no new alert has joined it for the minutes you set, and resolves every alert still open in it too. Use it for noise you are sure needs no answer.
