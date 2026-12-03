@@ -619,13 +619,6 @@ configs:
               <ttl>event_time + INTERVAL 6 HOUR DELETE</ttl>
               <flush_interval_milliseconds>7500</flush_interval_milliseconds>
           </query_log>
-          <trace_log>
-              <database>system</database>
-              <table>trace_log</table>
-              <partition_by>toYYYYMM(event_date)</partition_by>
-              <ttl>event_time + INTERVAL 6 HOUR DELETE</ttl>
-              <flush_interval_milliseconds>7500</flush_interval_milliseconds>
-          </trace_log>
           <text_log>
               <database>system</database>
               <table>text_log</table>
@@ -640,20 +633,6 @@ configs:
               <ttl>event_time + INTERVAL 6 HOUR DELETE</ttl>
               <flush_interval_milliseconds>7500</flush_interval_milliseconds>
           </part_log>
-          <metric_log>
-              <database>system</database>
-              <table>metric_log</table>
-              <partition_by>toYYYYMM(event_date)</partition_by>
-              <ttl>event_time + INTERVAL 6 HOUR DELETE</ttl>
-              <flush_interval_milliseconds>7500</flush_interval_milliseconds>
-          </metric_log>
-          <asynchronous_metric_log>
-              <database>system</database>
-              <table>asynchronous_metric_log</table>
-              <partition_by>toYYYYMM(event_date)</partition_by>
-              <ttl>event_time + INTERVAL 6 HOUR DELETE</ttl>
-              <flush_interval_milliseconds>7500</flush_interval_milliseconds>
-          </asynchronous_metric_log>
           <asynchronous_insert_log>
               <database>system</database>
               <table>asynchronous_insert_log</table>
@@ -661,18 +640,18 @@ configs:
               <ttl>event_time + INTERVAL 6 HOUR DELETE</ttl>
               <flush_interval_milliseconds>7500</flush_interval_milliseconds>
           </asynchronous_insert_log>
-          <error_log>
-              <database>system</database>
-              <table>error_log</table>
-              <partition_by>toYYYYMM(event_date)</partition_by>
-              <ttl>event_time + INTERVAL 6 HOUR DELETE</ttl>
-              <flush_interval_milliseconds>7500</flush_interval_milliseconds>
-          </error_log>
           <processors_profile_log remove="1" />
           <query_views_log remove="1" />
           <query_thread_log remove="1" />
           <query_metric_log remove="1" />
           <opentelemetry_span_log remove="1" />
+          <trace_log remove="1" />
+          <metric_log remove="1" />
+          <asynchronous_metric_log remove="1" />
+          <error_log remove="1" />
+          <total_memory_profiler_step>0</total_memory_profiler_step>
+          <global_profiler_real_time_period_ns>0</global_profiler_real_time_period_ns>
+          <global_profiler_cpu_time_period_ns>0</global_profiler_cpu_time_period_ns>
       </clickhouse>
 
   clickhouse_memory_and_concurrency:
@@ -700,6 +679,9 @@ configs:
                   <async_insert_busy_timeout_ms>1000</async_insert_busy_timeout_ms>
                   <max_bytes_before_external_group_by>2147483648</max_bytes_before_external_group_by>
                   <max_bytes_before_external_sort>2147483648</max_bytes_before_external_sort>
+                  <query_profiler_real_time_period_ns>0</query_profiler_real_time_period_ns>
+                  <query_profiler_cpu_time_period_ns>0</query_profiler_cpu_time_period_ns>
+                  <memory_profiler_step>0</memory_profiler_step>
               </default>
           </profiles>
       </clickhouse>
