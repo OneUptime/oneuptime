@@ -9,8 +9,9 @@ import path from "path";
  * has finished clearing as a row of the DataMigrations table, named
  * ClearStoredLogScreenshots:<table> (StoredLogScreenshots.markTableDone),
  * written as the data migration runner writes a migration it ran. That is
- * safe only while the runner asks for each of its own migrations by name and
- * reads nothing else from the table, and while no migration is ever given a
+ * safe only while the runner looks its own migrations up by name among the
+ * rows it reads - every executed row's name at once (#12164), then each
+ * pending one's under the lock - and while no migration is ever given a
  * done row's name: then a done row neither skips a migration nor stands for
  * one. Both are pinned here, against the real runner, with its list and its
  * reads replaced as in MigrationRunnerConcurrency.test.ts.
@@ -58,6 +59,7 @@ jest.mock("Common/Server/Infrastructure/PostgresDatabase", () => {
   };
 });
 
+const findBy: any = jest.fn();
 const findOneBy: any = jest.fn();
 const create: any = jest.fn();
 
@@ -65,6 +67,9 @@ jest.mock("Common/Server/Services/DataMigrationService", () => {
   return {
     __esModule: true,
     default: {
+      findBy: (...args: Array<unknown>): unknown => {
+        return findBy(...args);
+      },
       findOneBy: (...args: Array<unknown>): unknown => {
         return findOneBy(...args);
       },
@@ -142,6 +147,7 @@ function buildMigration(name: string): FakeMigration {
 describe("a table's done row in DataMigrations", () => {
   beforeEach(() => {
     dataMigrations.length = 0;
+    findBy.mockReset();
     findOneBy.mockReset();
     create.mockReset();
     create.mockResolvedValue({});
@@ -149,6 +155,11 @@ describe("a table's done row in DataMigrations", () => {
 
   test("is never taken for a migration that ran: the runner asks for each of its own by name, and runs the ones it does not find", async () => {
     // Every done row is in the table, and nothing else.
+    findBy.mockResolvedValue(
+      DONE_MARKERS.map((name: string): unknown => {
+        return { name, executed: true };
+      }),
+    );
     findOneBy.mockImplementation(
       async (findBy: { query: { name: string } }): Promise<unknown> => {
         return DONE_MARKERS.includes(findBy.query.name)
