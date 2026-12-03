@@ -106,6 +106,9 @@ import OneUptimeDate from "../../Types/Date";
 import { JSONObject } from "../../Types/JSON";
 import PostgresAppInstance from "../Infrastructure/PostgresDatabase";
 import Redis, { ClientType } from "../Infrastructure/Redis";
+import ValkeySubscriptions, {
+  ChannelHandler,
+} from "../Infrastructure/ValkeySubscriptions";
 import GracefulShutdown, { ShutdownPriority } from "../Utils/GracefulShutdown";
 import logger from "../Utils/Logger";
 import Sleep from "../../Types/Sleep";
@@ -278,11 +281,17 @@ export const RUNNER_JOB_TERMINAL_CHANNEL: string = "runner-job:terminal";
  * Published with a hint scope's name (getHintScopeName) whenever a job
  * becomes pending for that scope (notifyPendingJobHint), so a claim waiting
  * for work there (watchPendingJobs) looks again at once, on whichever
- * server holds it (#12448). The same subscriber connection as
- * RUNNER_JOB_TERMINAL_CHANNEL carries it: one per process, however many
- * claims wait.
+ * server holds it (#12448). It is heard with RUNNER_JOB_TERMINAL_CHANNEL
+ * on the connection every channel of the process is heard on
+ * (ValkeySubscriptions, #12177): one per process, however many claims wait.
  */
 export const RUNNER_JOB_PENDING_CHANNEL: string = "runner-job:pending";
+
+// What ensureTerminalSubscriber subscribes, together.
+const RUNNER_JOB_CHANNELS: Array<string> = [
+  RUNNER_JOB_TERMINAL_CHANNEL,
+  RUNNER_JOB_PENDING_CHANNEL,
+];
 
 /*
  * Without Pub/Sub (Valkey down), a waiting claim looks again this often
@@ -607,8 +616,14 @@ export class Service extends DatabaseService<Model> {
   // countBy rewrites the query as onBeforeFind does: list and count run at once.
   public override supportsParallelListCount: boolean = true;
 
-  private static terminalSubscriber: ClientType | null = null;
+  // RUNNER_JOB_CHANNELS are subscribed (ValkeySubscriptions), up or not.
+  private static terminalSubscribed: boolean = false;
   private static terminalSubscriberReady: Promise<boolean> | null = null;
+  /*
+   * Bumped by disconnectTerminalSubscriber: a subscription under way then
+   * is not kept.
+   */
+  private static terminalSubscriptionEpoch: number = 0;
   private static readonly terminalWaiters: Map<string, Set<() => void>> =
     new Map<string, Set<() => void>>();
   private static shutdownRegistered: boolean = false;
@@ -798,8 +813,8 @@ export class Service extends DatabaseService<Model> {
     }
 
     if (
-      Service.terminalSubscriber &&
-      Service.terminalSubscriber.status === "ready"
+      Service.terminalSubscribed &&
+      ValkeySubscriptions.isListening(RUNNER_JOB_CHANNELS)
     ) {
       return true;
     }
@@ -809,73 +824,30 @@ export class Service extends DatabaseService<Model> {
     }
 
     /*
-     * A subscriber that lost its connection is replaced, not kept beside
-     * the new one: every waiting claim asks for the subscriber (#12448), so
-     * keeping it would leave one more connection open on each reconnect.
+     * Subscribed, but the connection dropped: it is subscribed again when
+     * it is back (ValkeySubscriptions), not replaced - every waiting claim
+     * asks (#12448), and none opens a connection. Meanwhile the claims
+     * poll.
      */
-    const staleSubscriber: ClientType | null = Service.terminalSubscriber;
-
-    if (staleSubscriber) {
-      Service.terminalSubscriber = null;
-
-      try {
-        staleSubscriber.disconnect();
-      } catch {
-        // ignore disconnect errors of a connection already lost
-      }
-    }
+    const epoch: number = Service.terminalSubscriptionEpoch;
 
     Service.terminalSubscriberReady = (async (): Promise<boolean> => {
-      let subscriber: ClientType | null = null;
-
       try {
-        subscriber = client.duplicate();
+        await ValkeySubscriptions.subscribe(
+          RUNNER_JOB_CHANNELS,
+          Service.onSubscriptionMessage,
+        );
 
-        subscriber.on("error", (err: Error) => {
-          logger.debug(
-            `RunnerJobService terminal Pub/Sub subscriber error: ${err.message}`,
+        // Disconnected while subscribing: not kept.
+        if (Service.terminalSubscriptionEpoch !== epoch) {
+          await ValkeySubscriptions.unsubscribe(
+            RUNNER_JOB_CHANNELS,
+            Service.onSubscriptionMessage,
           );
-        });
-
-        subscriber.on("end", () => {
-          if (Service.terminalSubscriber === subscriber) {
-            Service.terminalSubscriber = null;
-          }
-        });
-
-        subscriber.on("message", (channel: string, message: string) => {
-          if (channel === RUNNER_JOB_PENDING_CHANNEL) {
-            Service.wakePendingJobWatchers(message);
-            return;
-          }
-
-          if (channel !== RUNNER_JOB_TERMINAL_CHANNEL) {
-            return;
-          }
-
-          const callbacks: Set<() => void> | undefined =
-            Service.terminalWaiters.get(message);
-
-          if (!callbacks) {
-            return;
-          }
-
-          for (const wake of Array.from(callbacks)) {
-            wake();
-          }
-        });
-
-        if (
-          subscriber.status === "wait" ||
-          subscriber.status === "close" ||
-          subscriber.status === "end"
-        ) {
-          await subscriber.connect();
+          return false;
         }
 
-        await subscriber.subscribe(RUNNER_JOB_TERMINAL_CHANNEL);
-        await subscriber.subscribe(RUNNER_JOB_PENDING_CHANNEL);
-        Service.terminalSubscriber = subscriber;
+        Service.terminalSubscribed = true;
 
         if (!Service.shutdownRegistered) {
           Service.shutdownRegistered = true;
@@ -888,19 +860,13 @@ export class Service extends DatabaseService<Model> {
           );
         }
 
-        return true;
+        // Subscribed, but the connection is down: polled until it is back.
+        return ValkeySubscriptions.isListening(RUNNER_JOB_CHANNELS);
       } catch (err) {
         logger.debug(
           `RunnerJobService terminal Pub/Sub unavailable, using poll fallback: ${String(err)}`,
         );
-        if (subscriber) {
-          try {
-            subscriber.disconnect();
-          } catch {
-            // ignore disconnect errors during failed setup
-          }
-        }
-        Service.terminalSubscriber = null;
+        Service.terminalSubscribed = false;
         return false;
       } finally {
         Service.terminalSubscriberReady = null;
@@ -909,6 +875,35 @@ export class Service extends DatabaseService<Model> {
 
     return await Service.terminalSubscriberReady;
   }
+
+  /*
+   * A job's terminal signal wakes its waiters; a job pending for a scope,
+   * the claims waiting there.
+   */
+  private static readonly onSubscriptionMessage: ChannelHandler = (
+    channel: string,
+    message: string,
+  ): void => {
+    if (channel === RUNNER_JOB_PENDING_CHANNEL) {
+      Service.wakePendingJobWatchers(message);
+      return;
+    }
+
+    if (channel !== RUNNER_JOB_TERMINAL_CHANNEL) {
+      return;
+    }
+
+    const callbacks: Set<() => void> | undefined =
+      Service.terminalWaiters.get(message);
+
+    if (!callbacks) {
+      return;
+    }
+
+    for (const wake of Array.from(callbacks)) {
+      wake();
+    }
+  };
 
   /*
    * Wait for a job to become pending for an AI agent (or the Runner pool):
@@ -1081,17 +1076,15 @@ export class Service extends DatabaseService<Model> {
   }
 
   public static async disconnectTerminalSubscriber(): Promise<void> {
-    const subscriber: ClientType | null = Service.terminalSubscriber;
-    Service.terminalSubscriber = null;
+    Service.terminalSubscribed = false;
     Service.terminalSubscriberReady = null;
+    Service.terminalSubscriptionEpoch++;
 
-    if (subscriber) {
-      try {
-        subscriber.disconnect();
-      } catch {
-        // ignore disconnect error on shutdown
-      }
-    }
+    // Given up at once; only the UNSUBSCRIBE is waited for, below.
+    const unsubscribed: Promise<void> = ValkeySubscriptions.unsubscribe(
+      RUNNER_JOB_CHANNELS,
+      Service.onSubscriptionMessage,
+    );
 
     for (const callbacks of Service.terminalWaiters.values()) {
       for (const wake of Array.from(callbacks)) {
@@ -1099,6 +1092,8 @@ export class Service extends DatabaseService<Model> {
       }
     }
     Service.terminalWaiters.clear();
+
+    await unsubscribed;
   }
 
   @CaptureSpan()

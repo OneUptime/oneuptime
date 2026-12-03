@@ -1,6 +1,6 @@
 import Redis, { ClientType } from "./Redis";
+import ValkeySubscriptions from "./ValkeySubscriptions";
 import OldestKeyMap from "../../Utils/OldestKeyMap";
-import GracefulShutdown, { ShutdownPriority } from "../Utils/GracefulShutdown";
 import logger from "../Utils/Logger";
 import {
   ClusterAdapterOptions,
@@ -946,31 +946,32 @@ export function createSocketIOClusterAdapter(
 
 /*
  * The members' bus on Valkey: published with the app's connection, heard
- * on a connection of its own (one in subscriber mode can do nothing else),
- * which the client subscribes again by itself after a reconnect.
+ * on the one connection every channel of this process is heard on
+ * (ValkeySubscriptions, #12177), which subscribes them again after a
+ * reconnect.
  */
 export class ValkeySocketIOClusterBus implements SocketIOClusterBus {
-  private subscriber: ClientType | null = null;
-  private handlers: Map<string, Set<ClusterBusHandler>> = new Map<
+  // What this bus hears, by channel: given up together when it closes.
+  private heard: Map<string, Set<ClusterBusHandler>> = new Map<
     string,
     Set<ClusterBusHandler>
   >();
-  private listening: boolean = false;
-  private hasListened: boolean = false;
-  private listeningAgainListeners: Array<() => void> = [];
-  private shutdownRegistered: boolean = false;
+  private stopTelling: Array<() => void> = [];
 
   public close(): void {
-    this.listening = false;
-    this.handlers.clear();
+    for (const stop of this.stopTelling.splice(0)) {
+      stop();
+    }
 
-    if (this.subscriber) {
-      try {
-        this.subscriber.disconnect();
-      } catch (err) {
-        logger.debug(err);
+    const heard: Array<[string, Set<ClusterBusHandler>]> = Array.from(
+      this.heard.entries(),
+    );
+    this.heard.clear();
+
+    for (const [channel, handlers] of heard) {
+      for (const handler of Array.from(handlers)) {
+        void ValkeySubscriptions.unsubscribe([channel], handler);
       }
-      this.subscriber = null;
     }
   }
 
@@ -988,50 +989,51 @@ export class ValkeySocketIOClusterBus implements SocketIOClusterBus {
     channels: Array<string>,
     onMessage: ClusterBusHandler,
   ): Promise<void> {
-    const subscriber: ClientType = this.getSubscriber();
+    await ValkeySubscriptions.subscribe(channels, onMessage);
 
     for (const channel of channels) {
       const handlers: Set<ClusterBusHandler> =
-        this.handlers.get(channel) || new Set<ClusterBusHandler>();
+        this.heard.get(channel) || new Set<ClusterBusHandler>();
       handlers.add(onMessage);
-      this.handlers.set(channel, handlers);
+      this.heard.set(channel, handlers);
     }
-
-    await subscriber.subscribe(...channels);
-
-    this.listening = true;
-    this.hasListened = true;
   }
 
   public async unsubscribe(
     channels: Array<string>,
     onMessage: ClusterBusHandler,
   ): Promise<void> {
-    const unheard: Array<string> = [];
-
     for (const channel of channels) {
       const handlers: Set<ClusterBusHandler> | undefined =
-        this.handlers.get(channel);
+        this.heard.get(channel);
 
       handlers?.delete(onMessage);
 
-      if (!handlers || handlers.size === 0) {
-        this.handlers.delete(channel);
-        unheard.push(channel);
+      if (handlers && handlers.size === 0) {
+        this.heard.delete(channel);
       }
     }
 
-    if (this.subscriber && unheard.length > 0) {
-      await this.subscriber.unsubscribe(...unheard);
-    }
+    await ValkeySubscriptions.unsubscribe(channels, onMessage);
   }
 
+  // Every channel this bus hears is subscribed, on a connection that is up.
   public isListening(): boolean {
-    return this.listening;
+    return (
+      this.heard.size > 0 &&
+      ValkeySubscriptions.isListening(Array.from(this.heard.keys()))
+    );
   }
 
+  // Told once this bus's channels are heard again after a drop.
   public onListeningAgain(listener: () => void): void {
-    this.listeningAgainListeners.push(listener);
+    this.stopTelling.push(
+      ValkeySubscriptions.onListeningAgain((): void => {
+        if (this.isListening()) {
+          listener();
+        }
+      }),
+    );
   }
 
   public async registerIngressMember(
@@ -1084,67 +1086,5 @@ export class ValkeySocketIOClusterBus implements SocketIOClusterBus {
     }
 
     return active;
-  }
-
-  private getSubscriber(): ClientType {
-    if (this.subscriber) {
-      return this.subscriber;
-    }
-
-    const client: ClientType | null = Redis.getClient();
-
-    if (!client) {
-      throw new Error("Valkey is not connected.");
-    }
-
-    const subscriber: ClientType = client.duplicate();
-
-    subscriber.on("error", (err: Error): void => {
-      logger.debug(err);
-    });
-
-    subscriber.on("message", (channel: string, message: string): void => {
-      for (const handler of Array.from(this.handlers.get(channel) || [])) {
-        handler(channel, message);
-      }
-    });
-
-    // Gone: nothing is published until it is back.
-    subscriber.on("close", (): void => {
-      this.listening = false;
-    });
-
-    // Back, and subscribed again by the client (autoResubscribe).
-    subscriber.on("ready", (): void => {
-      if (!this.hasListened || this.listening) {
-        return;
-      }
-
-      this.listening = true;
-
-      for (const listener of this.listeningAgainListeners) {
-        try {
-          listener();
-        } catch (err) {
-          logger.debug(err);
-        }
-      }
-    });
-
-    this.subscriber = subscriber;
-
-    if (!this.shutdownRegistered) {
-      this.shutdownRegistered = true;
-      GracefulShutdown.registerHandler(
-        "SocketIOClusterBus",
-        ShutdownPriority.DataStores,
-        (): Promise<void> => {
-          this.close();
-          return Promise.resolve();
-        },
-      );
-    }
-
-    return subscriber;
   }
 }
