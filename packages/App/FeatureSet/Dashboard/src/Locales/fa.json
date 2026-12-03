@@ -71468,5 +71468,6 @@
   "Snapshot Written At": "زمان نوشتن اسنپ‌شات",
   "Requests Made": "درخواست‌های ارسال‌شده",
   "This is an HAProxy log format. OneUptime reads HAProxy's httplog and httpslog lines as they are, so leave this empty.": "این قالب لاگ HAProxy است. OneUptime خط‌های httplog و httpslog در HAProxy را همان‌طور که هستند می‌خواند، پس این را خالی بگذارید.",
-  "AI History Retention (Days)": "نگهداری تاریخچه هوش مصنوعی (روز)"
+  "AI History Retention (Days)": "نگهداری تاریخچه هوش مصنوعی (روز)",
+  "The budget's currency, as three letters: USD, EUR, GBP. Costs billed in it count; a USD budget also counts costs converted to US dollars.": "ارز بودجه، با سه حرف: USD، EUR، GBP. هزینه‌هایی که با آن صورت‌حساب شده‌اند شمرده می‌شوند؛ بودجه‌ای به USD هزینه‌های تبدیل‌شده به دلار آمریکا را هم می‌شمارد."
 }

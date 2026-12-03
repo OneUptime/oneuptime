@@ -71468,5 +71468,6 @@
   "Snapshot Written At": "Snapshot scritto il",
   "Requests Made": "Richieste inviate",
   "This is an HAProxy log format. OneUptime reads HAProxy's httplog and httpslog lines as they are, so leave this empty.": "Questo è un formato di log di HAProxy. OneUptime legge le righe httplog e httpslog di HAProxy così come sono, quindi lascia vuoto questo campo.",
-  "AI History Retention (Days)": "Conservazione della cronologia IA (giorni)"
+  "AI History Retention (Days)": "Conservazione della cronologia IA (giorni)",
+  "The budget's currency, as three letters: USD, EUR, GBP. Costs billed in it count; a USD budget also counts costs converted to US dollars.": "La valuta del budget, in tre lettere: USD, EUR, GBP. Contano i costi fatturati in essa; un budget in USD conta anche i costi convertiti in dollari USA."
 }
