@@ -413,8 +413,9 @@ describe("every route is actually mounted", () => {
         element: "<StorageArrayRoutes {...commonPageProps} />",
       },
     ]);
+    // Loaded lazily, with its words in the reader's language (#12408).
     expect(dense(readSource("App.tsx"))).toContain(
-      'lazy(()=>{returnimport("./Routes/StorageArrayRoutes");})',
+      'lazy(()=>{returnwithLocaleArea("./Routes/StorageArrayRoutes",()=>{returnimport("./Routes/StorageArrayRoutes");});})',
     );
   });
 
