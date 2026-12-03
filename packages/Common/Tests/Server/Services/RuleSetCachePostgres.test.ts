@@ -856,8 +856,62 @@ describePostgres("rules kept between creates (Postgres)", () => {
       const coldStatements: Array<string> = [...statementLog.statements];
       const warmAgain: { statements: number; ms: number } = await countReads();
 
-      // A page of ids, then the rules with their lists: two a kind.
-      expect(cold.statements).toBe(reads.length * 2);
+      /*
+       * Each kind's rules read in one statement, then each list: a read
+       * that selects two lists or more reads them apart from its rows
+       * (PagedFind, #12185). First which of the lists have an entry for
+       * the rules - every list here, as each rule names two records in
+       * each - then one statement for each list, with no other list joined.
+       * One list or none: a page of ids, then the rules with it - two.
+       */
+      const listsOf: (read: AnyRead) => Array<string> = (
+        read: AnyRead,
+      ): Array<string> => {
+        const metadata: ReturnType<DataSource["getMetadata"]> =
+          database.getMetadata(read.service.getModel().tableName!);
+
+        return Object.keys(read.select as Record<string, unknown>).filter(
+          (column: string): boolean => {
+            return Boolean(
+              metadata.findRelationWithPropertyPath(column)?.isManyToMany,
+            );
+          },
+        );
+      };
+
+      expect(cold.statements).toBe(
+        reads.reduce((count: number, read: AnyRead): number => {
+          const lists: number = listsOf(read).length;
+
+          return count + (lists >= 2 ? 2 + lists : 2);
+        }, 0),
+      );
+
+      /*
+       * No statement joins two lists: none multiplies one list's rows by
+       * another's. A list joined is named by its alias (two reads can
+       * select the same list of a kind: one alias).
+       */
+      const listAliases: Set<string> = new Set<string>();
+
+      for (const read of reads) {
+        const tableName: string = read.service.getModel().tableName!;
+
+        for (const list of listsOf(read)) {
+          listAliases.add(`"${tableName}__${tableName}_${list}"`);
+        }
+      }
+
+      expect(listAliases.size).toBeGreaterThan(reads.length);
+
+      for (const statement of coldStatements) {
+        expect(
+          Array.from(listAliases).filter((alias: string): boolean => {
+            return statement.includes(alias);
+          }).length,
+        ).toBeLessThanOrEqual(1);
+      }
+
       expect(warmAgain.statements).toBe(0);
 
       if (PRINT) {
