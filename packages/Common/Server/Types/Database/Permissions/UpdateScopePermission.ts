@@ -324,6 +324,7 @@ export default class UpdateScopePermission {
       UpdateScopePermission.getOwnershipAfterUpdate({
         modelType: data.modelType,
         data: data.data,
+        rows: data.rows,
         scope: scope,
         props: data.props,
       });
@@ -358,41 +359,21 @@ export default class UpdateScopePermission {
   }
 
   /*
-   * Whether a row is one the caller, or the teams of their permissions to
-   * update scoped to Owned (CreateScope.ownedTeamIds), own once `data` is
-   * written: the row itself, or - for a model that takes its owners from a
-   * parent - the parent it names then, with no parent at all where such
-   * rows belong to the project (includeUnattributed). What they own is
-   * looked up once, and only for a row its labels do not reach.
+   * Whether a row of `rows` is one the caller, or the teams of their
+   * permissions to update scoped to Owned (CreateScope.ownedTeamIds), own
+   * once `data` is written: the row itself, or - for a model that takes its
+   * owners from a parent - the parent it names then, with no parent at all
+   * where such rows belong to the project (includeUnattributed). What they
+   * own is looked up once, of the records the rows take their owners from
+   * alone (#12191), and only for a row its labels do not reach.
    */
   private static getOwnershipAfterUpdate(data: {
     modelType: DatabaseBaseModelType;
     data: unknown;
+    rows: Array<BaseModel>;
     scope: CreateScope;
     props: DatabaseCommonInteractionProps;
   }): (row: BaseModel) => Promise<boolean> {
-    let ownedIds: Promise<Set<string>> | null = null;
-
-    const getOwnedIds: () => Promise<Set<string>> = (): Promise<
-      Set<string>
-    > => {
-      if (!ownedIds) {
-        ownedIds = OwnedScopePermission.getOwnedIds(
-          data.modelType,
-          data.props,
-          data.scope.ownedTeamIds,
-        ).then((ids: Array<ObjectID>): Set<string> => {
-          return new Set<string>(
-            ids.map((id: ObjectID): string => {
-              return normalizeReferenceId(id.toString());
-            }),
-          );
-        });
-      }
-
-      return ownedIds;
-    };
-
     const ownedThrough: BaseModel["ownedThrough"] =
       OwnedScopePermission.getOwnedThrough(data.modelType);
 
@@ -409,16 +390,15 @@ export default class UpdateScopePermission {
         )
       : undefined;
 
-    return async (row: BaseModel): Promise<boolean> => {
-      if (!data.scope.isOwnedBesideLabels) {
-        return false;
-      }
-
+    /*
+     * The record a row takes its owners from once `data` is written: the
+     * row, or the parent it names then. Null for none.
+     */
+    const getOwnerKey: (row: BaseModel) => string | null = (
+      row: BaseModel,
+    ): string | null => {
       if (!ownedThrough) {
-        return Boolean(
-          row.id &&
-            (await getOwnedIds()).has(normalizeReferenceId(row.id.toString())),
-        );
+        return row.id ? row.id.toString() : null;
       }
 
       const stored: Record<string, unknown> = row as unknown as Record<
@@ -434,13 +414,50 @@ export default class UpdateScopePermission {
       const parentId: ObjectID | string | undefined =
         resolveReferenceId(parentValue);
 
-      if (!parentId || !parentId.toString().trim()) {
-        return ownedThrough.includeUnattributed;
+      return parentId && parentId.toString().trim()
+        ? parentId.toString()
+        : null;
+    };
+
+    let ownedIds: Promise<Set<string>> | null = null;
+
+    const getOwnedIds: () => Promise<Set<string>> = (): Promise<
+      Set<string>
+    > => {
+      if (!ownedIds) {
+        ownedIds = OwnedScopePermission.getOwnedIds(
+          data.modelType,
+          data.props,
+          data.scope.ownedTeamIds,
+          data.rows
+            .map(getOwnerKey)
+            .filter((ownerKey: string | null): ownerKey is string => {
+              return ownerKey !== null;
+            }),
+        ).then((ids: Array<ObjectID>): Set<string> => {
+          return new Set<string>(
+            ids.map((id: ObjectID): string => {
+              return normalizeReferenceId(id.toString());
+            }),
+          );
+        });
       }
 
-      return (await getOwnedIds()).has(
-        normalizeReferenceId(parentId.toString()),
-      );
+      return ownedIds;
+    };
+
+    return async (row: BaseModel): Promise<boolean> => {
+      if (!data.scope.isOwnedBesideLabels) {
+        return false;
+      }
+
+      const ownerKey: string | null = getOwnerKey(row);
+
+      if (!ownerKey) {
+        return ownedThrough ? ownedThrough.includeUnattributed : false;
+      }
+
+      return (await getOwnedIds()).has(normalizeReferenceId(ownerKey));
     };
   }
 

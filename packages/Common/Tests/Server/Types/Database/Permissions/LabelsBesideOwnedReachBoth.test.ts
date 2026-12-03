@@ -787,6 +787,25 @@ describe("what a change leaves", () => {
     await expect(relabel(SECURITY_AND_OWNED, [])).resolves.toBeUndefined();
   });
 
+  test("who owns it is asked of the incident changed alone", async () => {
+    const lookup: ReturnType<typeof jest.spyOn> = jest.spyOn(
+      OwnedScopePermission,
+      "getOwnedIds",
+    );
+
+    await relabel(SECURITY_AND_OWNED, []);
+
+    // Not every incident the member or the team owns (#12191).
+    expect(lookup).toHaveBeenCalledTimes(1);
+    expect(
+      (lookup.mock.calls[0]![3] as Array<ObjectID | string>).map(
+        (id: ObjectID | string): string => {
+          return id.toString().toLowerCase();
+        },
+      ),
+    ).toEqual([SECURITY_AND_OWNED.id.toLowerCase()]);
+  });
+
   test("one only the label reached may not", async () => {
     await expect(relabel(SECURITY_UNOWNED, [])).rejects.toThrow(
       new UpdateScopeException(
