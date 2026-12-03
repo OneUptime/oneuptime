@@ -1335,6 +1335,19 @@ export class OpenAPIParser {
             : readSchema[name]
       ) as TerraformAttribute;
 
+      /*
+       * Read only, and OneUptime rewrites it as the record runs - when a
+       * heartbeat last came, the latest request a monitor received, when
+       * the row was last written (x-oneuptime-volatile). In state, every
+       * refresh would move it, and a plan, `plan -refresh-only` or a drift
+       * check would report OneUptime's own activity as a change nobody
+       * made (#12470). It is no configuration's, so no resource keeps it;
+       * the resource's data source reads it.
+       */
+      if (!inCreate && !inUpdate && OpenAPIParser.isVolatile(source)) {
+        continue;
+      }
+
       if (!inCreate && !inUpdate) {
         // Server-managed: only ever appears in responses.
         schema[name] = {
@@ -1514,6 +1527,15 @@ export class OpenAPIParser {
    * a record was one too, until OneUptime dropped the column no write ever
    * filled in: #10469.)
    */
+  /*
+   * Whether OneUptime rewrites the attribute's value as the record runs
+   * (x-oneuptime-volatile), so a resource leaves it out of state when no
+   * write sets it (#12470).
+   */
+  public static isVolatile(attribute: TerraformAttribute | undefined): boolean {
+    return attribute?.volatile === true;
+  }
+
   public static isBookkeepingField(
     name: string,
     attribute: TerraformAttribute | undefined,
@@ -1787,6 +1809,12 @@ export class OpenAPIParser {
      */
     const serverOwned: TerraformServerOwned | undefined =
       OpenAPIParser.readServerOwned(prop["x-oneuptime-server-owned"]);
+    /*
+     * OneUptime rewrites it as the record runs (ModelSchema's
+     * x-oneuptime-volatile): generateResourceSchema keeps a read-only one
+     * out of resources (#12470).
+     */
+    const isVolatile: boolean = prop["x-oneuptime-volatile"] === true;
 
     const base: TerraformAttribute = {
       type: "string",
@@ -1811,6 +1839,7 @@ export class OpenAPIParser {
         ? { changesOnlyWith }
         : {}),
       ...(serverOwned ? { serverOwned } : {}),
+      ...(isVolatile ? { volatile: true } : {}),
     };
 
     /*
