@@ -426,14 +426,20 @@ export function readEntraRisk(
         : "Risky user"
       : ENTRA_RISK_EVENT_TITLES.get(type) || type || "Risk detected";
   const id: string = text(risk["id"]);
+  const occurredAt: JSONValue =
+    risk["detectedDateTime"] ?? risk["activityDateTime"] ?? null;
 
   return {
-    time: parseEventTime(
-      risk["detectedDateTime"] ??
-        risk["activityDateTime"] ??
-        risk["riskLastUpdatedDateTime"] ??
-        null,
-    ),
+    time: parseEventTime(occurredAt ?? risk["riskLastUpdatedDateTime"] ?? null),
+    /*
+     * A risky user has only riskLastUpdatedDateTime, which moves each time
+     * its risk does, under the same id (the user's).
+     */
+    ...(occurredAt === null &&
+    risk["riskLastUpdatedDateTime"] !== null &&
+    risk["riskLastUpdatedDateTime"] !== undefined
+      ? { timeMoves: true }
+      : {}),
     eventUid: id ? `entra:risk:${id}` : "",
     classUid: DETECTION_FINDING,
     activityName: "Create",

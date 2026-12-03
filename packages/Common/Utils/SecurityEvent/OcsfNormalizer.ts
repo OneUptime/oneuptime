@@ -17,8 +17,6 @@ import {
   ocsfProcessActivityName,
 } from "../../Types/SecurityEvent/OcsfProcessActivity";
 import {
-  ProcessFields,
-  ProcessReading,
   buildObservables,
   buildProcessFields,
   contentHashEventUid,
@@ -27,9 +25,12 @@ import {
   mergeProcessReadings,
   namesProcess,
   parseEventTime,
+  ProcessFields,
+  ProcessReading,
   readNumber,
   readString,
   readValue,
+  sourceTimeOrNow,
 } from "./NormalizerHelpers";
 
 /*
@@ -251,7 +252,7 @@ export default class OcsfNormalizer {
       className;
 
     return {
-      time: time || new Date(),
+      ...sourceTimeOrNow(time),
       eventUid:
         readString(payload, "metadata.uid") || contentHashEventUid(payload),
       categoryUid,

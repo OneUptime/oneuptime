@@ -282,6 +282,53 @@ describe("EntraIdNormalizer - Identity Protection", () => {
   });
 });
 
+/*
+ * A risky user (RiskyUsers) is one record a user, under the user's id,
+ * dated by riskLastUpdatedDateTime - which moves each time its risk does.
+ * A copy stored before can have any time, so the duplicate check looks for
+ * it across everything kept (#12238); a detection's own time does not move.
+ */
+describe("EntraIdNormalizer - which time a copy stored before has", () => {
+  test("a risky user's time moves with its risk; a detection's does not", () => {
+    const riskyUser: JSONObject = entraRiskDetection({
+      activityDateTime: undefined,
+      detectedDateTime: undefined,
+      riskLastUpdatedDateTime: "2026-10-30T10:15:00Z",
+    });
+    const reading: SecurityRecordReading | null = readEntraRisk(
+      riskyUser,
+      EntraLog.RiskyUsers,
+    );
+
+    expect(reading?.time?.toISOString()).toBe("2026-10-30T10:15:00.000Z");
+    expect(reading?.timeMoves).toBe(true);
+    expect(
+      toNormalizedSecurityEvent({
+        reading: reading!,
+        vendorName: "Microsoft",
+        productName: "Microsoft Entra ID",
+        raw: riskyUser,
+      }).storedTimeRange,
+    ).toBeNull();
+
+    const detection: SecurityRecordReading | null = readEntraRisk(
+      entraRiskDetection({ riskLastUpdatedDateTime: "2026-10-30T10:15:00Z" }),
+      EntraLog.UserRiskEvents,
+    );
+
+    expect(detection?.time?.toISOString()).toBe("2026-10-30T09:51:00.000Z");
+    expect(detection).not.toHaveProperty("timeMoves");
+    expect(
+      toNormalizedSecurityEvent({
+        reading: detection!,
+        vendorName: "Microsoft",
+        productName: "Microsoft Entra ID",
+        raw: entraRiskDetection(),
+      }),
+    ).not.toHaveProperty("storedTimeRange");
+  });
+});
+
 describe("EntraIdNormalizer - shapes and both paths", () => {
   test("a sign-in and a directory audit are told apart by their fields", () => {
     expect(isEntraSignIn(entraSignIn())).toBe(true);

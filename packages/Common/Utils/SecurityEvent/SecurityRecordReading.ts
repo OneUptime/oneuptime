@@ -8,7 +8,11 @@ import OcsfSeverity, {
   OcsfSeverityId,
 } from "../../Types/SecurityEvent/OcsfSeverity";
 import { MAX_RESOURCE_ID_LENGTH } from "../SecurityCase/SecurityConnectionMatch";
-import { buildObservables, contentHashEventUid } from "./NormalizerHelpers";
+import {
+  buildObservables,
+  contentHashEventUid,
+  sourceTimeOrNow,
+} from "./NormalizerHelpers";
 import { readEventAddress } from "./ScrubbedAddress";
 
 /*
@@ -26,6 +30,12 @@ import { readEventAddress } from "./ScrubbedAddress";
  */
 export interface SecurityRecordReading {
   time: Date | null;
+  /*
+   * True when `time` is one the source moves as the record changes (a
+   * risky user's riskLastUpdatedDateTime): a copy of the record stored
+   * before can have another (NormalizedSecurityEvent.storedTimeRange).
+   */
+  timeMoves?: boolean | undefined;
   // The source's own id for the record; "" when it has none.
   eventUid: string;
   /*
@@ -133,7 +143,7 @@ export function toNormalizedSecurityEvent(data: {
   );
 
   return {
-    time: reading.time || new Date(),
+    ...sourceTimeOrNow(reading.time, { moves: reading.timeMoves }),
     eventUid: reading.eventUid || contentHashEventUid(data.raw),
     categoryUid: category.categoryUid,
     categoryName: category.categoryName,
