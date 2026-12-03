@@ -215,10 +215,27 @@ describe("the MonitorProbe model declares the claim order's index, and not the o
       ),
       "utf8",
     );
-    const read: string = source.slice(
-      source.indexOf('WITH "claimable" AS ('),
-      source.indexOf('"schedule" AS ('),
-    );
+    /*
+     * The claim's reads of its rows (getClaimableSql): one, or two with a
+     * synthetic limit (#12299), each of the due rows, in the claim's order.
+     */
+    const start: number = source.indexOf("public static getClaimableSql(");
+    expect(start).toBeGreaterThan(-1);
+
+    const read: string = source.slice(start, source.indexOf("\n  }\n", start));
+    const reads: Array<string> = read.split("SELECT ${columns}").slice(1);
+
+    expect(reads.length).toBeGreaterThan(0);
+
+    for (const eachRead of reads) {
+      const ownRead: string = eachRead.slice(
+        0,
+        eachRead.indexOf("\n        )"),
+      );
+
+      expect(ownRead).toContain("${dueRows}");
+      expect(ownRead).toContain("${inClaimOrder}");
+    }
 
     expect(read).toContain(
       `WHERE mp."${CLAIM_ORDER_COLUMNS[0]}" = $1\n            AND mp."${CLAIM_ORDER_COLUMNS[1]}" = true\n            AND mp."${CLAIM_ORDER_COLUMNS[2]}" <= $2`,

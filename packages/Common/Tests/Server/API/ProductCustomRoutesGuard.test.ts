@@ -1532,7 +1532,8 @@ const CORE_FILES_DECIDED_WHOLE: Record<string, WholeFileDecision> =
         "packages/App/FeatureSet/Telemetry/API/ProbeIngest/OpenStackChecks.ts": 2,
         "packages/App/FeatureSet/Telemetry/API/ProbeIngest/OpenStackCollection.ts": 3,
         "packages/App/FeatureSet/Telemetry/API/ProbeIngest/PacketCapture.ts": 3,
-        "packages/App/FeatureSet/Telemetry/API/ProbeIngest/Probe.ts": 7,
+        // With its pending-work refresh: whether work waits for it now (#12300).
+        "packages/App/FeatureSet/Telemetry/API/ProbeIngest/Probe.ts": 8,
         "packages/App/FeatureSet/Telemetry/API/ProbeIngest/Register.ts": 1,
         // Its SNMP trap receiver's report, for its devices' SNMPv3 users (#11005).
         "packages/App/FeatureSet/Telemetry/API/ProbeIngest/SnmpTrapReceiver.ts": 1,

@@ -101,6 +101,43 @@ const readSource: (relativePath: string) => string = (
   return fs.readFileSync(path.resolve(COMMON_ROOT, "..", relativePath), "utf8");
 };
 
+/*
+ * The due rows the probes' claim reads (MonitorProbeService.getClaimableSql,
+ * its "dueRows"), once they are checked to be the only rows it reads: every
+ * read of the claim - one, or two with a synthetic limit (#12299) - selects
+ * them, and nothing else in it reads the monitor probes.
+ */
+function claimDueRowsSource(monitorProbeService: string): string {
+  const start: number = monitorProbeService.indexOf(
+    "public static getClaimableSql(",
+  );
+  expect(start).toBeGreaterThan(-1);
+
+  const claimableSql: string = monitorProbeService.slice(
+    start,
+    monitorProbeService.indexOf("\n  }\n", start),
+  );
+  const reads: Array<string> = claimableSql.split("SELECT ${columns}").slice(1);
+
+  expect(reads.length).toBeGreaterThan(0);
+
+  for (const read of reads) {
+    expect(read.trimStart().startsWith("${dueRows}")).toBe(true);
+  }
+
+  expect(claimableSql.split('FROM "MonitorProbe"')).toHaveLength(2);
+
+  const dueRowsStart: number = claimableSql.indexOf(
+    "const dueRows: string = `",
+  );
+  expect(dueRowsStart).toBeGreaterThan(-1);
+
+  return claimableSql.slice(
+    dueRowsStart,
+    claimableSql.indexOf("`;", dueRowsStart),
+  );
+}
+
 describe("BulkSwitchConsequences: the catalog", () => {
   test("covers the switches the lists turn in bulk", () => {
     expect(
@@ -282,8 +319,9 @@ describe("BulkSwitchConsequences: what the sentences claim", () => {
     const monitorProbeService: string = readSource(
       "Common/Server/Services/MonitorProbeService.ts",
     );
-    expect(monitorProbeService).toContain(
-      '            AND ${Service.getProbeableSql("$4")}\n          ORDER BY mp."nextPingAt" ASC, mp."lastPingAt" ASC\n          LIMIT $3\n          FOR NO KEY UPDATE OF mp SKIP LOCKED',
+    expect(monitorProbeService).toContain("WITH ${Service.getClaimableSql({");
+    expect(claimDueRowsSource(monitorProbeService)).toContain(
+      'AND ${Service.getProbeableSql("$4")}',
     );
     expect(monitorProbeService).toContain(
       '`m."disableActiveMonitoring" = false`,',
@@ -452,9 +490,11 @@ describe("BulkSwitchConsequences: what the sentences claim", () => {
   test("a disabled probe stops checking the monitor: a probe fetches only the rows enabled for it", () => {
     // The rows the claim's one statement takes (#10819).
     expect(
-      readSource("Common/Server/Services/MonitorProbeService.ts"),
+      claimDueRowsSource(
+        readSource("Common/Server/Services/MonitorProbeService.ts"),
+      ),
     ).toContain(
-      'WHERE mp."probeId" = $1\n            AND mp."isEnabled" = true\n            AND mp."nextPingAt" <= $2\n            AND ${Service.getProbeableSql("$4")}\n          ORDER BY mp."nextPingAt" ASC, mp."lastPingAt" ASC\n          LIMIT $3\n          FOR NO KEY UPDATE OF mp SKIP LOCKED',
+      'WHERE mp."probeId" = $1\n            AND mp."isEnabled" = true\n            AND mp."nextPingAt" <= $2\n            AND ${Service.getProbeableSql("$4")}',
     );
   });
 

@@ -839,6 +839,43 @@ const MONITOR_STATUS_SERVICE: string = readCommonSource(
 const MONITOR_PROBE_SERVICE: string = readCommonSource(
   "Server/Services/MonitorProbeService.ts",
 );
+
+/*
+ * The due rows the probes' claim reads (MonitorProbeService.getClaimableSql,
+ * its "dueRows"), once they are checked to be the only rows it reads: every
+ * read of the claim - one, or two with a synthetic limit (#12299) - selects
+ * them, and nothing else in it reads the monitor probes.
+ */
+function claimDueRowsSource(monitorProbeService: string): string {
+  const start: number = monitorProbeService.indexOf(
+    "public static getClaimableSql(",
+  );
+  expect(start).toBeGreaterThan(-1);
+
+  const claimableSql: string = monitorProbeService.slice(
+    start,
+    monitorProbeService.indexOf("\n  }\n", start),
+  );
+  const reads: Array<string> = claimableSql.split("SELECT ${columns}").slice(1);
+
+  expect(reads.length).toBeGreaterThan(0);
+
+  for (const read of reads) {
+    expect(read.trimStart().startsWith("${dueRows}")).toBe(true);
+  }
+
+  expect(claimableSql.split('FROM "MonitorProbe"')).toHaveLength(2);
+
+  const dueRowsStart: number = claimableSql.indexOf(
+    "const dueRows: string = `",
+  );
+  expect(dueRowsStart).toBeGreaterThan(-1);
+
+  return claimableSql.slice(
+    dueRowsStart,
+    claimableSql.indexOf("`;", dueRowsStart),
+  );
+}
 const MONITOR_GROUP_SERVICE: string = readCommonSource(
   "Server/Services/MonitorGroupService.ts",
 );
@@ -1884,10 +1921,13 @@ describe("when a criteria's incidents and alerts open and close", () => {
      * The probes' claim hands out only the monitor probes its one rule
      * (MonitorProbeService.getProbeableSql) says may be probed, and the
      * maintenance pause flag is in it: the rows its one statement takes
-     * (#10819) are read under that rule.
+     * (#10819) are its claimable rows, read from the due rows under that
+     * rule.
      */
-    expect(MONITOR_PROBE_SERVICE).toContain(
-      '            AND ${Service.getProbeableSql("$4")}\n          ORDER BY mp."nextPingAt" ASC, mp."lastPingAt" ASC\n          LIMIT $3\n          FOR NO KEY UPDATE OF mp SKIP LOCKED',
+    expect(MONITOR_PROBE_SERVICE).toContain("WITH ${Service.getClaimableSql({");
+    expect(MONITOR_PROBE_SERVICE).toContain('FROM "claimable" c');
+    expect(claimDueRowsSource(MONITOR_PROBE_SERVICE)).toContain(
+      'AND ${Service.getProbeableSql("$4")}',
     );
     expect(MONITOR_PROBE_SERVICE).toContain(
       '`m."disableActiveMonitoringBecauseOfScheduledMaintenanceEvent" = false`,',
