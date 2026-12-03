@@ -1077,6 +1077,10 @@ services:
       # The Node.js sidecar's heap, in MB, as NODE_MAX_HEAP_MB is for the app.
       # nginx itself runs beside it, outside this heap.
       NODE_MAX_HEAP_MB: ${INGRESS_NODE_MAX_HEAP_MB:-}
+      # nginx's worker processes, a number or auto. Empty: one for each CPU
+      # core the ingress may use, about 7 MiB each (run.sh).
+      # docker-compose.low-ram.yml holds it to 2.
+      NGINX_WORKER_PROCESSES: ${NGINX_WORKER_PROCESSES:-}
       NGINX_LISTEN_ADDRESS: ${NGINX_LISTEN_ADDRESS}
       NGINX_LISTEN_OPTIONS: ${NGINX_LISTEN_OPTIONS}
       # HTTP/2 for HOST on the HTTPS port, which the ingress serves itself only

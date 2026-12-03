@@ -81,6 +81,8 @@ const ATTACK_SPAN_ROW: JSONObject = {
   kind: "SPAN_KIND_SERVER",
   durationUnixNano: "16004000000",
   startTime: "2026-10-27 10:01:00.000000000",
+  // When it arrived: a DateTime, whole seconds.
+  createdAt: "2026-10-27 10:01:03",
   primaryEntityId: "0192f1a0-0000-7000-8000-00000000c401",
   primaryEntityType: "OpenTelemetry",
   isLlmSpan: false,
@@ -133,9 +135,73 @@ describe("the trace reader", () => {
     expect(read.events[0]!.attributes["oneuptime.request.duration_ms"]).toBe(
       "16004",
     );
-    // A full page: the window has more.
+    // A full page: the window has more, after its last span (#12358).
     expect(read).toEqual(
       expect.objectContaining({ recordsRead: 2, pageRows: 2, hasMore: true }),
+    );
+    expect(read.last).toEqual({
+      createdAt: new Date("2026-10-27T10:01:03.000Z"),
+      keys: ["4bf92f3577b34da6a3ce929d0e0e4736", "00f067aa0ba902b8"],
+    });
+  });
+
+  test("a page that is not full is the window's last: it has no place to go on from", async () => {
+    jest
+      .spyOn(SpanService, "executeQuery")
+      .mockResolvedValue(answer([ATTACK_SPAN_ROW]) as never);
+
+    const read: TelemetryWindowRead = await TraceSecurityScan.readWindow({
+      window: WINDOW,
+      offset: 0,
+      pageSize: 2,
+    });
+
+    expect(read).toEqual(
+      expect.objectContaining({ pageRows: 1, hasMore: false, last: null }),
+    );
+  });
+
+  test("a page after the first is read from the span after the page before's last, never at an offset", async () => {
+    const queries: Array<Statement> = [];
+
+    jest.spyOn(SpanService, "executeQuery").mockImplementation((async (
+      statement: Statement,
+    ) => {
+      queries.push(statement);
+      return answer([]);
+    }) as never);
+
+    await TraceSecurityScan.readWindow({
+      window: WINDOW,
+      after: {
+        createdAt: new Date("2026-10-27T10:01:03.000Z"),
+        keys: ["4bf92f3577b34da6a3ce929d0e0e4736", "00f067aa0ba902b8"],
+      },
+      offset: 0,
+      pageSize: 2,
+    });
+
+    expect(queries[0]!.query).toContain(" AND createdAt >= {");
+    expect(queries[0]!.query).toContain(" OR (traceId = ");
+    expect(queries[0]!.query).not.toContain("OFFSET");
+  });
+
+  test("a full page whose last span has no arrival time fails, rather than read the page again", async () => {
+    const withoutArrival: JSONObject = { ...ATTACK_SPAN_ROW };
+    delete withoutArrival["createdAt"];
+
+    jest
+      .spyOn(SpanService, "executeQuery")
+      .mockResolvedValue(answer([withoutArrival]) as never);
+
+    await expect(
+      TraceSecurityScan.readWindow({
+        window: WINDOW,
+        offset: 0,
+        pageSize: 1,
+      }),
+    ).rejects.toThrow(
+      "A span the security scan read has no arrival time or no traceId or spanId",
     );
   });
 
@@ -648,19 +714,48 @@ describe("the audit log reader", () => {
     expect(first).toEqual(
       expect.objectContaining({ recordsRead: 2, pageRows: 1, hasMore: true }),
     );
+    // Where the next page goes on from: the record's arrival second and id (#12358).
+    expect(first.last).toEqual({
+      createdAt: new Date("2026-10-27T10:01:00.000Z"),
+      keys: ["0192f1a0-0000-7000-8000-00000000a401"],
+    });
 
     queries.length = 0;
 
     const next: TelemetryWindowRead = await AuditLogSecurityScan.readWindow({
       window: WINDOW,
-      offset: 1,
+      after: first.last,
+      offset: 0,
       pageSize: 1,
     });
 
     expect(signalsOf(next.events)).toEqual([
       SecurityTelemetrySignal.ApiKeyCreated,
     ]);
+    // The records after it alone: the mass deletes were read with the first page.
     expect(queries).toHaveLength(1);
+    expect(queries[0]).toContain(" AND createdAt >= {");
+    expect(queries[0]).not.toContain("OFFSET");
+  });
+
+  test("a window a scan from before #12358 stopped in, by a count of records, is gone on from without its mass deletes again", async () => {
+    const queries: Array<string> = [];
+
+    jest.spyOn(AuditLogService, "executeQuery").mockImplementation((async (
+      statement: Statement,
+    ) => {
+      queries.push(statement.query);
+      return answer([RECORD]);
+    }) as never);
+
+    await AuditLogSecurityScan.readWindow({
+      window: WINDOW,
+      offset: 1,
+      pageSize: 1,
+    });
+
+    expect(queries).toHaveLength(1);
+    expect(queries[0]).toContain(" OFFSET {");
   });
 
   /*

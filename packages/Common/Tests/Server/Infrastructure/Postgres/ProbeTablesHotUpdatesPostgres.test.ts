@@ -8,6 +8,7 @@ import logger from "../../../../Server/Utils/Logger";
 import MonitorProbeLastResults from "../../../../Server/Utils/Monitor/MonitorProbeLastResults";
 import OneUptimeDate from "../../../../Types/Date";
 import ObjectID from "../../../../Types/ObjectID";
+import IndexEntriesWritten from "./IndexEntriesWritten";
 import {
   afterAll,
   afterEach,
@@ -48,14 +49,17 @@ import { DataSource } from "typeorm";
  *     that changes a state an index names (reachability, ports down, a walk
  *     that starts failing - issue #8091);
  *   - with "lastSeenAt" indexed again, as it was before, the same verdict
- *     is not HOT.
+ *     is not HOT;
+ *   - a claim writes one entry into each of MonitorProbe's four indexes,
+ *     read from the WAL (pg_walinspect), and five with ("monitorId",
+ *     "projectId") indexed again, as it was before #12208.
  *
  * Opt in with RUN_POSTGRES_PROBE_TABLE_HOT_UPDATE_TESTS=true against a
- * Postgres migrated to the current head - the Postgres Schema Drift
- * workflow's database right after its drift check. The Project, Probe,
- * Monitor, MonitorProbe and NetworkDevice tables' STRUCTURE (indexes and
- * fillfactor included) is cloned into a unique schema that is dropped
- * afterwards. One connection, so each statement's counts are flushed before
+ * Postgres 15 or later, as a superuser (pg_walinspect), migrated to the
+ * current head - the Postgres Schema Drift workflow's database right after
+ * its drift check. The Project, Probe, Monitor, MonitorProbe and
+ * NetworkDevice tables' STRUCTURE (indexes and fillfactor included) is
+ * cloned into a unique schema that is dropped afterwards. One connection, so each statement's counts are flushed before
  * they are read (pg_stat_force_next_flush). Credentials from
  * DATABASE_USERNAME / DATABASE_PASSWORD, database from
  * PROBE_TABLE_HOT_UPDATE_TEST_DATABASE_NAME or DATABASE_NAME, endpoint from
@@ -99,6 +103,7 @@ describePostgres("the probe tables' writes, HOT or not, on Postgres", () => {
     .toString()
     .replace(/-/g, "")}`;
   let database: DataSource;
+  let entriesWritten: IndexEntriesWritten;
 
   const PROJECT_ID: ObjectID = ObjectID.generate();
   const PROBE_ID: ObjectID = ObjectID.generate();
@@ -128,6 +133,7 @@ describePostgres("the probe tables' writes, HOT or not, on Postgres", () => {
     });
     await database.initialize();
     await database.query(`CREATE SCHEMA "${schema}"`);
+    entriesWritten = await IndexEntriesWritten.install(database, schema);
 
     for (const table of TABLES) {
       await database.query(
@@ -265,7 +271,7 @@ describePostgres("the probe tables' writes, HOT or not, on Postgres", () => {
   }
 
   describe("the migrated tables", () => {
-    test("MonitorProbe: five indexes, none of them a bare monitorId or probeId, every one valid", async () => {
+    test("MonitorProbe: four indexes, none of them a bare monitorId or probeId nor (monitorId, projectId), every one valid", async () => {
       const indexes: Array<IndexRow> = await indexesOf("MonitorProbe");
 
       expect(
@@ -278,7 +284,6 @@ describePostgres("the probe tables' writes, HOT or not, on Postgres", () => {
         [
           "_id",
           "monitorId,probeId",
-          "monitorId,projectId",
           "probeId,isEnabled,nextPingAt,lastPingAt",
           "projectId",
         ].sort(),
@@ -442,6 +447,47 @@ describePostgres("the probe tables' writes, HOT or not, on Postgres", () => {
           return claimedMonitorProbe.monitorProbeId.toString();
         }),
       ).toEqual([id.toString()]);
+    });
+
+    /*
+     * The entries a claim of the one row due adds to each of the table's
+     * indexes, read from the WAL: a claim this process made before, so the
+     * schedule is one it knows and the claim's statement is its only write.
+     */
+    async function entriesOfAClaim(): Promise<Record<string, number>> {
+      await insertMonitorProbe();
+      await MonitorProbeService.claimMonitorProbesForProbing({
+        probeId: PROBE_ID,
+        limit: 10,
+      });
+      await insertMonitorProbe();
+
+      return await entriesWritten.of(`"${schema}"."MonitorProbe"`, () => {
+        return MonitorProbeService.claimMonitorProbesForProbing({
+          probeId: PROBE_ID,
+          limit: 10,
+        });
+      });
+    }
+
+    test("the claim writes one entry into each of the table's four indexes, and no more (#12208)", async () => {
+      expect(Object.values(await entriesOfAClaim())).toEqual([1, 1, 1, 1]);
+    });
+
+    test("with (monitorId, projectId) indexed again, as before #12208, the same claim writes five", async () => {
+      await database.query(
+        `CREATE INDEX "monitor_and_project" ON "${schema}"."MonitorProbe"
+           ("monitorId", "projectId")`,
+      );
+
+      try {
+        const entries: Record<string, number> = await entriesOfAClaim();
+
+        expect(entries["monitor_and_project"]).toBe(1);
+        expect(Object.values(entries)).toEqual([1, 1, 1, 1, 1]);
+      } finally {
+        await database.query(`DROP INDEX "${schema}"."monitor_and_project"`);
+      }
     });
 
     test("nor is the real next run a schedule new to the process is given right after the claim: a second update, which moves nextPingAt too", async () => {

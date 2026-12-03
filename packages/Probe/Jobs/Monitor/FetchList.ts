@@ -5,8 +5,10 @@ import {
   PROBE_MONITORING_WORKERS,
   PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY,
   PROBE_SYNTHETIC_MONITOR_MAX_QUEUE_SIZE,
+  PROBE_SYNTHETIC_MONITOR_MEMORY_BUDGET,
 } from "../../Config";
 import MonitorUtil from "../../Utils/Monitors/Monitor";
+import SyntheticMemoryBudgetFitter from "../../Utils/Monitors/SyntheticRuntime/SyntheticMemoryBudget";
 import MonitorCheckBudget from "../../Utils/Monitors/MonitorCheckBudget";
 import MonitorCheckSlots, {
   MonitorCheckLane,
@@ -700,7 +702,7 @@ export class FetchListAndProbe {
     }
 
     logger.warn(
-      `Synthetic monitor queue is full (${syntheticCheckSlots.getInUse()}/${syntheticCheckSlots.getCapacity()} running, ${syntheticCheckSlots.getWaiting()}/${syntheticCheckSlots.getMaxWaiters()} waiting); applying backpressure (${reason}) so probe memory stays bounded. Scale probe replicas or raise PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY / PROBE_SYNTHETIC_MONITOR_MAX_QUEUE_SIZE.`,
+      `Synthetic monitor queue is full (${syntheticCheckSlots.getInUse()}/${syntheticCheckSlots.getCapacity()} running, ${syntheticCheckSlots.getWaiting()}/${syntheticCheckSlots.getMaxWaiters()} waiting); applying backpressure (${reason}) so probe memory stays bounded. ${SyntheticMemoryBudgetFitter.laneFullAdvice(PROBE_SYNTHETIC_MONITOR_MEMORY_BUDGET.memoryLimitBytes)}`,
     );
   }
 
@@ -717,7 +719,7 @@ export class FetchListAndProbe {
     }
 
     logger.warn(
-      `Synthetic monitor queue is full (${syntheticCheckSlots.getInUse()}/${syntheticCheckSlots.getCapacity()} running, ${syntheticCheckSlots.getWaiting()}/${syntheticCheckSlots.getMaxWaiters()} waiting): synthetic monitors due for this probe wait at the server until it has room, so they are checked later than their interval. This probe's other monitors are still checked. Scale probe replicas or raise PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY / PROBE_SYNTHETIC_MONITOR_MAX_QUEUE_SIZE.`,
+      `Synthetic monitor queue is full (${syntheticCheckSlots.getInUse()}/${syntheticCheckSlots.getCapacity()} running, ${syntheticCheckSlots.getWaiting()}/${syntheticCheckSlots.getMaxWaiters()} waiting): synthetic monitors due for this probe wait at the server until it has room, so they are checked later than their interval. This probe's other monitors are still checked. ${SyntheticMemoryBudgetFitter.laneFullAdvice(PROBE_SYNTHETIC_MONITOR_MEMORY_BUDGET.memoryLimitBytes)}`,
     );
   }
 

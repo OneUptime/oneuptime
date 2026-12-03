@@ -12155,6 +12155,22 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
     }
   }
 
+  /*
+   * Every row `findAllBy` matches, read LIMIT_MAX at a time, in the order
+   * it asks for.
+   *
+   * A read in the order of the primary key alone (`sort: { _id }`) reads
+   * each page after the first past the last id of the one before - keyset
+   * paging, an index range scan of the primary key - so N rows cost N row
+   * visits (#12192). Any other order goes on by OFFSET, as before: each
+   * page reads again, and drops, every row before it, so N rows past
+   * LIMIT_MAX cost N^2 / (2 * LIMIT_MAX). A keyset for those would need the
+   * order's own columns, at the precision Postgres keeps (createdAt is to
+   * the microsecond, a JavaScript Date to the millisecond), and the order
+   * a service reads in may not be the one asked for (getReadSort). A scan
+   * whose order does not matter sorts by `_id`; one that need not hold
+   * every row at once streams them (forEachBatchByKeyset).
+   */
   @CaptureSpan()
   public async findAllBy(
     findAllBy: FindAllBy<TBaseModel>,
@@ -12162,7 +12178,11 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
     const { limit, skip, ...rest } = findAllBy;
 
     let remaining: number | undefined = this.normalizePositiveNumber(limit);
-    let currentSkip: number = this.normalizePositiveNumber(skip) || 0;
+    const firstSkip: number = this.normalizePositiveNumber(skip) || 0;
+
+    // The order of the primary key, while the pages read are in it.
+    let idOrder: SortOrder | null = this.getPrimaryKeyOrder(rest.sort);
+    let lastId: string | null = null;
 
     const results: Array<TBaseModel> = [];
 
@@ -12176,9 +12196,14 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
         break;
       }
 
+      const isPastLastId: boolean = idOrder !== null && lastId !== null;
+
       const page: Array<TBaseModel> = await this.findBy({
         ...rest,
-        skip: currentSkip,
+        query: isPastLastId
+          ? this.getQueryPastId(rest.query, lastId!, idOrder!)
+          : rest.query,
+        skip: isPastLastId ? 0 : firstSkip + results.length,
         limit: currentBatchSize,
       });
 
@@ -12186,9 +12211,25 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
         break;
       }
 
-      results.push(...page);
+      /*
+       * A page out of the key's order - a read the service orders its own
+       * way - goes on by OFFSET from here, as any other order does. A page
+       * read past the last id is read again by OFFSET first: past an id is
+       * not where the next page starts in another order.
+       */
+      if (idOrder !== null) {
+        lastId = this.getLastIdInOrder(page, idOrder, lastId);
 
-      currentSkip += page.length;
+        if (lastId === null) {
+          idOrder = null;
+
+          if (isPastLastId) {
+            continue;
+          }
+        }
+      }
+
+      results.push(...page);
 
       if (remaining !== undefined) {
         remaining -= page.length;
@@ -12207,10 +12248,125 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
   }
 
   /*
+   * The direction of `sort` when it orders by the primary key alone, as
+   * this service reads it (getReadSort); null for any other order, and for
+   * none.
+   */
+  private getPrimaryKeyOrder(
+    sort: Sort<TBaseModel> | undefined,
+  ): SortOrder | null {
+    if (!sort) {
+      return null;
+    }
+
+    const entries: Array<[string, unknown]> = Object.entries(
+      this.getReadSort(sort) || {},
+    ).filter((entry: [string, unknown]): boolean => {
+      return entry[1] !== undefined && entry[1] !== null;
+    });
+
+    if (entries.length !== 1 || entries[0]![0] !== "_id") {
+      return null;
+    }
+
+    const order: unknown = entries[0]![1];
+
+    return order === SortOrder.Ascending || order === SortOrder.Descending
+      ? order
+      : null;
+  }
+
+  /*
+   * `query`, kept to the rows past `lastId` in `order` (keyset paging):
+   * beside its own condition on `_id`, if it has one.
+   */
+  private getQueryPastId(
+    query: Query<TBaseModel>,
+    lastId: string,
+    order: SortOrder,
+  ): Query<TBaseModel> {
+    const pastLastId: FindOperator<unknown> = (order === SortOrder.Ascending
+      ? QueryHelper.greaterThan(new ObjectID(lastId))
+      : QueryHelper.lessThan(
+          new ObjectID(lastId),
+        )) as unknown as FindOperator<unknown>;
+
+    const idCondition: unknown = (query as Dictionary<unknown>)["_id"];
+
+    if (idCondition === undefined) {
+      return { ...query, _id: pastLastId } as Query<TBaseModel>;
+    }
+
+    /*
+     * The query's own condition as a read runs it (QueryUtil.serializeQuery):
+     * a list of ids (Includes) or one ObjectID is no FindOperator until
+     * then, and AND-ed as it is would compare the id with the object.
+     */
+    const ownCondition: unknown = (
+      QueryUtil.serializeQuery(this.modelType, {
+        _id: idCondition,
+      } as Query<TBaseModel>) as Dictionary<unknown>
+    )["_id"];
+
+    return {
+      ...query,
+      _id: And(
+        ownCondition instanceof FindOperator
+          ? ownCondition
+          : Equal(
+              ownCondition instanceof ObjectID
+                ? ownCondition.toString()
+                : ownCondition,
+            ),
+        pastLastId,
+      ),
+    } as Query<TBaseModel>;
+  }
+
+  /*
+   * The id of the last row of `page`, read past `lastId` in `order`, when
+   * every row of it has an id and comes in that order; null when one does
+   * not.
+   */
+  private getLastIdInOrder(
+    page: Array<TBaseModel>,
+    order: SortOrder,
+    lastId: string | null,
+  ): string | null {
+    let previous: string | null = lastId;
+
+    for (const row of page) {
+      const id: string | undefined = (row._id || row.id)
+        ?.toString()
+        .toLowerCase();
+
+      if (!id) {
+        return null;
+      }
+
+      /*
+       * Postgres orders uuids by their bytes: as their lower-case text
+       * compares.
+       */
+      if (
+        previous !== null &&
+        (order === SortOrder.Ascending ? id <= previous : id >= previous)
+      ) {
+        return null;
+      }
+
+      previous = id;
+    }
+
+    return previous;
+  }
+
+  /*
    * Streams matching rows in bounded batches using keyset pagination
    * (`_id > lastId ORDER BY _id ASC LIMIT batchSize`, `skip: 0`): O(N) total
-   * database work and O(batchSize) memory, unlike `findAllBy`'s O(N^2) OFFSET
-   * scan that accumulates the whole table in Node RAM.
+   * database work and O(batchSize) memory, unlike `findAllBy`, which holds
+   * every row in Node RAM (and, in any order but the primary key's, pages
+   * by OFFSET: O(N^2)).
    *
    * Returns the total number of rows yielded across all batches.
    */
@@ -12235,35 +12391,14 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
         } as Select<TBaseModel>)
       : undefined;
 
-    const existingIdCondition: unknown = (options.query as Dictionary<unknown>)[
-      "_id"
-    ];
-
     let lastId: string | null = null;
     let totalProcessed: number = 0;
 
     while (true) {
-      const batchQuery: Query<TBaseModel> = { ...options.query };
-
-      if (lastId !== null) {
-        const greaterThanCursor: FindOperator<unknown> =
-          QueryHelper.greaterThan(
-            new ObjectID(lastId),
-          ) as unknown as FindOperator<unknown>;
-
-        if (existingIdCondition !== undefined) {
-          const baseOperator: FindOperator<unknown> =
-            existingIdCondition instanceof FindOperator
-              ? existingIdCondition
-              : Equal(existingIdCondition);
-          (batchQuery as Dictionary<unknown>)["_id"] = And(
-            baseOperator,
-            greaterThanCursor,
-          );
-        } else {
-          (batchQuery as Dictionary<unknown>)["_id"] = greaterThanCursor;
-        }
-      }
+      const batchQuery: Query<TBaseModel> =
+        lastId === null
+          ? { ...options.query }
+          : this.getQueryPastId(options.query, lastId, SortOrder.Ascending);
 
       const batch: Array<TBaseModel> = await this.findBy({
         query: batchQuery,

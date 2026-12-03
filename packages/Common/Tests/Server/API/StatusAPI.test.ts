@@ -121,13 +121,24 @@ describe("StatusAPI probes when a datastore is down", () => {
     valkey: SpyInstance<() => Promise<boolean>>;
     clickhouse: SpyInstance<() => Promise<boolean>>;
   };
+  let logs: {
+    debug: SpyInstance<typeof logger.debug>;
+    info: SpyInstance<typeof logger.info>;
+    warn: SpyInstance<typeof logger.warn>;
+    error: SpyInstance<typeof logger.error>;
+  };
 
   beforeAll(async () => {
-    for (const level of ["debug", "info", "warn", "error"] as const) {
-      jest.spyOn(logger, level).mockImplementation(() => {
-        return undefined as never;
-      });
-    }
+    const quiet: () => never = (): never => {
+      return undefined as never;
+    };
+
+    logs = {
+      debug: jest.spyOn(logger, "debug").mockImplementation(quiet),
+      info: jest.spyOn(logger, "info").mockImplementation(quiet),
+      warn: jest.spyOn(logger, "warn").mockImplementation(quiet),
+      error: jest.spyOn(logger, "error").mockImplementation(quiet),
+    };
 
     jest.spyOn(Sleep, "sleep").mockResolvedValue(undefined);
 
@@ -180,6 +191,91 @@ describe("StatusAPI probes when a datastore is down", () => {
         body: { status: "ok" },
       });
     }
+  });
+
+  /*
+   * The kubelet probes readiness every ten seconds and a result is kept for
+   * five, so every probe runs the check. A healthy one wrote five lines at
+   * info a probe, on every pod (#12176).
+   */
+  describe("what a probe logs (#12176)", () => {
+    const firstArguments: (
+      spy: SpyInstance<typeof logger.info>,
+    ) => Array<unknown> = (
+      spy: SpyInstance<typeof logger.info>,
+    ): Array<unknown> => {
+      return spy.mock.calls.map(
+        (call: Parameters<typeof logger.info>): unknown => {
+          return call[0];
+        },
+      );
+    };
+
+    beforeEach(() => {
+      for (const spy of Object.values(logs)) {
+        spy.mockClear();
+      }
+
+      pings.postgres.mockClear();
+      pings.valkey.mockClear();
+      pings.clickhouse.mockClear();
+    });
+
+    test("a healthy probe of every route runs its check and writes no line at info, warn or error", async () => {
+      for (const path of ["/status/ready", "/status/live", ...DEEP_ROUTES]) {
+        expect(await get(port, path)).toEqual({
+          status: 200,
+          body: { status: "ok" },
+        });
+      }
+
+      // Each check ran: none of these was answered from a kept result.
+      expect(pings.postgres).toHaveBeenCalledTimes(2);
+      expect(pings.valkey).toHaveBeenCalledTimes(2);
+      expect(pings.clickhouse).toHaveBeenCalledTimes(2);
+      expect({
+        info: firstArguments(logs.info),
+        warn: firstArguments(logs.warn),
+        error: firstArguments(logs.error),
+      }).toEqual({ info: [], warn: [], error: [] });
+    });
+
+    test("a failed readiness probe logs each failed attempt at error, naming the datastore", async () => {
+      pings.valkey.mockResolvedValue(false);
+
+      expect(await get(port, "/status/ready")).toEqual({
+        status: 500,
+        body: { message: "Valkey is not connected" },
+      });
+
+      const errors: Array<unknown> = firstArguments(logs.error);
+
+      expect(
+        errors.filter((line: unknown): boolean => {
+          return typeof line === "string";
+        }),
+      ).toEqual([
+        "Error checking infrastructure status (attempt 1 of 3)",
+        "Error checking infrastructure status (attempt 2 of 3)",
+        "Error checking infrastructure status (attempt 3 of 3)",
+        "Ready check: failed",
+      ]);
+      // Each attempt's error, then the probe's own: every one names Valkey.
+      const thrown: Array<string> = errors
+        .filter((line: unknown): boolean => {
+          return typeof line !== "string";
+        })
+        .map((line: unknown): string => {
+          return (line as Error).message;
+        });
+
+      expect(thrown.length).toBeGreaterThanOrEqual(3);
+      expect(Array.from(new Set<string>(thrown))).toEqual([
+        "Valkey is not connected",
+      ]);
+      expect(firstArguments(logs.info)).toEqual([]);
+      expect(firstArguments(logs.warn)).toEqual([]);
+    });
   });
 
   type Outage = {

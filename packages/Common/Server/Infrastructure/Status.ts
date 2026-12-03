@@ -68,6 +68,16 @@ export default class InfrastructureStatus {
     }
   }
 
+  /*
+   * What this says as it goes is at debug (#12176). The kubelet probes
+   * readiness every ten seconds on every pod, and StatusAPI keeps a result
+   * for five, so every probe runs this. At info a healthy check wrote five
+   * lines a probe, about 43,000 a day on each pod, each one a write to
+   * stdout and, with log export on, a log record sent on. A datastore that
+   * does not answer is an error, thrown with its name: checkStatusWithRetry
+   * logs it at error for every failed attempt, and StatusAPI makes it the
+   * body of the failed probe.
+   */
   @CaptureSpan()
   public static async checkStatus(data: {
     checkRedisStatus: boolean;
@@ -75,13 +85,13 @@ export default class InfrastructureStatus {
     checkClickhouseStatus: boolean;
     checkTimeoutMs?: number | undefined;
   }): Promise<void> {
-    logger.info("Checking infrastructure status");
+    logger.debug("Checking infrastructure status");
 
     const checkTimeoutMs: number =
       data.checkTimeoutMs ?? this.DEFAULT_CHECK_TIMEOUT_MS;
 
     if (data.checkRedisStatus) {
-      logger.info("Checking Valkey status");
+      logger.debug("Checking Valkey status");
       if (
         !(await this.runDatastoreCheckWithTimeout(
           "Valkey",
@@ -91,7 +101,6 @@ export default class InfrastructureStatus {
           checkTimeoutMs,
         ))
       ) {
-        logger.info("Valkey is not connected");
         /*
          * This message is not log-only: StatusAPI passes it straight to
          * sendErrorResponse, so it is the body of GET /api/status/global-cache,
@@ -100,11 +109,11 @@ export default class InfrastructureStatus {
          */
         throw new DatabaseNotConnectedException("Valkey is not connected");
       }
-      logger.info("Valkey is connected");
+      logger.debug("Valkey is connected");
     }
 
     if (data.checkPostgresStatus) {
-      logger.info("Checking Postgres status");
+      logger.debug("Checking Postgres status");
       if (
         !(await this.runDatastoreCheckWithTimeout(
           "Postgres",
@@ -114,14 +123,13 @@ export default class InfrastructureStatus {
           checkTimeoutMs,
         ))
       ) {
-        logger.info("Postgres is not connected");
         throw new DatabaseNotConnectedException("Postgres is not connected");
       }
-      logger.info("Postgres is connected");
+      logger.debug("Postgres is connected");
     }
 
     if (data.checkClickhouseStatus) {
-      logger.info("Checking Clickhouse status");
+      logger.debug("Checking Clickhouse status");
       if (
         !(await this.runDatastoreCheckWithTimeout(
           "Clickhouse",
@@ -131,10 +139,9 @@ export default class InfrastructureStatus {
           checkTimeoutMs,
         ))
       ) {
-        logger.info("Clickhouse is not connected");
         throw new DatabaseNotConnectedException("Clickhouse is not connected");
       }
-      logger.info("Clickhouse is connected");
+      logger.debug("Clickhouse is connected");
     }
   }
 

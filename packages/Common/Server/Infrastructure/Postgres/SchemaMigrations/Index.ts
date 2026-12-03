@@ -1276,6 +1276,10 @@ import { AddCoveredAlertsToInvestigations1809188560000 } from "./1809188560000-A
 import { AddIncidentPostmortemDocumentEditLog1809188570000 } from "./1809188570000-AddIncidentPostmortemDocumentEditLog";
 import { MakeSparseLogKeyIndexesPartial1809188580000 } from "./1809188580000-MakeSparseLogKeyIndexesPartial";
 import { AddOnCallPoliciesStartedAt1809188590000 } from "./1809188590000-AddOnCallPoliciesStartedAt";
+import { DropMonitorProbeMonitorProjectIndex1809188600000 } from "./1809188600000-DropMonitorProbeMonitorProjectIndex";
+import { AddProbeMonitorSteps1809188610000 } from "./1809188610000-AddProbeMonitorSteps";
+import { AddProjectPaymentProviderActiveMonitorsCount1809188620000 } from "./1809188620000-AddProjectPaymentProviderActiveMonitorsCount";
+import { AddTelemetryUsageBillingVisitIndexes1809188630000 } from "./1809188630000-AddTelemetryUsageBillingVisitIndexes";
 import { AddDataStoreWatchedTables1809188612552 } from "./1809188612552-AddDataStoreWatchedTables";
 
 export default [
@@ -2557,5 +2561,9 @@ export default [
   AddIncidentPostmortemDocumentEditLog1809188570000,
   MakeSparseLogKeyIndexesPartial1809188580000,
   AddOnCallPoliciesStartedAt1809188590000,
+  DropMonitorProbeMonitorProjectIndex1809188600000,
+  AddProbeMonitorSteps1809188610000,
+  AddProjectPaymentProviderActiveMonitorsCount1809188620000,
+  AddTelemetryUsageBillingVisitIndexes1809188630000,
   AddDataStoreWatchedTables1809188612552,
 ];

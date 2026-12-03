@@ -34,7 +34,11 @@ import {
   stampsOf,
 } from "../../../TestingUtils/SecurityProjectReads";
 import { TelemetryScanWindow } from "../../../../../Server/Utils/SecurityEvent/TelemetryScan/TelemetryScanStatements";
-import { TelemetryWindowRead } from "../../../../../Server/Utils/SecurityEvent/TelemetryScan/TelemetryScanTypes";
+import {
+  TelemetryPageRequest,
+  TelemetryWindowRead,
+} from "../../../../../Server/Utils/SecurityEvent/TelemetryScan/TelemetryScanTypes";
+import { ArrivalPlace } from "../../../../../Server/Utils/SecurityEvent/ArrivalPaging";
 import TraceSecurityScan from "../../../../../Server/Utils/SecurityEvent/TelemetryScan/TraceSecurityScan";
 import ThreatIntelEnricher from "../../../../../Server/Utils/SecurityEvent/ThreatIntel/ThreatIntelEnricher";
 import OneUptimeDate from "../../../../../Types/Date";
@@ -126,8 +130,17 @@ function event(eventUid: string): NormalizedSecurityEvent {
   });
 }
 
+// Where a stood-in full page ended: the last span it read.
+const PAGE_END: ArrivalPlace = {
+  createdAt: new Date("2026-10-27T11:58:41.000Z"),
+  keys: ["4bf92f3577b34da6a3ce929d0e0e4736", "00f067aa0ba902b7"],
+};
+
 interface Harness {
-  windows: Array<TelemetryScanWindow & { offset: number }>;
+  // Each read, and where in its window it started (#12358).
+  windows: Array<
+    TelemetryScanWindow & { offset: number; after: ArrivalPlace | null }
+  >;
   inserted: Array<JSONObject>;
   updates: Array<JSONObject>;
 }
@@ -145,27 +158,30 @@ function stand(data: {
 
   jest.spyOn(OneUptimeDate, "getCurrentDate").mockReturnValue(NOW);
 
-  jest
-    .spyOn(SecurityTelemetryScanner, "readWindow")
-    .mockImplementation(
-      async (input: {
+  jest.spyOn(SecurityTelemetryScanner, "readWindow").mockImplementation(
+    async (
+      input: TelemetryPageRequest & {
         kind: SecurityTelemetrySourceKind;
         window: TelemetryScanWindow;
-        offset: number;
-        pageSize: number;
-      }): Promise<TelemetryWindowRead> => {
-        harness.windows.push({ ...input.window, offset: input.offset });
-
-        return (
-          reads.shift() || {
-            events: [],
-            recordsRead: 0,
-            pageRows: 0,
-            hasMore: false,
-          }
-        );
       },
-    );
+    ): Promise<TelemetryWindowRead> => {
+      harness.windows.push({
+        ...input.window,
+        offset: input.offset,
+        after: input.after || null,
+      });
+
+      return (
+        reads.shift() || {
+          events: [],
+          recordsRead: 0,
+          pageRows: 0,
+          hasMore: false,
+          last: null,
+        }
+      );
+    },
+  );
 
   jest.spyOn(OTelIngestService, "telemetryServiceFromName").mockResolvedValue({
     serviceName: "OneUptime Network Flows",
@@ -286,79 +302,167 @@ describe("which windows a scan reads", () => {
 });
 
 describe("paging through a window", () => {
-  test("a full page reads the next one, from the row after", async () => {
-    const harness: Harness = stand({
-      reads: [
-        {
-          events: [],
-          recordsRead: TELEMETRY_SCAN_PAGE_SIZE,
-          pageRows: TELEMETRY_SCAN_PAGE_SIZE,
-          hasMore: true,
-        },
-        { events: [], recordsRead: 10, pageRows: 10, hasMore: false },
-      ],
-    });
-    const settle: number =
-      TELEMETRY_SCAN_PLANS[SecurityTelemetrySourceKind.Traces].settleInSeconds;
+  const settle: number =
+    TELEMETRY_SCAN_PLANS[SecurityTelemetrySourceKind.Traces].settleInSeconds;
+  const cursor: string = new Date(
+    NOW.getTime() - settle * 1000 - 60 * 1000,
+  ).toISOString();
 
-    await SecurityTelemetryScanner.scanSource(
-      source(
-        SecurityTelemetrySourceKind.Traces,
-        new Date(NOW.getTime() - settle * 1000 - 60 * 1000).toISOString(),
-      ),
-    );
+  // A lease with time for this many pages.
+  function leaseFor(pages: number): SecurityProjectWorkLease {
+    let checks: number = 0;
 
-    expect(
-      harness.windows.map((window: { offset: number }): number => {
-        return window.offset;
-      }),
-    ).toEqual([0, TELEMETRY_SCAN_PAGE_SIZE]);
-  });
-
-  test("a scan out of its budget keeps its place, and the next goes on from it", async () => {
-    const settle: number =
-      TELEMETRY_SCAN_PLANS[SecurityTelemetrySourceKind.Traces].settleInSeconds;
-    const cursor: string = new Date(
-      NOW.getTime() - settle * 1000 - 60 * 1000,
-    ).toISOString();
-    const lease: SecurityProjectWorkLease = {
-      hasTimeLeft: (() => {
-        let checks: number = 0;
-
-        return (): boolean => {
-          checks++;
-          return checks <= 1;
-        };
-      })(),
+    return {
+      hasTimeLeft: (): boolean => {
+        checks++;
+        return checks <= pages;
+      },
       keep: async (): Promise<boolean> => {
         return true;
       },
     };
+  }
 
-    const first: Harness = stand({
+  function fullPage(last: ArrivalPlace | null): TelemetryWindowRead {
+    return {
+      events: [],
+      recordsRead: TELEMETRY_SCAN_PAGE_SIZE,
+      pageRows: TELEMETRY_SCAN_PAGE_SIZE,
+      hasMore: true,
+      last,
+    };
+  }
+
+  test("a full page reads the next one, from the row after its last", async () => {
+    const harness: Harness = stand({
       reads: [
+        fullPage(PAGE_END),
         {
           events: [],
-          recordsRead: TELEMETRY_SCAN_PAGE_SIZE,
-          pageRows: TELEMETRY_SCAN_PAGE_SIZE,
-          hasMore: true,
+          recordsRead: 10,
+          pageRows: 10,
+          hasMore: false,
+          last: null,
         },
       ],
     });
 
+    await SecurityTelemetryScanner.scanSource(
+      source(SecurityTelemetrySourceKind.Traces, cursor),
+    );
+
+    // #12358: by where the page before ended - never an offset into the window, read up to again.
+    expect(
+      harness.windows.map(
+        (window: {
+          offset: number;
+          after: ArrivalPlace | null;
+        }): [number, ArrivalPlace | null] => {
+          return [window.offset, window.after];
+        },
+      ),
+    ).toEqual([
+      [0, null],
+      [0, PAGE_END],
+    ]);
+  });
+
+  test("each page goes on from the last row of the page before it", async () => {
+    const second: ArrivalPlace = {
+      createdAt: new Date("2026-10-27T11:58:50.000Z"),
+      keys: ["5bf92f3577b34da6a3ce929d0e0e4736", "01f067aa0ba902b7"],
+    };
+    const harness: Harness = stand({
+      reads: [fullPage(PAGE_END), fullPage(second)],
+    });
+
+    const result: SecurityTelemetryScanResult =
+      await SecurityTelemetryScanner.scanSource(
+        source(SecurityTelemetrySourceKind.Traces, cursor),
+      );
+
+    expect(
+      harness.windows.map(
+        (window: { after: ArrivalPlace | null }): ArrivalPlace | null => {
+          return window.after;
+        },
+      ),
+    ).toEqual([null, PAGE_END, second]);
+    expect(result.recordsRead).toBe(TELEMETRY_SCAN_PAGE_SIZE * 2);
+    expect(result.partialWindowStart).toBe("");
+  });
+
+  test("a scan out of its budget keeps its place - the last row it read - and the next goes on from it", async () => {
+    const first: Harness = stand({ reads: [fullPage(PAGE_END)] });
+
     const stopped: SecurityTelemetryScanResult =
       await SecurityTelemetryScanner.scanSource(
         source(SecurityTelemetrySourceKind.Traces, cursor),
-        lease,
+        leaseFor(1),
       );
 
     expect(stopped.partialWindowStart).toBe(cursor);
     expect(stopped.partialWindowProcessed).toBe(TELEMETRY_SCAN_PAGE_SIZE);
+    expect(stopped.partialWindowLastArrivedAt).toBe(
+      PAGE_END.createdAt.toISOString(),
+    );
+    expect(stopped.partialWindowLastKeys).toEqual(PAGE_END.keys);
     expect(first.updates[0]!["cursor"]).toBe(cursor);
+    // As it is kept: what the next scan reads back.
+    expect(first.updates[0]!["lastScanResult"]).toMatchObject({
+      partialWindowStart: cursor,
+      partialWindowProcessed: TELEMETRY_SCAN_PAGE_SIZE,
+      partialWindowLastArrivedAt: PAGE_END.createdAt.toISOString(),
+      partialWindowLastKeys: PAGE_END.keys,
+    });
 
     jest.restoreAllMocks();
 
     const second: Harness = stand({});
+
+    const resumed: SecurityTelemetryScanResult =
+      await SecurityTelemetryScanner.scanSource(
+        source(
+          SecurityTelemetrySourceKind.Traces,
+          cursor,
+          first.updates[0]!["lastScanResult"] as JSONObject,
+        ),
+      );
+
+    expect(second.windows[0]!.after).toEqual(PAGE_END);
+    expect(second.windows[0]!.offset).toBe(0);
+    expect(resumed.partialWindowStart).toBe("");
+    expect(resumed.partialWindowLastKeys).toEqual([]);
+  });
+
+  test("a scan stopped twice in one window counts every row of it, and keeps the last of the second stop", async () => {
+    const later: ArrivalPlace = {
+      createdAt: new Date("2026-10-27T11:58:55.000Z"),
+      keys: ["6bf92f3577b34da6a3ce929d0e0e4736", "02f067aa0ba902b7"],
+    };
+
+    stand({ reads: [fullPage(later)] });
+
+    const stopped: SecurityTelemetryScanResult =
+      await SecurityTelemetryScanner.scanSource(
+        source(SecurityTelemetrySourceKind.Traces, cursor, {
+          partialWindowStart: cursor,
+          partialWindowProcessed: TELEMETRY_SCAN_PAGE_SIZE,
+          partialWindowLastArrivedAt: PAGE_END.createdAt.toISOString(),
+          partialWindowLastKeys: PAGE_END.keys,
+        }),
+        leaseFor(1),
+      );
+
+    expect(stopped.partialWindowProcessed).toBe(TELEMETRY_SCAN_PAGE_SIZE * 2);
+    expect(stopped.partialWindowLastArrivedAt).toBe(
+      later.createdAt.toISOString(),
+    );
+    expect(stopped.partialWindowLastKeys).toEqual(later.keys);
+  });
+
+  test("a place a scan from before #12358 kept as a count is gone on from once, by passing over the rows it counted", async () => {
+    const harness: Harness = stand({ reads: [fullPage(PAGE_END)] });
 
     await SecurityTelemetryScanner.scanSource(
       source(SecurityTelemetrySourceKind.Traces, cursor, {
@@ -367,7 +471,52 @@ describe("paging through a window", () => {
       }),
     );
 
-    expect(second.windows[0]!.offset).toBe(TELEMETRY_SCAN_PAGE_SIZE);
+    // The window's first page passes over them; the next starts after its last row.
+    expect(
+      harness.windows.map(
+        (window: {
+          offset: number;
+          after: ArrivalPlace | null;
+        }): [number, ArrivalPlace | null] => {
+          return [window.offset, window.after];
+        },
+      ),
+    ).toEqual([
+      [TELEMETRY_SCAN_PAGE_SIZE, null],
+      [0, PAGE_END],
+    ]);
+  });
+
+  test("a place kept for another window is not gone on from", async () => {
+    const harness: Harness = stand({});
+
+    await SecurityTelemetryScanner.scanSource(
+      source(SecurityTelemetrySourceKind.Traces, cursor, {
+        partialWindowStart: new Date(
+          new Date(cursor).getTime() - 60 * 1000,
+        ).toISOString(),
+        partialWindowProcessed: TELEMETRY_SCAN_PAGE_SIZE,
+        partialWindowLastArrivedAt: PAGE_END.createdAt.toISOString(),
+        partialWindowLastKeys: PAGE_END.keys,
+      }),
+    );
+
+    expect(harness.windows[0]!.after).toBeNull();
+    expect(harness.windows[0]!.offset).toBe(0);
+  });
+
+  test("a full page that does not say where it ended fails the scan, rather than read the page again", async () => {
+    const harness: Harness = stand({ reads: [fullPage(null)] });
+
+    await expect(
+      SecurityTelemetryScanner.scanSource(
+        source(SecurityTelemetrySourceKind.Traces, cursor),
+      ),
+    ).rejects.toThrow("came back full but did not say where it ended");
+
+    // Read once, and the cursor not moved past the window.
+    expect(harness.windows).toHaveLength(1);
+    expect(harness.updates).toEqual([]);
   });
 
   test("a run reads at most its record budget", () => {
@@ -386,6 +535,7 @@ describe("what a scan stores", () => {
           recordsRead: 3,
           pageRows: 0,
           hasMore: false,
+          last: null,
         },
       ],
       existingUids: ["known"],
@@ -483,6 +633,7 @@ describe("what a scan stores", () => {
           recordsRead: 2,
           pageRows: 0,
           hasMore: false,
+          last: null,
         },
       ],
     });
@@ -517,6 +668,7 @@ describe("what a scan stores", () => {
           recordsRead: 2,
           pageRows: 0,
           hasMore: false,
+          last: null,
         },
       ],
     });
@@ -561,6 +713,7 @@ describe("what a scan stores", () => {
           recordsRead: 1,
           pageRows: 1,
           hasMore: false,
+          last: null,
         },
       ],
     });
@@ -663,12 +816,14 @@ describe("what each app answered before, in the trace scan", () => {
           recordsRead: TELEMETRY_SCAN_PAGE_SIZE,
           pageRows: TELEMETRY_SCAN_PAGE_SIZE,
           hasMore: true,
+          last: PAGE_END,
         },
         {
           events: [span("https://shop.example/.env", "200", "412")],
           recordsRead: 1,
           pageRows: 1,
           hasMore: false,
+          last: null,
         },
       ],
     });
@@ -719,6 +874,7 @@ describe("what each app answered before, in the trace scan", () => {
           recordsRead: 1,
           pageRows: 1,
           hasMore: false,
+          last: null,
         },
       ],
     });
@@ -934,6 +1090,7 @@ describe("which reader reads a kind", () => {
       recordsRead: 0,
       pageRows: 0,
       hasMore: false,
+      last: null,
     };
     const spies: Record<string, ReturnType<typeof jest.spyOn>> = {
       trace: jest

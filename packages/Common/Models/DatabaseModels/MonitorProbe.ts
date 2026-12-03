@@ -36,6 +36,12 @@ export type MonitorStepProbeResponse = Dictionary<ProbeMonitorResponse>;
  * DELETE CASCADE of a monitor or a probe; the bare `monitorId` and
  * `probeId` indexes went for that reason (OneUptime issue #7921).
  *
+ * A monitor has a row for each of its probes, a handful, so
+ * ("monitorId", "probeId") serves its reads within its project too:
+ * ("monitorId", "projectId"), which led with the same column, went for that
+ * reason, and with it one of every claim's five index writes (OneUptime
+ * issue #12208).
+ *
  * The scheduler's hot path, the probe claim
  * (MonitorProbeService.claimMonitorProbesForProbing), reads a probe's due
  * rows from ("probeId", "isEnabled", "nextPingAt", "lastPingAt") in its
@@ -43,8 +49,7 @@ export type MonitorStepProbeResponse = Dictionary<ProbeMonitorResponse>;
  * handed out longest ago first (OneUptime issue #11386). Both columns are
  * written by every claim already, so the wider key costs no write.
  */
-@Index(["monitorId", "probeId"]) // Composite index for efficient monitor-probe relationship queries
-@Index(["monitorId", "projectId"]) // Alternative index for monitor queries within project
+@Index(["monitorId", "probeId"]) // A monitor's probes, within its project or not, and its delete's cascade
 @Index(["probeId", "isEnabled", "nextPingAt", "lastPingAt"]) // Scheduler hot path: a probe's due rows, in the order the claim hands them out
 @TableAccessControl({
   create: [
@@ -311,8 +316,8 @@ export default class MonitorProbe extends BaseModel {
     update: [],
   })
   /*
-   * No bare @Index() here on purpose: ("monitorId", "probeId") and
-   * ("monitorId", "projectId") declared on the class lead with this column.
+   * No bare @Index() here on purpose: ("monitorId", "probeId") declared on
+   * the class leads with this column.
    */
   @TableColumn({
     type: TableColumnType.ObjectID,

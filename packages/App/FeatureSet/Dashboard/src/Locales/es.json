@@ -71384,6 +71384,10 @@
   "Spec Changed At": "Especificación cambiada el",
   "Spec Fingerprint": "Huella digital de la especificación",
   "Status Fingerprint": "Huella digital del estado",
+  "Docker host {{host}} reports to OneUptime, but no monitor alerts on it.": "El host Docker {{host}} envía datos a OneUptime, pero ningún monitor alerta sobre él.",
+  "Host {{host}} reports to OneUptime, but no monitor alerts on it.": "El host {{host}} envía datos a OneUptime, pero ningún monitor alerta sobre él.",
+  "Kubernetes cluster {{cluster}} reports to OneUptime, but no monitor alerts on it.": "El clúster Kubernetes {{cluster}} envía datos a OneUptime, pero ningún monitor alerta sobre él.",
+  "Payment Provider Active Monitors Count": "Número de monitores activos en el proveedor de pagos",
   "msdyn_workorder\nmsdyn_customerasset": "msdyn_workorder\nmsdyn_customerasset",
   "These tables are in databases OneUptime watches, but are not watched: {{tables}}. They may be left out of the database's scan, or not collected yet. A Dataverse table is watched once it is named on its database's Settings.": "These tables are in databases OneUptime watches, but are not watched: {{tables}}. They may be left out of the database's scan, or not collected yet. A Dataverse table is watched once it is named on its database's Settings."
 }

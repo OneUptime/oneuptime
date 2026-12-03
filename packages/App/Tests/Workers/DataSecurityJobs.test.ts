@@ -33,8 +33,12 @@ const mockAddJob: jest.Mock = jest.fn(() => {
 const mockAddJobs: jest.Mock = jest.fn(() => {
   return Promise.resolve([]);
 });
-const mockListProjectIds: jest.Mock = jest.fn();
 const mockListDiscoveryProjectIds: jest.Mock = jest.fn();
+const mockListTelemetryScanProjectIds: jest.Mock = jest.fn();
+const mockListEvaluationProjectIds: jest.Mock = jest.fn();
+const mockListAutomaticAiProjectIds: jest.Mock = jest.fn();
+const mockGetOffReasonOfServerWork: jest.Mock = jest.fn();
+const mockGetOffProductOfServerWorkTable: jest.Mock = jest.fn();
 const mockDueConnections: jest.Mock = jest.fn();
 const mockClaimDueStores: jest.Mock = jest.fn();
 const mockScanTelemetry: jest.Mock = jest.fn();
@@ -82,8 +86,10 @@ jest.mock("Common/Server/Utils/DataSecurity/DataSecurityRunner", () => {
     ...actual,
     __esModule: true,
     default: {
-      listProjectIds: mockListProjectIds,
       listDiscoveryProjectIds: mockListDiscoveryProjectIds,
+      listTelemetryScanProjectIds: mockListTelemetryScanProjectIds,
+      listEvaluationProjectIds: mockListEvaluationProjectIds,
+      listAutomaticAiProjectIds: mockListAutomaticAiProjectIds,
       dueConnections: mockDueConnections,
       claimDueStores: mockClaimDueStores,
       scanTelemetry: mockScanTelemetry,
@@ -260,10 +266,23 @@ jest.mock("Common/Server/Utils/Logger", () => {
   };
 });
 
+// What is switched off on the server, as each test says (#12149).
+jest.mock("Common/Server/Utils/ServerProducts/ServerProducts", () => {
+  return {
+    __esModule: true,
+    default: {
+      getOffReasonOfServerWork: mockGetOffReasonOfServerWork,
+      getOffProductOfServerWorkTable: mockGetOffProductOfServerWorkTable,
+    },
+  };
+});
+
 // Imported AFTER the mocks; the job import comes last - its side effects are the subject.
 import { QueueJob } from "Common/Server/Infrastructure/Queue";
 import logger from "Common/Server/Utils/Logger";
 import ObjectID from "Common/Types/ObjectID";
+import ProductKey from "Common/Types/Product/ProductKey";
+import { ServerProductOffReason } from "Common/Types/Product/ServerProducts";
 import { DATA_SECURITY_TURN_TIME_LIMIT_IN_MS } from "Common/Server/Utils/DataSecurity/DataSecurityRunner";
 import {
   DATA_SECURITY_AI_EVALUATE_ISSUE_JOB,
@@ -407,6 +426,22 @@ const QUEUE_JOBS: Array<{ name: string; timeoutInMs: number }> = [
   },
 ];
 
+// The project lists a cron may read, by the name it calls.
+const PROJECT_LISTS: Record<string, jest.Mock> = {
+  listDiscoveryProjectIds: mockListDiscoveryProjectIds,
+  listTelemetryScanProjectIds: mockListTelemetryScanProjectIds,
+  listEvaluationProjectIds: mockListEvaluationProjectIds,
+  listAutomaticAiProjectIds: mockListAutomaticAiProjectIds,
+  listProvingProjectIds: mockListProvingProjectIds,
+};
+
+// Which of the project lists were read since the last reset.
+function listsRead(): Array<string> {
+  return Object.keys(PROJECT_LISTS).filter((name: string): boolean => {
+    return PROJECT_LISTS[name]!.mock.calls.length > 0;
+  });
+}
+
 // What the jobs after the first six hand their work to, each stood in for.
 const LATER_JOBS_WORK: Array<jest.Mock> = [
   mockDiscoverDataTypes,
@@ -477,8 +512,12 @@ beforeEach(() => {
   mockAddJobs.mockResolvedValue([] as never);
 
   for (const mock of [
-    mockListProjectIds,
     mockListDiscoveryProjectIds,
+    mockListTelemetryScanProjectIds,
+    mockListEvaluationProjectIds,
+    mockListAutomaticAiProjectIds,
+    mockGetOffReasonOfServerWork,
+    mockGetOffProductOfServerWorkTable,
     mockDueConnections,
     mockClaimDueStores,
     mockScanTelemetry,
@@ -493,11 +532,18 @@ beforeEach(() => {
     mock.mockReset();
   }
 
-  mockListProjectIds.mockResolvedValue([PROJECT_A, PROJECT_B] as never);
-  mockListDiscoveryProjectIds.mockResolvedValue([
-    PROJECT_A,
-    PROJECT_B,
-  ] as never);
+  for (const mock of [
+    mockListDiscoveryProjectIds,
+    mockListTelemetryScanProjectIds,
+    mockListEvaluationProjectIds,
+    mockListAutomaticAiProjectIds,
+  ]) {
+    mock.mockResolvedValue([PROJECT_A, PROJECT_B] as never);
+  }
+
+  // Every product on.
+  mockGetOffReasonOfServerWork.mockResolvedValue(null as never);
+  mockGetOffProductOfServerWorkTable.mockResolvedValue(null as never);
   mockDueConnections.mockResolvedValue([] as never);
   mockClaimDueStores.mockResolvedValue([] as never);
   mockScanTelemetry.mockResolvedValue(undefined as never);
@@ -612,7 +658,7 @@ describe("Data Security jobs: what each cron queues", () => {
 
     // Its own list (#12346): never every project that only sent telemetry.
     expect(mockListDiscoveryProjectIds).toHaveBeenCalledTimes(1);
-    expect(mockListProjectIds).not.toHaveBeenCalled();
+    expect(listsRead()).toEqual(["listDiscoveryProjectIds"]);
     expect(mockDiscoverProject).not.toHaveBeenCalled();
     expect(queuedSinceReset()).toEqual([
       [
@@ -628,10 +674,12 @@ describe("Data Security jobs: what each cron queues", () => {
     ]);
   });
 
-  test("ScanTelemetry queues one telemetry scan per project, and scans nothing itself", async () => {
+  test("ScanTelemetry queues one telemetry scan per project that sent telemetry in the hour it reads, and scans nothing itself", async () => {
     await runCron("DataSecurity:ScanTelemetry");
 
-    expect(mockListProjectIds).toHaveBeenCalledTimes(1);
+    // Its own list (#12149): the projects with telemetry for it to read.
+    expect(mockListTelemetryScanProjectIds).toHaveBeenCalledTimes(1);
+    expect(listsRead()).toEqual(["listTelemetryScanProjectIds"]);
     expect(mockScanTelemetry).not.toHaveBeenCalled();
     expect(queuedSinceReset()).toEqual([
       [
@@ -647,9 +695,12 @@ describe("Data Security jobs: what each cron queues", () => {
     ]);
   });
 
-  test("EvaluateAll queues one evaluation per project, so accepted risks expire on time", async () => {
+  test("EvaluateAll queues one evaluation per project with a store to evaluate, so accepted risks expire on time", async () => {
     await runCron("DataSecurity:EvaluateAll");
 
+    // Its own list (#12149): the projects with a store, checks on.
+    expect(mockListEvaluationProjectIds).toHaveBeenCalledTimes(1);
+    expect(listsRead()).toEqual(["listEvaluationProjectIds"]);
     expect(mockEvaluateProject).not.toHaveBeenCalled();
     expect(queuedSinceReset()).toEqual([
       [
@@ -712,7 +763,7 @@ describe("Data Security jobs: what each cron queues", () => {
     await runCron("DataSecurity:DecideDataTypes");
 
     expect(mockListProvingProjectIds).toHaveBeenCalledTimes(1);
-    expect(mockListProjectIds).not.toHaveBeenCalled();
+    expect(listsRead()).toEqual(["listProvingProjectIds"]);
     expect(mockDiscoverDataTypes).not.toHaveBeenCalled();
     expect(queuedSinceReset()).toEqual([
       [
@@ -723,10 +774,12 @@ describe("Data Security jobs: what each cron queues", () => {
     ]);
   });
 
-  test("ProposeStoreOwners queues one owner proposal per project, and proposes nothing itself", async () => {
+  test("ProposeStoreOwners queues one owner proposal per project with automatic Data Security AI on, and proposes nothing itself", async () => {
     await runCron("DataSecurity:ProposeStoreOwners");
 
-    expect(mockListProjectIds).toHaveBeenCalledTimes(1);
+    // Its own list (#12149): the projects OneUptime AI acts for.
+    expect(mockListAutomaticAiProjectIds).toHaveBeenCalledTimes(1);
+    expect(listsRead()).toEqual(["listAutomaticAiProjectIds"]);
     expect(mockProposeStoreOwners).not.toHaveBeenCalled();
     expect(queuedSinceReset()).toEqual([
       [
@@ -742,10 +795,12 @@ describe("Data Security jobs: what each cron queues", () => {
     ]);
   });
 
-  test("DraftRecordsOfProcessing queues one draft of each project's record of processing, and drafts nothing itself", async () => {
+  test("DraftRecordsOfProcessing queues one draft of the record of processing of each project with automatic Data Security AI on, and drafts nothing itself", async () => {
     await runCron("DataSecurity:DraftRecordsOfProcessing");
 
-    expect(mockListProjectIds).toHaveBeenCalledTimes(1);
+    // Its own list (#12149): the projects OneUptime AI acts for.
+    expect(mockListAutomaticAiProjectIds).toHaveBeenCalledTimes(1);
+    expect(listsRead()).toEqual(["listAutomaticAiProjectIds"]);
     expect(mockDraftRecords).not.toHaveBeenCalled();
     expect(queuedSinceReset()).toEqual([
       [
@@ -762,8 +817,9 @@ describe("Data Security jobs: what each cron queues", () => {
   });
 
   test("a cron with nothing due queues nothing", async () => {
-    mockListProjectIds.mockResolvedValue([] as never);
-    mockListDiscoveryProjectIds.mockResolvedValue([] as never);
+    for (const mock of Object.values(PROJECT_LISTS)) {
+      mock.mockResolvedValue([] as never);
+    }
 
     for (const cron of CRONS) {
       await runCron(cron.name);
@@ -780,9 +836,9 @@ describe("Data Security jobs: what each cron queues", () => {
         return ObjectID.generate();
       },
     );
-    mockListProjectIds.mockResolvedValue(projects as never);
-    mockListDiscoveryProjectIds.mockResolvedValue(projects as never);
-    mockListProvingProjectIds.mockResolvedValue(projects as never);
+    for (const mock of Object.values(PROJECT_LISTS)) {
+      mock.mockResolvedValue(projects as never);
+    }
     mockDueConnections.mockResolvedValue(
       projects.map((projectId: ObjectID) => {
         return { projectId, cloudConnectionId: ObjectID.generate() };
@@ -839,13 +895,163 @@ describe("Data Security jobs: what each cron queues", () => {
 
   test("a cron that cannot list what is due fails, so the failure is seen", async () => {
     const failure: Error = new Error("Postgres went away");
-    mockListProjectIds.mockRejectedValue(failure as never);
-    mockListDiscoveryProjectIds.mockRejectedValue(failure as never);
 
-    await expect(runCron("DataSecurity:Discover")).rejects.toThrow(failure);
-    await expect(runCron("DataSecurity:ScanTelemetry")).rejects.toThrow(
-      failure,
+    for (const mock of Object.values(PROJECT_LISTS)) {
+      mock.mockRejectedValue(failure as never);
+    }
+
+    for (const name of [
+      "DataSecurity:Discover",
+      "DataSecurity:ScanTelemetry",
+      "DataSecurity:EvaluateAll",
+      "DataSecurity:DecideDataTypes",
+      "DataSecurity:ProposeStoreOwners",
+      "DataSecurity:DraftRecordsOfProcessing",
+    ]) {
+      await expect(runCron(name)).rejects.toThrow(failure);
+    }
+  });
+});
+
+/*
+ * The projects each cron is queued for, and the server's switch (#12149).
+ * The crons shared one list of every project with anything Data Security
+ * might watch, which stopped at 20,000; and they queued work while Data
+ * Security was switched off on the server.
+ */
+describe("Data Security jobs: each cron's own projects, and the server's switch (#12149)", () => {
+  const ONLY_DISCOVERED: ObjectID = new ObjectID(
+    "55555555-5555-4555-8555-555555555555",
+  );
+  const WITH_TELEMETRY: ObjectID = new ObjectID(
+    "66666666-6666-4666-8666-666666666666",
+  );
+  const WITH_STORES: ObjectID = new ObjectID(
+    "77777777-7777-4777-8777-777777777777",
+  );
+  const WITH_AUTOMATIC_AI: ObjectID = new ObjectID(
+    "88888888-8888-4888-8888-888888888888",
+  );
+  const PROVING: ObjectID = new ObjectID(
+    "99999999-9999-4999-8999-999999999999",
+  );
+
+  async function runCron(name: string): Promise<void> {
+    await JobDictionary.getJobFunction(name)();
+  }
+
+  // The job names and projects queued since the last reset, in order.
+  function queuedProjects(): Array<[string, string]> {
+    return queuedSinceReset().map(
+      ([jobName, data]: [string, Record<string, string>, string]): [
+        string,
+        string,
+      ] => {
+        return [jobName, data["projectId"] || ""];
+      },
     );
+  }
+
+  function arrangeDueWork(): void {
+    mockListDiscoveryProjectIds.mockResolvedValue([ONLY_DISCOVERED] as never);
+    mockListTelemetryScanProjectIds.mockResolvedValue([
+      WITH_TELEMETRY,
+    ] as never);
+    mockListEvaluationProjectIds.mockResolvedValue([WITH_STORES] as never);
+    mockListAutomaticAiProjectIds.mockResolvedValue([
+      WITH_AUTOMATIC_AI,
+    ] as never);
+    mockListProvingProjectIds.mockResolvedValue([PROVING] as never);
+    mockDueConnections.mockResolvedValue([
+      { projectId: PROJECT_A, cloudConnectionId: CONNECTION_ID },
+    ] as never);
+    mockClaimDueStores.mockResolvedValue([
+      { projectId: PROJECT_B, dataStoreId: STORE_ID },
+    ] as never);
+  }
+
+  async function runEveryCron(): Promise<void> {
+    for (const cron of CRONS) {
+      await runCron(cron.name);
+    }
+  }
+
+  test("each cron queues the projects of its own list, never another's", async () => {
+    arrangeDueWork();
+
+    await runEveryCron();
+
+    expect(queuedProjects()).toEqual([
+      [DATA_SECURITY_DISCOVER_PROJECT_JOB, ONLY_DISCOVERED.toString()],
+      [DATA_SECURITY_READ_CONNECTION_JOB, PROJECT_A.toString()],
+      [DATA_SECURITY_SCAN_STORE_JOB, PROJECT_B.toString()],
+      [DATA_SECURITY_SCAN_TELEMETRY_JOB, WITH_TELEMETRY.toString()],
+      [DATA_SECURITY_EVALUATE_PROJECT_JOB, WITH_STORES.toString()],
+      [DATA_SECURITY_DISCOVER_DATA_TYPES_JOB, PROVING.toString()],
+      [DATA_SECURITY_PROPOSE_STORE_OWNERS_JOB, WITH_AUTOMATIC_AI.toString()],
+      [DATA_SECURITY_DRAFT_RECORDS_JOB, WITH_AUTOMATIC_AI.toString()],
+    ]);
+
+    // Each list read once a run, by the cron it is for.
+    expect(mockListDiscoveryProjectIds).toHaveBeenCalledTimes(1);
+    expect(mockListTelemetryScanProjectIds).toHaveBeenCalledTimes(1);
+    expect(mockListEvaluationProjectIds).toHaveBeenCalledTimes(1);
+    expect(mockListAutomaticAiProjectIds).toHaveBeenCalledTimes(2);
+    expect(mockListProvingProjectIds).toHaveBeenCalledTimes(1);
+  });
+
+  test("while Data Security is switched off, its own crons read and queue nothing; discovery and the cloud reads go on for Data Observability", async () => {
+    arrangeDueWork();
+    mockGetOffReasonOfServerWork.mockImplementation((async (
+      product: ProductKey,
+    ) => {
+      return product === ProductKey.DataSecurity
+        ? ServerProductOffReason.SwitchedOff
+        : null;
+    }) as never);
+
+    await runEveryCron();
+
+    expect(mockGetOffReasonOfServerWork).toHaveBeenCalledWith(
+      ProductKey.DataSecurity,
+    );
+    expect(queuedProjects()).toEqual([
+      [DATA_SECURITY_DISCOVER_PROJECT_JOB, ONLY_DISCOVERED.toString()],
+      [DATA_SECURITY_READ_CONNECTION_JOB, PROJECT_A.toString()],
+    ]);
+    // No store is claimed, so none is held from its next scan.
+    expect(mockClaimDueStores).not.toHaveBeenCalled();
+    expect(listsRead()).toEqual(["listDiscoveryProjectIds"]);
+
+    // Switched on again: the next runs queue as before.
+    mockGetOffReasonOfServerWork.mockResolvedValue(null as never);
+    mockAddJobs.mockClear();
+
+    await runEveryCron();
+
+    expect(queuedProjects()).toHaveLength(8);
+  });
+
+  test("while every product a data store serves is switched off, no cron reads or queues anything", async () => {
+    arrangeDueWork();
+    mockGetOffReasonOfServerWork.mockResolvedValue(
+      ServerProductOffReason.SwitchedOff as never,
+    );
+    mockGetOffProductOfServerWorkTable.mockResolvedValue({
+      product: ProductKey.DataSecurity,
+      reason: ServerProductOffReason.SwitchedOff,
+    } as never);
+
+    await runEveryCron();
+
+    expect(mockGetOffProductOfServerWorkTable).toHaveBeenCalledWith(
+      "DataStore",
+    );
+    expect(mockAddJob).not.toHaveBeenCalled();
+    expect(mockAddJobs).not.toHaveBeenCalled();
+    expect(listsRead()).toEqual([]);
+    expect(mockDueConnections).not.toHaveBeenCalled();
+    expect(mockClaimDueStores).not.toHaveBeenCalled();
   });
 });
 

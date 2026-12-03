@@ -71384,6 +71384,10 @@
   "Spec Changed At": "زمان تغییر مشخصات",
   "Spec Fingerprint": "اثر انگشت مشخصات",
   "Status Fingerprint": "اثر انگشت وضعیت",
+  "Docker host {{host}} reports to OneUptime, but no monitor alerts on it.": "میزبان Docker {{host}} به OneUptime گزارش می‌دهد، اما هیچ مانیتوری درباره آن هشدار نمی‌دهد.",
+  "Host {{host}} reports to OneUptime, but no monitor alerts on it.": "میزبان {{host}} به OneUptime گزارش می‌دهد، اما هیچ مانیتوری درباره آن هشدار نمی‌دهد.",
+  "Kubernetes cluster {{cluster}} reports to OneUptime, but no monitor alerts on it.": "کلاستر Kubernetes {{cluster}} به OneUptime گزارش می‌دهد، اما هیچ مانیتوری درباره آن هشدار نمی‌دهد.",
+  "Payment Provider Active Monitors Count": "تعداد مانیتورهای فعال در ارائه‌دهنده پرداخت",
   "msdyn_workorder\nmsdyn_customerasset": "msdyn_workorder\nmsdyn_customerasset",
   "These tables are in databases OneUptime watches, but are not watched: {{tables}}. They may be left out of the database's scan, or not collected yet. A Dataverse table is watched once it is named on its database's Settings.": "این جدول‌ها در پایگاه‌های داده‌ای هستند که OneUptime پایش می‌کند، اما خودشان پایش نمی‌شوند: {{tables}}. شاید از اسکن پایگاه داده کنار گذاشته شده باشند، یا هنوز جمع‌آوری نشده باشند. یک جدول Dataverse وقتی در تنظیمات پایگاه داده‌اش نام برده شود، پایش می‌شود."
 }

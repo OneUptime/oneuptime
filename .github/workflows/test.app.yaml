@@ -181,9 +181,13 @@ jobs:
   # #11623): the reads of a person's values - an address beside its token,
   # a case's values, observables, a metric named after a user, a project's
   # own pattern, a watchlist - and 24.8 is where its older analyzer spells
-  # what other versions keep hex. Nightly and by hand, not on every pull
-  # request: the organization runs twenty jobs at once, and pull requests
-  # queue for them.
+  # what other versions keep hex. And SecurityScanArrivalsClickhouse
+  # (#12358): the scans' reads of what arrived in a window skip, through the
+  # index of when rows arrived, every granule of the hour before it, and
+  # page after the last row read - on the versions a self-hosted install
+  # runs as on the one OneUptime ships. Nightly and by hand, not on every
+  # pull request: the organization runs twenty jobs at once, and pull
+  # requests queue for them.
   clickhouse-versions:
     name: ClickHouse versions
     if: ${{ github.event_name != 'pull_request' }}
@@ -220,7 +224,7 @@ jobs:
         with:
           working-directory: packages/App
       # One server at a time, each version's failures reported apart.
-      - name: The security scans' reads, and the reads of a person's values, against each version
+      - name: The security scans' reads, their reads of what arrived, and the reads of a person's values, against each version
         working-directory: packages/App
         run: |
           cp ../../config.example.env ../../config.env
@@ -234,7 +238,7 @@ jobs:
             echo "::group::ClickHouse $(wget -qO- "http://default:test@localhost:$port/?query=SELECT%20version()")"
             TEST_CLICKHOUSE_URL="http://default:test@localhost:$port" \
               NODE_OPTIONS=--max-old-space-size=4096 \
-              node node_modules/.bin/jest Tests/Telemetry/SecurityScanQueriesClickhouse.test.ts Tests/Telemetry/PersonalValuesClickhouse.test.ts --runInBand --forceExit \
+              node node_modules/.bin/jest Tests/Telemetry/SecurityScanQueriesClickhouse.test.ts Tests/Telemetry/SecurityScanArrivalsClickhouse.test.ts Tests/Telemetry/PersonalValuesClickhouse.test.ts --runInBand --forceExit \
               || failed="$failed $port"
             echo "::endgroup::"
           done

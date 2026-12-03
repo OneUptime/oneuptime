@@ -28,6 +28,11 @@ import MinuteRollupRange, {
   MinuteRollupSplit,
 } from "../Utils/AnalyticsDatabase/MinuteRollupRange";
 import { SECURITY_LOG_PREFILTER } from "../../Utils/SecurityEvent/LogParsers/SecurityLogParser";
+import {
+  ArrivalPlace,
+  appendAfterArrivalPlace,
+  appendArrivalOrder,
+} from "../Utils/SecurityEvent/ArrivalPaging";
 
 /**
  * Columns the proj_severity_histogram_v2 projection can answer with. If a
@@ -117,8 +122,25 @@ export interface FindSecurityLogCandidatesData {
    */
   happenedAfter: Date;
   limit: number;
-  offset: number;
+  /*
+   * The last line the page before read: this page starts after it (#12358).
+   * None for a window's first page.
+   */
+  after?: ArrivalPlace | null | undefined;
+  /*
+   * Candidate lines of the window to pass over first. Only where a scan
+   * from before #12358 stopped part way through a window, which kept how
+   * many lines it had read and not the last of them: its window's first
+   * page, once.
+   */
+  offset?: number | undefined;
 }
+
+/*
+ * The columns after createdAt the log scan reads a window in: a line's id
+ * tells apart the lines that arrived in one second.
+ */
+export const SECURITY_LOG_SCAN_ORDER_COLUMNS: ReadonlyArray<string> = ["_id"];
 
 // The most of a log's body the scan reads: a security record is never longer.
 export const SECURITY_LOG_SCAN_MAX_BODY_LENGTH: number = 256 * 1024;
@@ -222,6 +244,14 @@ export class LogService extends AnalyticsDatabaseService<Log> {
    * security record. Only the candidate lines leave the database, and only
    * the first SECURITY_LOG_SCAN_MAX_BODY_LENGTH characters of each. Always
    * one project's: the project is the first condition.
+   *
+   * Read in arrival order, a line's id telling apart the lines of one
+   * second, and a page starts after the last line of the page before
+   * (`after`), never at an offset into the window (#12358): an offset made
+   * ClickHouse read and sort the whole window up to it again, page after
+   * page. The bounds on createdAt are what the table's index of arrival
+   * seconds (idx_created_at) reads, so a page reads the granules of its own
+   * seconds, not the hour before the window that `happenedAfter` lets in.
    */
   @CaptureSpan()
   public async findSecurityLogCandidates(
@@ -252,18 +282,37 @@ export class LogService extends AnalyticsDatabaseService<Log> {
       }} AND createdAt <= ${{
         type: TableColumnType.Date,
         value: data.arrivedUntil,
-      }} AND `,
-    );
-    statement.append(LogService.buildSecurityLogPrefilter());
-    statement.append(
-      SQL` ORDER BY createdAt ASC, _id ASC LIMIT ${{
-        type: TableColumnType.Number,
-        value: Math.max(1, Math.trunc(data.limit)),
-      }} OFFSET ${{
-        type: TableColumnType.Number,
-        value: Math.max(0, Math.trunc(data.offset)),
       }}`,
     );
+
+    if (data.after) {
+      appendAfterArrivalPlace(statement, {
+        columns: SECURITY_LOG_SCAN_ORDER_COLUMNS,
+        after: data.after,
+      });
+    }
+
+    statement.append(" AND ");
+    statement.append(LogService.buildSecurityLogPrefilter());
+    appendArrivalOrder(statement, SECURITY_LOG_SCAN_ORDER_COLUMNS);
+    statement.append(
+      SQL` LIMIT ${{
+        type: TableColumnType.Number,
+        value: Math.max(1, Math.trunc(data.limit)),
+      }}`,
+    );
+
+    const offset: number = Math.max(0, Math.trunc(data.offset || 0));
+
+    if (offset > 0) {
+      statement.append(
+        SQL` OFFSET ${{
+          type: TableColumnType.Number,
+          value: offset,
+        }}`,
+      );
+    }
+
     statement.append(getQuerySettings({ maxExecutionTimeInSeconds: 60 }));
 
     const result: Results = await this.executeQuery(statement);
