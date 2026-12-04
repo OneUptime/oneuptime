@@ -643,11 +643,38 @@ npm run doctor
 
 Ele lista o que está errado, o mais grave primeiro, cada linha com a correção exata, e termina com **Everything looks right.** ou com o número de coisas a corrigir. Ele verifica cada contêiner e mostra as últimas linhas do log dos que não estão rodando, o `config.env`, se o `HOST` chega a este servidor e se um proxy à frente dele repassa o nome do host e o `X-Forwarded-Proto`, o certificado quando `PROVISION_SSL` está ativado e o espaço livre em disco. Também pergunta ao OneUptime o que ele vê de si mesmo: PostgreSQL, ClickHouse e Valkey, as migrações, as filas, a versão e as etapas de configuração do servidor, como e-mail e sondas. Linhas marcadas com • são úteis de saber, mas não são falhas, e não entram na contagem: quais produtos estão desativados neste servidor e onde isso foi definido. Um nome em `SERVER_PRODUCTS` que o OneUptime não conhece é marcado com ! para você conferir. O `npm start` termina com as mesmas verificações e diz apenas o que precisa de atenção.
 
+When a start fails, because Docker Compose could not start a container or OneUptime did not answer in time, `npm start` runs the doctor before it stops: the last thing on screen is what is wrong, with the fix. It still ends with an error, so a script that runs `npm start` stops too. `npm run update` ends with `npm start`, so the same goes for an update.
+
+When OneUptime is not ready, the doctor asks the app what it sees of itself from inside its container, so the answer does not depend on the ingress. When the app is not running, it checks each database from its own container instead: whether PostgreSQL accepts the `DATABASE_PASSWORD` in `config.env`, and if not why, whether Valkey answers and how full it is, and whether ClickHouse answers.
+
+Free disk is checked where Docker keeps its images and, from inside each database's container, on the disk its volume is on, so a volume on another disk and Docker Desktop's virtual machine are checked too. When a disk is nearly full, the fix removes the images no container uses, such as those of earlier OneUptime versions, and never a volume.
+
 Para ver também os erros recentes de cada serviço, cada um com o nome do serviço:
 
 ```bash
 npm run doctor -- --logs
 ```
+
+It shows the errors of the last hour, each with its time. To read further back, add how far, such as `--since 6h` or `--since 2d`, or a date, such as `--since 2026-12-01`. An error message in OneUptime that gives a reference names the command that finds it, with the reference filled in. It prints each line that names the reference, with the lines its service logged just before and after, from the last 24 hours unless `--since` says otherwise:
+
+```bash
+npm run doctor -- --logs --reference 1a2b3c4d
+```
+
+To let the doctor make the fixes it safely can, run it with `--fix`:
+
+```bash
+npm run doctor -- --fix
+```
+
+It first fixes `config.env` as `npm start` would: a key or datastore password still at the placeholder from `config.example.env` gets a random value of its own. It keeps the old file as `config.env.bak-<date>-<time>` and writes the new one whole or not at all, so a full disk never leaves it half written. After its checks it names each other fix it can make, with its command, and makes it only when you answer yes:
+
+- start a service that stopped, or has no container;
+- recreate the services that use a value it changed in `config.env`;
+- point the bundled probes at the ingress, when they call a port it is not published on;
+- when a disk is nearly full, remove the images of earlier OneUptime versions that no container uses.
+
+In a script, `npm run doctor -- --fix --yes` makes them all without asking. `--fix` never changes `DATABASE_PASSWORD`, `ENCRYPTION_SECRET`, `ONEUPTIME_SECRET`, `HOST`, `PROVISION_SSL` or `SERVER_PRODUCTS`, never removes a volume or any data, never runs, skips or undoes a migration, never moves OneUptime to an older version, and never switches to or from the low-RAM override. For those it says what to do.
 
 Ele termina com o código `1` quando algo marcado com ✗ precisa de correção, para que um script possa executá-lo. O Admin Dashboard mostra o que o OneUptime vê de si mesmo no topo de **Integridade do OneUptime**, e no Kubernetes o `HelmChart/Public/diagnose.sh` o imprime e depois verifica o endereço que as pessoas abrem e o certificado dele.
 
@@ -676,6 +703,12 @@ Outro programa no servidor, muitas vezes um servidor web, ocupa a porta. O `npm 
 :::
 
 :::details O npm start termina com "Maximum retries reached"
+`npm start` runs the doctor when it ends this way, and prints what it finds below the message: the service that is not ready, the last lines of its log, and the fix. To run it again, in the `oneuptime` folder:
+
+```bash
+npm run doctor
+```
+
 A verificação que encerra o `npm start` desistiu antes de o OneUptime responder. A primeira inicialização pode demorar mais do que a verificação espera, enquanto as imagens são baixadas e os bancos de dados são criados. Veja o que está em execução e leia os logs:
 
 ```bash

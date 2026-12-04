@@ -13,18 +13,27 @@ import React, { FunctionComponent, ReactElement } from "react";
  * as ErrorInSentence draws a reference. The words around it are the
  * sentence's own; a sentence with no command in it is drawn as it is.
  *
+ * Given the failure's reference, the logs command is drawn and copied with
+ * it, `npm run doctor -- --logs --reference 1a2b3c4d`, which prints the
+ * lines the services logged around it (#12824).
+ *
  * ErrorExplanation draws it in its block, and ErrorWhereToLook on the line
  * after a card's own sentence.
  */
 export interface ComponentProps {
   // The where-to-look sentence, already in the reader's language.
   text: string;
+  // The reference of the failure the sentence is about, when it has one.
+  reference?: string | null | undefined;
 }
 
 const WhereToLookWords: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
-  const parts: WhereToLookParts | null = splitAtWhereToLookCommand(props.text);
+  const parts: WhereToLookParts | null = splitAtWhereToLookCommand(
+    props.text,
+    props.reference,
+  );
 
   if (!parts) {
     return <>{props.text}</>;

@@ -134,7 +134,10 @@ const ErrorExplanation: FunctionComponent<ComponentProps> = (
       {words.whereToLook && (
         <span className="mt-2 block" data-testid="error-where-to-look">
           {/* The command in it drawn as a command, with a copy button (#7539). */}
-          <WhereToLookWords text={say(words.whereToLook)} />
+          <WhereToLookWords
+            text={say(words.whereToLook)}
+            reference={error.reference}
+          />
           {showHealthLink && (
             <>
               {" "}

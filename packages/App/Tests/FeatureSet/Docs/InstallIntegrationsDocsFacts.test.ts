@@ -1895,9 +1895,9 @@ describe("Docker Compose, against the compose files and scripts", () => {
     expect(scripts["start"]).toContain(
       "sh ./Scripts/Install/WithConfig.sh docker compose up --remove-orphans -d",
     );
-    // Then the doctor's quiet run (#6826).
+    // Then the doctor's quiet run (#6826), and its full run when the check fails (#12806).
     expect(scripts["start"]).toMatch(
-      /&& npm run status-check && node \.\/Scripts\/Install\/Doctor\.js --after-start$/,
+      /&& sh \.\/Scripts\/Install\/DoctorOnFailure\.sh npm run status-check && node \.\/Scripts\/Install\/Doctor\.js --after-start$/,
     );
     expect(scripts["status-check"]).toBe(
       "bash ./Tests/Scripts/status-check.sh",
