@@ -679,6 +679,32 @@ waited for it would wait for each other. So with `migrate.hook: true` the pods
 of an install do not wait (`DATABASE_MIGRATION_WAIT_TIMEOUT_MS=0`); the pods of
 a Helm upgrade keep the wait, which finds the `pre-upgrade` hook's work done.
 
+### Run the migrations again
+
+The migrate Job runs the migrations once for each `helm upgrade`, and the
+runtime pods skip them (`RUN_DATABASE_MIGRATIONS_ON_BOOT=false`), so
+restarting a pod does not run a failed or unfinished migration again. A data
+migration that fails does not stop the new pods, which wait for the schema
+migrations only: they serve, and the **OneUptime Health** page of the Admin
+Dashboard (and `./diagnose.sh`) names the migration, its error and these
+commands, with your release and namespace. Read the Job's log, fix what it
+names, then delete the Job and upgrade the release again with the values and
+the chart version it runs:
+
+```bash
+kubectl logs -n <namespace> -l app=<release>-migrate --prefix --tail=-1
+kubectl delete job -n <namespace> -l app=<release>-migrate
+helm upgrade <release> oneuptime/oneuptime -n <namespace> --version <chart version> --reuse-values
+```
+
+`helm list -n <namespace>` shows the release and its chart, such as
+`oneuptime-18.4.0` for version `18.4.0`. Deleting the Job first is what makes
+this work with `migrate.gitopsSafeNaming`, whose Job keeps its name until the
+image or the chart version changes: Helm creates the missing Job again. Under
+Argo CD, delete the Job and sync. With `migrate.enabled: false` the pods run
+the migrations as they start: restart them instead
+(`kubectl rollout restart deployment -n <namespace> <release>-app`).
+
 ### Schema migrations and busy tables
 
 A schema migration needs strong table locks (`ALTER TABLE` takes `ACCESS

@@ -47,6 +47,11 @@ import {
   getInstallKindWords,
   readServerInstallKind,
 } from "./InstallKindWords";
+import {
+  InstallationHealthMigrateJob,
+  MigrationFixOn,
+  getMigrationFixOn,
+} from "./MigrateJob";
 
 /*
  * WHAT IS WRONG WITH THIS INSTALLATION, AND THE FIX FOR EACH (#6826).
@@ -209,9 +214,12 @@ export const INSTALLATION_HEALTH_ADMIN_PATHS: {
 export const INSTALLATION_HEALTH_GUIDES: {
   probeBehind: string;
   upgrading: string;
+  runMigrationsAgain: string;
 } = {
   probeBehind: "/docs/probe/custom-probe#a-probe-is-behind",
   upgrading: "/docs/installation/upgrading",
+  // A failed or unfinished migration, on each install (#12889).
+  runMigrationsAgain: "/docs/installation/upgrading#run-the-migrations-again",
 };
 
 /*
@@ -431,6 +439,15 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     fix: translationKey(
       "Fix what the error names, then restart OneUptime so the migration runs again.",
     ),
+    // On Kubernetes the chart's migrate Job runs them, not a restart (MigrateJob, #12889).
+    fixOn: {
+      [ServerInstallKind.DockerCompose]: translationKey(
+        "Fix what the error names, then restart OneUptime so the migration runs again: npm stop, then npm start. The app's log: npm run logs --services=app.",
+      ),
+      [ServerInstallKind.Kubernetes]: translationKey(
+        "Fix what the error names, then run the migrate Job again (restarting pods does not): kubectl delete job -n {{namespace}} -l app={{release}}-migrate, then helm upgrade {{release}} oneuptime/oneuptime -n {{namespace}} --version {{chartVersion}} --reuse-values. Under Argo CD, delete the Job and sync. Its log: kubectl logs -n {{namespace}} -l app={{release}}-migrate --prefix --tail=-1.",
+      ),
+    },
   },
   [InstallationHealthFindingId.MigrationsPending]: {
     title: translationKey("Database migrations"),
@@ -440,6 +457,14 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     fix: translationKey(
       "Wait a few minutes. If they do not finish, restart OneUptime and read the app's log.",
     ),
+    fixOn: {
+      [ServerInstallKind.DockerCompose]: translationKey(
+        "Wait a few minutes. If they do not finish, read the app's log with npm run logs --services=app, then restart OneUptime: npm stop, then npm start.",
+      ),
+      [ServerInstallKind.Kubernetes]: translationKey(
+        "Wait a few minutes: the migrate Job runs them. If they do not finish, read its log with kubectl logs -n {{namespace}} -l app={{release}}-migrate --prefix --tail=-1, then run it again (restarting pods does not): kubectl delete job -n {{namespace}} -l app={{release}}-migrate, then helm upgrade {{release}} oneuptime/oneuptime -n {{namespace}} --version {{chartVersion}} --reuse-values. Under Argo CD, delete the Job and sync.",
+      ),
+    },
   },
   [InstallationHealthFindingId.ClickhouseDisk]: {
     title: translationKey("ClickHouse disk"),
@@ -1067,6 +1092,13 @@ export interface InstallationHealthFacts {
    * Left out, or Unknown, each such fix names both.
    */
   installKind?: ServerInstallKind | undefined;
+  /*
+   * The Helm chart's migrate Job, while it runs the migrations
+   * (Server/Utils/ServerSetup/MigrateJob, #12889): on Kubernetes the
+   * migration fixes then run it again. Null when the server migrates as it
+   * starts; left out by a reader that does not ask.
+   */
+  migrateJob?: InstallationHealthMigrateJob | null | undefined;
 }
 
 // A product, by its key and its English name, for a terminal.
@@ -2240,6 +2272,13 @@ export default class InstallationHealthUtil {
       return [];
     }
 
+    // The fix runs them again on this install: the migrate Job's, on Kubernetes (#12889).
+    const fixOn: MigrationFixOn = getMigrationFixOn({
+      installKind: facts.installKind,
+      migrateJob: facts.migrateJob,
+      version: facts.version.current,
+    });
+
     if (migrations.failure) {
       return [
         InstallationHealthUtil.ofCatalogue({
@@ -2249,8 +2288,11 @@ export default class InstallationHealthUtil {
             name: migrations.failure.name,
             time: InstallationHealthUtil.formatTime(migrations.failure.at),
             reason: migrations.failure.reason,
+            ...fixOn.values,
           },
           adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.migrations,
+          guidePath: INSTALLATION_HEALTH_GUIDES.runMigrationsAgain,
+          installKind: fixOn.installKind,
         }),
       ];
     }
@@ -2259,8 +2301,10 @@ export default class InstallationHealthUtil {
       InstallationHealthUtil.ofCatalogue({
         id: InstallationHealthFindingId.MigrationsPending,
         level: InstallationHealthLevel.Warn,
-        values: { count: String(migrations.pending) },
+        values: { count: String(migrations.pending), ...fixOn.values },
         adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.migrations,
+        guidePath: INSTALLATION_HEALTH_GUIDES.runMigrationsAgain,
+        installKind: fixOn.installKind,
       }),
     ];
   }

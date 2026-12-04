@@ -11,6 +11,7 @@ import {
   getInstallKindWords,
   readServerInstallKind,
 } from "../../../Types/InstallationHealth/InstallKindWords";
+import { getMigrationFixOn } from "../../../Types/InstallationHealth/MigrateJob";
 import InstanceCapacityUtil, {
   INSTANCE_CAPACITY_SETTINGS,
   InstanceCapacityFacts,
@@ -113,16 +114,32 @@ function facts(
   };
 }
 
-// The findings whose fix differs by install, each by its id.
+/*
+ * The findings whose fix differs by install, each by its id: a migration
+ * that failed, and then one still running, on a server whose chart runs
+ * them in its migrate Job (#12889).
+ */
 function fixesOn(
   installKind: ServerInstallKind | undefined,
 ): Record<string, string | null> {
   const fixes: Record<string, string | null> = {};
 
-  for (const finding of InstallationHealthUtil.evaluate(
-    facts({ installKind: installKind }),
-  )) {
-    fixes[finding.id] = finding.fixSentence;
+  for (const migrations of [
+    {
+      pending: 2,
+      failure: { name: "AddColumns1809110968240", reason: "x", at: EARLIER },
+    },
+    { pending: 1, failure: null },
+  ]) {
+    for (const finding of InstallationHealthUtil.evaluate(
+      facts({
+        installKind: installKind,
+        migrations: migrations,
+        migrateJob: { release: "ou", namespace: "oneuptime" },
+      }),
+    )) {
+      fixes[finding.id] = finding.fixSentence;
+    }
   }
 
   return fixes;
@@ -133,6 +150,32 @@ const CONVERTED: Array<InstallationHealthFindingId> = (
 ).filter((id: InstallationHealthFindingId): boolean => {
   return Boolean(INSTALLATION_HEALTH_WORDS[id].fixOn);
 });
+
+/*
+ * The values a finding gives on one install only, for the commands its fix
+ * names there: the migrate Job's release, namespace and chart version, on
+ * Kubernetes (#12889).
+ */
+function valuesOnlyOn(
+  id: InstallationHealthFindingId,
+  installKind: ServerInstallKind,
+): Array<string> {
+  const isMigration: boolean =
+    id === InstallationHealthFindingId.MigrationFailed ||
+    id === InstallationHealthFindingId.MigrationsPending;
+
+  if (!isMigration || installKind !== ServerInstallKind.Kubernetes) {
+    return [];
+  }
+
+  return Object.keys(
+    getMigrationFixOn({
+      installKind: installKind,
+      migrateJob: { release: null, namespace: null },
+      version: "",
+    }).values,
+  );
+}
 
 function readLocale(language: string): Record<string, unknown> {
   return JSON.parse(
@@ -203,6 +246,9 @@ describe("OneUptime Health's fixes", () => {
         InstallationHealthFindingId.ShippedEncryptionSecret,
         InstallationHealthFindingId.InvalidEnvironmentConfig,
         InstallationHealthFindingId.UpdateAvailable,
+        // #12889: the migrate Job on Kubernetes, a restart on Docker Compose.
+        InstallationHealthFindingId.MigrationFailed,
+        InstallationHealthFindingId.MigrationsPending,
       ].sort(),
     );
   });
@@ -215,9 +261,15 @@ describe("OneUptime Health's fixes", () => {
       const compose: string = words.fixOn![ServerInstallKind.DockerCompose];
       const kubernetes: string = words.fixOn![ServerInstallKind.Kubernetes];
 
-      for (const fix of [compose, kubernetes]) {
+      for (const [installKind, fix] of [
+        [ServerInstallKind.DockerCompose, compose],
+        [ServerInstallKind.Kubernetes, kubernetes],
+      ] as Array<[ServerInstallKind, string]>) {
         expect(getTemplatePlaceholders(fix).sort()).toEqual(
-          getTemplatePlaceholders(words.fix).sort(),
+          [
+            ...getTemplatePlaceholders(words.fix),
+            ...valuesOnlyOn(id, installKind),
+          ].sort(),
         );
       }
 

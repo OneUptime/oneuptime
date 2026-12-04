@@ -139,6 +139,10 @@ spec:
             {{- if (($.Values.enterpriseMarketplace).provider) }}
             {{- include "oneuptime.env.enterpriseMarketplace" (dict "Values" $.Values "Reporter" true) | nindent 12 }}
             {{- end }}
+            # The release, for the commands OneUptime Health names to run the
+            # migrate Job again: its label is app: <release>-migrate (#12889).
+            - name: HELM_RELEASE_NAME
+              value: {{ $.Release.Name | quote }}
             - name: PORT
               value: {{ $.Values.app.ports.http | quote }}
             {{- if and $.Values.app.role (ne (toString $.Values.app.role) "all") }}
