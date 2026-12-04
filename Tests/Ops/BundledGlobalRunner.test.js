@@ -129,6 +129,9 @@ describe("the bundled global Runner in Docker Compose", () => {
       [
         "DISABLE_TELEMETRY",
         "ENABLE_PROFILING",
+        // Its shutdown ends before Docker kills it: stop_grace_period less 5
+        // seconds (#12921).
+        "GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS",
         "LOG_LEVEL",
         "NODE_ENV",
         // Its heap's ceiling, which npm start sizes under 16 GB (#12131).
