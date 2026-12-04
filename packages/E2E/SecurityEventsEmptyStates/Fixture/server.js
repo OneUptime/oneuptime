@@ -55,16 +55,17 @@ const readingDirection = path.join(
 // Production imports Theme.css from src/Index.tsx; serve the same file.
 const theme = path.join(repository, "packages/Common/UI/Styles/Theme.css");
 /*
- * The font production ships, at the path App/FeatureSet/Dashboard/views/index.ejs
- * loads it from. Every layout assertion in the spec measures text, so it has
- * to be measured in Inter: without this @font-face the page fell back to the
- * machine's sans-serif, which on the Linux CI runners is wider than Inter and
- * wrapped provider names the real dashboard shows on one line.
+ * The font production draws in: Inter, whole, from the one copy left, which
+ * production's subsets are cut from (#12399). Every layout assertion in the
+ * spec measures text, so it has to be measured in Inter: without this
+ * @font-face the page fell back to the machine's sans-serif, which on the
+ * Linux CI runners is wider than Inter and wrapped provider names the real
+ * dashboard shows on one line.
  */
 const interFontPath = "/dashboard/assets/fonts/InterVariable.woff2";
 const interFont = path.join(
   repository,
-  "packages/App/FeatureSet/Dashboard/public/assets/fonts/InterVariable.woff2",
+  "packages/Common/Server/Static/Vendor/fonts/InterVariable.woff2",
 );
 const fontFace = `@font-face{font-family:'Inter';font-style:normal;font-weight:100 900;font-display:swap;src:url('${interFontPath}') format('woff2') tech('variations'),url('${interFontPath}') format('woff2-variations')}`;
 /*
