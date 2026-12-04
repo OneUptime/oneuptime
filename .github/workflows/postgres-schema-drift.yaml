@@ -1943,6 +1943,7 @@ jobs:
           Tests/Server/Utils/Retention/LogRetentionPurgePostgres.test.ts
           Tests/Server/Utils/Retention/AIHistoryRetentionPurgePostgres.test.ts
           Tests/Server/Utils/Retention/MonitorStatusHistoryRetentionPurgePostgres.test.ts
+          Tests/Server/Utils/Retention/PurgeByCreatedAtIndexesPostgres.test.ts
           Tests/Server/Infrastructure/Postgres/LinkCodeWorkToTheRecordsItCarriesPostgres.test.ts
           Tests/Server/Services/RunbookSchedulerPostgres.test.ts
           Tests/Server/Utils/Runbook/RunbookVariablesMovePostgres.test.ts

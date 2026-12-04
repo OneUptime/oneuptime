@@ -55,7 +55,7 @@ import { DataSource, Logger as QueryLogger, QueryRunner } from "typeorm";
  *   - Forever (empty) keeps all of it;
  *   - on OneUptime Cloud (billing on), both tables keep 90 days, whatever
  *     the settings say, and what is still going stays there too;
- *   - the age read goes by the createdAt BRIN index.
+ *   - each purge's age read goes by the table's createdAt B-tree (#12736).
  *
  * Opt in as LogRetentionPurgePostgres.test.ts does, with
  * RUN_POSTGRES_OLDER_ROWS_PURGE_TESTS=true against a database the
@@ -72,6 +72,11 @@ import { DataSource, Logger as QueryLogger, QueryRunner } from "typeorm";
  * afterwards, with the foreign keys public's tables have to the runs and
  * chats; every row is synthetic.
  */
+// The purge's read of a table by age: its own createdAt, before the cutoff.
+const ageReadOf: (table: string) => RegExp = (table: string): RegExp => {
+  return new RegExp(`"${table}"\\."createdAt" < \\$\\d+`);
+};
+
 const describePostgres: typeof describe.skip =
   process.env["RUN_POSTGRES_OLDER_ROWS_PURGE_TESTS"] === "true"
     ? describe
@@ -983,18 +988,44 @@ describePostgres(
 
     /*
      * The purge reads every project's runs and chats older than the length,
-     * with no projectId to lead a B-tree: the BRIN index on createdAt serves
-     * the age (AddAIHistoryBrinIndexes). The clone's index is named by
+     * with no projectId to lead an index: the ("createdAt") B-tree serves the
+     * age (ReplacePurgeBrinIndexesWithBTrees, #12736). The BRIN index it
+     * replaced stopped skipping pages once purged space was written again.
+     * Each table's statement is the one the purge sent, explained and not
+     * run, with sequential scans priced out; the clone's index is named by
      * Postgres, so it is found by what it is.
      */
-    test("the age read goes by the createdAt BRIN index of each table", async () => {
+    test("each purge's age read goes by the table's createdAt B-tree", async () => {
+      await setLength(90);
+
+      const services: AIHistoryServices = buildServices(false);
+
+      await addRun({
+        createdAt: ago(91 * DAY),
+        status: AIRunStatus.Completed,
+      });
+      await addChat({ createdAt: ago(91 * DAY), updatedAt: ago(91 * DAY) });
+
+      statements = [];
+      await runAsSelfHosted(services);
+      const sent: Array<Statement> = statements;
+      statements = null;
+
       for (const table of ["AIRun", "AIConversation"]) {
-        const brin: Array<{ indexname: string }> = await query(
-          `SELECT indexname FROM pg_indexes WHERE schemaname = $1 AND tablename = $2 AND indexdef ILIKE '%USING brin ("createdAt")%'`,
+        const read: Statement | undefined = sent.find(
+          (statement: Statement): boolean => {
+            return ageReadOf(table).test(statement.sql);
+          },
+        );
+
+        expect({ table, read: Boolean(read) }).toEqual({ table, read: true });
+
+        const btree: Array<{ indexname: string }> = await query(
+          `SELECT indexname FROM pg_indexes WHERE schemaname = $1 AND tablename = $2 AND indexdef ILIKE '%btree ("createdAt")'`,
           [schema, table],
         );
 
-        expect({ table, indexes: brin.length }).toEqual({ table, indexes: 1 });
+        expect({ table, indexes: btree.length }).toEqual({ table, indexes: 1 });
 
         const runner: QueryRunner = database.createQueryRunner();
         await runner.connect();
@@ -1005,8 +1036,8 @@ describePostgres(
 
           const plan: string = (
             (await runner.query(
-              `EXPLAIN SELECT "_id" FROM "${schema}"."${table}" WHERE "createdAt" < $1 LIMIT 1000`,
-              [ago(90 * DAY)],
+              `EXPLAIN ${read!.sql}`,
+              read!.parameters,
             )) as Array<{ "QUERY PLAN": string }>
           )
             .map((line: { "QUERY PLAN": string }): string => {
@@ -1017,8 +1048,14 @@ describePostgres(
           expect({
             table,
             plan,
-            usesBrin: plan.includes(brin[0]!.indexname),
-          }).toEqual({ table, plan, usesBrin: true });
+            usesCreatedAtIndex: plan.includes(btree[0]!.indexname),
+            scansTheTable: new RegExp(`Seq Scan on "?${table}"? `).test(plan),
+          }).toEqual({
+            table,
+            plan,
+            usesCreatedAtIndex: true,
+            scansTheTable: false,
+          });
         } finally {
           await runner.rollbackTransaction();
           await runner.release();
