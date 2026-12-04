@@ -14,6 +14,9 @@ import { translationKey } from "../../Utils/TranslateTemplate";
  *   - nothing to pick at all: what the field says is missing (its
  *     emptyListText, such as "No connected repositories yet."), or
  *     "Nothing to pick yet." for a field that says nothing.
+ *
+ * A list that is not empty but cut short at a page says "Search to find
+ * more." under its entries too (#12413).
  */
 
 export const ENTITY_DROPDOWN_EMPTY_LIST_COPY: {

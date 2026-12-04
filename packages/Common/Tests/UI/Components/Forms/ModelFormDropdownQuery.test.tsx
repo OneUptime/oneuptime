@@ -86,9 +86,18 @@ interface ListRequest {
   tableName: string;
   query: Record<string, unknown>;
   limit: number;
+  // Asked once a menu was opened: the dropdown's own search.
+  isSearch: boolean;
 }
 
 let listRequests: Array<ListRequest> = [];
+
+/*
+ * Whether a menu has been opened. The form reads the first page its
+ * dropdown opens on, of the same size as the dropdown's search (#12413), so
+ * the two are told apart by when they are asked.
+ */
+let isMenuOpened: boolean = false;
 
 const VERIFIED_ID: string = "0193c0de-0000-4aaa-8bbb-000000000001";
 const UNVERIFIED_ID: string = "0193c0de-0000-4aaa-8bbb-000000000002";
@@ -120,6 +129,7 @@ jest.mock("../../../../UI/Utils/ModelAPI/ModelAPI", () => {
           tableName: new data.modelType().tableName || "",
           query: { ...data.query },
           limit: data.limit,
+          isSearch: isMenuOpened,
         });
 
         // Cross a task boundary, as a real request does.
@@ -214,16 +224,17 @@ async function renderForm(fields: Fields<StatusPageDomain>): Promise<void> {
   });
 }
 
-// The form's own list requests; the dropdown's search asks for 50 at a time.
+// The form's own list requests, asked before any menu was opened.
 function formRequests(): Array<ListRequest> {
   return listRequests.filter((request: ListRequest): boolean => {
-    return request.tableName === "Domain" && request.limit !== 50;
+    return request.tableName === "Domain" && !request.isSearch;
   });
 }
 
+// The dropdown's searches, as its menu opens.
 function searchRequests(): Array<ListRequest> {
   return listRequests.filter((request: ListRequest): boolean => {
-    return request.tableName === "Domain" && request.limit === 50;
+    return request.tableName === "Domain" && request.isSearch;
   });
 }
 
@@ -231,6 +242,8 @@ async function openMenu(name: RegExp): Promise<HTMLElement> {
   const input: HTMLElement = await screen.findByRole("combobox", {
     name: name,
   });
+
+  isMenuOpened = true;
 
   await act(async (): Promise<void> => {
     fireEvent.focus(input);
@@ -259,6 +272,7 @@ describe("dropdownModal.query narrows an entity dropdown", () => {
     permissionsForTest = [Permission.ProjectOwner];
     PermissionGate.clearPermissionPropsCache();
     listRequests = [];
+    isMenuOpened = false;
   });
 
   afterEach(() => {

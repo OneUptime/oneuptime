@@ -326,6 +326,19 @@ export default interface Field<TEntity> {
     categoryCheckboxProps: CategoryCheckboxProps;
     accessControlColumnTitle: string;
   };
+  /*
+   * The same "Select items by {{column}}" link, its list read when it is
+   * pressed (#12413): every record under its labels, as the form used to
+   * read before it drew. ModelForm sets it on a multi-select of records
+   * that carry labels; its dialog draws the list's skeleton until the list
+   * is read. A failure to read it throws an Error whose message is said.
+   */
+  selectByAccessControlLoader?:
+    | {
+        accessControlColumnTitle: string;
+        loadCategoryCheckboxProps: () => Promise<CategoryCheckboxProps>;
+      }
+    | undefined;
   fileTypes?: Array<MimeType> | undefined;
   /*
    * File and ImageFile fields: the largest file the field takes, in bytes,
