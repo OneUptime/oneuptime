@@ -70,6 +70,16 @@ jest.mock("Common/Server/Services/ProjectService", () => {
   return { __esModule: true, default: {} };
 });
 
+/*
+ * The pass's status writes resume the probe work of a project served again
+ * (SubscriptionStatusSync, #12697), through Postgres, which this suite does
+ * not configure. What the job hands the pass is pinned here; what resuming
+ * reads and writes is ProjectsServedAgain's own suite.
+ */
+jest.mock("Common/Server/Utils/Probe/ProjectsServedAgain", () => {
+  return { __esModule: true, default: { resume: jest.fn() } };
+});
+
 jest.mock("Common/Server/Infrastructure/GlobalCache", () => {
   return {
     __esModule: true,
