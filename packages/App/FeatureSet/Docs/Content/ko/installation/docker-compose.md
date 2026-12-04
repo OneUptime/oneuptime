@@ -551,21 +551,30 @@ COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml npm start
 
 이 오버레이는 `ingress`를 512 MiB로, 그 안의 nginx를 코어마다 하나가 아닌 worker 2개로 제한하므로 코어가 더 많은 서버에서도 메모리가 더 필요하지 않습니다. 다른 개수를 쓰려면 `config.env`에 `NGINX_WORKER_PROCESSES`를 설정하고 위 명령을 다시 실행하세요. worker 하나는 약 7 MiB를 쓰며, 4개일 때 릴리스 18.3.0에서 `ingress`는 359 MiB를 사용했습니다.
 
+That command runs the overlay once: `npm run update` and the next `npm start` leave it out. To keep it, put `COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml` in `config.env`, then run `npm start`.
+
 ### 확장 오버레이 및 선택 프로필 (16+ GB 서버)
 
 `docker-compose.scale.yml`을 함께 적용하면 PostgreSQL, ClickHouse, Valkey 메모리 한도를 높이고 필요에 따라 Docker Compose 프로필로 전용 `worker`, `telemetry-writer`, `pgbouncer` 계층을 분리할 수 있습니다.
 
-```bash
-sh ./Scripts/Install/WithConfig.sh docker compose \
-  -f docker-compose.yml -f docker-compose.scale.yml \
-  --profile worker --profile telemetry-writer --profile pgbouncer up -d
+```ini title="config.env"
+COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml
+COMPOSE_PROFILES=worker,telemetry-writer,pgbouncer
+DISABLE_QUEUE_WORKERS=true
+TELEMETRY_WRITER_URL=http://telemetry-writer:3002
+DATABASE_HOST=pgbouncer
+DATABASE_PORT=6432
 ```
+
+Put these in `config.env`, keeping only the profiles you use and their settings from the table below, then run `npm start`. `npm start` and `npm run update` run Compose with `config.env`, so both keep the overlay and its profiles. `COMPOSE_PROFILES` lists every profile you use: with the bundled ClamAV, `COMPOSE_PROFILES=clamav,worker`. If you keep a `docker-compose.override.yml`, name it last, as in `COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml:docker-compose.override.yml`: Compose reads it by itself only while `COMPOSE_FILE` is unset.
 
 | 프로필 | 추가되는 구성 | 일치하는 `config.env` 설정 |
 | --- | --- | --- |
 | `worker` | 전용 BullMQ 큐 워커(`WORKER_REPLICAS`, 기본값 `2`). | `app`이 API/UI/수집만 처리하도록 `DISABLE_QUEUE_WORKERS=true`를 설정합니다. |
 | `telemetry-writer` | 고정 크기 ClickHouse 팬인 쓰기 계층(`TELEMETRY_WRITER_REPLICAS`, 기본값 `2`). | `TELEMETRY_WRITER_URL=http://telemetry-writer:3002`를 설정합니다. |
 | `pgbouncer` | 내부 포트 `6432`의 PgBouncer 트랜잭션 커넥션 풀러. | `DATABASE_HOST=pgbouncer`와 `DATABASE_PORT=6432`를 설정합니다. |
+
+`npm start` stops before it starts anything while `config.env` hands work to a tier that would not run, and says what to add: `DISABLE_QUEUE_WORKERS=true` with no `worker` service would leave the queues to nobody, so no notification would be sent and no scheduled job run. When a tier runs on another server, such as workers that share this server's Valkey, name it in `config.env`, as in `ONEUPTIME_TIERS_ON_OTHER_HOSTS=worker`.
 
 `worker` 컨테이너는 큐 워커만 시작하고(`APP_ROLE=worker`), `telemetry-writer` 컨테이너는 텔레메트리 엔드포인트만 시작합니다(`APP_ROLE=telemetry-writer`). 둘 다 API, UI, 문서를 제공하지 않으며 gRPC를 통한 OTLP나 MQTT도 수신하지 않습니다. 둘 중 하나가 API, UI, 문서도 시작하게 하려면 `config.env`에 `WORKER_APP_ROLE=all` 또는 `TELEMETRY_WRITER_APP_ROLE=all`을 설정하세요.
 

@@ -551,21 +551,30 @@ COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml npm start
 
 این هم‌پوشان `ingress` را به ۵۱۲ MiB و nginx درون آن را به دو worker محدود می‌کند، به جای یک worker برای هر هسته، پس روی سروری با هسته‌های بیشتر حافظهٔ بیشتری لازم ندارد. برای تعداد دیگری، `NGINX_WORKER_PROCESSES` را در `config.env` تنظیم کنید و فرمان بالا را دوباره اجرا کنید: هر worker حدود ۷ MiB مصرف می‌کند و با چهار worker، مصرف `ingress` روی نسخهٔ 18.3.0 برابر ۳۵۹ MiB بود.
 
+That command runs the overlay once: `npm run update` and the next `npm start` leave it out. To keep it, put `COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml` in `config.env`, then run `npm start`.
+
 ### هم‌پوشان مقیاس و پروفایل‌های اختیاری (سرورهای ۱۶+ GB)
 
 فایل `docker-compose.scale.yml` را لایه‌گذاری کنید تا سقف حافظهٔ PostgreSQL، ClickHouse و Valkey بالاتر برود و در صورت نیاز لایه‌های اختصاصی `worker`، `telemetry-writer` و `pgbouncer` را با پروفایل‌های Docker Compose جدا کنید:
 
-```bash
-sh ./Scripts/Install/WithConfig.sh docker compose \
-  -f docker-compose.yml -f docker-compose.scale.yml \
-  --profile worker --profile telemetry-writer --profile pgbouncer up -d
+```ini title="config.env"
+COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml
+COMPOSE_PROFILES=worker,telemetry-writer,pgbouncer
+DISABLE_QUEUE_WORKERS=true
+TELEMETRY_WRITER_URL=http://telemetry-writer:3002
+DATABASE_HOST=pgbouncer
+DATABASE_PORT=6432
 ```
+
+Put these in `config.env`, keeping only the profiles you use and their settings from the table below, then run `npm start`. `npm start` and `npm run update` run Compose with `config.env`, so both keep the overlay and its profiles. `COMPOSE_PROFILES` lists every profile you use: with the bundled ClamAV, `COMPOSE_PROFILES=clamav,worker`. If you keep a `docker-compose.override.yml`, name it last, as in `COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml:docker-compose.override.yml`: Compose reads it by itself only while `COMPOSE_FILE` is unset.
 
 | پروفایل | چه چیزی اضافه می‌کند | تنظیمات متناظر در `config.env` |
 | --- | --- | --- |
 | `worker` | پردازشگرهای اختصاصی صف BullMQ (`WORKER_REPLICAS`، پیش‌فرض `2`). | `DISABLE_QUEUE_WORKERS=true` را بگذارید تا `app` فقط API/UI/دریافت را پاسخ دهد. |
 | `telemetry-writer` | لایهٔ نویسندهٔ fan-in با اندازهٔ ثابت برای ClickHouse (`TELEMETRY_WRITER_REPLICAS`، پیش‌فرض `2`). | `TELEMETRY_WRITER_URL=http://telemetry-writer:3002` را بگذارید. |
 | `pgbouncer` | استخر اتصال تراکنشی PgBouncer روی پورت داخلی `6432`. | `DATABASE_HOST=pgbouncer` و `DATABASE_PORT=6432` را بگذارید. |
+
+`npm start` stops before it starts anything while `config.env` hands work to a tier that would not run, and says what to add: `DISABLE_QUEUE_WORKERS=true` with no `worker` service would leave the queues to nobody, so no notification would be sent and no scheduled job run. When a tier runs on another server, such as workers that share this server's Valkey, name it in `config.env`, as in `ONEUPTIME_TIERS_ON_OTHER_HOSTS=worker`.
 
 کانتینرهای `worker` فقط پردازشگرهای صف را راه‌اندازی می‌کنند (`APP_ROLE=worker`) و کانتینرهای `telemetry-writer` فقط endpointهای تله‌متری را (`APP_ROLE=telemetry-writer`): هیچ‌کدام API، رابط کاربری یا مستندات را ارائه نمی‌دهند و به OTLP روی gRPC یا MQTT گوش نمی‌دهند. برای اینکه یکی از آن‌ها API، رابط کاربری و مستندات را هم راه‌اندازی کند، `WORKER_APP_ROLE=all` یا `TELEMETRY_WRITER_APP_ROLE=all` را در `config.env` بگذارید.
 

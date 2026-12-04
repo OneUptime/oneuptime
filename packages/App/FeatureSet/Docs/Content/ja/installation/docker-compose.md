@@ -551,21 +551,30 @@ COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml npm start
 
 このオーバーレイは `ingress` を 512 MiB に、その中の nginx をコアごとに 1 つではなく 2 つの worker に制限するため、コア数の多いサーバーでも必要なメモリは増えません。別の数にするには、`config.env` で `NGINX_WORKER_PROCESSES` を設定し、上のコマンドをもう一度実行します。worker 1 つあたり約 7 MiB を使い、4 つの場合、リリース 18.3.0 で `ingress` が使ったのは 359 MiB でした。
 
+That command runs the overlay once: `npm run update` and the next `npm start` leave it out. To keep it, put `COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml` in `config.env`, then run `npm start`.
+
 ### スケールオーバーレイと任意プロファイル（16+ GB サーバー）
 
 `docker-compose.scale.yml` を重ねると、PostgreSQL・ClickHouse・Valkey のメモリ上限が引き上げられ、必要に応じて Docker Compose プロファイルで専用の `worker`、`telemetry-writer`、`pgbouncer` 層を分離できます。
 
-```bash
-sh ./Scripts/Install/WithConfig.sh docker compose \
-  -f docker-compose.yml -f docker-compose.scale.yml \
-  --profile worker --profile telemetry-writer --profile pgbouncer up -d
+```ini title="config.env"
+COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml
+COMPOSE_PROFILES=worker,telemetry-writer,pgbouncer
+DISABLE_QUEUE_WORKERS=true
+TELEMETRY_WRITER_URL=http://telemetry-writer:3002
+DATABASE_HOST=pgbouncer
+DATABASE_PORT=6432
 ```
+
+Put these in `config.env`, keeping only the profiles you use and their settings from the table below, then run `npm start`. `npm start` and `npm run update` run Compose with `config.env`, so both keep the overlay and its profiles. `COMPOSE_PROFILES` lists every profile you use: with the bundled ClamAV, `COMPOSE_PROFILES=clamav,worker`. If you keep a `docker-compose.override.yml`, name it last, as in `COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml:docker-compose.override.yml`: Compose reads it by itself only while `COMPOSE_FILE` is unset.
 
 | プロファイル | 追加されるもの | 対応する `config.env` 設定 |
 | --- | --- | --- |
 | `worker` | 専用の BullMQ キューワーカー（`WORKER_REPLICAS`、既定値 `2`）。 | `app` が API・UI・取り込みのみを担当するよう `DISABLE_QUEUE_WORKERS=true` を設定します。 |
 | `telemetry-writer` | 固定サイズの ClickHouse ファンイン書き込み層（`TELEMETRY_WRITER_REPLICAS`、既定値 `2`）。 | `TELEMETRY_WRITER_URL=http://telemetry-writer:3002` を設定します。 |
 | `pgbouncer` | 内部ポート `6432` の PgBouncer トランザクション接続プーラー。 | `DATABASE_HOST=pgbouncer` と `DATABASE_PORT=6432` を設定します。 |
+
+`npm start` stops before it starts anything while `config.env` hands work to a tier that would not run, and says what to add: `DISABLE_QUEUE_WORKERS=true` with no `worker` service would leave the queues to nobody, so no notification would be sent and no scheduled job run. When a tier runs on another server, such as workers that share this server's Valkey, name it in `config.env`, as in `ONEUPTIME_TIERS_ON_OTHER_HOSTS=worker`.
 
 `worker` コンテナーはキューワーカーだけを起動し（`APP_ROLE=worker`）、`telemetry-writer` コンテナーはテレメトリのエンドポイントだけを起動します（`APP_ROLE=telemetry-writer`）。どちらも API、UI、ドキュメントを提供せず、gRPC 経由の OTLP や MQTT も待ち受けません。どちらかで API、UI、ドキュメントも起動するには、`config.env` で `WORKER_APP_ROLE=all` または `TELEMETRY_WRITER_APP_ROLE=all` を設定します。
 

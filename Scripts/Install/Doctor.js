@@ -31,6 +31,7 @@ const {
 } = require("./Preflight");
 const { MARKS, listed } = require("./StartOutput");
 const { NODE_HEAP_SETTINGS } = require("./MemoryBudget");
+const { runningFindings, hasOverrideFileIn } = require("./ScaleTiers");
 
 /*
  * WHY
@@ -53,6 +54,9 @@ const { NODE_HEAP_SETTINGS } = require("./MemoryBudget");
  *     (NGINX_HTTP2=off), which is meant to last only until an upgrade.
  *   - Docker, and every service of this install: running and healthy, or
  *     which one is not, with the last lines of its log.
+ *   - The scale overlay's tiers config.env hands work to (a worker for
+ *     DISABLE_QUEUE_WORKERS=true, ...): in the Compose project COMPOSE_FILE
+ *     and COMPOSE_PROFILES make, or at least running (ScaleTiers.js).
  *   - OneUptime answers at the ingress on this server.
  *   - HOST reaches this OneUptime from outside the containers: it asks HOST
  *     for a proof the server signed, so another server at that address is
@@ -1805,6 +1809,20 @@ const run = async (options) => {
           },
           settings,
         ),
+      );
+
+      // The scale overlay's tiers config.env hands work to (ScaleTiers.js).
+      add(
+        runningFindings({
+          values: composeEnv,
+          servicesOutput: services.stdout,
+          containers: parsedContainers,
+          runCommand: runInCwd,
+          cwd: cwd,
+          hasOverrideFile: hasOverrideFileIn(cwd, fs),
+        }).map((entry) => {
+          return finding(entry.level, entry.message, entry.fix);
+        }),
       );
     }
 

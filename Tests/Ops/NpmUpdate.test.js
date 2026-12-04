@@ -1419,6 +1419,142 @@ describe("npm run update", () => {
     }
   });
 
+  /*
+   * The Docker Compose guide's scale overlay, kept in config.env (#12928).
+   * npm run update ends in npm start, whose `docker compose up
+   * --remove-orphans` removed the worker containers the guide used to start
+   * with -f and --profile, while config.env still left the queues to them.
+   * With the guide's config.env lines, every Compose command of the update -
+   * the pull, npm start's checks and its up - gets the overlay and its
+   * profiles, so the workers are pulled and started with the new release.
+   */
+  test("keeps the scale overlay's tiers that config.env names, for the pull, npm start's checks and its up", () => {
+    const directory = fs.mkdtempSync(
+      path.join(os.tmpdir(), "oneuptime-npm-update-scale-"),
+    );
+    const calls = path.join(directory, "calls.log");
+    const bin = path.join(directory, "bin");
+    const guide = fs.readFileSync(
+      path.join(
+        REPO_ROOT,
+        "packages",
+        "App",
+        "FeatureSet",
+        "Docs",
+        "Content",
+        "en",
+        "installation",
+        "docker-compose.md",
+      ),
+      "utf8",
+    );
+    const section = guide.slice(
+      guide.indexOf("### Scale overlay and opt-in profiles"),
+    );
+    const open = '```ini title="config.env"\n';
+    const start = section.indexOf(open) + open.length;
+    const guideLines = section
+      .slice(start, section.indexOf("\n```", start))
+      .split("\n");
+    const kept =
+      "COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml COMPOSE_PROFILES=worker,telemetry-writer,pgbouncer";
+
+    try {
+      scratchInstall(directory, {
+        update: ROOT_PACKAGE.scripts.update,
+        start: ROOT_PACKAGE.scripts.start,
+        "status-check": "echo status-check >> calls.log",
+      });
+      fs.writeFileSync(path.join(directory, "config.example.env"), TEMPLATE);
+      fs.writeFileSync(
+        path.join(directory, "config.env"),
+        `${TEMPLATE}\n${guideLines.join("\n")}\n`,
+      );
+      // The project Compose renders with them: the stock services and the three tiers.
+      fs.writeFileSync(
+        path.join(directory, "rendered.json"),
+        JSON.stringify({
+          services: {
+            app: { environment: { PORT: "3002" } },
+            postgres: {},
+            valkey: {},
+            clickhouse: {},
+            worker: { deploy: { replicas: 2 } },
+            "telemetry-writer": { deploy: { replicas: 2 } },
+            pgbouncer: {},
+          },
+        }),
+      );
+      fs.mkdirSync(bin, { recursive: true });
+      fs.writeFileSync(
+        path.join(bin, "docker"),
+        [
+          "#!/bin/sh",
+          'echo "docker $* | COMPOSE_FILE=$COMPOSE_FILE COMPOSE_PROFILES=$COMPOSE_PROFILES" >> "$ONEUPTIME_TEST_CALLS"',
+          'case "$*" in',
+          '  "info "*) echo "29.8.1|16000000000|/" ;;',
+          '  "compose version"*) echo "5.5.1" ;;',
+          `  "compose config --format json") cat "${path.join(directory, "rendered.json")}" ;;`,
+          '  "compose ps --all --quiet app") echo 0123456789ab ;;',
+          `  "inspect 0123456789ab") echo '[{"State":{"Running":true},"Config":{"Env":["APP_VERSION=1.0.0"],"Labels":{}}}]' ;;`,
+          '  "compose run "*) echo oneuptime-database:created ;;',
+          "esac",
+          "exit 0",
+          "",
+        ].join("\n"),
+        { mode: 0o755 },
+      );
+      fs.writeFileSync(
+        path.join(bin, "git"),
+        [
+          "#!/bin/sh",
+          'case "$*" in',
+          '  "symbolic-ref --quiet --short HEAD") echo release ;;',
+          '  "rev-parse --abbrev-ref --symbolic-full-name @{u}") echo origin/release ;;',
+          `  "rev-parse HEAD"|"rev-parse @{u}") echo ${HEAD} ;;`,
+          "esac",
+          "exit 0",
+          "",
+        ].join("\n"),
+        { mode: 0o755 },
+      );
+
+      const result = spawnSync("npm", ["run", "update"], {
+        cwd: directory,
+        env: npmEnvironment(bin, {
+          ONEUPTIME_TEST_CALLS: calls,
+          ONEUPTIME_SKIP_BACKUP: "true",
+        }),
+        encoding: "utf8",
+        timeout: 120 * 1000,
+      });
+      const recorded = fs.readFileSync(calls, "utf8").trim().split("\n");
+      const output = `${result.stdout || ""}${result.stderr || ""}`;
+      const compose = (command) => {
+        return recorded.filter((call) => {
+          return call.startsWith(`docker compose ${command} `);
+        });
+      };
+
+      expect({ status: result.status, output }).toEqual({
+        status: 0,
+        output: expect.any(String),
+      });
+      expect(compose("pull")).toEqual([`docker compose pull | ${kept}`]);
+      expect(compose("config")).toEqual([
+        `docker compose config --format json | ${kept}`,
+      ]);
+      expect(compose("up")).toEqual([
+        `docker compose up --remove-orphans -d | ${kept}`,
+      ]);
+      expect(output).toContain(
+        "  ✓ The worker, telemetry-writer and pgbouncer services that config.env hands work to start with OneUptime.",
+      );
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   test("as a script, a refused fast-forward exits 1, so npm run update stops before pulling images", () => {
     const directory = fs.mkdtempSync(
       path.join(os.tmpdir(), "oneuptime-update-script-"),

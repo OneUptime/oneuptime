@@ -127,7 +127,9 @@ const running = (service, extra) => {
 
 /*
  * A fake `docker`: { containers, logs: { service: text }, free (bytes),
- * dockerFails } -> runCommand(command, args), recording each call.
+ * dockerFails, services (the project's, SERVICES by default), labelled
+ * (what `docker ps` finds by Compose's labels) } -> runCommand(command,
+ * args), recording each call.
  */
 const fakeDocker = (state) => {
   const calls = [];
@@ -166,7 +168,11 @@ const fakeDocker = (state) => {
     }
 
     if (args[0] === "compose" && args[1] === "config") {
-      return ok(`${SERVICES.join("\n")}\n`);
+      return ok(`${(given.services || SERVICES).join("\n")}\n`);
+    }
+
+    if (args[0] === "ps") {
+      return ok(given.labelled || "");
     }
 
     if (args[0] === "compose" && args[1] === "ps") {
@@ -361,6 +367,7 @@ const runDoctor = async (options) => {
       docker: docker,
       network: network,
       certificates: certificates,
+      cwd: directory,
     };
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
@@ -697,6 +704,122 @@ describe("the services", () => {
     ].join("\n");
 
     expect(logLinesOf(log, 2)).toEqual(["second", "Error: third | with a bar"]);
+  });
+});
+
+/*
+ * The scale overlay's tiers config.env hands work to (#12928): an update run
+ * by hand, or before config.env named the overlay, can leave the app with
+ * DISABLE_QUEUE_WORKERS=true and no worker, and nothing working the queues.
+ */
+describe("the scale overlay's tiers", () => {
+  const TIERS_CONFIG = [
+    "DISABLE_QUEUE_WORKERS=true",
+    "TELEMETRY_WRITER_URL=http://telemetry-writer:3002",
+    "DATABASE_HOST=pgbouncer",
+  ];
+
+  test("DISABLE_QUEUE_WORKERS=true and no worker anywhere is something to fix, with the settings that keep one", async () => {
+    const result = await runDoctor({
+      argv: ["--all"],
+      config: healthyConfig([
+        "DISABLE_QUEUE_WORKERS=true",
+        "COMPOSE_PROFILES=clamav",
+      ]),
+    });
+
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      "  ✗ DISABLE_QUEUE_WORKERS=true leaves the queues to worker containers, and none runs: this Compose project has no worker service, so nothing sends notifications, runs scheduled jobs or processes probe results and telemetry.\n      Fix: Add COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml and COMPOSE_PROFILES=clamav,worker to config.env, or set DISABLE_QUEUE_WORKERS=false, so the app works the queues. If the workers run on another server and share this one's Valkey, set ONEUPTIME_TIERS_ON_OTHER_HOSTS=worker. Then run npm start.",
+    );
+    // Asked by Compose's labels too, as `docker compose ps` may not list a service the project left out.
+    expect(result.docker.calls).toContain(
+      `docker ps --quiet --filter label=com.docker.compose.project.working_dir=${result.cwd} --filter label=com.docker.compose.service=worker`,
+    );
+  });
+
+  test.each([
+    [
+      "listed by docker compose ps",
+      {
+        containers: SERVICES.concat(["worker"]).map((service) => {
+          return running(service);
+        }),
+      },
+    ],
+    ["found by Compose's labels", { labelled: "0123456789ab\n" }],
+  ])(
+    "worker containers that run while config.env leaves their service out are worth a look: the next npm start stops (%s)",
+    async (_how, docker) => {
+      const result = await runDoctor({
+        config: healthyConfig(["DISABLE_QUEUE_WORKERS=true"]),
+        docker: docker,
+      });
+
+      expect(result.output).toContain(
+        "  ! worker containers run, and DISABLE_QUEUE_WORKERS=true hands them work, but COMPOSE_FILE and COMPOSE_PROFILES in config.env leave the worker service out: the next npm start or npm run update stops before it starts anything.\n      Fix: Add COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml and COMPOSE_PROFILES=worker to config.env, then run npm start.",
+      );
+      expect(result.output).not.toContain("✗ DISABLE_QUEUE_WORKERS");
+    },
+  );
+
+  test("with the tiers in the project, it is the services check that looks at their containers", async () => {
+    const services = SERVICES.concat([
+      "worker",
+      "telemetry-writer",
+      "pgbouncer",
+    ]);
+    const result = await runDoctor({
+      config: healthyConfig(TIERS_CONFIG),
+      docker: {
+        services: services,
+        containers: services.map((service) => {
+          return running(service);
+        }),
+      },
+    });
+
+    expect(result.code).toBe(0);
+    expect(result.output).toBe(
+      ["Checking this OneUptime:", "", "Everything looks right."].join("\n"),
+    );
+  });
+
+  test("each tier config.env hands work to that is neither in the project nor running has its own line", async () => {
+    const result = await runDoctor({ config: healthyConfig(TIERS_CONFIG) });
+
+    expect(
+      result.output.split("\n").filter((line) => {
+        return line.startsWith("  ✗ ");
+      }),
+    ).toEqual([
+      "  ✗ DISABLE_QUEUE_WORKERS=true leaves the queues to worker containers, and none runs: this Compose project has no worker service, so nothing sends notifications, runs scheduled jobs or processes probe results and telemetry.",
+      "  ✗ TELEMETRY_WRITER_URL=http://telemetry-writer:3002 sends telemetry's ClickHouse inserts to telemetry-writer containers, and none runs: this Compose project has no telemetry-writer service, so logs, traces and metrics are not stored.",
+      "  ✗ DATABASE_HOST=pgbouncer connects OneUptime to PostgreSQL through a pgbouncer container, and none runs: this Compose project has no pgbouncer service, so OneUptime cannot reach its database.",
+    ]);
+  });
+
+  test("a tier named in ONEUPTIME_TIERS_ON_OTHER_HOSTS is not looked for here", async () => {
+    const result = await runDoctor({
+      config: healthyConfig([
+        "DISABLE_QUEUE_WORKERS=true",
+        "ONEUPTIME_TIERS_ON_OTHER_HOSTS=worker",
+      ]),
+    });
+
+    expect(result.code).toBe(0);
+    expect(result.output).not.toContain("worker");
+  });
+
+  test("the stock install hands no tier work, and is not asked about any", async () => {
+    const result = await runDoctor({});
+
+    expect(result.output).not.toContain("COMPOSE_PROFILES");
+    expect(
+      result.docker.calls.filter((call) => {
+        return call.startsWith("docker ps ");
+      }),
+    ).toEqual([]);
   });
 });
 

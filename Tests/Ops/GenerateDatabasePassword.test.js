@@ -779,9 +779,14 @@ describe("wiring", () => {
       }
       /*
        * The modules the steps require besides one another: the one every
-       * step marks its lines with, and the one that sizes the memory limits.
+       * step marks its lines with, the one that sizes the memory limits, and
+       * the one that knows the scale overlay's tiers.
        */
-      for (const file of ["StartOutput.js", "MemoryBudget.js"]) {
+      for (const file of [
+        "StartOutput.js",
+        "MemoryBudget.js",
+        "ScaleTiers.js",
+      ]) {
         fs.copyFileSync(
           path.join(REPO_ROOT, "Scripts", "Install", file),
           path.join(directory, "Scripts", "Install", file),
