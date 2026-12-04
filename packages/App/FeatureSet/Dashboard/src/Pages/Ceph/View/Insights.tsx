@@ -32,6 +32,7 @@ import TimeRangeZoomHint from "Common/UI/Components/Charts/TimeRangeZoom/TimeRan
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import { chartWordsInReadersLanguage } from "../../../Components/Metrics/Utils/ChartWordsInReadersLanguage";
+import { getSeriesNamedBy } from "../../../Utils/MetricSeriesKeys";
 
 /*
  * Curated MetricView presets sharing one time-range state — the Ceph
@@ -47,7 +48,8 @@ interface MetricSpec {
   legendUnit: string;
   metricName: string;
   aggregation: AggregationType;
-  groupByAttributes?: boolean | undefined;
+  // What tells the chart's lines apart: a pool or an OSD (#12723). Unset: one line.
+  seriesKeys?: Array<string> | undefined;
 }
 
 function buildQuery(
@@ -71,19 +73,16 @@ function buildQuery(
         aggegationType: spec.aggregation,
         aggregateBy: {},
       },
-      ...(spec.groupByAttributes
-        ? {
-            /*
-             * Still each series' whole map (#12507): with no getSeries this chart
-             * draws every series of the fleet as one line, and what it should draw
-             * instead - a line each, or one total - is #12723.
-             */
-            groupBy: {
-              attributes: true,
-            },
-          }
-        : {}),
+      /*
+       * A line each pool or OSD, named for it, and MetricView's top 10 of
+       * them by default (#12723). Grouped by each series' whole map with
+       * no getSeries, the chart drew every one as one zig-zag line.
+       */
+      ...(spec.seriesKeys ? { groupByAttributeKeys: spec.seriesKeys } : {}),
     },
+    getSeries: spec.seriesKeys
+      ? getSeriesNamedBy(spec.seriesKeys, spec.legend)
+      : undefined,
   };
 }
 
@@ -120,7 +119,7 @@ function getCapacityQueries(cluster: string): Array<MetricQueryConfigData> {
         legendUnit: "bytes",
         metricName: "ceph_pool_stored",
         aggregation: AggregationType.Max,
-        groupByAttributes: true,
+        seriesKeys: ["pool_id"],
       },
       cluster,
     ),
@@ -138,7 +137,7 @@ function getLatencyQueries(cluster: string): Array<MetricQueryConfigData> {
         legendUnit: "ms",
         metricName: "ceph_osd_apply_latency_ms",
         aggregation: AggregationType.Avg,
-        groupByAttributes: true,
+        seriesKeys: ["ceph_daemon"],
       },
       cluster,
     ),
@@ -151,7 +150,7 @@ function getLatencyQueries(cluster: string): Array<MetricQueryConfigData> {
         legendUnit: "ms",
         metricName: "ceph_osd_commit_latency_ms",
         aggregation: AggregationType.Avg,
-        groupByAttributes: true,
+        seriesKeys: ["ceph_daemon"],
       },
       cluster,
     ),
