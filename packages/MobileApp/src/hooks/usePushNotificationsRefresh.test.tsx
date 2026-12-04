@@ -19,6 +19,8 @@ import { resetPushRefreshWindows } from "../notifications/pushRefresh";
 
 const mockFetchIncidents: jest.Mock = jest.fn();
 const mockFetchAlerts: jest.Mock = jest.fn();
+const mockFetchIncidentStates: jest.Mock = jest.fn();
+const mockFetchAlertStates: jest.Mock = jest.fn();
 
 jest.mock("../api/pushDevice", () => {
   return {
@@ -55,6 +57,9 @@ jest.mock("../api/incidents", () => {
     fetchIncidents: (...args: unknown[]) => {
       return mockFetchIncidents(...args);
     },
+    fetchIncidentStates: (...args: unknown[]) => {
+      return mockFetchIncidentStates(...args);
+    },
   };
 });
 
@@ -62,6 +67,9 @@ jest.mock("../api/alerts", () => {
   return {
     fetchAlerts: (...args: unknown[]) => {
       return mockFetchAlerts(...args);
+    },
+    fetchAlertStates: (...args: unknown[]) => {
+      return mockFetchAlertStates(...args);
     },
   };
 });
@@ -105,6 +113,8 @@ beforeEach(() => {
   resetPushRefreshWindows();
   mockFetchIncidents.mockResolvedValue({ data: [], count: 3 });
   mockFetchAlerts.mockResolvedValue({ data: [], count: 4 });
+  mockFetchIncidentStates.mockResolvedValue([]);
+  mockFetchAlertStates.mockResolvedValue([]);
   jest
     .spyOn(setupModule, "setupNotificationChannels")
     .mockResolvedValue(undefined as never);

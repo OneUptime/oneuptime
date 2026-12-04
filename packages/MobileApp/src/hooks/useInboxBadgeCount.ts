@@ -5,9 +5,15 @@ import {
   type Query,
   type QueryClient,
 } from "@tanstack/react-query";
-import { fetchIncidents } from "../api/incidents";
-import { fetchAlerts } from "../api/alerts";
-import type { AlertItem, IncidentItem, ListResponse } from "../api/types";
+import { fetchIncidents, fetchIncidentStates } from "../api/incidents";
+import { fetchAlerts, fetchAlertStates } from "../api/alerts";
+import type {
+  AlertItem,
+  AlertState,
+  IncidentItem,
+  IncidentState,
+  ListResponse,
+} from "../api/types";
 import { useSelectedProjectId } from "./useProject";
 import {
   useProductsOffOnServer,
@@ -27,7 +33,13 @@ export interface InboxCategoryCounts {
  * (notifications/pushRefresh). Asking the server on a timer is the safety
  * net for what no push says - someone else resolving one, an incident that
  * paged nobody here - so it asks once every two minutes: two requests, one
- * a minute, where it was four a minute.
+ * a minute.
+ *
+ * Which incidents and alerts are open is by the project's states
+ * (utils/resolvedState), which the counts read from react-query's cache:
+ * asked again once they are ten minutes old, rather than with every count.
+ * The timer asked eight times a minute before - each count and the states
+ * it was counted by, every 30 seconds.
  *
  * Only while the app is on the screen and the phone has a network
  * (api/queryManagers): the timer asks nothing in the background, and nothing
@@ -36,6 +48,7 @@ export interface InboxCategoryCounts {
  */
 export const BADGE_POLL_INTERVAL_MS: number = 2 * 60 * 1000;
 export const BADGE_STALE_AFTER_MS: number = 30 * 1000;
+export const BADGE_STATES_STALE_AFTER_MS: number = 10 * 60 * 1000;
 
 const BADGE_QUERY_OPTIONS: {
   staleTime: number;
@@ -104,11 +117,20 @@ export function useInboxCategoryCounts(): InboxCategoryCounts {
       Error
     > = new QueryObserver<ListResponse<IncidentItem>, Error>(queryClient, {
       queryKey: ["incidents", "unresolved-count", projectId],
-      queryFn: (): Promise<ListResponse<IncidentItem>> => {
+      queryFn: async (): Promise<ListResponse<IncidentItem>> => {
+        const states: IncidentState[] = await queryClient.fetchQuery({
+          queryKey: ["incident-states", projectId],
+          queryFn: (): Promise<IncidentState[]> => {
+            return fetchIncidentStates(projectId);
+          },
+          staleTime: BADGE_STATES_STALE_AFTER_MS,
+        });
+
         return fetchIncidents(projectId, {
           skip: 0,
           limit: 1,
           unresolvedOnly: true,
+          states: states,
         });
       },
       ...BADGE_QUERY_OPTIONS,
@@ -139,11 +161,20 @@ export function useInboxCategoryCounts(): InboxCategoryCounts {
       Error
     > = new QueryObserver<ListResponse<AlertItem>, Error>(queryClient, {
       queryKey: ["alerts", "unresolved-count", projectId],
-      queryFn: (): Promise<ListResponse<AlertItem>> => {
+      queryFn: async (): Promise<ListResponse<AlertItem>> => {
+        const states: AlertState[] = await queryClient.fetchQuery({
+          queryKey: ["alert-states", projectId],
+          queryFn: (): Promise<AlertState[]> => {
+            return fetchAlertStates(projectId);
+          },
+          staleTime: BADGE_STATES_STALE_AFTER_MS,
+        });
+
         return fetchAlerts(projectId, {
           skip: 0,
           limit: 1,
           unresolvedOnly: true,
+          states: states,
         });
       },
       ...BADGE_QUERY_OPTIONS,

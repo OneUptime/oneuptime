@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
 import {
   BADGE_POLL_INTERVAL_MS,
   BADGE_STALE_AFTER_MS,
+  BADGE_STATES_STALE_AFTER_MS,
   useInboxBadgeCount,
 } from "./useInboxBadgeCount";
 import { startQueryManagers, stopQueryManagers } from "../api/queryManagers";
@@ -23,6 +24,8 @@ import { createQueryWrapper } from "../__tests__/testSupport";
 
 const mockFetchIncidents: jest.Mock = jest.fn();
 const mockFetchAlerts: jest.Mock = jest.fn();
+const mockFetchIncidentStates: jest.Mock = jest.fn();
+const mockFetchAlertStates: jest.Mock = jest.fn();
 
 jest.mock("./useProject", () => {
   return {
@@ -37,6 +40,9 @@ jest.mock("../api/incidents", () => {
     fetchIncidents: (...args: unknown[]) => {
       return mockFetchIncidents(...args);
     },
+    fetchIncidentStates: (...args: unknown[]) => {
+      return mockFetchIncidentStates(...args);
+    },
   };
 });
 
@@ -44,6 +50,9 @@ jest.mock("../api/alerts", () => {
   return {
     fetchAlerts: (...args: unknown[]) => {
       return mockFetchAlerts(...args);
+    },
+    fetchAlertStates: (...args: unknown[]) => {
+      return mockFetchAlertStates(...args);
     },
   };
 });
@@ -140,20 +149,24 @@ beforeEach(() => {
   mockNetInfo.listeners = [];
   mockFetchIncidents.mockResolvedValue({ data: [], count: 3 });
   mockFetchAlerts.mockResolvedValue({ data: [], count: 4 });
+  mockFetchIncidentStates.mockResolvedValue([]);
+  mockFetchAlertStates.mockResolvedValue([]);
   addAppStateListener = jest
     .spyOn(AppState, "addEventListener")
     .mockReturnValue({ remove: jest.fn() } as never);
   startQueryManagers();
   /*
    * The app's own defaults - every other query asks whatever NetInfo says,
-   * and refetches on nothing - so what the badge does is what it asks for.
+   * and refetches on nothing - so what the badge does is what it asks for. A
+   * query nothing shows stays until the test clears it, as it stays a day in
+   * the app (a day-long timer would outlive the test run).
    */
   client = new QueryClient({
     defaultOptions: {
       queries: {
         ...appQueryClient.getDefaultOptions().queries,
         retry: false,
-        gcTime: 0,
+        gcTime: Infinity,
       },
     },
   });
@@ -179,6 +192,25 @@ describe("While the app is on the screen", () => {
     // Five more of each in ten minutes: ten requests, one a minute.
     expect(mockFetchIncidents).toHaveBeenCalledTimes(1 + 5);
     expect(mockFetchAlerts).toHaveBeenCalledTimes(1 + 5);
+  });
+
+  test("the project's states the counts are by are asked once every ten minutes, not with every count", async () => {
+    expect(BADGE_STATES_STALE_AFTER_MS).toBe(10 * ONE_MINUTE_MS);
+
+    await renderBadge();
+    expect(mockFetchIncidentStates).toHaveBeenCalledTimes(1);
+    expect(mockFetchAlertStates).toHaveBeenCalledTimes(1);
+
+    // Four more asks of each count before the states are ten minutes old.
+    await advance(9 * ONE_MINUTE_MS);
+    expect(mockFetchIncidents).toHaveBeenCalledTimes(1 + 4);
+    expect(mockFetchIncidentStates).toHaveBeenCalledTimes(1);
+    expect(mockFetchAlertStates).toHaveBeenCalledTimes(1);
+
+    // The ask at ten minutes reads them again.
+    await advance(ONE_MINUTE_MS + 1000);
+    expect(mockFetchIncidentStates).toHaveBeenCalledTimes(2);
+    expect(mockFetchAlertStates).toHaveBeenCalledTimes(2);
   });
 
   test("a count that changed shows at the next ask", async () => {
