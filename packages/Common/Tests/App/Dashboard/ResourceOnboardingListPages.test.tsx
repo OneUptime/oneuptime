@@ -333,6 +333,10 @@ beforeEach(() => {
     );
   }) as never);
   jest.spyOn(ModelAPI, "getItem").mockResolvedValue(null as never);
+  // Cloud Environments' Cloud Account chip counts its accounts in one grouped read (#12685).
+  jest
+    .spyOn(ModelAPI, "countByGroup")
+    .mockResolvedValue({ groups: [], hasMore: false });
   jest.spyOn(ModelAPI, "create").mockImplementation(((options: {
     model: BaseModel;
   }): Promise<never> => {

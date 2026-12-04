@@ -41,33 +41,47 @@ jest.mock("../../../UI/Components/ModelTable/ModelTable", () => {
 
 import AppPlatformEnvironments from "../../../../App/FeatureSet/Dashboard/src/Pages/AppPlatforms/Environments";
 import AppPlatformsApps from "../../../../App/FeatureSet/Dashboard/src/Pages/AppPlatforms/Apps";
-import CloudAppsTable from "../../../../App/FeatureSet/Dashboard/src/Components/AppPlatforms/CloudAppsTable";
+import CloudAppsTable, {
+  getAllAppsEnvironmentQuery,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/AppPlatforms/CloudAppsTable";
 import {
+  APPS_ENVIRONMENT_RELATION,
   APP_PLATFORMS_APPS_TABLE_ID,
   APP_PLATFORMS_ENVIRONMENTS_TABLE_ID,
   CLOUD_ACCOUNT_FACET_KEY,
   CLOUD_ACCOUNT_FACET_LABEL,
   CLOUD_ACCOUNT_FACET_OPERATORS,
-  CloudAccountEnvironment,
-  NO_ENVIRONMENT_ID,
   getAppsCloudAccountFacet,
   getAppsCloudAccountQueryValue,
   getCloudAccountFacetOptions,
-  getEnvironmentIdsForAccounts,
   getEnvironmentsCloudAccountFacet,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/AppPlatforms/AppPlatformsAccountFacet";
+import { fetchEnvironmentCloudAccountOptions } from "../../../../App/FeatureSet/Dashboard/src/Components/AppPlatforms/AppPlatformsAccountOptions";
 import {
   getAppPlatformsAppsRoute,
   getAppPlatformsEnvironmentsRoute,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/AppPlatforms/AppPlatformsListRoutes";
-import { FilterChipDropdownOption } from "../../../../App/FeatureSet/Dashboard/src/Components/ResourceOwners/FilterChipDropdownTypes";
+import {
+  FacetColumnQuery,
+  buildFacetColumnQuery,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/ResourceOwners/FacetColumnQuery";
+import {
+  FilterChipDropdownOption,
+  FilterOperator,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/ResourceOwners/FilterChipDropdownTypes";
 import { ResourceFacet } from "../../../../App/FeatureSet/Dashboard/src/Components/ResourceOwners/ResourceFacet";
 import PageComponentProps from "../../../../App/FeatureSet/Dashboard/src/Pages/PageComponentProps";
 import CloudResource from "../../../Models/DatabaseModels/CloudResource";
 import Route from "../../../Types/API/Route";
 import Includes from "../../../Types/BaseDatabase/Includes";
 import IncludesNoneOrNull from "../../../Types/BaseDatabase/IncludesNoneOrNull";
+import IsNull from "../../../Types/BaseDatabase/IsNull";
+import NotNull from "../../../Types/BaseDatabase/NotNull";
 import { CloudResourceKind } from "../../../Types/Cloud/CloudResourceKind";
+import {
+  CountByGroupResult,
+  CountByGroupRow,
+} from "../../../Types/Database/CountByGroup";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
@@ -118,12 +132,31 @@ const ROWS: Array<CloudResource> = [
   environmentRow(NO_ACCOUNT, "aws", undefined, "AWS ECS · us-east-1"),
 ];
 
-function environmentsById(): Map<string, CloudResource> {
-  return new Map<string, CloudResource>(
-    ROWS.map((row: CloudResource): [string, CloudResource] => {
-      return [row._id!.toString(), row];
-    }),
-  );
+/*
+ * The environments by cloud and account, as the server's grouped count
+ * answers them: each pair once, with how many environments hold it - the
+ * NULL account its own group.
+ */
+function groupsOf(rows: Array<CloudResource>): CountByGroupResult {
+  const groups: Map<string, CountByGroupRow> = new Map<
+    string,
+    CountByGroupRow
+  >();
+
+  for (const row of rows) {
+    const provider: string | null = (row.cloudProvider as string) ?? null;
+    const accountId: string | null = row.cloudAccountId ?? null;
+    const key: string = JSON.stringify([provider, accountId]);
+    const group: CountByGroupRow = groups.get(key) || {
+      values: { cloudProvider: provider, cloudAccountId: accountId },
+      count: 0,
+    };
+
+    group.count++;
+    groups.set(key, group);
+  }
+
+  return { groups: Array.from(groups.values()), hasMore: false };
 }
 
 // Opens a URL - its query string included - as the browser would.
@@ -187,6 +220,9 @@ beforeEach(() => {
     skip: 0,
     limit: 100,
   } as never);
+  getJestSpyOn(ModelAPI, "countByGroup").mockResolvedValue(
+    groupsOf(ROWS) as never,
+  );
 });
 
 afterEach(() => {
@@ -229,71 +265,187 @@ describe("the accounts the chip offers", () => {
   });
 });
 
-describe("the environments and apps the chip keeps to", () => {
-  const environments: Map<string, CloudAccountEnvironment> = environmentsById();
+/*
+ * All Apps' chip filters an app through the environment it runs in, which
+ * the database joins (#12685): the chip's accounts are added to the list's
+ * own filter on the environment. It wrote the ids of the environments in
+ * those accounts instead - worked out from the first 10,000 environments
+ * the page had read - as an IN list.
+ */
+describe("the apps the chip keeps to: through their environment", () => {
+  const facet: ResourceFacet = getAppsCloudAccountFacet(
+    fetchEnvironmentCloudAccountOptions,
+  );
+  const environmentsFacet: ResourceFacet = getEnvironmentsCloudAccountFacet(
+    async (): Promise<Array<FilterChipDropdownOption>> => {
+      return [];
+    },
+  );
 
-  test("'is' keeps the environments of the accounts picked", () => {
-    expect(
-      getEnvironmentIdsForAccounts({
-        environments,
-        accountIds: [AWS_ACCOUNT, GCP_PROJECT],
-        operator: "is",
-      }),
-    ).toEqual([ECS_PROD, CLOUD_RUN]);
+  // What the chip writes into All Apps' query, over the list's own filter.
+  function chipQuery(
+    values: Array<string>,
+    operator: FilterOperator,
+    existingValue: unknown = getAllAppsEnvironmentQuery(),
+  ): FacetColumnQuery | null {
+    return buildFacetColumnQuery({
+      facet,
+      operator,
+      values,
+      existingValue,
+    });
+  }
+
+  test("'is' adds the accounts picked to the list's filter on the environment", () => {
+    const written: FacetColumnQuery = chipQuery(
+      [AWS_ACCOUNT, GCP_PROJECT],
+      "is",
+    )!;
+
+    expect(written.field).toBe("cloudResource");
+
+    const environment: JSONObject = written.value as JSONObject;
+
+    // Archived environments stay out, and only App Platforms' own count.
+    expect(Object.keys(environment).sort()).toEqual([
+      "cloudAccountId",
+      "cloudResourceKind",
+      "isArchived",
+    ]);
+    expect(environment["isArchived"]).toBe(false);
+    expect(environment["cloudResourceKind"]).toBe(
+      CloudResourceKind.Environment,
+    );
+    expect(valuesOf(environment["cloudAccountId"])).toEqual([
+      AWS_ACCOUNT,
+      GCP_PROJECT,
+    ]);
   });
 
   /*
-   * As All Environments' own chip is answered: the server's NOT IN leaves
-   * out an environment whose account column holds nothing, so All Apps
-   * leaves its apps out too - the same chip keeps the same environments
-   * on both lists (the UI review of #6149).
+   * As All Environments' chip asks it of an environment: "is not" keeps an
+   * environment whose account column holds nothing, as every "is not"
+   * keeps an empty value (#10581). The same chip set the same way keeps
+   * the same environments on both lists; All Apps' own list of ids left
+   * such an environment out, so the two lists disagreed.
    */
-  test("'is not' keeps every other account's environments; one that names no account is in neither", () => {
-    expect(
-      getEnvironmentIdsForAccounts({
-        environments,
-        accountIds: [AWS_ACCOUNT],
-        operator: "is_not",
-      }),
-    ).toEqual([ECS_STAGING, CLOUD_RUN]);
-    expect(
-      getEnvironmentIdsForAccounts({
-        environments,
-        accountIds: [AWS_ACCOUNT, OTHER_AWS_ACCOUNT, GCP_PROJECT],
-        operator: "is_not",
-      }),
-    ).toEqual([]);
-    // A blank pick (a hand-edited address) matches no environment either way.
-    for (const operator of ["is", "is_not"] as const) {
-      expect(
-        getEnvironmentIdsForAccounts({
-          environments,
-          accountIds: ["", " "],
-          operator,
-        }),
-      ).toEqual(operator === "is" ? [] : [ECS_PROD, ECS_STAGING, CLOUD_RUN]);
+  test("the same pick asks the same of an environment on both lists", () => {
+    const picks: Array<[Array<string>, FilterOperator]> = [
+      [[AWS_ACCOUNT], "is"],
+      [[AWS_ACCOUNT, GCP_PROJECT], "is"],
+      [[AWS_ACCOUNT], "is_not"],
+      [[AWS_ACCOUNT, OTHER_AWS_ACCOUNT, GCP_PROJECT], "is_not"],
+    ];
+
+    for (const [values, operator] of picks) {
+      const onAnApp: JSONObject | undefined = getAppsCloudAccountQueryValue(
+        values,
+        operator,
+      );
+
+      expect(onAnApp).toEqual({
+        cloudAccountId: environmentsFacet.toQueryValue!(values, operator),
+      });
     }
+
+    expect(
+      (chipQuery([AWS_ACCOUNT], "is_not")!.value as JSONObject)[
+        "cloudAccountId"
+      ],
+    ).toBeInstanceOf(IncludesNoneOrNull);
   });
 
-  test("All Apps asks for those environments' apps, and for none when no environment is left", () => {
+  test("a pick of nothing asks nothing; 'is empty' asks about the environment's account, never whether the app has an environment", () => {
+    expect(chipQuery([], "is")).toBeNull();
+    expect(chipQuery([], "is_not")).toBeNull();
+
+    // Only a hand-edited address asks these.
+    const empty: JSONObject = chipQuery([], "is_empty")!.value as JSONObject;
+    const notEmpty: JSONObject = chipQuery([], "is_not_empty")!
+      .value as JSONObject;
+
+    expect(empty["cloudAccountId"]).toBeInstanceOf(IsNull);
+    expect(empty["isArchived"]).toBe(false);
+    expect(notEmpty["cloudAccountId"]).toBeInstanceOf(NotNull);
+    expect(notEmpty["cloudResourceKind"]).toBe(CloudResourceKind.Environment);
+  });
+
+  test("the list's own filter is copied, never changed: the next read starts from it again", () => {
+    const listFilter: JSONObject = getAllAppsEnvironmentQuery() as JSONObject;
+
+    chipQuery([AWS_ACCOUNT], "is", listFilter);
+
+    expect(listFilter).toEqual({
+      isArchived: false,
+      cloudResourceKind: CloudResourceKind.Environment,
+    });
+    // And each read gets a filter of its own.
+    expect(getAllAppsEnvironmentQuery()).not.toBe(getAllAppsEnvironmentQuery());
+  });
+});
+
+/*
+ * Both chips offer the accounts the environments are in, from one grouped
+ * count of them by cloud and account (#12685): each account once, however
+ * many environments hold it. They read every environment's cloud and
+ * account, the first 10,000, and an account whose environments were all
+ * past those was never offered.
+ */
+describe("the accounts the chips read", () => {
+  test("one grouped count of App Platforms' unarchived environments by cloud and account, and no list of them", async () => {
+    const options: Array<FilterChipDropdownOption> =
+      await fetchEnvironmentCloudAccountOptions();
+
+    const counts: Array<Props> = (
+      ModelAPI.countByGroup as unknown as MockFunction
+    ).mock.calls.map((call: Array<unknown>): Props => {
+      return call[0] as Props;
+    });
+
+    expect(counts).toHaveLength(1);
+    expect(counts[0]!["modelType"]).toBe(CloudResource);
+    expect(counts[0]!["query"]).toEqual({
+      isArchived: false,
+      cloudResourceKind: CloudResourceKind.Environment,
+    });
+    expect(counts[0]!["groupBy"]).toEqual(["cloudProvider", "cloudAccountId"]);
+    expect(ModelAPI.getList).not.toHaveBeenCalled();
+
+    // Each account once, under its cloud; the environment naming none offers none.
     expect(
-      valuesOf(
-        getAppsCloudAccountQueryValue({
-          environments,
-          accountIds: [OTHER_AWS_ACCOUNT],
-          operator: "is",
-        }),
-      ),
-    ).toEqual([ECS_STAGING]);
+      options.map((option: FilterChipDropdownOption) => {
+        return [option.value, option.group];
+      }),
+    ).toEqual([
+      [AWS_ACCOUNT, "AWS"],
+      [OTHER_AWS_ACCOUNT, "AWS"],
+      [GCP_PROJECT, "Google Cloud"],
+    ]);
+  });
+
+  test("an account however many environments hold is offered once, as their telemetry names it", async () => {
+    getJestSpyOn(ModelAPI, "countByGroup").mockResolvedValue({
+      groups: [
+        {
+          values: { cloudProvider: "aws", cloudAccountId: AWS_ACCOUNT },
+          count: 12437,
+        },
+        {
+          values: { cloudProvider: "gcp", cloudAccountId: GCP_PROJECT },
+          count: 3,
+        },
+        { values: { cloudProvider: null, cloudAccountId: null }, count: 40 },
+      ],
+      hasMore: false,
+    } as never);
+
     expect(
-      valuesOf(
-        getAppsCloudAccountQueryValue({
-          environments,
-          accountIds: ["000000000000"],
-          operator: "is",
-        }),
+      (await fetchEnvironmentCloudAccountOptions()).map(
+        (option: FilterChipDropdownOption) => {
+          return option.value;
+        },
       ),
-    ).toEqual([NO_ENVIRONMENT_ID]);
+    ).toEqual([AWS_ACCOUNT, GCP_PROJECT]);
   });
 });
 
@@ -320,20 +472,26 @@ describe("the chip on each list", () => {
     );
   });
 
-  test("All Apps filters an app by its environment, offering the accounts it has read", () => {
-    const facet: ResourceFacet = getAppsCloudAccountFacet(environmentsById());
+  test("All Apps filters an app through its environment, offering the accounts All Environments' chip offers", () => {
+    const facet: ResourceFacet = getAppsCloudAccountFacet(
+      fetchEnvironmentCloudAccountOptions,
+    );
 
     expect(facet.key).toBe(CLOUD_ACCOUNT_FACET_KEY);
-    expect(facet.queryField).toBe("cloudResourceId");
+    expect(facet.label).toBe(CLOUD_ACCOUNT_FACET_LABEL);
+    expect(facet.queryField).toBe(APPS_ENVIRONMENT_RELATION);
+    expect(facet.queryField).toBe("cloudResource");
     expect(facet.supportedOperators).toEqual(["is", "is_not"]);
+    // Read once when the list opens, as All Environments reads them.
+    expect(facet.options).toBeUndefined();
+    expect(facet.fetchOptions).toBe(fetchEnvironmentCloudAccountOptions);
     expect(
-      (facet.options || []).map((option: FilterChipDropdownOption) => {
-        return option.value;
-      }),
-    ).toEqual([AWS_ACCOUNT, OTHER_AWS_ACCOUNT, GCP_PROJECT]);
-    expect(valuesOf(facet.toQueryValue!([GCP_PROJECT], "is"))).toEqual([
-      CLOUD_RUN,
-    ]);
+      valuesOf(
+        (facet.toQueryValue!([GCP_PROJECT], "is") as JSONObject)[
+          "cloudAccountId"
+        ],
+      ),
+    ).toEqual([GCP_PROJECT]);
   });
 });
 
@@ -460,20 +618,34 @@ describe("All Environments", () => {
 
     expect(lastTableProps()["query"][CLOUD_ACCOUNT_FACET_KEY]).toBeUndefined();
 
-    // The accounts are read once, of the environments the list holds.
+    /*
+     * The accounts are counted once, of the environments the list holds
+     * (#12685), never read: nothing asks for a list of environments.
+     */
+    await waitFor(() => {
+      expect(ModelAPI.countByGroup).toHaveBeenCalledTimes(1);
+    });
+
+    const count: Props = (ModelAPI.countByGroup as unknown as MockFunction).mock
+      .calls[0]![0] as Props;
+
+    expect(count["query"]).toEqual({
+      isArchived: false,
+      cloudResourceKind: CloudResourceKind.Environment,
+    });
+    expect(count["groupBy"]).toEqual(["cloudProvider", "cloudAccountId"]);
+
     const reads: Array<Props> = (
       ModelAPI.getList as unknown as MockFunction
     ).mock.calls.map((call: Array<unknown>): Props => {
       return call[0] as Props;
     });
-    const accountRead: Props | undefined = reads.find((read: Props) => {
-      return Boolean(read["select"]?.["cloudAccountId"]);
-    });
 
-    expect(accountRead?.["query"]).toEqual({
-      isArchived: false,
-      cloudResourceKind: CloudResourceKind.Environment,
-    });
+    expect(
+      reads.find((read: Props) => {
+        return Boolean(read["select"]?.["cloudAccountId"]);
+      }),
+    ).toBeUndefined();
   });
 });
 
@@ -488,17 +660,26 @@ describe("All Apps", () => {
       expect(modelTableMock).toHaveBeenCalled();
     });
 
+    // Every query the table was handed, from its first: none without the chip.
     for (const call of modelTableMock.mock.calls) {
-      expect(valuesOf((call[0] as Props)["query"]["cloudResourceId"])).toEqual([
-        ECS_PROD,
-        CLOUD_RUN,
+      const query: JSONObject = (call[0] as Props)["query"];
+      const environment: JSONObject = query["cloudResource"] as JSONObject;
+
+      expect(Object.keys(query)).toEqual(["cloudResource"]);
+      expect(environment["isArchived"]).toBe(false);
+      expect(environment["cloudResourceKind"]).toBe(
+        CloudResourceKind.Environment,
+      );
+      expect(valuesOf(environment["cloudAccountId"])).toEqual([
+        AWS_ACCOUNT,
+        GCP_PROJECT,
       ]);
     }
 
     expect(lastTableProps()["topContent"]).toBeTruthy();
   });
 
-  test("opened without one: every environment's apps, the chip offered above them", async () => {
+  test("opened without one: every environment's apps, through their environment, the chip offered above them", async () => {
     await renderPage(
       AppPlatformsApps,
       `/dashboard/${PROJECT_ID}/app-platforms/apps`,
@@ -510,15 +691,65 @@ describe("All Apps", () => {
 
     const props: Props = lastTableProps();
 
-    expect(valuesOf(props["query"]["cloudResourceId"])).toEqual([
-      ECS_PROD,
-      ECS_STAGING,
-      CLOUD_RUN,
-      NO_ACCOUNT,
-    ]);
+    // No list of environment ids: the environment each app runs in.
+    expect(props["query"]).toEqual({
+      cloudResource: {
+        isArchived: false,
+        cloudResourceKind: CloudResourceKind.Environment,
+      },
+    });
+    // Each row reads where its environment is, through the same relation.
+    expect(props["selectMoreFields"]["cloudResource"]).toEqual({
+      cloudPlatform: true,
+      cloudAccountId: true,
+      cloudRegion: true,
+    });
 
     render(<MemoryRouter>{props["topContent"]}</MemoryRouter>);
     expect(await screen.findByText("Cloud Account")).toBeInTheDocument();
+  });
+
+  test("the page counts the environments, and never reads them", async () => {
+    await renderPage(
+      AppPlatformsApps,
+      `/dashboard/${PROJECT_ID}/app-platforms/apps`,
+    );
+
+    await waitFor(() => {
+      expect(modelTableMock).toHaveBeenCalled();
+      expect(ModelAPI.countByGroup).toHaveBeenCalledTimes(1);
+    });
+
+    const counts: Array<Props> = (
+      ModelAPI.count as unknown as MockFunction
+    ).mock.calls.map((call: Array<unknown>): Props => {
+      return call[0] as Props;
+    });
+
+    expect(counts).toHaveLength(1);
+    expect(counts[0]!["modelType"]).toBe(CloudResource);
+    expect(counts[0]!["query"]).toEqual({
+      isArchived: false,
+      cloudResourceKind: CloudResourceKind.Environment,
+    });
+    // The page's reads before the table's own: none lists an environment.
+    expect(ModelAPI.getList).not.toHaveBeenCalled();
+  });
+
+  test("a project with no environment yet sees the showcase, and no list", async () => {
+    getJestSpyOn(ModelAPI, "count").mockResolvedValue(0 as never);
+
+    await renderPage(
+      AppPlatformsApps,
+      `/dashboard/${PROJECT_ID}/app-platforms/apps`,
+    );
+
+    await waitFor(() => {
+      expect(ModelAPI.count).toHaveBeenCalledTimes(1);
+    });
+
+    expect(modelTableMock).not.toHaveBeenCalled();
+    expect(ModelAPI.countByGroup).not.toHaveBeenCalled();
   });
 
   test("an environment's own Apps tab has one environment and no chip, whatever the address says", () => {
