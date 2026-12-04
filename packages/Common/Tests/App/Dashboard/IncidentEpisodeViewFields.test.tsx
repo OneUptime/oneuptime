@@ -180,6 +180,7 @@ import Navigation from "../../../UI/Utils/Navigation";
 import PermissionUtil from "../../../UI/Utils/Permission";
 import UserUtil from "../../../UI/Utils/User";
 import ProjectUtil from "../../../UI/Utils/Project";
+import ModelListCache from "../../../UI/Utils/ModelListCache";
 import {
   EMPTY_VALUE_MARK,
   EMPTY_VALUE_TEST_ID,
@@ -535,6 +536,8 @@ beforeEach((): void => {
   changeStateProps.current = null;
   changeStateHistory.length = 0;
   rolesProps.current = null;
+  // The project's states are read through the cache (#12706): each test reads its own.
+  ModelListCache.invalidateAll();
 
   getListMock.mockResolvedValue(emptyList() as never);
   getCommonHeadersMock.mockReturnValue({} as never);
@@ -1176,6 +1179,158 @@ describe("Incident Episode overview: loading and layout", () => {
       screen.getByRole("group", { name: "Episode timing" }),
     ).toBeInTheDocument();
     expect(screen.getByText("Episode Severity")).toBeInTheDocument();
+  });
+});
+
+/*
+ * #12706: the page reads the project's states once, through the cache, and
+ * hands them and the timeline to its header, which then reads neither
+ * (EpisodeHeaderHandedItsStates) - as an incident's page does (#12443).
+ */
+describe("Incident Episode overview: the project's states, read once", () => {
+  // The project's states, and the episode's timeline through them.
+  const serveStates: () => {
+    states: Array<IncidentState>;
+    timeline: Array<IncidentEpisodeStateTimeline>;
+  } = (): {
+    states: Array<IncidentState>;
+    timeline: Array<IncidentEpisodeStateTimeline>;
+  } => {
+    const ackState: IncidentState = new IncidentState();
+    ackState.id = new ObjectID(ACK_STATE_ID);
+    ackState.name = "Acknowledged";
+    ackState.isAcknowledgedState = true;
+
+    const resolvedState: IncidentState = new IncidentState();
+    resolvedState.id = new ObjectID(RESOLVED_STATE_ID);
+    resolvedState.name = "Resolved";
+    resolvedState.isResolvedState = true;
+
+    const ackTimeline: IncidentEpisodeStateTimeline =
+      new IncidentEpisodeStateTimeline();
+    ackTimeline.incidentStateId = new ObjectID(ACK_STATE_ID);
+    ackTimeline.startsAt = new Date("2026-01-01T00:10:00.000Z");
+
+    const states: Array<IncidentState> = [ackState, resolvedState];
+    const timeline: Array<IncidentEpisodeStateTimeline> = [ackTimeline];
+
+    getListMock.mockImplementation((...args: Array<any>) => {
+      const modelType: unknown = args[0]?.modelType;
+
+      if (modelType === IncidentState) {
+        return Promise.resolve({
+          data: states,
+          count: states.length,
+          skip: 0,
+          limit: states.length,
+        });
+      }
+
+      if (modelType === IncidentEpisodeStateTimeline) {
+        return Promise.resolve({
+          data: timeline,
+          count: timeline.length,
+          skip: 0,
+          limit: timeline.length,
+        });
+      }
+
+      return Promise.resolve(emptyList());
+    });
+
+    return { states, timeline };
+  };
+
+  test("reads them once on a first load, through the cache, and hands them and the timeline to the header", async () => {
+    const served: {
+      states: Array<IncidentState>;
+      timeline: Array<IncidentEpisodeStateTimeline>;
+    } = serveStates();
+
+    await renderPage({});
+
+    await waitFor((): void => {
+      expect(changeStateProps.current).not.toBeNull();
+    });
+
+    expect(listCallsFor(IncidentState)).toHaveLength(1);
+    expect(listCallsFor(IncidentEpisodeStateTimeline)).toHaveLength(1);
+
+    // As an incident's page reads them: the project's, every flag, archived too.
+    const request: Record<string, any> = listCallsFor(IncidentState)[0]![0];
+
+    expect(request["query"]).toEqual({
+      projectId: new ObjectID(PROJECT_ID),
+    });
+    expect(request["select"]).toEqual(
+      expect.objectContaining({
+        name: true,
+        color: true,
+        order: true,
+        isCreatedState: true,
+        isAcknowledgedState: true,
+        isResolvedState: true,
+        isArchived: true,
+      }),
+    );
+
+    expect(changeStateProps.current!["states"]).toEqual(served.states);
+    expect(changeStateProps.current!["stateTimeline"]).toEqual(served.timeline);
+  });
+
+  test("a state action reads the timeline again, and not the states", async () => {
+    const served: {
+      states: Array<IncidentState>;
+      timeline: Array<IncidentEpisodeStateTimeline>;
+    } = serveStates();
+
+    await renderPage({});
+
+    await waitFor((): void => {
+      expect(changeStateProps.current).not.toBeNull();
+    });
+
+    await act(async () => {
+      await changeStateProps.current!["onActionComplete"]();
+    });
+
+    expect(listCallsFor(IncidentEpisodeStateTimeline)).toHaveLength(2);
+    expect(listCallsFor(IncidentState)).toHaveLength(1);
+    // The header still holds the states the page read first.
+    expect(changeStateProps.current!["states"]).toEqual(served.states);
+  });
+
+  test("an episode opened again within the minute reads no states", async () => {
+    serveStates();
+
+    await renderPage({});
+    cleanup();
+
+    await renderPage({});
+
+    await waitFor((): void => {
+      expect(changeStateProps.current).not.toBeNull();
+    });
+
+    expect(listCallsFor(IncidentState)).toHaveLength(1);
+    // Its timeline is its own: read each time.
+    expect(listCallsFor(IncidentEpisodeStateTimeline)).toHaveLength(2);
+  });
+
+  test("a change on the Incident States settings page drops them: the next open reads them", async () => {
+    serveStates();
+
+    await renderPage({});
+    cleanup();
+
+    // What IncidentState's settings page does once it changes one.
+    ModelListCache.invalidate(IncidentState);
+
+    await renderPage({});
+
+    await waitFor((): void => {
+      expect(listCallsFor(IncidentState)).toHaveLength(2);
+    });
   });
 });
 

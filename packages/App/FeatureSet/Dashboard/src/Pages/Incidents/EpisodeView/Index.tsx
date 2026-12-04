@@ -39,6 +39,8 @@ import IncidentEpisode from "Common/Models/DatabaseModels/IncidentEpisode";
 import IncidentSeverity from "Common/Models/DatabaseModels/IncidentSeverity";
 import IncidentState from "Common/Models/DatabaseModels/IncidentState";
 import IncidentEpisodeStateTimeline from "Common/Models/DatabaseModels/IncidentEpisodeStateTimeline";
+import ProjectUtil from "Common/UI/Utils/Project";
+import IncidentStateUtil from "../../../Utils/IncidentState";
 import getLabelsFormField from "../../../Utils/Form/LabelsFormField";
 import React, {
   FunctionComponent,
@@ -239,7 +241,16 @@ const IncidentEpisodeView: FunctionComponent<
   const currentModelIdRef: MutableRefObject<string> =
     useRef<string>(modelIdString);
 
-  const fetchData: () => Promise<void> = async (): Promise<void> => {
+  /*
+   * A first load reads everything; a background refresh - after a state
+   * action, an edit, somebody else's change - keeps the project's states it
+   * holds (#12706).
+   */
+  const fetchData: (options?: {
+    isBackgroundRefresh?: boolean | undefined;
+  }) => Promise<void> = async (
+    options: { isBackgroundRefresh?: boolean | undefined } = {},
+  ): Promise<void> => {
     // The episode this fetch was started for, captured with this render.
     const requestedModelId: string = modelIdString;
 
@@ -255,7 +266,7 @@ const IncidentEpisodeView: FunctionComponent<
       const [firstMember, episodeTimelines, stateList, loaded]: [
         Incident | null,
         ListResult<IncidentEpisodeStateTimeline>,
-        ListResult<IncidentState>,
+        Array<IncidentState> | null,
         IncidentEpisode | null,
       ] = await Promise.all([
         /*
@@ -292,22 +303,18 @@ const IncidentEpisodeView: FunctionComponent<
             startsAt: SortOrder.Ascending,
           },
         }),
-        ModelAPI.getList({
-          modelType: IncidentState,
-          query: {},
-          limit: LIMIT_PER_PROJECT,
-          skip: 0,
-          select: {
-            _id: true,
-            name: true,
-            isAcknowledgedState: true,
-            isResolvedState: true,
-            order: true,
-          },
-          sort: {
-            order: SortOrder.Ascending,
-          },
-        }),
+        /*
+         * The project's states: on a first load, through the cache - one
+         * read a minute however many episodes and incidents are opened -
+         * and handed to the header too (#12706, as #12443 did for an
+         * incident's page). Nothing this page does changes them, so a
+         * refresh keeps the ones it holds.
+         */
+        options.isBackgroundRefresh
+          ? Promise.resolve(null)
+          : IncidentStateUtil.getIncidentStatesToDraw(
+              ProjectUtil.getCurrentProjectId(),
+            ),
         ModelAPI.getItem({
           modelType: IncidentEpisode,
           id: modelId,
@@ -342,7 +349,11 @@ const IncidentEpisodeView: FunctionComponent<
       setSnapshotMemberId(firstMember?.id?.toString() || undefined);
 
       setEpisode(loaded);
-      setIncidentStates(stateList.data as IncidentState[]);
+
+      if (stateList) {
+        setIncidentStates(stateList);
+      }
+
       setEpisodeStateTimeline(
         episodeTimelines.data as IncidentEpisodeStateTimeline[],
       );
@@ -387,7 +398,7 @@ const IncidentEpisodeView: FunctionComponent<
   }, [modelIdString]);
 
   const refreshInPlace: () => void = (): void => {
-    fetchData().catch((err: Error) => {
+    fetchData({ isBackgroundRefresh: true }).catch((err: Error) => {
       setRefreshError(BaseAPI.getFriendlyMessage(err));
     });
   };
@@ -669,6 +680,9 @@ const IncidentEpisodeView: FunctionComponent<
           ...getOpenInChatActions(channelLinks),
         ]}
         refreshToken={headerRefreshToken}
+        // What this page read, so the header reads neither again (#12706).
+        states={incidentStates}
+        stateTimeline={episodeStateTimeline}
         onPostUpdate={
           heroPostUpdate.canPostUpdate ? heroPostUpdate.openComposer : undefined
         }
@@ -682,7 +696,8 @@ const IncidentEpisodeView: FunctionComponent<
           });
           // Acknowledging it ends the reader's own page, if they had one.
           passOn.refresh();
-          await fetchData();
+          // The header waits for the timeline it is handed to be read again.
+          await fetchData({ isBackgroundRefresh: true });
         }}
       />
       {passOn.dialog}

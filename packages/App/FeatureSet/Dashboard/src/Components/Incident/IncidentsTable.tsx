@@ -50,6 +50,7 @@ import IncidentOwnerTeam from "Common/Models/DatabaseModels/IncidentOwnerTeam";
 import IncidentOwnerUser from "Common/Models/DatabaseModels/IncidentOwnerUser";
 import IncidentSeverity from "Common/Models/DatabaseModels/IncidentSeverity";
 import IncidentState from "Common/Models/DatabaseModels/IncidentState";
+import IncidentStateUtil from "../../Utils/IncidentState";
 import IncidentTemplate from "Common/Models/DatabaseModels/IncidentTemplate";
 import OwnersCell from "../ResourceOwners/OwnersCell";
 import useResourceOwners, {
@@ -467,34 +468,21 @@ const IncidentsTable: FunctionComponent<ComponentProps> = (
     },
   });
 
-  // Fetch incident states on mount
+  /*
+   * The project's incident states, as an incident's page draws them, through the
+   * cache (#12706): going from the list to an incident and back reads them once
+   * a minute, one entry shared with the incident's page. The Incident States
+   * settings page drops them when it changes one.
+   */
   useEffect(() => {
     const fetchIncidentStates: () => Promise<void> =
       async (): Promise<void> => {
         try {
-          const result: ListResult<IncidentState> =
-            await ModelAPI.getList<IncidentState>({
-              modelType: IncidentState,
-              query: {
-                projectId: ProjectUtil.getCurrentProjectId()!,
-              },
-              limit: 99,
-              skip: 0,
-              select: {
-                _id: true,
-                name: true,
-                color: true,
-                order: true,
-                isArchived: true,
-                isResolvedState: true,
-                isAcknowledgedState: true,
-                isCreatedState: true,
-              },
-              sort: {
-                order: SortOrder.Ascending,
-              },
-            });
-          setIncidentStates(result.data);
+          setIncidentStates(
+            await IncidentStateUtil.getIncidentStatesToDraw(
+              ProjectUtil.getCurrentProjectId(),
+            ),
+          );
         } catch (err) {
           setErrorWhatFailed(
             translationKey("The incident states could not be loaded."),
