@@ -371,14 +371,15 @@ describe("TraceAggregationService", () => {
       expect(query).toContain(
         "quantile(0.5)(durationUnixNano) / 1000000 AS val",
       );
-      // The alias binds as an Identifier param (same as the logs builder).
-      expect(query).toMatch(
-        /attributes\[\{p\d+:String\}\] AS \{p\d+:Identifier\}/,
-      );
+      /*
+       * The key is bound; the alias is written as text (as the logs builder
+       * writes it): ClickHouse 24.8 refuses one bound as a parameter (#12724).
+       */
+      expect(query).toMatch(/attributes\[\{p\d+:String\}\] AS dim_0_url_host/);
       expect(query).toContain("mapContains(attributes, ");
       expect(query).toContain(" GROUP BY bucket, dim_0_url_host");
       expect(paramValues(statement)).toContain("url.host");
-      expect(paramValues(statement)).toContain("dim_0_url_host");
+      expect(paramValues(statement)).not.toContain("dim_0_url_host");
     });
 
     test("timeseries caps series to pre-resolved top dimension values", () => {
@@ -493,8 +494,11 @@ describe("TraceAggregationService", () => {
       expect(query).toContain(
         " GROUP BY bucket, dim_0_url_host, dim_1_url_host",
       );
-      expect(paramValues(statement)).toContain("dim_0_url_host");
-      expect(paramValues(statement)).toContain("dim_1_url_host");
+      // Written as text, never bound (#12724).
+      expect(query).toContain(" AS dim_0_url_host");
+      expect(query).toContain(" AS dim_1_url_host");
+      expect(paramValues(statement)).not.toContain("dim_0_url_host");
+      expect(paramValues(statement)).not.toContain("dim_1_url_host");
     });
 
     test("Service dimension is restricted to telemetry-service spans", () => {
