@@ -98,6 +98,12 @@ import GlobalConfigService from "Common/Server/Services/GlobalConfigService";
 import { getClickhouseDiskSnapshots } from "Common/Server/Utils/AnalyticsDatabase/ClickhouseCapacity";
 import { shouldWaitForAsyncInsert } from "Common/Server/Services/AnalyticsDatabaseService";
 import CustomDomainServerReadiness from "Common/Server/Utils/CustomDomain/CustomDomainServerReadiness";
+import { getInstallationHealthAnswerForReader } from "Common/Server/Utils/InstanceHealth/StoredInstallationHealthAnswer";
+import { readInstallationHealthHistory } from "Common/Server/Utils/InstanceHealth/InstallationHealthHistory";
+import {
+  InstallationHealthHistoryAnswer,
+  INSTALLATION_HEALTH_HISTORY_DEFAULT_DAYS,
+} from "Common/Types/InstallationHealth/InstallationHealthHistory";
 import ServerSetupChecklist from "Common/Server/Utils/ServerSetup/ServerSetupChecklist";
 import { getServerInstallKind } from "Common/Server/Utils/ServerSetup/ServerInstallKind";
 import { getMigrateJob } from "Common/Server/Utils/ServerSetup/MigrateJob";
@@ -2325,21 +2331,41 @@ const answerInstallationHealth: (options: {
     next: NextFunction,
   ): Promise<void> => {
     try {
-      const facts: InstallationHealthFacts = await getInstallationHealthFacts();
+      const checkLive: () => Promise<InstallationHealthAnswer> =
+        async (): Promise<InstallationHealthAnswer> => {
+          return InstallationHealthUtil.getAnswer({
+            facts: await getInstallationHealthFacts(),
+            addressProof: options.withAddressProof
+              ? CustomDomainServerReadiness.createProof()
+              : null,
+            checkedAt: OneUptimeDate.getCurrentDate().toISOString(),
+          });
+        };
 
-      if (options.withOpenedAddress) {
-        facts.addressMismatch = getOpenedAddressMismatch(req.query["openedAt"]);
-      }
+      /*
+       * The Admin Dashboard's GET is served the answer the Workers kept
+       * while it is younger than 5 minutes, and ?live=true checks again
+       * (#12786). The POST of npm run doctor and diagnose.sh always checks
+       * live.
+       */
+      const kept: InstallationHealthAnswer = options.withAddressProof
+        ? await checkLive()
+        : await getInstallationHealthAnswerForReader({
+            isLiveAsked: req.query["live"] === "true",
+            checkLive: checkLive,
+          });
 
-      const answer: InstallationHealthAnswer = InstallationHealthUtil.getAnswer(
-        {
-          facts: facts,
-          addressProof: options.withAddressProof
-            ? CustomDomainServerReadiness.createProof()
-            : null,
-          checkedAt: OneUptimeDate.getCurrentDate().toISOString(),
-        },
-      );
+      /*
+       * Where the Admin Dashboard was opened (#12777) is this request's
+       * alone: its finding joins the answer served, never the answer kept
+       * for the next reader, who may have opened it elsewhere.
+       */
+      const answer: InstallationHealthAnswer = options.withOpenedAddress
+        ? InstallationHealthUtil.withAddressMismatch({
+            answer: kept,
+            mismatch: getOpenedAddressMismatch(req.query["openedAt"]),
+          })
+        : kept;
 
       return Response.sendJsonObjectResponse(
         req,
@@ -2388,6 +2414,41 @@ router.post(
   "/network",
   MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
   answerNetworkCheck({ runsCheck: true }),
+);
+
+/*
+ * What needed attention, and when (#12786): the record the Workers keep
+ * every 5 minutes (InstanceHealth:RecordFindings) - each finding's periods,
+ * each day's score, the stretches no check ran, and whether the Workers
+ * still record. ?days= (1 to 90, 30 by default) and ?timezone= (an IANA
+ * zone, UTC otherwise), which the days are counted in. Every edition.
+ * With what changed on the server in that time (#12800): process starts,
+ * version changes, settings saved and migrations run.
+ */
+router.get(
+  "/findings-history",
+  MasterAdminAuthorization.isAuthorizedMasterAdminOrMasterApiKeyMiddleware,
+  async (
+    req: ExpressRequest,
+    res: ExpressResponse,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const history: InstallationHealthHistoryAnswer =
+        await readInstallationHealthHistory({
+          days: req.query["days"],
+          timezone: req.query["timezone"],
+        });
+
+      return Response.sendJsonObjectResponse(
+        req,
+        res,
+        JSON.parse(JSON.stringify(history)) as JSONObject,
+      );
+    } catch (err) {
+      return next(err);
+    }
+  },
 );
 
 /*
@@ -2610,6 +2671,25 @@ router.get(
         ),
       ]);
 
+      /*
+       * What needed attention over the last 30 days, and when (#12786): the
+       * record the Workers keep, its days counted in UTC. With what changed
+       * on the server (#12800), whoever saved settings named by their id
+       * alone: the bundle leaves the server.
+       */
+      const doctorHistory: InstallationHealthHistoryAnswer | null =
+        await readOr<InstallationHealthHistoryAnswer | null>(
+          (): Promise<InstallationHealthHistoryAnswer> => {
+            return readInstallationHealthHistory({
+              days: INSTALLATION_HEALTH_HISTORY_DEFAULT_DAYS,
+              timezone: "UTC",
+              withActorNames: false,
+            });
+          },
+          null,
+          "the history of what needed attention for support bundle",
+        );
+
       const bundle: JSONObject = {
         generatedAt: generatedAt,
         instance: {
@@ -2626,6 +2706,9 @@ router.get(
         configWarnings: getRedactedConfigWarnings(),
         doctor: doctorAnswer
           ? (JSON.parse(JSON.stringify(doctorAnswer)) as JSONObject)
+          : null,
+        doctorHistory: doctorHistory
+          ? (JSON.parse(JSON.stringify(doctorHistory)) as JSONObject)
           : null,
         network: JSON.parse(
           JSON.stringify(await networkCheckRead),

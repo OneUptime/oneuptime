@@ -383,6 +383,13 @@ import "./Jobs/InstanceHealth/EvaluateClickhouseCapacity";
 import "./Jobs/InstanceHealth/EvaluateInstanceCapacity";
 
 /*
+ * What needs attention, checked every five minutes on every edition and
+ * kept: the answer OneUptime Health serves, and the history of each
+ * finding (#12786).
+ */
+import "./Jobs/InstanceHealth/RecordFindings";
+
+/*
  * The heartbeat someone outside OneUptime watches (#12784): every minute,
  * to SELF_HEARTBEAT_URL, while the datastores answer and the queues move.
  */

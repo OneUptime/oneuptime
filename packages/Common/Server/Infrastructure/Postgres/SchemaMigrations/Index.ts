@@ -1333,6 +1333,8 @@ import { ReplacePurgeBrinIndexesWithBTrees1809189500000 } from "./1809189500000-
 import { IndexDataAssetLateTables1809189510000 } from "./1809189510000-IndexDataAssetLateTables";
 import { AddScheduleOnCallHours1809189520000 } from "./1809189520000-AddScheduleOnCallHours";
 import { AddInstanceIngestLossCounts1809205000000 } from "./1809205000000-AddInstanceIngestLossCounts";
+import { AddInstanceHealthFindingHistory1809210000000 } from "./1809210000000-AddInstanceHealthFindingHistory";
+import { AddInstanceChangeEvent1809210010000 } from "./1809210010000-AddInstanceChangeEvent";
 import { AddLastMigratedVersionToGlobalConfig1809254000000 } from "./1809254000000-AddLastMigratedVersionToGlobalConfig";
 import { AddInstanceEncryptionKeyCheck1809260000000 } from "./1809260000000-AddInstanceEncryptionKeyCheck";
 import { AddEncryptionSecretRotation1809260010000 } from "./1809260010000-AddEncryptionSecretRotation";
@@ -2673,6 +2675,8 @@ export default [
   IndexDataAssetLateTables1809189510000,
   AddScheduleOnCallHours1809189520000,
   AddInstanceIngestLossCounts1809205000000,
+  AddInstanceHealthFindingHistory1809210000000,
+  AddInstanceChangeEvent1809210010000,
   AddLastMigratedVersionToGlobalConfig1809254000000,
   AddInstanceEncryptionKeyCheck1809260000000,
   AddEncryptionSecretRotation1809260010000,

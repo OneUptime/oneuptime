@@ -121,6 +121,8 @@ import { ADMIN_UNVERIFIED_PHONE_NOT_ON_CLOUD_MESSAGE } from "../../Types/UserNot
 import NotificationGlobalConfigCacheGeneration, {
   isNotificationGlobalConfigTouched,
 } from "../Utils/Notification/NotificationGlobalConfigCacheGeneration";
+import InstanceChangeRecorder from "../Utils/InstanceHealth/InstanceChangeRecorder";
+import Select from "../Types/Database/Select";
 
 // The server's two limits for each kind of resolved record (issue #6941).
 export interface ResolvedRecordRetentionLimitColumns {
@@ -2809,6 +2811,20 @@ export class Service extends DatabaseService<Model> {
   protected override async onUpdatePermitted(
     updateBy: UpdateBy<Model>,
   ): Promise<void> {
+    /*
+     * The settings a master admin saves, as they are before the save, so
+     * OneUptime Health records the names of those it changes and who
+     * changed them, never their values (#12800).
+     */
+    await InstanceChangeRecorder.rememberSettingsBefore({
+      save: updateBy,
+      read: async (select: Select<Model>): Promise<Model | null> => {
+        return (
+          (await this.findRowsAndHoldUpdateToThem(updateBy, select))[0] || null
+        );
+      },
+    });
+
     await SsoRequirementChanges.beforeServerUpdate({ updateBy });
 
     // What the rule is now, so turning it off is told only when it was on.
@@ -2842,7 +2858,7 @@ export class Service extends DatabaseService<Model> {
   @CaptureSpan()
   protected override async onUpdateSuccess(
     onUpdate: OnUpdate<Model>,
-    _updatedItemIds: Array<ObjectID>,
+    updatedItemIds: Array<ObjectID>,
   ): Promise<OnUpdate<Model>> {
     await SsoRequirementChanges.afterUpdate(onUpdate.updateBy);
 
@@ -3002,6 +3018,23 @@ export class Service extends DatabaseService<Model> {
         logger.warn(err);
       }
     }
+
+    // The settings a master admin changed, by name, for OneUptime Health (#12800).
+    await InstanceChangeRecorder.recordSettingsSaved({
+      save: onUpdate.updateBy,
+      writtenRowIds: updatedItemIds,
+      read: async (
+        rowId: ObjectID,
+        select: Select<Model>,
+      ): Promise<Model | null> => {
+        return await this.findOneById({
+          id: rowId,
+          select: select,
+          props: { isRoot: true },
+          useReadReplica: false,
+        });
+      },
+    });
 
     return onUpdate;
   }

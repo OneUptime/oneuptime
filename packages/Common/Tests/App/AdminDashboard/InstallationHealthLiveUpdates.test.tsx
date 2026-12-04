@@ -262,9 +262,10 @@ describe("live updates, tested from the Health page", () => {
     const row: HTMLElement = screen.getByTestId(BLOCKED_ROW);
 
     expect(screen.queryByTestId("installation-health-all-right")).toBeNull();
+    // Counted in the card's verdict, in its words (#12795).
     expect(
       screen.getByTestId("installation-health-warn-count"),
-    ).toHaveTextContent("1 warning");
+    ).toHaveTextContent("1 to watch");
     expect(row).toHaveTextContent("Live updates");
     expect(row).toHaveTextContent(
       "Live updates cannot use WebSocket from this browser: a proxy in front of OneUptime does not forward the Upgrade header for /realtime/. Pages use long-polling meanwhile",

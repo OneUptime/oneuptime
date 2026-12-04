@@ -173,6 +173,29 @@ function clickhouseCapacity() {
   };
 }
 
+/*
+ * The Workers' record of the last days (#12786), as GET /findings-history
+ * answers it: checking every 5 minutes, with nothing that came and went. A
+ * finding open now has no period yet, so its row says nothing of when.
+ */
+function findingsHistory() {
+  const DAY = 24 * 60 * 60 * 1000;
+
+  return {
+    from: new Date(Date.parse(EARLIER) - 8 * DAY).toISOString(),
+    to: EARLIER,
+    timezone: "UTC",
+    firstCheckAt: new Date(Date.parse(EARLIER) - 30 * DAY).toISOString(),
+    lastCheckAt: EARLIER,
+    isRecording: true,
+    periods: [],
+    days: [],
+    gaps: [],
+    // Nothing changed on the server in that time (#12800).
+    changes: [],
+  };
+}
+
 // The signed-in reader: the server's master admin.
 UserUtil.isMasterAdmin = () => {
   return true;
@@ -257,6 +280,15 @@ function read(url) {
   // Nobody shares an address: the card that would say so draws nothing.
   if (url.endsWith("/admin/health/visitor-addresses")) {
     return ok({ addresses: [], addressCount: 0 });
+  }
+
+  if (url.endsWith("/admin/health/findings-history")) {
+    return ok(findingsHistory());
+  }
+
+  // No Network check has run yet: its card offers to run one (#12778).
+  if (url.endsWith("/admin/health/network")) {
+    return ok({ result: null });
   }
 
   return null;

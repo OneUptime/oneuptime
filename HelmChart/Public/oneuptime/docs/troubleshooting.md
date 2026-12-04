@@ -58,6 +58,20 @@ its queue, whether the clocks of PostgreSQL, ClickHouse and Valkey agree with
 its own, the version, and the server's setup steps such as email and probes. These are the same findings `npm run doctor` prints on Docker Compose
 and the Admin Dashboard shows at the top of **OneUptime Health**.
 
+OneUptime's background jobs check them every 5 minutes and keep what they
+find for 90 days. **OneUptime Health > History** in the Admin Dashboard shows
+the last 30 days: when each problem began, when it cleared, and each day's
+share of checks that found nothing to fix. If the last check is more than 15
+minutes old, the page says so: check that the app pods, or the worker pods if
+you run them apart, are running. The script always checks right away.
+
+The History also shows what changed on the server: each pod that started,
+with the version it runs, each version change, each save of the server
+settings and each migration run. A save is kept with the names of the
+settings it changed and who saved them, never their values. A problem that
+began within 2 hours after an upgrade, a settings change or a migration run
+is shown with it, on the History and at the top of **OneUptime Health**.
+
 When `encryptionSecret` is not the key the database was encrypted with - after
 a reinstall that made a new `<release>-secrets` Secret, for example - the app,
 the workers and the migrate Job stop at start, so nothing is written with the

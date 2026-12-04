@@ -2851,6 +2851,33 @@ export default class InstallationHealthUtil {
   }
 
   /*
+   * An answer with the address mismatch of the Admin Dashboard that asks,
+   * as evaluate() would have found it, or the answer as it is when there is
+   * none. The answer the Workers kept (#12786) was checked for no one
+   * browser, so the GET adds the asker's own here.
+   */
+  public static withAddressMismatch(data: {
+    answer: InstallationHealthAnswer;
+    mismatch: InstallationHealthAddressMismatch | null;
+  }): InstallationHealthAnswer {
+    if (!data.mismatch) {
+      return data.answer;
+    }
+
+    return {
+      ...data.answer,
+      findings: InstallationHealthUtil.worstFirst([
+        ...data.answer.findings.filter(
+          (finding: InstallationHealthFinding): boolean => {
+            return finding.id !== InstallationHealthFindingId.AddressMismatch;
+          },
+        ),
+        InstallationHealthUtil.addressMismatchFinding(data.mismatch),
+      ]),
+    };
+  }
+
+  /*
    * Live updates connections the App servers refused, past
    * REALTIME_CONNECTION_ERRORS_WARN_COUNT in the last hour (#12776): with
    * the reason behind most of them, when one is.

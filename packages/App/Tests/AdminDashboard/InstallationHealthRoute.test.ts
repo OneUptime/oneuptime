@@ -23,6 +23,14 @@ import { ClickhouseAppInstance } from "Common/Server/Infrastructure/ClickhouseDa
 import PostgresAppInstance from "Common/Server/Infrastructure/PostgresDatabase";
 import Queue from "Common/Server/Infrastructure/Queue";
 import Redis from "Common/Server/Infrastructure/Redis";
+import GlobalCache from "Common/Server/Infrastructure/GlobalCache";
+import InstanceHealthCheckRunService from "Common/Server/Services/InstanceHealthCheckRunService";
+import InstanceHealthFindingPeriodService from "Common/Server/Services/InstanceHealthFindingPeriodService";
+import InstanceChangeEventService, {
+  InstanceChangeEventRead,
+} from "Common/Server/Services/InstanceChangeEventService";
+import UserService from "Common/Server/Services/UserService";
+import User from "Common/Models/DatabaseModels/User";
 import ClusterKeyAuthorization, {
   CLUSTER_KEY_IN_URL_MESSAGE,
   CLUSTER_KEY_NOT_FOUND_MESSAGE,
@@ -81,6 +89,15 @@ import {
   ServerSetupCheckTier,
   ServerSetupStatus,
 } from "Common/Types/ServerSetup/ServerSetupChecklist";
+import {
+  InstallationHealthHistoryAnswer,
+  InstallationHealthHistoryPeriod,
+  parseInstallationHealthHistoryAnswer,
+} from "Common/Types/InstallationHealth/InstallationHealthHistory";
+import {
+  InstanceChange,
+  InstanceChangeKind,
+} from "Common/Types/InstallationHealth/InstanceChanges";
 import {
   INSTALLATION_HEALTH_NO_QUEUE_WORKERS_FIX,
   InstallationHealthOwnChecks,
@@ -1338,6 +1355,373 @@ describe("over HTTP", () => {
     expect(body).toHaveProperty("tlsCertificates");
     expect(body).toHaveProperty("configWarnings");
     expect(Array.isArray(body["configWarnings"])).toBe(true);
+    // PostgreSQL does not answer: the record cannot be read, and says so.
+    expect(body).toHaveProperty("doctorHistory", null);
+  });
+
+  /*
+   * THE ANSWER THE WORKERS KEPT, AND THE RECORD OF WHAT NEEDED ATTENTION
+   * (#12786). A GET is served the answer the Workers checked in the last 5
+   * minutes, so loading OneUptime Health asks no datastore; Re-check
+   * (?live=true) and an older answer check again. A POST - `npm run doctor`,
+   * diagnose.sh - always checks live.
+   */
+  describe("the answer the Workers kept", () => {
+    const kept: (secondsAgo: number) => string = (
+      secondsAgo: number,
+    ): string => {
+      const answer: InstallationHealthAnswer = InstallationHealthUtil.getAnswer(
+        {
+          facts: {
+            isPostgresConnected: true,
+            isClickhouseConnected: true,
+            isValkeyConnected: true,
+            migrations: { pending: 0, failure: null },
+            clickhouseDisks: [],
+            queues: [],
+            globalProbesBehind: [],
+            version: {
+              current: "18.1.0",
+              latest: "18.2.0",
+              isUpdateAvailable: true,
+              isUpdateCheckDisabled: false,
+            },
+            serverSetup: null,
+          },
+          addressProof: null,
+          checkedAt: new Date(Date.now() - secondsAgo * 1000).toISOString(),
+        },
+      );
+
+      return JSON.stringify(answer);
+    };
+
+    let setString: SpyInstance<typeof GlobalCache.setString>;
+
+    beforeEach(() => {
+      setString = jest
+        .spyOn(GlobalCache, "setString")
+        .mockResolvedValue(undefined);
+    });
+
+    test("GET is served the answer kept in the last 5 minutes, and asks no datastore again", async () => {
+      signInAs(session(true));
+      jest.spyOn(GlobalCache, "getString").mockResolvedValue(kept(60));
+
+      const result: Asked = await ask("GET", {});
+
+      expect(result.status).toBe(200);
+      expect(findingIds(result.answer)).toEqual([
+        InstallationHealthFindingId.UpdateAvailable,
+      ]);
+      expect(setString).not.toHaveBeenCalled();
+    });
+
+    test("an answer kept more than 5 minutes ago is not served: the Workers stopped, and it checks live", async () => {
+      signInAs(session(true));
+      jest.spyOn(GlobalCache, "getString").mockResolvedValue(kept(6 * 60));
+
+      const result: Asked = await ask("GET", {});
+
+      expect(findingIds(result.answer)).toEqual(EVERY_DATASTORE_DOWN);
+      // Kept for the next reader, without a proof.
+      expect(setString).toHaveBeenCalledTimes(1);
+      expect(
+        JSON.parse(setString.mock.calls[0]![2] as string)["addressProof"],
+      ).toBe(null);
+    });
+
+    test("Re-check (?live=true) checks again, unless the answer is seconds old", async () => {
+      signInAs(session(true));
+      jest.spyOn(GlobalCache, "getString").mockResolvedValue(kept(60));
+
+      expect(findingIds((await ask("GET", {}, "?live=true")).answer)).toEqual(
+        EVERY_DATASTORE_DOWN,
+      );
+
+      jest.spyOn(GlobalCache, "getString").mockResolvedValue(kept(5));
+
+      expect(findingIds((await ask("GET", {}, "?live=true")).answer)).toEqual([
+        InstallationHealthFindingId.UpdateAvailable,
+      ]);
+    });
+
+    test("where the Admin Dashboard was opened (#12777) is said on the answer kept too, and never kept with it", async () => {
+      signInAs(session(true));
+      jest.spyOn(GlobalCache, "getString").mockResolvedValue(kept(60));
+      const openedAt: string = `?openedAt=${encodeURIComponent(
+        "https://elsewhere.example.com:8443",
+      )}`;
+
+      expect(findingIds((await ask("GET", {}, openedAt)).answer)).toEqual([
+        InstallationHealthFindingId.UpdateAvailable,
+        InstallationHealthFindingId.AddressMismatch,
+      ]);
+      expect(setString).not.toHaveBeenCalled();
+
+      // Checked live, it is kept for the next reader, who may have opened it elsewhere, without it.
+      expect(
+        findingIds((await ask("GET", {}, `${openedAt}&live=true`)).answer),
+      ).toEqual([
+        ...EVERY_DATASTORE_DOWN,
+        InstallationHealthFindingId.AddressMismatch,
+      ]);
+      expect(setString).toHaveBeenCalledTimes(1);
+      expect(
+        findingIds(
+          InstallationHealthUtil.parseAnswer(
+            JSON.parse(setString.mock.calls[0]![2] as string) as JSONObject,
+          ),
+        ),
+      ).toEqual(EVERY_DATASTORE_DOWN);
+    });
+
+    test("POST always checks live, with its proof, whatever was kept", async () => {
+      jest.spyOn(GlobalCache, "getString").mockResolvedValue(kept(5));
+
+      const result: Asked = await ask(
+        "POST",
+        ClusterKeyAuthorization.getClusterKeyHeaders(),
+      );
+
+      expect(findingIds(result.answer)).toEqual(EVERY_DATASTORE_DOWN);
+      expect(result.answer!.addressProof).toBe("nonce.signature");
+    });
+  });
+
+  describe("GET /findings-history", () => {
+    const PERIOD: InstallationHealthHistoryPeriod = {
+      findingKey: "queue-backlog",
+      kind: "queue-backlog",
+      level: InstallationHealthLevel.Fix,
+      lastLevel: InstallationHealthLevel.Fix,
+      openedAt: new Date(Date.now() - 7 * 60 * 60 * 1000).toISOString(),
+      lastSeenAt: new Date(Date.now() - 6.8 * 60 * 60 * 1000).toISOString(),
+      clearedAt: new Date(Date.now() - 6.7 * 60 * 60 * 1000).toISOString(),
+      closedAt: new Date(Date.now() - 6.7 * 60 * 60 * 1000).toISOString(),
+      checkCount: 4,
+      finding: {
+        id: "queue-backlog",
+        level: InstallationHealthLevel.Fix,
+        title: "Background jobs",
+        words: "Jobs are waiting.",
+        fix: null,
+        values: {},
+        adminPath: null,
+        guidePath: null,
+        sentence: "Jobs are waiting.",
+        fixSentence: null,
+      },
+      worstFinding: {
+        id: "queue-backlog",
+        level: InstallationHealthLevel.Fix,
+        title: "Background jobs",
+        words: "Jobs are waiting.",
+        fix: null,
+        values: {},
+        adminPath: null,
+        guidePath: null,
+        sentence: "Jobs are waiting.",
+        fixSentence: null,
+      },
+    };
+
+    // What changed on the server (#12800): a settings save, and an upgrade.
+    const ADMIN_ID: string = ObjectID.generate().toString();
+    const CHANGES: Array<InstanceChangeEventRead> = [
+      {
+        id: "change-2",
+        kind: InstanceChangeKind.SettingsChanged,
+        occurredAt: new Date(Date.now() - 7.5 * 60 * 60 * 1000),
+        appVersion: "18.2.0",
+        actorUserId: ADMIN_ID,
+        summary: "Server settings saved: smtpHost.",
+        metadata: { fields: [{ name: "smtpHost", title: "SMTP Host" }] },
+      },
+      {
+        id: "change-1",
+        kind: InstanceChangeKind.VersionChanged,
+        occurredAt: new Date(Date.now() - 8 * 60 * 60 * 1000),
+        appVersion: "18.2.0",
+        actorUserId: null,
+        summary: "The version changed from 18.1.0 to 18.2.0.",
+        metadata: { fromVersion: "18.1.0" },
+      },
+    ];
+
+    let readEvents: SpyInstance<typeof InstanceChangeEventService.readEvents>;
+    let findUsers: SpyInstance<typeof UserService.findBy>;
+
+    const askHistory: (
+      headers: Record<string, string>,
+      query?: string,
+    ) => Promise<{ status: number; body: JSONObject }> = async (
+      headers: Record<string, string>,
+      query: string = "",
+    ): Promise<{ status: number; body: JSONObject }> => {
+      const response: globalThis.Response = await fetch(
+        `${baseUrl}/api/admin/health/findings-history${query}`,
+        { method: "GET", headers },
+      );
+
+      return {
+        status: response.status,
+        body: (await response.json()) as JSONObject,
+      };
+    };
+
+    beforeEach(() => {
+      jest
+        .spyOn(InstanceHealthFindingPeriodService, "readPeriods")
+        .mockResolvedValue([PERIOD]);
+      jest.spyOn(InstanceHealthCheckRunService, "readRuns").mockResolvedValue({
+        samples: [
+          {
+            checkedAt: new Date(Date.now() - 2 * 60 * 1000),
+            fixCount: 0,
+            warnCount: 0,
+            isComplete: true,
+          },
+        ],
+        firstCheckAt: new Date(Date.now() - 40 * 24 * 60 * 60 * 1000),
+        lastCheckAt: new Date(Date.now() - 2 * 60 * 1000),
+      });
+      readEvents = jest
+        .spyOn(InstanceChangeEventService, "readEvents")
+        .mockResolvedValue(CHANGES);
+      findUsers = jest
+        .spyOn(UserService, "findBy")
+        .mockResolvedValue([
+          Object.assign(new User(), { _id: ADMIN_ID, name: "Ada Admin" }),
+        ]);
+    });
+
+    test("as a master admin: the record of the days asked, counted in the reader's zone", async () => {
+      signInAs(session(true));
+
+      const result: { status: number; body: JSONObject } = await askHistory(
+        {},
+        "?days=7&timezone=Asia%2FKolkata",
+      );
+
+      expect(result.status).toBe(200);
+
+      const history: InstallationHealthHistoryAnswer | null =
+        parseInstallationHealthHistoryAnswer(result.body);
+
+      expect(history).not.toBeNull();
+      expect(history!.timezone).toBe("Asia/Kolkata");
+      expect(history!.days).toHaveLength(7);
+      expect(history!.isRecording).toBe(true);
+      expect(history!.periods).toEqual([PERIOD]);
+    });
+
+    test("with what changed on the server, and the 2 hours before, whoever saved settings named (#12800)", async () => {
+      signInAs(session(true));
+
+      const result: { status: number; body: JSONObject } = await askHistory(
+        {},
+        "?days=7",
+      );
+      const history: InstallationHealthHistoryAnswer | null =
+        parseInstallationHealthHistoryAnswer(result.body);
+
+      expect(
+        history!.changes.map((change: InstanceChange): Array<unknown> => {
+          return [change.id, change.kind, change.actorName];
+        }),
+      ).toEqual([
+        ["change-2", InstanceChangeKind.SettingsChanged, "Ada Admin"],
+        ["change-1", InstanceChangeKind.VersionChanged, null],
+      ]);
+      expect(history!.changes[0]!.actorUserId).toBe(ADMIN_ID);
+      expect(history!.changes[0]!.fields).toEqual([
+        { name: "smtpHost", title: "SMTP Host" },
+      ]);
+      expect(history!.changes[1]!.fromVersion).toBe("18.1.0");
+
+      // Read from 2 hours before the first day asked.
+      const asked: { from: Date; to: Date } = readEvents.mock.calls[0]![0];
+
+      expect(new Date(history!.from).getTime() - asked.from.getTime()).toBe(
+        2 * 60 * 60 * 1000,
+      );
+    });
+
+    test("what changed that cannot be read leaves the rest of the record", async () => {
+      signInAs(session(true));
+      readEvents.mockRejectedValue(new Error("relation does not exist"));
+      jest.spyOn(logger, "warn").mockImplementation(() => {
+        return undefined as never;
+      });
+
+      const result: { status: number; body: JSONObject } = await askHistory({});
+      const history: InstallationHealthHistoryAnswer | null =
+        parseInstallationHealthHistoryAnswer(result.body);
+
+      expect(result.status).toBe(200);
+      expect(history!.periods).toEqual([PERIOD]);
+      expect(history!.changes).toEqual([]);
+    });
+
+    test("with the master API key too; 30 days and UTC unless asked", async () => {
+      const result: { status: number; body: JSONObject } = await askHistory({
+        apikey: MASTER_API_KEY,
+      });
+
+      expect(result.status).toBe(200);
+      expect(result.body["timezone"]).toBe("UTC");
+      expect((result.body["days"] as JSONArray).length).toBe(30);
+    });
+
+    test("is refused to anyone who is not a master admin", async () => {
+      signInAs(session(false));
+
+      expect((await askHistory({})).status).toBe(422);
+      expect(
+        (await askHistory(ClusterKeyAuthorization.getClusterKeyHeaders()))
+          .status,
+      ).toBe(422);
+    });
+
+    test("the support bundle carries the last 30 days of it, in UTC (#12796)", async () => {
+      signInAs(session(true));
+      jest.spyOn(Redis, "isConnected").mockReturnValue(false);
+      jest.spyOn(Queue, "getQueueStats").mockResolvedValue({
+        waiting: 0,
+        active: 0,
+        completed: 0,
+        failed: 0,
+        delayed: 0,
+        repeatable: 0,
+        total: 0,
+      });
+      jest.spyOn(Queue, "getFailedJobsWithDetails").mockResolvedValue([]);
+
+      const response: globalThis.Response = await fetch(
+        `${baseUrl}/api/admin/health/support-bundle`,
+        { method: "GET" },
+      );
+      const body: JSONObject = (await response.json()) as JSONObject;
+      const history: InstallationHealthHistoryAnswer | null =
+        parseInstallationHealthHistoryAnswer(body["doctorHistory"]);
+
+      expect(history).not.toBeNull();
+      expect(history!.timezone).toBe("UTC");
+      expect(history!.days).toHaveLength(30);
+      expect(history!.periods).toEqual([PERIOD]);
+
+      // What changed too, whoever saved settings by their id alone: the bundle leaves the server (#12800).
+      expect(
+        history!.changes.map((change: InstanceChange): Array<unknown> => {
+          return [change.id, change.actorUserId, change.actorName];
+        }),
+      ).toEqual([
+        ["change-2", ADMIN_ID, null],
+        ["change-1", null, null],
+      ]);
+      expect(findUsers).not.toHaveBeenCalled();
+    });
   });
 });
 
