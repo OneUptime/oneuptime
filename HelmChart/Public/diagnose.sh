@@ -583,7 +583,9 @@ check_valkey() {
   # Detect split Queue Valkey (VALKEY_QUEUE_HOST / VALKEY_QUEUE_SENTINELS or
   # legacy REDIS_QUEUE_*) from the running app or worker pod so operators know
   # when BullMQ queues live on a dedicated Valkey separate from the primary cache.
-  local queue_env_pod queue_valkey_host queue_valkey_port queue_valkey_sentinels
+  # Empty, not unset: with no app or worker pod ready, set -u would stop
+  # the script at the first that is read.
+  local queue_env_pod="" queue_valkey_host="" queue_valkey_port="" queue_valkey_sentinels=""
   queue_env_pod=$(first_ready_pod "app=${RELEASE}-app")
   if [ -z "$queue_env_pod" ]; then
     queue_env_pod=$(first_ready_pod "app=${RELEASE}-worker")
@@ -691,12 +693,9 @@ check_valkey() {
           local depth
           depth=$(kc_exec "$qpod" "$cli" "${qauth_arg[@]}" LLEN "$k" 2>/dev/null | tr -d ' \r')
           echo "      $k -> $depth"
-          if [ -n "$depth" ] && [ "$depth" -ge 1000 ] 2>/dev/null; then
-            add_finding "WARN" "worker" \
-              "Queue $k has $depth jobs waiting" \
-              "Scale up the worker deployment (replicaCount in values.yaml) or check worker logs for stuck/failed jobs."
-          fi
+          report_queue_depth "$k" "$depth" "$queue_env_pod"
         done <<< "$q_keys"
+        report_queue_depths_judged
       fi
     else
       info "Skipping primary-cache bull:* scan because BullMQ uses the dedicated external Queue Valkey (${queue_valkey_sentinels:-$queue_valkey_host}); check its memory and queue depths there."
@@ -713,12 +712,62 @@ check_valkey() {
       local depth
       depth=$(kc_exec "$pod" "$cli" "${auth_arg[@]}" LLEN "$k" 2>/dev/null | tr -d ' \r')
       echo "      $k -> $depth"
-      if [ -n "$depth" ] && [ "$depth" -ge 1000 ] 2>/dev/null; then
-        add_finding "WARN" "worker" \
-          "Queue $k has $depth jobs waiting" \
-          "Scale up the worker deployment (replicaCount in values.yaml) or check worker logs for stuck/failed jobs."
-      fi
+      report_queue_depth "$k" "$depth" "$queue_env_pod"
     done <<< "$queue_keys"
+    report_queue_depths_judged
+  fi
+}
+
+# Who runs the background jobs, as OneUptime reads it of itself
+# (QueueWait's readQueueJobsRunBy, #12931): "workers" while the worker tier
+# does (worker.enabled: its pods are APP_ROLE=worker and take no ingress
+# traffic, and the app pods set DISABLE_QUEUE_WORKERS), "app" while the app
+# pods do, and nothing when no pod could be asked.
+queue_jobs_run_by() {
+  local pod="$1" role="" ingress="" disable=""
+  if [ -z "$pod" ]; then
+    return
+  fi
+  role=$(kc_exec "$pod" printenv APP_ROLE 2>/dev/null | tr -d ' \r' | tr '[:upper:]' '[:lower:]')
+  ingress=$(kc_exec "$pod" printenv RECEIVES_INGRESS_TRAFFIC 2>/dev/null | tr -d ' \r')
+  disable=$(kc_exec "$pod" printenv DISABLE_QUEUE_WORKERS 2>/dev/null | tr -d ' \r')
+  if [ "$role" = "worker" ] || [ "$ingress" = "false" ] || [ "$disable" = "true" ]; then
+    echo "workers"
+  else
+    echo "app"
+  fi
+}
+
+# A queue with 1000 jobs or more waiting. OneUptime's own checks, above,
+# judge every queue by how long its oldest job has waited, with the fix for
+# this install (QueueBacklog, #12931): when they answered, the depth is
+# only listed, so both name the same queues in the same words. When they
+# could not be asked, the count is all there is, with their fix: never
+# worker.replicaCount while the app pods run the jobs.
+report_queue_depth() {
+  local key="$1" depth="$2" pod="${3:-}" fix=""
+  if [ "$SERVER_FINDINGS_ANSWERED" = "true" ]; then
+    return
+  fi
+  if [ -n "$depth" ] && [ "$depth" -ge 1000 ] 2>/dev/null; then
+    case "$(queue_jobs_run_by "$pod")" in
+      workers)
+        fix="Let more workers run: raise worker.keda.maxReplicas with KEDA, or worker.replicaCount."
+        ;;
+      app)
+        fix="The app pods run the background jobs while worker.enabled is false: raise app.replicaCount (app.keda.maxReplicas with KEDA), or turn the worker tier on."
+        ;;
+      *)
+        fix="Let more workers run: raise worker.keda.maxReplicas with KEDA, or worker.replicaCount. While worker.enabled is false, the app pods run the jobs: raise app.replicaCount, or turn the worker tier on."
+        ;;
+    esac
+    add_finding "WARN" "worker" "Queue $key has $depth jobs waiting" "$fix"
+  fi
+}
+
+report_queue_depths_judged() {
+  if [ "$SERVER_FINDINGS_ANSWERED" = "true" ]; then
+    info "OneUptime's own checks above name each queue the workers are behind on, by how long its oldest job has waited."
   fi
 }
 
@@ -996,6 +1045,11 @@ if (!isShippedSecretValue(secret)) {
 # Set from the script's PROOF line, for check_external_address.
 SERVER_ADDRESS_PROOF=""
 
+# Whether OneUptime answered its own checks (its VERSION line), for
+# check_valkey: those judge every queue, so the shell's count of them
+# then adds no finding of its own (#12931).
+SERVER_FINDINGS_ANSWERED=false
+
 # Turns the script's lines into findings: fix is CRIT, warn is WARN.
 report_server_findings() {
   local output="$1"
@@ -1018,6 +1072,7 @@ report_server_findings() {
         fi
         ;;
       VERSION\|*)
+        SERVER_FINDINGS_ANSWERED=true
         [ -n "${line#VERSION|}" ] && info "OneUptime ${line#VERSION|}"
         ;;
       PRODUCT_NOTE\|*)

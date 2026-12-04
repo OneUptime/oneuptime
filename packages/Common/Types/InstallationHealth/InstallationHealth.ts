@@ -59,6 +59,15 @@ import {
   getInvertedBatchingFixOnDeployment,
   getProbeFixOnDeployment,
 } from "./ProbeFixOnDeployment";
+import {
+  INSTALLATION_HEALTH_QUEUE_WAITED_WORDS,
+  QueueBehind,
+  QueueWaitReading,
+  getQueueBacklogFix,
+  getQueuesBehind,
+  getQueuesWaitRead,
+} from "./QueueBacklog";
+import { QueueJobsRunBy } from "../InstanceCapacity/QueueWait";
 
 /*
  * WHAT IS WRONG WITH THIS INSTALLATION, AND THE FIX FOR EACH (#6826).
@@ -1056,6 +1065,19 @@ export interface InstallationHealthFacts {
     totalInBytes: number;
   }>;
   queues: Array<{ name: string; waiting: number }>;
+  /*
+   * How long each queue's oldest waiting job has waited, every queue
+   * (QueueBacklog, #12931): what the QueueBacklog finding judges a queue
+   * by. Null when they could not be read; left out by a reader that does
+   * not ask. Either way, the count above judges them, as before.
+   */
+  queueWaits?: Array<QueueWaitReading> | null | undefined;
+  /*
+   * Who runs the background jobs on this server, the app or workers apart
+   * from it (readQueueJobsRunBy, #12931): the QueueBacklog finding's fix
+   * names that one's setting. Left out: a fix that names neither.
+   */
+  queueJobsRunBy?: QueueJobsRunBy | undefined;
   /*
    * The global probes that are behind - their monitors checked, or their
    * network devices polled, later than their interval (#9488, #9499) - each
@@ -2371,10 +2393,17 @@ export default class InstallationHealthUtil {
     ];
   }
 
-  // The queue furthest behind, when one is.
+  /*
+   * The queue furthest behind, when one is. Every queue behind, by how long
+   * its oldest job has waited, once the reader asks how long (#12931).
+   */
   public static queueFindings(
     facts: InstallationHealthFacts,
   ): Array<InstallationHealthFinding> {
+    if (facts.queueWaits) {
+      return InstallationHealthUtil.queueWaitFindings(facts, facts.queueWaits);
+    }
+
     let behind: { name: string; waiting: number } | null = null;
 
     for (const queue of facts.queues) {
@@ -2398,6 +2427,135 @@ export default class InstallationHealthUtil {
         adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.queues,
       }),
     ];
+  }
+
+  /*
+   * Each queue the workers are behind on (QueueBacklog, #12931): its oldest
+   * job has waited past the queue's own limit - the Capacity check's, so
+   * the two agree - worth a look, and something to fix after an hour, the
+   * one furthest past its limit first, with how many jobs wait. A queue
+   * whose wait could not be read is judged by its count. Each is
+   * "queue-backlog-<queue>", and its fix is this install's setting for the
+   * workers (getQueueBacklogFix), or what the jobs wait on first.
+   */
+  private static queueWaitFindings(
+    facts: InstallationHealthFacts,
+    waits: Array<QueueWaitReading>,
+  ): Array<InstallationHealthFinding> {
+    const words: { title: string; words: string; fix: string } =
+      INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.QueueBacklog];
+    const isPostgresNearConnectionLimit: boolean =
+      InstallationHealthUtil.postgresHealthFindings(facts).some(
+        (finding: InstallationHealthFinding): boolean => {
+          return finding.id === InstallationHealthFindingId.PostgresConnections;
+        },
+      );
+    const isClickhouseRefusingInserts: boolean =
+      InstallationHealthUtil.clickhouseHealthFindings(facts).some(
+        (finding: InstallationHealthFinding): boolean => {
+          return (
+            finding.id ===
+            InstallationHealthFindingId.ClickhouseInsertBackpressure
+          );
+        },
+      );
+    const fixOf: (queue: string) => {
+      fix: string;
+      values: Record<string, string>;
+    } = (queue: string): { fix: string; values: Record<string, string> } => {
+      return (
+        getQueueBacklogFix({
+          queue: queue,
+          installKind: facts.installKind,
+          runBy: facts.queueJobsRunBy,
+          isPostgresNearConnectionLimit: isPostgresNearConnectionLimit,
+          isClickhouseRefusingInserts: isClickhouseRefusingInserts,
+        }) || {
+          fix: InstallationHealthUtil.getFix(
+            InstallationHealthFindingId.QueueBacklog,
+            facts.installKind,
+          ),
+          values: {},
+        }
+      );
+    };
+
+    const byWait: Array<InstallationHealthFinding> = getQueuesBehind({
+      waits: waits,
+      counts: facts.queues,
+    }).map((queue: QueueBehind): InstallationHealthFinding => {
+      const waited: ProbeBehindBy = ProbeBehindUtil.getBehindByAmount(
+        queue.oldestWaitingMs,
+      );
+      const fix: { fix: string; values: Record<string, string> } = fixOf(
+        queue.queue,
+      );
+
+      return InstallationHealthUtil.finding({
+        id: `${InstallationHealthFindingId.QueueBacklog}-${queue.queue}`,
+        level: queue.isFix
+          ? InstallationHealthLevel.Fix
+          : InstallationHealthLevel.Warn,
+        title: words.title,
+        words:
+          queue.waiting !== null
+            ? INSTALLATION_HEALTH_QUEUE_WAITED_WORDS.withCount
+            : INSTALLATION_HEALTH_QUEUE_WAITED_WORDS.withoutCount,
+        fix: fix.fix,
+        values: {
+          queue: queue.queue,
+          ...(queue.waiting !== null ? { count: String(queue.waiting) } : {}),
+          ...fix.values,
+        },
+        plurals: {
+          waited: {
+            count: waited.count,
+            ...INSTALLATION_HEALTH_BEHIND_BY[waited.unit],
+          },
+        },
+        adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.queues,
+      });
+    });
+
+    const waitRead: Set<string> = getQueuesWaitRead(waits);
+    const byCount: Array<InstallationHealthFinding> = facts.queues
+      .filter((queue: { name: string; waiting: number }): boolean => {
+        return !waitRead.has(queue.name) && queue.waiting > QUEUE_BACKLOG_LIMIT;
+      })
+      .sort(
+        (
+          a: { name: string; waiting: number },
+          b: { name: string; waiting: number },
+        ): number => {
+          return b.waiting - a.waiting;
+        },
+      )
+      .map(
+        (queue: {
+          name: string;
+          waiting: number;
+        }): InstallationHealthFinding => {
+          const fix: { fix: string; values: Record<string, string> } = fixOf(
+            queue.name,
+          );
+
+          return InstallationHealthUtil.finding({
+            id: `${InstallationHealthFindingId.QueueBacklog}-${queue.name}`,
+            level: InstallationHealthLevel.Warn,
+            title: words.title,
+            words: words.words,
+            fix: fix.fix,
+            values: {
+              count: String(queue.waiting),
+              queue: queue.name,
+              ...fix.values,
+            },
+            adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.queues,
+          });
+        },
+      );
+
+    return [...byWait, ...byCount];
   }
 
   /*

@@ -303,6 +303,34 @@ describe("a capacity check as the state machine takes it", () => {
     );
   });
 
+  test("paging behind two minutes is told; telemetry behind five is not (#12931)", () => {
+    const critical: InstanceHealthCheckResult | null = evaluateWith(
+      healthyFacts({
+        queues: [
+          { queue: "Telemetry", oldestWaitingMs: 0 },
+          { queue: "WorkerCritical", oldestWaitingMs: 2 * MINUTE },
+        ],
+      }),
+      InstanceCapacityCheck.QueueBacklog,
+    );
+
+    expect(critical!.isBreaching).toBe(true);
+    expect(critical!.subject).toContain(
+      "the WorkerCritical queue's oldest job has waited 2 minutes",
+    );
+    expect(
+      evaluateWith(
+        healthyFacts({
+          queues: [
+            { queue: "Telemetry", oldestWaitingMs: 5 * MINUTE },
+            { queue: "WorkerCritical", oldestWaitingMs: 0 },
+          ],
+        }),
+        InstanceCapacityCheck.QueueBacklog,
+      )!.isBreaching,
+    ).toBe(false);
+  });
+
   test("PostgreSQL near max_connections, critical from 90%", () => {
     const near: InstanceHealthCheckResult | null = evaluateWith(
       healthyFacts({ postgres: { inUse: 82, max: 100 } }),

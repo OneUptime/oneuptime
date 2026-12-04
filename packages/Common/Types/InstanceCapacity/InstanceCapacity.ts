@@ -8,6 +8,18 @@ import ProbeBehindUtil, { ProbeBehindBy } from "../Probe/ProbeBehind";
 import { ServerInstallKind } from "../ServerSetup/ServerSetupChecklist";
 import { readServerInstallKind } from "../InstallationHealth/InstallKindWords";
 import { translationKey, Translator } from "../Translator";
+import {
+  QUEUE_WAIT_DEFAULT_LIMIT,
+  QUEUE_WAIT_SECONDS,
+  QueueJobsRunBy,
+  QueueJobsSetting,
+  QueueWaitLimit,
+  getQueueJobsSetting,
+  getQueueWaitLimit,
+  getQueueWaitShareOfLimit,
+  isQueueWaitNearLimit,
+  readQueueJobsRunByValue,
+} from "./QueueWait";
 
 /*
  * WHAT THIS SERVER IS ABOUT TO RUN OUT OF, AND THE ONE SETTING THAT GIVES
@@ -23,7 +35,9 @@ import { translationKey, Translator } from "../Translator";
  *     of memory, and the kernel's kill empties it.
  *   - Background jobs: how long the oldest job has waited in the queues the
  *     workers drain (INSTANCE_CAPACITY_QUEUES). A queue whose oldest job
- *     waits minutes is a queue the workers no longer keep up with.
+ *     waits minutes is a queue the workers no longer keep up with. Each
+ *     queue has its own limit (QueueWait, #12931): paging and the probes'
+ *     results cannot wait as long as bulk telemetry.
  *   - PostgreSQL connections: client backends against max_connections,
  *     past which PostgreSQL refuses every new connection.
  *   - Global probes: the share of a connected global probe's monitors whose
@@ -104,10 +118,14 @@ export const VALKEY_MAXMEMORY_SHARE_WITH_PERSISTENCE_PERCENT: number = 60;
 
 /*
  * Background jobs: near the limit once the oldest waiting job has waited
- * ten minutes, healthy again once it waits less than two.
+ * ten minutes, healthy again once it waits less than two. The default:
+ * paging, the probes' results and subscriber fan-outs have limits of their
+ * own (QUEUE_WAIT_LIMITS, #12931).
  */
-export const QUEUE_BACKLOG_NEAR_LIMIT_MS: number = 10 * 60 * 1000;
-export const QUEUE_BACKLOG_HEALTHY_BELOW_MS: number = 2 * 60 * 1000;
+export const QUEUE_BACKLOG_NEAR_LIMIT_MS: number =
+  QUEUE_WAIT_DEFAULT_LIMIT.nearLimitMs;
+export const QUEUE_BACKLOG_HEALTHY_BELOW_MS: number =
+  QUEUE_WAIT_DEFAULT_LIMIT.healthyBelowMs;
 
 // What the queue check says when no job has waited a minute yet.
 const QUEUE_WAIT_WORTH_SAYING_MS: number = 60 * 1000;
@@ -207,6 +225,12 @@ export interface InstanceCapacityFacts {
    * result's setting is worded for (#12793). Left out: both installs.
    */
   installKind?: ServerInstallKind | undefined;
+  /*
+   * Who runs the background jobs, the app or workers apart from it
+   * (readQueueJobsRunBy, #12931), which the Workers setting is worded for
+   * on an install OneUptime can tell. Left out: both.
+   */
+  queueJobsRunBy?: QueueJobsRunBy | undefined;
 }
 
 // Whether each check was near its limit when it was last evaluated.
@@ -275,6 +299,11 @@ export interface InstanceCapacityResult {
    * setting names both, as it did before.
    */
   installKind?: ServerInstallKind | undefined;
+  /*
+   * The Workers setting only: who runs the background jobs (#12931), so
+   * it names the app's setting or the workers'. Left out: both.
+   */
+  queueJobsRunBy?: QueueJobsRunBy | undefined;
 }
 
 // The answer of GET /api/admin/health/capacity.
@@ -465,7 +494,9 @@ export const INSTANCE_CAPACITY_SETTINGS: Readonly<
      * of docker-compose.scale.yml does: config.env's COMPOSE_FILE and
      * COMPOSE_PROFILES keep it on through npm start. On Kubernetes the
      * app pods run them while worker.enabled is false, as it is by
-     * default.
+     * default. When OneUptime can tell which runs them, it names only
+     * that one's setting (QUEUE_JOBS_SETTINGS, #12931), as the QueueBacklog
+     * finding does.
      */
     on: {
       [ServerInstallKind.DockerCompose]: {
@@ -674,11 +705,24 @@ export default class InstanceCapacityUtil {
       }),
     ];
 
-    // Each setting in the words of this install (#12793).
-    return installKind
+    const queueJobsRunBy: QueueJobsRunBy | undefined =
+      data.facts.queueJobsRunBy;
+
+    /*
+     * Each setting in the words of this install (#12793), and the
+     * workers' in the words of who runs the jobs (#12931).
+     */
+    return installKind || queueJobsRunBy
       ? results.map(
           (result: InstanceCapacityResult): InstanceCapacityResult => {
-            return { ...result, installKind: installKind };
+            return {
+              ...result,
+              ...(installKind ? { installKind: installKind } : {}),
+              ...(queueJobsRunBy &&
+              result.setting === InstanceCapacitySetting.Workers
+                ? { queueJobsRunBy: queueJobsRunBy }
+                : {}),
+            };
           },
         )
       : results;
@@ -832,10 +876,12 @@ export default class InstanceCapacityUtil {
   }
 
   /*
-   * Background jobs: the queue whose oldest job has waited longest. One
-   * that could not be read leaves the check Unknown unless another is
-   * behind. While a telemetry writer turns inserts away, a Telemetry queue
-   * that waits is theirs to fix, not the workers'.
+   * Background jobs: near the limit while a queue's oldest job has waited
+   * past that queue's own limit (QueueWait, #12931), naming the queue
+   * furthest past it; otherwise the queue whose oldest job has waited
+   * longest. One that could not be read leaves the check Unknown unless
+   * another is behind. While a telemetry writer turns inserts away, a
+   * Telemetry queue that waits is theirs to fix, not the workers'.
    */
   public static evaluateQueues(data: {
     readings: Array<InstanceCapacityQueueReading>;
@@ -849,6 +895,7 @@ export default class InstanceCapacityUtil {
     };
 
     let oldest: InstanceCapacityQueueDetail | null = null;
+    let furthestPastLimit: InstanceCapacityQueueDetail | null = null;
     let isAnyUnread: boolean = data.readings.length === 0;
 
     for (const reading of data.readings) {
@@ -860,22 +907,34 @@ export default class InstanceCapacityUtil {
         continue;
       }
 
-      if (!oldest || reading.oldestWaitingMs > oldest.oldestWaitingMs) {
-        oldest = {
-          queue: reading.queue,
-          oldestWaitingMs: reading.oldestWaitingMs,
-        };
+      const detail: InstanceCapacityQueueDetail = {
+        queue: reading.queue,
+        oldestWaitingMs: reading.oldestWaitingMs,
+      };
+
+      if (!oldest || detail.oldestWaitingMs > oldest.oldestWaitingMs) {
+        oldest = detail;
+      }
+
+      if (
+        isQueueWaitNearLimit({
+          queue: detail.queue,
+          oldestWaitingMs: detail.oldestWaitingMs,
+          wasNearLimit: data.wasNearLimit,
+        }) &&
+        (!furthestPastLimit ||
+          getQueueWaitShareOfLimit(detail) >
+            getQueueWaitShareOfLimit(furthestPastLimit))
+      ) {
+        furthestPastLimit = detail;
       }
     }
 
-    const isNearLimit: boolean = Boolean(
-      oldest &&
-        (data.wasNearLimit
-          ? oldest.oldestWaitingMs >= QUEUE_BACKLOG_HEALTHY_BELOW_MS
-          : oldest.oldestWaitingMs >= QUEUE_BACKLOG_NEAR_LIMIT_MS),
-    );
+    const isNearLimit: boolean = Boolean(furthestPastLimit);
+    const named: InstanceCapacityQueueDetail | null =
+      furthestPastLimit || oldest;
 
-    if (!oldest || (!isNearLimit && isAnyUnread)) {
+    if (!named || (!isNearLimit && isAnyUnread)) {
       return base;
     }
 
@@ -884,10 +943,10 @@ export default class InstanceCapacityUtil {
       state: isNearLimit
         ? InstanceCapacityState.NearLimit
         : InstanceCapacityState.Healthy,
-      queue: oldest,
+      queue: named,
       setting:
         data.isTelemetryWriterShedding &&
-        oldest.queue === INSTANCE_CAPACITY_TELEMETRY_QUEUE
+        named.queue === INSTANCE_CAPACITY_TELEMETRY_QUEUE
           ? InstanceCapacitySetting.TelemetryWriters
           : InstanceCapacitySetting.Workers,
     };
@@ -1153,6 +1212,7 @@ export default class InstanceCapacityUtil {
         result.setting,
         translator,
         result.installKind,
+        result.queueJobsRunBy,
       ),
     };
   }
@@ -1185,8 +1245,19 @@ export default class InstanceCapacityUtil {
     );
   }
 
-  // A wait in the largest whole unit that fits: "14 minutes", "3 hours".
+  /*
+   * A wait in the largest whole unit that fits: "14 minutes", "3 hours".
+   * Under a minute, in seconds ("30 seconds"), as a queue's own limit can
+   * be (QUEUE_WAIT_LIMITS, #12931).
+   */
   public static formatDuration(ms: number, translator: Translator): string {
+    if (ms > 0 && ms < 60 * 1000) {
+      return translator.translatePlural(
+        { one: QUEUE_WAIT_SECONDS.one, other: QUEUE_WAIT_SECONDS.other },
+        Math.max(1, Math.round(ms / 1000)),
+      );
+    }
+
     const amount: ProbeBehindBy = ProbeBehindUtil.getBehindByAmount(
       Math.max(0, ms),
     );
@@ -1239,7 +1310,14 @@ export default class InstanceCapacityUtil {
     }
 
     if (result.queue) {
-      if (result.queue.oldestWaitingMs < QUEUE_WAIT_WORTH_SAYING_MS) {
+      /*
+       * A queue with a limit under a minute stays near it until its
+       * oldest job waits less than that (#12931): say how long, then.
+       */
+      if (
+        result.queue.oldestWaitingMs < QUEUE_WAIT_WORTH_SAYING_MS &&
+        result.state !== InstanceCapacityState.NearLimit
+      ) {
         return translator.translateTemplate(
           INSTANCE_CAPACITY_MEASURES.queueNoneWaiting,
         );
@@ -1341,19 +1419,25 @@ export default class InstanceCapacityUtil {
 
         return limits;
       }
-      case InstanceCapacityCheck.QueueBacklog:
+      case InstanceCapacityCheck.QueueBacklog: {
+        // The limit of the queue named: each has its own (#12931).
+        const limit: QueueWaitLimit = result.queue
+          ? getQueueWaitLimit(result.queue.queue)
+          : QUEUE_WAIT_DEFAULT_LIMIT;
+
         return [
           translator.translateTemplate(INSTANCE_CAPACITY_LIMITS.nearLimit, {
             nearLimit: InstanceCapacityUtil.formatDuration(
-              QUEUE_BACKLOG_NEAR_LIMIT_MS,
+              limit.nearLimitMs,
               translator,
             ),
             healthyBelow: InstanceCapacityUtil.formatDuration(
-              QUEUE_BACKLOG_HEALTHY_BELOW_MS,
+              limit.healthyBelowMs,
               translator,
             ),
           }),
         ];
+      }
       case InstanceCapacityCheck.PostgresConnections:
         return [
           translator.translateTemplate(INSTANCE_CAPACITY_LIMITS.nearLimit, {
@@ -1381,14 +1465,28 @@ export default class InstanceCapacityUtil {
 
   /*
    * A setting's sentence for the install named: its own on Docker Compose
-   * and on Kubernetes, the one that names both otherwise (#12793).
+   * and on Kubernetes, the one that names both otherwise (#12793). The
+   * workers', when who runs the jobs is known too, names only theirs
+   * (getQueueJobsSetting, #12931): the QueueBacklog finding's own fix.
    */
   public static getSettingSentence(
     setting: InstanceCapacitySetting,
     installKind?: ServerInstallKind | undefined,
+    queueJobsRunBy?: QueueJobsRunBy | undefined,
   ): InstanceCapacitySettingSentence {
     const settings: (typeof INSTANCE_CAPACITY_SETTINGS)[InstanceCapacitySetting] =
       INSTANCE_CAPACITY_SETTINGS[setting];
+    const queueJobs: QueueJobsSetting | null =
+      setting === InstanceCapacitySetting.Workers
+        ? getQueueJobsSetting({
+            installKind: installKind,
+            runBy: queueJobsRunBy,
+          })
+        : null;
+
+    if (queueJobs) {
+      return queueJobs;
+    }
 
     return installKind === ServerInstallKind.DockerCompose ||
       installKind === ServerInstallKind.Kubernetes
@@ -1400,9 +1498,14 @@ export default class InstanceCapacityUtil {
     setting: InstanceCapacitySetting,
     translator: Translator,
     installKind?: ServerInstallKind | undefined,
+    queueJobsRunBy?: QueueJobsRunBy | undefined,
   ): InstanceCapacitySettingWords {
     const words: InstanceCapacitySettingSentence =
-      InstanceCapacityUtil.getSettingSentence(setting, installKind);
+      InstanceCapacityUtil.getSettingSentence(
+        setting,
+        installKind,
+        queueJobsRunBy,
+      );
 
     return {
       template: words.template,
@@ -1511,6 +1614,14 @@ export default class InstanceCapacityUtil {
 
     if (installKind) {
       result.installKind = installKind;
+    }
+
+    const queueJobsRunBy: QueueJobsRunBy | undefined = readQueueJobsRunByValue(
+      value["queueJobsRunBy"],
+    );
+
+    if (queueJobsRunBy) {
+      result.queueJobsRunBy = queueJobsRunBy;
     }
 
     const refusePercent: number | null = readCount(value["refusePercent"]);

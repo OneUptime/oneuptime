@@ -74,6 +74,7 @@ import {
   ServerProductsSource,
 } from "Common/Types/Product/ServerProductsAnswer";
 import { ServerSetupChecklistAnswer } from "Common/Types/ServerSetup/ServerSetupChecklist";
+import { QueueWaitReading } from "Common/Types/InstallationHealth/QueueBacklog";
 
 /*
  * /api/admin/health/doctor (#6826): what is wrong with this installation,
@@ -243,6 +244,60 @@ describe("the facts", () => {
     expect(facts.serverProducts).toBe(null);
     expect(facts.serverSetup).toEqual(EMPTY_CHECKLIST);
     expect(logger.error).toHaveBeenCalled();
+  });
+
+  test("each queue is judged by how long its oldest job has waited, not by how many wait (#12931)", async () => {
+    const facts: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        queues: async (): Promise<JSONArray> => {
+          return [
+            { name: "Runbook", waiting: 50 },
+            { name: "Telemetry", waiting: 1500 },
+          ];
+        },
+        queueWaits: async (): Promise<Array<QueueWaitReading>> => {
+          return [
+            { queue: "Runbook", oldestWaitingMs: 15 * 60 * 1000 },
+            { queue: "Telemetry", oldestWaitingMs: 40 * 1000 },
+          ];
+        },
+      }),
+    );
+
+    expect(
+      InstallationHealthUtil.evaluate(facts).map(
+        (finding: InstallationHealthFinding): Array<string> => {
+          return [finding.id, finding.sentence];
+        },
+      ),
+    ).toEqual([
+      [
+        `${InstallationHealthFindingId.QueueBacklog}-Runbook`,
+        "The oldest job in the Runbook queue has waited 15 minutes (50 waiting), so the workers are behind.",
+      ],
+    ]);
+  });
+
+  test("waits that could not be read leave the count to judge the queues, as before (#12931)", async () => {
+    const facts: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        queues: async (): Promise<JSONArray> => {
+          return [{ name: "Telemetry", waiting: 1500 }];
+        },
+        queueWaits: async (): Promise<Array<QueueWaitReading>> => {
+          throw new Error("NOSCRIPT");
+        },
+      }),
+    );
+
+    expect(facts.queueWaits).toBe(null);
+    expect(
+      InstallationHealthUtil.evaluate(facts).map(
+        (finding: InstallationHealthFinding): string => {
+          return finding.id;
+        },
+      ),
+    ).toEqual([InstallationHealthFindingId.QueueBacklog]);
   });
 
   test("a global probe that is behind is a finding to look at, with when it fell behind and where to fix it (#9488)", async () => {
