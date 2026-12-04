@@ -566,21 +566,30 @@ COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml npm start
 
 该覆盖配置把 `ingress` 限制在 512 MiB，并把其中的 nginx 限制为两个 worker，而不是每个核心一个，因此在核心更多的服务器上也不需要更多内存。如需其他数量，请在 `config.env` 中设置 `NGINX_WORKER_PROCESSES`，然后再次运行上面的命令：每个 worker 约占 7 MiB，在 18.3.0 版本上使用四个 worker 时，`ingress` 用了 359 MiB。
 
+That command runs the overlay once: `npm run update` and the next `npm start` leave it out. To keep it, put `COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml` in `config.env`, then run `npm start`.
+
 ### 扩展覆盖配置与可选配置档（16+ GB 服务器）
 
 叠加 `docker-compose.scale.yml` 可提高 PostgreSQL、ClickHouse 和 Valkey 的内存上限，并可按需使用 Docker Compose 配置档隔离独立的 `worker`、`telemetry-writer` 和 `pgbouncer` 层：
 
-```bash
-sh ./Scripts/Install/WithConfig.sh docker compose \
-  -f docker-compose.yml -f docker-compose.scale.yml \
-  --profile worker --profile telemetry-writer --profile pgbouncer up -d
+```ini title="config.env"
+COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml
+COMPOSE_PROFILES=worker,telemetry-writer,pgbouncer
+DISABLE_QUEUE_WORKERS=true
+TELEMETRY_WRITER_URL=http://telemetry-writer:3002
+DATABASE_HOST=pgbouncer
+DATABASE_PORT=6432
 ```
+
+Put these in `config.env`, keeping only the profiles you use and their settings from the table below, then run `npm start`. `npm start` and `npm run update` run Compose with `config.env`, so both keep the overlay and its profiles. `COMPOSE_PROFILES` lists every profile you use: with the bundled ClamAV, `COMPOSE_PROFILES=clamav,worker`. If you keep a `docker-compose.override.yml`, name it last, as in `COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml:docker-compose.override.yml`: Compose reads it by itself only while `COMPOSE_FILE` is unset.
 
 | 配置档 | 新增内容 | 对应的 `config.env` 设置 |
 | --- | --- | --- |
 | `worker` | 专用 BullMQ 队列工作进程（`WORKER_REPLICAS`，默认为 `2`）。 | 设置 `DISABLE_QUEUE_WORKERS=true`，让 `app` 仅处理 API、界面与数据采集。 |
 | `telemetry-writer` | 固定规模的 ClickHouse 汇聚写入层（`TELEMETRY_WRITER_REPLICAS`，默认为 `2`）。 | 设置 `TELEMETRY_WRITER_URL=http://telemetry-writer:3002`。 |
 | `pgbouncer` | 监听内部端口 `6432` 的 PgBouncer 事务级连接池。 | 设置 `DATABASE_HOST=pgbouncer` 与 `DATABASE_PORT=6432`。 |
+
+`npm start` stops before it starts anything while `config.env` hands work to a tier that would not run, and says what to add: `DISABLE_QUEUE_WORKERS=true` with no `worker` service would leave the queues to nobody, so no notification would be sent and no scheduled job run. When a tier runs on another server, such as workers that share this server's Valkey, name it in `config.env`, as in `ONEUPTIME_TIERS_ON_OTHER_HOSTS=worker`.
 
 `worker` 容器只启动队列工作进程（`APP_ROLE=worker`），`telemetry-writer` 容器只启动遥测端点（`APP_ROLE=telemetry-writer`）：两者都不提供 API、界面或文档，也不监听基于 gRPC 的 OTLP 或 MQTT。如需让其中之一同时启动 API、界面和文档，请在 `config.env` 中设置 `WORKER_APP_ROLE=all` 或 `TELEMETRY_WRITER_APP_ROLE=all`。
 
@@ -592,7 +601,6 @@ sh ./Scripts/Install/WithConfig.sh docker compose \
 
 ```bash
 git checkout release
-git pull
 npm run update
 ```
 
@@ -601,6 +609,10 @@ npm run update
 升级到新的主版本（例如从 13 到 14）可能需要更多操作：开始前请阅读 [升级 OneUptime](/docs/installation/upgrading)。
 
 `config.env` 中的 `APP_TAG=release` 总是拉取 Community Edition 的最新版本。要固定在某个版本，请把 `APP_TAG` 设为该版本号，例如 `14.0.22`。对于 Enterprise Edition，标签是 `enterprise-release` 和 `enterprise-14.0.22`。
+
+To move to one release and stay on it, run `ONEUPTIME_UPDATE_TO=18.3.0 npm run update`: it checks out that release's files and sets `APP_TAG` to it, so the release's images run with its own files. `npm run update` stops before it changes anything when the update would skip a major version, and prints this command for each major version in turn.
+
+A setting still at a default a later release changed on purpose is no value of yours: `npm run update` sets the new default, or says what changed where the new default changes what OneUptime does, as [Settings whose default changed](/docs/installation/upgrading#settings-whose-default-changed) lists. `ONEUPTIME_KEEP_OLD_DEFAULTS` in `config.env` keeps the settings it names.
 
 ## 卸载 OneUptime
 

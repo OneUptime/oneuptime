@@ -972,7 +972,9 @@ Also:
   alert metrics, API creates) is acknowledged the same way, waiting up to
   about 200 ms for its buffer. `telemetryWaitForAsyncInsert: false` acknowledges
   inserts as soon as they are buffered instead: a write that fails then, or a
-  ClickHouse crash before it, loses that buffer.
+  ClickHouse crash before it, loses that buffer. The chart shipped `false`
+  before OneUptime 18.1.0, so a values file copied from it then may still hold
+  it; OneUptime Health warns while it does.
 
 ## Private network access
 

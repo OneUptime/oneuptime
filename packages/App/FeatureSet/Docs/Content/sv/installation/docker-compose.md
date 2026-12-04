@@ -566,21 +566,30 @@ COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml npm start
 
 Överlägget begränsar `ingress` till 512 MiB och nginx i den till två workers i stället för en per kärna, så den behöver inte mer minne på en server med fler kärnor. För ett annat antal anger du `NGINX_WORKER_PROCESSES` i `config.env` och kör kommandot ovan igen: varje worker tar omkring 7 MiB, och med fyra använde `ingress` 359 MiB på version 18.3.0.
 
+That command runs the overlay once: `npm run update` and the next `npm start` leave it out. To keep it, put `COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml` in `config.env`, then run `npm start`.
+
 ### Skalningsöverlägg och valfria profiler (servrar med 16+ GB)
 
 Lägg till `docker-compose.scale.yml` för att höja minnesgränserna för PostgreSQL, ClickHouse och Valkey och valfritt isolera dedikerade `worker`-, `telemetry-writer`- och `pgbouncer`-skikt med Docker Compose-profiler:
 
-```bash
-sh ./Scripts/Install/WithConfig.sh docker compose \
-  -f docker-compose.yml -f docker-compose.scale.yml \
-  --profile worker --profile telemetry-writer --profile pgbouncer up -d
+```ini title="config.env"
+COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml
+COMPOSE_PROFILES=worker,telemetry-writer,pgbouncer
+DISABLE_QUEUE_WORKERS=true
+TELEMETRY_WRITER_URL=http://telemetry-writer:3002
+DATABASE_HOST=pgbouncer
+DATABASE_PORT=6432
 ```
+
+Put these in `config.env`, keeping only the profiles you use and their settings from the table below, then run `npm start`. `npm start` and `npm run update` run Compose with `config.env`, so both keep the overlay and its profiles. `COMPOSE_PROFILES` lists every profile you use: with the bundled ClamAV, `COMPOSE_PROFILES=clamav,worker`. If you keep a `docker-compose.override.yml`, name it last, as in `COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml:docker-compose.override.yml`: Compose reads it by itself only while `COMPOSE_FILE` is unset.
 
 | Profil | Vad den lägger till | Motsvarande inställningar i `config.env` |
 | --- | --- | --- |
 | `worker` | Dedikerade BullMQ-köarbetare (`WORKER_REPLICAS`, standard `2`). | Sätt `DISABLE_QUEUE_WORKERS=true` så att `app` bara sköter API/UI/inmatning. |
 | `telemetry-writer` | ClickHouse fan-in-skrivarskikt med fast storlek (`TELEMETRY_WRITER_REPLICAS`, standard `2`). | Sätt `TELEMETRY_WRITER_URL=http://telemetry-writer:3002`. |
 | `pgbouncer` | PgBouncer-transaktionsanslutningspool på intern port `6432`. | Sätt `DATABASE_HOST=pgbouncer` och `DATABASE_PORT=6432`. |
+
+`npm start` stops before it starts anything while `config.env` hands work to a tier that would not run, and says what to add: `DISABLE_QUEUE_WORKERS=true` with no `worker` service would leave the queues to nobody, so no notification would be sent and no scheduled job run. When a tier runs on another server, such as workers that share this server's Valkey, name it in `config.env`, as in `ONEUPTIME_TIERS_ON_OTHER_HOSTS=worker`.
 
 `worker`-containrarna startar bara köarbetarna (`APP_ROLE=worker`), och `telemetry-writer`-containrarna bara telemetri-endpoints (`APP_ROLE=telemetry-writer`): ingen av dem betjänar API:et, gränssnittet eller dokumentationen, eller lyssnar efter OTLP över gRPC eller MQTT. Ska en av dem också starta API:et, gränssnittet och dokumentationen anger du `WORKER_APP_ROLE=all` eller `TELEMETRY_WRITER_APP_ROLE=all` i `config.env`.
 
@@ -592,7 +601,6 @@ Säkerhetskopiera först och kör sedan:
 
 ```bash
 git checkout release
-git pull
 npm run update
 ```
 
@@ -601,6 +609,10 @@ npm run update
 Att byta till en ny huvudversion (från 13 till 14, till exempel) kan kräva mer: läs [Uppgradera OneUptime](/docs/installation/upgrading) innan du börjar.
 
 `APP_TAG=release` i `config.env` hämtar alltid den senaste releasen av Community Edition. För att stanna på en version sätter du `APP_TAG` till dess nummer, till exempel `14.0.22`. För Enterprise Edition är taggarna `enterprise-release` och `enterprise-14.0.22`.
+
+To move to one release and stay on it, run `ONEUPTIME_UPDATE_TO=18.3.0 npm run update`: it checks out that release's files and sets `APP_TAG` to it, so the release's images run with its own files. `npm run update` stops before it changes anything when the update would skip a major version, and prints this command for each major version in turn.
+
+A setting still at a default a later release changed on purpose is no value of yours: `npm run update` sets the new default, or says what changed where the new default changes what OneUptime does, as [Settings whose default changed](/docs/installation/upgrading#settings-whose-default-changed) lists. `ONEUPTIME_KEEP_OLD_DEFAULTS` in `config.env` keeps the settings it names.
 
 ## Avinstallera OneUptime
 

@@ -12,6 +12,7 @@ import { SpyInstance } from "jest-mock";
 import { createServer, Server } from "http";
 import { AddressInfo } from "net";
 import AdminHealthRouter, {
+  DEFAULT_INSTALLATION_HEALTH_READERS,
   getInstallationHealthFacts,
   getPendingMigrationFailure,
   getRedactedConfigWarnings,
@@ -209,6 +210,61 @@ describe("the facts", () => {
     expect(facts.serverProducts).toEqual(MONITORING_ONLY);
     expect(InstallationHealthUtil.evaluate(facts)).toEqual([]);
   });
+
+  /*
+   * #12836: the app reads TELEMETRY_WAIT_FOR_ASYNC_INSERT from its
+   * environment, which Docker Compose fills from config.env and Helm from
+   * telemetryWaitForAsyncInsert (oneuptime.env.common): one reader for both,
+   * reading it as the inserts do.
+   */
+  const TELEMETRY_ACKS: Array<[string | undefined, boolean]> = [
+    ["false", true],
+    ["0", true],
+    [" FALSE ", true],
+    ["true", false],
+    ["", false],
+    [undefined, false],
+  ];
+
+  test.each(TELEMETRY_ACKS)(
+    "TELEMETRY_WAIT_FOR_ASYNC_INSERT=%p: OneUptime Health warns that writes are acknowledged before ClickHouse stores them: %p",
+    async (value: string | undefined, isWarned: boolean) => {
+      const before: string | undefined =
+        process.env["TELEMETRY_WAIT_FOR_ASYNC_INSERT"];
+
+      try {
+        if (value === undefined) {
+          delete process.env["TELEMETRY_WAIT_FOR_ASYNC_INSERT"];
+        } else {
+          process.env["TELEMETRY_WAIT_FOR_ASYNC_INSERT"] = value;
+        }
+
+        // The reader OneUptime Health runs with.
+        const runtimeConfig: NonNullable<
+          InstallationHealthReaders["runtimeConfig"]
+        > = DEFAULT_INSTALLATION_HEALTH_READERS.runtimeConfig!;
+        const facts: InstallationHealthFacts = await getInstallationHealthFacts(
+          readers({ runtimeConfig }),
+        );
+        const ids: Array<string> = InstallationHealthUtil.evaluate(facts).map(
+          (finding: InstallationHealthFinding): string => {
+            return finding.id;
+          },
+        );
+
+        expect(facts.runtimeConfig?.isTelemetryFireAndForget).toBe(isWarned);
+        expect(
+          ids.includes(InstallationHealthFindingId.TelemetryFireAndForget),
+        ).toBe(isWarned);
+      } finally {
+        if (before === undefined) {
+          delete process.env["TELEMETRY_WAIT_FOR_ASYNC_INSERT"];
+        } else {
+          process.env["TELEMETRY_WAIT_FOR_ASYNC_INSERT"] = before;
+        }
+      }
+    },
+  );
 
   test("the products switched off on the server are read, and are no finding: a choice is not a fault (#7481)", async () => {
     const facts: InstallationHealthFacts =

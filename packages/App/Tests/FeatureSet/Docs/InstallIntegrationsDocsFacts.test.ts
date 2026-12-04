@@ -2459,6 +2459,21 @@ describe("Docker Compose, against the compose files and scripts", () => {
       "`npm run update` adds any new settings from `config.example.env` to your `config.env` (your own values stay), pulls the new images and restarts OneUptime.",
     );
     expect(sectionOf(page, "## Update OneUptime")).not.toContain("sudo");
+
+    // npm run update fetches and moves the checkout itself, after its guard (#12882).
+    expect(sectionOf(page, "## Update OneUptime")).toContain(
+      "```bash\ngit checkout release\nnpm run update\n```",
+    );
+    expect(page).toContain(
+      "To move to one release and stay on it, run `ONEUPTIME_UPDATE_TO=18.3.0 npm run update`: it checks out that release's files and sets `APP_TAG` to it, so the release's images run with its own files.",
+    );
+    expect(readSource("update")).toMatch(
+      /updateTo: String\(environment\.ONEUPTIME_UPDATE_TO/,
+    );
+    expect(readSource("update")).toMatch(
+      /"checkout",\s*"--quiet",\s*plan\.tag/,
+    );
+    expect(readSource("update")).toMatch(/setSetting\(before,\s*"APP_TAG"/);
   });
 
   it("APP_TAG picks the image, release by default, with enterprise- in front for the Enterprise Edition", () => {

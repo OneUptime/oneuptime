@@ -738,6 +738,18 @@ describe("wiring", () => {
   });
 
   /*
+   * What npm start asks Docker once Compose has started everything: the app
+   * container, by Compose and then by the label Compose gives this folder's
+   * containers, whose release it records (Scripts/Install/RunningVersion.js).
+   */
+  const RECORD_RUNNING_VERSION_CALLS = [
+    "compose ps --all --quiet app",
+    expect.stringMatching(
+      /^ps --all --quiet --filter label=com\.docker\.compose\.project\.working_dir=\S+ --filter label=com\.docker\.compose\.service=app$/,
+    ),
+  ];
+
+  /*
    * npm itself runs the root package's start script in a throwaway copy of
    * the repository's layout: the script and config.example.env as
    * config.env, and a `docker` on PATH that records what it was asked and
@@ -767,9 +779,17 @@ describe("wiring", () => {
       }
       /*
        * The modules the steps require besides one another: the one every
-       * step marks its lines with, and the one that sizes the memory limits.
+       * step marks its lines with, the one that sizes the memory limits, the
+       * one that knows the scale overlay's tiers, and the doctor's list of
+       * defaults changed on purpose, with the config.env editor it uses.
        */
-      for (const file of ["StartOutput.js", "MemoryBudget.js"]) {
+      for (const file of [
+        "StartOutput.js",
+        "MemoryBudget.js",
+        "ScaleTiers.js",
+        "ChangedDefaults.js",
+        "EditConfig.js",
+      ]) {
         fs.copyFileSync(
           path.join(REPO_ROOT, "Scripts", "Install", file),
           path.join(directory, "Scripts", "Install", file),
@@ -861,6 +881,8 @@ describe("wiring", () => {
       expect(result.calls).toEqual([
         DATABASE_STATE_COMMAND.join(" "),
         "compose up --remove-orphans -d",
+        // npm start records the release the app container runs (RunningVersion.js).
+        ...RECORD_RUNNING_VERSION_CALLS,
         "status-check",
       ]);
     },
@@ -880,6 +902,7 @@ describe("wiring", () => {
     expect(result.encryptionSecret).toBe(PLACEHOLDER);
     expect(result.calls).toEqual([
       "compose up --remove-orphans -d",
+      ...RECORD_RUNNING_VERSION_CALLS,
       "status-check",
     ]);
   });

@@ -1802,6 +1802,49 @@ describe("Day 2 Operations automatic root-cause detection (#12025)", () => {
       ).toEqual([]);
     });
 
+    /*
+     * #12836: config.env files made before 18.1.0 hold
+     * TELEMETRY_WAIT_FOR_ASYNC_INSERT=false, and Helm values files copied
+     * from the chart then hold telemetryWaitForAsyncInsert: false.
+     */
+    test("telemetry writes acknowledged before ClickHouse stores them are worth a look, with the setting on Compose and Helm", () => {
+      const finding: InstallationHealthFinding = only(
+        healthyFacts({ runtimeConfig: { isTelemetryFireAndForget: true } }),
+      );
+
+      expect(finding.id).toBe(
+        InstallationHealthFindingId.TelemetryFireAndForget,
+      );
+      // Scripts/Install/ChangedDefaults.js names it so.
+      expect(finding.id).toBe("telemetry-fire-and-forget");
+      expect(finding.level).toBe(InstallationHealthLevel.Warn);
+      expect(finding.title).toBe("Telemetry writes");
+      expect(finding.sentence).toBe(
+        "TELEMETRY_WAIT_FOR_ASYNC_INSERT is off, so OneUptime acknowledges telemetry, audit log entries and metrics before ClickHouse has stored them: a write ClickHouse refuses, or holds when it stops, is lost.",
+      );
+      expect(finding.fixSentence).toContain(
+        "TELEMETRY_WAIT_FOR_ASYNC_INSERT=true in config.env",
+      );
+      expect(finding.fixSentence).toContain(
+        "telemetryWaitForAsyncInsert to true in your Helm values",
+      );
+      expect(finding.guidePath).toBe(
+        INSTALLATION_HEALTH_GUIDES.changedDefaults,
+      );
+      expect(INSTALLATION_HEALTH_GUIDES.changedDefaults).toBe(
+        "/docs/installation/upgrading#settings-whose-default-changed",
+      );
+
+      // Acknowledged once stored, or not said: nothing.
+      for (const isTelemetryFireAndForget of [false, undefined]) {
+        expect(
+          InstallationHealthUtil.evaluate(
+            healthyFacts({ runtimeConfig: { isTelemetryFireAndForget } }),
+          ),
+        ).toEqual([]);
+      }
+    });
+
     test("TLS certificates: expired (Fix), repeated ACME renewal failures (Fix), expiring soon (Warn)", () => {
       const findings: Array<InstallationHealthFinding> =
         InstallationHealthUtil.evaluate(

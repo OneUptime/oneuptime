@@ -144,6 +144,12 @@ export enum InstallationHealthFindingId {
   SharedVisitorAddresses = "shared-visitor-addresses",
   InsecureTlsBypass = "insecure-tls-bypass",
   ShippedEncryptionSecret = "shipped-encryption-secret",
+  /*
+   * TELEMETRY_WAIT_FOR_ASYNC_INSERT off, as config.env files made before
+   * 18.1.0 had it (#12836): writes acknowledged before ClickHouse stores
+   * them. Scripts/Install/ChangedDefaults.js names this id.
+   */
+  TelemetryFireAndForget = "telemetry-fire-and-forget",
   InvalidEnvironmentConfig = "invalid-environment-config",
   TlsCertificateExpiry = "tls-certificate-expiry",
   EnterpriseLicenseExpiring = "enterprise-license-expiring",
@@ -203,9 +209,12 @@ export const INSTALLATION_HEALTH_ADMIN_PATHS: {
 export const INSTALLATION_HEALTH_GUIDES: {
   probeBehind: string;
   upgrading: string;
+  changedDefaults: string;
 } = {
   probeBehind: "/docs/probe/custom-probe#a-probe-is-behind",
   upgrading: "/docs/installation/upgrading",
+  changedDefaults:
+    "/docs/installation/upgrading#settings-whose-default-changed",
 };
 
 /*
@@ -536,6 +545,15 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     ),
     fix: translationKey(
       "Generate a unique random ENCRYPTION_SECRET in config.env or your Helm values before storing production credentials.",
+    ),
+  },
+  [InstallationHealthFindingId.TelemetryFireAndForget]: {
+    title: translationKey("Telemetry writes"),
+    words: translationKey(
+      "TELEMETRY_WAIT_FOR_ASYNC_INSERT is off, so OneUptime acknowledges telemetry, audit log entries and metrics before ClickHouse has stored them: a write ClickHouse refuses, or holds when it stops, is lost.",
+    ),
+    fix: translationKey(
+      "Set TELEMETRY_WAIT_FOR_ASYNC_INSERT=true in config.env and run npm start, or set telemetryWaitForAsyncInsert to true in your Helm values, so each write is acknowledged once ClickHouse has stored it.",
     ),
   },
   [InstallationHealthFindingId.InvalidEnvironmentConfig]: {
@@ -888,6 +906,8 @@ export interface InstallationHealthSharedVisitorAddress {
 export interface InstallationHealthRuntimeConfig {
   isTlsVerifyDisabled?: boolean | undefined;
   isEncryptionSecretShipped?: boolean | undefined;
+  // TELEMETRY_WAIT_FOR_ASYNC_INSERT off: writes acknowledged before ClickHouse stores them.
+  isTelemetryFireAndForget?: boolean | undefined;
   isDevelopment?: boolean | undefined;
   invalidEnvVars?: Array<string> | undefined;
 }
@@ -1857,6 +1877,16 @@ export default class InstallationHealthUtil {
             id: InstallationHealthFindingId.ShippedEncryptionSecret,
             level: InstallationHealthLevel.Fix,
             adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.setup,
+          }),
+        );
+      }
+
+      if (config.isTelemetryFireAndForget === true) {
+        findings.push(
+          InstallationHealthUtil.ofCatalogue({
+            id: InstallationHealthFindingId.TelemetryFireAndForget,
+            level: InstallationHealthLevel.Warn,
+            guidePath: INSTALLATION_HEALTH_GUIDES.changedDefaults,
           }),
         );
       }
