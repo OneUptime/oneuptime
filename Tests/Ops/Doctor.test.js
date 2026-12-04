@@ -3738,30 +3738,30 @@ describe("disk", () => {
     expect(short.level).toBe("warn");
     expect(full.level).toBe("fix");
     expect(full.message).toContain("is nearly full");
-    expect(full.fix).toContain("docker system prune");
+    expect(full.fix).toContain("npm run cleanup");
   });
 
   /*
    * #12825: `docker system prune` without -a removes only the images no tag
    * names, so earlier OneUptime versions' images, which fill the disk after
-   * updates, stayed. The fix names commands that remove every image no
-   * container uses, and never a volume.
+   * updates, stayed. #12845: with -a it, and docker image prune -a, remove
+   * every other project's unused images too. The fix is npm run cleanup,
+   * which removes the images of earlier OneUptime releases no container
+   * uses, and never a volume.
    */
-  test("nearly full: the fix removes the images no container uses, not only untagged ones, and never a volume", () => {
+  test("nearly full: the fix removes the images of earlier releases no container uses, of this install alone, and never a volume", () => {
     const full = diskFindings(
       MINIMUM_FREE_DISK_TO_RUN_BYTES - 1,
       "/var/lib/docker",
     )[0];
-    const commands = full.fix.match(/docker [a-z]+ prune[^,:.]*/g);
 
-    expect(commands).toEqual([
-      "docker image prune -a --filter until=168h removes the images no container uses that are more than a week old",
-      "docker system prune -a removes every image",
-    ]);
     expect(full.fix).toContain(
-      "Neither removes a volume, where OneUptime keeps its data: never add --volumes.",
+      "npm run cleanup removes the images of earlier OneUptime releases that no container uses, and nothing of another project on this server.",
     );
-    expect(full.fix.split("--volumes").length - 1).toBe(1);
+    expect(full.fix).not.toContain("prune");
+    expect(full.fix).toContain(
+      "Never remove a volume: OneUptime keeps its data in its volumes.",
+    );
   });
 
   test("a disk it cannot measure says nothing", () => {
@@ -4630,8 +4630,10 @@ describe("when a step of npm start fails (#12806)", () => {
     expect(steps[steps.length - 1]).toBe(
       "node ./Scripts/Install/Doctor.js --after-start",
     );
-    // npm run update ends with npm start, so its start runs the doctor too.
-    expect(ROOT_PACKAGE.scripts.update).toMatch(/&& npm run start$/);
+    // npm run update runs npm start, so its start runs the doctor too.
+    expect(ROOT_PACKAGE.scripts.update.split(" && ")).toContain(
+      "npm run start",
+    );
     for (const [name, command] of Object.entries(ROOT_PACKAGE.scripts)) {
       expect({
         name,
@@ -5571,7 +5573,7 @@ describe("the Docker Compose guide", () => {
       "Free disk is checked where Docker keeps its images and, from inside each database's container, on the disk its volume is on",
     );
     expect(check).toContain(
-      "the fix removes the images no container uses, such as those of earlier OneUptime versions, and never a volume.",
+      "the fix is `npm run cleanup`, which removes the images of earlier OneUptime releases that no container uses, and never a volume.",
     );
     // Each error's time, the window and a reference's lines (#12824).
     expect(check).toContain(

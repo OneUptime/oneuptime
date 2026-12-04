@@ -196,7 +196,7 @@ function inWorkspace(version, config, body) {
     });
 }
 
-// What run() did, with git, the backup and the release that runs stubbed.
+// What run() did, with git, the backup, the release that runs and the disk stubbed.
 async function runUpdate(directory, options) {
   const given = options || {};
   const git = gitScript(given.rules || upToDate());
@@ -209,6 +209,12 @@ async function runUpdate(directory, options) {
     getRunningVersion: () => {
       return given.running === undefined ? null : given.running;
     },
+    // The disk and the images have their own suite (OldImages.test.js).
+    checkBeforeUpdate:
+      given.checkBeforeUpdate ||
+      (() => {
+        return true;
+      }),
     isInteractive:
       given.isInteractive === undefined ? false : given.isInteractive,
     prompt: given.prompt,
@@ -969,6 +975,41 @@ describe("run: the release that runs, not the checkout, is where an update start
     });
   });
 
+  test("the disk is checked for the new images before the backup and before the checkout moves; with too little room, nothing changes (#12845)", () => {
+    return inWorkspace("18.2.1", undefined, async (directory) => {
+      const before = fs.readFileSync(
+        path.join(directory, "config.env"),
+        "utf8",
+      );
+      const asked = [];
+      const result = await runUpdate(directory, {
+        running: "18.2.1",
+        rules: behindUpstream("18.3.0"),
+        argv: ["--run-backup"],
+        env: { COMPOSE_PROJECT_NAME: "oneuptime" },
+        checkBeforeUpdate: (options) => {
+          asked.push(options);
+          options.log("  ✗ Only 1 GB is free.");
+          return false;
+        },
+      });
+
+      expect(result.code).toBe(1);
+      expect(asked.length).toBe(1);
+      expect(asked[0].cwd).toBe(directory);
+      expect(asked[0].env).toEqual({ COMPOSE_PROJECT_NAME: "oneuptime" });
+      expect(result.out.lines.slice(-2)).toEqual([
+        "  ✓ Updating OneUptime 18.2.1 to 18.3.0.",
+        "  ✗ Only 1 GB is free.",
+      ]);
+      expect(result.backups).toEqual([]);
+      expect(moved(result.git)).toEqual([]);
+      expect(fs.readFileSync(path.join(directory, "config.env"), "utf8")).toBe(
+        before,
+      );
+    });
+  });
+
   test.each([
     ["the backup fails", { argv: ["--run-backup"], backupFails: true }],
     [
@@ -1484,6 +1525,17 @@ function npmEnvironment(bin, extra) {
 }
 
 /*
+ * What npm run update's last step asks Docker, with no image of an earlier
+ * release to remove (OldImages.js, #12845): the images the compose files
+ * name, the ones the containers use, and OneUptime's own.
+ */
+const OLD_IMAGES_CALLS = [
+  "docker compose config --format json",
+  "docker ps --all --quiet --no-trunc",
+  "docker image ls --no-trunc --filter reference=oneuptime/* --format {{.ID}}",
+];
+
+/*
  * A docker that records its calls in $ONEUPTIME_TEST_CALLS, and runs an app
  * container of release $ONEUPTIME_TEST_RUNNING.
  */
@@ -1498,6 +1550,7 @@ function fakeDocker(bin) {
       '  "compose ps --all --quiet app") echo 0123456789ab ;;',
       `  "inspect 0123456789ab") echo '[{"State":{"Running":true},"Config":{"Env":["APP_VERSION='"$ONEUPTIME_TEST_RUNNING"'"],"Labels":{}}}]' ;;`,
       '  "compose run "*) echo oneuptime-database:created ;;',
+      `  "compose config --format json") echo '{"services":{}}' ;;`,
       "esac",
       "exit 0",
       "",
@@ -1511,7 +1564,7 @@ describe("npm run update", () => {
     const update = ROOT_PACKAGE.scripts.update;
 
     expect(update).toBe(
-      "node ./Scripts/Install/Update.js && sh ./Scripts/Install/WithConfig.sh docker compose pull && npm run start",
+      "node ./Scripts/Install/Update.js && sh ./Scripts/Install/WithConfig.sh docker compose pull && npm run start && node ./Scripts/Install/OldImages.js --after-update",
     );
     expect(update).not.toContain("prerun");
     expect(update).not.toContain("configure.sh");
@@ -1595,7 +1648,7 @@ describe("npm run update", () => {
         status: 0,
         output: expect.any(String),
       });
-      expect(recorded.slice(0, 13)).toEqual([
+      expect(recorded.slice(0, 14)).toEqual([
         "docker compose ps --all --quiet app",
         "docker inspect 0123456789ab",
         "git rev-parse --is-inside-work-tree",
@@ -1607,16 +1660,26 @@ describe("npm run update", () => {
         `git merge-base --is-ancestor ${LATEST} HEAD`,
         `git merge-base --is-ancestor HEAD ${LATEST}`,
         `git show ${LATEST}:package.json`,
+        // The images this install runs, before anything moves (OldImages.js, #12845).
+        "docker compose ps --all --quiet",
         `git merge --ff-only --quiet ${LATEST}`,
         "docker compose pull",
       ]);
-      // Compose starts the app, then npm start records the release it runs.
-      expect(recorded.slice(-4)).toEqual([
-        "docker compose up --remove-orphans -d",
-        "docker compose ps --all --quiet app",
-        "docker inspect 0123456789ab",
-        "status-check",
-      ]);
+      /*
+       * Compose starts the app, then npm start records the release it runs;
+       * once it is up, the images of earlier releases go (#12845).
+       */
+      expect(recorded.slice(-7)).toEqual(
+        [
+          "docker compose up --remove-orphans -d",
+          "docker compose ps --all --quiet app",
+          "docker inspect 0123456789ab",
+          "status-check",
+        ].concat(OLD_IMAGES_CALLS),
+      );
+      expect(output).toContain(
+        ["Images of earlier releases:", "  ✓ None to remove."].join("\n"),
+      );
       expect(
         fs.readFileSync(
           path.join(directory, ".oneuptime", "running-version"),
@@ -1761,7 +1824,9 @@ describe("npm run update", () => {
         output: expect.any(String),
       });
       expect(compose("pull")).toEqual([`docker compose pull | ${kept}`]);
+      // npm start's preflight, then the images the compose files name, for the removal of old ones (#12845).
       expect(compose("config")).toEqual([
+        `docker compose config --format json | ${kept}`,
         `docker compose config --format json | ${kept}`,
       ]);
       expect(compose("up")).toEqual([
@@ -2022,10 +2087,9 @@ describe("the documented sequence, with git: git pull, then npm run update (#128
     expect(result.output).toContain(
       "  ! Major version upgrade: this update moves OneUptime from 17.3.0 to 18.3.0. Read what 18 asks of you before it starts: https://oneuptime.com/docs/installation/upgrading#upgrading-from-oneuptime-17-18",
     );
-    expect(result.calls.slice(-2)).toEqual([
-      "docker compose pull",
-      "npm start",
-    ]);
+    expect(result.calls.slice(-5)).toEqual(
+      ["docker compose pull", "npm start"].concat(OLD_IMAGES_CALLS),
+    );
     expect(result.head).toBe(commits["18.3.0"]);
   });
 
@@ -2071,9 +2135,8 @@ describe("the documented sequence, with git: git pull, then npm run update (#128
     expect(result.head).toBe(commits["18.3.0"]);
     expect(result.branch).toBe("");
     expect(result.config.get("APP_TAG")).toBe("18.3.0");
-    expect(result.calls.slice(-2)).toEqual([
-      "docker compose pull",
-      "npm start",
-    ]);
+    expect(result.calls.slice(-5)).toEqual(
+      ["docker compose pull", "npm start"].concat(OLD_IMAGES_CALLS),
+    );
   });
 });

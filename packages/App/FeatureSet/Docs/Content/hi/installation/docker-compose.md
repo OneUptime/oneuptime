@@ -646,6 +646,8 @@ npm run update
 
 दोबारा शुरू होते समय Docker ऐप को रुकने के लिए एक मिनट देता है। ऐप इस समय में चल रहे बैकग्राउंड जॉब पूरे करता है और अपने पास रखा डेटा सहेजता है। जो जॉब उस मिनट के अंत के पास भी चल रहा हो, वह रोक दिया जाता है, और कतार उसे कुछ मिनट बाद फिर से शुरू करती है।
 
+इमेज लाने से पहले `npm run update` जाँचता है कि जिस डिस्क पर Docker अपनी इमेज रखता है, उस पर नई इमेज के लिए जगह है: लगभग उतनी, जितनी अभी चल रही OneUptime इमेज लेती हैं, और उसके ऊपर डेटाबेस के लिए 2 GB। जगह कम हो, तो यह कुछ भी बदलने से पहले रुक जाता है और बताता है कि कितनी जगह खाली करनी है; `ONEUPTIME_SKIP_DISK_CHECK=true npm run update` फिर भी अपडेट करता है। नई रिलीज़ चल जाने के बाद यह पिछली रिलीज़ की वे इमेज हटा देता है जिन्हें कोई कंटेनर इस्तेमाल नहीं करता, ताकि हर अपडेट के साथ डिस्क भरती न जाए। यह केवल OneUptime की इमेज और वे इमेज हटाता है जिन्हें इस इंस्टॉलेशन ने चलाया था, कभी ऐसी इमेज नहीं जिसे कोई कंटेनर इस्तेमाल करता हो, और कभी कोई वॉल्यूम नहीं। उन्हें रखने के लिए `npm run update -- --keep-old-images` चलाएँ, या `config.env` में `ONEUPTIME_KEEP_OLD_IMAGES=true` सेट करें। `npm run cleanup` जब भी आप उसे चलाएँ, उन्हें हटा देता है।
+
 नए मेजर वर्ज़न पर जाने (उदाहरण के लिए 13 से 14) में ज़्यादा काम लग सकता है: शुरू करने से पहले [OneUptime अपग्रेड करना](/docs/installation/upgrading) पढ़ें।
 
 `config.env` में `APP_TAG=release` हमेशा Community Edition की नवीनतम रिलीज़ लाता है। किसी एक वर्ज़न पर रहने के लिए `APP_TAG` को उसके नंबर पर सेट करें, जैसे `14.0.22`। Enterprise Edition के लिए टैग `enterprise-release` और `enterprise-14.0.22` हैं।
@@ -687,7 +689,7 @@ When a start fails, because Docker Compose could not start a container or OneUpt
 
 When OneUptime is not ready, the doctor asks the app what it sees of itself from inside its container, so the answer does not depend on the ingress. When the app is not running, it checks each database from its own container instead: whether PostgreSQL accepts the `DATABASE_PASSWORD` in `config.env`, and if not why, whether Valkey answers and how full it is, and whether ClickHouse answers.
 
-Free disk is checked where Docker keeps its images and, from inside each database's container, on the disk its volume is on, so a volume on another disk and Docker Desktop's virtual machine are checked too. When a disk is nearly full, the fix removes the images no container uses, such as those of earlier OneUptime versions, and never a volume.
+Free disk is checked where Docker keeps its images and, from inside each database's container, on the disk its volume is on, so a volume on another disk and Docker Desktop's virtual machine are checked too. When a disk is nearly full, the fix is `npm run cleanup`, which removes the images of earlier OneUptime releases that no container uses, and never a volume.
 
 हर सेवा की हाल की त्रुटियाँ भी, सेवा के नाम के साथ, देखने के लिए:
 

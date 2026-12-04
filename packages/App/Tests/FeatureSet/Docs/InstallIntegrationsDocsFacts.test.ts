@@ -2638,7 +2638,10 @@ describe("Docker Compose, against the compose files and scripts", () => {
     );
     expect(readSource("update")).toContain("mergeEnvTemplate(");
     expect(update).toContain("docker compose pull");
-    expect(update).toMatch(/&& npm run start$/);
+    // npm start, then the images of the release it left go (#12845).
+    expect(update).toMatch(
+      /&& npm run start && node \.\/Scripts\/Install\/OldImages\.js --after-update$/,
+    );
     expect(update.indexOf("Update.js")).toBeLessThan(
       update.indexOf("docker compose pull"),
     );

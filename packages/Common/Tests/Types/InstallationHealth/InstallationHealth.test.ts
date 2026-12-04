@@ -799,6 +799,28 @@ describe("ClickHouse's disk", () => {
     expect(only(withFree(5)).level).toBe(InstallationHealthLevel.Fix);
   });
 
+  /*
+   * #12845: on Docker Compose, Docker keeps the images of earlier releases
+   * on the same disk, so removing them comes before pruning telemetry.
+   */
+  test("on Docker Compose the fix removes the images of earlier releases first; on Kubernetes it gives the disk room or prunes", () => {
+    const fixOn: (installKind: ServerInstallKind) => string | null = (
+      installKind: ServerInstallKind,
+    ): string | null => {
+      return only({ ...withFree(5), installKind: installKind }).fixSentence;
+    };
+
+    expect(fixOn(ServerInstallKind.DockerCompose)).toBe(
+      "Run npm run cleanup on the server first: it removes the images of earlier OneUptime releases that no container uses, and Docker usually keeps its images on ClickHouse's disk. If that frees too little, give the disk more space, or turn on automatic pruning on the ClickHouse page of OneUptime Health.",
+    );
+    expect(fixOn(ServerInstallKind.Kubernetes)).toBe(
+      "Give the disk more space, or turn on automatic pruning on the ClickHouse page of OneUptime Health.",
+    );
+    expect(fixOn(ServerInstallKind.Unknown)).toContain(
+      "On Docker Compose, run npm run cleanup on the server first",
+    );
+  });
+
   test("a disk with no size is left out", () => {
     expect(
       InstallationHealthUtil.evaluate(

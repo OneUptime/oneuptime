@@ -2877,7 +2877,9 @@ describe("npm start", () => {
     expect(steps.indexOf(COMPOSE_UP_STEP)).toBeGreaterThan(0);
     // Not a hook: npm skips pre- and post-scripts under ignore-scripts.
     expect(ROOT_PACKAGE.scripts.prestart).toBeUndefined();
-    expect(ROOT_PACKAGE.scripts.update).toMatch(/&& npm run start$/);
+    expect(ROOT_PACKAGE.scripts.update.split(" && ")).toContain(
+      "npm run start",
+    );
   });
 
   /*

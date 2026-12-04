@@ -508,7 +508,9 @@ describe("npm start runs it", () => {
         "sh ./Scripts/Install/DoctorOnFailure.sh sh ./Scripts/Install/WithConfig.sh docker compose up ",
       ),
     ).toBe(true);
-    expect(ROOT_PACKAGE.scripts.update).toMatch(/&& npm run start$/);
+    expect(ROOT_PACKAGE.scripts.update.split(" && ")).toContain(
+      "npm run start",
+    );
   });
 
   test("no other script and no hook runs it", () => {

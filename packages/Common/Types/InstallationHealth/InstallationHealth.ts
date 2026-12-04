@@ -898,8 +898,21 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       "ClickHouse's disk {{disk}} has {{free}} free of {{total}}. When it fills, ClickHouse stops saving telemetry.",
     ),
     fix: translationKey(
-      "Give the disk more space, or turn on automatic pruning on the ClickHouse page of OneUptime Health.",
+      "On Docker Compose, run npm run cleanup on the server first: it removes the images of earlier OneUptime releases that no container uses, and Docker usually keeps its images on ClickHouse's disk. If that frees too little, or on Kubernetes, give the disk more space, or turn on automatic pruning on the ClickHouse page of OneUptime Health.",
     ),
+    /*
+     * On Docker Compose the images of earlier releases, which each update
+     * used to leave behind, usually fill the same disk: removing them comes
+     * before pruning telemetry (#12845).
+     */
+    fixOn: {
+      [ServerInstallKind.DockerCompose]: translationKey(
+        "Run npm run cleanup on the server first: it removes the images of earlier OneUptime releases that no container uses, and Docker usually keeps its images on ClickHouse's disk. If that frees too little, give the disk more space, or turn on automatic pruning on the ClickHouse page of OneUptime Health.",
+      ),
+      [ServerInstallKind.Kubernetes]: translationKey(
+        "Give the disk more space, or turn on automatic pruning on the ClickHouse page of OneUptime Health.",
+      ),
+    },
   },
   [InstallationHealthFindingId.QueueBacklog]: {
     title: translationKey("Background jobs"),
@@ -4300,6 +4313,7 @@ export default class InstallationHealthUtil {
           total: InstallationHealthUtil.formatBytes(fullest.totalInBytes),
         },
         adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.clickhouse,
+        installKind: facts.installKind,
       }),
     ];
   }

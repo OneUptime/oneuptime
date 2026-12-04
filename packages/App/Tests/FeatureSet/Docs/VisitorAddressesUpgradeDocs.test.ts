@@ -181,7 +181,7 @@ describe("the note and the guide are true to the install", () => {
         );
       }),
     );
-    expect(scripts["update"]).toMatch(/&& npm run start$/);
+    expect(String(scripts["update"]).split(" && ")).toContain("npm run start");
 
     const checkSource: string = source("Scripts/Install/CheckIngressPorts.js");
 

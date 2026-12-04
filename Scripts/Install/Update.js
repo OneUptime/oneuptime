@@ -32,6 +32,7 @@ const {
   refusalLines,
 } = require("./RollbackCheck");
 const { PRIVATE_MODE } = require("./ConfigFileAccess");
+const { checkBeforeUpdate } = require("./OldImages");
 
 /*
  * WHY
@@ -69,6 +70,12 @@ const { PRIVATE_MODE } = require("./ConfigFileAccess");
  *      release older than the one that runs - the upgrade guide's way back
  *      before npm run rollback - goes back to it as ONEUPTIME_UPDATE_TO
  *      would, with its files as well as its images.
+ *
+ *      Going forward, the disk where Docker keeps its images needs room for
+ *      the new release's: with less than OneUptime's images that run now
+ *      take, and 2 GB for the databases besides, the update stops here. The
+ *      images that run are written down, for npm run update's last step to
+ *      remove once the new release is up (OldImages.js, #12845).
  *   4. A pre-update backup prompt/reminder, so operators do not pull new
  *      images and run their migrations without a PostgreSQL + config.env
  *      backup.
@@ -87,7 +94,8 @@ const { PRIVATE_MODE } = require("./ConfigFileAccess");
  *      `--keep-old-defaults`) keeps it.
  *
  * npm run update then pulls the images and runs npm start, which checks the
- * server and gives every new placeholder secret its own value.
+ * server and gives every new placeholder secret its own value, and ends with
+ * OldImages.js, which removes the images of the release it left.
  */
 
 const UPGRADING_DOCS_URL = "https://oneuptime.com/docs/installation/upgrading";
@@ -1323,6 +1331,24 @@ const run = async (options) => {
     compareVersions(targetVersion, from.version) !== 0
   ) {
     log(ok(`Updating OneUptime ${from.version} to ${targetVersion}.`));
+  }
+
+  /*
+   * Room on the disk for the new release's images, and the images that run
+   * now written down for npm run update's last step to remove (OldImages.js,
+   * #12845). Not on the way back: the older release's images may still be
+   * here, and a rollback is no time to stop on an estimate.
+   */
+  if (
+    !rollback &&
+    !(given.checkBeforeUpdate || checkBeforeUpdate)({
+      cwd: cwd,
+      log: log,
+      env: env,
+      fileSystem: fileSystem,
+    })
+  ) {
+    return 1;
   }
 
   const backupResult = handlePreUpdateBackup({

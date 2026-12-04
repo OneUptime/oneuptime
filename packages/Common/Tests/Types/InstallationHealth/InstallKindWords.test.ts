@@ -118,7 +118,8 @@ function facts(
 /*
  * The findings whose fix differs by install, each by its id: a migration
  * that failed, and then one still running, on a server whose chart runs
- * them in its migrate Job (#12889).
+ * them in its migrate Job (#12889), and ClickHouse's disk nearly full
+ * (#12845).
  */
 function fixesOn(
   installKind: ServerInstallKind | undefined,
@@ -137,6 +138,9 @@ function fixesOn(
         installKind: installKind,
         migrations: migrations,
         migrateJob: { release: "ou", namespace: "oneuptime" },
+        clickhouseDisks: [
+          { name: "default", freeInBytes: 5e9, totalInBytes: 100e9 },
+        ],
       }),
     )) {
       fixes[finding.id] = finding.fixSentence;
@@ -252,6 +256,8 @@ describe("OneUptime Health's fixes", () => {
         // #12889: the migrate Job on Kubernetes, a restart on Docker Compose.
         InstallationHealthFindingId.MigrationFailed,
         InstallationHealthFindingId.MigrationsPending,
+        // #12845: on Docker Compose, the images of earlier releases first.
+        InstallationHealthFindingId.ClickhouseDisk,
       ].sort(),
     );
   });
