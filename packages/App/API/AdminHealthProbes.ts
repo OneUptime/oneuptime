@@ -9,6 +9,8 @@ import QueueLiveness, {
   QueueLivenessAnswer,
   QueueWorkerRelease,
 } from "Common/Server/Infrastructure/QueueLiveness";
+import QueueJobFailures from "Common/Server/Utils/InstanceHealth/QueueJobFailures";
+import { InstallationHealthQueueFailures } from "Common/Types/InstallationHealth/QueueJobFailuresHealth";
 import { ClickhouseDatabase as ClickhouseDatabaseName } from "Common/Server/EnvironmentConfig";
 import logger from "Common/Server/Utils/Logger";
 import { JSONArray, JSONObject, JSONValue } from "Common/Types/JSON";
@@ -406,6 +408,11 @@ export async function getQueueRedisStats(): Promise<JSONObject | null> {
  * the release each runs, and its scheduled jobs overdue by more than five
  * minutes (QueueLiveness). A queue whose counts could not be read is
  * { name, error: true, errorMessage }, with what was read of its workers.
+ *
+ * And its jobs that failed in the last hour, counted by name (#12932,
+ * QueueJobFailures): recentFailures, with the latest failure's job and
+ * reason - secrets taken out - or null when they could not be read. Read
+ * for every queue in one round trip.
  */
 export async function getQueueStats(): Promise<JSONArray> {
   const stats: JSONArray = [];
@@ -413,6 +420,9 @@ export async function getQueueStats(): Promise<JSONArray> {
   const liveness: Array<QueueLivenessAnswer> = await QueueLiveness.read({
     queueNames: SUPPORT_QUEUE_NAMES,
   });
+
+  const recentFailures: Map<string, InstallationHealthQueueFailures> | null =
+    await QueueJobFailures.readQueues(SUPPORT_QUEUE_NAMES);
 
   for (const [index, queueName] of SUPPORT_QUEUE_NAMES.entries()) {
     const read: QueueLivenessAnswer | undefined = liveness[index];
@@ -424,6 +434,16 @@ export async function getQueueStats(): Promise<JSONArray> {
         },
       ),
       overdue: read ? read.overdue : null,
+    };
+    const failed: InstallationHealthQueueFailures | undefined =
+      recentFailures?.get(queueName);
+    const failures: JSONObject = {
+      recentFailures: failed
+        ? {
+            ...failed,
+            reason: failed.reason ? scrubSecretsFromText(failed.reason) : null,
+          }
+        : null,
     };
 
     try {
@@ -439,6 +459,7 @@ export async function getQueueStats(): Promise<JSONArray> {
         repeatable: queueStats.repeatable,
         total: queueStats.total,
         ...workers,
+        ...failures,
         error: false,
       });
     } catch (err) {
@@ -447,6 +468,7 @@ export async function getQueueStats(): Promise<JSONArray> {
       stats.push({
         name: queueName,
         ...workers,
+        ...failures,
         error: true,
         // Why, for OneUptime Health's doctor (#12759).
         errorMessage: scrubSecretsFromText(

@@ -1,3 +1,4 @@
+import BackgroundJobFailuresSummary from "./BackgroundJobFailuresSummary";
 import ClickhouseCapacitySummary from "./ClickhouseCapacitySummary";
 import ReceivingHistorySummary from "./ReceivingHistorySummary";
 import {
@@ -38,7 +39,9 @@ export const isVisitorAddressesCardShown: (
  * the telemetry it lost in the last week (ReceivingHistorySummary, #12761).
  * Above them, only when OneUptime sees several people at one private
  * address and What needs attention does not say so already, the card that
- * says what to set (VisitorAddressesSummary).
+ * says what to set (VisitorAddressesSummary), and only when background jobs
+ * failed in the last hour, the card that says which and why
+ * (BackgroundJobFailuresSummary, #12932).
  *
  * It links no other page: the side menu lists every one, and a grid of the
  * same links here was a second menu (#12795).
@@ -54,6 +57,8 @@ const CommunityHealthOverview: FunctionComponent = (): ReactElement => {
       ) : (
         <></>
       )}
+
+      <BackgroundJobFailuresSummary />
 
       <ClickhouseCapacitySummary />
 

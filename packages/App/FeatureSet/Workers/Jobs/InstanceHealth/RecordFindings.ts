@@ -98,6 +98,7 @@ RunCron(
       await runRecordFindingsWithLock();
     } catch (error) {
       logger.error(`${RECORD_FINDINGS_JOB_NAME}: ${getErrorMessage(error)}`);
+      throw error;
     }
   },
 );

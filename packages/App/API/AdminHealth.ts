@@ -37,6 +37,13 @@ import {
   RedisInfoSnapshot,
 } from "Common/Server/Utils/InstanceHealth/RedisHealth";
 import OwnCheckRuns from "Common/Server/Utils/InstanceHealth/OwnCheckRuns";
+import {
+  getScheduledJobsAnswer,
+  readScheduledJobsVerdict,
+} from "./AdminHealthScheduledJobs";
+import { InstallationHealthScheduledJobs } from "Common/Types/InstallationHealth/ScheduledJobsHealth";
+import { getJobFailuresAnswer } from "./AdminHealthJobFailures";
+import QueueJobFailuresHealthUtil from "Common/Types/InstallationHealth/QueueJobFailuresHealth";
 import { readQueueWorkersContext } from "Common/Server/Utils/InstanceHealth/QueueWorkersContext";
 import SelfHeartbeat from "Common/Server/Utils/InstanceHealth/SelfHeartbeat";
 import {
@@ -1169,6 +1176,67 @@ router.get(
 );
 
 /*
+ * Every scheduled job, with its schedule, its last run, how that ended and
+ * how many runs in a row failed (#12929, AdminHealthScheduledJobs): read
+ * from the record each run leaves in Valkey, so it needs no OpenTelemetry
+ * exporter. Every edition: "is retention running?" and "why was nobody
+ * escalated?" are every operator's questions. A master admin's session
+ * only, as /capacity: the Scheduled Jobs page is its reader.
+ */
+router.get(
+  "/scheduled-jobs",
+  MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+  async (
+    req: ExpressRequest,
+    res: ExpressResponse,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      return Response.sendJsonObjectResponse(
+        req,
+        res,
+        JSON.parse(
+          JSON.stringify(await getScheduledJobsAnswer()),
+        ) as JSONObject,
+      );
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+/*
+ * The background jobs that failed in the last hour, by queue and name, with
+ * when each first and last failed and why it last did (#12932,
+ * AdminHealthJobFailures) - the jobs that remove themselves when done too.
+ * Every edition: the Community Edition has no Background Queues page, and
+ * "which job keeps failing, and why?" is every operator's question. Never
+ * a job's data. A master admin's session only, as /scheduled-jobs: the
+ * Health overview is its reader.
+ */
+router.get(
+  "/job-failures",
+  MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+  async (
+    req: ExpressRequest,
+    res: ExpressResponse,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      return Response.sendJsonObjectResponse(
+        req,
+        res,
+        JSON.parse(
+          JSON.stringify(await getJobFailuresAnswer(SUPPORT_QUEUE_NAMES)),
+        ) as JSONObject,
+      );
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+/*
  * Whether OneUptime tells the people who sign in apart: the private network
  * addresses several different people signed in from in the last 30 days
  * (Common/Server/Utils/InstanceHealth/SharedVisitorAddresses). The Health
@@ -1288,8 +1356,18 @@ export interface InstallationHealthReaders {
   receivingHistory?: () => Promise<ReceivingHistory | null>;
   // Who works the queues on this install, for the fixes (#12927).
   queueWorkers?: () => InstallationHealthQueueWorkers;
+  /*
+   * Whether this is the Enterprise Edition, whose Health has the Background
+   * Queues page the queues' findings link to (#12932).
+   */
+  isEnterpriseEdition?: () => boolean;
   // OneUptime's own checks that are late (#12927); null when their runs could not be read.
   ownChecks?: () => Promise<InstallationHealthOwnChecks | null>;
+  /*
+   * The scheduled jobs that do not run, keep failing or are skipped
+   * (#12929); null when the records of their runs could not be read.
+   */
+  scheduledJobs?: () => Promise<InstallationHealthScheduledJobs | null>;
   /*
    * The heartbeat someone outside watches (#12784); null on a server that
    * sends none, or while it could not be read.
@@ -1754,8 +1832,15 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
   queueWorkers: (): InstallationHealthQueueWorkers => {
     return readQueueWorkersContext();
   },
+  // As the Admin Dashboard is told: whether the Enterprise module loaded.
+  isEnterpriseEdition: (): boolean => {
+    return EnterpriseEdition.isLoaded();
+  },
   ownChecks: (): Promise<InstallationHealthOwnChecks | null> => {
     return OwnCheckRuns.getOwnChecks();
+  },
+  scheduledJobs: (): Promise<InstallationHealthScheduledJobs | null> => {
+    return readScheduledJobsVerdict();
   },
   selfHeartbeat: (): Promise<InstallationHealthSelfHeartbeat | null> => {
     return SelfHeartbeat.getSelfHeartbeat();
@@ -2257,6 +2342,7 @@ export async function getInstallationHealthFacts(
     extendedSendingChannels,
     ownChecks,
     selfHeartbeat,
+    scheduledJobs,
     queueWaits,
   ] = await Promise.all([
     reads.ask<JSONObject | null>({
@@ -2446,6 +2532,14 @@ export async function getInstallationHealthFacts(
       fallback: null,
       needs: [valkey],
     }),
+    // How each scheduled job's runs went, which is in Valkey too (#12929).
+    reads.ask<InstallationHealthScheduledJobs | null>({
+      check: InstallationHealthCheck.ScheduledJobs,
+      what: "how the scheduled jobs last ran",
+      read: readers.scheduledJobs,
+      fallback: null,
+      needs: [valkey],
+    }),
     // Where the queues are read, how long each one's oldest job has waited (#12931).
     canReadQueues
       ? reads.fact<Array<QueueWaitReading> | null>({
@@ -2535,6 +2629,22 @@ export async function getInstallationHealthFacts(
     }
   }
 
+  /*
+   * Whether the queues' findings can link to the Background Queues page
+   * (#12932). When it cannot be read, they link to pages every edition has.
+   */
+  let isEnterpriseEdition: boolean | undefined = undefined;
+
+  if (readers.isEnterpriseEdition) {
+    try {
+      isEnterpriseEdition = readers.isEnterpriseEdition();
+    } catch (err) {
+      isEnterpriseEdition = false;
+      logger.error("AdminHealth: could not read the edition for the doctor");
+      logger.error(err);
+    }
+  }
+
   const postgresMigrations: JSONObject | undefined = migrations?.[
     "postgres"
   ] as JSONObject | undefined;
@@ -2597,6 +2707,14 @@ export async function getInstallationHealthFacts(
           // Null when Valkey would not say (#12927): never read as none.
           workers: toNumberOrNull(row["workers"]),
           overdue: toNumberOrNull(row["overdue"]),
+          // Its jobs that failed lately (#12932): null when unread, left out when not asked.
+          ...(row["recentFailures"] !== undefined
+            ? {
+                failures: QueueJobFailuresHealthUtil.toQueueFailures(
+                  row["recentFailures"],
+                ),
+              }
+            : {}),
         };
       })
       .filter((queue: { name: string }): boolean => {
@@ -2606,7 +2724,11 @@ export async function getInstallationHealthFacts(
     telemetryIngestRefusals: await telemetryIngestRefusalsRead,
     clockReadings: await clockReadingsRead,
     queueWorkers: queueWorkers,
+    ...(isEnterpriseEdition !== undefined
+      ? { isEnterpriseEdition: isEnterpriseEdition }
+      : {}),
     ownChecks: ownChecks,
+    scheduledJobs: scheduledJobs,
     // Only on a server that sends one: facts without it are as before.
     ...(selfHeartbeat ? { selfHeartbeat: selfHeartbeat } : {}),
     // What the QueueBacklog finding judges each queue by (#12931).

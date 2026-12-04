@@ -186,9 +186,28 @@ function healthyFacts(
         totalInBytes: 100 * GB,
       },
     ],
-    // A server works it, and its scheduled jobs are on time (#12927).
-    queues: [{ name: "Worker", waiting: 3, workers: 2, overdue: 0 }],
+    /*
+     * A server works it, and its scheduled jobs are on time (#12927); none
+     * of its jobs failed in the last hour (#12932).
+     */
+    queues: [
+      {
+        name: "Worker",
+        waiting: 3,
+        workers: 2,
+        overdue: 0,
+        failures: {
+          lastFifteenMinutes: 0,
+          lastHour: 0,
+          lastAt: null,
+          job: null,
+          reason: null,
+        },
+      },
+    ],
     ownChecks: { alertsLateSince: null, capacityLateSince: null },
+    // Each scheduled job runs, and none keeps failing (#12929).
+    scheduledJobs: { notRunning: [], failing: [], skipped: [] },
     version: {
       current: "14.0.108",
       latest: "14.0.108",
