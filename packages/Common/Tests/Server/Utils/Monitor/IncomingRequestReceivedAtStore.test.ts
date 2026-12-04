@@ -22,6 +22,8 @@ jest.mock("../../../../Server/Infrastructure/GlobalCache", () => {
     __esModule: true,
     default: {
       setNumberIfGreater: jest.fn(),
+      setStringIfNotExistsOrExtend: jest.fn(),
+      getString: jest.fn(),
     },
   };
 });
@@ -493,5 +495,170 @@ describe("IncomingRequestReceivedAtStore", () => {
         ),
       ).toBeGreaterThan(5);
     });
+  });
+});
+
+/*
+ * getKeepingSince: since when the store has kept every arrival. A store
+ * that comes back empty - its Valkey restarted without its data, as the
+ * queue's did on 2026-11-27 - holds nothing from before, and the heartbeat
+ * cron must not read the time Postgres kept as a silence the store saw.
+ *
+ * GlobalCache's set-or-extend and its read are replaced by an in-memory model
+ * of their contract (SET NX that re-arms a live key's expiry; GET), so a
+ * test can empty the store between two calls as a restart would. The
+ * primitives' own call shapes are pinned in GlobalCache.test.ts.
+ */
+describe("IncomingRequestReceivedAtStore.getKeepingSince", () => {
+  const setStringIfNotExistsOrExtend: jest.Mock =
+    GlobalCache.setStringIfNotExistsOrExtend as unknown as jest.Mock;
+  const getString: jest.Mock = GlobalCache.getString as unknown as jest.Mock;
+  const loggerInfo: jest.Mock = logger.info as unknown as jest.Mock;
+
+  const STARTED: Date = at("2026-11-27T23:58:10.000Z");
+
+  // The store's notes, as the model of the two primitives sees them.
+  let notes: Map<string, string>;
+  // Every expiry the store asked for, in seconds.
+  let expiries: Array<number>;
+
+  function emptyTheStore(): void {
+    notes.clear();
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    notes = new Map<string, string>();
+    expiries = [];
+
+    setStringIfNotExistsOrExtend.mockImplementation(((
+      namespace: string,
+      key: string,
+      value: string,
+      options: { expiresInSeconds: number },
+    ): Promise<boolean> => {
+      expiries.push(options.expiresInSeconds);
+      const fullKey: string = `${namespace}-${key}`;
+
+      if (notes.has(fullKey)) {
+        return Promise.resolve(false);
+      }
+
+      notes.set(fullKey, value);
+      return Promise.resolve(true);
+    }) as any);
+
+    getString.mockImplementation(((
+      namespace: string,
+      key: string,
+    ): Promise<string | null> => {
+      return Promise.resolve(notes.get(`${namespace}-${key}`) ?? null);
+    }) as any);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test("a store with no note keeps arrivals from now, and says so once", async () => {
+    await expect(
+      IncomingRequestReceivedAtStore.getKeepingSince(STARTED),
+    ).resolves.toEqual(STARTED);
+
+    expect(setStringIfNotExistsOrExtend).toHaveBeenCalledWith(
+      IncomingRequestReceivedAtStore.NAMESPACE,
+      IncomingRequestReceivedAtStore.KEEPING_SINCE_KEY,
+      String(STARTED.getTime()),
+      { expiresInSeconds: IncomingRequestReceivedAtStore.EXPIRES_IN_SECONDS },
+    );
+    expect(loggerInfo).toHaveBeenCalledTimes(1);
+
+    // The next sweep, 30 seconds on, finds the note: nothing more is said.
+    await IncomingRequestReceivedAtStore.getKeepingSince(
+      new Date(STARTED.getTime() + 30_000),
+    );
+    expect(loggerInfo).toHaveBeenCalledTimes(1);
+  });
+
+  test("a store that keeps arrivals answers when it started, and re-arms the note every time, as long as a marker lives", async () => {
+    await IncomingRequestReceivedAtStore.getKeepingSince(STARTED);
+
+    for (const minutes of [0.5, 10, 60 * 23]) {
+      await expect(
+        IncomingRequestReceivedAtStore.getKeepingSince(
+          minutesAfter(STARTED, minutes),
+        ),
+      ).resolves.toEqual(STARTED);
+    }
+
+    expect(expiries).toEqual([
+      IncomingRequestReceivedAtStore.EXPIRES_IN_SECONDS,
+      IncomingRequestReceivedAtStore.EXPIRES_IN_SECONDS,
+      IncomingRequestReceivedAtStore.EXPIRES_IN_SECONDS,
+      IncomingRequestReceivedAtStore.EXPIRES_IN_SECONDS,
+    ]);
+  });
+
+  test("a store that comes back empty keeps arrivals from then", async () => {
+    await IncomingRequestReceivedAtStore.getKeepingSince(
+      at("2026-11-20T08:00:00.000Z"),
+    );
+
+    // The queue's Valkey restarts without its data.
+    emptyTheStore();
+
+    await expect(
+      IncomingRequestReceivedAtStore.getKeepingSince(STARTED),
+    ).resolves.toEqual(STARTED);
+  });
+
+  test("a store emptied between its two calls keeps arrivals from now", async () => {
+    notes.set(
+      `${IncomingRequestReceivedAtStore.NAMESPACE}-${IncomingRequestReceivedAtStore.KEEPING_SINCE_KEY}`,
+      String(at("2026-11-20T08:00:00.000Z").getTime()),
+    );
+    getString.mockResolvedValueOnce(null as never);
+
+    await expect(
+      IncomingRequestReceivedAtStore.getKeepingSince(STARTED),
+    ).resolves.toEqual(STARTED);
+  });
+
+  test("a note that is not a time cannot say", async () => {
+    notes.set(
+      `${IncomingRequestReceivedAtStore.NAMESPACE}-${IncomingRequestReceivedAtStore.KEEPING_SINCE_KEY}`,
+      "not-a-time",
+    );
+
+    await expect(
+      IncomingRequestReceivedAtStore.getKeepingSince(STARTED),
+    ).resolves.toBeNull();
+  });
+
+  test("a Redis that fails cannot say, and never throws", async () => {
+    setStringIfNotExistsOrExtend.mockRejectedValueOnce(
+      new Error("Cache is not connected") as never,
+    );
+
+    await expect(
+      IncomingRequestReceivedAtStore.getKeepingSince(STARTED),
+    ).resolves.toBeNull();
+    expect(loggerError).not.toHaveBeenCalled();
+  });
+
+  test("a time that is not one cannot say, and asks Redis nothing", async () => {
+    await expect(
+      IncomingRequestReceivedAtStore.getKeepingSince(new Date("not a date")),
+    ).resolves.toBeNull();
+    expect(setStringIfNotExistsOrExtend).not.toHaveBeenCalled();
+  });
+
+  test("the note can never be taken for a monitor's marker", () => {
+    expect(IncomingRequestReceivedAtStore.KEEPING_SINCE_KEY).not.toMatch(
+      /^[0-9a-f]{64}$/,
+    );
+    expect(IncomingRequestReceivedAtStore.getKey(SECRET_KEY)).not.toBe(
+      IncomingRequestReceivedAtStore.KEEPING_SINCE_KEY,
+    );
   });
 });
