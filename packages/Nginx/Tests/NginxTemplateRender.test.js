@@ -30,6 +30,7 @@ const {
   readNginxConf,
 } = require("./NginxConfigParser");
 const { readDemoAddresses } = require("./HomeShortAddresses");
+const { defaultConfInPrefix } = require("./RealNginx");
 const { reservePorts } = require("./ReservePorts");
 const {
   exampleOf,
@@ -460,11 +461,8 @@ test(
     fs.writeFileSync(path.join(prefix, "nginx.conf"), mainConf);
     fs.writeFileSync(
       path.join(prefix, "conf.d", "default.conf"),
-      // The template's own access_log lines name the image's log folder too.
-      render(baseEnvironment()).replace(
-        /\/var\/log\/nginx\//g,
-        `${prefix}/logs/`,
-      ),
+      // The template's own access_log and cache lines name the image's folders too.
+      defaultConfInPrefix(render(baseEnvironment()), prefix),
     );
 
     const result = spawnSync(
@@ -625,7 +623,10 @@ test(
     );
 
     const mcpBlockStart = rendered.indexOf("location /mcp {");
-    assert.ok(mcpBlockStart >= 0, "the /mcp location did not survive rendering");
+    assert.ok(
+      mcpBlockStart >= 0,
+      "the /mcp location did not survive rendering",
+    );
     const mcpBlock = rendered.slice(
       mcpBlockStart,
       rendered.indexOf("\n    }", mcpBlockStart),
@@ -961,25 +962,27 @@ async function withRunningIngress(billingEnabled, callback) {
      * config is rendered (as OtlpIngestBodySize.test.js does for its own live
      * runs).
      */
-    const serverConf = render(
-      baseEnvironment({
-        BILLING_ENABLED: billingEnabled ? "true" : "false",
-        NGINX_LISTEN_ADDRESS: "127.0.0.1:",
-        NGINX_RESOLVER: "127.0.0.1",
-        SERVER_APP_HOSTNAME: "127.0.0.1",
-        APP_PORT: String(app.port),
-        SERVER_INGEST_HOSTNAME: "127.0.0.1",
-        INGEST_PORT: String(app.port),
-        SERVER_HOME_HOSTNAME: "127.0.0.1",
-        HOME_PORT: String(home.port),
-      }),
-    )
-      .split("127.0.0.1:7849")
-      .join(`127.0.0.1:${httpPort}`)
-      .split("127.0.0.1:7850")
-      .join(`127.0.0.1:${tlsPort}`)
-      // The template's own access_log lines name the image's log folder too.
-      .replace(/\/var\/log\/nginx\//g, `${prefix}/logs/`);
+    const serverConf = defaultConfInPrefix(
+      render(
+        baseEnvironment({
+          BILLING_ENABLED: billingEnabled ? "true" : "false",
+          NGINX_LISTEN_ADDRESS: "127.0.0.1:",
+          NGINX_RESOLVER: "127.0.0.1",
+          SERVER_APP_HOSTNAME: "127.0.0.1",
+          APP_PORT: String(app.port),
+          SERVER_INGEST_HOSTNAME: "127.0.0.1",
+          INGEST_PORT: String(app.port),
+          SERVER_HOME_HOSTNAME: "127.0.0.1",
+          HOME_PORT: String(home.port),
+        }),
+      )
+        .split("127.0.0.1:7849")
+        .join(`127.0.0.1:${httpPort}`)
+        .split("127.0.0.1:7850")
+        .join(`127.0.0.1:${tlsPort}`),
+      // The template's own access_log and cache lines name the image's folders too.
+      prefix,
+    );
 
     assert.ok(
       serverConf.includes(`listen 127.0.0.1:${httpPort}`),
