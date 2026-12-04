@@ -104,6 +104,7 @@ import {
   INSTALLATION_HEALTH_SELF_HEARTBEAT_LINE,
   INSTALLATION_HEALTH_SELF_HEARTBEAT_REFUSED_WORDS,
 } from "../../../Types/InstallationHealth/SelfHeartbeatHealth";
+import { INSTALLATION_HEALTH_UPGRADE_STUCK_FIX } from "../../../Types/InstallationHealth/UpgradeHealth";
 import { getTemplatePlaceholders } from "../../../Types/Translator";
 import {
   getUnexplainedServerErrorMessage,
@@ -718,6 +719,8 @@ const CARD_WORDS: Array<string> = [
   // The heartbeat someone outside watches (#12784).
   INSTALLATION_HEALTH_SELF_HEARTBEAT_REFUSED_WORDS,
   ...Object.values(INSTALLATION_HEALTH_SELF_HEARTBEAT_LINE),
+  // An upgrade that stopped, and its fix for the install (#12883).
+  ...Object.values(INSTALLATION_HEALTH_UPGRADE_STUCK_FIX),
   ...Object.values(INSTALLATION_HEALTH_WORDS).flatMap(
     (words: { title: string; words: string; fix: string }): Array<string> => {
       return [words.title, words.words, words.fix];

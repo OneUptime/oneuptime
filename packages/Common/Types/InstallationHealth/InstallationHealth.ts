@@ -48,6 +48,11 @@ import SelfHeartbeatHealthUtil, {
   InstallationHealthSelfHeartbeat,
   SelfHeartbeatAttempt,
 } from "./SelfHeartbeatHealth";
+import UpgradeHealthUtil, {
+  INSTALLATION_HEALTH_UPGRADE_STUCK_FIX,
+  InstallationHealthUpgrade,
+  InstallationHealthUpgradeState,
+} from "./UpgradeHealth";
 import ServerSetupChecklistUtil, {
   ServerSetupCheckDefinition,
   ServerSetupCheckResult,
@@ -141,6 +146,11 @@ export enum InstallationHealthFindingId {
   ClickhouseTooManyParts = "clickhouse-too-many-parts",
   MigrationFailed = "migration-failed",
   MigrationsPending = "migrations-pending",
+  /*
+   * An upgrade to a newer release than this server runs that stopped
+   * (#12883): a migration of it failed, and this release serves meanwhile.
+   */
+  UpgradeStuck = "upgrade-stuck",
   ClickhouseDisk = "clickhouse-disk",
   QueueBacklog = "queue-backlog",
   /*
@@ -490,6 +500,15 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     ),
     fix: translationKey(
       "Wait a few minutes. If they do not finish, restart OneUptime and read the app's log.",
+    ),
+  },
+  [InstallationHealthFindingId.UpgradeStuck]: {
+    title: translationKey("Upgrade"),
+    words: translationKey(
+      "The upgrade to {{target}} stopped: its database migration {{name}} failed on {{time}}, so OneUptime still runs {{current}}. The error: {{reason}}",
+    ),
+    fix: translationKey(
+      "Fix what the error names, then run the upgrade again: on Kubernetes, delete the failed migrate Job and run helm upgrade; on Docker Compose, run npm run update.",
     ),
   },
   [InstallationHealthFindingId.ClickhouseDisk]: {
@@ -1096,6 +1115,12 @@ export interface InstallationHealthFacts {
       at: string | null;
     } | null;
   } | null;
+  /*
+   * An upgrade to a newer release than this server runs that has not
+   * finished (#12883), from what that release's migrations recorded. Null
+   * or left out when there is none, and by a reader that does not ask.
+   */
+  upgrade?: InstallationHealthUpgrade | null | undefined;
   clickhouseDisks: Array<{
     name: string;
     freeInBytes: number;
@@ -2376,6 +2401,53 @@ export default class InstallationHealthUtil {
     ];
   }
 
+  /*
+   * An upgrade to a newer release that stopped on a failed migration
+   * (#12883): something to fix, since this release serves until the
+   * migration runs. Its fix is the install's own; on one that does not say
+   * what it is, both.
+   */
+  public static upgradeFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    const upgrade: InstallationHealthUpgrade | null = facts.upgrade || null;
+
+    if (!upgrade || upgrade.state !== InstallationHealthUpgradeState.Failed) {
+      return [];
+    }
+
+    const catalogue: { title: string; words: string; fix: string } =
+      INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.UpgradeStuck];
+    const installKind: ServerInstallKind | undefined =
+      facts.queueWorkers?.installKind;
+
+    return [
+      InstallationHealthUtil.finding({
+        id: InstallationHealthFindingId.UpgradeStuck,
+        level: InstallationHealthLevel.Fix,
+        title: catalogue.title,
+        words: catalogue.words,
+        fix:
+          installKind === ServerInstallKind.Kubernetes
+            ? INSTALLATION_HEALTH_UPGRADE_STUCK_FIX.kubernetes
+            : installKind === ServerInstallKind.DockerCompose
+              ? INSTALLATION_HEALTH_UPGRADE_STUCK_FIX.dockerCompose
+              : catalogue.fix,
+        values: {
+          target: upgrade.targetVersion,
+          current: facts.version.current,
+          name: upgrade.migrationName,
+          reason: upgrade.reason,
+          ...(upgrade.failedAt
+            ? {}
+            : { time: InstallationHealthUtil.formatTime(null) }),
+        },
+        times: upgrade.failedAt ? { time: upgrade.failedAt } : undefined,
+        adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.migrations,
+      }),
+    ];
+  }
+
   // ClickHouse's fullest disk, when it is short of room.
   public static diskFindings(
     facts: InstallationHealthFacts,
@@ -2867,6 +2939,14 @@ export default class InstallationHealthUtil {
       return [];
     }
 
+    // An upgrade to it that stopped says so, with its own fix (#12883).
+    if (
+      facts.upgrade &&
+      UpgradeHealthUtil.reaches(facts.upgrade, facts.version.latest)
+    ) {
+      return [];
+    }
+
     return [
       InstallationHealthUtil.ofCatalogue({
         id: InstallationHealthFindingId.UpdateAvailable,
@@ -2953,6 +3033,7 @@ export default class InstallationHealthUtil {
       ...InstallationHealthUtil.postgresHealthFindings(facts),
       ...InstallationHealthUtil.clickhouseHealthFindings(facts),
       ...InstallationHealthUtil.migrationFindings(facts),
+      ...InstallationHealthUtil.upgradeFindings(facts),
       ...InstallationHealthUtil.queueWorkerFindings(facts),
       ...InstallationHealthUtil.ownCheckFindings(facts),
       ...InstallationHealthUtil.selfHeartbeatFindings(facts),

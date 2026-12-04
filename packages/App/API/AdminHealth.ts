@@ -44,6 +44,9 @@ import {
   InstallationHealthQueueWorkers,
 } from "Common/Types/InstallationHealth/QueueWorkersHealth";
 import { InstallationHealthSelfHeartbeat } from "Common/Types/InstallationHealth/SelfHeartbeatHealth";
+import UpgradeHealthUtil, {
+  InstallationHealthUpgrade,
+} from "Common/Types/InstallationHealth/UpgradeHealth";
 import TelemetryInsertBackpressure from "Common/Server/Utils/Telemetry/TelemetryInsertBackpressure";
 import ProbeReplicaDiagnosticsStore from "Common/Server/Utils/Probe/ProbeReplicaDiagnosticsStore";
 import GreenlockUtil, {
@@ -307,6 +310,26 @@ async function getMigrationFailures(
 }
 
 /*
+ * The failed attempts, each with whether the database has applied its
+ * migration since (#12883): a newer release's failed migration that it has
+ * not is an upgrade that stopped (Common/Types/InstallationHealth/
+ * UpgradeHealth), which this release's own list cannot tell.
+ */
+function withWhetherApplied(
+  failures: JSONArray,
+  appliedNames: Set<string>,
+): JSONArray {
+  return failures.map((failure: unknown): JSONObject => {
+    const row: JSONObject = (failure || {}) as JSONObject;
+
+    return {
+      ...row,
+      isApplied: appliedNames.has(String(row["migrationName"] || "")),
+    };
+  });
+}
+
+/*
  * Postgres (TypeORM) schema migration status: compare the migrations shipped
  * in this build against the rows recorded in the `migrations` table so an
  * operator can tell at a glance whether the schema is fully migrated.
@@ -397,7 +420,7 @@ async function getPostgresMigrationStatus(): Promise<JSONObject> {
       dataSource,
       "PostgresSchema",
     );
-    result["recentFailures"] = failures;
+    result["recentFailures"] = withWhetherApplied(failures, appliedNames);
     result["lastFailedAt"] =
       failures.length > 0 ? (failures[0] as JSONObject)["attemptedAt"] : null;
   } catch (err) {
@@ -484,7 +507,15 @@ async function getDataMigrationStatus(): Promise<JSONObject> {
       dataSource,
       "DataMigration",
     );
-    result["recentFailures"] = failures;
+    // Any executed row: a newer release's own data migrations too (#12883).
+    result["recentFailures"] = withWhetherApplied(
+      failures,
+      new Set(
+        rows.map((row: AppliedDataMigrationRow): string => {
+          return row.name;
+        }),
+      ),
+    );
     result["lastFailedAt"] =
       failures.length > 0 ? (failures[0] as JSONObject)["attemptedAt"] : null;
   } catch (err) {
@@ -501,9 +532,24 @@ async function getMigrationStatus(): Promise<JSONObject> {
     getDataMigrationStatus(),
   ]);
 
+  /*
+   * An upgrade to a newer release that stopped (#12883), from the failures
+   * its migrations recorded: while it is stuck, this older release answers.
+   */
+  const upgrade: InstallationHealthUpgrade | null =
+    UpgradeHealthUtil.fromFailures({
+      currentVersion: AppVersion,
+      failures: [
+        ...UpgradeHealthUtil.readFailures(postgres["recentFailures"]),
+        ...UpgradeHealthUtil.readFailures(dataMigrations["recentFailures"]),
+      ],
+      nowMs: OneUptimeDate.getCurrentDate().getTime(),
+    });
+
   return {
     postgres,
     dataMigrations,
+    upgrade: upgrade ? (upgrade as unknown as JSONObject) : null,
   };
 }
 
@@ -1974,6 +2020,10 @@ export async function getInstallationHealthFacts(
       ? toNumberOrNull(status["totalPending"]) || 0
       : 0;
   };
+  // An upgrade to a newer release that stopped, read with the migrations (#12883).
+  const upgrade: InstallationHealthUpgrade | null = UpgradeHealthUtil.read(
+    migrations?.["upgrade"],
+  );
 
   return {
     isPostgresConnected: isPostgresConnected,
@@ -1993,6 +2043,8 @@ export async function getInstallationHealthFacts(
             getPendingMigrationFailure(dataMigrations),
         }
       : null,
+    // Only while there is one: facts without it are as before.
+    ...(upgrade ? { upgrade: upgrade } : {}),
     clickhouseDisks: clickhouseDisks,
     queues: queues
       .map((queue: unknown): InstallationHealthQueue => {
