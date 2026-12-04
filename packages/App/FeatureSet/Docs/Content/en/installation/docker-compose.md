@@ -600,7 +600,7 @@ On a server where Docker has less than 16 GB of memory, `npm start` gives each s
 
 `npm start` fills only a setting that is empty or missing: a value you set stays, and a setting you empty is sized again at the next start. With 16 GB or more it sets none, and each service keeps its own default. It sets none with the low-RAM overlay either, which limits every container itself. An install from before these settings has `VALKEY_MAX_MEMORY=2gb` in `config.env`, which `npm start` keeps: when it says the limits come to too much of the memory, empty that setting.
 
-A Node.js service that needs more than its limit stops with `JavaScript heap out of memory` in its logs and restarts. If it keeps restarting, `npm run doctor` names the setting to raise. ClickHouse refuses a query that would take more than its limit, and a full Valkey refuses writes, which the senders of telemetry retry. The `worker` and `telemetry-writer` services of the scale overlay, and `probe-2`, take `WORKER_NODE_MAX_HEAP_MB`, `TELEMETRY_WRITER_NODE_MAX_HEAP_MB` and `GLOBAL_PROBE_2_NODE_MAX_HEAP_MB`, which `npm start` leaves to you.
+A Node.js service that needs more than its limit stops with `JavaScript heap out of memory` in its logs and restarts. If it keeps restarting, `npm run doctor` names the setting to raise. ClickHouse refuses a query that would take more than its limit, and a full Valkey refuses writes, which the senders of telemetry retry. The `worker`, `critical-worker` and `telemetry-writer` services of the scale overlay, and `probe-2`, take `WORKER_NODE_MAX_HEAP_MB`, `CRITICAL_WORKER_NODE_MAX_HEAP_MB`, `TELEMETRY_WRITER_NODE_MAX_HEAP_MB` and `GLOBAL_PROBE_2_NODE_MAX_HEAP_MB`, which `npm start` leaves to you.
 
 ## Low-RAM and scale profiles
 
@@ -620,12 +620,13 @@ That command runs the overlay once: `npm run update` and the next `npm start` le
 
 ### Scale overlay and opt-in profiles (16+ GB servers)
 
-Layer `docker-compose.scale.yml` to raise PostgreSQL, ClickHouse, and Valkey memory limits and optionally isolate dedicated `worker`, `telemetry-writer`, and `pgbouncer` tiers using Docker Compose profiles:
+Layer `docker-compose.scale.yml` to raise PostgreSQL, ClickHouse, and Valkey memory limits and optionally isolate dedicated `worker`, `critical-worker`, `telemetry-writer`, and `pgbouncer` tiers using Docker Compose profiles:
 
 ```ini title="config.env"
 COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml
-COMPOSE_PROFILES=worker,telemetry-writer,pgbouncer
+COMPOSE_PROFILES=worker,critical-worker,telemetry-writer,pgbouncer
 DISABLE_QUEUE_WORKERS=true
+WORKER_QUEUES=-critical
 TELEMETRY_WRITER_URL=http://telemetry-writer:3002
 DATABASE_HOST=pgbouncer
 DATABASE_PORT=6432
@@ -636,12 +637,13 @@ Put these in `config.env`, keeping only the profiles you use and their settings 
 | Profile | What it adds | Matching `config.env` settings |
 | --- | --- | --- |
 | `worker` | Dedicated BullMQ queue workers (`WORKER_REPLICAS`, default `2`). | Set `DISABLE_QUEUE_WORKERS=true` so `app` only serves API/UI/ingest. |
+| `critical-worker` | Workers that take on-call paging and escalations, the probes' results, the telemetry monitors' evaluations and new incidents' follow-ups alone, so a flood of telemetry cannot slow them (`CRITICAL_WORKER_REPLICAS`, default `2`). | Set `WORKER_QUEUES=-critical` so `app` and `worker` leave those queues to them. |
 | `telemetry-writer` | Fixed-size ClickHouse fan-in writer tier (`TELEMETRY_WRITER_REPLICAS`, default `2`). | Set `TELEMETRY_WRITER_URL=http://telemetry-writer:3002`. |
 | `pgbouncer` | PgBouncer transaction connection pooler on internal port `6432`. | Set `DATABASE_HOST=pgbouncer` and `DATABASE_PORT=6432`. |
 
-`npm start` stops before it starts anything while `config.env` hands work to a tier that would not run, and says what to add: `DISABLE_QUEUE_WORKERS=true` with no `worker` service would leave the queues to nobody, so no notification would be sent and no scheduled job run. When a tier runs on another server, such as workers that share this server's Valkey, name it in `config.env`, as in `ONEUPTIME_TIERS_ON_OTHER_HOSTS=worker`.
+`npm start` stops before it starts anything while `config.env` hands work to a tier that would not run, and says what to add: `DISABLE_QUEUE_WORKERS=true` with no `worker` service would leave the queues to nobody, so no notification would be sent and no scheduled job run, and `WORKER_QUEUES=-critical` with no `critical-worker` service would leave paging to nobody. When a tier runs on another server, such as workers that share this server's Valkey, name it in `config.env`, as in `ONEUPTIME_TIERS_ON_OTHER_HOSTS=worker`.
 
-The `worker` containers start only the queue workers (`APP_ROLE=worker`), and the `telemetry-writer` containers only the telemetry endpoints (`APP_ROLE=telemetry-writer`): neither serves the API, the UI or the docs, nor listens for OTLP over gRPC or MQTT. To have one start the API, UI and docs as well, set `WORKER_APP_ROLE=all` or `TELEMETRY_WRITER_APP_ROLE=all` in `config.env`.
+The `worker` containers start only the queue workers (`APP_ROLE=worker`), and the `telemetry-writer` containers only the telemetry endpoints (`APP_ROLE=telemetry-writer`): neither serves the API, the UI or the docs, nor listens for OTLP over gRPC or MQTT. To have one start the API, UI and docs as well, set `WORKER_APP_ROLE=all` or `TELEMETRY_WRITER_APP_ROLE=all` in `config.env`. The `critical-worker` containers start the critical queues' workers alone (`APP_ROLE=critical-worker`, `WORKER_QUEUES=critical`), whatever `WORKER_QUEUES` in `config.env` gives the others.
 
 You can also fine-tune datastore limits directly in `config.env` via `POSTGRES_SHARED_BUFFERS`, `POSTGRES_EFFECTIVE_CACHE_SIZE`, `POSTGRES_MAX_CONNECTIONS`, `POSTGRES_WORK_MEM`, `POSTGRES_MAINTENANCE_WORK_MEM`, `POSTGRES_AUTOVACUUM_WORK_MEM`, `POSTGRES_AUTOVACUUM_MAX_WORKERS`, `CLICKHOUSE_MAX_CONCURRENT_QUERIES`, `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO`, `CLICKHOUSE_MARK_CACHE_SIZE`, `CLICKHOUSE_INDEX_MARK_CACHE_SIZE`, and Valkey's memory: under this overlay that is `SCALE_VALKEY_MAX_MEMORY` (`4gb` when empty), not `VALKEY_MAX_MEMORY`.
 
@@ -844,9 +846,9 @@ The Admin Dashboard lists the probe under **Settings > Shared with All Projects 
 :::
 
 :::details You need one service's DEBUG lines
-In the Admin Dashboard, open **OneUptime Health > Diagnostic Logs** and raise the log level of one service: the app, the worker, the telemetry writer, the global probes or the global Runner. Choose a level and for how long: 15 minutes, 1 hour or 4 hours. Nothing restarts, so what you are debugging stays as it is. The app, the worker and the telemetry writer log at that level within 10 seconds; the bundled probes and the global Runner do from their next check-in, within a minute. Each goes back to `LOG_LEVEL` by itself when the time is up, or when you choose **Back to LOG_LEVEL now**. **Instance Logs** records who raised which level, and when it went back. DEBUG lines can hold sensitive data, so raise the level only as long as you need it.
+In the Admin Dashboard, open **OneUptime Health > Diagnostic Logs** and raise the log level of one service: the app, the worker (the critical workers with it), the telemetry writer, the global probes or the global Runner. Choose a level and for how long: 15 minutes, 1 hour or 4 hours. Nothing restarts, so what you are debugging stays as it is. The app, the worker and the telemetry writer log at that level within 10 seconds; the bundled probes and the global Runner do from their next check-in, within a minute. Each goes back to `LOG_LEVEL` by itself when the time is up, or when you choose **Back to LOG_LEVEL now**. **Instance Logs** records who raised which level, and when it went back. DEBUG lines can hold sensitive data, so raise the level only as long as you need it.
 
-To keep one service at a level of its own, set its variable in `config.env` and run `npm start`: `APP_LOG_LEVEL`, `GLOBAL_PROBE_1_LOG_LEVEL`, `GLOBAL_PROBE_2_LOG_LEVEL` or `GLOBAL_RUNNER_LOG_LEVEL`, and with `docker-compose.scale.yml`, `WORKER_LOG_LEVEL` and `TELEMETRY_WRITER_LOG_LEVEL`. Empty, each follows `LOG_LEVEL`.
+To keep one service at a level of its own, set its variable in `config.env` and run `npm start`: `APP_LOG_LEVEL`, `GLOBAL_PROBE_1_LOG_LEVEL`, `GLOBAL_PROBE_2_LOG_LEVEL` or `GLOBAL_RUNNER_LOG_LEVEL`, and with `docker-compose.scale.yml`, `WORKER_LOG_LEVEL`, `CRITICAL_WORKER_LOG_LEVEL` and `TELEMETRY_WRITER_LOG_LEVEL`. Empty, each follows `LOG_LEVEL`.
 :::
 
 ## Next steps

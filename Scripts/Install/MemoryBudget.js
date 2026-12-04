@@ -203,13 +203,14 @@ const BUDGETS = [
 /*
  * The setting that holds each Node.js service's heap, by its Compose
  * service, for what the doctor says when one runs out of it. probe-2 and
- * docker-compose.scale.yml's worker and telemetry-writer have one too, which
- * npm start does not size: the stock docker-compose.yml runs none of them,
- * and the scale overlay is for servers of 16 GB and more.
+ * docker-compose.scale.yml's worker, critical-worker and telemetry-writer
+ * have one too, which npm start does not size: the stock docker-compose.yml
+ * runs none of them, and the scale overlay is for servers of 16 GB and more.
  */
 const NODE_HEAP_SETTINGS = {
   app: "APP_NODE_MAX_HEAP_MB",
   worker: "WORKER_NODE_MAX_HEAP_MB",
+  "critical-worker": "CRITICAL_WORKER_NODE_MAX_HEAP_MB",
   "telemetry-writer": "TELEMETRY_WRITER_NODE_MAX_HEAP_MB",
   "probe-1": "GLOBAL_PROBE_1_NODE_MAX_HEAP_MB",
   "probe-2": "GLOBAL_PROBE_2_NODE_MAX_HEAP_MB",

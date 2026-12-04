@@ -1117,6 +1117,18 @@ describe("the scale overlay's tiers", () => {
     ]);
   });
 
+  test("WORKER_QUEUES=-critical and no critical worker anywhere is something to fix, with the settings that keep one (#12914)", async () => {
+    const result = await runDoctor({
+      argv: ["--all"],
+      config: healthyConfig(["WORKER_QUEUES=-critical"]),
+    });
+
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      "  ✗ WORKER_QUEUES=-critical leaves on-call paging and the probes' results to critical-worker containers, and none runs: this Compose project has no critical-worker service, so nothing pages the on-call, opens incidents from the probes' results or evaluates telemetry monitors.\n      Fix: Add COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml and COMPOSE_PROFILES=critical-worker to config.env, or empty WORKER_QUEUES, so the app and the workers work every queue. If the critical workers run on another server and share this one's Valkey, set ONEUPTIME_TIERS_ON_OTHER_HOSTS=critical-worker. Then run npm start.",
+    );
+  });
+
   test("a tier named in ONEUPTIME_TIERS_ON_OTHER_HOSTS is not looked for here", async () => {
     const result = await runDoctor({
       config: healthyConfig([
@@ -6126,6 +6138,7 @@ describe("doctor --fix, new health checks, and low-RAM Compose hardening (#11687
   test.each([
     ["app", "APP_NODE_MAX_HEAP_MB"],
     ["worker", "WORKER_NODE_MAX_HEAP_MB"],
+    ["critical-worker", "CRITICAL_WORKER_NODE_MAX_HEAP_MB"],
     ["telemetry-writer", "TELEMETRY_WRITER_NODE_MAX_HEAP_MB"],
     ["probe-1", "GLOBAL_PROBE_1_NODE_MAX_HEAP_MB"],
     ["probe-2", "GLOBAL_PROBE_2_NODE_MAX_HEAP_MB"],

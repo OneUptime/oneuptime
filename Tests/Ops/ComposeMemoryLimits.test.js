@@ -96,8 +96,8 @@ describe("each Node.js service takes its heap's ceiling from its own setting", (
     },
   );
 
-  test("the scale overlay's worker and telemetry-writer, which extend the app, set their own rather than take the app's", () => {
-    for (const service of ["worker", "telemetry-writer"]) {
+  test("the scale overlay's worker, critical-worker and telemetry-writer, which extend the app, set their own rather than take the app's", () => {
+    for (const service of ["worker", "critical-worker", "telemetry-writer"]) {
       expect(scale.services[service].extends.service).toBe("app");
       expect(scale.services[service].environment.NODE_MAX_HEAP_MB).not.toBe(
         heapMapping("APP_NODE_MAX_HEAP_MB"),
@@ -122,6 +122,7 @@ describe("each Node.js service takes its heap's ceiling from its own setting", (
 
     expect(nodeServices).toEqual([
       "app",
+      "critical-worker",
       "global-runner",
       "ingress",
       "probe-1",

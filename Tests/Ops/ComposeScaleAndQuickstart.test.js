@@ -344,6 +344,26 @@ describe("5 & 6. Scale profiles and standalone quickstart structure", () => {
       scale.services.worker.environment.RUN_DATABASE_MIGRATIONS_ON_BOOT,
     ).toBe("false");
 
+    // The critical queues' own workers (#12914): those queues alone, whatever config.env's WORKER_QUEUES says.
+    const critical = scale.services["critical-worker"];
+    expect(critical.profiles).toEqual(["critical-worker"]);
+    expect(critical.extends).toEqual({
+      file: "./docker-compose.base.yml",
+      service: "app",
+    });
+    expect(critical.stop_grace_period).toBe("30s");
+    expect(critical.deploy.replicas).toBe("${CRITICAL_WORKER_REPLICAS:-2}");
+    expect(critical.environment).toEqual(
+      expect.objectContaining({
+        APP_ROLE: "critical-worker",
+        WORKER_QUEUES: "critical",
+        DISABLE_QUEUE_WORKERS: "false",
+        RECEIVES_INGRESS_TRAFFIC: "false",
+        RUN_DATABASE_MIGRATIONS_ON_BOOT: "false",
+      }),
+    );
+    expect(critical.healthcheck.test.join(" ")).toContain("/status/ready");
+
     expect(scale.services["telemetry-writer"].profiles).toEqual([
       "telemetry-writer",
     ]);
@@ -494,14 +514,27 @@ describeWithCompose(
       ).toBe("0.7");
     });
 
-    test("scale stack renders cleanly with worker, telemetry-writer, and pgbouncer profiles enabled and zero warnings", () => {
+    test("scale stack renders cleanly with worker, critical-worker, telemetry-writer, and pgbouncer profiles enabled and zero warnings", () => {
       const { config, stderr } = renderWithProfiles(
         ["docker-compose.yml", "docker-compose.scale.yml"],
-        ["worker", "telemetry-writer", "pgbouncer"],
+        ["worker", "critical-worker", "telemetry-writer", "pgbouncer"],
+        { WORKER_QUEUES: "-critical" },
       );
 
       expect(stderr).toBe("");
       expect(config.services.worker).toBeDefined();
+      // The app and the workers leave the critical queues to the critical workers (#12914).
+      expect(config.services.app.environment.WORKER_QUEUES).toBe("-critical");
+      expect(config.services.worker.environment.WORKER_QUEUES).toBe(
+        "-critical",
+      );
+      expect(config.services["critical-worker"].environment.WORKER_QUEUES).toBe(
+        "critical",
+      );
+      expect(config.services["critical-worker"].environment.APP_ROLE).toBe(
+        "critical-worker",
+      );
+      expect(config.services["critical-worker"].deploy.replicas).toBe(2);
       expect(config.services["telemetry-writer"]).toBeDefined();
       expect(config.services.pgbouncer).toBeDefined();
       expect(config.services.postgres.command.join(" ")).toContain(

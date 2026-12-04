@@ -38,7 +38,7 @@ const {
 
 const SCALE = "docker-compose.scale.yml";
 const SCALE_STACK = ["docker-compose.yml", SCALE];
-const PROFILES = ["worker", "telemetry-writer"];
+const PROFILES = ["worker", "critical-worker", "telemetry-writer"];
 const TIERS = [
   {
     service: "worker",
@@ -148,6 +148,16 @@ describe("docker-compose.scale.yml", () => {
     },
   );
 
+  test("critical-worker starts the critical-worker role, on the critical queues alone (#12914)", () => {
+    const environment = scale.services["critical-worker"].environment;
+
+    expect(environment.APP_ROLE).toBe("critical-worker");
+    expect(environment.WORKER_QUEUES).toBe("critical");
+    expect(environment.ENABLED_FEATURES).toBe(undefined);
+    expect(appRoles()).toContain("critical-worker");
+    expect(header).toContain("APP_ROLE=critical-worker");
+  });
+
   test("its header says what each tier starts, and how to start everything", () => {
     for (const { variable, role } of TIERS) {
       expect(header).toContain(`APP_ROLE=${role}`);
@@ -174,6 +184,9 @@ describeWithCompose("docker compose config of the scale stack", () => {
     const rendered = renderScaleStack();
 
     expect(rendered.services.worker.environment.APP_ROLE).toBe("worker");
+    expect(rendered.services["critical-worker"].environment.APP_ROLE).toBe(
+      "critical-worker",
+    );
     expect(rendered.services["telemetry-writer"].environment.APP_ROLE).toBe(
       "telemetry-writer",
     );
@@ -222,6 +235,21 @@ describe("the Helm chart", () => {
       expect(source).toContain(`{{- if $.Values.${key}.enabledFeatures }}`);
     },
   );
+
+  test("the critical worker pods start the critical-worker role, on the critical queues alone (#12914)", () => {
+    const source = fs.readFileSync(
+      path.join(CHART, "templates", "critical-worker.yaml"),
+      "utf8",
+    );
+
+    expect(source).toContain(
+      '- name: APP_ROLE\n              value: "critical-worker"',
+    );
+    expect(source).toContain(
+      '- name: WORKER_QUEUES\n              value: "critical"',
+    );
+    expect(appRoles()).toContain("critical-worker");
+  });
 
   test("its schema takes every role the App knows, and no other", () => {
     const expected = ["", "all", ...appRoles(), null].map(String).sort();

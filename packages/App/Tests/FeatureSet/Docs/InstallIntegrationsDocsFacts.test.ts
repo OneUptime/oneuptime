@@ -3101,7 +3101,12 @@ describe("Sizing & Capacity Planning, against the Helm chart", () => {
     const tierEnabled: string = chartDefine("oneuptime.keda.tierEnabled");
     const scaledObjects: string = readSource("chartKedaScaledObjects");
 
-    for (const service of ["worker", "telemetryWriter", "ingest"]) {
+    for (const service of [
+      "worker",
+      "criticalWorker",
+      "telemetryWriter",
+      "ingest",
+    ]) {
       expect({
         service,
         keda: valueAt(values, `${service}.keda.enabled`),
@@ -3115,7 +3120,7 @@ describe("Sizing & Capacity Planning, against the Helm chart", () => {
       '{{- if not (or (kindIs "invalid" $flag) (eq (toString $flag) "")) -}}\n{{- if $flag -}}true{{- end -}}\n{{- else if $V.keda.enabled -}}',
     );
     expect(tierEnabled).toContain(
-      '{{- if and $scale (has .Tier (list "worker" "telemetryWriter" "ingest")) -}}true{{- end -}}',
+      '{{- if and $scale (has .Tier (list "worker" "criticalWorker" "telemetryWriter" "ingest")) -}}true{{- end -}}',
     );
 
     /*
@@ -3138,7 +3143,7 @@ describe("Sizing & Capacity Planning, against the Helm chart", () => {
       "Turn on `keda.enabled` together with each service's own `keda.enabled` (`app.keda.enabled`, for example).",
     );
     expect(page).toContain(
-      "With a `scale` profile, `keda.enabled` alone is enough for the workers, the telemetry writer and the ingest tier the profile runs: their own `keda.enabled` ships unset, and `false` keeps one off KEDA.",
+      "With a `scale` profile, `keda.enabled` alone is enough for the workers, the critical workers, the telemetry writer and the ingest tier the profile runs: their own `keda.enabled` ships unset, and `false` keeps one off KEDA.",
     );
     expect(page).toContain(
       "On a cluster that has no KEDA yet, the same install brings it: see the chart's [KEDA guide](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Keda.md).",
