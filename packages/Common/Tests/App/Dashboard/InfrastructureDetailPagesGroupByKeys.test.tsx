@@ -699,9 +699,9 @@ describe("what still groups by each series' whole map, and says why", () => {
     "Pages/Ceph/View/Insights.tsx": "#12723",
     "Pages/DockerSwarm/View/Insights.tsx": "#12723",
     "Pages/OpenStack/View/ControlPlaneDependency.tsx": "#12723",
+    // A cluster's Insights page groups each chart by what it draws now (#12713).
     "Pages/Kubernetes/View/ControlPlane.tsx": "#12713",
     "Pages/Kubernetes/View/ServiceMesh.tsx": "#12713",
-    "Pages/Kubernetes/View/Insights.tsx": "#12713",
   };
 
   test("only these files, each saying why beside every such read", () => {
