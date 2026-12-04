@@ -184,7 +184,8 @@ interface EpisodeKind {
   stubMemberMoves: (
     failOn?: (memberIds: Array<string>) => boolean,
   ) => Array<{ memberId: string; stateId: string }>;
-  cascade: (stateId: ObjectID) => Promise<void>;
+  // Settles once the members are moved: an alert episode's with how many moved.
+  cascade: (stateId: ObjectID) => Promise<unknown>;
   episodeService: unknown;
   timelineService: unknown;
   changeEpisodeState: (data: {
@@ -398,7 +399,7 @@ const ALERT_EPISODE: EpisodeKind = {
 
     return moves;
   },
-  cascade: (stateId: ObjectID): Promise<void> => {
+  cascade: (stateId: ObjectID): Promise<number> => {
     return AlertEpisodeService.cascadeStateToMemberAlerts({
       projectId: PROJECT_ID,
       episodeId: EPISODE_ID,
@@ -551,7 +552,8 @@ describe.each(KINDS)("$name", (kind: EpisodeKind) => {
           return memberIds.includes(first);
         });
 
-      await expect(kind.cascade(states.acknowledged)).resolves.toBeUndefined();
+      // Settles rather than throws: an alert episode's says how many moved.
+      await kind.cascade(states.acknowledged);
 
       const moved: Array<string> = moves.map((move: { memberId: string }) => {
         return move.memberId;
@@ -956,6 +958,99 @@ describe("an alert episode's alerts are moved together", () => {
 
     expect(AlertStateService.getAllAlertStates).not.toHaveBeenCalled();
     expect(change).not.toHaveBeenCalled();
+  });
+
+  /*
+   * How many moved, for the episode's own change to say once, wherever it
+   * is posted (#12682): each alert's move is posted to its own channels only.
+   */
+  describe("says how many of its alerts moved", () => {
+    function cascadeCounting(stateId: ObjectID): Promise<number> {
+      return AlertEpisodeService.cascadeStateToMemberAlerts({
+        projectId: PROJECT_ID,
+        episodeId: EPISODE_ID,
+        alertStateId: stateId,
+      });
+    }
+
+    test("together and on their own, every page of them; not those that failed", async () => {
+      ALERT_EPISODE.stubMembers(
+        Array.from({ length: 2500 }, (): ObjectID => {
+          return states.created;
+        }),
+      );
+
+      // Of each page: one moved on its own, one failed, the rest together.
+      change.mockImplementation((async (data: {
+        alertIds: Array<ObjectID>;
+      }): Promise<AlertStatesChangeResult> => {
+        return {
+          movedAlertIds: data.alertIds.slice(2),
+          movedAloneAlertIds: data.alertIds.slice(0, 1),
+          failedAlertIds: data.alertIds.slice(1, 2),
+          followUp: Promise.resolve(),
+        };
+      }) as never);
+
+      await expect(cascadeCounting(states.resolved)).resolves.toBe(2500 - 3);
+    });
+
+    test("those there already are not counted: they did not move", async () => {
+      ALERT_EPISODE.stubMembers([
+        states.created,
+        states.acknowledged,
+        states.resolved,
+        states.closed,
+      ]);
+      change.mockImplementation((async (data: {
+        alertIds: Array<ObjectID>;
+      }): Promise<AlertStatesChangeResult> => {
+        return {
+          movedAlertIds: data.alertIds,
+          movedAloneAlertIds: [],
+          failedAlertIds: [],
+          followUp: Promise.resolve(),
+        };
+      }) as never);
+
+      await expect(cascadeCounting(states.resolved)).resolves.toBe(2);
+    });
+
+    test("a page that cannot be moved counts none, and the next page is still moved and counted", async () => {
+      ALERT_EPISODE.stubMembers(
+        Array.from({ length: 1500 }, (): ObjectID => {
+          return states.created;
+        }),
+      );
+
+      let pages: number = 0;
+
+      change.mockImplementation((async (data: {
+        alertIds: Array<ObjectID>;
+      }): Promise<AlertStatesChangeResult> => {
+        pages += 1;
+
+        if (pages === 1) {
+          throw new Error("The database went away.");
+        }
+
+        return {
+          movedAlertIds: data.alertIds,
+          movedAloneAlertIds: [],
+          failedAlertIds: [],
+          followUp: Promise.resolve(),
+        };
+      }) as never);
+
+      await expect(cascadeCounting(states.resolved)).resolves.toBe(500);
+      expect(logger.error).toHaveBeenCalled();
+    });
+
+    test("an episode with no alerts moved none", async () => {
+      ALERT_EPISODE.stubMembers([]);
+
+      await expect(cascadeCounting(states.resolved)).resolves.toBe(0);
+    });
   });
 });
 

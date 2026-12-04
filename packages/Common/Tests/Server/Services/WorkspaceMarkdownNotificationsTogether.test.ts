@@ -488,11 +488,13 @@ describe("sendWorkspaceMarkdownNotificationsTogether", () => {
           ],
         },
       }),
+      // Its own channels only (#12682): never a channel it shares.
+      entryOf("M9", { workspaceNotification: { onlyRecordChannels: true } }),
     ];
 
     await sendTogether([entryOf("M1"), ...cannotBeSaidTogether]);
 
-    expect(sentAlone).toEqual(["M2", "M3", "M4", "M5", "M6", "M7", "M8"]);
+    expect(sentAlone).toEqual(["M2", "M3", "M4", "M5", "M6", "M7", "M8", "M9"]);
     expect(postsSent()).toEqual(["Slack:ops <- M1 is down"]);
   });
 
