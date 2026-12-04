@@ -136,6 +136,13 @@ export default class ProjectUserPreference extends BaseModel {
     read: [],
     update: [],
   })
+  /*
+   * Deleting a user deletes their choices (ON DELETE CASCADE), and the
+   * database finds them by this: the unique index leads with the project,
+   * so without this one it read every person's choices in every project,
+   * inside the delete (#12212).
+   */
+  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

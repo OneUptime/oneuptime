@@ -89,6 +89,15 @@ import EnableWorkflow from "../../Types/Database/EnableWorkflow";
   tableDescription:
     "Manage escalation rules for incoming call policies that define who to call and in what order",
 })
+/*
+ * Deleting a user deletes the rules that ring them directly (ON DELETE
+ * CASCADE), and the database finds those by this: without an index it read
+ * every rule, inside the delete (#12212). Partial, so a rule that rings a
+ * schedule costs no entry.
+ */
+@Index(["userId"], {
+  where: '"userId" IS NOT NULL',
+})
 export default class IncomingCallPolicyEscalationRule extends BaseModel {
   @ColumnAccessControl({
     create: [

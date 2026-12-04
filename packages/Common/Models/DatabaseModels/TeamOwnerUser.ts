@@ -209,6 +209,13 @@ export default class TeamOwnerUser extends BaseModel {
     read: TEAM_OWNER_READERS,
     update: [],
   })
+  /*
+   * Deleting a user deletes what they own (ON DELETE CASCADE), and the
+   * database finds it by this: the unique index leads with the team, so
+   * without this one it read every team's owners, inside the delete
+   * (#12212).
+   */
+  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

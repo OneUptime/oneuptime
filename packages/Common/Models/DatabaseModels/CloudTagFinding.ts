@@ -68,6 +68,16 @@ const readPermissions: Array<Permission> = [
   update: [],
 })
 @Index(["projectId", "resolvedAt"])
+/*
+ * Deleting a user takes them off the findings that name them as the
+ * resource's creator (ON DELETE SET NULL), so they are not told of them, and
+ * the database finds those by this: without an index it read every finding,
+ * inside the delete (#12212). Partial, so a finding whose creator is no
+ * member costs no entry.
+ */
+@Index(["creatorUserId"], {
+  where: '"creatorUserId" IS NOT NULL',
+})
 @Entity({
   name: "CloudTagFinding",
 })

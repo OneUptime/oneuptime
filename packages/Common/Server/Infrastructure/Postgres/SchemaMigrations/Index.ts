@@ -1316,6 +1316,7 @@ import { AddDataSecurityScanAccountScope1809188950000 } from "./1809188950000-Ad
 import { AddMonitorProbeLastCheckTimes1809188960000 } from "./1809188960000-AddMonitorProbeLastCheckTimes";
 import { DropWhoDidItKeysToUser1809189200000 } from "./1809189200000-DropWhoDidItKeysToUser";
 import { KeepExceptionsOfADeletedAssignee1809189210000 } from "./1809189210000-KeepExceptionsOfADeletedAssignee";
+import { IndexEveryKeyToUser1809189220000 } from "./1809189220000-IndexEveryKeyToUser";
 
 export default [
   InitialMigration,
@@ -2636,4 +2637,5 @@ export default [
   AddMonitorProbeLastCheckTimes1809188960000,
   DropWhoDidItKeysToUser1809189200000,
   KeepExceptionsOfADeletedAssignee1809189210000,
+  IndexEveryKeyToUser1809189220000,
 ];

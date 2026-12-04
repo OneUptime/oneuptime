@@ -89,6 +89,15 @@ import { PlanType } from "../../Types/Billing/SubscriptionPlan";
   tableDescription:
     "While someone is away, a user override sends the alerts that would page them to the person who covers, for a set time. With nobody named to cover, it skips them instead: each of their turns in an on-call schedule goes to the next person in the rotation. An override on an on-call policy applies to that policy only; one without a policy applies to every on-call policy. One person's overrides on the same policy, or their global ones, may not overlap in time.",
 })
+/*
+ * Deleting a user deletes the overrides that send their alerts to them (ON
+ * DELETE CASCADE), and the database finds those by this: without an index
+ * it read every override, inside the delete (#12212). Partial, so an
+ * override that names no one to cover costs no entry.
+ */
+@Index(["routeAlertsToUserId"], {
+  where: '"routeAlertsToUserId" IS NOT NULL',
+})
 export default class OnCallDutyPolicyUserOverride extends BaseModel {
   @ColumnAccessControl({
     create: [
@@ -411,6 +420,12 @@ export default class OnCallDutyPolicyUserOverride extends BaseModel {
     ],
     update: [],
   })
+  /*
+   * Deleting a user deletes the overrides of their time away (ON DELETE
+   * CASCADE), and the database finds them by this: without an index it read
+   * every override, inside the delete (#12212).
+   */
+  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

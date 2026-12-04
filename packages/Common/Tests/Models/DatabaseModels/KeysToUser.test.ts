@@ -5,9 +5,12 @@ import User from "../../../Models/DatabaseModels/User";
 import UserAttribution from "../../../Types/Database/UserAttribution";
 import { beforeAll, describe, expect, test } from "@jest/globals";
 import { DataSource } from "typeorm";
+import { ColumnMetadata } from "typeorm/metadata/ColumnMetadata";
 import { EntityMetadata } from "typeorm/metadata/EntityMetadata";
 import { ForeignKeyMetadata } from "typeorm/metadata/ForeignKeyMetadata";
+import { IndexMetadata } from "typeorm/metadata/IndexMetadata";
 import { RelationMetadata } from "typeorm/metadata/RelationMetadata";
+import { UniqueMetadata } from "typeorm/metadata/UniqueMetadata";
 
 /*
  * EVERY KEY TO "USER" IS ONE DELETING AN ACCOUNT CAN AFFORD (#12212).
@@ -29,7 +32,9 @@ import { RelationMetadata } from "typeorm/metadata/RelationMetadata";
  *   - nor does the person on a feed's item, nor the person and the assignee
  *     an exception's activity names: OneUptime writes each as the act
  *     happens, as the history of the record;
- *   - every other key to "User" deletes or clears: none stops the delete.
+ *   - every other key to "User" deletes or clears - none stops the delete -
+ *     and has an index that leads with its column, which the key's
+ *     statement reads.
  *
  * Metadata only, from TypeORM's own build of the models: the keys and the
  * indexes the schema drift check holds the database to. No connection.
@@ -120,6 +125,36 @@ function keysToUser(): Array<KeyToUser> {
         });
     },
   );
+}
+
+function firstColumnOf(columns: Array<ColumnMetadata>): string | undefined {
+  return columns[0]?.databaseName;
+}
+
+/*
+ * Whether the key's statement - WHERE the column = the person - can read an
+ * index rather than the table: one that leads with the column, whole, or
+ * partial on the column being set, which that WHERE implies.
+ */
+function hasIndexLeadingWith(entity: EntityMetadata, column: string): boolean {
+  const byIndex: boolean = entity.indices.some(
+    (index: IndexMetadata): boolean => {
+      return (
+        firstColumnOf(index.columns) === column &&
+        (!index.where || index.where === `"${column}" IS NOT NULL`)
+      );
+    },
+  );
+
+  const byUnique: boolean = entity.uniques.some(
+    (unique: UniqueMetadata): boolean => {
+      return firstColumnOf(unique.columns) === column;
+    },
+  );
+
+  const byPrimaryKey: boolean = firstColumnOf(entity.primaryColumns) === column;
+
+  return byIndex || byUnique || byPrimaryKey;
 }
 
 /*
@@ -321,6 +356,80 @@ describe("every key to User that stays", () => {
       });
 
     expect(blocking).toEqual([]);
+  });
+
+  test("has an index that leads with its column, which the key's statement reads", () => {
+    const keys: Array<KeyToUser> = keysToUser();
+
+    // A person's memberships, notification rules, on-call logs and more.
+    expect(keys.length).toBeGreaterThan(80);
+
+    const unindexed: Array<string> = keys
+      .filter((key: KeyToUser): boolean => {
+        return !hasIndexLeadingWith(key.entity, key.column);
+      })
+      .map((key: KeyToUser): string => {
+        return key.label;
+      });
+
+    expect(unindexed).toEqual([]);
+  });
+
+  test("the check takes an index whole or partial on the column being set, leading with the column - no other", () => {
+    const columnOf: (databaseName: string) => ColumnMetadata = (
+      databaseName: string,
+    ): ColumnMetadata => {
+      return { databaseName } as ColumnMetadata;
+    };
+
+    const tableWith: (index: {
+      columns: Array<string>;
+      where?: string | undefined;
+    }) => EntityMetadata = (index: {
+      columns: Array<string>;
+      where?: string | undefined;
+    }): EntityMetadata => {
+      return {
+        indices: [
+          {
+            columns: index.columns.map(columnOf),
+            where: index.where,
+          } as IndexMetadata,
+        ],
+        uniques: [],
+        primaryColumns: [columnOf("_id")],
+      } as unknown as EntityMetadata;
+    };
+
+    expect(
+      hasIndexLeadingWith(tableWith({ columns: ["userId"] }), "userId"),
+    ).toBe(true);
+    expect(
+      hasIndexLeadingWith(
+        tableWith({ columns: ["userId"], where: '"userId" IS NOT NULL' }),
+        "userId",
+      ),
+    ).toBe(true);
+    expect(
+      hasIndexLeadingWith(
+        tableWith({ columns: ["userId", "createdAt"] }),
+        "userId",
+      ),
+    ).toBe(true);
+    // The key's statement implies no other predicate.
+    expect(
+      hasIndexLeadingWith(
+        tableWith({ columns: ["userId"], where: '"isResolved" = false' }),
+        "userId",
+      ),
+    ).toBe(false);
+    // Nor can it read an index that leads with another column.
+    expect(
+      hasIndexLeadingWith(
+        tableWith({ columns: ["projectId", "userId"] }),
+        "userId",
+      ),
+    ).toBe(false);
   });
 
   test("an exception assigned to someone whose account goes stays, assigned to no one", () => {

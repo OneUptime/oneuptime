@@ -4,6 +4,7 @@ import {
   WHO_DID_IT_KEYS_THAT_CASCADED,
 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809189200000-DropWhoDidItKeysToUser";
 import { KeepExceptionsOfADeletedAssignee1809189210000 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809189210000-KeepExceptionsOfADeletedAssignee";
+import { IndexEveryKeyToUser1809189220000 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809189220000-IndexEveryKeyToUser";
 import { JSONObject } from "../../../../Types/JSON";
 import { afterAll, beforeAll, describe, expect, test } from "@jest/globals";
 import { DataSource, DefaultNamingStrategy, QueryRunner } from "typeorm";
@@ -28,7 +29,9 @@ import { DataSource, DefaultNamingStrategy, QueryRunner } from "typeorm";
  *     deleted since;
  *   - KeepExceptionsOfADeletedAssignee: deleting an account deleted the
  *     exceptions assigned to it; now the key clears the assignee, by an
- *     index.
+ *     index;
+ *   - IndexEveryKeyToUser: each of the other keys' statements read its
+ *     whole table; now each reads its index, partial or whole.
  *
  * Opt in with RUN_POSTGRES_KEYS_TO_USER_TESTS=true and the normal database
  * credentials; KEYS_TO_USER_TEST_DATABASE_HOST / _PORT / _NAME point it at
@@ -949,6 +952,337 @@ describePostgres(
           isValidated: true,
         },
       ]);
+      expect(await indexesIn(database, schema)).toEqual([]);
+    });
+  },
+);
+
+/*
+ * PART 3 - EVERY OTHER KEY TO "USER" READS AN INDEX.
+ */
+
+interface IndexedKey {
+  table: string;
+  column: string;
+  onDelete: "CASCADE" | "SET NULL";
+  index: string;
+  isPartial: boolean;
+}
+
+// As IndexEveryKeyToUserMigration.test.ts holds the models to them.
+const INDEXED_KEYS: Array<IndexedKey> = [
+  {
+    table: "CloudTagFinding",
+    column: "creatorUserId",
+    onDelete: "SET NULL",
+    index: "IDX_79a0337bf4097b5b647f8a154d",
+    isPartial: true,
+  },
+  {
+    table: "ProjectUserPreference",
+    column: "userId",
+    onDelete: "CASCADE",
+    index: "IDX_3335556d45bbe706e099eff0a8",
+    isPartial: false,
+  },
+  {
+    table: "OnCallDutyPolicySchedule",
+    column: "nextUserIdOnRoster",
+    onDelete: "SET NULL",
+    index: "IDX_ac12afe42b9c09f68f6c050d50",
+    isPartial: true,
+  },
+  {
+    table: "OnCallDutyPolicySchedule",
+    column: "currentUserIdOnRoster",
+    onDelete: "SET NULL",
+    index: "IDX_8a269077a22900f2513513b104",
+    isPartial: true,
+  },
+  {
+    table: "EmailVerificationToken",
+    column: "userId",
+    onDelete: "CASCADE",
+    index: "IDX_0b65c7ffb685f6ed78aac195b1",
+    isPartial: false,
+  },
+  {
+    table: "OnCallDutyPolicyEscalationRuleUser",
+    column: "userId",
+    onDelete: "CASCADE",
+    index: "IDX_15556d427842091edc8a3cac17",
+    isPartial: true,
+  },
+  {
+    table: "OnCallDutyPolicyScheduleLayerUser",
+    column: "userId",
+    onDelete: "CASCADE",
+    index: "IDX_416e830c88f2ecfa149f4cd51c",
+    isPartial: false,
+  },
+  {
+    table: "IncomingCallPolicyEscalationRule",
+    column: "userId",
+    onDelete: "CASCADE",
+    index: "IDX_7f848973ef06bdaf34a4b641cf",
+    isPartial: true,
+  },
+  {
+    table: "GuidedSetupRun",
+    column: "userId",
+    onDelete: "CASCADE",
+    index: "IDX_0f488ad75e21cac7ed0d3eabaa",
+    isPartial: false,
+  },
+  {
+    table: "RunnerOwnerUser",
+    column: "userId",
+    onDelete: "CASCADE",
+    index: "IDX_13a6a4b7a9eff714c666b58c27",
+    isPartial: false,
+  },
+  {
+    table: "TeamOwnerUser",
+    column: "userId",
+    onDelete: "CASCADE",
+    index: "IDX_eedf75f4b2ae940c36f996b2bb",
+    isPartial: false,
+  },
+  {
+    table: "OnCallDutyPolicyUserOverride",
+    column: "overrideUserId",
+    onDelete: "CASCADE",
+    index: "IDX_4b3f696aaaf327b245ebeb3d14",
+    isPartial: false,
+  },
+  {
+    table: "OnCallDutyPolicyUserOverride",
+    column: "routeAlertsToUserId",
+    onDelete: "CASCADE",
+    index: "IDX_dfce6c7a5f93b60359fb56a5f7",
+    isPartial: true,
+  },
+];
+
+const INDEXED_TABLES: Array<string> = [
+  ...new Set(
+    INDEXED_KEYS.map((key: IndexedKey): string => {
+      return key.table;
+    }),
+  ),
+];
+
+function indexedKeysOf(table: string): Array<IndexedKey> {
+  return INDEXED_KEYS.filter((key: IndexedKey): boolean => {
+    return key.table === table;
+  });
+}
+
+describePostgres(
+  "IndexEveryKeyToUser1809189220000: the kept keys' statements (Postgres)",
+  () => {
+    const schema: string = schemaFor("indexed");
+
+    let database: DataSource;
+    let alexId: string = "";
+    let samId: string = "";
+
+    const up: () => Promise<Array<string>> = async (): Promise<
+      Array<string>
+    > => {
+      return await runMigration(database, schema, (runner: QueryRunner) => {
+        return new IndexEveryKeyToUser1809189220000().up(runner);
+      });
+    };
+
+    beforeAll(async () => {
+      database = connect(schema);
+      await database.initialize();
+
+      ({ alexId, samId } = await createUserTable(database, schema));
+
+      for (const table of INDEXED_TABLES) {
+        const keys: Array<IndexedKey> = indexedKeysOf(table);
+
+        await database.query(
+          `CREATE TABLE "${schema}"."${table}" ("_id" uuid NOT NULL DEFAULT gen_random_uuid(), "name" character varying, ${keys
+            .map((key: IndexedKey): string => {
+              return `"${key.column}" uuid`;
+            })
+            .join(
+              ", ",
+            )}, CONSTRAINT "PK_${schema}_${table}" PRIMARY KEY ("_id"))`,
+        );
+
+        // Alex's row, Sam's, and - where a row may name no one - nobody's.
+        for (const [name, userId] of [
+          ["of alex", alexId],
+          ["of sam", samId],
+          ["of nobody", null],
+        ] as Array<[string, string | null]>) {
+          await database.query(
+            `INSERT INTO "${schema}"."${table}" ("name", ${keys
+              .map((key: IndexedKey): string => {
+                return `"${key.column}"`;
+              })
+              .join(", ")}) VALUES ($1, ${keys
+              .map((): string => {
+                return "$2";
+              })
+              .join(", ")})`,
+            [name, userId],
+          );
+        }
+
+        for (const key of keys) {
+          await database.query(
+            `ALTER TABLE "${schema}"."${table}" ADD CONSTRAINT "${NAMING.foreignKeyName(table, [key.column])}" FOREIGN KEY ("${key.column}") REFERENCES "${schema}"."User"("_id") ON DELETE ${key.onDelete} ON UPDATE NO ACTION`,
+          );
+        }
+      }
+    });
+
+    afterAll(async () => {
+      if (database?.isInitialized) {
+        await database.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+        await database.destroy();
+      }
+    });
+
+    test("before it, each key's statement reads its whole table", async () => {
+      for (const key of INDEXED_KEYS) {
+        expect({
+          key: `${key.table}.${key.column}`,
+          reads: readsOf(await planOfTheKeysStatement(database, schema, key)),
+        }).toEqual({
+          key: `${key.table}.${key.column}`,
+          reads: { indexes: [], scansATable: true },
+        });
+      }
+    });
+
+    test("up() builds each index online, valid, partial where a row may name no one", async () => {
+      expect(await up()).toEqual(
+        INDEXED_KEYS.map((key: IndexedKey): string => {
+          return key.isPartial
+            ? `CREATE INDEX CONCURRENTLY IF NOT EXISTS "${key.index}" ON "${key.table}" ("${key.column}") WHERE "${key.column}" IS NOT NULL`
+            : `CREATE INDEX CONCURRENTLY IF NOT EXISTS "${key.index}" ON "${key.table}" ("${key.column}")`;
+        }),
+      );
+
+      const indexes: Array<{
+        name: string;
+        isValid: boolean;
+        definition: string;
+      }> = await indexesIn(database, schema);
+
+      expect(
+        indexes.map((index: { name: string; isValid: boolean }) => {
+          return { name: index.name, isValid: index.isValid };
+        }),
+      ).toEqual(
+        INDEXED_KEYS.map((key: IndexedKey) => {
+          return { name: key.index, isValid: true };
+        }).sort((a: { name: string }, b: { name: string }): number => {
+          return a.name.localeCompare(b.name);
+        }),
+      );
+
+      for (const key of INDEXED_KEYS) {
+        const definition: string = indexes.find(
+          (index: { name: string }): boolean => {
+            return index.name === key.index;
+          },
+        )!.definition;
+
+        expect({ index: key.index, definition }).toEqual({
+          index: key.index,
+          definition: key.isPartial
+            ? `CREATE INDEX "${key.index}" ON ${schema}."${key.table}" USING btree ("${key.column}") WHERE ("${key.column}" IS NOT NULL)`
+            : `CREATE INDEX "${key.index}" ON ${schema}."${key.table}" USING btree ("${key.column}")`,
+        });
+      }
+    });
+
+    test("each key's statement - delete the person's rows, or clear the column - reads its index now, generic as it is planned", async () => {
+      for (const key of INDEXED_KEYS) {
+        expect({
+          key: `${key.table}.${key.column}`,
+          reads: readsOf(await planOfTheKeysStatement(database, schema, key)),
+        }).toEqual({
+          key: `${key.table}.${key.column}`,
+          reads: { indexes: [key.index], scansATable: false },
+        });
+      }
+    });
+
+    test("deleting an account deletes the rows that are the person's own, and clears the columns that name them", async () => {
+      await database.query(`DELETE FROM "${schema}"."User" WHERE "_id" = $1`, [
+        alexId,
+      ]);
+
+      for (const table of INDEXED_TABLES) {
+        const keys: Array<IndexedKey> = indexedKeysOf(table);
+        const rows: Array<Record<string, string | null>> = await database.query(
+          `SELECT * FROM "${schema}"."${table}" ORDER BY "name"`,
+        );
+
+        const deletes: boolean = keys.some((key: IndexedKey): boolean => {
+          return key.onDelete === "CASCADE";
+        });
+
+        expect({
+          table,
+          rows: rows.map((row: Record<string, string | null>) => {
+            return [
+              row["name"],
+              ...keys.map((key: IndexedKey): string | null => {
+                return row[key.column] ?? null;
+              }),
+            ];
+          }),
+        }).toEqual({
+          table,
+          rows: [
+            ...(deletes
+              ? []
+              : [
+                  [
+                    "of alex",
+                    ...keys.map((): null => {
+                      return null;
+                    }),
+                  ],
+                ]),
+            [
+              "of nobody",
+              ...keys.map((): null => {
+                return null;
+              }),
+            ],
+            ["of sam", ...new Array<string>(keys.length).fill(samId)],
+          ],
+        });
+      }
+    });
+
+    test("up() again builds nothing", async () => {
+      const before: Array<{ oid: number }> = await indexesIn(database, schema);
+
+      expect(await up()).toEqual([]);
+      expect(await indexesIn(database, schema)).toEqual(before);
+    });
+
+    test("down() drops each, last first", async () => {
+      expect(
+        await runMigration(database, schema, (runner: QueryRunner) => {
+          return new IndexEveryKeyToUser1809189220000().down(runner);
+        }),
+      ).toEqual(
+        [...INDEXED_KEYS].reverse().map((key: IndexedKey): string => {
+          return `DROP INDEX "${schema}"."${key.index}"`;
+        }),
+      );
       expect(await indexesIn(database, schema)).toEqual([]);
     });
   },

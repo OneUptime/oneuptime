@@ -101,6 +101,18 @@ import EnableWorkflow from "../../Types/Database/EnableWorkflow";
 @Index(["rosterRefreshDueAt"], {
   where: '"rosterRefreshDueAt" IS NOT NULL',
 })
+/*
+ * Deleting a user clears them from the rosters that name them (ON DELETE
+ * SET NULL), and the database finds those by these: without an index it
+ * read every schedule, inside the delete (#12212). Partial, so a schedule
+ * with no one on its roster costs no entry.
+ */
+@Index(["currentUserIdOnRoster"], {
+  where: '"currentUserIdOnRoster" IS NOT NULL',
+})
+@Index(["nextUserIdOnRoster"], {
+  where: '"nextUserIdOnRoster" IS NOT NULL',
+})
 @TableMetadata({
   tableName: "OnCallDutyPolicySchedule",
   singularName: "On-Call Schedule",

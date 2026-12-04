@@ -131,6 +131,13 @@ export default class GuidedSetupRun extends BaseModel {
     read: [],
     update: [],
   })
+  /*
+   * Deleting a user deletes their setups (ON DELETE CASCADE), and the
+   * database finds them by this: the unique index leads with the project,
+   * so without this one it read every setup there is, inside the delete
+   * (#12212).
+   */
+  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

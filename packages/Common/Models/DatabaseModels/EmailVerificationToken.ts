@@ -12,7 +12,7 @@ import TableMetadata from "../../Types/Database/TableMetadata";
 import Email from "../../Types/Email";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
-import { Column, Entity, JoinColumn, ManyToOne } from "typeorm";
+import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @CrudApiEndpoint(new Route("/email-verification-token"))
 @Entity({
@@ -62,6 +62,12 @@ export default class EmailVerificationToken extends BaseModel {
     read: [],
     update: [],
   })
+  /*
+   * Deleting a user deletes their tokens (ON DELETE CASCADE), and the
+   * database finds them by this: without an index it read every token there
+   * is, inside the delete (#12212).
+   */
+  @Index()
   @TableColumn({ required: true, type: TableColumnType.ObjectID })
   @Column({
     type: ColumnType.ObjectID,
