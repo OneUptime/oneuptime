@@ -86,6 +86,10 @@ import {
   summarizeCloudCostTagKeys,
   toCloudCostDay,
 } from "Common/Types/Cloud/CloudCost";
+import {
+  CLOUD_COST_BASIS_USD_COLUMNS,
+  isCloudCostUsd,
+} from "Common/Types/Cloud/CloudCostBasis";
 import { CloudCommitmentKind } from "Common/Types/Cloud/CloudCommitments";
 import { CLOUD_SAVINGS_API_ROUTES } from "Common/Types/Cloud/CloudSavingsApiTypes";
 import ObjectID from "Common/Types/ObjectID";
@@ -1634,8 +1638,24 @@ ModelAPI.updateById = async (options) => {
 };
 
 /*
+ * What a cost row adds to a sum of `column`: its figure, whichever basis
+ * is summed - each row keeps one - and, summed in US dollars (costInUsd
+ * and its like, #12644), the same where it is billed in dollars, else
+ * nothing, as the dollar columns' DEFAULT holds a cost whose cloud gave no
+ * dollars. eu-shop's cloud gave none: a read in dollars counts nothing of
+ * its costs, as the Overview's totals leave it out.
+ */
+function amountOf(row, column) {
+  if (Object.values(CLOUD_COST_BASIS_USD_COLUMNS).includes(column)) {
+    return isCloudCostUsd(row.currency) ? row.cost : 0;
+  }
+  return row.cost;
+}
+
+/*
  * What the costs pages sum: the cost rows of the window, currency and
- * accounts asked for, by day or by one dimension (/aggregate's Sum).
+ * accounts asked for, by day or by one dimension (/aggregate's Sum). A
+ * read in US dollars names no currency: it sums every cost's dollars.
  */
 AnalyticsModelAPI.aggregate = async (options) => {
   const aggregateBy = options.aggregateBy || {};
@@ -1652,6 +1672,8 @@ AnalyticsModelAPI.aggregate = async (options) => {
 
   fixture.aggregateRequests.push({
     modelName: tableName(options.modelType),
+    // The column summed: the basis shown, in dollars for a read in them.
+    column: aggregateBy.aggregateColumnName,
     interval: aggregateBy.aggregationInterval,
     groupBy: groupBy,
     groupByAttributeKeys: [...tagKeys],
@@ -1728,7 +1750,7 @@ AnalyticsModelAPI.aggregate = async (options) => {
             }),
           ].join("\u0000");
     const entry = sums.get(key) || { row, value: 0 };
-    entry.value += row.cost;
+    entry.value += amountOf(row, aggregateBy.aggregateColumnName);
     sums.set(key, entry);
   }
 
