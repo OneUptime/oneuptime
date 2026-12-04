@@ -65,6 +65,7 @@ const {
 } = require("./Preflight");
 const { MARKS, listed } = require("./StartOutput");
 const { NODE_HEAP_SETTINGS } = require("./MemoryBudget");
+const { probeReceiverPortHint } = require("./ProbeReceiverPorts");
 const {
   datastoreWaitFindingOf,
   linesSinceDatastoreWait,
@@ -367,8 +368,6 @@ const fromPreflight = (list) => {
 };
 
 const SHIPPED_CNAME_PLACEHOLDER = "oneuptime.yourcompany.com";
-const PROBE_PASSIVE_PORT_PATTERN =
-  /EADDRINUSE[^\n]*\b(5140|2055|4739|6343)\b|\b(5140|2055|4739|6343)\b[^\n]*EADDRINUSE/i;
 
 // What node prints as it stops when its heap is full.
 const HEAP_OUT_OF_MEMORY_PATTERN =
@@ -1150,15 +1149,9 @@ const serviceFindings = (services, containers, logsOf, settings) => {
       container.OOMKilled === true ||
       String(container.OOMKilled || "").toLowerCase() === "true";
 
+    // A port of the probe's receivers another program holds (#12979).
     const probePortHint = (serviceLogs) => {
-      if (
-        service.indexOf("probe") !== 0 ||
-        !PROBE_PASSIVE_PORT_PATTERN.test(serviceLogs.join("\n"))
-      ) {
-        return "";
-      }
-
-      return " Another process on the host already holds probe-1's passive listener port (5140 for Syslog, or 2055/4739/6343 for NetFlow/IPFIX/sFlow): set PROBE_SYSLOG_RECEIVER_ENABLED=false and/or PROBE_NETFLOW_RECEIVER_ENABLED=false in config.env and run npm start.";
+      return probeReceiverPortHint(service, serviceLogs, settings);
     };
 
     /*

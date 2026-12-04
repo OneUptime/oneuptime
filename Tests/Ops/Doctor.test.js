@@ -6214,9 +6214,17 @@ describe("doctor --fix, new health checks, and low-RAM Compose hardening (#11687
       },
     );
 
+    /*
+     * probe-1's own settings in config.env, which docker-compose.base.yml
+     * hands it: PROBE_SYSLOG_RECEIVER_ENABLED there would change nothing
+     * (#12979, ProbeReceiverPorts.test.js).
+     */
     expect(collision[0].level).toBe("fix");
-    expect(collision[0].fix).toContain("PROBE_SYSLOG_RECEIVER_ENABLED=false");
-    expect(collision[0].fix).toContain("PROBE_NETFLOW_RECEIVER_ENABLED=false");
+    expect(collision[0].fix).toContain(
+      "GLOBAL_PROBE_1_SYSLOG_RECEIVER_ENABLED=false",
+    );
+    expect(collision[0].fix).toContain("GLOBAL_PROBE_1_SYSLOG_RECEIVER_PORT");
+    expect(collision[0].fix).not.toMatch(/(?<!GLOBAL_)PROBE_SYSLOG_RECEIVER/);
   });
 
   /*
