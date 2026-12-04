@@ -10,7 +10,7 @@ import {
 } from "./ClickhouseConfig";
 import { PingResult, createClient, ClickHouseClient } from "@clickhouse/client";
 import DatabaseNotConnectedException from "../../Types/Exception/DatabaseNotConnectedException";
-import Sleep from "../../Types/Sleep";
+import DatastoreWait, { Datastore } from "./DatastoreWait";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import ClickhouseQuerySpans from "../Utils/Telemetry/ClickhouseQuerySpans";
 import GracefulShutdown, { ShutdownPriority } from "../Utils/GracefulShutdown";
@@ -257,17 +257,39 @@ export default class ClickhouseDatabase {
     return await this.connectPromise;
   }
 
+  // Where the pool connects, without credentials: "clickhouse:8123".
+  public static describeTarget(
+    dataSourceOptions: ClickHouseClientConfigOptions,
+  ): string {
+    const url: string = String(dataSourceOptions.url || "");
+
+    try {
+      const parsed: URL = new URL(url);
+      const port: string =
+        parsed.port || (parsed.protocol === "https:" ? "443" : "80");
+
+      return `${parsed.hostname}:${port}`;
+    } catch {
+      return url || "(no address)";
+    }
+  }
+
   @CaptureSpan()
   public async connect(
     dataSourceOptions: ClickHouseClientConfigOptions,
   ): Promise<ClickhouseClient> {
-    let retry: number = 0;
-
     try {
-      type ConnectToDatabaseFunction = () => Promise<ClickhouseClient>;
-      const connectToDatabase: ConnectToDatabaseFunction =
-        async (): Promise<ClickhouseClient> => {
-          try {
+      /*
+       * DatastoreWait says why a round failed, and how long to wait for the
+       * next: until ClickHouse answers while the App starts and needs it
+       * (BootStatus), three more rounds otherwise.
+       */
+      const client: ClickhouseClient =
+        await DatastoreWait.connect<ClickhouseClient>({
+          datastore: Datastore.ClickHouse,
+          target: ClickhouseDatabase.describeTarget(dataSourceOptions),
+          hintOptions: { isReadReplica: this.isReadReplica },
+          attempt: async (): Promise<ClickhouseClient> => {
             /*
              * Skip database-creation DDL on dedicated read replicas: a read
              * replica user may be read-only, and ClickhouseIngestInstance /
@@ -350,8 +372,13 @@ export default class ClickhouseDatabase {
               await clickhouseClient.close().catch(() => {
                 return;
               });
-              throw new DatabaseNotConnectedException(
-                "Clickhouse Database is not connected",
+
+              // Why the ping failed, for DatastoreWait to say.
+              throw Object.assign(
+                new DatabaseNotConnectedException(
+                  "Clickhouse Database is not connected",
+                ),
+                { cause: result.error },
               );
             }
 
@@ -363,23 +390,8 @@ export default class ClickhouseDatabase {
             );
 
             return clickhouseClient;
-          } catch (err) {
-            if (retry < 3) {
-              logger.debug(
-                "Cannot connect to Clickhouse. Retrying again in 5 seconds",
-              );
-              // sleep for 5 seconds.
-
-              await Sleep.sleep(5000);
-
-              retry++;
-              return await connectToDatabase();
-            }
-            throw err;
-          }
-        };
-
-      const client: ClickhouseClient = await connectToDatabase();
+          },
+        });
 
       // Close this Clickhouse pool on shutdown.
       GracefulShutdown.registerHandler(

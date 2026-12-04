@@ -87,8 +87,8 @@ spec:
         {{- . | nindent 8 }}
         {{- end }}
       {{- end }}
-      initContainers:
-        {{- include "oneuptime.postgres.runtimeWaitInitContainer" (dict "Values" $.Values "Release" $.Release "ServiceName" "ingest" "ImageName" "app" "SecurityContext" ($.Values.ingest.containerSecurityContext | default $.Values.containerSecurityContext)) | nindent 8 }}
+      # No init container waits for PostgreSQL: ingest waits for its
+      # datastores itself, live and not ready, and says which and why (#12920).
       containers:
         - image: {{ include "oneuptime.image" (dict "Values" $.Values "ServiceName" "ingest" "ImageName" "app") }}
           name: {{ printf "%s-%s" $.Release.Name "ingest" }}

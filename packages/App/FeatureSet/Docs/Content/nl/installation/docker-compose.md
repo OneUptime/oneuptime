@@ -639,6 +639,14 @@ npm run doctor -- --logs
 
 Hij eindigt met code `1` als iets met ✗ moet worden opgelost, zodat een script hem kan uitvoeren. Het Admin Dashboard toont bovenaan **OneUptime-gezondheid** wat OneUptime van zichzelf ziet, en op Kubernetes drukt `HelmChart/Public/diagnose.sh` het af en controleert daarna het adres dat mensen openen en het certificaat ervan.
 
+Bij het starten wacht de app op PostgreSQL, Valkey en ClickHouse tot elk ervan antwoordt, in plaats van opnieuw te starten. Bij elke nieuwe poging zegt zijn log op welke hij wacht, waarom en wat je moet controleren. De doctor toont dezelfde oorzaak:
+
+```text
+Waiting for Valkey at valkey:6379: authentication failed (WRONGPASS). Check VALKEY_PASSWORD in config.env (Helm: valkey.auth.password, or externalValkey.password or its existingSecret). Trying again in 20 s.
+```
+
+Los op wat de regel noemt en voer dan `npm start` uit. Wil je dat de app in plaats daarvan na een tijd stopt, zet `DATASTORE_BOOT_WAIT_TIMEOUT_MS` in `config.env` dan op die tijd in milliseconden.
+
 ## Probleemoplossing
 
 Begin met `npm run doctor`: het noemt de meeste van de problemen hieronder, met hun oplossing.

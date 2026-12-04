@@ -305,6 +305,7 @@ describe("npm run update", () => {
         "StartOutput.js",
         "MergeEnvTemplate.js",
         "MemoryBudget.js",
+        "DatastoreWaitLine.js",
       ]) {
         fs.copyFileSync(
           path.join(REPO_ROOT, "Scripts", "Install", file),

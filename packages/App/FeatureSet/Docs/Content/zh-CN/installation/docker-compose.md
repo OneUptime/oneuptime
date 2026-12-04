@@ -639,6 +639,14 @@ npm run doctor -- --logs
 
 当有标记为 ✗ 的问题需要修复时，它以退出码 `1` 结束，因此可以在脚本中运行。Admin Dashboard 会在 **OneUptime 健康状况** 页面顶部显示 OneUptime 对自身的了解，在 Kubernetes 上则由 `HelmChart/Public/diagnose.sh` 输出，它还会检查用户打开的地址及其证书。
 
+应用启动时会等待 PostgreSQL、Valkey 和 ClickHouse，直到每一个都有响应，而不是重启。每次重试时，它的日志都会说明在等哪一个、原因以及要检查什么。doctor 也会显示同样的原因：
+
+```text
+Waiting for Valkey at valkey:6379: authentication failed (WRONGPASS). Check VALKEY_PASSWORD in config.env (Helm: valkey.auth.password, or externalValkey.password or its existingSecret). Trying again in 20 s.
+```
+
+修复该行指出的问题，然后运行 `npm start`。如果希望应用在一段时间后停止，请在 `config.env` 中把 `DATASTORE_BOOT_WAIT_TIMEOUT_MS` 设为该时长（毫秒）。
+
 ## 故障排除
 
 先运行 `npm run doctor`：它会指出下面大多数问题，并给出修复方法。

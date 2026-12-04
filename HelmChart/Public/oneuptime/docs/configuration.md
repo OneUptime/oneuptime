@@ -389,9 +389,8 @@ app:
       memory: 6Gi
 ```
 
-`requests: {}` renders no resources at all, as the chart did before. The init
-containers that wait for PostgreSQL, in the migration Job and in the app,
-nginx, worker, telemetry writer and ingest pods, take
+`requests: {}` renders no resources at all, as the chart did before. The
+migration Job's init container that waits for PostgreSQL takes
 `migrate.waitForPostgres.resources` (50m and 64Mi requested, a 128Mi limit),
 and ClickHouse's config init container `clickhouse.configInit.resources` (the
 same, with no CPU limit). After install and upgrade, the chart warns about

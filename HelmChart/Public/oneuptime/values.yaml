@@ -1442,9 +1442,8 @@ migrate:
   # initContainer and the migrate container (falls back to chart-wide
   # containerSecurityContext).
   containerSecurityContext: {}
-  # Resources for the wait-for-postgres init container, in this Job and in the
-  # app, nginx, worker, telemetry-writer and ingest pods, so they comply with
-  # LimitRange / ResourceQuota admission policies.
+  # Resources for this Job's wait-for-postgres init container, so it complies
+  # with LimitRange / ResourceQuota admission policies.
   waitForPostgres:
     resources:
       requests:

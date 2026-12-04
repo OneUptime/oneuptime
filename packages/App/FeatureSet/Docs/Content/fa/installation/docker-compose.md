@@ -639,6 +639,14 @@ npm run doctor -- --logs
 
 وقتی چیزی با علامت ✗ باید درست شود، با کد `1` تمام می‌شود تا یک اسکریپت بتواند اجرایش کند. Admin Dashboard آنچه OneUptime دربارهٔ خودش می‌بیند را بالای **سلامت OneUptime** نشان می‌دهد و در Kubernetes آن را `HelmChart/Public/diagnose.sh` چاپ می‌کند و سپس نشانی‌ای را که کاربران باز می‌کنند و گواهی آن را بررسی می‌کند.
 
+برنامه هنگام شروع، به‌جای راه‌اندازی دوباره، منتظر PostgreSQL، Valkey و ClickHouse می‌ماند تا هر کدام پاسخ دهد. هر بار که دوباره تلاش می‌کند، در لاگ خود می‌نویسد منتظر کدام است، چرا، و چه چیزی را باید بررسی کنید. doctor همان علت را نشان می‌دهد:
+
+```text
+Waiting for Valkey at valkey:6379: authentication failed (WRONGPASS). Check VALKEY_PASSWORD in config.env (Helm: valkey.auth.password, or externalValkey.password or its existingSecret). Trying again in 20 s.
+```
+
+آنچه را این خط نام می‌برد درست کنید، سپس `npm start` را اجرا کنید. اگر می‌خواهید برنامه به‌جای آن پس از مدتی متوقف شود، `DATASTORE_BOOT_WAIT_TIMEOUT_MS` را در `config.env` برابر آن مدت به میلی‌ثانیه قرار دهید.
+
 ## عیب‌یابی
 
 با `npm run doctor` شروع کنید: بیشتر مشکلات زیر را همراه با راه‌حلشان نام می‌برد.

@@ -32,6 +32,7 @@ import {
   ClickhouseMigrationInstance,
 } from "Common/Server/Infrastructure/ClickhouseDatabase";
 import PostgresAppInstance from "Common/Server/Infrastructure/PostgresDatabase";
+import { Datastore } from "Common/Server/Infrastructure/DatastoreWait";
 import InstanceTokenSigningKeyService from "Common/Server/Services/InstanceTokenSigningKeyService";
 import Queue from "Common/Server/Infrastructure/Queue";
 import QueueHandover from "Common/Server/Infrastructure/QueueHandover";
@@ -56,6 +57,7 @@ import ServerEmailEnvironment, {
 } from "Common/Types/Email/ServerEmailEnvironment";
 import Realtime from "Common/Server/Utils/Realtime";
 import App from "Common/Server/Utils/StartServer";
+import BootStatus from "Common/Server/Utils/BootStatus";
 import Telemetry from "Common/Server/Utils/Telemetry";
 import Profiling from "Common/Server/Utils/Profiling";
 import StartupGate from "Common/Server/Utils/StartupGate";
@@ -152,8 +154,8 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
        * an hour took the whole product down with it. While it is away those
        * routes fail on their own and its client reconnects, and everything
        * else keeps being served. A pod that cannot reach it still never
-       * starts (ClickhouseAppInstance.connect below fails init, which exits),
-       * so a release that cannot reach ClickHouse still never becomes ready.
+       * starts: it waits for it below (BootStatus), not ready, so a release
+       * that cannot reach ClickHouse still never becomes ready.
        * GET /status/analytics-database reports it.
        */
       return await InfrastructureStatus.checkStatusWithRetry({
@@ -194,6 +196,22 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
         retryCount: 3,
       });
     };
+
+    /*
+     * Listen now, and answer the status routes while the datastores are
+     * connected below: /status/live answers 200, and /status/ready 503 with
+     * the datastore it waits for and why (BootStatus). Each is waited for
+     * until it answers, with a line in the log each round that says why it
+     * did not and what to check, instead of exiting after about 15 seconds
+     * into a crash loop (#12920). ClickHouse is not waited for where this
+     * role starts without it (CLICKHOUSE_CONNECT_NON_FATAL).
+     */
+    await BootStatus.start({
+      appName: APP_NAME,
+      waitFor: isClickhouseConnectNonFatal
+        ? [Datastore.Postgres, Datastore.Valkey]
+        : [Datastore.Postgres, Datastore.Valkey, Datastore.ClickHouse],
+    });
 
     // Connect to Postgres database
     await PostgresAppInstance.connect();

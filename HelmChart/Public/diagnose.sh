@@ -781,9 +781,31 @@ check_storage() {
 # 7. Logs scan (app, worker, probe)
 # ---------------------------------------------------------------------------
 
+# As it starts, a pod waits for PostgreSQL, Valkey and ClickHouse, and its log
+# says each round which one, why, and what to check (#12920):
+#   Waiting for Valkey at valkey:6379: authentication failed (WRONGPASS). Check VALKEY_PASSWORD in config.env (Helm: ...). Trying again in 20 s.
+# The cause ends at the first ". "; what to check starts with "Check".
+# Adds a finding for the last such line of the log it is given.
+datastore_wait_finding() {
+  local comp="$1" log="$2" line datastore address cause check
+  line=$(printf '%s\n' "$log" \
+    | grep -oE "Waiting for (PostgreSQL|Valkey|ClickHouse) at [^ ]+: .* Trying again in [0-9]+ s\." \
+    | tail -n 1 || true)
+  [ -z "$line" ] && return 0
+
+  datastore=$(printf '%s' "$line" | sed -E 's/^Waiting for ([A-Za-z]+) at .*/\1/')
+  address=$(printf '%s' "$line" | sed -E 's/^Waiting for [A-Za-z]+ at ([^ ]+): .*/\1/')
+  cause=$(printf '%s' "$line" | sed -E 's/^Waiting for [A-Za-z]+ at [^ ]+: //; s/\. .*$//')
+  check=$(printf '%s' "$line" | sed -nE 's/.*\. (Check .*\.) Trying again in [0-9]+ s\.$/\1/p')
+
+  add_finding "CRIT" "$comp" \
+    "$comp is waiting for $datastore at $address: $cause" \
+    "${check:-Check that $datastore is running, and read its log.} The pod is live and not ready until it connects."
+}
+
 check_logs() {
   section "Application logs (last ${LOG_LOOKBACK_LINES} lines)"
-  local components="app worker probe global-runner home"
+  local components="app worker telemetry-writer ingest probe global-runner home"
   for comp in $components; do
     local pod
     pod=$(first_ready_pod "app=${RELEASE}-${comp}")
@@ -794,6 +816,9 @@ check_logs() {
         2>/dev/null | grep -E "^${RELEASE}-${comp}" | head -n1)
     fi
     [ -z "$pod" ] && continue
+
+    datastore_wait_finding "$comp" \
+      "$(kc logs "$pod" --tail="$LOG_LOOKBACK_LINES" 2>/dev/null || true)"
 
     local errs
     errs=$(kc logs "$pod" --tail="$LOG_LOOKBACK_LINES" 2>/dev/null \

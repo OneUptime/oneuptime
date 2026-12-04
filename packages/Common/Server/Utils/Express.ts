@@ -126,6 +126,7 @@ type HeaderValue = string | Array<string> | null | undefined;
 class Express {
   private static app: express.Application;
   private static httpServer: Server;
+  private static listening: Promise<express.Application> | null = null;
 
   /*
    * A router that hands a request none of its routes can match straight
@@ -161,6 +162,15 @@ class Express {
     appName: string,
     port?: Port,
   ): Promise<express.Application> {
+    /*
+     * Once per process. The App listens before it connects to its datastores,
+     * to answer its status routes meanwhile (BootStatus), so StartServer.init
+     * finds it listening already.
+     */
+    if (this.listening) {
+      return this.listening;
+    }
+
     if (!this.app) {
       this.setupExpress();
     }
@@ -214,15 +224,31 @@ class Express {
     );
 
     type ResolveFunction = (app: express.Application) => void;
+    type RejectFunction = (error: Error) => void;
 
-    return new Promise<express.Application>((resolve: ResolveFunction) => {
-      this.httpServer.listen(port?.toNumber() || this.app.get("port"), () => {
-        logger.debug(
-          `${appName} server started on port: ${port?.toNumber() || this.app.get("port")}`,
-        );
-        return resolve(this.app);
-      });
-    });
+    this.listening = new Promise<express.Application>(
+      (resolve: ResolveFunction, reject: RejectFunction) => {
+        /*
+         * A port another process holds fails the start, with its reason,
+         * rather than as an uncaught exception after it.
+         */
+        const onListenError: (error: Error) => void = (error: Error): void => {
+          reject(error);
+        };
+
+        this.httpServer.once("error", onListenError);
+
+        this.httpServer.listen(port?.toNumber() || this.app.get("port"), () => {
+          this.httpServer.removeListener("error", onListenError);
+          logger.debug(
+            `${appName} server started on port: ${port?.toNumber() || this.app.get("port")}`,
+          );
+          return resolve(this.app);
+        });
+      },
+    );
+
+    return this.listening;
   }
 }
 

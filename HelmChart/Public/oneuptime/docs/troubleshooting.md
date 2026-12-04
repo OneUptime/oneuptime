@@ -30,6 +30,29 @@ renew the certificate.
 The script is **read-only** — it only runs `SELECT` queries and
 `kubectl get/logs/exec` commands. It does not modify any cluster state.
 
+## Pods that wait for PostgreSQL, Valkey or ClickHouse
+
+As it starts, each app, worker, telemetry-writer and ingest pod connects to
+PostgreSQL, Valkey and ClickHouse. It waits for each one until it answers, so
+Kubernetes does not restart it: `/status/live` answers, and `/status/ready`
+answers 503 with the one it waits for and why. Its log says the same each time
+it tries again, after 5, 10 and 20 seconds, then every 30 seconds:
+
+```text
+Waiting for Valkey at oneuptime-valkey.oneuptime.svc.cluster.local:6379: authentication failed (WRONGPASS). Check VALKEY_PASSWORD in config.env (Helm: valkey.auth.password, or externalValkey.password or its existingSecret). Trying again in 20 s.
+```
+
+`diagnose.sh` prints that cause and what to check. To read it yourself:
+
+```console
+kubectl logs deployment/<release>-app -n <namespace> | grep "Waiting for"
+```
+
+Fix what the line names in your values, then run `helm upgrade`. To have a pod
+exit after a time instead, set `DATASTORE_BOOT_WAIT_TIMEOUT_MS` to that time in
+milliseconds in `extraEnv`. An error that waiting cannot fix, such as a failed
+database migration, still ends the pod after three more tries.
+
 ## Run it
 
 ```console

@@ -64,6 +64,7 @@ import {
 } from "./FrontendEntryScript";
 import RequestTransport from "./RequestTransport";
 import StartupGate from "./StartupGate";
+import BootStatus from "./BootStatus";
 import StatusCode from "../../Types/API/StatusCode";
 import HTTPErrorResponse from "../../Types/API/HTTPErrorResponse";
 import {
@@ -445,6 +446,12 @@ const init: InitFunction = async (
   if (data.useStartupGate) {
     app.use(StartupGate.middleware);
   }
+
+  /*
+   * The status routes above answer from now on, in place of those that
+   * answered while the process connected to its datastores (BootStatus).
+   */
+  BootStatus.handOver();
 
   if (isFrontendApp) {
     // The entry script its page loads, as its build named it (FrontendEntryScript.ts).
