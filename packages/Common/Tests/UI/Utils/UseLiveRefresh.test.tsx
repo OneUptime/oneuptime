@@ -80,9 +80,11 @@ jest.mock("../../../UI/Utils/LiveConnection", () => {
 });
 
 import useLiveRefresh, {
+  LiveRefreshChange,
   UseLiveRefreshOptions,
   getAnnouncedTables,
 } from "../../../UI/Utils/UseLiveRefresh";
+import ModelEventType from "../../../Types/Realtime/ModelEventType";
 import Alert from "../../../Models/DatabaseModels/Alert";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import Incident from "../../../Models/DatabaseModels/Incident";
@@ -415,6 +417,96 @@ describe("reading again", () => {
     announce("Monitor");
 
     expect(harness.refresh).toHaveBeenCalledTimes(2);
+  });
+});
+
+/*
+ * A part that reads for some changes only - a list's owners, for those of
+ * its rows on show (#12591) - weighs each change as it arrives, told the
+ * kind of record, the kind of change and the record.
+ */
+describe("changes the caller weighs", () => {
+  const recording: (
+    heard: Array<LiveRefreshChange>,
+    answer?: boolean,
+  ) => (change: LiveRefreshChange) => boolean = (
+    heard: Array<LiveRefreshChange>,
+    answer: boolean = true,
+  ): ((change: LiveRefreshChange) => boolean) => {
+    return (change: LiveRefreshChange): boolean => {
+      heard.push(change);
+      return answer;
+    };
+  };
+
+  test("it is told each change: the kind of record, the kind of change and the record, in lower case", () => {
+    const heard: Array<LiveRefreshChange> = [];
+    mount({ isRelevant: recording(heard) });
+
+    announce("Incident", "Create", RECORD_ID.toUpperCase());
+    announce("Alert", "Delete", OTHER_RECORD_ID);
+
+    expect(heard).toEqual([
+      {
+        modelType: Incident,
+        eventType: ModelEventType.Create,
+        modelId: RECORD_ID,
+      },
+      {
+        modelType: Alert,
+        eventType: ModelEventType.Delete,
+        modelId: OTHER_RECORD_ID,
+      },
+    ]);
+  });
+
+  test("a change it turns away reads nothing, hidden or not; one it keeps reads at once", async () => {
+    const harness: Harness = mount({
+      isRelevant: (change: LiveRefreshChange): boolean => {
+        return change.modelId === RECORD_ID;
+      },
+    });
+
+    for (let index: number = 0; index < 50; index++) {
+      announce("Incident", "Update", OTHER_RECORD_ID);
+    }
+
+    setVisibility("hidden");
+    announce("Alert", "Delete", OTHER_RECORD_ID);
+    setVisibility("visible");
+    await advance(INTERVAL * 2);
+
+    expect(harness.refresh).not.toHaveBeenCalled();
+
+    announce("Incident", "Update", RECORD_ID);
+
+    expect(harness.refresh).toHaveBeenCalledTimes(1);
+  });
+
+  test("one record's room hears every change of it without saying which kind", () => {
+    const heard: Array<LiveRefreshChange> = [];
+    mount({
+      modelTypes: [Incident],
+      modelId: new ObjectID(RECORD_ID),
+      isRelevant: recording(heard),
+    });
+
+    announce("Incident", "Delete", RECORD_ID);
+
+    expect(heard).toEqual([
+      { modelType: Incident, eventType: null, modelId: RECORD_ID },
+    ]);
+  });
+
+  test("the weighing asked is always the latest one handed over", () => {
+    const heard: Array<LiveRefreshChange> = [];
+    const harness: Harness = mount({ isRelevant: recording([], false) });
+
+    harness.rerender({ isRelevant: recording(heard) });
+    announce("Monitor");
+
+    expect(heard).toHaveLength(1);
+    expect(harness.refresh).toHaveBeenCalledTimes(1);
   });
 });
 
