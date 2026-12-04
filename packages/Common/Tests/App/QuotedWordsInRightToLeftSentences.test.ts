@@ -238,12 +238,14 @@ interface ShownAsWritten {
   reason: string;
 }
 
+/*
+ * "database", a label's name in the example of an on-call rule's
+ * description ("Fires the database on-call rotation whenever an alert with
+ * the 'database' label is created."), left with its sentences: the rules'
+ * forms stopped showing that example, and #12562 took the sentences out of
+ * every locale.
+ */
 const SHOWN_AS_WRITTEN: Array<ShownAsWritten> = [
-  {
-    english: "Fires the database on-call rotation whenever an",
-    words: ["database"],
-    reason: "A label's name, which the page shows as a person wrote it.",
-  },
   {
     english: "Reads a raw value (e.g. 'warn') from a log attribute",
     words: ["warn"],
@@ -698,20 +700,25 @@ describe("the sentences #6659 put right", () => {
       english: "Connected while vCenter reports the host's CPU and memory",
       quoted: "In standby",
     },
+    /*
+     * The sentence #6659 put right, the replay policy's one description of
+     * every upload trigger ("Always uploads every sampled session. On error
+     * or frustration uploads only ..."), left once each trigger became a
+     * choice that says what it does (SessionReplayPolicyChoices.ts), and
+     * #12562 took it out of every locale. The sentence that names the
+     * trigger now, under the Frustration filter, is held to the same. So
+     * was "Require Explicit uploads nothing until your page calls
+     * grantConsent()": no sentence names that choice any more.
+     */
     {
       language: "fa",
-      english: "Always uploads every sampled session.",
+      english: "can start a recording when the capture trigger is",
       quoted: "On error or frustration",
     },
     {
       language: "fa",
       english: "SMS is off in this project. A Project Owner, a Billing Admin",
       quoted: "Billing Admin",
-    },
-    {
-      language: "fa",
-      english: "Require Explicit uploads nothing until your page calls",
-      quoted: "Require Explicit",
     },
     {
       language: "fa",

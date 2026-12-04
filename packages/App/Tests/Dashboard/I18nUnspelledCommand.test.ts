@@ -15,7 +15,11 @@ import {
   serializeLocaleProgress,
 } from "../../FeatureSet/Dashboard/scripts/i18n/LocaleStatus";
 import {
+  CodeNames,
+  getCodeNames,
   getEnglishSentences,
+  getSentencesNamedPhrases,
+  getSentencesNamesRead,
   listCodeFiles,
   NOT_SPELLED_WHOLE_FILE,
   withoutSentences,
@@ -414,6 +418,239 @@ describe("what the report reads", () => {
           );
         }),
       ),
+    );
+  });
+});
+
+/*
+ * Words a page makes while it runs, which no code spells (#12562): --remove
+ * took eleven of a feed's event type labels out of every locale ("Docker
+ * Swarm Cluster Created", "Burn Rate Rule Added") before the report read
+ * them as the names they are made of.
+ */
+describe("what the report reads as words a page makes of a name", () => {
+  test("a name the code writes, read as words: its letters and digits, case aside, in words alone cased as a title", () => {
+    const names: Set<string> = new Set<string>([
+      "DockerSwarmClusterCreated",
+      "lastSavedByUserId",
+      "billedMonthly",
+      "privateUsers",
+      "docker-swarm-node-left",
+      "AIAgentTaskLog",
+    ]);
+
+    expect(
+      Array.from(
+        getSentencesNamesRead(
+          names,
+          new Set<string>([
+            // An enum's value, as a feed's event type filter labels it.
+            "Docker Swarm Cluster Created",
+            // A column's name, a joining word in lower case.
+            "Last Saved by User ID",
+            // A string's words, its hyphens for spaces.
+            "Docker Swarm Node Left",
+            // A table's name, its capitals' run kept whole.
+            "AI Agent Task Log",
+            // The same name, split another way.
+            "AIAgent Task Log",
+            // Other marks than a space or a hyphen: written, not a name read.
+            "Billed monthly.",
+            // Sentence case: written, not a name read.
+            "Private users",
+            // More than the name.
+            "Docker Swarm Cluster Created Today",
+            // No name it reads as.
+            "Docker Swarm Cluster Deleted",
+            // One word: the name as written is its literal.
+            "Billed",
+          ]),
+        ),
+      ).sort(),
+    ).toEqual(
+      [
+        "AI Agent Task Log",
+        "AIAgent Task Log",
+        "Docker Swarm Cluster Created",
+        "Docker Swarm Node Left",
+        "Last Saved by User ID",
+      ].sort(),
+    );
+  });
+
+  test("a label a feed's event type filter makes of a name, the feed's own words in it", () => {
+    expect(
+      Array.from(
+        getSentencesNamesRead(
+          new Set<string>([
+            "ServiceLevelObjectiveCreated",
+            "OnCallDutyScheduleAdded",
+            "XcpNgPoolCreated",
+            "OwnerUserAdded",
+            // Written as no event type is: the feed's words are not read into it.
+            "serviceLevelObjectiveDeleted",
+          ]),
+          new Set<string>([
+            "SLO Created",
+            "On-Call Schedule Added",
+            "XCP-ng Pool Created",
+            "User Added as Owner",
+            "SLO Deleted",
+          ]),
+        ),
+      ).sort(),
+    ).toEqual(
+      [
+        "On-Call Schedule Added",
+        "SLO Created",
+        "User Added as Owner",
+        "XCP-ng Pool Created",
+      ].sort(),
+    );
+  });
+
+  test("a template with a model's name in its item's slot, as a button, a dialog or a workflow step looks the whole phrase up", () => {
+    expect(
+      Array.from(
+        getSentencesNamedPhrases({
+          modelNames: new Set<string>([
+            "status page subscriber",
+            "incident",
+            "incidents",
+            "form",
+          ]),
+          templates: new Set<string>([
+            "Delete {{itemName}}",
+            "Find One {{itemName}}",
+            "No {{itemsName}} yet.",
+            "Are you sure you want to delete this {{itemName}}?",
+          ]),
+          sentences: new Set<string>([
+            "Delete Status Page Subscriber",
+            "Find One Incident",
+            "No incidents yet.",
+            "Are you sure you want to delete this form?",
+            // A name inside a longer word is no name.
+            "Delete Status Page Subscribers",
+            // No template it fills.
+            "Archive Incident",
+            // No model goes by it.
+            "Delete Widget",
+          ]),
+        }),
+      ).sort(),
+    ).toEqual(
+      [
+        "Are you sure you want to delete this form?",
+        "Delete Status Page Subscriber",
+        "Find One Incident",
+        "No incidents yet.",
+      ].sort(),
+    );
+  });
+
+  test("the code's names are its identifiers and the runs of its strings' letters, and a model's names as it declares them, tests aside", () => {
+    write(
+      "packages/Common/Models/DockerSwarmClusterFeed.ts",
+      [
+        "@TableMetadata({",
+        '  singularName: "Docker Swarm Cluster Feed",',
+        "  pluralName:",
+        '    "Docker Swarm Cluster Feeds",',
+        "})",
+        "export enum DockerSwarmClusterFeedEventType {",
+        '  DockerSwarmClusterCreated = "DockerSwarmClusterCreated",',
+        '  NodeLeft = "docker-swarm-node-left",',
+        "}",
+        "",
+      ].join("\n"),
+    );
+
+    const names: CodeNames = getCodeNames(
+      repository,
+      listCodeFiles(repository, ["packages"]).code,
+    );
+
+    expect(names.names.has("DockerSwarmClusterCreated")).toBe(true);
+    expect(names.names.has("docker-swarm-node-left")).toBe(true);
+    expect(names.names.has("ONLINE")).toBe(true);
+    // A test's names are no code's.
+    expect(names.names.has("toContain")).toBe(false);
+    expect(Array.from(names.modelNames).sort()).toEqual([
+      "docker swarm cluster feed",
+      "docker swarm cluster feeds",
+    ]);
+  });
+
+  test("--remove keeps a feed's event type labels and a phrase a page fills with a model's name, though no code spells either", () => {
+    write(
+      "packages/Common/Models/DockerSwarmClusterFeed.ts",
+      [
+        '@TableMetadata({ singularName: "Docker Swarm Cluster" })',
+        "export enum DockerSwarmClusterFeedEventType {",
+        '  DockerSwarmClusterCreated = "DockerSwarmClusterCreated",',
+        "}",
+        "export enum ServiceLevelObjectiveFeedEventType {",
+        '  ServiceLevelObjectiveCreated = "ServiceLevelObjectiveCreated",',
+        "}",
+        "",
+      ].join("\n"),
+    );
+    write(
+      "packages/Dashboard/src/Utils/Delete.ts",
+      'export const DELETE: string = "Delete {{itemName}}";\n',
+    );
+
+    const made: Array<string> = [
+      "Docker Swarm Cluster Created",
+      "SLO Created",
+      "Delete Docker Swarm Cluster",
+    ];
+    const withMade: LocaleTree = { ...english };
+
+    for (const key of [...made, "Delete {{itemName}}"]) {
+      withMade[key] = key;
+    }
+
+    write("Locales/en.json", serializeLocale(withMade));
+
+    for (const code of ["de", "ru"]) {
+      const locale: LocaleTree = translated(code);
+
+      for (const key of [...made, "Delete {{itemName}}"]) {
+        locale[key] = `${code}: ${key}`;
+      }
+
+      write(`Locales/${code}.json`, serializeLocale(locale));
+    }
+
+    const unspelled: Array<string> = runUnspelled(
+      context(),
+    ).report.unspelled.map(
+      (entry: UnspelledSummary["report"]["unspelled"][number]): string => {
+        return entry.sentence;
+      },
+    );
+
+    for (const key of made) {
+      expect(unspelled).not.toContain(key);
+    }
+
+    const summary: UnspelledSummary = runUnspelled(context(), {
+      remove: true,
+    });
+    const englishAfter: LocaleTree = readJson("Locales/en.json") as LocaleTree;
+    const germanAfter: LocaleTree = readJson("Locales/de.json") as LocaleTree;
+
+    for (const key of made) {
+      expect(summary.removed).not.toContain(key);
+      expect(englishAfter[key]).toBe(key);
+      expect(germanAfter[key]).toBe(`de: ${key}`);
+    }
+
+    // What no code spells and no name makes still goes.
+    expect(summary.removed).toContain(
+      "Every monitor of the project, old wording.",
     );
   });
 });
