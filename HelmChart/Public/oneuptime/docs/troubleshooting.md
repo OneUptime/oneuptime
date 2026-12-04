@@ -43,6 +43,10 @@ chmod +x diagnose.sh
 ./diagnose.sh --namespace my-namespace --release my-oneuptime
 ```
 
+It needs `kubectl`, with access to the cluster, and bash 3.2 or later: the
+`/bin/bash` that comes with macOS runs it, and so does the bash of CentOS 7
+or Amazon Linux 2. The report's first lines name the bash that ran it.
+
 ## Output
 
 The script prints findings as it runs and ends with a summary grouped by

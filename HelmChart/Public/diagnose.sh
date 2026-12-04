@@ -19,9 +19,14 @@
 #   ./diagnose.sh --no-color                     # disable color output
 #   ./diagnose.sh --output report.txt            # custom report file
 #
-# Requirements: kubectl with access to the cluster. jq and curl are optional.
+# Requirements: kubectl with access to the cluster, and bash 3.2 or later:
+# the /bin/bash macOS ships runs it. jq and curl are optional.
 # The script only runs read queries; it does not modify cluster state.
 
+# nounset catches typos. Before bash 4.4 it also refuses "${list[@]}" of an
+# empty array, so every array here is expanded as ${list[@]+"${list[@]}"}
+# (Tests/Ops/DiagnoseOldBash.test.js holds the script to that, and runs it
+# under bash 3.2 and 4.2).
 set -u
 set -o pipefail
 
@@ -35,16 +40,25 @@ USE_COLOR=1
 REPORT_FILE=""
 LOG_LOOKBACK_LINES=500
 
+# The comment block at the top of this file, without its "# ".
 usage() {
-  sed -n '2,23p' "$0"
+  awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"
   exit 0
+}
+
+# An option's value, or a usage error when it has none.
+option_value() {
+  if [ $# -lt 2 ] || [ -z "$2" ]; then
+    echo "$1 needs a value. Run $0 --help for the options." >&2
+    exit 2
+  fi
 }
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    -n|--namespace) NAMESPACE="$2"; shift 2 ;;
-    -r|--release)   RELEASE="$2"; shift 2 ;;
-    --output)       REPORT_FILE="$2"; shift 2 ;;
+    -n|--namespace) option_value "$@"; NAMESPACE="$2"; shift 2 ;;
+    -r|--release)   option_value "$@"; RELEASE="$2"; shift 2 ;;
+    --output)       option_value "$@"; REPORT_FILE="$2"; shift 2 ;;
     --no-color)     USE_COLOR=0; shift ;;
     -h|--help)      usage ;;
     *) echo "Unknown argument: $1" >&2; exit 2 ;;
@@ -113,14 +127,16 @@ require_kubectl() {
 
 kc() { kubectl -n "$NAMESPACE" "$@"; }
 
-# Run a command inside a pod, suppress stderr unless it failed.
+# Run a command inside a pod, suppress stderr unless it failed. Two calls
+# rather than an optional "-c <container>" array: before bash 4.4 an empty
+# array under set -u stops the script (#12805).
 kc_exec() {
   local pod="$1"; shift
-  local container_flag=()
   if [ -n "${EXEC_CONTAINER:-}" ]; then
-    container_flag=(-c "$EXEC_CONTAINER")
+    kubectl -n "$NAMESPACE" exec "$pod" -c "$EXEC_CONTAINER" -- "$@" 2>/dev/null
+  else
+    kubectl -n "$NAMESPACE" exec "$pod" -- "$@" 2>/dev/null
   fi
-  kubectl -n "$NAMESPACE" exec "$pod" "${container_flag[@]}" -- "$@" 2>/dev/null
 }
 
 # Return the first ready pod matching a label selector, or empty.
@@ -134,7 +150,16 @@ first_ready_pod() {
 # Get a secret value (b64 decoded) safely.
 secret_value() {
   local name="$1" key="$2"
-  kc get secret "$name" -o jsonpath="{.data.$key}" 2>/dev/null | base64 -d 2>/dev/null
+  local encoded
+  encoded=$(kc get secret "$name" -o jsonpath="{.data.$key}" 2>/dev/null)
+  [ -n "$encoded" ] || return 0
+  b64decode "$encoded"
+}
+
+# Every macOS base64 decodes with --decode, as GNU's does; only macOS 13 and
+# later take -d. BusyBox's takes -d and no long option.
+b64decode() {
+  printf '%s' "$1" | base64 --decode 2>/dev/null || printf '%s' "$1" | base64 -d 2>/dev/null
 }
 
 # ---------------------------------------------------------------------------
@@ -149,6 +174,7 @@ discover() {
   ctx=$(kubectl config current-context 2>/dev/null || echo "unknown")
   step "kube context : $ctx"
   step "started at   : $TS"
+  step "bash         : ${BASH_VERSION}"
 
   if [ -z "$NAMESPACE" ]; then
     NAMESPACE=$(kubectl get pods -A -l appname=oneuptime \
@@ -504,7 +530,7 @@ check_clickhouse() {
 
   # In-flight queries.
   local procs
-  procs=$(kc_exec "$pod" clickhouse-client "${ch_args[@]}" \
+  procs=$(kc_exec "$pod" clickhouse-client ${ch_args[@]+"${ch_args[@]}"} \
     --query "SELECT round(elapsed,1) AS secs, formatReadableSize(memory_usage) AS mem, left(query, 160) FROM system.processes ORDER BY elapsed DESC LIMIT 5 FORMAT TabSeparated")
   if [ -n "$procs" ]; then
     info "Top in-flight Clickhouse queries (secs | memory | query):"
@@ -541,7 +567,7 @@ check_clickhouse() {
 
   # Top tables by size.
   local tables
-  tables=$(kc_exec "$pod" clickhouse-client "${ch_args[@]}" \
+  tables=$(kc_exec "$pod" clickhouse-client ${ch_args[@]+"${ch_args[@]}"} \
     --query "SELECT table, formatReadableSize(sum(bytes_on_disk)) AS size, sum(rows) AS rows FROM system.parts WHERE active GROUP BY table ORDER BY sum(bytes_on_disk) DESC LIMIT 10 FORMAT PrettyCompactNoEscapes")
   if [ -n "$tables" ]; then
     info "Top Clickhouse tables by size:"
@@ -550,7 +576,7 @@ check_clickhouse() {
 
   # Slow queries from query_log.
   local slow
-  slow=$(kc_exec "$pod" clickhouse-client "${ch_args[@]}" \
+  slow=$(kc_exec "$pod" clickhouse-client ${ch_args[@]+"${ch_args[@]}"} \
     --query "SELECT round(query_duration_ms/1000,1) AS secs, formatReadableSize(memory_usage) AS mem, read_rows, left(query, 160) FROM system.query_log WHERE event_time > now()-3600 AND type='QueryFinish' AND query_duration_ms > 5000 ORDER BY query_duration_ms DESC LIMIT 5 FORMAT TabSeparated")
   if [ -n "$slow" ]; then
     warn "Slow Clickhouse queries in the last hour (>5s):"
@@ -562,7 +588,7 @@ check_clickhouse() {
 
   # Merge backlog.
   local merges
-  merges=$(kc_exec "$pod" clickhouse-client "${ch_args[@]}" \
+  merges=$(kc_exec "$pod" clickhouse-client ${ch_args[@]+"${ch_args[@]}"} \
     --query "SELECT count() FROM system.merges" | tr -d ' \r')
   if [ -n "$merges" ] && [ "$merges" -ge 10 ] 2>/dev/null; then
     warn "Clickhouse merge backlog: $merges in-flight merges"
@@ -583,7 +609,9 @@ check_valkey() {
   # Detect split Queue Valkey (VALKEY_QUEUE_HOST / VALKEY_QUEUE_SENTINELS or
   # legacy REDIS_QUEUE_*) from the running app or worker pod so operators know
   # when BullMQ queues live on a dedicated Valkey separate from the primary cache.
-  local queue_env_pod queue_valkey_host queue_valkey_port queue_valkey_sentinels
+  # Empty, not unset: with no app or worker pod running they are never
+  # assigned, and set -u stops the script at the first one read.
+  local queue_env_pod="" queue_valkey_host="" queue_valkey_port="" queue_valkey_sentinels=""
   queue_env_pod=$(first_ready_pod "app=${RELEASE}-app")
   if [ -z "$queue_env_pod" ]; then
     queue_env_pod=$(first_ready_pod "app=${RELEASE}-worker")
@@ -639,8 +667,8 @@ check_valkey() {
   fi
 
   local info_mem info_stats
-  info_mem=$(kc_exec "$pod" "$cli" "${auth_arg[@]}" INFO memory 2>/dev/null)
-  info_stats=$(kc_exec "$pod" "$cli" "${auth_arg[@]}" INFO stats 2>/dev/null)
+  info_mem=$(kc_exec "$pod" "$cli" ${auth_arg[@]+"${auth_arg[@]}"} INFO memory 2>/dev/null)
+  info_stats=$(kc_exec "$pod" "$cli" ${auth_arg[@]+"${auth_arg[@]}"} INFO stats 2>/dev/null)
 
   if [ -z "$info_mem" ]; then
     warn "Could not query the cache (auth failed or pod not ready)"
@@ -683,13 +711,13 @@ check_valkey() {
       qpw=$(secret_value "${RELEASE}-valkey-queue" "valkey-password")
       [ -n "$qpw" ] && qauth_arg=(-a "$qpw" --no-auth-warning)
       local q_keys
-      q_keys=$(kc_exec "$qpod" "$cli" "${qauth_arg[@]}" --scan --pattern "bull:*:wait" 2>/dev/null | head -n 10)
+      q_keys=$(kc_exec "$qpod" "$cli" ${qauth_arg[@]+"${qauth_arg[@]}"} --scan --pattern "bull:*:wait" 2>/dev/null | head -n 10)
       if [ -n "$q_keys" ]; then
         info "BullMQ wait queues on dedicated Queue Valkey ($qpod):"
         while IFS= read -r k; do
           [ -z "$k" ] && continue
           local depth
-          depth=$(kc_exec "$qpod" "$cli" "${qauth_arg[@]}" LLEN "$k" 2>/dev/null | tr -d ' \r')
+          depth=$(kc_exec "$qpod" "$cli" ${qauth_arg[@]+"${qauth_arg[@]}"} LLEN "$k" 2>/dev/null | tr -d ' \r')
           echo "      $k -> $depth"
           if [ -n "$depth" ] && [ "$depth" -ge 1000 ] 2>/dev/null; then
             add_finding "WARN" "worker" \
@@ -705,13 +733,13 @@ check_valkey() {
   fi
 
   local queue_keys
-  queue_keys=$(kc_exec "$pod" "$cli" "${auth_arg[@]}" --scan --pattern "bull:*:wait" 2>/dev/null | head -n 10)
+  queue_keys=$(kc_exec "$pod" "$cli" ${auth_arg[@]+"${auth_arg[@]}"} --scan --pattern "bull:*:wait" 2>/dev/null | head -n 10)
   if [ -n "$queue_keys" ]; then
     info "BullMQ wait queues found (showing depth):"
     while IFS= read -r k; do
       [ -z "$k" ] && continue
       local depth
-      depth=$(kc_exec "$pod" "$cli" "${auth_arg[@]}" LLEN "$k" 2>/dev/null | tr -d ' \r')
+      depth=$(kc_exec "$pod" "$cli" ${auth_arg[@]+"${auth_arg[@]}"} LLEN "$k" 2>/dev/null | tr -d ' \r')
       echo "      $k -> $depth"
       if [ -n "$depth" ] && [ "$depth" -ge 1000 ] 2>/dev/null; then
         add_finding "WARN" "worker" \
@@ -751,7 +779,7 @@ check_storage() {
   )
 
   local entry
-  for entry in "${mounts[@]}"; do
+  for entry in ${mounts[@]+"${mounts[@]}"}; do
     local comp selector path size_key
     IFS='|' read -r comp selector path size_key <<<"$entry"
     local pod
@@ -822,7 +850,7 @@ check_logs() {
           "Slow query warnings in $comp logs" \
           "Cross-reference timestamps with the Postgres pg_stat_activity or Clickhouse query_log output above to identify the offending query."
       fi
-      if echo "$errs" | grep -qi "out of memory\|JavaScript heap"; then
+      if echo "$errs" | grep -qiE "out of memory|JavaScript heap"; then
         add_finding "CRIT" "$comp" \
           "Out-of-memory errors in $comp logs" \
           "Raise the memory limit for $comp in values.yaml (resources.limits.memory): its Node.js heap follows it, at three quarters of the limit. A --max-old-space-size set in its NODE_OPTIONS (extraEnv) overrides that."
@@ -1439,9 +1467,10 @@ print_summary() {
   echo "${C_BOLD}  SUMMARY${C_RST}"
   echo "${C_BOLD}========================================================================${C_RST}"
 
-  local n_crit=0 n_warn=0 n_info=0
+  local n_crit=0 n_warn=0 n_info=0 n_all=0
   local idx
-  for idx in "${FINDINGS[@]}"; do
+  for idx in ${FINDINGS[@]+"${FINDINGS[@]}"}; do
+    n_all=$((n_all+1))
     case "$idx" in
       CRIT\|*) n_crit=$((n_crit+1)) ;;
       WARN\|*) n_warn=$((n_warn+1)) ;;
@@ -1453,7 +1482,7 @@ print_summary() {
   printf "  ${C_YEL}warning${C_RST}  : %d\n" "$n_warn"
   printf "  ${C_DIM}info${C_RST}     : %d\n" "$n_info"
 
-  if [ ${#FINDINGS[@]} -eq 0 ]; then
+  if [ "$n_all" -eq 0 ]; then
     echo
     echo "${C_GRN}No issues detected by automated checks.${C_RST}"
     echo
@@ -1473,14 +1502,14 @@ print_summary() {
       INFO) sev_label="${C_DIM}INFO${C_RST}"     ;;
     esac
     local n=0
-    for f in "${FINDINGS[@]}"; do
+    for f in ${FINDINGS[@]+"${FINDINGS[@]}"}; do
       [ "${f%%|*}" = "$sev" ] && n=$((n+1))
     done
     [ "$n" -eq 0 ] && continue
     echo
     echo "${C_BOLD}-- ${sev_label} (${n}) --${C_RST}"
     local i=1
-    for f in "${FINDINGS[@]}"; do
+    for f in ${FINDINGS[@]+"${FINDINGS[@]}"}; do
       [ "${f%%|*}" = "$sev" ] || continue
       # Split: SEV|COMP|MSG|ACTION
       local rest="${f#*|}"
