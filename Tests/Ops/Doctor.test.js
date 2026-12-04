@@ -6445,10 +6445,228 @@ describe("npm run doctor, of a service that restarted", () => {
     expect(result.output).toBe(
       [
         "Checking this OneUptime:",
-        "  • Whether a service restarted, or runs close to its memory limit, could not be read (docker inspect: unexpected docker).",
+        "  • Whether a service restarted, runs close to its memory limit, or runs another release, could not be read (docker inspect: unexpected docker).",
         "",
         "Everything looks right.",
       ].join("\n"),
     );
+  });
+});
+
+/*
+ * OneUptime's services on different releases, or on another image than
+ * Compose would start them on now, are worth a look (#12822): the doctor
+ * printed the one release the app answered with, whatever the probe beside
+ * it ran. Each case of what Docker answers has its suite in
+ * ContainerRuns.test.js; here, the doctor asks it and says it.
+ */
+describe("npm run doctor, of the images OneUptime's services run", () => {
+  // Every service runs, in a container named as Compose names it.
+  const NAMED = SERVICES.map((service) => {
+    return running(service, { Name: `oneuptime-${service}-1` });
+  });
+  const ok = (stdout) => {
+    return { status: 0, stdout: stdout, stderr: "" };
+  };
+
+  // What each service runs on 18.4.0: its image, the image's ID, its release.
+  const RELEASED = {
+    postgres: {
+      image: "postgres:15",
+      id: "sha256:ee150000000000",
+      release: "",
+    },
+    valkey: {
+      image: "valkey/valkey:9.1-alpine",
+      id: "sha256:ee910000000000",
+      release: "",
+    },
+    clickhouse: {
+      image: "clickhouse/clickhouse-server:26.7.38.18",
+      id: "sha256:ee267000000000",
+      release: "",
+    },
+    app: {
+      image: "oneuptime/app:release",
+      id: "sha256:aa18400000000000",
+      release: "18.4.0",
+    },
+    "probe-1": {
+      image: "oneuptime/probe:release",
+      id: "sha256:bb18400000000000",
+      release: "18.4.0",
+    },
+    "global-runner": {
+      image: "oneuptime/runner:release",
+      id: "sha256:cc18400000000000",
+      release: "18.4.0",
+    },
+    ingress: {
+      image: "oneuptime/nginx:release",
+      id: "sha256:dd18400000000000",
+      release: "18.4.0",
+    },
+  };
+
+  const serviceOf = (name) => {
+    return name.replace(/^oneuptime-/, "").replace(/-1$/, "");
+  };
+
+  // An image as `docker image inspect` describes one.
+  const heldAs = (runs) => {
+    return {
+      Id: runs.id,
+      RepoTags: [runs.image],
+      Config: { Env: [`APP_VERSION=${runs.release}`], Labels: {} },
+    };
+  };
+
+  /*
+   * Docker's answers: each service runs `runs[service]`, Compose would
+   * start it on the image it runs, and Docker holds those images, or
+   * `held`.
+   */
+  const docker = (runs, held) => {
+    return {
+      containers: NAMED,
+      rendered: {
+        services: Object.fromEntries(
+          SERVICES.map((service) => {
+            return [
+              service,
+              Object.assign({}, RENDERED_DEPENDS_ON.services[service], {
+                image: runs[service].image,
+              }),
+            ];
+          }),
+        ),
+      },
+      answer: (args) => {
+        if (args[0] === "inspect" && args[1] !== "--format") {
+          return ok(
+            JSON.stringify(
+              args.slice(1).map((name) => {
+                const given = runs[serviceOf(name)];
+
+                return {
+                  Id: `${name}-id`,
+                  Name: `/${name}`,
+                  RestartCount: 0,
+                  Image: given.id,
+                  State: {
+                    Status: "running",
+                    StartedAt: "2026-11-01T08:00:00.000Z",
+                    OOMKilled: false,
+                    ExitCode: 0,
+                  },
+                  HostConfig: { Memory: 0 },
+                  Config: {
+                    Image: given.image,
+                    Env: given.release ? [`APP_VERSION=${given.release}`] : [],
+                    Labels: {},
+                  },
+                };
+              }),
+            ),
+          );
+        }
+
+        if (args[0] === "image" && args[1] === "inspect") {
+          return ok(
+            JSON.stringify(
+              held ||
+                SERVICES.filter((service) => {
+                  return runs[service].release;
+                }).map((service) => {
+                  return heldAs(runs[service]);
+                }),
+            ),
+          );
+        }
+
+        return undefined;
+      },
+    };
+  };
+
+  const warned = (output) => {
+    return output.split("\n").filter((line) => {
+      return line.startsWith("  ! ");
+    });
+  };
+
+  test("the probe on another OneUptime image than the app is worth a look: each service's image, release and image ID, and the image of its own that holds it there", async () => {
+    const runs = Object.assign({}, RELEASED, {
+      "probe-1": {
+        image: "oneuptime/probe:18.3.2",
+        id: "sha256:bb18320000000000",
+        release: "18.3.2",
+      },
+    });
+    const result = await runDoctor({
+      config: healthyConfig(["APP_TAG=release"]),
+      docker: docker(runs),
+    });
+
+    expect(result.code).toBe(0);
+    expect(warned(result.output)).toEqual([
+      "  ! OneUptime's services run different releases: app, global-runner and ingress run 18.4.0; probe-1 runs 18.3.2. What each runs:",
+    ]);
+    expect(result.output).toContain(
+      [
+        "        app: oneuptime/app:release, 18.4.0, image aa1840000000",
+        "        probe-1: oneuptime/probe:18.3.2, 18.3.2, image bb1832000000",
+        "        global-runner: oneuptime/runner:release, 18.4.0, image cc1840000000",
+        "        ingress: oneuptime/nginx:release, 18.4.0, image dd1840000000",
+        "      Fix: Run npm run pull, then npm start, so every service runs the image of APP_TAG=release in config.env. If one still runs another release, a docker-compose.override.yml, or another file COMPOSE_FILE names, gives it an image of its own: docker compose config --images lists the image of each service.",
+      ].join("\n"),
+    );
+  });
+
+  test("a probe left on the image from before a pull: npm start recreates it on the one Compose would start it on now", async () => {
+    const runs = Object.assign({}, RELEASED, {
+      "probe-1": {
+        image: "oneuptime/probe:release",
+        id: "sha256:bb18320000000000",
+        release: "18.3.2",
+      },
+    });
+    const held = ["app", "probe-1", "global-runner", "ingress"].map(
+      (service) => {
+        return heldAs(RELEASED[service]);
+      },
+    );
+    const result = await runDoctor({ docker: docker(runs, held) });
+
+    expect(warned(result.output)).toEqual([
+      "  ! OneUptime's services run different releases: app, global-runner and ingress run 18.4.0; probe-1 runs 18.3.2. Compose would start probe-1 on another image now, so it still runs the one from before. What each runs:",
+    ]);
+    expect(result.output).toContain(
+      "        probe-1: oneuptime/probe:release, 18.3.2, image bb1832000000; Compose would start it on oneuptime/probe:release now: 18.4.0, image bb1840000000",
+    );
+    expect(result.output).toContain(
+      "      Fix: Run npm start: Compose recreates probe-1 on the image it would start it on now.",
+    );
+  });
+
+  test("one release, on the images Compose would start them on: nothing said, after one look at what Compose renders and Docker holds", async () => {
+    const result = await runDoctor({ docker: docker(RELEASED) });
+
+    expect(result.output).toBe(
+      ["Checking this OneUptime:", "", "Everything looks right."].join("\n"),
+    );
+    expect(
+      result.docker.calls.filter((call) => {
+        return /^docker (inspect|image inspect|compose config --format)/.test(
+          call,
+        );
+      }),
+    ).toEqual([
+      `docker inspect ${NAMED.map((container) => {
+        return container.Name;
+      }).join(" ")}`,
+      "docker compose config --format json",
+      "docker image inspect oneuptime/app:release oneuptime/probe:release oneuptime/runner:release oneuptime/nginx:release",
+    ]);
   });
 });

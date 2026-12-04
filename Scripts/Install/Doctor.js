@@ -109,6 +109,10 @@ const { containerRunFindings } = require("./ContainerRuns");
  *   - A service starting, or failing its health check, while it applies a
  *     database migration: which one, and to let it finish
  *     (MigrationProgress.js, #12884).
+ *   - A running service that restarted in the last day and how its last
+ *     run ended, one close to its memory limit, and OneUptime's services
+ *     on different releases, or on another image than Compose would start
+ *     them on now (ContainerRuns.js, #12815, #12822).
  *   - The scale overlay's tiers config.env hands work to (a worker for
  *     DISABLE_QUEUE_WORKERS=true, ...): in the Compose project COMPOSE_FILE
  *     and COMPOSE_PROFILES make, or at least running (ScaleTiers.js).
@@ -2570,7 +2574,9 @@ const run = async (options) => {
       /*
        * A running service that restarted in the last day, how its last run
        * ended, and one close to its memory limit: its state now does not
-       * say (ContainerRuns.js, #12815).
+       * say (ContainerRuns.js, #12815). And OneUptime's services on
+       * different releases, or on another image than Compose would start
+       * them on now (#12822).
        */
       add(
         containerRunFindings({
@@ -2585,6 +2591,7 @@ const run = async (options) => {
           linesOf: (output) => {
             return logDetailsOf(logLinesOf(output, ERROR_SEARCH_LINES));
           },
+          appTag: composeEnv.APP_TAG,
         }).map((entry) => {
           return finding(entry.level, entry.message, entry.fix, entry.details);
         }),

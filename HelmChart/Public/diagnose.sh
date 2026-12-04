@@ -5,6 +5,10 @@
 # Read-only script that inspects an OneUptime deployment on Kubernetes,
 # flags performance issues, and prints a ranked summary of action steps.
 #
+# It lists the image each of OneUptime's pods runs, and warns when the pods
+# of one of OneUptime's images do not all run one build of it. With helm
+# installed, it prints the chart the release runs.
+#
 # It also prints what OneUptime says is wrong with itself - the same checks
 # as `npm run doctor` on Docker Compose and the "What needs attention" card
 # of Admin > OneUptime Health - asked from inside the app pod, and checks
@@ -31,7 +35,7 @@
 # still exits 2.
 #
 # Requirements: kubectl with access to the cluster, and bash 3.2 or later:
-# the /bin/bash macOS ships runs it. jq and curl are optional.
+# the /bin/bash macOS ships runs it. jq, curl and helm are optional.
 # In OneUptime's namespace Kubernetes has to let you get and list pods,
 # pods/log, events, persistentvolumeclaims, horizontalpodautoscalers and
 # pod metrics, create pods/exec, and get the Secrets that hold the
@@ -424,6 +428,44 @@ check_access() {
   return 0
 }
 
+# A field of the JSON helm prints, as "name":"value": the value, or empty.
+# $1 = the field, $2 = the JSON.
+json_field() {
+  printf '%s\n' "$2" | sed -n "s/.*\"$1\":\"\([^\"]*\)\".*/\1/p" | head -n 1
+}
+
+# The chart the release runs, as helm lists it (#12822): "oneuptime-18.4.0
+# (OneUptime 18.4.0), revision 3, deployed", or why it is not known. helm
+# reads a release from its Secrets, which the Role in the chart's
+# docs/troubleshooting.md does not give: nothing else here depends on it.
+chart_of_release() {
+  if ! command -v helm >/dev/null 2>&1; then
+    printf 'not known (helm is not on PATH)'
+    return 0
+  fi
+  local listed="" failed="" why chart app_version revision status
+  if [ -n "$KUBE_CONTEXT" ]; then
+    listed=$(helm list --kube-context "$KUBE_CONTEXT" -n "$NAMESPACE" --filter "^${RELEASE}\$" -o json </dev/null 2>"$KUBE_ERR_FILE") || failed=yes
+  else
+    listed=$(helm list -n "$NAMESPACE" --filter "^${RELEASE}\$" -o json </dev/null 2>"$KUBE_ERR_FILE") || failed=yes
+  fi
+  if [ -n "$failed" ]; then
+    why=$(kube_error)
+    printf 'not known (helm list: %s)' "${why:-helm gave no reason}"
+    return 0
+  fi
+  chart=$(json_field chart "$listed")
+  if [ -z "$chart" ]; then
+    printf 'not known (helm lists no release %s in namespace %s)' "$RELEASE" "$NAMESPACE"
+    return 0
+  fi
+  app_version=$(json_field app_version "$listed")
+  revision=$(json_field revision "$listed")
+  status=$(json_field status "$listed")
+  printf '%s%s%s%s' "$chart" "${app_version:+ (OneUptime $app_version)}" \
+    "${revision:+, revision $revision}" "${status:+, $status}"
+}
+
 discover() {
   section "Discovery"
   require_kubectl
@@ -459,6 +501,7 @@ discover() {
     fi
   fi
   step "release      : $RELEASE"
+  step "chart        : $(chart_of_release)"
   step "report file  : $REPORT_FILE"
   check_access
 }
@@ -1010,6 +1053,136 @@ check_node_conditions() {
       esac
     done
   done <<< "$conditions"
+}
+
+# ---------------------------------------------------------------------------
+# 1b. Images
+# ---------------------------------------------------------------------------
+
+# Each pod, then each of its containers with the image it was given and the
+# one it runs, by digest: "P|<pod>|<phase>|<deletionTimestamp>", then
+# "C|<container>|<image>|<imageID>".
+POD_IMAGES_JSONPATH='{range .items[*]}P|{.metadata.name}|{.status.phase}|{.metadata.deletionTimestamp}{"\n"}{range .status.containerStatuses[*]}C|{.name}|{.image}|{.imageID}{"\n"}{end}{end}'
+
+# How many pods a finding names for one image, before "and N more".
+IMAGE_PODS_NAMED=5
+
+# The image each of OneUptime's running pods runs, by digest, and a warning
+# when the pods of one of OneUptime's images (app, probe, runner, nginx) do
+# not all run one build of it (#12822). A rollout that did not finish leaves
+# old pods beside new ones, and a moving tag (image.tag: release, with
+# pullPolicy: Always) is pulled again whenever a pod restarts: either way
+# pods run different releases side by side, and old code meets a database
+# the new one migrated. The datastores' images are others'.
+check_images() {
+  section "Images"
+  local listed
+  if ! listed=$(kc get pods -l appname=oneuptime -o jsonpath="$POD_IMAGES_JSONPATH" 2>"$KUBE_ERR_FILE"); then
+    could_not "images" "read the images OneUptime's pods run"
+    return
+  fi
+
+  local line tag pod="" phase deleting name image image_id repo digest rows=""
+  while IFS= read -r line; do
+    tag="${line%%|*}"
+    case "$tag" in
+      P)
+        IFS='|' read -r tag pod phase deleting <<< "$line"
+        # A pod going away, or not started yet, has nothing to compare.
+        if [ "$phase" != "Running" ] || [ -n "$deleting" ]; then
+          pod=""
+        fi
+        ;;
+      C)
+        [ -n "$pod" ] || continue
+        IFS='|' read -r tag name image image_id <<< "$line"
+        [ -n "$image_id" ] || continue
+        # Its repository: the image without its digest, then its tag.
+        repo="${image%%@*}"
+        case "${repo##*/}" in
+          *:*) repo="${repo%:*}" ;;
+        esac
+        case "$repo" in
+          oneuptime/*|*/oneuptime/*) ;;
+          *) continue ;;
+        esac
+        digest="${image_id##*@}"
+        digest="${digest#docker://}"
+        rows="${rows}${repo}|${digest}|${pod}|${image}
+"
+        ;;
+    esac
+  done <<EOF
+$listed
+EOF
+
+  if [ -z "$rows" ]; then
+    info "No running pod of OneUptime's said which image it runs."
+    return
+  fi
+
+  # For each repository, an "I|" line for each image it runs with how many
+  # pods run it, then a "W|" line when they are more than one, naming the
+  # pods of each.
+  local grouped
+  grouped=$(printf '%s' "$rows" | awk -F'|' -v named="$IMAGE_PODS_NAMED" '
+    BEGIN {
+      named = named + 0
+    }
+    NF >= 4 {
+      key = $1 SUBSEP $2
+      if (!(key in count)) {
+        keys[++n] = key
+        if (!($1 in builds)) {
+          repos[++r] = $1
+        }
+        builds[$1]++
+        image[key] = $4
+        pods[key] = ""
+      }
+      count[key]++
+      if (count[key] <= named) {
+        pods[key] = pods[key] (pods[key] == "" ? "" : ", ") $3
+      }
+    }
+    END {
+      for (i = 1; i <= r; i++) {
+        said = ""
+        for (j = 1; j <= n; j++) {
+          split(keys[j], part, SUBSEP)
+          if (part[1] != repos[i]) {
+            continue
+          }
+          short = part[2]
+          sub(/^sha256:/, "", short)
+          short = "sha256:" substr(short, 1, 12)
+          print "I|" image[keys[j]] " " short ": " count[keys[j]] (count[keys[j]] == 1 ? " pod" : " pods")
+          more = count[keys[j]] > named ? " and " (count[keys[j]] - named) " more" : ""
+          said = said (said == "" ? "" : "; ") short " on " pods[keys[j]] more
+        }
+        if (builds[repos[i]] > 1) {
+          print "W|" repos[i] "|" said
+        }
+      }
+    }')
+
+  local kind repo_name said
+  while IFS= read -r line; do
+    case "$line" in
+      I\|*)
+        info "${line#I|}"
+        ;;
+      W\|*)
+        IFS='|' read -r kind repo_name said <<< "$line"
+        warn "The pods of $repo_name do not all run one image of it: $said"
+        add_finding "WARN" "images" \
+          "The pods of $repo_name do not all run one image of it, so they may run different releases of OneUptime: $said" \
+          "Find why not every pod was replaced: $(kubectl_words) -n $NAMESPACE rollout status deployment/<name> for the Deployments of the pods named, and $(kubectl_words) -n $NAMESPACE describe pod <name> for one that does not start. A moving tag (image.tag: release, with pullPolicy: Always) is pulled again whenever a pod restarts: pin image.tag to a release in your Helm values, as the packaged chart does, and run helm upgrade."
+        ;;
+    esac
+  done <<EOF
+$grouped
+EOF
 }
 
 # ---------------------------------------------------------------------------
@@ -2907,6 +3080,7 @@ check_pod_health
 check_encryption_secret_logs
 check_server_findings
 check_external_address
+check_images
 check_resources
 check_postgres
 check_clickhouse

@@ -17,6 +17,15 @@ PersistentVolumeClaim stuck in Pending, and a node that runs OneUptime's pods
 and is NotReady or short of memory or disk. The checks it runs inside a pod
 run in a Ready replica when there is one.
 
+It lists the image each of OneUptime's pods runs, by digest, and warns when
+the pods of one of OneUptime's images (app, probe, runner, nginx) do not all
+run one build of it, naming the pods on each. A rollout that did not finish,
+or a moving tag such as `image.tag: release` with `pullPolicy: Always`, pulled
+again when one pod restarted, leaves pods on different releases side by side.
+A pod being replaced or still starting is not counted. With `helm` installed,
+it also prints the chart the release runs, with OneUptime's release, the
+revision and its status (`helm list`).
+
 It also prints what OneUptime says is wrong with itself, asked from inside the
 app pod: PostgreSQL, ClickHouse and Valkey answer, the migrations, ClickHouse's
 disks, the queues, the version, and the server's setup steps such as email and
@@ -165,6 +174,10 @@ the script read their conditions (`nodes`: get, list), or read how full a
 crashed database's volume is from its node (`nodes/proxy`: get). Without
 them it says so in a line and goes on; they are not counted under COULD NOT
 CHECK.
+
+`helm list`, which the chart line asks, reads the release from its Secrets,
+and this Role does not let anyone list Secrets. Without that, the line says
+why the chart is not known, and nothing is counted under COULD NOT CHECK.
 
 ## Output
 

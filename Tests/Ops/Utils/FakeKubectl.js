@@ -14,6 +14,7 @@
  * alone replays the answers the node one recorded for the same calls.
  */
 
+const crypto = require("crypto");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -82,15 +83,42 @@ const terminated = (reason, exitCode, finishedAt) => {
   };
 };
 
-// A container's status: running and ready unless told otherwise.
+/*
+ * The image a node pulled, by digest, as kubelet reports it in imageID: one
+ * digest for each image.
+ */
+const imageIdOf = (image) => {
+  const repository = image.split("@")[0].replace(/:[^/:]*$/, "");
+  const digest = crypto.createHash("sha256").update(image).digest("hex");
+
+  return `docker.io/${repository}@sha256:${digest}`;
+};
+
+/*
+ * A container's status: running and ready unless told otherwise. Its
+ * imageID is the digest of its image once it has run, unless given one:
+ * kubelet leaves it empty for a container it has not started, one still
+ * pulling its image or that cannot.
+ */
 const status = (name, data) => {
   const given = data || {};
   const state = given.state || running();
+  const image = given.image || "oneuptime/app:18.4.0";
+  const ran = Boolean(
+    state.running ||
+      state.terminated ||
+      (given.lastState && given.lastState.terminated),
+  );
 
   return {
     name: name,
-    image: given.image || "oneuptime/app:18.4.0",
-    imageID: "",
+    image: image,
+    imageID:
+      given.imageID === undefined
+        ? ran
+          ? imageIdOf(image)
+          : ""
+        : given.imageID,
     ready: given.ready === undefined ? Boolean(state.running) : given.ready,
     started: Boolean(state.running),
     restartCount: given.restartCount || 0,
@@ -627,8 +655,10 @@ const summaryOf = (report) => {
  * "host" (this machine's tools, the default) or "busybox". options.image:
  * run it in that Docker image instead, replaying the answers of a run here
  * with the same arguments, made first. options.kubectl: false runs it with
- * no kubectl on its PATH. Returns { status, stdout, stderr, report, calls,
- * findings, curl, unanswered }, and for an image `here`, the run here.
+ * no kubectl on its PATH. options.helm: a helm on its PATH that answers
+ * every call with { stdout, stderr, status }. Returns { status, stdout,
+ * stderr, report, calls, findings, curl, helm (what helm was asked, a call
+ * a line), unanswered }, and for an image `here`, the run here.
  */
 const runDiagnose = (cluster, args, options) => {
   const given = options || {};
@@ -666,6 +696,18 @@ const runDiagnose = (cluster, args, options) => {
     }
     writeExecutable(path.join(bin, "curl"), fakeCurl(folder));
 
+    if (given.helm) {
+      fs.writeFileSync(path.join(folder, "helm.out"), given.helm.stdout || "");
+      fs.writeFileSync(path.join(folder, "helm.err"), given.helm.stderr || "");
+      writeExecutable(path.join(bin, "helm"), [
+        "#!/bin/sh",
+        `printf '%s\\n' "$*" >> '${folder}/helm.log'`,
+        `cat '${folder}/helm.out'`,
+        `cat '${folder}/helm.err' >&2`,
+        `exit ${Number(given.helm.status) || 0}`,
+      ]);
+    }
+
     const scriptArgs = [
       "--no-color",
       "--output",
@@ -688,6 +730,7 @@ const runDiagnose = (cluster, args, options) => {
       report: readIf(path.join(folder, "report.txt")),
       calls: readIf(path.join(folder, "calls.log")),
       curl: readIf(path.join(folder, "curl.log")),
+      helm: readIf(path.join(folder, "helm.log")),
       unanswered: readIf(path.join(folder, "unanswered.log")),
     };
 

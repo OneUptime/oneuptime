@@ -652,6 +652,8 @@ Free disk is checked where Docker keeps its images and, from inside each databas
 
 A service that runs now may have stopped and started again in the night. When a container restarted in the last 24 hours, the doctor says how many times, when it last started and how its last run ended, with the lines it printed in the minute before. When it was killed for running out of memory, it names the setting in `config.env` that sizes its memory. A service that uses more than 90% of its container's memory limit is worth a look too, before it is killed.
 
+OneUptime's own services - the app, the probes, the runner and the ingress - should all run one release. When they do not, such as a probe left on the image from before `npm run pull`, or a `docker-compose.override.yml` that gives one service an image of its own, the doctor lists the image, release and image ID each runs, and says whether `npm start` puts them right. It says so too when Docker Compose would start one of them on another image than it runs: one pulled since it started, or another `APP_TAG` in `config.env`.
+
 To see the recent errors of every service as well, each with the service named:
 
 ```bash

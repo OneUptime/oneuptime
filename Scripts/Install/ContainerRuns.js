@@ -1,12 +1,18 @@
 // How each container of this install has run: whether it restarted, how its
-// last run ended, and how close it runs to its memory limit. For npm run
-// doctor (Doctor.js).
+// last run ended, how close it runs to its memory limit, and which image of
+// OneUptime it runs. For npm run doctor (Doctor.js).
 
 const {
   LOW_RAM_OVERRIDE,
   NODE_HEAP_SETTINGS,
   usesLowRamOverride,
 } = require("./MemoryBudget");
+const {
+  APP_SERVICE,
+  compareVersions,
+  versionOfContainer,
+} = require("./RunningVersion");
+const StartOutput = require("./StartOutput");
 
 /*
  * WHY
@@ -31,11 +37,25 @@ const {
  * limit (`docker stats`, asked only when a container has a limit), with
  * the setting that sizes it.
  *
+ * And which image each of OneUptime's own services runs (#12822). The
+ * doctor printed the one release the app answered with. Yet with a moving
+ * tag (APP_TAG=release), images pulled while some containers kept running,
+ * or a docker-compose.override.yml that gives one service an image of its
+ * own, a probe can run another release than the app beside it - old code
+ * against the app's database - and nothing said so. So one warning when
+ * OneUptime's services (their images oneuptime/<name>) do not all run one
+ * release, or when Compose would start one of them on another image now
+ * (`docker compose config`, then `docker image inspect`): pulled since it
+ * started, or another tag in config.env. It names each service with its
+ * image, release and image ID, and says whether npm start puts them right
+ * or an image of their own holds them back.
+ *
  * Every command may fail - an older Docker, Podman, events Docker no longer
  * holds. A restart is said without the events or the lines it could not
- * read. Without docker inspect, or docker stats, a note says what could not
- * be read and why: never counted, as no fault of the install's, but never
- * a silence that reads as healthy.
+ * read. Without docker inspect, docker stats, docker compose config or
+ * docker image inspect, a note says what could not be read and why: never
+ * counted, as no fault of the install's, but never a silence that reads as
+ * healthy.
  *
  * CommonJS with no dependencies and no syntax newer than Node.js 12, as the
  * other install scripts.
@@ -89,6 +109,19 @@ const LOW_RAM_LIMITED_SERVICES = [
   "probe-1",
   "ingress",
 ];
+
+/*
+ * OneUptime's own images - app, probe, runner, nginx - from Docker Hub or a
+ * registry that mirrors them: their repository ends in oneuptime/<name>.
+ * The datastores' images are others', and each of them its own release.
+ */
+const ONEUPTIME_REPOSITORY_PATTERN = /(^|\/)oneuptime\/[^/]+$/;
+
+/*
+ * What Docker (and Podman) say of an image they do not hold: an answer, not
+ * a failure to answer.
+ */
+const NOT_HELD_PATTERN = /no such (image|object)|image not known/i;
 
 const succeeded = (result) => {
   return Boolean(result) && !result.error && result.status === 0;
@@ -146,8 +179,10 @@ const nameOf = (value) => {
 /*
  * Pure: what `docker inspect <containers>` says of each, by its name:
  * { name, id, restartCount, startedAt, oomKilled, exitCode, memoryLimit,
- * image, imageId, version, revision }. [] for anything else. Docker answers
- * for the containers it found, and fails for one that is gone since.
+ * image, imageId, version (the release its image says it is, from its
+ * APP_VERSION or its label: RunningVersion.js), revision }. [] for anything
+ * else. Docker answers for the containers it found, and fails for one that
+ * is gone since.
  */
 const inspectedOf = (output) => {
   let parsed;
@@ -184,7 +219,7 @@ const inspectedOf = (output) => {
         memoryLimit: Number(hostConfig.Memory) || 0,
         image: String(config.Image || ""),
         imageId: String(entry.Image || ""),
-        version: String(labels["org.opencontainers.image.version"] || ""),
+        version: versionOfContainer(entry) || "",
         revision: String(labels["org.opencontainers.image.revision"] || ""),
       };
     });
@@ -463,15 +498,363 @@ const memoryFindings = (data) => {
   return findings;
 };
 
+// An image reference's repository, without its tag or digest: "oneuptime/app".
+const repositoryOf = (image) => {
+  const name = String(image || "").split("@")[0];
+  const colon = name.lastIndexOf(":");
+
+  return colon > name.lastIndexOf("/") ? name.slice(0, colon) : name;
+};
+
+const isOneUptimeImage = (image) => {
+  return ONEUPTIME_REPOSITORY_PATTERN.test(repositoryOf(image));
+};
+
 /*
- * The restarts and memory of the running services, asked of Docker:
- * `docker inspect` once for every running container, then, when one
- * restarted in the last day, its events and the lines before its restart,
- * and when one has a memory limit, `docker stats`. options: { runCommand
- * (as Doctor.js's runInCwd), services, containers, settings, now,
- * composeFile, composePathSeparator, heapHint, linesOf: (output) =>
- * [lines] }. A note, when Docker does not answer docker inspect or
- * docker stats.
+ * An image reference as Docker lists it among an image's RepoTags: without
+ * docker.io/ (which Podman writes), and with Docker's tag, latest, when it
+ * names none.
+ */
+const listedRefOf = (image) => {
+  const ref = String(image || "")
+    .trim()
+    .replace(/^(?:index\.)?docker\.io\//, "");
+
+  return ref.lastIndexOf(":") > ref.lastIndexOf("/") ? ref : `${ref}:latest`;
+};
+
+// An image ID as docker ps and docker images show it: its first 12 digits.
+const shortIdOf = (imageId) => {
+  return String(imageId || "")
+    .replace(/^sha256:/, "")
+    .slice(0, 12);
+};
+
+/*
+ * Pure: the image Compose would start each service on now, from what
+ * `docker compose config --format json` renders: { service: image }. {} for
+ * anything else.
+ */
+const renderedImagesOf = (output) => {
+  let config;
+
+  try {
+    config = JSON.parse(String(output || ""));
+  } catch (_error) {
+    return {};
+  }
+
+  const services = (config && config.services) || {};
+  const images = {};
+
+  for (const service of Object.keys(services)) {
+    const image = services[service] && services[service].image;
+
+    if (typeof image === "string" && image) {
+      images[service] = image;
+    }
+  }
+
+  return images;
+};
+
+/*
+ * Pure: what `docker image inspect <images>` says of each image Docker
+ * holds: { id, tags (its RepoTags), release }. [] for anything else.
+ */
+const localImagesOf = (output) => {
+  let parsed;
+
+  try {
+    parsed = JSON.parse(String(output || "").trim() || "[]");
+  } catch (_error) {
+    return [];
+  }
+
+  if (!Array.isArray(parsed)) {
+    return [];
+  }
+
+  return parsed
+    .filter((entry) => {
+      return entry && typeof entry === "object" && entry.Id;
+    })
+    .map((entry) => {
+      return {
+        id: String(entry.Id),
+        tags: Array.isArray(entry.RepoTags) ? entry.RepoTags.map(String) : [],
+        release: versionOfContainer(entry) || "",
+      };
+    });
+};
+
+/*
+ * Pure: one warning when OneUptime's own services do not all run one
+ * release, or Compose would start one of them on another image now, naming
+ * each with its image, release and image ID; or none. data: { services
+ * (the services to look at), containers (`docker compose ps`'s), inspected
+ * (inspectedOf), rendered ({ service: the image Compose would start it on
+ * now }, renderedImagesOf), local (localImagesOf of those images),
+ * localIsAll (local holds every one of those images Docker holds: one it
+ * does not, Docker has not pulled), appTag (config.env's APP_TAG) }.
+ */
+const imageFindings = (data) => {
+  const ours = [];
+
+  for (const service of data.services) {
+    const entry = data.containers.find((container) => {
+      return (
+        container.Service === service &&
+        String(container.State || "").toLowerCase() === "running"
+      );
+    });
+    const container =
+      entry &&
+      data.inspected.find((inspected) => {
+        return inspected.name === nameOf(entry.Name);
+      });
+
+    if (!container || !isOneUptimeImage(container.image)) {
+      continue;
+    }
+
+    const wanted = (data.rendered || {})[service];
+    const held = wanted
+      ? (data.local || []).find((image) => {
+          return (
+            image.tags.map(listedRefOf).indexOf(listedRefOf(wanted)) !== -1
+          );
+        })
+      : undefined;
+    let next = null;
+
+    if (held && held.id !== container.imageId) {
+      next = held;
+    } else if (
+      !held &&
+      wanted &&
+      data.localIsAll &&
+      isOneUptimeImage(wanted) &&
+      wanted.indexOf("@") === -1 &&
+      listedRefOf(wanted) !== listedRefOf(container.image)
+    ) {
+      // Another tag than it runs, which npm start pulls first.
+      next = { id: "", release: "", pulled: false };
+    }
+
+    ours.push({
+      service: service,
+      container: container,
+      wanted: wanted,
+      // The image Compose would start it on now, when that is another one.
+      next: next,
+    });
+  }
+
+  const releases = [];
+
+  for (const entry of ours) {
+    const release = entry.container.version;
+
+    if (release && releases.indexOf(release) === -1) {
+      releases.push(release);
+    }
+  }
+
+  releases.sort((a, b) => {
+    return compareVersions(b, a);
+  });
+
+  // The release the app runs is the one its database is at.
+  const app = ours.find((entry) => {
+    return entry.service === APP_SERVICE && entry.container.version;
+  });
+  const expected = app ? app.container.version : releases[0];
+  const odd = ours.filter((entry) => {
+    return entry.container.version && entry.container.version !== expected;
+  });
+  const stale = ours.filter((entry) => {
+    return entry.next !== null;
+  });
+
+  if (odd.length === 0 && stale.length === 0) {
+    return [];
+  }
+
+  const servicesOf = (entries) => {
+    return entries.map((entry) => {
+      return entry.service;
+    });
+  };
+  const said = [];
+
+  if (releases.length > 1) {
+    said.push(
+      `OneUptime's services run different releases: ${releases
+        .map((release) => {
+          const on = servicesOf(
+            ours.filter((entry) => {
+              return entry.container.version === release;
+            }),
+          );
+
+          return `${StartOutput.listed(on)} ${on.length === 1 ? "runs" : "run"} ${release}`;
+        })
+        .join("; ")}.`,
+    );
+  }
+
+  if (stale.length > 0) {
+    said.push(
+      `Compose would start ${StartOutput.listed(servicesOf(stale))} on another image now, so ${stale.length === 1 ? "it still runs" : "they still run"} the one from before.`,
+    );
+  }
+
+  const details = ours.map((entry) => {
+    const container = entry.container;
+    const now = `${entry.service}: ${container.image}, ${container.version || "release unknown"}, image ${shortIdOf(container.imageId)}`;
+
+    if (!entry.next) {
+      return now;
+    }
+
+    if (entry.next.pulled === false) {
+      return `${now}; Compose would start it on ${entry.wanted} now, which Docker has not pulled yet`;
+    }
+
+    return `${now}; Compose would start it on ${entry.wanted} now: ${entry.next.release || "release unknown"}, image ${shortIdOf(entry.next.id)}`;
+  });
+  const recreated = odd.every((entry) => {
+    return entry.next !== null;
+  });
+  const appTag = data.appTag ? `APP_TAG=${data.appTag}` : "APP_TAG";
+
+  return [
+    {
+      level: "warn",
+      message: `${said.join(" ")} What each runs:`,
+      fix: recreated
+        ? `Run npm start: Compose recreates ${StartOutput.listed(servicesOf(stale))} on the image it would start ${stale.length === 1 ? "it" : "them"} on now.`
+        : `Run npm run pull, then npm start, so every service runs the image of ${appTag} in ${CONFIG_FILE}. If one still runs another release, a docker-compose.override.yml, or another file COMPOSE_FILE names, gives it an image of its own: docker compose config --images lists the image of each service.`,
+      details: details,
+    },
+  ];
+};
+
+/*
+ * The images OneUptime's running services run (#12822), asked of Compose
+ * and Docker once each: the image Compose would start each on now (`docker
+ * compose config`), and those images as Docker holds them (`docker image
+ * inspect`). Then imageFindings, and a note for what could not be read.
+ */
+const runningImageFindings = (options, running, inspected) => {
+  const ours = running.filter((entry) => {
+    return inspected.some((container) => {
+      return (
+        container.name === nameOf(entry.Name) &&
+        isOneUptimeImage(container.image)
+      );
+    });
+  });
+
+  if (ours.length === 0) {
+    return [];
+  }
+
+  const notes = [];
+  const renderedResult = options.runCommand("docker", [
+    "compose",
+    "config",
+    "--format",
+    "json",
+  ]);
+  const rendered = succeeded(renderedResult)
+    ? renderedImagesOf(renderedResult.stdout)
+    : {};
+
+  if (!succeeded(renderedResult)) {
+    notes.push(
+      notReadNote(
+        "Which image Compose would start each service on now",
+        "docker compose config",
+        renderedResult,
+      ),
+    );
+  }
+
+  const refs = [];
+
+  for (const entry of ours) {
+    const ref = rendered[entry.Service];
+
+    // A digest names one image, whatever Docker holds.
+    if (
+      ref &&
+      isOneUptimeImage(ref) &&
+      ref.indexOf("@") === -1 &&
+      refs.indexOf(ref) === -1
+    ) {
+      refs.push(ref);
+    }
+  }
+
+  let local = [];
+  let localIsAll = false;
+
+  if (refs.length > 0) {
+    const imagesResult = options.runCommand(
+      "docker",
+      ["image", "inspect"].concat(refs),
+    );
+    // Docker answers for the images it holds, and fails for one it does not.
+    const failures = String((imagesResult && imagesResult.stderr) || "")
+      .split("\n")
+      .filter((line) => {
+        return line.trim() && !NOT_HELD_PATTERN.test(line);
+      });
+
+    local = localImagesOf(imagesResult && imagesResult.stdout);
+    localIsAll =
+      succeeded(imagesResult) ||
+      (Boolean(imagesResult) &&
+        !imagesResult.error &&
+        failures.length === 0 &&
+        String(imagesResult.stderr || "").trim() !== "");
+
+    if (!localIsAll) {
+      // Why, in Docker's words: not that it does not hold an image.
+      notes.push(
+        notReadNote(
+          "Which image Compose would start each service on now",
+          "docker image inspect",
+          Object.assign({}, imagesResult, { stderr: failures.join("\n") }),
+        ),
+      );
+    }
+  }
+
+  return imageFindings({
+    services: options.services,
+    containers: options.containers,
+    inspected: inspected,
+    rendered: rendered,
+    local: local,
+    localIsAll: localIsAll,
+    appTag: options.appTag,
+  }).concat(notes);
+};
+
+/*
+ * The restarts, memory and images of the running services, asked of
+ * Docker: `docker inspect` once for every running container, then, when
+ * one restarted in the last day, its events and the lines before its
+ * restart, when one has a memory limit, `docker stats`, and when one runs
+ * an image of OneUptime's, the images Compose would start them on now
+ * (runningImageFindings). options: { runCommand (as Doctor.js's runInCwd:
+ * in the install's folder, with config.env's settings), services,
+ * containers, settings, now, composeFile, composePathSeparator, heapHint,
+ * linesOf: (output) => [lines], appTag }. A note, for what Docker does not
+ * answer.
  */
 const containerRunFindings = (options) => {
   const running = options.containers.filter((entry) => {
@@ -500,7 +883,7 @@ const containerRunFindings = (options) => {
   if (inspected.length === 0) {
     return [
       notReadNote(
-        "Whether a service restarted, or runs close to its memory limit,",
+        "Whether a service restarted, runs close to its memory limit, or runs another release,",
         "docker inspect",
         inspectedResult,
       ),
@@ -589,6 +972,7 @@ const containerRunFindings = (options) => {
   const limited = inspected.filter((container) => {
     return container.memoryLimit > 0;
   });
+  let memory = [];
 
   if (limited.length > 0) {
     const statsResult = options.runCommand(
@@ -600,29 +984,28 @@ const containerRunFindings = (options) => {
       ),
     );
 
-    if (succeeded(statsResult)) {
-      return findings.concat(
-        memoryFindings({
+    memory = succeeded(statsResult)
+      ? memoryFindings({
           services: options.services,
           containers: options.containers,
           inspected: inspected,
           percents: memoryPercentsOf(statsResult.stdout),
           composeFile: options.composeFile,
           composePathSeparator: options.composePathSeparator,
-        }),
-      );
-    }
-
-    return findings.concat([
-      notReadNote(
-        "How close each service runs to its memory limit",
-        "docker stats",
-        statsResult,
-      ),
-    ]);
+        })
+      : [
+          notReadNote(
+            "How close each service runs to its memory limit",
+            "docker stats",
+            statsResult,
+          ),
+        ];
   }
 
-  return findings;
+  return findings.concat(
+    memory,
+    runningImageFindings(options, running, inspected),
+  );
 };
 
 module.exports = {
@@ -637,5 +1020,8 @@ module.exports = {
   memoryFixOf,
   restartFindings,
   memoryFindings,
+  renderedImagesOf,
+  localImagesOf,
+  imageFindings,
   containerRunFindings,
 };
