@@ -863,6 +863,160 @@ check_autoscaling() {
 }
 
 # ---------------------------------------------------------------------------
+# 9a. How visitors reach OneUptime
+#
+# With the release's Ingress (ingress.enabled, #12855), OneUptime reads each
+# visitor's address trustedProxyHops entries in from the end of
+# X-Forwarded-For, one for each proxy in front of the app that adds to it:
+# the gateway, and the ingress controller in front of it (two for Google's
+# load balancers). With fewer, everyone who comes through the controller is
+# one visitor to OneUptime: one person's failed sign-ins lock out the others,
+# and IP allowlists match nobody. While the gateway's own Service also takes
+# visitors from outside the cluster, it is a second way in around the
+# controller, and past one entry a visitor who comes in there writes the one
+# OneUptime reads. ingress-nginx refuses a request body over 1 MB unless the
+# Ingress says otherwise. Tests/Ops/DiagnoseRouting.test.js runs it with a
+# fake kubectl.
+# ---------------------------------------------------------------------------
+
+# How many entries an ingress controller of class $1 adds to X-Forwarded-For,
+# or nothing for a class this script does not know (as the chart's
+# oneuptime.ingress.appendedEntries).
+ingress_class_entries() {
+  case "$1" in
+    nginx|traefik|alb) echo 1 ;;
+    gce|gce-internal) echo 2 ;;
+  esac
+}
+
+# A body size as nginx reads it (512k, 50m, 1g, 1048576) in bytes, 0 for no
+# limit; nothing for what it cannot read.
+size_in_bytes() {
+  printf '%s\n' "$1" | awk '{
+    v = tolower($0)
+    if (v ~ /^[0-9]+$/) { printf "%d\n", v }
+    else if (v ~ /^[0-9]+k$/) { printf "%d\n", v * 1024 }
+    else if (v ~ /^[0-9]+m$/) { printf "%d\n", v * 1048576 }
+    else if (v ~ /^[0-9]+g$/) { printf "%d\n", v * 1073741824 }
+  }'
+}
+
+check_routing() {
+  section "How visitors reach OneUptime"
+  local ingress status
+  ingress=$(kc get ingress "${RELEASE}-ingress" \
+    -o jsonpath='{.spec.ingressClassName}|{.metadata.annotations.kubernetes\.io/ingress\.class}|{.spec.rules[0].http.paths[0].backend.service.name}|{.metadata.annotations.nginx\.ingress\.kubernetes\.io/proxy-body-size}|{.metadata.annotations.nginx\.org/client-max-body-size}' \
+    2>&1)
+  status=$?
+  if [ "$status" -ne 0 ]; then
+    case "$ingress" in
+      *NotFound*|*"not found"*)
+        info "No Ingress ${RELEASE}-ingress: visitors come in through the gateway's Service, ${RELEASE}-nginx."
+        ;;
+      *)
+        info "Could not read the Ingress ${RELEASE}-ingress, so this does not check it: $(printf '%s\n' "$ingress" | head -n1)"
+        ;;
+    esac
+    return
+  fi
+
+  local class annotated_class backend body_size f5_body_size
+  IFS='|' read -r class annotated_class backend body_size f5_body_size <<EOF
+$ingress
+EOF
+  class="${class:-$annotated_class}"
+  # No apostrophe inside ${...:-...}: bash would read it as an open quote.
+  local class_words="ingress class ${class}"
+  if [ -z "$class" ]; then
+    class_words="the cluster's default ingress class"
+  fi
+  step "Ingress ${RELEASE}-ingress: ${class_words}, to the Service ${backend:-(none)}"
+
+  local hops
+  hops=$(kc get deployment "${RELEASE}-app" \
+    -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="TRUSTED_PROXY_HOPS")].value}' \
+    2>/dev/null)
+  case "$hops" in
+    ""|*[!0-9]*) hops="" ;;
+  esac
+
+  # The gateway's own Service, when the Ingress forwards to it.
+  local through_gateway="" exposed="" gateway_type="" gateway_ips=""
+  if [ "$backend" = "${RELEASE}-nginx" ]; then
+    through_gateway=1
+    local gateway
+    gateway=$(kc get service "${RELEASE}-nginx" -o jsonpath='{.spec.type}|{.spec.externalIPs}' 2>/dev/null)
+    gateway_type="${gateway%%|*}"
+    gateway_ips="${gateway#*|}"
+    case "$gateway_type" in
+      LoadBalancer|NodePort) exposed=1 ;;
+    esac
+    if [ -n "$gateway_ips" ] && [ "$gateway_ips" != "$gateway" ]; then
+      exposed=1
+    fi
+  fi
+
+  local close_it="Point DNS records, the CNAME records of status pages and dashboards on custom domains, probes and OpenTelemetry exporters at your ingress controller. Then run helm upgrade with nginx.service.type=ClusterIP and without nginx.service.externalIPs: the chart then sets trustedProxyHops from ingress.className."
+  if [ -n "$through_gateway" ] && [ -z "$gateway_type" ]; then
+    info "Could not read the Service ${RELEASE}-nginx the Ingress forwards to, so this does not check TRUSTED_PROXY_HOPS"
+  elif [ -n "$exposed" ]; then
+    if [ -n "$hops" ] && [ "$hops" -ge 2 ]; then
+      crit "${RELEASE}-nginx (${gateway_type}) takes visitors around the Ingress, and TRUSTED_PROXY_HOPS is ${hops}"
+      add_finding "CRIT" "ingress" \
+        "The gateway's own Service, ${RELEASE}-nginx (${gateway_type}), takes visitors from outside the cluster around your ingress controller, and with TRUSTED_PROXY_HOPS at ${hops} whoever connects to it directly chooses the address OneUptime sees: IP allowlists and sign-in limits stop meaning anything." \
+        "$close_it"
+    else
+      warn "${RELEASE}-nginx (${gateway_type}) takes visitors around the Ingress"
+      add_finding "WARN" "ingress" \
+        "The gateway's own Service, ${RELEASE}-nginx (${gateway_type}), takes visitors from outside the cluster around your ingress controller, so TRUSTED_PROXY_HOPS stays at ${hops:-1} and OneUptime sees everyone who comes through the controller at one address." \
+        "$close_it"
+    fi
+  else
+    local entries needed at_least=""
+    entries=$(ingress_class_entries "$class")
+    if [ -z "$entries" ]; then
+      entries=1
+      at_least="at least "
+    fi
+    needed=$((entries + ${through_gateway:-0}))
+    if [ -z "$hops" ]; then
+      info "Could not read TRUSTED_PROXY_HOPS from the Deployment ${RELEASE}-app"
+    elif [ "$hops" -lt "$needed" ]; then
+      warn "TRUSTED_PROXY_HOPS is ${hops}, below the ${at_least}${needed} the Ingress needs"
+      add_finding "WARN" "ingress" \
+        "TRUSTED_PROXY_HOPS is ${hops}, below the ${at_least}${needed} that visitors who come through your ingress controller (${class_words}) need, so OneUptime sees them all at one address: one visitor's failed sign-ins lock out the others, and IP allowlists match nobody." \
+        "Remove trustedProxyHops from your Helm values so the chart sets it from ingress.className, or set it to ${needed} (1 more for each proxy or CDN in front of your controller), and make the gateway's Service internal (nginx.service.type ClusterIP). Then run helm upgrade."
+    else
+      ok "TRUSTED_PROXY_HOPS is ${hops} behind the Ingress${gateway_type:+, and ${RELEASE}-nginx is internal (${gateway_type})}"
+    fi
+  fi
+
+  # ingress-nginx refuses bodies over 1m unless the Ingress says (the chart
+  # says 50m for className nginx); F5's controller reads its own annotation.
+  if [ "$class" = "nginx" ]; then
+    local limit="${body_size:-$f5_body_size}"
+    local bytes
+    bytes=$(size_in_bytes "${limit:-1m}")
+    if [ -z "$bytes" ]; then
+      info "Could not read the Ingress's body size limit, ${limit}"
+    elif [ "$bytes" -ne 0 ] && [ "$bytes" -lt 52428800 ]; then
+      local which_limit="its default, with no proxy-body-size annotation"
+      if [ -n "$limit" ]; then
+        which_limit="its proxy-body-size annotation"
+      fi
+      warn "The Ingress lets ingress-nginx refuse request bodies over ${limit:-1m}"
+      add_finding "WARN" "ingress" \
+        "The Ingress lets ingress-nginx refuse request bodies over ${limit:-1m} (${which_limit}): OpenTelemetry batches, profiles and attachments over it fail with HTTP 413 before they reach OneUptime." \
+        "Set nginx.ingress.kubernetes.io/proxy-body-size to 50m in ingress.annotations, or remove it from your Helm values so the chart sets it for className nginx. Then run helm upgrade."
+    elif [ "$bytes" -eq 0 ]; then
+      ok "The Ingress lets ingress-nginx pass request bodies of any size"
+    else
+      ok "The Ingress lets ingress-nginx pass request bodies of up to ${limit}"
+    fi
+  fi
+}
+
+# ---------------------------------------------------------------------------
 # 9. Ingress / Nginx
 # ---------------------------------------------------------------------------
 
@@ -1528,5 +1682,6 @@ check_valkey
 check_storage
 check_logs
 check_autoscaling
+check_routing
 check_ingress
 print_summary
