@@ -1752,7 +1752,7 @@
   "Could not read which master admins have two-factor authentication on.": "यह नहीं पढ़ा जा सका कि किन मास्टर एडमिन ने दो-कारक प्रमाणीकरण चालू किया है।",
   "Every master admin signs in with a second factor.": "हर मास्टर एडमिन दूसरे कारक के साथ साइन इन करता है।",
   "Without it: {{emails}}.": "इसके बिना: {{emails}}।",
-  "Two-factor authentication": "Two-factor authentication",
+  "Two-factor authentication": "दो-कारक प्रमाणीकरण",
   "A password alone signs in {{admins}}: {{emails}}. A master admin can change every setting of this server and manage every project and user, so a stolen password would be enough to take it over.": "A password alone signs in {{admins}}: {{emails}}. A master admin can change every setting of this server and manage every project and user, so a stolen password would be enough to take it over.",
   "Each of them turns on two-factor authentication on their own profile in the Dashboard, under Two-factor authentication. Master admins whose accounts single sign-on made, with a password OneUptime generated, are left out: their identity provider asks for the second factor.": "Each of them turns on two-factor authentication on their own profile in the Dashboard, under Two-factor authentication. Master admins whose accounts single sign-on made, with a password OneUptime generated, are left out: their identity provider asks for the second factor.",
   "{{count}} master admins": "{{count}} master admins",

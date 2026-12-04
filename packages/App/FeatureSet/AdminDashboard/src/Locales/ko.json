@@ -1752,7 +1752,7 @@
   "Could not read which master admins have two-factor authentication on.": "어떤 마스터 관리자가 2단계 인증을 켜 두었는지 읽을 수 없습니다.",
   "Every master admin signs in with a second factor.": "모든 마스터 관리자가 두 번째 인증 요소로 로그인합니다.",
   "Without it: {{emails}}.": "켜지 않은 사용자: {{emails}}.",
-  "Two-factor authentication": "Two-factor authentication",
+  "Two-factor authentication": "2단계 인증",
   "A password alone signs in {{admins}}: {{emails}}. A master admin can change every setting of this server and manage every project and user, so a stolen password would be enough to take it over.": "A password alone signs in {{admins}}: {{emails}}. A master admin can change every setting of this server and manage every project and user, so a stolen password would be enough to take it over.",
   "Each of them turns on two-factor authentication on their own profile in the Dashboard, under Two-factor authentication. Master admins whose accounts single sign-on made, with a password OneUptime generated, are left out: their identity provider asks for the second factor.": "Each of them turns on two-factor authentication on their own profile in the Dashboard, under Two-factor authentication. Master admins whose accounts single sign-on made, with a password OneUptime generated, are left out: their identity provider asks for the second factor.",
   "{{count}} master admins": "{{count}} master admins",

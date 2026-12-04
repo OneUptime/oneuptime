@@ -1752,7 +1752,7 @@
   "Could not read which master admins have two-factor authentication on.": "无法读取哪些主管理员已开启双因素身份验证。",
   "Every master admin signs in with a second factor.": "每位主管理员都使用第二因素登录。",
   "Without it: {{emails}}.": "未开启：{{emails}}。",
-  "Two-factor authentication": "Two-factor authentication",
+  "Two-factor authentication": "双因素身份验证",
   "A password alone signs in {{admins}}: {{emails}}. A master admin can change every setting of this server and manage every project and user, so a stolen password would be enough to take it over.": "A password alone signs in {{admins}}: {{emails}}. A master admin can change every setting of this server and manage every project and user, so a stolen password would be enough to take it over.",
   "Each of them turns on two-factor authentication on their own profile in the Dashboard, under Two-factor authentication. Master admins whose accounts single sign-on made, with a password OneUptime generated, are left out: their identity provider asks for the second factor.": "Each of them turns on two-factor authentication on their own profile in the Dashboard, under Two-factor authentication. Master admins whose accounts single sign-on made, with a password OneUptime generated, are left out: their identity provider asks for the second factor.",
   "{{count}} master admins": "{{count}} master admins",
