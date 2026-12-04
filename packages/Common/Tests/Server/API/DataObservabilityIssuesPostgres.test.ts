@@ -6,6 +6,7 @@ import DataObservabilityAPI, {
 } from "../../../Server/API/DataObservabilityAPI";
 import DataAssetFeedService from "../../../Server/Services/DataAssetFeedService";
 import DataAssetService from "../../../Server/Services/DataAssetService";
+import DataCheckService from "../../../Server/Services/DataCheckService";
 import QueryHelper from "../../../Server/Types/Database/QueryHelper";
 import Query from "../../../Server/Types/Database/Query";
 import DataObservabilityAttentionCount from "../../../Server/Utils/DataObservability/DataObservabilityAttentionCount";
@@ -15,8 +16,10 @@ import DataObservabilityAttentionReader, {
 import DataObservabilityIssues from "../../../Server/Utils/DataObservability/DataObservabilityIssues";
 import DataObservabilityReadScope, {
   DataObservabilityScope,
+  withConditions,
 } from "../../../Server/Utils/DataObservability/DataObservabilityReadScope";
 import DataAsset from "../../../Models/DatabaseModels/DataAsset";
+import DataCheck from "../../../Models/DatabaseModels/DataCheck";
 import DataAssetFeed, {
   DataAssetFeedEventType,
 } from "../../../Models/DatabaseModels/DataAssetFeed";
@@ -55,6 +58,9 @@ import {
 import {
   DataAttentionItem,
   DataAttentionKind,
+  DataCheckHealth,
+  DataCheckHealthAnswer,
+  sortDataAttentionItems,
 } from "../../../Types/DataObservability/DataObservabilityAttention";
 import { DataCheckType } from "../../../Types/DataObservability/DataCheckType";
 import { getDataPipelineLateAt } from "../../../Types/DataObservability/DataPipelineSchedule";
@@ -1339,6 +1345,103 @@ describePostgres(
       };
     };
 
+    interface TodaysChecks {
+      // The failing checks and those that could not run, worst first.
+      items: Array<DataAttentionItem>;
+      failingCheckCount: number;
+      // The checks a person made: dbt's tests are dbt's.
+      checkCount: number;
+    }
+
+    /*
+     * TODAY'S CHECKS, as the attention reader read them before #12988:
+     * every check its reader may read, read, and how each stands worked
+     * out - the failing ones and those that could not run told of.
+     */
+    const todaysChecks: (
+      props: DatabaseCommonInteractionProps,
+    ) => Promise<TodaysChecks> = async (
+      props: DatabaseCommonInteractionProps,
+    ): Promise<TodaysChecks> => {
+      const scope: DataObservabilityScope =
+        await DataObservabilityReadScope.get(project, props);
+      const checks: Array<DataCheck> = await DataCheckService.findBy({
+        query: withConditions<DataCheck>(scope.checkQuery, {
+          dataReconciliationId: QueryHelper.isNull(),
+        }),
+        select: {
+          _id: true,
+          name: true,
+          checkType: true,
+          dataAssetId: true,
+          dataStoreId: true,
+          dataAsset: { assetKey: true },
+          isEnabled: true,
+          lastRunAt: true,
+          lastRunStatus: true,
+          lastRunMessage: true,
+          monitorId: true,
+        },
+        skip: 0,
+        limit: 5_000,
+        props: { isRoot: true },
+      });
+      const health: Map<string, DataCheckHealthAnswer> =
+        await DataObservabilityAttentionReader.getCheckHealth({
+          projectId: project,
+          reader: props,
+          checks,
+        });
+      const items: Array<DataAttentionItem> = [];
+      let failingCheckCount: number = 0;
+
+      for (const check of checks) {
+        const answer: DataCheckHealthAnswer | undefined = health.get(
+          check.id!.toString(),
+        );
+
+        if (answer?.health === DataCheckHealth.Failing) {
+          failingCheckCount++;
+        }
+
+        if (
+          answer?.health !== DataCheckHealth.Failing &&
+          answer?.health !== DataCheckHealth.CouldNotRun
+        ) {
+          continue;
+        }
+
+        items.push({
+          kind:
+            answer.health === DataCheckHealth.Failing
+              ? DataAttentionKind.CheckFailing
+              : DataAttentionKind.CheckCouldNotRun,
+          name: check.name || "",
+          where: check.dataAsset?.assetKey || null,
+          message: check.lastRunMessage || null,
+          overdueBySeconds: 0,
+          since: check.lastRunAt
+            ? new Date(check.lastRunAt).toISOString()
+            : null,
+          dataStoreId: null,
+          dataAssetId: check.dataAssetId?.toString() || null,
+          dataPipelineId: null,
+          dataCheckId: check.id!.toString(),
+          dataProductId: null,
+          dataReconciliationId: null,
+          alert: answer.alert,
+        });
+      }
+
+      return {
+        items: sortDataAttentionItems(items),
+        failingCheckCount,
+        checkCount: checks.filter((check: DataCheck): boolean => {
+          return check.checkType !== DataCheckType.DbtTest;
+        }).length,
+      };
+    };
+
     const readOverview: (
       reader: Reader,
     ) => Promise<DataObservabilityOverview> = async (
@@ -1723,6 +1826,76 @@ describePostgres(
       expect(owned.schemaChangeCount).toBeGreaterThan(0);
       expect(owned.schemaChangeCount).toBeLessThan(whole.schemaChangeCount);
       expect(owned.assetCount).toBeLessThan(whole.assetCount / 5);
+    }, 300_000);
+
+    test("the checks told of are today's for every reader - the failing, those that could not run, in order - though only the checks that can need someone are read (#12988)", async () => {
+      // How many checks each reader's Issues read, and how many a person made of those they may read.
+      const reads: Map<Reader, { checksRead: number; checkCount: number }> =
+        new Map();
+
+      for (const reader of READERS) {
+        const props: DatabaseCommonInteractionProps = propsOf.get(
+          reader.userId.toString(),
+        )!;
+        const today: TodaysChecks = await todaysChecks(props);
+        const findBy: ReturnType<typeof jest.spyOn> = jest.spyOn(
+          DataCheckService,
+          "findBy",
+        );
+        const every: DataObservabilityIssuesResponse = await readEveryIssue(
+          reader,
+          {
+            kinds: [
+              DataAttentionKind.CheckFailing,
+              DataAttentionKind.CheckCouldNotRun,
+            ],
+          },
+        );
+        const checksRead: number = (
+          await Promise.all(
+            findBy.mock.results.map(
+              async (result: { value: unknown }): Promise<number> => {
+                return ((await result.value) as Array<unknown>).length;
+              },
+            ),
+          )
+        ).reduce((sum: number, rows: number) => {
+          return sum + rows;
+        }, 0);
+
+        findBy.mockRestore();
+
+        const overview: DataObservabilityOverview = await readOverview(reader);
+
+        expect({
+          reader: reader.name,
+          items: every.items,
+          failingCheckCount: overview.failingCheckCount,
+          checkCount: overview.setup.checkCount,
+        }).toEqual({
+          reader: reader.name,
+          items: JSON.parse(JSON.stringify(today.items)),
+          failingCheckCount: today.failingCheckCount,
+          checkCount: today.checkCount,
+        });
+
+        reads.set(reader, { checksRead, checkCount: today.checkCount });
+      }
+
+      /*
+       * Read: the checks with an alert, and those whose last run failed or
+       * errored - 150 of a thousand here - never the rest.
+       */
+      for (const reader of [member, viewer]) {
+        expect(reads.get(reader)!.checkCount).toBeGreaterThan(900);
+        expect(reads.get(reader)!.checksRead).toBeLessThan(200);
+      }
+
+      // Something to compare: failing checks and checks that could not run.
+      expect(
+        (await todaysChecks(propsOf.get(member.userId.toString())!)).items
+          .length,
+      ).toBeGreaterThan(50);
     }, 300_000);
 
     test("the Overview reads no table for its figures, and a narrowed reader's tables' ids alone (#12987)", async () => {
