@@ -1230,6 +1230,33 @@ export default class OnCallFeedText {
   }
 
   /*
+   * A run that went through its levels and reached nobody, held until a
+   * schedule of its policy begins its on-call hours (#12654): "On-call
+   * policy PolicyX found nobody on call: schedule Office hours is in its
+   * off hours. Waiting for on-call hours. Paging starts Mon 08:00
+   * (Europe/Copenhagen)." The last sentences are the run's status message.
+   */
+  public static getRunHeldForOnCallHoursMarkdown(data: {
+    policyLink: MarkdownText;
+    scheduleName?: string | undefined;
+    waitingMessage?: string | undefined;
+  }): string {
+    const scheduleName: string = (data.scheduleName || "").trim();
+    const message: string = (data.waitingMessage || "").trim();
+    const sentences: Array<MarkdownText> = [
+      scheduleName
+        ? mdText`${getPolicy(data.policyLink)} found nobody on call: schedule **${scheduleName}** is in its off hours.`
+        : mdText`${getPolicy(data.policyLink)} found nobody on call: its schedules are in their off hours.`,
+    ];
+
+    if (message) {
+      sentences.push(asSentence(message));
+    }
+
+    return FeedMarkdown.join(sentences, " ").toString();
+  }
+
+  /*
    * One step of a direct page: a person paged, acknowledged, skipped or
    * failed, or a team or a schedule it found nobody in.
    */

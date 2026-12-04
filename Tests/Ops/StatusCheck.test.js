@@ -1039,10 +1039,10 @@ describe("how npm runs it", () => {
     expect(ROOT_PACKAGE.scripts["status-check"]).toBe(
       "bash ./Tests/Scripts/status-check.sh",
     );
-    // The doctor's quiet run follows it, and only it (#6826).
+    // The doctor's quiet run follows it, and only it (#6826); the doctor's full run when it fails (#12806).
     expect(
       ROOT_PACKAGE.scripts.start.endsWith(
-        "&& npm run status-check && node ./Scripts/Install/Doctor.js --after-start",
+        "&& sh ./Scripts/Install/DoctorOnFailure.sh npm run status-check && node ./Scripts/Install/Doctor.js --after-start",
       ),
     ).toBe(true);
   });
@@ -1373,10 +1373,65 @@ describe("when OneUptime does not answer", () => {
     expect(result.output).toContain(
       "Nothing answered at localhost. If OneUptime's ingress is on another port, check that one: bash Tests/Scripts/status-check.sh localhost:<port>",
     );
-    expect(result.output).toContain(
-      "See what is running with npm run ps, and why something stopped with npm run logs.",
+    // The doctor first, which npm start runs right after (#12806).
+    expect(result.output.trim().split("\n").pop()).toBe(
+      "   Run npm run doctor to see why, and how to fix it. npm run ps shows what is running, and npm run logs why something stopped.",
     );
     expect(result.output).not.toContain("OneUptime is up!");
+  });
+
+  test("a backend that is ready once, then never again: it says it never held ready, and names npm run doctor", () => {
+    const directory = fs.mkdtempSync(
+      path.join(os.tmpdir(), "oneuptime-status-check-flapping-"),
+    );
+    const bin = path.join(directory, "bin");
+    const answered = path.join(directory, "answered");
+
+    try {
+      fs.mkdirSync(bin);
+      fs.writeFileSync(
+        path.join(directory, "config.env"),
+        configWith(["HOST=localhost"]),
+      );
+      // /status/ready answers 200 the first time only; every other address 200.
+      fs.writeFileSync(
+        path.join(bin, "curl"),
+        [
+          "#!/bin/sh",
+          'for last in "$@"; do :; done',
+          'case "$last" in',
+          "  */status/ready)",
+          `    if [ -e "${answered}" ]; then printf 503; exit 0; fi`,
+          `    : > "${answered}" ;;`,
+          "esac",
+          "printf 200",
+          "",
+        ].join("\n"),
+        { mode: 0o755 },
+      );
+      fs.writeFileSync(path.join(bin, "sleep"), "#!/bin/sh\nexit 0\n", {
+        mode: 0o755,
+      });
+
+      const result = spawnSync("bash", [STATUS_CHECK], {
+        cwd: directory,
+        env: { PATH: `${bin}${path.delimiter}${process.env.PATH}` },
+        encoding: "utf8",
+        timeout: 60 * 1000,
+      });
+      const lines = `${result.stdout || ""}${result.stderr || ""}`
+        .trim()
+        .split("\n");
+
+      expect(result.status).toBe(1);
+      expect(lines.slice(-3)).toEqual([
+        "❌ Error: backend never stayed ready for 5 checks in a row.",
+        "   It answered at least once, so this is a backend that is flapping rather than one that is down.",
+        "   Run npm run doctor to see why, and how to fix it.",
+      ]);
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
   });
 
   test.each([

@@ -7,6 +7,7 @@ import InstallationHealthUtil, {
 import { JSONObject } from "../JSON";
 import ProbeBehindUtil, { ProbeBehindBy } from "../Probe/ProbeBehind";
 import { ServerInstallKind } from "../ServerSetup/ServerSetupChecklist";
+import { readServerInstallKind } from "../InstallationHealth/InstallKindWords";
 import { translationKey, Translator } from "../Translator";
 import {
   CLICKHOUSE_DISK_FORECAST_CRITICAL_DAYS,
@@ -20,6 +21,18 @@ import {
   parseInstanceCapacityForecast,
   parseInstanceCapacityTrend,
 } from "./InstanceCapacityForecast";
+import {
+  QUEUE_WAIT_DEFAULT_LIMIT,
+  QUEUE_WAIT_SECONDS,
+  QueueJobsRunBy,
+  QueueJobsSetting,
+  QueueWaitLimit,
+  getQueueJobsSetting,
+  getQueueWaitLimit,
+  getQueueWaitShareOfLimit,
+  isQueueWaitNearLimit,
+  readQueueJobsRunByValue,
+} from "./QueueWait";
 
 /*
  * WHAT THIS SERVER IS ABOUT TO RUN OUT OF, AND THE ONE SETTING THAT GIVES
@@ -35,7 +48,9 @@ import {
  *     of memory, and the kernel's kill empties it.
  *   - Background jobs: how long the oldest job has waited in the queues the
  *     workers drain (INSTANCE_CAPACITY_QUEUES). A queue whose oldest job
- *     waits minutes is a queue the workers no longer keep up with.
+ *     waits minutes is a queue the workers no longer keep up with. Each
+ *     queue has its own limit (QueueWait, #12931): paging and the probes'
+ *     results cannot wait as long as bulk telemetry.
  *   - PostgreSQL connections: client backends against max_connections,
  *     past which PostgreSQL refuses every new connection.
  *   - ClickHouse's disk (#12783): the fullest writable local disk of any
@@ -133,10 +148,14 @@ export const VALKEY_MAXMEMORY_SHARE_WITH_PERSISTENCE_PERCENT: number = 60;
 
 /*
  * Background jobs: near the limit once the oldest waiting job has waited
- * ten minutes, healthy again once it waits less than two.
+ * ten minutes, healthy again once it waits less than two. The default:
+ * paging, the probes' results and subscriber fan-outs have limits of their
+ * own (QUEUE_WAIT_LIMITS, #12931).
  */
-export const QUEUE_BACKLOG_NEAR_LIMIT_MS: number = 10 * 60 * 1000;
-export const QUEUE_BACKLOG_HEALTHY_BELOW_MS: number = 2 * 60 * 1000;
+export const QUEUE_BACKLOG_NEAR_LIMIT_MS: number =
+  QUEUE_WAIT_DEFAULT_LIMIT.nearLimitMs;
+export const QUEUE_BACKLOG_HEALTHY_BELOW_MS: number =
+  QUEUE_WAIT_DEFAULT_LIMIT.healthyBelowMs;
 
 // What the queue check says when no job has waited a minute yet.
 const QUEUE_WAIT_WORTH_SAYING_MS: number = 60 * 1000;
@@ -266,11 +285,6 @@ export interface InstanceCapacityFacts {
     | undefined;
   // The ClickHouse page's settings for its disk; left out: the defaults.
   clickhouseDiskSettings?: InstanceCapacityClickhouseDiskSettings | undefined;
-  /*
-   * How the server was installed, for the setting that gives ClickHouse's
-   * disk more room; left out: unknown, and both installs' are named.
-   */
-  installKind?: ServerInstallKind | undefined;
   // The connected global probes. Null: they could not be read.
   probes: Array<InstanceCapacityProbeReading> | null;
   // Whether the server has a global probe at all, connected or not; null: unknown.
@@ -282,6 +296,17 @@ export interface InstanceCapacityFacts {
    * (TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT); 0 when it never does.
    */
   valkeyRefusePercent: number;
+  /*
+   * How the server was installed (getServerInstallKind), which each
+   * result's setting is worded for (#12793). Left out: both installs.
+   */
+  installKind?: ServerInstallKind | undefined;
+  /*
+   * Who runs the background jobs, the app or workers apart from it
+   * (readQueueJobsRunBy, #12931), which the Workers setting is worded for
+   * on an install OneUptime can tell. Left out: both.
+   */
+  queueJobsRunBy?: QueueJobsRunBy | undefined;
 }
 
 // Whether each check was near its limit when it was last evaluated.
@@ -372,6 +397,17 @@ export interface InstanceCapacityResult {
    */
   forecast?: InstanceCapacityForecast | undefined;
   trend?: Array<InstanceCapacityTrendPoint> | undefined;
+  /*
+   * The install its setting is worded for (#12793): Docker Compose's
+   * config.env, or the Helm chart's values. Left out, or Unknown, the
+   * setting names both, as it did before.
+   */
+  installKind?: ServerInstallKind | undefined;
+  /*
+   * The Workers setting only: who runs the background jobs (#12931), so
+   * it names the app's setting or the workers'. Left out: both.
+   */
+  queueJobsRunBy?: QueueJobsRunBy | undefined;
 }
 
 // The answer of GET /api/admin/health/capacity.
@@ -533,15 +569,65 @@ export const INSTANCE_CAPACITY_FORECASTS: {
   ),
 };
 
+// A setting's sentence, and the names it puts in its slots.
+export interface InstanceCapacitySettingSentence {
+  template: string;
+  slots: Record<string, string>;
+}
+
 /*
- * The setting that gives each check more room, in the words of the Helm
- * chart's values (HelmChart/Public/oneuptime/values.yaml) and, where one
- * value does the same, Docker Compose's config.env.
+ * ClickHouse's disk on each install (#12783). The Helm chart grows
+ * ClickHouse's volume in place when its storage class allows it, as
+ * diagnose.sh says; Docker Compose keeps ClickHouse's data in a volume on
+ * the server's own disk, which no setting of config.env sizes. Keeping
+ * less telemetry is the other way, on every install.
+ */
+export const INSTANCE_CAPACITY_CLICKHOUSE_DISK_SETTINGS: Readonly<
+  Record<
+    ServerInstallKind.DockerCompose | ServerInstallKind.Kubernetes,
+    InstanceCapacitySettingSentence
+  >
+> = {
+  [ServerInstallKind.DockerCompose]: {
+    template: translationKey(
+      "Give ClickHouse more disk: grow the disk of the server Docker Compose runs on, which holds the {{volume}} volume. Or keep less telemetry: lower its retention, or turn on automatic pruning on the ClickHouse page.",
+    ),
+    slots: {
+      volume: "clickhouse",
+    },
+  },
+  [ServerInstallKind.Kubernetes]: {
+    template: translationKey(
+      "Give ClickHouse more disk: raise {{size}} in the Helm values ({{altinitySize}} with the Altinity operator) and run {{upgrade}}. Or keep less telemetry: lower its retention, or turn on automatic pruning on the ClickHouse page.",
+    ),
+    slots: {
+      size: "clickhouse.persistence.size",
+      altinitySize: "clickhouseOperator.altinity.persistence.size",
+      upgrade: "helm upgrade",
+    },
+  },
+};
+
+/*
+ * The setting that gives each check more room. `template` and `slots`
+ * name it in the words of the Helm chart's values
+ * (HelmChart/Public/oneuptime/values.yaml) and, where one value does the
+ * same, Docker Compose's config.env: what a server that cannot tell how it
+ * was installed says. `on` names it for each install only (#12793):
+ * Docker Compose's config.env and the profiles of docker-compose.scale.yml,
+ * never a Helm value; the Helm values, never config.env.
  */
 export const INSTANCE_CAPACITY_SETTINGS: Readonly<
   Record<
     InstanceCapacitySetting,
-    { template: string; slots: Record<string, string> }
+    InstanceCapacitySettingSentence & {
+      on: Readonly<
+        Record<
+          ServerInstallKind.DockerCompose | ServerInstallKind.Kubernetes,
+          InstanceCapacitySettingSentence
+        >
+      >;
+    }
   >
 > = {
   [InstanceCapacitySetting.ValkeyMemory]: {
@@ -554,6 +640,33 @@ export const INSTANCE_CAPACITY_SETTINGS: Readonly<
       compose: "VALKEY_MAX_MEMORY",
       external: "maxmemory",
     },
+    /*
+     * Under the scale overlay (docker-compose.scale.yml) Valkey's
+     * maxmemory is SCALE_VALKEY_MAX_MEMORY, 4gb when it is empty, and
+     * VALKEY_MAX_MEMORY is not read.
+     */
+    on: {
+      [ServerInstallKind.DockerCompose]: {
+        template: translationKey(
+          "Give Valkey more memory: raise {{compose}} in config.env, or {{scale}} when you run the scale overlay (docker-compose.scale.yml). On an external Valkey, raise its {{external}}.",
+        ),
+        slots: {
+          compose: "VALKEY_MAX_MEMORY",
+          scale: "SCALE_VALKEY_MAX_MEMORY",
+          external: "maxmemory",
+        },
+      },
+      [ServerInstallKind.Kubernetes]: {
+        template: translationKey(
+          "Give Valkey more memory: raise {{memoryLimit}}, of which Valkey uses {{share}} ({{persistenceShare}} with persistence), or set {{maxmemory}}. On an external Valkey, raise its {{external}}.",
+        ),
+        slots: {
+          memoryLimit: "valkey.master.resources.limits.memory",
+          maxmemory: "valkey.maxmemory",
+          external: "maxmemory",
+        },
+      },
+    },
   },
   [InstanceCapacitySetting.Workers]: {
     template: translationKey(
@@ -563,6 +676,41 @@ export const INSTANCE_CAPACITY_SETTINGS: Readonly<
       kedaMaxReplicas: "worker.keda.maxReplicas",
       replicaCount: "worker.replicaCount",
     },
+    /*
+     * On Docker Compose the app runs the jobs, unless the worker profile
+     * of docker-compose.scale.yml does: config.env's COMPOSE_FILE and
+     * COMPOSE_PROFILES keep it on through npm start. On Kubernetes the
+     * app pods run them while worker.enabled is false, as it is by
+     * default. When OneUptime can tell which runs them, it names only
+     * that one's setting (QUEUE_JOBS_SETTINGS, #12931), as the QueueBacklog
+     * finding does.
+     */
+    on: {
+      [ServerInstallKind.DockerCompose]: {
+        template: translationKey(
+          "Let more workers run: start the worker profile of docker-compose.scale.yml ({{composeFile}} and {{composeProfiles}} in config.env, with {{disableQueueWorkers}}) and raise {{workerReplicas}}, or let each run more jobs at once with {{workerConcurrency}}.",
+        ),
+        slots: {
+          composeFile:
+            "COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml",
+          composeProfiles: "COMPOSE_PROFILES=worker",
+          disableQueueWorkers: "DISABLE_QUEUE_WORKERS=true",
+          workerReplicas: "WORKER_REPLICAS",
+          workerConcurrency: "WORKER_CONCURRENCY",
+        },
+      },
+      [ServerInstallKind.Kubernetes]: {
+        template: translationKey(
+          "Let more workers run: raise {{kedaMaxReplicas}} with KEDA, or {{replicaCount}}. While {{workerEnabled}} is false, the app pods run the jobs: raise {{appReplicaCount}}, or turn the worker tier on.",
+        ),
+        slots: {
+          kedaMaxReplicas: "worker.keda.maxReplicas",
+          replicaCount: "worker.replicaCount",
+          workerEnabled: "worker.enabled",
+          appReplicaCount: "app.replicaCount",
+        },
+      },
+    },
   },
   [InstanceCapacitySetting.TelemetryWriters]: {
     template: translationKey(
@@ -570,6 +718,24 @@ export const INSTANCE_CAPACITY_SETTINGS: Readonly<
     ),
     slots: {
       replicaCount: "telemetryWriter.replicaCount",
+    },
+    on: {
+      [ServerInstallKind.DockerCompose]: {
+        template: translationKey(
+          "The telemetry writers are turning inserts away: raise {{replicaCount}} in config.env.",
+        ),
+        slots: {
+          replicaCount: "TELEMETRY_WRITER_REPLICAS",
+        },
+      },
+      [ServerInstallKind.Kubernetes]: {
+        template: translationKey(
+          "The telemetry writers are turning inserts away: raise {{replicaCount}}.",
+        ),
+        slots: {
+          replicaCount: "telemetryWriter.replicaCount",
+        },
+      },
     },
   },
   [InstanceCapacitySetting.PgBouncer]: {
@@ -581,30 +747,47 @@ export const INSTANCE_CAPACITY_SETTINGS: Readonly<
       maxOpenConnections: "deployment.databaseMaxOpenConnections",
       maxConnections: "max_connections",
     },
+    // Docker Compose sets no pool size of its own on the app.
+    on: {
+      [ServerInstallKind.DockerCompose]: {
+        template: translationKey(
+          "Turn on PgBouncer: start the pgbouncer profile of docker-compose.scale.yml ({{composeFile}} and {{composeProfiles}} in config.env), with {{databaseHost}} and {{databasePort}}. Or raise PostgreSQL's {{maxConnections}}.",
+        ),
+        slots: {
+          composeFile:
+            "COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml",
+          composeProfiles: "COMPOSE_PROFILES=pgbouncer",
+          databaseHost: "DATABASE_HOST=pgbouncer",
+          databasePort: "DATABASE_PORT=6432",
+          maxConnections: "POSTGRES_MAX_CONNECTIONS",
+        },
+      },
+      [ServerInstallKind.Kubernetes]: {
+        template: translationKey(
+          "Turn on PgBouncer ({{pgbouncer}}), lower {{maxOpenConnections}}, or raise PostgreSQL's {{maxConnections}}.",
+        ),
+        slots: {
+          pgbouncer: "pgbouncer.enabled: true",
+          maxOpenConnections: "deployment.databaseMaxOpenConnections",
+          maxConnections: "max_connections",
+        },
+      },
+    },
   },
   /*
-   * The Helm chart grows ClickHouse's volume in place when its storage
-   * class allows it, as diagnose.sh says; Docker Compose keeps ClickHouse's
-   * data in a volume on the server's own disk. Keeping less telemetry is
-   * the other way, on every install.
+   * ClickHouse's disk (#12783): the result's setting is already this
+   * install's, and `on` names each install's sentence as the other
+   * settings' do (#12793).
    */
   [InstanceCapacitySetting.ClickhouseDiskKubernetes]: {
-    template: translationKey(
-      "Give ClickHouse more disk: raise {{size}} in the Helm values ({{altinitySize}} with the Altinity operator) and run {{upgrade}}. Or keep less telemetry: lower its retention, or turn on automatic pruning on the ClickHouse page.",
-    ),
-    slots: {
-      size: "clickhouse.persistence.size",
-      altinitySize: "clickhouseOperator.altinity.persistence.size",
-      upgrade: "helm upgrade",
-    },
+    ...INSTANCE_CAPACITY_CLICKHOUSE_DISK_SETTINGS[ServerInstallKind.Kubernetes],
+    on: INSTANCE_CAPACITY_CLICKHOUSE_DISK_SETTINGS,
   },
   [InstanceCapacitySetting.ClickhouseDiskDockerCompose]: {
-    template: translationKey(
-      "Give ClickHouse more disk: grow the disk of the server Docker Compose runs on, which holds the {{volume}} volume. Or keep less telemetry: lower its retention, or turn on automatic pruning on the ClickHouse page.",
-    ),
-    slots: {
-      volume: "clickhouse",
-    },
+    ...INSTANCE_CAPACITY_CLICKHOUSE_DISK_SETTINGS[
+      ServerInstallKind.DockerCompose
+    ],
+    on: INSTANCE_CAPACITY_CLICKHOUSE_DISK_SETTINGS,
   },
   [InstanceCapacitySetting.ClickhouseDisk]: {
     template: translationKey(
@@ -614,6 +797,7 @@ export const INSTANCE_CAPACITY_SETTINGS: Readonly<
       size: "clickhouse.persistence.size",
       upgrade: "helm upgrade",
     },
+    on: INSTANCE_CAPACITY_CLICKHOUSE_DISK_SETTINGS,
   },
   /*
    * The check names the global probe furthest behind, whichever it is, and
@@ -633,6 +817,29 @@ export const INSTANCE_CAPACITY_SETTINGS: Readonly<
       name1: "GLOBAL_PROBE_1_NAME",
       compose2: "GLOBAL_PROBE_2_MONITORING_WORKERS",
       name2: "GLOBAL_PROBE_2_NAME",
+    },
+    on: {
+      [ServerInstallKind.DockerCompose]: {
+        template: translationKey(
+          "Let the probe check more monitors at once, and give it the CPU and memory to match: raise {{compose1}} in config.env if {{name1}} is the probe's name, or {{compose2}} if {{name2}} is.",
+        ),
+        slots: {
+          compose1: "GLOBAL_PROBE_1_MONITORING_WORKERS",
+          name1: "GLOBAL_PROBE_1_NAME",
+          compose2: "GLOBAL_PROBE_2_MONITORING_WORKERS",
+          name2: "GLOBAL_PROBE_2_NAME",
+        },
+      },
+      [ServerInstallKind.Kubernetes]: {
+        template: translationKey(
+          "Run more replicas of the probe, or let it check more monitors at once: raise its {{replicaCount}}, {{monitoringWorkers}} or {{monitorFetchLimit}} in the Helm values.",
+        ),
+        slots: {
+          replicaCount: "replicaCount",
+          monitoringWorkers: "monitoringWorkers",
+          monitorFetchLimit: "monitorFetchLimit",
+        },
+      },
     },
   },
 };
@@ -684,8 +891,9 @@ export default class InstanceCapacityUtil {
     nearLimitBefore?: InstanceCapacityNearLimitBefore | undefined;
   }): Array<InstanceCapacityResult> {
     const before: InstanceCapacityNearLimitBefore = data.nearLimitBefore || {};
+    const installKind: ServerInstallKind | undefined = data.facts.installKind;
 
-    return [
+    const results: Array<InstanceCapacityResult> = [
       InstanceCapacityUtil.evaluateValkey({
         readings: data.facts.valkey,
         refusePercent: data.facts.valkeyRefusePercent,
@@ -714,6 +922,28 @@ export default class InstanceCapacityUtil {
         wasNearLimit: Boolean(before[InstanceCapacityCheck.ProbeBacklog]),
       }),
     ];
+
+    const queueJobsRunBy: QueueJobsRunBy | undefined =
+      data.facts.queueJobsRunBy;
+
+    /*
+     * Each setting in the words of this install (#12793), and the
+     * workers' in the words of who runs the jobs (#12931).
+     */
+    return installKind || queueJobsRunBy
+      ? results.map(
+          (result: InstanceCapacityResult): InstanceCapacityResult => {
+            return {
+              ...result,
+              ...(installKind ? { installKind: installKind } : {}),
+              ...(queueJobsRunBy &&
+              result.setting === InstanceCapacitySetting.Workers
+                ? { queueJobsRunBy: queueJobsRunBy }
+                : {}),
+            };
+          },
+        )
+      : results;
   }
 
   /*
@@ -864,10 +1094,12 @@ export default class InstanceCapacityUtil {
   }
 
   /*
-   * Background jobs: the queue whose oldest job has waited longest. One
-   * that could not be read leaves the check Unknown unless another is
-   * behind. While a telemetry writer turns inserts away, a Telemetry queue
-   * that waits is theirs to fix, not the workers'.
+   * Background jobs: near the limit while a queue's oldest job has waited
+   * past that queue's own limit (QueueWait, #12931), naming the queue
+   * furthest past it; otherwise the queue whose oldest job has waited
+   * longest. One that could not be read leaves the check Unknown unless
+   * another is behind. While a telemetry writer turns inserts away, a
+   * Telemetry queue that waits is theirs to fix, not the workers'.
    */
   public static evaluateQueues(data: {
     readings: Array<InstanceCapacityQueueReading>;
@@ -881,6 +1113,7 @@ export default class InstanceCapacityUtil {
     };
 
     let oldest: InstanceCapacityQueueDetail | null = null;
+    let furthestPastLimit: InstanceCapacityQueueDetail | null = null;
     let isAnyUnread: boolean = data.readings.length === 0;
 
     for (const reading of data.readings) {
@@ -892,22 +1125,34 @@ export default class InstanceCapacityUtil {
         continue;
       }
 
-      if (!oldest || reading.oldestWaitingMs > oldest.oldestWaitingMs) {
-        oldest = {
-          queue: reading.queue,
-          oldestWaitingMs: reading.oldestWaitingMs,
-        };
+      const detail: InstanceCapacityQueueDetail = {
+        queue: reading.queue,
+        oldestWaitingMs: reading.oldestWaitingMs,
+      };
+
+      if (!oldest || detail.oldestWaitingMs > oldest.oldestWaitingMs) {
+        oldest = detail;
+      }
+
+      if (
+        isQueueWaitNearLimit({
+          queue: detail.queue,
+          oldestWaitingMs: detail.oldestWaitingMs,
+          wasNearLimit: data.wasNearLimit,
+        }) &&
+        (!furthestPastLimit ||
+          getQueueWaitShareOfLimit(detail) >
+            getQueueWaitShareOfLimit(furthestPastLimit))
+      ) {
+        furthestPastLimit = detail;
       }
     }
 
-    const isNearLimit: boolean = Boolean(
-      oldest &&
-        (data.wasNearLimit
-          ? oldest.oldestWaitingMs >= QUEUE_BACKLOG_HEALTHY_BELOW_MS
-          : oldest.oldestWaitingMs >= QUEUE_BACKLOG_NEAR_LIMIT_MS),
-    );
+    const isNearLimit: boolean = Boolean(furthestPastLimit);
+    const named: InstanceCapacityQueueDetail | null =
+      furthestPastLimit || oldest;
 
-    if (!oldest || (!isNearLimit && isAnyUnread)) {
+    if (!named || (!isNearLimit && isAnyUnread)) {
       return base;
     }
 
@@ -916,10 +1161,10 @@ export default class InstanceCapacityUtil {
       state: isNearLimit
         ? InstanceCapacityState.NearLimit
         : InstanceCapacityState.Healthy,
-      queue: oldest,
+      queue: named,
       setting:
         data.isTelemetryWriterShedding &&
-        oldest.queue === INSTANCE_CAPACITY_TELEMETRY_QUEUE
+        named.queue === INSTANCE_CAPACITY_TELEMETRY_QUEUE
           ? InstanceCapacitySetting.TelemetryWriters
           : InstanceCapacitySetting.Workers,
     };
@@ -1374,7 +1619,12 @@ export default class InstanceCapacityUtil {
       state: INSTANCE_CAPACITY_STATES[result.state],
       measure: InstanceCapacityUtil.getMeasure(result, translator),
       limits: InstanceCapacityUtil.getLimits(result, translator),
-      setting: InstanceCapacityUtil.getSetting(result.setting, translator),
+      setting: InstanceCapacityUtil.getSetting(
+        result.setting,
+        translator,
+        result.installKind,
+        result.queueJobsRunBy,
+      ),
       forecast: InstanceCapacityUtil.getForecastWords(result, translator),
     };
   }
@@ -1624,8 +1874,19 @@ export default class InstanceCapacityUtil {
     );
   }
 
-  // A wait in the largest whole unit that fits: "14 minutes", "3 hours".
+  /*
+   * A wait in the largest whole unit that fits: "14 minutes", "3 hours".
+   * Under a minute, in seconds ("30 seconds"), as a queue's own limit can
+   * be (QUEUE_WAIT_LIMITS, #12931).
+   */
   public static formatDuration(ms: number, translator: Translator): string {
+    if (ms > 0 && ms < 60 * 1000) {
+      return translator.translatePlural(
+        { one: QUEUE_WAIT_SECONDS.one, other: QUEUE_WAIT_SECONDS.other },
+        Math.max(1, Math.round(ms / 1000)),
+      );
+    }
+
     const amount: ProbeBehindBy = ProbeBehindUtil.getBehindByAmount(
       Math.max(0, ms),
     );
@@ -1678,7 +1939,14 @@ export default class InstanceCapacityUtil {
     }
 
     if (result.queue) {
-      if (result.queue.oldestWaitingMs < QUEUE_WAIT_WORTH_SAYING_MS) {
+      /*
+       * A queue with a limit under a minute stays near it until its
+       * oldest job waits less than that (#12931): say how long, then.
+       */
+      if (
+        result.queue.oldestWaitingMs < QUEUE_WAIT_WORTH_SAYING_MS &&
+        result.state !== InstanceCapacityState.NearLimit
+      ) {
         return translator.translateTemplate(
           INSTANCE_CAPACITY_MEASURES.queueNoneWaiting,
         );
@@ -1802,19 +2070,25 @@ export default class InstanceCapacityUtil {
 
         return limits;
       }
-      case InstanceCapacityCheck.QueueBacklog:
+      case InstanceCapacityCheck.QueueBacklog: {
+        // The limit of the queue named: each has its own (#12931).
+        const limit: QueueWaitLimit = result.queue
+          ? getQueueWaitLimit(result.queue.queue)
+          : QUEUE_WAIT_DEFAULT_LIMIT;
+
         return [
           translator.translateTemplate(INSTANCE_CAPACITY_LIMITS.nearLimit, {
             nearLimit: InstanceCapacityUtil.formatDuration(
-              QUEUE_BACKLOG_NEAR_LIMIT_MS,
+              limit.nearLimitMs,
               translator,
             ),
             healthyBelow: InstanceCapacityUtil.formatDuration(
-              QUEUE_BACKLOG_HEALTHY_BELOW_MS,
+              limit.healthyBelowMs,
               translator,
             ),
           }),
         ];
+      }
       case InstanceCapacityCheck.PostgresConnections:
         return [
           translator.translateTemplate(INSTANCE_CAPACITY_LIMITS.nearLimit, {
@@ -1875,12 +2149,49 @@ export default class InstanceCapacityUtil {
     }
   }
 
+  /*
+   * A setting's sentence for the install named: its own on Docker Compose
+   * and on Kubernetes, the one that names both otherwise (#12793). The
+   * workers', when who runs the jobs is known too, names only theirs
+   * (getQueueJobsSetting, #12931): the QueueBacklog finding's own fix.
+   */
+  public static getSettingSentence(
+    setting: InstanceCapacitySetting,
+    installKind?: ServerInstallKind | undefined,
+    queueJobsRunBy?: QueueJobsRunBy | undefined,
+  ): InstanceCapacitySettingSentence {
+    const settings: (typeof INSTANCE_CAPACITY_SETTINGS)[InstanceCapacitySetting] =
+      INSTANCE_CAPACITY_SETTINGS[setting];
+    const queueJobs: QueueJobsSetting | null =
+      setting === InstanceCapacitySetting.Workers
+        ? getQueueJobsSetting({
+            installKind: installKind,
+            runBy: queueJobsRunBy,
+          })
+        : null;
+
+    if (queueJobs) {
+      return queueJobs;
+    }
+
+    return installKind === ServerInstallKind.DockerCompose ||
+      installKind === ServerInstallKind.Kubernetes
+      ? settings.on[installKind]
+      : { template: settings.template, slots: settings.slots };
+  }
+
   private static getSetting(
     setting: InstanceCapacitySetting,
     translator: Translator,
+    installKind?: ServerInstallKind | undefined,
+    queueJobsRunBy?: QueueJobsRunBy | undefined,
   ): InstanceCapacitySettingWords {
-    const words: { template: string; slots: Record<string, string> } =
-      INSTANCE_CAPACITY_SETTINGS[setting];
+    const words: InstanceCapacitySettingSentence =
+      InstanceCapacityUtil.getSettingSentence(
+        setting,
+        installKind,
+        queueJobsRunBy,
+      );
 
     return {
       template: words.template,
@@ -1981,6 +2292,22 @@ export default class InstanceCapacityUtil {
 
     if (value["isNotApplicable"] === true) {
       result.isNotApplicable = true;
+    }
+
+    const installKind: ServerInstallKind | undefined = readServerInstallKind(
+      value["installKind"],
+    );
+
+    if (installKind) {
+      result.installKind = installKind;
+    }
+
+    const queueJobsRunBy: QueueJobsRunBy | undefined = readQueueJobsRunByValue(
+      value["queueJobsRunBy"],
+    );
+
+    if (queueJobsRunBy) {
+      result.queueJobsRunBy = queueJobsRunBy;
     }
 
     const refusePercent: number | null = readCount(value["refusePercent"]);

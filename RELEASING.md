@@ -27,7 +27,9 @@ section says how to title a change.
   `.github/workflows/release.yml` ("Push Release Images to Docker Hub and GitHub
   Container Registry"). It refuses a version that already has a GitHub release.
 - The run builds and pushes every image (Docker Hub and GHCR), runs the release
-  E2E suites (SaaS, self-hosted, enterprise) against those images, checks that
+  E2E suites (SaaS, self-hosted, enterprise) against those images, runs the
+  release before on the database this release migrated
+  (`test-previous-release-on-new-schema`, see "When the release run fails"), checks that
   the docs' screenshots still show the pages they picture (`docs-screens`, the
   Docs Screenshots workflow), publishes the npm packages and the Terraform
   provider, then:
@@ -299,6 +301,28 @@ Keep `PrioritizeReleaseRuns.sh` running through it. The release is out when
   run's build over the release's files, whose SHA-256s the package managers
   recorded. A run whose `draft-github-release` has the step "Look for this
   version's published release" is safe to re-run.
+- `test-previous-release-on-new-schema` failed, and `push-release-tags` waits
+  for it. It runs the release before (the newest release tag below `VERSION`)
+  as a Helm rollout and a rollback run it: on a new database with its own smoke
+  specs (step 1), then this release on that database, whose app runs its
+  migrations (step 2), then the release before's services again on this
+  release's schema, with the same specs (step 3). Its log says which step
+  failed:
+  - Step 1: the release before, its images or the runner, not this release.
+    Re-run the job.
+  - Step 2: this release did not start on a database the release before had
+    used. A migration that fails on rows (a `NOT NULL` column added without a
+    default, say) fails every upgrade: fix it in the release branch, as in
+    step 5. A registry or runner failure: re-run the job.
+  - Step 3: the release before does not work on the schema this release's
+    migrations leave. Step 2's log lists those migrations, and the app's errors
+    in step 3's log name the column or table. That is a failure in the code:
+    change the migration in the release branch so the release before keeps
+    working
+    ([Docs/migrations/README.md](Docs/migrations/README.md#the-release-before-keeps-working)),
+    as in step 5.
+  - "has none of the smoke specs": `SMOKE_SPECS` in `release.yml` names none
+    the release before has. Name some it has.
 - `docs-screens / Draw every docs screenshot again` failed: a docs screenshot
   no longer shows its page, and `push-release-tags` waits for it. Its log names
   the shots. That is a failure in the code: draw them again in the release

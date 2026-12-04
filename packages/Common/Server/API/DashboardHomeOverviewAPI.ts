@@ -46,6 +46,7 @@ import AIInsightStatus from "../../Types/AI/AIInsightStatus";
 import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import Includes from "../../Types/BaseDatabase/Includes";
 import IsNull from "../../Types/BaseDatabase/IsNull";
+import OwnedBy, { OWNED_BY_QUERY_KEY } from "../../Types/BaseDatabase/OwnedBy";
 import SortOrder from "../../Types/BaseDatabase/SortOrder";
 import OneUptimeDate from "../../Types/Date";
 import { DataAttentionItem } from "../../Types/DataObservability/DataObservabilityAttention";
@@ -105,6 +106,15 @@ import SecurityCaseStatuses from "../../Utils/SecurityCase/SecurityCaseStatuses"
  *   - Everything asked for is read in parallel. A part or total the reader
  *     may not read fails the request, as its own request failed the batch
  *     before: Home says so, as it did.
+ *   - Filtered by owner (#12701), the request sends the Owner chip's filter
+ *     (DashboardHomeOverviewRequest.owners), and each part's query carries
+ *     it under "owners", as the list it opens sends it (withOwners below).
+ *     So it is answered as that list answers it: inside the same query,
+ *     held to the owner tables' read permission (QueryPermission), with Me
+ *     and My teams read for the person asking (OwnedByFilter.readForCaller).
+ *     It only ever narrows a part. The totals are never filtered: they say
+ *     whether the project has monitors and SLOs at all. Nor are the
+ *     signals below, which have no owners: a filtered Home asks for none.
  *
  * Only the project the request is for (its tenant) is read, whatever the
  * request says: Home is one project's.
@@ -282,9 +292,33 @@ export const readTotal: <TModel extends BaseModel>(data: {
   return count.toNumber();
 };
 
+/*
+ * A part's query with the Owner chip's filter (#12701) under "owners", as
+ * the list the part opens sends it, or the query as it is when Home is not
+ * filtered.
+ */
+export const withOwners: <TModel extends BaseModel>(
+  query: Query<TModel>,
+  ownedBy: OwnedBy | null,
+) => Query<TModel> = <TModel extends BaseModel>(
+  query: Query<TModel>,
+  ownedBy: OwnedBy | null,
+): Query<TModel> => {
+  if (!ownedBy) {
+    return query;
+  }
+
+  return {
+    ...query,
+    [OWNED_BY_QUERY_KEY]: ownedBy,
+  } as unknown as Query<TModel>;
+};
+
 type PartRead = (data: {
   projectId: ObjectID;
   props: DatabaseCommonInteractionProps;
+  // What the Owner chip matches, or null for the whole project.
+  ownedBy: OwnedBy | null;
 }) => Promise<DashboardHomeOverviewPartJSON>;
 
 /*
@@ -299,6 +333,7 @@ export const HOME_OVERVIEW_PART_READS: Record<HomeOverviewPart, PartRead> = {
   [HomeOverviewPart.ActiveIncidents]: async (data: {
     projectId: ObjectID;
     props: DatabaseCommonInteractionProps;
+    ownedBy: OwnedBy | null;
   }): Promise<DashboardHomeOverviewPartJSON> => {
     const stateIds: Array<ObjectID> =
       await IncidentStateService.getUnresolvedIncidentStateIds(data.projectId);
@@ -311,10 +346,13 @@ export const HOME_OVERVIEW_PART_READS: Record<HomeOverviewPart, PartRead> = {
     return readPage<Incident>({
       service: IncidentService,
       modelType: Incident,
-      query: {
-        projectId: data.projectId,
-        currentIncidentStateId: new Includes(stateIds),
-      },
+      query: withOwners<Incident>(
+        {
+          projectId: data.projectId,
+          currentIncidentStateId: new Includes(stateIds),
+        },
+        data.ownedBy,
+      ),
       select: {
         _id: true,
         title: true,
@@ -345,6 +383,7 @@ export const HOME_OVERVIEW_PART_READS: Record<HomeOverviewPart, PartRead> = {
   [HomeOverviewPart.ActiveAlerts]: async (data: {
     projectId: ObjectID;
     props: DatabaseCommonInteractionProps;
+    ownedBy: OwnedBy | null;
   }): Promise<DashboardHomeOverviewPartJSON> => {
     const stateIds: Array<ObjectID> =
       await AlertStateService.getUnresolvedAlertStateIds(data.projectId);
@@ -356,10 +395,13 @@ export const HOME_OVERVIEW_PART_READS: Record<HomeOverviewPart, PartRead> = {
     return readPage<Alert>({
       service: AlertService,
       modelType: Alert,
-      query: {
-        projectId: data.projectId,
-        currentAlertStateId: new Includes(stateIds),
-      },
+      query: withOwners<Alert>(
+        {
+          projectId: data.projectId,
+          currentAlertStateId: new Includes(stateIds),
+        },
+        data.ownedBy,
+      ),
       select: {
         _id: true,
         title: true,
@@ -394,16 +436,20 @@ export const HOME_OVERVIEW_PART_READS: Record<HomeOverviewPart, PartRead> = {
   [HomeOverviewPart.NotOperationalMonitors]: async (data: {
     projectId: ObjectID;
     props: DatabaseCommonInteractionProps;
+    ownedBy: OwnedBy | null;
   }): Promise<DashboardHomeOverviewPartJSON> => {
     return readPage<Monitor>({
       service: MonitorService,
       modelType: Monitor,
-      query: {
-        projectId: data.projectId,
-        ...(NotOperationalMonitorQuery.getQuery(
-          data.projectId,
-        ) as Query<Monitor>),
-      },
+      query: withOwners<Monitor>(
+        {
+          projectId: data.projectId,
+          ...(NotOperationalMonitorQuery.getQuery(
+            data.projectId,
+          ) as Query<Monitor>),
+        },
+        data.ownedBy,
+      ),
       select: {
         _id: true,
         name: true,
@@ -430,6 +476,7 @@ export const HOME_OVERVIEW_PART_READS: Record<HomeOverviewPart, PartRead> = {
   [HomeOverviewPart.OngoingMaintenance]: async (data: {
     projectId: ObjectID;
     props: DatabaseCommonInteractionProps;
+    ownedBy: OwnedBy | null;
   }): Promise<DashboardHomeOverviewPartJSON> => {
     const stateIds: Array<ObjectID> =
       await ScheduledMaintenanceStateService.getInProgressScheduledMaintenanceStateIds(
@@ -443,10 +490,13 @@ export const HOME_OVERVIEW_PART_READS: Record<HomeOverviewPart, PartRead> = {
     return readPage<ScheduledMaintenance>({
       service: ScheduledMaintenanceService,
       modelType: ScheduledMaintenance,
-      query: {
-        projectId: data.projectId,
-        currentScheduledMaintenanceStateId: new Includes(stateIds),
-      },
+      query: withOwners<ScheduledMaintenance>(
+        {
+          projectId: data.projectId,
+          currentScheduledMaintenanceStateId: new Includes(stateIds),
+        },
+        data.ownedBy,
+      ),
       select: {
         _id: true,
         title: true,
@@ -475,16 +525,20 @@ export const HOME_OVERVIEW_PART_READS: Record<HomeOverviewPart, PartRead> = {
   [HomeOverviewPart.SlosNeedingAttention]: async (data: {
     projectId: ObjectID;
     props: DatabaseCommonInteractionProps;
+    ownedBy: OwnedBy | null;
   }): Promise<DashboardHomeOverviewPartJSON> => {
     return readPage<ServiceLevelObjective>({
       service: ServiceLevelObjectiveService,
       modelType: ServiceLevelObjective,
-      query: {
-        projectId: data.projectId,
-        isEnabled: true,
-        isArchived: false,
-        sloStatus: new Includes([...SLO_STATUSES_AT_RISK]),
-      },
+      query: withOwners<ServiceLevelObjective>(
+        {
+          projectId: data.projectId,
+          isEnabled: true,
+          isArchived: false,
+          sloStatus: new Includes([...SLO_STATUSES_AT_RISK]),
+        },
+        data.ownedBy,
+      ),
       select: {
         _id: true,
         name: true,
@@ -506,6 +560,10 @@ type TotalRead = (data: {
   props: DatabaseCommonInteractionProps;
 }) => Promise<number>;
 
+/*
+ * The totals are the project's, whoever owns what: they are never read with
+ * the owner filter (#12701).
+ */
 export const HOME_OVERVIEW_TOTAL_READS: Record<HomeOverviewTotal, TotalRead> = {
   // Every monitor that is not archived.
   [HomeOverviewTotal.TotalMonitors]: (data: {
@@ -930,6 +988,9 @@ export const readDashboardHomeOverview: (data: {
     isMultiTenantRequest: undefined,
   };
 
+  // The parts only: the totals and the signals stay the project's.
+  const ownedBy: OwnedBy | null = data.request.owners || null;
+
   // The signals start first, beside the parts and totals, each kept apart.
   const signals: Array<SignalReading> = (data.request.signals || []).map(
     (signal: HomeOverviewSignal): SignalReading => {
@@ -948,7 +1009,11 @@ export const readDashboardHomeOverview: (data: {
         ): Promise<[HomeOverviewPart, DashboardHomeOverviewPartJSON]> => {
           return [
             part,
-            await HOME_OVERVIEW_PART_READS[part]({ projectId, props }),
+            await HOME_OVERVIEW_PART_READS[part]({
+              projectId,
+              props,
+              ownedBy,
+            }),
           ];
         },
       ),

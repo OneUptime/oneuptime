@@ -87,8 +87,11 @@ const saveAt = indexWhere((step) => {
 const browsersAloneAt = indexWhere((step) => {
   return /\bplaywright\s+install\s+chromium\s+firefox$/.test(command(step));
 });
+// The suite runs in shards, each its share (see the last describe below).
+const SHARDED_SUITE =
+  "cd packages/Probe && npm run test -- --shard=${{ matrix.shard }}/${{ strategy.job-total }}";
 const testAt = indexWhere((step) => {
-  return command(step) === "cd packages/Probe && npm run test";
+  return command(step) === SHARDED_SUITE;
 });
 const mirrorInstalls = steps
   .map((step, index) => {
@@ -231,5 +234,33 @@ describe(`${WORKFLOW}: what apt installs comes from the Actions cache`, () => {
 
     // 7 minutes for checkout, Node and the npm installs, as BrowserInstallLimits counts them.
     expect(Number(job["timeout-minutes"])).toBeGreaterThanOrEqual(limited + 7);
+  });
+});
+
+/*
+ * One job ran the whole suite until it outgrew its step's 20 minutes (the
+ * 18.4.0 release branch, 2026-12-04): it runs in shards, each with the
+ * step's own limit, and one slow shard does not cancel the rest.
+ */
+describe(`${WORKFLOW}: the suite runs in shards`, () => {
+  test("the job is a matrix of at least three shards, none cancelled by another's failure", () => {
+    expect(job.strategy["fail-fast"]).toBe(false);
+    expect(job.strategy.matrix.shard.length).toBeGreaterThanOrEqual(3);
+    expect(job.strategy.matrix.shard).toEqual(
+      job.strategy.matrix.shard.map((_shard, index) => {
+        return index + 1;
+      }),
+    );
+  });
+
+  test("each shard runs its share of the suite, and names itself so", () => {
+    expect(command(steps[testAt])).toBe(SHARDED_SUITE);
+    expect(job.name).toBe(
+      "test (${{ matrix.shard }}/${{ strategy.job-total }})",
+    );
+  });
+
+  test("a shard keeps the 20 minutes of its own the whole suite had", () => {
+    expect(Number(steps[testAt]["timeout-minutes"])).toBe(20);
   });
 });

@@ -48,6 +48,13 @@ const ADMIN_LOCALES: string = path.resolve(
 
 // The reference the fixture's failed read names (Fixture/Answers.js).
 const REFERENCE: string = "9c4e1a07";
+// The logs command where-to-look draws, the reference filled in (#12824).
+const LOGS_COMMAND: string = `npm run doctor -- --logs --reference ${REFERENCE}`;
+
+// A where-to-look sentence as it is drawn: its command with the reference.
+function withReference(sentence: string): string {
+  return sentence.replace("npm run doctor -- --logs", LOGS_COMMAND);
+}
 
 // The card's words, in English: the keys of the Admin Dashboard's locales.
 const WORDS: {
@@ -406,22 +413,22 @@ test.describe("Admin > OneUptime Health: What needs attention", () => {
     // Where to look: the doctor's command, one box on one line, with a copy button.
     const whereToLook: Locator = card.getByTestId("error-where-to-look");
 
-    expect(spaced(await readText(whereToLook))).toBe(spaced(WORDS.whereToLook));
+    expect(spaced(await readText(whereToLook))).toBe(
+      spaced(withReference(WORDS.whereToLook)),
+    );
 
     const command: Locator = whereToLook.getByTestId(
       "error-where-to-look-command",
     );
 
-    await expect(command.locator("code")).toHaveText(
-      "npm run doctor -- --logs",
-    );
+    await expect(command.locator("code")).toHaveText(LOGS_COMMAND);
     expect(await linesOf(command.locator("code"))).toBe(1);
     await command.getByRole("button").click();
     expect(
       await page.evaluate(async (): Promise<string> => {
         return await navigator.clipboard.readText();
       }),
-    ).toBe("npm run doctor -- --logs");
+    ).toBe(LOGS_COMMAND);
 
     // The reader is on OneUptime Health: nothing sends them to it.
     await expect(card.getByTestId("error-open-health")).toHaveCount(0);
@@ -465,14 +472,14 @@ test.describe("Admin > OneUptime Health: What needs attention", () => {
     const whereToLook: Locator = card.getByTestId("error-where-to-look");
 
     expect(spaced(await readText(whereToLook))).toBe(
-      spaced(adminWord("fa", WORDS.whereToLook)),
+      spaced(withReference(adminWord("fa", WORDS.whereToLook))),
     );
 
     const code: Locator = whereToLook
       .getByTestId("error-where-to-look-command")
       .locator("code");
 
-    await expect(code).toHaveText("npm run doctor -- --logs");
+    await expect(code).toHaveText(LOGS_COMMAND);
     await expect(code).toHaveAttribute("dir", "ltr");
     expect(await linesOf(code)).toBe(1);
     await expectNoSidewaysScroll(page, { message: "Persian reference, 390" });
@@ -557,40 +564,40 @@ test.describe("Admin > OneUptime Health: What needs attention", () => {
 });
 
 test.describe("Admin > OneUptime Health on the Community Edition", () => {
-  test("the Enterprise live overview is a short note, and the tools every edition has are a click away, under what needs attention", async ({
+  test("what needs attention comes first, the side menu is the way to the other pages, and the Enterprise Edition is one quiet line at the end", async ({
     page,
   }: {
     page: Page;
   }) => {
     const card: Locator = await open(page);
+    const note: Locator = page.getByTestId("enterprise-health-note");
 
-    await expect(page.getByText("Live instance health")).toBeVisible();
+    await expect(note).toBeVisible();
+    // A line with a link, not a card with a button (#12795).
+    await expect(note.getByRole("button")).toHaveCount(0);
 
-    const tools: Locator = page
-      .getByText("Available on every edition")
-      .locator("xpath=ancestor::div[.//a][1]");
+    // No grid of links repeating the side menu.
+    await expect(page.getByText("Available on every edition")).toHaveCount(0);
 
     for (const [name, route] of [
-      ["ClickHouse", "/admin/health/clickhouse"],
-      ["Instance Logs", "/admin/health/instance-logs"],
+      ["Health log", "/admin/health/instance-logs"],
       ["Global Probes", "/admin/health/probes"],
-      ["Migrations", "/admin/health/migrations"],
-      ["Support Bundle", "/admin/health/support-bundle"],
     ]) {
       await expect(
-        tools.getByRole("link", { name: new RegExp(`^${name}`) }),
+        page.getByRole("link", { name: new RegExp(`^${name}$`) }),
       ).toHaveAttribute("href", route!);
     }
 
-    // What needs attention comes first.
-    const [cardBox, toolsBox] = await boxesInOneFrame([
-      card,
-      page.getByText("Available on every edition"),
-    ]);
+    // What needs attention comes first, the note last.
+    const [cardBox, noteBox] = await boxesInOneFrame([card, note]);
 
-    expect(cardBox!.y).toBeLessThan(toolsBox!.y);
+    expect(cardBox!.y).toBeLessThan(noteBox!.y);
 
-    // The page read the doctor's answer, ClickHouse at a glance and who shares an address.
+    /*
+     * The page read the doctor's answer and the Workers' record of it
+     * (#12786), ClickHouse at a glance, who shares an address, and what the
+     * last Network check found (#12778) - never a new one.
+     */
     expect(
       new Set(
         (await recordOf(page)).reads.map((url: string): string => {
@@ -600,8 +607,10 @@ test.describe("Admin > OneUptime Health on the Community Edition", () => {
     ).toEqual(
       new Set([
         "/api/admin/health/doctor",
+        "/api/admin/health/findings-history",
         "/api/admin/health/clickhouse-capacity",
         "/api/admin/health/visitor-addresses",
+        "/api/admin/health/network",
       ]),
     );
     await expectEverythingModelled(page);

@@ -168,6 +168,20 @@ jest.mock("../../../UI/Utils/Navigation", () => {
           },
         };
       },
+      /*
+       * Home's address holds no chips here: its Owner chip (#12701) reads
+       * none and writes none back. HomeOwnerFilter.test.tsx opens it with
+       * some.
+       */
+      getQueryStringByName: (): null => {
+        return null;
+      },
+      getQueryString: (): string => {
+        return "";
+      },
+      setQueryString: (): void => {
+        // The address is not read back.
+      },
     },
   };
 });

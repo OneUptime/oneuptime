@@ -1881,6 +1881,7 @@ describe("App", () => {
         "RUN node /tmp/PruneUnreachablePackages.js",
         "--entry /usr/src/app/Index.ts",
         "--entry /usr/src/app/Migrate.ts",
+        "--entry /usr/src/app/RotateEncryptionSecret.ts",
         `--entry ${CALENDAR}/ExternalCalendarExpansionWorker.cjs`,
         `--entry ${MODEL}/NameAddressModelWorker.cjs`,
         `--entry ${COMPATIBLE}/CompatibleTranslationWorker.cjs`,
@@ -2005,7 +2006,7 @@ describe("App", () => {
         return match[1];
       });
 
-      expect(files).toHaveLength(15);
+      expect(files).toHaveLength(16);
       for (const file of files) {
         const [prefix, repository] = inImage.find(([candidate]) => {
           return file.startsWith(candidate);

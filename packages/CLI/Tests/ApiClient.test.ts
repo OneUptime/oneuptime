@@ -666,7 +666,7 @@ describe("ApiClient", () => {
       mockGet.mockReset();
     });
 
-    it("queries /api/admin/health/doctor with APIKey and sameServerRedirectsOnly", async () => {
+    it("queries /api/admin/health/doctor live, with APIKey and sameServerRedirectsOnly", async () => {
       mockGet.mockResolvedValue(
         createSuccessResponse({
           status: "healthy",
@@ -686,8 +686,9 @@ describe("ApiClient", () => {
       });
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const callArgs: any = mockGet.mock.calls[0][0];
+      // Checked now, not the answer the Workers stored (#12786).
       expect(callArgs.url.toString()).toBe(
-        "https://oneuptime.example.com/api/admin/health/doctor",
+        "https://oneuptime.example.com/api/admin/health/doctor?live=true",
       );
       expect(callArgs.headers["APIKey"]).toBe("secret-key");
       expect(callArgs.options).toEqual({ sameServerRedirectsOnly: true });

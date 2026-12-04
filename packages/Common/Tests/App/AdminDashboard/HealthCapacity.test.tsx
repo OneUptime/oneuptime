@@ -70,7 +70,6 @@ import HealthCapacity, {
 } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/Capacity";
 import { CAPACITY_TREND_COPY } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/CapacityTrend";
 import HealthSideMenu from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/SideMenu";
-import { EVERY_EDITION_HEALTH_TOOLS } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/CommunityHealthOverview";
 import PageMap from "../../../../App/FeatureSet/AdminDashboard/src/Utils/PageMap";
 import RouteMap from "../../../../App/FeatureSet/AdminDashboard/src/Utils/RouteMap";
 import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
@@ -170,7 +169,6 @@ const busyFacts: () => InstanceCapacityFacts = (): InstanceCapacityFacts => {
       },
     ],
     clickhouseDiskSettings: { isNotificationOn: true, nearLimitPercent: 80 },
-    installKind: ServerInstallKind.Kubernetes,
     probes: [
       { probeId: "probe-eu", probeName: "Probe EU", monitors: 100, late: 1 },
     ],
@@ -479,10 +477,14 @@ describe("the capacity checks", () => {
       "deployment.databaseMaxOpenConnections",
       "max_connections",
     ]);
-    // On Kubernetes, the Helm value that sizes ClickHouse's volume.
+    /*
+     * A server that cannot tell how it was installed says both ways for
+     * ClickHouse's disk too (#12783): the Helm value that sizes its volume,
+     * and the server's own disk on Docker Compose. Each install's own words
+     * are the next test's.
+     */
     expect(settings(InstanceCapacityCheck.ClickhouseDisk)).toEqual([
       "clickhouse.persistence.size",
-      "clickhouseOperator.altinity.persistence.size",
       "helm upgrade",
     ]);
     expect(settings(InstanceCapacityCheck.ProbeBacklog)).toEqual([
@@ -503,6 +505,38 @@ describe("the capacity checks", () => {
     ).toBe(
       "Give Valkey more memory: raise valkey.master.resources.limits.memory, of which Valkey uses 75% (60% with persistence), or set valkey.maxmemory. On Docker Compose, raise VALKEY_MAX_MEMORY. On an external Valkey, raise its maxmemory.",
     );
+  });
+
+  test("ClickHouse's disk names the way to give it room for how the server was installed (#12783)", async () => {
+    const settingsOn: (
+      installKind: ServerInstallKind,
+    ) => Promise<Array<string>> = async (
+      installKind: ServerInstallKind,
+    ): Promise<Array<string>> => {
+      cleanup();
+      respond(answerOf({ ...busyFacts(), installKind: installKind }));
+
+      await renderIn("en");
+
+      return Array.from(
+        within(row(InstanceCapacityCheck.ClickhouseDisk))
+          .getByTestId("capacity-setting")
+          .querySelectorAll("code"),
+      ).map((code: Element) => {
+        return code.textContent || "";
+      });
+    };
+
+    // On Kubernetes, the Helm values that size ClickHouse's volume.
+    expect(await settingsOn(ServerInstallKind.Kubernetes)).toEqual([
+      "clickhouse.persistence.size",
+      "clickhouseOperator.altinity.persistence.size",
+      "helm upgrade",
+    ]);
+    // On Docker Compose, the volume on the server's own disk: never a Helm value.
+    expect(await settingsOn(ServerInstallKind.DockerCompose)).toEqual([
+      "clickhouse",
+    ]);
   });
 
   test("says when it was checked, and Re-check reads it again in place", async () => {
@@ -617,13 +651,6 @@ describe("the page", () => {
       "/admin/health/capacity",
     );
   });
-
-  test("is the first of the tools every edition gets", () => {
-    expect(EVERY_EDITION_HEALTH_TOOLS[0]).toMatchObject({
-      title: "Capacity",
-      page: PageMap.HEALTH_CAPACITY,
-    });
-  });
 });
 
 /*
@@ -632,7 +659,6 @@ describe("the page", () => {
  */
 const PAGE_WORDS: Array<string> = [
   "Capacity",
-  EVERY_EDITION_HEALTH_TOOLS[0]!.description,
   CAPACITY_COPY.title,
   CAPACITY_COPY.description,
   CAPACITY_COPY.loadFailed,

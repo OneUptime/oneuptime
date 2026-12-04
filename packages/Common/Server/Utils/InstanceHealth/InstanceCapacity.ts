@@ -13,7 +13,6 @@ import {
   getClickhouseDiskSnapshots,
 } from "../AnalyticsDatabase/ClickhouseCapacity";
 import logger from "../Logger";
-import { getServerInstallKind } from "../ServerSetup/ServerInstallKind";
 import { readTelemetryIngestSheddingSettingsFromEnv } from "../Telemetry/TelemetryIngestShedding";
 import { getRecentShedCount } from "../Telemetry/TelemetryWriterShedMetrics";
 import {
@@ -43,6 +42,8 @@ import {
   PROBE_MONITOR_LATE_AFTER_MS,
 } from "../../../Types/InstanceCapacity/InstanceCapacity";
 import ObjectID from "../../../Types/ObjectID";
+import { getServerInstallKind } from "../ServerSetup/ServerInstallKind";
+import { readQueueJobsRunBy } from "../../../Types/InstanceCapacity/QueueWait";
 
 /*
  * WHAT THE SERVER READS TO SAY WHAT IT IS ABOUT TO RUN OUT OF
@@ -250,14 +251,19 @@ const toQueueName: (name: string) => QueueName | null = (
     : null;
 };
 
-// How long the oldest job of each queue the workers drain has waited.
+/*
+ * How long the oldest job of each queue the workers drain has waited: the
+ * Capacity check's queues, or those named - OneUptime Health's doctor
+ * reads every queue (#12931).
+ */
 export async function readQueueWaits(
   nowMs: number = Date.now(),
+  queueNames: ReadonlyArray<string> = INSTANCE_CAPACITY_QUEUES,
 ): Promise<Array<InstanceCapacityQueueReading>> {
   const isReady: boolean = isQueueValkeyReady();
 
   return await Promise.all(
-    INSTANCE_CAPACITY_QUEUES.map(
+    queueNames.map(
       async (name: string): Promise<InstanceCapacityQueueReading> => {
         const queueName: QueueName | null = toQueueName(name);
 
@@ -674,11 +680,14 @@ export async function readInstanceCapacityFacts(
         })
       : null,
     clickhouseDiskSettings: clickhouseDiskSettings,
-    installKind: getServerInstallKind(process.env),
     probes: probes.probes,
     hasGlobalProbes: probes.hasGlobalProbes,
     isTelemetryWriterShedding: isTelemetryWriterShedding,
     valkeyRefusePercent:
       readTelemetryIngestSheddingSettingsFromEnv().valkeyMemoryLimitPercent,
+    // Each setting is named in this install's words (#12793).
+    installKind: getServerInstallKind(process.env),
+    // The workers' in the words of who runs the jobs (#12931).
+    queueJobsRunBy: readQueueJobsRunBy(process.env),
   };
 }

@@ -2,11 +2,14 @@ import { getProviderDeliveryStatusMessage } from "Common/Types/OnCallDutyPolicy/
 import SmsService from "../Services/SmsService";
 import { isStatusCallbackTokenValid } from "../Utils/StatusCallbackToken";
 import { getProviderConfigOfCallback } from "../Utils/StatusCallbackProviderConfig";
+import ServerDeliveryReports from "../Utils/ServerDeliveryReports";
 import {
   findTwilioAccountThatSigned,
-  getTwilioCallbackRefusedMessage,
   TwilioSignatureCheck,
 } from "Common/Server/Utils/TwilioWebhookSignature";
+import TwilioCallbackRefusalLog, {
+  TwilioCallbackKind,
+} from "Common/Server/Utils/TwilioCallbackRefusalLog";
 import { WebhookRequest } from "Common/Types/Call/CallProvider";
 import { recordProviderReport } from "Common/Server/Utils/OnCall/OnCallNotificationStatus";
 import Select from "Common/Server/Types/Database/Select";
@@ -14,6 +17,7 @@ import NotificationDeliveryMetrics, {
   NotificationDeliveryChannel,
   NotificationDeliveryProvider,
   NotificationDeliveryStatus,
+  NotificationProviderConfig,
 } from "Common/Server/Utils/Telemetry/NotificationDeliveryMetrics";
 import TwilioConfig from "Common/Types/CallAndSMS/TwilioConfig";
 import TwilioConfigJSON from "Common/Types/CallAndSMS/TwilioConfigJSON";
@@ -218,12 +222,11 @@ router.post(
       });
 
       if (!signed.account) {
-        logger.warn(
-          getTwilioCallbackRefusedMessage({
-            callback: `the SMS status callback for log ${smsLogId}`,
-            reason: signed.refusalReason,
-          }),
-        );
+        TwilioCallbackRefusalLog.record({
+          kind: TwilioCallbackKind.SmsStatus,
+          callback: `the SMS status callback for log ${smsLogId}`,
+          reason: signed.refusalReason,
+        });
         res.status(403).send("Forbidden");
         return;
       }
@@ -342,6 +345,23 @@ router.post(
             current.createdAt,
           ),
         });
+
+        /*
+         * Whether the server's own SMS arrive (#12936): only an SMS of its
+         * own Twilio account says so - a project's own account's are the
+         * project's - and once, here, as the metric is counted.
+         */
+        if (
+          getProviderConfigOfCallback(req.query) ===
+          NotificationProviderConfig.Global
+        ) {
+          await ServerDeliveryReports.recordSms({
+            status: mappedStatus,
+            errorCode: errorCode,
+            from: req.body["From"],
+            to: req.body["To"],
+          });
+        }
       }
 
       /*

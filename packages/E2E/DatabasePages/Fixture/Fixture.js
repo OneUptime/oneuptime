@@ -41,6 +41,7 @@ import i18next from "i18next";
 import { initReactI18next } from "react-i18next";
 import { localeResources } from "../../SuiteHelpers/FixtureLocales";
 import { answerRecommendationCoverage } from "../../SuiteHelpers/RecommendationCoverageAnswers";
+import { countByGroupOf } from "../../SuiteHelpers/CountByGroupAnswers";
 import en from "../../../App/FeatureSet/Dashboard/src/Locales/en.json";
 import DatabasesLayout from "../../../App/FeatureSet/Dashboard/src/Pages/Database/Layout";
 import DatabasesPage from "../../../App/FeatureSet/Dashboard/src/Pages/Database/Databases";
@@ -564,6 +565,19 @@ ModelAPI.count = async (options) => {
     return 0;
   }
   return data.length;
+};
+
+// The summary strip's grouped count (#12442), from the records count reads.
+ModelAPI.countByGroup = async (options) => {
+  const modelName = tableName(options.modelType);
+  fixture.countRequests.push({ modelName, query: serialize(options.query) });
+
+  const data = rows(options.modelType, options.query);
+  if (!data) {
+    fixture.unhandled.push({ kind: "countByGroup", modelName });
+    return { groups: [], hasMore: false };
+  }
+  return countByGroupOf({ records: data, groupBy: options.groupBy });
 };
 
 ModelAPI.getItem = async (options) => {

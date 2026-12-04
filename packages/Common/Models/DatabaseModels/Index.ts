@@ -173,12 +173,17 @@ import ShownImage from "./ShownImage";
 import GlobalConfig from "./GlobalConfig";
 import InstanceHealthLog from "./InstanceHealthLog";
 import InstanceCapacitySample from "./InstanceCapacitySample";
+import InstanceHealthFindingPeriod from "./InstanceHealthFindingPeriod";
+import InstanceHealthCheckRun from "./InstanceHealthCheckRun";
+import InstanceChangeEvent from "./InstanceChangeEvent";
 import ServerEmailLog from "./ServerEmailLog";
 import ProductFeedback from "./ProductFeedback";
 import InstanceReceivingPeriod from "./InstanceReceivingPeriod";
 import InstanceIngestLossPeriod from "./InstanceIngestLossPeriod";
 import InstanceTokenSigningKey from "./InstanceTokenSigningKey";
 import InstanceSamlSigningKey from "./InstanceSamlSigningKey";
+import InstanceEncryptionKeyCheck from "./InstanceEncryptionKeyCheck";
+import EncryptionSecretPendingRehash from "./EncryptionSecretPendingRehash";
 // Incidents
 import Incident from "./Incident";
 import IncidentFeed from "./IncidentFeed";
@@ -1189,12 +1194,17 @@ const AllModelTypes: Array<{
   GlobalConfig,
   InstanceHealthLog,
   InstanceCapacitySample,
+  InstanceHealthFindingPeriod,
+  InstanceHealthCheckRun,
+  InstanceChangeEvent,
   ServerEmailLog,
   ProductFeedback,
   InstanceReceivingPeriod,
   InstanceIngestLossPeriod,
   InstanceTokenSigningKey,
   InstanceSamlSigningKey,
+  InstanceEncryptionKeyCheck,
+  EncryptionSecretPendingRehash,
 
   MonitorGroup,
   MonitorGroupOwnerTeam,

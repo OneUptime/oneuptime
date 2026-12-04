@@ -456,15 +456,19 @@ test.describe("the exceptions explorer reads its list, chart and facets once per
         `${visit}: one facet read`,
       ).toHaveLength(1);
       /*
-       * One count per error class for the Error Class facet, the
+       * One grouped count of the error classes for the Error Class facet,
+       * where there was one count a class (#12442), and two counts: the
        * Unresolved tab's badge, and the project's exceptions a scrub rule
-       * split, which offers Split by a scrub rule (#11026): seven, not
-       * twelve.
+       * split, which offers Split by a scrub rule (#11026).
        */
       expect(
+        await readsOf(page, "countByGroup", "TelemetryException"),
+        `${visit}: the classes counted once`,
+      ).toHaveLength(1);
+      expect(
         await readsOf(page, "count", "TelemetryException"),
-        `${visit}: class counts once`,
-      ).toHaveLength(7);
+        `${visit}: the other counts once`,
+      ).toHaveLength(2);
     }
   });
 });

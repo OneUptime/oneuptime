@@ -9,6 +9,10 @@ import User from "Common/Models/DatabaseModels/User";
 import UserPush from "Common/Models/DatabaseModels/UserPush";
 import { Host, IsBillingEnabled } from "Common/Server/EnvironmentConfig";
 import PostgresAppInstance from "Common/Server/Infrastructure/PostgresDatabase";
+import { QueueName } from "Common/Server/Infrastructure/Queue";
+import QueueLiveness, {
+  QueueLivenessAnswer,
+} from "Common/Server/Infrastructure/QueueLiveness";
 import Redis from "Common/Server/Infrastructure/Redis";
 import GlobalConfigService from "Common/Server/Services/GlobalConfigService";
 import MailService from "Common/Server/Services/MailService";
@@ -26,7 +30,10 @@ import {
   getRedisInfoSnapshot,
   RedisInfoSnapshot,
 } from "Common/Server/Utils/InstanceHealth/RedisHealth";
-import logger from "Common/Server/Utils/Logger";
+import OwnCheckRuns, {
+  OwnCheck,
+} from "Common/Server/Utils/InstanceHealth/OwnCheckRuns";
+import logger, { OPERATOR_NOTICE } from "Common/Server/Utils/Logger";
 import PushNotificationUtil from "Common/Server/Utils/PushNotificationUtil";
 import GlobalProbesBehind from "Common/Server/Utils/Probe/GlobalProbesBehind";
 import ProbeAlarmLog, {
@@ -53,6 +60,7 @@ import {
   InstanceCapacityClickhouseDiskSettings,
 } from "Common/Types/InstanceCapacity/InstanceCapacity";
 import ServerAlertsUtil, {
+  ServerAlertBackgroundWorkSignal,
   ServerAlertChannel,
   ServerAlertClickhouseBackpressureSignal,
   ServerAlertClickhouseDiskSignal,
@@ -103,6 +111,12 @@ import { EVERY_FIVE_MINUTE } from "Common/Utils/CronTime";
  * November 2026 OneUptime Cloud's global probes were behind for twelve
  * hours, and the notifications, which OneUptime Cloud sends only once its
  * operator chose where, went nowhere and said nothing.
+ *
+ * Whether a server takes the jobs of paging, notifications and the
+ * scheduled jobs, on time (#12784), is read as OneUptime Health reads it
+ * (QueueLiveness). This job is one of those jobs, so when none does it
+ * does not run: a timer every server with the workers' jobs keeps runs the
+ * same look then (ServerAlertsStandby).
  */
 
 export const SERVER_ALERTS_JOB_NAME: string = "ServerAlerts:TellMasterAdmins";
@@ -356,6 +370,47 @@ const raiseGlobalProbesBehindAlarm: (data: {
   }
 };
 
+// The queues of paging, notifications and the scheduled jobs (#12784).
+const BACKGROUND_WORK_QUEUES: Array<QueueName> = [
+  QueueName.WorkerCritical,
+  QueueName.WorkerNotifications,
+  QueueName.Worker,
+];
+
+/*
+ * Whether a server takes their jobs, on time; null when Valkey could not
+ * be read, so an outage of it never looks like work that stopped.
+ */
+const readBackgroundWork: () => Promise<ServerAlertBackgroundWorkSignal | null> =
+  async (): Promise<ServerAlertBackgroundWorkSignal | null> => {
+    try {
+      if (!Redis.isConnected() || !Redis.getClient()) {
+        return null;
+      }
+
+      const queues: Array<QueueLivenessAnswer> = await QueueLiveness.read({
+        queueNames: BACKGROUND_WORK_QUEUES,
+      });
+
+      return ServerAlertsUtil.evaluateBackgroundWork(
+        queues.map((queue: QueueLivenessAnswer) => {
+          return {
+            name: queue.queueName,
+            waiting: 0,
+            workers: queue.workers,
+            overdue: queue.overdue,
+          };
+        }),
+      );
+    } catch (err) {
+      logger.warn(
+        "Could not read who works the queues; master admins are told nothing of background work this time.",
+      );
+      logger.warn(err);
+      return null;
+    }
+  };
+
 // Valkey / Queue Valkey pressure, or null when Valkey could not be read.
 const readValkeyPressure: () => Promise<ServerAlertValkeySignal | null> =
   async (): Promise<ServerAlertValkeySignal | null> => {
@@ -542,16 +597,19 @@ export const tellMasterAdmins: (options?: {
     clusterSignals = options.clusterSignals;
   } else {
     const [
+      backgroundWork,
       valkeyPressure,
       postgresConnections,
       clickhouseBackpressure,
       clickhouseDisk,
     ]: [
+      ServerAlertBackgroundWorkSignal | null,
       ServerAlertValkeySignal | null,
       ServerAlertPostgresConnectionsSignal | null,
       ServerAlertClickhouseBackpressureSignal | null,
       ServerAlertClickhouseDiskSignal | null,
     ] = await Promise.all([
+      readBackgroundWork(),
       readValkeyPressure(),
       readPostgresConnections(),
       readClickhouseBackpressure(),
@@ -559,6 +617,7 @@ export const tellMasterAdmins: (options?: {
     ]);
 
     clusterSignals = {
+      backgroundWork,
       valkeyPressure,
       postgresConnections,
       clickhouseBackpressure,
@@ -605,9 +664,15 @@ export const tellMasterAdmins: (options?: {
       }
     }
 
+    /*
+     * The only trace that an outage reached nobody, so it is said at every
+     * LOG_LEVEL but OFF (#12762): a subject is tried an hour apart at the
+     * soonest, so a line an hour at most for each.
+     */
     if (sentThrough.length === 0) {
       logger.warn(
         `Master admins could not be told that ${message.subject} is ${message.condition}: no channel took the message. It is tried again within the hour.`,
+        OPERATOR_NOTICE,
       );
     }
 
@@ -640,6 +705,24 @@ export const tellMasterAdmins: (options?: {
   });
 };
 
+/*
+ * One look, under the instance-health lease so two servers never tell
+ * twice, recorded once it is done (OwnCheckRuns, #12927): OneUptime Health
+ * says so when none has been for 15 minutes.
+ */
+export const runTellMasterAdminsWithLock: () => Promise<void> =
+  async (): Promise<void> => {
+    await runWithInstanceHealthLease({
+      jobName: SERVER_ALERTS_JOB_NAME,
+      lockLabel: "server alerts",
+      leaseTtlInSeconds: INSTANCE_HEALTH_LEASE_TTL_IN_SECONDS,
+      run: async (): Promise<void> => {
+        await tellMasterAdmins();
+        await OwnCheckRuns.record(OwnCheck.ServerAlerts);
+      },
+    });
+  };
+
 RunCron(
   SERVER_ALERTS_JOB_NAME,
   {
@@ -648,13 +731,6 @@ RunCron(
     timeoutInMS: INSTANCE_HEALTH_JOB_TIMEOUT_IN_MINUTES * 60 * 1000,
   },
   async () => {
-    await runWithInstanceHealthLease({
-      jobName: SERVER_ALERTS_JOB_NAME,
-      lockLabel: "server alerts",
-      leaseTtlInSeconds: INSTANCE_HEALTH_LEASE_TTL_IN_SECONDS,
-      run: async (): Promise<void> => {
-        await tellMasterAdmins();
-      },
-    });
+    await runTellMasterAdminsWithLock();
   },
 );

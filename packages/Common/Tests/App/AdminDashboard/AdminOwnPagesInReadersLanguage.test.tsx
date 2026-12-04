@@ -23,9 +23,10 @@ import { withNumbersKeptWithUnits } from "../../../Types/NoBreakSpaces";
  * so a German, an Arabic or a Persian reader read the whole Feedback page,
  * the Health landing page and its upgrade card in English. Each has an entry
  * now in every Admin locale (App/Tests/AdminDashboard/
- * AdminOwnPagesStringsLocales holds them there), and the two tile lists the
- * Health pages drew in elements of their own - the every-edition tools and
- * the Enterprise card's benefits - look theirs up.
+ * AdminOwnPagesStringsLocales holds them there), and the Enterprise card's
+ * benefits, which the Health pages draw in elements of their own, look
+ * theirs up. (The every-edition tools' tiles were too, until the landing
+ * page left the way to them to the side menu, #12795.)
  *
  * This draws the real pages, with i18next set up as the Admin's, in English,
  * German, Arabic and Persian: each reads its words from that language's
@@ -114,12 +115,27 @@ jest.mock(
   },
 );
 
+jest.mock(
+  "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/ReceivingHistorySummary",
+  () => {
+    const react: typeof React = jest.requireActual("react") as typeof React;
+
+    return {
+      __esModule: true,
+      default: () => {
+        return react.createElement("div", {
+          "data-testid": "receiving-history-summary",
+        });
+      },
+    };
+  },
+);
+
 import FeedbackPage from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Feedback/Index";
-import CommunityHealthOverview, {
-  EVERY_EDITION_HEALTH_TOOLS,
-  HealthTool,
-} from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/CommunityHealthOverview";
+import CommunityHealthOverview from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/CommunityHealthOverview";
 import EnterpriseHealthUpgrade, {
+  ENTERPRISE_HEALTH_NOTE_DESCRIPTION,
+  ENTERPRISE_HEALTH_NOTE_LINK,
   EnterpriseHealthNote,
 } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/EnterpriseHealthUpgrade";
 import {
@@ -350,57 +366,22 @@ describe.each(LANGUAGES)(
   },
 );
 
-// The every-edition tools' words: each tile's name and line.
-const TOOL_WORDS: Array<string> = EVERY_EDITION_HEALTH_TOOLS.flatMap(
-  (tool: HealthTool): Array<string> => {
-    return [tool.title, tool.description];
-  },
-).filter((text: string): boolean => {
-  // A product's name reads as written.
-  return text !== "ClickHouse";
-});
+// The Community Enterprise note's words: one quiet line and its link.
+const NOTE_WORDS: Array<string> = [
+  ENTERPRISE_HEALTH_NOTE_DESCRIPTION,
+  ENTERPRISE_HEALTH_NOTE_LINK,
+];
 
 describe.each(LANGUAGES)(
   "Admin Dashboard > Health, in %s",
   (language: string) => {
-    test("the every-edition card and each tool's tile read in the language", async () => {
+    test("the every-edition part draws no grid of tools: the side menu is the way to them", async () => {
       await drawIn(language, <CommunityHealthOverview />);
 
       expect(
-        screen.getByText(wordIn(language, "Available on every edition")),
-      ).toBeVisible();
-      expect(
-        screen.getByText(
-          wordIn(
-            language,
-            "Capacity, maintenance and support tools for this OneUptime instance.",
-          ),
-        ),
-      ).toBeVisible();
-
-      for (const key of TOOL_WORDS) {
-        expect({
-          key,
-          drawn: screen.queryAllByText(wordIn(language, key)).length > 0,
-        }).toEqual({
-          key,
-          drawn: true,
-        });
-      }
-
-      // ClickHouse's tile is named as ClickHouse names itself.
-      expect(screen.getAllByText("ClickHouse").length).toBeGreaterThan(0);
-
-      if (language !== "en") {
-        const text: string = document.body.textContent || "";
-
-        for (const key of TOOL_WORDS) {
-          expect({ key, english: text.includes(key) }).toEqual({
-            key,
-            english: false,
-          });
-        }
-      }
+        screen.queryByText(wordIn(language, "Available on every edition")),
+      ).toBeNull();
+      expect(document.querySelectorAll("a")).toHaveLength(0);
     });
 
     test("the Enterprise note and the upgrade card's benefits read in the language", async () => {
@@ -424,8 +405,13 @@ describe.each(LANGUAGES)(
         "Datastore diagnostics, job backlogs and recent logs in one place.",
       ];
 
+      expect(screen.getByTestId("enterprise-health-note")).toHaveTextContent(
+        wordIn(language, ENTERPRISE_HEALTH_NOTE_DESCRIPTION),
+      );
       expect(
-        screen.getByText(wordIn(language, "Live instance health")),
+        screen.getByRole("link", {
+          name: wordIn(language, ENTERPRISE_HEALTH_NOTE_LINK),
+        }),
       ).toBeVisible();
 
       for (const key of benefits) {
@@ -441,7 +427,7 @@ describe.each(LANGUAGES)(
       if (language !== "en") {
         const text: string = document.body.textContent || "";
 
-        for (const key of [...benefits, "Live instance health"]) {
+        for (const key of [...benefits, ...NOTE_WORDS]) {
           expect({ key, english: text.includes(key) }).toEqual({
             key,
             english: false,
@@ -456,9 +442,8 @@ describe("the words drawn are each language's own", () => {
   test("German, Arabic and Persian each word every text drawn here, and the two read from the right differ", () => {
     for (const key of [
       ...FEEDBACK_WORDS,
-      ...TOOL_WORDS,
+      ...NOTE_WORDS,
       "Available on every edition",
-      "Live instance health",
     ]) {
       for (const language of ["de", "ar", "fa"]) {
         expect({

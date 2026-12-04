@@ -14,7 +14,7 @@ and how to tell when to move up.
 
 | | `small` | `medium` | `large` | `petabyte` |
 | --- | --- | --- | --- | --- |
-| For | one team, a few nodes | production with high availability | high-volume telemetry | very large fleets |
+| For | one team, a few nodes | production: highly available stateless tiers; the databases stay single pods unless `highAvailability` is on | high-volume telemetry | very large fleets |
 | Background jobs in their own pods (`worker`) | yes | yes | yes | yes |
 | ClickHouse writes in their own pods (`telemetryWriter`) | no | yes | yes | yes |
 | Telemetry intake in its own pods (`ingest`) | no | no | yes | yes |
@@ -39,36 +39,56 @@ Each profile also sets every pod's CPU and memory, the built-in databases'
 volume sizes, ClickHouse's mark caches and Valkey's I/O threads. Any setting
 you give yourself wins over the profile's.
 
-Three parts each take one more setting, because they come from a bundled
-operator that the chart can only install when told to:
+No profile makes the databases highly available by itself: PostgreSQL,
+ClickHouse and Valkey stay single pods, and a node drain stops OneUptime until
+each pod starts again elsewhere. Their rows above apply once an operator runs
+them.
+
+Two parts each take one more setting, because they come from bundled
+operators that the chart installs only when told to:
 
 - **KEDA** (`keda.enabled: true`): the queue-driven tiers the profile runs
   (worker, telemetry writer, ingest) then scale on queue backlog and shed
   rate rather than CPU. It installs in the same `helm install`
   ([KEDA](../../../Docs/Keda.md)).
-- **CloudNativePG** (`postgresOperator.cnpg.enabled: true`): Postgres with
-  standbys and automatic failover, sized by the profile. Also one install
-  ([Postgres](../../../Docs/Postgres.md#first-install-with-the-operator-enabled-one-pass)).
-- **Altinity ClickHouse** (`clickhouseOperator.altinity.enabled: true`):
-  ClickHouse with replicas, and for `large` and `petabyte` its shards planned
-  up front. A shard added later starts empty and takes only new rows, so a new
-  install that expects to grow should start on the profile it grows into.
+- **Highly available databases** (`highAvailability: true`): on a new
+  install, PostgreSQL on CloudNativePG (a primary and two standbys, with
+  automatic failover) and ClickHouse on the Altinity operator (two replicas
+  per shard and a three-node ClickHouse Keeper), each with a
+  PodDisruptionBudget, and the queue Valkey, in the same `helm install`
+  ([Databases](databases.md#high-availability)). The profile sizes them, and
+  for `large` and `petabyte` plans ClickHouse's shards up front: a shard added
+  later starts empty and takes only new rows, so a new install that expects to
+  grow should start on the profile it grows into. Each operator can also be
+  turned on alone (`postgresOperator.cnpg.enabled: true`,
+  `clickhouseOperator.altinity.enabled: true`).
+
+The cache Valkey stays a single pod with every setting. For a cache that fails
+over, point OneUptime at a replicated Valkey of your own with Sentinel
+(`valkey.enabled: false` and `externalValkey.sentinel`).
 
 For a new install that will grow, start on the operator layout: it grows by
 adding instances, replicas and shards, never by moving data to a new
-database. An existing install moves to it with the runbooks
+database. `highAvailability` moves no data: on an existing install, the
+databases stay where they are, and the install notes say how to move each one,
+in two upgrades with `migrateFrom: standalone`
 ([Postgres](../../../Docs/MigratePostgresStandaloneToOperator.md),
-[ClickHouse](../../../Docs/MigrateClickhouseStandaloneToOperator.md)); the
-chart refuses the switch until then, rather than start OneUptime on an empty
-database.
+[ClickHouse](../../../Docs/MigrateClickhouseStandaloneToOperator.md)). The
+chart refuses an operator value that would switch without it, rather than
+start OneUptime on an empty database.
 
 ```bash
 helm install oneuptime oneuptime/oneuptime -f values.yaml \
   --set scale=large \
   --set keda.enabled=true \
-  --set postgresql.enabled=false --set postgresOperator.cnpg.enabled=true \
-  --set clickhouse.enabled=false --set clickhouseOperator.altinity.enabled=true
+  --set highAvailability=true
 ```
+
+`helm install` and `helm upgrade` look at the cluster to tell a new install
+from an existing one. `helm template` (Argo CD, Flux) cannot, so there the
+chart asks for `postgresOperator.cnpg.enabled` and
+`clickhouseOperator.altinity.enabled` beside `highAvailability`: `true` for a
+new install, `false` for an install whose data is in the built-in databases.
 
 Cold storage for ClickHouse (S3, GCS or Azure) needs a bucket of yours, so no
 profile turns it on: see

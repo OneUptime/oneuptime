@@ -4,6 +4,8 @@ import TelemetryIngestLoss, {
 } from "../../../../Server/Utils/Telemetry/TelemetryIngestLoss";
 import ReceivingCoverage from "../../../../Server/Utils/Telemetry/ReceivingCoverage";
 import AppMetrics from "../../../../Server/Utils/Telemetry/AppMetrics";
+import logger from "../../../../Server/Utils/Logger";
+import { IngestLossCounts } from "../../../../Server/Services/InstanceIngestLossPeriodService";
 import {
   afterEach,
   beforeEach,
@@ -34,7 +36,13 @@ jest.mock("../../../../Server/Utils/Logger", () => {
 });
 
 let written: Array<Date>;
-let writeLoss: Mock<(earliestReceivedAt: Date) => Promise<unknown>>;
+let writtenCounts: Array<IngestLossCounts | undefined>;
+let writeLoss: Mock<
+  (
+    earliestReceivedAt: Date,
+    counts?: IngestLossCounts | undefined,
+  ) => Promise<unknown>
+>;
 let clearCache: SpyInstance<typeof ReceivingCoverage.clearCache>;
 let rejected: { add: Mock<(value: number, attributes: unknown) => void> };
 const originalWriteLoss: typeof TelemetryIngestLoss.writeLoss =
@@ -43,9 +51,13 @@ const originalWriteLoss: typeof TelemetryIngestLoss.writeLoss =
 beforeEach(() => {
   TelemetryIngestLoss.reset();
   written = [];
-  writeLoss = jest.fn(async (earliestReceivedAt: Date) => {
-    written.push(earliestReceivedAt);
-  });
+  writtenCounts = [];
+  writeLoss = jest.fn(
+    async (earliestReceivedAt: Date, counts?: IngestLossCounts | undefined) => {
+      written.push(earliestReceivedAt);
+      writtenCounts.push(counts);
+    },
+  );
   TelemetryIngestLoss.writeLoss = writeLoss;
   clearCache = jest
     .spyOn(ReceivingCoverage, "clearCache")
@@ -249,5 +261,113 @@ describe("TelemetryIngestLoss", () => {
 
   test("losses are written within a few seconds, not one write a batch", () => {
     expect(FLUSH_INTERVAL_MS).toBe(5_000);
+  });
+
+  test("a stretch is written with the batches lost and each reason's count, which OneUptime Health shows (#12761)", async () => {
+    const now: number = Date.now();
+
+    TelemetryIngestLoss.record({
+      receivedAt: new Date(now - 4 * 60_000),
+      reason: TelemetryIngestLossReason.StorageRefused,
+    });
+    TelemetryIngestLoss.record({
+      receivedAt: new Date(now - 3 * 60_000),
+      reason: TelemetryIngestLossReason.StorageRefused,
+    });
+    TelemetryIngestLoss.record({
+      receivedAt: new Date(now - 2 * 60_000),
+      reason: TelemetryIngestLossReason.BodyExpired,
+    });
+    // How many batches the queue held is not known: it is no batch here.
+    TelemetryIngestLoss.record({
+      receivedAt: new Date(now - 60_000),
+      reason: TelemetryIngestLossReason.QueueLost,
+    });
+
+    await TelemetryIngestLoss.flush();
+
+    expect(writtenCounts).toEqual([
+      {
+        lostBatches: 3,
+        reasons: {
+          [TelemetryIngestLossReason.StorageRefused]: 2,
+          [TelemetryIngestLossReason.BodyExpired]: 1,
+          [TelemetryIngestLossReason.QueueLost]: 1,
+        },
+      },
+    ]);
+  });
+
+  test("a write that fails keeps its counts for the next one, added to what came meanwhile", async () => {
+    const now: number = Date.now();
+    writeLoss.mockRejectedValueOnce(new Error("Postgres unreachable"));
+
+    TelemetryIngestLoss.record({
+      receivedAt: new Date(now - 30 * 60_000),
+      reason: TelemetryIngestLossReason.StorageRefused,
+    });
+    await TelemetryIngestLoss.flush();
+
+    TelemetryIngestLoss.record({
+      receivedAt: new Date(now - 60_000),
+      reason: TelemetryIngestLossReason.StorageRefused,
+    });
+    await TelemetryIngestLoss.flush();
+
+    // The write that failed was handed its counts too, and they were kept.
+    expect(
+      writeLoss.mock.calls.map(
+        (
+          call: [Date, (IngestLossCounts | undefined)?],
+        ): IngestLossCounts | undefined => {
+          return call[1];
+        },
+      ),
+    ).toEqual([
+      {
+        lostBatches: 1,
+        reasons: { [TelemetryIngestLossReason.StorageRefused]: 1 },
+      },
+      {
+        lostBatches: 2,
+        reasons: { [TelemetryIngestLossReason.StorageRefused]: 2 },
+      },
+    ]);
+    expect(written).toEqual([new Date(now - 30 * 60_000)]);
+    expect(writtenCounts).toEqual([
+      {
+        lostBatches: 2,
+        reasons: { [TelemetryIngestLossReason.StorageRefused]: 2 },
+      },
+    ]);
+  });
+
+  test("what a stretch lost is logged as an error, which Docker Compose's LOG_LEVEL=ERROR keeps", async () => {
+    const error: SpyInstance<typeof logger.error> = jest.spyOn(logger, "error");
+    const warn: SpyInstance<typeof logger.warn> = jest.spyOn(logger, "warn");
+    // The logger is a mock for the whole file: only this flush's lines count.
+    error.mockClear();
+    warn.mockClear();
+
+    TelemetryIngestLoss.record({
+      receivedAt: new Date(Date.now() - 60_000),
+      reason: TelemetryIngestLossReason.StorageRefused,
+    });
+    TelemetryIngestLoss.record({
+      receivedAt: new Date(Date.now() - 60_000),
+      reason: TelemetryIngestLossReason.QueueLost,
+    });
+
+    await TelemetryIngestLoss.flush();
+
+    expect(warn).not.toHaveBeenCalled();
+    expect(error).toHaveBeenCalledTimes(1);
+
+    const line: string = String(error.mock.calls[0]![0]);
+
+    expect(line).toContain("1 batch(es) could not be stored");
+    expect(line).toContain("the queue's Valkey lost every batch it held");
+    expect(line).toContain("storage-refused: 1");
+    expect(line).toContain("queue-lost: 1");
   });
 });

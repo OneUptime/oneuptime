@@ -1957,6 +1957,11 @@ const DocsNav: NavGroup[] = [
         title: "Hardening Guide",
         url: "/docs/self-hosted/hardening",
       },
+      // ENCRYPTION_SECRET: what it protects, and what to do when it does not match the database.
+      {
+        title: "Secrets",
+        url: "/docs/self-hosted/secrets",
+      },
       {
         title: "NIST SP 800-53 Mapping",
         url: "/docs/self-hosted/nist-800-53",

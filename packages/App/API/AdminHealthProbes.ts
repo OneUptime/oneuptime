@@ -5,6 +5,10 @@ import Queue, {
   QueueName,
   QueueStats,
 } from "Common/Server/Infrastructure/Queue";
+import QueueLiveness, {
+  QueueLivenessAnswer,
+  QueueWorkerRelease,
+} from "Common/Server/Infrastructure/QueueLiveness";
 import { ClickhouseDatabase as ClickhouseDatabaseName } from "Common/Server/EnvironmentConfig";
 import logger from "Common/Server/Utils/Logger";
 import { JSONArray, JSONObject, JSONValue } from "Common/Types/JSON";
@@ -415,10 +419,32 @@ export async function getQueueRedisStats(): Promise<JSONObject | null> {
   }
 }
 
+/*
+ * Each queue's counts, and whether anything works it (#12927): its workers
+ * - null when Valkey would not say, as where CLIENT LIST is refused - with
+ * the release each runs, and its scheduled jobs overdue by more than five
+ * minutes (QueueLiveness). A queue whose counts could not be read is
+ * { name, error: true }, with what was read of its workers.
+ */
 export async function getQueueStats(): Promise<JSONArray> {
   const stats: JSONArray = [];
 
-  for (const queueName of SUPPORT_QUEUE_NAMES) {
+  const liveness: Array<QueueLivenessAnswer> = await QueueLiveness.read({
+    queueNames: SUPPORT_QUEUE_NAMES,
+  });
+
+  for (const [index, queueName] of SUPPORT_QUEUE_NAMES.entries()) {
+    const read: QueueLivenessAnswer | undefined = liveness[index];
+    const workers: JSONObject = {
+      workers: read ? read.workers : null,
+      workerReleases: (read ? read.releases : []).map(
+        (entry: QueueWorkerRelease): JSONObject => {
+          return { release: entry.release, workers: entry.workers };
+        },
+      ),
+      overdue: read ? read.overdue : null,
+    };
+
     try {
       const queueStats: QueueStats = await Queue.getQueueStats(queueName);
 
@@ -431,12 +457,13 @@ export async function getQueueStats(): Promise<JSONArray> {
         delayed: queueStats.delayed,
         repeatable: queueStats.repeatable,
         total: queueStats.total,
+        ...workers,
         error: false,
       });
     } catch (err) {
       logger.error(`AdminHealth: failed to read queue stats for ${queueName}`);
       logger.error(err);
-      stats.push({ name: queueName, error: true });
+      stats.push({ name: queueName, ...workers, error: true });
     }
   }
 

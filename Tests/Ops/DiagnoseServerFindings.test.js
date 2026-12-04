@@ -61,6 +61,7 @@ const ANSWER = {
       fixSentence: null,
     },
   ],
+  checked: ["postgres", "clickhouse", "valkey", "queue-workers"],
   version: { current: "14.0.100" },
 };
 
@@ -70,6 +71,8 @@ const ANSWER_LINES = [
   // A bar or a line break in the words cannot break a line apart.
   "fix|Email|Not set up yet: OneUptime cannot send invitations.|Finish it on the Server setup page.",
   "warn|Version|This server runs OneUptime 14.0.100. 14.0.108 is out.|",
+  // What the app checked: the queues' workers among them (#12927).
+  "CHECKED|postgres,clickhouse,valkey,queue-workers",
   "VERSION|14.0.100",
 ];
 
@@ -543,6 +546,60 @@ describeWithBash("diagnose.sh reads them", () => {
     );
   });
 
+  /*
+   * #12927: with no consumer, a scheduled-job queue shows nothing waiting
+   * while nothing runs. The queues are moving only where the app read that
+   * a server takes jobs from each, their scheduled jobs on time.
+   */
+  test("nothing wrong says the queues are moving only where the app read who works them", () => {
+    const checked = runCheck(
+      "oneuptime-app-abc",
+      "CHECKED|postgres,clickhouse,valkey,queue-workers\nVERSION|14.0.108\n",
+    );
+
+    expect(findingsOf(checked.stdout)).toEqual([]);
+    expect(checked.stdout).toContain(
+      "OK    PostgreSQL, ClickHouse and Valkey answer, migrations are complete, the queues are moving and the server is set up",
+    );
+    expect(checked.stdout).not.toContain("could not be read");
+
+    // Valkey refused CLIENT LIST, or the app is older than the check.
+    for (const lines of [
+      "CHECKED|postgres,clickhouse,valkey\nVERSION|14.0.108\n",
+      "VERSION|14.0.108\n",
+    ]) {
+      const unread = runCheck("oneuptime-app-abc", lines);
+
+      expect(findingsOf(unread.stdout)).toEqual([]);
+      expect(unread.stdout).not.toContain("the queues are moving");
+      expect(unread.stdout).toContain(
+        "OK    PostgreSQL, ClickHouse and Valkey answer, migrations are complete and the server is set up",
+      );
+      expect(unread.stdout).toContain(
+        "info  Whether a server takes jobs from the background queues could not be read",
+      );
+    }
+  });
+
+  test("a queue no server works is critical, naming the queues and the worker deployment", () => {
+    const result = runCheck(
+      "oneuptime-app-abc",
+      [
+        "fix|Queue workers|No server takes jobs from these queues: WorkerCritical. On-call paging, escalations and heartbeat checks are not running.|The worker pods work the queues here (worker.enabled), and none of them takes jobs. See why with kubectl get pods -l app=oneuptime-worker and kubectl logs deploy/oneuptime-worker.",
+        "CHECKED|postgres,clickhouse,valkey,queue-workers",
+        "VERSION|14.0.108",
+      ].join("\n"),
+    );
+
+    expect(findingsOf(result.stdout)).toEqual([
+      "CRIT|Queue workers|No server takes jobs from these queues: WorkerCritical. On-call paging, escalations and heartbeat checks are not running.|The worker pods work the queues here (worker.enabled), and none of them takes jobs. See why with kubectl get pods -l app=oneuptime-worker and kubectl logs deploy/oneuptime-worker.",
+    ]);
+    expect(result.stdout).toContain(
+      "CRIT  Queue workers: No server takes jobs from these queues: WorkerCritical.",
+    );
+    expect(result.stdout).not.toContain("the queues are moving");
+  });
+
   test("an app that could not say is a warning with the command that shows its log", () => {
     const result = runCheck(
       "oneuptime-app-abc",
@@ -612,12 +669,13 @@ describeWithBash("diagnose.sh reads them", () => {
     ]);
   });
 
-  test("the main run asks it right after pod health", () => {
+  test("the main run asks it right after pod health, and the pods' logs of ENCRYPTION_SECRET (#12874)", () => {
     const main = SOURCE.slice(SOURCE.lastIndexOf("\ndiscover\n"));
 
-    expect(main.split("\n").slice(1, 4)).toEqual([
+    expect(main.split("\n").slice(1, 5)).toEqual([
       "discover",
       "check_pod_health",
+      "check_encryption_secret_logs",
       "check_server_findings",
     ]);
   });
@@ -747,11 +805,135 @@ describeWithBash("diagnose.sh reads them", () => {
         "BullMQ wait queues on dedicated Queue Valkey (oneuptime-valkey-queue-0)",
       );
       expect(result.stdout).toContain("bull:telemetry:wait -> 1500");
+      // The app pod runs the jobs here: never worker.replicaCount (#12931).
       expect(findingsOf(result.stdout)).toEqual([
-        "WARN|worker|Queue bull:telemetry:wait has 1500 jobs waiting|Scale up the worker deployment (replicaCount in values.yaml) or check worker logs for stuck/failed jobs.",
+        "WARN|worker|Queue bull:telemetry:wait has 1500 jobs waiting|The app pods run the background jobs while worker.enabled is false: raise app.replicaCount (app.keda.maxReplicas with KEDA), or turn the worker tier on.",
       ]);
     } finally {
       fs.rmSync(directory, { recursive: true, force: true });
     }
+  });
+});
+
+/*
+ * check_valkey with 1500 jobs in one queue, the app pod's environment
+ * given, after the lines given (#12931).
+ */
+const runQueueCheck = (appEnv, before) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "diagnose-qd-"));
+
+  try {
+    const appPod = appEnv === null ? "" : "oneuptime-app-0";
+    const printenv = Object.entries(appEnv || {}).map(([name, value]) => {
+      return `      "printenv ${name}") printf "${value}" ;;`;
+    });
+    const script = [
+      `DIAGNOSE_SOURCE_ONLY=1 source "${DIAGNOSE}" --no-color --output /dev/null`,
+      "NAMESPACE=oneuptime",
+      "RELEASE=oneuptime",
+      ...(before || []),
+      "first_ready_pod() {",
+      '  case "$1" in',
+      `    "app=oneuptime-app") printf "%s" "${appPod}" ;;`,
+      '    "app=oneuptime-valkey") printf "%s" "oneuptime-valkey-0" ;;',
+      '    *) printf "" ;;',
+      "  esac",
+      "}",
+      'secret_value() { printf ""; }',
+      "kc_exec() {",
+      '  local pod="$1"; shift',
+      '  if [ "$pod" = "oneuptime-app-0" ]; then',
+      '    case "$*" in',
+      ...printenv,
+      '      *) printf "" ;;',
+      "    esac",
+      "    return 0",
+      "  fi",
+      '  case "$*" in',
+      '    *"--version") return 0 ;;',
+      '    *"INFO memory") printf "used_memory_human:100M\\nused_memory:104857600\\nmaxmemory:1073741824\\n" ;;',
+      '    *"INFO stats") printf "evicted_keys:0\\n" ;;',
+      '    *"--scan"*) printf "bull:Worker:wait\\n" ;;',
+      '    *"LLEN bull:Worker:wait"*) printf "1500\\n" ;;',
+      "  esac",
+      "}",
+      "check_valkey",
+      'for f in "${FINDINGS[@]}"; do echo "FINDING $f"; done',
+    ].join("\n");
+
+    return spawnSync("bash", ["--norc", "-c", script], {
+      cwd: directory,
+      encoding: "utf8",
+      env: { PATH: process.env.PATH, HOME: directory },
+    });
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+};
+
+describeWithBash("diagnose.sh's queue depths, beside OneUptime's own checks (#12931)", () => {
+  const WORKERS_FIX =
+    "Let more workers run: raise worker.keda.maxReplicas with KEDA, or worker.replicaCount.";
+  const APP_FIX =
+    "The app pods run the background jobs while worker.enabled is false: raise app.replicaCount (app.keda.maxReplicas with KEDA), or turn the worker tier on.";
+
+  test("an app pod that leaves the jobs to the worker tier: the workers' values", () => {
+    const result = runQueueCheck({ DISABLE_QUEUE_WORKERS: "true" });
+
+    expect(result.status).toBe(0);
+    expect(findingsOf(result.stdout)).toEqual([
+      `WARN|worker|Queue bull:Worker:wait has 1500 jobs waiting|${WORKERS_FIX}`,
+    ]);
+  });
+
+  test("an app pod that runs the jobs: the app's values, never worker.replicaCount", () => {
+    const result = runQueueCheck({
+      DISABLE_QUEUE_WORKERS: "false",
+      APP_ROLE: "all",
+    });
+
+    expect(findingsOf(result.stdout)).toEqual([
+      `WARN|worker|Queue bull:Worker:wait has 1500 jobs waiting|${APP_FIX}`,
+    ]);
+  });
+
+  test("no pod to ask: both, with when each applies", () => {
+    const result = runQueueCheck(null);
+
+    expect(findingsOf(result.stdout)).toEqual([
+      "WARN|worker|Queue bull:Worker:wait has 1500 jobs waiting|Let more workers run: raise worker.keda.maxReplicas with KEDA, or worker.replicaCount. While worker.enabled is false, the app pods run the jobs: raise app.replicaCount, or turn the worker tier on.",
+    ]);
+  });
+
+  test("once OneUptime answered its own checks, which judge every queue by how long its oldest job waited, the depth is only listed", () => {
+    const result = runQueueCheck({ DISABLE_QUEUE_WORKERS: "true" }, [
+      'report_server_findings "VERSION|18.4.0"',
+    ]);
+
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("bull:Worker:wait -> 1500");
+    expect(result.stdout).toContain(
+      "OneUptime's own checks above name each queue the workers are behind on, by how long its oldest job has waited.",
+    );
+    expect(findingsOf(result.stdout)).toEqual([]);
+  });
+
+  test("the script's own fixes are the words OneUptime's checks use on Kubernetes", () => {
+    const words = fs.readFileSync(
+      path.join(
+        REPO_ROOT,
+        "packages/Common/Types/InstanceCapacity/QueueWait.ts",
+      ),
+      "utf8",
+    );
+
+    expect(words).toContain(
+      '"Let more workers run: raise {{kedaMaxReplicas}} with KEDA, or {{replicaCount}}."',
+    );
+    expect(words).toContain(
+      '"The app pods run the background jobs while {{workerEnabled}} is false: raise {{appReplicaCount}} ({{appKedaMaxReplicas}} with KEDA), or turn the worker tier on."',
+    );
+    expect(SOURCE).toContain(WORKERS_FIX);
+    expect(SOURCE).toContain(APP_FIX);
   });
 });

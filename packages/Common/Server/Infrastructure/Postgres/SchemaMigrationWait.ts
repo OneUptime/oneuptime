@@ -1,5 +1,5 @@
 import { PostgresMigrationWaitTimeoutMs } from "../../EnvironmentConfig";
-import logger from "../../Utils/Logger";
+import logger, { OPERATOR_NOTICE } from "../../Utils/Logger";
 import Sleep from "../../../Types/Sleep";
 import SchemaMigrationList from "./SchemaMigrationList";
 import {
@@ -37,6 +37,14 @@ import {
  * process has not started: its HTTP server is not listening, the pod is not
  * ready, and the old pods keep serving. Migrations the database has and this
  * code does not know (after a rollback to an older release) do not matter.
+ *
+ * Nor does it check that this code can work on what those migrations did: an
+ * older release starts on a newer schema as it finds it. One that dropped,
+ * renamed or retyped a column the older release still uses fails its writes
+ * and reads there. So a new migration leaves the release before working, and
+ * drops what it no longer uses only in a later major version
+ * (Docs/migrations/README.md, "The release before keeps working";
+ * Tests/Ops/SchemaMigrationContracts holds new migrations to it, #12888).
  *
  * What the database has recorded is read as TypeORM reads it
  * (MigrationExecutor.getExecutedMigrations), which only reads: it looks the
@@ -155,6 +163,7 @@ export default class SchemaMigrationWait {
             `The schema migrations this code needs are applied, after ${Math.round(
               waitedInMs / 1000,
             )} s of waiting; continuing to start.`,
+            OPERATOR_NOTICE,
           );
         }
         return;
@@ -171,6 +180,7 @@ export default class SchemaMigrationWait {
                   pending!,
                 )}.`
           } DATABASE_MIGRATION_WAIT_TIMEOUT_MS is 0, so this process starts anyway, on the schema it found; what needs a missing migration fails until it is applied.`,
+          OPERATOR_NOTICE,
         );
         return;
       }
@@ -194,12 +204,19 @@ export default class SchemaMigrationWait {
             `Could not read which schema migrations are applied: ${this.getErrorMessage(
               lastError,
             )}. Trying again in ${Math.round(policy.pollIntervalInMs / 1000)} s.`,
+            OPERATOR_NOTICE,
           );
           loggedAt = now;
         }
       } else if (!explained) {
+        /*
+         * Said whatever LOG_LEVEL says, at most once a minute (#12884): a pod
+         * that waits for the migrations has nothing else to say, and one
+         * that says nothing looks hung.
+         */
         logger.info(
           await this.getWaitExplanation(dataSource, pending!, policy),
+          OPERATOR_NOTICE,
         );
         explained = true;
         loggedAt = now;
@@ -208,6 +225,7 @@ export default class SchemaMigrationWait {
           `Still waiting, after ${Math.round(waitedInMs / 1000)} s, for ${
             pending!.length
           } schema migration(s): ${this.describeMigrations(pending!)}.`,
+          OPERATOR_NOTICE,
         );
         loggedAt = now;
       }
