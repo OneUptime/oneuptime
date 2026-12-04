@@ -2393,6 +2393,135 @@ describe("AWS: how a failure reads", () => {
   });
 });
 
+/*
+ * Issue #12699: the agent asked every AWS service for JSON, so STS answered
+ * its caller identity in JSON, which the Query path (XML only) could not
+ * read: the agent registered, but could neither say who it was nor make a
+ * change. FakeAws answers a Query call that asks for JSON in JSON, as AWS
+ * does, and assertCleanAws checks every call's Accept.
+ */
+describe("AWS: every answer in the format its protocol reads (#12699)", () => {
+  function withRdsInstance(h: CloudHarness): void {
+    h.aws.handle("rds:DescribeDBInstances", (): FakeAnswer => {
+      return xmlReply(
+        rdsInstanceXml({
+          DBInstanceStatus: "available",
+          MultiAZ: "false",
+          DBInstanceArn: RDS_ARN,
+        }),
+      );
+    });
+  }
+
+  test("the posture says who the agent is: STS GetCallerIdentity asks for XML", async () => {
+    const h: CloudHarness = cloudHarness("aws");
+    const probe: ResourcePostureProbe = await h.executor.probePosture();
+
+    assert.strictEqual(probe.reachError, null);
+    assert.strictEqual(probe.reachable, true);
+    assert.strictEqual(probe.details?.["cloudAccountId"], AWS_ACCOUNT);
+    assert.strictEqual(probe.details?.["awsPrincipalArn"], AWS_TASK_CALLER_ARN);
+    assert.deepStrictEqual(
+      h.aws.calls.map((call: AwsCall): string => {
+        return `${call.action} ${call.accept}`;
+      }),
+      ["sts:GetCallerIdentity application/xml"],
+    );
+    assertCleanAws(h);
+  });
+
+  test("an approved change with the write role: STS AssumeRole and the change's Query calls ask for XML, and it runs", async () => {
+    const h: CloudHarness = cloudHarness("aws");
+
+    withRdsInstance(h);
+    h.aws.handle("rds:RebootDBInstance", (): FakeAnswer => {
+      return okXml("RebootDBInstance");
+    });
+
+    assertChanged(
+      await runCloud(h, "aws", `cloud reboot-instance ${RDS_ARN}`),
+      {},
+    );
+    assert.deepStrictEqual(
+      h.aws.calls.map((call: AwsCall): string => {
+        return `${call.action} ${call.protocol} ${call.accept}`;
+      }),
+      [
+        "sts:AssumeRole query application/xml",
+        "rds:DescribeDBInstances query application/xml",
+        "rds:RebootDBInstance query application/xml",
+      ],
+    );
+    assertCleanAws(h);
+  });
+
+  test("a Query answer in JSON is never read: the change does not run, and the message says what came back", async () => {
+    const h: CloudHarness = cloudHarness("aws");
+
+    h.aws.handle("rds:DescribeDBInstances", (): FakeAnswer => {
+      return jsonReply({
+        DescribeDBInstancesResponse: {
+          DescribeDBInstancesResult: { DBInstances: [] },
+        },
+      });
+    });
+
+    assertNotRun(
+      await runCloud(h, "aws", `cloud reboot-instance ${RDS_ARN}`),
+      /^The agent could not ask AWS about the RDS instance orders \(rds:DescribeDBInstances\), so nothing was changed: AWS answered rds:DescribeDBInstances, but not with XML the agent can read \(it answered application\/json\)\.$/,
+    );
+    assert.deepStrictEqual(h.aws.callsTo("rds:RebootDBInstance"), []);
+  });
+
+  test("a Query change AWS refuses in XML: exit code 1, its code and words read, the missing permission named, one sentence each", async () => {
+    const h: CloudHarness = cloudHarness("aws");
+
+    withRdsInstance(h);
+    h.aws.handle("rds:RebootDBInstance", (): FakeAnswer => {
+      return awsQueryError(
+        "AccessDenied",
+        `User: arn:aws:sts::${AWS_ACCOUNT}:assumed-role/OneUptimeAiAgentWrite/s is not authorized to perform: rds:RebootDBInstance on resource: ${RDS_ARN} because no identity-based policy allows the rds:RebootDBInstance action`,
+        403,
+      );
+    });
+
+    const result: ExecResult = await runCloud(
+      h,
+      "aws",
+      `cloud reboot-instance ${RDS_ARN}`,
+    );
+
+    assert.strictEqual(result.success, false);
+    assert.strictEqual(result.exitCode, 1);
+    assert.match(
+      String(result.errorMessage),
+      /^Exit code 1: AWS refused rds:RebootDBInstance \(HTTP 403 AccessDenied\): User: .* because no identity-based policy allows the rds:RebootDBInstance action\. The write role arn:aws:iam::123456789012:role\/OneUptimeAiAgentWrite lacks rds:RebootDBInstance on arn:aws:rds:us-east-1:123456789012:db:orders: the setup command grants it when reboot-instance is in ONEUPTIME_AI_CLOUD_OPERATIONS/,
+    );
+    assertCleanAws(h);
+  });
+
+  test("STS refusing the agent's own credentials in XML reads as the credentials, not a permission", async () => {
+    const h: CloudHarness = cloudHarness("aws");
+
+    h.aws.handle("sts:GetCallerIdentity", (): FakeAnswer => {
+      return awsQueryError(
+        "InvalidClientTokenId",
+        "The security token included in the request is invalid.",
+        403,
+      );
+    });
+
+    const probe: ResourcePostureProbe = await h.executor.probePosture();
+
+    assert.strictEqual(probe.reachable, false);
+    assert.strictEqual(
+      probe.reachError,
+      "The AWS Cloud AI agent could not ask AWS who it is (STS GetCallerIdentity with the ECS task role): AWS refused sts:GetCallerIdentity (HTTP 403 InvalidClientTokenId): The security token included in the request is invalid. AWS did not accept the credentials of the ECS task role arn:aws:iam::123456789012:role/OneUptimeAiAgentTask: they may have expired, or the agent's clock may be off.",
+    );
+    assertCleanAws(h);
+  });
+});
+
 describe("the undo line", () => {
   function parsed(command: string): CloudCommandParse {
     return parseCloudCommand("aws", command.split(" "));
