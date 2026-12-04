@@ -2553,7 +2553,7 @@ describe("Home Page & Shortcuts", () => {
    */
   it("says Home follows what it counts as it changes, as the overview and Upcoming maintenance hear it", () => {
     expect(sectionOf(HOME, "### The headline")).toContain(
-      "Home also follows what it counts as it changes: when an incident, alert, monitor, maintenance event or SLO is created, changed or deleted, the line, the numbers, **Needs attention** and **Upcoming maintenance** catch up within seconds, without a refresh.",
+      "Home also follows what it counts as it changes: when an incident, alert, monitor, maintenance event or SLO is created, changed or deleted, the line, the numbers, **Needs attention** and **Upcoming maintenance** catch up without a refresh, within seconds of a change and no more than half a minute behind while changes keep coming. How many monitors and SLOs the project has catches up within five minutes, and at once for the first one.",
     );
 
     const hook: string = oneLine(

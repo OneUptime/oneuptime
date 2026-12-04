@@ -38,7 +38,7 @@ Raden högst upp nämner det mest brådskande som är öppet, i en färg som pas
 | Monitorer körs och inget är öppet | **Alla system fungerar** |
 | Projektet har inga monitorer ännu | **Inget övervakas ännu** |
 
-Bredvid den visar Hem när projektet senast lästes in, och **Uppdatera** läser in det igen. Hem följer också det den räknar när det ändras: när en incident, ett larm, en monitor, en underhållshändelse eller ett SLO skapas, ändras eller tas bort kommer raden, siffrorna, **Kräver uppmärksamhet** och **Kommande underhåll** i kapp inom några sekunder, utan omladdning. När du kommer tillbaka till en flik med Hem efter en minut eller mer uppdateras den av sig själv.
+Bredvid den visar Hem när projektet senast lästes in, och **Uppdatera** läser in det igen. Hem följer också det den räknar när det ändras: när en incident, ett larm, en monitor, en underhållshändelse eller ett SLO skapas, ändras eller tas bort kommer raden, siffrorna, **Kräver uppmärksamhet** och **Kommande underhåll** i kapp utan omladdning: inom några sekunder efter en ändring, och högst en halv minut efter så länge ändringarna fortsätter att komma. Hur många monitorer och SLO:er projektet har kommer i kapp inom fem minuter, och direkt för den första. När du kommer tillbaka till en flik med Hem efter en minut eller mer uppdateras den av sig själv.
 
 Så länge inget övervakas ännu slutar raden med knappen **Skapa din första monitor**, som öppnar den guidade installationen **Veta när min webbplats eller mitt API ligger nere**, om inte checklistan under redan erbjuder det steget. Bara den som får skapa monitorer ser den.
 
