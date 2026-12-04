@@ -167,6 +167,14 @@ spec:
             # This pod IS the worker role — it must consume the queues.
             - name: DISABLE_QUEUE_WORKERS
               value: "false"
+            {{- if eq (include "oneuptime.criticalWorker.enabled" (dict "Values" $.Values)) "true" }}
+            # Every queue but those the critical worker pods take - paging and
+            # the probes' results (criticalWorker.enabled, #12914) - so a
+            # telemetry flood here cannot slow them, and KEDA scales these pods
+            # on the rest alone.
+            - name: WORKER_QUEUES
+              value: "-critical"
+            {{- end }}
             # No ingress routes to this pod, so it never records that
             # OneUptime is receiving data: if every app pod is down while the
             # workers keep running, that time is still a receiving gap, and

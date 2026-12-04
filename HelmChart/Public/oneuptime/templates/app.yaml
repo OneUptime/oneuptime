@@ -237,6 +237,13 @@ spec:
             # jobs un-consumed.
             - name: DISABLE_QUEUE_WORKERS
               value: {{ ternary "true" "false" $workerEnabled | quote }}
+            {{- if eq (include "oneuptime.criticalWorker.enabled" (dict "Values" $.Values)) "true" }}
+            # The critical worker pods take paging and the probes' results
+            # (criticalWorker.enabled, #12914): these pods leave those queues
+            # to them.
+            - name: WORKER_QUEUES
+              value: "-critical"
+            {{- end }}
             {{- include "oneuptime.env.registerProbeKey" (dict "Values" $.Values "Release" $.Release) | nindent 12 }}
             {{- include "oneuptime.env.nodeMaxHeapMb" (dict "NodeMaxHeapMb" $.Values.app.nodeMaxHeapMb "Resources" $appEffResources) | nindent 12 }}
             {{- if $appExtraEnv }}

@@ -71,6 +71,22 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
 
 ## Upgrade notes
 
+- **Unreleased (after 18.3.0)** — **From `scale: medium` up, and with
+  `profiles/production.yaml`, paging runs on pods of its own.** The upgrade
+  adds the Deployment `<release>-critical-worker`, two pods at least, which
+  take on-call paging and escalations, the probes' results, the telemetry
+  monitors' evaluations and new incidents' and alerts' follow-ups, with a
+  PodDisruptionBudget, an HPA or, with `keda.enabled`, a KEDA `ScaledObject`
+  on those queues' own backlog. The `app` and `worker`
+  pods get `WORKER_QUEUES=-critical` and leave those queues to them, so a
+  flood of telemetry no longer delays a page. Make room for the new pods (the
+  install notes' sizing report counts them), or set
+  `criticalWorker.enabled: false` to keep everything on the workers. `small`,
+  and installs with no profile, are unchanged. The workers' KEDA trigger now
+  counts every queue they take jobs from, where it counted eight of the
+  thirteen, so KEDA may run more workers while the others' queues wait. See
+  [Critical worker tier](configuration.md#critical-worker-tier).
+
 - **Unreleased (after 18.3.0)** — **Session replay is off unless you turn it
   on.** The chart had no session replay values, so a Helm install ran with
   replay on, while Docker Compose ships it off. Both are off now: recordings

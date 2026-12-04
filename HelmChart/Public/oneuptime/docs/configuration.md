@@ -20,7 +20,7 @@ up-to-date list see [`values.yaml`](../values.yaml).
 | `global.clusterDomain` | Kubernetes cluster domain.                                                                   | `cluster.local` |    |
 | `nodeEnvironment`  | Node environment. Leave as `production` unless doing local development.                          | `production`    |    |
 | `logLevel`         | One of `INFO`, `WARN`, `ERROR`, `DEBUG`.                                                         | `INFO`          |    |
-| `app.logLevel`, `worker.logLevel`, `telemetryWriter.logLevel`, `ingest.logLevel`, `globalRunner.logLevel`, `probes.<name>.logLevel` | One service's own `LOG_LEVEL`, so DEBUG for the worker rolls the worker alone. Empty follows `logLevel`. To log more for a while without a rollout, raise one service's level in the Admin Dashboard instead: **OneUptime Health > Diagnostic Logs**. | `nil`           |    |
+| `app.logLevel`, `worker.logLevel`, `criticalWorker.logLevel`, `telemetryWriter.logLevel`, `ingest.logLevel`, `globalRunner.logLevel`, `probes.<name>.logLevel` | One service's own `LOG_LEVEL`, so DEBUG for the worker rolls the worker alone. Empty follows `logLevel`. To log more for a while without a rollout, raise one service's level in the Admin Dashboard instead: **OneUptime Health > Diagnostic Logs**. | `nil`           |    |
 | `logFormat`        | `text`: each line starts with its time, level and request reference. `json`: one JSON object a line. | `text`          |    |
 
 ## Application secrets
@@ -829,6 +829,7 @@ server's, which no profile sizes: they keep these.
 | Global Runner | `globalRunner.resources` | 100m, 256Mi | 1Gi |
 | Migration Job | `migrate.resources` | 250m, 512Mi | 2Gi |
 | Worker, when turned on | `worker.resources` | 250m, 512Mi | 3Gi |
+| Critical worker, when it runs | `criticalWorker.resources` | 250m, 512Mi | 3Gi |
 | Telemetry writer, when turned on | `telemetryWriter.resources` | 250m, 512Mi | 3Gi |
 | Ingest, when turned on | `ingest.resources` | 250m, 512Mi | 3Gi |
 | PgBouncer, when turned on | `pgbouncer.resources` | 100m, 128Mi | 512Mi |
@@ -1022,8 +1023,8 @@ Bitnami charts — you will need to set the security context for those as well.
 | `<service>.affinity`       | Affinity for one service. Replaces the chart-wide `affinity`. | `{}` |
 | `<service>.topologySpreadConstraints` | Topology spread constraints for one service. Replaces the chart-wide list. | `[]` |
 
-`<service>` is any of `app`, `home`, `nginx`, `worker`, `globalRunner`,
-`telemetryWriter`, `probes.<name>` or `testServer`. `pgbouncer` takes
+`<service>` is any of `app`, `home`, `nginx`, `worker`, `criticalWorker`,
+`globalRunner`, `telemetryWriter`, `probes.<name>` or `testServer`. `pgbouncer` takes
 `pgbouncer.topologySpreadConstraints` too, but like its `affinity`, `tolerations`
 and `nodeSelector` it never inherits the chart-wide value. A service's value
 replaces the chart-wide one; the two are not merged.
@@ -1108,9 +1109,9 @@ to apply to just that one:
 | `<service>.extraVolumes`         | Extra pod volumes for one service. Replaces the chart-wide list.                  | `[]`    |
 | `<service>.extraVolumeMounts`    | Extra container volume mounts for one service. Replaces the chart-wide list.      | `[]`    |
 
-`<service>` is any of `app`, `worker`, `probes.<name>`, `home`,
-`telemetryWriter`, `nginx`, `pgbouncer`, `testServer`, `migrate`, `vllm` or
-`cronJobs.e2e`. The bundled global Runner (`globalRunner`) takes only its own
+`<service>` is any of `app`, `worker`, `criticalWorker`, `probes.<name>`,
+`home`, `telemetryWriter`, `nginx`, `pgbouncer`, `testServer`, `migrate`,
+`vllm` or `cronJobs.e2e`. The bundled global Runner (`globalRunner`) takes only its own
 lists, never the chart-wide ones: see [Global Runner](#global-runner).
 
 A service's list **replaces** the chart-wide one — the two are not merged. That
@@ -1126,7 +1127,11 @@ per-service instead of chart-wide when only some services should get it.
 Kubernetes — which applies the last entry for a repeated name — uses yours. Two
 names are worth not repeating: `DISABLE_QUEUE_WORKERS` is what makes a pod a
 `worker` rather than an API pod (and the reverse on `telemetryWriter`), so
-setting it chart-wide silently changes what those tiers do.
+setting it chart-wide silently changes what those tiers do. `WORKER_QUEUES`
+is another: the chart sets it on the `app`, `worker` and `criticalWorker`
+pods while the [critical worker tier](#critical-worker-tier) runs, and set
+chart-wide it replaces what each of those tiers takes, putting paging back
+on pods a telemetry flood slows.
 
 The cache variables are a trap of their own: since 13.0.0 the app reads
 `VALKEY_*` and only falls back to `REDIS_*`, so an `extraEnv` entry named
@@ -1373,6 +1378,68 @@ and no OTLP gRPC or MQTT listener, none of which anything reaches on them.
 | `worker.enabled`          | Deploy the tier. The `app` pods then stop consuming the queues (`DISABLE_QUEUE_WORKERS=true`).                                | `false`, or the scale profile's |
 | `worker.role`             | The App role of its pods (`APP_ROLE`). `worker` starts the queues' consumers alone; `all` starts every feature set, as worker pods did up to 18.3.0. | `worker` |
 | `worker.enabledFeatures`  | Comma-separated feature sets to start instead of the role's, such as `workers,workflow,runbook`.                               | `""`     |
+
+## Critical worker tier
+
+Worker pods of their own for the queues that page the on-call and open
+incidents: on-call paging and escalations (`WorkerCritical`), the probes'
+results (`MonitorIngest`), the telemetry monitors' evaluations
+(`TelemetryMonitorEvaluation`) and new incidents' and alerts' follow-ups
+(`RecordCreatedFollowUp`). While they run, the `app` and `worker` pods are
+given `WORKER_QUEUES=-critical` and leave those queues to them, so a flood of
+telemetry, which the workers take, cannot slow paging: the oldest job on those
+queues waits on the critical workers alone. Subscriber notifications stay with
+the workers.
+
+The `medium`, `large` and `petabyte` scale profiles turn the tier on. `small`,
+and an install with no profile, leave it off and run as before: every pod that
+consumes queues consumes them all. The pods run the App image in the
+`critical-worker` role (`APP_ROLE`): the critical queues' consumers alone, and
+an HTTP port for their health probes and KEDA's `/metrics/queue-size`.
+
+While `keda.enabled` is on, KEDA scales them on the backlog of the critical
+queues alone, read from their own `/metrics/queue-size`, never below two pods;
+the workers' trigger counts every queue but those. Otherwise they get an HPA
+as the workers do, with the global `autoscaling` block, or `replicaCount`
+pods. A PodDisruptionBudget keeps a node drain from taking them all at once.
+
+| Parameter                                  | Description | Default |
+|--------------------------------------------|-------------|---------|
+| `criticalWorker.enabled`                   | Run the tier. Unset follows the scale profile: on from `medium` up. `true` runs it with any profile or none, `false` keeps it off. | unset |
+| `criticalWorker.replicaCount`              | Pods while neither KEDA nor an HPA scales them. | `2` |
+| `criticalWorker.priorityClassName`         | A PriorityClass of your cluster for these pods, so that the scheduler places them, and keeps them, ahead of others when the nodes run short. | `""` |
+| `criticalWorker.logLevel`                  | `LOG_LEVEL` of these pods alone. Empty follows `logLevel`. | `nil` |
+| `criticalWorker.keda.enabled`              | Scale the tier with KEDA. Unset follows `keda.enabled` under a scale profile. | unset |
+| `criticalWorker.keda.minReplicas`, `criticalWorker.keda.maxReplicas` | The fewest and the most pods KEDA runs. | `2`, `20` |
+| `criticalWorker.keda.queueSizeThreshold`   | Jobs waiting on the critical queues per pod before KEDA adds one. | `10` |
+| `criticalWorker.podDisruptionBudget.enabled` | Keep a PodDisruptionBudget for the tier. | `true` |
+
+The chart names no PriorityClass by default: one is cluster-wide, and
+creating it takes rights over the whole cluster that an install limited to its
+namespace lacks. To schedule the critical workers ahead of OneUptime's other
+pods, which have none, create one and name it:
+
+```yaml
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: oneuptime-critical
+value: 1000
+description: OneUptime's critical workers, which page the on-call.
+```
+
+```yaml
+criticalWorker:
+  priorityClassName: oneuptime-critical
+```
+
+The tier takes the worker's telemetry and ClickHouse settings
+(`worker.telemetryConcurrency`, `worker.telemetryFanIn*`,
+`worker.clickhouse*`) and its own `resources`, `nodeSelector`, `affinity`,
+`topologySpreadConstraints`, `extraEnv` and the rest, as the worker does: see
+`values.yaml`. The same split works on any install without the chart: set
+`WORKER_QUEUES=critical` on the processes that should take those queues and
+`WORKER_QUEUES=-critical` on the others.
 
 ## Telemetry writer tier
 
