@@ -5397,7 +5397,8 @@
                     "type": [
                         "string",
                         "null"
-                    ]
+                    ],
+                    "description": "The address of your own database. Required with postgresql.enabled false, unless postgresOperator.cnpg runs PostgreSQL: the chart refuses to install without it."
                 },
                 "port": {
                     "type": [
@@ -5431,10 +5432,12 @@
                             "type": [
                                 "string",
                                 "null"
-                            ]
+                            ],
+                            "description": "The key of existingSecret.name that holds the password. Empty: password."
                         }
                     },
-                    "additionalProperties": false
+                    "additionalProperties": false,
+                    "description": "A Secret of yours that holds the password, instead of password: setting both is refused."
                 },
                 "database": {
                     "type": [
@@ -5652,7 +5655,8 @@
                     "type": [
                         "string",
                         "null"
-                    ]
+                    ],
+                    "description": "The address of your own database. Required with valkey.enabled false, unless externalValkey.sentinel is on: the chart refuses to install without it."
                 },
                 "port": {
                     "type": [
@@ -5692,10 +5696,12 @@
                             "type": [
                                 "string",
                                 "null"
-                            ]
+                            ],
+                            "description": "The key of existingSecret.name that holds the password. Empty: password."
                         }
                     },
-                    "additionalProperties": false
+                    "additionalProperties": false,
+                    "description": "A Secret of yours that holds the password, instead of password: setting both is refused."
                 },
                 "database": {
                     "type": [
@@ -5910,7 +5916,8 @@
                     "type": [
                         "string",
                         "null"
-                    ]
+                    ],
+                    "description": "The address of your own database. Required with clickhouse.enabled false, unless clickhouseOperator.altinity runs ClickHouse: the chart refuses to install without it."
                 },
                 "clusterName": {
                     "type": [
@@ -5953,10 +5960,12 @@
                             "type": [
                                 "string",
                                 "null"
-                            ]
+                            ],
+                            "description": "The key of existingSecret.name that holds the password. Empty: password."
                         }
                     },
-                    "additionalProperties": false
+                    "additionalProperties": false,
+                    "description": "A Secret of yours that holds the password, instead of password: setting both is refused."
                 },
                 "database": {
                     "type": [

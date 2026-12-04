@@ -11,6 +11,18 @@ See [Installation & Upgrades](installation.md#upgrading) for the upgrade command
 
 ## Upgrade notes
 
+- **Unreleased (after 18.3.0)** — **A database's `password` and
+  `existingSecret` together are refused.** For `externalPostgres`,
+  `externalClickhouse`, `externalValkey` and `externalValkey.queue`, the
+  Secret used to win without a word; the upgrade now stops and names the value
+  to clear. Clear the inline `password` (`--set externalPostgres.password=""`)
+  to keep reading the Secret. `existingSecret.passwordKey` is `password` when
+  empty, where the pods used to fail to start. The chart also refuses a
+  built-in database turned off without the address of yours
+  (`externalPostgres.host`, `externalClickhouse.host`, `externalValkey.host`),
+  which left OneUptime looking for hosts named `postgres`, `clickhouse` and
+  `redis`. See [Databases](databases.md).
+
 - **Unreleased (after 18.3.0)** — **With Argo CD, set `gitops: argocd`.**
   Argo CD renders the chart with `helm template`, which cannot read the keys
   and database passwords the chart generated back from the cluster, so each

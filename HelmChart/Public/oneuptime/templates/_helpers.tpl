@@ -2277,16 +2277,16 @@ its userlist at startup.
       name: {{ printf "%s-postgresql" .Release.Name }}
       key: postgres-password
       {{- end }}
-  {{- else if .Values.externalPostgres.existingSecret.name }}
-  valueFrom:
-    secretKeyRef:
-      name: {{ .Values.externalPostgres.existingSecret.name }}
-      key: {{ .Values.externalPostgres.existingSecret.passwordKey }}
   {{- else }}
+  {{- $external := include "oneuptime.externalPasswordSecret" (dict "Path" "externalPostgres" "Config" .Values.externalPostgres "Secret" (printf "%s-external-postgres" .Release.Name)) }}
   valueFrom:
     secretKeyRef:
+      {{- if $external }}
+      {{- $external | nindent 6 }}
+      {{- else }}
       name: {{ printf "%s-external-postgres" .Release.Name }}
       key: password
+      {{- end }}
   {{- end }}
 {{- end -}}
 
@@ -2529,6 +2529,7 @@ the button when it is set; the secret is in oneuptime.env.runtime.
 - name: GITHUB_APP_CLIENT_ID
   value: {{ $.Values.gitHubApp.clientId | quote }}
 {{- include "oneuptime.validateHost" $ }}
+{{- include "oneuptime.validateDatastores" $ }}
 - name: HOST
   value: {{ include "oneuptime.envValue" $.Values.host }}
 - name: PROVISION_SSL
@@ -2814,8 +2815,9 @@ never linger in plain text in Helm release values.
 {{/*
 The Secret and key DATABASE_PASSWORD comes from (oneuptime.env.runtime), as
 YAML with `name` and `key`, or nothing when it comes from no Secret. Same
-choice as DATABASE_PASSWORD's, which renders externalPostgres.existingSecret
-after externalPostgres.password, so the existing Secret wins when both are set.
+choice as DATABASE_PASSWORD's: for your own PostgreSQL,
+oneuptime.externalPasswordSecret's (templates/_datastores.tpl), which refuses
+externalPostgres.password and externalPostgres.existingSecret together.
 */}}
 {{- define "oneuptime.postgres.passwordSecret" -}}
 {{- if .Values.postgresOperator.cnpg.enabled -}}
@@ -2830,12 +2832,8 @@ key: {{ include "oneuptime.postgresql.existingSecretPasswordKey" . }}
 name: {{ printf "%s-postgresql" .Release.Name }}
 key: postgres-password
 {{- end }}
-{{- else if .Values.externalPostgres.existingSecret.name -}}
-name: {{ .Values.externalPostgres.existingSecret.name }}
-key: {{ .Values.externalPostgres.existingSecret.passwordKey }}
-{{- else if .Values.externalPostgres.password -}}
-name: {{ printf "%s-external-postgres" .Release.Name }}
-key: password
+{{- else -}}
+{{- include "oneuptime.externalPasswordSecret" (dict "Path" "externalPostgres" "Config" .Values.externalPostgres "Secret" (printf "%s-external-postgres" .Release.Name)) -}}
 {{- end -}}
 {{- end }}
 
@@ -3588,17 +3586,10 @@ values are set. Secrets can come from an existing Kubernetes secret.
         key: admin-password
         {{- end }}
   {{- else }}
-  {{- if $.Values.externalClickhouse.password }}
+  {{- with include "oneuptime.externalPasswordSecret" (dict "Path" "externalClickhouse" "Config" $.Values.externalClickhouse "Secret" (printf "%s-external-clickhouse" $.Release.Name)) }}
   valueFrom:
     secretKeyRef:
-        name: {{ printf "%s-%s" $.Release.Name "external-clickhouse"  }}
-        key: password
-  {{- end }}
-  {{- if $.Values.externalClickhouse.existingSecret.name }}
-  valueFrom:
-    secretKeyRef:
-        name: {{ printf "%s" $.Values.externalClickhouse.existingSecret.name }}
-        key: {{ $.Values.externalClickhouse.existingSecret.passwordKey }}
+        {{- . | nindent 8 }}
   {{- end }}
   {{- end }}
 - name: CLICKHOUSE_HOST
@@ -3768,17 +3759,10 @@ values are set. Secrets can come from an existing Kubernetes secret.
       key: valkey-password
       {{- end }}
   {{- else }}
-  {{- if $externalValkey.password }}
+  {{- with include "oneuptime.externalPasswordSecret" (dict "Path" "externalValkey" "Config" $externalValkey "Secret" (printf "%s-external-valkey" $.Release.Name)) }}
   valueFrom:
     secretKeyRef:
-        name: {{ printf "%s-%s" $.Release.Name "external-valkey"  }}
-        key: password
-  {{- end }}
-  {{- if $externalValkey.existingSecret.name }}
-  valueFrom:
-    secretKeyRef:
-        name: {{ printf "%s" $externalValkey.existingSecret.name }}
-        key: {{ $externalValkey.existingSecret.passwordKey }}
+        {{- . | nindent 8 }}
   {{- end }}
   {{- end }}
 - name: {{ $name }}_IP_FAMILY
@@ -3911,18 +3895,11 @@ values are set. Secrets can come from an existing Kubernetes secret.
 - name: {{ $name }}_QUEUE_PORT
   value: {{ $externalQueue.port | toString | quote }}
 {{- end }}
-{{- if (($externalQueue.existingSecret).name) }}
+{{- with include "oneuptime.externalPasswordSecret" (dict "Path" "externalValkey.queue" "Config" $externalQueue "Secret" (printf "%s-external-valkey-queue" $.Release.Name)) }}
 - name: {{ $name }}_QUEUE_PASSWORD
   valueFrom:
     secretKeyRef:
-      name: {{ $externalQueue.existingSecret.name }}
-      key: {{ $externalQueue.existingSecret.passwordKey }}
-{{- else if $externalQueue.password }}
-- name: {{ $name }}_QUEUE_PASSWORD
-  valueFrom:
-    secretKeyRef:
-      name: {{ printf "%s-%s" $.Release.Name "external-valkey-queue" }}
-      key: password
+      {{- . | nindent 6 }}
 {{- end }}
 {{- if not (kindIs "invalid" $externalQueue.database) }}
 {{- if ne (toString $externalQueue.database) "" }}
@@ -4028,17 +4005,10 @@ values are set. Secrets can come from an existing Kubernetes secret.
         key: postgres-password
         {{- end }}
   {{- else }}
-  {{- if $.Values.externalPostgres.password }}
+  {{- with include "oneuptime.externalPasswordSecret" (dict "Path" "externalPostgres" "Config" $.Values.externalPostgres "Secret" (printf "%s-external-postgres" $.Release.Name)) }}
   valueFrom:
     secretKeyRef:
-        name: {{ printf "%s-%s" $.Release.Name "external-postgres"  }}
-        key: password
-  {{- end }}
-  {{- if $.Values.externalPostgres.existingSecret.name }}
-  valueFrom:
-    secretKeyRef:
-        name: {{ printf "%s" $.Values.externalPostgres.existingSecret.name }}
-        key: {{ $.Values.externalPostgres.existingSecret.passwordKey }}
+        {{- . | nindent 8 }}
   {{- end }}
   {{- end }}
 {{- if and .PostgresPasswordFile (include "oneuptime.postgres.passwordSecret" $) }}
