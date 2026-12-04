@@ -14,6 +14,10 @@ import {
   getRedisInfoSnapshot,
   RedisInfoSnapshot,
 } from "./RedisHealth";
+import {
+  PostgresConnectionCounts,
+  readPostgresConnectionCounts,
+} from "./PostgresReadings";
 import LIMIT_MAX from "../../../Types/Database/LimitMax";
 import {
   INSTANCE_CAPACITY_QUEUES,
@@ -41,7 +45,8 @@ import { readQueueJobsRunBy } from "../../../Types/InstanceCapacity/QueueWait";
  *     BullMQ's wait list, where a worker takes its next job, and the head
  *     of its prioritized set - and three fields of that job's hash, never
  *     its data, which for telemetry is the whole batch;
- *   - PostgreSQL: one aggregate over pg_stat_activity;
+ *   - PostgreSQL: one aggregate over pg_stat_database and pg_settings
+ *     (PostgresReadings);
  *   - the global probes: their rows, then one count a connected probe over
  *     the claim's own index (MonitorProbeService.countMonitorProbesLate).
  *
@@ -338,9 +343,10 @@ export async function readValkeyMemory(): Promise<
 }
 
 /*
- * PostgreSQL's client connections against max_connections: the backends
- * that count against it, as the doctor counts them (background workers,
- * autovacuum and the WAL senders have limits of their own).
+ * PostgreSQL's connections in use against what OneUptime's role can open,
+ * as the doctor, the master admins' alerts and the Enterprise check count
+ * them (PostgresReadings, #12770): every role's backends, against
+ * max_connections less the slots reserved for superusers.
  */
 export async function readPostgresConnections(): Promise<InstanceCapacityPostgresReading | null> {
   try {
@@ -351,27 +357,19 @@ export async function readPostgresConnections(): Promise<InstanceCapacityPostgre
       return null;
     }
 
-    const rows: unknown = await withReadTimeout(
+    const counts: PostgresConnectionCounts = await withReadTimeout(
       "PostgreSQL",
-      (): Promise<unknown> => {
-        return dataSource.query(`
-          SELECT
-            count(*) FILTER (WHERE backend_type = 'client backend')::int AS "inUse",
-            current_setting('max_connections')::int AS "max"
-          FROM pg_stat_activity
-        `);
+      (): Promise<PostgresConnectionCounts> => {
+        return readPostgresConnectionCounts((sql: string): Promise<unknown> => {
+          return dataSource.query(sql);
+        });
       },
     );
 
-    const row: { inUse?: unknown; max?: unknown } | undefined = Array.isArray(
-      rows,
-    )
-      ? (rows[0] as { inUse?: unknown; max?: unknown } | undefined)
-      : undefined;
-    const inUse: number = Number(row?.inUse);
-    const max: number = Number(row?.max);
+    const inUse: number | null = counts.backends;
+    const max: number | null = counts.usableConnections;
 
-    if (!Number.isFinite(inUse) || !Number.isFinite(max) || max <= 0) {
+    if (inUse === null || max === null || inUse < 0 || max <= 0) {
       return null;
     }
 

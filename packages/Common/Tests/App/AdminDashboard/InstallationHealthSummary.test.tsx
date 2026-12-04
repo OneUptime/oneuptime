@@ -167,6 +167,7 @@ import {
   INSTALLATION_HEALTH_SELF_HEARTBEAT_LINE,
   INSTALLATION_HEALTH_SELF_HEARTBEAT_REFUSED_WORDS,
 } from "../../../Types/InstallationHealth/SelfHeartbeatHealth";
+import { INSTALLATION_HEALTH_POSTGRES_WORDS } from "../../../Types/InstallationHealth/PostgresFindings";
 import { SERVER_INSTALL_KIND_ENVIRONMENT_KEY } from "../../../Types/InstallationHealth/InstallKindWords";
 import { getTemplatePlaceholders } from "../../../Types/Translator";
 import { withPlainSpaces } from "../../../Types/NoBreakSpaces";
@@ -1737,6 +1738,8 @@ const CARD_WORDS: Array<string> = [
   INSTANCE_CHANGE_COPY.moreChanges.other,
   INSTALLATION_HEALTH_SETUP_FIX,
   INSTALLATION_HEALTH_POSTGRES_REPLICA_FALLBACK_WORDS,
+  // What the PostgreSQL findings say beyond their catalogue (#12770).
+  ...INSTALLATION_HEALTH_POSTGRES_WORDS,
   INSTALLATION_HEALTH_TLS_RENEWAL_FAILING_WORDS,
   INSTALLATION_HEALTH_TLS_EXPIRING_WORDS,
   INSTALLATION_HEALTH_TLS_EXPIRED_REASON_WORDS,

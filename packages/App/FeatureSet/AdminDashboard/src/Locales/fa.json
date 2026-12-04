@@ -5014,6 +5014,7 @@
   "Open PostgreSQL activity on the PostgreSQL page of OneUptime Health to identify and end the blocking query.": "فعالیت PostgreSQL را در صفحهٔ PostgreSQL در سلامت OneUptime باز کنید تا کوئری مسدودکننده را شناسایی و متوقف کنید.",
   "PostgreSQL transaction ID age": "عمر شناسهٔ تراکنش PostgreSQL",
   "PostgreSQL transaction ID age is at {{percent}}% of the wraparound limit, where PostgreSQL halts all writes.": "عمر شناسهٔ تراکنش PostgreSQL به {{percent}}% سقف سرریز رسیده است؛ در آن نقطه PostgreSQL همهٔ نوشتن‌ها را متوقف می‌کند.",
+  "PostgreSQL multixact ID age is at {{percent}}% of the wraparound limit, where PostgreSQL halts all writes. Row locks that several transactions share, such as those of foreign keys, use multixact IDs.": "PostgreSQL multixact ID age is at {{percent}}% of the wraparound limit, where PostgreSQL halts all writes. Row locks that several transactions share, such as those of foreign keys, use multixact IDs.",
   "Verify autovacuum is enabled and keeping up, and run VACUUM FREEZE on the oldest tables.": "مطمئن شوید autovacuum فعال است و عقب نمانده است، و روی قدیمی‌ترین جدول‌ها VACUUM FREEZE اجرا کنید.",
   "PostgreSQL read replica": "نسخهٔ خواندنی PostgreSQL",
   "The PostgreSQL read replica is unreachable, so read traffic is falling back to the primary database.": "نسخهٔ خواندنی PostgreSQL در دسترس نیست، بنابراین ترافیک خواندن به پایگاه‌دادهٔ اصلی برمی‌گردد.",

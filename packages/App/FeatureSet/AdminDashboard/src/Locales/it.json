@@ -5014,6 +5014,7 @@
   "Open PostgreSQL activity on the PostgreSQL page of OneUptime Health to identify and end the blocking query.": "Apri l'attività PostgreSQL nella pagina PostgreSQL di Integrità di OneUptime per identificare e terminare la query bloccante.",
   "PostgreSQL transaction ID age": "Età ID transazione PostgreSQL",
   "PostgreSQL transaction ID age is at {{percent}}% of the wraparound limit, where PostgreSQL halts all writes.": "L'età degli ID di transazione PostgreSQL è al {{percent}}% del limite di wraparound, oltre il quale PostgreSQL arresta tutte le scritture.",
+  "PostgreSQL multixact ID age is at {{percent}}% of the wraparound limit, where PostgreSQL halts all writes. Row locks that several transactions share, such as those of foreign keys, use multixact IDs.": "PostgreSQL multixact ID age is at {{percent}}% of the wraparound limit, where PostgreSQL halts all writes. Row locks that several transactions share, such as those of foreign keys, use multixact IDs.",
   "Verify autovacuum is enabled and keeping up, and run VACUUM FREEZE on the oldest tables.": "Verifica che autovacuum sia attivo e al passo ed esegui VACUUM FREEZE sulle tabelle più vecchie.",
   "PostgreSQL read replica": "Replica di lettura PostgreSQL",
   "The PostgreSQL read replica is unreachable, so read traffic is falling back to the primary database.": "La replica di lettura PostgreSQL non è raggiungibile, quindi il traffico di lettura ricade sul database primario.",

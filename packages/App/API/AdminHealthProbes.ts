@@ -25,6 +25,13 @@ import {
   RedisInfoSnapshot,
 } from "Common/Server/Utils/InstanceHealth/RedisHealth";
 import { getTelemetryIngestionBySignal } from "Common/Server/Utils/InstanceHealth/TelemetryIngestion";
+import {
+  PostgresConnectionCounts,
+  PostgresQuery,
+  PostgresWraparoundAges,
+  readPostgresConnectionCounts,
+  readPostgresWraparoundAges,
+} from "Common/Server/Utils/InstanceHealth/PostgresReadings";
 
 /*
  * ---------------------------------------------------------------------------
@@ -1850,12 +1857,17 @@ export async function getClickhouseDiagnostics(): Promise<JSONObject> {
 }
 
 export interface PostgresDoctorHealthSnapshot {
+  // Every role's backends (pg_stat_database.numbackends, #12770).
   totalConnections: number | null;
   activeConnections: number | null;
   maxConnections: number | null;
+  // max_connections less the slots reserved for superusers (#12770).
+  usableConnections: number | null;
   blockedQueries: number | null;
   waitingOnLock: number | null;
   maxXidAge: number | null;
+  // The largest multixact ID age (#12770).
+  maxMultiXactIdAge: number | null;
   /*
    * The queries that failed, each with why: the checks they feed did not
    * run, and the doctor says so (#12759).
@@ -1866,7 +1878,9 @@ export interface PostgresDoctorHealthSnapshot {
 /*
  * Lightweight, bounded PostgreSQL health snapshot for /api/admin/health/doctor:
  * connection saturation, blocked lock waits, and transaction-ID wraparound age
- * in two fast aggregate queries (no query text or table-size scans).
+ * in fast aggregate queries (no query text or table-size scans). Connections
+ * and wraparound are read as Capacity, the master admins' alerts and the
+ * Enterprise check read them (PostgresReadings, #12770).
  */
 export async function getPostgresDoctorHealth(): Promise<PostgresDoctorHealthSnapshot | null> {
   const dataSource: ReturnType<typeof PostgresAppInstance.getDataSource> =
@@ -1880,65 +1894,73 @@ export async function getPostgresDoctorHealth(): Promise<PostgresDoctorHealthSna
     totalConnections: null,
     activeConnections: null,
     maxConnections: null,
+    usableConnections: null,
     blockedQueries: null,
     waitingOnLock: null,
     maxXidAge: null,
+    maxMultiXactIdAge: null,
     failures: [],
   };
 
+  const query: PostgresQuery = (sql: string): Promise<unknown> => {
+    return dataSource.query(sql);
+  };
+
+  // A query that failed: the checks it feeds did not run, and the doctor says why (#12759).
+  const failed: (what: string, err: unknown) => void = (
+    what: string,
+    err: unknown,
+  ): void => {
+    logger.debug(`AdminHealth: postgres doctor could not read ${what}`);
+    logger.debug(err);
+    snapshot.failures.push(
+      `${what}: ${scrubSecretsFromText(err instanceof Error ? err.message : String(err))}`,
+    );
+  };
+
   try {
-    const connectionRows: Array<{
-      max_connections: string;
-      total: string;
+    const counts: PostgresConnectionCounts =
+      await readPostgresConnectionCounts(query);
+
+    snapshot.maxConnections = counts.maxConnections;
+    snapshot.usableConnections = counts.usableConnections;
+    snapshot.totalConnections = counts.backends;
+  } catch (err) {
+    failed("the connections", err);
+  }
+
+  try {
+    const lockRows: Array<{
       active: string;
       waiting_on_lock: string;
       blocked: string;
     }> = await dataSource.query(
       `SELECT
-         (SELECT setting::int FROM pg_settings WHERE name = 'max_connections') AS max_connections,
-         count(*) FILTER (WHERE backend_type = 'client backend') AS total,
          count(*) FILTER (WHERE backend_type = 'client backend' AND state = 'active') AS active,
          count(*) FILTER (WHERE wait_event_type = 'Lock') AS waiting_on_lock,
          count(*) FILTER (WHERE cardinality(pg_blocking_pids(pid)) > 0) AS blocked
        FROM pg_stat_activity`,
     );
 
-    const conn: (typeof connectionRows)[number] | undefined =
-      connectionRows?.[0];
+    const locks: (typeof lockRows)[number] | undefined = lockRows?.[0];
 
-    if (conn) {
-      snapshot.maxConnections = toNumberOrNull(conn.max_connections);
-      snapshot.totalConnections = toNumberOrNull(conn.total);
-      snapshot.activeConnections = toNumberOrNull(conn.active);
-      snapshot.waitingOnLock = toNumberOrNull(conn.waiting_on_lock);
-      snapshot.blockedQueries = toNumberOrNull(conn.blocked);
+    if (locks) {
+      snapshot.activeConnections = toNumberOrNull(locks.active);
+      snapshot.waitingOnLock = toNumberOrNull(locks.waiting_on_lock);
+      snapshot.blockedQueries = toNumberOrNull(locks.blocked);
     }
   } catch (err) {
-    logger.debug("AdminHealth: postgres doctor connection probe failed");
-    logger.debug(err);
-    snapshot.failures.push(
-      `the connections and lock waits: ${scrubSecretsFromText(err instanceof Error ? err.message : String(err))}`,
-    );
+    failed("the lock waits", err);
   }
 
   try {
-    const wraparoundRows: Array<{ max_xid_age: string | null }> =
-      await dataSource.query(
-        "SELECT max(age(datfrozenxid)) AS max_xid_age FROM pg_database",
-      );
+    const ages: PostgresWraparoundAges =
+      await readPostgresWraparoundAges(query);
 
-    const wrap: (typeof wraparoundRows)[number] | undefined =
-      wraparoundRows?.[0];
-
-    if (wrap) {
-      snapshot.maxXidAge = toNumberOrNull(wrap.max_xid_age);
-    }
+    snapshot.maxXidAge = ages.transactionIdAge;
+    snapshot.maxMultiXactIdAge = ages.multiXactIdAge;
   } catch (err) {
-    logger.debug("AdminHealth: postgres doctor wraparound probe failed");
-    logger.debug(err);
-    snapshot.failures.push(
-      `the transaction ID age: ${scrubSecretsFromText(err instanceof Error ? err.message : String(err))}`,
-    );
+    failed("the transaction ID age", err);
   }
 
   return snapshot;

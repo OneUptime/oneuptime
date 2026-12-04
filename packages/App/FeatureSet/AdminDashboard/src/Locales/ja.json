@@ -5014,6 +5014,7 @@
   "Open PostgreSQL activity on the PostgreSQL page of OneUptime Health to identify and end the blocking query.": "OneUptime のヘルスの PostgreSQL ページで PostgreSQL アクティビティを開き、ブロック元のクエリを特定して終了してください。",
   "PostgreSQL transaction ID age": "PostgreSQL トランザクション ID 年齢",
   "PostgreSQL transaction ID age is at {{percent}}% of the wraparound limit, where PostgreSQL halts all writes.": "PostgreSQL のトランザクション ID 年齢がラップアラウンド上限の {{percent}}% に達しています。上限に達するとすべての書き込みが停止します。",
+  "PostgreSQL multixact ID age is at {{percent}}% of the wraparound limit, where PostgreSQL halts all writes. Row locks that several transactions share, such as those of foreign keys, use multixact IDs.": "PostgreSQL multixact ID age is at {{percent}}% of the wraparound limit, where PostgreSQL halts all writes. Row locks that several transactions share, such as those of foreign keys, use multixact IDs.",
   "Verify autovacuum is enabled and keeping up, and run VACUUM FREEZE on the oldest tables.": "autovacuum が有効で追いついているか確認し、最も古いテーブルに対して VACUUM FREEZE を実行してください。",
   "PostgreSQL read replica": "PostgreSQL リードレプリカ",
   "The PostgreSQL read replica is unreachable, so read traffic is falling back to the primary database.": "PostgreSQL リードレプリカに到達できないため、読み取りトラフィックがプライマリデータベースにフォールバックしています。",

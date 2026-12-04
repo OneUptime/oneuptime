@@ -5014,6 +5014,7 @@
   "Open PostgreSQL activity on the PostgreSQL page of OneUptime Health to identify and end the blocking query.": "在“OneUptime 健康状况”的 PostgreSQL 页面打开 PostgreSQL 活动，找出并结束阻塞查询。",
   "PostgreSQL transaction ID age": "PostgreSQL 事务 ID 年龄",
   "PostgreSQL transaction ID age is at {{percent}}% of the wraparound limit, where PostgreSQL halts all writes.": "PostgreSQL 事务 ID 年龄已达到回绕上限的 {{percent}}%，达到上限后 PostgreSQL 将停止所有写入。",
+  "PostgreSQL multixact ID age is at {{percent}}% of the wraparound limit, where PostgreSQL halts all writes. Row locks that several transactions share, such as those of foreign keys, use multixact IDs.": "PostgreSQL multixact ID age is at {{percent}}% of the wraparound limit, where PostgreSQL halts all writes. Row locks that several transactions share, such as those of foreign keys, use multixact IDs.",
   "Verify autovacuum is enabled and keeping up, and run VACUUM FREEZE on the oldest tables.": "确认 autovacuum 已启用且进度正常，并对最旧的表执行 VACUUM FREEZE。",
   "PostgreSQL read replica": "PostgreSQL 只读副本",
   "The PostgreSQL read replica is unreachable, so read traffic is falling back to the primary database.": "PostgreSQL 只读副本不可达，读取流量正在回退到主数据库。",

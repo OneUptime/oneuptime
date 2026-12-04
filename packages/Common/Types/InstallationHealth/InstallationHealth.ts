@@ -125,6 +125,10 @@ import {
 } from "./QueueBacklog";
 import { QueueJobsRunBy } from "../InstanceCapacity/QueueWait";
 import { InstallationHealthAddressMismatch } from "./OpenedAddress";
+import PostgresFindingsUtil, {
+  INSTALLATION_HEALTH_POSTGRES_MULTIXACT_WRAPAROUND_WORDS,
+  PostgresWraparoundVerdict,
+} from "./PostgresFindings";
 import RealtimeConnectionErrorsUtil, {
   REALTIME_PATH,
   RealtimeConnectionErrorCounts,
@@ -2008,11 +2012,20 @@ export interface InstallationHealthValkeySnapshot {
 // PostgreSQL saturation, lock-wait, wraparound, replica and session-setting signals.
 export interface InstallationHealthPostgresSnapshot {
   activeConnections?: number | null | undefined;
+  // Every role's backends (pg_stat_database.numbackends, #12770).
   totalConnections?: number | null | undefined;
   maxConnections?: number | null | undefined;
+  /*
+   * max_connections less the slots reserved for superusers (#12770): what
+   * the connections in use are a share of. Left out by an older reader:
+   * max_connections then.
+   */
+  usableConnections?: number | null | undefined;
   blockedQueries?: number | null | undefined;
   waitingOnLock?: number | null | undefined;
   maxXidAge?: number | null | undefined;
+  // The largest multixact ID age, judged as transaction ID age is (#12770).
+  maxMultiXactIdAge?: number | null | undefined;
   readReplica?:
     | {
         configured: boolean;
@@ -2936,14 +2949,19 @@ export default class InstallationHealthUtil {
           ? pg.activeConnections
           : null;
 
-    if (
-      usedConnections !== null &&
-      usedConnections >= 0 &&
-      typeof pg.maxConnections === "number" &&
-      Number.isFinite(pg.maxConnections) &&
-      pg.maxConnections > 0
-    ) {
-      const percent: number = (usedConnections / pg.maxConnections) * 100;
+    // Of what OneUptime's role can open, not of max_connections (#12770).
+    const connections: {
+      inUse: number;
+      limit: number;
+      percent: number;
+    } | null = PostgresFindingsUtil.getConnectionShare({
+      inUse: usedConnections,
+      usable: pg.usableConnections,
+      max: pg.maxConnections,
+    });
+
+    if (connections) {
+      const percent: number = connections.percent;
 
       if (percent >= POSTGRES_CONNECTIONS_WARN_PERCENT) {
         findings.push(
@@ -2954,8 +2972,8 @@ export default class InstallationHealthUtil {
                 ? InstallationHealthLevel.Fix
                 : InstallationHealthLevel.Warn,
             values: {
-              active: String(Math.floor(usedConnections)),
-              max: String(Math.floor(pg.maxConnections)),
+              active: String(Math.floor(connections.inUse)),
+              max: String(Math.floor(connections.limit)),
               percent: String(Math.round(percent)),
             },
             adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.postgres,
@@ -2989,27 +3007,36 @@ export default class InstallationHealthUtil {
       );
     }
 
-    if (
-      typeof pg.maxXidAge === "number" &&
-      Number.isFinite(pg.maxXidAge) &&
-      pg.maxXidAge > 0
-    ) {
-      const wraparoundPercent: number =
-        (pg.maxXidAge / POSTGRES_XID_WRAPAROUND_LIMIT) * 100;
+    // The older of transaction ID and multixact ID age, named (#12770).
+    const wraparound: PostgresWraparoundVerdict | null =
+      PostgresFindingsUtil.getWraparound({
+        transactionIdAge: pg.maxXidAge,
+        multiXactIdAge: pg.maxMultiXactIdAge,
+        limit: POSTGRES_XID_WRAPAROUND_LIMIT,
+      });
 
-      if (wraparoundPercent >= POSTGRES_WRAPAROUND_WARN_PERCENT) {
-        findings.push(
-          InstallationHealthUtil.ofCatalogue({
-            id: InstallationHealthFindingId.PostgresWraparound,
-            level:
-              wraparoundPercent >= POSTGRES_WRAPAROUND_FIX_PERCENT
-                ? InstallationHealthLevel.Fix
-                : InstallationHealthLevel.Warn,
-            values: { percent: String(Math.round(wraparoundPercent)) },
-            adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.postgres,
-          }),
-        );
-      }
+    if (wraparound && wraparound.percent >= POSTGRES_WRAPAROUND_WARN_PERCENT) {
+      const words: { title: string; words: string; fix: string } =
+        INSTALLATION_HEALTH_WORDS[
+          InstallationHealthFindingId.PostgresWraparound
+        ];
+
+      findings.push(
+        InstallationHealthUtil.finding({
+          id: InstallationHealthFindingId.PostgresWraparound,
+          level:
+            wraparound.percent >= POSTGRES_WRAPAROUND_FIX_PERCENT
+              ? InstallationHealthLevel.Fix
+              : InstallationHealthLevel.Warn,
+          title: words.title,
+          words: wraparound.isMultiXact
+            ? INSTALLATION_HEALTH_POSTGRES_MULTIXACT_WRAPAROUND_WORDS
+            : words.words,
+          fix: words.fix,
+          values: { percent: String(Math.round(wraparound.percent)) },
+          adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.postgres,
+        }),
+      );
     }
 
     if (pg.readReplica && pg.readReplica.configured) {

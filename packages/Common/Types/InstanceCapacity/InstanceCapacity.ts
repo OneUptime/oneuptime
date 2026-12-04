@@ -38,8 +38,10 @@ import {
  *     waits minutes is a queue the workers no longer keep up with. Each
  *     queue has its own limit (QueueWait, #12931): paging and the probes'
  *     results cannot wait as long as bulk telemetry.
- *   - PostgreSQL connections: client backends against max_connections,
- *     past which PostgreSQL refuses every new connection.
+ *   - PostgreSQL connections: every role's backends against what
+ *     OneUptime's role can open - max_connections less the slots reserved
+ *     for superusers (#12770) - past which PostgreSQL refuses every new
+ *     connection.
  *   - Global probes: the share of a connected global probe's monitors whose
  *     check is more than five minutes past due.
  *
@@ -148,8 +150,9 @@ export const INSTANCE_CAPACITY_QUEUES: ReadonlyArray<string> = [
 ];
 
 /*
- * PostgreSQL connections: near the limit at 80% of max_connections,
- * healthy again below 70%.
+ * PostgreSQL connections: near the limit at 80% of what OneUptime's role
+ * can open (max_connections less the reserved slots), healthy again below
+ * 70%.
  */
 export const POSTGRES_CONNECTIONS_NEAR_LIMIT_PERCENT: number = 80;
 export const POSTGRES_CONNECTIONS_HEALTHY_BELOW_PERCENT: number = 70;
@@ -188,7 +191,10 @@ export interface InstanceCapacityQueueReading {
   oldestWaitingMs: number | null;
 }
 
-// PostgreSQL's client connections against max_connections.
+/*
+ * PostgreSQL's connections in use, against what OneUptime's role can open:
+ * max_connections less the slots reserved for superusers (#12770).
+ */
 export interface InstanceCapacityPostgresReading {
   inUse: number;
   max: number;
@@ -952,7 +958,7 @@ export default class InstanceCapacityUtil {
     };
   }
 
-  // PostgreSQL's connections in use, against max_connections.
+  // PostgreSQL's connections in use, against what OneUptime's role can open.
   public static evaluatePostgres(data: {
     reading: InstanceCapacityPostgresReading | null;
     wasNearLimit: boolean;

@@ -5014,6 +5014,7 @@
   "Open PostgreSQL activity on the PostgreSQL page of OneUptime Health to identify and end the blocking query.": "अवरोधक क्वेरी को पहचानने और समाप्त करने के लिए OneUptime स्वास्थ्य के PostgreSQL पेज पर PostgreSQL गतिविधि खोलें।",
   "PostgreSQL transaction ID age": "PostgreSQL ट्रांज़ैक्शन ID आयु",
   "PostgreSQL transaction ID age is at {{percent}}% of the wraparound limit, where PostgreSQL halts all writes.": "PostgreSQL ट्रांज़ैक्शन ID आयु रैपअराउंड सीमा के {{percent}}% पर है, जहाँ PostgreSQL सभी राइट रोक देता है।",
+  "PostgreSQL multixact ID age is at {{percent}}% of the wraparound limit, where PostgreSQL halts all writes. Row locks that several transactions share, such as those of foreign keys, use multixact IDs.": "PostgreSQL multixact ID age is at {{percent}}% of the wraparound limit, where PostgreSQL halts all writes. Row locks that several transactions share, such as those of foreign keys, use multixact IDs.",
   "Verify autovacuum is enabled and keeping up, and run VACUUM FREEZE on the oldest tables.": "सुनिश्चित करें कि autovacuum चालू है और समय पर चल रहा है, और सबसे पुरानी तालिकाओं पर VACUUM FREEZE चलाएँ।",
   "PostgreSQL read replica": "PostgreSQL रीड रेप्लिका",
   "The PostgreSQL read replica is unreachable, so read traffic is falling back to the primary database.": "PostgreSQL रीड रेप्लिका पहुँच से बाहर है, इसलिए रीड ट्रैफ़िक प्राथमिक डेटाबेस पर वापस जा रहा है।",

@@ -19,6 +19,7 @@ import {
   WaitingJobsQueue,
   withReadTimeout,
 } from "../../../../Server/Utils/InstanceHealth/InstanceCapacity";
+import { POSTGRES_CONNECTION_COUNTS_SQL } from "../../../../Server/Utils/InstanceHealth/PostgresReadings";
 import {
   INSTANCE_CAPACITY_QUEUES,
   InstanceCapacityFacts,
@@ -470,19 +471,23 @@ describe("PostgreSQL's connections", () => {
       );
   };
 
-  test("client backends against max_connections", async () => {
+  /*
+   * As the doctor, the alerts and the Enterprise check count them (#12770):
+   * every role's backends, masked ones included, against max_connections
+   * less the slots reserved for superusers.
+   */
+  test("every role's backends against what OneUptime's role can open", async () => {
     const query: Mock<Query> = jest.fn<Query>(async () => {
-      return [{ inUse: 41, max: 100 }];
+      return [
+        { max_connections: "100", reserved_connections: "3", backends: "61" },
+      ];
     });
 
     useDataSource(query);
 
-    expect(await readPostgresConnections()).toEqual({ inUse: 41, max: 100 });
-    expect(String(query.mock.calls[0]![0])).toContain(
-      "backend_type = 'client backend'",
-    );
-    expect(String(query.mock.calls[0]![0])).toContain(
-      "current_setting('max_connections')",
+    expect(await readPostgresConnections()).toEqual({ inUse: 61, max: 97 });
+    expect(String(query.mock.calls[0]![0])).toBe(
+      POSTGRES_CONNECTION_COUNTS_SQL,
     );
   });
 
@@ -499,7 +504,7 @@ describe("PostgreSQL's connections", () => {
 
     useDataSource(
       jest.fn<Query>(async () => {
-        return [{ inUse: "x", max: 0 }];
+        return [{ max_connections: null, backends: "x" }];
       }),
     );
     expect(await readPostgresConnections()).toBeNull();
@@ -619,7 +624,9 @@ describe("everything the checks read", () => {
     jest.spyOn(PostgresAppInstance, "getDataSource").mockReturnValue({
       isInitialized: true,
       query: jest.fn(async () => {
-        return [{ inUse: 10, max: 100 }];
+        return [
+          { max_connections: "103", reserved_connections: "3", backends: "10" },
+        ];
       }),
     } as never);
     jest.spyOn(ProbeService, "findBy").mockResolvedValue([] as never);
