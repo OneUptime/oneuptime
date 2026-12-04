@@ -185,8 +185,8 @@ const FEED_OR_TIMELINE: RegExp = /(Feed|Timeline)$/;
 /*
  * Each index as the migrations before `timestamp` left it: built by the
  * CREATE INDEX statements of their up(), in order, and renamed with its
- * table where one renamed them (1786800000000-RenameTelemetryEntityToInventoryItem
- * gave InventoryItem's indexes their names).
+ * table where one renamed them (migration 1786800000000, which renamed the
+ * Inventory product's tables, gave InventoryItem's indexes their names).
  */
 function builtBefore(timestamp: number): Map<string, IndexDefinition> {
   const built: Map<string, IndexDefinition> = new Map();

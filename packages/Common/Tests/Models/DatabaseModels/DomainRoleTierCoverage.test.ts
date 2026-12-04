@@ -201,6 +201,14 @@ const NOT_READABLE_BY_THEIR_DOMAIN_ROLES: Array<string> = [
   "IncidentPostmortemDocumentEdit",
 
   /*
+   * What a source map holds, kept once for its service (#12293). Nobody
+   * reads this table through the API: its access lists are empty, and a
+   * map's content is read through its TelemetrySourceMap row, with that
+   * row's permissions (TelemetrySourceMapService, as root).
+   */
+  "TelemetrySourceMapContent",
+
+  /*
    * The inbound call policy, its attached phone numbers, and its escalation
    * rules are configured under Settings -> Calls rather than alongside on-call
    * schedules, so they follow the Settings tiers. So do its owners, which are
