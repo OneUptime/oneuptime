@@ -315,7 +315,7 @@ Cosa passa dal proxy:
 - **I controlli HTTP dei monitor**: monitor Website, API, Pagina di stato esterna, Custom Code, di certificato SSL, sintetici e di dominio. I monitor di certificato SSL e sintetici usano `HTTPS_PROXY_URL`, oppure `HTTP_PROXY_URL` quando è impostata solo quella.
 - **Non gli altri controlli.** Ping, Port, DNS, SNMP e gli altri controlli che non sono HTTP si connettono direttamente.
 
-Una voce di `NO_PROXY` è un nome host (`api.internal`), un dominio con un punto iniziale o `*.` per tutti i nomi sotto di esso (`.internal.example.com`), l'uno o l'altro con una `:port`, oppure `*` per tutto. Gli intervalli di IP non vengono letti: elenca ogni indirizzo. Funzionano anche i nomi in minuscolo `http_proxy`, `https_proxy` e `no_proxy`, e anche `HTTP_PROXY` e `HTTPS_PROXY`.
+A `NO_PROXY` entry is a host name (`api.internal`), a domain with a leading dot or `*.` for every name under it (`.internal.example.com`), either of them with a `:port`, an address (`10.0.0.5`, `fd00::5`), an address range (`10.0.0.0/8`, `fd00::/8`), or `*` for everything. A range matches a monitor whose URL holds an address in it, not a host name that resolves into it: list such names too. Every monitor reads the list the same way, and the probe logs a warning at startup for each entry it cannot read, which it ignores. The lowercase names `http_proxy`, `https_proxy` and `no_proxy`, and `HTTP_PROXY` and `HTTPS_PROXY`, work too.
 
 ## Monitorare destinazioni IPv6
 

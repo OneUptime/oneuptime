@@ -315,7 +315,7 @@ spec:
 - **بررسی‌های HTTP مانیتورها**: مانیتورهای Website، API، صفحه وضعیت خارجی، Custom Code، گواهی SSL، Synthetic و دامنه. مانیتورهای گواهی SSL و Synthetic از `HTTPS_PROXY_URL` استفاده می‌کنند، یا از `HTTP_PROXY_URL` وقتی فقط آن تنظیم شده باشد.
 - **نه بررسی‌های دیگر.** Ping، Port، DNS، SNMP و بررسی‌های دیگری که HTTP نیستند مستقیم وصل می‌شوند.
 
-هر ورودی `NO_PROXY` یک نام میزبان است (`api.internal`)، دامنه‌ای با نقطه یا `*.` در آغاز برای هر نامی زیر آن (`.internal.example.com`)، هر کدام از این‌ها با یک `:port`، یا `*` برای همه چیز. بازه‌های IP خوانده نمی‌شوند: هر نشانی را جداگانه بنویسید. نام‌های با حروف کوچک `http_proxy`، `https_proxy` و `no_proxy`، و همچنین `HTTP_PROXY` و `HTTPS_PROXY` هم کار می‌کنند.
+A `NO_PROXY` entry is a host name (`api.internal`), a domain with a leading dot or `*.` for every name under it (`.internal.example.com`), either of them with a `:port`, an address (`10.0.0.5`, `fd00::5`), an address range (`10.0.0.0/8`, `fd00::/8`), or `*` for everything. A range matches a monitor whose URL holds an address in it, not a host name that resolves into it: list such names too. Every monitor reads the list the same way, and the probe logs a warning at startup for each entry it cannot read, which it ignores. The lowercase names `http_proxy`, `https_proxy` and `no_proxy`, and `HTTP_PROXY` and `HTTPS_PROXY`, work too.
 
 ## پایش مقصدهای IPv6
 

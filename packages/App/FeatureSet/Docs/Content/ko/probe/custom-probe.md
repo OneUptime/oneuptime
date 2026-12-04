@@ -315,7 +315,7 @@ spec:
 - **모니터의 HTTP 확인** : Website, API, 외부 상태 페이지, Custom Code, SSL 인증서, 합성, 도메인 모니터. SSL 인증서와 합성 모니터는 `HTTPS_PROXY_URL`을 쓰고, 그것만 설정되어 있으면 `HTTP_PROXY_URL`을 씁니다.
 - **그 밖의 확인은 거치지 않습니다.** Ping, Port, DNS, SNMP 등 HTTP가 아닌 확인은 직접 연결합니다.
 
-`NO_PROXY` 항목은 호스트 이름(`api.internal`), 그 아래 모든 이름을 뜻하도록 앞에 점이나 `*.`를 붙인 도메인(`.internal.example.com`), 둘 중 하나에 `:port`를 붙인 것, 또는 모든 것을 뜻하는 `*`입니다. IP 범위는 읽지 않으므로 주소를 하나씩 나열하세요. 소문자 이름 `http_proxy`, `https_proxy`, `no_proxy`와 `HTTP_PROXY`, `HTTPS_PROXY`도 작동합니다.
+A `NO_PROXY` entry is a host name (`api.internal`), a domain with a leading dot or `*.` for every name under it (`.internal.example.com`), either of them with a `:port`, an address (`10.0.0.5`, `fd00::5`), an address range (`10.0.0.0/8`, `fd00::/8`), or `*` for everything. A range matches a monitor whose URL holds an address in it, not a host name that resolves into it: list such names too. Every monitor reads the list the same way, and the probe logs a warning at startup for each entry it cannot read, which it ignores. The lowercase names `http_proxy`, `https_proxy` and `no_proxy`, and `HTTP_PROXY` and `HTTPS_PROXY`, work too.
 
 ## IPv6 대상 모니터링
 

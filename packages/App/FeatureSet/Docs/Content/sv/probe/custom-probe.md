@@ -315,7 +315,7 @@ Det här går via proxyn:
 - **Monitorernas HTTP-kontroller**: Website-, API-, Extern statussida-, Custom Code-, SSL-certifikat-, syntetiska och domänmonitorer. SSL-certifikat- och syntetiska monitorer använder `HTTPS_PROXY_URL`, eller `HTTP_PROXY_URL` när bara den är satt.
 - **Inte de andra kontrollerna.** Ping, Port, DNS, SNMP och de andra kontrollerna som inte är HTTP ansluter direkt.
 
-En post i `NO_PROXY` är ett värdnamn (`api.internal`), en domän med punkt eller `*.` först för varje namn under den (`.internal.example.com`), vilken som helst av dem med en `:port`, eller `*` för allt. IP-intervall läses inte: ange varje adress. Namnen med små bokstäver `http_proxy`, `https_proxy` och `no_proxy`, samt `HTTP_PROXY` och `HTTPS_PROXY`, fungerar också.
+A `NO_PROXY` entry is a host name (`api.internal`), a domain with a leading dot or `*.` for every name under it (`.internal.example.com`), either of them with a `:port`, an address (`10.0.0.5`, `fd00::5`), an address range (`10.0.0.0/8`, `fd00::/8`), or `*` for everything. A range matches a monitor whose URL holds an address in it, not a host name that resolves into it: list such names too. Every monitor reads the list the same way, and the probe logs a warning at startup for each entry it cannot read, which it ignores. The lowercase names `http_proxy`, `https_proxy` and `no_proxy`, and `HTTP_PROXY` and `HTTPS_PROXY`, work too.
 
 ## Övervaka IPv6-mål
 

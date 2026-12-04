@@ -315,7 +315,7 @@ spec:
 - **监视器的 HTTP 检查** ：Website、API、外部状态页、Custom Code、SSL 证书、合成和域名监视器。SSL 证书和合成监视器使用 `HTTPS_PROXY_URL`，只设置了 `HTTP_PROXY_URL` 时则使用它。
 - **不包括其他检查。** Ping、Port、DNS、SNMP 等非 HTTP 的检查直接连接。
 
-`NO_PROXY` 的条目可以是主机名（`api.internal`）、以点或 `*.` 开头表示其下所有名称的域名（`.internal.example.com`）、它们加上 `:port` 的形式，或表示全部的 `*`。不读取 IP 范围：请逐个列出地址。小写的 `http_proxy`、`https_proxy` 和 `no_proxy`，以及 `HTTP_PROXY` 和 `HTTPS_PROXY`，同样有效。
+A `NO_PROXY` entry is a host name (`api.internal`), a domain with a leading dot or `*.` for every name under it (`.internal.example.com`), either of them with a `:port`, an address (`10.0.0.5`, `fd00::5`), an address range (`10.0.0.0/8`, `fd00::/8`), or `*` for everything. A range matches a monitor whose URL holds an address in it, not a host name that resolves into it: list such names too. Every monitor reads the list the same way, and the probe logs a warning at startup for each entry it cannot read, which it ignores. The lowercase names `http_proxy`, `https_proxy` and `no_proxy`, and `HTTP_PROXY` and `HTTPS_PROXY`, work too.
 
 ## 监控 IPv6 目标
 

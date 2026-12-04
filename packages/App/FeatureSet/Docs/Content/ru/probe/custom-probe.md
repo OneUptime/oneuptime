@@ -315,7 +315,7 @@ spec:
 - **HTTP-проверки мониторов**: мониторы Website, API, Внешняя страница статуса, Custom Code, SSL-сертификатов, синтетические и доменные. Мониторы SSL-сертификатов и синтетические используют `HTTPS_PROXY_URL`, а если задана только она, то `HTTP_PROXY_URL`.
 - **Не остальные проверки.** Ping, Port, DNS, SNMP и прочие проверки, которые не являются HTTP, подключаются напрямую.
 
-Запись в `NO_PROXY` — это имя хоста (`api.internal`), домен с точкой или `*.` в начале для всех имён под ним (`.internal.example.com`), любой из них с `:port`, или `*` для всего. Диапазоны IP не читаются: перечислите каждый адрес. Имена в нижнем регистре `http_proxy`, `https_proxy` и `no_proxy`, а также `HTTP_PROXY` и `HTTPS_PROXY` тоже работают.
+A `NO_PROXY` entry is a host name (`api.internal`), a domain with a leading dot or `*.` for every name under it (`.internal.example.com`), either of them with a `:port`, an address (`10.0.0.5`, `fd00::5`), an address range (`10.0.0.0/8`, `fd00::/8`), or `*` for everything. A range matches a monitor whose URL holds an address in it, not a host name that resolves into it: list such names too. Every monitor reads the list the same way, and the probe logs a warning at startup for each entry it cannot read, which it ignores. The lowercase names `http_proxy`, `https_proxy` and `no_proxy`, and `HTTP_PROXY` and `HTTPS_PROXY`, work too.
 
 ## Мониторинг адресов IPv6
 

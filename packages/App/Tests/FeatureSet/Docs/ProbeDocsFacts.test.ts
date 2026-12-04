@@ -77,6 +77,11 @@ const PROBE_REGISTER: string = "Probe/Services/Register.ts";
 const PROBE_ALIVE_JOB: string = "Probe/Jobs/Alive.ts";
 const PROBE_DIAGNOSTICS: string = "Probe/Utils/ProbeApiDiagnostics.ts";
 const PROBE_PROXY: string = "Probe/Utils/ProxyConfig.ts";
+// How every monitor of a probe reads NO_PROXY (#12965).
+const PROBE_NO_PROXY: string = "Probe/Utils/NoProxyList.ts";
+const PROBE_SYNTHETIC_EGRESS: string =
+  "Probe/Utils/Monitors/SyntheticRuntime/SyntheticEgressProxy.ts";
+const CHART_VALUES: string = "../HelmChart/Public/oneuptime/values.yaml";
 const PROBE_INGRESS: string = "Probe/API/IncomingRequestIngress.ts";
 const PROBE_SYSLOG: string = "Probe/Services/SyslogReceiver.ts";
 const PROBE_PACKET_CAPTURE: string =
@@ -1228,18 +1233,65 @@ describe("the Custom Probes page: proxies", () => {
     );
   });
 
-  it("describes NO_PROXY entries as the probe matches them", () => {
-    const matcher: string = readSource(PROBE_PROXY);
+  it("describes NO_PROXY entries as every monitor of the probe matches them", () => {
+    const matcher: string = readSource(PROBE_NO_PROXY);
+    const proxyConfig: string = readSource(PROBE_PROXY);
+    const egress: string = readSource(PROBE_SYNTHETIC_EGRESS);
 
-    expect(matcher).toContain('if (trimmedPattern === "*") {');
+    // The probe's own reading: "*", names, "." and "*." suffixes, ports.
+    expect(matcher).toContain('if (trimmedEntry === "*") {');
     expect(matcher).toContain('if (pattern.startsWith("*.")) {');
     expect(matcher).toContain('} else if (pattern.startsWith(".")) {');
-    expect(matcher).toContain('normalizedPatternPort !== (port ?? "")');
-    // Names, never ranges: a host matches by name or by suffix only.
-    expect(matcher).toContain("return hostname === normalizedPatternHost;");
-    expect(matcher).not.toContain("CidrMatch");
+    expect(matcher).toContain('normalizedPatternPort !== (target.port ?? "")');
+    // And the server's, which reads addresses and ranges (#12965).
+    expect(matcher).toContain("OutboundProxy.isNamedByNoProxy(url, trimmed)");
+    // Website, API, SSL and Synthetic monitors all ask it.
+    expect(proxyConfig).toContain(
+      "NoProxyList.findEntry(target.url, NO_PROXY)",
+    );
+    expect(egress).toContain(
+      "NoProxyList.findEntry(url, this.upstreamNoProxy) !== null",
+    );
+    // A warning, at any LOG_LEVEL, for each entry it cannot read.
+    expect(matcher).toContain(
+      'message: `Ignoring NO_PROXY entry "${entry}": ${problem}`,',
+    );
+    expect(proxyConfig).toContain(
+      "logger.warn(notice.message, OPERATOR_NOTICE);",
+    );
     expect(proxy).toContain(
-      "A `NO_PROXY` entry is a host name (`api.internal`), a domain with a leading dot or `*.` for every name under it (`.internal.example.com`), either of them with a `:port`, or `*` for everything. IP ranges are not read: list each address.",
+      "A `NO_PROXY` entry is a host name (`api.internal`), a domain with a leading dot or `*.` for every name under it (`.internal.example.com`), either of them with a `:port`, an address (`10.0.0.5`, `fd00::5`), an address range (`10.0.0.0/8`, `fd00::/8`), or `*` for everything. A range matches a monitor whose URL holds an address in it, not a host name that resolves into it: list such names too. Every monitor reads the list the same way, and the probe logs a warning at startup for each entry it cannot read, which it ignores.",
+    );
+  });
+
+  // The chart's comment and Private Network Access say what this page says.
+  it("describes NO_PROXY in the chart and in Private Network Access as here", () => {
+    const values: string = readSource(CHART_VALUES);
+    const privateNetwork: string = section(
+      englishPage("self-hosted/private-network-access"),
+      "## Probes and monitors",
+    );
+    const range: string =
+      "A range matches a monitor whose URL holds an address in it, not a host name that resolves into it.";
+
+    expect(proxy).toContain(range.replace(/\.$/, ""));
+    expect(privateNetwork).toContain(range);
+    expect(privateNetwork).toContain(
+      "by name, by a suffix such as `.corp.example` or by an address range such as `10.0.0.0/8`.",
+    );
+    expect(privateNetwork).toContain(
+      "[Connecting through a proxy](/docs/probe/custom-probe#connecting-through-a-proxy)",
+    );
+    expect(values).toContain(
+      [
+        "      # Example: localhost,.internal.example.com,10.0.0.0/8",
+        '      # An entry is a host name, a domain with a leading dot or "*." for every',
+        "      # name under it, either with an optional :port, an address, an address",
+        '      # range, or "*". A range matches a monitor whose URL holds an address in',
+        "      # it, not a host name that resolves into it. The probe logs a warning at",
+        "      # startup for each entry it cannot read.",
+        "      noProxy:",
+      ].join("\n"),
     );
   });
 });

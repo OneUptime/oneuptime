@@ -180,6 +180,8 @@ L'activer n'ouvre **pas** le loopback, le link-local ni le point de terminaison 
 > [!WARNING]
 > Laissez-le désactivé sur les sondes que vous exploitez pour le compte d'autres personnes.
 
+Behind an outbound proxy (`HTTPS_PROXY_URL`, `HTTP_PROXY_URL`), a probe sends its monitors' HTTP requests through it, apart from the hosts its `NO_PROXY` names, and a proxy outside your network usually cannot reach a private address. List those hosts in the probe's `NO_PROXY` as you list them for the server: by name, by a suffix such as `.corp.example` or by an address range such as `10.0.0.0/8`. A range matches a monitor whose URL holds an address in it, not a host name that resolves into it. Every monitor on the probe reads the list the same way: see [Connecting through a proxy](/docs/probe/custom-probe#passer-par-un-proxy).
+
 ## Vérifier que cela fonctionne
 
 Relancez le flux de travail ou le moniteur. S'il est toujours refusé, le message d'erreur nomme la barrière qui est fermée :
